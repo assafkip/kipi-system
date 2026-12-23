@@ -35,13 +35,14 @@ required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py
   - python3 -m pytest -q q-system/.q-system/scripts/test/test_started_window_evidence.py
   - python3 -m pytest -q q-system/.q-system/scripts/test/test_cap_ladder.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-07-waits-on-evidence.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py"
 gate_lifecycle: regression
-depends_on: [road-01-red-base, road-02-filing-decision]
+depends_on: [road-01-red-base, road-02-filing-decision, road-08b-cap-keeps-the-work, road-36-done-answers-the-open-finding]
 deliverables_count: 2
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-9 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-9 at=2026-12-23T11:58:48Z -->
 
 # Waits end on evidence, not on a clock
 
@@ -57,9 +58,9 @@ RUN step (the deployed path, output kept): After the three plists are reinstalle
 
 Linear ticket: ASK-7444. Size: large.
 
-Already moving: Is the open change 1489. It shares terminal-states.json with 1482 and cap-ladder.py with 1479, so it lands after them.
+BUILT on a branch, not merged, and not green: the cap ladder closed PR 1489 on 2026-12-22 at 5:13 PM Pacific. Its branch `sana/ask-7444-waits` is kept at cfa086584. Two tests in `validate` fail on it: "no rung on a successor still at the head its rung was taken on" and "every promise-shaped line carries a row's anchor or an exemption". Fix those two first. The refold in `road-08b-cap-keeps-the-work` reopens the PR. It shares terminal-states.json with 1482 and cap-ladder.py with 1479, so it lands after them.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

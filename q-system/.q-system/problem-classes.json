@@ -546,7 +546,9 @@
      "scripts/passive_canary.py"
     ],
     "tickets": [],
-    "not_tickets": {}
+    "not_tickets": {
+     "ASK-3829": "The PRD OS issue runner and the One Road plan in kipi-system. 'live check' there is a field of a work order; nothing in it touches Chief's live gate, its receipts or its canary."
+    }
    },
    "rca": null,
    "fixes": [
@@ -1334,7 +1336,10 @@
     "tickets": [],
     "not_tickets": {}
    },
-   "rca": null,
+   "rca": {
+     "file": "rca-cleanup-misses-trees-2026-12-22.md",
+     "whole_fix": "The cleanup jobs take what they consider from the record that already knows: git's own worktree list for trees, the session id for scratch folders, git's stored bytes for documents. What they leave out is a written list, and what they could not read is counted."
+   },
    "fixes": [
     {
      "pr": "kipi-system#556",

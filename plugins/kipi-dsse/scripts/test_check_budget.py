@@ -83,5 +83,15 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
 
 
+class RepeatDepth(unittest.TestCase):
+    def test_small_repeats_twice_and_the_rest_five_times(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_budget", Path(__file__).with_name("check_budget.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        got = {c: (d["repeat_min"], d["repeat_max"]) for c, d in mod.DEPTH.items()}
+        self.assertEqual(got, {"S": (2, 2), "M": (5, 5), "L": (5, 5)})
+
+
 if __name__ == "__main__":
     unittest.main()

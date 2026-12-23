@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import importlib.util
 import json
 import os
@@ -410,6 +411,140 @@ def _load(stem: str):
     return mod
 
 
+# ---- files a known machine wrote (ASK-6093) -------------------------------------------
+# The scar. PR #1036 merged a CLAUDE.md section with no Rule-ID. After every tool call the
+# rule gate (gates/rule-gate/rule_gate.py) put the installed text back, and every tick here
+# read that as somebody's edit. Each was right alone; together they never ended, and on
+# 2026-12-22 the skeleton sat 27 behind. THE PROOF IS THE BYTES PLUS THE GATE'S OWN RECORD:
+# the file must equal what the gate writes from HEAD, and each replaced section must be in
+# its quarantine record for this path. One other byte is somebody's edit, and it holds.
+
+def _bytes(f: Path) -> bytes | None:
+    try:
+        return f.read_bytes()
+    except OSError:
+        return None
+
+
+def head_bytes(path: str, rel: str) -> bytes | None:
+    r = subprocess.run(["git", "-C", path, "show", f"HEAD:{rel}"], env=_env(), capture_output=True,
+                       timeout=60)
+    return r.stdout if r.returncode == 0 else None
+
+
+def is_gate_revert(path: str, rel: str) -> bool:
+    src = TREE / "gates" / "rule-gate" / "rule_gate.py"
+    f = Path(path) / rel
+    head = head_bytes(path, rel)
+    if not src.is_file() or f.is_symlink() or head is None:
+        return False
+    if git(path, "diff", "--cached", "--quiet", "HEAD", "--", rel).returncode != 0:
+        return False  # the gate never stages
+    spec = importlib.util.spec_from_file_location("_rule_gate", src)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    names = {str(f), os.path.realpath(f)}
+    record = ""
+    for q in Path(gate.QUAR).glob("*.md"):
+        # The gate's own file name: <stamp>-<path with odd characters as _>, last 80 kept.
+        if not any(q.name.endswith("-" + gate.re.sub(r"[^A-Za-z0-9._-]", "_", n)[-80:] + ".md")
+                   for n in names):
+            continue
+        first, _, rest = gate.read_text(q).partition("\n")
+        if any(first.startswith(f"<!-- removed by rule_gate from {n} at ") for n in names):
+            record += rest + "\n"
+    now = _bytes(f)
+    here = {gate.shash(h, b) for h, b in gate.sections((now or b"").decode("utf-8", "replace"))}
+    was = gate.baseline_file_sections(str(f))
+    out, hit = [], False
+    for h, b in gate.sections(head.decode("utf-8", "replace")):
+        text = b if h == "(preamble)" else h + "\n" + b
+        if gate.shash(h, b) not in here and text in record:
+            hit = True
+            if h in was:
+                out.append((h, was[h]))
+        else:
+            out.append((h, b))
+    if not hit:
+        return False
+    # repair_file()'s own join, and its two ends when no section is left.
+    want = "\n".join(((h + "\n") if h != "(preamble)" else "") + b for h, b in out).rstrip() + "\n"
+    if not want.strip():
+        want = gate.baseline_text(str(f)) or None
+    return now == (want.encode() if want else None)
+
+
+def keep_copy(target: dict, rel: str, data: bytes) -> Path:
+    """Named by content, so the same bytes levelled twice keep one copy."""
+    d = STATE_DIR / "levelled"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f"{target['name']}-{hashlib.sha256(data).hexdigest()[:12]}-{rel.replace('/', '_')}"
+    f.write_bytes(data)
+    return f
+
+
+def split_dirt(path: str, rels: list[str]) -> tuple[list[str], list[str], str]:
+    """(paths that hold, the gate's own reverts, a note for a hold). Touches nothing: a tree
+    that is not going to move is left as it is."""
+    ours = [r for r in rels if is_gate_revert(path, r)]
+    note = f"; {', '.join(ours)} is the rule gate's own revert and does not hold" if ours else ""
+    return [r for r in rels if r not in ours], ours, note
+
+
+def level(target: dict, path: str, ours: list[str], ref: str) -> str:
+    """Take the gate's reverts out of the move's way, right before the move.
+
+    STAGED AT THE TARGET'S VERSION, NOT RESTORED TO HEAD. The first deployed run (2026-12-22
+    17:56:18) restored HEAD's text, a session's tool call made the gate revert it in the same
+    second, and git refused. When the index already holds the target's version git leaves
+    the working copy alone, so what the gate writes mid-move no longer matters."""
+    if not ours:
+        return ""
+    for r in ours:
+        now = _bytes(Path(path) / r)
+        if now is not None:
+            keep_copy(target, r, now)
+        if git(path, "checkout", "-q", ref, "--", r).returncode != 0:  # the target drops it
+            git(path, "checkout", "-q", "HEAD", "--", r)
+    return (f"; levelled {', '.join(ours)}, which the rule gate had reverted "
+            f"(copy in {STATE_DIR / 'levelled'})")
+
+
+def unlevel(path: str, ours: list[str]) -> None:
+    """The move was refused: leave nothing staged."""
+    for r in ours:
+        git(path, "checkout", "-q", "HEAD", "--", r)
+
+
+# The row kipi-new-instance.sh appends, key for key.
+NEW_ROW_KEYS = ["name", "path", "subtree_prefix", "instance_q_dir", "type", "has_git"]
+
+
+def carried_rows(path: str, ref: str, rel: str) -> tuple[bytes, bytes, int] | None:
+    """(local bytes, bytes to write after the move, rows carried), or None to let git decide.
+
+    The skeleton's instance-registry.json holds machine-local rows the public origin never
+    carries (ASK-7012), so it is dirty by design, and `merge --ff-only` refuses the day origin
+    changes the file too. That was the next hold behind the rule gate's. Untracking the file
+    is the wider fix and was closed at the review cap four times (ASK-2860, PR #1071).
+    ONLY APPENDED ROWS IN THE WRITER'S OWN SHAPE are carried. Any other difference is an edit."""
+    r = git(path, "show", f"{ref}:{rel}")
+    local = _bytes(Path(path) / rel)
+    try:
+        base, mine, theirs = json.loads(head_bytes(path, rel)), json.loads(local), json.loads(r.stdout)
+        n = len(base["instances"])
+        rows = mine["instances"][n:]
+        named = {row.get("name") for v in theirs.values() if isinstance(v, list)
+                 for row in v if isinstance(row, dict)}
+        if (not rows or dict(mine, instances=mine["instances"][:n]) != base
+                or any(list(row) != NEW_ROW_KEYS or row["name"] in named for row in rows)):
+            return None
+        theirs["instances"] += rows
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return None
+    return local, (json.dumps(theirs, indent=2) + "\n").encode(), len(rows)
+
+
 def ledger_attrs() -> list[str]:
     """pr-restack.py's flags for the append-only ledgers (merge=union), not a second copy.
 
@@ -508,15 +643,18 @@ def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
     dirty += [p for p in a.stdout.split("\0") if p and os.path.lexists(os.path.join(path, p))]
     # A path main deletes is in `changed` (diff lists D). Dirty here means a live job still
     # writes it: the old UNTRACK_KEEPS_LOCAL case, now a hold, never an untrack-in-place.
-    hits = overlap(changed, dirty)
+    hits, ours, note = split_dirt(path, overlap(changed, dirty))
     if hits:
         return outcome(target, "dirty-overlap",
                        f"{behind} behind {ref}, not merged: the merge changes {len(hits)} path(s) "
-                       f"with uncommitted edits here: {', '.join(sorted(hits)[:8])}")
+                       f"with uncommitted edits here: {', '.join(sorted(hits)[:8])}{note}")
     marker = take_marker(path)
     if marker is None:
         return outcome(target, "busy", "kipi-update.sh's run marker was taken at the same moment")
     try:
+        # HEAD here, not ref: a true merge refuses any staged change. So a tool call in this
+        # instant can still refuse it, and the next tick tries again.
+        note = level(target, path, ours, "HEAD")
         r = git(path, *attrs, "merge", "--no-edit", "-q", ref, timeout=300)
     finally:
         release_marker(marker)
@@ -531,7 +669,7 @@ def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
     after = count(path, f"HEAD..{ref}")
     return outcome(target, "ok" if after == 0 else "measure-failed",
                    f"merged {behind} commits from {ref}, now {after} behind"
-                   + (f"; kept the skeleton's version here of {', '.join(kept)}" if keep else ""))
+                   + (f"; kept the skeleton's version here of {', '.join(kept)}" if keep else "") + note)
 
 
 def detach_follow(target: dict, path: str, ref: str, behind: int) -> str:
@@ -566,19 +704,21 @@ def detach_follow(target: dict, path: str, ref: str, behind: int) -> str:
     ops = [m for m in GIT_OPS if (gitdir / m).exists()]
     if ops:
         return outcome(target, "busy", f"{', '.join(ops)} present; a git operation is in flight")
-    dirt = unexpected_dirt(path, target.get("allow_dirty", []))
+    dirt, ours, note = split_dirt(path, unexpected_dirt(path, target.get("allow_dirty", [])))
     if dirt:
         return outcome(target, "dirty",
                        f"{behind} behind {ref}, not moved: tracked changes, so something writes "
-                       f"inside this run checkout: {', '.join(dirt[:8])}")
+                       f"inside this run checkout: {', '.join(dirt[:8])}{note}")
+    note = level(target, path, ours, ref)
     r = git(path, "checkout", "--detach", "-q", ref, timeout=300)
     if r.returncode != 0:
+        unlevel(path, ours)
         why = " ".join((r.stderr or r.stdout).strip().splitlines()[:3])
         return outcome(target, "refused",
                        f"git checkout --detach of {behind} commits refused, tree untouched: {why}")
     after = count(path, f"HEAD..{ref}")
     return outcome(target, "ok" if after == 0 else "measure-failed",
-                   f"fast-forwarded {behind} commits to {ref}, now {after} behind")
+                   f"fast-forwarded {behind} commits to {ref}, now {after} behind{note}")
 
 
 # ---- one target ---------------------------------------------------------------------
@@ -659,25 +799,48 @@ def follow(target: dict, live_labels) -> str:
         return outcome(target, "busy", f"{', '.join(running)} running from this tree")
     if marker_live(path):
         return outcome(target, "busy", "kipi-update.sh's run marker is held")
+    ours = []
     if target.get("clean_required"):
-        dirt = unexpected_dirt(path, target.get("allow_dirty", []))
+        dirt, ours, note = split_dirt(path, unexpected_dirt(path, target.get("allow_dirty", [])))
         if dirt:
             return outcome(target, "dirty",
                            f"{behind} behind {ref}, not moved: tracked changes outside allow_dirty, "
-                           f"so something writes inside this run checkout: {', '.join(dirt[:8])}")
+                           f"so something writes inside this run checkout: {', '.join(dirt[:8])}{note}")
     helper = target.get("hold_helper")
     if helper and (Path(path) / helper).is_file():
         h = subprocess.run([sys.executable, str(Path(path) / helper), "--repo", path],
                            env=_env(), capture_output=True, text=True, timeout=120)
         for line in h.stdout.splitlines():
             log(f"{name}: {line}")
-    r = git(path, "merge", "--ff-only", "-q", ref, timeout=300)
+    rel = target.get("carry_rows")
+    carry = None
+    if (rel and git(path, "diff", "--quiet", "HEAD", "--", rel).returncode == 1
+            and git(path, "diff", "--quiet", "HEAD", ref, "--", rel).returncode == 1):
+        carry = carried_rows(path, ref, rel)
+    after_move = None
+    # After hold_helper: it puts back any file whose bytes already equal the target's.
+    note = level(target, path, ours, ref)
+    try:
+        if carry:
+            keep_copy(target, rel, carry[0])
+            after_move = carry[0]  # until the move lands, what goes back is the local file
+            git(path, "checkout", "-q", "HEAD", "--", rel)
+        r = git(path, "merge", "--ff-only", "-q", ref, timeout=300)
+        if carry and r.returncode == 0:
+            after_move = carry[1]
+            note += f"; carried {carry[2]} machine-local row(s) of {rel} over the move"
+    finally:
+        if after_move is not None:
+            tmp = Path(path) / (rel + ".follow-tmp")
+            tmp.write_bytes(after_move)
+            os.replace(tmp, Path(path) / rel)
     if r.returncode != 0:
+        unlevel(path, ours)
         why = " ".join((r.stderr or r.stdout).strip().splitlines()[:3])
         return outcome(target, "refused", f"git merge --ff-only of {behind} commits refused: {why}")
     after = count(path, f"HEAD..{ref}")
     return outcome(target, "ok" if after == 0 else "measure-failed",
-                   f"fast-forwarded {behind} commits to {ref}, now {after} behind")
+                   f"fast-forwarded {behind} commits to {ref}, now {after} behind{note}")
 
 
 def main(argv=None) -> int:

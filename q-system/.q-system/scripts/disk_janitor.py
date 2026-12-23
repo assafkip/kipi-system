@@ -20,8 +20,8 @@ that incident:
 
   ALLOWLIST   only the RULES below run; every target must sit directly under the
               rule's parent, which must resolve under $HOME, the per-user temp
-              base or the Claude temp root (/private/tmp/claude-<uid>). Anything
-              else is refused and logged, never deleted.
+              base, the Claude temp root (/private/tmp/claude-<uid>) or
+              /private/tmp. Anything else is refused and logged, never deleted.
   AGE GATE    per rule, measured on the NEWEST mtime inside the tree, so a tree
               still being written to is young even if its top dir is old.
   GIT GATE    a checkout with a dirty `git status` is skipped; a checkout whose
@@ -54,9 +54,11 @@ of an age gate:
                           plus the git and live gates.
   claude-mcp-logs         .jsonl files over 1 day under claude-cli-nodejs/*/mcp-logs-*.
   claude-session-scratch  /private/tmp/claude-<uid>/<project>/<session>/scratchpad
-                          whose session has ended: not in ~/.claude/sessions under a
-                          live pid, uuid in no process command line and no open
-                          file, newest write over 6h. REPORT-ONLY until
+                          whose session has ended. A session is a UUID or the
+                          12-digit short id Claude Code now uses. It is live when
+                          ~/.claude/sessions holds it under a live pid, or when
+                          its UUID or short id is in a command line or open file.
+                          Newest write over 6h. REPORT-ONLY until
                           "session_scratch_apply": true in disk-janitor.json.
   FLOOR TRIGGER           --floor-check (launchd com.kipi.disk-janitor-floor, every
                           5 min) runs --apply when free space is under low_disk_gb(),
@@ -70,6 +72,22 @@ carries floor_min_age_days = 2h, used only when trigger == "floor" (the same idl
 rule as ~/.local/bin/disk-clean-tmp). The 04:30 --apply keeps 1 day; the live,
 symlink and newest-mtime gates are unchanged.
 
+ASK-7790 (2026-12-22): /private/tmp held 5.8 GB of idle folders named after
+tickets and 0.8 GB of pytest runs that no rule looked at. The four scratch rules
+(claude-session-scratch, systmp-ticket-scratch, systmp-pytest, scratch-released)
+delete a folder only when every file in it is recoverable: its exact bytes are a
+git blob a remote ref reaches, or they are written to the salvage store and read
+back. The tar of a folder is the "saved" line in the log. The store is
+~/.local/state/kipi/worktree-salvage with JANITOR_HOME set (tests), and
+worktree-reaper.py's own salvage target otherwise.
+systmp-ticket-scratch also keeps a folder put in /private/tmp within the run's
+age bound; systmp-pytest has no gate of its own. A remote ref is our last fetch
+of it, so bytes only a branch deleted on the remote held are counted as held. A
+folder with nothing to save leaves no listing. To restore, `tar -xzf <tar>` and
+take the files the listing names from any fleet repo with `git cat-file -p <id>`.
+Extended attributes and empty folders are not kept; a git folder restored from a
+tar may need `mkdir -p .git/refs`.
+
 Test env overrides (all optional): JANITOR_HOME, JANITOR_TMPBASE, JANITOR_NOW
 (epoch seconds), JANITOR_LOG, JANITOR_LIVE (JSON list of paths; replaces the
 lsof census), JANITOR_NO_OPENFILES=1 (skip the per-rule lsof +D check),
@@ -80,7 +98,11 @@ OpenCode VACUUM), the OpenCode db is read under JANITOR_HOME (ASK-7844), JANITOR
 or null for an unreadable process table), JANITOR_APPS (where installed apps live). Tests: test_disk_janitor_reclaim.py. JANITOR_NO_UV=1 skips `uv cache prune` (tests set it).
 """
 import argparse
+import errno
 import fcntl
+import fnmatch
+import hashlib
+import io
 import json
 import os
 import re
@@ -89,6 +111,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tarfile
 import time
 import uuid
 from typing import Dict, List, Optional
@@ -119,6 +142,21 @@ LOW_DISK_ABOVE_STOP_GB = 5.0
 # The idle bound of the low-disk run for test and build scratch. The longest writer is
 # an OpenCode build, bounded at 30 minutes; what a process holds is kept at any age.
 LOW_DISK_IDLE_DAYS = 6.0 / 24
+SAVE_MAX_BYTES = 50 * 1024 * 1024
+REMOTE_MAX_BYTES = 100 * 1024 * 1024
+SAVE_SHARE_BYTES = 200 * 1024 * 1024
+SECRET_NAMES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*",
+                "id_ed25519*", "credentials*")
+SECRET_SAMPLES = (".example", ".sample", ".template")
+LISTING = ".kipi-names.tsv"
+
+
+def is_secret(path):
+    """True for a file name that must never be copied into a salvage tar."""
+    name = os.path.basename(path).lower()
+    if name.endswith(SECRET_SAMPLES):
+        return False
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_NAMES)
 
 
 def low_disk_gb(stop_gb):
@@ -243,10 +281,29 @@ def exhausted_message(after, floor, home, **census_kw):
 # 2026-11-09).
 HARD_FLOOR_GB = 2.0
 FLOOR_COOLDOWN_S = 3600.0
-UUID_RE = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+UUID_BODY = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+UUID_RE = r"^%s$" % UUID_BODY
+UUID_FIND_RE = re.compile(UUID_BODY, re.I)
+SESSION_PARENT_RE = r"^(?:%s|[0-9]{12})$" % UUID_BODY
+
+
+# Claude Code names a session folder with the first 8 bytes of sha256 of its
+# UUID, big endian, mod 10^12, as 12 digits (measured 2026-12-22).
+def short_session_id(sid):
+    digest = hashlib.sha256(str(sid).encode("utf-8")).digest()[:8]
+    return "%012d" % (int.from_bytes(digest, "big") % (10 ** 12))
 # pr-review-agent.sh names a tree artifact_key(<owner>/<repo>, n): '/' -> '_'.
 # A GitHub owner cannot contain '_', so the first '_' splits owner from repo.
 REVIEW_TREE_RE = re.compile(r"^([A-Za-z0-9-]+)_([A-Za-z0-9._-]+)__pr-([0-9]+)$")
+
+
+class Kept(Exception):
+    """A proven rule keeps the folder: (count-tag, reason)."""
+
+    def __init__(self, tag, reason):
+        super().__init__(tag, reason)
+        self.tag = tag
+        self.reason = reason
 
 
 class Rule(object):
@@ -258,7 +315,7 @@ class Rule(object):
     def __init__(self, name, parents, kind="dir", match=r".*", min_age_days=7,
                  git_gate=False, open_files_gate=False, recursive=False, note="",
                  parent_match=None, gate=None, apply_switch=None, floor_min_age_days=None, wt_child=None, unlock=False,
-                 shared_probe=None, ignored_dirty=False, listed=None, floor_gate=None):
+                 shared_probe=None, ignored_dirty=False, listed=None, floor_gate=None, proven=False, archived=None):
         self.name = name
         self.parents = parents
         self.kind = kind                    # "dir", "file" or "any"
@@ -299,6 +356,13 @@ class Rule(object):
         # ASK-7790: a second gate, same contract as `gate`, that only the low-disk run
         # asks: it takes younger targets, so it keeps more. The daily run is unchanged.
         self.floor_gate = floor_gate
+        # ASK-7790: delete only what prove() found recoverable, through the salvage
+        # store. Three review rounds each found one more thing the unsafe list forgot;
+        # the default is now keep (rca-janitor-lists-what-is-unsafe-2026-12-22.md).
+        self.proven = proven
+        # ASK-7790: archived(ctx, path) returns the content ids an outside archive
+        # already holds, so prove() need not save those bytes again.
+        self.archived = archived
 
 
 def finished_pr_gate(ctx, path):
@@ -381,7 +445,7 @@ def unlock_unless_git(ctx, path, min_age_days):
         loop body has seen it, so one opened here is walked too."""
         any_shut, git = shut(path, unlock), None
         for root, dirs, files in os.walk(path, followlinks=False):
-            if ".git" in dirs or ".git" in files:
+            if is_git_here(dirs, files):
                 git = git or os.path.relpath(root, path)
                 if unlock:
                     break
@@ -508,11 +572,16 @@ def _git_out(path, *args):
 
 
 def session_ended_gate(ctx, path):
-    """claude-session-scratch: pass only when the session is provably over. An idle
-    interactive session holds no file and carries no uuid in its command line
-    (measured 2026-11-09 on 6 live sessions), so the registry Claude Code keeps in
-    ~/.claude/sessions/<pid>.json is the signal that sees it. Anything this
-    cannot read is 'unknown', and unknown keeps the folder."""
+    """claude-session-scratch: pass only when the session is provably over.
+
+    An idle interactive session holds no file and carries no uuid in its command
+    line (measured 2026-11-09 on 6 live sessions), so the registry Claude Code
+    keeps in ~/.claude/sessions/<pid>.json is the signal that sees it. A folder
+    named with 12 digits is live when it is the short id of a registered UUID,
+    or of a UUID in a command line or open file. Anything this cannot read is
+    'unknown', and unknown keeps the folder. Once it is over, what may be lost
+    is decided by the proof.
+    """
     sid = os.path.basename(os.path.dirname(path))
     live = ctx.session_liveness()
     if live is None:
@@ -520,6 +589,13 @@ def session_ended_gate(ctx, path):
     ids, haystack = live
     if sid in ids:
         return ("skip-session-live", "session %s is registered to a live pid" % sid)
+    shorts = getattr(ctx, "_short_live_ids", None)
+    if shorts is None:
+        shorts = set(short_session_id(x) for x in ids)
+        shorts.update(short_session_id(x) for x in UUID_FIND_RE.findall(haystack))
+        ctx._short_live_ids = shorts
+    if sid in shorts:
+        return ("skip-session-live", "session %s is the short id of a live session" % sid)
     if sid in haystack:
         return ("skip-session-live", "session %s is in a running process or open file" % sid)
     return None
@@ -710,12 +786,102 @@ def orphan_manifest_trees(ctx):
                         rec = json.loads(raw)
                     except ValueError:
                         continue
-                    if isinstance(rec, dict) and rec.get("tree"):
+                    if (isinstance(rec, dict) and isinstance(rec.get("tree"), str)
+                            and rec.get("tree")):
                         found.add(rec["tree"])
         except OSError:
             pass
         ctx._orphan_trees = found
     return ctx._orphan_trees
+
+
+def _orphan_archive_records(ctx, tree):
+    """Verified manifest rows for one real tree whose recorded tar is named."""
+    real = os.path.realpath(tree)
+    found = []
+    try:
+        with open(os.path.join(_kipi_dir(ctx.home), ORPHAN_MANIFEST), encoding="utf-8") as fh:
+            for raw in fh:
+                try:
+                    rec = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict) or rec.get("tree") != real:
+                    continue
+                if rec.get("verified") is not True:
+                    continue
+                tar = rec.get("tar")
+                if isinstance(tar, str) and tar:
+                    found.append(rec)
+    except OSError:
+        pass
+    return found
+
+
+def _archive_ids(ctx, tree, tar):
+    """Content ids of one recorded tar's members, read once per path and mtime."""
+    cache = getattr(ctx, "_archived_tar_ids", None)
+    if cache is None:
+        cache = {}
+        ctx._archived_tar_ids = cache
+    try:
+        key = (os.path.realpath(tar), os.stat(tar).st_mtime_ns)
+    except OSError:
+        key = (os.path.realpath(tar), None)
+    if key in cache:
+        return cache[key]
+    ids = set()
+    try:
+        ids = set(cid for cid in _tar_readback(tar).values() if cid is not None)
+    except Exception as e:
+        log = getattr(ctx, "log", None)
+        if log is not None:
+            log("reaper-orphans", tree, "note",
+                reason=("cannot read recorded archive %s: %s" % (tar, e))[:500])
+    cache[key] = ids
+    return ids
+
+
+def _fresh_archive_ids(ctx, tree):
+    """Content ids of every recorded tar, read from disk with no cache."""
+    ids = set()
+    for rec in _orphan_archive_records(ctx, tree):
+        try:
+            ids.update(cid for cid in _tar_readback(rec["tar"]).values()
+                       if cid is not None)
+        except Exception:
+            continue
+    return ids
+
+
+def orphan_archived_ids(ctx, path):
+    """Content ids held by every recorded, verified tar of this tree."""
+    ids = set()
+    for rec in _orphan_archive_records(ctx, path):
+        ids.update(_archive_ids(ctx, path, rec["tar"]))
+    return ids
+
+
+def _reaper_pin_verdict(real):
+    """Why the reaper's pins keep this real tree, or None."""
+    try:
+        _mod, reaper = _fleet_floor()
+    except Exception as e:
+        return ("skip-pinned", "pins could not be read: %s" % e)
+    if not hasattr(reaper, "pinned_why"):
+        # A reaper without pinned_why has no pins to read, so the check passes.
+        return None
+    try:
+        cfg = reaper.load_config()
+        text, bad = reaper.read_plists(cfg)
+        if bad:
+            return ("skip-pinned", "launchd plists could not be read: %s" % (bad,))
+        why = reaper.pinned_why(real, cfg, text)
+    except Exception as e:
+        return ("skip-pinned", "pins could not be read: %s" % e)
+    if why is not None:
+        return ("skip-pinned", why)
+    return None
 
 
 def orphan_archived_gate(ctx, path):
@@ -734,23 +900,34 @@ def orphan_archived_gate(ctx, path):
     gd = line[len("gitdir: "):].strip()
     if os.path.exists(gd if os.path.isabs(gd) else os.path.join(path, gd)):
         return ("skip-not-orphan", "its git dir still exists; git owns this tree")
+    records = []
+    for rec in _orphan_archive_records(ctx, path):
+        tar = rec.get("tar")
+        if not isinstance(tar, str) or not os.path.isfile(tar):
+            continue
+        try:
+            if os.path.getsize(tar) > 0:
+                records.append(rec)
+        except OSError:
+            continue
+    if not records:
+        return ("skip-no-archive", "no verified archive recorded by worktree-reaper.py")
+    # Read the tree before the fingerprint: a nested linked worktree, an
+    # unreadable folder or a cross-volume entry is a keep either way.
+    try:
+        entries(path, ctx)
+    except Kept as kept:
+        return (kept.tag, kept.reason)
     real = os.path.realpath(path)
     fp, stale = None, False
-    try:
-        with open(os.path.join(_kipi_dir(ctx.home), ORPHAN_MANIFEST), encoding="utf-8") as fh:
-            for raw in fh:
-                try:
-                    rec = json.loads(raw)
-                except ValueError:
-                    continue
-                if (rec.get("tree") == real and rec.get("verified") is True
-                        and os.path.isfile(rec.get("tar") or "") and os.path.getsize(rec["tar"]) > 0):
-                    fp = fp if fp is not None else tree_fingerprint(real)
-                    if rec.get("fingerprint") == fp:
-                        return None
-                    stale = True
-    except OSError:
-        pass
+    for rec in records:
+        fp = fp if fp is not None else tree_fingerprint(real)
+        if rec.get("fingerprint") == fp:
+            pinned = _reaper_pin_verdict(real)
+            if pinned is not None:
+                return pinned
+            return None
+        stale = True
     if stale:
         return ("skip-changed", "the tree changed since worktree-reaper.py archived it")
     return ("skip-no-archive", "no verified archive recorded by worktree-reaper.py")
@@ -799,84 +976,43 @@ def test_temp_gate(ctx, path):
     return holds_git_gate(ctx, path)
 
 
+def is_git_here(dirs, files):
+    """True when a folder with these entries is a checkout or a bare repo.
+
+    A bare repo has no .git, so a gate that looked for that name alone deleted its
+    unpushed commits (ASK-7790)."""
+    return (any(n.lower() == ".git" for n in dirs) or any(n.lower() == ".git" for n in files)
+            or ("HEAD" in files and "objects" in dirs and "refs" in dirs))
+
+
 def holds_git_gate(ctx, path):
-    """Keep a target with a .git file or dir at any depth."""
+    """Keep a target that holds git at any depth."""
     for root, dirs, files in os.walk(path, followlinks=False):
-        if ".git" in dirs or ".git" in files:
-            return ("skip-git", "holds a .git at %s" % os.path.relpath(root, path))
+        if is_git_here(dirs, files):
+            return ("skip-git", "holds a .git or a bare repo at %s" % os.path.relpath(root, path))
     return None
 
 
-def _outside_repo(entry, checkout):
-    """The repo OUTSIDE `entry` that has `checkout` registered as a worktree, or None."""
-    repo = parent_repo_of_worktree(checkout)
-    if repo and os.path.isdir(repo) and not (
-            os.path.realpath(repo) + os.sep).startswith(os.path.realpath(entry) + os.sep):
-        return repo
-    return None
+def keep_git_gate(ctx, path):
+    """tmp-mkdtemp and opencode-tmp: keep a folder that holds git, and name it.
 
-
-def registered_worktree_gate(ctx, path):
-    """tmp-mkdtemp: keep a folder that holds a worktree registered in a repo OUTSIDE it.
-    Not holds_git_gate: these are mostly test fixtures, a repo and its own worktree in
-    one mkdtemp (60 of 923 idle ones on 2026-12-22), and the low-disk run already took
-    them at 2 hours. No reaper looks in the temp folder, so the summary line names it."""
-    for root, _dirs, files in os.walk(path, followlinks=False):
-        repo = _outside_repo(path, root) if ".git" in files else None
-        if repo:
-            why = "holds a worktree of %s at %s" % (repo, os.path.relpath(root, path))
-            ctx.kept_git.append("%s: %s" % (path, why))
-            return ("skip-worktree", why)
-    return None
-
-
-def _holds_a_file(d):
-    """True when `d` has a file at any depth, or a folder that cannot be read."""
-    blind = []
-    for _root, _dirs, files in os.walk(d, onerror=blind.append, followlinks=False):
-        if files:
-            return True
-    return bool(blind)
-
-
-def git_keep_reason(entry, checkout):
-    """Why deleting `entry` would lose git work of the `checkout` in it, or None. Not
-    mktemp_shell_gate: that one passes a clone on a detached HEAD without reading its
-    other branches, and reads no stash."""
-    repo = _outside_repo(entry, checkout)
-    if repo:
-        return "a worktree of %s" % repo
-    state = git_state(checkout, ignored=True)
-    if state != "clean":
-        return "git reports it " + state
-    # Every ref (branches, tags, the stash) and HEAD, less what a remote has.
-    left = _git_out(checkout, "rev-list", "-1", "--all", "HEAD", "--not", "--remotes")
-    if left[1] != 0 or left[0].strip():
-        return "commits no remote has"
-    # A remote inside the entry goes with it.
-    urls = _git_out(checkout, "config", "--get-regexp", r"^remote\..*\.url$")[0]
-    for line in urls.splitlines():
-        url = line.split(None, 1)[-1]
-        if url.startswith("file://"):
-            url = url[len("file://"):]
-        where = os.path.realpath(os.path.join(checkout, url))
-        if os.path.exists(where) and where.startswith(os.path.realpath(entry) + os.sep):
-            return "its remote is in the same folder"
-    return None
+    These two asked git what would be lost, and missed a worktree with a relative
+    link, one of a bare hub, and a bare repo. They ran on the live disk every hour
+    under 10 GB (2026-12-23), so until they are on the proof any git keeps the folder:
+    4 of 138 did when it was measured."""
+    verdict = holds_git_gate(ctx, path)
+    if verdict is not None:
+        ctx.kept_git.append("%s: %s" % (path, verdict[1]))
+    return verdict
 
 
 OPENCODE_TMP_DAYS = 1.0     # the daily run's age for an entry of T/opencode
 
 
-def opencode_tmp_gate(ctx, path):
-    """opencode-tmp: keep an entry that was put there within the run's age bound. The age
-    gate reads mtimes, and `cp -Rp` and tar carry the old ones over, so a tree a running
-    build copied a minute ago reads weeks old. ctime cannot be set.
-
-    An entry with a .git waits the daily run's day in both runs, then goes only when git
-    says nothing in it would be lost. Any .git used to keep it for good; of the four on
-    2026-12-22, three were a .git of empty folders and one a lone 40 MB pack git cannot
-    read. The first kind is no repository. The second stays, and the summary names it."""
+def new_copy_gate(ctx, path):
+    """Keep an entry put here recently, whatever its mtimes say: cp -Rp and tar
+    carry old ones over. ctime cannot be set. Shared by opencode-tmp and the
+    ticket rule."""
     try:
         idle = (ctx.now - os.lstat(path).st_ctime) / DAY
     except OSError as e:
@@ -885,19 +1021,637 @@ def opencode_tmp_gate(ctx, path):
     # let the daily one take a tree copied seven hours ago).
     if idle < (LOW_DISK_IDLE_DAYS if ctx.trigger == "floor" else OPENCODE_TMP_DAYS):
         return ("skip-new-copy", "old mtimes, but put here %.1fh ago" % (idle * 24))
-    checkouts = []
-    for root, dirs, files in os.walk(path, followlinks=False):
-        if ".git" in files or ".git" in dirs and _holds_a_file(os.path.join(root, ".git")):
-            checkouts.append(root)
-        if ".git" in dirs:
-            dirs.remove(".git")
-    if checkouts and min(idle, (ctx.now - newest_mtime(path)) / DAY) < OPENCODE_TMP_DAYS:
-        return ("skip-git", "holds a .git and is under a day old")
-    for c in checkouts:
-        why = git_keep_reason(path, c)
-        if why:
-            ctx.kept_git.append("%s: %s" % (path, why))
-            return ("skip-git", "%s: %s" % (os.path.relpath(c, path), why))
+    return None
+
+
+def opencode_tmp_gate(ctx, path):
+    """opencode-tmp: keep an entry that was put there within the run's age bound, and
+    one that holds git."""
+    return new_copy_gate(ctx, path) or keep_git_gate(ctx, path)
+
+
+TICKET_SCRATCH_RE = r"(?i)(?<![^\W\d_])ask[-_]?[0-9]{3,5}(?![0-9])"
+
+
+def _log_kept(ctx, rule, path, kept):
+    ctx.bump(rule.name, kept.tag)
+    ctx.log(rule.name, path, "skip", reason=kept.reason, tag=kept.tag)
+    if (getattr(rule, "proven", False)
+            and kept.tag in ("skip-unsaved", "skip-too-large-to-save", "skip-secret")):
+        ctx.unsaved.append("%s: %s" % (path, kept.reason))
+
+
+def _gitdir_target(dotgit):
+    """The target of a .git file, relative to that file's folder, or None."""
+    try:
+        with open(dotgit, encoding="utf-8", errors="replace") as fh:
+            line = fh.readline().strip()
+    except OSError:
+        return None
+    if not line.startswith("gitdir:"):
+        return None
+    target = line[len("gitdir:"):].strip()
+    if not target:
+        return None
+    if not os.path.isabs(target):
+        target = os.path.join(os.path.dirname(dotgit), target)
+    return target
+
+
+_LOCK_FLAGS = (getattr(stat, "UF_IMMUTABLE", 0) | getattr(stat, "UF_APPEND", 0)
+               | getattr(stat, "SF_IMMUTABLE", 0) | getattr(stat, "SF_APPEND", 0))
+
+
+def _locked_against_deletion(st):
+    return bool(getattr(st, "st_flags", 0) & _LOCK_FLAGS)
+
+
+def entries(top, ctx, own_tree=False):
+    """{relative path: lstat} for every non-folder under top, links not followed.
+
+    Anything that cannot be read, listed or written is a keep, as is anything
+    locked against deletion or on another volume. A .git FILE whose git dir
+    lives outside top is a linked worktree, and worktree-reaper.py owns that
+    decision, except when own_tree=True and it is directly in top: that is the
+    caller's own linked tree. Any deeper .git file is still a stop.
+    """
+    found = {}
+    walk_errors = []
+
+    def onerror(exc):
+        walk_errors.append(exc)
+
+    try:
+        top_st = os.lstat(top)
+    except OSError as e:
+        raise Kept("skip-unreadable", "cannot lstat %s: %s" % (top, e))
+    if _locked_against_deletion(top_st):
+        raise Kept("skip-unreadable", ". is locked against deletion")
+    if not stat.S_ISDIR(top_st.st_mode) or stat.S_ISLNK(top_st.st_mode):
+        raise Kept("skip-unreadable", "%s is not a folder" % top)
+    real_top = os.path.realpath(top)
+    for root, dirs, files in os.walk(top, onerror=onerror, followlinks=False):
+        if not os.access(root, os.R_OK | os.W_OK | os.X_OK):
+            raise Kept("skip-unreadable", "%s is not readable, writable and searchable" % root)
+        dirs.sort()
+        files.sort()
+        for name in dirs + files:
+            full = os.path.join(root, name)
+            try:
+                st = os.lstat(full)
+            except OSError as e:
+                raise Kept("skip-unreadable", "cannot lstat %s: %s" % (full, e))
+            rel = os.path.relpath(full, top)
+            if _locked_against_deletion(st):
+                raise Kept("skip-unreadable", "%s is locked against deletion" % rel)
+            if st.st_dev != top_st.st_dev:
+                raise Kept("skip-unreadable", "%s is on another volume" % rel)
+            if stat.S_ISDIR(st.st_mode):
+                continue
+            if name.lower() == ".git" and stat.S_ISREG(st.st_mode):
+                target = _gitdir_target(full)
+                if target is not None and os.path.exists(target):
+                    real = os.path.realpath(target)
+                    outside = real != real_top and not real.startswith(real_top + os.sep)
+                    own = own_tree and os.path.realpath(root) == real_top
+                    if outside and not own:
+                        why = "holds a worktree whose git dir is outside at %s" % rel
+                        ctx.kept_git.append("%s: %s" % (top, why))
+                        raise Kept("skip-worktree", why)
+            found[rel] = st
+    if walk_errors:
+        raise Kept("skip-unreadable", "cannot list %s: %s" % (top, walk_errors[0]))
+    return found
+
+
+def _blob_id(data):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).digest()
+
+
+def content_id(full, st):
+    """The git blob id of one entry: streamed bytes for a file, target text for a
+    symlink, None for anything else. A file that changes size while it is read is
+    not the file that was proven."""
+    if stat.S_ISLNK(st.st_mode):
+        try:
+            return _blob_id(os.fsencode(os.readlink(full)))
+        except OSError as e:
+            raise Kept("skip-unreadable", "cannot read link %s: %s" % (full, e))
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    size = 0
+    digest = hashlib.sha1(b"blob %d\0" % st.st_size)
+    try:
+        with open(full, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
+                size += len(chunk)
+        if size != st.st_size:
+            raise Kept("skip-changed", "%s changed while it was read" % full)
+        return digest.digest()
+    except Kept:
+        raise
+    except OSError as e:
+        raise Kept("skip-unreadable", "cannot read %s: %s" % (full, e))
+
+
+def _fleet_repos(ctx):
+    """The repos under ~/projects with a .git directory, listed once per run."""
+    if ctx.fleet_repos is None:
+        import glob
+        found = []
+        for pattern in (os.path.join(ctx.home, "projects", "*"),
+                        os.path.join(ctx.home, "projects", "*", "projects", "*")):
+            found.extend(glob.glob(pattern))
+        ctx.fleet_repos = [repo for repo in sorted(set(found))
+                           if os.path.isdir(repo) and os.path.isdir(os.path.join(repo, ".git"))]
+    return ctx.fleet_repos
+
+
+def _self_remote_names(repo):
+    """Remotes whose url resolves to this repo or to its .git directory.
+
+    One `git config --get-regexp` per repo. A url is read relative to the repo,
+    as git reads a local path.
+    """
+    out, rc = _git_out(repo, "config", "--get-regexp", r"^remote\..*\.url$")
+    if rc == -1:
+        return set()
+    real_repo = os.path.realpath(repo)
+    names = set()
+    for line in out.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        key, url = parts
+        if not (key.startswith("remote.") and key.endswith(".url")):
+            continue
+        if url.startswith("file://"):
+            url = url[len("file://"):]
+        where = os.path.realpath(os.path.join(repo, url))
+        if where == real_repo or where == os.path.join(real_repo, ".git"):
+            names.add(key[len("remote."):-len(".url")])
+    return names
+
+
+def held_objects(ctx):
+    """Once per run: the blob ids reachable from refs/remotes/* of every fleet repo.
+
+    A remote whose url is the repo itself is not another place, so its refs are
+    left out. A repo whose git call fails or times out adds nothing and gets a
+    note in the log, so its files count as not held. The test is reachability
+    from a remote ref, not "git has the object".
+    """
+    if ctx.held_ids is not None:
+        return ctx.held_ids
+    held = set()
+    for repo in _fleet_repos(ctx):
+        why = None
+        cmd = ["git", "--no-replace-objects", "-C", repo, "rev-list", "--objects",
+               "--no-object-names"]
+        for name in sorted(_self_remote_names(repo)):
+            # --remotes matches exclusions against the short name; the full
+            # spelling is kept too because the ref itself starts refs/remotes/.
+            cmd.append("--exclude=%s/*" % name)
+            cmd.append("--exclude=refs/remotes/%s/*" % name)
+        cmd.append("--remotes")
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            why = "git rev-list timed out after 120 s"
+        except OSError as e:
+            why = "cannot run git rev-list: %s" % e
+        if why is None and r.returncode != 0:
+            detail = (r.stderr or r.stdout).strip()
+            why = "git rev-list exited %d" % r.returncode
+            if detail:
+                why += ": " + detail
+        if why is not None:
+            ctx.log("held-objects", repo, "note", reason=("%s: %s" % (repo, why))[:500])
+            continue
+        for line in r.stdout.splitlines():
+            line = line.strip()
+            if len(line) == 40:
+                try:
+                    held.add(bytes.fromhex(line))
+                except ValueError:
+                    pass
+    ctx.held_ids = held
+    return held
+
+
+def rebuilt(rel, seen, top):
+    """True for a __pycache__ .pyc whose header still matches its source.
+
+    The header's timestamp and size words must equal the source, or a hash-based
+    pyc's source must not be empty. A short or unreadable pyc is saved.
+    """
+    parts = rel.split(os.sep)
+    if len(parts) < 2 or parts[-2] != "__pycache__" or not parts[-1].endswith(".pyc"):
+        return False
+    source = os.path.join(*(parts[:-2] + [parts[-1].split(".", 1)[0] + ".py"]))
+    if source not in seen:
+        return False
+    try:
+        with open(os.path.join(top, rel), "rb") as fh:
+            header = fh.read(16)
+        st = os.lstat(os.path.join(top, source))
+    except OSError:
+        return False
+    if len(header) < 16 or not stat.S_ISREG(st.st_mode):
+        return False
+    flags = int.from_bytes(header[4:8], "little")
+    if flags & 1:
+        return st.st_size > 0
+    if flags != 0:
+        return False
+    mtime = int.from_bytes(header[8:12], "little")
+    size = int.from_bytes(header[12:16], "little")
+    return (mtime == (int(st.st_mtime) & 0xffffffff)
+            and size == (st.st_size & 0xffffffff))
+
+
+def prove(ctx, top, own_tree=False):
+    """(seen, save): every entry under top, and the entries no remote holds.
+
+    The 47355e15b caller's shape. prove_named() carries the third value; this
+    drops it. With own_tree=True the proof answers for the files on disk only.
+    It does not answer for the index, for a detached HEAD commit, or for what
+    the tree's own git dir holds (reflog, rebase state). The caller saves those
+    to a ref and a bundle first.
+    """
+    seen, save, _names = prove_named(ctx, top, own_tree=own_tree)
+    return seen, save
+
+
+def prove_named(ctx, top, own_tree=False, archived=()):
+    """(seen, save, names): every entry under top, what no remote or archive
+    holds, and a name for every entry that is not in save.
+
+    A rebuilt .pyc and a unix socket need no save. A file over REMOTE_MAX_BYTES
+    is not hashed and counts as not held. A secret file no remote holds is never
+    archived: it keeps the whole folder. As soon as the running save size passes
+    SAVE_MAX_BYTES the whole folder stays: one save may not fill the disk it is
+    meant to free. names holds a 40 hex content id for a held or archived entry,
+    "rebuilt" for a .pyc, and "socket" for a socket.
+
+    With own_tree=True the proof answers for the files on disk only. It does not
+    answer for the index, for a detached HEAD commit, or for what the tree's own
+    git dir holds (reflog, rebase state). The caller saves those to a ref and a
+    bundle first.
+    """
+    seen = entries(top, ctx, own_tree=own_tree)
+    held = held_objects(ctx)
+    archived = set(archived or ())
+    save = {}
+    names = {}
+    size = 0
+    for rel in sorted(seen):
+        st = seen[rel]
+        if rebuilt(rel, seen, top):
+            names[rel] = "rebuilt"
+            continue
+        if stat.S_ISSOCK(st.st_mode):
+            names[rel] = "socket"
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_size > REMOTE_MAX_BYTES:
+            # GitHub accepts no file over 100 MB, so no remote ref can hold it.
+            cid = None
+        else:
+            cid = content_id(os.path.join(top, rel), st)
+            if cid is not None and (cid in held or cid in archived):
+                names[rel] = cid.hex()
+                continue
+        if not stat.S_ISLNK(st.st_mode) and is_secret(rel):
+            raise Kept("skip-secret",
+                       "%s is a secret file no remote holds; it is never archived" % rel)
+        save[rel] = cid
+        size += st.st_size
+        if size > SAVE_MAX_BYTES:
+            raise Kept("skip-too-large-to-save",
+                       "%d files no remote holds, %.1f MB, over the %g MB a save may take"
+                       % (len(save), size / (1024.0 * 1024.0),
+                          SAVE_MAX_BYTES / (1024.0 * 1024.0)))
+    return seen, save, names
+
+
+def _same_entry(a, b, ignore_hardlink_ctime=False):
+    if (a.st_mode, a.st_size, a.st_mtime_ns, a.st_ino) != (b.st_mode, b.st_size, b.st_mtime_ns, b.st_ino):
+        return False
+    if a.st_ctime_ns == b.st_ctime_ns:
+        return True
+    return ignore_hardlink_ctime and a.st_nlink > 1
+
+
+def save_dir(ctx, top):
+    """Where a save goes. Tests set JANITOR_HOME, so the store is a folder in the
+    throwaway home. Otherwise it is the reaper's own salvage target."""
+    if os.environ.get("JANITOR_HOME"):
+        dest = os.path.join(ctx.home, ".local", "state", "kipi", "worktree-salvage")
+        try:
+            os.makedirs(dest, exist_ok=True)
+        except OSError as e:
+            raise Kept("skip-unsaved", "cannot create salvage store %s: %s" % (dest, e))
+        return dest
+    if ctx.salvage_store is None:
+        # _salvage_target memoizes its write probe in cfg. That probe can take 15
+        # seconds, so a fresh cfg per folder would repeat it for every folder.
+        try:
+            _mod, reaper = _fleet_floor()
+            cfg = reaper.load_config()
+        except Exception as e:
+            raise Kept("skip-unsaved", "cannot find the salvage store: %s" % e)
+        ctx.salvage_store = (reaper, cfg)
+    reaper, cfg = ctx.salvage_store
+    try:
+        dest, why = reaper._salvage_target(cfg, top)
+    except Exception as e:
+        raise Kept("skip-unsaved", "cannot find the salvage store: %s" % e)
+    if not dest:
+        raise Kept("skip-unsaved", why)
+    return dest
+
+
+def _tar_name(top, save, prefix="scratch"):
+    tail = top[-120:].replace("/", "_")
+    digest = hashlib.sha1()
+    digest.update(os.fsencode(top))
+    for rel in sorted(save):
+        cid = save[rel]
+        digest.update(b"\0" + os.fsencode(rel) + b"\0")
+        digest.update(b"none" if cid is None else cid.hex().encode("ascii"))
+    return "%s__%s-%s.tar.gz" % (prefix, tail, digest.hexdigest()[:16])
+
+
+def _tar_readback(path):
+    """{member name: content id} read back from a salvage tar. A hard link or a
+    directory is None: a save holds each entry's own content and no folders."""
+    out = {}
+    with tarfile.open(path, "r:gz") as tf:
+        for member in tf.getmembers():
+            if member.isfile():
+                fh = tf.extractfile(member)
+                out[member.name] = _blob_id(fh.read() if fh is not None else b"")
+            elif member.issym():
+                out[member.name] = _blob_id(os.fsencode(member.linkname))
+            else:
+                out[member.name] = None
+    return out
+
+
+def _listing_name(seen):
+    """The listing member's name, moved off a tree entry of the same name."""
+    stem = LISTING[:-len(".tsv")]
+    name = LISTING
+    while name in seen:
+        stem += "_"
+        name = stem + ".tsv"
+    return name
+
+
+def _listing_bytes(names):
+    """One "<id or word>\t<json-escaped rel>" line per entry not in save."""
+    return "".join("%s\t%s\n" % (names[rel], json.dumps(rel))
+                   for rel in sorted(names)).encode("utf-8")
+
+
+def _is_listing_member(name):
+    return re.match(r"^\.kipi-names_*\.tsv$", name) is not None
+
+
+def _save_plus_listing(readback, save):
+    """True when readback is exactly save plus one regular listing member."""
+    if not set(save).issubset(readback):
+        return False
+    if any(readback[rel] != cid for rel, cid in save.items()):
+        return False
+    extra = set(readback) - set(save)
+    if len(extra) != 1:
+        return False
+    name = next(iter(extra))
+    return _is_listing_member(name) and readback[name] is not None
+
+
+def _drop_stale_parts(dest):
+    """Unlink scratch parts a killed run left over a day ago.
+
+    They are never a save: the folder is deleted only after the rename.
+    """
+    try:
+        names = os.listdir(dest)
+    except OSError as e:
+        raise Kept("skip-unsaved", "cannot list salvage store %s: %s" % (dest, e))
+    cutoff = time.time() - DAY
+    for name in names:
+        if not (name.startswith("scratch__") and name.endswith(".part")):
+            continue
+        full = os.path.join(dest, name)
+        try:
+            st = os.lstat(full)
+            if stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff:
+                os.unlink(full)
+        except OSError:
+            pass
+
+
+def _check_save_share(dest, top, seen, save):
+    """On the folder's own device, the scratch tars and their parts in the
+    shared store may not take more than SAVE_SHARE_BYTES. Other names in that
+    store are not ours."""
+    try:
+        if os.stat(dest).st_dev != os.stat(top).st_dev:
+            return
+        used = 0
+        for name in os.listdir(dest):
+            if not (name.startswith("scratch__")
+                    and (name.endswith(".tar.gz") or name.endswith(".part"))):
+                continue
+            full = os.path.join(dest, name)
+            if os.path.isfile(full):
+                used += os.path.getsize(full)
+    except OSError as e:
+        raise Kept("skip-unsaved", "cannot measure salvage store %s: %s" % (dest, e))
+    raw = sum(seen[rel].st_size for rel in save)
+    if used + raw > SAVE_SHARE_BYTES:
+        raise Kept("skip-unsaved",
+                   "scratch saves hold %.1f MB of the %g MB they may take in %s"
+                   % ((used + raw) / (1024.0 * 1024.0),
+                      SAVE_SHARE_BYTES / (1024.0 * 1024.0), dest))
+
+
+def _write_new_tar(top, save, final, listing_name=None, listing_data=b""):
+    part = "%s.%d-%s.part" % (final, os.getpid(), uuid.uuid4().hex[:8])
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(part, flags, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            os.close(fd)
+            raise
+        with os.fdopen(fd, "wb") as raw:
+            with tarfile.open(fileobj=raw, mode="w:gz") as tf:
+                if listing_name is not None:
+                    info = tarfile.TarInfo(listing_name)
+                    info.size = len(listing_data)
+                    info.mode = 0o600
+                    info.mtime = 0
+                    tf.addfile(info, io.BytesIO(listing_data))
+                for rel in sorted(save):
+                    tf.add(os.path.join(top, rel), arcname=rel, recursive=False)
+                    # Two names of one inode are two saves, so either one can
+                    # be restored alone.
+                    tf.inodes.clear()
+            raw.flush()
+            os.fsync(raw.fileno())
+        expected = dict(save)
+        if listing_name is not None:
+            expected[listing_name] = _blob_id(listing_data)
+        if _tar_readback(part) != expected:
+            raise Kept("skip-unsaved", "the salvage tar does not read back what was proven")
+        os.rename(part, final)
+    except Kept:
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+        raise
+    except (OSError, tarfile.TarError) as e:
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+        raise Kept("skip-unsaved", "cannot write salvage tar %s: %s" % (final, e))
+
+
+def save_proven(ctx, top, seen, save, prefix="scratch", names=None):
+    """Write exactly what prove() marked and return the tar path.
+
+    With names=None the tar holds exactly save, as in 47355e15b. A names dict,
+    even an empty one, adds the listing member. An existing tar is accepted
+    when it holds exactly save or save plus one listing member. An empty save
+    needs no tar and returns None. A non-scratch prefix is the reaper's own
+    archive, so it does not count against the janitor's scratch share. Finished
+    tars already in the store are left alone; only a stale scratch part is
+    dropped.
+    """
+    if not save:
+        return None
+    for rel in save:
+        if not os.path.islink(os.path.join(top, rel)) and is_secret(rel):
+            raise Kept("skip-secret",
+                       "%s is a secret file no remote holds; it is never archived" % rel)
+    dest = save_dir(ctx, top)
+    final = os.path.join(dest, _tar_name(top, save) if prefix == "scratch"
+                         else _tar_name(top, save, prefix))
+    if os.path.lexists(final):
+        try:
+            existing = _tar_readback(final)
+        except Exception as e:
+            raise Kept("skip-unsaved", "cannot read existing salvage tar %s: %s" % (final, e))
+        if existing != save and not _save_plus_listing(existing, save):
+            raise Kept("skip-unsaved",
+                       "existing salvage tar %s does not read back what was proven" % final)
+        return final
+    if prefix == "scratch":
+        _drop_stale_parts(dest)
+        _check_save_share(dest, top, seen, save)
+    if names is None:
+        _write_new_tar(top, save, final)
+    else:
+        _write_new_tar(top, save, final, _listing_name(seen), _listing_bytes(names))
+    return final
+
+
+def check_unchanged(ctx, top, seen, own_tree=False):
+    """Raise Kept skip-changed if any entry is not exactly what was proven."""
+    now = entries(top, ctx) if not own_tree else entries(top, ctx, own_tree=True)
+    if set(now) != set(seen) or any(not _same_entry(seen[rel], now[rel]) for rel in seen):
+        raise Kept("skip-changed", "the folder changed after it was proven")
+
+
+def delete_proven(top, seen):
+    """Unlink the proven entries, checking each one again, then rmdir folders.
+
+    A top-level .git goes last: if a later entry has changed, the tree is still
+    a repository git can read.
+    """
+    for rel in sorted(seen, key=lambda rel: (rel == ".git", rel)):
+        full = os.path.join(top, rel)
+        try:
+            st = os.lstat(full)
+        except OSError as e:
+            if e.errno == errno.ENOENT:
+                raise Kept("skip-changed", "%s vanished before it was unlinked" % rel)
+            raise Kept("skip-unreadable", "cannot lstat %s: %s" % (full, e))
+        if not _same_entry(seen[rel], st, ignore_hardlink_ctime=True):
+            raise Kept("skip-changed", "%s changed before it was unlinked" % rel)
+        os.unlink(full)
+    for root, _dirs, _files in os.walk(top, topdown=False, followlinks=False):
+        try:
+            os.rmdir(root)
+        except OSError as e:
+            if e.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                raise Kept("skip-changed", "%s is not empty" % root)
+            if e.errno == errno.ENOENT:
+                continue
+            raise
+
+
+def save_and_delete(ctx, rule, top, seen, save, names=None):
+    """The janitor's order: save, log, gate again, prove unchanged, delete."""
+    final = save_proven(ctx, top, seen, save, names=names)
+    if final is not None:
+        ctx.log(rule.name, top, "saved", reason=final)
+    # A session can have ended at prove() time and come back while the tar was
+    # written. Re-read liveness before the gate decides.
+    ctx._sessions = False
+    ctx._short_live_ids = None
+    if rule.gate is not None:
+        verdict = rule.gate(ctx, top)
+        if verdict is not None:
+            raise Kept(verdict[0], verdict[1])
+    if getattr(rule, "archived", None):
+        fresh = _fresh_archive_ids(ctx, top)
+        held = held_objects(ctx)
+        archive_only = []
+        for rel in sorted(names or {}):
+            value = names[rel]
+            if not isinstance(value, str) or len(value) != 40:
+                continue
+            try:
+                cid = bytes.fromhex(value)
+            except ValueError:
+                continue
+            if cid not in held:
+                archive_only.append((rel, cid))
+        for rel, cid in archive_only:
+            if cid not in fresh:
+                raise Kept("skip-unsaved",
+                           "the reaper's archive no longer reads back: %s" % rel)
+    check_unchanged(ctx, top, seen)
+    delete_proven(top, seen)
+
+
+def released_scratch_gate(ctx, path):
+    """scratch-released: a regular marker, and nothing written after it. The
+    session rule keeps a live session's whole scratchpad, so the lane that owns
+    a folder says it is done with the marker."""
+    try:
+        marker = os.path.join(path, ".scratch-released")
+        st = os.lstat(marker)
+    except OSError:
+        return ("skip-unreleased", "no .scratch-released marker")
+    if not stat.S_ISREG(st.st_mode):
+        return ("skip-unreleased", ".scratch-released is not a regular file")
+    try:
+        seen = entries(path, ctx)
+    except Kept as kept:
+        return (kept.tag, kept.reason)
+    for rel, entry in seen.items():
+        if rel != ".scratch-released" and entry.st_ctime_ns > st.st_ctime_ns:
+            return ("skip-written-after-release",
+                    "%s was written after the release marker" % rel)
     return None
 
 
@@ -907,7 +1661,7 @@ RULES = [
     # up in the open-file census; one it merely remembers the path of and
     # revisits after a day is the accepted residual.
     Rule("tmp-mkdtemp", ["{TMP}/T"], match=r"^tmp[a-z0-9_]{6,}$", min_age_days=1,
-         floor_min_age_days=2.0 / 24, gate=registered_worktree_gate, unlock=UNLOCK_NO_GIT,
+         floor_min_age_days=2.0 / 24, gate=keep_git_gate, unlock=UNLOCK_NO_GIT,
          note="python tempfile.mkdtemp leak; 2026-09-10 burst: 8,776 dirs, 16.7 GB"),
     Rule("tmp-pymp", ["{TMP}/T"], match=r"^pymp-", min_age_days=1,
          note="multiprocessing temp dirs left by killed workers"),
@@ -925,6 +1679,22 @@ RULES = [
     Rule("opencode-tmp", ["{TMP}/T/opencode"], kind="any", min_age_days=OPENCODE_TMP_DAYS,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=opencode_tmp_gate, unlock=UNLOCK_NO_GIT,
          note="ASK-7790: scratch of finished OpenCode builds"),
+    # ASK-7790 (2026-12-22): /private/tmp held 5.8 GB of idle ticket folders and
+    # 0.8 GB of pytest runs that no rule looked at. These rules delete only what
+    # the proof found recoverable; unreadable stays unreadable.
+    Rule("systmp-ticket-scratch", ["{SYSTMP}", "{SYSTMP}/opencode"], kind="dir",
+         match=TICKET_SCRATCH_RE, min_age_days=OPENCODE_TMP_DAYS,
+         floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=new_copy_gate,
+         proven=True,
+         note="ASK-7790: idle ticket-named scratch; proof saves what no remote holds"),
+    Rule("systmp-pytest", ["{SYSTMP}/pytest-of-*"], kind="dir",
+         match=r"^pytest-[0-9]+$", min_age_days=1,
+         floor_min_age_days=LOW_DISK_IDLE_DAYS, proven=True,
+         note="ASK-7790: idle pytest runs under /private/tmp"),
+    Rule("scratch-released", ["{CLAUDETMP}/*/*/scratchpad"], min_age_days=0,
+         gate=released_scratch_gate, proven=True,
+         note="ASK-7790: a lane marks its scratchpad folder done with .scratch-released"),
+
     # ORDER MATTERS (codex review, PR 841): this must run before tmp-mktemp-shell. That rule
     # matches the same dirs at 7 days and rmtrees them without pruning the repo
     # registration behind wt/, which leaves a stale .git/worktrees entry.
@@ -986,8 +1756,10 @@ RULES = [
     # session's work might not be finished. So this class logs what it would free
     # and deletes nothing until "session_scratch_apply": true in disk-janitor.json.
     Rule("claude-session-scratch", ["{CLAUDETMP}/*/*"], match=r"^scratchpad$", min_age_days=0.25,
-         parent_match=UUID_RE, gate=session_ended_gate, apply_switch="session_scratch_apply",
+         parent_match=SESSION_PARENT_RE, gate=session_ended_gate, apply_switch="session_scratch_apply",
+         proven=True,
          note="ASK-4228: scratch of ended Claude sessions; 7.8 GB on 2026-11-09"),
+
     Rule("docker-install-leftover", ["{HOME}/Library/Application Support/com.docker.install"],
          match=r"^in_progress$", min_age_days=1),
     Rule("npx-cache", ["{HOME}/.npm/_npx"], min_age_days=30),
@@ -996,6 +1768,7 @@ RULES = [
     Rule("reaper-orphans", ["{HOME}/.config/kipi/review-trees", "{HOME}/.config/kipi/worktrees",
                             "{CLAUDETMP}/*/*", "{CLAUDETMP}/*/*/scratchpad", "{SYSTMP}"],
          min_age_days=0, gate=orphan_archived_gate, listed=orphan_manifest_trees,
+         proven=True, archived=orphan_archived_ids,
          note="ASK-7790: trees git has lost, archived and recorded by worktree-reaper.py"),
 ]
 
@@ -1019,23 +1792,70 @@ def _log_path(home):
     return os.environ.get("JANITOR_LOG") or os.path.join(_kipi_dir(home), "disk-janitor.log")
 
 
-class Ctx(object):
+def _path_key(path):
+    """The one casefolded real path used for liveness comparisons on macOS."""
+    return os.path.realpath(path).casefold()
+
+
+# Stable proof API used by worktree-reaper.py (it loads this file by path):
+#   Proof
+#   Kept
+#   is_secret
+#   entries
+#   content_id
+#   held_objects
+#   prove
+#   prove_named
+#   save_dir
+#   save_proven
+#   check_unchanged
+#   delete_proven
+# These names take only Proof and never depend on Rule, ctx.bump, ctx._sessions
+# or any other Ctx-only attribute.
+def _noop_log(rule, path, action, nbytes=0, reason="", tag=""):
+    pass
+
+
+class Proof(object):
+    """The small context the proof API takes.
+
+    home defaults to _home(). fleet_repos and held_ids are per-run caches.
+    salvage_store is None or (module with _salvage_target, its cfg). log is a
+    callable with Ctx.log's signature; None means do nothing.
+
+    With own_tree=True the proof answers for the files on disk only. It does not
+    answer for the index, for a detached HEAD commit, or for what the tree's own
+    git dir holds (reflog, rebase state). The caller saves those to a ref and a
+    bundle first.
+    """
+
+    def __init__(self, home=None, log=None, salvage_store=None):
+        self.home = _home() if home is None else home
+        self.fleet_repos = None
+        self.held_ids = None
+        self.salvage_store = salvage_store
+        self.kept_git = []
+        self.unsaved = []
+        self.log = _noop_log if log is None else log
+
+
+class Ctx(Proof):
     def __init__(self, mode, rules, trigger="run"):
         self.mode = mode                                    # "dry" | "apply"
         self.rules = rules
         self.trigger = trigger                              # "run" | "floor"
         self.now = _now()
-        self.home = _home()
+        super(Ctx, self).__init__(_home(), log=self.log)
         self.tmp = os.path.realpath(os.environ.get("JANITOR_TMPBASE") or _darwin_tmp_base())
         self.claudetmp = os.path.realpath(os.environ.get("JANITOR_CLAUDETMP")
                                           or "/tmp/claude-%d" % os.getuid())
-        # ASK-7790: /private/tmp, for the reaper-orphans rule only. No other rule
-        # names a {SYSTMP} parent, and that rule deletes only a folder the reaper
-        # has archived and recorded.
+        # ASK-7790: /private/tmp. reaper-orphans deletes only a folder the reaper
+        # has archived and recorded; the two systmp rules carry their own gates.
         self.systmp = os.path.realpath(os.environ.get("JANITOR_SYSTMP") or "/private/tmp")
         self.roots = [self.home, self.tmp, self.claudetmp, self.systmp]
-        # The one root that may itself be a rule's parent: reaper-orphans lists
-        # /private/tmp's direct children. Every other parent sits under a root.
+        # /private/tmp may itself be a parent: reaper-orphans and
+        # systmp-ticket-scratch list its direct children. Every other parent
+        # sits under a root.
         self.parent_roots = {self.systmp}
         self.log_path = _log_path(self.home)
         self.run_id = uuid.uuid4().hex[:8]
@@ -1043,14 +1863,15 @@ class Ctx(object):
         self.live, self.live_ok = _live_census()
         # One set lookup per candidate instead of a scan of the census: the
         # MCP-log rule alone has ~43k candidates and the census ~16k paths.
-        self.live_set = set(self.live)
+        self.live_set = set(_path_key(p) for p in self.live)
         self.live_ancestors = set()
         for held in self.live:
-            d = os.path.dirname(held)
+            d = os.path.dirname(_path_key(held))
             while d and d not in self.live_ancestors and d != os.path.dirname(d):
                 self.live_ancestors.add(d)
                 d = os.path.dirname(d)
         self._sessions = False  # not computed yet; None = unknown
+        self._short_live_ids = None
         self.session_err = ""
         self.pr_cache = {}
         self._procs = False     # not read yet; None = unknown
@@ -1062,7 +1883,6 @@ class Ctx(object):
         self.report_bytes = {}  # rule -> bytes a report-only rule would free
         self.errors = 0
         self.failed = {}        # path -> reason, each delete that failed in this run
-        self.kept_git = []      # "path: why", what only git keeps in the temp folder
         self.prune_repos = set()
         self.targets = []       # (rule, path, bytes) planned or deleted
 
@@ -1080,8 +1900,10 @@ class Ctx(object):
 
     def is_live(self, real):
         """The census rule from before ASK-4228, as set lookups: held == real, or
-        held is under real."""
-        return real in self.live_set or real in self.live_ancestors
+        held is under real. macOS keeps the spelling from the caller, so both
+        sides are casefolded."""
+        key = _path_key(real)
+        return key in self.live_set or key in self.live_ancestors
 
     def switch_on(self, name):
         return self.config.get(name) is True
@@ -1173,11 +1995,13 @@ class Ctx(object):
         self.pr_cache[key] = state
         return state
 
-    def log(self, rule, path, action, nbytes=0, reason=""):
+    def log(self, rule, path, action, nbytes=0, reason="", tag=""):
         rec = {"ts": _iso(time.time()), "run": self.run_id, "mode": self.mode,
                "rule": rule, "path": path, "action": action, "bytes": nbytes}
         if reason:
             rec["reason"] = reason
+        if tag:
+            rec["tag"] = tag
         _append_json(self.log_path, rec)
 
 
@@ -1463,12 +2287,21 @@ def consider(ctx, rule, parent, path):
             ctx.bump(rule.name, verdict[0])
             ctx.log(rule.name, path, "skip", reason=verdict[1])
             return "skip"
-    if is_dir and rule.unlock == UNLOCK_NO_GIT:
+    if is_dir and rule.unlock == UNLOCK_NO_GIT and not rule.proven:
         verdict = unlock_unless_git(ctx, path, min_age)
         if verdict is not None:
             ctx.bump(rule.name, verdict[0])
             ctx.log(rule.name, path, "skip", reason=verdict[1])
             return "skip"
+    seen, save, names, save_bytes = None, {}, {}, 0
+    if rule.proven:
+        try:
+            archived = rule.archived(ctx, path) if getattr(rule, "archived", None) else ()
+            seen, save, names = prove_named(ctx, path, archived=archived or ())
+        except Kept as kept:
+            _log_kept(ctx, rule, path, kept)
+            return "skip"
+        save_bytes = sum(seen[rel].st_size for rel in save)
     nbytes = tree_bytes(path)
     # The founder asked for a tracker of what can be cleaned (2026-11-18). A clone
     # that shares the app's blocks would show 1.5 GB each that no delete frees, so
@@ -1477,7 +2310,7 @@ def consider(ctx, rule, parent, path):
     if shared:
         ctx.shared_bytes[rule.name] = ctx.shared_bytes.get(rule.name, 0) + nbytes
         nbytes_du, nbytes = nbytes, 0
-    repo = parent_repo_of_worktree(path) if is_dir else None
+    repo = parent_repo_of_worktree(path) if is_dir and not rule.proven else None
     if is_dir and rule.wt_child:
         repo = parent_repo_of_worktree(os.path.join(path, rule.wt_child))
     if rule.apply_switch and not ctx.switch_on(rule.apply_switch):
@@ -1492,15 +2325,30 @@ def consider(ctx, rule, parent, path):
     if ctx.mode != "apply":
         ctx.bump(rule.name, "delete", nbytes)
         ctx.targets.append((rule.name, path, nbytes))
-        ctx.log(rule.name, path, "would-delete", nbytes, reason="%.1fd old%s" % (
-            age_days, "; shares the app's blocks, %.2f GB du, ~0 freed" % (nbytes_du / GB) if shared else ""))
+        reason = "%.1fd old%s" % (
+            age_days, "; shares the app's blocks, %.2f GB du, ~0 freed" % (nbytes_du / GB) if shared else "")
+        if rule.proven:
+            reason += "; saves %d files (%.2f MB) first" % (
+                len(save), save_bytes / (1024.0 * 1024.0))
+        ctx.log(rule.name, path, "would-delete", nbytes, reason=reason)
         return "would-delete"
     errors = []
 
     def onerror(fn, p, exc):
         errors.append("%s: %s" % (p, exc[1]))
 
-    if is_dir:
+    if is_dir and rule.proven:
+        try:
+            save_and_delete(ctx, rule, path, seen, save, names)
+        except Kept as kept:
+            _log_kept(ctx, rule, path, kept)
+            return "skip"
+        except OSError as e:
+            ctx.fail(rule.name, path, str(e))
+            ctx.bump(rule.name, "error")
+            ctx.log(rule.name, path, "error", nbytes, reason=str(e)[:500])
+            return "error"
+    elif is_dir:
         if rule.unlock is True:
             _unlock_tree(path)
         shutil.rmtree(path, onerror=onerror)
@@ -1545,8 +2393,8 @@ def needs_census(ctx, rule):
     min_age = rule.min_age_days
     if ctx.trigger == "floor" and rule.floor_min_age_days is not None:
         min_age = rule.floor_min_age_days
-    # registered_worktree_gate reads git, not liveness; the day-old rule still runs blind.
-    return min_age < 1.0 or rule.gate not in (None, registered_worktree_gate)
+    # keep_git_gate reads git, not liveness; the day-old rule still runs blind.
+    return min_age < 1.0 or rule.gate not in (None, keep_git_gate)
 
 
 def run_rule(ctx, rule):
@@ -1554,7 +2402,21 @@ def run_rule(ctx, rule):
         ctx.bump(rule.name, "skip-census-unknown")
         ctx.log(rule.name, "", "skip", reason="the lsof census failed and this rule needs it")
         return
-    for parent in expand_parents(ctx, rule):
+    wanted = rule.listed(ctx) if rule.listed is not None else None
+    parents = expand_parents(ctx, rule)
+    if wanted is not None:
+        # ASK-7790: an orphan can be anywhere, and the reaper's manifest says
+        # where. Walk each recorded tree's parent too, not only the five
+        # configured ones. consider() still refuses one outside the roots.
+        seen = set(os.path.realpath(p) for p in parents)
+        for tree in sorted(wanted):
+            parent = os.path.dirname(tree)
+            real = os.path.realpath(parent)
+            if real in seen or not os.path.isdir(parent) or os.path.islink(parent):
+                continue
+            seen.add(real)
+            parents.append(parent)
+    for parent in parents:
         if rule.recursive:
             for root, dirs, files in os.walk(parent, followlinks=False):
                 for name in files:
@@ -1564,8 +2426,7 @@ def run_rule(ctx, rule):
             entries = sorted(os.listdir(parent))
         except OSError:
             continue
-        if rule.listed is not None:
-            wanted = rule.listed(ctx)
+        if wanted is not None:
             entries = [n for n in entries if os.path.realpath(os.path.join(parent, n)) in wanted]
         for name in entries:
             consider(ctx, rule, parent, os.path.join(parent, name))
@@ -1634,7 +2495,7 @@ def _opencode_db_open(ctx, db):
     if not ctx.live_ok:
         return None
     real = os.path.realpath(db)
-    return any(p in ctx.live_set for p in (real, real + "-wal", real + "-shm"))
+    return any(_path_key(p) in ctx.live_set for p in (real, real + "-wal", real + "-shm"))
 
 
 def opencode_event_trim(ctx):
@@ -1937,6 +2798,12 @@ def floor_check(args, rules):
         lock.close()
 
 
+def _summary_kept(label, entries):
+    more = len(entries) - 3
+    return "; %s: %d (%s%s)" % (label, len(entries), "; ".join(entries[:3]),
+                                "; %d more in the log" % more if more > 0 else "")
+
+
 def run_janitor(mode, rules, args, trigger="run"):
     ctx = Ctx(mode, rules, trigger)
     before = free_gb(ctx.home)
@@ -1954,7 +2821,8 @@ def run_janitor(mode, rules, args, trigger="run"):
     summary = {"run": ctx.run_id, "mode": ctx.mode, "trigger": ctx.trigger,
                "free_gb_before": round(before, 2),
                "free_gb_after": round(after, 2), "targets": n_delete, "kept_git": ctx.kept_git,
-               "bytes": total_bytes, "errors": ctx.errors, "rules": ctx.counts,
+               "unsaved": ctx.unsaved, "bytes": total_bytes, "errors": ctx.errors,
+               "rules": ctx.counts,
                "report_only_targets": n_report, "report_only_bytes": ctx.report_bytes,
                "shared_bytes_not_freed": ctx.shared_bytes, "opencode": oc_line}
     cause = ""
@@ -1968,9 +2836,9 @@ def run_janitor(mode, rules, args, trigger="run"):
     if ctx.errors:
         tail += "; %d delete errors" % ctx.errors
     if ctx.kept_git:
-        more = len(ctx.kept_git) - 3
-        tail += "; kept for git: %d (%s%s)" % (len(ctx.kept_git), "; ".join(ctx.kept_git[:3]),
-                                              "; %d more in the log" % more if more > 0 else "")
+        tail += _summary_kept("kept for git", ctx.kept_git)
+    if ctx.unsaved:
+        tail += _summary_kept("not saved, so kept", ctx.unsaved)
 
     if args.json:
         print(json.dumps(summary, indent=2, sort_keys=True))

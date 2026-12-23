@@ -16,6 +16,9 @@ The resolver looks only inside this repo (plugins/*/commands, plugins/*/skills,
 in KNOWN_DEAD were already dead when this test landed. They are held, not
 accepted: spillover sp-73cb3caa owns them, and test_known_dead_is_still_dead
 fails the day one of them resolves, so the list can only shrink.
+
+RULE-2026-12-22-CMDLIST: this test is the enforcer CLAUDE.md's "## Commands" names. The
+rule gate reverted that section in every main checkout while it named none (ASK-6093).
 """
 from __future__ import annotations
 

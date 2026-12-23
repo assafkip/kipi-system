@@ -23,13 +23,14 @@ required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py
   - python3 -m pytest -q plugins/kipi-dsse/scripts/test_work_order.py
   - python3 -m pytest -q plugins/kipi-core/skills/rca/scripts/test_rca_lint.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-19-class-study.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_problem_classes.py"
 gate_lifecycle: regression
-depends_on: [road-04-built-search, road-11-work-order, road-15-close-gate-reports, road-18-waits-rest]
+depends_on: [road-04-built-search, road-11-work-order, road-15-close-gate-reports, road-18-waits-rest, road-27-session-lanes]
 deliverables_count: 10
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-21 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-21 at=2026-12-23T11:58:48Z -->
 
 # A study of a repeated problem ends in a check, and the class is counted again after it
 
@@ -45,7 +46,7 @@ RUN step (the deployed path, output kept): From the pinned checkout, run `proble
 
 Linear ticket: ASK-7785. Size: large.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

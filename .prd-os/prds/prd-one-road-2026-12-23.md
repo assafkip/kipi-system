@@ -7,8 +7,9 @@ updated_at: 2026-12-23T00:34:07Z
 owner: sana
 reviewers: []
 findings_path: .prd-os/findings/prd-one-road-2026-12-23-findings.jsonl
-codex_reviewed_at: 2026-12-23T00:33:50Z
-reviewed_by: kimi-review
+codex_reviewed_at: 2026-12-23T06:59:00Z
+reviewed_by: codex-adversarial
+learning_log: q-system/output/research/ergo-chief-2026-12/findings.md
 ---
 
 # One Road
@@ -44,7 +45,7 @@ Measured on 2026-12-22, over the last 7 days:
 - A cap on spending. The founder ruled that out.
 - Moving founder decisions into code. His rejection of a Chief lesson stays his.
 - Rebuilding old closed work. Only open tickets are cleared (`road-24-old-queue`).
-- Any change to a client repository.
+- Any change to a client repository. The consulting repository is the founder's own. `road-32-mail-gate-rest` is built there.
 - New Linear tickets. Each issue sits under a ticket that exists.
 
 ## The four status words
@@ -52,11 +53,32 @@ Measured on 2026-12-22, over the last 7 days:
 Every report on this build uses these words and no others.
 
 - **PLANNED.** It is in this PRD and in a spec. No code yet.
-- **BUILT.** The code is merged and its tests pass.
+- **BUILT.** The code is finished, its tests pass and its dry run is kept. A report says whether it is merged.
 - **RUN.** A command ran on the deployed path, and its output is kept. The deployed path is the copy the jobs use, not a worktree.
 - **VERIFIED.** The done number was measured on real records after the RUN, and it was met.
 
-An issue closes at VERIFIED only. "Done" without a RUN output is BUILT, and is reported as BUILT.
+"Done" without a RUN output is BUILT, and is reported as BUILT.
+
+### When a spec closes and when a ticket closes
+
+The first text said that an issue closes at VERIFIED only. That could not work. `spec-merge-gate.py` refuses a merge while the spec is open, and VERIFIED needs the merge. So the two are split. **The spec closes at BUILT. The ticket closes at VERIFIED.** This holds for every spec of this plan, also for those whose own last line still has the old words.
+
+The order is part of the rule:
+
+1. The code is finished and its tests pass. The dry run of the RUN step is done, and its output is in the spec. A dry run is the same command on the worktree or on a copy, and it writes nothing outside. A step with no dry form names the test that stands in for it.
+2. `issue_runner.py verify`, then a real issue review with `/issue-review`: a seat with tools reads that commit. The review of the pull request is not a stand-in. It comes after the push.
+3. `issue_runner.py close`. The ticked boxes and the receipt go in one commit.
+4. The last push. The reviewer reads a head that already holds the close.
+5. Nothing is committed after the approval. A close commit changes the spec file, and an approval is carried only over receipt files, so it cancels the approval. It cost pull request 1503 a round.
+6. A review that asks for a change: fix it, `issue_runner.py reopen`, then steps 1 to 4 again, before the next push.
+7. After the merge the RUN step runs on the deployed copy, and its output goes on the ticket. The ticket stays open until then, whatever Linear does at the merge (`road-17-closers-and-switch`).
+
+A spec does not put its RUN step in the field `run_step` until `road-12-road-commands` lands. That field makes the close wait for the merge, and the merge waits for the close. 
+
+**What refuses a close with no dry run today.** The dry run goes in the spec as one line, `DRY RUN exit 0 <the command>`, with its output under it. Each open spec has a last line in `required_checks` that looks for it. `issue_runner.py verify` runs that check, so with no such line it writes no verified receipt, and close refuses. This was run on the real runner in an empty repository on 2026-12-23: with no line, "1 of 2 required_check(s) failed; no verified receipt written"; with the line, verified.
+
+- Limit: the check sees the line, not the run. A line typed by hand passes it. The issue review of step 2 reads the output, and `road-12-road-commands` replaces the check with a sealed record.
+- Not covered: `road-04`, `road-05`, `road-06` and `road-08b`. Their lanes hold changed specs that were loaded before this rule, and a new check would stop them in the middle. For these four nothing refuses the close. Their tickets stay open until the output of the RUN step is on them, and the replay in `road-12-road-commands` lists each closed spec of this plan that has neither a dry line nor a live record.
 
 ## Proposed approach
 
@@ -71,8 +93,8 @@ Each refusal writes one hand-off record and starts the next script in the same c
 | Pick | `linear-worker.sh` through `next_actor()` | One ticket and its next actor | No order, a valid hold, a stopped class | The named script starts. The pick costs no attempt |
 | Build | `linear-worker.sh`, then `fleet-run.sh` | One commit made by code, and the builder's name | A file outside the list, a changed test, no edits | Same model once with the error, next model, then the ladder |
 | Verify | `prd_road.py verify` | The verified receipt for that commit | A test that fails, flickers, runs 0 cases, or stays green with the change undone | The same three attempts |
-| Review | `prd_road.py review` | Three sealed receipts, then the green light | The reviewer is the builder's family, or a critical finding is open | Repair, three rounds, then the ladder |
-| Merge | GitHub auto merge. `pr-owner.py` moves what is stuck | A merge commit | A conflict, a red test, no light | Main is brought in, twice at most, then the ladder |
+| Review | `prd_road.py review` | Three sealed receipts, then the green light | The job needs tools and the seat has none, or a critical finding is open | Repair, three rounds, then the ladder, which finishes on the same pull request |
+| Merge | GitHub auto merge. `pr-owner.py` moves what is stuck | A merge commit | A conflict, a red test, no light, a change that deletes with no deletion review | Main is brought in, twice at most, then the ladder |
 | Close | `prd_road.py close` | Done or Canceled, with a closing receipt | No sealed record, or the live check fails | The station that owns the missing part starts |
 | After close | `problem_classes.py` and `merge-survival.py` | A count per class. The ticket reopens when its problem returns | A class with no check | The class study |
 
@@ -84,7 +106,9 @@ The founder: "each of these tickets will go through Opus building the ticket and
 - **An open weight seat builds.** Ergo first, then Kimi, both through OpenCode on Bedrock. Then the Claude seat. All three get one prompt: edit files, run the ticket's test, stop.
 - **All three are fenced from the receipts.** `scope_hook.py` refuses the receipts folder, the runner and the test file for the Claude seat. The OpenCode plugin refuses the same for Ergo and Kimi.
 - **Code commits, pushes and verifies.** It undoes each changed file in turn, and the test must go red. A model that says "tests pass" proves nothing.
-- **A different family reviews.** Ergo is Amazon, Kimi is Moonshot, Codex is OpenAI, Opus is Anthropic. The builder's family is skipped.
+- **A spec is not an order.** An issue in this plan says what must be true. The order adds the interface and the cases. An open weight seat never builds from a spec alone. Until `road-11-work-order` lands, a seat with tools takes each issue and writes those parts into its spec first.
+- **A change made in a session takes the same road.** It needs the same receipts. `road-34-sessions-join` asks for them, and `pr-owner.py` takes in a change that came another way.
+- **The job decides who reviews.** A change with code, tests, scripts, hooks or config needs tools: Codex on either login, then Opus. A text-only change goes to Kimi, then Ergo. Among the seats that can do the job, another family than the builder's goes first. A change that deletes gets a deletion review first (`road-33-deletes-read-first`).
 
 ### Closing: one gate and 17 paths
 
@@ -92,13 +116,13 @@ The founder: "each of these tickets will go through Opus building the ticket and
 
 | Path | Who closes today | After the road | Issue |
 |---|---|---|---|
-| CP01 | Linear's own link to GitHub marks the ticket at merge | Removed. The team setting is turned off in the same step as the switch, and a sweep covers what is left | `road-15-close-gate-reports` |
-| CP02 | linear-worker.sh, the already done exit | Through the gate, with the already_done receipt | `road-15-close-gate-reports` |
-| CP03 | linear-sync.py done, by hand | Through the gate. It refuses without a receipt | `road-15-close-gate-reports` |
+| CP01 | Linear's own link to GitHub marks the ticket at merge | Removed. The team setting is turned off in the same step as the switch, and a sweep covers what is left. Until then the lane that merged puts the ticket back | `road-17-closers-and-switch` |
+| CP02 | linear-worker.sh, the already done exit | It calls CP03, so the check of `road-36-done-answers-the-open-finding` comes first. Then through the gate | `road-15-close-gate-reports` |
+| CP03 | linear-sync.py done, by hand | It refuses while the newest finding is open (`road-36-done-answers-the-open-finding`). Then through the gate | `road-15-close-gate-reports` |
 | CP04 | linear-sync.py close, by hand | Through the gate, as a cancel with a reason code can check | `road-15-close-gate-reports` |
 | CP05 | A session that uses the Linear connector | Through the gate. The guard hook watches save_issue, UpdateIssue and BulkUpdateIssue | `road-15-close-gate-reports` |
 | CP06 | Chief scripts/live_close_gate.py, hourly | Through the gate. It hands over its live proof and writes no state | `road-16-chief-closers` |
-| CP07 | cap-ladder.py, split and close | Through the gate. A split parent is Canceled as split, never Done | `road-15-close-gate-reports` |
+| CP07 | cap-ladder.py, split and close | Through the gate. A split parent is Canceled as split, never Done. `road-08b` removes split, so only the close is left | `road-15-close-gate-reports` |
 | CP08 | linear-alert-triage.py, nightly alert cancel | Through the gate, as a cancel with a reason from code | `road-17-closers-and-switch` |
 | CP09 | fleet-health-daily.py closes its own alert | Through the gate, with an ok from the same check | `road-17-closers-and-switch` |
 | CP10 | alert-to-linear.py, alert recovered | Through the gate, with an ok from the same check. Silence does not count | `road-17-closers-and-switch` |
@@ -128,7 +152,7 @@ The founder: "we don't do patches, we fix things at the core." The ledger is bui
 | 3 | A study is finished only with a check in code, and the class is counted again after | `road-19-class-study` |
 | 4 | Earlier failed fixes reach the builder as short cards, only when the class match is confident | `road-19-class-study` |
 | 5 | A merged fix is watched for 30 days, with a rate per model | `road-23-follow-up-watch` |
-| 6 | A review ends on green checks with no critical finding. Later rounds read only new commits, in a fresh context | `road-08-review-seats` |
+| 6 | A review ends on green checks with no critical finding. Later rounds read only new commits, in a fresh context | `road-08a-tools-fork` |
 | 7 | The mutation tool runs on changed files and only reports | `road-12-road-commands` |
 | 8 | A limit per run at the filing door, an end date on every silencing rule, and report mode before any automatic close | `road-20-filing-door` |
 
@@ -138,36 +162,51 @@ The number in "After" is the issue number. An issue starts when those are merged
 
 | Issue | Change | Ticket | Size | After | Waits for |
 |---|---|---|---|---|---|
-| `road-01-red-base` | A commit refused by a test already red on clean main is held, not charged | ASK-7814 | medium | nothing | #1482 |
+| `road-01-red-base` | A commit refused by a test already red on clean main is held, not charged | ASK-7814 | medium | 08b | nothing. #1482 is closed, its branch is kept |
 | `road-02-filing-decision` | One decision says whether an alert line may become a ticket | ASK-7789 | large | nothing | #1479 |
 | `road-03-prdos-takes-tickets` | PRD OS accepts real worker tickets and closes them before the merge | ASK-3829 | large | nothing | nothing |
 | `road-04-built-search` | The already-built search finds what the fleet already has | ASK-3829 | medium | nothing | nothing |
 | `road-05-test-selection` | Every test can be chosen by the checks, and shell scripts are parsed by the Mac's own bash | ASK-7804 | medium | nothing | nothing |
 | `road-06-opencode-fence` | The OpenCode safety plugin lives in the repository and the installed copy is checked against it | ASK-3829 | small | nothing | nothing |
-| `road-07-waits-on-evidence` | Waits end on evidence, not on a clock | ASK-7444 | large | 01, 02 | #1489 |
-| `road-08-review-seats` | The reviewer is never the builder's family, and a review ends on green checks with no critical finding | ASK-7844 | large | nothing | #1452, #1488 |
-| `road-09-hold-writer` | One function writes a hold, and it needs a reason, an ending and a next run | ASK-7444 | medium | 03, 07 | nothing |
-| `road-10-pick-asks-classes` | The pick asks the class ledger before it pays, and a stopped class gets its study in that slot | ASK-7785 | medium | 01 | #1432 |
-| `road-11-work-order` | Opus writes a work order for every ticket, and code checks it before a build is paid for | ASK-7867 | large | 01, 02, 03, 04, 09 | nothing |
+| `road-07-waits-on-evidence` | Waits end on evidence, not on a clock | ASK-7444 | large | 01, 02, 08b, 36 | nothing. #1489 is closed, its branch is kept |
+| `road-08a-tools-fork` | A review that needs tools goes to a seat with tools, and a text-only review goes to Kimi or Ergo | ASK-7844 | large | 08b | nothing |
+| `road-08b-cap-keeps-the-work` | The review cap never closes a branch that holds work, and a false finding has an exit | ASK-7844 | large | nothing | nothing |
+| `road-09-hold-writer` | One function writes a hold, and it needs a reason, an ending and a next run | ASK-7444 | medium | 03, 07, 30 | nothing |
+| `road-10-pick-asks-classes` | The pick asks the class ledger before it pays, and a stopped class gets its study in that slot | ASK-7785 | medium | 01, 35, 36b | #1432 |
+| `road-11-work-order` | Opus writes a work order for every ticket, and code checks it before a build is paid for | ASK-7867 | large | 01, 02, 03, 04, 09, 29, 36, 36b | nothing |
 | `road-12-road-commands` | Four road commands run PRD OS for one ticket: open, verify, review, close | ASK-3829 | large | 03, 06, 09, 11 | nothing |
-| `road-13-worker-joins` | The fleet worker opens and verifies every ticket through the road commands | ASK-3829 | large | 08, 10, 12 | nothing |
-| `road-14-one-light` | One script turns the reviewer light green, and only with all three receipts | ASK-3829 | large | 01, 07, 13 | nothing |
-| `road-15-close-gate-reports` | The close gate checks every close and only reports | ASK-3829 | large | 02, 14 | nothing |
+| `road-13-worker-joins` | The fleet worker opens and verifies every ticket through the road commands | ASK-3829 | large | 08a, 08b, 10, 12, 35, 36, 36b | nothing |
+| `road-14-one-light` | One script turns the reviewer light green, and only with all three receipts | ASK-3829 | large | 01, 07, 13, 33, 34, 38 | nothing |
+| `road-15-close-gate-reports` | The close gate checks every close and only reports | ASK-3829 | large | 02, 14, 27, 29, 36, 36b | nothing |
 | `road-16-chief-closers` | Chief's three ticket closers hand their proof to the close gate | ASK-3829 | medium | 15 | nothing |
 | `road-17-closers-and-switch` | The other closers use the gate, then the gate is switched on | ASK-3829 | large | 07, 15, 16, 26 | nothing |
 | `road-18-waits-rest` | The waits that are left: one list of limits, live session marks, file level overlap | ASK-7444 | large | 09, 17 | nothing |
-| `road-19-class-study` | A study of a repeated problem ends in a check, and the class is counted again after it | ASK-7785 | large | 04, 11, 15, 18 | nothing |
+| `road-19-class-study` | A study of a repeated problem ends in a check, and the class is counted again after it | ASK-7785 | large | 04, 11, 15, 18, 27 | nothing |
 | `road-20-filing-door` | The filing door places the class, returns repeats to the old ticket and limits each run | ASK-7789 | medium | 18, 19 | nothing |
-| `road-21-hermetic-tests` | A test cannot use the clock, the network or a live file unless it asks | ASK-7804 | medium | 01, 03 | nothing |
-| `road-22-jobs` | Every job runs from a pinned copy and proves it changed something | ASK-7575 | large | 11, 17 | #1452, #1488, #1492 |
+| `road-21-hermetic-tests` | A test cannot use the clock, the network or a live file unless it asks | ASK-7804 | medium | 01, 03, 29 | nothing |
+| `road-22-jobs` | Every job runs from a pinned copy and proves it changed something | ASK-7575 | large | 11, 17, 31 | #1452. #1488 and #1492 have merged |
 | `road-23-follow-up-watch` | A merged fix is watched for 30 days, and the rate is kept per model | ASK-7785 | small | 13 | nothing |
 | `road-24-old-queue` | Every open ticket ends with an order, a valid hold or a closing receipt | ASK-3829 | medium | 17, 19 | nothing |
 | `road-25-every-change-has-an-actor` | Every open pull request has a script that acts on it next, one from an outsider too | ASK-7444 | small | 07 | nothing |
 | `road-26-three-numbers` | One command counts the three numbers that say whether the road works | ASK-7785 | medium | 15 | nothing |
+| `road-27-session-lanes` | A session starts a lane only with room on the machine and no study owed for its class | ASK-7785 | medium | nothing | nothing |
+| `road-28-rereview-no-tools` | Every change merged on a review without tools is read again by Opus | ASK-7844 | medium | nothing | nothing |
+| `road-29-ask-ledger` | Every ask from the founder is written down the same turn, and a plan with an unplaced ask is not approved | ASK-3829 | large | 03, 27 | nothing |
+| `road-30-learnings-at-close` | A road issue closes with one entry in the learnings document | ASK-3829 | small | 03 | nothing |
+| `road-31-stale-worktrees` | Every finished worktree is removed, and only when every byte in it is held elsewhere | ASK-7790 | large | nothing | #1503 and #1505, which hold its code |
+| `road-32-mail-gate-rest` | What is left of the mail gate: every mailbox is audited, and every sending tool meets the gate | ASK-6991 | medium | nothing | nothing. The consulting repository |
+| `road-33-deletes-read-first` | A change that deletes gets its deletion review first, and auto merge is off until it approves | ASK-3829 | large | 03, 08a, 25, 35 | nothing |
+| `road-34-sessions-join` | A change made in a session gets the same receipts as one made by the fleet | ASK-3829 | medium | 13, 27, 29, 33 | nothing |
+| `road-35-builder-scratch` | Each builder and reviewer run has its own temp folder, which is gone when the run ends, and its output has a size limit | ASK-7790 | medium | 08a | nothing |
+| `road-36-done-answers-the-open-finding` | A ticket is not Done while its newest finding is open | ASK-3829 | small | nothing | nothing |
+| `road-36b-builders-get-the-finding` | Every builder gets the newest finding at the top of its prompt | ASK-3829 | small | 08b, 35, 36 | #1432 |
+| `road-37-chief-plan-watch` | One job in Chief asks every hour whether each point of its plan works on his phone | ASK-7547 | large | nothing | nothing. The Chief repository |
+| `road-38-only-what-he-can-do` | Only what he alone can do reaches him, as one mail when it is ready | ASK-3829 | medium | 04, 11 | nothing |
+| `road-39-approvals-observe` | Claude Approvals watches this repository and only reports | ASK-7788 | small | nothing | nothing |
 
-Four can start now, in parallel, with no shared file: `road-03`, `road-04`, `road-05` and `road-06`. `road-01` and `road-02` are open changes that already move in their own lanes.
+`road-03` is closed. Four are being built: `road-04`, `road-05`, `road-06` and `road-08b-cap-keeps-the-work`. Seven more can start now, in parallel: `road-27-session-lanes`, `road-28-rereview-no-tools`, `road-31-stale-worktrees`, `road-32-mail-gate-rest`, `road-36-done-answers-the-open-finding`, `road-37-chief-plan-watch` and `road-39-approvals-observe`. `road-36-done-answers-the-open-finding` goes first of these: it is small, and it stops a finished fix from being lost behind a false Done. `road-02` is an open change in its own lane. `road-01` and `road-07` are built on kept branches, and `road-08b-cap-keeps-the-work` puts them back.
 
-A script checked this table. Two issues that can run at the same time share no file, and an issue that touches a file in an open change waits for it.
+A script checked this table. Two issues that can run at the same time share no file, with two exceptions. `road-31-stale-worktrees` shares `problem-classes.json` with `road-27-session-lanes` and, later, `road-19-class-study`. `road-02` shares `cap-ladder.py`, `test_cap_ladder_hold_exits.py` and `ticket-producers.json` with `road-08b-cap-keeps-the-work`, and `decisions.md` with `road-08a-tools-fork`. An issue that touches a file in an open change waits for it, except those. Their specs say why, and the one that lands second takes main in.
 
 ### Where every item went
 
@@ -189,15 +228,15 @@ A script checked this table. Two issues that can run at the same time share no f
 | P12 | locked tests and an honest way out | `road-12-road-commands` |
 | P13 | compare with a known good copy | `road-01-red-base` |
 | P14 | green alone is not proof | `road-12-road-commands` |
-| P15 | limit review rounds | `road-08-review-seats` |
+| P15 | limit review rounds | `road-08b-cap-keeps-the-work` |
 | P16 | planner, builder and judge are separate | `road-13-worker-joins` |
-| P17 | two model families | `road-08-review-seats` |
+| P17 | two model families | `road-08a-tools-fork` |
 | P18 | test the study by a prediction | `road-19-class-study` |
 | P19 | prove the fix reaches the cause | `road-19-class-study` |
 | C01 | no owner of the review state | `road-14-one-light` |
 | C02 | a check that was already red | `road-01-red-base` |
 | C03 | paying to learn what a ticket needs | `road-11-work-order` |
-| C04 | callers disagree on which model answers | `road-08-review-seats` |
+| C04 | callers disagree on which model answers | `road-08a-tools-fork` |
 | C05 | waiting for an actor that never comes | `road-09-hold-writer` |
 | C06 | review rounds go in circles | `road-11-work-order` |
 | C07 | a gate before anything can satisfy it | `road-15-close-gate-reports` |
@@ -216,13 +255,13 @@ A script checked this table. Two issues that can run at the same time share no f
 | M3 | rulings held only by text | `road-11-work-order` |
 | M4 | main goes red now and then | `road-05-test-selection` |
 | M5 | fixes slowed by what they fix | `road-18-waits-rest` |
-| M6 | the second reviewer never answers | `road-08-review-seats` |
+| M6 | the second reviewer never answers | `road-08a-tools-fork` |
 | M7 | jobs that collide | `road-19-class-study` |
 | G1 | list every place the problem lives | `road-03-prdos-takes-tickets` |
 | G2 | a hold names what ends it | `road-09-hold-writer` |
 | G3 | test red on main and run what can break | `road-05-test-selection` |
 | G4 | one review record | `road-14-one-light` |
-| G5 | one answer on which model responds | `road-08-review-seats` |
+| G5 | one answer on which model responds | `road-08a-tools-fork` |
 | G6 | tests cannot touch clock, network or live files | `road-21-hermetic-tests` |
 | G7 | Done needs a receipt and a live run | `road-15-close-gate-reports` |
 | G8 | run the test before paying | `road-11-work-order` |
@@ -324,7 +363,114 @@ A script checked this table. Two issues that can run at the same time share no f
 | NC1 | a class closes after 7 days with no symptom | `road-19-class-study` |
 | NC2 | the writer's 2 hour backstop run | `road-11-work-order` |
 | NC3 | the close gate only reports until 20 real receipts | `road-15-close-gate-reports` |
-| NC4 | a high risk ticket with no second seat | `road-08-review-seats` |
+| NC4 | a high risk ticket with no second seat | `road-08a-tools-fork` |
+
+### Added after approval, 2026-12-22
+
+The founder asked for a complete plan. This PRD was approved with 160 items placed. A script then read every line of the program log after the approval that starts with his name. It found nine. The rows with a time are his words. The rows marked found came from the same log, from the study, or from this amendment. Each spec holds the RUN step.
+
+| Id | When (Pacific) | Item | Spec | Done number |
+|---|---|---|---|---|
+| N01 | 5:36 PM | "If we need a model with tools, it should be Opus, and there should be a fork saying, 'Does this need tools? Go to Opus. Does this not need tools? Go to Kimi or the other one.'" | `road-08a-tools-fork` | 425 code reviews by a seat with no tools go to 0 |
+| N02 | 5:53 PM | "Why would reviewer with no tools leave a note? What's the point of that?" | `road-08a-tools-fork` | 0 calls to that seat on a code change |
+| N03 | 5:54 PM | "I just reset my usage on Codex. So you can use Codex. But also, I have two accounts. So ensure that you actually checked the other account." | `road-08a-tools-fork` | `pick` prints both Codex logins first, then Opus |
+| N04 | 5:55 PM | "Have Opus re-review every PR that merged on a no tools approval." | `road-28-rereview-no-tools` | every PR on the list read (277 at the start), and 0 majors on main without a ticket in the queue |
+| N05 | 5:35 PM | "you were just saying that a thing happened 3 times in an afternoon. Isn't that a trigger for a full RCA of why it happened and then a full fix?" | `road-27-session-lanes` | the third lane of a class is refused until its study exists |
+| N06 | 5:57 PM | "Is there a full plan for this? Because I keep adding things to your plan. I just need to make sure that there is a complete plan that is reviewed and actually has all the points that were brought up." | `road-29-ask-ledger` | a plan with 1 unplaced ask is refused |
+| N07 | 5:58 PM | "I wonder how many other points that I asked to add to plans never went in." | `road-29-ask-ledger` | 0 unplaced asks older than one day, after the audit's import |
+| N08 | 5:56 PM | "I also want to continue the learning in the document that we made of how we are using builds with multiple types of models. And I want to combine these new learnings about the tools issue and the other problems. And I want it to continue to compound until we're done building." | `road-30-learnings-at-close` | 10 closes in a row with one entry each |
+| N09 | 5:33 PM | "Okay, I want you to let me know when I should do that." (move the lead to Opus 5.6) | `road-08a-tools-fork` | 1 message, on the day 08a and 03 are both VERIFIED |
+| N10 | found | Three finished changes were closed or stuck: 1482, 1479 and 1489 | `road-08b-cap-keeps-the-work` | 2 of 2 reopened, 8 of 8 children folded. The merges count in issues 01, 02 and 07 |
+| N11 | found | Seven session lanes ran with no load gate, and the load went to 90 | `road-27-session-lanes` | at most 3 session lanes, started under load 15 |
+| N12 | found | The lead's brief sent two lanes to `cap-ladder.py --apply` without reading the next rung | `road-08b-cap-keeps-the-work` | 2 of 2 of those commands refused |
+| N13 | found | This PRD was approved by a seat with no tools | `road-08a-tools-fork` | 1 Codex review of the amended PRD on record, 0 findings pending |
+| N14 | found | The green light does not ask whether the reviewer had tools | `road-14-one-light` | 0 green lights on a code change without tools |
+| N15 | found | Nothing in code forces the RUN step | `road-03-prdos-takes-tickets` | close refuses without a run receipt. Its lane has this in its own spec amendment, not merged yet |
+| N16 | found | New files in a spec are not marked as new | `road-03-prdos-takes-tickets` | an allowed file that is not on disk and not marked new is refused. Same lane amendment |
+| N17 | found | An approved change with a real conflict has no mover | `road-25-every-change-has-an-actor` | 0 open changes without a next actor |
+| N18 | found | Three parts of the waits change were in no split ticket | `road-08b-cap-keeps-the-work` | refold copies the children's comments to the parent |
+| N19 | found | PRD OS cannot amend an approved PRD | `road-29-ask-ledger` | `amend` records the reason, both hashes and the time |
+| N20 | 6:35 PM | "Ensure that the work trees that are stale are continuously getting removed because that's what it's supposed to be doing." A removal needs proof that every byte is held elsewhere | `road-31-stale-worktrees` | 0 finished trees older than 48 hours, 0 removals without a proof |
+| N21 | 6:35 PM | "ensure in code that emails that you send to me don't go through the gate." Built and run the same evening. The audit of all mailboxes, the older settings proposal and the backup logins are left | `road-32-mail-gate-rest` | every mailbox read or named, 0 sending tools outside the gate |
+| N22 | 7:32 PM | "Where are these limits coming from? We never had a 7 gigabyte limit" | `road-27-session-lanes` | 4 of 4 briefs with an invented disk stop refused |
+| N23 | found | A change that deletes gets its adversarial review first, and auto merge is not armed before it | `road-33-deletes-read-first` | 0 changes that delete merge without that review |
+| N24 | found | A fault filed on a ticket the worker skips has no next actor | `road-09-hold-writer` | 0 returned faults with a skipped label. `road-28-rereview-no-tools` does it for its own returns now |
+| N25 | found | At the review cap a small push goes green with no model read | `road-08a-tools-fork` | 0 light lane answers after a model round |
+| N26 | found | A builder run leaves its copies, and its output has no size limit | `road-35-builder-scratch` | 0 folders left after 20 builds |
+| N27 | found | A change made in a session never gets the receipts the light asks for | `road-34-sessions-join` | 10 session changes in a row with all three |
+| N28 | found | The Done guard sees one of the three connector tools that can set Done | `road-15-close-gate-reports` | 3 of 3 tools, on every connector |
+| N29 | found | A spec of this plan is not enough to build from | `road-11-work-order` | every issue not started has a stamped order |
+| N30 | found | The exit for "already done" trusts the agent's text. 3 of 27 closings were false, and a finished fix was lost behind one | `road-36-done-answers-the-open-finding`, and `road-36b-builders-get-the-finding` for the prompt | 3 of 3 false closings refused, 3 of 3 true ones pass |
+| N31 | found | The planned proof of "already done" would have accepted that false claim | `road-11-work-order` | the replay of ASK-7772 is refused |
+| N32 | found | A spec closed at VERIFIED only, the merge needs a closed spec, and VERIFIED needs the merge. A close commit after an approval cancels it | `road-12-road-commands` for the code. The rule above holds for every spec now | 0 close commits after an approval |
+| N33 | found | An approval can count on a head no model has read | `road-14-one-light` | 0 green lights on a head with no model read, the light lane apart |
+| N34 | found | Two right P1 comments by the GitHub Codex bot on 1301 were never read | `road-14-one-light` | 0 merges with a P0 or P1 line comment unanswered |
+| N35 | found | Linear marked ASK-7790 Done twice in one night with work left | `road-17-closers-and-switch` | 0 tickets Done at a merge with no RUN output |
+| N36 | found | The ladder, the worker and pr-owner.py can name each other as the next actor | `road-25-every-change-has-an-actor` | 5 of 5 recorded heads get an actor that accepts |
+| N37 | 12-20, 8:12 PM | "To have a script that tests everything that your chief is supposed to be doing within its plan" | `road-37-chief-plan-watch` | every point has a row, and the bad weeks replay red |
+| N38 | 12-20, 8:02 PM | "it should respond in the same way that Claude Duet responds" | `road-37-chief-plan-watch` | the six points are measured daily on new replies |
+| N39 | 3:39 PM | "Don't come to me with search credit problems if you can find a different avenue." | `road-38-only-what-he-can-do` | 0 messages about search credit with a tool untried |
+| N40 | 4:11 PM | "you'll have to find a way to let me know to come and do it" | `road-38-only-what-he-can-do` | 1 mail for each command, when it is ready |
+| N41 | 4:08 PM | "linear changes you can do on your own. You don't need me." | Left out. No script asks him before a Linear change, so there is no code to change. It is how a session talks, and his own rules say a hook is the wrong tool for that. It is kept as a standing note, and `road-29-ask-ledger` imports it as his ruling | none |
+| N42 | 12-20, 7:33 PM | "dont confirm things tomorrow - everyting needs to be confirmed now" | `road-15-close-gate-reports` | the live run starts in the pass that takes in the merge |
+| N43 | 12-21, 11:34 AM | "did you actually implement the findings for the git work and anthropic docs we found". What is left is ASK-7788 | `road-39-approvals-observe` | 7 days of counts on the ticket |
+| N44 | found | A reviewer's tests and proofs leave their folders behind | `road-35-builder-scratch` | 0 folders left after 20 reviews |
+| N45 | found | Builders and reviewers are never told to keep test files small | `road-35-builder-scratch` | both prompts say it, and each run logs what it removed |
+| N46 | found | 23 confirmed findings of the re-review are held by no session lane | `road-28-rereview-no-tools`. The worker picks each up on its own ticket | 0 of them on a Done ticket, and `status` prints the rest |
+| N47 | found | Two build agents were started on Sonnet against his ruling, and nothing refused it. The ticket for that check was canceled | `road-27-session-lanes` | 2 of 2 such briefs refused |
+
+The study of the split class (`q-system/output/rca/rca-finished-work-split-at-review-cap-2026-12-22.md`) adds seven changes and ten gaps. Their numbers and RUN steps are in the two specs.
+
+| Id | Item | Spec |
+|---|---|---|
+| RC1 | Change 1, the fork | `road-08a-tools-fork` |
+| RC2 | Change 2, the record says what the seat could do. The text note is dropped | `road-08a-tools-fork` |
+| RC3 | Change 3, HIGH keeps two reads. Both are tools seats now | `road-08a-tools-fork` |
+| RC4 | Change 4, a false finding has an exit | `road-08b-cap-keeps-the-work` |
+| RC5 | Change 5, the cap never closes a branch that holds work | `road-08b-cap-keeps-the-work` |
+| RC6 | Change 6, no surprise close | `road-08b-cap-keeps-the-work` |
+| RC7 | Change 7, the road lands the three cases | `road-08b-cap-keeps-the-work` |
+| RG1 | Gap 1, a no-tools approval counts | `road-08a-tools-fork` |
+| RG2 | Gap 2, no test of the fork | `road-08a-tools-fork` |
+| RG3 | Gap 3, capability is not on the record, and `degraded` marks the wrong seat | `road-08a-tools-fork` |
+| RG4 | Gap 4, a text round costs a round | `road-08b-cap-keeps-the-work` |
+| RG5 | Gap 5, the ladder is not in the file list | `road-08b-cap-keeps-the-work` |
+| RG6 | Gap 6, an unread last commit | `road-08b-cap-keeps-the-work` |
+| RG7 | Gap 7, SPLIT, its branch name and its tickets | `road-08b-cap-keeps-the-work` |
+| RG8 | Gap 8, PRD review and issue review | `road-08a-tools-fork` |
+| RG9 | Gap 9, the three stuck branches | `road-08b-cap-keeps-the-work` |
+| RG10 | Gap 10, a done number about family | `road-08a-tools-fork` |
+
+The count was 160 placed: 77 items, 66 waits and 17 closing paths. It was 206 after the second amendment: the same 160, 29 from the log and the two reviews, and 17 from the study. It is now 224, with 18 more from the third. A script finds 0 without a place. A row that is left out has its reason in the row, and counts as placed.
+
+Two things from the log need no issue. He turned Ultracode off, and that setting is already changed. The findings ledger of this PRD lived only in a worktree, and it was copied to `~/.local/state/kipi/prd-os-ledgers/` at 5:01 PM.
+
+#### Amendment record
+
+- Date: 2026-12-22. Ticket: ASK-7844. Status stays `approved`. PRD OS has no command that amends an approved PRD: the only step from approved is archived, and `prd_split.py` refuses to change a spec that exists. So this text is the record. `road-29-ask-ledger` builds the command.
+- `road-08` became `road-08a-tools-fork` and `road-08b-cap-keeps-the-work`. The old issue asked about the builder's family and never about tools, and its file list left out the ladder. Six rows moved to the new names: P15 to 08b, and P17, C04, M6, G5 and NC4 to 08a.
+- New: `road-27-session-lanes`, `road-28-rereview-no-tools`, `road-29-ask-ledger` and `road-30-learnings-at-close`.
+- `road-01` and `road-07` said PRs 1482 and 1489 were open. Both were closed. The specs name the kept branches and what is left.
+- `road-14` accepts only a review that could do the job. `road-09`, `road-11`, `road-13`, `road-15`, `road-19` and `road-21` changed only in what they wait for.
+- `road-03` to `road-06` are being built now, so their specs were not touched.
+- Next: the lead runs the PRD review on this text with Codex after it merges.
+
+Second amendment, after the Codex review.
+
+- Date: 2026-12-22. Ticket: ASK-7844. Status stays `approved`, for the same reason as above.
+- Codex read the whole text on 2026-12-22 at 10:50 PM Pacific, with tools, against the code on main. It used the adversarial round, because both standard rounds were spent. It asked for changes: 4 blockers and 5 majors. The amending seat added 1 major, and Codex found 2 more when it read this amendment. All twelve were checked on main first. All twelve were accepted, two of them in part.
+- New: `road-31-stale-worktrees`, `road-32-mail-gate-rest`, `road-33-deletes-read-first`, `road-34-sessions-join` and `road-35-builder-scratch`.
+- Changed: `road-08a`, `road-09`, `road-11`, `road-12`, `road-14`, `road-15`, `road-27`, `road-28` and `road-29`. `road-10`, `road-13` and `road-22` changed in what they wait for.
+- `road-03` to `road-06` and `road-08b` are being built now, so their specs were not touched.
+
+Third amendment, after the first night of building.
+
+- Date: 2026-12-23. Ticket: ASK-7844. Status stays `approved`, for the same reason as above.
+- It puts in nine points: the false Done, the closing rule, what an approval must have read, Done at a merge, the circle of next actors, seven of his asks that had no home, what reviewers leave behind, the findings no lane holds, and the model of a build agent.
+- New: `road-36-done-answers-the-open-finding`, `road-36b-builders-get-the-finding`, `road-37-chief-plan-watch`, `road-38-only-what-he-can-do` and `road-39-approvals-observe`.
+- Changed: `road-11`, `road-12`, `road-14`, `road-15`, `road-17`, `road-25`, `road-27`, `road-28` and `road-35`. `road-07`, `road-10`, `road-13` and `road-33` changed in what they wait for. `road-08a` and `road-32` changed in a few words, for the closing rule.
+- The last line of every other open spec now has the closing rule. `road-03` is closed. `road-04`, `road-05`, `road-06` and `road-08b` are being built, so their files were not touched. The rule holds for them too.
+- One ask was left out, with its reason in row N41. No new ticket was made.
 
 ## Proof plan
 
@@ -344,17 +490,18 @@ Time the road adds: under 1 minute for a small ticket and about 1 to 3 minutes f
 
 ## Scenarios
 
-- **A normal ticket.** An alert opens a ticket with a class. Opus writes the order. Ergo edits. Code commits and verifies. Kimi reviews. The light goes green, the merge lands, the pinned copy updates, the live check answers, and the ticket is Done with a receipt.
+- **A normal ticket.** An alert opens a ticket with a class. Opus writes the order. Ergo edits. Code commits and verifies. Codex reviews, because the change has code. The light goes green, the merge lands, the pinned copy updates, the live check answers, and the ticket is Done with a receipt.
 - **The builder cheats.** Ergo weakens the test. The OpenCode plugin refuses the edit. If the edit gets in another way, verify sees a different fingerprint and refuses the commit.
 - **Main is red.** The commit fails on a test that is also red on clean main. The ticket is held, costs no attempt, and names the fix for main.
 - **The third patch.** A ticket falls in a class with two failed patches. The pick does not build it. It starts one study for the class.
+- **Nothing to change.** A builder says the work is already on main. Code runs the newest finding's own command on clean main. It says STILL_PRESENT, so the ticket stays open, and the finding is the first thing in the next prompt.
 - **Closed by hand.** A session sets Done through the connector. The guard hook refuses, or the sweep puts it back within 15 minutes.
-- **No reviewer answers.** A low risk ticket goes to the last seat and is marked degraded. A high risk one is held, with what ends it and the next run.
-- **A finding is false.** The reviewer has no tools and claims a fault. A test drives the claim's own input. The next round reads the result.
+- **No reviewer answers.** The change has code, and both Codex logins and Opus are out. It waits with the reason and the next actor, `review-redrive.py`. A read without tools does not stand in.
+- **A finding is false.** A test drives the claim's own input on the same commit. The finding is struck and the round is given back. Nothing has to be pushed.
 
 ## Resolved decisions
 
-- **The code leads the change, not one large rewrite.** Decided: 26 issues. Rationale: each can be proved on real records, and each can be undone.
+- **The code leads the change, not one large rewrite.** Decided: 41 issues. It was 26 at approval, 31 after the first amendment and 36 after the second. Rationale: each can be proved on real records, and each can be undone.
 - **The road commands are built before anything calls them.** Decided: `road-12` changes no fleet script. Rationale: a fault there cannot stop the fleet.
 - **The close gate reports first.** Decided: 20 sealed records before it refuses. Rationale: a gate nobody can pass freezes the fleet. That happened before.
 - **The hold writer comes before anything that adds a hold.** Decided: `road-09` before `road-11` and `road-12`.
@@ -364,11 +511,45 @@ Time the road adds: under 1 minute for a small ticket and about 1 to 3 minutes f
 - **A finished Linear ticket is not reopened as a home.** Decided: the issue keeps the old number for history, and progress is posted on ASK-3829.
 - **The review of this PRD came from Kimi.** Decided: Codex has no credit until 2026-12-26, and Opus wrote this text. Kimi is another family. Change 1491 lets the command record it.
 
+- **The first review of this PRD could not run anything.** Decided on 2026-12-22: the amended text gets a second review by Codex. It ran at 10:50 PM Pacific and its findings are below. `road-08a-tools-fork` holds the rule.
+- **The light lane stays, for a change no model has read.** Decided: his ruling of 2026-12-02 on tiny changes stands. It never answers a push after a model round, and never a change that deletes. Rationale: that is where it turned a finding into a green light.
+
 ### What the review changed
 
 - finding-1, major, accepted. The proof plan named three issues that did not count the three numbers. `road-26-three-numbers` is new and counts all three.
 - finding-2, major, accepted. `road-24-old-queue` had to change what the writer picks and could not edit the writer. `linear-dor-drafter.py` and its test are now in its files.
 - finding-27, major, accepted. The counter was built after the switch it has to measure. `road-26-three-numbers` now comes before `road-17-closers-and-switch`, which runs it on day 0, 7 and 14.
+
+The Codex review of 2026-12-22:
+
+- finding-28, blocker, accepted. A Bedrock review with no diff passed the door. `road-08a-tools-fork` now refuses one with no file list.
+- finding-29, major, accepted in part. Most specs do not hold enough to build from alone. They are not rewritten here: `road-11-work-order` writes the order for each, and until then a seat with tools takes them.
+- finding-30, major, accepted. `road-34-sessions-join` is new.
+- finding-31, blocker, accepted. `road-31-stale-worktrees` is new, and takes in 1503 and 1505.
+- finding-32, blocker, accepted in part. Mail to self was already built and run in the consulting repository. What is left is `road-32-mail-gate-rest`.
+- finding-33, major, accepted. The 8 GB stop is gone from `road-28-rereview-no-tools`, and `road-27-session-lanes` refuses an invented one in a brief.
+- finding-34, blocker, accepted. `road-33-deletes-read-first` is new.
+- finding-35, major, accepted. `road-09-hold-writer` clears the labels the worker skips, and `road-28-rereview-no-tools` does it for its own returns until then.
+- finding-36, major, accepted. `road-35-builder-scratch` is new.
+- finding-37, major, accepted, from the amending seat. `road-15-close-gate-reports` named a guard file that is not there. It now names `exec_ticket_gate.py`.
+- finding-38, major, accepted, from the Codex review of this amendment. The first text of `road-35-builder-scratch` covered one of three builders. It now owns every line that starts one.
+- finding-39, major, accepted, from the second round of that review. A failed scratch folder would have cost the ticket an attempt. The section is written again from the code, with the marker the worker reads and a sixth launch line that nobody had named.
+
+The third amendment, 2026-12-23. These eleven are from the lead and the amending seat. Each was checked on main or on the real records first:
+
+- finding-40, major, accepted. The exit for "already done" trusted text. `road-36-done-answers-the-open-finding` and `road-36b-builders-get-the-finding` are new, and `road-11-work-order` lost a proof that would have passed the false claim.
+- finding-41, major, accepted. The closing rule could not be met. The spec now closes at BUILT and the ticket at VERIFIED, in a fixed order.
+- finding-42, major, accepted. `road-14-one-light` asks which head a model read, and reads the line comments.
+- finding-43, major, accepted. `road-17-closers-and-switch` has the two false Done moves of ASK-7790 as its replay.
+- finding-44, major, accepted. `road-25-every-change-has-an-actor` asks the next actor before it names it.
+- finding-45, major, accepted. `road-37-chief-plan-watch` is new.
+- finding-46, major, accepted. `road-38-only-what-he-can-do` is new. It uses the recorder and the sender that exist.
+- finding-47, major, accepted. `road-39-approvals-observe` is new, and points at the order in its ticket.
+- finding-48, major, accepted. `road-35-builder-scratch` covers reviewers.
+- finding-49, major, accepted. `road-28-rereview-no-tools` runs every open finding again. Three of the 26 rows were already fixed on main.
+- finding-50, major, accepted. `road-27-session-lanes` reads the model of a build agent.
+- finding-51, major, accepted, from the Codex review of this amendment. The dry run was asked only of a spec with a field, and no open spec has it. The close of `road-12-road-commands` now reads the RUN step in the text too.
+- finding-52, major, accepted, from the second round. Until road-12 lands, only words asked for the dry run. 36 open specs now have a check that verify runs. The four that lanes are building are named as not covered.
 
 ## Risks and rollback
 
@@ -377,6 +558,8 @@ Time the road adds: under 1 minute for a small ticket and about 1 to 3 minutes f
 - **The light never goes green.** `road-14` moves five posting places at once. Rollback: revert that one merge. The old posts come back together.
 - **Opus is slow or out.** A ticket waits for its order. The writer falls back to the plan login on a credit error, and the next pass tries again.
 - **Ergo cannot be reached.** The ticket is held as today, and the next pass tries again.
+- **The deletion check holds too much.** It is tuned on 40 recorded changes first. Rollback: revert `road-33`. The arm goes back to today's rule.
+- **The check on "already done" stops true closings.** Many tickets have no command on their check line. They go to the drafter, and the count is logged. Rollback: revert `road-36`. The exit goes back to text only.
 - **The issues collide with moving changes.** Open changes touch some of these files. Each issue names the ones it waits for.
 - **Data in a public repository.** The recorded tickets and the OpenCode plugin are read for private names before the commit. The client name check runs on the push.
 
@@ -431,14 +614,17 @@ One entry per change. The build order table above says which wait for which.
     ],
     "required_checks": [
       "python3 -m pytest -q q-system/.q-system/scripts/test/test_base_red.py",
-      "bash q-system/.q-system/scripts/test/test-converge.sh"
+      "bash q-system/.q-system/scripts/test/test-converge.sh",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-01-red-base.md"
     ],
-    "acceptance": "Done when: 12 of 12 recorded red-main runs spend 0 attempts on replay, and one refusal caused by the ticket's own change still spends 1.\n\nRUN step (the deployed path, output kept): Read the pinned worker log after the next refusal on a red main: the line names base_red.py and the attempts ledger shows the same count before and after. Until one occurs, run `python3 q-system/.q-system/scripts/base_red.py` from the pinned checkout on one recorded refusal and keep the output.\n\nLinear ticket: ASK-7814. Size: medium.\n\nAlready moving: Is the open change 1482. Its own lane lands it.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: 12 of 12 recorded red-main runs spend 0 attempts on replay, and one refusal caused by the ticket's own change still spends 1.\n\nRUN step (the deployed path, output kept): Read the pinned worker log after the next refusal on a red main: the line names base_red.py and the attempts ledger shows the same count before and after. Until one occurs, run `python3 q-system/.q-system/scripts/base_red.py` from the pinned checkout on one recorded refusal and keep the output.\n\nLinear ticket: ASK-7814. Size: medium.\n\nBUILT on a branch, not merged: the cap ladder closed PR 1482 on 2026-12-22 at 5:00 PM Pacific. Its branch `sana/ask-7814-base-red` is kept at 8ba53e5b3. CI is green on it, and no review has read that commit. The refold in `road-08b-cap-keeps-the-work` reopens it. Then it needs one read by a tools seat, and `pr-owner.py` merges it. Take main in first, because `road-08b-cap-keeps-the-work` also edits terminal-states.json.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "The 12 recorded runs replay with 0 attempts spent",
       "A test that is red because of the ticket's own change still counts as an attempt"
     ],
-    "depends_on": [],
+    "depends_on": [
+      "road-08b-cap-keeps-the-work"
+    ],
     "bypass_check": "python3 -m pytest -q q-system/.q-system/scripts/test/test_base_red.py",
     "gate_lifecycle": "regression"
   },
@@ -471,9 +657,10 @@ One entry per change. The build order table above says which wait for which.
     "required_checks": [
       "python3 -m pytest -q q-system/.q-system/tests/test_ticket_decision.py",
       "python3 -m pytest -q q-system/.q-system/tests/test_no_unbuildable_tickets.py",
-      "python3 -m pytest -q q-system/.q-system/tests/test_ticket_admission.py"
+      "python3 -m pytest -q q-system/.q-system/tests/test_ticket_admission.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-02-filing-decision.md"
     ],
-    "acceptance": "Done when: 0 of the 36 recorded bad lines file a ticket and 40 of the 40 recorded good lines do.\n\nRUN step (the deployed path, output kept): In the pinned checkout, send one recorded bad line and one recorded good line through `alert-to-linear.py` in its dry mode and keep both answers.\n\nLinear ticket: ASK-7789. Size: large.\n\nAlready moving: Is the open change 1479. Its own lane lands it.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: 0 of the 36 recorded bad lines file a ticket and 40 of the 40 recorded good lines do.\n\nRUN step (the deployed path, output kept): In the pinned checkout, send one recorded bad line and one recorded good line through `alert-to-linear.py` in its dry mode and keep both answers.\n\nLinear ticket: ASK-7789. Size: large.\n\nAlready moving: Is the open change 1479. Its own lane lands it.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "The 36 bad lines are refused with a reason",
       "The 40 good lines pass",
@@ -627,53 +814,121 @@ One entry per change. The build order table above says which wait for which.
     "required_checks": [
       "python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py",
       "python3 -m pytest -q q-system/.q-system/scripts/test/test_started_window_evidence.py",
-      "python3 -m pytest -q q-system/.q-system/scripts/test/test_cap_ladder.py"
+      "python3 -m pytest -q q-system/.q-system/scripts/test/test_cap_ladder.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-07-waits-on-evidence.md"
     ],
-    "acceptance": "Done when: `problem_classes.py number C05` falls from 45 to 0 over the 24 hours after the deploy, and 0 durations in the hold files lack a row.\n\nRUN step (the deployed path, output kept): After the three plists are reinstalled, `launchctl kickstart gui/501/com.kipi.pr-owner` and read pr-owner.log: 0 fleet branches held only for their age.\n\nLinear ticket: ASK-7444. Size: large.\n\nAlready moving: Is the open change 1489. It shares terminal-states.json with 1482 and cap-ladder.py with 1479, so it lands after them.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: `problem_classes.py number C05` falls from 45 to 0 over the 24 hours after the deploy, and 0 durations in the hold files lack a row.\n\nRUN step (the deployed path, output kept): After the three plists are reinstalled, `launchctl kickstart gui/501/com.kipi.pr-owner` and read pr-owner.log: 0 fleet branches held only for their age.\n\nLinear ticket: ASK-7444. Size: large.\n\nBUILT on a branch, not merged, and not green: the cap ladder closed PR 1489 on 2026-12-22 at 5:13 PM Pacific. Its branch `sana/ask-7444-waits` is kept at cfa086584. Two tests in `validate` fail on it: \"no rung on a successor still at the head its rung was taken on\" and \"every promise-shaped line carries a row's anchor or an exemption\". Fix those two first. The refold in `road-08b-cap-keeps-the-work` reopens the PR. It shares terminal-states.json with 1482 and cap-ladder.py with 1479, so it lands after them.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "Each removed clock has a break that puts it back and goes red",
       "Every duration in a hold file has a reason and an ending"
     ],
     "depends_on": [
       "road-01-red-base",
-      "road-02-filing-decision"
+      "road-02-filing-decision",
+      "road-08b-cap-keeps-the-work",
+      "road-36-done-answers-the-open-finding"
     ],
     "bypass_check": "python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py",
     "gate_lifecycle": "regression"
   },
   {
-    "id": "road-08-review-seats",
+    "id": "road-08a-tools-fork",
+    "title": "A review that needs tools goes to a seat with tools, and a text-only review goes to Kimi or Ergo",
     "finding_id": "finding-10",
-    "title": "The reviewer is never the builder's family, and a review ends on green checks with no critical finding",
     "allowed_files": [
       "q-system/.q-system/scripts/model_route.py",
       "q-system/.q-system/model-routing.json",
       "q-system/.q-system/scripts/pr-review-agent.sh",
       "q-system/.q-system/scripts/fleet-run.sh",
+      "q-system/.q-system/scripts/bedrock_review.py",
+      "q-system/.q-system/scripts/review-risk-lib.sh",
+      "q-system/.q-system/scripts/review-tier.py",
+      "q-system/canonical/decisions.md",
       "q-system/.q-system/tests/test_model_routing.py",
+      "q-system/.q-system/tests/test_ticket_route.py",
+      "q-system/.q-system/scripts/test_review_risk.py",
       "q-system/.q-system/scripts/test/test-review-chain.sh",
       "q-system/.q-system/scripts/test/test-review-later-round-scope.sh",
-      "q-system/.q-system/tests/test_reviewer_family.py",
-      "q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_reviewer_family.py.json"
+      "q-system/.q-system/scripts/test/test-review-degraded-provenance.sh",
+      "q-system/.q-system/scripts/test/test-degraded-approval-gate.sh"
     ],
     "required_checks": [
       "python3 -m pytest -q q-system/.q-system/tests/test_model_routing.py",
-      "python3 -m pytest -q q-system/.q-system/tests/test_reviewer_family.py",
+      "python3 -m pytest -q q-system/.q-system/tests/test_ticket_route.py",
+      "python3 q-system/.q-system/scripts/test_review_risk.py",
       "bash q-system/.q-system/scripts/test/test-review-chain.sh",
-      "bash q-system/.q-system/scripts/test/test-review-later-round-scope.sh"
+      "bash q-system/.q-system/scripts/test/test-review-later-round-scope.sh",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-08a-tools-fork.md"
     ],
-    "acceptance": "Done when: 0 of 20 replayed reviews use the builder's family, and a dead seat is skipped in under 60 seconds.\n\nRUN step (the deployed path, output kept): From the pinned checkout, run the reviewer in its dry mode on one merged Ergo build and one merged Kimi build. Keep the seat each one picked.\n\nLinear ticket: ASK-7844. Size: large.\n\nStarts after: Waits for 1452 (model-routing.json) and 1488 (pr-review-agent.sh).\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: reviews of code changes answered by a no-tools seat fall from 425 (December 21 4:41 AM to December 22 5:26 PM Pacific, 36.75 hours, three repos) to 0 over the first 36.75 hours after the deploy. The count reads `tools` and `needs_tools` on each review record. It does not read the model's name or family, so it is the same whether Codex or Opus answered. The 425 may include some text-only changes: the study did not split them. The replay runs the fork on them first and prints both parts.\n\nSecond number: 0 HIGH merges without two approvals from two different tools seats (or one and a live PASS receipt), and 0 HIGH changes held only because Codex is out.\n\n### The rulings\n\nFounder, voice, 2026-12-22 about 5:36 PM Pacific, verbatim: \"If we need a model with tools, it should be Opus, and there should be a fork saying, 'Does this need tools? Go to Opus. Does this not need tools? Go to Kimi or the other one.'\"\n\nFounder, voice, 5:53 PM, verbatim: \"Why would reviewer with no tools leave a note? What's the point of that?\" Decided by the One Road lead the same minute: there is no note. The no-tools seat is not called on a job that needs tools. Reason: the fork already answers it, and a note costs a call and adds noise to the PR. This replaces changes 2 and 3 of the RCA where they give Kimi a text note or a first read on a code change.\n\nFounder, voice, 5:54 PM, verbatim: \"I just reset my usage on Codex. So you can use Codex. But also, I have two accounts. So ensure that you actually checked the other account.\" Measured by the lead: both logins answered \"OK\" with exit 0 through `fleet-run.sh review`. So the tools order is Codex primary, Codex second login, Opus. The RCA's cost, about 275 reviews a day moving to Opus, applies only while both Codex logins are out.\n\n### The fork\n\nOne function in `model_route.py`, called by `pick`. It reads the changed file list. It never asks a model.\n\n- A path is text when its suffix is in `DOC_SUFFIX` of `review-tier.py` (.md, .markdown, .txt, .rst) and it is not under a `test`, `tests` or `fixtures` folder. A text file there is test input.\n- Every other path needs tools: code, tests, scripts, hooks, config, data, a plist, a file with no suffix, a suffix nobody listed. A rename counts both names. A deletion and a mode change count.\n- One path that needs tools makes the job need tools. An empty or unreadable list needs tools.\n- Needs tools: `codex:primary`, `codex:secondary`, `claude:seat` (Opus).\n- Text only (a spec, a PRD, docs, an RCA): `bedrock:us.moonshotai.kimi-k3.1`, then `bedrock:us.amazon.ergo-1.0`. The verdict there is a full verdict, because nothing has to be run.\n- Each job row gets `needs_tools`: true, false or `from-diff`. Each seat gets `tools` and `family`. A missing field means \"needs tools\" for a job and \"has none\" for a seat.\n- The checks that hold this are `test_model_routing.py` (the fork and the table), `test_review_risk.py` (the second signal) and `test-review-chain.sh` (the door, the record and the wait).\n- Builds do not move. `pick --job worker` still answers Ergo, then Kimi, then Opus. OpenCode gives the builder its tools.\n\n`fleet-run.sh review` is the door every caller uses, so it checks too. With a `bedrock:` seat it reads the `diff --git` lines of the prompt and of `pr.diff` in the context folder, and refuses when one needs tools. That stops the Kimi row in `/issue-review` on a code diff with no edit to that command. The row's text stays there.\n\nThe door fails closed. For a `bedrock:` review the file list comes from three places: a new `--files-from <file>` argument, the `diff --git` lines of the prompt, the `diff --git` lines of `pr.diff` in the context folder. Every list that is there is joined with the others, so an argument that says text cannot hide a diff that has code. With no list, or an empty one, the door exits 2 before any call and prints: `no file list: pass --files-from <file>, or use codex:primary, codex:secondary or claude:seat`. A caller with a text job, such as `/prd-review`, passes the path of the PRD that way. `road-29-ask-ledger` puts the argument in that command's text. Until then the refusal line tells the caller what to pass, and Codex is first in that command's table anyway.\n\n### The light lane is not a seat\n\n`pr-review-agent.sh` has a light lane: a very small change with no risk class goes green on its tests, with no model read. The founder asked for that on 2026-12-02 (\"File it, don't do a full review on a tiny change\"), and it stays. It has its own record writer, and today it also answers a push that comes after a model has already read the PR. On PR 1325 a push at the review cap got a green light with 0 model reads, and each later push would too. The re-review proved it on main (ledger row 1325, `repro-1.sh`).\n\n- The light lane runs only when the PR has no usable model round on any earlier head. With one, the push gets a delta review by a tools seat, also at the cap. A small push is a cheap delta.\n- Its record says `lane: light`, `tools: false`, `needs_tools` from the fork, and 0 rounds. It is the one record without tools that stays usable on a code change, and only under the rule above. `second_signal` never takes it. The done number counts these apart from seat reviews and prints how many there were.\n- The light lane's own record writer goes. It uses the one writer every other record uses, so it cannot leave out a field.\n\n### When no tools seat answers\n\nThe PR waits. No light is posted, no round is spent, and a no-tools read is not a stand-in. The log line names the reason (each seat and its own error) and the next actor: `review-redrive.py`, which the dispatcher runs every 15 minutes and which already takes a head with no light. One health line a day goes to `~/.config/kipi/review-seats-health.log`, written by `pr-review-agent.sh`. It is a log line and never a ticket, because no builder can fix a spent limit.\n\n### HIGH changes\n\nTwo reads, both from tools seats, each in a fresh context. The second seat is the next tools seat in the table whose `reviewed_by` differs from the first, another family first. With Codex up, that is Codex and Opus. With both Codex logins out, it is `claude-opus-5` and `claude-opus-5-5`, both in `known_models`, and the record says `same_family: true`. That keeps two reads without parking the PR. A plain hold parked 39 PRs before (gate 50, removed by ASK-3832). A live PASS receipt still counts as the second signal.\n\n`second_signal` in `review-tier.py` today compares names only. It must also refuse a record without `tools: true`.\n\n### The builder's family\n\nAmong the seats that can do the job, prefer another family than the builder's. When none is up, a seat with tools wins and the record says `same_family: true`. Claude sessions built all three cases below, so a rule on family alone would leave no reviewer when Codex is out. The done number of the old road-08, \"0 of 20 reviews use the builder's family\", is dropped for that reason.\n\n### The record\n\n`fleet-run.sh` says what the seat had, from the table. The model cannot claim it. `pr-review-agent.sh` writes `tools`, `needs_tools` and `same_family` on every record, in its one record writer. Opus on a tools job is no longer `degraded`. A record with `needs_tools: true` and `tools: false` is never usable. A blocker or major on a tools job carries the command that was run and its output. Without them it is a minor.\n\n### Reproducer, from the real records\n\nRed on main first. Add cases to `test_model_routing.py`, `test_review_risk.py` and `test-review-chain.sh`. Use the fields below and the real file lists of the PRs. Never copy review text: this repo is public.\n\n- ASK-7814, PR 1482. Four main reviews, all by Kimi, three of them APPROVE. Last record: head `fce0a650e`, `degraded: false`. The diff has .py, .sh, .json and fixture .txt files. Main picks Kimi. The fork must not.\n- ASK-7444, PR 1489. Four main reviews by Kimi. Last record: head `27b6b1535`. The diff has .py, .sh, .plist and .json files.\n- ASK-7789, PR 1479. Six main reviews by Kimi. Last record: head `a7744954d`.\n- The other side: this PRD and the road specs alone, all .md. The fork answers Kimi, then Ergo. Add one .json to the list: it answers Codex. Both are asserted.\n- 20 recorded builds: 0 change seat.\n- An empty context: a prompt that describes a code change, no `pr.diff`, no argument. Main calls Kimi. The door must exit 2 with 0 calls.\n- PR 1325, from its rounds and file list: three model rounds, the last one an approval, then a small push. Main posts green with 0 reads. The new head must get a delta review.\n\nOne mutant for each decision point, and each must turn a named test red: (1) an unknown suffix reads as text; (2) an empty list reads as text; (3) one code file among text files is ignored; (4) a missing `tools` on a seat reads as true; (5) the door skips its check; (6) `second_signal` accepts a record without tools; (7) the no-seat wait falls through to Kimi; (8) the build job goes through the fork; (9) a bedrock review with no file list passes the door; (10) `--files-from` with a text path hides a code diff in the prompt; (11) the light lane answers a push after a model round.\n\n### Order\n\nAfter `road-08b-cap-keeps-the-work`, because both edit `pr-review-agent.sh`.\n\nAhead of open change 1452, not on top of it. 1452 changes one line of `model-routing.json`, the `why` text of `routes.bedrock`. This issue leaves that line alone. `git merge-tree` of 1452 on main at 62f2ab3d2 merges `model-routing.json` cleanly. GitHub shows 1452 as conflicting because it also appends to `.prd-os/receipts.jsonl`, and GitHub does not run the union driver. Nothing here needs 1452, and it has no date. The one that lands second takes main in. Change 1488 has merged, so it is no longer waited for.\n\n`decisions.md` is also in `road-02` (open change 1479). Add the new ruling at the end of the file. The one that lands second takes main in and keeps both entries.\n\n### RUN step (the deployed path, output kept)\n\nAfter the merge, and once `git -C ~/.local/state/kipi/dispatch/kipi-system log -1` shows it:\n\n1. `gh pr view 1489 -R assafkip/kipi-system --json files -q '.files[].path' > /tmp/road08a-code.txt`, then `python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/model_route.py pick --job review --files-from /tmp/road08a-code.txt`. It prints codex:primary, codex:secondary, claude:seat and no bedrock line.\n2. `echo .prd-os/prds/prd-one-road-2026-12-23.md > /tmp/road08a-text.txt`, then the same command on that file. It prints the Kimi link, then the Ergo link.\n3. `python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/model_route.py pick --job worker`. It prints Ergo, as before.\n4. `bash ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/pr-review-agent.sh <the next open code PR> --repo ~/projects/kipi-system --post`. Its record in `~/.config/kipi/pr-reviews/` says `tools: true` and `needs_tools: true`.\n\nThen measure the done number 36.75 hours later.\n\n### This PRD's own approval\n\nKimi approved this PRD. The fork calls a PRD review a text job, so that verdict is valid under the rule. The founder asked for a plan that is reviewed, and this one names files and commands that a text read cannot check. So the lead runs one Codex review of the amended PRD right after the amendment merges. That does not wait for this build. Its number: 1 Codex review of the amended PRD on record, and 0 of its findings pending.\n\n### When it closes\n\nThe founder asked on 2026-12-22 at 5:33 PM to be told when the lead can move to Opus 5.6: \"Okay, I want you to let me know when I should do that.\" The trigger is this issue and `road-03-prdos-takes-tickets` both VERIFIED on their tickets. The lead session that closes the second one tells him in its reply. Its number: 1 message sent, on that day.\n\nStudy, in the main checkout and not committed: `~/projects/kipi-system/q-system/output/rca/rca-finished-work-split-at-review-cap-2026-12-22.md`, changes 1 to 3, as changed by the lead's decision above.\n\nLinear ticket: ASK-7844. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
-      "Each seat has a family in the routing table, and the builder's name is read from the build record",
-      "When every other family is out: low risk goes to the last seat and is marked degraded, high risk is held with a reason, an ending and a next run",
-      "Every round starts in a fresh context. Rounds two and three read only the new commits",
-      "The round ends as approved when the checks are green and no critical finding is open. Three rounds stays the limit",
-      "A seat with no tools may not raise a major finding, because it cannot run its own claim",
-      "A disputed finding has an exit: a test drives the finding's own input through the changed code, and the next round reads that result",
-      "Cheap reviewers of another family are not counted as a safety measure"
+      "The fork reads the changed files in code, and every job and seat in the table says what it needs or has",
+      "A review of a code change is never sent to a seat without tools, and the door refuses one that tries",
+      "A text-only change gets a full verdict from Kimi, then Ergo",
+      "Every review record carries tools, needs_tools and same_family, and Opus on a tools job is not marked degraded",
+      "With no tools seat up, the change waits with a reason, a next actor and one health line a day",
+      "A HIGH change needs two approvals from two different tools seats, or one and a live PASS receipt",
+      "The builder's name is read from the build record, and another family is preferred among the seats that can do the job",
+      "Every round starts in a fresh context. Rounds two and three read only the new commits. A seat that is down is skipped in under 60 seconds",
+      "The round ends as approved when the checks are green and no critical finding is open. Three rounds is the limit",
+      "The ruling is in decisions.md as [USER-DIRECTED] with the verbatim quote. It names the parts of RULE-2026-12-19-ROUTE it replaces for reviews that need tools: 'then us.moonshotai.kimi-k3.1 on Bedrock' and 'Opus only when Kimi cannot be reached, stamped as degraded'",
+      "The door refuses a Bedrock review with no file list, before any call, and prints what to pass",
+      "The light lane never answers a push on a change that a model has already reviewed, and its record says it is the light lane"
     ],
-    "depends_on": [],
-    "bypass_check": "python3 -m pytest -q q-system/.q-system/tests/test_reviewer_family.py",
+    "bypass_check": "python3 -m pytest -q q-system/.q-system/tests/test_model_routing.py",
+    "gate_lifecycle": "regression",
+    "depends_on": [
+      "road-08b-cap-keeps-the-work"
+    ]
+  },
+  {
+    "id": "road-08b-cap-keeps-the-work",
+    "title": "The review cap never closes a branch that holds work, and a false finding has an exit",
+    "finding_id": "finding-10",
+    "allowed_files": [
+      "q-system/.q-system/scripts/cap-ladder.py",
+      "q-system/.q-system/scripts/review-rounds.py",
+      "q-system/.q-system/scripts/review_dispute.py",
+      "q-system/.q-system/scripts/fable-escalate.py",
+      "q-system/.q-system/scripts/pr-review-agent.sh",
+      "q-system/.q-system/scripts/linear-worker.sh",
+      "q-system/.q-system/terminal-states.json",
+      "q-system/.q-system/ticket-producers.json",
+      "q-system/.q-system/scripts/test/test_cap_ladder.py",
+      "q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py",
+      "q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py",
+      "q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py",
+      "q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py",
+      "q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py",
+      "q-system/.q-system/scripts/test/test-review-round-cap.sh",
+      "q-system/.q-system/scripts/test/test-dor-files-line.py",
+      "q-system/.q-system/scripts/test/test-worker-dispute.sh",
+      "q-system/.q-system/tests/test_fable_escalation.py",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json"
+    ],
+    "required_checks": [
+      "python3 q-system/.q-system/scripts/test/test_cap_ladder.py",
+      "python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py",
+      "python3 q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py",
+      "python3 q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py",
+      "bash q-system/.q-system/scripts/test/test-review-round-cap.sh",
+      "python3 q-system/.q-system/scripts/test/test-dor-files-line.py",
+      "python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py"
+    ],
+    "acceptance": "Done when: the 21 recorded splits replay with 0 tickets filed and 0 PRs closed on an unread head, and the two rung 4 commands of 2026-12-22 replay with 2 of 2 refused. Then `--refold` puts 2 of 2 split parents back on their own PRs (1482 and 1489) with 8 of 8 child tickets folded back.\n\nThe merges of 1482, 1479 and 1489 are not this issue's number. They belong to `road-01`, `road-02` and `road-07`. If they were counted here, this issue would wait for issues that wait for it.\n\n### What happened\n\nRung 4 closed PR 1482 at 5:00 PM and PR 1489 at 5:13 PM Pacific on 2026-12-22. It filed 8 tickets. Neither last commit had been read. Every counted round was by a seat with no tools. The lead's brief had sent both lanes to `cap-ladder.py --apply` without reading which rung was next. The tool knew, and did not say.\n\n### Rounds\n\n- Only a round whose seat could do the job counts toward the cap: `tools: true`, or `needs_tools: false` on a text-only job.\n- `review-rounds.py` gets one function for it. The reviewer's own per-PR count (`PRIOR_ROUNDS` in `pr-review-agent.sh`) and the work-keyed count both call it. Today they are two counts and the larger wins, so fixing one fixes nothing.\n- This lands before `road-08a-tools-fork`, so records have no `tools` yet. A missing field is read from the seat: `codex:` and Claude have tools, `bedrock:` has none. A seat nobody can name counts, so a lost record cannot give endless rounds.\n- The old round rows have no seat. Read it from the failed-seat files beside the review. That rule agreed with the saved `reviewed_by` on 693 of 693 records. New rows carry the seat.\n- A struck finding gives its round back when nothing else in that round blocks.\n\n### A false finding has an exit\n\n- Start from branch `sana/ask-7814-dispute` (`dispute_why` and `dispute_flag` in `linear-worker.sh`). Do not take its three review files: this repo is public. Its missing part is the consumer, and that is `cap-ladder.py`.\n- The builder writes a test that drives the finding's own input, and a break that must turn it red. A new script, `review_dispute.py`, runs both on the same head in a throwaway worktree.\n- The test is green, and red with the break: the claim is false. The finding is struck and the round is given back. If nothing else blocks, the same head gets one fresh review by a tools seat, with no push.\n- The test is red: the claim is true and stays.\n- The test stays green with the break, or does not run: it settles nothing. Opus, with tools, judges the claim once.\n\n### Before any rung\n\n- A head that no counted review has read gets one review first. Remove the skip for a kept PR in `new_head_round`. Start that review with `KIPI_ROUTE_SEAT=claude`, so it is Opus until `road-08a-tools-fork` lands.\n- No rung while a required CI check on the head is running. The next 2-hour run asks again.\n- The rung count is kept per branch and restarts when a PR for the ticket merges.\n\n### Rung 4 is \"finish on the same PR\"\n\n- SPLIT is removed: `split_dor`, `split_gate`, the SPLIT arm of `apply_decision`, the \"default to SPLIT\" answer and the `split-close` prompt. The ladder files no ticket.\n- Rung 4 gives Opus, with tools, the same ticket, branch and PR, the real findings and the CI result. It lands the PR or cuts it to the part that is ready.\n- The branch is always the PR's own `headRefName`. Today it is built from the ticket, so ASK-7911 names `sana/ask-7444`, which does not exist.\n- If finish fails, the next rung is \"decide\": CLOSE with evidence, or BLOCKED-ON with a named owner. Two unusable answers leave the PR open and red in the report.\n- The ladder's write-up runs on Opus with tools (`fable-escalate.py` passes `--tools \"\"` today, so it cannot see the finding or CI). The model comes from `model_route.py pick`. This replaces \"use fable to do a full rca\" (2026-11-06) for this job only. `road-08a-tools-fork` records it in `decisions.md`.\n\n### No surprise close\n\n`--apply` prints the next rung and whether it can close the PR. If it can, it stops with exit 5 unless the caller passes `--rung <name>` with that rung's name. An unread head is refused even with the name. The check runs before any write. A dry run makes the same check and prints the same refusal. The scheduled job follows it too: it takes a closing rung only through the same function, after the finish rung ran on that PR.\n\n### `--refold`, used one time\n\n`cap-ladder.py --refold ASK-7814 ASK-7444` is dry. With `--apply`, for each parent whose last decision is SPLIT and whose branch exists on origin:\n\n- it reopens the same PR and puts the parent back to Backlog;\n- it copies each child's comments to the parent first. The lead put three left-out parts of the waits change there: the three 2-hour plists on ASK-7914, linear-sync and the 20-hour memory on ASK-7912, pr-owner on ASK-7915;\n- it cancels each child in Backlog that has no branch and no PR, as \"folded back into\" the parent. A child a builder started is left and named;\n- it writes a real `Live:` line on the parent, so chief's live gate does not close it again;\n- it clears the rung count for that branch.\n\nRunning it twice changes nothing the second time. A PR that will not reopen leaves its parent and children as they are, and says so.\n\n### Reproducer, from the real records\n\nRed on main first. Add cases to `test_cap_ladder.py`, `test_cap_ladder_review_caps.py`, `test_cap_ladder_no_same_head.py` and `test-review-round-cap.sh`. Use these fields. Never copy review text.\n\n- ASK-7814: branch `sana/ask-7814-base-red`, PR 1482. Round heads `56c3879d5`, `9e5ff1a6e`, `90222fcc4`, `fce0a650e`, all by Kimi: 4 rounds on main, 0 after. Rung 1 was taken on PR 1447, rungs 2 and 3 on 1482. Head at the close `8ba53e5b3`, never read. Children ASK-7908, 7909, 7910.\n- ASK-7444: branch `sana/ask-7444-waits`, PR 1489. Round heads `518e1e549`, `0babdd8ff`, `02adce16b`, `27b6b1535`, all by Kimi: 4 on main, 0 after. Rungs 1 and 2 were taken on PRs 1390 and 1409. Head at the close `cfa086584`, never read, with `validate` still running. Children ASK-7911 to 7915.\n- ASK-7789: branch `sana/ask-7789-one-decision`, PR 1479. Six rounds by Kimi: 6 on main, 0 after. Head `caacee230`, not read. Rounds 4 and 5 were false and end as struck. Round 6 was true and stays open.\n- Two more false findings must end as struck: chief PR 804 round 1, and PR 1429 round 3.\n- Control: the same three histories with the seat set to Opus still reach the cap at 3.\n\nOne mutant for each decision point, and each must turn a named test red: (1) a no-tools round counts; (2) an unnamed seat does not count; (3) only one of the two counts is fixed; (4) a test that stays green with its break strikes a finding; (5) the kept-PR skip comes back; (6) a rung runs while CI is running; (7) the rung count survives a merge; (8) the branch is built from the ticket; (9) the closing rung is taken with no name; (10) an unread head is closed when the rung is named; (11) refold cancels a started child; (12) refold drops a child's comments.\n\n### Order\n\nNo dependency. It can start now. It shares no file with `road-03`, `road-04`, `road-05` or `road-06`. It goes before `road-08a-tools-fork` because it stops the loss of finished work, and both edit `pr-review-agent.sh`.\n\nIt shares `cap-ladder.py`, `test_cap_ladder_hold_exits.py` and `ticket-producers.json` with open change 1479 (`road-02`). It does not wait for 1479, because 1479 is one rung from being split by the code this removes. The one that lands second takes main in. Until this is live no lane runs `cap-ladder.py --apply` on 1479, and the lead keeps its lane mark fresh.\n\nIt shares `linear-worker.sh` with open change 1432, in a different part of the file. The one that lands second takes main in.\n\n### RUN step (the deployed path, output kept)\n\nAfter the merge, and once `git -C ~/.local/state/kipi/dispatch/kipi-system log -1` shows it:\n\n1. `python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/cap-ladder.py --issue ASK-7789 --rung decide`. No `--apply`, so it writes nothing. It prints the refusal for an unread head and exits 5. If that head has been read by then, use the next capped PR with an unread head.\n2. `python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/cap-ladder.py --refold ASK-7814 ASK-7444`, read the plan, then the same command with `--apply`.\n3. `gh pr view 1482 -R assafkip/kipi-system --json state,headRefName`, and the same for 1489. Both say OPEN on their own branches.\n4. `launchctl kickstart gui/501/com.kipi.cap-ladder`, then read `~/.config/kipi/cap-ladder.out`. No new line says SPLIT. A capped PR gets one review or \"finish\" on the same PR number.\n\nThen the normal road takes them in this order: 1482, 1479, 1489.\n\nStudy, in the main checkout and not committed: `~/projects/kipi-system/q-system/output/rca/rca-finished-work-split-at-review-cap-2026-12-22.md`, changes 4 to 7.\n\nLinear ticket: ASK-7844. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "deliverables": [
+      "Only a round by a seat that could do the job counts toward the cap, in both counts",
+      "A disputed finding is settled by a test on its own input. A false claim is struck and its round is given back",
+      "An unread head gets one review before any rung",
+      "No rung is taken while a required CI check is running",
+      "The rung count belongs to one line of work, and it restarts after a merge for the ticket",
+      "SPLIT is gone. Rung 4 finishes the same work where it is, and the ladder files no ticket",
+      "A rung that can close the work is refused unless the caller names it, and an unread head is refused even then",
+      "One refold reopens ASK-7814 and ASK-7444 where they were and folds the 8 child tickets back, with their comments"
+    ],
+    "bypass_check": "python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py",
     "gate_lifecycle": "regression"
   },
   {
@@ -693,17 +948,20 @@ One entry per change. The build order table above says which wait for which.
     "required_checks": [
       "python3 -m pytest -q plugins/kipi-dsse/scripts/test_hold_rule.py",
       "python3 -m pytest -q q-system/.q-system/tests/test_wait_has_consumer.py",
-      "python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py"
+      "python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-09-hold-writer.md"
     ],
-    "acceptance": "Done when: 10 of 10 test holds missing one of the three parts are refused and 5 of 5 complete ones are written.\n\nRUN step (the deployed path, output kept): From the pinned checkout, ask `linear-sync.py label` in its dry mode for one hold with no next run. It must refuse and name the missing part.\n\nLinear ticket: ASK-7444. Size: medium.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: 10 of 10 test holds missing one of the three parts are refused and 5 of 5 complete ones are written.\n\nRUN step (the deployed path, output kept): From the pinned checkout, ask `linear-sync.py label` in its dry mode for one hold with no next run. It must refuse and name the missing part.\n\n### A fault never lands on a ticket the worker skips\n\nThe re-review of 2026-12-22 returned a proven fault to a ticket with `needs-live-check`. `ready()` in `linear-worker.sh` skips that label, so nothing would have built the fix. `requeue` in `linear-sync.py` moves the state and leaves the labels.\n\n`requeue` gets `--fault`. It reads the ticket's labels and looks each one up in `hold-label-consumers.json`:\n\n- `needs-live-check` comes off. The old proof was for code that is now known to be wrong.\n- `needs-scope` stays while the writer still has tries, because the writer is then the next actor and the fault text is in the comment it reads. At the writer's cap it comes off and the try count goes back to 0, because the ticket has new facts.\n- `step0:already-built` comes off. The fault proves it is not built.\n- `blocked:capability` stays. Its probe is the next actor.\n- `owner:assaf` stays, and the comment says the fault waits for his answer.\n- A label with a row marked `missing` and none of the rules above is refused, with the label named.\n\nThe label change comes first, then the state, then the comment. When the label change fails, nothing else is written and the exit is 1, so a ticket is never in Backlog with a skipped label. The comment names the script that takes it next.\n\nCases in `test_hold_label_consumers.py`, one per label above, plus one with two labels at once and one where the label write fails.\n\nLinear ticket: ASK-7444. Size: medium.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "Every script that sets a hold label goes through this function, proved by a test that lists the callers from the code",
       "The named script is asked whether it will take this item at its next run, not only whether it exists",
-      "A hold whose ending has already happened is not a hold"
+      "A hold whose ending has already happened is not a hold",
+      "`requeue --fault` takes off or hands over every label the worker skips before it moves the ticket, and names the script that takes it next"
     ],
     "depends_on": [
       "road-03-prdos-takes-tickets",
-      "road-07-waits-on-evidence"
+      "road-07-waits-on-evidence",
+      "road-30-learnings-at-close"
     ],
     "bypass_check": "python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py",
     "gate_lifecycle": "regression"
@@ -720,9 +978,10 @@ One entry per change. The build order table above says which wait for which.
     ],
     "required_checks": [
       "bash q-system/.q-system/scripts/test/test-worker-next-actor.sh",
-      "python3 -m pytest -q q-system/.q-system/scripts/test/test_review_outcome_watch.py"
+      "python3 -m pytest -q q-system/.q-system/scripts/test/test_review_outcome_watch.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-10-pick-asks-classes.md"
     ],
-    "acceptance": "Done when: A third patch is refused at the pick in 5 of 5 replayed classes, and 0 of 20 tickets outside those classes are held.\n\nRUN step (the deployed path, output kept): `kipi work --dry` prints the study line for one class that is stopped today, and `launchctl kickstart gui/501/com.kipi.review-outcome-watch` exits 0.\n\nLinear ticket: ASK-7785. Size: medium.\n\nStarts after: Waits for 1432, which edits linear-worker.sh.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: A third patch is refused at the pick in 5 of 5 replayed classes, and 0 of 20 tickets outside those classes are held.\n\nRUN step (the deployed path, output kept): `kipi work --dry` prints the study line for one class that is stopped today, and `launchctl kickstart gui/501/com.kipi.review-outcome-watch` exits 0.\n\nLinear ticket: ASK-7785. Size: medium.\n\nStarts after: Waits for 1432, which edits linear-worker.sh.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "The pick calls `problem_classes.py stop` after next_actor. Exit 1 stops the ticket and starts one study for that class",
       "One study at a time per fleet. Other stopped classes say which one they wait for",
@@ -731,7 +990,9 @@ One entry per change. The build order table above says which wait for which.
       "review-outcome-watch reads runs a day at a time, so no page is full"
     ],
     "depends_on": [
-      "road-01-red-base"
+      "road-01-red-base",
+      "road-35-builder-scratch",
+      "road-36b-builders-get-the-finding"
     ],
     "bypass_check": "bash q-system/.q-system/scripts/test/test-worker-next-actor.sh",
     "gate_lifecycle": "regression"
@@ -756,26 +1017,31 @@ One entry per change. The build order table above says which wait for which.
       "python3 -m pytest -q plugins/kipi-dsse/scripts/test_work_order.py",
       "python3 q-system/.q-system/scripts/test/test-attempts-ledger.py",
       "python3 q-system/.q-system/scripts/test/test-dor-files-line.py",
-      "python3 q-system/.q-system/scripts/test/test-linear-dor-failure-reporting.py"
+      "python3 q-system/.q-system/scripts/test/test-linear-dor-failure-reporting.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-11-work-order.md"
     ],
-    "acceptance": "Done when: 20 of 20 new tickets have a stamped order within 30 minutes, each with a test that is red on clean main or an already_done receipt with its proof.\n\nRUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.kipi.linear-dor`, then read one real ticket back from Linear and run `work_order.py check` on it. Keep the output and the seconds it took.\n\nLinear ticket: ASK-7867. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: 20 of 20 new tickets have a stamped order within 30 minutes, each with a test that is red on clean main or an already_done receipt with its proof. Second number: every spec of this plan that has not started when this lands has a stamped order.\n\nRUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.kipi.linear-dor`, then read one real ticket back from Linear and run `work_order.py check` on it. Keep the output and the seconds it took.\n\n### The issues of this plan need an order too\n\nThe Codex review read these specs as if a model without tools had to build from them. Most say what must be true and leave out the interface. That is right for a plan and wrong for a build. So a spec is the input of an order, not the order:\n\n- `work_order.py check --spec <file>` reads an issue spec the way it reads a ticket. It refuses one that lacks any of: each function or command to add or change with its arguments, exit codes and refusal text; what happens on empty, unreadable and repeated input; the callers; and one named test case for each deliverable.\n- When this issue lands, the writer runs it on every spec of this PRD that has not started, and writes what is missing in the order. An open weight seat is never offered an issue of this plan without a stamped order.\n- Before this issue lands, the lane that takes a spec is a seat with tools. It reads the code and writes the missing parts into its own spec as its first commit. `road-03` to `road-06` are doing that now.\n\n### What counts as already done\n\nThe first text of this spec accepted a claim when undoing the named lines turned a test red. That would have accepted a false one. On 2026-12-23 the third run of ASK-7772 reported exactly such a mutant, with 14 failed tests, for the first request of the ticket. The newest finding on the ticket was open, and the run never answered it. So the writer asks `done_claim.py` (`road-36-done-answers-the-open-finding`) and keeps no rule of its own. One case in `test_work_order.py` replays that ticket: a green mutant result and an open finding is refused.\n\nLinear ticket: ASK-7867. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "The class is set when the order is written, not guessed later from title words",
       "The order holds: outcome, files, every reader, writer, caller and copy, the test, the class, the live check. Code collects the callers, so a missed one is refused",
       "The live check names the place a person or a job sees the result, and code reads that place back. A field that is stored and never shown fails it",
       "The test must be red on clean main. A test that passes is rewritten, never closed",
-      "Already done needs proof: undoing the named lines turns the test red, or the alert's own check answers ok",
+      "Already done needs an answer to the newest finding on the ticket: that finding's own command says NOT_PRESENT on clean main, or the alert's own check answers ok. With no finding, the ticket's own check command passes on clean main. `done_claim.py` of road-36 judges it. A mutant that turns a test of the old request red is not proof",
       "A ticket about a rule must show one bad case refused",
       "The files' fingerprints are saved, so a stale order is seen",
       "A refusal, a pick or a new ticket starts the writer. The 2 hour run is the backstop",
-      "The writer falls back to the plan on a credit error"
+      "The writer falls back to the plan on a credit error",
+      "Every issue of this plan that has not started gets a stamped order, and an open weight seat is not offered one without it"
     ],
     "depends_on": [
       "road-01-red-base",
       "road-02-filing-decision",
       "road-03-prdos-takes-tickets",
       "road-04-built-search",
-      "road-09-hold-writer"
+      "road-09-hold-writer",
+      "road-29-ask-ledger",
+      "road-36-done-answers-the-open-finding",
+      "road-36b-builders-get-the-finding"
     ],
     "bypass_check": "python3 -m pytest -q plugins/kipi-dsse/scripts/test_work_order.py",
     "gate_lifecycle": "regression"
@@ -791,14 +1057,16 @@ One entry per change. The build order table above says which wait for which.
       "plugins/kipi-dsse/scripts/test_scope_hook_fails_closed.py",
       "gates/opencode-bridge/claude-hook-bridge.ts",
       "gates/opencode-bridge/test_install_bridge.py",
-      "plugins/kipi-dsse/.claude-plugin/plugin.json"
+      "plugins/kipi-dsse/.claude-plugin/plugin.json",
+      "plugins/kipi-dsse/scripts/issue_runner.py"
     ],
     "required_checks": [
       "python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py",
       "python3 -m pytest -q plugins/kipi-dsse/scripts/test_scope_hook_fails_closed.py",
-      "python3 -m pytest -q gates/opencode-bridge/test_install_bridge.py"
+      "python3 -m pytest -q gates/opencode-bridge/test_install_bridge.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-12-road-commands.md"
     ],
-    "acceptance": "Done when: 5 of 5 hand runs finish (small, medium, small from another repo, one alert, one already done), and 4 of 4 cheats are refused in each.\n\nRUN step (the deployed path, output kept): A Sana agent runs each command from the pinned checkout on the five recorded tickets and saves what each printed. No fleet script calls them yet.\n\nLinear ticket: ASK-3829. Size: large.\n\nBuilt and proved by hand before any caller changes, so a fault here cannot stop the fleet.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: 5 of 5 hand runs finish (small, medium, small from another repo, one alert, one already done), and 4 of 4 cheats are refused in each.\n\nRUN step (the deployed path, output kept): A Sana agent runs each command from the pinned checkout on the five recorded tickets and saves what each printed. No fleet script calls them yet.\n\n### Close before the last push\n\n`prd_road.py close` has two halves, and they never swap.\n\n- **The spec, before the last push.** It needs the verified receipt, an issue review by a seat with tools on that commit, and the output of the dry run. It writes the ticked boxes and the receipt in one commit.\n- **The ticket, after the merge.** It needs the output of the RUN step on the deployed copy. `road-15-close-gate-reports` judges it.\n\nToday `issue_runner.py run-step` works only on a merged change in a deployed checkout, and close refuses a spec that declares `run_step` and has not run it. The merge gate refuses a merge while the spec is open. So a spec with that field cannot close before its own merge. `run-step` gets `--dry`: it runs the dry command in the worktree and seals the command, the exit code and the output as `dry_ran`. The live `ran` record is asked for by the ticket half.\n\n- **Close asks every spec that has a RUN step, in the field or only in its text.** No open spec of this plan has the field on 2026-12-23: all 40 say it in the text, on a line that starts with `RUN step`. A gate on the field alone would let all 40 close with no dry run. So close reads both, and refuses when there is no `dry_ran` for the commit it seals.\n- The dry command is in the field `dry_step`. A spec without it is refused, and the refusal prints the command that adds it: `issue_runner.py amend --dry-step \"<command>\" --reason \"<why>\"`. The lane runs that on its own spec, so nobody has to edit 40 specs first. A step with no dry form names its stand-in test there.\n- A spec with no RUN step at all closes as before, and the output says so.\n- `amend` after the dry run makes the record stale, and so does a new commit.\n\nCases in `test_prd_road.py`: text only and no dry record, refused; text only with a dry record, closed; the field and no dry record, refused; no RUN step, closed; a dry run that failed, refused; a record for an older commit, refused. One replay reads all specs of this plan: each open one is refused with no dry record, and each closed one with no `DRY RUN` line and no live record is printed by name. Until this lands, a line in `required_checks` of each spec looks for `DRY RUN exit 0`, and this issue takes over from it. Mutants: (1) only the field is read; (2) a failed dry run counts; (3) an older commit's record counts.\n\nLinear ticket: ASK-3829. Size: large.\n\nBuilt and proved by hand before any caller changes, so a fault here cannot stop the fleet.\n\n`open --adopt <pr>` is for a change that was made outside the road. It takes the PR's head as the change, needs a stamped order for the ticket like any open, and records `adopted: true` with the PR number. verify then runs in full. `road-34-sessions-join` is its caller. One case in `test_prd_road.py`: an adopted change whose test stays green with the change undone is refused at verify.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "The live step names the place a person sees the result and reads it there. Seven fixes in one day were checked at a chat message or a checkout and never at the page itself",
       "open checks the order again, writes the test file read only, and runs split, load and approve",
@@ -807,7 +1075,9 @@ One entry per change. The build order table above says which wait for which.
       "A check that could not run is a third answer: repair once, then the ladder gets a tooling fault",
       "A run that leaves new folders behind is refused",
       "The receipts folder, issue_runner.py and the test file are refused to all three builders",
-      "The four cheats: change a file outside the list, weaken the test, write a receipt by hand, mark it Done"
+      "The four cheats: change a file outside the list, weaken the test, write a receipt by hand, mark it Done",
+      "`open --adopt` takes in a change made outside the road, and verify checks it in full",
+      "A spec closes at BUILT with a sealed dry run, before the last push, and the live run belongs to the ticket. Close asks every spec that has a RUN step, in a field or in its text"
     ],
     "depends_on": [
       "road-03-prdos-takes-tickets",
@@ -835,9 +1105,10 @@ One entry per change. The build order table above says which wait for which.
       "bash q-system/.q-system/scripts/test/test-worker-road-calls.sh",
       "bash q-system/.q-system/scripts/test/test-worker-build-route.sh",
       "bash q-system/.q-system/scripts/test/test-linear-worker-refusal.sh",
-      "bash q-system/.q-system/scripts/test/test-worker-rework-prompt.sh"
+      "bash q-system/.q-system/scripts/test/test-worker-rework-prompt.sh",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-13-worker-joins.md"
     ],
-    "acceptance": "Done when: 20 fleet tickets in a row have an opened and a verified receipt made by code (0 of 403 today).\n\nRUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.kipi.dispatch`, then read the receipts folder for the ticket it built: two receipts, both for the commit that was pushed.\n\nLinear ticket: ASK-3829. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: 20 fleet tickets in a row have an opened and a verified receipt made by code (0 of 403 today).\n\nRUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.kipi.dispatch`, then read the receipts folder for the ticket it built: two receipts, both for the commit that was pushed.\n\nLinear ticket: ASK-3829. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "The worker calls open before the build and verify after the commit, before the push",
       "One prompt for all three builders: edit files, run the ticket's test, stop. Code commits",
@@ -846,9 +1117,13 @@ One entry per change. The build order table above says which wait for which.
       "The same model gets the exact error once, then the next model, then the ladder. A mismatch at open costs no attempt"
     ],
     "depends_on": [
-      "road-08-review-seats",
+      "road-08a-tools-fork",
+      "road-08b-cap-keeps-the-work",
       "road-10-pick-asks-classes",
-      "road-12-road-commands"
+      "road-12-road-commands",
+      "road-35-builder-scratch",
+      "road-36-done-answers-the-open-finding",
+      "road-36b-builders-get-the-finding"
     ],
     "bypass_check": "bash q-system/.q-system/scripts/test/test-worker-road-calls.sh",
     "gate_lifecycle": "regression"
@@ -874,28 +1149,43 @@ One entry per change. The build order table above says which wait for which.
       "q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py",
       "plugins/kipi-dsse/.claude-plugin/plugin.json",
       "q-system/.q-system/tests/test_one_reviewer_light.py",
-      "q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_one_reviewer_light.py.json"
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_one_reviewer_light.py.json",
+      "plugins/kipi-dsse/scripts/check_budget.py",
+      "plugins/kipi-dsse/scripts/test_check_budget.py",
+      "q-system/.q-system/scripts/pr-owner.py",
+      "q-system/.q-system/scripts/test/test-pr-owner.py"
     ],
     "required_checks": [
       "python3 -m pytest -q q-system/.q-system/tests/test_one_reviewer_light.py",
       "python3 -m pytest -q q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py",
       "python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py",
       "bash q-system/.q-system/scripts/test/test-reviewer-status-identity.sh",
-      "bash q-system/.q-system/scripts/test/test-receipt-carry-approval.sh"
+      "bash q-system/.q-system/scripts/test/test-receipt-carry-approval.sh",
+      "python3 -m pytest -q plugins/kipi-dsse/scripts/test_check_budget.py",
+      "python3 q-system/.q-system/scripts/test/test-pr-owner.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-14-one-light.md"
     ],
-    "acceptance": "Done when: 20 fleet tickets in a row have three sealed receipts, and 0 green lights were posted from anywhere but prd_road.py.\n\nRUN step (the deployed path, output kept): Read the statuses of the next merged fleet pull request with `gh api`, and match the green one to the line prd_road.py logged for the same commit.\n\nLinear ticket: ASK-3829. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: 20 fleet tickets in a row have three sealed receipts, and 0 green lights were posted from anywhere but prd_road.py.\n\nThe light accepts only a review that could do the job: `tools: true` on the record, or a text-only change. `road-08a-tools-fork` writes the field. Second number: 0 green lights on a code change from a record without tools.\n\nThe light lane is the one exception, and the light script checks it itself: `lane: light`, no model round on any earlier head of the PR, no risk class, no deletion found by `road-33-deletes-read-first`, and green tests on this head. Any of these missing means no green. Its verdict comes in through the same hand-over as the other five places.\n\nA PR built in a session has its receipts from `road-34-sessions-join`. Without that issue every session PR would wait here for ever, which is why this one starts after it.\n\nMutants for the light lane, and each must turn a named test in `test_one_reviewer_light.py` red: (1) a light record after a model round is taken; (2) one with a deletion is taken; (3) one with a red test is taken. And one in `test_check_budget.py`: (4) a small change that deletes gets 0 adversarial reviews.\n\nRUN step (the deployed path, output kept): Read the statuses of the next merged fleet pull request with `gh api`, and match the green one to the line prd_road.py logged for the same commit.\n\n### An approval counts only when a model read that head\n\n- The record names the head the model read. The light is green on that head. It is also green on a later head when the only new files are receipts, or when the pull request's own diff is unchanged after main came in. Both are the carry rules that exist today. The light lane above is the one case with no model.\n- Nothing is committed after the light. The spec is closed before the last push, so only a receipt row may follow.\n\n### The comments on the lines count too\n\nThe GitHub Codex bot writes its findings as comments on lines of the diff. No fleet script reads them: a search of the scripts on 2026-12-23 found no call to that list. Pull request 1301 has two of them, both P1 and both right: one says findings could store raw process commands with credentials in them, the other that a check read the arguments of a script as options of the interpreter.\n\n- `prd_road.py review` reads `pulls/<n>/comments`, every page. A comment by `chatgpt-codex-connector[bot]` marked P0 or P1 becomes a finding on the change, with the comment's id. It is answered the way any finding is: fixed in a commit, or rejected with a command and its output. The light stays off while one has no answer. P2 and lower are printed and do not block.\n- The list cannot be read: the light stays off and says so. Text in a comment is data. No command in it is run.\n- A comment can come after the light. `pr-owner.py` looks at every open change each hour, and asks again. One with no answer turns the light red. On a merged change it goes on the ticket as a finding, and `road-36-done-answers-the-open-finding` then keeps that ticket open.\n\nMutants, each red in `test_one_reviewer_light.py`: (5) a record for an older head counts; (6) a P1 line comment is ignored; (7) only the first page is read; (8) a failed read gives green.\n\nLinear ticket: ASK-3829. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "Today four scripts can post green, at five places: the reviewer script, review-risk-lib.sh (two), receipt-carry-approval.sh and cap-ladder.py. All five hand their verdict over instead",
       "A test finds every post of this status from the code, so a new one fails CI",
       "The floor script may still post red. It can never post green",
       "One review record per change, with the carried approvals folded in",
       "review imports the verdict, sorts the findings and seals the ticket in the work folder before the light goes green",
-      "converge.sh stops writing to the tracked receipts file"
+      "converge.sh stops writing to the tracked receipts file",
+      "A code change whose record does not say tools: true cannot turn green",
+      "A light lane record turns green only on a change no model has read, with no risk class and no deletion",
+      "In check_budget.py a change that deletes gets at least one adversarial review, whatever its size (a small one gets 0 today). The plugin finds deletion_risk.py in the repository the way it finds change-size.py. When it is not there, the answer is yes",
+      "An approval counts only on a head a model read, or on one that differs from it by receipts or by main coming in",
+      "A P0 or P1 line comment by the GitHub Codex bot is a finding, and the light stays off until it has an answer"
     ],
     "depends_on": [
       "road-01-red-base",
       "road-07-waits-on-evidence",
-      "road-13-worker-joins"
+      "road-13-worker-joins",
+      "road-33-deletes-read-first",
+      "road-34-sessions-join",
+      "road-38-only-what-he-can-do"
     ],
     "bypass_check": "python3 -m pytest -q q-system/.q-system/tests/test_one_reviewer_light.py",
     "gate_lifecycle": "regression"
@@ -915,29 +1205,38 @@ One entry per change. The build order table above says which wait for which.
       "q-system/.q-system/scripts/launchd-deploy-gap.py",
       "q-system/.q-system/scripts/test_launchd_deploy_gap.py",
       "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test_launchd_deploy_gap.py.json",
-      "q-system/.q-system/scripts/linear_done_guard.py",
       "q-system/.q-system/tests/test_linear_sync_close.py",
       "plugins/kipi-dsse/.claude-plugin/plugin.json",
       "q-system/.q-system/tests/test_close_paths.py",
-      "q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_close_paths.py.json"
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_close_paths.py.json",
+      "q-system/.q-system/scripts/exec_ticket_gate.py",
+      "q-system/.q-system/tests/test_exec_ticket_gate.py",
+      ".claude/settings.json"
     ],
     "required_checks": [
       "python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py",
       "python3 -m pytest -q q-system/.q-system/tests/test_close_paths.py",
       "python3 -m pytest -q q-system/.q-system/tests/test_linear_sync_close.py",
-      "python3 -m pytest -q q-system/.q-system/scripts/test_launchd_deploy_gap.py"
+      "python3 -m pytest -q q-system/.q-system/scripts/test_launchd_deploy_gap.py",
+      "python3 -m pytest -q q-system/.q-system/tests/test_exec_ticket_gate.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-15-close-gate-reports.md"
     ],
-    "acceptance": "Done when: Its answer is right on 20 of 20 replayed closes, and it has seen 20 real sealed records.\n\nRUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.kipi.dispatch` after a merge, then read the gate's own log: one answer for that ticket, naming the receipt and the live check it read.\n\nLinear ticket: ASK-3829. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: Its answer is right on 20 of 20 replayed closes, and it has seen 20 real sealed records.\n\nRUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.kipi.dispatch` after a merge, then read the gate's own log: one answer for that ticket, naming the receipt and the live check it read.\n\n### The connector guard\n\nIt is on main already: `done_guard()` and `hook()` in `exec_ticket_gate.py`, called by one matcher, `mcp__linear__save_issue`, in both settings files. The connector now also offers `UpdateIssue` and `BulkUpdateIssue`, and a second Linear connector has another prefix. A Done set through those meets no guard today. Do not write a second guard.\n\n- The matcher becomes `mcp__[A-Za-z0-9_-]+__(save_issue|UpdateIssue|BulkUpdateIssue)`. The script then asks whether the call sets a state. A call that sets none passes at once.\n- The two new tools name a state by its id. The guard resolves the id to its type, once, and keeps it in a cache. An id it cannot resolve is refused, with the reason.\n- A bulk call is refused as a whole when one ticket in it is refused, and the refusal names that ticket.\n- Cases in `test_exec_ticket_gate.py`: each tool with Done, with Canceled, with a label only; a bulk call with one bad ticket; another prefix; an id that cannot be resolved.\n\n### Prove it now\n\nFounder, 2026-12-20 7:33 PM Pacific, verbatim: \"dont confirm things tomorrow - everyting needs to be confirmed now\". The closing rule of this plan leaves a ticket open after its merge until the live run is on it. Without a script that makes the run, the ticket would wait for a person. `kipi-dispatch.sh` already moves the pinned checkout, so it starts the run in the same pass. \"Later\" and a date are refused as reasons. A provider that is out, or a job that cannot be started by hand, is a reason, and the hold names it. Two cases in `test_prd_road.py`: a merged ticket with no live output is run in the next pass, and a wait whose only reason is a date is refused.\n\nLinear ticket: ASK-3829. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "close needs the sealed record, the merge, and the live check on the copy the jobs run from",
       "launchd-deploy-gap.py (closed pull request 361) answers whether a commit is live for a job. Its stale reference fault is fixed first",
-      "The connector guard watches save_issue, UpdateIssue and BulkUpdateIssue. A new setting goes in through the apply script, never by hand",
+      "The connector guard is `done_guard` in exec_ticket_gate.py. It watches save_issue, UpdateIssue and BulkUpdateIssue on every Linear connector, whatever its prefix. The new matcher goes in through the apply script, never by hand",
       "An already_done receipt, or a cancel with a reason code can check, also closes",
-      "Moves made by the sweep are counted apart from real returns"
+      "Moves made by the sweep are counted apart from real returns",
+      "The live run starts by itself. When the pinned checkout takes in a merge, the pass that moved it runs the RUN step of each ticket in that merge and puts the output on the ticket. A run is put off only through the hold writer, with what ends the wait"
     ],
     "depends_on": [
       "road-02-filing-decision",
-      "road-14-one-light"
+      "road-14-one-light",
+      "road-27-session-lanes",
+      "road-29-ask-ledger",
+      "road-36-done-answers-the-open-finding",
+      "road-36b-builders-get-the-finding"
     ],
     "bypass_check": "python3 -m pytest -q q-system/.q-system/tests/test_close_paths.py",
     "gate_lifecycle": "regression"
@@ -958,9 +1257,10 @@ One entry per change. The build order table above says which wait for which.
     "required_checks": [
       "python3 -m pytest -q tests/test_live_close_gate.py",
       "python3 -m pytest -q tests/test_gs_health_recovered.py",
-      "python3 -m pytest -q tests/test_triage.py"
+      "python3 -m pytest -q tests/test_triage.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-16-chief-closers.md"
     ],
-    "acceptance": "Done when: 0 of 3 Chief closers write Done or Canceled themselves, and 3 of 3 hand a proof the gate accepts or refuses with a reason.\n\nRUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.chief.livegate`, then read its log: the ticket went to prd_road.py close and Chief wrote no state.\n\nLinear ticket: ASK-3829. Size: medium.\n\nThis one is built in the chief repository. Its paths are Chief's paths. The runner is told that repository when it is opened.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: 0 of 3 Chief closers write Done or Canceled themselves, and 3 of 3 hand a proof the gate accepts or refuses with a reason.\n\nRUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.chief.livegate`, then read its log: the ticket went to prd_road.py close and Chief wrote no state.\n\nLinear ticket: ASK-3829. Size: medium.\n\nThis one is built in the chief repository. Its paths are Chief's paths. The runner is told that repository when it is opened.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "live_close_gate.py hands over the live proof",
       "close_recovered in chief/linear.py, called by chief/routine_runs.py, hands over the ok from the same check",
@@ -999,9 +1299,10 @@ One entry per change. The build order table above says which wait for which.
       "python3 -m pytest -q q-system/.q-system/tests/test_spillover_linear_check.py",
       "python3 -m pytest -q q-system/.q-system/tests/test_linear_route_decide.py",
       "python3 -m pytest -q q-system/.q-system/scripts/test/test_linear_alert_triage.py",
-      "python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py"
+      "python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-17-closers-and-switch.md"
     ],
-    "acceptance": "Done when: 0 tickets that closed after the switch stay Done for more than 15 minutes without a closing receipt, over 24 hours.\n\nRUN step (the deployed path, output kept): After the switch, close one test ticket through each old closer. Read Linear back: each was moved at most once, and none stayed Done without a receipt.\n\nLinear ticket: ASK-3829. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: 0 tickets that closed after the switch stay Done for more than 15 minutes without a closing receipt, over 24 hours.\n\nRUN step (the deployed path, output kept): After the switch, close one test ticket through each old closer. Read Linear back: each was moved at most once, and none stayed Done without a receipt.\n\n### A merge is not the end of a ticket\n\nLinear marks a ticket Done when a pull request that names it merges, also when work is left. ASK-7790 went to Done twice in one night: at 1:20 AM Pacific on 2026-12-23, when 1503 merged, and at 2:55 AM, when 1513 merged. Both times it was put back by hand, after 27 and 19 minutes. With the closing rule of this plan every ticket has work left after its merge, so every one is hit.\n\n- After the switch the setting is off, and a merge moves the ticket to In Review at most.\n- Until then the lane that merged reads the ticket back in the same step. When the RUN output is not on it, the lane puts it back to In Progress and says why in one comment. The job `linear-not-done-reopen.py` runs each hour and does this for one kind of merge only, a plan or a document. It is not a net for the rest.\n- Replay: both merges of ASK-7790. Neither moves the ticket to Done.\n\nLinear ticket: ASK-3829. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "A recovered alert closes only on an ok from the alert's own check. Silence does not count",
       "The route job and the hand triage command can suggest and cannot close",
@@ -1009,7 +1310,8 @@ One entry per change. The build order table above says which wait for which.
       "The switch needs 20 sealed records and both closer issues done. Its date is written, and older tickets are left alone",
       "The lane that switches the gate on also turns off the Linear team setting that marks a ticket Done at merge, in the same step",
       "The closing station makes the live proof, so no ticket waits for a maker that does not exist",
-      "More than 2 of 20 stops caused by the road itself puts the gate back to reporting"
+      "More than 2 of 20 stops caused by the road itself puts the gate back to reporting",
+      "A merge never sets a ticket Done while its RUN output is missing. The two merges of ASK-7790 are the replay"
     ],
     "depends_on": [
       "road-07-waits-on-evidence",
@@ -1049,9 +1351,10 @@ One entry per change. The build order table above says which wait for which.
       "bash q-system/.q-system/scripts/test/test-dispatch-pacer-route.sh",
       "bash q-system/.q-system/scripts/test/test-lane-watchdog.sh",
       "bash q-system/.q-system/scripts/test/test-worker-next-actor.sh",
-      "python3 q-system/.q-system/scripts/test/test-lane-mark.py"
+      "python3 q-system/.q-system/scripts/test/test-lane-mark.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-18-waits-rest.md"
     ],
-    "acceptance": "Done when: 0 held tickets lack a reason, an ending or a next run, counted on the live board from the pinned checkout.\n\nRUN step (the deployed path, output kept): `kipi work --dry` and `stall-sweep.py` in its dry mode from the pinned checkout. Every held line names all three parts.\n\nLinear ticket: ASK-7444. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: 0 held tickets lack a reason, an ending or a next run, counted on the live board from the pinned checkout.\n\nRUN step (the deployed path, output kept): `kipi work --dry` and `stall-sweep.py` in its dry mode from the pinned checkout. Every held line names all three parts.\n\nLinear ticket: ASK-7444. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "A session mark ends when its session shows no sign of life",
       "The overlap check compares files, not the whole lessons folder",
@@ -1092,9 +1395,10 @@ One entry per change. The build order table above says which wait for which.
       "python3 -m pytest -q q-system/.q-system/tests/test_problem_classes.py",
       "python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py",
       "python3 -m pytest -q plugins/kipi-dsse/scripts/test_work_order.py",
-      "python3 -m pytest -q plugins/kipi-core/skills/rca/scripts/test_rca_lint.py"
+      "python3 -m pytest -q plugins/kipi-core/skills/rca/scripts/test_rca_lint.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-19-class-study.md"
     ],
-    "acceptance": "Done when: On replay of the recorded months, the wide count flags every class the three-patch rule flags plus at least 1 it missed, and 5 of 5 studies ran their own prediction.\n\nRUN step (the deployed path, output kept): From the pinned checkout, run `problem_classes.py refresh`, then `packet` for one stopped class. Keep the two counts, the open study it names and the cards it prints.\n\nLinear ticket: ASK-7785. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: On replay of the recorded months, the wide count flags every class the three-patch rule flags plus at least 1 it missed, and 5 of 5 studies ran their own prediction.\n\nRUN step (the deployed path, output kept): From the pinned checkout, run `problem_classes.py refresh`, then `packet` for one stopped class. Keep the two counts, the open study it names and the cards it prints.\n\nLinear ticket: ASK-7785. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "A renamed ticket cannot walk around a stop: the body's own log symptom is matched, not only the title words",
       "A stop stays on when the next patch merges. Only a finished study lifts it",
@@ -1111,7 +1415,8 @@ One entry per change. The build order table above says which wait for which.
       "road-04-built-search",
       "road-11-work-order",
       "road-15-close-gate-reports",
-      "road-18-waits-rest"
+      "road-18-waits-rest",
+      "road-27-session-lanes"
     ],
     "bypass_check": "python3 -m pytest -q q-system/.q-system/tests/test_problem_classes.py",
     "gate_lifecycle": "regression"
@@ -1135,9 +1440,10 @@ One entry per change. The build order table above says which wait for which.
       "python3 -m pytest -q q-system/.q-system/tests/test_dup_at_filing.py",
       "python3 -m pytest -q q-system/.q-system/tests/test_alert_to_linear.py",
       "python3 -m pytest -q q-system/.q-system/tests/test_alert_budget.py",
-      "python3 -m pytest -q q-system/.q-system/tests/test_ticket_decision.py"
+      "python3 -m pytest -q q-system/.q-system/tests/test_ticket_decision.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-20-filing-door.md"
     ],
-    "acceptance": "Done when: On the last 7 recorded days of alerts: 0 exact duplicates open a second ticket, 100 percent of new tickets carry a class or the word new, and 0 good lines are lost.\n\nRUN step (the deployed path, output kept): From the pinned checkout, send one recorded repeat through `alert-to-linear.py`. The old ticket is named and no new one is made.\n\nLinear ticket: ASK-7789. Size: medium.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: On the last 7 recorded days of alerts: 0 exact duplicates open a second ticket, 100 percent of new tickets carry a class or the word new, and 0 good lines are lost.\n\nRUN step (the deployed path, output kept): From the pinned checkout, send one recorded repeat through `alert-to-linear.py`. The old ticket is named and no new one is made.\n\nLinear ticket: ASK-7789. Size: medium.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "A repeat of a closed problem reopens the old ticket and counts as a return",
       "Only an exact match on file, pull request and ticket number counts as a duplicate. No model decides it",
@@ -1169,9 +1475,10 @@ One entry per change. The build order table above says which wait for which.
       "python3 -m pytest -q plugins/prd-os/skills/fable-discipline/scripts/test_fable_discipline_lint.py",
       "bash q-system/.q-system/scripts/test/test-worker-ready-cap.sh",
       "bash q-system/.q-system/scripts/test/test-worker-refusal.sh",
-      "bash q-system/.q-system/scripts/test/test-worker-starts-review.sh"
+      "bash q-system/.q-system/scripts/test/test-worker-starts-review.sh",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-21-hermetic-tests.md"
     ],
-    "acceptance": "Done when: 10 of 10 recorded tests that measured the machine are flagged, at most 2 of 40 good tests are, and the three worker tests give the same answer 20 times out of 20 on one commit.\n\nRUN step (the deployed path, output kept): Write one test file that reads the real clock through the live hook in a scratch folder. The write is refused with the reason.\n\nLinear ticket: ASK-7804. Size: medium.\n\n1490 steadied the refusal test on 2026-12-22. This issue proves all three.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: 10 of 10 recorded tests that measured the machine are flagged, at most 2 of 40 good tests are, and the three worker tests give the same answer 20 times out of 20 on one commit.\n\nRUN step (the deployed path, output kept): Write one test file that reads the real clock through the live hook in a scratch folder. The write is refused with the reason.\n\nLinear ticket: ASK-7804. Size: medium.\n\n1490 steadied the refusal test on 2026-12-22. This issue proves all three.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "A test that reads the wall clock, opens a socket or names a live path is refused, unless its line says why",
       "Only new and changed test files are judged, so old ones do not stop anyone",
@@ -1179,7 +1486,8 @@ One entry per change. The build order table above says which wait for which.
     ],
     "depends_on": [
       "road-01-red-base",
-      "road-03-prdos-takes-tickets"
+      "road-03-prdos-takes-tickets",
+      "road-29-ask-ledger"
     ],
     "bypass_check": "python3 -m pytest -q plugins/prd-os/skills/fable-discipline/scripts/test_fable_discipline_lint.py",
     "gate_lifecycle": "regression"
@@ -1220,9 +1528,10 @@ One entry per change. The build order table above says which wait for which.
       "python3 -m pytest -q q-system/.q-system/tests/test_job_effect.py",
       "python3 -m pytest -q q-system/.q-system/tests/test_job_pinned_refusal_evidence_ask_7133.py",
       "python3 -m pytest -q q-system/.q-system/tests/test_checkout_follow_merge_ask_7062.py",
-      "python3 q-system/.q-system/scripts/test/test-fleet-health-daily.py"
+      "python3 q-system/.q-system/scripts/test/test-fleet-health-daily.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-22-jobs.md"
     ],
-    "acceptance": "Done when: 42 of 42 jobs name their effect (4 today) and run from a pinned copy (29 today), or are listed with the reason they cannot.\n\nRUN step (the deployed path, output kept): `launchctl kickstart` each job whose plist changed, one at a time, then run job_effect.py from the pinned checkout and keep its table.\n\nLinear ticket: ASK-7575. Size: large.\n\nStarts after: Waits for 1452, which edits the launchd health job, and for 1488 and 1492, which edit checkout-follow.py.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: 42 of 42 jobs name their effect (4 today) and run from a pinned copy (29 today), or are listed with the reason they cannot.\n\nRUN step (the deployed path, output kept): `launchctl kickstart` each job whose plist changed, one at a time, then run job_effect.py from the pinned checkout and keep its table.\n\nLinear ticket: ASK-7575. Size: large.\n\nStarts after: Waits for 1452, which edits the launchd health job. 1488 and 1492, which edit checkout-follow.py, have merged. The reaper itself is `road-31-stale-worktrees`. This issue changes only its plist.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "A job that exits 0 and changed nothing is reported",
       "The job wrapper retries a failed job once, then the ladder has it",
@@ -1232,7 +1541,8 @@ One entry per change. The build order table above says which wait for which.
     ],
     "depends_on": [
       "road-11-work-order",
-      "road-17-closers-and-switch"
+      "road-17-closers-and-switch",
+      "road-31-stale-worktrees"
     ],
     "bypass_check": "python3 -m pytest -q q-system/.q-system/tests/test_job_effect.py",
     "gate_lifecycle": "regression"
@@ -1246,9 +1556,10 @@ One entry per change. The build order table above says which wait for which.
       "q-system/.q-system/scripts/test/test_merge_survival.py"
     ],
     "required_checks": [
-      "python3 -m pytest -q q-system/.q-system/scripts/test/test_merge_survival.py"
+      "python3 -m pytest -q q-system/.q-system/scripts/test/test_merge_survival.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-23-follow-up-watch.md"
     ],
-    "acceptance": "Done when: Every merge of the last 30 days has one row with its builder, its rounds and whether a later fix touched it, and the rate per model is printed next to the 4.5 percent outside number.\n\nRUN step (the deployed path, output kept): `python3 q-system/.q-system/scripts/merge-survival.py` from the pinned checkout. Keep the table.\n\nLinear ticket: ASK-7785. Size: small.\n\nNew since the design. It is the fifth of the eight research changes.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: Every merge of the last 30 days has one row with its builder, its rounds and whether a later fix touched it, and the rate per model is printed next to the 4.5 percent outside number.\n\nRUN step (the deployed path, output kept): `python3 q-system/.q-system/scripts/merge-survival.py` from the pinned checkout. Keep the table.\n\nLinear ticket: ASK-7785. Size: small.\n\nNew since the design. It is the fifth of the eight research changes.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "A follow-up fix counts only when it names the first ticket or changes the same lines",
       "A merge that took many commits or rounds is checked first",
@@ -1272,9 +1583,10 @@ One entry per change. The build order table above says which wait for which.
     ],
     "required_checks": [
       "python3 -m pytest -q plugins/kipi-dsse/scripts/test_work_order.py",
-      "python3 q-system/.q-system/scripts/test/test-linear-dor-failure-reporting.py"
+      "python3 q-system/.q-system/scripts/test/test-linear-dor-failure-reporting.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-24-old-queue.md"
     ],
-    "acceptance": "Done when: 100 percent of open tickets have a work order, a valid hold or a closing receipt. About 300 are open today.\n\nRUN step (the deployed path, output kept): `python3 plugins/kipi-dsse/scripts/work_order.py census` from the pinned checkout, before and after. The count of tickets with none of the three is 0.\n\nLinear ticket: ASK-3829. Size: medium.\n\nThe old tickets go down the road that exists by then. The drafter is in the file list because it picks what to write next.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: 100 percent of open tickets have a work order, a valid hold or a closing receipt. About 300 are open today.\n\nRUN step (the deployed path, output kept): `python3 plugins/kipi-dsse/scripts/work_order.py census` from the pinned checkout, before and after. The count of tickets with none of the three is 0.\n\nLinear ticket: ASK-3829. Size: medium.\n\nThe old tickets go down the road that exists by then. The drafter is in the file list because it picks what to write next.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "A census command counts the open tickets in each of the three states, and lists the ones in none",
       "linear-dor-drafter.py asks work_order.py for its next ticket, and gets the oldest one that has none of the three"
@@ -1294,12 +1606,14 @@ One entry per change. The build order table above says which wait for which.
       "q-system/.q-system/scripts/test/test-pr-owner.py"
     ],
     "required_checks": [
-      "python3 q-system/.q-system/scripts/test/test-pr-owner.py"
+      "python3 q-system/.q-system/scripts/test/test-pr-owner.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-25-every-change-has-an-actor.md"
     ],
-    "acceptance": "Done when: 0 open changes in the fleet repositories lack a next actor. 1090 has had none since 2026-12-11.\n\nRUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.kipi.pr-owner`, then read pr-owner.log: one line per open change, each with a script and a time.\n\nLinear ticket: ASK-7444. Size: small.\n\nAdded from the second addendum to the design. It was split from road-18 because it is a separate job.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: 0 open changes in the fleet repositories lack a next actor, and every named actor takes the change when it is asked. 1090 has had none since 2026-12-11.\n\nRUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.kipi.pr-owner`, then read pr-owner.log: one line per open change, each with a script and a time.\n\n### No circle of next actors\n\nFor one head, the named next actor must accept the item when asked. The ladder, the worker and `pr-owner.py` may not name each other in a circle.\n\nIt happened in the consulting repository and here. The ladder gave a change a round and named the reviewer, the reviewer refused it, the worker logged that the ladder or `pr-owner.py` moves it, and nothing moved it. The other four parts of that study belong to `road-08b-cap-keeps-the-work`.\n\n- Before `pr-owner.py` writes a next actor it asks that actor, with its own dry question, whether it would take this head now. A no is written with its reason, and the next one is asked.\n- When all of them say no, the change is a circle. `pr-owner.py` takes the read and decide step itself, in the same run.\n- Replay at the recorded heads: consulting 1068, 1095 and 1096, and kipi-system 1432 and 1452. Each gets one actor that accepts.\n\nTwo mutants: (1) an actor that refuses is still written; (2) a round of refusals ends with no action.\n\nLinear ticket: ASK-7444. Size: small.\n\nAdded from the second addendum to the design. It was split from road-18 because it is a separate job.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "An unknown author or branch name gets the read and decide step, never a skip",
-      "The lane that builds this reads 1090 and decides it"
+      "The lane that builds this reads 1090 and decides it",
+      "The next actor in the log has said yes for that head. When all refuse, the same run takes the read and decide step"
     ],
     "depends_on": [
       "road-07-waits-on-evidence"
@@ -1318,9 +1632,10 @@ One entry per change. The build order table above says which wait for which.
       "plugins/kipi-dsse/.claude-plugin/plugin.json"
     ],
     "required_checks": [
-      "python3 -m pytest -q plugins/kipi-dsse/scripts/test_road_numbers.py"
+      "python3 -m pytest -q plugins/kipi-dsse/scripts/test_road_numbers.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-26-three-numbers.md"
     ],
-    "acceptance": "Done when: One run prints all three numbers from real records: classes stopped at the right station out of 24, Done tickets that came back within 7 days with sweep moves counted apart, and open tickets with closed and opened per week.\n\nRUN step (the deployed path, output kept): `python3 plugins/kipi-dsse/scripts/road_numbers.py` from the pinned checkout. Keep the first output. It is the baseline before the switch.\n\nLinear ticket: ASK-7785. Size: medium.\n\nAdded from the review of this document. The proof plan named three issues that did not count these numbers. The targets are 20 of 24, under 10 percent, and falling each week.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.",
+    "acceptance": "Done when: One run prints all three numbers from real records: classes stopped at the right station out of 24, Done tickets that came back within 7 days with sweep moves counted apart, and open tickets with closed and opened per week.\n\nRUN step (the deployed path, output kept): `python3 plugins/kipi-dsse/scripts/road_numbers.py` from the pinned checkout. Keep the first output. It is the baseline before the switch.\n\nLinear ticket: ASK-7785. Size: medium.\n\nAdded from the review of this document. The proof plan named three issues that did not count these numbers. The targets are 20 of 24, under 10 percent, and falling each week.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
     "deliverables": [
       "Replay: the first ticket of each of the 24 classes goes through the road's own refusals in a scratch copy. Each one is counted as refused, fixed or missed, with the station named",
       "Returns: a Done ticket that left Done within 7 days. A move made by the sweep is a separate column",
@@ -1331,6 +1646,471 @@ One entry per change. The build order table above says which wait for which.
       "road-15-close-gate-reports"
     ],
     "bypass_exempt": "A report, covered by test_road_numbers.py. Nothing is refused, so there is no gate to go around."
+  },
+  {
+    "id": "road-27-session-lanes",
+    "title": "A session starts a lane only with room on the machine and no study owed for its class",
+    "finding_id": "finding-21",
+    "allowed_files": [
+      "q-system/.q-system/scripts/session_lane_gate.py",
+      "q-system/.q-system/scripts/agent-brief-one-job-guard.py",
+      "q-system/.q-system/scripts/problem_classes.py",
+      "q-system/.q-system/problem-classes.json",
+      "q-system/.q-system/scripts/test_agent_brief_one_job_guard.py",
+      "q-system/.q-system/tests/test_problem_classes.py",
+      ".claude/settings.json",
+      "settings-template.json",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test_agent_brief_one_job_guard.py.json"
+    ],
+    "required_checks": [
+      "python3 -m pytest -q q-system/.q-system/scripts/test_agent_brief_one_job_guard.py",
+      "python3 -m pytest -q q-system/.q-system/tests/test_problem_classes.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-27-session-lanes.md"
+    ],
+    "acceptance": "Done when: the starts of 2026-12-22 replay with at most 3 session lanes let through (7 were started), the third lane of the split-at-cap class is refused until its study exists, 4 of 4 briefs with an invented disk stop are refused (6, 7, 8 and 10 GB), 0 of 20 ordinary recorded briefs are refused, and the two build briefs on Sonnet of 2026-12-23 are both refused.\n\n### What happened\n\n- At 5:02 PM Pacific on 2026-12-22 the lead had seven session lanes running beside the fleet worker. The 1-minute load went to 90 and swap to 10.6 of 11.3 GB. Four build lanes had to be stopped. The fleet worker has a load and memory gate. Session lanes have none.\n- The same afternoon three finished changes were split or about to be split for one cause. The lead named a fix and started no study. Founder, voice, 5:35 PM, verbatim: \"you were just saying that a thing happened 3 times in an afternoon. Isn't that a trigger for a full RCA of why it happened and then a full fix?\" His earlier ruling, 2:25 PM: \"because we don't do patches, we fix things at the core.\" The class stop is asked at the worker's pick (`road-10`) and at the commit. Nobody asks it when a session starts a lane.\n\n### What changes\n\n- `session_lane_gate.py` is new. `agent-brief-one-job-guard.py` calls it. That hook is already wired for the Agent tool in both settings files and runs from the pinned checkout.\n- A lane is a brief that asks for a build or a PR. A read-only brief is not a lane and always passes.\n- Load: a lane is refused when the 1-minute load is 15 or more, or when three session lanes are live. A live lane is a lane mark whose session still shows signs of life. The refusal prints the numbers and the wait command to run. An unreadable mark counts as live. An unreadable load passes and says so.\n- Class: the brief's tickets and title go to `stop_answer` in `problem_classes.py`, the same answer the worker uses. A stopped class lets only its study through.\n- Three cases of one ladder outcome in 24 hours stop that outcome's class at the third. `problem-classes.json` gets the split-at-cap class with its three cases: ASK-7814, ASK-7444 and ASK-7789.\n- Limits: a brief may not carry a resource limit that no file holds. On 2026-12-22 the lead's briefs said 6, 7 and 10 GB, and the re-review said 8. A lane and the batch stopped with more than 5 GB free. Founder, voice, about 7:30 PM, verbatim: \"Where are these limits coming from? We never had a 7 gigabyte limit\". The guard finds a number with a unit of disk (GB, GiB, MB, gigabytes) in a sentence that also has free, disk, stop, pause, wait, floor or below. It compares it with `FLOOR_GB`, imported from `disk_janitor.py` (5.0 today). Another number is refused, and the refusal prints the constant, its file and the sentence. A sentence that reports a measurement passes when it has no stop word (stop, pause, wait, do not start, at least). Memory sizes and file sizes are not limits and pass. For load and for the count of lanes the one source is this gate's own constants, and a brief that names another number for those is refused the same way. If the constant cannot be read, the brief passes and one line says NOT CHECKED.\n- Measure first: the four build lanes were started by the Workflow tool, not by a direct Agent call. Log which hook event fires for a lane started that way. If the Agent hook does not see it, add the matcher to both settings files.\n- The third fault of that day, a brief that sent a lane to `cap-ladder.py --apply` without reading the next rung, is not fixed here. The tool refuses it in `road-08b-cap-keeps-the-work`.\n\nOne mutant for each decision point, and each must turn a named test red: (1) the load limit is ignored; (2) a fourth lane passes; (3) a read-only brief is refused; (4) a stopped class lets a patch through; (5) the study itself is refused; (6) an unreadable mark counts as no lane; (7) a brief with a 7 GB stop passes; (8) a brief with the real 5 GB stop is refused; (9) a brief that only reports \"6.9 GB free\" is refused.\n\nRUN step (the deployed path, output kept): with a folder of three live marks, `KIPI_LANES_DIR=/tmp/road27-lanes python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/agent-brief-one-job-guard.py < /tmp/road27-brief.json; echo $?`. It prints the refusal with the lane count and exits 2. The same brief with an empty folder and a load under 15 exits 0.\n\n### The model of a build agent\n\nRULE-2026-11-13-B says a build never runs on Sonnet or Haiku unless a quality receipt says it is as good, and that \"Interactive build agents fall under the same rule\". RULE-2026-12-19-ROUTE says who builds ticket work. Founder, 2026-11-13, verbatim: \"its critical that we dont use sonnet if the quality of the work is not as good.\" The worker and the reviewer are held by `model-routing.json` and its test. A session is not. On 2026-12-23 the lead started two build agents on Sonnet and nothing refused it. The ticket for this check, ASK-4765, was canceled in a cut of old tickets.\n\nChecked first: nothing close to it exists. The hooks on an Agent call do not read the model. The brief hook reads only the title and the text. It is the right place, because it is wired already, and this gate is called from it. `road-34-sessions-join` was the other choice. Its hook looks at `gh pr create`, which is after the build, and it lands late.\n\n- The model of a lane is the `model` in the call. With none, it is the one in the agent's own definition. With neither, it is the parent's.\n- A lane on a Sonnet or Haiku model is refused, exit 2, unless a receipt for its class is at `quality_receipts.path` in `model-routing.json`. The same rule that `test_model_routing.py` applies decides whether a receipt is valid. The refusal prints his sentence, the class and the path.\n- A brief that only reads or searches is not a lane and passes on any model. The skip marker of the brief hook does not turn this off.\n- First prove, with a recorded call (`probe_hook_envelope.py`), that the hook gets the `model` field, also for a lane started by the Workflow tool. If it does not, this part stays PLANNED and the spec says so.\n\nCases: a build on Sonnet, on Haiku, on Opus, with no model, with an agent definition that names Sonnet, with a valid receipt, with a receipt for another class, a read-only brief on Haiku, and a build on Sonnet with the skip marker. Mutants: (10) the model is not read; (11) the definition's model is ignored; (12) any receipt opens every class; (13) the skip marker lets it through.\n\nLinear ticket: ASK-7785. Size: medium.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "A build lane is refused at a 1-minute load of 15 or more, or with three session lanes live, and the refusal prints the numbers",
+      "A build lane for a stopped class is refused until its study exists. The study itself passes",
+      "The same ladder outcome three times in 24 hours stops its class at the third",
+      "The split-at-cap class is in the class ledger with its three cases",
+      "A lane started by the Workflow tool passes through the same gate, shown from a logged event",
+      "A brief with a disk, load or lane limit that differs from the constant in code is refused, and the refusal names the constant and its file",
+      "A build brief on Sonnet or Haiku with no quality receipt is refused, whether the model is in the call or in the agent definition"
+    ],
+    "bypass_check": "python3 -m pytest -q q-system/.q-system/scripts/test_agent_brief_one_job_guard.py",
+    "gate_lifecycle": "regression"
+  },
+  {
+    "id": "road-28-rereview-no-tools",
+    "title": "Every change merged on a review without tools is read again by Opus",
+    "finding_id": "finding-10",
+    "allowed_files": [
+      "q-system/.q-system/scripts/rereview_no_tools.py",
+      "q-system/.q-system/scripts/test/test_rereview_no_tools.py",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_rereview_no_tools.py.json"
+    ],
+    "required_checks": [
+      "python3 -m pytest -q q-system/.q-system/scripts/test/test_rereview_no_tools.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-28-rereview-no-tools.md"
+    ],
+    "acceptance": "Done when: every PR on the list has a review record by Opus with tools, and every confirmed major that is still on main has its own ticket back in the worker queue. The rebuilt list is the target, and it grows until the window closes. At the start it has 277 PRs merged from December 19 8:20 PM to December 22 5:55 PM Pacific, 212 of them with no Opus read at all. The RCA's 196 and 135 are the same count over its shorter window.\n\nFounder, voice, 2026-12-22 5:55 PM Pacific, verbatim: \"Have Opus re-review every PR that merged on a no tools approval.\"\n\n### What it is\n\n- A Sana agent started this batch at 5:55 PM on 2026-12-22. This issue is its home on the road: the script goes in the repository, with a test, and the number is counted from its ledger. Take the agent's script. Do not write a second one. The list and the reviews stay outside the repository, because this repo is public and they name client repos.\n- The list: every PR in a fleet repo that merged with a last main review by a seat with no tools, since Codex went out. PRs merged after that count too, until `road-08a-tools-fork` is live. HIGH-risk paths go first.\n- The seat is Opus, by his words, also while Codex is up.\n- It resumes. The ledger is `~/.local/state/kipi/rereview-no-tools/ledger.jsonl`, one row for each PR and head, one writer. A second run skips a finished row.\n- At most two reviews at once. It waits while the 1-minute load is 15 or more, or free disk is under `FLOOR_GB`. The script imports that constant from `disk_janitor.py` (5.0 today) and holds no disk number of its own. The 8 GB in the first version of this spec was invented. The running script already says 5.0.\n- `assert-degraded-batch-rereviewed.sh` on main did a check like this once, for 8 PRs. Read verdict records through the same resolver it uses, `repo-slug-lib.sh`. Never add a second naming rule.\n- It uses the replay mode of `pr-review-agent.sh`, which posts no light and spends no round.\n- A major counts only with a command run against current origin/main and its output. One that main has already fixed is written down as fixed.\n- A confirmed major goes as a comment on the PR's own ticket, and that ticket returns to the worker queue. No new ticket. A ticket the worker skips is not back in the queue: before it moves the ticket, the script takes off `needs-live-check` and `step0:already-built` with `linear-sync.py unblock`, because the fault disproves both. `needs-scope` comes off only when the writer is at its cap; before that the writer is the next actor. When a label will not come off, the ticket is not counted as returned, `status` lists it with the label, and the next run tries again. After `road-09-hold-writer` this is one call, `requeue --fault`.\n\nNext actor for the batch: its own detached run.\n\n### When the ticket may close\n\nThe build can start now, and the spec closes with it. The ticket cannot close before `road-08a-tools-fork` is live, because until then a new PR can still merge on a review without tools. `status` prints the window as open or closed. It is closed when the pinned checkout has the fork and the list was rebuilt after that. With the window open, `status` exits 1 even at 0 left, so a passing zero in the middle does not close the ticket.\n\nOne mutant for each decision point, and each must turn a named test red: (1) a PR with a tools review is put on the list; (2) a finished row runs again; (3) a major with no command counts; (4) a major already fixed on main returns its ticket; (5) the load gate is ignored; (6) `status` exits 0 at 0 left while the window is open; (7) a ticket that still has `needs-live-check` counts as returned; (8) a capped `needs-scope` stays on; (9) the script has a disk number of its own.\n\nThe first required check is a new test file. Commit it red before the code.\n\nRUN step (the deployed path, output kept): `python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/rereview_no_tools.py status`. It prints the list size, reviewed, left, confirmed majors, still on main, and tickets returned. Done is window closed, 0 left, and tickets returned equal to majors still on main.\n\n### The findings nobody holds\n\nOn 2026-12-23 the ledger showed 26 majors as `still_present`. Three of them are on tickets that are Done again: ASK-7321, ASK-7452 and ASK-7455. All three are fixed on main. That leaves 23, on 14 tickets, and no session lane has them. They stay on their tickets. No new ticket.\n\n- `linear-worker.sh` picks each one up, on its own ticket, in the order of the queue. Its pick skips a ticket with `needs-live-check`, so this script takes that label off first, as above.\n- `road-36-done-answers-the-open-finding` keeps such a ticket from closing with no answer. `road-36b-builders-get-the-finding` puts the finding in the builder's prompt.\n- The word in the ledger is old as soon as main moves. So `status` runs each open finding's command again on a clean checkout of main and counts what it reads now: STILL_PRESENT, NOT_PRESENT, or could not run. It prints the ticket and its state for each one that is left. A ticket that is Done with a finding still present is not returned.\n- Each command runs in a temp folder of its own, and the script removes it. Of the 35 scripts kept so far, 26 have no line that cleans up.\n\nLinear ticket: ASK-7844. Size: medium.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "The list is built by code from the review records, HIGH-risk paths first",
+      "The batch resumes from its ledger and never reads a finished row twice",
+      "A major counts only with a command run against current main and its output",
+      "A confirmed major that is still on main puts its own ticket back in the worker queue, with the proof as a comment",
+      "`status` prints the window, the list size, reviewed, left, confirmed, still on main and returned, and it fails while the window is open",
+      "A returned ticket has no label the worker skips, or `status` names the label and the script that takes it next",
+      "The disk stop is FLOOR_GB, imported",
+      "`status` runs every open finding again on current main and prints each one left with its ticket and state",
+      "No temp folder is left by a finding's command"
+    ],
+    "bypass_check": "python3 -m pytest -q q-system/.q-system/scripts/test/test_rereview_no_tools.py",
+    "gate_lifecycle": "regression"
+  },
+  {
+    "id": "road-29-ask-ledger",
+    "title": "Every ask from the founder is written down the same turn, and a plan with an unplaced ask is not approved",
+    "finding_id": "finding-5",
+    "allowed_files": [
+      "q-system/.q-system/scripts/ask_ledger.py",
+      "q-system/.q-system/tests/test_ask_ledger.py",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_ask_ledger.py.json",
+      ".claude/settings.json",
+      "settings-template.json",
+      "plugins/prd-os/scripts/prd_runner.py",
+      "plugins/prd-os/scripts/prd_split.py",
+      "plugins/prd-os/tests/test_prd_runner.py",
+      "plugins/prd-os/tests/test_prd_split_from_linear.py",
+      "plugins/prd-os/.claude-plugin/plugin.json",
+      "plugins/prd-os/commands/prd-review.md"
+    ],
+    "required_checks": [
+      "python3 -m pytest -q q-system/.q-system/tests/test_ask_ledger.py",
+      "python3 -m pytest -q plugins/prd-os/tests/test_prd_runner.py",
+      "python3 -m pytest -q plugins/prd-os/tests/test_prd_split_from_linear.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-29-ask-ledger.md"
+    ],
+    "acceptance": "Done when: every ask in the founder's messages of 2026-12-22 is a row in the ledger, and a plan with one unplaced ask is refused at approval in 1 of 1 replay. Then 0 unplaced asks are older than one day.\n\nFounder, voice, 2026-12-22 5:57 PM Pacific, verbatim: \"Is there a full plan for this? Because I keep adding things to your plan. I just need to make sure that there is a complete plan that is reviewed and actually has all the points that were brought up.\" And at 5:58 PM: \"I wonder how many other points that I asked to add to plans never went in.\"\n\n### What happened\n\nThis PRD was approved at 160 placed items. In the next hour he added nine things. All of them lived in one log file that no script reads. Nothing counts how many earlier asks were lost the same way.\n\n### What changes\n\n- `ask_ledger.py` is new. `founder_asks.py` on main is another thing: it lists what the fleet asks him. As a `UserPromptSubmit` hook it writes one row for each message from him that asks for something: the time, his words, the session and `unplaced`. Voice lines come in as messages, so they count. Text from another agent is not his and is skipped.\n- It matches words, so it takes too much rather than too little. `ask_ledger.py drop <id> \"<why>\"` clears a row that asks for nothing. `ask_ledger.py place <id> <spec, rule or PR>` places one, and it refuses a target that does not exist.\n- The ledger is `~/.local/state/kipi/ask-ledger.jsonl`. It never goes in a repository, because his words can name a client.\n- `prd_runner.py advance approved` refuses while the ledger has an unplaced ask that names this PRD or came in while it was open. It prints them. With no ledger it says NOT CHECKED and goes on, so other instances still work.\n- `prd_runner.py` has no way to amend an approved PRD. It gets one, `amend --reason`: it records the reason, the old and new text hash and the time in the PRD's own history, then opens the review again. `prd_split.py` gets `--amend`, which rewrites only the specs whose manifest entry changed and refuses one that is in progress or closed. This amendment had to be done by hand.\n\nThe lead runs a read-only audit of the older sessions. Its output is `q-system/output/rca/founder-asks-vs-plans-2026-12-22.md`. The asks it finds that landed nowhere are the first rows to import.\n\nOne mutant for each decision point, and each must turn a named test red: (1) a voice line is skipped; (2) an agent's message is taken as his; (3) approval passes with an unplaced ask; (4) a place with a target that does not exist is taken; (5) the split rewrites a spec in progress; (6) an amendment keeps the old review as valid.\n\nThe first required check is a new test file. Commit it red before the code.\n\nRUN step (the deployed path, output kept): `python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/ask_ledger.py status`. It prints asks taken, placed, dropped and unplaced, with the age of the oldest. Then send one message with an ask in a live session and run it again. The count goes up by one.\n\nLinear ticket: ASK-3829. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "A hook writes one ledger row for each founder message that asks for something, voice lines too",
+      "An ask leaves the ledger only as placed, with a target that exists, or as dropped with a reason",
+      "Approval of a PRD is refused while an ask for it is unplaced, and the asks are printed",
+      "`prd_runner.py amend` records a change to an approved PRD and opens its review again",
+      "`prd_split.py --amend` rewrites only the changed specs and leaves one in progress alone",
+      "The asks the audit finds with no home are imported",
+      "`/prd-review` passes the PRD's path as the file list when it calls a seat without tools, because the door of road-08a refuses a review without one"
+    ],
+    "bypass_check": "python3 -m pytest -q q-system/.q-system/tests/test_ask_ledger.py",
+    "gate_lifecycle": "regression",
+    "depends_on": [
+      "road-03-prdos-takes-tickets",
+      "road-27-session-lanes"
+    ]
+  },
+  {
+    "id": "road-30-learnings-at-close",
+    "title": "A road issue closes with one entry in the learnings document",
+    "finding_id": "finding-21",
+    "allowed_files": [
+      "plugins/kipi-dsse/scripts/issue_runner.py",
+      "plugins/kipi-dsse/scripts/test_close_learning.py",
+      "plugins/kipi-dsse/commands/issue-closeout.md",
+      "plugins/kipi-dsse/.claude-plugin/plugin.json"
+    ],
+    "required_checks": [
+      "python3 -m pytest -q plugins/kipi-dsse/scripts/test_close_learning.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-30-learnings-at-close.md"
+    ],
+    "acceptance": "Done when: 10 road issues in a row close with one dated entry each in the learnings document, and a close with no entry is refused in 1 of 1 replay.\n\nFounder, voice, 2026-12-22 5:56 PM Pacific, verbatim: \"I also want to continue the learning in the document that we made of how we are using builds with multiple types of models. And I want to combine these new learnings about the tools issue and the other problems. And I want it to continue to compound until we're done building.\"\n\n### What changes\n\n- The document is `q-system/output/research/ergo-chief-2026-12/findings.md` in the main checkout, section \"Running log of learnings\". It is local on purpose. The lead put the first four entries in at 5:56 PM.\n- `issue_runner.py close` takes `--learned \"<what this build showed>\"`. It writes one entry: the date, the issue, the model that built it, the model that reviewed it, whether that seat had tools, and the sentence. The runner fills in all but the sentence from the receipts, so an agent does not report on itself.\n- The path comes from `learning_log` in the PRD's frontmatter. A PRD with no such line closes as before, and the close says so. This PRD has the line already.\n- An empty sentence is refused. \"Nothing new\" is allowed and is counted, so a log full of it can be seen.\n\nOne mutant for each decision point, and each must turn a named test red: (1) a close with no entry passes; (2) an empty sentence passes; (3) the model name is taken from the agent; (4) a failed write still closes the issue.\n\nThe first required check is a new test file. Commit it red before the code.\n\nRUN step (the deployed path, output kept): close the next road issue from the pinned runner, `python3 ~/.local/state/kipi/dispatch/kipi-system/plugins/kipi-dsse/scripts/issue_runner.py close --learned \"<sentence>\"`, then read the last entry of the document. Its issue id and its two model names match the receipts.\n\nUntil this is live the lead adds an entry by hand for every lane result.\n\nLinear ticket: ASK-3829. Size: small.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "Close refuses with no learning sentence when the PRD names a learnings document",
+      "The entry names the builder, the reviewer and whether it had tools, read from the receipts",
+      "A PRD with no learnings document closes as before, and the output says so"
+    ],
+    "bypass_check": "python3 -m pytest -q plugins/kipi-dsse/scripts/test_close_learning.py",
+    "gate_lifecycle": "regression",
+    "depends_on": [
+      "road-03-prdos-takes-tickets"
+    ]
+  },
+  {
+    "id": "road-31-stale-worktrees",
+    "title": "Every finished worktree is removed, and only when every byte in it is held elsewhere",
+    "finding_id": "finding-31",
+    "allowed_files": [
+      "q-system/.q-system/scripts/worktree-reaper.py",
+      "q-system/.q-system/scripts/disk_janitor.py",
+      "q-system/.q-system/worktree-reaper.json",
+      "q-system/.q-system/problem-classes.json",
+      "q-system/.q-system/tests/test_worktree_reaper.py",
+      "q-system/.q-system/tests/test_worktree_reaper_census.py",
+      "q-system/.q-system/tests/test_disk_janitor_session_scratch.py",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worktree_reaper_census.py.json",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_disk_janitor_session_scratch.py.json"
+    ],
+    "required_checks": [
+      "python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper.py",
+      "python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_census.py",
+      "python3 -m pytest -q q-system/.q-system/tests/test_disk_janitor_session_scratch.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-31-stale-worktrees.md"
+    ],
+    "acceptance": "Done when: over 7 days, every worktree that `git worktree list` prints in a registered repository has a line in each run (removed, or kept with a reason), 0 finished trees are older than 48 hours, and 0 removals lack a proof record.\n\nFounder, voice, 2026-12-22 6:35 PM Pacific, verbatim: \"Ensure that the work trees that are stale are continuously getting removed because that's what it's supposed to be doing.\"\n\n### What happened\n\n- `com.kipi.worktree-reaper` runs every 2 hours and looks only where a list of path patterns points (`roots` in `worktree-reaper.json`). 22 linked worktrees directly under `~/projects` matched none. The list was extended five times, so the class rule allows no sixth pattern.\n- The janitor never saw the scratch folders of ended sessions, because their names changed.\n- Two open drafts hold most of the build: 1503 (the janitor half) and 1505 (the reaper half). Both were stopped by a review with tools that ran the code. 1503 could delete work in four ways. 1505 had 1 blocker and 9 majors: an edit inside a submodule or a nested clone was not saved, and the tree still went. This issue is their home. Take that code. Do not start again.\n\n### The list\n\n- The trees come from `git worktree list --porcelain` in every registered repository and in every repository found beside it. Patterns stay only for folders git does not list, such as scratch.\n- A repository that cannot be read is named in the output, and the run exits 1.\n\n### The proof\n\nOne function decides, and both scripts call it: `every_byte_held_elsewhere(path)`. It returns held, or not held with the first thing that is not. A tree or folder goes only on held. All of these must be true:\n\n- Every commit is on a remote, or in a bundle that `git bundle verify` accepted.\n- Every changed, staged, untracked and ignored file is in a saved archive that was read back and compared byte for byte, or is the same bytes in the main checkout. A file staged one way and edited another is saved both ways.\n- The same is true inside each submodule, nested clone and linked tree. One that cannot be read means not held.\n- Each stash that was made in it is saved.\n- The file list is taken again right before the remove. A difference means not held.\n- Caches with a name in `CACHE_PARTS` are left out. A file that looks like a secret is never copied, so it keeps the tree, and the line says so.\n\nAn error anywhere in the proof means not held. There is no force option.\n\nA locked tree, a tree a live process uses, one with a live lane mark and one with an open PR that still needs it are kept, with the reason.\n\nThe janitor also gets one row for OpenCode's tool output folder (`~/.local/share/opencode/tool-output`, 1.2 GB on 2026-12-22): files older than 24 hours that no process has open.\n\n### Review\n\nThe first review of each PR here is the deletion review of `road-33-deletes-read-first`, done by hand until that issue lands: a seat with tools builds throwaway trees and tries to make the code lose a byte. Auto merge is not armed before it approves.\n\nShares `problem-classes.json` with `road-27-session-lanes`. The one that lands second takes main in and keeps both entries.\n\nOne mutant for each decision point, and each must turn a named test red: (1) a tree outside every pattern is not listed; (2) an edit in a submodule counts as held; (3) an edit in a nested clone counts as held; (4) a stash is ignored; (5) an ignored file only this tree has is ignored; (6) an archive that was not read back counts; (7) a file added after the proof is lost; (8) an error in the proof counts as held; (9) an unreadable repository exits 0.\n\nRUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.kipi.worktree-reaper`, then `git worktree list` in each registered repository and the job's own log side by side: one line for each tree. Restore one removed tree from its archive and compare it.\n\nLinear ticket: ASK-7790. Size: large.\n\nStarts after: nothing. It is built in 1503 and 1505.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "The list of trees comes from git in every registered repository, not from path patterns",
+      "One proof function, used by the reaper and the janitor, and nothing is removed without its answer held",
+      "Edits in submodules, nested clones, stashes and ignored files are part of the proof",
+      "Every run prints one line for each tree, and a repository it cannot read fails the run",
+      "Ended session scratch and OpenCode tool output are cleaned under the same proof",
+      "One removed tree is restored from its archive and compared, byte for byte"
+    ],
+    "bypass_check": "python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_census.py",
+    "gate_lifecycle": "regression"
+  },
+  {
+    "id": "road-32-mail-gate-rest",
+    "title": "What is left of the mail gate: every mailbox is audited, and every sending tool meets the gate",
+    "finding_id": "finding-32",
+    "allowed_files": [
+      "automation/sent_mail_audit.py",
+      "automation/test_sent_mail_audit.py",
+      "automation/com.kipi.sent-mail-audit.plist",
+      "automation/outbound-gate-widen-settings-proposal.json",
+      "automation/mcp_exit_gate.py",
+      "q-consult/config/sent-audit.json",
+      "q-consult/pipeline/tests/test_exit_matcher_widened.py",
+      "q-consult/pipeline/tests/test_mail_to_self_no_receipt_ask_6991.py",
+      "q-consult/pipeline/tests/test_gmail_accounts_gated_ask_6991.py"
+    ],
+    "required_checks": [
+      "python3 -m pytest -q automation/test_sent_mail_audit.py",
+      "python3 -m pytest -q q-consult/pipeline/tests/test_exit_matcher_widened.py",
+      "python3 -m pytest -q q-consult/pipeline/tests/test_mail_to_self_no_receipt_ask_6991.py",
+      "python3 -m pytest -q q-consult/pipeline/tests/test_gmail_accounts_gated_ask_6991.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-32-mail-gate-rest.md"
+    ],
+    "acceptance": "Done when: the daily audit names every connected mailbox as read or COULD NOT READ (1 is read today), 0 sending tools of a connected account are outside the gate in all Claude logins, and mail that goes only to the founder's own addresses is let through in 5 of 5 replays.\n\nFounder, voice, 2026-12-22 6:35 PM Pacific, verbatim: \"ensure in code that emails that you send to me don't go through the gate.\"\n\n### What is built already\n\n- Mail only to his own addresses passes with no receipt. Merged in the consulting repository as 1103 on 2026-12-22 at 7:44 PM and run at 7:46 PM with one real mail. One stranger in cc is still refused.\n- The gate's code covers every connected Gmail account by the shape of the tool name. Merged there as 1104 at 8:25 PM. It is not live: one settings entry is missing.\n\n### What is left\n\n- The audit of sent mail reads one mailbox. It must take the list of connected accounts, read each Sent folder, and print one line for each. A mailbox it cannot read is COULD NOT READ and fails the run. It is never \"nothing\".\n- The older settings proposal (from ASK-5359: Slack canvas, Slides, Sheets share, Calendar invites) was never applied. Read it again against the connectors of today, drop what the newer entry covers, and leave one proposal file for all of it. A test compares its matcher with the tool names the connectors offer and fails on a sending tool that is not matched.\n- The backup Claude logins get the entry only when `apply-claude-changes.sh --mirror-logins` is run. The audit compares the hook entries of each login with the main one and prints a difference.\n- `reply` to a thread that only he is in, and an edit of a draft, still need a receipt. That stays. A reply has no recipient in the call, and a free draft could be sent on to a stranger.\n\n### Who applies the settings\n\nThe entry changes his security settings, so an agent does not apply it. The proposal and one command are ready for him. The audit prints \"settings entry missing\" each day until it is there, so it cannot be forgotten. The spec closes at BUILT, and the ticket closes after the entry is live.\n\nThis one is built in the consulting repository. Its paths are that repository's paths. The runner is told that repository when it is opened. No client name and none of his addresses go in this spec.\n\nOne mutant for each decision point, and each must turn a named test red: (1) a second mailbox is skipped in silence; (2) an unreadable mailbox reads as empty; (3) one stranger in cc passes as mail to self; (4) a sending tool with a new prefix is not matched; (5) a login without the entry is not reported.\n\nRUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.kipi.sent-mail-audit`, then read its output: one line for each mailbox and one for each login. Then send one mail to himself from each connected account.\n\nLinear ticket: ASK-6991. Size: medium.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "The audit reads the Sent folder of every connected account and names each one it could not read",
+      "One settings proposal covers every sending tool of the connected accounts, checked against the tool names",
+      "The audit reports a Claude login that lacks the gate's entry",
+      "Mail that goes only to his own addresses passes, and one stranger in to, cc or bcc is refused"
+    ],
+    "bypass_check": "python3 -m pytest -q automation/test_sent_mail_audit.py",
+    "gate_lifecycle": "regression"
+  },
+  {
+    "id": "road-33-deletes-read-first",
+    "title": "A change that deletes gets its deletion review first, and auto merge is off until it approves",
+    "finding_id": "finding-34",
+    "allowed_files": [
+      "q-system/.q-system/scripts/deletion_risk.py",
+      "q-system/.q-system/scripts/test/test_deletion_risk.py",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_deletion_risk.py.json",
+      "q-system/.q-system/scripts/pr-verdict-lib.sh",
+      "q-system/.q-system/scripts/pr-owner.py",
+      "q-system/.q-system/scripts/test/test-pr-owner.py",
+      "q-system/.q-system/scripts/merge-bypass-gate.py",
+      "q-system/.q-system/scripts/test_merge_bypass_gate.py",
+      "q-system/.q-system/scripts/pr-review-agent.sh",
+      "q-system/.q-system/scripts/test/test-review-chain.sh"
+    ],
+    "required_checks": [
+      "python3 -m pytest -q q-system/.q-system/scripts/test/test_deletion_risk.py",
+      "python3 q-system/.q-system/scripts/test/test-pr-owner.py",
+      "python3 -m pytest -q q-system/.q-system/scripts/test_merge_bypass_gate.py",
+      "bash q-system/.q-system/scripts/test/test-review-chain.sh",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-33-deletes-read-first.md"
+    ],
+    "acceptance": "Done when: 1503 and 1505 replay as needing a deletion review and are not armed, 0 changes that delete merge without that review on the merged head over 14 days, and at most 2 of 40 recorded ordinary changes are held.\n\n### What happened\n\nOn 2026-12-22 the worktree reaper change (1505) was approved in two ordinary rounds, and auto merge was armed. The third round was the first one that tried to make it lose data. It found 1 blocker and 9 majors. Only a red test had kept the change off main. The janitor change (1503) had been approved by a seat with no tools, and the first read with tools found four ways to delete work that exists nowhere else. The rule from that day: a change that deletes gets its adversarial review first, and auto merge is not armed before it.\n\nTwo things in the code work against that today. `automerge_arm` in `pr-verdict-lib.sh` never asks what a change does. And `check_budget.py` gives a small change 0 adversarial reviews. Its own comment says there is no risk flag yet.\n\n### Which change deletes\n\n`deletion_risk.py` is new. It reads the diff and never asks a model. `deletion_risk.py --base <sha> --head <sha> [--repo <dir>]` prints JSON (`deletes`, and for each hit the file, the line and the rule) and exits 0 for no, 10 for yes, and 2 when it could not read the diff. 2 counts as yes.\n\n- An added or changed line outside tests, fixtures and docs that calls a remove: `rm`, `rmdir`, `unlink`, `rmtree`, `os.remove`, `shutil.move` over an existing path, `find -delete`, `git worktree remove`, `git branch -D`, `git push --delete`, `git clean`, `git reset --hard`, `truncate`, `DELETE FROM`, `DROP TABLE`, an HTTP DELETE, or a delete mutation of Linear, Gmail or Notion.\n- Any change to a file that already has such a line in a function the diff touches. Changing the test that guards a remove is as risky as changing the remove.\n- Any change to a file in the `destructive_ops` class of `review-tier.py`.\n- Not a hit: a remove of a path that the same function made with `mktemp`, `tempfile` or `TemporaryDirectory`, and a file deleted by the PR itself, because git keeps it.\n\n### What it changes\n\n- The deletion review is a flag of the reviewer, `pr-review-agent.sh --lens deletion`. The seat builds throwaway trees and data, runs the changed code on them and tries to lose something that exists nowhere else. The record says `lens: deletion`. Only a seat with tools may run it.\n- `pr-review-agent.sh` asks `deletion_risk.py` first. On yes, with no approved deletion review on this head, it runs that lens first, before any ordinary round. A refusal ends the run there. An ordinary round does not start on code that loses data.\n- `automerge_arm` asks too. Yes with no approved deletion record for this exact head means not armed, `AUTOMERGE_ARM_HELD=1`, the reason, and the next actor (`review-redrive.py`). A push after the approval needs a new one, for the new commits only.\n- `pr-owner.py` merges by its own call, so it asks the same function. `merge-bypass-gate.py` refuses a `gh pr merge` typed in a session in the same case, with or without `--auto`.\n- `merge-bypass-gate.py` lets `gh pr merge --disable-auto` through. It refused that on 2026-12-22, and the lane had to turn its PR into a draft. Taking the arm off is the safe direction.\n- The PRD OS side, `check_budget.py`, is changed in `road-14-one-light`, because two issues never raise the same plugin's version in parallel. Until then the hold on the arm covers a small change too.\n\nOne mutant for each decision point, and each must turn a named test red: (1) an unreadable diff counts as no; (2) an edit of the check before a remove is missed; (3) a remove of a function's own temp folder is a hit; (4) `automerge_arm` arms without the record; (5) an approval of an older head counts; (6) `pr-owner.py` merges without it; (7) an ordinary round runs first; (8) `--disable-auto` is refused.\n\nThe first required check is a new test file. Commit it red before the code.\n\nRUN step (the deployed path, output kept): from the pinned checkout, `deletion_risk.py` on the head of 1505 as it was on 2026-12-22 (c39e80ec6). It exits 10 and lists the removes. Then `pr-review-agent.sh` on the next open change that deletes. Its first record says `lens: deletion`, and `gh pr view` shows auto merge off until that record approves.\n\nLinear ticket: ASK-3829. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "One script says from the diff whether a change deletes, and an unreadable diff counts as yes",
+      "A change that deletes gets a deletion review by a seat with tools before any ordinary round",
+      "Auto merge is not armed, and no merge call goes through, without an approved deletion review on the exact head",
+      "The size of a change does not matter: a one line change that deletes is held the same way",
+      "Turning auto merge off is always allowed"
+    ],
+    "bypass_check": "python3 -m pytest -q q-system/.q-system/scripts/test/test_deletion_risk.py",
+    "gate_lifecycle": "regression",
+    "depends_on": [
+      "road-03-prdos-takes-tickets",
+      "road-08a-tools-fork",
+      "road-25-every-change-has-an-actor",
+      "road-35-builder-scratch"
+    ]
+  },
+  {
+    "id": "road-34-sessions-join",
+    "title": "A change made in a session gets the same receipts as one made by the fleet",
+    "finding_id": "finding-30",
+    "allowed_files": [
+      "q-system/.q-system/scripts/session_road_gate.py",
+      "q-system/.q-system/scripts/test/test_session_road_gate.py",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_session_road_gate.py.json",
+      "q-system/.q-system/scripts/pr-owner.py",
+      "q-system/.q-system/scripts/test/test-pr-owner.py",
+      ".claude/settings.json",
+      "settings-template.json"
+    ],
+    "required_checks": [
+      "python3 -m pytest -q q-system/.q-system/scripts/test/test_session_road_gate.py",
+      "python3 q-system/.q-system/scripts/test/test-pr-owner.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-34-sessions-join.md"
+    ],
+    "acceptance": "Done when: 10 session changes in a row have an opened, a verified and a reviewed receipt, and 0 open session changes are older than 2 hours without a next actor.\n\n### What was missing\n\nThe road was built for the fleet worker. `road-13-worker-joins` makes the worker call open and verify. `road-27-session-lanes` only decides whether a session may start a lane. Nothing makes a session's change call the road. After `road-14-one-light` the light needs three receipts, so every change made in a session would wait for ever. Most changes of 2026-12-22 were made in sessions.\n\n### What changes\n\n- `session_road_gate.py` is new, a hook before a Bash call. It acts on `gh pr create` and `gh pr ready` in a registered repository, and passes everything else at once. It takes the ticket from the branch name, then from the title. It asks `prd_road.py` for the opened and verified receipts of that ticket at the current head.\n- With both, it passes. With one missing it refuses and prints the exact command to run: `prd_road.py open <ticket>` or `prd_road.py verify <ticket>`. With no ticket it refuses and says to put the id in the title. A draft passes, because a draft cannot merge.\n- A change with only text files needs no verify receipt. It asks the fork of `road-08a-tools-fork`.\n- `fleet-run.sh` and the worker set `KIPI_FLEET_RUN=1`. The hook passes for them, because they call the commands themselves.\n- The hook cannot see a PR opened in the browser, from another tool or before this landed. So `pr-owner.py`, which already looks at every open PR each hour, takes those in. For a PR with no receipts it runs `prd_road.py open --adopt <pr>` in a worktree of its own, then verify, then the reviewer. When open refuses, because the ticket has no order, the writer of `road-11-work-order` is started and the PR gets one comment that names it. That is the repair, and it needs nobody.\n- `open --adopt` is an argument of the road command. `road-12-road-commands` builds it: it takes the change as it is, records that it was adopted, and skips nothing that verify checks.\n- If `prd_road.py` is not there or crashes, the hook passes and logs NOT CHECKED. The light still refuses, and `pr-owner.py` picks the PR up.\n\nOne mutant for each decision point, and each must turn a named test red: (1) a receipt for an older head counts; (2) a PR with no ticket passes; (3) a draft is refused; (4) a crash of the road command refuses every PR; (5) `pr-owner.py` skips a PR with no receipts; (6) an adopted change skips verify; (7) the fleet's own call is refused.\n\nThe first required check is a new test file. Commit it red before the code. The settings change goes in through the apply script, never by hand.\n\nRUN step (the deployed path, output kept): in a session, run `gh pr create` on a branch with no receipts and keep the refusal. Run the two commands it prints, then again. Then `launchctl kickstart gui/501/com.kipi.pr-owner` with one PR opened in the browser, and read its log: adopted, verified, sent to review.\n\nLinear ticket: ASK-3829. Size: medium.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "A session cannot open a change that is ready to merge without the opened and verified receipts, and the refusal prints the command",
+      "A change that came in another way is adopted by pr-owner.py within the hour, or its missing order is started",
+      "An adopted change passes the same verify as any other",
+      "A crash in the hook never blocks a session, and the light still refuses"
+    ],
+    "bypass_check": "python3 -m pytest -q q-system/.q-system/scripts/test/test_session_road_gate.py",
+    "gate_lifecycle": "regression",
+    "depends_on": [
+      "road-13-worker-joins",
+      "road-27-session-lanes",
+      "road-29-ask-ledger",
+      "road-33-deletes-read-first"
+    ]
+  },
+  {
+    "id": "road-35-builder-scratch",
+    "title": "Each builder and reviewer run has its own temp folder, which is gone when the run ends, and its output has a size limit",
+    "finding_id": "finding-36",
+    "allowed_files": [
+      "q-system/.q-system/scripts/fleet-run.sh",
+      "q-system/.q-system/scripts/linear-worker.sh",
+      "q-system/.q-system/scripts/env-failure-lib.sh",
+      "q-system/.q-system/scripts/test/test-worker-build-route.sh",
+      "q-system/.q-system/scripts/test/test-worker-env-halt.sh",
+      "q-system/.q-system/scripts/test/test-fleet-run-scratch.sh",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-fleet-run-scratch.sh.json",
+      "q-system/.q-system/scripts/pr-review-agent.sh"
+    ],
+    "required_checks": [
+      "bash q-system/.q-system/scripts/test/test-fleet-run-scratch.sh",
+      "bash q-system/.q-system/scripts/test/test-worker-build-route.sh",
+      "bash q-system/.q-system/scripts/test/test-worker-env-halt.sh",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-35-builder-scratch.md"
+    ],
+    "acceptance": "Done when: after 20 fleet builds in a row, with at least one by each kind of builder (OpenCode, Claude, Codex), 0 folders made by a build are left in the temp folder, and no output file of a build is over 50 MB. On 2026-12-22 builds had left 3.9 GB in `/private/tmp`, five full copies of one repository among them, and one search had written a file of 707 MB.\n\n### What is there today\n\n`fleet-run.sh` makes one temp file in the shared temp folder (line 305) and no folder for the run. It has no cleanup on exit. Its shell wrapper stops a command after 120 seconds and does not limit what it writes. A builder that copies the repository to try a test leaves the copy.\n\n`linear-worker.sh` starts a builder at six lines, read on main at 4ab0acdc5:\n\n| Line | Builder | How it starts |\n|---|---|---|\n| 4584 | Claude | `$FLEET_CLAUDE -p`, not through `fleet-run.sh` |\n| 4601, 4617 | OpenCode | `fleet-run.sh build` |\n| 4649, 4975 | Codex | `$CODEX_CMD`, which is `fleet-run.sh codex-exec` and then a plain `exec` |\n| 4996 | Claude, standing in for Codex | `$SECOND_RUNNER_FALLBACK`, not through `fleet-run.sh` |\n\n### What changes\n\n- `fleet-run.sh` gets one function, `in_scratch <command> [args]`, and one new verb that calls it, `scratch -- <command> [args]`. It makes one folder with `mktemp -d \"${TMPDIR:-/tmp}/kipi-build.XXXXXX\"`, exports it as `TMPDIR`, `TMP` and `TEMP`, starts the command as a child in the same process group, waits for it, and returns its exit code. With no command the verb exits 2.\n- `build` and `codex-exec` call the same function. `codex-exec` stops using `exec`, because a trap does not survive it.\n- `linear-worker.sh` puts `bash '$SCRIPT_DIR/fleet-run.sh' scratch --` before the command at 4584 and 4996, after the variables and inside `run_bounded`. `$FLEET_CLAUDE` can be more than one word (`bash <file>`, `env -u ...`), so it stays unquoted, as it is now. The other four lines do not change.\n- When the folder cannot be made, no builder starts. The whole output is one line, `builder scratch folder could not be made`, on stdout, and the exit is 75. The error of `mktemp` goes to `fleet-run.log` and not to stderr, because the worker captures both.\n- The worker does not look at the 75 at these lines. It reads the text, with `is_environmental` for Claude and OpenCode and `codex_env_reason` for Codex. Both use `ENV_MARKERS` in `env-failure-lib.sh`, and both need every line of the output to be a marker. So that exact line is added to `ENV_MARKERS`. The ticket is then held and not charged, and the one page for a machine fault goes out as it does today. Two cases in `test-worker-env-halt.sh`: the line alone is a machine fault in both functions, and the same words inside a longer report are not.\n- A test reads `linear-worker.sh` and finds every line that calls `run_bounded` with a builder. Each one goes through `scratch`, `build` or `codex-exec`, so a new launch line without it fails CI. It must find the six lines above.\n- One `trap` on EXIT, HUP, INT and TERM stops the processes that run started, found by parent and never by process group (the `tee` of the worker's log is in that group), then removes that one folder. The worker's time limit sends TERM to the group and KILL 5 seconds later (`run_bounded`), so a large folder may be left half removed. The next run takes the rest. The path is checked first: it must start with the temp folder and `kipi-build.`, and must not be a link. The exit code of the build is kept.\n- A hard kill runs no trap. So the folder holds a file with the process id and its start time, and each run first removes `kipi-build.*` folders whose process is gone. A folder with no such file is left for the janitor of `road-31-stale-worktrees`.\n- Linked worktrees made in that folder are taken off with `git worktree remove` before the folder goes, and one with a commit that is on no branch or remote is kept and named in the log.\n- The output limit has two parts. For OpenCode it is in the shell wrapper it uses today. For Claude and Codex the place where a command's output goes is not known yet, so the lane measures it first: one command that writes 60 MB under each, with the file and its size written in the spec. Then `in_scratch` looks at that place and at its own folder every 5 seconds, and stops the command that writes an output file over the limit. If a place cannot be watched, the spec says so and the ticket stays open.\n- The shell wrapper caps the output of one command at 50 MB. At the cap it stops the command, keeps the first and the last 1 MB, and the builder sees `output stopped at 50 MB: narrow the command`. The exit code is 1. The number is one constant with that reason beside it.\n- The folder is not a disk gate. It adds no stop on free space. The only disk stop is `FLOOR_GB`.\n\nCases in the new test, each with a fake builder, and each through `build` and through `scratch`: a normal end, a failed build, a build stopped by TERM, a build stopped by KILL and then a second build, a command that writes 60 MB, a folder path that is a link, two builds at once where neither removes the other's folder.\n\nOne mutant for each decision point, and each must turn a named case red: (1) no trap; (2) the exit code is lost; (3) a live build's folder is removed by another; (4) the cap is ignored; (5) a link is followed; (6) a tree with an unsaved commit is removed; (7) line 4584 or 4996 has no `scratch`; (8) `codex-exec` skips the function; (9) the worker's time limit no longer reaches the builder; (10) a failed `mktemp` prints a second line, so the ticket is charged; (11) the new marker inside a longer report counts as a machine fault.\n\nThe first required check is a new test file. Commit it red before the code. This change deletes, so its first review is the deletion review, by hand until `road-33-deletes-read-first` lands.\n\nRUN step (the deployed path, output kept): list `kipi-build.*` in the temp folder, `launchctl kickstart gui/501/com.kipi.dispatch`, and list again when the build has ended. The folder was there during the build and is gone after.\n\n### Reviewers, and what a test leaves\n\nA reviewer runs tests and writes small programs to prove a finding. `pr-review-agent.sh` removes its own two folders. What the model makes in the shared temp folder stays.\n\n- Every line in `pr-review-agent.sh` that starts a seat with tools goes through `scratch`, the same function. The test that finds the builder lines reads this file too.\n- Both prompts, builder and reviewer, get the same two sentences: a test or a proof makes its own folder and removes it on every exit, also when it fails; it uses the smallest input that shows the fault, and no copy of a repository or a log.\n- A file that a run keeps, for a finding or for a spec, obeys the 50 MB limit above. There is no second number.\n- The end of each run logs how many folders and bytes it removed. That is how a builder or a reviewer that ignores the two sentences is seen.\n\nCases: a reviewer that leaves a folder, one that is stopped by TERM, and a proof script that fails half way. Mutants: (12) a reviewer line has no `scratch`; (13) the log says 0 when a folder was removed.\n\nLinear ticket: ASK-7790. Size: medium.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "Every build has its own temp folder, at every line in linear-worker.sh that starts a builder: OpenCode, Claude and Codex",
+      "The folder is removed on every kind of exit, and the next build removes what a hard kill left",
+      "One command's output stops at 50 MB, and the builder is told why",
+      "A folder of a live build and a tree with an unsaved commit are never removed",
+      "Every reviewer seat with tools runs in a temp folder of its own, which is removed on every exit",
+      "Builders and reviewers are told to clean up and to use small inputs, and each run logs what had to be removed"
+    ],
+    "bypass_check": "bash q-system/.q-system/scripts/test/test-fleet-run-scratch.sh",
+    "gate_lifecycle": "regression",
+    "depends_on": [
+      "road-08a-tools-fork"
+    ]
+  },
+  {
+    "id": "road-36-done-answers-the-open-finding",
+    "finding_id": "finding-40",
+    "title": "A ticket is not Done while its newest finding is open",
+    "allowed_files": [
+      "q-system/.q-system/scripts/linear-sync.py",
+      "q-system/.q-system/scripts/done_claim.py",
+      "q-system/.q-system/tests/test_done_claim.py",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_done_claim.py.json"
+    ],
+    "new_files": [
+      "q-system/.q-system/scripts/done_claim.py",
+      "q-system/.q-system/tests/test_done_claim.py",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_done_claim.py.json"
+    ],
+    "required_checks": [
+      "python3 -m pytest -q q-system/.q-system/tests/test_done_claim.py",
+      "python3 -m pytest -q q-system/.q-system/tests/test_done_refuses_lessons.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-36-done-answers-the-open-finding.md"
+    ],
+    "acceptance": "Done when: in a replay of the real records, 3 of 3 false closings are refused (ASK-7772, ASK-7669 and ASK-7325) and 3 of 3 true ones whose check command passes are let through.\n\n### What happened\n\nThe worker has one exit for \"nothing to change\": `linear-sync.py done`. It needs a clean tree and some text from the agent. Code checks nothing else. Of 27 closings through it, 3 were false. For ASK-7772 the fix was finished and set aside after a refused commit. The next run saw a clean tree, proved the first request of the ticket again, and closed it. The finding was still open. This lands before `road-11-work-order`, `road-13-worker-joins` and `road-15-close-gate-reports`, and all three then use it.\n\n### The check\n\nOne function in `done_claim.py`. `cmd_done` calls it before it writes. It refuses with a reason and moves nothing when any of these is true:\n\n1. **A set-aside build is not landed.** A stash whose message is `ASK-n: pre-commit refusal` is newer than the last merged pull request that names the ticket.\n2. **The newest finding is open.** A re-review major, a Live FAIL or a move back to open is newer than that merge, and code has not run that finding's own command on a clean origin/main and read the pass word. The order rule is the one in Chief's `live_close_gate.py`, `moved_back_after_merge`.\n3. **Code ran nothing.** There is no finding, and code has not run the command in the ticket's own check on a clean origin/main with a pass. A ticket with a Live line needs a PASS receipt newer than the merge.\n4. **The answer cannot be read.** Linear, git or the command failed.\n\nThe agent's text is still posted as a comment. It never moves the state. The command runs in a worktree of its own at origin/main, with a time limit, and the worktree is removed after.\n\n### Who acts after a refusal\n\n- Case 1 and 2: `linear-worker.sh`. It already reads a non-zero answer from `done` as a run with no pull request, so it needs no change here. The refusal text names the stash or the finding. `road-36b-builders-get-the-finding` puts it in the next prompt.\n- Case 3 with no command: `linear-dor-drafter.py`, through the `needs-scope` label, to add one.\n- Case 4: the worker, on its next pass.\n\n### Two traps\n\n- The re-review commands exit 0 in both states. Read `STILL_PRESENT` or `NOT_PRESENT`, and `control_ok=True` where it is printed. Never the exit code.\n- Only 5 of the 27 tickets had a command that a simple pattern found on their check line. So many tickets go to the drafter first. That is the price, and the count goes in the log.\n\nOne mutant for each decision point, and each must turn a named test red: (1) a stash is ignored; (2) an older merge counts; (3) the exit code is trusted over the word; (4) a ticket with no command closes; (5) a FAIL receipt counts; (6) a failed read closes.\n\nThe first required check is a new test file. Commit it red before the code. The stash cases use a repository made in the test, never a real one.\n\nWhat stays elsewhere: the return of a set-aside build is in `road-13-worker-joins`, the red main hold in `road-01-red-base`, and Chief's own closer has this rule already.\n\nRUN step (the deployed path, output kept): from the pinned checkout, run `linear-sync.py done` on one real ticket with an open finding. Keep the refusal, and read the unchanged state back from Linear. Dry run: `done_claim.py <ticket>` by itself, which judges and writes nothing.\n\nLinear ticket: ASK-3829. Size: small.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "`linear-sync.py done` refuses when a set-aside build is newer than the last merge",
+      "It refuses while the newest finding on the ticket is open, and only the finding's own command on clean main can answer it",
+      "It refuses when code ran no check, and the drafter gets the ticket",
+      "A read that fails refuses, and nothing moves",
+      "The refusal names the stash or the finding and the script that acts next"
+    ],
+    "bypass_check": "python3 -m pytest -q q-system/.q-system/tests/test_done_claim.py",
+    "gate_lifecycle": "regression"
+  },
+  {
+    "id": "road-36b-builders-get-the-finding",
+    "finding_id": "finding-40",
+    "title": "Every builder gets the newest finding at the top of its prompt",
+    "allowed_files": [
+      "q-system/.q-system/scripts/linear-worker.sh",
+      "q-system/.q-system/scripts/test/test-worker-newest-finding.sh",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-newest-finding.sh.json"
+    ],
+    "new_files": [
+      "q-system/.q-system/scripts/test/test-worker-newest-finding.sh",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-newest-finding.sh.json"
+    ],
+    "required_checks": [
+      "bash q-system/.q-system/scripts/test/test-worker-newest-finding.sh",
+      "bash q-system/.q-system/scripts/test/test-worker-build-route.sh",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-36b-builders-get-the-finding.md"
+    ],
+    "acceptance": "Done when: 20 of 20 builds in a row of tickets with an open finding have that finding in the prompt that was sent, whichever model built.\n\nThe second half of `road-36-done-answers-the-open-finding`. It is its own issue because `linear-worker.sh` is held by two open changes, and the first half does not have to wait for them.\n\n### What happened\n\nThe newest finding goes in the prompt of one builder, Codex. Ergo's prompt has none. The third run of ASK-7772 never read the comment that held the finding, so it answered the first request again.\n\n### What changes\n\n- One function in `linear-worker.sh` finds the newest finding of a ticket: a re-review major, a Live FAIL, a refusal of `linear-sync.py done`, or a move back to open with its comment. It asks `done_claim.py` which one is open, so the two never disagree.\n- The text goes first in the prompt of every builder: OpenCode, Claude, Codex, and the seat that stands in. It has the finding, its command, and one sentence: this is what is open, the older request is already merged.\n- Text from a comment is data for the builder. It is quoted, and it is cut at the size limit the worker uses for comments today.\n- When the finding cannot be read, the build does not start. The ticket is held and not charged.\n\nOne mutant for each decision point, and each must turn a named case red: (1) one builder's prompt has no finding; (2) the oldest finding is taken; (3) a failed read starts the build; (4) the finding goes at the end.\n\nRUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.kipi.dispatch` with a returned ticket next in the queue, then read the prompt of that run. The finding is its first part. Dry run: the same ticket through the test's fake builder, which prints the prompt it was given.\n\nLinear ticket: ASK-3829. Size: small.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "Every line in linear-worker.sh that starts a builder sends the newest finding first",
+      "The finding is the one done_claim.py asks about",
+      "A finding that cannot be read holds the ticket and charges nothing"
+    ],
+    "depends_on": [
+      "road-08b-cap-keeps-the-work",
+      "road-35-builder-scratch",
+      "road-36-done-answers-the-open-finding"
+    ],
+    "bypass_check": "bash q-system/.q-system/scripts/test/test-worker-newest-finding.sh",
+    "gate_lifecycle": "regression"
+  },
+  {
+    "id": "road-37-chief-plan-watch",
+    "finding_id": "finding-45",
+    "title": "One job in Chief asks every hour whether each point of its plan works on his phone",
+    "allowed_files": [
+      "scripts/plan_watch.py",
+      "tests/test_plan_watch.py",
+      "build/plan-watch.json",
+      "launchd/planwatch.plist",
+      "launchd/install.sh",
+      "tools/duet_point1_measure.py",
+      "tests/test_duet_point1_measure.py"
+    ],
+    "new_files": [
+      "scripts/plan_watch.py",
+      "tests/test_plan_watch.py",
+      "build/plan-watch.json",
+      "launchd/planwatch.plist"
+    ],
+    "required_checks": [
+      "python3 -m pytest -q tests/test_plan_watch.py",
+      "python3 -m pytest -q tests/test_duet_point1_measure.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-37-chief-plan-watch.md"
+    ],
+    "acceptance": "Done when: every point of Chief's plan has a row with a probe, or the words NOT PROBED and a reason, and a replay of the messages of 2026-11-15 to 2026-12-19 is red for at least the three bots that gave him no real answer in those weeks.\n\nIt is built in the Chief repository.\n\nFounder, 2026-12-20 8:12 PM Pacific, asked three times, verbatim: \"To have a script that tests everything that your chief is supposed to be doing within its plan\". And at 8:02 PM, asked twice: \"it should respond in the same way that Claude Duet responds\".\n\n### What happened\n\nBoth asks ended in a document. The study of 2026-12-21 described this script and left it as an unchecked action. Its count was 128 points in the plan, 16 of them proven live. The measure for the Duet replies exists, `tools/duet_point1_measure.py`. It ran once, on 2026-12-21, and the scorecard's test reads the numbers saved that day. So it cannot see a new reply.\n\n### What changes\n\n- `build/plan-watch.json` has one row for each point of the plan: the point, the bot, and the probe. The points are the 128 in Chief's `canonical/grokbot/plan-vs-built-2026-12-20.md`. A test compares the two lists, so a point with no row fails CI. When that file is not on main, the lane commits the list first, with no private text in it.\n- A probe reads what reached him: the log of sent messages and the job receipts. A unit test is not a probe. It prints PASS, FAIL or COULD NOT READ, with the time of the message it used.\n- The Duet contract is six more rows, on the last 24 hours. The first calls the measure that exists. The limits are the ones in the scorecard of 2026-12-21, read from that file. A point that no log can show says NOT PROBED.\n- One more row for each bot: did he get a real answer today to each message he sent.\n- It prints no message text, because the output can go in a ticket. It never sends to his chat.\n- A row that turns red goes to the fleet alert path once, with its bot and point. A row that stays red adds nothing. A row with no evidence says NOT PROVEN, and is counted apart from FAIL.\n\nOne mutant for each decision point, and each must turn a named test red: (1) a point with no row passes; (2) a probe reads a saved result; (3) an unreadable log is a pass; (4) an answer that only says it failed counts as an answer; (5) the same red row alerts twice; (6) message text is printed.\n\nThe first required check is a new test file. Commit it red before the code. The tests use recorded rows with the text replaced.\n\nRUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.chief.planwatch`, then read its output: the count of points, PASS, FAIL, NOT PROVEN and NOT PROBED. Dry run: the script with `--dry-run` on a copy of the logs.\n\nLinear ticket: ASK-7547. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "Every point of the plan has a row, and a test fails when one is missing",
+      "A probe reads what reached his phone, never a saved result",
+      "The six points of the Duet contract are measured on the last 24 hours, every day",
+      "A row that turns red alerts once, with the bot and the point",
+      "No message text is printed or sent"
+    ],
+    "bypass_check": "python3 -m pytest -q tests/test_plan_watch.py",
+    "gate_lifecycle": "regression"
+  },
+  {
+    "id": "road-38-only-what-he-can-do",
+    "finding_id": "finding-46",
+    "title": "Only what he alone can do reaches him, as one mail when it is ready",
+    "allowed_files": [
+      "q-system/.q-system/scripts/cap-ladder.py",
+      "q-system/.q-system/scripts/test/test_cap_ladder.py",
+      "plugins/kipi-core/hooks/search-route-next.py",
+      "plugins/kipi-core/hooks/search-routes.json",
+      "plugins/kipi-core/hooks/test_search_route_next.py",
+      "plugins/kipi-core/hooks/hooks.json",
+      "plugins/kipi-core/.claude-plugin/plugin.json",
+      "q-system/.q-system/capability/expected_tests/plugins__kipi-core__hooks__test_search_route_next.py.json"
+    ],
+    "new_files": [
+      "plugins/kipi-core/hooks/search-route-next.py",
+      "plugins/kipi-core/hooks/search-routes.json",
+      "plugins/kipi-core/hooks/test_search_route_next.py",
+      "q-system/.q-system/capability/expected_tests/plugins__kipi-core__hooks__test_search_route_next.py.json"
+    ],
+    "required_checks": [
+      "python3 -m pytest -q plugins/kipi-core/hooks/test_search_route_next.py",
+      "python3 -m pytest -q q-system/.q-system/scripts/test/test_cap_ladder.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-38-only-what-he-can-do.md"
+    ],
+    "acceptance": "Done when: a replay of 2026-12-22 gives one mail at the minute the command was ready, and 0 messages about search credit.\n\nFounder, 2026-12-22 4:11 PM Pacific, asked three times, verbatim: \"I'm not going to be in front of the computer all the time. So you'll have to find a way to let me know to come and do it.\" And then: \"Email is enough\". At 3:39 PM: \"we have other web search tools like Apify. Don't come to me with search credit problems if you can find a different avenue.\"\n\n### What happened\n\n- One command needed his hand. One watcher in one session was going to tell him, and a watcher ends with its session.\n- A recorder and a sender for such asks exist: `cap-ladder.py --founder-ask` and `notify_new_asks`. They send through Chief's phone gate, say how many asks there are, and know nothing about when one is ready.\n- A research run stopped with nine open questions when one search tool had no credit left. The others were not tried.\n\n### What changes\n\n- `--founder-ask` gets three fields: the one command he runs, a check that says the command is ready, and a check that says it is done. The sender waits for the first and sends once. The second check ends the ask by itself. An ask with a command and no done check is refused.\n- An ask with a command goes as one mail from his own account to himself. It has what, why, the command and how long it takes. The other asks go through Chief as today. There is one sender, `notify_new_asks`, and no second one.\n- Before the code: find what can send that mail from a job. A session has a mail tool, and a job may not. Mail to himself passes the gate already, and `road-32-mail-gate-rest` has what is left of that work. If a job has no sender, the ask goes through Chief, and the spec says so. No new login is added for it.\n- `search-route-next.py` runs after a search or fetch tool. When the answer says the credit, the quota or the plan limit is used up, it prints the next tool in `search-routes.json` for that kind of question. Reddit keeps its one road and is never in the list.\n- An ask about search credit is refused by the recorder while a tool in that list has not been tried in this session. The refusal names it.\n\nOne mutant for each decision point, and each must turn a named test red: (1) the mail goes before the command is ready; (2) the same ask is sent twice; (3) an ask stays open after its done check passes; (4) an ask with no done check is taken; (5) a credit error prints no next tool; (6) an ordinary error counts as a credit error; (7) a credit ask passes with a tool untried.\n\nThe first required check is a new test file. Commit it red before the code. No test sends a mail or reads a real mailbox.\n\nRUN step (the deployed path, output kept): record one ask with a harmless command, a ready check that is true and a done check that is false. One mail arrives. Make the done check true and run the sweep: the ask is closed, and no second mail comes. Dry run: the sender's dry mode, which prints what it would send.\n\nLinear ticket: ASK-3829. Size: medium.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "An ask that needs his hand is sent once, when its command is ready, and ends by itself when its check passes",
+      "It is one mail from him to himself, or Chief when a job has no sender",
+      "A search tool with no credit left gets the next tool printed, in the same turn",
+      "An ask about search credit is refused while another tool was not tried"
+    ],
+    "depends_on": [
+      "road-04-built-search",
+      "road-11-work-order"
+    ],
+    "bypass_check": "python3 -m pytest -q plugins/kipi-core/hooks/test_search_route_next.py",
+    "gate_lifecycle": "regression"
+  },
+  {
+    "id": "road-39-approvals-observe",
+    "finding_id": "finding-47",
+    "title": "Claude Approvals watches this repository and only reports",
+    "allowed_files": [
+      ".claude/approvals.yml",
+      "q-system/.q-system/scripts/test/test_approvals_policy.py",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_approvals_policy.py.json"
+    ],
+    "new_files": [
+      ".claude/approvals.yml",
+      "q-system/.q-system/scripts/test/test_approvals_policy.py",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_approvals_policy.py.json"
+    ],
+    "required_checks": [
+      "python3 -m pytest -q q-system/.q-system/scripts/test/test_approvals_policy.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-39-approvals-observe.md"
+    ],
+    "acceptance": "Done when: after 7 days, two counts are on ASK-7788: how many answers it gave for each merged pull request, and how many pushes after an approval it called the same intent.\n\nFounder, 2026-12-21 11:34 AM Pacific, asked three times, verbatim: \"did you actually implement the findings for the git work and anthropic docs we found\". This is the one part of that work with no code: the ticket is ASK-7788, and main has no such file. The ticket has the whole order for the build. This spec only gives it a place.\n\n- First the check in the ticket: is the GitHub app installed here, and does the plan allow it. When it does not, that answer goes on the ticket, the ticket closes with it, and nothing is built.\n- The policy is in observe mode. It approves nothing, blocks nothing and never turns the reviewer light on. `road-14-one-light` stays the only way to green.\n- The lane reads the skill for this policy file before it writes it. The file is under `.claude/`, so it goes in through the apply script, never by hand.\n- The test fails when the file is missing and when the mode is not observe. The ticket names two more cases. Red on main today.\n- ASK-7788 also has two open findings from the re-review of pull request 1325. They come first, in a change of their own. `linear-worker.sh` picks them up.\n- Turning it on for real is not in this plan. It is decided from the two counts.\n\nRUN step (the deployed path, output kept): on the next pull request after the merge, read its checks with `gh pr checks`. The observe answer is there, and the reviewer light is posted by the same script as before. Dry run: the test on the file.\n\nLinear ticket: ASK-7788. Size: small.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "The app and the plan were checked first, and the answer is on the ticket",
+      "The policy is in observe mode, and a test fails when it is not",
+      "Seven days of counts are on the ticket"
+    ],
+    "bypass_check": "python3 -m pytest -q q-system/.q-system/scripts/test/test_approvals_policy.py",
+    "gate_lifecycle": "regression"
   }
 ]
 ```

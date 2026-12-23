@@ -1,0 +1,9 @@
+{
+ "path": "q-system/.q-system/tests/test_checkout_follow_gate_revert_ask_6093.py",
+ "runner": "pytest",
+ "timeout_s": 180,
+ "covers": [
+  "q-system/.q-system/scripts/checkout-follow.py",
+  "gates/rule-gate/rule_gate.py"
+ ]
+}

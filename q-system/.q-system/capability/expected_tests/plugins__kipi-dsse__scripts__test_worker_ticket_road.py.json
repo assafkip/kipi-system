@@ -1,0 +1,9 @@
+{
+ "path": "plugins/kipi-dsse/scripts/test_worker_ticket_road.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-dsse/scripts/issue_runner.py",
+  "plugins/prd-os/scripts/prd_split.py"
+ ],
+ "timeout_s": 180
+}
