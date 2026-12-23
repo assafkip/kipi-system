@@ -138,11 +138,13 @@ def corpus(lessons_dir=None):
 
 
 class Index:
-    """tf-idf over lesson BODIES. Built per call; the corpus is small and disk is cheap."""
+    """tf-idf over lesson BODIES, or over what `text_of` reads. Built per call; the corpus
+    is small and disk is cheap."""
 
-    def __init__(self, paths):
+    def __init__(self, paths, text_of=None):
         self.paths = list(paths)
-        self.counts = {p: collections.Counter(_tokens(_body(p))) for p in self.paths}
+        text_of = text_of or _body
+        self.counts = {p: collections.Counter(_tokens(text_of(p))) for p in self.paths}
         self.df = collections.Counter()
         for counted in self.counts.values():
             for word in counted:
@@ -176,8 +178,23 @@ class Index:
         return [(s, p) for s, p in scored if s > 0]
 
 
+def _title_and_body(path):
+    # The title twice. Measured 2026-12-23 on 616 lessons, searching each by its own title:
+    # body only left 139 outside the first 5 (4 never found), title once left 7, twice left
+    # none. It has to hold: lessons-index.py sends a session here for the titles its list
+    # leaves out (ASK-6909).
+    title = title_of(path)
+    return "\n".join((title, title, _body(path)))
+
+
+def search_index(paths):
+    """The index `search` uses. similar and duplicates stay on bodies alone, because
+    MERGE_THRESHOLD was measured on bodies."""
+    return Index(paths, text_of=_title_and_body)
+
+
 def search(query, k=5, lessons_dir=None):
-    index = Index(corpus(lessons_dir))
+    index = search_index(corpus(lessons_dir))
     return index.rank(index.vector_for_text(query))[:k]
 
 
@@ -198,7 +215,7 @@ def _union(corpora):
 def search_many(query, corpora, k=5):
     """One index over several corpora; each hit is (score, path, corpus_dir)."""
     owner = _union(corpora)
-    index = Index(list(owner))
+    index = search_index(list(owner))
     return [(s, p, owner[p]) for s, p in index.rank(index.vector_for_text(query))[:k]]
 
 

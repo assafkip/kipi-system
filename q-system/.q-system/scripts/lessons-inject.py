@@ -38,10 +38,10 @@ WHY RANKING IS DEFENSIBLE HERE, given lessons-index.py rejected it:
   right one and fails silently." But it runs at SessionStart, where there is NO
   QUERY -- ranking against nothing is arbitrary by construction. This hook runs at
   UserPromptSubmit, where the prompt IS the query.
-  Second half of the answer: this hook is ADDITIVE. The SessionStart index still
-  injects all 155 titles. A wrong rank here costs a few thousand characters and
-  loses nothing, because the full index is still in the same context. The failure
-  mode of a bad rank is today's behavior, not worse.
+  Second half of the answer: this hook is ADDITIVE. The SessionStart index is still in
+  the same context: the newest titles up to its ceiling, and the count of older ones
+  with the search command (ASK-6909). A wrong rank here costs a few thousand characters
+  and takes nothing out of that list.
 
 HONEST BOUNDARY (the part people skip):
   This proves the lesson text ENTERED CONTEXT. It cannot prove it was read, that
