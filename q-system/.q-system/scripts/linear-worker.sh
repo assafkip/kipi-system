@@ -3472,7 +3472,7 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
       if [ -n "$w_why" ]; then
         w_kind="${w_why%%|*}"
         WIP_PASSED="${WIP_PASSED:+$WIP_PASSED; }$w_label: ${w_why#*|}"
-        if [ -z "$WIP_REL" ] && printf '%s\n' "$WIP_EXITS" | grep -qxF "$w_kind"$'\t'"close-comment"; then
+        if [ -z "$WIP_REL" ] && grep -qxF "$w_kind"$'\t'"close-comment" <<<"$WIP_EXITS"; then
           WIP_REL="$w_pr"$'\t'"$w_ticket"$'\t'"$w_kind"$'\t'"$w_branch"$'\t'"${w_why#*|}"
         fi
         continue
