@@ -162,7 +162,9 @@ g for-each-ref --format='%(refname) %(objectname)' > "$MIRROR.refs-before.txt"
 counts_before="$(ref_counts)"
 HEAD_REF="$(g symbolic-ref HEAD)"
 mkdir "$WORK/old" "$WORK/new"
-g archive "$HEAD_REF" | tar -x -C "$WORK/old"
+# Through a file: under pipefail a complete archive piped into tar can read as failed (ASK-7854).
+g archive -o "$WORK/old.tar" "$HEAD_REF"
+tar -x -f "$WORK/old.tar" -C "$WORK/old"
 
 # One regex per token, word-bounded like the guard; the same file rewrites blobs and messages.
 python3 - "$TOK_LIST" "$REPLACEMENT" > "$WORK/replace.txt" <<'PY'
@@ -224,7 +226,8 @@ cat "$MIRROR.scan-after.txt"
 if [ "$after_total" != 0 ]; then echo "FAIL: $after_total token hits remain" >&2; fail=1; fi
 
 # Tree proof: the new tip equals the old tip with only the token replaced.
-g archive "$HEAD_REF" | tar -x -C "$WORK/new"
+g archive -o "$WORK/new.tar" "$HEAD_REF"
+tar -x -f "$WORK/new.tar" -C "$WORK/new"
 python3 - "$WORK/old" "$TOK_LIST" "$REPLACEMENT" <<'PY'
 import os, re, sys
 root, toks, rep = sys.argv[1], open(sys.argv[2]).read().splitlines(), sys.argv[3].encode()

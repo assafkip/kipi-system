@@ -4,7 +4,7 @@
 # The cases drive the real launcher with only its readings and worker stubbed:
 #   1. 5.3 GB free (floor 5 GB) starts no lane;
 #   2. 6.3 GB free starts exactly 3 lanes before any finishes;
-#   3. memory at 2 GB starts no lane, load 80 on 10 cores does not stop one;
+#   3. load 80 on 10 cores stops no lane, and without --start nothing starts;
 #   4. a founder .kipi-no-dispatch hold and a pacer hold each stop every lane;
 #   5. a mutant with the disk term removed starts a lane at 5.3 GB, so these
 #      cases fail on it.
@@ -51,7 +51,6 @@ chmod +x "$WORK/worker"
 export CALLS="$WORK/calls.txt" STARTS="$WORK/starts" RELEASE="$WORK/release"
 export KIPI_LANE_WORKER="$WORK/worker"
 export KIPI_LANE_FLOOR_GB=5
-export KIPI_LANE_MEM_GB=16
 export KIPI_LANE_LOG_DIR="$WORK/logs"
 export KIPI_LANE_POLL=0.1
 export KIPI_LANE_HOLD_FILE="$WORK/no-hold"
@@ -59,7 +58,7 @@ export KIPI_LANE_HOLD_FILE="$WORK/no-hold"
 start_lanes() {  # start_lanes <ids...>, background
   : > "$CALLS"
   rm -f "$STARTS"/* "$RELEASE" 2>/dev/null || true
-  KIPI_LANE_FREE_GB="$FREE_GB" bash "$LANES" "$@" > "$WORK/run.out" 2>&1 &
+  KIPI_LANE_FREE_GB="$FREE_GB" bash "$LANES" --start "$@" > "$WORK/run.out" 2>&1 &
   LANES_PID=$!
 }
 
@@ -75,7 +74,7 @@ started_count() { { grep -c '^START ' "$CALLS" 2>/dev/null || echo 0; } | head -
 FREE_GB=5.3
 : > "$CALLS"; rm -f "$STARTS"/* "$RELEASE" 2>/dev/null || true
 touch "$RELEASE"   # a mutant that starts a lane must fail, not hang the suite
-KIPI_LANE_FREE_GB="$FREE_GB" bash "$LANES" ASK-7417-A ASK-7417-B > "$WORK/run.out" 2>&1
+KIPI_LANE_FREE_GB="$FREE_GB" bash "$LANES" --start ASK-7417-A ASK-7417-B > "$WORK/run.out" 2>&1
 rc=$?
 if [ "$rc" = "0" ] && [ "$(started_count)" = "0" ]; then
   ok "5.3 GB free starts 0 lanes"
@@ -101,21 +100,6 @@ else
   bad "the remaining ids run as the first lanes finish" "starts=$(started_count) out=$(cat "$WORK/run.out")"
 fi
 
-# --- 3: memory at the boundary starts nothing ------------------------------
-for setup in "mem=2"; do
-  eval "$setup"
-  FREE_GB=6.3
-  : > "$CALLS"; rm -f "$STARTS"/* "$RELEASE" 2>/dev/null || true
-  touch "$RELEASE"
-  KIPI_LANE_FREE_GB="$FREE_GB" KIPI_LANE_MEM_GB="$mem" \
-    bash "$LANES" ASK-7417-A > "$WORK/run.out" 2>&1
-  if [ "$(started_count)" = "0" ]; then
-    ok "$setup starts 0 lanes"
-  else
-    bad "$setup starts 0 lanes" "starts=$(started_count) out=$(cat "$WORK/run.out")"
-  fi
-done
-
 # --- 3b: load never stops a lane (RULE-2026-12-23-NOLOADSTOP). Load 80 on 10 cores is given
 # both ways the count ever read it: the old seam, and os.getloadavg through a python3 shim.
 mkdir -p "$WORK/py"
@@ -127,6 +111,18 @@ else
   bad "load 80 on 10 cores with disk for 3 lanes gives 3" "got $got"
 fi
 
+# --- 3c: without --start nothing starts, with ids or without ------------------
+printf '#!/bin/bash\ncase "$*" in *--ready-json*) echo "{\\"ready\\": [{\\"id\\": \\"ASK-7417-R\\"}]}" ;; *) echo "START $*" >> "%s" ;; esac\n' "$CALLS" > "$WORK/worker-ready"
+: > "$CALLS"
+out="$(KIPI_LANE_WORKER="$WORK/worker-ready" KIPI_LANE_FREE_GB=6.3 bash "$LANES" 2>&1; \
+       KIPI_LANE_WORKER="$WORK/worker-ready" KIPI_LANE_FREE_GB=5.5 bash "$LANES" ASK-7417-A ASK-7417-B 2>&1)"
+if [ "$(started_count)" = "0" ] && grep -q "capacity: 3 lane" <<<"$out" && grep -q "plan: ASK-7417-R would start" <<<"$out" \
+   && grep -q "plan: ASK-7417-A would start" <<<"$out" && grep -q "plan: ASK-7417-B would wait" <<<"$out"; then
+  ok "without --start it prints the capacity and the plan and starts nothing"
+else
+  bad "without --start nothing starts" "starts=$(started_count) out=$out"
+fi
+
 # --- 4: both hold writers stop every lane ----------------------------------
 for text in "FOUNDER HOLD: no dispatch until the Ergo route is proven" \
             "PACER usage pause (usage-pacer.py): account at 70%"; do
@@ -134,8 +130,8 @@ for text in "FOUNDER HOLD: no dispatch until the Ergo route is proven" \
   FREE_GB=6.3
   : > "$CALLS"; rm -f "$STARTS"/* "$RELEASE" 2>/dev/null || true
   touch "$RELEASE"
-  KIPI_LANE_FREE_GB="$FREE_GB" KIPI_LANE_MEM_GB=16 \
-    KIPI_LANE_HOLD_FILE="$WORK/hold" bash "$LANES" ASK-7417-A ASK-7417-B > "$WORK/run.out" 2>&1
+  KIPI_LANE_FREE_GB="$FREE_GB" \
+    KIPI_LANE_HOLD_FILE="$WORK/hold" bash "$LANES" --start ASK-7417-A ASK-7417-B > "$WORK/run.out" 2>&1
   if [ "$(started_count)" = "0" ]; then
     ok "hold ('${text%%:*}') stops every lane"
   else
@@ -151,8 +147,8 @@ if cmp -s "$LANES" "$MUT"; then
 else
   : > "$CALLS"; rm -f "$STARTS"/* "$RELEASE" 2>/dev/null || true
   touch "$RELEASE"
-  KIPI_LANE_FREE_GB=5.3 KIPI_LANE_MEM_GB=16 \
-    bash "$MUT" ASK-7417-A > "$WORK/mutant.out" 2>&1
+  KIPI_LANE_FREE_GB=5.3 \
+    bash "$MUT" --start ASK-7417-A > "$WORK/mutant.out" 2>&1
   if [ "$(started_count)" -gt 0 ]; then
     ok "a mutant that drops the disk term starts a lane at 5.3 GB, so this test fails on it"
   else
@@ -164,12 +160,12 @@ fi
 printf 'exit 1\n' > "$WORK/worker-fail"; printf 'exit 0\n' > "$WORK/worker-ok"
 rc=0
 KIPI_LANE_WORKER="$WORK/worker-fail" KIPI_LANE_FREE_GB=10 KIPI_LANE_POLL=0.01 \
-  bash "$LANES" ASK-9001 >/dev/null 2>&1 || rc=$?
+  bash "$LANES" --start ASK-9001 >/dev/null 2>&1 || rc=$?
 [ "$rc" -ne 0 ] && ok "a lane that exits 1 makes the launcher exit non-zero" \
   || bad "a lane that exits 1 makes the launcher exit non-zero" "rc=$rc"
 rc=0
 KIPI_LANE_WORKER="$WORK/worker-ok" KIPI_LANE_FREE_GB=10 KIPI_LANE_POLL=0.01 \
-  bash "$LANES" ASK-9002 >/dev/null 2>&1 || rc=$?
+  bash "$LANES" --start ASK-9002 >/dev/null 2>&1 || rc=$?
 [ "$rc" -eq 0 ] && ok "all lanes exiting 0 leaves the launcher at 0" \
   || bad "all lanes exiting 0 leaves the launcher at 0" "rc=$rc"
 

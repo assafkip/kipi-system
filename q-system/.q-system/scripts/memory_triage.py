@@ -3,13 +3,15 @@
 
 Founder, 2026-12-15: "Memory notes are useless. They should be enforced in code."
 capability-claim-lint.py --memory-sweep counted 1,379 notes that state a rule and
-0 held by wired code. That number mixes four different things, and only one of
+0 held by wired code. That number mixes six different things, and only one of
 them is the backlog the founder meant:
 
   HELD               the note carries a wired held_by (the lint's own pass).
   SUPERSEDED         a later ruling replaced it. Named: which file, which Rule-ID.
   ENFORCED-ELSEWHERE a rule file's `Enforced by:` or a code file already holds the
                      Rule-ID or the note's name. Named: the enforcer.
+  DELIVERED          the words reach the model through lessons-inject.py, and nothing
+                     checks the act. Delivery is not enforcement.
   HISTORY            a dated event, a status or a measurement, no standing rule.
   ACTIVE-UNENFORCED  a standing behavioural rule with no code. The real backlog.
 
@@ -38,10 +40,16 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-CLASSES = ("HELD", "SUPERSEDED", "ENFORCED-ELSEWHERE", "HISTORY", "ACTIVE-UNENFORCED")
+CLASSES = ("HELD", "SUPERSEDED", "ENFORCED-ELSEWHERE", "DELIVERED", "HISTORY",
+           "ACTIVE-UNENFORCED")
 # The classes the sweep stops counting as rules. HELD is already a pass and
 # ENFORCED-ELSEWHERE is still a rule (held by linkage, not by the note's own held_by).
 DROP_FROM_SWEEP = ("HISTORY", "SUPERSEDED")
+# DELIVERED stays in the sweep: the words reached the model, and no code checks
+# the act, so the note is still unheld. Only HISTORY and SUPERSEDED leave.
+# Tests that prove lessons-inject.py delivers a ruling, not that the ruling's act
+# is checked. A note held only by one of these is DELIVERED, never ENFORCED.
+DELIVERY_HOLDERS = {"test_memory_rulings_held_f2.py"}
 CODE_SUFFIXES = (".py", ".sh", ".js", ".mjs", ".ts")
 SKIP_DIRS = {"node_modules", "__pycache__", "quarantine", "review-trees", "browser-profiles",
              "backups", "archive", "pinned", "review-scratch", "worktrees", "fleet-env-backups-2026-07-10"}
@@ -92,6 +100,10 @@ def _read(p) -> str:
         return Path(p).read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return ""
+
+
+def is_delivery_holder(path: str) -> bool:
+    return Path(path).name in DELIVERY_HOLDERS
 
 
 # ------------------------------------------------------------------ corpus
@@ -399,17 +411,26 @@ def classify(path: str, text: str, corpus: Corpus, lint, holders) -> dict | None
                 "evidence": f"{rids[0]} reversed by {new} in {f}"}
 
     # ENFORCED-ELSEWHERE: a Rule-ID the note cites is held by a rule section with
-    # a real enforcer, or a code file names the Rule-ID or the note.
+    # a real enforcer, or a code file names the Rule-ID or the note. A test that
+    # only proves the ruling's words were delivered is DELIVERED, not held.
     for r in live:
         if r in corpus.enforced:
             rf, enf = corpus.enforced[r]
+            if is_delivery_holder(enf):
+                return {**row, "class": "DELIVERED", "rule_id": r, "enforcer": enf,
+                        "evidence": f"words delivered by {Path(enf).name}; no code checks the act"}
             return {**row, "class": "ENFORCED-ELSEWHERE", "rule_id": r, "rule_file": rf,
                     "enforcer": enf, "evidence": "Rule-ID section with Enforced by"}
     for tok in live + slugs:
         p = corpus.code_naming(tok)
-        if p:
-            return {**row, "class": "ENFORCED-ELSEWHERE", "rule_id": tok if tok.startswith("RULE") else "",
-                    "enforcer": p, "evidence": f"code file names {tok}"}
+        if not p:
+            continue
+        if is_delivery_holder(p):
+            return {**row, "class": "DELIVERED", "rule_id": tok if tok.startswith("RULE") else "",
+                    "enforcer": p,
+                    "evidence": f"words delivered by {Path(p).name}; no code checks the act"}
+        return {**row, "class": "ENFORCED-ELSEWHERE", "rule_id": tok if tok.startswith("RULE") else "",
+                "enforcer": p, "evidence": f"code file names {tok}"}
 
     # An index note (a topic group of pointers) holds no rule of its own: each
     # rule lives in the note it links to, which is triaged on its own row.

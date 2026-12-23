@@ -70,9 +70,16 @@ RACY = {
     "flag with a value": 'echo "$OUT" | grep -qm1 x',
     "after a # that is no comment": 'echo "a # b" "${X#y}"; echo "$OUT" | grep -q x',
     "inside $( )": 'N="$(echo "$OUT" | grep -q x && echo yes)"',
+    "git archive into tar": 'git -C "$D/x y" archive HEAD -- q-system/ 2>/dev/null | tar -x -C "$T"',
+    "tar into tar": '(cd "$D" && tar -cf - .) | tar -xf - -C "$T"',
+    "git archive, continued": 'git archive --format=tar HEAD \\\n  | /usr/bin/tar -xf - -C "$T"',
 }
 SAFE = {
     "here-string": 'grep -q x <<<"$OUT"',
+    "archive through a file": 'git archive -o "$T.tar" HEAD && tar -xf "$T.tar" -C "$T"',
+    "archive to a reader of everything": 'git archive HEAD | wc -c',
+    "tar in a comment": 'X=1  # was: git archive HEAD | tar -x',
+    "or, then tar": 'test -f x || tar -xf y',
     "reads all input": 'echo "$OUT" | grep -c x',
     "or, not a pipe": 'echo "$OUT" || grep -q x file',
     "q is the pattern": 'echo "$OUT" | grep -eq',
