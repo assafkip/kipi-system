@@ -17,6 +17,8 @@ import glob
 import io
 import json
 import os
+import py_compile
+import re
 import socket
 import stat
 import subprocess
@@ -62,13 +64,22 @@ def make_fleet(home, files):
     return repo
 
 
+def is_listing_member(name):
+    return name.startswith(".kipi-names") and name.endswith(".tsv")
+
+
 def read_salvage(home):
-    """{member name: bytes} for every file and symlink in the salvage store."""
+    """{member name: bytes} for every file and symlink in the salvage store.
+
+    The first listing member is metadata, not a saved file.
+    """
     out = {}
     pattern = os.path.join(home, ".local", "state", "kipi", "worktree-salvage", "*.tar.gz")
     for tar in sorted(glob.glob(pattern)):
         with tarfile.open(tar, "r:gz") as tf:
-            for member in tf.getmembers():
+            for index, member in enumerate(tf.getmembers()):
+                if index == 0 and is_listing_member(member.name):
+                    continue
                 if member.isfile():
                     fh = tf.extractfile(member)
                     out[member.name] = fh.read() if fh is not None else b""
@@ -90,6 +101,31 @@ def loose_objects(repo):
             with open(full, "rb") as fh:
                 out[os.path.relpath(full, repo)] = fh.read()
     return out
+
+
+def assert_saved_readback(test, module, path, save):
+    """The readback is save plus exactly one listing member."""
+    readback = module._tar_readback(path)
+    test.assertEqual({rel: cid for rel, cid in readback.items() if rel in save}, save)
+    extra = set(readback) - set(save)
+    test.assertEqual(len(extra), 1)
+    name = extra.pop()
+    test.assertTrue(is_listing_member(name), name)
+    test.assertIsNotNone(readback[name])
+
+
+def read_saved_listing(home):
+    """(member name, mode, bytes) of the one salvage tar's listing member."""
+    tars = sorted(glob.glob(os.path.join(
+        home, ".local", "state", "kipi", "worktree-salvage", "*.tar.gz")))
+    if len(tars) != 1:
+        raise AssertionError("expected one salvage tar, got %r" % tars)
+    with tarfile.open(tars[0], "r:gz") as tf:
+        members = tf.getmembers()
+        if not members or not is_listing_member(members[0].name):
+            raise AssertionError("no listing member first in %r" % tars[0])
+        fh = tf.extractfile(members[0])
+        return members[0].name, members[0].mode, fh.read() if fh is not None else b""
 
 
 def log_text(home):
@@ -337,9 +373,11 @@ class OrphansByRecord(unittest.TestCase):
         os.makedirs(d)
         with open(os.path.join(d, ".git"), "w") as fh:
             fh.write("gitdir: %s\n" % os.path.join(self.e.repo, ".git", "worktrees", name))
+        with open(os.path.join(d, "work.txt"), "w") as fh:
+            fh.write("work")
         tar = os.path.join(self.e.home, name + ".tgz")
-        with open(tar, "w") as fh:
-            fh.write("x")
+        with tarfile.open(tar, "w:gz") as tf:
+            tf.add(d, arcname=name)
         if recorded:
             with open(os.path.join(self.e.home, ".config", "kipi", "worktree-orphans.jsonl"), "a") as fh:
                 fh.write(json.dumps({"tree": os.path.realpath(d), "tar": tar, "verified": True,
@@ -378,6 +416,232 @@ class OrphansByRecord(unittest.TestCase):
         d = self.orphan(os.path.join(os.path.dirname(self.e.home), "other-volume"), "t")
         self.e.run("reaper-orphans")
         self.assertTrue(os.path.exists(d))
+
+    def test_an_unreadable_recorded_tar_is_saved_again_not_trusted(self):
+        projects = os.path.join(self.e.home, "projects")
+        d = self.orphan(projects, "kipi-road96")
+        with open(os.path.join(d, ".git"), "rb") as fh:
+            dotgit = fh.read()
+        manifest = os.path.join(self.e.home, ".config", "kipi", "worktree-orphans.jsonl")
+        with open(manifest) as fh:
+            rec = json.loads(fh.readline())
+        with open(rec["tar"], "r+b") as fh:
+            fh.truncate(10)
+        r = self.e.run("reaper-orphans")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertFalse(os.path.exists(d))
+        store = read_salvage(self.e.home)
+        self.assertEqual(store[".git"], dotgit)
+        self.assertEqual(store["work.txt"], b"work")
+        notes = [json.loads(line) for line in log_text(self.e.home).splitlines() if line.strip()]
+        notes = [rec for rec in notes if rec.get("action") == "note"]
+        self.assertEqual(len(notes), 1)
+
+    def test_a_normal_archived_orphan_writes_no_second_tar(self):
+        projects = os.path.join(self.e.home, "projects")
+        d = self.orphan(projects, "kipi-road95")
+        r = self.e.run("reaper-orphans")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertFalse(os.path.exists(d))
+        store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
+        self.assertEqual(glob.glob(os.path.join(store, "scratch__*.tar.gz")), [])
+
+    def test_a_file_written_after_prove_is_caught_by_the_gate_again(self):
+        projects = os.path.join(self.e.home, "projects")
+        d = self.orphan(projects, "kipi-road94")
+        module = _load("janitor_orphan_after_prove", SCRIPT)
+        rule = [r for r in module.RULES if r.name == "reaper-orphans"][0]
+        with mock.patch.dict(os.environ, janitor_env(self.e)):
+            ctx = module.Ctx("apply", [rule])
+            archived = rule.archived(ctx, d)
+            seen, save, names = module.prove_named(ctx, d, archived=archived)
+            self.assertEqual(save, {})
+            with open(os.path.join(d, "late.txt"), "w") as fh:
+                fh.write("written after the proof")
+            # The ordinary check sees the same entries; the gate is the second
+            # reader of the tree, so prove that it is what keeps the files.
+            with mock.patch.object(module, "check_unchanged", lambda *a, **k: None):
+                with self.assertRaises(module.Kept) as caught:
+                    module.save_and_delete(ctx, rule, d, seen, save, names)
+        self.assertEqual(caught.exception.tag, "skip-changed")
+        self.assertTrue(os.path.exists(os.path.join(d, "late.txt")))
+        self.assertTrue(os.path.exists(os.path.join(d, "work.txt")))
+
+    def test_a_tree_pinned_after_the_first_gate_stays_whole(self):
+        projects = os.path.join(self.e.home, "projects")
+        d = self.orphan(projects, "kipi-road90")
+        module = _load("janitor_pin_second_gate", SCRIPT)
+        rule = [r for r in module.RULES if r.name == "reaper-orphans"][0]
+
+        class FakeReaper(object):
+            def __init__(self):
+                self.calls = 0
+
+            def load_config(self):
+                return {}
+
+            def read_plists(self, cfg):
+                return "", []
+
+            def pinned_why(self, real, cfg, text):
+                self.calls += 1
+                return None if self.calls == 1 else "listed in pinned"
+
+        reaper = FakeReaper()
+        ctx = fake_ctx(self.e.home)
+        ctx.log = lambda *args, **kwargs: None
+        with mock.patch.dict(os.environ, janitor_env(self.e)):
+            with mock.patch.object(module, "_fleet_floor", lambda: (None, reaper)):
+                self.assertIsNone(module.orphan_archived_gate(ctx, d))
+                archived = rule.archived(ctx, d)
+                seen, save, names = module.prove_named(ctx, d, archived=archived)
+                with self.assertRaises(module.Kept) as caught:
+                    module.save_and_delete(ctx, rule, d, seen, save, names)
+        self.assertEqual(caught.exception.tag, "skip-pinned")
+        self.assertEqual(caught.exception.reason, "listed in pinned")
+        self.assertEqual(reaper.calls, 2)
+        self.assertTrue(os.path.isdir(d))
+        self.assertTrue(os.path.exists(os.path.join(d, "work.txt")))
+
+    def test_an_unreadable_pin_source_keeps_the_tree(self):
+        module = _load("janitor_pin_errors", SCRIPT)
+
+        class BadReaper(object):
+            def load_config(self):
+                return {}
+
+            def read_plists(self, cfg):
+                return "", ["broken.plist"]
+
+            def pinned_why(self, real, cfg, text):
+                return None
+
+        class BrokenReaper(BadReaper):
+            def read_plists(self, cfg):
+                raise OSError("launch agents unreadable")
+
+        for label, reaper, expected in (
+                ("bad", BadReaper(), "launchd plists could not be read:"),
+                ("error", BrokenReaper(), "pins could not be read:")):
+            with self.subTest(label=label):
+                projects = os.path.join(self.e.home, "projects")
+                d = self.orphan(projects, "kipi-pin-" + label)
+                ctx = fake_ctx(self.e.home)
+                ctx.log = lambda *args, **kwargs: None
+                with mock.patch.object(module, "_fleet_floor", lambda: (None, reaper)):
+                    verdict = module.orphan_archived_gate(ctx, d)
+                self.assertEqual(verdict[0], "skip-pinned")
+                self.assertTrue(verdict[1].startswith(expected), verdict)
+
+    def test_a_git_dir_that_comes_back_before_delete_keeps_the_tree(self):
+        projects = os.path.join(self.e.home, "projects")
+        d = self.orphan(projects, "kipi-road89")
+        module = _load("janitor_gitdir_back", SCRIPT)
+        rule = [r for r in module.RULES if r.name == "reaper-orphans"][0]
+        ctx = fake_ctx(self.e.home)
+        ctx.log = lambda *args, **kwargs: None
+        with mock.patch.dict(os.environ, janitor_env(self.e)):
+            seen, save, names = module.prove_named(ctx, d)
+            gd = os.path.join(self.e.repo, ".git", "worktrees", "kipi-road89")
+            os.makedirs(gd)
+            with open(os.path.join(gd, "locked"), "w") as fh:
+                fh.write("locked")
+            with self.assertRaises(module.Kept) as caught:
+                module.save_and_delete(ctx, rule, d, seen, save, names)
+        self.assertEqual(caught.exception.tag, "skip-not-orphan")
+        self.assertTrue(os.path.isdir(d))
+        self.assertTrue(os.path.exists(os.path.join(d, "work.txt")))
+        self.assertTrue(os.path.exists(os.path.join(gd, "locked")))
+
+    def test_a_changed_archive_is_read_again_before_delete(self):
+        projects = os.path.join(self.e.home, "projects")
+        d = self.orphan(projects, "kipi-road88")
+        module = _load("janitor_archive_reread", SCRIPT)
+        rule = [r for r in module.RULES if r.name == "reaper-orphans"][0]
+        manifest = os.path.join(self.e.home, ".config", "kipi", "worktree-orphans.jsonl")
+        with open(manifest) as fh:
+            tar = json.loads(fh.readline())["tar"]
+        real_save_and_delete = module.save_and_delete
+        corrupted = {"done": False}
+
+        def corrupt_then_save(ctx, rule, top, seen, save, names=None):
+            if not corrupted["done"]:
+                corrupted["done"] = True
+                self.assertEqual(save, {})
+                st = os.stat(tar)
+                with open(tar, "r+b") as fh:
+                    data = fh.read()
+                    fh.seek(0)
+                    fh.write(b"x" * len(data))
+                    fh.truncate()
+                os.utime(tar, ns=(st.st_atime_ns, st.st_mtime_ns))
+            return real_save_and_delete(ctx, rule, top, seen, save, names)
+
+        with mock.patch.dict(os.environ, janitor_env(self.e)):
+            ctx = module.Ctx("apply", [rule])
+            with mock.patch.object(module, "save_and_delete", corrupt_then_save):
+                action = module.consider(ctx, rule, projects, d)
+        self.assertEqual(action, "skip")
+        self.assertTrue(os.path.isdir(d))
+        self.assertTrue(os.path.exists(os.path.join(d, "work.txt")))
+        self.assertIn("the reaper's archive no longer reads back: .git",
+                      log_text(self.e.home))
+
+    def test_a_recorded_tar_is_read_once_per_run(self):
+        projects = os.path.join(self.e.home, "projects")
+        d = self.orphan(projects, "kipi-road93")
+        module = _load("janitor_archive_cache", SCRIPT)
+        rule = [r for r in module.RULES if r.name == "reaper-orphans"][0]
+        ctx = fake_ctx(self.e.home)
+        ctx.log = lambda *args, **kwargs: None
+        real = module._tar_readback
+        calls = []
+
+        def counting(path):
+            calls.append(path)
+            return real(path)
+
+        with mock.patch.object(module, "_tar_readback", counting):
+            first = rule.archived(ctx, d)
+            second = rule.archived(ctx, d)
+        self.assertEqual(first, second)
+        self.assertEqual(len(calls), 1)
+
+    def test_the_gate_reads_entries_before_the_fingerprint(self):
+        projects = os.path.join(self.e.home, "projects")
+        d = self.orphan(projects, "kipi-road91")
+        module = _load("janitor_gate_order", SCRIPT)
+        ctx = fake_ctx(self.e.home)
+        ctx.log = lambda *args, **kwargs: None
+        order = []
+        real_entries = module.entries
+        real_fingerprint = module.tree_fingerprint
+
+        def entries_spy(*args, **kwargs):
+            order.append("entries")
+            return real_entries(*args, **kwargs)
+
+        def fingerprint_spy(*args, **kwargs):
+            order.append("fingerprint")
+            return real_fingerprint(*args, **kwargs)
+
+        with mock.patch.object(module, "entries", entries_spy):
+            with mock.patch.object(module, "tree_fingerprint", fingerprint_spy):
+                verdict = module.orphan_archived_gate(ctx, d)
+        self.assertIsNone(verdict)
+        self.assertEqual(order[:2], ["entries", "fingerprint"])
+
+    def test_manifest_rows_with_a_non_string_tree_are_ignored(self):
+        projects = os.path.join(self.e.home, "projects")
+        good = self.orphan(projects, "kipi-road92")
+        manifest = os.path.join(self.e.home, ".config", "kipi", "worktree-orphans.jsonl")
+        with open(manifest, "a") as fh:
+            fh.write(json.dumps({"tree": 7, "tar": "x", "verified": True}) + "\n")
+            fh.write(json.dumps({"tree": ["not", "a", "path"], "tar": "y",
+                                 "verified": True}) + "\n")
+        r = self.e.run("reaper-orphans")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertFalse(os.path.exists(good))
 
 
 class SharedTemp(unittest.TestCase):
@@ -539,6 +803,45 @@ class SharedTemp(unittest.TestCase):
         self.assertTrue(self.gone(d))
         self.assertEqual(read_salvage(self.e.home), {})
 
+    def test_a_remote_that_is_the_repo_itself_is_not_another_place(self):
+        fleet = make_fleet(self.e.home, {"base.txt": b"base"})
+        with open(os.path.join(fleet, "self-only.txt"), "wb") as fh:
+            fh.write(b"only in this repo")
+        git_cmd("add", "-A", cwd=fleet)
+        git_cmd("commit", "-qm", "self only", cwd=fleet)
+        git_cmd("remote", "add", "self", fleet, cwd=fleet)
+        git_cmd("fetch", "-q", "self", cwd=fleet)
+        d = os.path.join(self.e.systmp, "ask7790-self-remote")
+        os.makedirs(d)
+        with open(os.path.join(d, "self-only.txt"), "wb") as fh:
+            fh.write(b"only in this repo")
+        self.assertTrue(self.gone(d))
+        self.assertEqual(read_salvage(self.e.home)["self-only.txt"], b"only in this repo")
+
+    def test_the_listing_names_a_held_git_head_for_restore(self):
+        fleet = make_fleet(self.e.home, {"head-content.txt": b"ref: refs/heads/main\n"})
+        d = os.path.join(self.e.systmp, "ask7790-clone-head")
+        git_cmd("clone", "-q", fleet, d, cwd=self.e.td.name)
+        with open(os.path.join(d, ".git", "HEAD"), "rb") as fh:
+            head = fh.read()
+        self.assertEqual(head, b"ref: refs/heads/main\n")
+        with open(os.path.join(d, "unique-unheld.txt"), "wb") as fh:
+            fh.write(b"unique")
+        self.assertTrue(self.gone(d))
+        name, mode, data = read_saved_listing(self.e.home)
+        self.assertEqual(name, ".kipi-names.tsv")
+        self.assertEqual(mode & 0o777, 0o600)
+        names = {}
+        for line in data.decode("utf-8").splitlines():
+            cid, rel_json = line.split("\t", 1)
+            names[json.loads(rel_json)] = cid
+        expected = subprocess.check_output(
+            ["git", "-C", fleet, "hash-object", "--stdin"],
+            input=head).strip().decode("ascii")
+        self.assertEqual(names[".git/HEAD"], expected)
+        out = subprocess.check_output(["git", "-C", fleet, "cat-file", "-p", expected])
+        self.assertEqual(out, b"ref: refs/heads/main\n")
+
     def test_objects_only_a_local_branch_or_no_ref_holds_are_saved(self):
         fleet = make_fleet(self.e.home, {"base.txt": b"base"})
         subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=fleet,
@@ -581,8 +884,12 @@ class SharedTemp(unittest.TestCase):
         os.makedirs(cache)
         with open(os.path.join(d, "pkg", "mod.py"), "wb") as fh:
             fh.write(b"source")
+        st = os.lstat(os.path.join(d, "pkg", "mod.py"))
+        header = (b"\x00" * 4 + (0).to_bytes(4, "little")
+                  + (int(st.st_mtime) & 0xffffffff).to_bytes(4, "little")
+                  + (st.st_size & 0xffffffff).to_bytes(4, "little"))
         with open(os.path.join(cache, "mod.cpython-39.pyc"), "wb") as fh:
-            fh.write(b"bytecode")
+            fh.write(header + b"bytecode")
         with open(os.path.join(cache, "orphan.cpython-39.pyc"), "wb") as fh:
             fh.write(b"orphan bytecode")
         self.assertTrue(self.gone(d))
@@ -590,6 +897,88 @@ class SharedTemp(unittest.TestCase):
         self.assertEqual(store["pkg/mod.py"], b"source")
         self.assertNotIn("pkg/__pycache__/mod.cpython-39.pyc", store)
         self.assertEqual(store["pkg/__pycache__/orphan.cpython-39.pyc"], b"orphan bytecode")
+
+    def test_a_real_timestamp_pyc_needs_the_same_source_size_and_mtime(self):
+        d = os.path.join(self.e.systmp, "ask7790-pyc-real")
+        os.makedirs(d)
+        cases = {}
+        for label in ("size", "mtime", "unchanged"):
+            pkg = os.path.join(d, label, "pkg")
+            cache = os.path.join(pkg, "__pycache__")
+            os.makedirs(cache)
+            source = os.path.join(pkg, "mod.py")
+            with open(source, "wb") as fh:
+                fh.write(b"print('original')\n")
+            pyc = os.path.join(cache, "mod.cpython-39.pyc")
+            py_compile.compile(source, cfile=pyc, doraise=True,
+                               invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+            cases[label] = (source, pyc)
+
+        source, _pyc = cases["size"]
+        st = os.lstat(source)
+        with open(source, "wb") as fh:
+            fh.write(b"print('a different size')\n")
+        os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertNotEqual(os.lstat(source).st_size, st.st_size)
+        self.assertEqual(int(os.lstat(source).st_mtime), int(st.st_mtime))
+
+        source, _pyc = cases["mtime"]
+        st = os.lstat(source)
+        with open(source, "wb") as fh:
+            fh.write(b"print('changed!')\n")
+        os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000_000))
+        self.assertEqual(os.lstat(source).st_size, st.st_size)
+        self.assertNotEqual(int(os.lstat(source).st_mtime), int(st.st_mtime))
+
+        self.assertTrue(self.gone(d))
+        store = read_salvage(self.e.home)
+        for label in ("size", "mtime"):
+            self.assertIn(os.path.relpath(cases[label][1], d), store, label)
+            self.assertIn(os.path.relpath(cases[label][0], d), store)
+        self.assertNotIn(os.path.relpath(cases["unchanged"][1], d), store)
+        self.assertIn(os.path.relpath(cases["unchanged"][0], d), store)
+
+    def test_a_hash_based_pyc_with_a_nonempty_source_is_rebuilt(self):
+        d = os.path.join(self.e.systmp, "ask7790-pyc-hash")
+        cache = os.path.join(d, "pkg", "__pycache__")
+        os.makedirs(cache)
+        with open(os.path.join(d, "pkg", "mod.py"), "wb") as fh:
+            fh.write(b"source")
+        header = b"\x00" * 4 + (1).to_bytes(4, "little") + b"\x00" * 8
+        with open(os.path.join(cache, "mod.cpython-39.pyc"), "wb") as fh:
+            fh.write(header + b"bytecode")
+        self.assertTrue(self.gone(d))
+        self.assertNotIn("pkg/__pycache__/mod.cpython-39.pyc", read_salvage(self.e.home))
+
+    def test_a_pyc_whose_source_was_emptied_later_is_saved(self):
+        d = os.path.join(self.e.systmp, "ask7790-pyc-emptied")
+        cache = os.path.join(d, "pkg", "__pycache__")
+        os.makedirs(cache)
+        source = os.path.join(d, "pkg", "mod.py")
+        with open(source, "wb") as fh:
+            fh.write(b"source")
+        header = b"\x00" * 4 + (1).to_bytes(4, "little") + b"\x00" * 8
+        pyc = os.path.join(cache, "mod.cpython-39.pyc")
+        with open(pyc, "wb") as fh:
+            fh.write(header + b"bytecode")
+        with open(source, "wb"):
+            pass
+        self.assertTrue(self.gone(d))
+        store = read_salvage(self.e.home)
+        self.assertEqual(store["pkg/mod.py"], b"")
+        self.assertEqual(store["pkg/__pycache__/mod.cpython-39.pyc"], header + b"bytecode")
+
+    def test_a_text_file_named_like_a_pyc_is_saved(self):
+        d = os.path.join(self.e.systmp, "ask7790-pyc-notes")
+        cache = os.path.join(d, "pkg", "__pycache__")
+        os.makedirs(cache)
+        with open(os.path.join(d, "pkg", "gen.py"), "wb") as fh:
+            fh.write(b"print('generated')\n")
+        notes = b"not bytecode, just notes\n"
+        with open(os.path.join(cache, "gen.notes.pyc"), "wb") as fh:
+            fh.write(notes)
+        self.assertTrue(self.gone(d))
+        self.assertEqual(read_salvage(self.e.home)["pkg/__pycache__/gen.notes.pyc"], notes)
 
     def test_an_unreadable_folder_inside_stays_with_its_mode(self):
         d = self.folder("ask7790-locked")
@@ -796,27 +1185,159 @@ class ProofRuns(unittest.TestCase):
                 module.entries(d, fake_ctx(self.e.home))
         self.assertEqual(caught.exception.tag, "skip-unreadable")
 
-    def test_a_stale_salvage_part_is_never_reused(self):
+    def test_a_part_with_another_writers_name_is_never_reused(self):
         d = self.folder("ask7790-part", {"f.txt": b"secret"})
         module = _load("janitor_part_excl", SCRIPT)
         ctx = fake_ctx(self.e.home)
-        ctx.run_id = "fixed"
         ctx.held_ids = set()
         ctx.log = lambda *args, **kwargs: None
-        seen, save = module.prove(ctx, d)
-        dest = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
-        os.makedirs(dest, exist_ok=True)
-        part = os.path.join(dest, "fixed.tar.gz.part")
-        with open(part, "wb") as fh:
-            fh.write(b"stale")
-        rule = SimpleNamespace(name="test", gate=None)
+        seen, save, names = module.prove_named(ctx, d)
         with mock.patch.dict(os.environ, {"JANITOR_HOME": self.e.home}, clear=False):
-            with mock.patch.object(module, "_tar_name", lambda top, save: "fixed.tar.gz"):
-                module.save_and_delete(ctx, rule, d, seen, save)
-        self.assertFalse(os.path.exists(d))
-        self.assertFalse(os.path.exists(part))
-        final = os.path.join(dest, "fixed.tar.gz")
-        self.assertEqual(module._tar_readback(final), save)
+            dest = module.save_dir(ctx, d)
+            final = os.path.join(dest, module._tar_name(d, save))
+            part = "%s.999999-deadbeef.part" % final
+            with open(part, "wb") as fh:
+                fh.write(b"stale")
+            returned = module.save_proven(ctx, d, seen, save, names=names)
+        self.assertEqual(returned, final)
+        self.assertTrue(os.path.exists(part))
+        with open(part, "rb") as fh:
+            self.assertEqual(fh.read(), b"stale")
+        assert_saved_readback(self, module, final, save)
+
+    def test_a_salvage_part_is_exclusive_no_follow_and_0600(self):
+        d = self.folder("ask7790-part-flags", {"f.txt": b"x"})
+        module = _load("janitor_part_flags", SCRIPT)
+        ctx = fake_ctx(self.e.home)
+        ctx.held_ids = set()
+        ctx.log = lambda *args, **kwargs: None
+        seen, save, names = module.prove_named(ctx, d)
+        captured = []
+        real_open = module.os.open
+
+        def spy(path, flags, mode=0o777):
+            if path.endswith(".part"):
+                captured.append((path, flags, mode))
+            return real_open(path, flags, mode)
+
+        with mock.patch.dict(os.environ, {"JANITOR_HOME": self.e.home}, clear=False):
+            with mock.patch.object(module.os, "open", spy):
+                final = module.save_proven(ctx, d, seen, save, names=names)
+        self.assertEqual(len(captured), 1)
+        part, flags, mode = captured[0]
+        self.assertTrue(flags & os.O_EXCL)
+        self.assertTrue(flags & getattr(os, "O_NOFOLLOW", 0))
+        self.assertEqual(mode, 0o600)
+        stem = os.path.basename(final)
+        self.assertRegex(os.path.basename(part),
+                         r"^%s\.[0-9]+-[0-9a-f]{8}\.part$" % re.escape(stem))
+
+    def test_an_old_scratch_part_is_removed_but_a_fresh_one_is_not(self):
+        d = self.folder("ask7790-old-part", {"f.txt": b"x"})
+        module = _load("janitor_part_age", SCRIPT)
+        ctx = fake_ctx(self.e.home)
+        ctx.held_ids = set()
+        ctx.log = lambda *args, **kwargs: None
+        seen, save, names = module.prove_named(ctx, d)
+        with mock.patch.dict(os.environ, {"JANITOR_HOME": self.e.home}, clear=False):
+            dest = module.save_dir(ctx, d)
+            old = os.path.join(dest, "scratch__old.tar.gz.1-aaaaaaaa.part")
+            fresh = os.path.join(dest, "scratch__fresh.tar.gz.2-bbbbbbbb.part")
+            for path in (old, fresh):
+                with open(path, "wb") as fh:
+                    fh.write(b"partial")
+            now = time.time()
+            os.utime(old, (now - 2 * 86400, now - 2 * 86400))
+            os.utime(fresh, (now, now))
+            module.save_proven(ctx, d, seen, save, names=names)
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(fresh))
+
+    def test_a_fresh_scratch_part_counts_toward_the_shared_cap(self):
+        d = self.folder("ask7790-part-cap", {"f.txt": b"x" * 100})
+        module = _load("janitor_part_cap", SCRIPT)
+        ctx = fake_ctx(self.e.home)
+        ctx.held_ids = set()
+        ctx.log = lambda *args, **kwargs: None
+        seen, save, names = module.prove_named(ctx, d)
+        with mock.patch.dict(os.environ, {"JANITOR_HOME": self.e.home}, clear=False):
+            dest = module.save_dir(ctx, d)
+            part = os.path.join(dest, "scratch__other.tar.gz.1-bbbbbbbb.part")
+            with open(part, "wb") as fh:
+                fh.write(b"p" * 200)
+            with mock.patch.object(module, "SAVE_SHARE_BYTES", 250):
+                with self.assertRaises(module.Kept) as caught:
+                    module.save_proven(ctx, d, seen, save, names=names)
+        self.assertEqual(caught.exception.tag, "skip-unsaved")
+        self.assertTrue(os.path.exists(d))
+        self.assertFalse(os.path.exists(os.path.join(dest, module._tar_name(d, save))))
+
+    def test_prove_delegates_to_prove_named_and_drops_names(self):
+        module = _load("janitor_prove_wrapper", SCRIPT)
+        ctx = fake_ctx(self.e.home)
+        with mock.patch.object(module, "prove_named",
+                               return_value=({"seen": 1}, {"save": 2}, {"f": "x"})) as p:
+            self.assertEqual(module.prove(ctx, "top"), ({"seen": 1}, {"save": 2}))
+        p.assert_called_once_with(ctx, "top", own_tree=False)
+
+    def test_the_stable_proof_api_lists_prove_named(self):
+        module = _load("janitor_stable_names", SCRIPT)
+        with open(module.__file__, encoding="utf-8") as fh:
+            self.assertIn("#   prove_named\n", fh.read())
+
+    def test_prove_and_save_proven_keep_the_47355e15b_shape(self):
+        d = self.folder("ask7790-old-api", {"f.txt": b"x"})
+        module = _load("janitor_old_api", SCRIPT)
+        proof = SimpleNamespace(home=self.e.home, fleet_repos=[], held_ids=set(),
+                                salvage_store=None, kept_git=[], unsaved=[],
+                                log=lambda *args, **kwargs: None)
+        with mock.patch.dict(os.environ, {"JANITOR_HOME": self.e.home}, clear=False):
+            result = module.prove(proof, d)
+            self.assertEqual(len(result), 2)
+            seen, save = result
+            self.assertTrue(save)
+            final = module.save_proven(proof, d, seen, save, "scratch")
+            self.assertEqual(set(module._tar_readback(final)), set(save))
+            listed_ok = module.save_proven(proof, d, seen, save, "scratch", names={})
+            self.assertEqual(listed_ok, final)
+            self.assertEqual(set(module._tar_readback(final)), set(save))
+            other = self.folder("ask7790-old-api-listed", {"g.txt": b"y"})
+            seen2, save2 = module.prove(proof, other)
+            listed = module.save_proven(proof, other, seen2, save2, names={})
+            readback = module._tar_readback(listed)
+            self.assertEqual(set(readback) - set(save2), {".kipi-names.tsv"})
+            self.assertEqual(module.save_proven(proof, other, seen2, save2), listed)
+
+    def test_two_writers_of_the_same_save_share_the_final_tar(self):
+        d = self.folder("ask7790-two-writers", {"f.txt": b"x"})
+        module = _load("janitor_two_writers", SCRIPT)
+        ctx = fake_ctx(self.e.home)
+        ctx.held_ids = set()
+        ctx.log = lambda *args, **kwargs: None
+        seen, save, names = module.prove_named(ctx, d)
+        real = module._tar_readback
+        nested = []
+        active = {"second": False}
+
+        def run_second(path):
+            if not active["second"]:
+                active["second"] = True
+                other = fake_ctx(self.e.home)
+                other.held_ids = set()
+                other.log = lambda *args, **kwargs: None
+                with mock.patch.dict(os.environ, {"JANITOR_HOME": self.e.home}, clear=False):
+                    nested.append(module.save_proven(other, d, seen, save, names=names))
+            return real(path)
+
+        with mock.patch.dict(os.environ, {"JANITOR_HOME": self.e.home}, clear=False):
+            with mock.patch.object(module, "_tar_readback", run_second):
+                first = module.save_proven(ctx, d, seen, save, names=names)
+        self.assertEqual(len(nested), 1)
+        self.assertEqual(first, nested[0])
+        self.assertTrue(os.path.isfile(first))
+        assert_saved_readback(self, module, first, save)
+        store = os.path.dirname(first)
+        self.assertEqual(glob.glob(os.path.join(store, "*.part")), [])
 
     def test_a_save_over_the_cap_stays_and_is_named(self):
         d = self.folder("ask7790-cap", {"big.bin": b"x" * (2 * 1024 * 1024 + 1)})
@@ -869,7 +1390,7 @@ class ProofRuns(unittest.TestCase):
                 rule = [r for r in module.RULES if r.name == "systmp-ticket-scratch"][0]
                 with mock.patch.dict(os.environ, janitor_env(e)):
                     ctx = module.Ctx("apply", [rule])
-                    seen, save = module.prove(ctx, d)
+                    seen, save, names = module.prove_named(ctx, d)
                     victim = os.path.join(d, "victim.txt")
                     if kind == "overwritten":
                         with open(victim, "wb") as fh:
@@ -883,7 +1404,7 @@ class ProofRuns(unittest.TestCase):
                         with open(os.path.join(d, "new.txt"), "wb") as fh:
                             fh.write(b"new")
                     with self.assertRaises(module.Kept) as caught:
-                        module.save_and_delete(ctx, rule, d, seen, save)
+                        module.save_and_delete(ctx, rule, d, seen, save, names)
                     self.assertEqual(caught.exception.tag, "skip-changed")
                     self.assertTrue(os.path.exists(d))
                     if kind == "new-file":
@@ -900,13 +1421,13 @@ class ProofRuns(unittest.TestCase):
         rule = [r for r in module.RULES if r.name == "systmp-ticket-scratch"][0]
         self.start_env()
         ctx = module.Ctx("apply", [rule])
-        seen, save = module.prove(ctx, d)
+        seen, save, names = module.prove_named(ctx, d)
         self.assertEqual(save, {})
         z = os.path.join(d, "z.txt")
         with open(z, "wb") as fh:
             fh.write(b"changed")
         with self.assertRaises(module.Kept) as caught:
-            module.save_and_delete(ctx, rule, d, seen, save)
+            module.save_and_delete(ctx, rule, d, seen, save, names)
         self.assertEqual(caught.exception.tag, "skip-changed")
         self.assertTrue(os.path.exists(os.path.join(d, "a.txt")))
         with open(z, "rb") as fh:
@@ -920,7 +1441,7 @@ class ProofRuns(unittest.TestCase):
         rule = [r for r in module.RULES if r.name == "systmp-ticket-scratch"][0]
         self.start_env()
         ctx = module.Ctx("apply", [rule])
-        seen, save = module.prove(ctx, d)
+        seen, save, names = module.prove_named(ctx, d)
         self.assertEqual(save, {})
         z = os.path.join(d, "z.txt")
         real_unlink = os.unlink
@@ -935,7 +1456,7 @@ class ProofRuns(unittest.TestCase):
 
         self.start_unlink_patch(module, unlink_and_change_z)
         with self.assertRaises(module.Kept) as caught:
-            module.save_and_delete(ctx, rule, d, seen, save)
+            module.save_and_delete(ctx, rule, d, seen, save, names)
         self.assertEqual(caught.exception.tag, "skip-changed")
         with open(z, "rb") as fh:
             self.assertEqual(fh.read(), b"new text")
@@ -948,7 +1469,7 @@ class ProofRuns(unittest.TestCase):
         rule = [r for r in module.RULES if r.name == "systmp-ticket-scratch"][0]
         self.start_env()
         ctx = module.Ctx("apply", [rule])
-        seen, save = module.prove(ctx, d)
+        seen, save, names = module.prove_named(ctx, d)
         self.assertEqual(save, {})
         victim = os.path.join(d, "victim.txt")
         st = os.lstat(victim)
@@ -961,7 +1482,7 @@ class ProofRuns(unittest.TestCase):
                          (st.st_ino, st.st_size, st.st_mtime_ns))
         self.assertNotEqual(after.st_ctime_ns, st.st_ctime_ns)
         with self.assertRaises(module.Kept) as caught:
-            module.save_and_delete(ctx, rule, d, seen, save)
+            module.save_and_delete(ctx, rule, d, seen, save, names)
         self.assertEqual(caught.exception.tag, "skip-changed")
         with open(victim, "rb") as fh:
             self.assertEqual(fh.read(), b"evil")
@@ -975,10 +1496,10 @@ class ProofRuns(unittest.TestCase):
         rule = SimpleNamespace(name="gate-again", gate=gate)
         self.start_env()
         ctx = module.Ctx("apply", [rule])
-        seen, save = module.prove(ctx, d)
+        seen, save, names = module.prove_named(ctx, d)
         self.assertEqual(save, {})
         with self.assertRaises(module.Kept) as caught:
-            module.save_and_delete(ctx, rule, d, seen, save)
+            module.save_and_delete(ctx, rule, d, seen, save, names)
         self.assertEqual(caught.exception.tag, "skip-written-after-release")
         gate.assert_called_once_with(ctx, d)
         self.assertTrue(os.path.exists(d))
@@ -992,7 +1513,7 @@ class ProofRuns(unittest.TestCase):
         rule = [r for r in module.RULES if r.name == "systmp-ticket-scratch"][0]
         self.start_env()
         ctx = module.Ctx("apply", [rule])
-        seen, save = module.prove(ctx, d)
+        seen, save, names = module.prove_named(ctx, d)
         self.assertEqual(save, {})
         new = os.path.join(d, "new.txt")
         real_unlink = os.unlink
@@ -1007,10 +1528,83 @@ class ProofRuns(unittest.TestCase):
 
         self.start_unlink_patch(module, unlink_and_create_new)
         with self.assertRaises(module.Kept) as caught:
-            module.save_and_delete(ctx, rule, d, seen, save)
+            module.save_and_delete(ctx, rule, d, seen, save, names)
         self.assertEqual(caught.exception.tag, "skip-changed")
         with open(new, "rb") as fh:
             self.assertEqual(fh.read(), b"new")
+
+    def test_self_remote_urls_are_read_once_and_excluded_before_remotes(self):
+        fleet = make_fleet(self.e.home, {"base.txt": b"base"})
+        git_cmd("remote", "add", "self", fleet, cwd=fleet)
+        git_cmd("fetch", "-q", "self", cwd=fleet)
+        module = _load("janitor_self_remote_cmd", SCRIPT)
+        ctx = fake_ctx(self.e.home)
+        real_run = module.subprocess.run
+        commands = []
+
+        def recording(*args, **kwargs):
+            if args and isinstance(args[0], list):
+                commands.append(args[0])
+            return real_run(*args, **kwargs)
+
+        with mock.patch.object(module.subprocess, "run", recording):
+            module.held_objects(ctx)
+        configs = [cmd for cmd in commands
+                   if "config" in cmd and "--get-regexp" in cmd]
+        self.assertEqual(len(configs), 1)
+        rev = [cmd for cmd in commands if "rev-list" in cmd][0]
+        self.assertIn("--exclude=refs/remotes/self/*", rev)
+        self.assertIn("--exclude=self/*", rev)
+        self.assertLess(rev.index("--exclude=refs/remotes/self/*"),
+                        rev.index("--remotes"))
+
+    def test_names_mark_a_rebuilt_pyc(self):
+        d = self.folder("ask7790-names-rebuilt", {"pkg/mod.py": b"source"})
+        cache = os.path.join(d, "pkg", "__pycache__")
+        os.makedirs(cache)
+        st = os.lstat(os.path.join(d, "pkg", "mod.py"))
+        header = (b"\x00" * 4 + (0).to_bytes(4, "little")
+                  + (int(st.st_mtime) & 0xffffffff).to_bytes(4, "little")
+                  + (st.st_size & 0xffffffff).to_bytes(4, "little"))
+        with open(os.path.join(cache, "mod.cpython-39.pyc"), "wb") as fh:
+            fh.write(header + b"bytecode")
+        module = _load("janitor_names_rebuilt", SCRIPT)
+        ctx = fake_ctx(self.e.home)
+        ctx.held_ids = set()
+        _seen, save, names = module.prove_named(ctx, d)
+        self.assertEqual(set(save), {"pkg/mod.py"})
+        self.assertEqual(names["pkg/__pycache__/mod.cpython-39.pyc"], "rebuilt")
+
+    def test_a_linked_trees_git_entry_is_unlinked_last(self):
+        d = os.path.join(self.e.systmp, "ask7790-own-tree")
+        git_cmd("worktree", "add", "-q", "--detach", d, "HEAD", cwd=self.e.repo)
+        z = os.path.join(d, "z.py")
+        with open(z, "wb") as fh:
+            fh.write(b"original")
+        module = _load("janitor_git_last", SCRIPT)
+        rule = SimpleNamespace(name="test", gate=None)
+        self.start_env()
+        ctx = module.Ctx("apply", [rule])
+        seen, save, names = module.prove_named(ctx, d, own_tree=True)
+        self.assertIn(".git", seen)
+        real_unlink = module.os.unlink
+        calls = []
+
+        def unlink_and_change_z(path):
+            calls.append(path)
+            if len(calls) == 1:
+                with open(z, "wb") as fh:
+                    fh.write(b"changed during delete")
+            return real_unlink(path)
+
+        with mock.patch.object(module.os, "unlink", unlink_and_change_z):
+            with self.assertRaises(module.Kept) as caught:
+                module.delete_proven(d, seen)
+        self.assertEqual(caught.exception.tag, "skip-changed")
+        self.assertTrue(os.path.exists(d))
+        status = subprocess.run(["git", "-C", d, "status"],
+                                capture_output=True, text=True)
+        self.assertEqual(status.returncode, 0, status.stderr)
 
     def test_tar_name_is_content_addressed_without_a_run_id(self):
         module = _load("janitor_tar_name_content", SCRIPT)
@@ -1058,7 +1652,7 @@ class ProofRuns(unittest.TestCase):
         ctx = fake_ctx(self.e.home)
         ctx.held_ids = set()
         ctx.log = lambda *args, **kwargs: None
-        seen, save = module.prove(ctx, d)
+        seen, save, names = module.prove_named(ctx, d)
         with mock.patch.dict(os.environ, {"JANITOR_HOME": self.e.home}, clear=False):
             dest = module.save_dir(ctx, d)
             final = os.path.join(dest, module._tar_name(d, save))
@@ -1066,7 +1660,7 @@ class ProofRuns(unittest.TestCase):
                 fh.write(b"not a tar")
             rule = SimpleNamespace(name="test", gate=None)
             with self.assertRaises(module.Kept) as caught:
-                module.save_and_delete(ctx, rule, d, seen, save)
+                module.save_and_delete(ctx, rule, d, seen, save, names)
         self.assertEqual(caught.exception.tag, "skip-unsaved")
         self.assertTrue(os.path.exists(d))
         with open(final, "rb") as fh:
@@ -1078,7 +1672,7 @@ class ProofRuns(unittest.TestCase):
         rule = SimpleNamespace(name="test", gate=None)
         self.start_env()
         ctx = module.Ctx("apply", [rule])
-        seen, save = module.prove(ctx, d)
+        seen, save, names = module.prove_named(ctx, d)
         self.assertEqual(list(save), ["f.txt"])
         store = module.save_dir(ctx, d)
         final = os.path.join(store, module._tar_name(d, save))
@@ -1090,7 +1684,7 @@ class ProofRuns(unittest.TestCase):
         with open(final, "rb") as fh:
             before = fh.read()
         with self.assertRaises(module.Kept) as caught:
-            module.save_and_delete(ctx, rule, d, seen, save)
+            module.save_and_delete(ctx, rule, d, seen, save, names)
         self.assertEqual(caught.exception.tag, "skip-unsaved")
         self.assertTrue(os.path.exists(d))
         self.assertTrue(os.path.exists(os.path.join(d, "f.txt")))
@@ -1149,8 +1743,8 @@ class ProofRuns(unittest.TestCase):
         rule = SimpleNamespace(name="test", gate=None, proven=True)
         self.start_env()
         ctx = module.Ctx("apply", [rule])
-        seen1, save1 = module.prove(ctx, first)
-        module.save_and_delete(ctx, rule, first, seen1, save1)
+        seen1, save1, names1 = module.prove_named(ctx, first)
+        module.save_and_delete(ctx, rule, first, seen1, save1, names1)
         store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
         tars = sorted(glob.glob(os.path.join(store, "scratch__*.tar.gz")))
         self.assertEqual(len(tars), 1)
@@ -1160,7 +1754,7 @@ class ProofRuns(unittest.TestCase):
             fh.write(b"z" * 100)
         with open(os.path.join(store, "scratch__notes.txt"), "wb") as fh:
             fh.write(b"z" * 100)
-        seen2, save2 = module.prove(ctx, second)
+        seen2, save2, names2 = module.prove_named(ctx, second)
         raw2 = sum(seen2[rel].st_size for rel in save2)
         cap = os.path.getsize(tars[0]) + raw2 - 1
         expected = "scratch saves hold %.1f MB of the %g MB they may take in %s" % (
@@ -1168,7 +1762,7 @@ class ProofRuns(unittest.TestCase):
             cap / (1024.0 * 1024.0), store)
         with mock.patch.object(module, "SAVE_SHARE_BYTES", cap):
             with self.assertRaises(module.Kept) as caught:
-                module.save_and_delete(ctx, rule, second, seen2, save2)
+                module.save_and_delete(ctx, rule, second, seen2, save2, names2)
         self.assertEqual(caught.exception.tag, "skip-unsaved")
         self.assertEqual(caught.exception.reason, expected)
         self.assertTrue(os.path.exists(second))
@@ -1214,12 +1808,12 @@ class ProofRuns(unittest.TestCase):
         with mock.patch.dict(os.environ, janitor_env(self.e)):
             ctx = module.Ctx("apply", [rule])
             self.assertIsNone(ctx._short_live_ids)
-            seen, save = module.prove(ctx, d)
+            seen, save, names = module.prove_named(ctx, d)
             self.assertNotIn(sid, ctx.session_liveness()[0])
             with open(os.path.join(reg, "%d.json" % os.getpid()), "w") as fh:
                 json.dump({"pid": os.getpid(), "sessionId": sid}, fh)
             with self.assertRaises(module.Kept) as caught:
-                module.save_and_delete(ctx, rule, d, seen, save)
+                module.save_and_delete(ctx, rule, d, seen, save, names)
         self.assertEqual(caught.exception.tag, "skip-session-live")
         self.assertTrue(os.path.exists(d))
 
@@ -1233,7 +1827,7 @@ class ProofRuns(unittest.TestCase):
         rule = SimpleNamespace(name="test", gate=None)
         self.start_env()
         ctx = module.Ctx("apply", [rule])
-        seen, save = module.prove(ctx, d)
+        seen, save, names = module.prove_named(ctx, d)
         self.assertEqual(save, {})
         st = os.lstat(a)
         time.sleep(0.02)
@@ -1243,7 +1837,7 @@ class ProofRuns(unittest.TestCase):
         self.assertEqual(os.lstat(a).st_nlink, 2)
         self.assertNotEqual(os.lstat(a).st_ctime_ns, st.st_ctime_ns)
         with self.assertRaises(module.Kept) as caught:
-            module.save_and_delete(ctx, rule, d, seen, save)
+            module.save_and_delete(ctx, rule, d, seen, save, names)
         self.assertEqual(caught.exception.tag, "skip-changed")
         for path in (a, b):
             with open(path, "rb") as fh:
@@ -1258,7 +1852,7 @@ class ProofRuns(unittest.TestCase):
         rule = SimpleNamespace(name="test", gate=None)
         self.start_env()
         ctx = module.Ctx("apply", [rule])
-        seen, save = module.prove(ctx, d)
+        seen, save, names = module.prove_named(ctx, d)
         self.assertEqual(save, {})
         real_entries = module.entries
         touched = []
@@ -1276,7 +1870,7 @@ class ProofRuns(unittest.TestCase):
             return now
 
         with mock.patch.object(module, "entries", entries_then_touch):
-            module.save_and_delete(ctx, rule, d, seen, save)
+            module.save_and_delete(ctx, rule, d, seen, save, names)
         self.assertTrue(touched)
         self.assertFalse(os.path.exists(d))
 
@@ -1308,9 +1902,10 @@ class ProofRuns(unittest.TestCase):
         sock.bind(path)
         ctx = fake_ctx(self.e.home)
         ctx.held_ids = set()
-        seen, save = module.prove(ctx, tmp.name)
+        seen, save, names = module.prove_named(ctx, tmp.name)
         self.assertIn("s", seen)
         self.assertEqual(save, {})
+        self.assertEqual(names["s"], "socket")
 
     def test_a_broken_fleet_repo_gets_a_note(self):
         broken = os.path.join(self.e.home, "projects", "broken")
@@ -1354,14 +1949,29 @@ class ProofRuns(unittest.TestCase):
         self.assertEqual(caught.exception.tag, "skip-worktree")
         self.assertTrue(ctx.kept_git)
 
-    def test_module_docstring_states_the_two_limits(self):
+    def test_module_docstring_states_the_limits(self):
         module = _load("janitor_doc_limits", SCRIPT)
         flat = " ".join(module.__doc__.split())
-        self.assertIn(
+        self.assertNotIn(
             "A file whose bytes a remote holds leaves no record of its scratch name.", flat)
+        self.assertIn("A remote ref is our last fetch of it", flat)
+        self.assertIn("A folder with nothing to save leaves no listing.", flat)
+        self.assertIn("To restore, `tar -xzf <tar>`", flat)
+        self.assertIn("git cat-file -p <id>", flat)
         self.assertIn(
             "Extended attributes and empty folders are not kept; a git folder "
             "restored from a tar may need `mkdir -p .git/refs`.", flat)
+        for doc in (module.Proof.__doc__, module.prove.__doc__):
+            flat_doc = " ".join(doc.split())
+            self.assertIn(
+                "With own_tree=True the proof answers for the files on disk only.",
+                flat_doc)
+            self.assertIn("It does not answer for the index", flat_doc)
+            self.assertIn("for a detached HEAD commit", flat_doc)
+            self.assertIn("the tree's own git dir holds (reflog, rebase state)",
+                          flat_doc)
+            self.assertIn("The caller saves those to a ref and a bundle first.",
+                          flat_doc)
 
 def restore_one_tar(home, dest):
     tars = sorted(glob.glob(os.path.join(
@@ -1423,7 +2033,7 @@ class ProofInAnotherProcess(unittest.TestCase):
                     raise AssertionError("the nested linked worktree was not a stop")
             else:
                 seen, save = module.prove(proof, top, own_tree=True)
-                tar = module.save_proven(proof, top, seen, save, prefix="reaper")
+                tar = module.save_proven(proof, top, seen, save, "reaper")
                 module.check_unchanged(proof, top, seen, own_tree=True)
                 module.delete_proven(top, seen)
                 if tar is None or not os.path.isfile(tar):
@@ -1433,6 +2043,8 @@ class ProofInAnotherProcess(unittest.TestCase):
                 if os.path.exists(top):
                     raise AssertionError("the worktree folder remains")
                 with tarfile.open(tar, "r:gz") as tf:
+                    if set(tf.getnames()) != set(save):
+                        raise AssertionError("tar holds more than save")
                     if tf.extractfile("untracked.txt").read() != b"untracked":
                         raise AssertionError("untracked bytes missing")
                 print("ok")
@@ -1501,6 +2113,35 @@ class SecretAndCaseProofs(unittest.TestCase):
         self.assertTrue(any(
             entry.startswith(d + ": server.key is a secret file no remote holds;")
             for entry in summary["unsaved"]))
+
+    def test_prove_alone_refuses_a_secret_file(self):
+        d = self.folder("ask7790-secret-prove")
+        with open(os.path.join(d, "server.key"), "w") as fh:
+            fh.write("not a real key")
+        module = _load("janitor_secret_prove", SCRIPT)
+        ctx = fake_ctx(self.e.home)
+        ctx.held_ids = set()
+        ctx.log = lambda *args, **kwargs: None
+        with self.assertRaises(module.Kept) as caught:
+            module.prove(ctx, d)
+        self.assertEqual(caught.exception.tag, "skip-secret")
+
+    def test_save_proven_alone_refuses_a_secret_file_and_writes_no_tar(self):
+        d = self.folder("ask7790-secret-save")
+        full = os.path.join(d, "server.key")
+        with open(full, "w") as fh:
+            fh.write("not a real key")
+        module = _load("janitor_secret_save", SCRIPT)
+        ctx = fake_ctx(self.e.home)
+        st = os.lstat(full)
+        save = {"server.key": module.content_id(full, st)}
+        store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
+        os.makedirs(store)
+        with mock.patch.dict(os.environ, {"JANITOR_HOME": self.e.home}, clear=False):
+            with self.assertRaises(module.Kept) as caught:
+                module.save_proven(ctx, d, {"server.key": st}, save)
+        self.assertEqual(caught.exception.tag, "skip-secret")
+        self.assertEqual(os.listdir(store), [])
 
     def test_a_sample_env_file_is_saved_like_any_file(self):
         d = self.folder("ask7790-env-sample")
@@ -1652,15 +2293,15 @@ class LayoutsTheProofCovers(unittest.TestCase):
         rule = [r for r in module.RULES if r.name == "systmp-ticket-scratch"][0]
         with mock.patch.dict(os.environ, janitor_env(self.e)):
             ctx = module.Ctx("apply", [rule])
-            seen, save = module.prove(ctx, d)
+            seen, save, names = module.prove_named(ctx, d)
             with mock.patch.object(module.os, "unlink",
                                    side_effect=OSError("injected unlink failure")):
                 with self.assertRaises(OSError):
-                    module.save_and_delete(ctx, rule, d, seen, save)
+                    module.save_and_delete(ctx, rule, d, seen, save, names)
         tars = sorted(glob.glob(os.path.join(
             self.e.home, ".local", "state", "kipi", "worktree-salvage", "*.tar.gz")))
         self.assertEqual(len(tars), 1)
-        self.assertEqual(module._tar_readback(tars[0]), save)
+        assert_saved_readback(self, module, tars[0], save)
         self.assertTrue(os.path.isdir(d))
 
 

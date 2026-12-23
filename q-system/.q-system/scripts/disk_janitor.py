@@ -77,13 +77,16 @@ tickets and 0.8 GB of pytest runs that no rule looked at. The four scratch rules
 (claude-session-scratch, systmp-ticket-scratch, systmp-pytest, scratch-released)
 delete a folder only when every file in it is recoverable: its exact bytes are a
 git blob a remote ref reaches, or they are written to the salvage store and read
-back. Restore one file with `tar -xzf <tar> <path>`; the tar of a folder is the
-"saved" line in the log. The store is ~/.local/state/kipi/worktree-salvage with
-JANITOR_HOME set (tests), and worktree-reaper.py's own salvage target otherwise.
+back. The tar of a folder is the "saved" line in the log. The store is
+~/.local/state/kipi/worktree-salvage with JANITOR_HOME set (tests), and
+worktree-reaper.py's own salvage target otherwise.
 systmp-ticket-scratch also keeps a folder put in /private/tmp within the run's
-age bound; systmp-pytest has no gate of its own. A file whose bytes a remote holds
-leaves no record of its scratch name. Extended attributes and empty folders are
-not kept; a git folder restored from a tar may need `mkdir -p .git/refs`.
+age bound; systmp-pytest has no gate of its own. A remote ref is our last fetch
+of it, so bytes only a branch deleted on the remote held are counted as held. A
+folder with nothing to save leaves no listing. To restore, `tar -xzf <tar>` and
+take the files the listing names from any fleet repo with `git cat-file -p <id>`.
+Extended attributes and empty folders are not kept; a git folder restored from a
+tar may need `mkdir -p .git/refs`.
 
 Test env overrides (all optional): JANITOR_HOME, JANITOR_TMPBASE, JANITOR_NOW
 (epoch seconds), JANITOR_LOG, JANITOR_LIVE (JSON list of paths; replaces the
@@ -99,6 +102,7 @@ import errno
 import fcntl
 import fnmatch
 import hashlib
+import io
 import json
 import os
 import re
@@ -144,6 +148,7 @@ SAVE_SHARE_BYTES = 200 * 1024 * 1024
 SECRET_NAMES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*",
                 "id_ed25519*", "credentials*")
 SECRET_SAMPLES = (".example", ".sample", ".template")
+LISTING = ".kipi-names.tsv"
 
 
 def is_secret(path):
@@ -310,7 +315,7 @@ class Rule(object):
     def __init__(self, name, parents, kind="dir", match=r".*", min_age_days=7,
                  git_gate=False, open_files_gate=False, recursive=False, note="",
                  parent_match=None, gate=None, apply_switch=None, floor_min_age_days=None, wt_child=None, unlock=False,
-                 shared_probe=None, ignored_dirty=False, listed=None, floor_gate=None, proven=False):
+                 shared_probe=None, ignored_dirty=False, listed=None, floor_gate=None, proven=False, archived=None):
         self.name = name
         self.parents = parents
         self.kind = kind                    # "dir", "file" or "any"
@@ -355,6 +360,9 @@ class Rule(object):
         # store. Three review rounds each found one more thing the unsafe list forgot;
         # the default is now keep (rca-janitor-lists-what-is-unsafe-2026-12-22.md).
         self.proven = proven
+        # ASK-7790: archived(ctx, path) returns the content ids an outside archive
+        # already holds, so prove() need not save those bytes again.
+        self.archived = archived
 
 
 def finished_pr_gate(ctx, path):
@@ -778,12 +786,102 @@ def orphan_manifest_trees(ctx):
                         rec = json.loads(raw)
                     except ValueError:
                         continue
-                    if isinstance(rec, dict) and rec.get("tree"):
+                    if (isinstance(rec, dict) and isinstance(rec.get("tree"), str)
+                            and rec.get("tree")):
                         found.add(rec["tree"])
         except OSError:
             pass
         ctx._orphan_trees = found
     return ctx._orphan_trees
+
+
+def _orphan_archive_records(ctx, tree):
+    """Verified manifest rows for one real tree whose recorded tar is named."""
+    real = os.path.realpath(tree)
+    found = []
+    try:
+        with open(os.path.join(_kipi_dir(ctx.home), ORPHAN_MANIFEST), encoding="utf-8") as fh:
+            for raw in fh:
+                try:
+                    rec = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict) or rec.get("tree") != real:
+                    continue
+                if rec.get("verified") is not True:
+                    continue
+                tar = rec.get("tar")
+                if isinstance(tar, str) and tar:
+                    found.append(rec)
+    except OSError:
+        pass
+    return found
+
+
+def _archive_ids(ctx, tree, tar):
+    """Content ids of one recorded tar's members, read once per path and mtime."""
+    cache = getattr(ctx, "_archived_tar_ids", None)
+    if cache is None:
+        cache = {}
+        ctx._archived_tar_ids = cache
+    try:
+        key = (os.path.realpath(tar), os.stat(tar).st_mtime_ns)
+    except OSError:
+        key = (os.path.realpath(tar), None)
+    if key in cache:
+        return cache[key]
+    ids = set()
+    try:
+        ids = set(cid for cid in _tar_readback(tar).values() if cid is not None)
+    except Exception as e:
+        log = getattr(ctx, "log", None)
+        if log is not None:
+            log("reaper-orphans", tree, "note",
+                reason=("cannot read recorded archive %s: %s" % (tar, e))[:500])
+    cache[key] = ids
+    return ids
+
+
+def _fresh_archive_ids(ctx, tree):
+    """Content ids of every recorded tar, read from disk with no cache."""
+    ids = set()
+    for rec in _orphan_archive_records(ctx, tree):
+        try:
+            ids.update(cid for cid in _tar_readback(rec["tar"]).values()
+                       if cid is not None)
+        except Exception:
+            continue
+    return ids
+
+
+def orphan_archived_ids(ctx, path):
+    """Content ids held by every recorded, verified tar of this tree."""
+    ids = set()
+    for rec in _orphan_archive_records(ctx, path):
+        ids.update(_archive_ids(ctx, path, rec["tar"]))
+    return ids
+
+
+def _reaper_pin_verdict(real):
+    """Why the reaper's pins keep this real tree, or None."""
+    try:
+        _mod, reaper = _fleet_floor()
+    except Exception as e:
+        return ("skip-pinned", "pins could not be read: %s" % e)
+    if not hasattr(reaper, "pinned_why"):
+        # A reaper without pinned_why has no pins to read, so the check passes.
+        return None
+    try:
+        cfg = reaper.load_config()
+        text, bad = reaper.read_plists(cfg)
+        if bad:
+            return ("skip-pinned", "launchd plists could not be read: %s" % (bad,))
+        why = reaper.pinned_why(real, cfg, text)
+    except Exception as e:
+        return ("skip-pinned", "pins could not be read: %s" % e)
+    if why is not None:
+        return ("skip-pinned", why)
+    return None
 
 
 def orphan_archived_gate(ctx, path):
@@ -802,27 +900,34 @@ def orphan_archived_gate(ctx, path):
     gd = line[len("gitdir: "):].strip()
     if os.path.exists(gd if os.path.isabs(gd) else os.path.join(path, gd)):
         return ("skip-not-orphan", "its git dir still exists; git owns this tree")
+    records = []
+    for rec in _orphan_archive_records(ctx, path):
+        tar = rec.get("tar")
+        if not isinstance(tar, str) or not os.path.isfile(tar):
+            continue
+        try:
+            if os.path.getsize(tar) > 0:
+                records.append(rec)
+        except OSError:
+            continue
+    if not records:
+        return ("skip-no-archive", "no verified archive recorded by worktree-reaper.py")
+    # Read the tree before the fingerprint: a nested linked worktree, an
+    # unreadable folder or a cross-volume entry is a keep either way.
+    try:
+        entries(path, ctx)
+    except Kept as kept:
+        return (kept.tag, kept.reason)
     real = os.path.realpath(path)
     fp, stale = None, False
-    try:
-        with open(os.path.join(_kipi_dir(ctx.home), ORPHAN_MANIFEST), encoding="utf-8") as fh:
-            for raw in fh:
-                try:
-                    rec = json.loads(raw)
-                except ValueError:
-                    continue
-                if (rec.get("tree") == real and rec.get("verified") is True
-                        and os.path.isfile(rec.get("tar") or "") and os.path.getsize(rec["tar"]) > 0):
-                    fp = fp if fp is not None else tree_fingerprint(real)
-                    if rec.get("fingerprint") == fp:
-                        try:
-                            entries(path, ctx)
-                        except Kept as kept:
-                            return (kept.tag, kept.reason)
-                        return None
-                    stale = True
-    except OSError:
-        pass
+    for rec in records:
+        fp = fp if fp is not None else tree_fingerprint(real)
+        if rec.get("fingerprint") == fp:
+            pinned = _reaper_pin_verdict(real)
+            if pinned is not None:
+                return pinned
+            return None
+        stale = True
     if stale:
         return ("skip-changed", "the tree changed since worktree-reaper.py archived it")
     return ("skip-no-archive", "no verified archive recorded by worktree-reaper.py")
@@ -1120,23 +1225,55 @@ def _fleet_repos(ctx):
     return ctx.fleet_repos
 
 
+def _self_remote_names(repo):
+    """Remotes whose url resolves to this repo or to its .git directory.
+
+    One `git config --get-regexp` per repo. A url is read relative to the repo,
+    as git reads a local path.
+    """
+    out, rc = _git_out(repo, "config", "--get-regexp", r"^remote\..*\.url$")
+    if rc == -1:
+        return set()
+    real_repo = os.path.realpath(repo)
+    names = set()
+    for line in out.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        key, url = parts
+        if not (key.startswith("remote.") and key.endswith(".url")):
+            continue
+        if url.startswith("file://"):
+            url = url[len("file://"):]
+        where = os.path.realpath(os.path.join(repo, url))
+        if where == real_repo or where == os.path.join(real_repo, ".git"):
+            names.add(key[len("remote."):-len(".url")])
+    return names
+
+
 def held_objects(ctx):
     """Once per run: the blob ids reachable from refs/remotes/* of every fleet repo.
 
-    A repo whose git call fails or times out adds nothing and gets a note in the
-    log, so its files count as not held. The test is reachability from a remote
-    ref, not "git has the object".
+    A remote whose url is the repo itself is not another place, so its refs are
+    left out. A repo whose git call fails or times out adds nothing and gets a
+    note in the log, so its files count as not held. The test is reachability
+    from a remote ref, not "git has the object".
     """
     if ctx.held_ids is not None:
         return ctx.held_ids
     held = set()
     for repo in _fleet_repos(ctx):
         why = None
+        cmd = ["git", "--no-replace-objects", "-C", repo, "rev-list", "--objects",
+               "--no-object-names"]
+        for name in sorted(_self_remote_names(repo)):
+            # --remotes matches exclusions against the short name; the full
+            # spelling is kept too because the ref itself starts refs/remotes/.
+            cmd.append("--exclude=%s/*" % name)
+            cmd.append("--exclude=refs/remotes/%s/*" % name)
+        cmd.append("--remotes")
         try:
-            r = subprocess.run(
-                ["git", "--no-replace-objects", "-C", repo, "rev-list", "--objects",
-                 "--no-object-names", "--remotes"],
-                capture_output=True, text=True, timeout=120)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:
             why = "git rev-list timed out after 120 s"
         except OSError as e:
@@ -1160,38 +1297,87 @@ def held_objects(ctx):
     return held
 
 
-def rebuilt(rel, seen):
-    """True for a __pycache__ .pyc whose source sits next to that folder."""
+def rebuilt(rel, seen, top):
+    """True for a __pycache__ .pyc whose header still matches its source.
+
+    The header's timestamp and size words must equal the source, or a hash-based
+    pyc's source must not be empty. A short or unreadable pyc is saved.
+    """
     parts = rel.split(os.sep)
     if len(parts) < 2 or parts[-2] != "__pycache__" or not parts[-1].endswith(".pyc"):
         return False
     source = os.path.join(*(parts[:-2] + [parts[-1].split(".", 1)[0] + ".py"]))
-    return source in seen
+    if source not in seen:
+        return False
+    try:
+        with open(os.path.join(top, rel), "rb") as fh:
+            header = fh.read(16)
+        st = os.lstat(os.path.join(top, source))
+    except OSError:
+        return False
+    if len(header) < 16 or not stat.S_ISREG(st.st_mode):
+        return False
+    flags = int.from_bytes(header[4:8], "little")
+    if flags & 1:
+        return st.st_size > 0
+    if flags != 0:
+        return False
+    mtime = int.from_bytes(header[8:12], "little")
+    size = int.from_bytes(header[12:16], "little")
+    return (mtime == (int(st.st_mtime) & 0xffffffff)
+            and size == (st.st_size & 0xffffffff))
 
 
 def prove(ctx, top, own_tree=False):
     """(seen, save): every entry under top, and the entries no remote holds.
 
+    The 47355e15b caller's shape. prove_named() carries the third value; this
+    drops it. With own_tree=True the proof answers for the files on disk only.
+    It does not answer for the index, for a detached HEAD commit, or for what
+    the tree's own git dir holds (reflog, rebase state). The caller saves those
+    to a ref and a bundle first.
+    """
+    seen, save, _names = prove_named(ctx, top, own_tree=own_tree)
+    return seen, save
+
+
+def prove_named(ctx, top, own_tree=False, archived=()):
+    """(seen, save, names): every entry under top, what no remote or archive
+    holds, and a name for every entry that is not in save.
+
     A rebuilt .pyc and a unix socket need no save. A file over REMOTE_MAX_BYTES
     is not hashed and counts as not held. A secret file no remote holds is never
     archived: it keeps the whole folder. As soon as the running save size passes
     SAVE_MAX_BYTES the whole folder stays: one save may not fill the disk it is
-    meant to free.
+    meant to free. names holds a 40 hex content id for a held or archived entry,
+    "rebuilt" for a .pyc, and "socket" for a socket.
+
+    With own_tree=True the proof answers for the files on disk only. It does not
+    answer for the index, for a detached HEAD commit, or for what the tree's own
+    git dir holds (reflog, rebase state). The caller saves those to a ref and a
+    bundle first.
     """
-    seen = entries(top, ctx) if not own_tree else entries(top, ctx, own_tree=True)
+    seen = entries(top, ctx, own_tree=own_tree)
     held = held_objects(ctx)
+    archived = set(archived or ())
     save = {}
+    names = {}
     size = 0
     for rel in sorted(seen):
         st = seen[rel]
-        if rebuilt(rel, seen) or stat.S_ISSOCK(st.st_mode):
+        if rebuilt(rel, seen, top):
+            names[rel] = "rebuilt"
+            continue
+        if stat.S_ISSOCK(st.st_mode):
+            names[rel] = "socket"
             continue
         if stat.S_ISREG(st.st_mode) and st.st_size > REMOTE_MAX_BYTES:
             # GitHub accepts no file over 100 MB, so no remote ref can hold it.
             cid = None
         else:
             cid = content_id(os.path.join(top, rel), st)
-            if cid is not None and cid in held:
+            if cid is not None and (cid in held or cid in archived):
+                names[rel] = cid.hex()
                 continue
         if not stat.S_ISLNK(st.st_mode) and is_secret(rel):
             raise Kept("skip-secret",
@@ -1203,7 +1389,7 @@ def prove(ctx, top, own_tree=False):
                        "%d files no remote holds, %.1f MB, over the %g MB a save may take"
                        % (len(save), size / (1024.0 * 1024.0),
                           SAVE_MAX_BYTES / (1024.0 * 1024.0)))
-    return seen, save
+    return seen, save, names
 
 
 def _same_entry(a, b, ignore_hardlink_ctime=False):
@@ -1270,15 +1456,72 @@ def _tar_readback(path):
     return out
 
 
+def _listing_name(seen):
+    """The listing member's name, moved off a tree entry of the same name."""
+    stem = LISTING[:-len(".tsv")]
+    name = LISTING
+    while name in seen:
+        stem += "_"
+        name = stem + ".tsv"
+    return name
+
+
+def _listing_bytes(names):
+    """One "<id or word>\t<json-escaped rel>" line per entry not in save."""
+    return "".join("%s\t%s\n" % (names[rel], json.dumps(rel))
+                   for rel in sorted(names)).encode("utf-8")
+
+
+def _is_listing_member(name):
+    return re.match(r"^\.kipi-names_*\.tsv$", name) is not None
+
+
+def _save_plus_listing(readback, save):
+    """True when readback is exactly save plus one regular listing member."""
+    if not set(save).issubset(readback):
+        return False
+    if any(readback[rel] != cid for rel, cid in save.items()):
+        return False
+    extra = set(readback) - set(save)
+    if len(extra) != 1:
+        return False
+    name = next(iter(extra))
+    return _is_listing_member(name) and readback[name] is not None
+
+
+def _drop_stale_parts(dest):
+    """Unlink scratch parts a killed run left over a day ago.
+
+    They are never a save: the folder is deleted only after the rename.
+    """
+    try:
+        names = os.listdir(dest)
+    except OSError as e:
+        raise Kept("skip-unsaved", "cannot list salvage store %s: %s" % (dest, e))
+    cutoff = time.time() - DAY
+    for name in names:
+        if not (name.startswith("scratch__") and name.endswith(".part")):
+            continue
+        full = os.path.join(dest, name)
+        try:
+            st = os.lstat(full)
+            if stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff:
+                os.unlink(full)
+        except OSError:
+            pass
+
+
 def _check_save_share(dest, top, seen, save):
-    """On the folder's own device, the scratch tars in the shared store may not
-    take more than SAVE_SHARE_BYTES. Other names in that store are not ours."""
+    """On the folder's own device, the scratch tars and their parts in the
+    shared store may not take more than SAVE_SHARE_BYTES. Other names in that
+    store are not ours."""
     try:
         if os.stat(dest).st_dev != os.stat(top).st_dev:
             return
         used = 0
         for name in os.listdir(dest):
-            if not (name.startswith("scratch__") and name.endswith(".tar.gz")):
+            if not (name.startswith("scratch__")
+                    and (name.endswith(".tar.gz") or name.endswith(".part"))):
                 continue
             full = os.path.join(dest, name)
             if os.path.isfile(full):
@@ -1293,10 +1536,10 @@ def _check_save_share(dest, top, seen, save):
                       SAVE_SHARE_BYTES / (1024.0 * 1024.0), dest))
 
 
-def _write_new_tar(top, save, final):
-    part = final + ".part"
+def _write_new_tar(top, save, final, listing_name=None, listing_data=b""):
+    part = "%s.%d-%s.part" % (final, os.getpid(), uuid.uuid4().hex[:8])
     try:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(part, flags, 0o600)
         try:
             os.fchmod(fd, 0o600)
@@ -1305,6 +1548,12 @@ def _write_new_tar(top, save, final):
             raise
         with os.fdopen(fd, "wb") as raw:
             with tarfile.open(fileobj=raw, mode="w:gz") as tf:
+                if listing_name is not None:
+                    info = tarfile.TarInfo(listing_name)
+                    info.size = len(listing_data)
+                    info.mode = 0o600
+                    info.mtime = 0
+                    tf.addfile(info, io.BytesIO(listing_data))
                 for rel in sorted(save):
                     tf.add(os.path.join(top, rel), arcname=rel, recursive=False)
                     # Two names of one inode are two saves, so either one can
@@ -1312,7 +1561,10 @@ def _write_new_tar(top, save, final):
                     tf.inodes.clear()
             raw.flush()
             os.fsync(raw.fileno())
-        if _tar_readback(part) != save:
+        expected = dict(save)
+        if listing_name is not None:
+            expected[listing_name] = _blob_id(listing_data)
+        if _tar_readback(part) != expected:
             raise Kept("skip-unsaved", "the salvage tar does not read back what was proven")
         os.rename(part, final)
     except Kept:
@@ -1329,12 +1581,16 @@ def _write_new_tar(top, save, final):
         raise Kept("skip-unsaved", "cannot write salvage tar %s: %s" % (final, e))
 
 
-def save_proven(ctx, top, seen, save, prefix="scratch"):
+def save_proven(ctx, top, seen, save, prefix="scratch", names=None):
     """Write exactly what prove() marked and return the tar path.
 
-    An empty save needs no tar and returns None. A non-scratch prefix is the
-    reaper's own archive, so it does not count against the janitor's scratch
-    share. Nothing already in the store is removed.
+    With names=None the tar holds exactly save, as in 47355e15b. A names dict,
+    even an empty one, adds the listing member. An existing tar is accepted
+    when it holds exactly save or save plus one listing member. An empty save
+    needs no tar and returns None. A non-scratch prefix is the reaper's own
+    archive, so it does not count against the janitor's scratch share. Finished
+    tars already in the store are left alone; only a stale scratch part is
+    dropped.
     """
     if not save:
         return None
@@ -1350,13 +1606,17 @@ def save_proven(ctx, top, seen, save, prefix="scratch"):
             existing = _tar_readback(final)
         except Exception as e:
             raise Kept("skip-unsaved", "cannot read existing salvage tar %s: %s" % (final, e))
-        if existing != save:
+        if existing != save and not _save_plus_listing(existing, save):
             raise Kept("skip-unsaved",
                        "existing salvage tar %s does not read back what was proven" % final)
         return final
     if prefix == "scratch":
+        _drop_stale_parts(dest)
         _check_save_share(dest, top, seen, save)
-    _write_new_tar(top, save, final)
+    if names is None:
+        _write_new_tar(top, save, final)
+    else:
+        _write_new_tar(top, save, final, _listing_name(seen), _listing_bytes(names))
     return final
 
 
@@ -1368,8 +1628,12 @@ def check_unchanged(ctx, top, seen, own_tree=False):
 
 
 def delete_proven(top, seen):
-    """Unlink the proven entries, checking each one again, then rmdir folders."""
-    for rel in sorted(seen):
+    """Unlink the proven entries, checking each one again, then rmdir folders.
+
+    A top-level .git goes last: if a later entry has changed, the tree is still
+    a repository git can read.
+    """
+    for rel in sorted(seen, key=lambda rel: (rel == ".git", rel)):
         full = os.path.join(top, rel)
         try:
             st = os.lstat(full)
@@ -1391,9 +1655,9 @@ def delete_proven(top, seen):
             raise
 
 
-def save_and_delete(ctx, rule, top, seen, save):
+def save_and_delete(ctx, rule, top, seen, save, names=None):
     """The janitor's order: save, log, gate again, prove unchanged, delete."""
-    final = save_proven(ctx, top, seen, save)
+    final = save_proven(ctx, top, seen, save, names=names)
     if final is not None:
         ctx.log(rule.name, top, "saved", reason=final)
     # A session can have ended at prove() time and come back while the tar was
@@ -1404,6 +1668,24 @@ def save_and_delete(ctx, rule, top, seen, save):
         verdict = rule.gate(ctx, top)
         if verdict is not None:
             raise Kept(verdict[0], verdict[1])
+    if getattr(rule, "archived", None):
+        fresh = _fresh_archive_ids(ctx, top)
+        held = held_objects(ctx)
+        archive_only = []
+        for rel in sorted(names or {}):
+            value = names[rel]
+            if not isinstance(value, str) or len(value) != 40:
+                continue
+            try:
+                cid = bytes.fromhex(value)
+            except ValueError:
+                continue
+            if cid not in held:
+                archive_only.append((rel, cid))
+        for rel, cid in archive_only:
+            if cid not in fresh:
+                raise Kept("skip-unsaved",
+                           "the reaper's archive no longer reads back: %s" % rel)
     check_unchanged(ctx, top, seen)
     delete_proven(top, seen)
 
@@ -1543,6 +1825,7 @@ RULES = [
     Rule("reaper-orphans", ["{HOME}/.config/kipi/review-trees", "{HOME}/.config/kipi/worktrees",
                             "{CLAUDETMP}/*/*", "{CLAUDETMP}/*/*/scratchpad", "{SYSTMP}"],
          min_age_days=0, gate=orphan_archived_gate, listed=orphan_manifest_trees,
+         proven=True, archived=orphan_archived_ids,
          note="ASK-7790: trees git has lost, archived and recorded by worktree-reaper.py"),
 ]
 
@@ -1579,6 +1862,7 @@ def _path_key(path):
 #   content_id
 #   held_objects
 #   prove
+#   prove_named
 #   save_dir
 #   save_proven
 #   check_unchanged
@@ -1595,6 +1879,11 @@ class Proof(object):
     home defaults to _home(). fleet_repos and held_ids are per-run caches.
     salvage_store is None or (module with _salvage_target, its cfg). log is a
     callable with Ctx.log's signature; None means do nothing.
+
+    With own_tree=True the proof answers for the files on disk only. It does not
+    answer for the index, for a detached HEAD commit, or for what the tree's own
+    git dir holds (reflog, rebase state). The caller saves those to a ref and a
+    bundle first.
     """
 
     def __init__(self, home=None, log=None, salvage_store=None):
@@ -2061,10 +2350,11 @@ def consider(ctx, rule, parent, path):
             ctx.bump(rule.name, verdict[0])
             ctx.log(rule.name, path, "skip", reason=verdict[1])
             return "skip"
-    seen, save, save_bytes = None, {}, 0
+    seen, save, names, save_bytes = None, {}, {}, 0
     if rule.proven:
         try:
-            seen, save = prove(ctx, path)
+            archived = rule.archived(ctx, path) if getattr(rule, "archived", None) else ()
+            seen, save, names = prove_named(ctx, path, archived=archived or ())
         except Kept as kept:
             _log_kept(ctx, rule, path, kept)
             return "skip"
@@ -2106,7 +2396,7 @@ def consider(ctx, rule, parent, path):
 
     if is_dir and rule.proven:
         try:
-            save_and_delete(ctx, rule, path, seen, save)
+            save_and_delete(ctx, rule, path, seen, save, names)
         except Kept as kept:
             _log_kept(ctx, rule, path, kept)
             return "skip"
