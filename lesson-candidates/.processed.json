@@ -2411,5 +2411,11 @@
     "status": "hand-authored",
     "date": "2026-12-22",
     "lesson_id": "count-runs-already-in-flight-before-a-shared-budget-admits-another"
+  },
+  "hand-run-scoped-test-files-instead-of-the-full-suite": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-23",
+    "lesson_id": "run-scoped-test-files-instead-of-the-full-suite"
   }
 }
