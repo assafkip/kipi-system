@@ -556,26 +556,18 @@ def review_record_fault(reviews: Path, slug: str, pr_number) -> bool:
 
 
 def review_refusal(reviews: Path, slug: str, pr: dict | None) -> dict | None:
-    """The reviewer's refusal record at this PR's live head, with its reason."""
-    if not pr:
-        return None
-    head = str(pr.get("headRefOid") or "")
+    """The reviewer's refusal record at this PR's live head, or None.
+
+    review-rounds.py read_refusal is the one reader: a newer verdict or a newer
+    ladder raise retires the record there, so it does here too.
+    """
+    head = str((pr or {}).get("headRefOid") or "")
     if not head:
         return None
     for directory in (Path(reviews), Path(reviews) / "codex"):
-        if not directory.is_dir():
-            continue
-        for path in sorted(directory.glob("*.refused.json")):
-            try:
-                d = json.loads(path.read_text())
-            except (OSError, ValueError):
-                continue
-            if not isinstance(d, dict) or not d.get("reason"):
-                continue
-            if d.get("slug") != slug or str(d.get("pr")) != str(pr.get("number")):
-                continue
-            if str(d.get("head_sha") or "") == head:
-                return d
+        found = _rounds_mod().read_refusal(str(directory), slug, str(pr.get("number")), head)
+        if found:
+            return found
     return None
 
 
@@ -803,38 +795,6 @@ def find_caps(ledger: dict, prs_by_issue: dict, slug_by_pr: dict) -> dict:
     return caps
 
 
-def _review_cap_waits_for_pr_owner(slug: str, issue: str, number: int, branch: str,
-                                   head: str | None, sigs: list) -> bool:
-    """The ladder waits for rework on a branch the worker cannot serve.
-
-    Only the review cap, a rung already taken at this head, and no finish due.
-    pr-owner.py is then the only mover, so the ladder must let it have the PR.
-    A bare worker lane or the ladder's own finish branch stays with the ladder.
-    """
-    if not head or not sigs or any(not x.startswith("reviewcap:") for x in sigs):
-        return False
-    row = read_state().get(issue) or {}
-    history = row.get("history") or []
-    rung_here = any(isinstance(e, dict) and e.get("head") == head
-                    and (str(e.get("pr")) == str(number) or e.get("branch") == branch
-                         or not e.get("pr"))
-                    for e in history)
-    if not rung_here:
-        return False
-    lane = f"{LANE_PREFIX}{issue.lower()}"
-    if branch.lower() == lane:
-        return False
-    try:
-        frc, finish_branch = cap_states.finish_branch(issue, slug)
-    except Exception:
-        return False
-    if frc == 3:
-        return False
-    if frc == 0 and finish_branch == branch:
-        return False
-    return next_rung(row, {"number": number, "headRefName": branch}, "", slug) < 4
-
-
 def ladder_owns(slug: str, number: int, branch: str, state_dir: str, title: str = "",
                 head: str | None = None) -> str:
     """"" when cap-ladder.py does not own this PR, else a one-line reason.
@@ -866,8 +826,6 @@ def ladder_owns(slug: str, number: int, branch: str, state_dir: str, title: str 
     if e.get(HOLD_FLAG):
         sigs.append("held on a BLOCKED-ON decision")
     if not sigs:
-        return ""
-    if _review_cap_waits_for_pr_owner(slug, issue, number, branch, head, sigs):
         return ""
     return f"cap-ladder owns it: {issue} holds {', '.join(s.split(':', 1)[0] for s in sigs)}"
 
@@ -1641,7 +1599,7 @@ def _files_at(slug: str, ref: str):
 
 
 def _patches_on_main(slug: str, head: str) -> bool:
-    """True only when git cherry proves every patch of head is already on main.
+    """True only when every patch of head is on main and main still holds them.
 
     Runs in the target's own checkout, after fetching main and the head. No
     line, a "+" line, or any failed git answer is not proof.
@@ -1665,7 +1623,14 @@ def _patches_on_main(slug: str, head: str) -> bool:
     if rc != 0:
         return False
     lines = [line for line in out.splitlines() if line.strip()]
-    return bool(lines) and all(line.startswith("-") for line in lines)
+    if not lines or not all(line.startswith("-") for line in lines):
+        return False
+    # A PATCH IN HISTORY IS NOT WHAT MAIN HOLDS NOW. A merge that was reverted keeps
+    # its patch in main's log, so the PR that lands it again read as already on main
+    # and was closed. The merge of this head must change nothing in main's tree.
+    rc, merged = run(["git", "-C", path, "merge-tree", "--write-tree", "origin/main", head], timeout=60)
+    rc2, tree = run(["git", "-C", path, "rev-parse", "origin/main^{tree}"], timeout=60)
+    return rc == 0 and rc2 == 0 and bool(tree.strip()) and merged.strip() == tree.strip()
 
 
 def pr_diff_on_main(slug: str, pr: dict) -> bool:
@@ -2435,6 +2400,25 @@ def close_gate(issue: str, pr: dict | None, slug: str, row: dict, rung_no: int,
         return (f"refused: the next rung is decide and it can close PR #{n}; "
                 "pass --rung decide to take it")
     return ""
+
+
+def _no_mover_after_rung(issue: str, pr: dict | None, row: dict, sigs: list) -> bool:
+    """A rung below finish was taken at this head, on a branch no worker run serves.
+
+    linear-worker.sh works sana/<id> only, and pr-owner.py's one action for a capped PR
+    on another branch is a close. So nothing would ever move the head: the next step is
+    finish, which works this PR on its own branch. A live lane is held before this.
+    """
+    head = str((pr or {}).get("headRefOid") or "")
+    branch = str((pr or {}).get("headRefName") or "")
+    if not head or not sigs or any(x.startswith("attempts:") for x in sigs):
+        return False
+    if branch.lower() == f"{LANE_PREFIX}{issue.lower()}":
+        return False
+    here = [e for e in row.get("history") or []
+            if isinstance(e, dict) and e.get("head") == head
+            and (str(e.get("pr")) == str(pr.get("number")) or e.get("branch") == branch or not e.get("pr"))]
+    return bool(here) and all(int(e.get("rung") or 0) < 4 for e in here)
 
 
 def next_step_line(r: int) -> str:
@@ -4220,6 +4204,8 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         # Its one delta review is spent, or its tries are used: a cap like any
         # other. After the tries, the unread head takes the normal path.
         sigs = [f"reviewcap:{slug}#{pr['number']}"]
+    if _no_mover_after_rung(issue, pr, row, sigs):
+        force_rung = 4
     # A RUNG THAT ALREADY ANSWERED THIS CAP OWES NO SECOND RUNG. If its clear
     # did not land, the same signatures come back on the next run; run the
     # clear again and wait instead of spending another rung and model call.
@@ -4231,7 +4217,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     head_now = (pr or {}).get("headRefOid") or ""
     same_spot = ((bool(pr) and bool(head_now) and last_head == head_now)
                  or (not pr and not last_rung.get("pr") and not last_head))
-    if (same_spot and isinstance(last_sigs, list)
+    if (not force_rung and same_spot and isinstance(last_sigs, list)
             and all(s in last_sigs for s in sigs)):
         ended = (cap_states.run_ended(slug, pr["number"], head_now,
                                       str(last_rung.get("at") or ""), RUNS)
@@ -4335,7 +4321,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             enter(report, row, "unread_head", issue, pr, slug, out, wait=True)
         return out
     rung_at = None
-    if head and pr and not attempted:
+    if head and pr and not attempted and not force_rung:
         history = [entry for entry in reversed(row.get("history") or [])
                    if isinstance(entry, dict) and entry.get("head") == head]
         rung_at = next((entry for entry in history
@@ -4355,7 +4341,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             wait = f"rework on {head[:10]} (rung {rung_at.get('rung')} was taken at this head)"
             enter(report, row, "waits_for_rework", issue, pr, slug, wait, wait=True)
             return (f"{issue}: waiting on rework: PR #{pr['number']} is still at {head[:10]}, the head rung "
-                    f"{rung_at.get('rung')} was taken on; the requeued worker run or pr-owner.py moves it, {NO_RUNG}")
+                    f"{rung_at.get('rung')} was taken on; the requeued worker run moves it, {NO_RUNG}")
         say(f"{issue}: a worker run ended at {head[:10]} with the head unmoved; the next rung follows")
     name = rung_name(r)
     if not apply:
@@ -5177,7 +5163,11 @@ def main(argv=None) -> int:
                      or cap_states.tries_used(row, "approved_then_moved", slug, pr)
                      == int(cap_states.state_row("approved_then_moved").get("tries") or 0)))
             refusal = None if approved_delta else review_refusal(REVIEWS, slug, pr)
-            if refusal:
+            # A refusal that names THIS ladder is its turn, not a wait: the reviewer
+            # writes that actor for every refusal it makes, so waiting on it parked
+            # each capped PR with a reworked head for good. The unread-head review or
+            # the climb below writes the raise that retires the record.
+            if refusal and str(refusal.get("next_actor") or "").strip() != "cap-ladder.py":
                 note = (f"the reviewer refused this head: {refusal.get('reason')}; "
                         f"next actor {refusal.get('next_actor') or 'the named actor'}")
                 enter(report, row, "review_refused", issue, pr, slug, note,

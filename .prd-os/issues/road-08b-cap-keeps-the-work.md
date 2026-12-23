@@ -145,8 +145,12 @@ Four confirmed problems have their rows in this issue's table, so they are fixed
 
 - Both sweeps run after the ladder's lock, and with `--issue` they touch only that ticket's PRs.
 - Two records are two opinions only when their models differ. `review-tier.py` has the one comparison.
-- A capped PR on a branch the worker does not serve is yielded to `pr-owner.py` once a rung was taken at its head.
+- A capped PR on a branch the worker does not serve stays with the ladder. Once a rung was taken at its head, the next step is finish, because `pr-owner.py` can only close it.
 - The worker no longer closes a capped PR. `cap-ladder.py` is the only close door for it.
+
+The third local review added two more rules. A reviewer refusal that names `cap-ladder.py` is the ladder's turn, not a wait. A patch in main's history is proof only while main still holds it.
+
+The required checks name only the suites this issue owns. `test_cap_ladder.py`, `test_cap_ladder_dry_run.py`, `test-worker-next-actor.sh` and the other neighbour suites are left to the CI run.
 
 There is no 20 hour wait. The worker writes a run record for each run on an open PR. A wait for rework ends on a new head, or on a run record at the same head.
 

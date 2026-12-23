@@ -468,10 +468,10 @@ def test_approved_then_moved(tmp_path):
                  exhausted=(i == 3))
 
 
-def refusal_record(env: dict, reason: str = "cap reached") -> None:
+def refusal_record(env: dict, reason: str = "cap reached", actor: str = "the worker") -> None:
     p = Path(env["CAP_LADDER_REVIEWS"]) / "o_r__pr-10.refused.json"
     p.write_text(json.dumps({"pr": 10, "slug": "o/r", "head_sha": HEAD,
-                             "reason": reason, "next_actor": "the worker",
+                             "reason": reason, "next_actor": actor,
                              "at": "2026-11-09T04:40:00+00:00"}))
 
 
@@ -659,6 +659,37 @@ def test_waits_for_rework_tries_used_is_failed_effect(tmp_path):
     receipts = [json.loads(x) for x in
                 (tmp_path / "job-effect" / "com.kipi.cap-ladder.jsonl").read_text().splitlines()]
     assert receipts[-1]["planned"] == 1 and receipts[-1]["failed"] == 1, receipts
+
+
+def test_reviewer_cap_refusal_is_the_ladders_turn(tmp_path):
+    """The reviewer names cap-ladder.py in every refusal it writes, so the ladder acts."""
+    env = world(tmp_path)
+    capout(env)
+    refusal_record(env, "review cap reached (3)", actor="cap-ladder.py")
+    run_case(env, "read_and_capped", review_delta=0, model_delta=1,
+             rung_before=0, rung_after=1, pr_open=True)
+
+
+def test_reviewer_cap_refusal_at_an_unread_head_buys_one_review(tmp_path):
+    env = world(tmp_path)
+    env["CAP_TEST_UNREAD"] = "1"
+    capout(env)
+    refusal_record(env, "review cap reached (3)", actor="cap-ladder.py")
+    run_case(env, "unread_head", review_delta=1, model_delta=0,
+             rung_before=0, rung_after=0, pr_open=True)
+
+
+def test_suffix_branch_after_a_rung_goes_to_finish(tmp_path):
+    """No worker run serves this branch, so nothing would end a wait for rework."""
+    env = world(tmp_path)
+    prs = json.loads((Path(env["W"]) / "gh-world.json").read_text())["o/r"]
+    T.world(env, **{"o/r": [dict(p, headRefName="sana/ask-1-suffix") if p["number"] == 10 else p
+                            for p in prs]})
+    capout(env)
+    run_case(env, "read_and_capped", model_delta=1, rung_before=0, rung_after=1, pr_open=True)
+    rearm_cap(env)
+    run_case(env, "finish_due", model_delta=1, rung_before=1, rung_after=4, pr_open=True)
+    assert state(env)["ASK-1"]["finish"]["branch"] == "sana/ask-1-suffix"
 
 
 def test_read_and_capped(tmp_path):
@@ -960,15 +991,37 @@ def test_superseded_real_git_patch_on_main_after_main_moved(tmp_path):
     _git(work, "checkout", "main")
     (work / "a.txt").write_text("one\nfeature\n")
     _git(work, "commit", "-am", "same patch")
-    (work / "a.txt").write_text("one\nfeature\nthree\n")
+    (work / "a.txt").write_text("zero\none\nfeature\n")
     _git(work, "commit", "-am", "main moves on")
     _git(work, "push", "origin", "main")
     (tmp_path / "fake").mkdir()
     env = T.make_world(tmp_path / "fake")
     T.world(env, branches={"feature": 1}, branch_files=["a.txt"],
-            contents={f"{head}:a.txt": "one-feature", "main:a.txt": "one-feature-three"})
+            contents={f"{head}:a.txt": "one-feature", "main:a.txt": "zero-one-feature"})
     with _real_git_ladder(tmp_path, env, target, head, "cap_ladder_git_patch") as mod:
         assert mod.pr_diff_on_main("o/r", {"number": 1, "headRefName": "feature", "headRefOid": head}) is True
+
+
+def test_superseded_real_git_reverted_patch_is_not_on_main(tmp_path):
+    _, work, target = _git_world(tmp_path)
+    _git(work, "checkout", "-b", "feature")
+    (work / "a.txt").write_text("one\nfeature\n")
+    _git(work, "commit", "-am", "feature patch")
+    head = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "-u", "origin", "feature")
+    _git(work, "checkout", "main")
+    (work / "b.txt").write_text("main moves\n")
+    _git(work, "add", "b.txt")
+    _git(work, "commit", "-m", "main moves on")
+    _git(work, "cherry-pick", head)
+    _git(work, "revert", "--no-edit", "HEAD")
+    _git(work, "push", "origin", "main")
+    (tmp_path / "fake").mkdir()
+    env = T.make_world(tmp_path / "fake")
+    T.world(env, branches={"feature": 1}, branch_files=["a.txt"],
+            contents={f"{head}:a.txt": "one-feature", "main:a.txt": "one"})
+    with _real_git_ladder(tmp_path, env, target, head, "cap_ladder_git_revert") as mod:
+        assert mod.pr_diff_on_main("o/r", {"number": 1, "headRefName": "feature", "headRefOid": head}) is False
 
 
 def test_superseded_real_git_two_patches_one_missing(tmp_path):
@@ -1503,7 +1556,8 @@ def test_rereview_explicit_write_verbs_ignore_the_run_lock(tmp_path):
     assert Path(env["W"], "notify.log").exists()
 
 
-def test_rereview_ladder_owner_yields_suffix_pr(tmp_path):
+def test_ladder_keeps_a_capped_suffix_pr(tmp_path):
+    """pr-owner.py's one action for it is a close with no finish run and no proof."""
     state_dir = tmp_path / "worker"
     (state_dir / "pr-reviews/codex").mkdir(parents=True)
     (state_dir / "linear-worker-attempts.json").write_text("{}")
@@ -1516,7 +1570,7 @@ def test_rereview_ladder_owner_yields_suffix_pr(tmp_path):
            "CAP_LADDER_GH": f"{sys.executable} {tmp_path}/gh-stub.py"}
     (tmp_path / "gh-stub.py").write_text("print('10')\n")
     ladder = rr_load("cap_ladder_owner_rr", RR_LADDER, env)
-    assert ladder.ladder_owns("o/r", 10, "sana/ask-1-suffix", str(state_dir), head=RR_HEAD) == ""
+    assert ladder.ladder_owns("o/r", 10, "sana/ask-1-suffix", str(state_dir), head=RR_HEAD) != ""
     assert ladder.ladder_owns("o/r", 10, "sana/ask-1", str(state_dir), head=RR_HEAD) != ""
     state_file.write_text(json.dumps({"ASK-1": {"rung": 3, "history": [{
         "rung": 3, "head": RR_HEAD, "pr": 10, "branch": "sana/ask-1-suffix"}]}}))

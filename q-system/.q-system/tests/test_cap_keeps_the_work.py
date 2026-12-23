@@ -6,60 +6,69 @@ output, so a mutant those scripts caught was recorded as "no test failed", and a
 listed as a required check was refused: "printed no count this could read". One
 pytest test per script gives each failure a name the runner can read. The checks
 themselves stay in the scripts.
+
+The scripts run side by side, four at a time: one after the other took 446 s, and verify
+needs five passes inside 1200 s. Each script builds its own temp world and shares nothing.
 """
-import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import pytest
 
 TESTS = Path(__file__).resolve().parents[1] / "scripts" / "test"
 
+# Only the scripts this issue owns. test_cap_ladder.py and test_cap_ladder_dry_run.py
+# cover the whole ladder; the CI run has them, each under its own manifest entry.
+SCRIPTS = {
+    "test_review_caps": [sys.executable, "test_cap_ladder_review_caps.py"],
+    "test_no_same_head": [sys.executable, "test_cap_ladder_no_same_head.py"],
+    "test_reviewer_round_cap": ["bash", "test-review-round-cap.sh"],
+    "test_closing_rung_is_named": [sys.executable, "test_cap_ladder_cap_rate.py"],
+    "test_killed_step": [sys.executable, "test_cap_ladder_killed_step.py"],
+    "test_closed_ticket_pr": [sys.executable, "test_cap_ladder_closed_ticket_pr.py"],
+}
 
-def _run(*argv, **env):
-    r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                       env=dict(os.environ, **env))
+
+def _start(argv):
+    return subprocess.run([argv[0], str(TESTS / argv[1])], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+
+
+@pytest.fixture(scope="module")
+def runs(request):
+    asked = {item.name for item in request.session.items if item.module is request.module}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        yield {name: pool.submit(_start, argv) for name, argv in SCRIPTS.items() if name in asked}
+
+
+def _check(runs, name):
+    r = runs[name].result()
     lines = (r.stdout + r.stderr).splitlines()
     red = [l.strip() for l in lines if "FAIL" in l] or lines[-15:]
     assert r.returncode == 0, "\n".join(red)[:4000]
 
 
-def test_review_caps():
-    _run(sys.executable, str(TESTS / "test_cap_ladder_review_caps.py"))
+def test_review_caps(runs):
+    _check(runs, "test_review_caps")
 
 
-def test_no_same_head():
-    _run(sys.executable, str(TESTS / "test_cap_ladder_no_same_head.py"))
+def test_no_same_head(runs):
+    _check(runs, "test_no_same_head")
 
 
-def test_closing_rung_is_named():
-    _run(sys.executable, str(TESTS / "test_cap_ladder_cap_rate.py"))
+def test_closing_rung_is_named(runs):
+    _check(runs, "test_closing_rung_is_named")
 
 
-def test_reviewer_round_cap():
-    _run("bash", str(TESTS / "test-review-round-cap.sh"))
+def test_reviewer_round_cap(runs):
+    _check(runs, "test_reviewer_round_cap")
 
 
-def test_ladder():
-    # The file's 120 s wall bound guards its threading, and its own manifest entry runs
-    # it alone. Here it shares the cores with eight other suites: 228 s, no defect.
-    _run(sys.executable, str(TESTS / "test_cap_ladder.py"), CAP_LADDER_RUNTIME_BOUND_S="600")
+def test_killed_step(runs):
+    _check(runs, "test_killed_step")
 
 
-def test_ladder_dry_run():
-    _run(sys.executable, str(TESTS / "test_cap_ladder_dry_run.py"))
-
-
-def test_dor_files_line():
-    _run(sys.executable, str(TESTS / "test-dor-files-line.py"))
-
-
-def test_killed_step():
-    _run(sys.executable, str(TESTS / "test_cap_ladder_killed_step.py"))
-
-
-def test_closed_ticket_pr():
-    _run(sys.executable, str(TESTS / "test_cap_ladder_closed_ticket_pr.py"))
-
-
-def test_worker_next_actor():
-    _run("bash", str(TESTS / "test-worker-next-actor.sh"))
+def test_closed_ticket_pr(runs):
+    _check(runs, "test_closed_ticket_pr")
