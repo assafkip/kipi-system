@@ -21,9 +21,9 @@ required_reviews: []
 bypass_check: "python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py"
 gate_lifecycle: regression
 depends_on: [road-03-prdos-takes-tickets, road-06-opencode-fence, road-09-hold-writer, road-11-work-order]
-deliverables_count: 8
+deliverables_count: 9
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-14 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-14 at=2026-12-23T07:07:34Z -->
 
 # Four road commands run PRD OS for one ticket: open, verify, review, close
 
@@ -41,6 +41,8 @@ Linear ticket: ASK-3829. Size: large.
 
 Built and proved by hand before any caller changes, so a fault here cannot stop the fleet.
 
+`open --adopt <pr>` is for a change that was made outside the road. It takes the PR's head as the change, needs a stamped order for the ticket like any open, and records `adopted: true` with the PR number. verify then runs in full. `road-34-sessions-join` is its caller. One case in `test_prd_road.py`: an adopted change whose test stays green with the change undone is refused at verify.
+
 The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
 
 ## Deliverables
@@ -54,3 +56,4 @@ The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED
 - [ ] A run that leaves new folders behind is refused
 - [ ] The receipts folder, issue_runner.py and the test file are refused to all three builders
 - [ ] The four cheats: change a file outside the list, weaken the test, write a receipt by hand, mark it Done
+- [ ] `open --adopt` takes in a change made outside the road, and verify checks it in full

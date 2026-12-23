@@ -3,7 +3,7 @@
 **Date:** 2026-12-22
 **Trigger:** founder, 2026-12-22: "Ensure that the work trees that are stale are continuously getting removed because that's what it's supposed to be doing." The lead found 22 linked worktrees under ~/projects that never appear in the reaper's log.
 **Surface-fix commit:** none on purpose. A sixth glob is the patch RULE-2026-12-22-CORE stops.
-**Structural-fix commit:** the reaper half is on branch sana/ask-7790-reaper-census, the janitor half on PR 1503, branch sana/ask-7790-one-census (ASK-7790)
+**Structural-fix commit:** the janitor half is a569047bf (PR 1503), the reaper half is on branch sana/ask-7790-reaper-census (PR 1505), both ASK-7790
 **Ticket:** ASK-7790
 
 Problem-class: C15
@@ -94,7 +94,7 @@ The PR for ASK-7790 carries all of these:
 
 - [x] Replace `roots` with the git census in `worktree-reaper.py`, with one mutant per decision. Owner: Sana, ASK-7790.
 - [x] Save what `git status` does not show before a tree goes. Owner: Sana, ASK-7790.
-- [ ] Give `disk_janitor.py` the 12-digit session id and the orphan record as its source. Owner: Sana, ASK-7790, PR 1503.
+- [x] Give `disk_janitor.py` the 12-digit session id and the orphan record as its source. Owner: Sana, ASK-7790, PR 1503.
 - [ ] After merge, compare `git worktree list` with the reaper log and report the number with no line. Target 0. Owner: Sana, ASK-7790.
 
 ## What the review of the first version found
@@ -105,6 +105,10 @@ The first version was reviewed with tools on 2026-12-22 (PR 1503). The review fo
 - **A linked tree inside another.** When the inner tree sits in an ignored folder, the outer tree reads as clean, and removing it takes both.
 
 A wider list of trees raises the cost of each gap in the removal check. The census and the check have to grow together.
+
+## What came after
+
+Three review rounds did not end this fix. Why, and the shape that replaced the list of unsafe folders: `q-system/output/rca/rca-janitor-lists-what-is-unsafe-2026-12-22.md`.
 
 ## Lessons
 

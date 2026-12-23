@@ -14,9 +14,9 @@ required_checks:
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/scripts/test/test_rereview_no_tools.py"
 gate_lifecycle: regression
-deliverables_count: 5
+deliverables_count: 7
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T02:09:21Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T07:07:34Z -->
 
 # Every change merged on a review without tools is read again by Opus
 
@@ -36,11 +36,11 @@ Founder, voice, 2026-12-22 5:55 PM Pacific, verbatim: "Have Opus re-review every
 - The list: every PR in a fleet repo that merged with a last main review by a seat with no tools, since Codex went out. PRs merged after that count too, until `road-08a-tools-fork` is live. HIGH-risk paths go first.
 - The seat is Opus, by his words, also while Codex is up.
 - It resumes. The ledger is `~/.local/state/kipi/rereview-no-tools/ledger.jsonl`, one row for each PR and head, one writer. A second run skips a finished row.
-- At most two reviews at once. It waits while the 1-minute load is 15 or more, or free disk is under 8 GB.
+- At most two reviews at once. It waits while the 1-minute load is 15 or more, or free disk is under `FLOOR_GB`. The script imports that constant from `disk_janitor.py` (5.0 today) and holds no disk number of its own. The 8 GB in the first version of this spec was invented. The running script already says 5.0.
 - `assert-degraded-batch-rereviewed.sh` on main did a check like this once, for 8 PRs. Read verdict records through the same resolver it uses, `repo-slug-lib.sh`. Never add a second naming rule.
 - It uses the replay mode of `pr-review-agent.sh`, which posts no light and spends no round.
 - A major counts only with a command run against current origin/main and its output. One that main has already fixed is written down as fixed.
-- A confirmed major goes as a comment on the PR's own ticket, and that ticket returns to the worker queue. No new ticket.
+- A confirmed major goes as a comment on the PR's own ticket, and that ticket returns to the worker queue. No new ticket. A ticket the worker skips is not back in the queue: before it moves the ticket, the script takes off `needs-live-check` and `step0:already-built` with `linear-sync.py unblock`, because the fault disproves both. `needs-scope` comes off only when the writer is at its cap; before that the writer is the next actor. When a label will not come off, the ticket is not counted as returned, `status` lists it with the label, and the next run tries again. After `road-09-hold-writer` this is one call, `requeue --fault`.
 
 Next actor for the batch: its own detached run.
 
@@ -48,7 +48,7 @@ Next actor for the batch: its own detached run.
 
 The build can start now. The close cannot come before `road-08a-tools-fork` is live, because until then a new PR can still merge on a review without tools. `status` prints the window as open or closed. It is closed when the pinned checkout has the fork and the list was rebuilt after that. With the window open, `status` exits 1 even at 0 left, so a passing zero in the middle does not close this issue.
 
-One mutant for each decision point, and each must turn a named test red: (1) a PR with a tools review is put on the list; (2) a finished row runs again; (3) a major with no command counts; (4) a major already fixed on main returns its ticket; (5) the load gate is ignored; (6) `status` exits 0 at 0 left while the window is open.
+One mutant for each decision point, and each must turn a named test red: (1) a PR with a tools review is put on the list; (2) a finished row runs again; (3) a major with no command counts; (4) a major already fixed on main returns its ticket; (5) the load gate is ignored; (6) `status` exits 0 at 0 left while the window is open; (7) a ticket that still has `needs-live-check` counts as returned; (8) a capped `needs-scope` stays on; (9) the script has a disk number of its own.
 
 The first required check is a new test file. Commit it red before the code.
 
@@ -66,3 +66,5 @@ The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED
 - [ ] A major counts only with a command run against current main and its output
 - [ ] A confirmed major that is still on main puts its own ticket back in the worker queue, with the proof as a comment
 - [ ] `status` prints the window, the list size, reviewed, left, confirmed, still on main and returned, and it fails while the window is open
+- [ ] A returned ticket has no label the worker skips, or `status` names the label and the script that takes it next
+- [ ] The disk stop is FLOOR_GB, imported
