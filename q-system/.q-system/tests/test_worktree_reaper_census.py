@@ -377,9 +377,30 @@ def test_a_secret_no_other_checkout_has_keeps_the_tree_and_is_never_copied(salv)
     assert _run(salv)["removed"] == [real(wt)], "control: the main checkout holds the same one"
 
 
-def test_an_edit_git_was_told_not_to_look_at_is_saved(salv):
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_file_a_sparse_checkout_leaves_out_keeps_no_tree(salv, edited):
+    # Old design pictures are left out of the trees to spare the disk (2026-12-23).
+    # An absent one is HEAD's own. One that somebody put back and changed is work.
+    wt = salv.make("done", merged=False)
+    (wt / "design").mkdir()
+    (wt / "design" / "old.txt").write_text("a picture\n")
+    git(wt, "add", ".")
+    git(wt, "commit", "-q", "-m", "pictures")
+    git(wt, "push", "-q", "origin", "HEAD:main")
+    git(wt, "sparse-checkout", "set", "--no-cone", "/*", "!/design/")
+    assert not (wt / "design").exists(), "control: git left it out"
+    if edited:
+        (wt / "design").mkdir()
+        (wt / "design" / "old.txt").write_text("a new picture\n")
+    out = _run(salv)
+    assert out["removed"] == [real(wt)], out["kept"]
+    assert len(_tars(salv.dest)) == edited
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_an_edit_git_was_told_not_to_look_at_is_saved(salv, flag):
     wt = salv.make("done", merged=True)
-    git(wt, "update-index", "--assume-unchanged", "a.txt")
+    git(wt, "update-index", flag, "a.txt")
     (wt / "a.txt").write_text("hidden edit\n")
     assert git(wt, "status", "--porcelain") == "", "control: git status is silent"
     assert _run(salv)["removed"] == [real(wt)] and len(_tars(salv.dest)) == 1

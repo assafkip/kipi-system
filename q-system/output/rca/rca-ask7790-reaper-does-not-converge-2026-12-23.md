@@ -74,7 +74,7 @@ A read-only census of all 110 trees in 13 repos, 2026-12-23:
 ## Fixes shipped
 
 - Surface fix: none. The two false secret keeps are an accepted limit, not a rule to extend.
-- Structural fix: 9fe9d7798 on PR 1505. worktree-reaper.py went from 2,669 lines to about 2,120 (main has 1,818), and the census tests from 1,681 to about 1,270.
+- Structural fix: 9fe9d7798 on PR 1505. worktree-reaper.py went from 2,669 lines to 2,140 (main had 1,818), and the census tests from 1,681 to about 1,390.
 
 ## Recurrence
 
