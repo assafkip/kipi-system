@@ -15,6 +15,7 @@ allowed_files:
   - plugins/prd-os/tests/test_prd_runner.py
   - plugins/prd-os/tests/test_prd_split_from_linear.py
   - plugins/prd-os/.claude-plugin/plugin.json
+  - plugins/prd-os/commands/prd-review.md
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_ask_ledger.py
@@ -24,9 +25,9 @@ required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_ask_ledger.py"
 gate_lifecycle: regression
 depends_on: [road-03-prdos-takes-tickets, road-27-session-lanes]
-deliverables_count: 6
+deliverables_count: 7
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-5 at=2026-12-23T02:04:20Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-5 at=2026-12-23T07:07:34Z -->
 
 # Every ask from the founder is written down the same turn, and a plan with an unplaced ask is not approved
 
@@ -73,3 +74,4 @@ The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED
 - [ ] `prd_runner.py amend` records a change to an approved PRD and opens its review again
 - [ ] `prd_split.py --amend` rewrites only the changed specs and leaves one in progress alone
 - [ ] The asks the audit finds with no home are imported
+- [ ] `/prd-review` passes the PRD's path as the file list when it calls a seat without tools, because the door of road-08a refuses a review without one
