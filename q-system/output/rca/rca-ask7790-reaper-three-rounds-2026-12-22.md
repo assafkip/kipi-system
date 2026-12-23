@@ -82,6 +82,7 @@ The four points below are the diagnosis, made before the fix was built.
 
 - [x] Replace the hazard list with one proof. Walk the tree on disk, not through git. Each file passes only if its bytes are in a commit a remote holds, or in the main checkout as a different file (compare inode), or in an archive read back by bytes. Anything else keeps the tree. This covers findings 1, 7, 11, 12, 15 and 16. Owner: Sana, ASK-7790. Type: code
 - [x] In that walk, any `.git` entry below the top keeps the tree. Nested repos are rare, and a kept tree costs 50 MB. Owner: Sana, ASK-7790. Type: code
+- [x] "Held by a remote" counts GitHub only. Every question used `--remotes`, which counts any ref under refs/remotes, so a repo cloned from a folder proved itself. The second review of the janitor follow-up found it on 2026-12-23, and 11 new test cases showed the same hole here. Owner: Sana, ASK-7790. Type: code
 - [x] Keep a tree whose git folder holds a rebase, merge or autostash, or a reflog commit no ref reaches. Owner: Sana, ASK-7790. Type: code
 - [x] A secret file anywhere in the tree keeps it: untracked, nested and lost trees too. Owner: Sana, ASK-7790. Type: code
 - [x] Compare folders by device and inode in the in-use and pin checks. Count an open file as use. Owner: Sana, ASK-7790. Type: code

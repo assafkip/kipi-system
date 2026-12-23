@@ -20,7 +20,7 @@ import pytest
 SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
 REAPER = os.path.join(SCRIPTS, "worktree-reaper.py")
 GUARD = os.path.join(SCRIPTS, "worktree-disk-floor.py")
-SLUG_URL = "https://github.com/acme/widget.git"
+SLUG_URL = "git@github.com:acme/widget.git"
 LATER = time.time() + 86400   # every tree reads as idle for a day
 
 
@@ -55,14 +55,23 @@ def env(tmp_path, monkeypatch):
     git(seed, "commit", "-qm", "base")
     subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(origin)], check=True)
     subprocess.run(["git", "clone", "-q", str(origin), str(primary)], check=True)
-    # The PR lookup needs a GitHub-shaped origin; fetches still go to the local bare.
+    # origin is GitHub, and only the ssh command leads to the local bare. An insteadOf
+    # would say the remote is on this machine, and such a remote holds nothing.
+    ssh = tmp_path / "ssh"
+    ssh.write_text(f"#!/bin/sh\nexec \"${{2%% *}}\" '{origin}'\n")
+    ssh.chmod(0o755)
     git(primary, "config", "remote.origin.url", SLUG_URL)
-    git(primary, "config", f"url.{origin}.insteadOf", SLUG_URL)
+    git(primary, "config", "core.sshCommand", str(ssh))
+    git(primary, "config", "ssh.variant", "simple")
     gh_bin = tmp_path / "bin"
     gh_bin.mkdir()
     prs = tmp_path / "prs.json"
     prs.write_text("[]")
-    (gh_bin / "gh").write_text(f"#!/bin/sh\ncat '{prs}'\n")
+    # `gh api repos/<slug>/commits/<sha>` answers from origin, as GitHub does for a PR head.
+    (gh_bin / "gh").write_text(
+        f"#!/bin/sh\nif [ \"$1\" = api ]; then\n  sha=${{2##*/}}\n"
+        f"  git -C '{origin}' cat-file -e $sha 2>/dev/null && echo $sha && exit 0\n"
+        f"  echo 'gh: No commit found for SHA (HTTP 422)' >&2; exit 1\nfi\ncat '{prs}'\n")
     (gh_bin / "gh").chmod(0o755)
     # The real lsof, asked about this test run's own processes only. Every run() lists the
     # open files of the whole machine, 0.3 s and 10,000 paths, and no other process works
@@ -407,6 +416,7 @@ def _review_tree(env, n, key="acme_widget", fetched=True):
     git(wt, "commit", "-qm", f"head reviewed for PR {n}")
     if fetched:
         git(env.primary, "update-ref", f"refs/remotes/pr/{n}", git(wt, "rev-parse", "HEAD"))
+        git(wt, "push", "-q", "origin", f"HEAD:refs/pull/{n}/head")
     return wt
 
 
@@ -641,7 +651,7 @@ def salv(env, monkeypatch):
     monkeypatch.setattr(mod, "_device",
                         lambda p: -1 if os.path.realpath(p).startswith(str(dest)) else real(p))
     env.cfg.update({"salvage_dir": str(dest), "salvage_idle_hours": 12,
-                    "salvage_max_mb": 5, "salvage_exclude": []})
+                    "salvage_exclude": []})
     env.dest = dest
     return env
 
@@ -769,13 +779,6 @@ def test_salvage_dir_on_the_same_disk_keeps_the_tree(salv, monkeypatch):
     assert "same disk" in out["kept"][os.path.realpath(wt)] and wt.exists()
 
 
-def test_changed_files_over_the_cap_keep_the_tree(salv):
-    wt = _dirty(salv, "dirty")
-    (wt / "big.bin").write_bytes(b"x" * 6_000_000)   # cap is 5 MB
-    out = mod.run(salv.cfg, apply=True, now=LATER)
-    assert "over salvage_max_mb" in out["kept"][os.path.realpath(wt)] and wt.exists()
-
-
 def test_a_write_during_salvage_keeps_the_tree(salv, monkeypatch):
     wt = _dirty(salv, "dirty")
     real = mod._save_files
@@ -899,20 +902,6 @@ def test_failed_verify_leaves_no_orphan_bundle_or_ref(salv, monkeypatch):
     assert list(salv.dest.iterdir()) == [] and not _salvage_refs(salv)
 
 
-def test_bundle_over_the_cap_is_dropped_and_the_tree_kept(salv):
-    # major 2: changed files are small, but the unpushed history is not.
-    wt = salv.make("heavy")
-    (wt / "blob.bin").write_bytes(os.urandom(12_000_000))   # past ESTIMATE_SLACK x cap
-    git(wt, "add", "blob.bin")
-    git(wt, "commit", "-qm", "big")
-    git(wt, "rm", "-q", "blob.bin")
-    git(wt, "commit", "-qm", "only its history is big")
-    salv.cfg["salvage_max_mb"] = 1
-    out = mod.run(salv.cfg, apply=True, now=LATER)
-    assert "unpushed history is" in out["kept"][os.path.realpath(wt)] and wt.exists()
-    assert not list(salv.dest.glob("*.bundle")) and not _salvage_refs(salv)
-
-
 def test_an_exception_in_one_salvage_does_not_end_the_pass(salv, monkeypatch):
     # major 3: it escaped, and the summary line and the disk alarm never ran.
     wt = _dirty(salv, "dirty")
@@ -943,33 +932,6 @@ def test_dry_run_does_not_promise_a_salvage_apply_would_refuse(salv):
 
 # ---- Salvage, PR #992 review round 2 findings ------------------------------------
 
-def _heavy(env):
-    wt = env.make("heavy")
-    (wt / "blob.bin").write_bytes(os.urandom(2_000_000))
-    git(wt, "add", "blob.bin")
-    git(wt, "commit", "-qm", "big")
-    git(wt, "rm", "-q", "blob.bin")
-    git(wt, "commit", "-qm", "only its history is big")
-    env.cfg["salvage_max_mb"] = 1
-    return wt
-
-
-def test_without_an_estimate_the_written_bundle_is_still_capped(salv, monkeypatch):
-    # The post-write check is the backstop for a git with no --disk-usage.
-    wt = _heavy(salv)
-    real = mod._git
-
-    def no_estimate(cwd, *args, **kw):
-        if "--disk-usage" in args:
-            return subprocess.CompletedProcess(args, 129, "", "unknown option")
-        return real(cwd, *args, **kw)
-
-    monkeypatch.setattr(mod, "_git", no_estimate)
-    out = mod.run(salv.cfg, apply=True, now=LATER)
-    assert "bundle over the 1 MB" in out["kept"][os.path.realpath(wt)] and wt.exists()
-    assert not list(salv.dest.glob("*.bundle")) and not _salvage_refs(salv)
-
-
 def test_a_bundle_timeout_leaves_no_orphan_bundle_or_ref(salv, monkeypatch):
     # round 2 major: the timeout escaped before the cleanup ran.
     wt = _ahead(salv, "dirty")
@@ -998,7 +960,7 @@ def blocked(salv, monkeypatch):
     os.mkfifo(salv.dest / mod.PROBE_NAME)
     monkeypatch.setattr(mod, "PROBE_TIMEOUT_S", 1)
     salv.fb = salv.tmp / "fallback"
-    salv.cfg.update({"salvage_fallback_dir": str(salv.fb), "salvage_fallback_max_mb": 1})
+    salv.cfg.update({"salvage_fallback_dir": str(salv.fb)})
     return salv
 
 
@@ -1020,57 +982,21 @@ def test_a_hung_storage_write_without_a_fallback_keeps_the_tree(blocked):
     assert "probe write timed out" in out["kept"][os.path.realpath(wt)] and wt.exists()
 
 
-def test_a_full_fallback_keeps_the_tree(blocked):
-    wt = _dirty(blocked, "dirty")
-    blocked.fb.mkdir()
-    (blocked.fb / "old.bundle").write_bytes(b"x" * 1_000_000)   # cap is 1 MB
-    out = mod.run(blocked.cfg, apply=True, now=LATER)
-    assert "is full" in out["kept"][os.path.realpath(wt)] and wt.exists()
-
-
-def test_a_bundle_that_would_overfill_the_fallback_is_dropped(blocked, monkeypatch):
-    # The post-write backstop, for a git that gives no --disk-usage estimate.
-    real = mod._git
-    monkeypatch.setattr(mod, "_git", lambda cwd, *a, **kw: (
-        subprocess.CompletedProcess(a, 129, "", "unknown option") if "--disk-usage" in a
-        else real(cwd, *a, **kw)))
-    wt = _ahead(blocked, "dirty")
-    blocked.fb.mkdir()
-    (blocked.fb / "old.bundle").write_bytes(b"x" * 999_900)   # under the cap by 100 bytes
-    out = mod.run(blocked.cfg, apply=True, now=LATER)
-    assert "bundle over the" in out["kept"][os.path.realpath(wt)] and wt.exists()
-    assert [p.name for p in blocked.fb.iterdir()] == ["old.bundle"] and not _salvage_refs(blocked)
-
-
 def test_an_estimate_timeout_leaves_no_orphan_ref(salv, monkeypatch):
     # sp-77fbccb9: the estimate ran outside the try, so its timeout skipped the cleanup.
     wt = _ahead(salv, "dirty")
-    real = mod._git
+    real = mod.subprocess.run
 
-    def slow(cwd, *args, **kw):
-        if "--disk-usage" in args:
-            raise subprocess.TimeoutExpired(["git", *args], 60)
-        return real(cwd, *args, **kw)
+    def slow(cmd, *args, **kw):
+        if "--disk-usage" in cmd:
+            raise subprocess.TimeoutExpired(cmd, 60)
+        return real(cmd, *args, **kw)
 
-    monkeypatch.setattr(mod, "_git", slow)
+    monkeypatch.setattr(mod.subprocess, "run", slow)
     out = mod.run(salv.cfg, apply=True, now=LATER)
-    assert "TimeoutExpired" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    monkeypatch.undo()
+    assert "timed out" in out["kept"][os.path.realpath(wt)] and wt.exists()
     assert not _salvage_refs(salv)
-
-
-def test_an_estimate_over_the_cap_but_under_the_slack_still_salvages(salv, monkeypatch):
-    # PR #992 round 3 minor: --disk-usage overstated a packed bundle ~11x.
-    wt = _dirty(salv, "dirty")
-    real = mod._git
-
-    def loose(cwd, *args, **kw):
-        if "--disk-usage" in args:
-            return subprocess.CompletedProcess(args, 0, str(3 * 5_000_000), "")   # 3x cap
-        return real(cwd, *args, **kw)
-
-    monkeypatch.setattr(mod, "_git", loose)
-    out = mod.run(salv.cfg, apply=True, now=LATER)
-    assert out["removed"] == [os.path.realpath(wt)]
 
 
 def test_the_next_run_goes_back_to_storage_once_the_write_works(blocked):
@@ -1099,23 +1025,7 @@ def test_a_refused_storage_write_falls_back(salv, monkeypatch, capsys):
     assert "NOT writable: probe write failed" in capsys.readouterr().out
 
 
-def test_the_fallback_estimate_gets_no_slack(blocked, monkeypatch):
-    # major: 10x slack let a 5 GB bundle land on the disk the job protects.
-    wt = _ahead(blocked, "dirty")
-    real = mod._git
-
-    def loose(cwd, *args, **kw):
-        if "--disk-usage" in args:
-            return subprocess.CompletedProcess(args, 0, "2000000", "")   # 2 MB, fallback cap 1
-        return real(cwd, *args, **kw)
-
-    monkeypatch.setattr(mod, "_git", loose)
-    out = mod.run(blocked.cfg, apply=True, now=LATER)
-    assert "this fallback allows" in out["kept"][os.path.realpath(wt)] and wt.exists()
-    assert not _salvage_refs(blocked)
-
-
-def test_an_unreadable_fallback_counts_as_full(blocked):
+def test_a_fallback_that_cannot_be_written_keeps_the_tree_and_the_run_is_red(blocked):
     blocked.fb.mkdir()
     blocked.fb.chmod(0o000)
     wt = _dirty(blocked, "dirty")
@@ -1123,7 +1033,7 @@ def test_an_unreadable_fallback_counts_as_full(blocked):
         out = mod.run(blocked.cfg, apply=True, now=LATER)
     finally:
         blocked.fb.chmod(0o700)
-    assert "is full" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    assert mod.NOWHERE in out["kept"][os.path.realpath(wt)] and wt.exists() and out["blind"]
 
 
 def test_an_os_error_making_the_fallback_leaves_no_orphan_ref(blocked, monkeypatch):
@@ -1448,10 +1358,9 @@ BOUNDED = [
 UNBOUNDED = [
     "git cannot read it: fatal: not a git repository",
     "git cannot read it: its .git file is gone and the folder is still here", f"{mod.ORPHAN}: its git dir /x is gone",
-    f"{mod.ORPHAN}: its git dir /x is gone; not archived: 900 MB, over salvage_max_mb 500",
+    f"{mod.ORPHAN}: its git dir /x is gone; not archived: bundle not verified (x)",
     f"{mod.DIRTY}; salvage excluded by config", mod.DIRTY, mod.NO_PR, mod.DETACHED_LOCAL,
     mod.UNPUSHED, "a copy or a moved tree: git lists it at /x",
-    f"{mod.DIRTY}; not salvageable: changed files are 900 MB, over salvage_max_mb 500",
     "not salvaged: bundle not verified (x)", "remove failed: git refused",
     f"PR #9 merged; {mod.INNER_REPO}: a/.git", f"PR #9 merged; {mod.UNFINISHED}: rebase-merge",
     f"PR #9 merged; {mod.LOST_COMMIT}: 0123456789ab",
@@ -1503,14 +1412,14 @@ def test_every_reason_literal_in_the_source_is_classified():
     assert lits and names and not missing, missing
 
 
-def test_files_that_would_overfill_the_fallback_keep_the_tree_and_the_run_is_red(blocked):
-    # PR #1348 round 1, major: a path once skipped every fallback cap check.
+def test_files_that_would_pass_the_floor_keep_the_tree_and_the_run_is_red(blocked, monkeypatch):
+    # PR #1348 round 1, major: a path once skipped every check of the room left.
     wt = _dirty(blocked, "dirty")
-    blocked.fb.mkdir()
-    (blocked.fb / "old.bundle").write_bytes(b"x" * 999_990)   # under the cap by 10 bytes
+    blocked.cfg["refuse_worktree_below_gb"] = 5
+    monkeypatch.setattr(mod, "free_gb", lambda *_a: 5.0)
     out = mod.run(blocked.cfg, apply=True, now=LATER)
-    assert "would take fallback" in out["kept"][os.path.realpath(wt)] and wt.exists()
-    assert out["blind"] and [p.name for p in blocked.fb.iterdir()] == ["old.bundle"]
+    assert "5 GB floor" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    assert out["blind"] and not blocked.fb.exists()
 
 
 def test_an_alarm_never_names_a_kept_report_it_could_not_write(env, monkeypatch, capsys):
@@ -1572,12 +1481,14 @@ def test_a_dry_run_archives_no_orphan(salv):
     assert not (salv.tmp / "orphans.jsonl").exists()
 
 
-def test_an_orphan_over_the_cap_is_not_archived_and_stays_no_exit(salv):
+def test_an_orphan_that_would_pass_the_floor_is_not_archived(salv, monkeypatch):
     wt = _orphan(salv, "lost")
-    (wt / "big.bin").write_bytes(b"x" * 6_000_000)   # cap is 5 MB
+    salv.cfg["refuse_worktree_below_gb"] = 5
+    monkeypatch.setattr(mod, "free_gb", lambda *_a: 5.0)
     out = mod.run(salv.cfg, apply=True, now=LATER)
     why = out["kept"][os.path.realpath(wt)]
-    assert "not archived" in why and mod.keep_exit(why) is None, why
+    assert "not archived" in why and "5 GB floor" in why, why
+    assert not list(salv.dest.glob("orphan*"))
 
 
 def _locked_dirty(env, name, days_old):

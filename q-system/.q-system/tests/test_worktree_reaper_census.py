@@ -22,7 +22,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_worktree_reaper import (  # noqa: E402,F401
-    LATER, _gh_commit_api, env, git, mod, salv)
+    LATER, _gh_commit_api, _pr, _review_tree, _rows, env, git, mod, salv)
 
 
 def real(p):
@@ -342,15 +342,6 @@ def test_an_ignored_file_with_nowhere_to_be_saved_keeps_the_tree(env):
     (wt / "one.local").write_text("only copy\n")
     out = _run(env)
     assert wt.exists() and mod.NOWHERE in out["kept"][real(wt)]
-
-
-def test_ignored_files_over_the_cap_keep_the_tree(salv):
-    _ignore(salv, "*.local")
-    salv.cfg["salvage_max_mb"] = 0.001
-    wt = salv.make("done", merged=True)
-    (wt / "big.local").write_bytes(b"x" * 5000)
-    out = _run(salv)
-    assert wt.exists() and "over salvage_max_mb" in out["kept"][real(wt)] and _tars(salv.dest) == []
 
 
 def test_a_tar_that_does_not_read_back_keeps_the_tree(salv, monkeypatch):
@@ -939,7 +930,7 @@ def test_every_tree_gets_a_line_that_says_why(salv, capsys):
 
 # ---- The adversarial read of 2026-12-22 on the proof itself ----
 
-@pytest.mark.parametrize("source", ["scratch clone", "origin"])
+@pytest.mark.parametrize("source", ["scratch clone", "origin", "a remote here"])
 def test_a_commit_only_fetch_head_names_keeps_the_tree(salv, source):
     # A fetch from the repo's own remote is no reason to keep: every lane has those lines.
     wt = salv.make("done", merged=True)
@@ -952,6 +943,11 @@ def test_a_commit_only_fetch_head_names_keeps_the_tree(salv, source):
         git(wt, "fetch", "-q", "origin", "side")
         git(salv.tmp / "origin.git", "branch", "-D", "side")   # merged and deleted there
         git(wt, "fetch", "-q", "--prune", "origin", "main", "+refs/heads/side*:refs/remotes/origin/side*")
+    elif source == "a remote here":
+        git(clone, "branch", "-m", "side")
+        git(wt, "remote", "add", "here", str(clone))
+        git(wt, "fetch", "-q", "here", "side")
+        git(wt, "update-ref", "-d", "refs/remotes/here/side")
     else:
         git(wt, "fetch", "-q", str(clone), "HEAD")
     _gh_has_no_commit(salv)
@@ -1163,3 +1159,191 @@ def test_a_repo_without_a_dot_git_name_keeps_the_tree(salv, kind):
     out = _run(salv)
     assert git(away, "status", "--porcelain") == ""
     assert wt.exists() and mod.INNER_REPO in out["kept"][real(wt)]
+
+
+# ---- Held elsewhere means off this machine ----
+#
+# SCAR, 2026-12-23, second review of the janitor's follow-up. `--remotes` counts every ref
+# under refs/remotes, whatever its URL is. A repo cloned from a folder read that folder's
+# own objects as "held by a remote", and the folder went.
+
+def _local_forms(env):
+    """name -> git config args that make origin a place on this machine."""
+    bare, hub = str(env.tmp / "origin.git"), env.tmp / "src" / "github.com" / "acme" / "widget"
+    hub.parent.mkdir(parents=True, exist_ok=True)
+    if not hub.exists():
+        os.symlink(bare, hub)
+    url = "remote.origin.url"
+    return {"path": [(url, bare)], "file url": [(url, "file://" + bare)],
+            "localhost": [(url, "ssh://git@localhost/acme/widget.git")],
+            "loopback": [(url, "git://127.0.0.1/github.com/acme/widget.git")],
+            "folder called github.com": [(url, str(hub))],
+            "insteadOf": [(f"url.{bare}.insteadOf", "git@github.com:acme/widget.git")],
+            "pushurl": [("remote.origin.pushurl", bare)]}
+
+
+def _restores_alone(env, row, commit):
+    """The bundle needs nothing that is only on this machine: an empty repo reads it."""
+    empty = env.tmp / "empty.git"
+    git(env.tmp, "init", "-q", "--bare", str(empty))
+    git(empty, "fetch", "-q", row["bundle"], f"{row['ref']}:refs/heads/back")
+    return git(empty, "rev-parse", "back") == commit
+
+
+@pytest.mark.parametrize("form", ["path", "file url", "localhost", "loopback",
+                                  "folder called github.com", "insteadOf", "pushurl"])
+def test_a_remote_on_this_machine_holds_no_commit(salv, form):
+    wt = salv.make("done", merged=True)
+    head = git(wt, "rev-parse", "HEAD")
+    git(salv.primary, "fetch", "-q", "origin")
+    for key, val in _local_forms(salv)[form]:
+        git(salv.primary, "config", key, val)
+    _gh_has_no_commit(salv)
+    out = _run(salv)
+    assert out["removed"] == [real(wt)], out
+    row = _rows(salv.dest)[-1]
+    assert row["bundle"] and _restores_alone(salv, row, head)
+
+
+@pytest.mark.parametrize("second", ["own name", "writes into origin/"])
+def test_a_second_remote_on_this_machine_holds_no_file(salv, second):
+    """origin is GitHub, and the file is only on a remote that is a folder here."""
+    _ignore(salv, "*.local")
+    wt = salv.make("done", merged=True)
+    side = salv.tmp / "side"
+    git(salv.tmp, "clone", "-q", str(salv.tmp / "origin.git"), str(side))
+    (side / "x.txt").write_text("only on this machine\n")
+    git(side, "add", ".")
+    git(side, "commit", "-qm", "side")
+    git(side, "branch", "-m", "sidework")
+    git(salv.primary, "remote", "add", "here", str(side))
+    if second != "own name":
+        git(salv.primary, "config", "remote.here.fetch", "+refs/heads/*:refs/remotes/origin/*")
+    git(salv.primary, "fetch", "-q", "here")
+    (wt / "x.local").write_text("only on this machine\n")
+    assert _run(salv)["removed"] == [real(wt)]
+    assert len(_tars(salv.dest)) == 1
+
+
+def test_a_repo_that_borrows_objects_proves_nothing(salv):
+    """git clone -s and --reference: the objects its remote refs reach are another folder's."""
+    git(salv.primary, "fetch", "-q", "origin")
+    wt = salv.make("done", merged=True)
+    info = salv.primary / ".git" / "objects" / "info"
+    info.mkdir(exist_ok=True)
+    (info / "alternates").write_text(str(salv.tmp / "origin.git" / "objects") + "\n")
+    _gh_has_no_commit(salv)
+    head = git(wt, "rev-parse", "HEAD")
+    assert _run(salv)["removed"] == [real(wt)]
+    assert _restores_alone(salv, _rows(salv.dest)[-1], head)
+
+
+def test_a_secret_in_a_commit_only_a_local_remote_holds_keeps_the_tree(salv):
+    wt = salv.make("done")
+    (wt / ".env").write_text("TOKEN=made-up\n")
+    git(wt, "add", "-f", ".env")
+    git(wt, "commit", "-qm", "secret")
+    git(wt, "rm", "-q", ".env")
+    git(wt, "commit", "-qm", "only its history has it")
+    git(wt, "push", "-q", "origin", "HEAD:main")
+    git(salv.primary, "config", "remote.origin.url", str(salv.tmp / "origin.git"))
+    out = _run(salv)
+    assert wt.exists() and "secret file" in out["kept"][real(wt)]
+    assert not list(salv.dest.glob("*.bundle"))
+
+
+# ---- The disk floor is the only stop on a save ----
+#
+# Founder, 2026-12-22: no made-up resource limits; the one disk stop is the 5 GB floor.
+# 500 MB for the folder, 500 MB for a save and 50 MB for the files of a tree stopped the
+# cleaning exactly when the disk needed it.
+
+def _internal(salv):
+    """Saves go to the internal folder, as they do while no Storage volume is mounted."""
+    fb = salv.tmp / "fallback"
+    fb.mkdir()
+    salv.cfg.update({"salvage_dir": str(salv.tmp / "not-mounted"), "salvage_fallback_dir": str(fb)})
+    return fb
+
+
+def _sparse(path, nbytes):
+    with open(path, "wb") as fh:
+        fh.truncate(nbytes)
+
+
+def test_a_full_save_folder_does_not_stop_a_save(salv):
+    fb = _internal(salv)
+    _sparse(fb / "old.bundle", 3 * 2**30)
+    wt = salv.make("done")
+    (wt / "new.md").write_text("work\n")
+    assert _run(salv)["removed"] == [real(wt)]
+    assert len(_tars(fb)) == 1 and (fb / "old.bundle").exists()
+
+
+def test_a_big_save_goes_through(salv):
+    fb = _internal(salv)
+    wt = salv.make("done", merged=True)
+    _sparse(wt / "big.bin", 60 * 2**20)
+    assert _run(salv)["removed"] == [real(wt)] and len(_tars(fb)) == 1
+
+
+@pytest.mark.parametrize("free,goes", [(5.0005, False), (5.5, True), (4.9, False)])
+def test_a_save_that_would_pass_the_floor_is_refused_with_the_numbers(salv, monkeypatch, free, goes):
+    fb = _internal(salv)
+    salv.cfg["refuse_worktree_below_gb"] = 5
+    monkeypatch.setattr(mod, "free_gb", lambda *_a: free)
+    wt = salv.make("done", merged=True)
+    _sparse(wt / "big.bin", 20 * 2**20)
+    out = _run(salv)
+    assert wt.exists() is not goes
+    if not goes:
+        why = out["kept"][real(wt)]
+        assert mod.NOWHERE in why and "21.0 MB" in why, why
+        assert f"{free:.2f} GB free" in why and "5 GB floor" in why and "\n" not in why, why
+        assert list(fb.iterdir()) == []
+
+
+def test_a_tree_with_nothing_to_save_goes_under_the_floor(salv, monkeypatch):
+    _internal(salv)
+    salv.cfg["refuse_worktree_below_gb"] = 5
+    monkeypatch.setattr(mod, "free_gb", lambda *_a: 1.0)
+    wt = salv.make("done", merged=True)
+    assert _run(salv)["removed"] == [real(wt)]
+
+
+def test_a_bundle_that_would_pass_the_floor_is_never_written(salv, monkeypatch):
+    fb = _internal(salv)
+    salv.cfg["refuse_worktree_below_gb"] = 5
+    monkeypatch.setattr(mod, "free_gb", lambda *_a: 5.0005)
+    wt = salv.make("heavy")
+    (wt / "blob.bin").write_bytes(os.urandom(2_000_000))
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "big")
+    git(wt, "rm", "-q", "blob.bin")
+    git(wt, "commit", "-qm", "only its history is big")
+    out = _run(salv)
+    assert wt.exists() and "5 GB floor" in out["kept"][real(wt)]
+    assert list(fb.iterdir()) == [] and not git(salv.primary, "for-each-ref", "refs/kipi-salvage")
+
+
+def test_a_pr_ref_written_by_hand_is_no_proof(env):
+    """pr-review-agent.sh writes refs/remotes/pr/<N> itself. GitHub is asked, not the ref."""
+    wt = _review_tree(env, 12)
+    git(env.tmp / "origin.git", "update-ref", "-d", "refs/pull/12/head")
+    env.prs.write_text(json.dumps([_pr(12, "MERGED")]))
+    _gh_has_no_commit(env)
+    out = _run(env)
+    assert wt.exists() and out["kept"][real(wt)] == mod.DETACHED_LOCAL
+
+
+def test_a_save_that_is_there_already_needs_no_room(salv, monkeypatch):
+    fb = _internal(salv)
+    wt = salv.make("done", merged=True)
+    git(wt, "commit", "-q", "--allow-empty", "-m", "only a commit")
+    _gh_has_no_commit(salv)
+    with monkeypatch.context() as m:
+        m.setattr(mod, "remove", lambda *_a, **_k: (False, "refused"))
+        assert _run(salv)["removed"] == [] and len(list(fb.glob("*.bundle"))) == 1
+    salv.cfg["refuse_worktree_below_gb"] = 5
+    monkeypatch.setattr(mod, "free_gb", lambda *_a: 4.0)
+    assert _run(salv)["removed"] == [real(wt)]

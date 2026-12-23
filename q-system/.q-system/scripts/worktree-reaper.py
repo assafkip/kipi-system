@@ -36,10 +36,12 @@ use, and it matches no `salvage_exclude` glob. Its commits go to
 refs/kipi-salvage/<name> and a verified bundle on a second volume, and every file no
 remote holds goes to an archive read back by bytes. A save is never deleted here.
 When salvage_dir fails a 15s write probe (TCC under launchd, ASK-6433) or is not
-mounted, saves go to `salvage_fallback_dir` on the internal disk, capped in
-total at `salvage_fallback_max_mb`; past the cap the tree is kept. To restore: `git
-worktree add <path> <commit>` (fetch the bundle first when there is one), then `python3 -m
-tarfile -e <files_tar> <path>` (macOS tar drops `._` files), then remove what the row
+mounted, saves go to `salvage_fallback_dir` on the internal disk. The one stop on a
+save is the fleet's disk floor, `refuse_worktree_below_gb`: a save that would pass it
+is refused, and one line gives the numbers. "A remote holds it" means GitHub does; a
+remote on this machine holds nothing. To restore: `git worktree add <path> <commit>`
+(fetch the bundle first when there is one), then
+`python3 -m tarfile -e <files_tar> <path>` (macOS tar drops `._` files), then remove what the row
 lists as deleted. Empty folders and macOS resource forks are not saved. The probe
 writes and removes one file even in a dry run, so the dry run reports the
 same target --apply would use.
@@ -689,15 +691,22 @@ def _release_review_claim(lock: str | None) -> None:
         pass
 
 
-def _on_remote_ref(wt: str, head: str) -> bool:
-    """Every commit of HEAD is on some refs/remotes/* ref, so removing a DETACHED
+def _on_remote_ref(wt: str, head: str, repo: "Repo") -> bool:
+    """Every commit of HEAD is on a ref that GitHub gave this repo, so removing a DETACHED
     tree loses none (PR #731 round 1, finding 3). A failed read keeps the tree."""
-    r = _git(wt, "rev-list", "-n", "1", head, "--not", "--remotes")
+    r = _git(wt, "rev-list", "-n", "1", head, "--not", *repo.elsewhere())
     return r.returncode == 0 and not r.stdout.strip()
 
 
+# The whole address, from its first letter. A search for "github.com/" also matched a
+# folder here, ~/src/github.com/acme/widget, and a mirror behind localhost.
+GITHUB_URL = re.compile(
+    r"(?:(?:https?|ssh|git)://(?:[^/@]*@)?(?:www\.|ssh\.)?github\.com(?::[0-9]+)?/"
+    r"|(?:[^/@:]+@)?github\.com:/?)([^/]+/[^/]+?)(?:\.git)?/?", re.IGNORECASE)
+
+
 def _slug(url: str) -> str | None:
-    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", url.strip())
+    m = GITHUB_URL.fullmatch(url.strip())
     return m.group(1) if m else None
 
 
@@ -716,14 +725,57 @@ class Repo:
         self._slug = ""
         self._prs: list[dict] | None = None
         self._looked_up = False
-        self._ctx = None
+        self._elsewhere: list[str] | None = None
+        self._held: set | None = None
+        self.github_urls: set[str] = set()
         self._on_github: dict = {}
 
-    def proof_ctx(self):
-        """One per run, so the list of what this repo's remotes hold is read once."""
-        if self._ctx is None:
-            self._ctx = _ctx(self)
-        return self._ctx
+    def elsewhere(self) -> list[str]:
+        """The refs whose commits are held OFF this machine, as arguments for rev-list.
+        Every question of the kind "does a remote have it" goes through here.
+
+        SCAR, 2026-12-23. The questions said --remotes, which counts any ref under
+        refs/remotes. A repo cloned from a folder read that folder's own objects as held
+        by a remote, and the folder went. So GitHub alone counts, on the address git
+        really uses (`remote -v` applies insteadOf and pushurl: a push writes the ref too).
+        Anything else is on this machine or unknown, and then the work is saved."""
+        if self._elsewhere is None:
+            try:
+                self._elsewhere = self._read_elsewhere()
+            except Keep as exc:
+                print(f"worktree-reaper: remotes of {self.primary} not read, so none counts: {exc}")
+                self._elsewhere = []
+        return self._elsewhere
+
+    def _read_elsewhere(self) -> list[str]:
+        # git clone -s and --reference: the objects can be another folder's, and that
+        # folder can go.
+        if os.path.lexists(os.path.join(self.common_dir, "objects", "info", "alternates")):
+            return []
+        urls: dict[str, list[str]] = {}
+        for row in _git_bytes(self.primary, "remote", "-v").decode("utf-8", "replace").splitlines():
+            name, _tab, rest = row.partition("\t")
+            urls.setdefault(name, []).append(rest.rsplit(" (", 1)[0])
+        github = [n for n, found in urls.items() if all(_slug(u) for u in found)]
+        skip = []
+        for name in urls:
+            if name not in github:
+                # Its fetch line can write anywhere, into another remote's refs too.
+                rows = _git(self.primary, "config", "--get-all", f"remote.{name}.fetch").stdout
+                skip += [f"--exclude=refs/remotes/{name}/*"]
+                skip += [f"--exclude={line.rpartition(':')[2].strip()}" for line in rows.splitlines()]
+        self.github_urls = {_bare_url(u) for n in github for u in urls[n]}
+        # rev-list forgets the excludes after each --glob.
+        return [arg for n in github for arg in (*skip, f"--glob=refs/remotes/{n}/*")]
+
+    def held(self) -> set:
+        """The id of every object those refs reach. Read once per run."""
+        if self._held is None:
+            refs = self.elsewhere()
+            self._held = {bytes.fromhex(i) for i in _git_bytes(
+                self.primary, "rev-list", "--objects", "--no-object-names", *refs)
+                .decode().split()} if refs else set()
+        return self._held
 
     def default_ref(self) -> str | None:
         if self._default is None:
@@ -737,7 +789,9 @@ class Repo:
                     if _git(self.primary, "rev-parse", "--verify", "-q", guess).returncode == 0:
                         ref = guess
                         break
-            self._default = ref
+            # "Already on origin/main" and the base a bundle leaves out both say that
+            # GitHub has it. An origin on this machine does not.
+            self._default = ref if ref and _on_remote_ref(self.primary, ref, self) else ""
         return self._default or None
 
     def slug(self) -> str | None:
@@ -1029,7 +1083,7 @@ def verdict(wt: str, repos: dict, held: frozenset, cfg: dict, now: float) -> tup
         return False, f"PR #{open_[0].get('number')} is open{_open_for(open_[0], now)}"
     # Every tree, not only a review tree: a merged PR says nothing about commits
     # made in the tree after its last push.
-    if not _on_remote_ref(wt, head):
+    if not _on_remote_ref(wt, head, repo):
         on_gh = repo.on_github(head)
         if on_gh is None:
             return False, COMMIT_LOOKUP_FAILED
@@ -1085,10 +1139,6 @@ _PROBE_SRC = ("import os, sys\n"
               "p = os.path.join(sys.argv[1], sys.argv[2])\n"
               "fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)\n"
               "os.write(fd, b'x'); os.fsync(fd); os.close(fd); os.unlink(p)\n")
-# The pre-write estimate counts loose objects and overstated a packed bundle ~11x
-# (PR #992 round 3, minor), so it refuses only far over the cap. The exact cap is
-# the size check after the write.
-ESTIMATE_SLACK = 10
 
 
 def _device(path: str) -> int:
@@ -1264,19 +1314,33 @@ def _storage_target(cfg: dict, wt: str) -> tuple[str | None, str]:
     return dest, ""
 
 
-def _dir_mb(path: str) -> float:
-    """MB of files in path. A missing folder is 0. A folder that cannot be read
-    is infinite, so the fallback cap fails closed (PR #997 round 1)."""
-    total = 0
-    try:
-        for e in os.scandir(path):
-            if e.is_file(follow_symlinks=False):
-                total += e.stat(follow_symlinks=False).st_size
-    except FileNotFoundError:
-        return 0.0
-    except OSError:
-        return float("inf")
-    return total / 1e6
+def _floor_gb(cfg: dict) -> float:
+    """The fleet's one disk stop, read by the script that owns it (worktree-disk-floor.py)."""
+    spec = importlib.util.spec_from_file_location(
+        "worktree_disk_floor_for_reaper", os.path.join(HERE, "worktree-disk-floor.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.floor_of(cfg, types.SimpleNamespace(DEFAULTS=DEFAULTS))[0]
+
+
+def _room(cfg: dict, writes: dict[str, float]) -> None:
+    """Keep when writing these bytes (folder -> bytes) would leave a disk under the floor.
+
+    The only stop on a save. Founder, 2026-12-22: no made-up resource limits. A cap of
+    500 MB on the fallback, on one save, and 50 MB on a tree's files each stopped the
+    cleaning when the disk needed it most. A save is smaller than the tree it lets go."""
+    disks: dict = {}
+    for folder, nbytes in writes.items():
+        while not os.path.exists(folder):
+            folder = os.path.dirname(folder)
+        at, total = disks.get(_device(folder), (folder, 0))
+        disks[_device(folder)] = (at, total + nbytes)
+    floor = _floor_gb(cfg)
+    for folder, nbytes in disks.values():
+        free = free_gb(folder)
+        if nbytes and free - nbytes / 2**30 < floor:
+            raise Keep(f"{NOWHERE}: {nbytes / 1e6:.1f} MB to write, {free:.2f} GB free at "
+                       f"{folder}, and that would pass the {floor:g} GB floor")
 
 
 def _fallback(cfg: dict) -> str | None:
@@ -1286,18 +1350,15 @@ def _fallback(cfg: dict) -> str | None:
 
 def _salvage_target(cfg: dict, wt: str) -> tuple[str | None, str]:
     """The bundle directory, or None and why: salvage_dir when it passes every
-    check, else salvage_fallback_dir while its files stay under
-    salvage_fallback_max_mb. The fallback is on the internal disk on purpose: a
-    small bundle there frees a tree many times its size (ASK-6433)."""
+    check, else salvage_fallback_dir. The fallback is on the internal disk on purpose: a
+    small bundle there frees a tree many times its size (ASK-6433). How much is in it
+    already is no reason to refuse; _room() asks the disk."""
     dest, why = _storage_target(cfg, wt)
     fb = _fallback(cfg)
     if dest is not None or fb is None:
         return dest, why
     if _in_protected_archive(fb):
         return None, f"{why}; salvage_fallback_dir is inside the protected archive"
-    used, cap = _dir_mb(fb), cfg.get("salvage_fallback_max_mb", 500)
-    if used >= cap:
-        return None, f"{why}; fallback {fb} is full ({used:.0f} of {cap} MB)"
     return fb, ""
 
 
@@ -1338,6 +1399,9 @@ def _janitor():
             "disk_janitor_for_reaper", os.path.join(HERE, "disk_janitor.py"))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        # Its limit on one save, 50 MB, kept a tree for ever. This copy is the reaper's
+        # own, and _room() decides here.
+        mod.SAVE_MAX_BYTES = float("inf")
         _JANITOR = mod
     return _JANITOR
 
@@ -1348,8 +1412,8 @@ def _proof_log(rule: str, path: str, action: str, nbytes: int = 0, reason: str =
 
 
 def _ctx(repo: "Repo | None", dest: str | None = None, held_ids: set | None = None):
-    """What disk_janitor.py's proof functions read. Only this repo's remotes count: a
-    copy in another repo would be one more thing to be wrong about."""
+    """What disk_janitor.py's proof functions read. held_ids is always this file's own
+    answer, from Repo.elsewhere(): the janitor's counts a remote on this machine."""
     where = types.SimpleNamespace(_salvage_target=lambda _cfg, _top: (dest, "no save folder"))
     return types.SimpleNamespace(
         home=os.path.expanduser("~"), held_ids=held_ids,
@@ -1424,11 +1488,12 @@ def _wait(gitdir: str | None, seen: dict, cfg: dict, now: float, wait: float) ->
 
 
 def _bare_url(url: str) -> str:
-    return re.sub(r"(?:\.git)?/*$", "", re.sub(r"//[^/@]*@", "//", url.strip()))
+    # FETCH_HEAD drops the user: git@github.com:a/b is written github.com:a/b there.
+    return re.sub(r"(?:\.git)?/*$", "", re.sub(r"^((?:[a-z]+://)?)[^/@:]*(?::[^/@]*)?@", r"\1", url.strip()))
 
 
 def _fetched_elsewhere(line: str, remotes: set[str]) -> bool:
-    """A FETCH_HEAD line whose source is not one of this repo's remotes."""
+    """A FETCH_HEAD line whose source is not this repo's GitHub remote."""
     return _bare_url(line.split("\t")[-1].split(" of ")[-1]) not in remotes
 
 
@@ -1453,9 +1518,8 @@ def _tree_commits(gitdir: str, remotes: set[str]) -> set[str]:
 def _lost_commits(gitdir: str, head: str, repo: "Repo") -> None:
     """Keep when the tree's git folder is the only thing that names some commit: a
     detached commit left behind by a checkout, or the first half of an amend."""
-    rows = _git_bytes(repo.primary, "remote", "-v").decode().splitlines()
-    remotes = {_bare_url(r.split("\t", 1)[1].rsplit(" (", 1)[0]) for r in rows}
-    ids = sorted(_tree_commits(gitdir, remotes))
+    repo.elsewhere()
+    ids = sorted(_tree_commits(gitdir, repo.github_urls))
     if not ids:
         return
     kinds = _git_bytes(repo.primary, "cat-file", "--batch-check",
@@ -1481,16 +1545,16 @@ def _lost_commits(gitdir: str, head: str, repo: "Repo") -> None:
 
 
 def _held_ids(wt: str, repo: "Repo | None", head: str | None, seen: dict) -> set:
-    """The blob ids something other than this tree holds: every remote ref of its repo,
+    """The blob ids something other than this tree holds: every ref GitHub gave its repo,
     HEAD when GitHub serves it, and the main checkout's own files."""
     if repo is None:
         return set()
     dj = _janitor()
-    held = set(dj.held_objects(repo.proof_ctx()))
+    held = set(repo.held())
     # _wt_bail deletes a review tree's local PR ref, and GitHub keeps the PR's head.
-    if head and not _on_remote_ref(wt, head) and repo.on_github(head):
+    if head and not _on_remote_ref(wt, head, repo) and repo.on_github(head):
         held.update(bytes.fromhex(i) for i in _git_bytes(
-            wt, "rev-list", "--objects", "--no-object-names", head, "--not", "--remotes")
+            wt, "rev-list", "--objects", "--no-object-names", head, "--not", *repo.elsewhere())
             .decode().split())
     # The main checkout holds a file only as ANOTHER file. A folder there that links
     # into this tree showed the tree its own bytes.
@@ -1595,8 +1659,8 @@ class Proof:
         self.deleted = _deleted(wt, self.seen)
 
     @property
-    def mb(self) -> float:
-        return sum(self.seen[rel].st_size for rel in self.save) / 1e6
+    def nbytes(self) -> int:
+        return sum(self.seen[rel].st_size for rel in self.save)
 
     def still_true(self, wt: str) -> bool:
         dj = _janitor()
@@ -1618,31 +1682,26 @@ def _git_stamps(gitdir: str) -> list:
     return out
 
 
-def _place(wt: str, cfg: dict, mb: float) -> str:
-    """The folder a save of mb goes to, or Keep. The fallback is on the disk this job
-    protects, so a save there must fit under its cap before it is written."""
+def _place(wt: str, cfg: dict, nbytes: float) -> str:
+    """The folder a save of nbytes goes to, or Keep."""
     if not cfg.get("salvage_dir"):
         raise Keep(f"{NOWHERE}: no salvage_dir")
     dest, why = _salvage_target(cfg, wt)
     if dest is None:
         raise Keep(f"{NOWHERE}: {why}")
-    cap = cfg.get("salvage_max_mb", 500)
-    if mb > cap:
-        raise Keep(f"files to save are {mb:.0f} MB, over salvage_max_mb {cap}")
-    if dest == _fallback(cfg):
-        fcap = cfg.get("salvage_fallback_max_mb", 500)
-        if _dir_mb(dest) + mb > fcap:
-            raise Keep(f"{NOWHERE}: {mb:.0f} MB more would take fallback {dest} over {fcap} MB")
+    _room(cfg, {dest: nbytes})
     return dest
 
 
-def _open_place(wt: str, cfg: dict, mb: float) -> str:
-    dest = _place(wt, cfg, mb)
+def _open_place(wt: str, cfg: dict, nbytes: float) -> str:
+    dest = _place(wt, cfg, nbytes)
     if dest == _fallback(cfg):       # never mkdir under /Volumes (unmount)
         try:
             os.makedirs(dest, exist_ok=True)
         except OSError as exc:
             raise Keep(f"{NOWHERE}: {dest}: {exc}") from exc
+        if not os.access(dest, os.W_OK | os.X_OK):
+            raise Keep(f"{NOWHERE}: {dest} cannot be written")
     return dest
 
 
@@ -1652,7 +1711,7 @@ def _save_files(wt: str, cfg: dict, seen: dict, save: dict, prefix: str) -> str 
     if not save:
         return None
     dj = _janitor()
-    dest = _open_place(wt, cfg, sum(seen[rel].st_size for rel in save) / 1e6)
+    dest = _open_place(wt, cfg, sum(seen[rel].st_size for rel in save))
     try:
         return dj.save_proven(_ctx(None, dest), wt, seen, save, prefix=prefix)
     except dj.Kept as exc:
@@ -1690,14 +1749,14 @@ def _save_commits(wt: str, repo: "Repo", cfg: dict, commit: str) -> tuple[str, s
     # git refuses a ref name with a space, a "~" or a leading dot. The tag keeps it unique.
     base_name = re.sub(r"[^A-Za-z0-9_-]+", "_", os.path.basename(wt))
     name = f"{base_name}-{tag}-{commit[:12]}"
-    _no_secret(wt, commit)
+    _no_secret(wt, repo, commit)
     ref = SALVAGE_REF + name
     there = _git(wt, "rev-parse", "--verify", "-q", ref).stdout.strip()
     if there and there != commit:
         raise Keep(f"{ref} exists already and names another commit")
     fresh = not there
     _git_bytes(wt, "update-ref", ref, commit)
-    if not _git_bytes(wt, "rev-list", "-n", "1", commit, "--not", "--remotes").strip():
+    if not _git_bytes(wt, "rev-list", "-n", "1", commit, "--not", *repo.elsewhere()).strip():
         return ref, None
     base = repo.default_ref()
     skip = ["--not", base] if base else []
@@ -1708,23 +1767,16 @@ def _save_commits(wt: str, repo: "Repo", cfg: dict, commit: str) -> tuple[str, s
         if os.path.exists(bundle):
             _check_bundle(wt, bundle, commit, skip)
             return ref, bundle
-        cap = cfg.get("salvage_max_mb", 500)
-        fb = dest == _fallback(cfg)
-        room = cfg.get("salvage_fallback_max_mb", 500) - _dir_mb(dest) if fb else cap
-        # Estimate first, so an over-cap history is never written at all. The slack is
-        # for Storage only: the fallback is the disk this job protects.
-        est = _git(wt, "rev-list", "--objects", "--disk-usage", commit, *skip, timeout=600)
-        limit = min(room, cap) * 1e6 * (1 if fb else ESTIMATE_SLACK)
-        if est.returncode == 0 and est.stdout.strip().isdigit() and int(est.stdout) > limit:
-            raise Keep(f"unpushed history is {int(est.stdout) / 1e6:.0f} MB, over the "
-                       f"{limit / 1e6:.0f} MB this {'fallback' if fb else 'salvage'} allows")
+        # Asked before a byte is written. The read-back unpacks a second copy in the temp
+        # folder. git's estimate counts loose objects, up to 11 times a packed bundle
+        # (PR #992), so near the floor it can keep a tree one run longer.
+        size = int(_git_bytes(wt, "rev-list", "--objects", "--disk-usage", commit, *skip))
+        _room(cfg, {dest: size, tempfile.gettempdir(): size})
         part = f"{bundle}.{os.getpid()}.part"
         _git_bytes(wt, "bundle", "create", part, ref, *skip)
         with open(part, "rb") as fh:
             os.fsync(fh.fileno())
         _check_bundle(wt, part, commit, skip)
-        if os.path.getsize(part) > min(room, cap) * 1e6:
-            raise Keep(f"bundle over the {min(room, cap):.0f} MB a save may take here")
         os.rename(part, bundle)
         return ref, bundle
     except (Keep, OSError, subprocess.TimeoutExpired) as exc:
@@ -1737,11 +1789,11 @@ def _save_commits(wt: str, repo: "Repo", cfg: dict, commit: str) -> tuple[str, s
         raise Keep(f"bundle not written ({type(exc).__name__})") from exc
 
 
-def _no_secret(wt: str, commit: str) -> None:
+def _no_secret(wt: str, repo: "Repo", commit: str) -> None:
     """Keep when a commit that would go to the bundle holds a secret file, even one that a
     later commit removes."""
     dj = _janitor()
-    out = _git_bytes(wt, "rev-list", "--objects", commit, "--not", "--remotes")
+    out = _git_bytes(wt, "rev-list", "--objects", commit, "--not", *repo.elsewhere())
     for row in out.split(b"\n"):
         name = os.fsdecode(row.partition(b" ")[2])
         if name and dj.is_secret(name):
@@ -1799,7 +1851,7 @@ def save_and_remove(wt: str, repo: "Repo", cfg: dict, proof: Proof, commits: boo
     try:
         fd = _sole(proof.gitdir)
         if proof.save:
-            _open_place(wt, cfg, proof.mb)      # room for the files, before a ref is written
+            _open_place(wt, cfg, proof.nbytes)      # room for the files, before a ref is written
         if proof.staged:
             rec["commit"] = _index_commit(wt, proof.gitdir, proof.head)
         if commits or rec["commit"] != proof.head:
@@ -2180,7 +2232,7 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
                 repo = repos.setdefault(common, Repo(common))
                 proof = Proof(wt, repo, cfg, now, wait)
                 if proof.save:
-                    _place(wt, cfg, proof.mb)
+                    _place(wt, cfg, proof.nbytes)
             except Keep as exc:
                 ok, why = False, f"{why}; {exc}"
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
@@ -2467,7 +2519,7 @@ def salvage_only(wt: str, cfg: dict) -> int:
         held = _held_ids(wt, repo, head, _walk(wt, repo, own_tree=True))
         seen, save = _unheld(wt, repo, held, own_tree=True)
         if save:
-            _open_place(wt, cfg, sum(seen[rel].st_size for rel in save) / 1e6)
+            _open_place(wt, cfg, sum(seen[rel].st_size for rel in save))
         if _staged_only(wt, held, save):
             rec["commit"] = _index_commit(wt, gitdir, head)
         rec["ref"], rec["bundle"] = _save_commits(wt, repo, cfg, rec["commit"])
