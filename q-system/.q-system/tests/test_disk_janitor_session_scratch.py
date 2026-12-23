@@ -2885,6 +2885,43 @@ class PartsBesideASecret(LaneCase):
         self.assertGreater(len(looks), 1)
         self.assertEqual(len(self.left(lane)), 5, log_text(self.e.home))
 
+    def test_work_in_the_folder_above_during_the_run_keeps_what_is_left(self):
+        """A review saw 10 of 10 parts go from under a process that wrote beside them."""
+        for when in ("before the first part", "after the first part"):
+            with self.subTest(when=when):
+                lane = self.lane("work" + when.split()[0])
+                for rel in (".env", "a/f.txt", "b/f.txt", "c/f.txt"):
+                    self.write(os.path.join(lane, rel), b"x")
+                module = self.module("during")
+                name = "take_parts" if when.startswith("before") else "delete_proven"
+                real = getattr(module, name)
+
+                def then_work(*args):
+                    if name == "take_parts":
+                        self.write(os.path.join(lane, "notes.txt"), b"at work")
+                        return real(*args)
+                    out = real(*args)
+                    self.write(os.path.join(lane, "notes.txt"), b"at work")
+                    return out
+                with mock.patch.object(module, name, then_work):
+                    rc, out = self.run_rule(module)
+                self.assertEqual(rc, 0, out)
+                left = [n for n in "abc" if os.path.isdir(os.path.join(lane, n))]
+                self.assertEqual(left, ["a", "b", "c"] if name == "take_parts" else ["b", "c"],
+                                 log_text(self.e.home))
+                self.assertIn("notes.txt was written during this run", log_text(self.e.home))
+
+    def test_our_own_delete_of_a_linked_twin_is_not_work(self):
+        lane = self.lane("twins")
+        for rel in (".env", "a/f.txt", "b/g.txt"):
+            self.write(os.path.join(lane, rel), b"x")
+        os.link(os.path.join(lane, "a", "f.txt"), os.path.join(lane, "c.txt"))
+        os.makedirs(os.path.join(lane, "z"))
+        os.link(os.path.join(lane, "a", "f.txt"), os.path.join(lane, "z", "f.txt"))
+        rc, out = self.run_rule(self.module("twins"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.left(lane), [".env", "c.txt"], log_text(self.e.home))
+
     def test_every_part_of_a_ticket_folder_goes_in_one_run(self):
         """A delete renews the ctime of the folder above. The clock stands one second past
         the rule's day, so that new ctime reads as "put here just now"."""

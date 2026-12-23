@@ -2182,6 +2182,7 @@ class Ctx(Proof):
         self.rules = rules
         self.trigger = trigger                              # "run" | "floor"
         self.now = _now()
+        self.began_ns = time.time_ns()      # the disk's own clock, never JANITOR_NOW
         self.floor_gb = FLOOR_GB
         super(Ctx, self).__init__(_home(), log=self.log)
         self.tmp = os.path.realpath(os.environ.get("JANITOR_TMPBASE") or _darwin_tmp_base())
@@ -2777,6 +2778,21 @@ def expand_parents(ctx, rule):
     return out
 
 
+def _files_under(path):
+    """{file: (inode, size, mtime)}. No ctime: a delete of a file renews it on the hard
+    links that stay, and 27 files in one folder had their second name in another part."""
+    found = {}
+    for root, _, files in os.walk(path, followlinks=False):
+        for name in files:
+            full = os.path.join(root, name)
+            try:
+                st = os.lstat(full)
+            except OSError:
+                continue
+            found[full] = (st.st_ino, st.st_size, st.st_mtime_ns)
+    return found
+
+
 def take_parts(ctx, rule, path):
     """path may go and stays only for a secret file in it: offer each folder in it alone.
 
@@ -2784,26 +2800,40 @@ def take_parts(ctx, rule, path):
     The secret file and the folders above it stay where they are, and nothing opens it.
     Each part goes through consider(), so it has its own age, live check, proof and save.
 
-    released_scratch_gate and session_ended_gate are asked about path again: a command that
-    names the folder above uses this part too. new_copy_gate is not: it reads the ctime of
-    path, and each delete renews that. session_ended_gate is not asked about sub, because it
-    takes the session's name from the folder above."""
+    Work anywhere in the whole folder since the run began keeps what is left of it. The first
+    version looked only inside each part and took 10 of 10 from under a process that wrote
+    beside them (review, 2026-12-23).
+
+    released_scratch_gate is asked about every folder above too: a command that names one uses
+    this part. session_ended_gate is asked only about the whole, whose path has the session's
+    name. new_copy_gate is asked only about the part: each delete renews the ctime above."""
     try:
         children = sorted(os.listdir(path))
     except OSError:
         return
     own = getattr(rule, "own_gate", rule.gate)
+    above = getattr(rule, "above", []) + [path]
+    before = getattr(rule, "before", None)
+    if before is None:
+        before = _files_under(path)
+        # After the picture, so a write before it is seen here and a later one by the gate.
+        late = _written_after(ctx, path, None, ctx.began_ns)
+        if late is not None:
+            _log_kept(ctx, rule, path, Kept("skip-changed", "%s was written during this run" % late))
+            return
 
     def gate(ctx, sub):
-        if own is released_scratch_gate or own is session_ended_gate:
-            verdict = rule.gate(ctx, path)
-            if verdict is not None:
-                return verdict
-        return None if own is None or own is session_ended_gate else own(ctx, sub)
+        for full, now in _files_under(above[0]).items():
+            if before.get(full) != now:
+                return ("skip-changed", "%s was written during this run"
+                        % os.path.relpath(full, above[0]))
+        asked = {released_scratch_gate: above + [sub], session_ended_gate: above[:1],
+                 None: []}.get(own, [sub])
+        return next((v for v in (own(ctx, folder) for folder in asked) if v is not None), None)
 
     part = copy.copy(rule)
     part.kind, part.match = "dir", re.compile("")
-    part.own_gate, part.gate = own, gate
+    part.own_gate, part.gate, part.above, part.before = own, gate, above, before
     for name in children:
         consider(ctx, part, path, os.path.join(path, name))
 
