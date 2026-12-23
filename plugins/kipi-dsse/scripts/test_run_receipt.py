@@ -158,6 +158,16 @@ def test_an_edited_run_receipt_does_not_close(tmp_path):
     assert r.returncode == 2 and "ran" in r.stderr and "run-step" in r.stderr
 
 
+def test_code_committed_after_the_run_needs_a_new_run(tmp_path):
+    repo, deployed, _, env = _world(tmp_path)
+    assert _step(repo, deployed, env).returncode == 0
+    (repo / "README.md").write_text("changed after the run\n")
+    _git(repo, "commit", "-qam", "late change")
+    _ready(repo)
+    r = _issue(repo, "close")
+    assert r.returncode == 2 and "after the run step" in r.stderr, r.stdout + r.stderr
+
+
 def test_mark_cannot_write_the_run_receipt_and_amend_clears_it(tmp_path):
     repo, deployed, _, env = _world(tmp_path)
     r = _issue(repo, "mark", "ran")

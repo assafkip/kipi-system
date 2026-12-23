@@ -32,8 +32,9 @@ def body(root, tree, box, repo, pr, ticket):
     if end == "crash":
         raise RuntimeError("boom")
     if end == "hang":
-        # What a check does: a shell under the runner that keeps writing in the copy.
-        road_walk._run(["bash", "-c", "while mkdir -p $0/late; do sleep 0.1; done", str(tree)], tree)
+        # What a check is: a shell under a shell under the runner, still writing in the copy.
+        loop = "for i in $(seq 300); do mkdir -p $0/late; sleep 0.1; done"
+        road_walk._run(["bash", "-c", "bash -c '" + loop + "' $0 & wait", str(tree)], tree)
     return {{"receipt": "r"}}
 
 road_walk.walk = body
@@ -103,7 +104,7 @@ def test_a_kill_leaves_a_copy_and_the_next_walk_removes_it(world):
     kids = subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()
     p.kill()
     for k in kids:
-        os.kill(int(k), signal.SIGKILL)
+        os.killpg(int(k), signal.SIGKILL)
     p.communicate(timeout=60)
     assert len(copies()[0]) == 1, "the kill was meant to leave a copy"
     q = start("close")

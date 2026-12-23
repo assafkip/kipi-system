@@ -426,3 +426,39 @@ def test_the_observer_still_runs_the_interpreters_own_sitecustomize(tmp_path):
     r = subprocess.run([sys.executable, "-c", "import os; print(os.environ.get('CHAINED'))"],
                        capture_output=True, text=True, env=env)
     assert r.stdout.strip() == "yes", r.stderr
+
+
+# --- subtests: pytest 9 puts "N subtests passed" in its summary (ASK-3829) ----------------
+
+SUBTESTS = ("import importlib.util, unittest\n"
+            "s = importlib.util.spec_from_file_location('tool', 'scripts/tool.py')\n"
+            "tool = importlib.util.module_from_spec(s); s.loader.exec_module(tool)\n\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_a(self):\n        for i in range(3):\n"
+            "            with self.subTest('case', i=i):\n"
+            "                self.assertEqual(tool.answer(), 42)\n"
+            "    def test_b(self):\n        self.assertTrue(tool)\n")
+
+
+def test_a_pytest_summary_with_subtests_is_counted(tmp_path):
+    # "2 passed, 3 subtests passed in 0.00s" was read as no summary at all, so a green check
+    # got no receipt. A subtest is not a test function: 2 ran, not 5.
+    repo = _tool_repo(tmp_path, SUBTESTS, check="python3 -m pytest -q tests/test_tool.py")
+    r = _issue(repo, "verify")
+    assert r.returncode == 0, r.stdout + r.stderr
+    row = json.loads(r.stdout)["defined_vs_ran"][0]
+    assert row["defined"] == 2 and row["ran"] == 2, row
+
+
+def test_a_failing_subtest_shows_a_break(tmp_path):
+    # pytest names it "SUBFAILED[case](i=0) file::Class::test", not "FAILED file::...".
+    repo = _tool_repo(tmp_path, SUBTESTS, check="python3 -m pytest -q tests/test_tool.py")
+    tool = repo / "scripts/tool.py"
+    good = tool.read_text()
+    tool.write_text(good.replace("42", "41"))
+    assert _issue(repo, "mutant", "wrong-answer").returncode == 0
+    tool.write_text(good)
+    r = _issue(repo, "verify")
+    assert r.returncode == 0, r.stdout + r.stderr
+    rows = json.loads(r.stdout)["mutants"]["rows"]
+    assert rows[0]["status"] == "caught" and "tests/test_tool.py::T::test_a" in rows[0]["new_failures"], rows

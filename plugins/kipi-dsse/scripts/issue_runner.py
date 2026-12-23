@@ -1172,7 +1172,8 @@ def _count_defined(path: Path) -> int:
 
 _UNITTEST_RAN = re.compile(r"^Ran (\d+) tests? in ", re.M)
 _UNITTEST_SKIPPED = re.compile(r"skipped=(\d+)")
-_PYTEST_SUMMARY = re.compile(r"^(?:=+ )?((?:\d+ [a-z]+(?:, )?)+) in [\d.]+s", re.M)
+# pytest 9 adds "3 subtests passed" to the line, and one word per count read that as no summary.
+_PYTEST_SUMMARY = re.compile(r"^(?:=+ )?((?:\d+ (?:subtests )?[a-z]+(?:, )?)+) in [\d.]+s", re.M)
 
 
 def _count_ran(stdout: str, stderr: str) -> tuple[int, int] | None:
@@ -1189,7 +1190,7 @@ def _count_ran(stdout: str, stderr: str) -> tuple[int, int] | None:
         return ran - skipped, skipped
     m = _PYTEST_SUMMARY.findall(stdout)
     if m:
-        parts = dict((w, int(n)) for n, w in re.findall(r"(\d+) ([a-z]+)", m[-1]))
+        parts = dict((w, int(n)) for n, w in re.findall(r"(\d+) (?!subtests )([a-z]+)", m[-1]))
         ran = sum(parts.get(k, 0) for k in ("passed", "failed", "error", "errors", "xfailed", "xpassed"))
         return ran, parts.get("skipped", 0)
     return None
@@ -1349,6 +1350,7 @@ def _defined_vs_ran(paths: Paths, command: str, stdout: str, stderr: str,
 MUTANT_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _UNITTEST_FAIL = re.compile(r"^(?:FAIL|ERROR): (.+)$", re.M)
 _PYTEST_FAIL = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
+_PYTEST_SUBFAIL = re.compile(r"^SUBFAILED.*? (\S+::\S+)", re.M)   # SUBFAILED[msg] (i=1) f.py::T::test
 
 
 def _mutant_dir(paths: Paths, issue_id: str) -> Path:
@@ -1371,7 +1373,7 @@ def _failing_tests(stdout: str, stderr: str) -> set[str] | None:
         return None
     if _UNITTEST_RAN.search(stderr):
         return set(_UNITTEST_FAIL.findall(stderr))
-    return set(_PYTEST_FAIL.findall(stdout))
+    return set(_PYTEST_FAIL.findall(stdout)) | set(_PYTEST_SUBFAIL.findall(stdout))
 
 
 def _failures(stdout: str, stderr: str, returncode, own_runner: bool,
@@ -1381,7 +1383,8 @@ def _failures(stdout: str, stderr: str, returncode, own_runner: bool,
     `own_runner`: the check's clean run printed cases and no pytest or unittest count, so its
     FAIL lines are read (contract 3). `reverted`: the runner took the change away itself, so a
     test that stops on the missing file has failed without the change, which is the claim. 15 of
-    the 96 recorded tickets only add files, and pytest prints no count when their import fails.
+    the 96 recorded tickets only add files, and a shell test under `set -e` then stops before it
+    prints a FAIL line.
     A crash in a break typed by hand still shows nothing: it proves the syntax was wrong."""
     got = _shell_cases(stdout, stderr)[1] if own_runner else _failing_tests(stdout, stderr)
     if not got and reverted:

@@ -509,6 +509,16 @@ def test_a_carried_approval_whose_source_did_not_approve_is_refused(tmp_path):
     assert not _state(repo).get("review_completions")
 
 
+def test_an_approval_carried_by_somebody_else_is_refused(tmp_path):
+    # Anyone with write access can post a status that says "carried from".
+    repo = _s_repo(tmp_path)
+    fx = {"head": _head(repo), "comments": {"555": _comment(APPROVE_BODY)},
+          "statuses": {_head(repo): [{**CARRIED, "creator": {"login": "somebody"}}],
+                       "dc67d525e321": [_row("success", "APPROVE", _url(555))]}}
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 2 and "someone other than" in r.stderr, r.stdout + r.stderr
+
+
 def _second_seat(repo, second):
     return {"head": _head(repo),
             "comments": {"555": _comment(APPROVE_BODY), "777": _comment(second)},
@@ -531,6 +541,17 @@ def test_a_second_seat_release_imports_the_held_verdict_and_names_both_seats(tmp
 def test_a_second_seat_that_did_not_approve_is_refused(tmp_path):
     repo = _s_repo(tmp_path)
     r = _import(repo, _env(tmp_path, _second_seat(repo, CHANGES_BODY)))
+    assert r.returncode == 2 and "second seat" in r.stderr, r.stdout + r.stderr
+
+
+def test_a_second_seat_status_that_is_not_success_is_refused(tmp_path):
+    # Its comment approves, and the status on this head does not: the status is what binds.
+    repo = _s_repo(tmp_path)
+    fx = _second_seat(repo, "## Verdict: APPROVE\n\nFindings: 0.\n")
+    for row in fx["statuses"][_head(repo)]:
+        if row["context"] == "kipi/codex-approved":
+            row["state"] = "failure"
+    r = _import(repo, _env(tmp_path, fx))
     assert r.returncode == 2 and "second seat" in r.stderr, r.stdout + r.stderr
 
 
