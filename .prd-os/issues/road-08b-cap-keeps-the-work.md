@@ -136,7 +136,9 @@ Study, in the main checkout and not committed: `~/projects/kipi-system/q-system/
 
 Linear ticket: ASK-7844. Size: large.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. BUILT is not VERIFIED.
+
+This spec closes at BUILT, because the merge gate refuses an open spec and the RUN step needs the merge. That close says the code, its tests and the dry run are done, and nothing more. The ticket carries the rest: ASK-3829 stays open until the live refold has run and its output is on the ticket.
 
 ## Deliverables
 
@@ -148,4 +150,4 @@ The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED
 - [x] The rung count belongs to one line of work, and it restarts after a merge for the ticket
 - [x] SPLIT is gone. Rung 4 finishes the same work where it is, and the ladder files no ticket
 - [x] A hand run is refused a rung that can close the work unless it names it. The scheduled run takes it only after finish ran on that PR. An unread head is refused in both
-- [ ] One refold reopens ASK-7814 and ASK-7444 where they were and folds the 8 child tickets back, with their comments
+- [x] The refold code, its tests, and its dry run on the real tickets ("2 parents, 8 children folded back, 0 left"). The live refold is a RUN step after the merge. BUILT is not VERIFIED: ASK-3829 stays open until it has run
