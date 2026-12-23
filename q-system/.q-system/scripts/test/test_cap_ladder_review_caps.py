@@ -1618,6 +1618,23 @@ def case_tries_used_takes_no_slot() -> None:
                 and f"{first[0]}: over the limit" not in out, (out, rv))
 
 
+def case_tries_used_after_a_taken_slot() -> None:
+    """A head with no tries left takes no slot, so the limit never defers its red row."""
+    first, second = ("ASK-201", 201, "d" * 40, "started"), ("ASK-202", 202, "e" * 40, "started")
+    with tempfile.TemporaryDirectory() as td:
+        env = cap_world(td, [first, second])
+        put_row(env, second[0], {"head_reviews": {
+            f"o/r#{second[1]}@{second[2]}": {"tries": 3, "head": second[2]}}})
+        out = T.ladder(env, "--apply", "--limit", "1")
+        rv = T.log(env, "reviewer")
+        red = [r for r in report_rows(env) if r.get("issue") == second[0] and r.get("red")]
+        T.check("tries used after the slot: the line and red row are the same, never the next-run line",
+                len(rv) == 1 and rv[0]["argv"][:1] == [str(first[1])]
+                and f"{second[0]}: PR #{second[1]}: the review of this head did not land after 3 tries" in out
+                and f"{second[0]}: over the limit" not in out
+                and any(r.get("decision") == "REVIEW" for r in red), (out, rv, red))
+
+
 def case_dead_ticket_order() -> None:
     """A dead ticket closes before review, but only a superseded PR skips the unread guard."""
     head = "f" * 40
@@ -1681,7 +1698,7 @@ def main() -> int:
                   case_live_head_guard_before_close,
                   case_dispute_timeout_and_call_site, case_dispute_histories,
                   case_limit_shares_climbs_and_reviews, case_over_limit_dispute_dry_writes_nothing,
-                  case_tries_used_takes_no_slot, case_dead_ticket_order,
+                  case_tries_used_takes_no_slot, case_tries_used_after_a_taken_slot, case_dead_ticket_order,
                   case_approved_head_no_review):
         case()
     print(f"\n{'FAIL' if T.FAILS else 'PASS'}: {len(T.FAILS)} failed")

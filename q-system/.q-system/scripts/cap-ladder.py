@@ -3018,6 +3018,18 @@ def _raised_since(slug: str, number: int, at: str) -> bool:
     return False
 
 
+def tries_used(row: dict, slug: str, pr: dict | None) -> int:
+    """How many of this head's DELTA_TRIES are used; 0 for no PR or a malformed row."""
+    if not pr:
+        return 0
+    key = f"{slug}#{int(pr['number'])}@{pr.get('headRefOid') or ''}"
+    ent = (row.get("head_reviews") or {}).get(key) or {}
+    try:
+        return int(ent.get("tries", 0) if isinstance(ent, dict) else ent)
+    except (TypeError, ValueError):
+        return 0
+
+
 def unread_head_review(issue: str, pr: dict | None, slug: str, row: dict, apply: bool,
                        tgts: list, report: list, state: dict, sigs: list) -> str:
     """One review of an unread head before any rung; "" when the head is read.
@@ -3034,11 +3046,7 @@ def unread_head_review(issue: str, pr: dict | None, slug: str, row: dict, apply:
         return ""
     n = int(pr["number"])
     key = f"{slug}#{n}@{head}"
-    ent = (row.get("head_reviews") or {}).get(key) or {}
-    try:
-        tries = int(ent.get("tries", 0) if isinstance(ent, dict) else ent)
-    except (TypeError, ValueError):
-        tries = 0
+    tries = tries_used(row, slug, pr)
     if tries >= DELTA_TRIES:
         note = f"the review of this head did not land after {tries} tries"
         if apply:
@@ -4044,7 +4052,8 @@ def main(argv=None) -> int:
                 if not fresh:
                     say(dispute)
                     continue
-                step_apply = args.apply and done + review_starts < args.limit
+                step_apply = args.apply and (tries_used(row, slug, pr) >= DELTA_TRIES
+                                             or done + review_starts < args.limit)
                 before = REVIEW_STARTS
                 unread = unread_head_review(issue, pr, slug, row, step_apply, tgts, report,
                                              state, sigs)
@@ -4056,7 +4065,8 @@ def main(argv=None) -> int:
                 continue
             # UNREAD HEAD NEXT: one review of the head before any rung, and
             # before fleet_hold, which can close the PR.
-            step_apply = args.apply and done + review_starts < args.limit
+            step_apply = args.apply and (tries_used(row, slug, pr) >= DELTA_TRIES
+                                         or done + review_starts < args.limit)
             before = REVIEW_STARTS
             unread = unread_head_review(issue, pr, slug, row, step_apply, tgts, report, state, sigs)
             review_starts += REVIEW_STARTS - before
