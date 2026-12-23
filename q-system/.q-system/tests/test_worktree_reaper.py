@@ -64,6 +64,13 @@ def env(tmp_path, monkeypatch):
     prs.write_text("[]")
     (gh_bin / "gh").write_text(f"#!/bin/sh\ncat '{prs}'\n")
     (gh_bin / "gh").chmod(0o755)
+    # The real lsof, asked about this test run's own processes only. Every run() lists the
+    # open files of the whole machine, 0.3 s and 10,000 paths, and no other process works
+    # in a fixture. That was 150 of the 208 seconds these two files took.
+    lsof = shutil.which("lsof")
+    if lsof:
+        (gh_bin / "lsof").write_text(f'#!/bin/sh\nexec "{lsof}" -g {os.getpgrp()} "$@"\n')
+        (gh_bin / "lsof").chmod(0o755)
     monkeypatch.setenv("PATH", f"{gh_bin}{os.pathsep}{os.environ['PATH']}")
     roots = tmp_path / "wt"
     roots.mkdir()
