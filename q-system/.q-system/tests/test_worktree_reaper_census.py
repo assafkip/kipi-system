@@ -13,6 +13,7 @@ import json
 import os
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -22,7 +23,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_worktree_reaper import (  # noqa: E402,F401
-    LATER, _gh_commit_api, _pr, _review_tree, _rows, env, git, mod, salv)
+    LATER, _gh_commit_api, _gh_serves, _pr, _review_tree, _rows, env, git, mod, salv)
 
 
 def real(p):
@@ -296,7 +297,7 @@ def _tars(folder):
 
 
 def _gh_has_no_commit(env):
-    _gh_commit_api(env, "echo 'gh: No commit found for SHA (HTTP 422)' >&2\nexit 1")
+    _gh_serves(env)
 
 
 @pytest.mark.parametrize("dirty", [False, True])
@@ -782,9 +783,13 @@ def test_a_run_with_a_broken_config_is_red(env, monkeypatch):
     assert mod.main(["--config", str(cfg)]) == 1
 
 
-def test_a_run_with_no_pr_answers_is_red(env, monkeypatch):
+@pytest.mark.parametrize("down", ["all of it", "commit lookups only"])
+def test_a_run_github_answered_nothing_is_red(env, monkeypatch, down):
     env.make("a")
-    (env.tmp / "bin" / "gh").write_text("#!/bin/sh\nexit 1\n")
+    if down == "all of it":
+        (env.tmp / "bin" / "gh").write_text("#!/bin/sh\nexit 1\n")
+    else:
+        _gh_commit_api(env, "exit 1")
     assert _main(env, monkeypatch) == 1
 
 
@@ -889,7 +894,7 @@ def test_a_reflog_commit_github_serves_does_not_keep_the_tree(salv, on_github):
     git(wt, "commit", "-qm", "w")
     sha = git(wt, "rev-parse", "HEAD")
     git(wt, "checkout", "-q", "origin/main")
-    _gh_commit_api(salv, f"echo {sha}\nexit 0") if on_github else _gh_has_no_commit(salv)
+    _gh_serves(salv, sha) if on_github else _gh_has_no_commit(salv)
     out = _run(salv)
     assert wt.exists() is not on_github, out
     assert on_github or mod.LOST_COMMIT in out["kept"][real(wt)]
@@ -950,7 +955,8 @@ def test_a_commit_only_fetch_head_names_keeps_the_tree(salv, source):
         git(wt, "update-ref", "-d", "refs/remotes/here/side")
     else:
         git(wt, "fetch", "-q", str(clone), "HEAD")
-    _gh_has_no_commit(salv)
+    if source != "origin":      # GitHub still serves a merged branch's commits
+        _gh_has_no_commit(salv)
     out = _run(salv)
     if source == "origin":
         assert out["removed"] == [real(wt)], out
@@ -1142,7 +1148,7 @@ def test_a_tree_holding_another_repos_worktree_stays_in_either_order(salv, repo_
     assert holder.exists() is (link == "alive"), "control: a sibling with no repo in it goes"
 
 
-@pytest.mark.parametrize("kind", ["bare", "separate git dir"])
+@pytest.mark.parametrize("kind", ["bare", "bare, objects is a link", "separate git dir"])
 def test_a_repo_without_a_dot_git_name_keeps_the_tree(salv, kind):
     """A bare repo or a separate git dir has no .git name. Its worktree is somewhere else,
     and it is dead the moment this tree goes, whatever the archive holds."""
@@ -1150,15 +1156,19 @@ def test_a_repo_without_a_dot_git_name_keeps_the_tree(salv, kind):
     wt, away = salv.make("done"), salv.tmp / "away"
     store = wt / "scratch" / "store"
     store.parent.mkdir()
-    if kind == "bare":
+    if kind.startswith("bare"):
         git(salv.tmp, "clone", "-q", "--bare", str(salv.tmp / "origin.git"), str(store))
         git(store, "worktree", "add", "-q", "-b", "side", str(away))
+        if kind != "bare":
+            os.rename(store / "objects", salv.tmp / "objects-elsewhere")
+            os.symlink(salv.tmp / "objects-elsewhere", store / "objects")
     else:
         git(salv.tmp, "clone", "-q", "--separate-git-dir", str(store),
             str(salv.tmp / "origin.git"), str(away))
     out = _run(salv)
     assert git(away, "status", "--porcelain") == ""
-    assert wt.exists() and mod.INNER_REPO in out["kept"][real(wt)]
+    why = out["kept"][real(wt)]      # disk_janitor.py may see it first and say INNER_TREE
+    assert wt.exists() and (mod.INNER_REPO in why or mod.INNER_TREE in why)
 
 
 # ---- Held elsewhere means off this machine ----
@@ -1182,6 +1192,9 @@ def _local_forms(env):
             "pushurl": [("remote.origin.pushurl", bare)]}
 
 
+NOT_FOUND = "echo 'gh: Not Found (HTTP 404)' >&2\nexit 1"      # these pushes never reached GitHub
+
+
 def _restores_alone(env, row, commit):
     """The bundle needs nothing that is only on this machine: an empty repo reads it."""
     empty = env.tmp / "empty.git"
@@ -1198,7 +1211,7 @@ def test_a_remote_on_this_machine_holds_no_commit(salv, form):
     git(salv.primary, "fetch", "-q", "origin")
     for key, val in _local_forms(salv)[form]:
         git(salv.primary, "config", key, val)
-    _gh_has_no_commit(salv)
+    _gh_commit_api(salv, NOT_FOUND)
     out = _run(salv)
     assert out["removed"] == [real(wt)], out
     row = _rows(salv.dest)[-1]
@@ -1232,7 +1245,7 @@ def test_a_repo_that_borrows_objects_proves_nothing(salv):
     info = salv.primary / ".git" / "objects" / "info"
     info.mkdir(exist_ok=True)
     (info / "alternates").write_text(str(salv.tmp / "origin.git" / "objects") + "\n")
-    _gh_has_no_commit(salv)
+    _gh_commit_api(salv, NOT_FOUND)
     head = git(wt, "rev-parse", "HEAD")
     assert _run(salv)["removed"] == [real(wt)]
     assert _restores_alone(salv, _rows(salv.dest)[-1], head)
@@ -1347,3 +1360,167 @@ def test_a_save_that_is_there_already_needs_no_room(salv, monkeypatch):
     salv.cfg["refuse_worktree_below_gb"] = 5
     monkeypatch.setattr(mod, "free_gb", lambda *_a: 4.0)
     assert _run(salv)["removed"] == [real(wt)]
+
+
+# ---- The deletion review of 2026-12-23, one test per finding ----
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_a_file_over_100_mb_is_saved(salv, lost):
+    """The janitor gives such a file no id, so its archive never read back as proven."""
+    _ignore(salv, "*.dylib")
+    wt = salv.make("done", merged=True)
+    _sparse(wt / "libbig.dylib", 101 * 2**20)
+    if lost:
+        shutil.rmtree(salv.primary / ".git" / "worktrees" / "done")
+        assert mod.JANITOR_EXIT in _run(salv)["kept"][real(wt)]
+    else:
+        assert _run(salv)["removed"] == [real(wt)] and len(_tars(salv.dest)) == 1
+
+
+@pytest.mark.parametrize("what", ["submodule", "mode"])
+def test_what_is_staged_without_new_bytes_is_saved(salv, what):
+    wt = salv.make("done")
+    git(wt, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},vendor")
+    (wt / ".gitmodules").write_text('[submodule "vendor"]\n\tpath = vendor\n\turl = x\n\tignore = all\n')
+    git(wt, "add", ".gitmodules")
+    git(wt, "commit", "-qm", "submodule")
+    git(wt, "push", "-q", "origin", "HEAD:main")
+    if what == "submodule":
+        git(wt, "update-index", "--cacheinfo", f"160000,{'2' * 40},vendor")
+        want = f"160000 commit {'2' * 40}\tvendor"
+    else:
+        git(wt, "update-index", "--chmod=+x", "a.txt")
+        want = f"100755 blob {git(wt, 'rev-parse', 'HEAD:a.txt')}\ta.txt"
+    assert _run(salv)["removed"] == [real(wt)]
+    row = _rows(salv.dest)[-1]
+    assert want in git(salv.primary, "ls-tree", row["ref"]).splitlines(), row
+
+
+def test_a_ref_that_came_from_a_folder_is_not_githubs(salv):
+    """git clone <folder>, then set-url to GitHub: the address is right and the ref is not."""
+    wt = cut(salv, salv.tmp / "wt" / "det", "--detach")
+    git(wt, "commit", "-q", "--allow-empty", "-m", "GitHub never had this")
+    head = git(wt, "rev-parse", "HEAD")
+    git(salv.primary, "update-ref", "refs/remotes/origin/main", head)
+    assert _run(salv)["removed"] == [real(wt)]
+    assert _restores_alone(salv, _rows(salv.dest)[-1], head)
+
+
+@pytest.mark.parametrize("who", ["another tree", "the main checkout"])
+def test_a_tree_that_another_checkout_links_into_stays(salv, who):
+    _ignore(salv, "node_modules")
+    wt, other = salv.make("done", merged=True), salv.make("live")
+    (wt / "node_modules").mkdir()
+    (wt / "node_modules" / "x.js").write_text("x\n")
+    salv.prs.write_text(json.dumps([{**_pr(7, "OPEN"), "headRefName": "live"}]))
+    user = other if who == "another tree" else salv.primary
+    os.symlink(wt / "node_modules", user / "node_modules")
+    out = _run(salv)
+    assert (user / "node_modules" / "x.js").exists() and mod.LINKED_FROM in out["kept"][real(wt)]
+
+
+def test_a_write_during_the_last_census_keeps_the_tree(salv, monkeypatch):
+    _ignore(salv, "*.local")
+    wt = salv.make("done", merged=True)
+    (wt / "result.local").write_text("old\n")
+    true_census, calls = mod.held_dirs, []
+
+    def census():
+        calls.append(1)
+        if len(calls) == 2:
+            (wt / "result.local").write_text("old, and the new result\n")
+        return true_census()
+
+    monkeypatch.setattr(mod, "held_dirs", census)
+    out = _run(salv)
+    assert len(calls) == 2 and "changed during salvage" in out["kept"][real(wt)]
+
+
+def test_the_documented_restore_brings_back_a_venv(salv):
+    """Absolute links stop `python3 -m tarfile`, and macOS tar drops `._` files."""
+    wt = salv.make("done")
+    (wt / ".venv").mkdir()
+    os.symlink("/usr/bin/true", wt / ".venv" / "python")
+    (wt / "._z").write_text("not a resource fork\n")
+    (wt / "zz.md").write_text("after the link\n")
+    _run(salv)
+    back = salv.tmp / "back"
+    back.mkdir()
+    line = " ".join(re.search(r"`(python3 -c.*?)`", mod.__doc__, re.S).group(1).split())
+    cmd = line.replace("<files_tar>", _rows(salv.dest)[-1]["files_tar"]).replace("<path>", str(back))
+    subprocess.run(cmd, shell=True, check=True)
+    assert os.readlink(back / ".venv" / "python") == "/usr/bin/true"
+    assert (back / "zz.md").exists() and (back / "._z").read_text() == "not a resource fork\n"
+
+
+def test_a_private_ref_to_a_blob_keeps_the_tree(salv):
+    wt = salv.make("done", merged=True)
+    (salv.tmp / "blob").write_text("only here\n")
+    git(wt, "update-ref", "refs/worktree/keep", git(wt, "hash-object", "-w", str(salv.tmp / "blob")))
+    out = _run(salv)
+    assert wt.exists() and mod.LOST_COMMIT in out["kept"][real(wt)]
+
+
+def test_a_sha256_id_is_an_id():
+    assert mod.OBJECT_ID.findall("a" * 64 + " " + "b" * 40) == ["a" * 64, "b" * 40]
+
+
+def test_an_ignored_file_is_saved_by_name_when_history_has_its_bytes(salv):
+    _ignore(salv, "*.local")
+    wt = salv.make("done", merged=True)
+    (wt / "prompt.local").write_text("a\n")            # a.txt in the base commit
+    (salv.primary / "same.local").write_text("twin\n")
+    (wt / "same.local").write_text("twin\n")           # the main checkout has it, by name
+    assert _run(salv)["removed"] == [real(wt)]
+    with tarfile.open(_tars(salv.dest)[0]) as tar:
+        assert tar.getnames() == ["prompt.local"]
+
+
+def test_a_shallow_repo_github_does_not_have_keeps_the_tree(salv):
+    wt = salv.make("done")
+    git(salv.primary, "config", "remote.origin.url", str(salv.tmp / "origin.git"))
+    (salv.primary / ".git" / "shallow").write_text(git(wt, "rev-parse", "HEAD~1") + "\n")
+    out = _run(salv)
+    assert wt.exists() and "shallow" in out["kept"][real(wt)] and list(salv.dest.glob("*.bundle")) == []
+
+
+def test_a_file_dated_in_the_future_does_not_keep_the_tree(salv):
+    wt = salv.make("done", merged=True)
+    os.utime(wt / "a.txt", (LATER + 365 * 86400,) * 2)
+    assert _run(salv)["removed"] == [real(wt)]
+
+
+def test_the_proof_does_not_write_to_the_index(salv):
+    wt = salv.make("done")
+    (wt / "new.md").write_text("work\n")
+    os.utime(wt / "a.txt", (1_000_000_000,) * 2)
+    index = salv.primary / ".git" / "worktrees" / "done" / "index"
+    before = index.read_bytes()
+    mod.run(salv.cfg, apply=False, now=LATER)
+    assert index.read_bytes() == before
+    assert _run(salv)["removed"] == [real(wt)]
+
+
+@pytest.mark.parametrize("answer,goes", [
+    (NOT_FOUND, True),
+    ("echo 'error connecting to api.github.com' >&2\nexit 1", False)])
+def test_when_github_cannot_tell_nothing_goes_unsaved(salv, answer, goes):
+    """It says "not found" for a repo we may not see too: then all of it is saved first."""
+    wt = salv.make("done", merged=True)
+    head = git(wt, "rev-parse", "HEAD")
+    _gh_commit_api(salv, answer)
+    out = _run(salv)
+    if goes:
+        assert out["removed"] == [real(wt)] and _restores_alone(salv, _rows(salv.dest)[-1], head)
+    else:
+        assert wt.exists() and out["kept"][real(wt)] == mod.COMMIT_LOOKUP_FAILED
+
+
+def test_a_replaced_history_does_not_make_a_commit_merged(salv):
+    """git replace --graft: main then reads as if it held this tree's own commit."""
+    wt = salv.make("done")
+    head = git(wt, "rev-parse", "HEAD")
+    git(salv.primary, "replace", "--graft", "origin/main", head)
+    assert git(salv.primary, "merge-base", "origin/main", head) == head
+    assert _run(salv)["removed"] == [real(wt)]
+    assert git(salv.primary, "for-each-ref", "--contains", head, "refs/kipi-salvage/")

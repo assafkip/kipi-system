@@ -149,7 +149,7 @@ def test_squash_merged_pr_removes_a_tree_whose_commits_are_not_on_main(env):
     wt = env.make("feat")
     env.prs.write_text(json.dumps([{"number": 7, "state": "MERGED",
                                     "headRefName": "feat", "headRefOid": "x"}]))
-    _gh_commit_api(env, f"echo {git(wt, 'rev-parse', 'HEAD')}\nexit 0")   # GitHub has the PR's head
+    _gh_serves(env, git(wt, 'rev-parse', 'HEAD'))   # GitHub has the PR's head
     out = mod.run(env.cfg, apply=True, now=LATER)
     assert out["removed"] == [os.path.realpath(wt)]
 
@@ -167,7 +167,7 @@ def test_recently_touched_unmerged_tree_is_kept(env):
     wt = env.make("wip")
     env.prs.write_text(json.dumps([{"number": 7, "state": "CLOSED",
                                     "headRefName": "wip", "headRefOid": "x"}]))
-    _gh_commit_api(env, f"echo {git(wt, 'rev-parse', 'HEAD')}\nexit 0")
+    _gh_serves(env, git(wt, 'rev-parse', 'HEAD'))
     out = mod.run(env.cfg, apply=True, now=time.time())
     assert mod.TOUCHED in out["kept"][os.path.realpath(wt)] and wt.exists()
 
@@ -186,7 +186,7 @@ def test_a_squash_merged_tree_waits_out_its_last_write(env):
     wt = env.make("feat")
     env.prs.write_text(json.dumps([{"number": 7, "state": "MERGED",
                                     "headRefName": "feat", "headRefOid": "x"}]))
-    _gh_commit_api(env, f"echo {git(wt, 'rev-parse', 'HEAD')}\nexit 0")
+    _gh_serves(env, git(wt, 'rev-parse', 'HEAD'))
     now = time.time()
     out = mod.run(env.cfg, apply=True, now=now)
     assert mod.TOUCHED in out["kept"][os.path.realpath(wt)] and wt.exists()
@@ -501,6 +501,14 @@ def _gh_commit_api(env, api_body):
     _gh_says(env, f'if [ "$1" = api ]; then\n{api_body}\nfi\ncat \'{env.prs}\'\n')
 
 
+def _gh_serves(env, *shas):
+    """GitHub as it is: it serves what main holds, and these commits (a PR's head)."""
+    also = " || ".join(["false", *(f'[ "$sha" = {s} ]' for s in shas)])
+    _gh_commit_api(env, f"sha=${{2##*/}}\nif {also} || git -C '{env.tmp / 'origin.git'}' "
+                        "merge-base --is-ancestor $sha main 2>/dev/null; then echo $sha; exit 0; fi\n"
+                        "echo 'gh: No commit found for SHA (HTTP 422)' >&2\nexit 1")
+
+
 def test_a_review_tree_whose_head_is_on_no_remote_ref_is_kept(env):
     # Round 1, finding 3. A detached tree has no branch ref to keep its commits,
     # so "loses no commit" needs HEAD on a remote ref, or on GitHub itself.
@@ -518,7 +526,7 @@ def test_a_bailed_review_tree_whose_head_github_has_is_removed(env):
     # would keep it forever.
     wt = _review_tree(env, 12, fetched=False)
     env.prs.write_text(json.dumps([_pr(12, "MERGED")]))
-    _gh_commit_api(env, f"echo {git(wt, 'rev-parse', 'HEAD')}\nexit 0")
+    _gh_serves(env, git(wt, 'rev-parse', 'HEAD'))
     out = mod.run(env.cfg, apply=True, now=LATER)
     assert out["removed"] == [os.path.realpath(wt)]
 
@@ -1364,6 +1372,7 @@ UNBOUNDED = [
     "not salvaged: bundle not verified (x)", "remove failed: git refused",
     f"PR #9 merged; {mod.INNER_REPO}: a/.git", f"PR #9 merged; {mod.UNFINISHED}: rebase-merge",
     f"PR #9 merged; {mod.LOST_COMMIT}: 0123456789ab",
+    f"PR #9 merged; {mod.LINKED_FROM}: /x/node_modules",
     "PR #9 merged; .env is a secret file no remote holds; it is never archived",
 ]
 

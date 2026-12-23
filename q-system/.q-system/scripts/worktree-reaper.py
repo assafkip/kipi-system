@@ -38,10 +38,12 @@ remote holds goes to an archive read back by bytes. A save is never deleted here
 When salvage_dir fails a 15s write probe (TCC under launchd, ASK-6433) or is not
 mounted, saves go to `salvage_fallback_dir` on the internal disk. The one stop on a
 save is the fleet's disk floor, `refuse_worktree_below_gb`: a save that would pass it
-is refused, and one line gives the numbers. "A remote holds it" means GitHub does; a
-remote on this machine holds nothing. To restore: `git worktree add <path> <commit>`
+is refused, and one line gives the numbers. "Held elsewhere" means GitHub serves the
+commit when asked; a ref or an address on this machine proves nothing. To restore: `git worktree add <path> <commit>`
 (fetch the bundle first when there is one), then
-`python3 -m tarfile -e <files_tar> <path>` (macOS tar drops `._` files), then remove what the row
+`python3 -c "import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2],
+filter='fully_trusted')" <files_tar> <path>` (macOS tar drops `._` files, and
+`python3 -m tarfile` stops at the absolute link in every venv), then remove what the row
 lists as deleted. Empty folders and macOS resource forks are not saved. The probe
 writes and removes one file even in a dry run, so the dry run reports the
 same target --apply would use.
@@ -194,6 +196,7 @@ JANITOR_EXIT = "disk_janitor.py rule reaper-orphans deletes it"
 ORPHAN = "orphaned"
 NO_EXIT = "NO EXIT"
 GONE = "gone before it was read: its owner removed it during this run"
+LINKED_FROM = "a link in another checkout leads into it"
 
 
 def keep_exit(why: str) -> str | None:
@@ -229,8 +232,9 @@ def free_gb(path: str = "/") -> float:
 
 
 def _git(cwd: str, *args: str, timeout: int = 60) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True,
-                          timeout=timeout)
+    # No replace refs: `git replace --graft` can make main look as if it held a commit.
+    return subprocess.run(["git", "--no-replace-objects", "-C", cwd, *args],
+                          capture_output=True, text=True, timeout=timeout)
 
 
 def _note_unread(unread: list[str] | None, path: str) -> None:
@@ -691,13 +695,6 @@ def _release_review_claim(lock: str | None) -> None:
         pass
 
 
-def _on_remote_ref(wt: str, head: str, repo: "Repo") -> bool:
-    """Every commit of HEAD is on a ref that GitHub gave this repo, so removing a DETACHED
-    tree loses none (PR #731 round 1, finding 3). A failed read keeps the tree."""
-    r = _git(wt, "rev-list", "-n", "1", head, "--not", *repo.elsewhere())
-    return r.returncode == 0 and not r.stdout.strip()
-
-
 # The whole address, from its first letter. A search for "github.com/" also matched a
 # folder here, ~/src/github.com/acme/widget, and a mirror behind localhost.
 GITHUB_URL = re.compile(
@@ -725,73 +722,58 @@ class Repo:
         self._slug = ""
         self._prs: list[dict] | None = None
         self._looked_up = False
-        self._elsewhere: list[str] | None = None
         self._held: set | None = None
-        self.github_urls: set[str] = set()
         self._on_github: dict = {}
 
-    def elsewhere(self) -> list[str]:
-        """The refs whose commits are held OFF this machine, as arguments for rev-list.
-        Every question of the kind "does a remote have it" goes through here.
+    def elsewhere(self, *commits: str) -> list[str]:
+        """The commits held OFF this machine: the default branch, and each of `commits`
+        that GitHub serves. Every question of the kind "is it held elsewhere" asks this.
 
-        SCAR, 2026-12-23. The questions said --remotes, which counts any ref under
-        refs/remotes. A repo cloned from a folder read that folder's own objects as held
-        by a remote, and the folder went. So GitHub alone counts, on the address git
-        really uses (`remote -v` applies insteadOf and pushurl: a push writes the ref too).
-        Anything else is on this machine or unknown, and then the work is saved."""
-        if self._elsewhere is None:
-            try:
-                self._elsewhere = self._read_elsewhere()
-            except Keep as exc:
-                print(f"worktree-reaper: remotes of {self.primary} not read, so none counts: {exc}")
-                self._elsewhere = []
-        return self._elsewhere
+        SCAR, 2026-12-23. First the questions said --remotes, and a repo cloned from a
+        folder proved itself. Then they read the remote's address, and `remote set-url`
+        after such a clone passed too. A ref and an address are what this machine says.
+        Only GitHub's own answer about the commit counts. "Not found", which it also says
+        for a repo we may not see, means the work is saved; no answer raises Keep."""
+        base = self.default_ref()
+        found = [_git_bytes(self.primary, "rev-parse", base).decode().strip()] if base else []
+        for sha in commits:
+            if found and _git(self.primary, "merge-base", "--is-ancestor", sha, found[0]).returncode == 0:
+                continue
+            if self.served(sha):
+                found.append(sha)
+        return found
 
-    def _read_elsewhere(self) -> list[str]:
-        # git clone -s and --reference: the objects can be another folder's, and that
-        # folder can go.
-        if os.path.lexists(os.path.join(self.common_dir, "objects", "info", "alternates")):
-            return []
-        urls: dict[str, list[str]] = {}
-        for row in _git_bytes(self.primary, "remote", "-v").decode("utf-8", "replace").splitlines():
-            name, _tab, rest = row.partition("\t")
-            urls.setdefault(name, []).append(rest.rsplit(" (", 1)[0])
-        github = [n for n, found in urls.items() if all(_slug(u) for u in found)]
-        skip = []
-        for name in urls:
-            if name not in github:
-                # Its fetch line can write anywhere, into another remote's refs too.
-                rows = _git(self.primary, "config", "--get-all", f"remote.{name}.fetch").stdout
-                skip += [f"--exclude=refs/remotes/{name}/*"]
-                skip += [f"--exclude={line.rpartition(':')[2].strip()}" for line in rows.splitlines()]
-        self.github_urls = {_bare_url(u) for n in github for u in urls[n]}
-        # rev-list forgets the excludes after each --glob.
-        return [arg for n in github for arg in (*skip, f"--glob=refs/remotes/{n}/*")]
+    def served(self, sha: str) -> bool:
+        """on_github(), where no answer keeps the tree."""
+        told = self.on_github(sha)
+        if told is None:
+            raise Keep(COMMIT_LOOKUP_FAILED)
+        return told
 
     def held(self) -> set:
-        """The id of every object those refs reach. Read once per run."""
+        """The id of every object the default branch reaches. Read once per run."""
         if self._held is None:
-            refs = self.elsewhere()
+            base = self.default_ref()
             self._held = {bytes.fromhex(i) for i in _git_bytes(
-                self.primary, "rev-list", "--objects", "--no-object-names", *refs)
-                .decode().split()} if refs else set()
+                self.primary, "rev-list", "--objects", "--no-object-names", base)
+                .decode().split()} if base else set()
         return self._held
 
     def default_ref(self) -> str | None:
+        """origin's default branch when GitHub serves the commit it is at, else None."""
         if self._default is None:
             # NO FETCH. The first live dry run fetched every repo and one fetch
             # wrote a 2.2 GB pack while the disk had 2 GB free (2026-10-23).
             # A stale origin ref only keeps more trees; the PR lookup covers merges.
             r = _git(self.primary, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
             ref = r.stdout.strip() if r.returncode == 0 else ""
-            if not ref:
-                for guess in ("origin/main", "origin/master"):
-                    if _git(self.primary, "rev-parse", "--verify", "-q", guess).returncode == 0:
-                        ref = guess
-                        break
-            # "Already on origin/main" and the base a bundle leaves out both say that
-            # GitHub has it. An origin on this machine does not.
-            self._default = ref if ref and _on_remote_ref(self.primary, ref, self) else ""
+            tip = ""
+            for guess in ([ref] if ref else ["origin/main", "origin/master"]):
+                tip = _git(self.primary, "rev-parse", "--verify", "-q", guess).stdout.strip()
+                if tip:
+                    ref = guess
+                    break
+            self._default = ref if tip and self.served(tip) else ""
         return self._default or None
 
     def slug(self) -> str | None:
@@ -1068,13 +1050,19 @@ def verdict(wt: str, repos: dict, held: frozenset, cfg: dict, now: float) -> tup
     if _in_use(wt, held):
         return False, "a process is working in it"
     repo = repos.setdefault(common, Repo(common))
-    ref = repo.default_ref()
+    unsure = ""
+    try:
+        ref = repo.default_ref()
+    except Keep as exc:
+        ref, unsure = None, str(exc)
     tail = LITTER_SUFFIX if litter else ""
     if ref and _git(wt, "merge-base", "--is-ancestor", head, ref).returncode == 0:
         return True, f"already on {ref}{tail}"
     mine = _tree_prs(wt, repo, head)
     if mine is None:
         return False, LOOKUP_FAILED
+    if unsure:
+        return False, unsure
     n = repo.review_pr(wt)
     if not mine:
         return False, NO_PR
@@ -1083,12 +1071,11 @@ def verdict(wt: str, repos: dict, held: frozenset, cfg: dict, now: float) -> tup
         return False, f"PR #{open_[0].get('number')} is open{_open_for(open_[0], now)}"
     # Every tree, not only a review tree: a merged PR says nothing about commits
     # made in the tree after its last push.
-    if not _on_remote_ref(wt, head, repo):
-        on_gh = repo.on_github(head)
-        if on_gh is None:
-            return False, COMMIT_LOOKUP_FAILED
-        if not on_gh:
-            return False, DETACHED_LOCAL if n is not None else UNPUSHED
+    on_gh = repo.on_github(head)
+    if on_gh is None:
+        return False, COMMIT_LOOKUP_FAILED
+    if not on_gh:
+        return False, DETACHED_LOCAL if n is not None else UNPUSHED
     p = mine[0]
     return True, f"PR #{p.get('number')} {str(p.get('state')).lower()}{tail}"
 
@@ -1121,8 +1108,8 @@ def remove(wt: str, force: bool = False) -> tuple[bool, str]:
 # bundle on a SECOND volume. Files no remote holds: tree__<path>-<hash>.tar.gz beside it.
 # One row in salvage.jsonl names both, and the tracked files that were deleted.
 # Restore: `git worktree add <path> <commit>`, or from the bundle first
-# `git fetch <bundle> 'refs/kipi-salvage/*:refs/kipi-salvage/*'`. Then
-# `tar -xzf <files_tar> -C <path>`.
+# `git fetch <bundle> 'refs/kipi-salvage/*:refs/kipi-salvage/*'`. Then the files: the
+# command is in this file's header.
 SALVAGE_REF = "refs/kipi-salvage/"
 SALVAGE_LOG = "salvage.jsonl"
 # SCAR, 2026-12-04 (ASK-6433). Under launchd, every `git bundle create` into
@@ -1413,7 +1400,7 @@ def _proof_log(rule: str, path: str, action: str, nbytes: int = 0, reason: str =
 
 def _ctx(repo: "Repo | None", dest: str | None = None, held_ids: set | None = None):
     """What disk_janitor.py's proof functions read. held_ids is always this file's own
-    answer, from Repo.elsewhere(): the janitor's counts a remote on this machine."""
+    answer, from GitHub: the janitor's counts a remote on this machine."""
     where = types.SimpleNamespace(_salvage_target=lambda _cfg, _top: (dest, "no save folder"))
     return types.SimpleNamespace(
         home=os.path.expanduser("~"), held_ids=held_ids,
@@ -1428,7 +1415,7 @@ def _ctx(repo: "Repo | None", dest: str | None = None, held_ids: set | None = No
 GIT_DIR_KNOWN = {"HEAD", "index", "gitdir", "commondir", "locked", "logs", "refs", "info",
                  "ORIG_HEAD", "FETCH_HEAD", "REBASE_HEAD", "COMMIT_EDITMSG", "MERGE_RR",
                  "AUTO_MERGE", "config.worktree", "runner-exclude", "kipi-salvage.index"}
-OBJECT_ID = re.compile(r"\b[0-9a-f]{40}\b")
+OBJECT_ID = re.compile(r"\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b")
 PRS_MAX = 1000          # what one `gh pr list` returns at most
 LOST_TIPS_MAX = 20      # GitHub is asked about at most this many reflog commits per tree
 
@@ -1437,7 +1424,10 @@ def _git_bytes(cwd: str, *args: str, stdin: bytes | None = None, env: dict | Non
                timeout: int = 600) -> bytes:
     """stdout, or Keep. A git call that failed is never an empty answer."""
     try:
-        r = subprocess.run(["git", "--no-replace-objects", "-C", cwd, *args], input=stdin,
+        # No optional locks: `git diff` and `git status` write the index back, and then
+        # the proof failed on its own write.
+        r = subprocess.run(["git", "--no-replace-objects", "--no-optional-locks", "-C", cwd, *args],
+                           input=stdin,
                            env=env, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise Keep(f"check failed (git {args[0]} timed out after {timeout}s)") from None
@@ -1468,9 +1458,25 @@ def _inner_git(seen: dict) -> None:
             raise Keep(f"{INNER_REPO}: {rel}")
         if parts[-1] == "head":
             heads.add(tuple(parts[:-1]))
-        stores.update(tuple(parts[:i]) for i, part in enumerate(parts[:-1]) if part == "objects")
+        stores.update(tuple(parts[:i]) for i, part in enumerate(parts) if part == "objects")
     for where in sorted(heads & stores):
         raise Keep(f"{INNER_REPO}: {os.path.join('.', *where)}")
+
+
+def _linked_from(wt: str, repo: "Repo") -> None:
+    """Keep when the main checkout or another tree of the repo has a link at its top that
+    leads in here. Lanes link node_modules and .venv from a finished tree, and the link
+    was dead after the remove. Links deeper down, and scripts, are not looked for."""
+    here = os.path.realpath(wt)
+    rows = _names(_git_bytes(repo.primary, "worktree", "list", "--porcelain", "-z"))
+    for tree in (row[len("worktree "):] for row in rows if row.startswith("worktree ")):
+        try:
+            links = [e.path for e in os.scandir(tree) if e.is_symlink()]
+        except OSError:
+            continue                    # a tree whose folder is gone links to nothing
+        for link in links:
+            if os.path.realpath(tree) != here and (os.path.realpath(link) + os.sep).startswith(here + os.sep):
+                raise Keep(f"{LINKED_FROM}: {link}")
 
 
 def _wait(gitdir: str | None, seen: dict, cfg: dict, now: float, wait: float) -> None:
@@ -1482,27 +1488,18 @@ def _wait(gitdir: str | None, seen: dict, cfg: dict, now: float, wait: float) ->
         raise Keep(JUST_CUT)
     idle = min([_idle_hours(gitdir, now)] if gitdir else [float("inf")])
     if seen:
-        idle = min(idle, (now - max(max(st.st_mtime, st.st_ctime) for st in seen.values())) / 3600)
+        # A date in the future is no write; it kept a tree for good.
+        idle = min(idle, (now - max(st.st_ctime if st.st_mtime > now else max(st.st_mtime, st.st_ctime)
+                                    for st in seen.values())) / 3600)
     if idle < wait:
         raise Keep(f"{TOUCHED}{max(0.0, idle):.1f}h ago, waits {wait}h")
 
 
-def _bare_url(url: str) -> str:
-    # FETCH_HEAD drops the user: git@github.com:a/b is written github.com:a/b there.
-    return re.sub(r"(?:\.git)?/*$", "", re.sub(r"^((?:[a-z]+://)?)[^/@:]*(?::[^/@]*)?@", r"\1", url.strip()))
-
-
-def _fetched_elsewhere(line: str, remotes: set[str]) -> bool:
-    """A FETCH_HEAD line whose source is not this repo's GitHub remote."""
-    return _bare_url(line.split("\t")[-1].split(" of ")[-1]) not in remotes
-
-
-def _tree_commits(gitdir: str, remotes: set[str]) -> set[str]:
-    """Every commit id the tree's own git folder names: its reflogs, its private refs and
-    its *_HEAD files. What FETCH_HEAD got from this repo's own remote is left out. What it
-    got from a scratch clone counts: that clone can be gone (review of 2026-12-22)."""
+def _tree_commits(gitdir: str) -> set[str]:
+    """Every id the tree's own git folder names: its reflogs, its private refs and its
+    *_HEAD files. FETCH_HEAD counts in full: a scratch clone it read from can be gone
+    (review of 2026-12-22), and GitHub is asked about the rest."""
     ids: set[str] = set()
-    fetched = os.path.join(gitdir, "FETCH_HEAD")
     files = [os.path.join(gitdir, n) for n in os.listdir(gitdir) if n.endswith("_HEAD")]
     for part in ("logs", "refs"):
         for root, _dirs, names in os.walk(os.path.join(gitdir, part)):
@@ -1510,22 +1507,23 @@ def _tree_commits(gitdir: str, remotes: set[str]) -> set[str]:
     for path in files:
         with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                if path != fetched or _fetched_elsewhere(line, remotes):
-                    ids.update(OBJECT_ID.findall(line.split("\t", 1)[0]))
-    return ids - {"0" * 40}
+                ids.update(OBJECT_ID.findall(line.split("\t", 1)[0]))
+    return {i for i in ids if set(i) != {"0"}}
 
 
 def _lost_commits(gitdir: str, head: str, repo: "Repo") -> None:
     """Keep when the tree's git folder is the only thing that names some commit: a
     detached commit left behind by a checkout, or the first half of an amend."""
-    repo.elsewhere()
-    ids = sorted(_tree_commits(gitdir, repo.github_urls))
+    ids = sorted(_tree_commits(gitdir))
     if not ids:
         return
     kinds = _git_bytes(repo.primary, "cat-file", "--batch-check",
                        stdin="\n".join(ids).encode() + b"\n").decode().splitlines()
     if len(kinds) != len(ids):
         raise Keep("check failed (git did not answer for every commit)")
+    loose = [k.split()[0] for k in kinds if k.split()[1] in ("blob", "tree")]
+    if loose:       # a private ref can name a file, and no walk of commits finds it
+        raise Keep(f"{LOST_COMMIT}: {loose[0][:12]}")
     have = [k.split()[0] for k in kinds if k.split()[1] in ("commit", "tag")]
     if not have:
         return
@@ -1537,22 +1535,20 @@ def _lost_commits(gitdir: str, head: str, repo: "Repo") -> None:
     if len(tips) > LOST_TIPS_MAX:
         raise Keep(f"{LOST_COMMIT}: {len(tips)} of them")
     for tip in tips:
-        on_gh = repo.on_github(tip)
-        if on_gh is None:
-            raise Keep(COMMIT_LOOKUP_FAILED)
-        if not on_gh:
+        if not repo.served(tip):
             raise Keep(f"{LOST_COMMIT}: {tip[:12]}")
 
 
-def _held_ids(wt: str, repo: "Repo | None", head: str | None, seen: dict) -> set:
-    """The blob ids something other than this tree holds: every ref GitHub gave its repo,
-    HEAD when GitHub serves it, and the main checkout's own files."""
+def _held_ids(wt: str, repo: "Repo | None", head: str | None, seen: dict) -> tuple[set, dict]:
+    """(ids, twins). The blob ids something other than this tree holds: the default branch
+    and HEAD when GitHub serves them, and the main checkout's own files. twins is
+    {path: id} of the files the main checkout has under the same name."""
+    twins: dict = {}
     if repo is None:
-        return set()
+        return set(), twins
     dj = _janitor()
     held = set(repo.held())
-    # _wt_bail deletes a review tree's local PR ref, and GitHub keeps the PR's head.
-    if head and not _on_remote_ref(wt, head, repo) and repo.on_github(head):
+    if head and head in repo.elsewhere(head):
         held.update(bytes.fromhex(i) for i in _git_bytes(
             wt, "rev-list", "--objects", "--no-object-names", head, "--not", *repo.elsewhere())
             .decode().split())
@@ -1565,10 +1561,11 @@ def _held_ids(wt: str, repo: "Repo | None", head: str | None, seen: dict) -> set
             ts = os.lstat(twin)
             if (stat.S_ISREG(ts.st_mode) and ts.st_size == st.st_size
                     and (ts.st_dev, ts.st_ino) not in mine):
-                held.add(dj.content_id(twin, ts))
+                twins[rel] = dj.content_id(twin, ts)
         except (OSError, dj.Kept):
             continue
-    return held
+    held.update(twins.values())
+    return held, twins
 
 
 def _walk(wt: str, repo: "Repo | None", own_tree: bool) -> dict:
@@ -1584,11 +1581,23 @@ def _walk(wt: str, repo: "Repo | None", own_tree: bool) -> dict:
     return seen
 
 
-def _unheld(wt: str, repo: "Repo | None", held: set, own_tree: bool) -> tuple[dict, dict]:
-    """(seen, save): every file in the tree, and the ones nothing else holds."""
+def _unheld(wt: str, repo: "Repo | None", held: set, twins: dict,
+            own_tree: bool) -> tuple[dict, dict]:
+    """(seen, save): every file in the tree, and the ones to save: what nothing else holds,
+    and what git does not track here. An old commit can hold the bytes of an ignored file
+    under another name, and then nothing said which file it was."""
     dj = _janitor()
     try:
-        seen, save = dj.prove(_ctx(repo, held_ids=held), wt, own_tree=own_tree)
+        seen, save, names = dj.prove_named(_ctx(repo, held_ids=held), wt, own_tree=own_tree)
+        for rel, cid in save.items():
+            if cid is None:     # over 100 MB, so not hashed; the read-back needs the id
+                save[rel] = dj.content_id(os.path.join(wt, rel), seen[rel])
+        if own_tree:
+            tracked = set(_names(_git_bytes(wt, "ls-files", "-z")))
+            for rel, said in names.items():
+                if (OBJECT_ID.fullmatch(said) and rel not in tracked and not dj.is_secret(rel)
+                        and twins.get(rel) != bytes.fromhex(said)):
+                    save[rel] = bytes.fromhex(said)
     except dj.Kept as exc:
         raise Keep(exc.reason) from exc
     _inner_git(seen)
@@ -1597,28 +1606,31 @@ def _unheld(wt: str, repo: "Repo | None", held: set, own_tree: bool) -> tuple[di
     return seen, save
 
 
+def _status(wt: str) -> list[tuple[str, str]]:
+    """(two-letter state, path) of each file that is not as HEAD has it, submodules left out.
+    `git status`, because `git diff` writes the index back even when told to take no lock."""
+    return [(row[:2], row[3:]) for row in _names(_git_bytes(
+        wt, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all",
+        "--ignore-submodules=all"))]
+
+
 def _deleted(wt: str, seen: dict) -> list[str]:
     """Files HEAD has and the tree does not. `ls-files --deleted` missed every `git rm`
     and `git mv`, so a restore brought those files back (review of 2026-12-22)."""
-    return [p for p in _names(_git_bytes(wt, "diff", "--name-only", "-z", "--no-renames",
-                                         "--diff-filter=D", "HEAD")) if p not in seen]
+    return [p for state, p in _status(wt) if "D" in state and state[0] != "A" and p not in seen]
 
 
-def _staged_only(wt: str, held: set, save: dict) -> bool:
-    """True when the index holds a version that is not on disk and on no remote. An index
-    in conflict (a stash pop leaves no MERGE_HEAD) is unfinished work, and it keeps the tree."""
-    here = set(save.values())
-    for row in _git_bytes(wt, "ls-files", "-s", "-z").split(b"\0"):
-        if not row:
-            continue
-        meta, _tab, name = row.partition(b"\t")
-        if meta.split()[2] != b"0":
-            raise Keep(f"{UNFINISHED}: {os.fsdecode(name)} is in conflict")
-        if not row.startswith(b"160000"):
-            blob = bytes.fromhex(row.split()[1].decode())
-            if blob not in held and blob not in here:
-                return True
-    return False
+def _staged(wt: str) -> bool:
+    """True when the index is not HEAD. It used to look for a staged version that nothing
+    else held, so a submodule's new commit and a mode change went with no record (review
+    of 2026-12-23). An index in conflict (a stash pop leaves no MERGE_HEAD) is unfinished
+    work, and it keeps the tree."""
+    torn = _git_bytes(wt, "ls-files", "-u", "-z")
+    if torn:
+        raise Keep(f"{UNFINISHED}: {os.fsdecode(torn.split(bytes(1))[0].partition(bytes([9]))[2])}"
+                   f" is in conflict")
+    return bool(_git_bytes(wt, "diff", "--cached", "--name-only", "-z", "--no-renames",
+                           "--ignore-submodules=none", "HEAD"))
 
 
 class Proof:
@@ -1635,11 +1647,11 @@ class Proof:
         if odd:
             raise Keep(f"{UNFINISHED}: {odd[0]}")
         _lost_commits(self.gitdir, self.head, repo)
-        held = _held_ids(wt, repo, self.head, seen)
-        self.seen, self.save = _unheld(wt, repo, held, own_tree=True)
-        self.staged = _staged_only(wt, held, self.save)
-        self.dirty = bool(_git_bytes(wt, "--no-optional-locks", "status", "--porcelain",
-                                     "--untracked-files=normal").strip())
+        _linked_from(wt, repo)
+        self.seen, self.save = _unheld(wt, repo, *_held_ids(wt, repo, self.head, seen), own_tree=True)
+        self.staged = _staged(wt)
+        self.dirty = bool(_git_bytes(wt, "status", "--porcelain", "--untracked-files=normal",
+                                     "--ignore-submodules=none").strip())
         self.deleted: list[str] = []
         if self.dirty:
             self._changed(wt)
@@ -1648,8 +1660,7 @@ class Proof:
         """Save each changed file even when some remote has the same bytes, so a restore
         puts it back where it was. This only ever adds to what the walk found."""
         dj = _janitor()
-        for rel in (_names(_git_bytes(wt, "diff", "--name-only", "-z", "HEAD"))
-                    + _names(_git_bytes(wt, "ls-files", "-z", "--others", "--exclude-standard"))):
+        for _state, rel in _status(wt):
             st = self.seen.get(rel)
             if st is not None and rel not in self.save and not dj.is_secret(rel):
                 try:
@@ -1739,8 +1750,8 @@ def _index_commit(wt: str, gitdir: str, head: str) -> str:
                       env=dict(os.environ, **fixed)).decode().strip()
 
 
-def _save_commits(wt: str, repo: "Repo", cfg: dict, commit: str) -> tuple[str, str | None]:
-    """(ref, verified bundle). No bundle when every commit is on a remote already.
+def _save_commits(wt: str, repo: "Repo", cfg: dict, commit: str, head: str) -> tuple[str, str | None]:
+    """(ref, verified bundle). No bundle when GitHub serves every commit already.
 
     The bundle leaves out only what the DEFAULT branch has. It used to leave out every
     remote branch, so a bundle cut from a feature branch did not restore once that
@@ -1749,19 +1760,22 @@ def _save_commits(wt: str, repo: "Repo", cfg: dict, commit: str) -> tuple[str, s
     # git refuses a ref name with a space, a "~" or a leading dot. The tag keeps it unique.
     base_name = re.sub(r"[^A-Za-z0-9_-]+", "_", os.path.basename(wt))
     name = f"{base_name}-{tag}-{commit[:12]}"
-    _no_secret(wt, repo, commit)
+    away = repo.elsewhere(head)
+    _no_secret(wt, away, commit)
     ref = SALVAGE_REF + name
     there = _git(wt, "rev-parse", "--verify", "-q", ref).stdout.strip()
     if there and there != commit:
         raise Keep(f"{ref} exists already and names another commit")
     fresh = not there
     _git_bytes(wt, "update-ref", ref, commit)
-    if not _git_bytes(wt, "rev-list", "-n", "1", commit, "--not", *repo.elsewhere()).strip():
+    if not _git_bytes(wt, "rev-list", "-n", "1", commit, "--not", *away).strip():
         return ref, None
     base = repo.default_ref()
     skip = ["--not", base] if base else []
     part = None
     try:
+        if not base and os.path.lexists(os.path.join(repo.common_dir, "shallow")):
+            raise Keep("a shallow repo GitHub does not have; its bundle would not restore alone")
         dest = _open_place(wt, cfg, 0)
         bundle = os.path.join(dest, f"{os.path.basename(repo.primary)}__{name}.bundle")
         if os.path.exists(bundle):
@@ -1789,11 +1803,11 @@ def _save_commits(wt: str, repo: "Repo", cfg: dict, commit: str) -> tuple[str, s
         raise Keep(f"bundle not written ({type(exc).__name__})") from exc
 
 
-def _no_secret(wt: str, repo: "Repo", commit: str) -> None:
+def _no_secret(wt: str, away: list[str], commit: str) -> None:
     """Keep when a commit that would go to the bundle holds a secret file, even one that a
     later commit removes."""
     dj = _janitor()
-    out = _git_bytes(wt, "rev-list", "--objects", commit, "--not", *repo.elsewhere())
+    out = _git_bytes(wt, "rev-list", "--objects", commit, "--not", *away)
     for row in out.split(b"\n"):
         name = os.fsdecode(row.partition(b" ")[2])
         if name and dj.is_secret(name):
@@ -1855,7 +1869,7 @@ def save_and_remove(wt: str, repo: "Repo", cfg: dict, proof: Proof, commits: boo
         if proof.staged:
             rec["commit"] = _index_commit(wt, proof.gitdir, proof.head)
         if commits or rec["commit"] != proof.head:
-            rec["ref"], rec["bundle"] = _save_commits(wt, repo, cfg, rec["commit"])
+            rec["ref"], rec["bundle"] = _save_commits(wt, repo, cfg, rec["commit"], rec["head"])
         rec["files_tar"] = _save_files(wt, cfg, proof.seen, proof.save, "tree")
         rec["deleted"] = proof.deleted
         saved = rec["ref"] or rec["files_tar"] or rec["deleted"]
@@ -1864,8 +1878,9 @@ def save_and_remove(wt: str, repo: "Repo", cfg: dict, proof: Proof, commits: boo
             # Before the remove: a crash inside it still leaves a record.
             if not _log_salvage(rec):
                 raise Keep(f"{NOWHERE}: {SALVAGE_LOG} could not be written")
-        # Last of all, so nothing slow stands between these and the remove: first the walk,
-        # then the 0.2s census, which sees a process that arrived during the walk.
+        # Last of all, so nothing slow stands between these and the remove: the walk, then
+        # the 0.3s census, which sees a process that arrived during the walk, then the walk
+        # again, for a write during the census by a process that has ended.
         if not proof.still_true(wt):
             raise Keep("the tree changed during salvage")
         live = held_dirs()
@@ -1873,6 +1888,8 @@ def save_and_remove(wt: str, repo: "Repo", cfg: dict, proof: Proof, commits: boo
             raise Keep("process census failed")
         if _in_use(wt, live):
             raise Keep("a process is working in it")
+        if not proof.still_true(wt):
+            raise Keep("the tree changed during salvage")
         if unlock:
             _unlock(wt)
         done, err = remove(wt, force=proof.dirty)
@@ -1977,7 +1994,7 @@ def archive_orphan(wt: str, why: str, cfg: dict, held: frozenset, now: float) ->
         fp = tree_fingerprint(real)
         seen = _walk(real, repo, own_tree=False)
         _wait(None, seen, cfg, now, cfg.get("salvage_idle_hours", 72))
-        seen, unheld = _unheld(real, repo, _held_ids(real, repo, None, seen), own_tree=False)
+        seen, unheld = _unheld(real, repo, *_held_ids(real, repo, None, seen), own_tree=False)
         found = _recorded(manifest, real, fp)
         if found == real:
             return f"{why}; archived; {JANITOR_EXIT}"
@@ -2292,9 +2309,11 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
     # and a tree was ready to go with nowhere to put its save.
     asked = [r for r in repos.values() if r._looked_up and r.slug()]
     no_answers = bool(asked) and all(r._prs is None for r in asked)
+    told = [a for r in repos.values() for a in r._on_github.values()]
+    no_answers = no_answers or bool(told) and all(a is None for a in told)
     nowhere = [wt for wt, why in kept if NOWHERE in why]
     if no_answers:
-        print("worktree-reaper: no PR lookup was answered, so this run exits 1")
+        print("worktree-reaper: GitHub answered no lookup, so this run exits 1")
     if nowhere:
         print(f"worktree-reaper: {len(nowhere)} trees had {NOWHERE}, so this run exits 1")
     # A tree the reaper tried and failed to remove still holds its disk, so
@@ -2516,13 +2535,13 @@ def salvage_only(wt: str, cfg: dict) -> int:
         fd = _sole(gitdir)
         repo = Repo(_common_dir(wt))
         rec = _record(wt, repo, cfg, head, time.strftime("%Y%m%dT%H%M%S"))
-        held = _held_ids(wt, repo, head, _walk(wt, repo, own_tree=True))
-        seen, save = _unheld(wt, repo, held, own_tree=True)
+        seen, save = _unheld(wt, repo, *_held_ids(wt, repo, head, _walk(wt, repo, own_tree=True)),
+                             own_tree=True)
         if save:
             _open_place(wt, cfg, sum(seen[rel].st_size for rel in save))
-        if _staged_only(wt, held, save):
+        if _staged(wt):
             rec["commit"] = _index_commit(wt, gitdir, head)
-        rec["ref"], rec["bundle"] = _save_commits(wt, repo, cfg, rec["commit"])
+        rec["ref"], rec["bundle"] = _save_commits(wt, repo, cfg, rec["commit"], rec["head"])
         rec["files_tar"] = _save_files(wt, cfg, seen, save, "tree")
         rec["deleted"] = _deleted(wt, seen)
         rec.update(removed=False, by="linear-worker.sh re-cut")
