@@ -489,5 +489,27 @@ out="$(refusal_fill "$WORK/mut-keep.sh")"
   && ok "N7 a refusal that keeps its repo starts [${out%%|*}] in r3, so case 11 is load-bearing" \
   || bad "N7 the keep-repo mutant behaves like the fix" "[$out]"
 
+# 15. PR #1530 round 1: a run started this tick is in the disk reading once its worktree is
+# there. ASK-1 and ASK-2 have one, ASK-3 has none yet; 3 lanes measured leave 2.
+free_with() {  # free_with <dispatch file>
+  cut_block "$1" '^# --- CAPACITY-LANE:BEGIN' '^# --- CAPACITY-LANE:END ---$' "$WORK/cap.sh"
+  mkdir -p "$WORK/trees/ask-1/.git" "$WORK/trees/ask-2/.git"
+  printf '11\tASK-1\t/r\n12\tASK-2\t/r\n13\tASK-3\t/r\n' > "$WORK/runs.tsv"
+  (
+    export KIPI_LANE_FREE_GB=7.2 KIPI_LANE_FLOOR_GB=6
+    REPO="$ROOT"
+    # shellcheck disable=SC1091
+    . "$WORK/cap.sh"
+    LIVE=3; RESERVED_RUNS=3; LIVE_LEDGER="$WORK/runs.tsv"; LANES_SH="$LANES"
+    KIPI_DISPATCH_TREES="$WORK/trees"; KIPI_DISPATCH_RESERVED_PIDS="11 12 13"
+    capacity_lanes_free
+  )
+}
+out="$(free_with "$DISPATCH")"
+[ "$out" = "2" ] && ok "15 only the started run with no worktree yet is subtracted: 3 measured, 2 free" || bad "15 one of three subtracted" "[$out]"
+grep -v 'starting=$((starting - 1))' "$DISPATCH" > "$WORK/mut-twice.sh"
+out="$(free_with "$WORK/mut-twice.sh")"
+[ "$out" = "0" ] && ok "N11 a count that keeps every started run says $out free, so case 15 is load-bearing" || bad "N11 the double count behaves like the fix" "[$out]"
+
 echo "== $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

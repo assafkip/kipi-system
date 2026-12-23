@@ -1486,9 +1486,10 @@ fi
 #
 # THE LANE COUNT COMES FROM linear-lanes.sh --capacity, never a copy of its
 # formula (disk floor + 0.4 GB a lane). A live run's worktree is already in the
-# disk it reads, so subtracting $LIVE counted every run twice. The runs this tick
-# started have not used their disk yet, so those are subtracted (never more than
-# are live: one that ended at once holds nothing).
+# disk it reads, so subtracting $LIVE counted every run twice. The same goes for a
+# run this tick started once its worktree is there (PR #1530 round 1, major: 3 such
+# runs turned 1 free lane into -2). Only a run with no worktree yet is subtracted
+# (never more than are live: one that ended at once holds nothing).
 # An unreadable answer is 0. Why fail closed: a wrong 0 waits one tick, a wrong
 # large number stacks runs on a machine already struggling (2026-11-08: about 16
 # claude processes pushed swap to 10 GB and filled the disk).
@@ -1499,8 +1500,13 @@ fi
 LANES_SH="${KIPI_DISPATCH_LANES_SH:-$REPO/q-system/.q-system/scripts/linear-lanes.sh}"
 CAPACITY_LANE="${KIPI_DISPATCH_CAPACITY_LANE:-0}"
 capacity_lanes_free() {
-  local cap
+  local cap pid issue
   local starting="${RESERVED_RUNS:-0}"
+  for pid in ${KIPI_DISPATCH_RESERVED_PIDS:-}; do
+    issue="$(awk -F'\t' -v p="$pid" '$1 == p {print tolower($2); exit}' "${LIVE_LEDGER:-/dev/null}" 2>/dev/null)"
+    [ -n "$issue" ] && [ -e "${KIPI_DISPATCH_TREES:-$HOME/.config/kipi/worktrees}/$issue/.git" ] && starting=$((starting - 1))
+  done
+  [ "$starting" -ge 0 ] || starting=0
   [ "$starting" -le "${LIVE:-0}" ] || starting="${LIVE:-0}"
   cap="$(bash "$LANES_SH" --capacity </dev/null 2>/dev/null | tail -1)"
   case "$cap" in ''|*[!0-9]*) cap=0 ;; esac
