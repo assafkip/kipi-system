@@ -2417,5 +2417,11 @@
     "status": "hand-authored",
     "date": "2026-12-23",
     "lesson_id": "run-scoped-test-files-instead-of-the-full-suite"
+  },
+  "hand-a-blocked-branch-delete-is-an-approval-request": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-10-29",
+    "lesson_id": "a-blocked-branch-delete-is-an-approval-request"
   }
 }
