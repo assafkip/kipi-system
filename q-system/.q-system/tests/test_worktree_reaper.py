@@ -72,7 +72,9 @@ def env(tmp_path, monkeypatch):
     # the live report. The default is pointed at tmp here, for every test.
     monkeypatch.setitem(mod.DEFAULTS, "kept_report", str(tmp_path / "kept-default.txt"))
     monkeypatch.setitem(mod.DEFAULTS, "orphan_manifest", str(tmp_path / "orphans.jsonl"))
-    cfg = {"roots": [str(roots / "*")], "min_idle_hours": 6, "alarm_below_gb": 0,
+    # One home for repos and lost folders, all under tmp; no live plist is read.
+    cfg = {"repo_homes": [str(tmp_path)], "lost_homes": [str(tmp_path)], "pinned": [],
+           "launch_agents": str(tmp_path / "LaunchAgents"), "min_idle_hours": 6, "alarm_below_gb": 0,
            "refuse_worktree_below_gb": 0, "orphan_manifest": str(tmp_path / "orphans.jsonl"),
            "lock_stale_days": 14}
 
@@ -130,6 +132,7 @@ def test_squash_merged_pr_removes_a_tree_whose_commits_are_not_on_main(env):
     wt = env.make("feat")
     env.prs.write_text(json.dumps([{"number": 7, "state": "MERGED",
                                     "headRefName": "feat", "headRefOid": "x"}]))
+    _gh_commit_api(env, f"echo {git(wt, 'rev-parse', 'HEAD')}\nexit 0")   # GitHub has the PR's head
     out = mod.run(env.cfg, apply=True, now=LATER)
     assert out["removed"] == [os.path.realpath(wt)]
 
@@ -162,6 +165,7 @@ def test_recently_touched_squash_merged_tree_is_removed(env):
     wt = env.make("feat")
     env.prs.write_text(json.dumps([{"number": 7, "state": "MERGED",
                                     "headRefName": "feat", "headRefOid": "x"}]))
+    _gh_commit_api(env, f"echo {git(wt, 'rev-parse', 'HEAD')}\nexit 0")
     out = mod.run(env.cfg, apply=True, now=time.time())
     assert out["removed"] == [os.path.realpath(wt)]
 
@@ -200,13 +204,12 @@ def test_the_status_check_does_not_make_an_idle_tree_look_touched(env):
     "~/projects/_runners/kipi-accountant-main",
     "~/.local/state/kipi/jobs/com.alice.cua-leads-sweep/Alice",
 ])
-def test_shipped_roots_never_reach_the_fleets_own_checkouts(machine_checkout):
+def test_shipped_config_pins_the_fleets_own_checkouts(machine_checkout):
     # These are detached at origin/main, so "already on main" would remove them.
-    # Only the roots keep them out; this pins that the roots do.
-    import fnmatch
-    path = os.path.expanduser(machine_checkout)
-    roots = [os.path.expanduser(r) for r in mod.load_config()["roots"]]
-    assert not any(fnmatch.fnmatch(path, r) for r in roots)
+    # Until 2026-12-22 only a missing glob kept them out. The census sees every
+    # tree, so the pin is written down and this holds it.
+    why = mod.pinned_why(os.path.expanduser(machine_checkout), mod.load_config(), "")
+    assert why, machine_checkout
 
 
 def test_locked_tree_is_kept(env):
@@ -248,7 +251,7 @@ def test_failed_process_census_removes_nothing(env, monkeypatch):
 def test_a_primary_checkout_under_a_root_is_never_a_candidate(env):
     subprocess.run(["git", "clone", "-q", str(env.primary), str(env.roots / "clone")],
                    check=True)
-    assert mod.candidates(env.cfg["roots"]) == []
+    assert mod.candidates(env.cfg) == []
 
 
 def _alarm_lines(capsys):
@@ -335,7 +338,8 @@ def test_guard_refuses_a_new_worktree_only_under_the_floor(tmp_path, payload, fl
 
 def test_shipped_config_and_job_are_wired():
     cfg = mod.load_config()
-    assert cfg["roots"] and cfg["refuse_worktree_below_gb"] < cfg["alarm_below_gb"]
+    assert cfg["repo_homes"] and cfg["lost_homes"] and cfg["pinned"]
+    assert cfg["refuse_worktree_below_gb"] < cfg["alarm_below_gb"]
     plist = open(os.path.join(SCRIPTS, "com.kipi.worktree-reaper.plist")).read()
     assert "scripts/worktree-reaper.py" in plist and "<string>--apply</string>" in plist
     # Both files: kipi update builds every instance's settings from the template
@@ -378,8 +382,6 @@ def _review_tree(env, n, key="acme_widget", fetched=True):
     refs/remotes/pr/<N>, as review_worktree does (pr-review-agent.sh update-ref)."""
     root = env.tmp / "review-trees"
     root.mkdir(exist_ok=True)
-    if str(root / "*") not in env.cfg["roots"]:
-        env.cfg["roots"].append(str(root / "*"))
     wt = root / f"{key}__pr-{n}"
     git(env.primary, "worktree", "add", "-q", "--detach", str(wt), "origin/main")
     (wt / "reviewed.txt").write_text(str(n))
@@ -601,14 +603,10 @@ def test_a_review_arriving_after_the_reaper_claim_is_turned_away(env, monkeypatc
     "/private/tmp/claude-501/s/314321907541/chief-main",
     "/private/var/folders/th/ty0kb7r56d/T/opencode/ask7467-base",
 ])
-def test_every_layout_agents_cut_trees_in_is_a_root(layout):
-    # ASK-4650: the census found 6 clean merged trees under these three layouts that
-    # no root named, so the daily reaper never saw them and they sat for days.
-    import fnmatch
-    path = os.path.expanduser(layout)
-    roots = [os.path.expanduser(r) for r in mod.load_config()["roots"]]
-    # candidates() uses glob, where * never crosses a slash; fnmatch's does. Match depth too.
-    assert any(fnmatch.fnmatch(path, r) and path.count("/") == r.count("/") for r in roots)
+def test_no_layout_agents_cut_trees_in_is_pinned(layout):
+    # ASK-7790: this list was once the roots' own test. The census needs no layout;
+    # what must hold is that the pin list never swallows an agent's tree.
+    assert mod.pinned_why(os.path.expanduser(layout), mod.load_config(), "") is None
 
 
 # ---- Salvage (ASK-6174) ----------------------------------------------------------
@@ -781,7 +779,6 @@ def test_same_basename_in_two_roots_gets_two_copies(salv):
     # blocker 1: one name for both trees overwrote the first tree's only copies.
     other = salv.tmp / "wt2"
     other.mkdir()
-    salv.cfg["roots"].append(str(other / "*"))
     a = _dirty(salv, "dirty")
     b = other / "dirty"
     git(salv.primary, "worktree", "add", "-q", "-b", "dirty2", str(b), "origin/main")
@@ -877,7 +874,7 @@ def test_an_exception_in_one_salvage_does_not_end_the_pass(salv, monkeypatch):
     # major 3: it escaped, and the summary line and the disk alarm never ran.
     wt = _dirty(salv, "dirty")
 
-    def boom(tree, cfg):
+    def boom(tree, cfg, **_k):
         raise OSError("disk full")
 
     monkeypatch.setattr(mod, "salvage_and_remove", boom)
@@ -1407,7 +1404,8 @@ def test_an_open_pr_keep_shows_how_long_it_has_been_open(env):
 BOUNDED = [
     "touched 1.0h ago", "PR #9 is open", "PR #9 is open, open 5.0d", mod.LOCK_HELD,
     "a process is working in it", mod.LOOKUP_FAILED, mod.COMMIT_LOOKUP_FAILED,
-    "process census failed", "check failed (boom)",
+    "process census failed", "check failed (boom)", "launchd plists could not be read",
+    "cut recently and not committed to yet",
     f"{mod.DIRTY}; work touched 1.0h ago, salvage waits 2h",
     f"{mod.DIRTY}; a PR for it is open", f"{mod.DIRTY}; locked or in use",
     "review lock could not be taken (mutex busy)", "locked",
@@ -1415,12 +1413,14 @@ BOUNDED = [
     f"{mod.ORPHAN}: its git dir /x is gone; archived to /s/o.tgz; {mod.JANITOR_EXIT}",
     "the tree changed during salvage (saved on refs/kipi-salvage/x)", mod.GONE,
     f"{mod.DIRTY}; salvage check failed (boom)",
+    f"PR #9 merged; {mod.INNER_TREE}: /x/y",
 ]
 UNBOUNDED = [
     "git cannot read it: fatal: not a git repository",
     "git cannot read it: its .git file is gone and the folder is still here", f"{mod.ORPHAN}: its git dir /x is gone",
     f"{mod.ORPHAN}: its git dir /x is gone; not archived: 900 MB, over salvage_max_mb 500",
     f"{mod.DIRTY}; salvage excluded by config", mod.DIRTY, mod.NO_PR, mod.DETACHED_LOCAL,
+    mod.UNPUSHED, "a copy or a moved tree: git lists it at /x",
     f"{mod.DIRTY}; not salvageable: changed files are 900 MB, over salvage_max_mb 500",
     "not salvaged: bundle not verified (x)", "remove failed: git refused",
 ]
@@ -1524,7 +1524,7 @@ def _orphan(env, name):
     return wt
 
 
-def test_an_orphan_is_archived_recorded_and_handed_to_the_janitor(salv):
+def test_an_orphan_is_archived_recorded_and_handed_to_the_janitor(salv, tmp_path_factory):
     wt = _orphan(salv, "lost")
     (wt / "work.txt").write_text("only copy\n")
     out = mod.run(salv.cfg, apply=True, now=LATER)
@@ -1533,8 +1533,7 @@ def test_an_orphan_is_archived_recorded_and_handed_to_the_janitor(salv):
     assert mod.keep_exit(why)
     rec = json.loads((salv.tmp / "orphans.jsonl").read_text().splitlines()[0])
     assert rec["tree"] == os.path.realpath(wt) and rec["verified"] is True
-    back = salv.tmp / "back"
-    back.mkdir()
+    back = tmp_path_factory.mktemp("back")   # outside lost_homes, or the copy is a second lost tree
     subprocess.run(["tar", "-xzf", rec["tar"], "-C", str(back)], check=True)
     assert (back / "lost" / "work.txt").read_text() == "only copy\n"
     assert wt.exists()   # the reaper never deletes a folder itself
@@ -1653,7 +1652,7 @@ def test_a_tree_removed_by_its_owner_after_listing_is_gone_not_no_exit(env, monk
     wt = env.make("done", merged=True)
     real = os.path.realpath(wt)
     git(env.primary, "worktree", "remove", "--force", str(wt))   # its owner removes it
-    monkeypatch.setattr(mod, "candidates", lambda roots: [real])  # listed before that
+    monkeypatch.setattr(mod, "candidates", lambda cfg, unread=None: [real])  # listed before that
     out = mod.run(env.cfg, apply=True, now=LATER)
     printed = capsys.readouterr().out
     assert real not in out["kept"] and out["gone"] == [real]
@@ -1668,7 +1667,7 @@ def test_a_half_removed_tree_still_on_disk_stays_reported(env, monkeypatch):
     real = os.path.realpath(wt)
     (wt / "leftover").write_text("unfinished removal\n")
     (wt / ".git").unlink()
-    monkeypatch.setattr(mod, "candidates", lambda roots: [real])
+    monkeypatch.setattr(mod, "candidates", lambda cfg, unread=None: [real])
     out = mod.run(env.cfg, apply=True, now=LATER)
     why = out["kept"][real]
     assert out["gone"] == [] and why.startswith("git cannot read it: ") and mod.keep_exit(why) is None
