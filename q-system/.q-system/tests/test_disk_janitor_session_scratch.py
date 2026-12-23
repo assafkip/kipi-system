@@ -1023,6 +1023,22 @@ class SharedTemp(unittest.TestCase):
         self.assertEqual(read_salvage(self.e.home)["pkg/__pycache__/mod.cpython-39.pyc"],
                          header + b"bytecode")
 
+    def test_a_large_file_in_a_save_is_read_back_in_pieces(self):
+        # 400 MB in one save took 1136 MB of memory (review of PR 1505).
+        import tracemalloc
+        module = _load("janitor_readback_pieces", SCRIPT)
+        big = os.path.join(self.e.home, "big")
+        with open(big, "wb") as fh:
+            fh.truncate(40 << 20)
+        tar = os.path.join(self.e.home, "s.tar.gz")
+        with tarfile.open(tar, "w:gz") as tf:
+            tf.add(big, arcname="big")
+        want = module.content_id(big, os.lstat(big))
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        self.assertEqual(module._tar_readback(tar), {"big": want})
+        self.assertLess(tracemalloc.get_traced_memory()[1], 10 << 20)
+
     def test_a_fifo_named_like_a_pyc_does_not_hang_the_run(self):
         d = os.path.join(self.e.systmp, "ask7790-pyc-fifo")
         os.makedirs(os.path.join(d, "__pycache__"))

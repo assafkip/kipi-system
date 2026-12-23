@@ -1146,6 +1146,16 @@ def _blob_id(data):
     return hashlib.sha1(b"blob %d\0" % len(data) + data).digest()
 
 
+def _stream_id(fh, size):
+    """The git blob id of an open file of `size` bytes, or None when it holds another
+    number of bytes. In pieces: a save may hold a file larger than the free memory."""
+    digest, read = hashlib.sha1(b"blob %d\0" % size), 0
+    for chunk in iter(lambda: fh.read(1 << 20), b""):
+        digest.update(chunk)
+        read += len(chunk)
+    return digest.digest() if read == size else None
+
+
 def content_id(full, st):
     """The git blob id of one entry: streamed bytes for a file, target text for a
     symlink, None for anything else. A file that changes size while it is read is
@@ -1157,20 +1167,14 @@ def content_id(full, st):
             raise Kept("skip-unreadable", "cannot read link %s: %s" % (full, e))
     if not stat.S_ISREG(st.st_mode):
         return None
-    size = 0
-    digest = hashlib.sha1(b"blob %d\0" % st.st_size)
     try:
         with open(full, "rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                digest.update(chunk)
-                size += len(chunk)
-        if size != st.st_size:
-            raise Kept("skip-changed", "%s changed while it was read" % full)
-        return digest.digest()
-    except Kept:
-        raise
+            cid = _stream_id(fh, st.st_size)
     except OSError as e:
         raise Kept("skip-unreadable", "cannot read %s: %s" % (full, e))
+    if cid is None:
+        raise Kept("skip-changed", "%s changed while it was read" % full)
+    return cid
 
 
 def _fleet_repos(ctx):
@@ -1407,8 +1411,7 @@ def _tar_readback(path):
     with tarfile.open(path, "r:gz") as tf:
         for member in tf.getmembers():
             if member.isfile():
-                fh = tf.extractfile(member)
-                out[member.name] = _blob_id(fh.read() if fh is not None else b"")
+                out[member.name] = _stream_id(tf.extractfile(member), member.size)
             elif member.issym():
                 out[member.name] = _blob_id(os.fsencode(member.linkname))
             else:
