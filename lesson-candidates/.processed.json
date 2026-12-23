@@ -2423,5 +2423,11 @@
     "status": "hand-authored",
     "date": "2026-10-29",
     "lesson_id": "a-blocked-branch-delete-is-an-approval-request"
+  },
+  "hand-do-not-end-a-turn-while-a-background-job-is-running": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-11-07",
+    "lesson_id": "do-not-end-a-turn-while-a-background-job-is-running"
   }
 }
