@@ -483,23 +483,37 @@ def keep_copy(target: dict, rel: str, data: bytes) -> Path:
     return f
 
 
-def level(target: dict, path: str, rels: list[str]) -> tuple[list[str], str]:
-    """(paths that still hold, a note for the detail). Nothing is touched while one path
-    still holds: a tree that is not going to move is left as it is."""
+def split_dirt(path: str, rels: list[str]) -> tuple[list[str], list[str], str]:
+    """(paths that hold, the gate's own reverts, a note for a hold). Touches nothing: a tree
+    that is not going to move is left as it is."""
     ours = [r for r in rels if is_gate_revert(path, r)]
-    left = [r for r in rels if r not in ours]
+    note = f"; {', '.join(ours)} is the rule gate's own revert and does not hold" if ours else ""
+    return [r for r in rels if r not in ours], ours, note
+
+
+def level(target: dict, path: str, ours: list[str], ref: str) -> str:
+    """Take the gate's reverts out of the move's way, right before the move.
+
+    STAGED AT THE TARGET'S VERSION, NOT RESTORED TO HEAD. The first deployed run (2026-12-22
+    17:56:18) restored HEAD's text, a session's tool call made the gate revert it in the same
+    second, and git refused. When the index already holds the target's version git leaves
+    the working copy alone, so what the gate writes mid-move no longer matters."""
     if not ours:
-        return left, ""
-    if left:
-        return left, f"; {', '.join(ours)} is the rule gate's own revert and does not hold"
+        return ""
     for r in ours:
         now = _bytes(Path(path) / r)
         if now is not None:
             keep_copy(target, r, now)
-        if git(path, "checkout", "-q", "HEAD", "--", r).returncode != 0:
-            return [r], ""
-    return [], (f"; levelled {', '.join(ours)}, which the rule gate had reverted "
-                f"(copy in {STATE_DIR / 'levelled'})")
+        if git(path, "checkout", "-q", ref, "--", r).returncode != 0:  # the target drops it
+            git(path, "checkout", "-q", "HEAD", "--", r)
+    return (f"; levelled {', '.join(ours)}, which the rule gate had reverted "
+            f"(copy in {STATE_DIR / 'levelled'})")
+
+
+def unlevel(path: str, ours: list[str]) -> None:
+    """The move was refused: leave nothing staged."""
+    for r in ours:
+        git(path, "checkout", "-q", "HEAD", "--", r)
 
 
 # The row kipi-new-instance.sh appends, key for key.
@@ -629,7 +643,7 @@ def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
     dirty += [p for p in a.stdout.split("\0") if p and os.path.lexists(os.path.join(path, p))]
     # A path main deletes is in `changed` (diff lists D). Dirty here means a live job still
     # writes it: the old UNTRACK_KEEPS_LOCAL case, now a hold, never an untrack-in-place.
-    hits, note = level(target, path, overlap(changed, dirty))
+    hits, ours, note = split_dirt(path, overlap(changed, dirty))
     if hits:
         return outcome(target, "dirty-overlap",
                        f"{behind} behind {ref}, not merged: the merge changes {len(hits)} path(s) "
@@ -638,6 +652,9 @@ def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
     if marker is None:
         return outcome(target, "busy", "kipi-update.sh's run marker was taken at the same moment")
     try:
+        # HEAD here, not ref: a true merge refuses any staged change. So a tool call in this
+        # instant can still refuse it, and the next tick tries again.
+        note = level(target, path, ours, "HEAD")
         r = git(path, *attrs, "merge", "--no-edit", "-q", ref, timeout=300)
     finally:
         release_marker(marker)
@@ -687,13 +704,15 @@ def detach_follow(target: dict, path: str, ref: str, behind: int) -> str:
     ops = [m for m in GIT_OPS if (gitdir / m).exists()]
     if ops:
         return outcome(target, "busy", f"{', '.join(ops)} present; a git operation is in flight")
-    dirt, note = level(target, path, unexpected_dirt(path, target.get("allow_dirty", [])))
+    dirt, ours, note = split_dirt(path, unexpected_dirt(path, target.get("allow_dirty", [])))
     if dirt:
         return outcome(target, "dirty",
                        f"{behind} behind {ref}, not moved: tracked changes, so something writes "
                        f"inside this run checkout: {', '.join(dirt[:8])}{note}")
+    note = level(target, path, ours, ref)
     r = git(path, "checkout", "--detach", "-q", ref, timeout=300)
     if r.returncode != 0:
+        unlevel(path, ours)
         why = " ".join((r.stderr or r.stdout).strip().splitlines()[:3])
         return outcome(target, "refused",
                        f"git checkout --detach of {behind} commits refused, tree untouched: {why}")
@@ -780,9 +799,9 @@ def follow(target: dict, live_labels) -> str:
         return outcome(target, "busy", f"{', '.join(running)} running from this tree")
     if marker_live(path):
         return outcome(target, "busy", "kipi-update.sh's run marker is held")
-    note = ""
+    ours = []
     if target.get("clean_required"):
-        dirt, note = level(target, path, unexpected_dirt(path, target.get("allow_dirty", [])))
+        dirt, ours, note = split_dirt(path, unexpected_dirt(path, target.get("allow_dirty", [])))
         if dirt:
             return outcome(target, "dirty",
                            f"{behind} behind {ref}, not moved: tracked changes outside allow_dirty, "
@@ -799,6 +818,8 @@ def follow(target: dict, live_labels) -> str:
             and git(path, "diff", "--quiet", "HEAD", ref, "--", rel).returncode == 1):
         carry = carried_rows(path, ref, rel)
     after_move = None
+    # After hold_helper: it puts back any file whose bytes already equal the target's.
+    note = level(target, path, ours, ref)
     try:
         if carry:
             keep_copy(target, rel, carry[0])
@@ -814,6 +835,7 @@ def follow(target: dict, live_labels) -> str:
             tmp.write_bytes(after_move)
             os.replace(tmp, Path(path) / rel)
     if r.returncode != 0:
+        unlevel(path, ours)
         why = " ".join((r.stderr or r.stdout).strip().splitlines()[:3])
         return outcome(target, "refused", f"git merge --ff-only of {behind} commits refused: {why}")
     after = count(path, f"HEAD..{ref}")

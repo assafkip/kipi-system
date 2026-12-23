@@ -155,6 +155,39 @@ def test_a_gate_revert_never_holds_the_checkout(tmp_path, mode):
     assert not w.pages.exists()
 
 
+@pytest.mark.parametrize("mode", ["ff", "detach"])
+def test_a_tool_call_in_the_middle_of_the_move_does_not_stop_it(tmp_path, mode):
+    """The first deployed run, 2026-12-22 17:56:18: this script put HEAD's text back, a
+    session's tool call made the gate revert it in the same second, and git refused. Here
+    git's own post-checkout hook runs the real gate the moment the file is levelled."""
+    w = World(tmp_path, mode)
+    reverted(w)
+    # Without this git has nothing to refuse, and the test passed on the code that raced.
+    w.push({"CLAUDE.md": MERGED + "\nmore\n"})
+    if mode == "detach":
+        git(w.run, "checkout", "-q", "--detach")
+    call = tmp_path / "call.json"
+    call.write_text(json.dumps({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                                "session_id": "s", "cwd": str(w.run)}))
+    hook = w.run / ".git/hooks/post-checkout"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f'#!/bin/bash\n[ "$3" = 0 ] || exit 0\necho x >> "{tmp_path}/fired"\n'
+                    f'HOME="{w.home}" "{sys.executable}" "{GATE}" < "{call}" >/dev/null\n')
+    hook.chmod(0o755)
+    out = w.tick()
+    assert (tmp_path / "fired").exists(), "the gate never ran inside the move"
+    assert w.text() == INSTALLED, "the gate did not write; nothing raced"
+    assert w.behind() == 0, out
+
+
+def test_a_refused_move_leaves_nothing_staged(world):
+    reverted(world)
+    world.push({"in-the-way.txt": "origin\n", "CLAUDE.md": MERGED + "\nmore\n"})
+    (world.run / "in-the-way.txt").write_text("untracked local\n")
+    world.tick()
+    assert world.behind() == 2 and git(world.run, "diff", "--cached", "--name-only") == ""
+
+
 def test_a_new_rule_file_the_gate_removed_is_levelled(world):
     reverted(world, {".claude/rules/new.md": "# New\nprose only\n"})
     assert not (world.run / ".claude/rules/new.md").exists()
