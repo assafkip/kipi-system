@@ -346,13 +346,18 @@ def bare_calls(path_name: str, text: str) -> list:
             tree = ast.parse(text)
         except SyntaxError:
             return [f"{path_name}:unparseable"]
+        root = QS.parents[1]
+        sys.path.insert(0, str(root / "plugins" / "kipi-core"))
+        from voiceloop import call_sites as cs  # noqa: E402
+        other = cs.other_program_argvs(tree)
         scopes = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
         top = ast.Module(body=[n for n in tree.body if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))],
                          type_ignores=[])
         for scope in scopes + [top]:
             nodes = list(ast.walk(scope))
             argvs = [n for n in nodes if isinstance(n, (ast.List, ast.Tuple))
-                     and any(isinstance(e, ast.Constant) and e.value == "-p" for e in n.elts)]
+                     and any(isinstance(e, ast.Constant) and e.value == "-p" for e in n.elts)
+                     and id(n) not in other]
             if not argvs:
                 continue
             consts = {n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)}
@@ -387,6 +392,29 @@ class EveryCallNamesAModel(unittest.TestCase):
         self.assertGreater(len(sites), 10, "the detector found no population; a silent scan is not coverage")
         bare = [rel for rel in sites if not names_its_model(rel, (root / rel).read_text(errors="replace"))]
         self.assertEqual(bare, [], "these claude -p call sites run on the CLI default")
+
+    def test_git_commit_tree_tail_is_not_bare_but_a_real_call_still_is(self):
+        git_text = '''import subprocess
+
+
+def _git_bytes(cwd, *args, stdin=None, env=None):
+    try:
+        r = subprocess.run(["git", "--no-replace-objects", "-C", cwd, *args], input=stdin, env=env)
+    except subprocess.TimeoutExpired:
+        raise Keep(f"check failed (git {args[0]} timed out)") from None
+    return r.stdout
+
+
+def salvage(wt, tree, proof):
+    args = ["commit-tree", tree, "-p", proof.head]
+    for lost in proof.lost:
+        args += ["-p", lost]
+    args += ["-m", f"kept from {wt}"]
+    return _git_bytes(wt, *args, env=None).decode().strip()
+'''
+        self.assertEqual(bare_calls("x.py", git_text), [])
+        claude_text = git_text + 'def bare(prompt):\n    subprocess.run(["claude", "-p", prompt])\n'
+        self.assertTrue(bare_calls("x.py", claude_text))
 
     def test_every_lean_call_names_a_job(self):
         # lean_call is the chokepoint for background calls; each caller names its row

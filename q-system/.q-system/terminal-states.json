@@ -1005,7 +1005,7 @@
       "class": "transient",
       "marker": "capacity_lane_gate || exit 0",
       "sites": 1,
-      "what": "A capacity pass (KIPI_DISPATCH_CAPACITY_LANE=1, from the CAPACITY FILL loop in kipi-dispatch-pinned.sh) found no lane free: linear-lanes.sh --capacity minus the live converges is 0 or less. It starts no extra run, claims nothing and spends no budget; the ticket stays ready (ASK-7444). An ordinary rotation pass never stops here.",
+      "what": "A capacity pass (KIPI_DISPATCH_CAPACITY_LANE=1, from the CAPACITY FILL loop in kipi-dispatch-pinned.sh) found no lane free: linear-lanes.sh --capacity, less the runs this tick started, is 0. It starts no extra run, claims nothing and spends no budget; the ticket stays ready (ASK-7444). An ordinary rotation pass never stops here.",
       "consumer": "com.kipi.dispatch -- every tick runs the rotation and then the capacity passes again, so the extra run starts on the first tick the machine has a lane left",
       "liveness_check": {
         "kind": "launchd",
