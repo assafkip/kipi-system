@@ -112,18 +112,33 @@ def test_a_repo_home_that_cannot_be_read_is_reported_never_silent(env, capsys):
     assert "unread_repos=2" in capsys.readouterr().out
 
 
-def test_a_folder_the_walk_cannot_open_is_reported_never_silent(env):
-    # PR 1503 review: only the home itself was checked, so a shut folder below it
-    # hid every repo inside and the run still read as complete.
+@pytest.mark.parametrize("home", ["repo_homes", "lost_homes"])
+def test_a_folder_the_walk_cannot_open_is_reported_never_silent(env, home):
+    # PR 1503 review, both rounds: only the home itself was checked, then only one of
+    # the two walks. A shut folder hid what was inside and the run read as complete.
     shut = env.tmp / "group" / "shut"
     shut.mkdir(parents=True)
     shut.chmod(0)
     try:
         unread = []
-        mod.candidates(env.cfg, unread)
+        mod.candidates({**env.cfg, "repo_homes": [], "lost_homes": [], home: [str(env.tmp)]}, unread)
     finally:
         shut.chmod(0o755)
     assert unread == [real(shut)]
+
+
+def test_another_users_shut_folder_is_not_a_failed_read(env, monkeypatch):
+    # /private/tmp always has some. Counting them would turn every run red for good.
+    shut = env.tmp / "group" / "shut"
+    shut.mkdir(parents=True)
+    shut.chmod(0)
+    monkeypatch.setattr(mod.os, "getuid", lambda: os.lstat(shut).st_uid + 1)
+    try:
+        unread = []
+        mod.candidates(env.cfg, unread)
+    finally:
+        shut.chmod(0o755)
+    assert unread == []
 
 
 @pytest.mark.parametrize("unread,code", [(["/x/repo"], 1), ([], 0)])

@@ -261,7 +261,7 @@ def candidates(cfg: dict, unread: list[str] | None = None) -> list[str]:
     for entry in cfg.get("lost_homes") or []:
         # lost_homes may name a glob: opencode's T folder is per-user.
         for home in glob.glob(os.path.expanduser(entry)):
-            for wt in _walk_homes(home, "file"):
+            for wt in _walk_homes(home, "file", unread):
                 if _lost_repo(wt, cfg) is not None:
                     found.add(wt)
     return sorted(found)
@@ -273,8 +273,8 @@ def _walk_homes(home: str, want: str, unread: list[str] | None = None) -> list[s
     One walk for both censuses. It enters a primary, because client repos sit
     inside consulting, and stops at a linked tree, because nothing of the
     reaper's lives inside one. Links are never followed. `unread`, when given,
-    collects folders the walk could not read. A folder that vanished is not a
-    failed read.
+    collects unreadable folders unless another user owns them. A folder that
+    vanished is not a failed read.
     """
     found = []
     root = os.path.realpath(os.path.expanduser(home))
@@ -303,7 +303,12 @@ def _walk_homes(home: str, want: str, unread: list[str] | None = None) -> list[s
         except FileNotFoundError:
             return
         except OSError:
-            _note_unread(unread, path)
+            try:
+                report = os.lstat(path).st_uid == os.getuid()
+            except OSError:
+                report = True
+            if report:
+                _note_unread(unread, path)
             return
         for entry in entries:
             if entry.name in WALK_SKIP:
