@@ -139,7 +139,7 @@ cat > "$TREE/.sana-dispute.json" <<'JSON'
 JSON
 line="$(dispute_why ASK-7491 1429 "$TREE" "$EVIDENCE")"; rc=$?
 flag="$(rec_flag "$HEAD1")"
-calls="$(grep -c . "$SYNC_CALLS" 2>/dev/null || echo 0)"
+calls="$(grep -c . "$SYNC_CALLS" 2>/dev/null)"; calls="${calls:-0}"
 [ "$rc" = 0 ] && [ "$flag" = True ] && [ "$calls" = 1 ] && grep -q "cat-file" "$SYNC_CALLS" \
   && case "$line" in *cap-ladder.py*) true ;; *) false ;; esac \
   && ok "2. the dispute is recorded, keyed by the head, and posted once with the evidence" \

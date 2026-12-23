@@ -488,6 +488,26 @@
       }
     },
     {
+      "id": "finish-paused",
+      "source": "linear-worker",
+      "class": "transient",
+      "marker": "finish waits on .kipi-no-dispatch",
+      "sites": 1,
+      "what": "The ladder's finish run (rung 4) is due and the usage pause file is present. No attempt is charged and nothing is built; the finish row stays in the ladder's state.",
+      "consumer": "com.kipi.dispatch -- the next worker run finds the same finish row through ladder_finish_branch and takes it once the pause file is gone",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The dispatcher's launch line re-runs the worker on the issue, and the finish row it reads was not consumed by the wait."
+      }
+    },
+    {
       "id": "dry-run",
       "source": "linear-worker",
       "class": "transient",

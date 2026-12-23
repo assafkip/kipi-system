@@ -362,15 +362,12 @@ def call_fable(packet, timeout, model=None, tools=None, extra_args=None):
 
     started = time.time()
     try:
-        argv = [command, "-p", "--model", model or FABLE_MODEL,
-                "--strict-mcp-config", "--mcp-config", NO_MCP_CONFIG,
-                # The triage child reads a text packet and calls no tool. The cap
-                # RCA opts into the read-only set it was given.
-                "--tools", "" if tools is None else tools]
-        if extra_args:
-            argv += list(extra_args)
         proc = fleet_door.run_for_caller(
-            argv,
+            [command, "-p", "--model", model or FABLE_MODEL,
+             "--strict-mcp-config", "--mcp-config", NO_MCP_CONFIG,
+             # The triage child reads a text packet and makes no tool call, and each schema
+             # is re-sent on every request (ASK-6018). The cap RCA passes its read-only set.
+             "--tools", "" if tools is None else tools, *(extra_args or [])],
             actor=DOOR_ACTOR,
             input=packet, capture_output=True, text=True, env=env, cwd=workdir,
             timeout=timeout)

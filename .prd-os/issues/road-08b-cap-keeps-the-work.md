@@ -24,18 +24,17 @@ allowed_files:
   - q-system/.q-system/scripts/test/test-worker-dispute.sh
   - q-system/.q-system/tests/test_fable_escalation.py
   - q-system/.q-system/tests/test_exec_ticket_gate.py
+  - q-system/.q-system/tests/test_cap_keeps_the_work.py
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json
 disallowed_files: []
 required_checks:
   - python3 q-system/.q-system/scripts/test/test_cap_ladder.py
-  - python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py
-  - python3 q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py
   - python3 q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py
-  - bash q-system/.q-system/scripts/test/test-review-round-cap.sh
   - python3 q-system/.q-system/scripts/test/test-dor-files-line.py
   - python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py
 required_reviews: []
 bypass_check: "python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py"
 gate_lifecycle: regression

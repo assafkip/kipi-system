@@ -1,0 +1,36 @@
+"""The review cap scripts, run at their tracked paths under pytest (road-08b).
+
+WHY THIS FILE. The four suites below are plain scripts that print PASS or FAIL.
+issue_runner.py verify reads a failing test by name only from pytest or unittest
+output, so a mutant those scripts caught was recorded as "no test failed". One
+pytest test per script gives each failure a name the runner can read. The checks
+themselves stay in the scripts.
+"""
+import subprocess
+import sys
+from pathlib import Path
+
+TESTS = Path(__file__).resolve().parents[1] / "scripts" / "test"
+
+
+def _run(*argv):
+    r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    lines = (r.stdout + r.stderr).splitlines()
+    red = [l.strip() for l in lines if "FAIL" in l] or lines[-15:]
+    assert r.returncode == 0, "\n".join(red)[:4000]
+
+
+def test_review_caps():
+    _run(sys.executable, str(TESTS / "test_cap_ladder_review_caps.py"))
+
+
+def test_no_same_head():
+    _run(sys.executable, str(TESTS / "test_cap_ladder_no_same_head.py"))
+
+
+def test_closing_rung_is_named():
+    _run(sys.executable, str(TESTS / "test_cap_ladder_cap_rate.py"))
+
+
+def test_reviewer_round_cap():
+    _run("bash", str(TESTS / "test-review-round-cap.sh"))

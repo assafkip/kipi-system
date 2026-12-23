@@ -14,6 +14,8 @@ checkout and the review directory. For each claim:
 The PR checkout itself is never used. The worktree is removed on every exit.
 This script writes no verdict, status or ticket.
 """
+from __future__ import annotations
+
 import argparse
 import importlib.util
 import json
