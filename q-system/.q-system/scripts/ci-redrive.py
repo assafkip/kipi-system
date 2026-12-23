@@ -460,7 +460,7 @@ def lane_live(issue, path=None, now=None):
     back to "its agent" and the dispatcher started a converge on #666 while the
     rules-to-code agent was working it by hand: two writers on one branch. A lane
     is live when (a) it says so, with an unexpired lane-mark.py marker, or (b) the
-    fleet never ran the issue and its ticket is In Progress, started inside the
+    fleet did not make this start and its ticket is In Progress, started inside the
     window linear-sync gives an unmarked lane (UNMARKED_START_HOURS). A non-fleet ticket
     that cannot be read is live: fail closed, a skipped tick is recoverable and a
     second writer is not. KIPI_LANE_TICKETS (a JSON file, id -> {state,
@@ -474,8 +474,10 @@ def lane_live(issue, path=None, now=None):
     marker = ls.lane_marker(issue, now=now)
     if marker:
         return marker
-    if fleet_ran(path or attempts_path(), issue):
-        return ""
+    # A LEDGER ROW IS NOT THIS START'S EVIDENCE (PR #1489 round 1). An old fleet run answered ""
+    # here while started_hold_reason held the same ticket for the session that started it
+    # since, so the redrive was that session's second writer. The dispatch log below says
+    # who made this start, the one rule both readers share.
     fixture = os.environ.get("KIPI_LANE_TICKETS")
     try:
         if fixture:

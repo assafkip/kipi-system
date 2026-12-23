@@ -197,7 +197,13 @@ fresh_state lane3; fixture "$LANE_PR"; lane_reset; lane_ticket ASK-296 started 2
 lane_case "lane 3: no fleet run and started 2h ago (the ASK-4011 shape) is a lane" 1 "inside the 6h lane window"
 fresh_state lane4; fixture "$LANE_PR"; lane_reset; lane_ticket ASK-296 started 2
 printf '{"ASK-296": {"count": 1, "rounds": 1}}' > "$LEDGER"
-lane_case "lane 4: the same ticket, run by the fleet worker, is redriven" 0
+lane_case "lane 4: an old fleet run does not make a later unmarked start the fleet's" 1 "inside the 6h lane window"
+fresh_state lane4b; fixture "$LANE_PR"; lane_reset; lane_ticket ASK-296 started 2
+printf '{"ASK-296": {"count": 1, "rounds": 1}}' > "$LEDGER"
+printf '%s dispatched ASK-296 (confirmed running)\n' "$(python3 -c 'import datetime as d; print((d.datetime.now(d.timezone.utc) - d.timedelta(hours=2, minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ"))')" > "$TMP/dispatch-4b.log"
+KIPI_DISPATCH_LOG="$TMP/dispatch-4b.log"; export KIPI_DISPATCH_LOG
+lane_case "lane 4b: the same ticket, this start dispatched by the fleet, is redriven" 0
+unset KIPI_DISPATCH_LOG
 fresh_state lane5; fixture "$LANE_PR"; lane_reset; lane_ticket ASK-296 started 30
 lane_case "lane 5: a non-fleet ticket started 30h ago is past the lane window" 0
 fresh_state lane6; fixture "$LANE_PR"; lane_reset; lane_ticket UNREADABLE
