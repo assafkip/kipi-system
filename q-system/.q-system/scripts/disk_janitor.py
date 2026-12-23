@@ -81,7 +81,9 @@ back. Restore one file with `tar -xzf <tar> <path>`; the tar of a folder is the
 "saved" line in the log. The store is ~/.local/state/kipi/worktree-salvage with
 JANITOR_HOME set (tests), and worktree-reaper.py's own salvage target otherwise.
 systmp-ticket-scratch also keeps a folder put in /private/tmp within the run's
-age bound; systmp-pytest has no gate of its own.
+age bound; systmp-pytest has no gate of its own. A file whose bytes a remote holds
+leaves no record of its scratch name. Extended attributes and empty folders are
+not kept; a git folder restored from a tar may need `mkdir -p .git/refs`.
 
 Test env overrides (all optional): JANITOR_HOME, JANITOR_TMPBASE, JANITOR_NOW
 (epoch seconds), JANITOR_LOG, JANITOR_LIVE (JSON list of paths; replaces the
@@ -136,6 +138,8 @@ LOW_DISK_ABOVE_STOP_GB = 5.0
 # an OpenCode build, bounded at 30 minutes; what a process holds is kept at any age.
 LOW_DISK_IDLE_DAYS = 6.0 / 24
 SAVE_MAX_BYTES = 50 * 1024 * 1024
+REMOTE_MAX_BYTES = 100 * 1024 * 1024
+SAVE_SHARE_BYTES = 200 * 1024 * 1024
 
 
 def low_disk_gb(stop_gb):
@@ -968,6 +972,10 @@ TICKET_SCRATCH_RE = r"(?i)(?<![^\W\d_])ask[-_]?[0-9]{3,5}(?![0-9])"
 def _log_kept(ctx, rule, path, kept):
     ctx.bump(rule.name, kept.tag)
     ctx.log(rule.name, path, "skip", reason=kept.reason, tag=kept.tag)
+    unsaved = getattr(ctx, "unsaved", None)
+    if (unsaved is not None and getattr(rule, "proven", False)
+            and kept.tag in ("skip-unsaved", "skip-too-large-to-save")):
+        unsaved.append("%s: %s" % (path, kept.reason))
 
 
 def _gitdir_target(dotgit):
@@ -987,12 +995,21 @@ def _gitdir_target(dotgit):
     return target
 
 
+_LOCK_FLAGS = (getattr(stat, "UF_IMMUTABLE", 0) | getattr(stat, "UF_APPEND", 0)
+               | getattr(stat, "SF_IMMUTABLE", 0) | getattr(stat, "SF_APPEND", 0))
+
+
+def _locked_against_deletion(st):
+    return bool(getattr(st, "st_flags", 0) & _LOCK_FLAGS)
+
+
 def entries(top, ctx):
     """{relative path: lstat} for every non-folder under top, links not followed.
 
-    Anything that cannot be read, listed or written is a keep. A .git FILE whose
-    git dir lives outside top is a linked worktree, and worktree-reaper.py owns
-    that decision. It is the only git layout question asked here.
+    Anything that cannot be read, listed or written is a keep, as is anything
+    locked against deletion or on another volume. A .git FILE whose git dir
+    lives outside top is a linked worktree, and worktree-reaper.py owns that
+    decision. It is the only git layout question asked here.
     """
     found = {}
     walk_errors = []
@@ -1004,6 +1021,8 @@ def entries(top, ctx):
         top_st = os.lstat(top)
     except OSError as e:
         raise Kept("skip-unreadable", "cannot lstat %s: %s" % (top, e))
+    if _locked_against_deletion(top_st):
+        raise Kept("skip-unreadable", ". is locked against deletion")
     if not stat.S_ISDIR(top_st.st_mode) or stat.S_ISLNK(top_st.st_mode):
         raise Kept("skip-unreadable", "%s is not a folder" % top)
     real_top = os.path.realpath(top)
@@ -1018,19 +1037,24 @@ def entries(top, ctx):
                 st = os.lstat(full)
             except OSError as e:
                 raise Kept("skip-unreadable", "cannot lstat %s: %s" % (full, e))
+            rel = os.path.relpath(full, top)
+            if _locked_against_deletion(st):
+                raise Kept("skip-unreadable", "%s is locked against deletion" % rel)
+            if st.st_dev != top_st.st_dev:
+                raise Kept("skip-unreadable", "%s is on another volume" % rel)
             if stat.S_ISDIR(st.st_mode):
                 continue
-            if name == ".git" and stat.S_ISREG(st.st_mode):
+            if name.lower() == ".git" and stat.S_ISREG(st.st_mode):
                 target = _gitdir_target(full)
                 if target is not None and os.path.exists(target):
                     real = os.path.realpath(target)
                     if real != real_top and not real.startswith(real_top + os.sep):
-                        why = "holds a worktree whose git dir is outside at %s" % os.path.relpath(full, top)
+                        why = "holds a worktree whose git dir is outside at %s" % rel
                         kept = getattr(ctx, "kept_git", None)
                         if kept is not None:
                             kept.append("%s: %s" % (top, why))
                         raise Kept("skip-worktree", why)
-            found[os.path.relpath(full, top)] = st
+            found[rel] = st
     if walk_errors:
         raise Kept("skip-unreadable", "cannot list %s: %s" % (top, walk_errors[0]))
     return found
@@ -1083,20 +1107,33 @@ def _fleet_repos(ctx):
 def held_objects(ctx):
     """Once per run: the blob ids reachable from refs/remotes/* of every fleet repo.
 
-    A repo whose git call fails adds nothing, so its files count as not held. The
-    test is reachability from a remote ref, not "git has the object".
+    A repo whose git call fails or times out adds nothing and gets a note in the
+    log, so its files count as not held. The test is reachability from a remote
+    ref, not "git has the object".
     """
     if ctx.held_ids is not None:
         return ctx.held_ids
     held = set()
+    log = getattr(ctx, "log", None)
     for repo in _fleet_repos(ctx):
+        why = None
         try:
             r = subprocess.run(
-                ["git", "-C", repo, "rev-list", "--objects", "--no-object-names", "--remotes"],
+                ["git", "--no-replace-objects", "-C", repo, "rev-list", "--objects",
+                 "--no-object-names", "--remotes"],
                 capture_output=True, text=True, timeout=120)
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        if r.returncode != 0:
+        except subprocess.TimeoutExpired:
+            why = "git rev-list timed out after 120 s"
+        except OSError as e:
+            why = "cannot run git rev-list: %s" % e
+        if why is None and r.returncode != 0:
+            detail = (r.stderr or r.stdout).strip()
+            why = "git rev-list exited %d" % r.returncode
+            if detail:
+                why += ": " + detail
+        if why is not None:
+            if log is not None:
+                log("held-objects", repo, "note", reason=("%s: %s" % (repo, why))[:500])
             continue
         for line in r.stdout.splitlines():
             line = line.strip()
@@ -1121,32 +1158,42 @@ def rebuilt(rel, seen):
 def prove(ctx, top):
     """(seen, save): every entry under top, and the entries no remote holds.
 
-    A rebuilt .pyc needs no save. Past SAVE_MAX_BYTES the whole folder stays:
-    one save may not fill the disk it is meant to free.
+    A rebuilt .pyc and a unix socket need no save. A file over REMOTE_MAX_BYTES
+    is not hashed and counts as not held. As soon as the running save size passes
+    SAVE_MAX_BYTES the whole folder stays: one save may not fill the disk it is
+    meant to free.
     """
     seen = entries(top, ctx)
     held = held_objects(ctx)
     save = {}
+    size = 0
     for rel in sorted(seen):
-        if rebuilt(rel, seen):
+        st = seen[rel]
+        if rebuilt(rel, seen) or stat.S_ISSOCK(st.st_mode):
             continue
-        cid = content_id(os.path.join(top, rel), seen[rel])
-        if cid is not None and cid in held:
-            continue
+        if stat.S_ISREG(st.st_mode) and st.st_size > REMOTE_MAX_BYTES:
+            # GitHub accepts no file over 100 MB, so no remote ref can hold it.
+            cid = None
+        else:
+            cid = content_id(os.path.join(top, rel), st)
+            if cid is not None and cid in held:
+                continue
         save[rel] = cid
-    size = sum(seen[rel].st_size for rel in save)
-    if size > SAVE_MAX_BYTES:
-        raise Kept("skip-too-large-to-save",
-                   "%d files no remote holds, %.1f MB, over the %g MB a save may take"
-                   % (len(save), size / (1024.0 * 1024.0),
-                      SAVE_MAX_BYTES / (1024.0 * 1024.0)))
+        size += st.st_size
+        if size > SAVE_MAX_BYTES:
+            raise Kept("skip-too-large-to-save",
+                       "%d files no remote holds, %.1f MB, over the %g MB a save may take"
+                       % (len(save), size / (1024.0 * 1024.0),
+                          SAVE_MAX_BYTES / (1024.0 * 1024.0)))
     return seen, save
 
 
-def _same_entry(a, b):
+def _same_entry(a, b, ignore_hardlink_ctime=False):
     if (a.st_mode, a.st_size, a.st_mtime_ns, a.st_ino) != (b.st_mode, b.st_size, b.st_mtime_ns, b.st_ino):
         return False
-    return a.st_nlink > 1 or a.st_ctime_ns == b.st_ctime_ns
+    if a.st_ctime_ns == b.st_ctime_ns:
+        return True
+    return ignore_hardlink_ctime and a.st_nlink > 1
 
 
 def save_dir(ctx, top):
@@ -1178,10 +1225,15 @@ def save_dir(ctx, top):
     return dest
 
 
-def _tar_name(ctx, top):
+def _tar_name(top, save):
     tail = top[-120:].replace("/", "_")
-    digest = hashlib.sha1(os.fsencode(top)).hexdigest()[:8]
-    return "scratch__%s-%s-%s.tar.gz" % (tail, ctx.run_id, digest)
+    digest = hashlib.sha1()
+    digest.update(os.fsencode(top))
+    for rel in sorted(save):
+        cid = save[rel]
+        digest.update(b"\0" + os.fsencode(rel) + b"\0")
+        digest.update(b"none" if cid is None else cid.hex().encode("ascii"))
+    return "scratch__%s-%s.tar.gz" % (tail, digest.hexdigest()[:16])
 
 
 def _tar_readback(path):
@@ -1200,40 +1252,87 @@ def _tar_readback(path):
     return out
 
 
+def _check_save_share(dest, top, seen, save):
+    """On the folder's own device, the scratch tars in the shared store may not
+    take more than SAVE_SHARE_BYTES. Other names in that store are not ours."""
+    try:
+        if os.stat(dest).st_dev != os.stat(top).st_dev:
+            return
+        used = 0
+        for name in os.listdir(dest):
+            if not (name.startswith("scratch__") and name.endswith(".tar.gz")):
+                continue
+            full = os.path.join(dest, name)
+            if os.path.isfile(full):
+                used += os.path.getsize(full)
+    except OSError as e:
+        raise Kept("skip-unsaved", "cannot measure salvage store %s: %s" % (dest, e))
+    raw = sum(seen[rel].st_size for rel in save)
+    if used + raw > SAVE_SHARE_BYTES:
+        raise Kept("skip-unsaved",
+                   "scratch saves hold %.1f MB of the %g MB they may take in %s"
+                   % ((used + raw) / (1024.0 * 1024.0),
+                      SAVE_SHARE_BYTES / (1024.0 * 1024.0), dest))
+
+
+def _write_new_tar(top, save, final):
+    part = final + ".part"
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(part, flags, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            os.close(fd)
+            raise
+        with os.fdopen(fd, "wb") as raw:
+            with tarfile.open(fileobj=raw, mode="w:gz") as tf:
+                for rel in sorted(save):
+                    tf.add(os.path.join(top, rel), arcname=rel, recursive=False)
+                    # Two names of one inode are two saves, so either one can
+                    # be restored alone.
+                    tf.inodes.clear()
+            raw.flush()
+            os.fsync(raw.fileno())
+        if _tar_readback(part) != save:
+            raise Kept("skip-unsaved", "the salvage tar does not read back what was proven")
+        os.rename(part, final)
+    except Kept:
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+        raise
+    except (OSError, tarfile.TarError) as e:
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+        raise Kept("skip-unsaved", "cannot write salvage tar %s: %s" % (final, e))
+
+
 def save_and_delete(ctx, rule, top, seen, save):
     """Save exactly what prove() marked, verify the save, prove the folder is
     unchanged, then unlink only those entries and rmdir the folders."""
     if save:
         dest = save_dir(ctx, top)
-        final = os.path.join(dest, _tar_name(ctx, top))
-        part = final + ".part"
-        try:
-            fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as raw:
-                with tarfile.open(fileobj=raw, mode="w:gz") as tf:
-                    for rel in sorted(save):
-                        tf.add(os.path.join(top, rel), arcname=rel, recursive=False)
-                        # Two names of one inode are two saves, so either one can
-                        # be restored alone.
-                        tf.inodes.clear()
-                raw.flush()
-                os.fsync(raw.fileno())
-            if _tar_readback(part) != save:
-                raise Kept("skip-unsaved", "the salvage tar does not read back what was proven")
-            os.rename(part, final)
-        except Kept:
+        final = os.path.join(dest, _tar_name(top, save))
+        if os.path.lexists(final):
             try:
-                os.unlink(part)
-            except OSError:
-                pass
-            raise
-        except (OSError, tarfile.TarError) as e:
-            try:
-                os.unlink(part)
-            except OSError:
-                pass
-            raise Kept("skip-unsaved", "cannot write salvage tar %s: %s" % (final, e))
+                existing = _tar_readback(final)
+            except Exception as e:
+                raise Kept("skip-unsaved", "cannot read existing salvage tar %s: %s" % (final, e))
+            if existing != save:
+                raise Kept("skip-unsaved",
+                           "existing salvage tar %s does not read back what was proven" % final)
+        else:
+            _check_save_share(dest, top, seen, save)
+            _write_new_tar(top, save, final)
         ctx.log(rule.name, top, "saved", reason=final)
+    # A session can have ended at prove() time and come back while the tar was
+    # written. Re-read liveness before the gate decides.
+    ctx._sessions = False
+    ctx._short_live_ids = None
     if rule.gate is not None:
         verdict = rule.gate(ctx, top)
         if verdict is not None:
@@ -1249,7 +1348,7 @@ def save_and_delete(ctx, rule, top, seen, save):
             if e.errno == errno.ENOENT:
                 raise Kept("skip-changed", "%s vanished before it was unlinked" % rel)
             raise Kept("skip-unreadable", "cannot lstat %s: %s" % (full, e))
-        if not _same_entry(seen[rel], st):
+        if not _same_entry(seen[rel], st, ignore_hardlink_ctime=True):
             raise Kept("skip-changed", "%s changed before it was unlinked" % rel)
         os.unlink(full)
     for root, _dirs, _files in os.walk(top, topdown=False, followlinks=False):
@@ -1453,6 +1552,7 @@ class Ctx(object):
                 self.live_ancestors.add(d)
                 d = os.path.dirname(d)
         self._sessions = False  # not computed yet; None = unknown
+        self._short_live_ids = None
         self.session_err = ""
         self.pr_cache = {}
         self.fleet_repos = None     # repos under ~/projects, listed once per run
@@ -1468,6 +1568,7 @@ class Ctx(object):
         self.errors = 0
         self.failed = {}        # path -> reason, each delete that failed in this run
         self.kept_git = []      # "path: why", what only git keeps in the temp folder
+        self.unsaved = []       # "path: reason", recoverable work the save could not take
         self.prune_repos = set()
         self.targets = []       # (rule, path, bytes) planned or deleted
 
@@ -2380,6 +2481,12 @@ def floor_check(args, rules):
         lock.close()
 
 
+def _summary_kept(label, entries):
+    more = len(entries) - 3
+    return "; %s: %d (%s%s)" % (label, len(entries), "; ".join(entries[:3]),
+                                "; %d more in the log" % more if more > 0 else "")
+
+
 def run_janitor(mode, rules, args, trigger="run"):
     ctx = Ctx(mode, rules, trigger)
     before = free_gb(ctx.home)
@@ -2397,7 +2504,8 @@ def run_janitor(mode, rules, args, trigger="run"):
     summary = {"run": ctx.run_id, "mode": ctx.mode, "trigger": ctx.trigger,
                "free_gb_before": round(before, 2),
                "free_gb_after": round(after, 2), "targets": n_delete, "kept_git": ctx.kept_git,
-               "bytes": total_bytes, "errors": ctx.errors, "rules": ctx.counts,
+               "unsaved": ctx.unsaved, "bytes": total_bytes, "errors": ctx.errors,
+               "rules": ctx.counts,
                "report_only_targets": n_report, "report_only_bytes": ctx.report_bytes,
                "shared_bytes_not_freed": ctx.shared_bytes, "opencode": oc_line}
     cause = ""
@@ -2411,9 +2519,9 @@ def run_janitor(mode, rules, args, trigger="run"):
     if ctx.errors:
         tail += "; %d delete errors" % ctx.errors
     if ctx.kept_git:
-        more = len(ctx.kept_git) - 3
-        tail += "; kept for git: %d (%s%s)" % (len(ctx.kept_git), "; ".join(ctx.kept_git[:3]),
-                                              "; %d more in the log" % more if more > 0 else "")
+        tail += _summary_kept("kept for git", ctx.kept_git)
+    if ctx.unsaved:
+        tail += _summary_kept("not saved, so kept", ctx.unsaved)
 
     if args.json:
         print(json.dumps(summary, indent=2, sort_keys=True))

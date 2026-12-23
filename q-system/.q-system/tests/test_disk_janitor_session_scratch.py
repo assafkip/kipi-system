@@ -17,9 +17,12 @@ import glob
 import io
 import json
 import os
+import socket
+import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import unittest
 from types import SimpleNamespace
@@ -98,7 +101,8 @@ def log_text(home):
 
 def fake_ctx(home):
     return SimpleNamespace(home=home, fleet_repos=None, held_ids=None,
-                           salvage_store=None, kept_git=[])
+                           salvage_store=None, kept_git=[], unsaved=[],
+                           _short_live_ids=None)
 
 
 def janitor_env(e, ahead_h=30):
@@ -391,6 +395,45 @@ class SharedTemp(unittest.TestCase):
         r = self.run_now(rule, live=live)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         return not os.path.exists(d)
+
+    def check_locked_entry(self, label, locked_folder=False):
+        def unlock(path):
+            try:
+                os.chflags(path, 0)
+            except OSError:
+                pass
+
+        d = self.folder("ask7790-locked-entry-" + label,
+                        name="unlocked.txt", text="unlocked")
+        if locked_folder:
+            target = os.path.join(d, "locked-folder")
+            os.makedirs(target)
+            locked_file = os.path.join(target, "inside.txt")
+        else:
+            target = os.path.join(d, "locked.txt")
+            locked_file = target
+        with open(locked_file, "w") as fh:
+            fh.write("locked")
+        os.chflags(target, stat.UF_IMMUTABLE)
+        self.addCleanup(unlock, target)
+        r = self.run_now()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertTrue(os.path.exists(os.path.join(d, "unlocked.txt")))
+        self.assertTrue(os.path.exists(locked_file))
+        store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
+        self.assertEqual(glob.glob(os.path.join(store, "scratch__*.tar.gz")), [])
+        self.assertIn("skip-unreadable", log_text(self.e.home))
+        self.assertIn("is locked against deletion", log_text(self.e.home))
+
+    @unittest.skipUnless(hasattr(os, "chflags") and getattr(stat, "UF_IMMUTABLE", 0),
+                         "file flags are not available")
+    def test_an_unlocked_top_with_a_locked_file_keeps_both_files(self):
+        self.check_locked_entry("file")
+
+    @unittest.skipUnless(hasattr(os, "chflags") and getattr(stat, "UF_IMMUTABLE", 0),
+                         "file flags are not available")
+    def test_an_unlocked_top_with_a_locked_subfolder_keeps_both_files(self):
+        self.check_locked_entry("folder", locked_folder=True)
 
     def test_idle_ticket_scratch_goes(self):
         self.assertTrue(self.gone(self.folder("ask7392-home4-nAPWtR")))
@@ -743,15 +786,17 @@ class ProofRuns(unittest.TestCase):
         seen, save = module.prove(ctx, d)
         dest = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
         os.makedirs(dest, exist_ok=True)
-        with open(os.path.join(dest, "fixed.tar.gz.part"), "wb") as fh:
+        part = os.path.join(dest, "fixed.tar.gz.part")
+        with open(part, "wb") as fh:
             fh.write(b"stale")
         rule = SimpleNamespace(name="test", gate=None)
         with mock.patch.dict(os.environ, {"JANITOR_HOME": self.e.home}, clear=False):
-            with mock.patch.object(module, "_tar_name", lambda ctx, top: "fixed.tar.gz"):
-                with self.assertRaises(module.Kept) as caught:
-                    module.save_and_delete(ctx, rule, d, seen, save)
-        self.assertEqual(caught.exception.tag, "skip-unsaved")
-        self.assertTrue(os.path.exists(d))
+            with mock.patch.object(module, "_tar_name", lambda top, save: "fixed.tar.gz"):
+                module.save_and_delete(ctx, rule, d, seen, save)
+        self.assertFalse(os.path.exists(d))
+        self.assertFalse(os.path.exists(part))
+        final = os.path.join(dest, "fixed.tar.gz")
+        self.assertEqual(module._tar_readback(final), save)
 
     def test_a_save_over_the_cap_stays_and_is_named(self):
         d = self.folder("ask7790-cap", {"big.bin": b"x" * (2 * 1024 * 1024 + 1)})
@@ -947,6 +992,356 @@ class ProofRuns(unittest.TestCase):
         with open(new, "rb") as fh:
             self.assertEqual(fh.read(), b"new")
 
+    def test_tar_name_is_content_addressed_without_a_run_id(self):
+        module = _load("janitor_tar_name_content", SCRIPT)
+        top = os.path.join(self.e.systmp, "ask7790-name")
+        save = {"b.txt": bytes(range(20)), "a.txt": None}
+        name = module._tar_name(top, save)
+        self.assertEqual(name, module._tar_name(top, dict(save)))
+        self.assertRegex(name, r"^scratch__.*-[0-9a-f]{16}\.tar\.gz$")
+        other = dict(save)
+        other["a.txt"] = b"\x01" * 20
+        self.assertNotEqual(name, module._tar_name(top, other))
+        self.assertNotEqual(name, module._tar_name(top + "-other", save))
+
+    def test_a_retry_of_the_same_save_writes_one_tar(self):
+        d = self.folder("ask7790-retry", {"f.txt": b"x"})
+        module = _load("janitor_retry_tar", SCRIPT)
+        real_unlink = module.os.unlink
+        failures = []
+
+        def fail_first(path):
+            if path == os.path.join(d, "f.txt") and not failures:
+                failures.append(path)
+                raise OSError("injected unlink failure")
+            return real_unlink(path)
+
+        with mock.patch.object(module.os, "unlink", fail_first):
+            _rc1, out1 = self.main(module)
+            self.assertTrue(failures, out1)
+            store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
+            tars = sorted(glob.glob(os.path.join(store, "scratch__*.tar.gz")))
+            self.assertEqual(len(tars), 1, out1)
+            before = os.stat(tars[0])
+            rc2, out2 = self.main(module)
+        self.assertEqual(rc2, 0, out2)
+        self.assertFalse(os.path.exists(d))
+        tars = sorted(glob.glob(os.path.join(store, "scratch__*.tar.gz")))
+        self.assertEqual(len(tars), 1)
+        after = os.stat(tars[0])
+        self.assertEqual((before.st_ino, before.st_mtime_ns, before.st_size),
+                         (after.st_ino, after.st_mtime_ns, after.st_size))
+
+    def test_an_existing_tar_that_cannot_be_read_is_left_untouched(self):
+        d = self.folder("ask7790-bad-final", {"f.txt": b"x"})
+        module = _load("janitor_bad_final", SCRIPT)
+        ctx = fake_ctx(self.e.home)
+        ctx.held_ids = set()
+        ctx.log = lambda *args, **kwargs: None
+        seen, save = module.prove(ctx, d)
+        with mock.patch.dict(os.environ, {"JANITOR_HOME": self.e.home}, clear=False):
+            dest = module.save_dir(ctx, d)
+            final = os.path.join(dest, module._tar_name(d, save))
+            with open(final, "wb") as fh:
+                fh.write(b"not a tar")
+            rule = SimpleNamespace(name="test", gate=None)
+            with self.assertRaises(module.Kept) as caught:
+                module.save_and_delete(ctx, rule, d, seen, save)
+        self.assertEqual(caught.exception.tag, "skip-unsaved")
+        self.assertTrue(os.path.exists(d))
+        with open(final, "rb") as fh:
+            self.assertEqual(fh.read(), b"not a tar")
+
+    def test_an_existing_tar_with_different_content_is_left_untouched(self):
+        d = self.folder("ask7790-other-final", {"f.txt": b"proven"})
+        module = _load("janitor_other_final", SCRIPT)
+        rule = SimpleNamespace(name="test", gate=None)
+        self.start_env()
+        ctx = module.Ctx("apply", [rule])
+        seen, save = module.prove(ctx, d)
+        self.assertEqual(list(save), ["f.txt"])
+        store = module.save_dir(ctx, d)
+        final = os.path.join(store, module._tar_name(d, save))
+        other = os.path.join(self.e.td.name, "other.txt")
+        with open(other, "wb") as fh:
+            fh.write(b"other content")
+        with tarfile.open(final, "w:gz") as tf:
+            tf.add(other, arcname="other.txt")
+        with open(final, "rb") as fh:
+            before = fh.read()
+        with self.assertRaises(module.Kept) as caught:
+            module.save_and_delete(ctx, rule, d, seen, save)
+        self.assertEqual(caught.exception.tag, "skip-unsaved")
+        self.assertTrue(os.path.exists(d))
+        self.assertTrue(os.path.exists(os.path.join(d, "f.txt")))
+        with open(final, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+
+    @unittest.skipUnless(hasattr(os, "chflags") and getattr(stat, "UF_IMMUTABLE", 0),
+                         "file flags are not available")
+    def test_locked_entries_are_kept_without_a_tar(self):
+        module = _load("janitor_locked_flags", SCRIPT)
+
+        def unlock(path):
+            try:
+                os.chflags(path, 0)
+            except OSError:
+                pass
+
+        for where in ("file", "folder", "top"):
+            with self.subTest(where=where):
+                d = self.folder("ask7790-flags-" + where, {"f.txt": b"x"})
+                target = os.path.join(d, "f.txt") if where == "file" else d
+                os.chflags(target, stat.UF_IMMUTABLE)
+                self.addCleanup(unlock, target)
+                rc, out = self.main(module)
+                self.assertEqual(rc, 0, out)
+                self.assertTrue(os.path.exists(d))
+                self.assertIn("locked against deletion", log_text(self.e.home))
+                store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
+                self.assertEqual(glob.glob(os.path.join(store, "scratch__*.tar.gz")), [])
+
+    def test_an_entry_on_another_volume_is_kept(self):
+        d = self.folder("ask7790-volume", {"f.txt": b"x"})
+        module = _load("janitor_other_volume", SCRIPT)
+        target = os.path.join(d, "f.txt")
+        real_lstat = os.lstat
+
+        def other_volume(path):
+            st = real_lstat(path)
+            if path == target:
+                return SimpleNamespace(
+                    st_mode=st.st_mode, st_ino=st.st_ino, st_dev=st.st_dev + 1,
+                    st_nlink=st.st_nlink, st_size=st.st_size,
+                    st_mtime_ns=st.st_mtime_ns, st_ctime_ns=st.st_ctime_ns)
+            return st
+
+        with mock.patch.object(module.os, "lstat", other_volume):
+            with self.assertRaises(module.Kept) as caught:
+                module.entries(d, fake_ctx(self.e.home))
+        self.assertEqual(caught.exception.tag, "skip-unreadable")
+        self.assertEqual(caught.exception.reason, "f.txt is on another volume")
+
+    def test_scratch_tars_share_the_store_cap(self):
+        module = _load("janitor_save_share", SCRIPT)
+        first = self.folder("ask7790-share-1", {"f.txt": b"x"})
+        second = self.folder("ask7790-share-2", {"f.txt": b"y"})
+        rule = SimpleNamespace(name="test", gate=None, proven=True)
+        self.start_env()
+        ctx = module.Ctx("apply", [rule])
+        seen1, save1 = module.prove(ctx, first)
+        module.save_and_delete(ctx, rule, first, seen1, save1)
+        store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
+        tars = sorted(glob.glob(os.path.join(store, "scratch__*.tar.gz")))
+        self.assertEqual(len(tars), 1)
+        with open(tars[0], "rb") as fh:
+            first_tar = fh.read()
+        with open(os.path.join(store, "notes.bin"), "wb") as fh:
+            fh.write(b"z" * 100)
+        with open(os.path.join(store, "scratch__notes.txt"), "wb") as fh:
+            fh.write(b"z" * 100)
+        seen2, save2 = module.prove(ctx, second)
+        raw2 = sum(seen2[rel].st_size for rel in save2)
+        cap = os.path.getsize(tars[0]) + raw2 - 1
+        expected = "scratch saves hold %.1f MB of the %g MB they may take in %s" % (
+            (os.path.getsize(tars[0]) + raw2) / (1024.0 * 1024.0),
+            cap / (1024.0 * 1024.0), store)
+        with mock.patch.object(module, "SAVE_SHARE_BYTES", cap):
+            with self.assertRaises(module.Kept) as caught:
+                module.save_and_delete(ctx, rule, second, seen2, save2)
+        self.assertEqual(caught.exception.tag, "skip-unsaved")
+        self.assertEqual(caught.exception.reason, expected)
+        self.assertTrue(os.path.exists(second))
+        with open(tars[0], "rb") as fh:
+            self.assertEqual(fh.read(), first_tar)
+        self.assertEqual(len(glob.glob(os.path.join(store, "scratch__*.tar.gz"))), 1)
+
+    def test_unsaved_keeps_are_in_the_printed_and_json_summaries(self):
+        folders = [self.folder("ask7790-unsaved-%d" % i, {"f.txt": b"x"})
+                   for i in range(4)]
+        module = _load("janitor_unsaved_summary", SCRIPT)
+        with mock.patch.object(module, "SAVE_MAX_BYTES", 0):
+            with mock.patch.dict(os.environ, janitor_env(self.e)):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                    rc = module.main(["--apply", "--rules", "systmp-ticket-scratch",
+                                      "--floor-gb", "5"])
+            self.assertEqual(rc, 0, out.getvalue())
+            printed = out.getvalue()
+            self.assertIn("; not saved, so kept: 4 (", printed)
+            self.assertIn("; 1 more in the log)", printed)
+            for path in sorted(folders)[:3]:
+                self.assertIn(path, printed)
+            self.assertNotIn(sorted(folders)[3], printed)
+            rc, js = self.main(module)
+        self.assertEqual(rc, 0, js)
+        summary = json.loads(js)
+        self.assertEqual(len(summary["unsaved"]), 4)
+        for path, entry in zip(sorted(folders), summary["unsaved"]):
+            self.assertTrue(entry.startswith(path + ": "), entry)
+
+    def test_a_session_that_returns_after_prove_is_seen_before_delete(self):
+        sid = "0badc0de-0000-4000-8000-000000007790"
+        short = "501479420040"
+        d = os.path.join(self.e.claude, "s", short, "scratchpad")
+        os.makedirs(d)
+        with open(os.path.join(d, "f.txt"), "w") as fh:
+            fh.write("x")
+        reg = os.path.join(self.e.home, ".claude", "sessions")
+        os.makedirs(reg, exist_ok=True)
+        module = _load("janitor_session_returns", SCRIPT)
+        rule = [r for r in module.RULES if r.name == "claude-session-scratch"][0]
+        with mock.patch.dict(os.environ, janitor_env(self.e)):
+            ctx = module.Ctx("apply", [rule])
+            self.assertIsNone(ctx._short_live_ids)
+            seen, save = module.prove(ctx, d)
+            self.assertNotIn(sid, ctx.session_liveness()[0])
+            with open(os.path.join(reg, "%d.json" % os.getpid()), "w") as fh:
+                json.dump({"pid": os.getpid(), "sessionId": sid}, fh)
+            with self.assertRaises(module.Kept) as caught:
+                module.save_and_delete(ctx, rule, d, seen, save)
+        self.assertEqual(caught.exception.tag, "skip-session-live")
+        self.assertTrue(os.path.exists(d))
+
+    def test_second_look_compares_ctime_for_hard_links(self):
+        d = self.folder("ask7790-hardlink-look", {"a.txt": b"base"})
+        a = os.path.join(d, "a.txt")
+        b = os.path.join(d, "b.txt")
+        os.link(a, b)
+        make_fleet(self.e.home, {"a.txt": b"base"})
+        module = _load("janitor_hardlink_second_look", SCRIPT)
+        rule = SimpleNamespace(name="test", gate=None)
+        self.start_env()
+        ctx = module.Ctx("apply", [rule])
+        seen, save = module.prove(ctx, d)
+        self.assertEqual(save, {})
+        st = os.lstat(a)
+        time.sleep(0.02)
+        with open(a, "r+b") as fh:
+            fh.write(b"evil")
+        os.utime(a, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertEqual(os.lstat(a).st_nlink, 2)
+        self.assertNotEqual(os.lstat(a).st_ctime_ns, st.st_ctime_ns)
+        with self.assertRaises(module.Kept) as caught:
+            module.save_and_delete(ctx, rule, d, seen, save)
+        self.assertEqual(caught.exception.tag, "skip-changed")
+        for path in (a, b):
+            with open(path, "rb") as fh:
+                self.assertEqual(fh.read(), b"evil")
+
+    def test_per_file_look_ignores_ctime_for_hard_links(self):
+        d = self.folder("ask7790-hardlink-unlink", {"a.txt": b"base"})
+        a = os.path.join(d, "a.txt")
+        os.link(a, os.path.join(d, "b.txt"))
+        make_fleet(self.e.home, {"a.txt": b"base"})
+        module = _load("janitor_hardlink_per_file", SCRIPT)
+        rule = SimpleNamespace(name="test", gate=None)
+        self.start_env()
+        ctx = module.Ctx("apply", [rule])
+        seen, save = module.prove(ctx, d)
+        self.assertEqual(save, {})
+        real_entries = module.entries
+        touched = []
+
+        def entries_then_touch(top, ctx_arg):
+            now = real_entries(top, ctx_arg)
+            if top == d and not touched:
+                touched.append(True)
+                st = os.lstat(a)
+                with open(a, "r+b") as fh:
+                    data = fh.read()
+                    fh.seek(0)
+                    fh.write(data)
+                os.utime(a, ns=(st.st_atime_ns, st.st_mtime_ns))
+            return now
+
+        with mock.patch.object(module, "entries", entries_then_touch):
+            module.save_and_delete(ctx, rule, d, seen, save)
+        self.assertTrue(touched)
+        self.assertFalse(os.path.exists(d))
+
+    def test_a_file_over_the_remote_limit_is_not_hashed(self):
+        d = self.folder("ask7790-huge", {"huge.bin": b"x"})
+        full = os.path.join(d, "huge.bin")
+        os.truncate(full, 1024 ** 4)
+        module = _load("janitor_remote_max", SCRIPT)
+        ctx = fake_ctx(self.e.home)
+        ctx.held_ids = set()
+        started = time.monotonic()
+        with mock.patch.object(module, "content_id",
+                               side_effect=AssertionError("content_id was called")) as cid:
+            with self.assertRaises(module.Kept) as caught:
+                module.prove(ctx, d)
+        elapsed = time.monotonic() - started
+        self.assertEqual(caught.exception.tag, "skip-too-large-to-save")
+        self.assertLess(elapsed, 5.0)
+        cid.assert_not_called()
+
+    def test_a_unix_socket_is_left_out_of_the_save(self):
+        module = _load("janitor_socket", SCRIPT)
+        tmp = tempfile.TemporaryDirectory(prefix="djs-", dir="/tmp")
+        self.addCleanup(tmp.cleanup)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(sock.close)
+        path = os.path.join(tmp.name, "s")
+        self.assertLess(len(path), 104)
+        sock.bind(path)
+        ctx = fake_ctx(self.e.home)
+        ctx.held_ids = set()
+        seen, save = module.prove(ctx, tmp.name)
+        self.assertIn("s", seen)
+        self.assertEqual(save, {})
+
+    def test_a_broken_fleet_repo_gets_a_note(self):
+        broken = os.path.join(self.e.home, "projects", "broken")
+        os.makedirs(os.path.join(broken, ".git"))
+        with open(os.path.join(broken, ".git", "config"), "w") as fh:
+            fh.write("[broken\n")
+        module = _load("janitor_broken_repo_note", SCRIPT)
+        real_run = module.subprocess.run
+        commands = []
+
+        def recording(*args, **kwargs):
+            if args and isinstance(args[0], list):
+                commands.append(args[0])
+            return real_run(*args, **kwargs)
+
+        with mock.patch.dict(os.environ, janitor_env(self.e)):
+            ctx = module.Ctx("apply", [])
+            with mock.patch.object(module.subprocess, "run", recording):
+                module.held_objects(ctx)
+        notes = []
+        for line in log_text(self.e.home).splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if rec.get("action") == "note":
+                notes.append(rec)
+        self.assertTrue(any(n.get("path") == broken and broken in n.get("reason", "")
+                            and "rev-list" in n.get("reason", "") for n in notes))
+        self.assertTrue(any("--no-replace-objects" in cmd for cmd in commands))
+
+    def test_uppercase_git_file_outside_worktree_is_kept(self):
+        d = self.folder("ask7790-upper-git", {})
+        target = os.path.join(self.e.repo, ".git")
+        with open(os.path.join(d, ".GIT"), "w") as fh:
+            fh.write("gitdir: %s\n" % target)
+        module = _load("janitor_upper_git", SCRIPT)
+        ctx = fake_ctx(self.e.home)
+        with self.assertRaises(module.Kept) as caught:
+            module.entries(d, ctx)
+        self.assertEqual(caught.exception.tag, "skip-worktree")
+        self.assertTrue(ctx.kept_git)
+
+    def test_module_docstring_states_the_two_limits(self):
+        module = _load("janitor_doc_limits", SCRIPT)
+        flat = " ".join(module.__doc__.split())
+        self.assertIn(
+            "A file whose bytes a remote holds leaves no record of its scratch name.", flat)
+        self.assertIn(
+            "Extended attributes and empty folders are not kept; a git folder "
+            "restored from a tar may need `mkdir -p .git/refs`.", flat)
 
 if __name__ == "__main__":
     unittest.main()
