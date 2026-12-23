@@ -265,6 +265,66 @@ run redrive >/dev/null; RC=$?
 check "a REQUEST-CHANGES verdict on a green build is not red CI" "$RC" "1"
 check "a REQUEST-CHANGES verdict does not page the founder" "$(pages)" "0"
 
+# --- 4b. a required REVIEW GATE is not CI either (ASK-7783) -------------------
+# p1-gate (ASK-7390) fails while a Codex P1 is open on the PR. Its P1 text is
+# the next prompt for chief's Ergo run, not a Sana CI failure; treating it as
+# one hands the PR to the wrong machine tier and pages the founder about a gate
+# another loop owns.
+P1_GATE_PR='[{"number":744,"headRefName":"sana/ask-7741","isDraft":false,
+  "headRefOid":"ef3ff4534a06a1d3619fb6c6a7d16837845dcf0a",
+  "url":"https://github.com/assafkip/chief/pull/744",
+  "title":"Ergo build edits (ASK-7741)",
+  "statusCheckRollup":[
+    {"__typename":"CheckRun","name":"validate","status":"COMPLETED",
+     "conclusion":"SUCCESS","workflowName":"Skeleton Validation"},
+    {"__typename":"CheckRun","name":"p1-gate","status":"COMPLETED",
+     "conclusion":"FAILURE","workflowName":"p1-gate"}]}]'
+fresh_state p1gate
+fixture "$P1_GATE_PR"
+OUT="$(run scan)"; RC=$?
+check "a p1-gate-only PR is answerable" "$RC" "0"
+lacks "p1-gate is not a red-CI candidate" "$OUT" '"pr": 744'
+run redrive >/dev/null; RC=$?
+check "a p1-gate-only PR is not offered" "$RC" "1"
+check "a p1-gate-only PR pages nobody" "$(pages)" "0"
+
+# The exclusion is the review gate, not the whole PR: a real build failure beside
+# it is still Sana's to fix.
+P1_GATE_MIXED='[{"number":744,"headRefName":"sana/ask-7741","isDraft":false,
+  "headRefOid":"ef3ff4534a06a1d3619fb6c6a7d16837845dcf0a",
+  "url":"https://github.com/assafkip/chief/pull/744",
+  "title":"Ergo build edits (ASK-7741)",
+  "statusCheckRollup":[
+    {"__typename":"CheckRun","name":"validate","status":"COMPLETED",
+     "conclusion":"FAILURE","workflowName":"Skeleton Validation"},
+    {"__typename":"CheckRun","name":"p1-gate","status":"COMPLETED",
+     "conclusion":"FAILURE","workflowName":"p1-gate"}]}]'
+fresh_state p1gatemixed
+fixture "$P1_GATE_MIXED"
+OUT="$(run scan)"
+contains "the validate failure beside p1-gate is still a candidate" "$OUT" '"pr": 744'
+contains "the candidate names validate" "$OUT" '"validate"'
+lacks "the candidate does not name p1-gate" "$OUT" '"p1-gate"'
+run redrive >/dev/null; RC=$?
+check "the mixed PR is still offered" "$RC" "0"
+
+# MUTANT: with the review-gate predicate disabled, the p1-gate-only PR is offered.
+MUTDIR="$TMP/mut-review-gate"; mkdir -p "$MUTDIR"
+cp "$(dirname "$REDRIVE")"/*.py "$MUTDIR/"
+python3 - "$MUTDIR/ci-redrive.py" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+a = 'def is_review_gate(name):\n    return (name or "").strip() in REVIEW_GATE_CHECKS\n'
+assert s.count(a) == 1, "anchor"
+open(p, "w").write(s.replace(a, 'def is_review_gate(name):\n    return False\n'))
+PY
+fresh_state p1gatemut
+fixture "$P1_GATE_PR"
+REAL_REDRIVE="$REDRIVE"; REDRIVE="$MUTDIR/ci-redrive.py"
+run redrive >/dev/null; MRC=$?
+REDRIVE="$REAL_REDRIVE"
+check "mutant killed: without the review-gate exclusion p1-gate IS offered" "$MRC" "0"
+
 # A third-party commit status is still real CI. The exclusion is the reviewer's
 # own two slots, not the whole StatusContext half of the rollup.
 fresh_state legacy

@@ -78,8 +78,16 @@ that the build was still red.
 
 It is also already handled: the reviewer comments on the Linear issue and the
 worker re-dispatches from there. Two consumers for one event is how a PR gets
-worked twice. So the reviewer's own slots are excluded and nothing else is -- a
-third-party commit status (`ci/external-builder`) is real CI and stays in.
+worked twice. So the reviewer's own slots are excluded -- and so is a named review gate
+(`p1-gate`, whose P1 goes to the repo's Ergo run) -- while a third-party commit
+status (`ci/external-builder`) is real CI and stays in.
+
+A REQUIRED REVIEW GATE IS THE SAME EVENT, NOT A BUILD. p1-gate (ASK-7390) fails
+while a Codex P1 is open on the PR; its P1 text is the next prompt for the
+repo's Ergo run, not a Sana work order. Counting it here handed the PR to the
+wrong machine tier, then paged the founder after that tier could not fix a gate
+it does not own (ASK-7783). REVIEW_GATE_CHECKS names it; every other check stays
+CI.
 
 THE CAP IS SPENT ON THE DISPATCH, NOT ON THE OFFER (review finding 2)
 --------------------------------------------------------------------
@@ -320,13 +328,25 @@ def is_reviewer_slot(name):
     return bool(REVIEWER_CONTEXT_RE.match((name or "").strip()))
 
 
+# A required check that answers a REVIEW, not a build. p1-gate (ASK-7390) fails
+# while a Codex P1 is open on the PR, and its P1 text is the next prompt for the
+# repo's Ergo run -- not a Sana CI failure (ASK-7783). The name is exact: a
+# third-party check that merely resembles a gate stays CI.
+REVIEW_GATE_CHECKS = frozenset({"p1-gate"})
+
+
+def is_review_gate(name):
+    return (name or "").strip() in REVIEW_GATE_CHECKS
+
+
 def failing_checks(pr):
     """Names of the CI checks that are red RIGHT NOW, sorted and de-duplicated.
 
-    The reviewer's verdict slots are not CI and are excluded -- see the docstring.
-    Applied to both halves of the rollup: the status API is where the verdict is
-    posted today, and a name-based rule that only guards one half is a rule that
-    stops working the day the producer changes shape.
+    The reviewer's verdict slots and a named review gate are not CI and are
+    excluded -- see the docstring. Applied to both halves of the rollup: the
+    status API is where the verdict is posted today, and a name-based rule that
+    only guards one half is a rule that stops working the day the producer
+    changes shape.
     """
     names = set()
     for check in pr.get("statusCheckRollup") or []:
@@ -334,7 +354,7 @@ def failing_checks(pr):
             continue
         if check.get("__typename") == "StatusContext":
             context = check.get("context") or "(unnamed status)"
-            if is_reviewer_slot(context):
+            if is_reviewer_slot(context) or is_review_gate(context):
                 continue
             if (check.get("state") or "").upper() in FAILED_STATES:
                 names.add(context)
@@ -342,7 +362,7 @@ def failing_checks(pr):
         # CheckRun, and anything else the rollup grows later that speaks
         # status/conclusion. A check that has not COMPLETED has not failed.
         name = check.get("name") or "(unnamed check)"
-        if is_reviewer_slot(name):
+        if is_reviewer_slot(name) or is_review_gate(name):
             continue
         if (check.get("status") or "").upper() != "COMPLETED":
             continue
