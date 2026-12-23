@@ -30,6 +30,11 @@
 # Sana DECIDES to refuse is a model judgment this suite cannot and should not
 # assert. What it asserts is that the worker does the right thing once she has.
 set -uo pipefail
+# `writer | grep -q x` is not used below. grep -q exits at the first match, the writer dies on
+# the closed pipe, and pipefail turns a match into "no match" on a busy runner. CI was red at
+# random on that (validate run 51197735614). GNU grep does the same with >/dev/null, so has()
+# takes the whole input first.
+has() { local all; all="$(cat)"; grep -q "$@" <<<"$all"; }
 # This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
 # without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
 # the run to fleet-run.sh and Bedrock. model_route.py reads this.
@@ -286,13 +291,13 @@ OUT="$(cat "$RUN_OUT")"
 echo "== worker refusal path (worker under test: $WORKER)"
 
 # --- 1. the refusal is recognised -------------------------------------------
-if printf '%s\n' "$OUT" | grep -q "ASK-801 REFUSED as unexecutable"; then
+if printf '%s\n' "$OUT" | has "ASK-801 REFUSED as unexecutable"; then
   ok "recognises the refusal sentinel and says so"
 else
   bad "recognises the refusal sentinel" "no REFUSED line in output"
 fi
 
-if printf '%s\n' "$OUT" | grep -q "not one bounded change"; then
+if printf '%s\n' "$OUT" | has "not one bounded change"; then
   ok "carries the reason Sana wrote, not a generic message"
 else
   bad "carries the reason Sana wrote" "the reason text did not reach the log"
@@ -300,7 +305,7 @@ fi
 
 # --- 2. it tried to apply needs-scope, and never owner:assaf ----------------
 # The log records the attempt even though the fixture Linear cannot apply it.
-if printf '%s\n' "$OUT" | grep -q "needs-scope"; then
+if printf '%s\n' "$OUT" | has "needs-scope"; then
   ok "routes the refusal to the needs-scope label"
 else
   bad "routes the refusal to the needs-scope label" "no needs-scope in output"
@@ -316,7 +321,7 @@ $(cat "$STATE/linear-worker.log" 2>/dev/null)"
 # the assertion was scoring a TRUNCATED input. Two bugs cancelling: a check that
 # could not fail, reading text it could not see. Assert the thing itself: no
 # label operation may name the founder queue.
-if grep -n "owner:assaf" <<<"$ALL_WRITTEN" | grep -qi "label"; then
+if grep -n "owner:assaf" <<<"$ALL_WRITTEN" | has -i "label"; then
   bad "never routes a refusal to the founder queue" \
       "a label operation named owner:assaf: $(grep "owner:assaf" <<<"$ALL_WRITTEN" | grep -i label | head -1)"
 else
@@ -335,7 +340,7 @@ fi
 # --limit 2 with one refusal must still reach ASK-802. If the refusal consumed a
 # budget slot this assertion fails, which is the whole of "a rejection costs a
 # turn, not a dispatch".
-if printf '%s\n' "$OUT" | grep -q "ASK-802"; then
+if printf '%s\n' "$OUT" | has "ASK-802"; then
   ok "continues to the next ready issue in the SAME run (refusal cost a turn, not the run)"
 else
   bad "continues to the next ready issue in the same run" \
@@ -363,7 +368,7 @@ fi
 # The two must not be swapped: ASK-801 is the scope case and must NOT be labelled
 # blocked:capability. Without this, a worker that labelled everything
 # blocked:capability would satisfy both assertions above.
-if grep "ASK-801" <<<"$ALL_WRITTEN" | grep -q "blocked:capability"; then
+if grep "ASK-801" <<<"$ALL_WRITTEN" | has "blocked:capability"; then
   bad "the classes are not swapped" "ASK-801 (a scope refusal) was labelled blocked:capability"
 else
   ok "the classes are not swapped (ASK-801 stays needs-scope)"
@@ -469,7 +474,7 @@ fi
 
 # The assertion the whole issue exists for: Codex succeeded, so the label that
 # removes the issue from the picker must NOT be applied.
-if grep "ASK-804" <<<"$ALL_WRITTEN" | grep -q "blocked:capability"; then
+if grep "ASK-804" <<<"$ALL_WRITTEN" | has "blocked:capability"; then
   bad "a Codex continuation does not park the issue" \
       "ASK-804 was labelled blocked:capability even though Codex continued it: $(grep "ASK-804" <<<"$ALL_WRITTEN" | grep "blocked:capability" | head -1)"
 else
@@ -524,7 +529,7 @@ fi
 # $REFUSED, so every downstream consumer of $REFUSED read a completed issue as a
 # park. The most visible consequence is the closing line an operator scans, which
 # reported the issue "held at" a label that had just been deliberately emptied.
-if grep "ASK-804" <<<"$ALL_WRITTEN" | grep -q "is NOT done: held at"; then
+if grep "ASK-804" <<<"$ALL_WRITTEN" | has "is NOT done: held at"; then
   bad "a continued issue is not reported as held" \
       "ASK-804 was continued but the closing line still reports it held: $(grep "ASK-804" <<<"$ALL_WRITTEN" | grep "is NOT done: held at" | head -1)"
 else
@@ -535,7 +540,7 @@ fi
 # ASK-805's Codex exits 0 with a moved HEAD and an unchanged tree. Moving HEAD is
 # not the same as doing the work, and the whole point of the commit bar is that
 # "exited 0 having done nothing" must not un-park an issue.
-if grep "ASK-805" <<<"$ALL_WRITTEN" | grep -q "blocked:capability"; then
+if grep "ASK-805" <<<"$ALL_WRITTEN" | has "blocked:capability"; then
   ok "an empty Codex commit does NOT count as a continuation (ASK-805 still parks)"
 else
   bad "an empty Codex commit does not count as a continuation" \
@@ -827,7 +832,7 @@ $(extract_fn reap_group "$WORKER")"
 # 15a. SELF-TEST FOR THE EXTRACTION. An awk that matched nothing evals to an
 # empty string, every call below becomes "command not found", and the absence
 # assertions all pass on a test that ran no worker code at all.
-if printf '%s' "$PG_SRC" | grep -q 'run_bounded() {' && [ "$(printf '%s\n' "$PG_SRC" | wc -l)" -gt 5 ]; then
+if printf '%s' "$PG_SRC" | has 'run_bounded() {' && [ "$(printf '%s\n' "$PG_SRC" | wc -l)" -gt 5 ]; then
   ok "self-test: run_bounded was extracted from the worker (not an empty eval)"
 else
   bad "self-test: run_bounded was extracted from the worker" \
@@ -906,7 +911,7 @@ fi
 # a worker that refuses NOTHING must fail assertion 1. Without this, an empty
 # $OUT would satisfy assertions 4, 5 and 6 and read as three passes.
 NEG_OUT="$(printf 'worker: 2 ready issue(s)\nok ASK-801\nok ASK-802\n')"
-if printf '%s\n' "$NEG_OUT" | grep -q "REFUSED as unexecutable"; then
+if printf '%s\n' "$NEG_OUT" | has "REFUSED as unexecutable"; then
   bad "negative self-test" "a run with no refusal satisfied the REFUSED assertion -- the check is inert"
 else
   ok "negative self-test: the REFUSED assertion rejects a run that refused nothing"
