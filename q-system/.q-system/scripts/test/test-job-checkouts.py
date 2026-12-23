@@ -110,11 +110,12 @@ assert any("/.." in a for a in all_strings({"EnvironmentVariables": {"X": "/t/..
     "all_strings cannot see EnvironmentVariables"
 
 
-def exception_problems(table: dict, labels: list[str]) -> list[str]:
+def exception_problems(table: dict, labels: list[str], copies: frozenset = frozenset()) -> list[str]:
     out = []
     pinned, shared = set(table.get("pinned") or []), set(table.get("shared_exceptions") or {})
     for label in labels:
-        if label not in pinned and label not in shared:
+        # A job that runs a DEPLOYED COPY has no checkout to pin and shares none (ASK-7444).
+        if label not in pinned and label not in shared and label not in copies:
             out.append(f"{label}: a committed template in neither pinned nor shared_exceptions")
         if label in pinned and label in shared:
             out.append(f"{label}: both pinned and a shared exception")
@@ -157,6 +158,8 @@ if not TABLE_PATH.is_file():
 
 table = json.loads(TABLE_PATH.read_text())
 exceptions = set(table.get("shared_exceptions") or {})
+COPIES_PATH = UNDER_REPO / "q-system" / ".q-system" / "deployed-copies.json"
+copies = frozenset(l for c in json.loads(COPIES_PATH.read_text())["copies"] for l in c["labels"])
 
 print("-- every template renders, and only the named exceptions point at the shared checkout")
 check("every committed template renders", bad_renders, [])
@@ -176,9 +179,13 @@ check("...the probe render is real (it names the shared ledger root)", f"{home}/
 check("...and the check can fail: that render with a code path in place of the ledger root is caught",
       _runs_shared_code(_probe.replace(f"{home}/projects/kipi-system ", f"{home}/projects/kipi-system/q-system/x.py ")), True)
 check("every template that is not pinned still renders as before (opt-in, PR #632 major 1)",
-      sorted(set(renders) - pinned_set - set(hits)), [])
+      sorted(set(renders) - pinned_set - set(hits) - copies), [])
+check("a deployed-copy job's render names no checkout", sorted(l for l in copies if l in hits
+      or _runs_shared_code(renders.get(l, ""))), [])
 check("render-only creates nothing under HOME", home.exists(), False)
-check("every exception is bounded and named", exception_problems(table, labels), [])
+check("every exception is bounded and named", exception_problems(table, labels, copies), [])
+check("...and a deployed-copy job that deployed-copies.json does not list is caught",
+      sorted(p.split(":")[0] for p in exception_problems(table, labels)), sorted(copies))
 
 print("-- every pinned job starts the wrapper in its own tree")
 root = Path(home) / table["pinned_root"]

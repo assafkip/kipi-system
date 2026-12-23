@@ -160,6 +160,30 @@ check("a live-only key IS reported", "SOME_TOKEN" in _leak_body, True)
 check("a live-only key's VALUE is never published",
       "lin_api_realvalue" in _leak_body, False)
 
+# === A JOB WITH NO ProcessType RUNS THROTTLED (ASK-7444) ===================
+# 2026-12-23: 66 installed jobs had no ProcessType and got 0.056 of a core. The
+# renderer writes the key, so the installed copy without it is drift, by name.
+_old = {k: v for k, v in BASE.items() if k != "ProcessType"}
+check("the installer's render says Interactive", BASE.get("ProcessType"), "Interactive")
+_clamp = _drift({"com.kipi.dispatch": _old})
+check("an installed job without ProcessType is reported, and the key is named",
+      [("ProcessType" in f["body"], f["subject"]) for f in _clamp], [(True, "com.kipi.dispatch")])
+
+# A job with no template is outside that compare; both disk-janitor jobs were.
+_t, _a = _dirs({"com.kipi.dispatch": _old, "com.kipi.handmade": _old,
+                "com.kipi.typed": dict(_old, ProcessType="Background"), "com.google.updater": _old})
+(_a / "com.kipi.broken.plist").write_bytes(b"\xff\xfe not a plist")
+_found = fh.clamped_job_findings(launch_agents=_a, templates=_t.glob("*.plist"))
+check("template-less jobs are ONE finding", [f["subject"] for f in _found], ["jobs-without-process-type"])
+_names = [l for l in _found[0]["body"].splitlines() if l.startswith("- ")] if _found else []
+check("it names the hand-made job and the unreadable one, not the templated, typed or foreign ones",
+      _names, ["- `com.kipi.broken (plist unreadable, so not checked)`", "- `com.kipi.handmade`"])
+check("no throttled job, no finding", fh.clamped_job_findings(
+    launch_agents=_dirs({"com.kipi.dispatch": BASE})[1], templates=[Path("com.kipi.x.plist")]), [])
+_blind = fh.clamped_job_findings(launch_agents=_a, templates=[])
+check("no template list is UNKNOWN, not every job named",
+      (len(_blind), _blind[0]["title"][:7], "com.kipi.handmade" in _blind[0]["body"]), (1, "UNKNOWN", False))
+
 # === A JOB WITH NO INSTALLED COPY IS NOT DRIFT =============================
 # `detect_dark_jobs` already owns "a job that should be running is not". A
 # template with nothing installed is a job that was never armed on this machine,
@@ -454,7 +478,9 @@ check("negative control: the ledger-only reader files the manifest-disabled job"
 
 # Only the daily job own --apply run heals. A test or a dry read that calls the
 # detector must reload nothing: test-fleet-health-daily.py calls every detector.
-_saved = (fh.STATE_ROOT, fh.plist_drift_findings, fh.heal_plist_drift, fh.HEAL_APPLY)
+_saved = (fh.STATE_ROOT, fh.plist_drift_findings, fh.heal_plist_drift, fh.HEAL_APPLY, fh.clamped_job_findings)
+_slow = {"subject": "jobs-without-process-type"}  # ASK-7444: carried by both returns, never healed
+fh.clamped_job_findings = lambda: [_slow]
 _fake_root = WORK / "primary"; (_fake_root / ".git").mkdir(parents=True, exist_ok=True)
 _heal_calls = []
 fh.STATE_ROOT = _fake_root
@@ -464,9 +490,9 @@ fh.HEAL_APPLY = False
 _dry = fh.detect_plist_drift(None)
 fh.HEAL_APPLY = True
 _live = fh.detect_plist_drift(None)
-fh.STATE_ROOT, fh.plist_drift_findings, fh.heal_plist_drift, fh.HEAL_APPLY = _saved
+fh.STATE_ROOT, fh.plist_drift_findings, fh.heal_plist_drift, fh.HEAL_APPLY, fh.clamped_job_findings = _saved
 check("without --apply the detector reports drift and reloads nothing; with it, it heals",
-      (_dry, len(_heal_calls), _live), ([_drift], 1, []))
+      (_dry, len(_heal_calls), _live), ([_drift, _slow], 1, [_slow]))
 
 # === THE DEFAULT WALK SEES automation/ TEMPLATES (ASK-6627, PR #1046 review) ===
 # A template that lives outside scripts/ was invisible to the drift compare. Point the git-set

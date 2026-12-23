@@ -2163,6 +2163,50 @@ def plist_drift_findings(template_dir=None, launch_agents=None, render=None) -> 
     return out
 
 
+# Jobs this machine's fleet owns whose plist has no template here. Client families are
+# private names and com.chief.* sets the key in its own templates on purpose, per job.
+_CLAMP_PREFIXES = ("com.kipi.", "io.askconsulting.")
+
+
+def clamped_job_findings(launch_agents=None, templates=None) -> list:
+    """ONE finding naming every installed job with no ProcessType and no template (ASK-7444).
+
+    launchd throttles a job with no ProcessType: 0.056 of a core against 0.929 with
+    Interactive, measured 2026-12-23. install-plist.sh writes the key into every render,
+    so a TEMPLATED job without it is ordinary drift and heals. A job with no template is
+    invisible to that compare, which is how both disk-janitor jobs ran throttled while
+    this check read clean. A job that names ANY type made a choice and is not reported.
+    """
+    agents = Path(launch_agents) if launch_agents else LAUNCH_AGENTS
+    known = {Path(t).stem for t in (committed_plist_templates() if templates is None else templates)}
+    if not known:  # an empty list would make every job read as having no template
+        return [{"subject": "jobs-without-process-type",
+                 "title": "UNKNOWN: installed jobs not checked for ProcessType, no committed template was found",
+                 "body": f"No `com.kipi.*.plist` template under `{STATE_ROOT}`, so nothing was compared. "
+                         "That is UNKNOWN, not clean."}]
+    clamped = []
+    for path in sorted(agents.glob("*.plist")):
+        if not path.stem.startswith(_CLAMP_PREFIXES) or path.stem in known:
+            continue
+        try:
+            if "ProcessType" not in plist_pairs(path.read_bytes()):
+                clamped.append(path.stem)
+        except (OSError, ValueError):
+            clamped.append(f"{path.stem} (plist unreadable, so not checked)")
+    if not clamped:
+        return []
+    return [{
+        "subject": "jobs-without-process-type",
+        "title": f"{len(clamped)} installed job(s) run throttled: no ProcessType and no template here",
+        "body": ("launchd gives a job with no `ProcessType` about a tenth of a core or less when the "
+                 "machine is busy, and everything the job starts inherits it.\n\n"
+                 + "\n".join(f"- `{c}`" for c in clamped)
+                 + "\n\n## Action\nSet `ProcessType` to `Interactive` in the repo that installs the job, "
+                   "then reinstall it there. A job no repo owns needs a committed template first: "
+                   "`install-plist.sh` writes the key into every render."),
+    }]
+
+
 def committed_plist_templates(repo_root=None) -> list:
     """Every committed `com.kipi.*.plist` template, as paths, from `git ls-files`.
 
@@ -2468,11 +2512,11 @@ def detect_plist_drift(_ctx) -> list:
             ),
         }]
     if not HEAL_APPLY:
-        return plist_drift_findings()
+        return plist_drift_findings() + clamped_job_findings()
     remaining, healed = heal_plist_drift(plist_drift_findings())
     for label in healed:
         print(f"plist-drift: {label} re-rendered from its template and reloaded (ASK-4022)", file=sys.stderr)
-    return remaining
+    return remaining + clamped_job_findings()
 
 
 GATES_RED_LABEL = "gates-red"
