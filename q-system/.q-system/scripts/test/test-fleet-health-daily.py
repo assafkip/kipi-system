@@ -23,6 +23,9 @@ HEALTH = Path(__file__).resolve().parents[1] / "fleet-health-daily.py"
 _spec = importlib.util.spec_from_file_location("fh", HEALTH)
 fh = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fh)
+# These cases cover what a finding does once it is admitted; the 3-day wait before that
+# (RULE-2026-12-23-ALERTLOG) is tested in tests/test_alert_opens_no_ticket.py.
+fh.days_seen = lambda key: 3
 
 failures = []
 
@@ -1393,6 +1396,11 @@ class _BundleBoard(_FakeLinear):
 
 
 class _NoGate:
+    # Only ensure()'s wording checks are off; whether a finding files is the real answer.
+    ticket_decision = staticmethod(fh._exec_ticket_gate().ticket_decision)
+    standing_line = staticmethod(fh._exec_ticket_gate().standing_line)
+    AlertLogged = fh._exec_ticket_gate().AlertLogged
+
     @staticmethod
     def ensure(title, description, **_k):
         return description

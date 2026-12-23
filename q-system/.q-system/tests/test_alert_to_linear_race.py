@@ -49,6 +49,9 @@ MSG_A = "[fake-instance] heartbeat: sweep HALTED in heartbeat-sweep.sh, the runn
 MSG_B = "[fake-instance] SECURITY: unsanctioned change detected in a watched tree"
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from alert_door_double import every_alert_files  # noqa: E402
+
 CHILD = r'''
 import contextlib, json, os, sys, time
 import importlib.util
@@ -99,6 +102,10 @@ class Fake:
 
 
 mod._load_linear = lambda: Fake()
+# The race is between two writers of an admitted alert (alert_door_double.py says why).
+_gate = mod._gate()
+_gate.ticket_decision = lambda *a, **k: {"verdict": "file", "class": "test", "cause": ""}
+mod._gate = lambda: _gate
 
 if os.environ.get("RACE_NOLOCK") == "1":
     @contextlib.contextmanager
@@ -269,6 +276,7 @@ def test_a_caller_without_the_lock_never_creates(tmp_path, monkeypatch):
     # An unwritable state dir: makedirs and open both fail, so no lock is held.
     blocked = tmp_path / "blocked"
     blocked.write_text("not a directory", encoding="utf-8")
+    every_alert_files(monkeypatch, mod)
     with mod._fingerprint_lock("deadbeef") as held:
         assert held is True, "control: a writable dir must yield a held lock"
     monkeypatch.setattr(mod, "_state_dir", lambda: str(blocked / "sub"))

@@ -3405,6 +3405,70 @@ def close_recovered_sweep(apply: bool, filer: str = "fleet-health-daily.py", lin
     return result
 
 
+# A detector with evidence of its own for a recovery closes its own tickets.
+OWN_CLOSERS = ("launchd-failing", "sweep-degraded")
+QUIET_COMMENT = ("Closed by {filer}: this check ran today and no longer finds it. If it comes "
+                 "back, this same ticket reopens (RULE-2026-12-23-ALERTLOG).")
+
+
+def close_quiet(findings: list, per_detector: dict, apply: bool,
+                filer: str = "fleet-health-daily.py", linear=None) -> dict:
+    """Close every open finding ticket whose detector ran today and did not find it.
+
+    why (ASK-7789): every ticket said "closes the ticket when it no longer fires", and
+    only launchd and sweep tickets did. A detector that could not look proves nothing, so
+    its tickets stay open."""
+    result = {"closed": 0, "errors": 0}
+    if linear is None and _under_test():
+        result["skipped"] = "test run without an injected linear"
+        return result
+    ls = linear
+    if ls is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ls", HERE / "linear-sync.py")
+        ls = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ls)
+    try:
+        team_id, _project, remote_keys = ls.fetch_remote_state(TEAM_KEY, HEALTH_PROJECT)
+    except Exception as exc:  # noqa: BLE001 - a close pass must not crash the run
+        print(f"  linear unreachable, quiet tickets NOT closed: {type(exc).__name__}", file=sys.stderr)
+        result["errors"] += 1
+        return result
+    firing = {f["key"] for f in findings}
+    firing |= {bundle_key(f["detector"], cause_shape(f))[1] for f in findings if cause_shape(f)}
+    for key, tracked in sorted(remote_keys.items()):
+        prefix, _, rest = key.partition("/")
+        detector = rest.partition("/")[0]
+        if (prefix != "fleet-health" or detector in OWN_CLOSERS or key in firing
+                or tracked.get("state_type") not in OPEN_STATE_TYPES
+                or not isinstance(per_detector.get(detector), int)):
+            continue
+        try:
+            if apply:
+                state_id = _done_state_id(ls, tracked.get("team_id") or team_id)
+                if not state_id:
+                    raise RuntimeError("the team has no completed state")
+                ls.graphql(ls.COMMENT_CREATE, {"input": {"issueId": tracked["linear_id"],
+                                                         "body": QUIET_COMMENT.format(filer=filer)}})
+                data = ls.graphql(ls.ISSUE_UPDATE, {"id": tracked["linear_id"], "input": {"stateId": state_id}})
+                if not (data.get("issueUpdate") or {}).get("success"):
+                    raise RuntimeError(f"issueUpdate refused for {key}")
+                print(f"  closed {tracked.get('identifier') or key}: no longer found")
+            result["closed"] += 1
+        except Exception as exc:  # noqa: BLE001 - one ticket's failure is not the run's
+            print(f"  closing {key} FAILED: {exc}", file=sys.stderr)
+            result["errors"] += 1
+    return result
+
+
+def one_per_job(findings: list) -> list:
+    """A script whose launchd job already has a finding does not get a second one from its
+    alerts: one ticket for each broken script or job."""
+    jobs = {f["subject"].rsplit(".", 1)[-1] for f in findings if f.get("detector") == "launchd-failing"}
+    return [f for f in findings if f.get("detector") != "useless-lines"
+            or re.sub(r"\.(?:py|sh)$", "", f["subject"].rsplit("/", 1)[-1]) not in jobs]
+
+
 def _job_effect_module():
     """job_effect.py beside this file: the one writer of receipts and the one verdict."""
     import importlib.util as _ilu
@@ -3449,14 +3513,19 @@ def detect_job_effect(_ctx) -> list:
     return job_effect_findings()
 
 
-def detect_useless_lines(_ctx) -> list:
-    """A script that keeps raising lines the ticket doors refuse (ASK-7789). The body
-    repeats those lines' fixed words: both doors were about to put the same text in
-    Linear, so nothing new leaves this machine."""
+def _useless_tickets():
     import importlib.util as _ilu
     spec = _ilu.spec_from_file_location("useless_tickets", HERE / "useless_tickets.py")
     mod = _ilu.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    return mod
+
+
+def detect_useless_lines(_ctx) -> list:
+    """A script or job whose alerts keep coming (ASK-7789): the one standing ticket an
+    alert can become. The body repeats those lines' fixed words, which the doors put in
+    Linear before the rule, so nothing new leaves this machine."""
+    mod = _useless_tickets()
     if _under_test() and not (os.environ.get(mod.LEDGER_ENV) and os.environ.get(mod.NOISE_ENV)):
         return []  # test-fleet-health-daily.py runs every detector; this one writes its ledger
     mod.ingest()
@@ -3670,7 +3739,7 @@ DETECTORS = [
     },
     {
         "id": "useless-lines",
-        "description": "one script raised 10 or more lines in 7 days that no builder can fix, and still does (ASK-7789)",
+        "description": "one script or job raised alerts on 3 or more days, or 10 lines in 7 days no builder can fix (ASK-7789)",
         "detect": detect_useless_lines,
         "action": "file_issue",
         "lesson": "an-output-nobody-reads-is-the-same-as-no-output",
@@ -3972,7 +4041,7 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
     would make an unreachable-Linear run print `unfiled=0` on the watchdog side.
     """
     result = {"created": 0, "existing": 0, "skipped_no_key": 0, "updated": 0,
-              "reopened": 0, "relisted": 0, "errors": 0}
+              "reopened": 0, "relisted": 0, "errors": 0, "waiting": 0}
     if not findings:
         return result
     ls = linear
@@ -4012,6 +4081,7 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
     for f in findings:
         key = f["key"]
         try:
+            f = _with_days(f)
             if key not in known:
                 result[_create_one(ls, f, apply, team_id, project, filer)] += 1
                 continue
@@ -4030,8 +4100,8 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
                 # permanent daily ping.
                 print(f"  ledger key {key} names an issue Linear cannot find; re-filing",
                       file=sys.stderr)
-                _create_one(ls, f, apply, team_id, project, filer)
-                result["relisted"] += 1
+                got = _create_one(ls, f, apply, team_id, project, filer)
+                result["relisted" if got == "created" else got] += 1
                 continue
             result[_refresh_one(ls, f, apply, tracked, team_id, filer)] += 1
         except Exception as exc:  # noqa: BLE001 - one finding's failure is not the run's
@@ -4060,20 +4130,44 @@ def _tracked_issue(ls, key: str, remote_keys: dict, ledger: dict) -> dict:
     return ls.fetch_issue(linear_id) or {}
 
 
+def days_seen(key: str) -> int:
+    """On how many different days this finding was seen, today included. Its own function
+    so a test names the day without a ledger."""
+    return _useless_tickets().days_seen(key)
+
+
+def _with_days(finding: dict) -> dict:
+    """The finding with the proof the gate asks for before it opens or reopens a ticket:
+    a machine that repairs itself by tomorrow never needed one (RULE-2026-12-23-ALERTLOG).
+    A red main files on day one, so it never waits on a ledger that cannot be read."""
+    gate = _exec_ticket_gate()
+    if gate.ticket_decision(finding["title"], f"<!-- kipi-key: {finding['key']} -->")["verdict"] == "file":
+        return finding
+    days = finding.get("days") or days_seen(finding["key"])
+    return {**finding, "volatile": f"{finding.get('volatile') or ''}\n{gate.standing_line(days)}\n"}
+
+
 def _create_one(ls, finding: dict, apply: bool, team_id: str, project,
                 filer: str) -> str:
-    """File ONE new issue. Returns the outcome bucket. Raises on a Linear failure."""
+    """File ONE new issue. Returns the outcome bucket. Raises on a Linear failure.
+    "waiting": seen on too few days, so it is a ledger row and no ticket yet."""
+    gate = _exec_ticket_gate()
     if not apply:
-        return "created"  # would create
+        d = gate.ticket_decision(finding["title"], issue_description(finding["key"], finding, filer=filer))
+        return "created" if d["verdict"] == "file" else "waiting"  # would create
     payload = {
         "title": finding["title"][:250],
         "description": issue_description(finding["key"], finding, filer=filer),
         "teamId": team_id,
     }
-    payload["description"] = _exec_ticket_gate().ensure(
-        payload["title"], payload["description"], defect=True,
-        check_hint="fleet-health-daily.py re-runs this finding's check and closes the ticket "
-                   "when it no longer fires.")
+    try:
+        payload["description"] = gate.ensure(
+            payload["title"], payload["description"], defect=True,
+            check_hint="fleet-health-daily.py re-runs this finding's check and closes the ticket "
+                       "when it no longer fires.")
+    except gate.AlertLogged as exc:
+        print(f"  logged, no ticket yet  {finding['title'][:70]} ({str(exc)[-90:]})")
+        return "waiting"
     if project:
         payload["projectId"] = project["id"]
     data = ls.graphql(ls.ISSUE_CREATE, {"input": payload})
@@ -4140,9 +4234,12 @@ def _refresh_one(ls, finding: dict, apply: bool, tracked: dict, team_id: str,
         # rule (RULE-2026-12-13-CONSUMER, ASK-7043): a finding nobody works (a
         # disk-low condition) is never reopened. The same consumer_verdict()
         # that ensure() runs at create, so the two doors cannot disagree.
-        cv = _exec_ticket_gate().consumer_verdict(
-            title, issue_description(finding["key"], finding, filer=filer),
-            os.path.abspath(__file__))
+        gate, body = _exec_ticket_gate(), issue_description(finding["key"], finding, filer=filer)
+        cv = gate.consumer_verdict(title, body, os.path.abspath(__file__))
+        if cv.get("route") == "alert-log":
+            if apply:
+                gate.log_alert(title, body, os.path.abspath(__file__), cv["reasons"][0])
+            return "waiting"
         if not cv["ok"]:
             print(f"  not reopened {tracked.get('identifier')} (no consumer): "
                   f"{'; '.join(cv['reasons'])[:160]}")
@@ -4252,7 +4349,8 @@ def outcome_line(outcome: dict) -> str:
     return (f"  filed={outcome['created']} already-tracked={outcome['existing']} "
             f"unfiled={outcome['skipped_no_key']} "
             f"rewritten={outcome.get('updated', 0)} reopened={outcome.get('reopened', 0)} "
-            f"relisted={outcome.get('relisted', 0)} errors={outcome.get('errors', 0)}")
+            f"relisted={outcome.get('relisted', 0)} errors={outcome.get('errors', 0)} "
+            f"waiting={outcome.get('waiting', 0)}")
 
 
 def should_notify(outcome: dict, per_detector: dict, apply: bool) -> bool:
@@ -4391,6 +4489,7 @@ def main() -> int:
     global HEAL_APPLY
     HEAL_APPLY = bool(args.apply)  # plist drift heals only on the live run (ASK-4022)
     all_findings, per_detector = run_detectors()
+    all_findings = one_per_job(all_findings)
 
     print(f"fleet-health {_now()}")
     for did, n in per_detector.items():
@@ -4407,6 +4506,10 @@ def main() -> int:
     swept = close_recovered_sweep(args.apply)
     print(f"  sweep-regressed {'closed' if args.apply else '[dry] would close'} on recovery: "
           f"{swept['closed']} (errors {swept['errors']})")
+
+    quiet = close_quiet(all_findings, per_detector, args.apply)
+    print(f"  no longer found {'closed' if args.apply else '[dry] would close'}: "
+          f"{quiet['closed']} (errors {quiet['errors']})")
 
     STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(

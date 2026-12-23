@@ -1,0 +1,367 @@
+"""An alert is a log row, not a ticket (RULE-2026-12-23-ALERTLOG, ASK-7789).
+
+Founder, 2026-12-23, by voice: "Didn't we remove the opening new tickets for alerts
+because they're useless?" 38 tickets had opened that day by 1 PM, every one by a script.
+The lines below are those tickets' own titles, so each was a ticket before this rule.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+import json
+import pathlib
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+gate = _load("exec_ticket_gate_al", SCRIPTS / "exec_ticket_gate.py")
+a2l = _load("alert_to_linear_al", SCRIPTS / "alert-to-linear.py")
+fh = _load("fleet_health_al", SCRIPTS / "fleet-health-daily.py")
+ut = _load("useless_tickets_al", SCRIPTS / "useless_tickets.py")
+sweep = _load("stall_sweep_al", SCRIPTS / "stall-sweep.py")
+sweep_kit = _load("t_stall_sweep_al", ROOT / "tests" / "test_stall_sweep.py")
+FakeLinear = _load("t_a2l_al", ROOT / "tests" / "test_alert_to_linear.py").FakeLinear
+NOW = dt.datetime(2026, 12, 23, 21, 0, tzinfo=dt.timezone.utc)
+
+TODAY = {
+    "ASK-7919": "[ask-content-engine-0a88d5ff] delivery reconciler: podcast: newest delivery marker is 42.5h old (> 30h)",
+    "ASK-7923": ("chief-bot:chief.chief-jobs:9169377a: Lifeguard: chief live-check has no receipt row in 26h (the "
+                 "newest row is 26h old). The daily runner is not probing bots."),
+    "ASK-7926": ("[ask-content-engine-350e2459] runner-update FAILED (exit 1): merged fixes are not on the "
+                 "content-engine runner"),
+    "ASK-7936": ("chief-bot:chief.chief-jobs:3a5b4324: Lifeguard: chief client_ask did not land by 08:00 "
+                 "(scheduled 07:00). receipt says delivered=True date=2026-12-22."),
+    "ASK-7952": ("chief-bot:chief.chief-alert:69996650: chief deploy: com.chief.deploy's plist changed at "
+                 "c25600147cd9, and the running deploy cannot reload its own plist"),
+    # Names a file and a commit: the shape every earlier fix let through.
+    "ASK-7935": ("[ask-content-engine-8b51e3e3] live-tree-watch RED: file kipi-system/instance-registry.json was "
+                 "written by a job"),
+}
+EXEMPT = {
+    "main-red": "[ask-content-engine-8b51e3e3] main is RED on the full suite: validate schedule run 51304295984 on 0a88d5ff",
+    "security": "[kipi-system] SECURITY: unsanctioned .claude/ change -- 0 modified, 1 added, 0 removed",
+    "data-loss": "[kipi-system] data loss: 14 ledger rows are gone from receipts.jsonl after the 02:00 run",
+}
+# ASK-7907 and its siblings quote another ticket's title inside a stall line.
+QUOTES_RED_MAIN = ('critical-stall (ASK-7452): critical ticket ASK-7782 "main is red on the full suite" has had no '
+                   'move for 6h')
+
+
+@pytest.fixture(autouse=True)
+def files(tmp_path, monkeypatch):
+    monkeypatch.setenv(ut.LEDGER_ENV, str(tmp_path / "ledger.jsonl"))
+    monkeypatch.setenv(ut.NOISE_ENV, str(tmp_path / "noise.log"))
+    monkeypatch.setenv("KIPI_LINEAR_QUEUE", str(tmp_path / "queue.jsonl"))
+    monkeypatch.setenv("KIPI_EMITTER_ROOTS", "")
+    monkeypatch.setattr(a2l, "_state_dir", lambda: str(tmp_path))
+    return tmp_path
+
+
+@pytest.fixture
+def linear(monkeypatch):
+    f = FakeLinear()
+    monkeypatch.setattr(a2l, "_load_linear", lambda: f)
+    return f
+
+
+def _rows():
+    return ut.read()
+
+
+# --- the alert door ------------------------------------------------------------
+
+@pytest.mark.parametrize("ident", sorted(TODAY))
+def test_a_line_of_today_is_logged_with_its_producer_and_cause(ident, linear, files, monkeypatch):
+    monkeypatch.setattr(a2l, "raised_by", lambda: "/x/deploy/content-runner.sh")
+    code, line = a2l.file_alert(TODAY[ident], now=1798059600.0)
+    assert (code, linear.created) == (a2l.EXIT_OK, 0), line
+    assert gate.ALERT_RULE_ID in line
+    log = (files / "noise.log").read_text()
+    assert "[alert]" in log and " :: raised by /x/deploy/content-runner.sh" in log, "no silent refusal"
+    ut.ingest(lambda line: "")
+    (row,) = _rows()
+    assert gate.ALERT_RULE_ID in row["cause"] and not row["producer"].startswith(ut.UNNAMED)
+
+
+@pytest.mark.parametrize("cls", sorted(EXEMPT))
+def test_the_three_exempt_classes_still_open_a_ticket(cls, linear):
+    code, line = a2l.file_alert(EXEMPT[cls], now=1798059600.0)
+    assert linear.created == 1, line
+    assert gate.ticket_decision(EXEMPT[cls])["class"] == cls
+
+
+def test_a_line_that_quotes_a_red_main_is_not_a_red_main(linear):
+    assert a2l.file_alert(QUOTES_RED_MAIN, now=1798059600.0)[0] == a2l.EXIT_OK and linear.created == 0
+
+
+def test_a_caller_that_asks_where_its_alert_went_hears_the_ledger(linear):
+    """pr-owner.py and stall-sweep.py read this; "" made them ask again every hour."""
+    said = a2l.file_alert(TODAY["ASK-7926"], now=1798059600.0)[1]
+    assert a2l.ticket_named(said) == a2l.LEDGER_NAME
+    assert a2l.ticket_named("filed ASK-1 x") == "ASK-1" and a2l.ticket_named("suppressed (noise)") == ""
+
+
+def test_a_queued_line_the_door_now_logs_leaves_the_queue(linear, files):
+    ops = [{"op": "issue", "key": "k1", "source": a2l.ALERT_QUEUE_SOURCE, "message": TODAY["ASK-7926"], "title": "t"}]
+
+    class Queue:
+        def read_ops(self):
+            return list(ops)
+
+        def pending_items(self):
+            return [i for i in ops if i["op"] == "issue"]
+    import unittest.mock as mock
+    with mock.patch.object(a2l, "_append_op", lambda _q, op: ops.append(op)), \
+            mock.patch.object(a2l, "_load_queue", lambda: Queue(), create=True):
+        out = a2l.drain_queued_alerts(now=1798059600.0)
+    assert out and out[0][0] is True and ops[-1] == {"op": "drain", "key": "k1", "identifier": "logged"}
+
+
+def test_work_filed_through_the_alert_door_is_not_an_alert():
+    """A spillover row is work that carries the alert body and fingerprint."""
+    body = "Filed automatically by the fleet alert path.\n\n```\nx\n```\n<!-- kipi-alert-fingerprint: ab -->"
+    assert gate.is_alert_ticket("x", body)
+    assert gate.alert_problems("x", body, {"admission": "work"}) == []
+    assert gate.alert_problems("x", body, {"admission": "work", "declare": "per-ticket"}), "a drained alert"
+    assert gate.alert_problems("x", body, {"admission": "report"})
+
+
+def test_the_cloud_checks_one_ticket_for_a_silent_mac_stands():
+    mac = "health:mac-down: the newest run records are 30 hours old"
+    assert gate.ticket_decision(mac)["class"] == "standing"
+    assert gate.ticket_decision("health:chief.sweep: chief sweep was due Wed 07:05 PT")["verdict"] == "log"
+
+
+def test_the_calling_script_is_named_even_through_a_shell(files):
+    import subprocess
+    import sys
+    script = files / "nightly-thing.sh"
+    script.write_text(f'#!/bin/bash\n"{sys.executable}" -c "import importlib.util as u;'
+                      f's=u.spec_from_file_location(\'a\',\'{SCRIPTS}/alert-to-linear.py\');'
+                      'm=u.module_from_spec(s);s.loader.exec_module(m);print(m.raised_by())"\necho\n')
+    out = subprocess.run(["bash", str(script)], capture_output=True, text=True)
+    assert out.stdout.strip().endswith("nightly-thing.sh"), out
+
+
+# --- every other door asks the same function -----------------------------------
+
+REPORT_DOORS = [r for r in json.loads((ROOT / "ticket-producers.json").read_text())["producers"]
+                if r.get("admission") == "report"]
+
+
+def _paths():
+    return [(r["id"], p) for r in REPORT_DOORS for p in r.get("create_paths") or [] if not p.startswith("chief")
+            and ":" not in p.split("/")[0]]
+
+
+@pytest.mark.parametrize("pid,path", _paths(), ids=[p[0] for p in _paths()])
+def test_every_alert_door_gets_the_refusal_from_ensure(pid, path):
+    with pytest.raises(gate.PlanTicketRefused):
+        gate.ensure("newest delivery marker is 42.5h old", "Fix `q-system/.q-system/scripts/kipi-dispatch.sh`.",
+                    check_hint="a test passes", defect=True, caller=path)
+
+
+def test_a_door_that_refuses_writes_the_row_itself():
+    with pytest.raises(gate.AlertLogged):
+        gate.ensure("sweep: 3 gaps", "Fix `q-system/.q-system/scripts/stall-sweep.py`.\n<!-- kipi-key: stall-sweep/x -->",
+                    check_hint="a test passes", defect=True, caller="q-system/.q-system/scripts/stall-sweep.py")
+    (row,) = _rows()
+    assert row["producer"].endswith("stall-sweep.py") and row["job"] == "stall-sweep/x"
+
+
+def test_a_ticket_written_on_purpose_is_not_an_alert():
+    v = gate.consumer_verdict("Hold, not charge, a commit refused by a test that is red on clean main",
+                              "Consumer: sana\nAction: changes cap-ladder.py to hold the commit", gate.HOOK_CALLER)
+    assert v["ok"], v["reasons"]
+
+
+def test_the_sweep_reports_a_logged_gap_and_opens_nothing():
+    plan = sweep.plan([sweep_kit.ticket(labels=("owner:cole",))], [], sweep_kit.ctx(), sweep_kit.NOW)
+    board = sweep_kit.FakeSync()
+    ident, said = sweep.gap_ticket(board, "T", "other-owner", plan["gaps"]["other-owner"], {"new": 3}, {})
+    assert ident == "" and board.created == [], said
+    # DECLINED_PREFIX is what keeps the hourly run green: the gap has its ledger row.
+    assert said.startswith(sweep.DECLINED_PREFIX) and gate.ALERT_RULE_ID in said
+    assert len(_rows()) == 1
+
+
+def test_the_hourly_sweep_runs_the_cleanup_and_reports_a_failure():
+    import types
+    seen = []
+    ok = lambda cmd, **_k: seen.append(cmd) or types.SimpleNamespace(returncode=0, stdout="", stderr="")  # noqa: E731
+    bad = lambda cmd, **_k: types.SimpleNamespace(returncode=1, stdout="", stderr="Linear 500")  # noqa: E731
+    assert sweep.cancel_logged_alerts(ok) == ""
+    assert seen[0][1].endswith("useless_tickets.py") and seen[0][2:] == ["--cleanup", "--apply"]
+    assert "Linear 500" in sweep.cancel_logged_alerts(bad)
+
+
+# --- the one standing ticket ---------------------------------------------------
+
+FINDING = {"detector": "launchd-failing", "subject": "com.kipi.lessons-daily", "key": "fleet-health/launchd-failing/com.kipi.lessons-daily",
+           "title": "launchd job failing: com.kipi.lessons-daily (exit 1)",
+           "body": "`q-system/.q-system/scripts/lessons-daily.sh` exits 1.\n\n## Action\nFix the script."}
+
+
+class Board:
+    def __init__(self, keys=None):
+        self.keys, self.creates, self.updates, self.comments = keys or {}, [], [], []
+
+    COMMENT_CREATE, ISSUE_UPDATE, ISSUE_CREATE = "commentCreate", "issueUpdate", "issueCreate"
+    TEAM_STATES_QUERY = "states"
+
+    def append_ledger(self, _records):
+        return 1
+
+    def fetch_remote_state(self, *_a, **_k):
+        return "T", {"id": "P"}, self.keys
+
+    def graphql(self, q, v=None):
+        if "issueCreate" in q:
+            self.creates.append(v)
+            return {"issueCreate": {"success": True, "issue": {"id": "i", "identifier": "ASK-9"}}}
+        if "commentCreate" in q:
+            self.comments.append(v)
+            return {"commentCreate": {"success": True}}
+        if "issueUpdate" in q:
+            self.updates.append(v)
+            return {"issueUpdate": {"success": True}}
+        return {"team": {"states": {"nodes": [{"id": "done", "name": "Done", "type": "completed", "position": 1}]},
+                         "labels": {"nodes": []}}}
+
+
+@pytest.mark.parametrize("days,want", [(1, "waiting"), (2, "waiting"), (3, "created")])
+def test_a_job_gets_its_ticket_on_the_third_day(days, want, monkeypatch):
+    monkeypatch.setattr(fh, "days_seen", lambda key: days)
+    board = Board()
+    got = fh._create_one(board, fh._with_days(FINDING), True, "T", {"id": "P"}, "fleet-health-daily.py")
+    assert got == want and len(board.creates) == (want == "created")
+    assert len(_rows()) == (want == "waiting"), "a waiting day is a ledger row, which is what counts the days"
+
+
+def test_a_red_main_does_not_wait_for_a_readable_ledger(monkeypatch):
+    def broken(key):
+        raise OSError("ledger")
+    monkeypatch.setattr(fh, "days_seen", broken)
+    red = {**FINDING, "key": "fleet-health/gates-red/kipi-system", "title": "gates red on main"}
+    assert fh._with_days(red) is red
+    with pytest.raises(OSError):
+        fh._with_days(FINDING)
+
+
+def test_days_are_counted_from_the_waiting_rows():
+    for back in (1, 1, 2):
+        ut.append(door="kipi", producer="kipi-system:x/fleet-health-daily.py", job=FINDING["key"], line="l", cause="c",
+                  at=NOW - dt.timedelta(days=back))
+    assert ut.days_seen(FINDING["key"], now=NOW) == 3
+    assert ut.days_seen("fleet-health/other/x", now=NOW) == 1
+
+
+def _alerts(days_back, producer="kipi-system:q-system/.q-system/scripts/worktree-reaper.py", **kw):
+    for d in days_back:
+        ut.append(door=kw.get("door", "kipi"), producer=producer, job=kw.get("job"), line=kw.get("line", "reaper FAILED"),
+                  cause=f"alert, only logged ({ut.ALERT_RULE})", at=NOW - dt.timedelta(days=d, hours=1))
+
+
+def test_a_script_gets_one_ticket_after_three_days_and_none_after_a_quiet_week():
+    _alerts([0, 1])
+    assert ut.findings(now=NOW) == []
+    _alerts([2])
+    (f,) = ut.findings(now=NOW)
+    assert f["days"] == 3 and "worktree-reaper.py keeps failing" in f["title"]
+    assert ut.findings(now=NOW + dt.timedelta(days=ut.WINDOW_DAYS + 1)) == [], "quiet: fleet-health closes it"
+
+
+def test_an_expired_sign_in_never_becomes_a_builders_ticket():
+    line = "NotebookLM login expired - daily podcast is paused. Fix (~30s): run `nlm login` in your terminal"  # ASK-7882
+    got = gate.ticket_decision(line)
+    assert (got["verdict"], got["class"]) == ("log", "founder-only") and "ASK-7882" in got["cause"]
+    for d in range(ut.MIN_LINES + 3):
+        ut.append(door="kipi", producer="consulting:gtm/scripts/podcast/check_auth.sh", line=line, cause=got["cause"],
+                  at=NOW - dt.timedelta(days=d % 5, hours=1))
+    assert ut.findings(now=NOW) == []
+
+
+def test_two_chief_jobs_are_two_tickets_and_not_one_for_the_lifeguard():
+    for job in ("chief.prep", "cole.daily"):
+        _alerts([0, 1, 2], "chief:chief/jobs.py", door="chief", job=job, line=f"Lifeguard: {job} did not land")
+    assert {f["subject"] for f in ut.findings(now=NOW)} == {"chief-job:chief.prep", "chief-job:cole.daily"}
+
+
+def test_a_job_with_a_launchd_ticket_gets_no_second_one():
+    other = {"detector": "useless-lines", "subject": "kipi-system:q-system/.q-system/scripts/lessons-daily.sh"}
+    kept = {"detector": "useless-lines", "subject": "kipi-system:q-system/.q-system/scripts/worktree-reaper.py"}
+    assert fh.one_per_job([FINDING, other, kept]) == [FINDING, kept]
+
+
+@pytest.mark.parametrize("ran,firing,state,closed", [
+    (0, False, "unstarted", 1),
+    ("could not look", False, "unstarted", 0),
+    (1, True, "unstarted", 0),
+    (0, False, "completed", 0),
+])
+def test_a_standing_ticket_closes_itself_only_when_its_check_ran_clean(ran, firing, state, closed):
+    key = "fleet-health/useless-lines/x"
+    board = Board({key: {"linear_id": "i", "identifier": "ASK-7950", "state_type": state, "team_id": "T"}})
+    findings = [{"detector": "useless-lines", "key": key, "subject": "x", "title": "t", "body": "b"}] if firing else []
+    got = fh.close_quiet(findings, {"useless-lines": ran}, True, linear=board)
+    assert got == {"closed": closed, "errors": 0}
+    assert (len(board.updates), len(board.comments)) == (closed, closed)
+
+
+# --- the open tickets the rule would refuse ------------------------------------
+
+ALERT_BODY = "Filed automatically by the fleet alert path.\n\n```\n{}\n```\n<!-- kipi-alert-fingerprint: ab -->"
+
+
+def _open(ident, title, body=None, age=0, labels=(), state="unstarted", urls=(), comments=()):
+    return {"identifier": ident, "title": title, "description": ALERT_BODY.format(title) if body is None else body,
+            "createdAt": (NOW - dt.timedelta(days=age)).isoformat().replace("+00:00", "Z"), "state": {"type": state},
+            "labels": {"nodes": [{"name": n} for n in labels]}, "attachments": {"nodes": [{"url": u} for u in urls]},
+            "comments": {"nodes": [{"body": b, "user": {"name": u} if u else None} for u, b in comments]}}
+
+
+L = TODAY["ASK-7919"]
+CASES = [
+    (_open("A-1", L), "cancel"),
+    (_open("A-2", L, urls=["https://github.com/o/r/pull/7"]), "kept"),
+    (_open("A-3", L), "kept"),  # in LANES
+    (_open("A-4", L, state="started"), "kept"),
+    (_open("A-5", L, comments=[("a person", "please keep this one")]), "kept"),
+    (_open("A-6", L, comments=[("a person", "<!-- marker --> Still here"), ("Sana", "note"), (None, "bot")]), "cancel"),
+    (_open("A-7", EXEMPT["main-red"]), None),
+    (_open("A-8", "Extend base-red reading to the other verify.sh suites", body="Consumer: sana"), None),
+    (_open("A-9", "Extend base-red reading", body="Consumer: sana", labels=["triage:held"], age=ut.HELD_MAX_DAYS), "cancel"),
+    (_open("A-10", "Extend base-red reading", body="Consumer: sana", labels=["triage:held"], age=ut.HELD_MAX_DAYS - 1), None),
+]
+
+
+@pytest.mark.parametrize("issue,want", CASES, ids=[c[0]["identifier"] for c in CASES])
+def test_cleanup_cancels_what_the_door_would_refuse_and_nothing_a_person_holds(issue, want):
+    plan = ut.cleanup_plan([issue], {"A-3"}, gate, NOW)
+    assert [k for k in ("cancel", "kept") if plan[k]] == ([want] if want else [])
+    if want:
+        assert plan[want][0]["cause"]
+
+
+def test_cleanup_cancels_only_with_apply_and_leaves_a_row(monkeypatch):
+    class Ln:
+        def graphql(self, q, v):
+            return {"issues": {"nodes": [CASES[0][0]], "pageInfo": {"hasNextPage": False}}}
+    monkeypatch.setattr(ut, "producer_of", lambda line: "kipi-system:x.py")
+    closed = []
+    close = lambda t, why: closed.append((t, why)) or ""  # noqa: E731
+    assert ut.cleanup(Ln(), set(), False, gate, close) == 0 and closed == [] and _rows() == []
+    assert ut.cleanup(Ln(), set(), True, gate, close) == 0 and closed[0][0] == "A-1"
+    assert gate.ALERT_RULE_ID in closed[0][1], "the cause goes in the comment"
+    assert [(r["ticket"], r["action"]) for r in _rows()] == [("A-1", "canceled")]
+    assert ut.cleanup(Ln(), set(), True, gate, lambda *_: "Linear said no") == 1

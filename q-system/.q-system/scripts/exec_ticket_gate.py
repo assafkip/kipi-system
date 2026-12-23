@@ -211,6 +211,10 @@ class NoConsumerRefused(PlanTicketRefused):
     """ensure() raises this when a ticket has no consumer or no action."""
 
 
+class AlertLogged(NoConsumerRefused):
+    """ensure() raises this for an alert: its ledger row is written, no ticket opens."""
+
+
 def load_paused_labels(paths=None) -> set:
     """Labels in the pause ledgers, comments and blanks removed.
 
@@ -385,9 +389,9 @@ def route(caller: str, text: str, path=None):
     # to whichever is listed first: that was the stopped spillover row.
     row = (hit or [r for r in rows if r.get("default_for_path")] or rows)[0]
     out = {"producer": row.get("id"), "consumer": row.get("consumer"), "action": row.get("action"),
+           "chief": (caller or "").startswith("chief:"),
            "why": row.get("why", ""), "declare": row.get("declare"),
-           "admission": row.get("admission"), "builds": row.get("builds"),
-           "emitters": row.get("emitters"), "emitter_repos": row.get("emitter_repos")}
+           "admission": row.get("admission"), "builds": row.get("builds")}
     for rt in row.get("routes") or []:
         if re.search(route_regex(rt, reg), text or "", re.I | re.M):
             if rt.get("yields_to_defect") and names_defect(text):
@@ -451,6 +455,98 @@ def admission_problems(title: str, description: str, row: dict | None, path=None
             return [f"not a failure ({shape['id']}): {hit.group(0)!r} is a report, not something "
                     f"to fix; {shape['why']}"]
     return []
+
+
+# ---------------------------------------------------------------------------
+# An alert is a log row, not a ticket (RULE-2026-12-23-ALERTLOG, ASK-7789).
+#
+# Founder, 2026-12-23, by voice: "Didn't we remove the opening new tickets for
+# alerts because they're useless?" and 2026-12-22: "we don't do patches, we fix
+# things at the core."
+#
+# WHY THE DEFAULT TURNED AROUND. 28 PRs each added a shape to refuse and left the
+# default at "file". An alert always names the script that raised it, so "names
+# something a builder can change" was true for nearly every line: 38 tickets on
+# 2026-12-23 by 1 PM, all opened by scripts. Replayed on the 327 alert tickets of
+# 2026-12-16..23: 184 subjects, and 139 of them were seen on one day only.
+#
+# ticket_decision() is the one answer. consumer_verdict() asks it for every row
+# with admission: report, so ensure() (each script door) and hook() (the hand
+# door) both do; Chief's ticket_rule.py calls it by this name through its pinned
+# checkout; useless_tickets.py --cleanup asks it about tickets already open.
+# ---------------------------------------------------------------------------
+
+ALERT_RULE_ID = "RULE-2026-12-23-ALERTLOG"
+_KEY_MARK = re.compile(r"<!--\s*kipi-key:\s*(\S+)\s*-->")
+_FENCED = re.compile(r"^```[^\n]*\n(.*?)\n```", re.S | re.M)
+_STANDING = re.compile(r"^Standing: seen on (\d+) different day", re.M)
+# A line about another ticket quotes that ticket's title. critical-stall quoted four
+# "... main is red ..." titles in one week (ASK-7782, 7810, 7815, 7907).
+_QUOTED = re.compile(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d')
+
+
+def standing_line(days: int) -> str:
+    """The proof a standing ticket carries. The writer and this judge share it."""
+    return f"Standing: seen on {int(days)} different day(s)."
+
+
+def _alert_line(title: str, body: str) -> str:
+    """The alert as its emitter wrote it, and nothing the filer wrote around it."""
+    m = _FENCED.search(body or "") if "fleet alert path" in (body or "") else None
+    line = re.sub(r"^\s*(?:\[[^\]]*\]\s*)+", "", m.group(1) if m else (title or ""))
+    return _QUOTED.sub('""', re.sub(r"^chief-bot:\S+?:\s+", "", line))
+
+
+def is_alert_ticket(title: str, body: str, path=None) -> bool:
+    """Did a script open this from an alert? A ticket written on purpose is not one."""
+    where = {"title": title or "", "body": body or ""}
+    return any(re.search(o["match"], where[o["in"]], re.M)
+               for o in _registry(path)["alert_rule"]["origin"])
+
+
+def ticket_decision(title: str, body: str = "", days: int | None = None, path=None) -> dict:
+    """{verdict: "file" | "log", class, cause} for one ALERT. The caller knows it is one.
+
+    `days` overrides the Standing line for a ticket that is already open, where the
+    age of the ticket is the evidence. A registry that cannot be read raises: the
+    callers' fail-closed paths say so, and nothing here guesses.
+    """
+    rule = _registry(path)["alert_rule"]
+    line = _alert_line(title, body)
+    m = _KEY_MARK.search(body or "")
+    key = m.group(1) if m else ""
+    for e in rule["exempt"]:
+        if re.search(e["match"], line) or (e.get("key") and re.search(e["key"], key)):
+            return {"verdict": "file", "class": e["id"], "cause": ""}
+    for f in rule["founder_only"]:
+        if re.search(f["match"], line):
+            return {"verdict": "log", "class": "founder-only",
+                    "cause": f"founder-only, logged ({ALERT_RULE_ID}): no builder can fix it. Its action: {f['action']}"}
+    for s in rule["standing"]:
+        if (key and s.get("key") and re.search(s["key"], key)) or (s.get("title") and re.search(s["title"], line)):
+            if days is None:
+                d = _STANDING.search(body or "")
+                days = int(d.group(1)) if d else 1
+            if days >= s["days"]:
+                return {"verdict": "file", "class": "standing", "cause": ""}
+            return {"verdict": "log", "class": "waiting",
+                    "cause": f"alert, only logged ({ALERT_RULE_ID}): seen on {days} day(s); its one standing "
+                             f"ticket opens when it has been seen on {s['days']}"}
+    return {"verdict": "log", "class": "alert",
+            "cause": f"alert, only logged ({ALERT_RULE_ID}): an alert opens no ticket of its own. Seen on 3 "
+                     f"days, its script or job gets one standing ticket from fleet-health-daily.py"}
+
+
+def alert_problems(title: str, description: str, row: dict | None, path=None) -> list:
+    """[] unless this is an alert the decision only logs. Chief is judged by its own
+    call: every Chief create shares one path, so its row cannot say which are alerts."""
+    r = row or {}
+    if r.get("chief") or r.get("admission") == "work" and r.get("declare") != "per-ticket":
+        return []
+    if r.get("admission") != "report" and not is_alert_ticket(title, description, path):
+        return []
+    d = ticket_decision(title, description, path=path)
+    return [] if d["verdict"] == "file" else [d["cause"]]
 
 
 def _route_fallbacks(r: dict, text: str, path=None) -> list:
@@ -562,6 +658,12 @@ def consumer_verdict(title: str, description: str, caller: str, path=None) -> di
         reasons.append(paused_reason)
     if reasons and r.get("why"):
         reasons.append(f"why ({r.get('route') or r.get('producer')}): {r['why']}")
+    if not reasons:
+        # Last, so a line with a narrower cause (disk-low, a report) keeps that cause.
+        alert = alert_problems(title, description, r, path)
+        if alert:
+            return {"ok": False, "consumer": None, "action": None, "reasons": alert,
+                    "producer": r.get("producer"), "route": "alert-log", "declared": False}
     return {"ok": not reasons, "consumer": c, "action": a, "reasons": reasons,
             "producer": r.get("producer"), "route": r.get("route"),
             "declared": has_decl and not rewritten, "rewritten": rewritten}
@@ -603,6 +705,29 @@ def _caller_file(depth: int = 2) -> str:
         return ""
 
 
+def _useless_tickets():
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "useless_tickets.py")
+    spec = importlib.util.spec_from_file_location("useless_tickets_for_gate", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def log_alert(title: str, description: str, caller: str, cause: str) -> None:
+    """The ledger row of an alert a door did not file. Here and not in each door, so a
+    door written tomorrow cannot refuse in silence. A row that cannot be written is said
+    on stderr and never turns the refusal into a ticket."""
+    m = _KEY_MARK.search(description or "")
+    try:
+        _useless_tickets().append(
+            door="kipi", producer=f"kipi-system:q-system/.q-system/scripts/{os.path.basename(caller or '?')}",
+            job=m.group(1) if m else None, line=title, cause=cause)
+    except Exception as exc:  # noqa: BLE001
+        print(f"exec-ticket-gate: alert ledger row lost ({exc.__class__.__name__}: {exc}): {title}",
+              file=sys.stderr)
+
+
 class FounderRouteRefused(PlanTicketRefused):
     """ensure() raises this when the ticket's action routes to the founder."""
 
@@ -640,7 +765,11 @@ def ensure(title: str, description: str, check_hint: str = "", defect: bool = Fa
     v = check(title, description)
     if v["plan"]:
         raise PlanTicketRefused(refusal_text(v))
-    cv = consumer_verdict(title, description, caller if caller is not None else _caller_file())
+    caller = caller if caller is not None else _caller_file()
+    cv = consumer_verdict(title, description, caller)
+    if cv.get("route") == "alert-log":
+        log_alert(title, description, caller, cv["reasons"][0])
+        raise AlertLogged(cv["reasons"][0])
     if not cv["ok"]:
         raise NoConsumerRefused(consumer_refusal_text(cv))
     fr = founder_route_problems(title, description)

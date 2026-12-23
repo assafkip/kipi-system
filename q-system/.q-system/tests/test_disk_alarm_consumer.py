@@ -15,8 +15,12 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import sys
 
 import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from alert_door_double import every_alert_files  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(HERE, "..", "scripts")
@@ -67,7 +71,8 @@ def test_a_free_disk_level_files_no_ticket(msg, fake):
     assert fake.created == 0 and "no consumer" in line, line
 
 
-def test_a_janitor_delete_error_still_files(fake):
+def test_a_janitor_delete_error_still_files(fake, monkeypatch):
+    every_alert_files(monkeypatch, a2l)
     """The control: a script defect a builder can fix still reaches Sana."""
     code, line = a2l.file_alert("[kipi-system] disk-janitor: 2 delete errors on run ab12cd34; "
                                 "see ~/.config/kipi/disk-janitor.log", now=1000.0)

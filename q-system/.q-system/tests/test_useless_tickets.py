@@ -105,8 +105,11 @@ def test_the_fleets_own_ticket_gate_accepts_the_ticket():
     gate = _load("exec_ticket_gate", ROOT / "scripts" / "exec_ticket_gate.py")
     _raise(ut.MIN_LINES, "chief:chief/jobs.py", line="Lifeguard: home brief did not land. You've hit your weekly limit")
     _raise(ut.MIN_LINES)
+    fh = _load("fleet_health_daily", ROOT / "scripts" / "fleet-health-daily.py")
     for f in ut.findings(now=NOW):
-        assert "Consumer:" in gate.ensure(f["title"], f["body"], caller="q-system/.q-system/scripts/fleet-health-daily.py")
+        key = fh.finding_key("useless-lines", f["subject"])
+        body = f"{f['body']}\n<!-- kipi-key: {key} -->\n{gate.standing_line(3)}"
+        assert "Consumer:" in gate.ensure(f["title"], body, caller="q-system/.q-system/scripts/fleet-health-daily.py")
 
 
 def test_a_producer_that_stopped_or_has_no_file_is_not_a_ticket():

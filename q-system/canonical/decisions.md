@@ -849,6 +849,7 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Revisit:** If a free-disk condition appears that a code change can fix; that one names its own consumer and action.
 
 ### RULE-2026-12-21-NOUNBUILDABLE: No ticket is created that no builder can fix
+- **Superseded in part:** by RULE-2026-12-23-ALERTLOG. An alert that names a builder's file no longer files either, and `no_builder_target()` is deleted. The machine-condition refusal stands.
 - **Origin:** [USER-DIRECTED] (founder, voice, 2026-12-21 about 5:38 PM Pacific, speech-recognized, verbatim: "I don't want any tickets. Created that can't work. Uh, that no builder can fix. I don't understand why I would have those.")
 - **Decision:** An alert becomes a ticket only when its own line names what a builder would change (a file, path, function, launchd job, exception, commit or PR, or a fleet command), or when a fleet script raised it (the detector names the script, or a non-test script in a fleet repo holds the line's own words) and a check that can fail (the alert's fingerprint repeat counter). A machine or outside condition (memory, a spent credit or usage limit, a refused key door, a third-party outage, free disk) is a log line with its cause, never a ticket. A route that sends work to a builder names the fleet file it changes (`builds`), and that file exists.
 - **Why:** RULE-2026-12-13-CONSUMER proved only that a route DECLARES a consumer and an action. PR #1329 routed two disk alarms to `sana` with a well-formed action and the gate passed them (ASK-7803, ASK-7850 asked a builder to free macOS swap). The alert-to-linear row's action ("fixes the code path the alert names") was applied to lines that name none. Measured 2026-12-22 (PR #1416, the verifier's replay of every non-spillover alert ticket created since 2026-12-08, full lines, through the final gate): 270 alert tickets, 27 ended in a merged PR. origin/main refuses 18; this gate refuses 30 (17 canceled, 9 duplicate, 3 done, 1 open). One of the 30 ended in a merged PR: ASK-7043, free disk, refused on origin/main too under the 2026-12-13 disk ruling, and its PRs built that refusal. This rule adds 12: 10 machine or outside conditions (spent credit, a usage or weekly limit, a refused key door, a third-party outage, the subscription under cron), plus ASK-7146 "--help" and ASK-7057 "a fleet update is running". None of those 12 ended in a merged PR, and the other 26 merged-PR tickets still file. PR #1405 r5 had counted 250 and 12: its pull capped descriptions at 3000 characters and keyed on the fingerprint marker, so it dropped 58 alert tickets. Sana's reading of scope, not the founder's words: it came the same afternoon as RULE-2026-12-21-NODISKTICKET and says "any tickets", so Sana applies it to every alert class, not only disk.
@@ -867,3 +868,22 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Enforcement:** CODE
 - **Held by:** `linear-lanes.sh` `lane_capacity()`; tested by `scripts/test/test-linear-lanes.sh` case 3b.
 - **Revisit:** Only on his word.
+
+### RULE-2026-12-23-ALERTLOG: An alert is a log row and an action, never a ticket of its own
+- **Origin:** [USER-DIRECTED] (founder, voice, 2026-12-23 about 1:01 PM Pacific, speech-recognized, verbatim: "Didn't we remove the opening new tickets for alerts because they're useless?" and 2026-12-22: "Stop filing tickets for stuff." and "we don't do patches, we fix things at the core.")
+- **Decision:** An automatic alert opens no ticket. It is a row in the useless-tickets ledger with its producer and cause, and its job's own action runs. Three classes still open one: security, data loss, a red main. A ticket a person or an agent writes on purpose is not an alert.
+- **Why:** 38 tickets were created on 2026-12-23 by 1 PM Pacific, all by scripts, after 28 PRs that each added a shape to refuse and left the default at "file" (`q-system/output/rca/rca-alerts-open-tickets-by-default-2026-12-23.md`).
+- **Supersedes:** for alerts, the "when it names something a builder changes, it files" half of RULE-2026-12-21-NOUNBUILDABLE; `no_builder_target()` is deleted. The machine-condition refusal in that rule stands.
+- **Date:** 2026-12-23
+- **Enforcement:** CODE
+- **Held by:** `exec_ticket_gate.py` `ticket_decision()`, asked by `consumer_verdict()` for every script door and the hand door, and by Chief's `ticket_rule.py`; the words live in `ticket-producers.json` `alert_rule`; tested by `tests/test_alert_opens_no_ticket.py` and `tests/test_exec_ticket_gate.py::test_every_registered_create_path_runs_the_check`.
+- **Revisit:** If a real defect sat in the ledger for days with no action and no standing ticket.
+
+### RULE-2026-12-23-STANDING: One standing ticket for each broken script or job, and it closes itself
+- **Origin:** [SYSTEM-INFERRED] (Sana, the form of RULE-2026-12-23-ALERTLOG)
+- **Decision:** A script or job whose alerts were logged on 3 different Pacific days within 21 gets one ticket, updated in place by `fleet-health-daily.py`. It closes when its check runs and no longer finds it, or after 7 quiet days for a log-only subject. A drafter run failure files on day 1, because it stops all drafting. The label `triage:held` stays, because an exempt alert can still be one triage cannot write; triage re-tests it each night and a hold ends after 7 days.
+- **Why:** of 184 alert subjects in the week since 2026-12-16, 139 were seen on one day only, 45 on two or more and about 24 on three or more. Three days keeps the ones that do not repair themselves. A weekly job reaches three days within 21.
+- **Date:** 2026-12-23
+- **Enforcement:** CODE
+- **Held by:** `useless_tickets.py` `findings()`, `days_seen()` and `cleanup_plan()`; `fleet-health-daily.py` `close_quiet()` and `one_per_job()`; `stall-sweep.py` `cancel_logged_alerts()`, hourly; tested by `tests/test_alert_opens_no_ticket.py`.
+- **Revisit:** If more than 25 standing tickets are open at once, or one closes and reopens within a week.

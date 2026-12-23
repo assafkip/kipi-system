@@ -107,6 +107,27 @@
       }
     ]
   },
+  "alert_rule": {
+    "_doc": "RULE-2026-12-23-ALERTLOG (ASK-7789). Founder, 2026-12-23, by voice: 'Didn't we remove the opening new tickets for alerts because they're useless?' An alert is a log row and opens no ticket. Read by exec_ticket_gate.py ticket_decision(), which every door asks. `exempt`: the only alerts that may open a ticket of their own, matched on the alert's own line with quoted text removed, or on its key. `standing`: the one ticket a broken script or job may have; `days` is on how many different days it must have been seen. `origin`: how a ticket that a script opened from an alert is told from one written on purpose; used by the hand-filed door and by useless_tickets.py --cleanup.",
+    "exempt": [
+      {"id": "security", "match": "\\bunsanctioned\\b|\\bSECURITY\\b"},
+      {"id": "data-loss", "match": "(?i:(?<!no )(?<!0 )(?:data loss|lost data)|a queued alert failed \\d+ retries)"},
+      {"id": "main-red", "match": "(?i:\\bmain is red\\b|\\bred on (?:origin/)?main:|^nightly red: \\S+ main full suite|^nightly \\S+ run is red)", "key": "^fleet-health/gates-red/"}
+    ],
+    "standing": [
+      {"key": "^fleet-health/", "days": 3},
+      {"title": "^health:mac-down: ", "days": 1, "why": "the one ticket the cloud health check opens: the Mac, or what publishes its run records, is silent, so nothing on the Mac can count the days; that check closes it"},
+      {"key": "^linear-dor/run-failure$", "days": 1, "why": "one ticket for the whole life of the job, reopened in place and closed by the first clean run"}
+    ],
+    "founder_only": [
+      {"match": "NotebookLM login expired", "action": "ASK-7882's 8:00 AM message to him through Chief, once per outage; until it merges, this row only"}
+    ],
+    "origin": [
+      {"in": "title", "match": "^(?:chief-bot:|health:|stuck:handoff:|breaks:|ping-gate:|Chief alerts over the daily cap|Alert intake digest)"},
+      {"in": "body", "match": "kipi-alert-fingerprint:|^Filed automatically by the fleet alert path"},
+      {"in": "body", "match": "kipi-key:\\s*(?:fleet-health/|stall-sweep/|linear-dor/run-failure)"}
+    ]
+  },
   "producers": [
     {
       "id": "linear-sync-capability",
@@ -218,9 +239,7 @@
       "action": "promotes it to linear-worker.sh, which fixes the code path the alert names, or closes it with the reason",
       "default_for_path": true,
       "builds": "named-in-message",
-      "emitters": {"reviewer": "q-system/.q-system/scripts/pr-review-agent.sh", "kipi worker": "q-system/.q-system/scripts/linear-worker.sh", "worker": "q-system/.q-system/scripts/linear-worker.sh", "usage-breaker": "plugins/kipi-core/voiceloop/usage_breaker.py"},
-      "emitter_repos": ["~/projects/chief"],
-      "builds_note": "RULE-2026-12-21-NOUNBUILDABLE: a budgeted alert files only when its own line names what a builder changes (a file, path, function, launchd job, exception, commit or PR, or a fleet command), or a fleet script raised it (the `emitters` map, a script the detector spells, or a non-test script in this checkout, a registry repo or `emitter_repos` that holds the line's words); alert-to-linear.py no_builder_target() judges it. The check that can fail is the fingerprint repeat counter (ALERT_CHECK_HINT). Exempt classes (security, data loss, red main, the model-gate cap) and spillover are not judged by it.",
+      "builds_note": "Only an exempt line or a standing ticket reaches a builder (alert_rule above, RULE-2026-12-23-ALERTLOG), and its own words name what to change. The check that can fail is the fingerprint repeat counter (ALERT_CHECK_HINT).",
       "routes": [
         {"id": "machine-condition", "pattern": "machine-condition", "consumer": null, "yields_to_defect": true, "why": "a machine or outside condition (memory, load, a spent credit or usage limit, a network or third-party outage) is not a code defect: no builder changes a fleet file to clear it, and the detector that saw it already holds and retries by itself. Founder 2026-12-21: \"I don't want any tickets. Created that can't work. Uh, that no builder can fix.\" (RULE-2026-12-21-NOUNBUILDABLE). Logged to ~/.cache/kipi/alert-to-linear/noise.log with the line's own cause. Shapes are the measured 14-day lines: ASK-6940/6898/7326 fleet API paused, ASK-7140 usage limit, ASK-7391 and the reviewer runner weekly limit, ASK-7383 subscription unavailable under cron, the worker's INFRA: linear unreachable, ASK-7061/6687 key door refused, ASK-6755 could not reach the n8n API, the dispatch memory-gate page. Each phrase keeps its place only with a real line pinned in test_no_unbuildable_tickets.py (r5 removed memory pressure, load average, network down, could not resolve host and is unreachable or auth expired: no real line in 14 days, or real lines that were code defects)."},
         {"id": "disk-low", "pattern": "disk-low", "consumer": null, "yields_to_defect": true, "why": "free disk is an environment condition: no code change frees it, and no agent or script works the ticket (founder 2026-12-13, ASK-7043/7045/7055). Logged to ~/.cache/kipi/alert-to-linear/noise.log; dispatch, the worker and the reaper already hold on the floor and resume by themselves. Founder 2026-12-21, ASK-7790, on the reaper and dispatch alarms that briefly had a route here: \"Never open a ticket on that stop.\" The emitters log only; this refusal is the backstop for a copy not yet advanced."},

@@ -22,6 +22,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from alert_door_double import every_alert_files  # noqa: E402
+
 HERE = pathlib.Path(__file__).resolve().parent
 QDIR = HERE.parent
 SCRIPTS = QDIR / "scripts"
@@ -38,6 +41,15 @@ def _load(name, path):
 
 sweep = _load("stall_sweep_under_test", SWEEP_PATH) if SWEEP_PATH.exists() else None
 needs_sweep = pytest.mark.skipif(sweep is None, reason="stall-sweep.py not on this tree")
+
+
+@pytest.fixture(autouse=True)
+def _gaps_admitted(monkeypatch):
+    """A sweep gap is an alert and only logs now (test_alert_opens_no_ticket.py). These
+    tests cover the keyed ticket and its comment once a gap is admitted."""
+    if sweep is not None:
+        gate = every_alert_files(monkeypatch, gate=sweep._exec_ticket_gate())
+        monkeypatch.setattr(sweep, "_exec_ticket_gate", lambda: gate)
 
 NOW = datetime(2026, 11, 9, 12, 0, tzinfo=timezone.utc)
 DOR = "## Definition of Ready\n\n* **Outcome:** x.\n"
@@ -113,7 +125,7 @@ def test_a_23_hour_ticket_is_not_listed():
     (ticket(project="brag"), ("consumer", "linear-worker.sh ready()")),
     (ticket(desc="<!-- kipi-alert-fingerprint: ab -->"), ("consumer", "linear-alert-triage.py")),
     (ticket(desc="<!-- kipi-alert-fingerprint: ab -->", labels=("owner:sana", "triage:held")),
-     ("gap", "label-triage-held")),
+     ("consumer", "stall-sweep.py")),
     (ticket(desc="<!-- kipi-alert-fingerprint: ab -->", project=None), ("gap", "alert-lane-refused")),
     # Chief is swept like every project since ASK-7321 (was a skip, audit C6).
     (ticket(project="Chief"), ("gap", "outside-fleet-project")),
@@ -135,7 +147,7 @@ def test_each_reason_names_its_consumer_or_its_gap(t, want):
     (("owner:cole",), ("gap", "alert-lane-refused")),
     ((), ("consumer", "linear-owner-sweep.py")),
     (("needs-scope",), ("gap", "alert-lane-refused")),
-    (("owner:sana", "triage:held"), ("gap", "label-triage-held")),
+    (("owner:sana", "triage:held"), ("consumer", "stall-sweep.py")),
 ])
 def test_an_alert_is_decided_before_the_hold_labels_as_ready_does(labels, want):
     """PR #689 review, minor 3. ready() refuses an alert before any label, so an alert's

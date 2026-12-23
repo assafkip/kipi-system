@@ -21,6 +21,9 @@ import sys
 
 import pytest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from alert_door_double import every_alert_files  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(HERE, "..", "scripts")
 GATE_PATH = os.path.join(SCRIPTS, "exec_ticket_gate.py")
@@ -93,7 +96,8 @@ def test_a_refused_spillover_is_a_terminal_link_not_a_retry(fake):
     assert slc.parse_filer_output(0, "alert-to-linear: suppressed (noise)\n", "")["state"] == "failed"
 
 
-def test_green_an_alert_with_a_consumer_and_action_still_files(fake):
+def test_green_an_alert_with_a_consumer_and_action_still_files(fake, monkeypatch):
+    every_alert_files(monkeypatch, a2l)
     code, line = a2l.file_alert(WORKED, now=1000.0)
     assert code == a2l.EXIT_OK and fake.created == 1, line
     body = fake.create_input["description"]
@@ -106,7 +110,8 @@ def test_green_an_alert_with_a_consumer_and_action_still_files(fake):
     "disk-janitor: floor read FAILED (no worktree-disk-floor.py beside the copy); fallback 5 GB",
     "disk-janitor: 3 delete errors on run 123; see ~/.config/kipi/disk-janitor.log",
 ])
-def test_a_disk_word_in_a_code_defect_still_files(msg, fake):
+def test_a_disk_word_in_a_code_defect_still_files(msg, fake, monkeypatch):
+    every_alert_files(monkeypatch, a2l)
     code, line = a2l.file_alert(msg, now=1000.0)
     assert fake.created == 1, line
 
@@ -147,11 +152,12 @@ def test_health_check_does_not_reopen_a_disk_low_finding():
     assert out == "existing" and ls.updates == [], "a disk-low ticket was reopened"
 
 
-def test_health_check_still_reopens_a_finding_with_a_consumer():
+def test_health_check_still_reopens_a_finding_with_a_consumer(monkeypatch):
+    monkeypatch.setattr(fhd, "days_seen", lambda key: 3)
     finding = {"key": "fleet-health/job", "title": "com.kipi.linear-worker exits 1",
                "body": "q-system/.q-system/scripts/linear-worker.sh exits 1 on every run."}
     ls = ReopenLinear()
-    out = fhd._refresh_one(ls, finding, True, _closed(finding), "t", "fleet-health-daily.py")
+    out = fhd._refresh_one(ls, fhd._with_days(finding), True, _closed(finding), "t", "fleet-health-daily.py")
     assert out == "reopened" and ls.updates[0]["input"]["stateId"] == "state-todo"
 
 
@@ -273,7 +279,8 @@ def test_a_paused_consumer_with_no_live_fallback_is_still_refused(tmp_path, monk
     assert any("paused" in r for r in v["reasons"]), v
 
 
-def test_ensure_refuses_a_stopped_route_and_declares_a_real_one():
+def test_ensure_refuses_a_stopped_route_and_declares_a_real_one(monkeypatch):
+    every_alert_files(monkeypatch, gate=gate)
     caller = os.path.join(SCRIPTS, "alert-to-linear.py")
     desc = a2l._alert_description(DISK_LOW["ASK-7045"], "fp")
     with pytest.raises(gate.NoConsumerRefused):

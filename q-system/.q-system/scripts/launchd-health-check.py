@@ -667,7 +667,9 @@ def file_linear_findings(problems, apply=True):
 # first time a new one lands upstream. That is exactly how a refused Linear write
 # came to print byte-for-byte like a clean run here. A new bucket now has to be
 # declared landed before it stops being counted as unfiled.
-LANDED_BUCKETS = ("created", "existing", "updated", "reopened", "relisted")
+# "waiting" (ASK-7789): seen on fewer than 3 days, so it is a ledger row by rule and owed
+# no ticket yet. It is not a delivery either.
+LANDED_BUCKETS = ("created", "existing", "updated", "reopened", "relisted", "waiting")
 
 # Buckets that mean "this RUN put something in front of a human". A strict subset
 # of LANDED_BUCKETS, and the difference is the whole point.

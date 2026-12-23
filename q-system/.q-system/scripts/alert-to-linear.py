@@ -1370,10 +1370,17 @@ _TICKET_LINE = re.compile(
     r"^(?:filed|repeat #\d+ on|digested into) ([A-Z][A-Z0-9]*-\d+)\b")
 
 
+# An alert that opened no ticket is on record all the same (ASK-7789). "" means "not
+# sent, ask again next hour" to every caller: pr-owner.py would repeat it for good, and
+# stall-sweep.py closes a dead PR only some hours after its line has a record.
+LEDGER_NAME = "the useless-tickets ledger"
+_LOGGED_LINE = re.compile(r"^refused \(")
+
+
 def ticket_named(line: str) -> str:
-    """The ticket this sink line names for its alert, or ""."""
+    """Where this sink line put its alert: a ticket, the ledger, or "" (not sent)."""
     m = _TICKET_LINE.match(line or "")
-    return m.group(1) if m else ""
+    return m.group(1) if m else LEDGER_NAME if _LOGGED_LINE.match(line or "") else ""
 
 # A Linear identifier, as /linear-drain's mark-drained records it.
 _IDENTIFIER = re.compile(r"^[A-Z][A-Z0-9]*-\d+$")
@@ -1505,101 +1512,11 @@ def no_consumer(message: str, fp: str = "") -> str:
                                  os.path.abspath(__file__))
     if not v["ok"]:
         return "; ".join(v["reasons"])
-    try:
-        return no_builder_target(message, fp)
-    except Exception as exc:
-        # PR #1405 review r1, major: a crash here must not read as a refusal or
-        # kill intake. Fail toward filing, said on stderr so the job log shows it:
-        # a broken second gate must not mute the fleet (the queue-depth rule).
-        print(f"alert-to-linear: builder-target check failed ({exc.__class__.__name__}: {exc}); "
-              f"judged on the consumer verdict alone", file=sys.stderr)
-        return ""
-
-
-# RULE-2026-12-21-NOUNBUILDABLE (founder, 2026-12-21, by voice): "I don't want
-# any tickets. Created that can't work. Uh, that no builder can fix."
-#
-# why: the consumer check above proves the ROW names a consumer and an action,
-# and this row's action ("fixes the code path the alert names") is true only
-# when the alert names one. Measured 2026-12-22 (PR #1416, the verifier's replay
-# of 270 alert tickets since 2026-12-08, spillover aside, 27 of them ended in a
-# merged PR): this gate refuses 30, 18 of them already refused on origin/main;
-# the 12 this rule adds ended in 0 merged PRs. (r5 counted 250 and 12: its pull
-# capped descriptions at 3000 characters and keyed on the fingerprint marker,
-# and dropped 58 alert tickets.) A job, an exception, a file, a commit or PR, a fleet command, or
-# the emitter's own script is something a builder changes; a sentence is not.
-# The check that can fail is the caller's own: the fingerprint repeat counter
-# (ALERT_CHECK_HINT). Exempt classes still file (security, data loss, a red
-# main, the model-gate cap): those are pages through any gate by decision.
-_JOB = re.compile(r"\b(?:com|io)\.[a-z0-9][\w-]*\.[\w.-]+\b")
-_EXCEPTION = re.compile(r"\bTraceback\b|\b[A-Z]\w*(?:Error|Exception)\b")
-# r5: a commit or a PR is a git object a builder works (ASK-6878 named commit
-# e029c5e8 and PR #1011, and ended in merged PR #1095). A bare hex word is not
-# enough: the word "commit"/"sha" or "PR #" must name it.
-_GIT_OBJECT = re.compile(r"\b(?:commit|sha)\s+[0-9a-f]{7,40}\b|\bPR\s+#\d+\b", re.I)
-# r5: a fleet command the line tells a builder to run (ASK-7827: "Fix: python3 -m
-# chief.agent probe-cli") is code by name, the way a file path is.
-_COMMAND = re.compile(r"\bpython3?\s+-m\s+[a-z_][\w.]*")
-
-
-def builder_targets(message: str) -> list:
-    """What in this line a builder would change: the code signals the
-    exec-ticket gate already reads (_exec_shape, ASK-6861), plus a launchd job
-    label or an exception. [] when it names none."""
-    g = _gate()
-    got = g._signals(g._CODE, g._URL.sub(" ", message or ""))
-    if _JOB.search(message or ""):
-        got.append("job")
-    if _EXCEPTION.search(message or ""):
-        got.append("exception")
-    if _GIT_OBJECT.search(message or ""):
-        got.append("git object")
-    if _COMMAND.search(message or ""):
-        got.append("command")
-    return got
+    return ""
 
 
 _HERE_SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE_SCRIPTS, "..", "..", ".."))
-
-
-def _fleet_stems() -> set:
-    """Script names (no extension) a builder of this checkout can change."""
-    out = set()
-    for d in (_HERE_SCRIPTS, _ROOT):
-        try:
-            names = os.listdir(d)
-        except OSError:
-            continue
-        out.update(os.path.splitext(n)[0] for n in names if n.endswith((".py", ".sh")))
-    return out
-
-
-def emitter_target(message: str, emitters: dict | None = None) -> str:
-    """The fleet script that raised this alert, or ''.
-
-    PR #1405 second seat, major: fleet stop-pages ("kipi dispatch: paused --
-    this checkout is behind origin/main", "pr-owner: ... decision", "critical-
-    stall (ASK-7452): ...") name no path, yet their emitter IS the file a
-    builder changes. The detector name resolves to that emitter: the registry's
-    `emitters` map first (names that are not file names, such as "reviewer"),
-    then a script whose name the detector spells ("kipi dispatch" ->
-    kipi-dispatch.sh, "critical-stall" -> critical-stall-alarm.py). A single
-    word counts only as a whole file name, so "kipi" alone matches nothing.
-    """
-    det = alert_detector(message)
-    for name, path in (emitters or {}).items():
-        if det == name or det.startswith(name + " "):
-            return path
-    stems = _fleet_stems()
-    words = det.split()
-    for k in range(len(words), 0, -1):
-        slug = "-".join(words[:k]).strip("-")
-        if not slug:
-            continue
-        if slug in stems or ("-" in slug and any(s.startswith(slug + "-") for s in stems)):
-            return slug
-    return ""
 
 
 # PR #1405 r5 (ASK-7789): the r4 gate refused ASK-7106 ("Fleet learning ...
@@ -1607,8 +1524,8 @@ def emitter_target(message: str, emitters: dict | None = None) -> str:
 # emitter only by a script NAMED like the detector, in this checkout, so every
 # line a consulting or chief script raises read as "no fleet script". The
 # emitter is found by its own words instead: a non-test .py/.sh in a fleet repo
-# that holds a phrase of the line. Fails toward filing, the same direction as a
-# crash in this check.
+# that holds a phrase of the line. useless_tickets.py asks it who raised a logged
+# line when the row does not say (raised_by() below writes it since ASK-7789).
 _PHRASE = re.compile(r"[A-Za-z][A-Za-z'\-]*(?: [A-Za-z][A-Za-z'\-]*)+")
 _source_cache: dict = {}
 
@@ -1625,17 +1542,15 @@ def _source_phrases(message: str) -> list:
     return out[:4]
 
 
-def _emitter_roots(extra=None) -> list:
+def _emitter_roots() -> list:
     """The fleet repos whose scripts can raise an alert: this checkout, the
-    alert's own repo, every registry row (skeleton and instances), and the
-    registry's `emitter_repos` (repos with no row, such as chief).
+    alert's own repo, and every registry row (skeleton and instances). Chief logs its own lines.
     KIPI_EMITTER_ROOTS replaces the list (the test seam)."""
     env = os.environ.get("KIPI_EMITTER_ROOTS")
     if env is not None:
         return [p for p in env.split(os.pathsep) if p]
     out = [_ROOT, (os.environ.get("KIPI_ALERT_REPO_PATH") or "").strip()]
     out += [str(r.get("path") or "") for r in _registry_rows()]
-    out += [os.path.expanduser(str(p)) for p in (extra or [])]
     seen, roots = set(), []
     for p in out:
         if p and p not in seen:
@@ -1646,7 +1561,7 @@ def _emitter_roots(extra=None) -> list:
 _SEARCH_FAILED = "emitter search failed"
 
 
-def source_emitter(message: str, extra=None) -> str:
+def source_emitter(message: str) -> str:
     """The fleet script whose source holds this line's words, or ''.
 
     A search that could not run returns a non-empty marker, so the line files.
@@ -1659,7 +1574,7 @@ def source_emitter(message: str, extra=None) -> str:
     phrases = _source_phrases(message)
     if not phrases:
         return ""
-    roots = _emitter_roots(extra)
+    roots = _emitter_roots()
     searched, failed = 0, []
     for root in roots:
         key = (root, tuple(phrases))
@@ -1693,31 +1608,9 @@ def source_emitter(message: str, extra=None) -> str:
             return got
     if failed or (roots and not searched):
         why = "; ".join(failed) or f"{_SEARCH_FAILED}: no emitter root exists ({', '.join(roots)})"
-        print(f"alert-to-linear: {why}; filing, not refusing", file=sys.stderr)
+        print(f"alert-to-linear: {why}; the ledger row names no script", file=sys.stderr)
         return why
     return ""
-
-
-def no_builder_target(message: str, fp: str = "") -> str:
-    """'' when a builder has something to change for this alert, else why not."""
-    r = _gate().route(os.path.abspath(__file__),
-                      f"{title_for(message)}\n{_alert_description(message, fp)}") or {}
-    if r.get("route"):
-        # A route that sends work names the file its builder changes; the
-        # registry lint holds that at CI, and this holds a copy that skipped it.
-        if r.get("consumer") and not r.get("builds"):
-            return (f"no builder target: route {r['route']} names a consumer but no `builds` "
-                    f"file (RULE-2026-12-21-NOUNBUILDABLE)")
-        return ""
-    if r.get("builds") != "named-in-message" or budget_class(message) != "budgeted":
-        return ""
-    if (builder_targets(message) or emitter_target(message, r.get("emitters"))
-            or source_emitter(message, r.get("emitter_repos"))):
-        return ""
-    return ("no builder target: the alert names no file, script, function, launchd job, "
-            "exception, commit, PR or command a builder would change, and no fleet script "
-            "raised it "
-            "(RULE-2026-12-21-NOUNBUILDABLE)")
 
 
 def _exec_shape(title: str, description: str, check_hint: str) -> str:
@@ -1831,11 +1724,12 @@ def drain_queued_alerts(limit: int = DRAIN_PER_RUN,
                                "identifier": filed.group(1)})
             out.append((True, f"retried {key}: {line}"))
             continue
-        if code == EXIT_OK and _DIGESTED_LINE.match(line):
+        if code == EXIT_OK and (_DIGESTED_LINE.match(line) or _LOGGED_LINE.match(line)):
             # "digested" is not an identifier, so _drained_identifier never
-            # adopts the digest ticket as this shape's own ticket.
+            # adopts the digest ticket as this shape's own ticket. A queued line the
+            # door only logs today is handled too, not a failed retry.
             _append_op(queue, {"op": "drain", "key": key,
-                               "identifier": "digested"})
+                               "identifier": "digested" if _DIGESTED_LINE.match(line) else "logged"})
             out.append((True, f"retried {key}: {line}"))
             continue
         tries = failed.get(key, 0) + 1
@@ -2355,16 +2249,17 @@ def file_alert(message: str, now: float | None = None) -> tuple[int, str]:
         # Two refusals share this exit: the row has no consumer (disk-low), or
         # the message is a report with nothing to fix (ASK-2551: "Everything on
         # track", "ok (was warn)"). The tag keeps them countable apart.
-        # A third: nothing in the line for a builder to change (NOUNBUILDABLE).
-        tag = ("not-a-failure" if why.startswith("not a failure")
-               else "no-builder" if why.startswith("no builder target") else "no-consumer")
-        _log_noise(f"[{tag}] {message} :: {why}", now)
-        # spillover-linear-check.py reads "refused (no consumer" / "refused (not
-        # a failure" as terminal, so the words stay fixed. Spillover is never
-        # judged for a builder target, so it never sees the third wording.
-        if tag == "no-builder":
-            return EXIT_OK, (f"refused (no builder target, RULE-2026-12-21-NOUNBUILDABLE), "
+        # A third is the default: an alert opens no ticket (ALERTLOG, ASK-7789).
+        tag = ("alert" if why.startswith("alert, only logged")
+               else "not-a-failure" if why.startswith("not a failure") else "no-consumer")
+        src = raised_by()
+        _log_noise(f"[{tag}] {message} :: {why}" + (f" :: raised by {src}" if src else ""), now)
+        if tag == "alert":
+            return EXIT_OK, (f"refused (an alert opens no ticket, RULE-2026-12-23-ALERTLOG), "
                              f"logged to {_noise_log_path()}: {title_for(message)}")
+        # spillover-linear-check.py reads "refused (no consumer" / "refused (not
+        # a failure" as terminal, so the words stay fixed. Spillover is work and
+        # never an alert, so it never sees the "an alert opens no ticket" wording.
         said = "not a failure" if tag == "not-a-failure" else "no consumer"
         return EXIT_OK, (f"refused ({said}, RULE-2026-12-13-CONSUMER), logged to "
                          f"{_noise_log_path()}: {title_for(message)}")
@@ -2634,28 +2529,50 @@ def _is_test_cmd(cmd: str) -> bool:
     return False
 
 
-def _ancestor_runs_a_test():
-    """(pid, command) of the first ancestor running a test, else None.
-    Fails OPEN when ps is missing, as slack-notify does: a swallowed real alert
-    is worse than the leak this closes."""
+def _ancestors():
+    """(pid, command) of each ancestor, nearest first. Stops, never raises, when ps does."""
     pid, depth = os.getppid(), 0
     while pid > 1 and depth < 40:
         try:
             out = subprocess.run(["ps", "-o", "ppid=", "-o", "command=", "-p", str(pid)],
                                  capture_output=True, text=True, timeout=5).stdout.strip()
         except Exception:
-            return None
+            return
         if not out:
-            return None
+            return
         ppid, _, cmd = out.partition(" ")
-        if _is_test_cmd(cmd.strip()):
-            return pid, cmd.strip()
+        yield pid, cmd.strip()
         try:
             pid = int(ppid)
         except ValueError:
-            return None
+            return
         depth += 1
-    return None
+
+
+def _ancestor_runs_a_test():
+    """(pid, command) of the first ancestor running a test, else None.
+    Fails OPEN when ps is missing, as slack-notify does: a swallowed real alert
+    is worse than the leak this closes."""
+    return next((a for a in _ancestors() if _is_test_cmd(a[1])), None)
+
+
+def raised_by() -> str:
+    """The script that raised this alert, or "": the nearest ancestor that runs a script
+    file and is not this path itself. Read when the alert is written, because the search by
+    words in useless_tickets.py cannot find a line that is built from variables, and a row
+    that names no script is a job nobody will fix (ASK-7789)."""
+    for _pid, cmd in _ancestors():
+        words = cmd.split()
+        interp = bool(words) and re.match(r"-?(?:ba|z|da)?sh$|[Pp]ython[\d.]*$", words[0].rsplit("/", 1)[-1])
+        for w in words[1:] if interp else words[:1]:
+            if w.startswith("-"):
+                if not w.startswith("--") and "c" in w[1:]:
+                    break  # a -c payload is free text
+                continue
+            if w.endswith((".py", ".sh")) and os.path.basename(w) not in ("slack-notify.sh", "alert-to-linear.py"):
+                return w
+            break
+    return ""
 
 
 # --- RECOVERY (ASK-2551) -------------------------------------------------------

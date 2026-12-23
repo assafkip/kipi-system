@@ -180,12 +180,6 @@ def row_problems(row, reg: dict, root: str, states: set | None = None) -> list:
                     if p:
                         out.append(f"{rw}: {p}")
 
-    # The detector-name -> fleet file map alert-to-linear's builder check reads
-    # (RULE-2026-12-21-NOUNBUILDABLE): a name that maps to no file is no target.
-    for name, ref in (row.get("emitters") or {}).items():
-        p = _repo_ref_problem(str(ref).strip(), f"emitters[{name}]", reg, root)
-        if p:
-            out.append(f"{who}: {p}")
     ex = row.get("exit")
     kinds = reg.get("exit_kinds") or {}
     if not isinstance(ex, dict) or not str(ex.get("kind") or "").strip() or not str(ex.get("by") or "").strip():

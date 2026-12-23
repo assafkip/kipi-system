@@ -57,7 +57,8 @@ INFO_ONLY = {
     "self-paced": ("[unknown-project] kipi usage-pacer: account at 80%, at or past the weekly cap "
                    "70%; resumes after the weekly reset"),
 }
-# Real failures from the same window. Each must still file.
+# Real failures from the same window. Each filed until 2026-12-23; since
+# RULE-2026-12-23-ALERTLOG each is a log row, and its job's standing ticket carries it.
 FAILURES = {
     # ASK-7101 ("Daily podcast failed: Resend send failed", Canceled) left this list on
     # 2026-12-21: it names nothing a builder changes, so RULE-2026-12-21-NOUNBUILDABLE
@@ -91,9 +92,11 @@ def test_red_an_info_only_alert_files_no_ticket(shape, fake, tmp_path):
 
 
 @pytest.mark.parametrize("ident", sorted(FAILURES))
-def test_green_a_real_failure_still_files(ident, fake):
+def test_a_real_failure_is_not_called_a_report(ident, fake, tmp_path):
     code, line = a2l.file_alert(FAILURES[ident], now=1000.0)
-    assert fake.created == 1, f"{ident}: a real failure was refused: {line}"
+    assert code == a2l.EXIT_OK and fake.created == 0, line
+    log = (tmp_path / "noise.log").read_text()
+    assert "[alert]" in log and "[not-a-failure]" not in log, log
 
 
 def test_the_refusal_reaches_spillover_linear_check_as_terminal():
@@ -111,11 +114,12 @@ def test_a_declared_status_ok_is_refused_even_on_the_hand_filed_door():
 
 
 def test_a_declared_status_failure_admits_a_title_that_looks_like_a_recovery():
+    # The admission half alone; the alert decision after it is tested elsewhere.
     # Not the full ASK-7091 title: its "11.1 GB free" is the disk-low route, a
     # separate no-consumer ruling this test is not about.
     v = gate.consumer_verdict("machine-health: Mac ok (was warn): pressure 1",
                               "Status: failure\nswap is still climbing", A2L)
-    assert v["ok"], v["reasons"]
+    assert v["route"] == "alert-log", v["reasons"]
 
 
 def test_a_hand_filed_work_ticket_that_says_recovered_is_not_judged_by_text():

@@ -881,8 +881,9 @@ check("an already-open issue is still counted as filed, not as unfiled",
 # the safe direction, since the un-answered default is "not delivery".
 check("every delivering bucket is also a landed bucket",
       [b for b in wd.DELIVERING_BUCKETS if b not in wd.LANDED_BUCKETS], [])
-check("and the only landed bucket that is not delivery is `existing`",
-      [b for b in wd.LANDED_BUCKETS if b not in wd.DELIVERING_BUCKETS], ["existing"])
+# "waiting" (ASK-7789): judged and logged, no ticket yet, so nothing was delivered.
+check("and the only landed buckets that are not delivery are `existing` and `waiting`",
+      [b for b in wd.LANDED_BUCKETS if b not in wd.DELIVERING_BUCKETS], ["existing", "waiting"])
 
 # --- a PARTIAL filing is not the batch's delivery (PR #135 review, major) ------
 # THE REPRODUCER: the verdict was `told or delivered`. `told` counts FINDINGS;

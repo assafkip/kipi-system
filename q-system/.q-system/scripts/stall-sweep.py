@@ -1038,6 +1038,11 @@ def gap_ticket(sync, team_id: str, reason: str, g: dict, budget: dict, ids: dict
         payload = gap_issue_payload(reason, g, team_id, ids["labels"], ids["project"])
     except ValueError as exc:  # PlanTicketRefused: this function's own not-filed answer
         # PR #1093 round 1: uncaught, a refusal escaped the sweep's not-filed path.
+        if type(exc).__name__ == "AlertLogged":
+            # A gap is an alert (ASK-7789): the gate wrote its ledger row, and on day 3
+            # fleet-health-daily.py opens this script's one ticket. Nothing is left to do
+            # here, so the hourly run is not red for it.
+            return "", f"{DECLINED_PREFIX} {str(exc)[:200]}"
         return "", f"not filed: {str(exc)[:200]}"
     res = sync.graphql(sync.ISSUE_CREATE, {"input": payload}) or {}
     node = (res.get("issueCreate") or {}).get("issue") or {}
@@ -1594,6 +1599,9 @@ def main(argv: list) -> int:
               "review_stubs": {"found": [str(f) for f in stubs], "report": stub_report,
                                "failed": stub_failed}}
     if args.apply:
+        cleanup_failed = cancel_logged_alerts()
+        if cleanup_failed:
+            incomplete.append(cleanup_failed)
         for path, payload in ((REFUSALS_PATH, refusal_state), (EVIDENCE_PATH, result)):
             try:
                 write_json(path, payload)
@@ -1619,6 +1627,20 @@ def main(argv: list) -> int:
         for line in incomplete:
             print(f"  INCOMPLETE {line}")
     return rc
+
+
+def cancel_logged_alerts(run=subprocess.run) -> str:
+    """Cancel the open tickets the alert door would only log today ("" = done, else why not).
+
+    Hourly, from this job's pinned checkout (ASK-7789): an instance's copy of the door is
+    as old as its last sync, and on 2026-12-23 a copy 10 days old opened 8 tickets."""
+    if os.environ.get("PYTEST_CURRENT_TEST") and run is subprocess.run:
+        return ""  # a suite that drives main() must not reach the board
+    p = run([sys.executable, str(HERE / "useless_tickets.py"), "--cleanup", "--apply"],
+            capture_output=True, text=True)
+    for line in (p.stdout or "").splitlines():
+        print(f"  {line}")
+    return "" if p.returncode == 0 else f"alert cleanup: rc {p.returncode} {(p.stderr or '').strip()[-160:]}"
 
 
 def headline(rc: int) -> str:

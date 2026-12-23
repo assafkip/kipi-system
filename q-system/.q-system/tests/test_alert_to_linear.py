@@ -15,6 +15,9 @@ import time
 
 import pytest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from alert_door_double import every_alert_files  # noqa: E402
+
 SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
 
 
@@ -213,10 +216,9 @@ def isolated_state(tmp_path, monkeypatch):
     # this file writes one. It must be a tmp file: a queued fixture message on
     # the real queue is filed for real by the next good run (the ASK-635 shape).
     monkeypatch.setenv("KIPI_LINEAR_QUEUE", str(tmp_path / "linear-queue.jsonl"))
-    # These tests cover routing, the repeat path and the retry queue, not
-    # RULE-2026-12-21-NOUNBUILDABLE: their synthetic lines name no file, so the
-    # builder-target gate is held open. The real gate runs in test_no_unbuildable_tickets.py.
-    monkeypatch.setattr(mod, "no_builder_target", lambda *a, **k: "")
+    # What happens after an alert is admitted; the decision itself is tested in
+    # test_alert_opens_no_ticket.py.
+    every_alert_files(monkeypatch, mod)
     return tmp_path
 
 
@@ -812,10 +814,9 @@ def no_registry_env(monkeypatch, tmp_path):
     empty_home.mkdir()
     monkeypatch.setenv("HOME", str(empty_home))
     monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
-    # These tests cover routing, the repeat path and the retry queue, not
-    # RULE-2026-12-21-NOUNBUILDABLE: their synthetic lines name no file, so the
-    # builder-target gate is held open. The real gate runs in test_no_unbuildable_tickets.py.
-    monkeypatch.setattr(mod, "no_builder_target", lambda *a, **k: "")
+    # What happens after an alert is admitted; the decision itself is tested in
+    # test_alert_opens_no_ticket.py.
+    every_alert_files(monkeypatch, mod)
     return empty_home
 
 
@@ -1340,6 +1341,7 @@ def test_past_the_cap_the_log_does_not_promise_a_retry(isolated_state, monkeypat
 
 
 def test_with_no_queue_a_failed_create_says_so(monkeypatch, tmp_path):
+    every_alert_files(monkeypatch, mod)
     monkeypatch.setattr(mod, "_state_dir", lambda: str(tmp_path))
     monkeypatch.delenv("KIPI_LINEAR_QUEUE", raising=False)
     monkeypatch.setattr(mod, "_load_linear", lambda: FailingCreate())

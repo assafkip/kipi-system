@@ -79,9 +79,10 @@
     "triage:held": {
       "refused_when": "present",
       "refused_by": "q-system/.q-system/scripts/linear-alert-triage.py",
-      "missing": {
-        "ticket": "ASK-4014",
-        "what": "lane_pool skips a held alert forever, and the hold keeps needs-triage, so chief's triage never reaches its park rule either. ASK-4014 builds the re-test."
+      "consumer": {
+        "path": "q-system/.q-system/scripts/stall-sweep.py",
+        "job": "com.kipi.stall-sweep",
+        "what": "Hourly: cancel_logged_alerts() runs useless_tickets.py --cleanup, which cancels a held ticket the alert door would only log today, and any ticket still held 7 days after it opened (HELD_MAX_DAYS, ASK-7789). Before that, linear-alert-triage.py run_reentry re-tests each hold every night at 02:30 against what changed since (ASK-4014)."
       }
     },
     "needs-live-check": {

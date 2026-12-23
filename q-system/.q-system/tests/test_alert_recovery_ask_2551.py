@@ -7,9 +7,13 @@ module's PYTEST refusal is asserted too, so no test here can reach the board.
 """
 import importlib.util
 import os
+import sys
 import subprocess
 
 import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from alert_door_double import every_alert_files  # noqa: E402
 
 SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
 
@@ -84,10 +88,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("KIPI_LINEAR_QUEUE", str(tmp_path / "linear-queue.jsonl"))
     monkeypatch.setattr(mod, "_load_linear", lambda: fake)
     monkeypatch.setattr(mod, "_noise_log_path", lambda: str(tmp_path / "noise.log"))
-    # This suite tests failure and recovery pairing, not RULE-2026-12-21-NOUNBUILDABLE: its synthetic lines
-    # name no file, so the builder-target gate is held open here. The real gate
-    # runs in test_no_unbuildable_tickets.py.
-    monkeypatch.setattr(mod, "no_builder_target", lambda *a, **k: "")
+    # What happens after an alert is admitted; the decision itself is tested in
+    # test_alert_opens_no_ticket.py.
+    every_alert_files(monkeypatch, mod)
     return fake
 
 
