@@ -214,7 +214,9 @@ def seed_live_class(home):
     now = datetime.now(timezone.utc)
     c = next(c for c in pc.load_ledger() if c["id"] == "C01")
     title = "An approved head carries its approval (ASK-1)"
-    st = {"at": pc.iso(now), "seen": {c["id"]: [pc.iso(now - timedelta(hours=h)) for h in (60, 1)]},
+    # Printed every hour: the shipped ledger adds fixes at fixed dates, and with two prints one of
+    # them fell inside the 1 h deploy lag before "60 hours ago", so main was red on 2026-12-23.
+    st = {"at": pc.iso(now), "seen": {c["id"]: [pc.iso(now - timedelta(hours=h)) for h in range(72, 0, -1)]},
           "fixes": {c["id"]: [{"pr": f"kipi-system#{90000 + i}", "at": pc.iso(now - timedelta(hours=h))} for i, h in enumerate((70, 20))]},
           "unplaced": [], "missing_logs": [], "held": {c["id"]: pc.iso(now - timedelta(minutes=5))}}
     p = home / "state/problem-classes/state.json"

@@ -118,12 +118,12 @@ fake_pass() {  # fake_pass <skip repos> <skip issues>
   )
 }
 
-scenario() {  # scenario <free gb> <load per core> [live issues]; default one live run (ASK-1)
+scenario() {  # scenario <free gb> [live issues]; default one live run (ASK-1)
   : > "$WORK/live.txt"
-  for id in ${3-ASK-1}; do echo "$id" >> "$WORK/live.txt"; done
+  for id in ${2-ASK-1}; do echo "$id" >> "$WORK/live.txt"; done
   : > "$WORK/started.txt"; : > "$WORK/dispatch.log"
   (
-    export KIPI_LANE_FREE_GB="$1" KIPI_LANE_FLOOR_GB=6 KIPI_LANE_LOAD_PER_CORE="$2" KIPI_LANE_MEM_GB=8
+    export KIPI_LANE_FREE_GB="$1" KIPI_LANE_FLOOR_GB=6 KIPI_LANE_MEM_GB=8
     PINNED="$WORK"; PASS_FILE="$WORK/pass.verdict"; LOG="$WORK/dispatch.log"
     started=0; started_pids=""; rc=0; ROT_SKIP="${ROT_SKIP:-}"; ROT_DISPATCHED="${ROT_DISPATCHED:-}"
     say() { printf '%s\n' "$*" >> "$LOG"; }
@@ -138,27 +138,27 @@ scenario() {  # scenario <free gb> <load per core> [live issues]; default one li
 echo "== capacity lanes (dispatch: $DISPATCH, pinned: $PINNED_SH)"
 make_blocks "$DISPATCH" "$PINNED_SH"
 
-out="$(scenario 7.2 0.1)"
+out="$(scenario 7.2)"
 [ "$out" = "ASK-2 ASK-3" ] \
   && ok "1 capacity 3 with one live run starts 2 more, on 2 different tickets, not the live one" \
   || bad "1 capacity 3 with one live run" "started: [$out]; log: $(tr '\n' '|' < "$WORK/dispatch.log")"
 
-out="$(scenario 7.2 2.0)"
+out="$(scenario 6)"
 [ -z "$out" ] \
   && ok "2 capacity 0 starts none" \
   || bad "2 capacity 0 starts none" "started: [$out]"
 
 # Since ASK-7444 part c a refusal leaves its REPO out for the tick, so with one repo
 # nothing more starts there (case 11 shows the fill moving on to the next repo).
-out="$(REFUSE="ASK-2" scenario 7.2 0.1)"
+out="$(REFUSE="ASK-2" scenario 7.2)"
 [ -z "$out" ] && grep -q '1 parallel-gate refusal(s) not counted' "$WORK/dispatch.log" \
   && ok "3 a repo whose ticket the parallel gate refused gets nothing more this tick" \
   || bad "3 a refused ticket's repo is left out" "started: [$out]; log: $(tr '\n' '|' < "$WORK/dispatch.log")"
 
 mkdir -p "$WORK/hold"; echo held > "$WORK/hold/.kipi-no-dispatch"
-cap3="$(KIPI_LANE_FREE_GB=7.2 KIPI_LANE_FLOOR_GB=6 KIPI_LANE_LOAD_PER_CORE=0.1 KIPI_LANE_MEM_GB=8 \
+cap3="$(KIPI_LANE_FREE_GB=7.2 KIPI_LANE_FLOOR_GB=6 KIPI_LANE_MEM_GB=8 \
         KIPI_LANE_WORKER=/usr/bin/false bash "$LANES" --capacity --repo "$WORK/hold")"
-cap0="$(KIPI_LANE_FREE_GB=7.2 KIPI_LANE_FLOOR_GB=6 KIPI_LANE_LOAD_PER_CORE=2.0 KIPI_LANE_MEM_GB=8 \
+cap0="$(KIPI_LANE_FREE_GB=6 KIPI_LANE_FLOOR_GB=6 KIPI_LANE_MEM_GB=8 \
         bash "$LANES" --capacity)"
 [ "$cap3" = "3" ] && [ "$cap0" = "0" ] \
   && ok "4 linear-lanes.sh --capacity prints the lane count (3, 0) and starts nothing" \
@@ -186,14 +186,14 @@ s_both="$(select_repo 1 "alpha kipi-system")"; s_rot="$(select_repo 0 "")"
 # Case 6 (ASK-7470): a repo with NO live run and ready tickets. Measured 2026-12-20:
 # kipi-system's run ended mid-tick, the capacity passes only entered busy repos,
 # and 25 ready tickets got nothing.
-out="$(scenario 6.9 0.1 "")"
+out="$(scenario 6.9 "")"
 [ "$out" = "ASK-1 ASK-2" ] \
   && ok "6 a repo with 0 live and ready tickets gets 2 runs at capacity 2, on 2 different tickets" \
   || bad "6 a free repo with ready tickets at capacity 2" "started: [$out]; log: $(tr '\n' '|' < "$WORK/dispatch.log")"
 
 # Case 7: a repo the rotation already entered this tick and found nothing in is not
 # entered again (kipi-dispatch-pinned.sh hands that list over as ROT_SKIP).
-out="$(ROT_SKIP=kipi-system scenario 6.9 0.1 "")"
+out="$(ROT_SKIP=kipi-system scenario 6.9 "")"
 [ -z "$out" ] \
   && ok "7 a free repo the rotation found empty this tick is not re-entered" \
   || bad "7 the rotation's empty repos are skipped" "started: [$out]"
@@ -202,7 +202,7 @@ out="$(ROT_SKIP=kipi-system scenario 6.9 0.1 "")"
 # 07:08, its run ended, and a capacity pass dispatched it again at 07:12:48: two
 # daily-budget slots in one tick. Here every run ends at once (FAST_EXIT) and the
 # rotation already dispatched ASK-1.
-out="$(FAST_EXIT=1 ROT_DISPATCHED=ASK-1 scenario 6.9 0.1 "")"
+out="$(FAST_EXIT=1 ROT_DISPATCHED=ASK-1 scenario 6.9 "")"
 [ "$out" = "ASK-2 ASK-3 ASK-4 ASK-5" ] \
   && ok "8 a ticket dispatched this tick (by the rotation or a capacity pass) is not dispatched again in it" \
   || bad "8 one dispatch per ticket per tick" "started: [$out]"
@@ -344,7 +344,7 @@ if cmp -s "$DISPATCH" "$WORK/mut-gate.sh"; then
   bad "N1 the capacity mutant could not be made (the gate line moved)"
 else
   make_blocks "$WORK/mut-gate.sh" "$PINNED_SH"
-  out="$(scenario 7.2 2.0)"
+  out="$(scenario 6)"
   [ -n "$out" ] \
     && ok "N1 a gate that ignores capacity starts runs at capacity 0 ($out), so case 2 is load-bearing" \
     || bad "N1 the capacity mutant behaves like the fix" "started: [$out]"
@@ -355,7 +355,7 @@ if cmp -s "$DISPATCH" "$WORK/mut-excl.sh"; then
   bad "N2 the exclusion mutant could not be made (the exclusion line moved)"
 else
   make_blocks "$WORK/mut-excl.sh" "$PINNED_SH"
-  out="$(scenario 7.2 0.1)"
+  out="$(scenario 7.2)"
   case " $out " in
     *" ASK-1 "*) ok "N2 an exclusion that ignores live issues re-picks the live ASK-1 ($out), so case 1 is load-bearing" ;;
     *) bad "N2 the exclusion mutant behaves like the fix" "started: [$out]" ;;
@@ -375,7 +375,7 @@ if cmp -s "$DISPATCH" "$WORK/mut-busy.sh"; then
   bad "N3 the busy-only mutant could not be made (the skip line moved)"
 else
   make_blocks "$WORK/mut-busy.sh" "$PINNED_SH"
-  out="$(scenario 6.9 0.1 "")"
+  out="$(scenario 6.9 "")"
   [ -z "$out" ] \
     && ok "N3 a selection that enters only busy repos starts nothing in a free repo, so case 6 is load-bearing" \
     || bad "N3 the busy-only mutant behaves like the fix" "started: [$out]"
