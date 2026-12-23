@@ -841,6 +841,16 @@ def test_a_write_to_any_file_resets_the_idle_clock(salv, where):
     assert wt.exists()
 
 
+def test_a_failed_git_call_is_no_answer(salv):
+    with pytest.raises(mod.Keep, match="check failed"):
+        mod._git_bytes(str(salv.primary), "rev-parse", "--verify", "no-such-ref")
+
+
+@pytest.mark.parametrize("url", ["/x/github.com/acme/widget", "file:///x/github.com/acme/widget.git"])
+def test_a_folder_named_like_github_is_not_asked_about(url):
+    assert mod._slug(url) is None and mod._slug("https://github.com/acme/widget.git") == "acme/widget"
+
+
 def test_a_failed_read_of_the_remotes_is_not_on_a_remote_already(salv):
     wt = salv.make("lonely")
     (salv.primary / ".git" / "refs" / "remotes" / "origin" / "broken").write_text("1" * 40 + "\n")
@@ -849,22 +859,25 @@ def test_a_failed_read_of_the_remotes_is_not_on_a_remote_already(salv):
 
 
 def test_a_main_checkout_that_links_into_the_tree_holds_nothing(salv):
-    _ignore(salv, "findings")
+    """One folder down, where LINKED_FROM does not look: the twin is the tree's own file."""
+    _ignore(salv, "deep/")
     wt = salv.make("done", merged=True)
-    (wt / "findings").mkdir()
-    (wt / "findings" / "f").write_text(NEEDLE + "\n")
-    (salv.primary / "findings").symlink_to(wt / "findings")
+    (wt / "deep" / "findings").mkdir(parents=True)
+    (wt / "deep" / "findings" / "f").write_text(NEEDLE + "\n")
+    (salv.primary / "deep").mkdir()
+    (salv.primary / "deep" / "findings").symlink_to(wt / "deep" / "findings")
     _run(salv)
-    assert wt.exists() or _held(salv)
+    assert not wt.exists() and _held(salv)
 
 
 def test_what_was_saved_restores_without_the_feature_branch(salv):
     wt = salv.make("feat")
     git(wt, "push", "-q", "origin", "feat")
+    pushed = git(wt, "rev-parse", "HEAD")
     (wt / "n.md").write_text(NEEDLE + "\n")
     git(wt, "add", ".")
     git(wt, "commit", "-qm", "not pushed")
-    _gh_has_no_commit(salv)
+    _gh_serves(salv, pushed)
     _run(salv)
     row = json.loads((salv.dest / mod.SALVAGE_LOG).read_text().splitlines()[-1])
     fresh = salv.tmp / "fresh"
@@ -1519,6 +1532,8 @@ def test_when_github_cannot_tell_nothing_goes_unsaved(salv, answer, goes):
 def test_a_replaced_history_does_not_make_a_commit_merged(salv):
     """git replace --graft: main then reads as if it held this tree's own commit."""
     wt = salv.make("done")
+    git(wt, "checkout", "-q", "--orphan", "alone")      # from main, the graft would be a loop
+    git(wt, "commit", "-qm", "no parent")
     head = git(wt, "rev-parse", "HEAD")
     git(salv.primary, "replace", "--graft", "origin/main", head)
     assert git(salv.primary, "merge-base", "origin/main", head) == head

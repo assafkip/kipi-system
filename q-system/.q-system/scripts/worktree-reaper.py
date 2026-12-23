@@ -33,14 +33,14 @@ SALVAGE (ASK-6174) is off unless the config names `salvage_dir`. A tree kept ONL
 because it is dirty, or because it is unmerged with no PR, goes too once nothing in
 it was written for `salvage_idle_hours`, no PR for it is open, it is not locked or in
 use, and it matches no `salvage_exclude` glob. Its commits go to
-refs/kipi-salvage/<name> and a verified bundle on a second volume, and every file no
-remote holds goes to an archive read back by bytes. A save is never deleted here.
+refs/kipi-salvage/<name> and a verified bundle on a second volume, and every file held
+nowhere else goes to an archive read back by bytes. A save is never deleted here.
 When salvage_dir fails a 15s write probe (TCC under launchd, ASK-6433) or is not
 mounted, saves go to `salvage_fallback_dir` on the internal disk. The one stop on a
 save is the fleet's disk floor, `refuse_worktree_below_gb`: a save that would pass it
 is refused, and one line gives the numbers. "Held elsewhere" means GitHub serves the
-commit when asked; a ref or an address on this machine proves nothing. To restore: `git worktree add <path> <commit>`
-(fetch the bundle first when there is one), then
+commit when asked; a ref or an address on this machine proves nothing. To restore:
+`git worktree add <path> <commit>` (fetch the bundle first when there is one), then
 `python3 -c "import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2],
 filter='fully_trusted')" <files_tar> <path>` (macOS tar drops `._` files, and
 `python3 -m tarfile` stops at the absolute link in every venv), then remove what the row
@@ -1878,9 +1878,9 @@ def save_and_remove(wt: str, repo: "Repo", cfg: dict, proof: Proof, commits: boo
             # Before the remove: a crash inside it still leaves a record.
             if not _log_salvage(rec):
                 raise Keep(f"{NOWHERE}: {SALVAGE_LOG} could not be written")
-        # Last of all, so nothing slow stands between these and the remove: the walk, then
-        # the 0.3s census, which sees a process that arrived during the walk, then the walk
-        # again, for a write during the census by a process that has ended.
+        # Last of all, so nothing slow stands between these and the remove: a walk, the 0.3s
+        # census, which sees a process that arrived during that walk, and the walk again,
+        # for a write during the census by a process that has ended (review of 2026-12-23).
         if not proof.still_true(wt):
             raise Keep("the tree changed during salvage")
         live = held_dirs()
