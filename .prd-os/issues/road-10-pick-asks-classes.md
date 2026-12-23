@@ -16,10 +16,10 @@ required_checks:
 required_reviews: []
 bypass_check: "bash q-system/.q-system/scripts/test/test-worker-next-actor.sh"
 gate_lifecycle: regression
-depends_on: [road-01-red-base]
+depends_on: [road-01-red-base, road-35-builder-scratch]
 deliverables_count: 5
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-12 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-12 at=2026-12-23T07:16:55Z -->
 
 # The pick asks the class ledger before it pays, and a stopped class gets its study in that slot
 
