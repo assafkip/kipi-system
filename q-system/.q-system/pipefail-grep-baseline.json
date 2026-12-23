@@ -20,11 +20,6 @@
   },
   "q-system/.q-system/scripts/test/test-dispatch-disk-floor.sh": {
    "[ \"$M_RC\" != \"2\" ] && printf '%s' \"$M_LINE\" | grep -q \"is not a usable number; using the default\" \\": 1
-  },
-  "q-system/.q-system/scripts/test/test-worker-ready-cap.sh": {
-   "&& printf '%s' \"$DRYOUT\" | grep -q 'ready cap: 0 to icebox, 61 back from icebox' \\": 1,
-   "if [ \"$NREM\" = \"61\" ] && [ \"$NADD\" = \"0\" ] && ! printf '%s' \"$OUT4\" | grep -q 'would work\\|starting\\|claim'; then": 1,
-   "if [ -n \"$PAT\" ] && printf '%s' \"$DRYOUT\" | grep -qF \"$PAT\" \\": 1
   }
  },
  "why": "ASK-7854: lines still piping into grep -q under pipefail. This list only shrinks."
