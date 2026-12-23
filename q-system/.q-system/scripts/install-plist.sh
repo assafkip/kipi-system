@@ -541,3 +541,11 @@ UID_="$(id -u)"
 "${KIPI_LAUNCHCTL:-launchctl}" bootstrap "gui/$UID_" "$PLIST"
 echo "installed $LABEL -> $PLIST (KIPI_REPO=$KIPI_REPO, runs from $RENDER_REPO)"
 "${KIPI_LAUNCHCTL:-launchctl}" list | grep "$LABEL" || echo "  WARN: not loaded"
+# A RELOAD RESTARTS THE 15 MINUTE CLOCK (ASK-7444). Reloaded at 11:56 AM on 2026-12-23, the
+# dispatcher started no ticket until it was started by hand at 12:09. So it gets one plain start
+# (never -k, which kills a run), and only while idle. No other job: a cleanup job or one that
+# messages a person must not run because it was installed.
+if [ "$LABEL" = "com.kipi.dispatch" ] \
+   && "${KIPI_LAUNCHCTL:-launchctl}" list | awk -v l="$LABEL" '$3 == l && $1 == "-" { f = 1 } END { exit !f }'; then
+  "${KIPI_LAUNCHCTL:-launchctl}" kickstart "gui/$UID_/$LABEL" || echo "  WARN: $LABEL was not started; its next run is one interval away"
+fi

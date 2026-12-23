@@ -1999,6 +1999,12 @@ REG_OK="$(printf '%s' "$PICKED" | python3 -c 'import json,sys;print(json.load(sy
 DEFERRED="$(printf '%s' "$PICKED" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("deferred_needs_scope",0))' 2>/dev/null)"
 
 say "worker: $READY_COUNT ready issue(s) (owner:sana, has a DoR, not owner:assaf, project=$REPO_PROJECT)"
+# The dispatcher's shared-files gate asks about the whole list at once (ASK-7444), so it gets the
+# ids this pick already read instead of reading the board again.
+if [ -n "${KIPI_READY_IDS_FILE:-}" ]; then
+  printf '%s' "$PICKED" | python3 -c 'import json,sys; print(" ".join(i["id"] for i in json.load(sys.stdin)["ready"]))' \
+    > "$KIPI_READY_IDS_FILE" 2>/dev/null || true
+fi
 # THE STARTED HALF OF THE POOL, SAID OUT LOUD (ASK-3825). Two lines, because the
 # two answers need different readers: re-picked tickets are work this loop now
 # owns again, held ones are someone live (a lane, a claim, a PR on another
