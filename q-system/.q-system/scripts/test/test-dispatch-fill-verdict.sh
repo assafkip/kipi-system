@@ -17,6 +17,9 @@
 # REF HATCH: KIPI_DISPATCH_UNDER_TEST points at another copy of kipi-dispatch.sh,
 # so the pre-fix dispatcher can be watched to FAIL.
 set -uo pipefail
+# Its own name per run: the dispatcher asks pgrep -f, and pgrep hides itself but not the pgrep
+# of another test running beside it. One shared name read as "1 converge run(s) live".
+NO_LIVE_RUN="kipi-fixture-no-such-converge-$$"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 DISPATCH="${KIPI_DISPATCH_UNDER_TEST:-$ROOT/kipi-dispatch.sh}"
 PASS=0; FAIL=0
@@ -70,7 +73,7 @@ run_dispatch() {  # run_dispatch <mem reading> [ask for a verdict: 1|0] [reserve
        KIPI_DISPATCH_RESERVED_RUNS="${3:-0}" KIPI_DISPATCH_RESERVED_PIDS="${RES_PIDS:-}" \
        KIPI_DISPATCH_PS_TABLE="${PS_TABLE:-}" \
        KIPI_DISPATCH_REGISTRY="$REG" KIPI_DISPATCH_CURSOR="$WORK/cursor" \
-       KIPI_DISPATCH_TURNLOCK="$WORK/turn.lock" KIPI_DISPATCH_LIVE_PATTERN="kipi-fixture-no-such-converge" KIPI_DISPATCH_LIVE_LEDGER="$WORK/live.tsv" KIPI_NOTIFY="$WORK/notify.sh" \
+       KIPI_DISPATCH_TURNLOCK="$WORK/turn.lock" KIPI_DISPATCH_LIVE_PATTERN="$NO_LIVE_RUN" KIPI_DISPATCH_LIVE_LEDGER="$WORK/live.tsv" KIPI_NOTIFY="$WORK/notify.sh" \
        bash "$DISPATCH" ) > "$WORK/stdout.txt" 2>&1
 }
 DLOG="$WORK/home/.config/kipi/dispatch.log"

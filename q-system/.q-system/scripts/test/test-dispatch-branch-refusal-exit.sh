@@ -22,6 +22,9 @@
 # REF HATCH: KIPI_DISPATCH_UNDER_TEST points at another copy of kipi-dispatch.sh,
 # so the pre-fix dispatcher can be watched to FAIL.
 set -uo pipefail
+# Its own name per run: the dispatcher asks pgrep -f, and pgrep hides itself but not the pgrep
+# of another test running beside it. One shared name read as "1 converge run(s) live".
+NO_LIVE_RUN="kipi-fixture-no-such-converge-$$"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 DISPATCH="${KIPI_DISPATCH_UNDER_TEST:-$ROOT/kipi-dispatch.sh}"
 PASS=0; FAIL=0
@@ -369,7 +372,7 @@ run_dispatch() {
   ( cd "$HOMEREPO" \
     && PATH="$STUB:$PATH" HOME="$WORK/home" KIPI_REPO="$HOMEREPO" \
        KIPI_DISPATCH_REGISTRY="$REG" KIPI_DISPATCH_CURSOR="$WORK/cursor" \
-       KIPI_DISPATCH_TURNLOCK="$WORK/turn.lock" KIPI_DISPATCH_LIVE_PATTERN="kipi-fixture-no-such-converge" KIPI_DISPATCH_LIVE_LEDGER="$WORK/live.tsv" KIPI_NOTIFY="/usr/bin/true" \
+       KIPI_DISPATCH_TURNLOCK="$WORK/turn.lock" KIPI_DISPATCH_LIVE_PATTERN="$NO_LIVE_RUN" KIPI_DISPATCH_LIVE_LEDGER="$WORK/live.tsv" KIPI_NOTIFY="/usr/bin/true" \
        bash "$DISPATCH" ) >> "$WORK/stdout.txt" 2>&1
 }
 new_tick() {  # new_tick <ledger rows...>: fresh home state carrying this ledger

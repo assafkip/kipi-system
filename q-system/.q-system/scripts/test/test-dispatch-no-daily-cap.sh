@@ -19,6 +19,9 @@
 # REF HATCH: KIPI_DISPATCH_UNDER_TEST points at another copy, so origin/main's
 # dispatcher can be watched to FAIL cases 1 and 2.
 set -uo pipefail
+# Its own name per run: the dispatcher asks pgrep -f, and pgrep hides itself but not the pgrep
+# of another test running beside it. One shared name read as "1 converge run(s) live".
+NO_LIVE_RUN="kipi-fixture-no-such-converge-$$"
 export KIPI_ROUTE_SEAT=claude
 export KIPI_FLEET_API_KEYS=0
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -91,7 +94,7 @@ tick() {  # tick <count-file-suffix> <count> [extra env assignments...]
     && env FIXTURE=1 "$@" PATH="$STUB:$PATH" HOME="$WORK/home" KIPI_REPO="$HOMEREPO" \
        KIPI_DISPATCH_REGISTRY="$REG" KIPI_DISPATCH_CURSOR="$WORK/cursor" \
        KIPI_DISPATCH_TURNLOCK="$WORK/turn.lock" KIPI_WORKTREE_REAPER="$REAPER" \
-       KIPI_NOTIFY="$WORK/notify" KIPI_DISPATCH_LIVE_PATTERN="kipi-fixture-no-such-converge" \
+       KIPI_NOTIFY="$WORK/notify" KIPI_DISPATCH_LIVE_PATTERN="$NO_LIVE_RUN" \
        KIPI_DISPATCH_MEM_READING="free=90 procs=0" \
        bash "$DISPATCH" ) >"$WORK/stdout.txt" 2>&1
 }

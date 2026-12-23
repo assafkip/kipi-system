@@ -38,6 +38,9 @@
 # watched to FAIL. The worker copy runs from beside the real worker, so it keeps
 # the sibling scripts it loads (PR #656 review, finding 3).
 set -uo pipefail
+# Its own name per run: the dispatcher asks pgrep -f, and pgrep hides itself but not the pgrep
+# of another test running beside it. One shared name read as "1 converge run(s) live".
+NO_LIVE_RUN="kipi-fixture-no-such-converge-$$"
 # This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
 # without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
 # the run to fleet-run.sh and Bedrock. model_route.py reads this.
@@ -152,7 +155,7 @@ run_dispatch() {
        KIPI_DISPATCH_TURNLOCK="$WORK/turn.lock" \
        KIPI_WORKTREE_REAPER="$REAPER" \
        KIPI_NOTIFY="$WORK/notify" \
-       KIPI_DISPATCH_LIVE_PATTERN="kipi-fixture-no-such-converge" \
+       KIPI_DISPATCH_LIVE_PATTERN="$NO_LIVE_RUN" \
        KIPI_DISPATCH_MEM_READING="free=90 procs=0" \
        KIPI_MEMORY_CAUSE_FIXTURE="$MEMFIX" \
        bash "$DISPATCH" ) >>"$WORK/stdout.txt" 2>&1
