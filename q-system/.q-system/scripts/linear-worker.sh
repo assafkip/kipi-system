@@ -4672,7 +4672,7 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
 1. Read the last review file for this PR under $REVIEWS_DIR, then run \`gh pr checks $EXISTING_PR $KIPI_GH_REPO_ARGS\`.
 2. Fix every true finding. Answer every false one with evidence on the ticket: the command you ran and what it printed.
 3. Land the PR. If the whole diff is not ready, cut it to the part that is ready and say on the ticket exactly what you cut.
-4. Leave the branch on the PR. The ladder's next rung is decide, and it can close this PR only when named."
+4. Leave the branch on the PR. The ladder's next rung is decide. The scheduled run takes it once finish ran on this PR and a counted review read the head; a hand run needs --rung decide."
   fi
 
   # CLEAR BEFORE DISPATCH, so presence AFTER the run means exactly one thing:

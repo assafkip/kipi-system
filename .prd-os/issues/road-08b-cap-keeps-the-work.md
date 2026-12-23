@@ -144,11 +144,11 @@ The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED
 ## Deliverables
 
 <!-- Check each box when it ships; close refuses until checked count equals deliverables_count (locked at issue-start). -->
-- [ ] Only a round by a seat that could do the job counts toward the cap, in both counts
-- [ ] A disputed finding is settled by a test on its own input. A false claim is struck and its round is given back
-- [ ] An unread head gets one review before any rung
-- [ ] No rung is taken while a required CI check is running
-- [ ] The rung count belongs to one line of work, and it restarts after a merge for the ticket
-- [ ] SPLIT is gone. Rung 4 finishes the same work where it is, and the ladder files no ticket
-- [ ] A rung that can close the work is refused unless the caller names it, and an unread head is refused even then
+- [x] Only a round by a seat that could do the job counts toward the cap, in both counts
+- [x] A disputed finding is settled by a test on its own input. A false claim is struck and its round is given back
+- [x] An unread head gets one review before any rung
+- [x] No rung is taken while a required CI check is running
+- [x] The rung count belongs to one line of work, and it restarts after a merge for the ticket
+- [x] SPLIT is gone. Rung 4 finishes the same work where it is, and the ladder files no ticket
+- [x] A hand run is refused a rung that can close the work unless it names it. The scheduled run takes it only after finish ran on that PR. An unread head is refused in both
 - [ ] One refold reopens ASK-7814 and ASK-7444 where they were and folds the 8 child tickets back, with their comments

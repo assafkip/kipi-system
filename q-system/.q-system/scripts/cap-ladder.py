@@ -36,8 +36,9 @@ THE LADDER (one rung per cap event, per issue, counter kept)
                     rewrites the Definition of Ready in the same run.
   rung 4  finish    Opus with tools works the PR's own branch: it lands the PR or
                     cuts it to the part that is ready. Nothing is split.
-  rung 5+ decide    NO TIMED RETRY. One recorded decision, taken only when the
-                    caller names it and a counted review has read the head:
+  rung 5+ decide    NO TIMED RETRY. One recorded decision. The scheduled run takes
+                    it once finish ran on this PR and a counted review has read the
+                    head; a hand run (--issue) also needs --rung decide:
                       CLOSE       Canceled with the RCA path and an EVIDENCE line.
                       BLOCKED-ON  an open owned ticket, an open fleet PR, or
                                   FOUNDER-DECISION (spend, access, outside reach).
@@ -1869,7 +1870,11 @@ def next_rung(row: dict, pr: dict | None, merged_at: str) -> int:
 
 def close_gate(issue: str, pr: dict | None, slug: str, row: dict, rung_no: int,
                named: str, manual: bool) -> str:
-    """Return "" or the refusal for a rung that can close the PR."""
+    """Return "" or the refusal for a rung that can close the PR.
+
+    The scheduled run takes decide once finish ran on this PR and a counted
+    review read the head; a hand run (--issue) also needs --rung decide.
+    """
     if rung_no < 5:
         return ""
     n = (pr or {}).get("number")
@@ -1890,9 +1895,11 @@ def next_step_line(r: int) -> str:
         return f"If this caps again, {JOB} takes rung {r + 1} ({rung_name(r + 1)}) at its next run."
     if r == 4:
         return (f"If this caps again, {JOB} takes rung 5 (decide): CLOSE with an EVIDENCE line, or "
-                "BLOCKED-ON an owned blocker. It can close the PR, and it is taken only when named.")
+                "BLOCKED-ON an owned blocker. It can close the PR. The scheduled run takes it once "
+                "finish ran on this PR and a counted review read the head; a hand run needs --rung decide.")
     return (f"If this caps again, {JOB} takes decide again: CLOSE with an EVIDENCE line, or "
-            "BLOCKED-ON an owned blocker, only when named.")
+            "BLOCKED-ON an owned blocker. The scheduled run takes it once finish ran on this PR "
+            "and a counted review read the head; a hand run needs --rung decide.")
 
 
 def late_lane(issue: str, rung: int, report: list, during: str = "the RCA") -> str:
@@ -3766,7 +3773,9 @@ def main(argv=None) -> int:
     ap.add_argument("--issue", metavar="ISSUE",
                     help="run this same loop, with every guard, for one capped issue now")
     ap.add_argument("--rung", choices=("rca", "runner", "rescope", "finish", "decide"),
-                    help="with --issue: take this named rung; a rung that can close the PR needs its name")
+                    help="with --issue: take this named rung. The scheduled run takes decide "
+                          "once finish ran on this PR and a counted review read the head; "
+                          "a hand run needs --rung decide to take it")
     ap.add_argument("--fixture", nargs="?", const="", metavar="WORKER_LOG",
                      help="fixture run: read caps from the worker log's refusals "
                           "(default CAP_LADDER_WORKER_LOG), then apply rung 0")

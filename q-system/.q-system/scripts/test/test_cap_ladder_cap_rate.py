@@ -186,6 +186,72 @@ def case_two_commands() -> None:
             td.cleanup()
 
 
+def case_closing_rung() -> None:
+    """Scheduled runs take decide after finish and a read head; a hand run names it."""
+    issue, pr, branch, head = "ASK-7814", 1482, "sana/ask-7814-base-red", "8ba53e5b3"
+
+    td, env = command_world(issue, pr, branch, head)
+    try:
+        env.pop("CAP_TEST_UNREAD", None)
+        rc, out = T.ladder_rc(env, "--apply")
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())[issue]
+        T.check("closing rung: the scheduled run takes decide after finish and a read head",
+                rc == 0 and (row.get("history") or [{}])[-1].get("rung") == 5,
+                (rc, out[-500:], row))
+    finally:
+        td.cleanup()
+
+    td, env = command_world(issue, pr, branch, head)
+    try:
+        rc, out = T.ladder_rc(env, "--apply")
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())[issue]
+        T.check("closing rung: an unread head gets no decide row and the PR stays open",
+                (row.get("history") or [{}])[-1].get("rung") == 4
+                and not any(h.get("rung") == 5 for h in row.get("history") or [])
+                and not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh")),
+                (rc, out[-500:], row, T.log(env, "gh")))
+    finally:
+        td.cleanup()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        env = _world(Path(tmp), issue, pr, branch, head, _history(pr, branch, head, 3),
+                     [SPLIT_ANSWER])
+        env.pop("CAP_TEST_UNREAD", None)
+        rc, out = T.ladder_rc(env, "--apply")
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())[issue]
+        T.check("closing rung: without finish on this PR the scheduled run takes rung 4",
+                rc == 0 and (row.get("history") or [{}])[-1].get("rung") == 4
+                and not any(h.get("rung") == 5 for h in row.get("history") or []),
+                (rc, out[-500:], row))
+
+    rc, out, facts, td = command_run(issue, pr, branch, head, "--apply", read_head=True)
+    try:
+        T.check("closing rung: a hand run without --rung decide exits 5 and writes nothing",
+                rc == 5 and facts["unchanged"] and "pass --rung decide" in out,
+                (rc, out[-500:], facts["unchanged"]))
+    finally:
+        td.cleanup()
+
+    rc, out, facts, td = command_run(issue, pr, branch, head, "--apply", "--rung", "decide",
+                                     read_head=True)
+    try:
+        row = json.loads(Path(facts["env"]["CAP_LADDER_STATE"]).read_text())[issue]
+        T.check("closing rung: a hand run with --rung decide takes it",
+                rc == 0 and (row.get("history") or [{}])[-1].get("rung") == 5,
+                (rc, out[-500:], row))
+    finally:
+        td.cleanup()
+
+    spec = importlib.util.spec_from_file_location("cap_ladder_closing_text", T.LADDER)
+    ladder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ladder)
+    for r in (4, 5):
+        text = ladder.next_step_line(r)
+        T.check(f"closing rung: next_step_line({r}) names both decide routes",
+                "scheduled run" in text and "--rung decide" in text
+                and "only when named" not in text, text)
+
+
 def case_finish_suffix_lane() -> None:
     issue, pr, branch, head = "ASK-7444", 1489, "sana/ask-7444-waits", "cfa086584"
     with tempfile.TemporaryDirectory() as td:
@@ -272,6 +338,7 @@ def main() -> int:
         return 1
     case_replay_21()
     case_two_commands()
+    case_closing_rung()
     case_finish_suffix_lane()
     case_finish_branch_needs_an_open_pr()
     print(f"\n{'FAIL' if T.FAILS else 'PASS'}: {len(T.FAILS)} failed")
