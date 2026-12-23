@@ -33,9 +33,10 @@ STUB="$W/bin"; mkdir -p "$STUB"
 # The home repo carries the control code; the target is the repo under review.
 mkdir -p "$W/skel/q-system/.q-system/scripts"
 for f in pr-review-agent.sh pr-verdict-lib.sh repo-slug-lib.sh env-failure-lib.sh \
-         reviewer-token-lib.sh review-lean-lib.sh change-size.py review-tier.py; do
+         reviewer-token-lib.sh review-lean-lib.sh change-size.py review-tier.py skeleton_bytes.py; do
   cp "$SRC/$f" "$W/skel/q-system/.q-system/scripts/" || { echo "FAIL: missing $f"; exit 1; }
 done
+cp "$ROOT/kipi-update-shipped-blobs.py" "$W/skel/"
 git init -q "$W/skel"; G -C "$W/skel" add -A; G -C "$W/skel" commit -q -m control
 AGENT="$W/skel/q-system/.q-system/scripts/pr-review-agent.sh"
 
@@ -63,6 +64,7 @@ cat > "$STUB/gh" <<EOF
 printf '%s\n' "\$*" >> "\$FX/gh.log"
 case "\$*" in
   *"pr view"*"headRefName,body"*) printf 'sana/ask-1\n\n' ;;
+  *"pr view"*"isCrossRepository,baseRefName"*) printf '%s\n' "\${CARRY:-sana/ask-1 false main}" ;;
   *"pr view"*"headRefOid"*)       printf '%s\t%s\n' "\$("$REAL_GIT" -C "\$FX" rev-parse HEAD)" "the change (ASK-1)" ;;
   *"pr view"*"baseRefName"*)      echo main ;;
   *"pr diff"*)                    "$REAL_GIT" -C "\$FX" diff origin/main...HEAD ;;
@@ -165,6 +167,51 @@ if ! light_status "$T" >/dev/null && grep -q 'full review: not light (the last r
 else
   bad "a PR with an open REQUEST CHANGES took the light lane:
 $(grep -E 'light|full review' "$T/run.out" | head -5)"
+fi
+
+# --- 7. a skeleton-sync carry is graded on its bytes (ASK-7575) ---------------------
+# consulting #1086: 673 files, all kipi-system's own, got a model review that asked for a
+# change to skeleton code. 40 app lines here, so only the carry lane can make these light.
+carry() {  # carry <name> <file> <where the skeleton gets its copy: same|none> [env...]
+  local n="$1" f="$2" sk="$3"; shift 3
+  mk_target "$n" "$f" 40 >/dev/null
+  if [ "$sk" = same ]; then
+    mkdir -p "$(dirname "$W/skel/$f")"
+    git -C "$W/$n" show origin/main:"$f" > "$W/skel/$f"; G -C "$W/skel" add -A; G -C "$W/skel" commit -q -m "v1 $n"
+    cp "$W/$n/$f" "$W/skel/$f"; G -C "$W/skel" add -A; G -C "$W/skel" commit -q -m "v2 $n"
+  fi
+  run "$n" "$GREEN" "$@"
+}
+carry cexact plugins/a/x.py same CARRY="kipi-sync/main false main"
+T="$W/cexact"
+if light_status "$T" >/dev/null && [ ! -f "$T/model-ran" ] && grep -q 'light lane: sync carry, 1 file(s) identical to kipi-system main' "$T/run.out"; then
+  ok "a carry of the skeleton's own bytes: approved without a model"
+else
+  bad "an exact carry did not take the carry lane: $(grep -E 'light|full review' "$T/run.out" | head -3)"
+fi
+carry cforeign plugins/b/x.py none CARRY="kipi-sync/main false main"
+T="$W/cforeign"
+if ! light_status "$T" >/dev/null && grep -q 'full review: not light (a carry, but' "$T/run.out"; then
+  ok "a kipi-sync branch with bytes the skeleton never held: full review"
+else
+  bad "a carry of unknown bytes was approved without a model: $(grep -E 'light|full review' "$T/run.out" | head -3)"
+fi
+carry cfork plugins/c/x.py same CARRY="kipi-sync/main true main"
+T="$W/cfork"
+if ! light_status "$T" >/dev/null && grep -q 'full review: not light (size tier' "$T/run.out"; then
+  ok "a fork's kipi-sync branch gets no carry lane"
+else
+  bad "a fork took the carry lane: $(grep -E 'light|full review' "$T/run.out" | head -3)"
+fi
+mkdir -p "$W/home-cprior/.config/kipi/pr-reviews"
+printf '{"verdict":"REQUEST CHANGES","pr":1,"usable":true}\n' \
+  > "$W/home-cprior/.config/kipi/pr-reviews/assafkip_cprior__pr-1.verdict.json"
+carry cprior plugins/d/x.py same CARRY="kipi-sync/main false main"
+T="$W/cprior"
+if ! light_status "$T" >/dev/null && grep -q 'the last review said REQUEST CHANGES' "$T/run.out"; then
+  ok "an exact carry with an open REQUEST CHANGES still gets the full review"
+else
+  bad "the carry lane cleared an open REQUEST CHANGES: $(grep -E 'light|full review' "$T/run.out" | head -3)"
 fi
 
 echo "PASS: $PASS  FAIL: $FAILS"

@@ -29,6 +29,8 @@
         "codex-adversarial",
         "claude-review",
         "claude-adversarial",
+        "kimi-review",
+        "kimi-adversarial",
         "manual",
         "plan"
       ],

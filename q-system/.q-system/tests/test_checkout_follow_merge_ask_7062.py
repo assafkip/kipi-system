@@ -91,7 +91,7 @@ def world(tmp_path):
     def paged():
         return pages.read_text().splitlines() if pages.exists() else []
 
-    return dict(live=live, tick=tick, push=push, behind=behind, paged=paged)
+    return dict(live=live, tick=tick, push=push, behind=behind, paged=paged, env=env)
 
 
 def test_a_clean_merge_moves_the_tree_and_keeps_local_commits(world):
@@ -268,3 +268,46 @@ def test_ASK_7575_NEGATIVE_a_ledger_beside_a_real_conflict_still_holds(world):
     assert head_file.read_text() == "echo local\n"
     pages = world["paged"]()
     assert len(pages) == 1 and "1 path(s): job.sh" in pages[0], pages
+
+
+def _skeleton(tmp_path, *versions):
+    """A skeleton repo whose main held each version of job.sh in turn."""
+    sk = tmp_path / "skeleton"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(sk)], check=True, env=_env())
+    for v in versions:
+        (sk / "job.sh").write_text(v)
+        git(sk, "add", "job.sh")
+        git(sk, "commit", "-q", "-m", "v")
+    return sk
+
+
+def test_ASK_7575_a_conflict_on_the_skeletons_own_bytes_keeps_them_and_merges(world, tmp_path):
+    """consulting, 2026-12-21: the sync wrote the skeleton's linear-worker.sh here, a worker
+    edited the same file on origin/main, and the checkout was held for it."""
+    live = world["live"]
+    world["env"]["KIPI_CHECKOUT_FOLLOW_SKELETON"] = str(_skeleton(tmp_path, "echo sync\n", "echo newer\n"))
+    (live / "job.sh").write_text("echo sync\n")
+    git(live, "commit", "-q", "-am", "chore: sync q-system from skeleton")
+    world["push"]("job.sh", "echo worker\n")
+    world["push"]("notes.md", "n2\n")
+    out = world["tick"]()
+    assert world["behind"]() == 0, out
+    assert (live / "job.sh").read_text() == "echo sync\n"
+    assert (live / "notes.md").read_text() == "n2\n"
+    assert "kept the skeleton's version here of job.sh" in out
+    assert world["paged"]() == []
+
+
+def test_ASK_7575_NEGATIVE_one_edit_beside_a_skeleton_file_holds_both(world, tmp_path):
+    live = world["live"]
+    world["env"]["KIPI_CHECKOUT_FOLLOW_SKELETON"] = str(_skeleton(tmp_path, "echo sync\n"))
+    (live / "job.sh").write_text("echo sync\n")
+    (live / "notes.md").write_text("his own line\n")
+    git(live, "commit", "-q", "-am", "sync and a person's edit")
+    head = git(live, "rev-parse", "HEAD")
+    world["push"]("job.sh", "echo worker\n")
+    world["push"]("notes.md", "n2\n")
+    world["tick"]()
+    assert git(live, "rev-parse", "HEAD") == head
+    pages = world["paged"]()
+    assert len(pages) == 1 and "2 path(s): job.sh, notes.md" in pages[0], pages

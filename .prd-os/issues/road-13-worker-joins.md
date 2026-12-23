@@ -1,0 +1,52 @@
+---
+id: road-13-worker-joins
+title: The fleet worker opens and verifies every ticket through the road commands
+status: open
+priority: p1
+parent_prd: prd-one-road-2026-12-23
+allowed_files:
+  - q-system/.q-system/scripts/linear-worker.sh
+  - q-system/.q-system/scripts/fleet-run.sh
+  - q-system/.q-system/scripts/test/test-worker-build-route.sh
+  - q-system/.q-system/scripts/test/test-linear-worker-refusal.sh
+  - q-system/.q-system/scripts/test/test-worker-rework-prompt.sh
+  - q-system/.q-system/scripts/test/test-worker-road-calls.sh
+  - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-road-calls.sh.json
+disallowed_files: []
+required_checks:
+  - bash q-system/.q-system/scripts/test/test-worker-road-calls.sh
+  - bash q-system/.q-system/scripts/test/test-worker-build-route.sh
+  - bash q-system/.q-system/scripts/test/test-linear-worker-refusal.sh
+  - bash q-system/.q-system/scripts/test/test-worker-rework-prompt.sh
+required_reviews: []
+bypass_check: "bash q-system/.q-system/scripts/test/test-worker-road-calls.sh"
+gate_lifecycle: regression
+depends_on: [road-08-review-seats, road-10-pick-asks-classes, road-12-road-commands]
+deliverables_count: 5
+---
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-15 at=2026-12-23T00:34:18Z -->
+
+# The fleet worker opens and verifies every ticket through the road commands
+
+## Context
+
+Parent PRD: `.prd-os/prds/prd-one-road-2026-12-23.md`
+
+## Acceptance
+
+Done when: 20 fleet tickets in a row have an opened and a verified receipt made by code (0 of 403 today).
+
+RUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.kipi.dispatch`, then read the receipts folder for the ticket it built: two receipts, both for the commit that was pushed.
+
+Linear ticket: ASK-3829. Size: large.
+
+The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+
+## Deliverables
+
+<!-- Check each box when it ships; close refuses until checked count equals deliverables_count (locked at issue-start). -->
+- [ ] The worker calls open before the build and verify after the commit, before the push
+- [ ] One prompt for all three builders: edit files, run the ticket's test, stop. Code commits
+- [ ] The build record names the model that built it
+- [ ] Edits set aside after a refused commit are put back for the next try
+- [ ] The same model gets the exact error once, then the next model, then the ladder. A mismatch at open costs no attempt
