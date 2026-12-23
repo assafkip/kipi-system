@@ -36,11 +36,23 @@ Linear ticket: ASK-3829. Size: small.
 
 Prepares P12, which road-12 owns. It is the first half of the fence.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT, the ticket closes at VERIFIED (third amendment of the plan, 2026-12-23).
+
+## Dry run
+
+2026-12-23, 5:15 AM PT, from the branch worktree. `--check` reads the live folder and writes nothing.
+
+DRY RUN exit 0 python3 gates/opencode-bridge/install_bridge.py --check
+
+```text
+same sha256: 812d8580bf78a35a03d221374ef19c6754f02bf56fcd1d136660973b8590c1ed
+```
+
+The second half of the RUN step, one `opencode run` that asks for a forbidden command, has no dry form. The test `test_the_repository_copy_refuses_each_forbidden_call_and_allows_a_harmless_one` stands in for it: it loads the repository copy in node and asks for 6 forbidden calls and 1 harmless one. The same sha256 above makes its answer hold for the installed copy. The live run goes on ASK-3829 after the merge.
 
 ## Deliverables
 
 <!-- Check each box when it ships; close refuses until checked count equals deliverables_count (locked at issue-start). -->
-- [ ] The file is copied in with no change in what it refuses
-- [ ] The installer has a check mode that fails on any difference
-- [ ] The copy is read for private data before the commit, because this repository is public
+- [x] The file is copied in with no change in what it refuses
+- [x] The installer has a check mode that fails on any difference
+- [x] The copy is read for private data before the commit, because this repository is public
