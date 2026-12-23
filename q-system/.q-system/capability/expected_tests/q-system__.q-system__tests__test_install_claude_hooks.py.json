@@ -2,5 +2,7 @@
  "path": "q-system/.q-system/tests/test_install_claude_hooks.py",
  "runner": "python3",
  "serial": true,
- "serial_reason": "hit its 60s timeout when pooled 4 wide on the 4-core CI runner (ASK-5808 PR #900, validate run 45985209285); it passed in the serial gate on main"
+ "serial_reason": "hit its 60s timeout when pooled 4 wide on the 4-core CI runner (ASK-5808 PR #900, validate run 45985209285); it passed in the serial gate on main",
+ "timeout_s": 300,
+ "timeout_reason": "25 cases each invoke the installer's hook probe; measured 100s locally on 2026-12-23 (ASK-7795), over the 60s default, and CI hit that cap with every case ok at 42baf407 and 23109c62"
 }

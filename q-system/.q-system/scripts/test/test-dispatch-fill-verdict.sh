@@ -56,6 +56,11 @@ printf '#!/usr/bin/env bash\nprintf "PAGE %%s\\n" "$*" >> "%s/pages.log"\nexit 0
 chmod +x "$WORK/notify.sh"
 REG="$WORK/registry.json"; printf '{"instances":[]}\n' > "$REG"
 VERDICT="$WORK/pass.verdict"
+# A concurrent copy's own `pgrep -f "$pattern"` must not read as a live converge.
+# The bracket keeps the pattern text in that probe's argv from matching itself,
+# and the pid keeps one copy's probe from matching another copy's at all
+# (ASK-7795: 8 copies under the capability gate failed cases 3b and 8 this way).
+LIVE_PATTERN_FIXTURE="[k]ipi-fixture-no-such-converge-$$"
 
 run_dispatch() {  # run_dispatch <mem reading> [ask for a verdict: 1|0] [reserved runs] [keep home and pages: 1]
   # Keeping HOME keeps the page markers, so the pages of a run of ticks are kept
@@ -70,7 +75,7 @@ run_dispatch() {  # run_dispatch <mem reading> [ask for a verdict: 1|0] [reserve
        KIPI_DISPATCH_RESERVED_RUNS="${3:-0}" KIPI_DISPATCH_RESERVED_PIDS="${RES_PIDS:-}" \
        KIPI_DISPATCH_PS_TABLE="${PS_TABLE:-}" \
        KIPI_DISPATCH_REGISTRY="$REG" KIPI_DISPATCH_CURSOR="$WORK/cursor" \
-       KIPI_DISPATCH_TURNLOCK="$WORK/turn.lock" KIPI_DISPATCH_LIVE_PATTERN="kipi-fixture-no-such-converge" KIPI_DISPATCH_LIVE_LEDGER="$WORK/live.tsv" KIPI_NOTIFY="$WORK/notify.sh" \
+       KIPI_DISPATCH_TURNLOCK="$WORK/turn.lock" KIPI_DISPATCH_LIVE_PATTERN="$LIVE_PATTERN_FIXTURE" KIPI_DISPATCH_LIVE_LEDGER="$WORK/live.tsv" KIPI_NOTIFY="$WORK/notify.sh" \
        bash "$DISPATCH" ) > "$WORK/stdout.txt" 2>&1
 }
 DLOG="$WORK/home/.config/kipi/dispatch.log"
