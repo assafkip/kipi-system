@@ -216,7 +216,7 @@ promise("P58", "a restack that conflicted is not done: counted apart, it names l
         "and the same PR head and main tip are never restacked twice; an unreadable tip never matches",
         "picks its ticket, at most 2", "never matches a recorded tip")
 
-promise("P60", "a fleet branch with no lane marker and no live claim is merged, updated or reviewed before the age",
+promise("P61", "a fleet branch with no lane marker and no live claim is merged, updated or reviewed before the age",
         "merged, updated or reviewed at once")
 promise("P59", "no day wait on a moved head: whatever the outcome, only the same PR head and main tip hold a restack; "
         "the day rule is left only for an unreadable tip or a crash; a refused push is recorded failed, tried "
@@ -227,6 +227,10 @@ promise("P59", "no day wait on a moved head: whatever the outcome, only the same
         "refused (the remote rejected", "push was refused", "refusals = ", "outcome=\"refused\"",
         '"refused" if outcome == "refused"', "was refused (", '{nxt}"), "refused"',
         "a PR head is restacked once per")
+
+promise("P60", "a same-repo kipi-sync/ carry waits for no 48h and no 12h, and a red one is never closed or reworked: one alert per head",
+        "no 48h age and no 12h quiet", "Red files one alert per head", "IS NEVER CLOSED HERE",
+        "plus one alert per head when", "Same repo only: a fork can name", "never closed here", "so the wait was a wait on nobody")
 
 EXEMPT = [
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
@@ -762,7 +766,7 @@ holds("P29", "#24, the same shape with a dead claim, is reworked (so the check c
 _early = {"slug": "o/fx", "number": 941, "branch": "sana/ask-7444", "title": "x (ASK-7444)", "head": "a" * 40, "base": "main",
           "created": NOW - 3600, "pushed": NOW - 3600, "draft": False, "mergeable": "MERGEABLE", "merge_state": "CLEAN",
           "ci": "green", "ci_names": [], "provenance": po.ci_redrive().SAME_REPO, "reviewer": ("approved", "APPROVE")}
-holds("P60", "an hour old, approved: merge with no lane on it, young with one, young when nobody looked",
+holds("P61", "an hour old, approved: merge with no lane on it, young with one, young when nobody looked",
       [po.decide({**_early, **lane}, NOW, {}, lambda i: None, 1)["action"]
        for lane in ({"lane": ""}, {"lane": "ASK-7444 has a live claim"}, {})], ["merge", "young", "young"])
 holds("P07", "a PR open under 48h (1h, and 30h past the quiet gate) gets no write, whatever its shape",
@@ -988,6 +992,14 @@ SYNC_ONLY[:] = []
 holds("P56", "a non-dispatch repo's feature PR is printed unowned and gets no write; its kipi-sync PR is decided",
       ("unowned o/s#2" in OUT["C56"], gh_writes(C56, OS, 2), "unowned o/s#3" in OUT["C56"],
        "o/s#3 (kipi-sync/main)" in OUT["C56"]), (True, [], False, True))
+
+REPOS.clear()
+fresh_state("C60")
+OB = repo("o/b", "b")
+add(OB, 5, "kipi-sync/main", title="chore: carry skeleton sync", verdict=CHANGES, createdAt=po.iso(NOW - 3600))
+rc, C60 = run_main("C60", ["--apply"], NOW)
+holds("P60", "a 1h old red carry gets no GitHub write and one alert",
+      (gh_writes(C60, OB, 5), "SYNC-RED o/b#5" in OUT["C60"], "alert filed on" in OUT["C60"]), ([], True, True))
 
 REPOS.clear()
 fresh_state("C13")

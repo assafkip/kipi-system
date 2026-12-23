@@ -70,6 +70,8 @@ merged, updated or reviewed at once, and only their close and rework wait. Then:
       - open ticket on any other branch: close, then the same resume note.
       - no ticket, or a closed one: close with a comment.
   * checks still running, or GitHub has not computed mergeability: wait.
+  * a kipi-sync/ carry PR in the same repo: no 48h age and no 12h quiet, and never
+    closed or reworked. Red files one alert per head (is_sync_pr()).
 THE RED TABLE READS THE PR, NEVER OUR OWN WRITES (PR #693, its round-3 RCA). It
 reads what GitHub says about the PR, never pr-owner's record of its own writes. A
 write of pr-owner's own that fails or does not take (a gh call that errors, an
@@ -476,6 +478,22 @@ def fleet_repos(root: Path = ROOT):
 
 
 SYNC_PREFIX = "kipi-sync/"
+
+
+def is_sync_pr(pr: dict) -> bool:
+    """A skeleton-sync carry PR that kipi-update.sh opened (ASK-7575).
+
+    WHY IT SKIPS THE 48H AGE AND THE 12H QUIET, AND IS NEVER CLOSED HERE. Both gates
+    protect whoever opened a PR and still works on it. A carry is opened by a script
+    that never comes back to it, so the wait was a wait on nobody. consulting #956 sat
+    6 days, got REQUEST CHANGES, and closed as "no ticket named in the branch or
+    title"; #1086 then waited the same 48h. Meanwhile consulting's main checkout went
+    287 ahead and 130 behind, because the synced files conflict with origin until the
+    carry lands. A close helps nothing: the next kipi-update.sh run opens the same PR
+    again. That run also rebuilds the head from current main, so it is the next actor
+    for a red carry, plus one alert per head when the red is not only a conflict.
+    Same repo only: a fork can name its branch kipi-sync/ too."""
+    return (pr.get("branch") or "").startswith(SYNC_PREFIX) and pr.get("provenance") == ci_redrive().SAME_REPO
 
 
 def sync_repos(root: Path, rows: list, targets: str) -> list:
@@ -965,6 +983,11 @@ def held_text(pr: dict, d: dict, what: str, write: str) -> str:
     # asked again (a closed PR leaves the open list): this is where it survives.
     key = f"{pr['slug']}#{pr['number']}"
     t = d.get("ticket")
+    if write == "sync-red":
+        return (f"pr-owner: {pr['slug']} PR #{pr['number']} ({pr['url']}) at {pr['head'][:8]}: {d['reason']}. "
+                f"The synced files are the skeleton's, so fix what is red in kipi-system; the next "
+                f"kipi-update.sh run then carries it here and pr-owner reviews the new head within the hour. "
+                f"PR left open. Dedup key {alert_ref(key)}.")
     if write == "review-signal":
         return (f"pr-owner: {pr['slug']} PR #{pr['number']} ({pr['url']}) at {pr['head'][:8]}, "
                 f"decision {d['action']}: {what}. Why it was asked: {d['reason']}. "
@@ -1067,7 +1090,7 @@ def decide_pr(pr: dict, now: int, state: dict, load_ticket, review_left: int, sk
     of ours at this head that did not take; main() counts it failed and files its alert.
     "held_write" names that write by the name act() gives its failure, so a review that
     crashed and then gave no verdict is one alert, not two. Actions: skip, reopened, young, wait, outside,
-    outside-filed, ladder, hold, restack, merge, update, review, close-superseded, rework,
+    outside-filed, ladder, hold, sync-red, restack, merge, update, review, close-superseded, rework,
     close-requeue, close-comment.
     """
     key = f"{pr['slug']}#{pr['number']}"
@@ -1108,12 +1131,13 @@ def decide_pr(pr: dict, now: int, state: dict, load_ticket, review_left: int, sk
     # nothing and bind no ticket, so a fork reaches them safely, and before this
     # order a fork opened a minute ago was alerted on the next hourly tick.
     age = now - (pr["created"] or now)
-    if clocks and age < AGE_S:
+    sync = is_sync_pr(pr)
+    if clocks and age < AGE_S and not sync:
         return {"action": "young", "clock": True,
                 "reason": f"open {hours(age)}, under the {hours(AGE_S)} age; whatever opened it still owns it; "
                           f"ends at {hours(AGE_S)}, or on its merge"}
     quiet = now - (pr["pushed"] or pr["created"] or now)
-    if clocks and quiet < QUIET_S:
+    if clocks and quiet < QUIET_S and not sync:
         return {"action": "wait", "clock": True,
                 "reason": f"pushed {hours(quiet)} ago, under {hours(QUIET_S)} of quiet; whoever pushed still owns it; "
                           f"ends at {hours(QUIET_S)} with no push"}
@@ -1246,6 +1270,12 @@ def decide_pr(pr: dict, now: int, state: dict, load_ticket, review_left: int, sk
                                             f"no PR that is approved at its head"}
     why = "; ".join(red) if red else f"approved, {ci_said}, conflict-free, BEHIND {pr['base']}"
     word = "behind" if behind else "red"
+    if sync and red:  # red and `behind` cannot both hold: see where behind is set
+        # Before the ticket table: it has no ticket, and "no ticket" there is a close.
+        nxt = "the next kipi-update.sh run rebuilds the carry on current main"
+        if red == ["conflicts with " + pr["base"]]:
+            return {"action": "wait", "reason": f"sync carry: {why}; {nxt}"}
+        return {"action": "sync-red", "reason": f"sync carry: {why}; {nxt}, never closed here"}
 
     # A BEHIND PR READS ITS TICKET TOO (PR #693 round 1, minor, kept on purpose).
     # update-branch writes a commit onto the PR's branch, and a lane inside its
@@ -1494,6 +1524,11 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         state.setdefault("outside", {})[key] = {"head": head, "at": now, "ticket": ident}
         save_state(state_path(), state)
         return True, f"alert filed on {ident} (once per PR)", ""
+    if d["action"] == "sync-red":
+        what = held_alert(pr, d, d["reason"], "sync-red", state, now)
+        filed = ((state.get("held") or {}).get(key) or {})
+        ok = filed.get("head") == head and "sync-red/sync-red" in (filed.get("filed") or {})
+        return ok, what, "" if ok else "alert"
     if d["action"] == "restack":
         # Recorded BEFORE the run, as a review is: a restack that crashes is not asked
         # again every hour. pr-restack.py works in a throwaway worktree of the PR's own
@@ -1698,7 +1733,7 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
 
 # ---------------------------------------------------------------- main
 
-WRITES = ("outside", "restack", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
+WRITES = ("outside", "sync-red", "restack", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
 
 
 def main(argv=None) -> int:
@@ -1813,7 +1848,7 @@ def _run(argv=None) -> int:
                 print(f"unowned {tag}: {name} is not a dispatch repo; pr-owner owns only the "
                       f"fleet's {SYNC_PREFIX}* PRs there")
                 continue
-            if now - (pr["created"] or now) >= AGE_S or fleet_branch(pr):
+            if now - (pr["created"] or now) >= AGE_S or fleet_branch(pr) or is_sync_pr(pr):
                 try:
                     if pr["provenance"] == ci_redrive().SAME_REPO:
                         detail = gh_json(["pr", "view", str(pr["number"]), "-R", slug, "--json", DETAIL_FIELDS])
@@ -1860,7 +1895,7 @@ def _run(argv=None) -> int:
             recount(counts, d["action"], ok, write)
             if not ok:
                 n_failed += 1
-                if d["action"] != "outside":  # a fork's alert failing is its own retry, at act()
+                if d["action"] not in ("outside", "sync-red"):  # an alert failing is its own retry, at act()
                     what += "; " + held_alert(pr, d, what, write, state, now)
             print(f"{d['action'].upper()} {tag}: {d['reason']} -> {what}")
 
