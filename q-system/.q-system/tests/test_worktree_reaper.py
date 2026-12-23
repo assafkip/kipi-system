@@ -494,6 +494,17 @@ def test_an_idle_worker_tree_of_an_open_pr_is_kept(salv, dirty):
     assert "is open" in out["kept"][os.path.realpath(wt)] and wt.exists()
 
 
+def test_a_work_tree_put_under_review_trees_is_kept_for_its_open_pr(salv):
+    # Only review-trees/<this repo's key>__pr-<N> is a tree the reviewer makes again.
+    wt = salv.make("feat")
+    home = salv.tmp / "review-trees"
+    home.mkdir(exist_ok=True)
+    git(salv.primary, "worktree", "move", str(wt), str(home / "my-fix"))
+    salv.prs.write_text(json.dumps([_pr(12, "OPEN")]))
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "is open" in out["kept"][os.path.realpath(home / "my-fix")] and (home / "my-fix").exists()
+
+
 def test_review_tree_is_kept_when_the_lookup_fails(env):
     wt = _review_tree(env, 12)
     _gh_says(env, "exit 1\n")

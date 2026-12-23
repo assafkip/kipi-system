@@ -196,6 +196,7 @@ JANITOR_EXIT = "disk_janitor.py rule reaper-orphans deletes it"
 ORPHAN = "orphaned"
 NO_EXIT = "NO EXIT"
 GONE = "gone before it was read: its owner removed it during this run"
+MISSING = "the folder was missing when the run began, and git still lists it"
 MOVED = "its repo moved or is gone: `git worktree repair` in that repo brings it back"
 
 
@@ -825,7 +826,7 @@ def verdict(wt: str, repos: dict, held: frozenset, cfg: dict, now: float) -> tup
     if not mine:
         return False, NO_PR
     open_ = [p for p in mine if p.get("state") == "OPEN"]
-    if open_ and _is_review_tree(wt):
+    if open_ and repo.review_pr(wt) is not None:
         # The reviewer makes its tree again. Kept for the open PR, these filled the disk
         # until the reviewer could not make a new one (2026-12-23).
         return True, f"PR #{open_[0].get('number')} is open, its review tree is made again{tail}"
@@ -980,7 +981,7 @@ def salvage_verdict(wt: str, why: str, repos: dict, held: frozenset, cfg: dict,
     mine = _tree_prs(wt, repo, head)
     if mine is None:
         return False, LOOKUP_FAILED
-    if any(p.get("state") == "OPEN" for p in mine) and not _is_review_tree(wt):
+    if any(p.get("state") == "OPEN" for p in mine) and repo.review_pr(wt) is None:
         return False, f"{why}; a PR for it is open"
     return True, f"{why}; salvage"
 
@@ -1781,6 +1782,7 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
     planned = 0
     listed: set = set()
     trees = candidates(cfg, unread, listed)
+    missing = {wt for wt in trees if not os.path.lexists(wt)}
     plists, bad_plists = read_plists(cfg)
     unread = sorted(set(unread))
     if not cfg.get("repo_homes"):
@@ -1899,7 +1901,7 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
         for wt, why in rows:
             print(f"{label}: {wt} ({why})")
     for wt in gone:
-        print(f"gone: {wt} ({GONE})")
+        print(f"gone: {wt} ({MISSING if wt in missing else GONE})")
     for wt, why in pinned:
         print(f"pinned: {wt} ({why})")
     free = free_gb()
@@ -2127,7 +2129,9 @@ def salvage_only(wt: str, cfg: dict) -> int:
         if not os.path.isfile(os.path.join(wt, ".git")):
             raise Keep(NO_GIT_FILE)     # git would answer for the repo around it
         repo = Repo(_common_dir(wt))
-        rec = _save(wt, repo, cfg, Proof(wt, repo, time.time(), None), by="linear-worker.sh re-cut")
+        proof = Proof(wt, repo, time.time(), None)
+        proof.frees = 0     # this tree stays, so its save gives nothing back
+        rec = _save(wt, repo, cfg, proof, by="linear-worker.sh re-cut")
     except (Keep, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"not salvaged: {exc}")
         return 1

@@ -179,6 +179,7 @@ def test_every_tree_git_lists_gets_a_line(env, capsys):
     lines = capsys.readouterr().out.splitlines()
     for wt, label in ((done, "removed"), (wip, "kept"), (pin, "pinned"), (vanished, "gone")):
         assert any(x.startswith(f"{label}: {real(wt)} (") for x in lines), (label, lines)
+    assert f"gone: {real(vanished)} ({mod.MISSING})" in lines, "no owner removed it in this run"
     assert any("pinned=1" in x and "unread_repos=0" in x for x in lines)
 
 
@@ -1208,6 +1209,15 @@ def test_under_the_floor_a_removal_that_gives_nothing_back_keeps_the_tree(salv, 
         os.link(wt / "note.md", salv.tmp / "second-name")
     out = _run(salv)
     assert wt.exists() and mod.NOWHERE in out["kept"][real(wt)] and list(fb.iterdir()) == []
+
+
+def test_a_save_that_removes_nothing_stops_at_the_floor(salv, monkeypatch, capsys):
+    # --salvage-only keeps its tree, so what the tree holds is not given back.
+    fb = _under_the_floor(salv, monkeypatch, 4.9)
+    wt = salv.make("lane")
+    (wt / "note.md").write_text("only here\n")
+    assert mod.salvage_only(str(wt), salv.cfg) == 1 and list(fb.iterdir()) == []
+    assert "5 GB floor" in capsys.readouterr().out
 
 
 def test_a_bundle_and_an_archive_count_together_against_the_floor(salv, monkeypatch):
