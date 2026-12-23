@@ -41,7 +41,7 @@ mounted, saves go to `salvage_fallback_dir` on the internal disk. The probe writ
 removes one file even in a dry run, so a dry run reports the target --apply would use. The
 one stop on a save is the fleet's disk floor, `refuse_worktree_below_gb`.
 To restore: `git worktree add --detach <path> <commit>` with the row's commit, remove what
-the row lists as deleted and each folder that leaves empty, then
+the row lists as deleted (where it is there) and each folder that leaves empty, then
 `python3 -c "import sys, tarfile; t = tarfile.open(sys.argv[1]);
 t.extraction_filter = lambda m, _: m; t.extractall(sys.argv[2])" <files_tar> <path>`
 (macOS tar drops `._` files, and `python3 -m tarfile` stops at the absolute link in

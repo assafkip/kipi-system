@@ -1275,7 +1275,9 @@ def test_the_documented_restore_brings_back_the_tree(salv):
     back = salv.tmp / "back"
     git(salv.primary, "worktree", "add", "-q", "--detach", str(back), row["commit"])
     for rel in row["deleted"]:
-        (back / rel).unlink()
+        # `readme` is README on macOS. On a disk that tells them apart it is not in the row's
+        # commit, so there is nothing to remove (red on GitHub's Linux only, 2026-12-23).
+        (back / rel).unlink(missing_ok=True)
         if not list((back / rel).parent.iterdir()):
             (back / rel).parent.rmdir()
     line = " ".join(re.search(r"`(python3 -c.*?)`", mod.__doc__, re.S).group(1).split())
