@@ -89,7 +89,15 @@ elif a[:2] == ["pr", "view"]:
     p = [p for p in w.get(slug, []) if str(p["number"]) == a[2]]
     if "--json" in a:
         fields = a[a.index("--json") + 1].split(",")
-        if set(fields) == {"number", "state", "headRefName", "headRefOid"}:
+        if fields == ["headRefOid"]:
+            if w.get("head_view_fails"):
+                sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+            row = p[0] if p else {}
+            head = w.get("live_heads", {}).get(str(a[2]), row.get("headRefOid") or "")
+            if w.get("head_view_empty"):
+                head = ""
+            print(json.dumps({"headRefOid": head}) if "--jq" not in a else head)
+        elif set(fields) == {"number", "state", "headRefName", "headRefOid"}:
             row = p[0] if p else {}
             print(json.dumps({k: row.get(k) for k in fields}))
         else:

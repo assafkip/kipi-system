@@ -1247,13 +1247,22 @@ def clear_caps(issue: str) -> None:
 # --- GitHub ---------------------------------------------------------------------
 
 def unread_close_refusal(slug: str, pr: dict) -> str:
-    """Why a PR may not close now, or "". The last guard before any close."""
+    """Why a PR may not close now, or "". The last guard before any close.
+
+    The head is read NOW: the listed head was read before the RCA, up to nine
+    minutes ago, and a push in between is the head a close would land on.
+    """
     if not pr:
         return ""
-    if head_read(slug, pr):
+    n = pr.get("number")
+    rc, out = run(GH + ["pr", "view", str(n), "-R", slug, "--json", "headRefOid",
+                        "--jq", ".headRefOid"])
+    head = out.strip() if rc == 0 else ""
+    if rc != 0 or not head:
+        return f"the head of PR #{n} could not be read"
+    if head_read(slug, dict(pr, headRefOid=head)):
         return ""
-    return (f"PR #{pr.get('number')} is at {pr.get('headRefOid') or ''}, which no counted "
-            "review has read")
+    return f"PR #{n} is at {head}, which no counted review has read"
 
 
 def close_pr(slug: str, pr: dict, note: str) -> bool:
@@ -3107,12 +3116,206 @@ def clear_dispute_flags(issue: str, head: str) -> None:
         ledger(["clear-flag", issue, flag])
 
 
+def _at_time(value):
+    """A datetime for an ISO string or an epoch, or None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value), timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+
+
+def _review_file_for_row(reviews: Path, row: dict):
+    """The review file a work-round row names, in either record dir."""
+    review = str(row.get("review") or "")
+    if not review:
+        return None
+    path = Path(review)
+    candidates = [path] if path.is_absolute() else [reviews / path, reviews / path.name,
+                                                   reviews / "codex" / path.name]
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            pass
+    return None
+
+
+def _judge_landed(slug: str, pr_number, head: str, started, reviews: Path = REVIEWS,
+                  epoch=None) -> bool:
+    """True when a counted tools-seat round for this PR and head is new enough.
+
+    The round is read through review-rounds.py, so a seat with no tools never
+    lands. Its time is the row's own `at` when it has one, else the review file's
+    mtime against the judge start. The epoch is the real clock, because the
+    ladder's CAP_LADDER_NOW is a test clock and file mtimes are not.
+    """
+    start = _at_time(started)
+    if start is None or not head:
+        return False
+    try:
+        rr = _rounds_mod()
+        rows = rr._rows(str(reviews))
+    except Exception:
+        return False
+    start_epoch = None
+    try:
+        if epoch is not None:
+            start_epoch = float(epoch)
+    except (TypeError, ValueError):
+        start_epoch = None
+    if start_epoch is None:
+        start_epoch = start.timestamp()
+    for row in rows:
+        if not isinstance(row, dict) or "struck" in row:
+            continue
+        if row.get("slug") != slug or str(row.get("pr")) != str(pr_number):
+            continue
+        try:
+            if not rr._same_head(row.get("head"), head):
+                continue
+        except Exception:
+            continue
+        path = _review_file_for_row(reviews, row)
+        row_at = _at_time(row.get("at") or row.get("ts") or row.get("time")
+                          or row.get("started_at"))
+        if row_at is not None:
+            if row_at < start:
+                continue
+        else:
+            if path is None:
+                continue
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            if mtime < start_epoch:
+                continue
+        review = str(path) if path is not None else str(row.get("review") or "")
+        try:
+            if rr.round_counts(str(reviews), slug, review, row):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _head_already_judged(row: dict, head: str) -> bool:
+    """One landed judge per head: any entry's finished judge bars another."""
+    disputes = row.get("disputes")
+    if not isinstance(disputes, dict):
+        return False
+    return any(isinstance(e, dict) and e.get("head") == head
+               and isinstance(e.get("judge"), dict)
+               and bool(e["judge"].get("finished_at"))
+               for e in disputes.values())
+
+
+def _judge_required(entry: dict) -> bool:
+    if isinstance(entry.get("judge"), dict):
+        return True
+    return any(isinstance(r, dict) and r.get("outcome") == "unsettled"
+               for r in entry.get("results") or [])
+
+
+def _judge_epoch(judge: dict):
+    """Real-clock start for the mtime read; an old entry falls back to the state file."""
+    if judge.get("started_epoch") is not None:
+        return judge.get("started_epoch")
+    try:
+        return STATE.stat().st_mtime
+    except OSError:
+        return None
+
+
+def _judge_entry(issue: str, pr: dict, slug: str, row: dict, apply: bool,
+                 tgts: list, report: list, state: dict | None, head: str,
+                 entry: dict, settled_line: str = "", evidence: bool = False) -> str:
+    """Start or retry the one judge for an entry, and land it only on a round."""
+    n = int(pr["number"])
+    judge = entry.get("judge") if isinstance(entry.get("judge"), dict) else {}
+    started = str(judge.get("at") or "")
+    if started and _judge_landed(slug, n, head, started, epoch=_judge_epoch(judge)):
+        if apply:
+            judge = dict(judge)
+            judge.setdefault("finished_at", now().isoformat())
+            entry["judge"] = judge
+            _save_dispute_row(state, issue, row)
+            clear_dispute_flags(issue, head)
+        return ""
+    if _head_already_judged(row, head):
+        if apply:
+            clear_dispute_flags(issue, head)
+        return ""
+    if not apply:
+        what = "the evidence-only dispute" if evidence else "the unsettled claim"
+        return (f"[dry] {issue}: PR #{n} at {head[:10]}: {what} has not landed; "
+                f"would retry the Opus judge, {NO_RUNG}")
+    started = now().isoformat()
+    entry["judge"] = {"at": started, "started_epoch": time.time(), "review": "started"}
+    entry["judge_tries"] = int(entry.get("judge_tries", 0) or 0) + 1
+    if not entry.get("raised"):
+        entry["raised"] = True
+        entry["raise_at"] = started
+        _save_dispute_row(state, issue, row)
+        try:
+            raise_one_round(slug, n)
+        except Exception:
+            entry.pop("raised", None)
+            entry.pop("raise_at", None)
+            _save_dispute_row(state, issue, row)
+            raise
+    else:
+        _save_dispute_row(state, issue, row)
+    judged = review_successor(issue, slug, f"https://github.com/{slug}/pull/{n}",
+                              tgts, report, int(row.get("rung", 0) or 0), full=True)
+    if _judge_landed(slug, n, head, started, epoch=entry["judge"]["started_epoch"]):
+        entry["judge"]["review"] = judged
+        entry["judge"]["finished_at"] = now().isoformat()
+        _save_dispute_row(state, issue, row)
+        clear_dispute_flags(issue, head)
+        if evidence:
+            return (f"{issue}: PR #{n} at {head[:10]}: the evidence-only dispute was judged once "
+                    f"by Opus with tools: {judged}; {NO_RUNG}")
+        return f"{settled_line}; Opus with tools judges the unsettled claim once: {judged}"
+    note = (f"judge did not land: no counted round by a seat with tools at {head[:10]} "
+            f"at or after {started}")
+    entry["judge"]["review"] = f"{judged}; {note}"
+    _save_dispute_row(state, issue, row)
+    report.append({"issue": issue, "rung": int(row.get("rung", 0) or 0),
+                   "decision": "JUDGE", "red": True, "pr": n, "note": note})
+    if evidence:
+        return (f"{issue}: PR #{n} at {head[:10]}: the evidence-only dispute {note}: {judged}; "
+                f"the flag stays, the next run retries the judge; {NO_RUNG}")
+    return (f"{settled_line}; {note}: {judged}; the flag stays, the next run retries the judge; "
+            f"{NO_RUNG}")
+
+
 def _judge_flag_only(issue: str, pr: dict, slug: str, row: dict, apply: bool,
                      tgts: list, report: list, state: dict | None, head: str) -> str:
     """A dispute recorded with evidence and no claim file is judged once."""
     n = int(pr["number"])
     flags = _dispute_flag_names(issue, head)
     if not flags:
+        # The worker's flag can be gone while the judge is still not landed.
+        disputes = row.get("disputes")
+        if isinstance(disputes, dict):
+            for entry in disputes.values():
+                if (isinstance(entry, dict) and entry.get("head") == head
+                        and entry.get("flag") and _judge_required(entry)):
+                    return _judge_entry(issue, pr, slug, row, apply, tgts, report, state,
+                                        head, entry, evidence=True)
         return ""
     flag = flags[0]
     key = f"{head}:{flag}"
@@ -3120,6 +3323,10 @@ def _judge_flag_only(issue: str, pr: dict, slug: str, row: dict, apply: bool,
     if not isinstance(disputes, dict):
         disputes = {}
     if key in disputes:
+        entry = disputes[key]
+        if _judge_required(entry):
+            return _judge_entry(issue, pr, slug, row, apply, tgts, report, state, head,
+                                entry, evidence=True)
         if apply:
             clear_dispute_flags(issue, head)
         return ""
@@ -3128,21 +3335,12 @@ def _judge_flag_only(issue: str, pr: dict, slug: str, row: dict, apply: bool,
                 f"would have Opus with tools judge it once, {NO_RUNG}")
     entry = {"head": head, "flag": flag, "at": now().isoformat(),
              "results": [{"finding": 1, "outcome": "unsettled",
-                          "why": "no dispute file for this head; the evidence is judged once"}],
-             "judge": {"at": now().isoformat(), "review": "started"}}
+                          "why": "no dispute file for this head; the evidence is judged once"}]}
     disputes = dict(disputes)
     disputes[key] = entry
     row["disputes"] = disputes
-    _save_dispute_row(state, issue, row)
-    raise_one_round(slug, n)
-    judged = review_successor(issue, slug, f"https://github.com/{slug}/pull/{n}",
-                              tgts, report, int(row.get("rung", 0) or 0), full=True)
-    entry["judge"]["review"] = judged
-    entry["judge"]["finished_at"] = now().isoformat()
-    _save_dispute_row(state, issue, row)
-    clear_dispute_flags(issue, head)
-    return (f"{issue}: PR #{n} at {head[:10]}: the evidence-only dispute was judged once "
-            f"by Opus with tools: {judged}; {NO_RUNG}")
+    return _judge_entry(issue, pr, slug, row, apply, tgts, report, state, head,
+                        entry, evidence=True)
 
 
 def settle_dispute(issue: str, pr: dict | None, slug: str, row: dict, apply: bool,
@@ -3187,6 +3385,13 @@ def settle_dispute(issue: str, pr: dict | None, slug: str, row: dict, apply: boo
     if not isinstance(disputes, dict):
         disputes = {}
     if key in disputes:
+        entry = disputes[key]
+        if _judge_required(entry):
+            summary = ", ".join(f"finding {r.get('finding')}: {r.get('outcome')}"
+                                for r in entry.get("results") or [])
+            line = f"{issue}: PR #{n} at {head[:10]}: dispute settled ({summary}); {NO_RUNG}"
+            return _judge_entry(issue, pr, slug, row, apply, tgts, report, state, head,
+                                entry, settled_line=line)
         if apply:
             clear_dispute_flags(issue, head)
         return ""
@@ -3217,7 +3422,6 @@ def settle_dispute(issue: str, pr: dict | None, slug: str, row: dict, apply: boo
                          for i, r in enumerate(results[:len(claims)])]}
     disputes[key] = entry
     _save_dispute_row(state, issue, row)
-    clear_dispute_flags(issue, head)
 
     lines = [f"**Dispute settlement for PR #{n} at {head[:10]}.**"]
     for i, claim in enumerate(claims):
@@ -3245,19 +3449,19 @@ def settle_dispute(issue: str, pr: dict | None, slug: str, row: dict, apply: boo
         if not open_left:
             entry["round_given_back"] = True
             _save_dispute_row(state, issue, row)
+            if "unsettled" not in outcomes:
+                clear_dispute_flags(issue, head)
             row["_dispute_fresh"] = True
             return line + "; the round was given back, so one fresh review of this head follows"
     if "unsettled" in outcomes:
-        entry["judge"] = {"at": now().isoformat(), "review": "started"}
-        _save_dispute_row(state, issue, row)
-        raise_one_round(slug, n)
-        judged = review_successor(issue, slug, f"https://github.com/{slug}/pull/{n}",
-                                  tgts, report, int(row.get("rung", 0) or 0), full=True)
-        entry["judge"]["review"] = judged
-        entry["judge"]["finished_at"] = now().isoformat()
-        _save_dispute_row(state, issue, row)
-        clear_dispute_flags(issue, head)
-        return line + f"; Opus with tools judges the unsettled claim once: {judged}"
+        if _head_already_judged(row, head):
+            if apply:
+                clear_dispute_flags(issue, head)
+            return (f"{line}; Opus already judged this head and the finding stays; "
+                    f"the next run goes on to the rung, {NO_RUNG}")
+        return _judge_entry(issue, pr, slug, row, apply, tgts, report, state, head,
+                            entry, settled_line=line)
+    clear_dispute_flags(issue, head)
     return line
 
 

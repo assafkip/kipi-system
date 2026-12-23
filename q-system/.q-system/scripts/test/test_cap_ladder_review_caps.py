@@ -51,6 +51,52 @@ open(os.environ["W"] + "/reviewer.log", "a").write(json.dumps(
      "route_seat": os.environ.get("KIPI_ROUTE_SEAT")}) + "\n")
 '''
 
+# The judge cases drive this one reviewer through a mode file: an outage (exit 1),
+# a round from a seat with no tools, then a real tools-seat round. The round row
+# is the reviewer's own record, so the ladder must judge the round, not the rc.
+JUDGE_REVIEWER = r'''
+import re
+from pathlib import Path
+mode = open(os.environ["W"] + "/judge-reviewer.mode").read().strip()
+if mode == "exit1":
+    sys.exit(1)
+if mode in ("no-tools", "lands"):
+    reviews = Path(os.environ["CAP_LADDER_REVIEWS"])
+    world = json.loads(open(os.environ["W"] + "/gh-world.json").read())
+    number = int(sys.argv[1])
+    pr = next(p for p in world["o/r"] if int(p["number"]) == number)
+    head = pr["headRefOid"]
+    name = "o_r__pr-%d-judge-%s.md" % (number, mode)
+    (reviews / name).write_text(
+        "VERDICT: REQUEST CHANGES\nFINDINGS:\nseverity|file|line|what\n"
+        "major|app.txt|1|synthetic judge round\nEND FINDINGS\n")
+    branch = pr.get("headRefName") or ""
+    m = re.match(r"sana/(ask-\d+)", branch, re.I)
+    row = {"slug": "o/r", "pr": number, "issue": m.group(1).upper() if m else "ASK-7789",
+           "branch": branch, "review": name, "head": head}
+    if mode == "no-tools":
+        for failed in ("codex-primary", "codex-secondary"):
+            (reviews / (name + "." + failed + "-failed")).write_text("")
+    else:
+        row["seat"] = "claude-opus-4-6"
+        row["tools"] = True
+    with (reviews / ".work-rounds.jsonl").open("a") as fh:
+        fh.write(json.dumps(row, sort_keys=True) + "\n")
+sys.exit(0)
+'''
+
+
+def use_judge_reviewer(env: dict, td: str, mode: str) -> None:
+    rv = Path(td) / "bin/judge-reviewer"
+    rv.write_text(FAKE_REVIEWER + JUDGE_REVIEWER)
+    rv.chmod(0o755)
+    env["CAP_LADDER_REVIEWER"] = f"{sys.executable} {rv}"
+    (Path(td) / "judge-reviewer.mode").write_text(mode)
+
+
+def judge_mode(td: str, mode: str) -> None:
+    (Path(td) / "judge-reviewer.mode").write_text(mode)
+
 
 def world(td: str) -> dict:
     env = T.make_world(Path(td))
@@ -956,6 +1002,7 @@ def case_dispute_settlement() -> None:
             ("cannot run", "exit 127", "bad")):
         with tempfile.TemporaryDirectory() as td:
             env, repo, head, review = _dispute_world(td, [finding])
+            use_judge_reviewer(env, td, "lands")
             _write_dispute(Path(env["CAP_LADDER_REVIEWS"]), "o/r", 1479, head, "ASK-7789",
                            review, [_claim(finding, test, replacement=replacement,
                                            test_files=test_files)])
@@ -963,7 +1010,7 @@ def case_dispute_settlement() -> None:
             rv = T.log(env, "reviewer")
             row = state_row(env, "ASK-7789")
             T.check(f"dispute {label}: not struck, one Opus judge review, one raise, no rung",
-                    _round_count(env, "ASK-7789", "sana/ask-7789-one-decision") == 1
+                    _round_count(env, "ASK-7789", "sana/ask-7789-one-decision") == 2
                     and not [r for r in _work_rounds(env) if r.get("struck")]
                     and len(rv) == 1 and rv[0].get("route_seat") == "claude"
                     and "--full" in rv[0]["argv"]
@@ -1109,6 +1156,7 @@ def case_dispute_without_a_test() -> None:
     for other_head_file in (False, True):
         with tempfile.TemporaryDirectory() as td:
             env, repo, head, review = _dispute_world(td, [finding])
+            use_judge_reviewer(env, td, "lands")
             if other_head_file:
                 _write_dispute(Path(env["CAP_LADDER_REVIEWS"]), "o/r", 1479,
                                "b" * 40, "ASK-7789", review, [])
@@ -1138,6 +1186,215 @@ def case_dispute_without_a_test() -> None:
                     (out2, T.log(env, "reviewer")))
             T.check("evidence-only dispute: no worktree is left",
                     _only_worktree(repo), _worktrees(repo))
+
+
+def case_judge_waits_for_a_counted_round() -> None:
+    """A judge that leaves no counted tools-seat round has not landed."""
+    finding = "major|app.txt|1|synthetic evidence-only dispute"
+    with tempfile.TemporaryDirectory() as td:
+        env, repo, head, review = _dispute_world(td, [finding])
+        use_judge_reviewer(env, td, "exit1")
+        flag = f"disputed_{head[:12]}_evidence"
+        T.led(env, "claim-flag", "ASK-7789", flag)
+        out1 = T.ladder(env, "--apply")
+        row = state_row(env, "ASK-7789")
+        T.check("judge outage: the first run spends no rung and keeps the worker flag",
+                len(T.log(env, "reviewer")) == 1 and flag in T.ledger_row(env, "ASK-7789")
+                and row.get("rung") == 0 and not row.get("history") and "no rung" in out1,
+                (out1, row, T.ledger_row(env, "ASK-7789")))
+        T.check("judge outage: the report carries a red judge row",
+                any(r.get("issue") == "ASK-7789" and r.get("red") and r.get("decision") == "JUDGE"
+                    for r in report_rows(env)), report_rows(env))
+
+        judge_mode(td, "no-tools")
+        out2 = T.ladder(env, "--apply")
+        row = state_row(env, "ASK-7789")
+        T.check("judge no-tools round: the next run starts the judge again, still no rung",
+                len(T.log(env, "reviewer")) == 2 and flag in T.ledger_row(env, "ASK-7789")
+                and row.get("rung") == 0 and not row.get("history") and "no rung" in out2,
+                (out2, row, T.ledger_row(env, "ASK-7789")))
+        T.check("judge no-tools round: one raise only for the entry",
+                T.raised_prs(env) == [1479], T.raised_prs(env))
+        dry = T.ladder(env)
+        T.check("judge no-tools round: dry says it would retry the judge, no rung",
+                "would retry the Opus judge" in dry and "no rung" in dry, dry)
+
+        judge_mode(td, "lands")
+        out3 = T.ladder(env, "--apply")
+        row = state_row(env, "ASK-7789")
+        entry = next(iter((row.get("disputes") or {}).values()))
+        T.check("judge lands: the flag is cleared and the key is final",
+                len(T.log(env, "reviewer")) == 3 and flag not in T.ledger_row(env, "ASK-7789")
+                and (entry.get("judge") or {}).get("finished_at") and "no rung" in out3,
+                (out3, row, T.ledger_row(env, "ASK-7789")))
+        T.check("judge lands: the entry records the one raise",
+                T.raised_prs(env) == [1479] and entry.get("raised") is True
+                and bool(entry.get("raise_at")), (T.raised_prs(env), entry))
+        before = len(T.log(env, "reviewer"))
+        T.ladder(env, "--apply")
+        T.check("judge lands: the next run starts no judge", len(T.log(env, "reviewer")) == before,
+                T.log(env, "reviewer"))
+
+
+def case_unsettled_claim_retries_only_the_judge() -> None:
+    """The settler runs once; only the judge retries on the next run."""
+    finding = "major|app.txt|1|synthetic unsettled claim"
+    with tempfile.TemporaryDirectory() as td:
+        env, repo, head, review = _dispute_world(td, [finding])
+        runs = Path(td) / "claim-runs.log"
+        test_files = {"test_dispute.sh": f"#!/bin/sh\necho run >> '{runs}'\nexit 127\n"}
+        flag = f"disputed_{head[:12]}_unsettled"
+        T.led(env, "claim-flag", "ASK-7789", flag)
+        _write_dispute(Path(env["CAP_LADDER_REVIEWS"]), "o/r", 1479, head, "ASK-7789",
+                       review, [_claim(finding, "sh test_dispute.sh", test_files=test_files)])
+        use_judge_reviewer(env, td, "exit1")
+        out1 = T.ladder(env, "--apply")
+        row = state_row(env, "ASK-7789")
+        T.check("unsettled claim: the first judge failure spends no rung and keeps the flag",
+                len(T.log(env, "reviewer")) == 1 and flag in T.ledger_row(env, "ASK-7789")
+                and row.get("rung") == 0 and not row.get("history") and "no rung" in out1,
+                (out1, row, T.ledger_row(env, "ASK-7789")))
+        T.check("unsettled claim: the claim test ran once",
+                runs.is_file() and len(runs.read_text().splitlines()) == 1,
+                runs.read_text() if runs.is_file() else "missing")
+
+        judge_mode(td, "no-tools")
+        out2 = T.ladder(env, "--apply")
+        row = state_row(env, "ASK-7789")
+        T.check("unsettled claim: the retry is the judge only, no second settlement, no rung",
+                len(T.log(env, "reviewer")) == 2 and flag in T.ledger_row(env, "ASK-7789")
+                and row.get("rung") == 0 and not row.get("history") and "no rung" in out2
+                and len(runs.read_text().splitlines()) == 1,
+                (out2, row, T.ledger_row(env, "ASK-7789")))
+        T.check("unsettled claim: the judge did not land is recorded on the entry",
+                any("judge did not land" in str((e.get("judge") or {}).get("review"))
+                    for e in (row.get("disputes") or {}).values()), row)
+
+        judge_mode(td, "lands")
+        T.ladder(env, "--apply")
+        row = state_row(env, "ASK-7789")
+        T.check("unsettled claim: a landed judge clears the flag",
+                len(T.log(env, "reviewer")) == 3 and flag not in T.ledger_row(env, "ASK-7789"),
+                (row, T.ledger_row(env, "ASK-7789")))
+        T.check("unsettled claim: the claim test still ran only once",
+                len(runs.read_text().splitlines()) == 1, runs.read_text())
+        before = len(T.log(env, "reviewer"))
+        T.ladder(env, "--apply")
+        T.check("unsettled claim: the next run starts no judge", len(T.log(env, "reviewer")) == before,
+                T.log(env, "reviewer"))
+
+
+def case_one_landed_judge_per_head_evidence() -> None:
+    """A new dispute of the judge's review at the same head starts no second judge."""
+    finding = "major|app.txt|1|synthetic second evidence dispute"
+    with tempfile.TemporaryDirectory() as td:
+        env, repo, head, review = _dispute_world(td, [finding])
+        use_judge_reviewer(env, td, "lands")
+        first = f"disputed_{head[:12]}_evidence"
+        T.led(env, "claim-flag", "ASK-7789", first)
+        T.ladder(env, "--apply")
+        row = state_row(env, "ASK-7789")
+        T.check("one judge per head: the first judge landed",
+                any((e.get("judge") or {}).get("finished_at")
+                    for e in (row.get("disputes") or {}).values()), row)
+        second = f"disputed_{head[:12]}_new_review"
+        T.led(env, "claim-flag", "ASK-7789", second)
+        out = T.ladder(env, "--apply")
+        rv = T.log(env, "reviewer")
+        row = state_row(env, "ASK-7789")
+        T.check("one judge per head: a new evidence flag starts no second judge",
+                len(rv) == 1, (out, rv))
+        T.check("one judge per head: the new flag is cleared and the ladder reaches rung 1",
+                second not in T.ledger_row(env, "ASK-7789")
+                and row.get("rung") == 1 and bool(row.get("history")),
+                (out, row, T.ledger_row(env, "ASK-7789")))
+
+
+def case_one_landed_judge_per_head_claim() -> None:
+    """An unsettled claim at a judged head runs its test, then starts no second judge."""
+    with tempfile.TemporaryDirectory() as td:
+        env, repo, head, review = _dispute_world(td, ["major|app.txt|1|synthetic judge round"])
+        use_judge_reviewer(env, td, "lands")
+        first = f"disputed_{head[:12]}_evidence"
+        T.led(env, "claim-flag", "ASK-7789", first)
+        T.ladder(env, "--apply")
+        before = len(T.log(env, "reviewer"))
+        runs = Path(td) / "claim-runs.log"
+        test_files = {"test_dispute.sh": f"#!/bin/sh\necho run >> '{runs}'\nexit 127\n"}
+        flag = f"disputed_{head[:12]}_claim_after_judge"
+        T.led(env, "claim-flag", "ASK-7789", flag)
+        judge_review = Path(env["CAP_LADDER_REVIEWS"]) / _work_rounds(env)[-1]["review"]
+        _write_dispute(Path(env["CAP_LADDER_REVIEWS"]), "o/r", 1479, head, "ASK-7789",
+                       judge_review, [_claim("major|app.txt|1|synthetic judge round",
+                                             "sh test_dispute.sh", test_files=test_files)])
+        out = T.ladder(env, "--apply")
+        T.check("one judge per head claim: its test still runs once",
+                runs.is_file() and len(runs.read_text().splitlines()) == 1,
+                runs.read_text() if runs.is_file() else "missing")
+        T.check("one judge per head claim: no second judge starts and the flag is cleared",
+                len(T.log(env, "reviewer")) == before
+                and flag not in T.ledger_row(env, "ASK-7789"),
+                (out, T.log(env, "reviewer"), T.ledger_row(env, "ASK-7789")))
+        T.check("one judge per head claim: the line says Opus judged this head and the finding stays",
+                "Opus already judged this head" in out and "the finding stays" in out, out)
+
+
+def case_new_head_starts_its_own_judge() -> None:
+    """The same head guard never blocks the first judge at a new head."""
+    finding = "major|app.txt|1|synthetic new head dispute"
+    with tempfile.TemporaryDirectory() as td:
+        env, repo, head, review = _dispute_world(td, [finding])
+        use_judge_reviewer(env, td, "lands")
+        old_flag = f"disputed_{head[:12]}_evidence"
+        T.led(env, "claim-flag", "ASK-7789", old_flag)
+        T.ladder(env, "--apply")
+        before = len(T.log(env, "reviewer"))
+        new_head = "b" * 40 if head != "b" * 40 else "c" * 40
+        world = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+        pr = next(p for p in world["o/r"] if int(p["number"]) == 1479)
+        pr["headRefOid"] = new_head
+        world["branch_heads"] = {pr["headRefName"]: new_head}
+        (Path(env["W"]) / "gh-world.json").write_text(json.dumps(world))
+        flag = f"disputed_{new_head[:12]}_evidence"
+        T.led(env, "claim-flag", "ASK-7789", flag)
+        out = T.ladder(env, "--apply")
+        row = state_row(env, "ASK-7789")
+        T.check("new head: the judge starts for it",
+                len(T.log(env, "reviewer")) == before + 1
+                and any(e.get("head") == new_head and (e.get("judge") or {}).get("finished_at")
+                        for e in (row.get("disputes") or {}).values()),
+                (out, T.log(env, "reviewer"), row))
+
+
+def case_live_head_guard_before_close() -> None:
+    """The close guard reads the PR's head now, not the head listed before the RCA."""
+    for label, fails in (("a new unread live head", False), ("a gh failure", True)):
+        td, env = T.decision_world([T.CLOSE_ANSWER])
+        try:
+            wpath = Path(env["W"]) / "gh-world.json"
+            world = json.loads(wpath.read_text())
+            listed = next(p for p in world["o/r"] if int(p["number"]) == 10)["headRefOid"]
+            if fails:
+                world["head_view_fails"] = True
+                want = "the head of PR #10 could not be read"
+            else:
+                live = "d" * 40
+                if live == listed:
+                    live = "e" * 40
+                world["live_heads"] = {"10": live}
+                want = f"PR #10 is at {live}, which no counted review has read"
+            wpath.write_text(json.dumps(world))
+            out = T.ladder(env, "--apply")
+            after = json.loads(wpath.read_text())
+            state = next(p for p in after["o/r"] if int(p["number"]) == 10)
+            canceled = any(x.get("op") == "state" and x.get("type") == "canceled"
+                           for x in T.writes(env))
+            T.check(f"live head guard: {label} closes nothing, cancels nothing, and says so",
+                    state.get("state") == "OPEN" and not canceled and want in out
+                    and not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh")),
+                    (out, state, T.writes(env), T.log(env, "gh")))
+        finally:
+            td.cleanup()
 
 
 def case_dispute_timeout_and_call_site() -> None:
@@ -1277,6 +1534,12 @@ def main() -> int:
                   case_unread_head_never_lands, case_count_only_asks_matching_rows,
                   case_dispute_settlement, case_dispute_fresh_worktree_per_claim,
                   case_dispute_break_must_change_code, case_dispute_without_a_test,
+                  case_judge_waits_for_a_counted_round,
+                  case_unsettled_claim_retries_only_the_judge,
+                  case_one_landed_judge_per_head_evidence,
+                  case_one_landed_judge_per_head_claim,
+                  case_new_head_starts_its_own_judge,
+                  case_live_head_guard_before_close,
                   case_dispute_timeout_and_call_site, case_dispute_histories):
         case()
     print(f"\n{'FAIL' if T.FAILS else 'PASS'}: {len(T.FAILS)} failed")
