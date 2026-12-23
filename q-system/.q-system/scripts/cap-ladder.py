@@ -114,6 +114,9 @@ FLEET_MIN_TICKETS = 3                 # rung 0: distinct tickets on one refusing
 FLEET_WINDOW_HOURS = 24
 RUNG_NAMES = {1: "rca", 2: "runner", 3: "rescope", 4: "finish"}
 RUNNER_FLAG = "ladder_runner_codex"   # read by linear-worker.sh ladder_runner_for
+# Reviews (including dispute judges) started in this run. main() reads the delta
+# around step 3, so a review that never reaches the reviewer takes no slot.
+REVIEW_STARTS = 0
 JOB = "cap-ladder.py (com.kipi.cap-ladder, every 2h)"
 LANE_PREFIX = "sana/"
 
@@ -1265,12 +1268,31 @@ def unread_close_refusal(slug: str, pr: dict) -> str:
     return f"PR #{n} is at {head}, which no counted review has read"
 
 
-def close_pr(slug: str, pr: dict, note: str) -> bool:
-    """Close with the branch kept, after the unread-head guard. Never --delete-branch."""
-    unread = unread_close_refusal(slug, pr)
-    if unread:
-        say(f"refused: {unread}; it stays open")
-        return False
+def close_pr(slug: str, pr: dict, note: str, compared_head: str | None = None) -> bool:
+    """Close with the branch kept, after the unread-head guard. Never --delete-branch.
+
+    compared_head is for a PR whose diff was already compared to main (a
+    superseded PR on a dead ticket). It still reads the live head and closes
+    only when that head IS the compared one; every other caller keeps the
+    unread-head guard.
+    """
+    if compared_head is None:
+        unread = unread_close_refusal(slug, pr)
+        if unread:
+            say(f"refused: {unread}; it stays open")
+            return False
+    else:
+        n = pr.get("number")
+        rc, out = run(GH + ["pr", "view", str(n), "-R", slug, "--json", "headRefOid",
+                            "--jq", ".headRefOid"])
+        head = out.strip() if rc == 0 else ""
+        if rc != 0 or not head:
+            say(f"refused: the head of PR #{n} could not be read; it stays open")
+            return False
+        if head != compared_head:
+            say(f"refused: PR #{n} is at {head}, not the compared head {compared_head}; "
+                "it stays open and the head is judged at the next run")
+            return False
     rc, _ = run(GH + ["pr", "close", str(pr["number"]), "-R", slug, "--comment", note])
     if rc != 0:
         say(f"WARN could not close PR #{pr['number']} in {slug}; it stays open")
@@ -1416,7 +1438,9 @@ def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, repo
     """
     st = t.get("state_type")
     n = pr["number"]
-    if slug and pr_diff_on_main(slug, pr):
+    superseded = bool(slug and pr_diff_on_main(slug, pr))
+    compared_head = (pr.get("headRefOid") or pr.get("headRefName", "")) if superseded else None
+    if superseded:
         why = f"{issue} is {st} in Linear and this PR's diff is already on main; superseded"
     elif st != "completed":
         why = f"{issue} is {st} in Linear (the work was killed on purpose) and the PR's work is not on main; the ladder does not resume it"
@@ -1427,10 +1451,16 @@ def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, repo
         say(f"{issue}: PR #{n} is open and capped but {issue} is {st} in Linear; the PR is the unit of "
             "work, so it is climbed anyway")
         return "climb"
+    # A NON-SUPERSEDED PR KEEPS THE UNREAD GUARD (ASK-7814). Let step 3 review
+    # the unread head first; the close is retried once a counted review read it.
+    if not superseded and unread_close_refusal(slug, pr):
+        say(f"{issue}: PR #{n} is at an unread head; its review runs before the close")
+        return "review"
     if not apply:
         say(f"[dry] {issue}: would close PR #{n}: {why}")
         return "retry"
-    if close_pr(slug, pr, f"Closed by {JOB}: {why}. Branch kept. Reopen this PR to undo."):
+    if close_pr(slug, pr, f"Closed by {JOB}: {why}. Branch kept. Reopen this PR to undo.",
+                compared_head=compared_head):
         say(f"{issue}: closed PR #{n}: {why}")
         report.append({"issue": issue, "rung": rung, "decision": "CLOSE-CLOSED-TICKET", "pr": n, "note": why})
         return "closed"
@@ -2660,6 +2690,8 @@ def review_successor(issue: str, slug: str, new_pr: str, tgts: list, report: lis
     argv = REVIEWER + [num, "--repo", path, "--issue", issue, "--post"]
     if full:
         argv.append("--full")
+    global REVIEW_STARTS
+    REVIEW_STARTS += 1
     rc = run_logged(argv, log,
                     dict(os.environ, KIPI_FLEET_API_KEYS="0", KIPI_ROUTE_SEAT="claude"))
     # reviews bill the plan (ASK-4857); the route seat is a tools seat.
@@ -3914,9 +3946,18 @@ def main(argv=None) -> int:
         except OSError:
             say("another cap-ladder run holds the lock; this one exits")
             return 0
+        global REVIEW_STARTS
+        REVIEW_STARTS = 0
         done = 0
+        review_starts = 0
         dead: list = []
         effect_planned = effect_failed = 0
+
+        def over_limit_review(issue: str, row: dict) -> None:
+            say(f"{issue}: over the limit of {args.limit}; its review runs at the next run")
+            report.append({"issue": issue, "rung": row.get("rung", 0),
+                           "waiting_on": "the next run (limit)"})
+
         for issue in sorted(caps):
             sigs = sorted(caps[issue])
             row = state.get(issue) or {}
@@ -3961,27 +4002,6 @@ def main(argv=None) -> int:
             if live(issue, pr):
                 say(f"{issue}: a run is live on it; the ladder looks again at its next run (every 2h)")
                 continue
-            # A DISPUTE SETTLES BEFORE THE UNREAD-HEAD REVIEW, AND BEFORE ANY
-            # RUNG. A false claim gives its round back, so the head is unread
-            # below. A true or unsettled claim is handled here and stops the run
-            # without a rung; the judge review has already run inside settle.
-            dispute = settle_dispute(issue, pr, slug, row, args.apply, tgts, report, state)
-            if dispute:
-                fresh = bool(row.pop("_dispute_fresh", False))
-                state[issue] = row
-                if not fresh:
-                    say(dispute)
-                    continue
-                unread = unread_head_review(issue, pr, slug, row, args.apply, tgts, report,
-                                             state, sigs)
-                say(unread or (dispute + f"; the head is unread, {NO_RUNG}"))
-                continue
-            # UNREAD HEAD FIRST: one review of the head before any rung, and before
-            # fleet_hold, which can close the PR.
-            unread = unread_head_review(issue, pr, slug, row, args.apply, tgts, report, state, sigs)
-            if unread:
-                say(unread)
-                continue
             # APPROVED AT ITS HEAD IS NOT CAPPED WORK (ASK-3866). Before the closed-ticket
             # path on purpose: a canceled or Done ticket does not outrank an approval of
             # the PR's own head, and pr-owner.py already merges an approved, green PR
@@ -3992,6 +4012,62 @@ def main(argv=None) -> int:
                 say(f"{issue}: {kept}; no rung is spent, the ladder looks again at its next run")
                 report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": kept})
                 continue
+            # THE PR IS THE UNIT OF WORK, NOT THE TICKET (ASK-7106). After lane_hold
+            # and live on purpose: a close is a write to a PR a live lane may be
+            # merging (PR #1230 round 1). A non-superseded PR whose head is unread
+            # comes back as "review" and goes to step 3 before the close.
+            review_first = False
+            if pr and t.get("state_type") in DEAD_TYPES:
+                verdict = closed_ticket_pr(issue, t, pr, slug, args.apply, report, int(row.get("rung", 0)))
+                if verdict == "closed":
+                    state.pop(issue, None)
+                    continue
+                if verdict == "retry":
+                    continue      # superseded, not closed: climbing it would spend a rung on dead work
+                review_first = verdict == "review"
+            # A DISPUTE SETTLES BEFORE THE UNREAD-HEAD REVIEW, AND BEFORE ANY
+            # RUNG, BOTH UNDER THE RUN'S LIMIT. A false claim gives its round
+            # back, so the head is unread below. A true or unsettled claim is
+            # handled here and stops the run without a rung; the judge review
+            # has already run inside settle.
+            limit_reached = args.apply and done + review_starts >= args.limit
+            step_apply = args.apply and not limit_reached
+            before = REVIEW_STARTS
+            dispute = settle_dispute(issue, pr, slug, row, step_apply, tgts, report, state)
+            review_starts += REVIEW_STARTS - before
+            if dispute:
+                if limit_reached:
+                    over_limit_review(issue, row)
+                    continue
+                fresh = bool(row.pop("_dispute_fresh", False))
+                state[issue] = row
+                if not fresh:
+                    say(dispute)
+                    continue
+                step_apply = args.apply and done + review_starts < args.limit
+                before = REVIEW_STARTS
+                unread = unread_head_review(issue, pr, slug, row, step_apply, tgts, report,
+                                             state, sigs)
+                review_starts += REVIEW_STARTS - before
+                if args.apply and not step_apply and unread:
+                    over_limit_review(issue, row)
+                else:
+                    say(unread or (dispute + f"; the head is unread, {NO_RUNG}"))
+                continue
+            # UNREAD HEAD NEXT: one review of the head before any rung, and
+            # before fleet_hold, which can close the PR.
+            step_apply = args.apply and done + review_starts < args.limit
+            before = REVIEW_STARTS
+            unread = unread_head_review(issue, pr, slug, row, step_apply, tgts, report, state, sigs)
+            review_starts += REVIEW_STARTS - before
+            if unread:
+                if args.apply and not step_apply:
+                    over_limit_review(issue, row)
+                else:
+                    say(unread)
+                continue
+            if review_first:
+                continue
             running = running_ci_checks(pr.get("statusCheckRollup")) if pr else []
             if running:
                 head = str(pr.get("headRefOid") or "")
@@ -4000,24 +4076,12 @@ def main(argv=None) -> int:
                 report.append({"issue": issue, "rung": row.get("rung", 0),
                                "waiting_on": f"CI at {head}: {', '.join(running[:3])}"})
                 continue
-            if pr and t.get("state_type") in DEAD_TYPES:
-                # THE PR IS THE UNIT OF WORK, NOT THE TICKET (ASK-7106). This was a silent
-                # `continue`: PR #1225 sat open and capped under ASK-6627, which the GitHub-Linear
-                # link had already closed, and the 08:25Z run said "20 capped, 0 climbed" with no
-                # line for it. After lane_hold and live on purpose: a close is a write to a PR a
-                # live lane may be merging (PR #1230 round 1).
-                verdict = closed_ticket_pr(issue, t, pr, slug, args.apply, report, int(row.get("rung", 0)))
-                if verdict == "closed":
-                    state.pop(issue, None)
-                    continue
-                if verdict == "retry":
-                    continue      # superseded, not closed: climbing it would spend a rung on dead work
             if issue in fleet_checks:
                 out = fleet_hold(issue, fleet_targets.get(issue, ""), fleet_checks[issue],
                                  t, pr, slug, state, sigs, args.apply, report)
                 say(out)
                 continue
-            if done >= args.limit:
+            if done + review_starts >= args.limit:
                 say(f"{issue}: over the limit of {args.limit}; it climbs at the next run")
                 report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": "the next run (limit)"})
                 continue

@@ -1525,6 +1525,145 @@ def case_dispute_histories() -> None:
                     _only_worktree(repo), _worktrees(repo))
 
 
+def cap_world(td: str, specs: list) -> dict:
+    """Capped PRs, all unread unless the test writes a read row. specs: (issue, pr, head, state)."""
+    env = world(td)
+    env["CAP_TEST_UNREAD"] = "1"
+    prs = []
+    branches = {}
+    heads = {}
+    for issue, number, head, ticket_state in specs:
+        add_issue(env, issue)
+        if ticket_state != "started":
+            T.edit_ticket(env, issue, state_type=ticket_state)
+        branch = f"sana/{issue.lower()}"
+        prs.append({"number": number, "headRefName": branch, "headRefOid": head,
+                    "title": f"work ({issue})", "baseRefName": "main",
+                    "url": f"https://github.com/o/r/pull/{number}", "state": "OPEN"})
+        branches[branch] = 2
+        heads[branch] = head
+        T.led(env, "record-capout", issue, "capped")
+    T.world(env, **{"o/r": prs, "branches": branches, "branch_heads": heads})
+    return env
+
+
+def mark_read(env: dict, issue: str, pr: int, head: str) -> None:
+    """A counted round at head, so the unread-head review has nothing to start."""
+    row = {"slug": "o/r", "pr": pr, "issue": issue, "branch": f"sana/{issue.lower()}",
+           "review": f"read-{pr}.md", "head": head, "seat": "claude-opus-5-6", "tools": True}
+    with (Path(env["CAP_LADDER_REVIEWS"]) / ".work-rounds.jsonl").open("a") as fh:
+        fh.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+def case_limit_shares_climbs_and_reviews() -> None:
+    """The run's limit is one budget: unread-head reviews and climbs together."""
+    specs = [(f"ASK-{100 + i}", 100 + i, f"{i + 1:040x}", "started") for i in range(5)]
+    with tempfile.TemporaryDirectory() as td:
+        env = cap_world(td, specs)
+        out = T.ladder(env, "--apply", "--limit", "2")
+        rv = T.log(env, "reviewer")
+        over = [line for line in out.splitlines() if "over the limit of 2" in line]
+        T.check("limit: five unread heads at --limit 2 start exactly two reviews and hold three",
+                len(rv) == 2 and len(over) == 3
+                and all("its review runs at the next run" in line for line in over), (out, rv))
+        T.check("limit: a held review writes no state and starts no climb",
+                not any(state_row(env, issue).get("head_reviews") for issue, _n, _h, _s in specs[2:])
+                and not T.log(env, "fable"), (out, rv))
+    with tempfile.TemporaryDirectory() as td:
+        specs2 = [("ASK-111", 111, "a" * 40, "started"),
+                  ("ASK-112", 112, "b" * 40, "started"),
+                  ("ASK-113", 113, "c" * 40, "started")]
+        env = cap_world(td, specs2)
+        for issue, number, head, _state in specs2[1:]:
+            mark_read(env, issue, number, head)
+        out = T.ladder(env, "--apply", "--limit", "2")
+        rv = T.log(env, "reviewer")
+        over = [line for line in out.splitlines() if "over the limit of 2" in line]
+        T.check("limit: one review and one climb use the two slots, the third waits",
+                len(rv) == 1 and len(over) == 1 and "climbed" in out
+                and not state_row(env, "ASK-113").get("head_reviews"), (out, rv))
+
+
+def case_over_limit_dispute_dry_writes_nothing() -> None:
+    """A dispute seen with apply=False leaves no row, raise or settlement behind."""
+    specs = [("ASK-401", 401, "1" * 40, "started"),
+             ("ASK-402", 402, "2" * 40, "started"),
+             ("ASK-403", 403, "3" * 40, "started")]
+    with tempfile.TemporaryDirectory() as td:
+        env = cap_world(td, specs)
+        (Path(env["CAP_LADDER_REVIEWS"]) / "o_r__pr-402.dispute.json").write_text(
+            json.dumps({"head": specs[1][2], "claims": [{}]}))
+        out = T.ladder(env, "--apply", "--limit", "1")
+        state = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
+        raises = Path(env["CAP_LADDER_STATE"]).parent / "raises.jsonl"
+        raised = [json.loads(line).get("pr") for line in raises.read_text().splitlines()
+                  if line.strip()] if raises.exists() else []
+        T.check("limit: an over-limit dispute is only read, it writes no state or raise",
+                len(T.log(env, "reviewer")) == 1 and "ASK-402" not in state
+                and "ASK-403" not in state and 402 not in raised and 403 not in raised
+                and out.count("over the limit of 1") == 2, (out, state, raised))
+
+
+def case_tries_used_takes_no_slot() -> None:
+    """DELTA_TRIES spent starts no review, so the next unread head still gets the slot."""
+    first, second = ("ASK-201", 201, "d" * 40, "started"), ("ASK-202", 202, "e" * 40, "started")
+    with tempfile.TemporaryDirectory() as td:
+        env = cap_world(td, [first, second])
+        put_row(env, first[0], {"head_reviews": {
+            f"o/r#{first[1]}@{first[2]}": {"tries": 3, "head": first[2]}}})
+        out = T.ladder(env, "--apply", "--limit", "1")
+        rv = T.log(env, "reviewer")
+        T.check("tries used: no review starts for that head and the next head uses the slot",
+                len(rv) == 1 and rv[0]["argv"][:1] == [str(second[1])]
+                and f"{first[0]}: over the limit" not in out, (out, rv))
+
+
+def case_dead_ticket_order() -> None:
+    """A dead ticket closes before review, but only a superseded PR skips the unread guard."""
+    head = "f" * 40
+    with tempfile.TemporaryDirectory() as td:
+        env = cap_world(td, [("ASK-301", 301, head, "canceled")])
+        T.world(env, contents={f"{head}:q-system/a.py": "s1", "main:q-system/a.py": "s1"})
+        out = T.ladder(env, "--apply", "--limit", "2")
+        gh = T.log(env, "gh")
+        T.check("dead ticket, superseded, unread head: closed, no reviewer starts",
+                any(c[:3] == ["pr", "close", "301"] for c in gh)
+                and not T.log(env, "reviewer"), (out, gh))
+    with tempfile.TemporaryDirectory() as td:
+        env = cap_world(td, [("ASK-302", 302, head, "canceled")])
+        T.world(env, contents={f"{head}:q-system/a.py": "s1", "main:q-system/a.py": "s1"},
+                live_heads={"302": "b" * 40})
+        out = T.ladder(env, "--apply", "--limit", "2")
+        gh = T.log(env, "gh")
+        T.check("dead ticket, superseded, live head moved: not closed and no review",
+                not any(c[:2] == ["pr", "close"] for c in gh)
+                and not T.log(env, "reviewer"), (out, gh))
+    with tempfile.TemporaryDirectory() as td:
+        env = cap_world(td, [("ASK-303", 303, head, "canceled")])
+        T.world(env, contents={f"{head}:q-system/a.py": "s1", "main:q-system/a.py": "s0"})
+        out = T.ladder(env, "--apply", "--limit", "2")
+        gh = T.log(env, "gh")
+        T.check("dead ticket, not superseded, unread head: reviewed first, not closed",
+                len(T.log(env, "reviewer")) == 1
+                and not any(c[:2] == ["pr", "close"] for c in gh), (out, gh))
+
+
+def case_approved_head_no_review() -> None:
+    head = "0" * 40
+    with tempfile.TemporaryDirectory() as td:
+        env = world(td)
+        env["CAP_TEST_UNREAD"] = "1"
+        add_issue(env, "ASK-304")
+        T.world(env, **{"o/r": [dict(pr_row(304, "sana/ask-304", "work (ASK-304)"), headRefOid=head,
+                                      statusCheckRollup=GREEN, mergeable="MERGEABLE", isDraft=False,
+                                      autoMergeRequest={"mergeMethod": "SQUASH"})]})
+        record(env, 304, 2, "APPROVE", head)
+        T.led(env, "record-capout", "ASK-304", "capped")
+        out = T.ladder(env, "--apply", "--limit", "2")
+        T.check("approved head: waits on GitHub before any review and starts none",
+                "waits on GitHub" in out and not T.log(env, "reviewer"), (out, T.log(env, "reviewer")))
+
+
 def main() -> int:
     print("test_cap_ladder_review_caps.py")
     for case in (case_title_mapping, case_last_round, case_title_precedence, case_upper_case_lane, case_approved_head,
@@ -1540,7 +1679,10 @@ def main() -> int:
                   case_one_landed_judge_per_head_claim,
                   case_new_head_starts_its_own_judge,
                   case_live_head_guard_before_close,
-                  case_dispute_timeout_and_call_site, case_dispute_histories):
+                  case_dispute_timeout_and_call_site, case_dispute_histories,
+                  case_limit_shares_climbs_and_reviews, case_over_limit_dispute_dry_writes_nothing,
+                  case_tries_used_takes_no_slot, case_dead_ticket_order,
+                  case_approved_head_no_review):
         case()
     print(f"\n{'FAIL' if T.FAILS else 'PASS'}: {len(T.FAILS)} failed")
     return 1 if T.FAILS else 0
