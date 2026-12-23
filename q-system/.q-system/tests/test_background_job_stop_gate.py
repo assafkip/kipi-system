@@ -1,0 +1,189 @@
+"""ASK-7634: a Stop hook must block while a background job is still running.
+
+The fixture is the captured JSONL shape of Claude Code background Bash records:
+an assistant tool_use, the user tool_result carrying toolUseResult
+.backgroundTaskId, and the later task-notification that ends it. Values are
+sanitized. A live job is proved by a real child process holding the task output
+file open, which is the liveness signal the hook reads.
+
+Run only this file:
+    python3 -m pytest q-system/.q-system/tests/test_background_job_stop_gate.py -q
+
+Mutation loop: point BACKGROUND_JOB_STOP_GATE_UNDER_TEST at a mutant copy of
+the hook and run this same file. Each decision point has one mutant.
+"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+SCRIPT = Path(os.environ.get("BACKGROUND_JOB_STOP_GATE_UNDER_TEST") or
+              ROOT / "plugins/kipi-core/hooks/background-job-stop-gate.py")
+FIXTURE = HERE / "fixtures" / "background-job-stop-gate" / "events.jsonl.fixture"
+RAW = [json.loads(line) for line in FIXTURE.read_text().splitlines() if line.strip()]
+
+
+def records(*needles):
+    return [r for r in RAW if any(n in json.dumps(r) for n in needles)]
+
+
+def materialized(recs, out_dir):
+    return json.loads(json.dumps(recs).replace("@OUT@", str(out_dir)))
+
+
+def notification(task_id, tool_use_id, status="completed"):
+    return {
+        "type": "user",
+        "message": {"role": "user", "content": (
+            "<task-notification>\n"
+            f"<task-id>{task_id}</task-id>\n"
+            f"<tool-use-id>{tool_use_id}</tool-use-id>\n"
+            f"<status>{status}</status>\n"
+            "<summary>Background command finished</summary>\n"
+            "</task-notification>"
+        )},
+        "origin": {"kind": "task-notification", "producer": "session-task", "runId": "run-x"},
+    }
+
+
+def run_hook(tmp_path, recs, live_task=False, stop_hook_active=False, transcript=True, event="Stop"):
+    out_dir = tmp_path / "tasks"
+    out_dir.mkdir(exist_ok=True)
+    for name in ("live.output", "done.output", "failed.output"):
+        (out_dir / name).write_text("output\n")
+    holder = None
+    if live_task:
+        fh = open(out_dir / "live.output", "w")
+        holder = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            stdout=fh, stderr=subprocess.STDOUT,
+        )
+        fh.close()
+    try:
+        tpath = tmp_path / "transcript.jsonl"
+        if transcript:
+            rows = materialized(recs, out_dir)
+            tpath.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        payload = {
+            "session_id": "test-session",
+            "transcript_path": str(tpath),
+            "hook_event_name": event,
+            "stop_hook_active": stop_hook_active,
+        }
+        return subprocess.run(
+            [sys.executable, str(SCRIPT)], input=json.dumps(payload),
+            capture_output=True, text=True, timeout=20,
+        )
+    finally:
+        if holder is not None:
+            holder.terminate()
+            try:
+                holder.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                holder.kill()
+                holder.wait(timeout=5)
+
+
+LIVE = records("task_live", "toolu_bg_live")
+DONE = records("task_done", "toolu_bg_done")
+FAILED = records("task_failed", "toolu_bg_failed")
+FOREGROUND = records("toolu_fg")
+
+
+def test_a_live_background_task_blocks_the_turn_end(tmp_path):
+    p = run_hook(tmp_path, LIVE + DONE + FAILED + FOREGROUND, live_task=True)
+    assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
+    assert "task_live" in p.stderr
+    assert "still running" in p.stderr
+    assert "task_done" not in p.stderr
+    assert "task_failed" not in p.stderr
+
+
+def test_the_harness_loop_guard_does_not_bypass_a_live_task(tmp_path):
+    p = run_hook(tmp_path, LIVE, live_task=True, stop_hook_active=True)
+    assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
+    assert "task_live" in p.stderr
+
+
+def test_subagent_stop_uses_the_same_guard(tmp_path):
+    p = run_hook(tmp_path, LIVE, live_task=True, event="SubagentStop")
+    assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
+    assert "task_live" in p.stderr
+
+
+def test_a_completion_notification_releases_the_task(tmp_path):
+    done_live = notification("task_live", "toolu_bg_live", "completed")
+    p = run_hook(tmp_path, LIVE + [done_live], live_task=True)
+    assert p.returncode == 0, (p.returncode, p.stdout, p.stderr)
+
+
+def test_a_notification_can_release_by_tool_use_id_alone(tmp_path):
+    done_live = notification("task_live", "toolu_bg_live")
+    done_live["message"]["content"] = done_live["message"]["content"].replace(
+        "<task-id>task_live</task-id>\n", "")
+    p = run_hook(tmp_path, LIVE + [done_live], live_task=True)
+    assert p.returncode == 0, (p.returncode, p.stdout, p.stderr)
+
+
+def test_a_failed_task_is_finished_not_running(tmp_path):
+    p = run_hook(tmp_path, FAILED)
+    assert p.returncode == 0, (p.returncode, p.stdout, p.stderr)
+
+
+def test_a_stale_output_file_does_not_block_after_the_process_is_gone(tmp_path):
+    p = run_hook(tmp_path, LIVE)
+    assert p.returncode == 0, (p.returncode, p.stdout, p.stderr)
+
+
+def test_a_task_with_no_output_path_fails_closed(tmp_path):
+    recs = json.loads(json.dumps(LIVE))
+    for record in recs:
+        result = record.get("toolUseResult")
+        if isinstance(result, dict):
+            result.pop("backgroundOutputPath", None)
+    p = run_hook(tmp_path, recs)
+    assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
+    assert "task_live" in p.stderr
+
+
+def test_foreground_tools_and_missing_transcripts_pass(tmp_path):
+    assert run_hook(tmp_path, FOREGROUND).returncode == 0
+    assert run_hook(tmp_path, [], transcript=False).returncode == 0
+
+
+def test_the_lesson_is_held_by_this_test_and_its_ledger_row():
+    lesson_id = "do-not-end-a-turn-while-a-background-job-is-running"
+    lesson = ROOT / "q-system" / "lessons" / f"{lesson_id}.md"
+    text = lesson.read_text()
+    assert f"id: {lesson_id}" in text
+    assert "held_by: q-system/.q-system/tests/test_background_job_stop_gate.py" in text
+    assert lesson_id in Path(__file__).read_text()
+    ledger = json.loads((ROOT / "lesson-candidates/.processed.json").read_text())
+    row = ledger[f"hand-{lesson_id}"]
+    assert row == {
+        "instance": "skeleton",
+        "status": "hand-authored",
+        "date": "2026-11-07",
+        "lesson_id": lesson_id,
+    }
+
+
+def test_the_hook_is_wired_for_stop_and_subagent_stop():
+    name = "background-job-stop-gate.py"
+    hooks = json.loads((ROOT / "plugins/kipi-core/hooks/hooks.json").read_text())["hooks"]
+    for event in ("Stop", "SubagentStop"):
+        commands = [
+            h.get("command", "")
+            for group in hooks[event]
+            for h in group.get("hooks", [])
+        ]
+        assert any(name in c for c in commands), event
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))
