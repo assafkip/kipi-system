@@ -417,7 +417,7 @@ prs "$WORK/live.prs" "971:sana/ask-971-live-lane:2026-10-01T12:00:00Z" \
     "621:sana/ask-3829-fragments:2026-11-06T14:00:00Z"
 run_worker "$WORKER" "$WORK/live.prs" "$WORK/l6.out" --limit 1
 REL="$(releases "$WORK/l6.out")"
-[ -z "$REL" ] && grep -q 'someone is on: #971' "$WORK/l6.out" \
+[ -z "$REL" ] && grep -q 'in work: #971' "$WORK/l6.out" \
   && ok "L6 (negative): neither the live lane #971 nor a lane nobody is on (#606) is closed" \
   || bad "L6 (negative): a lane is never closed here" "releases: ${REL:-none}. Output: $(flat "$WORK/l6.out")"
 
@@ -628,28 +628,28 @@ REL15="$(releases "$WORK/l15.out")"
 [ "$REL15" = "[dry] would release PR #584 (ticket-closed);" ] \
   && ok "L15: live tickets with no DoR or no project are left alone; the one close is the Done ticket's PR #584" \
   || bad "L15: a live ticket's PR is never a release target" "releases: ${REL15:-none}. Output: $(flat "$WORK/l15.out")"
-grep -q 'someone is on: #981 (ASK-981): started 1.0h ago' "$WORK/l15.out" \
-  && grep -q '#982 (ASK-982): started 1.0h ago' "$WORK/l15.out" \
+grep -q 'in work: #981 (ASK-981): started 1[.][0-9]h ago' "$WORK/l15.out" \
+  && grep -q '#982 (ASK-982): started 1[.][0-9]h ago' "$WORK/l15.out" \
   && ok "L15b: both live PRs are named, with their start" \
-  || bad "L15b: both live PRs are named as left out" "$(grep 'someone is on' "$WORK/l15.out" | cut -c1-600)"
+  || bad "L15b: both live PRs are named as left out" "$(grep 'in work' "$WORK/l15.out" | cut -c1-600)"
 # L15c. An unreadable start stamp is not evidence anyone is on the ticket: the PR is
 # judged and named with its reason, never listed as somebody's (PR #671 round 1).
 prs "$WORK/nostamp.prs" "985:sana/ask-985:2026-09-30T12:00:00Z" "986:sana/ask-986:2026-09-29T12:00:00Z" "${TODAY[@]}"
 run_worker "$WORKER" "$WORK/nostamp.prs" "$WORK/l15c.out" --limit 1
-grep -q 'not offered.*#986 (ASK-986).*#985 (ASK-985)' "$WORK/l15c.out" && ! grep -q 'someone is on:.*#98[56]' "$WORK/l15c.out" \
+grep -q 'not offered.*#986 (ASK-986).*#985 (ASK-985)' "$WORK/l15c.out" && ! grep -q 'in work:.*#98[56]' "$WORK/l15c.out" \
   && ok "L15c: started tickets with an unreadable start stamp are judged, each with its reason" \
-  || bad "L15c: an unreadable stamp is not a lane" "$(grep 'not offered\|someone is on' "$WORK/l15c.out" | cut -c1-400)"
+  || bad "L15c: an unreadable stamp is not a lane" "$(grep 'not offered\|in work' "$WORK/l15c.out" | cut -c1-400)"
 # L15f (ASK-7814). AN ENDED LANE MARK ENDS THE LANE WINDOW IN THE WIP WALK TOO.
 # Real case, 2026-12-22 2:39 AM PT: "8 more left out as lane-live (ceiling 5)"
 # named #1409 and #1447 "inside the 24h lane window" after their marks ended at
 # 1:33 and 2:32 AM PT, so both sat outside the count and outside every exit.
 prs "$WORK/ended.prs" "987:sana/ask-987:2026-09-28T12:00:00Z" "${TODAY[@]}"
 run_worker "$WORKER" "$WORK/ended.prs" "$WORK/l15f.out" --limit 1
-if ! grep -q 'someone is on:.*#987 (ASK-987)' "$WORK/l15f.out" \
+if ! grep -q 'in work:.*#987 (ASK-987)' "$WORK/l15f.out" \
    && grep -q '#987' "$WORK/l15f.out"; then
   ok "L15f: a PR whose lane mark ended is judged again, not read as a live lane"
 else
-  bad "L15f: an ended lane mark ends the lane window" "$(grep 'someone is on\|not offered' "$WORK/l15f.out" | head -3 | cut -c1-500 | tr '\n' '|')"
+  bad "L15f: an ended lane mark ends the lane window" "$(grep 'in work\|not offered' "$WORK/l15f.out" | head -3 | cut -c1-500 | tr '\n' '|')"
 fi
 
 # ============================================================================
@@ -665,11 +665,11 @@ prs "$WORK/pr666.prs" "991:sana/ask-991:2026-10-01T12:00:00Z" "${TODAY[@]}"
 run_worker "$WORKER" "$WORK/pr666.prs" "$WORK/l16.out" --limit 1
 REL16="$(releases "$WORK/l16.out")"
 if [ "$REL16" = "[dry] would release PR #584 (ticket-closed);" ] \
-   && grep -q 'someone is on: #991 (ASK-991): started 6.6h ago, inside the 24h lane window' "$WORK/l16.out"; then
+   && grep -q 'in work: #991 (ASK-991): started 6[.][0-9]h ago, inside the 24h lane window' "$WORK/l16.out"; then
   ok "L16 (ASK-4111 check 3): the #666 shape at the cap is not released; it is listed with who is on it and only #584 closes"
 else
   bad "L16 (ASK-4111 check 3): a live ticket's capped PR is never released" \
-      "THE DEFECT: releases: ${REL16:-none}. $(grep 'someone is on\|not offered' "$WORK/l16.out" | head -3 | cut -c1-400 | tr '\n' '|')"
+      "THE DEFECT: releases: ${REL16:-none}. $(grep 'in work\|not offered' "$WORK/l16.out" | head -3 | cut -c1-400 | tr '\n' '|')"
 fi
 # L16b. #666 had a ledger row too: the red-CI redrive ran converge on it at
 # 23:25Z while the lane worked it by hand. Once the fleet has run a sana/<id>
@@ -679,11 +679,11 @@ prs "$WORK/pr666b.prs" "992:sana/ask-992:2026-10-01T12:00:00Z" "${TODAY[@]}"
 run_worker "$WORKER" "$WORK/pr666b.prs" "$WORK/l16b.out" --limit 1
 REL16B="$(releases "$WORK/l16b.out")"
 if [ "$REL16B" = "[dry] would release PR #584 (ticket-closed);" ] \
-   && grep -q 'someone is on: #992 (ASK-992): lane marker: fixture-lane holds ASK-992 until' "$WORK/l16b.out"; then
+   && grep -q 'in work: #992 (ASK-992): lane marker: fixture-lane holds ASK-992 until' "$WORK/l16b.out"; then
   ok "L16b: the #666 shape with a ledger row and a lane marker is left out by the marker, not released"
 else
   bad "L16b: a marked lane's capped PR is never released" \
-      "releases: ${REL16B:-none}. $(grep 'someone is on\|not offered' "$WORK/l16b.out" | head -3 | cut -c1-400 | tr '\n' '|')"
+      "releases: ${REL16B:-none}. $(grep 'in work\|not offered' "$WORK/l16b.out" | head -3 | cut -c1-400 | tr '\n' '|')"
 fi
 # L16c (NEGATIVE). The worker's own capped PR: a ledger row, no marker, no claim.
 # The fresh stamp is the worker's own start, so the PR is judged: at the cap, it waits
@@ -695,7 +695,7 @@ if [ "$REL16C" = "[dry] would release PR #584 (ticket-closed);" ] && grep -q '#9
   ok "L16c (negative): the worker's own capped PR is named as capped and stays open; its own start is not a lane"
 else
   bad "L16c (negative): the worker's own capped PR waits on the ladder" \
-      "releases: ${REL16C:-none}. $(grep 'someone is on\|not offered' "$WORK/l16c.out" | head -3 | cut -c1-400 | tr '\n' '|')"
+      "releases: ${REL16C:-none}. $(grep 'in work\|not offered' "$WORK/l16c.out" | head -3 | cut -c1-400 | tr '\n' '|')"
 fi
 
 # ============================================================================

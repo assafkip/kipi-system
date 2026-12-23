@@ -3401,8 +3401,8 @@ if [ -n "$WIP_ROWS" ]; then
       label = ($3 == "-") ? "#" $2 " (" $5 ")" : "#" $2 " (" $3 ")"
       out = out (out == "" ? "" : "; ") label ": " $10
     } END { print out }')"
-    say "open PRs: $WIP_COUNT own in $WIP_WHERE, ${WIP_LIVE:-0} more with someone on them; no count holds a ticket or closes a PR"
-    [ -n "$WIP_LIVE_LIST" ] && say "open PRs: someone is on: $WIP_LIVE_LIST"
+    say "open PRs: $WIP_COUNT own in $WIP_WHERE, ${WIP_LIVE:-0} more with a live run or lane; no count holds a ticket or closes a PR"
+    [ -n "$WIP_LIVE_LIST" ] && say "open PRs: in work: $WIP_LIVE_LIST"
     # AN APPROVED, ARMED PR NEEDS NO RUN (ASK-7806). The pick took its ticket like any
     # other, and the run then skipped at gate 10: 9 converge runs in 24h on 2026-12-21
     # (ASK-7494 dispatched 15 times on one approved PR). The same two reads that run

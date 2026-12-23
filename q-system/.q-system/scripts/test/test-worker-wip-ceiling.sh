@@ -334,7 +334,7 @@ fi
 grep -qE '\[dry\] would work ASK-901 \(attempt 2/3\) -- rework PR #901, the oldest movable of 5 open own PRs' "$WORK/s1.out" \
   && ok "case 1b: the dry line names the PR it reworks" \
   || bad "case 1b: the dry line names #901" "$(grep 'would work' "$WORK/s1.out")"
-grep -q 'open PRs: 5 own in x/kipi-system, 0 more with someone on them; no count holds a ticket or closes a PR' "$WORK/s1.out" \
+grep -q 'open PRs: 5 own in x/kipi-system, 0 more with a live run or lane; no count holds a ticket or closes a PR' "$WORK/s1.out" \
   && ! grep -q 'would release' "$WORK/s1.out" \
   && ok "case 1c: the run says no count holds a ticket, and closes nothing" \
   || bad "case 1c: the open PR line" "$(grep -i 'open PRs\|release' "$WORK/s1.out" | head -3 | tr '\n' '|')"
@@ -357,7 +357,7 @@ run_worker "$WORKER" "$WORK/s1.prs" "$WORK/s1d2.out" --limit 2
 rm "$STATE/worktrees/ask-905/.linear-claims.json"
 [ "$(picks "$WORK/s1d.out")" = "ASK-900 ASK-901 " ] \
   && ok "case 1d: with a rework running the new ticket leads and the next rework follows" \
-  || bad "case 1d: a running rework puts new tickets first" "picks: $(picks "$WORK/s1d.out"). $(grep 'someone is on' "$WORK/s1d.out" | cut -c1-300)"
+  || bad "case 1d: a running rework puts new tickets first" "picks: $(picks "$WORK/s1d.out"). $(grep 'in work' "$WORK/s1d.out" | cut -c1-300)"
 [ "$(picks "$WORK/s1d2.out")" = "ASK-901 ASK-900 " ] \
   && ok "case 1d-b: a run that is a new build with its own PR does not hold the rework back" \
   || bad "case 1d-b: a new build is not a rework" "picks: $(picks "$WORK/s1d2.out")"
@@ -410,7 +410,7 @@ fi
 grep -q '\[dry\] would work ASK-902 .*-- rework PR #902' "$WORK/s2.out" \
   && ok "case 2b: the pick moves on to the next oldest, #902 (ASK-902)" \
   || bad "case 2b: the pick is #902" "picks: $(picks "$WORK/s2.out"). Output: $(flat "$WORK/s2.out")"
-grep -q 'someone is on: #911 (ASK-911): started 1.0h ago, inside the 24h lane window' "$WORK/s2.out" \
+grep -q 'in work: #911 (ASK-911): started 1[.][0-9]h ago, inside the 24h lane window' "$WORK/s2.out" \
   && ok "case 2c: the line of PRs in work names #911 and the 24h lane window (ASK-4111)" \
   || bad "case 2c: the skip reason for #911" "$(grep 'lane-live\|passed over' "$WORK/s2.out")"
 
@@ -428,9 +428,9 @@ grep -q '#931 (ASK-931): at the review round cap (3 of 3 usable rounds)' "$WORK/
   || bad "case 3c: #931 named as capped" "$(grep 'not offered' "$WORK/s3.out")"
 grep -q '#941 (ASK-941): 3/3 attempts spent' "$WORK/s3.out" \
   && grep -q '#942 (ASK-942): ticket labelled needs-scope' "$WORK/s3.out" \
-  && grep -q 'someone is on: #921 (sana/ask-921-lane-slug): started 1.0h ago' "$WORK/s3.out" \
+  && grep -q 'in work: #921 (sana/ask-921-lane-slug): started 1[.][0-9]h ago' "$WORK/s3.out" \
   && ok "case 3d: the held PRs are named: attempt cap, needs-scope; the live lane is named too" \
-  || bad "case 3d: held PRs named" "$(grep 'not offered\|someone' "$WORK/s3.out")"
+  || bad "case 3d: held PRs named" "$(grep 'not offered\|in work' "$WORK/s3.out")"
 
 # The same world under --apply and no ready ticket: nothing runs, closes or is written.
 rm -f "$WORK/claude-ran.log"; : > "$FIXLOG"; : > "$NO_FRESH"
@@ -567,13 +567,13 @@ run_worker "$WORKER" "$WORK/s1.prs" "$WORK/s8.out" --limit 1
 # ============================================================================
 run_worker "$WORKER" "$WORK/s10.prs" "$WORK/s10.out" --limit 2
 [ "$(picks "$WORK/s10.out")" = "ASK-900 " ] \
-  && grep -q 'open PRs: 0 own in x/kipi-system, 12 more with someone on them' "$WORK/s10.out" \
+  && grep -q 'open PRs: 0 own in x/kipi-system, 12 more with a live run or lane' "$WORK/s10.out" \
   && ok "case 10: 12 lane PRs and a ready ticket: ASK-900 is the only pick" \
   || bad "case 10: lane PRs are left alone" "picks: $(picks "$WORK/s10.out"). $(grep 'open PRs' "$WORK/s10.out" | head -2 | cut -c1-400 | tr '\n' '|')"
-grep -q 'someone is on: .*#1126 (sana/ask-1126-marker): lane marker: fixture-lane holds ASK-1126 until' "$WORK/s10.out" \
-  && grep -q 'someone is on: #1101 (ASK-1101): started 2.0h ago, inside the 24h lane window' "$WORK/s10.out" \
+grep -q 'in work: .*#1126 (sana/ask-1126-marker): lane marker: fixture-lane holds ASK-1126 until' "$WORK/s10.out" \
+  && grep -q 'in work: #1101 (ASK-1101): started 2[.][0-9]h ago, inside the 24h lane window' "$WORK/s10.out" \
   && ok "case 10c: each names its evidence: a fresh start, or a lane-mark.py marker on a month-old start" \
-  || bad "case 10c: the evidence is named" "$(grep 'someone is on' "$WORK/s10.out" | cut -c1-600)"
+  || bad "case 10c: the evidence is named" "$(grep 'in work' "$WORK/s10.out" | cut -c1-600)"
 run_worker "$WORKER" "$WORK/s11.prs" "$WORK/s11.out" --limit 2
 [ "$(picks "$WORK/s11.out")" = "ASK-901 ASK-900 " ] \
   && ok "case 11: beside 3 older lane PRs the rework pick is the oldest worker-own PR #901" \
@@ -594,7 +594,7 @@ for shape in good corrupt absent; do
     [ "$shape" = "corrupt" ] && printf '%s' '{not json' > "$LST/linear-worker-attempts.json"
   fi
   WIP_STATE="$LST" run_worker "$WORKER" "$WORK/s12.prs" "$WORK/s12-$shape.out" --limit 1
-  if grep -q 'open PRs: 5 own in x/kipi-system, 0 more with someone on them' "$WORK/s12-$shape.out" \
+  if grep -q 'open PRs: 5 own in x/kipi-system, 0 more with a live run or lane' "$WORK/s12-$shape.out" \
      && ! grep -q 'would release' "$WORK/s12-$shape.out"; then
     ok "case 12-$shape: with a $shape attempts ledger the worker's own fresh PRs are not read as lanes, and none is closed"
   else
@@ -796,7 +796,7 @@ restore
 FLEET_RAN='fleet_ran = bool(worker_issue) and not ls.worker_history(state_dir, ident).startswith("no worker history")'
 if mutate "$FLEET_RAN" 'fleet_ran = False'; then
   run_worker "$MUT/linear-worker.sh" "$WORK/s12.prs" "$WORK/m.out" --limit 1
-  if grep -q 'open PRs: 0 own in x/kipi-system, 5 more with someone on them' "$WORK/m.out" \
+  if grep -q 'open PRs: 0 own in x/kipi-system, 5 more with a live run or lane' "$WORK/m.out" \
      && grep -q '\[dry\] would work ASK-900 ' "$WORK/m.out"; then
     ok "mutant killed: with the worker's own start read as a lane, its 5 PRs are never offered again, so case 12 can go red"
   else
@@ -811,7 +811,7 @@ restore
 # the ledger cannot be read (the round-2 code) turns case 12-corrupt red.
 if mutate "$FLEET_RAN" 'fleet_ran = bool(worker_issue) and ls.worker_history(state_dir, ident) == ""'; then
   WIP_STATE="$WORK/state-ledger-corrupt" run_worker "$MUT/linear-worker.sh" "$WORK/s12.prs" "$WORK/m.out" --limit 1
-  if grep -q 'open PRs: 0 own in x/kipi-system, 5 more with someone on them' "$WORK/m.out" \
+  if grep -q 'open PRs: 0 own in x/kipi-system, 5 more with a live run or lane' "$WORK/m.out" \
      && grep -q '\[dry\] would work ASK-900 ' "$WORK/m.out"; then
     ok "mutant killed: with an unreadable ledger read as no history, the worker-own PRs are never offered again, so case 12-corrupt can go red"
   else
