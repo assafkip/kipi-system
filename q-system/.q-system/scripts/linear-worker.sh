@@ -4212,6 +4212,11 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     fi
   fi
 
+  # Every round, because a kept tree may just have moved onto a pull request
+  # that adds a picture.
+  _lean_out="$(bash "$SCRIPT_DIR/lean-tree.sh" "$TREE" 2>&1)" || true
+  [ -z "$_lean_out" ] || say "$ISSUE: $_lean_out"
+
   # 3b. THE GUARD SET, decided on the tree the agent will actually run in
   # (ASK-3529). A target that is not an instance carries no .claude/settings.json,
   # so its agent used to run with none of the skeleton's guards. The set comes

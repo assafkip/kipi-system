@@ -63,6 +63,7 @@ class Base(unittest.TestCase):
         self.round.mkdir(parents=True)
         self.page = self.round / "Pair-laptop.html"
         self.page.write_text(PAGE)
+        (self.round / "Pair-laptop.png").write_bytes(b"png")
         self.write_cfg()
         rd = self.round
         (rd / "brief.md").write_text("# Brief\n\n" + OWNER + "\n")
@@ -262,6 +263,13 @@ class GapExitCodes(Base):
     def test_the_REAL_gap_producer_exits_3_with_no_url_base(self):
         r = subprocess.run([sys.executable, str(REAL_GAP), str(self.round)], capture_output=True, text=True, env=clean())
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+
+    def test_the_REAL_gap_producer_exits_3_when_a_page_has_no_screenshot(self):
+        (self.round / "Pair-laptop.png").unlink()
+        r = subprocess.run([sys.executable, str(REAL_GAP), str(self.round)], capture_output=True, text=True, env=clean())
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn(str(self.round / "Pair-laptop.png"), r.stderr)
+        self.assertIn("git sparse-checkout disable", r.stderr)
 
 
 class _Serve:

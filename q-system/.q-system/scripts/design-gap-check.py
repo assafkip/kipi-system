@@ -396,6 +396,13 @@ def report(round_dir: Path, url_base: str, refs: Path, write: bool) -> int:
     if not names:
         print(f"could not measure: no pages in {round_dir}", file=sys.stderr)
         return COULD_NOT_MEASURE
+    absent = [name for name in names if not (round_dir / f"{Path(name).stem}.png").is_file()]
+    if absent:
+        missing = round_dir / f"{Path(absent[0]).stem}.png"
+        print(f"could not measure: {missing} is missing ({len(absent)} of {len(names)} screenshots). "
+              "If this copy leaves pictures out, bring them back with: git sparse-checkout disable. "
+              "Otherwise run the round's shoot.py.", file=sys.stderr)
+        return COULD_NOT_MEASURE
     if not url_base:
         print("could not measure: no --url-base. The round has to be SERVED to be measured; "
               "design-chain-gate.py seal serves it on a port of its own.", file=sys.stderr)
