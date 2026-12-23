@@ -458,21 +458,24 @@ def test_verify_staged_really_runs_lean_tree(tmp_path):
     assert "lean-tree: left out" in r.stdout
 
 
-# Third copy of the same defect, rca-snapshot-assumes-full-tree-2026-12-23.
-def snapshot_builders_without_sparse(files):
+# Fourth copy of the same defect, rca-snapshot-assumes-full-tree-2026-12-23.
+def index_writers_without_sparse(files):
     bad = []
     for name, text in files:
         lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
         sets_index = any("GIT_INDEX_FILE=" in line or '"GIT_INDEX_FILE":' in line
                          or '["GIT_INDEX_FILE"] =' in line for line in lines)
-        if not sets_index:
+        if sets_index and any('"add", "-A"' in line and "--sparse" not in line
+                              for line in lines):
+            bad.append(name)
             continue
-        if any('"add", "-A"' in line and "--sparse" not in line for line in lines):
+        if name.startswith("q-system/hooks/") and any(
+                '"git", "add"' in line and "--sparse" not in line for line in lines):
             bad.append(name)
     return bad
 
 
-def test_every_snapshot_builder_reads_hidden_paths():
+def test_every_index_writer_reads_hidden_paths():
     root = Path(__file__).resolve().parents[3]
     tracked = run(["git", "ls-files", "*.py"], cwd=root).stdout.splitlines()
     files = []
@@ -482,7 +485,7 @@ def test_every_snapshot_builder_reads_hidden_paths():
                 or "/test/" in wrapped or "/tests/" in wrapped):
             continue
         files.append((name, (root / name).read_text()))
-    assert snapshot_builders_without_sparse(files) == []
+    assert index_writers_without_sparse(files) == []
     looked = [name for name, _ in files]
     assert "q-system/hooks/auto-commit.py" in looked
     assert "q-system/.q-system/scripts/worktree-reaper.py" in looked
@@ -500,7 +503,15 @@ def test_snapshot_builder_check_names_a_bad_file():
         "env = dict(os.environ, GIT_INDEX_FILE='/tmp/index')\n"
         "subprocess.run([\"git\", \"add\", \"-A\", \"--sparse\"], env=env)\n"
     )
-    assert snapshot_builders_without_sparse([("bad.py", bad), ("good.py", good)]) == ["bad.py"]
+    hook_bad = 'run(["git", "add", "--"] + files)\n'
+    hook_good = 'run(["git", "add", "--sparse", "--"] + files)\n'
+    assert index_writers_without_sparse([
+        ("bad.py", bad),
+        ("good.py", good),
+        ("q-system/hooks/bad.py", hook_bad),
+        ("q-system/hooks/good.py", hook_good),
+        ("scripts/other.py", hook_bad),
+    ]) == ["bad.py", "q-system/hooks/bad.py"]
 
 
 def test_failed_temp_write_is_not_an_empty_rule(repo, tmp_path):

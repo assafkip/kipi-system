@@ -703,7 +703,10 @@ def commit_group(commit_type, message, files):
         report_commit_refusal(f"{commit_type}: {message}", files,
                               "could not read the index before staging", "", True)
         return False
-    r = run(["git", "add", "--"] + files)
+    # In a lean tree (lean-tree.sh) git refuses the whole group when one file
+    # sits on a hidden path, so the turn's visible work was not committed either
+    # (PR 1524, second seat). In a full tree the flag changes nothing.
+    r = run(["git", "add", "--sparse", "--"] + files)
     if r.returncode != 0:
         restored, err = restore_index(files, before)
         report_commit_refusal(f"{commit_type}: {message}", files,

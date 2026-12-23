@@ -310,5 +310,57 @@ class PausedMerge(unittest.TestCase):
         self.assertNotEqual(self._head(), before, "control: a normal edit must still be committed")
 
 
+class LeanTreeCommit(unittest.TestCase):
+    def setUp(self):
+        self.repo = tempfile.mkdtemp(prefix="auto-commit-lean-tree-")
+        self.addCleanup(shutil.rmtree, self.repo, True)
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.email", "t@t.t")
+        git(self.repo, "config", "user.name", "test")
+        git(self.repo, "config", "commit.gpgsign", "false")
+        self.handoff = os.path.join(self.repo, "q-system", "memory", "last-handoff.md")
+        self.pics = os.path.join(self.repo, "q-system", "memory", "pics")
+        self._write("q-system/memory/last-handoff.md", b"base\n")
+        self._write("q-system/memory/pics/old.png", b"old")
+        self._write("q-system/memory/pics/other.png", b"other")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "base")
+        git(self.repo, "sparse-checkout", "set", "--no-cone", "/*",
+            "!q-system/memory/pics/*.png")
+        self.assertFalse(os.path.exists(os.path.join(self.pics, "old.png")))
+
+    def _write(self, rel, data):
+        path = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(data)
+
+    def test_a_new_hidden_file_does_not_stop_the_turn(self):
+        self._write("q-system/memory/last-handoff.md", b"new handoff\n")
+        self._write("q-system/memory/pics/new.png", b"new picture\n")
+        r = run_hook(self.repo)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("REFUSED", r.stdout + r.stderr)
+        self.assertEqual(git(self.repo, "show", "HEAD:q-system/memory/pics/new.png").stdout,
+                         "new picture\n")
+        self.assertEqual(git(self.repo, "show",
+                             "HEAD:q-system/memory/last-handoff.md").stdout,
+                         "new handoff\n")
+        names = git(self.repo, "ls-tree", "-r", "--name-only", "HEAD").stdout.split()
+        self.assertIn("q-system/memory/pics/old.png", names)
+        self.assertIn("q-system/memory/pics/other.png", names)
+
+    def test_an_edited_hidden_file_is_committed(self):
+        self._write("q-system/memory/pics/old.png", b"edited hidden\n")
+        r = run_hook(self.repo)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("REFUSED", r.stdout + r.stderr)
+        self.assertEqual(git(self.repo, "show",
+                             "HEAD:q-system/memory/pics/old.png").stdout,
+                         "edited hidden\n")
+        self.assertEqual(git(self.repo, "show",
+                             "HEAD:q-system/memory/pics/other.png").stdout, "other")
+
+
 if __name__ == "__main__":
     unittest.main()

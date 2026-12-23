@@ -66,6 +66,23 @@ The reviewer tried the fix by hand in the same conflicted tree and got the edit,
 
 The shipped fix gets a test for each of the two cases, seen red on the old line first. The results are in the pull request.
 
+## Fourth place, found by the second seat of PR 1524
+
+`auto-commit.py` `commit_group` runs `git add -- <files>`. In a lean tree git refuses the whole group when one file sits on a hidden path, so the visible work of that turn was not committed either, and Sana got a page that named no file. The bytes stay on disk and the worker's own commit takes them.
+
+My first search asked for `add -A` and for `GIT_INDEX_FILE`. The defect is wider than that: any code that adds a turn's files and assumes a full tree. The second search took every `git add`, `update-index` and `read-tree` in every tracked script outside tests, 58 lines:
+
+| Group | In a lean tree |
+|---|---|
+| auto-commit.py `commit_group` | wrong, fixed here |
+| auto-commit.py `restore_index`, fleet-unblock.py, kipi-update.sh with `--index-info` or `--cacheinfo` | right: named entries go straight to the index |
+| linear-worker.sh, issue_runner.py, `preserve_paused_turn` | right: `--sparse` |
+| converge.sh, lessons-daily.sh, plugin-bump-at-merge.py, plugin-version-bump-check.py, pr-restack.py | they add receipts, lessons and manifests; a skip rule names pictures |
+| kipi-update.sh, kipi-migrate.py, kipi-new-instance.sh, fleet-unblock.py, voiceloop migration | they work in a primary checkout, and lean-tree.sh marks linked trees only |
+| fleet-reach-audit.py, remote-coverage-check.py, build-template-repo.sh, old probe scripts | they add in a repository they made themselves |
+
+The guard test now names every Python hook under q-system/hooks/ that adds without `--sparse`, because a hook runs in whatever tree the session stands in. It does not read shell files.
+
 ## Contributing factors
 
 - The reaper's comment explains the trap well, and it sits in the one file that no longer needs it.
@@ -81,9 +98,11 @@ The shipped fix gets a test for each of the two cases, seen red on the old line 
 
 - [ ] Fix `preserve_paused_turn`, with one test for an edited and one for a new left-out file. owner: sana, type: code
 - [ ] Test that names a snapshot builder without `--sparse`, with a made-up bad file as its own negative case. owner: sana, type: test
+- [ ] `commit_group` adds with `--sparse`, with a test for a new and one for an edited left-out file, and the guard test covers the hooks. owner: sana, type: code
 - [ ] Bring the fixed hook to the consulting repository with the next `kipi update`, together with lean-tree.sh. owner: sana, type: process
 
 ## Lessons
 
 - When a defect sits in a way of doing something, search for every other place that does it before closing the first fix.
+- Search for the assumption, not for the spelling of the line that broke. The first search looked for `add -A` and missed `add --`.
 - A sparse tree is a normal tree here now. Code that reads a working tree through an index of its own copies that tree's index first.
