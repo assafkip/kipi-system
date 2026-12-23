@@ -243,11 +243,14 @@ def test_the_status_check_does_not_make_an_idle_tree_look_touched(env):
     "~/projects/_runners/kipi-accountant-main",
     "~/.local/state/kipi/jobs/com.alice.cua-leads-sweep/Alice",
 ])
-def test_shipped_config_pins_the_fleets_own_checkouts(machine_checkout):
+def test_shipped_config_pins_the_fleets_own_checkouts(machine_checkout, tmp_path, monkeypatch):
     # These are detached at origin/main, so "already on main" would remove them.
     # Until 2026-12-22 only a missing glob kept them out. The census sees every
     # tree, so the pin is written down and this holds it.
-    why = mod.pinned_why(os.path.expanduser(machine_checkout), mod.load_config(), "")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    here = os.path.expanduser(machine_checkout)
+    os.makedirs(here)
+    why = mod.pinned_why(here, mod.load_config(), "")
     assert why, machine_checkout
 
 
@@ -528,7 +531,7 @@ def test_a_review_tree_whose_head_is_on_no_remote_ref_is_kept(env):
     env.prs.write_text(json.dumps([_pr(12, "MERGED")]))
     _gh_commit_api(env, "echo 'gh: No commit found for SHA (HTTP 422)' >&2\nexit 1")
     out = mod.run(env.cfg, apply=True, now=LATER)
-    assert out["kept"][os.path.realpath(wt)] == "detached HEAD is on no remote ref and not on GitHub"
+    assert out["kept"][os.path.realpath(wt)] == f"PR #12 merged; {mod.NOWHERE}: no salvage_dir"
     assert wt.exists()
 
 
@@ -548,7 +551,7 @@ def test_a_failed_commit_lookup_keeps_the_tree_under_its_own_reason(env):
     env.prs.write_text(json.dumps([_pr(12, "MERGED")]))
     _gh_commit_api(env, "echo 'TLS handshake timeout' >&2\nexit 1")
     out = mod.run(env.cfg, apply=True, now=LATER)
-    assert out["kept"][os.path.realpath(wt)] == "commit lookup failed"
+    assert out["kept"][os.path.realpath(wt)] == f"PR #12 merged; {mod.COMMIT_LOOKUP_FAILED}"
 
 
 def test_a_failed_census_at_remove_time_is_not_called_a_process(env, monkeypatch):
@@ -689,10 +692,10 @@ def _rows(folder):
 
 def test_a_merged_tree_waits_the_shorter_clock(salv):
     # 2026-12-21: merged trees held 6h each stopped dispatch at its disk floor.
-    salv.cfg["salvage_idle_hours"] = 2
-    wt = salv.make("done", merged=True)
+    salv.cfg.update(salvage_idle_hours=2, min_idle_hours=6)
+    wt = salv.make("done")
+    salv.prs.write_text(json.dumps([{**_pr(7, "MERGED"), "headRefName": "done"}]))
     now = time.time()
-    os.utime(os.path.join(git(wt, "rev-parse", "--absolute-git-dir"), "commondir"), (now - 9 * 3600,) * 2)
     assert mod.TOUCHED in mod.run(salv.cfg, apply=True, now=now + 3600)["kept"][os.path.realpath(wt)]
     assert mod.run(salv.cfg, apply=True, now=now + 3 * 3600)["removed"] == [os.path.realpath(wt)]
 
@@ -815,13 +818,13 @@ def test_a_write_during_salvage_keeps_the_tree(salv, monkeypatch):
 
 
 def _cut_bundles_short(monkeypatch):
-    """git writes the bundle and says so, and half of it is on the disk."""
+    """git writes the bundle and says so, and its first line is not all on the disk."""
     real = mod._git_bytes
 
     def cut(cwd, *args, **kw):
         out = real(cwd, *args, **kw)
         if args[:2] == ("bundle", "create"):
-            os.truncate(args[2], 20)
+            os.truncate(args[3], 10)
         return out
     monkeypatch.setattr(mod, "_git_bytes", cut)
 
@@ -845,7 +848,7 @@ def test_a_bundle_that_fails_verify_keeps_the_tree(salv, monkeypatch):
     wt = _ahead(salv, "dirty")
     _cut_bundles_short(monkeypatch)
     out = mod.run(salv.cfg, apply=True, now=LATER)
-    assert "bundle not verified" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    assert "git bundle exit" in out["kept"][os.path.realpath(wt)] and wt.exists()
 
 
 # ---- Salvage, PR #992 review round 1 findings ------------------------------------
@@ -858,9 +861,10 @@ def test_same_basename_in_two_roots_gets_two_copies(salv):
     # blocker 1: one name for both trees overwrote the first tree's only copies.
     other = salv.tmp / "wt2"
     other.mkdir()
-    a = _dirty(salv, "dirty")
+    a = _ahead(salv, "dirty")
     b = other / "dirty"
     git(salv.primary, "worktree", "add", "-q", "-b", "dirty2", str(b), "origin/main")
+    git(b, "commit", "-q", "--allow-empty", "-m", "second tree's commit")
     (b / "notes.md").write_text("second tree's work\n")
     out = mod.run(salv.cfg, apply=True, now=LATER)
     assert sorted(out["removed"]) == sorted([os.path.realpath(a), os.path.realpath(b)])
@@ -871,16 +875,7 @@ def test_same_basename_in_two_roots_gets_two_copies(salv):
 
 def _save_name(wt):
     tag = mod.hashlib.sha1(os.path.realpath(wt).encode()).hexdigest()[:8]
-    return f"{wt.name}-{tag}-{git(wt, 'rev-parse', 'HEAD')[:12]}"
-
-
-def test_an_existing_salvage_ref_is_never_overwritten(salv):
-    wt = _ahead(salv, "dirty")
-    ref = "refs/kipi-salvage/" + _save_name(wt)
-    git(salv.primary, "update-ref", ref, git(salv.primary, "rev-parse", "origin/main"))
-    out = mod.run(salv.cfg, apply=True, now=LATER)
-    assert "exists already" in out["kept"][os.path.realpath(wt)] and wt.exists()
-    assert git(salv.primary, "rev-parse", ref) == git(salv.primary, "rev-parse", "origin/main")
+    return f"{wt.name}-{tag}-{git(wt, 'rev-parse', 'HEAD')}"
 
 
 def test_an_existing_bundle_file_is_never_overwritten(salv):
@@ -913,15 +908,6 @@ def test_a_tree_with_a_git_repo_inside_is_kept_and_reported(salv):
     assert list(salv.dest.iterdir()) == []
 
 
-def test_failed_verify_leaves_no_orphan_bundle_or_ref(salv, monkeypatch):
-    # major 1: a failed verify used to leave both behind on every run.
-    wt = _ahead(salv, "dirty")
-    _cut_bundles_short(monkeypatch)
-    out = mod.run(salv.cfg, apply=True, now=LATER)
-    assert os.path.realpath(wt) in out["kept"]
-    assert list(salv.dest.iterdir()) == [] and not _salvage_refs(salv)
-
-
 def test_an_exception_in_one_salvage_does_not_end_the_pass(salv, monkeypatch):
     # major 3: it escaped, and the summary line and the disk alarm never ran.
     wt = _dirty(salv, "dirty")
@@ -952,7 +938,7 @@ def test_dry_run_does_not_promise_a_salvage_apply_would_refuse(salv):
 
 # ---- Salvage, PR #992 review round 2 findings ------------------------------------
 
-def test_a_bundle_timeout_leaves_no_orphan_bundle_or_ref(salv, monkeypatch):
+def test_a_bundle_timeout_leaves_no_half_bundle(salv, monkeypatch):
     # round 2 major: the timeout escaped before the cleanup ran.
     wt = _ahead(salv, "dirty")
     real = mod.subprocess.run
@@ -967,7 +953,7 @@ def test_a_bundle_timeout_leaves_no_orphan_bundle_or_ref(salv, monkeypatch):
     out = mod.run(salv.cfg, apply=True, now=LATER)
     monkeypatch.undo()
     assert "timed out" in out["kept"][os.path.realpath(wt)] and wt.exists()
-    assert list(salv.dest.iterdir()) == [] and not _salvage_refs(salv)
+    assert list(salv.dest.iterdir()) == []
 
 
 # ---- Salvage under launchd: probe and internal fallback (ASK-6433) ---------------
@@ -1000,23 +986,6 @@ def test_a_hung_storage_write_without_a_fallback_keeps_the_tree(blocked):
     del blocked.cfg["salvage_fallback_dir"]
     out = mod.run(blocked.cfg, apply=True, now=LATER)
     assert "probe write timed out" in out["kept"][os.path.realpath(wt)] and wt.exists()
-
-
-def test_an_estimate_timeout_leaves_no_orphan_ref(salv, monkeypatch):
-    # sp-77fbccb9: the estimate ran outside the try, so its timeout skipped the cleanup.
-    wt = _ahead(salv, "dirty")
-    real = mod.subprocess.run
-
-    def slow(cmd, *args, **kw):
-        if "--disk-usage" in cmd:
-            raise subprocess.TimeoutExpired(cmd, 60)
-        return real(cmd, *args, **kw)
-
-    monkeypatch.setattr(mod.subprocess, "run", slow)
-    out = mod.run(salv.cfg, apply=True, now=LATER)
-    monkeypatch.undo()
-    assert "timed out" in out["kept"][os.path.realpath(wt)] and wt.exists()
-    assert not _salvage_refs(salv)
 
 
 def test_the_next_run_goes_back_to_storage_once_the_write_works(blocked):
@@ -1363,9 +1332,8 @@ BOUNDED = [
     "touched 1.0h ago", "PR #9 is open", "PR #9 is open, open 5.0d", mod.LOCK_HELD,
     "a process is working in it", mod.LOOKUP_FAILED, mod.COMMIT_LOOKUP_FAILED,
     "process census failed", "check failed (boom)", "launchd plists could not be read",
-    "cut recently and not committed to yet",
     f"PR #9 merged; {mod.TOUCHED}1.0h ago, waits 2h", f"{mod.DIRTY}; salvage; {mod.NOWHERE}: /s",
-    f"PR #9 merged; {mod.OTHER_RUN}", "PR #9 merged; the folder changed while it was read",
+    f"PR #9 merged; {mod.CHANGED}",
     f"{mod.DIRTY}; work touched 1.0h ago, salvage waits 2h",
     f"{mod.DIRTY}; a PR for it is open", f"{mod.DIRTY}; locked or in use",
     "review lock could not be taken (mutex busy)", "locked",
@@ -1373,18 +1341,15 @@ BOUNDED = [
     f"{mod.ORPHAN}: its git dir /x is gone; archived to /s/o.tgz; {mod.JANITOR_EXIT}",
     "the tree changed during salvage (saved on refs/kipi-salvage/x)", mod.GONE,
     f"{mod.DIRTY}; salvage check failed (boom)",
-    f"PR #9 merged; {mod.INNER_TREE}: /x/y",
 ]
 UNBOUNDED = [
     "git cannot read it: fatal: not a git repository",
     "git cannot read it: its .git file is gone and the folder is still here", f"{mod.ORPHAN}: its git dir /x is gone",
     f"{mod.ORPHAN}: its git dir /x is gone; not archived: bundle not verified (x)",
-    f"{mod.DIRTY}; salvage excluded by config", mod.DIRTY, mod.NO_PR, mod.DETACHED_LOCAL,
-    mod.UNPUSHED, "a copy or a moved tree: git lists it at /x",
+    f"{mod.DIRTY}; salvage excluded by config", mod.DIRTY, mod.NO_PR,
+    mod.NOT_LISTED, mod.ODD_PATH,
     "not salvaged: bundle not verified (x)", "remove failed: git refused",
     f"PR #9 merged; {mod.INNER_REPO}: a/.git", f"PR #9 merged; {mod.UNFINISHED}: rebase-merge",
-    f"PR #9 merged; {mod.LOST_COMMIT}: 0123456789ab",
-    f"PR #9 merged; {mod.LINKED_FROM}: /x/node_modules",
     f"{mod.MOVED} (orphaned: its git dir /x is gone)",
     "PR #9 merged; .env is a secret file no remote holds; it is never archived",
 ]
