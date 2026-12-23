@@ -201,6 +201,17 @@ printf '## VERDICT: APPROVE\n\nFreeform prose, no machine-readable block.\n' > "
   || fail "a review with NO findings block derived a verdict from nothing"
 ok "no findings block yields no derived verdict (the caller falls back to prose)"
 
+# --- 5b. A long list of majors still holds the PR (ASK-7854) -------------------
+# Each step piped the block into `grep -q`, which stops at the first match. Over the pipe
+# buffer the writer then failed and the match was lost: the verdict came out empty, or, with
+# only the first step repaired, APPROVE WITH NITS.
+{ echo "FINDINGS:"; i=0; while [ $i -lt 2000 ]; do i=$((i + 1))
+  echo "major|src/file$i.py:$i|this finding is long enough to fill the buffer|yes"; done
+  echo "END FINDINGS"; } > "$W/many.md"
+GOT="$(verdict_from_findings "$W/many.md")"
+[ "$GOT" = "REQUEST CHANGES" ] || fail "2000 majors derived '$GOT', not REQUEST CHANGES"
+ok "2000 majors derive REQUEST CHANGES, the same as one"
+
 # --- 6. STRUCTURAL: exactly one reader in the lib ----------------------------
 # The criterion this whole file exists to hold. Two readers of one input with
 # drifting semantics is the defect class the lib was created to close; it had

@@ -165,7 +165,7 @@ OUT="$(run_worker --limit 99)"
 GOT="$(picks "$OUT")"
 
 # Self-test of the fixture: if gh was never asked, the open-PR case proves nothing.
-if printf '%s\n' "$OUT" | grep -q 'has no GitHub slug'; then
+if grep -q 'has no GitHub slug' <<<"$OUT"; then
   bad "fixture self-test: the repo reads as GitHub, so open PRs are listed" "$(printf '%s\n' "$OUT" | grep 'GitHub slug' | head -1)"
 else
   ok "fixture self-test: the repo reads as GitHub, so open PRs are listed"
@@ -193,7 +193,7 @@ GOT1="$(picks "$(run_worker --limit 1)")"
   && ok "the dispatcher's one pick skips the expired park ahead of it" \
   || bad "the dispatcher's one pick skips the expired park" "got [$GOT1], want [ASK-972 ]"
 
-if printf '%s\n' "$OUT" | grep -q 'worker: 2 issue(s) parked past the review date sort last.*ASK-971 ASK-982'; then
+if grep -q 'worker: 2 issue(s) parked past the review date sort last.*ASK-971 ASK-982' <<<"$OUT"; then
   ok "the run says how many expired parks sort last, and which"
 else
   bad "the run names the expired parks that sort last" "$(printf '%s\n' "$OUT" | grep -i 'park' | head -2)"
@@ -203,7 +203,7 @@ fi
 # major). It sorts after all live work, so its dry pick must report priority 0,
 # or a repo holding only expired parks would win the once-a-day slot.
 OUTP="$(KIPI_PICK_PRIORITY=1 run_worker --limit 1 --issue ASK-971)"
-printf '%s\n' "$OUTP" | grep -qE '\[dry\] pick priority ASK-971 0$' \
+grep -qE '\[dry\] pick priority ASK-971 0$' <<<"$OUTP" \
   && ok "an expired park reports priority 0 to the urgent-slot scan" \
   || bad "an expired park reports priority 0" "$(printf '%s\n' "$OUTP" | grep -E 'pick priority|would work' | head -2)"
 
@@ -212,7 +212,7 @@ printf '%s\n' "$OUTP" | grep -qE '\[dry\] pick priority ASK-971 0$' \
 # expired Urgent park, that scan must report priority 0, or the repo would win the
 # once-a-day slot with a park.
 OUTU="$(FIXTURE_BOARD=urgent-park KIPI_PICK_PRIORITY=1 run_worker_board --limit 1)"
-printf '%s\n' "$OUTU" | grep -qE '\[dry\] pick priority ASK-990 0$' \
+grep -qE '\[dry\] pick priority ASK-990 0$' <<<"$OUTU" \
   && ok "the urgent-slot scan (plain --limit 1) reads an expired Urgent park as priority 0" \
   || bad "the urgent-slot scan reads an expired Urgent park as 0" "$(printf '%s\n' "$OUTU" | grep -E 'pick priority|would work|ready issue' | head -3)"
 # What the copy guarantees, and only that (PR #673 delta, minor): the worker's own
@@ -230,7 +230,7 @@ if cmp -s "$WORKER" "$MUTW/linear-worker.sh"; then
   bad "mutant urgent-park: anchor" "the pick-priority line moved"
 else
   OUTUM="$(FIXTURE_BOARD=urgent-park KIPI_PICK_PRIORITY=1 WORKER="$MUTW/linear-worker.sh" run_worker_board --limit 1)"
-  printf '%s\n' "$OUTUM" | grep -qE '\[dry\] pick priority ASK-990 1$' \
+  grep -qE '\[dry\] pick priority ASK-990 1$' <<<"$OUTUM" \
     && ok "mutant killed: without the park mapping the scan reports the park as Urgent (1), so the check can go red" \
     || bad "mutant urgent-park survived" "$(printf '%s\n' "$OUTUM" | grep -E 'pick priority|would work' | head -2)"
 fi
@@ -239,7 +239,7 @@ fi
 # dispatcher set aside for the day (KIPI_PICK_EXCLUDE) will not be worked this run,
 # so the line must not name it.
 OUT_EX="$(KIPI_PICK_EXCLUDE="ASK-971" run_worker --limit 99)"
-if printf '%s\n' "$OUT_EX" | grep -q 'worker: 1 issue(s) parked past the review date sort last.*ASK-982' \
+if grep -q 'worker: 1 issue(s) parked past the review date sort last.*ASK-982' <<<"$OUT_EX" \
    && ! printf '%s\n' "$OUT_EX" | grep 'parked past the review date' | grep -q 'ASK-971'; then
   ok "a park the dispatcher set aside is not counted among the parks that will be worked"
 else
@@ -251,20 +251,20 @@ fi
 # would name ASK-979, whose open PR keeps E2 off it.
 EXPIRED_LINE='parked past the review date sort last'
 OUT_FAIL="$(FIXTURE_GH_FAIL=1 run_worker --limit 99)"
-if printf '%s\n' "$OUT_FAIL" | grep -q "$EXPIRED_LINE"; then
+if grep -q "$EXPIRED_LINE" <<<"$OUT_FAIL"; then
   bad "a run whose PR list failed does not claim E2 closes anything" "$(printf '%s\n' "$OUT_FAIL" | grep "$EXPIRED_LINE" | head -1)"
 else
   ok "a run whose PR list failed does not claim E2 closes anything"
 fi
 OUT_ISSUE="$(run_worker --limit 1 --issue ASK-971)"
-if printf '%s\n' "$OUT_ISSUE" | grep -q "$EXPIRED_LINE"; then
+if grep -q "$EXPIRED_LINE" <<<"$OUT_ISSUE"; then
   bad "an --issue run does not claim E2 closes anything" "$(printf '%s\n' "$OUT_ISSUE" | grep "$EXPIRED_LINE" | head -1)"
 else
   ok "an --issue run does not claim E2 closes anything"
 fi
 # Self-test: the failed-list run must have reached gh and failed, or the case
 # above passes for the wrong reason.
-printf '%s\n' "$OUT_FAIL" | grep -q 'HTTP 502\|could not list\|gh said\|WIP' \
+grep -q 'HTTP 502\|could not list\|gh said\|WIP' <<<"$OUT_FAIL" \
   && ok "fixture self-test: the failed-list run saw gh fail" \
   || bad "fixture self-test: the failed-list run saw gh fail" "$(printf '%s\n' "$OUT_FAIL" | tail -3 | tr '\n' '|')"
 

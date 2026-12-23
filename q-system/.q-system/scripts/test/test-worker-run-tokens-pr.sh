@@ -71,7 +71,7 @@ grep -q "run-result ASK-2 session=$SID pr=none" "$LOG" \
 # 4. Wiring: primary_run must not write the row itself (that is the bug), and the
 #    flush after step 5 must pass $PR_NUM.
 PRIMARY="$(awk '/^  primary_run\(\) \{/{on=1} on{print} on && /^  \}/{exit}' "$WORKER")"
-if printf '%s' "$PRIMARY" | grep -q 'record_run_tokens'; then
+if grep -q 'record_run_tokens' <<<"$PRIMARY"; then
   bad "primary_run still writes the token row before the PR is known"
 elif [ -z "$PRIMARY" ]; then
   bad "could not lift primary_run from the worker"

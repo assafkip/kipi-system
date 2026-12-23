@@ -118,7 +118,7 @@ SLUGS="$(awk -F'\t' '$2 ~ /pr list/ {print $1}' "$GH_LOG" | sort -u)"
   || fail "converge made NO 'gh pr list' call (rc=$RC). The reproducer never reached pr_for_branch. Output:
 $(tail -15 "$WORK/run.out")"
 
-if printf '%s\n' "$SLUGS" | grep -qx "$HOME_SLUG"; then
+if grep -qx "$HOME_SLUG" <<<"$SLUGS"; then
   fail "CROSS-REPO LEAK at converge.sh:68 -- pr_for_branch resolved to the HOME repo ($HOME_SLUG) while the work is in $TARGET_SLUG.
       This is why converge finds no PR after the worker opens one in the target.
       gh calls:

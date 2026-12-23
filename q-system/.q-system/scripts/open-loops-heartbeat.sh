@@ -65,7 +65,7 @@ FLEET_CLAUDE="${KIPI_FLEET_CLAUDE:-$HB_DIR/fleet-claude.sh}"
 # so it halts the sweep once instead of filing one failure per instance.
 door_refused() {  # door_refused <rc> <output> -> 0 when the key door refused the run
   case "$1" in 4|5) ;; *) return 1 ;; esac
-  printf '%s\n' "$2" | grep -q '^fleet_api_key: '
+  grep -q '^fleet_api_key: ' <<<"$2"
 }
 
 log_step() {  # log_step <instance-name> <completed|skipped|failed> [note]

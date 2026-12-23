@@ -53,15 +53,15 @@ git clone -q "$T/src" "$T/root/live"
 # 2. red: scan sees it, --verify fails on the unrewritten mirror
 out="$("$SCRIPT" --clone "file://$T/remote.git" --tokens "$T/tokens" 2>&1)"
 M="$(ls -d "$T"/root/remote-*.git | head -1)"
-echo "$out" | grep -q "token#1 commits_with_blob=[1-9]" && ok "scan counts the token commits" || bad "scan missed: $out"
-echo "$out" | grep -q -F "$TOK" && bad "scan output printed the token" || ok "scan output never prints the token"
+grep -q "token#1 commits_with_blob=[1-9]" <<<"$out" && ok "scan counts the token commits" || bad "scan missed: $out"
+grep -q -F "$TOK" <<<"$out" && bad "scan output printed the token" || ok "scan output never prints the token"
 "$SCRIPT" --mirror "$M" --tokens "$T/tokens" --verify >/dev/null 2>&1
 [ $? -eq 1 ] && ok "red: --verify fails before the rewrite" || bad "--verify passed on an unrewritten mirror"
 
 # 3. green: rewrite verifies, prints no token, pushes nothing
 out="$("$SCRIPT" --mirror "$M" --tokens "$T/tokens" --rewrite 2>&1)"; rc=$?
-[ $rc -eq 0 ] && echo "$out" | grep -q "REWRITE VERIFIED" && ok "rewrite verified" || bad "rewrite rc=$rc: $out"
-echo "$out" | grep -q -F "$TOK" && bad "rewrite output printed the token" || ok "rewrite output never prints the token"
+[ $rc -eq 0 ] && grep -q "REWRITE VERIFIED" <<<"$out" && ok "rewrite verified" || bad "rewrite rc=$rc: $out"
+grep -q -F "$TOK" <<<"$out" && bad "rewrite output printed the token" || ok "rewrite output never prints the token"
 "$SCRIPT" --mirror "$M" --tokens "$T/tokens" --verify >/dev/null 2>&1
 [ $? -eq 0 ] && ok "green: --verify passes after the rewrite" || bad "--verify fails after rewrite"
 [ "$(git -C "$M" log --all -p | grep -c -i -w -F "$TOK")" = 0 ] && ok "log --all -p has 0 token lines, any case" || bad "token left in log -p"
@@ -125,7 +125,7 @@ for r in merge under binary; do
       || bad "binary: rc=$rc with the token left in a binary blob"
     continue
   fi
-  [ $rc -eq 0 ] && echo "$out" | grep -q "REWRITE VERIFIED" && ok "$r: rewrite verified" || bad "$r: rewrite rc=$rc: $(echo "$out" | tail -3)"
+  [ $rc -eq 0 ] && grep -q "REWRITE VERIFIED" <<<"$out" && ok "$r: rewrite verified" || bad "$r: rewrite rc=$rc: $(echo "$out" | tail -3)"
   [ -z "$(git -C "$Mh" rev-list --all --objects | cut -d' ' -f1 | git -C "$Mh" cat-file --batch | grep -a -i -F "$TOK")" ] \
     && ok "$r: no reachable object holds the token" || bad "$r: token still in a reachable object"
 done

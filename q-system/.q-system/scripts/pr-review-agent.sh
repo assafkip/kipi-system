@@ -2078,6 +2078,11 @@ light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it 
     ""|"APPROVE"|"APPROVE WITH NITS") ;;
     *) echo "the last review said $prev; a full review checks it was answered"; return ;;
   esac
+  # PAST THE CAP ONLY A MODEL READ APPROVES (ASK-3829). The cap confirm let a run past the cap to
+  # buy one delta read, and a PR that had shrunk to size S got a green here with no read and no
+  # round spent, on every later push too. The count and not CAP_CONFIRM: a ladder raise passes
+  # the cap too. And 3 and not MAX_ROUNDS: the raise lifts that one above the count.
+  [ "$PRIOR_ROUNDS" -lt 3 ] || { echo "$PRIOR_ROUNDS model rounds already used; past the cap only a model read approves"; return; }
   local bn base sz rt cw
   cw="$(carry_lane_why)"
   case "$cw" in LIGHT:*|"a carry, but "*) echo "$cw"; return ;; esac

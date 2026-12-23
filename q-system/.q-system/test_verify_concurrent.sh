@@ -169,13 +169,13 @@ OUT="$( cd "$D/wt-1" && PATH="$D/stub:$PATH" \
         bash q-system/.q-system/verify.sh --staged 2>&1 )"
 RCC=$?
 check "forced worktree clash: exit 75, not 1" 75 "$RCC"
-if printf '%s' "$OUT" | grep -q 'COLLISION, not a failed check'; then
+if grep -q 'COLLISION, not a failed check' <<<"$OUT"; then
   check "forced worktree clash: named a collision" 0 0
 else
   printf '%s\n' "$OUT" | sed 's/^/    /'
   check "forced worktree clash: named a collision" 0 1
 fi
-if printf '%s' "$OUT" | grep -q 'NOTHING WAS CHECKED'; then
+if grep -q 'NOTHING WAS CHECKED' <<<"$OUT"; then
   check "forced worktree clash: says no verdict reached" 0 0
 else
   check "forced worktree clash: says no verdict reached" 0 1
@@ -219,7 +219,7 @@ git -C "$D" add -A; git -C "$D" commit -qm init
 OUT="$( cd "$D" && bash q-system/.q-system/verify.sh --full 2>&1 )"
 RCJ=$?
 check "repo with no tracked .json: --full exits 0" 0 "$RCJ"
-if printf '%s' "$OUT" | grep -q '^verify.sh ok'; then
+if grep -q '^verify.sh ok' <<<"$OUT"; then
   check "repo with no tracked .json: reached its summary" 0 0
 else
   printf '%s\n' "$OUT" | sed 's/^/    /'

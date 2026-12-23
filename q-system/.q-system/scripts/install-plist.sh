@@ -221,7 +221,7 @@ PY
   while IFS= read -r _p; do
     [ -e "$_p" ] || continue
     _label="$(basename "$_p" .plist)"
-    if [ "$MODE" = "--pinned" ] && ! printf '%s\n' "$_pinned" | grep -qxF "$_label"; then
+    if [ "$MODE" = "--pinned" ] && ! grep -qxF "$_label" <<<"$_pinned"; then
       continue
     fi
     # RETIREMENT DECLARED IN THE TREE, and this is the signal that travels.
@@ -271,7 +271,7 @@ PY
         _n_skipped=$((_n_skipped + 1))
         continue
       fi
-      if printf '%s\n' "$_disabled" | grep -qxF "$_label"; then
+      if grep -qxF "$_label" <<<"$_disabled"; then
         echo "  skipped (disabled): $_label"
         _n_skipped=$((_n_skipped + 1))
         continue

@@ -23,7 +23,7 @@ else
   LEAK_RC=$?
 fi
 printf '%s\n' "$LEAK_OUT"
-if ! printf '%s' "$LEAK_OUT" | grep -q "^propagation leak gate: "; then
+if ! grep -q "^propagation leak gate: " <<<"$LEAK_OUT"; then
   echo "ABORT: the propagation leak gate did not report a verdict"
   exit 1
 fi

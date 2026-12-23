@@ -253,9 +253,10 @@ def worker_refusal_scan(path: Path, at: datetime | None = None) -> tuple[dict, d
     at = at or now()
     cutoff = at - timedelta(hours=FLEET_WINDOW_HOURS)
     try:
-        lines = Path(path).read_text(errors="replace").splitlines()
+        # One line in memory at a time (ASK-7562): read whole, a 191 MB log took 1.9 GB.
+        lines = (l for raw in open(path, errors="replace") for l in raw.splitlines())
     except OSError:
-        return {}, {}, None     # None: unread, so no fleet hold is released on it
+        return {}, {}, None    # None: unread, so no fleet hold is released on it
     latest: dict = {}
     counts: dict = {}
     tests: dict = {}

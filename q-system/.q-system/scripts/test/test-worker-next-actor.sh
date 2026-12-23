@@ -177,8 +177,8 @@ if [ "$MODE" = new ]; then
     bad "next_actor runs before the dry pick line" "call=${CALL:-none} dry=${DRY:-none}"
   fi
   BLOCK="$(awk '/^  NEXT_ACTOR="\$\(next_actor/ {on=1} on {print} on && /^  esac$/ {exit}' "$WORKER")"
-  printf '%s\n' "$BLOCK" | grep -qxF '    worker|worker-resume|reviewer|handoff) ;;' \
-    && printf '%s\n' "$BLOCK" | grep -q 'continue ;;' \
+  grep -qxF '    worker|worker-resume|reviewer|handoff) ;;' <<<"$BLOCK" \
+    && grep -q 'continue ;;' <<<"$BLOCK" \
     && ok "only worker and reviewer pass; every other actor is said and skipped" \
     || bad "the call site passes only worker and reviewer" "$BLOCK"
   # worker-resume is only true if the tree really starts from the branch. This pins
@@ -187,7 +187,7 @@ if [ "$MODE" = new ]; then
   RES="$(grep -nF '"${NEXT_ACTOR%%|*}" = "worker-resume"' "$WORKER" | head -1 | cut -d: -f1)"
   CUT="$(grep -n 'worktree add -q -B "$BRANCH" "$TREE" "$BASE"' "$WORKER" | head -1 | cut -d: -f1)"
   BLK="$(awk '/"\$\{NEXT_ACTOR%%\|\*\}" = "worker-resume"/ {on=1} on {print} on && /^  fi$/ {exit}' "$WORKER")"
-  if [ -n "$RES" ] && [ -n "$CUT" ] && [ "$RES" -lt "$CUT" ] && printf '%s\n' "$BLK" | grep -qxF '    BASE="origin/$BRANCH"'; then
+  if [ -n "$RES" ] && [ -n "$CUT" ] && [ "$RES" -lt "$CUT" ] && grep -qxF '    BASE="origin/$BRANCH"' <<<"$BLK"; then
     ok "worker-resume sets BASE to origin/<branch> before the worktree is cut (line $RES < $CUT)"
   else
     bad "worker-resume starts the tree from the branch" "resume=${RES:-none} cut=${CUT:-none}"

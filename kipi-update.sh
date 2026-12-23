@@ -1347,7 +1347,7 @@ else
   LEAK_RC=$?
 fi
 printf '%s\n' "$LEAK_OUT"
-if ! printf '%s' "$LEAK_OUT" | grep -q "^propagation leak gate: "; then
+if ! grep -q "^propagation leak gate: " <<<"$LEAK_OUT"; then
   echo ""
   echo "ABORT: the propagation leak gate did not report a verdict."
   echo "It exists but did not run as a gate. Restore it or revert; do not"
@@ -1552,7 +1552,7 @@ printf '%s\n' "$REPLICA_OUT"
 # valid program that exits 0 with no output, and a truncated write is likelier
 # than a deletion. The verdict line is printed on every outcome INCLUDING the
 # refusals, so its absence means the gate did not run at all.
-if ! printf '%s' "$REPLICA_OUT" | grep -q "^fleet replica divergence: "; then
+if ! grep -q "^fleet replica divergence: " <<<"$REPLICA_OUT"; then
   echo ""
   echo "ABORT: the fleet replica divergence gate did not report a verdict."
   echo "It exists but did not run as a gate. Restore it or revert; do not"
@@ -2264,8 +2264,7 @@ stage_config_sync() {
         # matches its --exclude patterns against. Matching the repo-relative path
         # would let a `.env` anywhere above the plugin root change the answer.
         case "${source#"$SKELETON_PLUGIN_ROOT/$plugin_name/"}" in
-          *) printf '%s' "${source#"$SKELETON_PLUGIN_ROOT/$plugin_name/"}" \
-               | grep -qE "$plugin_excl_re" && continue ;;
+          *) grep -qE "$plugin_excl_re" <<<"${source#"$SKELETON_PLUGIN_ROOT/$plugin_name/"}" && continue ;;
         esac
         plugin_paths+=("$relative")
       done < <(
@@ -2294,7 +2293,7 @@ stage_config_sync() {
       stage_paths=()
       for relative in "${plugin_paths[@]}"; do
         if [ -n "$ignored_paths" ] &&
-            printf '%s\n' "$ignored_paths" | grep -Fxq -- "$relative"; then
+            grep -Fxq -- "$relative" <<<"$ignored_paths"; then
           continue
         fi
         stage_paths+=("$relative")

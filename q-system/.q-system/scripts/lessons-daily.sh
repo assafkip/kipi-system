@@ -195,9 +195,9 @@ lessons_half() {
                    --limit 1000 --json headRefName,state --jq '.[] | .state + " " + .headRefName' 2>>"$LOG")" \
         || { lessons_fail "could not ask GitHub which lessons branches merged; nothing distilled"; return 1; }
       for ref in $REFS; do
-        if printf '%s\n' "$PR_STATES" | grep -qxF -- "OPEN $ref"; then PENDING_BR="$PENDING_BR $ref"
-        elif printf '%s\n' "$PR_STATES" | grep -qxF -- "MERGED $ref"; then :
-        elif printf '%s\n' "$PR_STATES" | grep -qxF -- "CLOSED $ref"; then
+        if grep -qxF -- "OPEN $ref" <<<"$PR_STATES"; then PENDING_BR="$PENDING_BR $ref"
+        elif grep -qxF -- "MERGED $ref" <<<"$PR_STATES"; then :
+        elif grep -qxF -- "CLOSED $ref" <<<"$PR_STATES"; then
           echo "$(TS) lessons branch $ref: its PR closed unmerged, so it holds nothing; its sources are distilled again from main" >> "$LOG"
         else PENDING_BR="$PENDING_BR $ref"
         fi

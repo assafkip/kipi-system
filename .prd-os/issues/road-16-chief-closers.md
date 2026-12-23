@@ -17,13 +17,14 @@ required_checks:
   - python3 -m pytest -q tests/test_live_close_gate.py
   - python3 -m pytest -q tests/test_gs_health_recovered.py
   - python3 -m pytest -q tests/test_triage.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-16-chief-closers.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q tests/test_live_close_gate.py"
 gate_lifecycle: regression
 depends_on: [road-15-close-gate-reports]
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-18 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-18 at=2026-12-23T11:58:48Z -->
 
 # Chief's three ticket closers hand their proof to the close gate
 
@@ -41,7 +42,7 @@ Linear ticket: ASK-3829. Size: medium.
 
 This one is built in the chief repository. Its paths are Chief's paths. The runner is told that repository when it is opened.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

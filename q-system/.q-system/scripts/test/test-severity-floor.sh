@@ -153,7 +153,7 @@ ok "rework_gate: blocker reworks, minors-only stops, unreviewed refuses"
 MINORS="$(extract_minor_findings "$WORK/nits.md")"
 [ "$(printf '%s\n' "$MINORS" | grep -c .)" = "2" ] \
   || fail "expected exactly 2 minor lines (nit excluded), got: $MINORS"
-printf '%s\n' "$MINORS" | grep -q 'fsynced' || fail "first minor claim lost in parsing"
+grep -q 'fsynced' <<<"$MINORS" || fail "first minor claim lost in parsing"
 ok "FINDINGS block: 2 minors extracted, nit excluded"
 
 [ -z "$(extract_minor_findings "$WORK/r2.md")" ] \
@@ -969,7 +969,7 @@ NOTE="$(rework_gate "APPROVE" "CLEAN" "" "$SHA_B")"; GOT=$?
       Reading absent-as-drift re-reviews every pre-ASK-216 PR on the board at once."
 ok "absent head_sha falls back to today's behaviour (no mass re-review)"
 
-printf '%s' "$NOTE" | grep -qi 'head_sha' \
+grep -qi 'head_sha' <<<"$NOTE" \
   || fail "the gate fell back on an unpinned verdict SILENTLY. The blind spot has to be
       stated on stdout, not grandfathered. It said: '$NOTE'"
 ok "the gate names the unpinned-verdict blind spot on stdout"
@@ -981,7 +981,7 @@ ok "the gate names the unpinned-verdict blind spot on stdout"
 NOTE2="$(rework_gate "APPROVE" "CLEAN" "$SHA_A" "")"; GOT=$?
 [ "$GOT" = "10" ] \
   || fail "an unreadable current head manufactured a re-review round (got $GOT, want 10)"
-printf '%s' "$NOTE2" | grep -qi 'head' \
+grep -qi 'head' <<<"$NOTE2" \
   || fail "a failed head lookup was swallowed silently: '$NOTE2'"
 ok "an unreadable current head does not manufacture a re-review round, and says so"
 
@@ -1187,20 +1187,20 @@ CALL="$(status_call "$N1")"
 $(sed 's/^/        /' "$N1/gh-calls.log")"
 ok "an approving review posts a commit status to GitHub"
 
-printf '%s' "$CALL" | grep -q "statuses/$SHA_A" \
+grep -q "statuses/$SHA_A" <<<"$CALL" \
   || fail "the status went to the wrong sha. The stub's headRefOid was $SHA_A; the call was:
       $CALL
       A status on a sha the reviewer never read is worse than none -- it looks authoritative."
 ok "the status is posted on the exact sha the reviewer read (the stub's headRefOid)"
 
-printf '%s' "$CALL" | grep -q "context=$STATUS_CONTEXT" \
+grep -q "context=$STATUS_CONTEXT" <<<"$CALL" \
   || fail "the status carries the wrong context; 5b makes '$STATUS_CONTEXT' required and a
       mismatch would block every PR forever. Call was: $CALL"
-printf '%s' "$CALL" | grep -q 'state=success' \
+grep -q 'state=success' <<<"$CALL" \
   || fail "an APPROVE did not map to state=success. Call was: $CALL"
 ok "APPROVE maps to state=success on context $STATUS_CONTEXT"
 
-printf '%s' "$CALL" | grep -q "target_url=$COMMENT_URL_FIXTURE" \
+grep -q "target_url=$COMMENT_URL_FIXTURE" <<<"$CALL" \
   || fail "the status did not carry the PR-comment URL --post had just created, so a human
       clicking the check lands nowhere. Call was: $CALL"
 ok "target_url is the PR comment URL --post actually created"
@@ -1212,10 +1212,10 @@ run_status_reviewer "$N2" --post
 CALL="$(status_call "$N2")"
 [ -n "$CALL" ] || fail "a REQUEST CHANGES review posted no status at all; the PR would look
       unreviewed rather than refused"
-printf '%s' "$CALL" | grep -q 'state=failure' \
+grep -q 'state=failure' <<<"$CALL" \
   || fail "REQUEST CHANGES did not map to state=failure. A reviewer that only ever posts success
       is a gate that cannot refuse. Call was: $CALL"
-printf '%s' "$CALL" | grep -q 'state=success' \
+grep -q 'state=success' <<<"$CALL" \
   && fail "a REQUEST CHANGES review posted state=success. Call was: $CALL"
 ok "REQUEST CHANGES maps to state=failure (the gate can refuse)"
 
@@ -1276,7 +1276,7 @@ run_status_reviewer "$N6" --post
 CALL="$(status_call "$N6")"
 [ -n "$CALL" ] || fail "a failed PR comment took the status down with it; the comment and the
       gate are independent"
-printf '%s' "$CALL" | grep -q 'target_url=' \
+grep -q 'target_url=' <<<"$CALL" \
   && fail "with no comment URL available the reviewer invented a target_url: $CALL"
 ok "no comment URL means no target_url (omitted, not invented)"
 
@@ -2183,15 +2183,15 @@ CALL="$(status_call "$Q1")"
 [ -n "$CALL" ] || fail "THE DEFECT: --engine codex posted NOTHING to GitHub, so there is no
       independent second opinion any gate could ever read. gh was called with:
 $(sed 's/^/        /' "$Q1/gh-calls.log")"
-printf '%s' "$CALL" | grep -q "context=$CODEX_CONTEXT" \
+grep -q "context=$CODEX_CONTEXT" <<<"$CALL" \
   || fail "the codex engine did not post context '$CODEX_CONTEXT'. Call was: $CALL"
-printf '%s' "$CALL" | grep -q "statuses/$SHA_A" \
+grep -q "statuses/$SHA_A" <<<"$CALL" \
   || fail "the codex status went to a sha the reviewer never read. Call was: $CALL"
-printf '%s' "$CALL" | grep -q 'state=success' \
+grep -q 'state=success' <<<"$CALL" \
   || fail "an APPROVE WITH NITS codex review did not map to state=success. Call was: $CALL"
 ok "--engine codex posts $CODEX_CONTEXT=success on the sha it read"
 
-printf '%s' "$CALL" | grep -qi 'degraded' \
+grep -qi 'degraded' <<<"$CALL" \
   && fail "a healthy codex review was marked DEGRADED: $CALL"
 [ ! -s "$Q1/claude-calls.log" ] \
   || fail "the Opus fallback ran on a HEALTHY codex review, so every PR pays for two model
@@ -2219,9 +2219,9 @@ Q2="$W2/eng-block"
 mk_engine_stubs "$Q2" "$SHA_A" ok "$CODEX_BLOCKED"
 run_engine_reviewer "$Q2" --post --engine codex
 CALL="$(status_call "$Q2")"
-printf '%s' "$CALL" | grep -q 'state=failure' \
+grep -q 'state=failure' <<<"$CALL" \
   || fail "a REQUEST CHANGES codex review did not map to state=failure. Call was: $CALL"
-printf '%s' "$CALL" | grep -q "context=$CODEX_CONTEXT" \
+grep -q "context=$CODEX_CONTEXT" <<<"$CALL" \
   || fail "the refusing status carries the wrong context: $CALL"
 ok "a REQUEST CHANGES codex review maps to state=failure (the second opinion can refuse)"
 
@@ -2237,7 +2237,7 @@ CALL="$(status_call "$Q3")"
 [ -n "$CALL" ] || fail "THE DEFECT: codex exited non-zero and the reviewer posted NO status at all.
       Once $CODEX_CONTEXT is a required check that wedges every PR in the fleet forever. gh saw:
 $(sed 's/^/        /' "$Q3/gh-calls.log")"
-printf '%s' "$CALL" | grep -q "context=$CODEX_CONTEXT" \
+grep -q "context=$CODEX_CONTEXT" <<<"$CALL" \
   || fail "the fallback filled the wrong slot: $CALL"
 ok "codex down: the Opus fallback still fills $CODEX_CONTEXT"
 
@@ -2260,11 +2260,11 @@ FINDINGS:
 ' > "$Q3B/claude-body.txt"
 run_engine_reviewer "$Q3B" --post --engine codex
 CALL="$(status_call "$Q3B")"
-printf '%s' "$CALL" | grep -q 'state=success' \
+grep -q 'state=success' <<<"$CALL" \
   && fail "THE DEFECT CODEX FOUND: the Opus fallback was cut off mid-FINDINGS and the reviewer
       posted state=success on the REQUIRED context anyway. An unclosed block derives APPROVE, so
       this is a green gate for a review that said nothing. Call was: $CALL"
-printf '%s' "$CALL" | grep -q 'state=failure' \
+grep -q 'state=failure' <<<"$CALL" \
   || fail "a truncated fallback posted neither success nor failure, so the gate state is
       unreadable. Call was: ${CALL:-<no status posted>}"
 ok "a truncated Opus fallback posts state=failure, never a green required gate"
@@ -2273,7 +2273,7 @@ ok "a truncated Opus fallback posts state=failure, never a green required gate"
   || fail "codex failed and no fallback reviewer ran at all, so the slot was filled by nothing"
 ok "codex down: the Opus fallback reviewer actually ran"
 
-printf '%s' "$CALL" | grep -qi 'degraded' \
+grep -qi 'degraded' <<<"$CALL" \
   || fail "THE DEFECT: the fallback filled $CODEX_CONTEXT with NO degraded marker. Both statuses
       now come from one model family and the status text says nothing about it. Call was: $CALL"
 ok "the fallback's status description marks the slot DEGRADED"
@@ -2294,7 +2294,7 @@ Q4="$W2/eng-empty"
 mk_engine_stubs "$Q4" "$SHA_A" empty ""
 run_engine_reviewer "$Q4" --post --engine codex
 CALL="$(status_call "$Q4")"
-printf '%s' "$CALL" | grep -q 'state=success' \
+grep -q 'state=success' <<<"$CALL" \
   && fail "THE DEFECT: codex returned an EMPTY review and the reviewer posted state=success. An
       empty answer read as 'no findings survived reproduction' green-lights a PR nobody read.
       Call was: $CALL"
@@ -2304,7 +2304,7 @@ Q4B="$W2/eng-trunc"
 mk_engine_stubs "$Q4B" "$SHA_A" ok "$CODEX_TRUNCATED"
 run_engine_reviewer "$Q4B" --post --engine codex
 CALL="$(status_call "$Q4B")"
-printf '%s' "$CALL" | grep -q 'state=success' \
+grep -q 'state=success' <<<"$CALL" \
   && fail "THE DEFECT: codex output that opens 'FINDINGS:' and is then cut off derived APPROVE.
       The findings range runs to EOF, so a truncated stream reads as a clean review and the
       prose 'VERDICT: APPROVE' above it confirms the lie. Call was: $CALL"
@@ -2417,11 +2417,11 @@ CALL_EXPLICIT="$(status_call "$Q7")"
       outage this flip exists to end. codex saw: $(cat "$Q7/codex-calls.log")"
 ok "--engine claude never shells codex"
 
-printf '%s' "$CALL_EXPLICIT" | grep -q "context=$CLAUDE_CONTEXT" \
+grep -q "context=$CLAUDE_CONTEXT" <<<"$CALL_EXPLICIT" \
   || fail "--engine claude did not post the REQUIRED context '$CLAUDE_CONTEXT'. claude is the
       PRIMARY engine since 2026-09-06, so every PR would block forever waiting on a status
       nobody posts. Call was: $CALL_EXPLICIT"
-printf '%s' "$CALL_EXPLICIT" | grep -q "context=$CODEX_CONTEXT" \
+grep -q "context=$CODEX_CONTEXT" <<<"$CALL_EXPLICIT" \
   && fail "--engine claude posted the ADVISORY context '$CODEX_CONTEXT' as well. One engine
       answers one slot; posting both is the two-writers defect. Call was: $CALL_EXPLICIT"
 ok "--engine claude posts the required $CLAUDE_CONTEXT and not the advisory slot"
@@ -2447,12 +2447,12 @@ CALL_DEFAULT="$(status_call "$Q7D")"
   || fail "THE DEFECT: the default path shelled codex. codex is ADVISORY since 2026-09-06 and is
       currently out of credits, so any default-path dependency on it re-creates the silent
       outage this flip exists to end. codex saw: $(cat "$Q7D/codex-calls.log")"
-printf '%s' "$CALL_DEFAULT" | grep -q "context=$STATUS_CONTEXT" \
+grep -q "context=$STATUS_CONTEXT" <<<"$CALL_DEFAULT" \
   || fail "the default engine stopped posting '$STATUS_CONTEXT', which is a REQUIRED context.
       Every PR in the repo would block forever. Call was: $CALL_DEFAULT"
-printf '%s' "$CALL_DEFAULT" | grep -q 'state=success' \
+grep -q 'state=success' <<<"$CALL_DEFAULT" \
   || fail "the default engine's APPROVE no longer maps to state=success: $CALL_DEFAULT"
-printf '%s' "$CALL_DEFAULT" | grep -qi 'degraded' \
+grep -qi 'degraded' <<<"$CALL_DEFAULT" \
   && fail "the default engine's status is marked degraded even though claude answered: $CALL_DEFAULT"
 ok "the default engine is claude and still posts $STATUS_CONTEXT=success (branch protection intact)"
 # RULE-2026-11-11-C, memory note `codex-out-of-credits-since-2026-09-16` (ASK-7149): a codex
@@ -2486,11 +2486,11 @@ Q7U="$W2/eng-default-truncated"
 mk_engine_stubs "$Q7U" "$SHA_A" fail "" "$CODEX_TRUNCATED"
 run_engine_reviewer "$Q7U" --post
 CALL_TRUNC="$(status_call "$Q7U")"
-printf '%s' "$CALL_TRUNC" | grep -q "context=$STATUS_CONTEXT" \
+grep -q "context=$STATUS_CONTEXT" <<<"$CALL_TRUNC" \
   || fail "the truncated-primary case posted no '$STATUS_CONTEXT' at all. This case is about the
       STATE on that context, so a missing context means the case is testing nothing.
       Call was: $CALL_TRUNC"
-printf '%s' "$CALL_TRUNC" | grep -q 'state=success' \
+grep -q 'state=success' <<<"$CALL_TRUNC" \
   && fail "THE DEFECT: the PRIMARY engine exited 0 with a truncated, unclosed FINDINGS block and
       the REQUIRED context '$STATUS_CONTEXT' went GREEN. A green required gate over a review
       nobody read is the worst outcome available in this script, and it releases the PR to
@@ -2542,7 +2542,7 @@ run_engine_reviewer "$Q7F" --post
   || fail "THE DEFECT: the PRIMARY engine failed and the reviewer still exited 0. A caller that
       branches on the exit code reads a total outage as a completed review."
 CALL_DOWN="$(status_call "$Q7F")"
-printf '%s' "$CALL_DOWN" | grep -q 'state=success' \
+grep -q 'state=success' <<<"$CALL_DOWN" \
   && fail "THE DEFECT: the PRIMARY engine was DOWN and a green status was posted anyway. There is
       no fallback in this direction, so nothing reviewed anything. Call was: $CALL_DOWN"
 [ ! -s "$Q7F/codex-calls.log" ] \

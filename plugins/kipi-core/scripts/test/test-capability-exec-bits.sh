@@ -75,7 +75,7 @@ out="$("$APPROVE" 2>&1)"
 rc=$?
 if [ "$rc" -eq 126 ]; then
   bad "kipi-approve exited 126 (permission denied) - not executable as shipped"
-elif [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q '64 lowercase hex'; then
+elif [ "$rc" -eq 2 ] && grep -q '64 lowercase hex' <<<"$out"; then
   ok "kipi-approve ran with no bash prefix and reached capability-token.sh mint"
 else
   bad "kipi-approve rc=$rc out=[$out] (want rc=2 and mint's hex validation)"
