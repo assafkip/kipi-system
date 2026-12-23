@@ -1023,6 +1023,14 @@ class SharedTemp(unittest.TestCase):
         self.assertEqual(read_salvage(self.e.home)["pkg/__pycache__/mod.cpython-39.pyc"],
                          header + b"bytecode")
 
+    def test_a_fifo_named_like_a_pyc_does_not_hang_the_run(self):
+        d = os.path.join(self.e.systmp, "ask7790-pyc-fifo")
+        os.makedirs(os.path.join(d, "__pycache__"))
+        with open(os.path.join(d, "m.py"), "w") as fh:
+            fh.write("x")
+        os.mkfifo(os.path.join(d, "__pycache__", "m.cpython-312.pyc"))
+        self.assertTrue(self.gone(d))
+
     def test_a_text_file_named_like_a_pyc_is_saved(self):
         d = os.path.join(self.e.systmp, "ask7790-pyc-notes")
         cache = os.path.join(d, "pkg", "__pycache__")
@@ -1610,12 +1618,15 @@ class ProofRuns(unittest.TestCase):
                 ("/srv/github.com:o/r", False), ("file://" + fleet, False),
                 ("file://github.com/r", False), ("https://github.com.example/o/r.git", False),
                 ("https://box/github.com/r.git", False), ("https://box@evil/github.com:o/r", False),
+                ("http://github.com/o/r.git", False), ("https://github.com/moved/r.git", False),
                 ("http://localhost:3000/r.git", False), ("ssh://git@[::1]/r.git", False),
                 ("http://0/r.git", False), ("ext::cat github.com:r", False),
                 (short + ":r.git", False), ("ssh://git@%s/r.git" % short.lower(), False)):
             with self.subTest(url=url):
                 git_cmd("remote", "set-url", "origin", url, cwd=fleet)
                 git_cmd("config", "url.%s/.insteadOf" % self.e.home, "work:", cwd=fleet)
+                git_cmd("config", "url.%s/m/.insteadOf" % self.e.home,
+                        "https://github.com/moved/", cwd=fleet)
                 self.assertEqual(blob in module.held_objects(fake_ctx(self.e.home)), held)
 
     def test_refs_with_no_remote_and_a_nested_remote_name_hold_nothing(self):

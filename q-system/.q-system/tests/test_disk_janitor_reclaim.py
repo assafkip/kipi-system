@@ -1815,6 +1815,71 @@ class LockedAndGitLeftovers(unittest.TestCase):
         self.run_low()
         self.assertTrue(os.path.exists(os.path.join(wt, "mine.txt")))
 
+    def test_a_gitdir_file_that_is_no_path_does_not_stop_the_run(self):
+        # A NUL stopped the run at this folder, and a fifo hung it.
+        for shape in ("nul", "fifo", "names a fifo", "nul in the tree's own file"):
+            with self.subTest(shape=shape):
+                d = os.path.join(self.e.T, "tmpbadlink" + shape[-1])
+                git("clone", "-q", self.e.repo, d)
+                admin = os.path.join(d, ".git", "worktrees", "w1")
+                os.makedirs(admin)
+                link = os.path.join(admin, "gitdir")
+                other = os.path.join(self.e.home, "other-" + shape[-1])
+                if shape == "fifo":
+                    os.mkfifo(link)
+                elif shape == "names a fifo":
+                    os.mkfifo(other)
+                    with open(link, "w") as fh:
+                        fh.write(other)
+                elif shape == "nul":
+                    with open(link, "wb") as fh:
+                        fh.write(b"\0" * 60)
+                else:
+                    with open(link, "w") as fh:
+                        fh.write(other)
+                    with open(other, "wb") as fh:
+                        fh.write(b"gitdir: /a\0b")
+                age(d, 30)
+                rc, _ = self.run_low(ahead_h=30, argv=("--apply", "--rules", "tmp-mkdtemp"))
+                self.assertEqual(rc, 0)
+                self.assertFalse(os.path.exists(d))
+
+    def test_a_worktree_whose_commits_only_a_bisect_ref_holds_stays(self):
+        # refs/bisect is in the worktree's own git dir, which the prune removes.
+        d = self.e.snapshot("tmp.Bisect1234", hours=0)
+        wt = os.path.join(d, "wt")
+        for name in ("one", "two"):
+            git("commit", "-q", "--allow-empty", "-m", name, cwd=wt)
+        git("update-ref", "refs/bisect/bad", "HEAD", cwd=wt)
+        age(d, 8 * 24)
+        self.run_low(argv=("--apply",))
+        self.assertTrue(os.path.exists(wt))
+
+    def test_a_submodule_of_a_worktree_at_the_top_stays(self):
+        d = os.path.join(self.e.T, "tmp.SubMod1234")
+        git("worktree", "add", "-q", "--detach", d, "HEAD", cwd=self.e.repo)
+        git("-c", "protocol.file.allow=always", "submodule", "add", "-q", self.e.repo, "sub", cwd=d)
+        git("commit", "-qm", "sub", cwd=d)
+        git("branch", "keep-it", "HEAD", cwd=d)
+        git("commit", "-q", "--allow-empty", "-m", "mine", cwd=os.path.join(d, "sub"))
+        git("branch", "mine", cwd=os.path.join(d, "sub"))
+        git("checkout", "-q", "HEAD~1", cwd=os.path.join(d, "sub"))
+        age(d, 8 * 24)
+        self.run_low(argv=("--apply",))
+        self.assertTrue(os.path.exists(os.path.join(d, "sub", "a.txt")))
+
+    def test_git_beside_a_shut_folder_is_named_in_the_summary(self):
+        d = os.path.join(self.e.T, "tmpgomodcac")
+        git("clone", "-q", self.e.repo, os.path.join(d, "repo"))
+        shut = os.path.join(d, "shut")
+        os.makedirs(shut)
+        age(d, 30)
+        os.chmod(shut, 0o555)
+        self.addCleanup(os.chmod, shut, 0o700)
+        line = self.run_low()[1].splitlines()[0]
+        self.assertTrue(os.path.exists(shut))
+        self.assertIn("kept for git: 1 (" + d, line)
+
     def repo_with_tree(self, name, tree):
         d = os.path.join(self.e.T, name)
         git("clone", "-q", self.e.repo, os.path.join(d, "skel"))

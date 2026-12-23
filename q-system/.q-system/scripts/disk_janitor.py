@@ -519,7 +519,9 @@ def mktemp_shell_gate(ctx, path):
             continue
         if head != ("", 1):
             return ("skip-git-error", "%s: git could not read HEAD" % c)
-        out = _git_out(c, "for-each-ref", "--contains", "HEAD", "--count=1", "--format=%(refname)")
+        # Not refs/bisect or refs/worktree: those live in the folder that goes.
+        out = _git_out(c, "for-each-ref", "--contains", "HEAD", "--count=1", "--format=%(refname)",
+                       "refs/heads", "refs/tags", "refs/remotes")
         if out[1] != 0 or not out[0].strip():
             return ("skip-unreachable", "%s HEAD is detached on no ref" % c)
     return None
@@ -1016,13 +1018,22 @@ def _log_kept(ctx, rule, path, kept):
         ctx.unsaved.append("%s: %s" % (path, kept.reason))
 
 
-def _gitdir_target(dotgit):
-    """The target of a .git file, relative to that file's folder, or None."""
+def _first_line(path):
+    """The first line of a regular file, or "". A path in it goes to os calls, so a line
+    with a NUL is "" too: one such file stopped the whole run, and a fifo hung it."""
     try:
-        with open(dotgit, encoding="utf-8", errors="replace") as fh:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return ""
+        with open(path, encoding="utf-8", errors="replace") as fh:
             line = fh.readline().strip()
     except OSError:
-        return None
+        return ""
+    return "" if "\0" in line else line
+
+
+def _gitdir_target(dotgit):
+    """The target of a .git file, relative to that file's folder, or None."""
+    line = _first_line(dotgit)
     if not line.startswith("gitdir:"):
         return None
     target = line[len("gitdir:"):].strip()
@@ -1039,11 +1050,7 @@ def _worktree_using(admin):
     The tree must point back here. A copied repo carries the original's worktree
     list, and those trees use the original (2026-12-23: the first real run removed
     a repo and left its worktree in the next folder without one)."""
-    try:
-        with open(os.path.join(admin, "gitdir"), encoding="utf-8", errors="replace") as fh:
-            dotgit = fh.readline().strip()
-    except OSError:
-        return None
+    dotgit = _first_line(os.path.join(admin, "gitdir"))
     if not dotgit:
         return None
     dotgit = os.path.join(admin, dotgit)        # git 2.48 can write it relative
@@ -1115,8 +1122,10 @@ def entries(top, ctx, own_tree=False):
                 if target is not None and os.path.exists(target):
                     real = os.path.realpath(target)
                     outside = real != real_top and not real.startswith(real_top + os.sep)
-                    own = own_tree and (root == top or (own_tree == ONE_DOWN
-                                                        and os.path.dirname(root) == top))
+                    # A submodule's git dir is under modules/, with branches of its own.
+                    own = own_tree and (root == top or (
+                        own_tree == ONE_DOWN and os.path.dirname(root) == top
+                        and os.path.basename(os.path.dirname(real)) == "worktrees"))
                     if outside and not own:
                         why = "holds a worktree whose git dir is outside at %s" % rel
                         ctx.kept_git.append("%s: %s" % (top, why))
@@ -1259,7 +1268,7 @@ def rebuilt(rel, seen, top):
     if len(parts) < 2 or parts[-2] != "__pycache__" or not parts[-1].endswith(".pyc"):
         return False
     source = os.path.join(*(parts[:-2] + [parts[-1].split(".", 1)[0] + ".py"]))
-    if source not in seen:
+    if source not in seen or not stat.S_ISREG(seen[rel].st_mode):
         return False
     try:
         with open(os.path.join(top, rel), "rb") as fh:
@@ -2317,6 +2326,8 @@ def consider(ctx, rule, parent, path):
     if is_dir and rule.unlock == UNLOCK_NO_GIT:
         verdict = unlock_unless_git(ctx, path, min_age)
         if verdict is not None:
+            if verdict[0] == "skip-git":
+                ctx.kept_git.append("%s: %s" % (path, verdict[1]))
             ctx.bump(rule.name, verdict[0])
             ctx.log(rule.name, path, "skip", reason=verdict[1])
             return "skip"
