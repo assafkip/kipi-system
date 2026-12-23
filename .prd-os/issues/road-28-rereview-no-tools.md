@@ -16,7 +16,7 @@ bypass_check: "python3 -m pytest -q q-system/.q-system/scripts/test/test_rerevie
 gate_lifecycle: regression
 deliverables_count: 5
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T02:04:20Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T02:09:21Z -->
 
 # Every change merged on a review without tools is read again by Opus
 
@@ -26,7 +26,7 @@ Parent PRD: `.prd-os/prds/prd-one-road-2026-12-23.md`
 
 ## Acceptance
 
-Done when: every PR on the list has a review record by Opus with tools, and every confirmed major that is still on main has its own ticket back in the worker queue. The rebuilt list is the target: 277 PRs merged from December 19 8:20 PM to December 22 5:55 PM Pacific, 212 of them with no Opus read at all. The RCA's 196 and 135 are the same count over its shorter window.
+Done when: every PR on the list has a review record by Opus with tools, and every confirmed major that is still on main has its own ticket back in the worker queue. The rebuilt list is the target, and it grows until the window closes. At the start it has 277 PRs merged from December 19 8:20 PM to December 22 5:55 PM Pacific, 212 of them with no Opus read at all. The RCA's 196 and 135 are the same count over its shorter window.
 
 Founder, voice, 2026-12-22 5:55 PM Pacific, verbatim: "Have Opus re-review every PR that merged on a no tools approval."
 
@@ -42,13 +42,17 @@ Founder, voice, 2026-12-22 5:55 PM Pacific, verbatim: "Have Opus re-review every
 - A major counts only with a command run against current origin/main and its output. One that main has already fixed is written down as fixed.
 - A confirmed major goes as a comment on the PR's own ticket, and that ticket returns to the worker queue. No new ticket.
 
-Next actor for the batch: its own detached run. `road-28` ends when its `status` command says 0 left.
+Next actor for the batch: its own detached run.
 
-One mutant for each decision point, and each must turn a named test red: (1) a PR with a tools review is put on the list; (2) a finished row runs again; (3) a major with no command counts; (4) a major already fixed on main returns its ticket; (5) the load gate is ignored.
+### When it may close
+
+The build can start now. The close cannot come before `road-08a-tools-fork` is live, because until then a new PR can still merge on a review without tools. `status` prints the window as open or closed. It is closed when the pinned checkout has the fork and the list was rebuilt after that. With the window open, `status` exits 1 even at 0 left, so a passing zero in the middle does not close this issue.
+
+One mutant for each decision point, and each must turn a named test red: (1) a PR with a tools review is put on the list; (2) a finished row runs again; (3) a major with no command counts; (4) a major already fixed on main returns its ticket; (5) the load gate is ignored; (6) `status` exits 0 at 0 left while the window is open.
 
 The first required check is a new test file. Commit it red before the code.
 
-RUN step (the deployed path, output kept): `python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/rereview_no_tools.py status`. It prints the list size, reviewed, left, confirmed majors, still on main, and tickets returned. Done is 0 left, and tickets returned equal to majors still on main.
+RUN step (the deployed path, output kept): `python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/rereview_no_tools.py status`. It prints the list size, reviewed, left, confirmed majors, still on main, and tickets returned. Done is window closed, 0 left, and tickets returned equal to majors still on main.
 
 Linear ticket: ASK-7844. Size: medium.
 
@@ -61,4 +65,4 @@ The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED
 - [ ] The batch resumes from its ledger and never reads a finished row twice
 - [ ] A major counts only with a command run against current main and its output
 - [ ] A confirmed major that is still on main puts its own ticket back in the worker queue, with the proof as a comment
-- [ ] `status` prints the list size, reviewed, left, confirmed, still on main and returned
+- [ ] `status` prints the window, the list size, reviewed, left, confirmed, still on main and returned, and it fails while the window is open

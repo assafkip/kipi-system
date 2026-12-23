@@ -18,7 +18,7 @@ gate_lifecycle: regression
 depends_on: [road-03-prdos-takes-tickets]
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-21 at=2026-12-23T02:04:20Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-21 at=2026-12-23T02:09:21Z -->
 
 # A road issue closes with one entry in the learnings document
 
@@ -36,7 +36,7 @@ Founder, voice, 2026-12-22 5:56 PM Pacific, verbatim: "I also want to continue t
 
 - The document is `q-system/output/research/ergo-chief-2026-12/findings.md` in the main checkout, section "Running log of learnings". It is local on purpose. The lead put the first four entries in at 5:56 PM.
 - `issue_runner.py close` takes `--learned "<what this build showed>"`. It writes one entry: the date, the issue, the model that built it, the model that reviewed it, whether that seat had tools, and the sentence. The runner fills in all but the sentence from the receipts, so an agent does not report on itself.
-- The path comes from `learning_log` in the PRD's frontmatter. A PRD with no such line closes as before, and the close says so. This PRD gets the line.
+- The path comes from `learning_log` in the PRD's frontmatter. A PRD with no such line closes as before, and the close says so. This PRD has the line already.
 - An empty sentence is refused. "Nothing new" is allowed and is counted, so a log full of it can be seen.
 
 One mutant for each decision point, and each must turn a named test red: (1) a close with no entry passes; (2) an empty sentence passes; (3) the model name is taken from the agent; (4) a failed write still closes the issue.
