@@ -1317,25 +1317,6 @@ class ProofRuns(unittest.TestCase):
         self.assertFalse(os.path.exists(old))
         self.assertTrue(os.path.exists(fresh))
 
-    def test_a_fresh_scratch_part_counts_toward_the_shared_cap(self):
-        d = self.folder("ask7790-part-cap", {"f.txt": b"x" * 100})
-        module = _load("janitor_part_cap", SCRIPT)
-        ctx = fake_ctx(self.e.home)
-        ctx.held_ids = set()
-        ctx.log = lambda *args, **kwargs: None
-        seen, save, names = module.prove_named(ctx, d)
-        with mock.patch.dict(os.environ, {"JANITOR_HOME": self.e.home}, clear=False):
-            dest = module.save_dir(ctx, d)
-            part = os.path.join(dest, "scratch__other.tar.gz.1-bbbbbbbb.part")
-            with open(part, "wb") as fh:
-                fh.write(b"p" * 200)
-            with mock.patch.object(module, "SAVE_SHARE_BYTES", 250):
-                with self.assertRaises(module.Kept) as caught:
-                    module.save_proven(ctx, d, seen, save, names=names)
-        self.assertEqual(caught.exception.tag, "skip-unsaved")
-        self.assertTrue(os.path.exists(d))
-        self.assertFalse(os.path.exists(os.path.join(dest, module._tar_name(d, save))))
-
     def test_prove_delegates_to_prove_named_and_drops_names(self):
         module = _load("janitor_prove_wrapper", SCRIPT)
         ctx = fake_ctx(self.e.home)
@@ -1800,39 +1781,19 @@ class ProofRuns(unittest.TestCase):
         self.assertEqual(caught.exception.tag, "skip-unreadable")
         self.assertEqual(caught.exception.reason, "f.txt is on another volume")
 
-    def test_scratch_tars_share_the_store_cap(self):
-        module = _load("janitor_save_share", SCRIPT)
-        first = self.folder("ask7790-share-1", {"f.txt": b"x"})
-        second = self.folder("ask7790-share-2", {"f.txt": b"y"})
-        rule = SimpleNamespace(name="test", gate=None, proven=True)
-        self.start_env()
-        ctx = module.Ctx("apply", [rule])
-        seen1, save1, names1 = module.prove_named(ctx, first)
-        module.save_and_delete(ctx, rule, first, seen1, save1, names1)
+    def test_a_full_store_does_not_stop_a_save(self):
+        # It did at 200 MB, and nothing emptied it: every rule on the proof would
+        # have stopped for good (ASK-7790 review of ede05bb5b).
+        d = self.folder("ask7790-full-store", {"f.txt": b"x"})
         store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
-        tars = sorted(glob.glob(os.path.join(store, "scratch__*.tar.gz")))
-        self.assertEqual(len(tars), 1)
-        with open(tars[0], "rb") as fh:
-            first_tar = fh.read()
-        with open(os.path.join(store, "notes.bin"), "wb") as fh:
-            fh.write(b"z" * 100)
-        with open(os.path.join(store, "scratch__notes.txt"), "wb") as fh:
-            fh.write(b"z" * 100)
-        seen2, save2, names2 = module.prove_named(ctx, second)
-        raw2 = sum(seen2[rel].st_size for rel in save2)
-        cap = os.path.getsize(tars[0]) + raw2 - 1
-        expected = "scratch saves hold %.1f MB of the %g MB they may take in %s" % (
-            (os.path.getsize(tars[0]) + raw2) / (1024.0 * 1024.0),
-            cap / (1024.0 * 1024.0), store)
-        with mock.patch.object(module, "SAVE_SHARE_BYTES", cap):
-            with self.assertRaises(module.Kept) as caught:
-                module.save_and_delete(ctx, rule, second, seen2, save2, names2)
-        self.assertEqual(caught.exception.tag, "skip-unsaved")
-        self.assertEqual(caught.exception.reason, expected)
-        self.assertTrue(os.path.exists(second))
-        with open(tars[0], "rb") as fh:
-            self.assertEqual(fh.read(), first_tar)
-        self.assertEqual(len(glob.glob(os.path.join(store, "scratch__*.tar.gz"))), 1)
+        os.makedirs(store)
+        with open(os.path.join(store, "scratch__old.tar.gz"), "wb") as fh:
+            fh.truncate(300 * 1024 * 1024)        # sparse: no real 300 MB on the disk
+        module = _load("janitor_full_store", SCRIPT)
+        rc, js = self.main(module)
+        self.assertEqual(rc, 0, js)
+        self.assertFalse(os.path.exists(d))
+        self.assertEqual(json.loads(js)["save_store_mb"], 300.0)
 
     def test_unsaved_keeps_are_in_the_printed_and_json_summaries(self):
         folders = [self.folder("ask7790-unsaved-%d" % i, {"f.txt": b"x"})

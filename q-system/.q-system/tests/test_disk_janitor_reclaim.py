@@ -10,6 +10,8 @@ Holds memory note clear-disk-routine (founder 2026-11-19, "clear space on the
 disk. we have done this a million times"): the janitor and its floor job are that
 routine, run by code instead of by hand (ASK-7149).
 """
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -20,6 +22,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "disk_janitor.py")
 
@@ -1669,6 +1672,99 @@ class LockedAndGitLeftovers(unittest.TestCase):
         age(d, 8 * 24)
         self.run_low(argv=("--apply",))
         self.assertTrue(os.path.exists(os.path.join(wt, "mine.txt")))
+
+    def run_limit(self, rule, limit=100000):
+        """The rule in this process with a small save limit: no test writes 50 MB."""
+        module = _load("janitor_small_limit", SCRIPT)
+        out = io.StringIO()
+        env = {"JANITOR_HOME": self.e.home, "JANITOR_TMPBASE": self.e.tmpbase,
+               "JANITOR_SYSTMP": self.e.systmp, "JANITOR_CLAUDETMP": self.e.claude,
+               "JANITOR_LIVE": "[]", "JANITOR_FREE_GB": "8", "JANITOR_NO_OPENFILES": "1",
+               "JANITOR_NO_UV": "1", "JANITOR_NO_NOTIFY": "1",
+               "JANITOR_NOW": str(time.time() + 30 * self.HOUR),
+               "KIPI_WORKTREE_REAPER_CONFIG": self.cfg}
+        with mock.patch.object(module, "SAVE_MAX_BYTES", limit), \
+                mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+            self.assertEqual(module.main(["--apply", "--json", "--rules", rule]), 0)
+        return json.loads(out.getvalue())
+
+    def pushed_clone(self, where):
+        """A clone in one 200 KB pack, every commit on the remote of a fleet repo."""
+        hub = os.path.join(self.e.home, "hub.git")
+        if not os.path.isdir(hub):
+            git("init", "-q", "--bare", hub)
+            with open(os.path.join(self.e.repo, "big.bin"), "wb") as fh:
+                fh.write(os.urandom(200000))
+            git("add", "-A", cwd=self.e.repo)
+            git("commit", "-qm", "big", cwd=self.e.repo)
+            git("push", "-q", hub, "HEAD:refs/heads/main", cwd=self.e.repo)
+            git("clone", "-q", "-b", "main", hub, os.path.join(self.e.home, "projects", "fleet"))
+        git("clone", "-q", "--no-local", "-b", "main", hub, where)
+        git("repack", "-adq", cwd=where)
+        return where
+
+    def test_a_pushed_clone_with_a_pack_over_the_save_limit_goes(self):
+        for parent, name, rule in ((self.oc, "bigpush", "opencode-tmp"),
+                                   (self.e.T, "tmpbigpush1", "tmp-mkdtemp"),
+                                   (self.e.T, "tmp.BigPush123", "tmp-mktemp-shell")):
+            with self.subTest(rule=rule):
+                d = self.pushed_clone(os.path.join(parent, name))
+                age(d, 8 * 24)
+                s = self.run_limit(rule)
+                self.assertFalse(os.path.exists(d), s)
+
+    def test_a_pack_with_one_unpushed_commit_is_not_held(self):
+        d = self.pushed_clone(os.path.join(self.e.T, "tmpbigmine1"))
+        with open(os.path.join(d, "mine.txt"), "w") as fh:
+            fh.write("only here")
+        git("add", "-A", cwd=d)
+        git("commit", "-qm", "mine", cwd=d)
+        git("repack", "-adq", cwd=d)
+        age(d, 30)
+        s = self.run_limit("tmp-mkdtemp")
+        self.assertTrue(os.path.exists(d))
+        self.assertEqual(s["rules"]["tmp-mkdtemp"], {"skip-too-large-to-save": 1})
+
+    def test_a_pack_that_is_not_what_its_index_says_is_not_held(self):
+        d = self.pushed_clone(os.path.join(self.e.T, "tmpbigbad01"))
+        packs = os.path.join(d, ".git", "objects", "pack")
+        pack = [os.path.join(packs, n) for n in os.listdir(packs) if n.endswith(".pack")][0]
+        os.chmod(pack, 0o600)
+        with open(pack, "r+b") as fh:
+            fh.seek(-40, 2)
+            fh.write(b"other data")
+        age(d, 30)
+        self.run_limit("tmp-mkdtemp")
+        self.assertTrue(os.path.exists(d))
+
+    def test_a_file_that_cannot_be_read_is_named_in_the_summary(self):
+        d = os.path.join(self.e.T, "tmpshutfile")
+        git("init", "-q", d)
+        shut = os.path.join(d, "shut.txt")
+        with open(shut, "w") as fh:
+            fh.write("x")
+        os.chmod(shut, 0)
+        age(d, 30)
+        s = self.run_limit("tmp-mkdtemp")
+        self.assertTrue(os.path.exists(d))
+        self.assertIn(d, " ".join(s["unsaved"]))
+
+    def test_a_snapshot_with_a_repo_beside_wt_does_not_go_with_it(self):
+        for bare in (True, False):
+            with self.subTest(bare=bare):
+                d = os.path.join(self.e.T, "tmp.Beside%d234" % bare)
+                os.makedirs(d)
+                git("worktree", "add", "-q", "--detach", os.path.join(d, "wt"), "HEAD", cwd=self.e.repo)
+                if bare:
+                    self.unpushed_bare(d)
+                else:
+                    c = os.path.join(d, "clone")
+                    git("clone", "-q", self.e.repo, c)
+                    with open(os.path.join(c, "mine.txt"), "w") as fh:
+                        fh.write("x")
+                age(d, 3)
+                self.run_low(argv=("--apply",))
+                self.assertTrue(os.path.exists(d))
 
     def test_a_dirty_worktree_with_a_relative_gitdir_stays(self):
         wt = os.path.join(self.e.T, "tmp5relgit1", "wt")

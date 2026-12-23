@@ -144,7 +144,6 @@ LOW_DISK_ABOVE_STOP_GB = 5.0
 LOW_DISK_IDLE_DAYS = 6.0 / 24
 SAVE_MAX_BYTES = 50 * 1024 * 1024
 REMOTE_MAX_BYTES = 100 * 1024 * 1024
-SAVE_SHARE_BYTES = 200 * 1024 * 1024
 SECRET_NAMES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*",
                 "id_ed25519*", "credentials*")
 SECRET_SAMPLES = (".example", ".sample", ".template")
@@ -507,6 +506,12 @@ def staged_snapshot_gate(ctx, path):
         out = _git_out(wt, "for-each-ref", "--contains", "HEAD", "--count=1", "--format=%(refname)")
         if out[1] != 0 or not out[0].strip():
             return ("skip-not-snapshot", "no verify.sh marker and HEAD is on no ref")
+    # verify.sh makes no repo beside wt/, so one there is someone's work (ASK-7790
+    # review). tmp-mktemp-shell matches the same folder and has the proof.
+    for name in sorted(os.listdir(path)):
+        other = os.path.join(path, name)
+        if name != "wt" and os.path.isdir(other) and not os.path.islink(other) and git_place(other) is not None:
+            return ("skip-not-snapshot", "holds git beside wt/, at %s" % name)
     return None
 
 
@@ -1046,7 +1051,8 @@ def _log_kept(ctx, rule, path, kept):
     ctx.bump(rule.name, kept.tag)
     ctx.log(rule.name, path, "skip", reason=kept.reason, tag=kept.tag)
     if (getattr(rule, "proven", False)
-            and kept.tag in ("skip-unsaved", "skip-too-large-to-save", "skip-secret")):
+            and kept.tag in ("skip-unsaved", "skip-too-large-to-save", "skip-secret",
+                             "skip-unreadable")):
         ctx.unsaved.append("%s: %s" % (path, kept.reason))
 
 
@@ -1306,6 +1312,34 @@ def rebuilt(rel, seen, top):
             and size == (st.st_size & 0xffffffff))
 
 
+def _held_pack(stem, held):
+    """True when a remote holds every object of the pack at `stem` (no extension).
+
+    A pack is never a blob on a remote, so a clean pushed clone with a pack over the
+    save limit stayed for good (ASK-7790). The index lists the objects, and the pack
+    must match its own checksum and the one the index was made for."""
+    try:
+        with open(stem + ".idx", "rb") as fh:
+            index = fh.read()
+        digest = hashlib.sha1()
+        with open(stem + ".pack", "rb") as fh:
+            tail = b""
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                tail += chunk
+                digest.update(tail[:-20])
+                tail = tail[-20:]
+        if digest.digest() != tail or index[-40:-20] != tail:
+            return False
+        r = subprocess.run(["git", "show-index"], input=index, capture_output=True, timeout=120)
+        ids = [bytes.fromhex(line.split()[1].decode()) for line in r.stdout.splitlines()]
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and bool(ids) and all(i in held for i in ids)
+
+
+PACK_FILE_RE = re.compile(r"^(.*(?:^|/)objects/pack/pack-[0-9a-f]+)\.(?:pack|idx|rev)$")
+
+
 def prove(ctx, top, own_tree=False):
     """(seen, save): every entry under top, and the entries no remote holds.
 
@@ -1328,7 +1362,8 @@ def prove_named(ctx, top, own_tree=False, archived=()):
     archived: it keeps the whole folder. As soon as the running save size passes
     SAVE_MAX_BYTES the whole folder stays: one save may not fill the disk it is
     meant to free. names holds a 40 hex content id for a held or archived entry,
-    "rebuilt" for a .pyc, and "socket" for a socket.
+    "rebuilt" for a .pyc, "socket" for a socket, and "pack" for a file of a git
+    pack whose every object a remote holds: git fetch brings those back.
 
     With own_tree=True the proof answers for the files on disk only. It does not
     answer for the index, for a detached HEAD commit, or for what the tree's own
@@ -1340,9 +1375,18 @@ def prove_named(ctx, top, own_tree=False, archived=()):
     archived = set(archived or ())
     save = {}
     names = {}
+    packs = {}
     size = 0
     for rel in sorted(seen):
         st = seen[rel]
+        pack = PACK_FILE_RE.match(rel)
+        if pack and stat.S_ISREG(st.st_mode):
+            stem = pack.group(1)
+            if stem not in packs:
+                packs[stem] = _held_pack(os.path.join(top, stem), held)
+            if packs[stem]:
+                names[rel] = "pack"
+                continue
         if rebuilt(rel, seen, top):
             names[rel] = "rebuilt"
             continue
@@ -1489,29 +1533,22 @@ def _drop_stale_parts(dest):
             pass
 
 
-def _check_save_share(dest, top, seen, save):
-    """On the folder's own device, the scratch tars and their parts in the
-    shared store may not take more than SAVE_SHARE_BYTES. Other names in that
-    store are not ours."""
+def save_store_mb(ctx):
+    """MB the scratch saves take, for the summary line, or None when unknown.
+
+    No limit on the total: a save is smaller than the folder it lets go, so a full
+    store only stopped the deletes that free the disk (ASK-7790: at 200 MB every
+    rule on the proof would have stopped for good). Nothing removes a save: it may
+    be the only copy. Asked only after a save looked for the store, so a run that
+    saves nothing pays for no write probe."""
+    if ctx.salvage_store is None and not os.environ.get("JANITOR_HOME"):
+        return None
     try:
-        if os.stat(dest).st_dev != os.stat(top).st_dev:
-            return
-        used = 0
-        for name in os.listdir(dest):
-            if not (name.startswith("scratch__")
-                    and (name.endswith(".tar.gz") or name.endswith(".part"))):
-                continue
-            full = os.path.join(dest, name)
-            if os.path.isfile(full):
-                used += os.path.getsize(full)
-    except OSError as e:
-        raise Kept("skip-unsaved", "cannot measure salvage store %s: %s" % (dest, e))
-    raw = sum(seen[rel].st_size for rel in save)
-    if used + raw > SAVE_SHARE_BYTES:
-        raise Kept("skip-unsaved",
-                   "scratch saves hold %.1f MB of the %g MB they may take in %s"
-                   % ((used + raw) / (1024.0 * 1024.0),
-                      SAVE_SHARE_BYTES / (1024.0 * 1024.0), dest))
+        dest = save_dir(ctx, ctx.home)
+        return round(sum(os.path.getsize(os.path.join(dest, n)) for n in os.listdir(dest)
+                         if n.startswith("scratch__")) / (1024.0 * 1024.0), 1)
+    except (Kept, OSError):
+        return None
 
 
 def _write_new_tar(top, save, final, listing_name=None, listing_data=b""):
@@ -1566,8 +1603,7 @@ def save_proven(ctx, top, seen, save, prefix="scratch", names=None):
     even an empty one, adds the listing member. An existing tar is accepted
     when it holds exactly save or save plus one listing member. An empty save
     needs no tar and returns None. A non-scratch prefix is the reaper's own
-    archive, so it does not count against the janitor's scratch share. Finished
-    tars already in the store are left alone; only a stale scratch part is
+    archive. Finished tars already in the store are left alone; only a stale scratch part is
     dropped.
     """
     if not save:
@@ -1590,7 +1626,6 @@ def save_proven(ctx, top, seen, save, prefix="scratch", names=None):
         return final
     if prefix == "scratch":
         _drop_stale_parts(dest)
-        _check_save_share(dest, top, seen, save)
     if names is None:
         _write_new_tar(top, save, final)
     else:
@@ -2856,10 +2891,11 @@ def run_janitor(mode, rules, args, trigger="run"):
     total_bytes = sum(ctx.bytes.values())
     n_delete = sum(c.get("delete", 0) for c in ctx.counts.values())
     n_report = sum(c.get("report", 0) for c in ctx.counts.values())
+    store_mb = save_store_mb(ctx)
     summary = {"run": ctx.run_id, "mode": ctx.mode, "trigger": ctx.trigger,
                "free_gb_before": round(before, 2),
                "free_gb_after": round(after, 2), "targets": n_delete, "kept_git": ctx.kept_git,
-               "unsaved": ctx.unsaved, "bytes": total_bytes, "errors": ctx.errors,
+               "unsaved": ctx.unsaved, "save_store_mb": store_mb, "bytes": total_bytes, "errors": ctx.errors,
                "rules": ctx.counts,
                "report_only_targets": n_report, "report_only_bytes": ctx.report_bytes,
                "shared_bytes_not_freed": ctx.shared_bytes, "opencode": oc_line}
@@ -2871,6 +2907,8 @@ def run_janitor(mode, rules, args, trigger="run"):
         summary["low_disk"] = cause
     _append_json(ctx.log_path, {"ts": _iso(time.time()), "summary": summary})
     tail = "; " + cause if cause else ""
+    if store_mb:
+        tail += "; saves hold %.1f MB, nothing trims them" % store_mb
     if ctx.errors:
         tail += "; %d delete errors" % ctx.errors
     if ctx.kept_git:
