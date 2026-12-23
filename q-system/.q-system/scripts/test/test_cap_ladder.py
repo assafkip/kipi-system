@@ -174,6 +174,10 @@ print("alert-to-linear: filed ASK-9000 https://linear.app/ask-consulting/issue/A
 '''
 
 RCA = "SURFACE: s\nSTRUCTURAL: t\nSTOP: u\nNEXT: do the thing in q-system/x.py\nREFUTE: run y\n"
+EVIDENCE = "EVIDENCE: gh pr checks 10; every required check passed\n"
+CLOSE_ANSWER = RCA + "DECISION: CLOSE\n" + EVIDENCE
+SPLIT_ANSWER = (RCA + "DECISION: SPLIT\nSUBTICKET: part one :: one works\n"
+                "SUBTICKET: part two :: two works\n")
 
 
 def make_world(tmp: Path) -> dict:
@@ -288,12 +292,21 @@ def mark_open_heads_read(env: dict) -> None:
                 fh.write(json.dumps(row, sort_keys=True) + "\n")
 
 
-def ladder(env: dict, *args, script: Path = LADDER) -> str:
+def ladder_result(env: dict, *args, script: Path = LADDER) -> subprocess.CompletedProcess:
     mark_open_heads_read(env)
     # The marker is the harness's switch, never a setting of the run under test.
     run_env = {k: v for k, v in env.items() if k != "CAP_TEST_UNREAD"}
-    p = subprocess.run([sys.executable, str(script), *args], env=run_env, capture_output=True, text=True, timeout=60)
+    return subprocess.run([sys.executable, str(script), *args], env=run_env, capture_output=True, text=True, timeout=60)
+
+
+def ladder(env: dict, *args, script: Path = LADDER) -> str:
+    p = ladder_result(env, *args, script=script)
     return p.stdout + p.stderr
+
+
+def ladder_rc(env: dict, *args, script: Path = LADDER) -> tuple[int, str]:
+    p = ladder_result(env, *args, script=script)
+    return p.returncode, p.stdout + p.stderr
 
 
 def led(env: dict, *op) -> None:
@@ -418,43 +431,96 @@ def case_rungs(script: Path = LADDER) -> bool:
         check("rung 3: needs-scope goes on and the drafter rewrites this one issue",
               ["label", "ASK-1", "needs-scope"] in log(env, "sync")
               and any("--issue" in c and "ASK-1" in c for c in log(env, "drafter")), log(env, "sync"))
-        check("rung 3: the comment says the next step is a decision, never a timed retry",
-              any(c[0] == "progress" and "never a timed retry" in c[2] for c in log(env, "sync")))
+        check("rung 3: the comment names rung 4 (finish), never a timed retry",
+              any(c[0] == "progress" and "rung 4 (finish)" in c[2] for c in log(env, "sync")))
         return a_clear
 
 
 def decision_world(answers: list):
+    """Rungs 1 to 3, then rung 4 (finish). The next cap is rung 5 (decide)."""
     td = tempfile.TemporaryDirectory()
     env = make_world(Path(td.name))
     three_rungs(env)
-    reset(env)
-    world(env, fable={"ASK-1": answers})
     at(env, 3)
     led(env, "record-capout", "ASK-1", "fourth cap")
+    ladder(env, "--apply")
+    reset(env)
+    world(env, fable={"ASK-1": answers})
+    at(env, 4)
+    led(env, "record-capout", "ASK-1", "fifth cap")
     return td, env
 
 
+def finish_then_decide(env: dict, day: int, issue: str, why: str) -> str:
+    """After a hold's release opens a new PR, rung 4 runs on that PR before decide."""
+    at(env, day)
+    led(env, "record-capout", issue, why)
+    ladder(env, "--apply")
+    at(env, day + 1)
+    led(env, "record-capout", issue, why + " on the re-opened PR")
+    return ladder(env, "--apply")
+
+
+def _pr_state(env: dict, number: int = 10) -> str:
+    w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+    return next((p.get("state") for p in w.get("o/r", []) if p.get("number") == number), "")
+
+
+def _report(env: dict) -> list:
+    p = Path(env["CAP_LADDER_REPORT"])
+    return (json.loads(p.read_text()).get("rows") or []) if p.exists() else []
+
+
 def case_decisions() -> None:
-    td, env = decision_world([RCA + "DECISION: SPLIT\nSUBTICKET: part one :: one works\nSUBTICKET: part two :: two works\n"])
+    # A SPLIT answer is refused: the ladder files no ticket, leaves the PR open,
+    # and the decide rung ends with a red row after two unusable answers.
+    td, env = decision_world([SPLIT_ANSWER, SPLIT_ANSWER])
     out = ladder(env, "--apply")
     w = writes(env)
-    check("SPLIT: two sub-tickets filed, each with a DoR, and the parent closes Done",
-          sum(1 for x in w if x["op"] == "create" and "Definition of Ready" in x["description"]) == 2
-          and {"op": "state", "issue": "ASK-1", "type": "completed"} in w
-          and any(c[0] == "progress" and "Split into" in c[2] for c in log(env, "sync")), (w, out))
+    red = [r for r in _report(env) if r.get("issue") == "ASK-1" and r.get("red")]
+    check("SPLIT is refused: 0 tickets, the PR stays open, the decide row is red",
+          not any(x["op"] == "create" for x in w)
+          and not any(x["op"] == "state" and x.get("type") == "completed" for x in w)
+          and _pr_state(env) == "OPEN" and red
+          and "SPLIT is not an option any more" in out, (w, out, red))
+    fable = log(env, "fable")
+    second_reason = fable[-1][fable[-1].index("--reason") + 1]
+    check("both decision asks use --decide any, and the second reason keeps why and adds the refusal",
+          sum(1 for c in fable if c[:2] == ["--kind", "rca"]) == 2
+          and all(c[c.index("--decide") + 1] == "any" for c in fable)
+          and second_reason.startswith("capout cap (capout); ")
+          and "SPLIT is not an option any more" in second_reason,
+          fable)
     td.cleanup()
 
-    td, env = decision_world([RCA + "DECISION: CLOSE\n"])
+    td, env = decision_world([CLOSE_ANSWER])
     ladder(env, "--apply")
-    check("CLOSE: Canceled, one comment that carries the RCA path",
-          {"op": "state", "issue": "ASK-1", "type": "canceled"} in writes(env)
-          and any(c[0] == "progress" and "rca-ASK-1" in c[2] for c in log(env, "sync")), writes(env))
+    w = writes(env)
+    st = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
+    check("CLOSE with evidence: Canceled, the evidence is on the cancel comment and the PR comment",
+          {"op": "state", "issue": "ASK-1", "type": "canceled"} in w
+          and any(c[0] == "progress" and "rca-ASK-1" in c[2] and "every required check passed" in c[2]
+                  for c in log(env, "sync"))
+          and any(c[:2] == ["pr", "close"] and "every required check passed" in " ".join(c)
+                  for c in log(env, "gh")), (w, log(env, "sync"), log(env, "gh")))
+    check("a decide that was applied adds history rung 5 and the PR's own branch",
+          (st.get("ASK-1", {}).get("history") or [{}])[-1].get("rung") == 5
+          and (st["ASK-1"]["history"][-1].get("branch") == "sana/ask-1"), st)
+    td.cleanup()
+
+    no_evidence = RCA + "DECISION: CLOSE\n"
+    td, env = decision_world([no_evidence, no_evidence])
+    out = ladder(env, "--apply")
+    check("CLOSE without an EVIDENCE line is refused: nothing canceled, the PR stays open, red",
+          not any(x["op"] == "state" and x.get("type") == "canceled" for x in writes(env))
+          and _pr_state(env) == "OPEN" and "EVIDENCE" in out
+          and any(r.get("issue") == "ASK-1" and r.get("red") for r in _report(env)),
+          (writes(env), out))
     td.cleanup()
 
     # PR #903 round 1, Codex P2: a CLOSE whose cancel failed is retried AS
-    # DECIDED. The second answer would be a SPLIT, so a fresh decide() shows.
-    td, env = decision_world([RCA + "DECISION: CLOSE\n",
-                              RCA + "DECISION: SPLIT\nSUBTICKET: a :: a works\nSUBTICKET: b :: b works\n"])
+    # DECIDED. The second answer is another valid CLOSE, so a fresh decide() shows.
+    td, env = decision_world([CLOSE_ANSWER, CLOSE_ANSWER])
     env["CAP_LADDER_LINEAR_FAIL"] = "state"
     ladder(env, "--apply")
     env.pop("CAP_LADDER_LINEAR_FAIL")
@@ -503,17 +569,19 @@ def case_decisions() -> None:
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON waiting for the vendor to answer\n",
                               RCA + "DECISION: SPLIT\nSUBTICKET: a :: b\n"])
     out = ladder(env, "--apply")
-    check("a free-text BLOCKED-ON is refused and the agent is asked again for SPLIT or CLOSE only",
-          "free text" in out and any("split-close" in c for c in log(env, "fable"))
-          and any(x["op"] == "create" for x in writes(env)), out)
+    check("a free-text BLOCKED-ON and then SPLIT are both refused: no ticket, PR open, red",
+          "free text" in out and "SPLIT is not an option any more" in out
+          and not any(x["op"] == "create" for x in writes(env)) and _pr_state(env) == "OPEN"
+          and any(r.get("issue") == "ASK-1" and r.get("red") for r in _report(env)),
+          (out, writes(env)))
     td.cleanup()
 
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON ASK-51\n", RCA + "no decision here\n"])
     out = ladder(env, "--apply")
     w = writes(env)
-    made = [x for x in w if x["op"] == "create"]
-    check("a blocker with no owner is refused; two invalid answers default to SPLIT on the RCA's findings",
-          "no owner" in out and len(made) == 1 and "do the thing" in made[0]["description"], (out, w))
+    check("a blocker with no owner is refused; two unusable answers leave no ticket and a red row",
+          "no owner" in out and not any(x["op"] == "create" for x in w)
+          and any(r.get("issue") == "ASK-1" and r.get("red") for r in _report(env)), (out, w))
     td.cleanup()
 
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: spend: approve the vendor plan\n"])
@@ -527,15 +595,14 @@ def case_decisions() -> None:
 
     td, env = decision_world([""])
     ladder(env, "--apply")
-    rep = json.loads(Path(env["CAP_LADDER_REPORT"]).read_text())["rows"]
+    rep = _report(env)
     check("a capped ticket with no decision record is RED in the report, never silent",
           any(r["issue"] == "ASK-1" and r.get("red") and r.get("decision") is None for r in rep)
           and ledger_row(env, "ASK-1").get("capout") is True, rep)
     td.cleanup()
 
     # ASK-6025: markdown is handled in ONE place, normalize_answer(), applied in
-    # decide() before every parser. A miss is two refusals and the SPLIT default,
-    # or (round 2) a parsed SPLIT that drops its named sub-tickets.
+    # decide() before every parser.
     spec = importlib.util.spec_from_file_location("cap_ladder_norm", LADDER)
     cl = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cl)
@@ -573,34 +640,24 @@ def case_decisions() -> None:
           and not any(x["op"] == "create" for x in writes(env)), writes(env))
     td.cleanup()
 
-    # The recorded 5-2 ASK-5322 answer, bolded the way 5-2 bolds its triage labels
-    # (**DIAGNOSIS:**), plus a bulleted bold sub-ticket. Every named title survives.
+    # The recorded 5-2 ASK-5322 answer, bolded the way 5-2 bolds its triage labels.
     rec = (Path(__file__).resolve().parent / "fixtures/fable-rung4/ask-5322-fable-5-2.md").read_text()
-    names = [t for t, _o in cl.SUB_RE.findall(rec)]
     bold = re.sub(r"^(SURFACE|STRUCTURAL|STOP|NEXT|REFUTE|DECISION):", r"**\1:**", rec, flags=re.M)
     bold = re.sub(r"^SUBTICKET: (.+?) :: ", r"- **SUBTICKET:** **\1** :: ", bold, flags=re.M)
-    td, env = decision_world([bold])
-    ladder(env, "--apply")
-    made = [x["title"] for x in writes(env) if x["op"] == "create"]
-    check("a bold 5-2 SPLIT with 4 bulleted bold sub-tickets files those 4 by name and completes the parent",
-          len(names) == 4 and made == names
-          and {"op": "state", "issue": "ASK-1", "type": "completed"} in writes(env), (names, made))
-    td.cleanup()
-
-    # ASK-6025: every fixture above is a hand-written bare line. This one is what
-    # claude-fable-5-2 really answered on a rebuilt ASK-5322 rung-4 packet. 5-2
-    # bolds its triage labels, and a bolded DECISION defaults to SPLIT after two
-    # refusals, so a model bump must prove its answer parses, not defaults.
-    real = (Path(__file__).resolve().parent / "fixtures/fable-rung4/ask-5322-fable-5-2.md").read_text()
-    td, env = decision_world([real])
-    ladder(env, "--apply")
-    w = writes(env)
-    check("a recorded claude-fable-5-2 rung-4 answer parses as SPLIT with its 4 sub-tickets, not defaulted",
-          sum(1 for x in w if x["op"] == "create") == 4
-          and {"op": "state", "issue": "ASK-1", "type": "completed"} in w
-          and not any("Defaulted to SPLIT" in str(c) for c in log(env, "sync"))
-          and sum(1 for c in log(env, "fable") if c[:2] == ["--kind", "rca"]) == 1, (w, log(env, "sync")))
-    td.cleanup()
+    check("the recorded and bolded answers still parse as SPLIT, so the refusal is of a real decision",
+          cl.last_decision(cl.normalize_answer(rec)).group(1) == "SPLIT"
+          and cl.last_decision(cl.normalize_answer(bold)).group(1) == "SPLIT")
+    for label, answer in (("bolded", bold), ("recorded", rec)):
+        td, env = decision_world([answer, answer])
+        out = ladder(env, "--apply")
+        w = writes(env)
+        check(f"{label} claude-fable-5-2 SPLIT answer is refused: 0 tickets, PR open, red row",
+              not any(x["op"] == "create" for x in w)
+              and not any(x["op"] == "state" and x.get("type") == "completed" for x in w)
+              and _pr_state(env) == "OPEN"
+              and any(r.get("issue") == "ASK-1" and r.get("red") for r in _report(env))
+              and "SPLIT is not an option any more" in out, (w, out))
+        td.cleanup()
 
 
 def case_events() -> None:
@@ -743,12 +800,12 @@ def case_review_fixes() -> None:
         check("review: a gh fault on the branch compare keeps the cap and retries, never clears it",
               ledger_row(env, "ASK-2").get("count") == 3 and "retries" in out
               and not any(c[:2] == ["requeue", "ASK-2"] for c in log(env, "sync")), out)
-    # nonblocking major: unattended sub-tickets are marked needs-triage.
-    td, env = decision_world([RCA + "DECISION: SPLIT\nSUBTICKET: a :: b\n"])
-    ladder(env, "--apply")
-    made = [x for x in writes(env) if x["op"] == "create"]
-    check("review: a SPLIT sub-ticket carries owner:sana and needs-triage",
-          made and set(made[0].get("labels") or []) >= {"owner:sana", "needs-triage"}, made)
+    # A SPLIT files nothing and carries no labels: the ladder has no create.
+    td, env = decision_world([SPLIT_ANSWER, SPLIT_ANSWER])
+    out = ladder(env, "--apply")
+    check("review: a SPLIT answer files no ticket and leaves the PR open",
+          not any(x["op"] == "create" for x in writes(env)) and _pr_state(env) == "OPEN"
+          and "SPLIT is not an option any more" in out, (writes(env), out))
     td.cleanup()
     # major 3: the founder ask has a reader, a resolve command, and resolving releases the hold.
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: access: grant the repo token\n"])
@@ -776,16 +833,15 @@ def case_review_fixes() -> None:
 def case_review_round2() -> None:
     """PR #662 review round 2, each finding pinned."""
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: access: grant token A\n",
+                              RCA,
                               RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: spend: approve plan B\n"])
     ladder(env, "--apply")                                  # hold 1, ask A
     ladder(env, "--resolve", "ASK-1")                       # A resolved
     at(env, 4)
-    ladder(env, "--apply")                                  # re-enters on A
-    at(env, 5)
-    led(env, "record-capout", "ASK-1", "fifth cap")
-    ladder(env, "--apply")                                  # hold 2, ask B
+    ladder(env, "--apply")                                  # re-enters on A, on a new PR
+    finish_then_decide(env, 5, "ASK-1", "fifth cap")        # finish that PR, then hold 2, ask B
     reset(env)
-    at(env, 6)
+    at(env, 7)
     out = ladder(env, "--apply")
     check("round 2 major: a resolved earlier ask does NOT release a later founder hold on the same issue",
           ledger_row(env, "ASK-1").get("ladder_hold") is True and not log(env, "sync"), out)
@@ -837,6 +893,8 @@ def case_ask_lifecycle() -> None:
     A = "access: grant the repo token"
     td, env = decision_world([RCA + f"DECISION: BLOCKED-ON FOUNDER-DECISION: {A}\n",
                               RCA + f"DECISION: BLOCKED-ON FOUNDER-DECISION: {A}\n",
+                              RCA + f"DECISION: BLOCKED-ON FOUNDER-DECISION: {A}\n",
+                              RCA,
                               RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: spend: approve plan B\n"])
     status = Path(env["CAP_LADDER_STATUS"])
 
@@ -867,29 +925,29 @@ def case_ask_lifecycle() -> None:
         world(env, changed=[])
         check("lifecycle 3: event (b) releases the hold while the ask is still open",
               "re-entered" in out and not hold_flag() and held_on()[0] is False, out)
-        at(env, 5)                                                # 4. re-cap, same ask
-        led(env, "record-capout", "ASK-1", "fifth cap")
-        ladder(env, "--apply")
+        # 4. re-cap. The release opened a new PR, so rung 4 finishes that PR first;
+        # the next cap asks the same decision again on it.
+        finish_then_decide(env, 5, "ASK-1", "fifth cap")
         held, x2 = held_on()
         check("lifecycle 4: re-capped on the same ask, the hold waits on the SAME open id (round 3 major)",
               held is True and hold_flag() and x2 == x and len(rows()) == 1, (held, x, x2, rows()))
-        at(env, 6)                                                # 5. resolve by id
+        at(env, 7)                                                # 5. resolve by id
         out = ladder(env, "--resolve", x, "--note", "token granted")
         check("lifecycle 5: --resolve <id> resolves exactly that ask and says so",
               "1 ask" in out and [r["resolved"] for r in rows()] == [True], (out, rows()))
         reset(env)
-        at(env, 7)
+        at(env, 8)
         out = ladder(env, "--apply")
         check("lifecycle 5: the next run releases the hold that waited on it",
               "founder decision is resolved" in out and not hold_flag() and held_on()[0] is False, out)
-        at(env, 8)                                                # 6. a second, distinct ask
-        led(env, "record-capout", "ASK-1", "sixth cap")
-        ladder(env, "--apply")
+        # 6. a second, distinct ask. Again the release opened a new PR, so finish
+        # runs on it before the decision that names a different ask.
+        finish_then_decide(env, 8, "ASK-1", "sixth cap")
         held, y = held_on()
         ladder(env, "--founder-ask", "ASK-1", "founder-decision", "outside: a third thing")
         out = ladder(env, "--resolve", "ASK-1")                   # by issue: the newest open, not y
         reset(env)
-        at(env, 9)
+        at(env, 10)
         ladder(env, "--apply")
         check("lifecycle 6: a distinct ask gets its own id, and --resolve ISSUE resolves the newest, "
               "so the hold on the other ask stays",
@@ -959,7 +1017,7 @@ def case_review_687() -> None:
           and "already listed" in out and len(_status_rows(env)) == 1, (rows, rendered, out))
     td.cleanup()
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: legal: sign the NDA\n",
-                              RCA + "DECISION: SPLIT\nSUBTICKET: a :: b\n"])
+                              RCA + "no decision here\n"])
     out = ladder(env, "--apply")
     check("687 major 1: a FOUNDER-DECISION of the wrong kind is refused by name, not as free text",
           "spend, access or outside" in out and "free text" not in out, out)
@@ -1007,32 +1065,31 @@ def case_review_687() -> None:
     td.cleanup()
     # Round 3 major, and the class behind rounds 1 to 3 (RCA
     # rca-founder-ask-outlives-ticket-three-rounds-2026-11-09.md): a released row
-    # re-caps, rung 5 answers SPLIT, the ladder closes the ticket itself, and the
-    # new decision row carries no ask_id. And an ask the ladder never made
-    # (--founder-ask, as #668 and #670 file them) whose ticket is canceled.
+    # re-caps, rung 5 answers CLOSE with evidence, the ladder closes the ticket
+    # itself, and the new decision row carries no ask_id. And an ask the ladder
+    # never made (--founder-ask, as #668 and #670 file them) whose ticket is canceled.
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: spend: approve the 900 dollar seat\n",
-                              RCA + "DECISION: SPLIT\nSUBTICKET: part one :: it works\n"])
+                              RCA,
+                              CLOSE_ANSWER])
     ladder(env, "--apply")
     at(env, 4)
     world(env, main_sha="m2", changed=["q-system/a.py"])
     ladder(env, "--apply")
     world(env, changed=[])
-    at(env, 5)
-    led(env, "record-capout", "ASK-1", "fifth cap")
-    split = "SPLIT into" in ladder(env, "--apply")
+    closed = "CLOSE (Canceled" in finish_then_decide(env, 5, "ASK-1", "fifth cap")
     edit_ticket(env, "ASK-1", state_type="completed")
     ladder(env, "--founder-ask", "ASK-2", "founder-decision", "access: grant the vendor seat")
     edit_ticket(env, "ASK-2", state_type="canceled")
-    at(env, 6)
+    at(env, 7)
     ladder(env, "--apply")
     rows = _status_rows(env)
     rendered = fa.collect(None, {}, status=Path(env["CAP_LADDER_STATUS"]))
-    check("687 round 3 major: an ask dies with its ticket on every path: SPLIT after a release, "
+    check("687 round 3 major: an ask dies with its ticket on every path: a decide CLOSE after a release, "
           "and an ask the ladder never made",
-          split and len(rows) == 2 and all(r["resolved"] for r in rows)
+          closed and len(rows) == 2 and all(r["resolved"] for r in rows)
           and {r["issue"]: r.get("note", "") for r in rows} == {"ASK-1": "moot: ASK-1 is completed in Linear",
                                                                  "ASK-2": "moot: ASK-2 is canceled in Linear"}
-          and rendered is None, (split, rows, rendered))
+          and rendered is None, (closed, rows, rendered))
     td.cleanup()
 
     # Round 4 (approved with nits), each pinned.
@@ -1058,15 +1115,15 @@ def case_review_687() -> None:
 
     # Round 2 minor: a FOUNDER-DECISION that names its kind but no ask says THAT.
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: spend:\n",
-                              RCA + "DECISION: SPLIT\nSUBTICKET: a :: b\n"])
+                              RCA + "no decision here\n"])
     out = ladder(env, "--apply")
     td.cleanup()
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: spend approve the seat\n",
-                              RCA + "DECISION: SPLIT\nSUBTICKET: a :: b\n"])
+                              RCA + "no decision here\n"])
     out2 = ladder(env, "--apply")
     td.cleanup()
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: outside reach: email the vendor\n",
-                              RCA + "DECISION: SPLIT\nSUBTICKET: a :: b\n"])
+                              RCA + "no decision here\n"])
     out3 = ladder(env, "--apply")
     td.cleanup()
     check("687 rounds 2 and 3 minor: an allowed kind in the wrong form is refused for its form, "
@@ -1251,7 +1308,7 @@ def case_lane_marker() -> None:
         rep = json.loads(Path(env["CAP_LADDER_REPORT"]).read_text())["rows"]
         check("lane, marker lands mid-RCA: the report names the lane as what the issue waits on (PR #732 round 2)",
               any(r["issue"] == "ASK-1" and "sana-late" in (r.get("waiting_on") or "") for r in rep), rep)
-    td, env = decision_world([RCA + "DECISION: SPLIT\nSUBTICKET: a :: b\n"])
+    td, env = decision_world([CLOSE_ANSWER])
     try:
         env["KIPI_LANES_DIR"] = str(Path(td.name) / "lanes")
         Path(env["KIPI_LANES_DIR"]).mkdir()
@@ -1259,9 +1316,9 @@ def case_lane_marker() -> None:
             "issue": "ASK-1", "agent": "sana-late", "until": "2026-11-14T04:40:00Z"}})
         out = ladder(env, "--apply")
         st = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
-        check("lane, marker lands mid-decision (rung 4): no sub-tickets, no state change, rung unspent",
+        check("lane, marker lands mid-decision (rung 5): no close, no state change, rung unspent",
               log(env, "fable") and not writes(env) and not log(env, "sync")
-              and (st.get("ASK-1") or {}).get("rung") == 3 and "sana-late" in out, (out, writes(env)))
+              and (st.get("ASK-1") or {}).get("rung") == 4 and "sana-late" in out, (out, writes(env)))
     finally:
         td.cleanup()
 
@@ -1431,7 +1488,7 @@ def case_fleet_refusal(script: Path = LADDER) -> bool:
         pin("fleet refusal: all 3 tickets are held BLOCKED-ON that one ticket",
             held == {"ASK-1": "ASK-9000", "ASK-2": "ASK-9000", "ASK-3": "ASK-9000"}
             and all(ledger_row(env, i).get("ladder_hold") is True for i in held), (held, out[-400:]))
-        pin("fleet refusal: no rung, no RCA, no SPLIT, parent not completed",
+        pin("fleet refusal: no rung, no RCA, no ticket created, parent not completed",
             "rung 0 (fleet-refusal)" in out and not log(env, "fable")
             and not any(w["op"] == "create" for w in writes(env))
             and not any(w["op"] == "state" for w in writes(env)), (out[-400:], writes(env)))

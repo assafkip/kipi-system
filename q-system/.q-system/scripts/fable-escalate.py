@@ -65,6 +65,12 @@ import time
 # rebuilt byte-exact, in the argv below: four sections held on both, $0.39-0.40
 # vs $0.50 per call at equal tokens. With tools on, 5-2 called tools (3-4 turns).
 FABLE_MODEL = "claude-fable-5-2"
+RCA_MODEL_FALLBACK = "claude-opus-5"
+RCA_TOOLS = "Read,Grep,Glob,Bash"
+RCA_ALLOWED_TOOLS = (
+    "Read,Grep,Glob,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr checks:*),"
+    "Bash(gh run view:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*)"
+)
 # ASK-6017: the triage call reads one packet on stdin and calls no tool. Without
 # a strict empty MCP config, every call opened with ~34k chars of deferred MCP
 # tool names and instructions (109 runs in 7 days, measured 2026-11-30). Same
@@ -79,6 +85,7 @@ PACKET_CHAR_CAP = 12000
 REASON_CHARS = 800          # the caller's own message, bounded at this end too
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 sys.path.insert(0, HERE)
 import fleet_door  # noqa: E402  (ASK-4311: who pays for the triage call)
 
@@ -303,8 +310,11 @@ def claude_binary():
     return None
 
 
-def call_fable(packet, timeout):
+def call_fable(packet, timeout, model=None, tools=None, extra_args=None):
     """(triage, failure). Never raises, never hangs, never leaks a child.
+
+    The triage caller keeps FABLE_MODEL and `--tools ""`. The cap RCA passes the
+    routed Opus model and its read-only tool set.
 
     start_new_session + killpg, NOT subprocess.run(timeout=...). A plain run()
     kills only the direct child; a grandchild still holding the inherited stdout
@@ -352,12 +362,15 @@ def call_fable(packet, timeout):
 
     started = time.time()
     try:
+        argv = [command, "-p", "--model", model or FABLE_MODEL,
+                "--strict-mcp-config", "--mcp-config", NO_MCP_CONFIG,
+                # The triage child reads a text packet and calls no tool. The cap
+                # RCA opts into the read-only set it was given.
+                "--tools", "" if tools is None else tools]
+        if extra_args:
+            argv += list(extra_args)
         proc = fleet_door.run_for_caller(
-            [command, "-p", "--model", FABLE_MODEL,
-             "--strict-mcp-config", "--mcp-config", NO_MCP_CONFIG,
-             # No built-in tools either (ASK-6018): the child reads a text packet and
-             # makes zero tool calls, and each schema is re-sent on every request.
-             "--tools", ""],
+            argv,
             actor=DOOR_ACTOR,
             input=packet, capture_output=True, text=True, env=env, cwd=workdir,
             timeout=timeout)
@@ -645,7 +658,8 @@ REFUTE: the command that would show this diagnosis is wrong.
 
 Be blunt and specific. The packet names any source it could not read -- if what
 is missing is what you need, say so in SURFACE and make NEXT the command that
-collects it. Do not infer around a hole and present the inference as a finding."""
+collects it. Do not infer around a hole and present the inference as a finding.
+Check the finding and the CI result with your tools, and name what you ran."""
 
 # THE DECISION, ASKED OF THE SAME RCA AGENT (ASK-3824, rung 4). Founder
 # 2026-11-08: "What's the point of timed retries? What's gonna change in seven,
@@ -654,18 +668,13 @@ collects it. Do not infer around a hole and present the inference as a finding."
 DECIDE_ASK = {
     "any": """
 DECISION: exactly one line, one of:
-  DECISION: SPLIT
   DECISION: CLOSE
   DECISION: BLOCKED-ON ASK-<n>
   DECISION: BLOCKED-ON https://github.com/<owner>/<repo>/pull/<n>
   DECISION: BLOCKED-ON FOUNDER-DECISION: <spend|access|outside>: <one line>
-For SPLIT, then one line per sub-ticket: SUBTICKET: <title> :: <one-sentence outcome>.
+CLOSE needs a non-empty EVIDENCE: line naming a command and what it printed.
 BLOCKED-ON must name an OPEN ticket with an owner:* label or an OPEN fleet PR; FOUNDER-DECISION is
 only for spend, access or reach outside the fleet. Anything else is refused.""",
-    "split-close": """
-DECISION: exactly one line, SPLIT or CLOSE only:
-  DECISION: SPLIT   (then one line per sub-ticket: SUBTICKET: <title> :: <outcome>)
-  DECISION: CLOSE   (the premise is wrong or the work is obsolete)""",
 }
 
 RCA_SOURCE_CHARS = 2500      # per collector, before the whole-packet cap
@@ -802,6 +811,23 @@ def build_rca_packet(issue, site, pr, branch, reason, sources, decide=""):
     return "\n".join(header + body + ["", RCA_ASK + DECIDE_ASK.get(decide, "")])
 
 
+def rca_model() -> str:
+    """The model for the cap RCA, from model_route.py pick --job rca, once.
+
+    Any failure falls back to Opus: this job's ruling is Opus with tools.
+    """
+    try:
+        proc = subprocess.run(
+            [sys.executable, os.path.join(HERE, "model_route.py"), "pick", "--job", "rca"],
+            capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        lines = [l.strip() for l in (proc.stdout or "").splitlines() if l.strip()]
+        if proc.returncode == 0 and lines:
+            return lines[0]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return RCA_MODEL_FALLBACK
+
+
 def rca_escalate(issue, site, pr, branch, reason, repo_args="", decide=""):
     """Diagnose one cap. Returns the contract dict the cap resolver reads.
 
@@ -819,16 +845,20 @@ def rca_escalate(issue, site, pr, branch, reason, repo_args="", decide=""):
     result["sources_read"] = sum(1 for _l, t, _n in sources if t)
     packet = build_rca_packet(issue, site, pr, branch, reason, sources, decide)
 
+    model = rca_model()
     started = time.time()
-    rca, failure = call_fable(packet, _int_env("KIPI_FABLE_RCA_TIMEOUT", 180))
+    rca, failure = call_fable(
+        packet, _int_env("KIPI_FABLE_RCA_TIMEOUT", 540), model=model,
+        tools=RCA_TOOLS,
+        extra_args=["--allowedTools", RCA_ALLOWED_TOOLS, "--add-dir", REPO_ROOT])
     duration = round(time.time() - started, 2)
     result["escalated"] = rca is not None
     result["failure"] = failure
 
     if rca:
-        result["rca_path"] = _write_rca(issue, site, rca, reason)
+        result["rca_path"] = _write_rca(issue, site, rca, reason, model)
         if result["rca_path"]:
-            result["posted"] = _post_rca(issue, site, result["rca_path"], rca)
+            result["posted"] = _post_rca(issue, site, result["rca_path"], rca, model)
         else:
             result["failure"] = failure or "RCA computed but could not be written"
 
@@ -836,6 +866,7 @@ def rca_escalate(issue, site, pr, branch, reason, repo_args="", decide=""):
         "ts": _now(),
         "kind": "rca",
         "trigger": "cap:%s" % site,
+        "model": model,
         "issue": issue,
         "pr": str(pr or ""),
         "branch": branch or "",
@@ -862,7 +893,7 @@ def rca_escalate(issue, site, pr, branch, reason, repo_args="", decide=""):
     return result
 
 
-def _write_rca(issue, site, rca, reason):
+def _write_rca(issue, site, rca, reason, model=None):
     """The RCA file, under lesson-candidates/. Returns its path, or None."""
     directory = (os.environ.get("CAP_RCA_DIR")
                  or os.path.join(QROOT, "output", "lesson-candidates"))
@@ -873,7 +904,7 @@ def _write_rca(issue, site, rca, reason):
             "- model: %s (diagnosis only; it never implements)\n\n"
             "%s\n" % (issue, site, _now(), site,
                       (reason or "").replace("\n", " ")[:400],
-                      FABLE_MODEL, rca))
+                      model or FABLE_MODEL, rca))
     try:
         os.makedirs(directory, exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
@@ -883,18 +914,19 @@ def _write_rca(issue, site, rca, reason):
         return None
 
 
-def _post_rca(issue, site, path, rca):
+def _post_rca(issue, site, path, rca, model=None):
     """Post the RCA as a comment on the issue. Returns whether it landed."""
     # The ladder, not a park (founder 2026-11-08: "if Fable does the root cause
     # and Opus still fails? After that it just hangs and goes nowhere"). The
     # reader of this comment is the next runner, so it says what happens next.
     note = ("**Cap RCA (%s), written by %s.** cap-ladder.py (ASK-3824) moves "
             "this cap on: RCA and continue, then a different runner, then a "
-            "re-scope, then one recorded decision (split, close, or blocked on "
-            "an owned blocker). It never parks the ticket and never retries on a timer. Read "
-            "STOP before you start: it names the approach that looped.\n\n"
+            "re-scope, then a finish on the same PR, then one recorded decision "
+            "(close, or blocked on an owned blocker). It never parks the ticket "
+            "and never retries on a timer. Read STOP before you start: it names "
+            "the approach that looped.\n\n"
             "Full RCA on disk: `%s`\n\n%s"
-            % (site, FABLE_MODEL, path, rca[:4000]))
+            % (site, model or FABLE_MODEL, path, rca[:4000]))
     sync = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "linear-sync.py")
     try:
@@ -1215,8 +1247,8 @@ def main():
     parser.add_argument("--site", default="", help="--kind rca: the cap site tag")
     parser.add_argument("--pr", default="", help="--kind rca: the PR number")
     parser.add_argument("--branch", default="", help="--kind rca: the branch")
-    parser.add_argument("--decide", default="", choices=("", "any", "split-close"),
-                        help="--kind rca: also ask for one decision (cap-ladder.py rung 4)")
+    parser.add_argument("--decide", default="", choices=("", "any"),
+                        help="--kind rca: also ask for one decision (cap-ladder.py decide)")
     parser.add_argument("--repo-args", default="",
                         help="--kind rca: gh repo args, e.g. '--repo owner/name'")
     parser.add_argument("--reason", default="")

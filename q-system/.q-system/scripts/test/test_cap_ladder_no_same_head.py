@@ -262,9 +262,12 @@ def case_old_head_pr(script: Path) -> bool:
         env = setup(td, [pr(1356, "CLOSED"), pr(1387, "CLOSED"), pr(1408, "CLOSED"), pr(1412, "OPEN")],
                     real_row(3), cap_on=1412)
         out = ladder(env, script)
-        ok = 1412 not in raised(env) and not lines(td, "reviewer") and not created(td)
+        # The normal rung 4 (finish) raises its own one round. It must not add the
+        # new-head round, a review or a successor at a head a closed PR already had.
+        ok = (raised(env) == [1412] and not lines(td, "reviewer") and not created(td)
+              and not closed(td) and state(td).get("rung") == 4)
         if script == LADDER:
-            check("1412: no ladder round and no review for a head a closed PR had", ok,
+            check("1412: no new-head round, review or successor at a head a closed PR had", ok,
                   (out, raised(env), lines(td, "reviewer")))
         return ok
 
@@ -371,7 +374,9 @@ def case_1399_reviewed_new_work(script: Path) -> bool:
         rec["head_sha"] = "d" * 40
         (t / "reviews" / f"{KEY}__pr-1399.verdict.json").write_text(json.dumps(rec))
         out = ladder(env, script)
-        ok = 1399 not in raised(env) and not lines(td, "reviewer") and "is new work" not in out
+        # The new-head round was already spent on new work, so only the normal
+        # rung 4 (finish) raises: one round for this PR, no second review.
+        ok = raised(env) == [1399] and not lines(td, "reviewer") and "is new work" not in out
         if script == LADDER:
             check("1399: a round already spent on new work is not given again", ok, out)
         return ok

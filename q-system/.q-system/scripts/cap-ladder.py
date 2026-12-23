@@ -34,15 +34,14 @@ THE LADDER (one rung per cap event, per issue, counter kept)
                     ladder_runner_codex, read by linear-worker.sh).
   rung 3  rescope   a new RCA, needs-scope, and linear-dor-drafter.py --issue
                     rewrites the Definition of Ready in the same run.
-  rung 4+ decide    NO TIMED RETRY. The RCA agent records exactly one decision:
-                      SPLIT       sub-tickets filed (owner:sana, same project, a
-                                  DoR each); the parent closes Done, "split into".
-                      CLOSE       Canceled with the RCA path as the reason.
+  rung 4  finish    Opus with tools works the PR's own branch: it lands the PR or
+                    cuts it to the part that is ready. Nothing is split.
+  rung 5+ decide    NO TIMED RETRY. One recorded decision, taken only when the
+                    caller names it and a counted review has read the head:
+                      CLOSE       Canceled with the RCA path and an EVIDENCE line.
                       BLOCKED-ON  an open owned ticket, an open fleet PR, or
                                   FOUNDER-DECISION (spend, access, outside reach).
-                    A BLOCKED-ON answer that names anything else is refused and
-                    the agent is asked again for SPLIT or CLOSE only; two invalid
-                    answers in a row default to SPLIT on the RCA's own findings.
+                    Two unusable answers leave the PR open and red.
 
   A BLOCKED-ON ticket is held (ledger flag ladder_hold, read by the worker) and
   re-enters ONLY on an event since its decision: (a) its blocker closed, (b) a
@@ -59,15 +58,15 @@ asks again at its next run (every 2h); a blocker that lost its owner:* label get
 owner:sana back from linear-owner-sweep.py (com.kipi.linear-owner-sweep, 02:00),
 before this script's next 2-hourly run reads it again.
 
-HOW "CONTINUE" IS MADE REAL, AND WHY A NEW PR
----------------------------------------------
-A review-capped PR gets no more reviews (its round count is review records on
-disk, which nothing may delete), and a fresh pick of a ticket with no open PR
-cuts its tree from origin/main with `worktree add -B`, so the old branch would be
-reset and the push refused. So the ladder closes the capped PR (branch kept,
-never --delete-branch) and opens a NEW PR on the same branch. The worker then
-bases its tree on origin/<branch> and runs a rework round whose prompt reads the
-Linear comments, where the RCA was posted.
+HOW "CONTINUE" IS MADE REAL, ON THE SAME PR
+-------------------------------------------
+A review-capped PR gets no more reviews at its old head (its round count is
+review records on disk, which nothing may delete). Rungs 1 to 3 keep that PR and
+raise its round budget by one for the next commit. Rung 4 gives the ticket back
+on the PR's own branch, so the worker lands the PR or cuts it to the ready part.
+A fresh pick of a ticket with no open PR still cuts its tree from origin/main
+with `worktree add -B`, so the ladder opens a PR from the stored branch only
+when there is no open one left to continue.
 
 SINGLE WRITERS. The ladder's own state, report and blockers files are written
 only here, through a temp file and a rename under a lock. The attempts ledger is
@@ -110,32 +109,10 @@ def _load_linear_registry():
 linear_registry = _load_linear_registry()
 
 
-def _load_merge_survival():
-    # ASK-7786: the cap rate has ONE counter, merge-survival.py's weekly report, so the
-    # number this ladder acts on is the number the report prints. Loaded at import by
-    # explicit path, like linear_registry above, so a missing file fails here, loudly.
-    import importlib.util as _ilu
-    _spec = _ilu.spec_from_file_location("merge_survival_for_ladder", HERE / "merge-survival.py")
-    _mod = _ilu.module_from_spec(_spec)
-    _spec.loader.exec_module(_mod)
-    return _mod
-
-
-merge_survival = _load_merge_survival()
-
 MAX_ATTEMPTS = 3                      # linear-worker.sh MAX_ATTEMPTS
-# ASK-7786. The SPLIT rung filed 28 child tickets in its life and delivered 0
-# (rca-ask6627-prs-never-converge-2026-12-09.md, root cause #4). When the review cap
-# fires on fewer than 1 in 10 merged PRs over the last CAP_RATE_WEEKS, a cap is the
-# exception, not the loop: rung 4+ routes the ticket back through rescope (an RCA, the
-# needs-scope label, a DoR rewrite, the work continues) and never splits it. At or
-# above the line, and when the rate cannot be read, the ladder is unchanged.
-SPLIT_OFF_BELOW = 0.10                # ASK-7786: capped PRs / merged PRs
-CAP_RATE_WEEKS = 4
-MIN_VERDICT_COVERAGE = 0.8             # ASK-7792: below this, a low cap rate is unreadable
 FLEET_MIN_TICKETS = 3                 # rung 0: distinct tickets on one refusing check
 FLEET_WINDOW_HOURS = 24
-RUNG_NAMES = {1: "rca", 2: "runner", 3: "rescope"}
+RUNG_NAMES = {1: "rca", 2: "runner", 3: "rescope", 4: "finish"}
 RUNNER_FLAG = "ladder_runner_codex"   # read by linear-worker.sh ladder_runner_for
 JOB = "cap-ladder.py (com.kipi.cap-ladder, every 2h)"
 LANE_PREFIX = "sana/"
@@ -645,8 +622,8 @@ def waits_on_github(slug: str, pr: dict | None) -> str:
 
     The scar: kipi-system #1304, approved on its head with auto-merge armed at 19:13Z
     on 2026-12-21, was closed 12 minutes later while CI ran, and its ticket rebuilt
-    twice. Every close in this file (rungs 1-3, SPLIT, CLOSE, BLOCKED-ON, a closed
-    ticket's PR) is reached from main() after this check, so one check covers them.
+    twice. Every close in this file (decide CLOSE, BLOCKED-ON, a closed ticket's
+    PR) is reached from main() after this check, so one check covers them.
     """
     if not pr:
         return ""
@@ -1162,37 +1139,16 @@ def owned_open(t: dict | None) -> bool:
 
 
 def lin(op: str, **kw):
-    """create -> new identifier; state / relate -> True. Seam: CAP_LADDER_LINEAR_LOG."""
+    """state / relate -> True. Seam: CAP_LADDER_LINEAR_LOG. No create path."""
     log = os.environ.get("CAP_LADDER_LINEAR_LOG")
     if log:
         # CAP_LADDER_LINEAR_FAIL=state: Linear answers success:false (test seam).
         if op in os.environ.get("CAP_LADDER_LINEAR_FAIL", "").split(","):
-            return "" if op == "create" else False
+            return False
         with open(log, "a") as fh:
             fh.write(json.dumps(dict(op=op, **kw)) + "\n")
-        return f"ASK-9{sum(1 for _ in open(log)):03d}" if op == "create" else True
+        return True
     g = _sync().graphql
-    if op == "create":
-        p = ticket(kw["parent"]) or {}
-        ids = []
-        for name in kw.get("labels") or []:
-            lab = g('query($n:String!){issueLabels(filter:{name:{eq:$n}}){nodes{id}}}', {"n": name})
-            ids += [n["id"] for n in lab["issueLabels"]["nodes"]][:1]
-        try:
-            kw["description"] = _exec_ticket_gate().ensure(
-                kw["title"], kw["description"], defect=True,
-                check_hint="the capped PR merges or closes, and cap-ladder.py stops listing it.")
-        except ValueError as exc:  # PlanTicketRefused: the create-failed path below
-            # PR #1093 round 1: uncaught, a plan-shaped split title (the parent's
-            # title + "(split after cap)") escaped this job's failure handling.
-            print(f"cap-ladder: not filed: {exc}", file=sys.stderr)
-            return ""
-        inp = {"teamId": p.get("team_id"), "title": kw["title"], "description": kw["description"],
-               "parentId": p.get("uuid"), "labelIds": ids}
-        if p.get("project_id"):
-            inp["projectId"] = p["project_id"]
-        res = g("mutation($i:IssueCreateInput!){issueCreate(input:$i){success issue{identifier}}}", {"i": inp})
-        return ((res.get("issueCreate") or {}).get("issue") or {}).get("identifier") or ""
     if op == "state":
         t = ticket(kw["issue"]) or {}
         states = g('query($t:ID!){workflowStates(filter:{team:{id:{eq:$t}}}){nodes{id type}}}',
@@ -1285,8 +1241,22 @@ def clear_caps(issue: str) -> None:
 
 # --- GitHub ---------------------------------------------------------------------
 
+def unread_close_refusal(slug: str, pr: dict) -> str:
+    """Why a PR may not close now, or "". The last guard before any close."""
+    if not pr:
+        return ""
+    if head_read(slug, pr):
+        return ""
+    return (f"PR #{pr.get('number')} is at {pr.get('headRefOid') or ''}, which no counted "
+            "review has read")
+
+
 def close_pr(slug: str, pr: dict, note: str) -> bool:
-    """Close with the branch kept. NEVER --delete-branch: the branch is the resume point."""
+    """Close with the branch kept, after the unread-head guard. Never --delete-branch."""
+    unread = unread_close_refusal(slug, pr)
+    if unread:
+        say(f"refused: {unread}; it stays open")
+        return False
     rc, _ = run(GH + ["pr", "close", str(pr["number"]), "-R", slug, "--comment", note])
     if rc != 0:
         say(f"WARN could not close PR #{pr['number']} in {slug}; it stays open")
@@ -1426,8 +1396,8 @@ def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, repo
       - the ticket is canceled or duplicate: the work was killed on purpose, and resuming it
         without a ruling is wrong, or
       - the ticket is completed, the diff is not on main and the ladder has climbed three
-        rungs: rung 4 files sub-tickets, flips the ticket's state and records a founder ask,
-        all of which assume a live ticket (PR #1230 round 2, reproduced).
+        rungs: rung 4 finishes the PR on its own branch and assumes a live ticket
+        (PR #1230 round 2, reproduced).
     Otherwise (completed, work not landed, rungs 1 to 3) it climbs like any capped PR.
     """
     st = t.get("state_type")
@@ -1451,7 +1421,7 @@ def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, repo
         report.append({"issue": issue, "rung": rung, "decision": "CLOSE-CLOSED-TICKET", "pr": n, "note": why})
         return "closed"
     report.append({"issue": issue, "rung": rung, "decision": "RETRY", "red": True, "pr": n})
-    say(f"{issue}: {why}, but the close failed; PR #{n} stays and the next run retries")
+    say(f"{issue}: {why}, but PR #{n} was not closed; it stays open and the next run retries")
     return "retry"
 
 
@@ -1498,17 +1468,17 @@ def model_fp() -> str:
 
 # --- the RCA and the decision ---------------------------------------------------
 
+# SPLIT stays in the alternation so the LAST decision line still wins: an
+# answer that ends in DECISION: SPLIT is refused for what it is, never read as an
+# earlier CLOSE quoted in a STOP bullet.
 DECISION_RE = re.compile(r"^\s*DECISION:\s*(SPLIT|CLOSE|BLOCKED-ON)\b[ \t]*(.*)$", re.M)
-SUB_RE = re.compile(r"^\s*SUBTICKET:\s*(.+?)\s*::\s*(.+?)\s*$", re.M)
 
-# ONE PLACE FOR MARKDOWN (ASK-6025). claude-fable-5-2 bolds its labels. Widening
-# DECISION_RE alone (PR #958 round 2) left SUB_RE bare, so a bold SPLIT parsed,
-# lost its four named sub-tickets, filed one invented one and completed the
-# parent. Every parser reads the answer only after this pass, so the regexes stay
-# plain. It strips line-leading quote/heading/list markers, emphasis at a label,
-# at a value's ends and around " :: ", and on the DECISION line around each word
-# (its value is keywords, ids and URLs). It never touches the middle of a value,
-# so a title naming __init__.py keeps it.
+# ONE PLACE FOR MARKDOWN (ASK-6025). claude-fable-5-2 bolds its labels. Every
+# parser reads the answer only after this pass, so the regexes stay plain. It
+# strips line-leading quote/heading/list markers, emphasis at a label, at a
+# value's ends and on the DECISION line around each word (its value is keywords,
+# ids and URLs). It never touches the middle of a value, so a title naming
+# __init__.py keeps it.
 _EMPH = r"(?:[*_`]+)"
 _LEAD = re.compile(r"^[ \t]*(?:(?:>|#{1,6}|[-*+]|\d+[.)])[ \t]+)+")
 _LABEL = re.compile(r"^(?P<lead>[*_`]+)?(?P<name>[A-Z][A-Z-]+)(?P<close>[*_`]+)?[ \t]*:(?P<post>[*_`]+)?[ \t]*")
@@ -1537,15 +1507,9 @@ def normalize_answer(text: str) -> str:
             name, value = m.group("name"), s[m.end():]
             # The label's own run opened and never closed: it wraps the value too.
             open_run = m.group("lead") if m.group("lead") and not (m.group("close") or m.group("post")) else ""
-            if name == "SUBTICKET" and "::" in value:
-                title, outcome = value.split("::", 1)
-                # The label's closer sits before :: or at the line end, never both.
-                t_run = open_run if title.strip().endswith(open_run or "\0") else ""
-                value = "%s :: %s" % (_peel(title, t_run), _peel(outcome, "" if t_run else open_run))
-            else:
-                value = _peel(value, open_run)
-                if name == "DECISION":
-                    value = _WORD_EMPH.sub("", value)
+            value = _peel(value, open_run)
+            if name == "DECISION":
+                value = _WORD_EMPH.sub("", value)
             s = "%s: %s" % (name, value)
         out.append(s)
     return "\n".join(out)
@@ -1662,20 +1626,29 @@ def validated_decision(ask, parse, label: str, again_for: str, default, say_fn=N
 
 
 def decide(issue: str, kind: str, why: str, pr: dict | None, slug: str, tgts: list) -> dict | None:
-    """One validated decision, or None when Fable answered nothing at all."""
-    def ask(attempt: int, _refused: list) -> tuple[str, str]:
-        # Normalized ONCE, here: parse, SUB_RE and section() in apply_decision all
-        # read this text (d["text"]), so no parser handles markdown itself.
-        path, text = rca(issue, kind, why, pr, slug, decide="any" if attempt == 1 else "split-close")
+    """One validated decision, or None when Fable answered nothing at all.
+
+    The ladder files no ticket. SPLIT is refused by name. CLOSE needs an
+    EVIDENCE line; BLOCKED-ON names an owned blocker. Two unusable answers land
+    on kind NONE: the PR stays open, the row goes red, and no history is added.
+    """
+    def ask(attempt: int, refused: list) -> tuple[str, str]:
+        # Both asks carry the same decision value. The second one's --reason keeps
+        # the cap reason and adds the refusal, so the agent can answer the objection.
+        reason = f"{why}; {'; '.join(refused)}" if attempt == 2 and refused else why
+        path, text = rca(issue, kind, reason, pr, slug, decide="any")
         return path, normalize_answer(text)
 
-    def parse(text: str, attempt: int) -> tuple[dict | None, str]:
+    def parse(text: str, _attempt: int) -> tuple[dict | None, str]:
         m = last_decision(text)
         d = m.group(1) if m else ""
-        if d in ("SPLIT", "CLOSE"):
-            return {"kind": d}, ""
-        if d == "BLOCKED-ON" and attempt == 2:
-            return None, "BLOCKED-ON again, when only SPLIT or CLOSE was asked"
+        if d == "SPLIT":
+            return None, "SPLIT is not an option any more"
+        if d == "CLOSE":
+            evidence = section(text, "EVIDENCE")
+            if not evidence:
+                return None, "CLOSE needs an EVIDENCE: line with a command and what it printed"
+            return {"kind": d, "evidence": evidence}, ""
         if d == "BLOCKED-ON":
             bkind, no = check_blocker(m.group(2), tgts)
             if not no:
@@ -1683,72 +1656,26 @@ def decide(issue: str, kind: str, why: str, pr: dict | None, slug: str, tgts: li
             return None, no
         return None, "no DECISION line"
 
-    # Two invalid answers in a row: SPLIT on the RCA's own findings.
     return validated_decision(
-        ask, parse, issue, "SPLIT or CLOSE",
-        lambda path, text, refused: {"kind": "SPLIT", "rca": path, "text": text,
-                                     "refused": refused, "defaulted": True})
+        ask, parse, issue, "CLOSE or BLOCKED-ON",
+        lambda path, text, refused: {"kind": "NONE", "rca": path, "text": text,
+                                     "refused": refused})
 
 
 CLOSE_FLAG = "close_reason_posted"
 PR_UNCLOSED = "RED: the cancel landed but the PR did not close"
 
 
-def split_dor(issue: str, outcome: str, check: str, rca_ref: str, branch: str, r: int) -> str:
-    """The DoR a SPLIT files. Its Files line says UNKNOWN on purpose (ASK-7125).
-
-    It used to read "start from branch sana/ask-NNNN and the RCA's NEXT section",
-    and parallel_eligibility.dor_files() mined `sana/ask-NNNN` out of that as a
-    DECLARED path -- a span overlapping no real file, so the dispatcher ruled the
-    ticket parallel against everything and two lanes could edit one file. The
-    backfill could not repair it either: it reads as already readable.
-
-    A split's paths genuinely are not known yet; the next step is the worker's
-    recon from the parent's branch. `unknown` is the word both readers already
-    honour: dor_files returns None (sequential) and dor-files-backfill.py leaves
-    the ticket alone instead of guessing. The branch still rides in the line, for
-    the human and the worker who need it.
-    """
-    return (f"Split from {issue} by {JOB}, rung {r}. RCA: {rca_ref}.\n\n"
-            f"## Definition of Ready\n\n* **Outcome:** {outcome}\n"
-            f"* **Files:** unknown until recon; start from branch {branch} and the "
-            f"RCA's NEXT section.\n"
-            f"* **Check:** {check}\n"
-            f"* **Not doing:** anything outside this outcome.\n")
-
-
 def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: int, row: dict) -> str:
-    branch = f"{LANE_PREFIX}{issue.lower()}"
+    branch = (pr or {}).get("headRefName") or f"{LANE_PREFIX}{issue.lower()}"
     rca_ref = d.get("rca") or "none"
-    if d["kind"] == "SPLIT" and pr:
-        close_pr(slug, pr, f"Closed by {JOB}: {issue} {d['kind']} on cap ladder rung {r}. "
-                           f"Branch {pr['headRefName']} is kept. RCA: {rca_ref}.")
-    if d["kind"] == "SPLIT":
-        subs = SUB_RE.findall(d.get("text") or "")
-        if not subs:
-            nxt = section(d.get("text", ""), "NEXT") or "Resume the work the parent's RCA names."
-            subs = [(f"{t.get('title') or issue} (split after cap)", nxt)]
-        made = []
-        for title, outcome in subs[:5]:
-            dor = split_dor(
-                issue, outcome,
-                section(d.get("text", ""), "REFUTE") or "the parent RCA REFUTE line",
-                rca_ref, branch, r)
-            # needs-triage: an unattended filer marks its output (ASK-882,
-            # linear-filer-label-lint.py). The DoR makes it workable anyway.
-            ident = lin("create", parent=issue, title=title[:200], description=dor,
-                        labels=["owner:sana", "needs-triage"])
-            if ident:
-                made.append(ident)
-        if not made:
-            return f"{issue}: SPLIT filed no sub-ticket; the cap stays and the next run retries"
-        lin("state", issue=issue, type="completed")
-        run(SYNC + ["progress", issue, f"**Split into {', '.join(made)}** by {JOB} after rung {r}. "
-                    f"RCA: {rca_ref}." + (" (Defaulted to SPLIT after two refused decisions.)" if d.get("defaulted") else ""),
-                    "--agent", "sana"])
-        clear_caps(issue)
-        return f"{issue}: SPLIT into {', '.join(made)}"
     if d["kind"] == "CLOSE":
+        # CHECK BEFORE THE CANCEL. close_pr is the last guard too, but a cancel
+        # that landed first would leave a closed ticket beside an open PR.
+        unread = unread_close_refusal(slug, pr) if pr else ""
+        if unread:
+            return (f"{issue}: CLOSE refused: {unread}; nothing canceled, the PR stays open, "
+                    "the cap stays and the next run retries once that head is reviewed")
         # THE ORDER IS THE CONTRACT: reason once, then cancel, then the PR, then
         # the clears (rca-ask5802-three-rounds-2026-11-27.md). Both results were
         # dropped, so a failed post left a reasonless cancel and a failed cancel
@@ -1759,10 +1686,12 @@ def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: 
         rc, _ = run(LEDGER + [str(ATTEMPTS), "claim-flag", issue, CLOSE_FLAG])
         if rc not in (0, 1):
             return f"{issue}: CLOSE could not record its reason flag; nothing canceled, the next run retries"
+        evidence = (d.get("evidence") or "")[:300]
         if rc == 0:
             prc, out = run(SYNC + ["progress", issue,
                                    f"**Canceled by {JOB}** after rung {r}: wrong premise or obsolete "
-                                   f"work. Reason: RCA {rca_ref}. Reopen to undo.", "--agent", "sana"])
+                                   f"work. Reason: RCA {rca_ref}. EVIDENCE: {evidence}. Reopen to undo.",
+                                   "--agent", "sana"])
             if prc != 0:
                 ledger(["clear-flag", issue, CLOSE_FLAG])
                 return f"{issue}: CLOSE could not post its reason ({out[-120:]}); nothing canceled, the next run retries"
@@ -1773,34 +1702,39 @@ def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: 
         # closes a canceled ticket's PR (close-comment), and the report says so.
         unclosed = bool(pr) and not close_pr(
             slug, pr, f"Closed by {JOB}: {issue} CLOSE on cap ladder rung {r}. "
-                      f"Branch {pr['headRefName']} is kept. RCA: {rca_ref}.")
+                      f"Branch {pr['headRefName']} is kept. RCA: {rca_ref}. EVIDENCE: {evidence}")
         ledger(["clear-flag", issue, CLOSE_FLAG])
         clear_caps(issue)
         if unclosed:
             return (f"{issue}: CLOSE (Canceled, RCA {rca_ref}); {PR_UNCLOSED} #{pr['number']}. pr-owner.py "
                     f"owns it next: it closes a canceled ticket's PR, but merges one already approved and green")
         return f"{issue}: CLOSE (Canceled, RCA {rca_ref})"
-    # BLOCKED-ON. The hold goes on FIRST: if it does not land, nothing is cleared,
-    # so the cap record still keeps the worker off and the next run retries.
-    if not ledger(["claim-flag", issue, HOLD_FLAG]):
-        return f"{issue}: BLOCKED-ON could not set the hold; the cap stays and the next run retries"
-    target = d["target"]
-    if d["target_kind"] == "ticket":
-        lin("relate", blocker=target, blocked=issue)
-    if d["target_kind"] == "founder":
-        d["ask_id"] = status_add(issue, "founder-decision", target.split(":", 1)[1].strip(), rca_ref)
-    if pr:
-        close_pr(slug, pr, f"Closed by {JOB}: {issue} is BLOCKED-ON {target}. Branch "
-                           f"{pr['headRefName']} is kept; the ladder reopens work from it when the blocker moves.")
-    clear_caps(issue)
-    row["snapshot"] = {"desc_hash": t.get("desc_hash"), "model_fp": model_fp(), "main_sha": main_sha(slug),
-                       "files": sorted(set(branch_files(slug, branch)) | set(PATH_RE.findall(d.get("text") or "")))}
-    row["held"] = True
-    run(SYNC + ["progress", issue, f"**BLOCKED-ON {target}** (cap ladder rung {r}). Held by {JOB}: it "
-                f"re-enters when the blocker closes, a file it touched or its RCA names changes on main, "
-                f"its description changes, or the worker's model config changes. RCA: {rca_ref}.",
-                "--agent", "sana"])
-    return f"{issue}: BLOCKED-ON {target} (held)"
+    if d["kind"] == "BLOCKED-ON":
+        # The hold goes on FIRST: if it does not land, nothing is cleared,
+        # so the cap record still keeps the worker off and the next run retries.
+        if not ledger(["claim-flag", issue, HOLD_FLAG]):
+            return f"{issue}: BLOCKED-ON could not set the hold; the cap stays and the next run retries"
+        target = d["target"]
+        if d["target_kind"] == "ticket":
+            lin("relate", blocker=target, blocked=issue)
+        if d["target_kind"] == "founder":
+            d["ask_id"] = status_add(issue, "founder-decision", target.split(":", 1)[1].strip(), rca_ref)
+        pr_open = ""
+        if pr:
+            if not close_pr(slug, pr, f"Closed by {JOB}: {issue} is BLOCKED-ON {target}. Branch "
+                                      f"{pr['headRefName']} is kept; the ladder reopens work from it when the blocker moves."):
+                pr_open = f" PR #{pr['number']} stays open."
+        clear_caps(issue)
+        row["snapshot"] = {"desc_hash": t.get("desc_hash"), "model_fp": model_fp(), "main_sha": main_sha(slug),
+                           "branch": branch,
+                           "files": sorted(set(branch_files(slug, branch)) | set(PATH_RE.findall(d.get("text") or "")))}
+        row["held"] = True
+        run(SYNC + ["progress", issue, f"**BLOCKED-ON {target}** (cap ladder rung {r}). Held by {JOB}: it "
+                    f"re-enters when the blocker closes, a file it touched or its RCA names changes on main, "
+                    f"its description changes, or the worker's model config changes. RCA: {rca_ref}." + pr_open,
+                    "--agent", "sana"])
+        return f"{issue}: BLOCKED-ON {target} (held)." + pr_open
+    return f"{issue}: {d.get('kind')} is not a decision this ladder applies"
 
 
 def event_for(issue: str, row: dict, t: dict, slug: str, fleet_groups: dict | None = None) -> str:
@@ -1853,45 +1787,68 @@ def rung_name(r: int) -> str:
     return RUNG_NAMES.get(r, "decide")
 
 
-def split_gate(slug: str, pr: dict | None) -> tuple:
-    """(rate or None, note). None means unmeasured, and the usual rung runs (ASK-7786).
-
-    Read-only: one gh list of merged PRs through this job's GH seam, and the reviewer's
-    records in REVIEWS. An unreadable source is named in the note, never read as 0.
-    ASK-7792: a rate measured on under 0.8 verdict coverage is unreadable too, so the
-    usual rung stays on instead of trusting a low rate built on missing reviews.
-    """
-    if not slug:
-        return None, "cap rate not measured (this cap names no repo); the usual rung"
-    end = now()
-    start = end - timedelta(weeks=CAP_RATE_WEEKS)
-    try:
-        prs = merge_survival.load_prs("", "", start, 1000, None,   # every base: PR #1324 r1
-                                      gh=GH, slug=slug)
-        caps = merge_survival.load_caps(str(REVIEWS), slug, review_cap_rounds())
-        verdicts = merge_survival.load_verdicts(str(REVIEWS), slug)
-    except merge_survival.SourceError as e:
-        return None, f"cap rate COULD NOT READ ({str(e)[:160]}); the usual rung"
-    c = merge_survival.cap_rate(prs, caps, start, end, verdicts)
-    if c["rate"] is None:
-        return None, f"cap rate n/a (0 PRs merged in {slug} in {CAP_RATE_WEEKS} weeks); the usual rung"
-    coverage = "n/a" if c["coverage"] is None else f"{c['coverage'] * 100:.0f}%"
-    note = (f"cap rate {len(c['capped'])}/{c['merged']} in {slug} over {CAP_RATE_WEEKS} weeks; "
-            f"verdict coverage {c['reviewed']}/{c['merged']} ({coverage})")
-    if c["coverage"] is None or c["coverage"] < MIN_VERDICT_COVERAGE:
-        return None, note + f", under {MIN_VERDICT_COVERAGE:.0%}: rate unreadable; the usual rung"
-    return c["rate"], note
+def _entry_pr_marks(entry: dict) -> set[str]:
+    """The PR numbers one history row names. new_pr is a URL, pr is a number."""
+    marks: set[str] = set()
+    if not isinstance(entry, dict):
+        return marks
+    for key in ("pr", "new_pr"):
+        value = entry.get(key)
+        if value is None or value == "":
+            continue
+        m = re.search(r"/pull/(\d+)", str(value))
+        if m:
+            marks.add(m.group(1))
+        elif re.fullmatch(r"\d+", str(value).strip()):
+            marks.add(str(value).strip())
+    return marks
 
 
-def next_step_line(r: int, routed: bool = False) -> str:
-    if routed:
-        return (f"If this caps again, {JOB} reads the cap rate again: below 1 in 10 it routes to rescope "
-                "again, at or above it takes one recorded decision (SPLIT, CLOSE or BLOCKED-ON), "
-                "never a timed retry.")
-    if r < 3:
+def finish_taken(row: dict, pr: dict | None) -> bool:
+    """True when a history row is named finish, on this PR, or on any PR if none is open."""
+    n = (pr or {}).get("number")
+    for entry in row.get("history") or []:
+        if not isinstance(entry, dict) or entry.get("name") != "finish":
+            continue
+        if n is None or str(n) in _entry_pr_marks(entry):
+            return True
+    return False
+
+
+def next_rung(row: dict, pr: dict | None, merged_at: str) -> int:
+    """The next rung, with rung 4 repeated until it ran on this very PR."""
+    r = branch_rung(row, pr, merged_at) + 1
+    if r >= 5 and not finish_taken(row, pr):
+        return 4
+    return r
+
+
+def close_gate(issue: str, pr: dict | None, slug: str, row: dict, rung_no: int,
+               named: str, manual: bool) -> str:
+    """Return "" or the refusal for a rung that can close the PR."""
+    if rung_no < 5:
+        return ""
+    n = (pr or {}).get("number")
+    unread = unread_close_refusal(slug, pr) if pr else ""
+    if unread:
+        return (f"refused: {unread}; a rung that can close a PR never runs on an unread head")
+    if not finish_taken(row, pr):
+        return (f"refused: rung 4 (finish) has not run on PR #{n}; a rung that can close "
+                "a PR never runs before it")
+    if manual and named != "decide":
+        return (f"refused: the next rung is decide and it can close PR #{n}; "
+                "pass --rung decide to take it")
+    return ""
+
+
+def next_step_line(r: int) -> str:
+    if r < 4:
         return f"If this caps again, {JOB} takes rung {r + 1} ({rung_name(r + 1)}) at its next run."
-    return (f"If this caps again, {JOB} takes rung 4: one recorded decision (SPLIT, CLOSE or BLOCKED-ON "
-            "an owned blocker), never a timed retry.")
+    if r == 4:
+        return (f"If this caps again, {JOB} takes rung 5 (decide): CLOSE with an EVIDENCE line, or "
+                "BLOCKED-ON an owned blocker. It can close the PR, and it is taken only when named.")
+    return (f"If this caps again, {JOB} takes decide again: CLOSE with an EVIDENCE line, or "
+            "BLOCKED-ON an owned blocker, only when named.")
 
 
 def late_lane(issue: str, rung: int, report: list, during: str = "the RCA") -> str:
@@ -2748,6 +2705,15 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             return out
         # Its one delta review is spent: a second move after it is a cap like any other.
         sigs = [f"reviewcap:{slug}#{pr['number']}"]
+    # The close gate runs before ANY write for decide, including a pending close
+    # retry. Scheduled runs report the refusal as a wait, not a spent rung.
+    merged_at = last_merge(slug, issue) if row.get("history") else ""
+    r = next_rung(row, pr, merged_at)
+    if r >= 5:
+        refusal = close_gate(issue, pr, slug, row, r, "", False)
+        if refusal:
+            report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": refusal})
+            return f"{issue}: {refusal}, {NO_RUNG}"
     # NO RUNG ON AN UNCHANGED HEAD (ASK-7774). The successor PR a rung opens carries
     # the old head, so its review caps on the same code: ASK-3678 took rungs 1-3
     # (PRs 1313, 1314, 1315) in 79 minutes, ASK-7553 rungs 1-2 in 21, with no new
@@ -2777,10 +2743,6 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                 f"{last.get('rung')} was taken on; the requeued worker run or pr-owner.py moves it, {NO_RUNG}")
     if apply:
         prune_died(row)     # the normal rung is taken: a died delta key is not retried, so it must not void the hold
-    # Per branch, and restarted by a merge for this ticket: the row's global rung
-    # is the highest any branch reached, not this branch's next rung.
-    merged_at = last_merge(slug, issue) if row.get("history") else ""
-    r = branch_rung(row, pr, merged_at) + 1
     kind = sigs[0].split(":", 1)[0]
     why = f"{kind} cap ({', '.join(s.split(':', 1)[0] for s in sigs)})"
     if r == 1 or step0_capout(read_ledger().get(issue) or {}):
@@ -2809,29 +2771,26 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                 ledger(["clear-capout", issue])
             report.append({"issue": issue, "rung": 0, "decision": "LABEL", "cites": d0["cites"]})
             return f"{issue}: rung 0 {note}; nothing canceled, {NO_RUNG}, the label holds it"
-    # ASK-7786: rung 4+ under a low cap rate is routed through rescope, never split.
-    # A CLOSE already decided and pending is finished as decided, never re-routed.
-    act, gate = r, ""
-    if r >= 4 and not row.get("pending_close"):
-        rate, gate = split_gate(slug, pr)
-        if rate is not None and rate < SPLIT_OFF_BELOW:
-            act = 3
-            gate += f", below 1 in 10 (ASK-7786): SPLIT off, routed to rescope"
-    name = f"{rung_name(act)}, routed" if act != r else rung_name(r)
+    name = rung_name(r)
     if not apply:
-        return f"[dry] {issue}: would take rung {r} ({name}) on its {why}" + (f"; {gate}" if gate else "")
-    if gate:
-        say(f"{issue}: rung {r}: {gate}")
+        return f"[dry] {issue}: would take rung {r} ({name}) on its {why}"
 
-    if act >= 4:
+    if r >= 5:
         # A CLOSE THAT FAILED IS RETRIED AS DECIDED (PR #903 round 1, Codex P2).
-        # Its reason may already be posted; a fresh decide() could answer SPLIT
-        # or BLOCKED-ON under a cancel comment, and spend another model run.
+        # Its reason may already be posted; a fresh decide() could answer another
+        # way under a cancel comment, and spend another model run.
         d = row.get("pending_close") or decide(issue, kind, why, pr, slug, tgts)
         if d is None:
             report.append({"issue": issue, "rung": r, "decision": None, "red": True,
                            "note": "capped with no decision record: Fable produced no RCA; retried next run"})
             return f"{issue}: rung {r}: no decision record (RED in the report); the cap stays"
+        if d.get("kind") == "NONE":
+            row.pop("finish", None)
+            note = (f"{issue}: rung {r}: two unusable decision answers; the PR stays open, "
+                    "no ticket was filed, and no history row was added")
+            mark_handled(state, issue, row, sigs, decision={"kind": "NONE"})
+            report.append({"issue": issue, "rung": r, "decision": "NONE", "red": True, "note": note})
+            return note
         late = late_lane(issue, r - 1, report)
         if late:
             return late
@@ -2842,9 +2801,16 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                 state[issue] = row
             report.append({"issue": issue, "rung": r, "decision": d["kind"], "red": True, "note": out})
             return out
+        branch = (pr or {}).get("headRefName") or f"{LANE_PREFIX}{issue.lower()}"
         row.pop("pending_close", None)
+        row.pop("finish", None)
         mark_handled(state, issue, row, sigs, rung=r,
                      decision={k: v for k, v in d.items() if k != "text"})
+        row["history"] = (row.get("history") or [])[-20:] + [
+            {"rung": r, "name": rung_name(r), "at": now().isoformat(), "sigs": sigs,
+             "rca": d.get("rca"), "decision": d["kind"],
+             "pr": (pr or {}).get("number"), "branch": branch}]
+        state[issue] = row
         return out
 
     gate_line = gate_note(slug, pr)    # read before the rung moves anything
@@ -2852,17 +2818,14 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     late = late_lane(issue, r - 1, report)
     if late:
         return late
-    ledger(["claim-flag" if act == 2 else "clear-flag", issue, RUNNER_FLAG])
-    if act == 3:
+    ledger(["claim-flag" if r == 2 else "clear-flag", issue, RUNNER_FLAG])
+    if r == 3:
         run(SYNC + ["label", issue, "needs-scope"])
-    # Continue: an OPEN PR on sana/<id> whenever that branch holds commits. A PR
-    # that cannot be opened stops the rung before the clears, so the cap record
-    # survives and the next run retries it. A title-mapped PR (issue_of_pr)
-    # continues on its own branch: sana/<id> does not exist for it.
-    # The PR's own spelling (PR #913 round 2, finding 1): git branch names are
-    # case-sensitive, so sana/ASK-N must not be reopened as sana/ask-n.
+    # The PR's own branch wins. The lane name built from the ticket is only the
+    # last fallback, when there is no PR at all (ASK-7911 named a branch that
+    # does not exist).
     lane = f"{LANE_PREFIX}{issue.lower()}"
-    branch = pr["headRefName"] if pr and (title_mapped(pr) or is_lane_branch(pr["headRefName"], issue)) else lane
+    branch = (pr or {}).get("headRefName") or lane
     body = (f"{issue}, cap ladder rung {r} ({name}). RCA: {rca_path or 'none produced'}. "
             f"Read the RCA comment on {issue} first: its STOP section names the approach that looped.")
     new_pr, kept_pr = "", None
@@ -2889,15 +2852,24 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     # No successor (the branch held nothing ahead of main) is nothing to review:
     # the ticket is requeued like a bare lane, or it would sit with no PR and no
     # attempt, so it could never cap again (PR #982 round 2, finding B).
-    suffix = bool(pr) and bool(new_pr or kept_pr) and not title_mapped(pr) and branch.lower() != lane
-    # A kept PR at its old head is not re-reviewed: the reviewer would reuse the same record.
+    # Rung 4 is the one exception: it works the PR's own branch, so the worker
+    # finds that suffix lane and the requeue belongs to it.
+    suffix = (r != 4 and bool(pr) and bool(new_pr or kept_pr)
+              and not title_mapped(pr) and branch.lower() != lane)
     reviewed = (review_successor(issue, slug, new_pr, tgts, report, r) if new_pr else
                 f"none at {head[:10]}, the head already reviewed; the next commit gets the ladder round"
                 ) if suffix else ""
     if not suffix:
+        if r == 4:
+            row["finish"] = {"pr": int(pr["number"]) if pr else None,
+                             "branch": branch, "head": head, "at": now().isoformat()}
+            state[issue] = row
+            # The worker may pick the ticket the moment the requeue lands, so the
+            # finish row is durable first.
+            write_state(state)
         run(SYNC + ["requeue", issue, "--exit", f"cap-ladder-rung-{r}",
                     "--why", f"{why}; rung {r} ({name}); RCA {rca_path or 'none'}", "--agent", "sana"])
-    if act == 3:
+    if r == 3:
         run(DRAFTER + ["--issue", issue, "--limit", "1", "--apply"], timeout=900)
     note = (f"**Cap ladder, rung {r} ({name}).** {issue} hit a {why}. RCA: {rca_path or 'none produced'}. "
             + (f"New PR {new_pr} on {branch}, which is kept. " if new_pr else "")
@@ -2909,15 +2881,20 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                f"attempt beside this PR. Review of the new PR: {reviewed}. If that review asks for changes, "
                f"pr-owner.py takes the PR after 48h and may close it and requeue {issue} on {lane}. "
                if suffix else "")
-            + ("The next attempt runs on the other runner (Codex). " if act == 2 else "")
-            + ("The Definition of Ready is rewritten by linear-dor-drafter.py in this run. " if act == 3 else "")
-            + (f"{gate}. " if act != r else "") + next_step_line(r, routed=act != r))
+            + ("The next attempt runs on the other runner (Codex). " if r == 2 else "")
+            + ("The Definition of Ready is rewritten by linear-dor-drafter.py in this run. " if r == 3 else "")
+            + (f"Opus with tools finishes this PR on its own branch, lands it or cuts it to the part "
+               f"that is ready; if it caps again the ladder takes decide, which can close it. "
+               if r == 4 else "")
+            + next_step_line(r))
     run(SYNC + ["progress", issue, note, "--agent", "sana"])
     # The state is written LAST: a run that dies above leaves the rung unspent.
     mark_handled(state, issue, row, sigs, rung=r, handled_head=head)
-    row["history"] = (row.get("history") or [])[-20:] + [{"rung": r, "at": now().isoformat(), "sigs": sigs,
-                                                          "rca": rca_path, "new_pr": new_pr, "head": head,
-                                                          "pr": kept_pr, "branch": branch}]
+    if r != 4:
+        row.pop("finish", None)
+    row["history"] = (row.get("history") or [])[-20:] + [
+        {"rung": r, "name": rung_name(r), "at": now().isoformat(), "sigs": sigs,
+         "rca": rca_path, "new_pr": new_pr, "head": head, "pr": kept_pr, "branch": branch}]
     state[issue] = row
     return (f"{issue}: rung {r} ({name}) taken on its {why}" + (f", new PR {new_pr}" if new_pr else "")
             + (f", PR #{kept_pr} continues at {head[:10]} (no new PR)" if kept_pr else "")
@@ -2928,7 +2905,9 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
 def release(issue: str, row: dict, t: dict, slug: str, ev: str, apply: bool) -> str:
     if not apply:
         return f"[dry] {issue}: would re-enter on {ev}"
-    branch = f"{LANE_PREFIX}{issue.lower()}"
+    # release() has no PR argument: the branch is the one the hold was made on.
+    branch = ((row.get("snapshot") or {}).get("branch")
+              or f"{LANE_PREFIX}{issue.lower()}")
     ok, new_pr = open_from_branch(slug, branch, t.get("title") or issue,
                                   f"{issue} re-enters after its BLOCKED-ON hold: {ev}.")
     if not ok:
@@ -2968,10 +2947,14 @@ def main(argv=None) -> int:
                     help="send every unsent ask to chief's phone gate as one message, then exit (the one sender)")
     ap.add_argument("--issue", metavar="ISSUE",
                     help="run this same loop, with every guard, for one capped issue now")
+    ap.add_argument("--rung", choices=("rca", "runner", "rescope", "finish", "decide"),
+                    help="with --issue: take this named rung; a rung that can close the PR needs its name")
     ap.add_argument("--fixture", nargs="?", const="", metavar="WORKER_LOG",
                      help="fixture run: read caps from the worker log's refusals "
                           "(default CAP_LADDER_WORKER_LOG), then apply rung 0")
     args = ap.parse_args(argv)
+    if args.rung and not args.issue:
+        ap.error("--rung needs --issue")
     # FIRST, before any verb that writes (round 2, minor: --resolve and
     # --founder-ask ran above this and wrote the real status file under pytest).
     # EVERY LIVE PATH, NOT ONE PROXY (PR #687 review, minor 4). This keyed on
@@ -3015,10 +2998,6 @@ def main(argv=None) -> int:
     project_slug = {t["project"]: t["slug"] for t in tgts if t.get("project")}
     prs_by_issue, slug_by_pr = {}, {}
     listed = [(tg["slug"], pr) for tg in tgts for pr in open_prs(tg["slug"])]
-    for line in carry_sweep(listed, tgts, args.apply):
-        say(line)
-    for line in risk_sweep(listed, tgts, args.apply):
-        say(line)
     # BRANCH FIRST, TITLE SECOND (PR #913 round 1, finding 3): a newer PR whose
     # title mentions ASK-1 must never shadow ASK-1's own sana/ask-1 PR.
     # WHICH LANE PR IS THE ISSUE'S (PR #982 rounds 1-2). Rungs act on sana/<id>-<suffix>
@@ -3049,6 +3028,46 @@ def main(argv=None) -> int:
                 prs_by_issue[issue] = pr
                 slug_by_pr[(issue, pr["number"])] = slug
 
+    # --issue: SAY THE NEXT STEP BEFORE ANY WRITE (no surprise close). The PR is
+    # matched above, and the checks below run before carry_sweep, risk_sweep or
+    # any state, Linear, review or GitHub write. The issue need not be in caps.
+    if args.issue:
+        pr = prs_by_issue.get(args.issue)
+        if not pr:
+            say(f"{args.issue}: no open PR; there is no PR for a rung to close")
+        else:
+            slug = slug_by_pr[(args.issue, pr["number"])]
+            row = read_state().get(args.issue) or {}
+            merged_at = last_merge(slug, args.issue) if row.get("history") else ""
+            r = next_rung(row, pr, merged_at)
+            name = rung_name(r)
+            unread = unread_close_refusal(slug, pr)
+            if unread:
+                say(f"{args.issue}: next step: review of the unread head "
+                    f"{pr.get('headRefOid') or ''} (no rung)")
+            else:
+                say(f"{args.issue}: next rung: {name}; it "
+                    + (f"can close PR #{pr['number']}" if r >= 5
+                       else f"cannot close PR #{pr['number']}"))
+            # A NAMED DECIDE ON AN UNREAD HEAD IS THE UNREAD-HEAD REFUSAL, whichever
+            # rung the ladder is on: no name can let a rung close an unread head.
+            if args.rung == "decide" and unread:
+                say(f"{args.issue}: refused: {unread}; a rung that can close a PR "
+                    "never runs on an unread head")
+                return 5
+            if args.rung and args.rung != name:
+                say(f"{args.issue}: refused: the next rung is {name}, not {args.rung}")
+                return 5
+            if r >= 5:
+                refusal = close_gate(args.issue, pr, slug, row, r, args.rung or "", True)
+                if refusal:
+                    say(f"{args.issue}: {refusal}")
+                    return 5
+
+    for line in carry_sweep(listed, tgts, args.apply):
+        say(line)
+    for line in risk_sweep(listed, tgts, args.apply):
+        say(line)
     caps = find_caps(ledger_now, prs_by_issue, slug_by_pr)
     for issue, pr in list(prs_by_issue.items()):
         # A title-mapped PR moves only on a cap of its own; a ticket-only cap
@@ -3292,21 +3311,6 @@ def main(argv=None) -> int:
         f"{sum(1 for r in state.values() if r.get('held'))} held, "
         f"{moot} ask{'' if moot == 1 else 's'} resolved as moot{'' if args.apply else ' (dry)'}")
     return 0
-
-
-
-def _exec_ticket_gate():
-    """exec_ticket_gate.py beside this file: the one owner of RULE-2026-12-11-EXECTICKET
-    (ASK-6861). Every Linear create path runs it; test_exec_ticket_gate.py fails CI
-    on a create path that does not."""
-    import importlib.util as _ilu
-    import os as _os
-    spec = _ilu.spec_from_file_location(
-        "exec_ticket_gate", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
-                                          "exec_ticket_gate.py"))
-    mod = _ilu.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 if __name__ == "__main__":

@@ -2362,6 +2362,30 @@ ladder_runner_for() {  # ladder_runner_for <issue> -> "codex" when the ladder as
   [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$1" ladder_runner_codex "" 2>/dev/null)" = "True" ] && printf 'codex'
   return 0
 }
+# THE FINISH LANE (ASK-7844). cap-ladder.py stores row["finish"]["branch"] when
+# rung 4 gives this ticket back to the worker. No row, no branch: the caller
+# falls back to the lane name built from the issue.
+ladder_finish_branch() {  # ladder_finish_branch <issue> -> an OPEN PR's finish branch, or ""
+  local branch pr
+  branch="$(python3 - "$1" <<'PY'
+import json, os, sys
+try:
+    path = os.path.join(os.environ.get("HOME", ""), ".local/state/kipi/cap-ladder/state.json")
+    with open(path) as fh:
+        row = (json.load(fh).get(sys.argv[1]) or {})
+    branch = (row.get("finish") or {}).get("branch")
+    print(branch if isinstance(branch, str) else "")
+except Exception:
+    pass
+PY
+)"
+  [ -n "$branch" ] || return 0
+  # A finish row can outlive its PR. One open-PR read with the worker's usual repo
+  # args decides; no answer or no OPEN PR means no finish, so the lane is used.
+  pr="$(gh pr list $KIPI_GH_REPO_ARGS --head "$branch" --state open --json number -q '.[0].number' 2>/dev/null)" || return 0
+  [ -n "$pr" ] && printf '%s\n' "$branch"
+  return 0
+}
 
 # --- conflict-round ledger (ASK-212) ----------------------------------------
 # Its own counter in the same file, deliberately NOT `count` (failed attempts)
@@ -3288,7 +3312,13 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
       # A rework that answers a verdict AT the head still runs: cap-ladder.py's
       # one ladder round reviews the commit it pushes (test-worker-capped-pick.sh 2).
       if [ "$gate" = "0" ] && [ "$(_sha_norm "$reviewed")" = "$(_sha_norm "$current")" ]; then
-        _who worker 'PR #%s has %s at its head %s: a rework, and cap-ladder.py reviews the push' "$pr" "$verdict" "$head"
+        # A DISPUTED HEAD (ASK-7814): the last rework answered every finding at this
+        # head with evidence and changed nothing. A rework here repeats that answer.
+        if [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "$(dispute_flag "$(_sha_norm "$current")" "$rec")" "" 2>/dev/null)" = "True" ]; then
+          _who cap-ladder "the last rework disputed the '%s' at PR #%s's head %s with evidence on the issue and changed nothing. cap-ladder.py settles the dispute (com.kipi.cap-ladder, every 2h)" "$verdict" "$pr" "$head"
+        else
+          _who worker 'PR #%s has %s at its head %s: a rework, and cap-ladder.py reviews the push' "$pr" "$verdict" "$head"
+        fi
       else
         out=""; [ -n "$verdict" ] && out=" ('$verdict' was recorded at ${reviewed:0:8})"
         _who cap-ladder "PR #%s's head %s has no review%s and it is %s; a run here would be refused its review. cap-ladder.py reviews this head (com.kipi.cap-ladder, every 2h)" \
@@ -3313,6 +3343,45 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
     *)  _who worker 'PR #%s has %s: a rework' "$pr" "${verdict:-a verdict to answer}" ;;
   esac
   return 0
+}
+
+# dispute_why <issue> <pr> <tree> <evidence>: rc 0 and a line when a rework round's
+# .sana-already-done is recorded as a dispute of the review at the PR's head, else
+# rc 1 (ASK-7814). A rework that finds a finding false had no exit: no code, the
+# round not counted, the next tick picked it again (PR #1429 round 3 named a
+# fixture that is on main and in the tree at the head). Only at the cap: below it
+# the worker's own review runs and reads the reply on the issue. The flag is
+# keyed by the head, so a new push ends it; next_actor is its reader.
+# dispute_flag <head> <verdict-record>: the ledger flag a dispute sets. KEYED BY THE
+# REVIEW, NOT ONLY THE HEAD (PR #1447 round 2, second seat): the consumer reviews
+# the same head with a different reviewer, and a head-only key held that new
+# verdict too. A new review rewrites the record, so its checksum is a new key.
+dispute_flag() {
+  printf 'disputed_%s_%s' "${1:0:12}" "$(cksum < "$2" 2>/dev/null | cut -d' ' -f1)"
+}
+
+dispute_why() {
+  local issue="$1" pr="$2" tree="$3" why="$4" head local_head dirty cap flag
+  head="$(_sha_norm "$(pr_head_sha "$pr")")"
+  local_head="$(_sha_norm "$(git -C "$tree" rev-parse HEAD 2>/dev/null)")"
+  [ -n "$head" ] && [ "$head" = "$local_head" ] || return 1
+  dirty="$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)"
+  [ -z "$dirty" ] || return 1
+  cap="$(wip_move_why "$issue" "$pr")"
+  case "$cap" in cap\|*) ;; *) return 1 ;; esac
+  # EVIDENCE FIRST, THEN THE FLAG, AND BOTH MUST LAND (PR #1447 round 1, major): a
+  # hold with no evidence on the issue, or a skipped review with no flag, is the
+  # silent stop this exists to end. Either failure falls back to the ordinary path.
+  python3 "$SYNC" progress "$issue" "Disputed the review of PR #$pr at head ${head:0:8}: the rework changed nothing because the findings do not hold. Evidence:
+
+$why
+
+**Next:** cap-ladder.py's next rung reviews this head with a different reviewer. The worker does not pick this PR again until its head moves." \
+    --agent sana >/dev/null 2>&1 </dev/null || return 1
+  flag="$(dispute_flag "$head" "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")")"
+  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" "$flag" >/dev/null 2>&1 </dev/null
+  [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "$flag" "" 2>/dev/null </dev/null)" = "True" ] || return 1
+  printf "the rework disputed the review of PR #%s at head %s (evidence on the issue); cap-ladder.py's next rung reviews it with a different reviewer" "$pr" "${head:0:8}"
 }
 
 # --- THE WIP RELEASE (ASK-3866, RULE-2026-11-07-A) ---------------------------
@@ -3864,7 +3933,17 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     DONE=$((DONE+1)); continue
   fi
 
+  FINISH_BRANCH="$(ladder_finish_branch "$ISSUE")"
   BRANCH="sana/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
+  if [ -n "$FINISH_BRANCH" ]; then
+    BRANCH="$FINISH_BRANCH"
+    # A usage pause holds a finish exactly as it holds the Claude link of the
+    # Bedrock chain: no attempt, no build, the ticket waits.
+    if [ -f "$TARGET_REPO/.kipi-no-dispatch" ] || [ -f "$SKEL/.kipi-no-dispatch" ]; then
+      say "$ISSUE: finish waits on .kipi-no-dispatch; no attempt charged"
+      continue
+    fi
+  fi
 
   # SEVERITY FLOOR GATE (deterministic, before any side effect). Only REQUEST
   # CHANGES or BLOCK starts another rework round: an approved PR waits on the
@@ -4049,6 +4128,11 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
   # commit 53f2eeb, the scar this whole line of work started from. A worktree
   # makes that collision impossible by construction instead of merely detected.
   TREE="$STATE_DIR/worktrees/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
+  if [ -n "$FINISH_BRANCH" ] && [ "$BRANCH" != "sana/$(echo "$ISSUE" | tr 'A-Z' 'a-z')" ]; then
+    # A finish lane has its own worktree, so a tree left on the bare lane never
+    # gets re-cut onto (or refuses to leave) a different PR branch.
+    TREE="$STATE_DIR/worktrees/$(printf '%s' "$BRANCH" | tr '/' '-')"
+  fi
   # WHERE A NEW TREE STARTS DEPENDS ON WHETHER A PR ALREADY EXISTS (PR #25
   # review, finding 1 -- major). `worktree add -B` RESETS the branch to the
   # start point. origin/main is correct for fresh work and destructive for a PR
@@ -4394,6 +4478,12 @@ Findings you disagree with are answered, never silently ignored -- a finding tha
 gets no response reads as a finding nobody read. \"I ran X and got Y\" is an answer;
 \"should be fine\" is not.
 
+IF NO FINDING HOLDS and you change nothing, write that evidence (each finding, the
+command you ran, its real output) to $TREE/.sana-already-done and stop. In a rework
+round at the review cap the worker records it as a dispute of this review, and
+cap-ladder.py has the head reviewed by a different reviewer. Ending with no diff and
+no file spends a run and changes nothing.
+
 The reviewer's own bar applies to your fixes too: a fix with no test that could
 have caught the bug is not a fix, it is a patch. Re-read what the reviewer said it
 tried and could NOT break, and do not regress those.
@@ -4526,6 +4616,17 @@ Three engineering lessons that used to arrive through the auto-memory index (ASK
 Anything real you find and are not fixing: capture it, never just mention it:
   python3 $SKEL/plugins/prd-os/scripts/prd_runner.py spillover add --source $ISSUE --severity <medium|high|major|blocker> --desc \"...\" (a minor is fixed now or rejected, never queued)"
 
+  if [ -n "$FINISH_BRANCH" ]; then
+    PROMPT="$PROMPT
+
+## FINISH THIS PR
+You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same branch, same PR: never open a new ticket or a new PR.
+1. Read the last review file for this PR under $REVIEWS_DIR, then run \`gh pr checks $EXISTING_PR $KIPI_GH_REPO_ARGS\`.
+2. Fix every true finding. Answer every false one with evidence on the ticket: the command you ran and what it printed.
+3. Land the PR. If the whole diff is not ready, cut it to the part that is ready and say on the ticket exactly what you cut.
+4. Leave the branch on the PR. The ladder's next rung is decide, and it can close this PR only when named."
+  fi
+
   # CLEAR BEFORE DISPATCH, so presence AFTER the run means exactly one thing:
   # THIS run wrote it (Codex round 2 on PR #141, major).
   #
@@ -4570,7 +4671,12 @@ Anything real you find and are not fixing: capture it, never just mention it:
   # $3 is the model the routing table gives this issue's class (ASK-4013): before
   # it, this run named no model and took whatever ANTHROPIC_MODEL its parent
   # exported. Empty only when the read itself fails; then no --model, as before.
-  WORK_MODEL="$(python3 "$SCRIPT_DIR/model_route.py" pick --job worker --issue "$ISSUE" --repo "$TARGET_SLUG" --tree "$TARGET_REPO" 2>>"$LOG")"
+  if [ -n "$FINISH_BRANCH" ]; then
+    # A finish runs on the Claude seat with tools, never Ergo or Codex.
+    WORK_MODEL="$(KIPI_ROUTE_SEAT=claude python3 "$SCRIPT_DIR/model_route.py" pick --job worker --issue "$ISSUE" --repo "$TARGET_SLUG" --tree "$TARGET_REPO" 2>>"$LOG")"
+  else
+    WORK_MODEL="$(python3 "$SCRIPT_DIR/model_route.py" pick --job worker --issue "$ISSUE" --repo "$TARGET_SLUG" --tree "$TARGET_REPO" 2>>"$LOG")"
+  fi
   # The ladder's runner change (rung 2) picks the launch; the claude launch keeps
   # its literal shape and its guard set, so test-worker-guard-settings.sh's
   # census still sees it. Codex takes no --settings or --model; it runs in its own
@@ -4595,6 +4701,11 @@ Anything real you find and are not fixing: capture it, never just mention it:
   }
   primary_run() {
     RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
+    # A finish runs on the Claude seat with tools. This guard is before both the
+    # Ergo and Codex arms, so no later line can re-pick another runner for it.
+    if [ -n "$FINISH_BRANCH" ]; then
+      claude_seat_run; return $?
+    fi
     if [ "$(ladder_runner_for "$ISSUE")" != "codex" ] && [ "${WORK_MODEL#bedrock:}" != "$WORK_MODEL" ]; then
       # THE BUILD SEAT IS ERGO ON BEDROCK (RULE-2026-12-19-ROUTE, ASK-7393). Through
       # fleet-run.sh, never `claude -p`. Shaped like the Codex arm below: the runner
@@ -4844,6 +4955,13 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       say "$ISSUE: .sana-already-done ignored, the run also wrote a refusal file and the refusal wins"
       ALREADY_DONE_WHY=""
     fi
+  fi
+  DISPUTED=""
+  if [ -n "$ALREADY_DONE_WHY" ] && [ -n "$EXISTING_PR" ] && DISPUTED="$(dispute_why "$ISSUE" "$EXISTING_PR" "$TREE" "$ALREADY_DONE_WHY")"; then
+    say "$ISSUE: $DISPUTED"
+    ALREADY_DONE_WHY=""
+  else
+    DISPUTED=""
   fi
   if [ -f "$TREE/.sana-blocked-capability" ]; then
     SENTINEL="$TREE/.sana-blocked-capability"; REFUSE_LABEL="blocked:capability"; REFUSE_KIND="capability"
@@ -5454,8 +5572,12 @@ print(int(d.get('$ISSUE',{}).get('rounds',0)))" 2>/dev/null || echo 0)"
     # from a hand run in the verdict record. It is set on the call rather than
     # exported once, so it cannot leak into an unrelated reviewer invocation.
     REVIEW_LOG_FROM=$(( $(wc -l < "$LOG" 2>/dev/null || echo 0) + 1 ))
-    KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$PR_NUM" --issue "$ISSUE" --post --engine claude >>"$LOG" 2>&1
-    REVIEW_RC=$?
+    if [ -n "$DISPUTED" ]; then
+      say "$ISSUE: no review started this run: at the cap it would be refused, and the dispute waits on cap-ladder.py"; REVIEW_RC=0
+    else
+      KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$PR_NUM" --issue "$ISSUE" --post --engine claude >>"$LOG" 2>&1
+      REVIEW_RC=$?
+    fi
     if [ "$REVIEW_RC" = "9" ]; then
       # The reviewer's RUNNER refused (PR #421 round 16, minor): the same account
       # Sana just used ran out between the two calls. env_halt makes converge exit
