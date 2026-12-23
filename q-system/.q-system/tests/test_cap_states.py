@@ -688,8 +688,26 @@ def test_suffix_branch_after_a_rung_goes_to_finish(tmp_path):
     capout(env)
     run_case(env, "read_and_capped", model_delta=1, rung_before=0, rung_after=1, pr_open=True)
     rearm_cap(env)
+    # A hand run names the step the ladder takes, so the wrong name is refused.
+    wrong = T.ladder(env, "--issue", "ASK-1", "--rung", "runner")
+    assert "refused: the next rung is finish, not runner" in wrong, wrong
     run_case(env, "finish_due", model_delta=1, rung_before=1, rung_after=4, pr_open=True)
     assert state(env)["ASK-1"]["finish"]["branch"] == "sana/ask-1-suffix"
+
+
+def test_suffix_branch_whose_round_went_to_this_head_goes_to_finish(tmp_path):
+    """Rung 1 was taken on an older PR and its round read this head."""
+    env = world(tmp_path)
+    prs = json.loads((Path(env["W"]) / "gh-world.json").read_text())["o/r"]
+    T.world(env, **{"o/r": [dict(p, headRefName="sana/ask-1-suffix") if p["number"] == 10 else p
+                            for p in prs]})
+    capout(env)
+    Path(env["CAP_LADDER_STATE"]).parent.mkdir(parents=True, exist_ok=True)
+    rewrite_row(env, "ASK-1", {"rung": 1, "history": [{
+        "rung": 1, "head": "c" * 40, "pr": 9, "branch": "sana/ask-1-suffix",
+        "at": "2026-11-08T00:00:00+00:00", "round_pr": 10, "round_head": HEAD,
+        "sigs": ["reviewcap:o/r#9"]}]})
+    run_case(env, "finish_due", model_delta=1, rung_before=1, rung_after=4, pr_open=True)
 
 
 def test_read_and_capped(tmp_path):

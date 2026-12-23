@@ -2418,6 +2418,12 @@ def _no_mover_after_rung(issue: str, pr: dict | None, row: dict, sigs: list) -> 
     here = [e for e in row.get("history") or []
             if isinstance(e, dict) and e.get("head") == head
             and (str(e.get("pr")) == str(pr.get("number")) or e.get("branch") == branch or not e.get("pr"))]
+    # A rung taken on an older PR bought its round for this head: climb() waits on that
+    # entry too, so it counts here or that wait never ends.
+    last = (row.get("history") or [{}])[-1]
+    if not here and isinstance(last, dict) and last.get("round_pr") == pr.get("number") \
+            and last.get("round_head") == head:
+        here = [last]
     return bool(here) and all(int(e.get("rung") or 0) < 4 for e in here)
 
 
@@ -4802,7 +4808,11 @@ def main(argv=None) -> int:
             if merged_at is None:
                 say(f"{args.issue}: the merged PRs for {args.issue} could not be read, {NO_RUNG}")
                 return 0
-            r = next_rung(row, pr, merged_at, slug)
+            # The same answer climb() gives, or the printed step and the taken one differ.
+            r = 4 if _no_mover_after_rung(args.issue, pr, row, cap_sigs(
+                ledger_now.get(args.issue) or {}, slug, pr["number"],
+                head=pr.get("headRefOid", ""), branch=pr.get("headRefName", ""),
+                issue=args.issue)) else next_rung(row, pr, merged_at, slug)
             name = rung_name(r)
             unread = unread_close_refusal(slug, pr)
             if unread:
