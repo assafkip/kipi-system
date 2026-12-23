@@ -10,13 +10,14 @@ allowed_files:
 disallowed_files: []
 required_checks:
   - python3 q-system/.q-system/scripts/test/test-pr-owner.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-25-every-change-has-an-actor.md
 required_reviews: []
 bypass_check: "python3 q-system/.q-system/scripts/test/test-pr-owner.py"
 gate_lifecycle: regression
 depends_on: [road-07-waits-on-evidence]
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-26 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-26 at=2026-12-23T11:58:48Z -->
 
 # Every open pull request has a script that acts on it next, one from an outsider too
 

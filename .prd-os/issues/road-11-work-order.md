@@ -21,13 +21,14 @@ required_checks:
   - python3 q-system/.q-system/scripts/test/test-attempts-ledger.py
   - python3 q-system/.q-system/scripts/test/test-dor-files-line.py
   - python3 q-system/.q-system/scripts/test/test-linear-dor-failure-reporting.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-11-work-order.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q plugins/kipi-dsse/scripts/test_work_order.py"
 gate_lifecycle: regression
 depends_on: [road-01-red-base, road-02-filing-decision, road-03-prdos-takes-tickets, road-04-built-search, road-09-hold-writer, road-29-ask-ledger, road-36-done-answers-the-open-finding, road-36b-builders-get-the-finding]
 deliverables_count: 10
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-13 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-13 at=2026-12-23T11:58:48Z -->
 
 # Opus writes a work order for every ticket, and code checks it before a build is paid for
 

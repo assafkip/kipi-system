@@ -10,12 +10,13 @@ allowed_files:
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/scripts/test/test_merge_survival.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-23-follow-up-watch.md
 required_reviews: []
 bypass_exempt: "A report, covered by test_merge_survival.py. Nothing is refused, so there is no gate to go around."
 depends_on: [road-13-worker-joins]
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-25 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-25 at=2026-12-23T11:58:48Z -->
 
 # A merged fix is watched for 30 days, and the rate is kept per model
 

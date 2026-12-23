@@ -29,13 +29,14 @@ required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_linear_sync_close.py
   - python3 -m pytest -q q-system/.q-system/scripts/test_launchd_deploy_gap.py
   - python3 -m pytest -q q-system/.q-system/tests/test_exec_ticket_gate.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-15-close-gate-reports.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_close_paths.py"
 gate_lifecycle: regression
 depends_on: [road-02-filing-decision, road-14-one-light, road-27-session-lanes, road-29-ask-ledger, road-36-done-answers-the-open-finding, road-36b-builders-get-the-finding]
 deliverables_count: 6
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-17 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-17 at=2026-12-23T11:58:48Z -->
 
 # The close gate checks every close and only reports
 

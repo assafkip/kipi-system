@@ -12,12 +12,13 @@ allowed_files:
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q plugins/kipi-dsse/scripts/test_road_numbers.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-26-three-numbers.md
 required_reviews: []
 bypass_exempt: "A report, covered by test_road_numbers.py. Nothing is refused, so there is no gate to go around."
 depends_on: [road-15-close-gate-reports]
 deliverables_count: 4
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-1 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-1 at=2026-12-23T11:58:48Z -->
 
 # One command counts the three numbers that say whether the road works
 

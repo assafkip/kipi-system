@@ -17,13 +17,14 @@ required_checks:
   - bash q-system/.q-system/scripts/test/test-worker-ready-cap.sh
   - bash q-system/.q-system/scripts/test/test-worker-refusal.sh
   - bash q-system/.q-system/scripts/test/test-worker-starts-review.sh
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-21-hermetic-tests.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q plugins/prd-os/skills/fable-discipline/scripts/test_fable_discipline_lint.py"
 gate_lifecycle: regression
 depends_on: [road-01-red-base, road-03-prdos-takes-tickets, road-29-ask-ledger]
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-23 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-23 at=2026-12-23T11:58:48Z -->
 
 # A test cannot use the clock, the network or a live file unless it asks
 

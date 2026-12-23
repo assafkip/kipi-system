@@ -20,13 +20,14 @@ required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_alert_to_linear.py
   - python3 -m pytest -q q-system/.q-system/tests/test_alert_budget.py
   - python3 -m pytest -q q-system/.q-system/tests/test_ticket_decision.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-20-filing-door.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_dup_at_filing.py"
 gate_lifecycle: regression
 depends_on: [road-18-waits-rest, road-19-class-study]
 deliverables_count: 6
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-22 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-22 at=2026-12-23T11:58:48Z -->
 
 # The filing door places the class, returns repeats to the old ticket and limits each run
 

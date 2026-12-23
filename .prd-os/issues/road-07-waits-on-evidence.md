@@ -35,13 +35,14 @@ required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py
   - python3 -m pytest -q q-system/.q-system/scripts/test/test_started_window_evidence.py
   - python3 -m pytest -q q-system/.q-system/scripts/test/test_cap_ladder.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-07-waits-on-evidence.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py"
 gate_lifecycle: regression
 depends_on: [road-01-red-base, road-02-filing-decision, road-08b-cap-keeps-the-work, road-36-done-answers-the-open-finding]
 deliverables_count: 2
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-9 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-9 at=2026-12-23T11:58:48Z -->
 
 # Waits end on evidence, not on a clock
 

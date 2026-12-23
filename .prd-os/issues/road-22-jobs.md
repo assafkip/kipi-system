@@ -37,13 +37,14 @@ required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_job_pinned_refusal_evidence_ask_7133.py
   - python3 -m pytest -q q-system/.q-system/tests/test_checkout_follow_merge_ask_7062.py
   - python3 q-system/.q-system/scripts/test/test-fleet-health-daily.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-22-jobs.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_job_effect.py"
 gate_lifecycle: regression
 depends_on: [road-11-work-order, road-17-closers-and-switch, road-31-stale-worktrees]
 deliverables_count: 5
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-24 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-24 at=2026-12-23T11:58:48Z -->
 
 # Every job runs from a pinned copy and proves it changed something
 

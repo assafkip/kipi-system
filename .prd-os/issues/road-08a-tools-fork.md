@@ -27,13 +27,14 @@ required_checks:
   - python3 q-system/.q-system/scripts/test_review_risk.py
   - bash q-system/.q-system/scripts/test/test-review-chain.sh
   - bash q-system/.q-system/scripts/test/test-review-later-round-scope.sh
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-08a-tools-fork.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_model_routing.py"
 gate_lifecycle: regression
 depends_on: [road-08b-cap-keeps-the-work]
 deliverables_count: 12
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T11:58:48Z -->
 
 # A review that needs tools goes to a seat with tools, and a text-only review goes to Kimi or Ergo
 

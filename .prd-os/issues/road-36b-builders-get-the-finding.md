@@ -12,6 +12,7 @@ disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-worker-newest-finding.sh
   - bash q-system/.q-system/scripts/test/test-worker-build-route.sh
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-36b-builders-get-the-finding.md
 required_reviews: []
 bypass_check: "bash q-system/.q-system/scripts/test/test-worker-newest-finding.sh"
 gate_lifecycle: regression
@@ -21,7 +22,7 @@ new_files:
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-newest-finding.sh.json
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-40 at=2026-12-23T11:42:21Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-40 at=2026-12-23T11:58:48Z -->
 
 # Every builder gets the newest finding at the top of its prompt
 

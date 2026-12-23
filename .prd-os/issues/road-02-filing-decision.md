@@ -30,12 +30,13 @@ required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_ticket_decision.py
   - python3 -m pytest -q q-system/.q-system/tests/test_no_unbuildable_tickets.py
   - python3 -m pytest -q q-system/.q-system/tests/test_ticket_admission.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-02-filing-decision.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_ticket_decision.py"
 gate_lifecycle: regression
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-4 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-4 at=2026-12-23T11:58:48Z -->
 
 # One decision says whether an alert line may become a ticket
 

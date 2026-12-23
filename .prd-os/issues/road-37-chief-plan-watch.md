@@ -16,6 +16,7 @@ disallowed_files: []
 required_checks:
   - python3 -m pytest -q tests/test_plan_watch.py
   - python3 -m pytest -q tests/test_duet_point1_measure.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-37-chief-plan-watch.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q tests/test_plan_watch.py"
 gate_lifecycle: regression
@@ -26,7 +27,7 @@ new_files:
   - launchd/planwatch.plist
 deliverables_count: 5
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-45 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-45 at=2026-12-23T11:58:48Z -->
 
 # One job in Chief asks every hour whether each point of its plan works on his phone
 

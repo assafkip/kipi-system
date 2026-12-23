@@ -11,12 +11,13 @@ allowed_files:
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/scripts/test/test_rereview_no_tools.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-28-rereview-no-tools.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/scripts/test/test_rereview_no_tools.py"
 gate_lifecycle: regression
 deliverables_count: 9
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T11:58:48Z -->
 
 # Every change merged on a review without tools is read again by Opus
 

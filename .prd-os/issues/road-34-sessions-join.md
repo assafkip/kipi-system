@@ -16,13 +16,14 @@ disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/scripts/test/test_session_road_gate.py
   - python3 q-system/.q-system/scripts/test/test-pr-owner.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-34-sessions-join.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/scripts/test/test_session_road_gate.py"
 gate_lifecycle: regression
 depends_on: [road-13-worker-joins, road-27-session-lanes, road-29-ask-ledger, road-33-deletes-read-first]
 deliverables_count: 4
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-30 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-30 at=2026-12-23T11:58:48Z -->
 
 # A change made in a session gets the same receipts as one made by the fleet
 

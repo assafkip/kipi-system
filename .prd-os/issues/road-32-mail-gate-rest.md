@@ -20,12 +20,13 @@ required_checks:
   - python3 -m pytest -q q-consult/pipeline/tests/test_exit_matcher_widened.py
   - python3 -m pytest -q q-consult/pipeline/tests/test_mail_to_self_no_receipt_ask_6991.py
   - python3 -m pytest -q q-consult/pipeline/tests/test_gmail_accounts_gated_ask_6991.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-32-mail-gate-rest.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q automation/test_sent_mail_audit.py"
 gate_lifecycle: regression
 deliverables_count: 4
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-32 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-32 at=2026-12-23T11:58:48Z -->
 
 # What is left of the mail gate: every mailbox is audited, and every sending tool meets the gate
 

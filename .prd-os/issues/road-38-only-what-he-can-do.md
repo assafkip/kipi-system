@@ -17,6 +17,7 @@ disallowed_files: []
 required_checks:
   - python3 -m pytest -q plugins/kipi-core/hooks/test_search_route_next.py
   - python3 -m pytest -q q-system/.q-system/scripts/test/test_cap_ladder.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-38-only-what-he-can-do.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q plugins/kipi-core/hooks/test_search_route_next.py"
 gate_lifecycle: regression
@@ -28,7 +29,7 @@ new_files:
   - q-system/.q-system/capability/expected_tests/plugins__kipi-core__hooks__test_search_route_next.py.json
 deliverables_count: 4
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-46 at=2026-12-23T11:42:21Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-46 at=2026-12-23T11:58:48Z -->
 
 # Only what he alone can do reaches him, as one mail when it is ready
 

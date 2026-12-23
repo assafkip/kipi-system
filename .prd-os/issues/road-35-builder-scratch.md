@@ -18,13 +18,14 @@ required_checks:
   - bash q-system/.q-system/scripts/test/test-fleet-run-scratch.sh
   - bash q-system/.q-system/scripts/test/test-worker-build-route.sh
   - bash q-system/.q-system/scripts/test/test-worker-env-halt.sh
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-35-builder-scratch.md
 required_reviews: []
 bypass_check: "bash q-system/.q-system/scripts/test/test-fleet-run-scratch.sh"
 gate_lifecycle: regression
 depends_on: [road-08a-tools-fork]
 deliverables_count: 6
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-36 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-36 at=2026-12-23T11:58:48Z -->
 
 # Each builder and reviewer run has its own temp folder, which is gone when the run ends, and its output has a size limit
 

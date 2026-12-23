@@ -18,13 +18,14 @@ required_checks:
   - python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py
   - python3 -m pytest -q plugins/kipi-dsse/scripts/test_scope_hook_fails_closed.py
   - python3 -m pytest -q gates/opencode-bridge/test_install_bridge.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-12-road-commands.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py"
 gate_lifecycle: regression
 depends_on: [road-03-prdos-takes-tickets, road-06-opencode-fence, road-09-hold-writer, road-11-work-order]
 deliverables_count: 10
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-14 at=2026-12-23T11:52:13Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-14 at=2026-12-23T11:58:48Z -->
 
 # Four road commands run PRD OS for one ticket: open, verify, review, close
 
@@ -52,7 +53,7 @@ Today `issue_runner.py run-step` works only on a merged change in a deployed che
 - A spec with no RUN step at all closes as before, and the output says so.
 - `amend` after the dry run makes the record stale, and so does a new commit.
 
-Cases in `test_prd_road.py`: text only and no dry record, refused; text only with a dry record, closed; the field and no dry record, refused; no RUN step, closed; a dry run that failed, refused; a record for an older commit, refused. One replay reads all open specs of this plan: each one is refused with no dry record. Mutants: (1) only the field is read; (2) a failed dry run counts; (3) an older commit's record counts.
+Cases in `test_prd_road.py`: text only and no dry record, refused; text only with a dry record, closed; the field and no dry record, refused; no RUN step, closed; a dry run that failed, refused; a record for an older commit, refused. One replay reads all specs of this plan: each open one is refused with no dry record, and each closed one with no `DRY RUN` line and no live record is printed by name. Until this lands, a line in `required_checks` of each spec looks for `DRY RUN exit 0`, and this issue takes over from it. Mutants: (1) only the field is read; (2) a failed dry run counts; (3) an older commit's record counts.
 
 Linear ticket: ASK-3829. Size: large.
 

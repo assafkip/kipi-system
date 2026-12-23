@@ -28,13 +28,14 @@ required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_linear_route_decide.py
   - python3 -m pytest -q q-system/.q-system/scripts/test/test_linear_alert_triage.py
   - python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-17-closers-and-switch.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_close_paths.py"
 gate_lifecycle: regression
 depends_on: [road-07-waits-on-evidence, road-15-close-gate-reports, road-16-chief-closers, road-26-three-numbers]
 deliverables_count: 8
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-27 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-27 at=2026-12-23T11:58:48Z -->
 
 # The other closers use the gate, then the gate is switched on
 

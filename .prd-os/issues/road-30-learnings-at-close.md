@@ -12,13 +12,14 @@ allowed_files:
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q plugins/kipi-dsse/scripts/test_close_learning.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-30-learnings-at-close.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q plugins/kipi-dsse/scripts/test_close_learning.py"
 gate_lifecycle: regression
 depends_on: [road-03-prdos-takes-tickets]
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-21 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-21 at=2026-12-23T11:58:48Z -->
 
 # A road issue closes with one entry in the learnings document
 

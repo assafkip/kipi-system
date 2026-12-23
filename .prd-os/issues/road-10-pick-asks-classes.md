@@ -13,13 +13,14 @@ disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-worker-next-actor.sh
   - python3 -m pytest -q q-system/.q-system/scripts/test/test_review_outcome_watch.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-10-pick-asks-classes.md
 required_reviews: []
 bypass_check: "bash q-system/.q-system/scripts/test/test-worker-next-actor.sh"
 gate_lifecycle: regression
 depends_on: [road-01-red-base, road-35-builder-scratch, road-36b-builders-get-the-finding]
 deliverables_count: 5
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-12 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-12 at=2026-12-23T11:58:48Z -->
 
 # The pick asks the class ledger before it pays, and a stopped class gets its study in that slot
 

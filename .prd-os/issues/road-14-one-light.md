@@ -35,13 +35,14 @@ required_checks:
   - bash q-system/.q-system/scripts/test/test-receipt-carry-approval.sh
   - python3 -m pytest -q plugins/kipi-dsse/scripts/test_check_budget.py
   - python3 q-system/.q-system/scripts/test/test-pr-owner.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-14-one-light.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_one_reviewer_light.py"
 gate_lifecycle: regression
 depends_on: [road-01-red-base, road-07-waits-on-evidence, road-13-worker-joins, road-33-deletes-read-first, road-34-sessions-join, road-38-only-what-he-can-do]
 deliverables_count: 11
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-16 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-16 at=2026-12-23T11:58:48Z -->
 
 # One script turns the reviewer light green, and only with all three receipts
 

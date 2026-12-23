@@ -21,13 +21,14 @@ required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_ask_ledger.py
   - python3 -m pytest -q plugins/prd-os/tests/test_prd_runner.py
   - python3 -m pytest -q plugins/prd-os/tests/test_prd_split_from_linear.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-29-ask-ledger.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_ask_ledger.py"
 gate_lifecycle: regression
 depends_on: [road-03-prdos-takes-tickets, road-27-session-lanes]
 deliverables_count: 7
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-5 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-5 at=2026-12-23T11:58:48Z -->
 
 # Every ask from the founder is written down the same turn, and a plan with an unplaced ask is not approved
 

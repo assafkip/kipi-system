@@ -17,13 +17,14 @@ required_checks:
   - python3 -m pytest -q tests/test_live_close_gate.py
   - python3 -m pytest -q tests/test_gs_health_recovered.py
   - python3 -m pytest -q tests/test_triage.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-16-chief-closers.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q tests/test_live_close_gate.py"
 gate_lifecycle: regression
 depends_on: [road-15-close-gate-reports]
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-18 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-18 at=2026-12-23T11:58:48Z -->
 
 # Chief's three ticket closers hand their proof to the close gate
 

@@ -11,6 +11,7 @@ allowed_files:
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/scripts/test/test_approvals_policy.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-39-approvals-observe.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/scripts/test/test_approvals_policy.py"
 gate_lifecycle: regression
@@ -20,7 +21,7 @@ new_files:
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_approvals_policy.py.json
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-47 at=2026-12-23T11:42:21Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-47 at=2026-12-23T11:58:48Z -->
 
 # Claude Approvals watches this repository and only reports
 

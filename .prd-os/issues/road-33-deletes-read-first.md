@@ -21,13 +21,14 @@ required_checks:
   - python3 q-system/.q-system/scripts/test/test-pr-owner.py
   - python3 -m pytest -q q-system/.q-system/scripts/test_merge_bypass_gate.py
   - bash q-system/.q-system/scripts/test/test-review-chain.sh
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-33-deletes-read-first.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/scripts/test/test_deletion_risk.py"
 gate_lifecycle: regression
 depends_on: [road-03-prdos-takes-tickets, road-08a-tools-fork, road-25-every-change-has-an-actor, road-35-builder-scratch]
 deliverables_count: 5
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-34 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-34 at=2026-12-23T11:58:48Z -->
 
 # A change that deletes gets its deletion review first, and auto merge is off until it approves
 

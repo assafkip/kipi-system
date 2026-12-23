@@ -18,12 +18,13 @@ disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/scripts/test_agent_brief_one_job_guard.py
   - python3 -m pytest -q q-system/.q-system/tests/test_problem_classes.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-27-session-lanes.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/scripts/test_agent_brief_one_job_guard.py"
 gate_lifecycle: regression
 deliverables_count: 7
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-21 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-21 at=2026-12-23T11:58:48Z -->
 
 # A session starts a lane only with room on the machine and no study owed for its class
 
