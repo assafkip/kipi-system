@@ -19,12 +19,13 @@ required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper.py
   - python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_census.py
   - python3 -m pytest -q q-system/.q-system/tests/test_disk_janitor_session_scratch.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-31-stale-worktrees.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_census.py"
 gate_lifecycle: regression
 deliverables_count: 6
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-31 at=2026-12-23T07:07:34Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-31 at=2026-12-23T11:58:48Z -->
 
 # Every finished worktree is removed, and only when every byte in it is held elsewhere
 
@@ -80,7 +81,7 @@ Linear ticket: ASK-7790. Size: large.
 
 Starts after: nothing. It is built in 1503 and 1505.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 
