@@ -358,8 +358,8 @@ else
   bad "a stale Codex note is dropped" "sana-runs=${N:-?} (1 = held by an old outage's note)"
 fi
 # PR #421 round 14, minor: the hold wrote the ledger above the dry-run gate.
-if printf '%s\n' "$OUT" | grep -q '^=== dry run under a live claim wrote env_halt: no' \
-   && printf '%s\n' "$OUT" | grep -q '^=== dry run with no claim cleared the note: no'; then
+if grep -q '^=== dry run under a live claim wrote env_halt: no' <<<"$OUT" \
+   && grep -q '^=== dry run with no claim cleared the note: no' <<<"$OUT"; then
   ok "a dry run neither records env_halt for a held issue nor clears a stale note"
 else
   # Evidence on the FAIL line itself (ASK-6627): this went red once in validate on
@@ -518,7 +518,7 @@ else
 fi
 # PR #425 review, minor: the shipped default command had no coverage.
 if [ "$(row default)" = "default opus-calls=1 continued=1 parked=0 held=0 note-names-opus=1" ] \
-   && printf '%s\n' "$OUT" | grep -q '^default-argv: -p --model claude-opus-5 '; then
+   && grep -q '^default-argv: -p --model claude-opus-5 ' <<<"$OUT"; then
   ok "the default stand-in command is claude -p --model claude-opus-5, and it runs"
 else
   bad "the default stand-in command runs" "$(row default) | $(printf '%s\n' "$OUT" | grep '^default-argv')"

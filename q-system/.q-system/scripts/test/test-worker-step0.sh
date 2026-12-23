@@ -120,10 +120,10 @@ GOT="$(picks "$OUT")"
   && ok "the built ticket never reaches the pick (so never the build prompt); the new one does" \
   || bad "only the new ticket reaches the pick" "got [$GOT], want [ASK-962 ]
      $(printf '%s\n' "$OUT" | grep -E 'step 0|Traceback|Error' | head -3)"
-printf '%s\n' "$OUT" | grep -q 'step 0 ASK-961: STOP, already built: q-system/.q-system/scripts/review-tier.py' \
+grep -q 'step 0 ASK-961: STOP, already built: q-system/.q-system/scripts/review-tier.py' <<<"$OUT" \
   && ok "the stop line names the file that already does it" \
   || bad "the stop line names review-tier.py" "$(printf '%s\n' "$OUT" | grep -E 'ASK-961' | head -3)"
-printf '%s\n' "$OUT" | grep -q 'step 0 ASK-962: pass' \
+grep -q 'step 0 ASK-962: pass' <<<"$OUT" \
   && ok "the new ticket's line says it was checked and passed" \
   || bad "the new ticket's line says pass" "$(printf '%s\n' "$OUT" | grep -E 'ASK-962' | head -3)"
 
@@ -135,7 +135,7 @@ GOT1="$(picks "$(run_worker 1)")"
 [ ! -e "$WORK/state/linear-worker-attempts.json" ] || ! grep -q 'capout\|step0_' "$WORK/state/linear-worker-attempts.json" \
   && ok "a dry run records no capout and no step-0 flag (dry changes nothing)" \
   || bad "a dry run records nothing" "$(cat "$WORK/state/linear-worker-attempts.json")"
-printf '%s\n' "$OUT" | grep -q 'skip ASK-961: stopped at step 0, already built; labelled step0:already-built' \
+grep -q 'skip ASK-961: stopped at step 0, already built; labelled step0:already-built' <<<"$OUT" \
   && ok "the skip names the label as the stop" \
   || bad "the skip names the label" "$(printf '%s\n' "$OUT" | grep -E 'skip ASK-961' | head -2)"
 
@@ -184,10 +184,10 @@ SRV_PID=$!
 for _ in $(seq 1 100); do PORT="$(cat "$WORK/port4" 2>/dev/null)"; [ -n "${PORT:-}" ] && break; sleep 0.1; done
 : > "$WORK/sync.log"
 OUTL="$(run_worker 5)"
-[ -z "$(picks "$OUTL")" ] && ! printf '%s\n' "$OUTL" | grep -q 'step 0 ASK-961' && [ ! -s "$WORK/sync.log" ] \
+[ -z "$(picks "$OUTL")" ] && ! grep -q 'step 0 ASK-961' <<<"$OUTL" && [ ! -s "$WORK/sync.log" ] \
   && ok "a labelled ticket is not offered: no pick, no step 0, no second comment" \
   || bad "the label holds the ticket" "picks [$(picks "$OUTL")] sync [$(cat "$WORK/sync.log")]"
-printf '%s\n' "$OUTL" | grep -q 'worker: 1 issue(s) held at step0:already-built .*ASK-961' \
+grep -q 'worker: 1 issue(s) held at step0:already-built .*ASK-961' <<<"$OUTL" \
   && ok "the run line counts the step-0 hold, like every other hold bucket" \
   || bad "the run line counts the step-0 hold" "$(printf '%s\n' "$OUTL" | grep -E 'held at' | head -3)"
 
@@ -197,7 +197,7 @@ python3 "$WORK/fixture-server.py" > "$WORK/port3" 2> "$WORK/server3.err" &
 SRV_PID=$!
 for _ in $(seq 1 100); do PORT="$(cat "$WORK/port3" 2>/dev/null)"; [ -n "${PORT:-}" ] && break; sleep 0.1; done
 OUTR="$(run_worker 5)"
-printf '%s\n' "$OUTR" | grep -q 'step 0 ASK-961: stands down, its step0:already-built label was removed' \
+grep -q 'step 0 ASK-961: stands down, its step0:already-built label was removed' <<<"$OUTR" \
   && [ "$(picks "$OUTR")" = "ASK-961 ASK-962 " ] && [ ! -s "$WORK/sync.log" ] \
   && ok "a removed label lets the ticket through: step 0 stands down and it is picked" \
   || bad "a removed label lets the ticket through" "got [$(picks "$OUTR")] $(printf '%s\n' "$OUTR" | grep ASK-961 | head -2)"
@@ -209,7 +209,7 @@ for kind in broken hang; do
   [ "$GOTB" = "ASK-961 ASK-962 " ] \
     && ok "a $kind check holds nothing: both tickets proceed" \
     || bad "a $kind check holds nothing" "got [$GOTB], want [ASK-961 ASK-962 ]"
-  printf '%s\n' "$OUTB" | grep -q 'step 0 ASK-961: NOT CHECKED' \
+  grep -q 'step 0 ASK-961: NOT CHECKED' <<<"$OUTB" \
     && ok "a $kind check says NOT CHECKED, never a silent pass" \
     || bad "a $kind check says NOT CHECKED" "$(printf '%s\n' "$OUTB" | grep -E 'ASK-961' | head -3)"
 done

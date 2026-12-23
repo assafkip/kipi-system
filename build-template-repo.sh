@@ -23,7 +23,7 @@ else
   LEAK_RC=$?
 fi
 printf '%s\n' "$LEAK_OUT"
-if ! printf '%s' "$LEAK_OUT" | grep -q "^propagation leak gate: "; then
+if ! grep -q "^propagation leak gate: " <<<"$LEAK_OUT"; then
   echo "ABORT: the propagation leak gate did not report a verdict"
   exit 1
 fi
@@ -36,7 +36,7 @@ fi
 # reasonable trade for a fleet update: the instances are registered, the blast
 # radius is known, and a rollback is possible. None of that is true of a tree
 # strangers fork. This one does not ship on an unarmed gate.
-if printf '%s' "$LEAK_OUT" | grep -q "NOT ENFORCING"; then
+if grep -q "NOT ENFORCING" <<<"$LEAK_OUT"; then
   echo "ABORT: the leak gate is not armed."
   echo "A fleet update can run reports-only; a public template cannot. Arm the"
   echo "baseline before building a tree other people will fork."

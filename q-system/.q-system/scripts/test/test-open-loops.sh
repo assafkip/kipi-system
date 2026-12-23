@@ -38,8 +38,8 @@ JOUT="$(CLAUDE_PROJECT_DIR="$T" python3 "$S" 2>&1)"
 echo "$JOUT" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['hookSpecificOutput']['hookEventName']=='SessionStart'; assert 'Open loops' in d['hookSpecificOutput']['additionalContext']" \
   || fail "hook mode JSON invalid: $JOUT"
 OUT3="$(CLAUDE_PROJECT_DIR="$T" python3 "$S" --report 2>&1)"
-echo "$OUT3" | grep -q "OPEN LOOP A" || fail "open loop A not surfaced: $OUT3"
-echo "$OUT3" | grep -q "CLOSED LOOP B" && fail "closed loop B wrongly surfaced: $OUT3" || true
+grep -q "OPEN LOOP A" <<<"$OUT3" || fail "open loop A not surfaced: $OUT3"
+grep -q "CLOSED LOOP B" <<<"$OUT3" && fail "closed loop B wrongly surfaced: $OUT3" || true
 
 # 4. deferred findings: genuine future-work surfaced, 'folded into' bookkeeping excluded
 printf '%s\n' \
@@ -48,8 +48,8 @@ printf '%s\n' \
  '{"id":"f3","disposition":"accepted","body":"not deferred","rationale":"fixed"}' \
  > "$T/.prd-os/findings/p.jsonl"
 OUT4="$(CLAUDE_PROJECT_DIR="$T" python3 "$S" --report 2>&1)"
-echo "$OUT4" | grep -qi "provenance ledger" || fail "genuine deferred (v2) not surfaced: $OUT4"
-echo "$OUT4" | grep -qi "bookkeeping item" && fail "folded-into finding wrongly surfaced: $OUT4" || true
+grep -qi "provenance ledger" <<<"$OUT4" || fail "genuine deferred (v2) not surfaced: $OUT4"
+grep -qi "bookkeeping item" <<<"$OUT4" && fail "folded-into finding wrongly surfaced: $OUT4" || true
 
 # 5. empty (no registry, no findings) -> never blocks, hook mode emits nothing, exit 0
 T2="$(mktemp -d)"; mkdir -p "$T2/q-system"
@@ -66,7 +66,7 @@ printf '%s\n' \
  '{"id":"g1","disposition":"deferred","body":"plainly parked","rationale":"park this for now, we still need to build it but not in this issue"}' \
  > "$T3/.prd-os/findings/q.jsonl"
 OUT6="$(CLAUDE_PROJECT_DIR="$T3" python3 "$S" --report 2>&1)"
-echo "$OUT6" | grep -qi "not auto-classified" || fail "plainly-worded deferred not caught by catch-all (silent fall): $OUT6"
+grep -qi "not auto-classified" <<<"$OUT6" || fail "plainly-worded deferred not caught by catch-all (silent fall): $OUT6"
 
 # 7. already-captured: a plainly-worded deferred finding that the spillover ledger
 #    ALREADY holds (auto-created id `defer-<prd>-<finding-id>`, no-orphan-findings)
@@ -83,14 +83,14 @@ printf '%s\n' \
  '{"id":"defer-prd-demo-2026-08-14-finding-3","source":"prd-demo-2026-08-14","description":"captured already","status":"open"}' \
  > "$T4/.prd-os/spillover.jsonl"
 OUT7="$(CLAUDE_PROJECT_DIR="$T4" python3 "$S" --report 2>&1)"
-echo "$OUT7" | grep -q "1 deferred prd-os finding(s) not auto-classified" \
+grep -q "1 deferred prd-os finding(s) not auto-classified" <<<"$OUT7" \
   || fail "expected exactly 1 uncaptured finding in the catch-all (spillover-captured one must be excluded): $OUT7"
 
 # 7b. mutation guard: with NO ledger the same fixture must count BOTH, so section 7
 #     can fail for the reason it claims (a ledger-blind counter says 2).
 rm "$T4/.prd-os/spillover.jsonl"
 OUT7B="$(CLAUDE_PROJECT_DIR="$T4" python3 "$S" --report 2>&1)"
-echo "$OUT7B" | grep -q "2 deferred prd-os finding(s) not auto-classified" \
+grep -q "2 deferred prd-os finding(s) not auto-classified" <<<"$OUT7B" \
   || fail "ledger-absent case must count both findings (check is decorative otherwise): $OUT7B"
 
 echo "PASS: surfaces registry loops (incl seeded OSS PRs) + genuine deferred findings, excludes closed + folded bookkeeping + spillover-captured, catch-all guarantees zero silent-fall, valid SessionStart JSON, never blocks on empty"

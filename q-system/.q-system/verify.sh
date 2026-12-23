@@ -122,8 +122,8 @@ snapshot_collision() {
 # Does this git error name a lock or a name clash on shared state? Used to
 # classify, never to decide whether to refuse -- a refusal happens either way.
 is_collision_error() {
-  printf '%s' "$1" | grep -qiE \
-    'index\.lock|\.lock.: File exists|already (exists|registered|checked out)|Another git process|unable to create.*lock'
+  grep -qiE \
+    'index\.lock|\.lock.: File exists|already (exists|registered|checked out)|Another git process|unable to create.*lock' <<<"$1"
 }
 
 case "$MODE" in
@@ -787,7 +787,7 @@ if [ -f "$MANIFEST" ]; then
       # resolves it exactly as a human would typing the path.
       if [ -f "$TARGET/$suite" ]; then
         if [ -n "$SCOPED" ]; then
-          if ! printf '%s\n' "$STAGED" | grep -q "^$suite$"; then
+          if ! grep -q "^$suite$" <<<"$STAGED"; then
             say "pytest:$suite" "skipped (not staged)"
             continue
           fi
@@ -816,7 +816,7 @@ if [ -f "$MANIFEST" ]; then
       # and a deleted-out-from-under import passed. Caught by
       # test_verify_changed.sh "deleting a module runs the tests naming it".
       if [ -n "$SCOPED" ]; then
-        if ! printf '%s\n' "$ANY_STAGED" | grep -q "^$suite/"; then
+        if ! grep -q "^$suite/" <<<"$ANY_STAGED"; then
           say "pytest:$suite" "skipped (no staged files)"
           continue
         fi

@@ -72,7 +72,7 @@ BJ
 # Passes the q-system sync commit, refuses anything staging .claude/ or
 # plugins/. The shape of a lefthook blocked-paths rule.
 staged="$(git diff --cached --name-only)"
-if printf '%s\n' "$staged" | grep -qE '^(\.claude/|plugins/)'; then
+if grep -qE '^(\.claude/|plugins/)' <<<"$staged"; then
   echo "instance pre-commit refuses config/plugins paths" >&2
   exit 1
 fi
@@ -93,10 +93,10 @@ OUT1="$(bash "$W1/skel/kipi-update.sh" --only stuck 2>&1)"
 # reason case 13 does. Asserted on the run's OWN output, because the first
 # version of this check used "a commit whose message contains sync" as a proxy
 # and reported not-reached while the stage was in fact running.
-echo "$OUT1" | grep -q "Syncing .claude/ config" || \
+grep -q "Syncing .claude/ config" <<<"$OUT1" || \
   fail "the run never reached the config-sync stage; this fixture proves nothing.
 Output: $OUT1"
-echo "$OUT1" | grep -q "instance pre-commit refuses config/plugins paths" || \
+grep -q "instance pre-commit refuses config/plugins paths" <<<"$OUT1" || \
   fail "the hook never refused, so the unwind under test never ran.
 Output: $OUT1"
 
@@ -109,7 +109,7 @@ echo "PASS: a refused config-sync commit leaves the index clean"
 # and the instance is still updatable once the hook is gone
 rm -f "$W1/inst/.git/hooks/pre-commit"
 OUT2="$(bash "$W1/skel/kipi-update.sh" --only stuck 2>&1)"
-echo "$OUT2" | grep -q "dirty working tree" && \
+grep -q "dirty working tree" <<<"$OUT2" && \
   fail "run 2 refused at the dirty-tree guard -- the instance is stuck: $OUT2"
 echo "PASS: the instance still converges on a later run"
 

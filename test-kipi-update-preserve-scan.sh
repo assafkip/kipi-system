@@ -38,8 +38,8 @@ python3 "$HELPER" --skeleton-archive "$ARCH" --instance "$INST" \
 OUT="$(cat "$OUT_FILE")"
 
 fail=0
-assert_in()    { echo "$OUT" | grep -qx "$1" && echo "  PASS flagged: $1"     || { echo "  FAIL not flagged: $1"; fail=1; }; }
-assert_out()   { echo "$OUT" | grep -q  "$1" && { echo "  FAIL wrongly flagged: $1"; fail=1; } || echo "  PASS not flagged: $1"; }
+assert_in()    { grep -qx "$1" <<<"$OUT" && echo "  PASS flagged: $1"     || { echo "  FAIL not flagged: $1"; fail=1; }; }
+assert_out()   { grep -q  "$1" <<<"$OUT" && { echo "  FAIL wrongly flagged: $1"; fail=1; } || echo "  PASS not flagged: $1"; }
 
 echo "=== preserve-scan assertions ==="
 assert_in  "q-system/.q-system/scripts/instance-only.py"

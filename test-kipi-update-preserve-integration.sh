@@ -188,10 +188,10 @@ else
   # the scan must answer them differently. That pairing is the control: if the
   # armed marker were not preserved here, a deleted baseline would prove nothing
   # about rule 3 -- it would just mean --delete removed everything.
-  if ! printf '%s\n' "$PRESERVED" | grep -qx -- "$ARMED_REL"; then
+  if ! grep -qx -- "$ARMED_REL" <<<"$PRESERVED"; then
     echo "  FAIL: preserve-scan did not protect the armed marker either; no discrimination to show"
     FAILURES=$((FAILURES + 1))
-  elif printf '%s\n' "$PRESERVED" | grep -qx -- "$BASELINE_REL"; then
+  elif grep -qx -- "$BASELINE_REL" <<<"$PRESERVED"; then
     echo "  FAIL: preserve-scan protected the baseline, so the reproducer is wrong"
     FAILURES=$((FAILURES + 1))
   else

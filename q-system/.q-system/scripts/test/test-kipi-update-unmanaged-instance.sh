@@ -87,9 +87,9 @@ assert_declared_is_quiet_and_named() {
   mkdir -p "$work/declared"
   run_with_registry "$sk" '{"instances":[{"name":"declared","path":"'"$work"'/declared","subtree_prefix":null,"type":"standalone","skeleton_managed":false}]}'
 
-  echo "$RUN_OUT" | grep -q "declared not skeleton-managed" || \
+  grep -q "declared not skeleton-managed" <<<"$RUN_OUT" || \
     fail "a declared non-propagating instance was not named as declared: $RUN_OUT"
-  if echo "$RUN_OUT" | grep -q "UNDECLARED NON-PROPAGATING"; then
+  if grep -q "UNDECLARED NON-PROPAGATING" <<<"$RUN_OUT"; then
     fail "a declared instance was flagged as undeclared: $RUN_OUT"
   fi
   [ "$RUN_RC" -eq 0 ] || fail "a declared instance failed the run (rc=$RUN_RC): $RUN_OUT"
@@ -109,9 +109,9 @@ assert_undeclared_is_flagged_and_fails() {
   mkdir -p "$work/undeclared"
   run_with_registry "$sk" '{"instances":[{"name":"undeclared","path":"'"$work"'/undeclared","subtree_prefix":null,"type":"standalone"}]}'
 
-  echo "$RUN_OUT" | grep -q "UNDECLARED NON-PROPAGATING" || \
+  grep -q "UNDECLARED NON-PROPAGATING" <<<"$RUN_OUT" || \
     fail "an undeclared non-propagating instance was skipped quietly: $RUN_OUT"
-  echo "$RUN_OUT" | grep -q "undeclared" || \
+  grep -q "undeclared" <<<"$RUN_OUT" || \
     fail "the flag did not name the instance: $RUN_OUT"
   [ "$RUN_RC" -ne 0 ] || \
     fail "an undeclared non-propagating instance exited 0: $RUN_OUT"
@@ -128,9 +128,9 @@ assert_missing_path_is_not_the_same_flag() {
   build_skeleton "$sk"
   run_with_registry "$sk" '{"instances":[{"name":"gone","path":"'"$work"'/does-not-exist","subtree_prefix":"q-system","type":"subtree"}]}'
 
-  echo "$RUN_OUT" | grep -q "does not exist" || \
+  grep -q "does not exist" <<<"$RUN_OUT" || \
     fail "a missing instance path lost its own message: $RUN_OUT"
-  if echo "$RUN_OUT" | grep -q "UNDECLARED NON-PROPAGATING"; then
+  if grep -q "UNDECLARED NON-PROPAGATING" <<<"$RUN_OUT"; then
     fail "a missing path was misreported as an undeclared non-propagating instance: $RUN_OUT"
   fi
 

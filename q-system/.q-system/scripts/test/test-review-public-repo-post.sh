@@ -176,10 +176,10 @@ assert_public_safe() {  # assert_public_safe <case-label> <expected-state>
   if [ -n "$body" ]; then
     case "$body" in *"diff --git"*|*"+$TERM_X"*) bad "$label: THE DEFECT: the posted body carries the diff" ;;
       *) ok "$label: no diff in the posted body" ;; esac
-    if printf '%s' "$body" | grep -qi "$TERM_X"; then
+    if grep -qi "$TERM_X" <<<"$body"; then
       bad "$label: THE DEFECT: the posted body carries the private term"
     else ok "$label: no private term in the posted body"; fi
-    if printf '%s' "$body" | grep -qE 'swallows errors|rename the|I read the diff'; then
+    if grep -qE 'swallows errors|rename the|I read the diff' <<<"$body"; then
       bad "$label: THE DEFECT: the posted body carries review or finding text"
     else ok "$label: no review or finding text in the posted body"; fi
     [ "$(printf '%s' "$body" | wc -c | tr -d ' ')" -lt 600 ] \
