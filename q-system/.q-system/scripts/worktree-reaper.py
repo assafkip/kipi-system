@@ -1145,7 +1145,7 @@ def _wait(gitdir: str | None, seen: dict, now: float, wait: float) -> None:
         raise Keep(f"{TOUCHED}{max(0.0, idle):.1f}h ago, waits {wait}h")
 
 
-def _lost_commits(gitdir: str, head: str, primary: str) -> list[str]:
+def _lost_commits(gitdir: str, head: str, repo: Repo) -> list[str]:
     """The commits only this tree's git folder names: a detached commit left behind by a
     checkout, or the first half of an amend. They go into the salvage commit as parents.
 
@@ -1159,14 +1159,17 @@ def _lost_commits(gitdir: str, head: str, primary: str) -> list[str]:
     made += [os.path.join(gitdir, name) for name in os.listdir(gitdir)
              if name.endswith("_HEAD") and name != "FETCH_HEAD"]
     # A tracking ref only says that GitHub had the commit once: its branch can be gone
-    # there, and the next prune takes the last name here. FETCH_HEAD lists every branch
-    # of GitHub (114 in one tree), so for that file a tracking ref counts.
-    return sorted(set(_unnamed(made, head, primary, "--exclude=refs/remotes/*"))
-                  | set(_unnamed(fetched, head, primary)))
+    # there, and the next prune takes the last name here. The default branch stays.
+    # FETCH_HEAD lists every branch of GitHub (114 in one tree), so for that file a
+    # tracking ref counts.
+    held = [ref for ref in (head, repo.default_ref()) if ref]
+    return sorted(set(_unnamed(made, held, repo.primary, "--exclude=refs/remotes/*",
+                               "--exclude=refs/prefetch/*"))
+                  | set(_unnamed(fetched, held, repo.primary)))
 
 
-def _unnamed(paths: list[str], head: str, primary: str, *but: str) -> list[str]:
-    """The commits these files name that neither HEAD nor a ref leads to."""
+def _unnamed(paths: list[str], held: list[str], primary: str, *but: str) -> list[str]:
+    """The commits these files name that neither held nor a ref leads to."""
     ids = set()
     for path in filter(os.path.isfile, paths):
         with open(path, encoding="utf-8", errors="replace") as fh:
@@ -1186,7 +1189,7 @@ def _unnamed(paths: list[str], head: str, primary: str, *but: str) -> list[str]:
         commits.add(oid)
     if not commits:
         return []
-    lost = set(_git_bytes(primary, "rev-list", *sorted(commits), "--not", head, *but,
+    lost = set(_git_bytes(primary, "rev-list", *sorted(commits), "--not", *held, *but,
                           "--glob=*").decode("ascii", "replace").split())
     return sorted(commits & lost)
 
@@ -1235,7 +1238,7 @@ class Proof:
             raise Keep(f"{UNFINISHED}: {odd[0]}")
         self.dirty = bool(status)
         self.deleted = [path for state, path in status if "D" in state and path not in self.seen]
-        self.lost = _lost_commits(self.gitdir, self.head, repo.primary)
+        self.lost = _lost_commits(self.gitdir, self.head, repo)
         self.twins = {}
         self.save = _files_to_save(wt, repo.primary, self.head, self.seen, self.twins)
         self.nbytes = sum(self.seen[rel].st_size for rel in self.save)
@@ -1253,7 +1256,10 @@ class Proof:
         if _git_files(self.gitdir) != self.git_seen:
             raise Keep(CHANGED)
         for twin, was in self.twins.items():
-            now = os.lstat(twin)
+            try:
+                now = os.lstat(twin)
+            except OSError:
+                raise Keep(CHANGED) from None
             if (now.st_ino, now.st_size, now.st_ctime_ns) != (was.st_ino, was.st_size, was.st_ctime_ns):
                 raise Keep(CHANGED)
 
@@ -1754,6 +1760,8 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
     trees = candidates(cfg, unread, listed)
     plists, bad_plists = read_plists(cfg)
     unread = sorted(set(unread))
+    if not cfg.get("repo_homes"):
+        print("worktree-reaper: the config names no repo_homes, so no repo was looked at")
     for path in unread:
         print(f"worktree-reaper: repo not read: {path}")
     for path in bad_plists:

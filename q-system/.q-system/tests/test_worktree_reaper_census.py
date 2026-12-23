@@ -385,7 +385,9 @@ def test_an_edit_git_was_told_not_to_look_at_is_saved(salv):
     assert _run(salv)["removed"] == [real(wt)] and len(_tars(salv.dest)) == 1
 
 
-def test_a_main_checkout_copy_that_changes_during_the_last_census_keeps_the_tree(salv, monkeypatch):
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_main_checkout_copy_that_changes_during_the_last_census_keeps_the_tree(
+        salv, monkeypatch, moved):
     _ignore(salv, "notes.md")
     wt = salv.make("done", merged=True)
     (wt / "notes.md").write_text("the only words\n")
@@ -396,21 +398,25 @@ def test_a_main_checkout_copy_that_changes_during_the_last_census_keeps_the_tree
     def census():
         calls.append(1)
         if len(calls) > 1:
-            (salv.primary / "notes.md").write_text("other words\n")
+            if moved:
+                (salv.primary / "notes.md").rename(salv.tmp / "notes.md")
+            else:
+                (salv.primary / "notes.md").write_text("other words\n")
         return true_census()
     monkeypatch.setattr(mod, "held_dirs", census)
     assert mod.CHANGED in _run(salv)["kept"][real(wt)] and len(calls) > 1
     assert (wt / "notes.md").read_text() == "the only words\n"
 
 
-def test_a_commit_only_a_tracking_ref_still_names_is_saved(salv):
+@pytest.mark.parametrize("ref", ["remotes/origin/gone-there", "prefetch/remotes/origin/x"])
+def test_a_commit_only_a_tracking_ref_still_names_is_saved(salv, ref):
     # Pushed once, left behind, its branch deleted on GitHub. The tracking ref stays
     # here until the next prune, and it was the last name of the commit.
     wt = salv.make("done", merged=True)
     git(wt, "checkout", "-q", "--detach")
     git(wt, "commit", "-q", "--allow-empty", "-m", "an idea")
     sha = git(wt, "rev-parse", "HEAD")
-    git(salv.primary, "update-ref", "refs/remotes/origin/gone-there", sha)
+    git(salv.primary, "update-ref", f"refs/{ref}", sha)
     git(wt, "checkout", "-q", "done")
     assert _run(salv)["removed"] == [real(wt)] and _saved_ref(salv, sha)
 
@@ -424,9 +430,19 @@ def test_a_fetch_saves_none_of_the_branches_it_lists(salv):
     assert _run(salv)["removed"] == [real(wt)] and not _saved_ref(salv, other)
 
 
-def test_a_config_that_names_no_repo_is_red(salv):
+def test_a_tree_that_once_stood_on_the_default_branch_saves_nothing(salv):
+    # Under the disk floor a needless save keeps a tree that holds nothing of its own.
+    wt = salv.make("done", merged=True)
+    newer = git(salv.primary, "commit-tree", "-p", "origin/main", "-m", "newer", "HEAD^{tree}")
+    git(salv.primary, "update-ref", "refs/remotes/origin/main", newer)
+    git(wt, "checkout", "-q", "--detach", newer)
+    git(wt, "checkout", "-q", "done")
+    assert _run(salv)["removed"] == [real(wt)] and not _saved_ref(salv, newer)
+
+
+def test_a_config_that_names_no_repo_is_red(salv, capsys):
     salv.cfg["repo_homes"] = []
-    assert _run(salv)["blind"]
+    assert _run(salv)["blind"] and "names no repo_homes" in capsys.readouterr().out
 
 
 def test_a_file_whose_executable_bit_git_does_not_report_is_saved(salv):
