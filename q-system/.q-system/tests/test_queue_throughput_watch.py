@@ -104,6 +104,16 @@ def test_a_pacer_pause_is_also_a_deliberate_pause():
     assert rep["stage_lines"]["kill-switch"] == 24
 
 
+def test_a_target_repo_pacer_pause_is_listed_with_its_repo():
+    ev = events([(h / 4, PACER_PAUSED) for h in range(0, 24)])
+    rep = qtw.evaluate(ev, [], NOW, DELIB)
+    assert rep["status"] == "GREEN"
+    assert [p["repo"] for p in rep["pauses"]] == ["repo_c"]
+    assert rep["pauses"][0]["check"] == "kill-switch"
+    assert rep["repos"]["repo_c"]["check"] == "kill-switch"
+    assert rep["repos"]["repo_c"]["refused_since"] is not None
+
+
 def test_a_concurrency_cap_skip_names_capacity_not_after_dispatch():
     ev = events([(h / 4, CAP_SKIP) for h in range(0, 24)])
     rep = qtw.evaluate(ev, [], NOW, DELIB)

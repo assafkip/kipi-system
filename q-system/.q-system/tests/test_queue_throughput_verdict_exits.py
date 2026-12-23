@@ -9,7 +9,10 @@ deliberately filed nothing. That one must remain a launchd failure.
 from __future__ import annotations
 
 import importlib.util
+import os
 import pathlib
+import subprocess
+import sys
 
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1] / "scripts"
 
@@ -43,6 +46,30 @@ def test_the_watch_declares_exactly_its_red_exit():
     wd = _load("wd", "launchd-health-check.py")
     qtw = _load("qtw", "queue-throughput-watch.py")
     assert set(wd.load_verdict_exits()["com.kipi.queue-throughput"]) == {qtw.EXIT_RED}
+
+
+def test_an_unexpected_exception_stays_a_launchd_failure(tmp_path):
+    qtw = _load("qtw", "queue-throughput-watch.py")
+    dispatch = tmp_path / "dispatch.log"
+    dispatch.write_text("")
+    worker = tmp_path / "worker.log"
+    worker.write_text("")
+    merges = tmp_path / "merges.json"
+    merges.write_text("not json")
+    env = dict(os.environ,
+               KIPI_DISPATCH_LOG=str(dispatch),
+               KIPI_WORKER_LOG=str(worker),
+               KIPI_THROUGHPUT_STATE_DIR=str(tmp_path / "state"))
+    env.pop("PYTEST_CURRENT_TEST", None)
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "queue-throughput-watch.py"), "run", "--merges", str(merges)],
+        capture_output=True, text=True, env=env, timeout=60)
+    assert proc.returncode == qtw.EXIT_INCOMPLETE, proc.stdout + proc.stderr
+    assert "Traceback (most recent call last)" in proc.stderr
+    wd = _load("wd", "launchd-health-check.py")
+    wd.job_status = lambda label: ("failing", proc.returncode)
+    assert wd.status_problem("com.kipi.queue-throughput", set(), set()) == (
+        "com.kipi.queue-throughput", "failing", f"exit {qtw.EXIT_INCOMPLETE}")
 
 
 if __name__ == "__main__":

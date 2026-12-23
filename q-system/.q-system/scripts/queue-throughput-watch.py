@@ -74,8 +74,8 @@ into the queue-depth file (linear-triage-health.py update_depth, the one writer)
 Exit: 0 GREEN, 1 RED, 2 usage, 9 incomplete (a read failed; never read as GREEN).
   1 is a declared verdict exit in launchd-verdict-exits.json (ASK-7755 re-review):
   a stall is the watch's answer, not a crash. 9 is deliberately NOT declared (PR #1515
-  review): it means the watch could not read its inputs and filed nothing, so the
-  launchd watchdogs must keep surfacing it as a failed job.
+  review): it means the watch could not read its inputs or crashed, so the launchd
+  watchdogs must keep surfacing it as a failed job.
 """
 from __future__ import annotations
 
@@ -88,6 +88,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import traceback
 from datetime import datetime, timedelta, timezone
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -128,6 +129,7 @@ ENTERING = re.compile(r"^entering (\S+) \((/[^)]*)\)")
 REFUSED = re.compile(r"^preflight REFUSED (\S+) \((/[^)]*)\); not entering it -- FAIL ([A-Za-z0-9_-]+):")
 # The home repo skips preflight; its only refusal is its kill switch, said this way.
 HOME_PAUSED = re.compile(r"^home repo (\S+) \((/[^)]*)\) is paused by \.kipi-no-dispatch")
+PACER_PAUSED = re.compile(r"^(\S+) \((/[^)]*)\) is paused by the pacer's usage pause")
 DISPATCHED = re.compile(r"^dispatched (ASK-\d+)")
 WORKER_BRANCH = re.compile(r"^sana/(ask-\d+)$")
 
@@ -382,8 +384,10 @@ def evaluate(events: list, wmerges: list, now: datetime, deliberate: frozenset,
             continue
         m = REFUSED.match(text)
         h = None if m else HOME_PAUSED.match(text)
-        if m or h:
-            name, check = (m.group(1), m.group(3)) if m else (h.group(1), "kill-switch")
+        p = None if m or h else PACER_PAUSED.match(text)
+        if m or h or p:
+            found = m or h or p
+            name, check = (m.group(1), m.group(3)) if m else (found.group(1), "kill-switch")
             r = repos.setdefault(name, {})
             last = r.get("last_refused")
             if last is None or t - last > timedelta(hours=REFUSAL_GAP_H) or r.get("check") != check:
@@ -693,4 +697,8 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:
+        traceback.print_exc()
+        sys.exit(EXIT_INCOMPLETE)
