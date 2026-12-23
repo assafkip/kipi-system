@@ -6,8 +6,11 @@
     "",
     "ONE OWNER PER CHECKOUT. Two movers on one tree is two writers to one file. Every row names its owner and why:",
     "  ff        checkout-follow.py owns it: --ff-only to `upstream`, never a merge, never a rebase.",
-    "  merge     checkout-follow.py merges `upstream` into local `branch`, which is ahead by design. It holds and pages once",
-    "            on a committed conflict (git merge-tree) or when a merge-changed path is dirty. Never a push, rebase or abort.",
+    "  merge     checkout-follow.py merges `upstream` into local `branch`, which is ahead by design. A dirty or staged",
+    "            file holds only itself. A committed conflict holds and pages for 24h, then the upstream's file is taken and",
+    "            the local one is kept as a copy (ASK-7953). `row_keys`: JSON-lines ledgers both sides write, merged per row",
+    "            by that key. `derived`: files a generator writes from `input`; they follow it, and `refresh` runs after the",
+    "            move. Never a push, rebase or abort.",
     "  delegate  another script already owns the move; checkout-follow.py only measures and, when behind, runs `command`.",
     "            The owner pages its own failures, so a delegate row never pages from here.",
     "  hold      nothing moves it; `why` says what has to change first.",
@@ -65,7 +68,27 @@
       "upstream": "origin/main",
       "branch": "main",
       "page": true,
-      "why": "The founder's consulting checkout: always ahead by design (auto-commit and the fleet sync commit state onto local main, 256 ahead on 2026-12-14), so --ff-only would refuse forever. merge mode replaced follow_main.sh here in ASK-7062 step 6: one owner in one script, the same page-once state as every other row. Its per-file merge around dirty files (follow_main_dirty.py) is gone on purpose: an overlap holds and pages, and git keeps his uncommitted edits."
+      "why": "The founder's consulting checkout: always ahead by design (auto-commit and the fleet sync commit state onto local main, 256 ahead on 2026-12-14), so --ff-only would refuse forever. merge mode replaced follow_main.sh here in ASK-7062 step 6: one owner in one script, the same page-once state as every other row. Its per-file merge around dirty files (follow_main_dirty.py) was dropped there, and an overlap held the whole checkout from 2026-12-15 to 12-23. Since ASK-7953 a file holds only itself: merge_follow() in the script says how each one is settled.",
+      "row_keys": {
+        "q-consult/voice/exemplars.jsonl": "id",
+        "q-consult/voice/corrections.jsonl": "id"
+      },
+      "derived": [
+        {
+          "input": "q-consult/voice/exemplars.jsonl",
+          "outputs": [
+            "q-consult/voice/fingerprint.json",
+            "q-consult/voice/style-thresholds.json"
+          ],
+          "cwd": "q-consult",
+          "refresh": [
+            "python3",
+            "-c",
+            "import sys; from pipeline import voice; sys.exit(voice._refresh_derived(voice.VOICE_DIR))"
+          ],
+          "why": "voice.py is the one writer of both outputs and computes them from the exemplars. The gate refuses every draft when they name another corpus, so they follow the rows on disk here, never a merge of two runs. It recomputes only when they are stale."
+        }
+      ]
     },
     "ktlyst": {
       "mode": "merge",
