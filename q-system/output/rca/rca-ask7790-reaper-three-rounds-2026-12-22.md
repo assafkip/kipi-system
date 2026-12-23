@@ -71,8 +71,8 @@ The four points below are the diagnosis, made before the fix was built.
 
 - Surface fix: none. The three-round limit was reached.
 - Structural fix: one proof in front of every removal, in `worktree-reaper.py`, on PR 1505. The proof functions are `disk_janitor.py`'s, on main since a569047bf (PR 1503).
-- Same class, found while landing it: a repo with no `.git` name (a bare repo or a separate git dir) went with the tree, and its worktree somewhere else broke. The proof had saved the bytes, but a list of names still decided what a repo is. `HEAD` beside `objects/` now counts as one.
-- The janitor's first real run removed a kept folder because the repo behind its link had gone a moment earlier. The reaper cannot do that: it never asks whether a link works. A test holds it in both orders.
+- Same class, found while landing it: a repo with no `.git` name (a bare repo or a separate git dir) went with the tree, and its worktree somewhere else broke. The proof had saved the bytes, but a list of names still decided what a repo is. The janitor now counts `HEAD` beside `objects/` as one. The reaper does not look for it, and saves a bare repo as files.
+- The janitor's first real run removed a kept folder because the repo behind its link had gone a moment earlier. The reaper cannot do that: it never asks whether a link works.
 
 ## Recurrence
 

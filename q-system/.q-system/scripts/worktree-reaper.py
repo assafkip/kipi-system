@@ -569,10 +569,6 @@ def _release_review_claim(lock: str | None) -> None:
         pass
 
 
-# The whole address, from its first letter. A search for "github.com/" also matched a
-# folder here, ~/src/github.com/acme/widget, and a mirror behind localhost.
-
-
 def _slug(url: str) -> str | None:
     m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", url.strip())
     return m.group(1) if m else None
@@ -766,10 +762,6 @@ def _litter_only(wt: str, out: str, cfg: dict) -> bool:
         if paths is None or any(p.endswith("/") for p in paths):
             return False   # an empty directory git still reports: not a litter file
     return _all_litter(paths, cfg)
-
-
-# A reflog line that records a commit made in this tree. A checkout, a reset, a
-# pull or a fast-forward moves HEAD and makes nothing.
 
 
 def verdict(wt: str, repos: dict, held: frozenset, cfg: dict, now: float) -> tuple[bool, str]:
@@ -1160,24 +1152,29 @@ def _lost_commits(gitdir: str, head: str, primary: str) -> list[str]:
     `^{}` makes a tag answer for the commit behind it. A private ref to a file or folder
     keeps the tree, because no walk of commits finds it. --glob=* and not --all: --all
     also counts every linked tree's own HEAD, and this tree's goes with the tree."""
-    paths = []
+    made, fetched = [], [os.path.join(gitdir, "FETCH_HEAD")]
     for folder in ("logs", "refs"):
         for root, _dirs, files in os.walk(os.path.join(gitdir, folder)):
-            paths.extend(os.path.join(root, name) for name in files)
-    for name in os.listdir(gitdir):
-        path = os.path.join(gitdir, name)
-        if name.endswith("_HEAD") and os.path.isfile(path):
-            paths.append(path)
+            made.extend(os.path.join(root, name) for name in files)
+    made += [os.path.join(gitdir, name) for name in os.listdir(gitdir)
+             if name.endswith("_HEAD") and name != "FETCH_HEAD"]
+    # A tracking ref only says that GitHub had the commit once: its branch can be gone
+    # there, and the next prune takes the last name here. FETCH_HEAD lists every branch
+    # of GitHub (114 in one tree), so for that file a tracking ref counts.
+    return sorted(set(_unnamed(made, head, primary, "--exclude=refs/remotes/*"))
+                  | set(_unnamed(fetched, head, primary)))
+
+
+def _unnamed(paths: list[str], head: str, primary: str, *but: str) -> list[str]:
+    """The commits these files name that neither HEAD nor a ref leads to."""
     ids = set()
-    for path in paths:
+    for path in filter(os.path.isfile, paths):
         with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                for oid in OBJECT_ID.findall(line.split("\t", 1)[0]):
-                    if oid != "0" * len(oid):
-                        ids.add(oid)
-    if not ids:
+                ids.update(OBJECT_ID.findall(line.split("\t", 1)[0]))
+    stdin = "".join(f"{oid}^{{}}\n" for oid in sorted(ids) if oid.strip("0")).encode()
+    if not stdin:
         return []
-    stdin = "".join(f"{oid}^{{}}\n" for oid in sorted(ids)).encode()
     commits = set()
     out = _git_bytes(primary, "cat-file", "--batch-check", stdin=stdin)
     for line in out.decode("ascii", "replace").splitlines():
@@ -1189,7 +1186,7 @@ def _lost_commits(gitdir: str, head: str, primary: str) -> list[str]:
         commits.add(oid)
     if not commits:
         return []
-    lost = set(_git_bytes(primary, "rev-list", *sorted(commits), "--not", head,
+    lost = set(_git_bytes(primary, "rev-list", *sorted(commits), "--not", head, *but,
                           "--glob=*").decode("ascii", "replace").split())
     return sorted(commits & lost)
 
@@ -1239,7 +1236,8 @@ class Proof:
         self.dirty = bool(status)
         self.deleted = [path for state, path in status if "D" in state and path not in self.seen]
         self.lost = _lost_commits(self.gitdir, self.head, repo.primary)
-        self.save = _files_to_save(wt, repo.primary, self.head, self.seen)
+        self.twins = {}
+        self.save = _files_to_save(wt, repo.primary, self.head, self.seen, self.twins)
         self.nbytes = sum(self.seen[rel].st_size for rel in self.save)
         # A ref, a remote's address or a pack on this machine proves nothing: an address
         # can change after a clone from a folder. Only GitHub's own answer counts.
@@ -1254,6 +1252,10 @@ class Proof:
             raise Keep(CHANGED) from None
         if _git_files(self.gitdir) != self.git_seen:
             raise Keep(CHANGED)
+        for twin, was in self.twins.items():
+            now = os.lstat(twin)
+            if (now.st_ino, now.st_size, now.st_ctime_ns) != (was.st_ino, was.st_size, was.st_ctime_ns):
+                raise Keep(CHANGED)
 
 
 def _place(wt: str, cfg: dict, nbytes: float, make: bool = False) -> str:
@@ -1327,11 +1329,13 @@ def _ask(name: str, *args, dest: str | None = None, **kw):
         raise Keep(exc.reason) from exc
 
 
-def _files_to_save(wt: str, primary: str | None, head: str | None, seen: dict) -> dict:
+def _files_to_save(wt: str, primary: str | None, head: str | None, seen: dict,
+                   twins: dict | None = None) -> dict:
     """{path: content id} of every file in the tree that is not a plain copy.
 
     The main checkout's file counts only when it is not a file of this tree: a folder
-    there may link in here. A secret that neither has is never archived."""
+    there may link in here. It goes into twins, to be looked at again before the remove.
+    A secret that neither has is never archived."""
     heads = {}
     if head is not None:
         for row in _git_bytes(wt, "ls-tree", "-r", "-z", head).split(b"\0"):
@@ -1364,6 +1368,7 @@ def _files_to_save(wt: str, primary: str | None, head: str | None, seen: dict) -
                 if (ts.st_mode == st.st_mode and ts.st_size == st.st_size
                         and (ts.st_dev, ts.st_ino) not in mine
                         and _ask("content_id", twin, ts) == cid):
+                    twins[twin] = ts
                     continue
             except (OSError, Keep):
                 pass
@@ -1905,7 +1910,8 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
             "failed": [w for w, _ in failed], "free_gb": free, "alarmed": alarmed,
             "pr_lookup_failed": lookup_failed, "planned": planned, "gone": gone,
             "pinned": [w for w, _ in pinned], "unread": unread,
-            "blind": held is None or bool(bad_plists) or no_answers or bool(nowhere)}
+            "blind": held is None or bool(bad_plists) or no_answers or bool(nowhere)
+            or not cfg.get("repo_homes")}
 
 
 # ASK-5858 SCAR, 2026-11-27/28: an agent's capability-gate load test left 9

@@ -385,6 +385,50 @@ def test_an_edit_git_was_told_not_to_look_at_is_saved(salv):
     assert _run(salv)["removed"] == [real(wt)] and len(_tars(salv.dest)) == 1
 
 
+def test_a_main_checkout_copy_that_changes_during_the_last_census_keeps_the_tree(salv, monkeypatch):
+    _ignore(salv, "notes.md")
+    wt = salv.make("done", merged=True)
+    (wt / "notes.md").write_text("the only words\n")
+    (salv.primary / "notes.md").write_text("the only words\n")
+    true_census = mod.held_dirs
+    calls = []
+
+    def census():
+        calls.append(1)
+        if len(calls) > 1:
+            (salv.primary / "notes.md").write_text("other words\n")
+        return true_census()
+    monkeypatch.setattr(mod, "held_dirs", census)
+    assert mod.CHANGED in _run(salv)["kept"][real(wt)] and len(calls) > 1
+    assert (wt / "notes.md").read_text() == "the only words\n"
+
+
+def test_a_commit_only_a_tracking_ref_still_names_is_saved(salv):
+    # Pushed once, left behind, its branch deleted on GitHub. The tracking ref stays
+    # here until the next prune, and it was the last name of the commit.
+    wt = salv.make("done", merged=True)
+    git(wt, "checkout", "-q", "--detach")
+    git(wt, "commit", "-q", "--allow-empty", "-m", "an idea")
+    sha = git(wt, "rev-parse", "HEAD")
+    git(salv.primary, "update-ref", "refs/remotes/origin/gone-there", sha)
+    git(wt, "checkout", "-q", "done")
+    assert _run(salv)["removed"] == [real(wt)] and _saved_ref(salv, sha)
+
+
+def test_a_fetch_saves_none_of_the_branches_it_lists(salv):
+    wt = salv.make("done", merged=True)
+    other = git(salv.primary, "commit-tree", "-m", "theirs", "HEAD^{tree}")
+    git(salv.primary, "update-ref", "refs/remotes/origin/theirs", other)
+    gitdir = salv.primary / ".git" / "worktrees" / "done"
+    (gitdir / "FETCH_HEAD").write_text(f"{other}\tnot-for-merge\tbranch 'theirs' of x\n")
+    assert _run(salv)["removed"] == [real(wt)] and not _saved_ref(salv, other)
+
+
+def test_a_config_that_names_no_repo_is_red(salv):
+    salv.cfg["repo_homes"] = []
+    assert _run(salv)["blind"]
+
+
 def test_a_file_whose_executable_bit_git_does_not_report_is_saved(salv):
     git(salv.primary, "config", "core.fileMode", "false")
     wt = salv.make("done", merged=True)
