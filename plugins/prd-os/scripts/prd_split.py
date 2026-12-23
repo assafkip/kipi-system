@@ -1271,6 +1271,9 @@ def _entry_from_work_order(
         "copies": list(data["copies"]),
         "deliberate_break": data.get("deliberate_break", ""),
         "live_check": data["live_check"],
+        # The order's live check is the run step, so close asks for its receipt. As prose alone
+        # an order promised a live check and closed without one (PR #1511 round 1).
+        "run_step": data["live_check"],
         "omit_deliverables_count": True,
     }
     if new_files is not None:

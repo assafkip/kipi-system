@@ -499,7 +499,11 @@ def test_a_work_order_becomes_the_spec(fake_repo, write_config, run_prd_split):
     for line in ("scripts/report.py", "scripts/cli.py", "plugins/x/tool.py", ORDER["live_check"],
                  ORDER["deliberate_break"], ORDER["outcome"]):
         assert line in body, line
+    # The live check is what close asks a receipt for, not a line of prose (PR #1511 round 1).
+    assert f"run_step: {json.dumps(ORDER['live_check'])}" in front
     assert _run_issue_runner(fake_repo, "load", "ASK-999").returncode == 0
+    state = json.loads((fake_repo / ".claude/state/active-issue.json").read_text())
+    assert state["run_step_snapshot"] == ORDER["live_check"]
 
 
 @pytest.mark.parametrize("field", ["outcome", "files", "readers", "writers", "callers", "copies",

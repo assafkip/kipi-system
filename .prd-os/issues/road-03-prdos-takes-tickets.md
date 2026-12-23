@@ -21,6 +21,7 @@ allowed_files:
   - plugins/kipi-dsse/scripts/test_road_walk.py
   - q-system/.q-system/scripts/receipts-ledger-check.py
   - q-system/.q-system/scripts/test/test-receipts-ledger-check.sh
+  - q-system/.q-system/problem-classes.json
   - q-system/.q-system/capability/expected_tests/plugins__kipi-dsse__scripts__test_worker_ticket_road.py.json
   - q-system/.q-system/capability/expected_tests/plugins__kipi-dsse__scripts__test_run_receipt.py.json
   - q-system/.q-system/capability/expected_tests/plugins__kipi-dsse__scripts__test_road_walk.py.json
