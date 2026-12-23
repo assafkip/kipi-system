@@ -1,13 +1,15 @@
 ---
 id: road-06-opencode-fence
 title: The OpenCode safety plugin lives in the repository and the installed copy is checked against it
-status: open
+status: in-progress
 priority: p1
 parent_prd: prd-one-road-2026-12-23
 allowed_files:
   - gates/opencode-bridge/claude-hook-bridge.ts
   - gates/opencode-bridge/install_bridge.py
   - gates/opencode-bridge/test_install_bridge.py
+  - q-system/.q-system/capability/expected_tests/gates__opencode-bridge__test_install_bridge.py.json
+  - q-system/.q-system/capability/skeleton_only/gates__opencode-bridge__test_install_bridge.py.json
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q gates/opencode-bridge/test_install_bridge.py
