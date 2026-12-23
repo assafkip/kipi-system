@@ -21,10 +21,10 @@ required_checks:
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py"
 gate_lifecycle: regression
-depends_on: [road-03-prdos-takes-tickets, road-07-waits-on-evidence]
+depends_on: [road-03-prdos-takes-tickets, road-07-waits-on-evidence, road-30-learnings-at-close]
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-11 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-11 at=2026-12-23T02:04:20Z -->
 
 # One function writes a hold, and it needs a reason, an ending and a next run
 

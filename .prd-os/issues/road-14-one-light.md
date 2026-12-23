@@ -33,9 +33,9 @@ required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_one_reviewer_light.py"
 gate_lifecycle: regression
 depends_on: [road-01-red-base, road-07-waits-on-evidence, road-13-worker-joins]
-deliverables_count: 6
+deliverables_count: 7
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-16 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-16 at=2026-12-23T02:04:20Z -->
 
 # One script turns the reviewer light green, and only with all three receipts
 
@@ -46,6 +46,8 @@ Parent PRD: `.prd-os/prds/prd-one-road-2026-12-23.md`
 ## Acceptance
 
 Done when: 20 fleet tickets in a row have three sealed receipts, and 0 green lights were posted from anywhere but prd_road.py.
+
+The light accepts only a review that could do the job: `tools: true` on the record, or a text-only change. `road-08a-tools-fork` writes the field. Second number: 0 green lights on a code change from a record without tools.
 
 RUN step (the deployed path, output kept): Read the statuses of the next merged fleet pull request with `gh api`, and match the green one to the line prd_road.py logged for the same commit.
 
@@ -62,3 +64,4 @@ The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED
 - [ ] One review record per change, with the carried approvals folded in
 - [ ] review imports the verdict, sorts the findings and seals the ticket in the work folder before the light goes green
 - [ ] converge.sh stops writing to the tracked receipts file
+- [ ] A code change whose record does not say tools: true cannot turn green

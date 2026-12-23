@@ -26,10 +26,10 @@ required_checks:
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_problem_classes.py"
 gate_lifecycle: regression
-depends_on: [road-04-built-search, road-11-work-order, road-15-close-gate-reports, road-18-waits-rest]
+depends_on: [road-04-built-search, road-11-work-order, road-15-close-gate-reports, road-18-waits-rest, road-27-session-lanes]
 deliverables_count: 10
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-21 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-21 at=2026-12-23T02:04:20Z -->
 
 # A study of a repeated problem ends in a check, and the class is counted again after it
 

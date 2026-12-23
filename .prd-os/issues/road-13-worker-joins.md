@@ -21,10 +21,10 @@ required_checks:
 required_reviews: []
 bypass_check: "bash q-system/.q-system/scripts/test/test-worker-road-calls.sh"
 gate_lifecycle: regression
-depends_on: [road-08-review-seats, road-10-pick-asks-classes, road-12-road-commands]
+depends_on: [road-08a-tools-fork, road-08b-cap-keeps-the-work, road-10-pick-asks-classes, road-12-road-commands]
 deliverables_count: 5
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-15 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-15 at=2026-12-23T02:04:20Z -->
 
 # The fleet worker opens and verifies every ticket through the road commands
 

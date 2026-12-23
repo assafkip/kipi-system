@@ -38,10 +38,10 @@ required_checks:
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py"
 gate_lifecycle: regression
-depends_on: [road-01-red-base, road-02-filing-decision]
+depends_on: [road-01-red-base, road-02-filing-decision, road-08b-cap-keeps-the-work]
 deliverables_count: 2
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-9 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-9 at=2026-12-23T02:04:20Z -->
 
 # Waits end on evidence, not on a clock
 
@@ -57,7 +57,7 @@ RUN step (the deployed path, output kept): After the three plists are reinstalle
 
 Linear ticket: ASK-7444. Size: large.
 
-Already moving: Is the open change 1489. It shares terminal-states.json with 1482 and cap-ladder.py with 1479, so it lands after them.
+BUILT on a branch, not merged, and not green: the cap ladder closed PR 1489 on 2026-12-22 at 5:13 PM Pacific. Its branch `sana/ask-7444-waits` is kept at cfa086584. Two tests in `validate` fail on it: "no rung on a successor still at the head its rung was taken on" and "every promise-shaped line carries a row's anchor or an exemption". Fix those two first. The refold in `road-08b-cap-keeps-the-work` reopens the PR. It shares terminal-states.json with 1482 and cap-ladder.py with 1479, so it lands after them.
 
 The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
 

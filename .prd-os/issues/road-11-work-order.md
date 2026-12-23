@@ -24,10 +24,10 @@ required_checks:
 required_reviews: []
 bypass_check: "python3 -m pytest -q plugins/kipi-dsse/scripts/test_work_order.py"
 gate_lifecycle: regression
-depends_on: [road-01-red-base, road-02-filing-decision, road-03-prdos-takes-tickets, road-04-built-search, road-09-hold-writer]
+depends_on: [road-01-red-base, road-02-filing-decision, road-03-prdos-takes-tickets, road-04-built-search, road-09-hold-writer, road-29-ask-ledger]
 deliverables_count: 9
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-13 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-13 at=2026-12-23T02:04:20Z -->
 
 # Opus writes a work order for every ticket, and code checks it before a build is paid for
 

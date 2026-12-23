@@ -25,9 +25,10 @@ required_checks:
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/scripts/test/test_base_red.py"
 gate_lifecycle: regression
+depends_on: [road-08b-cap-keeps-the-work]
 deliverables_count: 2
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-3 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-3 at=2026-12-23T02:04:20Z -->
 
 # A commit refused by a test already red on clean main is held, not charged
 
@@ -43,7 +44,7 @@ RUN step (the deployed path, output kept): Read the pinned worker log after the 
 
 Linear ticket: ASK-7814. Size: medium.
 
-Already moving: Is the open change 1482. Its own lane lands it.
+BUILT on a branch, not merged: the cap ladder closed PR 1482 on 2026-12-22 at 5:00 PM Pacific. Its branch `sana/ask-7814-base-red` is kept at 8ba53e5b3. CI is green on it, and no review has read that commit. The refold in `road-08b-cap-keeps-the-work` reopens it. Then it needs one read by a tools seat, and `pr-owner.py` merges it. Take main in first, because `road-08b-cap-keeps-the-work` also edits terminal-states.json.
 
 The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
 
