@@ -23,7 +23,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_worktree_reaper import (  # noqa: E402,F401
-    LATER, _gh_commit_api, _gh_serves, _pr, _review_tree, _rows, env, git, mod, salv)
+    LATER, _gh_commit_api, _gh_serves, _pr, _review_tree, _rows, base_repos, env, git, mod, salv)
 
 
 def real(p):
@@ -1419,17 +1419,36 @@ def test_a_ref_that_came_from_a_folder_is_not_githubs(salv):
     assert _restores_alone(salv, _rows(salv.dest)[-1], head)
 
 
-@pytest.mark.parametrize("who", ["another tree", "the main checkout"])
+@pytest.mark.parametrize("who", ["another tree", "the main checkout", "a chain of links",
+                                 "other letter case", "a hook link", "core.hooksPath"])
 def test_a_tree_that_another_checkout_links_into_stays(salv, who):
     _ignore(salv, "node_modules")
     wt, other = salv.make("done", merged=True), salv.make("live")
     (wt / "node_modules").mkdir()
     (wt / "node_modules" / "x.js").write_text("x\n")
     salv.prs.write_text(json.dumps([{**_pr(7, "OPEN"), "headRefName": "live"}]))
-    user = other if who == "another tree" else salv.primary
-    os.symlink(wt / "node_modules", user / "node_modules")
+    user, inside = salv.primary, wt / "node_modules"
+    link = user / "node_modules"
+    if who == "another tree":
+        link = other / "node_modules"
+    elif who == "a chain of links":
+        shared = salv.tmp / "shared"
+        inside.rename(shared)
+        inside.symlink_to(shared)
+    elif who == "other letter case":
+        inside = wt.parent / "DONE" / "node_modules"
+        if not inside.exists():
+            pytest.skip("this disk tells letter case apart")
+    elif who == "a hook link":
+        link = user / ".git" / "hooks" / "pre-commit"
+        link.parent.mkdir(exist_ok=True)
+        inside = inside / "x.js"
+    if who == "core.hooksPath":
+        git(user, "config", "core.hooksPath", str(inside))
+    else:
+        os.symlink(inside, link)
     out = _run(salv)
-    assert (user / "node_modules" / "x.js").exists() and mod.LINKED_FROM in out["kept"][real(wt)]
+    assert wt.exists() and mod.LINKED_FROM in out["kept"][real(wt)]
 
 
 def test_a_write_during_the_last_census_keeps_the_tree(salv, monkeypatch):
@@ -1449,21 +1468,43 @@ def test_a_write_during_the_last_census_keeps_the_tree(salv, monkeypatch):
     assert len(calls) == 2 and "changed during salvage" in out["kept"][real(wt)]
 
 
-def test_the_documented_restore_brings_back_a_venv(salv):
-    """Absolute links stop `python3 -m tarfile`, and macOS tar drops `._` files."""
+def test_the_documented_restore_brings_back_the_tree(salv):
+    """Absolute links stop `python3 -m tarfile`, macOS tar drops `._` files, and what the
+    row lists as deleted goes first: a file can be a folder now, or differ only in case."""
+    for name in ("conf", "readme"):
+        (salv.primary / name).write_text(name + "\n")
+    (salv.primary / "data").mkdir()
+    (salv.primary / "data" / "d.txt").write_text("d\n")
+    git(salv.primary, "add", ".")
+    git(salv.primary, "commit", "-qm", "more")
+    git(salv.primary, "push", "-q", "origin", "HEAD:main")
     wt = salv.make("done")
     (wt / ".venv").mkdir()
     os.symlink("/usr/bin/true", wt / ".venv" / "python")
     (wt / "._z").write_text("not a resource fork\n")
-    (wt / "zz.md").write_text("after the link\n")
+    (wt / "conf").unlink()
+    (wt / "conf").mkdir()
+    (wt / "conf" / "a.md").write_text("in a folder now\n")
+    shutil.rmtree(wt / "data")
+    os.symlink("conf", wt / "data")
+    git(wt, "mv", "readme", "README")
+    (wt / "README").write_text("capitals\n")
+    (wt / "zz.md").write_text("after all of them\n")
+    want = {str(p.relative_to(wt)): os.readlink(p) if p.is_symlink() else p.read_text()
+            for p in wt.rglob("*") if p.name != ".git" and (p.is_symlink() or p.is_file())}
     _run(salv)
+    row = _rows(salv.dest)[-1]
     back = salv.tmp / "back"
-    back.mkdir()
+    git(salv.primary, "worktree", "add", "-q", "--detach", str(back), row["commit"])
+    for rel in row["deleted"]:
+        (back / rel).unlink()
+        if not list((back / rel).parent.iterdir()):
+            (back / rel).parent.rmdir()
     line = " ".join(re.search(r"`(python3 -c.*?)`", mod.__doc__, re.S).group(1).split())
-    cmd = line.replace("<files_tar>", _rows(salv.dest)[-1]["files_tar"]).replace("<path>", str(back))
+    cmd = line.replace("<files_tar>", row["files_tar"]).replace("<path>", str(back))
     subprocess.run(cmd, shell=True, check=True)
-    assert os.readlink(back / ".venv" / "python") == "/usr/bin/true"
-    assert (back / "zz.md").exists() and (back / "._z").read_text() == "not a resource fork\n"
+    assert want == {str(p.relative_to(back)): os.readlink(p) if p.is_symlink() else p.read_text()
+                    for p in back.rglob("*") if p.name != ".git" and (p.is_symlink() or p.is_file())}
 
 
 def test_a_private_ref_to_a_blob_keeps_the_tree(salv):
@@ -1539,3 +1580,102 @@ def test_a_replaced_history_does_not_make_a_commit_merged(salv):
     assert git(salv.primary, "merge-base", "origin/main", head) == head
     assert _run(salv)["removed"] == [real(wt)]
     assert git(salv.primary, "for-each-ref", "--contains", head, "refs/kipi-salvage/")
+
+
+CERT = "-----BEGIN CERTIFICATE-----\nTUlJ\n-----END CERTIFICATE-----\n"
+KEY = CERT.replace("CERTIFICATE", "PRIVATE " + "KEY")
+
+
+@pytest.mark.parametrize("text,goes", [("# Issuer: made up\n" + CERT * 2, True), (CERT + KEY, False),
+                                       ("no marker at all\n", False)])
+@pytest.mark.parametrize("lost", [False, True])
+def test_a_file_of_public_certificates_is_no_secret(salv, text, goes, lost):
+    """pip puts certifi/cacert.pem in every venv, and it kept each such tree for ever."""
+    _ignore(salv, ".venv/")
+    wt = salv.make("done", merged=True)
+    (wt / ".venv").mkdir()
+    (wt / ".venv" / "cacert.pem").write_text(text)
+    if lost:
+        shutil.rmtree(salv.primary / ".git" / "worktrees" / "done")
+        assert (mod.JANITOR_EXIT in _run(salv)["kept"][real(wt)]) is goes
+    else:
+        assert (_run(salv)["removed"] == [real(wt)]) is goes and wt.exists() is not goes
+    assert len(list(salv.dest.glob("*.tar.gz"))) == int(goes)
+
+
+def test_a_key_in_a_commit_is_a_secret_even_when_the_file_is_a_certificate_now(salv):
+    wt = salv.make("done")
+    (wt / "x.pem").write_text(KEY)
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "key")
+    (wt / "x.pem").write_text(CERT)
+    git(wt, "commit", "-qam", "certificate")
+    assert "x.pem is a secret file" in _run(salv)["kept"][real(wt)] and wt.exists()
+
+
+def test_a_tree_of_a_repo_that_moved_is_not_archived_as_lost(salv):
+    wt = salv.make("done")
+    (wt / "a.txt").write_text("staged\n")
+    git(wt, "add", ".")
+    salv.primary.rename(salv.primary.parent / "renamed")
+    out = _run(salv)
+    assert mod.MOVED in out["kept"][real(wt)] and _tars(salv.dest) == []
+
+
+def test_a_graft_file_does_not_make_a_commit_merged(salv):
+    wt = salv.make("done")
+    git(wt, "checkout", "-q", "--orphan", "alone")
+    git(wt, "commit", "-qm", "no parent")
+    head = git(wt, "rev-parse", "HEAD")
+    info = salv.primary / ".git" / "info"
+    info.mkdir(exist_ok=True)
+    (info / "grafts").write_text(f"{git(salv.primary, 'rev-parse', 'origin/main')} {head}\n")
+    assert _run(salv)["removed"] == [real(wt)]
+    assert _rows(salv.dest)[-1]["commit"] == head
+
+
+def test_a_process_in_a_folder_with_an_accent_is_seen(salv, monkeypatch):
+    """launchd sets no locale, and lsof then writes the letter as \\xc3\\xa9."""
+    wt = salv.make("caf\u00e9", merged=True)
+    for name in ("LC_ALL", "LC_CTYPE", "LANG"):
+        monkeypatch.delenv(name, raising=False)
+    proc = subprocess.Popen(["sleep", "60"], cwd=wt)
+    try:
+        out = _run(salv)
+    finally:
+        proc.kill()
+        proc.wait()
+    assert wt.exists() and "process is working in it" in out["kept"][real(wt)]
+
+
+def test_a_checked_out_submodule_is_not_called_a_linked_tree(salv):
+    """Then the log promised that an inner tree goes first, and there was none."""
+    wt = salv.make("done", merged=True)
+    at = salv.primary / ".git" / "worktrees" / "done" / "modules" / "vendor"
+    at.parent.mkdir()
+    git(salv.tmp, "init", "-q", f"--separate-git-dir={at}", str(wt / "vendor"))
+    why = _run(salv)["kept"][real(wt)]
+    assert mod.INNER_REPO in why and mod.keep_exit(why) is None
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+@pytest.mark.parametrize("change", ["old bytes", "deleted"])
+def test_a_change_git_was_told_not_to_see_is_recorded(salv, flag, change):
+    wt = salv.make("done", merged=True)
+    (wt / "a.txt").write_text("second\n")
+    git(wt, "commit", "-qam", "second")
+    git(wt, "push", "-q", "origin", "HEAD:main")
+    (salv.primary / "a.txt").write_text("second\n")
+    git(wt, "update-index", flag, "a.txt")
+    if change == "deleted":
+        (wt / "a.txt").unlink()
+    else:
+        (wt / "a.txt").write_text("a\n")
+    assert _run(salv)["removed"] == [real(wt)]
+    if change == "deleted" and flag == "--skip-worktree":
+        assert _tars(salv.dest) == []       # a sparse checkout: that is how it always looks
+    elif change == "deleted":
+        assert _rows(salv.dest)[-1]["deleted"] == ["a.txt"]
+    else:
+        with tarfile.open(_tars(salv.dest)[0]) as tar:
+            assert "a.txt" in tar.getnames()

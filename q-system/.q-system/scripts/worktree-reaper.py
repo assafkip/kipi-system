@@ -40,11 +40,12 @@ mounted, saves go to `salvage_fallback_dir` on the internal disk. The one stop o
 save is the fleet's disk floor, `refuse_worktree_below_gb`: a save that would pass it
 is refused, and one line gives the numbers. "Held elsewhere" means GitHub serves the
 commit when asked; a ref or an address on this machine proves nothing. To restore:
-`git worktree add <path> <commit>` (fetch the bundle first when there is one), then
-`python3 -c "import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2],
-filter='fully_trusted')" <files_tar> <path>` (macOS tar drops `._` files, and
-`python3 -m tarfile` stops at the absolute link in every venv), then remove what the row
-lists as deleted. Empty folders and macOS resource forks are not saved. The probe
+`git worktree add <path> <commit>` (fetch the bundle first when there is one), remove
+what the row lists as deleted and each folder that leaves empty, then
+`python3 -c "import sys, tarfile; t = tarfile.open(sys.argv[1]);
+t.extraction_filter = lambda m, _: m; t.extractall(sys.argv[2])" <files_tar> <path>`
+(macOS tar drops `._` files, and `python3 -m tarfile` stops at the absolute link in
+every venv). Empty folders and macOS resource forks are not saved. The probe
 writes and removes one file even in a dry run, so the dry run reports the
 same target --apply would use.
 
@@ -197,6 +198,7 @@ ORPHAN = "orphaned"
 NO_EXIT = "NO EXIT"
 GONE = "gone before it was read: its owner removed it during this run"
 LINKED_FROM = "a link in another checkout leads into it"
+MOVED = "its repo moved and still lists it: `git worktree repair` there brings it back"
 
 
 def keep_exit(why: str) -> str | None:
@@ -231,10 +233,15 @@ def free_gb(path: str = "/") -> float:
     return shutil.disk_usage(path).free / 2**30
 
 
+def _real_history(env: dict | None = None) -> dict:
+    """No graft file: it is the older way to make main look as if it held a commit."""
+    return dict(os.environ if env is None else env, GIT_GRAFT_FILE=os.devnull)
+
+
 def _git(cwd: str, *args: str, timeout: int = 60) -> subprocess.CompletedProcess:
     # No replace refs: `git replace --graft` can make main look as if it held a commit.
     return subprocess.run(["git", "--no-replace-objects", "-C", cwd, *args],
-                          capture_output=True, text=True, timeout=timeout)
+                          capture_output=True, text=True, timeout=timeout, env=_real_history())
 
 
 def _note_unread(unread: list[str] | None, path: str) -> None:
@@ -248,13 +255,15 @@ def _note_unread(unread: list[str] | None, path: str) -> None:
     print(f"worktree-reaper: repo not read: {real}")
 
 
-def candidates(cfg: dict, unread: list[str] | None = None) -> list[str]:
+def candidates(cfg: dict, unread: list[str] | None = None,
+               listed: set | None = None) -> list[str]:
     """Every linked tree git knows, plus the folders git has lost.
 
     ASK-7790: roots was a list of 23 names agents had used, extended five times,
     and it matched 26 of 97 trees. A name is not a fact about a tree. Git's own
     worktree list is. `unread` collects repos whose list failed, so the run can
-    say the census is incomplete instead of reading it as "no trees".
+    say the census is incomplete instead of reading it as "no trees". `listed` collects
+    the trees a repo still lists.
     """
     found = set()
     repos = set()
@@ -271,6 +280,8 @@ def candidates(cfg: dict, unread: list[str] | None = None) -> list[str]:
         repos.update(_walk_homes(home, "dir", unread))
     for repo in sorted(repos):
         found.update(_repo_worktrees(repo, unread))
+    if listed is not None:
+        listed.update(found)
     for entry in cfg.get("lost_homes") or []:
         # lost_homes may name a glob: opencode's T folder is per-user.
         for home in glob.glob(os.path.expanduser(entry)):
@@ -531,8 +542,11 @@ def held_dirs() -> frozenset | None:
     None when the census fails. It used to read working directories only, so a tree
     whose log a process elsewhere was still writing read as free."""
     try:
+        # launchd sets no locale. lsof then prints an accented letter as an escape code,
+        # which is no folder's name, and the tree read as free.
         out = subprocess.run(["lsof", "-n", "-P", "-w", "-Fn"], capture_output=True,
-                             text=True, errors="replace", timeout=60)
+                             encoding="utf-8", errors="replace", timeout=60,
+                             env=dict(os.environ, LC_ALL="en_US.UTF-8"))
     except (OSError, subprocess.TimeoutExpired):
         return None
     paths = {line[1:] for line in out.stdout.splitlines() if line.startswith("n/")}
@@ -1389,8 +1403,36 @@ def _janitor():
         # Its limit on one save, 50 MB, kept a tree for ever. This copy is the reaper's
         # own, and _room() decides here.
         mod.SAVE_MAX_BYTES = float("inf")
+        # It knows secrets by name alone, and pip puts certifi/cacert.pem in every venv.
+        mod.secret_name, mod.public = mod.is_secret, set()
+        mod.is_secret = lambda path: mod.secret_name(path) and path not in mod.public
         _JANITOR = mod
     return _JANITOR
+
+
+PUBLIC_PEM = {b"CERTIFICATE", b"TRUSTED CERTIFICATE", b"X509 CRL"}
+PEM_MAX_BYTES = 4 * 2**20
+
+
+def _public_pem(path: str) -> bool:
+    """True for a .pem that holds certificates and nothing else. Those are public."""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(PEM_MAX_BYTES + 1)
+    except OSError:
+        return False
+    kinds = set(re.findall(rb"-----BEGIN ([^\n-]*)-----", data))
+    return (len(data) <= PEM_MAX_BYTES and bool(kinds) and kinds <= PUBLIC_PEM
+            and b"PRIVATE KEY" not in data)
+
+
+def _note_public(top: str, seen: dict) -> None:
+    """Tell the janitor's is_secret() which .pem files of this tree are public. Read again
+    for each walk and each save, so an answer about one tree is never used for another."""
+    dj = _janitor()
+    dj.public.clear()
+    dj.public.update(rel for rel, st in seen.items() if rel.lower().endswith(".pem")
+                     and stat.S_ISREG(st.st_mode) and _public_pem(os.path.join(top, rel)))
 
 
 def _proof_log(rule: str, path: str, action: str, nbytes: int = 0, reason: str = "",
@@ -1428,7 +1470,7 @@ def _git_bytes(cwd: str, *args: str, stdin: bytes | None = None, env: dict | Non
         # the proof failed on its own write.
         r = subprocess.run(["git", "--no-replace-objects", "--no-optional-locks", "-C", cwd, *args],
                            input=stdin,
-                           env=env, capture_output=True, timeout=timeout)
+                           env=_real_history(env), capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise Keep(f"check failed (git {args[0]} timed out after {timeout}s)") from None
     if r.returncode != 0:
@@ -1463,20 +1505,43 @@ def _inner_git(seen: dict) -> None:
         raise Keep(f"{INNER_REPO}: {os.path.join('.', *where)}")
 
 
+def _leads_in(path: str, here: tuple) -> bool:
+    """True when path, or any link it goes through, is in the folder with this identity.
+    By identity, because a link may spell the folder in another letter case."""
+    for _hop in range(40):
+        folder = os.path.realpath(os.path.dirname(path))
+        path = os.path.join(folder, os.path.basename(path))
+        while folder != os.path.dirname(folder):
+            if _folder_id(folder) == here:
+                return True
+            folder = os.path.dirname(folder)
+        if not os.path.islink(path):
+            break
+        path = os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(path)))
+    return _folder_id(path) == here
+
+
 def _linked_from(wt: str, repo: "Repo") -> None:
-    """Keep when the main checkout or another tree of the repo has a link at its top that
-    leads in here. Lanes link node_modules and .venv from a finished tree, and the link
-    was dead after the remove. Links deeper down, and scripts, are not looked for."""
-    here = os.path.realpath(wt)
+    """Keep when a link at the top of the main checkout or of another tree of the repo
+    leads in here, or the repo's hooks do. Lanes link node_modules and .venv from a
+    finished tree, and the link was dead after the remove; a dead hook is a gate that is
+    off with no message. Links deeper down, and scripts, are not looked for."""
+    here = _folder_id(wt)
     rows = _names(_git_bytes(repo.primary, "worktree", "list", "--porcelain", "-z"))
-    for tree in (row[len("worktree "):] for row in rows if row.startswith("worktree ")):
+    folders = [row[len("worktree "):] for row in rows if row.startswith("worktree ")]
+    ways = []
+    for folder in [*folders, os.path.join(repo.common_dir, "hooks")]:
         try:
-            links = [e.path for e in os.scandir(tree) if e.is_symlink()]
+            ways += [e.path for e in os.scandir(folder)
+                     if e.is_symlink() and _folder_id(folder) != here]
         except OSError:
             continue                    # a tree whose folder is gone links to nothing
-        for link in links:
-            if os.path.realpath(tree) != here and (os.path.realpath(link) + os.sep).startswith(here + os.sep):
-                raise Keep(f"{LINKED_FROM}: {link}")
+    hooks = _git(repo.primary, "config", "--type=path", "--get", "core.hooksPath").stdout.strip()
+    if hooks:
+        ways.append(os.path.join(repo.primary, hooks))
+    for way in ways:
+        if _leads_in(way, here):
+            raise Keep(f"{LINKED_FROM}: {way}")
 
 
 def _wait(gitdir: str | None, seen: dict, cfg: dict, now: float, wait: float) -> None:
@@ -1575,9 +1640,18 @@ def _walk(wt: str, repo: "Repo | None", own_tree: bool) -> dict:
     try:
         seen = dj.entries(wt, _ctx(repo), own_tree=own_tree)
     except dj.Kept as exc:
-        raise Keep(f"{INNER_TREE}: {exc.reason}" if exc.tag == "skip-worktree"
-                   else exc.reason) from exc
+        if exc.tag != "skip-worktree":
+            raise Keep(exc.reason) from exc
+        # A submodule's .git is a file too, and no inner tree will ever go first there.
+        at = os.path.join(wt, exc.reason.rpartition(" at ")[2])
+        try:
+            with open(at, encoding="utf-8", errors="replace") as fh:
+                module = "/modules/" in fh.readline()
+        except OSError:
+            module = False
+        raise Keep(f"{INNER_REPO if module else INNER_TREE}: {exc.reason}") from exc
     _inner_git(seen)
+    _note_public(wt, seen)
     return seen
 
 
@@ -1593,7 +1667,9 @@ def _unheld(wt: str, repo: "Repo | None", held: set, twins: dict,
             if cid is None:     # over 100 MB, so not hashed; the read-back needs the id
                 save[rel] = dj.content_id(os.path.join(wt, rel), seen[rel])
         if own_tree:
-            tracked = set(_names(_git_bytes(wt, "ls-files", "-z")))
+            # Not a file git was told to look away from (assume-unchanged, skip-worktree).
+            tracked = {row[2:] for row in _names(_git_bytes(wt, "ls-files", "-v", "-z"))
+                       if row[0] == "H"}
             for rel, said in names.items():
                 if (OBJECT_ID.fullmatch(said) and rel not in tracked and not dj.is_secret(rel)
                         and twins.get(rel) != bytes.fromhex(said)):
@@ -1617,7 +1693,10 @@ def _status(wt: str) -> list[tuple[str, str]]:
 def _deleted(wt: str, seen: dict) -> list[str]:
     """Files HEAD has and the tree does not. `ls-files --deleted` missed every `git rm`
     and `git mv`, so a restore brought those files back (review of 2026-12-22)."""
-    return [p for state, p in _status(wt) if "D" in state and state[0] != "A" and p not in seen]
+    # "h" is assume-unchanged: git status says nothing about such a file.
+    hidden = [row[2:] for row in _names(_git_bytes(wt, "ls-files", "-v", "-z")) if row[0] == "h"]
+    gone = [p for state, p in _status(wt) if "D" in state and state[0] != "A"]
+    return [p for p in hidden + gone if p not in seen]
 
 
 def _staged(wt: str) -> bool:
@@ -1653,8 +1732,7 @@ class Proof:
         self.dirty = bool(_git_bytes(wt, "status", "--porcelain", "--untracked-files=normal",
                                      "--ignore-submodules=none").strip())
         self.deleted: list[str] = []
-        if self.dirty:
-            self._changed(wt)
+        self._changed(wt)
 
     def _changed(self, wt: str) -> None:
         """Save each changed file even when some remote has the same bytes, so a restore
@@ -1723,6 +1801,7 @@ def _save_files(wt: str, cfg: dict, seen: dict, save: dict, prefix: str) -> str 
         return None
     dj = _janitor()
     dest = _open_place(wt, cfg, sum(seen[rel].st_size for rel in save))
+    _note_public(wt, seen)
     try:
         return dj.save_proven(_ctx(None, dest), wt, seen, save, prefix=prefix)
     except dj.Kept as exc:
@@ -1810,7 +1889,7 @@ def _no_secret(wt: str, away: list[str], commit: str) -> None:
     out = _git_bytes(wt, "rev-list", "--objects", commit, "--not", *away)
     for row in out.split(b"\n"):
         name = os.fsdecode(row.partition(b" ")[2])
-        if name and dj.is_secret(name):
+        if name and dj.secret_name(name):   # by name: the file on disk is another version
             raise Keep(f"{name} is a secret file in a commit no remote holds; it is never archived")
 
 
@@ -2189,7 +2268,8 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
     pinned = []
     unread = []
     planned = 0
-    trees = candidates(cfg, unread)
+    listed: set = set()
+    trees = candidates(cfg, unread, listed)
     plists, bad_plists = read_plists(cfg)
     for path in bad_plists:
         print(f"worktree-reaper: plist not read, so nothing is removed: {path}")
@@ -2254,6 +2334,10 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
                 ok, why = False, f"{why}; {exc}"
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 ok, why = False, f"{why}; check failed ({type(exc).__name__}: {exc})"
+        if not ok and why.startswith(ORPHAN) and wt in listed:
+            # Its commit and index are safe in the repo that moved. An archive of the files
+            # alone let the janitor delete the only name they had.
+            why = f"{MOVED} ({why})"
         if not ok and why.startswith(ORPHAN) and apply:
             try:
                 why = archive_orphan(wt, why, cfg, held, now)

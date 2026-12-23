@@ -39,8 +39,15 @@ def git(cwd, *args):
                           capture_output=True, text=True).stdout.strip()
 
 
+@pytest.fixture(scope="session")
+def base_repos(tmp_path_factory):
+    """seed, origin.git and primary, made once. Every test gets a copy: making them took
+    a third of the time of these files, and the issue runner must fit five runs."""
+    return tmp_path_factory.mktemp("base")
+
+
 @pytest.fixture
-def env(tmp_path, monkeypatch):
+def env(tmp_path, monkeypatch, base_repos):
     for k, v in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                  "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
                  "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
@@ -49,20 +56,25 @@ def env(tmp_path, monkeypatch):
     seed = tmp_path / "seed"
     origin = tmp_path / "origin.git"
     primary = tmp_path / "primary"
-    subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True)
-    (seed / "a.txt").write_text("a\n")
-    git(seed, "add", "a.txt")
-    git(seed, "commit", "-qm", "base")
-    subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(origin)], check=True)
-    subprocess.run(["git", "clone", "-q", str(origin), str(primary)], check=True)
+    if not (base_repos / "primary").exists():
+        made = base_repos / "seed"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(made)], check=True)
+        (made / "a.txt").write_text("a\n")
+        git(made, "add", "a.txt")
+        git(made, "commit", "-qm", "base")
+        subprocess.run(["git", "clone", "-q", "--bare", str(made), str(base_repos / "origin.git")], check=True)
+        subprocess.run(["git", "clone", "-q", str(base_repos / "origin.git"), str(base_repos / "primary")],
+                       check=True)
+        git(base_repos / "primary", "config", "remote.origin.url", SLUG_URL)
+        git(base_repos / "primary", "config", "ssh.variant", "simple")
+    for made in (seed, origin, primary):
+        shutil.copytree(base_repos / made.name, made, symlinks=True)
     # origin is GitHub, and only the ssh command leads to the local bare. An insteadOf
     # would say the remote is on this machine, and such a remote holds nothing.
     ssh = tmp_path / "ssh"
     ssh.write_text(f"#!/bin/sh\nexec \"${{2%% *}}\" '{origin}'\n")
     ssh.chmod(0o755)
-    git(primary, "config", "remote.origin.url", SLUG_URL)
     git(primary, "config", "core.sshCommand", str(ssh))
-    git(primary, "config", "ssh.variant", "simple")
     gh_bin = tmp_path / "bin"
     gh_bin.mkdir()
     prs = tmp_path / "prs.json"
@@ -1373,6 +1385,7 @@ UNBOUNDED = [
     f"PR #9 merged; {mod.INNER_REPO}: a/.git", f"PR #9 merged; {mod.UNFINISHED}: rebase-merge",
     f"PR #9 merged; {mod.LOST_COMMIT}: 0123456789ab",
     f"PR #9 merged; {mod.LINKED_FROM}: /x/node_modules",
+    f"{mod.MOVED} (orphaned: its git dir /x is gone)",
     "PR #9 merged; .env is a secret file no remote holds; it is never archived",
 ]
 
@@ -1586,7 +1599,7 @@ def test_a_tree_removed_by_its_owner_after_listing_is_gone_not_no_exit(env, monk
     wt = env.make("done", merged=True)
     real = os.path.realpath(wt)
     git(env.primary, "worktree", "remove", "--force", str(wt))   # its owner removes it
-    monkeypatch.setattr(mod, "candidates", lambda cfg, unread=None: [real])  # listed before that
+    monkeypatch.setattr(mod, "candidates", lambda *_a: [real])  # listed before that
     out = mod.run(env.cfg, apply=True, now=LATER)
     printed = capsys.readouterr().out
     assert real not in out["kept"] and out["gone"] == [real]
@@ -1601,7 +1614,7 @@ def test_a_half_removed_tree_still_on_disk_stays_reported(env, monkeypatch):
     real = os.path.realpath(wt)
     (wt / "leftover").write_text("unfinished removal\n")
     (wt / ".git").unlink()
-    monkeypatch.setattr(mod, "candidates", lambda cfg, unread=None: [real])
+    monkeypatch.setattr(mod, "candidates", lambda *_a: [real])
     out = mod.run(env.cfg, apply=True, now=LATER)
     why = out["kept"][real]
     assert out["gone"] == [] and why.startswith("git cannot read it: ") and mod.keep_exit(why) is None

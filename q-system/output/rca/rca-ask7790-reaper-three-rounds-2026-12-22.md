@@ -84,6 +84,7 @@ The four points below are the diagnosis, made before the fix was built.
 - [x] In that walk, any `.git` entry below the top keeps the tree. Nested repos are rare, and a kept tree costs 50 MB. Owner: Sana, ASK-7790. Type: code
 - [x] "Held by a remote" counts GitHub only. Every question used `--remotes`, which counts any ref under refs/remotes, so a repo cloned from a folder proved itself. The second review of the janitor follow-up found it on 2026-12-23, and 11 new test cases showed the same hole here. Owner: Sana, ASK-7790. Type: code
 - [x] Then stop reading addresses, and ask GitHub about the commit. The first adversarial read of this PR changed a folder clone's address to GitHub, and a clean tree went with no record. Its 11 findings each have a test now, and all of them failed on the old code. Owner: Sana, ASK-7790.
+- [x] A public certificate file is not a secret. The second adversarial read found that pip's cacert.pem kept every tree with a normal venv for ever. Its 9 findings are answered, 8 here with a test each and the memory one in the janitor lane. Owner: Sana, ASK-7790.
 - [x] Keep a tree whose git folder holds a rebase, merge or autostash, or a reflog commit no ref reaches. Owner: Sana, ASK-7790. Type: code
 - [x] A secret file anywhere in the tree keeps it: untracked, nested and lost trees too. Owner: Sana, ASK-7790. Type: code
 - [x] Compare folders by device and inode in the in-use and pin checks. Count an open file as use. Owner: Sana, ASK-7790. Type: code
