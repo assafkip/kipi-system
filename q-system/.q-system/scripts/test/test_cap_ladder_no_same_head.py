@@ -457,12 +457,12 @@ D0012 = "d0012ef529dcedb7894e94099cd2cef14c9ac243"     # #1399's head after the 
 R7 = "7b26ee6f46720a653e2d6a58461368ac2c9f604f"        # the head #1399's round-7 review read
 
 
-def _legacy_world(td: str, head: str, record: bool = True, open_pr: bool = True) -> dict:
+def _legacy_world(td: str, head: str, record: bool = True, open_pr: bool = True,
+                  br: str = "sana/ask-7787-dead-seat") -> dict:
     """The real ASK-7787 row as state.json held it at 06:30Z on 2026-12-22: written before
     handled_head existed, 1.6 h old. #1399 capped, its record REQUEST CHANGES at 7b26ee6f."""
     t = Path(td)
     env = setup(td, [], real_row(2))
-    br = "sana/ask-7787-dead-seat"
     p = dict(pr(1399, "OPEN" if open_pr else "CLOSED", head=head), headRefName=br, title="dead seat (ASK-7787)")
     T.world(env, **{SLUG: [p], "branches": {br: 3}, "branch_heads": {br: head}})
     lin = json.loads((t / "linear.json").read_text())
@@ -651,17 +651,23 @@ def case_round_head_other_pr(script: Path) -> bool:
 
 def case_legacy_round_head(script: Path) -> bool:
     """A row whose history names this PR's new-head round (N4): its round_head is the head the
-    memory is for, ahead of an older verdict record."""
-    with tempfile.TemporaryDirectory() as td:
-        env = _legacy_world(td, D0012)
-        st = json.loads(Path(td, "state/state.json").read_text())
-        st["ASK-7787"]["history"][-1].update(round_pr=1399, round_head=D0012)
-        Path(td, "state/state.json").write_text(json.dumps(st))
-        out = T.ladder(env, "--issue", "ASK-7787", script=script)
-        ok = "waiting on rework" in out
-        if script == LADDER:
-            check("legacy row: the round's own head d0012ef5 holds the wait over the 7b26ee6f record", ok, out)
-        return ok
+    memory is for, ahead of an older verdict record. On the lane branch it waits for the worker
+    run. On the row's real branch no worker run comes, so finish is next (road-08b)."""
+    got = {}
+    for br in ("sana/ask-7787", "sana/ask-7787-dead-seat"):
+        with tempfile.TemporaryDirectory() as td:
+            env = _legacy_world(td, D0012, br=br)
+            st = json.loads(Path(td, "state/state.json").read_text())
+            st["ASK-7787"]["history"][-1].update(round_pr=1399, round_head=D0012)
+            Path(td, "state/state.json").write_text(json.dumps(st))
+            got[br] = T.ladder(env, "--issue", "ASK-7787", script=script)
+    waits, goes = got.values()
+    ok = ("waiting on rework" in waits and "waiting on rework" not in goes
+          and "would take rung 4 (finish)" in goes)
+    if script == LADDER:
+        check("legacy row: the round's own head d0012ef5 holds the wait on the lane branch, "
+              "and a branch no worker serves goes to finish", ok, got)
+    return ok
 
 
 REFOLD_NOW = "2026-12-23T00:00:00+00:00"
