@@ -159,6 +159,9 @@ jobs:
           else
             echo "covers-lint: no coverage declaration changed against ${base}"
           fi
+          # The nightly separation sweep, on this change's files only (ASK-7832). First,
+          # because it takes seconds and the gate below takes twenty minutes.
+          python3 validate-separation.py --changed "$base"
           python3 q-system/.q-system/scripts/capability-gate.py --repo-root . --diff-base "$base"
         env:
           CI: true

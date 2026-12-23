@@ -187,11 +187,11 @@ SEPARATION_ALLOWLIST = {
 
 
 def ref_sweep(root_dir, pattern, name_excludes=(), dir_excludes=(), suffixes=None,
-              allowlist=None, repo_root=SCRIPT_DIR):
+              allowlist=None, repo_root=SCRIPT_DIR, only=None):
     """Return (hits, allowed): sorted repo-relative paths under root_dir whose text
     matches pattern. allowed holds the allowlisted paths that matched. Paths, not a
     count, so a red names its files (ASK-7808: the gate printed 9 and 15 and nothing
-    else)."""
+    else). only, a set of repo-relative paths, limits the sweep to those files."""
     allowlist = SEPARATION_ALLOWLIST if allowlist is None else allowlist
     hits, allowed = [], []
     for root, dirs, files in os.walk(root_dir):
@@ -202,11 +202,83 @@ def ref_sweep(root_dir, pattern, name_excludes=(), dir_excludes=(), suffixes=Non
             if suffixes and not f.endswith(tuple(suffixes)):
                 continue
             filepath = os.path.join(root, f)
+            rel = os.path.relpath(filepath, repo_root)
+            if only is not None and rel not in only:
+                continue
             if not file_contains(filepath, pattern):
                 continue
-            rel = os.path.relpath(filepath, repo_root)
             (allowed if rel in allowlist else hits).append(rel)
     return sorted(hits), sorted(allowed)
+
+
+# The two phase-1 sweeps, defined once: the nightly full run and the PR run
+# (--changed) must reject the same text or a PR goes green on what the night reds.
+# canonical/ files that reference the fleet by name on purpose. canonical/ is
+# NOT propagated by kipi update -- kipi-update.sh rsync excludes /canonical/,
+# /my-project/, /memory/, /output/ -- so these refs are instance-local and
+# never ship to another instance (same rationale as lessons-validator/
+# instance-registry): ai-index-2026-comparison (fleet analysis), fleet-map
+# (fleet inventory), decisions (decision log).
+FULL_SWEEP_NAME_EXCLUDES = {"PHASE-0-AUDIT", "EXECUTION-PLAN", "validate-separation", "instance-registry", "lessons-validator", "lessons_scrub", "lessons-scrub", "ai-index-2026-comparison", "fleet-map", "decisions",
+                             "tripwire-terms"}  # the push tripwire's roster holds the terms it blocks, by design (kipi-push-upstream.sh, PRD B)
+# impeccable-receipt.json was excluded here for one round, on the argument that the capture
+# contract forbids editing a frozen fixture. That was the wrong trade: the exclusion shipped an
+# absolute home path to a PUBLIC repo and to every instance via kipi update (PR #374 review
+# round 6). dc_fixtures now carries an explicit redaction instead -- the fixture records what
+# was changed and the pre-redaction sha, so the sweep stays armed over it.
+FULL_SWEEP_DIR_EXCLUDES = {"output", ".obsidian", "memory"}
+FULL_SWEEP_PATTERN = r"KTLYST|ktlyst|q-ktlyst|/Users/assafkip"
+SCRIPTS_SWEEP_NAME_EXCLUDES = ("lessons-validator", "lessons_scrub", "lessons-scrub")
+SCRIPTS_SWEEP_PATTERN = r"KTLYST|ktlyst|q-ktlyst"
+
+
+def scripts_sweep(repo_root=SCRIPT_DIR, only=None):
+    return ref_sweep(os.path.join(repo_root, "q-system", ".q-system"), SCRIPTS_SWEEP_PATTERN,
+                     name_excludes=SCRIPTS_SWEEP_NAME_EXCLUDES, suffixes=(".py", ".sh"),
+                     repo_root=repo_root, only=only)
+
+
+def full_sweep(repo_root=SCRIPT_DIR, only=None):
+    return ref_sweep(os.path.join(repo_root, "q-system"), FULL_SWEEP_PATTERN,
+                     name_excludes=FULL_SWEEP_NAME_EXCLUDES, dir_excludes=FULL_SWEEP_DIR_EXCLUDES,
+                     repo_root=repo_root, only=only)
+
+
+def _git(repo_root, *args):
+    return subprocess.run(["git", "-C", repo_root, *args], capture_output=True)
+
+
+def base_already_matches(repo_root, base, rel, pattern):
+    """True when rel carried the reference before this change."""
+    shown = _git(repo_root, "show", f"{base}:{rel}")
+    return shown.returncode == 0 and bool(
+        re.search(pattern, shown.stdout.decode("utf-8", "replace")))
+
+
+def sweep_changed(base, repo_root=SCRIPT_DIR):
+    """Exit code for the PR run: 1 when a file changed since base ADDS a reference the
+    nightly sweeps reject. One main already carries is printed, never failed (ASK-3828).
+
+    Why (ASK-7832): the sweeps ran only at night, so a PR that broke them merged green.
+    Main was red 13 of 14 nights, and the 5 files left after ASK-7808 cleaned it on
+    2026-12-21 came from 5 different PRs. A diff git cannot read is a failure, not a pass."""
+    diff = _git(repo_root, "diff", "--name-only", "-z", "--diff-filter=d", base)
+    if diff.returncode != 0:
+        print(f"separation sweep: cannot diff against {base}: {diff.stderr.decode().strip()}")
+        return 1
+    changed = {p for p in diff.stdout.decode("utf-8", "surrogateescape").split("\0") if p}
+    added = set()
+    for sweep, pattern in ((scripts_sweep, SCRIPTS_SWEEP_PATTERN), (full_sweep, FULL_SWEEP_PATTERN)):
+        for rel in sweep(repo_root, only=changed)[0]:
+            if base_already_matches(repo_root, base, rel, pattern):
+                print(f"  note: {rel} already matched on {base}")
+                continue
+            added.add(rel)
+    for rel in sorted(added):
+        print(f"  hit {rel}: names KTLYST or this machine's home path. Use a neutral name, or "
+              "/Users/someone in a captured log, or add it to SEPARATION_ALLOWLIST with the reason.")
+    print(f"separation sweep: {len(changed)} changed file(s), {len(added)} new reference(s)")
+    return 1 if added else 0
 
 
 def report_sweep(title, hits, allowed):
@@ -956,9 +1028,7 @@ def phase_1():
     # (the leak-detector and its test): a denylist must name the tokens it
     # blocks, so it legitimately contains them. Same self-reference exemption
     # this validator grants itself in the full sweep below.
-    script_exclude = ("lessons-validator", "lessons_scrub", "lessons-scrub")
-    hits, allowed = ref_sweep(scripts_dir, r"KTLYST|ktlyst|q-ktlyst",
-                              name_excludes=script_exclude, suffixes=(".py", ".sh"))
+    hits, allowed = scripts_sweep()
     report_sweep("No KTLYST references in scripts", hits, allowed)
 
     # --- GATE 1.3: Canonical templates ---
@@ -1109,23 +1179,7 @@ def phase_1():
     print()
     print("  --- Full skeleton sweep ---")
 
-    q_system_dir = os.path.join(SCRIPT_DIR, "q-system")
-    # canonical/ files that reference the fleet by name on purpose. canonical/ is
-    # NOT propagated by kipi update -- kipi-update.sh rsync excludes /canonical/,
-    # /my-project/, /memory/, /output/ -- so these refs are instance-local and
-    # never ship to another instance (same rationale as lessons-validator/
-    # instance-registry): ai-index-2026-comparison (fleet analysis), fleet-map
-    # (fleet inventory), decisions (decision log).
-    exclude_files = {"PHASE-0-AUDIT", "EXECUTION-PLAN", "validate-separation", "instance-registry", "lessons-validator", "lessons_scrub", "lessons-scrub", "ai-index-2026-comparison", "fleet-map", "decisions",
-                     "tripwire-terms"}  # the push tripwire's roster holds the terms it blocks, by design (kipi-push-upstream.sh, PRD B)
-    # impeccable-receipt.json was excluded here for one round, on the argument that the capture
-    # contract forbids editing a frozen fixture. That was the wrong trade: the exclusion shipped an
-    # absolute home path to a PUBLIC repo and to every instance via kipi update (PR #374 review
-    # round 6). dc_fixtures now carries an explicit redaction instead -- the fixture records what
-    # was changed and the pre-redaction sha, so the sweep stays armed over it.
-    exclude_dirs = {"output", ".obsidian", "memory"}
-    hits, allowed = ref_sweep(q_system_dir, r"KTLYST|ktlyst|q-ktlyst|/Users/assafkip",
-                              name_excludes=exclude_files, dir_excludes=exclude_dirs)
+    hits, allowed = full_sweep()
     report_sweep("Full skeleton sweep: zero KTLYST/hardcoded refs", hits, allowed)
 
     # Skill -> hook orphan audit (skill-hook-pairing rule). Runs the plugin-bundled,
@@ -1389,6 +1443,12 @@ def phase_5():
 
 def main():
     global verbose
+
+    if sys.argv[1:2] == ["--changed"]:
+        if len(sys.argv) != 3:
+            print("usage: validate-separation.py --changed <base-commit>")
+            sys.exit(2)
+        sys.exit(sweep_changed(sys.argv[2]))
 
     phase = int(sys.argv[1]) if len(sys.argv) > 1 else 0
     verbose = "--verbose" in sys.argv

@@ -9,6 +9,8 @@ the allowlist is the open way to keep a file, and every entry says why.
 Every case runs on a temp tree, never on the repo.
 """
 import importlib.util
+import re
+import subprocess
 from pathlib import Path
 
 VALIDATOR = Path(__file__).resolve().parents[4] / "validate-separation.py"
@@ -71,3 +73,71 @@ def test_every_allowlist_entry_has_a_reason_and_exists():
     for rel, why in v.SEPARATION_ALLOWLIST.items():
         assert why and len(why) > 20, rel
         assert (repo / rel).is_file(), f"stale allowlist entry: {rel}"
+
+
+# --- ASK-7832: the same sweeps on a PR's own files. Red 13 of 14 nights because
+# they ran only at night, so the PR that broke them merged green.
+def changed_repo(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "q-system/.q-system/tests").mkdir(parents=True)
+    (repo / "q-system/.q-system/tests/old.py").write_text("# ktlyst on main\n")
+    (repo / "q-system/.q-system/tests/ok.py").write_text("x = 1\n")
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", *args],
+                       cwd=repo, check=True, capture_output=True)
+    git("init", "-q", "-b", "main")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    git("tag", "base")
+    return repo, git
+
+
+def commit_file(repo, git, rel, text):
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    git("add", "-A")
+    git("commit", "-q", "-m", "change")
+
+
+def test_changed_fails_on_a_reference_the_change_adds(tmp_path, capsys):
+    repo, git = changed_repo(tmp_path)
+    commit_file(repo, git, "q-system/.q-system/tests/new.py", "P = '~/ktlyst-saas'\n")
+    assert load_validator().sweep_changed("base", str(repo)) == 1
+    assert "hit q-system/.q-system/tests/new.py" in capsys.readouterr().out
+
+
+def test_changed_fails_on_a_home_path_in_a_log_fixture(tmp_path):
+    repo, git = changed_repo(tmp_path)
+    commit_file(repo, git, "q-system/fixtures/run.log", "at /Users/assafkipnis/x\n")
+    assert load_validator().sweep_changed("base", str(repo)) == 1
+
+
+def test_changed_passes_a_clean_change_while_main_carries_a_hit(tmp_path):
+    repo, git = changed_repo(tmp_path)
+    commit_file(repo, git, "q-system/.q-system/tests/ok.py", "x = 2\n")
+    assert load_validator().sweep_changed("base", str(repo)) == 0
+
+
+def test_changed_notes_but_does_not_fail_an_older_hit_in_a_touched_file(tmp_path, capsys):
+    repo, git = changed_repo(tmp_path)
+    commit_file(repo, git, "q-system/.q-system/tests/old.py", "# ktlyst on main\nx = 2\n")
+    assert load_validator().sweep_changed("base", str(repo)) == 0
+    assert "note: q-system/.q-system/tests/old.py" in capsys.readouterr().out
+
+
+def test_changed_refuses_a_base_git_cannot_read(tmp_path):
+    repo, _ = changed_repo(tmp_path)
+    assert load_validator().sweep_changed("no-such-ref", str(repo)) == 1
+
+
+def test_the_real_tree_is_clean():
+    v = load_validator()
+    assert v.scripts_sweep()[0] == []
+    assert v.full_sweep()[0] == []
+
+
+def test_validate_yml_runs_the_changed_sweep():
+    text = (VALIDATOR.parent / ".github/workflows/validate.yml").read_text()
+    assert re.search(r'^\s+python3 validate-separation\.py --changed "\$base"$', text, re.M)
