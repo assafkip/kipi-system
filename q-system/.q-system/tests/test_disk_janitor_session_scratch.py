@@ -533,6 +533,52 @@ class OrphansByRecord(unittest.TestCase):
                 self.assertEqual(verdict[0], "skip-pinned")
                 self.assertTrue(verdict[1].startswith(expected), verdict)
 
+    def check_pin_read_failure_keeps_whole(self, module_name, reaper, expected):
+        projects = os.path.join(self.e.home, "projects")
+        d = self.orphan(projects, "kipi-pin-read-failure")
+        module = _load(module_name, SCRIPT)
+        rule = [r for r in module.RULES if r.name == "reaper-orphans"][0]
+        ctx = fake_ctx(self.e.home)
+        ctx.log = lambda *args, **kwargs: None
+        with mock.patch.dict(os.environ, janitor_env(self.e)):
+            archived = rule.archived(ctx, d)
+            seen, save, names = module.prove_named(ctx, d, archived=archived)
+            with mock.patch.object(module, "_fleet_floor", lambda: (None, reaper)):
+                with self.assertRaises(module.Kept) as caught:
+                    module.save_and_delete(ctx, rule, d, seen, save, names)
+        self.assertEqual(caught.exception.tag, "skip-pinned")
+        self.assertIn(expected, caught.exception.reason)
+        self.assertTrue(os.path.isdir(d))
+        self.assertTrue(os.path.exists(os.path.join(d, "work.txt")))
+
+    def test_a_bad_plist_keeps_the_archived_orphan_whole(self):
+        class FakeReaper(object):
+            def load_config(self):
+                return {}
+
+            def read_plists(self, cfg):
+                return "", ["/x/bad.plist"]
+
+            def pinned_why(self, real, cfg, text):
+                return None
+
+        self.check_pin_read_failure_keeps_whole(
+            "janitor_pin_bad_plist_whole", FakeReaper(), "/x/bad.plist")
+
+    def test_a_plist_read_error_keeps_the_archived_orphan_whole(self):
+        class FakeReaper(object):
+            def load_config(self):
+                return {}
+
+            def read_plists(self, cfg):
+                raise OSError("launch agents unreadable")
+
+            def pinned_why(self, real, cfg, text):
+                return None
+
+        self.check_pin_read_failure_keeps_whole(
+            "janitor_pin_read_error_whole", FakeReaper(), "launch agents unreadable")
+
     def test_a_git_dir_that_comes_back_before_delete_keeps_the_tree(self):
         projects = os.path.join(self.e.home, "projects")
         d = self.orphan(projects, "kipi-road89")
