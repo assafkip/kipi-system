@@ -90,6 +90,7 @@ printf '%s\n' "\$*" >> "$GH_LOG"
 case "\$*" in
   *"pr checks"*)             echo '[{"name":"ci","bucket":"pass"}]' ;;
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/pr-head")" "a PR title" ;;
+  *"pr view"*"headRefName,title"*) [ -f "$WORK/pr-branch" ] && printf '%s\t%s\n' "\$(cat "$WORK/pr-branch")" "Ergo build edits (ASK-7321)" ;;
   *"pr view"*"baseRefName"*) echo base ;;
   *"pr diff"*)              echo "diff --git a/FILE.txt b/FILE.txt" ;;
   *"pr comment"*)           echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
@@ -122,7 +123,7 @@ calls() { wc -l <"$CLAUDE_LOG" | tr -d ' '; }
 run_reviewer() {  # run_reviewer <out-file> [extra args...]
   local out="$1"; shift
   ( cd "$R" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
-       bash "$AGENT" 1 --engine claude "$@" ) >"$out" 2>&1
+       bash "$AGENT" "${RUN_PR:-1}" --engine claude "$@" ) >"$out" 2>&1
   echo $? > "$out.rc"
 }
 posts_on() { grep "statuses/$1" "$GH_LOG" | grep -v 'commits/' | grep "state=$2" | grep -c 'context=kipi/reviewer-approved' || true; }
@@ -208,7 +209,27 @@ cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/fleet-run.sh" "$SRC_DIR/pr-verdict-li
 cp "$WORK/agent-under-test.sh" "$R/q-system/.q-system/scripts/pr-review-agent.sh"
 G -C "$R" add -A; G -C "$R" commit -q -m "base with the scripts under test"
 git -C "$R" update-ref refs/remotes/origin/base HEAD
-git -C "$R" checkout -q -b lightcap-30
+# THE REAL CASE, 2026-12-23: PR #1506. Its branch sana/ask-7321 had spent three rounds as #1305,
+# the ladder raised #1506 for one more read, and its 2-line change went light and merged with none.
+git -C "$R" checkout -q -b sana/ask-7321
+mkdir -p "$R/tools"; echo 'x = 1' > "$R/tools/sweep.py"
+G -C "$R" add -A; G -C "$R" commit -q -m "Ergo build edits, committed by the worker"
+RC_SHA="$(git -C "$R" rev-parse HEAD)"; echo "$RC_SHA" > "$WORK/pr-head"
+echo "sana/ask-7321" > "$WORK/pr-branch"
+for n in 1 2 3; do
+  python3 "$SRC_DIR/review-rounds.py" record --dir "$(dirname "$REC")" --slug example-owner/example-repo --pr 1305 \
+    --issue ASK-7321 --branch sana/ask-7321 --head "$SHA" --review "pr-1305-round-$n.md" >/dev/null
+done
+python3 "$SRC_DIR/review-rounds.py" raise --dir "$(dirname "$REC")" --slug example-owner/example-repo --pr 1506 \
+  --at 2026-12-23T05:09:17Z --ladder-log "$WORK/home/.local/state/kipi/cap-ladder/raises.jsonl" >/dev/null
+: > "$GH_LOG"; before="$(calls)"; RUN_PR=1506 run_reviewer "$WORK/real-1506.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "PR #1506 replayed: a raised PR did not get exactly one model call ($before -> $(calls)):
+$(grep -iE 'cap|light|refus|raise' "$WORK/real-1506.out")"
+grep -q '3 model rounds already used' "$WORK/real-1506.out" || fail "PR #1506 replayed: the run did not count the branch's three rounds"
+rm -f "$WORK/pr-branch"
+ok "PR #1506 replayed: the raise buys one model read, no light approval"
+
+git -C "$R" checkout -q -b lightcap-30 base
 mkdir -p "$R/tools"
 python3 -c "import sys; open(sys.argv[1],'w').write(''.join('x%d = %d\n' % (i,i) for i in range(30)))" "$R/tools/widget.py"
 G -C "$R" add -A; G -C "$R" commit -q -m "30 app lines (tier M)"
