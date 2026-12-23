@@ -17,9 +17,6 @@
    "if printf '%s' \"$COMMAND\" | grep -Eq '(^|[^[:alnum:]_.-])(rm|git)([^[:alnum:]_-]|$)'; then": 1,
    "if printf '%s' \"$MCP_OP_LOWER\" | grep -Eq '(^|[^a-z])(delete|destroy|purge|truncate|wipe|erase|remove|trash|revoke|reset|retire)'; then": 1
   },
-  "q-system/.q-system/scripts/linear-worker.sh": {
-   "|| printf '%s\\n' \"$table\" | grep -Eq \"pr-review-agent\\.sh[[:space:]]+$pr([[:space:]]|\\$)\"; then": 1
-  },
   "q-system/.q-system/scripts/pr-review-agent.sh": {
    "if [ -n \"$ISSUE\" ] && ! printf '%s' \"$ISSUE\" | grep -qE '^[A-Za-z0-9]+-[A-Za-z0-9]+$'; then": 1,
    "if printf '%s\\n' \"$cwds\" | grep -qxF \"n$path\" || printf '%s\\n' \"$cwds\" | grep -qF \"n$path/\"; then": 2,

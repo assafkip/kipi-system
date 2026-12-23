@@ -2945,7 +2945,7 @@ review_unreviewed_pr() {
   # have started one; a second would post twice. Same read as its reviewer_live,
   # and an unreadable process table reads as live, the side that starts nothing.
   if ! table="$(ps -axo command 2>/dev/null)" || [ -z "$table" ] \
-     || printf '%s\n' "$table" | grep -Eq "pr-review-agent\.sh[[:space:]]+$pr([[:space:]]|\$)"; then
+     || grep -Eq "pr-review-agent\.sh[[:space:]]+$pr([[:space:]]|\$)" <<<"$table"; then
     say "$issue: PR #$pr has no recorded review verdict; a review of it is already running (or the process table is unreadable), so none is started"
     return 0
   fi
@@ -5462,7 +5462,7 @@ print(int(d.get('$ISSUE',{}).get('rounds',0)))" 2>/dev/null || echo 0)"
       # The match names THIS PR: workers share the log, and another worker's line can
       # land inside the window (PR #674 review round 2, minor). Two workers never review
       # one PR at once (the claim lock), so the PR number makes the line this run's.
-      if tail -n "+${REVIEW_LOG_FROM:-1}" "$LOG" 2>/dev/null | grep -qE "ENV: disk-floor:.*no review tree for PR #${PR_NUM}([^0-9]|\$)"; then
+      if grep -qE "ENV: disk-floor:.*no review tree for PR #${PR_NUM}([^0-9]|\$)" <<<"$(tail -n "+${REVIEW_LOG_FROM:-1}" "$LOG" 2>/dev/null)"; then
         say "$ISSUE: the reviewer stopped because the disk is under the worktree floor -- a condition of the machine; PR #$PR_NUM stands, unreviewed, until kipi-dispatch.sh finds space again"
       else
         say "$ISSUE: the reviewer's runner is unavailable -- a condition of the machine; PR #$PR_NUM stands, unreviewed, until it answers"
