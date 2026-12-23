@@ -353,9 +353,9 @@ else
   ok "L1 (DoR check): at the ceiling with nothing movable the tick names an action"
 fi
 REL="$(releases "$WORK/l1.out")"
-[ "$REL" = "[dry] would release PR #543 (cap);" ] \
-  && ok "L1b: exactly one release, the oldest: [dry] would release PR #543 (cap)" \
-  || bad "L1b: one release, the oldest PR #543 as cap" "releases: ${REL:-none}. Output: $(flat "$WORK/l1.out")"
+[ "$REL" = "[dry] would release PR #559 (alert);" ] \
+  && ok "L1b: the cap waits for cap-ladder.py; the oldest worker release is #559 (alert)" \
+  || bad "L1b: the cap is not a worker release" "releases: ${REL:-none}. Output: $(flat "$WORK/l1.out")"
 grep -q '\[dry\] would work' "$WORK/l1.out" \
   && bad "L1c: no new issue starts at the ceiling" "$(grep 'would work' "$WORK/l1.out")" \
   || ok "L1c: no new issue starts at the ceiling"
@@ -379,8 +379,8 @@ else
   bad "L2: the 10-tick loop reaches a new issue by tick 5" \
       "reached: ${REACHED:-never}; open own PRs never dropped below $MIN"
 fi
-[ "$KINDS" = "cap,alert,ticket-closed,lane," ] \
-  && ok "L2b: released oldest first, one per tick: cap, alert, ticket-closed, lane" \
+[ "$KINDS" = "alert,ticket-closed,lane,lane," ] \
+  && ok "L2b: cap is never released; the other kinds release oldest first, one per tick" \
   || bad "L2b: release order and kinds" "got: ${KINDS:-none}"
 
 # ============================================================================
@@ -452,17 +452,18 @@ REL="$(releases "$WORK/l6.out")"
   || bad "L6 (negative): a live lane is never released" "releases: ${REL:-none}. Output: $(flat "$WORK/l6.out")"
 
 # ============================================================================
-# L7. --apply, close + requeue: PR #543 at the cap, ticket started
+# L7. --apply: the cap stays for cap-ladder.py, the oldest worker release is #559.
 # ============================================================================
 AST="$WORK/state-apply"; fresh_state "$AST"; : > "$FIXLOG"; rm -f "$WORK/claude-ran.log"
 WIP_STATE="$AST" run_worker "$WORKER" "$WORK/today.prs" "$WORK/l7.out" --apply --limit 1
-CLOSE="$(grep -c '^pr close 543 ' "$GHDIR/calls.log")"
-if [ "$CLOSE" = "1" ] && grep -q '^pr close 543 -R x/kipi-system --comment ' "$GHDIR/calls.log"; then
-  ok "L7: --apply closes PR #543 once, scoped to the repo, with a comment"
+CLOSE="$(grep -c '^pr close 559 ' "$GHDIR/calls.log")"
+if [ "$CLOSE" = "1" ] && grep -q '^pr close 559 -R x/kipi-system --comment ' "$GHDIR/calls.log" \
+   && ! grep -q '^pr close 543 ' "$GHDIR/calls.log"; then
+  ok "L7: --apply leaves capped #543 open and closes #559 once, scoped to the repo"
 else
-  bad "L7: --apply closes PR #543" "gh calls: $(tr '\n' '|' < "$GHDIR/calls.log" | cut -c1-600)"
+  bad "L7: --apply leaves the cap to the ladder" "gh calls: $(tr '\n' '|' < "$GHDIR/calls.log" | cut -c1-600)"
 fi
-grep -q 'fixture finding 3 on PR 543' "$GHDIR/calls.log" \
+grep -q 'fixture finding 3 on PR 559' "$GHDIR/calls.log" \
   && ok "L7b: the close comment carries the last FINDINGS block" \
   || bad "L7b: the close comment carries the last FINDINGS block" "$(grep -A3 'pr close' "$GHDIR/calls.log" | head -8 | tr '\n' '|')"
 # The close comment is prose and says "a push gets no new review", so this reads
@@ -474,12 +475,12 @@ else
   ok "L7c: the release never deletes a branch (no --delete-branch, no DELETE call)"
 fi
 UPD="$(grep -c '"issueUpdate' "$FIXLOG")"; CMT="$(grep -c 'commentCreate' "$FIXLOG")"
-[ "$UPD" = "1" ] && [ "$CMT" = "1" ] && grep -q 'Resume from branch sana/ask-2810' "$FIXLOG" \
-  && ok "L7d: ASK-2810 goes back to Backlog with ONE comment naming the branch to resume from" \
-  || bad "L7d: one requeue, one comment" "issueUpdate: $UPD, commentCreate: $CMT. Log: $(cut -c1-400 < "$FIXLOG")"
-N2="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["ASK-2810"]["count"])' "$AST/linear-worker-attempts.json")"
-[ "$N2" = "2" ] && ok "L7e: one attempt is charged to ASK-2810 (1 -> 2)" \
-                || bad "L7e: one attempt charged" "count is $N2"
+[ "$UPD" = "0" ] && [ "$CMT" = "1" ] && grep -q 'sana/ask-2058' "$FIXLOG" \
+  && ok "L7d: ASK-2058 gets ONE close comment, not a requeue" \
+  || bad "L7d: one comment, no requeue" "issueUpdate: $UPD, commentCreate: $CMT. Log: $(cut -c1-400 < "$FIXLOG")"
+N2="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["ASK-2058"]["count"])' "$AST/linear-worker-attempts.json")"
+[ "$N2" = "1" ] && ok "L7e: the alert release charges no worker attempt" \
+                || bad "L7e: no attempt charged" "count is $N2"
 NREV="$(ls "$STATE/pr-reviews/$(artifact_key "$SLUG" 543)-"*.md 2>/dev/null | grep -c .)"
 [ "$NREV" = "3" ] && ok "L7f: the review cap is not reset: PR #543 still holds its 3 review rounds" \
                   || bad "L7f: the review cap is not reset" "PR #543 review files: $NREV"
@@ -530,7 +531,7 @@ else
 fi
 CST="$WORK/state-cf"; fresh_state "$CST"; : > "$FIXLOG"
 WIP_GH_CLOSE_FAIL=1 WIP_STATE="$CST" run_worker "$WORKER" "$WORK/today.prs" "$WORK/l10b.out" --apply --limit 1
-grep -q 'could not close PR #543' "$WORK/l10b.out" && ! grep -q '"issueUpdate' "$FIXLOG" \
+grep -q 'could not close PR #559' "$WORK/l10b.out" && ! grep -q '"issueUpdate' "$FIXLOG" \
   && ok "L10b: a failed close is said and writes nothing to Linear" \
   || bad "L10b: a failed close is said" "$(grep -i 'release\|close' "$WORK/l10b.out" | head -3 | tr '\n' '|')"
 
@@ -697,11 +698,11 @@ fi
 prs "$WORK/live.prs" "981:sana/ask-981:2026-10-01T12:00:00Z" "982:sana/ask-982:2026-10-02T12:00:00Z" "${TODAY[@]}"
 run_worker "$WORKER" "$WORK/live.prs" "$WORK/l15.out" --limit 1
 REL15="$(releases "$WORK/l15.out")"
-[ "$REL15" = "[dry] would release PR #543 (cap);" ] \
-  && ok "L15: live tickets with no DoR or no project are left out; the release is the oldest real one, PR #543 (cap)" \
+[ "$REL15" = "[dry] would release PR #559 (alert);" ] \
+  && ok "L15: live tickets with no DoR or no project are left out; the cap waits and the release is PR #559 (alert)" \
   || bad "L15: a live ticket's PR is never a release target" "releases: ${REL15:-none}. Output: $(flat "$WORK/l15.out")"
-grep -q 'left out as lane-live: #981 (ASK-981): started 1.0h ago' "$WORK/l15.out" \
-  && grep -q '#982 (ASK-982): started 1.0h ago' "$WORK/l15.out" \
+grep -Eq 'left out as lane-live: #981 \(ASK-981\): started [0-9.]+h ago' "$WORK/l15.out" \
+  && grep -Eq '#982 \(ASK-982\): started [0-9.]+h ago' "$WORK/l15.out" \
   && ok "L15b: both live PRs are named as left out as lane-live, with their start" \
   || bad "L15b: both live PRs are named as left out" "$(grep 'lane-live' "$WORK/l15.out" | cut -c1-600)"
 # L15c. An unreadable start stamp is not evidence anyone is on the ticket, so it
@@ -764,9 +765,9 @@ REL15E="$(releases "$WORK/l15e.out")"
 prs "$WORK/pr666.prs" "991:sana/ask-991:2026-10-01T12:00:00Z" "${TODAY[@]}"
 run_worker "$WORKER" "$WORK/pr666.prs" "$WORK/l16.out" --limit 1
 REL16="$(releases "$WORK/l16.out")"
-if [ "$REL16" = "[dry] would release PR #543 (cap);" ] \
-   && grep -q 'left out as lane-live: #991 (ASK-991): started 6.6h ago, inside the 24h lane window' "$WORK/l16.out"; then
-  ok "L16 (ASK-4111 check 3): the #666 shape at the cap is not released; it is listed as lane-live and #543 goes instead"
+if [ "$REL16" = "[dry] would release PR #559 (alert);" ] \
+   && grep -Eq 'left out as lane-live: #991 \(ASK-991\): started [0-9.]+h ago, inside the 24h lane window' "$WORK/l16.out"; then
+  ok "L16 (ASK-4111 check 3): the live #991 is left out; the cap waits and #559 releases"
 else
   bad "L16 (ASK-4111 check 3): a live ticket's capped PR is never released" \
       "THE DEFECT: releases: ${REL16:-none}. $(grep 'lane-live\|WIP ceiling' "$WORK/l16.out" | head -3 | cut -c1-400 | tr '\n' '|')"
@@ -778,7 +779,7 @@ fi
 prs "$WORK/pr666b.prs" "992:sana/ask-992:2026-10-01T12:00:00Z" "${TODAY[@]}"
 run_worker "$WORKER" "$WORK/pr666b.prs" "$WORK/l16b.out" --limit 1
 REL16B="$(releases "$WORK/l16b.out")"
-if [ "$REL16B" = "[dry] would release PR #543 (cap);" ] \
+if [ "$REL16B" = "[dry] would release PR #559 (alert);" ] \
    && grep -q 'left out as lane-live: #992 (ASK-992): lane marker: fixture-lane holds ASK-992 until' "$WORK/l16b.out"; then
   ok "L16b: the #666 shape with a ledger row and a lane marker is left out by the marker, not released"
 else
@@ -791,10 +792,10 @@ fi
 prs "$WORK/pr666c.prs" "993:sana/ask-993:2026-10-01T12:00:00Z" "${TODAY[@]}"
 run_worker "$WORKER" "$WORK/pr666c.prs" "$WORK/l16c.out" --limit 1
 REL16C="$(releases "$WORK/l16c.out")"
-if [ "$REL16C" = "[dry] would release PR #993 (cap);" ] && ! grep -q '#993 (ASK-993): started' "$WORK/l16c.out"; then
-  ok "L16c (negative): the worker's own capped PR is counted and released as cap; its own start is not a lane"
+if [ "$REL16C" = "[dry] would release PR #559 (alert);" ] && ! grep -q '#993 (ASK-993): started' "$WORK/l16c.out"; then
+  ok "L16c (negative): the worker's own capped PR is counted, but cap waits and #559 releases"
 else
-  bad "L16c (negative): the worker's own capped PR takes its cap exit" \
+  bad "L16c (negative): the worker's own capped PR is not a worker release" \
       "releases: ${REL16C:-none}. $(grep 'lane-live\|WIP ceiling' "$WORK/l16c.out" | head -3 | cut -c1-400 | tr '\n' '|')"
 fi
 
@@ -826,13 +827,31 @@ L17A_AT='      if [ -n "$w_why" ]; then
         w_kind="${w_why%%|*}"'
 if mutate "$L17A_SKIP" "" && mutate "$L17A_AT" '      [ "$w_live" != "-" ] && [ -z "$w_why" ] && continue
 '"$L17A_AT"; then
-  run_worker "$MUT/linear-worker.sh" "$WORK/pr666.prs" "$WORK/m17a.out" --limit 1
-  [ "$(releases "$WORK/m17a.out")" = "[dry] would release PR #991 (cap);" ] \
-    && ok "mutant killed: judging cap before live-first releases the live #991 as cap, so L16 can go red" \
+  # A live PR with an attempts cap still has a close exit, so the live-first
+  # decision is what this mutant changes. A review cap no longer releases.
+  A17="$WORK/state-l17a"; fresh_state "$A17"
+  python3 - "$A17/linear-worker-attempts.json" <<'PY17'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["ASK-991"] = {"rounds": 1, "count": 3}
+json.dump(d, open(p, "w"))
+PY17
+  WIP_STATE="$A17" run_worker "$MUT/linear-worker.sh" "$WORK/pr666.prs" "$WORK/m17a.out" --limit 1
+  [ "$(releases "$WORK/m17a.out")" = "[dry] would release PR #991 (attempts);" ] \
+    && ok "mutant killed: judging kinds before live-first releases the live #991" \
     || bad "mutant L17a survived on L16" "releases: $(releases "$WORK/m17a.out") $(grep 'WIP ceiling' "$WORK/m17a.out" | head -1 | cut -c1-300)"
-  run_worker "$MUT/linear-worker.sh" "$WORK/alllive.prs" "$WORK/m17a-d.out" --limit 1
-  [ "$(releases "$WORK/m17a-d.out")" = "[dry] would release PR #981 (backstop: unreviewed);" ] \
-    && ok "mutant killed: judging the kinds before live-first lets the backstop take the live #981, so L15d can go red" \
+  A17D="$WORK/state-l17a-d"; fresh_state "$A17D"
+  python3 - "$A17D/linear-worker-attempts.json" <<'PY17D'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["ASK-981"] = {"rounds": 1, "count": 3}
+json.dump(d, open(p, "w"))
+PY17D
+  WIP_STATE="$A17D" run_worker "$MUT/linear-worker.sh" "$WORK/alllive.prs" "$WORK/m17a-d.out" --limit 1
+  [ "$(releases "$WORK/m17a-d.out")" = "[dry] would release PR #981 (no-dor);" ] \
+    && ok "mutant killed: judging the kinds before live-first releases the live #981, so L15d can go red" \
     || bad "mutant L17a survived on L15d" "releases: $(releases "$WORK/m17a-d.out") $(grep 'WIP ceiling' "$WORK/m17a-d.out" | head -1 | cut -c1-300)"
 else
   bad "mutant L17a: anchor" "the release loop live-first skip or the w_why block moved"
@@ -894,14 +913,17 @@ PY
 approved_case() {  # approved_case <worker> <out> -> prints the problems, none when the rule holds
   WIP_STATE="$APS" run_worker "$1" "$WORK/approved.prs" "$2" --limit 1
   local n
-  [ "$(releases "$2")" = "[dry] would release PR #1309 (cap);" ] || echo "release: $(releases "$2")"
+  [ "$(releases "$2")" = "[dry] would release PR #1308 (ticket-closed);" ] || echo "release: $(releases "$2")"
   for n in "1301 (ASK-1301)" "1302 (ASK-1302)" "1303 (sana/review-escape-diff)" "1300 (ASK-3574)" \
            "1310 (sana/ask-3830-approved-lane)" "1305 (ASK-1305)" \
            "1311 (sana/ask-3830-conflict-lane)"; do
     grep -qF "WIP release: keeps PR #$n: approved at its head" "$2" || echo "not kept: #$n"
   done
-  for n in 1309 1304 1306 1308; do
+  for n in 1309 1308; do
     grep -q "keeps PR #$n " "$2" && echo "kept: #$n"
+  done
+  for n in 1304 1306; do
+    grep -q "WIP release: keeps PR #$n " "$2" && echo "the cap became an approved wait: #$n"
   done
   grep -q '\[dry\] would work ASK-1307 .*rework PR #1307' "$2" || echo "the movable #1307 is not reworked"
 }

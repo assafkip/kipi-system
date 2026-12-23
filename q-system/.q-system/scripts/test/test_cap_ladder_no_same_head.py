@@ -20,6 +20,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -748,9 +749,13 @@ def case_refold_dry(script: Path) -> bool:
                                              ["pr", "comment"], ["pr", "edit"], ["pr", "merge"])]
         linear = Path(env["CAP_LADDER_LINEAR_LOG"])
         lock = Path(env["CAP_LADDER_STATE"]).with_suffix(".lock")
+        finish_lines = [line for line in out.splitlines() if "write the finish row" in line]
         said = ("refold plan: 2 parents, 8 children folded back, 0 left" in out
                 and all(f"#{s['pr']}" in out for s in REFOLD_PARENTS.values())
-                and all(c in out for s in REFOLD_PARENTS.values() for c in s["children"]))
+                and all(c in out for s in REFOLD_PARENTS.values() for c in s["children"])
+                and len(finish_lines) == len(REFOLD_PARENTS)
+                and all(spec["branch"] in line for spec, line in
+                        zip(REFOLD_PARENTS.values(), finish_lines)))
         ok = (rc == 0 and Path(env["CAP_LADDER_STATE"]).read_bytes() == state_before
               and not writes and not linear.exists() and not lock.exists())
         if script == LADDER:
@@ -774,12 +779,15 @@ def case_refold_apply(script: Path) -> bool:
         backlog = {e.get("issue") for e in events if e.get("op") == "state" and e.get("type") == "backlog"}
         st = _refold_state(env)
         reset_ok = True
+        finish_ok = True
         for parent, spec in REFOLD_PARENTS.items():
             row = st.get(parent) or {}
             reset_ok = reset_ok and row.get("rung") == 0 and row.get("rung_reset", {}).get(spec["branch"]) == REFOLD_NOW
             reset_ok = reset_ok and row.get("history") == original[parent]["history"]
-            reset_ok = reset_ok and not any(k in row for k in ("decision", "pending_close", "finish", "held",
+            reset_ok = reset_ok and not any(k in row for k in ("decision", "pending_close", "held",
                                                               "snapshot", "handled"))
+            finish_ok = finish_ok and row.get("finish") == {
+                "pr": spec["pr"], "branch": spec["branch"], "head": spec["head"], "at": REFOLD_NOW}
             live = (next((e for e in events if e.get("op") == "describe" and e.get("issue") == parent),
                          {}) or {}).get("text") or ""
             reset_ok = reset_ok and "Live:" in live and "Live: none" not in live
@@ -797,10 +805,18 @@ def case_refold_apply(script: Path) -> bool:
             if copy_at is not None:
                 body = events[copy_at]["argv"][2]
                 comment_ok = comment_ok and all(b in body for _, b in pairs)
+        verb = HERE.parent / "cap_states.py"
+        branch_reads = {}
+        for parent, spec in REFOLD_PARENTS.items():
+            got = subprocess.run([sys.executable, str(verb), "finish-branch", "--issue", parent,
+                                  "--slug", SLUG], env=env, capture_output=True, text=True, timeout=30)
+            branch_reads[parent] = (got.returncode, got.stdout.strip())
+        finish_ok = finish_ok and all(branch_reads[p] == (0, s["branch"])
+                                      for p, s in REFOLD_PARENTS.items())
         ok = (rc == 0 and all(prs[s["pr"]]["state"] == "OPEN" and prs[s["pr"]]["headRefName"] == s["branch"]
                               for s in REFOLD_PARENTS.values())
               and len(canceled) == 8 and backlog == set(REFOLD_PARENTS)
-              and reset_ok and comment_ok)
+              and reset_ok and comment_ok and finish_ok)
         if script == LADDER:
             check("refold apply: both PRs OPEN on their own branches", rc == 0 and all(
                 prs[s["pr"]]["state"] == "OPEN" for s in REFOLD_PARENTS.values()), out)
@@ -810,12 +826,30 @@ def case_refold_apply(script: Path) -> bool:
                   comment_ok, out)
             check("refold apply: Live line, rung reset, transient row fields cleared, history kept",
                   reset_ok, st)
+            check("refold apply: rung 4's finish row is kept in the rung 4 shape",
+                  finish_ok, (st, branch_reads))
             with tempfile.TemporaryDirectory() as td2:
                 m = _ladder_module(script, td2)
                 nxt = {p: m.next_rung(st[p], {"headRefName": s["branch"]}, "")
                        for p, s in REFOLD_PARENTS.items()}
             check("refold apply: the next rung for each branch is 1", nxt == {p: 1 for p in REFOLD_PARENTS}, nxt)
             ok = ok and nxt == {p: 1 for p in REFOLD_PARENTS}
+        return ok
+
+
+def case_refold_backlog_fails_after_finish(script: Path) -> bool:
+    """Backlog can fail after the reopen; the finish row is already durable."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _refold_world(td)
+        env["CAP_LADDER_LINEAR_FAIL"] = "state"
+        rc, out = T.ladder_rc(env, "--refold", "ASK-7814", "--apply", script=script)
+        row = _refold_state(env).get("ASK-7814") or {}
+        spec = REFOLD_PARENTS["ASK-7814"]
+        ok = (rc == 1 and row.get("finish") == {
+            "pr": spec["pr"], "branch": spec["branch"], "head": spec["head"], "at": REFOLD_NOW})
+        if script == LADDER:
+            check("refold backlog fails: the finish row was written before Backlog", ok,
+                  (rc, row, out))
         return ok
 
 
@@ -1188,7 +1222,8 @@ def case_pending_close_changed_and_legacy_heads(script: Path) -> bool:
 
 CASES = [case_pending_close_unread_refusal, case_pending_close_failed_cancel_same_head,
          case_pending_close_failed_post_same_head, case_pending_close_changed_and_legacy_heads,
-         case_refold_dry, case_refold_apply, case_refold_second_apply, case_refold_started_children,
+         case_refold_dry, case_refold_apply, case_refold_backlog_fails_after_finish,
+         case_refold_second_apply, case_refold_started_children,
          case_refold_reopen_fails, case_refold_comment_post_fails, case_refold_skips,
          case_refold_live_lines, case_refold_marker_dedupes,
          case_refold_non_split_child_left, case_refold_live_none_spellings,

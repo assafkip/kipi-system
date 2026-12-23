@@ -3145,7 +3145,7 @@ approved_conflict_why() {
 }
 
 wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, else "<kind>|<why>"
-  local issue="$1" pr="$2" n rounds=0 f rec verdict latest merge reviewed current gate
+  local issue="$1" pr="$2" n rounds=0 f rec verdict latest merge reviewed current gate approved base confirm
   approved_head_why "$pr" && return 0
   approved_conflict_why "$pr" && return 0
   n="$(attempts_for "$issue")"
@@ -3195,6 +3195,26 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
     [ "$_al" -gt "$rounds" ] && rounds=0
   fi
   if [ "$rounds" -ge "$REVIEW_MAX_ROUNDS" ]; then
+    # An approved PR that then got a safe fix gets the reviewer's one more read,
+    # not a cap. A non-confirm answer leaves the cap with cap-ladder.py, the only
+    # door that may close it.
+    rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
+    verdict="$(verdict_from_record "$rec")"
+    case "$verdict" in
+      APPROVE|"APPROVE WITH NITS")
+        approved="$(head_sha_from_record "$rec")"
+        current="$(pr_head_sha "$pr")"
+        if [ -n "$approved" ] && [ -n "$current" ] && [ "$approved" != "$current" ]; then
+          # shellcheck disable=SC2086  # KIPI_GH_REPO_ARGS is a word list by design
+          base="$(gh pr view "$pr" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null)"
+          [ -n "$base" ] || base="${DEFAULT_BRANCH:-main}"
+          confirm="$(approval_confirm_paths "$TARGET_REPO" "$base" "$approved" "$current")"
+          if [ "$confirm" = "confirm" ]; then
+            printf 'unreviewed|approved, then a fix was pushed: one more read is due'; return 0
+          fi
+        fi
+        ;;
+    esac
     printf 'cap|at the review round cap (%s of %s usable rounds), so a push gets no new review' "$rounds" "$REVIEW_MAX_ROUNDS"; return 0
   fi
   # The gate's inputs, read the way the issue loop reads them for EXISTING_PR.
@@ -3245,8 +3265,17 @@ next_actor() {
   # A helper, not a bare printf of the actor and a bar: the WIP exit lint
   # (test-worker-wip-liveness.sh L11) reads that shape as a WIP hold kind.
   _who() { local a="$1" f="$2"; shift 2; printf "%s|$f" "$a" "$@"; }
-  local issue="$1" branch pr out rc=0 rec verdict reviewed current merge gate cap n rounds head lane
+  local issue="$1" branch pr out rc=0 rec verdict reviewed current merge gate cap n rounds head lane finish_branch finish_rc
   branch="sana/$(echo "$issue" | tr 'A-Z' 'a-z')"
+  # A refolded ticket keeps its PR on the finish branch, not sana/<id>. This is
+  # the issue loop's own reader; a failed read is not "no finish".
+  finish_rc=0
+  finish_branch="$(python3 "$SCRIPT_DIR/cap_states.py" finish-branch --issue "$issue" --slug "$TARGET_SLUG" 2>>"$LOG")" || finish_rc=$?
+  if [ "$finish_rc" = "3" ]; then
+    _who unknown 'the ladder finish row could not be read (cap_states.py exit 3); no run on a finish branch this tick'
+    return 0
+  fi
+  if [ "$finish_rc" = "0" ]; then branch="$finish_branch"; fi
   # A live lane mark holds the ticket in ANY state. started_hold_reason asks it for
   # started tickets only, so a Backlog ticket under a mark was picked anyway
   # (ASK-7589 at 11:00:53Z, 2 minutes into a session lane's mark).

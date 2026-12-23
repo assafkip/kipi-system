@@ -708,15 +708,14 @@ CASE_IDS = {
     "done_not_landed", "dispute_open", "judge_due", "approved_then_moved",
     "review_refused", "unread_head", "ci_running", "fleet_refusal", "over_limit",
     "close_interrupted", "decide_unusable", "already_built", "waits_for_rework",
-    "read_and_capped", "finish_due", "decide_due",
+    "read_and_capped", "finish_due", "decide_due", "second_seat_due",
 }
-# second_seat_due lands in a later job. It is the only id allowed here.
-PENDING = {"second_seat_due"}
+PENDING = set()
 
 
 def test_ids_cases_and_enter_calls_match():
     table_ids = {r["id"] for r in CS.load()["states"]}
-    assert PENDING == {"second_seat_due"}
+    assert PENDING == set()
     assert table_ids == CASE_IDS | PENDING
     tree = ast.parse(LADDER.read_text())
     called = set()
@@ -1222,3 +1221,497 @@ def test_no_pr_after_a_pr_rung_climbs(tmp_path):
     out = T.ladder(env, "--apply")
     assert rung(env) == 2, (out, state(env))
     assert len(T.log(env, "fable")) == 2, (out, T.log(env, "fable"))
+
+
+import ast
+import fcntl
+import re
+import tempfile
+
+RR_SCRIPTS = SCRIPTS
+RR_ROOT = RR_SCRIPTS.parent.parent.parent
+RR_REVIEW_ROUNDS = RR_SCRIPTS / "review-rounds.py"
+RR_TIER = RR_SCRIPTS / "review-tier.py"
+RR_LADDER = RR_SCRIPTS / "cap-ladder.py"
+RR_HEAD = "a" * 40
+RR_TEST_DIR = RR_SCRIPTS / "test"
+
+
+def rr_load(name, path, env=None):
+    saved = os.environ.copy()
+    if env:
+        os.environ.update(env)
+    try:
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
+def rr_run(cmd, env=None, cwd=None):
+    # Only a hang guard. 120 s was a load meter: a 9 s script passed it on a machine at
+    # load 49 and refused a commit that had no defect.
+    return subprocess.run(cmd, env=env, cwd=cwd, capture_output=True, text=True, timeout=600)
+
+
+def rr_raise(mod, d, slug, pr, at, ladder_log, head=RR_HEAD):
+    return mod.write_raise(str(d), slug, str(pr), at, str(ladder_log), head)
+
+
+def rr_ladder_log(env):
+    return Path(env["CAP_LADDER_STATE"]).parent / "raises.jsonl"
+
+
+def test_rereview_refusal_outlives_only_until_the_ladder_raise(tmp_path):
+    rr = rr_load("review_rounds_rr", RR_REVIEW_ROUNDS)
+    d = tmp_path / "reviews"
+    d.mkdir()
+    slug = "o/r"
+    pr = "10"
+    (d / "o_r__pr-10.verdict.json").write_text(json.dumps({
+        "head_sha": RR_HEAD, "verdict": "REQUEST CHANGES",
+        "ts": "2026-12-23T01:00:00Z"}))
+    rr.write_refusal(str(d), slug, pr, RR_HEAD, "reopen of #9", "cap-ladder.py",
+                     "2026-12-23T02:00:00Z")
+    state = tmp_path / "state/state.json"
+    log = rr_ladder_log({"CAP_LADDER_STATE": str(state)})
+    env = dict(os.environ, HOME=str(tmp_path), CAP_LADDER_STATE=str(state))
+    cmd = [sys.executable, str(RR_REVIEW_ROUNDS), "refused", "--dir", str(d),
+           "--slug", slug, "--pr", pr, "--head", RR_HEAD]
+    before = rr_run(cmd, env)
+    assert before.returncode == 0 and "refused:" in before.stdout, before.stdout
+    rr_raise(rr, d, slug, pr, "2026-12-23T04:00:00+00:00", log)
+    after = rr_run(cmd, env)
+    assert after.returncode == 1 and after.stdout == "", (after.returncode, after.stdout)
+    rr.consume(str(d), slug, pr)
+    used = rr_run(cmd, env)
+    assert used.returncode == 1 and used.stdout == "", (used.returncode, used.stdout)
+
+
+def test_rereview_redrive_offers_after_ladder_raise(tmp_path):
+    rr = rr_load("review_rounds_rr_candidates", RR_REVIEW_ROUNDS)
+    d = tmp_path / "reviews"
+    d.mkdir()
+    slug = "o/r"
+    (d / "o_r__pr-10.verdict.json").write_text(json.dumps({
+        "head_sha": RR_HEAD, "verdict": "REQUEST CHANGES",
+        "ts": "2026-12-23T01:00:00Z", "usable": True}))
+    rr.write_refusal(str(d), slug, "10", RR_HEAD, "reopen of #9", "cap-ladder.py",
+                     "2026-12-23T02:00:00Z")
+    env = dict(os.environ, HOME=str(tmp_path),
+               CAP_LADDER_STATE=str(tmp_path / "state/state.json"))
+    saved = os.environ.copy()
+    os.environ.update(env)
+    try:
+        red = rr_load("review_redrive_rr", RR_SCRIPTS / "review-redrive.py")
+        pr = {"number": 10, "headRefOid": RR_HEAD, "headRefName": "sana/ask-1",
+              "title": "Fix it (ASK-1)", "url": "u/10", "isDraft": False,
+              "statusCheckRollup": [{"__typename": "StatusContext",
+                                     "context": "kipi/reviewer-approved",
+                                     "state": "FAILURE"}]}
+        red.slug_for_repo = lambda _repo: slug
+        red.CI.list_prs = lambda _repo: [pr]
+        red.head_provenance = lambda _pr: red.SAME_REPO
+        red.CI.attribute = lambda _pr: ("ASK-1", "sana", "branch")
+        red.reviewer_slot_failing = lambda _pr: ["kipi/reviewer-approved"]
+        red.red_ci_refusal = lambda *a, **k: None
+        red.read_record = lambda *a: {"head_sha": RR_HEAD, "verdict": "REQUEST CHANGES",
+                                      "usable": True}
+        assert red.candidates(str(tmp_path), str(d)) == []
+        rr_raise(rr, d, slug, "10", "2026-12-23T04:00:00+00:00", rr_ladder_log(env))
+        got = red.candidates(str(tmp_path), str(d))
+        assert [c["pr"] for c in got] == [10], got
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
+def test_rereview_cap_states_main_guard_is_at_end():
+    tree = ast.parse((RR_SCRIPTS / "cap_states.py").read_text())
+    last = tree.body[-1]
+    assert isinstance(last, ast.If), last
+    assert "__name__" in ast.unparse(last.test)
+    assert not any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                   for n in tree.body[tree.body.index(last):])
+
+
+def test_rereview_model_names_compare_after_login_and_claude_family(tmp_path):
+    tier = rr_load("review_tier_rr", RR_TIER)
+    assert tier.same_model("codex:primary/gpt-5.6-sol", "gpt-5.6-sol")
+    assert tier.same_model("codex:secondary/gpt-5.6-sol", "codex:primary/gpt-5.6-sol")
+    assert tier.same_model("bedrock:anthropic.claude-opus-4", "claude:seat")
+    assert tier.same_model("opus", "anthropic")
+    assert tier.same_model("kimi-k3.1", "kimi-k3.1")
+    assert not tier.same_model("codex:primary/gpt-5.6-sol", "claude-opus-5")
+    assert not tier.same_model("", "gpt-5.6-sol")
+    assert not tier.same_model("seat", "gpt-5.6-sol")
+
+    def rec(name, path):
+        path.write_text(json.dumps({"reviewed_by": name, "head_sha": RR_HEAD,
+                                    "usable": True, "verdict": "APPROVE"}))
+        return path
+
+    prim = rec("codex:primary/gpt-5.6-sol", tmp_path / "prim.json")
+    same = rec("gpt-5.6-sol", tmp_path / "same.json")
+    other = rec("claude-opus-5", tmp_path / "other.json")
+    assert tier.second_signal(RR_HEAD, str(prim), str(same))[0] is False
+    assert tier.second_signal(RR_HEAD, str(prim), str(other))[0] is True
+
+    ladder = rr_load("cap_ladder_model_rr", RR_LADDER, {"HOME": str(tmp_path)})
+    base = {"carried_from": 9, "verdict": "APPROVE", "primary_verdict": "APPROVE",
+            "reviewed_by": "codex:primary/gpt-5.6-sol"}
+    assert ladder._seat_due(base, {"verdict": "APPROVE", "reviewed_by": "gpt-5.6-sol"}, 9) is True
+    assert ladder._seat_due(base, {"verdict": "APPROVE", "reviewed_by": "claude-opus-5"}, 9) is False
+    assert ladder._seat_due(base, {"verdict": "APPROVE", "reviewed_by": ""}, 9) is True
+
+    script = ("set -uo pipefail; SCRIPT_DIR=" + str(RR_SCRIPTS) + "; "
+              ". \"$SCRIPT_DIR/review-risk-lib.sh\"\n"
+              "_risk_seat_same_model \"$1\" \"$2\" " + RR_HEAD + "\n")
+    same_rc = rr_run(["bash", "-c", script, "_", str(prim), str(same)]).returncode
+    other_rc = rr_run(["bash", "-c", script, "_", str(prim), str(other)]).returncode
+    assert same_rc == 0 and other_rc == 1, (same_rc, other_rc)
+
+
+def test_rereview_carry_does_not_copy_second_seat_mark(tmp_path):
+    ladder = rr_load("cap_ladder_carry_rr", RR_LADDER, {"HOME": str(tmp_path)})
+    src = tmp_path / "src.json"
+    dst = tmp_path / "dst.json"
+    src.write_text(json.dumps({"head_sha": RR_HEAD, "verdict": "APPROVE", "usable": True,
+                               "reviewed_by": "kimi-k3.1", "carry_second_seat": "claude"}))
+    got = ladder._carry_record(src, dst, RR_HEAD, 1, 2, False)
+    assert got and dst.exists()
+    copied = json.loads(dst.read_text())
+    assert copied["carried_from"] == 1 and copied["pr"] == 2
+    assert "carry_second_seat" not in copied, copied
+
+
+def test_rereview_second_seat_due_counts_two_tries_then_failed_effect(tmp_path):
+    env = T.make_world(tmp_path)
+    head = "a" * 40
+    pr = {"number": 10, "headRefName": "sana/ask-1", "headRefOid": head,
+          "title": "fix (ASK-1)", "baseRefName": "main", "url": "u/10", "state": "OPEN",
+          "statusCheckRollup": [{"__typename": "StatusContext",
+                                 "context": "kipi/reviewer-approved", "state": "PENDING",
+                                 "description": "risk hold: second seat due"}]}
+    T.world(env, **{"o/r": [pr]})
+    reviews = Path(env["CAP_LADDER_REVIEWS"])
+    (reviews / "o_r__pr-10.verdict.json").write_text(json.dumps({
+        "pr": 10, "verdict": "APPROVE", "usable": True, "head_sha": head,
+        "reviewed_by": "codex:primary/gpt-5.6-sol"}))
+    env["CAP_LADDER_SEAT_STAMPS"] = str(tmp_path / "seat")
+    env["CAP_LADDER_REVIEWER"] = f"{sys.executable} {tmp_path}/reviewer-stub.py"
+    (tmp_path / "reviewer-stub.py").write_text(
+        "import os,sys\nopen(os.environ['W'] + '/reviewer.log','a').write('run\\n')\n")
+    env["KIPI_JOB_EFFECT_DIR"] = str(tmp_path / "effects")
+    seen = []
+    for _ in range(3):
+        T.ladder(env, "--apply")
+        seen.append([r for r in json.loads(Path(env["CAP_LADDER_REPORT"]).read_text())["rows"]
+                     if r.get("state") == "second_seat_due"])
+    assert all(len(rows) == 1 for rows in seen), seen
+    assert seen[-1][0].get("exhausted") is True and seen[-1][0].get("red") is True, seen[-1]
+    receipts = [json.loads(x) for x in
+                (tmp_path / "effects/com.kipi.cap-ladder.jsonl").read_text().splitlines()]
+    assert receipts[-1]["planned"] >= 1 and receipts[-1]["failed"] >= 1, receipts[-1]
+
+
+def test_rereview_risk_sweep_dry_names_the_seat(tmp_path):
+    env = T.make_world(tmp_path)
+    head = "a" * 40
+    pr = {"number": 10, "headRefName": "sana/ask-1", "headRefOid": head,
+          "title": "fix (ASK-1)", "baseRefName": "main", "url": "u/10", "state": "OPEN",
+          "statusCheckRollup": [{"__typename": "StatusContext",
+                                 "context": "kipi/reviewer-approved", "state": "PENDING"}]}
+    T.world(env, **{"o/r": [pr]})
+    reviews = Path(env["CAP_LADDER_REVIEWS"])
+    (reviews / "o_r__pr-10.verdict.json").write_text(json.dumps({
+        "pr": 10, "verdict": "APPROVE", "usable": True, "head_sha": head,
+        "reviewed_by": "gpt-5.6-sol"}))
+    seat = tmp_path / "seat" / f"o/r__pr-10.{head}"
+    seat.parent.mkdir(parents=True)
+    seat.write_text(json.dumps({"pid": 99999999, "starts": 1}))
+    env["CAP_LADDER_SEAT_STAMPS"] = str(tmp_path / "seat")
+    ladder = rr_load("cap_ladder_dry_seat_rr", RR_LADDER, env)
+    out = ladder.risk_sweep([("o/r", pr)], [{"slug": "o/r", "path": str(tmp_path)}], False)
+    assert any("claude" in line and "seat" in line for line in out), out
+
+
+def rr_carry_world(tmp_path):
+    env = T.make_world(tmp_path)
+    head = "a" * 40
+    old = {"number": 10, "headRefName": "sana/ask-1", "headRefOid": head,
+           "title": "fix (ASK-1)", "baseRefName": "main", "url": "u/10", "state": "OPEN"}
+    new = dict(old, number=11, url="u/11",
+               body="Ladder-successor: opened by cap-ladder.py\n\nResumes #10. ASK-1, cap ladder rung 2.")
+    T.world(env, **{"o/r": [old, new]})
+    reviews = Path(env["CAP_LADDER_REVIEWS"])
+    (reviews / "o_r__pr-10.verdict.json").write_text(json.dumps({
+        "pr": 10, "verdict": "REQUEST CHANGES", "usable": True, "head_sha": head,
+        "reviewed_by": "codex:primary/gpt-5.6-sol"}))
+    env["CAP_LADDER_REVIEWER"] = f"{sys.executable} {tmp_path}/reviewer-stub.py"
+    (tmp_path / "reviewer-stub.py").write_text(
+        "import os,sys\nopen(os.environ['W'] + '/reviewer.log','a').write('run\\n')\n")
+    return env, reviews / "o_r__pr-11.verdict.json"
+
+
+def test_rereview_lock_loser_writes_nothing_and_issue_sweep_is_scoped(tmp_path):
+    with tempfile.TemporaryDirectory() as td:
+        env, carried = rr_carry_world(Path(td))
+        lock = Path(env["CAP_LADDER_STATE"]).with_suffix(".lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock, "w") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            p = T.ladder_result(env, "--apply")
+        assert "another cap-ladder run holds the lock" in (p.stdout + p.stderr)
+        assert not carried.exists(), carried.read_text()
+        assert not (Path(env["W"]) / "reviewer.log").exists()
+        assert not (Path(env["CAP_LADDER_STATE"]).parent / "raises.jsonl").exists()
+
+    with tempfile.TemporaryDirectory() as td:
+        env, carried = rr_carry_world(Path(td))
+        T.ladder(env, "--apply", "--issue", "ASK-9999")
+        assert not carried.exists(), carried.read_text()
+
+    with tempfile.TemporaryDirectory() as td:
+        env, carried = rr_carry_world(Path(td))
+        T.ladder(env, "--apply")
+        assert carried.exists() and json.loads(carried.read_text())["carried_from"] == 10
+
+
+def test_rereview_explicit_write_verbs_ignore_the_run_lock(tmp_path):
+    env = T.make_world(tmp_path)
+    T.ladder(env, "--founder-ask", "ASK-1", "founder-decision", "keep this ask open")
+    lock = Path(env["CAP_LADDER_STATE"]).with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        resolved = T.ladder_result(env, "--apply", "--resolve", "ASK-1")
+        asked = T.ladder_result(env, "--apply", "--founder-ask", "ASK-2", "founder-decision", "new")
+        sent = T.ladder_result(env, "--apply", "--send-asks")
+    rows = {r["issue"]: r for r in T._status_rows(env)}
+    assert resolved.returncode == 0 and "resolved" in resolved.stdout, resolved.stdout + resolved.stderr
+    assert asked.returncode == 0 and "ask added" in asked.stdout, asked.stdout + asked.stderr
+    assert sent.returncode == 0, sent.stdout + sent.stderr
+    assert rows["ASK-1"].get("resolved") is True, rows["ASK-1"]
+    assert rows["ASK-2"].get("resolved") is not True, rows["ASK-2"]
+    assert rows["ASK-2"].get("notified_at"), rows["ASK-2"]
+    assert "another cap-ladder run holds the lock" not in (
+        resolved.stdout + resolved.stderr + asked.stdout + asked.stderr + sent.stdout + sent.stderr)
+    assert Path(env["W"], "notify.log").exists()
+
+
+def test_rereview_ladder_owner_yields_suffix_pr(tmp_path):
+    state_dir = tmp_path / "worker"
+    (state_dir / "pr-reviews/codex").mkdir(parents=True)
+    (state_dir / "linear-worker-attempts.json").write_text("{}")
+    (state_dir / "pr-reviews/codex/.round-cap-o_r-pr-10").write_text("")
+    state_file = tmp_path / "ladder/state.json"
+    state_file.parent.mkdir(parents=True)
+    state_file.write_text(json.dumps({"ASK-1": {"rung": 1, "history": [{
+        "rung": 1, "head": RR_HEAD, "pr": 10, "branch": "sana/ask-1-suffix"}]}}))
+    env = {"HOME": str(tmp_path), "CAP_LADDER_STATE": str(state_file),
+           "CAP_LADDER_GH": f"{sys.executable} {tmp_path}/gh-stub.py"}
+    (tmp_path / "gh-stub.py").write_text("print('10')\n")
+    ladder = rr_load("cap_ladder_owner_rr", RR_LADDER, env)
+    assert ladder.ladder_owns("o/r", 10, "sana/ask-1-suffix", str(state_dir), head=RR_HEAD) == ""
+    assert ladder.ladder_owns("o/r", 10, "sana/ask-1", str(state_dir), head=RR_HEAD) != ""
+    state_file.write_text(json.dumps({"ASK-1": {"rung": 3, "history": [{
+        "rung": 3, "head": RR_HEAD, "pr": 10, "branch": "sana/ask-1-suffix"}]}}))
+    ladder_finish = rr_load("cap_ladder_owner_finish_rr", RR_LADDER, env)
+    assert ladder_finish.ladder_owns("o/r", 10, "sana/ask-1-suffix", str(state_dir),
+                                     head=RR_HEAD) != ""
+
+
+def rr_rearm_cap(env):
+    p = Path(env["CAP_LADDER_ATTEMPTS"])
+    data = json.loads(p.read_text()) if p.exists() else {}
+    entry = data.get("ASK-1") or {}
+    for key in ("count", "stuck_paged", "conflict_paged"):
+        entry.pop(key, None)
+    entry.pop("capout_noticed", None)
+    entry.update(capout=True, capout_at="2026-11-09T00:00:00Z", capout_why="capped")
+    data["ASK-1"] = entry
+    p.write_text(json.dumps(data))
+
+
+def test_rereview_waits_twelve_runs_then_fails_effect(tmp_path):
+    env = T.make_world(tmp_path)
+    T.led(env, "record-capout", "ASK-1", "capped")
+    p = Path(env["CAP_LADDER_STATE"])
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"ASK-1": {"rung": 1, "history": [{
+        "rung": 1, "name": "rca", "at": "2026-11-09T00:00:00+00:00",
+        "pr": 10, "branch": "sana/ask-1", "head": "a" * 40}]}}))
+    env["KIPI_JOB_EFFECT_DIR"] = str(tmp_path / "effects")
+    for _ in range(12):
+        T.ladder(env, "--apply")
+        rr_rearm_cap(env)
+    rows = [r for r in json.loads(Path(env["CAP_LADDER_REPORT"]).read_text())["rows"]
+            if r.get("state") == "waits_for_rework"]
+    assert len(rows) == 1 and not rows[-1].get("exhausted"), rows[-1]
+    out = T.ladder(env, "--apply")
+    rows = [r for r in json.loads(Path(env["CAP_LADDER_REPORT"]).read_text())["rows"]
+            if r.get("state") == "waits_for_rework"]
+    assert rows[-1].get("exhausted") is True and rows[-1].get("red") is True, (out, rows[-1])
+    receipts = [json.loads(x) for x in
+                (tmp_path / "effects/com.kipi.cap-ladder.jsonl").read_text().splitlines()]
+    assert receipts[-1]["failed"] >= 1, receipts[-1]
+
+
+def test_rereview_branch_guard_counts_failed_reads_then_sets_aside(tmp_path):
+    dispatch = (RR_ROOT / "kipi-dispatch.sh").read_text()
+    guard = re.search(r"branch_guard\(\) \{.*?\n\}", dispatch, re.S).group(0)
+    refusal = re.search(r"if ! branch_guard; then.*?\nfi", dispatch, re.S).group(0)
+    helpers = re.search(r"# --- BRANCH REFUSAL EXIT.*?# --- END BRANCH REFUSAL EXIT ---",
+                        dispatch, re.S).group(0)
+    repo = tmp_path / "repo"
+    (repo / "q-system/.q-system/scripts").mkdir(parents=True)
+    (repo / "q-system/.q-system/scripts/cap_states.py").write_text(
+        "import os,sys\n"
+        "p=os.path.join(os.environ['WORLD'],'reads')\n"
+        "n=int(open(p).read()) if os.path.exists(p) else 0\n"
+        "open(p,'w').write(str(n+1))\n"
+        "sys.exit(1 if os.environ.get('CAP_GOOD')=='1' else 3)\n")
+    home = tmp_path / "home"
+    home.mkdir()
+    log = tmp_path / "log"
+    log.mkdir()
+    ledger = home / ".config/kipi/dispatch-branch-refused.tsv"
+    script = f'''set -uo pipefail
+WORLD="{tmp_path}"; export WORLD
+HOME="{home}"; LOG="{log}/dispatch.log"; REPO="{repo}"
+TARGET_PATH="{repo}"; NEXT="${{NEXT_ISSUE:-ASK-1}}"; CAP_GOOD="${{CAP_GOOD:-0}}"; export CAP_GOOD
+REDRIVE_NEXT=""; REDRIVE_SIG=""; REDRIVE_SHA=""; REDRIVE_BRANCH=""; REDRIVE_PR=""
+REVIEW_ACTION=""; REVIEW_NEXT=""; REVIEW_PR=""; REVIEW_SHA=""; REVIEW_BRANCH=""
+REVIEW_REDRIVE="{tmp_path}/no-redrive"; REDRIVE="{tmp_path}/no-ci"
+say() {{ printf 'SAY %s\\n' "$*" >> "$WORLD/say"; }}
+page_once() {{ printf 'PAGE %s\\n' "$1" >> "$WORLD/pages"; }}
+page_clear() {{ :; }}
+{helpers}
+{guard}
+if ! branch_guard; then
+{refusal[len("if ! branch_guard; then"):]}
+'''
+    for i in (1, 2):
+        p = rr_run(["bash", "-c", script], env=dict(os.environ, NEXT_ISSUE="ASK-1"))
+        assert not ledger.exists(), (i, p.stdout, p.stderr,
+                                     ledger.read_text() if ledger.exists() else "")
+        assert list(log.glob("*read-fail*")), list(log.iterdir())
+    p = rr_run(["bash", "-c", script], env=dict(os.environ, NEXT_ISSUE="ASK-1"))
+    assert ledger.exists() and ledger.read_text().split("\t")[0] == "ASK-1", (p.stdout, p.stderr)
+    pages = (tmp_path / "pages").read_text()
+    assert pages.count("branch-guard-ASK-1") == 1, pages
+    assert not list(log.glob("*read-fail*")), list(log.iterdir())
+    good = rr_run(["bash", "-c", script], env=dict(os.environ, NEXT_ISSUE="ASK-1", CAP_GOOD="1"))
+    assert good.returncode == 0, (good.stdout, good.stderr)
+    assert not list(log.glob("*read-fail*")), list(log.iterdir())
+    other = rr_run(["bash", "-c", script], env=dict(os.environ, NEXT_ISSUE="ASK-2", CAP_GOOD="1"))
+    assert other.returncode == 0, (other.stdout, other.stderr)
+
+
+def rr_append_case_and_run(source_name, marker, case, tmp_path):
+    src = RR_TEST_DIR / source_name
+    text = src.read_text()
+    assert marker in text
+    text = text.replace(marker, case + "\n" + marker, 1)
+    tmp = RR_TEST_DIR / (".tmp-" + source_name)
+    tmp.write_text(text)
+    try:
+        return rr_run(["bash", str(tmp)], env=dict(os.environ, HOME=str(tmp_path)))
+    finally:
+        tmp.unlink()
+
+
+RR_REVIEW_CHAIN_CASE = r'''
+# KIPI_ROUTE_SEAT=claude on an --engine codex run must use the Claude arm.
+unset KIPI_ROUTE_SEAT
+REC_AT="$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json"
+CASE_ENGINE=codex run_case ok credit fail
+[ ! -s "$WORK/codex.calls" ] && fail "control: the codex single-login arm did not run"
+control_by="$(field reviewed_by)"
+export KIPI_ROUTE_SEAT=claude
+CASE_ENGINE=codex run_case ok credit fail
+unset KIPI_ROUTE_SEAT
+[ -s "$WORK/claude.calls" ] || fail "route seat claude on engine codex never called the claude stub"
+[ ! -s "$WORK/codex.calls" ] || fail "route seat claude on engine codex called the codex stub"
+case "$(field reviewed_by)" in *claude*|*opus*|*anthropic*|*seat*) ;; *)
+  fail "route seat claude on engine codex recorded reviewed_by=$(field reviewed_by)" ;; esac
+unset REC_AT
+ok "KIPI_ROUTE_SEAT=claude with --engine codex calls Claude, names it, and never calls Codex"
+'''
+
+
+def test_rereview_agent_route_seat_claude_uses_claude_arm(tmp_path):
+    # The harness setup only, through run_case(), so this case cannot inherit a
+    # record or a background seat from an earlier scenario.
+    lines = (RR_TEST_DIR / "test-review-chain.sh").read_text().splitlines()
+    text = "\n".join(lines[:133]) + "\n" + RR_REVIEW_CHAIN_CASE + '\necho "PASS: route seat"\n'
+    tmp = RR_TEST_DIR / ".tmp-review-chain-route.sh"
+    tmp.write_text(text)
+    try:
+        p = rr_run(["bash", str(tmp)], env=dict(os.environ, HOME=str(tmp_path)))
+    finally:
+        tmp.unlink()
+    assert p.returncode == 0, (p.stdout[-4000:], p.stderr[-4000:])
+
+
+RR_WORKER_CAP_CASE = r'''
+# An approved PR that then got a safe fix gets one more read, not kind cap.
+git -C "$TARGET_REPO" checkout -q -b main
+echo base > "$TARGET_REPO/f.txt"
+git -C "$TARGET_REPO" add f.txt
+git -C "$TARGET_REPO" -c user.email=t@t -c user.name=t commit -q -m base
+git -C "$TARGET_REPO" checkout -q -b approved-fix
+echo approved >> "$TARGET_REPO/f.txt"
+git -C "$TARGET_REPO" -c user.email=t@t -c user.name=t commit -q -am approved
+APPROVED_FIX="$(git -C "$TARGET_REPO" rev-parse HEAD)"
+echo fix >> "$TARGET_REPO/f.txt"
+git -C "$TARGET_REPO" -c user.email=t@t -c user.name=t commit -q -am fix
+FIX_HEAD="$(git -C "$TARGET_REPO" rev-parse HEAD)"
+world 4 "$FIX_HEAD"
+python3 - "$REVIEWS_DIR/assafkip_kipi-system__pr-1418.verdict.json" "$APPROVED_FIX" <<'PY2'
+import json, sys
+p, head = sys.argv[1:]
+d = json.load(open(p))
+d.update(verdict="APPROVE", stated="APPROVE", derived="APPROVE",
+         head_sha=head, usable=True)
+json.dump(d, open(p, "w"))
+PY2
+printf '%s\n' "$FIX_HEAD" > "$CAP_HEAD_FILE"
+why="$(wip_move_why ASK-7701 1418)"
+case "$why" in
+  unreviewed\|"approved, then a fix was pushed: one more read is due"*)
+    ok "an approved then fixed PR is unreviewed, not cap" ;;
+  *) bad "an approved then fixed PR is not kind cap" "$why" ;;
+esac
+'''
+
+
+def test_rereview_worker_approved_then_fixed_is_not_cap(tmp_path):
+    p = rr_append_case_and_run("test-worker-capped-pick.sh",
+                               'echo "PASS: $PASS  FAIL: $FAIL"\n[ "$FAIL" = 0 ]',
+                               RR_WORKER_CAP_CASE, tmp_path)
+    assert p.returncode == 0, (p.stdout[-5000:], p.stderr[-5000:])
+
+
+def test_rereview_worker_cap_waits_for_ladder_and_never_requeues():
+    table = json.loads((RR_SCRIPTS.parent / "terminal-states.json").read_text())
+    cap = table["wip_release"]["kinds"]["cap"]
+    assert cap["exit"] == "wait", cap
+    assert cap.get("backstop") is False, cap
+    assert "cap-ladder.py" in cap["consumer"] and "requeue" not in cap["consumer"].lower(), cap
+    worker = (RR_SCRIPTS / "linear-worker.sh").read_text()
+    rows = re.search(r"wip_exit_rows\(\) \{.*?\n\}", worker, re.S).group(0)
+    one = re.search(r"wip_exit_for\(\) \{.*?\n\}", worker, re.S).group(0)
+    script = f'''set -uo pipefail
+WIP_EXITS_FILE="{RR_SCRIPTS.parent / 'terminal-states.json'}"
+{rows}
+{one}
+WIP_EXITS="$(wip_exit_rows)"
+wip_exit_for cap
+'''
+    p = rr_run(["bash", "-c", script])
+    assert p.stdout.strip() == "wait 0", (p.stdout, p.stderr)

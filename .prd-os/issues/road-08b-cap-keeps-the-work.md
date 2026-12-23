@@ -17,6 +17,10 @@ allowed_files:
   - q-system/.q-system/scripts/review-redrive.py
   - q-system/.q-system/cap-states.json
   - q-system/.q-system/scripts/cap_states.py
+  - q-system/.q-system/scripts/test/test-worker-wip-liveness.sh
+  - q-system/.q-system/scripts/test/test-worker-next-actor.sh
+  - q-system/.q-system/scripts/test/test-review-chain.sh
+  - q-system/.q-system/scripts/test/fixtures/worker-next-actor/cases.json
   - q-system/.q-system/scripts/lessons-daily.sh
   - q-system/.q-system/scripts/test/test-review-reopen-refused.sh
   - q-system/.q-system/scripts/test/test-review-redrive.sh
@@ -52,11 +56,12 @@ allowed_files:
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py
+  - python3 -m pytest -q -x -n 4 q-system/.q-system/tests/test_cap_states.py
   - python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py
 required_reviews: []
 bypass_check: "python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py"
 gate_lifecycle: regression
-deliverables_count: 8
+deliverables_count: 11
 ---
 <!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T02:04:20Z -->
 
@@ -134,6 +139,19 @@ Red on main first. Add cases to `test_cap_ladder.py`, `test_cap_ladder_review_ca
 
 One mutant for each decision point, and each must turn a named test red: (1) a no-tools round counts; (2) an unnamed seat does not count; (3) only one of the two counts is fixed; (4) a test that stays green with its break strikes a finding; (5) the kept-PR skip comes back; (6) a rung runs while CI is running; (7) the rung count survives a merge; (8) the branch is built from the ticket; (9) the closing rung is taken with no name; (10) an unread head is closed when the rung is named; (11) refold cancels a started child; (12) refold drops a child's comments.
 
+### Added on 2026-12-23, from the second read of merged PRs
+
+Four confirmed problems have their rows in this issue's table, so they are fixed here. The scope closes with them.
+
+- Both sweeps run after the ladder's lock, and with `--issue` they touch only that ticket's PRs.
+- Two records are two opinions only when their models differ. `review-tier.py` has the one comparison.
+- A capped PR on a branch the worker does not serve is yielded to `pr-owner.py` once a rung was taken at its head.
+- The worker no longer closes a capped PR. `cap-ladder.py` is the only close door for it.
+
+There is no 20 hour wait. The worker writes a run record for each run on an open PR. A wait for rework ends on a new head, or on a run record at the same head.
+
+`--refold` writes the finish row before the parent goes to Backlog, and the worker's pick asks for the finish branch first. Without that the pick answers "a first build" next to the reopened PR.
+
 ### Order
 
 No dependency. It can start now. It shares no file with `road-03`, `road-04`, `road-05` or `road-06`. It goes before `road-08a-tools-fork` because it stops the loss of finished work, and both edit `pr-review-agent.sh`.
@@ -172,6 +190,6 @@ This spec closes at BUILT, because the merge gate refuses an open spec and the R
 - [x] SPLIT is gone. Rung 4 finishes the same work where it is, and the ladder files no ticket
 - [x] A hand run is refused a rung that can close the work unless it names it. The scheduled run takes it only after finish ran on that PR. An unread head is refused in both
 - [x] The refold code, its tests, and its dry run on the real tickets ("2 parents, 8 children folded back, 0 left"). The live refold is a RUN step after the merge. BUILT is not VERIFIED: ASK-3829 stays open until it has run
-- [ ] Every state a capped PR can be in is a row in `cap-states.json`: the evidence, one actor, an exit, a limit. One test runs every row. A read that fails closes nothing, and a close needs the closing check, the head it was decided on, and a finish run record
-- [ ] The dispatcher and converge ask the ladder for the finish branch before they assume `sana/<id>`
-- [ ] The reviewer's reopen refusal has its own exit code and a record, accepts the ladder's unspent raise, and spends no round. converge, the worker and review-redrive read that record
+- [x] Every state a capped PR can be in is a row in `cap-states.json`: the evidence, one actor, an exit, a limit. One test runs every row. A read that fails closes nothing, and a close needs the closing check, the head it was decided on, and a finish run record
+- [x] The dispatcher and converge ask the ladder for the finish branch before they assume `sana/<id>`
+- [x] The reviewer's reopen refusal has its own exit code and a record, accepts the ladder's unspent raise, and spends no round. converge, the worker and review-redrive read that record

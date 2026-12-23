@@ -2870,7 +2870,9 @@ done
 if [ -n "$CHAIN_BY" ]; then
   note_degraded_transition 0
   echo "$(TS) review written by $CHAIN_BY: $REVIEW"
-elif [ "$ENGINE" != "codex" ]; then
+elif [ "$ENGINE" != "codex" ] || [ "${KIPI_ROUTE_SEAT:-}" = "claude" ]; then
+  # KIPI_ROUTE_SEAT=claude asks for the Claude arm even on --engine codex.
+  # A claude:seat chain link is a request, not a failed non-Claude link.
   if [ "$CHAIN_TRIED" = "1" ]; then
     DEGRADED=1
     note_degraded_transition 1 \
@@ -3127,6 +3129,9 @@ fi
 REVIEWED_BY="$CODEX_MODEL"
 [ "$ENGINE" = "claude" ] && REVIEWED_BY="$CLAUDE_MODEL"
 [ "$DEGRADED" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"
+# The route-seat Claude arm on an --engine codex run wrote this, not the
+# primary's own Codex login.
+[ "${KIPI_ROUTE_SEAT:-}" = "claude" ] && [ -z "$CHAIN_BY" ] && REVIEWED_BY="$CLAUDE_MODEL"
 # A chain link that reviewed is named as itself (ASK-7393), never as the Claude seat.
 [ -n "$CHAIN_BY" ] && REVIEWED_BY="$CHAIN_BY"
 # A bedrock seat could not use tools, so its round spends no cap round. Keep

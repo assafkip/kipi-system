@@ -198,12 +198,13 @@ grep -q "^claude 1 " "$WORK/kick.calls" 2>/dev/null || fail "G: second seat not 
 ok "G: plist change, one approval -> PENDING risk hold, second seat kicked on another seat"
 
 # G3. The consumer of the hold: the advisory engine reviews the SAME head from another
-# seat (Codex secondary, not the primary that approved) and its approval promotes
-# kipi/reviewer-approved to success. Same home, so the gating record from G is read.
+# MODEL (the Claude seat on the codex engine, not the Codex primary that approved) and its
+# approval promotes kipi/reviewer-approved to success. Same home, so the gating record
+# from G is read. Codex secondary would be the same model and is no second signal.
 : > "$WORK/api.calls"
 echo "credit" > "$WORK/mode..codex"; echo "ok" > "$WORK/mode..codex-alt"
 ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
-    bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g3" 2>&1
+    KIPI_ROUTE_SEAT=claude bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g3" 2>&1
 grep -q "context=kipi/codex-approved" "$WORK/api.calls" || fail "G3: the advisory engine posted nothing:
 $(tail -15 "$WORK/out.g3")"
 [ "$(status_of)" = "state=success" ] || fail "G3: second seat approved, reviewer-approved is $(status_of):

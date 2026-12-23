@@ -2304,7 +2304,29 @@ branch_guard() {
   expect="sana/$(printf '%s' "$NEXT" | tr 'A-Z' 'a-z')"
   if [ "$frc" = 0 ]; then
     expect="$finish"
-  elif [ "$frc" != 1 ]; then
+  fi
+  if [ -n "$cap_states" ] && [ -f "$cap_states" ]; then
+    # A finish read that never recovers must not hold one pick forever. The
+    # count lives beside the paged- marks; a good read clears it.
+    fails="$(dirname "${LOG:-${HOME:-/tmp}/kipi-dispatch.log}")/paged-branch-guard-$NEXT.read-failures"
+    if [ "$frc" = 0 ] || [ "$frc" = 1 ]; then
+      rm -f "$fails" 2>/dev/null || true
+    elif [ "$frc" != 1 ]; then
+      fail_n=0
+      [ -f "$fails" ] && fail_n="$(sed -n '1p' "$fails" 2>/dev/null)"
+      case "$fail_n" in ''|*[!0-9]*) fail_n=0 ;; esac
+      fail_n=$((fail_n + 1))
+      printf '%s\n' "$fail_n" > "$fails" 2>/dev/null || true
+      if [ "$fail_n" -ge 3 ]; then
+        rm -f "$fails" 2>/dev/null || true
+        BRANCH_GUARD_READ_FAILED=0
+        msg="skip $NEXT: the finish branch could not be read 3 times in a row; it is set aside for a day so other work starts"
+      else
+        BRANCH_GUARD_READ_FAILED=1
+        msg="skip $NEXT: could not read the finish branch from the ladder state; this tick is refused and nothing is set aside for a day"
+      fi
+    fi
+  elif [ "$frc" != 0 ] && [ "$frc" != 1 ]; then
     BRANCH_GUARD_READ_FAILED=1
     msg="skip $NEXT: could not read the finish branch from the ladder state; this tick is refused and nothing is set aside for a day"
   fi

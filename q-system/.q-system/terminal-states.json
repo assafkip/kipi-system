@@ -1219,9 +1219,10 @@
     ],
     "kinds": {
       "cap": {
-        "exit": "close-requeue",
-        "what": "At the reviewer round cap: a push gets no new review. ASK-3824 takes the cap sites over when it lands; its rungs keep the PR open, and finish requeues the ticket on the PR's own branch.",
-        "consumer": "linear-worker.sh wip_release (ASK-3866), this table's one reader; kipi-dispatch.sh applies it (WIP-RELEASE-APPLY). The ticket returns to Backlog through linear-sync.py requeue, and the worker picks it up again; one attempt is charged, so MAX_ATTEMPTS bounds it."
+        "exit": "wait",
+        "what": "At the reviewer round cap: a push gets no new review. cap-ladder.py owns the next move, and its close_pr rule is the only door that may close this PR. The worker neither closes it nor sends the ticket back to the queue.",
+        "consumer": "cap-ladder.py: its close_pr rule is the only door that may close this PR, and its rungs keep the work moving. The worker leaves the ticket where it is.",
+        "backstop": false
       },
       "attempts": {
         "exit": "close-requeue",

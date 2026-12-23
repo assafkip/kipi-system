@@ -48,6 +48,30 @@ EXIT_SELF = 0
 EXIT_ESCALATE = 10
 EXIT_ERROR = 2
 
+# One model, however its login names it: the model is the text after the last
+# slash. Claude names are a family, because the same seat can be named by its
+# CLI, model or vendor. An empty model is never a second opinion.
+CLAUDE_FAMILY = ("claude", "opus", "anthropic", "seat")
+
+
+def model_name(value) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    if any(word in text for word in CLAUDE_FAMILY):
+        return "claude"
+    return text.rsplit("/", 1)[-1].strip()
+
+
+def same_model(a, b) -> bool:
+    left, right = model_name(a), model_name(b)
+    return bool(left and right and left == right)
+
+
+def different_model(a, b) -> bool:
+    left, right = model_name(a), model_name(b)
+    return bool(left and right and left != right)
+
 # --- escalate: scripts the autonomous loop executes ---------------------------
 # Founder-named, 2026-08-01. These run unattended: a defect here is not caught by
 # a human noticing odd output, because no human is watching when they run.
@@ -311,7 +335,7 @@ def second_signal(sha, primary_record=None, second_record=None,
         s_by = sec.get("reviewed_by") or ""
         if (str(sec.get("head_sha", "")).lower() == sha and sec.get("usable") is True
                 and str(sec.get("verdict", "")).startswith("APPROVE")
-                and s_by and s_by != "light-lane" and s_by != p_by):
+                and s_by and s_by != "light-lane" and different_model(p_by, s_by)):
             return True, f"second seat {s_by} approved {sha[:8]}"
     if receipts and issue:
         try:

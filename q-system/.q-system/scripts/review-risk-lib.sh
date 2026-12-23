@@ -255,13 +255,14 @@ def load(p):
 p, s = load(prim), load(sec)
 if not (s.get("head_sha") == sha and s.get("usable") is True and str(s.get("verdict", "")).startswith("APPROVE")):
     sys.exit(1)
-same = lambda a, b: str(a or "").strip() == str(b or "").strip()
 try:
     spec = importlib.util.spec_from_file_location("review_tier_seat", tier)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-    same = getattr(m, "same_model", same)
+    same = m.same_model
 except Exception:
-    pass
+    # No classifier: treat the seat as the same model. A second opinion is the
+    # thing that must be proven, and a failed read proves nothing.
+    sys.exit(0)
 sys.exit(0 if same(s.get("reviewed_by"), p.get("reviewed_by")) else 1)
 PY
 }

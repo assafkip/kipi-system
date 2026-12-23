@@ -412,8 +412,13 @@ def _ladder_names(log_path: str, rec: dict) -> bool:
     return False
 
 
-def _valid_raise(d: str, slug: str, pr: str, ladder_log: str) -> dict | None:
-    """The raise record when its file and the ladder's own log agree, else None."""
+def _valid_raise(d: str, slug: str, pr: str, ladder_log: str,
+                 unspent: bool = True) -> dict | None:
+    """The raise record when its file and the ladder's own log agree, else None.
+
+    unspent=False is for reading whether the ladder ANSWERED, not whether a
+    round is still owed: a used raise still proves the ladder acted.
+    """
     try:
         with open(raise_path(d, slug, pr), encoding="utf-8") as fh:
             rec = json.load(fh)
@@ -423,7 +428,7 @@ def _valid_raise(d: str, slug: str, pr: str, ladder_log: str) -> dict | None:
         return None
     if rec.get("slug") != slug or str(rec.get("pr")) != str(pr) or not rec.get("at"):
         return None
-    if (slug, str(pr), rec["at"]) in _used(d):
+    if unspent and (slug, str(pr), rec["at"]) in _used(d):
         return None
     if not _ladder_names(ladder_log, rec):
         return None
@@ -503,8 +508,22 @@ def write_refusal(d: str, slug: str, pr: str, head: str, reason: str,
     return path
 
 
+def _ladder_log_path() -> str:
+    explicit = os.environ.get("CAP_LADDER_RAISES")
+    if explicit:
+        return explicit
+    state = os.environ.get("CAP_LADDER_STATE")
+    if state:
+        return os.path.join(os.path.dirname(state), "raises.jsonl")
+    return os.path.expanduser("~/.local/state/kipi/cap-ladder/raises.jsonl")
+
+
 def read_refusal(d: str, slug: str, pr: str, head: str) -> dict | None:
-    """The refusal at this head, unless a newer verdict at the head retired it."""
+    """The refusal at this head, unless a newer ladder answer retired it.
+
+    A verdict at the head is one answer. The ladder's raise is another: once it
+    answered, used or not, the old refusal must not keep the PR parked.
+    """
     try:
         with open(refused_path(d, slug, pr), encoding="utf-8") as fh:
             rec = json.load(fh)
@@ -526,6 +545,12 @@ def read_refusal(d: str, slug: str, pr: str, head: str) -> dict | None:
         refused_at = _parse_time(rec.get("at"))
         verdict_at = _parse_time(verdict.get("ts") or verdict.get("at"))
         if refused_at is not None and verdict_at is not None and verdict_at > refused_at:
+            return None
+    refused_at = _parse_time(rec.get("at"))
+    if refused_at is not None:
+        raised = _valid_raise(d, slug, pr, _ladder_log_path(), unspent=False)
+        raised_at = _parse_time((raised or {}).get("at"))
+        if raised_at is not None and raised_at > refused_at:
             return None
     return rec
 

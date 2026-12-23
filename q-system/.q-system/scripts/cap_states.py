@@ -282,10 +282,6 @@ def main(argv: list | None = None) -> int:
     return 2
 
 
-if __name__ == "__main__":
-    sys.exit(main())
-
-
 def runs_path(records_path=None) -> Path:
     """Where run records live: CAP_LADDER_RUNS, else beside finish-runs.jsonl."""
     if records_path is not None:
@@ -374,3 +370,7 @@ def run_ended(slug, pr, head: str, since, records_path=None):
                 continue
             return True
     return False
+
+
+if __name__ == "__main__":
+    sys.exit(main())

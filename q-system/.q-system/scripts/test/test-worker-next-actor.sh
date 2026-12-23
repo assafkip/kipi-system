@@ -58,6 +58,7 @@ fi
 
 SCRIPT_DIR="$SCRIPTS"; LEDGER="$SCRIPTS/attempts-ledger.py"; SYNC="$SCRIPTS/linear-sync.py"
 STATE="$WORK/state"; STATE_DIR="$STATE"; REVIEWS_DIR="$STATE/pr-reviews"; ATTEMPTS="$STATE/linear-worker-attempts.json"
+CAP_LADDER_STATE="$STATE/ladder-state.json"; export CAP_LADDER_STATE
 TARGET_SLUG="assafkip/kipi-system"; TARGET_REPO="$WORK/repo"   # one real repo per row, cut in the loop
 REVIEW_MAX_ROUNDS=3; MAX_ATTEMPTS=3; MAX_CONFLICT_ROUNDS=2; MAX_DRIFT_ROUNDS=2
 CODEX_OUTAGE_MAX_AGE=86400; KIPI_GH_REPO_ARGS=""; LOG="$WORK/worker.log"
@@ -93,7 +94,7 @@ import glob, json, os, shutil, sys
 cases, idx, w, rev, att, revfix, slug = sys.argv[1:8]
 c = json.load(open(cases))["cases"][int(idx)]
 put = lambda n, v: open(os.path.join(w, n), "w").write(v)
-branch = "sana/" + c["issue"].lower()
+branch = c.get("pr_branch") or ("sana/" + c["issue"].lower())
 put("branch", branch); put("open_pr", c.get("pr", "")); put("head", c.get("head", ""))
 put("merge", c.get("merge", "")); put("remote_head", c.get("remote_head", c.get("head", "")))
 put("armed", "true" if c.get("armed") else "false")
@@ -102,6 +103,12 @@ for flag in ("gh_fail", "no_branch"):
     if c.get(flag): put(flag, "1")
 row = {"count": 0}; row.update(c.get("ledger", {}))
 json.dump({c["issue"]: row}, open(att, "w"))
+state_path = os.environ["CAP_LADDER_STATE"]
+if c.get("bad_finish_state"):
+    open(state_path, "w").write("{not json")
+else:
+    state = {c["issue"]: {"finish": c["finish"]}} if c.get("finish") else {}
+    json.dump(state, open(state_path, "w"))
 key = slug.replace("/", "_") + "__pr-" + c.get("pr", "")
 if c.get("pr") and c.get("verdict"):
     json.dump({"pr": c["pr"], "verdict": c["verdict"], "head_sha": c["reviewed"], "usable": True},
@@ -146,7 +153,8 @@ for i in $(seq 0 $((N - 1))); do
   git init -q "$TARGET_REPO"
   git -C "$TARGET_REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
   if [ ! -f "$WORK/world/no_branch" ]; then
-    git -C "$TARGET_REPO" update-ref -- "refs/remotes/origin/sana/$(echo "$issue" | tr 'A-Z' 'a-z')" HEAD
+    branch="$(cat "$WORK/world/branch")"
+    git -C "$TARGET_REPO" update-ref -- "refs/remotes/origin/$branch" HEAD
   fi
   if [ "$lane" = "1" ]; then python3 "$SCRIPTS/lane-mark.py" start "$issue" --agent fixture-lane --hours 6 >/dev/null 2>&1; fi
   got="$(ask "$issue")"

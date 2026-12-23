@@ -1584,11 +1584,11 @@ def case_retry_stamp() -> None:
     check("mutant control: an unmutated copy is green on the same setup", control == (True, True), control)
     for name, anchor in anchors.items():
         i = src.index(anchor)
-        j = src.rindex(stamp, 0, i)
+        j = src.index(stamp, i)          # the stamp follows the row's enter() now
         mut = src[:j] + "pass\n" + src[j + len(stamp):]
         stamped, retried = copy_run(mut, name)
         check(f"mutant ({name}): dropping that one stamp turns its case red",
-              i - j < 200 and not stamped and retried, (i - j, stamped, retried))
+              j - i < 900 and not stamped and retried, (j - i, stamped, retried))
 
 
 def fleet_refusal_world(tmp: Path, pairs: list) -> dict:
