@@ -3,8 +3,10 @@
 
 The worker's tee'd log is agent transcript plus a few structured lines. A 🥊 in
 prose 52,004 lines above a refusal is not that refusal's cause: the WARN names
-it as "(commit refused by <check>; see <log>)". A WARN naming another worker
-log is a test fixture and is not counted.
+it as "(commit refused by <check>[,<check>]; see <log>)". Every check in that
+list is a cause, so a later-listed check that refused three commits is not
+missed by the fleet hold. A WARN naming another worker log is a test fixture
+and is not counted.
 
 Run: python3 q-system/.q-system/scripts/test/test_cap_ladder_warn_cause.py
 """
@@ -12,15 +14,26 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 SCRIPTS = Path(os.environ.get("CAP_LADDER_TEST_ROOT") or Path(__file__).resolve().parent.parent)
-spec = importlib.util.spec_from_file_location("cap_ladder_warn_cause", SCRIPTS / "cap-ladder.py")
-ladder = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ladder)
+MULTI_CHECK_CASES = [("ASK-1", "linear-identity,verify"),
+                     ("ASK-2", "linear-identity,verify"),
+                     ("ASK-3", "client-names-msg,verify")]
+
+
+def load(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ladder = load(SCRIPTS / "cap-ladder.py", "cap_ladder_warn_cause")
 
 FAILS: list = []
 
@@ -29,6 +42,26 @@ def check(name: str, ok: bool, detail="") -> None:
     print(("  ok   " if ok else "  FAIL ") + name + ("" if ok else f"\n       {str(detail)[:600]}"))
     if not ok:
         FAILS.append(name)
+
+
+def scan_multi_check(module, at: datetime) -> tuple:
+    with tempfile.TemporaryDirectory() as td:
+        log = Path(td) / "linear-worker.log"
+        lines = []
+        for n, (issue, checks) in enumerate(MULTI_CHECK_CASES):
+            lines.append(f"2026-12-22T12:{10 + n:02d}:03Z WARN: {issue}: the commit of the runner's "
+                         f"edits was refused (commit refused by {checks}; see {log}); "
+                         f"uncommitted edits await closeout in /tmp/w/{issue.lower()}")
+        log.write_text("\n".join(lines) + "\n")
+        causes, counts, tests = module.worker_refusal_scan(log, at=at)
+        groups = module.fleet_refusal_groups(causes, tests=tests)
+        return causes, counts, groups
+
+
+def multi_check_case(module, at: datetime) -> bool:
+    causes, _, groups = scan_multi_check(module, at)
+    return (causes == {issue: checks for issue, checks in MULTI_CHECK_CASES}
+            and groups.get("verify") == ["ASK-1", "ASK-2", "ASK-3"])
 
 
 def main() -> int:
@@ -72,6 +105,29 @@ def main() -> int:
         causes, _, _ = ladder.worker_refusal_scan(log, at=at)
         check("control: a WARN from before the reason line falls back to the local 🥊 summary",
               causes.get("ASK-1") == "verify", causes)
+    causes, counts, groups = scan_multi_check(ladder, at)
+    check("every check named by a multi-check WARN is preserved",
+          causes == {issue: checks for issue, checks in MULTI_CHECK_CASES}, (causes, counts))
+    check("a later-listed check that refused all 3 commits is the fleet group",
+          groups.get("verify") == ["ASK-1", "ASK-2", "ASK-3"], groups)
+    mutants = [
+        ("mutant 6: keep only the first check named by a WARN",
+         '            check_name = named.group(1) if named else pending\n',
+         '            check_name = named.group(1).split(",", 1)[0] if named else pending\n'),
+        ("mutant 7: group only the first check named by a WARN",
+         '        for check in _cause_checks(cause):\n',
+         '        for check in _cause_checks(cause)[:1]:\n'),
+    ]
+    for name, old, new in mutants:
+        with tempfile.TemporaryDirectory() as td:
+            mut = Path(td) / "cap-ladder.py"
+            src = (SCRIPTS / "cap-ladder.py").read_text()
+            mut.write_text(src.replace(old, new))
+            for dep in ("linear_registry.py", "merge-survival.py"):
+                shutil.copy(SCRIPTS / dep, Path(td) / dep)
+            check(f"{name}: the copy really differs", mut.read_text() != src)
+            check(f"{name}: it turns the multi-check case red",
+                  multi_check_case(load(mut, f"mutant_{len(FAILS)}"), at) is False)
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failed")
     return 1 if FAILS else 0
 

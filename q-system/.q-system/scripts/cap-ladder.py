@@ -296,7 +296,7 @@ def worker_refusal_scan(path: Path, at: datetime | None = None) -> tuple[dict, d
             first = False
         else:
             named = WARN_REFUSING_CHECK_RE.search(line)
-            check_name = named.group(1).split(",", 1)[0] if named else pending
+            check_name = named.group(1) if named else pending
             failed = frozenset(block_tests)
             seen[key] = (check_name, failed)
             pending, block_tests = "", set()
@@ -317,29 +317,39 @@ def worker_refusal_causes(path: Path, at: datetime | None = None) -> dict:
     return worker_refusal_scan(path, at)[0]
 
 
+def _cause_checks(cause) -> tuple:
+    """Every check a WARN named, in order: "linear-identity,verify" -> both."""
+    if isinstance(cause, str):
+        return tuple(check for check in cause.split(",") if check)
+    return tuple(cause or ())
+
+
 def fleet_refusal_groups(causes: dict, minimum: int = FLEET_MIN_TICKETS,
                          tests: dict | None = None) -> dict:
     """{check: [issues]} for checks that refused this many distinct tickets.
 
-    A ticket whose refusal names failing tests counts toward its check only when
-    one of those test files failed on `minimum` tickets. ASK-7774: the 24h verify
-    and pytest groups were 3 and 5 tickets each failing its OWN test
-    (test_subagent_report_recover.py, test_no_whatsapp.py, test_chief_updates.py
-    ...), read as one shared fault, and each was held on a fleet ticket no script
-    builds. A refusal with no test names (linear-identity) is the check itself,
-    and counts as before.
+    A WARN may name several checks (ASK-7748), and each one counts: the check
+    shared by the fleet can be later in the list. A ticket whose refusal names
+    failing tests counts toward its check only when one of those test files
+    failed on `minimum` tickets. ASK-7774: the 24h verify and pytest groups were
+    3 and 5 tickets each failing its OWN test (test_subagent_report_recover.py,
+    test_no_whatsapp.py, test_chief_updates.py ...), read as one shared fault,
+    and each was held on a fleet ticket no script builds. A refusal with no test
+    names (linear-identity) is the check itself, and counts as before.
     """
     tests = tests or {}
     per_test: dict = {}
-    for issue, check in (causes or {}).items():
-        for name in tests.get(issue) or ():
-            per_test.setdefault((check, name), set()).add(issue)
+    for issue, cause in (causes or {}).items():
+        for check in _cause_checks(cause):
+            for name in tests.get(issue) or ():
+                per_test.setdefault((check, name), set()).add(issue)
     by_check: dict = {}
-    for issue, check in (causes or {}).items():
+    for issue, cause in (causes or {}).items():
         named = tests.get(issue) or ()
-        if named and not any(len(per_test[(check, n)]) >= minimum for n in named):
-            continue
-        by_check.setdefault(check, set()).add(issue)
+        for check in _cause_checks(cause):
+            if named and not any(len(per_test[(check, n)]) >= minimum for n in named):
+                continue
+            by_check.setdefault(check, set()).add(issue)
     return {check: sorted(issues) for check, issues in by_check.items()
             if len(issues) >= minimum}
 

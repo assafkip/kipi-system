@@ -1462,10 +1462,54 @@ def case_warn_names_its_own_check(script: Path = LADDER) -> bool:
     return not bad
 
 
+def case_multi_check_warn_counts_every_check(script: Path = LADDER) -> bool:
+    """One refused commit can name several checks (ASK-7748). The shared check
+    is often later in that list, so every named check must reach the fleet group."""
+    bad = []
+
+    def pin(name, cond, detail=""):
+        if script == LADDER:
+            check(name, cond, detail)
+        if not cond:
+            bad.append(name)
+
+    with tempfile.TemporaryDirectory() as td:
+        env = fleet_refusal_world(Path(td), [("ASK-1", "linear-identity"),
+                                             ("ASK-2", "linear-identity"),
+                                             ("ASK-3", "client-names-msg")])
+        log_path = Path(env["CAP_LADDER_WORKER_LOG"])
+        cases = [("ASK-1", "linear-identity,verify"),
+                 ("ASK-2", "linear-identity,verify"),
+                 ("ASK-3", "client-names-msg,verify")]
+        lines = []
+        for n, (issue, checks) in enumerate(cases):
+            ts = f"2026-11-09T04:{40 + n:02d}:00Z"
+            lines.append(f"{ts} WARN: {issue}: the commit of the runner's edits was refused "
+                         f"(commit refused by {checks}; see {log_path}); "
+                         f"uncommitted edits await closeout in /tmp/{issue}")
+        log_path.write_text("\n".join(lines) + "\n")
+        out = ladder(env, "--fixture", "--apply", script=script)
+        state_path = Path(env["CAP_LADDER_STATE"])
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        held = {i: (state.get(i) or {}).get("decision", {}).get("target")
+                for i in ("ASK-1", "ASK-2", "ASK-3")}
+        alerts = log(env, "fleet-alert")
+        pin("fleet refusal: a later-listed check shared by 3 commits forms the fleet",
+            len(alerts) == 1 and "verify" in alerts[0][0]
+            and held == {"ASK-1": "ASK-9000", "ASK-2": "ASK-9000", "ASK-3": "ASK-9000"},
+            (alerts, held, out[-400:]))
+        pin("fleet refusal: the tickets are held on the later-listed shared check",
+            all((state.get(i) or {}).get("decision", {}).get("fleet_check") == "verify"
+                for i in ("ASK-1", "ASK-2", "ASK-3")), state)
+    return not bad
+
+
 def case_mutant() -> None:
     check("fleet refusal: the rung-0 case passes on the real ladder", case_fleet_refusal() is True)
     check("fleet refusal: the WARN's own check case passes on the real ladder",
           case_warn_names_its_own_check() is True)
+    check("fleet refusal: the multi-check WARN case passes on the real ladder",
+          case_multi_check_warn_counts_every_check() is True)
     with tempfile.TemporaryDirectory() as td:
         mut = Path(td) / "cap-ladder.py"
         src = LADDER.read_text()
