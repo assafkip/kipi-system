@@ -224,6 +224,17 @@ def _git(cwd: str, *args: str, timeout: int = 60) -> subprocess.CompletedProcess
                           timeout=timeout)
 
 
+def _note_unread(unread: list[str] | None, path: str) -> None:
+    """Record and print one unread repo folder, never twice."""
+    if unread is None:
+        return
+    real = os.path.realpath(path)
+    if real in unread:
+        return
+    unread.append(real)
+    print(f"worktree-reaper: repo not read: {real}")
+
+
 def candidates(cfg: dict, unread: list[str] | None = None) -> list[str]:
     """Every linked tree git knows, plus the folders git has lost.
 
@@ -240,10 +251,11 @@ def candidates(cfg: dict, unread: list[str] | None = None) -> list[str]:
         # partial. Say so, instead of letting zero trees look like a clean disk.
         if not os.path.isdir(root) or not os.access(root, os.R_OK | os.X_OK):
             if unread is not None:
-                unread.append(root)
-            print(f"worktree-reaper: repo not read: {root}")
+                _note_unread(unread, root)
+            else:
+                print(f"worktree-reaper: repo not read: {root}")
             continue
-        repos.update(_walk_homes(home, "dir"))
+        repos.update(_walk_homes(home, "dir", unread))
     for repo in sorted(repos):
         found.update(_repo_worktrees(repo, unread))
     for entry in cfg.get("lost_homes") or []:
@@ -255,12 +267,14 @@ def candidates(cfg: dict, unread: list[str] | None = None) -> list[str]:
     return sorted(found)
 
 
-def _walk_homes(home: str, want: str) -> list[str]:
+def _walk_homes(home: str, want: str, unread: list[str] | None = None) -> list[str]:
     """Folders under home with a `.git` directory (want "dir") or file ("file").
 
     One walk for both censuses. It enters a primary, because client repos sit
     inside consulting, and stops at a linked tree, because nothing of the
-    reaper's lives inside one. Links are never followed.
+    reaper's lives inside one. Links are never followed. `unread`, when given,
+    collects folders the walk could not read. A folder that vanished is not a
+    failed read.
     """
     found = []
     root = os.path.realpath(os.path.expanduser(home))
@@ -286,7 +300,10 @@ def _walk_homes(home: str, want: str) -> list[str]:
             return
         try:
             entries = list(os.scandir(path))
+        except FileNotFoundError:
+            return
         except OSError:
+            _note_unread(unread, path)
             return
         for entry in entries:
             if entry.name in WALK_SKIP:
@@ -316,8 +333,9 @@ def _repo_worktrees(repo: str, unread: list[str] | None) -> list[str]:
         r = None
     if r is None or r.returncode != 0:
         if unread is not None:
-            unread.append(repo)
-        print(f"worktree-reaper: repo not read: {repo}")
+            _note_unread(unread, repo)
+        else:
+            print(f"worktree-reaper: repo not read: {repo}")
         return []
     paths = []
     for block in re.split(r"\n\s*\n", r.stdout.strip()):
@@ -2066,7 +2084,7 @@ def main(argv: list[str] | None = None) -> int:
     # run that meant to free 13 trees and freed 1 never reads as a green job.
     planned = result.get("planned", 0)
     short = planned and len(result.get("removed", [])) * 2 < planned
-    return 1 if result["failed"] or short else 0
+    return 1 if result["failed"] or short or result.get("unread") else 0
 
 
 if __name__ == "__main__":

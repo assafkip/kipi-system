@@ -1520,7 +1520,7 @@ def _orphan(env, name):
     return wt
 
 
-def test_an_orphan_is_archived_recorded_and_handed_to_the_janitor(salv):
+def test_an_orphan_is_archived_recorded_and_handed_to_the_janitor(salv, tmp_path_factory):
     wt = _orphan(salv, "lost")
     (wt / "work.txt").write_text("only copy\n")
     out = mod.run(salv.cfg, apply=True, now=LATER)
@@ -1529,8 +1529,7 @@ def test_an_orphan_is_archived_recorded_and_handed_to_the_janitor(salv):
     assert mod.keep_exit(why)
     rec = json.loads((salv.tmp / "orphans.jsonl").read_text().splitlines()[0])
     assert rec["tree"] == os.path.realpath(wt) and rec["verified"] is True
-    back = salv.tmp / "back"
-    back.mkdir()
+    back = tmp_path_factory.mktemp("back")   # outside lost_homes, or the copy is a second lost tree
     subprocess.run(["tar", "-xzf", rec["tar"], "-C", str(back)], check=True)
     assert (back / "lost" / "work.txt").read_text() == "only copy\n"
     assert wt.exists()   # the reaper never deletes a folder itself

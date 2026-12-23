@@ -112,6 +112,31 @@ def test_a_repo_home_that_cannot_be_read_is_reported_never_silent(env, capsys):
     assert "unread_repos=2" in capsys.readouterr().out
 
 
+def test_a_folder_the_walk_cannot_open_is_reported_never_silent(env):
+    # PR 1503 review: only the home itself was checked, so a shut folder below it
+    # hid every repo inside and the run still read as complete.
+    shut = env.tmp / "group" / "shut"
+    shut.mkdir(parents=True)
+    shut.chmod(0)
+    try:
+        unread = []
+        mod.candidates(env.cfg, unread)
+    finally:
+        shut.chmod(0o755)
+    assert unread == [real(shut)]
+
+
+@pytest.mark.parametrize("unread,code", [(["/x/repo"], 1), ([], 0)])
+def test_a_run_that_could_not_read_every_repo_does_not_exit_0(env, monkeypatch, unread, code):
+    monkeypatch.setattr(mod, "refresh_deployed_copies", lambda apply: 0)
+    monkeypatch.setattr(mod, "reap_hogs", lambda apply: 0)
+    monkeypatch.setattr(mod, "prune_plugin_rows", lambda apply: 0)
+    monkeypatch.setattr(mod, "load_config", lambda *a: env.cfg)
+    monkeypatch.setattr(mod, "run", lambda *a, **k: {
+        "failed": [], "planned": 0, "removed": [], "unread": unread})
+    assert mod.main([]) == code
+
+
 def test_every_tree_git_lists_gets_a_line(env, capsys):
     done = env.make("done", merged=True)
     wip = env.make("wip")
