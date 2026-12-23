@@ -156,7 +156,9 @@ jobs:
       - name: no new grep -q pipe under pipefail (ASK-7854)
         run: |
           if [ "$EVENT" = "pull_request" ]; then
-            base="origin/$BASE_REF"
+            # The merge base, not the tip: once main shrinks the baseline, the tip would
+            # call an older branch's untouched baseline "grown".
+            base="$(git merge-base "origin/$BASE_REF" HEAD)"
           else
             base="$PUSH_BEFORE"
             git cat-file -e "${base}^{commit}" 2>/dev/null || base="HEAD^"

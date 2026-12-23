@@ -2944,8 +2944,10 @@ review_unreviewed_pr() {
   # A REVIEW ALREADY RUNNING FOR THIS PR (round 2, major): review-redrive.py may
   # have started one; a second would post twice. Same read as its reviewer_live,
   # and an unreadable process table reads as live, the side that starts nothing.
+  # All of grep's output is read (ASK-7854): `grep -q` on this pipe loses a match in a
+  # large table, and a here-string loses it when the disk has no room for its temp file.
   if ! table="$(ps -axo command 2>/dev/null)" || [ -z "$table" ] \
-     || grep -Eq "pr-review-agent\.sh[[:space:]]+$pr([[:space:]]|\$)" <<<"$table"; then
+     || [ -n "$(printf '%s\n' "$table" | grep -E "pr-review-agent\.sh[[:space:]]+$pr([[:space:]]|\$)")" ]; then
     say "$issue: PR #$pr has no recorded review verdict; a review of it is already running (or the process table is unreadable), so none is started"
     return 0
   fi

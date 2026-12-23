@@ -119,6 +119,10 @@ ps() { echo "bash pr-review-agent.sh 81 --issue ASK-81 --post"; head -c 400000 /
 review_unreviewed_pr 81 ASK-81 >/dev/null
 [ ! -s "$CALLS" ] && ok "a running review is seen in a process table larger than a pipe buffer" \
   || bad "a second review started: the running one was lost in a large process table" "$(cat "$CALLS")"
+( ulimit -f 1; review_unreviewed_pr 81 ASK-81 >/dev/null 2>&1 )
+[ ! -s "$CALLS" ] && ok "with no room for a temp file the running review is still seen" \
+  || bad "a second review started when no temp file could be written" "$(cat "$CALLS")"
+: > "$CALLS"
 review_unreviewed_pr 82 ASK-82 >/dev/null
 [ "$(grep -c . "$CALLS")" = "1" ] && ok "a PR the large table does not name still gets its review" \
   || bad "a large process table blocked a review nobody is running"

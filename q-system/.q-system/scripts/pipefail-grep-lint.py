@@ -27,8 +27,9 @@ import sys
 BASELINE = "q-system/.q-system/pipefail-grep-baseline.json"
 WRITER = re.compile(r"(?<![\w$./-])(echo|printf)(?=[ \t])")
 GREP_HEAD = re.compile(r"&?(?:[ \t]|\\?\n)*(?=(?:\w+=\S*[ \t]+|command[ \t]+)*(?:[\w./-]*/)?[ef]?grep[ \t])")
-PIPEFAIL = re.compile(r"^[ \t]*(?:set|shopt)\b[^#\n]*\bpipefail\b", re.M)
-SOURCE_CMD = re.compile(r"(?:^|[;&|{(]|\bthen\b|\bdo\b)[ \t]*(?:source|\.)[ \t]+([^\s;&|)]+)", re.M)
+PIPEFAIL = re.compile(r"^(?:[^#\n]*(?:[;&|{]|\bthen\b|\bdo\b))?[ \t]*(?:set|shopt)\b[^#\n]*\bpipefail\b", re.M)
+SOURCE_CMD = re.compile(r"(?:^|[;&|{(!]|\b(?:then|do|if|else)\b)[ \t]*(?:source|\.)[ \t]+"
+                        r"((?:\$\((?:[^()\n]|\([^()\n]*\))*\)|[^\s;&|)])+)", re.M)
 
 
 def shell_files(root):
@@ -181,7 +182,7 @@ def quiet(args):
             break
         if arg in ("--quiet", "--silent"):
             return True
-        if re.fullmatch(r"-[A-Za-z]*q[A-Za-z]*", arg):
+        if re.fullmatch(r"-(?:(?![efmABC])[A-Za-z])*q[A-Za-z]*\d*", arg):
             return True
     return False
 

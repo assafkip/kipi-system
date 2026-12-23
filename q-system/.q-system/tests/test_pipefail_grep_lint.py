@@ -67,12 +67,14 @@ RACY = {
     "continued": 'echo "$OUT" |\n  grep -q x',
     "locale prefix": 'echo "$OUT" | LC_ALL=C grep -q x',
     "full path, both streams": 'echo "$OUT" |& /usr/bin/grep -q x',
+    "flag with a value": 'echo "$OUT" | grep -qm1 x',
     "inside $( )": 'N="$(echo "$OUT" | grep -q x && echo yes)"',
 }
 SAFE = {
     "here-string": 'grep -q x <<<"$OUT"',
     "reads all input": 'echo "$OUT" | grep -c x',
     "or, not a pipe": 'echo "$OUT" || grep -q x file',
+    "q is the pattern": 'echo "$OUT" | grep -eq',
     "comment": '# echo "$OUT" | grep -q x',
     "quoted pipe": 'echo "a | grep -q x"',
     "echo inside bash -c": "bash -c 'echo \"$X\"' _ a\necho done\nls | grep -q x",
@@ -94,9 +96,13 @@ def test_a_safe_line_passes(tmp_path, line):
 def test_without_pipefail_passes_but_a_sourced_library_is_covered(tmp_path):
     body = 'f() { echo "$1" | grep -q x; }\n'
     assert lint(repo(tmp_path, {"lib.sh": body})).returncode == 0
-    (tmp_path / "run.sh").write_text('set -o pipefail\nLIB="$D/lib.sh"\n. "$LIB"\n')
-    git(tmp_path, "add", "-A")
-    assert lint(tmp_path).returncode == 1
+    for run in ('set -o pipefail\nLIB="$D/lib.sh"\n. "$LIB"\n',
+                'set -o pipefail\n. "$(dirname "$0")/lib.sh"\n',
+                'set -o pipefail\nif ! . "$D/lib.sh"; then exit 1; fi\n',
+                '[ -n "$X" ] && set -o pipefail\nsource "$(cd "$(dirname "$0")" && pwd)/lib.sh"\n'):
+        (tmp_path / "run.sh").write_text(run)
+        git(tmp_path, "add", "-A")
+        assert lint(tmp_path).returncode == 1, run
 
 
 def test_baseline_holds_old_lines_and_may_only_shrink(tmp_path):
@@ -113,6 +119,42 @@ def test_baseline_holds_old_lines_and_may_only_shrink(tmp_path):
     grown = lint(tmp_path, "--base", "HEAD")
     assert grown.returncode == 1 and "may only shrink" in grown.stderr
     assert lint(tmp_path, "--base", "no-such-ref").returncode == 2
+
+
+def test_ci_step_passes_a_branch_cut_before_main_shrank_the_baseline(tmp_path):
+    """Runs the real step from verify.yml. The branch touches only a readme."""
+    step = (ROOT / ".github/workflows/verify.yml").read_text().split(
+        "- name: no new grep -q pipe under pipefail (ASK-7854)")[1]
+    script = step.split("run: |\n")[1].split("        env:")[0]
+    racy = "set -o pipefail\n" + RACY["plain"] + "\n"
+    repo(tmp_path, {"a.sh": racy, "readme": "1\n"})
+    copy = tmp_path / "q-system/.q-system/scripts/pipefail-grep-lint.py"
+    copy.parent.mkdir(parents=True)
+    copy.write_text(LINT.read_text())
+
+    def commit(name):
+        git(tmp_path, "add", "-A")
+        git(tmp_path, "commit", "-qm", name)
+
+    def ci():
+        env = dict(os.environ, EVENT="pull_request", BASE_REF="main", PUSH_BEFORE="")
+        return subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    assert lint(tmp_path, "--write-baseline").returncode == 0
+    commit("base")
+    git(tmp_path, "branch", "pr")
+    (tmp_path / "a.sh").write_text("set -o pipefail\n")
+    assert lint(tmp_path, "--write-baseline").returncode == 0
+    commit("main shrinks the baseline")
+    git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(tmp_path, "checkout", "-q", "pr")
+    (tmp_path / "readme").write_text("2\n")
+    commit("readme")
+    assert ci().returncode == 0, ci().stderr
+    (tmp_path / "a.sh").write_text(racy + "echo more | grep -q y\n")
+    commit("a new racy line")
+    assert ci().returncode == 1
 
 
 def test_a_fixed_line_cannot_come_back_through_its_old_baseline_entry(tmp_path):

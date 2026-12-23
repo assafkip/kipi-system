@@ -391,7 +391,7 @@ verdict_from_findings() {
   block="$(findings_block "$f")"
   grep -q '^FINDINGS:' <<<"$block" || return 0
   if   grep -qE '^blocker\|' <<<"$block";    then printf 'BLOCK'
-  elif printf '%s' "$block" | _blocking_majors | grep -q .; then printf 'REQUEST CHANGES'
+  elif [ -n "$(printf '%s' "$block" | _blocking_majors)" ]; then printf 'REQUEST CHANGES'
   elif grep -qE '^(major|minor|nit)\|' <<<"$block"; then printf 'APPROVE WITH NITS'
   # An empty block deriving APPROVE is a DELIBERATE contract, pinned by name in
   # test-severity-floor.sh: a round 2 that refutes everything must be able to land,
