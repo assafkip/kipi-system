@@ -96,6 +96,10 @@ The PR for ASK-7790 carries all of these:
 - [ ] Give `disk_janitor.py` the 12-digit session id and the orphan record as its source. Owner: Sana, ASK-7790.
 - [ ] After merge, compare `git worktree list` with the reaper log and report the number with no line. Target 0. Owner: Sana, ASK-7790.
 
+## What came after
+
+Three review rounds did not end this fix. Why, and the shape that replaced the list of unsafe folders: `q-system/output/rca/rca-janitor-lists-what-is-unsafe-2026-12-22.md`.
+
 ## Lessons
 
 - When a system already records a fact, read the record. A second list of guesses drifts from it on the first new name.

@@ -1,5 +1,0 @@
-{
- "path": "q-system/.q-system/tests/test_worktree_reaper_census.py",
- "runner": "python3",
- "timeout_s": 120
-}

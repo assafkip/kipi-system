@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import time
 import unittest
 from types import SimpleNamespace
@@ -353,6 +354,25 @@ class OrphansByRecord(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertFalse(os.path.exists(gone))
         self.assertTrue(os.path.exists(kept))
+
+    def test_an_archived_orphan_holding_a_live_linked_tree_stays(self):
+        projects = os.path.join(self.e.home, "projects")
+        d = self.orphan(projects, "kipi-road97")
+        nested = os.path.join(d, "nested")
+        git_cmd("worktree", "add", "-q", "--detach", nested, "HEAD", cwd=self.e.repo)
+        manifest = os.path.join(self.e.home, ".config", "kipi", "worktree-orphans.jsonl")
+        with open(manifest) as fh:
+            records = [json.loads(line) for line in fh if line.strip()]
+        for rec in records:
+            if rec.get("tree") == os.path.realpath(d):
+                rec["fingerprint"] = fingerprint(d)
+        with open(manifest, "w") as fh:
+            for rec in records:
+                fh.write(json.dumps(rec) + "\n")
+        r = self.e.run("reaper-orphans")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertTrue(os.path.isdir(d))
+        self.assertIn("skip-worktree", log_text(self.e.home))
 
     def test_a_record_outside_home_and_temp_is_refused(self):
         d = self.orphan(os.path.join(os.path.dirname(self.e.home), "other-volume"), "t")
@@ -1342,6 +1362,307 @@ class ProofRuns(unittest.TestCase):
         self.assertIn(
             "Extended attributes and empty folders are not kept; a git folder "
             "restored from a tar may need `mkdir -p .git/refs`.", flat)
+
+def restore_one_tar(home, dest):
+    tars = sorted(glob.glob(os.path.join(
+        home, ".local", "state", "kipi", "worktree-salvage", "*.tar.gz")))
+    if len(tars) != 1:
+        raise AssertionError("expected one salvage tar, got %r" % tars)
+    os.makedirs(dest, exist_ok=True)
+    with tarfile.open(tars[0], "r:gz") as tf:
+        tf.extractall(dest)
+    os.makedirs(os.path.join(dest, ".git", "refs"), exist_ok=True)
+    return tars[0]
+
+
+class ProofInAnotherProcess(unittest.TestCase):
+    """worktree-reaper.py loads this file by path and supplies no Ctx."""
+
+    def setUp(self):
+        self.e = Env()
+        self.addCleanup(self.e.td.cleanup)
+        self.repo, self.wt = self.linked_worktree()
+
+    def linked_worktree(self):
+        repo = make_fleet(self.e.home, {"tracked.txt": b"tracked"})
+        wt = os.path.join(self.e.td.name, "linked")
+        git_cmd("worktree", "add", "-q", "--detach", wt, "HEAD", cwd=repo)
+        return repo, wt
+
+    def run_child(self, top, store, mode):
+        code = textwrap.dedent("""
+            import importlib.util
+            import os
+            import sys
+            import tarfile
+            import types
+
+            script, home, top, store, mode = sys.argv[1:6]
+            os.environ.pop("JANITOR_HOME", None)
+            spec = importlib.util.spec_from_file_location("disk_janitor", script)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            module.Ctx = None
+
+            fake = types.ModuleType("fake_reaper")
+
+            def salvage_target(cfg, top_arg):
+                os.makedirs(store, exist_ok=True)
+                return store, None
+
+            fake._salvage_target = salvage_target
+            proof = module.Proof(home=home, salvage_store=(fake, {}))
+            if mode == "nested":
+                try:
+                    module.prove(proof, top, own_tree=True)
+                except module.Kept as kept:
+                    if kept.tag != "skip-worktree":
+                        raise AssertionError(kept.tag)
+                    print(kept.tag)
+                else:
+                    raise AssertionError("the nested linked worktree was not a stop")
+            else:
+                seen, save = module.prove(proof, top, own_tree=True)
+                tar = module.save_proven(proof, top, seen, save, prefix="reaper")
+                module.check_unchanged(proof, top, seen, own_tree=True)
+                module.delete_proven(top, seen)
+                if tar is None or not os.path.isfile(tar):
+                    raise AssertionError("no tar")
+                if not os.path.basename(tar).startswith("reaper__"):
+                    raise AssertionError(tar)
+                if os.path.exists(top):
+                    raise AssertionError("the worktree folder remains")
+                with tarfile.open(tar, "r:gz") as tf:
+                    if tf.extractfile("untracked.txt").read() != b"untracked":
+                        raise AssertionError("untracked bytes missing")
+                print("ok")
+        """)
+        env = dict(os.environ)
+        env.pop("JANITOR_HOME", None)
+        return subprocess.run(
+            [sys.executable, "-c", code, os.path.abspath(SCRIPT),
+             self.e.home, top, store, mode],
+            capture_output=True, text=True, env=env, timeout=120)
+
+    def test_the_proof_api_saves_and_deletes_without_a_ctx(self):
+        with open(os.path.join(self.wt, "untracked.txt"), "wb") as fh:
+            fh.write(b"untracked")
+        store = os.path.join(self.e.td.name, "reaper-store")
+        r = self.run_child(self.wt, store, "delete")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("ok", r.stdout)
+
+    def test_a_deeper_linked_worktree_is_still_a_stop(self):
+        nested = os.path.join(self.wt, "nested")
+        git_cmd("worktree", "add", "-q", "--detach", nested, "HEAD", cwd=self.repo)
+        store = os.path.join(self.e.td.name, "reaper-store")
+        r = self.run_child(self.wt, store, "nested")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("skip-worktree", r.stdout)
+
+
+class SecretAndCaseProofs(unittest.TestCase):
+    def setUp(self):
+        self.e = Env()
+        self.addCleanup(self.e.td.cleanup)
+
+    def folder(self, name):
+        d = os.path.join(self.e.systmp, name)
+        os.makedirs(d)
+        return d
+
+    def run_janitor(self, live=None):
+        env = janitor_env(self.e)
+        if live is not None:
+            env["JANITOR_LIVE"] = json.dumps(live)
+        return subprocess.run(
+            [sys.executable, SCRIPT, "--apply", "--rules",
+             "systmp-ticket-scratch", "--json"],
+            capture_output=True, text=True, env=env, timeout=120)
+
+    def test_a_secret_file_keeps_the_whole_folder_and_no_tar(self):
+        d = self.folder("ask7790-secret")
+        with open(os.path.join(d, "notes.txt"), "w") as fh:
+            fh.write("notes")
+        with open(os.path.join(d, "server.key"), "w") as fh:
+            fh.write("not a real key")
+        r = self.run_janitor()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertTrue(os.path.isdir(d))
+        store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
+        self.assertEqual(glob.glob(os.path.join(store, "*.tar.gz")), [])
+        records = [json.loads(line) for line in log_text(self.e.home).splitlines() if line]
+        kept = [rec for rec in records if rec.get("tag") == "skip-secret"]
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(
+            kept[0]["reason"],
+            "server.key is a secret file no remote holds; it is never archived")
+        summary = json.loads(r.stdout)
+        self.assertTrue(any(
+            entry.startswith(d + ": server.key is a secret file no remote holds;")
+            for entry in summary["unsaved"]))
+
+    def test_a_sample_env_file_is_saved_like_any_file(self):
+        d = self.folder("ask7790-env-sample")
+        with open(os.path.join(d, ".env.example"), "w") as fh:
+            fh.write("not a real key")
+        r = self.run_janitor()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertFalse(os.path.exists(d))
+        self.assertEqual(read_salvage(self.e.home)[".env.example"], b"not a real key")
+
+    def test_a_secret_name_a_remote_holds_does_not_stop_the_delete(self):
+        make_fleet(self.e.home, {"credentials.json": b"not a real key"})
+        d = self.folder("ask7790-held-secret")
+        with open(os.path.join(d, "credentials.json"), "wb") as fh:
+            fh.write(b"not a real key")
+        r = self.run_janitor()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertFalse(os.path.exists(d))
+        self.assertEqual(read_salvage(self.e.home), {})
+
+    def test_a_live_path_spelled_in_another_case_keeps_the_folder(self):
+        d = self.folder("ask7790-case-live")
+        full = os.path.join(d, "f.txt")
+        with open(full, "w") as fh:
+            fh.write("x")
+        r = self.run_janitor(live=[full.upper()])
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertTrue(os.path.isdir(d))
+
+
+class LayoutsTheProofCovers(unittest.TestCase):
+    def setUp(self):
+        self.e = Env()
+        self.addCleanup(self.e.td.cleanup)
+
+    def target(self, name):
+        d = os.path.join(self.e.systmp, name)
+        os.makedirs(d)
+        return d
+
+    def run_janitor(self):
+        return subprocess.run(
+            [sys.executable, SCRIPT, "--apply", "--rules",
+             "systmp-ticket-scratch", "--json"],
+            capture_output=True, text=True, env=janitor_env(self.e), timeout=120)
+
+    def test_a_populated_submodule_with_an_uncommitted_edit_is_saved(self):
+        origin = os.path.join(self.e.td.name, "suborigin")
+        os.makedirs(origin)
+        git_cmd("init", "-q", "-b", "main", cwd=origin)
+        with open(os.path.join(origin, "tracked.txt"), "wb") as fh:
+            fh.write(b"clean")
+        git_cmd("add", ".", cwd=origin)
+        git_cmd("commit", "-qm", "sub", cwd=origin)
+
+        d = self.target("ask7790-submodule")
+        git_cmd("init", "-q", "-b", "main", cwd=d)
+        git_cmd("-c", "protocol.file.allow=always", "submodule", "add", origin, "sub", cwd=d)
+        git_cmd("commit", "-qm", "add sub", cwd=d)
+        with open(os.path.join(d, "sub", "tracked.txt"), "wb") as fh:
+            fh.write(b"edited but not committed")
+
+        r = self.run_janitor()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertFalse(os.path.exists(d))
+        self.assertEqual(read_salvage(self.e.home)["sub/tracked.txt"],
+                         b"edited but not committed")
+
+    def test_a_rebase_autostash_restores_the_uncommitted_edit(self):
+        d = self.target("ask7790-autostash")
+        git_cmd("init", "-q", "-b", "main", cwd=d)
+        conflict = os.path.join(d, "conflict.txt")
+        with open(conflict, "w") as fh:
+            fh.write("base\n")
+        git_cmd("add", ".", cwd=d)
+        git_cmd("commit", "-qm", "base", cwd=d)
+        git_cmd("checkout", "-q", "-b", "side", cwd=d)
+        with open(conflict, "w") as fh:
+            fh.write("side\n")
+        git_cmd("commit", "-qam", "side", cwd=d)
+        git_cmd("checkout", "-q", "main", cwd=d)
+        with open(conflict, "w") as fh:
+            fh.write("main\n")
+        git_cmd("commit", "-qam", "main", cwd=d)
+        with open(conflict, "w") as fh:
+            fh.write("autostash only")
+        rebase = subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t",
+             "rebase", "--autostash", "side"],
+            cwd=d, capture_output=True, text=True,
+            env=dict(os.environ, GIT_EDITOR="true"), timeout=120)
+        self.assertNotEqual(rebase.returncode, 0, rebase.stderr + rebase.stdout)
+        with open(os.path.join(d, ".git", "rebase-merge", "autostash")) as fh:
+            sha = fh.read().strip()
+        self.assertTrue(sha)
+
+        r = self.run_janitor()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertFalse(os.path.exists(d))
+        restored = os.path.join(self.e.td.name, "restored-autostash")
+        restore_one_tar(self.e.home, restored)
+        out = subprocess.check_output(
+            ["git", "-C", restored, "cat-file", "-p", "%s:conflict.txt" % sha],
+            timeout=120)
+        self.assertEqual(out, b"autostash only")
+
+    def test_a_detached_commit_only_the_reflog_names_is_saved(self):
+        d = self.target("ask7790-detached")
+        git_cmd("init", "-q", "-b", "main", cwd=d)
+        with open(os.path.join(d, "base.txt"), "w") as fh:
+            fh.write("base")
+        git_cmd("add", ".", cwd=d)
+        git_cmd("commit", "-qm", "base", cwd=d)
+        git_cmd("checkout", "-q", "--detach", cwd=d)
+        with open(os.path.join(d, "detached.txt"), "w") as fh:
+            fh.write("only the reflog names this commit")
+        git_cmd("add", ".", cwd=d)
+        git_cmd("commit", "-qm", "detached", cwd=d)
+        sha = subprocess.check_output(["git", "-C", d, "rev-parse", "HEAD"],
+                                      text=True).strip()
+        git_cmd("checkout", "-q", "main", cwd=d)
+        self.assertNotIn(sha, subprocess.check_output(
+            ["git", "-C", d, "rev-list", "--all"], text=True))
+
+        r = self.run_janitor()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertFalse(os.path.exists(d))
+        restored = os.path.join(self.e.td.name, "restored-detached")
+        restore_one_tar(self.e.home, restored)
+        out = subprocess.check_output(
+            ["git", "-C", restored, "cat-file", "-t", sha], text=True, timeout=120)
+        self.assertEqual(out.strip(), "commit")
+
+    def test_a_carriage_return_in_a_file_name_is_saved(self):
+        d = self.target("ask7790-carriage-return")
+        name = "odd\rname.txt"
+        with open(os.path.join(d, name), "wb") as fh:
+            fh.write(b"carriage return")
+        r = self.run_janitor()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertFalse(os.path.exists(d))
+        self.assertEqual(read_salvage(self.e.home)[name], b"carriage return")
+
+    def test_an_unlink_failure_after_the_tar_leaves_it_readable(self):
+        d = self.target("ask7790-unlink-failure")
+        with open(os.path.join(d, "f.txt"), "wb") as fh:
+            fh.write(b"saved before the unlink fails")
+        module = _load("janitor_unlink_after_tar", SCRIPT)
+        rule = [r for r in module.RULES if r.name == "systmp-ticket-scratch"][0]
+        with mock.patch.dict(os.environ, janitor_env(self.e)):
+            ctx = module.Ctx("apply", [rule])
+            seen, save = module.prove(ctx, d)
+            with mock.patch.object(module.os, "unlink",
+                                   side_effect=OSError("injected unlink failure")):
+                with self.assertRaises(OSError):
+                    module.save_and_delete(ctx, rule, d, seen, save)
+        tars = sorted(glob.glob(os.path.join(
+            self.e.home, ".local", "state", "kipi", "worktree-salvage", "*.tar.gz")))
+        self.assertEqual(len(tars), 1)
+        self.assertEqual(module._tar_readback(tars[0]), save)
+        self.assertTrue(os.path.isdir(d))
+
 
 if __name__ == "__main__":
     unittest.main()
