@@ -104,6 +104,7 @@ OpenCode VACUUM), the OpenCode db is read under JANITOR_HOME (ASK-7844), JANITOR
 or null for an unreadable process table), JANITOR_APPS (where installed apps live). Tests: test_disk_janitor_reclaim.py. JANITOR_NO_UV=1 skips `uv cache prune` (tests set it).
 """
 import argparse
+import copy
 import errno
 import fcntl
 import fnmatch
@@ -1863,10 +1864,32 @@ def save_and_delete(ctx, rule, top, seen, save, names=None, own_tree=False):
     delete_proven(top, seen)
 
 
+def _set_aside(linked, st, value):
+    """True when this file has a second name, so its dates may be another folder's work.
+
+    Two packs in an idle folder were hard links to the packs of a main repo, and git there
+    renewed their dates every few minutes: 0.75 GB stayed for days (ASK-7790, 2026-12-23).
+
+    An inode has one set of dates and bytes. Judge it once, and only when every name is here."""
+    if stat.S_ISDIR(st.st_mode) or st.st_nlink < 2:
+        return False
+    entry = linked.setdefault((st.st_dev, st.st_ino), [st.st_nlink, 0, value])
+    entry[1] += 1
+    return True
+
+
+def _all_names_here(linked):
+    """What _set_aside kept, of the files whose every name was met in this walk.
+
+    A missing name means another folder can still use the inode, so this walk must not count it."""
+    return [value for nlink, met, value in linked.values() if met >= nlink]
+
+
 def _written_after(ctx, path, marker, stamp_ns):
     """The first entry under path, folders aside, that changed after the marker, or None.
     A folder that cannot be opened is the proof's to judge: a refusal here kept every
     marked folder with a test's locked fixture in it."""
+    linked = {}
     for root, dirs, files in os.walk(path, followlinks=False):
         for name in dirs + files:
             full = os.path.join(root, name)
@@ -1874,9 +1897,16 @@ def _written_after(ctx, path, marker, stamp_ns):
                 st = os.lstat(full)
             except OSError:
                 continue
-            if full != marker and not stat.S_ISDIR(st.st_mode) and _ctime_ns(ctx, full, st) > stamp_ns:
-                return os.path.relpath(full, path)
-    return None
+            if full == marker:
+                continue
+            value = None
+            if not stat.S_ISDIR(st.st_mode) and _ctime_ns(ctx, full, st) > stamp_ns:
+                value = os.path.relpath(full, path)
+            if _set_aside(linked, st, value):
+                continue
+            if value is not None:
+                return value
+    return next((value for value in _all_names_here(linked) if value is not None), None)
 
 
 def released_scratch_gate(ctx, path):
@@ -1933,21 +1963,29 @@ def last_change(ctx, path):
 
     A file counts by ctime: an mtime can be set to the year 2255. A folder counts by the
     older of the two, so a chmod or a rename of it is not work (item 47)."""
-    def stamp(full):
-        try:
-            st = os.lstat(full)
-        except OSError:
-            return 0.0
+    def stamp(full, st):
         return (min(st.st_mtime_ns, st.st_ctime_ns) if stat.S_ISDIR(st.st_mode)
                 else _ctime_ns(ctx, full, st)) / 1e9
     recent = ctx.now - SCRATCH_IDLE_HOURS * 3600
-    newest = stamp(path)
+    try:
+        newest = stamp(path, os.lstat(path))
+    except OSError:
+        newest = 0.0
+    linked = {}
     for root, dirs, files in os.walk(path, followlinks=False):
         for name in dirs + files:
-            newest = max(newest, stamp(os.path.join(root, name)))
+            full = os.path.join(root, name)
+            try:
+                st = os.lstat(full)
+            except OSError:
+                st = None
+            value = 0.0 if st is None else stamp(full, st)
+            if st is not None and _set_aside(linked, st, value):
+                continue
+            newest = max(newest, value)
             if newest > recent:
                 return newest
-    return newest
+    return max([newest] + _all_names_here(linked))
 
 
 RULES = [
@@ -2432,13 +2470,19 @@ def tree_bytes(path):
     if not os.path.isdir(path) or os.path.islink(path):
         return st.st_blocks * 512
     total = 0
+    linked = {}
     for root, dirs, files in os.walk(path, followlinks=False):
         for name in files:
+            full = os.path.join(root, name)
             try:
-                total += os.lstat(os.path.join(root, name)).st_blocks * 512
+                st = os.lstat(full)
             except OSError:
-                pass
-    return total
+                continue
+            value = st.st_blocks * 512
+            if _set_aside(linked, st, value):
+                continue
+            total += value
+    return total + sum(_all_names_here(linked))
 
 
 IGNORED_REGENERABLE = re.compile(r"(^|/)(__pycache__/|\.pytest_cache/|[^/]*\.pyc$)")
@@ -2630,6 +2674,10 @@ def consider(ctx, rule, parent, path):
                                             archived=archived or (), made=made)
         except Kept as kept:
             _log_kept(ctx, rule, path, kept)
+            # Not for the PROVEN_IF_GIT rules, which prove nothing in a part without git, nor
+            # for an archived tree, whose record names the whole tree.
+            if kept.tag == "skip-secret" and rule.proven is True and rule.archived is None:
+                take_parts(ctx, rule, path)
             return "skip"
         save_bytes = sum(seen[rel].st_size for rel in save)
     nbytes = tree_bytes(path)
@@ -2727,6 +2775,37 @@ def expand_parents(ctx, rule):
                 continue
             out.append(p)
     return out
+
+
+def take_parts(ctx, rule, path):
+    """path may go and stays only for a secret file in it: offer each folder in it alone.
+
+    One .env in a test box kept 2.5 GB, and eight such folders 4 GB (ASK-7790, 2026-12-23).
+    The secret file and the folders above it stay where they are, and nothing opens it.
+    Each part goes through consider(), so it has its own age, live check, proof and save.
+
+    released_scratch_gate and session_ended_gate are asked about path again: a command that
+    names the folder above uses this part too. new_copy_gate is not: it reads the ctime of
+    path, and each delete renews that. session_ended_gate is not asked about sub, because it
+    takes the session's name from the folder above."""
+    try:
+        children = sorted(os.listdir(path))
+    except OSError:
+        return
+    own = getattr(rule, "own_gate", rule.gate)
+
+    def gate(ctx, sub):
+        if own is released_scratch_gate or own is session_ended_gate:
+            verdict = rule.gate(ctx, path)
+            if verdict is not None:
+                return verdict
+        return None if own is None or own is session_ended_gate else own(ctx, sub)
+
+    part = copy.copy(rule)
+    part.kind, part.match = "dir", re.compile("")
+    part.own_gate, part.gate = own, gate
+    for name in children:
+        consider(ctx, part, path, os.path.join(path, name))
 
 
 def needs_census(ctx, rule):

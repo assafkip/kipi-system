@@ -2390,8 +2390,8 @@ class LayoutsTheProofCovers(unittest.TestCase):
         self.assertTrue(os.path.isdir(d))
 
 
-class IdleLanes(unittest.TestCase):
-    """Part three: idle lanes, what is saved from them, and OpenCode output."""
+class LaneCase(unittest.TestCase):
+    """A scratchpad of an open session, with the switch on. Holds no test."""
 
     OTHER_SHORT = "%012d" % os.getpid()
 
@@ -2451,6 +2451,10 @@ class IdleLanes(unittest.TestCase):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                 rc = module.main(["--apply", "--rules", rule, "--json", "--floor-gb", "5"])
         return rc, out.getvalue()
+
+
+class IdleLanes(LaneCase):
+    """Part three: idle lanes, what is saved from them, and OpenCode output."""
 
     def test_an_open_sessions_idle_lane_goes_and_a_loose_file_stays(self):
         self.register()
@@ -2829,6 +2833,140 @@ class IdleLanes(unittest.TestCase):
         self.assertTrue(os.path.exists(live))
         self.assertTrue(os.path.exists(notes))
         self.assertEqual(json.loads(out)["rules"]["opencode-tool-output"]["delete"], 2)
+
+
+class PartsBesideASecret(LaneCase):
+    """One .env in a test box kept 2.5 GB, eight such folders 4 GB (2026-12-23). The secret
+    file and the folders above it stay, the folders beside it go one at a time."""
+
+    STAY = ["box/home/.env", "box/loose.txt", "top.txt"]
+
+    def lane_with_secret(self, top):
+        for rel, data in (("top.txt", b"loose"), ("big/f.txt", b"beside it"),
+                          ("box/loose.txt", b"loose too"), ("box/out/r.txt", b"deeper"),
+                          ("box/home/.env", b"not a real secret")):
+            self.write(os.path.join(top, rel), data)
+        return top
+
+    def left(self, top):
+        return sorted(os.path.relpath(os.path.join(r, n), top)
+                      for r, _, names in os.walk(top) for n in names)
+
+    def test_the_folders_beside_a_secret_go_and_are_saved(self):
+        lane = self.lane_with_secret(self.lane("withsecret"))
+        env = os.path.join(lane, "box", "home", ".env")
+        before = os.lstat(env)
+        rc, out = self.run_rule(self.module("parts"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.left(lane), self.STAY, log_text(self.e.home))
+        self.assertFalse(os.path.exists(os.path.join(lane, "big")))
+        after = os.lstat(env)
+        self.assertEqual((before.st_ino, before.st_mtime_ns, before.st_ctime_ns, before.st_mode),
+                         (after.st_ino, after.st_mtime_ns, after.st_ctime_ns, after.st_mode))
+        saved = read_salvage(self.e.home)
+        self.assertEqual((saved["f.txt"], saved["r.txt"]), (b"beside it", b"deeper"))
+        self.assertNotIn(b"not a real secret", saved.values())
+        # The next run finds only what stays, and takes nothing more.
+        rc, out = self.run_rule(self.module("parts"), ahead_h=9)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.left(lane), self.STAY)
+
+    def test_a_command_that_starts_in_the_folder_above_keeps_the_parts(self):
+        lane = self.lane_with_secret(self.lane("busyabove"))
+        module = self.module("above")
+        looks = []
+
+        def liveness(ctx):
+            looks.append(1)
+            return set(), "" if len(looks) == 1 else "python3 %s/run.py" % lane
+        with mock.patch.object(module.Ctx, "session_liveness", liveness):
+            rc, out = self.run_rule(module)
+        self.assertEqual(rc, 0, out)
+        self.assertGreater(len(looks), 1)
+        self.assertEqual(len(self.left(lane)), 5, log_text(self.e.home))
+
+    def test_every_part_of_a_ticket_folder_goes_in_one_run(self):
+        top = self.lane_with_secret(os.path.join(self.e.systmp, "ask7790-parts"))
+        self.write(os.path.join(top, "more", "m.txt"), b"third")
+        rc, out = self.run_rule(self.module("ticket"), rule="systmp-ticket-scratch", ahead_h=30)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.left(top), self.STAY, log_text(self.e.home))
+
+    def test_an_ended_sessions_folder_keeps_only_its_secret(self):
+        pad = os.path.join(self.e.claude, "s", self.OTHER_SHORT, "scratchpad")
+        self.lane_with_secret(pad)
+        rc, out = self.run_rule(self.module("ended"), rule="claude-session-scratch", ahead_h=12)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.left(pad), self.STAY, log_text(self.e.home))
+
+    def test_a_rule_that_proves_only_git_takes_no_parts(self):
+        """Its plain folders go without a proof, so a part would take a secret along."""
+        top = self.lane_with_secret(os.path.join(self.e.T, "tmpabcdefgh"))
+        self.repo(top, "repo", files={"a.txt": b"a"})
+        before = self.left(top)
+        rc, out = self.run_rule(self.module("ifgit"), rule="tmp-mkdtemp", ahead_h=72)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.left(top), before)
+        self.assertIn("skip-secret", log_text(self.e.home))
+
+
+class NamesOutside(LaneCase):
+    """Two packs in an idle folder were hard links to a main repo's packs. Git there renewed
+    their dates every few minutes and 0.75 GB stayed for days (2026-12-23)."""
+
+    def linked(self, name, other):
+        """A lane with a file that has a second name at `other`."""
+        lane = self.lane(name)
+        self.write(os.path.join(lane, "own.txt"), b"x")
+        self.write(os.path.join(lane, "p.pack"), b"pack")
+        os.makedirs(os.path.dirname(other), exist_ok=True)
+        os.link(os.path.join(lane, "p.pack"), other)
+        return lane
+
+    def renew(self, path):
+        start = time.time()
+        time.sleep(2)
+        os.utime(path)
+        return start
+
+    def test_work_in_another_folder_does_not_keep_an_idle_lane(self):
+        outside = os.path.join(self.e.home, "elsewhere", "p.pack")
+        for name, other, goes in (("out", outside, True),
+                                  ("in", os.path.join(self.pad, "in", "sub", "q.pack"), False)):
+            with self.subTest(name=name):
+                lane = self.linked(name, other)
+                start = self.renew(other)
+                rc, out = self.run_rule(self.module("names"), now=start + 3 * 3600 + 1)
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(not os.path.exists(lane), goes, log_text(self.e.home))
+        with open(outside, "rb") as fh:
+            self.assertEqual(fh.read(), b"pack")
+
+    def test_work_in_another_folder_does_not_void_the_marker(self):
+        for name, other, goes in (
+                ("mout", os.path.join(self.e.home, "elsewhere", "m.pack"), True),
+                ("min", os.path.join(self.pad, "min", "sub", "q.pack"), False)):
+            with self.subTest(name=name):
+                lane = self.linked(name, other)
+                self.write(os.path.join(lane, ".scratch-released"), b"")
+                self.renew(other)
+                rc, out = self.run_rule(self.module("marker"), ahead_h=1)
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(not os.path.exists(lane), goes, log_text(self.e.home))
+
+    def test_a_file_with_a_name_outside_counts_as_nothing_freed(self):
+        module = self.module("freed")
+        lane = self.lane("freed")
+        self.write(os.path.join(lane, "own"), b"o" * 100000)
+        own = module.tree_bytes(lane)
+        self.assertGreaterEqual(own, 100000)
+        self.write(os.path.join(self.pad, "beside"), b"b" * 300000)
+        os.link(os.path.join(self.pad, "beside"), os.path.join(lane, "b"))
+        self.assertEqual(module.tree_bytes(lane), own)
+        self.write(os.path.join(lane, "twice"), b"t" * 100000)
+        once = module.tree_bytes(lane)
+        os.link(os.path.join(lane, "twice"), os.path.join(lane, "twice2"))
+        self.assertEqual(module.tree_bytes(lane), once)
 
 
 if __name__ == "__main__":
