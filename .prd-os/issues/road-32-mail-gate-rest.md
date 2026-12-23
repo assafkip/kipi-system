@@ -20,12 +20,13 @@ required_checks:
   - python3 -m pytest -q q-consult/pipeline/tests/test_exit_matcher_widened.py
   - python3 -m pytest -q q-consult/pipeline/tests/test_mail_to_self_no_receipt_ask_6991.py
   - python3 -m pytest -q q-consult/pipeline/tests/test_gmail_accounts_gated_ask_6991.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-32-mail-gate-rest.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q automation/test_sent_mail_audit.py"
 gate_lifecycle: regression
 deliverables_count: 4
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-32 at=2026-12-23T07:07:34Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-32 at=2026-12-23T11:58:48Z -->
 
 # What is left of the mail gate: every mailbox is audited, and every sending tool meets the gate
 
@@ -53,7 +54,7 @@ Founder, voice, 2026-12-22 6:35 PM Pacific, verbatim: "ensure in code that email
 
 ### Who applies the settings
 
-The entry changes his security settings, so an agent does not apply it. The proposal and one command are ready for him. The audit prints "settings entry missing" each day until it is there, so it cannot be forgotten. The code half closes as BUILT, and the issue closes at VERIFIED after the entry is live.
+The entry changes his security settings, so an agent does not apply it. The proposal and one command are ready for him. The audit prints "settings entry missing" each day until it is there, so it cannot be forgotten. The spec closes at BUILT, and the ticket closes after the entry is live.
 
 This one is built in the consulting repository. Its paths are that repository's paths. The runner is told that repository when it is opened. No client name and none of his addresses go in this spec.
 
@@ -63,7 +64,7 @@ RUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.kipi
 
 Linear ticket: ASK-6991. Size: medium.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 
