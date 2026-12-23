@@ -685,6 +685,86 @@ def case_decisions() -> None:
         td.cleanup()
 
 
+def _merged_read_world(td: str, fault: bool) -> dict:
+    env = make_world(Path(td))
+    env["CAP_TEST_NO_REWORK"] = "1"
+    issue, pr, branch = "ASK-1", 10, "sana/ask-1"
+    old_head, head = "a" * 40, "c" * 40
+    names = {1: "rca", 2: "runner", 3: "rescope", 4: "finish"}
+    history = [{"rung": r, "name": names[r],
+                "at": f"2026-11-0{3 + r}T00:00:00+00:00", "sigs": [], "rca": "x",
+                "new_pr": "", "head": old_head, "pr": pr, "branch": branch}
+               for r in range(1, 5)]
+    world(env, **{"o/r": [{"number": pr, "headRefName": branch, "headRefOid": head,
+                           "title": "fix (ASK-1)", "baseRefName": "main", "url": "u/10",
+                           "state": "OPEN"}],
+                   "branches": {branch: 2}, "branch_heads": {branch: head},
+                   "merged": {"o/r": [{"number": 9, "title": "x (ASK-1)",
+                                       "headRefName": "sana/ask-1-b",
+                                       "mergedAt": "2026-11-08T12:00:00Z"}]},
+                   "fable": {issue: [CLOSE_ANSWER]}})
+    Path(env["CAP_LADDER_STATE"]).parent.mkdir(parents=True, exist_ok=True)
+    Path(env["CAP_LADDER_STATE"]).write_text(json.dumps({issue: {
+        "rung": 4, "history": history, "handled_head": old_head,
+        "last_at": "2026-11-07T00:00:00+00:00"}}))
+    led(env, "record-capout", issue, "capped")
+    if fault:
+        gh = Path(env["W"]) / "bin/gh"
+        text = gh.read_text()
+        old = 'if a[:2] == ["pr", "list"] and "merged" in a:\n'
+        new = old + '    sys.stderr.write("HTTP 403: API rate limit exceeded\\n"); sys.exit(1)\n'
+        assert old in text
+        gh.write_text(text.replace(old, new, 1))
+    return env
+
+
+def case_merged_read_fault() -> None:
+    """A failed merged-PR read waits; it is not an empty merge history."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _merged_read_world(td, fault=True)
+        rc, out = ladder_rc(env, "--apply")
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get("ASK-1") or {}
+        rows = _report(env)
+        wait = "the merged PRs for ASK-1 could not be read"
+        check("merged read fault: the PR stays open, no rung and no model call",
+              rc == 0 and _pr_state(env) == "OPEN" and len(row.get("history") or []) == 4
+              and not log(env, "fable")
+              and not any(c[:2] == ["pr", "close"] for c in log(env, "gh")), (rc, out, row))
+        check("merged read fault: the report row names the unread merged list",
+              wait in out and any(r.get("waiting_on") == wait for r in rows), (out, rows))
+        with tempfile.TemporaryDirectory() as dry_td:
+            env = _merged_read_world(dry_td, fault=True)
+            dry = ladder(env)
+            check("merged read fault: a dry run prints the same wait",
+                  wait in dry, dry)
+    with tempfile.TemporaryDirectory() as td:
+        env = _merged_read_world(td, fault=False)
+        rc, out = ladder_rc(env, "--apply")
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get("ASK-1") or {}
+        wait = "the merged PRs for ASK-1 could not be read"
+        check("merged read ok: the merge still resets the branch count to rung 1",
+              rc == 0 and (row.get("history") or [{}])[-1].get("rung") == 1
+              and _pr_state(env) == "OPEN" and wait not in out, (rc, out, row))
+
+    spec = importlib.util.spec_from_file_location("cap_ladder_last_merge", LADDER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    original = mod.run
+    try:
+        for label, rc, out in (("gh failure", 1, ""), ("empty body", 0, ""),
+                               ("bad json", 0, "not json"),
+                               ("not a list", 0, '{"number": 1}'),
+                               ("non-object rows", 0, "[1]")):
+            mod.run = lambda argv, rc=rc, out=out: (rc, out)
+            check(f"last_merge: {label} is unreadable, not an empty merge history",
+                  mod.last_merge("o/r", "ASK-1") is None, (rc, out))
+        mod.run = lambda argv: (0, "[]")
+        check("last_merge: an empty list still means nothing merged",
+              mod.last_merge("o/r", "ASK-1") == "", "[]")
+    finally:
+        mod.run = original
+
+
 def case_events() -> None:
     for name, poke in (
             ("(a) the blocker ticket closed", lambda e: edit_ticket(e, "ASK-50", state_type="completed")),
@@ -1963,9 +2043,10 @@ def main() -> int:
     if not LADDER.exists():
         check("cap-ladder.py exists", False, f"no {LADDER}: every cap still ends in a page and a park")
     else:
-        cases = [case_rungs, case_decisions, case_events, case_edges, case_owns, case_review_fixes,
-                 case_review_round2, case_ask_lifecycle, case_pytest_refusal, case_review_687,
-                 case_mutant, case_lane_marker, case_founder_asks_reach_chief] + cases
+        cases = [case_rungs, case_decisions, case_merged_read_fault, case_events, case_edges,
+                 case_owns, case_review_fixes, case_review_round2, case_ask_lifecycle,
+                 case_pytest_refusal, case_review_687, case_mutant, case_lane_marker,
+                 case_founder_asks_reach_chief] + cases
     # case_step0 runs from test_cap_ladder_step0.py, its own manifest entry: here it
     # was the longest case and pushed this file past its bound (PR #910 round 1).
     # list() re-raises any exception a case threw, so a crash still fails the file.

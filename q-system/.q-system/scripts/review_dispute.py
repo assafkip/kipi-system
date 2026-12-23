@@ -17,6 +17,7 @@ This script writes no verdict, status or ticket.
 from __future__ import annotations
 
 import argparse
+import ast
 import importlib.util
 import json
 import os
@@ -127,6 +128,28 @@ def _cannot_run(rc: int, timed_out: bool) -> str:
     return f"exit {rc}"
 
 
+def _break_syntax_problem(path: str, rel: str) -> str:
+    """Why the applied break cannot be run, or "" for a parseable file."""
+    if rel.endswith(".py"):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                ast.parse(fh.read(), filename=rel)
+        except SyntaxError as exc:
+            return f"the break leaves {rel} with invalid Python syntax: {exc.msg}"
+        except (OSError, ValueError) as exc:
+            return f"the break in {rel} could not be parsed: {exc}"
+    elif rel.endswith(".sh"):
+        try:
+            proc = subprocess.run(["bash", "-n", path], capture_output=True,
+                                  text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return f"bash -n could not check {rel}: {exc}"
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()[:160]
+            return f"bash -n refuses the broken shell file {rel}: {detail}"
+    return ""
+
+
 def _settle_one(claim: dict, worktree: str, tmp: str, reviews: str,
                 slug: str, pr: str, review: str, head: str) -> dict:
     if not isinstance(claim, dict):
@@ -175,9 +198,12 @@ def _settle_one(claim: dict, worktree: str, tmp: str, reviews: str,
     rc, timed_out, _out = _run_test(command, worktree, env)
     if timed_out or rc in CANNOT_RUN:
         return _result(finding, "unsettled", f"the test cannot run: {_cannot_run(rc, timed_out)}")
-    if rc != 0:
+    if rc == 1:
         return _result(finding, "true",
                        f"the test failed without the break (exit {rc}); the finding stays")
+    if rc != 0:
+        return _result(finding, "unsettled",
+                       f"the test cannot run: {_cannot_run(rc, timed_out)}")
     target = os.path.join(worktree, break_file)
     try:
         with open(target, encoding="utf-8", errors="replace") as fh:
@@ -192,12 +218,18 @@ def _settle_one(claim: dict, worktree: str, tmp: str, reviews: str,
             fh.write(text.replace(anchor, replacement, 1))
     except OSError as exc:
         return _result(finding, "unsettled", f"the break could not be applied: {exc}")
+    problem = _break_syntax_problem(target, break_file)
+    if problem:
+        return _result(finding, "unsettled", problem)
     rc, timed_out, _out = _run_test(command, worktree, env)
     if timed_out or rc in CANNOT_RUN:
         return _result(finding, "unsettled",
                        f"the test cannot run after the break: {_cannot_run(rc, timed_out)}")
     if rc == 0:
         return _result(finding, "unsettled", "the test stayed green with the break")
+    if rc != 1:
+        return _result(finding, "unsettled",
+                       f"the test exited {rc} with the break; only exit 1 is red")
     evidence = json.dumps({"test": command, "without_break": 0, "with_break": rc},
                           sort_keys=True)[:300]
     try:

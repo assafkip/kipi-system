@@ -20,6 +20,7 @@ import sys
 import os
 import subprocess
 import tempfile
+import datetime as dt
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -360,6 +361,54 @@ def case_finish_branch_needs_an_open_pr() -> None:
                 run("open", with_state=False) == "", "a missing state file named a branch")
 
 
+def case_two_unusable_answers_hold_their_head() -> None:
+    """NONE stamps the current head, so the same head is not asked again for 20 h."""
+    issue, pr, branch = "ASK-1", 10, "sana/ask-1"
+    old_head, head = "a" * 40, "c" * 40
+    with tempfile.TemporaryDirectory() as td:
+        env = T.make_world(Path(td))
+        _reviewer(env, Path(td))
+        _ticket(env, issue)
+        T.world(env, **{"o/r": [{"number": pr, "headRefName": branch, "headRefOid": head,
+                                 "title": f"work ({issue})", "baseRefName": "main",
+                                 "url": f"https://github.com/o/r/pull/{pr}", "state": "OPEN"}],
+                        "branches": {branch: 2}, "branch_heads": {branch: head}})
+        hist = [{"rung": r, "name": {1: "rca", 2: "runner", 3: "rescope", 4: "finish"}[r],
+                 "at": f"2026-11-0{3 + r}T00:00:00+00:00", "sigs": [], "rca": "x",
+                 "new_pr": "", "head": old_head, "pr": pr, "branch": branch}
+                for r in range(1, 5)]
+        Path(env["CAP_LADDER_STATE"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(env["CAP_LADDER_STATE"]).write_text(json.dumps({issue: {
+            "rung": 4, "history": hist, "handled_head": old_head,
+            "last_at": "2026-11-08T00:00:00+00:00", "handled": ["reviewcap:o/r#10"]}}))
+        (Path(env["CAP_LADDER_REVIEWS"]) / "o_r__pr-10.verdict.json").write_text(json.dumps({
+            "pr": pr, "verdict": "REQUEST CHANGES", "usable": True, "round": 3,
+            "usable_round": 3, "head_sha": head}))
+        start = dt.datetime(2026, 11, 9, 4, 40, tzinfo=dt.timezone.utc)
+        for hours in (0, 2, 4, 6):
+            env["CAP_LADDER_NOW"] = (start + dt.timedelta(hours=hours)).isoformat()
+            out = T.ladder(env, "--apply")
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())[issue]
+        calls = len(T.log(env, "fable"))
+        T.check("two unusable answers: +0h, +2h, +4h, +6h make 2 model calls, not 8",
+                calls == 2, (calls, out, T.log(env, "fable")))
+        T.check("two unusable answers: the row records the current head and stays open",
+                row.get("handled_head") == head and (row.get("decision") or {}).get("kind") == "NONE"
+                and not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh")), row)
+        new_head = "d" * 40
+        T.world(env, **{"o/r": [dict(next(p for p in json.loads(
+            (Path(env["W"]) / "gh-world.json").read_text())["o/r"]
+            if int(p["number"]) == pr), headRefOid=new_head)]})
+        (Path(env["CAP_LADDER_REVIEWS"]) / "o_r__pr-10.verdict.json").write_text(json.dumps({
+            "pr": pr, "verdict": "REQUEST CHANGES", "usable": True, "round": 3,
+            "usable_round": 3, "head_sha": new_head}))
+        env["CAP_LADDER_NOW"] = (start + dt.timedelta(hours=8)).isoformat()
+        out = T.ladder(env, "--apply")
+        calls = len(T.log(env, "fable"))
+        T.check("two unusable answers: a new head is asked again",
+                calls == 4, (calls, out, T.log(env, "fable")))
+
+
 def main() -> int:
     print("test_cap_ladder_cap_rate.py")
     if not T.LADDER.exists():
@@ -370,6 +419,7 @@ def main() -> int:
     case_closing_rung()
     case_finish_suffix_lane()
     case_finish_branch_needs_an_open_pr()
+    case_two_unusable_answers_hold_their_head()
     print(f"\n{'FAIL' if T.FAILS else 'PASS'}: {len(T.FAILS)} failed")
     return 1 if T.FAILS else 0
 

@@ -1072,6 +1072,110 @@ def _settle_claims(repo: Path, reviews: Path, review: Path, head: str,
     return _settle_direct(repo, reviews, claim)
 
 
+def case_dispute_exit_code_contract() -> None:
+    """Only exit 1 is red. An unrunnable test, or a break that cannot parse, settles nothing."""
+    finding = "major|app.py|1|synthetic exit-code finding"
+    py_app = {"app.py": "def div(a, b):\n    return a / b\n"}
+    pytest_files = {"tests/test_d.py": "import app\ndef test_import():\n    assert app\n"}
+    pytest_cmd = ("python3 -m pytest -q -p no:cacheprovider tests/test_d.py "
+                  "--rootdir . -o pythonpath=.")
+
+    with tempfile.TemporaryDirectory() as td:
+        repo, head, reviews, review = _direct_claim_world(td, [finding], tracked=py_app)
+        claim = _claim(finding, pytest_cmd, replacement="    return ((",
+                       test_files=pytest_files, break_file="app.py",
+                       anchor="    return a / b")
+        got = _settle_claims(repo, reviews, review, head, [claim])
+        result = got["results"][0]
+        T.check("dispute rc contract: a pytest collection error settles nothing",
+                result["outcome"] == "unsettled" and "syntax" in result["why"], result)
+        T.check("dispute rc contract: the collection-error worktree is removed",
+                _only_worktree(repo), _worktrees(repo))
+
+    with tempfile.TemporaryDirectory() as td:
+        repo, head, reviews, review = _direct_claim_world(td, [finding], tracked=py_app)
+        claim = _claim(finding, pytest_cmd, replacement="    return a * b",
+                       test_files=pytest_files, break_file="app.py",
+                       anchor="    return a / b")
+        got = _settle_claims(repo, reviews, review, head, [claim])
+        result = got["results"][0]
+        T.check("dispute rc contract: a break that still parses and stays green settles nothing",
+                result["outcome"] == "unsettled" and "stayed green" in result["why"], result)
+
+    with tempfile.TemporaryDirectory() as td:
+        tracked = {"app.txt": "good\n", "code.txt": "x\n"}
+        probe = "#!/bin/sh\nif grep -q '^bad$' app.txt; then exit 2; fi\nexit 0\n"
+        repo, head, reviews, review = _direct_claim_world(td, [finding], tracked=tracked)
+        claim = _claim(finding, "sh probe.sh", replacement="bad",
+                       test_files={"probe.sh": probe}, break_file="app.txt", anchor="good")
+        got = _settle_claims(repo, reviews, review, head, [claim])
+        result = got["results"][0]
+        T.check("dispute rc contract: exit 2 with a parseable break settles nothing",
+                result["outcome"] == "unsettled" and "exited 2" in result["why"], result)
+
+    with tempfile.TemporaryDirectory() as td:
+        repo, head, reviews, review = _direct_claim_world(td, [finding], tracked=py_app)
+        claim = _claim(finding, "python3 -m pytest -q tests/missing.py",
+                       replacement="    return a * b", test_files=pytest_files,
+                       break_file="app.py", anchor="    return a / b")
+        got = _settle_claims(repo, reviews, review, head, [claim])
+        result = got["results"][0]
+        T.check("dispute rc contract: a pytest usage error without the break settles nothing",
+                result["outcome"] == "unsettled" and "exit 4" in result["why"], result)
+        T.check("dispute rc contract: the usage-error worktree is removed",
+                _only_worktree(repo), _worktrees(repo))
+
+    with tempfile.TemporaryDirectory() as td:
+        runs = Path(td) / "plain-runs.log"
+        tracked = {"app.py": "VALUE = 1\n"}
+        plain = ("from pathlib import Path\n"
+                 f"Path({str(runs)!r}).open('a').write('run\\n')\n"
+                 "import app\n"
+                 "assert app.VALUE == 1\n")
+        repo, head, reviews, review = _direct_claim_world(td, [finding], tracked=tracked)
+        claim = _claim(finding, "python3 plain_check.py", replacement="VALUE = (\n",
+                       test_files={"plain_check.py": plain}, break_file="app.py",
+                       anchor="VALUE = 1")
+        got = _settle_claims(repo, reviews, review, head, [claim])
+        result = got["results"][0]
+        T.check("dispute rc contract: an unparsable Python break is unsettled",
+                result["outcome"] == "unsettled" and "syntax" in result["why"], result)
+        T.check("dispute rc contract: the plain Python test is not run after its break",
+                runs.is_file() and len(runs.read_text().splitlines()) == 1,
+                runs.read_text() if runs.is_file() else "missing")
+        T.check("dispute rc contract: the plain Python worktree is removed",
+                _only_worktree(repo), _worktrees(repo))
+
+    with tempfile.TemporaryDirectory() as td:
+        runs = Path(td) / "shell-runs.log"
+        tracked = {"probe.sh": f"#!/bin/sh\nprintf 'run\\n' >> '{runs}'\nexit 0\n"}
+        repo, head, reviews, review = _direct_claim_world(td, [finding], tracked=tracked)
+        claim = _claim(finding, "sh probe.sh", replacement="if (", break_file="probe.sh",
+                       anchor="exit 0")
+        got = _settle_claims(repo, reviews, review, head, [claim])
+        result = got["results"][0]
+        T.check("dispute rc contract: a shell break refused by bash -n is unsettled",
+                result["outcome"] == "unsettled" and "bash -n" in result["why"], result)
+        T.check("dispute rc contract: the shell test is not run after its break",
+                runs.is_file() and len(runs.read_text().splitlines()) == 1,
+                runs.read_text() if runs.is_file() else "missing")
+
+    with tempfile.TemporaryDirectory() as td:
+        env, repo, head, review = _dispute_world(td, [finding])
+        test_files = {"test_dispute.sh": "#!/bin/sh\ngrep -q '^good$' app.txt\n"}
+        claim = _write_dispute(Path(env["CAP_LADDER_REVIEWS"]), "o/r", 1479, head,
+                               "ASK-7789", review,
+                               [_claim(finding, "sh test_dispute.sh", test_files=test_files)])
+        got = _settle_direct(repo, Path(env["CAP_LADDER_REVIEWS"]), claim)
+        result = got["results"][0]
+        T.check("dispute rc contract: exit 1 with the break still strikes",
+                result["outcome"] == "false" and "then 1" in result["why"]
+                and len([r for r in _work_rounds(env) if r.get("struck")]) == 1,
+                (result, _work_rounds(env)))
+        T.check("dispute rc contract: the strike worktree is removed",
+                _only_worktree(repo), _worktrees(repo))
+
+
 def case_dispute_fresh_worktree_per_claim() -> None:
     """One claim's break and test files never sit in the next claim's tree."""
     first = "major|app.txt|1|synthetic first finding"
@@ -1234,6 +1338,73 @@ def case_judge_waits_for_a_counted_round() -> None:
         T.ladder(env, "--apply")
         T.check("judge lands: the next run starts no judge", len(T.log(env, "reviewer")) == before,
                 T.log(env, "reviewer"))
+
+
+def case_judge_tries_are_capped() -> None:
+    """A judge that never lands gets DELTA_TRIES starts, then the normal rung."""
+    finding = "major|app.txt|1|synthetic judge cap"
+    with tempfile.TemporaryDirectory() as td:
+        env, repo, head, review = _dispute_world(td, [finding])
+        use_judge_reviewer(env, td, "exit1")
+        flag = f"disputed_{head[:12]}_evidence"
+        T.led(env, "claim-flag", "ASK-7789", flag)
+        notes = []
+        for _ in range(12):
+            T.ladder(env, "--apply")
+            notes.extend(str(r.get("note") or "") for r in report_rows(env)
+                         if r.get("decision") == "JUDGE"
+                         and "did not land after" in str(r.get("note") or ""))
+        row = state_row(env, "ASK-7789")
+        entry = next(iter((row.get("disputes") or {}).values()))
+        T.check("judge cap: twelve runs start exactly DELTA_TRIES reviews",
+                len(T.log(env, "reviewer")) == 3, T.log(env, "reviewer"))
+        T.check("judge cap: the entry records the three starts",
+                entry.get("judge_tries") == 3, entry)
+        T.check("judge cap: the flag stays after the judge is spent",
+                flag in T.ledger_row(env, "ASK-7789"), T.ledger_row(env, "ASK-7789"))
+        T.check("judge cap: one red row says the judge did not land after three tries",
+                len(notes) == 1 and "after 3 tries" in notes[0], notes)
+        T.check("judge cap: the normal rung is taken after the judge is spent",
+                any(h.get("rung") == 1 for h in row.get("history") or []),
+                (row, T.log(env, "fable")))
+        T.check("judge cap: the worktree is removed",
+                _only_worktree(repo), _worktrees(repo))
+
+    spec = importlib.util.spec_from_file_location("cap_ladder_judge_spent", T.LADDER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod._judge_landed = lambda *args, **kwargs: False
+    started = []
+    mod.raise_one_round = lambda *args, **kwargs: started.append("raise")
+    mod.review_successor = lambda *args, **kwargs: started.append("review") or "ran"
+    entry = {"judge": {"at": "2026-11-09T04:40:00+00:00", "started_epoch": 1},
+             "judge_tries": 3}
+    report = []
+    out = mod._judge_entry("ASK-1", {"number": 10}, "o/r", {}, True, [], report,
+                           None, "a" * 40, entry, evidence=True)
+    T.check("judge cap: an entry with DELTA_TRIES already spent starts and raises nothing",
+            out == "" and not started and entry.get("judge_tries") == 3
+            and any(r.get("decision") == "JUDGE" and r.get("red")
+                    and "after 3 tries" in str(r.get("note")) for r in report),
+            (out, started, entry, report))
+
+    with tempfile.TemporaryDirectory() as td:
+        env, repo, head, review = _dispute_world(td, [finding])
+        use_judge_reviewer(env, td, "exit1")
+        flag = f"disputed_{head[:12]}_evidence"
+        T.led(env, "claim-flag", "ASK-7789", flag)
+        T.ladder(env, "--apply")
+        judge_mode(td, "lands")
+        out = T.ladder(env, "--apply")
+        row = state_row(env, "ASK-7789")
+        entry = next(iter((row.get("disputes") or {}).values()))
+        T.check("judge cap: a judge that lands on try 2 settles the entry",
+                len(T.log(env, "reviewer")) == 2 and entry.get("judge_tries") == 2
+                and bool((entry.get("judge") or {}).get("finished_at"))
+                and flag not in T.ledger_row(env, "ASK-7789"), (out, row, T.ledger_row(env, "ASK-7789")))
+        T.check("judge cap: landing on try 2 spends no rung",
+                row.get("rung") == 0 and not row.get("history") and "no rung" in out,
+                (out, row))
 
 
 def case_unsettled_claim_retries_only_the_judge() -> None:
@@ -1688,9 +1859,11 @@ def main() -> int:
                  case_kept_line_is_read, case_seat_rounds, case_unread_head_before_any_rung,
                   case_no_rung_while_ci_runs, case_rung_is_per_branch_and_restarts_after_merge,
                   case_unread_head_never_lands, case_count_only_asks_matching_rows,
-                  case_dispute_settlement, case_dispute_fresh_worktree_per_claim,
+                  case_dispute_settlement, case_dispute_exit_code_contract,
+                  case_dispute_fresh_worktree_per_claim,
                   case_dispute_break_must_change_code, case_dispute_without_a_test,
                   case_judge_waits_for_a_counted_round,
+                  case_judge_tries_are_capped,
                   case_unsettled_claim_retries_only_the_judge,
                   case_one_landed_judge_per_head_evidence,
                   case_one_landed_judge_per_head_claim,

@@ -1928,16 +1928,18 @@ def step0_capout(entry: dict) -> bool:
 NO_RUNG = "no rung spent"
 
 
-def last_merge(slug: str, issue: str) -> str:
-    """Newest mergedAt of a merged PR for this issue, or "" on a gh fault."""
+def last_merge(slug: str, issue: str) -> str | None:
+    """Newest mergedAt of a merged PR, "" for none, None when the read failed."""
     rc, out = run(GH + ["pr", "list", "-R", slug, "--state", "merged", "--search", issue,
                         "--limit", "20", "--json", "number,title,headRefName,mergedAt"])
-    if rc != 0:
-        return ""
+    if rc != 0 or not (out or "").strip():
+        return None
     try:
-        rows = json.loads(out or "[]")
+        rows = json.loads(out)
     except ValueError:
-        return ""
+        return None
+    if not isinstance(rows, list) or any(not isinstance(p, dict) for p in rows):
+        return None
     dates = [str(p.get("mergedAt") or "") for p in rows
              if isinstance(p, dict) and p.get("mergedAt")
              and issue_of_pr(p.get("headRefName") or "", p.get("title") or "") == issue]
@@ -2335,7 +2337,7 @@ def refold(issues: list, apply: bool) -> int:
         row["rung_reset"] = dict(row.get("rung_reset") or {})
         row["rung_reset"][branch] = now().isoformat()
         row["rung"] = 0
-        for key in ("decision", "pending_close", "finish", "held", "snapshot", "handled"):
+        for key in ("decision", "pending_close", "pending_close_head", "finish", "held", "snapshot", "handled"):
             row.pop(key, None)
         state[issue] = row
         write_state(state)
@@ -3292,6 +3294,7 @@ def _judge_entry(issue: str, pr: dict, slug: str, row: dict, apply: bool,
     """Start or retry the one judge for an entry, and land it only on a round."""
     n = int(pr["number"])
     judge = entry.get("judge") if isinstance(entry.get("judge"), dict) else {}
+    tries = int(entry.get("judge_tries", 0) or 0)
     started = str(judge.get("at") or "")
     if started and _judge_landed(slug, n, head, started, epoch=_judge_epoch(judge)):
         if apply:
@@ -3305,13 +3308,24 @@ def _judge_entry(issue: str, pr: dict, slug: str, row: dict, apply: bool,
         if apply:
             clear_dispute_flags(issue, head)
         return ""
+    if tries >= DELTA_TRIES:
+        note = f"the judge did not land after {tries} tries"
+        if apply:
+            judge = dict(judge)
+            judge["review"] = note
+            entry["judge"] = judge
+            _save_dispute_row(state, issue, row)
+            report.append({"issue": issue, "rung": int(row.get("rung", 0) or 0),
+                           "decision": "JUDGE", "red": True, "pr": n, "note": note})
+        return ""
     if not apply:
         what = "the evidence-only dispute" if evidence else "the unsettled claim"
         return (f"[dry] {issue}: PR #{n} at {head[:10]}: {what} has not landed; "
                 f"would retry the Opus judge, {NO_RUNG}")
     started = now().isoformat()
     entry["judge"] = {"at": started, "started_epoch": time.time(), "review": "started"}
-    entry["judge_tries"] = int(entry.get("judge_tries", 0) or 0) + 1
+    tries += 1
+    entry["judge_tries"] = tries
     if not entry.get("raised"):
         entry["raised"] = True
         entry["raise_at"] = started
@@ -3339,6 +3353,13 @@ def _judge_entry(issue: str, pr: dict, slug: str, row: dict, apply: bool,
     note = (f"judge did not land: no counted round by a seat with tools at {head[:10]} "
             f"at or after {started}")
     entry["judge"]["review"] = f"{judged}; {note}"
+    if tries >= DELTA_TRIES:
+        note = f"the judge did not land after {tries} tries"
+        entry["judge"]["review"] = f"{judged}; {note}"
+        _save_dispute_row(state, issue, row)
+        report.append({"issue": issue, "rung": int(row.get("rung", 0) or 0),
+                       "decision": "JUDGE", "red": True, "pr": n, "note": note})
+        return ""
     _save_dispute_row(state, issue, row)
     report.append({"issue": issue, "rung": int(row.get("rung", 0) or 0),
                    "decision": "JUDGE", "red": True, "pr": n, "note": note})
@@ -3519,6 +3540,12 @@ def _target_path(slug: str, tgts: list) -> str:
 def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: dict,
           apply: bool, tgts: list, report: list) -> str:
     row = state.get(issue) or {}
+    merged_at = last_merge(slug, issue) if row.get("history") else ""
+    if merged_at is None:
+        wait = f"the merged PRs for {issue} could not be read"
+        report.append({"issue": issue, "rung": int(row.get("rung", 0) or 0),
+                       "waiting_on": wait})
+        return f"{issue}: {wait}, {NO_RUNG}"
     if pr and sigs and all(s.startswith("approvedmoved:") for s in sigs):
         if apply:
             prune_died(row, keep=f"{slug}#{pr['number']}")
@@ -3529,7 +3556,6 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         sigs = [f"reviewcap:{slug}#{pr['number']}"]
     # The close gate runs before ANY write for decide, including a pending close
     # retry. Scheduled runs report the refusal as a wait, not a spent rung.
-    merged_at = last_merge(slug, issue) if row.get("history") else ""
     r = next_rung(row, pr, merged_at)
     if r >= 5:
         refusal = close_gate(issue, pr, slug, row, r, "", False)
@@ -3600,8 +3626,20 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     if r >= 5:
         # A CLOSE THAT FAILED IS RETRIED AS DECIDED (PR #903 round 1, Codex P2).
         # Its reason may already be posted; a fresh decide() could answer another
-        # way under a cancel comment, and spend another model run.
-        d = row.get("pending_close") or decide(issue, kind, why, pr, slug, tgts)
+        # way under a cancel comment, and spend another model run. The saved CLOSE
+        # belongs to the head it was decided on: a moved head, or a row from before
+        # pending_close_head, decides again.
+        live_head = str((pr or {}).get("headRefOid") or "")
+        d = row.get("pending_close")
+        if d:
+            saved_head = str(row.get("pending_close_head") or "")
+            if not saved_head or saved_head != live_head:
+                row.pop("pending_close", None)
+                row.pop("pending_close_head", None)
+                state[issue] = row
+                d = None
+        if not d:
+            d = decide(issue, kind, why, pr, slug, tgts)
         if d is None:
             report.append({"issue": issue, "rung": r, "decision": None, "red": True,
                            "note": "capped with no decision record: Fable produced no RCA; retried next run"})
@@ -3610,7 +3648,8 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             row.pop("finish", None)
             note = (f"{issue}: rung {r}: two unusable decision answers; the PR stays open, "
                     "no ticket was filed, and no history row was added")
-            mark_handled(state, issue, row, sigs, decision={"kind": "NONE"})
+            mark_handled(state, issue, row, sigs, decision={"kind": "NONE"},
+                         handled_head=live_head)
             report.append({"issue": issue, "rung": r, "decision": "NONE", "red": True, "note": note})
             return note
         late = late_lane(issue, r - 1, report)
@@ -3618,13 +3657,19 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             return late
         out = apply_decision(issue, d, t, pr, slug, r, row)
         if "retries" in out:
-            if d["kind"] == "CLOSE":
+            row.pop("pending_close", None)
+            row.pop("pending_close_head", None)
+            failed_post = "could not post its reason" in out
+            failed_cancel = "posted its reason but the cancel failed" in out
+            if d.get("kind") == "CLOSE" and live_head and (failed_post or failed_cancel):
                 row["pending_close"] = d
-                state[issue] = row
+                row["pending_close_head"] = live_head
+            state[issue] = row
             report.append({"issue": issue, "rung": r, "decision": d["kind"], "red": True, "note": out})
             return out
         branch = (pr or {}).get("headRefName") or f"{LANE_PREFIX}{issue.lower()}"
         row.pop("pending_close", None)
+        row.pop("pending_close_head", None)
         row.pop("finish", None)
         mark_handled(state, issue, row, sigs, rung=r,
                      decision={k: v for k, v in d.items() if k != "text"})
@@ -3880,6 +3925,9 @@ def main(argv=None) -> int:
             slug = slug_by_pr[(args.issue, pr["number"])]
             row = read_state().get(args.issue) or {}
             merged_at = last_merge(slug, args.issue) if row.get("history") else ""
+            if merged_at is None:
+                say(f"{args.issue}: the merged PRs for {args.issue} could not be read, {NO_RUNG}")
+                return 0
             r = next_rung(row, pr, merged_at)
             name = rung_name(r)
             unread = unread_close_refusal(slug, pr)

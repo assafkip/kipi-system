@@ -1030,7 +1030,158 @@ def case_refold_unreadable_parent_comments(script: Path) -> bool:
         return ok
 
 
-CASES = [case_refold_dry, case_refold_apply, case_refold_second_apply, case_refold_started_children,
+def _move_head(env: dict, head: str) -> None:
+    p = Path(env["W"]) / "gh-world.json"
+    w = json.loads(p.read_text())
+    w["o/r"][0]["headRefOid"] = head
+    p.write_text(json.dumps(w))
+
+
+def _head(env: dict) -> str:
+    w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+    return w["o/r"][0]["headRefOid"]
+
+
+def _fable_close_during_call(env: dict, new_head: str) -> None:
+    real = Path(env["W"]) / "bin/fable"
+    wpath = Path(env["W"]) / "gh-world.json"
+    wrapper = Path(env["W"]) / "bin/fable-push"
+    wrapper.write_text(
+        "import json,runpy,sys\n"
+        f"p={str(wpath)!r}\n"
+        "w=json.load(open(p))\n"
+        f"w['o/r'][0]['headRefOid']={new_head!r}\n"
+        "json.dump(w,open(p,'w'))\n"
+        f"sys.argv[0]={str(real)!r}\n"
+        f"runpy.run_path({str(real)!r},run_name='__main__')\n")
+    env["CAP_LADDER_FABLE"] = f"{sys.executable} {wrapper}"
+
+
+def case_pending_close_unread_refusal(script: Path) -> bool:
+    """A CLOSE refused on an unread head saves nothing, so the next run decides again."""
+    td, env = T.decision_world([T.CLOSE_ANSWER])
+    try:
+        new_head = "d" * 40 if _head(env) != "d" * 40 else "e" * 40
+        _fable_close_during_call(env, new_head)
+        out1 = T.ladder(env, "--apply", script=script)
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get("ASK-1") or {}
+        first = (not row.get("pending_close")
+                 and not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh")))
+        env["CAP_LADDER_FABLE"] = f"{sys.executable} {Path(env['W']) / 'bin/fable'}"
+        out2 = T.ladder(env, "--apply", script=script)
+        row2 = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get("ASK-1") or {}
+        w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+        state = next(p for p in w["o/r"] if int(p["number"]) == 10)["state"]
+        ok = (first and state == "OPEN" and not row2.get("pending_close")
+              and len(T.log(env, "fable")) == 3
+              and not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh")))
+        check("pending close: an unread-head refusal saves no CLOSE", first,
+              (out1, row, T.log(env, "gh")))
+        check("pending close: the next run asks for a fresh decision and the PR stays open", ok,
+              (out2, row2, state, T.log(env, "fable"), T.log(env, "gh")))
+        return ok and first
+    finally:
+        td.cleanup()
+
+
+def case_pending_close_failed_cancel_same_head(script: Path) -> bool:
+    """A failed cancel saves the decision and head, and retries without a model call."""
+    td, env = T.decision_world([T.CLOSE_ANSWER])
+    try:
+        head = _head(env)
+        env["CAP_LADDER_LINEAR_FAIL"] = "state"
+        out1 = T.ladder(env, "--apply", script=script)
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get("ASK-1") or {}
+        saved = (row.get("pending_close") or {}).get("kind") == "CLOSE" \
+            and row.get("pending_close_head") == head
+        env.pop("CAP_LADDER_LINEAR_FAIL")
+        before = len(T.log(env, "fable"))
+        out2 = T.ladder(env, "--apply", script=script)
+        row2 = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get("ASK-1") or {}
+        w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+        state = next(p for p in w["o/r"] if int(p["number"]) == 10)["state"]
+        ok = (saved and len(T.log(env, "fable")) == before and state == "CLOSED"
+              and not row2.get("pending_close") and not row2.get("pending_close_head"))
+        check("pending close: a failed cancel saves the CLOSE with its head", saved, (out1, row))
+        check("pending close: the same head retries the saved CLOSE with no new model call", ok,
+              (out2, row2, state, T.log(env, "fable")))
+        return ok
+    finally:
+        td.cleanup()
+
+
+def case_pending_close_failed_post_same_head(script: Path) -> bool:
+    """A failed reason post saves the decision and head, and retries without a model call."""
+    td, env = T.decision_world([T.CLOSE_ANSWER])
+    try:
+        head = _head(env)
+        real_sync = env["CAP_LADDER_SYNC"]
+        fail = Path(env["W"]) / "bin/sync-fail"
+        fail.write_text("import sys\nsys.exit(1)\n")
+        env["CAP_LADDER_SYNC"] = f"{sys.executable} {fail}"
+        out1 = T.ladder(env, "--apply", script=script)
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get("ASK-1") or {}
+        saved = (row.get("pending_close") or {}).get("kind") == "CLOSE" \
+            and row.get("pending_close_head") == head
+        env["CAP_LADDER_SYNC"] = real_sync
+        before = len(T.log(env, "fable"))
+        out2 = T.ladder(env, "--apply", script=script)
+        row2 = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get("ASK-1") or {}
+        w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+        state = next(p for p in w["o/r"] if int(p["number"]) == 10)["state"]
+        ok = (saved and len(T.log(env, "fable")) == before and state == "CLOSED"
+              and not row2.get("pending_close") and not row2.get("pending_close_head"))
+        check("pending close: a failed reason post saves the CLOSE with its head", saved,
+              (out1, row))
+        check("pending close: the same head retries the posted CLOSE with no new model call", ok,
+              (out2, row2, state, T.log(env, "fable")))
+        return ok
+    finally:
+        td.cleanup()
+
+
+def case_pending_close_changed_and_legacy_heads(script: Path) -> bool:
+    """A moved head, or a pending CLOSE with no saved head, decides again."""
+    td, env = T.decision_world([T.CLOSE_ANSWER])
+    try:
+        env["CAP_LADDER_LINEAR_FAIL"] = "state"
+        T.ladder(env, "--apply", script=script)
+        env.pop("CAP_LADDER_LINEAR_FAIL")
+        _move_head(env, "e" * 40)
+        T.reset(env)
+        out = T.ladder(env, "--apply", script=script)
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get("ASK-1") or {}
+        w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+        state = next(p for p in w["o/r"] if int(p["number"]) == 10)["state"]
+        changed = (len(T.log(env, "fable")) == 2 and state == "OPEN"
+                   and not row.get("pending_close"))
+        check("pending close: a live head different from the saved head decides again", changed,
+              (out, row, state, T.log(env, "fable")))
+    finally:
+        td.cleanup()
+
+    td, env = T.decision_world([T.CLOSE_ANSWER])
+    try:
+        path = Path(env["CAP_LADDER_STATE"])
+        st = json.loads(path.read_text())
+        st["ASK-1"]["pending_close"] = {"kind": "CLOSE", "evidence": "old",
+                                        "rca": "old"}
+        st["ASK-1"].pop("pending_close_head", None)
+        path.write_text(json.dumps(st))
+        T.reset(env)
+        out = T.ladder(env, "--apply", script=script)
+        row = json.loads(path.read_text()).get("ASK-1") or {}
+        legacy = len(T.log(env, "fable")) == 1 and not row.get("pending_close")
+        check("pending close: a legacy row with no saved head decides again", legacy,
+              (out, row, T.log(env, "fable")))
+        return changed and legacy
+    finally:
+        td.cleanup()
+
+
+CASES = [case_pending_close_unread_refusal, case_pending_close_failed_cancel_same_head,
+         case_pending_close_failed_post_same_head, case_pending_close_changed_and_legacy_heads,
+         case_refold_dry, case_refold_apply, case_refold_second_apply, case_refold_started_children,
          case_refold_reopen_fails, case_refold_comment_post_fails, case_refold_skips,
          case_refold_live_lines, case_refold_marker_dedupes,
          case_refold_non_split_child_left, case_refold_live_none_spellings,
