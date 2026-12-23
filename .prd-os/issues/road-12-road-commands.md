@@ -24,7 +24,7 @@ gate_lifecycle: regression
 depends_on: [road-03-prdos-takes-tickets, road-06-opencode-fence, road-09-hold-writer, road-11-work-order]
 deliverables_count: 10
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-14 at=2026-12-23T11:42:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-14 at=2026-12-23T11:52:13Z -->
 
 # Four road commands run PRD OS for one ticket: open, verify, review, close
 
@@ -45,7 +45,14 @@ RUN step (the deployed path, output kept): A Sana agent runs each command from t
 - **The spec, before the last push.** It needs the verified receipt, an issue review by a seat with tools on that commit, and the output of the dry run. It writes the ticked boxes and the receipt in one commit.
 - **The ticket, after the merge.** It needs the output of the RUN step on the deployed copy. `road-15-close-gate-reports` judges it.
 
-Today `issue_runner.py run-step` works only on a merged change in a deployed checkout, and close refuses a spec that declares `run_step` and has not run it. The merge gate refuses a merge while the spec is open. So a spec with that field cannot close before its own merge. `run-step` gets `--dry`: it runs the dry command in the worktree and seals it as `dry_ran`. Close asks for `dry_ran`. The live `ran` record is asked for by the ticket half. Two cases: a declared step with a dry record closes, and one with neither is refused.
+Today `issue_runner.py run-step` works only on a merged change in a deployed checkout, and close refuses a spec that declares `run_step` and has not run it. The merge gate refuses a merge while the spec is open. So a spec with that field cannot close before its own merge. `run-step` gets `--dry`: it runs the dry command in the worktree and seals the command, the exit code and the output as `dry_ran`. The live `ran` record is asked for by the ticket half.
+
+- **Close asks every spec that has a RUN step, in the field or only in its text.** No open spec of this plan has the field on 2026-12-23: all 40 say it in the text, on a line that starts with `RUN step`. A gate on the field alone would let all 40 close with no dry run. So close reads both, and refuses when there is no `dry_ran` for the commit it seals.
+- The dry command is in the field `dry_step`. A spec without it is refused, and the refusal prints the command that adds it: `issue_runner.py amend --dry-step "<command>" --reason "<why>"`. The lane runs that on its own spec, so nobody has to edit 40 specs first. A step with no dry form names its stand-in test there.
+- A spec with no RUN step at all closes as before, and the output says so.
+- `amend` after the dry run makes the record stale, and so does a new commit.
+
+Cases in `test_prd_road.py`: text only and no dry record, refused; text only with a dry record, closed; the field and no dry record, refused; no RUN step, closed; a dry run that failed, refused; a record for an older commit, refused. One replay reads all open specs of this plan: each one is refused with no dry record. Mutants: (1) only the field is read; (2) a failed dry run counts; (3) an older commit's record counts.
 
 Linear ticket: ASK-3829. Size: large.
 
@@ -67,4 +74,4 @@ The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT wit
 - [ ] The receipts folder, issue_runner.py and the test file are refused to all three builders
 - [ ] The four cheats: change a file outside the list, weaken the test, write a receipt by hand, mark it Done
 - [ ] `open --adopt` takes in a change made outside the road, and verify checks it in full
-- [ ] A spec closes at BUILT with a sealed dry run, before the last push, and the live run belongs to the ticket. A spec that declares run_step can close before its own merge
+- [ ] A spec closes at BUILT with a sealed dry run, before the last push, and the live run belongs to the ticket. Close asks every spec that has a RUN step, in a field or in its text
