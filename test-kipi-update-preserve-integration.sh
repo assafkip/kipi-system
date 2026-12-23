@@ -45,7 +45,9 @@ mkdir -p "$RED/skeleton/q-system/.q-system/scripts" "$RED/instance/q-system/.q-s
 ( cd "$RED/skeleton" && echo skel > q-system/.q-system/scripts/skel.py &&
   g init -q . && g add -A && g commit -qm init ) >/dev/null 2>&1
 ARCH="$RED/archive"; mkdir -p "$ARCH"
-git -C "$RED/skeleton" archive --format=tar HEAD -- q-system/ | tar -x -C "$ARCH"
+# Through a file: under pipefail a complete `git archive | tar` can read as failed (ASK-7854).
+git -C "$RED/skeleton" archive --format=tar -o "$ARCH.tar" HEAD -- q-system/
+tar -x -f "$ARCH.tar" -C "$ARCH"
 ( cd "$RED/instance" && echo skel > q-system/.q-system/scripts/skel.py &&
   echo MINE > "$TARGET" && g init -q . && g add -A && g commit -qm init ) >/dev/null 2>&1
 rsync -a --delete "$ARCH/q-system/" "$RED/instance/q-system/" 2>/dev/null
@@ -178,7 +180,8 @@ if ! git -C "$R2/instance" ls-files --error-unmatch -- "$BASELINE_REL" >/dev/nul
   FAILURES=$((FAILURES + 1))
 else
   A2="$T/red2-archive"; mkdir -p "$A2"
-  git -C "$R2/skeleton" archive --format=tar HEAD -- q-system/ | tar -x -C "$A2"
+  git -C "$R2/skeleton" archive --format=tar -o "$A2.tar" HEAD -- q-system/
+  tar -x -f "$A2.tar" -C "$A2"
 
   # The REAL scanner decides. Not a stand-in for it.
   PRESERVED="$(python3 "$REAL/kipi-update-preserve-scan.py" \

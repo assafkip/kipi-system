@@ -98,6 +98,8 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DISK_FLOOR_PY="$SCRIPT_DIR/worktree-disk-floor.py"   # ASK-3648, read by review_worktree
+# Review copies leave out pictures the repository says no build needs.
+LEAN_TREE_SH="$SCRIPT_DIR/lean-tree.sh"
 SKEL="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
 # REFUSE unless SKEL is actually a repo root. `../../..` encodes "this script
@@ -1414,6 +1416,10 @@ review_worktree() {  # review_worktree <sha> -> prints path, or nothing
       esac
     fi
     git -C "$REVIEW_REPO" worktree add --detach "$wt" "$sha" >/dev/null 2>&1 || _wt_bail "$wt" || return 1
+  fi
+  # A moved tree may now hold a pull request that changes a picture, so it is asked every round.
+  if [ -n "${LEAN_TREE_SH:-}" ] && [ -f "$LEAN_TREE_SH" ]; then
+    bash "$LEAN_TREE_SH" "$wt" >&2 || true
   fi
   # Prove it landed where we asked. A worktree silently sitting at the wrong sha
   # is the same false-provenance bug in a new costume.

@@ -307,6 +307,24 @@ def test_no_files_line_uses_the_files_the_body_names(tmp_path, env):
     assert rc == 1 and "share files" in out, out
 
 
+def test_a_file_the_ticket_only_cites_is_not_one_it_changes(tmp_path, env):
+    # The lines our filing scripts write, as they stand in ASK-7307, ASK-7415 and ASK-7759: three
+    # picks refused on 2026-12-23 11:49 to 11:52 PT over files no ticket would edit (ASK-7444).
+    cited = ("Consumer: q-system/.q-system/scripts/linear-alert-triage.py\n"
+             "Action: promotes it to [linear-worker.sh](<http://linear-worker.sh>), which fixes it\n"
+             "Done when: [alert-to-linear.py](<http://alert-to-linear.py>) counts no repeat.\n"
+             "* **Not doing:** Changing `q-system/.q-system/scripts/linear-route-decide.py` routing.\n"
+             "From q-system/output/rca/rca-chief-and-queue-circling-2026-12-21.md, plan Part 0.\n"
+             "Promoted from a fleet alert by [linear-alert-triage.py](<http://linear-alert-triage.py>).\n")
+    issues = {"ASK-1": {"description": cited + "Fix `one.py`."}, "ASK-2": {"description": cited + "Fix `two.py`."}}
+    rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2")
+    assert rc == 0, out
+    # twin: the same file named as the thing to change
+    issues["ASK-2"] = {"description": cited + "Fix `one.py`."}
+    rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2")
+    assert rc == 1 and "one.py" in out, out
+
+
 def test_body_files_meet_declared_files_by_basename(tmp_path, env):
     issues = {"ASK-1": {"description": "the tick dies in kipi-dispatch.sh"},
               "ASK-2": {"description": dor("kipi-dispatch.sh", "q-system/.q-system/scripts/a.py")}}

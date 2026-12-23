@@ -570,7 +570,7 @@ live_issues_in() {
 # loop. Written only when the loop asks (KIPI_DISPATCH_PASS_FILE), so a run by
 # hand writes nothing. An exit BEFORE the turn is taken (daily cap, memory gate,
 # stale checkout, a busy turn) writes no verdict, and the loop reads that as stop.
-PASS_ENTERED=""; PASS_DISPATCHED=""; PASS_REPOS=0; PASS_PID=""; PASS_REFUSED=""
+PASS_ENTERED=""; PASS_DISPATCHED=""; PASS_REPOS=0; PASS_PID=""; PASS_REFUSED=""; PASS_ASK_ON=""
 pass_verdict_write() {
   [ -n "${KIPI_DISPATCH_PASS_FILE:-}" ] || return 0
   # pid: the converge this pass started, so the next pass of the tick can tell
@@ -578,8 +578,10 @@ pass_verdict_write() {
   # refused: the issue a capacity pass's parallel gate turned down, so the next
   # capacity pass offers a different one (ASK-7444). Written only when set, so
   # every other verdict keeps the exact line test-dispatch-fill-verdict.sh pins.
+  # ask_on=1: refused names EVERY ready ticket here that conflicts with a live one, so this repo's
+  # next pick is independent and the repo stays in the tick.
   printf 'entered=%s repos=%s dispatched=%s pid=%s%s\n' "$PASS_ENTERED" "$PASS_REPOS" "$PASS_DISPATCHED" "$PASS_PID" \
-    "${PASS_REFUSED:+ refused=$PASS_REFUSED}" \
+    "${PASS_REFUSED:+ refused=$PASS_REFUSED${PASS_ASK_ON:+ ask_on=1}}" \
     > "$KIPI_DISPATCH_PASS_FILE" 2>/dev/null || true
 }
 turn_lock() {
@@ -1483,9 +1485,11 @@ fi
 # has a lane left.
 #
 # THE LANE COUNT COMES FROM linear-lanes.sh --capacity, never a copy of its
-# formula (free+inactive memory > 2 GB, disk floor + 0.4 GB
-# a lane). It is total lanes for the machine, so the free count is capacity
-# minus every live converge ($LIVE, fleet-wide, read above). Re-read every pass.
+# formula (disk floor + 0.4 GB a lane). A live run's worktree is already in the
+# disk it reads, so subtracting $LIVE counted every run twice. The same goes for a
+# run this tick started once its worktree is there (PR #1530 round 1, major: 3 such
+# runs turned 1 free lane into -2). Only a run with no worktree yet is subtracted
+# (never more than are live: one that ended at once holds nothing).
 # An unreadable answer is 0. Why fail closed: a wrong 0 waits one tick, a wrong
 # large number stacks runs on a machine already struggling (2026-11-08: about 16
 # claude processes pushed swap to 10 GB and filled the disk).
@@ -1496,10 +1500,17 @@ fi
 LANES_SH="${KIPI_DISPATCH_LANES_SH:-$REPO/q-system/.q-system/scripts/linear-lanes.sh}"
 CAPACITY_LANE="${KIPI_DISPATCH_CAPACITY_LANE:-0}"
 capacity_lanes_free() {
-  local cap
+  local cap pid issue
+  local starting="${RESERVED_RUNS:-0}"
+  for pid in ${KIPI_DISPATCH_RESERVED_PIDS:-}; do
+    issue="$(awk -F'\t' -v p="$pid" '$1 == p {print tolower($2); exit}' "${LIVE_LEDGER:-/dev/null}" 2>/dev/null)"
+    [ -n "$issue" ] && [ -e "${KIPI_DISPATCH_TREES:-$HOME/.config/kipi/worktrees}/$issue/.git" ] && starting=$((starting - 1))
+  done
+  [ "$starting" -ge 0 ] || starting=0
+  [ "$starting" -le "${LIVE:-0}" ] || starting="${LIVE:-0}"
   cap="$(bash "$LANES_SH" --capacity </dev/null 2>/dev/null | tail -1)"
   case "$cap" in ''|*[!0-9]*) cap=0 ;; esac
-  printf '%s' "$((cap - ${LIVE:-0}))"
+  printf '%s' "$((cap - starting))"
 }
 # 0 = this pass may go on. A pass that is not a capacity pass is never stopped here.
 capacity_lane_gate() {
@@ -1509,7 +1520,7 @@ capacity_lane_gate() {
     say "capacity lane: $LANES_FREE lane(s) free ($LIVE live), looking for a repo with another ready ticket"
     return 0
   fi
-  say "capacity lane: no lane free ($LIVE live, linear-lanes.sh --capacity minus live = $LANES_FREE); no extra run this tick"
+  say "capacity lane: no lane free ($LIVE live, linear-lanes.sh --capacity minus the runs this tick started = $LANES_FREE); no extra run this tick"
   return 1
 }
 # The pick's exclusion list. On a capacity pass it adds every issue already live
@@ -1950,7 +1961,9 @@ PASS_REPOS="$(printf '%s\n' "$PICKS" | grep -c .)"
 
 PICK_EXCLUDE="$(capacity_pick_exclude "$BRANCH_EXCLUDE")"
 [ "${CAPACITY_LANE:-0}" != "1" ] || say "capacity lane in $TARGET_NAME: the pick leaves out ${PICK_EXCLUDE:-nothing}"
-WORK_OUT="$(KIPI_PICK_EXCLUDE="$PICK_EXCLUDE" bash ./kipi work $WORK_ARGS 2>&1)"
+READY_IDS_FILE="${KIPI_DISPATCH_PASS_FILE:+$KIPI_DISPATCH_PASS_FILE.ready}"
+[ -z "$READY_IDS_FILE" ] || : > "$READY_IDS_FILE" 2>/dev/null || READY_IDS_FILE=""
+WORK_OUT="$(KIPI_READY_IDS_FILE="$READY_IDS_FILE" KIPI_PICK_EXCLUDE="$PICK_EXCLUDE" bash ./kipi work $WORK_ARGS 2>&1)"
 WORK_RC=$?
 
 # THE READY CAP'S LABELS (ASK-3950, PR #1018 codex P1). The dry pick above names a
@@ -2353,6 +2366,15 @@ parallel_lane_gate() {
   # repeat the refusal: the issue joins that loop's exclusion list.
   if [ "${CAPACITY_LANE:-0}" = "1" ]; then
     PASS_REFUSED="$NEXT"
+    # ONE REFUSAL IS NOT THE REPO'S ANSWER (ASK-7444). On 2026-12-23 11:48 to 11:52 PT three
+    # refusals ended the tick with 24 lanes free and more than 100 ready tickets unasked. So the
+    # refusal names every conflicting ticket at once, and the next pass picks past all of them.
+    local ready others
+    ready="$(cat "${READY_IDS_FILE:-/dev/null}" 2>/dev/null)"
+    if [ -n "$ready" ] && others="$(python3 "$PARALLEL_PY" conflicts --candidates "$ready" --live "$live" ${PARALLEL_ISSUES_JSON:+--issues-json "$PARALLEL_ISSUES_JSON"} </dev/null 2>>"$LOG")"; then
+      PASS_REFUSED="$NEXT${others:+,$others}"; PASS_ASK_ON=1
+      say "parallel lane in $TARGET_NAME: $(printf '%s' "$others" | tr ',' '\n' | grep -c .) of $(printf '%s' "$ready" | wc -w | tr -d ' ') ready ticket(s) conflict with $live; the next pass asks one that does not"
+    fi
     return 1
   fi
   # Nothing was entered. kipi-dispatch-pinned.sh reads an empty `entered` as "no
