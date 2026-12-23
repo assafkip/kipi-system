@@ -425,7 +425,10 @@ _VERIFY_RUN='
   cache="$3"; plug="$4"; list="$5"; serial="$6"; shift 6
   export PYTHONPATH="$plug${PYTHONPATH:+:$PYTHONPATH}"
   one() {
-    local base=("$VERIFY_PY" -m pytest -q --no-header --ff -x -o cache_dir="$cache" -p _kipi_verify_select)
+    # not outside_state (ASK-7814): a test that grades another repo checkout went red and
+    # refused every commit that selected it, three paid builds in one afternoon. No commit
+    # here can fix it, so fleet-health-daily.py runs those tests, and this door does not.
+    local base=("$VERIFY_PY" -m pytest -q --no-header --ff -x -o cache_dir="$cache" -p _kipi_verify_select -m "not outside_state")
     if [ -z "$serial" ]; then "${base[@]}" "$@"; return $?; fi
     export KIPI_VERIFY_SERIAL="$serial"
     KIPI_VERIFY_PHASE=parallel "${base[@]}" "$@"; local r1=$?
@@ -959,7 +962,7 @@ if [ -f "$MANIFEST" ]; then
           # no phases, so the whole suite runs single-process.
           if [ -n "$_serial" ]; then _xd=(); fi
           run_check "pytest:$suite" bash -c \
-            'cache="$3"; cd "$1/$2" && shift 3 && "$VERIFY_PY" -m pytest -q --no-header --ff -x -o cache_dir="$cache" "$@"' \
+            'cache="$3"; cd "$1/$2" && shift 3 && "$VERIFY_PY" -m pytest -q --no-header --ff -x -o cache_dir="$cache" -m "not outside_state" "$@"' \
             _ "$TARGET" "$suite" "$_cache" "${_xd[@]+"${_xd[@]}"}"
         fi
       else

@@ -153,6 +153,16 @@ commit-msg:
     client-names-msg:
       run: python3 q-system/.q-system/scripts/client-name-guard.py --message {1}
 
+    # The third patch of one problem does not start (ASK-7785, founder 2026-12-22:
+    # "we don't do patches, we fix things at the core"). Every other counter is keyed by
+    # a ticket or a PR, so a problem that came back under a new ticket started at zero.
+    # This stage because every commit here passes it, a session's included. Refused only
+    # when the message places the work in a class held at rca-required; an RCA or ledger
+    # commit, and a branch that began before the hold, pass.
+    problem-class:
+      run: python3 q-system/.q-system/scripts/problem_classes.py commit-msg {1}
+      fail_text: "This problem came back after 2 patches. The lines above name its RCA packet."
+
 pre-push:
   commands:
     # The capability gate's structure checks on each pushed branch TIP (not

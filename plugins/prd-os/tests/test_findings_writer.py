@@ -881,3 +881,74 @@ def test_covered_by_persists_on_disposition(fake_repo, write_config, run_finding
     assert r.returncode == 0, r.stderr
     recs = _read_jsonl(_findings_file(fake_repo, "prd-x"))
     assert recs[0]["covered_by"] == "prd-phase-1-2026-06-12"
+
+
+# --- the third review seat (ASK-3829) ---------------------------------------
+# The fleet's review route is Codex, Codex, Kimi on Bedrock, Claude. With only
+# codex-* and claude-* accepted, a PRD Claude wrote could not be reviewed by any
+# other family on a day Codex had no credit: Kimi answered and had no honest name
+# to be recorded under.
+
+_ROUTE_FAMILY = {"codex": "codex", "claude": "claude", "bedrock:us.moonshotai": "kimi"}
+
+
+def test_every_seat_on_the_review_route_can_be_recorded(
+    fake_repo, write_config, run_findings_writer
+):
+    repo = Path(__file__).resolve().parents[3]
+    table = repo / "q-system/.q-system/model-routing.json"
+    chain = json.loads(table.read_text())["routes"]["jobs"]["review"]["chain"]
+    families = set()
+    for seat in chain:
+        hits = [f for prefix, f in _ROUTE_FAMILY.items() if seat.startswith(prefix)]
+        assert hits, f"review seat {seat!r} has no source name; add one to SOURCES"
+        families.add(hits[0])
+    assert "kimi" in families  # the control: the seat this test exists for is on the route
+    for family in sorted(families):
+        for kind in ("review", "adversarial"):
+            # One PRD per reviewer: a second round on one PRD is capped by design.
+            prd = f"prd-{family}-{kind}"
+            _bootstrap(fake_repo, write_config, prd_ids=(prd,))
+            r = run_findings_writer(
+                fake_repo, "record-review", prd, "--source", f"{family}-{kind}"
+            )
+            assert r.returncode == 0, f"{family}-{kind}: {r.stderr}"
+            assert f"reviewed_by: {family}-{kind}" in _read_prd_frontmatter(fake_repo, prd)
+
+
+def test_kimi_findings_are_recorded_and_stamp_the_review(
+    fake_repo, write_config, run_findings_writer
+):
+    _bootstrap(fake_repo, write_config)
+    r = run_findings_writer(
+        fake_repo, "add", "prd-x", "--source", "kimi-review",
+        stdin_text=json.dumps([{"severity": "major", "body": "x"}]),
+    )
+    assert r.returncode == 0, r.stderr
+    assert "reviewed_by: kimi-review" in _read_prd_frontmatter(fake_repo, "prd-x")
+
+
+def test_every_reader_of_the_source_list_knows_the_same_reviewers():
+    """Three copies of the list. A name one of them lacks drops findings silently."""
+    import importlib.util
+    import sys
+
+    repo = Path(__file__).resolve().parents[3]
+
+    def load(rel):
+        path = repo / rel
+        sys.path.insert(0, str(path.parent))
+        try:
+            spec = importlib.util.spec_from_file_location(f"src_{path.stem}", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        finally:
+            sys.path.pop(0)
+        return module
+
+    want = set(load("plugins/prd-os/scripts/findings_writer.py").REVIEWER_SOURCES)
+    skeptic = load("plugins/prd-os/scripts/propose_skeptic_antipatterns.py")
+    issue = load("plugins/kipi-dsse/scripts/issue_findings.py")
+    assert set(skeptic.ACCEPTED_SOURCES) == want
+    assert set(issue.REVIEWER_SOURCES) == want
+    assert want <= set(issue.SOURCES)

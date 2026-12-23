@@ -104,6 +104,8 @@ ACCEPTED_SOURCES = (
     "codex-adversarial",
     "claude-review",
     "claude-adversarial",
+    "kimi-review",
+    "kimi-adversarial",
 )
 ACCEPTED_DISPOSITION = "accepted"
 

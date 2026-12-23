@@ -70,6 +70,8 @@ SOURCES = (
     "codex-adversarial",
     "claude-review",
     "claude-adversarial",
+    "kimi-review",
+    "kimi-adversarial",
     "manual",
 )
 DISPOSITIONS = ("pending", "accepted", "rejected", "deferred")
@@ -238,7 +240,8 @@ def _path_in_allowed(target: str, allowed: list[str]) -> bool:
     return False
 
 
-REVIEWER_SOURCES = ("codex-review", "codex-adversarial", "claude-review", "claude-adversarial")
+REVIEWER_SOURCES = ("codex-review", "codex-adversarial", "claude-review", "claude-adversarial",
+                    "kimi-review", "kimi-adversarial")
 
 
 def kind_of(source: str) -> str:

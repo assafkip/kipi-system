@@ -3420,7 +3420,80 @@ def detect_useless_lines(_ctx) -> list:
     return mod.findings() + broken
 
 
+def _pytest_python() -> str:
+    """An interpreter with pytest: launchd's own python3 may have none."""
+    for c in (os.environ.get("KIPI_VERIFY_PYTHON"), sys.executable, "/opt/homebrew/bin/python3",
+              "/usr/local/bin/python3"):
+        if c and os.access(c, os.X_OK) and subprocess.run(
+                [c, "-c", "import pytest"], capture_output=True, timeout=60).returncode == 0:
+            return c
+    raise RuntimeError("no python3 with pytest, so the outside_state tests did not run")
+
+
+def _outside_state_trees() -> list:
+    """(name, path) for this tree and every registered instance checked out here."""
+    reg = Path(os.environ.get("KIPI_INSTANCE_REGISTRY") or STATE_ROOT / "instance-registry.json")
+    rows = json.loads(reg.read_text(encoding="utf-8")).get("instances", [])
+    return [("kipi-system", REPO_ROOT)] + [
+        (r["name"], Path(r["path"])) for r in rows if (Path(r["path"]) / ".git").exists()]
+
+
+def outside_state_findings(trees, timeout: int = 600) -> list:
+    """Run every test marked `outside_state`, one finding per tree with a red one (ASK-7814).
+
+    These tests grade something no commit in their repo can change (another repo's checkout,
+    a file in another project). At the commit door one red test refused every finished build
+    that selected it, so verify.sh skips the marker there. This is where they still run: once
+    a day, one issue, instead of a refusal per commit. A run that cannot finish raises, so
+    the detector reads UNKNOWN and never clean."""
+    findings = []
+    for name, tree in trees:
+        got = subprocess.run(["git", "-C", str(tree), "grep", "-l", "-E", r"^ *@pytest\.mark\.outside_state",
+                              "--", "*.py"], capture_output=True, text=True, timeout=60)
+        if got.returncode > 1:
+            raise RuntimeError(f"{name}: git grep failed: {got.stderr.strip()[-200:]}")
+        manifest = tree / ".verify-suites"
+        suites = [l.strip() for l in manifest.read_text(encoding="utf-8").splitlines()
+                  if l.strip() and not l.lstrip().startswith("#")] if manifest.is_file() else []
+        red = []
+        for rel in got.stdout.splitlines():
+            # The deepest suite holding it: pytest runs FROM there, as verify.sh does.
+            suite = max((s for s in suites if rel.startswith(s.rstrip("/") + "/")), key=len, default=".")
+            r = subprocess.run([_pytest_python(), "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider",
+                                "-m", "outside_state", str(tree / rel)],
+                               cwd=tree / suite, capture_output=True, text=True, timeout=timeout)
+            failed = [l[len("FAILED "):].split(" - ")[0] for l in r.stdout.splitlines() if l.startswith("FAILED ")]
+            if r.returncode == 1 and failed:
+                red += [f"{rel}::{f.split('::', 1)[-1]}" for f in failed]
+            elif r.returncode not in (0, 5):  # 5: the mark is quoted in a test's fixture text only
+                raise RuntimeError(f"{name}: {rel} exit {r.returncode}: {(r.stdout + r.stderr).strip()[-300:]}")
+        if red:
+            findings.append({
+                "subject": f"outside-state-{slug(name)}",
+                "title": f"{name}: a daily check on state outside the repo is red",
+                "body": (f"These tests in {name} are marked `outside_state`: they grade something no "
+                         "commit there can change, so they run here once a day and not at the commit.\n\n"
+                         + "\n".join(f"- `{t}`" for t in sorted(red))
+                         + "\n\n## Action\nRun `python3 -m pytest -m outside_state <file>` from the suite "
+                         "directory; its failure message names what drifted. Fix that thing, not the test."),
+            })
+    return findings
+
+
+def detect_outside_state(_ctx) -> list:
+    if _under_test():
+        return []  # test-fleet-health-daily.py runs every detector; this one would run live suites
+    return outside_state_findings(_outside_state_trees())
+
+
 DETECTORS = [
+    {
+        "id": "outside-state",
+        "description": "a test that grades state outside its repo is red (kept out of the commit door)",
+        "detect": detect_outside_state,
+        "action": "file_issue",
+        "lesson": "check-blocking-preconditions-before-spending-a-run-and-give-",
+    },
     {
         "id": "gates-red",
         "description": "an open gates-red GitHub issue: the nightly gates.yml run went red",
