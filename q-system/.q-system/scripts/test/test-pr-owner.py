@@ -291,6 +291,18 @@ check("a branch the fleet did not open (assaf/site-copy, no ticket, 3h) -> never
 check("control: the updater's own branch (kipi-sync/master) -> restack",
       act_of(verdict_file(pr(number=1318, branch="kipi-sync/master", title="kipi sync", **RS_NOW)))["action"],
       "restack")
+# The lessons publisher opens auto/lessons-<date>-<sha>, arms auto-merge, then asks
+# for review. Approved and conflicting, it is the fleet's PR too: restack, never a
+# close-comment at the 48h age gate (re-review of PR #1420, finding 1).
+check("control: lessons-daily's own branch (auto/lessons-<date>-<sha>) -> restack",
+      act_of(verdict_file(pr(number=1320, branch="auto/lessons-20261223-abc1234",
+                             title="chore(lessons): auto-learn", **RS_NOW)))["action"],
+      "restack")
+check("an old lessons-daily PR -> restack, never the age gate's close-comment",
+      act_of(verdict_file(pr(number=1321, branch="auto/lessons-20261223-abc1234",
+                             title="chore(lessons): auto-learn",
+                             **dict(RS_NOW, created=NOW - 72 * H, pushed=NOW - 24 * H))))["action"],
+      "restack")
 check("control: a title naming a ticket does not make a human branch the fleet's",
       act_of(verdict_file(pr(number=1319, branch="assaf/site-copy", title="site copy (ASK-7444)", **RS_NOW)),
              {"ASK-7444": ticket("ASK-7444", "started", started_h=3)})["action"] != "restack", True)

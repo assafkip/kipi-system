@@ -476,6 +476,10 @@ def fleet_repos(root: Path = ROOT):
 
 
 SYNC_PREFIX = "kipi-sync/"
+# lessons-daily.sh opens auto/lessons-<date>-<sha>, arms auto-merge and asks for a
+# review. It is the fleet's own branch too, so an approved conflicting one is
+# restacked like the worker's and the updater's, not closed at the age gate.
+LESSONS_PREFIX = "auto/lessons-"
 
 
 def is_sync_pr(pr: dict) -> bool:
@@ -1073,12 +1077,13 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     # the 48h "whatever opened it still owns it" gate, so without it a same-repo human
     # branch (assaf/site-copy, 3h old, a fleet APPROVE at its head, armed) got a merge
     # pushed onto it inside its owner's 48 hours. Ownership is the branch name, the
-    # worker's own rule (OWN_PREFIX, linear-worker.sh) and the updater's (SYNC_PREFIX):
+    # worker's own rule (OWN_PREFIX, linear-worker.sh), the updater's (SYNC_PREFIX)
+    # and the lessons publisher's (LESSONS_PREFIX, lessons-daily.sh):
     # the head ref is set by whoever pushed the branch, while a title or a ticket id in
     # it can be typed onto any PR by anyone who can edit it.
     if (pr.get("armed") and pr["mergeable"] == "CONFLICTING" and not pr["draft"]
             and not pr.get("ladder") and pr.get("provenance") == ci_redrive().SAME_REPO
-            and (pr.get("branch") or "").startswith((OWN_PREFIX, SYNC_PREFIX))
+            and (pr.get("branch") or "").startswith((OWN_PREFIX, SYNC_PREFIX, LESSONS_PREFIX))
             and approved_waits().approved_at(
                 approved_waits().record(worker_state_dir() / "pr-reviews", pr["slug"], pr["number"]), pr["head"])):
         return {"action": "restack",

@@ -1682,6 +1682,8 @@ holds("P59", "restacked 1h ago by a run that kept no outcome -> restacked now, n
 holds("P57", "the same shape from a fork -> never restack", _dec(dict(_rs, provenance="fork")) != "restack", True)
 holds("P57", "the same shape on a human's branch (assaf/site-copy) -> never restack",
       _dec(dict(_rs, branch="assaf/site-copy")) != "restack", True)
+holds("P57", "the lessons publisher's own branch (auto/lessons-<date>-<sha>) -> restack",
+      _dec(dict(_rs, branch="auto/lessons-20261223-abc1234")), "restack")
 
 print("-- a conflicted restack is not done and is not repeated on the same two heads (ASK-7759 wave 3)")
 _cf_runs: list = []
