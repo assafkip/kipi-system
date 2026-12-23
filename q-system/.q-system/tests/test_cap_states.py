@@ -69,6 +69,12 @@ def report(env: dict) -> list:
 def capout(env: dict, issue: str = "ASK-1") -> None:
     T.led(env, "record-capout", issue, "capped")
 
+def ledger_row(env: dict, issue: str = "ASK-1") -> dict:
+    p = Path(env["CAP_LADDER_ATTEMPTS"])
+    return (json.loads(p.read_text()).get(issue) or {}) if p.exists() else {}
+
+
+
 
 def pr_state(env: dict, number: int = 10) -> str:
     w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
@@ -118,6 +124,27 @@ def run_record(env: dict, *, issue: str = "ASK-1", slug: str = "o/r", pr: int = 
     if at:
         argv += ["--at", at]
     subprocess.run(argv, env=env, capture_output=True, text=True, check=True)
+
+
+CAP_AT = "2026-11-09T00:00:00Z"
+
+
+def rearm_cap(env: dict, issue: str = "ASK-1", *, attempts: bool = False) -> None:
+    """Write the same cap event again, as when a rung's clear did not land."""
+    p = Path(env["CAP_LADDER_ATTEMPTS"])
+    data = json.loads(p.read_text()) if p.exists() else {}
+    entry = data.get(issue) or {}
+    if attempts:
+        for key in ("capout", "capout_at", "capout_why", "capout_noticed"):
+            entry.pop(key, None)
+        entry.update(count=3, last=CAP_AT)
+    else:
+        for key in ("count", "stuck_paged", "conflict_paged"):
+            entry.pop(key, None)
+        entry.pop("capout_noticed", None)
+        entry.update(capout=True, capout_at=CAP_AT, capout_why="capped")
+    data[issue] = entry
+    p.write_text(json.dumps(data))
 
 
 def dispute_world(env: dict, claims: list, head: str = HEAD) -> Path:
@@ -987,3 +1014,211 @@ def test_superseded_failed_fetch_stays_open(tmp_path):
     out = T.ladder(env, "--apply")
     assert pr_state(env, 10) == "OPEN", (out, T.log(env, "gh"))
     assert not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh"))
+
+def test_same_cap_open_pr_reclears_without_a_new_rung(tmp_path):
+    env = world(tmp_path)
+    env["CAP_TEST_NO_REWORK"] = "1"
+    for i in range(5):
+        rearm_cap(env)
+        out = T.ladder(env, "--apply")
+        assert rung(env) == 1, (i, out, state(env))
+        assert len(T.log(env, "fable")) == 1, (i, out, T.log(env, "fable"))
+        assert not (ledger_row(env) or {}).get("capout"), (i, ledger_row(env))
+        if i:
+            rows = [r for r in report(env) if r.get("issue") == "ASK-1"
+                    and r.get("state") == "waits_for_rework"]
+            assert rows and "rung 1 answered this cap; the clear is run again" in (
+                rows[-1].get("waiting_on") or ""), (i, out, report(env))
+    rearm_cap(env)
+    run_record(env, at="2026-11-09T05:00:00+00:00", run_id="newer-run")
+    out = T.ladder(env, "--apply")
+    assert rung(env) == 2, (out, state(env))
+    assert len(T.log(env, "fable")) == 2, (out, T.log(env, "fable"))
+
+
+def test_same_cap_no_pr_reclears_without_a_new_rung(tmp_path):
+    env = world(tmp_path)
+    env["CAP_TEST_NO_REWORK"] = "1"
+    T.world(env, **{"o/r": []}, branches={"sana/ask-1": 0})
+    for i in range(5):
+        rearm_cap(env)
+        out = T.ladder(env, "--apply")
+        assert rung(env) == 1, (i, out, state(env))
+        assert len(T.log(env, "fable")) == 1, (i, out, T.log(env, "fable"))
+        assert not (ledger_row(env) or {}).get("capout"), (i, ledger_row(env))
+        if i:
+            rows = [r for r in report(env) if r.get("issue") == "ASK-1"
+                    and r.get("state") == "waits_for_rework"]
+            assert rows and "rung 1 answered this cap; the clear is run again" in (
+                rows[-1].get("waiting_on") or ""), (i, out, report(env))
+
+
+def test_same_attempts_cap_reclears_without_a_new_rung(tmp_path):
+    env = world(tmp_path)
+    env["CAP_TEST_NO_REWORK"] = "1"
+    for i in range(3):
+        rearm_cap(env, attempts=True)
+        out = T.ladder(env, "--apply")
+        assert rung(env) == 1, (i, out, state(env))
+        assert len(T.log(env, "fable")) == 1, (i, out, T.log(env, "fable"))
+        assert not (ledger_row(env) or {}).get("count"), (i, ledger_row(env))
+        if i:
+            rows = [r for r in report(env) if r.get("issue") == "ASK-1"
+                    and r.get("state") == "waits_for_rework"]
+            assert rows and "rung 1 answered this cap; the clear is run again" in (
+                rows[-1].get("waiting_on") or ""), (i, out, report(env))
+    rearm_cap(env, attempts=True)
+    p = Path(env["CAP_LADDER_ATTEMPTS"])
+    data = json.loads(p.read_text())
+    data["ASK-1"]["last"] = "2026-11-09T06:00:00Z"
+    p.write_text(json.dumps(data))
+    out = T.ladder(env, "--apply")
+    assert rung(env) == 2, (out, state(env))
+    assert len(T.log(env, "fable")) == 2, (out, T.log(env, "fable"))
+
+
+def test_same_cap_dry_run_prints_and_clears_nothing(tmp_path):
+    env = world(tmp_path)
+    env["CAP_TEST_NO_REWORK"] = "1"
+    rearm_cap(env)
+    T.ladder(env, "--apply")
+    rearm_cap(env)
+    out = T.ladder(env)
+    assert "rung 1 answered this cap; the clear is run again" in out, out
+    assert rung(env) == 1 and len(T.log(env, "fable")) == 1
+    assert (ledger_row(env) or {}).get("capout") is True, ledger_row(env)
+
+
+def test_duplicate_reads_only_its_own_relation(tmp_path):
+    env = world(tmp_path)
+    T.edit_ticket(env, "ASK-1", state_type="duplicate",
+                  relations={"nodes": [{"type": "duplicate",
+                                       "relatedIssue": {"identifier": "ASK-50"}}]},
+                  inverseRelations={"nodes": [{"type": "duplicate",
+                                              "issue": {"identifier": "ASK-2"}}]})
+    T.world(env, branches={"sana/ask-1": 2},
+            contents={f"{HEAD}:q-system/a.py": "s1", "main:q-system/a.py": "s0"})
+    capout(env)
+    out = T.ladder(env, "--apply")
+    assert pr_state(env, 10) == "CLOSED", (out, T.log(env, "gh"))
+    assert len([c for c in T.log(env, "sync") if c[:2] == ["progress", "ASK-50"]]) == 1
+    assert not [c for c in T.log(env, "sync") if c[:2] == ["progress", "ASK-2"]]
+
+
+def test_duplicate_inverse_relation_has_no_survivor(tmp_path):
+    env = world(tmp_path)
+    T.edit_ticket(env, "ASK-1", state_type="duplicate",
+                  relations={"nodes": []},
+                  inverseRelations={"nodes": [{"type": "duplicate",
+                                              "issue": {"identifier": "ASK-2"}}]})
+    T.world(env, branches={"sana/ask-1": 2},
+            contents={f"{HEAD}:q-system/a.py": "s1", "main:q-system/a.py": "s0"})
+    capout(env)
+    out = T.ladder(env, "--apply")
+    assert pr_state(env, 10) == "OPEN", (out, T.log(env, "gh"))
+    assert not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh"))
+    assert not [c for c in T.log(env, "sync") if c[:2] == ["progress", "ASK-2"]]
+
+
+def test_merge_commit_change_is_not_proof_for_patches_on_main(tmp_path):
+    _, work, target = _git_world(tmp_path)
+    _git(work, "checkout", "-b", "feature")
+    (work / "a.txt").write_text("mainA\n")
+    _git(work, "commit", "-am", "A")
+    _git(work, "checkout", "-b", "side")
+    (work / "b.txt").write_text("mainB\n")
+    _git(work, "commit", "-am", "B")
+    _git(work, "checkout", "main")
+    (work / "a.txt").write_text("mainA\n")
+    _git(work, "commit", "-am", "A on main")
+    (work / "b.txt").write_text("mainB\n")
+    _git(work, "commit", "-am", "B on main")
+    _git(work, "push", "origin", "main")
+    _git(work, "checkout", "feature")
+    _git(work, "merge", "--no-commit", "--no-ff", "side")
+    (work / "c.txt").write_text("extra\n")
+    _git(work, "add", "c.txt")
+    _git(work, "commit", "-m", "merge with extra")
+    head = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "-u", "origin", "feature")
+    (tmp_path / "fake").mkdir()
+    env = T.make_world(tmp_path / "fake")
+    T.edit_ticket(env, "ASK-1", state_type="completed", title="done work (ASK-1)")
+    T.world(env, **{"o/r": [{"number": 10, "headRefName": "sana/ask-1", "headRefOid": head,
+                             "title": "done work (ASK-1)", "baseRefName": "main", "url": "u/10",
+                             "state": "OPEN"}]},
+            branches={"sana/ask-1": 1}, branch_files=["c.txt"],
+            contents={f"{head}:c.txt": "extra"})
+    env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "p", "path": str(target)}])
+    capout(env)
+    out = T.ladder(env, "--apply")
+    assert pr_state(env, 10) == "OPEN", (out, T.log(env, "gh"))
+    assert not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh"))
+
+
+def test_failed_cancel_removes_canceled_head_before_a_later_person_cancel(tmp_path):
+    td, env = T.decision_world([T.CLOSE_ANSWER])
+    try:
+        env["CAP_LADDER_LINEAR_FAIL"] = "state"
+        out = T.ladder(env, "--apply")
+        row = state(env).get("ASK-1") or {}
+        assert "canceled_head" not in row, (out, row)
+        assert (row.get("pending_close") or {}).get("kind") == "CLOSE", (out, row)
+        env.pop("CAP_LADDER_LINEAR_FAIL")
+        new_head = "e" * 40
+        w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+        w["o/r"][0]["headRefOid"] = new_head
+        (Path(env["W"]) / "gh-world.json").write_text(json.dumps(w))
+        T.world(env, branch_files=["q-system/a.py"],
+                contents={f"{new_head}:q-system/a.py": "new", "main:q-system/a.py": "base"})
+        T.edit_ticket(env, "ASK-1", state_type="canceled")
+        out = T.ladder(env, "--apply")
+        rows = [r for r in report(env) if r.get("issue") == "ASK-1"]
+        assert any(r.get("state") == "ticket_canceled" for r in rows), (out, rows)
+        assert not any(r.get("state") == "done_not_landed" for r in rows), (out, rows)
+        assert not any(x.get("op") == "state" and x.get("issue") == "ASK-1"
+                       and x.get("type") == "backlog" for x in T.writes(env)), T.writes(env)
+        assert pr_state(env, 10) == "CLOSED", (out, T.log(env, "gh"))
+    finally:
+        td.cleanup()
+
+
+def test_held_ticket_with_a_cap_waits_without_a_rung_or_model(tmp_path):
+    env = world(tmp_path)
+    capout(env)
+    put_row(env, "ASK-1", rung=5, held=True,
+            decision={"kind": "BLOCKED-ON", "target": "ASK-2", "target_kind": "ticket"},
+            snapshot={"branch": "sana/ask-1"}, history=[])
+    out = T.ladder(env, "--apply")
+    assert rung(env) == 5, (out, state(env))
+    assert not T.log(env, "fable"), (out, T.log(env, "fable"))
+    row = state(env).get("ASK-1") or {}
+    assert row.get("held") is True and (row.get("decision") or {}).get("target") == "ASK-2"
+    rows = [r for r in report(env) if r.get("issue") == "ASK-1"]
+    assert rows and "held on ASK-2" in (rows[-1].get("waiting_on") or ""), (out, rows)
+
+
+def test_same_cap_moved_head_climbs(tmp_path):
+    env = world(tmp_path)
+    env["CAP_TEST_NO_REWORK"] = "1"
+    rearm_cap(env)
+    T.ladder(env, "--apply")
+    rearm_cap(env)
+    w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+    w["o/r"][0]["headRefOid"] = "b" * 40
+    (Path(env["W"]) / "gh-world.json").write_text(json.dumps(w))
+    out = T.ladder(env, "--apply")
+    assert rung(env) == 2, (out, state(env))
+    assert len(T.log(env, "fable")) == 2, (out, T.log(env, "fable"))
+
+
+def test_no_pr_after_a_pr_rung_climbs(tmp_path):
+    env = world(tmp_path)
+    env["CAP_TEST_NO_REWORK"] = "1"
+    rearm_cap(env)
+    T.ladder(env, "--apply")
+    rearm_cap(env)
+    T.world(env, **{"o/r": []}, branches={"sana/ask-1": 0})
+    out = T.ladder(env, "--apply")
+    assert rung(env) == 2, (out, state(env))
+    assert len(T.log(env, "fable")) == 2, (out, T.log(env, "fable"))

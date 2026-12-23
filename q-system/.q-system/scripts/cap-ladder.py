@@ -1619,6 +1619,12 @@ def _patches_on_main(slug: str, head: str) -> bool:
     rc, _ = run(["git", "-C", path, "fetch", "--quiet", "origin", head], timeout=180)
     if rc != 0:
         return False
+    # git cherry skips merge commits, so a merge commit can hold the only copy
+    # of a change while every non-merge patch is already upstream.
+    rc, merges = run(["git", "-C", path, "rev-list", "--merges", f"origin/main..{head}"],
+                     timeout=60)
+    if rc != 0 or merges.strip():
+        return False
     rc, out = run(["git", "-C", path, "cherry", "origin/main", head], timeout=60)
     if rc != 0:
         return False
@@ -1677,21 +1683,23 @@ def _progress_once(issue: str, flag: str, note: str) -> bool:
 
 
 def _relation_ids(payload: dict) -> list:
-    """The identifiers at the other end of a Linear "duplicate" relation."""
+    """Identifiers at the other end of a Linear "duplicate" relation.
+
+    Only `relations` names the survivor. `inverseRelations` names tickets that
+    are duplicates OF this one, so it is never the survivor.
+    """
     found = []
-    for container, other in (("relations", "relatedIssue"),
-                             ("inverseRelations", "issue")):
-        nodes = (payload or {}).get(container)
-        if isinstance(nodes, dict):
-            nodes = nodes.get("nodes") or []
-        if not isinstance(nodes, list):
+    nodes = (payload or {}).get("relations")
+    if isinstance(nodes, dict):
+        nodes = nodes.get("nodes") or []
+    if not isinstance(nodes, list):
+        return found
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("type") != "duplicate":
             continue
-        for node in nodes:
-            if not isinstance(node, dict) or node.get("type") != "duplicate":
-                continue
-            ident = str(((node.get(other) or {}).get("identifier")) or "")
-            if ident and ident not in found:
-                found.append(ident)
+        ident = str(((node.get("relatedIssue") or {}).get("identifier")) or "")
+        if ident and ident not in found:
+            found.append(ident)
     return found
 
 
@@ -2175,8 +2183,10 @@ def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: 
                         "the cap stays and the next run retries")
         # SAVE THE DECIDED HEAD BEFORE THE CANCEL. If the close then loses a
         # head race, the next run must not close a head no decision saw.
+        saved_canceled_head = False
         if pr and decided_head:
             row["canceled_head"] = decided_head
+            saved_canceled_head = True
             if state is not None:
                 state[issue] = row
                 write_state(state)
@@ -2200,6 +2210,11 @@ def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: 
                 ledger(["clear-flag", issue, CLOSE_FLAG])
                 return f"{issue}: CLOSE could not post its reason ({out[-120:]}); nothing canceled, the next run retries"
         if not lin("state", issue=issue, type="canceled"):
+            if saved_canceled_head:
+                row.pop("canceled_head", None)
+                if state is not None:
+                    state[issue] = row
+                    write_state(state)
             return f"{issue}: CLOSE posted its reason but the cancel failed; the cap stays and the next run retries"
         # A PR THAT WOULD NOT CLOSE IS RED, NOT SILENT (PR #899 round 1, finding
         # 4). The ticket is canceled, so no later run revisits it; pr-owner.py
@@ -4118,6 +4133,36 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         # Its one delta review is spent, or its tries are used: a cap like any
         # other. After the tries, the unread head takes the normal path.
         sigs = [f"reviewcap:{slug}#{pr['number']}"]
+    # A RUNG THAT ALREADY ANSWERED THIS CAP OWES NO SECOND RUNG. If its clear
+    # did not land, the same signatures come back on the next run; run the
+    # clear again and wait instead of spending another rung and model call.
+    last_rung = (row.get("history") or [{}])[-1]
+    if not isinstance(last_rung, dict):
+        last_rung = {}
+    last_sigs = last_rung.get("sigs")
+    last_head = str(last_rung.get("head") or "")
+    head_now = (pr or {}).get("headRefOid") or ""
+    same_spot = ((bool(pr) and bool(head_now) and last_head == head_now)
+                 or (not pr and not last_rung.get("pr") and not last_head))
+    if (same_spot and isinstance(last_sigs, list)
+            and all(s in last_sigs for s in sigs)):
+        ended = (cap_states.run_ended(slug, pr["number"], head_now,
+                                      str(last_rung.get("at") or ""), RUNS)
+                 if pr else False)
+        if ended is None:
+            wait = f"the worker run records for {issue} could not be read"
+            enter(report, row, "facts_unreadable", issue, pr, slug, wait, wait=True)
+            return f"{issue}: {wait}, {NO_RUNG}"
+        if not ended:
+            note = f"rung {last_rung.get('rung')} answered this cap; the clear is run again"
+            if apply:
+                clear_caps(issue)
+                shown = f"{issue}: {note}; {NO_RUNG}"
+            else:
+                shown = f"[dry] {issue}: {note}; the clear is not run, {NO_RUNG}"
+            enter(report, row, "waits_for_rework", issue, pr, slug,
+                  note if apply else shown, wait=True)
+            return shown
     # The close gate runs before ANY write for decide, including a pending close
     # retry. Scheduled runs report the refusal as a wait, not a spent rung.
     r = int(force_rung) if force_rung else next_rung(row, pr, merged_at, slug)
@@ -4925,6 +4970,22 @@ def main(argv=None) -> int:
                     continue      # not closed: climbing it would spend a rung on dead work
                 else:
                     review_first = verdict == "review"
+            # A HELD TICKET'S CAP MAY STILL BE RECORDED when its clear failed.
+            # The hold owns the wait: no rung and no model call while the
+            # blocker is open.
+            if row.get("held") and (row.get("decision") or {}).get("kind") == "BLOCKED-ON":
+                ev = event_for(issue, row, t, slug, live_fleet)
+                if not ev:
+                    d = row.get("decision") or {}
+                    wait = (f"held on {d.get('target')}: waiting for it to close, a touched file to change on main, "
+                            "its description to change, or the model config to change")
+                    say(f"{issue}: {wait}; its cap is still recorded, so no rung is spent")
+                    # The blocker bounds this wait, not the rework state's tries.
+                    enter(report, row, "waits_for_rework", issue, pr, slug, wait,
+                          wait=True, own_used=0,
+                          actor=str(d.get("target") or "the blocker"))
+                    state[issue] = row
+                    continue
             # A DISPUTE SETTLES BEFORE THE UNREAD-HEAD REVIEW, AND BEFORE ANY
             # RUNG, BOTH UNDER THE RUN'S LIMIT. A false claim gives its round
             # back, so the head is unread below. A true or unsettled claim is
