@@ -205,8 +205,9 @@ promise("P51", "the merge is asked of merge-bypass-gate.py first, re-read as the
 promise("P55", "after merge-bypass-gate.py, the merge is asked of spec-merge-gate.py; a refusal or no answer is no merge",
         "refused by /issue-start until a closeout PR landed")
 
-promise("P56", "a registry repo outside the dispatch set is read; only the fleet's kipi-sync PRs there are owned, every other PR is printed unowned and gets no write",
-        "owns ONLY their kipi-sync PRs", "printed as unowned, never acted on", "pr-owner owns only ")
+promise("P56", "a registry repo outside the dispatch set is read; only the fleet's kipi-sync PRs there are acted on; every other PR has no owner unless a lane is live, one alert per head",
+        "owns ONLY their kipi-sync PRs", "is never merged, reviewed, reworked or closed here", "so it is alerted once per head",
+        "pr-owner owns only ")
 
 promise("P57", "an approved, armed, CONFLICTING PR on a branch the fleet opened gets pr-restack.py; never a fork, "
         "never a human's branch; the run pushes only a clean merge",
@@ -1010,7 +1011,18 @@ SYNC_ONLY[:] = [OS]
 rc, C56 = run_main("C56", ["--apply"], NOW)
 po.fleet_repos = _fr
 SYNC_ONLY[:] = []
-holds("P56", "a non-dispatch repo's feature PR is printed unowned and gets no write; its kipi-sync PR is decided",
+po.fleet_repos = lambda root=None: ([("b", REPOS[OB]["path"], "")], "")
+SYNC_ONLY[:] = [OS]
+rc56, C56b = run_main("C56b", ["--apply"], NOW + H)
+lane("ASK-4191", pr=f"{OS}#2")   # the remedy the alert names, on a branch that names no ticket
+rc56l, C56c = run_main("C56c", ["--apply"], NOW + 2 * H)
+Path(os.environ["KIPI_LANES_DIR"], "ASK-4191.json").unlink()
+po.fleet_repos = _fr
+SYNC_ONLY[:] = []
+holds("P56", "... it is one alert in three runs and a failed run while nobody is on it; a lane marked on it ends that",
+      ([len(sink_calls(run, 2)) for run in (C56, C56b, C56c)], rc, rc56, f"lane {OS}#2" in OUT["C56c"], f"NO-OWNER {OS}#2" in OUT["C56c"]),
+      ([1, 0, 0], 2, 2, True, False))
+holds("P56", "a non-dispatch repo's feature PR has no owner and is not touched; its kipi-sync PR is decided",
       ("NO-OWNER o/s#2" in OUT["C56"] and "unowned: s is not a dispatch repo" in OUT["C56"], gh_writes(C56, OS, 2),
        "NO-OWNER o/s#3" in OUT["C56"],
        "o/s#3 (kipi-sync/main)" in OUT["C56"]), (True, [], False, True))
@@ -1768,8 +1780,18 @@ holds("P62", "the ladder is done at this head: requeued now; in the queue it wai
        f"queued {CP}#1514" in OUT["I2"], [f"NO-OWNER {CP}#1514" in OUT[t] for t in ("I4", "I5", "I200")],
        sum(len(sink_calls(run, 1514)) for _rc, run in tries)),
       ([1, 0, 1, 1, 0, 0], [], True, [False, True, True], 1))
-holds("P62", "a capped PR on a suffix branch stays with the ladder in every run",
-      ([w for _rc, run in tries for w in writes_for(run, CP, 1516, "ASK-7556")], f"ladder {CP}#1516" in OUT["I200"]), ([], True))
+holds("P62", "a capped PR on a suffix branch the ladder is done with: no owner, one alert, no ticket or PR write",
+      ([w for _rc, run in tries for w in gh_writes(run, CP, 1516) + ls_calls(run, ident="ASK-7556")],
+       sum(len(sink_calls(run, 1516)) for _rc, run in tries), f"NO-OWNER {CP}#1516" in OUT["I200"]), ([], 1, True))
+for what, node in (("completed", tk("ASK-7555", "completed", "Done")), ("canceled", tk("ASK-7555", "canceled", "Canceled")), ("missing", None)):
+    fresh_state(f"I1-{what}")
+    TICKETS.pop("ASK-7555", None)
+    if node:
+        TICKETS["ASK-7555"] = node
+    tries = [run_main(f"I1-{what}-{h}", ["--apply"], NOW + h * H) for h in (1, 2)]
+    holds("P62", f"a capped PR the ladder is done with, its ticket {what}: no owner, one alert in two runs, both runs fail, never a close",
+          ([len(sink_calls(run, 1514)) for _rc, run in tries], [w for _rc, run in tries for w in gh_writes(run, CP, 1514)],
+           [r for r, _run in tries], f"NO-OWNER {CP}#1514" in OUT[f"I1-{what}-2"]), ([1, 0], [], [2, 2], True))
 ladder_state.unlink()
 
 # A rework asked in the first hour does not bring its close forward: 48h of age, then one age.

@@ -123,7 +123,8 @@ commit on the PR and names pr-owner or the worker; pr-owner yielded to the ladde
 the worker held the ticket because its PR was open. #1432, #1452, #1514 and chief #856
 sat in that ring. When the ladder's own record says it is done with this head
 (ladder_waits()), pr-owner puts the ticket of a plain sana/<id> branch back in the
-worker's queue (capped()). A suffix branch stays with the ladder.
+worker's queue (capped()). Where the worker cannot take it (a suffix branch, a closed
+ticket) the PR has no owner, and its line and its alert say that.
 
 A LIVE LANE IS NEVER CLOSED. A ticket started inside linear-sync.py's
 STARTED_STALE_HOURS window, or with a live worker claim, holds its PR. Same rule
@@ -523,7 +524,8 @@ def sync_repos(root: Path, rows: list, targets: str) -> list:
     days old, CLEAN), opened in registry instances that are not dispatch repos,
     so no script ever reviewed or merged them. pr-owner now reads those repos
     too and owns ONLY their kipi-sync PRs, which the fleet itself opened; every
-    other PR there is printed as unowned, never acted on. Public registry plus
+    other PR there is never merged, reviewed, reworked or closed here. It has no owner
+    unless a lane is live on it, so it is alerted once per head like any PR (2026-12-23). Public registry plus
     the private overlay, the same two files fleet_candidates reads."""
     seen = {os.path.realpath(p) for _, p, _ in rows}
     out = []
@@ -1121,6 +1123,10 @@ def lane_on(pr: dict) -> str:
         return f"a lane record that could not be read ({type(exc).__name__}: {str(exc)[:80]})"
 
 
+def lane_said() -> dict:
+    return {"action": "lane", "reason": "it is live on this PR now, so pr-owner writes nothing"}
+
+
 def ladder_waits(pr: dict) -> bool:
     """True when cap-ladder.py has done what it does at this PR's head and waits for a commit.
 
@@ -1219,18 +1225,20 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
 
 
 def capped(pr: dict, state: dict, load_ticket) -> dict:
-    """A capped PR the ladder is done with at this head: its ticket goes back to the worker. Never a close."""
+    """A capped PR the ladder is done with at this head: its ticket goes back to the worker. Never a close.
+
+    Where the worker cannot take it, it has no owner. Naming the ladder there named a job that
+    had already finished with this head (PR #1535 round 1, major 2)."""
     ident = worker_branch_issue(pr["branch"])
-    yielded = {"action": "ladder", "reason": pr["ladder"] + "; cap-ladder.py takes it, pr-owner writes nothing"}
+    why = f"{pr['ladder']}; cap-ladder.py is done at {pr['head'][:8]} and waits for a new commit"
     if not ident:
-        return yielded
+        return {"action": "no-owner", "reason": f"{why}; linear-worker.sh reworks a plain sana/<id> branch, and this is not one"}
     try:
         ticket = load_ticket(ident)
     except Exception as exc:  # noqa: BLE001 - could not look is not "there is none"
         return {"action": "hold", "reason": f"Linear could not answer for {ident} ({str(exc)[:100]})"}
-    if not ticket or ticket["state_type"] in ("completed", "canceled"):
-        return yielded
-    why = f"{pr['ladder']}; cap-ladder.py is done at {pr['head'][:8]} and waits for a new commit"
+    if not ticket:
+        return {"action": "no-owner", "reason": f"{why}; Linear has no {ident}"}
     if ticket["state_type"] != "started":
         if ticket["state_type"] in worker_queue_states():
             return {"action": "queued", "ticket": ticket, "reason": f"{why}; {ident} is {ticket['state_name']}, in the worker's queue"}
@@ -1268,7 +1276,7 @@ def decide_pr(pr: dict, now: int, state: dict, load_ticket, review_left: int, sk
                 "reason": f"pr-owner closed it at {pr['head'][:8]} at {iso(shut['at'])} and it was reopened; "
                           f"a reopen is the undo, so pr-owner leaves it until a new push"}
     if pr.get("lane"):
-        return {"action": "lane", "reason": "it is live on this PR now, so pr-owner writes nothing"}
+        return lane_said()
     # APPROVED, ARMED AND CONFLICTING GETS RESTACKED, YOUNG OR NOT (ASK-7759). Such a PR
     # needs one thing, origin/main merged in, and the age gate below made it wait 48h for
     # it: on 2026-12-21 #1306 and #1308 sat CONFLICTING with an APPROVE at the head and
@@ -2063,8 +2071,11 @@ def _run(argv=None) -> int:
             pr = normalize(slug, name, path, item)
             tag = f"{slug}#{pr['number']} ({pr['branch']})"
             if only_sync and not pr["branch"].startswith(SYNC_PREFIX):
-                d = {"action": "no-owner", "reason": f"unowned: {name} is not a dispatch repo; pr-owner owns only "
-                                                     f"the fleet's {SYNC_PREFIX}* PRs there"}
+                # The alert tells the reader to mark a lane, so the lane is read here too.
+                pr["lane"] = lane_on(pr) if pr["provenance"] == ci_redrive().SAME_REPO else ""
+                d = lane_said() if pr["lane"] else {
+                    "action": "no-owner", "reason": f"unowned: {name} is not a dispatch repo; pr-owner owns only "
+                                                    f"the fleet's {SYNC_PREFIX}* PRs there"}
             else:
                 # Every PR is read in full, at any age: a decision on a list row alone is what
                 # "young" was.
