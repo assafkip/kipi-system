@@ -127,6 +127,22 @@ def test_generated_spec_maps_every_dor_field(fake_repo, write_config, run_prd_sp
     assert "renderer rewrite" not in text
 
 
+@pytest.mark.parametrize("with_commits", [False, True])
+def test_a_ready_ticket_keeps_the_deliverables_lock(fake_repo, write_config, run_prd_split,
+                                                    with_commits):
+    # The count went missing here, and close then took a spec with no box ticked (PR #1511,
+    # second seat). A branch that already has commits takes the diff path and keeps it too.
+    _bootstrap(fake_repo, write_config)
+    if with_commits:
+        _git_repo(fake_repo)
+    result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json",
+                           _payload(fake_repo, description=DOR))
+    assert result.returncode == 0, result.stderr
+    spec = (fake_repo / ".prd-os/issues/ASK-999.md").read_text()
+    assert ("work_order: diff" in spec) == with_commits
+    assert "\ndeliverables_count: 1\n" in spec and spec.count("- [ ]") == 1
+
+
 def test_marker_is_honest_and_conforming(fake_repo, write_config, run_prd_split):
     """The emitter really is prd_split.py, so the marker keeps saying so.
 

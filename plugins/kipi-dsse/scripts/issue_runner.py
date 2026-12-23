@@ -159,6 +159,7 @@ class Paths:
         self.active_prd_state_path = state_dir / "active-prd.json"
         self.receipts_path = repo_root / cfg.get("receipts_path", DEFAULT_RECEIPTS_PATH)
         self.reviews_dir = repo_root / REVIEW_ARTIFACT_PATHS[0]
+        self.outside = external_state is not None
         if external_state is not None:
             # ASK-3829: the worker's tree is removed when its run ends, and a receipt committed
             # after the reviewer's approval moves the head that approval was given for. Kept
@@ -801,6 +802,11 @@ def cmd_load(paths: Paths, args: argparse.Namespace) -> int:
         "allowed_files": allowed,
         "required_checks": checks,
         "required_reviews": reviews,
+        # The scope hook and the Stop gate read the repo's own state folder. With the state
+        # outside they see no issue and allow everything, so the caller is told (PR #1511).
+        **({"session_hooks": "not gated: the scope hook and the Stop gate do not read --state-dir; "
+                             "close still refuses a changed path outside allowed_files"}
+           if paths.outside else {}),
     }, indent=2))
     return 0
 
@@ -1389,6 +1395,10 @@ def _failures(stdout: str, stderr: str, returncode, own_runner: bool,
     got = _shell_cases(stdout, stderr)[1] if own_runner else _failing_tests(stdout, stderr)
     if not got and reverted:
         return {f"exit {returncode}"} if returncode else set()
+    if own_runner and not got and returncode:
+        # It failed and named nothing. An empty set here read as "the test passed on broken
+        # code", and verify told the builder to strengthen a test that had just gone red.
+        return None
     return got
 
 

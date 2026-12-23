@@ -1075,7 +1075,6 @@ def _entry_from_dor(
         "disallowed_files": disallowed,
         "required_checks": checks,
         "acceptance": outcome or "<!-- fill in -->",
-        "omit_deliverables_count": True,
     }
 
 
@@ -1183,7 +1182,9 @@ def _entry_from_diff(
         "acceptance": outcome or "<!-- fill in -->",
         "work_order": "diff",
         "new_files": new_files,
-        "omit_deliverables_count": True,
+        # A written outcome is a promise, and close keeps its lock on it. Without one the only
+        # box would be a placeholder (PR #1511: a ready ticket lost its lock on this path too).
+        **({} if outcome else {"omit_deliverables_count": True}),
     }
 
 

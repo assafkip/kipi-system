@@ -126,15 +126,16 @@ def _ticket_repo(tmp_path: Path, change: dict) -> Path:
     return repo
 
 
-def _start(repo: Path, tmp_path: Path, *state) -> None:
+def _start(repo: Path, tmp_path: Path, *state) -> dict:
     payload = tmp_path / "payload.json"
     payload.write_text(json.dumps({"identifier": "ASK-999", "title": "Fix it",
                                    "description": "no ready section\n"}))
     r = _run(repo, PRDOS / "prd_split.py", "--from-linear", "ASK-999", "--linear-json", str(payload))
     assert r.returncode == 0, r.stderr
-    for verb in (["load", "ASK-999"], ["approve"]):
-        r = _issue(repo, *state, *verb)
+    loaded = _issue(repo, *state, "load", "ASK-999")
+    for r in (loaded, _issue(repo, *state, "approve")):
         assert r.returncode == 0, r.stdout + r.stderr
+    return json.loads(loaded.stdout)
 
 
 def _record_break(repo: Path, *state) -> None:
@@ -194,6 +195,28 @@ def test_taking_the_change_away_is_a_break_the_runner_can_make_itself(tmp_path):
     r = _issue(repo, "verify")
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout)["break"] == "made: without-the-change"
+
+
+def test_a_hand_break_that_stops_a_shell_test_is_unread_not_silent(tmp_path):
+    # `set -e` stops it before a FAIL line. The run went red, so "the tests were shown unable
+    # to fail" was the opposite of what happened (PR #1511, second seat).
+    sh = ("#!/bin/bash\nset -e\npython3 -c 'import sys; sys.path.insert(0, \"scripts\"); "
+          "import tool; assert tool.answer() == 42'\necho 'PASS: a'\n")
+    repo = _ticket_repo(tmp_path, {"scripts/tool.py": TOOL, "tests/test-tool.sh": sh})
+    _start(repo, tmp_path)
+    tool = repo / "scripts/tool.py"
+    good = tool.read_text()
+    tool.write_text(good.replace("42", "41"))
+    r = _issue(repo, "mutant", "wrong-answer")
+    assert r.returncode == 0 and 1 in json.loads(r.stdout)["returncodes"], r.stdout + r.stderr
+    tool.write_text(good)
+    r = _issue(repo, "verify")
+    assert r.returncode == 2 and "unable to fail" not in r.stderr, r.stdout + r.stderr
+    assert "none shown by its own runner output: wrong-answer" in r.stderr, r.stderr
+    # The runner's own break reads that exit, and the ticket goes on.
+    assert _issue(repo, "mutant", "without-the-change", "--revert-change").returncode == 0
+    r = _issue(repo, "verify")
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_a_shell_test_that_fails_shows_its_break(tmp_path):
@@ -266,7 +289,8 @@ def test_state_and_receipts_live_in_the_folder_the_caller_passes(tmp_path):
     repo = _ticket_repo(tmp_path, CHANGE)
     box = tmp_path / "road/ASK-999"
     st = ("--state-dir", str(box))
-    _start(repo, tmp_path, *st)
+    # The session hooks read the repo's own folder, so the caller is told they are off.
+    assert _start(repo, tmp_path, *st)["session_hooks"].startswith("not gated")
     _record_break(repo, *st)
     _seal(repo, *st)
     r = _issue(repo, *st, "close")
