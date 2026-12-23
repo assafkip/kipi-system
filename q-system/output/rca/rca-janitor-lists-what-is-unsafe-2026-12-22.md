@@ -97,6 +97,7 @@ The four reproducers, the mutants and the live run are recorded in the PR and on
 
 - An Opus reviewer ran the new delete side at 9:15 PM Pacific on 2026-12-22. No realistic layout lost a file. It found two majors in what happens after a save: a file that cannot be unlinked got a new tar on every run, and ordinary saves could fill the store the reaper shares. Both are fixed.
 - The reaper half had the same root cause. Its adversarial review found a blocker of the same kind (work in a nested repo that the list did not name), so it is being rebuilt on the same proof, loaded from `disk_janitor.py`. There is one copy.
+- A second Opus reviewer attacked the change at about 10:30 PM. One deleting rule of the janitor was still outside the proof: reaper-orphans trusted an archive because the file was there and over 0 bytes, then used rmtree. It is a fifth rule on the proof now. The archive is read back by content before the proof and once more right before the delete, and the pins are read each time.
 
 ## Lessons
 
