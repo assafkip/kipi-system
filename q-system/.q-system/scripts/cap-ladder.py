@@ -537,12 +537,107 @@ def review_record(reviews: Path, slug: str, pr_number) -> dict:
         return {}
 
 
+def _review_file_key(slug: str) -> str:
+    # repo-slug-lib.sh artifact_key: slash is a path separator in the shell writer,
+    # so the filename has '_' there, and anything outside the safe set is '_'.
+    return re.sub(r"[^A-Za-z0-9._-]", "_", str(slug).replace("/", "_"))
+
+
+def _review_files(reviews: Path, slug: str, pr_number) -> list:
+    """(path, has_findings) for this PR's review files in both record dirs."""
+    found = []
+    for d in (reviews, reviews / "codex"):
+        if not d.is_dir():
+            continue
+        for path in sorted(d.glob(f"{_review_file_key(slug)}__pr-{pr_number}-*.md")):
+            try:
+                text = path.read_text(errors="replace")
+            except OSError:
+                text = ""
+            found.append((path, bool(re.search(r"^FINDINGS:\s*$(.*?)^END FINDINGS\s*$",
+                                               text, re.M | re.S))))
+    return found
+
+
+def _row_for_work(row: dict, slug: str, pr_number, branch: str, issue: str) -> bool:
+    if row.get("slug") != slug or str(row.get("pr")) != str(pr_number):
+        return False
+    if not branch and not issue:
+        return True
+    return bool(branch and row.get("branch") == branch) or bool(issue and row.get("issue") == issue)
+
+
+def counted_rounds(slug: str, pr_number, reviews: Path, branch: str = "", issue: str = ""):
+    """Counted rounds for this PR's work, or None when the records cannot tell.
+
+    The larger of the PR's review files that review-rounds.round_counts accepts
+    and review-rounds.count() by branch and issue. No review file and no ledger
+    row for this work means None: a lost record must not take the cap away.
+    """
+    reviews = Path(reviews)
+    try:
+        rr = _rounds_mod()
+        found = [path for path, has_findings in _review_files(reviews, slug, pr_number)
+                 if has_findings]
+        a = 0
+        for path in found:
+            if rr.round_counts(str(reviews), slug, str(path)):
+                a += 1
+        if not branch and not issue:
+            return a if found else None
+        rows = rr._rows(str(reviews))
+        any_row = any(_row_for_work(r, slug, pr_number, branch, issue) for r in rows)
+        if not found and not any_row:
+            return None
+        return max(a, rr.count(str(reviews), slug, issue or "", branch or ""))
+    except Exception:
+        return None
+
+
+def head_read(slug: str, pr: dict) -> bool:
+    """True when a counted, unstruck review read this PR's current head."""
+    head = str((pr or {}).get("headRefOid") or "")
+    if not head:
+        return False
+    try:
+        rr = _rounds_mod()
+    except Exception:
+        return False
+    rec = review_record(REVIEWS, slug, (pr or {}).get("number"))
+    if rec and rec.get("head_sha") == head:
+        try:
+            if rr.round_counts(str(REVIEWS), slug, str(rec.get("review") or "")):
+                return True
+        except Exception:
+            pass
+    try:
+        return bool(rr.head_read(str(REVIEWS), slug, str((pr or {}).get("number")), head))
+    except Exception:
+        return False
+
+
 def _approved_waits():
     import importlib.util
     spec = importlib.util.spec_from_file_location("approved_waits_ladder", str(HERE / "approved_waits.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def running_ci_checks(rollup) -> list:
+    """Names of non-reviewer checks still running, using approved_waits' slot rule and RUNNING."""
+    aw = _approved_waits()
+    out = []
+    for c in rollup or []:
+        name = c.get("name") or c.get("context") or ""
+        if aw.is_reviewer_slot(name):
+            continue
+        if c.get("__typename") == "CheckRun" or "conclusion" in c:
+            if (c.get("status") or "COMPLETED") != "COMPLETED":
+                out.append(name)
+        elif (c.get("state") or "").upper() in aw.RUNNING:
+            out.append(name)
+    return out
 
 
 def waits_on_github(slug: str, pr: dict | None) -> str:
@@ -563,7 +658,8 @@ def waits_on_github(slug: str, pr: dict | None) -> str:
     return f"PR #{pr['number']} {aw.kept_word(line)}: {line}" if line else ""
 
 
-def review_sigs(slug: str, pr_number, reviews: Path, head: str | None) -> list:
+def review_sigs(slug: str, pr_number, reviews: Path, head: str | None,
+                branch: str = "", issue: str = "") -> list:
     """The review-cap signatures of one open PR.
 
     A FINISHED LAST ROUND IS A CAP (ASK-5788). The marker is written only when
@@ -585,6 +681,13 @@ def review_sigs(slug: str, pr_number, reviews: Path, head: str | None) -> list:
     # that PR still reaches the ladder through the refusal marker and its kick
     # (round 2, minor 3: falling back to `round` would bring finding 1 back).
     last_round = isinstance(rec.get("usable_round"), int) and rec["usable_round"] >= review_cap_rounds()
+    # COUNTED ROUNDS ONLY: a marker or a usable_round left by rounds whose seat
+    # had no tools is not a cap (Kimi rounds on 2026-12-22 read nothing).
+    if marked or last_round:
+        counted = counted_rounds(slug, pr_number, reviews, branch, issue)
+        if counted is not None and counted < review_cap_rounds():
+            marked = False
+            last_round = False
     approved = rec.get("verdict") in APPROVES
     if head is not None and approved and (marked or last_round):
         if rec.get("head_sha") == head:
@@ -595,7 +698,8 @@ def review_sigs(slug: str, pr_number, reviews: Path, head: str | None) -> list:
     return []
 
 
-def cap_sigs(e: dict, slug: str = "", pr_number=None, reviews: Path = REVIEWS, head: str | None = None) -> list:
+def cap_sigs(e: dict, slug: str = "", pr_number=None, reviews: Path = REVIEWS, head: str | None = None,
+             branch: str = "", issue: str = "") -> list:
     """Every cap signature one ledger entry holds, for one open PR or none.
 
     THE ONE DEFINITION OF "CAPPED". find_caps (this file) and ladder_owns (read
@@ -618,7 +722,7 @@ def cap_sigs(e: dict, slug: str = "", pr_number=None, reviews: Path = REVIEWS, h
                 out.append(f"escalated:{key}")
         # Both engines: pr-review-agent.sh writes the codex engine's marker one
         # directory down (ENGINE_DIR=$OUT_DIR/codex).
-        out += review_sigs(slug, pr_number, reviews, head)
+        out += review_sigs(slug, pr_number, reviews, head, branch=branch, issue=issue)
     return out
 
 
@@ -634,7 +738,8 @@ def find_caps(ledger: dict, prs_by_issue: dict, slug_by_pr: dict) -> dict:
     for issue in set(ledger) | set(prs_by_issue):
         pr = prs_by_issue.get(issue)
         sigs = cap_sigs(ledger.get(issue) or {}, slug_by_pr.get((issue, pr["number"]), "") if pr else "",
-                        pr["number"] if pr else None, head=pr.get("headRefOid", "") if pr else None)
+                        pr["number"] if pr else None, head=pr.get("headRefOid", "") if pr else None,
+                        branch=pr.get("headRefName", "") if pr else "", issue=issue)
         if sigs:
             caps[issue] = sigs
     return caps
@@ -666,7 +771,8 @@ def ladder_owns(slug: str, number: int, branch: str, state_dir: str, title: str 
         # escalation): a worker capout belongs to the worker's sana/ask-N PR,
         # never to a PR that mentions the id (PR #913 round 1, finding 3).
         e = {k: v for k, v in e.items() if k.startswith("review_escalated_")}
-    sigs = cap_sigs(e, slug, number, Path(state_dir) / "pr-reviews", head=head)
+    sigs = cap_sigs(e, slug, number, Path(state_dir) / "pr-reviews", head=head,
+                    branch=branch, issue=issue)
     if e.get(HOLD_FLAG):
         sigs.append("held on a BLOCKED-ON decision")
     if not sigs:
@@ -1814,6 +1920,55 @@ def step0_capout(entry: dict) -> bool:
 NO_RUNG = "no rung spent"
 
 
+def last_merge(slug: str, issue: str) -> str:
+    """Newest mergedAt of a merged PR for this issue, or "" on a gh fault."""
+    rc, out = run(GH + ["pr", "list", "-R", slug, "--state", "merged", "--search", issue,
+                        "--limit", "20", "--json", "number,title,headRefName,mergedAt"])
+    if rc != 0:
+        return ""
+    try:
+        rows = json.loads(out or "[]")
+    except ValueError:
+        return ""
+    dates = [str(p.get("mergedAt") or "") for p in rows
+             if isinstance(p, dict) and p.get("mergedAt")
+             and issue_of_pr(p.get("headRefName") or "", p.get("title") or "") == issue]
+    return max(dates) if dates else ""
+
+
+def branch_rung(row: dict, pr: dict | None, merged_at: str) -> int:
+    """The highest rung taken on this PR's branch after a merge or branch reset."""
+    history = row.get("history") or []
+    branch = (pr or {}).get("headRefName") or ""
+    resets = row.get("rung_reset") or {}
+    reset_at = str(resets.get(branch) or "") if branch else ""
+    if not history:
+        if branch and branch in resets:
+            return 0
+        try:
+            return int(row.get("rung", 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+    best = 0
+    for entry in history:
+        if not isinstance(entry, dict):
+            continue
+        # A row from before history carried a branch names no other branch, so
+        # it belongs (unknown counts) rather than resetting the rung count.
+        if pr is not None and "branch" in entry and entry.get("branch") != branch:
+            continue
+        at = str(entry.get("at") or "")
+        if merged_at and not (at and at > merged_at):
+            continue
+        if reset_at and not (at and at > reset_at):
+            continue
+        try:
+            best = max(best, int(entry.get("rung", 0) or 0))
+        except (TypeError, ValueError):
+            pass
+    return best
+
+
 def release_step0(issue: str, apply: bool, why: str) -> str:
     """Step 0 no longer stops a ticket whose only cap is step 0's own: release
     that capout, spend no rung (PR #893 round 2, finding 1: it escalated to a
@@ -2162,7 +2317,8 @@ def review_successor(issue: str, slug: str, new_pr: str, tgts: list, report: lis
         return "REFUSED under pytest: CAP_LADDER_REVIEWER not redirected (live reviewer)"
     log = STATE.parent / "reviews" / f"{slug.replace('/', '_')}-pr-{num}-successor.log"
     rc = run_logged(REVIEWER + [num, "--repo", path, "--issue", issue, "--post"], log,
-                    dict(os.environ, KIPI_FLEET_API_KEYS="0"))   # reviews bill the plan (ASK-4857)
+                    dict(os.environ, KIPI_FLEET_API_KEYS="0", KIPI_ROUTE_SEAT="claude"))
+    # reviews bill the plan (ASK-4857); the route seat is a tools seat.
     if rc != 0:
         report.append({"issue": issue, "rung": r, "decision": "REVIEW", "red": True,
                        "note": f"successor review exited {rc}; log {log}"})
@@ -2486,15 +2642,67 @@ def _raised_since(slug: str, number: int, at: str) -> bool:
     return False
 
 
-# A RUNG BUYS ONE REVIEW OF THE NEXT HEAD (ASK-7787). With no successor PR, the commit a
-# rung asked for lands on the kept PR (its raise was written at the rung) or, when the PR
-# was closed first (the worker's WIP release), on a PR the worker opens at the new head.
-# That PR inherits the work's round count (ASK-6627) and is capped on arrival with no
-# raise. Without this the ladder read that arrival cap as the next rung, with no review.
-# One raise per PR per rung, verified against raises.jsonl, never at a head a closed PR
-# on the branch already had.
+def unread_head_review(issue: str, pr: dict | None, slug: str, row: dict, apply: bool,
+                       tgts: list, report: list, state: dict, sigs: list) -> str:
+    """One review of an unread head before any rung; "" when the head is read.
+
+    PR 1482 and PR 1489 were closed on 2026-12-22 at heads nobody had read,
+    because a kept PR was skipped here. History, branch and an attempts cap do
+    not skip this review. DELTA_TRIES tries without a read stop the reviews,
+    leave the PR open and red, and spend no rung.
+    """
+    if not pr:
+        return ""
+    head = str(pr.get("headRefOid") or "")
+    if not head or head_read(slug, pr):
+        return ""
+    n = int(pr["number"])
+    key = f"{slug}#{n}@{head}"
+    ent = (row.get("head_reviews") or {}).get(key) or {}
+    try:
+        tries = int(ent.get("tries", 0) if isinstance(ent, dict) else ent)
+    except (TypeError, ValueError):
+        tries = 0
+    if tries >= DELTA_TRIES:
+        note = f"the review of this head did not land after {tries} tries"
+        if apply:
+            report.append({"issue": issue, "rung": int(row.get("rung", 0) or 0),
+                           "decision": "REVIEW", "red": True, "pr": n, "note": note})
+            return f"{issue}: PR #{n}: {note} at {head}; no rung is spent"
+        return f"[dry] {issue}: PR #{n}: {note} at {head}; no review and no rung"
+    if not apply:
+        return (f"[dry] {issue}: PR #{n} is at unread head {head}: would review that head once "
+                f"before any rung, {NO_RUNG}")
+    row.setdefault("head_reviews", {})[key] = {"tries": tries + 1, "head": head,
+                                                "at": now().isoformat()}
+    state[issue] = row
+    write_state(state)
+    raise_one_round(slug, n)
+    reviewed = review_successor(issue, slug, f"https://github.com/{slug}/pull/{n}",
+                                tgts, report, int(row.get("rung", 0) or 0))
+    if tries + 1 >= DELTA_TRIES and not head_read(slug, pr):
+        note = f"the review of this head did not land after {tries + 1} tries"
+        report.append({"issue": issue, "rung": int(row.get("rung", 0) or 0),
+                       "decision": "REVIEW", "red": True, "pr": n, "note": note})
+        return (f"{issue}: PR #{n}: {note} at {head}; review {reviewed}; {NO_RUNG}")
+    return (f"{issue}: PR #{n} is at an unread head {head}: one review of that head runs before "
+            f"any rung; review {reviewed}; {NO_RUNG}")
+
+
+# FOR A READ HEAD, A RUNG BUYS ONE REVIEW OF THE NEXT HEAD (ASK-7787). With no successor
+# PR, the commit a rung asked for lands on the kept PR (its raise was written at the rung)
+# or, when the PR was closed first (the worker's WIP release), on a PR the worker opens at
+# the new head. That PR inherits the work's round count (ASK-6627) and is capped on arrival
+# with no raise. One raise per PR per rung, verified against raises.jsonl, never at a head
+# a closed PR on the branch already had.
 def new_head_round(issue: str, pr: dict | None, slug: str, row: dict, last: dict, apply: bool,
-                   tgts: list, report: list, state: dict, sigs: list) -> str:
+                   tgts: list, report: list, state: dict, sigs: list,
+                   include_read: bool = True) -> str:
+    out = unread_head_review(issue, pr, slug, row, apply, tgts, report, state, sigs)
+    if out:
+        return out
+    if not include_read:
+        return ""
     if not pr or not last.get("rung") or not last.get("at"):
         return ""
     head = pr.get("headRefOid") or ""
@@ -2558,7 +2766,8 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     attempted = any(s.startswith("attempts:") for s in sigs)
     # Only a review cap on arrival is the round a rung bought; an attempts cap is the
     # worker's own stop on that new head, so it climbs (PR #1413 round 1, major).
-    out = "" if attempted else new_head_round(issue, pr, slug, row, last, apply, tgts, report, state, sigs)
+    out = new_head_round(issue, pr, slug, row, last, apply, tgts, report, state, sigs,
+                        include_read=not attempted)
     if out:
         return out
     if head and successor and last.get("head") == head and not attempted:
@@ -2568,7 +2777,10 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                 f"{last.get('rung')} was taken on; the requeued worker run or pr-owner.py moves it, {NO_RUNG}")
     if apply:
         prune_died(row)     # the normal rung is taken: a died delta key is not retried, so it must not void the hold
-    r = int(row.get("rung", 0)) + 1
+    # Per branch, and restarted by a merge for this ticket: the row's global rung
+    # is the highest any branch reached, not this branch's next rung.
+    merged_at = last_merge(slug, issue) if row.get("history") else ""
+    r = branch_rung(row, pr, merged_at) + 1
     kind = sigs[0].split(":", 1)[0]
     why = f"{kind} cap ({', '.join(s.split(':', 1)[0] for s in sigs)})"
     if r == 1 or step0_capout(read_ledger().get(issue) or {}):
@@ -2822,7 +3034,8 @@ def main(argv=None) -> int:
         if title_mapped(pr):
             return 4
         issue = issue_of_branch(b)
-        sigs = cap_sigs(ledger_now.get(issue) or {}, slug, pr["number"], head=pr.get("headRefOid", ""))
+        sigs = cap_sigs(ledger_now.get(issue) or {}, slug, pr["number"], head=pr.get("headRefOid", ""),
+                        branch=b, issue=issue)
         own = any(x.startswith(PR_CAP_KINDS) for x in sigs)
         bare = b.lower() == f"{LANE_PREFIX}{issue.lower()}"
         return (0 if bare else 1) if own else (2 if bare else 3)
@@ -2937,6 +3150,12 @@ def main(argv=None) -> int:
             if live(issue, pr):
                 say(f"{issue}: a run is live on it; the ladder looks again at its next run (every 2h)")
                 continue
+            # UNREAD HEAD FIRST: one review of the head before any rung, and before
+            # fleet_hold, which can close the PR.
+            unread = unread_head_review(issue, pr, slug, row, args.apply, tgts, report, state, sigs)
+            if unread:
+                say(unread)
+                continue
             # APPROVED AT ITS HEAD IS NOT CAPPED WORK (ASK-3866). Before the closed-ticket
             # path on purpose: a canceled or Done ticket does not outrank an approval of
             # the PR's own head, and pr-owner.py already merges an approved, green PR
@@ -2946,6 +3165,14 @@ def main(argv=None) -> int:
             if kept:
                 say(f"{issue}: {kept}; no rung is spent, the ladder looks again at its next run")
                 report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": kept})
+                continue
+            running = running_ci_checks(pr.get("statusCheckRollup")) if pr else []
+            if running:
+                head = str(pr.get("headRefOid") or "")
+                say(f"{issue}: PR #{pr['number']}: a CI check is still running at {head}; "
+                    "no rung is spent, the ladder looks again at its next run")
+                report.append({"issue": issue, "rung": row.get("rung", 0),
+                               "waiting_on": f"CI at {head}: {', '.join(running[:3])}"})
                 continue
             if pr and t.get("state_type") in DEAD_TYPES:
                 # THE PR IS THE UNIT OF WORK, NOT THE TICKET (ASK-7106). This was a silent

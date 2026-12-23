@@ -72,6 +72,9 @@ def gh_writes(td: str) -> list:
 
 
 def dry_clean(td: str, env: dict, script: Path, label: str) -> tuple[bool, str]:
+    # The harness marks open heads read before every run (test_cap_ladder.ladder);
+    # do it before the snapshot, so it is fixture setup, not a ladder write.
+    T.mark_open_heads_read(env)
     before = snapshot(td)
     out = T.ladder(env, script=script)
     after = snapshot(td)

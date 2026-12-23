@@ -45,8 +45,9 @@ def write_ladder_copy(path: Path, text: str) -> None:
     # ASK-7786: and merge-survival.py, the cap-rate counter it loads the same way.
     shutil.copy(SCRIPTS / "merge-survival.py", path.parent / "merge-survival.py")
     # ASK-3866: and approved_waits.py (with the ci-redrive.py slot rule it imports), which
-    # main() asks for every capped PR before a rung.
-    for name in ("approved_waits.py", "ci-redrive.py"):
+    # main() asks for every capped PR before a rung. road-08b: review-rounds.py, which
+    # the counted-round and unread-head reads load from beside the ladder.
+    for name in ("approved_waits.py", "ci-redrive.py", "review-rounds.py"):
         shutil.copy(SCRIPTS / name, path.parent / name)
 FAILS: list = []
 
@@ -246,8 +247,52 @@ def make_world(tmp: Path) -> dict:
     }
 
 
+def mark_open_heads_read(env: dict) -> None:
+    """Give every open PR head a read row, unless CAP_TEST_UNREAD asks for a new head.
+
+    Most worlds hold no review files, so without this every head is unread and the
+    unread-head review answers before the rung under test. These rows name a
+    branch and issue no PR uses, so they cannot reach a cap count.
+    """
+    if env.get("CAP_TEST_UNREAD") or not env.get("CAP_LADDER_REVIEWS"):
+        return
+    try:
+        w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+    except (OSError, ValueError, KeyError):
+        return
+    ledger = Path(env["CAP_LADDER_REVIEWS"]) / ".work-rounds.jsonl"
+    rows = []
+    try:
+        rows = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
+    except (OSError, ValueError):
+        pass
+    seen = {(r.get("slug"), str(r.get("pr")), str(r.get("head"))) for r in rows if isinstance(r, dict)}
+    add = []
+    for slug, prs in w.items():
+        if not isinstance(prs, list):
+            continue
+        for pr in prs:
+            if not isinstance(pr, dict) or pr.get("state") != "OPEN":
+                continue
+            head = str(pr.get("headRefOid") or "")
+            key = (slug, str(pr.get("number")), head)
+            if not head or key in seen:
+                continue
+            seen.add(key)
+            add.append({"slug": slug, "pr": pr.get("number"), "issue": "", "branch": "fixture-read",
+                        "review": f"r-{head}.md", "head": head, "seat": "claude-opus-5-6"})
+    if add:
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        with ledger.open("a") as fh:
+            for row in add:
+                fh.write(json.dumps(row, sort_keys=True) + "\n")
+
+
 def ladder(env: dict, *args, script: Path = LADDER) -> str:
-    p = subprocess.run([sys.executable, str(script), *args], env=env, capture_output=True, text=True, timeout=60)
+    mark_open_heads_read(env)
+    # The marker is the harness's switch, never a setting of the run under test.
+    run_env = {k: v for k, v in env.items() if k != "CAP_TEST_UNREAD"}
+    p = subprocess.run([sys.executable, str(script), *args], env=run_env, capture_output=True, text=True, timeout=60)
     return p.stdout + p.stderr
 
 

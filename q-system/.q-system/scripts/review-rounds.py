@@ -292,14 +292,17 @@ def count(d: str, slug: str, issue: str, branch: str, head: str = "", repo: str 
     for r in _rows(d):
         if r.get("slug") != slug or "struck" in r:
             continue
-        if not round_counts(d, slug, r.get("review") or "", r):
-            continue
         same_branch = bool(branch) and r.get("branch") == branch
         same_issue = (bool(issue) and r.get("issue") == issue and not same_branch
                       and (not head or _ancestor(repo, r.get("head") or "", head, base, str(r.get("pr") or ""))))
-        if same_issue or same_branch:
-            # One row per review file: a replayed append is not a second round.
-            seen.add(r.get("review") or json.dumps(r, sort_keys=True))
+        if not (same_issue or same_branch):
+            # The live ledger has hundreds of rows; round_counts reads the review
+            # file and the ledger again, so only a row for this work may ask it.
+            continue
+        if not round_counts(d, slug, r.get("review") or "", r):
+            continue
+        # One row per review file: a replayed append is not a second round.
+        seen.add(r.get("review") or json.dumps(r, sort_keys=True))
     return len(seen)
 
 

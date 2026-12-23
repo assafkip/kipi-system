@@ -45,7 +45,8 @@ open(os.environ["W"] + "/reviewer.log", "a").write(json.dumps(
     {"argv": sys.argv[1:], "max_rounds": os.environ.get("KIPI_REVIEW_MAX_ROUNDS"),
      "raise": json.loads(_raise) if _raise else None,
      "ladder_rows": [json.loads(l) for l in (_log or "").splitlines() if l.strip()],
-     "api_keys": os.environ.get("KIPI_FLEET_API_KEYS")}) + "\n")
+     "api_keys": os.environ.get("KIPI_FLEET_API_KEYS"),
+     "route_seat": os.environ.get("KIPI_ROUTE_SEAT")}) + "\n")
 '''
 
 
@@ -267,8 +268,8 @@ def case_approved_waits_on_ci() -> None:
     T.check("approved waits control: CI red keeps today's close", shut, out)
     out, shut = run(PENDING, head="c" * 40, ticket="started")
     T.check("approved waits control: an approval of an older head is no wait", "waits on GitHub" not in out, out)
-    out, shut = run(PENDING, mergeable="CONFLICTING")
-    T.check("approved waits control: a conflict keeps today's close", shut, out)
+    out, shut = run(RED, mergeable="CONFLICTING")
+    T.check("approved waits control: a conflict with CI finished keeps today's close", shut, out)
 
 
 # The real shape of kipi-system #1356 at head e9e6e3a8 on 2026-12-21 (gh api
@@ -560,11 +561,258 @@ def case_seat_rounds() -> None:
                 work_count(d, slug, "ASK-6", "sana/ask-6-minor"))
 
 
+
+def pad(short: str) -> str:
+    return short + "0" * (40 - len(short))
+
+
+def add_issue(env: dict, issue: str) -> None:
+    p = Path(env["CAP_LADDER_LINEAR_FIXTURE"])
+    d = json.loads(p.read_text())
+    d[issue] = {"state_type": "started", "labels": ["owner:sana"], "project": "kipi-system",
+                "title": f"work {issue}", "description": "d"}
+    p.write_text(json.dumps(d))
+
+
+def put_row(env: dict, issue: str, row: dict) -> None:
+    p = Path(env["CAP_LADDER_STATE"])
+    p.parent.mkdir(parents=True, exist_ok=True)
+    st = json.loads(p.read_text()) if p.exists() else {}
+    st[issue] = row
+    p.write_text(json.dumps(st))
+
+
+def state_row(env: dict, issue: str) -> dict:
+    p = Path(env["CAP_LADDER_STATE"])
+    return (json.loads(p.read_text()).get(issue) or {}) if p.exists() else {}
+
+
+def report_rows(env: dict) -> list:
+    p = Path(env["CAP_LADDER_REPORT"])
+    return (json.loads(p.read_text()).get("rows") or []) if p.exists() else []
+
+
+def kimi_rounds(env: dict, issue: str, branch: str, pr: int, heads: list) -> None:
+    """Four reviews by a seat with no tools: both codex seats failed beside each."""
+    reviews = Path(env["CAP_LADDER_REVIEWS"])
+    rows = []
+    for n, short in enumerate(heads, 1):
+        name = f"o_r__pr-{pr}-20261222-{n:06d}.md"
+        (reviews / name).write_text(
+            "VERDICT: REQUEST CHANGES\nFINDINGS:\nseverity|file|line|what\n"
+            f"major|FILE.txt|1|synthetic {issue} round {n}\nEND FINDINGS\n")
+        for failed in ("codex-primary", "codex-secondary"):
+            (reviews / f"{name}.{failed}-failed").write_text("")
+        rows.append({"slug": "o/r", "pr": pr, "issue": issue, "branch": branch,
+                     "review": name, "head": pad(short)})
+    with (reviews / ".work-rounds.jsonl").open("a") as fh:
+        for row in rows:
+            fh.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+def case_unread_head_before_any_rung() -> None:
+    """ASK-7814: four Kimi rounds do not make the marker a cap, and the unread head is reviewed first."""
+    branch, issue, pr = "sana/ask-7814-base-red", "ASK-7814", 1482
+    head = pad("8ba53e5b3")
+    with tempfile.TemporaryDirectory() as td:
+        env = world(td)
+        env["CAP_TEST_UNREAD"] = "1"
+        env["CAP_TEST_NO_REWORK"] = "1"
+        add_issue(env, issue)
+        T.world(env, **{"o/r": [{"number": pr, "headRefName": branch, "headRefOid": head,
+                                "title": f"{issue} base red", "baseRefName": "main",
+                                "url": f"https://github.com/o/r/pull/{pr}", "state": "OPEN"}],
+                        "branches": {branch: 2}, "branch_heads": {branch: head}})
+        kimi_rounds(env, issue, branch, pr, ["56c3879d5", "9e5ff1a6e", "90222fcc4", "fce0a650e"])
+        reviews = Path(env["CAP_LADDER_REVIEWS"])
+        (reviews / f".round-cap-o_r-pr-{pr}").write_text("")
+        put_row(env, issue, {"rung": 3, "history": [
+            {"rung": 1, "at": "2026-12-21T01:00:00+00:00", "pr": 1447, "branch": branch,
+             "head": pad("56c3879d5")},
+            {"rung": 2, "at": "2026-12-21T02:00:00+00:00", "pr": pr, "branch": branch,
+             "head": pad("9e5ff1a6e")},
+            {"rung": 3, "at": "2026-12-21T03:00:00+00:00", "pr": pr, "branch": branch,
+             "head": pad("fce0a650e")},
+        ]})
+        T.led(env, "record-capout", issue, "the attempts cap sends it to the ladder")
+        out = T.ladder(env, "--apply")
+        rv = T.log(env, "reviewer")
+        st = state_row(env, issue)
+        T.check("unread head: one review of 8ba53e5b3 starts before any rung, and no rung is spent",
+                len(rv) == 1 and rv[0]["argv"][:1] == [str(pr)] and "--post" in rv[0]["argv"]
+                and st.get("rung") == 3 and len(st.get("history") or []) == 3
+                and "unread head" in out and "no rung spent" in out, (out, rv, st))
+        T.check("unread head: the review runs with KIPI_ROUTE_SEAT=claude next to KIPI_FLEET_API_KEYS=0",
+                len(rv) == 1 and rv[0].get("route_seat") == "claude" and rv[0].get("api_keys") == "0", rv)
+        T.check("unread head: no PR is closed and no ticket is created",
+                not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh"))
+                and not any(w.get("op") == "create" for w in T.writes(env)), (T.log(env, "gh"), T.writes(env)))
+        spec = importlib.util.spec_from_file_location("cl_unread_caps", T.LADDER)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        try:
+            sigs = m.review_sigs("o/r", pr, reviews, head, branch=branch, issue=issue)
+        except TypeError:
+            sigs = m.review_sigs("o/r", pr, reviews, head)
+        T.check("unread head: review_sigs returns [] for a marker over four no-tools rounds",
+                sigs == [], sigs)
+
+
+def ci_world(td: str, unread: bool) -> dict:
+    env = world(td)
+    branch, issue, pr = "sana/ask-7444-waits", "ASK-7444", 1489
+    head = pad("cfa086584")
+    add_issue(env, issue)
+    T.world(env, **{"o/r": [{"number": pr, "headRefName": branch, "headRefOid": head,
+                            "title": f"{issue} waits", "baseRefName": "main",
+                            "url": f"https://github.com/o/r/pull/{pr}", "state": "OPEN",
+                            "statusCheckRollup": PENDING}],
+                    "branches": {branch: 2}, "branch_heads": {branch: head}})
+    T.led(env, "record-capout", issue, "capped")
+    if unread:
+        env["CAP_TEST_UNREAD"] = "1"
+    return env
+
+
+def case_no_rung_while_ci_runs() -> None:
+    head = pad("cfa086584")
+    with tempfile.TemporaryDirectory() as td:
+        env = ci_world(td, unread=False)
+        out = T.ladder(env, "--apply")
+        T.check("CI running: a read head spends no rung and names the running check",
+                f"ASK-7444: PR #1489: a CI check is still running at {head}" in out
+                and "no rung is spent, the ladder looks again at its next run" in out
+                and not T.log(env, "reviewer") and not state_row(env, "ASK-7444").get("history"), out)
+        T.check("CI running: the report records what the PR waits on",
+                any(r.get("issue") == "ASK-7444" and "CI" in str(r.get("waiting_on"))
+                    for r in report_rows(env)), report_rows(env))
+    with tempfile.TemporaryDirectory() as td:
+        env = ci_world(td, unread=True)
+        out = T.ladder(env, "--apply")
+        rv = T.log(env, "reviewer")
+        T.check("CI running: an unread head gets its review first, even while CI runs, and no rung",
+                len(rv) == 1 and "unread head" in out and "no rung spent" in out
+                and "a CI check is still running" not in out
+                and not state_row(env, "ASK-7444").get("history"), (out, rv))
+
+
+def rung_world(td: str) -> dict:
+    env = world(td)
+    env["CAP_TEST_NO_REWORK"] = "1"
+    add_issue(env, "ASK-1")
+    T.led(env, "record-capout", "ASK-1", "capped")
+    return env
+
+
+def case_rung_is_per_branch_and_restarts_after_merge() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        env = rung_world(td)
+        put_row(env, "ASK-1", {"rung": 2, "history": [
+            {"rung": 1, "at": "2026-11-01T00:00:00+00:00", "pr": 1447,
+             "branch": "sana/ask-9-other", "head": "1" * 40},
+            {"rung": 2, "at": "2026-11-02T00:00:00+00:00", "pr": 1448,
+             "branch": "sana/ask-9-other", "head": "2" * 40},
+        ]})
+        out = T.ladder(env, "--apply")
+        T.check("rung per branch: rungs 1 and 2 on another branch leave this branch at rung 1",
+                state_row(env, "ASK-1").get("rung") == 1 and "rung 1 (rca)" in out, out)
+    for label, merged_at, want in (("after the last rung", "2026-11-03T00:00:00Z", 1),
+                                   ("before the last rung", "2026-11-01T12:00:00Z", 3)):
+        with tempfile.TemporaryDirectory() as td:
+            env = rung_world(td)
+            T.world(env, merged={"o/r": [{"number": 1500, "title": "fix (ASK-1)",
+                                          "headRefName": "sana/ask-1", "mergedAt": merged_at}]})
+            put_row(env, "ASK-1", {"rung": 2, "history": [
+                {"rung": 1, "at": "2026-11-01T00:00:00+00:00", "pr": 10,
+                 "branch": "sana/ask-1", "head": "1" * 40},
+                {"rung": 2, "at": "2026-11-02T00:00:00+00:00", "pr": 10,
+                 "branch": "sana/ask-1", "head": "2" * 40},
+            ]})
+            out = T.ladder(env, "--apply")
+            T.check(f"rung per branch: a merge for the ticket {label} makes the next rung {want}",
+                    state_row(env, "ASK-1").get("rung") == want
+                    and f"rung {want} (" in out, (out, state_row(env, "ASK-1")))
+    with tempfile.TemporaryDirectory() as td:
+        env = rung_world(td)
+        put_row(env, "ASK-1", {"rung": 2, "rung_reset": {"sana/ask-1": "2026-11-03T00:00:00+00:00"},
+                               "history": [
+                                   {"rung": 1, "at": "2026-11-01T00:00:00+00:00", "pr": 10,
+                                    "branch": "sana/ask-1", "head": "1" * 40},
+                                   {"rung": 2, "at": "2026-11-02T00:00:00+00:00", "pr": 10,
+                                    "branch": "sana/ask-1", "head": "2" * 40},
+                               ]})
+        out = T.ladder(env, "--apply")
+        T.check("rung per branch: a recorded reset for this branch restarts the count at rung 1",
+                state_row(env, "ASK-1").get("rung") == 1 and "rung 1 (" in out,
+                (out, state_row(env, "ASK-1")))
+
+
+def case_unread_head_never_lands() -> None:
+    tries = 3                       # DELTA_TRIES
+    with tempfile.TemporaryDirectory() as td:
+        env = world(td)
+        env["CAP_TEST_UNREAD"] = "1"
+        add_issue(env, "ASK-1")
+        T.led(env, "record-capout", "ASK-1", "capped")
+        out = ""
+        for _ in range(tries):
+            out = T.ladder(env, "--apply")
+        rv = T.log(env, "reviewer")
+        red = [r for r in report_rows(env) if r.get("issue") == "ASK-1" and r.get("red")]
+        T.check("unread head never lands: DELTA_TRIES reviews, a red row, no rung",
+                len(rv) == tries and red
+                and any("review of this head did not land" in str(r.get("note")) for r in red)
+                and not state_row(env, "ASK-1").get("history")
+                and not state_row(env, "ASK-1").get("rung"), (out, rv, red, state_row(env, "ASK-1")))
+        out = T.ladder(env, "--apply")
+        T.check("unread head never lands: no fourth review and no rung, the line says so",
+                len(T.log(env, "reviewer")) == tries
+                and "review of this head did not land" in out
+                and "no rung" in out
+                and not state_row(env, "ASK-1").get("history"), (out, state_row(env, "ASK-1")))
+
+
+def case_count_only_asks_matching_rows() -> None:
+    """review-rounds count() must not read a review file for a row of another work."""
+    spec = importlib.util.spec_from_file_location("review_rounds_count_scope", T.SCRIPTS / "review-rounds.py")
+    rr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rr)
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        for name in ("match.md", "other.md", "third.md"):
+            (d / name).write_text("FINDINGS:\nseverity|file|line|what\n"
+                                  f"major|FILE.txt|1|synthetic {name}\nEND FINDINGS\n")
+        rows = [
+            {"slug": "o/r", "pr": 1, "issue": "ASK-1", "branch": "sana/ask-1",
+             "review": "match.md", "head": "a" * 40, "seat": "claude-opus-5-6"},
+            {"slug": "o/r", "pr": 2, "issue": "ASK-2", "branch": "sana/ask-2",
+             "review": "other.md", "head": "b" * 40, "seat": "claude-opus-5-6"},
+            {"slug": "o/r", "pr": 3, "issue": "ASK-3", "branch": "sana/ask-3",
+             "review": "third.md", "head": "c" * 40, "seat": "claude-opus-5-6"},
+        ]
+        (d / ".work-rounds.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        original = rr.round_counts
+        asked = []
+
+        def spy(d_, slug_, review, row=None):
+            asked.append(Path(str(review)).name)
+            return original(d_, slug_, review, row)
+
+        rr.round_counts = spy
+        try:
+            got = rr.count(str(d), "o/r", "ASK-1", "sana/ask-1")
+        finally:
+            rr.round_counts = original
+        T.check("count asks round_counts only for a row that already matched branch or issue",
+                got == 1 and asked == ["match.md"], (got, asked))
+
 def main() -> int:
     print("test_cap_ladder_review_caps.py")
     for case in (case_title_mapping, case_last_round, case_title_precedence, case_upper_case_lane, case_approved_head,
                  case_delta_rung, case_owns_title, case_approved_waits_on_ci,
-                 case_kept_line_is_read, case_seat_rounds):
+                 case_kept_line_is_read, case_seat_rounds, case_unread_head_before_any_rung,
+                  case_no_rung_while_ci_runs, case_rung_is_per_branch_and_restarts_after_merge,
+                  case_unread_head_never_lands, case_count_only_asks_matching_rows):
         case()
     print(f"\n{'FAIL' if T.FAILS else 'PASS'}: {len(T.FAILS)} failed")
     return 1 if T.FAILS else 0
