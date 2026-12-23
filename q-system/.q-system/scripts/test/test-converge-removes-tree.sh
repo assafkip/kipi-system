@@ -114,13 +114,15 @@ cleanup_tree
 cat > "$WORK/bin/worker-stay" <<'EOF'
 #!/usr/bin/env bash
 "$REAL_WORKER"
-( cd "$KIPI_STATE_DIR/worktrees/ask-t7790" && exec sleep 20 ) &
+( cd "$KIPI_STATE_DIR/worktrees/ask-t7790" && exec sleep 900 ) &
 echo $! > "$STAYER_PID"
 exit 0
 EOF
 chmod +x "$WORK/bin/worker-stay"
 REAL_WORKER="$WORK/bin/worker" STAYER_PID="$WORK/stayer" KIPI_CONVERGE_WORKER="$WORK/bin/worker-stay" run
-kill "$(cat "$WORK/stayer")" 2>/dev/null
+# It was `sleep 20` and a bare kill. On a loaded machine (2026-12-23, load 280) the sleep
+# ended first, kill returned 1 and `set -e` ended this file with no line at all.
+kill "$(cat "$WORK/stayer")" 2>/dev/null || fail "the process left the tree before the census: nothing was proved"
 [ -d "$TREE" ] || fail "a tree a process was working in was removed"
 grep -q "tree kept: a process is working in $TREE" "$WORK/out" || fail "no 'process is working' line: $(tail -3 "$WORK/out")"
 ok "a process in the tree -> kept"

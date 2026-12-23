@@ -55,6 +55,16 @@ COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
 TOOL_INPUT=$(echo "$INPUT" | jq -c '.tool_input // {}' 2>/dev/null)
 CWD=$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
 
+# text_matches <text> <pattern>: does any line of the text match?
+#
+# Large input is matched like small input (ASK-7854): this takes all of grep's output, so
+# the answer never depends on when grep stops reading. Keep it this way. `grep -q`, and
+# `grep -c >/dev/null` with GNU grep, stop at the first match. A here-string needs a temp
+# file in bash 3.2, so its answer would depend on the disk.
+text_matches() {
+  [ -n "$(printf '%s\n' "$1" | grep -E -e "$2")" ]
+}
+
 log_decision() {
   local decision="$1" reason="$2"
   printf '{"ts":"%s","tool":"%s","cwd":"%s","decision":"%s","reason":"%s","cmd":%s}\n' \
@@ -94,7 +104,9 @@ emit_deny() {
   # capability-token-integration: a single-use, command-scoped approval minted
   # out-of-band by the founder (kipi-approve <hash>) allows exactly this command
   # once. Fail closed: a missing or failing token script denies.
-  local reason="$1"
+  # Capped, because it goes to jq as one argument and the system limits the size of one
+  # (128 KB on Linux). Past the limit jq does not start and no answer is printed (ASK-7854).
+  local reason="${1:0:4000}"
   local _ct="$HOME/.claude/bin/capability-token.sh"
 
   # THE TOKEN'S SCOPE IS THE WHOLE INVOCATION, NOT THE BASH FIELD (ASK-1144).
@@ -267,7 +279,7 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # Pinned by test_argv_prefilter.py's clean cases: -fd still denies, -nd and
   # --dry-run do not.
   for pat in "${BASH_DENY[@]}"; do
-    if echo "$COMMAND" | grep -Eq "$pat"; then
+    if text_matches "$COMMAND" "$pat"; then
       emit_deny "Bash command matches destructive pattern: $pat"
     fi
   done
@@ -792,7 +804,7 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   _argv_skip=0
   _argv_words=$(printf '%s' "$COMMAND" | wc -w | tr -d ' ')
   if [ "$_argv_words" -gt "$_ARGV_MAX_WORDS" ]; then
-    if printf '%s' "$COMMAND" | grep -Eq '(^|[^[:alnum:]_.-])(rm|git)([^[:alnum:]_-]|$)'; then
+    if text_matches "$COMMAND" '(^|[^[:alnum:]_.-])(rm|git)([^[:alnum:]_-]|$)'; then
       emit_deny "this command is $_argv_words words and names rm or git, past the $_ARGV_MAX_WORDS words this guard can check inside its time budget. It refuses rather than answering allow by running out of time. Split the command, or write long text with the Write tool."
     fi
     _argv_skip=1
@@ -948,11 +960,11 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # unknowable here and "could not tell" is not permission. Only verbs that RUN
   # the job are matched: list, print, stop, unload, bootout and enable stay open.
   _launchd_text_invokes_updater() {  # _launchd_text_invokes_updater <text-on-stdin>
-    grep -v '^[[:space:]]*#' | grep -Eq \
+    [ -n "$(grep -v '^[[:space:]]*#' | grep -E \
       -e '(^|[^[:alnum:]_./-])(bash|sh|zsh|source|exec)[[:space:]]+[^[:space:]]*kipi-update\.sh' \
       -e '^[[:space:]]*[./~"$][^[:space:]]*kipi-update\.sh' \
       -e '["'"'"']bash["'"'"'][[:space:]]*,[^#]*kipi-update\.sh' \
-      -e 'kipi[[:space:]]+update'
+      -e 'kipi[[:space:]]+update')" ]
   }
   _launchd_plist_runs_updater() {  # _launchd_plist_runs_updater <plist-path>
     local _pf="$1" _xml _s
@@ -970,10 +982,10 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
         /*.sh|/*.bash|/*.zsh|/*.py)
           # A script's docstring may say `kipi update`; only the shell-invocation
           # shapes count for a file, so the bare-words alternative is dropped.
-          [ -f "$_s" ] && grep -v '^[[:space:]]*#' "$_s" 2>/dev/null | grep -Eq \
+          [ -f "$_s" ] && [ -n "$(grep -v '^[[:space:]]*#' "$_s" 2>/dev/null | grep -E \
             -e '(^|[^[:alnum:]_./-])(bash|sh|zsh|source|exec)[[:space:]]+[^[:space:]]*kipi-update\.sh' \
             -e '^[[:space:]]*[./~"$][^[:space:]]*kipi-update\.sh' \
-            -e '["'"'"']bash["'"'"'][[:space:]]*,[^#]*kipi-update\.sh' && return 0 ;;
+            -e '["'"'"']bash["'"'"'][[:space:]]*,[^#]*kipi-update\.sh')" ] && return 0 ;;
       esac
     done < <(printf '%s\n' "$_xml" | grep -Eo '<string>[^<]*</string>' | sed -e 's/^<string>//' -e 's/<\/string>$//')
     return 1
@@ -1095,7 +1107,7 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
       *rsync*) ;;
       *) return 1 ;;
     esac
-    echo "$1" | grep -Eq '(^|[[:space:]])-[A-Za-z]*n[A-Za-z]*([[:space:]]|$)'
+    text_matches "$1" '(^|[[:space:]])-[A-Za-z]*n[A-Za-z]*([[:space:]]|$)'
   }
 
   # Process substitution, never a pipe: a pipe runs the loop in a SUBSHELL, so
@@ -1214,12 +1226,12 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
     fi
     if fleet_stage_is_preview "$_stage"; then
       for pat in "${FLEET_DENY[@]}"; do
-        if echo ";$_stage" | grep -Eq "$pat"; then _fleet_preview=1; break; fi
+        if text_matches ";$_stage" "$pat"; then _fleet_preview=1; break; fi
       done
       continue
     fi
     for pat in "${FLEET_DENY[@]}"; do
-      if echo ";$_stage" | grep -Eq "$pat"; then
+      if text_matches ";$_stage" "$pat"; then
         emit_deny "fleet-wide delete: this rsyncs the skeleton into EVERY registered instance with a delete flag, and a source tree missing a package removes it from all of them at once (2026-08-07: voicekit deleted from 19 instances). Preview it first with --dry-run IN ITS OWN TOOL CALL and read what will be REMOVED, not only what changes -- a preview sharing a command block with the apply does not exempt the apply (ASK-1118). Pattern: $pat"
       fi
     done
@@ -1236,7 +1248,7 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
     dry) : ;;
     *)
       for pat in "${FLEET_DENY[@]}"; do
-        if echo "$COMMAND" | grep -Eq "$pat"; then
+        if text_matches "$COMMAND" "$pat"; then
           emit_deny "fleet-wide delete: this rsyncs the skeleton into EVERY registered instance with a delete flag, and a source tree missing a package removes it from all of them at once (2026-08-07: voicekit deleted from 19 instances). Preview it first with --dry-run and read what will be REMOVED, not only what changes. Pattern: $pat"
         fi
       done
@@ -1374,7 +1386,7 @@ if [ "${TOOL_NAME:0:5}" = "mcp__" ]; then
       # `retire` (PR #338 review nit): Linear spells label deletion
       # retire_issue_label / retire_project_label / retire_initiative_label, so
       # the server that motivated operation-keying still had three deletes open.
-      if printf '%s' "$MCP_OP_LOWER" | grep -Eq '(^|[^a-z])(delete|destroy|purge|truncate|wipe|erase|remove|trash|revoke|reset|retire)'; then
+      if text_matches "$MCP_OP_LOWER" '(^|[^a-z])(delete|destroy|purge|truncate|wipe|erase|remove|trash|revoke|reset|retire)'; then
         emit_deny "MCP tool $TOOL_NAME performs a destructive operation ($MCP_OP)"
       fi
 

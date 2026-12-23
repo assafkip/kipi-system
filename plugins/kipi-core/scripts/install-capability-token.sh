@@ -87,7 +87,9 @@ new_func = r'''emit_deny() {
   # capability-token-integration: a single-use, command-scoped approval minted
   # out-of-band by the founder (kipi-approve <hash>) allows exactly this command
   # once. Fail closed: a missing or failing token script denies.
-  local reason="$1"
+  # Capped, as in the tracked hook: it goes to jq as one argument, and Linux limits the
+  # size of one to 128 KB. Past the limit no answer is printed (ASK-7854).
+  local reason="${1:0:4000}"
   local _ct="$HOME/.claude/bin/capability-token.sh"
   # Scope = whole invocation. MCP payloads carry no .tool_input.command, so
   # $COMMAND alone is empty and one grant would cover every MCP denial

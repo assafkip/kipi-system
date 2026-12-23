@@ -7,6 +7,13 @@ SCRIPT="$ROOT/kipi-update.sh"
 fail() { echo "FAIL: $1" >&2; exit 1; }
 G() { git -c user.email=t@t.t -c user.name=test -c commit.gpgsign=false "$@"; }
 
+# Every case's folder is made inside one folder, and the one trap removes that folder on
+# a pass and on a failure. Each run used to leave about 15 folders and 16 MB in the temp
+# dir (ASK-7854). This stays the file's ONLY EXIT trap: a second one replaces it.
+TOP="$(command mktemp -d)"
+mktemp() { command mktemp "$@" "$TOP/case.XXXXXX"; }
+trap 'chmod 755 "${I7:-$TOP}/projects/nested/locked" 2>/dev/null || true; rm -rf "$TOP"' EXIT
+
 WORK="$(mktemp -d)"; SK="$WORK/skel"; INST="$WORK/inst"
 
 # skeleton: git repo with committed q-system/ + a copy of the script + a registry
@@ -110,8 +117,8 @@ for d in "$A3" "$B3"; do
 done
 HB_BEFORE="$( cd "$B3" && G rev-parse HEAD )"
 
-bash "$SK3/kipi-update.sh" --only aaa >/dev/null 2>&1 || true
-grep -q "skeleton v2" "$A3/q-system/tracked.md" || fail "--only aaa did not update aaa"
+OUT3="$(bash "$SK3/kipi-update.sh" --only aaa 2>&1 || true)"
+grep -q "skeleton v2" "$A3/q-system/tracked.md" || fail "--only aaa did not update aaa: $OUT3"
 HB_AFTER="$( cd "$B3" && G rev-parse HEAD )"
 [ "$HB_BEFORE" = "$HB_AFTER" ] || fail "--only aaa also wrote to bbb"
 grep -q "old" "$B3/q-system/tracked.md" || fail "--only aaa changed bbb's content"
@@ -421,7 +428,6 @@ printf 'NESTED INSTANCE WORK\n' > "$I7/projects/nested/q-system/tracked.md"
 # exits non-zero, so a model that still descends into nested repos fails to
 # build. Announcing the skip while copying anyway does not survive this.
 mkdir -p "$I7/projects/nested/locked" && chmod 000 "$I7/projects/nested/locked"
-trap 'chmod 755 "$I7/projects/nested/locked" 2>/dev/null || true' EXIT
 
 OUT7="$(bash "$SK7/kipi-update.sh" --dry-run --only parentinst 2>&1 || true)"
 # Open it as soon as the run that needs it shut is over, not only in the trap: a kill -9

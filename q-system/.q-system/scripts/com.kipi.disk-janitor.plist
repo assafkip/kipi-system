@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Daily disk cleanup, 04:30.
+     TEMPLATE, not a loadable plist: install-plist.sh renders __HOME__.
+     Install: install-plist.sh com.kipi.disk-janitor
+
+     WHY IT IS COMMITTED (ASK-7444): see com.kipi.disk-janitor-floor.plist beside it. The
+     two jobs run one script and had the same gap.
+
+     It runs the deployed copy ~/.config/kipi/disk_janitor.py, never a checkout: see
+     deployed-copies.json, which is also why it is not in job-checkouts.json.
+     kipi-scope: skeleton-only -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kipi.disk-janitor</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>__HOME__/.config/kipi/disk_janitor.py</string>
+    <string>--apply</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>4</integer><key>Minute</key><integer>30</integer></dict>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>KIPI_FLEET_API_KEYS</key><string>0</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StandardOutPath</key><string>__HOME__/.config/kipi/disk-janitor.out</string>
+  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/disk-janitor.err</string>
+</dict>
+</plist>
