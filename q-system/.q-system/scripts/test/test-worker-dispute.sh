@@ -258,12 +258,12 @@ committed="$(git -C "$TREE" show --pretty=format: --name-only HEAD)"
   && ok "6e. .sana-dispute.json is never committed" \
   || bad "6e. the dispute file reached the commit" "rc=$crc files=$committed"
 
-CALL="$(grep -n 'DISPUTED="$(dispute_why "$ISSUE" "$EXISTING_PR" "$TREE" "$ALREADY_DONE_WHY")"' "$WORKER" | head -1 | cut -d: -f1)"
-READ="$(grep -n 'ALREADY_DONE_WHY="$(head -c 6000 "$TREE/.sana-already-done"' "$WORKER" | head -1 | cut -d: -f1)"
+CALL="$(grep -m1 -n 'DISPUTED="$(dispute_why "$ISSUE" "$EXISTING_PR" "$TREE" "$ALREADY_DONE_WHY")"' "$WORKER" | cut -d: -f1)"
+READ="$(grep -m1 -n 'ALREADY_DONE_WHY="$(head -c 6000 "$TREE/.sana-already-done"' "$WORKER" | cut -d: -f1)"
 REV="$(awk '/^    if \[ -n "\$DISPUTED" \]; then$/ {on=1} on {print} on && /^    fi$/ {exit}' "$WORKER")"
 [ -n "$CALL" ] && [ -n "$READ" ] && [ "$CALL" -gt "$READ" ] \
-  && printf '%s\n' "$REV" | grep -q 'REVIEW_RC=0' && printf '%s\n' "$REV" | grep -q 'else' \
-  && printf '%s\n' "$REV" | grep -q '\$REVIEWER_CMD "\$PR_NUM"' \
+  && grep -q 'REVIEW_RC=0' <<<"$REV" && grep -q 'else' <<<"$REV" \
+  && grep -q '\$REVIEWER_CMD "\$PR_NUM"' <<<"$REV" \
   && grep -q '\.sana-dispute\.json' "$WORKER" \
   && grep -q "$SETTLE_TEXT" "$WORKER" \
   && ! grep -q "cap-ladder.py has the head reviewed by a different reviewer" "$WORKER" \

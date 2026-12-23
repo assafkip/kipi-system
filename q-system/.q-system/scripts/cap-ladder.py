@@ -110,6 +110,21 @@ def _load_linear_registry():
 linear_registry = _load_linear_registry()
 
 
+def _load_cap_states():
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("cap_states", HERE / "cap_states.py")
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    return _mod
+
+
+cap_states = _load_cap_states()
+enter = cap_states.enter
+may_close = cap_states.may_close
+finish_ran_record = cap_states.finish_ran
+record_finish_run = cap_states.record_finish
+
+
 MAX_ATTEMPTS = 3                      # linear-worker.sh MAX_ATTEMPTS
 FLEET_MIN_TICKETS = 3                 # rung 0: distinct tickets on one refusing check
 FLEET_WINDOW_HOURS = 24
@@ -126,7 +141,12 @@ def env_path(name: str, default: Path) -> Path:
     return Path(os.environ.get(name) or default)
 
 
+def finish_runs_path() -> Path:
+    return Path(os.environ.get("CAP_LADDER_FINISH_RUNS") or (STATE.parent / "finish-runs.jsonl"))
+
+
 STATE = env_path("CAP_LADDER_STATE", HOME / ".local/state/kipi/cap-ladder/state.json")
+FINISH_RUNS = env_path("CAP_LADDER_FINISH_RUNS", STATE.parent / "finish-runs.jsonl")
 ATTEMPTS = env_path("CAP_LADDER_ATTEMPTS", HOME / ".config/kipi/linear-worker-attempts.json")
 REVIEWS = env_path("CAP_LADDER_REVIEWS", HOME / ".config/kipi/pr-reviews")
 # review-risk-lib.sh risk_kick_second_seat's one-start-per-sha stamps (ASK-7787).
@@ -519,25 +539,68 @@ def review_record(reviews: Path, slug: str, pr_number) -> dict:
         return {}
 
 
+def review_record_fault(reviews: Path, slug: str, pr_number) -> bool:
+    """True when the verdict file exists but is not a JSON object."""
+    p = reviews / f"{slug.replace('/', '_')}__pr-{pr_number}.verdict.json"
+    try:
+        d = json.loads(p.read_text())
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return not isinstance(d, dict)
+
+
+def review_refusal(reviews: Path, slug: str, pr: dict | None) -> dict | None:
+    """The reviewer's refusal record at this PR's live head, with its reason."""
+    if not pr:
+        return None
+    head = str(pr.get("headRefOid") or "")
+    if not head:
+        return None
+    for directory in (Path(reviews), Path(reviews) / "codex"):
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.glob("*.refused.json")):
+            try:
+                d = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(d, dict) or not d.get("reason"):
+                continue
+            if d.get("slug") != slug or str(d.get("pr")) != str(pr.get("number")):
+                continue
+            if str(d.get("head_sha") or "") == head:
+                return d
+    return None
+
+
 def _review_file_key(slug: str) -> str:
     # repo-slug-lib.sh artifact_key: slash is a path separator in the shell writer,
     # so the filename has '_' there, and anything outside the safe set is '_'.
     return re.sub(r"[^A-Za-z0-9._-]", "_", str(slug).replace("/", "_"))
 
 
+def _review_files_in(directory: Path, slug: str, pr_number) -> list:
+    """(path, has_findings) for this PR's review files in one engine dir."""
+    found = []
+    if not directory.is_dir():
+        return found
+    for path in sorted(directory.glob(f"{_review_file_key(slug)}__pr-{pr_number}-*.md")):
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            text = ""
+        found.append((path, bool(re.search(r"^FINDINGS:\s*$(.*?)^END FINDINGS\s*$",
+                                           text, re.M | re.S))))
+    return found
+
+
 def _review_files(reviews: Path, slug: str, pr_number) -> list:
     """(path, has_findings) for this PR's review files in both record dirs."""
     found = []
     for d in (reviews, reviews / "codex"):
-        if not d.is_dir():
-            continue
-        for path in sorted(d.glob(f"{_review_file_key(slug)}__pr-{pr_number}-*.md")):
-            try:
-                text = path.read_text(errors="replace")
-            except OSError:
-                text = ""
-            found.append((path, bool(re.search(r"^FINDINGS:\s*$(.*?)^END FINDINGS\s*$",
-                                               text, re.M | re.S))))
+        found += _review_files_in(d, slug, pr_number)
     return found
 
 
@@ -552,26 +615,33 @@ def _row_for_work(row: dict, slug: str, pr_number, branch: str, issue: str) -> b
 def counted_rounds(slug: str, pr_number, reviews: Path, branch: str = "", issue: str = ""):
     """Counted rounds for this PR's work, or None when the records cannot tell.
 
-    The larger of the PR's review files that review-rounds.round_counts accepts
-    and review-rounds.count() by branch and issue. No review file and no ledger
-    row for this work means None: a lost record must not take the cap away.
+    The reviewer counts only its own engine folder, so this reads each engine
+    folder separately and takes the larger count, never the sum. A PR with one
+    round in each folder has one round, not two (finding-11). No review file
+    and no ledger row for this work means None: a lost record must not take the
+    cap away.
     """
     reviews = Path(reviews)
     try:
         rr = _rounds_mod()
-        found = [path for path, has_findings in _review_files(reviews, slug, pr_number)
-                 if has_findings]
-        a = 0
-        for path in found:
-            if rr.round_counts(str(reviews), slug, str(path)):
-                a += 1
-        if not branch and not issue:
-            return a if found else None
-        rows = rr._rows(str(reviews))
-        any_row = any(_row_for_work(r, slug, pr_number, branch, issue) for r in rows)
-        if not found and not any_row:
-            return None
-        return max(a, rr.count(str(reviews), slug, issue or "", branch or ""))
+        counts = []
+        for directory in (reviews, reviews / "codex"):
+            found = [path for path, has_findings in _review_files_in(directory, slug, pr_number)
+                     if has_findings]
+            a = 0
+            for path in found:
+                if rr.round_counts(str(directory), slug, str(path)):
+                    a += 1
+            if not branch and not issue:
+                if found:
+                    counts.append(a)
+                continue
+            rows = rr._rows(str(directory))
+            any_row = any(_row_for_work(r, slug, pr_number, branch, issue) for r in rows)
+            if not found and not any_row:
+                continue
+            counts.append(max(a, rr.count(str(directory), slug, issue or "", branch or "")))
+        return max(counts) if counts else None
     except Exception:
         return None
 
@@ -705,6 +775,8 @@ def cap_sigs(e: dict, slug: str = "", pr_number=None, reviews: Path = REVIEWS, h
         # Both engines: pr-review-agent.sh writes the codex engine's marker one
         # directory down (ENGINE_DIR=$OUT_DIR/codex).
         out += review_sigs(slug, pr_number, reviews, head, branch=branch, issue=issue)
+        if head and review_refusal(reviews, slug, {"number": pr_number, "headRefOid": head}):
+            out.append(f"refusal:{slug}#{pr_number}")
     return out
 
 
@@ -1194,6 +1266,52 @@ def _not_mine(row: str, chain: set) -> bool:
     return not (head and head[0].isdigit() and int(head[0]) in chain)
 
 
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
+PYTHONS = {"python", "python2", "python3", "pypy", "pypy3"}
+WRITER_SCRIPTS = {"cap-ladder.py", "linear-worker.sh", "converge.sh", "pr-review-agent.sh"}
+
+
+def _program_argv(argv: list) -> int | None:
+    """Index of the script this process actually runs, or None.
+
+    A shell with -c quotes another command; its text is not a run. grep, echo
+    and a read-only script name passed as an argument are not runs either.
+    """
+    if not argv:
+        return None
+    i = 0
+    while i < len(argv) and os.path.basename(argv[i]) == "env":
+        i += 1
+        while i < len(argv) and (argv[i].startswith("-") or "=" in argv[i]):
+            i += 1
+    if i >= len(argv):
+        return None
+    base = os.path.basename(argv[i])
+    if base in SHELLS:
+        rest = argv[i + 1:]
+        if any(a.startswith("-") and not a.startswith("--") and "c" in a[1:] for a in rest):
+            return None
+        j = i + 1
+        while j < len(argv) and argv[j].startswith("-"):
+            j += 1
+        return j if j < len(argv) else None
+    if base in PYTHONS:
+        j = i + 1
+        while j < len(argv):
+            if argv[j] == "-m":
+                return j + 1 if j + 1 < len(argv) else None
+            if argv[j].startswith("-"):
+                j += 1
+                continue
+            return j
+        return None
+    if base in WRITER_SCRIPTS:
+        return i
+    if base == "kipi" and i + 1 < len(argv) and argv[i + 1] == "review":
+        return i
+    return None
+
+
 def live(issue: str, pr: dict | None) -> bool:
     rc, table = run(PS, timeout=20)
     if rc != 0:
@@ -1204,16 +1322,28 @@ def live(issue: str, pr: dict | None) -> bool:
     # by itself on every tick. Filtered by PID, not argv (PR #903 round 1,
     # Codex P1): an argv filter also hid a second writer started identically.
     chain = own_chain()
-    table = "\n".join(l for l in table.splitlines() if _not_mine(l, chain))
+    rows = [l for l in table.splitlines() if _not_mine(l, chain)]
     # ONLY WRITERS COUNT (PR #903 round 1, Codex P1): a bare "--issue ASK-n"
     # also matched a read-only `ticket_step0.py --issue ASK-n` and the
     # drafter, so a concurrent check held the same-tick cancel.
     # pr-owner.py starts the reviewer as `bash kipi review <n> ... --issue ASK-n`
     # (PR #903 round 4, minor 2): a writer too, and it was missing here.
-    pats = [rf"(converge\.sh|cap-ladder\.py|linear-worker\.sh|\bkipi\s+review)\b[^\n]*?--issue\s+{issue}(\s|$)"]
-    if pr:
-        pats.append(rf"pr-review-agent\.sh\s+{pr['number']}(\s|$)")
-    return any(re.search(p, table, re.M) for p in pats)
+    for row in rows:
+        try:
+            argv = shlex.split(row)
+        except ValueError:
+            continue
+        if argv and argv[0].isdigit():
+            argv = argv[1:]
+        at = _program_argv(argv)
+        if at is None:
+            continue
+        program = os.path.basename(argv[at])
+        if program not in WRITER_SCRIPTS and program != "kipi":
+            continue
+        if issue in argv[at + 1:] or f"--issue={issue}" in argv[at + 1:]:
+            return True
+    return False
 
 
 def lane_hold(issue: str) -> str:
@@ -1269,31 +1399,73 @@ def unread_close_refusal(slug: str, pr: dict) -> str:
     return f"PR #{n} is at {head}, which no counted review has read"
 
 
-def close_pr(slug: str, pr: dict, note: str, compared_head: str | None = None) -> bool:
-    """Close with the branch kept, after the unread-head guard. Never --delete-branch.
+def _live_pr_head(slug: str, pr: dict | None) -> tuple[bool, str]:
+    if not pr:
+        return False, ""
+    n = pr.get("number")
+    rc, out = run(GH + ["pr", "view", str(n), "-R", slug, "--json", "headRefOid",
+                        "--jq", ".headRefOid"])
+    head = out.strip() if rc == 0 else ""
+    return (rc == 0 and bool(head)), head
 
-    compared_head is for a PR whose diff was already compared to main (a
-    superseded PR on a dead ticket). It still reads the live head and closes
-    only when that head IS the compared one; every other caller keeps the
-    unread-head guard.
+
+def close_facts_now(state_id: str, issue: str, slug: str, pr: dict | None, row: dict,
+                    rung_no: int, named: str = "", manual: bool = False,
+                    decided_head: str = "", compared_head: str | None = None) -> dict:
+    """The close rule's facts, read from GitHub at this moment."""
+    ok, live = _live_pr_head(slug, pr)
+    read = bool(ok and head_read(slug, dict(pr or {}, headRefOid=live)))
+    finished = finish_taken(row, pr, slug)
+    gate_ok = True
+    if state_id in ("decide_due", "close_interrupted"):
+        # The same rule close_gate applies, on the one head read above: a
+        # counted review at it, a finish run for this PR, and (for a hand run)
+        # the named decide. No second read can move under the decision.
+        gate_ok = bool(ok and read and finished and rung_no >= 5
+                       and (not manual or named == "decide"))
+    return {"gate_ok": gate_ok, "live_head": live if ok else "",
+            "decided_head": decided_head or "", "finish_ran": finished,
+            "compared_head": compared_head or "", "head_read": read}
+
+
+def close_pr(slug: str, pr: dict, note: str, compared_head: str | None = None,
+             state_id: str = "", issue: str = "", row: dict | None = None,
+             rung_no: int = 0, named: str = "", manual: bool = False,
+             decided_head: str = "") -> bool:
+    """The only close door. It asks the state table with facts read NOW.
+
+    compared_head is for a superseded PR whose diff was already compared to
+    main. Every other caller keeps the unread-head guard inside its row's rule.
+    The branch is never deleted.
     """
-    if compared_head is None:
-        unread = unread_close_refusal(slug, pr)
-        if unread:
-            say(f"refused: {unread}; it stays open")
+    row = row or {}
+    if not state_id:
+        state_id = "superseded" if compared_head is not None else "decide_due"
+    facts = close_facts_now(state_id, issue, slug, pr, row, rung_no, named, manual,
+                            decided_head, compared_head)
+    if not facts.get("live_head"):
+        say(f"refused: the head of PR #{pr.get('number')} could not be read; it stays open")
+        return False
+    if state_id == "superseded" and facts["live_head"] != (compared_head or ""):
+        say(f"refused: PR #{pr.get('number')} is at {facts['live_head']}, not the compared "
+            f"head {compared_head}; it stays open and the head is judged at the next run")
+        return False
+    if state_id in ("decide_due", "close_interrupted"):
+        if facts.get("decided_head") and facts["live_head"] != facts["decided_head"]:
+            say(f"refused: PR #{pr.get('number')} is at {facts['live_head']}, not the head "
+                f"{facts['decided_head']} the CLOSE was decided on; nothing is canceled, "
+                "the saved CLOSE is dropped, and it stays open")
             return False
-    else:
-        n = pr.get("number")
-        rc, out = run(GH + ["pr", "view", str(n), "-R", slug, "--json", "headRefOid",
-                            "--jq", ".headRefOid"])
-        head = out.strip() if rc == 0 else ""
-        if rc != 0 or not head:
-            say(f"refused: the head of PR #{n} could not be read; it stays open")
+        if not facts.get("gate_ok"):
+            say(f"refused: {close_gate(issue, pr, slug, row, rung_no, named, manual)}; it stays open")
             return False
-        if head != compared_head:
-            say(f"refused: PR #{n} is at {head}, not the compared head {compared_head}; "
-                "it stays open and the head is judged at the next run")
-            return False
+    if not may_close(state_id, facts):
+        if state_id == "ticket_canceled":
+            say(f"refused: PR #{pr.get('number')} is at {facts['live_head']}, which no counted "
+                "review has read; it stays open")
+        else:
+            say(f"refused: the {state_id} close rule is not met at {facts['live_head']}; it stays open")
+        return False
     rc, _ = run(GH + ["pr", "close", str(pr["number"]), "-R", slug, "--comment", note])
     if rc != 0:
         say(f"WARN could not close PR #{pr['number']} in {slug}; it stays open")
@@ -1422,20 +1594,13 @@ def pr_diff_on_main(slug: str, pr: dict) -> bool:
     return True
 
 
-def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, report: list, rung: int = 0) -> str:
-    """An OPEN capped PR whose ticket is closed (ASK-7106). "closed", "retry" or "climb".
+def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, report: list,
+                     rung: int = 0, seen: dict | None = None, row: dict | None = None) -> str:
+    """An OPEN capped PR whose ticket is closed: closed, retry, done, review or climb.
 
-    "retry" is a close that did not happen (dry run, or gh failed): the caller must neither
-    climb the PR nor stamp it handled, so the next run looks again (PR #1230 round 1).
-
-    Never a silent skip. The ladder CLOSES the PR (branch kept, reopen to undo) when
-      - its diff is already on main (the ticket's Done is true, the PR is dead weight), or
-      - the ticket is canceled or duplicate: the work was killed on purpose, and resuming it
-        without a ruling is wrong, or
-      - the ticket is completed, the diff is not on main and the ladder has climbed three
-        rungs: rung 4 finishes the PR on its own branch and assumes a live ticket
-        (PR #1230 round 2, reproduced).
-    Otherwise (completed, work not landed, rungs 1 to 3) it climbs like any capped PR.
+    Superseded and canceled/duplicate PRs close through close_pr's state rule.
+    A completed ticket whose work is not on main stays open once three rungs
+    are recorded: the state is done_not_landed, and pr-owner.py owns the PR.
     """
     st = t.get("state_type")
     n = pr["number"]
@@ -1443,15 +1608,27 @@ def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, repo
     compared_head = (pr.get("headRefOid") or pr.get("headRefName", "")) if superseded else None
     if superseded:
         why = f"{issue} is {st} in Linear and this PR's diff is already on main; superseded"
+        state_id = "superseded"
     elif st != "completed":
         why = f"{issue} is {st} in Linear (the work was killed on purpose) and the PR's work is not on main; the ladder does not resume it"
+        state_id = "ticket_canceled"
     elif rung >= 3:
         why = (f"{issue} is {st} in Linear, the PR's work is not on main, and the ladder spent {rung} rungs on it; "
-               "rung 4 assumes a live ticket")
+               "the PR stays open for pr-owner.py")
+        if seen is not None:
+            seen.update(state="done_not_landed", note=why)
+        say(f"{issue}: {why}")
+        return "done"
     else:
         say(f"{issue}: PR #{n} is open and capped but {issue} is {st} in Linear; the PR is the unit of "
             "work, so it is climbed anyway")
         return "climb"
+    if seen is not None:
+        seen.update(state=state_id, note=why)
+    if row is not None and not cap_states.tries_left(row, state_id, slug, pr):
+        if seen is not None:
+            seen["exhausted"] = True
+        return "retry"
     # A NON-SUPERSEDED PR KEEPS THE UNREAD GUARD (ASK-7814). Let step 3 review
     # the unread head first; the close is retried once a counted review read it.
     if not superseded and unread_close_refusal(slug, pr):
@@ -1461,11 +1638,10 @@ def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, repo
         say(f"[dry] {issue}: would close PR #{n}: {why}")
         return "retry"
     if close_pr(slug, pr, f"Closed by {JOB}: {why}. Branch kept. Reopen this PR to undo.",
-                compared_head=compared_head):
+                compared_head=compared_head, state_id=state_id, issue=issue,
+                row={"history": []}, rung_no=0):
         say(f"{issue}: closed PR #{n}: {why}")
-        report.append({"issue": issue, "rung": rung, "decision": "CLOSE-CLOSED-TICKET", "pr": n, "note": why})
         return "closed"
-    report.append({"issue": issue, "rung": rung, "decision": "RETRY", "red": True, "pr": n})
     say(f"{issue}: {why}, but PR #{n} was not closed; it stays open and the next run retries")
     return "retry"
 
@@ -1711,16 +1887,28 @@ CLOSE_FLAG = "close_reason_posted"
 PR_UNCLOSED = "RED: the cancel landed but the PR did not close"
 
 
-def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: int, row: dict) -> str:
+def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: int, row: dict,
+                   state_id: str = "", decided_head: str = "") -> str:
     branch = (pr or {}).get("headRefName") or f"{LANE_PREFIX}{issue.lower()}"
     rca_ref = d.get("rca") or "none"
     if d["kind"] == "CLOSE":
+        state_id = state_id or ("close_interrupted" if row.get("pending_close") else "decide_due")
+        decided_head = decided_head or str(d.get("decided_head") or "")
         # CHECK BEFORE THE CANCEL. close_pr is the last guard too, but a cancel
         # that landed first would leave a closed ticket beside an open PR.
-        unread = unread_close_refusal(slug, pr) if pr else ""
-        if unread:
-            return (f"{issue}: CLOSE refused: {unread}; nothing canceled, the PR stays open, "
-                    "the cap stays and the next run retries once that head is reviewed")
+        if pr:
+            facts = close_facts_now(state_id, issue, slug, pr, row, r, "", False, decided_head)
+            live = facts.get("live_head") or ""
+            if decided_head and live and live != decided_head:
+                row.pop("pending_close", None)
+                row.pop("pending_close_head", None)
+                return (f"{issue}: CLOSE refused: PR #{pr['number']} is at {live}, not the head "
+                        f"{decided_head} the CLOSE was decided on; nothing canceled, the saved CLOSE "
+                        "is dropped, the PR stays open, the cap stays and the next run retries")
+            if not may_close(state_id, facts):
+                return (f"{issue}: CLOSE refused: the {state_id} close rule is not met at "
+                        f"{live or 'an unreadable head'}; nothing canceled, the PR stays open, "
+                        "the cap stays and the next run retries")
         # THE ORDER IS THE CONTRACT: reason once, then cancel, then the PR, then
         # the clears (rca-ask5802-three-rounds-2026-11-27.md). Both results were
         # dropped, so a failed post left a reasonless cancel and a failed cancel
@@ -1747,7 +1935,8 @@ def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: 
         # closes a canceled ticket's PR (close-comment), and the report says so.
         unclosed = bool(pr) and not close_pr(
             slug, pr, f"Closed by {JOB}: {issue} CLOSE on cap ladder rung {r}. "
-                      f"Branch {pr['headRefName']} is kept. RCA: {rca_ref}. EVIDENCE: {evidence}")
+                      f"Branch {pr['headRefName']} is kept. RCA: {rca_ref}. EVIDENCE: {evidence}",
+            state_id=state_id, issue=issue, row=row, rung_no=r, decided_head=decided_head)
         ledger(["clear-flag", issue, CLOSE_FLAG])
         clear_caps(issue)
         if unclosed:
@@ -1766,9 +1955,9 @@ def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: 
             d["ask_id"] = status_add(issue, "founder-decision", target.split(":", 1)[1].strip(), rca_ref)
         pr_open = ""
         if pr:
-            if not close_pr(slug, pr, f"Closed by {JOB}: {issue} is BLOCKED-ON {target}. Branch "
-                                      f"{pr['headRefName']} is kept; the ladder reopens work from it when the blocker moves."):
-                pr_open = f" PR #{pr['number']} stays open."
+            # A HOLD DOES NOT NEED THE PR CLOSED (findings 9, and a BLOCKED-ON
+            # at rung decide). The PR and its branch stay as they are.
+            pr_open = f" PR #{pr['number']} stays open."
         clear_caps(issue)
         row["snapshot"] = {"desc_hash": t.get("desc_hash"), "model_fp": model_fp(), "main_sha": main_sha(slug),
                            "branch": branch,
@@ -1849,21 +2038,57 @@ def _entry_pr_marks(entry: dict) -> set[str]:
     return marks
 
 
-def finish_taken(row: dict, pr: dict | None) -> bool:
-    """True when a history row is named finish, on this PR, or on any PR if none is open."""
+def _row_slug(row: dict, pr: dict | None, slug: str = "") -> str:
+    if slug:
+        return slug
+    if isinstance(pr, dict) and pr.get("slug"):
+        return str(pr["slug"])
+    if (row or {}).get("slug"):
+        return str(row["slug"])
+    for entry in reversed((row or {}).get("history") or []):
+        if isinstance(entry, dict) and entry.get("slug"):
+            return str(entry["slug"])
+    if isinstance(pr, dict):
+        m = re.search(r"github\.com/([^/\s]+/[^/\s]+)/pull/\d+", str(pr.get("url") or ""))
+        if m:
+            return m.group(1)
+    return ""
+
+
+def finish_taken(row: dict, pr: dict | None, slug: str = "") -> bool:
+    """True only when a finish-runs.jsonl row says this PR's finish ran.
+
+    A history row named finish is a request, not proof (finding-13). The
+    append-only finish record is written by the finish-record verb.
+    """
     n = (pr or {}).get("number")
-    for entry in row.get("history") or []:
-        if not isinstance(entry, dict) or entry.get("name") != "finish":
+    slug = _row_slug(row, pr, slug)
+    if n is None:
+        return False
+    if slug:
+        return bool(finish_ran_record(finish_runs_path(), slug, n))
+    # A caller without the slug (an old row, a direct unit call) still gets the
+    # record's answer; the PR number and the ran/run-id proof are required.
+    try:
+        lines = finish_runs_path().read_text().splitlines()
+    except OSError:
+        return False
+    for raw in lines:
+        try:
+            rec = json.loads(raw)
+        except ValueError:
             continue
-        if n is None or str(n) in _entry_pr_marks(entry):
+        if (isinstance(rec, dict) and str(rec.get("pr")) == str(n)
+                and rec.get("outcome") == "ran"
+                and (rec.get("run_id") or rec.get("run id"))):
             return True
     return False
 
 
-def next_rung(row: dict, pr: dict | None, merged_at: str) -> int:
-    """The next rung, with rung 4 repeated until it ran on this very PR."""
+def next_rung(row: dict, pr: dict | None, merged_at: str, slug: str = "") -> int:
+    """The next rung, with rung 4 repeated until a finish run names this PR."""
     r = branch_rung(row, pr, merged_at) + 1
-    if r >= 5 and not finish_taken(row, pr):
+    if r >= 5 and not finish_taken(row, pr, slug):
         return 4
     return r
 
@@ -1881,7 +2106,7 @@ def close_gate(issue: str, pr: dict | None, slug: str, row: dict, rung_no: int,
     unread = unread_close_refusal(slug, pr) if pr else ""
     if unread:
         return (f"refused: {unread}; a rung that can close a PR never runs on an unread head")
-    if not finish_taken(row, pr):
+    if not finish_taken(row, pr, slug):
         return (f"refused: rung 4 (finish) has not run on PR #{n}; a rung that can close "
                 "a PR never runs before it")
     if manual and named != "decide":
@@ -2508,38 +2733,34 @@ def head_moved(row: dict, pr: dict | None, slug: str) -> bool:
 def fleet_hold(issue: str, target: str, check: str, t: dict, pr: dict | None,
                slug: str, state: dict, sigs: list, apply: bool, report: list) -> str:
     """Rung 0: a fleet-wide refusal holds the ticket, never spends a rung."""
-    row = state.get(issue) or {}
+    row = state.get(issue)
+    if row is None:
+        row = {}
+        state[issue] = row
     r = int(row.get("rung", 0))
     if not apply:
         return (f"[dry] {issue}: would hold BLOCKED-ON one {check} fleet ticket, "
                 f"{NO_RUNG}")
     if not target:
-        report.append({"issue": issue, "rung": r, "decision": "BLOCKED-ON", "red": True,
-                       "note": f"the {check} refusal is fleet-wide but its one ticket was not filed"})
         return f"{issue}: the {check} refusal is fleet-wide; its fleet ticket was not filed, {NO_RUNG}"
     d = {"kind": "BLOCKED-ON", "target": target, "target_kind": "ticket",
          "rca": "fleet-refusal"}
     out = apply_decision(issue, d, t, pr, slug, r, row)
     if "retries" in out:
-        report.append({"issue": issue, "rung": r, "decision": "BLOCKED-ON", "red": True, "note": out})
         return out
     mark_handled(state, issue, row, sigs, rung=r,
                  decision={"kind": "BLOCKED-ON", "target": target, "target_kind": "ticket",
                            "fleet_check": check})
-    report.append({"issue": issue, "rung": r, "decision": "BLOCKED-ON",
-                   "waiting_on": f"the {check} fleet ticket {target} to close"})
     return f"{issue}: rung 0 (fleet-refusal) {out}"
 
 
 def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: dict,
                  apply: bool, tgts: list, report: list) -> str | None:
-    """The approved-then-moved rung (ASK-5788): ONE review of the delta since the
-    approval, the cap raised by exactly one round for it. None means this PR
-    already had its delta review, so climb() takes the normal rung instead.
+    """The approved-then-moved rung: ONE recorded delta review, then the cap.
 
-    Founder rule 11 (iteration-speed.md): after round 1 a review reads only the
-    delta, so the reviewer's own delta mode is the whole review here. Nothing
-    overrides the cap by hand any more: PR #892 needed KIPI_REVIEW_MAX_ROUNDS=4.
+    A reviewer exit code is not evidence. The verdict record must be at this
+    head and name an approval or a refusal; otherwise the delta try stays
+    unspent in delta_reviewed and the state's tries decide whether it repeats.
     """
     key = f"{slug}#{pr['number']}"
     died = delta_died(row, key)
@@ -2550,16 +2771,14 @@ def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: 
                 f"{'retry the delta review that died' if died else 'review the delta once'}")
     if died:
         # A step that died is a failed try, counted, so a review that kills its
-        # caller every time still ends at the normal rung after DELTA_TRIES.
+        # caller every time still ends after DELTA_TRIES.
         row.get("delta_reviewed", {}).pop(key, None)
         (row.get("delta_inflight") or {}).pop(key, None)
         fails = int((row.get("delta_failed") or {}).get(key, 0)) + 1
         row.setdefault("delta_failed", {})[key] = fails
-        if fails >= DELTA_TRIES:
-            row.setdefault("delta_reviewed", {})[key] = {"head": pr.get("headRefOid", ""), "at": now().isoformat(),
-                                                         "rc": "died"}
-            write_state(state)
-            return None
+        row.pop("delta_inflight", None)
+        state[issue] = row
+        write_state(state)
     if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("CAP_LADDER_REVIEWER"):
         return f"{issue}: REFUSED under pytest: CAP_LADDER_REVIEWER not redirected (live reviewer)"
     path = next((t.get("path") for t in tgts if t.get("slug") == slug and t.get("path")), "")
@@ -2570,42 +2789,49 @@ def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: 
     late = late_lane(issue, int(row.get("rung", 0)), report, during="the delta-review check")
     if late:
         return late
-    rec = review_record(REVIEWS, slug, pr["number"])
+    head = str(pr.get("headRefOid") or "")
     raise_one_round(slug, pr["number"])
     env = dict(os.environ, KIPI_FLEET_API_KEYS="0")   # reviews bill the plan (ASK-4857)
-    # ASK-6247 / PR #1210: this used to stamp "handled" and spend the one shot HERE,
-    # before the run. A caller's 165 s timeout killed the ladder mid-review and the
-    # PR then waited 20 h for a review that never finished. Now only an in-flight
-    # marker is written before the run (no hold, no spent shot); a run that dies
-    # leaves the marker, and delta_died() reads it as a failed try on the next run.
-    # The hold and the spent shot are written after the run returns, below.
-    row.setdefault("delta_inflight", {})[key] = {"head": pr.get("headRefOid", ""), "at": now().isoformat()}
+    row.setdefault("delta_inflight", {})[key] = {"head": head, "at": now().isoformat()}
     state[issue] = row
     write_state(state)
     log = STATE.parent / "reviews" / f"{slug.replace('/', '_')}-pr-{pr['number']}-delta.log"
     rc = run_logged(REVIEWER + [str(pr["number"]), "--repo", path, "--issue", issue, "--post"], log, env)
     row["delta_inflight"].pop(key, None)
-    row.setdefault("delta_reviewed", {})[key] = {"head": pr.get("headRefOid", ""), "at": now().isoformat(), "rc": rc}
-    fails = int((row.get("delta_failed") or {}).get(key, 0)) + (1 if rc != 0 else 0)
-    if rc == 0 or fails >= DELTA_TRIES:
-        mark_handled(state, issue, row, sigs)       # the step finished: now it may hold
+    got = review_record(REVIEWS, slug, pr["number"])
+    verdict = got.get("verdict") if got.get("head_sha") == head else ""
+    recorded = verdict in APPROVES or verdict in REFUSAL_VERDICTS
+    rec = {"head": head, "at": now().isoformat(), "rc": rc}
+    if recorded:
+        rec["verdict"] = verdict
+        row.setdefault("delta_reviewed", {})[key] = rec
+        if verdict in APPROVES:
+            mark_handled(state, issue, row, sigs)
+            armed = arm_if_approved(issue, pr, slug, path, log, rec, report)
+            write_state(state)
+        else:
+            # A recorded refusal is the cap's own answer: the next run takes the
+            # normal rung, not another delta review.
+            state[issue] = row
+            write_state(state)
+            armed = "; the delta was refused, so the normal rung follows"
     else:
-        state[issue] = row
-    if rc != 0 and fails < DELTA_TRIES:
-        # pr-review-agent.sh exits 0 on every review it ran, approve or not, so
-        # any other rc is a review that never ran (PR #913 round 1, finding 2:
-        # rc 127 from a launchd PATH with no claude; round 2: its exit-1 paths).
-        # The shot stays unspent for DELTA_TRIES runs, with no hold (a review that
-        # never ran is not handled); after that the PR takes the normal rung.
-        row["delta_reviewed"].pop(key)
+        # NO RECORD IS NO VERDICT. An rc 0 with no verdict at this head must
+        # not spend the one-shot delta, arm auto-merge, or mark the PR handled.
+        row.get("delta_reviewed", {}).pop(key, None)
+        fails = int((row.get("delta_failed") or {}).get(key, 0)) + (1 if rc == 0 else 0)
         row.setdefault("delta_failed", {})[key] = fails
+        state[issue] = row
+        write_state(state)
+        note = (f"delta review left no verdict record at {head[:10]} (rc {rc}); "
+                "it is neither an approval nor a refusal")
+        report.append({"issue": issue, "rung": row.get("rung", 0), "decision": "DELTA",
+                       "red": True, "note": note})
+        return (f"{issue}: PR #{pr['number']} approved at the cap, then moved; {note}; "
+                "the rung count is unchanged")
     if rc != 0:
         report.append({"issue": issue, "rung": row.get("rung", 0), "decision": "DELTA", "red": True,
                        "note": f"delta review exited {rc}; log {log}"})
-    armed = ""
-    if rc == 0:
-        armed = arm_if_approved(issue, pr, slug, path, log, row["delta_reviewed"][key], report)
-        write_state(state)
     return (f"{issue}: PR #{pr['number']} approved at the cap, then moved; one delta review ran "
             f"(rc {rc}, log {log}){armed}; the rung count is unchanged")
 
@@ -3040,7 +3266,8 @@ def tries_used(row: dict, slug: str, pr: dict | None) -> int:
 
 
 def unread_head_review(issue: str, pr: dict | None, slug: str, row: dict, apply: bool,
-                       tgts: list, report: list, state: dict, sigs: list) -> str:
+                       tgts: list, report: list, state: dict, sigs: list,
+                       enter_state: bool = True) -> str:
     """One review of an unread head before any rung; "" when the head is read.
 
     PR 1482 and PR 1489 were closed on 2026-12-22 at heads nobody had read,
@@ -3048,6 +3275,15 @@ def unread_head_review(issue: str, pr: dict | None, slug: str, row: dict, apply:
     not skip this review. DELTA_TRIES tries without a read stop the reviews,
     leave the PR open and red, and spend no rung.
     """
+    def record(note: str, own_used: int, red: bool = False, wait: bool = False) -> None:
+        if enter_state:
+            enter(report, row, "unread_head", issue, pr, slug, note, own_used=own_used,
+                  red=red, decision="REVIEW", wait=wait)
+            row["_unread_reported"] = True
+        else:
+            row["_unread_pending"] = {"note": note, "own_used": own_used,
+                                      "red": red, "wait": wait}
+
     if not pr:
         return ""
     head = str(pr.get("headRefOid") or "")
@@ -3058,12 +3294,13 @@ def unread_head_review(issue: str, pr: dict | None, slug: str, row: dict, apply:
     tries = tries_used(row, slug, pr)
     if tries >= DELTA_TRIES:
         note = f"the review of this head did not land after {tries} tries"
+        record(note, tries, red=True)
         if apply:
-            report.append({"issue": issue, "rung": int(row.get("rung", 0) or 0),
-                           "decision": "REVIEW", "red": True, "pr": n, "note": note})
             return f"{issue}: PR #{n}: {note} at {head}; no rung is spent"
         return f"[dry] {issue}: PR #{n}: {note} at {head}; no review and no rung"
     if not apply:
+        note = f"PR #{n} is at unread head {head}: would review that head once"
+        record(note, tries, wait=True)
         return (f"[dry] {issue}: PR #{n} is at unread head {head}: would review that head once "
                 f"before any rung, {NO_RUNG}")
     row.setdefault("head_reviews", {})[key] = {"tries": tries + 1, "head": head,
@@ -3075,11 +3312,13 @@ def unread_head_review(issue: str, pr: dict | None, slug: str, row: dict, apply:
                                 tgts, report, int(row.get("rung", 0) or 0), full=True)
     if tries + 1 >= DELTA_TRIES and not head_read(slug, pr):
         note = f"the review of this head did not land after {tries + 1} tries"
-        report.append({"issue": issue, "rung": int(row.get("rung", 0) or 0),
-                       "decision": "REVIEW", "red": True, "pr": n, "note": note})
+        record(note, tries, red=True)
         return (f"{issue}: PR #{n}: {note} at {head}; review {reviewed}; {NO_RUNG}")
-    return (f"{issue}: PR #{n} is at an unread head {head}: one review of that head runs before "
-            f"any rung; review {reviewed}; {NO_RUNG}")
+    note = (f"PR #{n} is at {head}, which no counted review has read; "
+            "one review of that head runs before any rung")
+    record(note, tries, wait=True)
+    return (f"{issue}: PR #{n} is at {head}, which no counted review has read; one review of that "
+            f"head runs before any rung (unread head); review {reviewed}; {NO_RUNG}")
 
 
 # FOR A READ HEAD, A RUNG BUYS ONE REVIEW OF THE NEXT HEAD (ASK-7787). With no successor
@@ -3091,7 +3330,8 @@ def unread_head_review(issue: str, pr: dict | None, slug: str, row: dict, apply:
 def new_head_round(issue: str, pr: dict | None, slug: str, row: dict, last: dict, apply: bool,
                    tgts: list, report: list, state: dict, sigs: list,
                    include_read: bool = True) -> str:
-    out = unread_head_review(issue, pr, slug, row, apply, tgts, report, state, sigs)
+    out = unread_head_review(issue, pr, slug, row, apply, tgts, report, state, sigs,
+                             enter_state=False)
     if out:
         return out
     if not include_read:
@@ -3132,6 +3372,25 @@ def new_head_round(issue: str, pr: dict | None, slug: str, row: dict, last: dict
 
 def _dispute_file(slug: str, pr_number) -> Path:
     return REVIEWS / f"{_review_file_key(slug)}__pr-{pr_number}.dispute.json"
+
+
+def _new_dispute_open(row: dict, slug: str, pr: dict | None) -> bool:
+    """True when this head's dispute file is not settled in the row yet."""
+    if not pr:
+        return False
+    head = str(pr.get("headRefOid") or "")
+    path = _dispute_file(slug, pr.get("number"))
+    if not head or not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_text())
+        checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or str(data.get("head") or "") != head:
+        return False
+    key = f"{head}:{checksum}"
+    return key not in (row.get("disputes") or {})
 
 
 def _save_dispute_row(state: dict | None, issue: str, row: dict) -> None:
@@ -3295,6 +3554,17 @@ def _judge_entry(issue: str, pr: dict, slug: str, row: dict, apply: bool,
     n = int(pr["number"])
     judge = entry.get("judge") if isinstance(entry.get("judge"), dict) else {}
     tries = int(entry.get("judge_tries", 0) or 0)
+    started_tries = tries
+    defer = bool(row.get("_defer_enter"))
+
+    def record(note: str, own_used: int, red: bool, wait: bool) -> None:
+        if defer:
+            row["_judge_pending"] = {"note": note, "own_used": own_used,
+                                     "red": red, "wait": wait}
+        else:
+            enter(report, row, "judge_due", issue, pr, slug, note, own_used=own_used,
+                  red=red, decision="JUDGE", wait=wait)
+
     started = str(judge.get("at") or "")
     if started and _judge_landed(slug, n, head, started, epoch=_judge_epoch(judge)):
         if apply:
@@ -3315,11 +3585,11 @@ def _judge_entry(issue: str, pr: dict, slug: str, row: dict, apply: bool,
             judge["review"] = note
             entry["judge"] = judge
             _save_dispute_row(state, issue, row)
-            report.append({"issue": issue, "rung": int(row.get("rung", 0) or 0),
-                           "decision": "JUDGE", "red": True, "pr": n, "note": note})
+            record(note, started_tries, True, False)
         return ""
     if not apply:
         what = "the evidence-only dispute" if evidence else "the unsettled claim"
+        record(what, started_tries, False, True)
         return (f"[dry] {issue}: PR #{n} at {head[:10]}: {what} has not landed; "
                 f"would retry the Opus judge, {NO_RUNG}")
     started = now().isoformat()
@@ -3346,6 +3616,7 @@ def _judge_entry(issue: str, pr: dict, slug: str, row: dict, apply: bool,
         entry["judge"]["finished_at"] = now().isoformat()
         _save_dispute_row(state, issue, row)
         clear_dispute_flags(issue, head)
+        record("the dispute judge landed", started_tries, False, False)
         if evidence:
             return (f"{issue}: PR #{n} at {head[:10]}: the evidence-only dispute was judged once "
                     f"by Opus with tools: {judged}; {NO_RUNG}")
@@ -3357,12 +3628,10 @@ def _judge_entry(issue: str, pr: dict, slug: str, row: dict, apply: bool,
         note = f"the judge did not land after {tries} tries"
         entry["judge"]["review"] = f"{judged}; {note}"
         _save_dispute_row(state, issue, row)
-        report.append({"issue": issue, "rung": int(row.get("rung", 0) or 0),
-                       "decision": "JUDGE", "red": True, "pr": n, "note": note})
+        record(note, started_tries, True, False)
         return ""
     _save_dispute_row(state, issue, row)
-    report.append({"issue": issue, "rung": int(row.get("rung", 0) or 0),
-                   "decision": "JUDGE", "red": True, "pr": n, "note": note})
+    record(note, started_tries, True, False)
     if evidence:
         return (f"{issue}: PR #{n} at {head[:10]}: the evidence-only dispute {note}: {judged}; "
                 f"the flag stays, the next run retries the judge; {NO_RUNG}")
@@ -3539,29 +3808,91 @@ def _target_path(slug: str, tgts: list) -> str:
 
 def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: dict,
           apply: bool, tgts: list, report: list) -> str:
-    row = state.get(issue) or {}
+    row = state.get(issue)
+    if row is None:
+        row = {}
+        state[issue] = row
     merged_at = last_merge(slug, issue) if row.get("history") else ""
     if merged_at is None:
         wait = f"the merged PRs for {issue} could not be read"
-        report.append({"issue": issue, "rung": int(row.get("rung", 0) or 0),
-                       "waiting_on": wait})
+        enter(report, row, "facts_unreadable", issue, pr, slug, wait, wait=True)
         return f"{issue}: {wait}, {NO_RUNG}"
     if pr and sigs and all(s.startswith("approvedmoved:") for s in sigs):
         if apply:
             prune_died(row, keep=f"{slug}#{pr['number']}")
-        out = delta_review(issue, sigs, pr, slug, row, state, apply, tgts, report)
-        if out is not None:
+        if cap_states.tries_left(row, "approved_then_moved", slug, pr):
+            out = delta_review(issue, sigs, pr, slug, row, state, apply, tgts, report)
+            if out is not None:
+                if "which appeared while" in out:
+                    enter(report, row, "lane_held", issue, pr, slug, out, wait=True)
+                else:
+                    enter(report, row, "approved_then_moved", issue, pr, slug, out,
+                          red="no verdict record" in out)
+                return out
+        elif cap_states.tries_used(row, "approved_then_moved", slug, pr) == int(
+                cap_states.state_row("approved_then_moved").get("tries") or 0):
+            out = (f"{issue}: the delta review used its tries at this head; the PR stays open, "
+                   f"{NO_RUNG}")
+            enter(report, row, "approved_then_moved", issue, pr, slug, out, red=True)
             return out
-        # Its one delta review is spent: a second move after it is a cap like any other.
+        # Its one delta review is spent, or its tries are used: a cap like any
+        # other. After the tries, the unread head takes the normal path.
         sigs = [f"reviewcap:{slug}#{pr['number']}"]
     # The close gate runs before ANY write for decide, including a pending close
     # retry. Scheduled runs report the refusal as a wait, not a spent rung.
-    r = next_rung(row, pr, merged_at)
+    r = next_rung(row, pr, merged_at, slug)
     if r >= 5:
         refusal = close_gate(issue, pr, slug, row, r, "", False)
         if refusal:
-            report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": refusal})
+            state_id = "finish_due" if "finish" in refusal else "unread_head"
+            if state_id == "finish_due":
+                enter(report, row, "finish_due", issue, pr, slug, refusal, wait=True)
+            else:
+                enter(report, row, "unread_head", issue, pr, slug, refusal, wait=True)
             return f"{issue}: {refusal}, {NO_RUNG}"
+    if apply:
+        prune_died(row)     # the normal rung is taken: a died delta key is not retried, so it must not void the hold
+    kind = sigs[0].split(":", 1)[0]
+    why = f"{kind} cap ({', '.join(s.split(':', 1)[0] for s in sigs)})"
+    if r == 1 or step0_capout(read_ledger().get(issue) or {}):
+        d0 = rung_zero(issue, t, apply)
+        if d0 and d0["kind"] == "RELEASE":
+            out = release_step0(issue, apply, d0["why"])
+            enter(report, row, "already_built", issue, pr, slug, out)
+            return out
+        if d0 and d0["kind"] == "HOLD":
+            out = (f"{issue}: held by its {STEP0_LABEL} label, {NO_RUNG}; removing the label "
+                   "lets rung 1 run")
+            enter(report, row, "already_built", issue, pr, slug, out, wait=True)
+            return out
+        if d0:
+            if not apply:
+                out = f"[dry] {issue}: rung 0 would label it {STEP0_LABEL}, already built: {', '.join(d0['cites'])}; {NO_RUNG}"
+                enter(report, row, "already_built", issue, pr, slug, out, wait=True)
+                return out
+            if not cap_states.tries_left(row, "already_built", slug, pr):
+                out = f"{issue}: step 0 used its tries at this head; the PR stays open, {NO_RUNG}"
+                enter(report, row, "already_built", issue, pr, slug, out, red=True)
+                return out
+            # The step-0 check takes up to KIPI_STEP0_TIMEOUT; a lane that started
+            # meanwhile wins, as at every other rung (PR #899 round 1, finding 3).
+            late = late_lane(issue, int(row.get("rung", 0)), report, during="the step-0 check")
+            if late:
+                enter(report, row, "lane_held", issue, pr, slug, late, wait=True)
+                return late
+            ok, note = step0().label_stop(issue, d0["res"], LEDGER + [str(ATTEMPTS)], SYNC)
+            if not ok:
+                out = f"{issue}: rung 0 {note}; the next run retries"
+                enter(report, row, "already_built", issue, pr, slug, out, red=True, decision="LABEL")
+                return out
+            # The label is the stop now, so a capout step 0 wrote itself is
+            # released: two stops on one ticket would need two undos.
+            if step0_capout(read_ledger().get(issue) or {}):
+                ledger(["clear-capout", issue])
+            out = f"{issue}: rung 0 {note}; nothing canceled, {NO_RUNG}, the label holds it"
+            enter(report, row, "already_built", issue, pr, slug, out,
+                  decision="LABEL", cites=d0["cites"])
+            return out
     # NO RUNG ON AN UNCHANGED HEAD (ASK-7774). The successor PR a rung opens carries
     # the old head, so its review caps on the same code: ASK-3678 took rungs 1-3
     # (PRs 1313, 1314, 1315) in 79 minutes, ASK-7553 rungs 1-2 in 21, with no new
@@ -3583,45 +3914,41 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     out = new_head_round(issue, pr, slug, row, last, apply, tgts, report, state, sigs,
                         include_read=not attempted)
     if out:
+        pending = row.pop("_unread_pending", None)
+        if pending:
+            enter(report, row, "unread_head", issue, pr, slug, pending["note"],
+                  own_used=pending["own_used"], red=pending["red"],
+                  decision="REVIEW", wait=pending["wait"])
+        else:
+            enter(report, row, "unread_head", issue, pr, slug, out, wait=True)
         return out
     if head and successor and last.get("head") == head and not attempted:
-        report.append({"issue": issue, "rung": row.get("rung", 0),
-                       "waiting_on": f"rework on {head[:10]} (rung {last.get('rung')} was taken at this head)"})
+        wait = f"rework on {head[:10]} (rung {last.get('rung')} was taken at this head)"
+        enter(report, row, "waits_for_rework", issue, pr, slug, wait, wait=True)
         return (f"{issue}: waiting on rework: PR #{pr['number']} is still at {head[:10]}, the head rung "
                 f"{last.get('rung')} was taken on; the requeued worker run or pr-owner.py moves it, {NO_RUNG}")
-    if apply:
-        prune_died(row)     # the normal rung is taken: a died delta key is not retried, so it must not void the hold
-    kind = sigs[0].split(":", 1)[0]
-    why = f"{kind} cap ({', '.join(s.split(':', 1)[0] for s in sigs)})"
-    if r == 1 or step0_capout(read_ledger().get(issue) or {}):
-        d0 = rung_zero(issue, t, apply)
-        if d0 and d0["kind"] == "RELEASE":
-            return release_step0(issue, apply, d0["why"])
-        if d0 and d0["kind"] == "HOLD":
-            return (f"{issue}: held by its {STEP0_LABEL} label, {NO_RUNG}; removing the label "
-                    "lets rung 1 run")
-        if d0:
-            if not apply:
-                return f"[dry] {issue}: rung 0 would label it {STEP0_LABEL}, already built: {', '.join(d0['cites'])}; {NO_RUNG}"
-            # The step-0 check takes up to KIPI_STEP0_TIMEOUT; a lane that started
-            # meanwhile wins, as at every other rung (PR #899 round 1, finding 3).
-            late = late_lane(issue, int(row.get("rung", 0)), report, during="the step-0 check")
-            if late:
-                return late
-            ok, note = step0().label_stop(issue, d0["res"], LEDGER + [str(ATTEMPTS)], SYNC)
-            if not ok:
-                out = f"{issue}: rung 0 {note}; the next run retries"
-                report.append({"issue": issue, "rung": 0, "decision": "LABEL", "red": True, "note": out})
-                return out
-            # The label is the stop now, so a capout step 0 wrote itself is
-            # released: two stops on one ticket would need two undos.
-            if step0_capout(read_ledger().get(issue) or {}):
-                ledger(["clear-capout", issue])
-            report.append({"issue": issue, "rung": 0, "decision": "LABEL", "cites": d0["cites"]})
-            return f"{issue}: rung 0 {note}; nothing canceled, {NO_RUNG}, the label holds it"
     name = rung_name(r)
     if not apply:
-        return f"[dry] {issue}: would take rung {r} ({name}) on its {why}"
+        out = f"[dry] {issue}: would take rung {r} ({name}) on its {why}"
+        if r == 4:
+            enter(report, row, "finish_due", issue, pr, slug, out, wait=True)
+        elif r >= 5:
+            if row.get("pending_close"):
+                enter(report, row, "close_interrupted", issue, pr, slug, out)
+            else:
+                enter(report, row, "decide_due", issue, pr, slug, out)
+        else:
+            enter(report, row, "read_and_capped", issue, pr, slug, out, wait=True)
+        return out
+
+    if r == 4 and not cap_states.tries_left(row, "finish_due", slug, pr):
+        out = f"{issue}: finish has used its tries at this head; the PR stays open, {NO_RUNG}"
+        enter(report, row, "finish_due", issue, pr, slug, out, red=True)
+        return out
+    if r < 4 and not cap_states.tries_left(row, "read_and_capped", slug, pr):
+        out = f"{issue}: the capped rungs used their tries at this head; the PR stays open, {NO_RUNG}"
+        enter(report, row, "read_and_capped", issue, pr, slug, out, red=True)
+        return out
 
     if r >= 5:
         # A CLOSE THAT FAILED IS RETRIED AS DECIDED (PR #903 round 1, Codex P2).
@@ -3629,8 +3956,18 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         # way under a cancel comment, and spend another model run. The saved CLOSE
         # belongs to the head it was decided on: a moved head, or a row from before
         # pending_close_head, decides again.
-        live_head = str((pr or {}).get("headRefOid") or "")
-        d = row.get("pending_close")
+        if pr:
+            ok_live, live_head = _live_pr_head(slug, pr)
+            if not ok_live:
+                wait = f"the head of PR #{pr.get('number')} could not be read"
+                enter(report, row, "facts_unreadable", issue, pr, slug, wait, wait=True)
+                return f"{issue}: {wait}, {NO_RUNG}"
+            pr = dict(pr, headRefOid=live_head)
+        else:
+            live_head = ""
+        pending = row.get("pending_close")
+        was_pending = bool(pending)
+        d = pending
         if d:
             saved_head = str(row.get("pending_close_head") or "")
             if not saved_head or saved_head != live_head:
@@ -3638,11 +3975,34 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                 row.pop("pending_close_head", None)
                 state[issue] = row
                 d = None
+                was_pending = False
         if not d:
+            if ((row.get("decision") or {}).get("kind") == "NONE"
+                    and not cap_states.tries_left(row, "decide_unusable", slug, pr)):
+                out = (f"{issue}: the unusable decision used its tries at this head; "
+                       f"the PR stays open, {NO_RUNG}")
+                enter(report, row, "decide_unusable", issue, pr, slug, out, red=True)
+                return out
+            if not cap_states.tries_left(row, "decide_due", slug, pr):
+                out = f"{issue}: decide used its tries at this head; the PR stays open, {NO_RUNG}"
+                enter(report, row, "decide_due", issue, pr, slug, out, red=True)
+                return out
+            # The decision carries the head it is made on, set before the model
+            # is asked (finding-14).
+            decide_head = live_head
             d = decide(issue, kind, why, pr, slug, tgts)
+            if d is not None:
+                d["decided_head"] = decide_head
+        else:
+            decide_head = str(row.get("pending_close_head") or "")
+            if not cap_states.tries_left(row, "close_interrupted", slug, pr):
+                out = (f"{issue}: the interrupted close used its tries at this head; "
+                       f"the PR stays open, {NO_RUNG}")
+                enter(report, row, "close_interrupted", issue, pr, slug, out, red=True)
+                return out
         if d is None:
-            report.append({"issue": issue, "rung": r, "decision": None, "red": True,
-                           "note": "capped with no decision record: Fable produced no RCA; retried next run"})
+            note = "capped with no decision record: Fable produced no RCA; retried next run"
+            enter(report, row, "decide_due", issue, pr, slug, note, red=True, decision=None)
             return f"{issue}: rung {r}: no decision record (RED in the report); the cap stays"
         if d.get("kind") == "NONE":
             row.pop("finish", None)
@@ -3650,12 +4010,16 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                     "no ticket was filed, and no history row was added")
             mark_handled(state, issue, row, sigs, decision={"kind": "NONE"},
                          handled_head=live_head)
-            report.append({"issue": issue, "rung": r, "decision": "NONE", "red": True, "note": note})
+            enter(report, row, "decide_unusable", issue, pr, slug, note,
+                  red=True, decision="NONE")
             return note
         late = late_lane(issue, r - 1, report)
         if late:
+            enter(report, row, "lane_held", issue, pr, slug, late, wait=True)
             return late
-        out = apply_decision(issue, d, t, pr, slug, r, row)
+        out = apply_decision(issue, d, t, pr, slug, r, row,
+                             state_id=("close_interrupted" if was_pending else "decide_due"),
+                             decided_head=decide_head)
         if "retries" in out:
             row.pop("pending_close", None)
             row.pop("pending_close_head", None)
@@ -3665,7 +4029,12 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                 row["pending_close"] = d
                 row["pending_close_head"] = live_head
             state[issue] = row
-            report.append({"issue": issue, "rung": r, "decision": d["kind"], "red": True, "note": out})
+            if was_pending:
+                enter(report, row, "close_interrupted", issue, pr, slug, out,
+                      red=True, decision=d["kind"])
+            else:
+                enter(report, row, "decide_due", issue, pr, slug, out,
+                      red=True, decision=d["kind"])
             return out
         branch = (pr or {}).get("headRefName") or f"{LANE_PREFIX}{issue.lower()}"
         row.pop("pending_close", None)
@@ -3676,14 +4045,21 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         row["history"] = (row.get("history") or [])[-20:] + [
             {"rung": r, "name": rung_name(r), "at": now().isoformat(), "sigs": sigs,
              "rca": d.get("rca"), "decision": d["kind"],
-             "pr": (pr or {}).get("number"), "branch": branch}]
+             "pr": (pr or {}).get("number"), "branch": branch, "slug": slug}]
         state[issue] = row
+        if was_pending:
+            enter(report, row, "close_interrupted", issue, pr, slug, out,
+                  red=PR_UNCLOSED in out, decision=d["kind"])
+        else:
+            enter(report, row, "decide_due", issue, pr, slug, out,
+                  red=PR_UNCLOSED in out, decision=d["kind"])
         return out
 
     gate_line = gate_note(slug, pr)    # read before the rung moves anything
     rca_path, _ = rca(issue, kind, why, pr, slug)
     late = late_lane(issue, r - 1, report)
     if late:
+        enter(report, row, "lane_held", issue, pr, slug, late, wait=True)
         return late
     ledger(["claim-flag" if r == 2 else "clear-flag", issue, RUNNER_FLAG])
     if r == 3:
@@ -3708,9 +4084,13 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     else:
         ok, new_pr = open_from_branch(slug, branch, t.get("title") or issue, body)
         if not ok:
-            report.append({"issue": issue, "rung": r, "decision": "RETRY", "red": True})   # PR #928 r2
+            out = f"{issue}: rung {r} could not open a PR from {branch}; the cap stays, a run after 20h retries"
+            if r == 4:
+                enter(report, row, "finish_due", issue, pr, slug, out, red=True, decision="RETRY")
+            else:
+                enter(report, row, "read_and_capped", issue, pr, slug, out, red=True, decision="RETRY")
             mark_handled(state, issue, row, sigs)
-            return f"{issue}: rung {r} could not open a PR from {branch}; the cap stays, a run after 20h retries"
+            return out
     clear_caps(issue)
     # A SUFFIX LANE IS NOT THE WORKER'S (PR #982 round 1, major 2). linear-worker.sh
     # works sana/<id> only and finds its PR with --head sana/<id>, so a requeue
@@ -3761,12 +4141,33 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         row.pop("finish", None)
     row["history"] = (row.get("history") or [])[-20:] + [
         {"rung": r, "name": rung_name(r), "at": now().isoformat(), "sigs": sigs,
-         "rca": rca_path, "new_pr": new_pr, "head": head, "pr": kept_pr, "branch": branch}]
+         "rca": rca_path, "new_pr": new_pr, "head": head, "pr": kept_pr, "branch": branch,
+         "slug": slug}]
     state[issue] = row
-    return (f"{issue}: rung {r} ({name}) taken on its {why}" + (f", new PR {new_pr}" if new_pr else "")
-            + (f", PR #{kept_pr} continues at {head[:10]} (no new PR)" if kept_pr else "")
-            + ("" if new_pr or kept_pr else ", no new PR")
-            + gate_line)
+    out = (f"{issue}: rung {r} ({name}) taken on its {why}" + (f", new PR {new_pr}" if new_pr else "")
+           + (f", PR #{kept_pr} continues at {head[:10]} (no new PR)" if kept_pr else "")
+           + ("" if new_pr or kept_pr else ", no new PR")
+           + gate_line)
+    if r == 4:
+        enter(report, row, "finish_due", issue, pr, slug, out)
+    else:
+        enter(report, row, "read_and_capped", issue, pr, slug, out)
+    return out
+
+
+def _open_pr_on_branch(slug: str, branch: str):
+    """The open PR on branch, None when none, or "unreadable" on a gh/parse fault."""
+    rc, out = run(GH + ["pr", "list", "-R", slug, "--state", "open", "--limit", "200",
+                        "--json", "number,headRefName,url,state"])
+    if rc != 0:
+        return "unreadable"
+    try:
+        rows = json.loads(out or "[]")
+    except ValueError:
+        return "unreadable"
+    if not isinstance(rows, list):
+        return "unreadable"
+    return next((p for p in rows if isinstance(p, dict) and p.get("headRefName") == branch), None)
 
 
 def release(issue: str, row: dict, t: dict, slug: str, ev: str, apply: bool) -> str:
@@ -3775,8 +4176,18 @@ def release(issue: str, row: dict, t: dict, slug: str, ev: str, apply: bool) -> 
     # release() has no PR argument: the branch is the one the hold was made on.
     branch = ((row.get("snapshot") or {}).get("branch")
               or f"{LANE_PREFIX}{issue.lower()}")
-    ok, new_pr = open_from_branch(slug, branch, t.get("title") or issue,
-                                  f"{issue} re-enters after its BLOCKED-ON hold: {ev}.")
+    # A hold no longer closes its PR, so re-entry must not open a second one on
+    # the same branch. Reuse the open PR when there is one. A read fault is not
+    # "no PR": it waits rather than risking a second PR.
+    existing = _open_pr_on_branch(slug, branch)
+    if existing == "unreadable":
+        return f"{issue}: {ev}, but the open PRs on {branch} could not be read; still held, the next run retries"
+    if existing:
+        ok, new_pr = True, str(existing.get("url")
+                               or f"https://github.com/{slug}/pull/{existing.get('number')}")
+    else:
+        ok, new_pr = open_from_branch(slug, branch, t.get("title") or issue,
+                                      f"{issue} re-enters after its BLOCKED-ON hold: {ev}.")
     if not ok:
         return f"{issue}: {ev}, but no PR would open from {branch}; still held, the next run retries"
     ledger(["clear-flag", issue, HOLD_FLAG])
@@ -3801,7 +4212,28 @@ def _job_effect():
     return mod
 
 
+def finish_record_verb(argv: list) -> int:
+    ap = argparse.ArgumentParser(prog="cap-ladder.py finish-record")
+    ap.add_argument("--issue", required=True)
+    ap.add_argument("--slug", required=True)
+    ap.add_argument("--pr", required=True, type=int)
+    ap.add_argument("--branch", required=True)
+    ap.add_argument("--run-id", required=True)
+    ap.add_argument("--outcome", required=True)
+    ap.add_argument("--head", required=True)
+    args = ap.parse_args(argv)
+    row = {"issue": args.issue, "slug": args.slug, "pr": args.pr,
+           "branch": args.branch, "run_id": args.run_id,
+           "outcome": args.outcome, "head": args.head}
+    record_finish_run(finish_runs_path(), row)
+    print(f"cap-ladder: finish record for {args.slug} PR #{args.pr} ({args.outcome})")
+    return 0
+
+
 def main(argv=None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ["finish-record"]:
+        return finish_record_verb(raw[1:])
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--apply", action="store_true", help="write; without it, print the plan")
     ap.add_argument("--limit", type=int, default=5, help="caps climbed per run (bounds RCA spend)")
@@ -3824,7 +4256,7 @@ def main(argv=None) -> int:
     ap.add_argument("--fixture", nargs="?", const="", metavar="WORKER_LOG",
                      help="fixture run: read caps from the worker log's refusals "
                           "(default CAP_LADDER_WORKER_LOG), then apply rung 0")
-    args = ap.parse_args(argv)
+    args = ap.parse_args(raw)
     if args.rung and not args.issue:
         ap.error("--rung needs --issue")
     # FIRST, before any verb that writes (round 2, minor: --resolve and
@@ -3928,7 +4360,7 @@ def main(argv=None) -> int:
             if merged_at is None:
                 say(f"{args.issue}: the merged PRs for {args.issue} could not be read, {NO_RUNG}")
                 return 0
-            r = next_rung(row, pr, merged_at)
+            r = next_rung(row, pr, merged_at, slug)
             name = rung_name(r)
             unread = unread_close_refusal(slug, pr)
             if unread:
@@ -4018,54 +4450,93 @@ def main(argv=None) -> int:
         dead: list = []
         effect_planned = effect_failed = 0
 
-        def over_limit_review(issue: str, row: dict) -> None:
+        def over_limit_review(issue: str, row: dict, pr, slug) -> None:
             say(f"{issue}: over the limit of {args.limit}; its review runs at the next run")
-            report.append({"issue": issue, "rung": row.get("rung", 0),
-                           "waiting_on": "the next run (limit)"})
 
         for issue in sorted(caps):
             sigs = sorted(caps[issue])
             row = state.get(issue) or {}
+            pr = prs_by_issue.get(issue)
+            listed_pr = pr
+            slug = slug_by_pr.get((issue, pr["number"])) if pr else ""
+            t = ticket(issue)
+            if t is None:
+                note = f"{issue} could not be read from Linear"
+                enter(report, row, "facts_unreadable", issue, pr, slug, note, wait=True)
+                state[issue] = row
+                continue
+            if not slug:
+                slug = project_slug.get(t.get("project", ""), "")
+            if pr:
+                listed_pr = pr
+                ok_head, live_head = _live_pr_head(slug, pr)
+                if not ok_head:
+                    note = f"the head of PR #{pr['number']} could not be read"
+                    say(f"{issue}: {note}, {NO_RUNG}")
+                    enter(report, row, "facts_unreadable", issue, pr, slug, note, wait=True)
+                    state[issue] = row
+                    continue
+                if live_head != (pr.get("headRefOid") or ""):
+                    pr = dict(pr, headRefOid=live_head)
+                    prs_by_issue[issue] = pr
+                if review_record_fault(REVIEWS, slug, pr):
+                    note = f"the review record for PR #{pr['number']} does not parse"
+                    enter(report, row, "facts_unreadable", issue, pr, slug, note, wait=True)
+                    state[issue] = row
+                    continue
+            if slug:
+                merged_read = last_merge(slug, issue)
+                if merged_read is None:
+                    note = f"the merged PRs for {issue} could not be read"
+                    say(f"{issue}: {note}, {NO_RUNG}")
+                    enter(report, row, "facts_unreadable", issue, pr, slug, note, wait=True)
+                    state[issue] = row
+                    continue
             # HANDLED IS A 20-HOUR MEMORY, NOT A FOREVER SKIP: a signature still
             # here a night later means a clear failed, and acting again recovers it.
             # A MOVED HEAD IS NEW WORK, NOT THE SAME CAP (ASK-7787): since the ladder keeps
             # the PR, its cap signature no longer changes with a new PR number. #1399 got a
             # fix commit 13 minutes after its new-head round and waited 20 h on this memory.
-            cur = prs_by_issue.get(issue)
-            moved = head_moved(row, cur, slug_by_pr.get((issue, cur["number"])) if cur else "")
+            moved = head_moved(row, pr, slug)
             if (hold_applies(row, sigs) and set(sigs) <= set(row.get("handled") or []) and row.get("last_at")
                     and not moved
                     and now() - datetime.fromisoformat(row["last_at"]) < timedelta(hours=20)):
                 if args.issue:   # the one-issue run says why it did nothing (PR #928 review, minor 3)
                     say(f"{issue}: handled at {row['last_at']}; this cap waits 20h from then")
+                enter(report, row, "handled_recently", issue, pr, slug,
+                      f"handled at {row.get('last_at')}; this cap waits 20h", wait=True)
+                state[issue] = row
                 continue
-            t = ticket(issue)
-            if t is None:
-                continue
-            pr = prs_by_issue.get(issue)
             if t.get("state_type") in DEAD_TYPES:
                 if not pr:
                     # A CLOSED TICKET IS NOT A CAP (ASK-7774): its attempts-ledger row
                     # still matches cap_sigs, and 18 of the "21 capped" on 2026-12-21
                     # were Done or Canceled tickets skipped here with no line.
-                    state.pop(issue, None)      # its ask, if any, ends in sweep_dead_asks
                     dead.append(issue)
+                    enter(report, row, "ticket_closed_no_pr", issue, None, slug,
+                          f"{issue} is {t.get('state_type')} in Linear and has no open PR", wait=True)
+                    state[issue] = row
                     continue
-            slug = slug_by_pr.get((issue, pr["number"])) if pr else project_slug.get(t.get("project", ""))
             if not slug:
                 say(f"{issue}: project {t.get('project') or '(none)'} has no dispatch target; "
                     "the router tickets (ASK-3959, ASK-3958) own that, the ladder waits")
-                report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": "routing (ASK-3959, ASK-3958)"})
+                enter(report, row, "no_target", issue, pr, "",
+                      "routing (ASK-3959, ASK-3958)", wait=True)
+                state[issue] = row
                 continue
             # A LIVE LANE IS NOT CLIMBED (ASK-4395), and it is checked before the
             # limit, so it spends no rung and no slot. See lane_hold.
             held_by = lane_hold(issue)
             if held_by:
                 say(f"{issue}: {held_by}; the rung is not spent, the ladder looks again at its next run")
-                report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": held_by})
+                enter(report, row, "lane_held", issue, pr, slug, held_by, wait=True)
+                state[issue] = row
                 continue
             if live(issue, pr):
                 say(f"{issue}: a run is live on it; the ladder looks again at its next run (every 2h)")
+                enter(report, row, "run_live", issue, pr, slug,
+                      "a run is live on it; the ladder looks again at its next run", wait=True)
+                state[issue] = row
                 continue
             # APPROVED AT ITS HEAD IS NOT CAPPED WORK (ASK-3866). Before the closed-ticket
             # path on purpose: a canceled or Done ticket does not outrank an approval of
@@ -4075,7 +4546,8 @@ def main(argv=None) -> int:
             kept = waits_on_github(slug, pr)
             if kept:
                 say(f"{issue}: {kept}; no rung is spent, the ladder looks again at its next run")
-                report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": kept})
+                enter(report, row, "approved_waits", issue, pr, slug, kept, wait=True)
+                state[issue] = row
                 continue
             # THE PR IS THE UNIT OF WORK, NOT THE TICKET (ASK-7106). After lane_hold
             # and live on purpose: a close is a write to a PR a live lane may be
@@ -4083,11 +4555,34 @@ def main(argv=None) -> int:
             # comes back as "review" and goes to step 3 before the close.
             review_first = False
             if pr and t.get("state_type") in DEAD_TYPES:
-                verdict = closed_ticket_pr(issue, t, pr, slug, args.apply, report, int(row.get("rung", 0)))
+                seen: dict = {}
+                verdict = closed_ticket_pr(issue, t, listed_pr, slug, args.apply, report,
+                                           int(row.get("rung", 0)), seen=seen, row=row)
+                if verdict == "done":
+                    enter(report, row, "done_not_landed", issue, listed_pr, slug,
+                          seen.get("note", ""), wait=True, red=True)
+                    effect_planned += 1
+                    effect_failed += 1
+                    state[issue] = row
+                    continue
                 if verdict == "closed":
-                    state.pop(issue, None)
+                    if seen.get("state") == "superseded":
+                        enter(report, row, "superseded", issue, listed_pr, slug, seen.get("note", ""))
+                    else:
+                        enter(report, row, "ticket_canceled", issue, listed_pr, slug, seen.get("note", ""))
+                    state[issue] = row
                     continue
                 if verdict == "retry":
+                    if seen.get("state") == "superseded":
+                        enter(report, row, "superseded", issue, listed_pr, slug, seen.get("note", ""),
+                              red=bool(args.apply))
+                    elif seen.get("state") == "ticket_canceled":
+                        enter(report, row, "ticket_canceled", issue, listed_pr, slug, seen.get("note", ""),
+                              red=bool(args.apply))
+                    else:
+                        enter(report, row, "ticket_canceled", issue, listed_pr, slug,
+                              seen.get("note", ""), red=bool(args.apply))
+                    state[issue] = row
                     continue      # superseded, not closed: climbing it would spend a rung on dead work
                 review_first = verdict == "review"
             # A DISPUTE SETTLES BEFORE THE UNREAD-HEAD REVIEW, AND BEFORE ANY
@@ -4095,65 +4590,162 @@ def main(argv=None) -> int:
             # back, so the head is unread below. A true or unsettled claim is
             # handled here and stops the run without a rung; the judge review
             # has already run inside settle.
+            if (_new_dispute_open(row, slug, pr)
+                    and not cap_states.tries_left(row, "dispute_open", slug, pr)):
+                out = f"{issue}: the dispute used its tries at this head; the PR stays open, {NO_RUNG}"
+                enter(report, row, "dispute_open", issue, pr, slug, out, red=True)
+                state[issue] = row
+                continue
             limit_reached = args.apply and done + review_starts >= args.limit
             step_apply = args.apply and not limit_reached
             before = REVIEW_STARTS
+            row["_defer_enter"] = True
             dispute = settle_dispute(issue, pr, slug, row, step_apply, tgts, report, state)
+            row.pop("_defer_enter", None)
             review_starts += REVIEW_STARTS - before
             if dispute:
                 if limit_reached:
-                    over_limit_review(issue, row)
+                    over_limit_review(issue, row, pr, slug)
+                    enter(report, row, "over_limit", issue, pr, slug,
+                          "the next run (limit)", wait=True)
+                    row.pop("_judge_pending", None)
                     continue
                 fresh = bool(row.pop("_dispute_fresh", False))
                 state[issue] = row
                 if not fresh:
                     say(dispute)
+                    judge_pending = row.pop("_judge_pending", None)
+                    if judge_pending:
+                        enter(report, row, "judge_due", issue, pr, slug,
+                              judge_pending["note"], own_used=judge_pending["own_used"],
+                              red=judge_pending["red"], decision="JUDGE",
+                              wait=judge_pending["wait"])
+                    else:
+                        enter(report, row, "dispute_open", issue, pr, slug, dispute)
+                    state[issue] = row
                     continue
+                judge_pending = row.pop("_judge_pending", None)
+                if judge_pending:
+                    enter(report, row, "judge_due", issue, pr, slug,
+                          judge_pending["note"], own_used=judge_pending["own_used"],
+                          red=judge_pending["red"], decision="JUDGE",
+                          wait=judge_pending["wait"])
+                    state[issue] = row
                 step_apply = args.apply and (tries_used(row, slug, pr) >= DELTA_TRIES
                                              or done + review_starts < args.limit)
+                if args.apply and not step_apply:
+                    over_limit_review(issue, row, pr, slug)
+                    enter(report, row, "over_limit", issue, pr, slug,
+                          "the next run (limit)", wait=True)
+                    row.pop("_judge_pending", None)
+                    continue
                 before = REVIEW_STARTS
                 unread = unread_head_review(issue, pr, slug, row, step_apply, tgts, report,
-                                             state, sigs)
+                                             state, sigs, enter_state=False)
                 review_starts += REVIEW_STARTS - before
-                if args.apply and not step_apply and unread:
-                    over_limit_review(issue, row)
-                else:
-                    say(unread or (dispute + f"; the head is unread, {NO_RUNG}"))
-                continue
-            # UNREAD HEAD NEXT: one review of the head before any rung, and
-            # before fleet_hold, which can close the PR.
-            step_apply = args.apply and (tries_used(row, slug, pr) >= DELTA_TRIES
-                                         or done + review_starts < args.limit)
-            before = REVIEW_STARTS
-            unread = unread_head_review(issue, pr, slug, row, step_apply, tgts, report, state, sigs)
-            review_starts += REVIEW_STARTS - before
-            if unread:
-                if args.apply and not step_apply:
-                    over_limit_review(issue, row)
-                else:
+                if unread:
+                    pending = row.pop("_unread_pending", None)
+                    if pending:
+                        enter(report, row, "unread_head", issue, pr, slug, pending["note"],
+                              own_used=pending["own_used"], red=pending["red"],
+                              decision="REVIEW", wait=pending["wait"])
+                    else:
+                        enter(report, row, "unread_head", issue, pr, slug, unread,
+                              decision="REVIEW", wait=True)
+                    state[issue] = row
                     say(unread)
+                else:
+                    enter(report, row, "dispute_open", issue, pr, slug,
+                          dispute + f"; the head is unread, {NO_RUNG}")
+                    state[issue] = row
+                    say(dispute + f"; the head is unread, {NO_RUNG}")
+                continue
+            judge_pending = row.pop("_judge_pending", None)
+            if judge_pending:
+                enter(report, row, "judge_due", issue, pr, slug,
+                      judge_pending["note"], own_used=judge_pending["own_used"],
+                      red=judge_pending["red"], decision="JUDGE",
+                      wait=judge_pending["wait"])
+                state[issue] = row
+            # UNREAD HEAD NEXT: one review of the head before any rung, and
+            # before fleet_hold, which can close the PR. An approved-then-moved
+            # PR skips it while delta tries (including the final exhausted
+            # report) remain, so climb() reaches delta_review().
+            approved_delta = bool(
+                pr and sigs and all(s.startswith("approvedmoved:") for s in sigs)
+                and f"{slug}#{pr['number']}" not in (row.get("delta_reviewed") or {})
+                and (cap_states.tries_left(row, "approved_then_moved", slug, pr)
+                     or cap_states.tries_used(row, "approved_then_moved", slug, pr)
+                     == int(cap_states.state_row("approved_then_moved").get("tries") or 0)))
+            refusal = None if approved_delta else review_refusal(REVIEWS, slug, pr)
+            if refusal:
+                note = (f"the reviewer refused this head: {refusal.get('reason')}; "
+                        f"next actor {refusal.get('next_actor') or 'the named actor'}")
+                enter(report, row, "review_refused", issue, pr, slug, note,
+                      actor=refusal.get("next_actor") or "the actor the refusal record names",
+                      wait=True)
+                state[issue] = row
+                continue
+            if approved_delta:
+                unread = ""
+            else:
+                step_apply = args.apply and (tries_used(row, slug, pr) >= DELTA_TRIES
+                                             or done + review_starts < args.limit)
+                if args.apply and not step_apply:
+                    over_limit_review(issue, row, pr, slug)
+                    enter(report, row, "over_limit", issue, pr, slug,
+                          "the next run (limit)", wait=True)
+                    continue
+                before = REVIEW_STARTS
+                unread = unread_head_review(issue, pr, slug, row, step_apply, tgts, report,
+                                             state, sigs, enter_state=False)
+                review_starts += REVIEW_STARTS - before
+            if unread:
+                pending = row.pop("_unread_pending", None)
+                if pending:
+                    enter(report, row, "unread_head", issue, pr, slug, pending["note"],
+                          own_used=pending["own_used"], red=pending["red"],
+                          decision="REVIEW", wait=pending["wait"])
+                else:
+                    enter(report, row, "unread_head", issue, pr, slug, unread,
+                          decision="REVIEW", wait=True)
+                state[issue] = row
+                say(unread)
                 continue
             if review_first:
+                note = f"PR #{pr['number']} is at an unread head; its review runs before the close"
+                enter(report, row, "unread_head", issue, pr, slug, note, wait=True)
+                state[issue] = row
                 continue
             running = running_ci_checks(pr.get("statusCheckRollup")) if pr else []
             if running:
                 head = str(pr.get("headRefOid") or "")
                 say(f"{issue}: PR #{pr['number']}: a CI check is still running at {head}; "
                     "no rung is spent, the ladder looks again at its next run")
-                report.append({"issue": issue, "rung": row.get("rung", 0),
-                               "waiting_on": f"CI at {head}: {', '.join(running[:3])}"})
+                enter(report, row, "ci_running", issue, pr, slug,
+                      f"CI at {head}: {', '.join(running[:3])}", wait=True)
+                state[issue] = row
                 continue
             if issue in fleet_checks:
                 out = fleet_hold(issue, fleet_targets.get(issue, ""), fleet_checks[issue],
                                  t, pr, slug, state, sigs, args.apply, report)
+                row = state.get(issue) or row
+                enter(report, row, "fleet_refusal", issue, pr, slug, out,
+                      red=("retries" in out or "not filed" in out), wait=True)
+                state[issue] = row
                 say(out)
                 continue
             if done + review_starts >= args.limit:
-                say(f"{issue}: over the limit of {args.limit}; it climbs at the next run")
-                report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": "the next run (limit)"})
+                over_limit_review(issue, row, pr, slug)
+                enter(report, row, "over_limit", issue, pr, slug,
+                      "the next run (limit)", wait=True)
                 continue
+            state[issue] = row
+            before_climb = len(report)
             out = climb(issue, sigs, t, pr, slug, state, args.apply, tgts, report)
             say(out)
+            for _row in report[before_climb:]:
+                _row["_effect_planned"] = True
             # --limit bounds RCA spend; a step-0 release spends none, so it takes
             # no slot and is not counted as climbed (PR #893 round 3, minor 5).
             done += 0 if NO_RUNG in out else 1
@@ -4162,7 +4754,8 @@ def main(argv=None) -> int:
             # every cap is held that is right (planned 0), but a climb that returns
             # "could not" / "the cap stays" was counted climbed and read healthy.
             effect_planned += 1
-            effect_failed += 1 if CLIMB_FAILED.search(out) else 0
+            effect_failed += 1 if (CLIMB_FAILED.search(out)
+                                   or any(r.get("exhausted") for r in report[before_climb:])) else 0
         if args.issue:
             # One ticket only: the held sweep, the founder asks and the scheduled
             # report belong to the scheduled run, and a one-issue report would
@@ -4238,6 +4831,12 @@ def main(argv=None) -> int:
             d = row.get("decision") or {}
             if row.get("held") and d.get("target_kind") == "ticket":
                 blockers[d["target"]] = blockers.get(d["target"], 0) + 1
+        for report_row in report:
+            if report_row.pop("_effect_planned", False):
+                continue
+            if report_row.get("exhausted") and report_row.get("state") != "judge_due":
+                effect_planned += 1
+                effect_failed += 1
         if args.apply:
             write_state(state)
             write_json(BLOCKERS, blockers)

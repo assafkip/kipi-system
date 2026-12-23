@@ -221,6 +221,15 @@ def case_approved_head() -> None:
 def case_delta_rung() -> None:
     with tempfile.TemporaryDirectory() as td:
         env = world(td)
+        # The reviewer records its refusal at the new head, so the delta try is
+        # spent and the next cap is the normal rung.
+        (Path(td) / "bin/reviewer").write_text(FAKE_REVIEWER + """
+import json, os
+from pathlib import Path
+_p = Path(os.environ["CAP_LADDER_REVIEWS"]) / "o_r__pr-10.verdict.json"
+_p.write_text(json.dumps({"pr": 10, "verdict": "REQUEST CHANGES", "usable": True,
+                          "round": 4, "usable_round": 4, "head_sha": "a" * 40}))
+""")
         record(env, 10, 3, "APPROVE", "c" * 40)          # approved, then a CI-fix commit moved the head
         out = T.ladder(env, "--apply")
         rv = T.log(env, "reviewer")

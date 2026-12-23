@@ -123,6 +123,7 @@ def command_world(issue: str, pr: int, branch: str, head: str) -> dict:
     td = tempfile.TemporaryDirectory()
     env = _world(Path(td.name), issue, pr, branch, head, _history(pr, branch, head, 4),
                  [T.CLOSE_ANSWER])
+    T.finish_ran(env, issue, pr, branch, head)
     return td, env
 
 
@@ -267,19 +268,53 @@ def case_closing_rung() -> None:
             answer)
 
     ladder.unread_close_refusal = lambda slug, pr: ""
-    answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "decide", True)
+    import os as _os
+    with tempfile.TemporaryDirectory() as fd:
+        finish_file = Path(fd) / "finish-runs.jsonl"
+        finish_file.write_text(json.dumps({"slug": "o/r", "pr": pr, "outcome": "ran",
+                                           "run_id": "direct-close-gate"}) + "\n")
+        old_finish = _os.environ.get("CAP_LADDER_FINISH_RUNS")
+        _os.environ["CAP_LADDER_FINISH_RUNS"] = str(finish_file)
+        try:
+            answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "decide", True)
+        finally:
+            if old_finish is None:
+                _os.environ.pop("CAP_LADDER_FINISH_RUNS", None)
+            else:
+                _os.environ["CAP_LADDER_FINISH_RUNS"] = old_finish
     T.check("closing rung: close_gate allows a named hand run on a read head",
             answer == "", answer)
-    answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "", False)
-    T.check("closing rung: close_gate allows the scheduled run on a read head",
-            answer == "", answer)
-    answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "", True)
-    T.check("closing rung: close_gate still requires --rung decide on a hand run",
-            answer.startswith("refused:") and "--rung decide" in answer, answer)
-    row = {"history": _history(pr, branch, head, 3)}
-    answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "", False)
-    T.check("closing rung: close_gate still requires finish on this PR",
-            answer.startswith("refused:") and "finish" in answer, answer)
+    with tempfile.TemporaryDirectory() as fd:
+        finish_file = Path(fd) / "finish-runs.jsonl"
+        finish_file.write_text(json.dumps({"slug": "o/r", "pr": pr, "outcome": "ran",
+                                           "run_id": "direct-close-gate"}) + "\n")
+        old_finish = _os.environ.get("CAP_LADDER_FINISH_RUNS")
+        _os.environ["CAP_LADDER_FINISH_RUNS"] = str(finish_file)
+        try:
+            answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "", False)
+            T.check("closing rung: close_gate allows the scheduled run on a read head",
+                    answer == "", answer)
+            answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "", True)
+            T.check("closing rung: close_gate still requires --rung decide on a hand run",
+                    answer.startswith("refused:") and "--rung decide" in answer, answer)
+        finally:
+            if old_finish is None:
+                _os.environ.pop("CAP_LADDER_FINISH_RUNS", None)
+            else:
+                _os.environ["CAP_LADDER_FINISH_RUNS"] = old_finish
+    with tempfile.TemporaryDirectory() as fd:
+        old_finish = _os.environ.get("CAP_LADDER_FINISH_RUNS")
+        _os.environ["CAP_LADDER_FINISH_RUNS"] = str(Path(fd) / "no-finish-runs.jsonl")
+        try:
+            row = {"history": _history(pr, branch, head, 3)}
+            answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "", False)
+            T.check("closing rung: close_gate still requires finish on this PR",
+                    answer.startswith("refused:") and "finish" in answer, answer)
+        finally:
+            if old_finish is None:
+                _os.environ.pop("CAP_LADDER_FINISH_RUNS", None)
+            else:
+                _os.environ["CAP_LADDER_FINISH_RUNS"] = old_finish
 
 
 def case_finish_suffix_lane() -> None:
@@ -373,6 +408,7 @@ def case_two_unusable_answers_hold_their_head() -> None:
                                  "title": f"work ({issue})", "baseRefName": "main",
                                  "url": f"https://github.com/o/r/pull/{pr}", "state": "OPEN"}],
                         "branches": {branch: 2}, "branch_heads": {branch: head}})
+        T.finish_ran(env, issue, pr, branch, head)
         hist = [{"rung": r, "name": {1: "rca", 2: "runner", 3: "rescope", 4: "finish"}[r],
                  "at": f"2026-11-0{3 + r}T00:00:00+00:00", "sigs": [], "rca": "x",
                  "new_pr": "", "head": old_head, "pr": pr, "branch": branch}

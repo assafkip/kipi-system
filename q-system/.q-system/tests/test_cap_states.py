@@ -1,0 +1,658 @@
+"""test_cap_states.py: every cap-ladder state row is real, and the table is whole.
+
+Driven through the real CLI with the fixture worlds in
+scripts/test/test_cap_ladder.py. All state is in tmp dirs.
+"""
+from __future__ import annotations
+
+import ast
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+SCRIPTS = HERE.parent / "scripts"
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+T = _load("test_cap_ladder_cases", SCRIPTS / "test/test_cap_ladder.py")
+RC = _load("test_cap_ladder_review_caps_cases", SCRIPTS / "test/test_cap_ladder_review_caps.py")
+CS = _load("cap_states", SCRIPTS / "cap_states.py")
+LADDER = SCRIPTS / "cap-ladder.py"
+HEAD = "a" * 40
+
+
+def world(tmp_path) -> dict:
+    return RC.world(str(tmp_path))
+
+
+def state(env: dict) -> dict:
+    p = Path(env["CAP_LADDER_STATE"])
+    return json.loads(p.read_text()) if p.exists() else {}
+
+
+def put_row(env: dict, issue: str, **fields) -> dict:
+    p = Path(env["CAP_LADDER_STATE"])
+    p.parent.mkdir(parents=True, exist_ok=True)
+    st = state(env)
+    row = st.get(issue) or {}
+    row.update(fields)
+    st[issue] = row
+    p.write_text(json.dumps(st))
+    return row
+
+
+def rewrite_row(env: dict, issue: str, row: dict) -> None:
+    p = Path(env["CAP_LADDER_STATE"])
+    st = state(env)
+    st[issue] = row
+    p.write_text(json.dumps(st))
+
+
+def report(env: dict) -> list:
+    p = Path(env["CAP_LADDER_REPORT"])
+    return (json.loads(p.read_text()).get("rows") or []) if p.exists() else []
+
+
+def capout(env: dict, issue: str = "ASK-1") -> None:
+    T.led(env, "record-capout", issue, "capped")
+
+
+def pr_state(env: dict, number: int = 10) -> str:
+    w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+    return next((p.get("state") for p in w.get("o/r", []) if int(p.get("number")) == number), "")
+
+
+def rung(env: dict, issue: str = "ASK-1") -> int:
+    return int((state(env).get(issue) or {}).get("rung", 0) or 0)
+
+
+def run_case(env: dict, state_id: str, *, issue: str = "ASK-1", pr: int | None = 10,
+             pr_open: bool | None = True, review_delta: int = 0, model_delta: int = 0,
+             rung_before: int | None = None, rung_after: int | None = None,
+             exhausted: bool | None = None, ladder_args: tuple = ()):
+    before_reviews = len(T.log(env, "reviewer"))
+    before_models = len(T.log(env, "fable"))
+    before_rung = rung(env, issue) if rung_before is None else rung_before
+    out = T.ladder(env, "--apply", *ladder_args)
+    rows = [r for r in report(env) if r.get("issue") == issue and r.get("state") == state_id]
+    assert rows, (state_id, out, report(env))
+    row = rows[-1]
+    assert len(T.log(env, "reviewer")) - before_reviews == review_delta, (state_id, out)
+    assert len(T.log(env, "fable")) - before_models == model_delta, (state_id, out)
+    if pr_open is not None:
+        assert (pr_state(env, pr) == "OPEN") is pr_open, (state_id, out, pr_state(env, pr))
+    if rung_after is None:
+        assert rung(env, issue) == before_rung, (state_id, out, state(env).get(issue))
+    else:
+        assert rung(env, issue) == rung_after, (state_id, out, state(env).get(issue))
+    if exhausted is not None:
+        assert bool(row.get("exhausted")) is exhausted, (state_id, row)
+        if exhausted:
+            assert row.get("red") is True
+    return out, row
+
+
+def mark_read(env: dict, issue: str = "ASK-1", pr: int = 10, head: str = HEAD) -> None:
+    RC.mark_read(env, issue, pr, head)
+
+
+def dispute_world(env: dict, claims: list, head: str = HEAD) -> Path:
+    p = Path(env["CAP_LADDER_REVIEWS"]) / "o_r__pr-10.dispute.json"
+    p.write_text(json.dumps({"head": head, "slug": "o/r", "pr": 10, "issue": "ASK-1",
+                             "review": "r.md", "claims": claims}))
+    return p
+
+
+def fake_settler(tmp_path: Path, env: dict, outcome: str = "true") -> None:
+    script = tmp_path / "settler.py"
+    script.write_text("import json,sys\n"
+                      f"print(json.dumps({{'results': [{{'outcome': {outcome!r}, 'why': 'test'}}]}}))\n")
+    env["CAP_LADDER_REVIEW_DISPUTE"] = f"{sys.executable} {script}"
+
+
+def test_facts_unreadable(tmp_path):
+    env = world(tmp_path)
+    capout(env)
+    fx = Path(env["CAP_LADDER_LINEAR_FIXTURE"])
+    rows = json.loads(fx.read_text())
+    rows.pop("ASK-1")
+    fx.write_text(json.dumps(rows))
+    for i in range(4):
+        out, row = run_case(env, "facts_unreadable", review_delta=0, model_delta=0,
+                            rung_before=0, rung_after=0, exhausted=(i == 3))
+        if i < 3:
+            assert not row.get("exhausted")
+
+
+def test_handled_recently(tmp_path):
+    env = world(tmp_path)
+    capout(env)
+    led = json.loads(Path(env["CAP_LADDER_ATTEMPTS"]).read_text())
+    sig = f"capout:{led['ASK-1']['capout_at']}"
+    put_row(env, "ASK-1", handled=[sig], last_at="2026-11-09T03:40:00+00:00", handled_head=HEAD)
+    run_case(env, "handled_recently", review_delta=0, model_delta=0,
+             rung_before=0, rung_after=0)
+
+
+def test_ticket_closed_no_pr(tmp_path):
+    env = world(tmp_path)
+    T.world(env, **{"o/r": []})
+    capout(env, "ASK-3")
+    for i in range(2):
+        run_case(env, "ticket_closed_no_pr", issue="ASK-3", pr=None, pr_open=None,
+                 review_delta=0, model_delta=0, rung_before=0, rung_after=0,
+                 exhausted=(i == 1))
+
+
+def test_no_target(tmp_path):
+    env = world(tmp_path)
+    T.world(env, **{"o/r": []})
+    for _ in range(3):
+        T.led(env, "bump-attempt", "ASK-4", "no PR opened")
+    for i in range(4):
+        run_case(env, "no_target", issue="ASK-4", pr=None, pr_open=None,
+                 review_delta=0, model_delta=0, rung_before=0, rung_after=0,
+                 exhausted=(i == 3))
+
+
+def test_lane_held(tmp_path):
+    env = world(tmp_path)
+    capout(env)
+    T.lane(env, "ASK-1", "2026-11-10T04:40:00Z")
+    run_case(env, "lane_held", review_delta=0, model_delta=0, rung_before=0, rung_after=0)
+
+
+def test_run_live(tmp_path):
+    env = world(tmp_path)
+    capout(env)
+    (Path(env["W"]) / "ps.txt").write_text("999999 python3 /x/cap-ladder.py --issue ASK-1\n")
+    run_case(env, "run_live", review_delta=0, model_delta=0, rung_before=0, rung_after=0)
+
+
+def test_approved_waits(tmp_path):
+    env = world(tmp_path)
+    env["CAP_TEST_UNREAD"] = "1"
+    pr = {"number": 10, "headRefName": "sana/ask-1", "headRefOid": HEAD,
+          "title": "fix (ASK-1)", "baseRefName": "main", "url": "u/10", "state": "OPEN",
+          "statusCheckRollup": RC.GREEN, "mergeable": "MERGEABLE", "isDraft": False,
+          "autoMergeRequest": {"mergeMethod": "SQUASH"}}
+    T.world(env, **{"o/r": [pr]})
+    RC.record(env, 10, 2, "APPROVE", HEAD)
+    capout(env)
+    run_case(env, "approved_waits", review_delta=0, model_delta=0,
+             rung_before=0, rung_after=0)
+
+
+def test_superseded(tmp_path):
+    env = world(tmp_path)
+    T.edit_ticket(env, "ASK-1", state_type="canceled")
+    T.world(env, branches={"sana/ask-1": 2},
+            contents={f"{HEAD}:q-system/a.py": "s1", "main:q-system/a.py": "s1"})
+    capout(env)
+    run_case(env, "superseded", review_delta=0, model_delta=0,
+             rung_before=0, rung_after=0, pr_open=False)
+
+
+def test_superseded_tries(tmp_path):
+    env = world(tmp_path)
+    T.edit_ticket(env, "ASK-1", state_type="canceled")
+    T.world(env, branches={"sana/ask-1": 2}, close_fails=True,
+            contents={f"{HEAD}:q-system/a.py": "s1", "main:q-system/a.py": "s1"})
+    capout(env)
+    for i in range(4):
+        run_case(env, "superseded", review_delta=0, model_delta=0,
+                 rung_before=0, rung_after=0, pr_open=True, exhausted=(i == 3))
+
+
+def test_ticket_canceled(tmp_path):
+    env = world(tmp_path)
+    T.edit_ticket(env, "ASK-1", state_type="canceled")
+    T.world(env, branches={"sana/ask-1": 2},
+            contents={f"{HEAD}:q-system/a.py": "s1", "main:q-system/a.py": "s0"})
+    capout(env)
+    run_case(env, "ticket_canceled", review_delta=0, model_delta=0,
+             rung_before=0, rung_after=0, pr_open=False)
+
+
+def test_ticket_canceled_tries(tmp_path):
+    env = world(tmp_path)
+    T.edit_ticket(env, "ASK-1", state_type="canceled")
+    T.world(env, branches={"sana/ask-1": 2}, close_fails=True,
+            contents={f"{HEAD}:q-system/a.py": "s1", "main:q-system/a.py": "s0"})
+    capout(env)
+    for i in range(4):
+        run_case(env, "ticket_canceled", review_delta=0, model_delta=0,
+                 rung_before=0, rung_after=0, pr_open=True, exhausted=(i == 3))
+
+
+def done_world(tmp_path):
+    env = world(tmp_path)
+    T.edit_ticket(env, "ASK-1", state_type="completed")
+    T.world(env, branches={"sana/ask-1": 2},
+            contents={f"{HEAD}:q-system/a.py": "s1", "main:q-system/a.py": "s0"})
+    capout(env)
+    put_row(env, "ASK-1", rung=3, history=[{"rung": r, "name": "x", "at": "2026-11-09T00:00:00+00:00",
+                                            "pr": 10, "branch": "sana/ask-1", "head": "0" * 40}
+                                           for r in (1, 2, 3)])
+    return env
+
+
+def test_done_not_landed(tmp_path):
+    env = done_world(tmp_path)
+    for i in range(2):
+        run_case(env, "done_not_landed", review_delta=0, model_delta=0,
+                 rung_before=3, rung_after=3, pr_open=True, exhausted=(i == 1))
+
+
+def test_dispute_open(tmp_path):
+    env = world(tmp_path)
+    capout(env)
+    fake_settler(tmp_path, env, "true")
+    for i in range(2):
+        dispute_world(env, [{"finding": f"claim {i}"}])
+        run_case(env, "dispute_open", review_delta=0, model_delta=0,
+                 rung_before=0, rung_after=0, pr_open=True, exhausted=(i == 1))
+
+
+def judge_world(tmp_path):
+    env = world(tmp_path)
+    capout(env)
+    RC.use_judge_reviewer(env, str(tmp_path), "exit1")
+    path = dispute_world(env, [{"finding": "unsettled"}])
+    checksum = __import__("hashlib").sha256(path.read_bytes()).hexdigest()
+    key = f"{HEAD}:{checksum}"
+    put_row(env, "ASK-1", disputes={key: {"head": HEAD, "results": [
+        {"finding": 1, "outcome": "unsettled"}]}})
+    return env
+
+
+def test_judge_due(tmp_path):
+    env = judge_world(tmp_path)
+    env["CAP_TEST_NO_REWORK"] = "1"
+    for i in range(4):
+        if i:
+            row = state(env)["ASK-1"]
+            for key in ("handled", "last_at", "handled_head"):
+                row.pop(key, None)
+            rewrite_row(env, "ASK-1", row)
+            capout(env)
+        out = T.ladder(env, "--apply")
+        rows = [r for r in report(env) if r.get("state") == "judge_due"]
+        assert rows, (i, out, report(env))
+        assert pr_state(env, 10) == "OPEN"
+        if i == 3:
+            assert rows[-1].get("exhausted") is True
+            assert len(T.log(env, "reviewer")) == 3
+        else:
+            assert not rows[-1].get("exhausted")
+            assert len(T.log(env, "reviewer")) == i + 1
+
+
+def test_approved_then_moved(tmp_path):
+    env = world(tmp_path)
+    env["CAP_TEST_UNREAD"] = "1"
+    RC.record(env, 10, 3, "APPROVE", "c" * 40)
+    for i in range(4):
+        run_case(env, "approved_then_moved", review_delta=(1 if i < 3 else 0),
+                 model_delta=0, rung_before=0, rung_after=0, pr_open=True,
+                 exhausted=(i == 3))
+
+
+def refusal_record(env: dict, reason: str = "cap reached") -> None:
+    p = Path(env["CAP_LADDER_REVIEWS"]) / "o_r__pr-10.refused.json"
+    p.write_text(json.dumps({"pr": 10, "slug": "o/r", "head_sha": HEAD,
+                             "reason": reason, "next_actor": "the worker",
+                             "at": "2026-11-09T04:40:00+00:00"}))
+
+
+def test_review_refused(tmp_path):
+    env = world(tmp_path)
+    capout(env)
+    refusal_record(env)
+    for i in range(4):
+        run_case(env, "review_refused", review_delta=0, model_delta=0,
+                 rung_before=0, rung_after=0, pr_open=True, exhausted=(i == 3))
+
+
+def test_unread_head(tmp_path):
+    env = world(tmp_path)
+    env["CAP_TEST_UNREAD"] = "1"
+    capout(env)
+    for i in range(4):
+        run_case(env, "unread_head", review_delta=(1 if i < 3 else 0),
+                 model_delta=0, rung_before=0, rung_after=0, pr_open=True,
+                 exhausted=(i == 3))
+
+
+def test_ci_running(tmp_path):
+    env = world(tmp_path)
+    pr = {"number": 10, "headRefName": "sana/ask-1", "headRefOid": HEAD,
+          "title": "fix (ASK-1)", "baseRefName": "main", "url": "u/10", "state": "OPEN",
+          "statusCheckRollup": RC.PENDING}
+    T.world(env, **{"o/r": [pr]})
+    capout(env)
+    for i in range(7):
+        run_case(env, "ci_running", review_delta=0, model_delta=0,
+                 rung_before=0, rung_after=0, pr_open=True, exhausted=(i == 6))
+
+
+def test_fleet_refusal(tmp_path):
+    env = T.fleet_refusal_world(tmp_path, [("ASK-1", "linear-identity"),
+                                           ("ASK-2", "linear-identity"),
+                                           ("ASK-3", "linear-identity")])
+    out = T.ladder(env, "--fixture", "--apply")
+    rows = [r for r in report(env) if r.get("state") == "fleet_refusal"]
+    assert {r["issue"] for r in rows} == {"ASK-1", "ASK-2", "ASK-3"}, (out, report(env))
+    assert pr_state(env, 10) == "OPEN"
+    assert not T.log(env, "reviewer") and not T.log(env, "fable")
+
+
+def test_over_limit(tmp_path):
+    env = world(tmp_path)
+    RC.add_issue(env, "ASK-2")
+    T.world(env, **{"o/r": [
+        {"number": 10, "headRefName": "sana/ask-1", "headRefOid": HEAD,
+         "title": "fix (ASK-1)", "baseRefName": "main", "url": "u/10", "state": "OPEN"},
+        {"number": 20, "headRefName": "sana/ask-2", "headRefOid": "b" * 40,
+         "title": "fix (ASK-2)", "baseRefName": "main", "url": "u/20", "state": "OPEN"},
+    ]})
+    capout(env, "ASK-1")
+    capout(env, "ASK-2")
+    out, _ = run_case(env, "over_limit", issue="ASK-2", pr=20, review_delta=0,
+                      model_delta=1, rung_before=0, rung_after=0,
+                      ladder_args=("--limit", "1"))
+    assert "over the limit" in out
+
+
+def test_close_interrupted(tmp_path):
+    env = world(tmp_path)
+    capout(env)
+    put_row(env, "ASK-1", rung=4,
+            history=[{"rung": 4, "name": "finish", "at": "2026-11-09T00:00:00+00:00",
+                      "pr": 10, "branch": "sana/ask-1", "head": "0" * 40}],
+            pending_close={"kind": "CLOSE", "evidence": "e", "rca": "r"},
+            pending_close_head=HEAD)
+    T.finish_ran(env, "ASK-1", 10, "sana/ask-1", HEAD)
+    env["CAP_LADDER_LINEAR_FAIL"] = "state"
+    for i in range(4):
+        run_case(env, "close_interrupted", review_delta=0, model_delta=0,
+                 rung_before=4, rung_after=4, pr_open=True, exhausted=(i == 3))
+
+
+def test_close_interrupted_closes(tmp_path):
+    env = world(tmp_path)
+    capout(env)
+    put_row(env, "ASK-1", rung=4,
+            history=[{"rung": 4, "name": "finish", "at": "2026-11-09T00:00:00+00:00",
+                      "pr": 10, "branch": "sana/ask-1", "head": "0" * 40}],
+            pending_close={"kind": "CLOSE", "evidence": "e", "rca": "r"},
+            pending_close_head=HEAD)
+    T.finish_ran(env, "ASK-1", 10, "sana/ask-1", HEAD)
+    run_case(env, "close_interrupted", review_delta=0, model_delta=0,
+             rung_before=4, rung_after=5, pr_open=False)
+
+
+def decide_world(tmp_path, answers, state_tries: int | None = None):
+    env = world(tmp_path)
+    capout(env)
+    put_row(env, "ASK-1", rung=4,
+            history=[{"rung": 4, "name": "finish", "at": "2026-11-09T00:00:00+00:00",
+                      "pr": 10, "branch": "sana/ask-1", "head": "0" * 40}])
+    if state_tries is not None:
+        key = f"o/r#10@{HEAD}:decide_due"
+        put_row(env, "ASK-1", states={key: state_tries})
+    T.finish_ran(env, "ASK-1", 10, "sana/ask-1", HEAD)
+    T.world(env, fable={"ASK-1": list(answers)})
+    return env
+
+
+def test_decide_due(tmp_path):
+    env = decide_world(tmp_path, [T.CLOSE_ANSWER])
+    run_case(env, "decide_due", review_delta=0, model_delta=1,
+             rung_before=4, rung_after=5, pr_open=False)
+
+
+def test_decide_due_exhausted(tmp_path):
+    env = decide_world(tmp_path, [], state_tries=1)
+    run_case(env, "decide_due", review_delta=0, model_delta=0,
+             rung_before=4, rung_after=4, pr_open=True, exhausted=True)
+
+
+def test_decide_unusable(tmp_path):
+    env = world(tmp_path)
+    capout(env)
+    put_row(env, "ASK-1", rung=4,
+            history=[{"rung": 4, "name": "finish", "at": "2026-11-09T00:00:00+00:00",
+                      "pr": 10, "branch": "sana/ask-1", "head": "0" * 40}])
+    T.finish_ran(env, "ASK-1", 10, "sana/ask-1", HEAD)
+    T.world(env, fable={"ASK-1": [T.SPLIT_ANSWER, T.SPLIT_ANSWER]})
+    run_case(env, "decide_unusable", review_delta=0, model_delta=2,
+             rung_before=4, rung_after=4, pr_open=True)
+    # The same head is not asked again once its one decide_unusable try is used.
+    put_row(env, "ASK-1", handled=[], last_at="2026-11-01T00:00:00+00:00")
+    run_case(env, "decide_unusable", review_delta=0, model_delta=0,
+             rung_before=4, rung_after=4, pr_open=True, exhausted=True)
+
+
+def test_already_built(tmp_path):
+    env = world(tmp_path)
+    T.edit_ticket(env, "ASK-1", labels=["owner:sana", "step0:already-built"])
+    capout(env)
+    for i in range(4):
+        run_case(env, "already_built", review_delta=0, model_delta=0,
+                 rung_before=0, rung_after=0, pr_open=True, exhausted=(i == 3))
+
+
+def test_waits_for_rework(tmp_path):
+    env = world(tmp_path)
+    capout(env)
+    put_row(env, "ASK-1", rung=1, history=[{"rung": 1, "name": "rca",
+                                            "at": "2026-11-09T00:00:00+00:00",
+                                            "pr": 10, "branch": "sana/ask-1", "head": HEAD}])
+    run_case(env, "waits_for_rework", review_delta=0, model_delta=0,
+             rung_before=1, rung_after=1, pr_open=True)
+
+
+def test_read_and_capped(tmp_path):
+    env = world(tmp_path)
+    env["CAP_TEST_NO_REWORK"] = "1"
+    capout(env)
+    for i in range(4):
+        if i:
+            row = state(env)["ASK-1"]
+            row["rung"] = 0
+            row["history"] = []
+            for key in ("handled", "last_at", "handled_head", "decision"):
+                row.pop(key, None)
+            rewrite_row(env, "ASK-1", row)
+            capout(env)
+        run_case(env, "read_and_capped", review_delta=0, model_delta=(1 if i < 3 else 0),
+                 rung_before=0, rung_after=(1 if i < 3 else 0), pr_open=True,
+                 exhausted=(i == 3))
+
+
+def test_finish_due(tmp_path):
+    env = world(tmp_path)
+    env["CAP_TEST_NO_REWORK"] = "1"
+    capout(env)
+    put_row(env, "ASK-1", rung=3, history=[{"rung": r, "name": "x",
+                                            "at": "2026-11-09T00:00:00+00:00",
+                                            "pr": 10, "branch": "sana/ask-1", "head": "0" * 40}
+                                           for r in (1, 2, 3)])
+    for i in range(4):
+        if i:
+            row = state(env)["ASK-1"]
+            for key in ("handled", "last_at", "handled_head"):
+                row.pop(key, None)
+            row["history"][-1]["head"] = "0" * 40
+            rewrite_row(env, "ASK-1", row)
+            capout(env)
+        run_case(env, "finish_due", review_delta=0, model_delta=(1 if i < 3 else 0),
+                 rung_before=(3 if i == 0 else 4), rung_after=4, pr_open=True,
+                 exhausted=(i == 3))
+
+
+# ---- table-wide checks -----------------------------------------------------
+
+CASE_IDS = {
+    "facts_unreadable", "handled_recently", "ticket_closed_no_pr", "no_target",
+    "lane_held", "run_live", "approved_waits", "superseded", "ticket_canceled",
+    "done_not_landed", "dispute_open", "judge_due", "approved_then_moved",
+    "review_refused", "unread_head", "ci_running", "fleet_refusal", "over_limit",
+    "close_interrupted", "decide_unusable", "already_built", "waits_for_rework",
+    "read_and_capped", "finish_due", "decide_due",
+}
+
+
+def test_ids_cases_and_enter_calls_match():
+    table_ids = {r["id"] for r in CS.load()["states"]}
+    assert table_ids == CASE_IDS
+    tree = ast.parse(LADDER.read_text())
+    called = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "enter" and len(node.args) >= 3
+                and isinstance(node.args[2], ast.Constant)
+                and isinstance(node.args[2].value, str)):
+            called.add(node.args[2].value)
+    assert table_ids == called, table_ids ^ called
+
+
+def test_every_main_loop_exit_has_enter():
+    tree = ast.parse(LADDER.read_text())
+    loop = None
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.For) and isinstance(node.iter, ast.Call)
+                and isinstance(node.iter.func, ast.Name) and node.iter.func.id == "sorted"
+                and node.iter.args and isinstance(node.iter.args[0], ast.Name)
+                and node.iter.args[0].id == "caps"):
+            loop = node
+    assert loop is not None
+
+    def call_enter(stmt) -> bool:
+        return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "enter"
+                   for n in ast.walk(stmt))
+
+    def walk(body, entered: bool) -> bool:
+        for stmt in body:
+            if isinstance(stmt, ast.If):
+                yes = walk(stmt.body, entered)
+                no = walk(stmt.orelse, entered) if stmt.orelse else entered
+                entered = yes and no
+                continue
+            if isinstance(stmt, (ast.For, ast.While)):
+                entered = walk(stmt.body, entered)
+                continue
+            if isinstance(stmt, (ast.Continue, ast.Return)):
+                assert entered, f"{type(stmt).__name__} at line {stmt.lineno} has no enter"
+                return entered
+            if call_enter(stmt):
+                entered = True
+        return entered
+
+    walk(loop.body, False)
+
+    climb = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "climb")
+    walk(climb.body, False)
+
+
+def test_every_row_has_actor_exit_and_limit():
+    for row in CS.load()["states"]:
+        assert row.get("actor") and row.get("exit"), row["id"]
+        assert row.get("tries") is not None or row.get("bounded_by"), row["id"]
+
+
+
+
+def test_close_rules_need_each_fact():
+    base = {"decide_due": {"gate_ok": True, "live_head": "h", "decided_head": "h",
+                           "finish_ran": True, "compared_head": "", "head_read": True},
+            "close_interrupted": {"gate_ok": True, "live_head": "h", "decided_head": "h",
+                                  "finish_ran": True, "compared_head": "", "head_read": True},
+            "superseded": {"gate_ok": False, "live_head": "h", "decided_head": "",
+                           "finish_ran": False, "compared_head": "h", "head_read": False},
+            "ticket_canceled": {"gate_ok": False, "live_head": "h", "decided_head": "",
+                                "finish_ran": False, "compared_head": "", "head_read": True}}
+    needed = {"decide_due": ("gate_ok", "live_head", "decided_head", "finish_ran", "head_read"),
+              "close_interrupted": ("gate_ok", "live_head", "decided_head", "finish_ran", "head_read"),
+              "superseded": ("live_head", "compared_head"),
+              "ticket_canceled": ("live_head", "head_read")}
+    for state_id, facts in base.items():
+        assert CS.may_close(state_id, facts) is True, state_id
+        for key in needed[state_id]:
+            dropped = dict(facts)
+            dropped[key] = "" if key in ("live_head", "decided_head", "compared_head") else False
+            assert CS.may_close(state_id, dropped) is False, (state_id, key)
+
+
+def test_finish_asked_without_run_does_not_reach_decide(tmp_path):
+    env = world(tmp_path)
+    capout(env)
+    put_row(env, "ASK-1", rung=4,
+            history=[{"rung": 4, "name": "finish", "at": "2026-11-09T00:00:00+00:00",
+                      "pr": 10, "branch": "sana/ask-1", "head": "0" * 40}])
+    # No finish-runs.jsonl row: the history is only a request.
+    run_case(env, "finish_due", review_delta=0, model_delta=1,
+             rung_before=4, rung_after=4, pr_open=True)
+    assert not any(r.get("state") == "decide_due" for r in report(env))
+
+
+def test_covers_all_findings_and_reopens():
+    covered = {c for row in CS.load()["states"] for c in row.get("covers") or []}
+    wanted = {f"finding-{n}" for n in range(8, 18)} | {f"reopen-{n}" for n in range(1, 5)}
+    assert wanted <= covered, wanted - covered
+
+
+def test_finish_ran_requires_run_id(tmp_path):
+    p = tmp_path / "finish-runs.jsonl"
+    p.write_text(json.dumps({"slug": "o/r", "pr": 10, "outcome": "ran"}) + "\n")
+    assert CS.finish_ran(p, "o/r", 10) is False
+    CS.record_finish(p, {"slug": "o/r", "pr": 10, "outcome": "ran", "run_id": "r1"})
+    assert CS.finish_ran(p, "o/r", 10) is True
+    CS.record_finish(p, {"slug": "o/r", "pr": 10, "outcome": "asked", "run_id": "r2"})
+    assert CS.finish_ran(p, "o/r", 10) is True
+
+@pytest.mark.parametrize("ps_line", [
+    '999999 bash -c "python3 cap-ladder.py --issue ASK-1"\n',
+    "999999 grep cap-ladder.py --issue ASK-1 /tmp/log\n",
+    "999999 zsh -c 'cap-ladder.py --issue ASK-1'\n",
+])
+def test_live_rejects_shells_and_grep(tmp_path, ps_line):
+    env = world(tmp_path)
+    capout(env)
+    (Path(env["W"]) / "ps.txt").write_text(ps_line)
+    out, _ = run_case(env, "read_and_capped", review_delta=0, model_delta=1,
+                      rung_before=0, rung_after=1, pr_open=True)
+    assert "a run is live" not in out
+
+
+def test_counted_rounds_takes_the_larger_engine_not_the_sum(tmp_path):
+    ladder = _load("cap_ladder_for_counts", LADDER)
+    reviews = tmp_path / "reviews"
+    codex = reviews / "codex"
+    codex.mkdir(parents=True)
+    md = ("VERDICT: REQUEST CHANGES\nFINDINGS:\nseverity|file|line|what\n"
+          "major|a.py|1|x\nEND FINDINGS\n")
+    for directory, names in ((reviews, ["a"]), (codex, ["b", "c"])):
+        rows = []
+        for name in names:
+            filename = f"o_r__pr-10-{name}.md"
+            (directory / filename).write_text(md)
+            rows.append({"slug": "o/r", "pr": 10, "issue": "ASK-1",
+                         "branch": "sana/ask-1", "review": filename,
+                         "head": HEAD, "tools": True})
+        (directory / ".work-rounds.jsonl").write_text(
+            "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
+    assert ladder.counted_rounds("o/r", 10, reviews, "sana/ask-1", "ASK-1") == 2

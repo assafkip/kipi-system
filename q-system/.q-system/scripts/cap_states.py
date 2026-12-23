@@ -1,0 +1,200 @@
+"""cap_states.py: the one reader of cap-states.json, the cap ladder's state table.
+
+The table is the contract. This module only loads it, counts a row's tries, and
+answers the close rule. It makes no GitHub, Linear or model call.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def _table_path() -> Path:
+    # The real table sits one level above scripts/. A copy may keep it beside
+    # the module, so the sibling is preferred when it exists.
+    beside = HERE / "cap-states.json"
+    if beside.is_file():
+        return beside
+    return HERE.parent / "cap-states.json"
+
+
+def load() -> dict:
+    """The whole table. A missing file, bad JSON or bad shape raises."""
+    path = _table_path()
+    with path.open(encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict) or not isinstance(data.get("states"), list):
+        raise ValueError(f"{path}: no states list")
+    if not isinstance(data.get("rules"), dict):
+        raise ValueError(f"{path}: no rules")
+    seen = set()
+    for row in data["states"]:
+        if not isinstance(row, dict) or not row.get("id"):
+            raise ValueError(f"{path}: a state row has no id")
+        if row["id"] in seen:
+            raise ValueError(f"{path}: duplicate state {row['id']}")
+        seen.add(row["id"])
+        if not row.get("actor") or not row.get("exit"):
+            raise ValueError(f"{path}: {row['id']} has no actor or exit")
+        if row.get("tries") is None and not row.get("bounded_by"):
+            raise ValueError(f"{path}: {row['id']} has no tries or bounded_by")
+    return data
+
+
+def state_row(state_id: str) -> dict:
+    for row in load()["states"]:
+        if row["id"] == state_id:
+            return row
+    raise ValueError(f"unknown cap state {state_id!r}")
+
+
+def _pr_number(pr):
+    if isinstance(pr, dict):
+        return pr.get("number")
+    return pr
+
+
+def _key(slug, pr, head: str, state_id: str) -> str:
+    # The table's exact key shape: f"{slug}#{pr}@{head}:{state_id}".
+    return f"{slug}#{_pr_number(pr)}@{head}:{state_id}"
+
+
+def _head(pr) -> str:
+    if isinstance(pr, dict):
+        return str(pr.get("headRefOid") or pr.get("head") or pr.get("head_sha") or "")
+    return ""
+
+
+def tries_used(row: dict, state_id: str, slug, pr, head: str = "") -> int:
+    """How many tries this state has recorded at this head."""
+    states = (row or {}).get("states") or {}
+    return int(states.get(_key(slug, pr, head or _head(pr), state_id), 0) or 0)
+
+
+def tries_left(row: dict, state_id: str, slug, pr, head: str = "") -> bool:
+    """True while this state may still act at this head."""
+    spec = state_row(state_id)
+    tries = spec.get("tries")
+    if tries is None:
+        return True
+    return tries_used(row, state_id, slug, pr, head) < int(tries)
+
+
+def enter(report: list, row: dict, state_id: str, issue: str, pr, slug, note, **extra):
+    """Record one state row and count this apply run's try at this head.
+
+    own_used is for a state with its own counter (head_reviews, judge_tries):
+    pass the count from BEFORE this run, and enter reports it without adding a
+    second try. Returns True when the row's tries were already used.
+    """
+    spec = state_row(state_id)
+    head = str(extra.pop("head", "") or _head(pr))
+    key = _key(slug, pr, head, state_id)
+    tries = spec.get("tries")
+    states = row.setdefault("states", {})
+    own_used = extra.pop("own_used", None)
+    before = int(states.get(key, 0) or 0)
+    exhausted = bool(tries is not None and before >= int(tries))
+    if own_used is not None:
+        try:
+            own_before = max(0, int(own_used))
+        except (TypeError, ValueError):
+            own_before = 0
+        exhausted = bool(tries is not None and own_before >= int(tries))
+        count = own_before if exhausted else own_before + 1
+    else:
+        count = before + 1
+    # Dict order is newest last: a touched key moves to the end, then the
+    # oldest keys beyond twenty are dropped.
+    states.pop(key, None)
+    states[key] = count
+    for old in list(states)[:-20]:
+        states.pop(old, None)
+
+    actor = extra.pop("actor", spec.get("actor", ""))
+    waiting_on = extra.pop("waiting_on", None)
+    is_wait = bool(extra.pop("wait", False))
+    if waiting_on is not None:
+        is_wait = True
+    entry = {
+        "issue": issue,
+        "rung": extra.pop("rung", (row or {}).get("rung", 0)),
+        "state": state_id,
+        "actor": actor,
+        "pr": _pr_number(pr) if pr is not None else extra.pop("pr", None),
+        "red": bool(extra.pop("red", False)),
+    }
+    if is_wait:
+        entry["waiting_on"] = waiting_on if waiting_on is not None else (note or "")
+    elif note:
+        entry["note"] = note
+    if exhausted:
+        entry["red"] = True
+        entry["exhausted"] = True
+    entry.update(extra)
+    report.append(entry)
+    return exhausted
+
+
+def may_close(state_id: str, facts) -> bool:
+    """True only when this row may close and its close rule holds.
+
+    facts: gate_ok, live_head, decided_head, finish_ran, compared_head,
+    head_read. A missing or empty fact the rule needs is False.
+    """
+    spec = state_row(state_id)
+    if not spec.get("closes"):
+        return False
+    if not isinstance(facts, dict):
+        return False
+    live = facts.get("live_head")
+    if not live:
+        return False
+    if state_id in ("decide_due", "close_interrupted"):
+        decided = facts.get("decided_head")
+        return bool(facts.get("gate_ok") is True and decided and live == decided
+                    and facts.get("finish_ran") is True and facts.get("head_read") is True)
+    if state_id == "superseded":
+        compared = facts.get("compared_head")
+        return bool(compared and live == compared)
+    if state_id == "ticket_canceled":
+        return bool(facts.get("head_read") is True)
+    return False
+
+
+def finish_ran(records_path, slug, pr) -> bool:
+    """True only for an append-only finish record that says this PR ran."""
+    try:
+        fh = open(records_path, encoding="utf-8")
+    except OSError:
+        return False
+    with fh:
+        for raw in fh:
+            if not raw.strip():
+                continue
+            try:
+                row = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or row.get("slug") != slug:
+                continue
+            if str(row.get("pr")) != str(pr) or row.get("outcome") != "ran":
+                continue
+            if row.get("run_id") or row.get("run id"):
+                return True
+    return False
+
+
+def record_finish(records_path, row: dict) -> None:
+    """Append one finish record in one O_APPEND write."""
+    path = Path(records_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = (json.dumps(row, sort_keys=True) + "\n").encode()
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)

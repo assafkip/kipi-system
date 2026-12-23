@@ -47,8 +47,9 @@ def write_ladder_copy(path: Path, text: str) -> None:
     # ASK-3866: and approved_waits.py (with the ci-redrive.py slot rule it imports), which
     # main() asks for every capped PR before a rung. road-08b: review-rounds.py, which
     # the counted-round and unread-head reads load from beside the ladder.
-    for name in ("approved_waits.py", "ci-redrive.py", "review-rounds.py"):
+    for name in ("approved_waits.py", "ci-redrive.py", "review-rounds.py", "cap_states.py"):
         shutil.copy(SCRIPTS / name, path.parent / name)
+    shutil.copy(SCRIPTS.parent / "cap-states.json", path.parent / "cap-states.json")
 FAILS: list = []
 
 
@@ -372,6 +373,15 @@ def ledger_row(env: dict, issue: str) -> dict:
     return json.loads(Path(env["CAP_LADDER_ATTEMPTS"]).read_text()).get(issue) or {}
 
 
+def finish_ran(env: dict, issue: str, pr, branch: str = "sana/ask-1", head: str = "") -> None:
+    """The finish-runs.jsonl evidence the close rule needs, through the real verb."""
+    subprocess.run([sys.executable, str(LADDER), "finish-record", "--issue", issue,
+                    "--slug", "o/r", "--pr", str(pr), "--branch", branch,
+                    "--run-id", f"test-finish-{issue}-{pr}", "--outcome", "ran",
+                    "--head", head or "a" * 40], env=env, capture_output=True, text=True,
+                   check=True)
+
+
 def log(env: dict, name: str) -> list:
     p = Path(env["W"]) / f"{name}.log"
     return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
@@ -469,6 +479,7 @@ def decision_world(answers: list):
     at(env, 3)
     led(env, "record-capout", "ASK-1", "fourth cap")
     ladder(env, "--apply")
+    finish_ran(env, "ASK-1", 10)
     reset(env)
     world(env, fable={"ASK-1": answers})
     at(env, 4)
@@ -477,12 +488,13 @@ def decision_world(answers: list):
 
 
 def finish_then_decide(env: dict, day: int, issue: str, why: str) -> str:
-    """After a hold's release opens a new PR, rung 4 runs on that PR before decide."""
+    """A hold no longer closes the PR, so re-entry keeps the rung and decides on it.
+
+    decision_world already recorded a real finish run for the PR the release
+    reuses, so the next cap after the release goes straight to decide.
+    """
     at(env, day)
     led(env, "record-capout", issue, why)
-    ladder(env, "--apply")
-    at(env, day + 1)
-    led(env, "record-capout", issue, why + " on the re-opened PR")
     return ladder(env, "--apply")
 
 

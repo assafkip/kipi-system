@@ -120,10 +120,12 @@ def case_killed_or_exhausted(c) -> None:
         Path(env["CAP_LADDER_STATE"]).parent.mkdir(parents=True, exist_ok=True)
         Path(env["CAP_LADDER_STATE"]).write_text(json.dumps({"ASK-1": {"rung": 3}}))
         out = c.ladder(env, "--apply")
-        c.check("completed ticket, work not on main, 3 rungs spent: closed, rung 4 never runs (no RCA, no Linear write, no founder ask)",
-                any(x[:3] == ["pr", "close", "10"] for x in c.log(env, "gh")) and not c.log(env, "fable")
-                and not c.writes(env) and "rung 4 assumes" in " ".join(
-                    y for x in c.log(env, "gh") if x[:2] == ["pr", "close"] for y in x), (out, c.writes(env)))
+        st = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
+        c.check("completed ticket, work not on main, 3 rungs spent: done_not_landed, the PR stays open, rung 4 never runs",
+                not any(x[:2] == ["pr", "close"] for x in c.log(env, "gh"))
+                and "the PR stays open" in out
+                and any(k.endswith(":done_not_landed") for k in (st["ASK-1"].get("states") or {}))
+                and not c.log(env, "fable") and not c.writes(env), (out, st, c.writes(env)))
 
 
 def case_no_pr_unchanged(c) -> None:
