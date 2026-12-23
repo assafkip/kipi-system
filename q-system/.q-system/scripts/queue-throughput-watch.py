@@ -30,7 +30,10 @@ RED, and why these rules (yield added 2026-12-21, ASK-7755 reopened)
   * THROUGHPUT: 0 worker merges in the last WINDOW_H (6h, the ticket's bar) while the
     queue is not idle. Idle means the dispatcher said "nothing ready" and dispatched
     nothing and no hard block (credit, cap, environment) was logged. A quiet queue
-    with nothing ready is healthy; a quiet queue with a pause line is the stall.
+    with nothing ready is healthy; a quiet queue with a fault pause is the stall.
+    A deliberate kill-switch pause is GREEN, like "nothing ready": it is a decision,
+    not a stall (dispatch-refusals.py's DELIBERATE set, read per repo). A
+    concurrency-cap skip is a named RED stage: live runs at the cap are not output.
     No dispatcher line at all in the window is RED "dispatcher-silent": the
     dispatcher logs every tick, so silence means it is not running.
   * REFUSED: a repo preflight has refused for REFUSED_H (6h) or more on a check that
@@ -69,6 +72,8 @@ Inputs: KIPI_DISPATCH_LOG (default ~/.config/kipi/dispatch.log), KIPI_WORKER_LOG
 (default ~/.config/kipi/linear-worker.log). A live --apply run also merges its verdict
 into the queue-depth file (linear-triage-health.py update_depth, the one writer).
 Exit: 0 GREEN, 1 RED, 2 usage, 9 incomplete (a read failed; never read as GREEN).
+  1 and 9 are declared verdict exits in launchd-verdict-exits.json (ASK-7755
+  re-review): the launchd watchdogs file only exits outside that map.
 """
 from __future__ import annotations
 
@@ -130,10 +135,17 @@ STAGES = [
     ("credit", True, re.compile(r"^API KEYS: every known key's credit read as exhausted|^API BUDGET: spent")),
     ("daily-cap", True, re.compile(r"^DAILY CAP:")),
     ("environment", True, re.compile(r"^worker stopped on an environment failure")),
+    ("api-key", True, re.compile(r"^API KEYS: .*-- nothing can run until that is fixed")),
     ("stale-checkout", False, re.compile(r"^STALE:")),
     ("disk-floor", False, re.compile(r"^DISK FLOOR|^disk floor")),
     ("memory-gate", False, re.compile(r"^memory gate")),
+    ("kill-switch", False, re.compile(r"^home repo .* is paused by \.kipi-no-dispatch|^\S+ \([^)]*\) is paused by the pacer's usage pause|^preflight REFUSED .*FAIL kill-switch:")),
+    ("concurrency-cap", False, re.compile(r"^skip: \d+ converge run\(s\) live, cap \d+")),
 ]
+# A kill switch is a decision, not a stall: dispatch-refusals.py's DELIBERATE set
+# says so per repo, and the pacer writes the same .kipi-no-dispatch file. The stage
+# is counted and shown, but a window with only this stop is GREEN.
+QUIET_STAGES = frozenset({"kill-switch"})
 NOTHING_READY = re.compile(r"^nothing ready")
 # converge.sh's terminal lines for one run (linear-worker.log).
 RUN_END = re.compile(r"^converge\[(ASK-\d+)\] (?:(DONE) exit-\d+: (.*)|(STOP) exit-(\d+): (.*)"
@@ -145,9 +157,12 @@ REPAIR = {
     "credit": "spend is outside the fleet: the pause line's own file names the switch; RCA Part 0 step 4 removes dated pauses",
     "daily-cap": "ASK-7528 removed the production cap; a cap line now means a lane still carries one",
     "environment": "linear-worker.sh pages the environment failure itself; read linear-worker.log for the run",
+    "api-key": "the dispatcher's API key gate stopped the tick: run fleet_api_key.py probe; the line names the missing key or config",
     "stale-checkout": "com.kipi.checkout-follow fast-forwards the pinned checkout",
     "disk-floor": "com.kipi.disk-janitor frees space",
     "memory-gate": "the dispatcher's memory gate clears when load drops",
+    "kill-switch": "a deliberate .kipi-no-dispatch pause (usage pacer or founder hold): it lifts itself or the founder lifts it",
+    "concurrency-cap": "live converge runs are at the dispatcher's cap: read linear-worker.log for the live runs; nothing was dispatched this tick",
     "dispatcher-silent": "com.kipi.dispatch is not logging: launchctl print gui/501/com.kipi.dispatch",
     "after-dispatch": "runs were dispatched and nothing merged: stall-check reads the worker's run outcomes (ASK-7556), cap-ladder the capped PRs",
     "yield": "runs end without a PR: the fault:<class> line beside it names the class; linear-worker.log has each run",
@@ -325,8 +340,13 @@ def evaluate(events: list, wmerges: list, now: datetime, deliberate: frozenset,
         elif nothing_ready:
             stage = None  # idle: nothing to ship, nothing blocking
         else:
-            soft = [n for n, h, _ in STAGES if not h and counts[n]]
-            stage = max(soft, key=lambda n: counts[n]) if soft else "after-dispatch"
+            soft = [n for n, h, _ in STAGES if not h and counts[n] and n not in QUIET_STAGES]
+            if soft:
+                stage = max(soft, key=lambda n: counts[n])
+            elif any(counts[n] for n in QUIET_STAGES):
+                stage = None  # a deliberate pause: nothing is wrong
+            else:
+                stage = "after-dispatch"
         if stage:
             red.append({"item": f"global:{stage}", "stage": stage,
                         "why": f"0 worker merges in {WINDOW_H:g}h"})

@@ -41,6 +41,12 @@ REFUSED_HOOKS = ("preflight REFUSED repo_a (/tmp/repo_a); not entering it -- FAI
                  "hook parity with the skeleton is incomplete: events=Stop")
 REFUSED_KILL = ("preflight REFUSED repo_b (/tmp/repo_b); not entering it -- FAIL kill-switch: "
                 "/tmp/repo_b/.kipi-no-dispatch is present, this repo is off limits")
+PAUSED_HOME = ("home repo kipi-system (/tmp/home) is paused by .kipi-no-dispatch; "
+               "not entering it -- PACER usage pause")
+PACER_PAUSED = ("repo_c (/tmp/repo_c) is paused by the pacer's usage pause; "
+                "the routed build bills Claude, not entering it")
+CAP_SKIP = "skip: 5 converge run(s) live, cap 3"
+NO_KEY = "API KEYS: no key (slot primary) -- nothing can run until that is fixed"
 
 
 def merge(hours_ago, ticket="ask-101", repo="kipi-system", branch=None):
@@ -78,6 +84,38 @@ def test_dispatched_with_no_merge_is_red_after_dispatch():
     ev = events([(4, "dispatched ASK-102 (confirmed running)"), (1, NOTHING)])
     rep = qtw.evaluate(ev, [], NOW, DELIB)
     assert [r["item"] for r in rep["red"]] == ["global:after-dispatch"]
+
+
+def test_a_kill_switch_pause_is_deliberate_and_never_red():
+    # PR #1319 opus re-review major 2: these stops fell into global:after-dispatch.
+    lines = [(h / 4, PAUSED_HOME) for h in range(0, 24)]
+    lines += [(h / 4, REFUSED_KILL) for h in range(0, 24)]
+    rep = qtw.evaluate(events(lines), [], NOW, DELIB)
+    assert rep["red"] == [], rep["red"]
+    assert rep["status"] == "GREEN"
+    assert rep["stage_lines"]["kill-switch"] == 48
+    assert [p["repo"] for p in rep["pauses"]] == ["kipi-system", "repo_b"]
+
+
+def test_a_pacer_pause_is_also_a_deliberate_pause():
+    ev = events([(h / 4, PACER_PAUSED) for h in range(0, 24)])
+    rep = qtw.evaluate(ev, [], NOW, DELIB)
+    assert rep["red"] == [], rep["red"]
+    assert rep["stage_lines"]["kill-switch"] == 24
+
+
+def test_a_concurrency_cap_skip_names_capacity_not_after_dispatch():
+    ev = events([(h / 4, CAP_SKIP) for h in range(0, 24)])
+    rep = qtw.evaluate(ev, [], NOW, DELIB)
+    assert [r["item"] for r in rep["red"]] == ["global:concurrency-cap"]
+    assert "stall-check" not in qtw.escalation_line(rep["red"])
+
+
+def test_a_missing_api_key_names_its_own_hard_stage():
+    lines = [(h / 4, NO_KEY) for h in range(0, 24)] + [(1, NOTHING)]
+    rep = qtw.evaluate(events(lines), [], NOW, DELIB)
+    assert [r["item"] for r in rep["red"]] == ["global:api-key"]
+    assert "fleet_api_key.py" in qtw.escalation_line(rep["red"])
 
 
 def test_only_a_dispatched_bare_worker_branch_counts_as_a_worker_merge():
