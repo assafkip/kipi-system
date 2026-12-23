@@ -90,8 +90,8 @@ tar may need `mkdir -p .git/refs`.
 
 ASK-7790 part three (2026-12-23): scratch-released also takes a folder of an open
 session that is idle for 3 hours, with no marker. Only pytest's own run folders go
-without a save. A save is refused when it would not free space, would cross the disk
-floor, or has no room under the reaper's cap for the store. To keep a folder, put a file
+without a save. A save is refused when it would not free space or would cross the disk
+floor. To keep a folder, put a file
 .scratch-keep-until in it with one line, YYYY-MM-DD: it stays through that day.
 
 Test env overrides (all optional): JANITOR_HOME, JANITOR_TMPBASE, JANITOR_NOW
@@ -896,13 +896,9 @@ def orphan_archived_gate(ctx, path):
     recorded in ~/.config/kipi/worktree-orphans.jsonl. Founder, 2026-12-21: "I
     don't think any work tree anywhere should be untouched forever." Measured that
     day: 7 such trees, kept by every rule because git could not read them."""
-    # In it or above it: a marker on a lane covers the trees in the lane.
-    folder = path
-    while folder != os.path.dirname(folder):
-        reason = keep_marker(ctx, folder)
-        if reason is not None:
-            return ("skip-kept-until", reason)
-        folder = os.path.dirname(folder)
+    held = kept_until(ctx, path)
+    if held is not None:
+        return held
     try:
         with open(os.path.join(path, ".git"), encoding="utf-8", errors="replace") as fh:
             line = fh.readline().strip()
@@ -1065,7 +1061,7 @@ def _log_kept(ctx, rule, path, kept):
         return
     ctx.log(rule.name, path, "skip", reason=kept.reason, tag=kept.tag)
     if (getattr(rule, "proven", False)
-            and kept.tag in ("skip-unsaved", "skip-save-too-big", "skip-no-room", "skip-store-full",
+            and kept.tag in ("skip-unsaved", "skip-save-too-big", "skip-no-room",
                              "skip-secret", "skip-unreadable")):
         ctx.unsaved.append("%s: %s" % (path, kept.reason))
 
@@ -1102,6 +1098,18 @@ def keep_marker(ctx, folder):
                        0, 0, 0, 0, 0, -1))
     if ctx.now < end:
         return "%s holds the folder through %s" % (KEEP_MARKER, line)
+    return None
+
+
+def kept_until(ctx, folder):
+    """The gate's answer when a keep marker is in folder or in any folder above it. One walk
+    for every gate: the copy in one gate left the other blind to a marker on the whole
+    scratchpad (review, 2026-12-23)."""
+    while folder != os.path.dirname(folder):
+        reason = keep_marker(ctx, folder)
+        if reason is not None:
+            return ("skip-kept-until", reason)
+        folder = os.path.dirname(folder)
     return None
 
 
@@ -1408,73 +1416,33 @@ def _compressed_size(top, seen, save, limit):
     return total + len(comp.flush())
 
 
-def _store_room(ctx, top):
-    """(bytes a save may still take, the cap in MB), or None when the store has no cap.
-
-    The cap is worktree-reaper.py's, for its folder on this disk. No older save goes to
-    make room. A plan writes nothing, so it counts what it already said it would save."""
-    if os.environ.get("JANITOR_HOME"):
-        dest, cap = save_dir(ctx, top), 500
-    else:
-        reaper, cfg = _load_store(ctx)
-        dest, cap = reaper._fallback(cfg), cfg.get("salvage_fallback_max_mb", 500)
-        if getattr(ctx, "mode", "apply") == "apply":
-            try:
-                if save_dir(ctx, top) != dest:
-                    return None
-            except Kept:
-                pass            # full: the room below says so. Down: save_proven says so.
-    if dest is None:
-        return None
-    try:
-        with os.scandir(dest) as found:
-            used = sum(e.stat(follow_symlinks=False).st_size for e in found
-                       if e.is_file(follow_symlinks=False))
-    except FileNotFoundError:
-        used = 0
-    except OSError as e:
-        raise Kept("skip-store-down", "cannot list salvage store %s: %s" % (dest, e))
-    # A folder inside top was planned by the rule before; it is one save, not two.
-    planned = sum(n for path, n in getattr(ctx, "planned", {}).items()
-                  if not path.startswith(top + os.sep))
-    return cap * 1e6 - used - planned, cap
-
-
 def check_save_pays(ctx, top, seen, save, nbytes):
-    """The bytes the save takes. Keeps a folder whose save would not free space, would
-    cross the disk floor, or has no room in the store.
+    """Keep a folder whose save would not free space or would cross the floor.
 
-    A save over 1 MB takes at most half of what the folder holds (item 45), and the disk
-    keeps the fleet's stop. Under the stop the save has to leave HARD_FLOOR_GB: the folder
-    frees more than its save takes, and refusing it there would refuse it exactly when
-    the disk needs it."""
+    The only limits on a save (item 45): one over 1 MB takes at most half of what the
+    folder holds, and the disk keeps the fleet's stop. Under the stop the save has to
+    leave HARD_FLOOR_GB: the folder frees more than its save takes, and refusing it
+    there would refuse it exactly when the disk needs it."""
     if not save:
-        return 0
+        return
     mb = 1024.0 * 1024.0
-    need = raw = sum(seen[rel].st_size for rel in save)
+    raw = sum(seen[rel].st_size for rel in save)
+    need = raw
     limit = nbytes / 2.0
-    room, cap = _store_room(ctx, top) or (float("inf"), 0)
-    if raw > mb:
-        need = _compressed_size(top, seen, save, min(limit, room))
+    if raw > max(mb, limit):
+        need = _compressed_size(top, seen, save, limit)
         if need > limit:
             biggest = max(sorted(save), key=lambda rel: seen[rel].st_size)
             raise Kept("skip-save-too-big",
                        "the folder holds %.1f MB, and a save of the %d files (%.1f MB) that only it has "
                        "would take over half of that; biggest: %s, %.1f MB"
                        % (nbytes / mb, len(save), raw / mb, biggest, seen[biggest].st_size / mb))
-    if need > room:
-        raise Kept("skip-store-full", STORE_FULL % (nbytes / mb, len(save), raw / mb, max(room, 0) / 1e6, cap))
     free = free_gb(top)
     floor = ctx.floor_gb if free >= ctx.floor_gb else HARD_FLOOR_GB
     if free - need / GB < floor:
         raise Kept("skip-no-room",
                    "%.2f GB free, and a save of %.2f GB must leave %.2f GB"
                    % (free, need / GB, floor))
-    return need
-
-
-STORE_FULL = ("the folder holds %.1f MB, and the save of its %d files (%.1f MB) that only it has does "
-              "not fit in the %.1f MB that the save store has left of %d")
 
 
 def rebuilt(rel, seen, top):
@@ -1573,19 +1541,6 @@ def _same_entry(a, b, ignore_hardlink_ctime=False):
     return ignore_hardlink_ctime and a.st_nlink > 1
 
 
-def _load_store(ctx):
-    """(worktree-reaper module, its config), read once per run: _salvage_target keeps its
-    write probe in cfg, and a fresh cfg per folder would repeat 15 seconds each time."""
-    if ctx.salvage_store is None:
-        try:
-            _mod, reaper = _fleet_floor()
-            cfg = reaper.load_config()
-        except Exception as e:
-            raise Kept("skip-store-down", "cannot find the salvage store: %s" % e)
-        ctx.salvage_store = (reaper, cfg)
-    return ctx.salvage_store
-
-
 def save_dir(ctx, top):
     """Where a save goes. Tests set JANITOR_HOME, so the store is a folder in the
     throwaway home. Otherwise it is the reaper's own salvage target."""
@@ -1596,7 +1551,16 @@ def save_dir(ctx, top):
         except OSError as e:
             raise Kept("skip-store-down", "cannot create salvage store %s: %s" % (dest, e))
         return dest
-    reaper, cfg = _load_store(ctx)
+    if ctx.salvage_store is None:
+        # _salvage_target memoizes its write probe in cfg. That probe can take 15
+        # seconds, so a fresh cfg per folder would repeat it for every folder.
+        try:
+            _mod, reaper = _fleet_floor()
+            cfg = reaper.load_config()
+        except Exception as e:
+            raise Kept("skip-store-down", "cannot find the salvage store: %s" % e)
+        ctx.salvage_store = (reaper, cfg)
+    reaper, cfg = ctx.salvage_store
     try:
         dest, why = reaper._salvage_target(cfg, top)
     except Exception as e:
@@ -1690,8 +1654,10 @@ def _drop_stale_parts(dest):
 def save_store_mb(ctx):
     """MB the scratch saves take, for the summary line, or None when unknown.
 
-    The limit is the reaper's cap (_store_room): a folder whose save does not fit stays
-    and is named. Nothing removes a save: it may be the only copy. Asked only after a save looked for the store, so a run that
+    No limit on the total: a save is smaller than the folder it lets go, so a full
+    store only stopped the deletes that free the disk (ASK-7790: at 200 MB every
+    rule on the proof would have stopped for good). Nothing removes a save: it may
+    be the only copy. Asked only after a save looked for the store, so a run that
     saves nothing pays for no write probe."""
     if ctx.salvage_store is None and not os.environ.get("JANITOR_HOME"):
         return None
@@ -1703,7 +1669,7 @@ def save_store_mb(ctx):
         return None
 
 
-def _write_new_tar(top, save, final, listing_name=None, listing_data=b"", room=None):
+def _write_new_tar(top, save, final, listing_name=None, listing_data=b""):
     part = "%s.%d-%s.part" % (final, os.getpid(), uuid.uuid4().hex[:8])
     try:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -1733,10 +1699,6 @@ def _write_new_tar(top, save, final, listing_name=None, listing_data=b"", room=N
             expected[listing_name] = _blob_id(listing_data)
         if _tar_readback(part) != expected:
             raise Kept("skip-unsaved", "the salvage tar does not read back what was proven")
-        # The estimate leaves out the tar's own headers and the listing.
-        if room is not None and os.path.getsize(part) > room:
-            raise Kept("skip-store-full", "its save of %.1f MB does not fit in the %.1f MB that the "
-                       "save store has left" % (os.path.getsize(part) / 1e6, max(room, 0) / 1e6))
         os.rename(part, final)
     except Kept:
         try:
@@ -1756,7 +1718,7 @@ def _write_new_tar(top, save, final, listing_name=None, listing_data=b"", room=N
                    "cannot write salvage tar %s: %s" % (final, e))
 
 
-def save_proven(ctx, top, seen, save, prefix="scratch", names=None, room=None):
+def save_proven(ctx, top, seen, save, prefix="scratch", names=None):
     """Write exactly what prove() marked and return the tar path.
 
     With names=None the tar holds exactly save, as in 47355e15b. A names dict,
@@ -1764,7 +1726,7 @@ def save_proven(ctx, top, seen, save, prefix="scratch", names=None, room=None):
     when it holds exactly save or save plus one listing member. An empty save
     needs no tar and returns None. A non-scratch prefix is the reaper's own
     archive. Finished tars already in the store are left alone; only a stale scratch part is
-    dropped. room is the most bytes a new tar may take; None asks for no limit.
+    dropped.
     """
     if not save:
         return None
@@ -1787,9 +1749,9 @@ def save_proven(ctx, top, seen, save, prefix="scratch", names=None, room=None):
     if prefix == "scratch":
         _drop_stale_parts(dest)
     if names is None:
-        _write_new_tar(top, save, final, room=room)
+        _write_new_tar(top, save, final)
     else:
-        _write_new_tar(top, save, final, _listing_name(seen), _listing_bytes(names), room=room)
+        _write_new_tar(top, save, final, _listing_name(seen), _listing_bytes(names))
     return final
 
 
@@ -1864,8 +1826,7 @@ def _still_idle(ctx, rule, top):
 def save_and_delete(ctx, rule, top, seen, save, names=None, own_tree=False):
     """The janitor's order: save, log, gate again, prove unchanged, delete."""
     _still_idle(ctx, rule, top)         # here too: a save for nothing takes room in the store
-    room = _store_room(ctx, top) if save else None
-    final = save_proven(ctx, top, seen, save, names=names, room=room and room[0])
+    final = save_proven(ctx, top, seen, save, names=names)
     if final is not None:
         ctx.log(rule.name, top, "saved", reason=final)
         ctx.store_works = True
@@ -1925,9 +1886,9 @@ def released_scratch_gate(ctx, path):
     is done with a .scratch-released marker that nothing was written after. Almost nobody
     did (3 of 91 folders on 2026-12-23), so 3 idle hours say it too (item 47). A process
     in the folder keeps it both ways: consider() asks the live census first."""
-    reason = keep_marker(ctx, path)
-    if reason is not None:
-        return ("skip-kept-until", reason)
+    held = kept_until(ctx, path)
+    if held is not None:
+        return held
     marker = os.path.join(path, ".scratch-released")
     try:
         st = os.lstat(marker)
@@ -1954,11 +1915,12 @@ def released_scratch_gate(ctx, path):
     short = path[len("/private"):] if path.startswith("/private/tmp/") else path
     if short in live[1]:
         return ("skip-in-use", "a running command names it")
-    # `cd <scratchpad>; python lane/w.py`: only the working folder has the full path. Asked
-    # when a process is in one of the two folders above, or a lane named "r" is always busy.
+    # `python lane/w.py` or `-C lane` in the scratchpad: only the working folder has the full
+    # path. The list is the whole machine's, so a short name can match by accident. That keeps
+    # the folder: asking for a slash to avoid it let a served folder go (review, 2026-12-23).
     pad = os.path.dirname(path)
     if {_path_key(pad), _path_key(os.path.dirname(pad))} & ctx.live_set and re.search(
-            r"(?<![\w./-])(?:\./)?(?:%s/)?%s/"
+            r"(?<![\w./-])(?:\./)?(?:%s/)?%s(?![\w.-])"
             % (re.escape(os.path.basename(pad)), re.escape(os.path.basename(path))), live[1]):
         return ("skip-in-use", "a command running in the folder above names it")
     return None
@@ -2210,7 +2172,6 @@ class Ctx(Proof):
                 d = os.path.dirname(d)
         self.newest = 0.0       # the last change of the target, at the first look
         self.opened = {}        # file this run made readable -> (its ctime after, before), ns
-        self.planned = {}       # dry run: path -> bytes its save would take
         self._sessions = False  # not computed yet; None = unknown
         self._short_live_ids = None
         self.session_err = ""
@@ -2674,7 +2635,7 @@ def consider(ctx, rule, parent, path):
     nbytes = tree_bytes(path)
     if prove_it:
         try:
-            save_need = check_save_pays(ctx, path, seen, save, nbytes)
+            check_save_pays(ctx, path, seen, save, nbytes)
         except Kept as kept:
             _log_kept(ctx, rule, path, kept)
             return "skip"
@@ -2706,7 +2667,6 @@ def consider(ctx, rule, parent, path):
         if prove_it:
             reason += "; saves %d files (%.2f MB) first" % (
                 len(save), save_bytes / (1024.0 * 1024.0))
-            ctx.planned[path] = save_need
         if made_count:
             reason += "; %d files in pytest run folders are not saved" % made_count
         ctx.log(rule.name, path, "would-delete", nbytes, reason=reason)

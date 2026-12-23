@@ -51,7 +51,10 @@ from test_disk_janitor_reclaim import SCRIPT, Env, _load, age, fingerprint  # no
 MEASURED = ("81cc1c23-159c-4f3c-8e50-a6e382653705", "356927675798")
 # Nobody's session. The janitor reads the real process table even under test, so a
 # fixture named after a session that is running reads as live, and rightly stays.
-SID, SHORT = "0badc0de-0000-4000-8000-000000007790", "501479420040"
+# One number per process: parallel workers are in that table too, and a git command of one
+# worker on .../s/<number>/ made the session of another look live (commit refused, 2026-12-23).
+SID = "0badc0de-0000-4000-8000-%012d" % os.getpid()
+SHORT = "%012d" % (int.from_bytes(hashlib.sha256(SID.encode()).digest()[:8], "big") % 10 ** 12)
 RULE = "claude-session-scratch"
 
 
@@ -1891,8 +1894,7 @@ class ProofRuns(unittest.TestCase):
             self.assertTrue(entry.startswith(path + ": "), entry)
 
     def test_a_session_that_returns_after_prove_is_seen_before_delete(self):
-        sid = "0badc0de-0000-4000-8000-000000007790"
-        short = "501479420040"
+        sid, short = SID, SHORT
         d = os.path.join(self.e.claude, "s", short, "scratchpad")
         os.makedirs(d)
         with open(os.path.join(d, "f.txt"), "w") as fh:
@@ -2391,7 +2393,7 @@ class LayoutsTheProofCovers(unittest.TestCase):
 class IdleLanes(unittest.TestCase):
     """Part three: idle lanes, what is saved from them, and OpenCode output."""
 
-    OTHER_SHORT = "000000000009"
+    OTHER_SHORT = "%012d" % os.getpid()
 
     def setUp(self):
         self.e = Env()
@@ -2641,7 +2643,11 @@ class IdleLanes(unittest.TestCase):
         for name, args, where, stays in (
                 ("srv", ["srv/w.py"], self.pad, True),
                 ("up", ["scratchpad/up/w.py"], os.path.dirname(self.pad), True),
-                ("r", ["other/r/w.py", "r.py"], self.pad, False)):
+                ("site", ["-d", "site"], self.pad, True),
+                ("tree", ["-C", "tree"], self.pad, True),
+                ("diropt", ["--directory=diropt"], self.pad, True),
+                # The command list is the whole machine's: this name must be in no other command.
+                ("zq7790k", ["other/zq7790k/w.py", "zq7790k.py", "zq7790k-old"], self.pad, False)):
             with self.subTest(name=name):
                 lane = self.lane(name)
                 self.write(os.path.join(lane, "f.txt"), b"x")
@@ -2655,38 +2661,6 @@ class IdleLanes(unittest.TestCase):
                 self.assertEqual(rc, 0, out)
                 self.assertEqual(os.path.isdir(lane), stays, log_text(self.e.home))
                 shutil.rmtree(lane, ignore_errors=True)
-
-    def test_a_save_that_does_not_fit_in_the_store_keeps_the_folder(self):
-        store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
-        os.makedirs(store)
-        older = os.path.join(store, "older.bundle")
-        with open(older, "wb") as fh:
-            fh.truncate(500 * 1000 * 1000 - 300 * 1000)         # sparse
-        for name in ("a", "b"):
-            self.write(os.path.join(self.lane(name), "f.bin"), os.urandom(200 * 1000))
-        module = self.module("storefull")
-        with mock.patch.dict(os.environ, janitor_env(self.e, ahead_h=4)), \
-                contextlib.redirect_stdout(io.StringIO()) as plan:
-            self.assertEqual(module.main(["--dry", "--rules", "scratch-released", "--json"]), 0)
-        want = {"delete": 1, "skip-store-full": 1}
-        self.assertEqual(json.loads(plan.getvalue())["rules"]["scratch-released"], want)
-        rc, out = self.run_rule(module)
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(json.loads(out)["rules"]["scratch-released"], want)
-        self.assertEqual([os.path.isdir(os.path.join(self.pad, n)) for n in "ab"], [False, True])
-        self.assertTrue(os.path.exists(older))
-        self.assertIn("does not fit in the 0.1 MB", json.loads(out)["unsaved"][0])
-
-    def test_the_finished_tar_is_measured_against_the_room_too(self):
-        lane = self.lane("exact")
-        self.write(os.path.join(lane, "f.bin"), os.urandom(4000))
-        module = self.module("exact")
-        with mock.patch.object(module, "_store_room", lambda ctx, top: (4050.0, 500)):
-            rc, out = self.run_rule(module)
-        self.assertEqual(rc, 0, out)
-        self.assertTrue(os.path.isdir(lane))
-        self.assertEqual(json.loads(out)["rules"]["scratch-released"], {"skip-store-full": 1})
-        self.assertEqual(read_salvage(self.e.home), {})
 
     def test_pytest_run_files_are_not_saved_but_a_secret_outside_is_kept(self):
         make_fleet(self.e.home, {"base.txt": b"base"})
@@ -2723,6 +2697,21 @@ class IdleLanes(unittest.TestCase):
                 saved = read_salvage(self.e.home)
                 self.assertEqual((saved["f.txt"], saved["deep/locked/inside.txt"]), (b"1", b"inside"))
 
+    def test_a_keep_marker_on_the_scratchpad_keeps_the_lanes_in_it(self):
+        day = time.strftime("%Y-%m-%d", time.localtime(time.time() + 2 * 86400)).encode()
+        idle, done = self.lane("idle"), self.lane("done")
+        self.write(os.path.join(idle, "f.txt"), b"x")
+        self.write(os.path.join(done, ".scratch-released"), b"")
+        marker = os.path.join(self.pad, ".scratch-keep-until")
+        self.write(marker, day + b"\n")
+        rc, out = self.run_rule(self.module("padkeep"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([os.path.isdir(idle), os.path.isdir(done)], [True, True], log_text(self.e.home))
+        self.assertEqual(json.loads(out)["rules"]["scratch-released"], {"skip-kept-until": 2})
+        os.unlink(marker)
+        self.assertEqual(self.run_rule(self.module("padkeep"))[0], 0)
+        self.assertEqual([os.path.isdir(idle), os.path.isdir(done)], [False, False], log_text(self.e.home))
+
     def test_a_keep_marker_inside_a_shut_lane_or_over_an_orphan_holds(self):
         tomorrow = time.strftime("%Y-%m-%d", time.localtime(time.time() + 2 * 86400)).encode()
         lane = self.lane("held")
@@ -2742,11 +2731,9 @@ class IdleLanes(unittest.TestCase):
         save = {"f": b"cid"}
         for free, tag in ((5.0, "skip-no-room"), (4.0, None), (2.0, "skip-no-room")):
             with self.subTest(free=free):
-                with mock.patch.object(module, "free_gb", return_value=free), \
-                        mock.patch.object(module, "_store_room", return_value=None):
+                with mock.patch.object(module, "free_gb", return_value=free):
                     if tag is None:
-                        self.assertEqual(module.check_save_pays(
-                            ctx, self.e.td.name, seen, save, 1 << 30), 1024 * 1024)
+                        module.check_save_pays(ctx, self.e.td.name, seen, save, 1 << 30)
                     else:
                         with self.assertRaises(module.Kept) as caught:
                             module.check_save_pays(ctx, self.e.td.name, seen, save, 1 << 30)
