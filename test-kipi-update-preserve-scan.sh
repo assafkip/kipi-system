@@ -17,7 +17,9 @@ g rm -q q-system/.q-system/scripts/skeleton-deleted.py; g commit -qm "remove ske
 
 # --- skeleton ARCHIVE = current skeleton HEAD's q-system/ (what rsync syncs) ---
 ARCH="$T/archive"; mkdir -p "$ARCH"
-git -C "$SKEL" archive --format=tar HEAD -- q-system/ | tar -x -C "$ARCH"
+# Through a file: under pipefail a complete `git archive | tar` can read as failed (ASK-7854).
+git -C "$SKEL" archive --format=tar -o "$ARCH.tar" HEAD -- q-system/
+tar -x -f "$ARCH.tar" -C "$ARCH"
 
 # --- fake INSTANCE: four no-flag cases + file and directory-symlink preserves ---
 INST="$T/instance"; mkdir -p "$INST/q-system/.q-system/scripts" "$INST/q-system/output"; cd "$INST"; g init -q

@@ -27,6 +27,10 @@ import sys
 BASELINE = "q-system/.q-system/pipefail-grep-baseline.json"
 WRITER = re.compile(r"(?<![\w$./-])(echo|printf)(?=[ \t])")
 GREP_HEAD = re.compile(r"&?(?:[ \t]|\\?\n)*(?=(?:\w+=\S*[ \t]+|command[ \t]+)*(?:[\w./-]*/)?[ef]?grep[ \t])")
+# Anything piped into tar: tar stops at the end marker while the writer still writes the padding
+# behind it (ASK-7854: 14 of 1600 complete `git archive | tar` exports read as failed). The
+# cure is a file: `git archive -o F`, `tar -cf F`, then `tar -xf F`.
+INTO_TAR = re.compile(r"(?<!\|)\|&?(?:[ \t]|\\?\n)*(?:command[ \t]+)?(?:[\w./-]*/)?(?:bsd|g)?tar(?=[ \t])")
 PIPEFAIL = re.compile(r"^(?:[^#\n]*(?:[;&|{]|\bthen\b|\bdo\b))?[ \t]*(?:set|shopt)\b[^#\n]*\bpipefail\b", re.M)
 SOURCE_CMD = re.compile(r"(?:^|[;&|{(!]|\b(?:then|do|if|else)\b)[ \t]*(?:source|\.)[ \t]+"
                         r"((?:\$\((?:[^()\n]|\([^()\n]*\))*\)|[^\s;&|)])+)", re.M)
@@ -220,6 +224,14 @@ def hits(text):
             yield match.start(), pipe, head.end(), end
 
 
+def tar_hits(text):
+    """Yield the index of each pipe whose reader is tar, comments and quoted text left out."""
+    for match in INTO_TAR.finditer(text):
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        if not place(text[line_start:match.start()]):
+            yield match.start()
+
+
 def line_of(text, index):
     start = text.rfind("\n", 0, index) + 1
     end = text.find("\n", index)
@@ -228,7 +240,7 @@ def line_of(text, index):
 
 def count_lines(text):
     counts = {}
-    for writer, _, _, _ in hits(text):
+    for writer in [hit[0] for hit in hits(text)] + list(tar_hits(text)):
         key = line_of(text, writer)
         counts[key] = counts.get(key, 0) + 1
     return counts
@@ -369,7 +381,8 @@ def main(argv=None):
 
     if failures:
         print("pipefail-grep-lint: a true match can read as 'not found' here (ASK-7854).\n"
-              "Use a here-string: grep -q PATTERN <<<\"$VAR\"", file=sys.stderr)
+              "Use a here-string: grep -q PATTERN <<<\"$VAR\". For a pipe into tar use a file: "
+              "git archive -o F, then tar -xf F.", file=sys.stderr)
         for failure in failures:
             print("  " + failure, file=sys.stderr)
         return 1

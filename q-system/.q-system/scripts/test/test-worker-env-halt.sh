@@ -968,7 +968,10 @@ grep -q 'XYZ123' "$WORK/run-e2-real.out" \
 # scripts copy refused to start any agent, which read as a killed mutant. So: the
 # committed tree, with this working tree's scripts laid over it.
 MUTROOT="$WORK/mut-e2"; mkdir -p "$MUTROOT"
-git -C "$REPO_SCRIPTS/../../.." archive HEAD | tar -x -C "$MUTROOT"
+# Through a file: under pipefail a complete `git archive | tar` can read as failed (ASK-7854).
+git -C "$REPO_SCRIPTS/../../.." archive -o "$MUTROOT.tar" HEAD
+tar -x -f "$MUTROOT.tar" -C "$MUTROOT"
+rm -- "$MUTROOT.tar"
 cp -R "$REPO_SCRIPTS/." "$MUTROOT/q-system/.q-system/scripts/"
 cp "$REPO_SCRIPTS/../terminal-states.json" "$MUTROOT/q-system/.q-system/terminal-states.json"
 MUT_E2="$MUTROOT/q-system/.q-system/scripts"

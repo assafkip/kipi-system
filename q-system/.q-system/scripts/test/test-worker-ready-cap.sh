@@ -272,7 +272,9 @@ fi
 # --- 6. NEGATIVE SELF-TEST: each mutant must turn its own check red ----------
 MUT="$WORK/mutant-scripts"
 mkdir -p "$MUT"
-(cd "$REPO_SCRIPTS" && tar --exclude=./test --exclude=./__pycache__ -cf - .) | tar -xf - -C "$MUT"
+# Through a file: under pipefail a complete archive piped into tar can read as failed (ASK-7854).
+(cd "$REPO_SCRIPTS" && tar --exclude=./test --exclude=./__pycache__ -cf "$MUT.tar" .)
+tar -xf "$MUT.tar" -C "$MUT"
 if grep -q '"refill": cold, "expire": \[\],' "$MUT/linear-sync.py"; then
   sed -i.bak 's/"refill": cold, "expire": \[\],/"refill": [], "expire": [],/' "$MUT/linear-sync.py"
   if refill_holds "$MUT"; then

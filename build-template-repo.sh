@@ -57,13 +57,16 @@ mkdir -p "$TEMPLATE_DIR"
 # fork with no registry to trace it. The five excludes match the gate's scope,
 # so what ships is exactly what was scanned.
 mkdir -p "$TEMPLATE_DIR/q-system"
-git -C "$SCRIPT_DIR" archive --format=tar HEAD -- q-system/ \
-  | tar -x --strip-components=1 -C "$TEMPLATE_DIR/q-system" \
+# Through a file: under pipefail a complete `git archive | tar` can read as failed (ASK-7854).
+SEED_TAR="$(mktemp)"
+git -C "$SCRIPT_DIR" archive --format=tar -o "$SEED_TAR" HEAD -- q-system/
+tar -x -f "$SEED_TAR" --strip-components=1 -C "$TEMPLATE_DIR/q-system" \
       --exclude='q-system/my-project/*' \
       --exclude='q-system/canonical/*' \
       --exclude='q-system/memory/*' \
       --exclude='q-system/output/*' \
       --exclude='q-system/.q-system/agent-pipeline/bus/*'
+rm -- "$SEED_TAR"
 
 # 2. Copy .claude: only the kinds the gate scans, never the whole directory.
 # `cp -R .claude` swept in .claude/plans/ (gitignored plan-mode output) and
