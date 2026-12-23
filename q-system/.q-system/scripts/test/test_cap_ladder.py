@@ -1423,8 +1423,164 @@ def case_fleet_refusal(script: Path = LADDER) -> bool:
     return not bad
 
 
+def case_warn_names_its_own_check(script: Path = LADDER) -> bool:
+    """A WARN names the check that refused it (ASK-7748). A 🥊 line far above it
+    in the tee'd transcript is not that refusal's cause."""
+    bad = []
+
+    def pin(name, cond, detail=""):
+        if script == LADDER:
+            check(name, cond, detail)
+        if not cond:
+            bad.append(name)
+
+    with tempfile.TemporaryDirectory() as td:
+        env = fleet_refusal_world(Path(td), [("ASK-1", "client-names-msg"),
+                                             ("ASK-2", "client-names-msg"),
+                                             ("ASK-3", "client-names-msg")])
+        log_path = Path(env["CAP_LADDER_WORKER_LOG"])
+        lines = ["🥊 linear-identity: a stale line from the tee'd transcript"]
+        lines += [f"   {i}: ordinary agent transcript prose" for i in range(2000)]
+        for n, issue in enumerate(("ASK-1", "ASK-2", "ASK-3")):
+            ts = f"2026-11-09T04:{30 + n:02d}:00Z"
+            lines.append(f"{ts} WARN: {issue}: the commit of the runner's edits was refused "
+                         f"(commit refused by client-names-msg; see {log_path}); "
+                         f"uncommitted edits await closeout in /tmp/{issue}")
+        log_path.write_text("\n".join(lines) + "\n")
+        out = ladder(env, "--fixture", "--apply", script=script)
+        state_path = Path(env["CAP_LADDER_STATE"])
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        held = {i: (state.get(i) or {}).get("decision", {}).get("target")
+                for i in ("ASK-1", "ASK-2", "ASK-3")}
+        alerts = log(env, "fleet-alert")
+        pin("fleet refusal: the WARN's own named check is the cause, not a stale 🥊 line",
+            len(alerts) == 1 and "client-names-msg" in alerts[0][0]
+            and "linear-identity" not in alerts[0][0], (alerts, out[-400:]))
+        pin("fleet refusal: a cause named only in the WARN still holds all 3 on one ticket",
+            held == {"ASK-1": "ASK-9000", "ASK-2": "ASK-9000", "ASK-3": "ASK-9000"},
+            (held, out[-400:]))
+    return not bad
+
+
+def case_multi_check_warn_counts_every_check(script: Path = LADDER) -> bool:
+    """One refused commit can name several checks (ASK-7748). The shared check
+    is often later in that list, so every named check must reach the fleet group."""
+    bad = []
+
+    def pin(name, cond, detail=""):
+        if script == LADDER:
+            check(name, cond, detail)
+        if not cond:
+            bad.append(name)
+
+    with tempfile.TemporaryDirectory() as td:
+        env = fleet_refusal_world(Path(td), [("ASK-1", "linear-identity"),
+                                             ("ASK-2", "linear-identity"),
+                                             ("ASK-3", "client-names-msg")])
+        log_path = Path(env["CAP_LADDER_WORKER_LOG"])
+        cases = [("ASK-1", "linear-identity,verify"),
+                 ("ASK-2", "linear-identity,verify"),
+                 ("ASK-3", "client-names-msg,verify")]
+        lines = []
+        for n, (issue, checks) in enumerate(cases):
+            ts = f"2026-11-09T04:{40 + n:02d}:00Z"
+            lines.append(f"{ts} WARN: {issue}: the commit of the runner's edits was refused "
+                         f"(commit refused by {checks}; see {log_path}); "
+                         f"uncommitted edits await closeout in /tmp/{issue}")
+        log_path.write_text("\n".join(lines) + "\n")
+        out = ladder(env, "--fixture", "--apply", script=script)
+        state_path = Path(env["CAP_LADDER_STATE"])
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        held = {i: (state.get(i) or {}).get("decision", {}).get("target")
+                for i in ("ASK-1", "ASK-2", "ASK-3")}
+        alerts = log(env, "fleet-alert")
+        pin("fleet refusal: a later-listed check shared by 3 commits forms the fleet",
+            len(alerts) == 1 and "verify" in alerts[0][0]
+            and held == {"ASK-1": "ASK-9000", "ASK-2": "ASK-9000", "ASK-3": "ASK-9000"},
+            (alerts, held, out[-400:]))
+        pin("fleet refusal: the tickets are held on the later-listed shared check",
+            all((state.get(i) or {}).get("decision", {}).get("fleet_check") == "verify"
+                for i in ("ASK-1", "ASK-2", "ASK-3")), state)
+    return not bad
+
+
+def case_multi_check_digest_keeps_real_fleet_hold(script: Path = LADDER) -> bool:
+    """A multi-check WARN can put one ticket in two active groups. A digest
+    reply on one of them must not drop the real fleet hold from the other."""
+    bad = []
+
+    def pin(name, cond, detail=""):
+        if script == LADDER:
+            check(name, cond, detail)
+        if not cond:
+            bad.append(name)
+
+    with tempfile.TemporaryDirectory() as td:
+        env = fleet_refusal_world(Path(td), [("ASK-1", "linear-identity"),
+                                             ("ASK-2", "linear-identity"),
+                                             ("ASK-3", "linear-identity")])
+        log_path = Path(env["CAP_LADDER_WORKER_LOG"])
+        lines = []
+        for n, issue in enumerate(("ASK-1", "ASK-2", "ASK-3")):
+            ts = f"2026-11-09T04:{40 + n:02d}:00Z"
+            lines.append(f"{ts} WARN: {issue}: the commit of the runner's edits was refused "
+                         f"(commit refused by linear-identity,verify; see {log_path}); "
+                         f"uncommitted edits await closeout in /tmp/{issue}")
+        log_path.write_text("\n".join(lines) + "\n")
+        sink = Path(td) / "bin/fleet-alert"
+        sink.write_text(r'''#!/usr/bin/env python3
+import json, os, sys
+msg = sys.argv[1]
+open(os.environ["W"] + "/fleet-alert.log", "a").write(json.dumps(sys.argv[1:]) + "\n")
+if "the linear-identity pre-commit check" in msg:
+    print("alert-to-linear: digested into ASK-7162 (again today, counted): " + msg[:60])
+else:
+    print("alert-to-linear: filed ASK-9000 https://linear.app/ask-consulting/issue/ASK-9000/fleet")
+''')
+        sink.chmod(0o755)
+        out = ladder(env, "--fixture", "--apply", script=script)
+        state_path = Path(env["CAP_LADDER_STATE"])
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        held = {i: (state.get(i) or {}).get("decision", {}).get("target")
+                for i in ("ASK-1", "ASK-2", "ASK-3")}
+        alerts = log(env, "fleet-alert")
+        pin("fleet refusal: a digested check does not drop another check's real fleet hold",
+            len(alerts) == 2
+            and any("linear-identity" in a[0] for a in alerts)
+            and any("verify" in a[0] for a in alerts)
+            and held == {"ASK-1": "ASK-9000", "ASK-2": "ASK-9000", "ASK-3": "ASK-9000"}
+            and all((state.get(i) or {}).get("decision", {}).get("fleet_check") == "verify"
+                    for i in ("ASK-1", "ASK-2", "ASK-3")),
+            (alerts, held, out[-600:]))
+    with tempfile.TemporaryDirectory() as td:
+        env = fleet_refusal_world(Path(td), [("ASK-1", "verify"),
+                                             ("ASK-2", "verify"),
+                                             ("ASK-3", "verify")])
+        sink = Path(td) / "bin/fleet-alert"
+        sink.write_text(r'''#!/usr/bin/env python3
+import json, os, sys
+open(os.environ["W"] + "/fleet-alert.log", "a").write(json.dumps(sys.argv[1:]) + "\n")
+print("alert-to-linear: digested into ASK-7162 (again today, counted): " + sys.argv[1][:60])
+''')
+        sink.chmod(0o755)
+        out = ladder(env, "--fixture", "--apply", "--limit", "5", script=script)
+        state_path = Path(env["CAP_LADDER_STATE"])
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        held = [i for i in ("ASK-1", "ASK-2", "ASK-3")
+                if (state.get(i) or {}).get("held") or ledger_row(env, i).get("ladder_hold") is True]
+        pin("fleet refusal: a digest-only check still holds nothing and climbs",
+            not held and "never held on the digest" in out, (held, out[-600:]))
+    return not bad
+
+
 def case_mutant() -> None:
     check("fleet refusal: the rung-0 case passes on the real ladder", case_fleet_refusal() is True)
+    check("fleet refusal: the WARN's own check case passes on the real ladder",
+          case_warn_names_its_own_check() is True)
+    check("fleet refusal: the multi-check WARN case passes on the real ladder",
+          case_multi_check_warn_counts_every_check() is True)
+    check("fleet refusal: a digested check keeps the other check's fleet hold",
+          case_multi_check_digest_keeps_real_fleet_hold() is True)
     with tempfile.TemporaryDirectory() as td:
         mut = Path(td) / "cap-ladder.py"
         src = LADDER.read_text()
@@ -1464,6 +1620,16 @@ def case_mutant() -> None:
         shutil.copy(SCRIPTS / "linear-sync.py", Path(td) / "linear-sync.py")
         check("mutant 4: holding a ticket on a different check's fleet ticket turns the mixed-check case red",
               case_fleet_refusal(script=mut) is False)
+    with tempfile.TemporaryDirectory() as td:
+        mut = Path(td) / "cap-ladder.py"
+        src = LADDER.read_text()
+        anchor = '            named = WARN_REFUSING_CHECK_RE.search(line)\n'
+        write_ladder_copy(mut, src.replace(anchor, '            named = None  # mutant 5: ignore the WARN\'s own check\n', 1))
+        check("mutant 5: the WARN-cause copy really differs from the ladder", mut.read_text() != src)
+        shutil.copy(LEDGER, Path(td) / "attempts-ledger.py")
+        shutil.copy(SCRIPTS / "linear-sync.py", Path(td) / "linear-sync.py")
+        check("mutant 5: ignoring the WARN's own check turns the stale-🥊 case red",
+              case_warn_names_its_own_check(script=mut) is False)
 
 
 # Runtime bound (ASK-4264). The file spawns about 400 child pythons (171 of them

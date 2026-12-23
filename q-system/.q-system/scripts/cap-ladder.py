@@ -219,10 +219,16 @@ def say(msg: str) -> None:
     print(f"{now().strftime('%Y-%m-%dT%H:%M:%SZ')} cap-ladder: {msg}", flush=True)
 
 
-REFUSING_CHECK_RE = re.compile(r"🥊\s*([A-Za-z0-9_.-]+):")
+# A lefthook failure summary starts at column 0. The tee'd worker log also carries
+# agent prose and source, where a 🥊 can sit mid-line 52,004 lines above a WARN.
+REFUSING_CHECK_RE = re.compile(r"^🥊\s*([A-Za-z0-9_.-]+):")
 COMMIT_REFUSAL_RE = re.compile(
     r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) WARN: "
     r"(?P<issue>[A-Z][A-Z0-9]*-\d+): the commit of the runner's edits was refused\b")
+# The worker's WARN carries its own refusal reason (ASK-7748):
+# "($COMMIT_REFUSED_WHY; see <path>)" with "commit refused by <check>[,<check>]".
+WARN_REFUSING_CHECK_RE = re.compile(
+    r"\bcommit refused by ([A-Za-z0-9_.-]+(?:,[A-Za-z0-9_.-]+)*);")
 # The log the worker says it wrote, inside the WARN: "(...see <path>)".
 SEE_LOG_RE = re.compile(r"\bsee (/[^\s;)]+)\)")
 # A pytest failure line under a refusal: "FAILED tests/test_x.py::test_y" or "ERROR ...".
@@ -241,8 +247,9 @@ def _same_log(said: str, path: Path) -> bool:
 def worker_refusal_scan(path: Path, at: datetime | None = None) -> tuple[dict, dict, dict | None]:
     """({issue: latest check}, {issue: refusal count}, {issue: failing test files}) in 24h.
 
-    A commit refusal's WARN names only the ticket. The check that refused it is
-    the nearest lefthook failure summary above it; a repeated WARN line for the
+    A commit refusal's WARN names its own check (ASK-7748), so that is
+    the cause. A WARN written before the worker recorded one falls back to the
+    nearest column-0 lefthook summary above it; a repeated WARN line for the
     same commit reuses that check instead of consuming the next one. The failing
     test files are the FAILED/ERROR lines since the previous WARN.
     """
@@ -288,7 +295,9 @@ def worker_refusal_scan(path: Path, at: datetime | None = None) -> tuple[dict, d
             check_name, failed = seen[key]
             first = False
         else:
-            check_name, failed = pending, frozenset(block_tests)
+            named = WARN_REFUSING_CHECK_RE.search(line)
+            check_name = named.group(1) if named else pending
+            failed = frozenset(block_tests)
             seen[key] = (check_name, failed)
             pending, block_tests = "", set()
             first = True
@@ -308,29 +317,39 @@ def worker_refusal_causes(path: Path, at: datetime | None = None) -> dict:
     return worker_refusal_scan(path, at)[0]
 
 
+def _cause_checks(cause) -> tuple:
+    """Every check a WARN named, in order: "linear-identity,verify" -> both."""
+    if isinstance(cause, str):
+        return tuple(check for check in cause.split(",") if check)
+    return tuple(cause or ())
+
+
 def fleet_refusal_groups(causes: dict, minimum: int = FLEET_MIN_TICKETS,
                          tests: dict | None = None) -> dict:
     """{check: [issues]} for checks that refused this many distinct tickets.
 
-    A ticket whose refusal names failing tests counts toward its check only when
-    one of those test files failed on `minimum` tickets. ASK-7774: the 24h verify
-    and pytest groups were 3 and 5 tickets each failing its OWN test
-    (test_subagent_report_recover.py, test_no_whatsapp.py, test_chief_updates.py
-    ...), read as one shared fault, and each was held on a fleet ticket no script
-    builds. A refusal with no test names (linear-identity) is the check itself,
-    and counts as before.
+    A WARN may name several checks (ASK-7748), and each one counts: the check
+    shared by the fleet can be later in the list. A ticket whose refusal names
+    failing tests counts toward its check only when one of those test files
+    failed on `minimum` tickets. ASK-7774: the 24h verify and pytest groups were
+    3 and 5 tickets each failing its OWN test (test_subagent_report_recover.py,
+    test_no_whatsapp.py, test_chief_updates.py ...), read as one shared fault,
+    and each was held on a fleet ticket no script builds. A refusal with no test
+    names (linear-identity) is the check itself, and counts as before.
     """
     tests = tests or {}
     per_test: dict = {}
-    for issue, check in (causes or {}).items():
-        for name in tests.get(issue) or ():
-            per_test.setdefault((check, name), set()).add(issue)
+    for issue, cause in (causes or {}).items():
+        for check in _cause_checks(cause):
+            for name in tests.get(issue) or ():
+                per_test.setdefault((check, name), set()).add(issue)
     by_check: dict = {}
-    for issue, check in (causes or {}).items():
+    for issue, cause in (causes or {}).items():
         named = tests.get(issue) or ()
-        if named and not any(len(per_test[(check, n)]) >= minimum for n in named):
-            continue
-        by_check.setdefault(check, set()).add(issue)
+        for check in _cause_checks(cause):
+            if named and not any(len(per_test[(check, n)]) >= minimum for n in named):
+                continue
+            by_check.setdefault(check, set()).add(issue)
     return {check: sorted(issues) for check, issues in by_check.items()
             if len(issues) >= minimum}
 
@@ -2862,6 +2881,7 @@ def main(argv=None) -> int:
               if any(issue in caps for issue in issues)}
     fleet_checks = {issue: check for check, issues in active.items() for issue in issues}
     group_targets = {}
+    digested_checks = set()
     for check, issues in sorted(active.items()):
         target, line, digested = file_fleet_ticket(check, issues, args.apply)
         say(line)
@@ -2871,8 +2891,18 @@ def main(argv=None) -> int:
             # NO HOLD ON THE DIGEST (ASK-7774): it is a held ticket no script works,
             # so a BLOCKED-ON it is a wait with no end. The tickets climb as if the
             # check were not fleet-wide; the digest still counts the alert.
+            digested_checks.add(check)
             for issue in issues:
                 fleet_checks.pop(issue, None)
+    # A MULTI-CHECK WARN PUTS ONE TICKET IN SEVERAL GROUPS (ASK-7555). Popping
+    # its issue for a digested check also dropped the real fleet ticket another
+    # of its checks filed. Keep the non-digested groups; a digest-only ticket
+    # still climbs, as test_cap_ladder_hold_exits.py pins.
+    if digested_checks:
+        kept = {issue: check for check, issues in active.items()
+                if check not in digested_checks for issue in issues}
+        for issue, check in kept.items():
+            fleet_checks.setdefault(issue, check)
     fleet_targets = {issue: group_targets[check] for issue, check in fleet_checks.items()
                      if check in group_targets}
     state = read_state()
