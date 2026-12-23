@@ -312,6 +312,8 @@ guard_msg() {  # guard_msg <redrive|review|branchfor>
   : > "$WORK/m.say"
   ( LOG="$WORK/m.log"; NEXT="ASK-7"; REDRIVE_NEXT=""; REDRIVE_BRANCH=""; REDRIVE_PR=""
     REVIEW_ACTION=""; REVIEW_NEXT=""; REVIEW_BRANCH=""; REVIEW_PR=""; REVIEW_REDRIVE="/nonexistent"
+    REPO="$ROOT"; HOME="$WORK/home"; CAP_LADDER_STATE="$WORK/ladder-state.json"
+    printf '{}\n' > "$CAP_LADDER_STATE"
     TARGET_PATH="$WORK"
     say() { printf '%s' "$*" > "$WORK/m.say"; }; page_once() { :; }; page_clear() { :; }
     case "$1" in
@@ -331,6 +333,58 @@ for p in redrive review branchfor; do
     *) bad "M-$p: no usable skip message" "$MSG" ;;
   esac
 done
+
+# --- M2. the finish lane is the branch the guard expects (ASK-3829) ----------
+FIN_REPO="$WORK/fin-repo"; mkdir -p "$FIN_REPO"
+git init -q "$FIN_REPO"
+git -C "$FIN_REPO" remote remove origin 2>/dev/null || true
+git -C "$FIN_REPO" remote add origin "https://github.com/o/r.git"
+FIN_BIN="$WORK/fin-bin"; mkdir -p "$FIN_BIN"
+cat > "$FIN_BIN/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$WORK/fin-gh.calls"
+case "${GH_MODE:-open}" in
+  fail) exit 1 ;;
+  *) printf '9\n' ;;
+esac
+GH
+chmod +x "$FIN_BIN/gh"
+finish_guard() {  # finish_guard <state-json> <gh-mode>: the real guard and refusal
+  printf '%s\n' "$1" > "$WORK/fin-state.json"
+  reset_u
+  : > "$WORK/u.say"; : > "$WORK/fin-gh.calls"
+  ( HOME="$WORK/uhome"; LOG="$WORK/u.log"; PATH="$FIN_BIN:$PATH"
+    REPO="$ROOT"; NEXT="ASK-7"; CAP_LADDER_STATE="$WORK/fin-state.json"
+    TARGET_PATH="$FIN_REPO"; KIPI_GH_REPO_ARGS="-R o/r"
+    REDRIVE="$WORK/ci-redrive.py"; REVIEW_REDRIVE="$WORK/review-redrive.py"
+    export HOME WORK CAP_LADDER_STATE KIPI_GH_REPO_ARGS
+    REDRIVE_NEXT="ASK-7"; REDRIVE_BRANCH="sana/ask-7-waits"; REDRIVE_PR=9; REDRIVE_SIG="sig-1"; REDRIVE_SHA="cafe01"
+    REVIEW_ACTION=""; REVIEW_NEXT=""; REVIEW_BRANCH=""; REVIEW_PR=""; REVIEW_SHA=""
+    GH_MODE="$2"; export GH_MODE
+    say() { printf 'SAY %s\n' "$*" >> "$WORK/u.say"; }
+    page_once() { :; }; page_clear() { :; }
+    . "$HELPERS"; . "$BG"; . "$REFUSAL" )
+}
+FINISH='{"ASK-7":{"finish":{"branch":"sana/ask-7-waits","pr":9}}}'
+finish_guard "$FINISH" open
+[ ! -s "$WORK/u.say" ] && [ ! -s "$WORK/uhome/.config/kipi/dispatch-branch-refused.tsv" ] \
+  && ok "M2a: an open PR on the finish row's branch is entered, not refused" \
+  || bad "M2a: the finish branch is entered" "say: $(cat "$WORK/u.say") ledger: $(ledger | tr '\n' '|')"
+grep -q -- '--head sana/ask-7-waits' "$WORK/fin-gh.calls" \
+  && ok "M2b: the guard asks GitHub about the finish branch" \
+  || bad "M2b: the open-PR read is for the finish branch" "$(cat "$WORK/fin-gh.calls")"
+
+finish_guard '{}' open
+grep -q 'converge would commit onto sana/ask-7 ' "$WORK/u.say" \
+  && [ "$(ledger | cut -f1)" = "ASK-7" ] \
+  && ok "M2c: without a finish row the guard still refuses the suffix PR on the lane" \
+  || bad "M2c: no finish row keeps today's refusal" "say: $(cat "$WORK/u.say") ledger: $(ledger | tr '\n' '|')"
+
+finish_guard "$FINISH" fail
+[ ! -s "$WORK/uhome/.config/kipi/dispatch-branch-refused.tsv" ] \
+  && grep -q 'could not read the finish' "$WORK/u.say" \
+  && ok "M2d: a failed finish-branch read refuses the tick and records no day refusal" \
+  || bad "M2d: a failed read is not set aside" "say: $(cat "$WORK/u.say") ledger: $(ledger | tr '\n' '|')"
 
 # --- F. through the real dispatcher -----------------------------------------
 # The client-refusal fixture, reduced to the home repo: the fixture `kipi` records

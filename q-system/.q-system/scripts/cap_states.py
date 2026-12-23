@@ -1,12 +1,18 @@
 """cap_states.py: the one reader of cap-states.json, the cap ladder's state table.
 
 The table is the contract. This module only loads it, counts a row's tries, and
-answers the close rule. It makes no GitHub, Linear or model call.
+answers the close rule. The finish-branch verb is the one GitHub read: the
+ladder's finish row counts only while the PR on that branch is still open. It
+makes no Linear or model call.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import shlex
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -203,6 +209,81 @@ def record_finish(records_path, row: dict) -> None:
         os.write(fd, data)
     finally:
         os.close(fd)
+
+
+def _ladder_state_path() -> Path:
+    env = os.environ.get("CAP_LADDER_STATE")
+    if env:
+        return Path(env)
+    return Path.home() / ".local/state/kipi/cap-ladder/state.json"
+
+
+def finish_branch(issue: str, slug: str) -> tuple[int, str]:
+    """The finish branch for this issue, when its state row and an open PR agree.
+
+    0 and the branch: the ladder row holds finish.branch and GitHub shows an
+    OPEN PR on it. 1 and nothing: no finish is pending. 3 and nothing: the
+    state or the GitHub read failed, so "no finish" is not an answer.
+    """
+    path = _ladder_state_path()
+    try:
+        with path.open(encoding="utf-8") as fh:
+            state = json.load(fh)
+    except FileNotFoundError:
+        return 1, ""
+    except (OSError, ValueError):
+        return 3, ""
+    if not isinstance(state, dict):
+        return 3, ""
+    row = state.get(issue)
+    if not isinstance(row, dict):
+        return 1, ""
+    finish = row.get("finish")
+    if not isinstance(finish, dict):
+        return 1, ""
+    branch = finish.get("branch")
+    if not isinstance(branch, str) or not branch:
+        return 1, ""
+    args = shlex.split(os.environ.get("CAP_LADDER_GH", "")) or ["gh"]
+    args += ["pr", "list"]
+    if slug:
+        args += ["-R", slug]
+    else:
+        args += shlex.split(os.environ.get("KIPI_GH_REPO_ARGS", ""))
+    args += ["--head", branch, "--state", "open", "--json", "number",
+             "-q", ".[0].number"]
+    try:
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return 3, ""
+    if proc.returncode != 0:
+        return 3, ""
+    if not proc.stdout.strip():
+        return 1, ""
+    return 0, branch
+
+
+def finish_branch_verb(argv: list) -> int:
+    ap = argparse.ArgumentParser(prog="cap_states.py finish-branch")
+    ap.add_argument("--issue", required=True)
+    ap.add_argument("--slug", required=True)
+    args = ap.parse_args(argv)
+    rc, branch = finish_branch(args.issue, args.slug)
+    if rc == 0:
+        print(branch)
+    return rc
+
+
+def main(argv: list | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ["finish-branch"]:
+        return finish_branch_verb(raw[1:])
+    print("usage: cap_states.py finish-branch --issue ASK-1 --slug o/r", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
 
 
 def runs_path(records_path=None) -> Path:

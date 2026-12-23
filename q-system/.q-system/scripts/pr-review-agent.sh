@@ -746,6 +746,7 @@ post_reviewer_status() {
 # that review-rounds.py `allow` honours only when the ladder's own raises.jsonl holds the
 # same row. Extra rounds for a PRD or an issue go through review-cap-decide.py.
 MAX_ROUNDS=3
+REVIEW_REFUSED=14
 # Count only USABLE rounds. A provider blip or auth failure still leaves a
 # review .md on disk, and counting those would cap a PR nobody ever reviewed
 # (PR review round 1, major). review_is_usable is the same predicate that
@@ -895,6 +896,14 @@ if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
       # The legacy form must name THIS capped PR: a number-blind glob let "Resumes #11."
       # excuse a reopen of #1.
       case "$_bline" in "Ladder-successor: opened by cap-ladder.py"*|"Resumes #$_n"|"Resumes #$_n"[!0-9]*) continue ;; esac
+      # THE LADDER'S OWN UNSPENT RAISE IS NOT A REOPEN (ASK-3829). It is
+      # one-shot, tied to this PR and this head by review-rounds.py; a raise
+      # for another head covers nothing.
+      if [ -n "${HEAD_SHA:-}" ] && python3 "$SCRIPT_DIR/review-rounds.py" raise-covers \
+           --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" --head "$HEAD_SHA" \
+           --ladder-log "$HOME/.local/state/kipi/cap-ladder/raises.jsonl" 2>/dev/null; then
+        continue
+      fi
       REOPEN_OF="$_n"; break
     fi
   done
@@ -1056,6 +1065,18 @@ except Exception: print("0")' "$_cap_rec" 2>/dev/null || echo 0)"
       exit 0
     fi
   fi
+  # ONE WRITER, BOTH REFUSALS (ASK-3829): the cap and the reopen. The next
+  # actor is the ladder; a failed write is said but the refusal still exits 14.
+  if [ -n "$REOPEN_OF" ]; then
+    REFUSAL_REASON="reopen of #$REOPEN_OF"
+  else
+    REFUSAL_REASON="review cap reached ($MAX_ROUNDS)"
+  fi
+  if ! python3 "$SCRIPT_DIR/review-rounds.py" refuse --dir "$VERDICT_DIR" \
+       --slug "$REVIEW_SLUG" --pr "$PR" --head "${HEAD_SHA:-}" \
+       --reason "$REFUSAL_REASON" --next-actor cap-ladder.py; then
+    echo "  WARN: could not write the refusal record for PR #$PR; still refused" >&2
+  fi
   echo "  REFUSING: PR #$PR already has $PRIOR_ROUNDS $ENGINE review round(s). $CAP_NOTE. No model call made."
   if [ "$POST" = "1" ]; then
     # One comment per PR, not one per refused call: the loop may keep calling.
@@ -1095,7 +1116,7 @@ except Exception: print("0")' "$_cap_rec" 2>/dev/null || echo 0)"
       risk_demote "$HEAD_SHA"
     fi
   fi
-  exit 0
+  exit "$REVIEW_REFUSED"
 fi
 
 # THE TREE MUST ACTUALLY CONTAIN THE PR (sp-a72a9567). $SKEL comes from this

@@ -21,7 +21,7 @@ lift() {  # lift <fn>: eval the function from the worker
 }
 for f in attempts_for approved_head_why approved_conflict_why wip_move_why unreviewed_reason \
          ladder_owner_why conflict_rounds_for drift_rounds_for closed_head_why pr_armed \
-         next_actor dispute_flag dispute_why; do
+         next_actor dispute_flag dispute_why run_outcome_for_records write_run_records; do
   lift "$f" || { bad "$f() exists in linear-worker.sh"; echo "PASS: $PASS  FAIL: $FAIL"; exit 1; }
 done
 # shellcheck disable=SC1091
@@ -269,6 +269,73 @@ REV="$(awk '/^    if \[ -n "\$DISPUTED" \]; then$/ {on=1} on {print} on && /^   
   && ! grep -q "cap-ladder.py has the head reviewed by a different reviewer" "$WORKER" \
   && ok "7. the dispute is asked after the file is read, a disputed run starts no review, and the prompt names the claim file and the real settlement" \
   || bad "7. the call sites" "call=${CALL:-none} read=${READ:-none}"
+
+echo "== worker run records: a finish writes ran only when the run ended cleanly"
+[ "$(run_outcome_for_records 0 0 '')" = ran ] && ok "7. a clean rc 0 is ran" \
+  || bad "7. a clean rc 0 is ran" "$(run_outcome_for_records 0 0 '')"
+[ "$(run_outcome_for_records 1 0 '')" = failed ] && ok "7b. a non-zero rc is failed" \
+  || bad "7b. a non-zero rc is failed"
+[ "$(run_outcome_for_records 0 1 '')" = failed ] && ok "7c. a timeout is failed" \
+  || bad "7c. a timeout is failed"
+[ "$(run_outcome_for_records 0 0 'usage limit')" = failed ] && ok "7d. a usage limit is failed" \
+  || bad "7d. a usage limit is failed"
+
+FAKE_SCRIPTS="$WORK/fake-scripts"; mkdir -p "$FAKE_SCRIPTS"
+cat > "$FAKE_SCRIPTS/cap-ladder.py" <<'PY'
+import json, os, sys
+with open(os.environ["RECORD_CALLS"], "a") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\n")
+PY
+export RECORD_CALLS="$WORK/record-calls.jsonl"
+record_case() {  # record_case <rc> <timeout> <env-fail> <started>
+  : > "$RECORD_CALLS"
+  SCRIPT_DIR="$FAKE_SCRIPTS" LOG="$WORK/worker.log" \
+  ISSUE=ASK-7491 TARGET_SLUG=o/r BRANCH=sana/ask-7491-waits \
+  FINISH_BRANCH=sana/ask-7491-waits FINISH_PR=1489 RUN_PR=1489 RUN_KIND=finish \
+  RUN_SID=sid-1 RUN_RECORD_ID=sid-1 RUN_HEAD_BEFORE=head-before RUN_HEAD_AFTER=head-after \
+  PRIMARY_RC="$1" RUN_TIMED_OUT="$2" ENV_FAIL="$3" RUN_STARTED="$4" \
+  bash -c "$(declare -f run_outcome_for_records write_run_records)
+write_run_records"
+}
+record_case 0 0 "" 1
+python3 - "$RECORD_CALLS" <<'PY'
+import json, sys
+rows = [json.loads(x) for x in open(sys.argv[1])]
+assert len(rows) == 2, rows
+fr, rr = rows
+assert fr[0] == "finish-record" and fr[fr.index("--outcome") + 1] == "ran", fr
+assert fr[fr.index("--run-id") + 1] == "sid-1" and fr[fr.index("--head") + 1] == "head-after", fr
+assert rr[0] == "run-record" and rr[rr.index("--kind") + 1] == "finish", rr
+assert rr[rr.index("--outcome") + 1] == "ran", rr
+assert rr[rr.index("--head-before") + 1] == "head-before", rr
+assert rr[rr.index("--head-after") + 1] == "head-after", rr
+PY
+[ "$?" = 0 ] && ok "8. a finish run writes one finish record and one run record, both ran" \
+  || bad "8. the finish run records" "$(cat "$RECORD_CALLS")"
+
+record_case 0 1 "" 1
+python3 - "$RECORD_CALLS" <<'PY'
+import json, sys
+rows = [json.loads(x) for x in open(sys.argv[1])]
+assert len(rows) == 2, rows
+assert all(r[r.index("--outcome") + 1] == "failed" for r in rows), rows
+PY
+[ "$?" = 0 ] && ok "9. a timeout writes failed on both records" \
+  || bad "9. the timeout records" "$(cat "$RECORD_CALLS")"
+
+record_case 0 0 "usage limit" 1
+python3 - "$RECORD_CALLS" <<'PY'
+import json, sys
+rows = [json.loads(x) for x in open(sys.argv[1])]
+assert len(rows) == 2, rows
+assert all(r[r.index("--outcome") + 1] == "failed" for r in rows), rows
+PY
+[ "$?" = 0 ] && ok "10. a usage limit writes failed on both records" \
+  || bad "10. the usage-limit records" "$(cat "$RECORD_CALLS")"
+
+record_case 0 0 "" 0
+[ -s "$RECORD_CALLS" ] && bad "11. a run that never started writes nothing" "$(cat "$RECORD_CALLS")" \
+  || ok "11. a run that never started writes nothing"
 
 echo "PASS: $PASS  FAIL: $FAIL"
 [ "$FAIL" = 0 ]

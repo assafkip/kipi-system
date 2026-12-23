@@ -1832,9 +1832,12 @@ def case_dead_ticket_order() -> None:
                 live_heads={"302": "b" * 40})
         out = T.ladder(env, "--apply", "--limit", "2")
         gh = T.log(env, "gh")
-        T.check("dead ticket, superseded, live head moved: not closed and no review",
+        # The facts come from the live head now (ASK-3829): the moved head holds unread work,
+        # so it is not proven to be on main and it gets its one review.
+        rv = T.log(env, "reviewer")
+        T.check("dead ticket, superseded, live head moved: not closed, the new head is read once",
                 not any(c[:2] == ["pr", "close"] for c in gh)
-                and not T.log(env, "reviewer"), (out, gh))
+                and len(rv) == 1 and rv[0]["argv"][:1] == ["302"], (out, gh, rv))
     with tempfile.TemporaryDirectory() as td:
         env = cap_world(td, [("ASK-303", 303, head, "canceled")])
         T.world(env, contents={f"{head}:q-system/a.py": "s1", "main:q-system/a.py": "s0"})

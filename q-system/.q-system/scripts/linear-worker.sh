@@ -2363,28 +2363,34 @@ ladder_runner_for() {  # ladder_runner_for <issue> -> "codex" when the ladder as
   return 0
 }
 # THE FINISH LANE (ASK-7844). cap-ladder.py stores row["finish"]["branch"] when
-# rung 4 gives this ticket back to the worker. No row, no branch: the caller
-# falls back to the lane name built from the issue.
-ladder_finish_branch() {  # ladder_finish_branch <issue> -> an OPEN PR's finish branch, or ""
-  local branch pr
-  branch="$(python3 - "$1" <<'PY'
-import json, os, sys
-try:
-    path = os.path.join(os.environ.get("HOME", ""), ".local/state/kipi/cap-ladder/state.json")
-    with open(path) as fh:
-        row = (json.load(fh).get(sys.argv[1]) or {})
-    branch = (row.get("finish") or {}).get("branch")
-    print(branch if isinstance(branch, str) else "")
-except Exception:
-    pass
-PY
-)"
-  [ -n "$branch" ] || return 0
-  # A finish row can outlive its PR. One open-PR read with the worker's usual repo
-  # args decides; no answer or no OPEN PR means no finish, so the lane is used.
-  pr="$(gh pr list $KIPI_GH_REPO_ARGS --head "$branch" --state open --json number -q '.[0].number' 2>/dev/null)" || return 0
-  [ -n "$pr" ] && printf '%s\n' "$branch"
-  return 0
+# rung 4 gives this ticket back to the worker. cap_states.py is the one reader:
+# it answers only while the ladder row and an OPEN PR on that branch agree.
+run_outcome_for_records() {  # <rc> <timed-out> <env-fail> -> ran|failed
+  local rc="${1:-1}" timed_out="${2:-0}" env_fail="${3:-}"
+  if [ "$rc" = "0" ] && [ "$timed_out" != "1" ] && [ -z "$env_fail" ]; then
+    printf 'ran'
+  else
+    printf 'failed'
+  fi
+}
+
+write_run_records() {  # the one place a finish run and an open-PR run are recorded
+  [ "${RUN_STARTED:-0}" = "1" ] || return 0
+  local outcome
+  outcome="$(run_outcome_for_records "${PRIMARY_RC:-1}" "${RUN_TIMED_OUT:-0}" "${RECORD_ENV_FAIL:-${ENV_FAIL:-}}")"
+  if [ -n "${FINISH_BRANCH:-}" ] && [ -n "${FINISH_PR:-}" ]; then
+    python3 "$SCRIPT_DIR/cap-ladder.py" finish-record --issue "$ISSUE" --slug "$TARGET_SLUG" \
+      --pr "$FINISH_PR" --branch "$BRANCH" --run-id "${RUN_SID:-${RUN_RECORD_ID:-}}" \
+      --outcome "$outcome" --head "${RUN_HEAD_AFTER:-}" >/dev/null 2>>"$LOG" \
+      || say "WARN: could not write the finish record for PR #$FINISH_PR"
+  fi
+  if [ -n "${RUN_PR:-}" ]; then
+    python3 "$SCRIPT_DIR/cap-ladder.py" run-record --issue "$ISSUE" --slug "$TARGET_SLUG" \
+      --pr "$RUN_PR" --branch "$BRANCH" --run-id "${RUN_SID:-${RUN_RECORD_ID:-}}" \
+      --kind "${RUN_KIND:-rework}" --outcome "$outcome" \
+      --head-before "${RUN_HEAD_BEFORE:-}" --head-after "${RUN_HEAD_AFTER:-}" >/dev/null 2>>"$LOG" \
+      || say "WARN: could not write the run record for PR #$RUN_PR"
+  fi
 }
 
 # --- conflict-round ledger (ASK-212) ----------------------------------------
@@ -2941,6 +2947,11 @@ done
 # worker that still read it would call a PR open that the reviewer refuses.
 REVIEW_MAX_ROUNDS=3
 
+refusal_line_for() {  # <pr> <head> -> "refused: <reason>" when the record is live
+  python3 "$SCRIPT_DIR/review-rounds.py" refused --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" \
+    --pr "$1" --head "$2" 2>/dev/null
+}
+
 # review_unreviewed_pr <pr> <issue>: start the review a PR with no verdict is
 # waiting for, instead of printing the command for nobody (ASK-5846).
 #
@@ -2983,7 +2994,18 @@ review_unreviewed_pr() {
   esac
   say "$issue: PR #$pr has no recorded review verdict; the worker starts the review now (the reviewer holds its own round cap)"
   KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude >>"$LOG" 2>&1 || rc=$?
-  if [ "$rc" = "9" ]; then
+  if [ "$rc" = "14" ]; then
+    # A REFUSAL IS NOT A DEAD REVIEW (ASK-3829). It has its own record and its
+    # own next actor, and it spends no round.
+    local refusal=""
+    refusal="$(refusal_line_for "$pr" "$head")" || true
+    if [ -n "$refusal" ]; then
+      printf '%s\n' "$refusal"
+      say "$issue: PR #$pr: $refusal"
+    else
+      say "$issue: PR #$pr the reviewer refused (rc=14) but no refusal record could be read"
+    fi
+  elif [ "$rc" = "9" ]; then
     # The reviewer's machine-condition code, handled the way step 5 handles it:
     # env_halt makes converge exit 9 with no charge and no "no verdict" page.
     python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" env_halt >/dev/null 2>&1 || true
@@ -3963,7 +3985,16 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     DONE=$((DONE+1)); continue
   fi
 
-  FINISH_BRANCH="$(ladder_finish_branch "$ISSUE")"
+  RUN_STARTED=0; RUN_PR=""; FINISH_PR=""; RUN_HEAD_BEFORE=""; RUN_HEAD_AFTER=""
+  RUN_RECORD_ID=""; RUN_KIND=rework
+  FINISH_RC=0
+  FINISH_BRANCH="$(python3 "$SCRIPT_DIR/cap_states.py" finish-branch --issue "$ISSUE" --slug "$TARGET_SLUG" 2>>"$LOG")" \
+    || FINISH_RC=$?
+  if [ "$FINISH_RC" = "3" ]; then
+    say "$ISSUE: the ladder finish row could not be read (cap_states.py exit 3); no run on a finish branch this tick"
+    continue
+  fi
+  [ "$FINISH_RC" = "0" ] || FINISH_BRANCH=""
   BRANCH="sana/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
   if [ -n "$FINISH_BRANCH" ]; then
     BRANCH="$FINISH_BRANCH"
@@ -3983,6 +4014,8 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
   # alarm, and false alarms train the reader to ignore the real notes.
   # shellcheck disable=SC2086  # unquoted on purpose: empty must expand to nothing
   EXISTING_PR="$(gh pr list $KIPI_GH_REPO_ARGS --head "$BRANCH" --json number -q '.[0].number' 2>/dev/null)"
+  RUN_HEAD_BEFORE=""
+  [ -z "$EXISTING_PR" ] || RUN_HEAD_BEFORE="$(pr_head_sha "$EXISTING_PR")"
   REWORK=""
   CONFLICT_ROUND=""
   DRIFT_ROUND=""
@@ -4229,6 +4262,19 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     [ "$FLOOR_RC" -eq 2 ] && say "disk floor: $FLOOR_LINE; proceeding (git worktree add below still fails loudly on a full disk)"
     mkdir -p "$(dirname "$TREE")"
     if ! git -C "$TARGET_REPO" worktree add -q -B "$BRANCH" "$TREE" "$BASE" 2>>"$LOG"; then
+      # A finish branch is the PR's own, and git refuses to check one branch out
+      # in two worktrees. That is a live tree, not infra: name it, charge nothing
+      # and leave it exactly as it is.
+      if [ -n "$FINISH_BRANCH" ]; then
+        FINISH_HOLDER="$(git -C "$TARGET_REPO" worktree list --porcelain 2>/dev/null | awk -v want="refs/heads/$BRANCH" '
+          /^worktree / { path=substr($0,10); next }
+          /^branch / && substr($0,8)==want { print path; exit }
+        ')"
+        if [ -n "$FINISH_HOLDER" ] && [ "$FINISH_HOLDER" != "$TREE" ]; then
+          say "$ISSUE: finish branch $BRANCH is already checked out in worktree $FINISH_HOLDER; no attempt charged and that worktree is left alone"
+          continue
+        fi
+      fi
       # A concurrent worker on the SAME issue can create this tree between the
       # test above and this line. That is the collision the claim below exists to
       # adjudicate, not an infra failure -- so fall through and let it, rather
@@ -4824,6 +4870,9 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   }
   # Per issue: a refusal on the previous ticket must not name this one's stop.
   COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""; COMMIT_REFUSED_FINAL=""
+  RUN_RECORD_ID="$(python3 -c 'import uuid;print(uuid.uuid4())' 2>/dev/null)"
+  [ -n "$RUN_RECORD_ID" ] || RUN_RECORD_ID="run-$$-$(date +%s)"
+  RUN_STARTED=1
   primary_run; PRIMARY_RC=$?
   # A refused commit is final only after the one rework pass above. A WIP commit
   # refused by the wall clock below is deliberately not cleaned: its edits are
@@ -4936,6 +4985,11 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     # one" would overstate a number a human then cannot reconcile against the log.
     printf '%s|%s|%s' "$ISSUE" "$DONE" "$ENV_FAIL" > "$ENV_HALT_FILE" 2>/dev/null || true
     flush_run_tokens ""
+    RUN_PR="${EXISTING_PR:-}"; FINISH_PR="${EXISTING_PR:-}"
+    RUN_HEAD_AFTER="${RUN_HEAD_BEFORE:-}"
+    if [ -n "$FINISH_BRANCH" ]; then RUN_KIND=finish; else RUN_KIND=rework; fi
+    RECORD_ENV_FAIL="$ENV_FAIL"
+    write_run_records
     break
   fi
 
@@ -5620,13 +5674,24 @@ print(int(d.get('$ISSUE',{}).get('rounds',0)))" 2>/dev/null || echo 0)"
     # from a hand run in the verdict record. It is set on the call rather than
     # exported once, so it cannot leak into an unrelated reviewer invocation.
     REVIEW_LOG_FROM=$(( $(wc -l < "$LOG" 2>/dev/null || echo 0) + 1 ))
+    REVIEW_REFUSAL=""
     if [ -n "$DISPUTED" ]; then
       say "$ISSUE: no review started this run: at the cap it would be refused, and the dispute waits on cap-ladder.py"; REVIEW_RC=0
     else
       KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$PR_NUM" --issue "$ISSUE" --post --engine claude >>"$LOG" 2>&1
       REVIEW_RC=$?
     fi
-    if [ "$REVIEW_RC" = "9" ]; then
+    if [ "$REVIEW_RC" = "14" ]; then
+      _ref_head="$(pr_head_sha "$PR_NUM")"
+      REVIEW_REFUSAL="$(refusal_line_for "$PR_NUM" "$_ref_head")" || true
+      if [ -n "$REVIEW_REFUSAL" ]; then
+        printf '%s\n' "$REVIEW_REFUSAL"
+        say "$ISSUE: PR #$PR_NUM: $REVIEW_REFUSAL"
+      else
+        REVIEW_REFUSAL="refused: the reviewer refused PR #$PR_NUM but no refusal record could be read"
+        say "$ISSUE: $REVIEW_REFUSAL"
+      fi
+    elif [ "$REVIEW_RC" = "9" ]; then
       # The reviewer's RUNNER refused (PR #421 round 16, minor): the same account
       # Sana just used ran out between the two calls. env_halt makes converge exit
       # 9 with no charge and no "review produced no verdict" page.
@@ -5644,6 +5709,8 @@ print(int(d.get('$ISSUE',{}).get('rounds',0)))" 2>/dev/null || echo 0)"
         say "$ISSUE: the reviewer's runner is unavailable -- a condition of the machine; PR #$PR_NUM stands, unreviewed, until it answers"
       fi
       python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+    elif [ "$REVIEW_RC" = "14" ]; then
+      : # the refusal line above is the whole report; no round is counted below
     elif [ "$REVIEW_RC" != "0" ]; then
       say "WARN: the claude reviewer failed on PR #$PR_NUM (the PR stands, unreviewed)"
     fi
@@ -5655,8 +5722,12 @@ except Exception: d={}
 e=d.setdefault('$ISSUE',{}); e['rounds']=e.get('rounds',0)+1
 json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || echo "?")"
     else
-      ROUNDS="$ROUNDS_PREV (this run wrote no verdict, rc=$REVIEW_RC, so no round was counted)"
-      say "$ISSUE: the reviewer wrote no verdict for PR #$PR_NUM (rc=$REVIEW_RC); review round not counted"
+      if [ -n "$REVIEW_REFUSAL" ]; then
+        ROUNDS="$ROUNDS_PREV (refused, no review round counted)"
+      else
+        ROUNDS="$ROUNDS_PREV (this run wrote no verdict, rc=$REVIEW_RC, so no round was counted)"
+        say "$ISSUE: the reviewer wrote no verdict for PR #$PR_NUM (rc=$REVIEW_RC); review round not counted"
+      fi
     fi
     # Read back the verdict RECORD the reviewer just wrote (never re-grep the
     # review prose) and state what happens next in plain terms. Rework itself
@@ -5724,7 +5795,11 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       "REQUEST CHANGES"|"BLOCK")
         say "$ISSUE: $FINAL_VERDICT (round $ROUNDS) -- rework via: kipi work --apply --issue $ISSUE" ;;
       *)
-        say "$ISSUE: no verdict recorded for PR #$PR_NUM (round $ROUNDS) -- review may have died; see $REVIEWS_DIR" ;;
+        if [ -n "$REVIEW_REFUSAL" ]; then
+          say "$ISSUE: $REVIEW_REFUSAL"
+        else
+          say "$ISSUE: no verdict recorded for PR #$PR_NUM (round $ROUNDS) -- review may have died; see $REVIEWS_DIR"
+        fi ;;
     esac
     fi
   else
@@ -5808,6 +5883,21 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       fi
     fi
   fi
+
+  # THE RUN RECORD (ASK-3829). It is written after the push, so head_after is
+  # what the PR really carries; a failed read falls back to the local head.
+  RUN_PR="${PR_NUM:-${EXISTING_PR:-}}"
+  RUN_HEAD_AFTER=""
+  if [ -n "$RUN_PR" ]; then
+    RUN_HEAD_AFTER="$(pr_head_sha "$RUN_PR")"
+    [ -n "$RUN_HEAD_AFTER" ] || RUN_HEAD_AFTER="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"
+  fi
+  FINISH_PR="${PR_NUM:-${EXISTING_PR:-}}"
+  if [ -n "$FINISH_BRANCH" ]; then RUN_KIND=finish; else RUN_KIND=rework; fi
+  RECORD_ENV_FAIL="${ENV_FAIL:-}"
+  [ -z "${SHAPE_HALT:-}" ] || RECORD_ENV_FAIL="${RECORD_ENV_FAIL:-shared fault halt}"
+  [ -z "${CLOSED_HEAD_FAULT:-}" ] || RECORD_ENV_FAIL="${RECORD_ENV_FAIL:-closed head read failed}"
+  write_run_records
 
   # 6. RELEASE at PR-open, not at close, so a reviewer can pick the tree up.
   # From INSIDE $TREE, matching the claim above. A claim taken in one cwd and

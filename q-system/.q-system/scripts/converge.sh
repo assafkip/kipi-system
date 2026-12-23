@@ -131,7 +131,6 @@ done
 TS() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 say() { echo "$(TS) converge[$ISSUE] $*" | tee -a "$LOG"; }
 
-BRANCH="sana/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
 # SCOPED TO THE REPO THE WORK IS IN, not to cwd (ASK-738). This driver runs
 # from the dispatcher's cwd (the home checkout), so an unqualified `gh pr list`
 # asked the HOME repo whether the TARGET's branch had a PR: after the worker
@@ -176,6 +175,19 @@ TARGET_REPO="${KIPI_TARGET_REPO:-$SKEL}"
 TARGET_SLUG="$(slug_for_repo "$TARGET_REPO" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"
 KIPI_GH_REPO_ARGS="$(gh_repo_args "$TARGET_SLUG")"
 export KIPI_GH_REPO_ARGS
+# THE FINISH LANE (ASK-3829): rung 4 works the PR's own branch, not a fresh
+# sana/<id> lane. cap_states.py is the one reader, and a failed read is not a
+# missing finish: exit 7 before any attempt is charged.
+FINISH_RC=0
+BRANCH="$(python3 "$SCRIPT_DIR/cap_states.py" finish-branch --issue "$ISSUE" --slug "$TARGET_SLUG" 2>>"$LOG")" \
+  || FINISH_RC=$?
+if [ "$FINISH_RC" = "3" ]; then
+  say "STOP exit-7: could not read the ladder finish branch for $ISSUE; no attempt charged"
+  exit 7
+fi
+if [ "$FINISH_RC" != "0" ] || [ -z "$BRANCH" ]; then
+  BRANCH="sana/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
+fi
 # shellcheck disable=SC2086
 pr_for_branch() { gh pr list $KIPI_GH_REPO_ARGS --head "$BRANCH" --json number -q '.[0].number' 2>/dev/null; }
 # THE MERGED HALF OF THE SAME QUESTION, asked only when pr_for_branch finds no
@@ -1491,7 +1503,11 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # error line for the PR's owner, not "no verdict", which sent ASK-7314 to the
     # review lane while one CI line said what to fix.
     # One exit site either way: the terminal-states registry counts exits per row.
-    if CI_RED="$(python3 "$SCRIPT_DIR/ci_red.py" read --records "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr "$PR" --head "$SHA" --repo "$TARGET_SLUG" 2>/dev/null)"; then
+    if REFUSAL_LINE="$(python3 "$SCRIPT_DIR/review-rounds.py" refused --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr "$PR" --head "$SHA" 2>>"$LOG")"; then
+      printf '%s\n' "$REFUSAL_LINE"
+      say "STOP exit-7: PR #$PR has no verdict after round $ROUND -- $REFUSAL_LINE"
+      bash "$NOTIFY" "converge $ISSUE: $REFUSAL_LINE" 2>/dev/null || true
+    elif CI_RED="$(python3 "$SCRIPT_DIR/ci_red.py" read --records "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr "$PR" --head "$SHA" --repo "$TARGET_SLUG" 2>/dev/null)"; then
       say "STOP exit-7: PR #$PR was not reviewed because CI is red on ${SHA:0:12}: $CI_RED. Fix CI; the next push gets a review."
       bash "$NOTIFY" "converge $ISSUE: CI red: $CI_RED. The head was never reviewed; fix CI, then re-run." 2>/dev/null || true
     else

@@ -17,6 +17,9 @@ allowed_files:
   - q-system/.q-system/scripts/review-redrive.py
   - q-system/.q-system/cap-states.json
   - q-system/.q-system/scripts/cap_states.py
+  - q-system/.q-system/scripts/lessons-daily.sh
+  - q-system/.q-system/scripts/test/test-review-reopen-refused.sh
+  - q-system/.q-system/scripts/test/test-review-redrive.sh
   - q-system/.q-system/scripts/pr-owner.py
   - q-system/.q-system/scripts/review-tier.py
   - q-system/.q-system/scripts/review-risk-lib.sh

@@ -11,7 +11,7 @@
 # WHAT RED LOOKS LIKE. A stub `claude` appends one line per invocation to a
 # log. Rounds 1-3 must each call it once (positive control: the stub really is
 # the engine the script dispatches, so a 0 below is not a broken stub). The
-# 4th run must add ZERO lines, exit 0, post one short comment and a pending
+# 4th run must add ZERO lines, exit 14, post one short comment and a pending
 # status. Delete the cap block and the 4th run calls the stub again: red.
 #
 # Isolation: HOME, KIPI_STATE_DIR, the repo, `gh` and `claude` are fixtures in
@@ -170,8 +170,8 @@ echo "  [ctx] round 4 rc=$(cat "$WORK/r4.out.rc") model calls=$((after - before)
 $(tail -20 "$WORK/r4.out")"
 ok "round 4 made 0 model calls"
 
-[ "$(cat "$WORK/r4.out.rc")" = "0" ] || fail "round 4 exited $(cat "$WORK/r4.out.rc"); the cap refusal must exit 0"
-ok "round 4 exited 0"
+[ "$(cat "$WORK/r4.out.rc")" = "14" ] || fail "round 4 exited $(cat "$WORK/r4.out.rc"); the cap refusal must exit 14"
+ok "round 4 exited 14 (refused, not failed)"
 
 grep -q 'pr comment' "$GH_LOG" || fail "round 4 posted no PR comment:
 $(cat "$GH_LOG")"
@@ -195,6 +195,33 @@ MARKS="$(find "$WORK/home" -name '.round-cap-*')"
 [ -s "$NOTIFY_LOG" ] && fail "the cap still filed a ticket; cap-ladder.py owns it now:
 $(cat "$NOTIFY_LOG")"
 ok "round 4 left the marker cap-ladder.py reads, and filed no ticket"
+
+# The refusal is machine-readable too: one record, at this head, next actor the ladder.
+REFUSED="$WORK/home/.config/kipi/pr-reviews/example-owner_example-repo__pr-1.refused.json"
+[ -s "$REFUSED" ] || fail "the cap refusal wrote no refusal record"
+python3 - "$REFUSED" "$SHA" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["pr"] == 1 and d["slug"] == "example-owner/example-repo", d
+assert d["head_sha"] == sys.argv[2], d
+assert d["reason"].startswith("review cap reached"), d
+assert d["next_actor"] == "cap-ladder.py", d
+assert d["at"], d
+PY
+[ "$?" = 0 ] || fail "the refusal record shape is wrong: $(cat "$REFUSED" 2>/dev/null)"
+REF_LINE="$(python3 "$SRC_DIR/review-rounds.py" refused --dir "$WORK/home/.config/kipi/pr-reviews" --slug "example-owner/example-repo" --pr 1 --head "$SHA")"
+[ "$?" = 0 ] && [ "$REF_LINE" = "refused: review cap reached (3)" ] \
+  || fail "the refused reader did not return the cap line at this head: rc=$? line=$REF_LINE"
+ok "the cap refusal writes one record and the reader prints its line"
+
+# A dry cap writes the record too, with no status and no comment.
+: > "$GH_LOG"
+run_reviewer "$WORK/r4dry.out"
+[ "$(cat "$WORK/r4dry.out.rc")" = 14 ] || fail "a dry cap exited $(cat "$WORK/r4dry.out.rc"), expected 14"
+[ -s "$REFUSED" ] || fail "a dry cap wrote no refusal record"
+grep -q 'pr comment' "$GH_LOG" && fail "a dry cap posted a comment: $(cat "$GH_LOG")"
+grep -q 'statuses/' "$GH_LOG" && fail "a dry cap posted a status: $(cat "$GH_LOG")"
+ok "a dry cap writes the record, posts no comment and no status"
 [ "$(kicks)" = "1" ] || fail "the round-4 refusal that wrote the marker kicked cap-ladder $(kicks) time(s), expected 1"
 ok "the refusal that writes the marker kicks cap-ladder"
 
@@ -340,7 +367,7 @@ before="$(calls)"
 ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
     bash "$AGENT" 4 --engine claude --full --post ) >"$WORK/seat4.out" 2>&1
 echo $? > "$WORK/seat4.out.rc"
-[ "$(cat "$WORK/seat4.out.rc")" = 0 ] || fail "PR 4 control did not reach the cap path: $(tail -20 "$WORK/seat4.out")"
+[ "$(cat "$WORK/seat4.out.rc")" = 14 ] || fail "PR 4 control did not reach the cap path as a refusal: $(tail -20 "$WORK/seat4.out")"
 [ "$(calls)" = "$before" ] || fail "PR 4 with four unnamed-seat rounds called the model past the cap"
 grep -q 'review cap reached (3)' "$WORK/seat4.out" \
   || fail "PR 4 made no model call but not because its four counted rounds reached the cap: $(tail -20 "$WORK/seat4.out")"

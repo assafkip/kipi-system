@@ -344,16 +344,12 @@ def case_finish_suffix_lane() -> None:
 
 
 def case_finish_branch_needs_an_open_pr() -> None:
-    """The worker's finish branch comes from the state row only while its PR is open."""
-    worker = HERE.parent / "linear-worker.sh"
-    func = subprocess.run(
-        ["awk", r"/^ladder_finish_branch\(\) \{/{f=1} f{print} f&&/^\}/{exit}", str(worker)],
-        capture_output=True, text=True, check=True).stdout
-    script = func + '\nladder_finish_branch "$1"\n'
+    """cap_states.py's finish-branch verb: the PR's own branch only while it is open."""
+    verb = HERE.parent / "cap_states.py"
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         home = root / "home"
-        state = home / ".local/state/kipi/cap-ladder/state.json"
+        state = root / "state/cap-ladder.json"
         state.parent.mkdir(parents=True)
         state.write_text(json.dumps({"ASK-7444": {"finish": {
             "pr": 1489, "branch": "sana/ask-7444-waits", "head": "cfa086584"}}}))
@@ -370,30 +366,30 @@ def case_finish_branch_needs_an_open_pr() -> None:
             "exit 0\n")
         (bindir / "gh").chmod(0o755)
         base = {"HOME": str(home), "PATH": f"{bindir}:{os.environ.get('PATH', '')}",
-                "KIPI_GH_REPO_ARGS": "-R o/r"}
+                "CAP_LADDER_STATE": str(state), "KIPI_GH_REPO_ARGS": "-R o/r"}
 
-        def run(mode: str, with_state: bool = True) -> str:
+        def run(mode: str, with_state: bool = True) -> tuple[int, str]:
             gh_log.unlink(missing_ok=True)
             if not with_state:
                 state.unlink(missing_ok=True)
             env = dict(base, GH_MODE=mode)
-            got = subprocess.run(["bash", "-c", script, "_", "ASK-7444"], env=env,
-                                 capture_output=True, text=True, timeout=30)
-            assert got.returncode == 0, (got.returncode, got.stdout, got.stderr)
+            got = subprocess.run([sys.executable, str(verb), "finish-branch",
+                                  "--issue", "ASK-7444", "--slug", "o/r"],
+                                 env=env, capture_output=True, text=True, timeout=30)
             if with_state and mode != "closed":
                 assert gh_log.exists() and len(gh_log.read_text().splitlines()) == 1, gh_log
                 args = gh_log.read_text()
                 assert "-R o/r" in args and "--state open" in args and "sana/ask-7444-waits" in args, args
-            return got.stdout.strip()
+            return got.returncode, got.stdout.strip()
 
         T.check("finish branch: an OPEN PR returns the PR's own branch",
-                run("open") == "sana/ask-7444-waits", "the branch was not returned")
+                run("open") == (0, "sana/ask-7444-waits"), "the branch was not returned")
         T.check("finish branch: a CLOSED PR returns nothing, so the lane fallback runs",
-                run("closed") == "", "a closed PR still named the finish branch")
-        T.check("finish branch: a gh failure returns nothing",
-                run("fail") == "", "a gh failure still named the finish branch")
-        T.check("finish branch: no state file returns nothing",
-                run("open", with_state=False) == "", "a missing state file named a branch")
+                run("closed") == (1, ""), "a closed PR still named the finish branch")
+        T.check("finish branch: a gh failure is a read failure",
+                run("fail") == (3, ""), "a gh failure was not exit 3")
+        T.check("finish branch: no state file is no finish",
+                run("open", with_state=False) == (1, ""), "a missing state file named a branch")
 
 
 def case_two_unusable_answers_hold_their_head() -> None:

@@ -52,6 +52,7 @@ git init -q "$WORK/skel"
 echo "code" > "$WORK/skel/FILE.txt"
 cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/fleet-run.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slug-lib.sh" \
    "$SRC_DIR/env-failure-lib.sh" "$SRC_DIR/reviewer-token-lib.sh" "$SRC_DIR/review-lean-lib.sh" \
+   "$SRC_DIR/review-rounds.py" \
    "$WORK/skel/q-system/.q-system/scripts/"
 G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "control code"
 git -C "$WORK/skel" branch -M main
@@ -149,8 +150,18 @@ PRNUM=2 run_reviewer "$WORK/p2.out" --post
 $(tail -20 "$WORK/p2.out")"
 grep -q 'reopens capped PR #1' "$WORK/p2.out" || fail "refusal does not name the reopen"
 grep -q 'cap-ladder.py' "$WORK/p2.out" || fail "refusal does not name cap-ladder.py"
-[ "$(cat "$WORK/p2.out.rc")" = "0" ] || fail "refusal must exit 0"
-ok "same branch, earlier PR closed while capped: 0 model calls, names cap-ladder.py"
+[ "$(cat "$WORK/p2.out.rc")" = "14" ] || fail "refusal must exit 14, got $(cat "$WORK/p2.out.rc")"
+REFUSED="$WORK/home/.config/kipi/pr-reviews/example-owner_example-repo__pr-2.refused.json"
+[ -s "$REFUSED" ] || fail "the reopen refusal wrote no record"
+python3 - "$REFUSED" "$SHA" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["reason"] == "reopen of #1", d
+assert d["next_actor"] == "cap-ladder.py", d
+assert d["head_sha"] == sys.argv[2], d
+PY
+[ "$?" = 0 ] || fail "the reopen refusal record is wrong: $(cat "$REFUSED" 2>/dev/null)"
+ok "same branch, earlier PR closed while capped: 0 model calls, exit 14, record names cap-ladder.py"
 
 # Same issue on a different branch name is still a reopen WHEN it carries the capped commits and
 # they are not on main. CAPPED_X is the capped head (off main), HEAD_Y a child of it: the new PR's head.

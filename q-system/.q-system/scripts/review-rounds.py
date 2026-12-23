@@ -34,6 +34,8 @@ and a raise is honoured only when the ladder's own log holds the identical row, 
 forged raise needs two guarded files that agree. A deliberate forger
 with a raw shell outside the hook is outside what a file can stop.
 """
+from __future__ import annotations
+
 import argparse
 import glob
 import hashlib
@@ -42,6 +44,7 @@ import os
 import re
 import sys
 import tempfile
+from datetime import datetime, timezone
 
 DEFAULT_MAX = 3
 LEDGER = ".work-rounds.jsonl"
@@ -211,6 +214,17 @@ def _same_head(a: str, b: str) -> bool:
     return a.lower() == b.lower()
 
 
+def _head_covers(a, b) -> bool:
+    """True for the same head, including a short exact fixture or a prefix read."""
+    a = str(a or "").strip()
+    b = str(b or "").strip()
+    if not a or not b:
+        return False
+    if a.lower() == b.lower():
+        return True
+    return _same_head(a, b)
+
+
 def head_read(d: str, slug: str, pr: str, head: str) -> bool:
     """A counted, unstruck round for this slug and PR already read this head."""
     for r in _rows(d):
@@ -321,7 +335,7 @@ def record(d: str, slug: str, pr: str, issue: str, branch: str, review: str, hea
     _append_row(d, row)
 
 
-def write_raise(d: str, slug: str, pr: str, at: str, ladder_log: str) -> str:
+def write_raise(d: str, slug: str, pr: str, at: str, ladder_log: str, head: str = "") -> str:
     """The ladder's raise: the file the reviewer reads AND a row in the ladder's own log.
 
     A ONE-SHOT TOKEN, not a round number (PR #1225 round 1, major): the ladder used to write the
@@ -329,11 +343,11 @@ def write_raise(d: str, slug: str, pr: str, at: str, ladder_log: str) -> str:
     reviewer's by one head or branch wrote a raise the reviewer ignored while the ladder spent
     its delta shot. The reviewer now grants one round beyond ITS OWN count, once per `at`.
     Two records, both written here and both on the guarded path list; the reviewer needs the
-    pair to agree.
+    pair to agree. `head` pins the token to one head; an old record without it covers any.
     """
     os.makedirs(d, exist_ok=True)
     os.makedirs(os.path.dirname(ladder_log), exist_ok=True)
-    row = {"by": "cap-ladder.py", "slug": slug, "pr": int(pr), "at": at}
+    row = {"by": "cap-ladder.py", "slug": slug, "pr": int(pr), "at": at, "head": head}
     fd = os.open(ladder_log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     try:
         os.write(fd, (json.dumps(row, sort_keys=True) + "\n").encode())
@@ -398,28 +412,129 @@ def _ladder_names(log_path: str, rec: dict) -> bool:
     return False
 
 
-def allow(d: str, slug: str, pr: str, prior: int, ladder_log: str) -> int:
-    """3, or prior+1 when a ladder raise for this PR is unspent and the ladder's log agrees."""
+def _valid_raise(d: str, slug: str, pr: str, ladder_log: str) -> dict | None:
+    """The raise record when its file and the ladder's own log agree, else None."""
     try:
         with open(raise_path(d, slug, pr), encoding="utf-8") as fh:
             rec = json.load(fh)
     except (OSError, ValueError):
-        return DEFAULT_MAX
+        return None
     if not isinstance(rec, dict) or rec.get("by") != "cap-ladder.py":
-        return DEFAULT_MAX
+        return None
     if rec.get("slug") != slug or str(rec.get("pr")) != str(pr) or not rec.get("at"):
-        return DEFAULT_MAX
+        return None
     if (slug, str(pr), rec["at"]) in _used(d):
-        return DEFAULT_MAX
+        return None
     if not _ladder_names(ladder_log, rec):
+        return None
+    return rec
+
+
+def raise_covers(d: str, slug: str, pr: str, head: str, ladder_log: str) -> bool:
+    """True when an unspent ladder raise covers this PR at this head.
+
+    The checks are allow()'s, plus the head. An old raise with no head covers
+    any head of the PR; a raise written with a head covers only that head.
+    """
+    rec = _valid_raise(d, slug, pr, ladder_log)
+    if rec is None:
+        return False
+    raised_head = rec.get("head")
+    if not raised_head:
+        return True
+    return _head_covers(raised_head, head)
+
+
+def allow(d: str, slug: str, pr: str, prior: int, ladder_log: str) -> int:
+    """3, or prior+1 when a ladder raise for this PR is unspent and the ladder's log agrees."""
+    if _valid_raise(d, slug, pr, ladder_log) is None:
         return DEFAULT_MAX
     return max(DEFAULT_MAX, prior + 1)
+
+
+def _artifact_key(slug: str, pr) -> str:
+    # The same shape repo-slug-lib.sh's artifact_key gives the verdict record.
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", str(slug).replace("/", "_"))
+    return f"{safe}__pr-{pr}"
+
+
+def refused_path(d: str, slug: str, pr) -> str:
+    return os.path.join(d, _artifact_key(slug, pr) + ".refused.json")
+
+
+def _parse_time(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value), timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None \
+        else parsed.astimezone(timezone.utc)
+
+
+def write_refusal(d: str, slug: str, pr: str, head: str, reason: str,
+                  next_actor: str, at: str = "") -> str:
+    """One atomic refusal record next to the verdict record."""
+    os.makedirs(d, exist_ok=True)
+    row = {"pr": int(pr), "slug": slug, "head_sha": head, "reason": reason,
+           "next_actor": next_actor,
+           "at": at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    path = refused_path(d, slug, pr)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".refused-tmp-")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(row, fh, sort_keys=True)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def read_refusal(d: str, slug: str, pr: str, head: str) -> dict | None:
+    """The refusal at this head, unless a newer verdict at the head retired it."""
+    try:
+        with open(refused_path(d, slug, pr), encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(rec, dict) or not rec.get("reason"):
+        return None
+    if rec.get("slug") != slug or str(rec.get("pr")) != str(pr):
+        return None
+    if not _head_covers(rec.get("head_sha"), head):
+        return None
+    try:
+        with open(os.path.join(d, _artifact_key(slug, pr) + ".verdict.json"),
+                  encoding="utf-8") as fh:
+            verdict = json.load(fh)
+    except (OSError, ValueError):
+        verdict = None
+    if isinstance(verdict, dict) and _head_covers(verdict.get("head_sha"), head):
+        refused_at = _parse_time(rec.get("at"))
+        verdict_at = _parse_time(verdict.get("ts") or verdict.get("at"))
+        if refused_at is not None and verdict_at is not None and verdict_at > refused_at:
+            return None
+    return rec
 
 
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("count", "counts", "record", "allow", "raise", "consume"):
+    for name in ("count", "counts", "record", "allow", "raise", "consume",
+                 "raise-covers", "refuse", "refused"):
         p = sub.add_parser(name)
         p.add_argument("--dir", required=True)
         p.add_argument("--slug", required=True)
@@ -443,7 +558,17 @@ def main(argv: list) -> int:
             p.add_argument("--ladder-log", required=True)
         if name == "raise":
             p.add_argument("--at", required=True)
+            p.add_argument("--head", default="")
             p.add_argument("--ladder-log", required=True)
+        if name in ("raise-covers", "refused"):
+            p.add_argument("--head", required=True)
+        if name == "raise-covers":
+            p.add_argument("--ladder-log", required=True)
+        if name == "refuse":
+            p.add_argument("--head", required=True)
+            p.add_argument("--reason", required=True)
+            p.add_argument("--next-actor", required=True)
+            p.add_argument("--at", default="")
     a = ap.parse_args(argv)
     if a.cmd == "count":
         print(count(a.dir, a.slug, a.issue, a.branch, a.head, a.repo, a.base))
@@ -456,8 +581,17 @@ def main(argv: list) -> int:
         consume(a.dir, a.slug, a.pr)
     elif a.cmd == "allow":
         print(allow(a.dir, a.slug, a.pr, a.prior, a.ladder_log))
+    elif a.cmd == "raise-covers":
+        return 0 if raise_covers(a.dir, a.slug, a.pr, a.head, a.ladder_log) else 1
+    elif a.cmd == "refuse":
+        write_refusal(a.dir, a.slug, a.pr, a.head, a.reason, a.next_actor, a.at)
+    elif a.cmd == "refused":
+        rec = read_refusal(a.dir, a.slug, a.pr, a.head)
+        if rec is None:
+            return 1
+        print(f"refused: {rec['reason']}")
     else:
-        print(write_raise(a.dir, a.slug, a.pr, a.at, a.ladder_log))
+        print(write_raise(a.dir, a.slug, a.pr, a.at, a.ladder_log, a.head))
     return 0
 
 
