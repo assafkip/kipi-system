@@ -428,21 +428,23 @@ def _plist_text(data: bytes) -> str:
     return "\n".join(strings + sorted(os.path.realpath(p) for p in paths))
 
 
-def read_plists(cfg: dict) -> tuple[str, bool]:
-    """(text of every launch agent plist, read ok). A missing folder is no text.
+def read_plists(cfg: dict) -> tuple[str, list[str]]:
+    """(text of every launch agent plist, the ones not read). A missing folder is no text.
 
     Any other read error is different: the file may name a live job checkout,
-    so the caller keeps everything it cannot clear by pattern.
+    so the caller keeps everything it cannot clear by pattern. The paths come
+    back so the run can name them and go red: one 0-byte plist used to stop
+    every removal while the run exited 0 (PR #1505 round 1, major).
     """
     folder = os.path.realpath(os.path.expanduser(
         cfg.get("launch_agents") or "~/Library/LaunchAgents"))
     try:
         names = os.listdir(folder)
     except FileNotFoundError:
-        return "", True
+        return "", []
     except OSError:
-        return "", False
-    chunks = []
+        return "", [folder]
+    chunks, bad = [], []
     for name in sorted(names):
         if not name.endswith(".plist"):
             continue
@@ -450,8 +452,8 @@ def read_plists(cfg: dict) -> tuple[str, bool]:
             with open(os.path.join(folder, name), "rb") as fh:
                 chunks.append(_plist_text(fh.read()))
         except (OSError, ValueError):
-            return "", False
-    return "\n".join(chunks), True
+            bad.append(os.path.join(folder, name))
+    return "\n".join(chunks), bad
 
 
 def pinned_why(wt: str, cfg: dict, plists: str) -> str | None:
@@ -1495,7 +1497,9 @@ def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
     if staged_why:
         return None, staged_why
     if tree != head_tree or staged:
-        c = _git(wt, "commit-tree", tree, "-p", head, *(["-p", staged] if staged else []), "-m",
+        # `-p<commit>` as one argument: call_sites.py reads a list that starts with
+        # "-p" in a file naming claude as a model launch.
+        c = _git(wt, "commit-tree", tree, "-p", head, *([f"-p{staged}"] if staged else []), "-m",
                  f"kipi-salvage of {wt} at {stamp} (ASK-6174)")
         if c.returncode != 0:
             return None, "commit-tree failed"
@@ -1771,6 +1775,8 @@ def _tar_files(wt: str, paths: list[str], tar: str) -> str:
                             break
         missing = [p for p in paths if p.rstrip("/") not in seen]
         return f"{missing[0]} is not in the tar" if missing else ""
+    except FileExistsError:
+        raise
     except (OSError, tarfile.TarError) as exc:
         return f"{type(exc).__name__}: {exc}"
 
@@ -1794,7 +1800,12 @@ def save_unshown(wt: str, paths: list[str], cfg: dict, stamp: str) -> tuple[dict
     tar = os.path.join(dest, f"unshown__{os.path.basename(wt)}-{tag}-{stamp}.tgz")
     if os.path.exists(tar):
         return None, f"{tar} exists already"
-    bad = _tar_files(wt, paths, tar)
+    try:
+        bad = _tar_files(wt, paths, tar)
+    except FileExistsError:
+        # Two reapers in one second (launchd and kipi-dispatch.sh). The tar is the
+        # other run's verified save, so it is not ours to unlink (PR #1505 round 1).
+        return None, f"{tar} exists already"
     if bad:
         _unlink(tar)
         return None, f"tar of ignored files not verified ({bad})"
@@ -2112,8 +2123,10 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
     unread = []
     planned = 0
     trees = candidates(cfg, unread)
-    plists, plists_ok = read_plists(cfg)
-    if plists_ok:
+    plists, bad_plists = read_plists(cfg)
+    for path in bad_plists:
+        print(f"worktree-reaper: plist not read, so nothing is removed: {path}")
+    if not bad_plists:
         rest = []
         for wt in trees:
             why = pinned_why(wt, cfg, plists)
@@ -2240,7 +2253,7 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
     print(f"worktree-reaper: removed={len(removed)} kept={len(kept)} failed={len(failed)} "
           f"pr_lookup_failed={lookup_failed} no_exit={len(no_exit)} "
           f"ticket_closed={len(closed)} pinned={len(pinned)} "
-          f"unread_repos={len(unread)} free={free:.1f}GB apply={apply}")
+          f"unread_repos={len(unread)} unread_plists={len(bad_plists)} free={free:.1f}GB apply={apply}")
     for wt in no_exit:
         print(f"worktree-reaper: {NO_EXIT}: {wt} ({dict(held_disk)[wt]})")
     if apply:
@@ -2260,7 +2273,8 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
     return {"removed": [w for w, _ in removed], "kept": dict(kept),
             "failed": [w for w, _ in failed], "free_gb": free, "alarmed": alarmed,
             "pr_lookup_failed": lookup_failed, "planned": planned, "gone": gone,
-            "pinned": [w for w, _ in pinned], "unread": unread}
+            "pinned": [w for w, _ in pinned], "unread": unread,
+            "blind": held is None or bool(bad_plists)}
 
 
 # ASK-5858 SCAR, 2026-11-27/28: an agent's capability-gate load test left 9
@@ -2473,7 +2487,10 @@ def main(argv: list[str] | None = None) -> int:
     # run that meant to free 13 trees and freed 1 never reads as a green job.
     planned = result.get("planned", 0)
     short = planned and len(result.get("removed", [])) * 2 < planned
-    return 1 if result["failed"] or short or result.get("unread") else 0
+    # A blind run judged nothing (no process list, or a plist it could not read).
+    # planned is 0 then, so only the exit code tells it from "nothing to do".
+    return 1 if (result["failed"] or short or result.get("unread")
+                 or result.get("blind")) else 0
 
 
 if __name__ == "__main__":

@@ -33,6 +33,16 @@ def cut(env, path, *args):
     return path
 
 
+def _main(env, monkeypatch):
+    """The exit code of one --apply run, with everything outside the reap stubbed."""
+    for name in ("reap_hogs", "prune_plugin_rows", "refresh_deployed_copies"):
+        monkeypatch.setattr(mod, name, lambda apply: 0)
+    monkeypatch.setattr(mod.time, "time", lambda: LATER)
+    cfg = env.tmp / "cfg.json"
+    cfg.write_text(json.dumps(env.cfg))
+    return mod.main(["--apply", "--config", str(cfg)])
+
+
 # ---- what is seen ----
 
 @pytest.mark.parametrize("where", [
@@ -201,14 +211,50 @@ def test_a_plist_that_names_its_checkout_from_home_pins_it(env, monkeypatch, hom
     assert pin.exists() and real(pin) in out["pinned"]
 
 
-def test_a_plist_that_cannot_be_read_removes_nothing(env):
+@pytest.mark.parametrize("shape", ["folder", "empty", "broken"])
+def test_a_plist_that_cannot_be_read_removes_nothing_and_the_run_is_red(env, monkeypatch, capsys, shape):
     wt = env.make("done", merged=True)
     la = env.tmp / "LaunchAgents"
     la.mkdir()
-    (la / "com.kipi.x.plist").mkdir()   # a read of it raises OSError
-    out = mod.run(env.cfg, apply=True, now=LATER)
-    assert wt.exists() and out["removed"] == []
-    assert out["kept"][real(wt)] == mod.PLISTS_UNREAD
+    bad = la / "com.kipi.x.plist"
+    if shape == "folder":
+        bad.mkdir()   # a read of it raises OSError
+    else:
+        bad.write_bytes(b"" if shape == "empty" else b"bplist00 broken")
+    assert _main(env, monkeypatch) == 1
+    said = capsys.readouterr().out
+    assert wt.exists() and f"kept: {real(wt)} ({mod.PLISTS_UNREAD})" in said
+    assert f"plist not read, so nothing is removed: {real(bad)}" in said and "unread_plists=1" in said
+
+
+def test_a_run_that_cannot_list_open_folders_is_red(env, monkeypatch):
+    wt = env.make("done", merged=True)
+    monkeypatch.setattr(mod, "held_dirs", lambda: None)
+    assert _main(env, monkeypatch) == 1 and wt.exists()
+
+
+def test_a_run_with_nothing_to_do_is_green(env, monkeypatch):
+    assert _main(env, monkeypatch) == 0
+
+
+def test_a_tar_another_run_made_is_never_deleted(salv, monkeypatch):
+    """Both runs find no tar, then the other one finishes first."""
+    wt = salv.make("done", merged=True)
+    (wt / "only.txt").write_text("x")
+    made = []
+
+    def other_run_first(tree, paths, tar):
+        with open(tar, "wb") as fh:
+            fh.write(b"the other run's save")
+        made.append(tar)
+        return tar_files(tree, paths, tar)
+
+    tar_files = mod._tar_files
+    monkeypatch.setattr(mod, "_tar_files", other_run_first)
+    got, why = mod.save_unshown(real(wt), ["only.txt"], salv.cfg, "s")
+    assert got is None and "exists already" in why
+    with open(made[0], "rb") as fh:
+        assert fh.read() == b"the other run's save"
 
 
 def test_a_lane_cut_minutes_ago_with_no_commit_is_kept(env):
@@ -534,9 +580,3 @@ def test_every_way_a_plist_can_name_its_checkout_pins_it(env, shape):
     assert real(pin) in _run(env)["pinned"] and pin.exists()
 
 
-def test_a_binary_plist_that_cannot_be_parsed_removes_nothing(env):
-    wt = env.make("done", merged=True)
-    la = env.tmp / "LaunchAgents"
-    la.mkdir()
-    (la / "x.plist").write_bytes(b"bplist00 broken")
-    assert _run(env)["kept"][real(wt)] == mod.PLISTS_UNREAD and wt.exists()
