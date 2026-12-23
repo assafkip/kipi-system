@@ -1406,10 +1406,10 @@ def _salvage_commit(wt: str, proof: Proof) -> str:
         head_tree = _git_bytes(wt, "rev-parse", f"{proof.head}^{{tree}}").decode().strip()
         if tree == head_tree and not proof.lost:
             return proof.head
-        args = ["commit-tree", tree, "-p", proof.head]
-        for lost in proof.lost:
-            args += ["-p", lost]
-        args += ["-m", f"kipi-salvage: what only {wt} held"]
+        # git's joined form. Two checks read a lone "-p" in a file that names claude as a
+        # `claude -p` call (auto-commit.py met it in PR #1066, this file in PR #1505).
+        args = ["commit-tree", tree, *(f"-p{sha}" for sha in (proof.head, *proof.lost)),
+                "-m", f"kipi-salvage: what only {wt} held"]
         return _git_bytes(wt, *args, env=env).decode().strip()
 
 
