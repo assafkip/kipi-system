@@ -2016,6 +2016,27 @@ fi
 # head; the status says "light lane" so nobody reads it as a model's read.
 # KIPI_REVIEW_LIGHT=0 turns the lane off.
 LIGHT_NOTE=""
+# THE CARRY LANE (ASK-7575). A kipi-sync/ PR copies files kipi-update.sh took from
+# kipi-system's main, where each one was already reviewed. A second review in the instance
+# cannot end well: consulting #1086 was 673 files, all identical to one kipi-system commit,
+# and the review asked for a change to skeleton code that a carry PR may not edit.
+# So the question for a carry is whether the bytes are the skeleton's, and skeleton_bytes.py
+# answers it from git: every changed file equal to ONE commit of kipi-system's origin/main,
+# and none of them put over an instance's own edit. Anything else gets the model review.
+# Same repo only, CI green, and an open REQUEST CHANGES still needs a review.
+carry_lane_why() {   # prints LIGHT:<note> when the carry is exact, else the reason
+  local meta base out
+  meta="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,isCrossRepository,baseRefName \
+          -q '.headRefName + " " + (.isCrossRepository|tostring) + " " + .baseRefName' 2>/dev/null || true)"
+  case "$meta" in kipi-sync/*" false "*) ;; *) echo "not a carry"; return ;; esac
+  base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${meta##* }^{commit}" 2>/dev/null || true)"
+  [ -n "$base" ] || { echo "a carry, but no origin/${meta##* } in the review tree"; return; }
+  if out="$(python3 "$SCRIPT_DIR/skeleton_bytes.py" carry-ok --repo "$REVIEW_ROOT" --base "$base" --head "$HEAD_SHA" 2>&1)"; then
+    echo "LIGHT:sync carry, $out"
+  else
+    echo "a carry, but ${out:-skeleton_bytes.py gave no answer}"
+  fi
+}
 light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it is (runs in $(), so it cannot set vars)
   [ "${KIPI_REVIEW_LIGHT:-1}" = "0" ] && { echo "KIPI_REVIEW_LIGHT=0"; return; }
   [ "$REPLAY" = "1" ] && { echo "a replay"; return; }
@@ -2029,7 +2050,9 @@ light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it 
     ""|"APPROVE"|"APPROVE WITH NITS") ;;
     *) echo "the last review said $prev; a full review checks it was answered"; return ;;
   esac
-  local bn base sz rt
+  local bn base sz rt cw
+  cw="$(carry_lane_why)"
+  case "$cw" in LIGHT:*|"a carry, but "*) echo "$cw"; return ;; esac
   bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
   base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${bn:-main}^{commit}" 2>/dev/null || true)"
   [ -n "$base" ] || { echo "no origin/${bn:-main} in the review tree to size the PR against"; return; }
@@ -2045,7 +2068,7 @@ light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it 
   rt="$(python3 "$SCRIPT_DIR/review-tier.py" --diff-file "$PR_CONTEXT_DIR/light.diff" --root "$REVIEW_ROOT" --json 2>/dev/null \
         | python3 -c 'import json,sys; d=json.load(sys.stdin); print("ok" if d.get("explicit") is False else "x " + (d["reasons"] or ["?"])[0][:120])' 2>/dev/null || true)"
   [ "$rt" = "ok" ] || { echo "review-tier.py: ${rt#x }"; return; }
-  local rest="${sz#S }"; echo "LIGHT:size S (${rest%% *} app lines)"
+  local rest="${sz#S }"; echo "LIGHT:size S (${rest%% *} app lines), no explicit review-tier trigger"
 }
 # light_ci_state -> pass | pending | fail:<names>. The reviewer's own contexts are left out:
 # the hosted reviewer runs THIS script inside CI, and waiting on itself would never end.
@@ -2073,7 +2096,7 @@ else:
 _light_why="$(light_lane_why)"
 case "$_light_why" in LIGHT:*) LIGHT_NOTE="${_light_why#LIGHT:}"; _light_why="" ;; esac
 if [ -z "$_light_why" ] && [ -n "$LIGHT_NOTE" ]; then
-  echo "  light lane: $LIGHT_NOTE, no explicit review-tier trigger. Waiting for CI on ${HEAD_SHA:0:12}; no model review."
+  echo "  light lane: $LIGHT_NOTE. Waiting for CI on ${HEAD_SHA:0:12}; no model review."
   _ci="pending"; _ci_end=$((SECONDS + ${KIPI_REVIEW_LIGHT_CI_WAIT:-1800}))
   while :; do
     _ci="$(light_ci_state)"
