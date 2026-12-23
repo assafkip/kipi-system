@@ -52,7 +52,7 @@ BLOCK="$(awk '/^KIPI_DISPATCH_TARGETS="\$\(dispatch_targets_default\)"/{p=1} p{p
 # line is ever reindented the awk runs on to a later `)"` and would execute
 # hundreds of worker lines (gh, the Linear picker) inside $( ). So the cut must
 # be short and must contain the REGISTRY_FACTS assignment, or the test fails.
-if [ -z "$BLOCK" ] || [ "$(printf '%s\n' "$BLOCK" | wc -l)" -gt 20 ] || ! printf '%s' "$BLOCK" | grep -q '^REGISTRY_FACTS='; then
+if [ -z "$BLOCK" ] || [ "$(printf '%s\n' "$BLOCK" | wc -l)" -gt 20 ] || ! grep -q '^REGISTRY_FACTS=' <<<"$BLOCK"; then
   bad "4 facts block cut is the short facts block" "lines=$(printf '%s\n' "$BLOCK" | wc -l)"
 else
   mkdir -p "$T/skel" "$T/cl" "$T/.config/kipi"
@@ -62,18 +62,18 @@ else
   run4() { env -i HOME="$T" PATH="$PATH" SCRIPT_DIR="$HERE/.." SKEL="$T/skel" TARGET_REPO="$T/skel" "$@" \
     bash -c "$FN"$'\n'"$BLOCK"$'\n'"$TAIL"; }
   out="$(run4)"
-  if printf '%s' "$out" | grep -q '"remote": "https://example.invalid/o/cl.git"'; then
+  if grep -q '"remote": "https://example.invalid/o/cl.git"' <<<"$out"; then
     ok "4a hand run: the overlay pin reaches local_repos[].remote"
   else
     bad "4a" "$out"
   fi
-  if printf '%s' "$out" | grep -q "CHILD=$T/.config/kipi/dispatch-targets.json"; then
+  if grep -q "CHILD=$T/.config/kipi/dispatch-targets.json" <<<"$out"; then
     ok "4b hand run: child processes (slug lib, pr-owner) inherit the overlay"
   else
     bad "4b" "$out"
   fi
   out="$(run4 KIPI_DISPATCH_TARGETS=)"
-  if printf '%s' "$out" | grep -q 'example.invalid'; then
+  if grep -q 'example.invalid' <<<"$out"; then
     bad "4c NEGATIVE: explicit empty must mean no overlay" "$out"
   else
     ok "4c NEGATIVE: explicit empty leaves the remote unpinned"

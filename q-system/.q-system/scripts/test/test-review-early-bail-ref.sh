@@ -105,7 +105,7 @@ NOW="$(command git -C "$REPO" rev-parse --verify --quiet "refs/remotes/pr/$PR" |
 eval "$(sed -n '/^assert_pr_ref_not_stale() {/,/^}/p' "$AGENT")"
 declare -f assert_pr_ref_not_stale >/dev/null 2>&1 || { echo "FAIL: could not extract assert_pr_ref_not_stale" >&2; exit 1; }
 REFUSAL="$( (assert_pr_ref_not_stale "$REPO" "$SHA2") 2>&1 )"; ARC=$?
-if [ "$ARC" -ne 0 ] && printf '%s' "$REFUSAL" | grep -q "FATAL: refs/remotes/pr/$PR is stale"; then
+if [ "$ARC" -ne 0 ] && grep -q "FATAL: refs/remotes/pr/$PR is stale" <<<"$REFUSAL"; then
   ok "that run then refuses loudly instead of reviewing the wrong commit"
 else
   bad "a stale ref after a mkdir bail did not refuse the run (rc $ARC)"

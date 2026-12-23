@@ -310,7 +310,7 @@ outf="$(FILL_MODE=all run_wrapper "$RF" "$WRAPPER")"
 [ "$(fill_runs "$outf")" = "3" ] && grep -q 'fill: 3 pass(es) this tick' "$RF/log" \
   && ok "T10a a tick runs one pass per rotation repo (3 of 3) and logs it" \
   || bad "T10a one pass per rotation repo" "runs: $(fill_runs "$outf"); out: $(printf '%s' "$outf" | tr '\n' '|')"
-printf '%s' "$outf" | grep -q 'file=set' \
+grep -q 'file=set' <<<"$outf" \
   && ok "T10b each pass is handed the verdict file" \
   || bad "T10b each pass is handed the verdict file" "$(printf '%s' "$outf" | tr '\n' '|')"
 [ "$(printf '%s\n' "$outf" | grep -o 'reserved=[0-9]*' | tr '\n' ' ')" = "reserved=0 reserved=1 reserved=2 " ] \

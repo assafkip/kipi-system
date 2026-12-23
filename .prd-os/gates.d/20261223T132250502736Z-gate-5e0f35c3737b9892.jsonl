@@ -1,0 +1,1 @@
+{"gate_id": "road-06-opencode-fence-df7ffc9d", "prd_id": "prd-one-road-2026-12-23", "issue_id": "road-06-opencode-fence", "command": "python3 -m pytest -q gates/opencode-bridge/test_install_bridge.py", "lifecycle": "regression", "registered_at": "2026-12-23T13:22:50Z", "protects": "The OpenCode safety plugin lives in the repository and the installed copy is checked against it"}

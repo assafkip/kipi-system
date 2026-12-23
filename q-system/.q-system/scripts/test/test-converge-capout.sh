@@ -438,12 +438,12 @@ echo "== every parked issue is listed in one place (ASK-1172) =="
 # is the one read that answers "what is parked right now", each row carrying the
 # command that clears it, so nobody has to reconstruct it from a log.
 LIST="$(python3 "$LEDGER" "$ATTEMPTS" list-capouts 2>&1)"; RC=$?
-[ "$RC" = "0" ] && printf '%s\n' "$LIST" | grep -q "^ASK-8731	" \
-  && printf '%s\n' "$LIST" | grep -q "^ASK-8712	" \
-  && printf '%s\n' "$LIST" | grep -q "clear-capout ASK-8731" \
+[ "$RC" = "0" ] && grep -q "^ASK-8731	" <<<"$LIST" \
+  && grep -q "^ASK-8712	" <<<"$LIST" \
+  && grep -q "clear-capout ASK-8731" <<<"$LIST" \
   && ok "list-capouts names every parked issue with its clearing command" \
   || bad "list-capouts (rc=$RC) missed a parked issue: $LIST"
-printf '%s\n' "$LIST" | grep -q "^ASK-8710	" \
+grep -q "^ASK-8710	" <<<"$LIST" \
   && bad "list-capouts listed ASK-8710, whose park was cleared" \
   || ok "a cleared issue is not listed"
 # rc AND stdout, because an unknown op also prints nothing on stdout: without the

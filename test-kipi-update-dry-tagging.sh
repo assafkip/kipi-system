@@ -63,7 +63,7 @@ else
   FAILURES=$((FAILURES + 1))
 fi
 
-if printf '%s' "$REAL_OUT" | grep -q '^DRY | '; then
+if grep -q '^DRY | ' <<<"$REAL_OUT"; then
   echo "  FAIL: a REAL run is being tagged; every log would claim to be a preview"
   FAILURES=$((FAILURES + 1))
 else
@@ -71,8 +71,8 @@ else
 fi
 
 if [ "$(printf '%s' "$REAL_OUT" | wc -l | tr -d ' ')" = "1" ] &&
-   printf '%s' "$REAL_OUT" | grep -q "status line" &&
-   printf '%s' "$REAL_OUT" | grep -q "piped line"; then
+   grep -q "status line" <<<"$REAL_OUT" &&
+   grep -q "piped line" <<<"$REAL_OUT"; then
   echo "  OK: a real run still emits both lines unchanged"
 else
   echo "  FAIL: real-mode output was altered"

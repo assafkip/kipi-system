@@ -110,9 +110,27 @@ review_unreviewed_pr 80 ASK-80 >/dev/null
 [ "$(grep -c . "$CALLS")" = "1" ] && ok "once that review is gone, the start is still available for the head" \
   || bad "the live-review skip spent the head's start"
 
+# 3e. The same, with a process table larger than any pipe buffer and the review near its top
+# (ASK-7854). Fed to grep through a pipe, that table read as "no review running": grep stops
+# at its match, the writer fails, and pipefail reports the failure. 3d met it only on a busy
+# machine. This stub makes it happen on every run.
+ps() { echo "bash pr-review-agent.sh 81 --issue ASK-81 --post"; head -c 400000 /dev/zero | tr '\0' 'x' | fold -w 200; }
+: > "$CALLS"; echo eeeeeeeeeeee5555 > "$WORK/head"
+review_unreviewed_pr 81 ASK-81 >/dev/null
+[ ! -s "$CALLS" ] && ok "a running review is seen in a process table larger than a pipe buffer" \
+  || bad "a second review started: the running one was lost in a large process table" "$(cat "$CALLS")"
+( ulimit -f 1; review_unreviewed_pr 81 ASK-81 >/dev/null 2>&1 )
+[ ! -s "$CALLS" ] && ok "with no room for a temp file the running review is still seen" \
+  || bad "a second review started when no temp file could be written" "$(cat "$CALLS")"
+: > "$CALLS"
+review_unreviewed_pr 82 ASK-82 >/dev/null
+[ "$(grep -c . "$CALLS")" = "1" ] && ok "a PR the large table does not name still gets its review" \
+  || bad "a large process table blocked a review nobody is running"
+unset -f ps
+
 # 4. The gate-20 branch runs it; the print-the-command line is gone.
 G20="$(awk '/if \[ "\$GATE" = "20" \]; then/ {on=1} on {print} on && /^    fi$/ {exit}' "$WORKER")"
-printf '%s' "$G20" | grep -q 'review_unreviewed_pr "\$EXISTING_PR" "\$ISSUE"' \
+grep -q 'review_unreviewed_pr "\$EXISTING_PR" "\$ISSUE"' <<<"$G20" \
   && ok "the gate-20 branch starts the review" || bad "gate 20 does not call review_unreviewed_pr" "$G20"
 grep -q -- '-- run: kipi review \$EXISTING_PR' "$WORKER" \
   && bad "the worker still prints the review command for nobody" || ok "the print-the-command skip is gone"

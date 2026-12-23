@@ -7,6 +7,13 @@ SCRIPT="$ROOT/kipi-update.sh"
 fail() { echo "FAIL: $1" >&2; exit 1; }
 G() { git -c user.email=t@t.t -c user.name=test -c commit.gpgsign=false "$@"; }
 
+# Every case's folder is made inside one folder, and the one trap removes that folder on
+# a pass and on a failure. Each run used to leave about 15 folders and 16 MB in the temp
+# dir (ASK-7854). This stays the file's ONLY EXIT trap: a second one replaces it.
+TOP="$(command mktemp -d)"
+mktemp() { command mktemp "$@" "$TOP/case.XXXXXX"; }
+trap 'chmod 755 "${I7:-$TOP}/projects/nested/locked" 2>/dev/null || true; rm -rf "$TOP"' EXIT
+
 WORK="$(mktemp -d)"; SK="$WORK/skel"; INST="$WORK/inst"
 
 # skeleton: git repo with committed q-system/ + a copy of the script + a registry
@@ -71,8 +78,8 @@ grep -q "skeleton content v2" "$INST/q-system/tracked.md" || fail "tracked file 
 # 2. --dry-run: itemized preview, NOT the file-count heuristic
 printf 'skeleton content v1 (old again)\n' > "$INST/q-system/tracked.md"
 DRY="$(bash "$SK/kipi-update.sh" --dry-run 2>&1)" || true
-echo "$DRY" | grep -q "skeleton files:" && fail "--dry still uses the file-count heuristic"
-echo "$DRY" | grep -qE "Changes vs skeleton|Up to date" || fail "--dry produced no itemized preview: $DRY"
+grep -q "skeleton files:" <<<"$DRY" && fail "--dry still uses the file-count heuristic"
+grep -qE "Changes vs skeleton|Up to date" <<<"$DRY" || fail "--dry produced no itemized preview: $DRY"
 
 echo "PASS: untracked gitignored file survives the sync; --dry is an itemized preview (no file-count heuristic)"
 
@@ -110,8 +117,8 @@ for d in "$A3" "$B3"; do
 done
 HB_BEFORE="$( cd "$B3" && G rev-parse HEAD )"
 
-bash "$SK3/kipi-update.sh" --only aaa >/dev/null 2>&1 || true
-grep -q "skeleton v2" "$A3/q-system/tracked.md" || fail "--only aaa did not update aaa"
+OUT3="$(bash "$SK3/kipi-update.sh" --only aaa 2>&1 || true)"
+grep -q "skeleton v2" "$A3/q-system/tracked.md" || fail "--only aaa did not update aaa: $OUT3"
 HB_AFTER="$( cd "$B3" && G rev-parse HEAD )"
 [ "$HB_BEFORE" = "$HB_AFTER" ] || fail "--only aaa also wrote to bbb"
 grep -q "old" "$B3/q-system/tracked.md" || fail "--only aaa changed bbb's content"
@@ -154,7 +161,7 @@ printf 'old\n' > "$I4/q-system/tracked.md"
 printf 'INSTANCE OWN METRICS\n' > "$I4/q-system/.q-system/data/metrics.db"   # untracked, local
 
 OUT4="$(bash "$SK4/kipi-update.sh" 2>&1 || true)"
-if echo "$OUT4" | grep -q "untracked WIP collides with skeleton path"; then
+if grep -q "untracked WIP collides with skeleton path" <<<"$OUT4"; then
   fail "instance-owned .q-system/data/ blocked the sync: $OUT4"
 fi
 grep -q "skeleton v2" "$I4/q-system/tracked.md" || fail "sync did not run: $OUT4"
@@ -201,7 +208,7 @@ printf 'new skeleton file\n' > "$I5/q-system/newthing.md"
 printf 'MY OWN WORK\n' > "$I5/q-system/tracked.md.local"
 
 OUT5="$(bash "$SK5/kipi-update.sh" 2>&1 || true)"
-if echo "$OUT5" | grep -q "collides with skeleton path: q-system/newthing.md"; then
+if grep -q "collides with skeleton path: q-system/newthing.md" <<<"$OUT5"; then
   fail "identical sync residue was read as untracked WIP: $OUT5"
 fi
 grep -q "skeleton v2" "$I5/q-system/tracked.md" || fail "re-run did not converge: $OUT5"
@@ -256,11 +263,11 @@ printf 'REAL INTERPRETER\n' > "$OUT6DIR/python3.12"
 ln -s "$OUT6DIR/python3.12" "$I6/plugins/kipi-core/kipi-mcp/.venv/bin/python"
 ( cd "$I6/plugins/kipi-core/kipi-mcp/.venv/bin" && ln -s python python3 )
 OUT6="$(bash "$SK6/kipi-update.sh" --dry-run --only venvinst 2>&1 || true)"
-echo "$OUT6" | grep -q "unsafe symlink" && \
+grep -q "unsafe symlink" <<<"$OUT6" && \
   fail "a virtualenv's file symlinks blocked dry-run modeling: $OUT6"
-echo "$OUT6" | grep -q "unsafe absolute symlink" && \
+grep -q "unsafe absolute symlink" <<<"$OUT6" && \
   fail "a virtualenv's absolute file symlink blocked dry-run modeling: $OUT6"
-echo "$OUT6" | grep -qE "Changes vs skeleton|Up to date|final state" || \
+grep -qE "Changes vs skeleton|Up to date|final state" <<<"$OUT6" || \
   fail "--dry-run produced no model for an instance with a venv: $OUT6"
 grep -q "REAL INTERPRETER" "$OUT6DIR/python3.12" || \
   fail "the dry run wrote THROUGH a file symlink and mutated a file outside the instance"
@@ -269,7 +276,7 @@ grep -q "REAL INTERPRETER" "$OUT6DIR/python3.12" || \
 # so a mkdir -p or a redirect under it materialises the path outside the model.
 ln -s "$OUT6DIR/never-created" "$I6/q-system/escapedangling"
 OUT6B="$(bash "$SK6/kipi-update.sh" --dry-run --only venvinst 2>&1 || true)"
-echo "$OUT6B" | grep -q "unsafe dangling symlink" || \
+grep -q "unsafe dangling symlink" <<<"$OUT6B" || \
   fail "an escaping DANGLING symlink was modeled instead of refused: $OUT6B"
 rm "$I6/q-system/escapedangling"
 
@@ -277,7 +284,7 @@ rm "$I6/q-system/escapedangling"
 mkdir -p "$OUT6DIR/realdir"
 ln -s "$OUT6DIR/realdir" "$I6/q-system/escapedir"
 OUT6C="$(bash "$SK6/kipi-update.sh" --dry-run --only venvinst 2>&1 || true)"
-echo "$OUT6C" | grep -q "unsafe directory symlink" || \
+grep -q "unsafe directory symlink" <<<"$OUT6C" || \
   fail "an escaping DIRECTORY symlink was modeled instead of refused: $OUT6C"
 echo "PASS: a venv's file symlinks model fine; escaping dangling and directory symlinks refuse"
 
@@ -307,11 +314,11 @@ PY
 }
 BEFORE6D="$(snapshot_out6)"
 OUT6D="$(bash "$SK6/kipi-update.sh" --dry-run --only venvinst 2>&1 || true)"
-echo "$OUT6D" | grep -q "unsafe" && \
+grep -q "unsafe" <<<"$OUT6D" && \
   fail "a gitignored escaping directory symlink blocked dry-run modeling: $OUT6D"
-echo "$OUT6D" | grep -qE "Changes vs skeleton|Up to date|final state" || \
+grep -qE "Changes vs skeleton|Up to date|final state" <<<"$OUT6D" || \
   fail "--dry-run produced no model for an instance with a gitignored escaping symlink: $OUT6D"
-echo "$OUT6D" | grep -q "left out 1 gitignored symlink" || \
+grep -q "left out 1 gitignored symlink" <<<"$OUT6D" || \
   fail "the dry run did not say it left the ignored symlink out of the model: $OUT6D"
 [ "$BEFORE6D" = "$(snapshot_out6)" ] || \
   fail "the dry run wrote into the target of a gitignored escaping symlink"
@@ -327,11 +334,11 @@ echo "$OUT6D" | grep -q "left out 1 gitignored symlink" || \
 ln -s "$OUT6DIR/clientrepo" "$I6/forced-link"
 ( cd "$I6" && G add -f forced-link && G commit -qm forced )
 OUT6D2="$(bash "$SK6/kipi-update.sh" --dry-run --only venvinst 2>&1 || true)"
-echo "$OUT6D2" | grep -q "unsafe" && \
+grep -q "unsafe" <<<"$OUT6D2" && \
   fail "a TRACKED escaping directory symlink still blocked dry-run modeling: $OUT6D2"
-echo "$OUT6D2" | grep -q "stood in for 1 tracked symlink" || \
+grep -q "stood in for 1 tracked symlink" <<<"$OUT6D2" || \
   fail "the dry run did not say it modeled the tracked symlink with a stand-in: $OUT6D2"
-echo "$OUT6D2" | grep -qE "Changes vs skeleton|Up to date|final state" || \
+grep -qE "Changes vs skeleton|Up to date|final state" <<<"$OUT6D2" || \
   fail "--dry-run produced no model for an instance with a tracked escaping symlink: $OUT6D2"
 [ "$BEFORE6D" = "$(snapshot_out6)" ] || fail "the dry run wrote into the tracked symlink's target"
 [ "$(readlink "$I6/forced-link")" = "$OUT6DIR/clientrepo" ] || \
@@ -349,7 +356,7 @@ ln -s "$OUT6DIR/trackedclaude" "$I6/.claude"
 ( cd "$I6" && G add -f .claude && G commit -qm tracked-claude )
 BEFORE6D2B="$(snapshot_out6)"
 OUT6D2B="$(bash "$SK6/kipi-update.sh" --dry-run --only venvinst 2>&1 || true)"
-echo "$OUT6D2B" | grep -q "stood in for 1 tracked symlink" || \
+grep -q "stood in for 1 tracked symlink" <<<"$OUT6D2B" || \
   fail "the dry run did not stand in for a tracked .claude symlink: $OUT6D2B"
 [ "$BEFORE6D2B" = "$(snapshot_out6)" ] || \
   fail "the dry run wrote through a tracked .claude symlink into the directory outside the instance"
@@ -367,7 +374,7 @@ printf 'vendor/original\n.claude\n' > "$I6/.gitignore"
 ln -s "$OUT6DIR/claudedir" "$I6/.claude"
 BEFORE6D3="$(snapshot_out6)"
 OUT6D3="$(bash "$SK6/kipi-update.sh" --dry-run --only venvinst 2>&1 || true)"
-echo "$OUT6D3" | grep -q "left out 2 gitignored symlink" || \
+grep -q "left out 2 gitignored symlink" <<<"$OUT6D3" || \
   fail "the dry run did not leave both ignored symlinks out of the model: $OUT6D3"
 [ "$BEFORE6D3" = "$(snapshot_out6)" ] || \
   fail "the dry run wrote through an ignored .claude symlink into the directory outside the instance"
@@ -421,17 +428,16 @@ printf 'NESTED INSTANCE WORK\n' > "$I7/projects/nested/q-system/tracked.md"
 # exits non-zero, so a model that still descends into nested repos fails to
 # build. Announcing the skip while copying anyway does not survive this.
 mkdir -p "$I7/projects/nested/locked" && chmod 000 "$I7/projects/nested/locked"
-trap 'chmod 755 "$I7/projects/nested/locked" 2>/dev/null || true' EXIT
 
 OUT7="$(bash "$SK7/kipi-update.sh" --dry-run --only parentinst 2>&1 || true)"
 # Open it as soon as the run that needs it shut is over, not only in the trap: a kill -9
 # skips the trap, and disk_janitor.py then met a folder it could not delete (ASK-7790).
 chmod 755 "$I7/projects/nested/locked"
-echo "$OUT7" | grep -q "could not create disposable dry-run model" && \
+grep -q "could not create disposable dry-run model" <<<"$OUT7" && \
   fail "the dry-run model descended into a nested repository and failed on it: $OUT7"
-echo "$OUT7" | grep -q "nested repositor" || \
+grep -q "nested repositor" <<<"$OUT7" || \
   fail "the dry-run model did not report skipping the nested repository: $OUT7"
-echo "$OUT7" | grep -qE "Changes vs skeleton|Up to date|final state" || \
+grep -qE "Changes vs skeleton|Up to date|final state" <<<"$OUT7" || \
   fail "--dry-run produced no model once nested repos were skipped: $OUT7"
 grep -q "NESTED INSTANCE WORK" "$I7/projects/nested/q-system/tracked.md" || \
   fail "the dry run mutated the nested repository"
@@ -486,11 +492,11 @@ printf '{}\n' > "$I8/.claude/settings.json"
 ( cd "$I8" && G init -q && G add -A && G commit -qm inst )
 
 OUT8="$(bash "$SK8/kipi-update.sh" --dry-run --only ghostinst 2>&1 || true)"
-echo "$OUT8" | grep -q "did not match any files" && \
+grep -q "did not match any files" <<<"$OUT8" && \
   fail "the stager staged a plugin the syncer never wrote: $OUT8"
-echo "$OUT8" | grep -q "config sync did not reach a complete committed state" && \
+grep -q "config sync did not reach a complete committed state" <<<"$OUT8" && \
   fail "a dangling skeleton plugin failed the config sync: $OUT8"
-echo "$OUT8" | grep -qE "Changes vs skeleton|Up to date|final state" || \
+grep -qE "Changes vs skeleton|Up to date|final state" <<<"$OUT8" || \
   fail "--dry-run produced no model with a dangling skeleton plugin: $OUT8"
 
 # and the real plugin next to it must still reach the instance
@@ -547,11 +553,11 @@ printf '*.bak\n' > "$I9/.gitignore"
 ( cd "$I9" && G init -q && G add -A && G commit -qm inst )
 
 OUT9="$(bash "$SK9/kipi-update.sh" --dry-run --only ignoreinst 2>&1 || true)"
-echo "$OUT9" | grep -q "ignored by one of your .gitignore" && \
+grep -q "ignored by one of your .gitignore" <<<"$OUT9" && \
   fail "an instance-ignored skeleton file aborted the config sync: $OUT9"
-echo "$OUT9" | grep -q "config sync did not reach a complete committed state" && \
+grep -q "config sync did not reach a complete committed state" <<<"$OUT9" && \
   fail "one ignored file failed the whole config sync: $OUT9"
-echo "$OUT9" | grep -qE "Changes vs skeleton|Up to date|final state" || \
+grep -qE "Changes vs skeleton|Up to date|final state" <<<"$OUT9" || \
   fail "--dry-run produced no model with an instance-ignored skeleton file: $OUT9"
 
 REAL9="$(bash "$SK9/kipi-update.sh" --only ignoreinst 2>&1 || true)"
@@ -607,11 +613,11 @@ G -C "$I10" ls-files -s -- tools/submod | grep -q '^160000' || \
   fail "fixture is wrong: tools/submod is not a gitlink"
 
 OUT10="$(bash "$SK10/kipi-update.sh" --dry-run --only submodinst 2>&1 || true)"
-echo "$OUT10" | grep -q "dirty working tree" && \
+grep -q "dirty working tree" <<<"$OUT10" && \
   fail "a TRACKED submodule was excluded from the model and read as deleted: $OUT10"
-echo "$OUT10" | grep -qE "Changes vs skeleton|Up to date|final state" || \
+grep -qE "Changes vs skeleton|Up to date|final state" <<<"$OUT10" || \
   fail "--dry-run produced no model for an instance with a submodule: $OUT10"
-echo "$OUT10" | grep -q "skipped 1 nested repositories" || \
+grep -q "skipped 1 nested repositories" <<<"$OUT10" || \
   fail "the UNTRACKED separate project should still be skipped, exactly one: $OUT10"
 echo "PASS: a tracked submodule stays in the model; an untracked nested project is still skipped"
 
@@ -657,15 +663,15 @@ printf 'child content\n' > "$I11/projects/child/q-system/tracked.md"
 ln -s "$WORK11/gone" "$I11/projects/child/q-system/deadlink.md"
 
 OUT11="$(bash "$SK11/kipi-update.sh" --dry-run --only parent11 2>&1 || true)"
-echo "$OUT11" | grep -q "unsafe" && \
+grep -q "unsafe" <<<"$OUT11" && \
   fail "a dead link inside a skipped nested repo blocked the parent: $OUT11"
-echo "$OUT11" | grep -qE "Changes vs skeleton|Up to date|final state" || \
+grep -qE "Changes vs skeleton|Up to date|final state" <<<"$OUT11" || \
   fail "--dry-run produced no model for a parent with a broken link in a child: $OUT11"
 
 # and a dead link in the instance's OWN tree must still refuse
 ln -s "$WORK11/gone" "$I11/q-system/deadlink.md"
 OUT11B="$(bash "$SK11/kipi-update.sh" --dry-run --only parent11 2>&1 || true)"
-echo "$OUT11B" | grep -q "unsafe dangling symlink" || \
+grep -q "unsafe dangling symlink" <<<"$OUT11B" || \
   fail "a dead link in the instance's own tree was modeled instead of refused: $OUT11B"
 echo "PASS: the symlink guard skips paths the model excludes, still refuses in the instance's own tree"
 
@@ -709,13 +715,13 @@ printf 'old\n' > "$I12/q-system/tracked.md"
 
 # control: the same instance models fine with no link at all
 OUT12A="$(bash "$SK12/kipi-update.sh" --dry-run --only gitlink 2>&1 || true)"
-echo "$OUT12A" | grep -qE "Changes vs skeleton|Up to date|final state" || \
+grep -qE "Changes vs skeleton|Up to date|final state" <<<"$OUT12A" || \
   fail "control instance did not model: $OUT12A"
 
 # the walk must still see, and refuse on, the instance's OWN .git
 ln -s "$WORK12/never-existed" "$I12/.git/dead-link"
 OUT12B="$(bash "$SK12/kipi-update.sh" --dry-run --only gitlink 2>&1 || true)"
-echo "$OUT12B" | grep -q "unsafe dangling symlink" || \
+grep -q "unsafe dangling symlink" <<<"$OUT12B" || \
   fail "a dangling symlink under the instance's own .git/ was modeled instead of refused -- the walk's projection has wrongly inherited the rsync's .git exclusion: $OUT12B"
 echo "PASS: the walk still vets the instance's own .git/ while the rsync projection excludes it"
 
@@ -792,7 +798,7 @@ fi
 # hook removed, so the ONLY thing that could still block run 2 is run 1's debris
 rm -f "$I13/.git/hooks/pre-commit"
 OUT13="$(bash "$SK13/kipi-update.sh" --only stuck 2>&1 || true)"
-echo "$OUT13" | grep -q "dirty working tree" && \
+grep -q "dirty working tree" <<<"$OUT13" && \
   fail "run 2 refused at the dirty-tree guard -- the instance is stuck: $OUT13"
 grep -q "skeleton content v2" "$I13/q-system/tracked.md" || \
   fail "run 2 did not converge after run 1 failed: $OUT13"
@@ -910,7 +916,7 @@ printf '{}\n' > "$I15/.claude/settings.json"
 # and not what this fixture is about.
 printf 'MY OWN UNFINISHED WORK\n' > "$I15/.claude/rules/shared.md"
 OUT15B="$(bash "$SK15/kipi-update.sh" --only resid 2>&1 || true)"
-echo "$OUT15B" | grep -q "untracked WIP collides with managed config" || \
+grep -q "untracked WIP collides with managed config" <<<"$OUT15B" || \
   fail "genuine untracked founder work under .claude/ was NOT protected: $OUT15B"
 
 # That run refused before writing, so the file is still untracked. Replace it
@@ -918,9 +924,9 @@ echo "$OUT15B" | grep -q "untracked WIP collides with managed config" || \
 # and the same run must now get through.
 cp "$SK15/.claude/rules/shared.md" "$I15/.claude/rules/shared.md"
 OUT15="$(bash "$SK15/kipi-update.sh" --only resid 2>&1 || true)"
-echo "$OUT15" | grep -q "untracked WIP collides with managed config" && \
+grep -q "untracked WIP collides with managed config" <<<"$OUT15" && \
   fail "identical config residue was read as founder WIP; an interrupted sync bricks the config path forever: $OUT15"
-echo "$OUT15" | grep -q "Config synced" || \
+grep -q "Config synced" <<<"$OUT15" || \
   fail "the config sync did not complete over its own identical residue: $OUT15"
 
 # And a DOT-named directory under plugins/ is not a plugin. `managed_plugin_names`
@@ -933,6 +939,6 @@ printf 'hidden\n' > "$SK15/plugins/.hidden/h.md"
 ( cd "$SK15" && G add -A -f && G commit -qm dotdir ) >/dev/null 2>&1
 printf 'incidental\n' > "$I15/plugins/.hidden/wip.md"
 OUT15C="$(bash "$SK15/kipi-update.sh" --only resid 2>&1 || true)"
-echo "$OUT15C" | grep -q "untracked WIP collides with managed config: plugins/.hidden" && \
+grep -q "untracked WIP collides with managed config: plugins/.hidden" <<<"$OUT15C" && \
   fail "refused over a dot-named plugin dir the sync never writes: $OUT15C"
 echo "PASS: differing config content is protected; identical residue and dot-named dirs are not"

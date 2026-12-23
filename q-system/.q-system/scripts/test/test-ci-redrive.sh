@@ -46,11 +46,11 @@ ok()  { printf '  PASS %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; FAIL=$((FAIL + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected [$3] got [$2]"; fi; }
 contains() {
-  if printf '%s' "$2" | grep -qF -- "$3"; then ok "$1"
+  if grep -qF -- "$3" <<<"$2"; then ok "$1"
   else bad "$1" "expected to find [$3] in [$2]"; fi
 }
 lacks() {
-  if printf '%s' "$2" | grep -qF -- "$3"; then bad "$1" "did NOT expect [$3] in [$2]"
+  if grep -qF -- "$3" <<<"$2"; then bad "$1" "did NOT expect [$3] in [$2]"
   else ok "$1"; fi
 }
 

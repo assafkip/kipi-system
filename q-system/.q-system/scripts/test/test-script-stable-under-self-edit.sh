@@ -334,7 +334,7 @@ while IFS='|' read -r base sp _why; do
   [ -n "$base" ] || continue
   if [ ! -f "$SCRIPTS_DIR/$base" ]; then
     bad "KNOWN_UNWRAPPED names $base ($sp) but that file does not exist -- stale entry granting silent coverage"
-  elif ! printf '%s\n' "$DRIVERS" | grep -q "/$base\$"; then
+  elif ! grep -q "/$base\$" <<<"$DRIVERS"; then
     bad "KNOWN_UNWRAPPED names $base ($sp) but discovery no longer reaches it -- either it stopped being long-running (drop the line) or the predicate regressed"
   else
     ok "$base ($sp) is a real file discovery still reaches"

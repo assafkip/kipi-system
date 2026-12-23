@@ -29,7 +29,7 @@ AFTER="$(git -C "$CO" rev-parse HEAD)"
 [ "$rc" -eq 0 ] || fail "hook exited $rc, it must never block a session start: $OUT"
 [ "$BEFORE" = "$AFTER" ] || fail "hook moved the checkout from $BEFORE to $AFTER; checkout-follow owns that move"
 [ ! -f "$CO/b.md" ] || fail "hook pulled origin's commit into the checkout"
-echo "$OUT" | grep -q "1 commit(s) behind origin" || fail "hook did not report the checkout as behind: $OUT"
+grep -q "1 commit(s) behind origin" <<<"$OUT" || fail "hook did not report the checkout as behind: $OUT"
 grep -q "wip" "$CO/a.md" || fail "hook touched the dirty tracked file"
 
 echo "PASS: behind and dirty checkout reported, HEAD unchanged, exit 0"

@@ -11,24 +11,24 @@ T="$(mktemp -d)"
 # 1. emphasis opener should FLAG and stay WARN (exit 0)
 printf 'Importantly, the gate holds.\n' > "$T/e1.md"
 OUT="$(python3 "$VL" "$T/e1.md" 2>&1)" && rc=0 || rc=$?
-echo "$OUT" | grep -q "emphasis-opener" || fail "sentence-initial 'Importantly,' not flagged: $OUT"
+grep -q "emphasis-opener" <<<"$OUT" || fail "sentence-initial 'Importantly,' not flagged: $OUT"
 [ "$rc" -eq 0 ] || fail "emphasis-opener exited $rc (must be 0 = WARN, not BLOCK): $OUT"
 
 # 2. emphasis opener should NOT flag mid-sentence
 printf 'This runs significantly faster, notably under load.\n' > "$T/e2.md"
 OUT="$(python3 "$VL" "$T/e2.md" 2>&1)" || true
-echo "$OUT" | grep -q "emphasis-opener" && fail "mid-sentence 'significantly/notably' wrongly flagged: $OUT" || true
+grep -q "emphasis-opener" <<<"$OUT" && fail "mid-sentence 'significantly/notably' wrongly flagged: $OUT" || true
 
 # 3. rhetorical Q-then-answer should FLAG and stay WARN (exit 0)
 printf 'The result? A cleaner pipeline.\n' > "$T/q1.md"
 OUT="$(python3 "$VL" "$T/q1.md" 2>&1)" && rc=0 || rc=$?
-echo "$OUT" | grep -q "rhetorical-qa" || fail "'The result? A cleaner pipeline.' not flagged: $OUT"
+grep -q "rhetorical-qa" <<<"$OUT" || fail "'The result? A cleaner pipeline.' not flagged: $OUT"
 [ "$rc" -eq 0 ] || fail "rhetorical-qa exited $rc (must be 0 = WARN, not BLOCK): $OUT"
 
 # 4. a real reader-directed question + substantive answer should NOT flag
 printf 'What do you think about gated workflows? I have run them on three projects now and the receipts changed how my team trusts the output.\n' > "$T/q2.md"
 OUT="$(python3 "$VL" "$T/q2.md" 2>&1)" || true
-echo "$OUT" | grep -q "rhetorical-qa" && fail "reader-directed question wrongly flagged: $OUT" || true
+grep -q "rhetorical-qa" <<<"$OUT" && fail "reader-directed question wrongly flagged: $OUT" || true
 
 # 5. WARN_RULES membership is unchanged except the two new names (no existing rule re-tiered)
 python3 - "$VL" <<'PY'

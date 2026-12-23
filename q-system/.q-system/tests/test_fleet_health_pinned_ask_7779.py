@@ -109,6 +109,7 @@ def test_a_pinned_copy_renders_and_heals_against_the_primary(tmp_path, monkeypat
         assert os.environ["LINEAR_BYPASS_LEDGER"] == str(primary / "q-system/output/linear-bypass.jsonl")
         monkeypatch.setattr(fh, "HEAL_APPLY", False)
         monkeypatch.setattr(fh, "plist_drift_findings", lambda: [])
+        monkeypatch.setattr(fh, "clamped_job_findings", lambda: [])   # reads the real job folder
         assert fh.detect_plist_drift(None) == []        # not render-root-is-a-worktree
     finally:
         os.environ.pop("KIPI_LINEAR_LEDGER", None)

@@ -150,6 +150,24 @@ jobs:
           gh api "repos/$REPO/pulls/$PR/commits" --paginate --jq '.[].commit.message' > pr-commits.tmp
           python3 q-system/.q-system/scripts/pr-closing-keyword-check.py --repo "$REPO" --pr "$PR" \
             --body-file pr-body.tmp --commits-file pr-commits.tmp
+      # ASK-7854: `echo "$X" | grep -q` under pipefail reads a true match as "not found"
+      # at random. No NEW line of that shape lands, and the baseline of the lines still
+      # left (files other open PRs held) may only shrink against the diff base.
+      - name: no new grep -q pipe under pipefail (ASK-7854)
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            # The merge base, not the tip: once main shrinks the baseline, the tip would
+            # call an older branch's untouched baseline "grown".
+            base="$(git merge-base "origin/$BASE_REF" HEAD)"
+          else
+            base="$PUSH_BEFORE"
+            git cat-file -e "${base}^{commit}" 2>/dev/null || base="HEAD^"
+          fi
+          python3 q-system/.q-system/scripts/pipefail-grep-lint.py --repo-root . --base "$base"
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
       # CONTRACT 2, RECOMPUTED FROM THE COMMITTED BYTES (ASK-1819). Local verify runs as the
       # agent's own OS user, and three forgeries reached a green there (ASK-1810 findings 1,
       # 2 and 7b): a downgraded verify_contract in the untracked state file, a check that
