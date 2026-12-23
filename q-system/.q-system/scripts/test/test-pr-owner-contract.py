@@ -226,6 +226,10 @@ promise("P59", "no day wait on a moved head: whatever the outcome, only the same
         '"refused" if outcome == "refused"', "was refused (", '{nxt}"), "refused"',
         "a PR head is restacked once per")
 
+promise("P60", "a same-repo kipi-sync/ carry waits for no 48h and no 12h, and a red one is never closed or reworked: one alert per head",
+        "no 48h age and no 12h quiet", "Red files one alert per head", "IS NEVER CLOSED HERE",
+        "plus one alert per head when", "Same repo only: a fork can name", "never closed here", "so the wait was a wait on nobody")
+
 EXEMPT = [
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
     ("select `sana` branches only", "history: what the 2026-11-08 audit found in other scripts"),
@@ -980,6 +984,14 @@ SYNC_ONLY[:] = []
 holds("P56", "a non-dispatch repo's feature PR is printed unowned and gets no write; its kipi-sync PR is decided",
       ("unowned o/s#2" in OUT["C56"], gh_writes(C56, OS, 2), "unowned o/s#3" in OUT["C56"],
        "o/s#3 (kipi-sync/main)" in OUT["C56"]), (True, [], False, True))
+
+REPOS.clear()
+fresh_state("C60")
+OB = repo("o/b", "b")
+add(OB, 5, "kipi-sync/main", title="chore: carry skeleton sync", verdict=CHANGES, createdAt=po.iso(NOW - 3600))
+rc, C60 = run_main("C60", ["--apply"], NOW)
+holds("P60", "a 1h old red carry gets no GitHub write and one alert",
+      (gh_writes(C60, OB, 5), "SYNC-RED o/b#5" in OUT["C60"], "alert filed on" in OUT["C60"]), ([], True, True))
 
 REPOS.clear()
 fresh_state("C13")
