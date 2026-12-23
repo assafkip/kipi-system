@@ -186,12 +186,15 @@ def any_ci_red(buckets: dict) -> bool:
 
     A record names only the checks red when the reviewer refused. A re-run can
     turn those green while another check is red on the same head, and that head
-    still must not be reviewed. The reviewer's own verdict slots are not CI
-    (ci-redrive's rule, imported not copied), so a REQUEST CHANGES status cannot
-    hold a recovered record open.
+    still must not be reviewed. The reviewer's own verdict slots and a required
+    review gate are not CI (ci-redrive's rules, imported not copied), so neither
+    a REQUEST CHANGES status nor p1-gate's P1 can hold a recovered record open.
     """
-    is_slot = _ci_redrive().is_reviewer_slot
-    return any(bucket in ("fail", "cancel") and not is_slot(name)
+    redrive = _ci_redrive()
+    is_slot = redrive.is_reviewer_slot
+    is_gate = redrive.is_review_gate
+    return any(bucket in ("fail", "cancel")
+               and not (is_slot(name) or is_gate(name))
                for name, bucket in buckets.items())
 
 
@@ -240,8 +243,8 @@ def read_live(path: str, head: str, repo: str, pr):
 
     Clearing needs the whole head to be clear, not only the checks the record
     happened to name: a re-run can move the red to another check, and that head
-    still must not be reviewed. The reviewer's own verdict slots are not CI, so
-    a REQUEST CHANGES status cannot hold a recovered record open.
+    still must not be reviewed. The reviewer's own verdict slots and a required
+    review gate are not CI, so neither can hold a recovered record open.
     """
     rec = read(path, head)
     if rec is None:

@@ -325,6 +325,58 @@ run redrive >/dev/null; MRC=$?
 REDRIVE="$REAL_REDRIVE"
 check "mutant killed: without the review-gate exclusion p1-gate IS offered" "$MRC" "0"
 
+CI_RED_UNDER_TEST="${CI_RED_UNDER_TEST:-$REPO_ROOT/q-system/.q-system/scripts/ci_red.py}"
+if CI_RED_UNDER_TEST="$CI_RED_UNDER_TEST" python3 - <<'PY'
+import importlib.util
+import os
+import sys
+
+spec = importlib.util.spec_from_file_location(
+    "ci_red_under_test", os.environ["CI_RED_UNDER_TEST"])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+failures = []
+
+
+def check(label, got, want):
+    if got != want:
+        failures.append("%s: expected %r got %r" % (label, want, got))
+
+
+check("a review gate alone is not red CI",
+      mod.any_ci_red({"validate": "pass", "p1-gate": "fail"}), False)
+check("a real build failure beside the gate is red",
+      mod.any_ci_red({"validate": "fail", "p1-gate": "fail"}), True)
+check("a check whose name merely contains the gate stays CI",
+      mod.any_ci_red({"p1-gate-extra": "fail"}), True)
+check("reviewer verdict slots are still not CI",
+      mod.any_ci_red({"kipi/reviewer-approved": "fail"}), False)
+
+rec = {"pr": 744, "checks": ["validate"], "check": "validate",
+       "first_error": "old build failure"}
+cleared = []
+mod.read = lambda path, head: dict(rec)
+mod.current_buckets = lambda repo, pr: {"validate": "pass", "p1-gate": "fail"}
+mod.clear = lambda path: cleared.append(path)
+check("read_live clears a stale record when only p1-gate is red",
+      mod.read_live("/tmp/ci-red-record", "head", "assafkip/chief", 744), None)
+check("the stale record is removed", cleared, ["/tmp/ci-red-record"])
+
+cleared = []
+mod.current_buckets = lambda repo, pr: {"validate": "fail", "p1-gate": "fail"}
+mod.clear = lambda path: cleared.append(path)
+check("read_live keeps the record while the build is red",
+      mod.read_live("/tmp/ci-red-record", "head", "assafkip/chief", 744), rec)
+check("a live red build clears nothing", cleared, [])
+
+if failures:
+    print("\n".join("  " + failure for failure in failures))
+    sys.exit(1)
+print("ci_red: the review gate is not CI at either reader")
+PY
+then ok "ci_red.any_ci_red and read_live apply the review-gate rule"; else bad "ci_red.any_ci_red and read_live apply the review-gate rule"; fi
+
 # A third-party commit status is still real CI. The exclusion is the reviewer's
 # own two slots, not the whole StatusContext half of the rollup.
 fresh_state legacy
