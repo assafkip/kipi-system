@@ -1214,7 +1214,11 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # The third ticket one refusal hits inside an hour lands here (ASK-7806). If main is
     # what is red, the ticket is held too, or it is the next pick once the halt ends.
     base_red_check
-    say "$ISSUE was NOT ATTEMPTED: the runner itself was unavailable, which is a condition of the machine and not of this issue. No attempt is charged; it stays retryable and will be picked up once the runner is back."
+    if [ -n "$BASE_RED" ]; then
+      say "$ISSUE is HELD: its commit was refused by a test that is red on main. No attempt is charged; step 0 lets it through when that test is green."
+    else
+      say "$ISSUE was NOT ATTEMPTED: the runner itself was unavailable, which is a condition of the machine and not of this issue. No attempt is charged; it stays retryable and will be picked up once the runner is back."
+    fi
     # NO PAGE FOR A MACHINE OUTAGE (PR #421 round 1, major). The worker already
     # paged once for the outage, under its shared claim; the exit-7 below filed
     # one "Sana could not open a PR" ticket per issue per tick for the same dead

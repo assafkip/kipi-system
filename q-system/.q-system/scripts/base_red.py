@@ -50,7 +50,12 @@ RECHECK_TIMEOUT_S = 240  # inside the dispatcher's pick; the slowest real pair t
 NEW, KNOWN, NOT_BASE_RED = 10, 0, 1
 
 FAILED = re.compile(r"^\s*FAILED (\S+\.py)((?:::.*?)?)(?: - .*)?$")
-SUITE = re.compile(r"^  pytest:(\S+)(?: \(\d+ selected\))? (ok|FAILED)\b")
+# verify.sh's say() line. It pads a short name to 28 columns, which the first samples, all long
+# names, did not show (PR #1482 round 3). A repo with no manifest prints bare "pytest" and
+# lands in "." below. test_base_red_reads_verify_ask_7814.py runs verify.sh to hold all of it.
+SUITE = re.compile(r"^  pytest:(\S+)(?: \(\d+ selected\))? +(ok|FAILED)\b")
+# A failure the replay would not cover: excusing the rest would excuse this one unseen.
+UNREAD = re.compile(r"^\s*ERROR \S+\.py(?:::.*)?(?: - .*)?$|^\s*\.\.\. and \d+ more failure lines \(capped\)$")
 LISTED = re.compile(r"^ {8}(\S*test_\S+\.py|\S+_test\.py)$")
 CHECK = re.compile(r"^🥊 ([A-Za-z0-9_.-]{1,40})[: (]")
 
@@ -104,20 +109,21 @@ def parse_refusal(text: str) -> list | None:
     """[{suite, failed: [node ids], listed: [files]}], or None when a check other than
     pytest refused, or no failing test is named."""
     checks = {m.group(1) for m in map(CHECK.match, text.splitlines()) if m}
-    if not checks or not checks <= {"pytest", "verify"}:
+    if not checks or not checks <= {"pytest", "verify"} or any(map(UNREAD.match, text.splitlines())):
         return None
     for line in text.splitlines():
         if line.startswith("verify.sh FAILED"):
             # ruff, "python syntax" and "json parse" carry no colon, so only the count is
             # dropped, never a word that is not one (PR #1482 second seat).
             names = re.sub(r"\(\d+ selected\)", " ", line.split(": ", 1)[-1]).split()
-            if not names or not all(n.startswith("pytest:") for n in names):
+            if not names or not all(n == "pytest" or n.startswith("pytest:") for n in names):
                 return None
     groups, listed, cur = {}, [], None
     for line in text.splitlines():
         s, l, f = SUITE.match(line), LISTED.match(line), FAILED.match(line)
         if s:
-            cur = groups.setdefault(s.group(1), {"suite": s.group(1), "failed": [], "listed": []}) \
+            name = s.group(1)  # a suite may be one file, which verify.sh runs from the repo root
+            cur = groups.setdefault(name, {"suite": "." if name.endswith(".py") else name, "failed": [], "listed": []}) \
                 if s.group(2) == "FAILED" else None
             if cur is not None:
                 cur["listed"] += [x for x in listed if x not in cur["listed"]]
@@ -198,21 +204,24 @@ def run_files(repo, tree: Path, suite: str, files: list, timeout: int = REPLAY_T
     return got if (p.returncode == 1) == bool(got) else None
 
 
-def red_on_main(repo, group: dict) -> tuple[bool, list]:
-    """(every failing test failed twice on clean main, the files that show it)."""
+def red_on_main(repo, group: dict) -> tuple[bool | None, list]:
+    """(every failing test failed twice on clean main, the files that show it). None = no
+    replay could be read, which says nothing about main or about the build."""
     want = set(group["failed"])
     alone = list(dict.fromkeys(n.split("::", 1)[0] for n in group["failed"]))
     with clean_tree(repo) as tree:
         if tree is None:
-            return False, []
+            return None, []
+        read_one = False
         for files in (alone, list(dict.fromkeys(group["listed"] + alone))):
             first = run_files(repo, tree, group["suite"], files)
+            read_one = read_one or first is not None
             if first is not None and want <= first:
                 again = run_files(repo, tree, group["suite"], files)
-                return (again is not None and want <= again), files
+                return (None if again is None else want <= again), files
             if set(files) == set(alone) and not group["listed"]:
                 break
-    return False, []
+    return (False if read_one else None), []
 
 
 def refusal(issue: str, repo: str, text: str, now: float | None = None) -> tuple[int, str]:
@@ -229,6 +238,8 @@ def refusal(issue: str, repo: str, text: str, now: float | None = None) -> tuple
         if paths & changed:
             return NOT_BASE_RED, f"{issue}: base check: the build edits the failing test file ({sorted(paths & changed)[0]}); charged as before"
         ok, files = red_on_main(repo, g)
+        if ok is None:
+            return NOT_BASE_RED, f"{issue}: base check: {g['failed'][0]} could not be replayed on clean main; charged as before"
         if not ok:
             return NOT_BASE_RED, f"{issue}: base check: {g['failed'][0]} is not red on clean main; the refusal is this build's"
         name = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir") or repo).parent

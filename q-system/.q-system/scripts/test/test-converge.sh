@@ -781,6 +781,22 @@ sys.exit(m.budget_class(open(sys.argv[2]).read()) != "exempt")' "$ROOT/q-system/
     || fail "ASK-7814: the red-test alert would be digested over the queue line: $(cat "$FAKE_PAGES")"
   ok "ASK-7814: $iss_ refused by $BR_TEST -> [$cls_], attempts $want_count, pages $want_pages"
 done
+# The same refusal on the third ticket in an hour comes back as an env halt (ASK-7806). A held
+# ticket is not waiting for the runner, so the line must not say it is (PR #1482 round 3).
+export ISSUE_UNDER_TEST="ASK-T8144" BR_TEST="test_red"
+sed '$d' "$WORK/bin/baseredworker" > "$WORK/bin/basehaltworker"
+echo 'python3 "$REAL_LEDGER" "$KIPI_STATE_DIR/linear-worker-attempts.json" claim-flag "$ISSUE" env_halt' >> "$WORK/bin/basehaltworker"
+chmod +x "$WORK/bin/basehaltworker"
+printf '{}' > "$ATT"; : > "$FAKE_PAGES"; echo "" > "$FAKE_PR_FILE"; echo "0" > "$FAKE_ROUND_FILE"
+set +e
+KIPI_CONVERGE_WORKER="$WORK/bin/basehaltworker" KIPI_NOTIFY="$WORK/bin/pagesink" KIPI_TARGET_REPO="$BR/repo" \
+  KIPI_VERIFY_PYTHON="$(command -v python3)" bash "$CONV" --issue ASK-T8144 --max-rounds 4 >"$WORK/out" 2>&1
+RC=$?
+set -e
+[ "$RC" = "9" ] || fail "ASK-7814 (halt): want exit 9, got rc=$RC: $(cat "$WORK/out")"
+grep -qF "ASK-T8144 is HELD" "$WORK/out" || fail "ASK-7814 (halt): the held ticket is not called held: $(cat "$WORK/out")"
+if grep -qF "once the runner is back" "$WORK/out"; then fail "ASK-7814 (halt): a held ticket is said to wait for the runner"; fi
+ok "ASK-7814: a base-red refusal behind an env halt is called held, not waiting for the runner"
 unset REAL_LEDGER ISSUE_UNDER_TEST FAKE_PAGES REAL_LIB BR_REPO BR_TEST
 
 # --- wiring ------------------------------------------------------------------
