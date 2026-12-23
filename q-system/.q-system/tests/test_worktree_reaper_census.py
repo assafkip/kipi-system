@@ -421,6 +421,18 @@ def test_a_clone_inside_an_ignored_folder_keeps_the_tree(salv):
     assert wt.exists() and mod.INNER_REPO in out["kept"][real(wt)]
 
 
+def test_a_damaged_link_inside_keeps_the_tree_and_the_line_names_the_link(salv):
+    # It once read "the inner tree goes first", and there was no inner tree to go.
+    _ignore(salv, "scratch/")
+    wt = salv.make("done", merged=True)
+    (wt / "scratch").mkdir()
+    link = _clone(salv, wt / "scratch" / "clone") / ".git" / "worktrees" / "gone" / "gitdir"
+    link.parent.mkdir(parents=True)
+    link.write_bytes(b"\0\0 not a path\n")
+    why = _run(salv)["kept"][real(wt)]
+    assert wt.exists() and "worktrees/gone" in why and "goes first" not in why, why
+
+
 def test_commits_made_after_the_merge_are_bundled_before_the_tree_goes(salv):
     # A PR matched by branch name says merged. It says nothing about later commits.
     wt = salv.make("feat")

@@ -1205,6 +1205,17 @@ def _walk(wt: str) -> dict:
     return seen
 
 
+def _git_files(gitdir: str) -> dict:
+    """{path: its stat} of the tree's own git folder. Not entries(): that one refuses a
+    git folder whose worktree is outside it, which is what each of these is."""
+    found = {}
+    for root, _, files in os.walk(gitdir):
+        for path in (os.path.join(root, name) for name in files):
+            st = os.lstat(path)
+            found[path] = (st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    return found
+
+
 class Proof:
     """What was proven about one tree, to compare with it again just before it goes.
     `wait` None is --salvage-only, where the tree stays."""
@@ -1212,7 +1223,7 @@ class Proof:
     def __init__(self, wt: str, repo: Repo, now: float, wait: float | None):
         self.gitdir, self.head = _git_bytes(
             wt, "rev-parse", "--absolute-git-dir", "HEAD").decode().splitlines()[:2]
-        self.git_seen = _ask("entries", self.gitdir)
+        self.git_seen = _git_files(self.gitdir)
         self.seen = _walk(wt)
         if wait is not None:
             _wait(self.gitdir, self.seen, now, wait)
@@ -1237,11 +1248,12 @@ class Proof:
             raise Keep(COMMIT_LOOKUP_FAILED)
 
     def still_true(self, wt: str) -> None:
-        for top, seen in ((wt, self.seen), (self.gitdir, self.git_seen)):
-            try:
-                _ask("check_unchanged", top, seen, own_tree=True)
-            except Keep:
-                raise Keep(CHANGED) from None
+        try:
+            _ask("check_unchanged", wt, self.seen, own_tree=True)
+        except Keep:
+            raise Keep(CHANGED) from None
+        if _git_files(self.gitdir) != self.git_seen:
+            raise Keep(CHANGED)
 
 
 def _place(wt: str, cfg: dict, nbytes: float, make: bool = False) -> str:
