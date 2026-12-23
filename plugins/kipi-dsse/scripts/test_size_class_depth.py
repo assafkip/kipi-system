@@ -121,12 +121,12 @@ def test_an_s_diff_verifies_with_two_repeats(tmp_path):
     assert (rep["n"], rep["size_class"], rep["repeat_min"]) == (2, "S", 2), rep
 
 
-def test_an_l_diff_keeps_ten_repeats_and_a_minimum_of_five(tmp_path):
+def test_an_l_diff_repeats_five_times_and_needs_five(tmp_path):
     repo = _sized_repo(tmp_path, {"scripts/big.py": BIG_FILE})
     r = _issue(repo, "verify")
     assert r.returncode == 0, r.stdout + r.stderr
     rep = _state(repo)["verified_green"]["repeats"]
-    assert (rep["n"], rep["size_class"], rep["repeat_min"]) == (10, "L", 5), rep
+    assert (rep["n"], rep["size_class"], rep["repeat_min"]) == (5, "L", 5), rep
 
 
 @pytest.mark.parametrize("change,ok", [({"scripts/tool.py": SMALL_EDIT}, True),
@@ -209,7 +209,7 @@ def test_an_s_review_does_not_close_a_change_that_grew_to_l(tmp_path):
     repo = _sized_repo(tmp_path, {"scripts/tool.py": SMALL_EDIT})
     _close_ready(repo)
     _commit(repo, {"scripts/big.py": BIG_FILE})
-    assert _issue(repo, "verify").returncode == 0           # re-verified at L: 10 repeats
+    assert _issue(repo, "verify").returncode == 0           # re-verified at L: 5 repeats
     r = _issue(repo, "close")
     assert r.returncode == 2, r.stdout + r.stderr
     assert "size class L" in r.stderr and "adversarial" in r.stderr

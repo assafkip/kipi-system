@@ -1651,6 +1651,19 @@ class ProofRuns(unittest.TestCase):
             _seen, save, names = module.prove_named(ctx, d)
         self.assertEqual((save, set(names.values())), ({}, {"pack"}))
 
+    def test_a_folder_that_is_all_held_logs_its_contents_and_a_saved_one_does_not(self):
+        make_fleet(self.e.home, {"held.txt": b"held words"})
+        held = self.folder("ask7790-all-held", {"mine/copy.txt": b"held words"})
+        saved = self.folder("ask7790-one-new", {"new.txt": b"new words"})
+        rc, out = self.main(_load("janitor_held_contents", SCRIPT))
+        self.assertEqual(rc, 0, out)
+        recs = [json.loads(line) for line in log_text(self.e.home).splitlines()]
+        got = {d: [r["action"] for r in recs if r.get("path") == d and r["action"] in
+                   ("contents", "saved", "delete")] for d in (held, saved)}
+        self.assertEqual(got, {held: ["contents", "delete"], saved: ["saved", "delete"]})
+        rec = [r for r in recs if r.get("path") == held and r["action"] == "contents"][0]
+        self.assertEqual((rec["files"], rec["names"]), (1, ["mine/copy.txt"]))
+
     def test_names_mark_a_rebuilt_pyc(self):
         d = self.folder("ask7790-names-rebuilt", {"pkg/mod.py": b"source"})
         cache = os.path.join(d, "pkg", "__pycache__")

@@ -1670,6 +1670,30 @@ def check_unchanged(ctx, top, seen, own_tree=False):
         raise Kept("skip-changed", "the folder changed after it was proven")
 
 
+CONTENTS_NAMES = 20
+
+
+def log_contents(ctx, rule, top):
+    """One line, before the delete, that says what a folder with no save held.
+
+    On 2026-12-23 two runs deleted 196 folders and the log had only path, size and
+    age, so for 12 of them nobody could say what they were (ASK-7790). Names only.
+    None from a folder with a secret file, or with a part that cannot be read, where a
+    secret may be."""
+    count, names, git, secret, shut = 0, [], False, False, []
+    for root, dirs, files in os.walk(top, followlinks=False, onerror=shut.append):
+        dirs.sort()
+        git = git or is_git_here(dirs, files)
+        secret = secret or any(is_secret(n) for n in dirs + files)
+        count += len(files)
+        for n in sorted(files)[:CONTENTS_NAMES - len(names)]:
+            names.append(os.path.relpath(os.path.join(root, n), top))
+    more = {"files": count, "git": git, "secret": secret, "unread": len(shut)}
+    if not secret and not shut:
+        more["names"] = names
+    ctx.log(rule.name, top, "contents", **more)
+
+
 def delete_proven(top, seen):
     """Unlink the proven entries, checking each one again, then rmdir folders.
 
@@ -1703,6 +1727,8 @@ def save_and_delete(ctx, rule, top, seen, save, names=None):
     final = save_proven(ctx, top, seen, save, names=names)
     if final is not None:
         ctx.log(rule.name, top, "saved", reason=final)
+    else:
+        log_contents(ctx, rule, top)
     # A session can have ended at prove() time and come back while the tar was
     # written. Re-read liveness before the gate decides.
     ctx._sessions = False
@@ -1907,7 +1933,7 @@ def _path_key(path):
 #   delete_proven
 # These names take only Proof and never depend on Rule, ctx.bump, ctx._sessions
 # or any other Ctx-only attribute.
-def _noop_log(rule, path, action, nbytes=0, reason="", tag=""):
+def _noop_log(rule, path, action, nbytes=0, reason="", tag="", **more):
     pass
 
 
@@ -2092,13 +2118,14 @@ class Ctx(Proof):
         self.pr_cache[key] = state
         return state
 
-    def log(self, rule, path, action, nbytes=0, reason="", tag=""):
+    def log(self, rule, path, action, nbytes=0, reason="", tag="", **more):
         rec = {"ts": _iso(time.time()), "run": self.run_id, "mode": self.mode,
                "rule": rule, "path": path, "action": action, "bytes": nbytes}
         if reason:
             rec["reason"] = reason
         if tag:
             rec["tag"] = tag
+        rec.update(more)
         _append_json(self.log_path, rec)
 
 
@@ -2452,6 +2479,7 @@ def consider(ctx, rule, parent, path):
     elif is_dir:
         if rule.unlock is True:
             _unlock_tree(path)
+        log_contents(ctx, rule, path)
         shutil.rmtree(path, onerror=onerror)
     else:
         try:

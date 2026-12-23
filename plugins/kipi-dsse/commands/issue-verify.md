@@ -34,8 +34,16 @@ Verify the active DSSE issue. Execute in order:
    - `defined_vs_ran`: test functions in each named Python test file, from the
      AST, against the runner's own count; hidden tests are refused;
    - `repeats`: the checks rerun inside a 20-minute budget as many times as
-     the diff's size class earns (S: 2, refused below 2; M and L: up to 10,
-     refused below 5), and refused on any red run.
+     the diff's size class earns (S: 2; M and L: 5), and refused on any red run or
+     when the budget has no room for that many. An issue loaded since ASK-3829
+     repeats only the checks that run a test file of its own; a neighbour's test
+     runs once. A shell test's PASS, ok and FAIL lines are counted, and a run
+     that prints none is refused.
+   - `break` (a spec with a `work_order` line, ASK-3829): `made: <mutant>` when a
+     recorded run shows a test failing on broken code, `none: ...` when the change
+     holds no code, else verify refuses. `issue_runner.py mutant without-the-change
+     --revert-change` makes one with no typing: it takes the committed change
+     away, runs the checks and puts it back.
    - `mutants` (ASK-2768): each mutant run recorded for this issue, judged
      against verify's own clean run. `caught` names the tests that failed only
      under the mutant; a test failing in both runs is not counted. A `silent`

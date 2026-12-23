@@ -85,6 +85,12 @@ Close the active DSSE issue. Execute in order:
    `allowed_files`, it ran after the issue was loaded, and no other issue's close row
    already holds it. A missing `exit_code` does not skip the crash check.
 
+   If the spec has a `run_step`, `close` also needs the `ran` receipt (ASK-3829), so it runs
+   after the merge. `issue_runner.py run-step --pr <n> --repo <owner/name> --checkout <path>`
+   runs the declared command in the deployed checkout. It refuses unless the PR merged this
+   issue's commit and the checkout holds that merge with nothing edited on top. BUILT is the
+   merge; RUN is this receipt.
+
    `close` re-runs the gate as a final check (receipts present + zero in-scope pending findings + no invalid dispositions), flips `status: closed` in the spec, and clears the state file. Do not edit the spec or state file manually to bypass it.
 
 6. Produce a final report for the founder:

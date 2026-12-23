@@ -24,6 +24,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "disk_janitor.py")
@@ -1760,6 +1761,67 @@ class LockedAndGitLeftovers(unittest.TestCase):
         age(d, 30)
         rc, _ = self.run_low(ahead_h=30, argv=("--apply", "--rules", "tmp-mkdtemp"))
         self.assertEqual(rc, 0)
+
+    def contents(self, path):
+        """The "contents" lines for `path`, and whether each came before its delete."""
+        recs = [json.loads(line) for line in self.log_lines()]
+        mine = [r["action"] for r in recs if r.get("path") == path]
+        if "delete" in mine and "contents" in mine:
+            self.assertLess(mine.index("contents"), mine.index("delete"))
+        return [r for r in recs if r.get("path") == path and r["action"] == "contents"]
+
+    def log_lines(self):
+        with open(os.path.join(self.e.home, ".config", "kipi", "disk-janitor.log")) as fh:
+            return fh.read().splitlines()
+
+    def test_a_delete_with_no_save_says_what_the_folder_held(self):
+        for rule, name in (("tmp-mkdtemp", "tmpheld0001"), ("tmp-mktemp-shell", "tmp.Held123456")):
+            with self.subTest(rule=rule):
+                d = os.path.join(self.e.T, name)
+                os.makedirs(os.path.join(d, "sub"))
+                for i in range(24):
+                    with open(os.path.join(d, "sub", "f%02d.txt" % i), "w") as fh:
+                        fh.write("private words")
+                with open(os.path.join(d, "top.py"), "w") as fh:
+                    fh.write("x")
+                age(d, 24 * 8)
+                self.run_low(argv=("--apply", "--rules", rule))
+                self.assertFalse(os.path.exists(d))
+                (rec,) = self.contents(d)
+                self.assertEqual((rec["files"], rec["git"], rec["secret"], rec["unread"]),
+                                 (25, False, False, 0))
+                self.assertEqual(rec["names"], ["top.py"] + ["sub/f%02d.txt" % i for i in range(19)])
+                self.assertNotIn("private words", "\n".join(self.log_lines()))
+
+    def test_no_name_is_logged_from_a_folder_with_a_secret_file(self):
+        d = os.path.join(self.e.T, "tmpsecret01")
+        os.makedirs(os.path.join(d, "deep"))
+        for rel in ("client-list.txt", os.path.join("deep", ".env.local")):
+            with open(os.path.join(d, rel), "w") as fh:
+                fh.write("x")
+        age(d, 24 * 8)
+        self.run_low(argv=("--apply", "--rules", "tmp-mkdtemp"))
+        self.assertFalse(os.path.exists(d))
+        (rec,) = self.contents(d)
+        self.assertEqual((rec["files"], rec["secret"]), (2, True))
+        self.assertNotIn("names", rec)
+        self.assertNotIn("client-list", "\n".join(self.log_lines()))
+
+    def test_a_held_clone_that_needs_no_save_says_it_held_git(self):
+        d = self.pushed_clone(os.path.join(self.e.T, "tmpheldgit1"))
+        seen = []
+        module = _load("janitor_contents", SCRIPT)
+        fake = SimpleNamespace(log=lambda *a, **k: seen.append((a, k)))
+        module.log_contents(fake, SimpleNamespace(name="r"), d)
+        self.assertTrue(seen[0][1]["git"])
+        # A folder that cannot be listed may hold a secret, so no name is given.
+        shut = os.path.join(d, "shut")
+        os.makedirs(shut)
+        os.chmod(shut, 0)
+        self.addCleanup(os.chmod, shut, 0o700)
+        module.log_contents(fake, SimpleNamespace(name="r"), d)
+        self.assertEqual(seen[1][1]["unread"], 1)
+        self.assertNotIn("names", seen[1][1])
 
     def test_a_file_that_cannot_be_read_is_named_in_the_summary(self):
         d = os.path.join(self.e.T, "tmpshutfile")
