@@ -303,7 +303,9 @@ def read_worker_outcomes(path: pathlib.Path | None, now: datetime) -> dict:
     if not path:
         return out
     try:
-        lines = pathlib.Path(path).read_text(errors="replace").splitlines()
+        # One line in memory at a time: read whole, a 191 MB log peaked at 1.9 GB and
+        # pushed the Mac into swap (ASK-7562). open() runs here, so a missing file raises here.
+        lines = (l for raw in open(path, errors="replace") for l in raw.splitlines())
     except OSError:
         return out
     cutoff = now - timedelta(hours=CONSUMER_WINDOW_H)
