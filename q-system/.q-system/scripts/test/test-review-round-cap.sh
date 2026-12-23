@@ -69,6 +69,10 @@ cat > "$STUB/gh" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$GH_LOG"
 case "\$*" in
+  *"pr view 3 "*"headRefName,title"*) printf '%s\t%s\n' "sana/ask-33-seat" "ASK-33 seat work" ;;
+  *"pr view 4 "*"headRefName,title"*) printf '%s\t%s\n' "sana/ask-44-seat" "ASK-44 seat work" ;;
+  *"pr view 3 "*"headRefName,state,title"*) printf '%s\tOPEN\t%s\n' "sana/ask-33-seat" "ASK-33 seat work" ;;
+  *"pr view 4 "*"headRefName,state,title"*) printf '%s\tOPEN\t%s\n' "sana/ask-44-seat" "ASK-44 seat work" ;;
   *"pr view"*"headRefName,title"*) printf '%s\t%s\n' "sana/ask-9-work" "ASK-9 the work" ;;
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "$SHA" "a PR title" ;;
   *"pr diff"*)              echo "diff --git a/FILE.txt b/FILE.txt" ;;
@@ -280,5 +284,66 @@ before="$(calls)"; sleep 1
 run_reviewer "$WORK/r9.out" --post
 [ "$(calls)" = "$before" ] || fail "the raise was good for more than one round"
 ok "a ladder raise (file plus ladder-log row) allows exactly one more round; a bare file allows none"
+
+# ASK-7844: a no-tools seat's rounds do not spend the cap. The old rows have no
+# seat, so the failed-seat files beside each review are the only evidence.
+. "$SRC_DIR/repo-slug-lib.sh"
+seed_seat_rounds() {  # <pr> <issue> <branch> <with-codex-failed-files>
+  local pr="$1" issue="$2" branch="$3" with_failed="$4" n f
+  for n in 1 2 3 4; do
+    f="$PRD_DIR/$(review_md_name "$SLUGKEY" "$pr" "20200101-00000$n")"
+    cat > "$f" <<REVIEW
+VERDICT: REQUEST CHANGES
+FINDINGS:
+severity|file|line|what
+major|FILE.txt|1|synthetic PR $pr finding $n
+END FINDINGS
+REVIEW
+    if [ "$with_failed" = 1 ]; then
+      : > "$f.codex-primary-failed"
+      : > "$f.codex-secondary-failed"
+    fi
+    printf '{"slug":"%s","pr":%s,"issue":"%s","branch":"%s","review":"%s","head":"%s"}\n' \
+      "$SLUGKEY" "$pr" "$issue" "$branch" "$(basename "$f")" "$SHA" \
+      >> "$PRD_DIR/.work-rounds.jsonl"
+  done
+}
+
+seed_seat_rounds 3 ASK-33 sana/ask-33-seat 1
+before="$(calls)"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 3 --engine claude --full --post ) >"$WORK/seat3.out" 2>&1
+echo $? > "$WORK/seat3.out.rc"
+[ "$(cat "$WORK/seat3.out.rc")" = 0 ] || fail "PR 3 with four Kimi rounds did not run: $(tail -20 "$WORK/seat3.out")"
+[ "$(calls)" = "$((before + 1))" ] \
+  || fail "PR 3 with four Kimi rounds made $(( $(calls) - before )) model calls, expected 1"
+ok "PR 3: four no-tools rounds do not reach the cap, so the model runs once"
+
+_seat="$(python3 - "$PRD_DIR/.work-rounds.jsonl" <<'PY'
+import json, sys
+rows = []
+for line in open(sys.argv[1]):
+    try:
+        row = json.loads(line)
+    except ValueError:
+        continue
+    if isinstance(row, dict) and row.get("pr") == 3:
+        rows.append(row)
+print((rows[-1].get("seat") or "") if rows else "")
+PY
+)"
+[ -n "$_seat" ] || fail "PR 3's new work-round row has no seat"
+ok "PR 3: the new work-round row carries its seat"
+
+seed_seat_rounds 4 ASK-44 sana/ask-44-seat 0
+before="$(calls)"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 4 --engine claude --full --post ) >"$WORK/seat4.out" 2>&1
+echo $? > "$WORK/seat4.out.rc"
+[ "$(cat "$WORK/seat4.out.rc")" = 0 ] || fail "PR 4 control did not reach the cap path: $(tail -20 "$WORK/seat4.out")"
+[ "$(calls)" = "$before" ] || fail "PR 4 with four unnamed-seat rounds called the model past the cap"
+grep -q 'review cap reached (3)' "$WORK/seat4.out" \
+  || fail "PR 4 made no model call but not because its four counted rounds reached the cap: $(tail -20 "$WORK/seat4.out")"
+ok "PR 4 control: four rows with no seat and no failed files count, so the cap makes 0 model calls"
 
 echo "PASS ($PASS checks) test-review-round-cap.sh"

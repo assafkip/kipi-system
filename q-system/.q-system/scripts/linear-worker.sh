@@ -3115,8 +3115,14 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   # reviewer counts with a glob, which follows a symlinked reviews dir, and plain
   # BSD find does not descend one: the first live dry run (state dir linking
   # pr-reviews) read #543 as 0 rounds instead of 3 and picked a capped PR.
+  local _counts
   while IFS= read -r f; do
-    [ -n "$f" ] && review_is_usable "$f" && rounds=$((rounds + 1))
+    [ -n "$f" ] || continue
+    review_is_usable "$f" || continue
+    # The reviewer's per-PR loop asks the same verb, and the larger of the two
+    # counts wins. Only a printed 0 drops the round; a failed python call counts.
+    _counts="$(python3 "$SCRIPT_DIR/review-rounds.py" counts --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" --review "$f" 2>/dev/null)"
+    [ "$_counts" = "0" ] || rounds=$((rounds + 1))
   done < <(find -H "$REVIEWS_DIR" -maxdepth 1 -type f -name "$(review_md_name_glob "$TARGET_SLUG" "$pr")" 2>/dev/null)
   # THE REVIEWER'S COUNT IS KEYED BY THE WORK (ASK-6627, PR #1225 round 1): a successor PR for the
   # same issue or branch inherits the rounds, so the per-PR count above read 0 for it, the PR

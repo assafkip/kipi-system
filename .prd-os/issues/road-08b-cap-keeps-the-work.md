@@ -1,7 +1,7 @@
 ---
 id: road-08b-cap-keeps-the-work
 title: The review cap never closes a branch that holds work, and a false finding has an exit
-status: open
+status: in-progress
 priority: p1
 parent_prd: prd-one-road-2026-12-23
 allowed_files:
