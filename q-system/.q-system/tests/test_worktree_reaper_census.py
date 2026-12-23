@@ -12,8 +12,10 @@ Every case builds real git repos under tmp_path. No live tree is read.
 import json
 import os
 import plistlib
+import re
 import subprocess
 import sys
+import tarfile
 import time
 
 import pytest
@@ -237,24 +239,15 @@ def test_a_run_with_nothing_to_do_is_green(env, monkeypatch):
     assert _main(env, monkeypatch) == 0
 
 
-def test_a_tar_another_run_made_is_never_deleted(salv, monkeypatch):
-    """Both runs find no tar, then the other one finishes first."""
+def test_two_reapers_never_save_one_tree_at_once(salv):
+    """launchd and kipi-dispatch.sh both run this. They share one archive name."""
     wt = salv.make("done", merged=True)
     (wt / "only.txt").write_text("x")
-    made = []
-
-    def other_run_first(tree, paths, tar):
-        with open(tar, "wb") as fh:
-            fh.write(b"the other run's save")
-        made.append(tar)
-        return tar_files(tree, paths, tar)
-
-    tar_files = mod._tar_files
-    monkeypatch.setattr(mod, "_tar_files", other_run_first)
-    got, why = mod.save_unshown(real(wt), ["only.txt"], salv.cfg, "s")
-    assert got is None and "exists already" in why
-    with open(made[0], "rb") as fh:
-        assert fh.read() == b"the other run's save"
+    fd = mod._sole(git(wt, "rev-parse", "--absolute-git-dir"))
+    out = _run(salv)
+    assert wt.exists() and mod.OTHER_RUN in out["kept"][real(wt)] and _tars(salv.dest) == []
+    os.close(fd)
+    assert _run(salv)["removed"] == [real(wt)], "control: the other run is over"
 
 
 def test_a_lane_cut_minutes_ago_with_no_commit_is_kept(env):
@@ -263,7 +256,7 @@ def test_a_lane_cut_minutes_ago_with_no_commit_is_kept(env):
     wt = cut(env, env.tmp / "lane", "-b", "lane")
     now = time.time()
     out = mod.run(env.cfg, apply=True, now=now)
-    assert wt.exists() and out["kept"][real(wt)] == mod.JUST_CUT
+    assert wt.exists() and mod.JUST_CUT in out["kept"][real(wt)]
     out = mod.run(env.cfg, apply=True, now=now + 7 * 3600)
     assert out["removed"] == [real(wt)]
 
@@ -273,7 +266,7 @@ def test_a_just_cut_lane_of_a_closed_ticket_is_kept_too(salv, monkeypatch):
     salv.cfg["ticket_team"] = "ASK"
     monkeypatch.setattr(mod, "ticket_states", lambda team, nums: {4242: True})
     out = mod.run(salv.cfg, apply=True, now=time.time())
-    assert wt.exists() and out["kept"][real(wt)] == mod.JUST_CUT
+    assert wt.exists() and mod.JUST_CUT in out["kept"][real(wt)]
 
 
 # ---- the shape that failed five times must not come back ----
@@ -299,7 +292,7 @@ def _ignore(env, *lines):
 
 
 def _tars(folder):
-    return sorted(folder.glob("unshown__*.tgz"))
+    return sorted(folder.glob("tree__*.tar.gz"))
 
 
 def _gh_has_no_commit(env):
@@ -310,12 +303,10 @@ def _gh_has_no_commit(env):
 def test_a_file_git_ignores_is_saved_and_reads_back_before_the_tree_goes(salv, tmp_path_factory, dirty):
     # kipi-road-prd, 2026-12-22: the only copy of a PRD's findings was in an ignored
     # folder, so git status said nothing and the bundle did not hold it.
-    _ignore(salv, "findings/", "node_modules/")
+    _ignore(salv, "findings/")
     wt = salv.make("done", merged=True)
     (wt / "findings").mkdir()
     (wt / "findings" / "prd.jsonl").write_text("only copy\n")
-    (wt / "node_modules").mkdir()
-    (wt / "node_modules" / "x.js").write_text("rebuilt by npm\n")
     if dirty:
         (wt / "notes.md").write_text("unsaved\n")
     out = _run(salv)
@@ -324,9 +315,8 @@ def test_a_file_git_ignores_is_saved_and_reads_back_before_the_tree_goes(salv, t
     back = tmp_path_factory.mktemp("back")
     subprocess.run(["tar", "-xzf", str(tar), "-C", str(back)], check=True)
     assert (back / "findings" / "prd.jsonl").read_text() == "only copy\n"
-    assert not (back / "node_modules").exists()
     row = json.loads((salv.dest / mod.SALVAGE_LOG).read_text().splitlines()[-1])
-    assert row["unshown_tar"] == str(tar) and row["removed"] is True
+    assert row["files_tar"] == str(tar) and row["removed"] is True
 
 
 def test_an_ignored_file_the_main_checkout_holds_is_not_saved_twice(salv):
@@ -351,7 +341,7 @@ def test_an_ignored_file_with_nowhere_to_be_saved_keeps_the_tree(env):
     wt = env.make("done", merged=True)
     (wt / "one.local").write_text("only copy\n")
     out = _run(env)
-    assert wt.exists() and "nowhere to be saved" in out["kept"][real(wt)]
+    assert wt.exists() and mod.NOWHERE in out["kept"][real(wt)]
 
 
 def test_ignored_files_over_the_cap_keep_the_tree(salv):
@@ -360,23 +350,23 @@ def test_ignored_files_over_the_cap_keep_the_tree(salv):
     wt = salv.make("done", merged=True)
     (wt / "big.local").write_bytes(b"x" * 5000)
     out = _run(salv)
-    assert wt.exists() and "over the" in out["kept"][real(wt)] and _tars(salv.dest) == []
+    assert wt.exists() and "over salvage_max_mb" in out["kept"][real(wt)] and _tars(salv.dest) == []
 
 
 def test_a_tar_that_does_not_read_back_keeps_the_tree(salv, monkeypatch):
     _ignore(salv, "*.local")
     wt = salv.make("done", merged=True)
     (wt / "one.local").write_text("only copy\n")
-    true_add = mod.tarfile.TarFile.add
+    true_add = tarfile.TarFile.add
 
     def short(self, name, arcname=None, **k):
         info = self.gettarinfo(name, arcname)
         info.size = 0
         self.addfile(info)
-    monkeypatch.setattr(mod.tarfile.TarFile, "add", short)
+    monkeypatch.setattr(tarfile.TarFile, "add", short)
     out = _run(salv)
     assert wt.exists() and "does not read back" in out["kept"][real(wt)] and _tars(salv.dest) == []
-    monkeypatch.setattr(mod.tarfile.TarFile, "add", true_add)
+    monkeypatch.setattr(tarfile.TarFile, "add", true_add)
     assert _run(salv)["removed"] == [real(wt)], "control: an honest tar lets the tree go"
 
 
@@ -387,13 +377,13 @@ def test_an_ignored_file_written_during_the_save_keeps_the_tree(salv, monkeypatc
     (wt / "one.local").write_text("first\n")
     if dirty:
         (wt / "notes.md").write_text("unsaved\n")
-    true_tar = mod._tar_files
+    true_save = mod._save_files
 
     def then_write(*a):
-        bad = true_tar(*a)
+        tar = true_save(*a)
         (wt / "one.local").write_text("written after the tar\n")
-        return bad
-    monkeypatch.setattr(mod, "_tar_files", then_write)
+        return tar
+    monkeypatch.setattr(mod, "_save_files", then_write)
     out = _run(salv)
     assert wt.exists() and "changed during salvage" in out["kept"][real(wt)]
 
@@ -447,20 +437,13 @@ def test_a_tree_that_holds_another_linked_tree_waits_for_it(salv, ignored):
     assert mod.keep_exit(out["kept"][real(outer)])
 
 
-def test_a_clone_inside_an_ignored_folder_is_saved_whole(salv, tmp_path_factory):
+def test_a_clone_inside_an_ignored_folder_keeps_the_tree(salv):
     _ignore(salv, "scratch/")
     wt = salv.make("done", merged=True)
     (wt / "scratch").mkdir()
-    clone = wt / "scratch" / "clone"
-    subprocess.run(["git", "clone", "-q", str(salv.tmp / "origin.git"), str(clone)], check=True)
-    (clone / "new.txt").write_text("unpushed\n")
-    git(clone, "add", ".")
-    git(clone, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "unpushed work")
-    sha = git(clone, "rev-parse", "HEAD")
-    assert _run(salv)["removed"] == [real(wt)]
-    back = tmp_path_factory.mktemp("back")
-    subprocess.run(["tar", "-xzf", str(_tars(salv.dest)[0]), "-C", str(back)], check=True)
-    assert git(back / "scratch" / "clone", "rev-parse", "HEAD") == sha
+    _clone(salv, wt / "scratch" / "clone")
+    out = _run(salv)
+    assert wt.exists() and mod.INNER_REPO in out["kept"][real(wt)]
 
 
 def test_commits_made_after_the_merge_are_bundled_before_the_tree_goes(salv):
@@ -493,11 +476,11 @@ def test_a_staged_version_that_differs_from_the_disk_is_saved_too(salv):
     (wt / "a.txt").write_text("on disk\n")
     assert _run(salv)["removed"] == [real(wt)]
     row = json.loads((salv.dest / mod.SALVAGE_LOG).read_text().splitlines()[-1])
-    assert git(salv.primary, "show", f"{row['ref']}:a.txt") == "on disk"
-    assert git(salv.primary, "show", f"{row['ref']}^2:a.txt") == "staged"
+    assert git(salv.primary, "show", f"{row['ref']}:a.txt") == "staged" and row["bundle"]
+    assert b"on disk" in _tar_bytes(salv.dest)
 
 
-def test_a_half_removed_tree_never_answers_as_the_repo_around_it(salv, monkeypatch):
+def test_a_half_removed_tree_never_answers_as_the_repo_around_it(salv, monkeypatch, capsys):
     _ignore(salv, ".claude/")
     wt = cut(salv, salv.primary / ".claude" / "worktrees" / "ask-4242", "-b", "x")
     (wt / "only.md").write_text("w\n")
@@ -508,8 +491,10 @@ def test_a_half_removed_tree_never_answers_as_the_repo_around_it(salv, monkeypat
     out = _run(salv)
     assert ".git file is gone" in out["kept"][real(wt)] and out["failed"] == []
     assert list(salv.dest.iterdir()) == [] and (wt / "only.md").exists()
-    # linear-worker.sh reaches salvage() without a verdict, through --salvage-only.
-    assert ".git file is gone" in mod.salvage(real(wt), salv.cfg, "s")[1]
+    # linear-worker.sh reaches the save without a verdict, through --salvage-only.
+    capsys.readouterr()
+    assert mod.salvage_only(real(wt), salv.cfg) == 1
+    assert ".git file is gone" in capsys.readouterr().out
 
 
 def test_another_clone_where_git_lists_a_tree_is_left_alone(env):
@@ -560,7 +545,7 @@ def test_a_new_lane_that_fast_forwards_is_still_just_cut(env):
     git(env.primary, "fetch", "-q")
     git(wt, "merge", "-q", "--ff-only", "origin/main")
     out = _run(env, now=time.time())
-    assert out["kept"][real(wt)] == mod.JUST_CUT
+    assert mod.JUST_CUT in out["kept"][real(wt)]
 
 
 @pytest.mark.parametrize("shape", ["binary", "amp", "quot", "symlink", "space"])
@@ -580,3 +565,601 @@ def test_every_way_a_plist_can_name_its_checkout_pins_it(env, shape):
     assert real(pin) in _run(env)["pinned"] and pin.exists()
 
 
+# ---- PR 1505 round 3: ways a tree went and its work went with it ----
+# RCA: q-system/output/rca/rca-ask7790-reaper-three-rounds-2026-12-22.md. The old check
+# asked git one question per known hazard, and an empty answer read as "nothing is here".
+# Each case asserts the safe outcome only: the tree stays, or its bytes are held elsewhere.
+
+NEEDLE = "NEEDLE1505"
+
+
+def _tar_bytes(folder):
+    """Every file's bytes in every archive under folder."""
+    out = b""
+    for tar in sorted(folder.glob("*.tar.gz")):
+        with tarfile.open(tar) as fh:
+            for m in fh:
+                if m.isfile():
+                    out += fh.extractfile(m).read()
+    return out
+
+
+def _held(s, needle=NEEDLE):
+    """needle is in an object a ref of the main repo reaches, or in an archive."""
+    ids = git(s.primary, "rev-list", "--objects", "--no-object-names", "--all")
+    blobs = subprocess.run(["git", "-C", str(s.primary), "cat-file", "--batch"], input=ids.encode(),
+                           capture_output=True, check=True).stdout
+    dest = getattr(s, "dest", None)
+    return needle.encode() in blobs + (_tar_bytes(dest) if dest else b"")
+
+
+def _clone(s, to):
+    subprocess.run(["git", "clone", "-q", str(s.tmp / "origin.git"), str(to)], check=True)
+    return to
+
+
+def _to_main(wt, msg):
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", msg)
+    git(wt, "push", "-q", "origin", "HEAD:main")
+
+
+def _main_moves(s):
+    git(s.primary, "checkout", "-q", "-b", "up", "origin/main")
+    (s.primary / "a.txt").write_text("main side\n")
+    git(s.primary, "commit", "-qam", "m")
+    git(s.primary, "push", "-q", "origin", "up:main")
+
+
+@pytest.mark.parametrize("kind", ["edit", "untracked", "side_branch", "submodule"])
+def test_work_in_a_repo_recorded_as_a_gitlink_is_never_lost(salv, kind):
+    wt = salv.make("done")
+    if kind == "submodule":
+        git(wt, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+            str(salv.tmp / "origin.git"), "vendored")
+        c = wt / "vendored"
+    else:
+        c = _clone(salv, wt / "vendored")
+    _to_main(wt, "link")
+    if kind == "side_branch":
+        git(c, "checkout", "-qb", "side")
+        (c / "s.txt").write_text(NEEDLE + "\n")
+        git(c, "add", ".")
+        git(c, "commit", "-qm", "s")
+        git(c, "checkout", "-q", "main")
+        (wt / "notes.md").write_text("some other dirty file\n")
+    else:
+        (c / ("new.txt" if kind == "untracked" else "a.txt")).write_text(NEEDLE + "\n")
+    _run(salv)
+    assert wt.exists() or _held(salv)
+
+
+def test_a_repo_made_inside_a_tracked_folder_is_never_lost(salv):
+    wt = salv.make("done")
+    (wt / "proj").mkdir()
+    (wt / "proj" / "t.txt").write_text("tracked\n")
+    _to_main(wt, "p")
+    git(wt / "proj", "init", "-q", "-b", "main")
+    git(wt / "proj", "add", ".")
+    git(wt / "proj", "commit", "-qm", NEEDLE)
+    assert git(wt, "status", "--porcelain") == "", "control: git status is silent"
+    _run(salv)
+    assert wt.exists() or _held(salv)
+
+
+def test_a_failed_remove_never_deletes_the_saved_tar(salv, monkeypatch):
+    # git deletes file by file and reports the failure at the end, so after a failed
+    # remove the tar can be the only copy.
+    _ignore(salv, "findings/")
+    wt = salv.make("done", merged=True)
+    (wt / "findings").mkdir()
+    (wt / "findings" / "prd.jsonl").write_text(NEEDLE + "\n")
+    monkeypatch.setattr(mod, "remove", lambda *a, **k: (False, "error: failed to delete"))
+    out = _run(salv)
+    assert out["failed"] == [real(wt)] and NEEDLE.encode() in _tar_bytes(salv.dest)
+
+
+def test_the_autostash_of_a_stopped_rebase_keeps_the_tree(salv):
+    wt = salv.make("lane")
+    (wt / "a.txt").write_text("lane side\n")
+    git(wt, "commit", "-qam", "c1")
+    _main_moves(salv)
+    (wt / "lane.txt").write_text(NEEDLE + " uncommitted\n")
+    subprocess.run(["git", "-C", str(wt), "rebase", "--autostash", "origin/main"], capture_output=True)
+    gd = git(wt, "rev-parse", "--absolute-git-dir")
+    with open(gd + "/rebase-merge/autostash") as fh:
+        assert NEEDLE in git(wt, "show", fh.read().strip() + ":lane.txt"), "control"
+    _run(salv)
+    assert wt.exists()
+
+
+def test_a_commit_only_the_trees_reflog_names_keeps_it(env):
+    wt = cut(env, env.tmp / "det", "--detach")
+    (wt / "w.txt").write_text(NEEDLE)
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "w")
+    git(wt, "checkout", "-q", "origin/main")
+    _run(env)
+    assert wt.exists() or _held(env)
+
+
+def test_a_version_staged_beside_a_conflict_is_never_lost(salv):
+    wt = salv.make("lane")
+    (wt / "a.txt").write_text("lane side\n")
+    git(wt, "commit", "-qam", "c1")
+    _main_moves(salv)
+    subprocess.run(["git", "-C", str(wt), "merge", "origin/main"], capture_output=True)
+    (wt / "lane.txt").write_text(NEEDLE + " staged\n")
+    git(wt, "add", "lane.txt")
+    (wt / "lane.txt").write_text("disk\n")
+    _run(salv)
+    assert wt.exists() or _held(salv)
+
+
+def _case_tree(env):
+    """git records `lanes/w`, as typed. The folder on disk is `Lanes/w`."""
+    (env.tmp / "Lanes").mkdir()
+    if not (env.tmp / "lanes").exists():
+        pytest.skip("this disk tells letter cases apart")
+    cut(env, env.tmp / "lanes" / "w", "-b", "w")
+    return env.tmp / "Lanes" / "w"
+
+
+@pytest.mark.parametrize("by", ["process", "pattern", "plist"])
+def test_a_path_typed_in_another_letter_case_is_the_same_folder(env, by):
+    true = _case_tree(env)
+    p = None
+    if by == "process":
+        p = subprocess.Popen(["sleep", "60"], cwd=str(true))
+    elif by == "pattern":
+        env.cfg["pinned"] = [str(env.tmp / "Lanes" / "*")]
+    else:
+        (env.tmp / "LaunchAgents").mkdir()
+        (env.tmp / "LaunchAgents" / "x.plist").write_bytes(
+            plistlib.dumps({"WorkingDirectory": str(true)}))
+    try:
+        _run(env)
+        assert true.exists()
+    finally:
+        if p:
+            p.kill()
+            p.wait()
+
+
+def test_a_tree_just_cut_at_a_merged_prs_head_is_kept(env):
+    src = env.make("feat")
+    git(src, "push", "-q", "origin", "feat")
+    sha = git(src, "rev-parse", "HEAD")
+    env.prs.write_text(json.dumps([{"number": 7, "state": "MERGED", "headRefName": "feat",
+                                    "headRefOid": sha}]))
+    git(env.primary, "worktree", "lock", str(src))
+    wt = env.tmp / "look"
+    git(env.primary, "worktree", "add", "-q", "--detach", str(wt), sha)
+    _run(env, now=time.time())
+    assert wt.exists()
+
+
+def test_a_lane_going_on_after_its_pr_merged_is_kept(env):
+    wt = env.make("feat")
+    git(wt, "push", "-q", "origin", "feat")
+    env.prs.write_text(json.dumps([{"number": 7, "state": "MERGED", "headRefName": "feat",
+                                    "headRefOid": git(wt, "rev-parse", "HEAD")}]))
+    (wt / "n.txt").write_text("follow up\n")
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "after merge")
+    git(wt, "push", "-q", "origin", "feat")
+    _run(env, now=time.time())
+    assert wt.exists()
+
+
+def test_a_carriage_return_in_a_name_hides_no_file(salv):
+    _ignore(salv, "keep/")
+    wt = salv.make("done", merged=True)
+    (wt / "keep").mkdir()
+    (wt / "keep" / "page\rone.txt").write_text(NEEDLE + "\n")
+    _run(salv)
+    assert wt.exists() or _held(salv)
+
+
+@pytest.mark.parametrize("where", [".", "clone", "lost"])
+def test_a_secret_anywhere_keeps_the_tree_and_is_never_archived(salv, where):
+    wt = _lose(salv, "done") if where == "lost" else salv.make("done", merged=True)
+    at = _clone(salv, wt / "clone") if where == "clone" else wt
+    (at / "server.key").write_text(NEEDLE + "\n")
+    out = _run(salv)
+    assert wt.exists() and not _held(salv)
+    assert mod.JANITOR_EXIT not in out["kept"][real(wt)]
+
+
+def test_a_lost_tree_that_holds_a_live_tree_is_not_handed_to_the_janitor(salv):
+    wt = _lose(salv, "lost")
+    inner = cut(salv, wt / "inner", "-b", "inner")
+    git(salv.primary, "worktree", "lock", str(inner))
+    out = _run(salv)
+    assert mod.JANITOR_EXIT not in out["kept"][real(wt)]
+
+
+def _stub_the_rest(monkeypatch):
+    for name in ("reap_hogs", "prune_plugin_rows", "refresh_deployed_copies"):
+        monkeypatch.setattr(mod, name, lambda apply: 0)
+
+
+def test_a_run_with_a_broken_config_is_red(env, monkeypatch):
+    _stub_the_rest(monkeypatch)
+    cfg = env.tmp / "cfg.json"
+    cfg.write_text('{"repo_homes": ["x"],,}')
+    assert mod.main(["--config", str(cfg)]) == 1
+
+
+def test_a_run_with_no_pr_answers_is_red(env, monkeypatch):
+    env.make("a")
+    (env.tmp / "bin" / "gh").write_text("#!/bin/sh\nexit 1\n")
+    assert _main(env, monkeypatch) == 1
+
+
+def test_a_run_with_nowhere_to_save_is_red(salv, monkeypatch):
+    (salv.make("a") / "x.md").write_text("w\n")
+    salv.cfg["salvage_dir"] = str(salv.tmp / "not-mounted")
+    assert _main(salv, monkeypatch) == 1
+
+
+def test_bytes_a_clean_filter_drops_are_never_lost(salv):
+    wt = salv.make("done")
+    git(salv.primary, "config", "filter.strip.clean", "grep -v OUTPUT")
+    (wt / ".gitattributes").write_text("*.nb filter=strip\n")
+    (wt / "n.nb").write_text("code\n")
+    _to_main(wt, "nb")
+    (wt / "n.nb").write_text("code\nOUTPUT " + NEEDLE + "\n")
+    _run(salv)
+    assert wt.exists() or _held(salv)
+
+
+def test_a_file_held_open_from_elsewhere_keeps_the_tree(salv):
+    _ignore(salv, "logs/")
+    wt = salv.make("done", merged=True)
+    (wt / "logs").mkdir()
+    with open(wt / "logs" / "run.log", "w") as fh:
+        p = subprocess.Popen(["sleep", "60"], cwd="/", stdout=fh)
+    try:
+        _run(salv)
+        assert wt.exists()
+    finally:
+        p.kill()
+        p.wait()
+
+
+@pytest.mark.parametrize("where", ["ignored", "nested", "shown"])
+def test_a_write_to_any_file_resets_the_idle_clock(salv, where):
+    _ignore(salv, "findings/")
+    wt = salv.make("lane")
+    f = wt / "d.md"
+    f.write_text("w\n")
+    if where == "ignored":
+        (wt / "findings").mkdir()
+        f = wt / "findings" / "f"
+        f.write_text("x")
+    elif where == "nested":
+        f = _clone(salv, wt / "clone") / "a.txt"
+    os.utime(f, (LATER - 60, LATER - 60))
+    _run(salv)
+    assert wt.exists()
+
+
+def test_a_failed_read_of_the_remotes_is_not_on_a_remote_already(salv):
+    wt = salv.make("lonely")
+    (salv.primary / ".git" / "refs" / "remotes" / "origin" / "broken").write_text("1" * 40 + "\n")
+    _run(salv)
+    assert wt.exists()
+
+
+def test_a_main_checkout_that_links_into_the_tree_holds_nothing(salv):
+    _ignore(salv, "findings")
+    wt = salv.make("done", merged=True)
+    (wt / "findings").mkdir()
+    (wt / "findings" / "f").write_text(NEEDLE + "\n")
+    (salv.primary / "findings").symlink_to(wt / "findings")
+    _run(salv)
+    assert wt.exists() or _held(salv)
+
+
+def test_what_was_saved_restores_without_the_feature_branch(salv):
+    wt = salv.make("feat")
+    git(wt, "push", "-q", "origin", "feat")
+    (wt / "n.md").write_text(NEEDLE + "\n")
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "not pushed")
+    _gh_has_no_commit(salv)
+    _run(salv)
+    row = json.loads((salv.dest / mod.SALVAGE_LOG).read_text().splitlines()[-1])
+    fresh = salv.tmp / "fresh"
+    subprocess.run(["git", "clone", "-q", "--single-branch", "--no-local", "-b", "main",
+                    str(salv.tmp / "origin.git"), str(fresh)], check=True)
+    git(fresh, "fetch", "-q", row["bundle"], f"{row['ref']}:{row['ref']}")
+    assert git(fresh, "show", f"{row['ref']}:n.md") == NEEDLE
+
+
+@pytest.mark.parametrize("name", ["modules/sub/HEAD", "MERGE_HEAD", "index.lock"])
+def test_an_unknown_name_in_the_trees_git_folder_keeps_it(env, name):
+    # `git worktree remove` deletes that folder too. A submodule's commits live in modules/.
+    wt = env.make("done", merged=True)
+    at = os.path.join(git(wt, "rev-parse", "--absolute-git-dir"), name)
+    os.makedirs(os.path.dirname(at), exist_ok=True)
+    with open(at, "w") as fh:
+        fh.write("x\n")
+    out = _run(env)
+    assert wt.exists() and mod.UNFINISHED in out["kept"][real(wt)]
+
+
+@pytest.mark.parametrize("on_github", [True, False])
+def test_a_reflog_commit_github_serves_does_not_keep_the_tree(salv, on_github):
+    wt = cut(salv, salv.tmp / "det", "--detach")
+    (wt / "w.txt").write_text("a pull request's head\n")
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "w")
+    sha = git(wt, "rev-parse", "HEAD")
+    git(wt, "checkout", "-q", "origin/main")
+    _gh_commit_api(salv, f"echo {sha}\nexit 0") if on_github else _gh_has_no_commit(salv)
+    out = _run(salv)
+    assert wt.exists() is not on_github, out
+    assert on_github or mod.LOST_COMMIT in out["kept"][real(wt)]
+
+
+def test_a_main_checkout_link_to_another_folder_of_the_tree_holds_nothing(salv):
+    # The two files differ by inode, and both go with the tree.
+    _ignore(salv, "findings", "copy")
+    wt = salv.make("done", merged=True)
+    for name in ("findings", "copy"):
+        (wt / name).mkdir()
+        (wt / name / "f").write_text(NEEDLE + "\n")
+    (salv.primary / "findings").symlink_to(wt / "copy")
+    _run(salv)
+    assert wt.exists() or _held(salv)
+
+
+def test_salvage_only_saves_what_a_removal_saves_and_keeps_the_tree(salv, capsys):
+    # linear-worker.sh reads "ref" and "bundle" from the last line it prints.
+    wt = salv.make("lane")
+    (wt / "a.txt").write_text(NEEDLE + "\n")
+    capsys.readouterr()
+    assert mod.salvage_only(str(wt), salv.cfg) == 0
+    rec = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert rec["ref"] and os.path.isfile(rec["bundle"]) and rec["removed"] is False
+    assert wt.exists() and NEEDLE.encode() in _tar_bytes(salv.dest)
+
+
+def test_every_tree_gets_a_line_that_says_why(salv, capsys):
+    trees = [salv.make("done", merged=True), salv.make("wip"), cut(salv, salv.tmp / "l", "--detach")]
+    _clone(salv, trees[0] / "clone")
+    git(salv.primary, "worktree", "lock", str(trees[1]))
+    _run(salv)
+    said = capsys.readouterr().out
+    for wt in trees:
+        assert re.search(rf"^(kept|removed|pinned|FAILED): {re.escape(real(wt))} \(.+\)$", said, re.M), wt
+
+
+# ---- The adversarial read of 2026-12-22 on the proof itself ----
+
+@pytest.mark.parametrize("source", ["scratch clone", "origin"])
+def test_a_commit_only_fetch_head_names_keeps_the_tree(salv, source):
+    # A fetch from the repo's own remote is no reason to keep: every lane has those lines.
+    wt = salv.make("done", merged=True)
+    clone = _clone(salv, salv.tmp / "far" / "clone")
+    (clone / "fix.txt").write_text("the only copy\n")
+    git(clone, "add", ".")
+    git(clone, "commit", "-qm", "fix")
+    if source == "origin":
+        git(clone, "push", "-q", "origin", "HEAD:side")
+        git(wt, "fetch", "-q", "origin", "side")
+        git(salv.tmp / "origin.git", "branch", "-D", "side")   # merged and deleted there
+        git(wt, "fetch", "-q", "--prune", "origin", "main", "+refs/heads/side*:refs/remotes/origin/side*")
+    else:
+        git(wt, "fetch", "-q", str(clone), "HEAD")
+    _gh_has_no_commit(salv)
+    out = _run(salv)
+    if source == "origin":
+        assert out["removed"] == [real(wt)], out
+    else:
+        assert wt.exists() and mod.LOST_COMMIT in out["kept"][real(wt)]
+
+
+@pytest.mark.parametrize("how", ["rm", "mv", "cached"])
+def test_a_staged_deletion_is_in_the_row(salv, how):
+    wt = salv.make("done", merged=True)
+    args = {"rm": ["rm", "-q", "a.txt"], "mv": ["mv", "a.txt", "b.txt"],
+            "cached": ["rm", "-q", "--cached", "a.txt"]}[how]
+    git(wt, *args)
+    assert _run(salv)["removed"] == [real(wt)]
+    row = json.loads((salv.dest / mod.SALVAGE_LOG).read_text().splitlines()[-1])
+    # --cached leaves the file on disk, so a restore must not delete it.
+    assert row["deleted"] == ([] if how == "cached" else ["a.txt"])
+
+
+def test_a_file_moved_in_with_an_old_write_time_restarts_the_wait(salv):
+    # mv, cp -p, tar and rsync keep the old mtime.
+    wt = salv.make("done", merged=True)
+    now = time.time()
+    old = now - 5 * 86400
+    gitdir = git(wt, "rev-parse", "--absolute-git-dir")
+    for name in ("index", "HEAD", "logs/HEAD", "commondir"):
+        os.utime(os.path.join(gitdir, name), (old, old))
+    for f in wt.iterdir():
+        os.utime(f, (old, old))
+    out = _run(salv, now=now + 60)
+    assert wt.exists() and mod.TOUCHED in out["kept"][real(wt)]
+
+
+def test_a_saved_bundle_that_was_cut_short_keeps_the_tree(salv, monkeypatch):
+    wt = salv.make("lane")
+    (wt / "big.bin").write_bytes(os.urandom(200_000))
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "big")
+    with monkeypatch.context() as m:
+        m.setattr(mod, "remove", lambda *a, **k: (False, "error: busy"))
+        assert _run(salv)["failed"] == [real(wt)]
+    bundle, = salv.dest.glob("*.bundle")
+    os.truncate(bundle, 2000)
+    assert subprocess.run(["git", "-C", str(wt), "bundle", "verify", "-q", str(bundle)],
+                          capture_output=True).returncode == 0, "control: git calls it good"
+    out = _run(salv)
+    assert wt.exists() and "git bundle exit" in out["kept"][real(wt)]
+
+
+def test_a_saved_bundle_that_needs_a_feature_branch_keeps_the_tree(salv, monkeypatch):
+    # The bundles of older runs left out every remote branch. git verifies one against the
+    # repo it stands in, which still has the branch, so it reads as good.
+    wt = salv.make("feat")
+    (wt / "f.md").write_text("on the branch\n")
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "pushed")
+    git(wt, "push", "-q", "origin", "HEAD:feat")
+    (wt / "n.md").write_text(NEEDLE + "\n")
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "not pushed")
+    _gh_has_no_commit(salv)
+    with monkeypatch.context() as m:
+        m.setattr(mod, "remove", lambda *a, **k: (False, "error: busy"))
+        assert _run(salv)["failed"] == [real(wt)]
+    bundle, = salv.dest.glob("*.bundle")
+    ref = git(wt, "bundle", "list-heads", str(bundle)).split()[1]
+    bundle.unlink()
+    git(wt, "bundle", "create", "-q", str(bundle), ref, "--not", "--remotes")
+    git(wt, "bundle", "verify", "-q", str(bundle))
+    assert "lacks objects of" in _run(salv)["kept"][real(wt)] and wt.exists()
+
+
+@pytest.mark.parametrize("name", ["my lane", "lane~1", ".dot"])
+def test_a_tree_whose_name_git_refuses_in_a_ref_still_goes(salv, name):
+    wt = cut(salv, salv.tmp / name, "-b", "odd")
+    (wt / "n.txt").write_text("n\n")
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "n")
+    assert _run(salv)["removed"] == [real(wt)]
+
+
+def test_a_stash_pop_in_conflict_keeps_the_tree_and_is_reported(salv):
+    wt = salv.make("lane")
+    (wt / "a.txt").write_text("mine\n")
+    git(wt, "stash", "-q")
+    (wt / "a.txt").write_text("other\n")
+    git(wt, "commit", "-qam", "o")
+    subprocess.run(["git", "-C", str(wt), "stash", "pop"], capture_output=True)
+    why = _run(salv)["kept"][real(wt)]
+    assert mod.UNFINISHED in why and mod.keep_exit(why) is None and wt.exists()
+
+
+def test_a_lost_tree_with_a_secret_main_holds_gets_no_row(salv):
+    # The janitor deletes by the row, later. By then main can have another secret.
+    wt = _lose(salv, "lost")
+    for at in (wt, salv.primary):
+        (at / ".env").write_text("KEY=fixture\n")
+    why = _run(salv)["kept"][real(wt)]
+    assert ".env is a secret file" in why and mod.keep_exit(why) is None
+    assert not os.path.exists(salv.cfg["orphan_manifest"]) and list(salv.dest.iterdir()) == []
+
+
+def test_a_lost_tree_written_to_a_moment_ago_gets_no_row(salv):
+    wt = _lose(salv, "lost")
+    (wt / "draft.md").write_text(NEEDLE + "\n")
+    why = _run(salv, now=time.time())["kept"][real(wt)]
+    assert mod.TOUCHED in why and not os.path.exists(salv.cfg["orphan_manifest"])
+    assert "archived to" in _run(salv)["kept"][real(wt)], "control: it is archived once it is idle"
+
+
+def test_a_process_that_arrives_during_the_last_walk_keeps_the_tree(salv, monkeypatch):
+    wt = salv.make("done", merged=True)
+    true, procs = mod.Proof.still_true, []
+
+    def slow(self, tree):
+        procs.append(subprocess.Popen(["sleep", "60"], cwd=tree))
+        time.sleep(0.3)
+        return true(self, tree)
+    monkeypatch.setattr(mod.Proof, "still_true", slow)
+    try:
+        out = _run(salv)
+    finally:
+        for p in procs:
+            p.kill()
+            p.wait()
+    assert procs and wt.exists() and "a process is working in it" in out["kept"][real(wt)]
+
+
+@pytest.mark.parametrize("bad", ["another run", "no log"])
+def test_salvage_only_refuses_what_a_removal_refuses(salv, capsys, bad):
+    wt = salv.make("lane")
+    fd = None
+    if bad == "another run":
+        fd = mod._sole(git(wt, "rev-parse", "--absolute-git-dir"))
+    else:
+        (salv.dest / mod.SALVAGE_LOG).mkdir()
+    assert mod.salvage_only(str(wt), salv.cfg) == 1
+    assert "not salvaged: " in capsys.readouterr().out
+    if fd is not None:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("where", ["staged", "older commit"])
+def test_a_secret_in_unpushed_history_is_never_bundled(salv, where):
+    wt = salv.make("lane")
+    (wt / ".env").write_text("KEY=fixture\n")
+    git(wt, "add", "-f", ".env")
+    if where == "older commit":
+        git(wt, "commit", "-qm", "oops")
+        git(wt, "rm", "-q", ".env")
+        git(wt, "commit", "-qm", "take it out")
+    else:
+        (wt / ".env").unlink()
+    why = _run(salv)["kept"][real(wt)]
+    assert ".env is a secret file" in why and wt.exists() and not list(salv.dest.glob("*.bundle"))
+
+
+def test_an_open_pr_past_the_end_of_ghs_list_still_keeps_its_tree(env, monkeypatch):
+    wt = env.make("old")
+    row = {"number": 1, "state": "OPEN", "headRefName": "old", "headRefOid": "x"}
+    asked = []
+
+    def listed(slug, state):
+        asked.append(state)
+        return ([dict(row, number=9, headRefName="z")] if state == "all" else [row]), ""
+    monkeypatch.setattr(mod, "PRS_MAX", 1)
+    monkeypatch.setattr(mod.Repo, "_list_prs", staticmethod(listed))
+    out = _run(env)
+    assert wt.exists() and "PR #1 is open" in out["kept"][real(wt)] and asked == ["all", "open"]
+
+
+# ---- The order of the removals never decides (the janitor's real run, 2026-12-23) ----
+# It planned to keep a folder, because a worktree in it belonged to a repo in a sibling. It
+# deleted the sibling first, the link was then dead, and the kept folder went too.
+
+@pytest.mark.parametrize("repo_in,tree_in", [("aa", "zz"), ("zz", "aa")])
+@pytest.mark.parametrize("link", ["alive", "dead"])
+def test_a_tree_holding_another_repos_worktree_stays_in_either_order(salv, repo_in, tree_in, link):
+    _ignore(salv, "scratch")
+    holder, other = salv.make(repo_in), salv.make(tree_in)
+    clone = _clone(salv, holder / "scratch" / "repo")
+    git(clone, "worktree", "add", "-q", "-b", "side", str(other / "scratch" / "inner"))
+    (other / "scratch" / "inner" / "only.md").write_text(NEEDLE + "\n")
+    if link == "dead":
+        os.rename(clone, salv.tmp / "elsewhere")
+    for _ in range(2):
+        out = _run(salv)
+        assert (other / "scratch" / "inner" / "only.md").exists() and real(other) in out["kept"]
+    assert holder.exists() is (link == "alive"), "control: a sibling with no repo in it goes"
+
+
+@pytest.mark.parametrize("kind", ["bare", "separate git dir"])
+def test_a_repo_without_a_dot_git_name_keeps_the_tree(salv, kind):
+    """A bare repo or a separate git dir has no .git name. Its worktree is somewhere else,
+    and it is dead the moment this tree goes, whatever the archive holds."""
+    _ignore(salv, "scratch")
+    wt, away = salv.make("done"), salv.tmp / "away"
+    store = wt / "scratch" / "store"
+    store.parent.mkdir()
+    if kind == "bare":
+        git(salv.tmp, "clone", "-q", "--bare", str(salv.tmp / "origin.git"), str(store))
+        git(store, "worktree", "add", "-q", "-b", "side", str(away))
+    else:
+        git(salv.tmp, "clone", "-q", "--separate-git-dir", str(store),
+            str(salv.tmp / "origin.git"), str(away))
+    out = _run(salv)
+    assert git(away, "status", "--porcelain") == ""
+    assert wt.exists() and mod.INNER_REPO in out["kept"][real(wt)]

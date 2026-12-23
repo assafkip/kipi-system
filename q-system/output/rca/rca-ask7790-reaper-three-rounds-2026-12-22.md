@@ -54,7 +54,7 @@ The adversarial round came last, after auto-merge was armed. The runner sets the
 
 ## Verification
 
-This is the diagnosis. No fix has been built.
+The four points below are the diagnosis, made before the fix was built.
 
 - Ran the 1505 head against the round 3 reproducers with the remove step replaced by a recorder, got: the blocker and most majors reproduce, and 6 control cases pass. Two halves are unproven and say so in the report: a partial delete by git before it reports failure, and what the janitor does with an orphan that holds a live tree.
 - Compared functions by syntax tree with origin/main, got: `_nested_repos`, `_tar_nested`, `_work_idle_hours` and `held_dirs` are the same on both. The deployed job has the blocker and the in-use gaps today, for the trees its 23 patterns match.
@@ -70,7 +70,9 @@ This is the diagnosis. No fix has been built.
 ## Fixes shipped
 
 - Surface fix: none. The three-round limit was reached.
-- Structural fix: none yet. The design is in the action items.
+- Structural fix: one proof in front of every removal, in `worktree-reaper.py`, on PR 1505. The proof functions are `disk_janitor.py`'s, on main since a569047bf (PR 1503).
+- Same class, found while landing it: a repo with no `.git` name (a bare repo or a separate git dir) went with the tree, and its worktree somewhere else broke. The proof had saved the bytes, but a list of names still decided what a repo is. `HEAD` beside `objects/` now counts as one.
+- The janitor's first real run removed a kept folder because the repo behind its link had gone a moment earlier. The reaper cannot do that: it never asks whether a link works. A test holds it in both orders.
 
 ## Recurrence
 
@@ -78,15 +80,15 @@ This is the diagnosis. No fix has been built.
 
 ## Action items
 
-- [ ] Replace the hazard list with one proof. Walk the tree on disk, not through git. Each file passes only if its bytes are in a commit a remote holds, or in the main checkout as a different file (compare inode), or in an archive read back by bytes. Anything else keeps the tree. This covers findings 1, 7, 11, 12, 15 and 16. Owner: Sana, ASK-7790. Type: code
-- [ ] In that walk, any `.git` entry below the top keeps the tree. Nested repos are rare, and a kept tree costs 50 MB. Owner: Sana, ASK-7790. Type: code
-- [ ] Keep a tree whose git folder holds a rebase, merge or autostash, or a reflog commit no ref reaches. Owner: Sana, ASK-7790. Type: code
-- [ ] A secret file anywhere in the tree keeps it: untracked, nested and lost trees too. Owner: Sana, ASK-7790. Type: code
-- [ ] Compare folders by device and inode in the in-use and pin checks. Count an open file as use. Owner: Sana, ASK-7790. Type: code
-- [ ] Put "just cut" and the idle wait in front of every removal path, the merged-PR path included, and let any file's write time reset the clock. Owner: Sana, ASK-7790. Type: code
-- [ ] Never delete a saved tar when the remove fails. Owner: Sana, ASK-7790. Type: code
-- [ ] A run with a broken config, no PR answers or nowhere to save exits 1. Owner: Sana, ASK-7790. Type: code
-- [ ] Turn the round 3 reproducers into tests first, and see them fail. They are in `~/.local/state/kipi/ask-7790-adversarial/`. Owner: Sana, ASK-7790. Type: test
+- [x] Replace the hazard list with one proof. Walk the tree on disk, not through git. Each file passes only if its bytes are in a commit a remote holds, or in the main checkout as a different file (compare inode), or in an archive read back by bytes. Anything else keeps the tree. This covers findings 1, 7, 11, 12, 15 and 16. Owner: Sana, ASK-7790. Type: code
+- [x] In that walk, any `.git` entry below the top keeps the tree. Nested repos are rare, and a kept tree costs 50 MB. Owner: Sana, ASK-7790. Type: code
+- [x] Keep a tree whose git folder holds a rebase, merge or autostash, or a reflog commit no ref reaches. Owner: Sana, ASK-7790. Type: code
+- [x] A secret file anywhere in the tree keeps it: untracked, nested and lost trees too. Owner: Sana, ASK-7790. Type: code
+- [x] Compare folders by device and inode in the in-use and pin checks. Count an open file as use. Owner: Sana, ASK-7790. Type: code
+- [x] Put "just cut" and the idle wait in front of every removal path, the merged-PR path included, and let any file's write time reset the clock. Owner: Sana, ASK-7790. Type: code
+- [x] Never delete a saved tar when the remove fails. Owner: Sana, ASK-7790. Type: code
+- [x] A run with a broken config, no PR answers or nowhere to save exits 1. Owner: Sana, ASK-7790. Type: code
+- [x] Turn the round 3 reproducers into tests first, and see them fail. They are in `~/.local/state/kipi/ask-7790-adversarial/`. Owner: Sana, ASK-7790. Type: test
 - [ ] Run the adversarial round first on a change that deletes, before auto-merge is armed. Owner: Sana, ASK-7790. Type: process
 
 ## Lessons
