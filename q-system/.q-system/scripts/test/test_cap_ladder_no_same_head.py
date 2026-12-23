@@ -656,7 +656,313 @@ def case_legacy_round_head(script: Path) -> bool:
         return ok
 
 
-CASES = [case_closed_list_garbage, case_arrival_gh_fault, case_arrival_old_raises, case_arrival_at_rung_head,
+REFOLD_NOW = "2026-12-23T00:00:00+00:00"
+REFOLD_PARENTS = {
+    "ASK-7814": {"pr": 1482, "branch": "sana/ask-7814-base-red", "head": "8ba53e5b3",
+                 "children": [f"ASK-{n}" for n in range(7908, 7911)]},
+    "ASK-7444": {"pr": 1489, "branch": "sana/ask-7444-waits", "head": "cfa086584",
+                 "children": [f"ASK-{n}" for n in range(7911, 7916)]},
+}
+REFOLD_COMMENTS = {
+    "ASK-7912": [("c1", "linear-sync and the 20-hour memory")],
+    "ASK-7914": [("c2", "three 2-hour plists, one"), ("c3", "three 2-hour plists, two")],
+    "ASK-7915": [("c4", "pr-owner")],
+}
+
+
+def _refold_world(td: str, child_changes: dict | None = None, live_desc: dict | None = None) -> dict:
+    t = Path(td)
+    env = T.make_world(t)
+    env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": SLUG, "project": "kipi-system", "path": str(t / "repo")}])
+    env["CAP_LADDER_NOW"] = REFOLD_NOW
+    child_changes, live_desc = child_changes or {}, live_desc or {}
+    prs, branches, branch_heads, state, lin = [], {}, {}, {}, json.loads((t / "linear.json").read_text())
+    for parent, spec in REFOLD_PARENTS.items():
+        branch, head = spec["branch"], spec["head"]
+        prs.append({"number": spec["pr"], "headRefName": branch, "headRefOid": head,
+                    "title": f"{parent} work", "baseRefName": "main",
+                    "url": f"https://github.com/{SLUG}/pull/{spec['pr']}", "state": "CLOSED"})
+        branches[branch], branch_heads[branch] = 3, head
+        state[parent] = {"rung": 4, "decision": {"kind": "SPLIT", "rca": "rca.md"},
+                         "handled": ["reviewcap:x"], "pending_close": {"kind": "CLOSE"},
+                         "finish": {"pr": spec["pr"]}, "held": True, "snapshot": {"branch": branch},
+                         "history": [{"rung": 3, "at": "2026-12-22T16:00:00+00:00",
+                                      "pr": spec["pr"], "branch": branch, "head": head}]}
+        desc = live_desc.get(parent, "## Definition of Ready\n\n* the split work")
+        lin[parent] = {"state_type": "completed", "labels": [], "project": "kipi-system",
+                       "title": f"{parent} parent", "description": desc,
+                       "children": spec["children"], "comments": []}
+        for child in spec["children"]:
+            row = {"state_type": "backlog", "labels": [], "project": "kipi-system",
+                   "title": f"{child} part",
+                   "description": f"Split from {parent} by cap-ladder.py (com.kipi.cap-ladder, every 2h), rung 4.",
+                   "comments": [{"id": cid, "body": body, "createdAt": f"2026-12-22T1{i}:00:00Z"}
+                                for i, (cid, body) in enumerate(REFOLD_COMMENTS.get(child, []))]}
+            row.update(child_changes.get(child) or {})
+            lin[child] = row
+    T.world(env, **{SLUG: prs, "branches": branches, "branch_heads": branch_heads, "main_sha": "m1"})
+    (t / "linear.json").write_text(json.dumps(lin))
+    (t / "state").mkdir(exist_ok=True)
+    (t / "state/state.json").write_text(json.dumps(state))
+    return env
+
+
+def _refold_state(env: dict) -> dict:
+    return json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
+
+
+def _refold_events(env: dict, name: str = "refold-events.jsonl") -> list:
+    p = Path(env["W"]) / name
+    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
+def _shared_sync(env: dict, name: str = "refold-events.jsonl") -> None:
+    p = Path(env["W"]) / "bin/sync-refold"
+    p.write_text("import json, os, sys\n"
+                 f"with open(os.environ['W'] + '/{name}', 'a') as f:\n"
+                 "    f.write(json.dumps({'src': 'sync', 'argv': sys.argv[1:]}) + '\\n')\n")
+    p.chmod(0o755)
+    env["CAP_LADDER_SYNC"] = f"{sys.executable} {p}"
+    env["CAP_LADDER_LINEAR_LOG"] = str(Path(env["W"]) / name)
+
+
+def case_refold_dry(script: Path) -> bool:
+    """One plan for both parents and all 8 children, with no write of any kind."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _refold_world(td)
+        state_before = Path(env["CAP_LADDER_STATE"]).read_bytes()
+        rc, out = T.ladder_rc(env, "--refold", "ASK-7814", "ASK-7444", script=script)
+        gh = T.log(env, "gh")
+        writes = [c for c in gh if c[:2] in (["pr", "reopen"], ["pr", "close"], ["pr", "create"],
+                                             ["pr", "comment"], ["pr", "edit"], ["pr", "merge"])]
+        linear = Path(env["CAP_LADDER_LINEAR_LOG"])
+        lock = Path(env["CAP_LADDER_STATE"]).with_suffix(".lock")
+        said = ("refold plan: 2 parents, 8 children folded back, 0 left" in out
+                and all(f"#{s['pr']}" in out for s in REFOLD_PARENTS.values())
+                and all(c in out for s in REFOLD_PARENTS.values() for c in s["children"]))
+        ok = (rc == 0 and Path(env["CAP_LADDER_STATE"]).read_bytes() == state_before
+              and not writes and not linear.exists() and not lock.exists())
+        if script == LADDER:
+            check("refold dry: plan names both PRs and all 8 children", said, out)
+            check("refold dry: no gh write, Linear write, state write or lock file", ok,
+                  (writes, linear.exists(), lock.exists(), out))
+        return ok and said
+
+
+def case_refold_apply(script: Path) -> bool:
+    """Both PRs reopen on their own branches; 8 children fold back; comments land first."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _refold_world(td)
+        _shared_sync(env)
+        original = _refold_state(env)
+        rc, out = T.ladder_rc(env, "--refold", "ASK-7814", "ASK-7444", "--apply", script=script)
+        w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+        prs = {p["number"]: p for p in w[SLUG]}
+        events = _refold_events(env)
+        canceled = {e.get("issue") for e in events if e.get("op") == "state" and e.get("type") == "canceled"}
+        backlog = {e.get("issue") for e in events if e.get("op") == "state" and e.get("type") == "backlog"}
+        st = _refold_state(env)
+        reset_ok = True
+        for parent, spec in REFOLD_PARENTS.items():
+            row = st.get(parent) or {}
+            reset_ok = reset_ok and row.get("rung") == 0 and row.get("rung_reset", {}).get(spec["branch"]) == REFOLD_NOW
+            reset_ok = reset_ok and row.get("history") == original[parent]["history"]
+            reset_ok = reset_ok and not any(k in row for k in ("decision", "pending_close", "finish", "held",
+                                                              "snapshot", "handled"))
+            live = (next((e for e in events if e.get("op") == "describe" and e.get("issue") == parent),
+                         {}) or {}).get("text") or ""
+            reset_ok = reset_ok and "Live:" in live and "Live: none" not in live
+        comment_ok = True
+        for child, pairs in REFOLD_COMMENTS.items():
+            parent = "ASK-7444"
+            marker = f"<!-- refold:{child}:"
+            copy_at = next((i for i, e in enumerate(events)
+                            if e.get("src") == "sync" and e.get("argv", [])[1:2] == [parent]
+                            and marker in (e.get("argv") or [""])[2]), None)
+            cancel_at = next((i for i, e in enumerate(events)
+                              if e.get("op") == "state" and e.get("issue") == child
+                              and e.get("type") == "canceled"), None)
+            comment_ok = comment_ok and copy_at is not None and cancel_at is not None and copy_at < cancel_at
+            if copy_at is not None:
+                body = events[copy_at]["argv"][2]
+                comment_ok = comment_ok and all(b in body for _, b in pairs)
+        ok = (rc == 0 and all(prs[s["pr"]]["state"] == "OPEN" and prs[s["pr"]]["headRefName"] == s["branch"]
+                              for s in REFOLD_PARENTS.values())
+              and len(canceled) == 8 and backlog == set(REFOLD_PARENTS)
+              and reset_ok and comment_ok)
+        if script == LADDER:
+            check("refold apply: both PRs OPEN on their own branches", rc == 0 and all(
+                prs[s["pr"]]["state"] == "OPEN" for s in REFOLD_PARENTS.values()), out)
+            check("refold apply: 8 children canceled, both parents back to Backlog",
+                  len(canceled) == 8 and backlog == set(REFOLD_PARENTS), (canceled, backlog, out))
+            check("refold apply: each child's comments reach its parent before that child cancels",
+                  comment_ok, out)
+            check("refold apply: Live line, rung reset, transient row fields cleared, history kept",
+                  reset_ok, st)
+            with tempfile.TemporaryDirectory() as td2:
+                m = _ladder_module(script, td2)
+                nxt = {p: m.next_rung(st[p], {"headRefName": s["branch"]}, "")
+                       for p, s in REFOLD_PARENTS.items()}
+            check("refold apply: the next rung for each branch is 1", nxt == {p: 1 for p in REFOLD_PARENTS}, nxt)
+            ok = ok and nxt == {p: 1 for p in REFOLD_PARENTS}
+        return ok
+
+
+def case_refold_second_apply(script: Path) -> bool:
+    """After a complete refold the row's decision is gone, so a second apply writes nothing."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _refold_world(td)
+        T.ladder_rc(env, "--refold", "ASK-7814", "ASK-7444", "--apply", script=script)
+        state_before = Path(env["CAP_LADDER_STATE"]).read_bytes()
+        world_before = (Path(env["W"]) / "gh-world.json").read_bytes()
+        linear_before = Path(env["CAP_LADDER_LINEAR_LOG"]).read_bytes() if Path(env["CAP_LADDER_LINEAR_LOG"]).exists() else b""
+        gh_before = (Path(env["W"]) / "gh.log").read_bytes()
+        rc, out = T.ladder_rc(env, "--refold", "ASK-7814", "ASK-7444", "--apply", script=script)
+        ok = (rc == 0 and Path(env["CAP_LADDER_STATE"]).read_bytes() == state_before
+              and (Path(env["W"]) / "gh-world.json").read_bytes() == world_before
+              and Path(env["CAP_LADDER_LINEAR_LOG"]).read_bytes() == linear_before
+              and (Path(env["W"]) / "gh.log").read_bytes() == gh_before)
+        if script == LADDER:
+            check("refold second apply: no state, gh or Linear write", ok,
+                  (out, Path(env["CAP_LADDER_LINEAR_LOG"]).read_text()))
+        return ok
+
+
+def case_refold_started_children(script: Path) -> bool:
+    """A started child and a backlog child with a branch on origin are left and named."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _refold_world(td, child_changes={"ASK-7913": {"state_type": "started"}})
+        T.world(env, branch_heads={"sana/ask-7814-base-red": "8ba53e5b3",
+                                  "sana/ask-7444-waits": "cfa086584", "sana/ask-7914-x": "d" * 40})
+        rc, out = T.ladder_rc(env, "--refold", "ASK-7814", "ASK-7444", "--apply", script=script)
+        canceled = {json.loads(x).get("issue") for x in
+                    Path(env["CAP_LADDER_LINEAR_LOG"]).read_text().splitlines()
+                    if json.loads(x).get("op") == "state" and json.loads(x).get("type") == "canceled"}
+        ok = (rc == 0 and "ASK-7913" not in canceled and "ASK-7914" not in canceled
+              and "ASK-7913" in out and "ASK-7914" in out and len(canceled) == 6)
+        if script == LADDER:
+            check("refold started children: 7913 and 7914 left alone and named", ok, (canceled, out))
+        return ok
+
+
+def case_refold_reopen_fails(script: Path) -> bool:
+    """A PR that will not reopen leaves its parent and children exactly as they were."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _refold_world(td)
+        before = Path(env["CAP_LADDER_STATE"]).read_bytes()
+        T.world(env, reopen_fails=True)
+        rc, out = T.ladder_rc(env, "--refold", "ASK-7814", "ASK-7444", "--apply", script=script)
+        lin = Path(env["CAP_LADDER_LINEAR_LOG"])
+        w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+        ok = (rc == 1 and Path(env["CAP_LADDER_STATE"]).read_bytes() == before
+              and not lin.exists() and all(p["state"] == "CLOSED" for p in w[SLUG])
+              and "RED" in out and "left as they were" in out)
+        if script == LADDER:
+            check("refold reopen fails: RED, exit 1, parent and children untouched", ok, out)
+        return ok
+
+
+def case_refold_comment_post_fails(script: Path) -> bool:
+    """The child whose comment copy failed is not canceled."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _refold_world(td)
+        p = Path(env["W"]) / "bin/sync-fail"
+        p.write_text("import json, os, sys\n"
+                     "open(os.environ['W'] + '/sync.log', 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                     "body = sys.argv[3] if len(sys.argv) > 3 else ''\n"
+                     "sys.exit(1 if '<!-- refold:ASK-7912:' in body else 0)\n")
+        p.chmod(0o755)
+        env["CAP_LADDER_SYNC"] = f"{sys.executable} {p}"
+        rc, out = T.ladder_rc(env, "--refold", "ASK-7814", "ASK-7444", "--apply", script=script)
+        canceled = {json.loads(x).get("issue") for x in Path(env["CAP_LADDER_LINEAR_LOG"]).read_text().splitlines()
+                    if json.loads(x).get("op") == "state" and json.loads(x).get("type") == "canceled"}
+        ok = rc == 1 and "ASK-7912" not in canceled and "RED" in out
+        if script == LADDER:
+            check("refold comment post fails: ASK-7912 is not canceled", ok, (canceled, out))
+        return ok
+
+
+def case_refold_skips(script: Path) -> bool:
+    """A non-SPLIT row, a branch absent on origin, and unreadable children each skip cleanly."""
+    results = []
+    with tempfile.TemporaryDirectory() as td:
+        env = _refold_world(td)
+        st = _refold_state(env)
+        st["ASK-7814"]["decision"] = {"kind": "CLOSE"}
+        st["ASK-7444"]["decision"] = {"kind": "CLOSE"}
+        Path(env["CAP_LADDER_STATE"]).write_text(json.dumps(st))
+        before = Path(env["CAP_LADDER_STATE"]).read_bytes()
+        rc, out = T.ladder_rc(env, "--refold", "ASK-7814", "ASK-7444", script=script)
+        results.append(rc == 0 and "not SPLIT" in out and not T.log(env, "gh")
+                       and Path(env["CAP_LADDER_STATE"]).read_bytes() == before)
+    with tempfile.TemporaryDirectory() as td:
+        env = _refold_world(td)
+        w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+        w["branch_heads"].pop("sana/ask-7814-base-red", None)
+        (Path(env["W"]) / "gh-world.json").write_text(json.dumps(w))
+        before = Path(env["CAP_LADDER_STATE"]).read_bytes()
+        rc, out = T.ladder_rc(env, "--refold", "ASK-7814", "ASK-7444", script=script)
+        results.append(rc == 0 and "sana/ask-7814-base-red is not on origin" in out
+                       and Path(env["CAP_LADDER_STATE"]).read_bytes() == before)
+    with tempfile.TemporaryDirectory() as td:
+        env = _refold_world(td)
+        lin = json.loads(Path(env["CAP_LADDER_LINEAR_FIXTURE"]).read_text())
+        lin["ASK-7814"]["children"] = "unreadable"
+        Path(env["CAP_LADDER_LINEAR_FIXTURE"]).write_text(json.dumps(lin))
+        before = Path(env["CAP_LADDER_STATE"]).read_bytes()
+        rc, out = T.ladder_rc(env, "--refold", "ASK-7814", script=script)
+        results.append(rc == 0 and "children could not be read" in out
+                       and Path(env["CAP_LADDER_STATE"]).read_bytes() == before)
+    ok = all(results)
+    if script == LADDER:
+        check("refold skips: non-SPLIT, missing branch, unreadable children", ok, results)
+    return ok
+
+
+def case_refold_live_lines(script: Path) -> bool:
+    """Append, replace Live: none, and leave an existing real Live line alone."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _refold_world(td, live_desc={
+            "ASK-7814": "DoR\nLive: none\nmore", "ASK-7444": "DoR\nLive: https://old\nmore"})
+        _shared_sync(env)
+        rc, out = T.ladder_rc(env, "--refold", "ASK-7814", "ASK-7444", "--apply", script=script)
+        events = _refold_events(env)
+        replaced = [e.get("text") or "" for e in events
+                    if e.get("op") == "describe" and e.get("issue") == "ASK-7814"]
+        left = [e for e in events if e.get("op") == "describe" and e.get("issue") == "ASK-7444"]
+        ok = (rc == 0 and len(replaced) == 1 and "Live: none" not in replaced[0]
+              and "prints MERGED" in replaced[0] and not left)
+        if script == LADDER:
+            check("refold Live line: append, replace none, leave an existing line", ok, (replaced, left, out))
+        return ok
+
+
+def case_refold_marker_dedupes(script: Path) -> bool:
+    """A parent comment that already carries a child's marker is not posted again."""
+    import hashlib
+    with tempfile.TemporaryDirectory() as td:
+        env = _refold_world(td)
+        bodies = [body for _cid, body in REFOLD_COMMENTS["ASK-7912"]]
+        digest = hashlib.sha256("\n".join(bodies).encode()).hexdigest()[:12]
+        marker = f"<!-- refold:ASK-7912:{digest} -->"
+        lin = json.loads(Path(env["CAP_LADDER_LINEAR_FIXTURE"]).read_text())
+        lin["ASK-7444"]["comments"] = [{"id": "p1", "body": "already copied\n" + marker}]
+        Path(env["CAP_LADDER_LINEAR_FIXTURE"]).write_text(json.dumps(lin))
+        _shared_sync(env)
+        rc, out = T.ladder_rc(env, "--refold", "ASK-7814", "ASK-7444", "--apply", script=script)
+        copies = [e for e in _refold_events(env)
+                  if e.get("src") == "sync" and e.get("argv", [])[1:2] == ["ASK-7444"]
+                  and marker in (e.get("argv") or [""])[2]]
+        ok = rc == 0 and not copies
+        if script == LADDER:
+            check("refold marker: a copied child's parent comment is not posted again", ok, (copies, out))
+        return ok
+
+
+CASES = [case_refold_dry, case_refold_apply, case_refold_second_apply, case_refold_started_children,
+         case_refold_reopen_fails, case_refold_comment_post_fails, case_refold_skips,
+         case_refold_live_lines, case_refold_marker_dedupes,
+         case_closed_list_garbage, case_arrival_gh_fault, case_arrival_old_raises, case_arrival_at_rung_head,
          case_round_head_other_pr, case_legacy_round_head, case_legacy_row_moved, case_legacy_row_unmoved, case_legacy_row_no_record, case_head_moved_unit,
          case_rung_records_handled_head, case_suffix_lane_closed_head, case_other_ticket_closed_head, case_ticket_list_fault, case_round_then_fix, case_1399_reviewed_new_work, case_new_head_attempts, case_1399_spent_round, case_head_fault, case_other_branch, case_1408, case_1412, case_kept, case_kept_attempts, case_kept_moved, case_new_head,
          case_old_head_pr, case_sweep_wired]

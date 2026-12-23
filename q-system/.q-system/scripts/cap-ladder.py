@@ -1139,7 +1139,7 @@ def owned_open(t: dict | None) -> bool:
 
 
 def lin(op: str, **kw):
-    """state / relate -> True. Seam: CAP_LADDER_LINEAR_LOG. No create path."""
+    """state / relate / describe -> True. Seam: CAP_LADDER_LINEAR_LOG. No create path."""
     log = os.environ.get("CAP_LADDER_LINEAR_LOG")
     if log:
         # CAP_LADDER_LINEAR_FAIL=state: Linear answers success:false (test seam).
@@ -1162,6 +1162,10 @@ def lin(op: str, **kw):
         res = g("mutation($i:IssueRelationCreateInput!){issueRelationCreate(input:$i){success}}",
                 {"i": {"issueId": a.get("uuid"), "relatedIssueId": b.get("uuid"), "type": "blocks"}})
         return bool((res.get("issueRelationCreate") or {}).get("success"))
+    if op == "describe":
+        res = g("mutation($id:String!,$i:IssueUpdateInput!){issueUpdate(id:$id,input:$i){success}}",
+                {"id": kw["issue"], "i": {"description": kw["text"]}})
+        return bool((res.get("issueUpdate") or {}).get("success"))
     raise ValueError(op)
 
 
@@ -1924,6 +1928,352 @@ def branch_rung(row: dict, pr: dict | None, merged_at: str) -> int:
         except (TypeError, ValueError):
             pass
     return best
+
+
+# --- --refold: undo one SPLIT, on the PR the split closed ---------------------
+
+REFOLD_LIVE_SUFFIX = "(written by cap-ladder.py --refold)"
+
+
+def split_children(parent: str) -> list | None:
+    """The parent's Linear children, or None when they cannot be read.
+
+    The fixture seam is the ticket fixture's "children": [ids], with each child
+    row in the same file. Only refold reads this; ticket() stays small.
+    """
+    fixture = os.environ.get("CAP_LADDER_LINEAR_FIXTURE")
+    try:
+        if fixture:
+            rows = json.loads(Path(fixture).read_text()) or {}
+            p = rows.get(parent)
+            if p is None:
+                return None
+            ids = p.get("children") or []
+            if not isinstance(ids, list):
+                return None
+            out = []
+            for ident in ids:
+                row = rows.get(ident)
+                if row is None:
+                    out.append({"identifier": ident, "state_type": "", "title": "",
+                                "description": "", "comments": [], "unreadable": True})
+                    continue
+                comments = row.get("comments") or []
+                if not isinstance(comments, list):
+                    return None
+                comments = sorted((c for c in comments if isinstance(c, dict)),
+                                  key=lambda c: str(c.get("createdAt") or ""))
+                out.append({"identifier": ident, "state_type": row.get("state_type") or "",
+                            "title": row.get("title") or "", "description": row.get("description") or "",
+                            "comments": comments})
+            return out
+        data = _sync().graphql(
+            "query($id:String!){issue(id:$id){children(first:100){nodes{"
+            "identifier title description state{type} "
+            "comments(first:100){nodes{id body createdAt}}}}}}", {"id": parent})
+        issue = data.get("issue")
+        if issue is None:
+            return None
+        out = []
+        for n in ((issue.get("children") or {}).get("nodes") or []):
+            comments = (n.get("comments") or {}).get("nodes") or []
+            comments = sorted((c for c in comments if isinstance(c, dict)),
+                              key=lambda c: str(c.get("createdAt") or ""))
+            out.append({"identifier": n.get("identifier") or "",
+                        "state_type": (n.get("state") or {}).get("type", ""),
+                        "title": n.get("title") or "", "description": n.get("description") or "",
+                        "comments": comments})
+        return out
+    except Exception as exc:  # noqa: BLE001 - refold skips a parent it cannot read
+        say(f"WARN could not read {parent}'s children ({str(exc)[:120]})")
+        return None
+
+
+def _linear_comments(issue: str) -> list | None:
+    """One issue's comments, oldest first, or None when unreadable."""
+    fixture = os.environ.get("CAP_LADDER_LINEAR_FIXTURE")
+    try:
+        if fixture:
+            rows = json.loads(Path(fixture).read_text()) or {}
+            row = rows.get(issue)
+            if row is None:
+                return None
+            comments = row.get("comments") or []
+            if not isinstance(comments, list):
+                return None
+        else:
+            data = _sync().graphql(
+                "query($id:String!){issue(id:$id){comments(first:100){nodes{"
+                "id body createdAt}}}}", {"id": issue})
+            node = data.get("issue")
+            if node is None:
+                return None
+            comments = (node.get("comments") or {}).get("nodes") or []
+        return sorted((c for c in comments if isinstance(c, dict)),
+                      key=lambda c: str(c.get("createdAt") or ""))
+    except Exception as exc:  # noqa: BLE001 - an unreadable thread is not an empty one
+        say(f"WARN could not read {issue}'s comments ({str(exc)[:120]})")
+        return None
+
+
+def _refold_pr_view(slug: str, number: int) -> dict | None:
+    rc, out = run(GH + ["pr", "view", str(number), "-R", slug, "--json",
+                        "number,state,headRefName,headRefOid"])
+    if rc != 0:
+        return None
+    try:
+        data = json.loads(out or "{}")
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) and data else None
+
+
+def _refold_pr_number(value) -> int | None:
+    text = str(value or "").strip()
+    m = re.search(r"/pull/(\d+)", text)
+    if m:
+        return int(m.group(1))
+    return int(text) if text.isdigit() else None
+
+
+def _refold_branch_head(slug: str, branch: str) -> tuple[bool, str]:
+    """(exists, head). The same commits read reviewed_head_pr uses."""
+    rc, out = run(GH + ["api", f"repos/{slug}/commits/{branch}", "--jq", ".sha"])
+    head = out.strip() if rc == 0 else ""
+    return (True, head) if head else (False, "")
+
+
+def _refold_lane_ref(slug: str, child: str) -> str | None:
+    """The child's branch on origin, "" when none, None when the read failed."""
+    prefix = f"{LANE_PREFIX}{child.lower()}"
+    rc, out = run(GH + ["api", f"repos/{slug}/git/matching-refs/heads/{prefix}", "--jq", ".ref"])
+    if rc != 0:
+        return None
+    for line in out.splitlines():
+        name = line.strip().removeprefix("refs/heads/")
+        low = name.lower()
+        if low == prefix or low.startswith(prefix + "-"):
+            return name
+    return ""
+
+
+def _refold_open_prs(slug: str) -> list | None:
+    rc, out = run(GH + ["pr", "list", "-R", slug, "--state", "open", "--limit", "200", "--json",
+                        "number,headRefName,headRefOid,title,baseRefName,url,mergeable,isDraft,"
+                        "statusCheckRollup,autoMergeRequest,body"])
+    if rc != 0:
+        return None
+    try:
+        rows = json.loads(out or "[]")
+    except ValueError:
+        return None
+    return rows if isinstance(rows, list) else None
+
+
+def _refold_child_started(child: dict, slug: str, prs: list | None) -> tuple[bool, str]:
+    if child.get("unreadable"):
+        return True, "its Linear row could not be read"
+    state_type = child.get("state_type") or ""
+    if state_type != "backlog":
+        return True, f"state {state_type or 'unknown'}"
+    branch = _refold_lane_ref(slug, child["identifier"])
+    if branch is None:
+        return True, "its branch could not be read"
+    if branch:
+        return True, f"branch {branch} is on origin"
+    if prs is None:
+        return True, "open PRs could not be read"
+    for pr in prs:
+        name = pr.get("headRefName") or ""
+        title = pr.get("title") or ""
+        if is_lane_branch(name, child["identifier"]) or re.search(
+                rf"\b{re.escape(child['identifier'])}\b", title, re.I):
+            return True, f"PR #{pr.get('number')} names it"
+    return False, ""
+
+
+def _refold_live_line(number: int, slug: str) -> str:
+    return (f"Live: `gh pr view {number} -R {slug} --json state --jq .state` prints MERGED "
+            f"{REFOLD_LIVE_SUFFIX}")
+
+
+def _refold_new_description(description: str, live_line: str) -> tuple[str, bool]:
+    """(description, changed). Append a Live line, replace Live: none, leave any other."""
+    lines = (description or "").splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("Live:"):
+            if line.strip() == "Live: none":
+                lines[i] = live_line
+                return "\n".join(lines), True
+            return description, False
+    lines.append(live_line)
+    return "\n".join(lines), True
+
+
+def _refold_copy_body(child: dict, parent: str) -> tuple[str, str]:
+    bodies = [str(c.get("body") or "") for c in (child.get("comments") or [])]
+    digest = hashlib.sha256("\n".join(bodies).encode()).hexdigest()[:12]
+    marker = f"<!-- refold:{child['identifier']}:{digest} -->"
+    header = (f"Comments copied from {child['identifier']} "
+              f"(folded back into {parent} by cap-ladder.py):")
+    text = header + "\n\n" + ("\n".join(bodies) + "\n" if bodies else "") + marker
+    return text, marker
+
+
+def _refold_slug(parent: str, parent_ticket: dict | None, tgts: list) -> str:
+    project = (parent_ticket or {}).get("project") or ""
+    for target in tgts:
+        if project and target.get("project") == project and target.get("slug"):
+            return target["slug"]
+    if len(tgts) == 1:
+        return tgts[0].get("slug") or ""
+    return ""
+
+
+def refold(issues: list, apply: bool) -> int:
+    """Undo a SPLIT on each parent whose last decision is still SPLIT.
+
+    Dry prints one line per action and writes nothing. Apply reopens the PR,
+    returns the parent to Backlog, copies child comments, cancels unstarted
+    children, writes the Live line and clears the branch's rung count. The first
+    failure stops that parent with a RED line; its exit code is 1.
+    """
+    tgts = targets()
+    state = read_state()
+    red = False
+    plan_parents = plan_fold = plan_left = 0
+    for issue in issues:
+        row = state.get(issue) or {}
+        kind = (row.get("decision") or {}).get("kind")
+        if kind != "SPLIT":
+            say(f"{issue}: skipped: its last decision is {kind or 'none'}, not SPLIT; nothing changed")
+            continue
+        entry = next((e for e in reversed(row.get("history") or [])
+                      if isinstance(e, dict) and e.get("pr") and e.get("branch")), None)
+        number = _refold_pr_number((entry or {}).get("pr"))
+        branch = str((entry or {}).get("branch") or "")
+        if not entry or number is None:
+            say(f"{issue}: skipped: no history entry names a PR and a branch; nothing changed")
+            continue
+        parent_ticket = ticket(issue)
+        slug = _refold_slug(issue, parent_ticket, tgts)
+        if not slug:
+            say(f"{issue}: skipped: no dispatch target names its repo; nothing changed")
+            continue
+        pr = _refold_pr_view(slug, number)
+        if not pr or pr.get("state") not in ("OPEN", "CLOSED"):
+            say(f"{issue}: skipped: no closed PR #{number} was found in {slug}; nothing changed")
+            continue
+        if pr.get("headRefName") and str(pr.get("headRefName")).lower() != branch.lower():
+            say(f"{issue}: skipped: PR #{number} is on {pr.get('headRefName')}, not {branch}; "
+                "nothing changed")
+            continue
+        exists, _origin_head = _refold_branch_head(slug, branch)
+        if not exists:
+            say(f"{issue}: skipped: branch {branch} is not on origin; nothing changed")
+            continue
+        if parent_ticket is None:
+            say(f"{issue}: skipped: its Linear ticket could not be read; nothing changed")
+            continue
+        children = split_children(issue)
+        if children is None:
+            say(f"{issue}: skipped: its Linear children could not be read; nothing changed")
+            continue
+        wanted = [c for c in children
+                  if c.get("unreadable")
+                  or (c.get("description") or "").startswith(f"Split from {issue} by cap-ladder")]
+        prs = _refold_open_prs(slug) if any(
+            not c.get("unreadable") and c.get("state_type") == "backlog" for c in wanted) else None
+        statuses = [(c,) + _refold_child_started(c, slug, prs) for c in wanted]
+        unstarted = [c for c, started, _why in statuses if not started]
+        started = [(c, why) for c, is_started, why in statuses if is_started]
+        head = str(pr.get("headRefOid") or entry.get("head") or "")
+        live_line = _refold_live_line(number, slug)
+        new_desc, live_changes = _refold_new_description(parent_ticket.get("description") or "", live_line)
+        if apply:
+            for child, why in started:
+                say(f"leave {child['identifier']} ({why})")
+        else:
+            plan_parents += 1
+            plan_fold += len(unstarted)
+            plan_left += len(started)
+            say(f"{issue}: reopen PR #{number} on {branch} at {head}")
+            say(f"{issue} to Backlog")
+            for child in unstarted:
+                say(f"copy {len(child.get('comments') or [])} comments of {child['identifier']}")
+            for child, why in started:
+                say(f"leave {child['identifier']} ({why})")
+            for child in unstarted:
+                say(f"cancel {child['identifier']} as folded back into {issue}")
+            shown = next((line for line in new_desc.splitlines() if line.startswith("Live:")), live_line)
+            say(f"{issue}: {'the Live line' if live_changes else 'leave the Live line'}: {shown}")
+            say(f"clear the rung count for {branch}")
+            continue
+
+        if pr.get("state") != "OPEN":
+            run(GH + ["pr", "reopen", str(number), "-R", slug])
+        again = _refold_pr_view(slug, number)
+        if not again or again.get("state") != "OPEN":
+            state_seen = (again or {}).get("state") or "unreadable"
+            say(f"RED: {issue}: PR #{number} did not reopen (state {state_seen}); "
+                "parent and children left as they were")
+            red = True
+            continue
+        if not lin("state", issue=issue, type="backlog"):
+            say(f"RED: {issue}: PR #{number} is open, but Backlog failed; "
+                "parent and children left as they were, and the PR stays open")
+            red = True
+            continue
+        parent_comments = _linear_comments(issue)
+        markers = {line.strip() for c in (parent_comments or [])
+                   for line in (c.get("body") or "").splitlines()
+                   if line.strip().startswith("<!-- refold:")}
+        failed = False
+        for child in unstarted:
+            body, marker = _refold_copy_body(child, issue)
+            if marker in markers:
+                continue
+            rc, _ = run(SYNC + ["progress", issue, body, "--agent", "sana"])
+            if rc != 0:
+                say(f"RED: {issue}: could not copy {child['identifier']}'s comments to {issue}; "
+                    f"{child['identifier']} was not canceled and the rest of this parent was left as it was")
+                red = failed = True
+                break
+            markers.add(marker)
+        if failed:
+            continue
+        for child in unstarted:
+            note = (f"Folded back into {issue} by cap-ladder.py: the split was undone, "
+                    f"the work continues on PR #{number}.")
+            rc, _ = run(SYNC + ["progress", child["identifier"], note, "--agent", "sana"])
+            if rc != 0:
+                say(f"RED: {issue}: could not comment on {child['identifier']}; it was not canceled "
+                    "and the rest of this parent was left as it was")
+                red = failed = True
+                break
+            if not lin("state", issue=child["identifier"], type="canceled"):
+                say(f"RED: {issue}: could not cancel {child['identifier']} after its comment was posted; "
+                    "the rest of this parent was left as it was")
+                red = failed = True
+                break
+        if failed:
+            continue
+        if live_changes and not lin("describe", issue=issue, text=new_desc):
+            say(f"RED: {issue}: could not write the Live line; the rest of this parent was left as it was")
+            red = True
+            continue
+        row["rung_reset"] = dict(row.get("rung_reset") or {})
+        row["rung_reset"][branch] = now().isoformat()
+        row["rung"] = 0
+        for key in ("decision", "pending_close", "finish", "held", "snapshot", "handled"):
+            row.pop(key, None)
+        state[issue] = row
+        write_state(state)
+        say(f"{issue}: folded {len(unstarted)} child(ren) back into PR #{number}; "
+            f"rung count cleared for {branch}")
+    if not apply:
+        say(f"refold plan: {plan_parents} parents, {plan_fold} children folded back, {plan_left} left")
+    return 1 if red else 0
 
 
 def release_step0(issue: str, apply: bool, why: str) -> str:
@@ -2945,6 +3295,9 @@ def main(argv=None) -> int:
                     help="add one ask to the morning status file (other jobs call this), then exit; records only, never sends")
     ap.add_argument("--send-asks", action="store_true",
                     help="send every unsent ask to chief's phone gate as one message, then exit (the one sender)")
+    ap.add_argument("--refold", nargs="+", metavar="ISSUE",
+                    help="undo a SPLIT on these parents: reopen the closed PR, fold the children back, "
+                         "clear the rung; dry unless --apply")
     ap.add_argument("--issue", metavar="ISSUE",
                     help="run this same loop, with every guard, for one capped issue now")
     ap.add_argument("--rung", choices=("rca", "runner", "rescope", "finish", "decide"),
@@ -2993,6 +3346,20 @@ def main(argv=None) -> int:
     if args.send_asks:
         print("cap-ladder: " + notify_new_asks(True))
         return 0
+    if args.refold:
+        # The same non-blocking lock as a scheduled --apply run. A dry refold
+        # takes no lock, because it writes nothing.
+        if not args.apply:
+            return refold(args.refold, False)
+        lock_path = STATE.with_suffix(".lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                say("another cap-ladder run holds the lock; this one exits")
+                return 0
+            return refold(args.refold, True)
 
     tgts = targets()
     project_slug = {t["project"]: t["slug"] for t in tgts if t.get("project")}

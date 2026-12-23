@@ -87,7 +87,22 @@ elif a[:2] == ["pr", "list"]:
     print(json.dumps([p for p in w.get(slug, []) if p["state"] == "OPEN"]))
 elif a[:2] == ["pr", "view"]:
     p = [p for p in w.get(slug, []) if str(p["number"]) == a[2]]
-    print(p[0]["state"] if p else "CLOSED")
+    if "--json" in a:
+        fields = a[a.index("--json") + 1].split(",")
+        if set(fields) == {"number", "state", "headRefName", "headRefOid"}:
+            row = p[0] if p else {}
+            print(json.dumps({k: row.get(k) for k in fields}))
+        else:
+            print(p[0]["state"] if p else "CLOSED")
+    else:
+        print(p[0]["state"] if p else "CLOSED")
+elif a[:2] == ["pr", "reopen"]:
+    if w.get("reopen_fails"):
+        sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+    for p in w.get(slug, []):
+        if str(p["number"]) == a[2]:
+            p["state"] = "OPEN"
+    save()
 elif a[:2] == ["pr", "close"]:
     if w.get("close_fails"):
         sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
