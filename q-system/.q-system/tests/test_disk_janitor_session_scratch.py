@@ -13,7 +13,9 @@ fleet remote ref, or a copy in the salvage store that was read back.
 Everything runs on a throwaway HOME and temp base. No live folder is read.
 """
 import contextlib
+import errno
 import glob
+import hashlib
 import io
 import json
 import os
@@ -57,6 +59,9 @@ def git_cmd(*args, cwd):
                    cwd=cwd, check=True, capture_output=True)
 
 
+ON_GITHUB = "https://github.com/o/r.git"      # never contacted
+
+
 def make_fleet(home, files):
     """A repo at <home>/projects/fleet with files committed on main, and
     refs/remotes/origin/main pointing at that commit."""
@@ -70,6 +75,7 @@ def make_fleet(home, files):
             fh.write(data)
     git_cmd("add", "-A", cwd=repo)
     git_cmd("commit", "-qm", "c", cwd=repo)
+    git_cmd("remote", "add", "origin", ON_GITHUB, cwd=repo)
     git_cmd("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
     return repo
 
@@ -628,7 +634,7 @@ class OrphansByRecord(unittest.TestCase):
         real_save_and_delete = module.save_and_delete
         corrupted = {"done": False}
 
-        def corrupt_then_save(ctx, rule, top, seen, save, names=None):
+        def corrupt_then_save(ctx, rule, top, seen, save, names=None, **kw):
             if not corrupted["done"]:
                 corrupted["done"] = True
                 self.assertEqual(save, {})
@@ -639,7 +645,7 @@ class OrphansByRecord(unittest.TestCase):
                     fh.write(b"x" * len(data))
                     fh.truncate()
                 os.utime(tar, ns=(st.st_atime_ns, st.st_mtime_ns))
-            return real_save_and_delete(ctx, rule, top, seen, save, names)
+            return real_save_and_delete(ctx, rule, top, seen, save, names, **kw)
 
         with mock.patch.dict(os.environ, janitor_env(self.e)):
             ctx = module.Ctx("apply", [rule])
@@ -722,6 +728,7 @@ class SharedTemp(unittest.TestCase):
             fh.write("in git")
         for args in (["init", "-q"], ["add", "."],
                      ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"],
+                     ["remote", "add", "origin", ON_GITHUB],
                      ["update-ref", "refs/remotes/origin/main", "HEAD"]):
             subprocess.run(["git", *args], cwd=self.projects, check=True)
 
@@ -1002,7 +1009,8 @@ class SharedTemp(unittest.TestCase):
         self.assertNotIn(os.path.relpath(cases["unchanged"][1], d), store)
         self.assertIn(os.path.relpath(cases["unchanged"][0], d), store)
 
-    def test_a_hash_based_pyc_with_a_nonempty_source_is_rebuilt(self):
+    def test_a_hash_based_pyc_is_saved(self):
+        # Its header names a hash of the source, and nothing here checks that hash.
         d = os.path.join(self.e.systmp, "ask7790-pyc-hash")
         cache = os.path.join(d, "pkg", "__pycache__")
         os.makedirs(cache)
@@ -1012,25 +1020,32 @@ class SharedTemp(unittest.TestCase):
         with open(os.path.join(cache, "mod.cpython-39.pyc"), "wb") as fh:
             fh.write(header + b"bytecode")
         self.assertTrue(self.gone(d))
-        self.assertNotIn("pkg/__pycache__/mod.cpython-39.pyc", read_salvage(self.e.home))
+        self.assertEqual(read_salvage(self.e.home)["pkg/__pycache__/mod.cpython-39.pyc"],
+                         header + b"bytecode")
 
-    def test_a_pyc_whose_source_was_emptied_later_is_saved(self):
-        d = os.path.join(self.e.systmp, "ask7790-pyc-emptied")
-        cache = os.path.join(d, "pkg", "__pycache__")
-        os.makedirs(cache)
-        source = os.path.join(d, "pkg", "mod.py")
-        with open(source, "wb") as fh:
-            fh.write(b"source")
-        header = b"\x00" * 4 + (1).to_bytes(4, "little") + b"\x00" * 8
-        pyc = os.path.join(cache, "mod.cpython-39.pyc")
-        with open(pyc, "wb") as fh:
-            fh.write(header + b"bytecode")
-        with open(source, "wb"):
-            pass
+    def test_a_large_file_in_a_save_is_read_back_in_pieces(self):
+        # 400 MB in one save took 1136 MB of memory (review of PR 1505).
+        import tracemalloc
+        module = _load("janitor_readback_pieces", SCRIPT)
+        big = os.path.join(self.e.home, "big")
+        with open(big, "wb") as fh:
+            fh.truncate(40 << 20)
+        tar = os.path.join(self.e.home, "s.tar.gz")
+        with tarfile.open(tar, "w:gz") as tf:
+            tf.add(big, arcname="big")
+        want = module.content_id(big, os.lstat(big))
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        self.assertEqual(module._tar_readback(tar), {"big": want})
+        self.assertLess(tracemalloc.get_traced_memory()[1], 10 << 20)
+
+    def test_a_fifo_named_like_a_pyc_does_not_hang_the_run(self):
+        d = os.path.join(self.e.systmp, "ask7790-pyc-fifo")
+        os.makedirs(os.path.join(d, "__pycache__"))
+        with open(os.path.join(d, "m.py"), "w") as fh:
+            fh.write("x")
+        os.mkfifo(os.path.join(d, "__pycache__", "m.cpython-312.pyc"))
         self.assertTrue(self.gone(d))
-        store = read_salvage(self.e.home)
-        self.assertEqual(store["pkg/mod.py"], b"")
-        self.assertEqual(store["pkg/__pycache__/mod.cpython-39.pyc"], header + b"bytecode")
 
     def test_a_text_file_named_like_a_pyc_is_saved(self):
         d = os.path.join(self.e.systmp, "ask7790-pyc-notes")
@@ -1181,7 +1196,7 @@ class SalvageStore(unittest.TestCase):
             with mock.patch.object(module, "_fleet_floor", lambda: (None, Reaper())):
                 with self.assertRaises(module.Kept) as caught:
                     module.save_dir(ctx, "/scratch")
-        self.assertEqual(caught.exception.tag, "skip-unsaved")
+        self.assertEqual(caught.exception.tag, "skip-store-down")
         self.assertEqual(caught.exception.reason, "store is full")
 
 
@@ -1317,25 +1332,6 @@ class ProofRuns(unittest.TestCase):
         self.assertFalse(os.path.exists(old))
         self.assertTrue(os.path.exists(fresh))
 
-    def test_a_fresh_scratch_part_counts_toward_the_shared_cap(self):
-        d = self.folder("ask7790-part-cap", {"f.txt": b"x" * 100})
-        module = _load("janitor_part_cap", SCRIPT)
-        ctx = fake_ctx(self.e.home)
-        ctx.held_ids = set()
-        ctx.log = lambda *args, **kwargs: None
-        seen, save, names = module.prove_named(ctx, d)
-        with mock.patch.dict(os.environ, {"JANITOR_HOME": self.e.home}, clear=False):
-            dest = module.save_dir(ctx, d)
-            part = os.path.join(dest, "scratch__other.tar.gz.1-bbbbbbbb.part")
-            with open(part, "wb") as fh:
-                fh.write(b"p" * 200)
-            with mock.patch.object(module, "SAVE_SHARE_BYTES", 250):
-                with self.assertRaises(module.Kept) as caught:
-                    module.save_proven(ctx, d, seen, save, names=names)
-        self.assertEqual(caught.exception.tag, "skip-unsaved")
-        self.assertTrue(os.path.exists(d))
-        self.assertFalse(os.path.exists(os.path.join(dest, module._tar_name(d, save))))
-
     def test_prove_delegates_to_prove_named_and_drops_names(self):
         module = _load("janitor_prove_wrapper", SCRIPT)
         ctx = fake_ctx(self.e.home)
@@ -1413,19 +1409,47 @@ class ProofRuns(unittest.TestCase):
         self.assertIn("skip-too-large-to-save", log_text(self.e.home))
         self.assertIn("over the 2 MB a save may take", log_text(self.e.home))
 
-    def test_an_unwritable_store_keeps_the_folder_and_exits_zero(self):
-        d = self.folder("ask7790-store", {"f.txt": b"x"})
+    def test_a_store_that_cannot_be_written_is_one_state_with_an_end(self):
+        folders = [self.folder("ask7790-store-%d" % i, {"f.txt": b"x"}) for i in range(3)]
+        module = _load("janitor_store_down", SCRIPT)
         parent = os.path.join(self.e.home, ".local", "state", "kipi")
+        store = os.path.join(parent, "worktree-salvage")
         os.makedirs(parent)
-        with open(os.path.join(parent, "worktree-salvage"), "w") as fh:
-            fh.write("not a folder")
-        env = janitor_env(self.e)
-        r = subprocess.run([sys.executable, SCRIPT, "--apply", "--rules",
-                            "systmp-ticket-scratch", "--json"],
-                           capture_output=True, text=True, env=env, timeout=120)
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        self.assertTrue(os.path.exists(d))
-        self.assertIn("skip-unsaved", log_text(self.e.home))
+
+        def no_room(*args, **kwargs):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        for case in ("not a folder", "no room", "no permission"):
+            with self.subTest(case=case):
+                if case == "not a folder":
+                    with open(store, "w") as fh:
+                        fh.write("x")
+                    ctx_mgr = contextlib.nullcontext()
+                elif case == "no room":
+                    os.unlink(store)
+                    ctx_mgr = mock.patch.object(module.tarfile, "open", no_room)
+                else:
+                    os.chmod(store, 0o500)
+                    self.addCleanup(os.chmod, store, 0o700)
+                    ctx_mgr = contextlib.nullcontext()
+                before = log_text(self.e.home).count('"save-store"')
+                with ctx_mgr:
+                    rc, out = self.main(module)
+                # No alert can go out here. A broken store needs one; a full disk does not.
+                self.assertEqual(rc, 0 if case == "no room" else 1, out)
+                for d in folders:
+                    self.assertTrue(os.path.exists(os.path.join(d, "f.txt")))
+                s = json.loads(out)
+                self.assertEqual(s["save_store_waiting"], 3)
+                self.assertTrue(s["save_store_down"])
+                self.assertEqual(s["unsaved"], [])
+                self.assertEqual(log_text(self.e.home).count('"save-store"'), before + 1)
+        os.chmod(store, 0o700)
+        rc, out = self.main(module)             # the end: the store is there again
+        self.assertEqual(rc, 0, out)
+        self.assertIsNone(json.loads(out)["save_store_down"])
+        for d in folders:
+            self.assertFalse(os.path.exists(d))
 
     def test_a_readback_that_differs_keeps_the_folder_and_leaves_no_part(self):
         d = self.folder("ask7790-readback", {"f.txt": b"x"})
@@ -1597,30 +1621,55 @@ class ProofRuns(unittest.TestCase):
         with open(new, "rb") as fh:
             self.assertEqual(fh.read(), b"new")
 
-    def test_self_remote_urls_are_read_once_and_excluded_before_remotes(self):
+    def test_only_a_remote_on_github_holds_anything(self):
+        # The refs are the same in each case. Only the address differs.
+        module = _load("janitor_on_github", SCRIPT)
         fleet = make_fleet(self.e.home, {"base.txt": b"base"})
-        git_cmd("remote", "add", "self", fleet, cwd=fleet)
-        git_cmd("fetch", "-q", "self", cwd=fleet)
-        module = _load("janitor_self_remote_cmd", SCRIPT)
-        ctx = fake_ctx(self.e.home)
-        real_run = module.subprocess.run
-        commands = []
+        blob = hashlib.sha1(b"blob 4\0base").digest()
+        short = socket.gethostname().split(".")[0]
+        for url, held in (
+                (ON_GITHUB, True), ("git@github.com:o/r.git", True), ("github.com:o/r.git", True),
+                ("https://u:p@GitHub.com/o/r.git", True),
+                ("ssh://git@github.com:22/o/r.git", True), ("work:o/r.git", False),
+                (fleet, False), ("../fleet", False), ("github.com/r", False),
+                ("/srv/github.com:o/r", False), ("file://" + fleet, False),
+                ("file://github.com/r", False), ("https://github.com.example/o/r.git", False),
+                ("https://box/github.com/r.git", False), ("https://box@evil/github.com:o/r", False),
+                ("http://github.com/o/r.git", False), ("https://github.com/moved/r.git", False),
+                ("http://localhost:3000/r.git", False), ("ssh://git@[::1]/r.git", False),
+                ("http://0/r.git", False), ("ext::cat github.com:r", False),
+                (short + ":r.git", False), ("ssh://git@%s/r.git" % short.lower(), False)):
+            with self.subTest(url=url):
+                git_cmd("remote", "set-url", "origin", url, cwd=fleet)
+                git_cmd("config", "url.%s/.insteadOf" % self.e.home, "work:", cwd=fleet)
+                git_cmd("config", "url.%s/m/.insteadOf" % self.e.home,
+                        "https://github.com/moved/", cwd=fleet)
+                self.assertEqual(blob in module.held_objects(fake_ctx(self.e.home)), held)
 
-        def recording(*args, **kwargs):
-            if args and isinstance(args[0], list):
-                commands.append(args[0])
-            return real_run(*args, **kwargs)
+    def test_refs_with_no_remote_and_a_nested_remote_name_hold_nothing(self):
+        module = _load("janitor_nested_remote", SCRIPT)
+        fleet = make_fleet(self.e.home, {"base.txt": b"base"})
+        blob = hashlib.sha1(b"blob 4\0base").digest()
+        # git refuses to add this name itself; a config file can still hold it.
+        git_cmd("config", "remote.origin/near.url", fleet, cwd=fleet)
+        self.assertNotIn(blob, module.held_objects(fake_ctx(self.e.home)))
+        git_cmd("config", "--remove-section", "remote.origin/near", cwd=fleet)
+        self.assertIn(blob, module.held_objects(fake_ctx(self.e.home)))
+        git_cmd("config", "--remove-section", "remote.origin", cwd=fleet)
+        self.assertNotIn(blob, module.held_objects(fake_ctx(self.e.home)))
 
-        with mock.patch.object(module.subprocess, "run", recording):
-            module.held_objects(ctx)
-        configs = [cmd for cmd in commands
-                   if "config" in cmd and "--get-regexp" in cmd]
-        self.assertEqual(len(configs), 1)
-        rev = [cmd for cmd in commands if "rev-list" in cmd][0]
-        self.assertIn("--exclude=refs/remotes/self/*", rev)
-        self.assertIn("--exclude=self/*", rev)
-        self.assertLess(rev.index("--exclude=refs/remotes/self/*"),
-                        rev.index("--remotes"))
+    def test_a_folder_that_is_all_held_logs_its_contents_and_a_saved_one_does_not(self):
+        make_fleet(self.e.home, {"held.txt": b"held words"})
+        held = self.folder("ask7790-all-held", {"mine/copy.txt": b"held words"})
+        saved = self.folder("ask7790-one-new", {"new.txt": b"new words"})
+        rc, out = self.main(_load("janitor_held_contents", SCRIPT))
+        self.assertEqual(rc, 0, out)
+        recs = [json.loads(line) for line in log_text(self.e.home).splitlines()]
+        got = {d: [r["action"] for r in recs if r.get("path") == d and r["action"] in
+                   ("contents", "saved", "delete")] for d in (held, saved)}
+        self.assertEqual(got, {held: ["contents", "delete"], saved: ["saved", "delete"]})
+        rec = [r for r in recs if r.get("path") == held and r["action"] == "contents"][0]
+        self.assertEqual((rec["files"], rec["names"]), (1, ["mine/copy.txt"]))
 
     def test_names_mark_a_rebuilt_pyc(self):
         d = self.folder("ask7790-names-rebuilt", {"pkg/mod.py": b"source"})
@@ -1800,39 +1849,19 @@ class ProofRuns(unittest.TestCase):
         self.assertEqual(caught.exception.tag, "skip-unreadable")
         self.assertEqual(caught.exception.reason, "f.txt is on another volume")
 
-    def test_scratch_tars_share_the_store_cap(self):
-        module = _load("janitor_save_share", SCRIPT)
-        first = self.folder("ask7790-share-1", {"f.txt": b"x"})
-        second = self.folder("ask7790-share-2", {"f.txt": b"y"})
-        rule = SimpleNamespace(name="test", gate=None, proven=True)
-        self.start_env()
-        ctx = module.Ctx("apply", [rule])
-        seen1, save1, names1 = module.prove_named(ctx, first)
-        module.save_and_delete(ctx, rule, first, seen1, save1, names1)
+    def test_a_full_store_does_not_stop_a_save(self):
+        # It did at 200 MB, and nothing emptied it: every rule on the proof would
+        # have stopped for good (ASK-7790 review of ede05bb5b).
+        d = self.folder("ask7790-full-store", {"f.txt": b"x"})
         store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
-        tars = sorted(glob.glob(os.path.join(store, "scratch__*.tar.gz")))
-        self.assertEqual(len(tars), 1)
-        with open(tars[0], "rb") as fh:
-            first_tar = fh.read()
-        with open(os.path.join(store, "notes.bin"), "wb") as fh:
-            fh.write(b"z" * 100)
-        with open(os.path.join(store, "scratch__notes.txt"), "wb") as fh:
-            fh.write(b"z" * 100)
-        seen2, save2, names2 = module.prove_named(ctx, second)
-        raw2 = sum(seen2[rel].st_size for rel in save2)
-        cap = os.path.getsize(tars[0]) + raw2 - 1
-        expected = "scratch saves hold %.1f MB of the %g MB they may take in %s" % (
-            (os.path.getsize(tars[0]) + raw2) / (1024.0 * 1024.0),
-            cap / (1024.0 * 1024.0), store)
-        with mock.patch.object(module, "SAVE_SHARE_BYTES", cap):
-            with self.assertRaises(module.Kept) as caught:
-                module.save_and_delete(ctx, rule, second, seen2, save2, names2)
-        self.assertEqual(caught.exception.tag, "skip-unsaved")
-        self.assertEqual(caught.exception.reason, expected)
-        self.assertTrue(os.path.exists(second))
-        with open(tars[0], "rb") as fh:
-            self.assertEqual(fh.read(), first_tar)
-        self.assertEqual(len(glob.glob(os.path.join(store, "scratch__*.tar.gz"))), 1)
+        os.makedirs(store)
+        with open(os.path.join(store, "scratch__old.tar.gz"), "wb") as fh:
+            fh.truncate(300 * 1024 * 1024)        # sparse: no real 300 MB on the disk
+        module = _load("janitor_full_store", SCRIPT)
+        rc, js = self.main(module)
+        self.assertEqual(rc, 0, js)
+        self.assertFalse(os.path.exists(d))
+        self.assertEqual(json.loads(js)["save_store_mb"], 300.0)
 
     def test_unsaved_keeps_are_in_the_printed_and_json_summaries(self):
         folders = [self.folder("ask7790-unsaved-%d" % i, {"f.txt": b"x"})
@@ -1921,8 +1950,8 @@ class ProofRuns(unittest.TestCase):
         real_entries = module.entries
         touched = []
 
-        def entries_then_touch(top, ctx_arg):
-            now = real_entries(top, ctx_arg)
+        def entries_then_touch(top, ctx_arg, **kw):
+            now = real_entries(top, ctx_arg, **kw)
             if top == d and not touched:
                 touched.append(True)
                 st = os.lstat(a)
@@ -1976,6 +2005,9 @@ class ProofRuns(unittest.TestCase):
         os.makedirs(os.path.join(broken, ".git"))
         with open(os.path.join(broken, ".git", "config"), "w") as fh:
             fh.write("[broken\n")
+        damaged = make_fleet(self.e.home, {"base.txt": b"base"})      # its commits are gone
+        os.rename(os.path.join(damaged, ".git", "objects"), os.path.join(damaged, "gone"))
+        os.makedirs(os.path.join(damaged, ".git", "objects"))
         module = _load("janitor_broken_repo_note", SCRIPT)
         real_run = module.subprocess.run
         commands = []
@@ -1997,8 +2029,9 @@ class ProofRuns(unittest.TestCase):
                 continue
             if rec.get("action") == "note":
                 notes.append(rec)
-        self.assertTrue(any(n.get("path") == broken and broken in n.get("reason", "")
-                            and "rev-list" in n.get("reason", "") for n in notes))
+        for repo, why in ((broken, "cannot list its remotes"), (damaged, "rev-list")):
+            self.assertTrue(any(n.get("path") == repo and why in n.get("reason", "")
+                                for n in notes), (repo, notes))
         self.assertTrue(any("--no-replace-objects" in cmd for cmd in commands))
 
     def test_uppercase_git_file_outside_worktree_is_kept(self):
