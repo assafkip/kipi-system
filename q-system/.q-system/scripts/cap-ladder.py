@@ -143,6 +143,7 @@ SYNC = cmd("CAP_LADDER_SYNC", [sys.executable, str(HERE / "linear-sync.py")])
 FABLE = cmd("CAP_LADDER_FABLE", [sys.executable, str(HERE / "fable-escalate.py")])
 DRAFTER = cmd("CAP_LADDER_DRAFTER", [sys.executable, str(HERE / "linear-dor-drafter.py")])
 REVIEWER = cmd("CAP_LADDER_REVIEWER", ["bash", str(HERE / "pr-review-agent.sh")])
+REVIEW_DISPUTE = cmd("CAP_LADDER_REVIEW_DISPUTE", [sys.executable, str(HERE / "review_dispute.py")])
 # THE ONE ARMER (ASK-6802). automerge_arm in pr-verdict-lib.sh is what converge.sh,
 # linear-worker.sh and rearm-degraded-approvals.sh call; it runs spec-merge-gate.py
 # first (ASK-4947), so an inline `gh pr merge --auto` here would skip that gate.
@@ -2046,7 +2047,7 @@ def _refold_branch_head(slug: str, branch: str) -> tuple[bool, str]:
 def _refold_lane_ref(slug: str, child: str) -> str | None:
     """The child's branch on origin, "" when none, None when the read failed."""
     prefix = f"{LANE_PREFIX}{child.lower()}"
-    rc, out = run(GH + ["api", f"repos/{slug}/git/matching-refs/heads/{prefix}", "--jq", ".ref"])
+    rc, out = run(GH + ["api", f"repos/{slug}/git/matching-refs/heads/{prefix}", "--jq", ".[].ref"])
     if rc != 0:
         return None
     for line in out.splitlines():
@@ -2098,11 +2099,17 @@ def _refold_live_line(number: int, slug: str) -> str:
 
 
 def _refold_new_description(description: str, live_line: str) -> tuple[str, bool]:
-    """(description, changed). Append a Live line, replace Live: none, leave any other."""
+    """(description, changed). Append a Live line, replace a Live: none line, leave a real one.
+
+    The usual spellings are "Live: none (why)" and "* Live: none": an optional
+    list marker, Live:, and none as a word. A list-marked real check is left.
+    """
     lines = (description or "").splitlines()
+    live = re.compile(r"^\s*(?:[-*+]\s+)?Live:")
+    none = re.compile(r"^\s*(?:[-*+]\s+)?Live:\s*none\b")
     for i, line in enumerate(lines):
-        if line.startswith("Live:"):
-            if line.strip() == "Live: none":
+        if live.match(line):
+            if none.match(line):
                 lines[i] = live_line
                 return "\n".join(lines), True
             return description, False
@@ -2128,6 +2135,16 @@ def _refold_slug(parent: str, parent_ticket: dict | None, tgts: list) -> str:
     if len(tgts) == 1:
         return tgts[0].get("slug") or ""
     return ""
+
+
+def _refold_filed_by_split(child: dict, parent: str) -> bool:
+    """The child's description is the split's own filing line.
+
+    Linear stores the script as a Markdown link: "by [cap-ladder.py](<...>)".
+    The plain "by cap-ladder.py" spelling is the older form.
+    """
+    return bool(re.match(rf"^Split from {re.escape(parent)} by \[?cap-ladder\.py",
+                         child.get("description") or ""))
 
 
 def refold(issues: list, apply: bool) -> int:
@@ -2180,28 +2197,30 @@ def refold(issues: list, apply: bool) -> int:
             say(f"{issue}: skipped: its Linear children could not be read; nothing changed")
             continue
         wanted = [c for c in children
-                  if c.get("unreadable")
-                  or (c.get("description") or "").startswith(f"Split from {issue} by cap-ladder")]
+                  if c.get("unreadable") or _refold_filed_by_split(c, issue)]
+        not_filed = [(c, "not filed by the split") for c in children
+                     if not c.get("unreadable") and not _refold_filed_by_split(c, issue)]
         prs = _refold_open_prs(slug) if any(
             not c.get("unreadable") and c.get("state_type") == "backlog" for c in wanted) else None
         statuses = [(c,) + _refold_child_started(c, slug, prs) for c in wanted]
         unstarted = [c for c, started, _why in statuses if not started]
         started = [(c, why) for c, is_started, why in statuses if is_started]
+        left = started + not_filed
         head = str(pr.get("headRefOid") or entry.get("head") or "")
         live_line = _refold_live_line(number, slug)
         new_desc, live_changes = _refold_new_description(parent_ticket.get("description") or "", live_line)
         if apply:
-            for child, why in started:
+            for child, why in left:
                 say(f"leave {child['identifier']} ({why})")
         else:
             plan_parents += 1
             plan_fold += len(unstarted)
-            plan_left += len(started)
+            plan_left += len(left)
             say(f"{issue}: reopen PR #{number} on {branch} at {head}")
             say(f"{issue} to Backlog")
             for child in unstarted:
                 say(f"copy {len(child.get('comments') or [])} comments of {child['identifier']}")
-            for child, why in started:
+            for child, why in left:
                 say(f"leave {child['identifier']} ({why})")
             for child in unstarted:
                 say(f"cancel {child['identifier']} as folded back into {issue}")
@@ -2225,7 +2244,12 @@ def refold(issues: list, apply: bool) -> int:
             red = True
             continue
         parent_comments = _linear_comments(issue)
-        markers = {line.strip() for c in (parent_comments or [])
+        if parent_comments is None:
+            say(f"RED: {issue}: its comments could not be read; no child comment was copied "
+                "and no child was canceled")
+            red = True
+            continue
+        markers = {line.strip() for c in parent_comments
                    for line in (c.get("body") or "").splitlines()
                    if line.strip().startswith("<!-- refold:")}
         failed = False
@@ -2606,7 +2630,8 @@ def arm_retry_sweep(state: dict, listed: list, tgts: list, apply: bool, report: 
     return lines
 
 
-def review_successor(issue: str, slug: str, new_pr: str, tgts: list, report: list, r: int) -> str:
+def review_successor(issue: str, slug: str, new_pr: str, tgts: list, report: list, r: int,
+                     full: bool = False) -> str:
     """One review of a successor PR on a suffix lane branch; the line for the Linear note.
 
     PR #982 round 1, major 2: the worker never sees a sana/<id>-<suffix> PR, and
@@ -2623,7 +2648,10 @@ def review_successor(issue: str, slug: str, new_pr: str, tgts: list, report: lis
     if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("CAP_LADDER_REVIEWER"):
         return "REFUSED under pytest: CAP_LADDER_REVIEWER not redirected (live reviewer)"
     log = STATE.parent / "reviews" / f"{slug.replace('/', '_')}-pr-{num}-successor.log"
-    rc = run_logged(REVIEWER + [num, "--repo", path, "--issue", issue, "--post"], log,
+    argv = REVIEWER + [num, "--repo", path, "--issue", issue, "--post"]
+    if full:
+        argv.append("--full")
+    rc = run_logged(argv, log,
                     dict(os.environ, KIPI_FLEET_API_KEYS="0", KIPI_ROUTE_SEAT="claude"))
     # reviews bill the plan (ASK-4857); the route seat is a tools seat.
     if rc != 0:
@@ -2986,7 +3014,7 @@ def unread_head_review(issue: str, pr: dict | None, slug: str, row: dict, apply:
     write_state(state)
     raise_one_round(slug, n)
     reviewed = review_successor(issue, slug, f"https://github.com/{slug}/pull/{n}",
-                                tgts, report, int(row.get("rung", 0) or 0))
+                                tgts, report, int(row.get("rung", 0) or 0), full=True)
     if tries + 1 >= DELTA_TRIES and not head_read(slug, pr):
         note = f"the review of this head did not land after {tries + 1} tries"
         report.append({"issue": issue, "rung": int(row.get("rung", 0) or 0),
@@ -3042,6 +3070,199 @@ def new_head_round(issue: str, pr: dict | None, slug: str, row: dict, last: dict
     reviewed = review_successor(issue, slug, f"https://github.com/{slug}/pull/{n}", tgts, report, int(last["rung"]))
     return (f"{issue}: PR #{n} is new work at {head[:10]} after rung {last['rung']}: one ladder round, "
             f"review {reviewed}; {NO_RUNG}")
+
+
+def _dispute_file(slug: str, pr_number) -> Path:
+    return REVIEWS / f"{_review_file_key(slug)}__pr-{pr_number}.dispute.json"
+
+
+def _save_dispute_row(state: dict | None, issue: str, row: dict) -> None:
+    """Persist a settlement before a judge starts, without dropping this run's rows."""
+    if state is None:
+        return
+    state[issue] = row
+    write_state(state)
+
+
+def _dispute_commands(claim: dict) -> str:
+    test = " ".join(str(claim.get("test") or "").split())[:300]
+    brk = claim.get("break") if isinstance(claim.get("break"), dict) else {}
+    return (f"test `{test}`; break `{brk.get('file')}` anchor "
+            f"`{brk.get('anchor')}` -> `{brk.get('replacement')}`")
+
+
+def _dispute_flag_names(issue: str, head: str) -> list:
+    """Every ledger flag of issue holding the worker on this head."""
+    prefix = f"disputed_{str(head)[:12]}_"
+    entry = read_ledger().get(issue)
+    if not isinstance(entry, dict):
+        return []
+    return sorted(key for key in entry
+                  if isinstance(key, str) and key.startswith(prefix))
+
+
+def clear_dispute_flags(issue: str, head: str) -> None:
+    """Release the worker hold after a settlement or a judge review."""
+    for flag in _dispute_flag_names(issue, head):
+        ledger(["clear-flag", issue, flag])
+
+
+def _judge_flag_only(issue: str, pr: dict, slug: str, row: dict, apply: bool,
+                     tgts: list, report: list, state: dict | None, head: str) -> str:
+    """A dispute recorded with evidence and no claim file is judged once."""
+    n = int(pr["number"])
+    flags = _dispute_flag_names(issue, head)
+    if not flags:
+        return ""
+    flag = flags[0]
+    key = f"{head}:{flag}"
+    disputes = row.get("disputes")
+    if not isinstance(disputes, dict):
+        disputes = {}
+    if key in disputes:
+        if apply:
+            clear_dispute_flags(issue, head)
+        return ""
+    if not apply:
+        return (f"[dry] {issue}: PR #{n} at {head[:10]} has an evidence-only dispute; "
+                f"would have Opus with tools judge it once, {NO_RUNG}")
+    entry = {"head": head, "flag": flag, "at": now().isoformat(),
+             "results": [{"finding": 1, "outcome": "unsettled",
+                          "why": "no dispute file for this head; the evidence is judged once"}],
+             "judge": {"at": now().isoformat(), "review": "started"}}
+    disputes = dict(disputes)
+    disputes[key] = entry
+    row["disputes"] = disputes
+    _save_dispute_row(state, issue, row)
+    raise_one_round(slug, n)
+    judged = review_successor(issue, slug, f"https://github.com/{slug}/pull/{n}",
+                              tgts, report, int(row.get("rung", 0) or 0), full=True)
+    entry["judge"]["review"] = judged
+    entry["judge"]["finished_at"] = now().isoformat()
+    _save_dispute_row(state, issue, row)
+    clear_dispute_flags(issue, head)
+    return (f"{issue}: PR #{n} at {head[:10]}: the evidence-only dispute was judged once "
+            f"by Opus with tools: {judged}; {NO_RUNG}")
+
+
+def settle_dispute(issue: str, pr: dict | None, slug: str, row: dict, apply: bool,
+                   tgts: list, report: list, state: dict | None = None) -> str:
+    """Settle this PR head's dispute claim before any rung, at most once per file.
+
+    Returns a line for the caller and an empty string when there is nothing to
+    settle. A false claim whose round is given back sets row[_dispute_fresh] so
+    the caller can let new_head_round() start the one fresh tools-seat review.
+    """
+    if not pr or not slug:
+        return ""
+    n = int(pr["number"])
+    head = str(pr.get("headRefOid") or "")
+    if not head:
+        return ""
+    path = _dispute_file(slug, n)
+    data = None
+    if path.is_file():
+        try:
+            candidate = json.loads(path.read_text())
+        except (OSError, ValueError):
+            say(f"{issue}: PR #{n}: the dispute file could not be read; it was ignored")
+            candidate = None
+        if not isinstance(candidate, dict):
+            say(f"{issue}: PR #{n}: the dispute file is not an object; it was ignored")
+        else:
+            file_head = str(candidate.get("head") or "")
+            if file_head == head:
+                data = candidate
+            else:
+                say(f"{issue}: PR #{n}: the dispute is for head {file_head[:10] or 'unknown'}, "
+                    f"not the current {head[:10]}; it was refused")
+    if data is None:
+        return _judge_flag_only(issue, pr, slug, row, apply, tgts, report, state, head)
+    claims = data.get("claims")
+    if not isinstance(claims, list):
+        claims = []
+    checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+    key = f"{head}:{checksum}"
+    disputes = row.get("disputes")
+    if not isinstance(disputes, dict):
+        disputes = {}
+    if key in disputes:
+        if apply:
+            clear_dispute_flags(issue, head)
+        return ""
+    if not apply:
+        return (f"[dry] {issue}: PR #{n} at {head[:10]} has {len(claims)} disputed "
+                f"finding(s); would settle them with review_dispute.py, {NO_RUNG}")
+    disputes = dict(disputes)
+    row["disputes"] = disputes
+    rc, out = run(REVIEW_DISPUTE + ["settle", "--repo", _target_path(slug, tgts),
+                                   "--reviews", str(REVIEWS), "--claim", str(path)],
+                  timeout=650 * max(1, len(claims)) + 150)
+    results = []
+    parsed = None
+    for line in reversed((out or "").splitlines()):
+        try:
+            parsed = json.loads(line)
+            break
+        except ValueError:
+            continue
+    if isinstance(parsed, dict) and isinstance(parsed.get("results"), list):
+        results = [r for r in parsed["results"] if isinstance(r, dict)]
+    if len(results) < len(claims):
+        results += [{"outcome": "unsettled", "why": f"the settler exited {rc}"}
+                    for _ in range(len(claims) - len(results))]
+    entry = {"head": head, "checksum": checksum, "at": now().isoformat(),
+             "results": [{"finding": i + 1, "outcome": r.get("outcome") or "unsettled",
+                          "why": r.get("why") or ""}
+                         for i, r in enumerate(results[:len(claims)])]}
+    disputes[key] = entry
+    _save_dispute_row(state, issue, row)
+    clear_dispute_flags(issue, head)
+
+    lines = [f"**Dispute settlement for PR #{n} at {head[:10]}.**"]
+    for i, claim in enumerate(claims):
+        result = entry["results"][i] if i < len(entry["results"]) else {
+            "outcome": "unsettled", "why": "no result"}
+        lines.append(f"- finding {i + 1}: {result['outcome']}; {result['why']}. "
+                     f"Commands: {_dispute_commands(claim if isinstance(claim, dict) else {})}")
+    rc_sync, _ = run(SYNC + ["progress", issue, "\n".join(lines), "--agent", "sana"])
+    if rc_sync != 0:
+        report.append({"issue": issue, "rung": row.get("rung", 0),
+                       "decision": "DISPUTE", "red": True,
+                       "note": "the dispute settlement could not be posted on the issue"})
+    summary = ", ".join(f"finding {r['finding']}: {r['outcome']}" for r in entry["results"])
+    line = f"{issue}: PR #{n} at {head[:10]}: dispute settled ({summary}); {NO_RUNG}"
+
+    outcomes = [r.get("outcome") for r in entry["results"]]
+    if "false" in outcomes:
+        review = str(data.get("review") or "")
+        open_left = ["unknown"]
+        if review:
+            try:
+                open_left = _rounds_mod().open_blocking(str(REVIEWS), slug, review)
+            except Exception:
+                open_left = ["unknown"]
+        if not open_left:
+            entry["round_given_back"] = True
+            _save_dispute_row(state, issue, row)
+            row["_dispute_fresh"] = True
+            return line + "; the round was given back, so one fresh review of this head follows"
+    if "unsettled" in outcomes:
+        entry["judge"] = {"at": now().isoformat(), "review": "started"}
+        _save_dispute_row(state, issue, row)
+        raise_one_round(slug, n)
+        judged = review_successor(issue, slug, f"https://github.com/{slug}/pull/{n}",
+                                  tgts, report, int(row.get("rung", 0) or 0), full=True)
+        entry["judge"]["review"] = judged
+        entry["judge"]["finished_at"] = now().isoformat()
+        _save_dispute_row(state, issue, row)
+        clear_dispute_flags(issue, head)
+        return line + f"; Opus with tools judges the unsettled claim once: {judged}"
+    return line
+
+
+def _target_path(slug: str, tgts: list) -> str:
+    return next((t.get("path") for t in tgts if t.get("slug") == slug and t.get("path")), "")
 
 
 def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: dict,
@@ -3535,6 +3756,21 @@ def main(argv=None) -> int:
                 continue
             if live(issue, pr):
                 say(f"{issue}: a run is live on it; the ladder looks again at its next run (every 2h)")
+                continue
+            # A DISPUTE SETTLES BEFORE THE UNREAD-HEAD REVIEW, AND BEFORE ANY
+            # RUNG. A false claim gives its round back, so the head is unread
+            # below. A true or unsettled claim is handled here and stops the run
+            # without a rung; the judge review has already run inside settle.
+            dispute = settle_dispute(issue, pr, slug, row, args.apply, tgts, report, state)
+            if dispute:
+                fresh = bool(row.pop("_dispute_fresh", False))
+                state[issue] = row
+                if not fresh:
+                    say(dispute)
+                    continue
+                unread = unread_head_review(issue, pr, slug, row, args.apply, tgts, report,
+                                             state, sigs)
+                say(unread or (dispute + f"; the head is unread, {NO_RUNG}"))
                 continue
             # UNREAD HEAD FIRST: one review of the head before any rung, and before
             # fleet_hold, which can close the PR.

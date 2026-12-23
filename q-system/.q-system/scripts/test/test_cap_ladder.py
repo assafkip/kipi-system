@@ -117,6 +117,8 @@ elif a[:1] == ["api"]:
     elif "/git/matching-refs/heads/" in path:                 # a ticket's lane branches (ASK-7814)
         if w.get("refs_fail"):
             sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+        if not jq.startswith(".[]"):                          # the real answer is a list (road-08b dry run)
+            sys.stderr.write("expected an object but got: array ([])\n"); sys.exit(1)
         pre = path.split("/git/matching-refs/heads/", 1)[1]
         names = set(w.get("branch_heads", {})) | set(w.get("branches", {})) | set(w.get("lane_refs", []))
         print("\n".join("refs/heads/" + n for n in sorted(names) if n.startswith(pre)))

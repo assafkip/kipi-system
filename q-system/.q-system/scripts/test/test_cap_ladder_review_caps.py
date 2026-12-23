@@ -18,8 +18,10 @@ Run: python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -181,6 +183,7 @@ def case_delta_rung() -> None:
                 and (rv[0]["raise"] or {}).get("by") == "cap-ladder.py" and "allow_round" not in rv[0]["raise"]
                 and rv[0]["ladder_rows"] == [rv[0]["raise"]] and rv[0]["api_keys"] == "0"
                 and rv[0]["argv"][:1] == ["10"] and "--post" in rv[0]["argv"]
+                and "--full" not in rv[0]["argv"]
                 and rv[0]["argv"][rv[0]["argv"].index("--issue") + 1] == "ASK-1", (out, rv))
         T.check("delta: no RCA, no close, no rung spent",
                 not closed(env, 10) and not T.log(env, "fable")
@@ -640,6 +643,7 @@ def case_unread_head_before_any_rung() -> None:
         st = state_row(env, issue)
         T.check("unread head: one review of 8ba53e5b3 starts before any rung, and no rung is spent",
                 len(rv) == 1 and rv[0]["argv"][:1] == [str(pr)] and "--post" in rv[0]["argv"]
+                and "--full" in rv[0]["argv"]
                 and st.get("rung") == 3 and len(st.get("history") or []) == 3
                 and "unread head" in out and "no rung spent" in out, (out, rv, st))
         T.check("unread head: the review runs with KIPI_ROUTE_SEAT=claude next to KIPI_FLEET_API_KEYS=0",
@@ -806,13 +810,474 @@ def case_count_only_asks_matching_rows() -> None:
         T.check("count asks round_counts only for a row that already matched branch or issue",
                 got == 1 and asked == ["match.md"], (got, asked))
 
+REVIEW_DISPUTE = T.SCRIPTS / "review_dispute.py"
+
+
+def _git(repo: Path, *args: str) -> str:
+    p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise AssertionError(f"git {args}: {p.stdout}{p.stderr}")
+    return p.stdout.strip()
+
+
+def _dispute_repo(td: str) -> tuple[Path, str]:
+    repo = Path(td) / "checkout"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    _git(repo, "config", "user.email", "t@t")
+    _git(repo, "config", "user.name", "t")
+    (repo / "app.txt").write_text("good\n")
+    _git(repo, "add", "app.txt")
+    _git(repo, "commit", "-q", "-m", "base")
+    return repo, _git(repo, "rev-parse", "HEAD")
+
+
+def _worktrees(repo: Path) -> list:
+    return [line for line in _git(repo, "worktree", "list", "--porcelain").splitlines()
+            if line.startswith("worktree ")]
+
+
+def _only_worktree(repo: Path) -> bool:
+    rows = _worktrees(repo)
+    return (len(rows) == 1
+            and Path(rows[0].split(" ", 1)[1]).resolve() == repo.resolve())
+
+
+def _finding_block(findings: list) -> str:
+    return ("VERDICT: REQUEST CHANGES\nFINDINGS:\nseverity|file|line|what\n"
+            + "".join(f"{line}\n" for line in findings) + "END FINDINGS\n")
+
+
+def _write_dispute(reviews: Path, slug: str, pr: int, head: str, issue: str,
+                   review: Path, claims: list) -> Path:
+    path = reviews / f"{slug.replace('/', '_')}__pr-{pr}.dispute.json"
+    path.write_text(json.dumps({"head": head, "pr": pr, "slug": slug, "issue": issue,
+                                "review": str(review), "claims": claims}))
+    return path
+
+
+def _dispute_world(td: str, findings: list, head: str | None = None,
+                   branch: str = "sana/ask-7789-one-decision", issue: str = "ASK-7789",
+                   pr: int = 1479, slug: str = "o/r") -> tuple[dict, Path, str, Path]:
+    repo, repo_head = _dispute_repo(td)
+    head = head or repo_head
+    env = world(td)
+    env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": slug, "project": "kipi-system",
+                                             "path": str(repo)}])
+    add_issue(env, issue)
+    T.world(env, **{slug: [{"number": pr, "headRefName": branch, "headRefOid": head,
+                            "title": f"{issue} dispute", "baseRefName": "main",
+                            "url": f"https://github.com/{slug}/pull/{pr}", "state": "OPEN"}],
+                    "branches": {branch: 2}, "branch_heads": {branch: head}})
+    reviews = Path(env["CAP_LADDER_REVIEWS"])
+    review = reviews / f"{slug.replace('/', '_')}__pr-{pr}-20261223-000001.md"
+    review.write_text(_finding_block(findings))
+    row = {"slug": slug, "pr": pr, "issue": issue, "branch": branch,
+           "review": review.name, "head": head, "seat": "claude-opus-4-6"}
+    with (reviews / ".work-rounds.jsonl").open("a") as fh:
+        fh.write(json.dumps(row, sort_keys=True) + "\n")
+    (reviews / f"{slug.replace('/', '_')}__pr-{pr}.verdict.json").write_text(json.dumps(
+        {"pr": pr, "verdict": "REQUEST CHANGES", "usable": True, "round": 1,
+         "usable_round": 1, "head_sha": head, "review": str(review)}))
+    put_row(env, issue, {"rung": 0, "history": []})
+    T.led(env, "record-capout", issue, "dispute test cap")
+    return env, repo, head, review
+
+
+def _claim(finding: str, test: str, replacement: str = "bad", test_files: dict | None = None,
+           break_file: str = "app.txt", anchor: str = "good") -> dict:
+    claim = {"finding": finding, "test": test,
+             "break": {"file": break_file, "anchor": anchor, "replacement": replacement}}
+    if test_files is not None:
+        claim["test_files"] = test_files
+    return claim
+
+
+def _round_count(env: dict, issue: str, branch: str) -> int:
+    spec = importlib.util.spec_from_file_location("review_rounds_dispute", T.SCRIPTS / "review-rounds.py")
+    rr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rr)
+    return rr.count(env["CAP_LADDER_REVIEWS"], "o/r", issue, branch)
+
+
+def _work_rounds(env: dict) -> list:
+    path = Path(env["CAP_LADDER_REVIEWS"]) / ".work-rounds.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def case_dispute_settlement() -> None:
+    """A claim is settled on the finding's own input, in a throwaway worktree."""
+    finding = "major|app.txt|1|synthetic false finding"
+    test_files = {"test_dispute.sh": "#!/bin/sh\ngrep -q '^good$' app.txt\n"}
+
+    with tempfile.TemporaryDirectory() as td:
+        env, repo, head, review = _dispute_world(td, [finding])
+        _write_dispute(Path(env["CAP_LADDER_REVIEWS"]), "o/r", 1479, head, "ASK-7789",
+                       review, [_claim(finding, "sh test_dispute.sh", test_files=test_files)])
+        before = _round_count(env, "ASK-7789", "sana/ask-7789-one-decision")
+        out = T.ladder(env, "--apply")
+        after = _round_count(env, "ASK-7789", "sana/ask-7789-one-decision")
+        rv = T.log(env, "reviewer")
+        row = state_row(env, "ASK-7789")
+        struck = [r for r in _work_rounds(env) if r.get("struck")]
+        T.check("dispute false: the finding is struck and its round is given back",
+                before == 1 and after == 0 and len(struck) == 1, (before, after, struck, out))
+        T.check("dispute false: one fresh tools-seat review starts at the same head, no rung, no push",
+                len(rv) == 1 and rv[0]["argv"][:1] == ["1479"]
+                and "--full" in rv[0]["argv"]
+                and rv[0].get("route_seat") == "claude" and rv[0].get("api_keys") == "0"
+                and row.get("rung") == 0 and not row.get("history")
+                and not any(c[:2] == ["pr", "push"] for c in T.log(env, "gh")), (out, rv, row))
+        T.check("dispute false: the settlement is keyed by head and checksum",
+                bool(row.get("disputes")) and finding not in json.dumps(row), row)
+        T.check("dispute false: the throwaway worktree is removed",
+                _only_worktree(repo), _worktrees(repo))
+
+    with tempfile.TemporaryDirectory() as td:
+        env, repo, head, review = _dispute_world(td, [finding])
+        flag = f"disputed_{head[:12]}_trueclaim"
+        T.led(env, "claim-flag", "ASK-7789", flag)
+        _write_dispute(Path(env["CAP_LADDER_REVIEWS"]), "o/r", 1479, head, "ASK-7789",
+                       review, [_claim(finding, "grep -q '^bad$' app.txt")])
+        out = T.ladder(env, "--apply")
+        row = state_row(env, "ASK-7789")
+        T.check("dispute true: not struck, count unchanged, no judge review, no rung",
+                _round_count(env, "ASK-7789", "sana/ask-7789-one-decision") == 1
+                and not [r for r in _work_rounds(env) if r.get("struck")]
+                and not T.log(env, "reviewer") and row.get("rung") == 0
+                and not row.get("history") and bool(row.get("disputes")), (out, row))
+        T.check("dispute true: the worker's flag is cleared after the settlement",
+                flag not in T.ledger_row(env, "ASK-7789"), T.ledger_row(env, "ASK-7789"))
+        T.check("dispute true: the worktree is removed",
+                _only_worktree(repo), _worktrees(repo))
+
+    for label, test, replacement in (
+            ("green with its break", "sh test_dispute.sh", "good"),
+            ("cannot run", "exit 127", "bad")):
+        with tempfile.TemporaryDirectory() as td:
+            env, repo, head, review = _dispute_world(td, [finding])
+            _write_dispute(Path(env["CAP_LADDER_REVIEWS"]), "o/r", 1479, head, "ASK-7789",
+                           review, [_claim(finding, test, replacement=replacement,
+                                           test_files=test_files)])
+            out = T.ladder(env, "--apply")
+            rv = T.log(env, "reviewer")
+            row = state_row(env, "ASK-7789")
+            T.check(f"dispute {label}: not struck, one Opus judge review, one raise, no rung",
+                    _round_count(env, "ASK-7789", "sana/ask-7789-one-decision") == 1
+                    and not [r for r in _work_rounds(env) if r.get("struck")]
+                    and len(rv) == 1 and rv[0].get("route_seat") == "claude"
+                    and "--full" in rv[0]["argv"]
+                    and T.raised_prs(env) == [1479] and row.get("rung") == 0
+                    and not row.get("history"), (out, rv, row))
+            before = len(T.log(env, "reviewer"))
+            out2 = T.ladder(env, "--apply")
+            T.check(f"dispute {label}: the next run starts no second judge",
+                    len(T.log(env, "reviewer")) == before, (out2, T.log(env, "reviewer")))
+            T.check(f"dispute {label}: the worktree is removed",
+                    _only_worktree(repo), _worktrees(repo))
+
+    with tempfile.TemporaryDirectory() as td:
+        env, repo, head, review = _dispute_world(td, [finding])
+        escape = Path(td) / "escape.txt"
+        bad_claim = _claim(finding, "sh test_dispute.sh",
+                           test_files={str(escape): "must not be written"})
+        _write_dispute(Path(env["CAP_LADDER_REVIEWS"]), "o/r", 1479, head, "ASK-7789",
+                       review, [bad_claim])
+        out = T.ladder(env, "--apply")
+        T.check("dispute bad path: refused, the outside file is not created, worktree clean",
+                not escape.exists() and _only_worktree(repo),
+                (out, escape.exists(), _worktrees(repo)))
+
+
+def _settle_direct(repo: Path, reviews: Path, claim: Path) -> dict:
+    p = subprocess.run([sys.executable, str(REVIEW_DISPUTE), "settle", "--repo", str(repo),
+                        "--reviews", str(reviews), "--claim", str(claim)],
+                       capture_output=True, text=True, timeout=60)
+    lines = [line for line in p.stdout.splitlines() if line.strip()]
+    if p.returncode != 0 or not lines:
+        raise AssertionError(f"review_dispute rc={p.returncode}: {p.stdout}{p.stderr}")
+    return json.loads(lines[-1])
+
+
+def _direct_claim_world(td: str, findings: list, tracked: dict | None = None) -> tuple[Path, str, Path, Path]:
+    repo, head = _dispute_repo(td)
+    if tracked:
+        for rel, content in tracked.items():
+            target = repo / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-q", "-m", "tracked test inputs")
+        head = _git(repo, "rev-parse", "HEAD")
+    reviews = Path(td) / "reviews"
+    reviews.mkdir()
+    review = reviews / "review.md"
+    review.write_text(_finding_block(findings))
+    return repo, head, reviews, review
+
+
+def _settle_claims(repo: Path, reviews: Path, review: Path, head: str,
+                   claims: list, name: str = "claim.json") -> dict:
+    claim = reviews / name
+    claim.write_text(json.dumps({"head": head, "pr": 1479, "slug": "o/r",
+                                 "issue": "ASK-7789", "review": str(review),
+                                 "claims": claims}))
+    return _settle_direct(repo, reviews, claim)
+
+
+def case_dispute_fresh_worktree_per_claim() -> None:
+    """One claim's break and test files never sit in the next claim's tree."""
+    first = "major|app.txt|1|synthetic first finding"
+    second = "major|app.txt|2|synthetic second finding"
+    green = {"one.sh": "#!/bin/sh\ngrep -q '^good$' app.txt\n"}
+    with tempfile.TemporaryDirectory() as td:
+        repo, head, reviews, review = _direct_claim_world(td, [first, second])
+        got = _settle_claims(repo, reviews, review, head, [
+            _claim(first, "sh one.sh", test_files=green),
+            _claim(second, "sh two.sh", test_files={"two.sh": green["one.sh"]})])
+        T.check("two false claims in one file are each tested on a clean head",
+                [r["outcome"] for r in got["results"]] == ["false", "false"], got)
+        T.check("two false claims leave no worktree behind",
+                _only_worktree(repo), _worktrees(repo))
+    with tempfile.TemporaryDirectory() as td:
+        repo, head, reviews, review = _direct_claim_world(td, [first, second])
+        got = _settle_claims(repo, reviews, review, head, [
+            _claim(first, "sh one.sh", test_files=green),
+            _claim(second, "grep -q '^bad$' app.txt")])
+        T.check("a false claim then a true claim ends false, true",
+                [r["outcome"] for r in got["results"]] == ["false", "true"], got)
+        T.check("false then true leaves no worktree behind",
+                _only_worktree(repo), _worktrees(repo))
+
+
+def case_dispute_break_must_change_code() -> None:
+    """A break may not aim at the claim's test input or a test path."""
+    finding = "major|app.txt|1|synthetic false finding"
+    why = "the break must change the code under review, not a test"
+
+    def result_for(td, claim):
+        repo, head, reviews, review = _direct_claim_world(td, [finding])
+        got = _settle_claims(repo, reviews, review, head, [claim])
+        return repo, got["results"][0]
+
+    with tempfile.TemporaryDirectory() as td:
+        repo, head = _dispute_repo(td)
+        reviews = Path(td) / "reviews"
+        reviews.mkdir()
+        review = reviews / "review.md"
+        review.write_text(_finding_block([finding]))
+        claim = _claim(finding, "sh helper.sh", test_files={"helper.sh": "#!/bin/sh\nexit 0\n"},
+                       break_file="helper.sh", anchor="exit 0", replacement="exit 1")
+        got = _settle_claims(repo, reviews, review, head, [claim])
+        result = got["results"][0]
+        T.check("a break aimed at a file the claim itself writes is refused",
+                result["outcome"] == "unsettled" and result["why"] == why, result)
+
+    with tempfile.TemporaryDirectory() as td:
+        repo, head = _dispute_repo(td)
+        reviews = Path(td) / "reviews"
+        reviews.mkdir()
+        review = reviews / "review.md"
+        review.write_text(_finding_block([finding]))
+        script = ("#!/bin/sh\nif [ ! -f generated.txt ]; then printf 'good\\n' > generated.txt; fi\n"
+                  "grep -q '^good$' generated.txt\n")
+        claim = _claim(finding, "sh test_dispute.sh", test_files={"test_dispute.sh": script},
+                       break_file="generated.txt", anchor="good", replacement="bad")
+        got = _settle_claims(repo, reviews, review, head, [claim])
+        result = got["results"][0]
+        T.check("a break aimed at a file not tracked at the head is refused",
+                result["outcome"] == "unsettled" and result["why"] == why, result)
+
+    for rel in ("test/probe.sh", "tests/probe.sh", "fixtures/probe.sh",
+                "test_probe.sh", "test-probe.sh", "probe_test.py"):
+        with tempfile.TemporaryDirectory() as td:
+            repo, head, reviews, review = _direct_claim_world(
+                td, [finding], tracked={rel: "exit 0\n"})
+            claim = _claim(finding, f"sh {rel}", break_file=rel,
+                           anchor="exit 0", replacement="exit 1")
+            got = _settle_claims(repo, reviews, review, head, [claim])
+            result = got["results"][0]
+            T.check(f"a break aimed at the test path {rel} is refused",
+                    result["outcome"] == "unsettled" and result["why"] == why, result)
+            T.check(f"the {rel} worktree is removed",
+                    _only_worktree(repo), _worktrees(repo))
+
+
+def case_dispute_without_a_test() -> None:
+    """An evidence-only dispute flag is judged once, then cleared, no rung."""
+    finding = "major|app.txt|1|synthetic evidence-only dispute"
+    for other_head_file in (False, True):
+        with tempfile.TemporaryDirectory() as td:
+            env, repo, head, review = _dispute_world(td, [finding])
+            if other_head_file:
+                _write_dispute(Path(env["CAP_LADDER_REVIEWS"]), "o/r", 1479,
+                               "b" * 40, "ASK-7789", review, [])
+            flag = f"disputed_{head[:12]}_evidence"
+            T.led(env, "claim-flag", "ASK-7789", flag)
+            dry = T.ladder(env)
+            T.check("evidence-only dispute: dry says Opus with tools would judge it once",
+                    "Opus with tools" in dry and "evidence-only" in dry and "no rung" in dry,
+                    dry)
+            out = T.ladder(env, "--apply")
+            rv = T.log(env, "reviewer")
+            row = state_row(env, "ASK-7789")
+            key = f"{head}:{flag}"
+            T.check("evidence-only dispute: the judge key is recorded before review",
+                    key in (row.get("disputes") or {}), row)
+            T.check("evidence-only dispute: one full Opus with tools review, no rung",
+                    len(rv) == 1 and "--full" in rv[0]["argv"]
+                    and rv[0].get("route_seat") == "claude"
+                    and row.get("rung") == 0 and not row.get("history"), (out, rv, row))
+            T.check("evidence-only dispute: the flag is cleared",
+                    flag not in T.ledger_row(env, "ASK-7789"),
+                    T.ledger_row(env, "ASK-7789"))
+            before = len(T.log(env, "reviewer"))
+            out2 = T.ladder(env, "--apply")
+            T.check("evidence-only dispute: the second run starts no review",
+                    len(T.log(env, "reviewer")) == before,
+                    (out2, T.log(env, "reviewer")))
+            T.check("evidence-only dispute: no worktree is left",
+                    _only_worktree(repo), _worktrees(repo))
+
+
+def case_dispute_timeout_and_call_site() -> None:
+    """The settle timeout scales per claim, and only main() calls it."""
+    spec = importlib.util.spec_from_file_location("cap_ladder_dispute_timeout", T.LADDER)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    seen = []
+    with tempfile.TemporaryDirectory() as td:
+        claim_path = Path(td) / "claim.json"
+        m._dispute_file = lambda slug, number: claim_path
+        m._save_dispute_row = lambda *args, **kwargs: None
+
+        def fake_run(argv, timeout=0, **kwargs):
+            if any("review_dispute.py" in str(part) for part in argv):
+                seen.append((len(current_claims), timeout))
+                return 0, json.dumps({"results": [{"outcome": "true", "why": "synthetic"}
+                                                   for _ in current_claims]})
+            return 0, ""
+
+        m.run = fake_run
+        for current_claims in ([], [{}], [{}, {}], [{}, {}, {}]):
+            claim_path.write_text(json.dumps({"head": "a" * 40, "slug": "o/r",
+                                              "pr": 1479, "claims": current_claims}))
+            m.settle_dispute("ASK-7789", {"number": 1479, "headRefOid": "a" * 40},
+                             "o/r", {}, True, [], [], None)
+    T.check("settle timeout is 650 seconds per claim plus 150, at least one claim",
+            [timeout for _count, timeout in seen] == [800, 800, 1450, 2100], seen)
+
+    tree = ast.parse(T.LADDER.read_text())
+
+    def settle_calls(fn_name: str) -> int:
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name == fn_name:
+                return sum(1 for child in ast.walk(node)
+                           if isinstance(child, ast.Call)
+                           and isinstance(child.func, ast.Name)
+                           and child.func.id == "settle_dispute")
+        return 0
+
+    T.check("settle_dispute is called from main() only",
+            settle_calls("main") == 1 and settle_calls("climb") == 0,
+            (settle_calls("main"), settle_calls("climb")))
+    T.check("review_dispute.py ends with a newline",
+            REVIEW_DISPUTE.read_bytes().endswith(b"\n"), REVIEW_DISPUTE.read_bytes()[-10:])
+
+
+def case_dispute_histories() -> None:
+    """The recorded histories: rounds 4 and 5 false, round 6 true, count 4."""
+    with tempfile.TemporaryDirectory() as td:
+        repo, head = _dispute_repo(td)
+        reviews = Path(td) / "reviews"
+        reviews.mkdir()
+        slug, issue, branch, pr = "o/r", "ASK-7789", "sana/ask-7789-one-decision", 1479
+        items = []
+        for n in range(1, 7):
+            finding = f"major|FILE.txt|{n}|synthetic ASK-7789 round {n}"
+            review = reviews / f"ask-7789-round-{n}.md"
+            review.write_text(_finding_block([finding]))
+            items.append((n, finding, review))
+        rows = [{"slug": slug, "pr": pr, "issue": issue, "branch": branch,
+                 "review": review.name, "head": head, "seat": "claude-opus-4-6"}
+                for _n, _f, review in items]
+        (reviews / ".work-rounds.jsonl").write_text(
+            "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows))
+        rr_spec = importlib.util.spec_from_file_location("rr_hist", T.SCRIPTS / "review-rounds.py")
+        rr = importlib.util.module_from_spec(rr_spec)
+        rr_spec.loader.exec_module(rr)
+
+        def count() -> int:
+            return rr.count(str(reviews), slug, issue, branch)
+
+        T.check("dispute history: six Opus rounds start at six", count() == 6, count())
+        for n in (4, 5):
+            finding, review = items[n - 1][1], items[n - 1][2]
+            claim = reviews / f"dispute-round-{n}.json"
+            claim.write_text(json.dumps({"head": head, "pr": pr, "slug": slug, "issue": issue,
+                                         "review": str(review), "claims": [
+                                             _claim(finding, "sh test_dispute.sh",
+                                                    test_files={"test_dispute.sh":
+                                                                "#!/bin/sh\ngrep -q '^good$' app.txt\n"})]}))
+            got = _settle_direct(repo, reviews, claim)
+            T.check(f"dispute history: round {n} is false on its own input",
+                    [r["outcome"] for r in got["results"]] == ["false"], got)
+            T.check(f"dispute history: round {n} worktree is removed",
+                    _only_worktree(repo), _worktrees(repo))
+        T.check("dispute history: rounds 4 and 5 struck leave four counted rounds", count() == 4, count())
+        n = 6
+        finding, review = items[n - 1][1], items[n - 1][2]
+        claim = reviews / f"dispute-round-{n}.json"
+        claim.write_text(json.dumps({"head": head, "pr": pr, "slug": slug, "issue": issue,
+                                     "review": str(review), "claims": [
+                                         _claim(finding, "grep -q '^bad$' app.txt")]}))
+        got = _settle_direct(repo, reviews, claim)
+        T.check("dispute history: round 6 is true and stays open",
+                [r["outcome"] for r in got["results"]] == ["true"] and count() == 4
+                and bool(rr.open_blocking(str(reviews), slug, str(review))), (got, count()))
+
+    for label, slug, pr, issue, branch in (
+            ("chief PR 804 round 1", "assafkip/ask-ai-chief", 804, "ASK-804", "sana/ask-804-chief"),
+            ("kipi-system PR 1429 round 3", "assafkip/kipi-system", 1429, "ASK-1429",
+             "sana/ask-1429-round-three")):
+        with tempfile.TemporaryDirectory() as td:
+            repo, head = _dispute_repo(td)
+            reviews = Path(td) / "reviews"
+            reviews.mkdir()
+            finding = f"major|FILE.txt|1|synthetic finding {label}"
+            review = reviews / f"synthetic-{pr}.md"
+            review.write_text(_finding_block([finding]))
+            row = {"slug": slug, "pr": pr, "issue": issue, "branch": branch,
+                   "review": review.name, "head": head, "seat": "claude-opus-4-6"}
+            (reviews / ".work-rounds.jsonl").write_text(json.dumps(row, sort_keys=True) + "\n")
+            claim = reviews / "claim.json"
+            claim.write_text(json.dumps({"head": head, "pr": pr, "slug": slug, "issue": issue,
+                                         "review": str(review), "claims": [
+                                             _claim(finding, "sh test_dispute.sh",
+                                                    test_files={"test_dispute.sh":
+                                                                "#!/bin/sh\ngrep -q '^good$' app.txt\n"})]}))
+            got = _settle_direct(repo, reviews, claim)
+            rr_spec = importlib.util.spec_from_file_location("rr_extra", T.SCRIPTS / "review-rounds.py")
+            rr = importlib.util.module_from_spec(rr_spec)
+            rr_spec.loader.exec_module(rr)
+            T.check(f"dispute history: {label} ends struck and the round is given back",
+                    [r["outcome"] for r in got["results"]] == ["false"]
+                    and rr.count(str(reviews), slug, issue, branch) == 0
+                    and not rr.open_blocking(str(reviews), slug, str(review)), (got,))
+            T.check(f"dispute history: {label} worktree is removed",
+                    _only_worktree(repo), _worktrees(repo))
+
+
 def main() -> int:
     print("test_cap_ladder_review_caps.py")
     for case in (case_title_mapping, case_last_round, case_title_precedence, case_upper_case_lane, case_approved_head,
                  case_delta_rung, case_owns_title, case_approved_waits_on_ci,
                  case_kept_line_is_read, case_seat_rounds, case_unread_head_before_any_rung,
                   case_no_rung_while_ci_runs, case_rung_is_per_branch_and_restarts_after_merge,
-                  case_unread_head_never_lands, case_count_only_asks_matching_rows):
+                  case_unread_head_never_lands, case_count_only_asks_matching_rows,
+                  case_dispute_settlement, case_dispute_fresh_worktree_per_claim,
+                  case_dispute_break_must_change_code, case_dispute_without_a_test,
+                  case_dispute_timeout_and_call_site, case_dispute_histories):
         case()
     print(f"\n{'FAIL' if T.FAILS else 'PASS'}: {len(T.FAILS)} failed")
     return 1 if T.FAILS else 0

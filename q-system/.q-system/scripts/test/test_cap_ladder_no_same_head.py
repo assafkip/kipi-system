@@ -693,9 +693,13 @@ def _refold_world(td: str, child_changes: dict | None = None, live_desc: dict | 
                        "title": f"{parent} parent", "description": desc,
                        "children": spec["children"], "comments": []}
         for child in spec["children"]:
+            # Linear's stored form is a Markdown link; one child keeps the plain
+            # spelling so both forms stay covered.
+            by = ("cap-ladder.py" if child == "ASK-7908" else
+                  "[cap-ladder.py](<http://cap-ladder.py>)")
             row = {"state_type": "backlog", "labels": [], "project": "kipi-system",
                    "title": f"{child} part",
-                   "description": f"Split from {parent} by cap-ladder.py (com.kipi.cap-ladder, every 2h), rung 4.",
+                   "description": f"Split from {parent} by {by} (com.kipi.cap-ladder, every 2h), rung 4.",
                    "comments": [{"id": cid, "body": body, "createdAt": f"2026-12-22T1{i}:00:00Z"}
                                 for i, (cid, body) in enumerate(REFOLD_COMMENTS.get(child, []))]}
             row.update(child_changes.get(child) or {})
@@ -959,9 +963,78 @@ def case_refold_marker_dedupes(script: Path) -> bool:
         return ok
 
 
+def case_refold_non_split_child_left(script: Path) -> bool:
+    """A child the split did not file is named, counted as left, never canceled."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _refold_world(td, child_changes={
+            "ASK-7910": {"description": "Filed by hand after the split, not by cap-ladder."}})
+        rc, out = T.ladder_rc(env, "--refold", "ASK-7814", "ASK-7444", script=script)
+        dry_ok = (rc == 0 and "2 parents, 7 children folded back, 1 left" in out
+                  and "leave ASK-7910 (not filed by the split)" in out)
+        if script == LADDER:
+            check("refold non-split child: dry counts it left and names it", dry_ok, out)
+    with tempfile.TemporaryDirectory() as td:
+        env = _refold_world(td, child_changes={
+            "ASK-7910": {"description": "Filed by hand after the split, not by cap-ladder."}})
+        _shared_sync(env)
+        rc, out = T.ladder_rc(env, "--refold", "ASK-7814", "ASK-7444", "--apply", script=script)
+        canceled = {json.loads(x).get("issue") for x in
+                    Path(env["CAP_LADDER_LINEAR_LOG"]).read_text().splitlines()
+                    if json.loads(x).get("op") == "state" and json.loads(x).get("type") == "canceled"}
+        ok = (rc == 0 and "ASK-7910" not in canceled and len(canceled) == 7
+              and "leave ASK-7910 (not filed by the split)" in out)
+        if script == LADDER:
+            check("refold non-split child: apply leaves it and cancels the other seven", ok,
+                  (canceled, out))
+        return dry_ok and ok
+
+
+def case_refold_live_none_spellings(script: Path) -> bool:
+    """'Live: none (why)' and '* Live: none' both have their whole line replaced."""
+    results = []
+    for issue, line in (("ASK-7814", "Live: none (not built yet)"),
+                        ("ASK-7444", "* Live: none (waiting on the split)")):
+        with tempfile.TemporaryDirectory() as td:
+            env = _refold_world(td, live_desc={issue: f"DoR\n{line}\nmore"})
+            _shared_sync(env)
+            rc, out = T.ladder_rc(env, "--refold", issue, "--apply", script=script)
+            events = _refold_events(env)
+            text = next((e.get("text") or "" for e in events
+                         if e.get("op") == "describe" and e.get("issue") == issue), "")
+            results.append(rc == 0 and "prints MERGED" in text
+                           and line not in text and "DoR\n" in text and "\nmore" in text)
+    ok = all(results)
+    if script == LADDER:
+        check("refold Live line: both none spellings are replaced whole", ok, results)
+    return ok
+
+
+def case_refold_unreadable_parent_comments(script: Path) -> bool:
+    """An unreadable parent comment thread is RED before any child comment is copied."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _refold_world(td)
+        _shared_sync(env)
+        lin = json.loads(Path(env["CAP_LADDER_LINEAR_FIXTURE"]).read_text())
+        lin["ASK-7814"]["comments"] = "unreadable"
+        Path(env["CAP_LADDER_LINEAR_FIXTURE"]).write_text(json.dumps(lin))
+        rc, out = T.ladder_rc(env, "--refold", "ASK-7814", "ASK-7444", "--apply", script=script)
+        events = _refold_events(env)
+        children = set(REFOLD_PARENTS["ASK-7814"]["children"])
+        touched = [e for e in events if e.get("issue") in children
+                   or (e.get("src") == "sync" and (e.get("argv") or [None, None])[1] == "ASK-7814")]
+        ok = (rc == 1 and "RED" in out and "ASK-7814" in out and not touched
+              and (_refold_state(env).get("ASK-7814") or {}).get("decision", {}).get("kind") == "SPLIT")
+        if script == LADDER:
+            check("refold parent comments unreadable: RED, nothing copied or canceled", ok,
+                  (touched, out))
+        return ok
+
+
 CASES = [case_refold_dry, case_refold_apply, case_refold_second_apply, case_refold_started_children,
          case_refold_reopen_fails, case_refold_comment_post_fails, case_refold_skips,
          case_refold_live_lines, case_refold_marker_dedupes,
+         case_refold_non_split_child_left, case_refold_live_none_spellings,
+         case_refold_unreadable_parent_comments,
          case_closed_list_garbage, case_arrival_gh_fault, case_arrival_old_raises, case_arrival_at_rung_head,
          case_round_head_other_pr, case_legacy_round_head, case_legacy_row_moved, case_legacy_row_unmoved, case_legacy_row_no_record, case_head_moved_unit,
          case_rung_records_handled_head, case_suffix_lane_closed_head, case_other_ticket_closed_head, case_ticket_list_fault, case_round_then_fix, case_1399_reviewed_new_work, case_new_head_attempts, case_1399_spent_round, case_head_fault, case_other_branch, case_1408, case_1412, case_kept, case_kept_attempts, case_kept_moved, case_new_head,

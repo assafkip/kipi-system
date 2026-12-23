@@ -632,7 +632,7 @@ run_bounded() {  # run_bounded <seconds> <cmd...>
 # .sana-blocked-capability on main, the clear deleted it before every dispatch,
 # already_done_exit did not filter it, and every no-change Chief answer read
 # "the diff wins" and was charged (ASK-7669 escaped only by assume-unchanged).
-RUNNER_DISPATCH_CLEARED=(.sana-needs-scope .sana-blocked-capability .sana-already-done)
+RUNNER_DISPATCH_CLEARED=(.sana-needs-scope .sana-blocked-capability .sana-already-done .sana-dispute.json)
 RUNNER_SENTINEL_EXCLUDES=()
 for _s in "${RUNNER_DISPATCH_CLEARED[@]}" .codex-blocked-capability .linear-claims.json; do
   RUNNER_SENTINEL_EXCLUDES+=(":(exclude)$_s*")
@@ -3361,7 +3361,7 @@ dispute_flag() {
 }
 
 dispute_why() {
-  local issue="$1" pr="$2" tree="$3" why="$4" head local_head dirty cap flag
+  local issue="$1" pr="$2" tree="$3" why="$4" head local_head dirty cap flag rec
   head="$(_sha_norm "$(pr_head_sha "$pr")")"
   local_head="$(_sha_norm "$(git -C "$tree" rev-parse HEAD 2>/dev/null)")"
   [ -n "$head" ] && [ "$head" = "$local_head" ] || return 1
@@ -3369,6 +3369,36 @@ dispute_why() {
   [ -z "$dirty" ] || return 1
   cap="$(wip_move_why "$issue" "$pr")"
   case "$cap" in cap\|*) ;; *) return 1 ;; esac
+  rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
+  # THE CLAIM FILE (ASK-7844). Copied only when it parses; the worker's evidence
+  # path still works without it. The temp name and rename keep a reader from
+  # seeing half a claim. The finding text stays in the claim and review files.
+  if [ -f "$tree/.sana-dispute.json" ]; then
+    python3 - "$tree/.sana-dispute.json" "$REVIEWS_DIR" "$TARGET_SLUG" "$pr" "$issue" "$head" "$rec" <<'PY' >/dev/null 2>&1 || true
+import json, os, sys, tempfile
+src, outdir, slug, pr, issue, head, rec = sys.argv[1:8]
+try:
+    with open(src, encoding="utf-8") as fh:
+        claim = json.load(fh)
+except (OSError, ValueError):
+    sys.exit(1)
+if not isinstance(claim, dict):
+    sys.exit(1)
+review = ""
+try:
+    with open(rec, encoding="utf-8") as fh:
+        review = str((json.load(fh) or {}).get("review") or "")
+except (OSError, ValueError, AttributeError):
+    pass
+claim.update({"head": head, "pr": int(pr) if str(pr).isdigit() else pr,
+              "slug": slug, "issue": issue, "review": review})
+os.makedirs(outdir, exist_ok=True)
+fd, tmp = tempfile.mkstemp(dir=outdir, prefix=".dispute-", suffix=".tmp")
+with os.fdopen(fd, "w") as fh:
+    json.dump(claim, fh, sort_keys=True)
+os.replace(tmp, os.path.join(outdir, f"{slug.replace('/', '_')}__pr-{pr}.dispute.json"))
+PY
+  fi
   # EVIDENCE FIRST, THEN THE FLAG, AND BOTH MUST LAND (PR #1447 round 1, major): a
   # hold with no evidence on the issue, or a skipped review with no flag, is the
   # silent stop this exists to end. Either failure falls back to the ordinary path.
@@ -3376,12 +3406,12 @@ dispute_why() {
 
 $why
 
-**Next:** cap-ladder.py's next rung reviews this head with a different reviewer. The worker does not pick this PR again until its head moves." \
+**Next:** cap-ladder.py runs the test in .sana-dispute.json when there is one, else Opus with tools judges the evidence once; no rung is spent. The flag holds the worker until the settlement clears it." \
     --agent sana >/dev/null 2>&1 </dev/null || return 1
-  flag="$(dispute_flag "$head" "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")")"
+  flag="$(dispute_flag "$head" "$rec")"
   python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" "$flag" >/dev/null 2>&1 </dev/null
   [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "$flag" "" 2>/dev/null </dev/null)" = "True" ] || return 1
-  printf "the rework disputed the review of PR #%s at head %s (evidence on the issue); cap-ladder.py's next rung reviews it with a different reviewer" "$pr" "${head:0:8}"
+  printf "the rework disputed the review of PR #%s at head %s (evidence on the issue); cap-ladder.py runs the test in .sana-dispute.json when there is one, else Opus with tools judges the evidence once; no rung is spent" "$pr" "${head:0:8}"
 }
 
 # --- THE WIP RELEASE (ASK-3866, RULE-2026-11-07-A) ---------------------------
@@ -4481,8 +4511,26 @@ gets no response reads as a finding nobody read. \"I ran X and got Y\" is an ans
 IF NO FINDING HOLDS and you change nothing, write that evidence (each finding, the
 command you ran, its real output) to $TREE/.sana-already-done and stop. In a rework
 round at the review cap the worker records it as a dispute of this review, and
-cap-ladder.py has the head reviewed by a different reviewer. Ending with no diff and
-no file spends a run and changes nothing.
+cap-ladder.py runs the test in .sana-dispute.json when there is one, else Opus with
+tools judges the evidence once; no rung is spent. Ending with no diff and no file
+spends a run and changes nothing.
+
+To dispute a finding with a test on its own input, also write
+$TREE/.sana-dispute.json with this shape (test_files is optional):
+
+  {\"claims\": [{\"finding\": \"<the exact FINDINGS line>\",
+               \"test\": \"<shell command that drives the finding's own input>\",
+               \"test_files\": {\"<repo relative path>\": \"<content>\"},
+               \"break\": {\"file\": \"<repo relative path>\",
+                         \"anchor\": \"<text that occurs once>\",
+                         \"replacement\": \"<text>\"}}]}
+
+The test must be green on this head and red after the break. cap-ladder.py runs
+both in a throwaway worktree: green then red strikes the false finding and gives
+the review round back. Red without the break leaves the finding open. A test that
+stays green with the break, or cannot run, is judged once by Opus with tools.
+Keep every path repo relative, never under .git or .claude, and put the exact
+FINDINGS line in finding. Do not commit .sana-dispute.json.
 
 The reviewer's own bar applies to your fixes too: a fix with no test that could
 have caught the bug is not a fix, it is a patch. Re-read what the reviewer said it

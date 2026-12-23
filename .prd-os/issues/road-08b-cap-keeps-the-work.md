@@ -23,6 +23,7 @@ allowed_files:
   - q-system/.q-system/scripts/test/test-dor-files-line.py
   - q-system/.q-system/scripts/test/test-worker-dispute.sh
   - q-system/.q-system/tests/test_fable_escalation.py
+  - q-system/.q-system/tests/test_exec_ticket_gate.py
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json
