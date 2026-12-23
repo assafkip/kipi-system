@@ -20,7 +20,7 @@ Why this lives in Python (not in a command prompt):
 Subcommands:
 
   add <prd-id> --source <codex-review|codex-adversarial|claude-review|
-                         claude-adversarial|manual|plan>
+                         claude-adversarial|kimi-review|kimi-adversarial|manual|plan>
       Reads a JSON array on stdin. Each item must be an object with
       {severity, body}. Appends one validated JSONL record per item.
       IDs increment from the current max id in the file (finding-1,
@@ -86,6 +86,8 @@ SOURCES = (
     "codex-adversarial",
     "claude-review",
     "claude-adversarial",
+    "kimi-review",
+    "kimi-adversarial",
     "manual",
     "plan",
 )
@@ -103,13 +105,16 @@ SOURCES = (
 # `codex-adversarial` and write a provenance record that is false, or skip the
 # stamp and never be able to approve. In a repo whose whole thesis is receipts,
 # faking the stamp is strictly worse than the blocker, so the honest sources
-# exist instead. `manual` and `plan` stay OUT: they are the author's own words,
+# exist instead. kimi-* joined 2026-12-22 (ASK-3829): Kimi on Bedrock is on the
+# fleet review route and had no honest name here. `manual` and `plan` stay OUT: they are the author's own words,
 # not an independent pass.
 REVIEWER_SOURCES = (
     "codex-review",
     "codex-adversarial",
     "claude-review",
     "claude-adversarial",
+    "kimi-review",
+    "kimi-adversarial",
 )
 DISPOSITIONS = ("pending", "accepted", "rejected", "deferred")
 REQUIRES_RATIONALE = ("rejected", "deferred")
