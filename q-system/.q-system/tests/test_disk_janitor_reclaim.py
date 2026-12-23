@@ -1637,8 +1637,8 @@ class LockedAndGitLeftovers(unittest.TestCase):
         self.run_low(argv=("--apply",))
         self.assertTrue(os.path.exists(os.path.join(wt, "mine.txt")))
 
-    def run_limit(self, rule, limit=100000):
-        """The rule in this process with a small save limit: no test writes 50 MB."""
+    def run_limit(self, rule):
+        """The rule in this process, with the janitor's now ahead of the files."""
         module = _load("janitor_small_limit", SCRIPT)
         out = io.StringIO()
         env = {"JANITOR_HOME": self.e.home, "JANITOR_TMPBASE": self.e.tmpbase,
@@ -1647,20 +1647,22 @@ class LockedAndGitLeftovers(unittest.TestCase):
                "JANITOR_NO_UV": "1", "JANITOR_NO_NOTIFY": "1",
                "JANITOR_NOW": str(time.time() + 30 * self.HOUR),
                "KIPI_WORKTREE_REAPER_CONFIG": self.cfg}
-        with mock.patch.object(module, "SAVE_MAX_BYTES", limit), \
-                mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
             self.assertEqual(module.main(["--apply", "--json", "--rules", rule]), 0)
         return json.loads(out.getvalue())
 
-    def pushed_clone(self, where):
-        """A clone in one 200 KB pack, every commit on the remote of a fleet repo."""
+    def pushed_clone(self, where, size=200000):
+        """A clone in one pack, every commit on the remote of a fleet repo."""
         hub = os.path.join(self.e.home, "hub.git")
         if not os.path.isdir(hub):
             git("init", "-q", "--bare", hub)
             with open(os.path.join(self.e.repo, "big.bin"), "wb") as fh:
-                fh.write(os.urandom(200000))
+                fh.write(os.urandom(size))
             git("add", "-A", cwd=self.e.repo)
             git("commit", "-qm", "big", cwd=self.e.repo)
+            # Out of the checkout again, so the pack is most of the clone.
+            os.unlink(os.path.join(self.e.repo, "big.bin"))
+            git("commit", "-qam", "gone", cwd=self.e.repo)
             git("push", "-q", hub, "HEAD:refs/heads/main", cwd=self.e.repo)
             fleet = os.path.join(self.e.home, "projects", "fleet")
             git("clone", "-q", "-b", "main", hub, fleet)
@@ -1676,11 +1678,11 @@ class LockedAndGitLeftovers(unittest.TestCase):
                                    (self.e.T, "tmpbigpush1", "tmp-mkdtemp"),
                                    (self.e.T, "tmp.BigPush123", "tmp-mktemp-shell")):
             with self.subTest(rule=rule):
-                d = self.pushed_clone(os.path.join(parent, name))
+                d = self.pushed_clone(os.path.join(parent, name), size=int(1.5 * 1024 * 1024))
                 age(d, 8 * 24)
                 s = self.run_limit(rule)
                 self.assertTrue(os.path.exists(d))
-                self.assertEqual(s["rules"][rule], {"skip-too-large-to-save": 1})
+                self.assertEqual(s["rules"][rule], {"skip-save-too-big": 1})
                 self.assertIn(d, " ".join(s["unsaved"]))
 
     def test_a_pack_is_saved_when_a_fleet_repo_borrowed_it_and_then_got_a_github_url(self):
@@ -1701,7 +1703,7 @@ class LockedAndGitLeftovers(unittest.TestCase):
         git("clone", "-q", "-s", d, app)
         git("remote", "set-url", "origin", "https://github.com/o/app.git", cwd=app)
         age(d, 30)
-        self.run_limit("tmp-mkdtemp", limit=50 << 20)
+        self.run_limit("tmp-mkdtemp")
         self.assertFalse(os.path.exists(d))
         saved = self.saved()
         self.assertEqual({n: saved.get(n) for n in want}, want)

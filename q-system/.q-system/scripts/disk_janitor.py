@@ -88,6 +88,12 @@ take the files the listing names from any fleet repo with `git cat-file -p <id>`
 Extended attributes and empty folders are not kept; a git folder restored from a
 tar may need `mkdir -p .git/refs`.
 
+ASK-7790 part three (2026-12-23): scratch-released also takes a folder of an open
+session that is idle for 3 hours, with no marker. Only pytest's own run folders go
+without a save. A save is refused when it would not free space, would cross the disk
+floor, or has no room under the reaper's cap for the store. To keep a folder, put a file
+.scratch-keep-until in it with one line, YYYY-MM-DD: it stays through that day.
+
 Test env overrides (all optional): JANITOR_HOME, JANITOR_TMPBASE, JANITOR_NOW
 (epoch seconds), JANITOR_LOG, JANITOR_LIVE (JSON list of paths; replaces the
 lsof census), JANITOR_NO_OPENFILES=1 (skip the per-rule lsof +D check),
@@ -114,6 +120,7 @@ import sys
 import tarfile
 import time
 import uuid
+import zlib
 from typing import Dict, List, Optional
 
 DAY = 86400.0
@@ -142,8 +149,15 @@ LOW_DISK_ABOVE_STOP_GB = 5.0
 # The idle bound of the low-disk run for test and build scratch. The longest writer is
 # an OpenCode build, bounded at 30 minutes; what a process holds is kept at any age.
 LOW_DISK_IDLE_DAYS = 6.0 / 24
-SAVE_MAX_BYTES = 50 * 1024 * 1024
-REMOTE_MAX_BYTES = 100 * 1024 * 1024
+# 4 of 478 scratch folders were used again after 2 hours and 2 after 3, only to read
+# a result (ASK-7790). Files that matter to us are saved, so the rest can go at 3 h.
+SCRATCH_IDLE_HOURS = 3.0
+# A lane writes the day it needs a folder through. A bad date keeps it too: the
+# marker says a person wants it, and it never gets to guess the date.
+KEEP_MARKER = ".scratch-keep-until"
+# OpenCode rereads a printed command's output at once; a big one is only worth
+# keeping for the rule's one hour, and a small one for LOW_DISK_IDLE_DAYS.
+TOOL_OUTPUT_HUGE = 100 * 1024 * 1024
 SECRET_NAMES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*",
                 "id_ed25519*", "credentials*")
 SECRET_SAMPLES = (".example", ".sample", ".template")
@@ -284,6 +298,9 @@ UUID_BODY = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 UUID_RE = r"^%s$" % UUID_BODY
 UUID_FIND_RE = re.compile(UUID_BODY, re.I)
 SESSION_PARENT_RE = r"^(?:%s|[0-9]{12})$" % UUID_BODY
+# pytest removes pytest-of-<user>/pytest-<n> itself after three more runs, so what
+# such a folder holds is a test's own doing, never a person's work.
+PYTEST_RUN_RE = re.compile(r"(?:^|/)pytest-of-[^/]+/pytest-[0-9]+(?=/|$)")
 
 
 # Claude Code names a session folder with the first 8 bytes of sha256 of its
@@ -314,7 +331,8 @@ class Rule(object):
     def __init__(self, name, parents, kind="dir", match=r".*", min_age_days=7,
                  git_gate=False, open_files_gate=False, recursive=False, note="",
                  parent_match=None, gate=None, apply_switch=None, floor_min_age_days=None, wt_child=None, unlock=False,
-                 shared_probe=None, ignored_dirty=False, listed=None, floor_gate=None, proven=False, archived=None):
+                 shared_probe=None, ignored_dirty=False, listed=None, floor_gate=None, proven=False, archived=None,
+                 clock=None):
         self.name = name
         self.parents = parents
         self.kind = kind                    # "dir", "file" or "any"
@@ -362,6 +380,9 @@ class Rule(object):
         # ASK-7790: archived(ctx, path) returns the content ids an outside archive
         # already holds, so prove() need not save those bytes again.
         self.archived = archived
+        # newest_mtime is defined after RULES, so consider() resolves None to it
+        # at call time.
+        self.clock = clock
 
 
 def finished_pr_gate(ctx, path):
@@ -414,9 +435,11 @@ def _unlock_tree(path, top=True):
 
 
 UNLOCK_NO_GIT = "no-git"
+# The two scratchpad rules: open what is shut, then judge the folder from the start.
+UNLOCK_FOR_PROOF = "for-proof"
 # ASK-7790 follow-up: prove the folder when it holds git, delete it as before when it
-# does not. Not True for the temp rules: a leaked test folder with no git is not work,
-# and a 5.4 GB one (ASK-4229) is over what a save may take, so it would never go.
+# does not. Not True for the temp rules: a leaked test folder with no git is not
+# work; one with git goes through the proof (ASK-4229).
 PROVEN_IF_GIT = "if-git"
 
 
@@ -566,6 +589,21 @@ def session_ended_gate(ctx, path):
         return ("skip-session-live", "session %s is the short id of a live session" % sid)
     if sid in haystack:
         return ("skip-session-live", "session %s is in a running process or open file" % sid)
+    reason = keep_marker(ctx, path)
+    if reason is None:
+        try:
+            children = sorted(os.listdir(path))
+        except OSError:
+            children = []
+        for name in children:
+            child = os.path.join(path, name)
+            if os.path.islink(child) or not os.path.isdir(child):
+                continue
+            reason = keep_marker(ctx, child)
+            if reason is not None:
+                break
+    if reason is not None:
+        return ("skip-kept-until", reason)
     return None
 
 
@@ -858,6 +896,13 @@ def orphan_archived_gate(ctx, path):
     recorded in ~/.config/kipi/worktree-orphans.jsonl. Founder, 2026-12-21: "I
     don't think any work tree anywhere should be untouched forever." Measured that
     day: 7 such trees, kept by every rule because git could not read them."""
+    # In it or above it: a marker on a lane covers the trees in the lane.
+    folder = path
+    while folder != os.path.dirname(folder):
+        reason = keep_marker(ctx, folder)
+        if reason is not None:
+            return ("skip-kept-until", reason)
+        folder = os.path.dirname(folder)
     try:
         with open(os.path.join(path, ".git"), encoding="utf-8", errors="replace") as fh:
             line = fh.readline().strip()
@@ -1020,8 +1065,8 @@ def _log_kept(ctx, rule, path, kept):
         return
     ctx.log(rule.name, path, "skip", reason=kept.reason, tag=kept.tag)
     if (getattr(rule, "proven", False)
-            and kept.tag in ("skip-unsaved", "skip-too-large-to-save", "skip-secret",
-                             "skip-unreadable")):
+            and kept.tag in ("skip-unsaved", "skip-save-too-big", "skip-no-room", "skip-store-full",
+                             "skip-secret", "skip-unreadable")):
         ctx.unsaved.append("%s: %s" % (path, kept.reason))
 
 
@@ -1036,6 +1081,44 @@ def _first_line(path):
     except OSError:
         return ""
     return "" if "\0" in line else line
+
+
+def keep_marker(ctx, folder):
+    """Why a .scratch-keep-until marker holds `folder`, or None.
+
+    The date is YYYY-MM-DD and holds through that local day. A marker we cannot
+    parse keeps too: a person asked for a keep, and a bad date is not permission
+    to guess one.
+    """
+    marker = os.path.join(folder, KEEP_MARKER)
+    if not os.path.lexists(marker):
+        return None
+    line = _first_line(marker)
+    try:
+        when = time.strptime(line, "%Y-%m-%d")
+    except ValueError:
+        return "%s is not a YYYY-MM-DD date" % KEEP_MARKER
+    end = time.mktime((when.tm_year, when.tm_mon, when.tm_mday + 1,
+                       0, 0, 0, 0, 0, -1))
+    if ctx.now < end:
+        return "%s holds the folder through %s" % (KEEP_MARKER, line)
+    return None
+
+
+def tool_output_gate(ctx, path):
+    """opencode-tool-output: from 100 MB the rule's one hour is enough; a small
+    printed output waits LOW_DISK_IDLE_DAYS. The live census keeps an open one."""
+    try:
+        size = os.lstat(path).st_size
+    except OSError as e:
+        return ("skip-unreadable", str(e))
+    if size >= TOOL_OUTPUT_HUGE:
+        return None
+    age = (ctx.now - newest_mtime(path)) / DAY
+    if age >= LOW_DISK_IDLE_DAYS:
+        return None
+    return ("skip-young", "%.1fh old, under %d MB" % (
+        age * 24, TOOL_OUTPUT_HUGE // (1024 * 1024)))
 
 
 def _gitdir_target(dotgit):
@@ -1270,6 +1353,130 @@ def held_objects(ctx):
     return held
 
 
+def _open_for_owner(ctx, top):
+    """Give the owner the read bits a test took away under top; the number changed.
+
+    The proof comes after this, so nothing goes unread: what was shut is saved like the
+    rest. A one byte file at mode 000 kept a folder of 2.5 GB (2026-12-23). A chmod moves
+    the ctime, so the old one is kept: opening a file is not work on it."""
+    count = 0
+    for root, dirs, files in os.walk(top, followlinks=False):
+        for name, want in [(d, 0o700) for d in dirs] + [(f, 0o400) for f in files]:
+            full = os.path.join(root, name)
+            try:
+                st = os.lstat(full)
+                if stat.S_ISLNK(st.st_mode) or st.st_mode & want == want:
+                    continue
+                os.chmod(full, stat.S_IMODE(st.st_mode) | want)
+                ctx.opened[full] = (os.lstat(full).st_ctime_ns, st.st_ctime_ns)
+                count += 1
+            except OSError:
+                pass
+    return count
+
+
+def _ctime_ns(ctx, full, st):
+    """st's ctime, or the one from before this run opened the file, if only that moved it."""
+    now, before = ctx.opened.get(full, (None, None))
+    return before if st.st_ctime_ns == now else st.st_ctime_ns
+
+
+def pytest_made(top):
+    """made(rel folder) for prove_named: is that folder in one of pytest's own run folders?
+
+    Nothing else is thrown away unsaved. A repo with made-up authors was too, for a day:
+    a review found four ways it held our work (ASK-7790, 2026-12-23)."""
+    top = os.path.abspath(top)
+    return lambda rel: PYTEST_RUN_RE.search(os.path.normpath(os.path.join(top, rel))) is not None
+
+
+def _compressed_size(top, seen, save, limit):
+    """Bytes the regular files of save compress to; counting stops over limit."""
+    comp, total = zlib.compressobj(1), 0
+    for rel in sorted(save):
+        if not stat.S_ISREG(seen[rel].st_mode):
+            continue
+        full = os.path.join(top, rel)
+        try:
+            with open(full, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    total += len(comp.compress(chunk))
+                    if total > limit:
+                        return total
+        except OSError as e:
+            raise Kept("skip-unreadable", "cannot read %s: %s" % (full, e))
+    return total + len(comp.flush())
+
+
+def _store_room(ctx, top):
+    """(bytes a save may still take, the cap in MB), or None when the store has no cap.
+
+    The cap is worktree-reaper.py's, for its folder on this disk. No older save goes to
+    make room. A plan writes nothing, so it counts what it already said it would save."""
+    if os.environ.get("JANITOR_HOME"):
+        dest, cap = save_dir(ctx, top), 500
+    else:
+        reaper, cfg = _load_store(ctx)
+        dest, cap = reaper._fallback(cfg), cfg.get("salvage_fallback_max_mb", 500)
+        if getattr(ctx, "mode", "apply") == "apply":
+            try:
+                if save_dir(ctx, top) != dest:
+                    return None
+            except Kept:
+                pass            # full: the room below says so. Down: save_proven says so.
+    if dest is None:
+        return None
+    try:
+        with os.scandir(dest) as found:
+            used = sum(e.stat(follow_symlinks=False).st_size for e in found
+                       if e.is_file(follow_symlinks=False))
+    except FileNotFoundError:
+        used = 0
+    except OSError as e:
+        raise Kept("skip-store-down", "cannot list salvage store %s: %s" % (dest, e))
+    # A folder inside top was planned by the rule before; it is one save, not two.
+    planned = sum(n for path, n in getattr(ctx, "planned", {}).items()
+                  if not path.startswith(top + os.sep))
+    return cap * 1e6 - used - planned, cap
+
+
+def check_save_pays(ctx, top, seen, save, nbytes):
+    """The bytes the save takes. Keeps a folder whose save would not free space, would
+    cross the disk floor, or has no room in the store.
+
+    A save over 1 MB takes at most half of what the folder holds (item 45), and the disk
+    keeps the fleet's stop. Under the stop the save has to leave HARD_FLOOR_GB: the folder
+    frees more than its save takes, and refusing it there would refuse it exactly when
+    the disk needs it."""
+    if not save:
+        return 0
+    mb = 1024.0 * 1024.0
+    need = raw = sum(seen[rel].st_size for rel in save)
+    limit = nbytes / 2.0
+    room, cap = _store_room(ctx, top) or (float("inf"), 0)
+    if raw > mb:
+        need = _compressed_size(top, seen, save, min(limit, room))
+        if need > limit:
+            biggest = max(sorted(save), key=lambda rel: seen[rel].st_size)
+            raise Kept("skip-save-too-big",
+                       "the folder holds %.1f MB, and a save of the %d files (%.1f MB) that only it has "
+                       "would take over half of that; biggest: %s, %.1f MB"
+                       % (nbytes / mb, len(save), raw / mb, biggest, seen[biggest].st_size / mb))
+    if need > room:
+        raise Kept("skip-store-full", STORE_FULL % (nbytes / mb, len(save), raw / mb, max(room, 0) / 1e6, cap))
+    free = free_gb(top)
+    floor = ctx.floor_gb if free >= ctx.floor_gb else HARD_FLOOR_GB
+    if free - need / GB < floor:
+        raise Kept("skip-no-room",
+                   "%.2f GB free, and a save of %.2f GB must leave %.2f GB"
+                   % (free, need / GB, floor))
+    return need
+
+
+STORE_FULL = ("the folder holds %.1f MB, and the save of its %d files (%.1f MB) that only it has does "
+              "not fit in the %.1f MB that the save store has left of %d")
+
+
 def rebuilt(rel, seen, top):
     """True for a __pycache__ .pyc whose header still matches its source.
 
@@ -1312,18 +1519,18 @@ def prove(ctx, top, own_tree=False):
     return seen, save
 
 
-def prove_named(ctx, top, own_tree=False, archived=()):
+def prove_named(ctx, top, own_tree=False, archived=(), made=None):
     """(seen, save, names): every entry under top, what no remote or archive
     holds, and a name for every entry that is not in save.
 
-    A rebuilt .pyc and a unix socket need no save. A file over REMOTE_MAX_BYTES
-    is not hashed and counts as not held. A secret file no remote holds is never
-    archived: it keeps the whole folder. As soon as the running save size passes
-    SAVE_MAX_BYTES the whole folder stays: one save may not fill the disk it is
-    meant to free. names holds a 40 hex content id for a held or archived entry,
-    "rebuilt" for a .pyc, and "socket" for a socket. A git pack is a file like any
-    other, so it is saved: a rule that called one "held" lost the only copy in two
-    reviews (rca-janitor-held-elsewhere-2026-12-23).
+    A rebuilt .pyc and a unix socket need no save. A secret file no remote holds is
+    never archived: it keeps the whole folder. made(rel folder) true (pytest_made) names
+    the entry "test-made" before it is read or hashed; such files are deleted with the
+    folder and never saved. names holds a 40 hex content id for a held or
+    archived entry, "rebuilt" for a .pyc, "socket" for a socket and "test-made".
+    A git pack is a file like any other, so it is saved: a rule that called one
+    "held" lost the only copy in two reviews
+    (rca-janitor-held-elsewhere-2026-12-23).
 
     With own_tree=True the proof answers for the files on disk only. It does not
     answer for the index, for a detached HEAD commit, or for what the tree's own
@@ -1335,33 +1542,26 @@ def prove_named(ctx, top, own_tree=False, archived=()):
     archived = set(archived or ())
     save = {}
     names = {}
-    size = 0
     for rel in sorted(seen):
         st = seen[rel]
+        if made is not None and made(os.path.dirname(rel) or "."):
+            names[rel] = "test-made"
+            continue
         if rebuilt(rel, seen, top):
             names[rel] = "rebuilt"
             continue
         if stat.S_ISSOCK(st.st_mode):
             names[rel] = "socket"
             continue
-        if stat.S_ISREG(st.st_mode) and st.st_size > REMOTE_MAX_BYTES:
-            # GitHub accepts no file over 100 MB, so no remote ref can hold it.
-            cid = None
-        else:
-            cid = content_id(os.path.join(top, rel), st)
-            if cid is not None and (cid in held or cid in archived):
-                names[rel] = cid.hex()
-                continue
+        # Every size is hashed: a save entry with no id could never be read back.
+        cid = content_id(os.path.join(top, rel), st)
+        if cid is not None and (cid in held or cid in archived):
+            names[rel] = cid.hex()
+            continue
         if not stat.S_ISLNK(st.st_mode) and is_secret(rel):
             raise Kept("skip-secret",
                        "%s is a secret file no remote holds; it is never archived" % rel)
         save[rel] = cid
-        size += st.st_size
-        if size > SAVE_MAX_BYTES:
-            raise Kept("skip-too-large-to-save",
-                       "%d files no remote holds, %.1f MB, over the %g MB a save may take"
-                       % (len(save), size / (1024.0 * 1024.0),
-                          SAVE_MAX_BYTES / (1024.0 * 1024.0)))
     return seen, save, names
 
 
@@ -1371,6 +1571,19 @@ def _same_entry(a, b, ignore_hardlink_ctime=False):
     if a.st_ctime_ns == b.st_ctime_ns:
         return True
     return ignore_hardlink_ctime and a.st_nlink > 1
+
+
+def _load_store(ctx):
+    """(worktree-reaper module, its config), read once per run: _salvage_target keeps its
+    write probe in cfg, and a fresh cfg per folder would repeat 15 seconds each time."""
+    if ctx.salvage_store is None:
+        try:
+            _mod, reaper = _fleet_floor()
+            cfg = reaper.load_config()
+        except Exception as e:
+            raise Kept("skip-store-down", "cannot find the salvage store: %s" % e)
+        ctx.salvage_store = (reaper, cfg)
+    return ctx.salvage_store
 
 
 def save_dir(ctx, top):
@@ -1383,16 +1596,7 @@ def save_dir(ctx, top):
         except OSError as e:
             raise Kept("skip-store-down", "cannot create salvage store %s: %s" % (dest, e))
         return dest
-    if ctx.salvage_store is None:
-        # _salvage_target memoizes its write probe in cfg. That probe can take 15
-        # seconds, so a fresh cfg per folder would repeat it for every folder.
-        try:
-            _mod, reaper = _fleet_floor()
-            cfg = reaper.load_config()
-        except Exception as e:
-            raise Kept("skip-store-down", "cannot find the salvage store: %s" % e)
-        ctx.salvage_store = (reaper, cfg)
-    reaper, cfg = ctx.salvage_store
+    reaper, cfg = _load_store(ctx)
     try:
         dest, why = reaper._salvage_target(cfg, top)
     except Exception as e:
@@ -1486,10 +1690,8 @@ def _drop_stale_parts(dest):
 def save_store_mb(ctx):
     """MB the scratch saves take, for the summary line, or None when unknown.
 
-    No limit on the total: a save is smaller than the folder it lets go, so a full
-    store only stopped the deletes that free the disk (ASK-7790: at 200 MB every
-    rule on the proof would have stopped for good). Nothing removes a save: it may
-    be the only copy. Asked only after a save looked for the store, so a run that
+    The limit is the reaper's cap (_store_room): a folder whose save does not fit stays
+    and is named. Nothing removes a save: it may be the only copy. Asked only after a save looked for the store, so a run that
     saves nothing pays for no write probe."""
     if ctx.salvage_store is None and not os.environ.get("JANITOR_HOME"):
         return None
@@ -1501,7 +1703,7 @@ def save_store_mb(ctx):
         return None
 
 
-def _write_new_tar(top, save, final, listing_name=None, listing_data=b""):
+def _write_new_tar(top, save, final, listing_name=None, listing_data=b"", room=None):
     part = "%s.%d-%s.part" % (final, os.getpid(), uuid.uuid4().hex[:8])
     try:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -1531,6 +1733,10 @@ def _write_new_tar(top, save, final, listing_name=None, listing_data=b""):
             expected[listing_name] = _blob_id(listing_data)
         if _tar_readback(part) != expected:
             raise Kept("skip-unsaved", "the salvage tar does not read back what was proven")
+        # The estimate leaves out the tar's own headers and the listing.
+        if room is not None and os.path.getsize(part) > room:
+            raise Kept("skip-store-full", "its save of %.1f MB does not fit in the %.1f MB that the "
+                       "save store has left" % (os.path.getsize(part) / 1e6, max(room, 0) / 1e6))
         os.rename(part, final)
     except Kept:
         try:
@@ -1550,7 +1756,7 @@ def _write_new_tar(top, save, final, listing_name=None, listing_data=b""):
                    "cannot write salvage tar %s: %s" % (final, e))
 
 
-def save_proven(ctx, top, seen, save, prefix="scratch", names=None):
+def save_proven(ctx, top, seen, save, prefix="scratch", names=None, room=None):
     """Write exactly what prove() marked and return the tar path.
 
     With names=None the tar holds exactly save, as in 47355e15b. A names dict,
@@ -1558,7 +1764,7 @@ def save_proven(ctx, top, seen, save, prefix="scratch", names=None):
     when it holds exactly save or save plus one listing member. An empty save
     needs no tar and returns None. A non-scratch prefix is the reaper's own
     archive. Finished tars already in the store are left alone; only a stale scratch part is
-    dropped.
+    dropped. room is the most bytes a new tar may take; None asks for no limit.
     """
     if not save:
         return None
@@ -1581,9 +1787,9 @@ def save_proven(ctx, top, seen, save, prefix="scratch", names=None):
     if prefix == "scratch":
         _drop_stale_parts(dest)
     if names is None:
-        _write_new_tar(top, save, final)
+        _write_new_tar(top, save, final, room=room)
     else:
-        _write_new_tar(top, save, final, _listing_name(seen), _listing_bytes(names))
+        _write_new_tar(top, save, final, _listing_name(seen), _listing_bytes(names), room=room)
     return final
 
 
@@ -1646,9 +1852,20 @@ def delete_proven(top, seen):
             raise
 
 
+def _still_idle(ctx, rule, top):
+    """Read the clock from disk again. The gate has the age of the first look, and a file
+    written before the proof is part of what was proven, so neither saw it (a review lost
+    one that way, 2026-12-23). Newer than the first look means somebody is at work."""
+    clock = getattr(rule, "clock", None)
+    if clock is not None and clock(ctx, top) > ctx.newest:
+        raise Kept("skip-changed", "something in it changed after this run first looked at it")
+
+
 def save_and_delete(ctx, rule, top, seen, save, names=None, own_tree=False):
     """The janitor's order: save, log, gate again, prove unchanged, delete."""
-    final = save_proven(ctx, top, seen, save, names=names)
+    _still_idle(ctx, rule, top)         # here too: a save for nothing takes room in the store
+    room = _store_room(ctx, top) if save else None
+    final = save_proven(ctx, top, seen, save, names=names, room=room and room[0])
     if final is not None:
         ctx.log(rule.name, top, "saved", reason=final)
         ctx.store_works = True
@@ -1681,29 +1898,94 @@ def save_and_delete(ctx, rule, top, seen, save, names=None, own_tree=False):
                 raise Kept("skip-unsaved",
                            "the reaper's archive no longer reads back: %s" % rel)
     check_unchanged(ctx, top, seen, own_tree=own_tree)
+    _still_idle(ctx, rule, top)
     delete_proven(top, seen)
 
 
-def released_scratch_gate(ctx, path):
-    """scratch-released: a regular marker, and nothing written after it. The
-    session rule keeps a live session's whole scratchpad, so the lane that owns
-    a folder says it is done with the marker."""
-    try:
-        marker = os.path.join(path, ".scratch-released")
-        st = os.lstat(marker)
-    except OSError:
-        return ("skip-unreleased", "no .scratch-released marker")
-    if not stat.S_ISREG(st.st_mode):
-        return ("skip-unreleased", ".scratch-released is not a regular file")
-    try:
-        seen = entries(path, ctx)
-    except Kept as kept:
-        return (kept.tag, kept.reason)
-    for rel, entry in seen.items():
-        if rel != ".scratch-released" and entry.st_ctime_ns > st.st_ctime_ns:
-            return ("skip-written-after-release",
-                    "%s was written after the release marker" % rel)
+def _written_after(ctx, path, marker, stamp_ns):
+    """The first entry under path, folders aside, that changed after the marker, or None.
+    A folder that cannot be opened is the proof's to judge: a refusal here kept every
+    marked folder with a test's locked fixture in it."""
+    for root, dirs, files in os.walk(path, followlinks=False):
+        for name in dirs + files:
+            full = os.path.join(root, name)
+            try:
+                st = os.lstat(full)
+            except OSError:
+                continue
+            if full != marker and not stat.S_ISDIR(st.st_mode) and _ctime_ns(ctx, full, st) > stamp_ns:
+                return os.path.relpath(full, path)
     return None
+
+
+def released_scratch_gate(ctx, path):
+    """scratch-released: is this folder of a session's scratchpad finished?
+
+    The session rule keeps a live session's whole scratchpad. Its owner can say a folder
+    is done with a .scratch-released marker that nothing was written after. Almost nobody
+    did (3 of 91 folders on 2026-12-23), so 3 idle hours say it too (item 47). A process
+    in the folder keeps it both ways: consider() asks the live census first."""
+    reason = keep_marker(ctx, path)
+    if reason is not None:
+        return ("skip-kept-until", reason)
+    marker = os.path.join(path, ".scratch-released")
+    try:
+        st = os.lstat(marker)
+        released = stat.S_ISREG(st.st_mode)
+    except OSError:
+        released = False
+    if released:
+        late = _written_after(ctx, path, marker, _ctime_ns(ctx, marker, st))
+        if late is None:
+            return None
+    idle = ctx.age_hours        # last_change, asked by consider()
+    if idle < SCRATCH_IDLE_HOURS:
+        if released:
+            return ("skip-written-after-release",
+                    "%s was written after the release marker" % late)
+        return ("skip-unreleased", "no .scratch-released marker, and idle for %.1f of %g hours"
+                % (idle, SCRATCH_IDLE_HOURS))
+    if not ctx.switch_on("session_scratch_apply"):
+        return ("skip-switch-off", "idle %.1fh, but session_scratch_apply is off" % idle)
+    live = ctx.session_liveness()
+    if live is None:
+        return ("skip-session-unknown", "session liveness unknown: %s" % ctx.session_err)
+    # /tmp is a link to /private/tmp, and a command line may use either.
+    short = path[len("/private"):] if path.startswith("/private/tmp/") else path
+    if short in live[1]:
+        return ("skip-in-use", "a running command names it")
+    # `cd <scratchpad>; python lane/w.py`: only the working folder has the full path. Asked
+    # when a process is in one of the two folders above, or a lane named "r" is always busy.
+    pad = os.path.dirname(path)
+    if {_path_key(pad), _path_key(os.path.dirname(pad))} & ctx.live_set and re.search(
+            r"(?<![\w./-])(?:\./)?(?:%s/)?%s/"
+            % (re.escape(os.path.basename(pad)), re.escape(os.path.basename(path))), live[1]):
+        return ("skip-in-use", "a command running in the folder above names it")
+    return None
+
+
+def last_change(ctx, path):
+    """The newest change under path, links not followed, or the first one found that is
+    under SCRATCH_IDLE_HOURS old: more says nothing new. The full walk of every busy
+    folder took 31 of the first 64 minutes of a low-disk run (2026-12-23).
+
+    A file counts by ctime: an mtime can be set to the year 2255. A folder counts by the
+    older of the two, so a chmod or a rename of it is not work (item 47)."""
+    def stamp(full):
+        try:
+            st = os.lstat(full)
+        except OSError:
+            return 0.0
+        return (min(st.st_mtime_ns, st.st_ctime_ns) if stat.S_ISDIR(st.st_mode)
+                else _ctime_ns(ctx, full, st)) / 1e9
+    recent = ctx.now - SCRATCH_IDLE_HOURS * 3600
+    newest = stamp(path)
+    for root, dirs, files in os.walk(path, followlinks=False):
+        for name in dirs + files:
+            newest = max(newest, stamp(os.path.join(root, name)))
+            if newest > recent:
+                return newest
+    return newest
 
 
 RULES = [
@@ -1730,6 +2012,11 @@ RULES = [
     Rule("opencode-tmp", ["{TMP}/T/opencode"], kind="any", min_age_days=OPENCODE_TMP_DAYS,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=opencode_tmp_gate, unlock=UNLOCK_NO_GIT,
          proven=PROVEN_IF_GIT, note="ASK-7790: scratch of finished OpenCode builds"),
+    # Printed command output: OpenCode reads it again within a minute, and after
+    # that it is a big file nobody took up in 31 measured reads.
+    Rule("opencode-tool-output", ["{HOME}/.local/share/opencode/tool-output"],
+         kind="file", match=r"^tool_[A-Za-z0-9]+$", min_age_days=1.0 / 24,
+         gate=tool_output_gate, note="ASK-7790: OpenCode's printed command output"),
     # ASK-7790 (2026-12-22): /private/tmp held 5.8 GB of idle ticket folders and
     # 0.8 GB of pytest runs that no rule looked at. These rules delete only what
     # the proof found recoverable; unreadable stays unreadable.
@@ -1742,9 +2029,10 @@ RULES = [
          match=r"^pytest-[0-9]+$", min_age_days=1,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, proven=True,
          note="ASK-7790: idle pytest runs under /private/tmp and the user temp folder"),
+    # clock: with newest_mtime one file dated in the future made a folder "young" for good.
     Rule("scratch-released", ["{CLAUDETMP}/*/*/scratchpad"], min_age_days=0,
-         gate=released_scratch_gate, proven=True,
-         note="ASK-7790: a lane marks its scratchpad folder done with .scratch-released"),
+         clock=last_change, gate=released_scratch_gate, proven=True, unlock=UNLOCK_FOR_PROOF,
+         note="ASK-7790: a scratchpad folder marked .scratch-released, or idle for 3 hours"),
 
     # tmp-verify-staged is gone (ASK-7790). It took a tmp.X with a linked worktree at wt/
     # after an hour and read nothing else in it, so a repo or unsaved files beside wt/
@@ -1803,7 +2091,7 @@ RULES = [
     # and deletes nothing until "session_scratch_apply": true in disk-janitor.json.
     Rule("claude-session-scratch", ["{CLAUDETMP}/*/*"], match=r"^scratchpad$", min_age_days=0.25,
          parent_match=SESSION_PARENT_RE, gate=session_ended_gate, apply_switch="session_scratch_apply",
-         proven=True,
+         proven=True, unlock=UNLOCK_FOR_PROOF,
          note="ASK-4228: scratch of ended Claude sessions; 7.8 GB on 2026-11-09"),
 
     Rule("docker-install-leftover", ["{HOME}/Library/Application Support/com.docker.install"],
@@ -1894,6 +2182,7 @@ class Ctx(Proof):
         self.rules = rules
         self.trigger = trigger                              # "run" | "floor"
         self.now = _now()
+        self.floor_gb = FLOOR_GB
         super(Ctx, self).__init__(_home(), log=self.log)
         self.tmp = os.path.realpath(os.environ.get("JANITOR_TMPBASE") or _darwin_tmp_base())
         self.claudetmp = os.path.realpath(os.environ.get("JANITOR_CLAUDETMP")
@@ -1919,6 +2208,9 @@ class Ctx(Proof):
             while d and d not in self.live_ancestors and d != os.path.dirname(d):
                 self.live_ancestors.add(d)
                 d = os.path.dirname(d)
+        self.newest = 0.0       # the last change of the target, at the first look
+        self.opened = {}        # file this run made readable -> (its ctime after, before), ns
+        self.planned = {}       # dry run: path -> bytes its save would take
         self._sessions = False  # not computed yet; None = unknown
         self._short_live_ids = None
         self.session_err = ""
@@ -2292,12 +2584,27 @@ def consider(ctx, rule, parent, path):
         return "nomatch"
     if rule.kind == "file" and is_dir:
         return "nomatch"
-    age_days = (ctx.now - newest_mtime(path)) / DAY
+    if rule.gate is session_ended_gate:
+        # Before the walk for its age: an open session has the largest scratchpads.
+        verdict = rule.gate(ctx, path)
+        if verdict is not None:
+            ctx.bump(rule.name, verdict[0])
+            ctx.log(rule.name, path, "skip", reason=verdict[1])
+            return "skip"
+    ctx.newest = rule.clock(ctx, path) if rule.clock else newest_mtime(path)
+    age_days = (ctx.now - ctx.newest) / DAY
+    ctx.age_hours = age_days * 24
     min_age = rule.min_age_days
     if ctx.trigger == "floor" and rule.floor_min_age_days is not None:
         min_age = rule.floor_min_age_days
     if age_days < min_age:
         ctx.bump(rule.name, "skip-young")
+        if rule.proven is True:
+            # Seven marked folders left no line on 2026-12-23, and nobody could see why.
+            # Only the scratch rules: every rule would add 7,000 lines a run.
+            ctx.log(rule.name, path, "skip", tag="skip-young",
+                    reason="last change %.1fh before this run began, the rule asks for %.1fh"
+                    % (age_days * 24, min_age * 24))
         return "skip"
     real = os.path.realpath(path)
     if ctx.is_live(real):
@@ -2345,6 +2652,9 @@ def consider(ctx, rule, parent, path):
             ctx.bump(rule.name, verdict[0])
             ctx.log(rule.name, path, "skip", reason=verdict[1])
             return "skip"
+    if rule.unlock == UNLOCK_FOR_PROOF and ctx.mode == "apply" and _open_for_owner(ctx, path):
+        # What was shut has an age and may hold a marker. The next pass finds nothing shut.
+        return consider(ctx, rule, parent, path)
     seen, save, names, save_bytes = None, {}, {}, 0
     # Asked after the unlock, so a repo in a folder that was shut is seen.
     prove_it = rule.proven
@@ -2354,12 +2664,21 @@ def consider(ctx, rule, parent, path):
         try:
             archived = rule.archived(ctx, path) if getattr(rule, "archived", None) else ()
             own_tree = ONE_DOWN if rule.wt_child else False
-            seen, save, names = prove_named(ctx, path, own_tree=own_tree, archived=archived or ())
+            made = None if getattr(rule, "archived", None) else pytest_made(path)
+            seen, save, names = prove_named(ctx, path, own_tree=own_tree,
+                                            archived=archived or (), made=made)
         except Kept as kept:
             _log_kept(ctx, rule, path, kept)
             return "skip"
         save_bytes = sum(seen[rel].st_size for rel in save)
     nbytes = tree_bytes(path)
+    if prove_it:
+        try:
+            save_need = check_save_pays(ctx, path, seen, save, nbytes)
+        except Kept as kept:
+            _log_kept(ctx, rule, path, kept)
+            return "skip"
+    made_count = sum(1 for value in names.values() if value == "test-made")
     # The founder asked for a tracker of what can be cleaned (2026-11-18). A clone
     # that shares the app's blocks would show 1.5 GB each that no delete frees, so
     # its du bytes go to a separate "shared" bucket and count 0 toward freed.
@@ -2387,6 +2706,9 @@ def consider(ctx, rule, parent, path):
         if prove_it:
             reason += "; saves %d files (%.2f MB) first" % (
                 len(save), save_bytes / (1024.0 * 1024.0))
+            ctx.planned[path] = save_need
+        if made_count:
+            reason += "; %d files in pytest run folders are not saved" % made_count
         ctx.log(rule.name, path, "would-delete", nbytes, reason=reason)
         return "would-delete"
     errors = []
@@ -2422,8 +2744,11 @@ def consider(ctx, rule, parent, path):
         return "error"
     ctx.bump(rule.name, "delete", nbytes)
     ctx.targets.append((rule.name, path, nbytes))
-    ctx.log(rule.name, path, "delete", nbytes, reason="%.1fd old%s" % (
-        age_days, "; shares the app's blocks, %.2f GB du, ~0 freed" % (nbytes_du / GB) if shared else ""))
+    reason = "%.1fd old%s" % (
+        age_days, "; shares the app's blocks, %.2f GB du, ~0 freed" % (nbytes_du / GB) if shared else "")
+    if made_count:
+        reason += "; %d files in pytest run folders are not saved" % made_count
+    ctx.log(rule.name, path, "delete", nbytes, reason=reason)
     if repo:
         ctx.prune_repos.add(repo)
     return "delete"
@@ -2866,10 +3191,13 @@ def _summary_kept(label, entries):
 
 def run_janitor(mode, rules, args, trigger="run"):
     ctx = Ctx(mode, rules, trigger)
+    if getattr(args, "floor_gb", None) is not None:
+        ctx.floor_gb = args.floor_gb
     before = free_gb(ctx.home)
+    # First: it waited over an hour behind the folder walks while the db grew (2026-12-23).
+    oc_line = opencode_event_trim(ctx) if getattr(args, "opencode", True) else ""
     for rule in rules:
         run_rule(ctx, rule)
-    oc_line = opencode_event_trim(ctx) if getattr(args, "opencode", True) else ""
     if ctx.mode == "apply":
         prune_worktrees(ctx)
         uv_prune(ctx)
