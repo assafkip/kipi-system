@@ -12,6 +12,15 @@ allowed_files:
   - q-system/.q-system/scripts/pr-review-agent.sh
   - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/terminal-states.json
+  - kipi-dispatch.sh
+  - q-system/.q-system/scripts/converge.sh
+  - q-system/.q-system/scripts/review-redrive.py
+  - q-system/.q-system/cap-states.json
+  - q-system/.q-system/scripts/cap_states.py
+  - q-system/.q-system/tests/test_cap_states.py
+  - q-system/.q-system/scripts/test/test-converge.sh
+  - q-system/.q-system/scripts/test/test-dispatch-branch-refusal-exit.sh
+  - q-system/.q-system/scripts/test/test-review-reopen-refusal.sh
   - q-system/.q-system/ticket-producers.json
   - q-system/.q-system/scripts/test/test_cap_ladder.py
   - q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py
@@ -151,3 +160,6 @@ This spec closes at BUILT, because the merge gate refuses an open spec and the R
 - [x] SPLIT is gone. Rung 4 finishes the same work where it is, and the ladder files no ticket
 - [x] A hand run is refused a rung that can close the work unless it names it. The scheduled run takes it only after finish ran on that PR. An unread head is refused in both
 - [x] The refold code, its tests, and its dry run on the real tickets ("2 parents, 8 children folded back, 0 left"). The live refold is a RUN step after the merge. BUILT is not VERIFIED: ASK-3829 stays open until it has run
+- [ ] Every state a capped PR can be in is a row in `cap-states.json`: the evidence, one actor, an exit, a limit. One test runs every row. A read that fails closes nothing, and a close needs the closing check, the head it was decided on, and a finish run record
+- [ ] The dispatcher and converge ask the ladder for the finish branch before they assume `sana/<id>`
+- [ ] The reviewer's reopen refusal has its own exit code and a record, accepts the ladder's unspent raise, and spends no round. converge, the worker and review-redrive read that record
