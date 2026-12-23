@@ -159,20 +159,21 @@ def blocked_today(window: tuple):
     # which is not an error and must not blank the whole section.
     if not WORKER_LOG.exists():
         return [], f"no worker log at {WORKER_LOG}"
-    chunks = []
+    logs = []
     for src in BLOCKED_SOURCES:
         if not src.exists():
             continue
         try:
-            chunks.append(src.read_text(encoding="utf-8", errors="replace"))
+            logs.append(open(src, encoding="utf-8", errors="replace"))
         except Exception as exc:  # noqa: BLE001
             return [], f"unreadable log {src}: {exc}"
-    text = "\n".join(chunks)
+    # One line in memory at a time (ASK-7562): read whole, a 191 MB log took 1.9 GB.
+    lines = (l for log in logs for raw in log for l in raw.splitlines())
     # LAST occurrence per pattern, not every one. The worker runs several times a
     # day and each run logs its own counts, so listing them all showed "44 skipped"
     # and "45 skipped" as if they were two facts. They are one fact, measured twice.
     latest = {}
-    for line in text.splitlines():
+    for line in lines:
         # A TIME RANGE, not a date prefix. Two clocks were in play and neither was
         # wrong alone: the logs stamp UTC, the reader lives in local time. Matching a
         # UTC prefix while labelling the message with the local date reported a

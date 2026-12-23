@@ -68,6 +68,7 @@ RACY = {
     "locale prefix": 'echo "$OUT" | LC_ALL=C grep -q x',
     "full path, both streams": 'echo "$OUT" |& /usr/bin/grep -q x',
     "flag with a value": 'echo "$OUT" | grep -qm1 x',
+    "after a # that is no comment": 'echo "a # b" "${X#y}"; echo "$OUT" | grep -q x',
     "inside $( )": 'N="$(echo "$OUT" | grep -q x && echo yes)"',
 }
 SAFE = {
@@ -76,6 +77,7 @@ SAFE = {
     "or, not a pipe": 'echo "$OUT" || grep -q x file',
     "q is the pattern": 'echo "$OUT" | grep -eq',
     "comment": '# echo "$OUT" | grep -q x',
+    "comment after code": 'X=1  # was: echo "$OUT" | grep -q x',
     "quoted pipe": 'echo "a | grep -q x"',
     "echo inside bash -c": "bash -c 'echo \"$X\"' _ a\necho done\nls | grep -q x",
 }

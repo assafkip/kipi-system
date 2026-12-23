@@ -135,8 +135,9 @@ def scan_group(text, pos):
     return i
 
 
-def in_single_quotes(prefix):
-    """Is the end of this line prefix inside a '...' string? Quoting restarts in $( )."""
+def place(prefix):
+    """Where this line prefix ends: "'" in a '...' string, "#" in a comment, else "".
+    Quoting restarts in $( )."""
     stack, i = [""], 0
     while i < len(prefix):
         c, top = prefix[i], stack[-1]
@@ -156,10 +157,12 @@ def in_single_quotes(prefix):
                 stack.append('"')
         elif top == "" and c == "'":
             stack.append("'")
+        elif top == "" and c == "#" and prefix[i - 1:i] in ("", " ", "\t", ";"):
+            return "#"
         elif top == "" and c == ")" and len(stack) > 1:
             stack.pop()
         i += 1
-    return stack[-1] == "'"
+    return "'" if stack[-1] == "'" else ""
 
 
 def words(segment):
@@ -191,7 +194,8 @@ def hits(text):
     """Yield (writer_start, pipe_index, grep_start, grep_end) for each racy pipeline."""
     for match in WRITER.finditer(text):
         line_start = text.rfind("\n", 0, match.start()) + 1
-        if text[line_start:match.start()].lstrip().startswith("#"):
+        where = place(text[line_start:match.start()])
+        if where == "#":
             continue
         pipe = scan(text, match.end())
         if text[pipe:pipe + 1] != "|" or text[pipe + 1:pipe + 2] == "|":
@@ -208,7 +212,7 @@ def hits(text):
         # `check '... | grep -q x'`: the closing quote of the eval string ends the
         # grep. Reading it as an opening quote put a here-string into the NEXT word.
         stop = len(text)
-        if in_single_quotes(text[line_start:match.start()]):
+        if where == "'":
             stop = text.find("'", head.end())
             stop = len(text) if stop < 0 else stop
         end = scan(text[:stop], head.end())
