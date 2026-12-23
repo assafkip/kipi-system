@@ -310,6 +310,8 @@ done
 #   dispatched=ASK-n  a run started; the same repo may take another.
 #   refused=ASK-n     the parallel gate turned that ticket down: leave that repo out
 #                     for this tick and offer the next repo. The pass is free.
+#   refused=ASK-n,ASK-m ask_on=1  the same, but the list holds every ticket there that
+#                     conflicts with a live one: keep the repo, its next pick is independent.
 #   entered=R only    R had nothing else to start; leave R out for this tick.
 #   no verdict / no entered  no capacity, or no busy repo left: stop.
 # Every pass re-runs the memory gate and daily cap with this tick's reservations.
@@ -347,7 +349,7 @@ capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started
     if stale_readvance; then lane=$((lane - 1)); continue; fi
     entered="$(printf '%s' "$verdict" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
     disp="$(printf '%s' "$verdict" | sed -n 's/.*dispatched=\(ASK-[0-9]*\).*/\1/p')"
-    refused="$(printf '%s' "$verdict" | sed -n 's/.*refused=\(ASK-[0-9]*\).*/\1/p')"
+    refused="$(printf '%s' "$verdict" | sed -n 's/.*refused=\(ASK-[-,ASK0-9]*\).*/\1/p' | tr ',' ' ')"
     if [ -n "$disp" ]; then
       started=$((started + 1)); lane_started=$((lane_started + 1))
       skip_issues="${skip_issues:+$skip_issues }$disp"
@@ -356,6 +358,15 @@ capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started
       continue
     fi
     [ -n "$entered" ] || break
+    # Every conflicting ticket is named, so the repo stays (ASK-7444). FILL_MAX bounds it; past
+    # that the repo is left out as below.
+    case "$verdict" in *" ask_on=1"*)
+      if [ "$refusals" -lt "${FILL_MAX:-16}" ]; then
+        skip_issues="${skip_issues:+$skip_issues }$refused"
+        refusals=$((refusals + 1)); lane=$((lane - 1))
+        continue
+      fi ;;
+    esac
     # A PARALLEL-GATE REFUSAL IS FREE AND MOVES ON (ASK-7444 part c). Measured
     # 2026-12-20 to 12-21: 10 ticks ended with LANE_PASSES used up and 2 to 27 lanes
     # free, 45 of their 80 passes refusals ("share files", "declares no files"),
