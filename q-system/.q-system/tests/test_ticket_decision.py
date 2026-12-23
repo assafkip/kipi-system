@@ -308,6 +308,40 @@ def test_one_ticket_that_cannot_be_judged_costs_no_other_row_and_is_not_silent(l
     assert len(found) == 1 and "ASK-40" in found[0]["body"] and gate.names_code(found[0]["title"])
 
 
+def _not_judged_finding():
+    def ingest():
+        raise ut.NotJudged(["ASK-40 (AttributeError: no attribute 'cause_key')"], 1)
+    (finding,) = ut.sync_closed(ingest)[1]
+    return finding
+
+
+@pytest.mark.parametrize("form", ["title", "title and body", "body"])
+def test_the_not_judged_finding_opens_a_ticket_at_the_alert_door(form, door):
+    """PR #1479 round 5, major: "ticket_decision() logs it as undeclared and opens no defect
+    ticket". Read off the code by a seat with no tools, while the test above asserted only
+    names_code(). This is the finding sync_closed() emits, sent through the real door."""
+    f = _not_judged_finding()
+    line = {"title": f["title"], "title and body": f"{f['title']}: {f['body']}", "body": f["body"]}[form]
+    d = gate.ticket_decision(line)
+    assert (d["verdict"], d["family"], d["builds"]) == ("file", "names-code", "named-in-line")
+    code, said = a2l.file_alert(line, now=1000.0)
+    assert (code, door.created) == (a2l.EXIT_OK, 1), said
+    assert gate.UNDECLARED not in door.noise()
+
+
+def test_the_same_finding_naming_no_file_is_what_round_5_described(door):
+    """The control: take the file out of the title and the door does log it."""
+    line = _not_judged_finding()["title"].replace("useless_tickets.py", "the ledger")
+    a2l.file_alert(line, now=1000.0)
+    assert door.created == 0 and gate.UNDECLARED in door.noise()
+
+
+def test_the_not_judged_finding_passes_the_door_it_really_uses():
+    """fleet-health-daily.py files it through ensure(), never through the alert door."""
+    f = _not_judged_finding()
+    assert gate.ensure(f["title"], f["body"], caller="fleet-health-daily.py", defect=True)
+
+
 def test_cleanup_never_cancels_a_line_no_family_declares():
     line = ("[consulting] client-d: kipi-web/node_modules is absent and the repo has no CI, so the ~70 vitest "
             "and playwright gates registered in .prd-os/gates.jsonl cannot run (prd_runner gates run).")
