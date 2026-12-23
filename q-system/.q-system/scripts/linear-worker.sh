@@ -655,9 +655,21 @@ commit_runner_edits() {
   # Captured, then logged: the refusing check's name is the reason converge
   # reports and routes (ASK-7748). Ten refusals on 2026-12-21 reached the ledger
   # as "run exited 0 but opened no PR (no output)", which names no check.
-  local commit_out commit_rc=0
-  commit_out="$(git -C "$tree" commit -q -m "$subject ($issue)" 2>&1)" || commit_rc=$?
-  [ -z "$commit_out" ] || printf '%s\n' "$commit_out" >>"$LOG"
+  #
+  # A CHECK WITH NO VERDICT IS NOT A REFUSAL (ASK-7444). "verify.sh: COLLISION" means nothing was
+  # checked: the machine lock was held too long, or verify-holder-limit.py ended the check. The
+  # edits are fine as far as anyone knows, so commit again, once, and never send them to rework.
+  # Twice in a row leaves COMMIT_COLLIDED set: no attempt is charged and the next dispatch goes on.
+  local commit_out commit_rc try
+  COMMIT_COLLIDED=""
+  for try in 1 2; do
+    commit_rc=0
+    commit_out="$(git -C "$tree" commit -q -m "$subject ($issue)" 2>&1)" || commit_rc=$?
+    [ -z "$commit_out" ] || printf '%s\n' "$commit_out" >>"$LOG"
+    [ "$commit_rc" -ne 0 ] || { COMMIT_COLLIDED=""; break; }
+    case "$commit_out" in *"verify.sh: COLLISION"*) COMMIT_COLLIDED=1 ;; *) COMMIT_COLLIDED=""; break ;; esac
+    say "$issue: the commit check ended with no verdict (try $try of 2): $(printf '%s\n' "$commit_out" | grep -m1 -aoE 'verify.sh: COLLISION.*' | cut -c1-300)"
+  done
   if [ "$commit_rc" -eq 0 ]; then
     say "$issue: the worker committed the runner's edits: $subject"
     return 0
@@ -4613,7 +4625,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
       # One pass, not a loop: a second refusal is charged as before, with both
       # reasons in the ledger. Only after a build that exited 0; a failed build
       # keeps its own failure path.
-      if [ "$commit_rc" = "2" ] && [ "$brc" = "0" ]; then
+      if [ "$commit_rc" = "2" ] && [ "$brc" = "0" ] && [ -z "$COMMIT_COLLIDED" ]; then
         local first_why="$COMMIT_REFUSED_WHY"
         say "$ISSUE: $first_why; one rework pass with the refusal output, same tree (ASK-7806)"
         run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)
@@ -4660,12 +4672,12 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     fi
   }
   # Per issue: a refusal on the previous ticket must not name this one's stop.
-  COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""; COMMIT_REFUSED_FINAL=""
+  COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""; COMMIT_REFUSED_FINAL=""; COMMIT_COLLIDED=""
   primary_run; PRIMARY_RC=$?
   # A refused commit is final only after the one rework pass above. A WIP commit
   # refused by the wall clock below is deliberately not cleaned: its edits are
-  # the next attempt's starting point.
-  [ -n "$COMMIT_REFUSED_WHY" ] && COMMIT_REFUSED_FINAL=1
+  # the next attempt's starting point. So are edits whose check got no verdict.
+  [ -n "$COMMIT_REFUSED_WHY" ] && [ -z "$COMMIT_COLLIDED" ] && COMMIT_REFUSED_FINAL=1
   # THE WALL CLOCK SAVES THE TREE, AND EVERY RUN SAYS HOW LONG IT TOOK (ASK-5847).
   # One greppable line per run is the data that decides 30 vs 90 minutes later:
   #   grep 'run-duration' ~/.config/kipi/linear-worker.log
@@ -5610,6 +5622,10 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # A closed-head read that failed (gh, or the ladder would not load) is the
       # machine's, not this ticket's: env_halt so converge charges nothing.
       say "$ISSUE: no attempt charged: $CLOSED_HEAD_WHY; the next run asks again"
+      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+    elif [ -n "$COMMIT_COLLIDED" ]; then
+      # The time was the machine's (ASK-7444). kipi-dispatch.sh picks the ticket again.
+      say "$ISSUE: no attempt charged: the commit check got no verdict twice; the edits stay in the tree and the next dispatch goes on"
       python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
     elif SHAPE_KEY="$(fault_shape_key "$COMMIT_REFUSED_WHY")" \
          && fault_shape_seen "$STATE_DIR" "$ISSUE" "$SHAPE_KEY"; then

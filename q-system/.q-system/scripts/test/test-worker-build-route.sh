@@ -228,6 +228,36 @@ else
 fi
 echo "$MODE_WAS" > "$WORK/refuse-mode"
 
+# C. A COMMIT CHECK WITH NO VERDICT (ASK-7444): the lock was held too long or the check was ended.
+# The worker commits again in the same tree. No rework build, no attempt charged.
+cat > "$WORK/collide-hook" <<SH
+#!/bin/bash
+echo x >> "$WORK/collide.calls"
+[ "\$(wc -l < "$WORK/collide.calls")" -gt "\$(cat "$WORK/collide-max")" ] && exit 0
+echo "verify.sh: COLLISION, not a failed check: ended verify.sh --staged" >&2
+echo "  🥊 verify: verify.sh failed on the STAGED snapshot. (2700.00 seconds)" >&2
+exit 1
+SH
+rm -f "$WORK/refuse-mode" "$WORK/collide.calls"; echo 1 > "$WORK/collide-max"
+SKEL_C1="$(run_worker c1 true "$WORK/collide-hook")"
+CALLS_C1="$(wc -l < "$WORK/opencode.calls" 2>/dev/null | tr -d ' ')"
+case "$CALLS_C1 $(git -C "$SKEL_C1" log --all --format=%s | grep -m1 'build edits')" in
+  "1 "*"Ergo build edits"*) ok "C1: a check ended once -> the worker commits again, no rework build" ;;
+  *) bad "C1: commit again after a check with no verdict" "builds=$CALLS_C1; log: $(grep -a 'ASK-811' "$WORK/state-c1/linear-worker.log" 2>/dev/null | tail -5)" ;;
+esac
+rm -f "$WORK/collide.calls"; echo 9 > "$WORK/collide-max"
+SKEL_C2="$(run_worker c2 true "$WORK/collide-hook")"
+CALLS_C2="$(wc -l < "$WORK/opencode.calls" 2>/dev/null | tr -d ' ')"
+COUNT_C2="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("ASK-811",{}).get("count",0))' "$WORK/state-c2/linear-worker-attempts.json" 2>/dev/null || echo 0)"
+if [ "$CALLS_C2" = "1" ] && [ "$COUNT_C2" = "0" ] && [ "$(wc -l < "$WORK/collide.calls" | tr -d ' ')" = "2" ] \
+   && [ -z "$(git -C "$SKEL_C2" stash list)" ] \
+   && grep -aq "no attempt charged: the commit check got no verdict twice" "$WORK/state-c2/linear-worker.log"; then
+  ok "C2: no verdict twice -> two tries, one build, edits kept, no attempt charged"
+else
+  bad "C2: no charge for a check with no verdict" "builds=$CALLS_C2 count=$COUNT_C2 tries=$(wc -l < "$WORK/collide.calls"); log: $(grep -a 'ASK-811' "$WORK/state-c2/linear-worker.log" 2>/dev/null | tail -5)"
+fi
+echo "$MODE_WAS" > "$WORK/refuse-mode"
+
 # H. THE SAME REFUSAL ON A THIRD TICKET IS THE MACHINE'S (ASK-7806). Two other
 # tickets were refused by verify inside the hour (seeded in the worker's own shape
 # log), so ASK-811's refusal, after its one rework pass, is held: no charge.

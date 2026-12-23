@@ -115,4 +115,33 @@ V="$HERE/../../verify.sh"
 grep -q 'scripts/verify-throttle.sh' "$V" && ok "verify.sh calls the throttle" || no "verify.sh does not call the throttle"
 grep -q '\[ -f "$_throttle" \]' "$V" && ok "verify.sh skips a missing throttle" || no "verify.sh requires the sibling file"
 
+# 12. ASK-7444: a holder far past its limit is ended, the lock frees and the next waiter runs.
+#     A process the verify did not start is left alone, whatever its name.
+noted="$tmp/state/verify-holder-limit.log"
+cp "$tmp/slow.sh" "$tmp/stuck.sh"
+bash "$tmp/stuck.sh" "$tmp/by" & by=$!
+KIPI_VERIFY_HOLD_LIMIT=2 bash "$T" "$tmp/stuck.sh" "$tmp/s" 2>"$tmp/s.err" & ps_=$!
+sleep 0.7
+KIPI_VERIFY_LOCK_WAIT=25 bash "$T" "$tmp/fake.sh" "$tmp/s2" 0.1 2>/dev/null; rc=$?
+wait "$ps_" 2>/dev/null; hrc=$?
+[ "$rc" = 0 ] && grep -q end "$tmp/s2" && [ "$hrc" -gt 128 ] && ok "holder past its limit loses the lock" || no "stuck holder kept the lock (next rc=$rc, holder rc=$hrc)"
+if pgrep -f "stuck.sh $tmp/s\$" >/dev/null; then no "the stuck verify lives on"; else ok "nothing of the stuck verify is left"; fi
+kill -0 "$by" 2>/dev/null && ok "a process the wrapper did not start is left alone" || no "the limit ended a bystander"
+kill -KILL "$by" 2>/dev/null; wait "$by" 2>/dev/null
+[ "$(grep -c "ended stuck.sh .*% of one core" "$noted" 2>/dev/null)" = 1 ] && grep -q "^verify.sh: COLLISION.*ended stuck.sh" "$tmp/s.err" \
+  && ok "one log line names the run and its share; the caller reads COLLISION" || no "log line: $(cat "$noted" "$tmp/s.err" 2>/dev/null)"
+
+# 13. A normal run ends by itself: no line, and its watcher is gone with it.
+: > "$noted"
+KIPI_VERIFY_HOLD_LIMIT=3 bash "$T" "$tmp/fake.sh" "$tmp/n" 0.2; rc=$?
+sleep 3.5
+[ "$rc" = 0 ] && [ ! -s "$noted" ] && ok "a run inside its limit is untouched" || no "normal run: rc=$rc, log $(cat "$noted")"
+if pgrep -f "verify-holder-limit.py.*fake.sh $tmp/n" >/dev/null; then no "watcher outlived its verify"; else ok "watcher ends with its verify"; fi
+
+# 14. The fleet group kill takes the watcher too, so a killed job leaves nothing behind.
+set -m; KIPI_VERIFY_HOLD_LIMIT=60 bash "$T" "$tmp/fake.sh" "$tmp/w" 40 & pw=$!; set +m
+sleep 1; pgrep -g "$pw" -f verify-holder-limit.py >/dev/null && ok "watcher runs in the job group" || no "watcher is not in the job group"
+kill -KILL -- -"$pw" 2>/dev/null; wait "$pw" 2>/dev/null; sleep 0.3
+if pgrep -g "$pw" >/dev/null; then no "group kill left a process"; else ok "group kill leaves nothing"; fi
+
 exit $fail
