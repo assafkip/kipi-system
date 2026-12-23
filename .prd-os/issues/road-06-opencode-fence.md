@@ -1,0 +1,44 @@
+---
+id: road-06-opencode-fence
+title: The OpenCode safety plugin lives in the repository and the installed copy is checked against it
+status: open
+priority: p1
+parent_prd: prd-one-road-2026-12-23
+allowed_files:
+  - gates/opencode-bridge/claude-hook-bridge.ts
+  - gates/opencode-bridge/install_bridge.py
+  - gates/opencode-bridge/test_install_bridge.py
+disallowed_files: []
+required_checks:
+  - python3 -m pytest -q gates/opencode-bridge/test_install_bridge.py
+required_reviews: []
+bypass_check: "python3 -m pytest -q gates/opencode-bridge/test_install_bridge.py"
+gate_lifecycle: regression
+deliverables_count: 3
+---
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-8 at=2026-12-23T00:34:18Z -->
+
+# The OpenCode safety plugin lives in the repository and the installed copy is checked against it
+
+## Context
+
+Parent PRD: `.prd-os/prds/prd-one-road-2026-12-23.md`
+
+## Acceptance
+
+Done when: The installed plugin and the repository copy have the same sha256, and 1 of 1 forbidden commands is still refused by the installed one.
+
+RUN step (the deployed path, output kept): Run `python3 gates/opencode-bridge/install_bridge.py --check` against the live OpenCode folder, then one `opencode run` in a scratch folder that asks for a forbidden command. Keep both outputs.
+
+Linear ticket: ASK-3829. Size: small.
+
+Prepares P12, which road-12 owns. It is the first half of the fence.
+
+The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+
+## Deliverables
+
+<!-- Check each box when it ships; close refuses until checked count equals deliverables_count (locked at issue-start). -->
+- [ ] The file is copied in with no change in what it refuses
+- [ ] The installer has a check mode that fails on any difference
+- [ ] The copy is read for private data before the commit, because this repository is public
