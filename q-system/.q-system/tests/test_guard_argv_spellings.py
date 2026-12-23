@@ -132,6 +132,9 @@ def decide(command):
         return json.loads(out)["hookSpecificOutput"].get("permissionDecision", "allow")
 
 
+# Lesson a-blocked-branch-delete-is-an-approval-request: these forced forms are
+# the block half of the approval loop. The deny routes to a one-shot grant for
+# the identical command; the allow cases below pin the merged-only boundary.
 @pytest.mark.parametrize("command", [
     "git branch --delete --force foo",
     "git branch -d -f foo",
