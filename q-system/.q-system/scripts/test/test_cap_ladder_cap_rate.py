@@ -251,6 +251,35 @@ def case_closing_rung() -> None:
                 "scheduled run" in text and "--rung decide" in text
                 and "only when named" not in text, text)
 
+    # The scheduled run calls close_gate directly, so its unread-head guard is tested here.
+    pr_dict = {"number": pr, "headRefOid": head, "headRefName": branch}
+    row = {"history": _history(pr, branch, head, 4)}
+    unread = "PR #1482 is at 8ba53e5b3, which no counted review has read"
+    ladder.unread_close_refusal = lambda slug, pr: unread
+    answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "decide", True)
+    T.check("closing rung: close_gate refuses an unread head for a named hand run",
+            answer.startswith("refused:") and "which no counted review has read" in answer,
+            answer)
+    answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "", False)
+    T.check("closing rung: close_gate refuses an unread head for the scheduled run",
+            answer.startswith("refused:") and "which no counted review has read" in answer,
+            answer)
+
+    ladder.unread_close_refusal = lambda slug, pr: ""
+    answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "decide", True)
+    T.check("closing rung: close_gate allows a named hand run on a read head",
+            answer == "", answer)
+    answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "", False)
+    T.check("closing rung: close_gate allows the scheduled run on a read head",
+            answer == "", answer)
+    answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "", True)
+    T.check("closing rung: close_gate still requires --rung decide on a hand run",
+            answer.startswith("refused:") and "--rung decide" in answer, answer)
+    row = {"history": _history(pr, branch, head, 3)}
+    answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "", False)
+    T.check("closing rung: close_gate still requires finish on this PR",
+            answer.startswith("refused:") and "finish" in answer, answer)
+
 
 def case_finish_suffix_lane() -> None:
     issue, pr, branch, head = "ASK-7444", 1489, "sana/ask-7444-waits", "cfa086584"
