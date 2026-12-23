@@ -29,7 +29,7 @@ ok()   { PASS=$((PASS + 1)); echo "  ok: $1"; }
 # diff makes pr-review-agent.sh refuse to fetch the PR (PR #1340, exit 9).
 # Decoded back to the real byte here, so the lib reads what the log carried.
 ERGO="$(sed $'s/\\\\x1b/\033/g' "$FIX/ergo-invalid-request.out")"
-printf '%s' "$ERGO" | grep -q $'\033' || fail "fixture decode produced no ESC byte; the ANSI strip would go untested"
+grep -q $'\033' <<<"$ERGO" || fail "fixture decode produced no ESC byte; the ANSI strip would go untested"
 [ -n "$ERGO" ] || fail "fixture ergo-invalid-request.out is empty"
 
 # 1. The route refusing is the machine's failure: hold, do not charge the ticket.

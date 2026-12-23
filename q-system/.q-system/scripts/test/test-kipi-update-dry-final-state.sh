@@ -235,9 +235,9 @@ DIRECT_BEFORE_STATUS="$(git -C "$DIRECT_INSTANCE" status --porcelain=v1)"
 DIRECT_BEFORE_STATE="$(worktree_digest "$DIRECT_INSTANCE")"
 DIRECT_BEFORE_REFS="$(git -C "$DIRECT_INSTANCE" show-ref | sort)"
 DRY_OUTPUT="$(TMPDIR="$TEST_TMP" bash "$SKELETON/kipi-update.sh" --dry-run)"
-echo "$DRY_OUTPUT" | grep -q "stood in for 1 tracked symlink" ||
+grep -q "stood in for 1 tracked symlink" <<<"$DRY_OUTPUT" ||
   fail "dry run did not stand in for the direct clone's tracked escaping link"
-if echo "$DRY_OUTPUT" | grep -q "rebase failed"; then
+if grep -q "rebase failed" <<<"$DRY_OUTPUT"; then
   fail "the stand-in broke the model's rebase of the direct clone"
 fi
 DRY_OUTPUT_AGAIN="$(TMPDIR="$TEST_TMP" bash "$SKELETON/kipi-update.sh" --dry-run)"
@@ -367,7 +367,7 @@ for expected in \
   ".claude/settings.json" \
   "plugins/demo/content.txt" \
   "q-system/tracked.md"; do
-  echo "$REAL_DIFF" | grep -q "$expected" ||
+  grep -q "$expected" <<<"$REAL_DIFF" ||
     fail "final diff omitted $expected"
 done
 

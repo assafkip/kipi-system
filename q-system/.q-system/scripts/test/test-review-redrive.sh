@@ -255,7 +255,7 @@ select_err() {
     python3 "$SEL" --repo-dir "$WORK" --records-dir "$RECORDS" select 2>&1 >/dev/null
 }
 LANE_ERR="$(select_err)"
-[ -z "$(select_one)" ] && printf '%s' "$LANE_ERR" | grep -q 'a lane is on it (lane marker: rules-to-code holds ASK-298' \
+[ -z "$(select_one)" ] && grep -q 'a lane is on it (lane marker: rules-to-code holds ASK-298' <<<"$LANE_ERR" \
   && ok "a REQUEST CHANGES PR with a live lane marker is not redriven, and the log names the lane" \
   || bad "a live lane's PR was offered: '$(select_one)' $(select_err | tail -2)"
 lane_reset; lane_ticket ASK-298 started 2

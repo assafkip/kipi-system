@@ -278,7 +278,7 @@ echo "== 2. each item refuses ON ITS OWN, and names itself =="
 # 2a. kill switch
 KS="$(make_good_repo killswitch)"; : > "$KS/.kipi-no-dispatch"
 OUT="$(run_preflight "$KS")"
-{ [ "$(pf_rc "$KS")" != "0" ] && echo "$OUT" | grep -q 'kill-switch'; } \
+{ [ "$(pf_rc "$KS")" != "0" ] && grep -q 'kill-switch' <<<"$OUT"; } \
   && ok "kill-switch: a .kipi-no-dispatch file refuses the repo by name" \
   || bad "kill-switch did not refuse or did not name itself: $OUT"
 # The kill switch is the ONLY FAIL line, even on a repo that would fail another
@@ -286,7 +286,7 @@ OUT="$(run_preflight "$KS")"
 # the kill switch ever joined the other FAIL lines, a real fault sharing the tick
 # would lose its 12h clock there (PR #681 r2). A wrong pin makes `remote` fail.
 OUT="$(run_preflight "$KS" "https://github.com/assafkip/not-killswitch.git")"
-{ [ "$(printf '%s\n' "$OUT" | grep -c '^FAIL ')" = "1" ] && printf '%s\n' "$OUT" | grep -q '^FAIL kill-switch:'; } \
+{ [ "$(printf '%s\n' "$OUT" | grep -c '^FAIL ')" = "1" ] && grep -q '^FAIL kill-switch:' <<<"$OUT"; } \
   && ok "kill-switch: it short-circuits, so it is the only FAIL line even with a wrong pin" \
   || bad "kill-switch is not the only FAIL line, so dispatch-refusals.py would drop a real fault: $OUT"
 # THE LINE NAMES ITS SOURCE (ASK-7759). From 10:51 PM PT 12-20 to 1:07 AM 12-21
@@ -298,13 +298,13 @@ printf 'hold for the migration, set by hand\nsecond line\n' > "$KS/.kipi-no-disp
 TZ=UTC touch -t 202612210651.07 "$KS/.kipi-no-dispatch"
 OUT="$(run_preflight "$KS")"
 { [ "$(pf_rc "$KS")" != "0" ] && [ "$(printf '%s\n' "$OUT" | grep -c '^FAIL ')" = "1" ] \
-    && printf '%s\n' "$OUT" | grep -q '^FAIL kill-switch:.*first line "hold for the migration, set by hand"' \
-    && printf '%s\n' "$OUT" | grep -q '^FAIL kill-switch:.*modified 2026-12-21T06:51:07Z'; } \
+    && grep -q '^FAIL kill-switch:.*first line "hold for the migration, set by hand"' <<<"$OUT" \
+    && grep -q '^FAIL kill-switch:.*modified 2026-12-21T06:51:07Z' <<<"$OUT"; } \
   && ok "kill-switch: the FAIL line carries the file's first line and its modified time" \
   || bad "kill-switch line does not name its source (first line and mtime): $OUT"
 : > "$KS/.kipi-no-dispatch"
 OUT="$(run_preflight "$KS")"
-printf '%s\n' "$OUT" | grep -q '^FAIL kill-switch:.*first line (empty)' \
+grep -q '^FAIL kill-switch:.*first line (empty)' <<<"$OUT" \
   && ok "kill-switch: an empty file says so on the FAIL line" \
   || bad "an empty kill-switch file is not named as empty: $OUT"
 
@@ -318,14 +318,14 @@ CC="$(make_good_repo controlcode)"
 echo '# drifted' >> "$CC/q-system/.q-system/scripts/linear-worker.sh"
 fixture_git "$CC" commit -qam drift >/dev/null 2>&1
 OUT="$(run_preflight "$CC")"
-{ [ "$(pf_rc "$CC")" = "0" ] && ! echo "$OUT" | grep -q 'control-code'; } \
+{ [ "$(pf_rc "$CC")" = "0" ] && ! grep -q 'control-code' <<<"$OUT"; } \
   && ok "control-code retired: a drifted worker copy in the target is ACCEPTED" \
   || bad "a drifted worker copy, which never executes, still refuses the repo: $OUT"
 CN="$(make_good_repo noworker)"
 fixture_git "$CN" rm -q q-system/.q-system/scripts/linear-worker.sh >/dev/null 2>&1
 fixture_git "$CN" commit -qm noworker >/dev/null 2>&1
 OUT="$(run_preflight "$CN")"
-{ [ "$(pf_rc "$CN")" = "0" ] && ! echo "$OUT" | grep -q 'control-code'; } \
+{ [ "$(pf_rc "$CN")" = "0" ] && ! grep -q 'control-code' <<<"$OUT"; } \
   && ok "control-code retired: a target with NO worker copy is ACCEPTED" \
   || bad "a target without a worker copy still refuses, on a file the dispatcher never runs: $OUT"
 
@@ -334,7 +334,7 @@ HK="$(make_good_repo hooks)"
 echo '{}' > "$HK/.claude/settings.json"
 fixture_git "$HK" commit -qam strip >/dev/null 2>&1
 OUT="$(run_preflight "$HK")"
-{ [ "$(pf_rc "$HK")" != "0" ] && echo "$OUT" | grep -q 'hooks'; } \
+{ [ "$(pf_rc "$HK")" != "0" ] && grep -q 'hooks' <<<"$OUT"; } \
   && ok "hooks: a repo missing the skeleton's hook events refuses by name" \
   || bad "missing hooks did not refuse or did not name itself: $OUT"
 
@@ -344,7 +344,7 @@ OUT="$(run_preflight "$HK")"
 RM="$(make_good_repo remote)"
 fixture_git "$RM" remote set-url origin https://github.com/someone-else/other.git >/dev/null 2>&1
 OUT="$(run_preflight "$RM")"
-{ [ "$(pf_rc "$RM")" != "0" ] && echo "$OUT" | grep -q 'remote'; } \
+{ [ "$(pf_rc "$RM")" != "0" ] && grep -q 'remote' <<<"$OUT"; } \
   && ok "remote: an origin that differs from the pinned remote refuses by name" \
   || bad "remote mismatch did not refuse or did not name itself: $OUT"
 
@@ -352,21 +352,21 @@ OUT="$(run_preflight "$RM")"
 # default to trusting whatever origin happens to say.
 OUT="$(bash "$PREFLIGHT" "$GOOD" "" 2>&1)"
 RC=$(bash "$PREFLIGHT" "$GOOD" "" >/dev/null 2>&1; echo $?)
-{ [ "$RC" != "0" ] && echo "$OUT" | grep -q 'remote'; } \
+{ [ "$RC" != "0" ] && grep -q 'remote' <<<"$OUT"; } \
   && ok "remote: a registry row with no pinned remote refuses (absence is not consent)" \
   || bad "an unpinned remote was accepted, so any origin would be trusted: $OUT"
 
 # 2f. branch protection
 OUT="$(STUB_GH_PROTECTION=broken run_preflight "$GOOD")"
 RC=$(STUB_GH_PROTECTION=broken bash "$PREFLIGHT" "$GOOD" "https://github.com/assafkip/good.git" >/dev/null 2>&1; echo $?)
-{ [ "$RC" != "0" ] && echo "$OUT" | grep -q 'branch-protection'; } \
+{ [ "$RC" != "0" ] && grep -q 'branch-protection' <<<"$OUT"; } \
   && ok "branch-protection: an unprotected default branch refuses by name" \
   || bad "an unprotected branch was accepted -- auto-merge would land unreviewed code: $OUT"
 
 # 2g. credentials
 OUT="$(STUB_GH_AUTH=broken run_preflight "$GOOD")"
 RC=$(STUB_GH_AUTH=broken bash "$PREFLIGHT" "$GOOD" "https://github.com/assafkip/good.git" >/dev/null 2>&1; echo $?)
-{ [ "$RC" != "0" ] && echo "$OUT" | grep -q 'credentials'; } \
+{ [ "$RC" != "0" ] && grep -q 'credentials' <<<"$OUT"; } \
   && ok "credentials: a broken gh auth refuses by name" \
   || bad "broken credentials were accepted: $OUT"
 
@@ -384,7 +384,7 @@ OUT="$(run_preflight "$DT")"
   || bad "a working tree with uncommitted work is still refused: $OUT"
 NG="$WORK/not-a-repo"; mkdir -p "$NG"
 OUT="$(run_preflight "$NG")"
-{ [ "$(pf_rc "$NG")" != "0" ] && echo "$OUT" | grep -q '^FAIL git:'; } \
+{ [ "$(pf_rc "$NG")" != "0" ] && grep -q '^FAIL git:' <<<"$OUT"; } \
   && ok "a path that is not a git repository still refuses, by name" \
   || bad "a non-repo path was not refused as git: $OUT"
 
@@ -433,7 +433,7 @@ echo 'git -C "$TARGET_REPO" checkout -q main' >> "$MUTW"
 echo 'git -C "${TARGET_REPO}" stash' >> "$MUTW"
 echo '# git -C "$TARGET_REPO" reset is only a comment' >> "$MUTW"
 MV="$(target_git_verbs "$MUTW" | tr '\n' ' ')"
-case "$MV" in *checkout*stash*) true ;; *) false ;; esac && ! printf '%s' "$MV" | grep -qw reset \
+case "$MV" in *checkout*stash*) true ;; *) false ;; esac && ! grep -qw reset <<<"$MV" \
   && ok "negative self-test: the scan catches a planted checkout and a braced stash, and skips a comment" \
   || bad "the scan missed a planted mutation or read a comment (saw: $MV), so the guarantee above proves nothing"
 # The one allowed form is the path canonicalizer, a subshell that only runs pwd.
@@ -507,12 +507,12 @@ mk_registry "$REG1" "badone|$BAD_ONE|true" "okrepo|$OKREPO|true"
 
 CURS="$WORK/cursor1"
 PICKS="$(KIPI_DISPATCH_REGISTRY="$REG1" KIPI_DISPATCH_CURSOR="$CURS" bash "$HARNESS" 2>/dev/null)"
-if echo "$PICKS" | grep -q 'okrepo'; then
+if grep -q 'okrepo' <<<"$PICKS"; then
   ok "a repo passing preflight IS in the pick list"
 else
   bad "the healthy repo never reached the pick list, so the absence below is meaningless"
 fi
-if echo "$PICKS" | grep -q 'badone'; then
+if grep -q 'badone' <<<"$PICKS"; then
   bad "THE DEFECT (finding-8): a repo failing a preflight item is in the pick list"
 else
   ok "a repo failing ONE preflight item is ABSENT from the dry-run pick list"
@@ -525,10 +525,10 @@ ABSREPO="$(make_good_repo absrepo)"
 REG2="$WORK/reg2.json"
 mk_registry "$REG2" "offrepo|$OFFREPO|false" "absrepo|$ABSREPO|absent" "okrepo|$OKREPO|true"
 PICKS2="$(KIPI_DISPATCH_REGISTRY="$REG2" KIPI_DISPATCH_CURSOR="$WORK/cursor2" bash "$HARNESS" 2>/dev/null)"
-echo "$PICKS2" | grep -q 'offrepo' \
+grep -q 'offrepo' <<<"$PICKS2" \
   && bad "a repo with dispatch.enabled=false was entered" \
   || ok "dispatch.enabled=false is never entered"
-echo "$PICKS2" | grep -q 'absrepo' \
+grep -q 'absrepo' <<<"$PICKS2" \
   && bad "THE DEFECT: a repo with NO dispatch key was entered -- default is not off" \
   || ok "a registry entry with no dispatch key is never entered (default OFF)"
 
@@ -584,7 +584,7 @@ AFT="$(make_good_repo zzz-after)"
 REG4="$WORK/reg4.json"
 mk_registry "$REG4" "blocked-repo|$BLK|true" "zzz-after|$AFT|true"
 PICKS4="$(KIPI_DISPATCH_REGISTRY="$REG4" KIPI_DISPATCH_CURSOR="$WORK/cursor4" bash "$HARNESS" 2>/dev/null)"
-echo "$PICKS4" | grep -q 'zzz-after' \
+grep -q 'zzz-after' <<<"$PICKS4" \
   && ok "a refused repo is skipped over, not a wall the rotation stops at" \
   || bad "the rotation stalled behind a refused repo: $PICKS4"
 
@@ -667,7 +667,7 @@ else
     echo 'pick_list'
   } > "$MUTH"
   MPICKS="$(KIPI_DISPATCH_REGISTRY="$REG1" KIPI_DISPATCH_CURSOR="$WORK/cursorM" bash "$MUTH" 2>/dev/null)"
-  if echo "$MPICKS" | grep -q 'badone'; then
+  if grep -q 'badone' <<<"$MPICKS"; then
     ok "with the preflight call removed the refused repo REAPPEARS -- the gate is load-bearing"
   else
     bad "the mutant still excluded the bad repo, so case 4 is not driven by the preflight"
@@ -703,19 +703,19 @@ run_worker() {
     bash "$WORKER" "$@" 2>&1
 }
 WOUT="$(run_worker --repo "$TGT")"; WRC=$?
-if printf '%s' "$WOUT" | grep -q 'unknown arg: --repo'; then
+if grep -q 'unknown arg: --repo' <<<"$WOUT"; then
   bad "THE DEFECT (finding-1): the worker rejects --repo, so no opted-in repo can be entered"
 else
   ok "the worker accepts a --repo argument"
 fi
-if [ "$WRC" -eq 9 ] && printf '%s' "$WOUT" | grep -qF "$TGT"; then
+if [ "$WRC" -eq 9 ] && grep -qF "$TGT" <<<"$WOUT"; then
   ok "--repo aims the run at the TARGET repo (stopped at its fetch, naming it)"
 else
   bad "--repo did not aim the run at $TGT (rc=$WRC): $(printf '%s' "$WOUT" | tail -2 | tr '\n' ' ')"
 fi
 # The run must NOT have aimed at the skeleton. Without this, a worker that ignored
 # --repo entirely and failed for its own reasons could still satisfy the case above.
-printf '%s' "$WOUT" | grep -q "git fetch failed in $REPO\b" \
+grep -q "git fetch failed in $REPO\b" <<<"$WOUT" \
   && bad "the run aimed at the SKELETON despite --repo, so work would land in the wrong repo" \
   || ok "the run did not fall back to the skeleton checkout"
 # No real Slack. Assert the stub is what absorbed the page.
@@ -784,7 +784,7 @@ WEAKSTUB
 chmod +x "$WEAK/gh"
 WOUT2="$(PATH="$WEAK:$PATH" bash "$PREFLIGHT" "$GOOD" "https://github.com/assafkip/good.git" 2>&1)"
 WRC2=$(PATH="$WEAK:$PATH" bash "$PREFLIGHT" "$GOOD" "https://github.com/assafkip/good.git" >/dev/null 2>&1; echo $?)
-{ [ "$WRC2" != "0" ] && printf '%s' "$WOUT2" | grep -q 'branch-protection'; } \
+{ [ "$WRC2" != "0" ] && grep -q 'branch-protection' <<<"$WOUT2"; } \
   && ok "protection with no required review and no required check is REFUSED" \
   || bad "THE DEFECT (finding-2): force-push-only protection passed as a review gate: $WOUT2"
 # Control: a branch that DOES require reviews must still pass, or the check has
@@ -809,10 +809,10 @@ json.dump(d, open(p, "w"), indent=2)
 PY
 fixture_git "$HK2" commit -qam shallow >/dev/null 2>&1
 HOUT="$(run_preflight "$HK2")"
-{ [ "$(pf_rc "$HK2")" != "0" ] && printf '%s' "$HOUT" | grep -q 'hooks'; } \
+{ [ "$(pf_rc "$HK2")" != "0" ] && grep -q 'hooks' <<<"$HOUT"; } \
   && ok "every event present but the guards stripped is REFUSED" \
   || bad "THE DEFECT (finding-3): guard-stripped hooks passed on event names alone: $HOUT"
-printf '%s' "$HOUT" | grep -q 'guards=' \
+grep -q 'guards=' <<<"$HOUT" \
   && ok "the refusal names the missing guard scripts, not just the events" \
   || bad "the refusal does not say which guards are missing: $HOUT"
 
@@ -967,7 +967,7 @@ case "$V" in
   *"could NOT be removed"*DENIED) ok "a stale lock that cannot be removed is logged as such, and the turn is denied" ;;
   *) bad "a failed reap was not reported as failed: $(printf '%s' "$V" | tr '\n' ' ')" ;;
 esac
-printf '%s' "$V" | grep -q 'reaped a stale' && bad "a failed reap was still logged as a clean reap" || true
+grep -q 'reaped a stale' <<<"$V" && bad "a failed reap was still logged as a clean reap" || true
 rm -f "$TL4/stray" "$TL4.owner" 2>/dev/null; rmdir "$TL4" 2>/dev/null; true
 
 # THE SAME CASE UNDER GNU stat. This is the CI failure, reproduced on purpose.
@@ -1036,7 +1036,7 @@ NULLSTUB
 chmod +x "$NULLP/gh"
 NOUT="$(PATH="$NULLP:$PATH" bash "$PREFLIGHT" "$GOOD" "https://github.com/assafkip/good.git" 2>&1)"
 NRC=$(PATH="$NULLP:$PATH" bash "$PREFLIGHT" "$GOOD" "https://github.com/assafkip/good.git" >/dev/null 2>&1; echo $?)
-{ [ "$NRC" != "0" ] && printf '%s' "$NOUT" | grep -q 'branch-protection'; } \
+{ [ "$NRC" != "0" ] && grep -q 'branch-protection' <<<"$NOUT"; } \
   && ok "required_pull_request_reviews:null is REFUSED, not read as a gate" \
   || bad "THE DEFECT: null review protection accepted as a review gate: $NOUT"
 
@@ -1047,10 +1047,10 @@ echo "== 17. named guard scripts must EXIST in the target (codex r2 / adversaria
 # guard files and prove the difference is what decides it.
 NOGUARD="$(make_good_repo noguard noguards)"
 GOUT="$(run_preflight "$NOGUARD")"
-{ [ "$(pf_rc "$NOGUARD")" != "0" ] && printf '%s' "$GOUT" | grep -q 'hooks'; } \
+{ [ "$(pf_rc "$NOGUARD")" != "0" ] && grep -q 'hooks' <<<"$GOUT"; } \
   && ok "a repo naming guards it does not actually have is REFUSED" \
   || bad "THE DEFECT: guard scripts named but absent still passed: $GOUT"
-printf '%s' "$GOUT" | grep -q 'absent=' \
+grep -q 'absent=' <<<"$GOUT" \
   && ok "the refusal names the guard files that are missing from disk" \
   || bad "the refusal does not distinguish absent files from unwired ones: $GOUT"
 
@@ -1124,7 +1124,7 @@ for CASE in "newclient:$NEWCLIENT" "intelclient:$INTELCLIENT" "rootrepo:$ROOTREP
   _n="${CASE%%:*}"; _p="${CASE#*:}"
   OUT="$(run_preflight "$_p" "https://github.com/assafkip/$_n.git")"
   { [ "$(pf_rc "$_p" "https://github.com/assafkip/$_n.git")" = "0" ] \
-      && ! printf '%s' "$OUT" | grep -q 'client-repo'; } \
+      && ! grep -q 'client-repo' <<<"$OUT"; } \
     && ok "client-shaped repo $_n passes preflight with no client-repo refusal" \
     || bad "client-shaped repo $_n is still refused, against RULE-2026-10-30-A: $OUT"
 done
@@ -1137,7 +1137,7 @@ CLIENTKS="$(make_good_repo_at clientks consulting/projects/zzz-ks-client)"
 : > "$CLIENTKS/.kipi-no-dispatch"
 OUT="$(run_preflight "$CLIENTKS" "https://github.com/assafkip/clientks.git")"
 { [ "$(pf_rc "$CLIENTKS" "https://github.com/assafkip/clientks.git")" != "0" ] \
-    && printf '%s' "$OUT" | grep -q '^FAIL kill-switch:'; } \
+    && grep -q '^FAIL kill-switch:' <<<"$OUT"; } \
   && ok "a client repo with .kipi-no-dispatch still refuses, by name" \
   || bad "the kill switch no longer protects a client repo: $OUT"
 # The fixture path must not contain the word the assertion greps for, or the
@@ -1157,10 +1157,10 @@ REG5="$WORK/reg5.json"
 mk_registry "$REG5" "newclient|$NEWCLIENT|true" "ownproj|$OWNPROJ|true"
 # stdout is the SELECTION; stderr carries say().
 PICKS5="$(KIPI_DISPATCH_REGISTRY="$REG5" KIPI_DISPATCH_CURSOR="$WORK/cursor5" bash "$HARNESS" 2>"$WORK/say5.log")"
-printf '%s' "$PICKS5" | grep -q 'ownproj' \
+grep -q 'ownproj' <<<"$PICKS5" \
   && ok "the opted-in non-client repo IS selected" \
   || bad "the non-client control never reached the pick list, so this section proves nothing"
-printf '%s' "$PICKS5" | grep -q 'newclient' \
+grep -q 'newclient' <<<"$PICKS5" \
   && ok "the opted-in client engagement repo IS selected" \
   || bad "an opted-in client repo is still kept out of the pick list: $(cat "$WORK/say5.log")"
 grep -q 'REFUSED as client engagement repos' "$WORK/say5.log" \
@@ -1236,10 +1236,10 @@ json.dump({"instances": [
 ]}, open(out, "w"))
 PY
 P23="$(KIPI_DISPATCH_REGISTRY="$REG23" KIPI_DISPATCH_TARGETS="$OVL" KIPI_DISPATCH_CURSOR="$WORK/cursor23" bash "$HARNESS" 2>"$WORK/say23.log")"
-printf '%s' "$P23" | grep -q 'ovrrepo' \
+grep -q 'ovrrepo' <<<"$P23" \
   && ok "an overlay opt-in reaches the pick list" \
   || bad "the overlay row never reached the pick list: $P23 / $(cat "$WORK/say23.log")"
-printf '%s' "$P23" | grep -q 'ovroff' \
+grep -q 'ovroff' <<<"$P23" \
   && bad "the overlay switched on a repo the public registry records as explicitly OFF" \
   || ok "an explicit OFF in the public registry is not overridden by the overlay"
 # THE DEFAULT IS WHAT KEEPS EVERY OTHER TEST HERMETIC, so it is driven, not read.
@@ -1261,7 +1261,7 @@ D3="$(HOME="$WORK/home23" KIPI_DISPATCH_TARGETS="$OVL" KIPI_DISPATCH_REGISTRY="$
   && ok "an explicit KIPI_DISPATCH_TARGETS wins" \
   || bad "an explicit overlay path was ignored (got '$D3')"
 P23B="$(KIPI_DISPATCH_REGISTRY="$REG23" KIPI_DISPATCH_CURSOR="$WORK/cursor23b" bash "$HARNESS" 2>/dev/null)"
-printf '%s' "$P23B" | grep -q 'ovrrepo' \
+grep -q 'ovrrepo' <<<"$P23B" \
   && bad "with no overlay set, the repo was still selected, so the overlay is not what opted it in" \
   || ok "with KIPI_DISPATCH_TARGETS unset, no overlay row is read"
 # slug_for_repo takes the overlay PIN over the repo's own origin.
@@ -1280,7 +1280,7 @@ f = linear_registry.registry_facts(os.environ["REG"], None, os.environ["OVL"])
 print(json.dumps({r["project"]: r["remote"] for r in f["local_repos"]}))
 PY
 )"
-printf '%s' "$RF23" | grep -q '"ovrrepo": "https://github.com/assafkip/ovrrepo.git"' \
+grep -q '"ovrrepo": "https://github.com/assafkip/ovrrepo.git"' <<<"$RF23" \
   && ok "registry_facts carries the overlay pin for the worker's preflight" \
   || bad "registry_facts dropped the overlay pin: $RF23"
 
@@ -1295,11 +1295,11 @@ NOSET="$(make_good_repo noset)"
 fixture_git "$NOSET" rm -q .claude/settings.json >/dev/null 2>&1
 fixture_git "$NOSET" commit -qm nosettings >/dev/null 2>&1
 OUT="$(run_preflight "$NOSET")"
-{ [ "$(pf_rc "$NOSET")" = "0" ] && echo "$OUT" | grep -q '^NOTE hooks:' && ! echo "$OUT" | grep -q '^FAIL hooks'; } \
+{ [ "$(pf_rc "$NOSET")" = "0" ] && grep -q '^NOTE hooks:' <<<"$OUT" && ! grep -q '^FAIL hooks' <<<"$OUT"; } \
   && ok "no .claude/settings.json: accepted through the skeleton-supplied guard set, and says so" \
   || bad "a target without project settings is still refused on hooks: $OUT"
 OUT="$(run_preflight "$GOOD")"
-echo "$OUT" | grep -q '^NOTE hooks:' \
+grep -q '^NOTE hooks:' <<<"$OUT" \
   && bad "a target WITH project settings took the supplied-set branch; it would double-fire every guard: $OUT" \
   || ok "a target with project settings is still judged by parity, never by the supplied set"
 
@@ -1318,12 +1318,12 @@ OUT="$(bash "$FAKEPF" "$NOSET" "https://github.com/assafkip/noset.git" 2>&1)"
   || bad "control: the intact skeleton copy refused, so the refusal below is unproven: $OUT"
 rm -f "$FAKESK/q-system/.q-system/scripts/merge-bypass-gate.py"
 OUT="$(bash "$FAKEPF" "$NOSET" "https://github.com/assafkip/noset.git" 2>&1)"; RC=$?
-{ [ "$RC" != "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*merge-bypass-gate.py'; } \
+{ [ "$RC" != "0" ] && grep -q '^FAIL hooks:.*merge-bypass-gate.py' <<<"$OUT"; } \
   && ok "the supplied set does not resolve (a guard is missing from the skeleton): refused, naming the guard" \
   || bad "an unresolvable supplied set did not refuse, or did not name the guard (rc=$RC): $OUT"
 rm -f "$FAKESK/q-system/.q-system/scripts/skeleton-guard-settings.py"
 OUT="$(bash "$FAKEPF" "$NOSET" "https://github.com/assafkip/noset.git" 2>&1)"; RC=$?
-{ [ "$RC" != "0" ] && echo "$OUT" | grep -q '^FAIL hooks:'; } \
+{ [ "$RC" != "0" ] && grep -q '^FAIL hooks:' <<<"$OUT"; } \
   && ok "no generator in the skeleton: refused (fail closed), never waved through" \
   || bad "a skeleton with no generator let a no-settings target through (rc=$RC): $OUT"
 
@@ -1341,7 +1341,7 @@ printf '%s\n' '{"hooks":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command
 fixture_git "$NONINST" add -A >/dev/null 2>&1
 fixture_git "$NONINST" commit -qm small-settings >/dev/null 2>&1
 OUT="$(run_preflight "$NONINST")"
-{ [ "$(pf_rc "$NONINST")" = "0" ] && ! echo "$OUT" | grep -q '^FAIL hooks'; } \
+{ [ "$(pf_rc "$NONINST")" = "0" ] && ! grep -q '^FAIL hooks' <<<"$OUT"; } \
   && ok "non-instance tree with its own settings: accepted through the overlay the worker supplies" \
   || bad "a non-instance tree is refused on guards the worker overlay supplies: $OUT"
 
@@ -1358,7 +1358,7 @@ json.dump(d, open(p, "w"))
 PY
 fixture_git "$INSTX" commit -qam drop-stop-logger >/dev/null 2>&1
 OUT="$(run_preflight "$INSTX")"
-{ [ "$(pf_rc "$INSTX")" != "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*stop-logger.sh'; } \
+{ [ "$(pf_rc "$INSTX")" != "0" ] && grep -q '^FAIL hooks:.*stop-logger.sh' <<<"$OUT"; } \
   && ok "an instance that drops a guard no overlay can carry still refuses, naming it" \
   || bad "the non-instance exemption leaked to an instance tree: $OUT"
 
@@ -1377,7 +1377,7 @@ OUT="$(bash "$FAKEPF25" "$NONINST" "https://github.com/assafkip/noninst.git" 2>&
   || bad "control: the intact skeleton copy refused the non-instance tree: $OUT"
 rm -f "$FAKESK25/q-system/.q-system/scripts/skeleton-guard-settings.py"
 OUT="$(bash "$FAKEPF25" "$NONINST" "https://github.com/assafkip/noninst.git" 2>&1)"; RC=$?
-{ [ "$RC" != "0" ] && echo "$OUT" | grep -q '^FAIL hooks:'; } \
+{ [ "$RC" != "0" ] && grep -q '^FAIL hooks:' <<<"$OUT"; } \
   && ok "no renderer: the non-instance tree is refused on strict parity (fail closed)" \
   || bad "no renderer let a non-instance tree through (rc=$RC): $OUT"
 
@@ -1442,7 +1442,7 @@ ST0="$(git -C "$DRIFT" status --porcelain; git -C "$DRIFT" rev-parse HEAD)"
 OUT="$(KIPI_PREFLIGHT_CLOCK=2026-12-21T09:30:00 pf26 "$DRIFT")"; RC=$?
 ST1="$(git -C "$DRIFT" status --porcelain; git -C "$DRIFT" rev-parse HEAD)"
 { [ "$RC" != "0" ] && [ "$(calls26)" = "0" ] \
-    && echo "$OUT" | grep -q '^FAIL hooks:.*stop-logger.sh.*cleared by lessons-daily.sh (com.kipi.lessons-daily).*drift26, next run 2026-12-22 08:00 local; to run it now, kickstart gui/[0-9]*/com.kipi.lessons-daily'; } \
+    && grep -q '^FAIL hooks:.*stop-logger.sh.*cleared by lessons-daily.sh (com.kipi.lessons-daily).*drift26, next run 2026-12-22 08:00 local; to run it now, kickstart gui/[0-9]*/com.kipi.lessons-daily' <<<"$OUT"; } \
   && ok "drifted hooks: refused, the updater is never run, the line names lessons-daily and its next run" \
   || bad "a parity gap ran the updater or the FAIL line does not name the clearing job and time (rc=$RC calls=$(calls26)): $OUT"
 { [ "$ST0" = "$ST1" ] && [ ! -e "$COMMON26/kipi-update.skeleton.run" ]; } \
@@ -1451,7 +1451,7 @@ ST1="$(git -C "$DRIFT" status --porcelain; git -C "$DRIFT" rev-parse HEAD)"
 
 # Before 08:00 the next run is the same day: the time is computed, not a constant.
 OUT="$(KIPI_PREFLIGHT_CLOCK=2026-12-21T07:59:00 pf26 "$DRIFT")"
-echo "$OUT" | grep -q 'next run 2026-12-21 08:00 local' \
+grep -q 'next run 2026-12-21 08:00 local' <<<"$OUT" \
   && ok "before the run time, the next run is today" \
   || bad "the next run is not today at 07:59: $OUT"
 
@@ -1465,13 +1465,13 @@ d["StartCalendarInterval"] = {"Hour": 6, "Minute": 15}
 plistlib.dump(d, open(p, "wb"))
 PY
 OUT="$(KIPI_PREFLIGHT_CLOCK=2026-12-21T09:30:00 pf26 "$DRIFT")"
-echo "$OUT" | grep -q 'next run 2026-12-22 06:15 local' \
+grep -q 'next run 2026-12-22 06:15 local' <<<"$OUT" \
   && ok "the next run time is the plist template's (06:15 after a template edit), not a constant" \
   || bad "the next run did not follow the plist template's 06:15: $OUT"
 
 # A repo with no registry row is not in the fan-out: the line says nothing picks it up.
 OUT="$(pf26 "$UNREG")"; RC=$?
-{ [ "$RC" != "0" ] && [ "$(calls26)" = "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*nothing picks this up: no row in instance-registry.json'; } \
+{ [ "$RC" != "0" ] && [ "$(calls26)" = "0" ] && grep -q '^FAIL hooks:.*nothing picks this up: no row in instance-registry.json' <<<"$OUT"; } \
   && ok "no registry row: refused, and the line says no fleet job clears it" \
   || bad "an unregistered repo's FAIL line names a job that does not reach it (rc=$RC calls=$(calls26)): $OUT"
 

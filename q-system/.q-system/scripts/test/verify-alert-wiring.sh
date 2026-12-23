@@ -83,7 +83,7 @@ for repo in $FLEET_ROOT/consulting \
   [ -f "$n" ] || { bad "no notify script in $(basename "$repo")" "$n"; continue; }
   out=$(PYTEST_CURRENT_TEST="probe (call)" bash "$n" "wiring receipt probe" 2>&1)
   rc=$?
-  if [ "$rc" = "4" ] && printf '%s' "$out" | grep -q REFUSED; then
+  if [ "$rc" = "4" ] && grep -q REFUSED <<<"$out"; then
     ok "$(basename "$repo"): refuses under pytest (exit 4)"
   else
     bad "$(basename "$repo"): A TEST COULD FILE A TICKET" "exit $rc: $out"

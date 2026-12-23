@@ -332,7 +332,7 @@ while IFS= read -r ln; do
   N_LAUNCH=$((N_LAUNCH + 1))
   case "$code" in *"$KNOWN_REVIEWER"*) KNOWN_HIT=1; continue ;; esac
   case "$code" in *"$KNOWN_REVIEWER_G20"*) continue ;; esac
-  printf '%s' "$code" | grep -q -- '--settings' || LAUNCHES="$LAUNCHES
+  grep -q -- '--settings' <<<"$code" || LAUNCHES="$LAUNCHES
 $ln"
 done < <(grep -nE "$LAUNCHERS" "$WORKER" | grep -vE '^[0-9]+:[[:space:]]*#')
 [ "$N_LAUNCH" -ge 3 ] || fail "H: found $N_LAUNCH agent launches, expected at least 3 (Sana, the stand-in, the reviewer); the census pattern is stale"

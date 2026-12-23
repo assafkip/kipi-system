@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/tests/test_pipefail_grep_lint.py",
+ "runner": "pytest"
+}

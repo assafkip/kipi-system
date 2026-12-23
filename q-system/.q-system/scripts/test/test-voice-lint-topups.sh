@@ -11,7 +11,7 @@ T="$(mktemp -d)"; mkdir -p "$T/q-system/output"
 printf 'I shipped a real thing. It is worth mentioning that the pipeline worked.\n' > "$T/q-system/output/linkedin-test.md"
 OUT="$(python3 "$VL" "$T/q-system/output/linkedin-test.md" 2>&1)" && rc=0 || rc=$?
 [ "${rc:-0}" -eq 2 ] || fail "voice-lint did not BLOCK an emphasis-opener on a published path (rc=${rc:-0})"
-echo "$OUT" | grep -qi "worth mentioning" || fail "voice-lint did not flag the emphasis-opener phrase: $OUT"
+grep -qi "worth mentioning" <<<"$OUT" || fail "voice-lint did not flag the emphasis-opener phrase: $OUT"
 # clean published draft -> exit 0
 printf 'I shipped it on 2026-06-19 and the test passed.\n' > "$T/q-system/output/linkedin-clean.md"
 python3 "$VL" "$T/q-system/output/linkedin-clean.md" >/dev/null 2>&1 && rc=0 || rc=$?
@@ -21,7 +21,7 @@ python3 "$VL" "$T/q-system/output/linkedin-clean.md" >/dev/null 2>&1 && rc=0 || 
 python3 -c "print('We are looking at a topic here that continues on. ' * 11 + 'Acme appears once.')" > "$T/one.md"
 OUT="$(python3 "$VS" "$T/one.md" 2>&1)" && rc=0 || rc=$?
 [ "${rc:-1}" -eq 0 ] || fail "voice-substance HARD-BLOCKED (rc=${rc:-1}) -- must stay WARN-class exit 0"
-echo "$OUT" | grep -qi "anchor" || fail "voice-substance did not WARN on a single-proper-noun draft: $OUT"
+grep -qi "anchor" <<<"$OUT" || fail "voice-substance did not WARN on a single-proper-noun draft: $OUT"
 # >=2 anchors -> clean (no false-positive)
 python3 -c "print('We are looking at a topic here that continues on. ' * 10 + 'I shipped Acme on 2026-06-19 with 3 wins.')" > "$T/two.md"
 python3 "$VS" "$T/two.md" 2>&1 | grep -qi "no-substance-anchor\|fewer than 2" && fail "voice-substance warned on a 2-anchor draft (false positive)" || true

@@ -1,0 +1,47 @@
+{
+ "allowed": {
+  "kipi-dispatch.sh": {
+   "if [ -n \"$LIVE_REPOS\" ] && printf '%s\\n' \"$LIVE_REPOS\" | grep -qxF -- \"$PPATH\"; then": 1,
+   "if [ -n \"$live\" ] && printf '%s\\n' \"$live\" | grep -qxF -- \"$path\"; then continue; fi": 1,
+   "if printf '%s' \"$WORK_OUT\" | grep -q 'worker: ready cap: '; then": 1,
+   "if printf '%s' \"$WORK_OUT\" | grep -qE '\\[dry\\] would release PR #[0-9]+'; then": 1,
+   "if printf '%s' \"$WORK_OUT\" | grep -qiE 'INFRA: git fetch failed|INFRA: cannot determine the default branch'; then": 1,
+   "if printf '%s' \"$WORK_OUT\" | grep -qiE 'INFRA: linear unreachable|infra_error|authentication|unauthorized'; then": 1,
+   "printf '%s\\n' \"$where\" | grep -qxF -e \"$target\" -e '?' && return 1": 1
+  },
+  "q-system/.q-system/hooks/destructive-op-deny.sh": {
+   "echo \"$1\" | grep -Eq '(^|[[:space:]])-[A-Za-z]*n[A-Za-z]*([[:space:]]|$)'": 1,
+   "if echo \"$COMMAND\" | grep -Eq \"$pat\"; then": 2,
+   "if echo \";$_stage\" | grep -Eq \"$pat\"; then": 1,
+   "if echo \";$_stage\" | grep -Eq \"$pat\"; then _fleet_preview=1; break; fi": 1,
+   "if printf '%s' \"$COMMAND\" | grep -Eq '(^|[^[:alnum:]_.-])(rm|git)([^[:alnum:]_-]|$)'; then": 1,
+   "if printf '%s' \"$MCP_OP_LOWER\" | grep -Eq '(^|[^a-z])(delete|destroy|purge|truncate|wipe|erase|remove|trash|revoke|reset|retire)'; then": 1
+  },
+  "q-system/.q-system/scripts/pr-review-agent.sh": {
+   "if [ -n \"$ISSUE\" ] && ! printf '%s' \"$ISSUE\" | grep -qE '^[A-Za-z0-9]+-[A-Za-z0-9]+$'; then": 1,
+   "if printf '%s\\n' \"$cwds\" | grep -qxF \"n$path\" || printf '%s\\n' \"$cwds\" | grep -qF \"n$path/\"; then": 2,
+   "printf '%s' \"$2\" | grep -qiE \"(^|[^A-Za-z0-9])$1([^0-9]|\\$)\"": 1,
+   "printf '%s' \"$REPLAY_HEAD\" | grep -qE '^[0-9a-f]{40}$' || { echo \"--replay needs a full 40-hex commit sha\" >&2; exit 1; }": 1
+  },
+  "q-system/.q-system/scripts/test/test-dispatch-capacity-lanes.sh": {
+   "busy = ('    if [ -z \"$LIVE_REPOS\" ] || ! printf \\'%s\\\\n\\' \"$LIVE_REPOS\" | grep -qxF -- \"$PPATH\"; then\\n'": 1
+  },
+  "q-system/.q-system/scripts/test/test-dispatch-disk-floor.sh": {
+   "[ \"$M_RC\" != \"2\" ] && printf '%s' \"$M_LINE\" | grep -q \"is not a usable number; using the default\" \\": 1
+  },
+  "q-system/.q-system/scripts/test/test-worker-ready-cap.sh": {
+   "&& printf '%s' \"$DRYOUT\" | grep -q 'ready cap: 0 to icebox, 61 back from icebox' \\": 1,
+   "if [ \"$NREM\" = \"61\" ] && [ \"$NADD\" = \"0\" ] && ! printf '%s' \"$OUT4\" | grep -q 'would work\\|starting\\|claim'; then": 1,
+   "if [ -n \"$PAT\" ] && printf '%s' \"$DRYOUT\" | grep -qF \"$PAT\" \\": 1
+  },
+  "q-system/.q-system/tests/fixtures/destructive-op-deny.reference.sh": {
+   "echo \"$1\" | grep -Eq '(^|[[:space:]])-[A-Za-z]*n[A-Za-z]*([[:space:]]|$)'": 1,
+   "if echo \"$COMMAND\" | grep -Eq \"$pat\"; then": 2,
+   "if echo \";$_stage\" | grep -Eq \"$pat\"; then": 1,
+   "if echo \";$_stage\" | grep -Eq \"$pat\"; then _fleet_preview=1; break; fi": 1,
+   "if printf '%s' \"$COMMAND\" | grep -Eq '(^|[^[:alnum:]_.-])(rm|git)([^[:alnum:]_-]|$)'; then": 1,
+   "if printf '%s' \"$MCP_OP_LOWER\" | grep -Eq '(^|[^a-z])(delete|destroy|purge|truncate|wipe|erase|remove|trash|revoke|reset|retire)'; then": 1
+  }
+ },
+ "why": "ASK-7854: lines still piping into grep -q under pipefail. This list only shrinks."
+}

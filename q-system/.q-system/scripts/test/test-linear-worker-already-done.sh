@@ -140,11 +140,11 @@ cat > "$STUB/claude" <<SH
 #!/usr/bin/env bash
 # ASK-820: recon proves the outcome holds; evidence in the file, no diff.
 # ASK-821: the same file, AND a committed change. The diff must win.
-if printf '%s' "\$*" | grep -q 'ASK-820'; then
+if grep -q 'ASK-820' <<<"\$*"; then
   printf '%s' "\$*" > "$WORK/prompt-820.txt"
   printf '%s' "$EVIDENCE" > .sana-already-done
 fi
-if printf '%s' "\$*" | grep -q 'ASK-821'; then
+if grep -q 'ASK-821' <<<"\$*"; then
   printf '%s' "$EVIDENCE" > .sana-already-done
   echo change > real-change.txt
   git add real-change.txt >/dev/null 2>&1
@@ -152,29 +152,29 @@ if printf '%s' "\$*" | grep -q 'ASK-821'; then
 fi
 # ASK-823: the chief shape (ASK-7806). Recon proves it, evidence in the file, no
 # diff. The repo tracks .sana-blocked-capability, which the dispatch clear deletes.
-if printf '%s' "\$*" | grep -q 'ASK-823'; then
+if grep -q 'ASK-823' <<<"\$*"; then
   printf '%s' "$EVIDENCE" > .sana-already-done
 fi
 # ASK-824 / 825 / 826: learned-lesson tickets (ASK-7734). 824 claims "held" in prose,
 # 825 writes a real held block, 826 writes the won't-fix prose exit.
-if printf '%s' "\$*" | grep -q 'ASK-824'; then
+if grep -q 'ASK-824' <<<"\$*"; then
   printf '%s' "$LESSON_PROSE" > .sana-already-done
 fi
-if printf '%s' "\$*" | grep -q 'ASK-825'; then
+if grep -q 'ASK-825' <<<"\$*"; then
   printf '%s' "$LESSON_HELD" > .sana-already-done
 fi
-if printf '%s' "\$*" | grep -q 'ASK-826'; then
+if grep -q 'ASK-826' <<<"\$*"; then
   printf '%s' "$LESSON_WONTFIX" > .sana-already-done
 fi
 # ASK-827 / 828 / 829: resumed on a closed PR's head (ASK-7814). 829 also commits.
-if printf '%s' "\$*" | grep -qE 'ASK-82[789]|ASK-83[01]'; then
+if grep -qE 'ASK-82[789]|ASK-83[01]' <<<"\$*"; then
   printf '%s' "$EVIDENCE" > .sana-already-done
 fi
-if printf '%s' "\$*" | grep -q 'ASK-829'; then
+if grep -q 'ASK-829' <<<"\$*"; then
   echo more > more.txt; git add more.txt; git commit --quiet -m "ASK-829 more work" >/dev/null 2>&1
 fi
 # ASK-822: the claim with NO evidence. Not a verified no-op.
-if printf '%s' "\$*" | grep -q 'ASK-822'; then
+if grep -q 'ASK-822' <<<"\$*"; then
   : > .sana-already-done
 fi
 exit 0

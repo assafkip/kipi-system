@@ -36,7 +36,7 @@ MARK_DIR="$STATE_DIR/pr-reviews"
 
 touch "$MARK_DIR/.round-cap-assafkip_kipi-system-pr-899"
 got="$(ladder_owner_why ASK-5799 899)"
-printf '%s' "$got" | grep -q '^cap-ladder owns it: ASK-5799 holds reviewcap' \
+grep -q '^cap-ladder owns it: ASK-5799 holds reviewcap' <<<"$got" \
   && ok "a PR with its own .round-cap marker is owned by cap-ladder" \
   || bad "own marker: got '$got'" "$(tail -3 "$LOG")"
 

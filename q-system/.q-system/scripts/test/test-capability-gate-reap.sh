@@ -85,7 +85,7 @@ python3 -c "import sys; sys.exit(0 if $ELAPSED < 10 else 1)" \
   || fail "runner took ${ELAPSED}s on a fixture that exits immediately; it is still blocking on the pipe"
 ok "a test that exits 0 while leaking a child is reported as PASSED, not test-timeout"
 
-echo "$RES" | grep -q 'assertion-one' \
+grep -q 'assertion-one' <<<"$RES" \
   || fail "stdout lost: the assertions the fixture printed are missing ($RES)"
 ok "stdout is still captured when the child is reaped (a green test keeps its output)"
 
@@ -102,7 +102,7 @@ python3 -c "import sys; sys.exit(0 if $ELAPSED2 < 12 else 1)" \
   || fail "timeout path took ${ELAPSED2}s against a 3s deadline; the post-kill read is unbounded"
 ok "a real hang still times out, and the deadline is not doubled by the cleanup read"
 
-echo "$RES2" | grep -q 'started' \
+grep -q 'started' <<<"$RES2" \
   || fail "partial output discarded on timeout; that is what made timeouts undiagnosable"
 ok "partial output survives the timeout (the tail names what hung)"
 
