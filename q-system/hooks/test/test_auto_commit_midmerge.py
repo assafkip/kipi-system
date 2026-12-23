@@ -16,6 +16,7 @@ and skips the notes publish. Throwaway repos only.
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,7 @@ def run_hook(repo, env_extra=None):
 class PausedMerge(unittest.TestCase):
     def setUp(self):
         self.repo = tempfile.mkdtemp(prefix="auto-commit-midmerge-")
+        self.addCleanup(shutil.rmtree, self.repo, True)
         git(self.repo, "init", "-q", "-b", "main")
         git(self.repo, "config", "user.email", "t@t.t")
         git(self.repo, "config", "user.name", "test")
@@ -62,6 +64,38 @@ class PausedMerge(unittest.TestCase):
     def _write(self, text):
         with open(self.handoff, "w") as fh:
             fh.write(text)
+
+    def _build_sparse_paused_repo(self):
+        repo = tempfile.mkdtemp(prefix="auto-commit-midmerge-sparse-")
+        self.addCleanup(shutil.rmtree, repo, True)
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "config", "user.email", "t@t.t")
+        git(repo, "config", "user.name", "test")
+        git(repo, "config", "commit.gpgsign", "false")
+        os.makedirs(os.path.join(repo, "q-system", "memory"))
+        os.makedirs(os.path.join(repo, "pics"))
+        handoff = os.path.join(repo, "q-system", "memory", "last-handoff.md")
+
+        def write(rel, data):
+            with open(os.path.join(repo, rel), "wb") as fh:
+                fh.write(data)
+
+        write("q-system/memory/last-handoff.md", b"base\n")
+        write("pics/old.png", b"old")
+        write("pics/other.png", b"other")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "base")
+        git(repo, "checkout", "-q", "-b", "side")
+        write("q-system/memory/last-handoff.md", b"side\n")
+        git(repo, "commit", "-q", "-am", "side")
+        git(repo, "checkout", "-q", "main")
+        write("q-system/memory/last-handoff.md", b"main\n")
+        git(repo, "commit", "-q", "-am", "main")
+        git(repo, "sparse-checkout", "set", "--no-cone", "/*", "!pics/*.png")
+        merge = git(repo, "merge", "side")
+        self.assertNotEqual(merge.returncode, 0, "fixture must stop on a conflict")
+        self.repo = repo
+        self.handoff = handoff
 
     def _head(self):
         return git(self.repo, "rev-parse", "HEAD").stdout.strip()
@@ -109,6 +143,51 @@ class PausedMerge(unittest.TestCase):
         self.assertEqual(git(self.repo, "ls-files", "-s").stdout, index, "the real index changed")
         self.assertIn("saved on refs/kipi/recovery/paused-merge/", r.stdout)
         self.assertNotIn("could not be written", r.stdout)
+
+    def test_a_sparse_tree_saves_an_edited_hidden_file(self):
+        """A hidden edited file keeps its bytes while a hidden file left on disk stays
+        in HEAD. Both the real index and status are exactly as before the hook."""
+        self._build_sparse_paused_repo()
+        hidden = os.path.join(self.repo, "pics", "old.png")
+        os.makedirs(os.path.dirname(hidden), exist_ok=True)
+        with open(hidden, "wb") as fh:
+            fh.write(b"edited hidden\n")
+        status = git(self.repo, "status", "--porcelain").stdout
+        index = git(self.repo, "ls-files", "-s").stdout
+        r = run_hook(self.repo)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        refs = [x for x in git(self.repo, "for-each-ref", "--format=%(refname) %(objectname)",
+                               "refs/kipi/recovery/paused-merge/").stdout.split("\n") if x]
+        self.assertEqual(len(refs), 1, "no recovery ref was written")
+        snap = refs[0].split()[1]
+        names = git(self.repo, "ls-tree", "-r", "--name-only", snap).stdout
+        self.assertIn("pics/old.png", names)
+        self.assertIn("pics/other.png", names)
+        self.assertEqual(git(self.repo, "show", snap + ":pics/old.png").stdout, "edited hidden\n")
+        self.assertEqual(git(self.repo, "show", snap + ":pics/other.png").stdout, "other")
+        self.assertEqual(git(self.repo, "status", "--porcelain").stdout, status)
+        self.assertEqual(git(self.repo, "ls-files", "-s").stdout, index, "the real index changed")
+
+    def test_a_sparse_tree_saves_a_new_hidden_file_and_the_rest_of_the_turn(self):
+        """A new file on a hidden path joins the snapshot with the visible turn work."""
+        self._build_sparse_paused_repo()
+        pics = os.path.join(self.repo, "pics")
+        os.makedirs(pics, exist_ok=True)
+        with open(os.path.join(pics, "new.png"), "wb") as fh:
+            fh.write(b"new hidden\n")
+        note = os.path.join(self.repo, "q-system", "memory", "turn-note.md")
+        with open(note, "w") as fh:
+            fh.write("this turn's work\n")
+        r = run_hook(self.repo)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        refs = [x for x in git(self.repo, "for-each-ref", "--format=%(refname) %(objectname)",
+                               "refs/kipi/recovery/paused-merge/").stdout.split("\n") if x]
+        self.assertEqual(len(refs), 1, "no recovery ref was written")
+        snap = refs[0].split()[1]
+        names = git(self.repo, "ls-tree", "-r", "--name-only", snap).stdout
+        self.assertIn("pics/new.png", names)
+        self.assertIn("q-system/memory/turn-note.md", names)
+        self.assertIn("saved on refs/kipi/recovery/paused-merge/", r.stdout)
 
     def test_snapshots_are_kept_per_turn_and_pruned_to_the_keep_count(self):
         """Review round 1 major: a later turn must not replace an earlier snapshot."""
