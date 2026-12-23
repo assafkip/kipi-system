@@ -573,20 +573,35 @@ def test_the_suite_is_declared_to_run_on_every_pr():
 # A LABEL NEEDED A CONSUMER, A CLOCK NEEDED NOTHING (rca-waits-with-no-reason-2026-12-22).
 # A hold written as `HOURS = 24` passed this file for six weeks: 45 tickets sat in one such
 # line on 2026-12-22 with nobody on them. The census is read from the source, like the labels'.
-CLOCK_FILES = ("kipi-dispatch.sh",) + tuple("q-system/.q-system/scripts/" + n for n in (
-    "linear-worker.sh", "cap-ladder.py", "linear-sync.py", "ci-redrive.py", "review-redrive.py",
-    "pr-owner.py", "pr-restack.py", "capability_block_expiry.py", "linear-dor-drafter.py",
-    "linear-alert-triage.py", "stall-check.py", "stall-sweep.py", "linear-owner-sweep.py",
-    "wait-has-consumer.py", "lane-mark.py"))
-CLOCK_RE = re.compile(r"^([A-Z_]*(?:HOURS|DAYS|_S|_H|SECONDS|MINUTES|MAX_AGE))\s*=\s*[^\n]*\d", re.M)
+# WHICH FILES, DECIDED BY CODE (ASK-7444, checker finding 3). The first cut read 16 files named
+# here by hand and missed HOLD_MAX_DAYS in spillover-linear-check.py. A script holds or moves
+# work only through Linear, a pull request or the alert path, so every script whose text names
+# one of the three is read, comments included: a file too many costs a row, a file too few
+# hides a wait. Tests are left out. A duration two files away from all three words is not seen.
+MOVES_WORK_RE = re.compile(r"linear|\bgh\b|pull request|slack-notify", re.I)
+CLOCK_RE = re.compile(
+    r"^[ \t]*(?:(?:local|export|readonly|declare|typeset)\s+(?:-\w+\s+)*)?"
+    r"(_?(?:[A-Z][A-Z0-9_]*)?(?:HOURS|DAYS|SECONDS|MINUTES|TTL|_S|_H|_D|_MINS?|_SECS?|_AGE))"
+    r"(?:[ \t]*:[^=\n]+)?[ \t]*=(?!=)[^\n]*\d", re.M)
+# `WINDOW = timedelta(...)` is a duration whatever it is called.
+DELTA_RE = re.compile(r"^[ \t]*(_?[A-Z][A-Z0-9_]*)(?:[ \t]*:[^=\n]+)?[ \t]*=[ \t]*(?:\w+\.)?timedelta\(", re.M)
 NOT_A_HOLD_RE = re.compile(r"TIMEOUT")      # bounds one call, never a ticket
-# A duration compared inline has no name, so the ladder, where the 20h one lived, is read for those too.
+# A duration compared inline has no name. The scripts that pick, hold, rework or close work are
+# read for those too; the 20h memory was one.
 INLINE_RE = re.compile(r"timedelta\((?:hours|days)=\d+\)")
+NO_INLINE = ("cap-ladder.py", "linear-sync.py", "ci-redrive.py", "review-redrive.py", "pr-owner.py",
+             "pr-restack.py", "capability_block_expiry.py", "linear-dor-drafter.py",
+             "linear-alert-triage.py", "stall-check.py", "stall-sweep.py", "linear-owner-sweep.py",
+             "lane-mark.py", "spillover-linear-check.py", "linear-worker.sh")
+
+
+def clocks_in(text: str) -> set:
+    return {n for n in CLOCK_RE.findall(text) + DELTA_RE.findall(text) if not NOT_A_HOLD_RE.search(n)}
 
 
 def clock_problems(sources: dict, table: dict) -> list:
-    seen = {f"{pathlib.PurePosixPath(rel).name}:{n}" for rel, text in sources.items() for n in CLOCK_RE.findall(text)
-            if not NOT_A_HOLD_RE.search(n)}
+    seen = {f"{pathlib.PurePosixPath(rel).name}:{n}" for rel, text in sources.items()
+            if MOVES_WORK_RE.search(text) for n in clocks_in(text)}
     out = [f"{k}: a wait with no row in `clocks`; name its reason and what ends it, or remove it"
            for k in sorted(seen - set(table))]
     out += [f"{k}: a `clocks` row whose constant is gone; delete the row" for k in sorted(set(table) - seen)]
@@ -598,7 +613,34 @@ def clock_problems(sources: dict, table: dict) -> list:
 
 
 def _clock_sources() -> dict:
-    return {rel: (REPO / rel).read_text(encoding="utf-8") for rel in CLOCK_FILES}
+    """Every script but the tests, unfiltered: clock_problems() decides which hold work."""
+    scripts = QDIR / "scripts"
+    out = {"kipi-dispatch.sh": (REPO / "kipi-dispatch.sh").read_text(encoding="utf-8")}
+    for p in sorted(scripts.rglob("*")):
+        inner = p.relative_to(scripts).parts[:-1]
+        if p.suffix in (".py", ".sh") and not {"test", "tests", "fixtures"} & set(inner) \
+                and not re.match(r"test[-_]", p.name):
+            out[p.relative_to(REPO).as_posix()] = p.read_text(encoding="utf-8", errors="replace")
+    return out
+
+
+def event_hold_problems(rows: list) -> list:
+    """A hold that waits on an event has no constant to find, so its own line is the proof it exists."""
+    out = []
+    for i, r in enumerate(rows):
+        f = QDIR / "scripts" / str(r.get("file"))
+        if not f.is_file() or not r.get("says") or r["says"] not in f.read_text(encoding="utf-8"):
+            out.append(f"event_holds[{i}]: {r.get('file')} no longer prints {r.get('says')!r}; delete or fix the row")
+        if not (r.get("reason") or "").strip() or not (r.get("clears_on") or "").strip():
+            out.append(f"event_holds[{i}]: a row needs reason and clears_on")
+    return out
+
+
+def test_every_event_hold_names_its_reason_and_what_ends_it():
+    rows = json.loads(REGISTRY.read_text())["event_holds"]
+    assert rows and event_hold_problems(rows) == []
+    assert event_hold_problems([dict(rows[0], says="a line no script prints")])
+    assert event_hold_problems([dict(rows[0], clears_on=" ")])
 
 
 def test_every_clock_names_its_reason_and_what_ends_it():
@@ -611,13 +653,30 @@ def test_a_new_clock_with_no_row_goes_red():
     src["q-system/.q-system/scripts/cap-ladder.py"] += "\nHANDLED_HOURS = 20\n"
     assert any("cap-ladder.py:HANDLED_HOURS" in p for p in clock_problems(src, table))
     for name in ("GRACE_SECONDS", "LANE_GRACE_MINUTES", "ABANDON_AFTER_S", "RETRY_H"):     # PR #1489, second seat
-        more = dict(src, **{"q-system/.q-system/scripts/lane-mark.py": f"{name} = 86400\n"})
+        lane = "q-system/.q-system/scripts/lane-mark.py"
+        more = dict(src, **{lane: src[lane] + f"\n{name} = 86400\n"})
         assert any(f"lane-mark.py:{name}:" in p for p in clock_problems(more, table)), name
     row = dict(table, **{"cap-ladder.py:HANDLED_HOURS": {"holds": True, "reason": "", "clears_on": "20h"}})
     assert any("needs holds, reason" in p for p in clock_problems(src, row))
 
 
-def test_the_ladder_holds_on_no_inline_clock():
+def test_an_hour_constant_in_a_file_nobody_listed_goes_red():
+    """Red on the first cut: it read 16 files by name, at column 0 only (ASK-7444, checker finding 3)."""
+    table, src = json.loads(REGISTRY.read_text())["clocks"], _clock_sources()
+    rel = "q-system/.q-system/scripts/%s"
+    for line in ("PLANTED_HOLD_HOURS = 20", "    PLANTED_HOLD_HOURS = 20", "PLANTED_HOLD_HOURS: int = 20",
+                 "  local PLANTED_HOLD_HOURS=20", "PLANTED_HOLD_HOURS = timedelta(hours=20)"):
+        for name in ("review-outcome-watch.py", "a-script-written-tomorrow.py"):
+            more = dict(src)
+            more[rel % name] = more.get(rel % name, "# comments on a Linear ticket\n") + f"\n{line}\n"
+            assert any(f"{name}:PLANTED_HOLD_HOURS" in p for p in clock_problems(more, table)), (name, line)
+    grace = dict(src, **{rel % "tomorrow.py": "# gh pr\nGRACE = timedelta(hours=20)\n"})
+    assert any("tomorrow.py:GRACE" in p for p in clock_problems(grace, table))
+    quiet = dict(src, **{rel % "tomorrow.py": "PLANTED_HOLD_HOURS = 20\n"})    # touches no ticket, PR or alert
+    assert clock_problems(quiet, table) == []
+
+
+def test_no_mover_holds_on_an_inline_clock():
     """The 20h memory was `timedelta(hours=20)` inline, so a census of names alone misses its return."""
-    text = (QDIR / "scripts" / "cap-ladder.py").read_text(encoding="utf-8")
-    assert INLINE_RE.findall(text) == []
+    for name in NO_INLINE:
+        assert INLINE_RE.findall((QDIR / "scripts" / name).read_text(encoding="utf-8")) == [], name

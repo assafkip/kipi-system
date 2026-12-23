@@ -216,7 +216,7 @@ def test_consumer_only_dry_run_exit_mutant(tmp_path, monkeypatch):
         monkeypatch.setenv(key, str(tmp_path / key))
     monkeypatch.setenv("KIPI_STALL_CHECK_NOW", CAPTURED_AT)
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    mut = _mutant("(stalled or failure) and not args.apply",
+    mut = _mutant("(stalled or failure or drifted) and not args.apply",
                   "stalled and not args.apply")
     args = types.SimpleNamespace(fixture=str(fx), apply=False, repo=None, dump_raw=None)
     assert mut["cmd_run"](args) == 0, "the consumer-only exit mutant survived"
@@ -375,7 +375,7 @@ def test_one_consumer_is_one_ticket_at_any_size(monkeypatch):
     assert work != young
 
 
-def _apply_run(monkeypatch, tmp_path, notify_failures):
+def _apply_run(monkeypatch, tmp_path, notify_failures, drift=([], [])):
     sc = _load(f"stall_check_apply_{notify_failures}", CHECK)
     monkeypatch.setenv("KIPI_STALL_CHECK_STATE", str(tmp_path / "state"))
     monkeypatch.setenv("KIPI_STALL_CHECK_NOW", CAPTURED_AT)
@@ -385,6 +385,7 @@ def _apply_run(monkeypatch, tmp_path, notify_failures):
     monkeypatch.setattr(sc, "read_issues", lambda fx: json.loads(
         (FIX / "linear.issues.json").read_text()))
     monkeypatch.setattr(sc, "notify", lambda rows: notify_failures)
+    monkeypatch.setattr(sc, "schedule_drift", lambda apply: drift)
     return sc.main(["run", "--apply"])
 
 
@@ -401,6 +402,45 @@ def test_apply_exits_0_when_every_line_is_filed(monkeypatch, tmp_path):
 
 def test_apply_exits_9_when_a_line_could_not_be_filed(monkeypatch, tmp_path):
     assert _apply_run(monkeypatch, tmp_path, notify_failures=1) == 9
+
+
+class _Health:
+    """fleet-health's plist seams: one pinned, one shared and one disabled job all drifted."""
+
+    def __init__(self, heals=True):
+        self.heals, self.asked = heals, None
+
+    def _disabled_labels(self):
+        return {"com.kipi.off"}
+
+    def plist_drift_findings(self):
+        return [{"subject": s, "title": f"installed job drifted: {s}", "body": "x"}
+                for s in ("com.kipi.pinned", "com.kipi.shared", "com.kipi.off")]
+
+    def heal_plist_drift(self, found):
+        self.asked = [f["subject"] for f in found]
+        if self.heals:
+            return [], self.asked
+        return [dict(f, body="x\n\n## Not healed\nit was running") for f in found], []
+
+
+def test_a_merged_schedule_nobody_installed_is_reinstalled_or_red():
+    """ASK-7444: three plists changed on main while launchd kept the nightly ones."""
+    sc, pins = _load("stall_check_schedule", CHECK), {"com.kipi.pinned", "com.kipi.off"}
+    fh = _Health()
+    lines, left = sc.schedule_drift(True, fh, pins)
+    assert fh.asked == ["com.kipi.pinned"] and left == [] and "REINSTALLED com.kipi.pinned" in lines[0]
+    fh = _Health()
+    lines, left = sc.schedule_drift(False, fh, pins)
+    assert fh.asked is None and left == ["com.kipi.pinned"], "a dry run reinstalls nothing"
+    lines, left = sc.schedule_drift(True, _Health(heals=False), pins)
+    assert left == ["com.kipi.pinned"] and "it was running" in lines[0]
+    with pytest.raises(RuntimeError, match="refused under pytest"):
+        sc.schedule_drift(True)
+
+
+def test_a_schedule_that_stays_wrong_fails_the_run(monkeypatch, tmp_path):
+    assert _apply_run(monkeypatch, tmp_path, 0, drift=(["SCHEDULE-DRIFT x"], ["x"])) == 9
 
 
 def test_recorded_action_survives_the_next_scheduled_run(tmp_path):
