@@ -1,8 +1,9 @@
 """The review cap scripts, run at their tracked paths under pytest (road-08b).
 
-WHY THIS FILE. The four suites below are plain scripts that print PASS or FAIL.
+WHY THIS FILE. The suites below are plain scripts that print PASS or FAIL.
 issue_runner.py verify reads a failing test by name only from pytest or unittest
-output, so a mutant those scripts caught was recorded as "no test failed". One
+output, so a mutant those scripts caught was recorded as "no test failed", and a script
+listed as a required check was refused: "printed no count this could read". One
 pytest test per script gives each failure a name the runner can read. The checks
 themselves stay in the scripts.
 """
@@ -34,3 +35,15 @@ def test_closing_rung_is_named():
 
 def test_reviewer_round_cap():
     _run("bash", str(TESTS / "test-review-round-cap.sh"))
+
+
+def test_ladder():
+    _run(sys.executable, str(TESTS / "test_cap_ladder.py"))
+
+
+def test_ladder_dry_run():
+    _run(sys.executable, str(TESTS / "test_cap_ladder_dry_run.py"))
+
+
+def test_dor_files_line():
+    _run(sys.executable, str(TESTS / "test-dor-files-line.py"))

@@ -30,9 +30,6 @@ allowed_files:
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json
 disallowed_files: []
 required_checks:
-  - python3 q-system/.q-system/scripts/test/test_cap_ladder.py
-  - python3 q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py
-  - python3 q-system/.q-system/scripts/test/test-dor-files-line.py
   - python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py
   - python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py
 required_reviews: []
