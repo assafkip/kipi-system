@@ -22,6 +22,7 @@ import os
 import py_compile
 import re
 import socket
+import shutil
 import stat
 import subprocess
 import sys
@@ -50,12 +51,15 @@ from test_disk_janitor_reclaim import SCRIPT, Env, _load, age, fingerprint  # no
 MEASURED = ("81cc1c23-159c-4f3c-8e50-a6e382653705", "356927675798")
 # Nobody's session. The janitor reads the real process table even under test, so a
 # fixture named after a session that is running reads as live, and rightly stays.
-SID, SHORT = "0badc0de-0000-4000-8000-000000007790", "501479420040"
+# One number per process: parallel workers are in that table too, and a git command of one
+# worker on .../s/<number>/ made the session of another look live (commit refused, 2026-12-23).
+SID = "0badc0de-0000-4000-8000-%012d" % os.getpid()
+SHORT = "%012d" % (int.from_bytes(hashlib.sha256(SID.encode()).digest()[:8], "big") % 10 ** 12)
 RULE = "claude-session-scratch"
 
 
 def git_cmd(*args, cwd):
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=dev@acme-corp.com", *args],
                    cwd=cwd, check=True, capture_output=True)
 
 
@@ -249,7 +253,7 @@ class GitWorkInScratch(unittest.TestCase):
         os.makedirs(os.path.join(self.e.home, ".claude", "sessions"))
 
     def git(self, *args, cwd):
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd,
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=dev@acme-corp.com", *args], cwd=cwd,
                         check=True, capture_output=True)
 
     def repo(self, name, url=None, pushed=False):
@@ -727,7 +731,7 @@ class SharedTemp(unittest.TestCase):
         with open(os.path.join(self.projects, "tracked.pdf"), "w") as fh:
             fh.write("in git")
         for args in (["init", "-q"], ["add", "."],
-                     ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"],
+                     ["-c", "user.name=t", "-c", "user.email=dev@acme-corp.com", "commit", "-qm", "c"],
                      ["remote", "add", "origin", ON_GITHUB],
                      ["update-ref", "refs/remotes/origin/main", "HEAD"]):
             subprocess.run(["git", *args], cwd=self.projects, check=True)
@@ -823,7 +827,7 @@ class SharedTemp(unittest.TestCase):
     def test_ticket_scratch_with_unpushed_commits_goes_and_is_saved(self):
         d = self.folder("ask7001-clone")
         for args in (["init", "-q"], ["add", "."],
-                     ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"]):
+                     ["-c", "user.name=t", "-c", "user.email=dev@acme-corp.com", "commit", "-qm", "c"]):
             subprocess.run(["git", *args], cwd=d, check=True)
         loose = loose_objects(d)
         self.assertTrue(self.gone(d))
@@ -1399,15 +1403,17 @@ class ProofRuns(unittest.TestCase):
         store = os.path.dirname(first)
         self.assertEqual(glob.glob(os.path.join(store, "*.part")), [])
 
-    def test_a_save_over_the_cap_stays_and_is_named(self):
-        d = self.folder("ask7790-cap", {"big.bin": b"x" * (2 * 1024 * 1024 + 1)})
+    def test_a_save_that_would_take_over_half_of_the_folder_stays_and_is_named(self):
+        d = self.folder("ask7790-cap", {"big.bin": os.urandom(2 * 1024 * 1024)})
         module = _load("janitor_cap", SCRIPT)
-        with mock.patch.object(module, "SAVE_MAX_BYTES", 2 * 1024 * 1024):
-            rc, out = self.main(module)
+        rc, out = self.main(module)
         self.assertEqual(rc, 0, out)
         self.assertTrue(os.path.exists(d))
-        self.assertIn("skip-too-large-to-save", log_text(self.e.home))
-        self.assertIn("over the 2 MB a save may take", log_text(self.e.home))
+        summary = json.loads(out)
+        self.assertEqual(summary["rules"]["systmp-ticket-scratch"], {"skip-save-too-big": 1})
+        self.assertIn("big.bin", log_text(self.e.home))
+        store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
+        self.assertEqual(glob.glob(os.path.join(store, "*.tar.gz")), [])
 
     def test_a_store_that_cannot_be_written_is_one_state_with_an_end(self):
         folders = [self.folder("ask7790-store-%d" % i, {"f.txt": b"x"}) for i in range(3)]
@@ -1864,15 +1870,15 @@ class ProofRuns(unittest.TestCase):
         self.assertEqual(json.loads(js)["save_store_mb"], 300.0)
 
     def test_unsaved_keeps_are_in_the_printed_and_json_summaries(self):
-        folders = [self.folder("ask7790-unsaved-%d" % i, {"f.txt": b"x"})
+        folders = [self.folder("ask7790-unsaved-%d" % i,
+                               {"f.bin": os.urandom(int(1.2 * 1024 * 1024))})
                    for i in range(4)]
         module = _load("janitor_unsaved_summary", SCRIPT)
-        with mock.patch.object(module, "SAVE_MAX_BYTES", 0):
-            with mock.patch.dict(os.environ, janitor_env(self.e)):
-                out = io.StringIO()
-                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-                    rc = module.main(["--apply", "--rules", "systmp-ticket-scratch",
-                                      "--floor-gb", "5"])
+        with mock.patch.dict(os.environ, janitor_env(self.e)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                rc = module.main(["--apply", "--rules", "systmp-ticket-scratch",
+                                  "--floor-gb", "5"])
             self.assertEqual(rc, 0, out.getvalue())
             printed = out.getvalue()
             self.assertIn("; not saved, so kept: 4 (", printed)
@@ -1888,8 +1894,7 @@ class ProofRuns(unittest.TestCase):
             self.assertTrue(entry.startswith(path + ": "), entry)
 
     def test_a_session_that_returns_after_prove_is_seen_before_delete(self):
-        sid = "0badc0de-0000-4000-8000-000000007790"
-        short = "501479420040"
+        sid, short = SID, SHORT
         d = os.path.join(self.e.claude, "s", short, "scratchpad")
         os.makedirs(d)
         with open(os.path.join(d, "f.txt"), "w") as fh:
@@ -1966,23 +1971,6 @@ class ProofRuns(unittest.TestCase):
             module.save_and_delete(ctx, rule, d, seen, save, names)
         self.assertTrue(touched)
         self.assertFalse(os.path.exists(d))
-
-    def test_a_file_over_the_remote_limit_is_not_hashed(self):
-        d = self.folder("ask7790-huge", {"huge.bin": b"x"})
-        full = os.path.join(d, "huge.bin")
-        os.truncate(full, 1024 ** 4)
-        module = _load("janitor_remote_max", SCRIPT)
-        ctx = fake_ctx(self.e.home)
-        ctx.held_ids = set()
-        started = time.monotonic()
-        with mock.patch.object(module, "content_id",
-                               side_effect=AssertionError("content_id was called")) as cid:
-            with self.assertRaises(module.Kept) as caught:
-                module.prove(ctx, d)
-        elapsed = time.monotonic() - started
-        self.assertEqual(caught.exception.tag, "skip-too-large-to-save")
-        self.assertLess(elapsed, 5.0)
-        cid.assert_not_called()
 
     def test_a_unix_socket_is_left_out_of_the_save(self):
         module = _load("janitor_socket", SCRIPT)
@@ -2326,7 +2314,7 @@ class LayoutsTheProofCovers(unittest.TestCase):
         with open(conflict, "w") as fh:
             fh.write("autostash only")
         rebase = subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@t",
+            ["git", "-c", "user.name=t", "-c", "user.email=dev@acme-corp.com",
              "rebase", "--autostash", "side"],
             cwd=d, capture_output=True, text=True,
             env=dict(os.environ, GIT_EDITOR="true"), timeout=120)
@@ -2400,6 +2388,447 @@ class LayoutsTheProofCovers(unittest.TestCase):
         self.assertEqual(len(tars), 1)
         assert_saved_readback(self, module, tars[0], save)
         self.assertTrue(os.path.isdir(d))
+
+
+class IdleLanes(unittest.TestCase):
+    """Part three: idle lanes, what is saved from them, and OpenCode output."""
+
+    OTHER_SHORT = "%012d" % os.getpid()
+
+    def setUp(self):
+        self.e = Env()
+        self.addCleanup(self.e.td.cleanup)
+        os.makedirs(os.path.join(self.e.home, ".claude", "sessions"))
+        self.pad = os.path.join(self.e.claude, "s", SHORT, "scratchpad")
+        os.makedirs(self.pad)
+        self.config = os.path.join(self.e.home, ".config", "kipi", "disk-janitor.json")
+        self.switch(True)
+
+    def switch(self, on):
+        with open(self.config, "w") as fh:
+            json.dump({"session_scratch_apply": True} if on else {}, fh)
+
+    def lane(self, name="lane", pad=None):
+        d = os.path.join(pad or self.pad, name)
+        os.makedirs(d)
+        return d
+
+    def write(self, path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(data)
+
+    def repo(self, parent, name, email="t@t", files=None, commit=True):
+        d = os.path.join(parent, name)
+        os.makedirs(d)
+        git_cmd("init", "-q", cwd=d)
+        for rel, data in (files or {}).items():
+            self.write(os.path.join(d, rel), data)
+        if commit:
+            git_cmd("add", "-A", cwd=d)
+            subprocess.run(
+                ["git", "-c", "user.name=t", "-c", "user.email=" + email,
+                 "commit", "-qm", "c"],
+                cwd=d, check=True, capture_output=True)
+        return d
+
+    def register(self, sid=SID, pid=None):
+        pid = os.getpid() if pid is None else pid
+        with open(os.path.join(self.e.home, ".claude", "sessions", "%d.json" % pid), "w") as fh:
+            json.dump({"pid": pid, "sessionId": sid}, fh)
+
+    def module(self, label):
+        return _load("janitor_tests_made_" + label, SCRIPT)
+
+    def run_rule(self, module, rule="scratch-released", ahead_h=4, live=None, now=None):
+        env = janitor_env(self.e, ahead_h=ahead_h)
+        if live is not None:
+            env["JANITOR_LIVE"] = json.dumps(live)
+        if now is not None:
+            env["JANITOR_NOW"] = str(now)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                rc = module.main(["--apply", "--rules", rule, "--json", "--floor-gb", "5"])
+        return rc, out.getvalue()
+
+    def test_an_open_sessions_idle_lane_goes_and_a_loose_file_stays(self):
+        self.register()
+        lane = self.lane("lane")
+        payload = b"unheld result"
+        self.write(os.path.join(lane, "done.txt"), payload)
+        loose = os.path.join(self.pad, "loose.txt")
+        self.write(loose, b"keep")
+        module = self.module("open")
+        rc, out = self.run_rule(module)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(lane))
+        self.assertTrue(os.path.isfile(loose))
+        self.assertEqual(read_salvage(self.e.home)["done.txt"], payload)
+
+    def test_the_same_lane_at_two_hours_stays_young(self):
+        lane = self.lane("young")
+        self.write(os.path.join(lane, "f.txt"), b"x")
+        module = self.module("young")
+        rc, out = self.run_rule(module, ahead_h=2)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.isdir(lane))
+        self.assertEqual(json.loads(out)["rules"]["scratch-released"], {"skip-unreleased": 1})
+
+    def test_a_future_mtime_does_not_keep_a_lane(self):
+        lane = self.lane("future")
+        full = os.path.join(lane, "f.txt")
+        self.write(full, b"x")
+        future = time.mktime((2200, 1, 1, 0, 0, 0, 0, 0, -1))
+        os.utime(full, (future, future))
+        module = self.module("future")
+        rc, out = self.run_rule(module)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(lane))
+
+    def test_a_future_mtime_does_not_keep_a_released_lane(self):
+        lane = self.lane("futurereleased")
+        full = os.path.join(lane, "f.txt")
+        self.write(full, b"x")
+        future = time.mktime((2200, 1, 1, 0, 0, 0, 0, 0, -1))
+        os.utime(full, (future, future))
+        self.write(os.path.join(lane, ".scratch-released"), b"")
+        rc, out = self.run_rule(self.module("futurereleased"), ahead_h=0.01)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(lane))
+
+    def test_a_folder_that_is_too_young_leaves_a_line(self):
+        lane = self.lane("marked")
+        self.write(os.path.join(lane, ".scratch-released"), b"")
+        # The marker is written after the run began, as on 2026-12-23.
+        rc, out = self.run_rule(self.module("youngline"), ahead_h=-0.5)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.isdir(lane))
+        lines = [json.loads(line) for line in log_text(self.e.home).splitlines()]
+        mine = [r for r in lines if r.get("path") == lane]
+        self.assertEqual([r["tag"] for r in mine], ["skip-young"])
+        self.assertIn("last change -0.5h before this run began", mine[0]["reason"])
+
+    def test_a_file_a_sparse_checkout_leaves_out_does_not_matter(self):
+        fleet = make_fleet(self.e.home, {"code.py": b"code", "design/big.png": b"picture"})
+        lane = self.lane("sparse")
+        tree = os.path.join(lane, "tree")
+        git_cmd("clone", "-q", "--no-local", fleet, tree, cwd=lane)
+        git_cmd("sparse-checkout", "set", "--no-cone", "/*", "!/design/", cwd=tree)
+        self.assertFalse(os.path.exists(os.path.join(tree, "design", "big.png")))
+        self.write(os.path.join(tree, "mine.txt"), b"mine")
+        rc, out = self.run_rule(self.module("sparse"))
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(lane))
+        saved = read_salvage(self.e.home)
+        self.assertEqual(saved["tree/mine.txt"], b"mine")
+        self.assertNotIn("tree/code.py", saved)
+        self.assertNotIn("tree/design/big.png", saved)
+
+    def test_a_lane_named_by_janitor_live_stays(self):
+        lane = self.lane("live")
+        inside = os.path.join(lane, "inside.txt")
+        self.write(inside, b"x")
+        module = self.module("live")
+        rc, out = self.run_rule(module, live=[inside])
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.isdir(lane))
+
+    def test_a_lane_in_a_running_command_line_stays(self):
+        lane = self.lane("cmdline")
+        self.write(os.path.join(lane, "f.txt"), b"x")
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)", lane])
+
+        def stop():
+            proc.kill()
+            proc.wait()
+        self.addCleanup(stop)
+        time.sleep(0.1)
+        module = self.module("cmdline")
+        rc, out = self.run_rule(module)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.isdir(lane))
+        self.assertEqual(json.loads(out)["rules"]["scratch-released"],
+                         {"skip-in-use": 1})
+        self.assertIn("a running command names it", log_text(self.e.home))
+
+    # The four cases in which "a test made this repo" threw our work away (2026-12-23).
+    def saved_from(self, lane, label, **kw):
+        rc, out = self.run_rule(self.module(label), **kw)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(lane), log_text(self.e.home))
+        return read_salvage(self.e.home)
+
+    def test_our_repo_as_a_submodule_of_a_tests_repo_keeps_its_edit(self):
+        fleet = make_fleet(self.e.home, {"code.py": b"code"})
+        lane = self.lane("submodule")
+        outer = self.repo(lane, "outer", files={"t.txt": b"t"})
+        git_cmd("-c", "protocol.file.allow=always", "submodule", "add", "-q", fleet, "ours", cwd=outer)
+        self.write(os.path.join(outer, "ours", "code.py"), b"uncommitted fix")
+        saved = self.saved_from(lane, "submodule")
+        self.assertEqual(saved["outer/ours/code.py"], b"uncommitted fix")
+
+    def test_files_never_committed_in_a_tests_repo_are_saved(self):
+        make_fleet(self.e.home, {"base.txt": b"base"})
+        lane = self.lane("report")
+        repo = self.repo(lane, "repo", files={"fixture.txt": b"fixture"})
+        self.write(os.path.join(repo, "findings.md"), b"what the lane found")
+        saved = self.saved_from(lane, "report")
+        self.assertEqual(saved["repo/findings.md"], b"what the lane found")
+        self.assertEqual(saved["repo/fixture.txt"], b"fixture")
+
+    def test_a_clone_of_a_fleet_repo_git_cannot_read_is_saved(self):
+        fleet = make_fleet(self.e.home, {"ours.py": b"ours"})
+        lane = self.lane("unread")
+        git_cmd("clone", "-q", "--no-local", fleet, os.path.join(lane, "c"), cwd=lane)
+        self.write(os.path.join(lane, "c", "ours.py"), b"uncommitted edit")
+        real = subprocess.run
+
+        def times_out(cmd, *args, **kwargs):
+            if "rev-list" in cmd:
+                raise subprocess.TimeoutExpired(cmd, 120)
+            return real(cmd, *args, **kwargs)
+        with mock.patch.object(subprocess, "run", times_out):
+            saved = self.saved_from(lane, "unread")
+        self.assertEqual(saved["c/ours.py"], b"uncommitted edit")
+
+    def test_an_agents_repo_is_saved_when_no_git_address_can_be_read(self):
+        make_fleet(self.e.home, {"base.txt": b"base"})
+        lane = self.lane("noaddress")
+        self.repo(lane, "r", email="ci@kipi.invalid", files={"w.txt": b"agent work"})
+        with mock.patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.path.join(self.e.home, "none")):
+            saved = self.saved_from(lane, "noaddress")
+        self.assertEqual(saved["r/w.txt"], b"agent work")
+
+    def test_a_file_written_before_the_proof_keeps_the_folder(self):
+        # By its idle hours, then by its marker. The file is part of what is proven, so
+        # only a second look at the clock or the marker can see it.
+        for marked in (False, True):
+            with self.subTest(marked=marked):
+                lane = self.lane("again%d" % marked)
+                self.write(os.path.join(lane, "old.txt"), b"old")
+                if marked:
+                    self.write(os.path.join(lane, ".scratch-released"), b"")
+                module = self.module("again")
+                real = module.prove_named
+
+                def write_then_prove(ctx, top, **kw):
+                    self.write(os.path.join(lane, "new.txt"), b"new")
+                    return real(ctx, top, **kw)
+                with mock.patch.object(module, "prove_named", write_then_prove):
+                    rc, out = self.run_rule(module, ahead_h=0.01 if marked else 4)
+                self.assertEqual(rc, 0, out)
+                self.assertTrue(os.path.exists(os.path.join(lane, "new.txt")))
+                self.assertEqual(read_salvage(self.e.home), {})
+                self.assertEqual(json.loads(out)["rules"]["scratch-released"]["skip-changed"], 1)
+                shutil.rmtree(lane)
+
+    def test_a_file_written_while_the_save_is_made_keeps_the_folder(self):
+        lane = self.lane("late")
+        self.write(os.path.join(lane, "old.txt"), b"old")
+        module = self.module("late")
+        real = module.check_unchanged
+
+        def check_then_write(*args, **kw):
+            real(*args, **kw)
+            self.write(os.path.join(lane, "new.txt"), b"new")
+        with mock.patch.object(module, "check_unchanged", check_then_write):
+            rc, out = self.run_rule(module)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.exists(os.path.join(lane, "old.txt")))
+        self.assertTrue(os.path.exists(os.path.join(lane, "new.txt")))
+
+    def test_a_command_that_names_the_lane_from_the_folder_above_keeps_it(self):
+        for name, args, where, stays in (
+                ("srv", ["srv/w.py"], self.pad, True),
+                ("up", ["scratchpad/up/w.py"], os.path.dirname(self.pad), True),
+                ("site", ["-d", "site"], self.pad, True),
+                ("tree", ["-C", "tree"], self.pad, True),
+                ("diropt", ["--directory=diropt"], self.pad, True),
+                # The command list is the whole machine's: this name must be in no other command.
+                ("zq7790k", ["other/zq7790k/w.py", "zq7790k.py", "zq7790k-old"], self.pad, False)):
+            with self.subTest(name=name):
+                lane = self.lane(name)
+                self.write(os.path.join(lane, "f.txt"), b"x")
+                proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"] + args)
+                try:
+                    time.sleep(0.1)
+                    rc, out = self.run_rule(self.module("relative"), live=[where])
+                finally:
+                    proc.kill()
+                    proc.wait()
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(os.path.isdir(lane), stays, log_text(self.e.home))
+                shutil.rmtree(lane, ignore_errors=True)
+
+    def test_pytest_run_files_are_not_saved_but_a_secret_outside_is_kept(self):
+        make_fleet(self.e.home, {"base.txt": b"base"})
+        pytest_lane = self.lane("pytestlane")
+        run = os.path.join(pytest_lane, "pytest-of-x", "pytest-3")
+        os.makedirs(run)
+        self.write(os.path.join(run, ".env"), b"secret in a test")
+        self.write(os.path.join(run, "unheld.txt"), b"test output")
+        secret_lane = self.lane("secretlane")
+        self.write(os.path.join(secret_lane, ".env"), b"real secret")
+        module = self.module("pytest")
+        rc, out = self.run_rule(module)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(pytest_lane))
+        self.assertTrue(os.path.isdir(secret_lane))
+        self.assertEqual(read_salvage(self.e.home), {})
+        self.assertIn("skip-secret", log_text(self.e.home))
+
+    def test_what_is_shut_is_opened_saved_and_does_not_void_the_marker(self):
+        for ahead_h in (0.01, 4):       # by its marker, then by its idle hours
+            with self.subTest(ahead_h=ahead_h):
+                lane = self.lane("shut%s" % ahead_h)
+                locked = os.path.join(lane, "deep", "locked")
+                self.write(os.path.join(locked, "inside.txt"), b"inside")
+                self.write(os.path.join(lane, "f.txt"), b"1")
+                self.write(os.path.join(lane, ".scratch-released"), b"")
+                os.chmod(os.path.join(lane, "f.txt"), 0)
+                os.chmod(locked, 0)
+                os.utime(os.path.join(lane, ".scratch-released"))       # the owner's last act
+                self.addCleanup(lambda p=locked: os.path.exists(p) and os.chmod(p, 0o700))
+                rc, out = self.run_rule(self.module("shut"), ahead_h=ahead_h)
+                self.assertEqual(rc, 0, out)
+                self.assertFalse(os.path.exists(lane), log_text(self.e.home))
+                saved = read_salvage(self.e.home)
+                self.assertEqual((saved["f.txt"], saved["deep/locked/inside.txt"]), (b"1", b"inside"))
+
+    def test_a_keep_marker_on_the_scratchpad_keeps_the_lanes_in_it(self):
+        day = time.strftime("%Y-%m-%d", time.localtime(time.time() + 2 * 86400)).encode()
+        idle, done = self.lane("idle"), self.lane("done")
+        self.write(os.path.join(idle, "f.txt"), b"x")
+        self.write(os.path.join(done, ".scratch-released"), b"")
+        marker = os.path.join(self.pad, ".scratch-keep-until")
+        self.write(marker, day + b"\n")
+        rc, out = self.run_rule(self.module("padkeep"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([os.path.isdir(idle), os.path.isdir(done)], [True, True], log_text(self.e.home))
+        self.assertEqual(json.loads(out)["rules"]["scratch-released"], {"skip-kept-until": 2})
+        os.unlink(marker)
+        self.assertEqual(self.run_rule(self.module("padkeep"))[0], 0)
+        self.assertEqual([os.path.isdir(idle), os.path.isdir(done)], [False, False], log_text(self.e.home))
+
+    def test_a_keep_marker_inside_a_shut_lane_or_over_an_orphan_holds(self):
+        tomorrow = time.strftime("%Y-%m-%d", time.localtime(time.time() + 2 * 86400)).encode()
+        lane = self.lane("held")
+        tree = os.path.join(lane, "tree")
+        self.write(os.path.join(tree, ".git"), b"gitdir: /nowhere/.git/worktrees/tree\n")
+        self.write(os.path.join(lane, ".scratch-keep-until"), tomorrow + b"\n")
+        module = self.module("orphankeep")
+        with mock.patch.dict(os.environ, janitor_env(self.e)):
+            ctx = module.Ctx("apply", module.RULES)
+            self.assertEqual(module.orphan_archived_gate(ctx, tree)[0], "skip-kept-until")
+            self.assertEqual(module.orphan_archived_gate(ctx, lane)[0], "skip-kept-until")
+
+    def test_save_room_uses_the_fleet_stop_and_the_hard_floor(self):
+        module = self.module("room")
+        ctx = SimpleNamespace(floor_gb=5.0)
+        seen = {"f": SimpleNamespace(st_size=1024 * 1024)}
+        save = {"f": b"cid"}
+        for free, tag in ((5.0, "skip-no-room"), (4.0, None), (2.0, "skip-no-room")):
+            with self.subTest(free=free):
+                with mock.patch.object(module, "free_gb", return_value=free):
+                    if tag is None:
+                        module.check_save_pays(ctx, self.e.td.name, seen, save, 1 << 30)
+                    else:
+                        with self.assertRaises(module.Kept) as caught:
+                            module.check_save_pays(ctx, self.e.td.name, seen, save, 1 << 30)
+                        self.assertEqual(caught.exception.tag, tag)
+
+    def test_a_save_is_measured_compressed_when_raw_is_over_half(self):
+        lane = self.lane("zeros")
+        payload = b"\0" * (3 * 1024 * 1024)
+        self.write(os.path.join(lane, "zeros.bin"), payload)
+        module = self.module("zeros")
+        rc, out = self.run_rule(module)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(lane))
+        self.assertEqual(read_salvage(self.e.home)["zeros.bin"], payload)
+
+    def test_keep_marker_dates_and_the_ended_session_rule(self):
+        now = time.time() + 4 * 3600
+        tomorrow = time.strftime("%Y-%m-%d", time.localtime(now + 86400))
+        yesterday = time.strftime("%Y-%m-%d", time.localtime(now - 86400))
+        for name, marker in (("tomorrow", tomorrow), ("yesterday", yesterday), ("soon", "soon")):
+            lane = self.lane(name)
+            self.write(os.path.join(lane, "f.txt"), b"x")
+            self.write(os.path.join(lane, ".scratch-keep-until"), (marker + "\n").encode())
+        module = self.module("marker")
+        rc, out = self.run_rule(module)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.isdir(os.path.join(self.pad, "tomorrow")))
+        self.assertFalse(os.path.exists(os.path.join(self.pad, "yesterday")))
+        self.assertTrue(os.path.isdir(os.path.join(self.pad, "soon")))
+        self.assertIn("is not a YYYY-MM-DD date", log_text(self.e.home))
+
+        other_pad = os.path.join(self.e.claude, "s", self.OTHER_SHORT, "scratchpad")
+        marked = self.lane("marked", pad=other_pad)
+        self.write(os.path.join(marked, "f.txt"), b"x")
+        self.write(os.path.join(marked, ".scratch-keep-until"), (tomorrow + "\n").encode())
+        plain = self.lane("plain", pad=other_pad)
+        self.write(os.path.join(plain, "f.txt"), b"x")
+        rc, out = self.run_rule(module, rule="claude-session-scratch", ahead_h=12)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.isdir(marked))
+        self.assertEqual(json.loads(out)["rules"]["claude-session-scratch"], {"skip-kept-until": 2})
+
+    def test_without_the_apply_switch_the_lane_is_only_reported(self):
+        self.switch(False)
+        lane = self.lane("report")
+        self.write(os.path.join(lane, "f.txt"), b"x")
+        module = self.module("switch")
+        rc, out = self.run_rule(module)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.isdir(lane))
+        self.assertEqual(json.loads(out)["rules"]["scratch-released"], {"skip-switch-off": 1})
+
+    def test_the_opencode_events_go_before_the_folder_rules(self):
+        module, order = self.module("order"), []
+        with mock.patch.object(module, "opencode_event_trim", lambda ctx: order.append("events") or ""), \
+                mock.patch.object(module, "run_rule", lambda ctx, rule: order.append("rule")), \
+                mock.patch.dict(os.environ, janitor_env(self.e)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(module.main(["--dry"]), 0)
+        self.assertEqual(order.index("events"), 0)
+        self.assertIn("rule", order)
+
+    def test_opencode_tool_output_ages_and_size(self):
+        root = os.path.join(self.e.home, ".local", "share", "opencode", "tool-output")
+        os.makedirs(root)
+        now = time.time() + 4 * 3600
+
+        def tool(name, hours, size=None):
+            path = os.path.join(root, name)
+            if size is None:
+                self.write(path, b"x")
+            else:
+                self.write(path, b"")
+                os.truncate(path, size)
+            stamp = now - hours * 3600
+            os.utime(path, (stamp, stamp))
+            return path
+
+        old = tool("tool_old", 7)
+        young = tool("tool_young", 2)
+        big = tool("tool_big", 2, size=101 * 1024 * 1024)
+        half = tool("tool_half", 0.5, size=101 * 1024 * 1024)
+        live = tool("tool_live", 7)
+        notes = os.path.join(root, "notes.txt")
+        self.write(notes, b"notes")
+        module = self.module("tooloutput")
+        rc, out = self.run_rule(module, rule="opencode-tool-output", now=now, live=[live])
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(young))
+        self.assertFalse(os.path.exists(big))
+        self.assertTrue(os.path.exists(half))
+        self.assertTrue(os.path.exists(live))
+        self.assertTrue(os.path.exists(notes))
+        self.assertEqual(json.loads(out)["rules"]["opencode-tool-output"]["delete"], 2)
 
 
 if __name__ == "__main__":
