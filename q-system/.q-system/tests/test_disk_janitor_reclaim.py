@@ -1426,6 +1426,26 @@ class LockedAndGitLeftovers(unittest.TestCase):
 
     # -- F1: one alert for one path
 
+    def test_a_save_store_that_stays_broken_is_one_alert_until_it_works(self):
+        d = os.path.join(self.e.T, "tmpstoredow")
+        git("clone", "-q", self.e.repo, d)
+        with open(os.path.join(d, "only.txt"), "w") as fh:
+            fh.write("only here")
+        age(d, 30)
+        store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
+        os.makedirs(store)
+        os.chmod(store, 0o500)
+        self.addCleanup(os.chmod, store, 0o700)
+        argv = ("--apply", "--rules", "tmp-mkdtemp")
+        self.assertEqual([self.run_low(ahead_h=h, argv=argv)[0] for h in (0, 7)], [0, 0])
+        self.assertTrue(os.path.exists(os.path.join(d, "only.txt")))
+        self.assertEqual(len(self.alerts()), 1, self.alerts())
+        self.assertIn("the save store (cannot write salvage tar", self.alerts()[0])
+        os.chmod(store, 0o700)
+        self.run_low(ahead_h=14, argv=argv)
+        self.assertFalse(os.path.exists(d))
+        self.assertEqual(len(self.alerts()), 1)
+
     def test_a_path_that_keeps_failing_is_one_alert(self):
         d = self.undeletable("tmp.8LWc55wJFS")
         runs = [self.run_low(ahead_h=h) for h in (0, 7, 14)]

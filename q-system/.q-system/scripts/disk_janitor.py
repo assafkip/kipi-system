@@ -1010,6 +1010,10 @@ def _log_kept(ctx, rule, path, kept):
         if ctx.store_down is None:
             ctx.store_down = kept.reason
             ctx.log("save-store", path, "note", reason=kept.reason, tag=kept.tag)
+            # A broken store is a defect: one alert until a run can write it (PR 1518
+            # review: the run looked clean for ever). A full disk is only a log line.
+            if not any(os.strerror(c) in kept.reason for c in (errno.ENOSPC, errno.EDQUOT)):
+                ctx.failed["the save store"] = kept.reason
         return
     ctx.log(rule.name, path, "skip", reason=kept.reason, tag=kept.tag)
     if (getattr(rule, "proven", False)

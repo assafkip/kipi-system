@@ -1435,7 +1435,8 @@ class ProofRuns(unittest.TestCase):
                 before = log_text(self.e.home).count('"save-store"')
                 with ctx_mgr:
                     rc, out = self.main(module)
-                self.assertEqual(rc, 0, out)
+                # No alert can go out here. A broken store needs one; a full disk does not.
+                self.assertEqual(rc, 0 if case == "no room" else 1, out)
                 for d in folders:
                     self.assertTrue(os.path.exists(os.path.join(d, "f.txt")))
                 s = json.loads(out)
