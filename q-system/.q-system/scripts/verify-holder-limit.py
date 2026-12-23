@@ -75,6 +75,13 @@ def ended(pid, wait_s):
         kq.close()
 
 
+def last(victims, rows):
+    """The first list plus everything now under it. A pid counts only with its first
+    start time: the check may be gone by now and its number given to another program."""
+    same = [p for p, s in victims if p in rows and rows[p][1] == s]
+    return list(set(victims) | {(p, rows[p][1]) for v in same for p in tree(rows, v)})
+
+
 def send(victims, sig):
     """Signal each (pid, start) that is still the same process; the ones left."""
     now = table()
@@ -112,8 +119,7 @@ def main():
         fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {line}\n")
     send(victims, signal.SIGTERM)
     ended(root, GRACE_S)
-    rows = table()  # a TERM handler may have started something since
-    send(list(set(victims) | {(p, rows[p][1]) for p in tree(rows, root)}), signal.SIGKILL)
+    send(last(victims, table()), signal.SIGKILL)  # a TERM handler may have started something since
     return 0
 
 

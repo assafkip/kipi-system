@@ -144,4 +144,15 @@ sleep 1; pgrep -g "$pw" -f verify-holder-limit.py >/dev/null && ok "watcher runs
 kill -KILL -- -"$pw" 2>/dev/null; wait "$pw" 2>/dev/null; sleep 0.3
 if pgrep -g "$pw" >/dev/null; then no "group kill left a process"; else ok "group kill leaves nothing"; fi
 
+# 15. PR #1526: the check is gone at the hard kill and its number, 50, belongs to another
+#     program with a child, 60. Only what the first list named, and its new child 52, is ended.
+got="$(python3 - "$(dirname "$T")/verify-holder-limit.py" <<'PY'
+import importlib.util, sys
+s = importlib.util.spec_from_file_location("h", sys.argv[1]); h = importlib.util.module_from_spec(s); s.loader.exec_module(h)
+now = {50: (1, "new", 0), 60: (50, "new", 0), 51: (1, "old", 0), 52: (51, "new", 0)}
+print(sorted(p for p, st in h.last([(50, "old"), (51, "old")], now) if now[p][1] == st))
+PY
+)"
+[ "$got" = "[51, 52]" ] && ok "a reused number is not ended, a survivor and its new child are" || no "hard kill list with a reused number: $got"
+
 exit $fail
