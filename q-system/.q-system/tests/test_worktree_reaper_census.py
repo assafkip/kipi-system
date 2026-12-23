@@ -203,6 +203,23 @@ def test_a_checkout_a_launchd_plist_names_is_pinned_without_a_pattern(env):
     assert sorted(out["removed"]) == sorted([real(longer), real(shorter)])
 
 
+@pytest.mark.parametrize("label", ["com.kipi.pr-owner", "com.alice.cua-leads-sweep"])
+def test_a_job_tree_is_kept_by_its_plist_and_goes_when_the_job_is_retired(env, monkeypatch, label):
+    """The shipped pins, not a fixture's: a pattern over jobs/* kept five trees of retired
+    jobs, 2.1 GB, for good (2026-12-23)."""
+    monkeypatch.setenv("HOME", str(env.tmp))
+    env.cfg["pinned"] = mod.load_config()["pinned"]
+    job = cut(env, env.tmp / ".local" / "state" / "kipi" / "jobs" / label / "repo", "--detach")
+    la = env.tmp / "LaunchAgents"
+    la.mkdir()
+    plist = la / f"{label}.plist"
+    plist.write_bytes(plistlib.dumps({"ProgramArguments": ["/bin/bash", f"{job}/run.sh"]}))
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    assert out["pinned"] == [real(job)] and job.exists()
+    plist.rename(la / f"{label}.plist.retired-2026-12-22")
+    assert mod.run(env.cfg, apply=True, now=LATER)["removed"] == [real(job)]
+
+
 @pytest.mark.parametrize("home", ["$HOME", "${HOME}", "~"])
 def test_a_plist_that_names_its_checkout_from_home_pins_it(env, monkeypatch, home):
     monkeypatch.setenv("HOME", real(env.tmp))

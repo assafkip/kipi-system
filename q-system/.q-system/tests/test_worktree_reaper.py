@@ -234,14 +234,12 @@ def test_the_status_check_does_not_make_an_idle_tree_look_touched(env):
     "~/.local/state/kipi/dispatch/kipi-system",   # kipi-dispatch-pinned.sh PINNED
     "~/.local/state/kipi/dispatch-checkout",
     "~/projects/kipi-scheduled",                  # the launchd jobs' checkout
-    "~/.local/state/kipi/jobs/com.kipi.pr-owner/kipi-system",   # a locked per-job pin (ASK-4650)
     # ASK-7790 added /private/tmp and other roots; these job checkouts stay out.
     "~/.local/state/kipi/checkouts/consulting-sent-audit",
     "~/.config/kipi/pinned/client-b",
     "~/.config/kipi/writer-lane/consulting",
     "~/.local/state/chief/runtime/chief",
     "~/projects/_runners/kipi-accountant-main",
-    "~/.local/state/kipi/jobs/com.alice.cua-leads-sweep/Alice",
 ])
 def test_shipped_config_pins_the_fleets_own_checkouts(machine_checkout, tmp_path, monkeypatch):
     # These are detached at origin/main, so "already on main" would remove them.
