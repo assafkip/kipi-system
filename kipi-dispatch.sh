@@ -1483,10 +1483,9 @@ fi
 # has a lane left.
 #
 # THE LANE COUNT COMES FROM linear-lanes.sh --capacity, never a copy of its
-# formula (load per core < 1.5, free+inactive memory > 2 GB, disk floor + 0.4 GB
+# formula (free+inactive memory > 2 GB, disk floor + 0.4 GB
 # a lane). It is total lanes for the machine, so the free count is capacity
-# minus every live converge ($LIVE, fleet-wide, read above). Re-read every pass:
-# a run started one pass ago has raised the load the next pass sees.
+# minus every live converge ($LIVE, fleet-wide, read above). Re-read every pass.
 # An unreadable answer is 0. Why fail closed: a wrong 0 waits one tick, a wrong
 # large number stacks runs on a machine already struggling (2026-11-08: about 16
 # claude processes pushed swap to 10 GB and filled the disk).

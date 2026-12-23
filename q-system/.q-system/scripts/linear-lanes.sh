@@ -5,8 +5,9 @@
 # The lane count is measured, never fixed. Before every new lane:
 #   - free disk must hold the worktree-disk-floor floor (5 GB by default) plus
 #     0.4 GB for each lane the reading allows;
-#   - the 1-minute load average per core must be under 1.5;
 #   - free plus inactive memory must be over 2 GB.
+# Processor load never stops a lane (RULE-2026-12-23-NOLOADSTOP): a check run raised the
+# load past the old 1.5 per core, so the fleet kept waiting on its own work.
 #
 # Existing guards are reused: worktree-disk-floor.py supplies the disk reading
 # and floor, verify-throttle.sh already serializes each lane's verify.sh, and
@@ -27,7 +28,7 @@
 # is exhausted or no measured lane can start. A hold never kills a running lane;
 # it stops new ones and lets the active ones finish.
 #
-# Test seams: KIPI_LANE_FREE_GB, KIPI_LANE_FLOOR_GB, KIPI_LANE_LOAD_PER_CORE,
+# Test seams: KIPI_LANE_FREE_GB, KIPI_LANE_FLOOR_GB,
 # KIPI_LANE_MEM_GB, KIPI_LANE_WORKER, KIPI_LANE_HOLD_FILE, KIPI_LANE_LOG_DIR,
 # KIPI_LANE_POLL.
 set -uo pipefail
@@ -106,23 +107,6 @@ disk_reading() {
   return 1
 }
 
-load_per_core() {
-  local value="${KIPI_LANE_LOAD_PER_CORE:-}"
-  if [ -n "$value" ]; then
-    is_num "$value" || return 1
-    printf '%s\n' "$value"
-    return 0
-  fi
-  python3 - <<'PY'
-import os
-try:
-    cores = os.cpu_count() or 1
-    print("%.4f" % (os.getloadavg()[0] / cores))
-except Exception:
-    raise SystemExit(1)
-PY
-}
-
 free_inactive_gb() {
   local value="${KIPI_LANE_MEM_GB:-}"
   if [ -n "$value" ]; then
@@ -154,14 +138,13 @@ free_inactive_gb() {
 
 # -> how many lanes this reading allows in total. 0 on any unreadable guard.
 lane_capacity() {
-  local reading free floor load mem
+  local reading free floor mem
   reading="$(disk_reading)" || { echo 0; return 0; }
   read -r free floor <<<"$reading"
-  load="$(load_per_core)" || { echo 0; return 0; }
   mem="$(free_inactive_gb)" || { echo 0; return 0; }
-  is_num "$free" && is_num "$floor" && is_num "$load" && is_num "$mem" || { echo 0; return 0; }
-  awk -v free="$free" -v floor="$floor" -v lpc="$load" -v mem="$mem" 'BEGIN {
-    if (lpc >= 1.5 || mem <= 2) { print 0; exit }
+  is_num "$free" && is_num "$floor" && is_num "$mem" || { echo 0; return 0; }
+  awk -v free="$free" -v floor="$floor" -v mem="$mem" 'BEGIN {
+    if (mem <= 2) { print 0; exit }
     n = int((free - floor) / 0.4)
     if (n < 0) n = 0
     print n
@@ -279,7 +262,7 @@ while :; do
       # No capacity now. Put the id back for after an active lane finishes.
       QUEUE=("$id" "${QUEUE[@]}")
       if [ "$running" -eq 0 ]; then
-        say "no lanes: capacity=$capacity (load<1.5, mem>2GB and disk floor+0.4GB/lane required); $id waits"
+        say "no lanes: capacity=$capacity (mem>2GB and disk floor+0.4GB/lane required); $id waits"
         break
       fi
     elif [ "$(active_count)" -eq 0 ]; then

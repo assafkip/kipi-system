@@ -19,6 +19,8 @@ WHAT IT SEES, and what it does not, stated so its silence reads right:
        which is the right side to err on. A caller that assembles `claude -p`
        inside a shell string is NOT seen. A file this Python cannot parse
        falls back to the text shape of the argv element.
+       A list whose program is PROVEN to be another one (`git commit-tree T -p P`)
+       is dropped; a program this scanner cannot resolve is still counted.
   .sh  a logical line (backslash continuations joined) split at pipes and
        list operators outside quotes; a segment counts when the token in
        command position (past `NAME=value` and known wrappers such as env,
@@ -154,6 +156,214 @@ def _is_dash_p(node) -> bool:
     return isinstance(node, ast.Constant) and node.value in ("-p", "--print")
 
 
+# Programs with a -p of their own. Not ssh, env or a shell: those run another program,
+# and `["ssh", host, "claude", "-p", x]` is a model call.
+_OTHER_PROGRAMS = frozenset({"git", "ps", "mkdir", "lsof"})
+_PROGRAM_HELPER_DEPTH = 4
+
+
+def _rule_a_literal(node) -> bool:
+    """A list or tuple whose first constant names a program that is not the model."""
+    if not isinstance(node, (ast.List, ast.Tuple)) or not node.elts:
+        return False
+    first = node.elts[0]
+    return (isinstance(first, ast.Constant) and isinstance(first.value, str)
+            and first.value.rsplit("/", 1)[-1] in _OTHER_PROGRAMS)
+
+
+# ASK-2201: a git call in worktree-reaper.py was read as a claude call and cost
+# two pull requests a review round each; the old way out was to reword the file.
+def other_program_argvs(tree) -> set:
+    """ids of the list/tuple literals in `tree` whose program is proven not to be the model."""
+    parent = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parent[child] = node
+
+    module_defs = {}
+    all_defs = {}
+    for node in getattr(tree, "body", []):
+        if isinstance(node, ast.FunctionDef):
+            module_defs.setdefault(node.name, []).append(node)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            all_defs[node.name] = all_defs.get(node.name, 0) + 1
+
+    assigned = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            assigned.add(node.id)
+        elif isinstance(node, ast.ClassDef):
+            assigned.add(node.name)
+        elif isinstance(node, ast.arg):
+            assigned.add(node.arg)  # an injected runner can carry the helper's name
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                if isinstance(node, ast.Import):
+                    assigned.add(alias.asname or alias.name.split(".")[0])
+                else:
+                    assigned.add(alias.asname or alias.name)
+
+    def enclosing_function(node):
+        cur = parent.get(node)
+        while cur is not None:
+            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return cur
+            cur = parent.get(cur)
+        return None
+
+    def in_fstring(node):
+        cur = parent.get(node)
+        while cur is not None:
+            if isinstance(cur, ast.JoinedStr):
+                return True
+            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+                return False
+            cur = parent.get(cur)
+        return False
+
+    def vararg_ok(fn, name, depth):
+        loads = []
+        for node in ast.walk(fn):
+            if not isinstance(node, ast.Name) or node.id != name:
+                continue
+            if enclosing_function(node) is not fn:
+                return False
+            if not isinstance(node.ctx, ast.Load):
+                return False
+            loads.append(node)
+        if not loads:
+            return False
+        forwarded = False
+        for node in loads:
+            up = parent.get(node)
+            if isinstance(up, ast.Starred) and up.value is node:
+                container = parent.get(up)
+                if _rule_a_literal(container):
+                    forwarded = True
+                    continue
+                if (isinstance(container, ast.Call)
+                        and any(arg is up for arg in container.args)
+                        and helper_call_ok(container, up, depth + 1)):
+                    forwarded = True
+                    continue
+                return False
+            if isinstance(up, ast.Subscript) and up.value is node and in_fstring(up):
+                continue
+            return False
+        return forwarded
+
+    def helper_call_ok(call, star, depth):
+        if depth > _PROGRAM_HELPER_DEPTH or not isinstance(call.func, ast.Name):
+            return False
+        defs = module_defs.get(call.func.id, [])
+        if len(defs) != 1 or all_defs.get(call.func.id) != 1 or call.func.id in assigned:
+            return False
+        fn = defs[0]
+        if fn.args.vararg is None or fn.decorator_list:
+            return False
+        try:
+            index = next(i for i, arg in enumerate(call.args) if arg is star)
+        except StopIteration:
+            return False
+        prefix = call.args[:index]
+        if any(isinstance(arg, ast.Starred) for arg in prefix):
+            return False
+        positional = list(fn.args.posonlyargs) + list(fn.args.args)
+        if len(prefix) < len(positional):
+            return False
+        return vararg_ok(fn, fn.args.vararg.arg, depth)
+
+    def load_ok(node):
+        up = parent.get(node)
+        if not (isinstance(up, ast.Starred) and up.value is node):
+            return False
+        container = parent.get(up)
+        if _rule_a_literal(container):
+            return True
+        return (isinstance(container, ast.Call)
+                and any(arg is up for arg in container.args)
+                and helper_call_ok(container, up, 0))
+
+    def name_is_safe(fn, name):
+        if not name:
+            return False
+        args = fn.args
+        params = {a.arg for a in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs)}
+        if args.vararg:
+            params.add(args.vararg.arg)
+        if args.kwarg:
+            params.add(args.kwarg.arg)
+        if name in params:
+            return False
+        plain_assignment = False
+        loads = []
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Name) and node.id == name:
+                if enclosing_function(node) is not fn:
+                    return False
+                if isinstance(node.ctx, ast.Load):
+                    loads.append(node)
+                elif not isinstance(node.ctx, ast.Store):
+                    return False
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) \
+                    and node is not fn and node.name == name:
+                return False
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    bound = (alias.asname or alias.name.split(".")[0]) \
+                        if isinstance(node, ast.Import) else (alias.asname or alias.name)
+                    if bound == name:
+                        return False
+        for node in ast.walk(fn):
+            if enclosing_function(node) is not fn:
+                continue
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+                    if not isinstance(node.value, (ast.List, ast.Tuple)):
+                        return False
+                    plain_assignment = plain_assignment or not isinstance(node, ast.AugAssign)
+            elif isinstance(node, ast.Name) and node.id == name \
+                    and isinstance(node.ctx, ast.Store):
+                up = parent.get(node)
+                direct = ((isinstance(up, ast.Assign) and node in up.targets)
+                          or (isinstance(up, ast.AnnAssign) and up.target is node)
+                          or (isinstance(up, ast.AugAssign) and up.target is node))
+                if not direct:
+                    return False
+        if not plain_assignment or not loads:
+            return False
+        return all(load_ok(node) for node in loads)
+
+    def rule_b_literal(node):
+        up = parent.get(node)
+        if isinstance(up, ast.Assign) and up.value is node:
+            if not up.targets or any(not isinstance(t, ast.Name) for t in up.targets):
+                return False
+            names = [t.id for t in up.targets]
+        elif isinstance(up, ast.AnnAssign) and up.value is node \
+                and isinstance(up.target, ast.Name):
+            names = [up.target.id]
+        elif isinstance(up, ast.AugAssign) and up.value is node \
+                and isinstance(up.target, ast.Name):
+            names = [up.target.id]
+        else:
+            return False
+        fn = enclosing_function(node)
+        if fn is None:
+            return False
+        return all(name_is_safe(fn, name) for name in names)
+
+    proven = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.List, ast.Tuple)):
+            continue
+        if _rule_a_literal(node) or rule_b_literal(node):
+            proven.add(id(node))
+    return proven
+
+
 def py_calls(text: str) -> bool:
     """Does this Python source build an argv that runs the model headless?"""
     if not _CLAUDE_WORD.search(text):
@@ -162,8 +372,9 @@ def py_calls(text: str) -> bool:
         tree = ast.parse(text)
     except SyntaxError:
         return bool(_PY_TEXT.search(text))
+    other = other_program_argvs(tree)
     for node in ast.walk(tree):
-        if not isinstance(node, (ast.List, ast.Tuple)):
+        if not isinstance(node, (ast.List, ast.Tuple)) or id(node) in other:
             continue
         elts = node.elts
         # -p first, the binary prepended elsewhere: counts when something after
