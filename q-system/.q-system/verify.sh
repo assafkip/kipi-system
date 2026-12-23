@@ -36,7 +36,7 @@ _throttle="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/verify-throttle
 # branch can reach main; empty means none, and then nothing below changes. Such a commit
 # skips those suites, reads the syntax of its own files only, and never stands in line
 # for the machine lock: eight commits waited on that lock at 3 PM that day, the oldest
-# for 23 minutes. suite_sh takes the lock for a suite that does run here.
+# for 23 minutes. suite_sh takes the lock for a whole suite that does run here.
 ON_GITHUB=""
 _on_github_py="$(dirname "$_throttle")/tests_on_github.py"
 if [ "${1:-}" = "--staged" ] && [ -f "$_on_github_py" ]; then
@@ -972,12 +972,15 @@ if [ -f "$MANIFEST" ]; then
             continue
           fi
           echo "      GitHub cannot run the $GH_MARK tests in: ${_pick[*]}"
+          # NOT through suite_sh: the lock is for ten-worker suites, and this is one niced
+          # process with a few tests. The first commit of this change waited 4 minutes in
+          # the line for 13 of them.
           # Exit 5: the mark sits only in a test's fixture text, so there is no such test.
-          run_check "pytest:$suite ($GH_MARK only)" suite_sh '
+          run_check "pytest:$suite ($GH_MARK only)" nice -n 10 bash -c '
             cd "$1/$2" || exit 1; mark="$3"; shift 3
             "$VERIFY_PY" -m pytest -q --no-header -x -p no:cacheprovider -m "$mark and not outside_state" "$@"
             rc=$?; if [ "$rc" -eq 5 ]; then rc=0; fi; exit "$rc"' \
-            "$TARGET" "$suite" "$GH_MARK" "${_pick[@]}"
+            _ "$TARGET" "$suite" "$GH_MARK" "${_pick[@]}"
           continue
         fi
         # PARALLEL AT THE COMMIT DOOR (2026-10-05). The staged run used one core of

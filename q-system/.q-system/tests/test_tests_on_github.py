@@ -103,9 +103,14 @@ def test_a_pr_branch_does_not_wait_for_the_machine_lock(repo):
     (repo.parent / "lock").mkdir()
     with open(repo.parent / "lock" / "verify.flock", "w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
+        _stage(repo, "suite/test_mac.py",
+               "import mod\nimport pytest\n\n\n@pytest.mark.mac_only\ndef test_m():\n    assert mod.VALUE\n")
         _stage(repo)
         rc, out = _verify(repo)
-        assert rc == 0, out
+        assert rc == 0 and re.search(r"mac_only only\) +ok", out), out
+        _stage(repo, ".tests-on-github", "verify other-suite\n")  # a whole suite here still waits
+        rc, out = _verify(repo)
+        assert rc == 1 and "COLLISION" in out and RED not in out, out
         _github(repo, None)
         rc, out = _verify(repo)
         assert rc == 75 and "COLLISION" in out, out
