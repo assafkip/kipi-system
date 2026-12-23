@@ -403,6 +403,13 @@ def release_marker(marker: Path) -> None:
         pass
 
 
+def _load(stem: str):
+    spec = importlib.util.spec_from_file_location("_" + stem.replace("-", "_"), HERE / f"{stem}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def ledger_attrs() -> list[str]:
     """pr-restack.py's flags for the append-only ledgers (merge=union), not a second copy.
 
@@ -410,10 +417,35 @@ def ledger_attrs() -> list[str]:
     .prd-os/receipts.jsonl, a ledger both sides append to. kipi-update.sh ships an instance
     no .gitattributes, so git saw a plain conflict. pr-restack.py had already solved that
     for pull requests (PR #1402); this merge was never given the same layer."""
-    spec = importlib.util.spec_from_file_location("_pr_restack", HERE / "pr-restack.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.skeleton_attrs_args()
+    return _load("pr-restack").skeleton_attrs_args()
+
+
+def skeleton_keep_args(path: str, paths: list[str]) -> list[str]:
+    """Merge flags that keep this checkout's file on each conflicted path, or [] to hold.
+
+    The scar (ASK-7575). Two files held consulting's checkout from 2026-12-21:
+    luar_env_backend.py and linear-worker.sh. Both local versions were the skeleton's own
+    bytes, written there by kipi-update.sh. A worker had edited the same two files on
+    origin/main. Keeping the local file loses nothing: the tree is unchanged on that path,
+    origin keeps its edit, and the next sync writes the skeleton's version here anyway.
+    ALL OR NOTHING: one conflicted path with content the skeleton never held is somebody's
+    work, so the merge holds as before. The whole file is kept, never a mix of both sides."""
+    sb = _load("skeleton_bytes")
+    skeleton = os.environ.get("KIPI_CHECKOUT_FOLLOW_SKELETON", str(TREE))
+    try:
+        here = sb.blobs_at(path, "HEAD")
+        if not all(p in here and sb.is_skeletons(skeleton, p, here[p]) for p in paths):
+            return []
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        return []  # could not look is not "it is the skeleton's"
+    if any(c in p for p in paths for c in "*?[]\\\" \n\t!#"):
+        return []  # an attributes line is a pattern; a name it could misread holds
+    base = [a for a in ledger_attrs() if a.startswith("core.attributesFile=")]
+    text = Path(base[0].split("=", 1)[1]).read_text() if base else ""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    f = STATE_DIR / "keep-skeleton.gitattributes"
+    f.write_text(text.rstrip("\n") + "\n" + "".join(f"/{p} merge=kipi-keep\n" for p in paths))
+    return ["-c", f"core.attributesFile={f}", "-c", "merge.kipi-keep.driver=true"]
 
 
 def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
@@ -441,6 +473,13 @@ def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
     mt = git(path, *attrs, "merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", ref,
              timeout=300)
     lines = mt.stdout.splitlines()
+    kept = sorted(set(lines[1:])) if mt.returncode == 1 else []
+    keep = skeleton_keep_args(path, kept) if kept else []
+    if keep:
+        attrs = keep
+        mt = git(path, *attrs, "merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", ref,
+                 timeout=300)
+        lines = mt.stdout.splitlines()
     if mt.returncode == 1:
         paths = sorted(set(lines[1:]))
         return outcome(target, "conflict",
@@ -491,7 +530,8 @@ def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
         return outcome(target, "refused", f"git merge of {behind} commits refused, tree untouched: {why}")
     after = count(path, f"HEAD..{ref}")
     return outcome(target, "ok" if after == 0 else "measure-failed",
-                   f"merged {behind} commits from {ref}, now {after} behind")
+                   f"merged {behind} commits from {ref}, now {after} behind"
+                   + (f"; kept the skeleton's version here of {', '.join(kept)}" if keep else ""))
 
 
 def detach_follow(target: dict, path: str, ref: str, behind: int) -> str:

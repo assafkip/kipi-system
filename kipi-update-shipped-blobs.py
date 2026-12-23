@@ -23,14 +23,16 @@ import sys
 ZERO = set("0")
 
 
-def build_map(repo: str, ref: str) -> list[str]:
+def shipped_entries(repo: str, ref: str) -> set[tuple[str, str, str]]:
+    """(path, mode, blob) for every version the history ever wrote. skeleton_bytes.py needs
+    the mode: an instance's chmod is an edit too (PR #1488 round 1)."""
     out = subprocess.run(
         ["git", "-C", repo, "log", "-m", "--raw", "--no-renames", "--no-abbrev",
          "--format=", "-z", ref],
         check=True, capture_output=True,
     ).stdout.decode("utf-8", "surrogateescape")
     parts = out.split("\0")
-    seen: set[str] = set()
+    seen: set[tuple[str, str, str]] = set()
     i = 0
     # -z raw records are `:<modes> <old> <new> <status>` NUL `<path>` NUL.
     while i < len(parts) - 1:
@@ -44,8 +46,12 @@ def build_map(repo: str, ref: str) -> list[str]:
         new, status = fields[3], fields[4]
         if status[0] == "D" or set(new) <= ZERO:
             continue
-        seen.add(f"{path}\t{new}")
-    return sorted(seen)
+        seen.add((path, fields[1], new))
+    return seen
+
+
+def build_map(repo: str, ref: str) -> list[str]:
+    return sorted({f"{path}\t{blob}" for path, _mode, blob in shipped_entries(repo, ref)})
 
 
 def tracked_paths(root: str) -> set[str]:
