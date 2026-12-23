@@ -2163,11 +2163,8 @@ def plist_drift_findings(template_dir=None, launch_agents=None, render=None) -> 
     return out
 
 
-# Jobs this machine's fleet owns whose plist has no template here. Client families are
-# private names and com.chief.* sets the key in its own templates on purpose, per job.
-_CLAMP_PREFIXES = ("com.kipi.", "io.askconsulting.")
-
-
+# Jobs this machine's fleet owns whose plist has no template here, by the shared job_prefixes()
+# list plus the consulting jobs. com.chief.* sets the key in its own templates, per job.
 def clamped_job_findings(launch_agents=None, templates=None) -> list:
     """ONE finding naming every installed job with no ProcessType and no template (ASK-7444).
 
@@ -2186,7 +2183,7 @@ def clamped_job_findings(launch_agents=None, templates=None) -> list:
                          "That is UNKNOWN, not clean."}]
     clamped = []
     for path in sorted(agents.glob("*.plist")):
-        if not path.stem.startswith(_CLAMP_PREFIXES) or path.stem in known:
+        if not path.stem.startswith(job_prefixes() + ("io.askconsulting.",)) or path.stem in known:
             continue
         try:
             if "ProcessType" not in plist_pairs(path.read_bytes()):

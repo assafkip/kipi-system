@@ -171,13 +171,14 @@ check("an installed job without ProcessType is reported, and the key is named",
 
 # A job with no template is outside that compare; both disk-janitor jobs were.
 _t, _a = _dirs({"com.kipi.dispatch": _old, "com.kipi.handmade": _old,
-                "com.kipi.typed": dict(_old, ProcessType="Background"), "com.google.updater": _old})
+                "com.kipi.typed": dict(_old, ProcessType="Background"), "com.google.updater": _old,
+                "com.ask.handmade": _old})
 (_a / "com.kipi.broken.plist").write_bytes(b"\xff\xfe not a plist")
 _found = fh.clamped_job_findings(launch_agents=_a, templates=_t.glob("*.plist"))
 check("template-less jobs are ONE finding", [f["subject"] for f in _found], ["jobs-without-process-type"])
 _names = [l for l in _found[0]["body"].splitlines() if l.startswith("- ")] if _found else []
 check("it names the hand-made job and the unreadable one, not the templated, typed or foreign ones",
-      _names, ["- `com.kipi.broken (plist unreadable, so not checked)`", "- `com.kipi.handmade`"])
+      _names, ["- `com.ask.handmade`", "- `com.kipi.broken (plist unreadable, so not checked)`", "- `com.kipi.handmade`"])
 check("no throttled job, no finding", fh.clamped_job_findings(
     launch_agents=_dirs({"com.kipi.dispatch": BASE})[1], templates=[Path("com.kipi.x.plist")]), [])
 _blind = fh.clamped_job_findings(launch_agents=_a, templates=[])
