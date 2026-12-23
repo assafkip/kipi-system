@@ -10,9 +10,7 @@ Holds memory note clear-disk-routine (founder 2026-11-19, "clear space on the
 disk. we have done this a million times"): the janitor and its floor job are that
 routine, run by code instead of by hand (ASK-7149).
 """
-import base64
 import contextlib
-import hashlib
 import io
 import json
 import os
@@ -1528,11 +1526,13 @@ class LockedAndGitLeftovers(unittest.TestCase):
         self.run_low(ahead_h=25)
         self.assertFalse(os.path.exists(d))
 
-    def saved(self):
-        """{member name: bytes} of every salvage tar in the sandbox home."""
+    def saved(self, folder=""):
+        """{member name: bytes} of the salvage tars in the sandbox home (of `folder`)."""
         out = {}
         store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
         for n in os.listdir(store) if os.path.isdir(store) else []:
+            if os.path.basename(folder) not in n:
+                continue
             with tarfile.open(os.path.join(store, n)) as tf:
                 for m in tf.getmembers():
                     if m.isfile():
@@ -1634,12 +1634,14 @@ class LockedAndGitLeftovers(unittest.TestCase):
             git("push", "-q", hub, "HEAD:refs/heads/main", cwd=self.e.repo)
             fleet = os.path.join(self.e.home, "projects", "fleet")
             git("clone", "-q", "-b", "main", hub, fleet)
-            git("remote", "set-url", "origin", "https://git.example.invalid/o/r.git", cwd=fleet)
+            git("remote", "set-url", "origin", "https://github.com/o/r.git", cwd=fleet)
         git("clone", "-q", "--no-local", "-b", "main", hub, where)
         git("repack", "-adq", cwd=where)
         return where
 
-    def test_a_pushed_clone_with_a_pack_over_the_save_limit_goes(self):
+    def test_a_pushed_clone_over_the_save_limit_stays_and_is_named(self):
+        # A pack is saved, whatever a remote has. Two reviews found a way to lose one
+        # that was called held.
         for parent, name, rule in ((self.oc, "bigpush", "opencode-tmp"),
                                    (self.e.T, "tmpbigpush1", "tmp-mkdtemp"),
                                    (self.e.T, "tmp.BigPush123", "tmp-mktemp-shell")):
@@ -1647,120 +1649,48 @@ class LockedAndGitLeftovers(unittest.TestCase):
                 d = self.pushed_clone(os.path.join(parent, name))
                 age(d, 8 * 24)
                 s = self.run_limit(rule)
-                self.assertFalse(os.path.exists(d), s)
+                self.assertTrue(os.path.exists(d))
+                self.assertEqual(s["rules"][rule], {"skip-too-large-to-save": 1})
+                self.assertIn(d, " ".join(s["unsaved"]))
 
-    def test_a_pack_with_one_unpushed_commit_is_not_held(self):
-        d = self.pushed_clone(os.path.join(self.e.T, "tmpbigmine1"))
+    def test_a_pack_is_saved_when_a_fleet_repo_borrowed_it_and_then_got_a_github_url(self):
+        d = self.pushed_clone(os.path.join(self.e.T, "tmplender01"))
         with open(os.path.join(d, "mine.txt"), "w") as fh:
             fh.write("only here")
         git("add", "-A", cwd=d)
         git("commit", "-qm", "mine", cwd=d)
-        git("repack", "-adq", cwd=d)
-        age(d, 30)
-        s = self.run_limit("tmp-mkdtemp")
-        self.assertTrue(os.path.exists(d))
-        self.assertEqual(s["rules"]["tmp-mkdtemp"], {"skip-too-large-to-save": 1})
-
-    def test_a_pack_that_is_not_what_its_index_says_is_not_held(self):
-        d = self.pushed_clone(os.path.join(self.e.T, "tmpbigbad01"))
-        packs = os.path.join(d, ".git", "objects", "pack")
-        pack = [os.path.join(packs, n) for n in os.listdir(packs) if n.endswith(".pack")][0]
-        os.chmod(pack, 0o600)
-        with open(pack, "r+b") as fh:
-            fh.seek(-40, 2)
-            fh.write(b"other data")
-        age(d, 30)
-        self.run_limit("tmp-mkdtemp")
-        self.assertTrue(os.path.exists(d))
-
-    def pack_of(self, repo):
-        d = os.path.join(repo, ".git", "objects", "pack")
-        return os.path.join(d, [n for n in os.listdir(d) if n.endswith(".pack")][0])[:-len(".pack")]
-
-    def listing(self):
-        """{path: word} of the one save's list of names."""
-        text = self.saved()[".kipi-names.tsv"].decode()
-        return {json.loads(line.split("\t", 1)[1]): line.split("\t", 1)[0]
-                for line in text.splitlines()}
-
-    def test_a_borrowing_fleet_repo_does_not_make_a_pack_held(self):
-        # Its remote is the temp folder and its objects are the folder's own pack
-        # (review of 0facdaf60: the only copy went unsaved).
-        for borrow in (("-s",), ("--reference", None), ()):
-            with self.subTest(borrow=borrow):
-                d = self.pushed_clone(os.path.join(self.e.T, "tmplend%04d" % len(borrow)))
-                with open(os.path.join(d, "mine.txt"), "w") as fh:
-                    fh.write("only here %d" % len(borrow))
-                git("add", "-A", cwd=d)
-                git("commit", "-qm", "mine", cwd=d)
-                git("repack", "-adq", cwd=d)
-                git("clone", "-q", *[d if a is None else a for a in borrow], d,
-                    os.path.join(self.e.home, "projects", "app%d" % len(borrow)))
-                pack = os.path.relpath(self.pack_of(d), d) + ".pack"
-                age(d, 30)
-                self.run_limit("tmp-mkdtemp", limit=50 << 20)
-                self.assertFalse(os.path.exists(d))
-                self.assertIn(pack, self.saved())
-
-    def test_an_annotated_tag_is_named_with_its_text_and_the_clone_goes(self):
-        d = self.pushed_clone(os.path.join(self.e.T, "tmpwithtag1"))
         git("tag", "-a", "v1", "-m", "my words", cwd=d)
-        tag = git("rev-parse", "v1", cwd=d)
         git("repack", "-adq", cwd=d)
-        self.assertTrue(os.path.getsize(self.pack_of(d) + ".pack") > 100000)
+        packs = os.path.join(d, ".git", "objects", "pack")
+        want = {}
+        for n in os.listdir(packs):
+            with open(os.path.join(packs, n), "rb") as fh:
+                want[".git/objects/pack/" + n] = fh.read()
+        self.assertTrue(any(n.endswith(".pack") for n in want))
+        app = os.path.join(self.e.home, "projects", "app")
+        git("clone", "-q", "-s", d, app)
+        git("remote", "set-url", "origin", "https://github.com/o/app.git", cwd=app)
         age(d, 30)
-        self.run_limit("tmp-mkdtemp")
+        self.run_limit("tmp-mkdtemp", limit=50 << 20)
         self.assertFalse(os.path.exists(d))
-        word = self.listing()[".git/objects/%s/%s" % (tag[:2], tag[2:])]
-        text = base64.b64decode(word[len("tag:"):])
-        self.assertIn(b"my words", text)
-        r = subprocess.run(["git", "hash-object", "-t", "tag", "--literally", "--stdin"],
-                           input=text, capture_output=True, cwd=self.e.repo)
-        self.assertEqual(r.stdout.decode().strip(), tag)
+        saved = self.saved()
+        self.assertEqual({n: saved.get(n) for n in want}, want)
 
-    def test_what_only_looks_like_a_pack_file_is_saved(self):
-        d = self.pushed_clone(os.path.join(self.e.T, "tmplookslik"))
-        stem = self.pack_of(d)
-        for end in (".rev", ".idx\n"):
-            if os.path.exists(stem + end):
-                os.chmod(stem + end, 0o600)
-            with open(stem + end, "w") as fh:
-                fh.write("mine")
-        age(d, 30)
-        self.run_limit("tmp-mkdtemp")
-        self.assertFalse(os.path.exists(d))
-        rel = os.path.relpath(stem, d)
-        self.assertIn(rel + ".rev", self.saved())
-        self.assertIn(rel + ".idx\n", self.saved())
-        self.assertNotIn(rel + ".pack", self.saved())
-
-    def test_an_index_that_leaves_out_an_object_does_not_hold_the_pack(self):
-        d = self.pushed_clone(os.path.join(self.e.T, "tmpshortidx"))
-        with open(self.pack_of(d) + ".idx", "rb") as fh:
-            pushed = fh.read()
-        with open(os.path.join(d, "mine.txt"), "w") as fh:
-            fh.write("only here")
-        git("add", "-A", cwd=d)
-        git("commit", "-qm", "mine", cwd=d)
-        git("repack", "-adq", cwd=d)
-        stem = self.pack_of(d)
-        with open(stem + ".pack", "rb") as fh:
-            body = pushed[:-40] + fh.read()[-20:]     # the old list, for the new pack
-        os.chmod(stem + ".idx", 0o600)
-        with open(stem + ".idx", "wb") as fh:
-            fh.write(body + hashlib.sha1(body).digest())
-        age(d, 30)
-        self.run_limit("tmp-mkdtemp")
-        self.assertTrue(os.path.exists(d))
-
-    def test_a_fifo_with_a_pack_name_does_not_hang_the_run(self):
-        d = self.pushed_clone(os.path.join(self.e.T, "tmpfifopack"))
-        stem = self.pack_of(d)
-        os.unlink(stem + ".pack")
-        os.mkfifo(stem + ".pack")
-        age(d, 30)
-        rc, _ = self.run_low(ahead_h=30, argv=("--apply", "--rules", "tmp-mkdtemp"))
-        self.assertEqual(rc, 0)
+    def test_the_shell_rule_saves_what_git_was_told_not_to_see_in_a_worktree(self):
+        # git status says clean, so the gate passes it. It went with no save.
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag=flag):
+                d = self.e.snapshot("tmp.Hidden" + flag.strip("-")[:4], hours=0)
+                git("update-index", flag, "a.txt", cwd=os.path.join(d, "wt"))
+                for rel, text in (("wt/a.txt", flag), ("beside.txt", "beside " + flag)):
+                    with open(os.path.join(d, rel), "w") as fh:
+                        fh.write(text)
+                age(d, 8 * 24)
+                self.run_low(argv=("--apply",))
+                self.assertFalse(os.path.exists(d))
+                saved = self.saved(d)
+                self.assertEqual((saved["wt/a.txt"], saved["beside.txt"]),
+                                 (flag.encode(), b"beside " + flag.encode()))
 
     def contents(self, path):
         """The "contents" lines for `path`, and whether each came before its delete."""

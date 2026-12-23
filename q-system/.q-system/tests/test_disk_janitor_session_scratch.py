@@ -59,7 +59,7 @@ def git_cmd(*args, cwd):
                    cwd=cwd, check=True, capture_output=True)
 
 
-OFF_MACHINE = "https://git.example.invalid/o/r.git"      # never contacted
+ON_GITHUB = "https://github.com/o/r.git"      # never contacted
 
 
 def make_fleet(home, files):
@@ -75,7 +75,7 @@ def make_fleet(home, files):
             fh.write(data)
     git_cmd("add", "-A", cwd=repo)
     git_cmd("commit", "-qm", "c", cwd=repo)
-    git_cmd("remote", "add", "origin", OFF_MACHINE, cwd=repo)
+    git_cmd("remote", "add", "origin", ON_GITHUB, cwd=repo)
     git_cmd("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
     return repo
 
@@ -634,7 +634,7 @@ class OrphansByRecord(unittest.TestCase):
         real_save_and_delete = module.save_and_delete
         corrupted = {"done": False}
 
-        def corrupt_then_save(ctx, rule, top, seen, save, names=None):
+        def corrupt_then_save(ctx, rule, top, seen, save, names=None, **kw):
             if not corrupted["done"]:
                 corrupted["done"] = True
                 self.assertEqual(save, {})
@@ -645,7 +645,7 @@ class OrphansByRecord(unittest.TestCase):
                     fh.write(b"x" * len(data))
                     fh.truncate()
                 os.utime(tar, ns=(st.st_atime_ns, st.st_mtime_ns))
-            return real_save_and_delete(ctx, rule, top, seen, save, names)
+            return real_save_and_delete(ctx, rule, top, seen, save, names, **kw)
 
         with mock.patch.dict(os.environ, janitor_env(self.e)):
             ctx = module.Ctx("apply", [rule])
@@ -728,7 +728,7 @@ class SharedTemp(unittest.TestCase):
             fh.write("in git")
         for args in (["init", "-q"], ["add", "."],
                      ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"],
-                     ["remote", "add", "origin", OFF_MACHINE],
+                     ["remote", "add", "origin", ON_GITHUB],
                      ["update-ref", "refs/remotes/origin/main", "HEAD"]):
             subprocess.run(["git", *args], cwd=self.projects, check=True)
 
@@ -1009,7 +1009,8 @@ class SharedTemp(unittest.TestCase):
         self.assertNotIn(os.path.relpath(cases["unchanged"][1], d), store)
         self.assertIn(os.path.relpath(cases["unchanged"][0], d), store)
 
-    def test_a_hash_based_pyc_with_a_nonempty_source_is_rebuilt(self):
+    def test_a_hash_based_pyc_is_saved(self):
+        # Its header names a hash of the source, and nothing here checks that hash.
         d = os.path.join(self.e.systmp, "ask7790-pyc-hash")
         cache = os.path.join(d, "pkg", "__pycache__")
         os.makedirs(cache)
@@ -1019,25 +1020,8 @@ class SharedTemp(unittest.TestCase):
         with open(os.path.join(cache, "mod.cpython-39.pyc"), "wb") as fh:
             fh.write(header + b"bytecode")
         self.assertTrue(self.gone(d))
-        self.assertNotIn("pkg/__pycache__/mod.cpython-39.pyc", read_salvage(self.e.home))
-
-    def test_a_pyc_whose_source_was_emptied_later_is_saved(self):
-        d = os.path.join(self.e.systmp, "ask7790-pyc-emptied")
-        cache = os.path.join(d, "pkg", "__pycache__")
-        os.makedirs(cache)
-        source = os.path.join(d, "pkg", "mod.py")
-        with open(source, "wb") as fh:
-            fh.write(b"source")
-        header = b"\x00" * 4 + (1).to_bytes(4, "little") + b"\x00" * 8
-        pyc = os.path.join(cache, "mod.cpython-39.pyc")
-        with open(pyc, "wb") as fh:
-            fh.write(header + b"bytecode")
-        with open(source, "wb"):
-            pass
-        self.assertTrue(self.gone(d))
-        store = read_salvage(self.e.home)
-        self.assertEqual(store["pkg/mod.py"], b"")
-        self.assertEqual(store["pkg/__pycache__/mod.cpython-39.pyc"], header + b"bytecode")
+        self.assertEqual(read_salvage(self.e.home)["pkg/__pycache__/mod.cpython-39.pyc"],
+                         header + b"bytecode")
 
     def test_a_text_file_named_like_a_pyc_is_saved(self):
         d = os.path.join(self.e.systmp, "ask7790-pyc-notes")
@@ -1411,15 +1395,19 @@ class ProofRuns(unittest.TestCase):
         def no_room(*args, **kwargs):
             raise OSError(errno.ENOSPC, "No space left on device")
 
-        for case in ("not a folder", "no room"):
+        for case in ("not a folder", "no room", "no permission"):
             with self.subTest(case=case):
                 if case == "not a folder":
                     with open(store, "w") as fh:
                         fh.write("x")
                     ctx_mgr = contextlib.nullcontext()
-                else:
+                elif case == "no room":
                     os.unlink(store)
                     ctx_mgr = mock.patch.object(module.tarfile, "open", no_room)
+                else:
+                    os.chmod(store, 0o500)
+                    self.addCleanup(os.chmod, store, 0o700)
+                    ctx_mgr = contextlib.nullcontext()
                 before = log_text(self.e.home).count('"save-store"')
                 with ctx_mgr:
                     rc, out = self.main(module)
@@ -1431,6 +1419,7 @@ class ProofRuns(unittest.TestCase):
                 self.assertTrue(s["save_store_down"])
                 self.assertEqual(s["unsaved"], [])
                 self.assertEqual(log_text(self.e.home).count('"save-store"'), before + 1)
+        os.chmod(store, 0o700)
         rc, out = self.main(module)             # the end: the store is there again
         self.assertEqual(rc, 0, out)
         self.assertIsNone(json.loads(out)["save_store_down"])
@@ -1607,19 +1596,23 @@ class ProofRuns(unittest.TestCase):
         with open(new, "rb") as fh:
             self.assertEqual(fh.read(), b"new")
 
-    def test_only_a_remote_on_another_machine_holds_anything(self):
+    def test_only_a_remote_on_github_holds_anything(self):
         # The refs are the same in each case. Only the address differs.
-        module = _load("janitor_off_machine", SCRIPT)
+        module = _load("janitor_on_github", SCRIPT)
         fleet = make_fleet(self.e.home, {"base.txt": b"base"})
         blob = hashlib.sha1(b"blob 4\0base").digest()
+        short = socket.gethostname().split(".")[0]
         for url, held in (
-                (OFF_MACHINE, True), ("git@git.example.invalid:o/r.git", True),
-                ("ssh://git@git.example.invalid:22/o/r.git", True), ("work:o/r.git", False),
-                (fleet, False), ("../fleet", False), ("file://" + fleet, False),
-                ("http://localhost:3000/r.git", False), ("https://u:p@127.0.0.1/r.git", False),
-                ("ssh://git@[::1]/r.git", False), ("git@localhost:r.git", False),
-                ("http://box.localhost/r.git", False), ("ext::cat r", False),
-                (socket.gethostname() + ":r.git", False)):
+                (ON_GITHUB, True), ("git@github.com:o/r.git", True), ("github.com:o/r.git", True),
+                ("https://u:p@GitHub.com/o/r.git", True),
+                ("ssh://git@github.com:22/o/r.git", True), ("work:o/r.git", False),
+                (fleet, False), ("../fleet", False), ("github.com/r", False),
+                ("/srv/github.com:o/r", False), ("file://" + fleet, False),
+                ("file://github.com/r", False), ("https://github.com.example/o/r.git", False),
+                ("https://box/github.com/r.git", False), ("https://box@evil/github.com:o/r", False),
+                ("http://localhost:3000/r.git", False), ("ssh://git@[::1]/r.git", False),
+                ("http://0/r.git", False), ("ext::cat github.com:r", False),
+                (short + ":r.git", False), ("ssh://git@%s/r.git" % short.lower(), False)):
             with self.subTest(url=url):
                 git_cmd("remote", "set-url", "origin", url, cwd=fleet)
                 git_cmd("config", "url.%s/.insteadOf" % self.e.home, "work:", cwd=fleet)
@@ -1636,20 +1629,6 @@ class ProofRuns(unittest.TestCase):
         self.assertIn(blob, module.held_objects(fake_ctx(self.e.home)))
         git_cmd("config", "--remove-section", "remote.origin", cwd=fleet)
         self.assertNotIn(blob, module.held_objects(fake_ctx(self.e.home)))
-
-    def test_a_tag_with_no_tar_to_carry_its_text_keeps_the_folder(self):
-        d = self.folder("ask7790-tag-only", {"objects/pack/pack-aa.pack": b"p",
-                                             "objects/pack/pack-aa.idx": b"i"})
-        module = _load("janitor_tag_only", SCRIPT)
-        ctx = fake_ctx(self.e.home)
-        ctx.held_ids = set()
-        with mock.patch.object(module, "_held_pack", lambda stem, held: {b"\x01" * 20: b"words"}):
-            with self.assertRaises(module.Kept) as caught:
-                module.prove_named(ctx, d)
-        self.assertEqual(caught.exception.tag, "skip-unsaved")
-        with mock.patch.object(module, "_held_pack", lambda stem, held: {}):
-            _seen, save, names = module.prove_named(ctx, d)
-        self.assertEqual((save, set(names.values())), ({}, {"pack"}))
 
     def test_a_folder_that_is_all_held_logs_its_contents_and_a_saved_one_does_not(self):
         make_fleet(self.e.home, {"held.txt": b"held words"})
@@ -1943,8 +1922,8 @@ class ProofRuns(unittest.TestCase):
         real_entries = module.entries
         touched = []
 
-        def entries_then_touch(top, ctx_arg):
-            now = real_entries(top, ctx_arg)
+        def entries_then_touch(top, ctx_arg, **kw):
+            now = real_entries(top, ctx_arg, **kw)
             if top == d and not touched:
                 touched.append(True)
                 st = os.lstat(a)

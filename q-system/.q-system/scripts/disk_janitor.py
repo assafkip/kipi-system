@@ -98,7 +98,6 @@ OpenCode VACUUM), the OpenCode db is read under JANITOR_HOME (ASK-7844), JANITOR
 or null for an unreadable process table), JANITOR_APPS (where installed apps live). Tests: test_disk_janitor_reclaim.py. JANITOR_NO_UV=1 skips `uv cache prune` (tests set it).
 """
 import argparse
-import base64
 import errno
 import fcntl
 import fnmatch
@@ -106,16 +105,13 @@ import hashlib
 import io
 import json
 import os
-import platform
 import re
 import shutil
-import socket
 import sqlite3
 import stat
 import subprocess
 import sys
 import tarfile
-import tempfile
 import time
 import uuid
 from typing import Dict, List, Optional
@@ -955,15 +951,10 @@ def is_git_here(dirs, files):
             or ("HEAD" in files and "objects" in dirs and "refs" in dirs))
 
 
-def git_place(path, vouched=False):
+def git_place(path):
     """Where `path` holds git, relative to it, or None. A folder that cannot be
-    listed is not an answer here: unlock_unless_git() opens it and asks again.
-
-    vouched=True leaves out a linked worktree at the top or one level down:
-    mktemp_shell_gate has asked git about those and found nothing to lose."""
+    listed is not an answer here: unlock_unless_git() opens it and asks again."""
     for root, dirs, files in os.walk(path, followlinks=False):
-        if vouched and ".git" in files and path in (root, os.path.dirname(root)):
-            continue
         if is_git_here(dirs, files):
             return os.path.relpath(root, path)
     return None
@@ -1070,6 +1061,12 @@ def _locked_against_deletion(st):
     return bool(getattr(st, "st_flags", 0) & _LOCK_FLAGS)
 
 
+# own_tree for tmp-mktemp-shell: mktemp_shell_gate asked git about the HEAD commit of a
+# linked worktree at the top or one level down. The files are proven here, because git
+# says "clean" of a file its index is told to skip.
+ONE_DOWN = "one-down"
+
+
 def entries(top, ctx, own_tree=False):
     """{relative path: lstat} for every non-folder under top, links not followed.
 
@@ -1077,7 +1074,8 @@ def entries(top, ctx, own_tree=False):
     locked against deletion or on another volume. A .git FILE whose git dir
     lives outside top is a linked worktree, and worktree-reaper.py owns that
     decision, except when own_tree=True and it is directly in top: that is the
-    caller's own linked tree. Any deeper .git file is still a stop.
+    caller's own linked tree. own_tree=ONE_DOWN also takes one in a folder directly
+    in top. Any deeper .git file is still a stop.
     """
     found = {}
     walk_errors = []
@@ -1117,7 +1115,8 @@ def entries(top, ctx, own_tree=False):
                 if target is not None and os.path.exists(target):
                     real = os.path.realpath(target)
                     outside = real != real_top and not real.startswith(real_top + os.sep)
-                    own = own_tree and os.path.realpath(root) == real_top
+                    own = own_tree and (root == top or (own_tree == ONE_DOWN
+                                                        and os.path.dirname(root) == top))
                     if outside and not own:
                         why = "holds a worktree whose git dir is outside at %s" % rel
                         ctx.kept_git.append("%s: %s" % (top, why))
@@ -1178,35 +1177,17 @@ def _fleet_repos(ctx):
     return ctx.fleet_repos
 
 
-LOCAL_HOSTS = ("localhost", "localhost.localdomain", "ip6-localhost", "::1", "0.0.0.0", "::", "")
+GITHUB_URL = re.compile(r"(?:https|ssh)://(?:[^@/]*@)?github\.com(?::[0-9]+)?/"
+                        r"|(?:[^@/:]*@)?github\.com:", re.I)
 
 
-def off_this_machine(url):
-    """True only for an address of another machine: scheme://host/... or host:path.
+def _github_remotes(repo):
+    """The remotes of `repo` that are on GitHub, or None when git cannot list them.
 
-    A path, file:// or a localhost address is not another place. A repo cloned from a
-    temp folder has that folder as its remote, so the folder's own commits counted as
-    held, and with `clone -s` they went with it (ASK-7790 review of 0facdaf60)."""
-    url = url.strip()
-    m = re.match(r"^(https?|ssh|git|git\+ssh|ssh\+git)://(?:[^@/]*@)?(\[[^\]]*\]|[^:/]*)", url, re.I)
-    if m:
-        host = m.group(2)
-    elif "://" in url or "::" in url.split("/", 1)[0]:
-        return False                    # file://, a helper such as ext::, or unknown
-    else:
-        m = re.match(r"^(?:[^@/:]*@)?([^/:]+):", url)      # host:path; a path has no colon first
-        if not m:
-            return False
-        host = m.group(1)
-    host = host.strip("[]").lower().rstrip(".")
-    return not (host in LOCAL_HOSTS or host.startswith("127.") or host.endswith(".localhost")
-                or host in (socket.gethostname().lower(), platform.node().lower()))
-
-
-def _off_machine_remotes(repo):
-    """The remotes of `repo` that are on another machine. git resolves the url, so an
-    insteadOf rewrite is seen. A name git did not resolve is left out. None when git
-    cannot list them."""
+    One place that counts, not a list of addresses that do not: this machine has more
+    names than a list can hold. Every fleet remote was on GitHub on 2026-12-23, and
+    what any other remote holds is saved. git resolves the url, so an insteadOf
+    rewrite is seen."""
     out, rc = _git_out(repo, "remote")
     if rc != 0:
         return None
@@ -1216,26 +1197,25 @@ def _off_machine_remotes(repo):
         # refs/remotes/a/* also matches the refs of a remote named a/b.
         if not any(n.startswith(name + "/") for n in known):
             url, rc = _git_out(repo, "ls-remote", "--get-url", name)
-            if rc == 0 and off_this_machine(url):
+            if rc == 0 and GITHUB_URL.match(url.strip()):
                 names.append(name)
     return names
 
 
 def held_objects(ctx):
-    """Once per run: the ids reachable from what another machine's remotes hold, over
-    every fleet repo.
+    """Once per run: the ids reachable from refs/remotes/<name>/* of the GitHub remotes
+    of every fleet repo.
 
-    Only refs/remotes/<name>/* of a remote that off_this_machine() accepts. A repo
-    whose git call fails or times out adds nothing and gets a note in the log, so its
-    files count as not held. The test is reachability from a remote ref, not "git has
-    the object".
+    A repo whose git call fails or times out adds nothing and gets a note in the log,
+    so its files count as not held. The test is reachability from a remote ref, not
+    "git has the object".
     """
     if ctx.held_ids is not None:
         return ctx.held_ids
     held = set()
     for repo in _fleet_repos(ctx):
         why = None
-        remotes = _off_machine_remotes(repo)
+        remotes = _github_remotes(repo)
         if remotes is None:
             ctx.log("held-objects", repo, "note", reason="%s: git cannot list its remotes" % repo)
         if not remotes:
@@ -1271,8 +1251,9 @@ def held_objects(ctx):
 def rebuilt(rel, seen, top):
     """True for a __pycache__ .pyc whose header still matches its source.
 
-    The header's timestamp and size words must equal the source, or a hash-based
-    pyc's source must not be empty. A short or unreadable pyc is saved.
+    The header's timestamp and size words must equal the source. A hash-based pyc
+    (flags not 0) is saved: nothing here checks its hash. A short or unreadable pyc
+    is saved.
     """
     parts = rel.split(os.sep)
     if len(parts) < 2 or parts[-2] != "__pycache__" or not parts[-1].endswith(".pyc"):
@@ -1288,74 +1269,12 @@ def rebuilt(rel, seen, top):
         return False
     if len(header) < 16 or not stat.S_ISREG(st.st_mode):
         return False
-    flags = int.from_bytes(header[4:8], "little")
-    if flags & 1:
-        return st.st_size > 0
-    if flags != 0:
+    if header[4:8] != b"\0\0\0\0":
         return False
     mtime = int.from_bytes(header[8:12], "little")
     size = int.from_bytes(header[12:16], "little")
     return (mtime == (int(st.st_mtime) & 0xffffffff)
             and size == (st.st_size & 0xffffffff))
-
-
-TAG_MAX_BYTES = 64 * 1024
-
-
-def _unheld_tags(pack, ids):
-    """{id: raw text} when every id in `ids` is an annotated tag in the repo that owns
-    `pack`, else None. No ref says which tags a remote has, so a tag of a pushed clone
-    is never held, and one kept the whole pack."""
-    repo = os.path.dirname(os.path.dirname(os.path.dirname(pack)))
-    ask = b"".join(i.hex().encode() + b"\n" for i in ids)
-    r = subprocess.run(["git", "--no-replace-objects", "--git-dir", repo, "cat-file", "--batch"],
-                       input=ask, capture_output=True, timeout=120)
-    out, tags = io.BytesIO(r.stdout), {}
-    for i in ids:
-        head = out.readline().split()
-        if len(head) != 3 or head[0] != i.hex().encode():
-            return None
-        size = int(head[2])
-        text = out.read(size)
-        out.read(1)
-        # The hash is over "tag <size>", so an object of another type fails it too.
-        if size > TAG_MAX_BYTES or hashlib.sha1(b"tag %d\0" % size + text).digest() != i:
-            return None
-        tags[i] = text
-    return tags
-
-
-def _held_pack(stem, held):
-    """None, or {tag id: text} when a remote holds every other object of the pack at
-    `stem` (no extension).
-
-    A pack is never a blob on a remote, so a clean pushed clone with a pack over the
-    save limit stayed for good (ASK-7790). git makes the index again from the pack and
-    it must be the same bytes: the index is what says which objects are in there."""
-    try:
-        with open(stem + ".idx", "rb") as fh:
-            index = fh.read()
-        r = subprocess.run(["git", "show-index"], input=index, capture_output=True, timeout=120)
-        ids = [bytes.fromhex(line.split()[1].decode()) for line in r.stdout.splitlines()]
-        if r.returncode != 0 or not ids:
-            return None
-        left = [i for i in ids if i not in held]
-        tags = _unheld_tags(stem, left) if left else {}
-        if tags is None:
-            return None
-        with tempfile.TemporaryDirectory(prefix="janitor-idx-") as d:
-            again = os.path.join(d, "again.idx")
-            r = subprocess.run(["git", "index-pack", "-o", again, stem + ".pack"], cwd=d,
-                               capture_output=True, timeout=300)
-            if r.returncode != 0:
-                return None
-            with open(again, "rb") as fh:
-                return tags if fh.read() == index else None
-    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
-        return None
-
-
-PACK_FILE_RE = re.compile(r"(.*(?:^|/)objects)/pack/pack-[0-9a-f]+\.(?:pack|idx)", re.S)
 
 
 def prove(ctx, top, own_tree=False):
@@ -1380,10 +1299,9 @@ def prove_named(ctx, top, own_tree=False, archived=()):
     archived: it keeps the whole folder. As soon as the running save size passes
     SAVE_MAX_BYTES the whole folder stays: one save may not fill the disk it is
     meant to free. names holds a 40 hex content id for a held or archived entry,
-    "rebuilt" for a .pyc, "socket" for a socket, and "pack" for a file of a git
-    pack whose every object a remote holds: git fetch brings those back. An
-    annotated tag of such a pack is named at the path of its loose object, as
-    "tag:" and its text in base64.
+    "rebuilt" for a .pyc, and "socket" for a socket. A git pack is a file like any
+    other, so it is saved: a rule that called one "held" lost the only copy in two
+    reviews (rca-janitor-held-elsewhere-2026-12-23).
 
     With own_tree=True the proof answers for the files on disk only. It does not
     answer for the index, for a detached HEAD commit, or for what the tree's own
@@ -1395,23 +1313,9 @@ def prove_named(ctx, top, own_tree=False, archived=()):
     archived = set(archived or ())
     save = {}
     names = {}
-    packs = {}
     size = 0
     for rel in sorted(seen):
         st = seen[rel]
-        pack = PACK_FILE_RE.fullmatch(rel)
-        stem = rel.rsplit(".", 1)[0]
-        # Both must be real files: open() on a fifo waits for ever.
-        if pack and all(stem + e in seen and stat.S_ISREG(seen[stem + e].st_mode)
-                        for e in (".pack", ".idx")):
-            if stem not in packs:
-                packs[stem] = _held_pack(os.path.join(top, stem), held)
-                for i, text in (packs[stem] or {}).items():
-                    names["%s/%s/%s" % (pack.group(1), i.hex()[:2], i.hex()[2:])] = (
-                        "tag:" + base64.b64encode(text).decode())
-            if packs[stem] is not None:
-                names[rel] = "pack"
-                continue
         if rebuilt(rel, seen, top):
             names[rel] = "rebuilt"
             continue
@@ -1436,9 +1340,6 @@ def prove_named(ctx, top, own_tree=False, archived=()):
                        "%d files no remote holds, %.1f MB, over the %g MB a save may take"
                        % (len(save), size / (1024.0 * 1024.0),
                           SAVE_MAX_BYTES / (1024.0 * 1024.0)))
-    if not save and any(w.startswith("tag:") for w in names.values()):
-        # Only a tar carries the names, and with nothing to save there is no tar.
-        raise Kept("skip-unsaved", "holds a tag no remote is known to have")
     return seen, save, names
 
 
@@ -1621,8 +1522,10 @@ def _write_new_tar(top, save, final, listing_name=None, listing_data=b""):
             os.unlink(part)
         except OSError:
             pass
-        full = getattr(e, "errno", None) in (errno.ENOSPC, errno.EDQUOT, errno.EROFS)
-        raise Kept("skip-store-down" if full else "skip-unsaved",
+        # part itself, so a store with no write permission, or no room in it.
+        down = (getattr(e, "filename", None) == part
+                or getattr(e, "errno", None) in (errno.ENOSPC, errno.EDQUOT, errno.EROFS))
+        raise Kept("skip-store-down" if down else "skip-unsaved",
                    "cannot write salvage tar %s: %s" % (final, e))
 
 
@@ -1665,7 +1568,7 @@ def save_proven(ctx, top, seen, save, prefix="scratch", names=None):
 
 def check_unchanged(ctx, top, seen, own_tree=False):
     """Raise Kept skip-changed if any entry is not exactly what was proven."""
-    now = entries(top, ctx) if not own_tree else entries(top, ctx, own_tree=True)
+    now = entries(top, ctx, own_tree=own_tree)
     if set(now) != set(seen) or any(not _same_entry(seen[rel], now[rel]) for rel in seen):
         raise Kept("skip-changed", "the folder changed after it was proven")
 
@@ -1722,7 +1625,7 @@ def delete_proven(top, seen):
             raise
 
 
-def save_and_delete(ctx, rule, top, seen, save, names=None):
+def save_and_delete(ctx, rule, top, seen, save, names=None, own_tree=False):
     """The janitor's order: save, log, gate again, prove unchanged, delete."""
     final = save_proven(ctx, top, seen, save, names=names)
     if final is not None:
@@ -1755,7 +1658,7 @@ def save_and_delete(ctx, rule, top, seen, save, names=None):
             if cid not in fresh:
                 raise Kept("skip-unsaved",
                            "the reaper's archive no longer reads back: %s" % rel)
-    check_unchanged(ctx, top, seen)
+    check_unchanged(ctx, top, seen, own_tree=own_tree)
     delete_proven(top, seen)
 
 
@@ -2421,11 +2324,12 @@ def consider(ctx, rule, parent, path):
     # Asked after the unlock, so a repo in a folder that was shut is seen.
     prove_it = rule.proven
     if prove_it == PROVEN_IF_GIT:
-        prove_it = is_dir and git_place(path, vouched=bool(rule.wt_child)) is not None
+        prove_it = is_dir and git_place(path) is not None
     if prove_it:
         try:
             archived = rule.archived(ctx, path) if getattr(rule, "archived", None) else ()
-            seen, save, names = prove_named(ctx, path, archived=archived or ())
+            own_tree = ONE_DOWN if rule.wt_child else False
+            seen, save, names = prove_named(ctx, path, own_tree=own_tree, archived=archived or ())
         except Kept as kept:
             _log_kept(ctx, rule, path, kept)
             return "skip"
@@ -2467,7 +2371,7 @@ def consider(ctx, rule, parent, path):
 
     if is_dir and prove_it:
         try:
-            save_and_delete(ctx, rule, path, seen, save, names)
+            save_and_delete(ctx, rule, path, seen, save, names, own_tree=own_tree)
         except Kept as kept:
             _log_kept(ctx, rule, path, kept)
             return "skip"
