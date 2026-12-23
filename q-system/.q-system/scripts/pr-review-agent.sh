@@ -1989,6 +1989,8 @@ else
 fi
 _ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --diff-from "$PR_CONTEXT_DIR/pr.diff" --tree "$REVIEW_REPO" 2>>"$PR_CONTEXT_DIR/err")"
 [ -n "$_ROUTED" ] && CLAUDE_MODEL="$_ROUTED"
+# Read once and dropped, so a ladder or seat this run starts does not inherit it.
+REVIEW_SEAT="${KIPI_REVIEW_SEAT:-}"; unset KIPI_REVIEW_SEAT
 # REUSE THE VERDICT ON AN UNMOVED HEAD (ASK-6052). Set in the delta block above
 # only on the default path, so --full and --base never get here. A model call on
 # the sha this engine already reviewed returns the same code to the same model:
@@ -2004,7 +2006,7 @@ _ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude 
 # one writer of the gate, with the record's own provenance, as the cap block's
 # ASK-5605 reuse does.
 if [ -n "$SAME_HEAD_REC" ] && [ "$REPLAY" != "1" ]; then
-  _want_model="$CLAUDE_MODEL"; [ "$ENGINE" = "claude" ] || _want_model="$CODEX_MODEL"
+  _want_model="$CLAUDE_MODEL"; [ "$ENGINE" = "claude" ] || [ "$REVIEW_SEAT" = "claude" ] || _want_model="$CODEX_MODEL"
   _same_fields="$(python3 -c 'import json,sys
 try:
     d=json.load(open(sys.argv[1]))
@@ -2859,8 +2861,6 @@ echo "$(TS) running the $ENGINE reviewer (bounded at ${TIMEOUT_SECONDS}s)..."
 # so it never makes the Claude seat degraded. The Claude seat below is DEGRADED only
 # when at least one non-Claude link was really tried and failed.
 CHAIN_TRIED=0
-# Read once and dropped, so a ladder or seat this run starts does not inherit it.
-REVIEW_SEAT="${KIPI_REVIEW_SEAT:-}"; unset KIPI_REVIEW_SEAT
 # EVERY ENGINE WALKS IT, `--engine codex` included (PR #1278 round 1, major): that
 # path used to try the primary login once and drop straight to Opus, skipping the
 # second login and Kimi. Its own single-login arm below now runs only when no chain

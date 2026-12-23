@@ -12,7 +12,7 @@ Every cap in the loop ended in a page and a parked state that nothing read:
     review-redrive    one machine attempt per head, then a page, then nothing
 
 Both redrives skip a capout, the worker skips a ticket at 3 attempts, and
-wip_release only fires at 5 open sana/ PRs in one repo. Measured 2026-11-08: no
+wip_release then only fired at 5 open sana/ PRs in one repo (gone since 2026-12-23). Measured 2026-11-08: no
 target repo had more than 3, so every capped PR sat open with no mover
 (dead-end audit, ~/.config/kipi/handoffs/2026-11-08-dead-end-audit.md).
 

@@ -92,7 +92,7 @@ risk_kick_second_seat() {
     # Test seam: a stub replaces the start and runs in the foreground, once per sha.
     [ -f "$stamp" ] && { echo "  second seat already started for ${sha:0:12}"; return 0; }
     mkdir -p "$(dirname "$stamp")" && : > "$stamp"
-    KIPI_ROUTE_SEAT="$seat" $KIPI_RISK_SECOND_SEAT_KICK "$PR" "$sha" >/dev/null 2>&1 || true
+    KIPI_ROUTE_SEAT="$seat" KIPI_REVIEW_SEAT="$seat" $KIPI_RISK_SECOND_SEAT_KICK "$PR" "$sha" >/dev/null 2>&1 || true
     return 0
   fi
   # Never from a fixture world: a run whose HOME is not the account's home would

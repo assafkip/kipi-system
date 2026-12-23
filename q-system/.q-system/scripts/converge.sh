@@ -1547,7 +1547,7 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     STALL_PAGE="converge $ISSUE: stalled at '$VERDICT', no code change in round $ROUND"
     if [ "$GATE" = "40" ]; then
       STALL_LOG="STOP exit-5: round $ROUND changed no code, and PR #$PR is STILL approved at $REVIEWED_SHA with an unreviewed head of $SHA. Re-reviewing it is not working; not burning another round."
-      STALL_PAGE="converge $ISSUE: PR #$PR is '$VERDICT' at $REVIEWED_SHA but its head $SHA was never reviewed, and round $ROUND changed nothing - unreviewed code is sitting at the head. wip_release (linear-worker.sh) closes this PR and requeues the ticket at the WIP ceiling; ASK-3962 builds the exit below it"
+      STALL_PAGE="converge $ISSUE: PR #$PR is '$VERDICT' at $REVIEWED_SHA but its head $SHA was never reviewed, and round $ROUND changed nothing - unreviewed code is sitting at the head. The PR stays open: cap-ladder.py (com.kipi.cap-ladder, every 2h) takes the next step at the cap, and pr-owner.py takes it by age"
     fi
     say "$STALL_LOG"
     bash "$NOTIFY" "$STALL_PAGE" 2>/dev/null || true

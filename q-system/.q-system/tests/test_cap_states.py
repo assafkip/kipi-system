@@ -1708,6 +1708,10 @@ CASE_ENGINE=codex run_case ok credit fail
 [ ! -s "$WORK/codex.calls" ] && fail "control: the codex single-login arm did not run"
 [ ! -s "$WORK/claude.calls" ] || fail "control: a healthy Codex review also ran Claude"
 export KIPI_REVIEW_SEAT=claude
+# Same head, a clean Codex record on it: the seat still reads it, it is not re-posted.
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.reuse" 2>&1
+[ -s "$WORK/claude.calls" ] || fail "the seat re-posted the Codex record instead of reading: $(tail -5 "$WORK/out.reuse")"
 CASE_ENGINE=codex run_case ok credit fail
 unset KIPI_ROUTE_SEAT KIPI_REVIEW_SEAT
 [ -s "$WORK/claude.calls" ] || fail "route seat claude on engine codex never called the claude stub"
@@ -1776,17 +1780,16 @@ def test_rereview_worker_cap_waits_for_ladder_and_never_requeues():
     table = json.loads((RR_SCRIPTS.parent / "terminal-states.json").read_text())
     cap = table["wip_release"]["kinds"]["cap"]
     assert cap["exit"] == "wait", cap
-    assert cap.get("backstop") is False, cap
+    assert not cap.get("backstop"), cap
     assert "cap-ladder.py" in cap["consumer"] and "requeue" not in cap["consumer"].lower(), cap
     worker = (RR_SCRIPTS / "linear-worker.sh").read_text()
     rows = re.search(r"wip_exit_rows\(\) \{.*?\n\}", worker, re.S).group(0)
-    one = re.search(r"wip_exit_for\(\) \{.*?\n\}", worker, re.S).group(0)
     script = f'''set -uo pipefail
 WIP_EXITS_FILE="{RR_SCRIPTS.parent / 'terminal-states.json'}"
 {rows}
-{one}
-WIP_EXITS="$(wip_exit_rows)"
-wip_exit_for cap
+wip_exit_rows
 '''
     p = rr_run(["bash", "-c", script])
-    assert p.stdout.strip() == "wait 0", (p.stdout, p.stderr)
+    exits = dict(line.split("\t") for line in p.stdout.splitlines())
+    assert exits["cap"] == "wait", (p.stdout, p.stderr)
+    assert [k for k, v in exits.items() if v != "wait"] == ["ticket-closed"], exits

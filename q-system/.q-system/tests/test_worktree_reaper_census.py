@@ -179,6 +179,7 @@ def test_every_tree_git_lists_gets_a_line(env, capsys):
     lines = capsys.readouterr().out.splitlines()
     for wt, label in ((done, "removed"), (wip, "kept"), (pin, "pinned"), (vanished, "gone")):
         assert any(x.startswith(f"{label}: {real(wt)} (") for x in lines), (label, lines)
+    assert f"gone: {real(vanished)} ({mod.MISSING})" in lines, "no owner removed it in this run"
     assert any("pinned=1" in x and "unread_repos=0" in x for x in lines)
 
 
@@ -1175,6 +1176,62 @@ def test_a_tree_with_nothing_to_save_goes_under_the_floor(salv, monkeypatch):
     monkeypatch.setattr(mod, "free_gb", lambda *_a: 1.0)
     wt = salv.make("done", merged=True)
     assert _run(salv)["removed"] == [real(wt)]
+
+
+def _under_the_floor(salv, monkeypatch, free):
+    fb = _internal(salv)
+    salv.cfg["refuse_worktree_below_gb"] = 5
+    monkeypatch.setattr(mod, "free_gb", lambda *_a: free)
+    return fb
+
+
+def test_under_the_floor_a_tree_bigger_than_its_save_is_saved_and_goes(salv, monkeypatch):
+    # At 4.98 GB free every tree with work stayed, with 0.0 MB to write, so the cleanup
+    # could not end the shortage it was for (2026-12-23).
+    fb = _under_the_floor(salv, monkeypatch, 4.9)
+    wt = salv.make("done", merged=True)
+    (wt / "note.md").write_text("only here\n")
+    assert mod.run(salv.cfg, apply=False, now=LATER)["removed"] == [real(wt)], "a dry run says so"
+    assert _run(salv)["removed"] == [real(wt)]
+    with tarfile.open(_tars(fb)[0]) as tar:
+        assert tar.extractfile("note.md").read() == b"only here\n"
+
+
+@pytest.mark.parametrize("why", ["another disk", "a second name", "does not fit"])
+def test_under_the_floor_a_removal_that_gives_nothing_back_keeps_the_tree(salv, monkeypatch, why):
+    fb = _under_the_floor(salv, monkeypatch, 0.0001 if why == "does not fit" else 4.9)
+    wt = salv.make("done", merged=True)
+    (wt / "note.md").write_bytes(os.urandom(200_000))
+    true_stat = os.stat
+    if why == "another disk":
+        monkeypatch.setattr(mod, "_disk_of", lambda p: -1 if str(p) == str(fb) else true_stat(p).st_dev)
+    if why == "a second name":
+        os.link(wt / "note.md", salv.tmp / "second-name")
+    out = _run(salv)
+    assert wt.exists() and mod.NOWHERE in out["kept"][real(wt)] and list(fb.iterdir()) == []
+
+
+def test_a_save_that_removes_nothing_stops_at_the_floor(salv, monkeypatch, capsys):
+    # --salvage-only keeps its tree, so what the tree holds is not given back.
+    fb = _under_the_floor(salv, monkeypatch, 4.9)
+    wt = salv.make("lane")
+    (wt / "note.md").write_text("only here\n")
+    assert mod.salvage_only(str(wt), salv.cfg) == 1 and list(fb.iterdir()) == []
+    assert "5 GB floor" in capsys.readouterr().out
+
+
+def test_a_bundle_and_an_archive_count_together_against_the_floor(salv, monkeypatch):
+    # Each passed alone, both before the first write, and the two went under the floor.
+    fb = _under_the_floor(salv, monkeypatch, 5 + 3_000_000 / 2**30)
+    wt = salv.make("heavy")
+    (wt / "blob.bin").write_bytes(os.urandom(2_000_000))
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "big")
+    git(wt, "rm", "-q", "blob.bin")
+    git(wt, "commit", "-qm", "gone from the tree, still in its history")
+    (wt / "new.bin").write_bytes(os.urandom(2_000_000))
+    out = _run(salv)
+    assert wt.exists() and "5 GB floor" in out["kept"][real(wt)] and list(fb.iterdir()) == []
 
 
 def test_a_bundle_that_would_pass_the_floor_is_never_written(salv, monkeypatch):

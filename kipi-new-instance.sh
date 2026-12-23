@@ -145,13 +145,16 @@ fi
 # a new instance should start with its OWN canonical, not the skeleton's.
 echo "  Seeding $PREFIX/ from skeleton q-system/ (git archive)..."
 mkdir -p "$PREFIX"
-git -C "$SCRIPT_DIR" archive --format=tar HEAD -- q-system/ \
-  | tar -x --strip-components=1 -C "$PREFIX" \
+# Through a file: under pipefail a complete `git archive | tar` can read as failed (ASK-7854).
+SEED_TAR="$(mktemp)"
+git -C "$SCRIPT_DIR" archive --format=tar -o "$SEED_TAR" HEAD -- q-system/
+tar -x -f "$SEED_TAR" --strip-components=1 -C "$PREFIX" \
       --exclude='q-system/my-project/*' \
       --exclude='q-system/canonical/*' \
       --exclude='q-system/memory/*' \
       --exclude='q-system/output/*' \
       --exclude='q-system/.q-system/agent-pipeline/bus/*'
+rm -- "$SEED_TAR"
 echo "  Skeleton q-system content seeded"
 
 # Create instance CLAUDE.md

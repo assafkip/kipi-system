@@ -77,7 +77,7 @@ def world(td: str) -> Path:
                                "d=os.path.dirname(__file__)\n"
                                "open(os.path.join(d,'calls.jsonl'),'a').write(json.dumps(sys.argv[1:])+'\\n')\n"
                                "f=os.path.join(d,'gh.fail')\n"
-                               "sys.argv[1]=='reviewer' and open(os.path.join(d,'seat.env'),'a').write(os.environ.get('KIPI_ROUTE_SEAT','-')+'\\n')\n"
+                               "sys.argv[1]=='reviewer' and open(os.path.join(d,'seat.env'),'a').write(os.environ.get('KIPI_REVIEW_SEAT','-')+'\\n')\n"
                                "if sys.argv[1]=='gh' and os.path.exists(f):\n    os.remove(f); sys.exit(1)\n")
     (t / "reviews/codex").mkdir(parents=True)
     return t
