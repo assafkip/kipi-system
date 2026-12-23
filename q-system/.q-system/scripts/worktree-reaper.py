@@ -62,7 +62,6 @@ import fcntl
 import fnmatch
 import glob
 import hashlib
-import html
 import importlib.util
 import json
 import os
@@ -418,7 +417,7 @@ def _plist_text(data: bytes) -> str:
         if not raw:
             raise ValueError(f"binary plist not parsed ({type(exc).__name__})") from exc
         strings = []
-    strings.append(html.unescape(raw))
+    strings.append(raw)
     home = os.path.expanduser("~")
     paths = set()
     for text in strings:

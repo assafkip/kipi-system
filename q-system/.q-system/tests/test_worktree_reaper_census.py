@@ -462,7 +462,8 @@ def test_a_half_removed_tree_never_answers_as_the_repo_around_it(salv, monkeypat
     out = _run(salv)
     assert ".git file is gone" in out["kept"][real(wt)] and out["failed"] == []
     assert list(salv.dest.iterdir()) == [] and (wt / "only.md").exists()
-    assert mod.salvage(real(wt), salv.cfg, "s")[0] is None, "the worker's --salvage-only path"
+    # linear-worker.sh reaches salvage() without a verdict, through --salvage-only.
+    assert ".git file is gone" in mod.salvage(real(wt), salv.cfg, "s")[1]
 
 
 def test_another_clone_where_git_lists_a_tree_is_left_alone(env):
