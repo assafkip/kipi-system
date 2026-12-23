@@ -1015,6 +1015,58 @@ check("... its kipi-sync PR is owned: decided, never unowned",
 check("... and a registry path missing on this machine is excluded with its reason",
       "EXCLUDED gone: the registry path" in out_sx, True)
 
+print("-- a skeleton-sync carry has an owner from its first hour and is never closed (ASK-7575)")
+# consulting #956 (kipi-sync/main) waited 6 days, got REQUEST CHANGES and was closed as "no
+# ticket named in the branch or title"; #1086 then read "young ... under the 48.0h age" every hour.
+SY = dict(number=1086, branch="kipi-sync/main", title="chore: carry skeleton sync to main", created=NOW - H,
+          pushed=NOW - H, head="3586ec93" + "0" * 32)
+check("a 1h old green carry with no verdict -> review now",
+      act_of(pr(reviewer=("unreviewed", FLOOR), **SY))["action"], "review")
+check("a 1h old approved carry -> merge now",
+      act_of(pr(reviewer=("approved", "APPROVE"), merge_state="CLEAN", **SY))["action"], "merge")
+check("control: the same facts on a sana/ branch are still young",
+      act_of(pr(reviewer=("unreviewed", FLOOR), **dict(SY, branch="sana/ask-1", title="x")))["action"], "young")
+check("control: a fork that names its branch kipi-sync/ is still young",
+      act_of(pr(reviewer=("unreviewed", FLOOR), provenance="fork", **SY))["action"], "young")
+old_sy = dict(SY, created=NOW - 144 * H, pushed=NOW - 144 * H)
+check("#956's shape, REQUEST CHANGES and no ticket -> one alert, never a close", act_of(pr(**old_sy))["action"], "sync-red")
+check("the same carry when GitHub also says BEHIND -> still the alert, never the ticket table (PR #1486 round 1)",
+      act_of(pr(merge_state="BEHIND", **old_sy))["action"], "sync-red")
+check("an approved, green carry that is only BEHIND -> update-branch",
+      act_of(pr(reviewer=("approved", "APPROVE"), merge_state="BEHIND", **SY))["action"], "update")
+check("a conflict alone -> wait, and it names the next actor",
+      [(d["action"], "kipi-update.sh" in d["reason"]) for d in
+       [act_of(pr(reviewer=("unreviewed", FLOOR), mergeable="CONFLICTING", **old_sy))]], [("wait", True)])
+_sy = pr(**old_sy)
+_sy_state, _sy_sent, _sy_run = {}, [], po.run
+
+
+def _sy_fake(argv, timeout=120, env=None, cwd=None):
+    _sy_sent.append(argv)
+    return 0, _sy_out[0], ""
+
+
+_sy_out = ["nothing filed"]
+po.run = _sy_fake
+_sy_first = po.act(_sy, act_of(_sy), _sy_state, NOW)
+_sy_out[0] = "alert-to-linear: filed ASK-9001"
+_sy_acts = [po.act(_sy, act_of(_sy), _sy_state, NOW + n * H) for n in (1, 2)]
+po.run = _sy_run
+check("a sink that filed nothing -> not ok, asked again", (_sy_first[0], _sy_first[2]), (False, "alert"))
+check("then one alert per head, and the second run files none",
+      ([a[0] for a in _sy_acts], len(_sy_sent)), ([True, True], 2))
+check("the alert says where the fix goes", "fix what is red in kipi-system" in _sy_sent[1][2], True)
+keep = PRS[:]
+_now_env = os.environ.get("KIPI_PR_OWNER_NOW")
+os.environ["KIPI_PR_OWNER_NOW"] = str(NOW)
+PRS[:] = [raw(2, "kipi-sync/main", title="chore: carry skeleton sync", createdAt=po.iso(NOW - H))]
+with contextlib.redirect_stdout(io.StringIO()) as buf:
+    po.main([])
+PRS[:] = keep
+os.environ.pop("KIPI_PR_OWNER_NOW", None) if _now_env is None else os.environ.__setitem__("KIPI_PR_OWNER_NOW", _now_env)
+check("the run reads a fresh carry in full (its reviewer status says no verdict parsed) before deciding it",
+      "would sync-red o/fx#2" in buf.getvalue(), True)
+
 print("-- the run's summary line counts a conflicted restack apart (wave 3 verifier, finding c: recount in _run)")
 # ASK_AI_consultant #1048, 2026-12-21 15:33 PT: the log line said "restacked 0 ... conflicted 1"
 # and the run summary said "0 failed" with the restack counted as a restack.
