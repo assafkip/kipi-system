@@ -1437,14 +1437,24 @@ class LockedAndGitLeftovers(unittest.TestCase):
         os.chmod(store, 0o500)
         self.addCleanup(os.chmod, store, 0o700)
         argv = ("--apply", "--rules", "tmp-mkdtemp")
-        self.assertEqual([self.run_low(ahead_h=h, argv=argv)[0] for h in (0, 7)], [0, 0])
+        other = self.undeletable("tmpcannotgo")      # its path sorts before the store
+        # The second run asks for no save, and the store is still broken.
+        idle = ("--apply", "--rules", "tmp-pymp")
+        for h, a in ((30, argv), (37, idle), (44, argv)):
+            self.assertEqual(self.run_low(ahead_h=h, argv=a)[0], 0)
         self.assertTrue(os.path.exists(os.path.join(d, "only.txt")))
+        self.assertTrue(os.path.exists(other))
         self.assertEqual(len(self.alerts()), 1, self.alerts())
+        self.assertIn("2 delete errors", self.alerts()[0])
         self.assertIn("the save store (cannot write salvage tar", self.alerts()[0])
+        self.assertIn("Permission denied", self.alerts()[0])
         os.chmod(store, 0o700)
-        self.run_low(ahead_h=14, argv=argv)
+        os.chmod(self.e.T, 0o755)
+        self.run_low(ahead_h=51, argv=argv)
         self.assertFalse(os.path.exists(d))
         self.assertEqual(len(self.alerts()), 1)
+        with open(os.path.join(self.e.home, ".config", "kipi", "disk-janitor-floor.json")) as fh:
+            self.assertNotIn("the save store", fh.read())
 
     def test_a_path_that_keeps_failing_is_one_alert(self):
         d = self.undeletable("tmp.8LWc55wJFS")
@@ -1836,15 +1846,17 @@ class LockedAndGitLeftovers(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(wt, "mine.txt")))
 
     def test_a_gitdir_file_that_is_no_path_does_not_stop_the_run(self):
-        # A NUL stopped the run at this folder, and a fifo hung it.
-        for shape in ("nul", "fifo", "names a fifo", "nul in the tree's own file"):
+        # A NUL stopped the run at this folder, and a fifo hung it. A damaged list
+        # cannot say that no tree uses the repo, so the repo stays; a list that names a
+        # damaged tree file can.
+        for i, shape in enumerate(("nul", "fifo", "names a fifo", "nul in the tree's own file")):
             with self.subTest(shape=shape):
-                d = os.path.join(self.e.T, "tmpbadlink" + shape[-1])
+                d = os.path.join(self.e.T, "tmpbadlink%d" % i)
                 git("clone", "-q", self.e.repo, d)
                 admin = os.path.join(d, ".git", "worktrees", "w1")
                 os.makedirs(admin)
                 link = os.path.join(admin, "gitdir")
-                other = os.path.join(self.e.home, "other-" + shape[-1])
+                other = os.path.join(self.e.home, "other-%d" % i)
                 if shape == "fifo":
                     os.mkfifo(link)
                 elif shape == "names a fifo":
@@ -1862,7 +1874,7 @@ class LockedAndGitLeftovers(unittest.TestCase):
                 age(d, 30)
                 rc, _ = self.run_low(ahead_h=30, argv=("--apply", "--rules", "tmp-mkdtemp"))
                 self.assertEqual(rc, 0)
-                self.assertFalse(os.path.exists(d))
+                self.assertEqual(os.path.exists(d), shape in ("nul", "fifo"))
 
     def test_a_worktree_whose_commits_only_a_bisect_ref_holds_stays(self):
         # refs/bisect is in the worktree's own git dir, which the prune removes.

@@ -1001,6 +1001,9 @@ def opencode_tmp_gate(ctx, path):
 TICKET_SCRATCH_RE = r"(?i)(?<![^\W\d_])ask[-_]?[0-9]{3,5}(?![0-9])"
 
 
+SAVE_STORE = "the save store"        # in Ctx.failed: a name, never a path
+
+
 def _log_kept(ctx, rule, path, kept):
     ctx.bump(rule.name, kept.tag)
     if kept.tag == "skip-store-down":
@@ -1013,7 +1016,7 @@ def _log_kept(ctx, rule, path, kept):
             # A broken store is a defect: one alert until a run can write it (PR 1518
             # review: the run looked clean for ever). A full disk is only a log line.
             if not any(os.strerror(c) in kept.reason for c in (errno.ENOSPC, errno.EDQUOT)):
-                ctx.failed["the save store"] = kept.reason
+                ctx.failed[SAVE_STORE] = kept.reason
         return
     ctx.log(rule.name, path, "skip", reason=kept.reason, tag=kept.tag)
     if (getattr(rule, "proven", False)
@@ -1054,9 +1057,11 @@ def _worktree_using(admin):
     The tree must point back here. A copied repo carries the original's worktree
     list, and those trees use the original (2026-12-23: the first real run removed
     a repo and left its worktree in the next folder without one)."""
-    dotgit = _first_line(os.path.join(admin, "gitdir"))
+    link = os.path.join(admin, "gitdir")
+    dotgit = _first_line(link)
     if not dotgit:
-        return None
+        # Damaged, so it cannot say that no tree uses this repo: the repo stays.
+        return "unknown: %s is damaged" % link if os.path.lexists(link) else None
     dotgit = os.path.join(admin, dotgit)        # git 2.48 can write it relative
     back = _gitdir_target(dotgit)
     if back is None or os.path.realpath(back) != os.path.realpath(admin):
@@ -1646,6 +1651,7 @@ def save_and_delete(ctx, rule, top, seen, save, names=None, own_tree=False):
     final = save_proven(ctx, top, seen, save, names=names)
     if final is not None:
         ctx.log(rule.name, top, "saved", reason=final)
+        ctx.store_works = True
     else:
         log_contents(ctx, rule, top)
     # A session can have ended at prove() time and come back while the tar was
@@ -1878,6 +1884,7 @@ class Proof(object):
         self.unsaved = []
         self.store_down = None      # why no save can be written in this run
         self.store_waiting = 0
+        self.store_works = False    # a save was written in this run
         self.log = _noop_log if log is None else log
 
 
@@ -2722,12 +2729,15 @@ def alert_delete_errors(ctx):
     state = load_floor_state(ctx.home)
     said = state.get("delete_errors")
     said = said if isinstance(said, dict) else {}
-    keep = dict((p, t) for p, t in said.items() if p in ctx.failed or os.path.lexists(p))
-    new = sorted(p for p in ctx.failed if p not in keep)
+    # A run that saved nothing says nothing about the store, so only a save forgets it.
+    keep = dict((p, t) for p, t in said.items() if p in ctx.failed or os.path.lexists(p)
+                or (p == SAVE_STORE and not ctx.store_works))
+    # The line names one: the store first, because every other folder waits for it.
+    new = sorted((p for p in ctx.failed if p not in keep), key=lambda p: (p != SAVE_STORE, p))
     sent = True
     if new:
         sent = notify(ctx, "disk-janitor: %d delete errors on run %s; see ~/.config/kipi/disk-janitor.log; "
-                           "first: %s (%s)" % (len(new), ctx.run_id, new[0], ctx.failed[new[0]][:200]))
+                           "first: %s (%s)" % (len(new), ctx.run_id, new[0], ctx.failed[new[0]][:400]))
         if sent:
             keep.update((p, _iso(time.time())) for p in new)
     if keep != said:
