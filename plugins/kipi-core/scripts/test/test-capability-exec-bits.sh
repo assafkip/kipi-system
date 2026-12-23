@@ -55,7 +55,9 @@ done
 # --- 2. runs from a clone-equivalent export, no bash prefix, no chmod ---------
 TMP="$(mktemp -d)" || { echo "FAIL - mktemp"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
-if git -C "$REPO" archive HEAD plugins/kipi-core/scripts | tar -x -C "$TMP"; then
+# Through a file: under pipefail a complete `git archive | tar` can read as failed (ASK-7854).
+if git -C "$REPO" archive -o "$TMP/export.tar" HEAD plugins/kipi-core/scripts \
+    && tar -x -f "$TMP/export.tar" -C "$TMP"; then
   ok "exported HEAD to a clone-equivalent tree"
 else
   bad "git archive export failed"

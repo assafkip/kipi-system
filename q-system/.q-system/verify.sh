@@ -167,6 +167,9 @@ materialise_snapshot() {
     exit 1
   fi
   TARGET="$WT"
+  if [ -f "$SCRIPT_DIR/scripts/lean-tree.sh" ]; then
+    bash "$SCRIPT_DIR/scripts/lean-tree.sh" "$WT" || true
+  fi
 }
 
 SCOPED=""
