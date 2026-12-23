@@ -587,6 +587,16 @@ def fingerprint(message: str) -> str:
     return hashlib.sha256(norm.strip().encode("utf-8")).hexdigest()[:16]
 
 
+def cause_fingerprint(key: str) -> str:
+    """The id of the one ticket a cause holds, whichever line reported it (ASK-7789).
+
+    The registry gives a family a `key` when many lines report one cause. The door read
+    the key and then filed on the line's own shape, so ASK-7849 and ASK-7856 opened two
+    tickets for one rejected request. Only a replay loop in the tests joined them
+    (PR #1479 round 6)."""
+    return fingerprint(f"cause:{key}")
+
+
 def title_for(message: str) -> str:
     """A ticket title a human can scan in a list. One line, bounded."""
     line = " ".join(message.strip().split())
@@ -2363,14 +2373,22 @@ def file_alert(message: str, now: float | None = None) -> tuple[int, str]:
     except Exception as exc:
         return EXIT_NO_KEY, f"no Linear key configured ({exc}); NOT filed: {message}"
 
+    shape = fp
+    if d["verdict"] == "file" and d.get("key"):
+        fp = cause_fingerprint(d["key"])
     with _fingerprint_lock(fp) as held:
         if d["verdict"] == "attach":
             return _attach(message, fp, ln, d, now)
-        return _file_alert_serialized(message, fp, ln, now, may_create=held)
+        if fp != shape and not _read_state(fp).get("issue_id"):
+            # A ticket opened before its cause had an id is on record under the line's shape.
+            before = _read_state(shape)
+            if before.get("issue_id"):
+                _write_state(fp, before)
+        return _file_alert_serialized(message, fp, ln, now, may_create=held, shape=shape)
 
 
 def _file_alert_serialized(message: str, fp: str, ln, now: float,
-                           may_create: bool = True) -> tuple[int, str]:
+                           may_create: bool = True, shape: str | None = None) -> tuple[int, str]:
     """Read state -> decide -> create -> write state. Under the fingerprint lock.
 
     Split out rather than indented in place so the lock's extent is the function
@@ -2434,7 +2452,11 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
             if new_content and not rewritten:
                 return EXIT_FAILED, (f"the new content did not reach {prior.get('identifier', '?')}; "
                                      f"the ticket is unchanged. NOT filed: {message}")
-            if new_content or (now - last_comment) >= REPEAT_COMMENT_AFTER_HOURS * 3600:
+            # Another line for the same cause is new evidence: its text goes on the ticket
+            # once, or the quiet window would leave it in no place at all.
+            lines = list(prior.get("lines") or [])
+            new_line = bool(shape and shape != fp and shape not in lines)
+            if new_content or new_line or (now - last_comment) >= REPEAT_COMMENT_AFTER_HOURS * 3600:
                 try:
                     ln.graphql(COMMENT_CREATE, {"input": {
                         "issueId": prior["issue_id"],
@@ -2442,6 +2464,8 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
                                  f"ticket opened.\n\nMost recent:\n```\n{message}\n```"),
                     }})
                     said = True
+                    if new_line:
+                        prior["lines"] = (lines + [shape])[-50:]
                 except Exception:
                     pass
             for spent in ("closed_at", "closed_by"):

@@ -634,6 +634,7 @@ def consumer_verdict(title: str, description: str, caller: str, path=None,
               file=sys.stderr)
         return {"ok": True, "skipped": True, "reasons": []}
     # A stopped route keeps its own refusal below, with the reason on record there.
+    d = None
     if r.get("by_line") and not (r.get("route") and not r.get("consumer")):
         try:
             d = ticket_decision(raw_line(title, description) if line is None else line,
@@ -688,7 +689,10 @@ def consumer_verdict(title: str, description: str, caller: str, path=None,
         reasons.append(f"why ({r.get('route') or r.get('producer')}): {r['why']}")
     return {"ok": not reasons, "consumer": c, "action": a, "reasons": reasons,
             "producer": r.get("producer"), "route": r.get("route"),
-            "declared": has_decl and not rewritten, "rewritten": rewritten}
+            "declared": has_decl and not rewritten, "rewritten": rewritten,
+            # On a yes too: the door files by the decision's cause key, and a decision
+            # returned only on a refusal opened a ticket per line (PR #1479 round 6).
+            "decision": d}
 
 
 CONSUMER_HOWTO = (

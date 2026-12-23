@@ -639,3 +639,54 @@ def test_a_failing_job_keeps_one_ticket_and_a_new_one_gets_its_own(tmp_path, mon
     assert run("com.example.worker") == (1, 0), "the next run files the job the summary only counted"
     assert run("com.example.worker") == (0, 0), "still failing: no second ticket"
     assert run("com.example.worker", "com.example.other") == (1, 0), "a new failure gets its own"
+
+
+# --- one cause is one ticket, at the door and not only in the replay above ---
+
+def _lines_by_cause():
+    by = {}
+    for r in LINES:
+        d = gate.ticket_decision(r["line"], exempt=_exempt(r["line"]))
+        if d["verdict"] == "file" and d["key"]:
+            by.setdefault(d["key"], []).append(r["line"])
+    return {k: v for k, v in by.items() if len({a2l.fingerprint(x) for x in v}) > 1}
+
+
+BY_CAUSE = _lines_by_cause()
+
+
+def test_keyed_file_families_share_one_ticket(door):
+    """PR #1479 round 6, major, its own reproducer: it opened two."""
+    first = a2l.file_alert(LINE["ASK-7849"], now=1000.0)
+    second = a2l.file_alert(LINE["ASK-7856"], now=1060.0)
+    assert door.created == 1, (first, second)
+    assert a2l.ticket_named(second[1]) == a2l.ticket_named(first[1])
+
+
+@pytest.mark.parametrize("key", sorted(BY_CAUSE))
+def test_every_line_of_a_cause_reaches_its_one_ticket(key, door):
+    for n, line in enumerate(BY_CAUSE[key]):
+        code, said = a2l.file_alert(line, now=1000.0 + n)
+        assert code == a2l.EXIT_OK and a2l.ticket_named(said), said
+    assert door.created == 1
+
+
+def test_a_second_line_puts_its_text_on_the_ticket_once(door):
+    a2l.file_alert(LINE["ASK-7849"], now=1000.0)
+    said = [a2l.file_alert(LINE["ASK-7856"], now=t)[1] for t in (1060.0, 1120.0)]
+    assert "(commented)" in said[0] and "(counted)" in said[1]
+
+
+def test_a_ticket_opened_under_the_lines_shape_is_found_by_its_cause(door):
+    """ASK-7849 is open today, on record under its own shape: no duplicate on deploy day."""
+    line = LINE["ASK-7849"]
+    a2l._write_state(a2l.fingerprint(line), {"issue_id": "uuid-1", "identifier": "ASK-7849", "count": 1,
+                                              "first_at": 1.0, "last_comment_at": 1.0})
+    assert a2l.file_alert(line, now=1000.0)[1].startswith("repeat #2 on ASK-7849")
+    assert door.created == 0
+
+
+def test_a_line_with_no_cause_key_keeps_its_own_ticket(door):
+    for said in ("the feed is short", "the index will not build"):
+        a2l.file_alert(f"[kipi-system] new-watcher: {said}, new_watcher.py returned 3", now=1000.0)
+    assert door.created == 2
