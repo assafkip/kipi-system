@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/tests/test_destructive_op_large_input.py",
+ "runner": "pytest"
+}
