@@ -12,8 +12,11 @@ routine, run by code instead of by hand (ASK-7149).
 """
 import json
 import os
+import shutil
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -22,9 +25,9 @@ SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts
 
 
 def git(*a, cwd=None):
-    subprocess.run(["git"] + list(a), cwd=cwd, check=True, capture_output=True, text=True,
-                   env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
-                            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
+    return subprocess.run(["git"] + list(a), cwd=cwd, check=True, capture_output=True, text=True,
+                          env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")).stdout.strip()
 
 
 def age(path, hours):
@@ -973,10 +976,6 @@ class OpenCodeEventTrim(unittest.TestCase):
         self.assertIn("free disk under the db size", out)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def _load(name, path):
     import importlib.util
     spec = importlib.util.spec_from_file_location(name, path)
@@ -1578,11 +1577,11 @@ class LockedAndGitLeftovers(unittest.TestCase):
         git("clone", "-q", self.e.repo, c)
         return c
 
-    def test_an_opencode_git_folder_with_no_file_in_it_is_not_a_repo(self):
+    def test_an_opencode_git_folder_with_no_file_in_it_goes_after_a_day(self):
         # Three of the four on 2026-12-22: .git/hooks and .git/info, both empty.
         d = os.path.join(self.oc, "salvage.VOkiCs")
         os.makedirs(os.path.join(d, ".git", "hooks"))
-        self.run_low(ahead_h=7)
+        self.run_low(ahead_h=25)
         self.assertFalse(os.path.exists(d))
 
     def test_a_clean_pushed_opencode_clone_goes_after_a_day_not_six_hours(self):
@@ -1592,7 +1591,169 @@ class LockedAndGitLeftovers(unittest.TestCase):
         self.run_low(ahead_h=25)
         self.assertFalse(os.path.exists(d))
 
-    def test_opencode_git_work_is_kept_and_named(self):
+    def saved(self):
+        """{member name: bytes} of every salvage tar in the sandbox home."""
+        out = {}
+        store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
+        for n in os.listdir(store) if os.path.isdir(store) else []:
+            with tarfile.open(os.path.join(store, n)) as tf:
+                for m in tf.getmembers():
+                    if m.isfile():
+                        out[m.name] = tf.extractfile(m).read()
+        return out
+
+    def unpushed_bare(self, folder):
+        """A bare repo in `folder` with one commit no remote has. Returns its file text."""
+        bare = os.path.join(folder, "o.git")
+        git("clone", "-q", "--bare", self.e.repo, bare)
+        w = os.path.join(self.e.home, "w-" + os.path.basename(folder))
+        git("clone", "-q", bare, w)
+        with open(os.path.join(w, "mine.txt"), "w") as fh:
+            fh.write("only here")
+        git("add", "mine.txt", cwd=w)
+        git("commit", "-q", "-m", "mine", cwd=w)
+        git("push", "-q", "origin", "HEAD:refs/heads/mine", cwd=w)
+        shutil.rmtree(w)
+        return git("rev-parse", "mine", cwd=bare)
+
+    def restored_has(self, sha, prefix):
+        """True when the bare repo rebuilt from the saves holds commit `sha`."""
+        top = os.path.join(self.e.home, "restored", prefix)
+        for name, data in self.saved().items():
+            f = os.path.join(top, name)
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            with open(f, "wb") as fh:
+                fh.write(data)
+        bare = os.path.join(top, "o.git")
+        os.makedirs(os.path.join(bare, "refs"), exist_ok=True)
+        with open(os.path.join(bare, "HEAD"), "w") as fh:
+            fh.write("ref: refs/heads/main\n")
+        return subprocess.run(["git", "--git-dir", bare, "show", sha + ":mine.txt"],
+                              capture_output=True, text=True).stdout == "only here"
+
+    def test_a_bare_repo_with_unpushed_commits_is_saved_before_it_goes(self):
+        # On a569047bf the bare repo of each of these went with its commit.
+        for parent, rule in ((self.oc, "opencode-tmp"), (self.e.T, "tmp-mkdtemp")):
+            with self.subTest(rule=rule):
+                d = os.path.join(parent, "tmpq8hbare7")
+                os.makedirs(d)
+                sha = self.unpushed_bare(d)
+                age(d, 30)
+                self.run_low(ahead_h=30, argv=("--apply",))
+                self.assertFalse(os.path.exists(d))
+                self.assertTrue(self.restored_has(sha, rule))
+
+    def test_the_daily_shell_temp_rule_saves_a_bare_repo_and_a_stash(self):
+        # mktemp_shell_gate reads .git one level down, and no stash.
+        d = os.path.join(self.e.T, "tmp.BareRep123")
+        os.makedirs(d)
+        sha = self.unpushed_bare(d)
+        c = os.path.join(d, "c")
+        git("clone", "-q", self.e.repo, c)
+        with open(os.path.join(c, "a.txt"), "w") as fh:
+            fh.write("stashed")
+        git("stash", "-q", cwd=c)
+        age(d, 8 * 24)
+        self.run_low(ahead_h=0, argv=("--apply",))
+        self.assertFalse(os.path.exists(d))
+        self.assertTrue(self.restored_has(sha, "shell"))
+        self.assertIn("c/.git/refs/stash", self.saved())
+
+    def test_the_daily_shell_temp_rule_keeps_a_changed_worktree_two_levels_down(self):
+        d = os.path.join(self.e.T, "tmp.DeepWt1234")
+        wt = os.path.join(d, "a", "wt")
+        os.makedirs(os.path.dirname(wt))
+        git("worktree", "add", "-q", "--detach", wt, "HEAD", cwd=self.e.repo)
+        with open(os.path.join(wt, "mine.txt"), "w") as fh:
+            fh.write("x")
+        age(d, 8 * 24)
+        self.run_low(argv=("--apply",))
+        self.assertTrue(os.path.exists(os.path.join(wt, "mine.txt")))
+
+    def test_a_dirty_worktree_with_a_relative_gitdir_stays(self):
+        wt = os.path.join(self.e.T, "tmp5relgit1", "wt")
+        os.makedirs(os.path.dirname(wt))
+        git("worktree", "add", "-q", "--detach", wt, "HEAD", cwd=self.e.repo)
+        with open(os.path.join(wt, ".git")) as fh:
+            admin = fh.read().split("gitdir:", 1)[1].strip()
+        with open(os.path.join(wt, ".git"), "w") as fh:
+            fh.write("gitdir: %s\n" % os.path.relpath(os.path.realpath(admin), os.path.realpath(wt)))
+        with open(os.path.join(wt, "mine.txt"), "w") as fh:
+            fh.write("x")
+        age(os.path.dirname(wt), 30)
+        for argv in (("--floor-check",), ("--apply",)):
+            self.run_low(argv=argv)
+            self.assertTrue(os.path.exists(os.path.join(wt, "mine.txt")), argv)
+
+    def test_a_worktree_of_an_outside_bare_repo_stays(self):
+        bare = os.path.join(self.e.home, "hub.git")
+        git("clone", "-q", "--bare", self.e.repo, bare)
+        wt = os.path.join(self.e.T, "tmp5bareh1", "wt")
+        os.makedirs(os.path.dirname(wt))
+        git("worktree", "add", "-q", "--detach", wt, "HEAD", cwd=bare)
+        with open(os.path.join(wt, "mine.txt"), "w") as fh:
+            fh.write("x")
+        age(os.path.dirname(wt), 30)
+        self.run_low()
+        self.assertTrue(os.path.exists(os.path.join(wt, "mine.txt")))
+
+    def repo_with_tree(self, name, tree):
+        d = os.path.join(self.e.T, name)
+        git("clone", "-q", self.e.repo, os.path.join(d, "skel"))
+        git("worktree", "add", "-q", "--detach", tree, "HEAD", cwd=os.path.join(d, "skel"))
+        age(d, 30)
+        return d
+
+    def test_a_repo_whose_worktree_is_elsewhere_stays(self):
+        # 2026-12-23, first real run: the repo went, its worktree one folder on did not work.
+        tree = os.path.join(self.e.home, "tree")
+        d = self.repo_with_tree("tmp7mainrep", tree)
+        line = self.run_low()[1].splitlines()[0]
+        self.assertTrue(os.path.exists(d))
+        self.assertIn("holds the repo of a worktree outside it", line)
+        self.assertEqual(git("status", "--porcelain", cwd=tree), "")
+
+    def test_a_repo_with_its_own_worktree_inside_or_a_copied_list_goes(self):
+        inside = os.path.join(self.e.T, "tmp7inside1")
+        self.repo_with_tree("tmp7inside1", os.path.join(inside, "tree"))
+        # The copy carries the original's worktree list; that tree uses the original.
+        tree = os.path.join(self.e.home, "tree")
+        orig = self.repo_with_tree("tmp7orig_ab", tree)
+        copy = os.path.join(self.e.T, "tmp7copy_ab")
+        shutil.copytree(orig, copy, symlinks=True)
+        age(copy, 30)
+        self.run_low()
+        self.assertEqual([os.path.exists(p) for p in (inside, copy, orig)], [False, False, True])
+
+    def test_a_large_test_leak_with_no_git_still_goes_unsaved(self):
+        # ASK-4229: 5.4 GB. Over what a save may take, and nothing in it is work.
+        d = self.made("tmpw42leak_", 30)
+        with open(os.path.join(d, "big"), "wb") as fh:
+            fh.truncate(60 * 1024 * 1024)
+        age(d, 30)
+        self.run_low()
+        self.assertFalse(os.path.exists(d))
+        self.assertEqual(self.saved(), {})
+
+    def test_a_shut_folder_that_hides_a_bare_repo_stays(self):
+        d = os.path.join(self.e.T, "tmp7shutbar")
+        shut = os.path.join(d, "shut")
+        os.makedirs(shut)
+        self.unpushed_bare(shut)
+        age(d, 30)
+        os.chmod(shut, 0)
+        self.addCleanup(os.chmod, shut, 0o700)
+        self.run_low()
+        self.assertEqual(stat.S_IMODE(os.lstat(shut).st_mode), 0)
+
+    def test_idle_pytest_runs_in_the_user_temp_folder_go(self):
+        old = self.made("pytest-of-me/pytest-7", 30)
+        new = self.made("pytest-of-me/pytest-8", 2)
+        other = self.made("pytest-of-me/notes", 30)
+        self.run_low(argv=("--apply",))
+        self.assertEqual([os.path.exists(p) for p in (old, new, other)], [False, True, True])
+
+    def test_opencode_git_work_is_saved_or_kept_and_named(self):
         dirty = self.oc_clone("dirty")
         with open(os.path.join(dirty, "new.py"), "w") as fh:
             fh.write("x")
@@ -1615,9 +1776,13 @@ class LockedAndGitLeftovers(unittest.TestCase):
         git("worktree", "add", "-q", "--detach", wt, "HEAD", cwd=main)
         for argv in (("--floor-check",), ("--apply",)):
             line = self.run_low(ahead_h=30, argv=argv)[1].splitlines()[0]
-            for d in (dirty, ahead, stash, pack, inner, wt):
-                self.assertTrue(os.path.exists(d), d)
-            self.assertIn("kept for git: 6 (", line)
+            self.assertIn("kept for git: 1 (", line)
+            self.assertTrue(os.path.exists(os.path.join(wt, "a.txt")))
+        self.assertEqual([d for d in (dirty, ahead, stash, pack, inner) if os.path.exists(d)], [])
+        saved = self.saved()
+        self.assertEqual(saved["new.py"], b"x")
+        for name in (".git/refs/heads/local", ".git/refs/stash", ".git/objects/pack/p.pack"):
+            self.assertIn(name, saved)
 
     def test_the_daily_run_keeps_a_registered_worktree_in_a_python_temp_dir(self):
         wt = os.path.join(self.e.T, "tmp7iqnmf83", "wt")
@@ -1627,3 +1792,7 @@ class LockedAndGitLeftovers(unittest.TestCase):
         out = self.run_low(argv=("--apply",))[1]
         self.assertTrue(os.path.exists(os.path.join(wt, "a.txt")))
         self.assertIn("kept for git: 1 (", out.splitlines()[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

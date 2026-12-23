@@ -415,6 +415,10 @@ def _unlock_tree(path, top=True):
 
 
 UNLOCK_NO_GIT = "no-git"
+# ASK-7790 follow-up: prove the folder when it holds git, delete it as before when it
+# does not. Not True for the temp rules: a leaked test folder with no git is not work,
+# and a 5.4 GB one (ASK-4229) is over what a save may take, so it would never go.
+PROVEN_IF_GIT = "if-git"
 
 
 def unlock_unless_git(ctx, path, min_age_days):
@@ -445,7 +449,7 @@ def unlock_unless_git(ctx, path, min_age_days):
         loop body has seen it, so one opened here is walked too."""
         any_shut, git = shut(path, unlock), None
         for root, dirs, files in os.walk(path, followlinks=False):
-            if ".git" in dirs or ".git" in files:
+            if is_git_here(dirs, files):
                 git = git or os.path.relpath(root, path)
                 if unlock:
                     break
@@ -976,70 +980,33 @@ def test_temp_gate(ctx, path):
     return holds_git_gate(ctx, path)
 
 
-def holds_git_gate(ctx, path):
-    """Keep a target with a .git file or dir at any depth."""
+def is_git_here(dirs, files):
+    """True when a folder with these entries is a checkout or a bare repo.
+
+    One answer for every rule: a bare repo has no .git, so each gate that looked
+    for that name alone deleted its unpushed commits (ASK-7790 follow-up)."""
+    return (any(n.lower() == ".git" for n in dirs) or any(n.lower() == ".git" for n in files)
+            or ("HEAD" in files and "objects" in dirs and "refs" in dirs))
+
+
+def git_place(path, vouched=False):
+    """Where `path` holds git, relative to it, or None. A folder that cannot be
+    listed is not an answer here: unlock_unless_git() opens it and asks again.
+
+    vouched=True leaves out a linked worktree at the top or one level down:
+    mktemp_shell_gate has asked git about those and found nothing to lose."""
     for root, dirs, files in os.walk(path, followlinks=False):
-        if ".git" in dirs or ".git" in files:
-            return ("skip-git", "holds a .git at %s" % os.path.relpath(root, path))
+        if vouched and ".git" in files and path in (root, os.path.dirname(root)):
+            continue
+        if is_git_here(dirs, files):
+            return os.path.relpath(root, path)
     return None
 
 
-def _outside_repo(entry, checkout):
-    """The repo OUTSIDE `entry` that has `checkout` registered as a worktree, or None."""
-    repo = parent_repo_of_worktree(checkout)
-    if repo and os.path.isdir(repo) and not (
-            os.path.realpath(repo) + os.sep).startswith(os.path.realpath(entry) + os.sep):
-        return repo
-    return None
-
-
-def registered_worktree_gate(ctx, path):
-    """tmp-mkdtemp: keep a folder that holds a worktree registered in a repo OUTSIDE it.
-    Not holds_git_gate: these are mostly test fixtures, a repo and its own worktree in
-    one mkdtemp (60 of 923 idle ones on 2026-12-22), and the low-disk run already took
-    them at 2 hours. No reaper looks in the temp folder, so the summary line names it."""
-    for root, _dirs, files in os.walk(path, followlinks=False):
-        repo = _outside_repo(path, root) if ".git" in files else None
-        if repo:
-            why = "holds a worktree of %s at %s" % (repo, os.path.relpath(root, path))
-            ctx.kept_git.append("%s: %s" % (path, why))
-            return ("skip-worktree", why)
-    return None
-
-
-def _holds_a_file(d):
-    """True when `d` has a file at any depth, or a folder that cannot be read."""
-    blind = []
-    for _root, _dirs, files in os.walk(d, onerror=blind.append, followlinks=False):
-        if files:
-            return True
-    return bool(blind)
-
-
-def git_keep_reason(entry, checkout):
-    """Why deleting `entry` would lose git work of the `checkout` in it, or None. Not
-    mktemp_shell_gate: that one passes a clone on a detached HEAD without reading its
-    other branches, and reads no stash."""
-    repo = _outside_repo(entry, checkout)
-    if repo:
-        return "a worktree of %s" % repo
-    state = git_state(checkout, ignored=True)
-    if state != "clean":
-        return "git reports it " + state
-    # Every ref (branches, tags, the stash) and HEAD, less what a remote has.
-    left = _git_out(checkout, "rev-list", "-1", "--all", "HEAD", "--not", "--remotes")
-    if left[1] != 0 or left[0].strip():
-        return "commits no remote has"
-    # A remote inside the entry goes with it.
-    urls = _git_out(checkout, "config", "--get-regexp", r"^remote\..*\.url$")[0]
-    for line in urls.splitlines():
-        url = line.split(None, 1)[-1]
-        if url.startswith("file://"):
-            url = url[len("file://"):]
-        where = os.path.realpath(os.path.join(checkout, url))
-        if os.path.exists(where) and where.startswith(os.path.realpath(entry) + os.sep):
-            return "its remote is in the same folder"
-    return None
+def holds_git_gate(ctx, path):
+    """Keep a target that holds git at any depth."""
+    at = git_place(path)
+    return None if at is None else ("skip-git", "holds a .git or a bare repo at %s" % at)
 
 
 OPENCODE_TMP_DAYS = 1.0     # the daily run's age for an entry of T/opencode
@@ -1061,29 +1028,14 @@ def new_copy_gate(ctx, path):
 
 
 def opencode_tmp_gate(ctx, path):
-    """opencode-tmp: keep an entry that was put there within the run's age bound.
-
-    An entry with a .git waits the daily run's day in both runs, then goes only when git
-    says nothing in it would be lost. Any .git used to keep it for good; of the four on
-    2026-12-22, three were a .git of empty folders and one a lone 40 MB pack git cannot
-    read. The first kind is no repository. The second stays, and the summary names it."""
+    """opencode-tmp: keep an entry that was put there within the run's age bound, and
+    one that holds git for the daily run's day in both runs."""
     verdict = new_copy_gate(ctx, path)
     if verdict is not None:
         return verdict
-    idle = (ctx.now - os.lstat(path).st_ctime) / DAY
-    checkouts = []
-    for root, dirs, files in os.walk(path, followlinks=False):
-        if ".git" in files or ".git" in dirs and _holds_a_file(os.path.join(root, ".git")):
-            checkouts.append(root)
-        if ".git" in dirs:
-            dirs.remove(".git")
-    if checkouts and min(idle, (ctx.now - newest_mtime(path)) / DAY) < OPENCODE_TMP_DAYS:
-        return ("skip-git", "holds a .git and is under a day old")
-    for c in checkouts:
-        why = git_keep_reason(path, c)
-        if why:
-            ctx.kept_git.append("%s: %s" % (path, why))
-            return ("skip-git", "%s: %s" % (os.path.relpath(c, path), why))
+    idle = min((ctx.now - os.lstat(path).st_ctime) / DAY, (ctx.now - newest_mtime(path)) / DAY)
+    if idle < OPENCODE_TMP_DAYS and git_place(path) is not None:
+        return ("skip-git", "holds git and is under a day old")
     return None
 
 
@@ -1113,6 +1065,26 @@ def _gitdir_target(dotgit):
     if not os.path.isabs(target):
         target = os.path.join(os.path.dirname(dotgit), target)
     return target
+
+
+def _worktree_using(admin):
+    """The worktree that uses this .git/worktrees/<name> folder, or None.
+
+    The tree must point back here. A copied repo carries the original's worktree
+    list, and those trees use the original (2026-12-23: the first real run removed
+    a repo and left its worktree in the next folder without one)."""
+    try:
+        with open(os.path.join(admin, "gitdir"), encoding="utf-8", errors="replace") as fh:
+            dotgit = fh.readline().strip()
+    except OSError:
+        return None
+    if not dotgit:
+        return None
+    dotgit = os.path.join(admin, dotgit)        # git 2.48 can write it relative
+    back = _gitdir_target(dotgit)
+    if back is None or os.path.realpath(back) != os.path.realpath(admin):
+        return None
+    return os.path.realpath(os.path.dirname(dotgit))
 
 
 _LOCK_FLAGS = (getattr(stat, "UF_IMMUTABLE", 0) | getattr(stat, "UF_APPEND", 0)
@@ -1175,6 +1147,12 @@ def entries(top, ctx, own_tree=False):
                         why = "holds a worktree whose git dir is outside at %s" % rel
                         ctx.kept_git.append("%s: %s" % (top, why))
                         raise Kept("skip-worktree", why)
+            if name == "gitdir" and os.path.basename(os.path.dirname(root)) == "worktrees":
+                tree = _worktree_using(root)
+                if tree is not None and not (tree + os.sep).startswith(real_top + os.sep):
+                    why = "holds the repo of a worktree outside it, %s" % tree
+                    ctx.kept_git.append("%s: %s" % (top, why))
+                    raise Kept("skip-worktree", why)
             found[rel] = st
     if walk_errors:
         raise Kept("skip-unreadable", "cannot list %s: %s" % (top, walk_errors[0]))
@@ -1718,7 +1696,7 @@ RULES = [
     # up in the open-file census; one it merely remembers the path of and
     # revisits after a day is the accepted residual.
     Rule("tmp-mkdtemp", ["{TMP}/T"], match=r"^tmp[a-z0-9_]{6,}$", min_age_days=1,
-         floor_min_age_days=2.0 / 24, gate=registered_worktree_gate, unlock=UNLOCK_NO_GIT,
+         floor_min_age_days=2.0 / 24, unlock=UNLOCK_NO_GIT, proven=PROVEN_IF_GIT,
          note="python tempfile.mkdtemp leak; 2026-09-10 burst: 8,776 dirs, 16.7 GB"),
     Rule("tmp-pymp", ["{TMP}/T"], match=r"^pymp-", min_age_days=1,
          note="multiprocessing temp dirs left by killed workers"),
@@ -1735,7 +1713,7 @@ RULES = [
     # using leaves it a tree with holes. T/opencode itself is the parent, never a target.
     Rule("opencode-tmp", ["{TMP}/T/opencode"], kind="any", min_age_days=OPENCODE_TMP_DAYS,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=opencode_tmp_gate, unlock=UNLOCK_NO_GIT,
-         note="ASK-7790: scratch of finished OpenCode builds"),
+         proven=PROVEN_IF_GIT, note="ASK-7790: scratch of finished OpenCode builds"),
     # ASK-7790 (2026-12-22): /private/tmp held 5.8 GB of idle ticket folders and
     # 0.8 GB of pytest runs that no rule looked at. These rules delete only what
     # the proof found recoverable; unreadable stays unreadable.
@@ -1744,10 +1722,10 @@ RULES = [
          floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=new_copy_gate,
          proven=True,
          note="ASK-7790: idle ticket-named scratch; proof saves what no remote holds"),
-    Rule("systmp-pytest", ["{SYSTMP}/pytest-of-*"], kind="dir",
+    Rule("systmp-pytest", ["{SYSTMP}/pytest-of-*", "{TMP}/T/pytest-of-*"], kind="dir",
          match=r"^pytest-[0-9]+$", min_age_days=1,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, proven=True,
-         note="ASK-7790: idle pytest runs under /private/tmp"),
+         note="ASK-7790: idle pytest runs under /private/tmp and the user temp folder"),
     Rule("scratch-released", ["{CLAUDETMP}/*/*/scratchpad"], min_age_days=0,
          gate=released_scratch_gate, proven=True,
          note="ASK-7790: a lane marks its scratchpad folder done with .scratch-released"),
@@ -1769,7 +1747,7 @@ RULES = [
     # wt_child prunes the .git/worktrees entry of a clean wt/ it does delete.
     Rule("tmp-mktemp-shell", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$", min_age_days=7,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=mktemp_shell_gate,
-         floor_gate=holds_git_gate, wt_child="wt", unlock=UNLOCK_NO_GIT,
+         floor_gate=holds_git_gate, wt_child="wt", unlock=UNLOCK_NO_GIT, proven=PROVEN_IF_GIT,
          note="shell mktemp -d dirs; 7 days because agent jobs park worktrees here, so "
               "the low-disk run (6 h, ASK-7790) keeps any with a .git at any depth"),
     # ASK-3976. The old rule targeted the PARENT folder with an open-files gate. The
@@ -2344,14 +2322,18 @@ def consider(ctx, rule, parent, path):
             ctx.bump(rule.name, verdict[0])
             ctx.log(rule.name, path, "skip", reason=verdict[1])
             return "skip"
-    if is_dir and rule.unlock == UNLOCK_NO_GIT and not rule.proven:
+    if is_dir and rule.unlock == UNLOCK_NO_GIT:
         verdict = unlock_unless_git(ctx, path, min_age)
         if verdict is not None:
             ctx.bump(rule.name, verdict[0])
             ctx.log(rule.name, path, "skip", reason=verdict[1])
             return "skip"
     seen, save, names, save_bytes = None, {}, {}, 0
-    if rule.proven:
+    # Asked after the unlock, so a repo in a folder that was shut is seen.
+    prove_it = rule.proven
+    if prove_it == PROVEN_IF_GIT:
+        prove_it = is_dir and git_place(path, vouched=bool(rule.wt_child)) is not None
+    if prove_it:
         try:
             archived = rule.archived(ctx, path) if getattr(rule, "archived", None) else ()
             seen, save, names = prove_named(ctx, path, archived=archived or ())
@@ -2367,7 +2349,7 @@ def consider(ctx, rule, parent, path):
     if shared:
         ctx.shared_bytes[rule.name] = ctx.shared_bytes.get(rule.name, 0) + nbytes
         nbytes_du, nbytes = nbytes, 0
-    repo = parent_repo_of_worktree(path) if is_dir and not rule.proven else None
+    repo = parent_repo_of_worktree(path) if is_dir and not prove_it else None
     if is_dir and rule.wt_child:
         repo = parent_repo_of_worktree(os.path.join(path, rule.wt_child))
     if rule.apply_switch and not ctx.switch_on(rule.apply_switch):
@@ -2384,7 +2366,7 @@ def consider(ctx, rule, parent, path):
         ctx.targets.append((rule.name, path, nbytes))
         reason = "%.1fd old%s" % (
             age_days, "; shares the app's blocks, %.2f GB du, ~0 freed" % (nbytes_du / GB) if shared else "")
-        if rule.proven:
+        if prove_it:
             reason += "; saves %d files (%.2f MB) first" % (
                 len(save), save_bytes / (1024.0 * 1024.0))
         ctx.log(rule.name, path, "would-delete", nbytes, reason=reason)
@@ -2394,7 +2376,7 @@ def consider(ctx, rule, parent, path):
     def onerror(fn, p, exc):
         errors.append("%s: %s" % (p, exc[1]))
 
-    if is_dir and rule.proven:
+    if is_dir and prove_it:
         try:
             save_and_delete(ctx, rule, path, seen, save, names)
         except Kept as kept:
@@ -2450,8 +2432,7 @@ def needs_census(ctx, rule):
     min_age = rule.min_age_days
     if ctx.trigger == "floor" and rule.floor_min_age_days is not None:
         min_age = rule.floor_min_age_days
-    # registered_worktree_gate reads git, not liveness; the day-old rule still runs blind.
-    return min_age < 1.0 or rule.gate not in (None, registered_worktree_gate)
+    return min_age < 1.0 or rule.gate is not None
 
 
 def run_rule(ctx, rule):
