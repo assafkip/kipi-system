@@ -4,11 +4,14 @@
 # dispatched repo, so a tree on one remote had its PR number resolved against
 # another repo's same-numbered PR.
 #
-# Two properties, both through the real scripts with real git and a fake gh:
+# Properties, all through the real scripts with real git and a fake gh:
 #   1. the worker's existing-PR lookup is scoped to the issue TREE's origin,
 #      and the reviewer it launches gets --repo <tree>;
 #   2. converge's pr_for_branch is scoped to the issue TREE's origin even when
-#      KIPI_TARGET_REPO names the home checkout.
+#      KIPI_TARGET_REPO names the home checkout, WITHOUT exporting the worktree
+#      as the worker's repo identity;
+#   3. the worker arms auto-merge at gate 10 in the same repo it resolved the
+#      PR number from.
 #
 # Isolation: HOME / KIPI_SKEL / KIPI_STATE_DIR inside a temp dir; python3, gh,
 # claude and the reviewer are stubbed. git stays REAL -- real origins are the
@@ -86,6 +89,20 @@ fi
 if [ "${GH_STUB_MODE:-worker}" = "multi" ]; then
   case "$*" in
     *"pr create"*) echo "https://github.com/x/y/pull/1036" ;;
+  esac
+  exit 0
+fi
+if [ "${GH_STUB_MODE:-worker}" = "gate10" ]; then
+  case "$*" in
+    *"pr list"*)          echo 42 ;;
+    *"pr merge --auto"*)  touch "$GH_STATE/armed"; echo "armed" ;;
+    *"autoMergeRequest"*) [ -f "$GH_STATE/armed" ] && echo true || echo false ;;
+    *"mergeStateStatus"*) echo CLEAN ;;
+    *"headRefOid"*)       echo deadbeefdeadbeefdeadbeefdeadbeefdeadbeef ;;
+    *"baseRefName"*)      echo main ;;
+    *"isDraft"*)          echo false ;;
+    *"pulls/42/commits"*) : ;;
+    *"compare/"*)         echo identical ;;
   esac
   exit 0
 fi
@@ -246,6 +263,69 @@ grep -qx "88 --issue ASK-88 --post --engine claude --repo $WORK/g20-tree" "$REVI
   || fail "the gate-20 reviewer call did not get --repo <tree>. Calls:
 $(sed 's/^/        /' "$REVIEW_CALLS")"
 ok "the gate-20 review start passes the issue tree to pr-review-agent.sh"
+
+# ===========================================================================
+# 6. converge must NOT export the issue worktree as KIPI_TARGET_REPO. The tree
+#    says where the PR lives; the worker's repo identity comes from the
+#    dispatched/resolved checkout. A worktree basename matches no Linear
+#    project, so exporting it pages MISCONFIG and exits 9 on every round.
+#    The fake worker records what it inherits and brakes the round.
+# ===========================================================================
+cat > "$STUB/worker-env.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "${KIPI_TARGET_REPO-<unset>}" > "$WORKER_ENV_OUT"
+exit 3
+EOF
+chmod +x "$STUB/worker-env.sh"
+git -C "$WORK/cross-main" branch -f sana/ask-ddd >/dev/null 2>&1 || true
+git -C "$WORK/cross-main" worktree add -q -f "$WORK/env-state/worktrees/ask-ddd" sana/ask-ddd
+WORKER_ENV_OUT="$WORK/worker-env-out.txt"
+(
+  cd "$WORK/skel" \
+  && HOME="$WORK/home" KIPI_SKEL="$WORK/skel" KIPI_STATE_DIR="$WORK/env-state" \
+     KIPI_TARGET_REPO="$WORK/skel" KIPI_NOTIFY="$STUB/notify" \
+     KIPI_CONVERGE_WORKER="bash $STUB/worker-env.sh" WORKER_ENV_OUT="$WORKER_ENV_OUT" \
+     bash "$CONVERGE" --issue ASK-DDD --max-rounds 1
+) >"$WORK/converge-env.out" 2>&1
+ENV_SAW="$(cat "$WORKER_ENV_OUT" 2>/dev/null || echo '<missing>')"
+[ "$ENV_SAW" = "$WORK/skel" ] \
+  || fail "the worker inherited KIPI_TARGET_REPO='$ENV_SAW', expected '$WORK/skel' (the dispatched checkout, not the issue worktree)"
+ok "converge leaves KIPI_TARGET_REPO on the checkout, not the issue worktree"
+
+# ===========================================================================
+# 7. the worker resolves EXISTING_PR against the issue tree's repo, so the
+#    auto-merge arm at gate 10 must run against that same repo. Arming through
+#    the dispatched checkout can merge another repo's same-numbered PR.
+# ===========================================================================
+git -C "$WORK/cross-main" branch -f sana/ask-fff >/dev/null 2>&1 || true
+git -C "$WORK/cross-main" worktree add -q -f "$WORK/g10-state/worktrees/ask-fff" sana/ask-fff
+mkdir -p "$WORK/g10-state/pr-reviews" "$WORK/g10-gh-state"
+printf '%s\n' '{"verdict":"APPROVE","head_sha":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}' \
+  > "$WORK/g10-state/pr-reviews/assafkip_crossrepo__pr-42.verdict.json"
+cat > "$STUB/python3" <<EOF
+#!/usr/bin/env bash
+case "\${1:-}" in
+  -) cat >/dev/null
+     printf '%s\n' '{"ready":[{"id":"ASK-FFF","title":"t","project":"crossproj"}],"total_open":1}'
+     exit 0 ;;
+  *linear-sync.py) exit 0 ;;
+esac
+exec "$REAL_PY" "\$@"
+EOF
+chmod +x "$STUB/python3"
+: > "$GH_LOG"
+(
+  cd "$WORK/skel" \
+  && HOME="$WORK/home" KIPI_SKEL="$WORK/skel" KIPI_STATE_DIR="$WORK/g10-state" \
+     KIPI_NOTIFY="$STUB/notify" KIPI_PR_REVIEWER="bash $STUB/reviewer.sh" \
+     KIPI_LINEAR_PROJECT="crossproj" GH_STUB_MODE=gate10 GH_STATE="$WORK/g10-gh-state" \
+     bash "$WORKER" --apply --repo "$WORK/skel" --issue ASK-FFF --limit 1
+) >"$WORK/worker-gate10.out" 2>&1
+ARM_REPO="$(awk -F'\t' '$2 ~ /pr merge --auto/ {print $1; exit}' "$GH_LOG")"
+[ "$ARM_REPO" = "$CROSS_SLUG" ] \
+  || fail "gate 10 armed auto-merge against '${ARM_REPO:-<nothing>}', expected $CROSS_SLUG (the tree's repo, which resolved PR #42). gh calls:
+$(sed 's/^/        /' "$GH_LOG")"
+ok "gate 10 arms auto-merge in the tree's repo, not the dispatched checkout"
 
 echo "PASS ($PASS checks) test-worker-review-tree-repo.sh"
 exit 0

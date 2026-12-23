@@ -3712,12 +3712,17 @@ while IFS= read -r ISSUE; do
   esac
   TARGET_SLUG="$RUN_TARGET_SLUG"
   KIPI_GH_REPO_ARGS="$RUN_KIPI_GH_REPO_ARGS"
+  # The directory whose checkout owns the PR number, for gh calls that bind by
+  # cwd rather than -R (auto-merge arm/disarm). Normally the target; when this
+  # issue's tree is on another remote, the tree (PR #1533 review round 1).
+  PR_SCOPE_DIR="$TARGET_REPO"
   TREE="$STATE_DIR/worktrees/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
   if [ -d "$TREE" ]; then
     _tree_slug="$(slug_for_repo "$TREE" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"
     if [ -n "$_tree_slug" ]; then
       TARGET_SLUG="$_tree_slug"
       KIPI_GH_REPO_ARGS="$(gh_repo_args "$TARGET_SLUG")"
+      PR_SCOPE_DIR="$TREE"
     fi
   fi
   export KIPI_GH_REPO_ARGS
@@ -3969,7 +3974,9 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
       # a skip; only the arm is new.
       [ "$PR_DEGRADED" = "1" ] && \
         say "$ISSUE: PR #$EXISTING_PR's only review is the degraded Opus fallback (codex was down). It is an approval and gets the same arm (RULE-2026-11-06-C)"
-      arm_automerge "$EXISTING_PR" "$TARGET_REPO"
+      # The PR number came from the tree's repo (the lookup above), so the arm
+      # must run in that same repo. $TARGET_REPO can be a different checkout.
+      arm_automerge "$EXISTING_PR" "$PR_SCOPE_DIR"
       # AND THE LINE SAYS WHO MERGES IT (round 3, finding 2 -- minor). Round 2
       # fixed this sentence at the closing line and at converge's and left this
       # third site saying "waiting on founder merge". For a PR armed a round ago,
