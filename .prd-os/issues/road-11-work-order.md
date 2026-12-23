@@ -24,10 +24,10 @@ required_checks:
 required_reviews: []
 bypass_check: "python3 -m pytest -q plugins/kipi-dsse/scripts/test_work_order.py"
 gate_lifecycle: regression
-depends_on: [road-01-red-base, road-02-filing-decision, road-03-prdos-takes-tickets, road-04-built-search, road-09-hold-writer, road-29-ask-ledger]
+depends_on: [road-01-red-base, road-02-filing-decision, road-03-prdos-takes-tickets, road-04-built-search, road-09-hold-writer, road-29-ask-ledger, road-36-done-answers-the-open-finding, road-36b-builders-get-the-finding]
 deliverables_count: 10
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-13 at=2026-12-23T07:07:34Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-13 at=2026-12-23T11:42:58Z -->
 
 # Opus writes a work order for every ticket, and code checks it before a build is paid for
 
@@ -49,9 +49,13 @@ The Codex review read these specs as if a model without tools had to build from 
 - When this issue lands, the writer runs it on every spec of this PRD that has not started, and writes what is missing in the order. An open weight seat is never offered an issue of this plan without a stamped order.
 - Before this issue lands, the lane that takes a spec is a seat with tools. It reads the code and writes the missing parts into its own spec as its first commit. `road-03` to `road-06` are doing that now.
 
+### What counts as already done
+
+The first text of this spec accepted a claim when undoing the named lines turned a test red. That would have accepted a false one. On 2026-12-23 the third run of ASK-7772 reported exactly such a mutant, with 14 failed tests, for the first request of the ticket. The newest finding on the ticket was open, and the run never answered it. So the writer asks `done_claim.py` (`road-36-done-answers-the-open-finding`) and keeps no rule of its own. One case in `test_work_order.py` replays that ticket: a green mutant result and an open finding is refused.
+
 Linear ticket: ASK-7867. Size: large.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 
@@ -60,7 +64,7 @@ The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED
 - [ ] The order holds: outcome, files, every reader, writer, caller and copy, the test, the class, the live check. Code collects the callers, so a missed one is refused
 - [ ] The live check names the place a person or a job sees the result, and code reads that place back. A field that is stored and never shown fails it
 - [ ] The test must be red on clean main. A test that passes is rewritten, never closed
-- [ ] Already done needs proof: undoing the named lines turns the test red, or the alert's own check answers ok
+- [ ] Already done needs an answer to the newest finding on the ticket: that finding's own command says NOT_PRESENT on clean main, or the alert's own check answers ok. With no finding, the ticket's own check command passes on clean main. `done_claim.py` of road-36 judges it. A mutant that turns a test of the old request red is not proof
 - [ ] A ticket about a rule must show one bad case refused
 - [ ] The files' fingerprints are saved, so a stale order is seen
 - [ ] A refusal, a pick or a new ticket starts the writer. The 2 hour run is the backstop

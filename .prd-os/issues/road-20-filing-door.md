@@ -26,7 +26,7 @@ gate_lifecycle: regression
 depends_on: [road-18-waits-rest, road-19-class-study]
 deliverables_count: 6
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-22 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-22 at=2026-12-23T11:42:58Z -->
 
 # The filing door places the class, returns repeats to the old ticket and limits each run
 
@@ -42,7 +42,7 @@ RUN step (the deployed path, output kept): From the pinned checkout, send one re
 
 Linear ticket: ASK-7789. Size: medium.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

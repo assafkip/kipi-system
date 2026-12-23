@@ -14,9 +14,9 @@ required_checks:
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/scripts/test/test_rereview_no_tools.py"
 gate_lifecycle: regression
-deliverables_count: 7
+deliverables_count: 9
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T07:07:34Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T11:42:58Z -->
 
 # Every change merged on a review without tools is read again by Opus
 
@@ -44,9 +44,9 @@ Founder, voice, 2026-12-22 5:55 PM Pacific, verbatim: "Have Opus re-review every
 
 Next actor for the batch: its own detached run.
 
-### When it may close
+### When the ticket may close
 
-The build can start now. The close cannot come before `road-08a-tools-fork` is live, because until then a new PR can still merge on a review without tools. `status` prints the window as open or closed. It is closed when the pinned checkout has the fork and the list was rebuilt after that. With the window open, `status` exits 1 even at 0 left, so a passing zero in the middle does not close this issue.
+The build can start now, and the spec closes with it. The ticket cannot close before `road-08a-tools-fork` is live, because until then a new PR can still merge on a review without tools. `status` prints the window as open or closed. It is closed when the pinned checkout has the fork and the list was rebuilt after that. With the window open, `status` exits 1 even at 0 left, so a passing zero in the middle does not close the ticket.
 
 One mutant for each decision point, and each must turn a named test red: (1) a PR with a tools review is put on the list; (2) a finished row runs again; (3) a major with no command counts; (4) a major already fixed on main returns its ticket; (5) the load gate is ignored; (6) `status` exits 0 at 0 left while the window is open; (7) a ticket that still has `needs-live-check` counts as returned; (8) a capped `needs-scope` stays on; (9) the script has a disk number of its own.
 
@@ -54,9 +54,18 @@ The first required check is a new test file. Commit it red before the code.
 
 RUN step (the deployed path, output kept): `python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/rereview_no_tools.py status`. It prints the list size, reviewed, left, confirmed majors, still on main, and tickets returned. Done is window closed, 0 left, and tickets returned equal to majors still on main.
 
+### The findings nobody holds
+
+On 2026-12-23 the ledger showed 26 majors as `still_present`. Three of them are on tickets that are Done again: ASK-7321, ASK-7452 and ASK-7455. All three are fixed on main. That leaves 23, on 14 tickets, and no session lane has them. They stay on their tickets. No new ticket.
+
+- `linear-worker.sh` picks each one up, on its own ticket, in the order of the queue. Its pick skips a ticket with `needs-live-check`, so this script takes that label off first, as above.
+- `road-36-done-answers-the-open-finding` keeps such a ticket from closing with no answer. `road-36b-builders-get-the-finding` puts the finding in the builder's prompt.
+- The word in the ledger is old as soon as main moves. So `status` runs each open finding's command again on a clean checkout of main and counts what it reads now: STILL_PRESENT, NOT_PRESENT, or could not run. It prints the ticket and its state for each one that is left. A ticket that is Done with a finding still present is not returned.
+- Each command runs in a temp folder of its own, and the script removes it. Of the 35 scripts kept so far, 26 have no line that cleans up.
+
 Linear ticket: ASK-7844. Size: medium.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 
@@ -68,3 +77,5 @@ The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED
 - [ ] `status` prints the window, the list size, reviewed, left, confirmed, still on main and returned, and it fails while the window is open
 - [ ] A returned ticket has no label the worker skips, or `status` names the label and the script that takes it next
 - [ ] The disk stop is FLOOR_GB, imported
+- [ ] `status` runs every open finding again on current main and prints each one left with its ticket and state
+- [ ] No temp folder is left by a finding's command

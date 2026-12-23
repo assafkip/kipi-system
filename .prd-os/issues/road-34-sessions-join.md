@@ -22,7 +22,7 @@ gate_lifecycle: regression
 depends_on: [road-13-worker-joins, road-27-session-lanes, road-29-ask-ledger, road-33-deletes-read-first]
 deliverables_count: 4
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-30 at=2026-12-23T07:07:34Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-30 at=2026-12-23T11:42:58Z -->
 
 # A change made in a session gets the same receipts as one made by the fleet
 
@@ -56,7 +56,7 @@ RUN step (the deployed path, output kept): in a session, run `gh pr create` on a
 
 Linear ticket: ASK-3829. Size: medium.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

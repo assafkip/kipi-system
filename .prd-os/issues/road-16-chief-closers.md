@@ -23,7 +23,7 @@ gate_lifecycle: regression
 depends_on: [road-15-close-gate-reports]
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-18 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-18 at=2026-12-23T11:42:58Z -->
 
 # Chief's three ticket closers hand their proof to the close gate
 
@@ -41,7 +41,7 @@ Linear ticket: ASK-3829. Size: medium.
 
 This one is built in the chief repository. Its paths are Chief's paths. The runner is told that repository when it is opened.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

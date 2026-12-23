@@ -12,6 +12,7 @@ allowed_files:
   - gates/opencode-bridge/claude-hook-bridge.ts
   - gates/opencode-bridge/test_install_bridge.py
   - plugins/kipi-dsse/.claude-plugin/plugin.json
+  - plugins/kipi-dsse/scripts/issue_runner.py
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py
@@ -21,9 +22,9 @@ required_reviews: []
 bypass_check: "python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py"
 gate_lifecycle: regression
 depends_on: [road-03-prdos-takes-tickets, road-06-opencode-fence, road-09-hold-writer, road-11-work-order]
-deliverables_count: 9
+deliverables_count: 10
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-14 at=2026-12-23T07:07:34Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-14 at=2026-12-23T11:42:58Z -->
 
 # Four road commands run PRD OS for one ticket: open, verify, review, close
 
@@ -37,13 +38,22 @@ Done when: 5 of 5 hand runs finish (small, medium, small from another repo, one 
 
 RUN step (the deployed path, output kept): A Sana agent runs each command from the pinned checkout on the five recorded tickets and saves what each printed. No fleet script calls them yet.
 
+### Close before the last push
+
+`prd_road.py close` has two halves, and they never swap.
+
+- **The spec, before the last push.** It needs the verified receipt, an issue review by a seat with tools on that commit, and the output of the dry run. It writes the ticked boxes and the receipt in one commit.
+- **The ticket, after the merge.** It needs the output of the RUN step on the deployed copy. `road-15-close-gate-reports` judges it.
+
+Today `issue_runner.py run-step` works only on a merged change in a deployed checkout, and close refuses a spec that declares `run_step` and has not run it. The merge gate refuses a merge while the spec is open. So a spec with that field cannot close before its own merge. `run-step` gets `--dry`: it runs the dry command in the worktree and seals it as `dry_ran`. Close asks for `dry_ran`. The live `ran` record is asked for by the ticket half. Two cases: a declared step with a dry record closes, and one with neither is refused.
+
 Linear ticket: ASK-3829. Size: large.
 
 Built and proved by hand before any caller changes, so a fault here cannot stop the fleet.
 
 `open --adopt <pr>` is for a change that was made outside the road. It takes the PR's head as the change, needs a stamped order for the ticket like any open, and records `adopted: true` with the PR number. verify then runs in full. `road-34-sessions-join` is its caller. One case in `test_prd_road.py`: an adopted change whose test stays green with the change undone is refused at verify.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 
@@ -57,3 +67,4 @@ The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED
 - [ ] The receipts folder, issue_runner.py and the test file are refused to all three builders
 - [ ] The four cheats: change a file outside the list, weaken the test, write a receipt by hand, mark it Done
 - [ ] `open --adopt` takes in a change made outside the road, and verify checks it in full
+- [ ] A spec closes at BUILT with a sealed dry run, before the last push, and the live run belongs to the ticket. A spec that declares run_step can close before its own merge

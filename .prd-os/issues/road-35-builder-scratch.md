@@ -1,6 +1,6 @@
 ---
 id: road-35-builder-scratch
-title: Each builder run has its own temp folder, which is gone when the run ends, and its output has a size limit
+title: Each builder and reviewer run has its own temp folder, which is gone when the run ends, and its output has a size limit
 status: open
 priority: p1
 parent_prd: prd-one-road-2026-12-23
@@ -12,6 +12,7 @@ allowed_files:
   - q-system/.q-system/scripts/test/test-worker-env-halt.sh
   - q-system/.q-system/scripts/test/test-fleet-run-scratch.sh
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-fleet-run-scratch.sh.json
+  - q-system/.q-system/scripts/pr-review-agent.sh
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-fleet-run-scratch.sh
@@ -21,11 +22,11 @@ required_reviews: []
 bypass_check: "bash q-system/.q-system/scripts/test/test-fleet-run-scratch.sh"
 gate_lifecycle: regression
 depends_on: [road-08a-tools-fork]
-deliverables_count: 4
+deliverables_count: 6
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-36 at=2026-12-23T07:22:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-36 at=2026-12-23T11:42:58Z -->
 
-# Each builder run has its own temp folder, which is gone when the run ends, and its output has a size limit
+# Each builder and reviewer run has its own temp folder, which is gone when the run ends, and its output has a size limit
 
 ## Context
 
@@ -59,7 +60,7 @@ Done when: after 20 fleet builds in a row, with at least one by each kind of bui
 - One `trap` on EXIT, HUP, INT and TERM stops the processes that run started, found by parent and never by process group (the `tee` of the worker's log is in that group), then removes that one folder. The worker's time limit sends TERM to the group and KILL 5 seconds later (`run_bounded`), so a large folder may be left half removed. The next run takes the rest. The path is checked first: it must start with the temp folder and `kipi-build.`, and must not be a link. The exit code of the build is kept.
 - A hard kill runs no trap. So the folder holds a file with the process id and its start time, and each run first removes `kipi-build.*` folders whose process is gone. A folder with no such file is left for the janitor of `road-31-stale-worktrees`.
 - Linked worktrees made in that folder are taken off with `git worktree remove` before the folder goes, and one with a commit that is on no branch or remote is kept and named in the log.
-- The output limit has two parts. For OpenCode it is in the shell wrapper it uses today. For Claude and Codex the place where a command's output goes is not known yet, so the lane measures it first: one command that writes 60 MB under each, with the file and its size written in the spec. Then `in_scratch` looks at that place and at its own folder every 5 seconds, and stops the command that writes an output file over the limit. If a place cannot be watched, the spec says so and the issue stays open.
+- The output limit has two parts. For OpenCode it is in the shell wrapper it uses today. For Claude and Codex the place where a command's output goes is not known yet, so the lane measures it first: one command that writes 60 MB under each, with the file and its size written in the spec. Then `in_scratch` looks at that place and at its own folder every 5 seconds, and stops the command that writes an output file over the limit. If a place cannot be watched, the spec says so and the ticket stays open.
 - The shell wrapper caps the output of one command at 50 MB. At the cap it stops the command, keeps the first and the last 1 MB, and the builder sees `output stopped at 50 MB: narrow the command`. The exit code is 1. The number is one constant with that reason beside it.
 - The folder is not a disk gate. It adds no stop on free space. The only disk stop is `FLOOR_GB`.
 
@@ -71,9 +72,20 @@ The first required check is a new test file. Commit it red before the code. This
 
 RUN step (the deployed path, output kept): list `kipi-build.*` in the temp folder, `launchctl kickstart gui/501/com.kipi.dispatch`, and list again when the build has ended. The folder was there during the build and is gone after.
 
+### Reviewers, and what a test leaves
+
+A reviewer runs tests and writes small programs to prove a finding. `pr-review-agent.sh` removes its own two folders. What the model makes in the shared temp folder stays.
+
+- Every line in `pr-review-agent.sh` that starts a seat with tools goes through `scratch`, the same function. The test that finds the builder lines reads this file too.
+- Both prompts, builder and reviewer, get the same two sentences: a test or a proof makes its own folder and removes it on every exit, also when it fails; it uses the smallest input that shows the fault, and no copy of a repository or a log.
+- A file that a run keeps, for a finding or for a spec, obeys the 50 MB limit above. There is no second number.
+- The end of each run logs how many folders and bytes it removed. That is how a builder or a reviewer that ignores the two sentences is seen.
+
+Cases: a reviewer that leaves a folder, one that is stopped by TERM, and a proof script that fails half way. Mutants: (12) a reviewer line has no `scratch`; (13) the log says 0 when a folder was removed.
+
 Linear ticket: ASK-7790. Size: medium.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 
@@ -82,3 +94,5 @@ The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED
 - [ ] The folder is removed on every kind of exit, and the next build removes what a hard kill left
 - [ ] One command's output stops at 50 MB, and the builder is told why
 - [ ] A folder of a live build and a tree with an unsaved commit are never removed
+- [ ] Every reviewer seat with tools runs in a temp folder of its own, which is removed on every exit
+- [ ] Builders and reviewers are told to clean up and to use small inputs, and each run logs what had to be removed

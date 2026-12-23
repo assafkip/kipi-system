@@ -15,7 +15,7 @@ bypass_exempt: "A report, covered by test_merge_survival.py. Nothing is refused,
 depends_on: [road-13-worker-joins]
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-25 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-25 at=2026-12-23T11:42:58Z -->
 
 # A merged fix is watched for 30 days, and the rate is kept per model
 
@@ -33,7 +33,7 @@ Linear ticket: ASK-7785. Size: small.
 
 New since the design. It is the fifth of the eight research changes.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

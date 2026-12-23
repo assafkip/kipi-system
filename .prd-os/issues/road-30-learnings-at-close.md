@@ -18,7 +18,7 @@ gate_lifecycle: regression
 depends_on: [road-03-prdos-takes-tickets]
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-21 at=2026-12-23T02:09:21Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-21 at=2026-12-23T11:42:58Z -->
 
 # A road issue closes with one entry in the learnings document
 
@@ -49,7 +49,7 @@ Until this is live the lead adds an entry by hand for every lane result.
 
 Linear ticket: ASK-3829. Size: small.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

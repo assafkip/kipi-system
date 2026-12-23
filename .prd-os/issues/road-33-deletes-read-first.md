@@ -24,10 +24,10 @@ required_checks:
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/scripts/test/test_deletion_risk.py"
 gate_lifecycle: regression
-depends_on: [road-03-prdos-takes-tickets, road-08a-tools-fork, road-25-every-change-has-an-actor]
+depends_on: [road-03-prdos-takes-tickets, road-08a-tools-fork, road-25-every-change-has-an-actor, road-35-builder-scratch]
 deliverables_count: 5
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-34 at=2026-12-23T07:07:34Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-34 at=2026-12-23T11:42:58Z -->
 
 # A change that deletes gets its deletion review first, and auto merge is off until it approves
 
@@ -71,7 +71,7 @@ RUN step (the deployed path, output kept): from the pinned checkout, `deletion_r
 
 Linear ticket: ASK-3829. Size: large.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

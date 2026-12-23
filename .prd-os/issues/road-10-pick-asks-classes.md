@@ -16,10 +16,10 @@ required_checks:
 required_reviews: []
 bypass_check: "bash q-system/.q-system/scripts/test/test-worker-next-actor.sh"
 gate_lifecycle: regression
-depends_on: [road-01-red-base, road-35-builder-scratch]
+depends_on: [road-01-red-base, road-35-builder-scratch, road-36b-builders-get-the-finding]
 deliverables_count: 5
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-12 at=2026-12-23T07:16:55Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-12 at=2026-12-23T11:42:58Z -->
 
 # The pick asks the class ledger before it pays, and a stopped class gets its study in that slot
 
@@ -37,7 +37,7 @@ Linear ticket: ASK-7785. Size: medium.
 
 Starts after: Waits for 1432, which edits linear-worker.sh.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

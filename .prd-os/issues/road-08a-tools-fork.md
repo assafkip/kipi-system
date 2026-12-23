@@ -33,7 +33,7 @@ gate_lifecycle: regression
 depends_on: [road-08b-cap-keeps-the-work]
 deliverables_count: 12
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T07:07:58Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T11:42:58Z -->
 
 # A review that needs tools goes to a seat with tools, and a text-only review goes to Kimi or Ergo
 
@@ -137,13 +137,13 @@ Kimi approved this PRD. The fork calls a PRD review a text job, so that verdict 
 
 ### When it closes
 
-The founder asked on 2026-12-22 at 5:33 PM to be told when the lead can move to Opus 5.6: "Okay, I want you to let me know when I should do that." The trigger is this issue and `road-03-prdos-takes-tickets` both VERIFIED. The lead session that closes the second one tells him in its reply. Its number: 1 message sent, on that day.
+The founder asked on 2026-12-22 at 5:33 PM to be told when the lead can move to Opus 5.6: "Okay, I want you to let me know when I should do that." The trigger is this issue and `road-03-prdos-takes-tickets` both VERIFIED on their tickets. The lead session that closes the second one tells him in its reply. Its number: 1 message sent, on that day.
 
 Study, in the main checkout and not committed: `~/projects/kipi-system/q-system/output/rca/rca-finished-work-split-at-review-cap-2026-12-22.md`, changes 1 to 3, as changed by the lead's decision above.
 
 Linear ticket: ASK-7844. Size: large.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

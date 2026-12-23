@@ -23,7 +23,7 @@ gate_lifecycle: regression
 depends_on: [road-01-red-base, road-03-prdos-takes-tickets, road-29-ask-ledger]
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-23 at=2026-12-23T02:04:20Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-23 at=2026-12-23T11:42:58Z -->
 
 # A test cannot use the clock, the network or a live file unless it asks
 
@@ -41,7 +41,7 @@ Linear ticket: ASK-7804. Size: medium.
 
 1490 steadied the refusal test on 2026-12-22. This issue proves all three.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

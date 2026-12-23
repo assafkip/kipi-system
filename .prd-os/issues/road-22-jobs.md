@@ -43,7 +43,7 @@ gate_lifecycle: regression
 depends_on: [road-11-work-order, road-17-closers-and-switch, road-31-stale-worktrees]
 deliverables_count: 5
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-24 at=2026-12-23T07:07:34Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-24 at=2026-12-23T11:42:58Z -->
 
 # Every job runs from a pinned copy and proves it changed something
 
@@ -61,7 +61,7 @@ Linear ticket: ASK-7575. Size: large.
 
 Starts after: Waits for 1452, which edits the launchd health job. 1488 and 1492, which edit checkout-follow.py, have merged. The reaper itself is `road-31-stale-worktrees`. This issue changes only its plist.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

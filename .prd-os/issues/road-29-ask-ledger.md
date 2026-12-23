@@ -27,7 +27,7 @@ gate_lifecycle: regression
 depends_on: [road-03-prdos-takes-tickets, road-27-session-lanes]
 deliverables_count: 7
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-5 at=2026-12-23T07:07:34Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-5 at=2026-12-23T11:42:58Z -->
 
 # Every ask from the founder is written down the same turn, and a plan with an unplaced ask is not approved
 
@@ -63,7 +63,7 @@ RUN step (the deployed path, output kept): `python3 ~/.local/state/kipi/dispatch
 
 Linear ticket: ASK-3829. Size: large.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

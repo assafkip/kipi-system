@@ -29,7 +29,7 @@ gate_lifecycle: regression
 depends_on: [road-04-built-search, road-11-work-order, road-15-close-gate-reports, road-18-waits-rest, road-27-session-lanes]
 deliverables_count: 10
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-21 at=2026-12-23T02:04:20Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-21 at=2026-12-23T11:42:58Z -->
 
 # A study of a repeated problem ends in a check, and the class is counted again after it
 
@@ -45,7 +45,7 @@ RUN step (the deployed path, output kept): From the pinned checkout, run `proble
 
 Linear ticket: ASK-7785. Size: large.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

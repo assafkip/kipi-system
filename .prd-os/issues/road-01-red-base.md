@@ -28,7 +28,7 @@ gate_lifecycle: regression
 depends_on: [road-08b-cap-keeps-the-work]
 deliverables_count: 2
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-3 at=2026-12-23T02:04:20Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-3 at=2026-12-23T11:42:58Z -->
 
 # A commit refused by a test already red on clean main is held, not charged
 
@@ -46,7 +46,7 @@ Linear ticket: ASK-7814. Size: medium.
 
 BUILT on a branch, not merged: the cap ladder closed PR 1482 on 2026-12-22 at 5:00 PM Pacific. Its branch `sana/ask-7814-base-red` is kept at 8ba53e5b3. CI is green on it, and no review has read that commit. The refold in `road-08b-cap-keeps-the-work` reopens it. Then it needs one read by a tools seat, and `pr-owner.py` merges it. Take main in first, because `road-08b-cap-keeps-the-work` also edits terminal-states.json.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

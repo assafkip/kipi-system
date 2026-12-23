@@ -36,7 +36,7 @@ gate_lifecycle: regression
 depends_on: [road-09-hold-writer, road-17-closers-and-switch]
 deliverables_count: 9
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-20 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-20 at=2026-12-23T11:42:58Z -->
 
 # The waits that are left: one list of limits, live session marks, file level overlap
 
@@ -52,7 +52,7 @@ RUN step (the deployed path, output kept): `kipi work --dry` and `stall-sweep.py
 
 Linear ticket: ASK-7444. Size: large.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 
