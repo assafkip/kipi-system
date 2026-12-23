@@ -148,7 +148,8 @@ promise("P30", "one writer: the state file is written under a lock, as a temp fi
         "is written only here, under a lock", "another pr-owner run holds the lock")
 promise("P31", "Linear writes go through linear-sync.py requeue and progress, and the fork alert's sink",
         "Linear writes go through linear-sync.py requeue and progress")
-promise("P32", "exit 0 clean, 2 a repo unread or an action failed, 3 refused, 64 usage",
+promise("P32", "exit 0 clean, 2 a repo unread or an action failed, 3 refused, 4 a PR with no owner and nothing else, 64 usage",
+        "owner and its alert is filed (nothing else failed)", "and as exit 2 it kept the job red", "An alert that did not file is 2",
         "Exit: 0 clean, 2 a repo could not be read", "EXIT 3 FOR EVERY REFUSAL", 'refuse with SystemExit("REFUSED: ...")',
         "REFUSED: no FLOOR_DESC", "REFUSED: fleet_candidates returned no repo", "not running on a blank memory",
         "REFUSED: the dispatch set could not be read", "no kipi-dispatch.sh at", "kipi-dispatch.sh has no $fn()",
@@ -237,7 +238,8 @@ promise("P61", "a lane record of any of the four kinds is somebody, and one that
         "one PR's bad record never ends the run", "with ownership read as evidence once somebody looked")
 promise("P62", "a capped PR the ladder is done with goes back to the worker's queue, at most MAX_REQUEUES times at one head, never closed",
         "ONE EXCEPTION, NEVER A CLOSE", "no commit is put back at most", "goes back to the worker. Never a close",
-        "a capped PR is never closed", "posts at most MAX_REQUEUES notes")
+        "a capped PR is never closed", "posts at most MAX_REQUEUES notes",
+        "takes no further rung at this PR's head, only at a new commit")
 promise("P63", "a review the machine refused gives its place back once per run", "gives its place back once")
 promise("P64", "a PR with no owner is one alert per head, a failed run, and no close", "A PR whose only move is a close",
         "Not asked again at once")
@@ -744,7 +746,7 @@ holds("P01", "a dry run leaves no state file, no lock and no review log",
 
 rc, A = run_main("A", ["--apply", "--skip", "fx#45"], NOW)
 holds("P01", "the same fleet under --apply does write (so the dry check can fail)", len(all_writes(A)) > 10, True)
-holds("P64", "an --apply that leaves PRs with no owner is a failed run: exit 2", rc, 2)
+holds("P64", "an --apply that leaves PRs with no owner is not a clean run: exit 4, nothing else failed", rc, 4)
 
 holds("P10", "#3 is `gh pr merge --auto --squash 3` from fx's own checkout, and nothing more",
       gh_writes(A, FX, 3), [["gh", "pr", "merge", "--auto", "--squash", "3", f"{CWD_MARK}{REPOS[FX]['path']})"]])
@@ -1021,7 +1023,7 @@ po.fleet_repos = _fr
 SYNC_ONLY[:] = []
 holds("P56", "... it is one alert in three runs and a failed run while nobody is on it; a lane marked on it ends that",
       ([len(sink_calls(run, 2)) for run in (C56, C56b, C56c)], rc, rc56, f"lane {OS}#2" in OUT["C56c"], f"NO-OWNER {OS}#2" in OUT["C56c"]),
-      ([1, 0, 0], 2, 2, True, False))
+      ([1, 0, 0], 4, 4, True, False))
 holds("P56", "a non-dispatch repo's feature PR has no owner and is not touched; its kipi-sync PR is decided",
       ("NO-OWNER o/s#2" in OUT["C56"] and "unowned: s is not a dispatch repo" in OUT["C56"], gh_writes(C56, OS, 2),
        "NO-OWNER o/s#3" in OUT["C56"],
@@ -1767,6 +1769,13 @@ ladder_state.write_text(json.dumps({i: dict(row(n), handled_head="8" * 40, histo
 rc, I0 = run_main("I0", ["--apply"], NOW)
 holds("P62", "the ladder climbed at an older head, not at this one: the PR is the ladder's, no write",
       (all_writes(I0), f"ladder {CP}#1514" in OUT["I0"], rc), ([], True, 0))
+# Its 20 hour memory at this head is not "done": it climbs again when that ends (PR #1535 round 2).
+_att = dict(row(1516), handled=["attempts:2026-12-22", f"reviewcap:{CP}#1516"])
+_mem = dict(row(1514), history=[{"pr": 1514, "head": "9" * 40, "rung": 1}])
+ladder_state.write_text(json.dumps({"ASK-7555": _mem, "ASK-7556": _att}))
+rc, I0b = run_main("I0b", ["--apply"], NOW)
+holds("P62", "handled at this head with the last rung at an older one, or an attempts cap: the ladder climbs again, so no write",
+      (all_writes(I0b), [f"ladder {CP}#{n}" in OUT["I0b"] for n in (1514, 1516)], rc), ([], [True, True], 0))
 ladder_state.write_text(json.dumps({"ASK-7555": row(1514), "ASK-7556": row(1516)}))
 tries = []
 for h in range(1, 6):
@@ -1789,9 +1798,9 @@ for what, node in (("completed", tk("ASK-7555", "completed", "Done")), ("cancele
     if node:
         TICKETS["ASK-7555"] = node
     tries = [run_main(f"I1-{what}-{h}", ["--apply"], NOW + h * H) for h in (1, 2)]
-    holds("P62", f"a capped PR the ladder is done with, its ticket {what}: no owner, one alert in two runs, both runs fail, never a close",
+    holds("P62", f"a capped PR the ladder is done with, its ticket {what}: no owner, one alert in two runs, both runs exit 4, never a close",
           ([len(sink_calls(run, 1514)) for _rc, run in tries], [w for _rc, run in tries for w in gh_writes(run, CP, 1514)],
-           [r for r, _run in tries], f"NO-OWNER {CP}#1514" in OUT[f"I1-{what}-2"]), ([1, 0], [], [2, 2], True))
+           [r for r, _run in tries], f"NO-OWNER {CP}#1514" in OUT[f"I1-{what}-2"]), ([1, 0], [], [4, 4], True))
 ladder_state.unlink()
 
 # A rework asked in the first hour does not bring its close forward: 48h of age, then one age.
@@ -1851,7 +1860,25 @@ holds("P64", "a risk gate that could not classify: no owner, one alert in two ru
              "no owner in a repo the sweep does not enter",
       ([len(sink_calls(run, 1)) for _rc, run in tries], [w for _rc, run in tries for w in gh_writes(run, RK)],
        OUT["I8-1"].count("owner: cap-ladder.py (risk sweep)"), f"NO-OWNER {RK}#3" in OUT["I8-1"], [r for r, _run in tries]),
-      ([1, 0], [], 1, True, [2, 2]))
+      ([1, 0], [], 1, True, [4, 4]))
+
+# Exit 4 is an answer to the watchdog and exit 2 is a broken job, read by the watchdog's own code.
+_filed, po.filed_ticket = po.filed_ticket, lambda out: ""
+fresh_state("I8b")
+rc, I8b = run_main("I8b", ["--apply"], NOW)
+po.filed_ticket = _filed
+_ws = importlib.util.spec_from_file_location("launchd_health_check", SCRIPTS / "launchd-health-check.py")
+wd = importlib.util.module_from_spec(_ws)
+_ws.loader.exec_module(wd)
+
+
+def watchdog(code):
+    wd.job_status = lambda label: ("failing", code)
+    return wd.status_problem("com.kipi.pr-owner", set())
+
+
+holds("P32", "an unowned PR whose alert did not file is exit 2; the watchdog reports exits 2 and 3 as failing and not exit 4",
+      (rc, [watchdog(c) and watchdog(c)[1] for c in (2, 3, 4)]), (2, ["failing", "failing", None]))
 
 import plistlib  # noqa: E402
 holds("P07", "the times a line gives come from the three jobs' own plists",

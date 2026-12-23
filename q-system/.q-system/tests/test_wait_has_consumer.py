@@ -103,7 +103,7 @@ def marker(wc, ident, until):
 
 
 def fake_pr(wc, monkeypatch, *, state="OPEN", cross=False, in_fleet=True, killed=False, archived=False,
-            age_h=100, branch="sana/ask-9999-x", reopened=False):
+            age_h=100, branch="sana/ask-9999-x", reopened=False, statuses=()):
     po = wc.pr_owner()
     repo = wc.tmp / "kipi-system"
     repo.mkdir(exist_ok=True)
@@ -124,7 +124,7 @@ def fake_pr(wc, monkeypatch, *, state="OPEN", cross=False, in_fleet=True, killed
     monkeypatch.setattr(po, "fleet_repos", lambda root=None: (rows, ""))
     monkeypatch.setattr(po, "slug_for", lambda root, path, targets: "assafkip/kipi-system")
     monkeypatch.setattr(po, "archived", lambda path, label: archived)
-    monkeypatch.setattr(po, "gh_json", lambda argv: raw if argv[:2] == ["pr", "view"] else {"statuses": []})
+    monkeypatch.setattr(po, "gh_json", lambda argv: raw if argv[:2] == ["pr", "view"] else {"statuses": list(statuses)})
     monkeypatch.setattr(po, "ladder_check", lambda pr, state_dir=None: "")
     monkeypatch.setattr(po, "read_ticket", lambda ident: None)
 
@@ -461,19 +461,23 @@ def test_wait_guard_with_the_real_check_rejects_a_typo_and_no_argument():
 
 # --- PR #715 round 2: a consumer counts only when its own decide() says it acts ---
 
-def test_a_young_pr_with_no_live_lane_is_refused(wc, monkeypatch):
-    fake_pr(wc, monkeypatch, age_h=1)
+@pytest.mark.parametrize("kw", [{"age_h": 1}, {"reopened": True}])
+def test_a_young_or_reopened_pr_is_pr_owners_from_the_first_hour(wc, monkeypatch, kw):
+    """ASK-3962: age is no owner. The run reviews this PR within the hour, so a wait on it is real."""
+    fake_pr(wc, monkeypatch, **kw)
+    ok, text = wc.consumer_for("assafkip/kipi-system#9")
+    assert ok
+    assert "decide(): review" in text
+
+
+def test_a_young_pr_nobody_owns_is_refused(wc, monkeypatch):
+    fake_pr(wc, monkeypatch, age_h=1, statuses=[{
+        "context": "kipi/reviewer-approved", "state": "pending",
+        "description": "risk hold (ERROR unclassifiable input -- treat as HIGH risk): APPROVE"}])
     ok, text = wc.consumer_for("assafkip/kipi-system#9")
     assert not ok
     assert text.startswith("nothing picks this up:")
-    assert "young" in text
-
-
-def test_a_reopened_pr_with_no_live_lane_is_refused(wc, monkeypatch):
-    fake_pr(wc, monkeypatch, reopened=True)
-    ok, text = wc.consumer_for("assafkip/kipi-system#9")
-    assert not ok
-    assert "reopened" in text
+    assert "no-owner" in text
 
 
 def test_a_young_pr_with_a_live_lane_marker_passes_and_names_the_lane(wc, monkeypatch):

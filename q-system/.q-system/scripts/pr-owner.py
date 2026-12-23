@@ -144,7 +144,8 @@ for LGTM) had no consumer, so chief PR #217 sat unreviewed from 2026-10-22 to 11
 No prefix filter: a dev/ head gets the same review and merge as any other.
 test-pr-owner.py test_dev_prefix_pr_in_chief_is_selected holds it.
 
-Exit: 0 clean, 2 a repo could not be read or an action failed, 3 refused, 64 usage.
+Exit: 0 clean, 2 a repo could not be read or an action failed, 3 refused, 4 a PR has no
+owner and its alert is filed (nothing else failed), 64 usage.
 """
 
 from __future__ import annotations
@@ -1128,17 +1129,25 @@ def lane_said() -> dict:
 
 
 def ladder_waits(pr: dict) -> bool:
-    """True when cap-ladder.py has done what it does at this PR's head and waits for a commit.
+    """True when cap-ladder.py takes no further rung at this PR's head, only at a new commit.
 
-    Its own record and its own reader (handled_head_of), so the two jobs cannot disagree.
+    ITS CLIMB RULE, NOT ITS 20 HOUR MEMORY (PR #1535 round 2, major 2). "handled" ends after
+    20 hours and the ladder then climbs again at the same head, unless its last rung or its
+    last new-head round was taken at that head: then climb() says "waiting on rework" and
+    names pr-owner.py. An attempts cap climbs there too, an approval that moved gets a delta
+    review, and a BLOCKED-ON hold has its own sweep, so those stay the ladder's.
     No record, or one that cannot be read, is False: the PR stays with the ladder."""
     mod = _LADDER_MODS.get(str(CAP_LADDER))
     if mod is None:
         return False
     try:
         row = (json.loads(Path(mod.STATE).read_text()) or {}).get(mod.issue_of_pr(pr["branch"], pr["title"])) or {}
-        return bool(row.get("handled")) and pr["head"] == mod.handled_head_of(
-            row, {"number": pr["number"], "headRefOid": pr["head"]}, pr["slug"])
+        last, n = (row.get("history") or [{}])[-1], pr["number"]
+        rung_pr = last.get("pr") == n or str(last.get("new_pr") or "").rstrip("/").endswith(f"/pull/{n}")
+        at_head = pr["head"] and pr["head"] in (last.get("head") if rung_pr else "",
+                                                last.get("round_head") if last.get("round_pr") == n else "")
+        caps = pr["ladder"].split(" holds ")[-1] + ", " + ", ".join(row.get("handled") or [])
+        return bool(at_head) and not any(k in caps for k in ("attempts", "approvedmoved", "BLOCKED-ON"))
     except Exception:  # noqa: BLE001
         return False
 
@@ -1150,6 +1159,34 @@ def ladder_sweeps(pr: dict) -> bool:
         return mod is not None and any(t.get("slug") == pr["slug"] for t in mod.targets())
     except Exception:  # noqa: BLE001 - not known to sweep it is not an owner
         return False
+
+
+def evidence(pr: dict, floor: str, no_ci_at: dict | None = None) -> dict:
+    """Fill what decide() reads beyond the PR itself. Raises RuntimeError or ValueError when a read fails.
+
+    ONE READER FOR BOTH CALLERS. wait-has-consumer.py asks decide() too; it filled these by
+    hand, without "lane", and so kept the age rule this file had dropped (PR #1535 round 2)."""
+    cache = {} if no_ci_at is None else no_ci_at
+    st = gh_json(["api", f"repos/{pr['slug']}/commits/{pr['head']}/status"])
+    pr["reviewer"] = reviewer_state((st or {}).get("statuses"), floor)
+    if pr["touches_ledger"]:
+        pr["lessons"] = lessons_verdict(pr["slug"], pr)
+    if pr["ci"] == "none":
+        at = (pr["slug"], pr["base"])
+        if at not in cache:
+            cache[at] = no_workflows(*at)
+        pr["no_ci"] = cache[at]
+    pr["ladder"] = ladder_check(pr)
+    pr["ladder_waits"] = bool(pr["ladder"]) and ladder_waits(pr)
+    pr["risk_swept"] = pr["reviewer"][0] == "pending" and ladder_sweeps(pr)
+    pr["lane"] = lane_on(pr)
+    return pr
+
+
+def alert_filed(pr: dict, state: dict) -> str:
+    """The ticket that holds this PR's alert at this head, or ''."""
+    rec = (state.get("held") or {}).get(f"{pr['slug']}#{pr['number']}") or {}
+    return (next(iter((rec.get("filed") or {}).values()), "") or "") if rec.get("head") == pr["head"] else ""
 
 
 def by_pt(at: int) -> str:
@@ -1174,7 +1211,7 @@ def owner_line(pr: dict, d: dict, now: int) -> str:
         "outside": ("linear-alert-triage.py", "its next nightly run takes the alert"),
         "outside-filed": ("linear-alert-triage.py", "its next nightly run takes the alert"),
         "sync-red": ("kipi-update.sh", "its next daily run rebuilds the carry"),
-        "no-owner": ("NOBODY", "one alert for this head goes to linear-alert-triage.py"),
+        "no-owner": ("NOBODY", "one alert for this head; linear-alert-triage.py takes it at its next nightly run"),
     }
     who, nxt = said.get(d["action"], ("pr-owner.py", again))
     if d["action"] in ("merge", "update", "restack", "review", "close-superseded", "close-comment"):
@@ -1862,9 +1899,8 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         return False, f"review exited {rc} (log {log}){detail}", "review"
     if d["action"] == "no-owner":
         # ONE ALERT PER HEAD: a write of ours that already alerted at this head named it.
-        rec = (state.get("held") or {}).get(key) or {}
-        if rec.get("head") == head and rec.get("filed"):
-            return False, f"its alert {next(iter(rec['filed'].values())) or '?'} is filed at this head already", "no-owner"
+        if alert_filed(pr, state):
+            return False, f"its alert {alert_filed(pr, state)} is filed at this head already", "no-owner"
         return False, held_alert(pr, d, d["reason"], "no-owner", state, now), "no-owner"
     if d["action"] == "rework" and (d.get("capped") or d.get("again")):
         # Back to the queue, no PR comment and no close clock: a capped PR is never closed
@@ -2016,7 +2052,7 @@ def _run(argv=None) -> int:
         return 3
     counts = {k: 0 for k in ("skip", "reopened", "outside-filed", "ladder", "lane", "queued", "young", "wait", "hold") + WRITES
               + tuple(f"restack-{w}" for w in RESTACK_APART)}
-    n_repos = n_excluded = n_unreadable = n_prs = n_failed = 0
+    n_repos = n_excluded = n_unreadable = n_prs = n_failed = n_unowned = 0
     review_left = 1
     gave_back = False   # a review the machine refused gives its place back once per run
     listed: dict = {}   # slug -> every open PR key, for repos listed in full (prune_state)
@@ -2083,18 +2119,7 @@ def _run(argv=None) -> int:
                     if pr["provenance"] == ci_redrive().SAME_REPO:
                         detail = gh_json(["pr", "view", str(pr["number"]), "-R", slug, "--json", DETAIL_FIELDS])
                         pr = normalize(slug, name, path, {**item, **(detail or {})})
-                        st = gh_json(["api", f"repos/{slug}/commits/{pr['head']}/status"])
-                        pr["reviewer"] = reviewer_state((st or {}).get("statuses"), floor)
-                        if pr["touches_ledger"]:
-                            pr["lessons"] = lessons_verdict(slug, pr)
-                        if pr["ci"] == "none":
-                            if (slug, pr["base"]) not in no_ci_at:
-                                no_ci_at[(slug, pr["base"])] = no_workflows(slug, pr["base"])
-                            pr["no_ci"] = no_ci_at[(slug, pr["base"])]
-                        pr["ladder"] = ladder_check(pr)
-                        pr["ladder_waits"] = bool(pr["ladder"]) and ladder_waits(pr)
-                        pr["risk_swept"] = pr["reviewer"][0] == "pending" and ladder_sweeps(pr)
-                        pr["lane"] = lane_on(pr)
+                        evidence(pr, floor, no_ci_at)
                     else:
                         # A fork's commits and nothing else: the 12h quiet gate needs
                         # its last push (round 3, minor). No status, no Linear.
@@ -2133,6 +2158,7 @@ def _run(argv=None) -> int:
             recount(counts, d["action"], ok, write)
             if not ok:
                 n_failed += 1
+                n_unowned += d["action"] == "no-owner" and bool(alert_filed(pr, state))
                 if d["action"] not in ("outside", "sync-red", "no-owner"):  # an alert failing is its own retry, at act()
                     what += "; " + held_alert(pr, d, what, write, state, now)
             print(f"{d['action'].upper()} {tag}: {said} -> {what}")
@@ -2149,7 +2175,12 @@ def _run(argv=None) -> int:
     summary = ", ".join(f"{k} {v}" for k, v in counts.items() if v) or "nothing"
     print(f"-- {mode}: {n_repos} repo(s), {n_excluded} excluded, {n_unreadable} unreadable; "
           f"{n_prs} open PR(s): {summary}; {n_failed} failed")
-    return 2 if (n_unreadable or n_failed) else 0
+    # NO OWNER IS AN ANSWER, NOT A CRASH (PR #1535 round 2, major 1). It can stand for days,
+    # and as exit 2 it kept the job red in launchd-health-check.py, where a crash has to show.
+    # launchd-verdict-exits.json declares 4 (3 is taken: refused). An alert that did not file is 2.
+    if n_unreadable or n_failed > n_unowned:
+        return 2
+    return 4 if n_unowned else 0
 
 
 if __name__ == "__main__":
