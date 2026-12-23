@@ -68,6 +68,13 @@ Q = """query($n:[Float!],$a:String){issues(first:50,after:$a,filter:{
  pageInfo{hasNextPage endCursor}}}"""
 
 
+Q_TAIL = """query($n:[Float!],$a:String){issues(first:50,after:$a,filter:{
+ team:{key:{eq:"ASK"}},number:{in:$n},state:{type:{nin:["completed","canceled"]}}}){
+ nodes{identifier
+   comments(last:100){nodes{createdAt}}}
+ pageInfo{hasNextPage endCursor}}}"""
+
+
 def _load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
@@ -147,16 +154,32 @@ def stalled(nodes: list, now: datetime) -> list:
     return out
 
 
-def read_board(ids: list) -> list:
-    ls = _load("linear_sync", HERE / "linear-sync.py")
-    nums = [float(i.split("-", 1)[1]) for i in ids]
+def _issue_pages(ls, query: str, nums: list) -> list:
     nodes, after = [], None
     while True:
-        page = ls.graphql(Q, {"n": nums, "a": after})["issues"]
+        page = ls.graphql(query, {"n": nums, "a": after})["issues"]
         nodes += page["nodes"]
         if not page["pageInfo"]["hasNextPage"]:
             return nodes
         after = page["pageInfo"]["endCursor"]
+
+
+def read_board(ids: list) -> list:
+    ls = _load("linear_sync", HERE / "linear-sync.py")
+    nums = [float(i.split("-", 1)[1]) for i in ids]
+    nodes = _issue_pages(ls, Q, nums)
+    # last_touch needs the newest comment, and a connection's newest item is at
+    # one end whichever way the API pages it. Read the other end too: a ticket
+    # with over 100 comments must not hide its newest one on an unread page.
+    tails = {n["identifier"]: n for n in _issue_pages(ls, Q_TAIL, nums)}
+    for n in nodes:
+        tail = tails.get(n["identifier"])
+        if not tail:
+            continue
+        have = (n.get("comments") or {}).get("nodes") or []
+        more = (tail.get("comments") or {}).get("nodes") or []
+        n["comments"] = {"nodes": have + more}
+    return nodes
 
 
 def load_record(path: pathlib.Path) -> dict:
