@@ -694,6 +694,16 @@ class ProofRuns(unittest.TestCase):
                 rc = module.main(["--apply", "--rules", rules, "--json", "--floor-gb", "5"])
         return rc, out.getvalue()
 
+    def start_env(self):
+        patcher = mock.patch.dict(os.environ, janitor_env(self.e))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def start_unlink_patch(self, module, wrapper):
+        patcher = mock.patch.object(module.os, "unlink", wrapper)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_content_id_streams_the_blob_and_rejects_a_size_change(self):
         d = self.folder("ask7790-content", {"f.txt": b"abc"})
         module = _load("janitor_content_id", SCRIPT)
@@ -816,6 +826,126 @@ class ProofRuns(unittest.TestCase):
                     else:
                         with open(victim, "rb") as fh:
                             self.assertEqual(fh.read(), b"changed")
+
+    def test_second_look_keeps_every_file_when_one_changes(self):
+        files = {"a.txt": b"a", "z.txt": b"z"}
+        d = self.folder("ask7790-second-look", files)
+        make_fleet(self.e.home, files)
+        module = _load("janitor_second_look", SCRIPT)
+        rule = [r for r in module.RULES if r.name == "systmp-ticket-scratch"][0]
+        self.start_env()
+        ctx = module.Ctx("apply", [rule])
+        seen, save = module.prove(ctx, d)
+        self.assertEqual(save, {})
+        z = os.path.join(d, "z.txt")
+        with open(z, "wb") as fh:
+            fh.write(b"changed")
+        with self.assertRaises(module.Kept) as caught:
+            module.save_and_delete(ctx, rule, d, seen, save)
+        self.assertEqual(caught.exception.tag, "skip-changed")
+        self.assertTrue(os.path.exists(os.path.join(d, "a.txt")))
+        with open(z, "rb") as fh:
+            self.assertEqual(fh.read(), b"changed")
+
+    def test_per_file_look_sees_a_change_during_unlink(self):
+        files = {"a.txt": b"a", "z.txt": b"z"}
+        d = self.folder("ask7790-per-file-look", files)
+        make_fleet(self.e.home, files)
+        module = _load("janitor_per_file_look", SCRIPT)
+        rule = [r for r in module.RULES if r.name == "systmp-ticket-scratch"][0]
+        self.start_env()
+        ctx = module.Ctx("apply", [rule])
+        seen, save = module.prove(ctx, d)
+        self.assertEqual(save, {})
+        z = os.path.join(d, "z.txt")
+        real_unlink = os.unlink
+        calls = []
+
+        def unlink_and_change_z(path):
+            calls.append(path)
+            if len(calls) == 1:
+                with open(z, "wb") as fh:
+                    fh.write(b"new text")
+            return real_unlink(path)
+
+        self.start_unlink_patch(module, unlink_and_change_z)
+        with self.assertRaises(module.Kept) as caught:
+            module.save_and_delete(ctx, rule, d, seen, save)
+        self.assertEqual(caught.exception.tag, "skip-changed")
+        with open(z, "rb") as fh:
+            self.assertEqual(fh.read(), b"new text")
+
+    def test_ctime_change_with_same_size_and_restored_mtime_is_kept(self):
+        files = {"victim.txt": b"base"}
+        d = self.folder("ask7790-ctime", files)
+        make_fleet(self.e.home, files)
+        module = _load("janitor_ctime", SCRIPT)
+        rule = [r for r in module.RULES if r.name == "systmp-ticket-scratch"][0]
+        self.start_env()
+        ctx = module.Ctx("apply", [rule])
+        seen, save = module.prove(ctx, d)
+        self.assertEqual(save, {})
+        victim = os.path.join(d, "victim.txt")
+        st = os.lstat(victim)
+        time.sleep(0.02)
+        with open(victim, "r+") as fh:
+            fh.write("evil")
+        os.utime(victim, ns=(st.st_atime_ns, st.st_mtime_ns))
+        after = os.lstat(victim)
+        self.assertEqual((after.st_ino, after.st_size, after.st_mtime_ns),
+                         (st.st_ino, st.st_size, st.st_mtime_ns))
+        self.assertNotEqual(after.st_ctime_ns, st.st_ctime_ns)
+        with self.assertRaises(module.Kept) as caught:
+            module.save_and_delete(ctx, rule, d, seen, save)
+        self.assertEqual(caught.exception.tag, "skip-changed")
+        with open(victim, "rb") as fh:
+            self.assertEqual(fh.read(), b"evil")
+
+    def test_gate_runs_again_before_delete(self):
+        files = {"a.txt": b"a"}
+        d = self.folder("ask7790-gate-again", files)
+        make_fleet(self.e.home, files)
+        module = _load("janitor_gate_again", SCRIPT)
+        gate = mock.Mock(return_value=("skip-written-after-release", "x"))
+        rule = SimpleNamespace(name="gate-again", gate=gate)
+        self.start_env()
+        ctx = module.Ctx("apply", [rule])
+        seen, save = module.prove(ctx, d)
+        self.assertEqual(save, {})
+        with self.assertRaises(module.Kept) as caught:
+            module.save_and_delete(ctx, rule, d, seen, save)
+        self.assertEqual(caught.exception.tag, "skip-written-after-release")
+        gate.assert_called_once_with(ctx, d)
+        self.assertTrue(os.path.exists(d))
+        self.assertTrue(os.path.exists(os.path.join(d, "a.txt")))
+
+    def test_file_created_during_unlink_is_kept(self):
+        files = {"a.txt": b"a", "z.txt": b"z"}
+        d = self.folder("ask7790-created-during-unlink", files)
+        make_fleet(self.e.home, files)
+        module = _load("janitor_created_during_unlink", SCRIPT)
+        rule = [r for r in module.RULES if r.name == "systmp-ticket-scratch"][0]
+        self.start_env()
+        ctx = module.Ctx("apply", [rule])
+        seen, save = module.prove(ctx, d)
+        self.assertEqual(save, {})
+        new = os.path.join(d, "new.txt")
+        real_unlink = os.unlink
+        calls = []
+
+        def unlink_and_create_new(path):
+            calls.append(path)
+            if len(calls) == 1:
+                with open(new, "wb") as fh:
+                    fh.write(b"new")
+            return real_unlink(path)
+
+        self.start_unlink_patch(module, unlink_and_create_new)
+        with self.assertRaises(module.Kept) as caught:
+            module.save_and_delete(ctx, rule, d, seen, save)
+        self.assertEqual(caught.exception.tag, "skip-changed")
+        with open(new, "rb") as fh:
+            self.assertEqual(fh.read(), b"new")
 
 
 if __name__ == "__main__":
