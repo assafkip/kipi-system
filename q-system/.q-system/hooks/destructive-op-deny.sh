@@ -104,7 +104,9 @@ emit_deny() {
   # capability-token-integration: a single-use, command-scoped approval minted
   # out-of-band by the founder (kipi-approve <hash>) allows exactly this command
   # once. Fail closed: a missing or failing token script denies.
-  local reason="$1"
+  # Capped, because it goes to jq as one argument and the system limits the size of one
+  # (128 KB on Linux). Past the limit jq does not start and no answer is printed (ASK-7854).
+  local reason="${1:0:4000}"
   local _ct="$HOME/.claude/bin/capability-token.sh"
 
   # THE TOKEN'S SCOPE IS THE WHOLE INVOCATION, NOT THE BASH FIELD (ASK-1144).

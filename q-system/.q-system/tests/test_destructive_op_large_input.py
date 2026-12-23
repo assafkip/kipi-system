@@ -82,7 +82,9 @@ def test_past_the_word_limit_the_named_programs_are_still_seen(tmp_path, width):
 
 @pytest.mark.parametrize("tail", ["", "x" * 80_000], ids=["short name", "long name"])
 def test_a_long_tool_name_gets_the_answer_of_the_short_one(tmp_path, tail):
-    assert decide(tmp_path, "mcp__example__delete_item" + tail, {})[0] == "deny"
+    answer, reason = decide(tmp_path, "mcp__example__delete_item" + tail, {})
+    assert answer == "deny"
+    assert len(reason) < 6000  # it goes to jq as one argument, and Linux caps one at 128 KB
     assert decide(tmp_path, "mcp__example__read_item" + tail, {})[0] == "allow"
 
 
