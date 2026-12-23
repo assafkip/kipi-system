@@ -66,6 +66,10 @@ open(os.environ["W"] + "/gh.log", "a").write(json.dumps(sys.argv[1:]) + "\n")
 w = json.load(open(world))
 a = sys.argv[1:]
 slug = a[a.index("-R") + 1] if "-R" in a else ""
+if not slug and a[:1] == ["api"]:
+    parts = a[1].split("/")
+    if len(parts) >= 3 and parts[0] == "repos":
+        slug = parts[1] + "/" + parts[2]
 def save(): json.dump(w, open(world, "w"))
 if a[:2] == ["pr", "list"] and "merged" in a:
     rows = w.get("merged", {}).get(slug, [])                 # ASK-7786 cap-rate denominator
@@ -105,6 +109,11 @@ elif a[:2] == ["pr", "view"]:
             print(p[0]["state"] if p else "CLOSED")
     else:
         print(p[0]["state"] if p else "CLOSED")
+    if w.get("drop_linear_at_head_read"):
+        try:
+            os.remove(os.environ["CAP_LADDER_LINEAR_FIXTURE"])
+        except OSError:
+            pass
 elif a[:2] == ["pr", "reopen"]:
     if w.get("reopen_fails"):
         sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
@@ -123,6 +132,21 @@ elif a[:1] == ["api"]:
     path, jq = a[1], a[-1]
     if path.endswith("/commits/main"):
         print(w.get("main_sha", "m1"))
+    elif "/git/ref/heads/" in path:                           # the branch at close time
+        if w.get("ref_read_fails"):
+            sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+        branch = path.split("/git/ref/heads/", 1)[1]
+        if branch in w.get("branch_heads", {}):
+            print(w["branch_heads"][branch])
+        else:
+            row = next((p for p in w.get(slug, []) if p.get("headRefName") == branch
+                        and p.get("state") == "OPEN"), None)
+            head = (w.get("live_heads", {}).get(str((row or {}).get("number")),
+                    (row or {}).get("headRefOid") or "") if row else "")
+            if head:
+                print(head)
+            else:
+                sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
     elif "/git/matching-refs/heads/" in path:                 # a ticket's lane branches (ASK-7814)
         if w.get("refs_fail"):
             sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
@@ -145,9 +169,17 @@ elif a[:1] == ["api"]:
         b = path.split("/compare/main...", 1)[1]
         if w.get("compare_fails"):
             sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
-        if b not in w.get("branches", {}):
-            sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
-        print(w["branches"][b] if jq == ".ahead_by" else json.dumps(w.get("branch_files", [])))
+        branches = w.get("branches", {})
+        if b in branches:
+            ahead = branches[b]
+        else:
+            row = next((p for p in w.get(slug, []) if b in (p.get("headRefOid"),
+                        w.get("live_heads", {}).get(str(p.get("number"))))), None)
+            if row is not None:
+                ahead = branches.get(row.get("headRefName"), 0)
+            else:
+                sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
+        print(ahead if jq == ".ahead_by" else json.dumps(w.get("branch_files", [])))
     elif "/compare/" in path:
         print(json.dumps(w.get("changed", [])))
 elif a[:2] == ["pr", "create"]:
@@ -250,6 +282,8 @@ def make_world(tmp: Path) -> dict:
     return {
         "W": str(tmp), "PATH": os.environ.get("PATH", ""), "HOME": str(tmp),
         "CAP_LADDER_STATE": str(tmp / "state/state.json"),
+        "CAP_LADDER_FINISH_RUNS": str(tmp / "state/finish-runs.jsonl"),
+        "CAP_LADDER_RUNS": str(tmp / "state/runs.jsonl"),
         "CAP_LADDER_REPORT": str(tmp / "state/report.json"),
         "CAP_LADDER_BLOCKERS": str(tmp / "kipi/cap-ladder-blockers.json"),
         "CAP_LADDER_STATUS": str(tmp / "state/morning-status.jsonl"),
@@ -543,6 +577,10 @@ def case_decisions() -> None:
     check("a decide that was applied adds history rung 5 and the PR's own branch",
           (st.get("ASK-1", {}).get("history") or [{}])[-1].get("rung") == 5
           and (st["ASK-1"]["history"][-1].get("branch") == "sana/ask-1"), st)
+    check("the canceled head was saved before the cancel",
+          bool(st["ASK-1"].get("canceled_head"))
+          and st["ASK-1"].get("canceled_head") == (st["ASK-1"].get("decision") or {}).get("decided_head"),
+          st)
     td.cleanup()
 
     no_evidence = RCA + "DECISION: CLOSE\n"
@@ -1491,7 +1529,7 @@ RETRY_PATHS = {
 
 
 def retry_stamps(script: Path = LADDER, only: str = "") -> dict:
-    """{path: (stamped, quiet_within_20h, retried_after_20h)} for each retry return."""
+    """{path: (stamped, retried_next_run)} for each retry return."""
     out = {}
     for name, faults in RETRY_PATHS.items():
         if only and name != only:
@@ -1513,12 +1551,8 @@ def retry_stamps(script: Path = LADDER, only: str = "") -> dict:
             reset(env)
             env["CAP_LADDER_NOW"] = "2026-11-09T06:40:00+00:00"     # the next 2 h run
             ladder(env, "--apply", script=script)
-            quiet = not log(env, "fable") and not log(env, "sync") and not writes(env)
-            reset(env)
-            env["CAP_LADDER_NOW"] = "2026-11-10T01:00:00+00:00"     # 20 h 20 m later
-            ladder(env, "--apply", script=script)
             retried = any(c[:2] == ["--kind", "rca"] for c in log(env, "fable"))
-            out[name] = (stamped, quiet, retried)
+            out[name] = (stamped, retried)
     return out
 
 
@@ -1526,10 +1560,9 @@ def case_retry_stamp() -> None:
     res = retry_stamps()
     for name in RETRY_PATHS:
         check(f"retry ({name}): the run's report carries a red RETRY row", res.pop(name + " report", False))
-    for name, (stamped, quiet, retried) in res.items():
+    for name, (stamped, retried) in res.items():
         check(f"retry ({name}): the run stamps last_at and handled, rung unspent", stamped)
-        check(f"retry ({name}): a run 2 h later spends no RCA and writes nothing", quiet)
-        check(f"retry ({name}): past 20 h the cap is retried, not skipped forever", retried)
+        check(f"retry ({name}): the next run retries with no clock in the way", retried)
     # One mutant per retry return: drop that path's stamp and its case must go red.
     anchors = {"no PR, open fails": "rung {r} could not open a PR from"}
     src = LADDER.read_text()
@@ -1548,14 +1581,14 @@ def case_retry_stamp() -> None:
             return retry_stamps(d / "cap-ladder.py", only=name)[name]
 
     control = copy_run(src, "no PR, open fails")
-    check("mutant control: an unmutated copy is green on the same setup", control[:2] == (True, True), control)
+    check("mutant control: an unmutated copy is green on the same setup", control == (True, True), control)
     for name, anchor in anchors.items():
         i = src.index(anchor)
         j = src.rindex(stamp, 0, i)
         mut = src[:j] + "pass\n" + src[j + len(stamp):]
-        stamped, quiet, _ = copy_run(mut, name)
+        stamped, retried = copy_run(mut, name)
         check(f"mutant ({name}): dropping that one stamp turns its case red",
-              i - j < 200 and not stamped and not quiet, (i - j, stamped, quiet))
+              i - j < 200 and not stamped and retried, (i - j, stamped, retried))
 
 
 def fleet_refusal_world(tmp: Path, pairs: list) -> dict:
@@ -2048,6 +2081,62 @@ def case_step0(script: Path = LADDER) -> None:
               and ledger_row(env, "ASK-61").get("step0_labelled"), (out[-400:], log(env, "sync")))
 
 
+def _cap_effect_receipts(tmp: Path, exhausted: bool) -> Path:
+    world_dir = tmp / ("exhausted-world" if exhausted else "healthy-world")
+    world_dir.mkdir()
+    env = make_world(world_dir)
+    env["KIPI_JOB_EFFECT_DIR"] = str(tmp / ("exhausted-effects" if exhausted else "healthy-effects"))
+    if exhausted:
+        fx = Path(env["CAP_LADDER_LINEAR_FIXTURE"])
+        rows = json.loads(fx.read_text())
+        rows.pop("ASK-1")
+        fx.write_text(json.dumps(rows))
+        st = Path(env["CAP_LADDER_STATE"])
+        st.parent.mkdir(parents=True, exist_ok=True)
+        st.write_text(json.dumps({"ASK-1": {"states": {
+            f"o/r#10@{'a' * 40}:facts_unreadable": 3}}}))
+        led(env, "record-capout", "ASK-1", "capped")
+    for _ in range(2):
+        ladder(env, "--apply")
+    return Path(env["KIPI_JOB_EFFECT_DIR"])
+
+
+def _fleet_health_output(tmp: Path, receipts: Path) -> tuple[int, str]:
+    home = tmp / "health-home"
+    home.mkdir(exist_ok=True)
+    bin_dir = tmp / "health-bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name in ("gh", "git", "launchctl", "osascript", "security"):
+        p = bin_dir / name
+        p.write_text("#!/bin/sh\nexit 1\n")
+        p.chmod(0o755)
+    (bin_dir / "crontab").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "crontab").chmod(0o755)
+    env = {"HOME": str(home), "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+           "KIPI_JOB_EFFECT_DIR": str(receipts), "KIPI_TEST": "1",
+           "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C", "LC_ALL": "C"}
+    proc = subprocess.run([sys.executable, str(SCRIPTS / "fleet-health-daily.py")],
+                          env=env, cwd=tmp, capture_output=True, text=True, timeout=180)
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def case_fleet_health_receipts() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        receipts = _cap_effect_receipts(tmp, exhausted=True)
+        rc, out = _fleet_health_output(tmp, receipts)
+        red = [line for line in out.splitlines()
+               if "RED" in line and "com.kipi.cap-ladder" in line]
+        check("fleet health: two exhausted cap-ladder receipts print a RED line naming the job",
+              rc == 0 and bool(red), (rc, out[-2000:]))
+        healthy = _cap_effect_receipts(tmp, exhausted=False)
+        rc, control = _fleet_health_output(tmp, healthy)
+        bad = [line for line in control.splitlines()
+               if "RED" in line and "com.kipi.cap-ladder" in line]
+        check("fleet health: healthy control receipts print no RED line for cap-ladder",
+              rc == 0 and not bad, (rc, control[-2000:]))
+
+
 def main() -> int:
     t0 = time.monotonic()
     print("test_cap_ladder.py")
@@ -2058,7 +2147,7 @@ def main() -> int:
         cases = [case_rungs, case_decisions, case_merged_read_fault, case_events, case_edges,
                  case_owns, case_review_fixes, case_review_round2, case_ask_lifecycle,
                  case_pytest_refusal, case_review_687, case_mutant, case_lane_marker,
-                 case_founder_asks_reach_chief] + cases
+                 case_founder_asks_reach_chief, case_fleet_health_receipts] + cases
     # case_step0 runs from test_cap_ladder_step0.py, its own manifest entry: here it
     # was the longest case and pushed this file past its bound (PR #910 round 1).
     # list() re-raises any exception a case threw, so a crash still fails the file.

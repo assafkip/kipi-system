@@ -169,7 +169,7 @@ def case_kept(script: Path) -> bool:
                   state(td)["history"][-1].get("pr") == 1387 and state(td)["history"][-1].get("head") == E9,
                   state(td)["history"][-1])
         T.reset(env)
-        T.at(env, 1)                          # past the 20 h handled memory
+        T.at(env, 1)                          # the next run after the rung
         out2 = ladder(env, script)
         second = state(td).get("rung") == 2 and raised(env) == [1387] and not lines(td, "reviewer")
         if script == LADDER:
@@ -225,7 +225,7 @@ def case_new_head(script: Path) -> bool:
             check("new head: PR #1420 gets one ladder round and one review, no rung spent", ok1,
                   (out, raised(env), lines(td, "reviewer")))
         T.reset(env)
-        T.at(env, 1)                          # past the 20 h handled memory
+        T.at(env, 1)                          # the next run after the rung
         out2 = ladder(env, script)
         ok2 = (state(td).get("rung") == 2 and len(lines(td, "reviewer")) == 1
                and "waiting on rework" in out2)
@@ -236,7 +236,7 @@ def case_new_head(script: Path) -> bool:
 
 
 def case_round_then_fix(script: Path) -> bool:
-    """#1399 shape: a fix commit 13 minutes after the new-head round is the next rung now, not 20 h later."""
+    """#1399 shape: a fix commit 13 minutes after the new-head round is the next rung now."""
     newer = "e" * 40
     with tempfile.TemporaryDirectory() as td:
         env = setup(td, [pr(1356, "CLOSED"), pr(1387, "CLOSED"), pr(1420, "OPEN", head=NEW)],
@@ -250,24 +250,27 @@ def case_round_then_fix(script: Path) -> bool:
         T.reset(env)
         env["CAP_LADDER_NOW"] = "2026-11-09T04:53:00+00:00"     # 13 minutes later
         out = ladder(env, script)
-        ok = state(td).get("rung") == 3 and "waits 20h" not in out
+        ok = state(td).get("rung") == 3 and "waiting on rework" not in out
         if script == LADDER:
-            check("round then fix commit: the next rung runs now, not after the 20 h memory", ok, out)
+            check("round then fix commit: the moved head takes the next rung now", ok, out)
         return ok
 
 
 def case_old_head_pr(script: Path) -> bool:
-    """1412 as it is now: open at e9e6e3a8 with the real rung-3 row (head ''): no round for that sha."""
+    """1412 as it is now: open at e9e6e3a8 with the real rung-3 row (head ''): no round for that sha.
+
+    A rung answered these caps at this head, so it waits for a worker run or a
+    new head before rung 4; it does not spend a rung twice on one head.
+    """
     with tempfile.TemporaryDirectory() as td:
         env = setup(td, [pr(1356, "CLOSED"), pr(1387, "CLOSED"), pr(1408, "CLOSED"), pr(1412, "OPEN")],
                     real_row(3), cap_on=1412)
         out = ladder(env, script)
-        # The normal rung 4 (finish) raises its own one round. It must not add the
-        # new-head round, a review or a successor at a head a closed PR already had.
-        ok = (raised(env) == [1412] and not lines(td, "reviewer") and not created(td)
-              and not closed(td) and state(td).get("rung") == 4)
+        ok = (not raised(env) and not lines(td, "reviewer") and not created(td)
+              and not closed(td) and state(td).get("rung") == 3
+              and "waiting on rework" in out)
         if script == LADDER:
-            check("1412: no new-head round, review or successor at a head a closed PR had", ok,
+            check("1412: no new-head round, review or successor, and no second rung at one head", ok,
                   (out, raised(env), lines(td, "reviewer")))
         return ok
 
@@ -473,25 +476,29 @@ def _legacy_world(td: str, head: str, record: bool = True, open_pr: bool = True)
 
 
 def case_legacy_row_moved(script: Path) -> bool:
-    """A legacy row (no handled_head) and a commit after the review it was written for: the
-    cap is new work now, not 20 h later. On main it said 'waits 20h' until 00:55Z Dec 23."""
+    """A legacy row (no handled_head) and a commit after the review it was written for:
+    the head moved, so the cap is new work now."""
     with tempfile.TemporaryDirectory() as td:
         env = _legacy_world(td, D0012)
         out = T.ladder(env, "--issue", "ASK-7787", script=script)
-        ok = "waits 20h" not in out and "would take rung 4" in out
+        ok = "waiting on rework" not in out and "would take rung 4" in out
         if script == LADDER:
             check("legacy row: #1399 moved off its record's head 7b26ee6f, so it climbs now", ok, out)
         return ok
 
 
 def case_legacy_row_unmoved(script: Path) -> bool:
-    """A legacy row and the PR still at the head its record read: the 20 h memory holds."""
+    """A legacy row and the PR still at the head its record read.
+
+    The wait is keyed on the head the rung was taken on, not on the verdict
+    record's head, so this row has no rung at the live head and takes the next.
+    """
     with tempfile.TemporaryDirectory() as td:
         env = _legacy_world(td, R7)
         out = T.ladder(env, "--issue", "ASK-7787", script=script)
-        ok = "waits 20h" in out
+        ok = "would take rung 4" in out and "waiting on rework" not in out
         if script == LADDER:
-            check("legacy row: #1399 still at its record's head waits out the 20 h memory", ok, out)
+            check("legacy row: #1399 moved off the rung's head, so the next rung follows", ok, out)
         return ok
 
 
@@ -500,7 +507,7 @@ def case_legacy_row_no_record(script: Path) -> bool:
     with tempfile.TemporaryDirectory() as td:
         env = _legacy_world(td, D0012, record=False)
         out = T.ladder(env, "--issue", "ASK-7787", script=script)
-        ok = "waits 20h" not in out
+        ok = "waiting on rework" not in out
         if script == LADDER:
             check("legacy row, no record: off the rung's head b03d9d5b counts as moved", ok, out)
         return ok
@@ -650,9 +657,9 @@ def case_legacy_round_head(script: Path) -> bool:
         st["ASK-7787"]["history"][-1].update(round_pr=1399, round_head=D0012)
         Path(td, "state/state.json").write_text(json.dumps(st))
         out = T.ladder(env, "--issue", "ASK-7787", script=script)
-        ok = "waits 20h" in out
+        ok = "waiting on rework" in out
         if script == LADDER:
-            check("legacy row: the round's own head d0012ef5 holds the memory over the 7b26ee6f record", ok, out)
+            check("legacy row: the round's own head d0012ef5 holds the wait over the 7b26ee6f record", ok, out)
         return ok
 
 

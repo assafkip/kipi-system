@@ -397,7 +397,7 @@ def case_finish_branch_needs_an_open_pr() -> None:
 
 
 def case_two_unusable_answers_hold_their_head() -> None:
-    """NONE stamps the current head, so the same head is not asked again for 20 h."""
+    """NONE stamps the current head, so the same head is not asked again without new evidence."""
     issue, pr, branch = "ASK-1", 10, "sana/ask-1"
     old_head, head = "a" * 40, "c" * 40
     with tempfile.TemporaryDirectory() as td:

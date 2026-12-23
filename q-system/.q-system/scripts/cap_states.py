@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -153,6 +154,10 @@ def may_close(state_id: str, facts) -> bool:
     live = facts.get("live_head")
     if not live:
         return False
+    # THE BRANCH MUST STILL EXIST AT THE HEAD THE CLOSE READS. A missing,
+    # moved or unreadable remote head is not permission to close.
+    if facts.get("remote_head") != live:
+        return False
     if state_id in ("decide_due", "close_interrupted"):
         decided = facts.get("decided_head")
         return bool(facts.get("gate_ok") is True and decided and live == decided
@@ -198,3 +203,93 @@ def record_finish(records_path, row: dict) -> None:
         os.write(fd, data)
     finally:
         os.close(fd)
+
+
+def runs_path(records_path=None) -> Path:
+    """Where run records live: CAP_LADDER_RUNS, else beside finish-runs.jsonl."""
+    if records_path is not None:
+        return Path(records_path)
+    env = os.environ.get("CAP_LADDER_RUNS")
+    if env:
+        return Path(env)
+    finish = os.environ.get("CAP_LADDER_FINISH_RUNS")
+    if finish:
+        return Path(finish).parent / "runs.jsonl"
+    return Path.home() / ".local/state/kipi/cap-ladder/runs.jsonl"
+
+
+def record_run(records_path, row: dict | None = None) -> None:
+    """Append one worker/finish run record in one O_APPEND write.
+
+    Called as record_run(path, row), or record_run(row) with runs_path().
+    """
+    if row is None:
+        row = records_path
+        records_path = runs_path()
+    path = Path(records_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = (json.dumps(row, sort_keys=True) + "\n").encode()
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+
+
+def _at_time(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value), timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+
+
+def run_ended(slug, pr, head: str, since, records_path=None):
+    """True when a run ended on this slug/PR with the head unmoved.
+
+    None means the record file exists but cannot be read. A missing file is
+    no record (False). Torn lines are skipped. "refused" and "failed" are
+    not ended runs: a usage limit or an env halt did not do the work.
+    """
+    path = runs_path(records_path)
+    try:
+        fh = open(path, encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    newer_than = _at_time(since)
+    with fh:
+        for raw in fh:
+            if not raw.strip():
+                continue
+            try:
+                row = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or row.get("slug") != slug:
+                continue
+            if str(row.get("pr")) != str(pr) or not row.get("run_id"):
+                continue
+            if row.get("head_before") != head or row.get("head_after") != head:
+                continue
+            if row.get("outcome") in ("refused", "failed"):
+                continue
+            at = _at_time(row.get("at"))
+            if newer_than is not None:
+                if at is None or at <= newer_than:
+                    continue
+            elif not row.get("at"):
+                continue
+            return True
+    return False

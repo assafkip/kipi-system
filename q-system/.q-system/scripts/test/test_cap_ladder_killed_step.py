@@ -3,11 +3,11 @@
 
 The scar: PR #1210's delta review was killed mid-run by a caller's 165 s timeout
 wrapper. The ladder had stamped "handled" and spent the one-shot BEFORE the run,
-so the PR waited 20 h for a review that never finished.
+so the PR waited on a hold for a review that never finished.
 
 Cases (fixture world of test_cap_ladder_review_caps.py):
   1. The reviewer kills its caller (the ladder) mid-run. State: no handled stamp,
-     the shot not spent. The next run retries the review, with no 20 h hold.
+     the shot not spent. The next run retries the review, with no hold.
   2. A review that finishes (rc 0) is handled: the same cap is held, no rerun.
   3. A review that dies every time ends at the normal rung after DELTA_TRIES.
   5. (round 1 of PR #1215) A dead marker never voids the hold once another cap joins.
@@ -65,8 +65,8 @@ def case_killed_step_leaves_no_hold() -> None:
         heal(td)
         T.at(env, 0)
         out = T.ladder(env, "--apply")
-        T.check("killed: the next run retries the review, no 20 h wait",
-                "waits 20h" not in out and reviews(env) == 2, out)
+        T.check("killed: the next run retries the review, no wait",
+                "waiting on rework" not in out and reviews(env) == 2, out)
         r = row(env)
         T.check("killed: the retry finished, so the cap is handled now",
                 r.get("handled") and r["delta_reviewed"]["o/r#10"].get("rc") == 0, r)
@@ -105,12 +105,12 @@ def case_stale_old_hold_heals() -> None:
         (Path(td) / "reviewer.log").unlink()
         out = T.ladder(env, "--apply")
         T.check("stale: an old-shape hold is released by the ladder, the review reruns",
-                "waits 20h" not in out and reviews(env) == 1, out)
+                "waiting on rework" not in out and reviews(env) == 1, out)
 
 
 def case_dead_key_never_voids_hold_forever() -> None:
     """PR #1215 round 1: another cap joins the row, the delta rung is never retried,
-    and the dead marker must not void the 20 h hold (an RCA every run)."""
+    and the dead marker must not void the hold (an RCA every run)."""
     with tempfile.TemporaryDirectory() as td:
         env = killed_world(td)
         T.ladder(env, "--apply")

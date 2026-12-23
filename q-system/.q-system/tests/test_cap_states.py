@@ -6,6 +6,7 @@ scripts/test/test_cap_ladder.py. All state is in tmp dirs.
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib.util
 import json
 import os
@@ -108,6 +109,17 @@ def mark_read(env: dict, issue: str = "ASK-1", pr: int = 10, head: str = HEAD) -
     RC.mark_read(env, issue, pr, head)
 
 
+def run_record(env: dict, *, issue: str = "ASK-1", slug: str = "o/r", pr: int = 10,
+               branch: str = "sana/ask-1", head: str = HEAD, outcome: str = "ran",
+               at: str = "", run_id: str = "run-1", kind: str = "rework") -> None:
+    argv = [sys.executable, str(LADDER), "run-record", "--slug", slug, "--pr", str(pr),
+            "--branch", branch, "--head-before", head, "--head-after", head,
+            "--run-id", run_id, "--kind", kind, "--outcome", outcome]
+    if at:
+        argv += ["--at", at]
+    subprocess.run(argv, env=env, capture_output=True, text=True, check=True)
+
+
 def dispute_world(env: dict, claims: list, head: str = HEAD) -> Path:
     p = Path(env["CAP_LADDER_REVIEWS"]) / "o_r__pr-10.dispute.json"
     p.write_text(json.dumps({"head": head, "slug": "o/r", "pr": 10, "issue": "ASK-1",
@@ -136,24 +148,34 @@ def test_facts_unreadable(tmp_path):
             assert not row.get("exhausted")
 
 
-def test_handled_recently(tmp_path):
+def test_bad_verdict_record_is_facts_unreadable(tmp_path):
     env = world(tmp_path)
     capout(env)
-    led = json.loads(Path(env["CAP_LADDER_ATTEMPTS"]).read_text())
-    sig = f"capout:{led['ASK-1']['capout_at']}"
-    put_row(env, "ASK-1", handled=[sig], last_at="2026-11-09T03:40:00+00:00", handled_head=HEAD)
-    run_case(env, "handled_recently", review_delta=0, model_delta=0,
-             rung_before=0, rung_after=0)
+    p = Path(env["CAP_LADDER_REVIEWS"]) / "o_r__pr-10.verdict.json"
+    p.write_text("{not json")
+    out, row = run_case(env, "facts_unreadable", review_delta=0, model_delta=0,
+                        rung_before=0, rung_after=0, pr_open=True)
+    assert "does not parse" in (row.get("waiting_on") or ""), (out, row)
+    assert not T.log(env, "reviewer")
+    assert not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh"))
 
 
 def test_ticket_closed_no_pr(tmp_path):
     env = world(tmp_path)
     T.world(env, **{"o/r": []})
     capout(env, "ASK-3")
-    for i in range(2):
-        run_case(env, "ticket_closed_no_pr", issue="ASK-3", pr=None, pr_open=None,
-                 review_delta=0, model_delta=0, rung_before=0, rung_after=0,
-                 exhausted=(i == 1))
+    env["KIPI_JOB_EFFECT_DIR"] = str(tmp_path / "job-effect")
+    for _ in range(2):
+        out = T.ladder(env, "--apply")
+        rows = [r for r in report(env) if r.get("issue") == "ASK-3"
+                and r.get("state") == "ticket_closed_no_pr"]
+        assert rows, (out, report(env))
+        assert not rows[-1].get("exhausted")
+        assert "ASK-3" not in state(env), state(env).get("ASK-3")
+    receipts = (tmp_path / "job-effect" / "com.kipi.cap-ladder.jsonl").read_text().splitlines()
+    rows = [json.loads(line) for line in receipts]
+    assert len(rows) == 2
+    assert [(r["planned"], r["failed"]) for r in rows] == [(0, 0), (0, 0)], rows
 
 
 def test_no_target(tmp_path):
@@ -203,6 +225,7 @@ def test_superseded(tmp_path):
     capout(env)
     run_case(env, "superseded", review_delta=0, model_delta=0,
              rung_before=0, rung_after=0, pr_open=False)
+    assert "ASK-1" not in state(env), state(env).get("ASK-1")
 
 
 def test_superseded_tries(tmp_path):
@@ -224,6 +247,50 @@ def test_ticket_canceled(tmp_path):
     capout(env)
     run_case(env, "ticket_canceled", review_delta=0, model_delta=0,
              rung_before=0, rung_after=0, pr_open=False)
+    assert "ASK-1" not in state(env), state(env).get("ASK-1")
+
+
+def duplicate_world(tmp_path, survivor: str = "ASK-2", *, close_fails: bool = False):
+    env = world(tmp_path)
+    T.edit_ticket(env, "ASK-1", state_type="duplicate",
+                  relations={"nodes": [{"type": "duplicate",
+                                       "relatedIssue": {"identifier": survivor}}]})
+    T.world(env, branches={"sana/ask-1": 2}, close_fails=close_fails,
+            contents={f"{HEAD}:q-system/a.py": "s1", "main:q-system/a.py": "s0"})
+    capout(env)
+    return env
+
+
+def test_duplicate_comments_survivor_once_before_close(tmp_path):
+    env = duplicate_world(tmp_path, close_fails=True)
+    out = T.ladder(env, "--apply")
+    assert pr_state(env, 10) == "OPEN", out
+    T.world(env, close_fails=False)
+    out = T.ladder(env, "--apply")
+    assert pr_state(env, 10) == "CLOSED", (out, T.log(env, "gh"))
+    notes = [c for c in T.log(env, "sync") if c[:2] == ["progress", "ASK-2"]]
+    assert len(notes) == 1, notes
+    assert all(x in notes[0][2] for x in ("PR #10", "sana/ask-1", HEAD)), notes
+    assert any(c[:2] == ["pr", "close"] for c in T.log(env, "gh"))
+
+
+def test_duplicate_without_readable_survivor_stays_open(tmp_path):
+    env = duplicate_world(tmp_path, survivor="ASK-404")
+    out = T.ladder(env, "--apply")
+    assert pr_state(env, 10) == "OPEN", (out, T.log(env, "gh"))
+    assert not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh"))
+
+
+def test_ticket_canceled_fresh_read_failure_is_facts_unreadable(tmp_path):
+    env = world(tmp_path)
+    T.edit_ticket(env, "ASK-1", state_type="canceled")
+    T.world(env, branches={"sana/ask-1": 2}, drop_linear_at_head_read=True,
+            contents={f"{HEAD}:q-system/a.py": "s1", "main:q-system/a.py": "s0"})
+    capout(env)
+    out = T.ladder(env, "--apply")
+    assert pr_state(env, 10) == "OPEN", (out, T.log(env, "gh"))
+    assert not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh"))
+    assert any(r.get("state") == "facts_unreadable" for r in report(env)), report(env)
 
 
 def test_ticket_canceled_tries(tmp_path):
@@ -249,11 +316,75 @@ def done_world(tmp_path):
     return env
 
 
+def test_canceled_head_mark_reopens_instead_of_closing(tmp_path):
+    env = world(tmp_path)
+    T.edit_ticket(env, "ASK-1", state_type="canceled")
+    T.world(env, branches={"sana/ask-1": 2},
+            contents={f"{HEAD}:q-system/a.py": "s1", "main:q-system/a.py": "s0"})
+    capout(env)
+    put_row(env, "ASK-1", rung=5, canceled_head="b" * 40,
+            history=[{"rung": 5, "name": "decide", "at": "2026-11-09T00:00:00+00:00",
+                      "pr": 10, "branch": "sana/ask-1", "head": "b" * 40}])
+    T.finish_ran(env, "ASK-1", 10, "sana/ask-1", HEAD)
+    out = T.ladder(env, "--apply")
+    assert pr_state(env, 10) == "OPEN", (out, T.log(env, "gh"))
+    assert {"op": "state", "issue": "ASK-1", "type": "backlog"} in T.writes(env), T.writes(env)
+    notes = [c for c in T.log(env, "sync")
+             if c[:2] == ["progress", "ASK-1"] and "not on main" in c[2]]
+    assert len(notes) == 1 and "PR #10" in notes[0][2], notes
+    assert not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh"))
+    assert rung(env) == 4, state(env)
+    assert any(r.get("state") == "done_not_landed" for r in report(env)), report(env)
+
+
+def test_reopen_comment_is_retried_before_finish(tmp_path):
+    env = world(tmp_path)
+    T.edit_ticket(env, "ASK-1", state_type="backlog")
+    T.world(env, branches={"sana/ask-1": 2},
+            contents={f"{HEAD}:q-system/a.py": "s1", "main:q-system/a.py": "s0"})
+    capout(env)
+    put_row(env, "ASK-1", rung=3, finish_reopen={
+        "key": f"10:{HEAD}", "pr": 10, "head": HEAD, "commented": False,
+        "reason": "its work is not on main"})
+    out = T.ladder(env, "--apply")
+    notes = [c for c in T.log(env, "sync")
+             if c[:2] == ["progress", "ASK-1"] and "Reopened by" in c[2]]
+    assert len(notes) == 1 and "PR #10" in notes[0][2], (out, T.log(env, "sync"))
+    assert rung(env) == 4, (out, state(env))
+    assert "finish_reopen" not in state(env)["ASK-1"]
+
+
 def test_done_not_landed(tmp_path):
     env = done_world(tmp_path)
-    for i in range(2):
-        run_case(env, "done_not_landed", review_delta=0, model_delta=0,
-                 rung_before=3, rung_after=3, pr_open=True, exhausted=(i == 1))
+    env["KIPI_JOB_EFFECT_DIR"] = str(tmp_path / "job-effect")
+    out = T.ladder(env, "--apply")
+    rows = [r for r in report(env) if r.get("issue") == "ASK-1" and r.get("state") == "done_not_landed"]
+    assert rows, (out, report(env))
+    assert {"op": "state", "issue": "ASK-1", "type": "backlog"} in T.writes(env), T.writes(env)
+    notes = [c for c in T.log(env, "sync")
+             if c[:2] == ["progress", "ASK-1"] and "not on main" in c[2]]
+    assert len(notes) == 1 and "PR #10" in notes[0][2], notes
+    assert rung(env) == 4, state(env)
+    assert pr_state(env, 10) == "OPEN"
+    assert any(r.get("state") == "finish_due" for r in report(env)), report(env)
+    assert not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh"))
+
+
+def test_done_not_landed_refusal_counts_and_exhausts(tmp_path):
+    env = done_world(tmp_path)
+    env["CAP_LADDER_LINEAR_FAIL"] = "state"
+    env["KIPI_JOB_EFFECT_DIR"] = str(tmp_path / "job-effect")
+    for i in range(4):
+        out = T.ladder(env, "--apply")
+        rows = [r for r in report(env) if r.get("issue") == "ASK-1"
+                and r.get("state") == "done_not_landed"]
+        assert rows, (i, out, report(env))
+        assert rung(env) == 3, state(env)
+        assert pr_state(env, 10) == "OPEN"
+        assert bool(rows[-1].get("exhausted")) is (i == 3), rows[-1]
+    receipts = [json.loads(x) for x in
+                (tmp_path / "job-effect" / "com.kipi.cap-ladder.jsonl").read_text().splitlines()]
+    assert receipts[-1]["planned"] == 1 and receipts[-1]["failed"] == 1, receipts
 
 
 def test_dispute_open(tmp_path):
@@ -455,14 +586,52 @@ def test_already_built(tmp_path):
                  rung_before=0, rung_after=0, pr_open=True, exhausted=(i == 3))
 
 
-def test_waits_for_rework(tmp_path):
+def rework_world(tmp_path, head: str = HEAD):
     env = world(tmp_path)
     capout(env)
     put_row(env, "ASK-1", rung=1, history=[{"rung": 1, "name": "rca",
                                             "at": "2026-11-09T00:00:00+00:00",
-                                            "pr": 10, "branch": "sana/ask-1", "head": HEAD}])
+                                            "pr": 10, "branch": "sana/ask-1", "head": head}])
+    return env
+
+
+def test_waits_for_rework(tmp_path):
+    env = rework_world(tmp_path)
     run_case(env, "waits_for_rework", review_delta=0, model_delta=0,
              rung_before=1, rung_after=1, pr_open=True)
+
+
+def test_waits_for_rework_head_moved(tmp_path):
+    env = rework_world(tmp_path, head="0" * 40)
+    run_case(env, "read_and_capped", review_delta=0, model_delta=1,
+             rung_before=1, rung_after=2, pr_open=True)
+
+
+def test_waits_for_rework_run_ended_at_same_head(tmp_path):
+    env = rework_world(tmp_path)
+    run_record(env, at="2026-11-09T01:00:00+00:00")
+    run_case(env, "read_and_capped", review_delta=0, model_delta=1,
+             rung_before=1, rung_after=2, pr_open=True)
+
+
+def test_waits_for_rework_old_run_waits(tmp_path):
+    env = rework_world(tmp_path)
+    run_record(env, at="2026-11-08T01:00:00+00:00")
+    run_case(env, "waits_for_rework", review_delta=0, model_delta=0,
+             rung_before=1, rung_after=1, pr_open=True)
+
+
+def test_waits_for_rework_tries_used_is_failed_effect(tmp_path):
+    env = rework_world(tmp_path)
+    put_row(env, "ASK-1", states={f"o/r#10@{HEAD}:waits_for_rework": 12})
+    env["KIPI_JOB_EFFECT_DIR"] = str(tmp_path / "job-effect")
+    out = T.ladder(env, "--apply")
+    rows = [r for r in report(env) if r.get("state") == "waits_for_rework"]
+    assert rows and rows[-1].get("exhausted") is True and rows[-1].get("red") is True, (out, report(env))
+    assert rung(env) == 1 and pr_state(env, 10) == "OPEN"
+    receipts = [json.loads(x) for x in
+                (tmp_path / "job-effect" / "com.kipi.cap-ladder.jsonl").read_text().splitlines()]
+    assert receipts[-1]["planned"] == 1 and receipts[-1]["failed"] == 1, receipts
 
 
 def test_read_and_capped(tmp_path):
@@ -507,18 +676,21 @@ def test_finish_due(tmp_path):
 # ---- table-wide checks -----------------------------------------------------
 
 CASE_IDS = {
-    "facts_unreadable", "handled_recently", "ticket_closed_no_pr", "no_target",
+    "facts_unreadable", "ticket_closed_no_pr", "no_target",
     "lane_held", "run_live", "approved_waits", "superseded", "ticket_canceled",
     "done_not_landed", "dispute_open", "judge_due", "approved_then_moved",
     "review_refused", "unread_head", "ci_running", "fleet_refusal", "over_limit",
     "close_interrupted", "decide_unusable", "already_built", "waits_for_rework",
     "read_and_capped", "finish_due", "decide_due",
 }
+# second_seat_due lands in a later job. It is the only id allowed here.
+PENDING = {"second_seat_due"}
 
 
 def test_ids_cases_and_enter_calls_match():
     table_ids = {r["id"] for r in CS.load()["states"]}
-    assert table_ids == CASE_IDS
+    assert PENDING == {"second_seat_due"}
+    assert table_ids == CASE_IDS | PENDING
     tree = ast.parse(LADDER.read_text())
     called = set()
     for node in ast.walk(tree):
@@ -527,7 +699,8 @@ def test_ids_cases_and_enter_calls_match():
                 and isinstance(node.args[2], ast.Constant)
                 and isinstance(node.args[2].value, str)):
             called.add(node.args[2].value)
-    assert table_ids == called, table_ids ^ called
+    assert called == CASE_IDS, table_ids ^ called
+    assert not (PENDING & called)
 
 
 def test_every_main_loop_exit_has_enter():
@@ -578,23 +751,31 @@ def test_every_row_has_actor_exit_and_limit():
 
 def test_close_rules_need_each_fact():
     base = {"decide_due": {"gate_ok": True, "live_head": "h", "decided_head": "h",
-                           "finish_ran": True, "compared_head": "", "head_read": True},
+                           "finish_ran": True, "compared_head": "", "head_read": True,
+                           "remote_head": "h"},
             "close_interrupted": {"gate_ok": True, "live_head": "h", "decided_head": "h",
-                                  "finish_ran": True, "compared_head": "", "head_read": True},
+                                  "finish_ran": True, "compared_head": "", "head_read": True,
+                                  "remote_head": "h"},
             "superseded": {"gate_ok": False, "live_head": "h", "decided_head": "",
-                           "finish_ran": False, "compared_head": "h", "head_read": False},
+                           "finish_ran": False, "compared_head": "h", "head_read": False,
+                           "remote_head": "h"},
             "ticket_canceled": {"gate_ok": False, "live_head": "h", "decided_head": "",
-                                "finish_ran": False, "compared_head": "", "head_read": True}}
-    needed = {"decide_due": ("gate_ok", "live_head", "decided_head", "finish_ran", "head_read"),
-              "close_interrupted": ("gate_ok", "live_head", "decided_head", "finish_ran", "head_read"),
-              "superseded": ("live_head", "compared_head"),
-              "ticket_canceled": ("live_head", "head_read")}
+                                "finish_ran": False, "compared_head": "", "head_read": True,
+                                "remote_head": "h"}}
+    needed = {"decide_due": ("gate_ok", "live_head", "decided_head", "finish_ran", "head_read",
+                             "remote_head"),
+              "close_interrupted": ("gate_ok", "live_head", "decided_head", "finish_ran", "head_read",
+                                    "remote_head"),
+              "superseded": ("live_head", "compared_head", "remote_head"),
+              "ticket_canceled": ("live_head", "head_read", "remote_head")}
     for state_id, facts in base.items():
         assert CS.may_close(state_id, facts) is True, state_id
         for key in needed[state_id]:
             dropped = dict(facts)
-            dropped[key] = "" if key in ("live_head", "decided_head", "compared_head") else False
+            dropped[key] = "" if key in ("live_head", "decided_head", "compared_head", "remote_head") else False
             assert CS.may_close(state_id, dropped) is False, (state_id, key)
+        moved = dict(facts, remote_head="other")
+        assert CS.may_close(state_id, moved) is False, (state_id, "remote_head moved")
 
 
 def test_finish_asked_without_run_does_not_reach_decide(tmp_path):
@@ -623,6 +804,31 @@ def test_finish_ran_requires_run_id(tmp_path):
     assert CS.finish_ran(p, "o/r", 10) is True
     CS.record_finish(p, {"slug": "o/r", "pr": 10, "outcome": "asked", "run_id": "r2"})
     assert CS.finish_ran(p, "o/r", 10) is True
+
+
+def test_finish_ran_skips_torn_lines(tmp_path):
+    p = tmp_path / "finish-runs.jsonl"
+    good = {"slug": "o/r", "pr": 10, "outcome": "ran", "run_id": "r1"}
+    p.write_text("{not json\n" + json.dumps(good) + "\n")
+    assert CS.finish_ran(p, "o/r", 10) is True
+
+
+def test_run_ended_reads_one_writer_and_skips_torn_lines(tmp_path):
+    p = tmp_path / "runs.jsonl"
+    CS.record_run(p, {"at": "2026-11-09T01:00:00+00:00", "run_id": "r1", "kind": "rework",
+                      "slug": "o/r", "pr": 10, "branch": "sana/ask-1",
+                      "head_before": HEAD, "head_after": HEAD, "outcome": "ran"})
+    with p.open("a") as fh:
+        fh.write("{torn\n")
+    assert CS.run_ended("o/r", 10, HEAD, "2026-11-09T00:00:00+00:00", p) is True
+    CS.record_run(p, {"at": "2026-11-09T02:00:00+00:00", "run_id": "r2", "kind": "rework",
+                      "slug": "o/r", "pr": 10, "branch": "sana/ask-1",
+                      "head_before": HEAD, "head_after": HEAD, "outcome": "refused"})
+    assert CS.run_ended("o/r", 10, HEAD, "2026-11-09T01:30:00+00:00", p) is False
+    assert CS.run_ended("o/r", 10, HEAD, "2026-11-09T03:00:00+00:00", p) is False
+    d = tmp_path / "runs-dir"
+    d.mkdir()
+    assert CS.run_ended("o/r", 10, HEAD, "", d) is None
 
 @pytest.mark.parametrize("ps_line", [
     '999999 bash -c "python3 cap-ladder.py --issue ASK-1"\n',
@@ -656,3 +862,128 @@ def test_counted_rounds_takes_the_larger_engine_not_the_sum(tmp_path):
         (directory / ".work-rounds.jsonl").write_text(
             "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
     assert ladder.counted_rounds("o/r", 10, reviews, "sana/ask-1", "ASK-1") == 2
+
+def _git(cwd: Path, *args: str) -> str:
+    proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    assert proc.returncode == 0, (args, proc.stdout, proc.stderr)
+    return proc.stdout.strip()
+
+
+def _git_world(tmp_path: Path):
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", str(remote)], capture_output=True, text=True, check=True)
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", str(remote), str(work)], capture_output=True, text=True, check=True)
+    _git(work, "config", "user.email", "test@example.com")
+    _git(work, "config", "user.name", "Test")
+    _git(work, "checkout", "-b", "main")
+    (work / "a.txt").write_text("one\ntwo\n")
+    (work / "b.txt").write_text("base\n")
+    _git(work, "add", "a.txt", "b.txt")
+    _git(work, "commit", "-m", "base")
+    _git(work, "push", "-u", "origin", "main")
+    target = tmp_path / "target"
+    subprocess.run(["git", "clone", str(remote), str(target)], capture_output=True, text=True, check=True)
+    return remote, work, target
+
+
+@contextlib.contextmanager
+def _real_git_ladder(tmp_path: Path, env: dict, target: Path, head: str, name: str):
+    T.world(env, **{"o/r": [{"number": 1, "headRefName": "feature", "headRefOid": head,
+                             "title": "work (ASK-1)", "baseRefName": "main", "url": "u/1",
+                             "state": "OPEN"}]})
+    env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "p", "path": str(target)}])
+    old = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    try:
+        yield _load(name, LADDER)
+    finally:
+        for key, value in old.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def test_superseded_real_git_same_files(tmp_path):
+    _, work, target = _git_world(tmp_path)
+    _git(work, "checkout", "-b", "feature")
+    (work / "a.txt").write_text("same\n")
+    _git(work, "commit", "-am", "feature")
+    head = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "-u", "origin", "feature")
+    _git(work, "checkout", "main")
+    (work / "a.txt").write_text("same\n")
+    _git(work, "commit", "-am", "main same")
+    _git(work, "push", "origin", "main")
+    (tmp_path / "fake").mkdir()
+    env = T.make_world(tmp_path / "fake")
+    T.world(env, branches={"feature": 1}, branch_files=["a.txt"],
+            contents={f"{head}:a.txt": "same", "main:a.txt": "same"})
+    with _real_git_ladder(tmp_path, env, target, head, "cap_ladder_git_same") as mod:
+        assert mod.pr_diff_on_main("o/r", {"number": 1, "headRefName": "feature", "headRefOid": head}) is True
+
+
+def test_superseded_real_git_patch_on_main_after_main_moved(tmp_path):
+    _, work, target = _git_world(tmp_path)
+    _git(work, "checkout", "-b", "feature")
+    (work / "a.txt").write_text("one\nfeature\n")
+    _git(work, "commit", "-am", "feature patch")
+    head = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "-u", "origin", "feature")
+    _git(work, "checkout", "main")
+    (work / "a.txt").write_text("one\nfeature\n")
+    _git(work, "commit", "-am", "same patch")
+    (work / "a.txt").write_text("one\nfeature\nthree\n")
+    _git(work, "commit", "-am", "main moves on")
+    _git(work, "push", "origin", "main")
+    (tmp_path / "fake").mkdir()
+    env = T.make_world(tmp_path / "fake")
+    T.world(env, branches={"feature": 1}, branch_files=["a.txt"],
+            contents={f"{head}:a.txt": "one-feature", "main:a.txt": "one-feature-three"})
+    with _real_git_ladder(tmp_path, env, target, head, "cap_ladder_git_patch") as mod:
+        assert mod.pr_diff_on_main("o/r", {"number": 1, "headRefName": "feature", "headRefOid": head}) is True
+
+
+def test_superseded_real_git_two_patches_one_missing(tmp_path):
+    _, work, target = _git_world(tmp_path)
+    _git(work, "checkout", "-b", "feature")
+    (work / "a.txt").write_text("one\nfeature\n")
+    _git(work, "commit", "-am", "first patch")
+    (work / "b.txt").write_text("second\n")
+    _git(work, "commit", "-am", "second patch")
+    head = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "-u", "origin", "feature")
+    _git(work, "checkout", "main")
+    (work / "a.txt").write_text("one\nfeature\n")
+    _git(work, "commit", "-am", "first patch only")
+    _git(work, "push", "origin", "main")
+    (tmp_path / "fake").mkdir()
+    env = T.make_world(tmp_path / "fake")
+    T.world(env, branches={"feature": 2}, branch_files=["a.txt", "b.txt"],
+            contents={f"{head}:a.txt": "same", "main:a.txt": "same",
+                      f"{head}:b.txt": "second", "main:b.txt": "base"})
+    with _real_git_ladder(tmp_path, env, target, head, "cap_ladder_git_missing") as mod:
+        assert mod.pr_diff_on_main("o/r", {"number": 1, "headRefName": "feature", "headRefOid": head}) is False
+
+
+def test_superseded_failed_fetch_stays_open(tmp_path):
+    _, work, target = _git_world(tmp_path)
+    _git(work, "checkout", "-b", "feature")
+    (work / "a.txt").write_text("one\nfeature\n")
+    _git(work, "commit", "-am", "feature patch")
+    head = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "-u", "origin", "feature")
+    _git(target, "remote", "set-url", "origin", str(tmp_path / "missing-remote.git"))
+    env = world(tmp_path)
+    T.edit_ticket(env, "ASK-1", state_type="completed", title="done work (ASK-1)")
+    T.world(env, **{"o/r": [{"number": 10, "headRefName": "sana/ask-1", "headRefOid": head,
+                             "title": "done work (ASK-1)", "baseRefName": "main", "url": "u/10",
+                             "state": "OPEN"}]},
+            branches={"sana/ask-1": 1}, branch_files=["a.txt"],
+            contents={f"{head}:a.txt": "feature", "main:a.txt": "base"})
+    env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "p", "path": str(target)}])
+    capout(env)
+    out = T.ladder(env, "--apply")
+    assert pr_state(env, 10) == "OPEN", (out, T.log(env, "gh"))
+    assert not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh"))
