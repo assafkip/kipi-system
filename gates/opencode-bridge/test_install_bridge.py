@@ -163,6 +163,39 @@ def test_the_repository_copy_refuses_each_forbidden_call_and_allows_a_harmless_o
         assert got[name].startswith("claude-hook-bridge: " + label), (name, got[name])
 
 
+# These four guards only call a hook script. With no script in reach they are silent, so
+# the test above stays green when one is dropped from GUARDS (issue review, 2026-12-23).
+# Each gets a stub script that refuses, and the same stub allowing as the control.
+SCRIPT_GUARDS = [
+    ("KIPI_OPENCODE_RULE_GATE", "rule-gate"),
+    ("KIPI_OPENCODE_FABLE_LINT", "fable-discipline-lint"),
+    ("KIPI_OPENCODE_SCOPE_HOOK", "prd-os scope"),
+    ("KIPI_OPENCODE_TOKEN_GUARD", "token-guard"),
+]
+
+
+@pytest.mark.parametrize("variable,label", SCRIPT_GUARDS)
+def test_a_guard_that_calls_a_script_passes_its_refusal_on(tmp_path, variable, label):
+    node = shutil.which("node")
+    assert node, "node is needed to run the plugin"
+    driver = tmp_path / "driver.mjs"
+    driver.write_text(DRIVER)
+    work = tmp_path / "work"
+    work.mkdir()
+    stub = tmp_path / "stub.py"
+    env = clean_env(tmp_path)
+    env[variable] = str(stub)
+    call = json.dumps([["write", "write", {"filePath": "notes.txt", "content": "x"}]])
+    answers = []
+    for code in (2, 0):
+        stub.write_text("import sys\nsys.stderr.write('stub says no')\nsys.exit(%d)\n" % code)
+        r = subprocess.run([node, "--experimental-strip-types", str(driver), PLUGIN, str(work), call],
+                           capture_output=True, text=True, env=env, cwd=str(work), timeout=120)
+        assert r.returncode == 0, r.stderr
+        answers.append(json.loads(r.stdout)["write"])
+    assert answers == ["claude-hook-bridge: %s: stub says no" % label, "allowed"]
+
+
 def test_the_repository_copy_carries_no_machine_path_or_secret():
     # This repository is public and the file came from one person's machine.
     with open(PLUGIN) as fh:
