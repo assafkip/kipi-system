@@ -18,13 +18,14 @@ required_checks:
   - python3 -m pytest -q plugins/kipi-dsse/scripts/test_hold_rule.py
   - python3 -m pytest -q q-system/.q-system/tests/test_wait_has_consumer.py
   - python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-09-hold-writer.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py"
 gate_lifecycle: regression
 depends_on: [road-03-prdos-takes-tickets, road-07-waits-on-evidence, road-30-learnings-at-close]
 deliverables_count: 4
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-11 at=2026-12-23T07:07:34Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-11 at=2026-12-23T11:58:48Z -->
 
 # One function writes a hold, and it needs a reason, an ending and a next run
 
@@ -57,7 +58,7 @@ Cases in `test_hold_label_consumers.py`, one per label above, plus one with two 
 
 Linear ticket: ASK-7444. Size: medium.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 
