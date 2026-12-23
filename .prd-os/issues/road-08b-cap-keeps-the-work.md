@@ -17,6 +17,15 @@ allowed_files:
   - q-system/.q-system/scripts/review-redrive.py
   - q-system/.q-system/cap-states.json
   - q-system/.q-system/scripts/cap_states.py
+  - q-system/.q-system/scripts/pr-owner.py
+  - q-system/.q-system/scripts/review-tier.py
+  - q-system/.q-system/scripts/review-risk-lib.sh
+  - q-system/.q-system/scripts/ci-redrive.py
+  - q-system/.q-system/scripts/test/test_cap_ladder_closed_ticket_pr.py
+  - q-system/.q-system/scripts/test/test_cap_ladder_killed_step.py
+  - q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py
+  - q-system/.q-system/scripts/test/test_cap_ladder_same_head_carry.py
+  - q-system/.q-system/scripts/test/test-pr-owner.py
   - q-system/.q-system/tests/test_cap_states.py
   - q-system/.q-system/scripts/test/test-converge.sh
   - q-system/.q-system/scripts/test/test-dispatch-branch-refusal-exit.sh
