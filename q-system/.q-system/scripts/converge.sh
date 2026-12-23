@@ -173,6 +173,12 @@ if [ -z "${KIPI_TARGET_REPO:-}" ]; then
   fi
 fi
 TARGET_REPO="${KIPI_TARGET_REPO:-$SKEL}"
+ISSUE_TREE="$STATE_DIR/worktrees/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
+if [ -d "$ISSUE_TREE" ] \
+   && git -C "$ISSUE_TREE" rev-parse --verify -q "refs/heads/$BRANCH" >/dev/null 2>&1; then
+  TARGET_REPO="$ISSUE_TREE"
+  export KIPI_TARGET_REPO="$TARGET_REPO"
+fi
 TARGET_SLUG="$(slug_for_repo "$TARGET_REPO" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"
 KIPI_GH_REPO_ARGS="$(gh_repo_args "$TARGET_SLUG")"
 export KIPI_GH_REPO_ARGS

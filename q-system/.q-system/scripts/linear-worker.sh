@@ -511,6 +511,8 @@ TARGET_SLUG="$(slug_for_repo "$TARGET_REPO" "${KIPI_SLUG_REGISTRY:-$SKEL/instanc
 # dispatcher's own checkout.
 KIPI_GH_REPO_ARGS="$(gh_repo_args "$TARGET_SLUG")"
 export KIPI_GH_REPO_ARGS
+RUN_TARGET_SLUG="$TARGET_SLUG"
+RUN_KIPI_GH_REPO_ARGS="$KIPI_GH_REPO_ARGS"
 
 export SCRIPT_DIR
 mkdir -p "$STATE_DIR"
@@ -2960,7 +2962,12 @@ review_unreviewed_pr() {
     *) say "$issue: PR #$pr has no recorded review verdict; the attempts ledger could not record the start (claim-flag rc=$crc), so no review is started this run"; return 0 ;;
   esac
   say "$issue: PR #$pr has no recorded review verdict; the worker starts the review now (the reviewer holds its own round cap)"
-  KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude >>"$LOG" 2>&1 || rc=$?
+  local tree="${TREE:-}"
+  if [ -n "$tree" ] && [ -d "$tree" ]; then
+    KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude --repo "$tree" >>"$LOG" 2>&1 || rc=$?
+  else
+    KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude >>"$LOG" 2>&1 || rc=$?
+  fi
   if [ "$rc" = "9" ]; then
     # The reviewer's machine-condition code, handled the way step 5 handles it:
     # env_halt makes converge exit 9 with no charge and no "no verdict" page.
@@ -3703,6 +3710,17 @@ while IFS= read -r ISSUE; do
            PICK_STATE="${PICK_REST%% *}"
            case "$PICK_REST" in *" "*) PICK_WHY="${PICK_REST#* }" ;; esac ;;
   esac
+  TARGET_SLUG="$RUN_TARGET_SLUG"
+  KIPI_GH_REPO_ARGS="$RUN_KIPI_GH_REPO_ARGS"
+  TREE="$STATE_DIR/worktrees/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
+  if [ -d "$TREE" ]; then
+    _tree_slug="$(slug_for_repo "$TREE" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"
+    if [ -n "$_tree_slug" ]; then
+      TARGET_SLUG="$_tree_slug"
+      KIPI_GH_REPO_ARGS="$(gh_repo_args "$TARGET_SLUG")"
+    fi
+  fi
+  export KIPI_GH_REPO_ARGS
   [ "$DONE" -ge "$LIMIT" ] && break
 
   N="$(attempts_for "$ISSUE")"
@@ -5450,7 +5468,7 @@ print(int(d.get('$ISSUE',{}).get('rounds',0)))" 2>/dev/null || echo 0)"
     # from a hand run in the verdict record. It is set on the call rather than
     # exported once, so it cannot leak into an unrelated reviewer invocation.
     REVIEW_LOG_FROM=$(( $(wc -l < "$LOG" 2>/dev/null || echo 0) + 1 ))
-    KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$PR_NUM" --issue "$ISSUE" --post --engine claude >>"$LOG" 2>&1
+    KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$PR_NUM" --issue "$ISSUE" --post --engine claude --repo "$TREE" >>"$LOG" 2>&1
     REVIEW_RC=$?
     if [ "$REVIEW_RC" = "9" ]; then
       # The reviewer's RUNNER refused (PR #421 round 16, minor): the same account
