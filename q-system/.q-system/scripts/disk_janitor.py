@@ -98,6 +98,7 @@ OpenCode VACUUM), the OpenCode db is read under JANITOR_HOME (ASK-7844), JANITOR
 or null for an unreadable process table), JANITOR_APPS (where installed apps live). Tests: test_disk_janitor_reclaim.py. JANITOR_NO_UV=1 skips `uv cache prune` (tests set it).
 """
 import argparse
+import base64
 import errno
 import fcntl
 import fnmatch
@@ -105,13 +106,16 @@ import hashlib
 import io
 import json
 import os
+import platform
 import re
 import shutil
+import socket
 import sqlite3
 import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import uuid
 from typing import Dict, List, Optional
@@ -475,49 +479,6 @@ def unlock_unless_git(ctx, path, min_age_days):
     return verdict
 
 
-def staged_snapshot_gate(ctx, path):
-    """tmp-verify-staged: pass only for a verify.sh staged snapshot, i.e. a mktemp
-    dir whose wt/ is a linked worktree of a repo that still exists. verify.sh
-    removes it in an EXIT trap, which a killed or timed-out commit never runs:
-    six of them, 466 MB each, sat on the disk on 2026-11-18 under the 7-day
-    gate of tmp-mktemp-shell, while the next commit needed 5 GiB free."""
-    wt = os.path.join(path, "wt")
-    repo = parent_repo_of_worktree(wt)
-    if not repo:
-        return ("skip-not-snapshot", "no linked worktree at wt/")
-    if not os.path.exists(os.path.join(repo, ".git")):
-        return ("skip-repo-missing", "main repo %s is gone; prune cannot run" % repo)
-    if ctx.is_live(os.path.realpath(wt)):
-        return ("skip-live", "a live process holds the snapshot worktree")
-    # PR 849 review, finding 5: any tmp.X/wt linked worktree used to pass, and agent
-    # jobs park worktrees under tmp.X too. verify.sh always adds wt with --detach and
-    # never edits a tracked file, so a branch checkout or a dirty one is not its.
-    # Ignored files are not checked here: a leaked snapshot measured 2026-11-18 holds
-    # __pycache__ and test .lock files from the pytest run it was killed in.
-    if _git_out(wt, "symbolic-ref", "-q", "HEAD") != ("", 1):
-        return ("skip-not-snapshot", "wt/ is on a branch or git could not read it")
-    if git_state(wt) != "clean":
-        return ("skip-not-snapshot", "wt/ has uncommitted or untracked work, or git could not read it")
-    # The marker: --staged writes $TMP/index, the select path verify-select-plugin.
-    # --changed writes neither, but checks out an existing commit, so its HEAD is on
-    # some ref. A detached commit that is on no ref and has no marker could be the
-    # only copy of someone's commits: keep it.
-    if not any(os.path.lexists(os.path.join(path, m)) for m in SNAPSHOT_MARKERS):
-        out = _git_out(wt, "for-each-ref", "--contains", "HEAD", "--count=1", "--format=%(refname)")
-        if out[1] != 0 or not out[0].strip():
-            return ("skip-not-snapshot", "no verify.sh marker and HEAD is on no ref")
-    # verify.sh makes no repo beside wt/, so one there is someone's work (ASK-7790
-    # review). tmp-mktemp-shell matches the same folder and has the proof.
-    for name in sorted(os.listdir(path)):
-        other = os.path.join(path, name)
-        if name != "wt" and os.path.isdir(other) and not os.path.islink(other) and git_place(other) is not None:
-            return ("skip-not-snapshot", "holds git beside wt/, at %s" % name)
-    return None
-
-
-SNAPSHOT_MARKERS = ("index", "verify-select-plugin")
-
-
 def mktemp_shell_gate(ctx, path):
     """tmp-mktemp-shell: pass a plain mktemp dir, keep any git checkout in it that git
     cannot vouch for. ASK-5443: this rule had no git gate, so the parked worktrees
@@ -540,7 +501,7 @@ def mktemp_shell_gate(ctx, path):
         if state != "clean":
             return ("skip-git-" + state, "%s is a git checkout git reports %s" % (c, state))
         # A clean detached HEAD on no ref may be the only copy of a commit; the
-        # worktree's reflog goes with the delete (same rail as staged_snapshot_gate).
+        # worktree's reflog goes with the delete.
         head = _git_out(c, "symbolic-ref", "-q", "HEAD")
         if head[1] == 0:
             # On a branch. In a linked worktree (.git is a file) the branch lives in the
@@ -1049,6 +1010,14 @@ TICKET_SCRATCH_RE = r"(?i)(?<![^\W\d_])ask[-_]?[0-9]{3,5}(?![0-9])"
 
 def _log_kept(ctx, rule, path, kept):
     ctx.bump(rule.name, kept.tag)
+    if kept.tag == "skip-store-down":
+        # One state, one line, however many folders wait for it. Each stays, and the
+        # next run that can write the store takes it (ASK-7790).
+        ctx.store_waiting += 1
+        if ctx.store_down is None:
+            ctx.store_down = kept.reason
+            ctx.log("save-store", path, "note", reason=kept.reason, tag=kept.tag)
+        return
     ctx.log(rule.name, path, "skip", reason=kept.reason, tag=kept.tag)
     if (getattr(rule, "proven", False)
             and kept.tag in ("skip-unsaved", "skip-too-large-to-save", "skip-secret",
@@ -1209,53 +1178,71 @@ def _fleet_repos(ctx):
     return ctx.fleet_repos
 
 
-def _self_remote_names(repo):
-    """Remotes whose url resolves to this repo or to its .git directory.
+LOCAL_HOSTS = ("localhost", "localhost.localdomain", "ip6-localhost", "::1", "0.0.0.0", "::", "")
 
-    One `git config --get-regexp` per repo. A url is read relative to the repo,
-    as git reads a local path.
-    """
-    out, rc = _git_out(repo, "config", "--get-regexp", r"^remote\..*\.url$")
-    if rc == -1:
-        return set()
-    real_repo = os.path.realpath(repo)
-    names = set()
-    for line in out.splitlines():
-        parts = line.split(None, 1)
-        if len(parts) != 2:
-            continue
-        key, url = parts
-        if not (key.startswith("remote.") and key.endswith(".url")):
-            continue
-        if url.startswith("file://"):
-            url = url[len("file://"):]
-        where = os.path.realpath(os.path.join(repo, url))
-        if where == real_repo or where == os.path.join(real_repo, ".git"):
-            names.add(key[len("remote."):-len(".url")])
+
+def off_this_machine(url):
+    """True only for an address of another machine: scheme://host/... or host:path.
+
+    A path, file:// or a localhost address is not another place. A repo cloned from a
+    temp folder has that folder as its remote, so the folder's own commits counted as
+    held, and with `clone -s` they went with it (ASK-7790 review of 0facdaf60)."""
+    url = url.strip()
+    m = re.match(r"^(https?|ssh|git|git\+ssh|ssh\+git)://(?:[^@/]*@)?(\[[^\]]*\]|[^:/]*)", url, re.I)
+    if m:
+        host = m.group(2)
+    elif "://" in url or "::" in url.split("/", 1)[0]:
+        return False                    # file://, a helper such as ext::, or unknown
+    else:
+        m = re.match(r"^(?:[^@/:]*@)?([^/:]+):", url)      # host:path; a path has no colon first
+        if not m:
+            return False
+        host = m.group(1)
+    host = host.strip("[]").lower().rstrip(".")
+    return not (host in LOCAL_HOSTS or host.startswith("127.") or host.endswith(".localhost")
+                or host in (socket.gethostname().lower(), platform.node().lower()))
+
+
+def _off_machine_remotes(repo):
+    """The remotes of `repo` that are on another machine. git resolves the url, so an
+    insteadOf rewrite is seen. A name git did not resolve is left out. None when git
+    cannot list them."""
+    out, rc = _git_out(repo, "remote")
+    if rc != 0:
+        return None
+    names = []
+    known = [n for n in out.split("\n") if n]
+    for name in known:
+        # refs/remotes/a/* also matches the refs of a remote named a/b.
+        if not any(n.startswith(name + "/") for n in known):
+            url, rc = _git_out(repo, "ls-remote", "--get-url", name)
+            if rc == 0 and off_this_machine(url):
+                names.append(name)
     return names
 
 
 def held_objects(ctx):
-    """Once per run: the blob ids reachable from refs/remotes/* of every fleet repo.
+    """Once per run: the ids reachable from what another machine's remotes hold, over
+    every fleet repo.
 
-    A remote whose url is the repo itself is not another place, so its refs are
-    left out. A repo whose git call fails or times out adds nothing and gets a
-    note in the log, so its files count as not held. The test is reachability
-    from a remote ref, not "git has the object".
+    Only refs/remotes/<name>/* of a remote that off_this_machine() accepts. A repo
+    whose git call fails or times out adds nothing and gets a note in the log, so its
+    files count as not held. The test is reachability from a remote ref, not "git has
+    the object".
     """
     if ctx.held_ids is not None:
         return ctx.held_ids
     held = set()
     for repo in _fleet_repos(ctx):
         why = None
+        remotes = _off_machine_remotes(repo)
+        if remotes is None:
+            ctx.log("held-objects", repo, "note", reason="%s: git cannot list its remotes" % repo)
+        if not remotes:
+            continue
         cmd = ["git", "--no-replace-objects", "-C", repo, "rev-list", "--objects",
                "--no-object-names"]
-        for name in sorted(_self_remote_names(repo)):
-            # --remotes matches exclusions against the short name; the full
-            # spelling is kept too because the ref itself starts refs/remotes/.
-            cmd.append("--exclude=%s/*" % name)
-            cmd.append("--exclude=refs/remotes/%s/*" % name)
-        cmd.append("--remotes")
+        cmd += ["--glob=refs/remotes/%s/*" % name for name in remotes]
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:
@@ -1312,32 +1299,63 @@ def rebuilt(rel, seen, top):
             and size == (st.st_size & 0xffffffff))
 
 
+TAG_MAX_BYTES = 64 * 1024
+
+
+def _unheld_tags(pack, ids):
+    """{id: raw text} when every id in `ids` is an annotated tag in the repo that owns
+    `pack`, else None. No ref says which tags a remote has, so a tag of a pushed clone
+    is never held, and one kept the whole pack."""
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(pack)))
+    ask = b"".join(i.hex().encode() + b"\n" for i in ids)
+    r = subprocess.run(["git", "--no-replace-objects", "--git-dir", repo, "cat-file", "--batch"],
+                       input=ask, capture_output=True, timeout=120)
+    out, tags = io.BytesIO(r.stdout), {}
+    for i in ids:
+        head = out.readline().split()
+        if len(head) != 3 or head[0] != i.hex().encode():
+            return None
+        size = int(head[2])
+        text = out.read(size)
+        out.read(1)
+        # The hash is over "tag <size>", so an object of another type fails it too.
+        if size > TAG_MAX_BYTES or hashlib.sha1(b"tag %d\0" % size + text).digest() != i:
+            return None
+        tags[i] = text
+    return tags
+
+
 def _held_pack(stem, held):
-    """True when a remote holds every object of the pack at `stem` (no extension).
+    """None, or {tag id: text} when a remote holds every other object of the pack at
+    `stem` (no extension).
 
     A pack is never a blob on a remote, so a clean pushed clone with a pack over the
-    save limit stayed for good (ASK-7790). The index lists the objects, and the pack
-    must match its own checksum and the one the index was made for."""
+    save limit stayed for good (ASK-7790). git makes the index again from the pack and
+    it must be the same bytes: the index is what says which objects are in there."""
     try:
         with open(stem + ".idx", "rb") as fh:
             index = fh.read()
-        digest = hashlib.sha1()
-        with open(stem + ".pack", "rb") as fh:
-            tail = b""
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                tail += chunk
-                digest.update(tail[:-20])
-                tail = tail[-20:]
-        if digest.digest() != tail or index[-40:-20] != tail:
-            return False
         r = subprocess.run(["git", "show-index"], input=index, capture_output=True, timeout=120)
         ids = [bytes.fromhex(line.split()[1].decode()) for line in r.stdout.splitlines()]
+        if r.returncode != 0 or not ids:
+            return None
+        left = [i for i in ids if i not in held]
+        tags = _unheld_tags(stem, left) if left else {}
+        if tags is None:
+            return None
+        with tempfile.TemporaryDirectory(prefix="janitor-idx-") as d:
+            again = os.path.join(d, "again.idx")
+            r = subprocess.run(["git", "index-pack", "-o", again, stem + ".pack"], cwd=d,
+                               capture_output=True, timeout=300)
+            if r.returncode != 0:
+                return None
+            with open(again, "rb") as fh:
+                return tags if fh.read() == index else None
     except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
-        return False
-    return r.returncode == 0 and bool(ids) and all(i in held for i in ids)
+        return None
 
 
-PACK_FILE_RE = re.compile(r"^(.*(?:^|/)objects/pack/pack-[0-9a-f]+)\.(?:pack|idx|rev)$")
+PACK_FILE_RE = re.compile(r"(.*(?:^|/)objects)/pack/pack-[0-9a-f]+\.(?:pack|idx)", re.S)
 
 
 def prove(ctx, top, own_tree=False):
@@ -1363,7 +1381,9 @@ def prove_named(ctx, top, own_tree=False, archived=()):
     SAVE_MAX_BYTES the whole folder stays: one save may not fill the disk it is
     meant to free. names holds a 40 hex content id for a held or archived entry,
     "rebuilt" for a .pyc, "socket" for a socket, and "pack" for a file of a git
-    pack whose every object a remote holds: git fetch brings those back.
+    pack whose every object a remote holds: git fetch brings those back. An
+    annotated tag of such a pack is named at the path of its loose object, as
+    "tag:" and its text in base64.
 
     With own_tree=True the proof answers for the files on disk only. It does not
     answer for the index, for a detached HEAD commit, or for what the tree's own
@@ -1379,12 +1399,17 @@ def prove_named(ctx, top, own_tree=False, archived=()):
     size = 0
     for rel in sorted(seen):
         st = seen[rel]
-        pack = PACK_FILE_RE.match(rel)
-        if pack and stat.S_ISREG(st.st_mode):
-            stem = pack.group(1)
+        pack = PACK_FILE_RE.fullmatch(rel)
+        stem = rel.rsplit(".", 1)[0]
+        # Both must be real files: open() on a fifo waits for ever.
+        if pack and all(stem + e in seen and stat.S_ISREG(seen[stem + e].st_mode)
+                        for e in (".pack", ".idx")):
             if stem not in packs:
                 packs[stem] = _held_pack(os.path.join(top, stem), held)
-            if packs[stem]:
+                for i, text in (packs[stem] or {}).items():
+                    names["%s/%s/%s" % (pack.group(1), i.hex()[:2], i.hex()[2:])] = (
+                        "tag:" + base64.b64encode(text).decode())
+            if packs[stem] is not None:
                 names[rel] = "pack"
                 continue
         if rebuilt(rel, seen, top):
@@ -1411,6 +1436,9 @@ def prove_named(ctx, top, own_tree=False, archived=()):
                        "%d files no remote holds, %.1f MB, over the %g MB a save may take"
                        % (len(save), size / (1024.0 * 1024.0),
                           SAVE_MAX_BYTES / (1024.0 * 1024.0)))
+    if not save and any(w.startswith("tag:") for w in names.values()):
+        # Only a tar carries the names, and with nothing to save there is no tar.
+        raise Kept("skip-unsaved", "holds a tag no remote is known to have")
     return seen, save, names
 
 
@@ -1430,7 +1458,7 @@ def save_dir(ctx, top):
         try:
             os.makedirs(dest, exist_ok=True)
         except OSError as e:
-            raise Kept("skip-unsaved", "cannot create salvage store %s: %s" % (dest, e))
+            raise Kept("skip-store-down", "cannot create salvage store %s: %s" % (dest, e))
         return dest
     if ctx.salvage_store is None:
         # _salvage_target memoizes its write probe in cfg. That probe can take 15
@@ -1439,15 +1467,15 @@ def save_dir(ctx, top):
             _mod, reaper = _fleet_floor()
             cfg = reaper.load_config()
         except Exception as e:
-            raise Kept("skip-unsaved", "cannot find the salvage store: %s" % e)
+            raise Kept("skip-store-down", "cannot find the salvage store: %s" % e)
         ctx.salvage_store = (reaper, cfg)
     reaper, cfg = ctx.salvage_store
     try:
         dest, why = reaper._salvage_target(cfg, top)
     except Exception as e:
-        raise Kept("skip-unsaved", "cannot find the salvage store: %s" % e)
+        raise Kept("skip-store-down", "cannot find the salvage store: %s" % e)
     if not dest:
-        raise Kept("skip-unsaved", why)
+        raise Kept("skip-store-down", why)
     return dest
 
 
@@ -1519,7 +1547,7 @@ def _drop_stale_parts(dest):
     try:
         names = os.listdir(dest)
     except OSError as e:
-        raise Kept("skip-unsaved", "cannot list salvage store %s: %s" % (dest, e))
+        raise Kept("skip-store-down", "cannot list salvage store %s: %s" % (dest, e))
     cutoff = time.time() - DAY
     for name in names:
         if not (name.startswith("scratch__") and name.endswith(".part")):
@@ -1593,7 +1621,9 @@ def _write_new_tar(top, save, final, listing_name=None, listing_data=b""):
             os.unlink(part)
         except OSError:
             pass
-        raise Kept("skip-unsaved", "cannot write salvage tar %s: %s" % (final, e))
+        full = getattr(e, "errno", None) in (errno.ENOSPC, errno.EDQUOT, errno.EROFS)
+        raise Kept("skip-store-down" if full else "skip-unsaved",
+                   "cannot write salvage tar %s: %s" % (final, e))
 
 
 def save_proven(ctx, top, seen, save, prefix="scratch", names=None):
@@ -1765,14 +1795,9 @@ RULES = [
          gate=released_scratch_gate, proven=True,
          note="ASK-7790: a lane marks its scratchpad folder done with .scratch-released"),
 
-    # ORDER MATTERS (codex review, PR 841): this must run before tmp-mktemp-shell. That rule
-    # matches the same dirs at 7 days and rmtrees them without pruning the repo
-    # registration behind wt/, which leaves a stale .git/worktrees entry.
-    # ASK-4234. 1 h, 30 min under the floor: a commit's snapshot is touched for
-    # as long as it runs, and the live census covers a quiet one.
-    Rule("tmp-verify-staged", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$", min_age_days=1.0 / 24,
-         floor_min_age_days=0.5 / 24, gate=staged_snapshot_gate, wt_child="wt",
-         note="ASK-4234: verify.sh staged snapshot leaked by a killed commit; 466 MB each"),
+    # tmp-verify-staged is gone (ASK-7790). It took a tmp.X with a linked worktree at wt/
+    # after an hour and read nothing else in it, so a repo or unsaved files beside wt/
+    # went unsaved. tmp-mktemp-shell matches the same folders and has the proof.
     # pr-review-agent.sh removes its own run./ctx. dir in an EXIT trap; what is
     # left is from a killed run. Nothing reads these after the run (read the
     # script's review_scratch_cleanup). Hand-made dirs (sana*, pr334*) do not match.
@@ -1906,6 +1931,8 @@ class Proof(object):
         self.salvage_store = salvage_store
         self.kept_git = []
         self.unsaved = []
+        self.store_down = None      # why no save can be written in this run
+        self.store_waiting = 0
         self.log = _noop_log if log is None else log
 
 
@@ -2895,7 +2922,8 @@ def run_janitor(mode, rules, args, trigger="run"):
     summary = {"run": ctx.run_id, "mode": ctx.mode, "trigger": ctx.trigger,
                "free_gb_before": round(before, 2),
                "free_gb_after": round(after, 2), "targets": n_delete, "kept_git": ctx.kept_git,
-               "unsaved": ctx.unsaved, "save_store_mb": store_mb, "bytes": total_bytes, "errors": ctx.errors,
+               "unsaved": ctx.unsaved, "save_store_mb": store_mb, "save_store_down": ctx.store_down,
+               "save_store_waiting": ctx.store_waiting, "bytes": total_bytes, "errors": ctx.errors,
                "rules": ctx.counts,
                "report_only_targets": n_report, "report_only_bytes": ctx.report_bytes,
                "shared_bytes_not_freed": ctx.shared_bytes, "opencode": oc_line}
@@ -2913,6 +2941,9 @@ def run_janitor(mode, rules, args, trigger="run"):
         tail += "; %d delete errors" % ctx.errors
     if ctx.kept_git:
         tail += _summary_kept("kept for git", ctx.kept_git)
+    if ctx.store_down:
+        tail += "; the save store cannot be written, so %d folders wait for a run that can: %s" % (
+            ctx.store_waiting, ctx.store_down)
     if ctx.unsaved:
         tail += _summary_kept("not saved, so kept", ctx.unsaved)
 
