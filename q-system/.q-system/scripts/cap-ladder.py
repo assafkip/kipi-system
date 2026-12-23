@@ -2962,6 +2962,7 @@ def main(argv=None) -> int:
         done = 0
         dead: list = []
         effect_planned = effect_failed = 0
+        still_held: set = set()
         for issue in sorted(caps):
             sigs = sorted(caps[issue])
             row = state.get(issue) or {}
@@ -3017,6 +3018,8 @@ def main(argv=None) -> int:
                     continue      # superseded, not closed: climbing it would spend a rung on dead work
             verb, why = handled_next(row, sigs, pr, slug, issue)
             if verb == "hold":
+                if row.get("held"):
+                    still_held.add(issue)
                 say(f"{issue}: {why}, {NO_RUNG}")
                 report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": why})
                 continue
@@ -3080,7 +3083,9 @@ def main(argv=None) -> int:
             # A RELEASED ROW IS STILL READ FOR ITS END (PR #687 round 4, minor). It
             # stays while the ticket lives, because its rung counts the next cap,
             # and it was never dropped once the ticket closed.
-            if issue in caps or not (row.get("held") or row.get("reentered_on")):
+            # A HELD TICKET CAN STILL BE CAPPED (PR #1489 round 3): its clear did not land. The
+            # handled memory holds it, so skipping it here left a closed blocker freeing nobody.
+            if (issue in caps and issue not in still_held) or not (row.get("held") or row.get("reentered_on")):
                 continue
             t = ticket(issue)
             if t is None:

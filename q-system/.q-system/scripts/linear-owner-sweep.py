@@ -175,11 +175,11 @@ def next_step(issue: dict) -> str:
                 "until ASK-3959 ships the router that stamps a project at creation.")
     if ALERT_MARKER in desc:
         return ("It is a fleet alert, so linear-alert-triage.py (com.kipi.linear-alert-triage, "
-                "02:30) decides promote or close.")
+                "every 2h) decides promote or close.")
     if DOR_HEADING in desc:
         return ("It has a project and a Definition of Ready, so the fleet worker "
                 "(com.kipi.dispatch, linear-worker.sh ready()) can pick it on its next tick.")
-    return ("linear-dor-drafter.py (com.kipi.linear-dor, 03:00) drafts its Definition "
+    return ("linear-dor-drafter.py (com.kipi.linear-dor, every 2h) drafts its Definition "
             "of Ready, then the fleet worker (com.kipi.dispatch) can pick it.")
 
 

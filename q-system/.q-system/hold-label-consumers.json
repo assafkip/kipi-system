@@ -224,6 +224,61 @@
       "holds": false,
       "reason": "A consumer counts only if it acts inside this window (RULE-2026-11-09-B); the bar itself.",
       "clears_on": "not a wait"
+    },
+    "cap-ladder.py:SEND_LOCK_WAIT_S": {
+      "holds": false,
+      "reason": "Seconds one run waits for a second sender's lock before it gives up.",
+      "clears_on": "the lock is free"
+    },
+    "ci-redrive.py:DISPATCH_START_SLACK_S": {
+      "holds": false,
+      "reason": "How close a dispatch line and a start must be to count as the same start; the log line lands minutes before the state change.",
+      "clears_on": "not a wait"
+    },
+    "linear-alert-triage.py:PREPASS_DEADLINE_S": {
+      "holds": false,
+      "reason": "Bounds one run's pre-pass so a slow API cannot eat the run.",
+      "clears_on": "the pre-pass ends"
+    },
+    "linear-sync.py:LOCK_WAIT_SECONDS": {
+      "holds": false,
+      "reason": "Seconds one write waits for the queue lock.",
+      "clears_on": "the lock is free"
+    },
+    "pr-owner.py:KEEP_S": {
+      "holds": false,
+      "reason": "How long a record outlives a PR that left the open list; no PR waits on it.",
+      "clears_on": "not a wait"
+    },
+    "pr-owner.py:PR_OWNER_INTERVAL_S": {
+      "holds": false,
+      "reason": "The job's own cadence, printed so a line can say when it looks again.",
+      "clears_on": "not a wait"
+    },
+    "pr-owner.py:RESTACK_EVERY_S": {
+      "holds": true,
+      "reason": "Only when main's tip cannot be read: with no tip, 'same heads' cannot be asked, and a blind restack repeats the same merge (ASK-7759).",
+      "clears_on": "main's tip is readable, or the PR head moves"
+    },
+    "pr-restack.py:UNKNOWN_WAIT_SECONDS": {
+      "holds": false,
+      "reason": "Seconds between reads while GitHub still computes mergeable.",
+      "clears_on": "GitHub answers"
+    },
+    "stall-check.py:JOB_CADENCE_H": {
+      "holds": false,
+      "reason": "Two runs of each job, so a ticket filed after one run is not reported as stalled.",
+      "clears_on": "not a wait"
+    },
+    "kipi-dispatch.sh:GAP_MINUTES": {
+      "holds": false,
+      "reason": "Three missed 15-minute ticks: how the dispatcher notices the machine was off. It reports a gap; it delays nothing.",
+      "clears_on": "not a wait"
+    },
+    "linear-worker.sh:WIP_BACKSTOP_FLOOR_S": {
+      "holds": true,
+      "reason": "The last-resort release of a full PR ceiling; closing a PR sooner lost live work (PR #666). A stuck PR has other movers first.",
+      "clears_on": "a PR merges or closes, or its named mover takes it"
     }
   }
 }

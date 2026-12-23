@@ -585,6 +585,33 @@ def case_events() -> None:
     td.cleanup()
 
 
+def case_event_with_the_cap_still_on() -> None:
+    """The hold's own exit (PR #1489 round 3): a held ticket whose cap is still on record is
+    held by handled_next(), so the release loop must read it too, or a closed blocker frees
+    nobody. The 20h memory hid this by climbing again the next day."""
+    for closed in (False, True):
+        td, env = decision_world([RCA + "DECISION: BLOCKED-ON ASK-50\n"])
+        sigs_before = dict(ledger_row(env, "ASK-1"))
+        ladder(env, "--apply")
+        p = Path(env["CAP_LADDER_ATTEMPTS"])
+        led_all = json.loads(p.read_text())
+        led_all["ASK-1"] = dict(sigs_before, ladder_hold=True)       # the clear did not land
+        p.write_text(json.dumps(led_all))
+        reset(env)
+        at(env, 4)
+        if closed:
+            edit_ticket(env, "ASK-50", state_type="completed")
+        out = ladder(env, "--apply")
+        if closed:
+            check("a held ticket still in caps is released when its blocker closes",
+                  "re-entered" in out and ledger_row(env, "ASK-1").get("ladder_hold") is not True, out)
+        else:
+            check("... and stays held, with no rung spent, while the blocker is open",
+                  "held on ASK-50" in out and "re-entered" not in out
+                  and ledger_row(env, "ASK-1").get("ladder_hold") is True and not log(env, "fable"), out)
+        td.cleanup()
+
+
 def case_edges() -> None:
     with tempfile.TemporaryDirectory() as td:
         env = make_world(Path(td))
@@ -1835,7 +1862,7 @@ def main() -> int:
     if not LADDER.exists():
         check("cap-ladder.py exists", False, f"no {LADDER}: every cap still ends in a page and a park")
     else:
-        cases = [case_rungs, case_decisions, case_events, case_edges, case_owns, case_review_fixes,
+        cases = [case_rungs, case_decisions, case_events, case_event_with_the_cap_still_on, case_edges, case_owns, case_review_fixes,
                  case_review_round2, case_ask_lifecycle, case_pytest_refusal, case_review_687,
                  case_mutant, case_lane_marker, case_founder_asks_reach_chief] + cases
     # case_step0 runs from test_cap_ladder_step0.py, its own manifest entry: here it

@@ -578,14 +578,15 @@ CLOCK_FILES = ("kipi-dispatch.sh",) + tuple("q-system/.q-system/scripts/" + n fo
     "pr-owner.py", "pr-restack.py", "capability_block_expiry.py", "linear-dor-drafter.py",
     "linear-alert-triage.py", "stall-check.py", "stall-sweep.py", "linear-owner-sweep.py",
     "wait-has-consumer.py", "lane-mark.py"))
-CLOCK_RE = re.compile(r"^([A-Z_]*(?:HOURS|DAYS|TTL_S|AGE_S|AGE_H|QUIET_S|MAX_AGE|WINDOW_H|WINDOW_S|"
-                      r"INTERVAL_H|COOLDOWN_S|REPING_SECONDS))\s*=\s*[^\n]*\d", re.M)
+CLOCK_RE = re.compile(r"^([A-Z_]*(?:HOURS|DAYS|_S|_H|SECONDS|MINUTES|MAX_AGE))\s*=\s*[^\n]*\d", re.M)
+NOT_A_HOLD_RE = re.compile(r"TIMEOUT")      # bounds one call, never a ticket
 # A duration compared inline has no name, so the ladder, where the 20h one lived, is read for those too.
 INLINE_RE = re.compile(r"timedelta\((?:hours|days)=\d+\)")
 
 
 def clock_problems(sources: dict, table: dict) -> list:
-    seen = {f"{pathlib.PurePosixPath(rel).name}:{n}" for rel, text in sources.items() for n in CLOCK_RE.findall(text)}
+    seen = {f"{pathlib.PurePosixPath(rel).name}:{n}" for rel, text in sources.items() for n in CLOCK_RE.findall(text)
+            if not NOT_A_HOLD_RE.search(n)}
     out = [f"{k}: a wait with no row in `clocks`; name its reason and what ends it, or remove it"
            for k in sorted(seen - set(table))]
     out += [f"{k}: a `clocks` row whose constant is gone; delete the row" for k in sorted(set(table) - seen)]
@@ -609,6 +610,9 @@ def test_a_new_clock_with_no_row_goes_red():
     src = _clock_sources()
     src["q-system/.q-system/scripts/cap-ladder.py"] += "\nHANDLED_HOURS = 20\n"
     assert any("cap-ladder.py:HANDLED_HOURS" in p for p in clock_problems(src, table))
+    for name in ("GRACE_SECONDS", "LANE_GRACE_MINUTES", "ABANDON_AFTER_S", "RETRY_H"):     # PR #1489, second seat
+        more = dict(src, **{"q-system/.q-system/scripts/lane-mark.py": f"{name} = 86400\n"})
+        assert any(f"lane-mark.py:{name}:" in p for p in clock_problems(more, table)), name
     row = dict(table, **{"cap-ladder.py:HANDLED_HOURS": {"holds": True, "reason": "", "clears_on": "20h"}})
     assert any("needs holds, reason" in p for p in clock_problems(src, row))
 

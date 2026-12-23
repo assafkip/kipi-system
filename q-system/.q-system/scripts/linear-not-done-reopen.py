@@ -30,7 +30,7 @@ ONLY THE LOG FOR (b). The worker writes NOT done through say() (linear-worker.sh
 which tees to its log and never comments, so a comment scan would read nothing.
 
 WHAT MOVES IT NEXT, named in the comment: needs-scope goes to linear-dor-drafter.py
-(com.kipi.linear-dor, 03:00); blocked:capability is listed by stall-sweep.py until
+(com.kipi.linear-dor, every 2h); blocked:capability is listed by stall-sweep.py until
 ASK-3960 ships its consumer.
 
 ONCE PER MERGE. The comment carries the merged PR's URL. If that marker is already
@@ -119,7 +119,7 @@ NOT_DONE = re.compile(r"^(\S+Z) (ASK-\d+) is NOT done(?:: held at ([a-z:-]+))?")
 START = re.compile(r"^(\S+Z) start (ASK-\d+) ")
 
 NEXT = {
-    "needs-scope": "linear-dor-drafter.py (com.kipi.linear-dor, 03:00) redrafts its Definition "
+    "needs-scope": "linear-dor-drafter.py (com.kipi.linear-dor, every 2h) redrafts its Definition "
                    "of Ready and drops the label, then the fleet worker can pick it.",
     "blocked:capability": "stall-sweep.py (com.kipi.stall-sweep, hourly) lists it on ASK-3960, "
                           "which builds the consumer that re-tests a capability block.",
