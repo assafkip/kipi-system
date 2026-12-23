@@ -219,10 +219,16 @@ def say(msg: str) -> None:
     print(f"{now().strftime('%Y-%m-%dT%H:%M:%SZ')} cap-ladder: {msg}", flush=True)
 
 
-REFUSING_CHECK_RE = re.compile(r"🥊\s*([A-Za-z0-9_.-]+):")
+# A lefthook failure summary starts at column 0. The tee'd worker log also carries
+# agent prose and source, where a 🥊 can sit mid-line 52,004 lines above a WARN.
+REFUSING_CHECK_RE = re.compile(r"^🥊\s*([A-Za-z0-9_.-]+):")
 COMMIT_REFUSAL_RE = re.compile(
     r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) WARN: "
     r"(?P<issue>[A-Z][A-Z0-9]*-\d+): the commit of the runner's edits was refused\b")
+# The worker's WARN carries its own refusal reason (ASK-7748):
+# "($COMMIT_REFUSED_WHY; see <path>)" with "commit refused by <check>[,<check>]".
+WARN_REFUSING_CHECK_RE = re.compile(
+    r"\bcommit refused by ([A-Za-z0-9_.-]+(?:,[A-Za-z0-9_.-]+)*);")
 # The log the worker says it wrote, inside the WARN: "(...see <path>)".
 SEE_LOG_RE = re.compile(r"\bsee (/[^\s;)]+)\)")
 # A pytest failure line under a refusal: "FAILED tests/test_x.py::test_y" or "ERROR ...".
@@ -241,8 +247,9 @@ def _same_log(said: str, path: Path) -> bool:
 def worker_refusal_scan(path: Path, at: datetime | None = None) -> tuple[dict, dict, dict | None]:
     """({issue: latest check}, {issue: refusal count}, {issue: failing test files}) in 24h.
 
-    A commit refusal's WARN names only the ticket. The check that refused it is
-    the nearest lefthook failure summary above it; a repeated WARN line for the
+    A commit refusal's WARN names its own check (ASK-7748), so that is
+    the cause. A WARN written before the worker recorded one falls back to the
+    nearest column-0 lefthook summary above it; a repeated WARN line for the
     same commit reuses that check instead of consuming the next one. The failing
     test files are the FAILED/ERROR lines since the previous WARN.
     """
@@ -288,7 +295,9 @@ def worker_refusal_scan(path: Path, at: datetime | None = None) -> tuple[dict, d
             check_name, failed = seen[key]
             first = False
         else:
-            check_name, failed = pending, frozenset(block_tests)
+            named = WARN_REFUSING_CHECK_RE.search(line)
+            check_name = named.group(1).split(",", 1)[0] if named else pending
+            failed = frozenset(block_tests)
             seen[key] = (check_name, failed)
             pending, block_tests = "", set()
             first = True
