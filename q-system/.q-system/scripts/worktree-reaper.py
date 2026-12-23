@@ -1361,7 +1361,7 @@ def _files_to_save(wt: str, primary: str | None, head: str | None, seen: dict) -
             twin = os.path.join(primary, rel)
             try:
                 ts = os.lstat(twin)
-                if (stat.S_ISREG(ts.st_mode) and ts.st_size == st.st_size
+                if (ts.st_mode == st.st_mode and ts.st_size == st.st_size
                         and (ts.st_dev, ts.st_ino) not in mine
                         and _ask("content_id", twin, ts) == cid):
                     continue

@@ -369,6 +369,8 @@ def test_a_secret_no_other_checkout_has_keeps_the_tree_and_is_never_copied(salv)
     wt = salv.make("done", merged=True)
     (wt / ".env.example").write_text("KEY=\n")
     (wt / ".env").write_text("KEY=fixture\n")
+    dry = mod.run(salv.cfg, apply=False, now=LATER)
+    assert dry["removed"] == [] and "secret file" in dry["kept"][real(wt)]
     out = _run(salv)
     assert wt.exists() and "secret file" in out["kept"][real(wt)] and _tars(salv.dest) == []
     (salv.primary / ".env").write_text("KEY=fixture\n")
@@ -381,6 +383,40 @@ def test_an_edit_git_was_told_not_to_look_at_is_saved(salv):
     (wt / "a.txt").write_text("hidden edit\n")
     assert git(wt, "status", "--porcelain") == "", "control: git status is silent"
     assert _run(salv)["removed"] == [real(wt)] and len(_tars(salv.dest)) == 1
+
+
+def test_a_file_whose_executable_bit_git_does_not_report_is_saved(salv):
+    git(salv.primary, "config", "core.fileMode", "false")
+    wt = salv.make("done", merged=True)
+    (wt / "a.txt").chmod(0o755)
+    assert git(wt, "status", "--porcelain") == "", "control: git status is silent"
+    assert _run(salv)["removed"] == [real(wt)] and len(_tars(salv.dest)) == 1
+
+
+def test_a_commit_in_the_reflog_of_head_that_is_checked_out_elsewhere_too_is_saved(salv):
+    # `--all` counts every linked tree's HEAD, so two trees at one commit vouched for
+    # each other, and each of them could go.
+    one = cut(salv, salv.tmp / "one", "--detach")
+    git(one, "commit", "-q", "--allow-empty", "-m", "only detached trees have it")
+    sha = git(one, "rev-parse", "HEAD")
+    git(salv.primary, "worktree", "add", "-q", "--detach", str(salv.tmp / "two"), sha)
+    git(one, "checkout", "-q", "origin/main")
+    git(salv.primary, "worktree", "lock", str(salv.tmp / "two"))
+    assert _run(salv)["removed"] == [real(one)] and _saved_ref(salv, sha)
+
+
+def test_a_change_in_the_git_folder_during_the_save_keeps_the_tree(salv, monkeypatch):
+    # `git add` of bytes that are on the disk already changes no file of the tree.
+    wt = salv.make("done", merged=True)
+    (wt / "n.md").write_text("w\n")
+    true_save = mod._save_files
+
+    def then_add(*a):
+        tar = true_save(*a)
+        git(wt, "add", "n.md")
+        return tar
+    monkeypatch.setattr(mod, "_save_files", then_add)
+    assert mod.CHANGED in _run(salv)["kept"][real(wt)] and wt.exists()
 
 
 def test_untracked_files_a_repo_hides_from_status_still_keep_the_tree(env):

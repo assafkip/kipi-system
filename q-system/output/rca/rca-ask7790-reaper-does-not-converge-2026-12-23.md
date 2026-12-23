@@ -79,6 +79,10 @@ A read-only census of all 110 trees in 13 repos, 2026-12-23:
 ## Recurrence
 
 - `rca-ask7790-reaper-three-rounds-2026-12-22.md`: action "Replace the hazard list with one proof" failed because the proof looked bytes up in every place they could be, so the list came back as places.
+- Same RCA: action "Held by a remote counts GitHub only" failed to end it because every ref, folder clone and test of what a remote holds stayed one more question to answer. Now only HEAD is asked about, and GitHub answers.
+- Same RCA: action "A public certificate file is not a secret" failed because one name (cacert.pem, which pip puts in every venv) got a rule, and credentials.py was the next name in round 3. Now the keep is an accepted limit.
+- Same RCA: action "Keep a tree whose git folder holds a rebase, merge or autostash, or a reflog commit no ref reaches" failed because a tag is no commit, and each amend kept its tree for ever. Now those commits are saved.
+- Same RCA: action "A secret file anywhere in the tree keeps it, untracked, nested and lost trees too" held, and it caused the false keeps, because nobody wrote down that such a keep is accepted.
 
 ## Action items
 
