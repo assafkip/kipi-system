@@ -1504,12 +1504,83 @@ def case_multi_check_warn_counts_every_check(script: Path = LADDER) -> bool:
     return not bad
 
 
+def case_multi_check_digest_keeps_real_fleet_hold(script: Path = LADDER) -> bool:
+    """A multi-check WARN can put one ticket in two active groups. A digest
+    reply on one of them must not drop the real fleet hold from the other."""
+    bad = []
+
+    def pin(name, cond, detail=""):
+        if script == LADDER:
+            check(name, cond, detail)
+        if not cond:
+            bad.append(name)
+
+    with tempfile.TemporaryDirectory() as td:
+        env = fleet_refusal_world(Path(td), [("ASK-1", "linear-identity"),
+                                             ("ASK-2", "linear-identity"),
+                                             ("ASK-3", "linear-identity")])
+        log_path = Path(env["CAP_LADDER_WORKER_LOG"])
+        lines = []
+        for n, issue in enumerate(("ASK-1", "ASK-2", "ASK-3")):
+            ts = f"2026-11-09T04:{40 + n:02d}:00Z"
+            lines.append(f"{ts} WARN: {issue}: the commit of the runner's edits was refused "
+                         f"(commit refused by linear-identity,verify; see {log_path}); "
+                         f"uncommitted edits await closeout in /tmp/{issue}")
+        log_path.write_text("\n".join(lines) + "\n")
+        sink = Path(td) / "bin/fleet-alert"
+        sink.write_text(r'''#!/usr/bin/env python3
+import json, os, sys
+msg = sys.argv[1]
+open(os.environ["W"] + "/fleet-alert.log", "a").write(json.dumps(sys.argv[1:]) + "\n")
+if "the linear-identity pre-commit check" in msg:
+    print("alert-to-linear: digested into ASK-7162 (again today, counted): " + msg[:60])
+else:
+    print("alert-to-linear: filed ASK-9000 https://linear.app/ask-consulting/issue/ASK-9000/fleet")
+''')
+        sink.chmod(0o755)
+        out = ladder(env, "--fixture", "--apply", script=script)
+        state_path = Path(env["CAP_LADDER_STATE"])
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        held = {i: (state.get(i) or {}).get("decision", {}).get("target")
+                for i in ("ASK-1", "ASK-2", "ASK-3")}
+        alerts = log(env, "fleet-alert")
+        pin("fleet refusal: a digested check does not drop another check's real fleet hold",
+            len(alerts) == 2
+            and any("linear-identity" in a[0] for a in alerts)
+            and any("verify" in a[0] for a in alerts)
+            and held == {"ASK-1": "ASK-9000", "ASK-2": "ASK-9000", "ASK-3": "ASK-9000"}
+            and all((state.get(i) or {}).get("decision", {}).get("fleet_check") == "verify"
+                    for i in ("ASK-1", "ASK-2", "ASK-3")),
+            (alerts, held, out[-600:]))
+    with tempfile.TemporaryDirectory() as td:
+        env = fleet_refusal_world(Path(td), [("ASK-1", "verify"),
+                                             ("ASK-2", "verify"),
+                                             ("ASK-3", "verify")])
+        sink = Path(td) / "bin/fleet-alert"
+        sink.write_text(r'''#!/usr/bin/env python3
+import json, os, sys
+open(os.environ["W"] + "/fleet-alert.log", "a").write(json.dumps(sys.argv[1:]) + "\n")
+print("alert-to-linear: digested into ASK-7162 (again today, counted): " + sys.argv[1][:60])
+''')
+        sink.chmod(0o755)
+        out = ladder(env, "--fixture", "--apply", "--limit", "5", script=script)
+        state_path = Path(env["CAP_LADDER_STATE"])
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        held = [i for i in ("ASK-1", "ASK-2", "ASK-3")
+                if (state.get(i) or {}).get("held") or ledger_row(env, i).get("ladder_hold") is True]
+        pin("fleet refusal: a digest-only check still holds nothing and climbs",
+            not held and "never held on the digest" in out, (held, out[-600:]))
+    return not bad
+
+
 def case_mutant() -> None:
     check("fleet refusal: the rung-0 case passes on the real ladder", case_fleet_refusal() is True)
     check("fleet refusal: the WARN's own check case passes on the real ladder",
           case_warn_names_its_own_check() is True)
     check("fleet refusal: the multi-check WARN case passes on the real ladder",
           case_multi_check_warn_counts_every_check() is True)
+    check("fleet refusal: a digested check keeps the other check's fleet hold",
+          case_multi_check_digest_keeps_real_fleet_hold() is True)
     with tempfile.TemporaryDirectory() as td:
         mut = Path(td) / "cap-ladder.py"
         src = LADDER.read_text()

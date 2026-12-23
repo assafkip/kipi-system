@@ -2881,6 +2881,7 @@ def main(argv=None) -> int:
               if any(issue in caps for issue in issues)}
     fleet_checks = {issue: check for check, issues in active.items() for issue in issues}
     group_targets = {}
+    digested_checks = set()
     for check, issues in sorted(active.items()):
         target, line, digested = file_fleet_ticket(check, issues, args.apply)
         say(line)
@@ -2890,8 +2891,18 @@ def main(argv=None) -> int:
             # NO HOLD ON THE DIGEST (ASK-7774): it is a held ticket no script works,
             # so a BLOCKED-ON it is a wait with no end. The tickets climb as if the
             # check were not fleet-wide; the digest still counts the alert.
+            digested_checks.add(check)
             for issue in issues:
                 fleet_checks.pop(issue, None)
+    # A MULTI-CHECK WARN PUTS ONE TICKET IN SEVERAL GROUPS (ASK-7555). Popping
+    # its issue for a digested check also dropped the real fleet ticket another
+    # of its checks filed. Keep the non-digested groups; a digest-only ticket
+    # still climbs, as test_cap_ladder_hold_exits.py pins.
+    if digested_checks:
+        kept = {issue: check for check, issues in active.items()
+                if check not in digested_checks for issue in issues}
+        for issue, check in kept.items():
+            fleet_checks.setdefault(issue, check)
     fleet_targets = {issue: group_targets[check] for issue, check in fleet_checks.items()
                      if check in group_targets}
     state = read_state()
