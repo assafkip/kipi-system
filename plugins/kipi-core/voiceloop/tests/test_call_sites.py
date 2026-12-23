@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 # Same import shape as the sibling engine tests: the package's parent on the
 # path, so the suite runs from any cwd with no deployment tree on disk.
 PKG_PARENT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -24,6 +26,26 @@ POPEN_LINE = BIN_LINE + 'proc = subprocess.Popen(\n    [command, "-p", "--model"
 IFEXP_LINE = ('r = subprocess.run(\n    [CLAUDE_BIN if os.access(CLAUDE_BIN, os.X_OK) else "claude",\n'
               '     "-p", "--output-format", "json", "--model", MODEL, PROMPT])\n')  # claude_auth_probe.py:96
 FIRST_LINE = 'CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")\nDEFAULT_ARGS = ["-p", "--permission-mode", "acceptEdits"]\n'  # executor.py:22
+
+GIT_TAIL = '''import subprocess
+NOTE = "claude -p is metered elsewhere"
+
+
+def _git_bytes(cwd, *args, stdin=None, env=None):
+    try:
+        r = subprocess.run(["git", "--no-replace-objects", "-C", cwd, *args], input=stdin, env=env)
+    except subprocess.TimeoutExpired:
+        raise Keep(f"check failed (git {args[0]} timed out)") from None
+    return r.stdout
+
+
+def salvage(wt, tree, proof):
+    args = ["commit-tree", tree, "-p", proof.head]
+    for lost in proof.lost:
+        args += ["-p", lost]
+    args += ["-m", f"kept from {wt}"]
+    return _git_bytes(wt, *args, env=None).decode().strip()
+'''
 
 
 def repo(tmp_path: Path, files: dict) -> Path:
@@ -80,6 +102,68 @@ def test_real_call_shapes_are_seen_and_mentions_are_not(tmp_path):
         ".review-scratch/x.sh": "#!/bin/bash\n" + SH_LINE,
     })
     assert cs.call_sites(root) == {"a.py", "b.sh", "c.py", "f.py", "i.py", "j.py", "k.sh", "m.sh", "n.py", "o.sh", "q.sh", "s.sh", "t.sh", "u.sh", "v.sh", "x.sh", "y.sh"}
+
+
+def test_git_commit_tree_tail_is_not_a_model_call():
+    assert cs.py_calls(GIT_TAIL) is False
+
+
+def test_a_tail_added_behind_a_rule_a_program_is_not_a_model_call():
+    text = '''NOTE = "claude -p is metered elsewhere"
+def run(tree, proof):
+    args = ["commit-tree", tree, "-p", proof.head]
+    subprocess.run(["git", *args])
+'''
+    assert cs.py_calls(text) is False
+
+
+@pytest.mark.parametrize("old,new", [
+    pytest.param('["git", "--no-replace-objects"', '[CLAUDE_BIN, "--no-replace-objects"',
+                 id="helper-head-is-a-variable"),
+    pytest.param('["git", "--no-replace-objects"', '[tool, "--no-replace-objects"',
+                 id="helper-head-is-unknown"),
+    pytest.param('    return _git_bytes(wt, *args, env=None).decode().strip()',
+                 '    if proof.keep:\n        return args\n'
+                 '    return _git_bytes(wt, *args, env=None).decode().strip()',
+                 id="args-are-also-returned"),
+    pytest.param('def _git_bytes(cwd', 'def _unused_git_bytes(cwd',
+                 id="helper-is-not-defined"),
+    pytest.param('NOTE = "claude -p is metered elsewhere"',
+                 'NOTE = "claude -p is metered elsewhere"\n_git_bytes = other',
+                 id="helper-name-is-reassigned"),
+    pytest.param('_git_bytes(wt, *args, env=None)', '_git_bytes(*args, env=None)',
+                 id="star-fills-the-cwd-parameter"),
+    pytest.param('NOTE = "claude -p is metered elsewhere"',
+                 'NOTE = "claude -p is metered elsewhere"\nOTHER = ["claude", "-p", prompt]',
+                 id="a-second-list-runs-claude"),
+    pytest.param('    return _git_bytes(wt, *args, env=None).decode().strip()',
+                 '    subprocess.run(args)\n'
+                 '    return _git_bytes(wt, *args, env=None).decode().strip()',
+                 id="args-are-passed-whole-to-subprocess"),
+    pytest.param('    args = ["commit-tree", tree, "-p", proof.head]',
+                 '    args += ["commit-tree", tree, "-p", proof.head]',
+                 id="args-have-no-literal-assignment"),
+    pytest.param('    args += ["-m", f"kept from {wt}"]',
+                 '    args = make_args()',
+                 id="args-are-also-assigned-from-a-call"),
+    # The helper's name can stand for something else.
+    pytest.param('def salvage(wt, tree, proof)', 'def salvage(wt, tree, proof, _git_bytes=None)',
+                 id="helper-name-is-a-parameter"),
+    pytest.param('    args = ["commit-tree"', '    def _git_bytes(cwd, *a, env=None):\n'
+                 '        return run([cwd, *a])\n    args = ["commit-tree"',
+                 id="helper-is-defined-again-inside"),
+    pytest.param('def _git_bytes(cwd', '@swap\ndef _git_bytes(cwd', id="helper-is-decorated"),
+])
+def test_git_commit_tree_tail_stays_counted_when_the_proof_breaks(old, new):
+    assert cs.py_calls(GIT_TAIL.replace(old, new)) is True
+
+
+def test_ssh_can_run_the_model_so_it_stays_counted():
+    assert cs.py_calls('r = run(["ssh", host, "claude", "-p", prompt])\n') is True
+
+
+def test_a_list_with_git_at_its_head_is_not_a_model_call():
+    assert cs.py_calls('NOTE = "claude"\nr = run(["git", "commit-tree", tree, "-p", parent])\n') is False
 
 
 def test_a_long_flag_line_is_rejected_in_linear_time():
