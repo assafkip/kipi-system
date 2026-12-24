@@ -351,15 +351,22 @@ class BuildFallbackChain(unittest.TestCase):
             f'[ -f "{turns}/$n" ] || {{ echo "{REFUSAL}" >&2; exit 254; }}\n'
             f'cat "{turns}/$n"\n')
         box.write_text(
-            '#!/usr/bin/env bash\nshift; for c; do :; done\n'
+            '#!/usr/bin/env bash\nshift; for c; do :; done; c="${c#*$\'\\n\'}"\n'
             'case "$c" in "ls \\""*|"touch \\""*|"exec 3<>"*|"kill -0 "*) exit 1 ;; esac\nexec "$@"\n')
         for f in (aws, box):
             f.chmod(0o755)
+        # Box.left() asks a library only a Mac has; here it answers "no program of this box".
+        (self.tmp / "py").mkdir(exist_ok=True)
+        (self.tmp / "py" / "sitecustomize.py").write_text(
+            "import ctypes\nreal = ctypes.CDLL\nclass Lib:\n    def __init__(self):\n"
+            "        self.sandbox_check = type('F', (), {'__call__': lambda s, *a: 1})()\n"
+            "ctypes.CDLL = lambda n, *a, **k: Lib() if 'libsandbox' in str(n) else real(n, *a, **k)\n")
 
     def build(self, probe="true", **more):
         env = dict(os.environ, HOME=str(self.tmp), KIPI_STATE_DIR=str(self.state),
                    KIPI_OPENCODE_BIN=str(self.opencode), KIPI_BEDROCK_PROBE=probe, TMPDIR=str(self.tmp),
-                   KIPI_AWS_BIN=str(self.tmp / "aws"), KIPI_SANDBOX_BIN=str(self.tmp / "sandbox"))
+                   KIPI_AWS_BIN=str(self.tmp / "aws"), KIPI_SANDBOX_BIN=str(self.tmp / "sandbox"),
+                   PYTHONPATH=str(self.tmp / "py"))
         env.pop("KIPI_DISPATCHED_ISSUE", None)
         env.update(more)
         env.pop("KIPI_ROUTE_SEAT", None)
