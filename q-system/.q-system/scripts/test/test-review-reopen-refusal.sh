@@ -60,6 +60,8 @@ case "\$*" in
   *"pr diff"*) echo "diff --git a/FILE.txt b/FILE.txt" ;;
   *"pr comment"*) echo "https://github.com/$SLUG/pull/$new_pr#issuecomment-1" ;;
   *"statuses"*) echo '{}' ;;
+  # The one query for every capped PR (ASK-7444): the old PR, closed, on the same branch.
+  *"api graphql"*) printf '{"data":{"repository":{"p%s":{"number":%s,"headRefName":"sana/ask-5001","state":"CLOSED","title":"Fix thing (ASK-5001)"}}}}\n' "$old_pr" "$old_pr" ;;
   *"api"*) echo '{}' ;;
 esac
 exit 0
