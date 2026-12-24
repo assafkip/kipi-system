@@ -7,8 +7,10 @@
 #   3. load 80 on 10 cores stops no lane, and without --start nothing starts;
 #   4. a founder .kipi-no-dispatch hold and a pacer hold each stop every lane;
 #   5. a mutant with the disk term removed starts a lane at 5.3 GB, so these
-#      cases fail on it.
+#      cases fail on it;
+#   6. memory that new runs would push into swap counts as disk.
 set -uo pipefail
+export KIPI_LANE_RAM_GB=64   # plenty, so only case 6 is about memory
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 SCRIPTS="$ROOT/q-system/.q-system/scripts"
@@ -111,6 +113,29 @@ else
   bad "load 80 on 10 cores with disk for 3 lanes gives 3" "got $got"
 fi
 
+# --- 6: memory counts as disk (RULE-2026-12-23-MEMISDISK). 12 GB of disk is 7 over the floor.
+# With 5 GB of memory free, 8 runs need 3.2 of disk and 3.8 of swap; a ninth needs 8.5.
+# With no memory reading every run counts in full: 4 runs need 6.0, a fifth 7.5.
+cap_at() { KIPI_LANE_FREE_GB=12 KIPI_LANE_RAM_GB="$1" bash "${2:-$LANES}" --capacity; }
+printf '#!/bin/sh\nexit 1\n' > "$WORK/memory_pressure"; chmod +x "$WORK/memory_pressure"
+got="$(cap_at 64)/$(cap_at 5)/$(KIPI_LANE_RAM_GB= KIPI_LANE_FREE_GB=12 PATH="$WORK:$PATH" bash "$LANES" --capacity)"
+if [ "$got" = "17/8/4" ]; then
+  ok "12 GB of disk: 17 lanes with memory free, 8 with 5 GB free, 4 when memory cannot be read"
+else
+  bad "short memory lowers the count" "got $got, want 17/8/4"
+fi
+sed 's/swap = (n + 1) \* run - ram;/swap = 0;/' "$LANES" > "$SCRIPTS/.lanes-mut-$$.sh"
+got="$(cap_at 5 "$SCRIPTS/.lanes-mut-$$.sh")"; rm -- "$SCRIPTS/.lanes-mut-$$.sh"
+[ "$got" = "17" ] && ok "mutant: a count that ignores memory gives 17, so case 6 can go red" || bad "case 6 mutant" "got $got"
+
+# --- 6b: a run just started owes the memory it has not taken. 11 holds 0.1 GB (owes 1.0), 12 and
+# its child hold 1.1 (owes 0), 13 ended (owes 0). 5 GB free becomes 4: 7 runs, not 8.
+printf '11 1 97656\n12 1 500000\n21 12 600000\n99 1 900000\n' > "$WORK/ps.table"
+owed_at() { KIPI_LANE_FREE_GB=12 KIPI_LANE_RAM_GB=5 KIPI_LANE_PS_TABLE="$WORK/ps.table" KIPI_LANE_STARTED_PIDS="$1" bash "$LANES" --capacity; }
+got="$(owed_at "")/$(owed_at "12 13")/$(owed_at "11 12 13")"
+[ "$got" = "8/8/7" ] && ok "a run just started is charged the memory it has not taken, and only that" \
+  || bad "memory owed by started runs" "got $got, want 8/8/7"
+
 # --- 3c: without --start nothing starts, with ids or without ------------------
 printf '#!/bin/bash\ncase "$*" in *--ready-json*) echo "{\\"ready\\": [{\\"id\\": \\"ASK-7417-R\\"}]}" ;; *) echo "START $*" >> "%s" ;; esac\n' "$CALLS" > "$WORK/worker-ready"
 : > "$CALLS"
@@ -141,7 +166,7 @@ done
 
 # --- 5: the disk term must have teeth --------------------------------------
 MUT="$WORK/linear-lanes-mutant.sh"
-sed 's/n = int((free - floor) \/ 0.4)/n = 99/' "$LANES" > "$MUT"
+sed 's/^    print n$/    print 99/' "$LANES" > "$MUT"
 if cmp -s "$LANES" "$MUT"; then
   bad "the disk-term mutant was created" "sed did not change the launcher"
 else
