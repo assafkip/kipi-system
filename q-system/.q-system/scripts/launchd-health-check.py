@@ -387,6 +387,14 @@ def discover_problems():
                          f"{len(members)} installed job(s) in a family neither "
                          f"watched nor denylisted"))
     for label in uninstalled_pinned(installed):
+        if label in paused:
+            # Paused on purpose, exactly like an installed-but-not-loaded job:
+            # keep it visible in the run output, never ping it and never file it.
+            # Excluding it here (rather than in uninstalled_pinned) keeps the
+            # pinned-table reader pure and puts the pause decision beside the
+            # other pause decision this function already makes.
+            problems.append((label, "paused", "paused on purpose"))
+            continue
         problems.append((label, "pinned_never_installed",
                          "job-checkouts.json pins it and no plist is installed; "
                          "run install-plist.sh --pinned"))
@@ -563,6 +571,12 @@ def parse_mode(args):
 LINEAR_DETECTOR_BY_KIND = {
     "failing": "launchd-failing",
     "not_loaded": "launchd-dark",
+    # A pinned job with no plist is the same missing job fleet-health's
+    # `launchd-never-installed` detector already files at 08:15. Same detector id
+    # means the SAME kipi-key, so both filers converge on ONE issue instead of
+    # this one filing a second, permanently dark copy with a body that says the
+    # plist exists. Its renderer is shared too: see linear_findings().
+    "pinned_never_installed": "launchd-never-installed",
     # "paused" is deliberate, recorded in the pause ledger, and never filed.
 }
 

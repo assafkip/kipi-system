@@ -11,6 +11,7 @@ import ast
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import sys
@@ -1380,6 +1381,74 @@ try:
 finally:
     for _n, _v in _iso_saved.items():
         setattr(wd, _n, _v)
+
+
+# =============================================================================
+# a pinned job with no plist is FILED, and a deliberately paused one is silent
+# =============================================================================
+# REVIEW ROUND (ASK-7124). Two defects in the new pinned_never_installed mode.
+#
+# 1. Its kind was not in LINEAR_DETECTOR_BY_KIND, so file_linear_findings() owed
+#    nothing, built nothing and printed `would-file=0 ... unfiled=0`: the finding
+#    existed only in the dry-run stdout and no Linear issue could ever appear.
+#    The assertion goes through file_linear_findings(), the real filing entry
+#    point, with the filer stubbed so no Linear object is created.
+_never_record = []
+_never = [("com.kipi.never-installed", "pinned_never_installed",
+           "job-checkouts.json pins it and no plist is installed; "
+           "run install-plist.sh --pinned")]
+_never_saved_fh = wd._FLEET_HEALTH
+wd._FLEET_HEALTH = _fh_stub_shape(created=1, record=_never_record)
+try:
+    _never_outcome = wd.file_linear_findings(_never, apply=False)
+    _never_line = wd.linear_report_line(_never_outcome, True)
+finally:
+    wd._FLEET_HEALTH = _never_saved_fh
+check("a pinned-never-installed finding reaches the filer",
+      _never_record,
+      [{"n": 1, "apply": False, "filer": "launchd-health-check.py"}])
+check("a pinned-never-installed finding is owed an issue",
+      _never_outcome["owed"], 1)
+check("the report no longer reads zero owed and unfiled", _never_line,
+      "[dry] linear: would-file=1 already-tracked=0 unfiled=0")
+
+# 2. The same finding ignored the pause ledger. A pinned job deliberately paused
+#    before install (or whose plist is removed while paused) correctly stays
+#    uninstalled, but it pinged every 12h run forever: the schedule is longer than
+#    the 6h dedup TTL, so nothing settled it. Drive discover_problems() with the
+#    reviewer's fake machine: a paused pinned label must come back as `paused`
+#    (visible, never pinged, never filed), while an unpaused one still reports the
+#    missing install.
+_PAUSE_LABEL = "com.kipi.deliberately-paused"
+_pm = Path(tempfile.mkdtemp())
+_pm_agents = _pm / "LaunchAgents"
+_pm_agents.mkdir()
+_pm_ledger = _pm / "paused.txt"
+_pm_ledger.write_text(_PAUSE_LABEL + "\n")
+_pm_table = _pm / "job-checkouts.json"
+_pm_table.write_text(json.dumps({"pinned": [_PAUSE_LABEL]}))
+_pm_saved = wd.isolate_machine_inputs(_pm)
+try:
+    wd.LAUNCH_AGENTS = _pm_agents
+    wd.PAUSED_LABEL_FILES = (_pm_ledger,)
+    wd.JOB_CHECKOUTS_FILE = _pm_table
+    _pm_problems = wd.discover_problems()
+    _pm_due = wd.problems_to_ping(
+        _pm_problems,
+        {_PAUSE_LABEL: {"kind": "pinned_never_installed", "pinged_at": 0}},
+        12 * 3600)
+    _pm_ledger.write_text("")
+    _pm_unpaused = wd.discover_problems()
+finally:
+    for _n, _v in _pm_saved.items():
+        setattr(wd, _n, _v)
+check("a paused pinned job is visible as paused, not never-installed",
+      _pm_problems, [(_PAUSE_LABEL, "paused", "paused on purpose")])
+check("a paused pinned job is not due again 12h later", _pm_due, [])
+check("an unpaused pinned job still reports the missing install",
+      _pm_unpaused, [(_PAUSE_LABEL, "pinned_never_installed",
+                      "job-checkouts.json pins it and no plist is installed; "
+                      "run install-plist.sh --pinned")])
 
 
 def _report() -> int:

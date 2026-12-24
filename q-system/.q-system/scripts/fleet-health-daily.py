@@ -167,7 +167,8 @@ def _is_loaded(label: str) -> bool:
 # checker training the operator to skip the line the real alert has to compete
 # with (PR #19 round-3 review, major). One key, one renderer -- both callers come
 # through here so the next edit cannot land on one side only.
-LAUNCHD_FINDING_IDS = ("launchd-failing", "launchd-dark")
+LAUNCHD_FINDING_IDS = ("launchd-failing", "launchd-dark",
+                       "launchd-never-installed")
 
 
 def launchd_exit_detail(list_status) -> str:
@@ -194,7 +195,8 @@ def launchd_finding(detector_id: str, label: str, detail: str = "") -> dict:
     """The finding dict for one launchd problem: {subject, title, body}.
 
     The ONLY place either filer renders these. `detail` is a `launchd_exit_detail`
-    string and is ignored for `launchd-dark`, which has no exit status.
+    string and is ignored for `launchd-dark` and `launchd-never-installed`, which
+    have no exit status.
     """
     if detector_id == "launchd-failing":
         return {
@@ -221,6 +223,8 @@ def launchd_finding(detector_id: str, label: str, detail: str = "") -> dict:
                 f"- Or record the pause: add `{label}` to `~/.config/kipi/launchd-paused.txt`"
             ),
         }
+    if detector_id == "launchd-never-installed":
+        return never_installed_finding(label)
     # Loud, not silent: a caller inventing a launchd detector id would otherwise
     # file an issue with an empty body under a key the other filer also writes.
     raise ValueError(f"no launchd rendering for detector id {detector_id!r}")
@@ -2060,6 +2064,36 @@ def committed_plist_templates(repo_root=None) -> list:
                    if (root / rel).is_file()), key=lambda p: p.stem)
 
 
+def never_installed_finding(label, template_name=None) -> dict:
+    """The finding dict for one committed template with no installed plist.
+
+    The ONLY renderer for the `launchd-never-installed` kipi-key. Both this
+    file's directory walk and launchd-health-check.py's pinned-table check file
+    under that key, so the rendering lives here once: two renderings of one key
+    make every alternating run rewrite the issue (PR #19 round 3). `template_name`
+    is passed by the walk, which has the path; a caller holding only the label
+    gets the `<label>.plist` name it would have.
+    """
+    name = template_name or f"{label}.plist"
+    return {
+        "subject": label,
+        "title": f"committed launchd template was never installed: {label}",
+        "body": (
+            f"`{name}` is committed but there is no "
+            f"`~/Library/LaunchAgents/{label}.plist`, so the job has never run on "
+            "this machine and nothing else notices: the drift detector compares "
+            "against an installed copy and the dark-job detector walks installed "
+            "copies.\n\n"
+            f"Install it with:\n\n"
+            f"    bash q-system/.q-system/scripts/install-plist.sh {label}\n\n"
+            "Run it from a PRIMARY checkout, never a worktree: install-plist.sh "
+            "resolves `__KIPI_REPO__` from its own location, so a worktree install "
+            "points launchd at a path that disappears.\n\n"
+            "If the job is deliberately not wanted on this machine, that is a "
+            "decision worth recording rather than leaving as a silent absence."),
+    }
+
+
 def never_installed_findings(template_dir=None, launch_agents=None,
                             paused_labels=None) -> list:
     """A committed launchd template with no installed job at all.
@@ -2107,23 +2141,7 @@ def never_installed_findings(template_dir=None, launch_agents=None,
             continue
         if (agents / f"{label}.plist").is_file():
             continue
-        out.append({
-            "subject": label,
-            "title": f"committed launchd template was never installed: {label}",
-            "body": (
-                f"`{template.name}` is committed but there is no "
-                f"`~/Library/LaunchAgents/{label}.plist`, so the job has never run on "
-                "this machine and nothing else notices: the drift detector compares "
-                "against an installed copy and the dark-job detector walks installed "
-                "copies.\n\n"
-                f"Install it with:\n\n"
-                f"    bash q-system/.q-system/scripts/install-plist.sh {label}\n\n"
-                "Run it from a PRIMARY checkout, never a worktree: install-plist.sh "
-                "resolves `__KIPI_REPO__` from its own location, so a worktree install "
-                "points launchd at a path that disappears.\n\n"
-                "If the job is deliberately not wanted on this machine, that is a "
-                "decision worth recording rather than leaving as a silent absence."),
-        })
+        out.append(never_installed_finding(label, template.name))
     return out
 
 
