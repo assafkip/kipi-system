@@ -3321,9 +3321,9 @@ def released_scratch_gate(ctx, path):
     return None
 
 
-def last_change(ctx, path):
+def last_change(ctx, path, idle_hours=SCRATCH_IDLE_HOURS):
     """The newest change under path, links not followed, or the first one found that is
-    under SCRATCH_IDLE_HOURS old: more says nothing new. The full walk of every busy
+    under idle_hours old: more says nothing new. The full walk of every busy
     folder took 31 of the first 64 minutes of a low-disk run (2026-12-23).
 
     A file counts by ctime: an mtime can be set to the year 2255. A folder counts by the
@@ -3331,7 +3331,7 @@ def last_change(ctx, path):
     def stamp(full, st):
         return (min(st.st_mtime_ns, st.st_ctime_ns) if stat.S_ISDIR(st.st_mode)
                 else _ctime_ns(ctx, full, st)) / 1e9
-    recent = ctx.now - SCRATCH_IDLE_HOURS * 3600
+    recent = ctx.now - idle_hours * 3600
     try:
         newest = stamp(path, os.lstat(path))
     except OSError:
@@ -3351,6 +3351,34 @@ def last_change(ctx, path):
             if newest > recent:
                 return newest
     return max([newest] + _all_names_here(linked))
+
+
+
+# A run's folder is read right after the run or not at all: in three days of agents' commands
+# one read a folder for its content, 7 seconds after its run (2026-12-24).
+PYTEST_IDLE_HOURS = 1.0
+
+
+def pytest_last_change(ctx, path):
+    """last_change with this rule's own bound: with the 3 hours it stops at the first file
+    under 3 hours old, and one of 2 hours would hide one of 5 minutes."""
+    return last_change(ctx, path, PYTEST_IDLE_HOURS)
+
+
+def pytest_run_gate(ctx, path):
+    """Keep a run whose process lives, however long it has written nothing.
+
+    pytest writes its process number into the run's .lock and removes the lock at its end.
+    A killed run leaves it, and pytest then waits 3 days: 50 of 57 folders, 987 MB, had the
+    number of a dead process (2026-12-24). No lock means the run ended by itself."""
+    try:
+        with open(os.path.join(path, ".lock")) as fh:
+            pid = int(fh.read())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        return ("skip-unreadable", "its lock names no process: %s" % e)
+    return ("skip-live", "process %d still runs these tests" % pid) if _pid_alive(pid) else None
 
 
 RULES = [
@@ -3396,10 +3424,11 @@ RULES = [
     Rule("systmp-opencode", ["{SYSTMP}/opencode"], kind="dir", min_age_days=OPENCODE_TMP_DAYS,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=new_copy_gate, proven=True,
          note="ASK-7562: idle folders of builds; proof saves what no remote holds"),
+    # clock: three run folders, 480 MB, held test files dated years ahead and stayed "young".
     Rule("systmp-pytest", ["{SYSTMP}/pytest-of-*", "{TMP}/T/pytest-of-*",
                            "{TMP}/T/pytest-of-gate-*/pytest-of-*"], kind="dir",
-         match=r"^pytest-[0-9]+$", min_age_days=1,
-         floor_min_age_days=LOW_DISK_IDLE_DAYS, proven=True,
+         match=r"^pytest-[0-9]+$", min_age_days=PYTEST_IDLE_HOURS / 24,
+         clock=pytest_last_change, gate=pytest_run_gate, proven=True,
          note="ASK-7790: idle pytest runs under /private/tmp and the user temp folder"),
     # clock: with newest_mtime one file dated in the future made a folder "young" for good.
     Rule("scratch-released", ["{CLAUDETMP}/*/*/scratchpad"], min_age_days=0,

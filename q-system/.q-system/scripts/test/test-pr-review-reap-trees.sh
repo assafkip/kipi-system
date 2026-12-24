@@ -39,7 +39,8 @@ tree() { git -C "$T/repo" worktree add -q --detach "$(review_tree_path "$T/home/
 path_of() { review_tree_path "$T/home/.config/kipi" "$SLUG" "$1"; }
 tree 11   # merged
 tree 12   # closed
-tree 13   # open: the negative control
+tree 13   # open, no review running (ASK-7562)
+tree 27   # open, a review holds its lock: the negative control
 tree 14   # the PR under review
 tree 15   # merged but a live run holds its lock
 tree 16   # state unreadable (gh fails)
@@ -72,13 +73,13 @@ printf '*.txt diff=noisy\n' > "$T/repo/.git/info/attributes"
 printf '%s' "$DEAD" > "$(path_of 17).lock"; printf '%s' "$DEAD" > "$(path_of 23).lock"
 (cd "$(path_of 18)" && exec sleep 300) & CWDPROC=$!
 sleep 300 & LIVE=$!
-printf '%s' "$LIVE" > "$(path_of 15).lock"
+printf '%s' "$LIVE" > "$(path_of 15).lock"; printf '%s' "$LIVE" > "$(path_of 27).lock"
 
 cat > "$T/bin/gh" <<'EOF'
 #!/bin/bash
 n="$3"
 case "$n" in
-  11|15|17|18|19|20|21|22|23|24|25|26|99) echo MERGED ;; 12) echo CLOSED ;; 13|14) echo OPEN ;; *) exit 1 ;;
+  11|15|17|18|19|20|21|22|23|24|25|26|99) echo MERGED ;; 12) echo CLOSED ;; 13|14|27) echo OPEN ;; *) exit 1 ;;
 esac
 EOF
 chmod +x "$T/bin/gh"
@@ -121,7 +122,8 @@ check "merged PR tree is removed (red before the fix: nothing removed it)" '[ ! 
 check "closed PR tree is removed" '[ ! -e "$(path_of 12)" ]'
 check "removed trees are unregistered from the repo" \
   '! git -C "$T/repo" worktree list | grep -q "__pr-11\$"'
-check "NEGATIVE CONTROL: an open PR tree stays" '[ -d "$(path_of 13)" ]'
+check "ASK-7562 an open PR's tree goes between two rounds" '[ ! -e "$(path_of 13)" ]'
+check "NEGATIVE CONTROL: an open PR's tree stays while a review holds it" '[ -d "$(path_of 27)" ]'
 check "the PR under review keeps its tree" '[ -d "$(path_of 14)" ]'
 check "a merged PR with a live lock holder keeps its tree" '[ -d "$(path_of 15)" ]'
 check "an unreadable PR state keeps the tree" '[ -d "$(path_of 16)" ]'

@@ -410,6 +410,11 @@
       "reason": "Idle age before build scratch is deleted.",
       "clears_on": "not a wait"
     },
+    "disk_janitor.py:PYTEST_IDLE_HOURS": {
+      "holds": false,
+      "reason": "Idle age before the folder of an ended test run is deleted.",
+      "clears_on": "not a wait"
+    },
     "disk_janitor.py:SAVE_TEMP_DAYS": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
