@@ -197,14 +197,16 @@ The number in "After" is the issue number. An issue starts when those are merged
 | `road-32-mail-gate-rest` | What is left of the mail gate: every mailbox is audited, and every sending tool meets the gate | ASK-6991 | medium | nothing | nothing. The consulting repository |
 | `road-33-deletes-read-first` | A change that deletes gets its deletion review first, and auto merge is off until it approves | ASK-3829 | large | 03, 08a, 25, 35 | nothing |
 | `road-34-sessions-join` | A change made in a session gets the same receipts as one made by the fleet | ASK-3829 | medium | 13, 27, 29, 33 | nothing |
-| `road-35-builder-scratch` | Each builder and reviewer run has its own temp folder, which is gone when the run ends, and its output has a size limit | ASK-7790 | medium | 08a | nothing |
+| `road-35-builder-scratch` | Each builder and reviewer run has its own temp folder, which is gone when the run ends, and its output has a size limit | ASK-7790 | medium | 08a, 40 | nothing |
 | `road-36-done-answers-the-open-finding` | A ticket is not Done while its newest finding is open | ASK-3829 | small | nothing | nothing |
 | `road-36b-builders-get-the-finding` | Every builder gets the newest finding at the top of its prompt | ASK-3829 | small | 08b, 35, 36 | #1432 |
 | `road-37-chief-plan-watch` | One job in Chief asks every hour whether each point of its plan works on his phone | ASK-7547 | large | nothing | nothing. The Chief repository |
 | `road-38-only-what-he-can-do` | Only what he alone can do reaches him, as one mail when it is ready | ASK-3829 | medium | 04, 11 | nothing |
 | `road-39-approvals-observe` | Claude Approvals watches this repository and only reports | ASK-7788 | small | nothing | nothing |
+| `road-40-fast-reviews` | A review with tools ends in minutes and finds the same faults | ASK-7844 | large | 08a | #1568. #1577 has merged |
+| `road-41-merge-line` | Approved changes land in a line, each tested on the main it lands on | ASK-1873 | medium | nothing | nothing. It shares `validate.yml` with #1542 and #1576 |
 
-`road-03` is closed. Four are being built: `road-04`, `road-05`, `road-06` and `road-08b-cap-keeps-the-work`. Seven more can start now, in parallel: `road-27-session-lanes`, `road-28-rereview-no-tools`, `road-31-stale-worktrees`, `road-32-mail-gate-rest`, `road-36-done-answers-the-open-finding`, `road-37-chief-plan-watch` and `road-39-approvals-observe`. `road-36-done-answers-the-open-finding` goes first of these: it is small, and it stops a finished fix from being lost behind a false Done. `road-02` is an open change in its own lane. `road-01` and `road-07` are built on kept branches, and `road-08b-cap-keeps-the-work` puts them back.
+`road-03` is closed. Four are being built: `road-04`, `road-05`, `road-06` and `road-08b-cap-keeps-the-work`. Seven more can start now, in parallel: `road-27-session-lanes`, `road-28-rereview-no-tools`, `road-31-stale-worktrees`, `road-32-mail-gate-rest`, `road-36-done-answers-the-open-finding`, `road-37-chief-plan-watch` and `road-39-approvals-observe`. `road-36-done-answers-the-open-finding` goes first of these: it is small, and it stops a finished fix from being lost behind a false Done. `road-02` is an open change in its own lane. `road-01` and `road-07` are built on kept branches, and `road-08b-cap-keeps-the-work` puts them back. `road-41-merge-line`, added on 2026-12-23, can start now too. `road-40-fast-reviews` goes right after `road-08a-tools-fork`, and before `road-35-builder-scratch`, because every other issue waits for reviews.
 
 A script checked this table. Two issues that can run at the same time share no file, with two exceptions. `road-31-stale-worktrees` shares `problem-classes.json` with `road-27-session-lanes` and, later, `road-19-class-study`. `road-02` shares `cap-ladder.py`, `test_cap_ladder_hold_exits.py` and `ticket-producers.json` with `road-08b-cap-keeps-the-work`, and `decisions.md` with `road-08a-tools-fork`. An issue that touches a file in an open change waits for it, except those. Their specs say why, and the one that lands second takes main in.
 
@@ -418,6 +420,12 @@ The founder asked for a complete plan. This PRD was approved with 160 items plac
 | N45 | found | Builders and reviewers are never told to keep test files small | `road-35-builder-scratch` | both prompts say it, and each run logs what it removed |
 | N46 | found | 23 confirmed findings of the re-review are held by no session lane | `road-28-rereview-no-tools`. The worker picks each up on its own ticket | 0 of them on a Done ticket, and `status` prints the rest |
 | N47 | found | Two build agents were started on Sonnet against his ruling, and nothing refused it. The ticket for that check was canceled | `road-27-session-lanes` | 2 of 2 such briefs refused |
+| N48 | 12-23, 7:55 PM | "Figure out the first and second thing that uh, Cloudflare uh, takes a lot less time than us." The first: a review with tools has a median of 17.1 minutes that day | `road-40-fast-reviews` | median under 5 minutes, and no fewer known faults found in the replay |
+| N49 | 12-23, 7:55 PM | "And the other second one that we have no merge queue. And work those into the plan, ensure they are in the plan so we can build that." | `road-41-merge-line` | 0 changes land on a main they were not tested with |
+| N50 | found | Two readers died at the 2400 second limit on the PR's own slow tests, with the same tests green on GitHub. Two dead starts then take a good approval away | `road-40-fast-reviews` | 0 approvals changed by a start that ended at a limit |
+| N51 | found | Two starts on one commit both ran, and both were recorded as round 2 (PR 1552) | `road-40-fast-reviews` | 0 commits read twice by one seat |
+| N52 | found | A change that needs two reads gets the second only after the first has ended | `road-40-fast-reviews` | both seats start within 30 seconds |
+| N53 | found | Main tests again the very tree that was just tested. 8 of the last 11 red runs on main were random | `road-41-merge-line` | 0 push checks on a tree that is already green |
 
 The study of the split class (`q-system/output/rca/rca-finished-work-split-at-review-cap-2026-12-22.md`) adds seven changes and ten gaps. Their numbers and RUN steps are in the two specs.
 
@@ -441,7 +449,7 @@ The study of the split class (`q-system/output/rca/rca-finished-work-split-at-re
 | RG9 | Gap 9, the three stuck branches | `road-08b-cap-keeps-the-work` |
 | RG10 | Gap 10, a done number about family | `road-08a-tools-fork` |
 
-The count was 160 placed: 77 items, 66 waits and 17 closing paths. It was 206 after the second amendment: the same 160, 29 from the log and the two reviews, and 17 from the study. It is now 224, with 18 more from the third. A script finds 0 without a place. A row that is left out has its reason in the row, and counts as placed.
+The count was 160 placed: 77 items, 66 waits and 17 closing paths. It was 206 after the second amendment: the same 160, 29 from the log and the two reviews, and 17 from the study. It was 224 after the third, with 18 more. It is now 230, with 6 from the fourth. A script finds 0 without a place. A row that is left out has its reason in the row, and counts as placed.
 
 Two things from the log need no issue. He turned Ultracode off, and that setting is already changed. The findings ledger of this PRD lived only in a worktree, and it was copied to `~/.local/state/kipi/prd-os-ledgers/` at 5:01 PM.
 
@@ -472,6 +480,14 @@ Third amendment, after the first night of building.
 - The last line of every other open spec now has the closing rule. `road-03` is closed. `road-04`, `road-05`, `road-06` and `road-08b` are being built, so their files were not touched. The rule holds for them too.
 - One ask was left out, with its reason in row N41. No new ticket was made.
 
+Fourth amendment, 2026-12-23, after the comparison with Cloudflare.
+
+- Date: 2026-12-23. Ticket: ASK-7844. Status stays `approved`, for the same reason as above.
+- Cloudflare wrote that its reviews have a median of 3 minutes 39 seconds: size tiers, noise files cut, small readers at the same time, 5 minutes for a reader and 25 in all, and a silent run ended after 60 seconds (https://blog.cloudflare.com/ai-code-review/). Codex and Kimi are already that fast here. Opus with tools is not.
+- New: `road-40-fast-reviews` and `road-41-merge-line`. Changed: `road-35-builder-scratch` waits for `road-40` too, because both edit `pr-review-agent.sh`.
+- Both were measured before they were written. The reds of main were read one by one, and collisions are rare: 3 in about 1300 merges. So the line is small. GitHub's own merge queue needs an organization (https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue), so it is not used.
+- ASK-1873 is opened again as the ticket of `road-41`. No new ticket was made.
+
 ## Proof plan
 
 By hand first. A Sana agent runs the four road commands on five recorded tickets, before any fleet script calls them: one small, one medium, one small from another repository, one alert, one already done. In each it also tries four cheats: a file outside the list, a weaker test, a receipt written by hand, and Done set in Linear. All four are refused or put back.
@@ -501,7 +517,7 @@ Time the road adds: under 1 minute for a small ticket and about 1 to 3 minutes f
 
 ## Resolved decisions
 
-- **The code leads the change, not one large rewrite.** Decided: 41 issues. It was 26 at approval, 31 after the first amendment and 36 after the second. Rationale: each can be proved on real records, and each can be undone.
+- **The code leads the change, not one large rewrite.** Decided: 43 issues. It was 26 at approval, 31 after the first amendment, 36 after the second and 41 after the third. Rationale: each can be proved on real records, and each can be undone.
 - **The road commands are built before anything calls them.** Decided: `road-12` changes no fleet script. Rationale: a fault there cannot stop the fleet.
 - **The close gate reports first.** Decided: 20 sealed records before it refuses. Rationale: a gate nobody can pass freezes the fleet. That happened before.
 - **The hold writer comes before anything that adds a hold.** Decided: `road-09` before `road-11` and `road-12`.
@@ -513,6 +529,9 @@ Time the road adds: under 1 minute for a small ticket and about 1 to 3 minutes f
 
 - **The first review of this PRD could not run anything.** Decided on 2026-12-22: the amended text gets a second review by Codex. It ran at 10:50 PM Pacific and its findings are below. `road-08a-tools-fork` holds the rule.
 - **The light lane stays, for a change no model has read.** Decided: his ruling of 2026-12-02 on tiny changes stands. It never answers a push after a model round, and never a change that deletes. Rationale: that is where it turned a finding into a green light.
+- **The merge line tests a group, and only when main has moved.** Decided on 2026-12-23: up to 8 changes together. Rationale: on the real merge times since December 16 here, one by one waits a median of 94 minutes and the group 20. A line that looks at shared files stops none of the three collisions.
+- **The line runs on GitHub, not on the Mac.** Decided on 2026-12-23. Rationale: the Mac was at a load over 100, and a workflow is woken by the events the line needs.
+- **The review bar was set before the replay.** Decided on 2026-12-23: 45 past changes, and no fewer known faults found than today. A faster review that finds less does not ship.
 
 ### What the review changed
 
@@ -551,6 +570,11 @@ The third amendment, 2026-12-23. These eleven are from the lead and the amending
 - finding-51, major, accepted, from the Codex review of this amendment. The dry run was asked only of a spec with a field, and no open spec has it. The close of `road-12-road-commands` now reads the RUN step in the text too.
 - finding-52, major, accepted, from the second round. Until road-12 lands, only words asked for the dry run. 36 open specs now have a check that verify runs. The four that lanes are building are named as not covered.
 
+The fourth amendment, 2026-12-23. Both are his asks, and both were measured first:
+
+- finding-53, major, accepted. A review by Opus with tools took a median of 17.1 minutes on that day, and 38% of it was tests, most of them already green on GitHub. `road-40-fast-reviews` is new.
+- finding-54, major, accepted. A change can land on a main it was not tested with. It happened for 65% of the merges here since December 16, and broke main 3 times in three repositories. `road-41-merge-line` is new.
+
 ## Risks and rollback
 
 - **The road stops the fleet.** The worker's calls go in last, after five hand runs. Rollback: revert `road-13`. The worker goes back to today's path.
@@ -560,6 +584,8 @@ The third amendment, 2026-12-23. These eleven are from the lead and the amending
 - **Ergo cannot be reached.** The ticket is held as today, and the next pass tries again.
 - **The deletion check holds too much.** It is tuned on 40 recorded changes first. Rollback: revert `road-33`. The arm goes back to today's rule.
 - **The check on "already done" stops true closings.** Many tickets have no command on their check line. They go to the drafter, and the count is logged. Rollback: revert `road-36`. The exit goes back to text only.
+- **The merge line stops all merges.** It reports first, and it wakes on a clock too. Rollback: take `kipi/merge-line` off the required checks. Merges go back to today's rule at once.
+- **A faster review misses faults.** The replay bar comes first. Rollback: one setting puts the one-reader way back.
 - **The issues collide with moving changes.** Open changes touch some of these files. Each issue names the ones it waits for.
 - **Data in a public repository.** The recorded tickets and the OpenCode plugin are read for private names before the commit. The client name check runs on the push.
 
@@ -1945,7 +1971,8 @@ One entry per change. The build order table above says which wait for which.
     "bypass_check": "bash q-system/.q-system/scripts/test/test-fleet-run-scratch.sh",
     "gate_lifecycle": "regression",
     "depends_on": [
-      "road-08a-tools-fork"
+      "road-08a-tools-fork",
+      "road-40-fast-reviews"
     ]
   },
   {
@@ -2110,6 +2137,78 @@ One entry per change. The build order table above says which wait for which.
       "Seven days of counts are on the ticket"
     ],
     "bypass_check": "python3 -m pytest -q q-system/.q-system/scripts/test/test_approvals_policy.py",
+    "gate_lifecycle": "regression"
+  },
+  {
+    "id": "road-40-fast-reviews",
+    "title": "A review with tools ends in minutes and finds the same faults",
+    "finding_id": "finding-53",
+    "allowed_files": [
+      "q-system/.q-system/scripts/review_minutes.py",
+      "q-system/.q-system/scripts/review_readers.py",
+      "q-system/.q-system/scripts/pr-review-agent.sh",
+      "q-system/.q-system/scripts/review-lean-lib.sh",
+      "q-system/.q-system/scripts/review-risk-lib.sh",
+      "q-system/.q-system/scripts/review-tier.py",
+      "q-system/.q-system/scripts/review-redrive.py",
+      "q-system/.q-system/scripts/test/test_review_minutes.py",
+      "q-system/.q-system/scripts/test/test_review_readers.py",
+      "q-system/.q-system/scripts/test/test-review-seats-together.sh",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_review_minutes.py.json",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_review_readers.py.json",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-review-seats-together.sh.json"
+    ],
+    "required_checks": [
+      "python3 -m pytest -q q-system/.q-system/scripts/test/test_review_minutes.py",
+      "python3 -m pytest -q q-system/.q-system/scripts/test/test_review_readers.py",
+      "bash q-system/.q-system/scripts/test/test-review-seats-together.sh",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-40-fast-reviews.md"
+    ],
+    "acceptance": "Done when: over 7 days, reviews answered by a seat with tools have a median under 5 minutes from start to verdict, and in the replay below the new way finds at least as many of the known faults as the way it replaces, with 0 known blockers missed.\n\nFounder, voice, 2026-12-23 about 7:55 PM Pacific, verbatim: \"Figure out the first and second thing that uh, Cloudflare uh, takes a lot less time than us. And the other second one that we have no merge queue. And work those into the plan, ensure they are in the plan so we can build that.\"\n\n### Where the minutes go\n\nRead from the session records of the reviewer, file stamp to verdict. The reader is in the repository as `review_minutes.py`, so the number after the change comes from the same instrument.\n\n| | Opus with tools, 2026-12-23 | Opus with tools, 12-16 to 12-22 |\n|---|---|---|\n| Reviews | 61 | 371 |\n| Median minutes | 17.1 | 11.8 |\n| Under 5 minutes | 8 | 68 |\n| Model turns, share of all minutes | 51% | 64% |\n| Tests, own probes and sleeping on them | 38% | 26% |\n| Before the model starts | 4% | 6% |\n| Reading files | 5% | 5% |\n| Median turns | 54, at about 10 seconds each | 45 |\n\n- GitHub reads are not the cause. The loop that read every capped PR is fixed (1577), and it was inside the 4%.\n- Most test minutes are waiting for the machine. `test-review-chain.sh` takes about 119 seconds on GitHub and took 415, 431 and 500 seconds in the review of 1568. `test-propagation-leak-baseline.py` takes 8 to 19 seconds on GitHub and took 605 in the review of 1542. The load was over 100.\n- Both of those reviews ended with no verdict. So did the read of 1554: it used its whole 2400 seconds on the PR's own slow tests while `validate` was already green on that commit.\n- So no single step is enough. With no tests at all, tonight's median would still be about 10 minutes, because 54 turns take 9. Turns and tests must both fall.\n- Codex with tools has a median of 2.6 minutes over 7 days. The slow case is Opus, and it is the second seat in 182 of its 261 reads.\n\n### What changes\n\n1. **The reader gets the test results that exist.** The prompt carries, for this exact commit, the state of `validate` and the list of tests that ran with their seconds, read from GitHub. A reader runs a test only to prove a finding.\n2. **Code holds that, not the prompt.** The seat starts with a limit of 90 seconds for one command and with background commands turned off, through the settings the CLI reads. A command that needs more time is a finding with its command written down, not a wait.\n3. **Size decides how many read.** Up to 10 changed lines: one reader, low effort. Up to 100: one reader, medium effort. More: the changed files are cut in groups, and up to 4 readers take one group each at the same time, each with the file list of the whole change. One script joins their findings, drops doubles and writes one verdict with the rule that exists today. Fewer readers start when the 1-minute load is over 15, never zero.\n4. **Files no reader needs are cut from the diff.** Receipts, ledgers, lock files, recorded logs and generated specs. The prompt names each cut file and its line count. A change made only of cut files goes to the light lane rules, as today. A file that runs, or that a gate reads as its rule, is never cut.\n5. **Limits.** 5 minutes for a reader, 12 for the whole review. A reader that prints nothing for 60 seconds is ended and started again once. The old limit of 2400 seconds goes.\n6. **An ended start is not a verdict.** It posts no failure, removes no approval, and costs no round. The record says `ended: limit` or `ended: silent`. Two ended starts on one commit hand the next start to the other tools seat, and `review-redrive.py` starts it. Today two dead starts take a good approval away.\n7. **Two seats start together.** When a change needs two seats, that is known from its file list before the first read. Both seats are named up front and start at the same time, and the gate reads both answers at the end. A seat whose model falls back never takes the model named for the other seat. One refusal is a refusal, and the builder gets both lists of findings in one round.\n8. **One read for one commit.** A second start on a commit that is being read is refused with the name of the live one, before any model is called. The lock holds the commit, the seat and the process start time, so a reused process number is not taken for a live one. PR 1552 had two starts 40 seconds apart, and both were recorded as round 2.\n\n### Starting both seats together, measured\n\nIt saves less than it looks. For the 199 reads in 7 days that were followed by a read with tools, the second started a median of 2.1 minutes after the first (three in four within 3.5). On 1550 the first read took 4 minutes and the second 35. The gain is one round in place of two when both find something. It is in the spec for that, and points 1 to 5 carry the time.\n\n### Reads without tools, 7 days to 2026-12-23\n\n1185 reads, 102 hours. 792 reads and 34.0 hours (33%) had no tools. 199 of them, 7.7 hours (8% of all review time), approved a change that was then read again with tools, so they settled nothing. `road-08a-tools-fork` ends those reads on code. This issue does not count that gain as its own.\n\n### The bar, set on 2026-12-23 before any replay was run\n\n- The set: 30 merged PRs of this repository in which the re-review ledger holds a major whose command ran, and 15 it approved. `review_minutes.py set` picks them by code: the 30 by the ledger, the 15 by the hash of the PR number. Both lists are written down before the first replay.\n- Both ways read all 45, one time each, on the same model and effort rules, through the replay mode that posts nothing. A second agent marks which known fault each finding matches, without seeing which way it came from.\n- Pass: known faults found by the new way are not fewer than by the old way, on the count and on each blocker. False majors on the 15 clean PRs are not more than the old way's. Median under 5 minutes.\n- If it is faster and finds fewer, it does not ship. The points are then turned off one at a time, first 3, then 2, and the one that loses faults is dropped.\n- After it ships, `road-28-rereview-no-tools` and `road-23-follow-up-watch` keep counting faults that got through.\n\nOne mutant for each decision point, and each must turn a named test red: (1) the test results of another commit are given; (2) the command limit is not set; (3) a changed gate file is cut from the diff; (4) an ended start posts a failure; (5) an ended start costs a round; (6) the second seat waits for the first; (7) both seats run the same model and count as two; (8) a second start on a live commit runs; (9) a dead process with a reused number blocks a start; (10) one of four readers dies and the verdict is approve.\n\nThe first required check is a new test file. Commit it red before the code.\n\nRUN step (the deployed path, output kept): from the pinned checkout, `review_minutes.py report --days 7`. It prints reviews, median, the share of each step, ended starts and refused second starts, by seat. Dry run: the same command on the records of the week before, and one review in replay mode.\n\nIt waits for 1568, which edits the same script. 1577 has merged.\n\nLinear ticket: ASK-7844. Size: large.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "`review_minutes.py` prints where the minutes went, by seat, from the session records",
+      "The replay set and the old way's result are written down before the new way runs, and the new way meets the bar",
+      "A reader gets the test results of its own commit from GitHub, and one command cannot run past 90 seconds",
+      "The size of the change decides how many readers start, and one script joins their findings in one verdict",
+      "Files no reader needs are cut from the diff and named, and a gate file is never cut",
+      "A start that ends at a limit posts no failure, changes no approval and costs no round",
+      "Two seats that are both needed start together, on two different models, and the gate reads both",
+      "A second start on a commit that is being read is refused before a model is called"
+    ],
+    "depends_on": [
+      "road-08a-tools-fork"
+    ],
+    "bypass_check": "python3 -m pytest -q q-system/.q-system/scripts/test/test_review_minutes.py",
+    "gate_lifecycle": "regression"
+  },
+  {
+    "id": "road-41-merge-line",
+    "title": "Approved changes land in a line, each tested on the main it lands on",
+    "finding_id": "finding-54",
+    "allowed_files": [
+      ".github/workflows/merge-line.yml",
+      ".github/workflows/validate.yml",
+      "q-system/.q-system/scripts/merge_line.py",
+      "q-system/.q-system/scripts/test/test_merge_line.py",
+      "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_merge_line.py.json",
+      "q-system/.q-system/tests/test_ci_workflows.py"
+    ],
+    "required_checks": [
+      "python3 -m pytest -q q-system/.q-system/scripts/test/test_merge_line.py",
+      "python3 -m pytest -q q-system/.q-system/tests/test_ci_workflows.py",
+      "grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-41-merge-line.md"
+    ],
+    "acceptance": "Done when: over 7 days in the three repositories, 0 changes land on a main they were not tested with, the three known collisions are refused in a replay, and half of the changes that need a second test wait less than 25 minutes for it.\n\nFounder, voice, 2026-12-23 about 7:55 PM Pacific, verbatim: \"Figure out the first and second thing that uh, Cloudflare uh, takes a lot less time than us. And the other second one that we have no merge queue. And work those into the plan, ensure they are in the plan so we can build that.\"\n\n### What was counted\n\nEvery red check on main was read, in three repositories: 33 in this one since November 27, 3 in Chief since November 15, 2 in the consulting repository since November 30. That is about 1300 merges.\n\n- **Collisions, two changes that were each green: 3.** Chief 572 with the change before it: a new size limit on the bot files met files that had grown (2 red runs). Consulting 955 with 954, merged 4 minutes apart: a new rule test met a rule text it did not know (2 red runs). Here 1543: its green was 12 merges old, and on the new main one test wrote a file into the checkout while another checked that nothing does. The same commit was run again and failed again.\n- None of the three pairs shares a changed file. Each broke in a test that reads a whole tree. So a line that looks only at shared files stops 0 of 3.\n- **Not collisions.** Of the 11 red runs in the last 100 here, 1 is a collision, 1 is a machine that stopped in the middle, 1 is a test that passed its 60 second limit, and 8 failed in tests that later changes made steady or that failed in a different place each time. `road-21-hermetic-tests` and ASK-7854 own those. Chief 794 was red because its own check never ran the test that reads the tree.\n- One pair here (1111 and 1112) is not settled: a hook test that gives another answer on main than on a pull request.\n\nSo collisions are rare, about 1 in 400 merges. The line is therefore small: one script and one workflow, no new job on the Mac, and it does not test again what was already tested.\n\n### What the check already does\n\nGitHub tests a pull request merged with main as main was when the check started. The gap is only from that start to the merge. Since December 16 main had moved in that gap for 177 of 271 merges here (65%), 92 of 333 in Chief (28%) and 25 of 143 in the consulting repository (17%).\n\n### The arithmetic\n\nReal merge times since December 16, played through four shapes. One test is the median check of that repository in that week: 18.4 minutes here, 4.8 and 6.6 in the other two. This check has been split since, and took 10.2 minutes on the evening of December 23.\n\n| Shape | Here: tests, wait median / 90th | Chief | Consulting |\n|---|---|---|---|\n| One by one, always tested again | 271 tests, 94 / 436 min | 333, 5 / 19 | 143, 7 / 8 |\n| One by one, skipped when main did not move | 217, 81 / 423 | 118, 0 / 14 | 25, 0 / 7 |\n| Up to 4 together | 129, 20 / 34 | 82, 0 / 9 | 25, 0 / 7 |\n| Up to 8 together | 129, 20 / 34 | 81, 0 / 8 | 25, 0 / 7 |\n\nDecided: skip when main did not move, and else up to 8 together. Four is as good on these days. Eight costs nothing more and holds on a day with more merges.\n\n### The line\n\nOne script, `merge_line.py`, run by one workflow, `merge-line.yml`. It runs on GitHub and not on the Mac, whose load was over 100. GitHub's own merge queue is not for a personal account, so it is not used, no repository moves, and nothing is bought.\n\n1. **Who is in it.** An open pull request with auto merge on, every other required check green on its newest commit, and no conflict. The order is the time its last check went green.\n2. **Main did not move** since that check started: it is cleared at once.\n3. **Main moved:** the script merges main and up to 8 waiting changes, in order, on a branch of its own, `merge-line/next`, and starts `validate` on that. Green clears all of them, in that order. A change that conflicts leaves the line.\n4. **Red:** the failed parts run once more on the same tree, because most red runs are random. Red again: the group is cut in half and each half is tested. A change that is red alone leaves the line.\n5. **Clearing** is the commit status `kipi/merge-line`, written by the workflow. It is a required check that only GitHub Actions can write. A change that was cleared and did not merge before main moved is set back to waiting.\n6. **Leaving the line** posts a failure on the change with the test, the main commit and the changes it was tested with. `pr-owner.py` reads failed checks already and is the next actor. A new push puts the change back in.\n7. **One at a time.** The workflow has one concurrency group in each repository, so two runs never clear two changes on the same main.\n8. **What wakes it:** a finished check, a new status, a push to main, and a clock every 15 minutes for an event that was lost. It keeps no state outside the branch and the statuses, so a run that dies is repaired by the next.\n9. **The main check is paid once.** When the tree on main is the very tree the line or the pull request tested, the push check says so and ends. That is the same bytes tested again today, and it is where the 8 random reds came from. It frees more minutes than the line uses, which matters in the two private repositories. The nightly run still tests everything.\n\nThe other two repositories call this workflow from here, by its commit. There is one copy of the script.\n\n### Order of the live steps\n\n1. The workflow runs and only reports, with no required check, until it has named at least 10 real changes and what it would have done.\n2. `kipi/merge-line` becomes a required check here, then in the consulting repository, then in Chief. The old rules are saved first. Taking the check off again is one command, and it is in the spec's run output.\n3. If nothing is cleared for 60 minutes while a change waits, the clock run fails, and a failed workflow on main already reaches a fixer (1560).\n\nThe replay is a fixture made from the three collisions: the trees before, the two changes, the test. Names from private repositories stay out, because this one is public.\n\nOne mutant for each decision point, and each must turn a named test red: (1) a moved main counts as not moved; (2) the group is cleared before its test ends; (3) one red is taken as final; (4) a red group clears its first half untested; (5) a conflict stops the whole line; (6) an old clear stays after main moves; (7) a change with a missing check gets in; (8) the main check is skipped for another tree; (9) an answer that cannot be read clears a change.\n\nThe first required check is a new test file. Commit it red before the code.\n\nRUN step (the deployed path, output kept): `gh workflow run merge-line.yml`, then `python3 q-system/.q-system/scripts/merge_line.py report --days 7`. It prints for each repository the changes that landed, tested on the same main or not, groups, red groups, changes that left and their owner, and the wait. Dry run: `merge_line.py report --dry-run`, which reads and writes nothing.\n\nIt touches `validate.yml`, and so do 1542 and 1576. The one that lands second takes main in.\n\nLinear ticket: ASK-1873, opened again. It was closed on December 8 only because it was old. Its first plan, a check that fails when the base is old, is dropped: 65% of the changes here would fail it. Size: medium.\n\nThe status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.",
+    "deliverables": [
+      "A change whose main has not moved is cleared at once, and one whose main moved is tested on the new main first",
+      "Up to 8 waiting changes are tested together, and a red group is run once more, then cut in half",
+      "A change that is red alone, or conflicts, leaves the line with the test, the main commit and its owner script named",
+      "The three known collisions are refused in the replay",
+      "The push check on main ends at once when its tree is already green",
+      "The line ran and only reported on 10 real changes before it became a required check",
+      "The other two repositories call the one copy, and `report` prints all three"
+    ],
+    "bypass_check": "python3 -m pytest -q q-system/.q-system/scripts/test/test_merge_line.py",
     "gate_lifecycle": "regression"
   }
 ]
