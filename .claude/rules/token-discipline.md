@@ -1,8 +1,24 @@
 ---
 description: Token consumption guardrails and self-monitoring rules
 paths:
-  - "**/*"
+  - "plugins/**"
+  - ".claude/**"
+  - "**/*.py"
+  - "**/*.sh"
+  - "**/*.js"
+  - "**/*.ts"
+  - "**/*.plist"
+  - "**/hooks.json"
+  - ".mcp.json"
+  - "**/canonical/**"
+  - "agent-pipeline/**"
+  - "**/*.json"
+  - "**/*.yml"
+  - "**/*.yaml"
 ---
+
+Rule-ID: RULE-2026-12-24-SCOPE-TOKDISC
+Enforced by: q-system/.q-system/tests/test_rule_path_scope.py
 
 # Token Discipline
 

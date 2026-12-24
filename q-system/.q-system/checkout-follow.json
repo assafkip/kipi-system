@@ -25,7 +25,9 @@
     "`clean_required`: a run checkout. Any tracked change outside `allow_dirty` means something wrote inside it; the",
     "target pages once and does not move (the plan's check). `page: false`: no job runs from that tree (measured",
     "2026-12-14: 0 LaunchAgents name it), so being behind runs no stale code and the log line is the record.",
-    "Placeholders: {path} the target's path, {uid} this user's uid, ~ the home directory."
+    "Upstream `@{u}` with merge is the checked-out branch's own, and it is merged only when both have the same name. `hold_unlanded`: wait while the upstream brings",
+  "shared files kipi-system's main never held, because the next sync would write over them in the checkout.",
+  "Placeholders: {path} the target's path, {uid} this user's uid, ~ the home directory."
   ],
   "plugin_follow": true,
   "_plugin_follow_doc": "ASK-7106: after each tick, scripts/plugin-follow.py updates every enabled <p>@kipi user install that is older than plugins/<p> on origin/main (marketplace update, claude plugin update --scope user, then apply-claude-changes.sh --mirror-logins). Logged, never fatal.",
@@ -117,10 +119,10 @@
     }
   },
   "default": {
-    "mode": "ff",
-    "upstream": "@{u}",
-    "page": false,
-    "clean_required": false,
-    "why": "Every other registry instance: client and case trees and side projects, often on their own branch. This repo is public, so they are not named here. --ff-only to the checked-out branch's own upstream loses nothing (git refuses when a local edit is in the way, and a tree with local commits is diverged and left alone, logged). No launchd job runs from any of them (measured 2026-12-14: 0 LaunchAgents name one), so being behind runs no stale code and the log line is the record, not a page. An instance with no upstream is logged once as no-upstream."
-  }
+  "mode": "merge",
+  "upstream": "@{u}",
+  "page": false,
+  "hold_unlanded": true,
+  "why": "Every other registry instance: client and case trees and side projects, often on their own branch. This repo is public, so they are not named here. merge and not ff (ASK-7405): kipi-update.sh and auto-commit.py commit in these checkouts, so each one is ahead of its upstream by design, and --ff-only stopped for good the first time the upstream moved too. Measured 2026-12-23: four were stuck as diverged. A stop is one log line that names who is next, never a ticket (founder, 2026-12-23: no alert opens a ticket). com.kipi.instance-mirror-push copies the local commits to the project's own private repository. An instance with no upstream is logged once as no-upstream."
+ }
 }

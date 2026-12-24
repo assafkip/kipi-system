@@ -371,7 +371,17 @@ drop_finished_tree() {
     say "tree kept: git worktree remove refused $tree (reason in $LOG)"
   fi
 }
-trap 'drop_finished_tree' EXIT
+
+# The cap ladder turned away from this ticket while this run was alive, and then waited for its
+# own two-hour clock (ASK-7973). So the last act of a run is to wake it, once this process has
+# left the process list: the ladder reads that list. A ladder without --wake keeps its clock.
+wake_ladder() {
+  local ladder="$SCRIPT_DIR/cap-ladder.py"
+  python3 "$ladder" --help 2>/dev/null | grep -q -- '--wake' || return 0
+  nohup bash -c 'for _ in {1..100}; do kill -0 "$1" 2>/dev/null || break; sleep 0.2; done; shift; exec python3 "$@"' \
+    wake "$$" "$ladder" --wake "$ISSUE" --if-waiting --why "converge ended rc $1" </dev/null >>"$LOG" 2>&1 &
+}
+trap 'RUN_RC=$?; drop_finished_tree; wake_ladder "$RUN_RC"' EXIT
 
 # --- THE PRD-OS RECEIPT (ASK-218) -------------------------------------------
 #
