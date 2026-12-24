@@ -75,7 +75,7 @@ Ran `test-dispatch-pinned.sh` T12, which wraps the real rotation, cursor and rep
 
 With the old line put back, the first case gives `a a b a b a / a a b` and the test is red.
 
-A live run, 7:03 to 7:11 PM PT the same day, with the merged dispatcher and the wrapper from before the merge: 6 starts in three repos, in the order `a b c a b c` (ASK-7570, 7149, 6833, 7743, 7774, 7200).
+A live run, 7:03 to 7:11 PM PT the same day, with the merged dispatcher and the wrapper from before the merge: 6 starts in three repos, in the order `a b c a b c` (ASK-7570, 7149, 6833, 7743, 7774, 7200). The next run, 7:27 to 7:50 PM PT, had both new files: 9 starts, three per repo, no repo twice in a row, and no uneven line. Its last ones were parallel lanes with every repo busy.
 
 ## Contributing factors
 
