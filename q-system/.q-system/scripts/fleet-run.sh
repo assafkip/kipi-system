@@ -4,7 +4,7 @@
 # Claude; this is its sibling for Bedrock (Ergo, Kimi) and the two Codex logins.
 #
 #   fleet-run.sh build  --model bedrock:<id> --dir <tree> -- <prompt>
-#   fleet-run.sh review --model bedrock:<id> --prompt-file <f> [--context-dir <d>]
+#   fleet-run.sh review --model bedrock:<id> --prompt-file <f> [--context-dir <d>] [--files-from <f>]
 #   fleet-run.sh review --model codex:<primary|secondary> --root <dir> --codex-model <m> -- <prompt>
 #   fleet-run.sh codex-exec -- <codex exec args...>          (the worker's Codex runner)
 #
@@ -74,6 +74,17 @@ tree_print() {  # tree_print <dir> -> HEAD plus the CONTENT of every change, or 
   printf '%s\n%s\n%s' "$head" \
     "$(git -C "$1" diff HEAD --binary 2>/dev/null | shasum | cut -c1-40)" \
     "$(cd "$1" && git ls-files -o --exclude-standard -z 2>/dev/null | LC_ALL=C sort -z | xargs -0 shasum 2>/dev/null | shasum | cut -c1-40)"
+}
+
+# A SEAT WITHOUT TOOLS NEVER GETS A CODE CHANGE (ASK-7844). Checked here because every
+# caller comes through here, a hand-run /issue-review included. The changed files come from
+# --files-from, the prompt's own diff and pr.diff in the context dir, joined; with none of
+# them there is nothing to judge, so it refuses. Before any call, exit 2.
+review_door() {
+  local why
+  why="$(python3 "$HERE/model_route.py" review-door --model "$MODEL" ${FILES_FROM:+--files-from "$FILES_FROM"} \
+           --diff-from "$PROMPT_FILE" ${CONTEXT_DIR:+--diff-from "$CONTEXT_DIR/pr.diff"} 2>/dev/null)" \
+    || die "${why:-model_route.py review-door gave no answer}"
 }
 
 bedrock_env() {  # sets AWS_PROFILE and AWS_REGION from the table, or exits 75
@@ -277,13 +288,14 @@ own_build_tmp() {
 }
 
 verb="${1:-}"; shift || true
-MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; CODEX_MODEL=""; SANDBOX="-s read-only"
+MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; FILES_FROM=""; CODEX_MODEL=""; SANDBOX="-s read-only"
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL="${2:-}"; shift 2 ;;
     --dir) DIR="${2:-}"; shift 2 ;;
     --prompt-file) PROMPT_FILE="${2:-}"; shift 2 ;;
     --context-dir) CONTEXT_DIR="${2:-}"; shift 2 ;;
+    --files-from) FILES_FROM="${2:-}"; shift 2 ;;
     --root) ROOT="${2:-}"; shift 2 ;;
     --codex-model) CODEX_MODEL="${2:-}"; shift 2 ;;
     --sandbox) SANDBOX="${2:-}"; shift 2 ;;
@@ -352,6 +364,7 @@ case "$verb:$MODEL" in
   review:bedrock:*)
     id="${MODEL#bedrock:}"
     [ -n "$PROMPT_FILE" ] && [ -f "$PROMPT_FILE" ] || die "review needs --prompt-file <file>"
+    review_door
     bedrock_env
     _log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"; mkdir -p "$(dirname "$_log")" 2>/dev/null || _log=/dev/null
     python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} 2>>"$_log"

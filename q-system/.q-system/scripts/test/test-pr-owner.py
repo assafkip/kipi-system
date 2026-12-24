@@ -291,6 +291,50 @@ check("a branch the fleet did not open (assaf/site-copy, no ticket, 3h) -> never
 check("control: the updater's own branch (kipi-sync/master) -> restack",
       act_of(verdict_file(pr(number=1318, branch="kipi-sync/master", title="kipi sync", **RS_NOW)))["action"],
       "restack")
+# The lessons publisher opens auto/lessons-<date>-<sha>, arms auto-merge, then asks
+# for review. Approved and conflicting, it is the fleet's PR too: restack, never a
+# close-comment at the 48h age gate (re-review of PR #1420, finding 1).
+check("control: lessons-daily's own branch (auto/lessons-<date>-<sha>) -> restack",
+      act_of(verdict_file(pr(number=1320, branch="auto/lessons-20261223-abc1234",
+                             title="chore(lessons): auto-learn", **RS_NOW)))["action"],
+      "restack")
+check("an old lessons-daily PR -> restack, never the age gate's close-comment",
+      act_of(verdict_file(pr(number=1321, branch="auto/lessons-20261223-abc1234",
+                             title="chore(lessons): auto-learn",
+                             **dict(RS_NOW, created=NOW - 72 * H, pushed=NOW - 24 * H))))["action"],
+      "restack")
+# PR #1531 review, major: a lessons ledger conflict is not resolvable by
+# pr-restack.py (the ledger has no merge driver), and neither linear-worker.sh nor
+# cap-ladder.py owns an auto/lessons-* branch. Repeating the same conflicted merge
+# left lessons-daily.sh holding distilling and exiting 1 every night. Once the
+# conflict is recorded at this PR head and base tip, the red table owns it again:
+# young waits its 48h, old closes, and a moved base is a different merge, so retry.
+# PR #1531 review, major (second pass): gh's baseRefOid is a snapshot on the PR
+# record, not the base branch's live tip. These are the real values the reviewer
+# read at one instant: gh said 0c7768e8 while origin/main was e8258c8. Comparing
+# that snapshot with act()'s recorded live tip made the terminal check False on
+# every run, so the same conflicted restack never reached the age gate.
+LESSONS_TIP = "e8258c81f6044a62ceaa5644cbb1e8f7bc0e4c03"
+LESSONS_GH_BASE = "0c7768e800a201b0611e6dee5c5150fb33b24aa4"
+lessons_cf = verdict_file(pr(number=1322, branch="auto/lessons-20261223-abc1234",
+                             title="chore(lessons): auto-learn", base_tip=LESSONS_GH_BASE,
+                             base_now=LESSONS_TIP, **RS_NOW))
+lessons_cf_state = {"restacks": {"assafkip/kipi-system#1322": {
+    "head": lessons_cf["head"], "main": LESSONS_TIP, "outcome": "conflicted", "at": NOW}}}
+check("young lessons PR, gh's stale base snapshot but the same live heads -> young",
+      act_of(lessons_cf, state=lessons_cf_state)["action"], "young")
+check("old lessons PR, same conflicted heads -> close-comment, the exit lessons-daily.sh reads",
+      act_of(dict(lessons_cf, created=NOW - 72 * H, pushed=NOW - 24 * H),
+             state=lessons_cf_state)["action"], "close-comment")
+check("lessons PR, the live base moved since the conflict (gh's snapshot did not) -> restack",
+      act_of(dict(lessons_cf, base_now="9afb04d7a2b9b9c87806f824ee5ff4d214032023"),
+             state=lessons_cf_state)["action"], "restack")
+check("lessons PR, an unreadable live base tip cannot prove a move -> the red table owns it",
+      act_of(dict(lessons_cf, base_now=""), state=lessons_cf_state)["action"], "young")
+check("lessons PR, the recorded attempt had no base tip -> no same-pair hold, restack",
+      act_of(lessons_cf, state={"restacks": {"assafkip/kipi-system#1322": {
+          "head": lessons_cf["head"], "main": "", "outcome": "conflicted", "at": NOW}}})["action"],
+      "restack")
 check("control: a title naming a ticket does not make a human branch the fleet's",
       act_of(verdict_file(pr(number=1319, branch="assaf/site-copy", title="site copy (ASK-7444)", **RS_NOW)),
              {"ASK-7444": ticket("ASK-7444", "started", started_h=3)})["action"] != "restack", True)
@@ -347,6 +391,21 @@ check("conflicted: not done (its own outcome), the line names who takes it next,
       (ok_, write, "NOT DONE" in what, "linear-worker.sh" in what and "cap-ladder.py" in what,
        cf_state["restacks"][k].get("outcome"), cf_state["restacks"][k].get("main"), cf_state["restacks"][k].get("head")),
       (True, "conflicted", True, True, "conflicted", TIP, rs["head"]))
+check("control: a worker branch keeps its own rebase owner after the conflict, still restack",
+      act_of(rs, {"ASK-7444": ticket("ASK-7444", "started", started_h=3)}, cf_state)["action"],
+      "restack")
+# The not-done line names a real actor. For a lessons PR the worker and the ladder
+# cannot take the branch; the 48h age gate and lessons-daily.sh are the exit.
+lessons_rs = verdict_file(pr(number=1323, branch="auto/lessons-20261223-abc1234",
+                             title="chore(lessons): auto-learn", base_tip=TIP, **RS_NOW))
+lessons_state: dict = {}
+po.run_logged = lambda argv, log, timeout=2700, cwd=None: (0, CONFLICTED)
+ok_, what, write = po.act(lessons_rs, {"action": "restack", "reason": "x"}, lessons_state, NOW)
+po.run_logged = lambda argv, log, timeout=2700, cwd=None: (RESTACK_RUNS.append((argv, cwd)), (0, CONFLICTED))[1]
+check("a conflicted lessons restack's line names lessons-daily.sh and the age gate, not the worker or ladder",
+      (write, "lessons-daily.sh" in what, "age gate" in what,
+       "linear-worker.sh" not in what and "cap-ladder.py" not in what),
+      ("conflicted", True, True, True))
 ok_, what, write = po.act(rs, {"action": "restack", "reason": "x"}, cf_state, NOW + 25 * H)
 check("same PR head, same main, a day later: pr-restack.py is not run again, still not done",
       (len(RESTACK_RUNS), write, "not run again" in what, cf_state["restacks"][k]["at"]), (1, "conflicted", True, NOW + 25 * H))
@@ -1090,6 +1149,36 @@ else:
 check("the summary says restack-conflicted 1 and no restack",
       (re.search(r"open PR\(s\): .*restack-conflicted 1", out_rs) is not None,
        re.search(r"open PR\(s\): (.*, )?restack 1", out_rs) is None), (True, True))
+
+print("-- _run reads the live base tip for the lessons terminal check, not gh's snapshot")
+# At one instant gh reports baseRefOid 0c7768e8 while origin/main is e8258c8. The
+# conflict was recorded at e8258c8; a later run sees origin/main at 9afb04d7 while
+# the PR record still says 0c7768e8. That is a different merge, so it must restack.
+_now_env = os.environ.get("KIPI_PR_OWNER_NOW")
+os.environ["KIPI_PR_OWNER_NOW"] = str(NOW)
+PRS[:] = [raw(14, "auto/lessons-20261223-abc1234", title="chore(lessons): auto-learn",
+              createdAt=po.iso(NOW - 3 * H), mergeable="CONFLICTING", mergeStateStatus="DIRTY",
+              autoMergeRequest={"enabledAt": FRESH}, baseRefOid=LESSONS_GH_BASE)]
+verdict_file({"slug": SLUG, "number": 14, "head": SHA[14]})
+po.state_path().parent.mkdir(parents=True, exist_ok=True)
+po.state_path().write_text(json.dumps({"restacks": {f"{SLUG}#14": {
+    "head": SHA[14], "main": LESSONS_TIP, "outcome": "conflicted", "at": NOW - H}}}))
+_save_tip3 = po.remote_tip
+po.remote_tip = lambda path, branch: "9afb04d7a2b9b9c87806f824ee5ff4d214032023" if branch == "main" else ""
+with contextlib.redirect_stdout(io.StringIO()) as buf:
+    po.main([])
+po.remote_tip = _save_tip3
+out_live = buf.getvalue()
+PRS[:] = keep
+if _now_env is None:
+    os.environ.pop("KIPI_PR_OWNER_NOW", None)
+else:
+    os.environ.__setitem__("KIPI_PR_OWNER_NOW", _now_env)
+po.state_path().unlink()
+check("a moved live main restacks even though gh's baseRefOid is unchanged",
+      "[dry] would restack o/fx#14" in out_live, True)
+check("... and the stale gh snapshot does not send it to the age gate",
+      "young o/fx#14" not in out_live, True)
 po.state_path().write_text("{not json")
 try:
     rc_refused = po.main(["--apply"])
