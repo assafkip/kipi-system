@@ -187,10 +187,19 @@ for _l, (_p, _k) in _jobs.items():
                            + (f"\tspawn type = {_k}\n" if _k else "") + "}\n")
 (_bin / "launchctl").write_text(f'#!/bin/bash\n[ "$1" = list ] && exec cat "{_bin}/list"\nexec cat "{_bin}/${{2##*/}}"\n')
 (_bin / "launchctl").chmod(0o755)
+_quiet_jobs = "PID\tStatus\tLabel\n-\t0\tcom.kipi.good\n"
+_stub = ('#!/bin/bash\nn=$(cat "{b}/n" 2>/dev/null || echo 0)\nif [ "$1" = list ]; then echo $((n+1)) > "{b}/n"; '
+         'printf "{l}"; [ "$n" -ge {gone} ] || printf -- "-\\t0\\tcom.kipi.silent\\n"; exit 0; fi\n'
+         '[ "${{2##*/}}" = com.kipi.good ] || exit 113\nexec cat "{b}/com.kipi.good"\n')
 _path_saved = os.environ["PATH"]
 os.environ["PATH"] = f"{_bin}:{_path_saved}"
 try:
     _found = fh.clamped_job_findings()  # com.kipi.reloading: listed, and print fails
+    _silent = {}
+    for _gone in (9, 1):  # com.kipi.silent never answers; the second time it is unloaded meanwhile
+        (_bin / "n").unlink(missing_ok=True)
+        (_bin / "launchctl").write_text(_stub.format(b=_bin, l=_quiet_jobs.encode("unicode_escape").decode(), gone=_gone))
+        _silent[_gone] = [l for f in fh.clamped_job_findings() for l in f["body"].splitlines() if l.startswith("- ")]
     (_bin / "launchctl").write_text(f'#!/bin/bash\n[ "$1" = list ] && exec cat "{_bin}/list"\nexit 113\n')
     _mute = fh.clamped_job_findings()
     (_bin / "launchctl").write_text("#!/bin/bash\nexit 1\n")
@@ -200,8 +209,11 @@ finally:
 _names = [l for l in _found[0]["body"].splitlines() if l.startswith("- ")] if _found else []
 check("every throttled job of ours is named with its live type, in ONE finding, whatever repo owns it",
       (len(_found), _names), (1, ["- `com.chief.example (daemon (3))`",
+                                  "- `com.kipi.reloading (not checked, launchd gave no answer)`",
                                   "- `com.kipi.typeless (launchd gives no type)`",
                                   "- `io.example.engine (background (5))`"]))
+check("a loaded job that gives no answer is named as not checked, one unloaded meanwhile is not",
+      (_silent[9], _silent[1]), (["- `com.kipi.silent (not checked, launchd gave no answer)`"], []))
 check("all interactive, no finding", fh.clamped_job_findings({"com.kipi.good": "interactive (4)"}), [])
 check("launchd that cannot be asked is UNKNOWN, not clean",
       [f["title"].startswith("UNKNOWN") for f in _blind + _mute], [True, True])

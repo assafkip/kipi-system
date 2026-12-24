@@ -2173,29 +2173,34 @@ KEEPS_ITS_TYPE = {
 
 def _live_job_types():
     """{label: spawn type, or None when launchd gave none} for each loaded job whose plist is in
-    the home folder, whatever repo installed it. None when launchd could not be asked."""
+    the home folder, whatever repo installed it. Empty when launchd could not be asked."""
     def ask(*args):
         try:
             return subprocess.run(["launchctl", *args], capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.SubprocessError):
             return None
-    listed = ask("list")
-    if listed is None or listed.returncode != 0 or not listed.stdout.strip():
-        return None
-    out = {}
-    for line in listed.stdout.splitlines()[1:]:
-        label = line.split("\t")[-1].strip()
-        if not label or label.startswith(("com.apple.", "application.")):
-            continue
+    def loaded():
+        listed = ask("list")
+        if listed is None or listed.returncode != 0:
+            return []
+        names = [line.split("\t")[-1].strip() for line in listed.stdout.splitlines()[1:]]
+        return [n for n in names if n and not n.startswith(("com.apple.", "application."))]
+    out, unanswered = {}, []
+    for label in loaded():
         shown = ask("print", f"gui/{os.getuid()}/{label}")
         if shown is None or shown.returncode != 0:
-            continue  # unloaded since the list, or no answer: nothing to say about its type
+            unanswered.append(label)
+            continue
         text = shown.stdout
         path = re.search(r"^\s*path = (.+)$", text, re.M)
         if path and not path.group(1).startswith(str(Path.home()) + "/"):
             continue  # a vendor job under /Library, not his
         kind = re.search(r"^\s*spawn type = (.+)$", text, re.M)
         out[label] = kind.group(1).strip() if kind else None
+    # Unloaded since the list is no finding. Still loaded and no answer is NOT CHECKED, by name:
+    # left out, one good job would have made the whole check read clean (PR #1580 round 2).
+    if out and unanswered:
+        out.update(dict.fromkeys(set(unanswered) & set(loaded()), "not checked, launchd gave no answer"))
     return out
 
 
@@ -2207,6 +2212,8 @@ def clamped_job_findings(live=None) -> list:
     missing key. That evening 31 of our loaded jobs still ran throttled and it could name 2: a
     key in a file does nothing until the job is loaded again, a job that says Background is
     throttled too, and Chief's and the client repos' jobs were never looked at.
+    Client labels reach Linear here as they do from the detectors that use job_prefixes():
+    Linear is private. This file is public, so no client prefix is written in it.
     """
     live = _live_job_types() if live is None else live
     if not live:
@@ -2221,8 +2228,8 @@ def clamped_job_findings(live=None) -> list:
         return []
     return [{
         "subject": "jobs-without-process-type",
-        "title": f"{len(clamped)} loaded job(s) run throttled: launchd does not run them as interactive",
-        "body": ("launchd gives such a job about a tenth of a core or less when the machine is busy, "
+        "title": f"{len(clamped)} loaded job(s) that launchd does not show as interactive",
+        "body": ("launchd gives a job of any other type about a tenth of a core or less when the machine is busy, "
                  "and everything the job starts inherits it.\n\n"
                  + "\n".join(f"- `{c}`" for c in clamped)
                  + "\n\n## Action\nSet `ProcessType` to `Interactive` in the template in the repo that "
