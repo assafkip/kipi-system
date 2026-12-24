@@ -112,6 +112,32 @@ def run_stale_attempts_review_case(script: Path, with_capout: bool = False) -> t
         return first and survived and waited, (with_capout, first, survived, state(env).get("rung"), out[-500:])
 
 
+def run_stale_attempts_recovery_case(script: Path) -> tuple[bool, object]:
+    """A stale attempts cap still gets its failed clear retried, without spending a rung."""
+    with tempfile.TemporaryDirectory() as td:
+        env = T.make_world(Path(td))
+        env["CAP_TEST_NO_REWORK"] = "1"
+        for _ in range(3):
+            T.led(env, "bump-attempt", "ASK-1", "no code change (converge exit-5)")
+        # Hold the attempts-ledger lock so rung 1's clear fails. The cap survives.
+        lock_path = Path(env["CAP_LADDER_ATTEMPTS"] + ".lock")
+        with lock_path.open("a") as held:
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+            env["KIPI_ATTEMPTS_LOCK_TIMEOUT"] = "0.01"
+            env["KIPI_ATTEMPTS_LOCK_TRIES"] = "1"
+            T.ladder(env, "--apply", script=script)
+        env.pop("KIPI_ATTEMPTS_LOCK_TIMEOUT")
+        env.pop("KIPI_ATTEMPTS_LOCK_TRIES")
+        first = state(env).get("rung") == 1 and T.ledger_row(env, "ASK-1").get("count") == 3
+        T.at(env, 1)
+        out = T.ladder(env, "--apply", script=script)
+        row = T.ledger_row(env, "ASK-1")
+        waited = (state(env).get("rung") == 1 and "waiting on rework" in out
+                  and "no rung spent" in out)
+        cleared = not row.get("count")
+        return first and waited and cleared, (first, waited, cleared, row, out[-500:])
+
+
 def run_review_side_case(script: Path, kind: str) -> tuple[bool, object]:
     """A reviewer's new signature at the rung's unchanged head is not a worker attempt."""
     with tempfile.TemporaryDirectory() as td:
@@ -195,6 +221,8 @@ def main() -> int:
     for with_capout in (False, True):
         ok, detail = run_stale_attempts_review_case(T.LADDER, with_capout)
         T.check(f"an old attempts cap is not a fresh worker attempt (capout={with_capout})", ok, detail)
+    ok, detail = run_stale_attempts_recovery_case(T.LADDER)
+    T.check("a stale attempts cap is cleared on the wait path, no rung spent", ok, detail)
     for kind in ("capout", "attempts", "conflict"):
         ok, detail = run_worker_cap_case(T.LADDER, kind)
         T.check(f"a new worker {kind} cap at the unchanged rung head climbs", ok, detail)

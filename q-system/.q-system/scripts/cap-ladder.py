@@ -2770,6 +2770,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     attempted = any(s.startswith("attempts:") and s not in last_sigs for s in sigs)
     worker_attempt = any(s.startswith(("capout:", "attempts:", "conflict:")) and s not in last_sigs
                          for s in sigs)
+    stale_attempts = any(s.startswith("attempts:") and s in last_sigs for s in sigs)
     # Only a review cap on arrival is the round a rung bought; an attempts cap is the
     # worker's own stop on that new head, so it climbs (PR #1413 round 1, major).
     out = "" if attempted else new_head_round(issue, pr, slug, row, last, apply, tgts, report, state, sigs)
@@ -2788,10 +2789,19 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                 return (f"{issue}: waiting on rework: PR #{pr['number']} is still at {head[:10]}, the head "
                         f"the new-head round after rung {last.get('rung')} reviewed; the requeued worker "
                         f"run or pr-owner.py moves it, {NO_RUNG}")
+            # A STALE ATTEMPTS CAP IS A FAILED CLEAR, NOT A FOREVER WAIT (ASK-7774).
+            # The rung answered it, so it does not make a new worker attempt; but the
+            # wait must not close the recovery route either. clear_caps() only runs on
+            # a taken rung, so retry it here or the worker stays capped with no mover.
+            recovered = ""
+            if apply and stale_attempts:
+                clear_caps(issue)
+                recovered = "; retried the failed clear of its attempts cap"
             report.append({"issue": issue, "rung": row.get("rung", 0),
                            "waiting_on": f"rework on {head[:10]} (rung {last.get('rung')} was taken at this head)"})
             return (f"{issue}: waiting on rework: PR #{pr['number']} is still at {head[:10]}, the head rung "
-                    f"{last.get('rung')} was taken on; the requeued worker run or pr-owner.py moves it, {NO_RUNG}")
+                    f"{last.get('rung')} was taken on; the requeued worker run or pr-owner.py moves it, "
+                    f"{NO_RUNG}{recovered}")
     if apply:
         prune_died(row)     # the normal rung is taken: a died delta key is not retried, so it must not void the hold
     r = int(row.get("rung", 0)) + 1
