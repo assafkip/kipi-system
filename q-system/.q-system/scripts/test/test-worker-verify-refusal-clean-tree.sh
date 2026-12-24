@@ -177,7 +177,7 @@ run_case() {
   local worker_timeout=1800
   # The fake build writes its file at once and then sleeps 30. One second was not
   # enough for it to start on a busy machine, and the case went red for no fault.
-  [ "$timeout" = "0" ] || worker_timeout=6
+  [ "$timeout" = "0" ] || worker_timeout=10
 
   PATH="$STUB:$PATH" HOME="$base/home" \
      KIPI_SKEL="$base/kipi-system" KIPI_STATE_DIR="$base/state" \
@@ -319,11 +319,27 @@ run_case() {
   esac
 }
 
-run_case clean 0
-run_case done-claim 0 0 0 1
-run_case stash-fail 1
-run_case second-runner 0 1
-run_case timeout 0 0 1
+# Side by side: each case has its own repo, home and state, and one after the
+# other they took 287s on a busy machine. A case that dies early prints no
+# "ended" line, and that is a failure, not a smaller count.
+PIDS=""; CASES=0
+start_case() {
+  CASES=$((CASES+1))
+  ( run_case "$@"; echo "  ended $1" ) > "$WORK/case.$CASES.out" 2>&1 &
+  PIDS="$PIDS $!"
+}
+start_case clean 0
+start_case done-claim 0 0 0 1
+start_case stash-fail 1
+start_case second-runner 0 1
+start_case timeout 0 0 1
+# shellcheck disable=SC2086 # a list of pids; a bare wait would wait for the server
+wait $PIDS
+cat "$WORK"/case.*.out
+PASS="$(cat "$WORK"/case.*.out | grep -c '^  ok ')"
+FAIL="$(cat "$WORK"/case.*.out | grep -c '^  FAIL ')"
+ENDED="$(cat "$WORK"/case.*.out | grep -c '^  ended ')"
+[ "$ENDED" = "$CASES" ] || bad "every case ran to its end" "ended=$ENDED of $CASES"
 
 echo "PASS $PASS  FAIL $FAIL"
 [ "$FAIL" -eq 0 ]
