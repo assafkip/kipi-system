@@ -238,12 +238,16 @@ def test_the_ticket_is_one_the_worker_can_take_in_the_right_repo(tree, fhd, tmp_
     monkeypatch.setenv("KIPI_INSTANCE_REGISTRY", str(reg))
     [f] = fhd.outside_state_findings([("repo", tree)])
     ls = _Linear()
-    assert fhd._create_one(ls, dict(f, key="fleet-health/outside-state/repo"), True, "team", {"id": "own"}, "t") == "created"
+    # Day 3: a daily finding opens its ticket then (RULE-2026-12-23-ALERTLOG). Before that it is a row.
+    early = dict(f, key="fleet-health/outside-state/repo", days=2)
+    assert fhd._create_one(ls, fhd._with_days(early), True, "team", {"id": "own"}, "t") == "waiting" and ls.sent == []
+    f = dict(f, days=3)
+    assert fhd._create_one(ls, fhd._with_days(dict(early, days=3)), True, "team", {"id": "own"}, "t") == "created"
     [sent] = ls.sent
     assert (sent["priority"], sent["labelIds"], sent["projectId"]) == (2, ["L1"], "id of Board Name")
     assert "## Definition of Ready" in sent["description"]
     plain = {k: v for k, v in f.items() if k != "linear"}
-    fhd._create_one(ls, dict(plain, key="fleet-health/other/x"), True, "team", {"id": "own"}, "t")
+    fhd._create_one(ls, fhd._with_days(dict(plain, key="fleet-health/other/x")), True, "team", {"id": "own"}, "t")
     assert "priority" not in ls.sent[1] and "labelIds" not in ls.sent[1] and ls.sent[1]["projectId"] == "own"
 
 

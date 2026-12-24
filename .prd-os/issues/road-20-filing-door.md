@@ -11,14 +11,14 @@ allowed_files:
   - q-system/.q-system/tests/test_dup_at_filing.py
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_dup_at_filing.py.json
   - q-system/.q-system/tests/test_alert_to_linear.py
-  - q-system/.q-system/tests/test_alert_opens_no_ticket.py
+  - q-system/.q-system/tests/test_alert_budget.py
   - q-system/.q-system/tests/test_ticket_decision.py
   - q-system/.q-system/hold-label-consumers.json
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_dup_at_filing.py
   - python3 -m pytest -q q-system/.q-system/tests/test_alert_to_linear.py
-  - python3 -m pytest -q q-system/.q-system/tests/test_alert_opens_no_ticket.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_alert_budget.py
   - python3 -m pytest -q q-system/.q-system/tests/test_ticket_decision.py
   - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-20-filing-door.md
 required_reviews: []

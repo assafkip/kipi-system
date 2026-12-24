@@ -13,7 +13,7 @@ allowed_files:
   - q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py
   - q-system/.q-system/scripts/ticket_producers.py
   - q-system/.q-system/scripts/useless_tickets.py
-  - q-system/.q-system/tests/test_alert_opens_no_ticket.py
+  - q-system/.q-system/tests/test_alert_budget.py
   - q-system/.q-system/tests/test_alert_recovery_ask_2551.py
   - q-system/.q-system/tests/test_alert_to_linear.py
   - q-system/.q-system/tests/test_lessons_drift_report.py

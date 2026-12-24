@@ -126,6 +126,12 @@ that the rule now logs, or a kind from the list above. So the budget protected n
 - One must-file kind was missing from the registry until this change: the kept file above. Its own
   suite (ASK-7953) asks the real door and went red on GitHub at 85db146bb. That suite was on the
   list of suites that name the door and had not been run before the push.
+- GitHub's verify stops at the first red test, so it showed one per push. The second, at 76b20f20f,
+  was the routing test of the daily outside-state finding (ASK-7814). Nothing waits on that ticket and
+  the check runs again each day, so it opens on day 3 like every daily finding. The test now says so.
+- Two open road orders (road-02, road-20) name the deleted budget test. Editing an open order makes the
+  merge gate wait for it, so they keep main's text. The road-20 check fails on the missing file when
+  that order starts, and its builder names `test_alert_opens_no_ticket.py` there through `issue-amend`.
 - The cleanup read the lanes folder without a guard and crashed where the folder does not exist.
   `critical-stall-alarm.py` already had that guard.
 
