@@ -19,6 +19,9 @@ that blob at that path in some commit.
         exit 0 and one line when every file the PR changes is the skeleton's content at ONE
         commit of its origin/main and none of them overwrites an instance's edit.
         exit 1 and the reason otherwise; exit 2 when git could not answer.
+  refused --repo R --head REF [--skeleton S]          a PR's paths on stdin (NUL separated);
+        exit 3 and prints each one that holds work for kipi-system, NUL separated; exit 0 when
+        there is none. Any other exit is no answer, a crash (1) included.
 """
 from __future__ import annotations
 
@@ -109,6 +112,19 @@ def unlanded(entries: dict[str, str], skeleton: str = SKELETON) -> list[str]:
                        or p in today and _CLAUDE_MD.fullmatch(p)))
 
 
+def refused(repo: str, head: str, paths: list[str], skeleton: str = SKELETON) -> list[str]:
+    """Which of a PR's files hold work the next sync would undo, so the PR may not merge them.
+
+    ASK-7405: 19 shared files were built and merged on projects' mains by 2026-12-23. Nothing
+    carried them to kipi-system, and the sync puts the old file back. A deletion counts too.
+    kipi-system itself is not judged: there a shared file is where it belongs."""
+    at = blobs_at(repo, head)
+    if "kipi-update-shipped-blobs.py" in at:
+        return []
+    today = blobs_at(skeleton, main_ref(skeleton))
+    return unlanded({p: at.get(p, "deleted") for p in paths if p in at or p in today}, skeleton)
+
+
 def is_skeletons(skeleton: str, path: str, entry: str) -> bool:
     return entry in shipped(skeleton).get(path, ())
 
@@ -141,18 +157,20 @@ def carry_ok(repo: str, base: str, head: str, skeleton: str = SKELETON) -> tuple
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=("edited", "carry-ok"))
+    ap.add_argument("cmd", choices=("edited", "carry-ok", "refused"))
     ap.add_argument("--repo", required=True)
-    ap.add_argument("--base", required=True)
+    ap.add_argument("--base", default="")
     ap.add_argument("--head", default="HEAD")
     ap.add_argument("--skeleton", default=SKELETON)
     a = ap.parse_args(argv)
     try:
-        if a.cmd == "edited":
+        if a.cmd != "carry-ok":
             paths = [p for p in sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\0") if p]
-            for p in edited(a.repo, a.base, paths, a.skeleton):
+            found = (edited(a.repo, a.base, paths, a.skeleton) if a.cmd == "edited"
+                     else refused(a.repo, a.head, paths, a.skeleton))
+            for p in found:
                 sys.stdout.buffer.write(p.encode("utf-8", "surrogateescape") + b"\0")
-            return 0
+            return 3 if found and a.cmd == "refused" else 0
         ok, why = carry_ok(a.repo, a.base, a.head, a.skeleton)
         print(why)
         return 0 if ok else 1

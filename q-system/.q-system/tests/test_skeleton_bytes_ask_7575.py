@@ -130,3 +130,71 @@ def test_unlanded_names_what_the_next_sync_would_write_over_or_delete(tmp_path):
                           "plugins/kipi-core/ours.py", "plugins/our-own-plugin/x.py"), "100644 " + "0" * 40)
     assert sb.unlanded(mine, str(sk)) == [md, "plugins/kipi-core/ours.py", shared,
                                              "q-system/.q-system/scripts/retired.py"]
+
+
+SHARED, RETIRED = "q-system/.q-system/scripts/a.py", "q-system/.q-system/scripts/retired.py"
+
+
+@pytest.fixture
+def project(tmp_path):
+    """A project that took kipi-system's files, and kipi-system one version further."""
+    sk, inst = tmp_path / "sk", tmp_path / "inst"
+    for r in (sk, inst):
+        r.mkdir()
+        git(r, "init", "-q", "-b", "main")
+    shipped = {SHARED: "v1\n", RETIRED: "x\n", "plugins/kipi-core/p.py": "p1\n"}
+    commit(sk, {**shipped, "kipi-update-shipped-blobs.py": "x\n"})
+    commit(inst, {**shipped, "app/x.py": "1\n"})
+    commit(sk, {SHARED: "v2\n", RETIRED: None})
+    return sk, inst
+
+
+def refused(project, files):
+    sk, inst = project
+    head = commit(inst, files)
+    return sb.refused(str(inst), head, sorted(files), str(sk))
+
+
+def test_refused_names_each_shared_file_whose_work_the_sync_would_undo(project):
+    assert refused(project, {SHARED: "mine\n", "plugins/kipi-core/new.py": "n\n", "app/x.py": "2\n"}) == [
+        "plugins/kipi-core/new.py", SHARED]
+
+
+def test_refused_names_a_shared_file_the_pr_deletes(project):
+    """The sync copies it back, so the deletion is lost like an edit."""
+    assert refused(project, {"plugins/kipi-core/p.py": None}) == ["plugins/kipi-core/p.py"]
+
+
+@pytest.mark.parametrize("files", [
+    {SHARED: "v2\n", RETIRED: None},                       # a sync PR
+    {"q-system/.q-system/scripts/ours.py": "o\n"},         # no shared file replaces it
+    {"app/x.py": "2\n"},
+], ids=["kipi-systems-own-bytes", "a-file-only-the-project-has", "project-code"])
+def test_refused_lets_the_two_exits_and_project_code_through(project, files):
+    assert refused(project, files) == []
+
+
+def test_refused_lets_a_file_go_back_to_kipi_systems_bytes(project):
+    _, inst = project
+    commit(inst, {SHARED: "mine\n"})
+    assert refused(project, {SHARED: "v1\n"}) == []
+
+
+def test_refused_does_not_judge_kipi_system_itself(project):
+    """There a shared file is where it belongs, and a new one is unlanded by definition."""
+    sk, _ = project
+    git(sk, "checkout", "-q", "-b", "work")
+    git(sk, "update-ref", "refs/remotes/origin/main", "main")
+    head = commit(sk, {SHARED: "v3\n"})
+    assert sb.refused(str(sk), head, [SHARED], str(sk)) == []
+
+
+def test_refused_cli_says_no_answer_instead_of_nothing_found(project, monkeypatch, capsysbinary):
+    sk, inst = project
+    head = commit(inst, {SHARED: "mine\n"})
+    ask = lambda *a: sb.main(["refused", "--repo", str(inst), "--head", *a])
+    monkeypatch.setattr("sys.stdin", type("S", (), {"buffer": __import__("io").BytesIO(SHARED.encode())}))
+    assert ask(head, "--skeleton", str(sk)) == 3  # not 1: a crashed Python exits 1
+    assert capsysbinary.readouterr().out == SHARED.encode() + b"\0"
+    monkeypatch.setattr("sys.stdin", type("S", (), {"buffer": __import__("io").BytesIO(SHARED.encode())}))
+    assert ask("no-such-ref", "--skeleton", str(sk)) == 2

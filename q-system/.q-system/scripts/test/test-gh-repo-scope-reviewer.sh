@@ -90,6 +90,9 @@ for a in "\$@"; do
   case "\$prev" in -R|--repo) R="\$a" ;; esac
   prev="\$a"
 done
+# \`gh api\` takes no -R: a written-out repos/<owner>/<name>/ path is its repo. The {owner}/{repo}
+# placeholder is not, the real gh fills that in from the folder it runs in.
+[ -n "\$R" ] || R="\$(printf '%s\n' "\$*" | sed -nE 's#^api repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/.*#\1#p')"
 if [ -z "\$R" ]; then
   url="\$("$REAL_GIT" config --get remote.origin.url 2>/dev/null)"
   R="\${url#https://github.com/}"; R="\${R%.git}"

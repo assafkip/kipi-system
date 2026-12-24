@@ -2169,6 +2169,45 @@ case "${REVIEW_BASE:+delta }$REVIEW_CHAIN" in
     gh pr diff "$PR" $KIPI_GH_REPO_ARGS 2>>"$PR_CONTEXT_DIR/err" | grep '^diff --git ' > "$PR_CONTEXT_DIR/pr.fork" || : > "$PR_CONTEXT_DIR/pr.fork"
     REVIEW_CHAIN="$(review_chain --files-from "$PR_CONTEXT_DIR/pr.fork" --diff-from "$PR_CONTEXT_DIR/pr.diff")" ;;
 esac
+# WORK FOR KIPI-SYSTEM IS REFUSED HERE (ASK-7405). A project's PR that changes a file the
+# fleet sync owns can only lose it: the next sync puts kipi-system's file back, and hooks
+# and the worker run kipi-system's copy anyway. 19 such files were merged on projects'
+# mains by 2026-12-23. The answer is git's (skeleton_bytes.py), so no model is asked.
+# Asked BEFORE a recorded verdict is reused and before the light lane: an approval from
+# before this check would be posted again, and a 3-line edit approved unread.
+# The list is the WHOLE PR's, with BOTH names of a rename. `gh pr diff --name-only` has the
+# new name only, so a shared file moved out of the sync's folders was approved (PR 1701
+# round 1). GitHub's list ends at 3,000 files. Then git's list against the base; without
+# that base, round 1 reads the names from its diff, which is the whole PR.
+SHARED_EDITS=""; _shared=0; _names="$PR_CONTEXT_DIR/pr.names"
+gh api "repos/$STATUS_REPO_PATH/pulls/$PR/files?per_page=100" --paginate \
+  --jq '.[] | .filename, (.previous_filename // empty)' > "$_names" 2>/dev/null || : > "$_names"
+if [ ! -s "$_names" ] || [ "$(wc -l < "$_names")" -ge 3000 ]; then
+  : > "$_names"
+  _bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
+  for _r in "refs/remotes/origin/${_bn:-main}" "refs/heads/${_bn:-main}"; do
+    git -C "$REVIEW_ROOT" -c core.quotePath=off diff --name-only --no-renames "$_r...$HEAD_SHA" > "$_names" 2>/dev/null && break
+  done
+fi
+if [ ! -s "$_names" ] && [ -z "$REVIEW_BASE" ]; then
+  sed -n -e 's#^diff --git a/.* b/##p' -e 's#^rename from ##p' "$PR_CONTEXT_DIR/pr.diff" > "$_names"
+fi
+if [ "$REPLAY" = "1" ]; then :
+elif [ ! -s "$_names" ]; then
+  _shared=1; echo "neither GitHub nor git gave a list of the PR's files" > "$PR_CONTEXT_DIR/err"
+elif grep -Eq '^(q-system|plugins|\.claude)/' "$_names"; then
+  tr '\n' '\0' < "$_names" \
+    | python3 "$SCRIPT_DIR/skeleton_bytes.py" refused --repo "$REVIEW_ROOT" --head "$HEAD_SHA" \
+      > "$PR_CONTEXT_DIR/pr.shared" 2>"$PR_CONTEXT_DIR/err"
+  _shared="${PIPESTATUS[1]}"
+fi
+case "$_shared" in
+  0) ;;
+  3) SHARED_EDITS="$(tr '\0' '\n' < "$PR_CONTEXT_DIR/pr.shared")" ;;
+  *) echo "$(TS) could not tell whether PR #$PR changes files the fleet sync owns ($(head -c 200 "$PR_CONTEXT_DIR/err")); no review, no status. Run this from kipi-system's own checkout. Exit 9." >&2
+     command rm -rf -- "$PR_CONTEXT_DIR"
+     exit 9 ;;
+esac
 # REUSE THE VERDICT ON AN UNMOVED HEAD (ASK-6052). Set in the delta block above
 # only on the default path, so --full and --base never get here. A model call on
 # the sha this engine already reviewed returns the same code to the same model:
@@ -2185,6 +2224,8 @@ esac
 # ASK-5605 reuse does.
 if [ -n "$SAME_HEAD_REC" ] && [ "$REPLAY" != "1" ]; then
   _want_model="$CLAUDE_MODEL"; [ "$ENGINE" = "claude" ] || _want_model="$CODEX_MODEL"
+  # Only this check's own record answers for a refused head; reusing that one spends no round.
+  [ -z "$SHARED_EDITS" ] || _want_model="shared-files-check"
   _same_fields="$(python3 -c 'import json,sys
 try:
     d=json.load(open(sys.argv[1]))
@@ -2233,6 +2274,7 @@ LIGHT_NOTE=""
 light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it is (runs in $(), so it cannot set vars)
   [ "${KIPI_REVIEW_LIGHT:-1}" = "0" ] && { echo "KIPI_REVIEW_LIGHT=0"; return; }
   [ "$REPLAY" = "1" ] && { echo "a replay"; return; }
+  [ -n "$SHARED_EDITS" ] && { echo "it changes files the fleet sync owns"; return; }
   [ "$ENGINE" = "claude" ] || { echo "engine $ENGINE"; return; }
   # AN OPEN REQUEST FOR CHANGES IS ANSWERED BY A REVIEW (PR #1175 round 1, major 2): a PR
   # whose last model verdict asked for changes could shrink to tier S and get a green no
@@ -3125,6 +3167,19 @@ CLAUDE_LINK=0   # 1 when claude:seat takes the review as a seat of its own, not 
 # path used to try the primary login once and drop straight to Opus, skipping the
 # second login and Kimi. Its own single-login arm below now runs only when no chain
 # link was tried, which is a table with no route.
+if [ -n "$SHARED_EDITS" ]; then
+  # Written as a review, so the verdict, the record, the status and the comment follow as ever.
+  REVIEW_CHAIN=""; CHAIN_BY="shared-files-check"
+  {
+    printf 'This PR changes files the fleet sync owns. Their content is not in kipi-system, so the next sync writes over it.\n\n'
+    printf 'For each file below: move the ticket to the kipi-system project, where the worker builds the change, and take the file out of this PR (git checkout origin/<base> -- <file>). The other files of this PR can stay.\n\n'
+    printf 'VERDICT: REQUEST CHANGES\n\nFINDINGS:\n'
+    printf '%s\n' "$SHARED_EDITS" | while IFS= read -r _p; do
+      printf 'major|%s is a file the fleet sync owns and this version is not in kipi-system, so the next sync undoes the change|%s:1\n' "$_p" "$_p"
+    done
+    printf 'END FINDINGS\n'
+  } > "$REVIEW"
+fi
 for _link in $REVIEW_CHAIN; do
     [ "$_link" = "claude:seat" ] && { { [ "$REVIEW_CHAIN" = "claude:seat" ] && [ "$SECOND_READ" = 0 ]; } || CLAUDE_LINK=1; break; }
     run_engine link "$REVIEW" "$_link"; _lrc=$?
@@ -3142,7 +3197,7 @@ for _link in $REVIEW_CHAIN; do
     echo "$(TS) review chain: $_link gave no usable review (rc=$_lrc); next link. Output: $REVIEW.${_link//[:\/]/-}-failed" >&2
 done
 if [ -n "$CHAIN_BY" ]; then
-  note_degraded_transition 0
+  [ -n "$SHARED_EDITS" ] || note_degraded_transition 0   # no model answered, so nothing is "back"
   echo "$(TS) review written by $CHAIN_BY: $REVIEW"
 elif [ "$ENGINE" != "codex" ] || [ "$CLAUDE_LINK" = "1" ]; then
   if [ "$CLAUDE_LINK" = "1" ]; then
@@ -3256,7 +3311,7 @@ fi
 SCOPE_DROPS=0
 # The pre-drop verdict decides whether the stated verdict may yield (verdict_after_drops).
 DERIVED_BEFORE_DROPS="$(verdict_from_findings "$REVIEW")"
-if [ "$REVIEW_UNUSABLE" != "1" ] && [ "$PRIOR_ROUNDS" -gt 0 ]; then
+if [ "$REVIEW_UNUSABLE" != "1" ] && [ "$PRIOR_ROUNDS" -gt 0 ] && [ -z "$SHARED_EDITS" ]; then
   _EARLIER_FILES=()
   for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
     [ -f "$_f" ] && [ "$_f" != "$REVIEW" ] && review_is_usable "$_f" && _EARLIER_FILES+=("$_f")

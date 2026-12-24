@@ -66,9 +66,9 @@ case "\$*" in
   *"pr view"*"headRefName,body"*) printf 'sana/ask-1\n\n' ;;
   *"pr view"*"isCrossRepository,baseRefName"*) printf '%s\n' "\${CARRY:-sana/ask-1 false main}" ;;
   *"pr view"*"headRefOid"*)       printf '%s\t%s\n' "\$("$REAL_GIT" -C "\$FX" rev-parse HEAD)" "the change (ASK-1)" ;;
-  *"pr view"*"baseRefName"*)      echo main ;;
+  *"pr view"*"baseRefName"*)      echo "\${BASEREF:-main}" ;;
   # GitHub lists no files for a PR of over 300: HTTP 406, which is what a sync carry gets.
-  *"pr diff"*"--name-only"*)      case "\${CARRY:-}" in kipi-sync/*) echo "HTTP 406" >&2; exit 1 ;; esac
+  *"pr diff"*"--name-only"*)      case "\${CARRY:-}\${NOFILES:-}" in kipi-sync/*|1) echo "HTTP 406" >&2; exit 1 ;; esac
                                   "$REAL_GIT" -C "\$FX" diff --name-only origin/main...HEAD ;;
   *"pr diff"*)                    "$REAL_GIT" -C "\$FX" diff origin/main...HEAD ;;
   # Real gh exits 8 while a check is pending and 1 when one fails (PR #1175 round 1).
@@ -76,6 +76,8 @@ case "\$*" in
   *"pr checks"*) case "\$CI" in NONE) echo "no checks reported on the 'x' branch" >&2; exit 1 ;; DOWN) echo "HTTP 502: Bad Gateway" >&2; exit 1 ;; esac
                                   printf '%s\n' "\$CI"; case "\$CI" in *'"fail"'*) exit 1 ;; *'"pending"'*) exit 8 ;; esac ;;
   *"api"*"statuses"*)             echo '{}' ;;
+  # GitHub's own list of a PR's files: both names of a rename (previous_filename).
+  *"api"*"/pulls/"*"/files"*)     [ -z "\${NOFILES:-}" ] || exit 1; "$REAL_GIT" -C "\$FX" diff --name-only --no-renames origin/main...HEAD ;;
   *"pr comment"*)                 echo "https://github.com/assafkip/x/pull/1#issuecomment-1" ;;
   *"api"*)                        echo '{}' ;;
 esac
@@ -284,6 +286,101 @@ if ! light_status "$T" >/dev/null && [ "$(cat "$T/rc")" = 9 ]; then
 else
   bad "a repo with a workflow was read as having no checks: rc $(cat "$T/rc")"
 fi
+# --- ASK-7405: a project's PR that changes a file the sync owns is refused ------------
+# A sync-owned path, bytes kipi-system never held. 3 lines on purpose: the light lane would
+# have approved it. The model stub would approve it too, so only the refusal can say no.
+SH=q-system/.q-system/scripts/shared.py
+mkdir -p "$W/skel/$(dirname $SH)"; printf '# base\n' > "$W/skel/$SH"
+G -C "$W/skel" add -A; G -C "$W/skel" commit -q -m "ship shared.py"
+refusal() { grep -E "statuses/.*state=failure.*description=.*REQUEST CHANGES" "$1/gh.log"; }
+mk_target rshared "$SH" 3 >/dev/null
+run rshared "$GREEN"
+T="$W/rshared"; REV="$(ls "$W"/home-rshared/.config/kipi/pr-reviews/*pr-1-*.md 2>/dev/null | head -1)"
+if refusal "$T" >/dev/null && [ ! -f "$T/model-ran" ] && grep -q "^major|$SH is .*|$SH:1$" "${REV:-/dev/null}"; then
+  ok "a small edit to a shared file: REQUEST CHANGES that names the file, no model, no light approval"
+else
+  bad "a project PR on a shared file was not refused (rc=$(cat "$T/rc"), review: ${REV:-none}): $(tail -6 "$T/run.out")"
+fi
+# Round 2, after a commit elsewhere: the file is still in the PR but outside the new commits.
+printf 'Y = 1\n' >> "$T/app/tool.py"; G -C "$T" commit -q -am "another commit (ASK-1)"
+run rshared "$GREEN"
+if refusal "$T" >/dev/null && ! grep -q 'state=success' "$T/gh.log"; then
+  ok "round 2 with the shared file outside the newest commits: still refused"
+else
+  bad "round 2 lost the refusal: $(tail -6 "$T/run.out")"
+fi
+# The same head again: the recorded refusal is posted again and no round is spent.
+N="$(ls "$W"/home-rshared/.config/kipi/pr-reviews/*pr-1-*.md | wc -l)"
+run rshared "$GREEN"
+if refusal "$T" >/dev/null && [ "$(ls "$W"/home-rshared/.config/kipi/pr-reviews/*pr-1-*.md | wc -l)" = "$N" ]; then
+  ok "a second run on the refused head: the same answer, no new review file"
+else
+  bad "a second run on the refused head: $(tail -4 "$T/run.out")"
+fi
+# An approval recorded for this head before the check existed is not posted again (PR 1701 round 1).
+mk_target rreuse "$SH" 3 >/dev/null
+T="$W/rreuse"; run rreuse "$GREEN" KIPI_REVIEW_LIGHT=0
+REC="$(ls "$W"/home-rreuse/.config/kipi/pr-reviews/*pr-1.verdict.json)"
+python3 - "$REC" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d.update(verdict="APPROVE", usable=True, degraded=False, reviewed_by="opus")
+json.dump(d, open(sys.argv[1], "w"))
+PY
+run rreuse "$GREEN" KIPI_REVIEW_LIGHT=0
+if refusal "$T" >/dev/null && ! grep -q 'state=success' "$T/gh.log"; then
+  ok "an approval recorded for this head earlier: refused, not posted again"
+else
+  bad "a recorded approval skipped the check: $(tail -4 "$T/run.out")"
+fi
+# A shared file moved out of the sync's folders: the PR's list by name shows only the new name.
+mk_target rmoved "$SH" 3 >/dev/null
+T="$W/rmoved"; mkdir -p "$T/docs"
+printf '# base\n' > "$T/$SH"; G -C "$T" mv "$SH" docs/moved.md; G -C "$T" commit -q -am "move it (ASK-1)"
+run rmoved "$GREEN"; cp "$T/gh.log" "$T/gh1.log"
+run rmoved "$GREEN" NOFILES=1 BASEREF=nosuch
+if grep -q 'state=failure' "$T/gh1.log" && refusal "$T" >/dev/null; then
+  ok "a shared file renamed away: refused, from GitHub's list and from the diff"
+else
+  bad "a rename hid the shared file: $(tail -4 "$T/run.out")"
+fi
+# git cannot answer: no status, exit 9, never an approval.
+mk_target rnoanswer "$SH" 3 >/dev/null
+mv "$W/skel/kipi-update-shipped-blobs.py" "$W/blobs.away"
+run rnoanswer "$GREEN"
+mv "$W/blobs.away" "$W/skel/kipi-update-shipped-blobs.py"
+T="$W/rnoanswer"
+if [ "$(cat "$T/rc")" = 9 ] && ! grep -q 'statuses/' "$T/gh.log"; then
+  ok "no answer about the shared files: exit 9, no status"
+else
+  bad "no answer was read as nothing found (rc=$(cat "$T/rc")): $(tail -4 "$T/run.out")"
+fi
+# The checker crashes (Python exits 1): no answer either.
+mk_target rcrash "$SH" 3 >/dev/null
+SB="$W/skel/q-system/.q-system/scripts/skeleton_bytes.py"
+cp "$SB" "$W/sb.good"; printf 'raise KeyError("x")\n' > "$SB"
+run rcrash "$GREEN"
+cp "$W/sb.good" "$SB"
+# No file list from GitHub (always so above 300 files): git's own list against the base. In
+# round 3 that base is unknown too: the reviewer then reads the whole PR, and so does this.
+mk_target rnofiles "$SH" 3 >/dev/null
+T="$W/rnofiles"
+for r in 1 2 3; do
+  b=main; [ "$r" = 3 ] && b=nosuch
+  run rnofiles "$GREEN" NOFILES=1 BASEREF="$b"
+  if refusal "$T" >/dev/null; then ok "no file list in round $r: refused from git's own list"
+  else bad "round $r without a file list let the shared file through: $(tail -4 "$T/run.out")"; fi
+  printf 'Y = 1\n' >> "$T/app/tool.py"; G -C "$T" commit -q -am "commit $r (ASK-1)"
+done
+for n in rcrash; do
+  if [ "$(cat "$W/$n/rc")" = 9 ] && ! grep -q 'statuses/' "$W/$n/gh.log"; then ok "$n: exit 9, no status"
+  else bad "$n was read as nothing found (rc=$(cat "$W/$n/rc")): $(tail -4 "$W/$n/run.out")"; fi
+done
+# A file only the project has stays on the normal road.
+mk_target rown q-system/.q-system/scripts/ours.py 3 >/dev/null
+run rown "$GREEN"
+if light_status "$W/rown" >/dev/null; then ok "a file only the project has: the light lane as before"
+else bad "a project-only file was held: $(tail -6 "$W/rown/run.out")"; fi
 
 echo "PASS: $PASS  FAIL: $FAILS"
 [ "$FAILS" -eq 0 ]
