@@ -164,12 +164,12 @@ def read_state(name: str) -> dict:
 # 2026-12-23 six checkouts held 560 commits their GitHub branch lacked.
 _AGAIN = " This job tries again every 5 minutes."
 NEXT_STEP = {
-    "conflict": " Next: the Sana worker of this ticket merges by hand and keeps both versions." + _AGAIN,
-    "dirty-overlap": " Next: the Sana worker of this ticket moves the named path aside, with a copy." + _AGAIN,
-    "diverged": " Next: the Sana worker of this ticket merges it by hand." + _AGAIN,
-    "refused": " Next: the Sana worker of this ticket reads why git refused." + _AGAIN,
-    "unlanded": " Next: the Sana worker of this ticket lands them in kipi-system; then this job merges by itself.",
-    "rewritten": " Next: the Sana worker of this ticket compares the two histories; nothing is dropped.",
+    "conflict": ". Next: a merge by hand under ASK-7405, both versions kept." + _AGAIN,
+    "dirty-overlap": ". Next: the named path moves aside by hand under ASK-7405, with a copy." + _AGAIN,
+    "refused": ". Next: ASK-7405 reads why git refused." + _AGAIN,
+    "rewritten": ". Next: ASK-7405 compares the two histories; nothing is dropped.",
+    "unlanded": ". Next: the carry of the project's shared files (ASK-7405) lands them in kipi-system; "
+                "then this job merges by itself.",
 }
 
 
@@ -180,6 +180,8 @@ def outcome(target: dict, state: str, detail: str, key: str = "") -> str:
     Without it, a state already paged that way is the same page again."""
     name = target["name"]
     prev = read_state(name)
+    if "Next:" not in detail:
+        detail += NEXT_STEP.get(state, "")
     new_page = bool(key) and key not in prev.get("paged", [])
     key = key or next((k for k in reversed(prev.get("paged", [])) if k.startswith(state + ":")), state)
     # busy and busy-stuck are one family: resetting `since` on the flip back to busy paged
@@ -195,7 +197,9 @@ def outcome(target: dict, state: str, detail: str, key: str = "") -> str:
     # 5 diverged client trees on every tick, 1440 repeat lines a day (ASK-7062, after #1193).
     # ok is excluded: a fast-forward is ok -> ok and is the one line that says a tree moved
     # (PR #1194 review major: the first version of this guard swallowed it).
-    if new_page or not (state == prev.get("state") and state not in ("ok", "busy", "busy-stuck")):
+    # Which files a merge waits for is the news, so a changed list is a new line (ASK-7405).
+    new_list = state == "unlanded" and detail != prev.get("detail")
+    if new_page or new_list or not (state == prev.get("state") and state not in ("ok", "busy", "busy-stuck")):
         log(f"{name}: {state}: {detail}")
     # ONCE PER STATE SINCE THE LAST ok, not once per change from the previous tick. A
     # transient busy or fetch-failed tick between two dirty ticks re-paged the same dirt
@@ -225,12 +229,7 @@ def outcome(target: dict, state: str, detail: str, key: str = "") -> str:
             if rc != 0:
                 log(f"{name}: recovery report failed (rc {rc}); state kept at {prev.get('state')} so the next tick reports again")
                 return prev.get("state", "ok")
-    if "Next:" not in detail:
-        detail += NEXT_STEP.get(state, "")
-    # A list names the states worth a page. The default row covers a dozen checkouts, and a
-    # laptop that is offline would page a dozen times for one fact.
-    page = target.get("page", True)
-    if (state not in ("ok", "busy") and (state in page if isinstance(page, list) else page)
+    if (state not in ("ok", "busy") and target.get("page", True)
             and (key not in paged or time.time() - said_at.get(key, 0) >= RESAY_S)):
         # A repeat carries the text of the first page: a new one would open a second ticket
         # and the recovery below would close only one of them.
@@ -883,6 +882,19 @@ def merged_tree(target: dict, path: str, head: str, ref: str) -> tuple[str | Non
             say.append(f"{p}: held past {SETTLE_S // 3600}h, took {ref}'s version{where}")
         else:
             hold.append(p)
+    # Git joins two versions of one file line by line when they do not conflict. When both are
+    # kipi-system's, the result is a file kipi-system never had. On 2026-12-23 that put a
+    # retired row back into hold-label-consumers.json of one project.
+    if not hold:
+        two = [set(git(path, "diff", "--name-only", "-z", "--no-renames", base, side, timeout=300).stdout.split("\0"))
+               for side in (head, ref)]
+        both = sorted((two[0] & two[1]) - {""} - set(paths))
+        ours, theirs, joined = entries(path, head, both), entries(path, ref, both), entries(path, tree, both)
+        for p, got in joined.items():
+            o, t = ours.get(p), theirs.get(p)
+            if o and t and got not in (o, t) and skeletons_own(p, o) and skeletons_own(p, t):
+                take[p] = t if upstream_wins(p, t) else o
+                say.append(f"{p}: one kipi-system version, not a mixture of two")
     if seen or notes.get("conflict"):
         write_notes(target, dict(notes, conflict=seen))
     if hold:
@@ -1021,39 +1033,43 @@ def write_file(f: Path, data: bytes, expect: bytes, mode: int | None) -> bool:
 def rewritten(path: str, ref: str) -> bool:
     """True when `ref` was force-moved after this checkout took a commit from it: a merge would
     bring back commits their author removed. Only a proven case counts, a tip this Mac once
-    fetched that HEAD holds and `ref` no longer does. The reflog is short, so silence is a no."""
-    old = git(path, "reflog", "show", "--format=%H", "-n", "50", ref).stdout.split()
+    fetched that HEAD holds and `ref` no longer does. The reflog is short, so silence is a no.
+    It is over once HEAD also holds the tip that replaced it: a person merged the two."""
+    tips = git(path, "reflog", "show", "--format=%H", "-n", "50", ref).stdout.split()
     held = lambda sha, tip: git(path, "merge-base", "--is-ancestor", sha, tip).returncode == 0  # noqa: E731
-    return any(held(sha, "HEAD") and not held(sha, ref) for sha in dict.fromkeys(old))
+    return any(held(old, "HEAD") and not held(old, ref) and not held(new, "HEAD")
+               for new, old in zip(tips, tips[1:]))
 
 
 def unlanded(path: str, head: str, ref: str) -> list[str]:
-    """The shared files this merge would bring here that kipi-system's main never held.
+    """The files this merge would bring here that the next sync would write over or delete.
 
-    A sync writes kipi-system's version over a shared file in the CHECKOUT. While such work is
-    only on the project's GitHub branch, a sync cannot touch it; merged in here, the next one
-    would. So the merge waits until the work is on kipi-system's main, and then goes by itself.
-    Measured 2026-12-23: one of 13 projects, three files. settings.json is generated per
-    project, so it is never on kipi-system's main and holds nothing."""
+    While such work is only on the project's GitHub branch, a sync of this checkout cannot
+    touch it. So the merge waits until kipi-system's main has it, and then goes by itself.
+    Measured 2026-12-23: one of 13 projects, three files. The rule is skeleton_bytes.unlanded,
+    the same one the carry of these files reads."""
     base = git(path, "merge-base", head, ref).stdout.strip()
     diff = git(path, "diff", "--name-only", "-z", "--no-renames", base, ref, timeout=300)
     if not base or diff.returncode != 0:
         raise RuntimeError(f"could not list what {ref} changed")
-    synced = _load("change-size").is_synced
-    paths = [p for p in diff.stdout.split("\0")
-             if p and p != ".claude/settings.json" and (synced(p) or p.startswith(".claude/"))]
+    paths = [p for p in diff.stdout.split("\0") if p]
     if not paths:
         return []
-    ever = _load("skeleton_bytes").shipped(os.environ.get("KIPI_CHECKOUT_FOLLOW_SKELETON", str(TREE)))
     here, there = entries(path, head, paths), entries(path, ref, paths)
-    return sorted(p for p, e in there.items() if p in ever and e not in ever[p] and e != here.get(p))
+    return _load("skeleton_bytes").unlanded(
+        {p: e for p, e in there.items() if e != here.get(p)},
+        os.environ.get("KIPI_CHECKOUT_FOLLOW_SKELETON", str(TREE)))
 
 
 def hidden_work(path: str, head: str, ref: str) -> dict[str, str]:
     """path -> `ref`'s entry, for each file an earlier merge of THIS script settled the wrong way:
     it kept the synced copy over what the upstream had just changed, and git never offers that
-    change again. A file the updater replaced is not one: a sync writes on purpose, and undoing
-    it here would fight the next one."""
+    change again. A file that any later commit wrote is not one. That covers a sync, and this
+    repair itself, so a file comes back once: without that, a sync that rewrites the same bytes
+    and this repair would take turns every day (PR #1600, review round 1).
+
+    A file kipi-system never held comes back too, on a row that merges such files anyway. In
+    consulting that is one more voiceloop file on top of three the updater already refuses for."""
     diff = git(path, "diff", "--name-only", "-z", "--no-renames", ref, head, timeout=300)
     paths = [p for p in diff.stdout.split("\0") if p]
     here, there = entries(path, head, paths), entries(path, ref, paths)
@@ -1067,7 +1083,8 @@ def hidden_work(path: str, head: str, ref: str) -> dict[str, str]:
         want = sorted(left)
         m, a, b, c = (entries(path, r, want) for r in (merge, one, two, base))
         for p in want:
-            if m.get(p) == a.get(p) == here[p] and b.get(p) not in (None, c.get(p), m.get(p)):
+            if (m.get(p) == a.get(p) and b.get(p) not in (None, c.get(p), m.get(p))
+                    and not git(path, "log", "--first-parent", "-1", "--format=%H", f"{merge}..{head}", "--", p).stdout):
                 out[p] = there[p]
                 left.discard(p)
     return out
@@ -1415,8 +1432,8 @@ def follow(target: dict, live_labels) -> str:
     if behind > 0 and target.get("hold_unlanded"):
         wait = unlanded(path, hs[0], ref)
         if wait:
-            return outcome(target, "unlanded", f"{behind} behind {ref}, not merged: it holds shared files that "
-                                               f"kipi-system's main never had: {', '.join(wait[:8])}")
+            return outcome(target, "unlanded", f"not merged: {ref} holds shared files that kipi-system's "
+                                               f"main never had: {', '.join(wait)}")
     if behind == 0:
         stopped = put_back(target, path, hs[0], ref) if mode == "merge" else ""
         return stopped or outcome(target, "ok", f"0 behind {ref} (ahead only)")

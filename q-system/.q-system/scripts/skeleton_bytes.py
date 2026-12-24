@@ -26,12 +26,14 @@ import argparse
 import functools
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 
 SKELETON = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 # How far back carry-ok looks for the one commit a carry copies. A carry is rebuilt daily.
 MAX_COMMITS = 300
+_CLAUDE_MD = re.compile(r"\.claude/(agents|output-styles|rules)/[^/]+\.md")
 _GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
 
 
@@ -83,6 +85,26 @@ def shipped(skeleton: str) -> dict[str, frozenset]:
     for path, mode, blob in entries:
         out.setdefault(path, set()).add(f"{mode} {blob}")
     return {p: frozenset(b) for p, b in out.items()}
+
+
+def unlanded(entries: dict[str, str], skeleton: str = SKELETON) -> list[str]:
+    """Which of a project's files the next sync would destroy: work kipi-system's main never held.
+
+    `entries` is path -> "mode blob", as blobs_at gives it. Two ways to lose work: a shared file
+    the project changed is written over, and a file only the project has inside a shipped plugin
+    is deleted, because kipi-update.sh copies those folders with --delete. Elsewhere a file
+    kipi-system does not ship today survives, so it is not listed; from .claude/ the sync
+    copies the .md files of three folders and nothing else.
+    One rule for the follower that waits for these files and for the carry that lands them."""
+    src = os.path.join(SKELETON, "q-system", ".q-system", "scripts", "change-size.py")
+    spec = importlib.util.spec_from_file_location("change_size_for_skeleton_bytes", src)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    ever, today = shipped(skeleton), blobs_at(skeleton, main_ref(skeleton))
+    return sorted(p for p, e in entries.items()
+                  if e not in ever.get(p, ()) and (mod.is_synced(p) or _CLAUDE_MD.fullmatch(p))
+                  and (p in today or p.startswith("plugins/")))
 
 
 def is_skeletons(skeleton: str, path: str, entry: str) -> bool:

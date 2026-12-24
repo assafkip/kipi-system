@@ -356,6 +356,17 @@ def test_a_file_the_sync_wrote_after_the_merge_is_not_put_back(world, tmp_path):
     assert (live / "job.sh").read_text() == "echo newer\n"
 
 
+def test_a_file_comes_back_once_even_when_the_next_sync_writes_the_same_bytes(world, tmp_path):
+    live = _merge_that_kept_the_sync(world, tmp_path, "Merge origin/main into main (checkout-follow)")
+    synced = (live / "job.sh").read_text()
+    world["tick"]()
+    assert (live / "job.sh").read_text() != synced
+    (live / "job.sh").write_text(synced)
+    git(live, "commit", "-q", "-am", "chore: sync q-system from skeleton")
+    world["tick"]()
+    assert (live / "job.sh").read_text() == synced
+
+
 def test_a_merge_a_person_made_is_not_undone(world, tmp_path):
     live = _merge_that_kept_the_sync(world, tmp_path, "Merge origin/main, both sides read")
     world["tick"]()
@@ -400,10 +411,31 @@ def test_an_unnamed_project_that_conflicts_names_who_is_next(default_world):
     w = default_world
     w["push"]("state.json", '{"n": 2}\n')
     head = git(w["live"], "rev-parse", "HEAD")
-    w["tick"](), w["tick"]()
-    pages = w["paged"]()
-    assert git(w["live"], "rev-parse", "HEAD") == head and len(pages) == 1, pages
-    assert pages[0].startswith("checkout-follow conflict for live ") and "Next: the Sana worker" in pages[0]
+    out = w["tick"]() + w["tick"]()
+    assert git(w["live"], "rev-parse", "HEAD") == head and w["paged"]() == []
+    assert out.count("live: conflict: ") == 1 and "Next: a merge by hand" in out, out
+
+
+@pytest.mark.parametrize("newest", ("here", "on GitHub"))
+def test_two_kipi_system_versions_are_never_joined_into_a_third(default_world, tmp_path, newest):
+    w, rel = default_world, "q-system/.q-system/rows.txt"
+    rows = [f"row {n}\n" for n in range(20)]
+    v1, first, last = "".join(rows), "".join(["new\n"] + rows[1:]), "".join(rows[:-1] + ["new\n"])
+    here, there = (last, first) if newest == "here" else (first, last)
+    sk = _skeleton(tmp_path, "v1\n")
+    w["env"]["KIPI_CHECKOUT_FOLLOW_SKELETON"] = str(sk)
+    (sk / rel).parent.mkdir(parents=True)
+    for body in (v1, first, last):
+        (sk / rel).write_text(body)
+        git(sk, "add", rel)
+        git(sk, "commit", "-q", "-m", "shipped")
+    w["push"](rel, v1)
+    w["tick"]()
+    (w["live"] / rel).write_text(here)
+    git(w["live"], "commit", "-q", "-am", "sync")
+    w["push"](rel, there)
+    out = w["tick"]()
+    assert w["behind"]() == 0 and (w["live"] / rel).read_text() == last, out
 
 
 def test_shared_work_kipi_system_never_held_waits_until_it_is_there(default_world, tmp_path):
@@ -422,16 +454,38 @@ def test_shared_work_kipi_system_never_held_waits_until_it_is_there(default_worl
     w["push"](rel, "the project's own work\n")
     out = w["tick"]()
     assert w["behind"]() == 1 and not (w["live"] / rel).exists(), out
-    assert w["paged"]()[0].startswith("checkout-follow unlanded for live ") and rel in w["paged"]()[0]
+    assert "live: unlanded: not merged: origin/main holds" in out and f"{rel}. Next: the carry" in out, out
+    w["push"]("notes.md", "one more commit\n")
+    assert "live: unlanded" not in w["tick"]()  # the same list is no news
+    only_here = "plugins/kipi-core/tests/test_ours.py"
+    w["push"](only_here, "a plugin file only this project has\n")
+    assert f"never had: {only_here}, {rel}. Next:" in w["tick"]()
+    assert w["paged"]() == []  # founder, 2026-12-23: no alert opens a ticket
+    w["push"](only_here, None, "that file is gone again")
     ship("the project's own work\n")
     out = w["tick"]()
     assert w["behind"]() == 0 and (w["live"] / rel).read_text() == "the project's own work\n", out
 
 
-def test_an_offline_fetch_of_an_unnamed_project_is_logged_and_not_paged(default_world):
-    w = default_world
-    git(w["live"], "remote", "set-url", "origin", str(w["live"].parent / "nowhere"))
-    assert "live: fetch-failed" in w["tick"]() and w["paged"]() == []
+def test_the_wait_ends_when_the_project_takes_a_fixed_version_and_starts_again_on_a_new_edit(default_world, tmp_path):
+    """The carry may land a corrected file, so the project's own bytes never reach kipi-system.
+    Its PR in the project then sets the file to kipi-system's version, and that ends the wait."""
+    w, rel = default_world, "q-system/.q-system/scripts/job.py"
+    sk = _skeleton(tmp_path, "v1\n")
+    w["env"]["KIPI_CHECKOUT_FOLLOW_SKELETON"] = str(sk)
+    (sk / rel).parent.mkdir(parents=True)
+    for body in ("shared v1\n", "the work, corrected\n"):
+        (sk / rel).write_text(body)
+        git(sk, "add", rel)
+        git(sk, "commit", "-q", "-m", "shipped")
+    w["push"](rel, "the work, with a fault\n")
+    assert "live: unlanded" in w["tick"]() and w["behind"]() == 1
+    w["push"](rel, "the work, corrected\n")
+    out = w["tick"]()
+    assert w["behind"]() == 0 and (w["live"] / rel).read_text() == "the work, corrected\n", out
+    w["push"](rel, "a new edit in the project\n")
+    assert "live: unlanded" in w["tick"]() and w["behind"]() == 1
+    assert (w["live"] / rel).read_text() == "the work, corrected\n"
 
 
 def test_a_branch_that_tracks_another_one_is_left_alone(default_world):
@@ -456,4 +510,10 @@ def test_an_upstream_that_was_force_moved_is_not_merged_back(default_world):
     git(other, "push", "-q", "origin", "main")
     out = w["tick"]()
     assert "rewritten" in out and w["behind"]() == 1, out
-    assert w["paged"]()[0].startswith("checkout-follow rewritten for live ")
+    assert w["paged"]() == []
+    git(w["live"], "merge", "-q", "--no-edit", "origin/main")  # the hand merge the line asks for
+    (other / "job.sh").write_text("echo v4\n")
+    git(other, "commit", "-q", "-am", "the next one")
+    git(other, "push", "-q", "origin", "main")
+    out = w["tick"]()
+    assert w["behind"]() == 0 and (w["live"] / "job.sh").read_text() == "echo v4\n", out
