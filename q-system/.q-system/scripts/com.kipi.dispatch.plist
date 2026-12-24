@@ -23,22 +23,21 @@
 		     /opt/homebrew/bin; without it the dispatcher pages and exits. -->
 		<key>PATH</key>
 		<string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-		<!-- HOW MANY RUNS AT ONCE: NOT SET HERE, DERIVED IN CODE (ASK-4008, D29).
+		<!-- HOW MANY RUNS AT ONCE: NO NUMBER (RULE-2026-12-23-NORUNCAP).
 		     This said 3, "derived" on 2026-08-14 from two opted-in repos plus
 		     home. By 2026-11-08 the rotation held home plus 6, and the founder
 		     asked whether the number "actually stops us". kipi-dispatch.sh now
-		     defaults MAX_CONCURRENT to the rotation size, enforces one run per
-		     repo in its selection loop, and bounds the rest by disk and memory
+		     bounds the runs only by disk and memory
 		     (linear-lanes.sh, after about 16 parallel claude processes filled
 		     the disk that day). kipi-dispatch-pinned.sh fills every free repo
-		     each tick. Set KIPI_DISPATCH_MAX here only to cap below that. -->
+		     each tick. -->
 
 		<!-- NO DAILY ISSUE CAP (ASK-7528). The production lane has no KIPI_DISPATCH_DAILY_MAX
 		     key and kipi-dispatch.sh does not read one. Founder ruling 2026-11-08 (D28,
 		     ASK-4003) lifted the cap; the number 96 that stood in for "lifted" stopped
 		     production at 96/96 on 2026-12-20 once parallel lanes dispatched several
-		     issues per tick. What still bounds the loop: live concurrency
-		     (KIPI_DISPATCH_MAX), one run per repo,
+		     issues per tick. What still bounds the loop: disk and memory
+		     (linear-lanes.sh), one run per issue,
 		     the review-round cap per issue, the usage-pacer weekly stop and the
 		     API-key gate. Pinned by test-dispatch-no-daily-cap.sh. -->
 
@@ -89,7 +88,7 @@
 		<string>__KIPI_REPO__/kipi-dispatch-pinned.sh</string>
 	</array>
 
-	<!-- Every 15 minutes. The heartbeat only TOPS UP to the concurrency cap;
+	<!-- Every 15 minutes. The heartbeat only TOPS UP to the room there is;
 	     a converge run takes 25-60 minutes, so most ticks are a no-op skip.
 	     The interval is the rate limit, not the throughput. -->
 	<key>StartInterval</key>

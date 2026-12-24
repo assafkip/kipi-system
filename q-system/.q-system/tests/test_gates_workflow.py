@@ -79,17 +79,35 @@ def test_failing_suites_are_the_full_push_suites():
     assert "continue-on-error" not in prd
 
 
-def test_the_whole_q_system_test_tree_runs_before_the_sweep():
+def test_the_whole_q_system_test_tree_runs():
     """ASK-6811: two tests sat red on main for days under a green nightly,
     because the full suite runs only DECLARED tests and this directory is
-    scope-exempt. The whole directory runs, unfiltered, before the separation
-    sweep, whose red otherwise stops the job ahead of it."""
-    text = _text()
-    tree = _step(text, "pytest q-system/.q-system/tests/")
+    scope-exempt. The whole directory runs, unfiltered."""
+    tree = _step(_text(), "pytest q-system/.q-system/tests/")
     assert re.search(r"pytest q-system/\.q-system/tests/ -q\s*$", tree, re.M), \
         "the whole directory, no -k, no --deselect, no file list"
-    order = [b.split("\n", 1)[0].strip() for b in _steps(_jobs(_code_lines(text))["gates"])]
-    assert order.index("q-system tests, full directory") < order.index("Skeleton separation, phase 1")
+
+
+# The one step-level `if:` a check may carry, spelled exactly (ASK-7886).
+RUN_ANYWAY = "${{ !cancelled() && steps.setup.outcome == 'success' }}"
+
+
+def test_a_red_check_never_hides_the_next_one():
+    """ASK-7886: a failed step skipped every step after it, so prd-os tests did not
+    run in the 7 scheduled nights to 2026-12-23. Every check step runs unless setup
+    failed, and `setup` is the last step before the first check."""
+    gates = _jobs(_code_lines(_text()))["gates"]
+    steps = [(b.split("\n", 1)[0].strip(), b) for b in _steps(gates)]
+    names = [n for n, _ in steps]
+    f = _filer()
+    checks = [f.CAPABILITY_STEP, *f.STEP_PROBES]
+    first = min(names.index(n) for n in checks)
+    assert sorted(names[first:]) == sorted(checks), "a check the filer does not know, or setup after a check"
+    for name, block in steps:
+        ifs = [i.strip() for i in re.findall(r"(?m)^\s+if:(.*)$", block)]
+        assert ifs == ([RUN_ANYWAY] if name in checks else []), f"{name!r}: {ifs}"
+    assert re.search(r"(?m)^\s+id: setup\s*$", steps[first - 1][1]), "setup must end right before the checks"
+    assert len(re.findall(r"(?m)^\s+id: setup\s*$", gates)) == 1
 
 
 def test_no_step_reads_an_untracked_ledger():
@@ -128,7 +146,8 @@ def test_the_gates_job_cannot_be_silenced_at_job_level():
     assert "continue-on-error" not in keys, "job-level continue-on-error: red reads green"
     assert "if" not in keys, "job-level if: the job can be skipped, and skipped is not red"
     assert "continue-on-error" not in gates, "no step in the gates job may swallow a failure"
-    assert not re.search(r"(?m)^\s+if:", gates), "a step-level if: can skip a gate"
+    # Step-level `if:` is held to one exact spelling by
+    # test_a_red_check_never_hides_the_next_one.
     # #484 review: the cheapest silencers live INSIDE a run: line, not in a key.
     for pat, why in RUN_LINE_SILENCERS:
         assert not re.search(pat, gates), why

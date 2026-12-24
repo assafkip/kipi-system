@@ -1,20 +1,20 @@
 {
-  "schema_version": 1,
-  "slug": "three-patches-then-rca",
-  "reason": "Founder ruling 2026-12-22: after patches keep missing the same problem, the work stops for a root cause analysis. The enforcer is in problem_classes.py (ASK-7785).",
-  "requires": {
-    "files_present": [
-      "q-system/.q-system/scripts/problem_classes.py",
-      "q-system/.q-system/problem-classes.json",
-      "q-system/.q-system/tests/test_problem_classes.py"
-    ]
-  },
-  "edits": [
-    {
-      "file": ".claude/rules/three-patches-then-rca.md",
-      "op": "create_file",
-      "insert": "# Three patches, then a root cause analysis\n\nRule-ID: RULE-2026-12-22-CORE\nEnforced by: q-system/.q-system/tests/test_problem_classes.py, q-system/.q-system/scripts/problem_classes.py\n\nFounder, 2026-12-22, by voice: \"We also need to have a rule that if ... an issue keeps coming back and we keep doing patches, that after we do that 3 times, the work needs to stop and do a root cause analysis of what's causing these multiple patches, because we don't do patches, we fix things at the core.\" And: \"before you do the fix, you need to make sure that we didn't actually already build this fix.\"\n\n- The number is 3 (`MAX_PATCHES`): two patches missed and the problem came back, so patch 3 does not start.\n- The count is per problem, in `q-system/.q-system/problem-classes.json`. A new ticket, PR or agent does not reset it.\n- A fix counts only when the symptom printed again after the fix before it was deployed. Planned parts with no return between them are one patch.\n- What starts instead: `python3 q-system/.q-system/scripts/problem_classes.py packet <class>`, then an RCA from it. The packet asks first whether the whole fix is already built.\n- Work resumes when the RCA passes rca-lint and carries `Problem-class:` and `Whole fix:` lines.\n- A class closes when its symptom stops printing for 7 days, never on a merge.\n- Limit: work the matcher cannot place, and a class with no log line, are listed and not stopped.\n",
-      "reason": "The rule text names the code that enforces it."
-    }
+ "schema_version": 1,
+ "slug": "three-patches-then-rca",
+ "reason": "Founder ruling 2026-12-22: after patches keep missing the same problem, the work stops for a root cause analysis. The enforcer is in problem_classes.py (ASK-7785). Scoped with paths: so it loads on code and RCA work and stays off the always-on budget (ASK-7953).",
+ "requires": {
+  "files_present": [
+   "q-system/.q-system/scripts/problem_classes.py",
+   "q-system/.q-system/problem-classes.json",
+   "q-system/.q-system/tests/test_problem_classes.py"
   ]
+ },
+ "edits": [
+  {
+   "file": ".claude/rules/three-patches-then-rca.md",
+   "op": "create_file",
+   "insert": "---\ndescription: After two patches miss the same problem, patch 3 does not start; a root cause analysis of the class does.\npaths:\n  - \"**/*.py\"\n  - \"**/*.sh\"\n  - \"**/*.json\"\n  - \"q-system/output/rca/**\"\n---\n\nRule-ID: RULE-2026-12-23-SCOPE-PATCHES\nEnforced by: q-system/.q-system/tests/test_rule_path_scope.py\n\n# Three patches, then a root cause analysis\n\nRule-ID: RULE-2026-12-22-CORE\nEnforced by: q-system/.q-system/tests/test_problem_classes.py, q-system/.q-system/scripts/problem_classes.py\n\nFounder, 2026-12-22, by voice: \"We also need to have a rule that if ... an issue keeps coming back and we keep doing patches, that after we do that 3 times, the work needs to stop and do a root cause analysis of what's causing these multiple patches, because we don't do patches, we fix things at the core.\" And: \"before you do the fix, you need to make sure that we didn't actually already build this fix.\"\n\n- The number is 3 (`MAX_PATCHES`): two patches missed and the problem came back, so patch 3 does not start.\n- The count is per problem, in `q-system/.q-system/problem-classes.json`. A new ticket, PR or agent does not reset it.\n- A fix counts only when the symptom printed again after the fix before it was deployed. Planned parts with no return between them are one patch.\n- What starts instead: `python3 q-system/.q-system/scripts/problem_classes.py packet <class>`, then an RCA from it. The packet asks first whether the whole fix is already built.\n- Work resumes when the RCA passes rca-lint and carries `Problem-class:` and `Whole fix:` lines.\n- A class closes when its symptom stops printing for 7 days, never on a merge.\n- Limit: work the matcher cannot place, and a class with no log line, are listed and not stopped.\n",
+   "reason": "The rule text names the code that enforces it."
+  }
+ ]
 }
