@@ -206,8 +206,10 @@ def test_match_head_commit_on_the_head_is_allowed_and_elsewhere_denied(tmp_path)
 
 def test_the_receipt_path_is_not_starved_by_the_green_lookup(tmp_path):
     """Unprotected base + a green receipt for the head. Round 2 asked GitHub twice for the
-    protection and the head, and denied this on a spent budget."""
+    protection and the head, and denied this on a spent budget. The answer to the required checks
+    has to go: with it the merge passes as green and the receipt is never read (PR #1688)."""
     s = _green_scenario()
+    del s["api repos/{owner}/{repo}/branches/main/protection/required_status_checks"]
     s["api repos/{owner}/{repo}/branches/main/protection"] = {
         "__fail__": "gh: Branch not protected (HTTP 404)"}
     rec = tmp_path / ".prd-os" / "pr-receipts"
