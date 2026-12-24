@@ -12,8 +12,9 @@ paid a review round for that, and PR 1573 a round past its cap, with nothing new
 
 WHAT IS PROVED, all of it from git:
   1. The approved commit is an ancestor of the head.
-  2. The paths that differ are one modified order file, one added receipt, added notes of the same
-     order under .prd-os/reviews/, and the standing gate that close registers. A gate holds a command
+  2. The paths that differ are one modified order file, one added receipt, added or changed notes
+     of the same order under .prd-os/reviews/ (a second review writes over the first one's notes:
+     the close of PR 1595), and the standing gate that close registers. A gate holds a command
      that runs later, so its command must be the order's own `bypass_check`, word for word. Any other
      path is something no reviewer read.
   3. The order file differs only where the runner writes: `status: in-progress` became
@@ -110,7 +111,7 @@ def close_of(repo: str, approved: str, head: str) -> str:
     if not order:
         raise No("no order file changed")
     for status, path in others:
-        if status != "A" or not re.match(rf"^\.prd-os/reviews/{re.escape(order)}-[^/]+\.md$", path):
+        if status not in ("A", "M") or not re.match(rf"^\.prd-os/reviews/{re.escape(order)}-[^/]+\.md$", path):
             raise No(f"{path} is not part of a close")
     if len(receipts) != 1:
         raise No(f"{len(receipts)} receipts, not one")

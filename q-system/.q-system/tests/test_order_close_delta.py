@@ -151,6 +151,33 @@ def test_the_orders_own_review_note_may_come_along(at_close):
     assert carry(repo, base, approved) == "carry"
 
 
+def _close_over_a_note(repo, approved, change):
+    """The approved commit already holds a note, as after an earlier review, and the close changes it."""
+    git(repo, "checkout", "-q", "-f", "-B", "case", approved)
+    _note(repo, "probe-1-standard-r1.md")
+    git(repo, "add", "-f", ".prd-os/reviews")
+    git(repo, "commit", "-q", "-m", "an earlier review")
+    noted = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "checkout", "closed", "--", ".")
+    _amend(repo, _receipt(repo), lambda t: t.replace(approved, noted))
+    change(repo / ".prd-os/reviews/probe-1-standard-r1.md")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "close")
+    return noted, git(repo, "diff", "--name-status", noted, "HEAD", "--", ".prd-os/reviews").split("\t")[0]
+
+
+def test_a_note_that_a_later_review_wrote_over_may_come_along(at_close):
+    repo, base, approved = at_close
+    noted, moved = _close_over_a_note(repo, approved, lambda p: p.write_text("## Verdict: APPROVE, round 6\n"))
+    assert (moved, carry(repo, base, noted)) == ("M", "carry")
+
+
+def test_a_note_that_is_gone_is_read_again(at_close):
+    repo, base, approved = at_close
+    noted, moved = _close_over_a_note(repo, approved, lambda p: p.unlink())
+    assert moved == "D" and "r1.md is not part of a close" in carry(repo, base, noted)
+
+
 def test_a_second_commit_after_the_close_is_read_again(at_close):
     repo, base, approved = at_close
     _amend(repo, "README.md", lambda t: t + "later\n")
