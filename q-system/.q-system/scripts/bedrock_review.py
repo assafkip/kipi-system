@@ -28,6 +28,7 @@ literal here. Test seam: KIPI_AWS_BIN (a fake aws that records its input).
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
 import shutil
@@ -36,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -60,12 +62,15 @@ EXIT_UNREACHABLE = 75
 # exit 75 (Box.holds, run before every review; tests/test_kimi_box.py), and the chain goes on to Opus.
 # 2100 s ends before the 2400 s bound of pr-review-agent.sh: it says itself that time ran out.
 MAX_TURNS, REVIEW_SECONDS, COMMAND_SECONDS, OUTPUT_CAP = 70, 2100, 180, 14_000
+CPU_SECONDS = 900   # for each program, so one that outlives its command does not work on for ever
 BASH_TOOL = {"tools": [{"toolSpec": {
     "name": "bash", "description": "Run one bash command in the review tree; returns exit code and output.",
     "inputSchema": {"json": {"type": "object", "properties": {"command": {"type": "string"}},
                              "required": ["command"]}}}}]}
-TOOLS_NOTE = ("\n\nYour one tool is bash. It runs in {tree}, the pull request's head. $TMPDIR is "
-              "writable. There is no network and no home folder. Use it: read the code, and run a "
+# The tree is read-only: the seat after Kimi reads the same one in the same run (PR #1622 round 2).
+TOOLS_NOTE = ("\n\nYour one tool is bash. It runs in {tree}, the pull request's head, which is "
+              "read-only. Only $TMPDIR is writable; for a copy to change: mkdir $TMPDIR/copy && git "
+              "archive HEAD | tar -x -C $TMPDIR/copy. There is no network and no home folder. Use it: read the code, and run a "
               "reproducer for every blocker or major.")
 
 
@@ -127,6 +132,9 @@ def _text(out: dict) -> str:
     return "".join(b.get("text", "") for b in blocks)
 
 
+USED = {"inputTokens": 0, "outputTokens": 0}
+
+
 def _turn(req: dict, timeout: int) -> dict:
     profile, region = _bedrock()
     aws = os.environ.get("KIPI_AWS_BIN", "aws")
@@ -149,6 +157,8 @@ def _turn(req: dict, timeout: int) -> dict:
     if r.returncode != 0:
         raise RuntimeError(f"converse exited {r.returncode}: {r.stderr.strip()[:300]}")
     out = json.loads(r.stdout)
+    for k in USED:   # the only count there is: this login may not read CloudWatch (2026-12-24)
+        USED[k] += (out.get("usage") or {}).get(k) or 0
     return out
 
 
@@ -173,6 +183,7 @@ class Box:
                              capture_output=True, text=True).stdout.strip()
         reads = [self.tree, self.tmp] + ([str(Path(context_dir).resolve())] if context_dir else []) + ([git] if git else [])
         allow = " ".join(f'(subpath "{p}")' for p in reads)
+        self.mark = f"kipi.box.{uuid.uuid4().hex}"   # a name only this box may ask for: left() knows its programs by it
         self.profile = f"""(version 1)
 (allow default)
 (deny network*)
@@ -180,22 +191,48 @@ class Box:
 (allow file-read* {allow})
 (allow file-read-metadata)
 (deny file-write*)
-(allow file-write* (subpath "{self.tree}") (subpath "{self.tmp}") (subpath "/dev"))
-{f'(deny file-write* (subpath "{self.tree}/.claude") (subpath "{self.tree}/.git"))' if build else ""}
+(allow file-write* (subpath "{self.tmp}") (literal "/dev/null") (literal "/dev/zero")
+  (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/dtracehelper") (subpath "/dev/fd"))
+(deny file-write-flags)
+(deny file-read-data (regex #"^/dev/(tty|pty|cu)"))
+{f'(allow file-write* (subpath "{self.tree}")) (deny file-write* (subpath "{self.tree}/.claude") (subpath "{self.tree}/.git"))' if build else ""}
 (deny mach-lookup)
-(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")
+(allow mach-lookup (global-name "{self.mark}") (global-name "com.apple.system.opendirectoryd.libinfo")
   (global-name "com.apple.system.notification_center") (global-name "com.apple.system.logger"))
 (deny signal)
 (allow signal (target same-sandbox))
-(deny process-exec (literal "/usr/bin/pkill") (literal "/usr/bin/killall"))
+(deny ipc-sysv*)
+(deny ipc-posix-shm-write*)
+(deny process-exec (literal "/usr/bin/pkill") (literal "/usr/bin/killall") (literal "/usr/bin/crontab")
+  (literal "/usr/bin/at") (literal "/usr/bin/batch") (literal "/bin/launchctl") (literal "/usr/bin/open"))
 """
         self.env = {"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": self.tmp, "TMPDIR": self.tmp,
-                    "LANG": "en_US.UTF-8", "KIPI_LINEAR_API_URL": "http://127.0.0.1:9/",
+                    "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "KIPI_LINEAR_API_URL": "http://127.0.0.1:9/",
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def left(self) -> list[int]:
+        """The programs of this box that still run. One that calls setsid leaves its command's
+        group, so killpg misses it (measured 2026-12-24). It is counted and named, not stopped:
+        it can write nowhere the next reader looks, and CPU_SECONDS ends its work. The question to
+        the kernel is about the mark: allowed this name and refused another one is this box."""
+        ask = ctypes.CDLL("/usr/lib/libsandbox.1.dylib").sandbox_check
+        ask.argtypes, ask.restype = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int], ctypes.c_int
+
+        def refused(pid, name):   # 2: a global name; 0x40000000: no line in the system log
+            return ask(pid, b"mach-lookup", 2 | 0x40000000, ctypes.c_char_p(name.encode()))
+        pids = subprocess.run(["/bin/ps", "-axo", "pid="], capture_output=True, text=True).stdout.split()
+        return [p for p in map(int, pids) if refused(p, self.mark) == 0 and refused(p, self.mark + ".no") == 1]
+
+    def remove(self) -> None:
+        """The folder goes, also when a command closed a folder in it. chmod -R follows no link."""
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        if os.path.exists(self.tmp):
+            subprocess.run(["/bin/chmod", "-R", "u+rwx", self.tmp], capture_output=True)
+            shutil.rmtree(self.tmp, ignore_errors=True)
 
     def run(self, cmd: str, seconds: int = COMMAND_SECONDS) -> tuple[int, str]:
         p = subprocess.Popen([os.environ.get("KIPI_SANDBOX_BIN", "/usr/bin/sandbox-exec"), "-p" + self.profile,
-                              "/bin/bash", "-c", cmd], cwd=self.tree, env=self.env, stdin=subprocess.DEVNULL,
+                              "/bin/bash", "-c", f"ulimit -c 0 -t {CPU_SECONDS}\n{cmd}"], cwd=self.tree, env=self.env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                              start_new_session=True)
         try:
@@ -227,6 +264,10 @@ class Box:
         # Measured 2026-12-23: a box without the signal rule stopped another process of the Mac.
         if self.run(f"kill -0 {os.getpid()}", 20)[0] == 0:
             return "other processes can be signalled"
+        try:
+            self.left()
+        except (OSError, AttributeError) as exc:
+            return f"its programs cannot be counted: {exc}"
         return "" if self.run('echo x > "$TMPDIR/probe" && ls . > /dev/null', 20)[0] == 0 else "its own folder is closed"
 
 
@@ -291,20 +332,24 @@ def main(argv=None) -> int:
         if a.tree:
             # A stop from outside must still reach the finally below, or the folder stays (PR #1622).
             signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-            tmp = tempfile.mkdtemp(prefix="kimi-box.")
+            box = Box(a.tree, a.context_dir, tempfile.mkdtemp(prefix="kimi-box."), a.verb == "build")
             try:
                 build = a.verb == "build"
-                box = Box(a.tree, a.context_dir, tmp, build)
                 wrong = box.holds()
                 if wrong:
                     raise RuntimeError(f"no tools, so no {a.verb} of code: {wrong}")
                 prompt = Path(a.prompt_file).read_text(errors="replace")
                 answer, ran = (review_with_tools(a.model, prompt, box, BUILD_SECONDS, BUILD_NOTE, BUILD_TURNS) if build
                                else review_with_tools(a.model, prompt, box))
+                left = box.left()
+                if left and build:   # it can still write in the tree, so this build is not finished
+                    raise RuntimeError(f"programs of the build still run: {left}")
+                if left:
+                    print(f"bedrock_review: still running after the review, with nowhere to write: {left}", file=sys.stderr)
             finally:
-                shutil.rmtree(tmp, ignore_errors=True)
+                box.remove()
             if answer.strip():
-                print(f"bedrock_review: {a.model} ran {ran} commands\n")   # for the person who reads the review
+                print(f"bedrock_review: {a.model} ran {ran} commands, {USED['inputTokens']} tokens in, {USED['outputTokens']} out\n")   # for the person who reads the review
                 print(answer)
                 return 0
             raise RuntimeError(f"no text after {ran} commands")

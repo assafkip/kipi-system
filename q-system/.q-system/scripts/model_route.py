@@ -321,7 +321,15 @@ def built_by(model: str, root: str) -> bool:
     """Did this model build a commit of the change? linear-worker.sh writes the builder's name
     first in the subject ("Kimi build edits, ..."). A reader never reviews its own work."""
     name = next((n for n in ("kimi", "ergo") if n in model.lower()), "")
-    r = subprocess.run(["git", "-C", root, "log", "--format=%s", "origin/main..HEAD"],
+    # Seven fleet repos are on master, not main (PR #1622 round 2). With no default branch to
+    # ask, the last 50 commits: that can refuse Kimi once too often, never let it in wrongly.
+    span = ["-50", "HEAD"]
+    for ref in ("origin/main", "origin/HEAD", "origin/master"):
+        if subprocess.run(["git", "-C", root, "rev-parse", "-q", "--verify", f"refs/remotes/{ref}^{{commit}}"],
+                          capture_output=True).returncode == 0:
+            span = [f"refs/remotes/{ref}..HEAD"]
+            break
+    r = subprocess.run(["git", "-C", root, "log", "--format=%s", *span, "--"],
                        capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(f"cannot read who built the change: {r.stderr.strip()[:120]}")

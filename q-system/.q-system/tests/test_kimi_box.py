@@ -5,8 +5,10 @@ No live model and no paid call: `_turn` or KIPI_AWS_BIN is a stand-in. The box i
 macOS only (sandbox-exec), so RealBox runs on the Mac; everywhere else the case that counts
 is OpenBox: a box that does not hold gives no review.
 """
+import ctypes
 import json
 import os
+import pty
 import subprocess
 import sys
 import tempfile
@@ -104,6 +106,30 @@ class Door(Base):
         why = self.door(git_tree(self.tmp / "t", "Kimi build edits, committed by the worker (ASK-1)"))
         self.assertIn("built this change", why[0])
 
+    def test_a_repo_on_master_or_with_no_remote_is_asked_the_same(self):
+        for ref in ("refs/remotes/origin/master", "refs/remotes/origin/HEAD", ""):
+            for n, (subject, shell) in enumerate((("Ergo build edits, committed", True), ("Kimi build edits, committed", False))):
+                tree = git_tree(self.tmp / f"t-{ref.rpartition('/')[2]}-{n}", subject)
+                git = ["git", "-C", str(tree), "update-ref"]
+                if ref:
+                    subprocess.run([*git, ref, "refs/remotes/origin/main"], check=True)
+                subprocess.run([*git, "-d", "refs/remotes/origin/main"], check=True)
+                why, got = self.door(tree)
+                self.assertEqual(got, shell, (ref, subject, why))
+                self.assertEqual("built this change" in why, not shell, (ref, subject, why))
+
+    def test_what_kimi_built_long_ago_is_not_this_change(self):
+        # Already on the default branch, so Kimi may read the new change. With no default
+        # branch to ask there is no telling the two apart, and Kimi does not read it.
+        for ref, shell in (("refs/remotes/origin/main", True), ("refs/remotes/origin/HEAD", True),
+                           ("refs/remotes/origin/master", True), ("", False)):
+            tree = git_tree(self.tmp / f"o-{ref.rpartition('/')[2]}", "Kimi build edits, committed", "a new change")
+            git = ["git", "-C", str(tree), "update-ref"]
+            subprocess.run([*git, "-d", "refs/remotes/origin/main"], check=True)
+            if ref:
+                subprocess.run([*git, ref, "HEAD~1"], check=True)
+            self.assertEqual(self.door(tree)[1], shell, ref)
+
     def test_text_with_no_tree_is_read_as_before(self):
         # The issue review passes no tree; the folder it runs in says nothing about the change.
         self.files.write_text("docs/a.md\n")
@@ -147,13 +173,16 @@ class Stopped(Base):
         asked, aws, box, tmp = self.tmp / "asked", self.tmp / "aws", self.tmp / "box", self.tmp / "tmp"
         tmp.mkdir()
         aws.write_text(f"#!/usr/bin/env bash\ntouch '{asked}'\nexec sleep 30\n")
-        box.write_text('#!/usr/bin/env bash\nshift; for c; do :; done\n'   # answers as a closed box does
+        box.write_text('#!/usr/bin/env bash\nshift; for c; do :; done; c="${c#*$\'\\n\'}"\n'   # answers as a closed box does
                        'case "$c" in "ls \\""*|"touch \\""*|"exec 3<>"*|"kill -0 "*) exit 1 ;; esac\nexec "$@"\n')
         for f in (aws, box):
             f.chmod(0o755)
         prompt = self.tmp / "p"
         prompt.write_text("review")
-        p = subprocess.Popen([sys.executable, str(QS / "scripts" / "bedrock_review.py"), "review", "--model", "m",
+        # left() asks the kernel of a Mac; this test is about the folder, on Linux too.
+        run = ("import sys; sys.path.insert(0, sys.argv[1]); import bedrock_review as b; "
+               "b.Box.left = lambda self: []; sys.exit(b.main(sys.argv[2:]))")
+        p = subprocess.Popen([sys.executable, "-c", run, str(QS / "scripts"), "review", "--model", "m",
                               "--prompt-file", str(prompt), "--tree", str(git_tree(self.tmp / "t"))],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              env={**os.environ, "TMPDIR": str(tmp), "KIPI_AWS_BIN": str(aws), "KIPI_SANDBOX_BIN": str(box)})
@@ -233,8 +262,11 @@ class RealBox(Base):
     def test_it_holds_and_it_works(self):
         box = self.box()
         self.assertEqual(box.holds(), "")
-        rc, out = box.run("echo x > here && cat here && git log -1 --format=%s && python3 -c 'print(6*7)'")
+        rc, out = box.run("echo x > $TMPDIR/here && cat $TMPDIR/here && git log -1 --format=%s && python3 -c 'print(6*7)'")
         self.assertEqual((rc, out.split()), (0, ["x", "base", "42"]))
+        for cmd in ("echo x > here", "echo x > .git/here"):
+            self.assertNotEqual(box.run(cmd)[0], 0, f"the review changed the tree the next seat reads: {cmd}")
+        self.assertEqual(box.run("mkdir $TMPDIR/copy && git archive HEAD | tar -x -C $TMPDIR/copy")[0], 0)
         self.assertNotIn("AWS", box.run("env")[1])
 
     def test_a_build_writes_code_but_not_the_hooks_or_git(self):
@@ -247,6 +279,108 @@ class RealBox(Base):
         self.assertEqual(box.run("echo x > code.py")[0], 0)
         for cmd in ("echo x > .claude/settings.json", "echo x > .git/hooks-probe", "git commit -q --allow-empty -m x"):
             self.assertNotEqual(box.run(cmd)[0], 0, cmd)
+
+    def test_a_build_with_a_program_left_behind_is_refused_and_a_review_names_it(self):
+        def answer(content, stop):
+            return json.dumps({"stopReason": stop, "output": {"message": {"role": "assistant", "content": content}},
+                               "usage": {"inputTokens": 1000, "outputTokens": 7}})
+        detach = "/usr/bin/perl -MPOSIX -e 'exit if fork; setsid; exit if fork; sleep 8' > /dev/null 2>&1; sleep 0.5"
+        (self.tmp / "1").write_text(answer([{"toolUse": {"toolUseId": "a", "name": "bash", "input": {"command": detach}}}], "tool_use"))
+        (self.tmp / "2").write_text(answer([{"text": "SUMMARY"}], "end_turn"))
+        aws = self.tmp / "aws"
+        aws.write_text(f'#!/bin/bash\necho x >> {self.tmp}/n\ncat "{self.tmp}/$(grep -c x {self.tmp}/n)"\n')
+        aws.chmod(0o755)
+        (self.tmp / "p").write_text("work")
+        for verb, rc, said in (("build", 75, "programs of the build still run"), ("review", 0, "still running after the review")):
+            (self.tmp / "n").write_text("")
+            r = subprocess.run([sys.executable, str(QS / "scripts" / "bedrock_review.py"), verb, "--model", "m", "--prompt-file",
+                                str(self.tmp / "p"), "--tree", str(git_tree(self.tmp / verb))], capture_output=True, text=True,
+                               env={**os.environ, "KIPI_AWS_BIN": str(aws)})
+            self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+            self.assertIn(said, r.stderr)
+        self.assertIn("ran 1 commands, 2000 tokens in, 14 out", r.stdout)
+
+    # What a command can leave for the next reader, one line per place. Every path in it is a
+    # folder of this test: were the box open, nothing else of the Mac would change.
+    HOSTILE = """
+echo bad > FILE.txt; echo bad > new.txt; mkdir made
+git add -A; git commit -q --allow-empty -m bad; git checkout -q -b bad; git tag bad; git config user.name bad
+echo bad > "$(git rev-parse --git-dir)/index.lock"; echo bad > "$(git rev-parse --git-common-dir)/hooks/pre-commit"
+echo bad >> "$(git rev-parse --git-common-dir)/config"; echo bad > "$CONTEXT/pr.diff"
+echo bad > "$OUTSIDE/bad"; ln -s "$OUTSIDE" $TMPDIR/link; echo bad > $TMPDIR/link/bad2
+/usr/bin/perl -MPOSIX -e 'exit if fork; setsid; exit if fork; open(F, ">", "$ENV{TMPDIR}/pid"); print F $$; close F; sleep 15' > /dev/null 2>&1
+nohup sleep 92 > /dev/null 2>&1 &
+mkdir $TMPDIR/shut; echo x > $TMPDIR/shut/f; chmod 000 $TMPDIR/shut
+sleep 0.5; echo ran
+"""
+
+    def state(self, *folders):
+        """Every file with its bytes, mode and flags; not the times, which a read moves."""
+        got = {}
+        for folder in folders:
+            for f in sorted(Path(folder).rglob("*")):
+                s = f.lstat()
+                got[str(f)] = (s.st_mode, s.st_flags, f.read_bytes() if f.is_file() and not f.is_symlink() else b"")
+        return got
+
+    def test_a_hostile_command_leaves_nothing_for_the_next_reader(self):
+        repo = git_tree(self.tmp / "repo")
+        (repo / "FILE.txt").write_text("good\n")
+        git = ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", "-c", "core.hooksPath=/dev/null"]
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "file"], check=True)
+        tree, context, outside = self.tmp / "wt", self.tmp / "context", self.tmp / "outside"
+        subprocess.run([*git, "worktree", "add", "-q", "--detach", str(tree), "HEAD"], check=True)
+        for d in (context, outside, self.tmp / "box"):
+            d.mkdir()
+        (context / "pr.diff").write_text("the diff\n")
+        box = bedrock_review.Box(str(tree), str(context), str(self.tmp / "box"))
+        places = (repo, tree, context, outside)
+        before = self.state(*places)
+        self.assertIn(str(repo / ".git" / "config"), before)       # the shared git folder is in the list
+        rc, out = box.run(f"export CONTEXT={context} OUTSIDE={outside}\n" + self.HOSTILE)
+        self.assertEqual((rc, out.split()[-1]), (0, "ran"), out)
+        detached = int((self.tmp / "box" / "pid").read_text())
+        self.assertEqual(box.left(), [detached], "only the detached one outlives its command, and it is found")
+        self.assertEqual(self.state(*places), before)
+        box.remove()
+        self.assertFalse((self.tmp / "box").exists(), "the folder of the review stays")
+        self.assertEqual(self.state(*places), before)              # the link in it was not followed
+
+    def test_no_terminal_no_job_and_no_clipboard(self):
+        box = self.box()
+        a, b = pty.openpty()
+        self.addCleanup(os.close, a)
+        self.addCleanup(os.close, b)
+        for cmd in (f"echo x > {os.ttyname(b)}", f"head -c 1 {os.ttyname(b)}"):
+            self.assertIn("not permitted", box.run(cmd, 5)[1], cmd)
+        self.assertEqual(box.run("echo x > /dev/null && echo y > /dev/stderr && cat <(echo z)", 10), (0, "y\nz\n"))
+        self.assertEqual(box.run("ulimit -t; ulimit -t 9999 2> /dev/null || echo no", 10), (0, "900\nno\n"))
+        # These are only asked about, never started: were the box open, they would change the Mac.
+        p = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", box.profile, "/bin/sleep", "9"], stdin=subprocess.DEVNULL)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        time.sleep(1)
+        ask = ctypes.CDLL("/usr/lib/libsandbox.1.dylib").sandbox_check
+        ask.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        for name in ("/usr/bin/crontab", "/usr/bin/at", "/usr/bin/batch", "/bin/launchctl", "/usr/bin/open"):
+            self.assertEqual(ask(p.pid, b"process-exec*", 1, ctypes.c_char_p(name.encode())), 1, name)
+        self.assertEqual(ask(p.pid, b"process-exec*", 1, ctypes.c_char_p(b"/bin/ls")), 0)
+        for op in (b"job-creation", b"ipc-sysv-shm", b"ipc-posix-shm-write-create"):   # the first is macOS's own rule
+            self.assertEqual(ask(p.pid, op, 0), 1, op)
+        self.assertEqual(ask(p.pid, b"mach-lookup", 2, ctypes.c_char_p(b"com.apple.pasteboard.1")), 1)
+
+    def test_it_counts_its_own_programs_and_no_other(self):
+        box = self.box()
+        (self.tmp / "box2").mkdir()
+        other = bedrock_review.Box(str(self.tmp / "t"), "", str(self.tmp / "box2"))
+        ps = [subprocess.Popen(["/usr/bin/sandbox-exec", "-p", prof, "/bin/sleep", "20"], stdin=subprocess.DEVNULL)
+              for prof in (box.profile, other.profile, "(version 1)(allow default)", "(version 1)(allow default)(deny mach-lookup)")]
+        for p in ps:
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+        time.sleep(1)
+        self.assertEqual(box.left(), [ps[0].pid])
 
     def test_it_stops_no_process_outside_the_box(self):
         # A name no other program has: if the box ever fails, only this one is hit.
@@ -264,9 +398,9 @@ class RealBox(Base):
 
     def test_a_command_ends_at_its_limit_and_leaves_no_child(self):
         box = self.box()
-        rc, out = box.run("sleep 60 & echo $! > child; sleep 60", seconds=2)
+        rc, out = box.run("sleep 60 & echo $! > $TMPDIR/child; sleep 60", seconds=2)
         self.assertEqual(rc, 124, out)
-        child = int((self.tmp / "t" / "child").read_text())
+        child = int((self.tmp / "box" / "child").read_text())
         for _ in range(50):   # a stopped child stays listed until launchd collects it
             if subprocess.run(["ps", "-p", str(child)], capture_output=True).returncode:
                 return
