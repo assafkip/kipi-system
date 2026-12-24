@@ -201,9 +201,9 @@ git -C "$T" push -q origin HEAD:refs/pull/1/head
 git clone -q --no-local "$W/origin-cexact.git" "$W/sweep"
 git -C "$W/sweep" config "url.$W/origin-.insteadOf" "https://github.com/assafkip/"
 git -C "$W/sweep" remote set-url origin https://github.com/assafkip/cexact.git
-sweep() {  # sweep -> the state posted on the recorded head
+sweep() {  # sweep -> the state posted on the recorded head; started in the skeleton, as cap-ladder.py is
   : > "$T/gh.log"
-  ( cd "$W/sweep" && env FX="$T" CI="$GREEN" CARRY="kipi-sync/main false main" HOME="$W/home-cexact" \
+  ( cd "$W/skel" && env FX="$T" CI="$GREEN" CARRY="kipi-sync/main false main" HOME="$W/home-cexact" \
       KIPI_STATE_DIR="$W/state-cexact" KIPI_NOTIFY=/usr/bin/true \
       bash "$AGENT" 1 --issue ASK-1 --post --gate-only --repo "$W/sweep" ) > "$W/sweep.out" 2>&1
   grep -o "statuses/$(git -C "$T" rev-parse HEAD).*state=[a-z]*" "$T/gh.log" | grep -o '[a-z]*$' | tail -1
