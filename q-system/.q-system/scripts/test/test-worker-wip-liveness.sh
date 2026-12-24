@@ -127,9 +127,9 @@ for n in (1301, 1302, 1304, 1305, 1306, 1307, 1309):
     BOARD["ASK-%d" % n] = TICKETS[-1]
     ATTACH["uuid-ASK-%d" % n] = [pr("sana/ask-%d" % n, n)]
 # L19 (ASK-3866): a Done ticket never takes an open PR that holds work with it.
-for n in (3912, 4570, 4626, 4630, 4631):
-    TICKETS.append(issue("ASK-%d" % n, "completed", MONTH))
-    BOARD["ASK-%d" % n] = TICKETS[-1]
+for ident in ("ASK-7217", "ASK-7854", "ASK-6861", "ASK-4630", "ASK-4631"):
+    TICKETS.append(issue(ident, "completed", MONTH))
+    BOARD[ident] = TICKETS[-1]
 TICKETS.append(issue("ASK-4627", "canceled", MONTH))
 BOARD["ASK-4627"] = TICKETS[-1]
 
@@ -862,13 +862,28 @@ make_open_work_head 1626 "l19-1626.txt"
 make_open_work_head 1627 "l19-1627.txt"   # its ticket is Canceled
 printf '%040d\n' 1630 > "$GHDIR/head-1630"  # no such object and no refs/pull/1630/head
 : > "$GHDIR/head-1631"                    # gh answers with an empty head
-prs "$WORK/l19-work.prs" "912:sana/ask-3912:2026-12-24T08:47:20Z" \
-  "1570:sana/ask-4570:2026-12-24T08:49:39Z" "1626:sana/ask-4626:2026-12-24T08:51:47Z"
+prs "$WORK/l19-work.prs" "912:sana/ask-7217-shared-lessons:2026-12-24T08:47:20Z" \
+  "1570:sana/ask-7854-seal:2026-12-24T08:49:39Z" "1626:sana/ask-6861-old-names:2026-12-24T08:51:47Z"
+prs "$WORK/l19-two.prs" "912:sana/ask-7217-shared-lessons:2026-12-24T08:47:20Z" \
+  "1570:sana/ask-7217-shared-lessons-second:2026-12-24T08:49:39Z"
 prs "$WORK/l19-landed.prs" "584:sana/ask-3574:2026-12-24T09:00:00Z"
 prs "$WORK/l19-canceled.prs" "1627:sana/ask-4627:2026-12-24T09:01:00Z"
 prs "$WORK/l19-unreadable.prs" "1630:sana/ask-4630:2026-12-24T09:02:00Z"
 prs "$WORK/l19-empty.prs" "1631:sana/ask-4631:2026-12-24T09:03:00Z"
 L19ST="$WORK/state-l19"; fresh_state "$L19ST"
+cat > "$WORK/l19-fake-sync.py" <<'PYFAKE'
+import os
+import sys
+
+if __name__ == "__main__":
+    log = os.environ.get("L19_SYNC_LOG")
+    if log:
+        with open(log, "a") as fh:
+            fh.write(" ".join(sys.argv[1:]) + "\n")
+    if len(sys.argv) > 1 and sys.argv[1] == "back-in-progress":
+        print("ASK-7217: looked at after it was put back, so Done holds and PR #912 may close")
+        raise SystemExit(int(os.environ.get("L19_SYNC_RC", "0")))
+PYFAKE
 l19_work_case() {  # <worker> <tag>
   local w="$1" tag="$2" out rel
   out="$WORK/$tag-work.out"; WIP_STATE="$L19ST" run_worker "$w" "$WORK/l19-work.prs" "$out" --limit 12
@@ -906,12 +921,46 @@ l19_apply_case() {  # <worker> <tag>
   out="$WORK/$tag-apply.out"; : > "$FIXLOG"
   WIP_STATE="$L19ST" run_worker "$w" "$WORK/l19-work.prs" "$out" --release-only --apply --limit 12
   grep -q '^pr close ' "$GHDIR/calls.log" && echo "apply: gh pr close was called"
-  grep -q 'Back to In Progress: PR #912 is still open' "$FIXLOG" \
+  grep -q 'Back to In Progress: PR #912 still open' "$FIXLOG" \
     || echo "apply: the fake Linear saw no back-in-progress comment"
-  grep 'uuid-ASK-3912' "$FIXLOG" | grep -q 'issueUpdate' \
+  grep 'uuid-ASK-7217' "$FIXLOG" | grep -q 'issueUpdate' \
     || echo "apply: the fake Linear saw no back-in-progress state write"
-  grep -q 'release PR #912 (work-left): it stays open; ASK-3912: back to In Progress' "$out" \
+  grep -q 'release PR #912 (work-left): it stays open; ASK-7217: back to In Progress' "$out" \
     || echo "apply: the work-left release line is missing"
+}
+l19_two_case() {  # <worker> <tag>
+  local w="$1" tag="$2" out n
+  out="$WORK/$tag-two.out"; : > "$FIXLOG"
+  WIP_STATE="$L19ST" run_worker "$w" "$WORK/l19-two.prs" "$out" --release-only --apply --limit 12
+  n="$(grep 'commentCreate' "$FIXLOG" | grep -c 'uuid-ASK-7217')"
+  [ "$n" = "1" ] || echo "two PRs: one back-in-progress comment, got $n"
+  grep -q 'PR #912, #1570 still open' "$FIXLOG" \
+    || echo "two PRs: the comment does not name both"
+  grep -q '^pr close ' "$GHDIR/calls.log" && echo "two PRs: apply closed a PR"
+}
+l19_look_case() {  # <worker> <tag>
+  local w="$1" tag="$2" out
+  out="$WORK/$tag-look.out"
+  cp "$w" "$MUT/linear-worker-look.sh"
+  python3 - "$MUT/linear-worker-look.sh" "$WORK/l19-fake-sync.py" <<'PYLOOK'
+import sys
+p, fake = sys.argv[1], sys.argv[2]
+s = open(p).read()
+old = 'SYNC="$SCRIPT_DIR/linear-sync.py"'
+assert s.count(old) == 1, "SYNC anchor"
+open(p, "w").write(s.replace(old, 'SYNC="%s"' % fake))
+PYLOOK
+  : > "$WORK/l19-sync.log"
+  L19_SYNC_LOG="$WORK/l19-sync.log" L19_SYNC_RC=12 WIP_STATE="$L19ST" \
+    run_worker "$MUT/linear-worker-look.sh" "$WORK/l19-two.prs" "$out" --release-only --apply --limit 12
+  grep -q '^pr close 912 ' "$GHDIR/calls.log" \
+    || echo "look: the oldest PR was not closed"
+  grep -q '^pr close 1570 ' "$GHDIR/calls.log" \
+    && echo "look: the second PR was closed in the same pass"
+  [ "$(grep -c '^back-in-progress ASK-7217 --pr 912 --pr 1570 --agent ' "$WORK/l19-sync.log")" = "1" ] \
+    || echo "look: back-in-progress did not get both PR numbers exactly once"
+  grep -q 'release PR #912 (ticket-closed): closed' "$out" \
+    || echo "look: the close was not released as ticket-closed"
 }
 l19_checks() {  # l19_checks <worker> <tag>: prints every broken expectation, nothing when green
   l19_work_case "$@"
@@ -920,6 +969,8 @@ l19_checks() {  # l19_checks <worker> <tag>: prints every broken expectation, no
   l19_unreadable_case "$@"
   l19_empty_case "$@"
   l19_apply_case "$@"
+  l19_two_case "$@"
+  l19_look_case "$@"
 }
 L19_PROBLEMS="$(l19_checks "$WORKER" l19)"
 [ -z "$L19_PROBLEMS" ] \
@@ -948,6 +999,14 @@ l19_mutant l19_unreadable_case "an unreadable head reads as nothing new" \
   'git -C "$TARGET_REPO" fetch --quiet origin "refs/pull/$pr/head" </dev/null 2>/dev/null || return 1'
 l19_mutant l19_work_case "reopen-ticket is not taken by the one-action choice" \
   'close-comment|reopen-ticket)' 'close-comment)'
+l19_mutant l19_work_case "lane branches are skipped again" \
+  '            if wip_open_work "$w_pr"; then' \
+  '            if [ "$w_issue" != "-" ] && wip_open_work "$w_pr"; then'
+l19_mutant l19_look_case "the look exit code is ignored" \
+  '  if [ "$rc" -eq 12 ]; then' '  if false; then'
+l19_mutant l19_look_case "only the first PR number is passed" \
+  '        wip_ticket_back "$r_pr" "$r_ticket" "$r_kind" "$r_branch" "$r_why" "${r_prs[@]}"' \
+  '        wip_ticket_back "$r_pr" "$r_ticket" "$r_kind" "$r_branch" "$r_why" "$r_pr"'
 restore
 
 # ============================================================================

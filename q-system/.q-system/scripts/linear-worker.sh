@@ -3389,21 +3389,30 @@ wip_open_work() {
   return 0
 }
 
-wip_ticket_back() {  # wip_ticket_back <pr> <ticket> <kind> <branch> <why>
-  local pr="$1" ticket="$2" kind="$3" branch="$4" why="$5" out rc line
+wip_ticket_back() {  # wip_ticket_back <pr> <ticket> <kind> <branch> <why> [pr ...]
+  local pr="$1" ticket="$2" kind="$3" branch="$4" why="$5" out rc line p
+  shift 5
+  local -a prs=("$@")
+  [ "${#prs[@]}" -gt 0 ] || prs=("$pr")
   # A DRY RUN STAYS DRY: kipi-dispatch.sh greps "[dry] would release PR #<n>"
   # to run the apply pass. The work-left exit reopens the ticket, not the PR.
   if [ "$APPLY" != "1" ]; then
     say "[dry] would release PR #$pr (work-left): it stays open, $ticket goes back to In Progress"
     return 0
   fi
-  if out="$(python3 "$SYNC" back-in-progress "$ticket" --pr "$pr" --agent "$AGENT" 2>&1 </dev/null)"; then
-    line="$(printf '%s\n' "$out" | tail -n 1)"
+  local -a pr_args=()
+  for p in "${prs[@]}"; do pr_args+=(--pr "$p"); done
+  out="$(python3 "$SYNC" back-in-progress "$ticket" "${pr_args[@]}" --agent "$AGENT" 2>&1 </dev/null)"; rc=$?
+  line="$(printf '%s\n' "$out" | tail -n 1)"
+  if [ "$rc" -eq 0 ]; then
     say "release PR #$pr (work-left): it stays open; $line"
     return 0
   fi
-  rc=$?
-  line="$(printf '%s\n' "$out" | tail -n 1)"
+  if [ "$rc" -eq 12 ]; then
+    wip_release "$pr" "$ticket" "ticket-closed" "$branch" \
+      "its ticket is Done, and a run after it was put back found nothing to change"
+    return $?
+  fi
   say "WARN: release PR #$pr (work-left): it stays open; $ticket: $line; the next pass tries again"
   return 1
 }
@@ -3475,7 +3484,7 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
     done <<<"$WIP_ROWS"
     WIP_EXITS="$(wip_exit_rows)"
     [ -n "$WIP_EXITS" ] || say "WARN: no exit table at $WIP_EXITS_FILE (wip_release.kinds), so no PR is closed this run"
-    WIP_PICKED=0; WIP_PASSED=""; WIP_REL=""
+    WIP_PICKED=0; WIP_PASSED=""; WIP_REL=""; WIP_WORK_LEFT=""
     while IFS=$'\t' read -r _wk w_pr w_issue w_state w_branch w_kind w_ticket _w_created w_hold w_live; do
       [ "$_wk" = "pr" ] || continue
       # LIVE FIRST, BEFORE ANY KIND (ASK-4111). A PR whose ticket has live
@@ -3488,16 +3497,16 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
         w_why="$w_kind|$w_hold"
         # AN APPROVED PR IS NOT CLOSED UNDER A COMPLETED TICKET (ASK-3866, ASK-7814):
         # it is about to merge, or a merge from main moves it. A canceled ticket is a
-        # deliberate stop, so its PR still closes. A completed ticket's own PR with
-        # work main does not have is not closed either: the ticket goes back to In
-        # Progress. The lane path sends the same ticket-closed kind, but its branch
-        # is not one this worker can rework, so it keeps today's close.
+        # deliberate stop, so its PR still closes. A completed ticket's PR with work
+        # main does not have is not closed either: the ticket goes back to In
+        # Progress. That holds for a lane branch too: the branch names the ticket,
+        # and the worker need not be able to rework it to put the ticket back.
         if [ "$w_kind:$w_state" = "ticket-closed:completed" ]; then
           w_prior_why="$w_why"
           w_ap=""
           w_ap="$(approved_head_why "$w_pr" || approved_conflict_why "$w_pr")" && w_why="$w_ap"
           if [ -z "${w_ap:-}" ]; then
-            if [ "$w_issue" != "-" ] && wip_open_work "$w_pr"; then
+            if wip_open_work "$w_pr"; then
               w_why="work-left|its ticket is Done, and the PR is open with work main does not have"
             else
               w_why="$w_prior_why"
@@ -3526,6 +3535,9 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
       fi
       if [ -n "$w_why" ]; then
         w_kind="${w_why%%|*}"
+        if [ "$w_kind" = "work-left" ] && [ "$w_ticket" != "-" ]; then
+          WIP_WORK_LEFT="${WIP_WORK_LEFT}${WIP_WORK_LEFT:+$'\n'}${w_ticket}"$'\t'"${w_pr}"
+        fi
         WIP_PASSED="${WIP_PASSED:+$WIP_PASSED; }$w_label: ${w_why#*|}"
         w_exit="$(printf '%s\n' "$WIP_EXITS" | awk -F'\t' -v kind="$w_kind" '$1 == kind { print $2; exit }')"
         if [ -z "$WIP_REL" ]; then
@@ -3552,7 +3564,12 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
       IFS=$'\t' read -r r_pr r_ticket r_kind r_branch r_why <<<"$WIP_REL"
       r_exit="$(printf '%s\n' "$WIP_EXITS" | awk -F'\t' -v kind="$r_kind" '$1 == kind { print $2; exit }')"
       if [ "$r_exit" = "reopen-ticket" ]; then
-        wip_ticket_back "$r_pr" "$r_ticket" "$r_kind" "$r_branch" "$r_why"
+        r_prs=()
+        while IFS= read -r r_pr_num; do
+          [ -n "$r_pr_num" ] && r_prs+=("$r_pr_num")
+        done < <(printf '%s\n' "$WIP_WORK_LEFT" | awk -F'\t' -v t="$r_ticket" '$1 == t { print $2 }')
+        [ "${#r_prs[@]}" -gt 0 ] || r_prs=("$r_pr")
+        wip_ticket_back "$r_pr" "$r_ticket" "$r_kind" "$r_branch" "$r_why" "${r_prs[@]}"
       else
         wip_release "$r_pr" "$r_ticket" "$r_kind" "$r_branch" "$r_why"
       fi
