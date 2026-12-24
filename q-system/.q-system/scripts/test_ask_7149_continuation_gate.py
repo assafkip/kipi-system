@@ -10,6 +10,7 @@ Run: python3 test_ask_7149_continuation_gate.py [--mutants]
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -19,12 +20,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 HOOK = HERE.parents[2] / "plugins" / "kipi-core" / "hooks" / "background-job-stop-gate.py"
-FILES = (HOOK.name, Path(__file__).name)
+CHILD_ENV = "ASK7149_CONTINUATION_MUTANT_CHILD"
 
 BLOCKING = (
     "The edit is done. Next I'll run the check.",
     "Continuing with the next batch.",
     "Continuing work on the next batch.",
+    "Continuing the refactor is not done.",
+    "Continuing the refactor would not be premature.",
+    "Continuing the refactor because the old code is unnecessary.",
     "I'm continuing the refactor.",
     "I'll be continuing with the next batch.",
     "Starting the migration now.",
@@ -34,6 +38,13 @@ NONBLOCKING = (
     "Done. Which ticket should I take next?",
     "Done. No continuing work is needed.",
     "The continuing education note is filed.",
+    "Continuing the refactor is unnecessary; the requested fix is complete.",
+    "Continuing the refactor would be premature.",
+    "Continuing the migration is not required.",
+    "Continuing this is pointless.",
+    "Continuing the refactor is not necessary.",
+    "Continuing the refactor is not really necessary.",
+    "Continuing with the next batch is unnecessary.",
     "The migration is starting now.",
     "Starting the migration now would be premature.",
     "I am not continuing the refactor.",
@@ -44,6 +55,14 @@ MUTANTS = (
      "return bool(_CONTINUATION_RE.search(tail))",
      "return bool(re.search(r'\\bcontinuing\\b', tail, re.I) "
      "or _CONTINUATION_RE.search(tail))",
+     HOOK.name),
+    ("be counts as a ruling verb",
+     'r"|seems?|appears?|looks?|sounds?)\\s+"',
+     'r"|seems?|appears?|looks?|sounds?|be)\\s+"',
+     HOOK.name),
+    ("negation requires immediate necessity",
+     'r"(?:\\w+\\s+){0,2}(?:needed|required|necessary)\\b"',
+     'r"(?:needed|required|necessary)\\b"',
      HOOK.name),
 )
 
@@ -74,36 +93,67 @@ def check_nonblocking() -> None:
         assert p.returncode == 0, (text, p.returncode, p.stderr)
 
 
+def stage_copy(tmp: Path) -> tuple[Path, Path]:
+    scripts = tmp / "q-system" / ".q-system" / "scripts"
+    hooks = tmp / "plugins" / "kipi-core" / "hooks"
+    scripts.mkdir(parents=True)
+    hooks.mkdir(parents=True)
+    test_copy = scripts / Path(__file__).name
+    hook_copy = hooks / HOOK.name
+    shutil.copy(HERE / Path(__file__).name, test_copy)
+    shutil.copy(HOOK, hook_copy)
+    return test_copy, hook_copy
+
+
+def run_mutant(name: str, old: str, new: str, filename: str) -> str:
+    tmp = Path(tempfile.mkdtemp(prefix="ask7149-continuation-mutant-"))
+    try:
+        test_copy, hook_copy = stage_copy(tmp)
+        target = hook_copy if filename == HOOK.name else test_copy
+        src = target.read_text()
+        if old not in src:
+            return "target missing"
+        target.write_text(src.replace(old, new, 1))
+        env = dict(os.environ, **{CHILD_ENV: "1"})
+        r = subprocess.run([sys.executable, str(test_copy)],
+                           capture_output=True, text=True, timeout=90, env=env)
+        if len(re.findall(r"^(?:PASS|FAIL) check_", r.stdout, re.M)) < 2:
+            return "did not run"
+        return "survived" if r.returncode == 0 else "killed"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_mutant_harness_executes() -> None:
+    old = "return bool(_CONTINUATION_RE.search(tail))"
+    outcome = run_mutant("no-op control", old, old, HOOK.name)
+    assert outcome == "survived", f"no-op control was {outcome}, not executed"
+
+
 def run_mutants() -> list[str]:
     failed = []
     for name, old, new, filename in MUTANTS:
-        tmp = Path(tempfile.mkdtemp(prefix="ask7149-continuation-mutant-"))
-        try:
-            for f in FILES:
-                src = HOOK if f == HOOK.name else HERE / f
-                shutil.copy(src, tmp / f)
-            target = tmp / filename
-            src = target.read_text()
-            if old not in src:
-                failed.append(name)
-                print(f"FAIL mutant target present: {name}")
-                continue
-            target.write_text(src.replace(old, new, 1))
-            r = subprocess.run([sys.executable, str(tmp / FILES[1])],
-                               capture_output=True, text=True, timeout=90)
-            if r.returncode == 0:
-                failed.append(name)
-                print(f"FAIL mutant survived: {name}")
-            else:
-                print(f"PASS mutant killed: {name}")
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+        outcome = run_mutant(name, old, new, filename)
+        if outcome == "killed":
+            print(f"PASS mutant killed: {name}")
+        elif outcome == "survived":
+            failed.append(name)
+            print(f"FAIL mutant survived: {name}")
+        elif outcome == "target missing":
+            failed.append(name)
+            print(f"FAIL mutant target present: {name}")
+        else:
+            failed.append(name)
+            print(f"FAIL mutant did not run: {name}")
     return failed
 
 
 if __name__ == "__main__":
+    checks = [check_blocking, check_nonblocking]
+    if not os.environ.get(CHILD_ENV):
+        checks.append(check_mutant_harness_executes)
     bad = []
-    for fn in (check_blocking, check_nonblocking):
+    for fn in checks:
         try:
             fn()
             print(f"PASS {fn.__name__}")

@@ -52,6 +52,18 @@ def _texts(record):
 
 
 _CLAUSE_START = r"(?:^|[.!?]\s+)(?:[-*+]\s+|\d+[.)]\s+)?"
+_RULED_OUT = (
+    r"\b(?:is|are|was|were|would|could|should|might|must"
+    r"|seems?|appears?|looks?|sounds?)\s+"
+    r"(?!(?:not|never|no\s+longer)\b)"
+    r"(?:(?!not\b|never\b)\w+\s+){0,2}"
+    r"(?:unnecessary|premature|pointless|unneeded|optional|waste"
+    r"|complete|completed|done|finished|over)\b"
+    r"|\b(?:not|never|no\s+longer|isn't|aren't|wasn't|weren't)\s+"
+    r"(?:\w+\s+){0,2}(?:needed|required|necessary)\b"
+)
+_RULING_SCOPE = (r"(?:(?!\b(?:because|since|but|although|though|while|when|if|unless|so)\b)"
+                 r"[^.!?\n;])*")
 _CONTINUATION_RE = re.compile(
     r"\bnext\s+i(?:'ll| will)\s+(?!(?:not|no\s+longer|never)\b)"
     r"|\bi(?:'ll| will)\s+continue\b"
@@ -61,6 +73,7 @@ _CONTINUATION_RE = re.compile(
     r"|" + _CLAUSE_START + r"continuing\s+"
     r"(?:with|on|by|to|from|into|in|after|until|as|the|this|that|these|those|my|our|next|now"
     r"|work\s+(?:on|with|in|for))\b"
+    r"(?!" + _RULING_SCOPE + r"(?:" + _RULED_OUT + r"))"
     r"|" + _CLAUSE_START + r"continuing\s*[.!?]"
     r"|" + _CLAUSE_START +
     r"(?:i(?:'m| am)\s+|we(?:'re| are)\s+)?starting\b(?:(?!\.)[^\n]){0,80}?\bnow"

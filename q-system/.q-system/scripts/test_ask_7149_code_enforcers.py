@@ -79,6 +79,9 @@ def check_continuation_gate(root: Path) -> None:
         for text in (
             "Done. No continuing work is needed.",
             "The continuing education note is filed.",
+            "Continuing the refactor is unnecessary; the requested fix is complete.",
+            "Continuing the refactor would be premature.",
+            "Continuing the migration is not required.",
             "The migration is starting now.",
             "Starting the migration now would be premature.",
         ):
