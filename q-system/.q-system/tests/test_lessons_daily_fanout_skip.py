@@ -49,7 +49,7 @@ def skel(tmp_path):
 def _row(sha, **over):
     row = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
            "mode": "real", "skeleton_sha": sha, "updated": 14, "failed": 0,
-           "skipped": 0, "only": "", "failed_names": [], "gate_failed": []}
+           "skipped": 0, "only": "", "failed_names": [], "gate_failed": [], "outcome": 0}
     row.update(over)
     return row
 
@@ -102,6 +102,8 @@ BEHIND = {
     "capability gate red": dict(gate_failed=["inst-a"]),
     "row predates the gate_failed field": dict(gate_failed=None),
     "one instance skipped": dict(skipped=1),
+    "the run was partial, with nothing failed or skipped": dict(outcome=3),
+    "row predates the outcome field": dict(outcome=None),
     "last row older than the age bound": dict(ts=None),
 }
 

@@ -28,7 +28,8 @@ behaviour (the fan-out runs), never a skipped sync:
     Only a same-day rerun skips;
   - a row with no gate_failed field. A red capability gate makes the updater
     exit 1 with failed=0 (GATE_FAIL is not an instance failure), so rows
-    written before that field existed cannot prove a green fleet.
+    written before that field existed cannot prove a green fleet;
+  - a row whose `outcome` is not 0, or that has none.
 """
 from __future__ import annotations
 
@@ -88,6 +89,10 @@ def row_problem(row: dict, sha: str, max_age: float) -> str:
                 f"skipped={row.get('skipped')} {row.get('failed_names') or ''}").rstrip()
     if row.get("gate_failed") != []:
         return f"last full sweep at {sha[:10]} has gate_failed={row.get('gate_failed')!r}"
+    # The updater's own verdict on who was reached. A row without it is from before the field
+    # and cannot prove a whole run: a half run wrote failed=0 and skipped=0 too.
+    if row.get("outcome") != 0:
+        return f"last full sweep at {sha[:10]} does not say it reached everyone (outcome={row.get('outcome')})"
     age = row_age_hours(row)
     if age is None or age < 0 or age > max_age:
         return f"last full sweep at {sha[:10]} is not within {max_age:g}h (ts {row.get('ts')})"

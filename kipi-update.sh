@@ -4799,6 +4799,26 @@ timing_mark instance-loop-done
 echo "=== Launchd jobs ==="
 arm_new_jobs
 
+# WHO SHOULD HAVE GOT IT, AGAINST WHO DID (ASK-7953, rca-ask7953-pr1554-review-rounds). The
+# one place a run's outcome is decided. Exit 0 used to mean "no failure was counted", so each
+# way of missing an instance needed its own flag, and one without a flag was a success: a
+# registered path that was gone, a list that broke half-way. EXPECTED is read from the registry
+# and not counted in the loop, which cannot count a row it never reached. An unreadable list is
+# "unknown", which equals no number.
+#   0 everyone   1 something failed   3 nothing failed, and still not everyone
+# 3 is its own code because lessons-daily.sh counts a 1 as a failed propagation.
+# Decided before the history row is written, and the row carries it: a half run whose row said
+# nothing read as a full one, so the next daily run skipped the sync (PR #1554 review).
+EXPECTED="$(python3 -c '
+import json, sys
+print(sum(1 for i in json.load(open(sys.argv[1], encoding="utf-8"))["instances"]
+          if not str(i.get("status", "")).startswith("merged") and sys.argv[2] in ("", i.get("name"))))
+' "$REGISTRY" "${ONLY:-}" 2>/dev/null || echo unknown)"
+REACHED=$((PASS + PLANNED_SKIP))
+RUN_OUTCOME=0
+if [ "$FAIL" -ne 0 ] || [ -n "${GATE_FAIL:-}" ]; then RUN_OUTCOME=1
+elif [ "$REACHED" != "$EXPECTED" ]; then RUN_OUTCOME=3; fi
+
 # ASK-776. The summary below went to stdout and nothing else: no history, no
 # alert. On 2026-09-23 a read-only audit found 21 of 24 instances syncing and
 # nothing had ever said so. One row per run, appended; this function is the only
@@ -4819,10 +4839,10 @@ record_sweep_history() {
   fi
   [ "$DRY_RUN" = "--dry-run" ] && mode="dry"
   sha="$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
-  python3 - "$hist" "$mode" "$sha" "$PASS" "$FAIL" "$SKIP" "${ONLY:-}" "$FAILED_IDS" "${GATE_FAIL:-}" "$REGISTRY" <<'PYEOF' ||
+  python3 - "$hist" "$mode" "$sha" "$PASS" "$FAIL" "$SKIP" "${ONLY:-}" "$FAILED_IDS" "${GATE_FAIL:-}" "$REGISTRY" "$RUN_OUTCOME" <<'PYEOF' ||
 import json, os, sys
 from datetime import datetime, timezone
-hist, mode, sha, updated, failed, skipped, only, ids, gates, registry = sys.argv[1:11]
+hist, mode, sha, updated, failed, skipped, only, ids, gates, registry, outcome = sys.argv[1:12]
 # Who this run covered (ASK-7953): with --registry, two runs at one SHA can cover different
 # fleets, and fleet_sweep_current.py must not read the smaller one as "every instance".
 with open(registry, encoding="utf-8") as handle:
@@ -4831,7 +4851,7 @@ row = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": 
        "skeleton_sha": sha, "updated": int(updated), "failed": int(failed),
        "skipped": int(skipped), "only": only,
        "failed_names": [n for n in ids.splitlines() if n],
-       "gate_failed": gates.split(), "population": population}
+       "gate_failed": gates.split(), "population": population, "outcome": int(outcome)}
 os.makedirs(os.path.dirname(hist) or ".", exist_ok=True)
 with open(hist, "a", encoding="utf-8") as handle:
     handle.write(json.dumps(row) + "\n")
@@ -4904,23 +4924,7 @@ if [ -n "$WAIT_GUARD_NOT_INSTALLED" ]; then
   echo "  BACKGROUND WAIT GUARD NOT INSTALLED: $WAIT_GUARD_NOT_INSTALLED"
 fi
 
-# WHO SHOULD HAVE GOT IT, AGAINST WHO DID (ASK-7953, rca-ask7953-pr1554-review-rounds). The
-# one place a run's outcome is decided. Exit 0 used to mean "no failure was counted", so each
-# way of missing an instance needed its own flag, and one without a flag was a success: a
-# registered path that was gone, a list that broke half-way. EXPECTED is read from the registry
-# and not counted in the loop, which cannot count a row it never reached. An unreadable list is
-# "unknown", which equals no number.
-#   0 everyone   1 something failed   3 nothing failed, and still not everyone
-# 3 is its own code because lessons-daily.sh counts a 1 as a failed propagation.
-if [ "$FAIL" -ne 0 ] || [ -n "${GATE_FAIL:-}" ]; then exit 1; fi
-EXPECTED="$(python3 -c '
-import json, sys
-print(sum(1 for i in json.load(open(sys.argv[1], encoding="utf-8"))["instances"]
-          if not str(i.get("status", "")).startswith("merged") and sys.argv[2] in ("", i.get("name"))))
-' "$REGISTRY" "${ONLY:-}" 2>/dev/null || echo unknown)"
-REACHED=$((PASS + PLANNED_SKIP))
-if [ "$REACHED" != "$EXPECTED" ]; then
+if [ "$RUN_OUTCOME" = 3 ]; then
   echo "  PARTIAL: $REACHED of $EXPECTED instance(s) on the fleet list are accounted for; see the SKIP lines above"
-  exit 3
 fi
-exit 0
+exit "$RUN_OUTCOME"

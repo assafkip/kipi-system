@@ -118,6 +118,17 @@ Decision on the size of this PR: it is not split.
 4. A second PR would touch the same 60 lines and cost its own review rounds.
 5. Left for later, on purpose: the ticket text of `fleet-health-daily.py`, a different job that this PR does not change.
 
+## The next round: the history row was a second verdict (2026-12-24, 1:20 PM PT)
+
+The review after this RCA found one more of the same class. A run that ended PARTIAL wrote a history
+row that said nothing about it, so the next daily run read "fleet already current" and skipped.
+
+- Surface cause: `record_sweep_history` ran before the outcome was decided, and its `population` is copied from the registry. That is who should have been reached, not who was.
+- Structural cause: this RCA made the exit code the one verdict and did not list the run's other outputs. The history row is one, and a job acts on it.
+- Fix: the outcome is decided once, before anything is written. The exit code and the row (`outcome`) carry the same value. `fleet_sweep_current.py` accepts only `outcome: 0`, so a row from before the field is refused too. The cost is one extra full sync.
+- Readers of the row, from `git grep`: `fleet_sweep_current.py`, fixed here, and `fleet-health-daily.py`, which uses failed names and closes a ticket only on the instance's own section in the sync log.
+- Lesson: one verdict means every output of the run carries it. List the outputs and who acts on each.
+
 ## Action items
 
 - [x] The updater compares the fleet list with who received the copy and exits 3 when they differ, whatever the reason — owner: Sana — type: code
