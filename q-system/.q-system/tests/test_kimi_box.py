@@ -268,7 +268,48 @@ class Loop(Base):
         box = FakeBox()
         with self.assertRaises(RuntimeError):
             bedrock_review.review_with_tools("m", "review", box)
-        self.assertEqual(len(box.ran), bedrock_review.MAX_TURNS)
+        self.assertEqual(len(box.ran), bedrock_review.MAX_TURNS - 3)
+
+    def cut_short(self, answer, seconds=9999):
+        """A model that asks for commands until it is told that the read ends, then answers this."""
+        asked, box = [], FakeBox()
+
+        def turn(req, timeout):
+            asked.append(json.dumps(req["messages"][-1]))
+            if all("Your time is over" in m for m in asked[-2:]):   # told twice
+                return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": answer}]}}}
+            return ask("ls")
+        old, bedrock_review._turn = bedrock_review._turn, turn
+        self.addCleanup(setattr, bedrock_review, "_turn", old)
+        text, ran = bedrock_review.review_with_tools("m", "review", box, seconds)
+        self.assertIn("not run", asked[-1])
+        self.assertEqual((text, ran), (answer, len(box.ran)))
+        return ran
+
+    def test_near_a_limit_no_command_runs_and_the_verdict_comes(self):
+        whole = "NOT READ: none\nFINDINGS:\nEND FINDINGS\n"
+        self.assertEqual(self.cut_short(whole), bedrock_review.MAX_TURNS - 3)
+        self.assertEqual(self.cut_short(whole, seconds=bedrock_review.LAST_SECONDS - 1), 1)
+
+    def test_a_read_cut_short_does_not_approve_what_it_did_not_read(self):
+        for answer in ("NOT READ: a.py\nFINDINGS:\nEND FINDINGS\n", "FINDINGS:\nminor|x|a.py:1\nEND FINDINGS\n"):
+            with self.assertRaisesRegex(RuntimeError, "approved, but not read"):
+                self.cut_short(answer)
+        self.cut_short("NOT READ: a.py\nFINDINGS:\nmajor|x|b.py:1\nEND FINDINGS\n")
+
+    def test_the_limit_verb_gives_the_same_text_and_check(self):
+        # A transcript has the format's own example block first; the last block is the answer.
+        example, f = "FINDINGS:\nmajor|claim|file:line\nEND FINDINGS\n", self.tmp / "r"
+
+        def limit(*more):
+            r = subprocess.run([sys.executable, str(QS / "scripts" / "bedrock_review.py"), "limit", *more], capture_output=True, text=True)
+            return r.returncode, r.stdout.strip()
+        self.assertEqual(limit(), (0, bedrock_review.LIMIT_TEXT))
+        for said, why in (("NOT READ: none.\n", ""), ("**NOT READ:** a.py, b.py\n", "approved, but not read: a.py, b.py"),
+                          ("", "approved, but not read: it does not say")):
+            f.write_text(f"{example}{said}FINDINGS:\nEND FINDINGS\n")
+            self.assertEqual(limit("--review", str(f)), (0, why))
+        self.assertEqual(limit("--review", str(self.tmp / "gone"))[0], 2)
 
     def test_a_build_is_told_to_build(self):
         end = {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [{"text": "done"}]}}}
@@ -351,6 +392,7 @@ sleep 0.5"""
         r, tree = self.built((use, "tool_use"), ([{"text": "SUMMARY"}], "end_turn"))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("still running after the build, with nowhere to write", r.stderr)
+        self.assertRegex(r.stdout, r"SUMMARY\n\nNOT KEPT.*\n.*settings\.json", "the summary claims a change that is gone")
         self.assert_carried(tree)
         time.sleep(8)
         self.assertFalse((tree / "late.txt").exists(), "a program of the build wrote in the tree after it")
