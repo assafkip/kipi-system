@@ -2373,6 +2373,8 @@ def _gate_state(pr: dict) -> str:
 def _high_risk(slug: str, n: int) -> bool:
     """review-tier.py's own classes on the PR's files; a failed read is not HIGH (nothing runs)."""
     rc, out = run(GH + ["pr", "diff", str(n), "-R", slug, "--name-only"])
+    if rc != 0:   # over 300 files GitHub refuses the diff: review-risk-lib.sh _risk_paths()
+        rc, out = run(GH + ["api", "--paginate", f"repos/{slug}/pulls/{n}/files?per_page=100", "--jq", ".[].filename"])
     if rc != 0 or not (out or "").strip():
         return False
     import importlib.util

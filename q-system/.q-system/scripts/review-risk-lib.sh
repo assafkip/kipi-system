@@ -34,9 +34,21 @@
 
 # Changed paths of the PR, one per line. Empty on any failure: the caller then
 # treats the change as HIGH (fail closed).
+#
+# A DIFF OVER 300 FILES IS LISTED ANOTHER WAY (ASK-3962). GitHub refuses that diff (HTTP
+# 406 too_large), so the list was empty and the gate said "ERROR: no changed paths" on
+# every run: three skeleton-sync PRs (319, 327 and 1,009 files) sat there for good. The
+# files endpoint pages through them. It stops at 3,000, so a list that long may be cut
+# and is dropped, and so is one that failed part way: a short list could miss the HIGH file.
 _risk_paths() {
   # shellcheck disable=SC2086  # KIPI_GH_REPO_ARGS is a word list by design
-  gh pr diff "$PR" $KIPI_GH_REPO_ARGS --name-only 2>/dev/null
+  gh pr diff "$PR" $KIPI_GH_REPO_ARGS --name-only 2>/dev/null && return 0
+  local slug="${KIPI_GH_REPO_ARGS:-}" files
+  slug="${slug#-R }"; slug="${slug#--repo }"
+  [ -n "$slug" ] || slug="{owner}/{repo}"
+  files="$(gh api --paginate "repos/$slug/pulls/$PR/files?per_page=100" --jq '.[].filename' 2>/dev/null)" || return 0
+  [ "$(printf '%s\n' "$files" | wc -l)" -lt 3000 ] || return 0
+  printf '%s\n' "$files"
 }
 
 risk_hold() {

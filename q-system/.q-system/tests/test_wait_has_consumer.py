@@ -470,14 +470,15 @@ def test_a_young_or_reopened_pr_is_pr_owners_from_the_first_hour(wc, monkeypatch
     assert "decide(): review" in text
 
 
-def test_a_young_pr_nobody_owns_is_refused(wc, monkeypatch):
+def test_a_held_risk_gate_in_an_unswept_repo_is_pr_owners(wc, monkeypatch):
+    """ASK-3962: it was refused as nobody's. pr-owner asks the gate again each hour now."""
+    monkeypatch.setattr(wc.pr_owner(), "ladder_sweeps", lambda pr: False)
     fake_pr(wc, monkeypatch, age_h=1, statuses=[{
         "context": "kipi/reviewer-approved", "state": "pending",
         "description": "risk hold (ERROR unclassifiable input -- treat as HIGH risk): APPROVE"}])
     ok, text = wc.consumer_for("assafkip/kipi-system#9")
-    assert not ok
-    assert text.startswith("nothing picks this up:")
-    assert "no-owner" in text
+    assert ok
+    assert "decide(): regate" in text
 
 
 def test_a_young_pr_with_a_live_lane_marker_passes_and_names_the_lane(wc, monkeypatch):

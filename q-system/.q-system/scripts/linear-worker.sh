@@ -1012,7 +1012,7 @@ state_dir = sys.argv[2] if len(sys.argv) > 2 else ""
 now = datetime.now(timezone.utc)
 
 Q = """query($t:ID!,$a:String){issues(filter:{team:{id:{eq:$t}}},first:250,after:$a){
- nodes{id identifier title description state{name type} startedAt project{name}
+ nodes{id identifier title description state{name type} startedAt completedAt project{name}
        priority createdAt dueDate
        labels{nodes{name}}} pageInfo{hasNextPage endCursor}}}"""
 try:
@@ -1786,6 +1786,19 @@ def lane_branch_issue(branch):
     return ""
 
 
+def newer_than_done(ident, created):
+    # A PR OPENED AFTER ITS TICKET CLOSED IS NOT LEFT OVER (ASK-3962). PR #1535 was opened
+    # for a ticket that was Done long before, and this walk closed it at the next pass as a
+    # lane PR of a closed ticket, while its review was still to come. pr-owner.py
+    # opened_after_done() holds the same rule and moves the PR. Both stamps must read: a
+    # missing one keeps the close, as before. Canceled is a deliberate stop.
+    i = by_ident.get(ident) or {}
+    if (i.get("state") or {}).get("type") != "completed":
+        return False
+    done, opened = ls._parse_stamp(i.get("completedAt")), ls._parse_stamp(created)
+    return bool(done and opened and opened > done)
+
+
 LANE_WHY = "lane branch, the worker commits only onto sana/<id>, so it cannot rework this one"
 
 
@@ -1854,6 +1867,8 @@ if os.environ.get("WIP_OWN_RC", "") != "":
             r["kind"], r["hold"] = lane_hold(r["ticket"])
         else:
             r["kind"], r["hold"] = rework_hold(r["issue"], r["url"])
+        if r["kind"] == "ticket-closed" and newer_than_done(r["ticket"], r["created_at"]):
+            r["kind"], r["hold"] = hold("opened-after-done", "ticket is Done, and this PR was opened after that; pr-owner.py moves it")
         r["state"] = ((by_ident.get(r["ticket"]) or {}).get("state") or {}).get("type") or "-"
     wip["own"] = own
 

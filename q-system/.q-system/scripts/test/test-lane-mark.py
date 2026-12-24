@@ -28,6 +28,12 @@ def check(name, got, want):
 
 with tempfile.TemporaryDirectory() as d:
     os.environ["KIPI_LANES_DIR"] = d
+    # `start` looks for its own agent in Claude Code's records, and the real ones are over
+    # 100 MB of live data. Every row here reads a folder of its own.
+    PROJECTS = Path(d) / "claude-projects" / "-repo"
+    os.environ["KIPI_CLAUDE_PROJECTS"] = str(PROJECTS.parent)
+    os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+    os.environ.pop("CLAUDE_PID", None)
     spec = importlib.util.spec_from_file_location("ls_lane", SCRIPTS / "linear-sync.py")
     ls = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ls)
@@ -63,8 +69,8 @@ with tempfile.TemporaryDirectory() as d:
     # marker rather than in a second file a lane could forget to write. Read
     # linear-sync.lane_marker before changing this: it pulls "until" and "agent"
     # by key and ignores the rest, which is why adding fields is safe there.
-    check("the marker records issue, agent, since, until, pr and worktree",
-          sorted(rec), ["agent", "issue", "pr", "since", "until", "worktree"])
+    check("the marker records issue, agent, since, until, pr, worktree and owner",
+          sorted(rec), ["agent", "issue", "owner", "pr", "since", "until", "worktree"])
     check("pr defaults to - when the lane names none", rec["pr"], "-")
     check("the state file skips lanes.state, which is not a marker",
           ls.lane_marker("lanes.state"), "")
@@ -129,6 +135,108 @@ with tempfile.TemporaryDirectory() as d:
     check("sync keeps the live lane", "ASK-40 " in state_text, True)
     check("sync does not rewrite a marker", json.load(open(Path(d) / "ASK-40.json")), before)
     check("sync still refuses a bad id", mark("sync", "not-an-id"), 64)
+
+    # ASK-3962. The agent on PR 1551 handed back at 6:36 PM PT and its mark held the PR to
+    # 11:09 PM. A mark now counts only while the agent that made it is there. The row shapes
+    # are Claude Code's own, read from the records of 2026-12-23.
+    print("== lane-mark: a mark ends with the agent that made it")
+    UTC = timezone.utc
+    SESSION = "5e55a0b1-0000-4000-8000-000000000001"
+    SUBS = PROJECTS / SESSION / "subagents"
+    SUBS.mkdir(parents=True)
+
+    def iso(t):
+        return t.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    def row(command, at):
+        return json.dumps({"type": "assistant", "timestamp": iso(at), "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": command}}]}}) + "\n"
+
+    def agent(name, command, at=None, **meta):
+        """One agent's two files. Returns its transcript."""
+        f = SUBS / f"agent-{name}.jsonl"
+        f.write_text(row(command, at or datetime.now(UTC)))
+        (SUBS / f"agent-{name}.meta.json").write_text(json.dumps(dict({"agentType": "sana"}, **meta)))
+        return f
+
+    def quiet(f, minutes):
+        t = (datetime.now(UTC) - timedelta(minutes=minutes)).timestamp()
+        os.utime(f, (t, t))
+
+    def in_session(*args, pid=None):
+        env = dict(bare_env(), CLAUDE_CODE_SESSION_ID=SESSION, CLAUDE_PID=str(pid or os.getpid()))
+        return subprocess.run([sys.executable, str(SCRIPTS / "lane-mark.py"), *args],
+                              capture_output=True, text=True, env=env)
+
+    def live(issue):
+        return ls.lane_marker(issue).startswith("lane marker: ")
+
+    def in_state(issue):
+        mark("sync")
+        return f"{issue} " in (Path(d) / "lanes.state").read_text()
+
+    parent = PROJECTS / f"{SESSION}.jsonl"
+    parent.write_text("")
+    mine = agent("aaa1", "cd /repo && python3 q-system/.q-system/scripts/lane-mark.py start ASK-60 --agent x")
+    agent("bbb2", "python3 lane-mark.py end ASK-60; grep -rn 'ASK-60' .")
+    r = in_session("start", "ASK-60", "--agent", "x")
+    owner = json.load(open(Path(d) / "ASK-60.json")).get("owner") or {}
+    check("start records the agent that ran it, not one that only names the ticket",
+          (r.returncode, owner.get("agent"), "WARNING" in r.stdout), (0, "aaa1", False))
+    check("its mark is live while it works", (live("ASK-60"), in_state("ASK-60")), (True, True))
+    quiet(mine, 90)
+    check("90 quiet minutes on a long check keep the mark", (live("ASK-60"), in_state("ASK-60")), (True, True))
+    began = datetime.now(UTC) - timedelta(hours=3)
+    check("a live mark is not an ended lane", ls.lane_ended("ASK-60", began), "")
+    meta = SUBS / "agent-aaa1.meta.json"
+    meta.write_text(json.dumps({"agentType": "sana", "finished": True}))
+    check("the agent handed back: the mark is over at once", (live("ASK-60"), in_state("ASK-60")), (False, False))
+    check("and the worker reads the lane as ended", "handed back" in ls.lane_ended("ASK-60", began), True)
+    check("but not for work that began after it left",
+          ls.lane_ended("ASK-60", datetime.now(UTC) - timedelta(minutes=5)), "")
+    meta.write_text(json.dumps({"agentType": "sana"}))
+    check("the agent is resumed: its mark is back", (live("ASK-60"), in_state("ASK-60")), (True, True))
+    meta.write_text("{torn")
+    check("a record that cannot be read keeps the mark", live("ASK-60"), True)
+    meta.write_text(json.dumps({"agentType": "sana"}))
+
+    def notice(status, at):
+        parent.write_text(json.dumps({"type": "queue-operation", "timestamp": iso(at), "content":
+            f"<task-notification>\n<task-id>aaa1</task-id>\n<status>{status}</status>\n</task-notification>"}) + "\n")
+    notice("killed", datetime.now(UTC) - timedelta(minutes=89))
+    check("the agent was stopped: the mark is over", live("ASK-60"), False)
+    quiet(mine, 30)
+    check("stopped, resumed, then quiet 30 minutes: the mark holds", live("ASK-60"), True)
+
+    gone = subprocess.Popen(["sleep", "60"])
+    mine = agent("ccc3", "./kipi lane start ASK-61 --agent y")
+    in_session("start", "ASK-61", "--agent", "y", pid=gone.pid)
+    check("`kipi lane start` is found too",
+          (json.load(open(Path(d) / "ASK-61.json")).get("owner") or {}).get("agent"), "ccc3")
+    quiet(mine, 90)
+    check("the session is there: the mark holds", live("ASK-61"), True)
+    gone.kill()
+    gone.wait()
+    check("the session is gone: the mark is over", live("ASK-61"), False)
+    quiet(mine, 1)
+    check("its transcript still moves (a restarted session): the mark holds", live("ASK-61"), True)
+
+    parent.write_text(row("python3 lane-mark.py start ASK-62 --agent z", datetime.now(UTC)))
+    in_session("start", "ASK-62", "--agent", "z")
+    owner = json.load(open(Path(d) / "ASK-62.json")).get("owner") or {}
+    check("a main session's mark names the session", (owner.get("session"), owner.get("agent")), (SESSION, ""))
+    r = in_session("start", "ASK-63", "--agent", "z")
+    before = json.load(open(Path(d) / "ASK-63.json"))["owner"]
+    agent("ddd4", "python3 lane-mark.py touch ASK-63")
+    in_session("touch", "ASK-63")
+    check("a touch gives a mark with no owner its agent",
+          (before, json.load(open(Path(d) / "ASK-63.json"))["owner"].get("agent")), ({}, "ddd4"))
+    agent("eee5", "python3 lane-mark.py touch ASK-60")
+    in_session("touch", "ASK-60")
+    check("a touch never takes a mark from its agent",
+          json.load(open(Path(d) / "ASK-60.json"))["owner"]["agent"], "aaa1")
+    check("a start with no agent behind it says only the time limit ends it",
+          (r.returncode, "WARNING" in r.stdout, live("ASK-63")), (0, True, True))
 
 print()
 if FAILS:

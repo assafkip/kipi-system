@@ -338,7 +338,14 @@ else:
         fh.write(src.replace(thr, "if quiet < 0:"))
     got = abandoned_case(with_recorder(Recorder(updated_at=fresh), load(thr_path, "ls_thr_mutant")))
     check(got == "", "mutant killed: with the 6h threshold gone a fresh update no longer holds, so the fresh case can fail", got)
-anchor = '''    if (state.get("type") or "") != "started":
+# ASK-3962: pr-owner.py asks for this one, for a red PR opened after its ticket was Done.
+for st, flag, want in (("completed", False, "unchanged"), ("completed", True, "moved"), ("canceled", True, "unchanged")):
+    rec = Recorder(state=st)
+    outcome, msg = with_recorder(rec).requeue_issue("ASK-1", "cap", from_done=flag)
+    check(outcome == want and bool(rec.mutations) == (want == "moved"),
+          f"a {st} ticket with from_done={flag}: {want}", f"{outcome} {msg} {rec.mutations}")
+
+anchor = '''    if (state.get("type") or "") not in (("started", "completed") if from_done else ("started",)):
         return "unchanged",'''
 if anchor not in src:
     bad("mutation anchor present", "the started-state check moved; update this self-test")

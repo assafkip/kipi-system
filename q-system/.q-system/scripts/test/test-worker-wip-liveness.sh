@@ -85,6 +85,8 @@ TICKETS.append(issue("ASK-2810", "started", MONTH))               # PR 543
 TICKETS.append(issue("ASK-2058", "started", MONTH, alert=True))   # PR 559
 TICKETS.append(issue("ASK-3574", "completed", MONTH))             # PR 584
 TICKETS.append(issue("ASK-3575", "canceled", MONTH))              # PR 1308 (L18)
+# L19 (ASK-3962): Done at a time Linear recorded, one PR opened before it and one after.
+TICKETS.append(dict(issue("ASK-3576", "completed", MONTH), completedAt="2026-10-24T12:00:00.268Z"))
 for n in (3823, 3821, 3827, 3830, 3829):                          # the 5 lanes
     TICKETS.append(issue("ASK-%d" % n, "backlog"))
 TICKETS.append(issue("ASK-971", "started", 1))                    # a LIVE lane
@@ -807,6 +809,30 @@ l18_mutant "a moved head reads as approved (#1304)" \
   '[ "$g" = "10" ] || return 1' '[ "$g" != "0" ] || return 1'
 l18_mutant "a canceled ticket's PR is spared (#1308)" \
   '"$w_kind:$w_state" = "ticket-closed:completed"' '"$w_kind" = "ticket-closed"'
+restore
+
+# ============================================================================
+# L19. OPENED AFTER ITS TICKET WAS DONE IS NEW WORK, NOT LEFT OVER (ASK-3962)
+# ============================================================================
+# PR #1535, 2026-12-23: opened for a ticket closed long before, closed by this walk 15
+# minutes later with its review still to come. pr-owner.py moves it instead.
+prs "$WORK/afterdone.prs" "1313:sana/ask-3576-before:2026-10-23T12:00:00Z" "1314:sana/ask-3576-after:2026-10-25T12:00:00Z"
+AFS="$WORK/state-afterdone"; fresh_state "$AFS"
+after_case() {  # after_case <worker> <out> -> prints the problems, none when the rule holds
+  WIP_STATE="$AFS" run_worker "$1" "$WORK/afterdone.prs" "$2" --limit 1
+  [ "$(releases "$2")" = "[dry] would release PR #1313 (ticket-closed);" ] || echo "release: $(releases "$2")"
+  grep -q '#1314 .*this PR was opened after that; pr-owner.py moves it' "$2" || echo "#1314 names no mover"
+}
+P19="$(after_case "$WORKER" "$WORK/l19.out")"
+[ -z "$P19" ] \
+  && ok "L19: opened before its ticket was Done closes (#1313); opened after it stays, and pr-owner.py is named (#1314)" \
+  || bad "L19: a PR opened after Done is not left over" "$(printf '%s' "$P19" | tr '\n' '|') $(flat "$WORK/l19.out" | cut -c1-900)"
+if mutate 'and newer_than_done(r["ticket"], r["created_at"])' 'and False'; then
+  [ -n "$(after_case "$MUT/linear-worker.sh" "$WORK/m19.out")" ] \
+    && ok "mutant killed: without the Done stamp #1314 closes too" || bad "mutant survived: L19" ""
+else
+  bad "mutant anchor: L19" "the line moved"
+fi
 restore
 
 # ============================================================================

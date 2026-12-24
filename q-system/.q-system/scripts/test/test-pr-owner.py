@@ -219,8 +219,9 @@ check("approved but BEHIND -> update-branch, not a merge and not a close (PR #65
 check("Linear cannot answer -> hold, never 'no ticket'",
       act_of(pr(), {"ASK-2540": RuntimeError("HTTP 500")})["action"], "hold")
 fleet_3h = {"ASK-2540": dict(ticket("ASK-2540", "started", started_h=3), start_answered=True)}
-check("on another branch, started 3h ago by the fleet: not closed inside the 24h, as before (age), but nobody has it",
-      (act_of(pr(), fleet_3h)["action"], act_of(pr(lane=""), fleet_3h)["action"]), ("wait", "no-owner"))
+check("on another branch, started 3h ago by the fleet: not closed inside the 24h, and the line gives its close",
+      (act_of(pr(), fleet_3h)["action"], act_of(pr(lane=""), fleet_3h)["action"],
+       "pr-owner closes it, branch kept, from " in act_of(pr(lane=""), fleet_3h)["next"]), ("wait", "wait", True))
 check("... and closed once the 24h are up",
       act_of(pr(lane=""), {"ASK-2540": dict(ticket("ASK-2540", "started", started_h=25), start_answered=True)})["action"], "close-requeue")
 check("started long ago but a live claim -> wait",
@@ -887,13 +888,13 @@ def sent_for(n, verb):
 os.environ["KIPI_PR_OWNER_NOW"] = str(NOW)
 SENT.clear()
 rc = po.main(["--skip", "fx#8"])
-check("dry run exits 0", rc, 0)
+check("dry run exits 4: its fleet has outside PRs, and nothing failed", rc, 4)
 check("dry run sends no write", writes(), [])
 check("dry run leaves no state file", po.state_path().exists(), False)
 
 SENT.clear()
 rc = po.main(["--apply", "--skip", "o/fx#8"])
-check("--apply exits 0", rc, 0)
+check("--apply exits 4: its fleet has outside PRs, and nothing failed", rc, 4)
 close1 = sent_for(1, "close")
 check("#1 (fix/, ticket in Backlog) is closed", len(close1), 1)
 check("#1's close keeps the branch", "--delete-branch" in (close1[0] if close1 else []), False)
@@ -1005,7 +1006,7 @@ PRS[:], po.read_ticket = keep
 check("Linear down, every red PR held -> exit 2, not a healthy 0 (round 5 minor)",
       (rc_down, "hold o/fx#1" in buf.getvalue()), (2, True))
 # ASK-7790: 6 kipi-sync PRs sat in registry repos outside the dispatch set,
-# and no script read those repos. Now they are read; only kipi-sync PRs are owned.
+# and no script read those repos. Now they are read and owned (ASK-3962).
 keep = PRS[:]
 (TMP / "sx").mkdir(exist_ok=True)
 PRS[:] = [raw(1, "fix/thing-ask-2540"), raw(2, "kipi-sync/main", title="chore: carry skeleton sync")]
@@ -1015,11 +1016,10 @@ with contextlib.redirect_stdout(io.StringIO()) as buf:
 out_sx = buf.getvalue()
 PRS[:] = keep
 SYNC_ROWS[:] = []
-check("a registry repo outside the dispatch set is read, and its feature PR is printed unowned",
-      [("NOBODY" in ln, "unowned: sx is not a dispatch repo" in ln) for ln in out_sx.splitlines()
-       if "no-owner o/fx#1 (" in ln], [(True, True)])
+check("a registry repo outside the dispatch set is read, and its feature PR has an owner like any fleet PR",
+      {"owner: NOBODY" in ln for ln in out_sx.splitlines() if " o/fx#1 (" in ln}, {False})
 check("... its kipi-sync PR is owned: decided, never unowned",
-      ("no-owner o/fx#2" in out_sx, out_sx.count("o/fx#2 (kipi-sync/main)") >= 2), (False, True))
+      out_sx.count("o/fx#2 (kipi-sync/main)") >= 2, True)
 check("... and a registry path missing on this machine is excluded with its reason",
       "EXCLUDED gone: the registry path" in out_sx, True)
 

@@ -755,6 +755,9 @@ def _parse_stamp(stamp):
         return None
 
 
+_LANE_OWNER = None
+
+
 def lane_marker(identifier: str, now=None) -> str:
     """Why an interactive lane holds this issue right now, or "" (ASK-4095).
 
@@ -779,8 +782,30 @@ def lane_marker(identifier: str, now=None) -> str:
     now = now or datetime.now(timezone.utc)
     if until <= now:
         return ""
+    if _lane_owner_over(record, now):
+        return ""   # the agent that made it is gone: the mark is over now, not at "until"
     return (f"lane marker: {record.get('agent') or 'an agent'} holds {identifier} "
             f"until {record.get('until')}")
+
+
+def _lane_owner_over(record, now):
+    """(why, when) once the agent behind this mark is gone, else None (ASK-3962, PR 1551).
+
+    lane_owner.py holds the rule. A copy of this file with no lane_owner.py beside it keeps
+    the old answer, the time limit: a mark is never ended on a check that could not run.
+    """
+    global _LANE_OWNER
+    if _LANE_OWNER is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lane_owner.py")
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("lane_owner_for_sync", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except (OSError, SyntaxError, ImportError):
+            return None
+        _LANE_OWNER = mod
+    return _LANE_OWNER.over(record, now)
 
 
 def lane_ended(identifier: str, started, now=None) -> str:
@@ -807,6 +832,10 @@ def lane_ended(identifier: str, started, now=None) -> str:
         return ""
     now = now or datetime.now(timezone.utc)
     end = _parse_stamp(record.get("ended")) or _parse_stamp(record.get("until"))
+    if end is not None and end > now:
+        gone = _lane_owner_over(record, now)
+        if gone and gone[1] >= started:
+            return f"its lane marker ({record.get('agent') or 'an agent'}) is over: {gone[0]}"
     if end is None or end > now or end < started:
         return ""
     return f"its lane marker ({record.get('agent') or 'an agent'}) ended at {record.get('ended') or record.get('until')}"
@@ -1088,7 +1117,7 @@ def requeue_state_id(team_id: str) -> str:
     return chosen
 
 
-def requeue_issue(ref: str, exit_name: str, why: str = "", agent: str = "") -> tuple:
+def requeue_issue(ref: str, exit_name: str, why: str = "", agent: str = "", from_done: bool = False) -> tuple:
     """Move a STARTED issue back to Backlog and say why in one line.
 
     Returns (outcome, message), outcome one of:
@@ -1099,7 +1128,9 @@ def requeue_issue(ref: str, exit_name: str, why: str = "", agent: str = "") -> t
       failed     nothing moved, or the state moved and the comment did not.
     Raises LinearAPIError only on a transport failure of the first read.
 
-    This is not a close. Done and Canceled are never touched: moving state
+    This is not a close. Canceled is never touched, and Done only with from_done:
+    pr-owner.py passes it for a red PR opened after its ticket was closed (ASK-3962),
+    where the open PR says the work is not done. Moving state
     FORWARD stays with the closeout gates (see cmd_progress). Moving a ticket
     BACK says "nobody is working this", which is the honest state after a run
     that failed, capped or parked.
@@ -1109,7 +1140,7 @@ def requeue_issue(ref: str, exit_name: str, why: str = "", agent: str = "") -> t
         return "failed", f"no issue {ref}"
     state = issue.get("state") or {}
     ident = issue.get("identifier") or ref
-    if (state.get("type") or "") != "started":
+    if (state.get("type") or "") not in (("started", "completed") if from_done else ("started",)):
         return "unchanged", f"{ident}: already {state.get('name') or state.get('type') or '?'}, nothing to move"
     target = requeue_state_id((issue.get("team") or {}).get("id") or "")
     if not target:
@@ -1136,7 +1167,8 @@ def requeue_issue(ref: str, exit_name: str, why: str = "", agent: str = "") -> t
 def cmd_requeue(args) -> int:
     """CLI face of requeue_issue: exit 0 moved or nothing to move, 1 otherwise."""
     try:
-        outcome, message = requeue_issue(args.issue, args.exit, args.why or "", args.agent or "")
+        outcome, message = requeue_issue(args.issue, args.exit, args.why or "", args.agent or "",
+                                         from_done=args.from_done)
     except LinearAPIError as exc:
         print(f"BLOCK: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -2402,6 +2434,8 @@ def main() -> int:
     p.add_argument("issue", help="issue identifier, e.g. ASK-2058")
     p.add_argument("--exit", required=True,
                    help="the run exit that sent it back: fail, cap, park or dormant")
+    p.add_argument("--from-done", action="store_true",
+                   help="also move a Done ticket back: an open PR was opened after it closed (ASK-3962)")
     p.add_argument("--why", default="", help="one line of detail, e.g. rc=1, attempt 2 of 3")
     p.add_argument("--agent", help="who is reporting (default: $KIPI_AGENT or sana)")
     p.set_defaults(func=cmd_requeue)

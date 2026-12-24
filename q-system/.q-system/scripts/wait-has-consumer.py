@@ -346,9 +346,9 @@ def _lane_pr(waiter: str) -> str:
 
 
 # pr-owner.decide() actions that are an act within WITHIN_HOURS. Everything else
-# (skip, wait, outside, outside-filed, no-owner, hold) is pr-owner declining.
+# (skip, wait, reopened, outside, outside-filed, hold) is pr-owner declining.
 # "ladder" and "queued" stay in: cap-ladder.py and linear-worker.sh are real consumers.
-PR_OWNER_ACTS = frozenset({"ladder", "queued", "restack", "merge", "update", "review", "close-superseded", "rework",
+PR_OWNER_ACTS = frozenset({"ladder", "queued", "restack", "merge", "update", "review", "regate", "close-superseded", "rework",
                            "close-requeue", "close-comment"})
 
 

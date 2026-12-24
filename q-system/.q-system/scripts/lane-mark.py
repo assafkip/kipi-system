@@ -16,8 +16,11 @@ lane_marker).
     lane-mark.py hold ASK-3834 --on ASK-4195   # the lane waits on ASK-4195 (RULE-2026-11-09-B)
 
 The marker is ~/.config/kipi/lanes/<ID>.json (KIPI_LANES_DIR overrides it):
-{"issue", "agent", "since", "until", "pr", "worktree"}. It expires by itself at
-"until", so a lane that dies without `end` blocks the fleet for at most --hours.
+{"issue", "agent", "since", "until", "pr", "worktree", "owner"}. "owner" is the Claude
+Code agent that ran `start`, found by lane_owner.py. Once that agent has handed back, was
+stopped, or its session is gone, every reader treats the mark as over at once (ASK-3962:
+PR 1551 was held 4.5h for an agent that had left). A mark with no owner on record still
+expires by itself at "until".
 `end` sets "until" to now and keeps the file, which is the record that the lane
 ran.
 
@@ -99,7 +102,7 @@ def live_lanes(now: datetime) -> list:
         if not isinstance(m, dict) or m.get("ended"):
             continue
         until = parse_stamp(m.get("until"))
-        if not until or until <= now:
+        if not until or until <= now or owner_module().over(m, now):
             continue
         issue = str(m.get("issue") or "").strip()
         if not ID_RX.match(issue):
@@ -142,6 +145,28 @@ def write_state(now: datetime) -> str:
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
     return path
+
+
+_OWNER = None
+
+
+def owner_module():
+    """lane_owner.py, loaded from beside this file: who made a mark, and is it still there."""
+    global _OWNER
+    if _OWNER is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lane_owner.py")
+        spec = importlib.util.spec_from_file_location("lane_owner_for_mark", path)
+        _OWNER = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_OWNER)
+    return _OWNER
+
+
+def owner_of(issue: str, at: datetime) -> dict:
+    """The Claude Code agent running this command, or {} outside one (a script, a terminal)."""
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not session:
+        return {}
+    return owner_module().find(issue, at, session, os.environ.get("CLAUDE_PID", ""))
 
 
 def load_consumer_module():
@@ -261,13 +286,16 @@ def main(argv=None) -> int:
             print("lane-mark: start needs --agent (or KIPI_AGENT)", file=sys.stderr)
             return 64
         cur = {"issue": a.issue, "agent": a.agent, "since": stamp(now),
-               "pr": a.pr or "-", "worktree": a.worktree or os.getcwd()}
+               "pr": a.pr or "-", "worktree": a.worktree or os.getcwd(),
+               "owner": owner_of(a.issue, now)}
     else:
         # touch and end may correct the pr or worktree; they never erase one.
         if a.pr:
             cur["pr"] = a.pr
         if a.worktree:
             cur["worktree"] = a.worktree
+        if a.op == "touch" and not cur.get("owner"):
+            cur["owner"] = owner_of(a.issue, now)
     if a.op == "end":
         cur["until"] = stamp(now)
         cur["ended"] = stamp(now)
@@ -287,6 +315,10 @@ def main(argv=None) -> int:
         note = f"; watchdog state {state}"
     except OSError as e:
         note = f"; WARNING watchdog state not written ({e})"
+    if a.op == "start" and not cur["owner"]:
+        # Said out loud, because this mark has only its time limit to end it.
+        note += ("; WARNING no Claude Code agent found behind this start, so only `end` or the time "
+                 "limit ends it. Run `lane-mark.py start <issue>` as its own command")
     print(f"lane-mark: {a.issue} {a.op}: {cur.get('agent')} until {cur['until']}{note}")
     return 0
 

@@ -228,6 +228,16 @@ def case_green_and_other_head() -> None:
         r = runs(t)
         check("E10: no stamp, held, gh lists a HIGH file: the gate runs once (an absent seat)",
               len(r) == 1 and "--gate-only" in r[0], (out, calls(t)))
+        # Over 300 files GitHub refuses the diff (ASK-3962): the files endpoint is asked instead.
+        (t / "calls.jsonl").unlink()
+        m = load()
+        real = m.run
+        m.run = lambda argv, *a, **k: ((1, "HTTP 406: too_large") if "diff" in argv else
+                                       (0, "q-system/.q-system/scripts/com.kipi.example.plist\n") if "--paginate" in argv
+                                       else real(argv, *a, **k))
+        out = sweep(m, pr, True)
+        check("E12: the diff is refused for its size, the files endpoint lists a HIGH file: the gate runs",
+              len(runs(t)) == 1, (out, calls(t)))
         (t / "calls.jsonl").unlink()
         moved = dict(pr, headRefOid="f" * 40)
         out = sweep(load(), moved, True)
