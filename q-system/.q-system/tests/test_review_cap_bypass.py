@@ -111,7 +111,8 @@ def test_the_worker_asks_the_same_helper_the_reviewer_asks():
     # PR #1225 round 1: the worker's cap check counted per PR, so a successor passed it and its
     # review was then refused. Same helper, same arguments.
     w = (SCRIPTS / "linear-worker.sh").read_text()
-    assert 'review-rounds.py" count' in w and '--head "${_wb#*$' in w and '--repo "$TARGET_REPO"' in w
+    assert 'review-rounds.py" count' in w and '--head "$_whd"' in w and '--repo "$TARGET_REPO"' in w
+    assert '--base "${_wbase:+refs/remotes/origin/$_wbase}"' in w     # test-worker-capped-pick.sh case 7 runs it
 
 
 # ---- 2. the count is keyed by the work ----------------------------------------------------
@@ -474,3 +475,42 @@ def test_the_rounds_of_a_squash_merged_pr_count_for_no_later_pr(tmp_path):
     assert count("stacked") == 1
     # no base branch to ask: every round counts, the safe side for a cap
     assert rr.count(d, SLUG, "ASK-5", "stacked", head, str(repo)) == 4
+
+
+def test_an_own_title_revert_reads_the_deciding_lines_in_its_body(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def commit(subject, body=""):
+        (repo / "f").write_text(subject)
+        _git(repo, "add", "-A")
+        args = ["commit", "-q", "-m", subject]
+        if body:
+            args += ["-m", body]
+        _git(repo, *args)
+
+    def merged():
+        return rr._squash_merged(str(repo), "main", "888")
+
+    _git(repo, "init", "-q", "-b", "main")
+    commit("base")
+    title = "ASK-5791: pin that KIPI_FLEET_API_KEYS=0 still meets the 45% plan stop (#888)"
+    commit(title)
+    assert merged() is True
+
+    commit(
+        "Revert the new 45% plan gate; the fleet uses the existing plan-billing file (ASK-5791) (#889)",
+        f'* Revert "{title}"\n\n'
+        "This reverts commit d05e56966103b5a1205812b762fa730770ac8dfc.\n\n"
+        '* Revert "Fleet bills the Claude plan, stops at 45% weekly (ASK-5782) (#887)"',
+    )
+    assert merged() is False, "PR #889 names the reverted PR in its body, not its own title"
+
+    commit("Discuss the plan gate (#890)", "This is only a prose mention of (#888)")
+    assert merged() is False, "a prose mention is not a merge, revert or reapply"
+
+    commit("Reapply the plan gate under its own title (#891)", f'Reapply "{title}"')
+    assert merged() is True, "a body decision line need not have a bullet"
+
+    commit("The last body line decides (#892)", f'Reapply "{title}"\n* Revert "{title}"')
+    assert merged() is False, "the last line for this PR in one commit decides"

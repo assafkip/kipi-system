@@ -104,6 +104,8 @@ def _squash_merged(repo: str, base: str, pr: str) -> bool:
     nobody had read: refused at the cap, split into 4 tickets and closed (2026-12-23).
     GitHub ends the squash subject in "(#<pr>)". The newest commit that lands, reverts or
     reapplies the PR decides: a reverted PR is open work again and its rounds count again.
+    PR #889 has its own title and names the reverted PRs only in its body, so those body decision
+    lines must be read too.
     """
     if not (repo and base and pr):
         return False
@@ -111,18 +113,25 @@ def _squash_merged(repo: str, base: str, pr: str) -> bool:
 
     tag = f"(#{pr})"
     try:
-        log = subprocess.run(["git", "-C", repo, "log", base, "--fixed-strings", f"--grep={tag}", "--format=%s"],
-                             capture_output=True, text=True)
+        log = subprocess.run(
+            ["git", "-C", repo, "log", base, "--fixed-strings", f"--grep={tag}", "--format=%B%x00"],
+            capture_output=True, text=True)
     except OSError:
         return False
     if log.returncode != 0:
         return False
-    for subject in log.stdout.splitlines():
-        undo = re.match(r'((?:(?:Revert|Reapply) ")+).*' + re.escape(tag) + '"', subject)
-        if undo:
-            return undo.group(1).count("Revert") % 2 == 0
-        if subject.endswith(tag):
-            return True
+    for message in log.stdout.split("\0"):
+        lines = message.strip("\n").splitlines()
+        decision = None
+        for n, raw in enumerate(lines):
+            line = raw[2:] if raw.startswith("* ") else raw
+            undo = re.match(r'((?:(?:Revert|Reapply) ")+).*' + re.escape(tag) + '"', line)
+            if undo:
+                decision = undo.group(1).count("Revert") % 2 == 0
+            elif n == 0 and line.endswith(tag):
+                decision = True
+        if decision is not None:
+            return decision
     return False
 
 
