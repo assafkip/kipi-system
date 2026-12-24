@@ -143,6 +143,11 @@ def test_a_missing_api_key_names_its_own_hard_stage():
     assert "fleet_api_key.py" in qtw.escalation_line(rep["red"])
 
 
+def test_every_dispatcher_stage_has_a_named_repair():
+    missing = [name for name, _, _ in qtw.STAGES if name not in qtw.REPAIR]
+    assert missing == [], missing
+
+
 def test_only_a_dispatched_bare_worker_branch_counts_as_a_worker_merge():
     ev = events([(20, "dispatched ASK-101 (confirmed running)")])
     prs = [merge(1, "ask-101"),                       # worker: counted
