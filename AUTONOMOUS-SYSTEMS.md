@@ -94,6 +94,7 @@ list itself was not re-read from the routines API for this change.
 | `com.kipi.linear-triage-health` | 09:00 |
 | `com.kipi.fleet-full-suite-scan` | 08:20 (alerts on a state change only; RULE-2026-10-01-A) |
 | `com.kipi.fleet-model-gate-scan` | 08:25 (model call sites not behind the model gate; alerts on a state change only; ASK-2395) |
+| `com.kipi.fleet-sync-retry` | every 30 min (copies main to each project that lacks today's 08:00 version, one project at a time; the same reason three times goes on ASK-6137; ASK-7405) |
 | `com.kipi.linear-dor` | 03:00 |
 | `com.kipi.dispatch` (the Linear worker) | every 15 min, at most 3 tickets a day; back from the cloud 2026-10-20, the routine is disabled (RULE-2026-10-20-A) |
 | `com.kipi.disk-janitor` | 04:30 |
