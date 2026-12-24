@@ -205,7 +205,9 @@ printf 'docs/FILE.md\nautomation/new.conf\n' > "$WORK/names"
 run_case credit credit ok
 [ "$(calls aws)$(calls claude)" = 01 ] || fail "C3: mixed change: aws=$(calls aws) claude=$(calls claude)"
 : > "$WORK/names"
+echo "diff --git a/automation/new.conf b/automation/new.conf" > "$WORK/heads"
 run_case ok credit ok
+rm -f "$WORK/heads"
 [ "$(field reviewed_by)" = "codex:primary/gpt-5.6-sol" ] || fail "C3: empty file list: reviewed_by=$(field reviewed_by)"
 ok "C3: one code file among text, or no file list -> a seat with tools"
 
