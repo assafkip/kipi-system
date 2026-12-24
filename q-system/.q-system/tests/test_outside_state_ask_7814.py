@@ -113,8 +113,8 @@ def test_the_daily_run_also_runs_what_github_cannot(tree, fhd):
 
 def test_a_daily_run_that_cannot_finish_is_never_clean(tree, fhd):
     (tree / "suite" / "mod_a.py").write_text("raise ValueError('broken import')\n")
-    with pytest.raises(RuntimeError, match="test_mod_a.py exit"):
-        fhd.outside_state_findings([("repo", tree)])
+    [f] = fhd.outside_state_findings([("repo", tree)])
+    assert "did not finish: `suite/test_mod_a.py exit 2" in f["body"]
 
 
 def test_the_detector_is_registered(fhd):
@@ -150,12 +150,26 @@ def test_one_slow_file_does_not_hide_a_red_one(tree, fhd, monkeypatch):
     assert "red: `suite/test_mod_a.py::test_other_repo`" in f["body"]
     assert "did not finish: `suite/test_a_slow.py" in f["body"]
     (tree.parent / "other.txt").write_text("in step")
-    with pytest.raises(RuntimeError, match="test_a_slow.py still ran after 1800 s"):
-        fhd.outside_state_findings([("repo", tree)])
+    [f] = fhd.outside_state_findings([("repo", tree)])  # nothing red: the unfinished file is the finding
+    assert "did not finish: `suite/test_a_slow.py still ran after 1800 s" in f["body"]
+
+
+def test_an_unfinished_file_is_named_next_to_another_repos_red_one(tree, fhd, tmp_path):
+    """Review of #1571: the red ticket of one tree hid the unfinished file of another."""
+    other = tmp_path / "second"
+    (other / "suite").mkdir(parents=True)
+    (other / "suite" / "test_broken.py").write_text(
+        "import pytest\nimport no_such_module\n\n\n@pytest.mark.outside_state\ndef test_x():\n    pass\n")
+    _git(other, "init", "-q")
+    _git(other, "add", "-A")
+    found = {f["subject"]: f["body"] for f in fhd.outside_state_findings([("repo", tree), ("second", other)])}
+    assert "red: `suite/test_mod_a.py" in found["outside-state-repo"]
+    assert "did not finish: `suite/test_broken.py exit 2" in found["outside-state-second"]
 
 
 class _Linear:
-    ISSUE_CREATE, TEAM_LABELS = "create", "labels"
+    ISSUE_CREATE, ISSUE_UPDATE, TEAM_LABELS = "create", "update", "labels"
+    priority = 0
 
     def __init__(self):
         self.sent = []
@@ -166,8 +180,10 @@ class _Linear:
     def graphql(self, query, variables):
         if query == "labels":
             return {"team": {"labels": {"nodes": [{"id": "L1", "name": "owner:sana"}, {"id": "L2", "name": "x"}]}}}
+        if "priority }" in query:
+            return {"issue": {"priority": self.priority}}
         self.sent.append(variables["input"])
-        return {"issueCreate": {"issue": {"id": "i", "identifier": "ASK-0"}}}
+        return {"issueCreate": {"issue": {"id": "i", "identifier": "ASK-0"}}, "issueUpdate": {"success": True}}
 
     def append_ledger(self, rows):
         pass
@@ -186,3 +202,23 @@ def test_the_ticket_is_one_the_worker_can_take_in_the_right_repo(tree, fhd, tmp_
     plain = {k: v for k, v in f.items() if k != "linear"}
     fhd._create_one(ls, dict(plain, key="fleet-health/other/x"), True, "team", {"id": "own"}, "t")
     assert "priority" not in ls.sent[1] and "labelIds" not in ls.sent[1] and ls.sent[1]["projectId"] == "own"
+
+
+@pytest.mark.parametrize("priority,unmoved,extra", [
+    (0, True, {"priority": 2, "projectId": "id of Board Name"}),  # as it was filed: routed
+    (3, False, {}),  # triaged and moved: both stay
+])
+def test_a_ticket_already_open_gets_the_routing_it_lacks(tree, fhd, tmp_path, monkeypatch, priority, unmoved, extra):
+    """Review of #1571: only a new ticket was routed, and the live one is reused every night."""
+    reg = tmp_path / "registry.json"
+    reg.write_text('{"instances": [{"name": "repo", "path": "/x", "linear_project": "Board Name"}]}')
+    monkeypatch.setenv("KIPI_INSTANCE_REGISTRY", str(reg))
+    [f] = fhd.outside_state_findings([("repo", tree)])
+    ls = _Linear()
+    ls.priority = priority
+    old = {"linear_id": "i", "identifier": "ASK-0", "description": "last night", "state_type": "unstarted"}
+    assert fhd._refresh_one(ls, dict(f, key="fleet-health/outside-state/repo"), True, old, "team", "t",
+                            unmoved=unmoved) == "updated"
+    [sent] = ls.sent
+    assert sent["addedLabelIds"] == ["L1"]
+    assert {k: sent[k] for k in ("priority", "projectId") if k in sent} == extra

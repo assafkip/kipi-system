@@ -139,6 +139,7 @@ STATE = Path.home() / ".config" / "kipi" / "fleet-health-state.json"
 # project later; today one project keeps the board readable.
 HEALTH_PROJECT = "kipi-system"
 TEAM_KEY = "ASK"
+ISSUE_PRIORITY = "query($id: String!) { issue(id: $id) { priority } }"
 
 
 def _now() -> str:
@@ -3523,9 +3524,9 @@ def outside_state_findings(trees, timeout: int = OUTSIDE_STATE_FILE_LIMIT) -> li
     mark the tree's .tests-on-github names: a commit runs only the ones it selects (ASK-7719).
     A test that skips here ran nowhere, so it is named like a red one, and the run prints how
     many ran. One file that cannot finish costs the others nothing (test_code_scars.py ended the
-    whole run on 2026-12-23); with no finding to carry its name the run raises, so the detector
-    reads UNKNOWN and never clean."""
-    findings, broken = [], []
+    whole run on 2026-12-23) and is named in its own tree's finding: another tree's red ticket
+    once hid it (review of #1571)."""
+    findings = []
     for name, tree in trees:
         rows = tree / ".tests-on-github"
         marks = {f[2] for f in (l.split("#", 1)[0].split() for l in rows.read_text(encoding="utf-8").splitlines())
@@ -3562,8 +3563,7 @@ def outside_state_findings(trees, timeout: int = OUTSIDE_STATE_FILE_LIMIT) -> li
             skipped += one["skipped"]
         print(f"  outside-state {name}: {ran} ran, {len(red)} red, {len(skipped)} skipped, "
               f"{len(unfinished)} file(s) did not finish")
-        broken += [f"{name}: {u}" for u in unfinished]
-        if red or skipped:
+        if red or skipped or unfinished:
             project = _board_project(name)
             findings.append({
                 "subject": f"outside-state-{slug(name)}",
@@ -3582,8 +3582,6 @@ def outside_state_findings(trees, timeout: int = OUTSIDE_STATE_FILE_LIMIT) -> li
                          "that removed the code it graded.\n\nDone when: the same command passes on this Mac "
                          "with no skip."),
             })
-    if broken and not findings:
-        raise RuntimeError("; ".join(broken)[:900])
     return findings
 
 
@@ -4097,7 +4095,7 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
                 _create_one(ls, f, apply, team_id, project, filer)
                 result["relisted"] += 1
                 continue
-            result[_refresh_one(ls, f, apply, tracked, team_id, filer)] += 1
+            result[_refresh_one(ls, f, apply, tracked, team_id, filer, unmoved=key in remote_keys)] += 1
         except Exception as exc:  # noqa: BLE001 - one finding's failure is not the run's
             print(f"  filing {key} FAILED: {exc}", file=sys.stderr)
             result["errors"] += 1
@@ -4124,6 +4122,21 @@ def _tracked_issue(ls, key: str, remote_keys: dict, ledger: dict) -> dict:
     return ls.fetch_issue(linear_id) or {}
 
 
+def _routing(ls, finding: dict, team_id: str, label_field: str) -> dict:
+    """The priority, labels and project a finding asks for, as Linear input; {} when it asks for none."""
+    want, out = finding.get("linear") or {}, {}
+    if want.get("priority"):
+        out["priority"] = want["priority"]
+    if want.get("labels"):
+        nodes = (((ls.graphql(ls.TEAM_LABELS, {"t": team_id}).get("team") or {}).get("labels") or {})
+                 .get("nodes") or [])
+        out[label_field] = [n["id"] for n in nodes if n["name"] in want["labels"]]
+    project = ls.fetch_remote_state(TEAM_KEY, want["project"])[1] if want.get("project") else None
+    if project:
+        out["projectId"] = project["id"]
+    return out
+
+
 def _create_one(ls, finding: dict, apply: bool, team_id: str, project,
                 filer: str) -> str:
     """File ONE new issue. Returns the outcome bucket. Raises on a Linear failure."""
@@ -4140,17 +4153,9 @@ def _create_one(ls, finding: dict, apply: bool, team_id: str, project,
                    "when it no longer fires.")
     # A finding the worker must take says so itself: linear-route.py never labels this filer's
     # tickets (ASK-1887), and seven red nights sat unread for want of a priority (ASK-7719).
-    want = finding.get("linear") or {}
-    if want.get("priority"):
-        payload["priority"] = want["priority"]
-    if want.get("project"):
-        project = ls.fetch_remote_state(TEAM_KEY, want["project"])[1] or project
-    if want.get("labels"):
-        nodes = (((ls.graphql(ls.TEAM_LABELS, {"t": team_id}).get("team") or {}).get("labels") or {})
-                 .get("nodes") or [])
-        payload["labelIds"] = [n["id"] for n in nodes if n["name"] in want["labels"]]
     if project:
         payload["projectId"] = project["id"]
+    payload.update(_routing(ls, finding, team_id, "labelIds"))
     data = ls.graphql(ls.ISSUE_CREATE, {"input": payload})
     # linear-filer-lint-skip: AUTOMATED and currently unmarked. A nightly launchd
     # detector sweep files one issue per finding, so this SHOULD attach
@@ -4173,7 +4178,7 @@ def _create_one(ls, finding: dict, apply: bool, team_id: str, project,
 
 
 def _refresh_one(ls, finding: dict, apply: bool, tracked: dict, team_id: str,
-                 filer: str) -> str:
+                 filer: str, unmoved: bool = False) -> str:
     """Rewrite / reopen ONE tracked issue. Returns the outcome bucket.
 
     Raises on a Linear failure: the CALLER decides what one finding's failure
@@ -4239,6 +4244,15 @@ def _refresh_one(ls, finding: dict, apply: bool, tracked: dict, team_id: str,
                                          operator_tail(tracked.get("description")),
                                          filer=filer),
     }
+    # A ticket filed before its finding asked for routing gets it here: the live one had sat
+    # unread for seven nights (review of #1571). Only what is missing: a priority somebody set
+    # stays, and so does the project of a ticket that was moved out of the health project.
+    route = _routing(ls, finding, tracked.get("team_id") or team_id, "addedLabelIds")
+    if route.get("priority") and (ls.graphql(ISSUE_PRIORITY, {"id": tracked["linear_id"]}).get("issue") or {}).get("priority"):
+        del route["priority"]
+    if not unmoved:
+        route.pop("projectId", None)
+    update.update(route)
     reopening = False
     if closed:
         # The issue's OWN team, falling back to the team this lookup started
