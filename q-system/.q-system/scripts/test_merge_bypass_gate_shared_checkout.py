@@ -47,8 +47,7 @@ def _says(shared, command, cwd="shared"):
 
 
 @pytest.mark.parametrize("command, cwd", [
-    ("cd ROOT/gone; git fetch -q origin main; git switch -c my-branch origin/main", "shared"),
-    ("cd ROOT/gone && git status --short | head -3; git switch -q -c new topic", "shared"),
+    ('cd "$W"; git switch -c new', "shared"),
     ("git switch topic", "shared"),
     ("git switch -c new", "shared/sub"),
     ("git switch --detach main", "shared"),
@@ -63,6 +62,37 @@ def _says(shared, command, cwd="shared"):
 def test_a_shared_checkout_is_not_taken_off_main(shared, command, cwd):
     decision, reason = _says(shared, command, cwd)
     assert decision == "deny" and reason.startswith(gate.SWITCH_SAYS), (decision, reason)
+
+
+@pytest.mark.parametrize("command", [
+    "cd ROOT/gone; git fetch -q origin main; git switch -c my-branch origin/main",
+    "cd ROOT/gone && git status --short | head -3; git switch -q -c new topic",
+    "cd ROOT/gone; git commit -qm x",
+    "cd ROOT/gone\ngit reset HEAD~1",
+    "cd ROOT/gone; git stash",
+    "cd ROOT/gone && git fetch; git merge origin/main",
+    "cd ROOT/gone || git commit -qm x",
+])
+def test_a_cd_that_fails_lets_no_change_through(shared, command):
+    decision, reason = _says(shared, command)
+    assert decision == "deny" and reason.startswith(gate.LOST_CD_SAYS), (decision, reason)
+    assert "git -C <folder>" in reason
+
+
+@pytest.mark.parametrize("command, cwd", [
+    ("cd ROOT/gone && git commit -qm x", "shared"),             # skipped when the cd fails
+    ("git worktree add -b n ROOT/new main && cd ROOT/new && git switch -c n2", "shared"),
+    ("cd ROOT/gone && git log | head -3 && git merge topic", "shared"),
+    ("cd ROOT/gone || exit 1; git commit -qm x; git switch topic", "shared"),
+    ("cd ROOT/gone; git stash list; git log -1", "shared"),
+    ("cd ROOT/gone; cd ROOT/lane; git commit -qm x", "shared"),
+    ("cd ROOT/gone; git commit -qm x", "other"),
+    ("cd ROOT/shared; git commit -qm x", "other"),
+    ('cd "$W" && git switch -c new', "shared"),
+    ('cd "$W"; git commit -qm x', "shared"),                    # the folder cannot be known
+])
+def test_a_cd_that_works_or_guards_the_rest_is_fine(shared, command, cwd):
+    assert _says(shared, command, cwd) == ("allow", "")
 
 
 @pytest.mark.parametrize("command, cwd", [

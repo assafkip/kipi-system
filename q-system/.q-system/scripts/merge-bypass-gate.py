@@ -306,15 +306,15 @@ _GIT_VALUE_FLAGS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec",
                     "--work-tree", "--namespace"}
 
 
-def _split_segments(tokens: list[str]) -> list[list[str]]:
-    """Split a token list into separate commands on shell separators."""
-    segments: list[list[str]] = [[]]
+def _split_segments(tokens: list[str]) -> list[tuple[str, list[str]]]:
+    """Split a token list into (the separator before it, the command) pairs."""
+    segments: list[tuple[str, list[str]]] = [(";", [])]
     for tok in tokens:
         if tok in _SEPARATORS:
-            segments.append([])
+            segments.append((tok, []))
         else:
-            segments[-1].append(tok)
-    return [s for s in segments if s]
+            segments[-1][1].append(tok)
+    return [s for s in segments if s[1]]
 
 
 def _strip_env_prefix(seg: list[str]) -> list[str]:
@@ -1031,6 +1031,9 @@ def _push_verdict(seg: list[str], cwd: str) -> str | None:
 # The checkouts that jobs and every open session share. They stay on their main branch.
 SHARED_CHECKOUTS = ("~/projects/kipi-system", "~/projects/chief", "~/projects/consulting")
 SWITCH_SAYS = "this git command takes a shared checkout off its main branch"
+LOST_CD_SAYS = "the folder this command enters does not exist, so git would run in a shared checkout"
+CHANGES_A_CHECKOUT = {"commit", "reset", "stash", "merge", "rebase", "cherry-pick", "revert", "restore",
+                      "checkout", "switch", "clean", "am", "apply", "pull", "rm", "mv"}
 
 
 def _shared_checkouts() -> set[str]:
@@ -1039,7 +1042,7 @@ def _shared_checkouts() -> set[str]:
     return {str(Path(os.path.expanduser(p)).resolve()) for p in paths if p}
 
 
-def _switch_verdict(seg: list[str], cwd: str) -> str | None:
+def _switch_verdict(seg: list[str], cwd: str, lost: bool = False) -> str | None:
     """`git switch` / `git checkout` that moves a SHARED checkout off main -> reason.
 
     Scar, 2026-12-23 9:41 PM PT (ASK-7719): `cd <a worktree already gone>; git switch
@@ -1047,6 +1050,10 @@ def _switch_verdict(seg: list[str], cwd: str) -> str | None:
     ~/projects/kipi-system: 42 seconds on an agent's branch under every job that reads
     it. classify() keeps the old folder when a cd cannot be resolved, as the shell does.
     A linked worktree has a top folder of its own, so it is never refused.
+
+    `lost`: the cd in front names a folder that is not there. Then every git command that
+    changes a checkout is refused, not only the switch: the same slip in front of a commit
+    or a reset does the same damage (it happened again on 2026-12-24 at 7:07 AM PT).
     """
     if _tool_position(seg, "git") != "plain":
         return None
@@ -1058,7 +1065,7 @@ def _switch_verdict(seg: list[str], cwd: str) -> str | None:
             if where is None:
                 return None
         i += 2 if seg[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
-    if i >= len(seg) or seg[i] not in ("switch", "checkout"):
+    if i >= len(seg) or seg[i] not in (CHANGES_A_CHECKOUT if lost else ("switch", "checkout")):
         return None
     verb, args = seg[i], seg[i + 1:]
     if any(a in ("-h", "--help") for a in args):
@@ -1075,6 +1082,11 @@ def _switch_verdict(seg: list[str], cwd: str) -> str | None:
     top = git("rev-parse", "--show-toplevel")
     if top is None or str(Path(top).resolve()) not in _shared_checkouts():
         return None
+    if lost:
+        return None if verb == "stash" and args[:1] in (["list"], ["show"]) else (
+            f"{LOST_CD_SAYS}: {top}.\n"
+            "  Name the folder to git, so a folder that is gone is an error:\n"
+            f"    git -C <folder> {verb} ...")
     moves = any(re.match(r"-[a-zA-Z]*[bBcCdt]|--(create|force-create|detach|orphan|track)\b", a)
                 for a in args if a != "--")
     if not moves:
@@ -1113,16 +1125,23 @@ def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
     # a two-line command arrived as ONE segment whose first token was line 1's
     # command and neither verdict ever saw line 2 (Codex round 5).
     parsed = True
-    segments: list[list[str]] = []
+    segments: list[tuple[str, list[str]]] = []
     for line in _logical_lines(command):
         toks, ok = _tokenize(line)
         parsed = parsed and ok
         segments.extend(_split_segments(toks))
 
     cur_dir = cwd
-    for raw_seg in segments:
+    # What the last cd did: "" its folder is there, "unknown" a variable, "gone" no such folder.
+    # `held`: only && and | since then, so a cd that fails also skips this command.
+    cd, held = "", False
+    for op, raw_seg in segments:
+        held = held and op in ("&&", "|", "|&")
         seg = _strip_env_prefix(raw_seg)
         if not seg:
+            continue
+        if cd and op == "||" and seg[0] in ("exit", "return"):
+            cd = "left"         # `cd x || exit`: nothing after it runs in the old folder
             continue
         # An env prefix is not cosmetic on a merge: GH_REPO / GH_HOST retarget gh
         # without changing one argument, so the same argv can merge in a different
@@ -1154,6 +1173,8 @@ def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
         if Path(seg[0]).name == "cd" and len(seg) > 1:
             resolved = _resolve_dir(seg[1], cur_dir)
             cur_dir = resolved if resolved else cur_dir
+            cd = "" if resolved else "unknown" if re.search(r"^-|[$`*?]", seg[1]) else "gone"
+            held = bool(cd)
             continue
         # `cur_dir`, NOT `cwd` (Codex major, PR #269 round 3). `cd` is tracked
         # a few lines up precisely because a chained command can move repos
@@ -1166,7 +1187,8 @@ def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
         reason = _merge_verdict(seg, cur_dir, note)
         if reason:
             return "deny", reason
-        reason = _push_verdict(seg, cur_dir) or _switch_verdict(seg, cur_dir)
+        reason = _push_verdict(seg, cur_dir) or (
+            None if held or cd == "left" else _switch_verdict(seg, cur_dir, lost=cd == "gone"))
         if reason:
             return "deny", reason
 
@@ -1277,7 +1299,7 @@ def main() -> int:
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
         "permissionDecisionReason": "merge-bypass-gate: " + (
-            reason if reason.startswith(SWITCH_SAYS) else f"{reason}\n{REMEDY}"),
+            reason if reason.startswith((SWITCH_SAYS, LOST_CD_SAYS)) else f"{reason}\n{REMEDY}"),
     }}))
     return 0
 
