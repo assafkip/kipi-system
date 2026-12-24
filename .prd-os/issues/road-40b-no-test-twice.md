@@ -35,6 +35,8 @@ Parent PRD: `.prd-os/prds/prd-one-road-2026-12-23.md`
 
 Done when: over the first 100 reads by Opus with tools after the merge, 0 commands ran past 90 seconds plus 5 for the stop, and on the 40 changes of the replay set this reader finds at least as many known faults as today's, with 0 known blockers missed.
 
+Built under ASK-7973 with its own order, `.prd-os/issues/ASK-7973.md`. No code is written under this issue. It keeps its place in the plan and closes on the same checks after that order has closed. It did not wait for `road-40a-review-minutes`. Its replay before the merge was 6 of the 25 changes with a proven fault, picked by code, each read the old way and the new way.
+
 This is points 2 and 3 of `road-40-fast-reviews` as one small change. It goes first because it needs neither `road-08a-tools-fork` nor new files.
 
 ### What was measured on 2026-12-23
