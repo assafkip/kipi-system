@@ -4713,7 +4713,7 @@ def compress_audit(ctx):
 
 OPENCODE_EVENTS = "opencode-events"
 OPENCODE_IDLE_HOURS = 6.0
-# VACUUM rewrites the whole file (it needs the db's size again in free disk), and
+# VACUUM rewrites the whole file (it writes the used size twice), and
 # SQLite reuses free pages for new events anyway. Under 1 GB of freelist the
 # rewrite costs more than it returns; the first trim freed ~2.9 GB, a day of
 # fleet runs frees far less, so the rewrite happens when a backlog is real.
@@ -4734,6 +4734,37 @@ def _opencode_db_open(ctx, db):
         return None
     real = os.path.realpath(db)
     return any(_path_key(p) in ctx.live_set for p in (real, real + "-wal", real + "-shm"))
+
+
+def _give_back_in_steps(con, page, pages=1000):
+    """Return the db's empty pages to the disk, 1000 at a time, with a checkpoint after each.
+
+    Works while a builder has the db open. It stops when a checkpoint is refused (a reader holds
+    the WAL, which would then grow by each step) or when another writer is busy. The checkpoint is
+    asked BEFORE the first step too: without that each run, one every 5 minutes on a full disk,
+    added a step to a held WAL and gave nothing back (PR 1728, first read)."""
+    start = left = con.execute("PRAGMA freelist_count").fetchone()[0]
+    why = ""
+
+    def held():
+        return con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+
+    while left:
+        try:
+            if left == start and held():
+                why = "; stopped, a reader holds the WAL"
+                break
+            con.execute("PRAGMA incremental_vacuum(%d)" % pages).fetchall()
+            busy = held()
+        except sqlite3.OperationalError as e:
+            why = "; stopped, %s" % e
+            break
+        now = con.execute("PRAGMA freelist_count").fetchone()[0]
+        if busy or now >= left:
+            left, why = now, "; stopped, %s" % ("a reader holds the WAL" if busy else "no page came back")
+            break
+        left = now
+    return "gave back %.2f GB in steps%s" % ((start - left) * page / GB, why)
 
 
 def opencode_event_trim(ctx):
@@ -4795,17 +4826,29 @@ def opencode_event_trim(ctx):
         # A dry run deletes nothing, so it reports the freelist as it is now.
         freelist = con.execute("PRAGMA freelist_count").fetchone()[0] * page
         held = _opencode_db_open(ctx, db)
-        if freelist < vac_min:
+        # Not the file's length: rows a killed builder left in the WAL are not in it yet.
+        used = con.execute("PRAGMA page_count").fetchone()[0] * page - freelist
+        stop = floor_gb()
+        steps = con.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
+        if steps and freelist >= vac_min / 10:
+            vac = _give_back_in_steps(con, page) if ctx.mode == "apply" else (
+                "would give back %.2f GB in steps" % (freelist / GB))
+        elif freelist < vac_min:
             vac = "no vacuum (freelist %.2f GB < %.2f GB)" % (freelist / GB, vac_min / GB)
         elif held is None:
             vac = "no vacuum (lsof census failed; cannot tell if opencode has the db open)"
         elif held:
             vac = "no vacuum (an opencode process has the db open)"
-        elif free_gb(os.path.dirname(db)) * GB < size0:
-            vac = "no vacuum (free disk under the db size %.2f GB)" % (size0 / GB)
+        elif free_gb(os.path.dirname(db)) - 2 * used / GB < stop:
+            # The rewrite goes to a temp file and then through the WAL (measured, ASK-7562).
+            # The old check asked for the db's size once and left nothing for the fleet's stop:
+            # on 2026-12-24 it would have run at 6 GB free and written 4.6 GB.
+            vac = "no vacuum (it writes %.2f GB and must leave %g GB free)" % (2 * used / GB, stop)
         elif ctx.mode != "apply":
             vac = "would vacuum (freelist %.2f GB)" % (freelist / GB)
         else:
+            # From here on the empty pages go back in steps, and no full rewrite is needed again.
+            con.execute("PRAGMA auto_vacuum=INCREMENTAL")
             con.execute("VACUUM")
             con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             vac = "vacuumed"
