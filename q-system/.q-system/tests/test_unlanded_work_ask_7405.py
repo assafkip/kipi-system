@@ -72,7 +72,7 @@ class Linear:
             return {"issueUpdate": {"success": True}}
         t = self.tickets.get(v["id"])
         return {"issue": t and dict(t, **{name: {"nodes": [c for c in t["comments"]["nodes"] if v[word] in c["body"]]}
-                                          for name, word in (("comments", "key"), ("cancels", "cancel")) if word in v})}
+                                          for name, word in (("comments", "key"), ("cancels", "cancel"), ("notes", "short")) if word in v})}
 
 
 def ticket(n, state="completed", project="Some Project", description="What broke.\n\nRepo: some-project\n",
@@ -329,6 +329,25 @@ def test_a_cancel_decides_only_what_the_ladders_rca_names(world, capsys, tmp_pat
     linear = _canceled_by_the_ladder(world, capsys, tmp_path, rca)
     world.run(linear, "--apply")
     assert rows(capsys)["rows"][0]["what"] == what and len(linear.writes) == 1
+
+
+@pytest.mark.parametrize("state, says, what", [
+    ("canceled", "Do not carry this. The old code stays in {0} and `{1}`.", "declined"),
+    ("canceled", "Do not carry {1}.", "rca"),                   # the other commit has no decision
+    ("canceled", "Not needed any more.", "rca"),
+    ("canceled", "unlanded-work:{0} unlanded-work:{1}", "rca"),  # this script's own words decide nothing
+    ("completed", "Do not carry {0} and {1}.", "reopen"),
+])
+def test_a_written_decision_on_a_canceled_ticket_stands(world, capsys, state, says, what):
+    made = [commit(world.project, {SHARED: text}, "x (ASK-9001)")[:9] for text in ("this\n", "that\n")]
+    linear = Linear(**{"ASK-9001": ticket(9001, state)})
+    linear.tickets["ASK-9001"]["comments"]["nodes"].append({"id": "k", "body": says.format(*made)})
+    world.run(linear)
+    assert [(r["what"], r["ticket"]) for r in rows(capsys)["rows"]] == [(what, "ASK-9001")]
+    if what == "declined":
+        world.run(linear, "--apply")
+        capsys.readouterr()
+        assert linear.writes == [] and released(world, capsys, linear, SHARED) == (0, [])
 
 
 def test_a_cancel_without_the_ladder_goes_to_the_ladder(world, capsys, tmp_path, monkeypatch):

@@ -21,6 +21,9 @@ NO ROW ENDS WITH NOBODY. Each one names the script that moves it next:
   decided  the ladder canceled it, and its RCA names every file. Only then may the sync replace them.
   unnamed  the ladder canceled it, but its RCA is gone or misses a file. The sync still holds that
            file, and linear-triage-health.py reports it red.
+  declined a canceled ticket has a comment that names every commit of the row: somebody judged this
+           very work and wrote it down (ASK-7604). Nothing is written, and the sync still holds the
+           file: the project takes kipi-system's version back, and the row is gone.
   paused   the project's registry row says "paused"; removing that field starts it.
 
 CARRIED is proven for each commit on each file, in one of three ways:
@@ -70,16 +73,18 @@ LADDER_CANCEL = "Canceled by cap-ladder.py"
 LADDER_RCA = r"(/\S*/rca-cap-%s-\S+?\.md)"
 OPEN = ("triage", "backlog", "unstarted", "started")
 OWNER = "owner:sana"
+SHORT = 7        # as many characters of a commit as a person writes
 # linear-worker.sh's ready() never picks a ticket with one of these. Each of them spoke about
 # getting the first build done, and a merged commit proves that build is done. The carry is a new
 # task with its own Definition of Ready, so they come off with the reopening.
 LIVE_CHECK = "needs-live-check"
 SPENT_LABELS = ("step0:already-built", LIVE_CHECK, "needs-scope", "blocked:capability", "owner:assaf")
 
-READ = """query($id:String!,$key:String!,$cancel:String!){issue(id:$id){id identifier description
+READ = """query($id:String!,$key:String!,$cancel:String!,$short:String!){issue(id:$id){id identifier description
  state{type} project{name} team{id} labels{nodes{id name}}
  relations{nodes{type relatedIssue{identifier}}}
  comments(filter:{body:{contains:$key}}){nodes{id}}
+ notes:comments(filter:{body:{contains:$short}}){nodes{body}}
  cancels:comments(filter:{body:{contains:$cancel}}){nodes{body}}}}"""
 PLACES = """query($t:String!,$p:String!,$l:String!){
  team(id:$t){projects(filter:{name:{eq:$p}}){nodes{id}}}
@@ -308,6 +313,12 @@ def judged(issue: dict, row: dict):
     return [f for f in row["files"] if re.search(rf"(?<![\w./-]){re.escape(f)}(?!\.?[\w/-])", text)]
 
 
+def declined(issue: dict, row: dict) -> bool:
+    """One comment names every commit of the row, and it is not this script's own text."""
+    return any(all(c[:SHORT] in n["body"] for c in row["commits"]) and key_of("") not in n["body"]
+               for n in (issue.get("notes") or {}).get("nodes") or [])
+
+
 def decide(issue: dict, row: dict, has_tree) -> tuple:
     """(what, why) for one row and its ticket as Linear has it now."""
     state = (issue.get("state") or {}).get("type")
@@ -315,6 +326,8 @@ def decide(issue: dict, row: dict, has_tree) -> tuple:
         # Also when it is open in the project: linear-route.py moves a ticket that names shared
         # files, and one that stays there is about the project's own copy.
         return "waits", f"open in {(issue.get('project') or {}).get('name') or 'no project'}"
+    if state == "canceled" and judged(issue, row) is None and declined(issue, row):
+        return "declined", f"decided on {issue['identifier']}; the project takes kipi-system's version back"
     if sent(issue, row):
         named = judged(issue, row) if state == "canceled" else None
         if named is None:
@@ -369,7 +382,8 @@ def send(sync, issue: dict, row: dict, route, state: str) -> bool:
 
 
 def read_issue(sync, row: dict, ticket: str) -> dict:
-    return (sync.graphql(READ, {"id": ticket, "key": key_of(row["commit"]), "cancel": LADDER_CANCEL}) or {}).get("issue") or {}
+    return (sync.graphql(READ, {"id": ticket, "key": key_of(row["commit"]), "cancel": LADDER_CANCEL,
+                                "short": row["commit"][:SHORT]}) or {}).get("issue") or {}
 
 
 def original_of(issue: dict) -> str:
