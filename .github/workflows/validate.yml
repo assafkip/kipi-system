@@ -158,7 +158,7 @@ jobs:
 
   tests:
     needs: plan
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.part.os }}
     timeout-minutes: 45
     strategy:
       # Every part reports, so one red run shows every red test.
@@ -197,12 +197,20 @@ jobs:
       # execution failed on step order, 2026-07-23).
       - name: Install test dependencies
         # git-filter-repo: test-history-rewrite-plan.sh drives it (ASK-6264).
-        run: pip install pytest git-filter-repo
+        # lefthook: test-kipi-update-target-gate-preflight.sh runs a real gate (ASK-7804).
+        # The version the updater's machine runs. 2.3 prints another format, and
+        # fleet-reach-audit.py then refuses the target without naming the gate.
+        run: pip install pytest git-filter-repo lefthook==2.1.6
+
+      - name: Install the kipi-mcp plugin (only where its tests run)
+        if: matrix.part.mcp
+        run: pip install -e "plugins/kipi-core/kipi-mcp[dev]" uv
 
       # dc-25: without a browser every design-chain test calls skipTest, the file exits 0 and the
       # capability gate reports green. test_9 sat red that way since dc-05. A browser here plus
       # DC_REQUIRE_REAL_PRODUCERS below turns a skip into a failure.
       - name: Install a browser for the design-chain producers
+        if: matrix.part.os == 'ubuntu-latest'
         # No --with-deps: it asks apt for fonts and libraries, and on 2026-12-24 that mirror cost
         # 2 to 6 minutes in 4 of 25 runs (ASK-8014). GitHub's machine already has the libraries.
         # The second line starts the browser, so a missing library fails here and says its name.
@@ -221,7 +229,7 @@ jobs:
             --plan "$RUNNER_TEMP/plan/plan.json" --part "$PART" --out "$RUNNER_TEMP/result"
         env:
           CI: true
-          PART: ${{ matrix.part }}
+          PART: ${{ matrix.part.n }}
           # dc-25: a design-chain test with no browser SKIPS and the file exits 0, so the gate read
           # green over tests that never ran. With this set they fail instead.
           DC_REQUIRE_REAL_PRODUCERS: "1"
@@ -229,7 +237,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: gate-part-${{ matrix.part }}
+          name: gate-part-${{ matrix.part.n }}
           path: ${{ runner.temp }}/result/
           overwrite: true
 

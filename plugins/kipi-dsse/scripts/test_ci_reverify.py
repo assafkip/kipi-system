@@ -224,6 +224,19 @@ def test_a_hidden_test_is_refused_in_ci(tmp_path):
     assert "never ran" in r.stderr
 
 
+@pytest.mark.parametrize("line,rc", [("PASS: it doubles", 0), ("all good", 1)])
+def test_a_test_that_is_its_own_runner_is_counted_as_verify_counts_it(tmp_path, line, rc):
+    """PR 1576: verify counted 116 PASS lines, and the recount here refused the same output."""
+    repo = _repo(tmp_path, {
+        "scripts/tool.py": "def double(x):\n    return 2 * x\n",
+        "scripts/test_tool.py": "import sys\nsys.path.insert(0, 'scripts')\nimport tool\n"
+                                f"assert tool.double(2) == 4\nprint({line!r})\n",
+    }, ["scripts/tool.py"], "python3 scripts/test_tool.py")
+    r = _reverify(repo, _pr(repo))
+    assert r.returncode == rc, r.stdout + r.stderr
+    assert ("contract 2 ok" in r.stdout) if rc == 0 else ("0 cases" in r.stderr), r.stdout + r.stderr
+
+
 def test_a_closed_issue_with_no_spec_is_refused(tmp_path):
     repo = _tool_repo(tmp_path, REAL_TEST)
     r = _reverify(repo, _pr(repo, issue_id="ghost-9"))
