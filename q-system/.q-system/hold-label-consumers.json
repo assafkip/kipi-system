@@ -420,6 +420,11 @@
       "reason": "Idle age before build scratch is deleted.",
       "clears_on": "not a wait"
     },
+    "disk_janitor.py:PYTEST_IDLE_HOURS": {
+      "holds": false,
+      "reason": "Idle age before the folder of an ended test run is deleted.",
+      "clears_on": "not a wait"
+    },
     "disk_janitor.py:SAVE_TEMP_DAYS": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
@@ -1030,6 +1035,11 @@
       "reason": "Seconds between reads while GitHub still computes mergeable.",
       "clears_on": "GitHub answers"
     },
+    "pr-review-agent.sh:LATE_SECONDS": {
+      "holds": false,
+      "reason": "Bounds the one question for a verdict after a read ran into its time limit. Without an answer the review ends as before.",
+      "clears_on": "the session answers, or this limit ends the question"
+    },
     "pr-review-agent.sh:WT_BEFORE": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
@@ -1184,6 +1194,11 @@
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
+    },
+    "review-ci-state.py:ASK_SECONDS": {
+      "holds": false,
+      "reason": "Bounds one question to GitHub before a second read. Without an answer the reader gets today's order.",
+      "clears_on": "GitHub answers, or this limit ends the question and the review goes on"
     },
     "review-outcome-watch.py:BASELINE": {
       "holds": false,

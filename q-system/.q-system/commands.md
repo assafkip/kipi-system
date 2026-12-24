@@ -19,7 +19,7 @@
 | `/q-sync-notion` | Sync local files ↔ Notion CRM. Push new contacts/interactions/pipeline changes to Notion. Pull follow-up date changes and status updates from Notion back to local files. | CALIBRATE |
 | `/q-morning` | The one-message day brief (`morning-brief.py`): today's calendar, mail needing an answer, and the registered optional sections. See below. | — |
 | `/q-engage` | LinkedIn engagement mode. Proactive: generate daily hitlist from Notion targets. Reactive: user shares post screenshot → comment suggestions + auto-log to Notion. See workflow below. | CREATE |
-| `/q-content-intel` | Content intelligence. Scrape own content across all platforms (Chrome for LinkedIn, canonical Reddit tooling (reddit-build-radar) for Reddit, RSS for Medium/Substack, Apify for X only). Analyze what works vs. doesn't. Update `canonical/content-intelligence.md`. Cross-reference themes against `canonical/market-intelligence.md` to check if our content topics align with what the market is discussing. Score drafts before publishing. | CALIBRATE |
+| `/q-content-intel` | Content intelligence. Scrape own content across all platforms (Chrome for LinkedIn, the shared Arctic Shift tool (`plugins/kipi-core/reddit_arctic`) for Reddit, RSS for Medium/Substack, Apify for X only). Analyze what works vs. doesn't. Update `canonical/content-intelligence.md`. Cross-reference themes against `canonical/market-intelligence.md` to check if our content topics align with what the market is discussing. Score drafts before publishing. | CALIBRATE |
 | `/q-investor-update` | Draft a milestone-triggered investor update email for the full VC list. Pulls pipeline, recent wins, metrics. Batch send-ready. | CREATE |
 | `/q-market-plan` | Weekly content planning. Reads theme rotation + editorial calendar. Generates this week's plan. Creates Notion entries in Content Pipeline + Editorial Calendar DBs. | CREATE |
 | `/q-market-create [type] [topic]` | Generate marketing content. Types: linkedin, x, medium, substack, one-pager, outreach, deck, follow-up, reddit, investor-update. Reads canonical files + templates + NotebookLM. Runs guardrails. For deck/one-pager, generates via Gamma MCP. See workflow below. | CREATE |
@@ -280,11 +280,11 @@ The 9-phase agent pipeline it replaced (the orchestrator, its agent prompts and 
 
 **Full run (weekly, or on demand):**
 
-1. **Scrape all platforms** using Chrome (LinkedIn), the canonical Reddit tooling (reddit-build-radar), Apify (X only), and RSS feeds (Medium, Substack):
+1. **Scrape all platforms** using Chrome (LinkedIn), the shared Arctic Shift tool (Reddit), Apify (X only), and RSS feeds (Medium, Substack):
    - **LinkedIn:** Navigate to founder's profile via Chrome. Pull last 30 days of posts. Extract: text, impressions, likes, comments, reposts, date/time posted.
    - **X/Twitter:** Apify `apidojo~tweet-scraper` on {{YOUR_X_HANDLE}}. Pull last 30 days. Extract: text, impressions, likes, retweets, replies, quotes, date/time.
    - **Medium:** Pass 1: `WebFetch(url="https://medium.com/feed/@{{YOUR_MEDIUM_HANDLE}}", prompt="Extract all articles: title, URL, author, date, content text. Numbered list.")`. Pass 2: Navigate to each article via Chrome for claps, responses, read ratio (RSS has no engagement metrics).
-   - **Reddit:** Use the canonical Reddit tooling — the reddit-build-radar engine (`projects/reddit-build-radar/`, arctic-shift mirror with a pullpush fallback) — via Bash/scripts (a script/ingestion path, NOT an MCP) to pull the user's posts (`{{YOUR_REDDIT_USERNAME}}`, ~20). Returns posts with title, score, comments, subreddit, full content. Pull last 30 days.
+   - **Reddit:** Use the shared Arctic Shift tool (`plugins/kipi-core/reddit_arctic`) via Bash, NOT an MCP: `transport.author_items(user)["posts"]`, then `transport.posts_by_id(ids)` for scores, to pull the user's posts (`{{YOUR_REDDIT_USERNAME}}`, ~20). Returns posts with title, score, comments, subreddit, full content. Pull last 30 days.
    - **Substack:** `WebFetch(url="https://{{YOUR_SUBSTACK}}.substack.com/feed", prompt="Extract all posts: title, URL, date, content text. Numbered list.")`. Open rate requires Substack dashboard via Chrome.
 
 2. **Normalize and rank:**
@@ -354,7 +354,7 @@ The 9-phase agent pipeline it replaced (the orchestrator, its agent prompts and 
 
 Run `/q-content-intel score` with a draft post. Scores it 1-5 on hook strength, pattern match, platform fit, timing, and novelty using current `canonical/content-intelligence.md` data. Returns pass/revise/rethink recommendation.
 
-**Cost estimate:** Apify ~$0.50 per run (X/Twitter only). The canonical Reddit tooling (reddit-build-radar), RSS feeds, and Chrome are free (included in Claude Max plan).
+**Cost estimate:** Apify ~$0.50 per run (X/Twitter only). The shared Arctic Shift tool (Reddit), RSS feeds, and Chrome are free (included in Claude Max plan).
 
 ---
 

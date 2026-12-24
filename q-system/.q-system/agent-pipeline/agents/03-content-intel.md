@@ -25,20 +25,20 @@ You are a content intelligence agent. Your ONLY job is to scrape the founder's o
 - If last run was within 7 days, write minimal JSON and exit: `{"date": "{{DATE}}", "skipped": true, "reason": "ran within 7 days"}`
 
 ### 1. Multi-Platform Scrape
-Scrape the founder's own accounts (last 30 days) using Chrome, the canonical Reddit tooling, RSS feeds, and Apify (X only):
+Scrape the founder's own accounts (last 30 days) using Chrome, the shared Arctic Shift tool for Reddit, RSS feeds, and Apify (X only):
 
 | Platform | Method | Tool | Metrics | Engagement data? |
 |----------|--------|------|---------|-----------------|
 | LinkedIn | Navigate to founder's profile via Chrome | `mcp__claude-in-chrome__*` | impressions, likes, comments, reposts | Yes (Chrome shows all) |
 | X/Twitter | Apify Tweet Scraper | `apidojo~tweet-scraper` via MCP | impressions, likes, retweets, replies, quotes | Yes (Apify returns all) |
-| Reddit | canonical Reddit tooling (reddit-build-radar) | reddit-build-radar (script, not MCP) | title, score (upvotes), comments, subreddit | **Yes.** Returns scores directly. |
+| Reddit | shared Arctic Shift tool | `plugins/kipi-core/reddit_arctic` (Python module, not MCP) | title, score (upvotes), comments, subreddit | **Yes.** Returns scores directly. |
 | Medium | RSS feed for discovery, then Chrome for metrics | WebFetch + Chrome | title, claps, responses per article | **RSS: No.** Claps/responses require Chrome visit to each article page. |
 | Substack | RSS feed `NEWSLETTER.substack.com/feed` | WebFetch | title, publish date | **RSS: No.** Open rate requires Substack dashboard (Chrome). |
 | Instagram | Apify `apify/instagram-post-scraper` | `mcp__apify__call-actor` | likes, comments, views (reels) | Yes (Apify returns all) |
 | TikTok | Apify `clockworks/tiktok-profile-scraper` | `mcp__apify__call-actor` | views, likes, comments, shares, bookmarks | Yes (Apify returns all) |
 
 **Tool loading:** All MCP tools and WebFetch are deferred. Load before first use:
-- Reddit uses the canonical tooling (reddit-build-radar) via Bash/scripts, NOT an MCP — no ToolSearch needed
+- Reddit uses the shared Arctic Shift tool (`plugins/kipi-core/reddit_arctic`) via Bash, NOT an MCP. No ToolSearch needed
 - `ToolSearch("select:WebFetch")` - for Medium/Substack RSS feeds
 - `ToolSearch("+apify")` - for X/Twitter
 - Chrome tools: `ToolSearch("select:mcp__claude-in-chrome__navigate")`
@@ -54,7 +54,7 @@ WebFetch(url="https://medium.com/feed/@assafkip", prompt="Extract all articles: 
 1. **Pass 1 (discovery via RSS):** Run WebFetch on RSS feeds to get titles, URLs, dates, and content text.
 2. **Pass 2 (engagement via Chrome):** For each post found in Pass 1, navigate to the post URL via Chrome to read engagement metrics (Medium: claps, responses, read ratio). Cap at top 10 posts per platform.
 
-**Reddit:** No two-pass needed. The canonical Reddit tooling (reddit-build-radar, user-posts fetch) returns the founder's posts with scores (upvotes) and comment counts directly.
+**Reddit:** No two-pass needed. With `from reddit_arctic import transport`, `transport.author_items(username)["posts"]` lists the founder's posts and `transport.posts_by_id(ids)` returns their scores (upvotes) and comment counts.
 
 **Instagram (optional):** Only if founder has an Instagram handle in `founder-profile.md`. Call Apify actor `apify/instagram-post-scraper` with `{"username": "HANDLE", "resultsLimit": 30}`. Returns posts with likes, comments, views. No two-pass needed.
 

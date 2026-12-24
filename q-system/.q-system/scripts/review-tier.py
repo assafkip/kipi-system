@@ -330,14 +330,37 @@ def second_signal(sha, primary_record=None, second_record=None,
     return False, "no second seat on this head and no live PASS receipt"
 
 
+MAKERS = {"anthropic": ("claude", "opus", "anthropic"), "openai": ("codex", "gpt"), "moonshot": ("kimi", "moonshot")}
+
+
+def maker(record):
+    """Who built the model that wrote this record, "" when no name here fits."""
+    name = str((_load_json(record) or {}).get("reviewed_by") or "").lower() if record else ""
+    return next((m for m, words in MAKERS.items() if any(w in name for w in words)), "")
+
+
+def carried_signal(head, primary_record, second_record):
+    """The second seat's approval of an earlier <head>, given only when the caller proved that every
+    push after it keeps an approval (risk_seat_carried_from, ASK-4947). It counts under its own name,
+    and only when another maker's model gave the first approval."""
+    first, second = maker(primary_record), maker(second_record)
+    if not first or not second or first == second:
+        return False, "no second seat of another maker"
+    ok, why = second_signal(head, primary_record, second_record)
+    return ok, why + ", carried to this head"
+
+
 def risk_verdict(paths, sha="", primary_record=None, second_record=None,
-                 receipts=None, issue=""):
+                 receipts=None, issue="", carried_from=""):
     """-> dict. allowed=True only for NORMAL, or HIGH with a second signal."""
     classes = risk_classes(paths)
     risk = RISK_HIGH if classes else RISK_NORMAL
     ok, why = (True, "normal risk: reviewer approval and green CI")
     if classes:
         ok, why = second_signal(sha, primary_record, second_record, receipts, issue)
+        if not ok and carried_from:
+            carried = carried_signal(carried_from, primary_record, second_record)
+            ok, why = carried if carried[0] else (ok, why)
     return {"risk": risk, "classes": classes, "allowed": ok, "signal": why}
 
 
@@ -656,6 +679,7 @@ def main():
     ap.add_argument("--sha", default="", help="--risk: the head sha being approved")
     ap.add_argument("--primary-record", help="--risk: the gating engine's verdict record")
     ap.add_argument("--second-record", help="--risk: the advisory engine's verdict record")
+    ap.add_argument("--carried-from", default="", help="--risk: the second seat's head, when its approval carries to --sha")
     ap.add_argument("--receipts", help="--risk: live-check receipts.jsonl (ASK-7756)")
     ap.add_argument("--issue", default="", help="--risk: the ASK id the receipts are keyed on")
     ap.add_argument("--risk-report", action="store_true",
@@ -687,7 +711,7 @@ def main():
             if not paths:
                 raise DiffError("no changed paths")
             v = risk_verdict(paths, args.sha, args.primary_record, args.second_record,
-                             args.receipts, args.issue)
+                             args.receipts, args.issue, args.carried_from)
         except (DiffError, OSError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             print("ERROR unclassifiable input -- treat as HIGH risk", file=sys.stderr)

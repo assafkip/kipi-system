@@ -1100,7 +1100,25 @@ later_round_drop_apply() {
 # closes the work order. The close needs the approval, so it always lands after it, and it cost
 # PR 1503 and PR 1573 a round with nothing to read. order-close-delta.py proves from the diff that
 # the push holds that and no other line; without the script, or on any other answer, no carry.
+# A PUSH WITH MERGES IN IT IS JUDGED MERGE BY MERGE. Read, main taken in, closed: over the whole
+# range main's own files looked like part of the close, and PR 1667 paid a round (2026-12-24).
+# Every merge and every stretch between two merges must carry by itself, by the rules above, so
+# a conflict resolved by hand or one more line in a merge commit is still read.
 approval_carry_paths() {
+  local repo="$1" base="$2" at="$3" head="$4" why step
+  why="$(_approval_carry_step "$@")"
+  if [ "$why" != "carry" ]; then
+    # Each merge as two steps: up to its first parent, then the merge itself.
+    for step in $(git -C "$repo" rev-list --first-parent --merges --reverse --parents "$at..$head" 2>/dev/null | awk '{print $2; print $1}') "$head"; do
+      why="$(_approval_carry_step "$repo" "$base" "$at" "$step")"
+      [ "$why" = "carry" ] || break
+      at="$step"
+    done
+  fi
+  echo "$why"
+}
+
+_approval_carry_step() {
   local repo="$1" base="$2" approved="$3" head="$4" mb_a mb_h d_a d_h close
   [ -n "$repo" ] && [ -n "$base" ] && [ -n "$approved" ] && [ -n "$head" ] || { echo "no: missing input"; return 0; }
   # A missing object is said as missing, not as a rebase (PR #1082 review, minor).

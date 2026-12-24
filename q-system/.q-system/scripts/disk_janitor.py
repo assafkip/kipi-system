@@ -116,6 +116,7 @@ or null for an unreadable process table), JANITOR_APPS (where installed apps liv
 """
 import argparse
 import base64
+import calendar
 import copy
 import ctypes
 import csv
@@ -584,6 +585,137 @@ def mktemp_shell_gate(ctx, path):
                        "refs/heads", "refs/tags", "refs/remotes")
         if out[1] != 0 or not out[0].strip():
             return ("skip-unreachable", "%s HEAD is detached on no ref" % c)
+    return None
+
+
+# tmp-test-repos: what the shell tests leave in a `mktemp -d` folder, by the names at its top:
+# those that must be there, and the others it may hold. One more name means it is not a test's.
+TEST_REPO_SHAPES = (
+    # test-kipi-update-*.sh, test-apply-claude-changes.sh
+    (("inst", "skel"), r"out[0-9]*|outside|hook-ran|bin|gh\.(?:log|pr)|origin\.git|fork\.git|other|orphan"),
+    (("inst-a", "inst-b", "skel"), r"out[0-9]*"),
+    (("instance", "skeleton"), r"bin"),
+    (("host", "skel", "wt"), r"out[0-9]*"),
+    (("a", "b", "skel"), r"out[0-9]*"),
+    # test-dispatch-pinned.sh
+    (("log", "main", "pinned"), r"upstream|t|paged\.txt|pinned-paged-create-failed|dispatch-[a-z.-]+"
+                                r"|notify(?:-broken)?\.sh|(?:cap5|silent|no-readvance|(?:one-pass-|forcing-)?wrapper"
+                                r"(?:-nopage|-r2)?)\.sh"),
+    (("origin.git", "repo"), r"$^"),
+)
+
+
+def is_test_repo_shape(names):
+    names = set(names)
+    return any(names >= set(must) and all(re.fullmatch(may, n) for n in names - set(must))
+               for must, may in TEST_REPO_SHAPES)
+
+
+def _real_first_commits(ctx):
+    """The first commits of our real repos, read once per run. None: one could not be read,
+    so nothing can be shown to be no copy of a real repo."""
+    if not hasattr(ctx, "real_first_commits"):
+        import glob
+        repos = set(_fleet_repos(ctx))
+        # _worktrees/, _archive/ and repos beside a project's own (consulting/x).
+        repos.update(r for r in glob.glob(os.path.join(ctx.home, "projects", "*", "*"))
+                     if os.path.isdir(os.path.join(r, ".git")))
+        found = set()
+        for repo in sorted(repos):
+            out = _git_out(repo, "rev-list", "--max-parents=0", "--all")
+            if out[1] != 0:
+                found = None
+                break
+            found.update(out[0].split())
+        ctx.real_first_commits = found
+    return ctx.real_first_commits
+
+
+def _outside(top, repo, url):
+    """Is this remote anything but a path inside `top`? repo: what a relative path starts from."""
+    if url.startswith("file://"):
+        url = url[len("file://"):]
+    elif "://" in url or ":" in url.split("/", 1)[0]:
+        return True         # a URL, or host:path
+    return not _is_inside(top, os.path.join(repo, url))
+
+
+def _is_inside(top, path):
+    return os.path.realpath(path).startswith(os.path.realpath(top) + os.sep)
+
+
+def newest_written(ctx, path):
+    """newest_mtime without the two dates that a plain `git status` changes: the index and
+    the git folder that holds it. On 2026-12-24 this janitor's own looks had made 1,692
+    finished test folders (1.6 GB) young again. A commit, a fetch or an add writes more
+    than those two, so it still counts."""
+    newest = 0.0
+    for root, dirs, files in os.walk(path, followlinks=False):
+        looked_at = {"index"} if "HEAD" in files and "index" in files else set()
+        for full in [os.path.join(root, f) for f in files if f not in looked_at] + ([] if looked_at else [root]):
+            try:
+                newest = max(newest, os.lstat(full).st_mtime)
+            except OSError:
+                return ctx.now      # cannot tell its age: young
+    return newest
+
+
+def test_repos_gate(ctx, path):
+    """tmp-test-repos: pass a folder of a known test shape whose repos are all made up.
+
+    WHY (ASK-7444). On 2026-12-24 1,989 idle folders of shell tests held git, and the rules
+    beside this one keep each repo they cannot prove to be pushed. These never will be. The
+    coordinator's proof, both halves: every remote is a path inside the same folder, or there is
+    none, and no first commit in it is the first commit of a real repo of ours, so it is no clone
+    with work in it. What cannot be read keeps the folder. The age and the live census ran before."""
+    def shut(err):
+        raise err
+
+    places = []
+    try:
+        if not is_test_repo_shape(os.listdir(path)):
+            return ("skip-other-shape", "its names are not those of a known shell test")
+        for root, dirs, files in os.walk(path, followlinks=False, onerror=shut):
+            for name in files:
+                if is_secret(name):
+                    return ("skip-secret", "holds %s" % os.path.join(root, name))
+            for name in (n for n in dirs + files if n.lower() == ".git"):
+                places.append((root, os.path.join(root, name)))
+            if "HEAD" in files and "objects" in dirs and "refs" in dirs:
+                if os.path.basename(root).lower() != ".git":
+                    places.append((root, root))
+        if not places:
+            return ("skip-no-git", "holds no git; tmp-mktemp-shell decides it")
+        real = _real_first_commits(ctx)
+        if real is None:
+            return ("skip-git-error", "the first commits of our own repos could not be read")
+        for repo, gitdir in places:
+            if os.path.isfile(gitdir):      # a linked worktree or a submodule
+                with open(gitdir, encoding="utf-8") as fh:
+                    gitdir = os.path.join(repo, fh.read().split("gitdir:", 1)[1].strip())
+            if os.path.islink(gitdir) or not _is_inside(path, gitdir):
+                return ("skip-git-outside", "%s belongs to a repo outside this folder" % repo)
+            linked = os.path.join(gitdir, "worktrees")
+            for name in os.listdir(linked) if os.path.isdir(linked) else []:
+                with open(os.path.join(linked, name, "gitdir"), encoding="utf-8") as fh:
+                    tree = fh.read().strip()
+                if os.path.lexists(tree) and not _is_inside(path, tree):
+                    return ("skip-git-outside", "%s has a worktree outside this folder: %s" % (repo, tree))
+            # The folder is named, so git never answers from a repo further up.
+            git = "--git-dir=" + gitdir
+            urls = _git_out(repo, git, "config", "--get-regexp", r"^remote\..*\.(push)?url$")
+            if urls[1] not in (0, 1):       # 1: there is none
+                return ("skip-git-error", "%s: git could not read the remotes" % repo)
+            for line in urls[0].splitlines():
+                if _outside(path, repo, line.split(" ", 1)[-1]):
+                    return ("skip-remote", "%s has a remote outside this folder" % repo)
+            first = _git_out(repo, git, "rev-list", "--max-parents=0", "--all", "--reflog")
+            if first[1] != 0:
+                return ("skip-git-error", "%s: git could not read the first commits" % repo)
+            if real & set(first[0].split()):
+                return ("skip-real-repo", "%s starts from the first commit of a real repo of ours" % repo)
+    except (OSError, ValueError, IndexError) as err:
+        return ("skip-unreadable", "cannot read all of it: %s" % err)
     return None
 
 
@@ -3321,9 +3453,9 @@ def released_scratch_gate(ctx, path):
     return None
 
 
-def last_change(ctx, path):
+def last_change(ctx, path, idle_hours=SCRATCH_IDLE_HOURS):
     """The newest change under path, links not followed, or the first one found that is
-    under SCRATCH_IDLE_HOURS old: more says nothing new. The full walk of every busy
+    under idle_hours old: more says nothing new. The full walk of every busy
     folder took 31 of the first 64 minutes of a low-disk run (2026-12-23).
 
     A file counts by ctime: an mtime can be set to the year 2255. A folder counts by the
@@ -3331,7 +3463,7 @@ def last_change(ctx, path):
     def stamp(full, st):
         return (min(st.st_mtime_ns, st.st_ctime_ns) if stat.S_ISDIR(st.st_mode)
                 else _ctime_ns(ctx, full, st)) / 1e9
-    recent = ctx.now - SCRATCH_IDLE_HOURS * 3600
+    recent = ctx.now - idle_hours * 3600
     try:
         newest = stamp(path, os.lstat(path))
     except OSError:
@@ -3353,6 +3485,36 @@ def last_change(ctx, path):
     return max([newest] + _all_names_here(linked))
 
 
+
+# A run's folder is read right after the run or not at all: in three days of agents' commands
+# one read a folder for its content, 7 seconds after its run (2026-12-24).
+PYTEST_IDLE_HOURS = 1.0
+
+
+def pytest_last_change(ctx, path):
+    """last_change with this rule's own bound: with the 3 hours it stops at the first file
+    under 3 hours old, and one of 2 hours would hide one of 5 minutes."""
+    return last_change(ctx, path, PYTEST_IDLE_HOURS)
+
+
+def pytest_run_gate(ctx, path):
+    """Keep a run whose process lives, however long it has written nothing.
+
+    pytest writes its process number into the run's .lock and removes the lock at its end.
+    A killed run leaves it, and pytest then waits 3 days: 50 of 57 folders, 987 MB, had the
+    number of a dead process (2026-12-24). No lock means the run ended by itself."""
+    try:
+        with open(os.path.join(path, ".lock")) as fh:
+            pid, written = int(fh.read()), os.fstat(fh.fileno()).st_mtime
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        return ("skip-unreadable", "its lock names no process: %s" % e)
+    if _wrote_the_lock(pid, written):
+        return ("skip-live", "process %d still runs these tests" % pid)
+    return None
+
+
 RULES = [
     # 1 day, not 2: the 2026-09-10 burst was still "young" at the first live dry
     # run and the disk had 6 GB left. A mkdtemp dir a process still uses shows
@@ -3361,6 +3523,10 @@ RULES = [
     Rule("tmp-mkdtemp", ["{TMP}/T"], match=r"^tmp[a-z0-9_]{6,}$", min_age_days=1,
          floor_min_age_days=2.0 / 24, unlock=UNLOCK_NO_GIT, proven=PROVEN_IF_GIT,
          note="python tempfile.mkdtemp leak; 2026-09-10 burst: 8,776 dirs, 16.7 GB"),
+    # Before tmp-mktemp-shell, which sees the same folders and keeps every repo in them.
+    Rule("tmp-test-repos", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$", min_age_days=1,
+         floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=test_repos_gate, unlock=True,
+         clock=newest_written, note="ASK-7444: made-up repos of shell tests; TEST_REPO_SHAPES names them"),
     Rule("tmp-pymp", ["{TMP}/T"], match=r"^pymp-", min_age_days=1,
          note="multiprocessing temp dirs left by killed workers"),
     # ASK-7790: a day in the daily run. It was a day under low disk too, because a
@@ -3396,10 +3562,11 @@ RULES = [
     Rule("systmp-opencode", ["{SYSTMP}/opencode"], kind="dir", min_age_days=OPENCODE_TMP_DAYS,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=new_copy_gate, proven=True,
          note="ASK-7562: idle folders of builds; proof saves what no remote holds"),
+    # clock: three run folders, 480 MB, held test files dated years ahead and stayed "young".
     Rule("systmp-pytest", ["{SYSTMP}/pytest-of-*", "{TMP}/T/pytest-of-*",
                            "{TMP}/T/pytest-of-gate-*/pytest-of-*"], kind="dir",
-         match=r"^pytest-[0-9]+$", min_age_days=1,
-         floor_min_age_days=LOW_DISK_IDLE_DAYS, proven=True,
+         match=r"^pytest-[0-9]+$", min_age_days=PYTEST_IDLE_HOURS / 24,
+         clock=pytest_last_change, gate=pytest_run_gate, proven=True,
          note="ASK-7790: idle pytest runs under /private/tmp and the user temp folder"),
     # clock: with newest_mtime one file dated in the future made a folder "young" for good.
     Rule("scratch-released", ["{CLAUDETMP}/*/*/scratchpad"], min_age_days=0,
@@ -3835,6 +4002,29 @@ def _pid_alive(pid):
     return True
 
 
+def _wrote_the_lock(pid, written):
+    """True when pid lives and can be the process that wrote a lock at `written`.
+
+    A number alone kept a killed run for good (PR 1713 review): a dead child that nobody
+    collected still has one, and a later process can get it again. What ps cannot tell
+    counts as living."""
+    if not _pid_alive(pid):
+        return False
+    try:
+        # In UTC: local time has one hour a year twice, and an hour of slack for it let a
+        # number that was reused within that hour keep the run (PR 1713 review).
+        r = subprocess.run(["ps", "-p", str(pid), "-o", "stat=", "-o", "lstart="],
+                           capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, LC_ALL="C", LANG="C", TZ="UTC"))
+        state, _, born = r.stdout.strip().partition(" ")
+        if state.startswith("Z"):
+            return False
+        # ps counts whole seconds, and Linux derives them from the boot time.
+        return calendar.timegm(time.strptime(born.strip(), "%a %b %d %H:%M:%S %Y")) <= written + 2
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return True
+
+
 def load_config(home):
     """disk-janitor.json. Missing or broken means every switch is off."""
     path = os.path.join(_kipi_dir(home), "disk-janitor.json")
@@ -3929,7 +4119,9 @@ def git_state(path, ignored=False):
     # lexists, finding 2: a dangling .git symlink is not "no repo"; git then errors.
     if not os.path.lexists(os.path.join(path, ".git")):
         return "not-a-repo"
-    cmd = ["git", "-C", path, "status", "--porcelain", "--untracked-files=normal"]
+    # Without the option git writes the index back, and .git gets a new date. Each run then made
+    # every folder it had only looked at young again: 2,532 of 2,937 on 2026-12-24 (ASK-7444).
+    cmd = ["git", "--no-optional-locks", "-C", path, "status", "--porcelain", "--untracked-files=normal"]
     if ignored:
         cmd.append("--ignored=matching")
     try:

@@ -146,17 +146,17 @@ THEN (can run after posts + x-activity are done):
 **GATE: Phase 4 must complete before Phase 5 launches.** 05-pipeline-followup reads signals.json (Phase 4 output).
 Run SCRIPT first: `python3 {{QROOT}}/.q-system/scripts/temperature-scoring.py {date}` - writes temperature.json
 THEN launch in ONE message:
-- 05-lead-sourcing.md (sonnet) - runs Chrome (LinkedIn) + Reddit MCP + RSS (Medium) + Apify (X only), writes leads.json
+- 05-lead-sourcing.md (sonnet) - runs Chrome (LinkedIn) + the shared Arctic Shift tool (Reddit) + RSS (Medium) + Apify (X only), writes leads.json
 - 05-pipeline-followup.md (sonnet) - reads crm.json + DMs + gmail, writes pipeline-followup.json (includes warming ladder stage advancement)
 - 05-loop-review.md (sonnet) - reads crm.json + prospect-pipeline.json, writes loop-review.json
 - 05-connection-mining.md (sonnet) - scans LinkedIn 1st-degree connections for ICP matches, writes connection-mining.json
 
-**NOTE:** lead-sourcing uses Chrome ONLY for LinkedIn search (not Reddit - Reddit uses its own MCP). connection-mining also uses Chrome for LinkedIn People Search. Both use Chrome but at different times within their own execution. The Agent tool runs them as independent sub-agents, each making sequential Chrome calls within their own flow. This is safe as long as Chrome calls don't literally overlap. If Chrome contention occurs, the orchestrator will detect it via errors in leads.json or connection-mining.json and log it.
+**NOTE:** lead-sourcing uses Chrome ONLY for LinkedIn search (not Reddit - Reddit uses the shared Arctic Shift tool). connection-mining also uses Chrome for LinkedIn People Search. Both use Chrome but at different times within their own execution. The Agent tool runs them as independent sub-agents, each making sequential Chrome calls within their own flow. This is safe as long as Chrome calls don't literally overlap. If Chrome contention occurs, the orchestrator will detect it via errors in leads.json or connection-mining.json and log it.
 
 After all complete, check leads.json:
 - Read the `platform_errors` object (if present). Each key is a platform that failed.
   - `linkedin` error (Chrome failed): Log failure, proceed without LinkedIn leads. Do NOT fall back to Chrome agent (Chrome was already primary).
-  - `reddit` error (Reddit MCP failed): Skip Reddit leads. Do NOT fall back to Chrome for Reddit. Log: "Reddit MCP failed, skipping Reddit leads."
+  - `reddit` error (Arctic Shift refused the read): Skip Reddit leads. Do NOT fall back to Chrome or any other source for Reddit. Log: "Arctic Shift failed, skipping Reddit leads."
   - `medium` error (RSS failed): Auto-fallback to 05-lead-sourcing-chrome.md (sonnet) for Medium only. Log: "RSS failed for Medium, running Chrome fallback."
   - `x` error (Apify failed): Auto-fallback to 05-lead-sourcing-chrome.md (sonnet) for X only. Log: "Apify failed, running Chrome fallback for X."
 - If `platform_errors` is absent or empty: all platforms succeeded, proceed.
@@ -220,7 +220,7 @@ find q-system/.q-system/agent-pipeline/bus/ -maxdepth 1 -type d -mtime +3 -exec 
 | Tool fails | Auto-fallback | Founder approval? |
 |------------|---------------|-------------------|
 | Chrome (LinkedIn lead sourcing) | Skip LinkedIn leads. No fallback. | No -- just log it |
-| Reddit MCP | Skip Reddit scraping. No Chrome fallback. | No -- just log it |
+| Reddit (Arctic Shift) | Skip Reddit scraping. No fallback. | No -- just log it |
 | RSS feeds (Medium) | Chrome scraping via 05-lead-sourcing-chrome | No -- auto, just log it |
 | Apify (X/Twitter only) | Chrome scraping via 05-lead-sourcing-chrome | No -- auto, just log it |
 | Chrome (DMs, interactive) | STOP and report | Yes |
