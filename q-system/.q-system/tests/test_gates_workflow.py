@@ -300,3 +300,5 @@ def test_the_red_night_prober_installs_what_the_checks_do():
     prober = rest.split("\n  report-green:", 1)[0]
     assert {"pytest", "lefthook==2.1.6", "uv", "plugins/kipi-core/kipi-mcp[dev]"} <= installed(checks)
     assert installed(checks) == installed(prober)
+    # An installed kipi-mcp hides the probed commit's own source (review of PR 1592).
+    assert "pip uninstall -y kipi-mcp" in prober

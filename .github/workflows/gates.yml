@@ -150,7 +150,9 @@ jobs:
 
       - name: Install probe dependencies
         # git-filter-repo: test-history-rewrite-plan.sh drives it (ASK-6264).
-        run: pip install pytest git-filter-repo lefthook==2.1.6 -e "plugins/kipi-core/kipi-mcp[dev]" uv playwright pillow && python -m playwright install --with-deps chromium
+        # kipi-mcp goes again, its dependencies stay: an installed copy wins over the
+        # probed commit's own source, so a break in it would be blamed on no commit.
+        run: pip install pytest git-filter-repo lefthook==2.1.6 -e "plugins/kipi-core/kipi-mcp[dev]" uv playwright pillow && pip uninstall -y kipi-mcp && python -m playwright install --with-deps chromium
 
       - name: File one issue per red check, against the commit that broke it
         env:
