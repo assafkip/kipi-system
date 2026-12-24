@@ -56,4 +56,4 @@ Live check: the two tree_copy.py are the same file, and issue_runner.py mutant -
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] A deliberate break never sits in a tree somebody commits
+- [x] A deliberate break never sits in a tree somebody commits
