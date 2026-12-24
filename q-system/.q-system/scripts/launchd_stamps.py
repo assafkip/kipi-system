@@ -7,9 +7,10 @@ run and launchd showed 0 for each. It never says that a job did not start at its
 launchd-stamps.json write their last run and its result to a store of their own, and the reader of
 that store was retired on 2026-09-11, so the Substack hook stood on `failed` with nobody reading it.
 
-First check that finds a job failed or not started: start it once. That run also gives launchd a
-fresh exit code, so one that fails again is seen by the watchdog's own check. Still wrong at the next
-check with no exit code to show for it: a line, and no second start. No ticket and no message, ever.
+First check that finds a job failed or not started: start it once, on a day its own schedule names;
+on another day it is a line. That run also gives launchd a fresh exit code, so one that fails again is
+seen by the watchdog's own check. Still wrong at the next check with no exit code to show for it: a
+line, and no second start. No ticket and no message, ever.
 The lines are in launchd-health's output (~/.config/kipi/launchd-health.out);
 queue-throughput-watch.py reads them every hour as problem class C24. Only jobs named in the map are
 started: a job that publishes and must never run twice stays out of it.
@@ -65,6 +66,20 @@ def last_due(calendar, now):
                 if at <= local and (best is None or at > best):
                     best = at
     return best
+
+
+def runs_today(label: str, now, agents=None) -> bool:
+    """Whether its own schedule names this day. On another day a weekly job finds nothing to do and
+    stamps `ok` over the failure, which was the only trace of it (review of PR 1635)."""
+    calendar = plistlib.loads((Path(agents or LAUNCH_AGENTS) / f"{label}.plist").read_bytes()).get(
+        "StartCalendarInterval")
+    if not calendar:
+        return True
+    day = now.astimezone()
+    today = {"Weekday": (day.weekday() + 1) % 7, "Day": day.day, "Month": day.month}
+    return any(all(entry.get(key, value) % (7 if key == "Weekday" else 99) == value
+                   for key, value in today.items())
+               for entry in (calendar if isinstance(calendar, list) else [calendar]))
 
 
 def judge(plist: dict, installed, row: dict, now):
@@ -153,12 +168,16 @@ def sweep(skip, dry_run, verdict=None, jobs=None, start=None, started_file=None,
     for label in sorted(set(jobs) - set(skip)):
         try:
             what = problem(label, now=now, jobs=jobs, verdict=verdict, **kw)
+            its_day = what is None or runs_today(label, now, kw.get("agents"))
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             unread.add(f"{jobs[label][0].name}: {type(exc).__name__}")
             if label in before:
                 after[label] = before[label]
             continue
         if what is None:
+            continue
+        if label not in before and not its_day:
+            say(f"NOT started {label}: {what}; its schedule does not name today")
             continue
         after[label] = what
         if label in before:

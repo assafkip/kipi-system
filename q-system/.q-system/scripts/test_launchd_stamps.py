@@ -83,6 +83,29 @@ def test_a_failed_record_starts_the_job_once_and_never_twice(tmp_path):
     assert m.started == [LABEL], "one start, not one per check"
 
 
+@pytest.mark.parametrize("calendar,starts", [
+    ({"Weekday": 2, "Hour": 10}, False),
+    ([{"Weekday": 2, "Hour": 10}, {"Weekday": 3, "Hour": 10}], True),
+    ({"Hour": 10}, True),
+    ({"Day": 29, "Hour": 10}, False),
+    ({"Day": 30, "Month": 12, "Hour": 10}, True),
+    ({"Day": 30, "Month": 11, "Hour": 10}, False),
+])
+def test_a_job_is_started_only_on_a_day_its_schedule_names(tmp_path, calendar, starts):
+    """Review of PR 1635: the Tuesday hook, started on a Thursday, finds nothing to do and stamps
+    `ok` over the failure. That was the only trace of it."""
+    m = Machine(tmp_path, stamp(NOW - dt.timedelta(minutes=49), "failed"), plist={"StartCalendarInterval": calendar})
+    m.now += dt.timedelta(days=1)  # Wednesday, December 30
+    m.record(stamp(m.now - dt.timedelta(minutes=49), "failed"))
+    if starts:
+        assert m.check() == [f"started {LABEL} once: {st.FAILED}"] and m.started == [LABEL]
+        return
+    said = f"NOT started {LABEL}: {st.FAILED}; its schedule does not name today"
+    assert m.check(dry=True) == m.check() == m.check() == [said] and m.started == []
+    # Not remembered as started: on its own day it still gets its one start.
+    assert not m.memory.exists() or LABEL not in json.loads(m.memory.read_text())
+
+
 def test_a_job_that_missed_its_time_is_started_and_a_good_run_forgets_it(tmp_path):
     m = Machine(tmp_path, stamp(WEEK_AGO))
     assert m.check() == [f"started {LABEL} once: {st.LATE}"] and m.started == [LABEL]
@@ -205,7 +228,12 @@ def test_the_watchdog_skips_named_and_stopped_jobs_and_outlives_a_broken_reader(
     assert got == {"skip": {"a.b", "stopped.job"}, "dry": True, "verdict": None}
     monkeypatch.setattr(wd, "_stamps", lambda: 1 / 0)
     wd.read_stamps([], False)
-    assert "stamps: UNREAD, the check could not run: ZeroDivisionError" in capsys.readouterr().out
+    line = capsys.readouterr().out.strip().splitlines()[-1]
+    assert "stamps: UNREAD the check could not run: ZeroDivisionError" in line
+    # The hourly reader has to see this one most of all.
+    pc = _load("problem_classes_t", "problem_classes.py")
+    c24, = [c for c in json.loads(pc.LEDGER.read_text())["classes"] if c["id"] == "C24"]
+    assert re.search(c24["symptom"][0]["re"], line) and pc.TS_RE.search(line[:90])
 
 
 def test_the_hourly_watch_counts_every_real_line_and_no_dry_one(tmp_path):
@@ -216,7 +244,12 @@ def test_the_hourly_watch_counts_every_real_line_and_no_dry_one(tmp_path):
     assert symptom["log"] == ".config/kipi/launchd-health.out"
     m = Machine(tmp_path, FAILED_ROW)
     dry, started, still = m.lines(dry=True), m.lines(), m.lines()
+    m.now += dt.timedelta(days=1)
+    m.memory.write_text("{}")
+    another_day = m.lines()
+    m.now -= dt.timedelta(days=1)
     m.store.write_text("{")
+    assert "NOT started" in another_day[0] and re.search(symptom["re"], another_day[0])
     for line, counts in ((dry, False), (started, True), (still, True), (m.lines(), True)):
         assert bool(re.search(symptom["re"], line[0])) is counts, line
         assert pc.TS_RE.search(line[0]).group(1) == "2026-12-29T" + NOW.astimezone(dt.timezone.utc).strftime("%H:%M:%S")

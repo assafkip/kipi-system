@@ -2,7 +2,7 @@
   "_doc": [
     "Jobs that write their own last run and result to a store, and the name each one uses there (ASK-7109).",
     "Read by launchd_stamps.py for launchd-health-check.py.",
-    "A job named here is STARTED ONCE by the watchdog when its record says failed or it did not start at its time.",
+    "A job named here is STARTED ONCE by the watchdog when its record says failed or it did not start at its time, on a day its schedule names.",
     "Leave a job out when a second run is not safe: content-engine and the podcast jobs publish, ask-runner-update moves the tree the others run from, ask-hiring-harvest is paid and paused."
   ],
   "stores": {

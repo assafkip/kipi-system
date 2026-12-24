@@ -407,7 +407,8 @@ def read_stamps(problems, dry_run):
         skip = {label for label, _kind, _detail in problems} | load_stopped_labels()
         _stamps().sweep(skip, dry_run, verdict=lambda label, code: verdict_reason(label, code, verdicts))
     except Exception as exc:  # noqa: BLE001 - the watchdog outlives one reader, and says so
-        print(f"stamps: UNREAD, the check could not run: {exc.__class__.__name__}: {exc}"[:300])
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        print(f"{at} stamps: UNREAD the check could not run: {exc.__class__.__name__}: {exc}"[:300])
 
 
 def stale_copy_problems(module=None):

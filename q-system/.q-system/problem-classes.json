@@ -1789,7 +1789,7 @@
    "symptom": [
     {
      "log": ".config/kipi/launchd-health.out",
-     "re": " stamps: (started|COULD NOT start|STILL|UNREAD) "
+     "re": " stamps: (started|COULD NOT start|NOT started|STILL|UNREAD) "
     }
    ],
    "target": 0,
