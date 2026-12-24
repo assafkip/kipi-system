@@ -400,6 +400,20 @@ class SavesExit(unittest.TestCase):
         summary = json.JSONDecoder().raw_decode(r.stdout.lstrip())[0]
         self.assertEqual(list(summary["saves"]), ["elsewhere"])
 
+    def test_a_run_of_the_saves_alone_says_nothing_of_junk_rules(self):
+        self.make_origin({"a.txt": b"hello"})
+        for free in ("1", "9"):         # under the hard floor, and between the two floors
+            for argv, says in ((["--apply", "--saves"], False), (["--floor-check"], True)):
+                r = subprocess.run([sys.executable, SCRIPT, "--floor-gb", "10"] + argv,
+                                   capture_output=True, text=True,
+                                   env=self.env(JANITOR_FREE_GB=free), timeout=180)
+                self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+                if not says:
+                    self.assertNotIn("exhausted", r.stdout)
+                elif free == "1":
+                    self.assertIn("exhausted; see ~/.config/kipi/disk-janitor-last-floor.log",
+                                  r.stdout)
+
     def test_other_runs_leave_the_daily_list_alone(self):
         self.make_origin({"a.txt": b"hello"})
         self.tar("scratch___private_tmp_case14-abc.tar.gz", {"a.txt": b"unique"})

@@ -4222,8 +4222,9 @@ def save_floor_state(home, state):
     os.replace(tmp, path)
 
 
-def hard_floor(ctx, free):
-    """Log, never page, under HARD_FLOOR_GB. Returns True when it logged.
+def hard_floor(ctx, free, listed="disk-janitor-last-apply.log"):
+    """Log, never page, under HARD_FLOOR_GB. Returns True when it logged. listed is the
+    name of this run's list of what is left.
     The page this replaced went through slack-notify.sh to alert-to-linear,
     whose disk-low route refuses it as "no consumer" (noise.log): it reached
     nobody, and the founder's 2026-12-21 ruling bars a ticket for a free-disk
@@ -4233,8 +4234,7 @@ def hard_floor(ctx, free):
     line = ("disk-janitor: HARD FLOOR internal disk at %.2f GB free after cleanup, under the %.0f GB "
             "hard floor; jobs that write to disk will fail. Junk rules are exhausted; see "
             "~/.config/kipi/%s run %s for what is left; %s" % (
-                free, HARD_FLOOR_GB, os.path.basename(_looked_at_path(ctx)), ctx.run_id,
-                memory_cause()))
+                free, HARD_FLOOR_GB, listed, ctx.run_id, memory_cause()))
     ctx.log("floor", "", "hard-floor", reason=line)
     print(line)
     return True
@@ -4527,10 +4527,12 @@ def run_janitor(mode, rules, args, trigger="run"):
                 print("  %8.2f GB  %-22s %s" % (nb / GB, rname, path))
 
     if ctx.mode == "apply":
-        hard = hard_floor(ctx, after)
+        # A run of the saves alone took no junk rule, so it cannot say they are exhausted.
+        hard = not saves_only and hard_floor(ctx, after, os.path.basename(_looked_at_path(ctx)))
         # Every apply run: a clean one is what forgets a path that has gone.
         told = alert_delete_errors(ctx)
-        if not ctx.errors and not hard and ctx.trigger == "run" and after >= 0 and after < args.floor_gb:
+        if (not ctx.errors and not hard and not saves_only and ctx.trigger == "run"
+                and 0 <= after < args.floor_gb):
             # The floor job runs hourly while under FLOOR_GB; this line stays the
             # daily run's, or it would repeat every hour. A log line, not a ticket
             # (ASK-7790 ruling): the 2026-12-21 low disk was swap, not junk.
