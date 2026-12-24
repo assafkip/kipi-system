@@ -1,7 +1,7 @@
 ---
 id: ASK-7973-start-after-run
 title: A start that meets a running job is not lost
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7973
 allowed_files:
@@ -48,4 +48,36 @@ Live check: grep -E 'com.kipi.(dispatch|cap-ladder)' "$HOME/.local/state/kipi/st
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] A start that meets a running job is not lost
+- [x] A start that meets a running job is not lost
+
+## Amendments
+
+### 2026-12-24T17:45:55Z
+Reason: Three wrong sentences the readers of 1684 and 1689 named are corrected in this change: two hints in issue_runner.py, one log line each in linear-worker.sh and converge.sh
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/start_after_run.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/tests/test_start_after_run.py', '.prd-os/issues/ASK-7973-start-at-refusal.md']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_start_after_run.py']
+- disallowed_files: []
+- run_step: grep -E 'com.kipi.(dispatch|cap-ladder)' "$HOME/.local/state/kipi/start-after-run/log" | tail -5 | grep .
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/start_after_run.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/tests/test_start_after_run.py', '.prd-os/issues/ASK-7973-start-at-refusal.md', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/linear-worker.sh']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_start_after_run.py']
+- disallowed_files: []
+- run_step: grep -E 'com.kipi.(dispatch|cap-ladder)' "$HOME/.local/state/kipi/start-after-run/log" | tail -5 | grep .
+
+### 2026-12-24T18:33:57Z
+Reason: Second read of 1702: started is said only when the run counter went up; 1684's closing record left the branch
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/start_after_run.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/tests/test_start_after_run.py', '.prd-os/issues/ASK-7973-start-at-refusal.md', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/linear-worker.sh']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_start_after_run.py']
+- disallowed_files: []
+- run_step: grep -E 'com.kipi.(dispatch|cap-ladder)' "$HOME/.local/state/kipi/start-after-run/log" | tail -5 | grep .
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/start_after_run.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/tests/test_start_after_run.py', '.prd-os/issues/ASK-7973-start-at-refusal.md', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/linear-worker.sh']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_start_after_run.py']
+- disallowed_files: []
+- run_step: grep -E 'com.kipi.(dispatch|cap-ladder)' "$HOME/.local/state/kipi/start-after-run/log" | tail -5 | grep .
