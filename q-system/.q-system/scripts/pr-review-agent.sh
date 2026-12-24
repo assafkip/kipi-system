@@ -1137,6 +1137,8 @@ except Exception: print("0")' "$_cr_rec" 2>/dev/null || echo 0)"
     fi
     _cr_why="$(approval_carry_paths "$REVIEW_REPO" "$_cr_base_ref" "$_cr_head" "$HEAD_SHA")"
     [ "$_cr_why" != "carry" ] || _cr_why="$(approval_carry_live "$STATUS_REPO_PATH" "$STATUS_CONTEXT" "$_cr_head" "$HEAD_SHA")"
+    [ "$_cr_why" != "carry" ] || ! command -v risk_carry_ok >/dev/null || risk_carry_ok "$HEAD_SHA" \
+      || _cr_why="no: a high-risk change, and not both readers have approved"
     if [ "$_cr_why" = "carry" ]; then
       echo "  approval carried: ${_cr_head} -> ${HEAD_SHA} ($_cr_verdict); the PR's own diff is unchanged (base merge or empty commit). No model call, no round spent."
       if [ "$POST" = "1" ]; then
