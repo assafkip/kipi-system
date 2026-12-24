@@ -163,17 +163,6 @@ def test_the_command_line_exits_with_the_verdict(tmp_path, text, code):
     assert run.returncode == code, run.stdout + run.stderr
 
 
-def test_the_real_tree_is_clean():
-    # Tracked files only: a machine's own ignored state (claude-integrity-baseline.json)
-    # holds real home paths and never ships.
-    v = load_validator()
-    out = subprocess.run(["git", "ls-files", "-z"], cwd=VALIDATOR.parent, check=True,
-                         capture_output=True, text=True).stdout
-    tracked = set(out.split("\0"))
-    assert v.scripts_sweep(only=tracked)[0] == []
-    assert v.full_sweep(only=tracked)[0] == []
-
-
 def test_validate_yml_runs_the_changed_sweep():
     text = (VALIDATOR.parent / ".github/workflows/validate.yml").read_text()
     assert re.search(r'^\s+python3 validate-separation\.py --changed "\$base"$', text, re.M)

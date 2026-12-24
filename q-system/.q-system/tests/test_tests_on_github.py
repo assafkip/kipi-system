@@ -190,6 +190,9 @@ def test_a_test_github_cannot_run_stays_with_the_commit_that_selects_it(repo):
     _git(repo, "add", "suite/test_other.py")
     rc, out = _verify(repo)
     assert rc == 0, out
+    _stage(repo, "suite/conftest.py", "X = 1\n")
+    rc, out = _verify(repo)
+    assert rc == 0 and "mac_only only" not in out, "a change that selects the whole suite runs none of them here: " + out
 
 
 # --- the push ------------------------------------------------------------
