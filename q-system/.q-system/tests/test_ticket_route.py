@@ -298,7 +298,8 @@ class BuildFallbackChain(unittest.TestCase):
     """ASK-7844, founder 2026-12-21: a refused Ergo build moves to Kimi in the same
     run, with the reason in fleet-run.log; only every bedrock link refusing is the
     exit-75 hold. A link that edited the tree before failing never falls (PR #1411
-    second seat, major). No live model: opencode is a stub that answers per -m."""
+    second seat, major). No live model: opencode is a stub that answers for Ergo, and
+    aws is one for Kimi, which builds in the closed shell of bedrock_review.py."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="fallback-chain-"))
@@ -314,6 +315,7 @@ class BuildFallbackChain(unittest.TestCase):
 
     def stub(self, ergo, kimi):
         """ergo / kimi: 'build', 'refuse', or 'edit-then-refuse'."""
+        self.kimi_stub(kimi)
         def arm(kind):
             return {"build": 'echo "built on $m"; exit 0',
                     "refuse": f'echo "{REFUSAL}"; exit 1',
@@ -323,13 +325,38 @@ class BuildFallbackChain(unittest.TestCase):
             "#!/usr/bin/env bash\n"
             'm=""; while [ $# -gt 0 ]; do [ "$1" = "-m" ] && m="$2"; shift; done\n'
             f'echo "$m" >> "{self.calls}"\n'
-            f'case "$m" in *ergo*) {arm(ergo)} ;; *kimi*) {arm(kimi)} ;; esac\n'
+            f'case "$m" in *ergo*) {arm(ergo)} ;; *) echo "no build of $m comes here"; exit 9 ;; esac\n'
             'exit 9\n')
         self.opencode.chmod(0o755)
 
+    def kimi_stub(self, kind):
+        """aws answers for Kimi, one file per turn; the sandbox stub answers the box's own
+        probes as a closed one does, so this runs on Linux too."""
+        turns = self.tmp / "turns"
+        turns.mkdir(exist_ok=True)
+        ask = {"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
+            {"toolUse": {"toolUseId": "t1", "name": "bash", "input": {"command": "echo work > kimi.txt"}}}]}}}
+        end = {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [
+            {"text": "built on amazon-bedrock/us.moonshotai.kimi-k3.1"}]}}}
+        for n, answer in enumerate({"build": [ask, end], "edit-then-refuse": [ask]}.get(kind, [])):
+            (turns / str(n)).write_text(json.dumps(answer))
+        aws, box = self.tmp / "aws", self.tmp / "sandbox"
+        aws.write_text(
+            "#!/usr/bin/env bash\n"
+            f'n=$(cat "{turns}/n" 2>/dev/null || echo 0); echo $((n+1)) > "{turns}/n"\n'
+            f'[ "$n" = 0 ] && echo amazon-bedrock/us.moonshotai.kimi-k3.1 >> "{self.calls}"\n'
+            f'[ -f "{turns}/$n" ] || {{ echo "{REFUSAL}" >&2; exit 254; }}\n'
+            f'cat "{turns}/$n"\n')
+        box.write_text(
+            '#!/usr/bin/env bash\nshift; for c; do :; done\n'
+            'case "$c" in "ls \\""*|"touch \\""*|"exec 3<>"*|"kill -0 "*) exit 1 ;; esac\nexec "$@"\n')
+        for f in (aws, box):
+            f.chmod(0o755)
+
     def build(self, probe="true"):
         env = dict(os.environ, HOME=str(self.tmp), KIPI_STATE_DIR=str(self.state),
-                   KIPI_OPENCODE_BIN=str(self.opencode), KIPI_BEDROCK_PROBE=probe, TMPDIR=str(self.tmp))
+                   KIPI_OPENCODE_BIN=str(self.opencode), KIPI_BEDROCK_PROBE=probe, TMPDIR=str(self.tmp),
+                   KIPI_AWS_BIN=str(self.tmp / "aws"), KIPI_SANDBOX_BIN=str(self.tmp / "sandbox"))
         env.pop("KIPI_ROUTE_SEAT", None)
         env.pop("OPENCODE_CONFIG_CONTENT", None)
         return subprocess.run(["bash", str(SCRIPTS / DOOR), "build", "--model", ERGO, "--dir", str(self.tree),
@@ -354,6 +381,7 @@ class BuildFallbackChain(unittest.TestCase):
         self.assertEqual(self.models(), ["amazon-bedrock/us.amazon.ergo-1.0", "amazon-bedrock/us.moonshotai.kimi-k3.1"])
         self.assertIn("fleet-run: built on " + KIMI, r.stdout)
         self.assertIn("built on amazon-bedrock/us.moonshotai.kimi-k3.1", r.stdout)
+        self.assertEqual((self.tree / "kimi.txt").read_text(), "work\n", "Kimi's command did not reach the tree")
         self.assertNotIn(REFUSAL + "\n", r.stdout.replace("after: ", "\n"), "the refused link's output is not passed on")
         falls = self.falls()
         self.assertEqual(len(falls), 1, falls)
@@ -381,6 +409,14 @@ class BuildFallbackChain(unittest.TestCase):
         self.assertIn("ThrottlingException", r.stdout)
         self.assertEqual(self.falls(), [])
         self.assertTrue((self.tree / "half.txt").exists())
+
+    def test_kimi_edits_and_then_no_answer_is_a_failed_build_not_the_hold(self):
+        # 75 is the hold: the worker commits nothing after it, so the edits would be lost.
+        self.stub(ergo="refuse", kimi="edit-then-refuse")
+        r = self.build()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(REFUSAL, r.stdout)
+        self.assertTrue((self.tree / "kimi.txt").exists())
 
     def test_an_edit_to_an_already_dirty_file_never_falls(self):
         # PR #1457 round 1, major: the path list did not change, the content did.

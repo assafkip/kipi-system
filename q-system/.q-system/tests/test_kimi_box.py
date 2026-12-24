@@ -171,6 +171,14 @@ class Loop(Base):
             bedrock_review.review_with_tools("m", "review", box)
         self.assertEqual(len(box.ran), bedrock_review.MAX_TURNS)
 
+    def test_a_build_is_told_to_build(self):
+        end = {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [{"text": "done"}]}}}
+        sent = self.play([ask("ls"), end])
+        bedrock_review.review_with_tools("m", "the ticket", FakeBox(), note=bedrock_review.BUILD_NOTE)
+        first = sent[0]["messages"][0]["content"][0]["text"]
+        self.assertIn("Do not commit", first)
+        self.assertNotIn("reproducer", first)
+
     def test_a_verdict_with_no_command_is_no_review(self):
         self.play([{"stopReason": "end_turn", "output": {"message": {"content": [{"text": "VERDICT: APPROVE"}]}}}])
         with self.assertRaises(RuntimeError):
@@ -190,6 +198,17 @@ class RealBox(Base):
         rc, out = box.run("echo x > here && cat here && git log -1 --format=%s && python3 -c 'print(6*7)'")
         self.assertEqual((rc, out.split()), (0, ["x", "base", "42"]))
         self.assertNotIn("AWS", box.run("env")[1])
+
+    def test_a_build_writes_code_but_not_the_hooks_or_git(self):
+        tmp = self.tmp / "box"
+        tmp.mkdir()
+        tree = git_tree(self.tmp / "t")
+        (tree / ".claude").mkdir()
+        box = bedrock_review.Box(str(tree), "", str(tmp), build=True)
+        self.assertEqual(box.holds(), "")
+        self.assertEqual(box.run("echo x > code.py")[0], 0)
+        for cmd in ("echo x > .claude/settings.json", "echo x > .git/hooks-probe", "git commit -q --allow-empty -m x"):
+            self.assertNotEqual(box.run(cmd)[0], 0, cmd)
 
     def test_it_stops_no_process_outside_the_box(self):
         # A name no other program has: if the box ever fails, only this one is hit.

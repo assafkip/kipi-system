@@ -6,6 +6,7 @@ two Codex logins. This is how that link runs. fleet-run.sh is its only caller.
 
     bedrock_review.py review --model us.moonshotai.kimi-k3.1 --prompt-file F [--context-dir D]
     bedrock_review.py review --model ... --prompt-file F --context-dir D --tree T   (with a shell)
+    bedrock_review.py build  --model us.moonshotai.kimi-k3.1 --prompt-file F --tree T
     bedrock_review.py probe  --model us.amazon.ergo-1.0
 
 review prints the model's text on stdout, exit 0. The text is judged by the same
@@ -150,10 +151,21 @@ def _turn(req: dict, timeout: int) -> dict:
     return out
 
 
+BUILD_NOTE = (
+    "\n\nYour one tool is bash. It runs in {tree}, the checkout for this ticket. Change the files there "
+    "directly. Do not commit, push or open a pull request: the worker does that after you. .claude/ and "
+    ".git are read-only. There is no network and no home folder; $TMPDIR is writable. Read the code first, "
+    "make the change, run the ticket's required check, then end with a short summary of what you changed "
+    "and the output of that check.")
+LAST_TURNS = ("Few turns are left. Write the complete review now, in the required format.",
+              "Few turns are left. Leave the files in a working state now and write the summary.")
+BUILD_TURNS = 120
+
+
 class Box:
     """One closed folder for the commands of one review."""
 
-    def __init__(self, tree: str, context_dir: str, tmp: str):
+    def __init__(self, tree: str, context_dir: str, tmp: str, build: bool = False):
         self.tree, self.tmp = str(Path(tree).resolve()), str(Path(tmp).resolve())
         git = subprocess.run(["git", "-C", self.tree, "rev-parse", "--path-format=absolute", "--git-common-dir"],
                              capture_output=True, text=True).stdout.strip()
@@ -167,6 +179,7 @@ class Box:
 (allow file-read-metadata)
 (deny file-write*)
 (allow file-write* (subpath "{self.tree}") (subpath "{self.tmp}") (subpath "/dev"))
+{f'(deny file-write* (subpath "{self.tree}/.claude") (subpath "{self.tree}/.git"))' if build else ""}
 (deny mach-lookup)
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")
   (global-name "com.apple.system.notification_center") (global-name "com.apple.system.logger"))
@@ -215,11 +228,12 @@ class Box:
         return "" if self.run('echo x > "$TMPDIR/probe" && ls . > /dev/null', 20)[0] == 0 else "its own folder is closed"
 
 
-def review_with_tools(model: str, prompt: str, box: Box, seconds: int = REVIEW_SECONDS) -> tuple[str, int]:
+def review_with_tools(model: str, prompt: str, box: Box, seconds: int = REVIEW_SECONDS, note: str = TOOLS_NOTE,
+                      turns: int = MAX_TURNS) -> tuple[str, int]:
     """-> (the review text, commands run). The model runs commands until it stops asking."""
-    msgs = [{"role": "user", "content": [{"text": prompt + TOOLS_NOTE.format(tree=box.tree)}]}]
+    msgs = [{"role": "user", "content": [{"text": prompt + note.format(tree=box.tree)}]}]
     end, ran = time.time() + seconds, 0
-    for turn in range(MAX_TURNS):
+    for turn in range(turns):
         left = int(end - time.time())
         if left <= 0:
             raise RuntimeError(f"no review after {seconds} s and {ran} commands")
@@ -230,7 +244,7 @@ def review_with_tools(model: str, prompt: str, box: Box, seconds: int = REVIEW_S
         msgs.append(msg)
         if out.get("stopReason") != "tool_use":
             if not ran:   # PR 1569 merged on a reading of the diff alone
-                raise RuntimeError("the review ran no command")
+                raise RuntimeError("it ran no command")
             return _text(out), ran
         results = []
         for b in msg.get("content") or []:
@@ -241,10 +255,10 @@ def review_with_tools(model: str, prompt: str, box: Box, seconds: int = REVIEW_S
                                max(1, min(COMMAND_SECONDS, int(end - time.time()))))
             results.append({"toolResult": {"toolUseId": b["toolUse"]["toolUseId"],
                                            "content": [{"text": f"exit {rc}\n{text}"}]}})
-        if turn >= MAX_TURNS - 4:
-            results.append({"text": "Few turns are left. Write the complete review now, in the required format."})
+        if turn >= turns - 4:
+            results.append({"text": LAST_TURNS[note is BUILD_NOTE]})
         msgs.append({"role": "user", "content": results})
-    raise RuntimeError(f"no review after {MAX_TURNS} turns and {ran} commands")
+    raise RuntimeError(f"no end after {turns} turns and {ran} commands")
 
 
 def main(argv=None) -> int:
@@ -256,6 +270,11 @@ def main(argv=None) -> int:
     r.add_argument("--context-dir")
     r.add_argument("--tree", help="review with a shell, closed in this folder")
     r.add_argument("--timeout", type=int, default=1800)
+    b = sub.add_parser("build")
+    b.add_argument("--model", required=True)
+    b.add_argument("--prompt-file", required=True)
+    b.add_argument("--tree", required=True)
+    b.set_defaults(context_dir=None)
     p = sub.add_parser("probe")
     p.add_argument("--model", required=True)
     p.add_argument("--timeout", type=int, default=60)
@@ -270,11 +289,14 @@ def main(argv=None) -> int:
         if a.tree:
             tmp = tempfile.mkdtemp(prefix="kimi-box.")
             try:
-                box = Box(a.tree, a.context_dir, tmp)
+                build = a.verb == "build"
+                box = Box(a.tree, a.context_dir, tmp, build)
                 wrong = box.holds()
                 if wrong:
-                    raise RuntimeError(f"no tools, so no review of code: {wrong}")
-                answer, ran = review_with_tools(a.model, Path(a.prompt_file).read_text(errors="replace"), box)
+                    raise RuntimeError(f"no tools, so no {a.verb} of code: {wrong}")
+                prompt = Path(a.prompt_file).read_text(errors="replace")
+                answer, ran = (review_with_tools(a.model, prompt, box, note=BUILD_NOTE, turns=BUILD_TURNS) if build
+                               else review_with_tools(a.model, prompt, box))
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
             if answer.strip():

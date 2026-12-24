@@ -349,9 +349,25 @@ case "$verb:$MODEL" in
       # --auto: headless, no permission prompts (proven 2026-12-19, opencode 1.19.5;
       # there is no --standalone flag). Plain text out, not --format json, so the
       # worker's log and its environmental classifier read the same bytes as before.
-      "$OPENCODE" run -m "amazon-bedrock/$lid" --auto --dir "$DIR" "$(ergo_build_prompt "$1")" > "$out" 2>&1
-      rc=$?
-      line="$(refusal_line "$out")"
+      # Kimi builds over Converse in the closed shell of bedrock_review.py (ASK-7844): through
+      # opencode, Bedrock refused every Kimi request ("The provided request is not valid").
+      case "$link" in
+        bedrock:*kimi*)
+          pfile="$(mktemp "${TMPDIR:-/tmp}/fleet-run-prompt.XXXXXX")" || die "no temp file for the build prompt"
+          ergo_build_prompt "$1" > "$pfile"
+          python3 "$HERE/bedrock_review.py" build --model "$lid" --prompt-file "$pfile" --tree "$DIR" > "$out" 2>&1
+          rc=$?; rm -f "$pfile"
+          line="$(refusal_line "$out")"
+          if [ "$rc" = 75 ]; then
+            line="${line:-$(tail -1 "$out")}"
+            # 75 is the hold: the worker commits nothing after it. Edits that are there are a failed build.
+            [ "$(tree_print "$DIR")" = "$before" ] || rc=1
+          fi ;;
+        *)
+          "$OPENCODE" run -m "amazon-bedrock/$lid" --auto --dir "$DIR" "$(ergo_build_prompt "$1")" > "$out" 2>&1
+          rc=$?
+          line="$(refusal_line "$out")" ;;
+      esac
       # A REFUSAL IS A NO-EDIT REFUSAL (PR #1411 second seat, major). A link that
       # edited the tree and then failed did work: the next link would build on edits
       # nothing recorded and commit them under its own name. Its output and exit go
