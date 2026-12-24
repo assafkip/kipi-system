@@ -7,11 +7,11 @@
 #   N2  ...in a dry run it is still offered, because only --apply may write the hand-over
 #   N3  a changed ticket text starts it again, and the start line names that
 #   N4  a cleared budget (what cap-ladder.py does) starts it again
-#   N5  a run its runner never answered is held while none has answered since
-#   N6  ...and starts again by itself once one has
+#   N5  a run its runner never answered asks again, and the start line names that
+#   N6  a ticket another live run holds is refused by the claim, never handed to the ladder
 #   N7  a rule that cannot tell lets the ticket through, as before
 #
-# RED ON THE OLD WORKER: KIPI_WORKER_UNDER_TEST=<origin/main's worker> builds in N1 and N5.
+# RED ON THE OLD WORKER: KIPI_WORKER_UNDER_TEST=<origin/main's worker> builds in N1.
 set -uo pipefail
 unset KIPI_ROUTE_SEAT
 export KIPI_FLEET_API_KEYS=0
@@ -116,19 +116,25 @@ if [ "$(builds)" = 1 ] && grep -q "start ASK-811 .*again: the ticket's text chan
 else bad "N3 changed text" "builds=$(builds) $(seen)"; fi
 
 # N5: the shared fault, on its third ticket inside the hour, is the machine's (ASK-7806).
-rm -f "$ATT" "$STATE/linear-worker-runner-answered"; : > "$WORK/down"; NOW="$(date +%s)"
+rm -f "$ATT"; : > "$WORK/down"; NOW="$(date +%s)"
 shape() { printf '%s\t%s\t%s\n' "$((NOW-60))" ASK-901 run-failed:rc=1 "$((NOW-50))" ASK-902 run-failed:rc=1 > "$STATE/no-pr-fault-shape.tsv"; }
 shape; run --apply
 [ "$(row env_halt)" = True ] && ok "self-test: that run is a machine halt" || bad "self-test: machine halt" "$(seen)"
 ledger clear-flag ASK-811 env_halt    # converge.sh does this before every run
-rm -f "$WORK/down"; run --apply
-if [ "$(builds)" = 0 ] && [ -z "$(row count)" ] && grep -q "skip ASK-811: not started again: its last run got no answer" "$WORK/out"; then
-  ok "N5 held, uncharged, while no runner has answered since"
-else bad "N5 held" "builds=$(builds) count=$(row count) $(seen)"; fi
-sleep 1; : > "$STATE/linear-worker-runner-answered"; run --apply
-if [ "$(builds)" = 1 ] && grep -q "start ASK-811 .*again: its last run got no answer .*answered since" "$WORK/out"; then
-  ok "N6 starts by itself once a runner has answered"
-else bad "N6 runner answered" "builds=$(builds) $(seen)"; fi
+run --apply
+if grep -q "start ASK-811 .*again: its last run got no answer from the runner" "$WORK/out"; then
+  ok "N5 a halted ticket is the one that asks the runner again, and the start line says so"
+else bad "N5 asks again" "count=$(row count) $(seen)"; fi
+rm -f "$WORK/down" "$ATT"; run --apply
+TREE="$STATE/worktrees/ask-811"; CLAIM_WAS="$(cat "$TREE/.linear-claims.json" 2>/dev/null)"
+sleep 120 & OTHER=$!
+printf '{"agent": "sana", "session": "other", "issue_id": "ASK-811", "holder_pid": %s, "acquired_at": "%s"}' \
+  "$OTHER" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$TREE/.linear-claims.json"
+run --apply
+if [ "$(builds)" = 0 ] && [ -z "$(row count)" ] && grep -q "claimed by another session" "$WORK/out"; then
+  ok "N6 a ticket another run is working on is not judged: the claim refuses it, nothing is charged"
+else bad "N6 another run holds it" "builds=$(builds) count=$(row count) $(seen)"; fi
+kill "$OTHER" 2>/dev/null; wait "$OTHER" 2>/dev/null; printf '%s' "$CLAIM_WAS" > "$TREE/.linear-claims.json"
 
 rm -f "$ATT"; run --apply
 python3 - "$ATT" <<'PY'

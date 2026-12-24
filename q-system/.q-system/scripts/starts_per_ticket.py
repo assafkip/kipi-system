@@ -189,7 +189,7 @@ def replay(evts):
     refused run did in the log (a push, a halt) still happened there, so a halt of a refused
     run is left out and its pushes are kept: that can only let MORE starts through.
     """
-    states, last, open_run, rows, answered = {}, {}, {}, [], 0
+    states, last, open_run, rows = {}, {}, {}, []
     for at, src, text in evts:
         red = RED.match(text)
         t = red.group(1) if red else of_ticket(text)
@@ -199,11 +199,11 @@ def replay(evts):
                                     "handoff": ""})
         if START.match(text) and src == "worker":
             seen = dict(now, at=epoch(at))
-            answer, why = pick_reason.decide(last.get(t), seen, answered)
+            answer, why = pick_reason.decide(last.get(t), seen)
             rows.append((t, at, answer, why))
             open_run[t] = answer == "go"
             if answer == "go":
-                last[t] = seen
+                last[t] = dict(seen, retried=True) if why == pick_reason.WAITED else seen
             continue
         m = PUSHED.search(text)
         if m:
@@ -224,11 +224,11 @@ def replay(evts):
             now["head"] = now["conflict"] = m.group(1)
         if red:
             now["handoff"] = "a red check (%s)" % at
-        if text.startswith("ok "):
-            answered = epoch(at)
         if t in last and open_run.get(t):
             if "NOT ATTEMPTED --" in text:
                 last[t]["halted"] = True
+            elif "the second runner is unavailable" in text:
+                last[t]["waited"] = True
             elif "labelled needs-scope" in text or "labelled blocked:capability" in text:
                 last[t] = {"parked": "its label", "at": last[t]["at"]}
     return rows

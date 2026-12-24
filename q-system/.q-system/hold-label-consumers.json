@@ -1431,11 +1431,6 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
-    "pick_reason.py:PROBE_S": {
-      "holds": true,
-      "reason": "A ticket whose run its runner never answered waits for any run that gets an answer. This is the try that finds out when no other run is left to: the same hour env-failure-lib.sh counts one fault over.",
-      "clears_on": "the next run that gets an answer, or this hour"
-    },
     "pick_reason.py:REVIEW_DUE_S": {
       "holds": true,
       "reason": "A head the last run pushed waits for its review, which review-redrive.py offers once. One beat of cap-ladder.py (two hours) without a verdict means that offer was spent.",

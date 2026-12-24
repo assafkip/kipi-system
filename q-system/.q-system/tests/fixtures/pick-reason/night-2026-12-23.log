@@ -29,6 +29,7 @@
 2026-12-24T06:38:18Z next actor ASK-7749: worker -- PR #893 has REQUEST CHANGES at its head 6089afd9
 2026-12-24T06:38:24Z start ASK-7749 on its branch
 2026-12-24T06:38:33Z ASK-7749: NOT ATTEMPTED -- the runner itself is unavailable
+2026-12-24T06:38:39Z ASK-6825 the second runner is unavailable
 2026-12-24T06:38:42Z ASK-6825: refused (capability)
 2026-12-24T06:39:42Z start ASK-7788 on its branch
 2026-12-24T06:42:21Z start ASK-7743 on its branch
@@ -37,6 +38,7 @@
 2026-12-24T06:44:01Z start ASK-7494 on its branch
 2026-12-24T06:44:03Z start ASK-7845 on its branch
 2026-12-24T06:44:14Z ASK-7494: NOT ATTEMPTED -- the runner itself is unavailable
+2026-12-24T06:44:52Z ASK-7743 the second runner is unavailable
 2026-12-24T06:44:54Z ASK-7743: refused (capability)
 2026-12-24T06:47:51Z ok ASK-7845
 2026-12-24T06:47:56Z ASK-7845: pushed sana/branch to origin (d02b8b11)
@@ -118,6 +120,7 @@
 2026-12-24T07:50:39Z ok ASK-7743
 2026-12-24T07:51:18Z start ASK-6825 on its branch
 2026-12-24T07:51:29Z fail ASK-7542
+2026-12-24T07:51:42Z ASK-7743 the second runner is unavailable
 2026-12-24T07:51:43Z ok ASK-7227
 2026-12-24T07:51:44Z ASK-7743: refused (capability)
 2026-12-24T07:51:47Z ASK-7227: pushed sana/branch to origin (f8ef471f)
@@ -125,11 +128,14 @@
 2026-12-24T07:51:52Z run-result ASK-7227 session=none pr=908
 2026-12-24T07:51:57Z review PR #908 for ASK-7227
 2026-12-24T07:52:38Z ok ASK-6825
+2026-12-24T07:53:36Z ASK-6825 the second runner is unavailable
 2026-12-24T07:53:38Z ASK-6825: refused (capability)
 2026-12-24T07:54:45Z start ASK-7570 on its branch
+2026-12-24T07:54:46Z ASK-7542 the second runner is unavailable
 2026-12-24T07:54:49Z ASK-7542: refused (capability)
 2026-12-24T07:56:08Z start ASK-7830 on its branch
 2026-12-24T07:56:31Z ok ASK-7570
+2026-12-24T07:57:12Z ASK-7570 the second runner is unavailable
 2026-12-24T07:57:14Z ASK-7570: refused (capability)
 2026-12-24T07:57:16Z ok ASK-7558
 2026-12-24T07:57:22Z ASK-7558: pushed sana/branch to origin (0d265504)
@@ -251,6 +257,7 @@
 2026-12-24T09:29:27Z ASK-7749: pushed sana/branch to origin (f4248e38)
 2026-12-24T09:29:27Z run-result ASK-7749 session=none pr=893
 2026-12-24T09:29:34Z review PR #893 for ASK-7749
+2026-12-24T09:31:31Z ASK-7743 the second runner is unavailable
 2026-12-24T09:31:37Z ASK-7743: pushed sana/branch to origin (b00bef65)
 2026-12-24T09:31:42Z ASK-7743: opened PR #917
 2026-12-24T09:31:42Z run-result ASK-7743 session=none pr=917
@@ -312,6 +319,7 @@
 2026-12-24T10:41:15Z ok ASK-7229
 2026-12-24T10:41:36Z next actor ASK-7962: worker -- PR #1145 has REQUEST CHANGES at its head 5e276ba7
 2026-12-24T10:41:38Z start ASK-7962 on its branch
+2026-12-24T10:41:57Z ASK-7229 the second runner is unavailable
 2026-12-24T10:41:58Z ASK-7229: refused (capability)
 2026-12-24T10:42:12Z start ASK-7934 on its branch
 2026-12-24T10:44:59Z ok ASK-7436
@@ -401,6 +409,7 @@
 2026-12-24T12:02:06Z review landed ASK-7913 PR #1658: APPROVE WITH NITS
 2026-12-24T12:02:14Z review landed ASK-7774 PR #1564: REQUEST CHANGES
 2026-12-24T12:02:26Z ASK-7774: REQUEST CHANGES (round 3)
+2026-12-24T12:02:57Z ASK-7914 the second runner is unavailable
 2026-12-24T12:02:59Z ASK-7914: refused (capability)
 2026-12-24T12:03:09Z next actor ASK-7774: worker -- PR #1564 has REQUEST CHANGES at its head 4fbdb3a8
 2026-12-24T12:03:15Z start ASK-7774 on its branch
@@ -607,6 +616,7 @@
 2026-12-24T14:10:22Z next actor ASK-7774: worker -- PR #1564 is approved at its head 6cc05d58 but DIRTY: a rebase round
 2026-12-24T14:10:26Z start ASK-7774 on its branch
 2026-12-24T14:10:57Z start ASK-7914 on its branch
+2026-12-24T14:12:21Z ASK-1873 the second runner is unavailable
 2026-12-24T14:12:28Z ASK-1873: pushed sana/branch to origin (72060978)
 2026-12-24T14:12:29Z run-result ASK-1873 session=none pr=1674
 2026-12-24T14:12:33Z review PR #1674 for ASK-1873
@@ -644,6 +654,7 @@
 2026-12-24T14:32:57Z ok ASK-7976
 2026-12-24T14:35:45Z next actor ASK-7774: worker -- PR #1564 is approved at its head 6cc05d58 but DIRTY: a rebase round
 2026-12-24T14:35:51Z red-CI redrive: handing ASK-7898 back
+2026-12-24T14:36:06Z ASK-7976 the second runner is unavailable
 2026-12-24T14:36:08Z run-result ASK-7976 session=none pr=1665
 2026-12-24T14:36:12Z review PR #1665 for ASK-7976
 2026-12-24T14:36:33Z start ASK-7898 on its branch

@@ -565,7 +565,7 @@ def op_clear(d, issue, keys):
     # Nothing to clear is NOT a write. Rewriting the file for a no-op would touch
     # mtime on every scheduled run and make "when did this last change" useless.
     if e and e.get("count") and "count" in keys:
-        # A cleared budget is somebody's decision to try again, and pick_reason.py must not
+        # A cleared budget is a decision to try again, and pick_reason.py must not
         # hold the ticket on what its last run looked like (cap-ladder.py release).
         e["last_start"] = {"cleared": True}
     if not e or not any(e.get(k) for k in keys):
@@ -642,6 +642,8 @@ def op_claim(d, issue, flag):
             start["halted"] = True
         elif flag in ("refused_no_pr", "codex_outage_noted"):
             start.pop("halted", None)
+            if flag == "codex_outage_noted":
+                start["waited"] = True
     return True
 
 

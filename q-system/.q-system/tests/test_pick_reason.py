@@ -22,12 +22,11 @@ SINCE, UNTIL = "2026-12-24T06:00:00Z", "2026-12-24T16:00:00Z"
 LEDGER = SCRIPTS / "attempts-ledger.py"
 # What the rule holds that night. Each was read by hand in the real log.
 HELD = {
-    ("ASK-7149", "07:05"), ("ASK-7227", "08:13"), ("ASK-7845", "08:14"), ("ASK-7749", "09:19"),
+    ("ASK-7149", "07:05"), ("ASK-7845", "08:14"), ("ASK-7749", "09:19"),
     ("ASK-7845", "09:20"), ("ASK-7882", "09:22"), ("ASK-7913", "12:14"),
 }
 LADDER = {
-    ("ASK-7743", "07:46"), ("ASK-6825", "07:51"), ("ASK-7570", "09:16"), ("ASK-7743", "09:22"),
-    ("ASK-7962", "10:41"), ("ASK-7914", "13:37"),
+    ("ASK-7743", "09:22"), ("ASK-7962", "10:41"),
 }
 
 
@@ -63,11 +62,11 @@ def the_night_passes(rows):
 def test_the_replay_is_green_on_this_rule():
     rows = replayed()
     assert the_night_passes(rows), [r for r in rows if r[2] != "go"]
-    assert sum(r[2] == "go" for r in rows) == 116
+    assert sum(r[2] == "go" for r in rows) == 121
 
 
 def test_the_replay_is_red_on_the_old_rule():
-    rows = replayed(lambda last, now, ok=0: ("go", ""))
+    rows = replayed(lambda last, now: ("go", ""))
     assert sum(r[2] == "go" for r in rows) == 129 and not the_night_passes(rows)
 
 
@@ -81,8 +80,8 @@ BASE = {"pr": "7", "head": "aaaa1111", "verdict": "REQUEST CHANGES@aaaa1111@t1",
         "text": "x", "handoff": "", "at": 1000}
 
 
-def ask(last=None, now=None, ok=0, after=60):
-    return pick_reason.decide(dict(BASE, **(last or {})), dict(BASE, at=1000 + after, **(now or {})), ok)
+def ask(last=None, now=None, after=60):
+    return pick_reason.decide(dict(BASE, **(last or {})), dict(BASE, at=1000 + after, **(now or {})))
 
 
 def test_each_change_starts_it_again_and_is_named():
@@ -103,11 +102,22 @@ def test_no_change_is_never_a_start_and_never_a_dead_end():
     assert ask(now={"head": "bbbb2222"}, after=pick_reason.REVIEW_DUE_S)[0] == "ladder"
 
 
-def test_a_halted_run_waits_for_an_answer_or_an_hour():
-    assert ask(last={"halted": True})[0] == "hold"
-    assert ask(last={"halted": True}, ok=999)[0] == "hold"     # an answer from before that run
-    assert ask(last={"halted": True}, ok=1001)[0] == "go"
-    assert ask(last={"halted": True}, after=pick_reason.PROBE_S)[0] == "go"
+def test_a_halted_run_asks_again_and_a_wait_buys_one_run():
+    answer, why = ask(last={"halted": True})
+    assert answer == "go" and "no answer from the runner" in why
+    assert ask(last={"waited": True}) == ("go", pick_reason.WAITED)
+    assert ask(last={"waited": True, "retried": True})[0] == "ladder"
+
+
+def test_the_pick_marks_the_one_more_run(tmp_path):
+    path, seen = tmp_path / "attempts.json", tmp_path / "seen"
+    seen.write_text("\taaaa1111\n")
+    text = pick_reason.seen_state(str(seen), "the text", "", 5)
+    path.write_text(json.dumps({"ASK-1": {"last_start": dict(text, waited=True)}}))
+    cmd = [sys.executable, str(SCRIPTS / "pick_reason.py"), "pick", "--ledger", str(path), "--issue", "ASK-1",
+           "--seen", str(seen), "--ladder-state", str(tmp_path / "none")]
+    said = subprocess.run(cmd, input="the text", capture_output=True, text=True).stdout.splitlines()
+    assert said[0] == "go|" + pick_reason.WAITED and json.loads(said[1])["retried"] is True
 
 
 def ledger(path, *args):
@@ -127,7 +137,8 @@ def test_the_ledger_remembers_how_the_last_start_ended(tmp_path):
     # A refusal while the second runner is down is an answer, in both orders the worker writes.
     ledger(path, "record-start", "ASK-1", start)
     ledger(path, "claim-flag", "ASK-1", "env_halt")
-    assert "halted" not in ledger(path, "claim-flag", "ASK-1", "codex_outage_noted")["last_start"]
+    ended = ledger(path, "claim-flag", "ASK-1", "codex_outage_noted")["last_start"]
+    assert "halted" not in ended and ended["waited"] is True
     ledger(path, "clear-flag", "ASK-1", "env_halt")
     assert "halted" not in ledger(path, "claim-flag", "ASK-1", "env_halt")["last_start"]
     # A budget given back is a decision to try again.

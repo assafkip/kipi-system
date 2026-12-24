@@ -1759,6 +1759,14 @@ gh_says 812 CLEAN "$SHA_B"
 DISPATCHED=0
 for i in 1 2 3 4 5; do
   : > "$W2/prompt.txt"
+  # The repeat rule (pick_reason.py) stops the second round already: same head, same record.
+  # This case is about the budget under it, so each run forgets how the last one started.
+  python3 -c 'import json,os,sys
+p = sys.argv[1]
+d = json.load(open(p)) if os.path.exists(p) else {}
+for row in d.values():
+    if isinstance(row, dict): row.pop("last_start", None)
+json.dump(d, open(p, "w"))' "$S_P3/linear-worker-attempts.json"
   run_worker_rev "$R_P3/skel" "$S_P3" "$W2/p3-$i.out" "$STUB/reviewer-down"
   grep -q "^.*start ASK-AAA on " "$W2/p3-$i.out" && DISPATCHED=$((DISPATCHED+1))
 done

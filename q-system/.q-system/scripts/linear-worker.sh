@@ -277,8 +277,6 @@ RUN_OUT_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-runout.$$"
 # permanent Linear comment. A file and not a variable because the loop runs in a
 # pipe subshell, the same reason as the two files above.
 RUNNER_OK_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-runner-ok.$$"
-# Not per run: its age says when any run last got an answer from a runner (pick_reason.py).
-RUNNER_ANSWERED_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-runner-answered"
 NEXT_SEEN_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-next-seen.$$"
 
 MAX_ATTEMPTS=3
@@ -3381,16 +3379,24 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
 # repeat_answer <issue>: "go|why", "hold|why" or "ladder|why" for a ticket next_actor gave
 # to a build, and the state as JSON on line 2 (ASK-7444-no-repeat). next_actor says WHO
 # moves the ticket; it never asked whether the last run already did this very step. Night
-# of 2026-12-23: 129 starts on 55 tickets, 13 of them on a state the ticket's last run had
+# of 2026-12-23: 129 starts on 55 tickets, 8 of them on a state the ticket's last run had
 # already had. RCA: q-system/output/rca/rca-same-ticket-started-again-2026-12-24.md.
 # A rule that cannot tell lets the ticket through: it saves runs, it guards nothing.
+# A ticket another live run holds has no last run to judge yet: read as "changed nothing",
+# it was handed to the ladder while its builder still worked. The claim refuses it below.
 repeat_answer() {
-  local text
+  local text holder
+  holder="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("holder_pid") or "")' \
+    "$STATE_DIR/worktrees/$(echo "$1" | tr 'A-Z' 'a-z')/.linear-claims.json" 2>/dev/null)"
+  if [ -n "$holder" ] && [ "$holder" != "$$" ] && kill -0 "$holder" 2>/dev/null; then
+    echo "go|another run holds it now"
+    return 0
+  fi
   text="$(printf '%s' "$PICKED" | python3 -c 'import json,sys
 print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) if i.get("id") == sys.argv[1]), ""))' "$1" 2>/dev/null)"
   printf '%s' "$text" | python3 "$SCRIPT_DIR/pick_reason.py" pick --ledger "$ATTEMPTS" --issue "$1" \
-    --seen "$NEXT_SEEN_FILE" --runner-ok "$RUNNER_ANSWERED_FILE" 2>>"$LOG" \
-    || printf 'go|the repeat rule could not tell (see the log), started as before\n'
+    --seen "$NEXT_SEEN_FILE" 2>>"$LOG" \
+    || echo "go|the repeat rule could not tell (see the log), started as before"
 }
 
 # --- THE OPEN PRs OF THIS REPO (ASK-3866, RULE-2026-11-07-A, ASK-7444) -------
@@ -4650,7 +4656,6 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       ENV_FAIL="$(environmental_marker "$AGENT_OUT") (the rest of the line is in the worker log, not copied here)"
     else
       : > "$RUNNER_OK_FILE" 2>/dev/null || true
-      : > "$RUNNER_ANSWERED_FILE" 2>/dev/null || true
       python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
       say "ok $ISSUE"
       python3 "$SYNC" progress "$ISSUE" "Worker run completed. See the branch/PR for the diff." \
@@ -4681,7 +4686,6 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     else
     # The runner answered and the failure is the issue's: the machine is up.
     : > "$RUNNER_OK_FILE" 2>/dev/null || true
-    : > "$RUNNER_ANSWERED_FILE" 2>/dev/null || true
     python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
     bump_attempt "$ISSUE" "claude run failed rc=$rc${COMMIT_REFUSED_WHY:+; $COMMIT_REFUSED_WHY}"
     N2="$(attempts_for "$ISSUE")"

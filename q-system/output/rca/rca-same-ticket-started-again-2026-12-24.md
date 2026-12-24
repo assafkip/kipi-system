@@ -21,10 +21,13 @@ A start is the worker's line `start ASK-n on <branch>`: one builder run. A secon
 | an approval that a push or main then moved past | 2 | yes |
 | a conflict with main; a ticket re-scoped | 2 | yes |
 | a push of its own that nobody had reviewed | 6 | **no** |
-| nothing at all | 6 | **no** |
+| nothing, after a hold for the second runner that ended while it still had no credit | 4 | **no** |
+| nothing at all | 2 | **no** |
 | the runner had not answered, and still had not | 1 | **no** |
 
 So 13 repeats had no reason. **The other 61 had one, and that is why the pick alone cannot bring the night to 1.3.** 41 of them are the review loop: the builder pushes, the reviewer finds something new, the builder goes again. Read by hand for PR #1668 (ASK-7898): four reviews in a row, each with different findings.
+
+The rule stops 8 of the 13. The other 5 it lets through on purpose, with the reason named: the 4 after a hold get one more run and then go to the ladder, and a halted ticket is the one that asks the runner again.
 
 ## Surface symptom
 
@@ -84,7 +87,8 @@ Read against the 74 repeats. None of them is a no-repeat rule.
 - `attempts-ledger.py` keeps the state a run was started on (`last_start`) and how it ended. One writer, as for the other marks.
 - `pick_reason.py` compares that state with now. Three answers: **go** with the reason named on the pick line and the start line; **hold**, when the change that is due has an actor; **ladder**, when nothing is due.
 - `linear-worker.sh` asks it in one place, right after `next_actor`, for builds only.
-- Every hold has a coded exit. An unread push: its review, else cap-ladder.py after two hours. A runner that did not answer: the next run that gets an answer, else one hour. Nothing changed: cap-ladder.py at once, which gives the ticket another runner or another scope. No limit is raised and none is new.
+- The one hold has a coded exit: the review of the pushed head, else cap-ladder.py after two hours. Nothing changed: cap-ladder.py at once, which gives the ticket another runner or another scope. No limit is raised. The two hours are one beat of cap-ladder.py.
+- A ticket another live run holds is not judged. The claim refuses it, as before.
 - A rule that cannot tell lets the ticket through.
 - `kipi-dispatch.sh`: a run that refused within ten seconds is logged as refused, with its reason, and pages nobody. It was called DISPATCH DIED (PR #1508, 12-23 8:54 PM PT).
 
@@ -95,18 +99,28 @@ Replay of the real log through the function the worker calls (`starts_per_ticket
 | | Starts | Per ticket |
 |---|---|---|
 | real | 129 | 2.35 |
-| with the rule | 116 | 2.11 |
-| with the rule, at most (one later start for each ticket still held at the end) | 123 | 2.24 |
+| with the rule | 121 | 2.20 |
+| with the rule, at most (one later start for each ticket still held at the end) | 125 | 2.27 |
 
-- Repeats without a reason: 13 before, 0 after.
-- `test_pick_reason.py`: the replay is red with the old rule and green with the new one. 10 passed.
+- Repeats that start on a state the last run already had, with no exit due: 8 before, 0 after.
+- `test_pick_reason.py`: the replay is red with the old rule and green with the new one. 11 passed.
 - `test-worker-no-repeat.sh`, the real worker in a scratch folder: 9 of 9. On main's worker 5 of the 9 fail.
 - `test-dispatch-liveness.sh`: 23 passed, with the real refusal text, and a crash after an older refusal still reads DIED.
 - **Not proven:** the live effect. It needs a night after the merge.
 
 ## What this does not fix
 
-**The target of 1.3 is not met by this change.** With the rule and without the 41 review repeats the night would have been at 75 starts, 1.36 per ticket. The rest is the review loop, and its cause is what the builder hands in: 22 tickets needed more than one review. A limit on review rounds would hit the number and strand the tickets, so none is added.
+**The target of 1.3 is not met by this change.** With the rule and without the 41 review repeats the night would have been at 80 starts, 1.45 per ticket. The rest is the review loop, and its cause is what the builder hands in: 22 tickets needed more than one review. A limit on review rounds would hit the number and strand the tickets, so none is added.
+
+## What the first version got wrong
+
+PR 1726's first push was red in eight test files, and three of them were right about the code:
+
+- It held a halted ticket until a runner had answered. In an outage the next tick then starts another ticket, so every ticket gets a dead start and a note on it. The number per ticket looks better and the night is worse. Taken out, with its clock.
+- It judged a ticket whose builder was still running as "changed nothing" and handed it to the ladder. A live claim now ends the question.
+- It sent a ticket to the ladder as soon as its hold for the second runner ended. That hold promises one more run, so it gets one.
+
+That took the replay from 116 starts to 121. The eight files should have run before the push: they are the ones that drive this pick.
 
 ## Lessons
 

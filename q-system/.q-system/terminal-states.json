@@ -402,8 +402,8 @@
       "class": "transient",
       "marker": "say \"skip $ISSUE: not started again: ${REPEAT#*|}\"",
       "sites": 1,
-      "what": "ASK-7444-no-repeat: the ticket's last run already had this very state, and the change that is due has an actor: a review of the head that run pushed, or an answer from a runner. Nothing is charged.",
-      "consumer": "com.kipi.dispatch -- every tick asks pick_reason.py again: a verdict or a runner's answer starts the ticket, and a review that is two hours overdue sends it to cap-ladder.py",
+      "what": "ASK-7444-no-repeat: the ticket's last run pushed a head nobody has reviewed yet. The review that is due answers it, so the pick does not build on the old verdict once more. Nothing is charged.",
+      "consumer": "com.kipi.dispatch -- every tick asks pick_reason.py again: the verdict starts the ticket, and a review that is two hours overdue sends it to cap-ladder.py",
       "liveness_check": {
         "kind": "launchd",
         "label": "com.kipi.dispatch",
@@ -413,7 +413,7 @@
       "reentry": {
         "path": "q-system/.q-system/scripts/pick_reason.py",
         "marker": "if age < REVIEW_DUE_S",
-        "why": "The hold is computed at each pick from the state, never stored, so nothing has to clear it. The two clocks in pick_reason.py bound it."
+        "why": "The hold is computed at each pick from the state, never stored, so nothing has to clear it. REVIEW_DUE_S bounds it."
       }
     },
     {
@@ -1448,7 +1448,8 @@
         "covers": [
           "attempts-cap-stuck",
           "ladder-hold",
-          "step0-already-built"
+          "step0-already-built",
+          "worker-same-step-ladder"
         ],
         "what": "A ticket whose 3 worker attempts are spent, or whose PR is capped (rounds, review rounds, rebase rounds, the review-redrive machine tier).",
         "exits": [
