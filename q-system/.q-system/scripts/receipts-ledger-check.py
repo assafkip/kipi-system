@@ -83,6 +83,8 @@ ALLOWED_KEYS = {
     # step's proof. check_ran_evidence holds every field of the second to its own shape.
     "reopened_from",
     "ran_evidence",
+    # ASK-4947: a close before the merge, with a run step that can only run after it. One word.
+    "after_the_merge",
 }
 # issue_runner._public_ran's keys. The output's own path and the checkout's absolute path stay
 # in the state file: both name a home folder. Restated, not imported, as above.
@@ -181,6 +183,8 @@ def check_value(where: str, key: str, value) -> list[str]:
             f"{where}: `{key}` looks like a path or address ({value!r}); the ledger "
             "carries ids and timestamps only"
         )
+    if key == "after_the_merge" and value != "pending":
+        return [f"{where}: `after_the_merge` is not the word pending"]
     if key == "finding_class" and value not in FINDING_CLASSES:
         problems.append(
             f"{where}: `finding_class`={value!r} is not one of {sorted(FINDING_CLASSES)}"
