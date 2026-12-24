@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-24
 **Trigger:** PR 1735, three refusals, each with one major on the same line of `review-command-limit.py`
-**Surface-fix commit:** none yet, see "The fix that is left"
+**Surface-fix commit:** the commit after this file's first version: the limit runs only when KIPI_REVIEW_LEAN is not 0
 **Structural-fix commit:** none yet
 
 ## What happened

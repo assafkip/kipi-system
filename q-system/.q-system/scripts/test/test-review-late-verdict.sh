@@ -25,7 +25,7 @@ cat > "$W/claude" <<'EOF'
 printf '%s\n' "$*" | tr '\n' ' ' >> "$PLAY/calls"; echo >> "$PLAY/calls"
 case " $* " in
   *" --resume "*) [ -f "$PLAY/hang" ] && sleep 30; cat "$PLAY/late" ;;
-  *) [ -f "$PLAY/tests" ] && { set -m; bash -c 'sleep 60; true' & wait $!; set +m; cat "$PLAY/late"; exit 0; }
+  *) [ -f "$PLAY/tests" ] && { set -m; bash -c 'sleep "${1:-60}"; : > "$PLAY/ran-out"' _ "$(cat "$PLAY/tests")" & wait $!; set +m; cat "$PLAY/late"; exit 0; }
      [ -f "$PLAY/fails" ] && { echo "API Error"; exit 1; }; sleep 30 ;;
 esac
 EOF
@@ -75,6 +75,12 @@ mkdir -p "$W/long"; : > "$W/long/tests"; t0=$SECONDS
 KIPI_REVIEW_COMMAND_SECONDS=1 LIMIT=40 run long < <(review APPROVE $'NOT READ: none\n' "")
 [ "$(rc)" = 0 ] && [ $((SECONDS - t0)) -lt 35 ] && grep -q 'VERDICT: APPROVE' "$PLAY/review" && grep -q 'ended a command of the reviewer' "$PLAY/out" \
   && ok "a command over its limit is ended, and the read still gives its verdict" || bad "it took $((SECONDS - t0)) s: $(cat "$PLAY/out")"
+
+# With plugins loaded a server looks like a command, so nothing is ended there.
+mkdir -p "$W/plugins"; echo 8 > "$W/plugins/tests"
+KIPI_REVIEW_LEAN=0 KIPI_REVIEW_COMMAND_SECONDS=1 LIMIT=40 run plugins < <(review APPROVE $'NOT READ: none\n' "")
+[ "$(rc)" = 0 ] && [ -f "$PLAY/ran-out" ] && ! grep -q 'ended a command of the reviewer' "$PLAY/out" \
+  && ok "with KIPI_REVIEW_LEAN=0 no process of the read is ended" || bad "$(cat "$PLAY/out")"
 
 echo "PASS=$PASS FAIL=$FAILS"
 [ "$FAILS" = 0 ]

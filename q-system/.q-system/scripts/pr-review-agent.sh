@@ -533,7 +533,9 @@ run_bounded() {
   local t0="$SECONDS" cl=""
   # No single command of the run may eat the read: four reads on 2026-12-24 gave no verdict after
   # 22 to 31 of their 40 minutes went into their own commands (ASK-7973).
-  if [ -f "${SCRIPT_DIR:-}/review-command-limit.py" ]; then
+  # Only in the default mode: with KIPI_REVIEW_LEAN=0 the reader starts plugin servers, which look
+  # like commands from outside (rca-ask7973-pr1735-three-rounds-2026-12-24.md).
+  if [ "${KIPI_REVIEW_LEAN:-1}" != "0" ] && [ -f "${SCRIPT_DIR:-}/review-command-limit.py" ]; then
     python3 "$SCRIPT_DIR/review-command-limit.py" "$job" --seconds "${KIPI_REVIEW_COMMAND_SECONDS:-180}" </dev/null >/dev/null &
     cl=$!
   fi
