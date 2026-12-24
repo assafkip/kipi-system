@@ -51,9 +51,11 @@ head = p["headRefOid"]
 open(W + "/reviewer.log", "a").write(json.dumps([sys.argv[1], head]) + "\n")
 if a.get("push"):
     p["headRefOid"] = a["push"]
+if a.get("over"):                      # the PR merged while its review waited: exit 9, nothing read
+    p["state"] = a["over"]
 json.dump(w, open(W + "/gh-world.json", "w"))
-if a.get("none"):
-    sys.exit(1)
+if a.get("none") or a.get("over"):
+    sys.exit(9 if a.get("over") else 1)
 md = W + "/review-" + head[:8] + ".md"
 open(md, "w").write("FINDINGS:\nmajor|still wrong|q-system/a.py:3\nEND FINDINGS\n")
 v = a.get("verdict", "REQUEST CHANGES")
@@ -152,6 +154,14 @@ def case_one_read_then_the_step(w: World) -> None:
     out = w.run()
     check("an unread head gets one review, then the refused PR takes rung 1 in the same run",
           w.reads() == [A] and w.rung() == 1, (out, w.reads()))
+
+
+def case_merged_while_it_waited(w: World) -> None:
+    w.answered()                       # reviewers answer elsewhere: a failed try would count
+    out = w.run()
+    check("a PR that merged before its read costs no try and no rung, and the line says so",
+          w.reads() == [A] and w.rung() == 0 and "try_at" not in w.reads_row()
+          and "PR #10 is MERGED: it needs no read" in out, (out, w.reads_row()))
 
 
 def case_approved_takes_no_step(w: World) -> None:
@@ -718,6 +728,7 @@ CASES = [
     (case_every_way_through, {}),
     (case_a_finish_that_never_runs_ends, {"finish": False}),
     (case_one_read_then_the_step, {}),
+    (case_merged_while_it_waited, {"answers": [{"over": "MERGED"}]}),
     (case_approved_takes_no_step, {"answers": [{"verdict": "APPROVE WITH NITS"}]}),
     (case_keeps_pushing_ends_at_the_ladder, {"fable": {"ASK-1": [T.RCA] * (CLOSES - 1) + [CLOSE]}}),
     (case_second_push_in_one_rung, {"answers": [{"push": sha(2)}]}),

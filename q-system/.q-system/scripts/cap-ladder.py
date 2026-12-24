@@ -4201,6 +4201,12 @@ def live_head(slug: str, number: int) -> str:
     return out.strip() if rc == 0 else ""
 
 
+def pr_state(slug: str, number: int) -> str:
+    """OPEN, MERGED or CLOSED on GitHub now; "" on a gh fault."""
+    rc, out = run(GH + ["pr", "view", str(number), "-R", slug, "--json", "state", "--jq", ".state"])
+    return out.strip() if rc == 0 else ""
+
+
 def own_diff(slug: str, sha: str) -> dict | None:
     """{file: the lines this PR adds and removes there} at sha, against main; None on a gh fault.
 
@@ -4329,7 +4335,13 @@ def unread_head_review(issue: str, pr: dict, slug: str, row: dict, state: dict, 
                     dict(os.environ, KIPI_FLEET_API_KEYS="0", KIPI_ROUTE_SEAT="claude"))   # bills the plan (ASK-4857)
     pr["headRefOid"] = live_head(slug, n) or head     # a push during the review
     heads = {head, pr["headRefOid"]}
-    if not any(head_read(slug, h) for h in heads):
+    landed = any(head_read(slug, h) for h in heads)
+    over = "" if landed else pr_state(slug, n)
+    if over in ("MERGED", "CLOSED"):          # it ended while the read waited: no try, nothing to do
+        seen.pop("try_at")
+        write_state(state)
+        return f"{issue}: PR #{n} is {over}: it needs no read, and no try is counted"
+    if not landed:
         return red(f"the review of its unread head {head[:10]} could not finish (rc {rc}, log {log})")
     seen.pop("try_at")
     seen.update(landed=seen["landed"] + 1, fails=0)

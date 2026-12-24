@@ -565,7 +565,7 @@ command -v gh >/dev/null 2>&1 || { echo "gh CLI required" >&2; exit 1; }
 # machine's condition: the worker releases the start and spends no attempt on it.
 GH_READ=(gh); [ -f "$SCRIPT_DIR/gh_read.py" ] && GH_READ=(python3 "$SCRIPT_DIR/gh_read.py")
 _meta_err="$(mktemp "${TMPDIR:-/tmp}/review-meta.XXXXXX")"
-read_meta() { "${GH_READ[@]}" pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefOid,title -q '.headRefOid + "\t" + .title' 2>"$_meta_err"; }
+read_meta() { "${GH_READ[@]}" pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefOid,title,state -q '.headRefOid + "\t" + .state + "\t" + .title' 2>"$_meta_err"; }
 PR_META="$(read_meta)"; _meta_rc=$?
 if [ "$_meta_rc" = 75 ]; then
   _wait="$(sed -n 's/.*(in \([0-9]*\)s).*/\1/p' "$_meta_err")"
@@ -580,7 +580,10 @@ if [ "$_meta_rc" != 0 ]; then
 fi
 rm -f -- "$_meta_err"
 HEAD_SHA="${PR_META%%$'\t'*}"
-PR_TITLE="${PR_META#*$'\t'}"
+PR_TITLE="${PR_META#*$'\t'}"; PR_STATE=""
+case "$PR_TITLE" in
+  OPEN$'\t'*|MERGED$'\t'*|CLOSED$'\t'*) PR_STATE="${PR_TITLE%%$'\t'*}"; PR_TITLE="${PR_TITLE#*$'\t'}" ;;
+esac
 # --issue MUST BE THIS PR'S ISSUE (ASK-6916). The 2026-12-11 run above posted a
 # review of an ASK-533 PR to ASK-6875 because nothing compared the two. Checked
 # here, before any model call or post. Title first (already read); body and head
@@ -626,13 +629,23 @@ fi
 # asked for the sha+title tuple, so the two strings never matched and the check
 # refused every review. Caught by test-review-tree-guard going 1/23.
 sleep 3
-PR_META_CONFIRM="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefOid,title -q '.headRefOid + "\t" + .title' 2>/dev/null || true)"
+PR_META_CONFIRM="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefOid,title,state -q '.headRefOid + "\t" + .state + "\t" + .title' 2>/dev/null || true)"
 HEAD_SHA_CONFIRM="${PR_META_CONFIRM%%$'\t'*}"
 if [ -n "$HEAD_SHA_CONFIRM" ] && [ "$HEAD_SHA_CONFIRM" != "$HEAD_SHA" ]; then
   echo "REFUSING: PR #$PR's head moved between two reads (${HEAD_SHA:0:8} then ${HEAD_SHA_CONFIRM:0:8})." >&2
   echo "  Something is pushing to this branch right now. Reviewing either sha risks a green status on code the reviewer did not read." >&2
   echo "  Re-run once the branch settles. No review was dispatched and NO status was posted." >&2
   exit 1
+fi
+# A PR THAT MERGED OR CLOSED WHILE ITS REVIEW WAITED GETS NONE (ASK-7786). On 2026-12-24 callers
+# stood in line for 14 minutes and more, and a model read a PR that nobody waited for any more.
+# The state comes with the two reads above, so it is seconds old and costs no question of its own.
+# Exit 9 spends no attempt. A replay and a read without --post are about the text, not the PR.
+_now_state="${PR_META_CONFIRM#*$'\t'}"; _now_state="${_now_state%%$'\t'*}"
+case "$_now_state" in OPEN|MERGED|CLOSED) PR_STATE="$_now_state" ;; esac
+if [ "$POST" = "1" ] && [ "$REPLAY" != "1" ] && { [ "$PR_STATE" = MERGED ] || [ "$PR_STATE" = CLOSED ]; }; then
+  echo "PR #$PR is $PR_STATE: no review ran, no round and no failure is counted (exit 9)." >&2
+  exit 9
 fi
 # THE CALLER'S HEAD, WHEN IT HAS ONE (ASK-318, PR #437 round 2). The hosted
 # reviewer verifies that ITS event's head sha is in the checkout, but the head

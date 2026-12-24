@@ -47,7 +47,7 @@ setup_case() {  # setup_case <new-pr> <capped-pr> -> CASE, HOME, REVIEWS, HEAD_S
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$CASE/gh-calls.txt"
 case "\$*" in
-  *"pr view $new_pr "*"headRefOid,title"*) printf '%s\tFix thing (ASK-5001)\n' "$HEAD_SHA" ;;
+  *"pr view $new_pr "*"headRefOid,title"*) printf '%s\t%bFix thing (ASK-5001)\n' "$HEAD_SHA" "\$(cat "$CASE/pr-state" 2>/dev/null)" ;;
   *"pr view $old_pr "*"headRefOid,title"*) printf '%s\tFix thing (ASK-5001)\n' "$HEAD_SHA" ;;
   *"pr view $new_pr "*"--json headRefOid"*) printf '%s\n' "$HEAD_SHA" ;;
   *"pr view $old_pr "*"--json headRefOid"*) printf '%s\n' "$HEAD_SHA" ;;
@@ -146,8 +146,30 @@ PY
   ok "#$1 with an unspent raise at the head is reviewed, and the raise is used"
   finish_case
 
-  # The next two cases do not depend on the pair: one pair, inside the gate's 60 s.
+  # The next cases do not depend on the pair: one pair, inside the gate's 60 s.
   [ "$1" = 1068 ] || continue
+
+  # A PR THAT ENDED WHILE ITS REVIEW WAITED gets no model call (ASK-7786). The raise is there,
+  # so nothing but the state can stop the review; the open PR is the control.
+  for state in MERGED CLOSED OPEN; do
+    new_case "$1" "$2"
+    printf '%s\\t' "$state" > "$CASE/pr-state"
+    python3 "$SRC_DIR/review-rounds.py" raise --dir "$REVIEWS" --slug "$SLUG" --pr "$1" \
+      --at "raise-at-head" --ladder-log "$LADDER_LOG" >/dev/null
+    before="$(calls)"
+    run_reviewer "$CASE/state.out"
+    rc="$(cat "$CASE/state.out.rc")"
+    if [ "$state" = OPEN ]; then
+      [ "$(calls)" = "$((before + 1))" ] || fail "an open PR was not reviewed: $(tail -20 "$CASE/state.out")"
+    else
+      [ "$rc" = 9 ] || fail "a $state PR exited $rc, expected 9: $(tail -20 "$CASE/state.out")"
+      [ "$(calls)" = "$before" ] || fail "a $state PR reached the model"
+      [ -e "$REVIEWS/.work-rounds.jsonl" ] && fail "a $state PR spent a round"
+      grep -q "PR #$1 is $state: no review ran" "$CASE/state.out" || fail "no line names the state: $(cat "$CASE/state.out")"
+    fi
+    ok "a PR that is $state right before its review: exit $rc"
+    finish_case
+  done
 
   # THE RUNG'S OWN FLOW: the grant, then the commit it paid for, then the review. A grant
   # pinned to the head of its rung refused the very round it was for (PR #1508 round 9).
