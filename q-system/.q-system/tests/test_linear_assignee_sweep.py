@@ -400,6 +400,17 @@ def test_the_job_runs_more_often_than_the_nightly_owner_sweep():
 
 
 @needs_sweep
+def test_the_posted_cadence_matches_the_plist():
+    """The comment renders SWEEP_INTERVAL_SECONDS; it must be the interval
+    launchd actually runs, or the comment lies about how long the ticket can
+    sit assigned (ASK-7124 review, claude)."""
+    plist = PLIST_PATH.read_text()
+    secs = int(re.search(r"<key>StartInterval</key><integer>(\d+)</integer>", plist).group(1))
+    assert sweep.SWEEP_INTERVAL_SECONDS == secs
+    assert f"every {secs // 60} minutes" in sweep.comment_body(ticket())
+
+
+@needs_sweep
 def test_the_job_is_pinned_to_its_own_tree():
     table = json.loads((HERE.parent / "job-checkouts.json").read_text())
     assert JOB_LABEL in table["pinned"]
