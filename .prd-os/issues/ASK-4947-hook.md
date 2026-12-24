@@ -6,6 +6,7 @@ priority: p1
 parent_prd: linear:ASK-4947
 allowed_files:
   - q-system/.q-system/scripts/merge-bypass-gate.py
+  - q-system/.q-system/scripts/pr-owner.py
   - q-system/.q-system/scripts/spec-merge-gate.py
   - q-system/.q-system/scripts/test/test-spec-merge-gate.py
   - q-system/.q-system/tests/test_merge_bypass_gate_github_green.py
@@ -13,6 +14,7 @@ disallowed_files: []
 required_checks:
   - python3 q-system/.q-system/scripts/test/test-spec-merge-gate.py
   - python3 -m pytest -q -n 8 q-system/.q-system/tests/test_merge_bypass_gate_github_green.py
+  - python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py
 required_reviews: []
 work_order: stated
 new_files: []
@@ -41,7 +43,7 @@ Readers: Claude Code reads the hook's permission decision before it runs a merge
 Writers: none, the hook and the gate only read
 Callers: the PreToolUse hook on every merge command in a session, pr-owner.py, automerge_arm in pr-verdict-lib.sh, lessons-daily.sh and the verify job
 Copies: none
-Deliberate break: Each of these must turn a required check red: the calls to GitHub go back in a row; a call is asked twice; the hook does not ask the gate; a gate that cannot answer refuses the merge; an order closed by another PR counts; a second order of the ticket does not count as this PR's own; an unattended road is held by that rule.
+Deliberate break: Each of these must turn a required check red: the calls to GitHub go back in a row; a call is asked twice; the hook does not ask the gate; a gate that cannot answer refuses the merge; an order closed by another PR counts; a second order of the ticket does not count as this PR's own; an unattended road is held by that rule; a merge that names no PR is not asked; pr-owner.py hears a word about an order from the hook.
 Live check: hand the installed merge-bypass-gate.py the merge of PR 1553, which merged with an open order, and read the refusal that names ASK-7470.md (the run_step above)
 
 ## Deliverables

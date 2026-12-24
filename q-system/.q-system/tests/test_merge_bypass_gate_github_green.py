@@ -23,6 +23,7 @@ REF HATCH: point KIPI_MBG_GATE at an older gate. Measured 2026-11-30:
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -286,6 +287,39 @@ def test_an_order_that_another_pr_closed_does_not_cover_this_one(tmp_path):
     s["api --paginate repos/{owner}/{repo}/pulls/701/files"] = "modified\tq-system/x.py"
     decision, out, _ = _run(tmp_path, s, ARM)
     assert decision == "deny" and "another PR closed it" in out, out
+
+
+def test_a_merge_that_names_no_pr_is_asked_for_the_branchs_own(tmp_path):
+    """`gh pr merge --auto --squash` takes the current branch's PR. PR #1688 round 1: it went unasked."""
+    s = _order(tmp_path, "in-progress")
+    s["pr view --json number"] = {"number": 701}
+    decision, out, _ = _run(tmp_path, s, "gh pr merge --auto --squash")
+    assert decision == "deny" and "ASK-9.md" in out, out
+
+
+def test_a_branch_whose_pr_github_does_not_name_goes_on_with_a_note(tmp_path):
+    decision, out, _ = _run(tmp_path, _order(tmp_path, "in-progress"), "gh pr merge --auto --squash")
+    assert decision is None
+    _one_note(out)
+
+
+@pytest.mark.parametrize("status, slow", [("closed", 0), ("in-progress", 0), ("closed", 3)],
+                         ids=["another PR closed the order", "open order", "slow GitHub"])
+def test_pr_owner_gets_no_word_from_the_hook_about_an_order(tmp_path, monkeypatch, status, slow):
+    """It asks the order gate itself, and it takes any word on an allow for no allow. The real call."""
+    spec = importlib.util.spec_from_file_location("pr_owner", GATE.parent / "pr-owner.py")
+    po = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(po)
+    s = _order(tmp_path, status)
+    s["pr view 701 --json"].update(title="Something else (ASK-9)")
+    s["api --paginate repos/{owner}/{repo}/pulls/701/files"] = "modified\tq-system/x.py"
+    s["__sleep__"] = slow
+    _run(tmp_path, s, "true")   # writes the fake gh and its scenario
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_GH_SCENARIO", str(tmp_path / "scenario.json"))
+    monkeypatch.setattr(po, "MERGE_GATE", GATE)
+    monkeypatch.setattr(po, "gh_env", lambda: dict(os.environ))
+    assert po.merge_gate_verdict(ARM.split()[1:], str(tmp_path)) == ""
 
 
 def test_an_order_gate_that_cannot_tell_does_not_block_a_merge(tmp_path):

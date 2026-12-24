@@ -536,6 +536,8 @@ _SHA40 = re.compile(r"^[0-9a-f]{40}$")
 
 # Said beside an allow, in main(). One line when the order gate could not answer.
 _notes: list[str] = []
+# False when the payload says that its sender asks spec-merge-gate.py itself. main() sets it.
+_ask_order: list[bool] = [True]
 
 
 def _open_order(rest: list[str], cwd: str) -> str | None:
@@ -549,10 +551,18 @@ def _open_order(rest: list[str], cwd: str) -> str | None:
     cannot tell (exit 3) allows, because branch protection still holds the PR and a fault here would
     stop every merge. It says so in one line. A missing file is why the reason is asked for: python
     exits 2 for that too, and prints nothing on stdout.
+
+    pr-owner.py sends its merges through this hook too, asks the order gate next, and reads any
+    word on an allow as no allow (PR #1688 round 1). So its payload says so and nothing is asked here.
     """
-    ref = next((t for t in rest if _PR_REF.match(t)), "")
-    if not ref:
+    if not _ask_order[0]:
         return None
+    ref = next((t for t in rest if _PR_REF.match(t)), "")
+    if not ref:   # gh takes the PR of the current branch, so this asks for the same one
+        mine = _gh_json(["pr", "view", "--json", "number"], cwd, _gh_deadline[0])
+        ref = str(mine.get("number") or "") if isinstance(mine, dict) else ""
+    if not ref:
+        return _not_checked("this branch's PR", "GitHub did not say which PR that is")
     if ref.startswith("https://"):
         ours = re.search(r"github\.com[:/]+(.+?)(?:\.git)?/?$", _remote_url(cwd, "origin") or "")
         if not ours or f"github.com/{ours.group(1)}/pull/".lower() not in ref.lower():
@@ -569,9 +579,12 @@ def _open_order(rest: list[str], cwd: str) -> str | None:
         why = (said or p.stderr.strip() or f"exit {p.returncode}").splitlines()[-1]
     except Exception as exc:  # noqa: BLE001
         why = type(exc).__name__
-    _notes.append(f"merge-bypass-gate: the work order of {ref} was not checked, and the merge goes on "
+    return _not_checked(ref, why)
+
+
+def _not_checked(what: str, why: str) -> None:
+    _notes.append(f"merge-bypass-gate: the work order of {what} was not checked, and the merge goes on "
                   f"({why[:160]})")
-    return None
 
 
 def _split_head_pin(rest: list[str]) -> tuple[list[str], str | None]:
@@ -1242,6 +1255,7 @@ def main() -> int:
         return 0
     command = (payload.get("tool_input") or {}).get("command") or ""
     cwd = payload.get("cwd") or os.getcwd()
+    _ask_order[0] = payload.get("sender_asks_order_gate") is not True
 
     try:
         decision, reason = classify(command, cwd)
