@@ -528,6 +528,22 @@ def test_a_closed_class_ticket_is_opened_for_a_commit_without_one(world, capsys)
     assert rows(capsys)["rows"] == []
 
 
+def test_work_under_the_class_ticket_is_carried_only_by_its_commit(world, capsys, monkeypatch):
+    _later(monkeypatch, 0)
+    sha = commit(world.project, {SHARED: "better\n"}, "Better (ASK-7405)")[:12]
+    linear = Linear(**{"ASK-7405": ticket(7405, "completed", "kipi-system")})
+    world.run(linear, "--apply")
+    assert rows(capsys)["rows"][0]["what"] == "reopened"
+    assert f"names `{sha}`" in linear.tickets["ASK-7405"]["description"]
+    _later(monkeypatch, 60)
+    commit(world.skeleton, {SHARED: "something else\n"}, "Something else (ASK-7405)")
+    world.run(linear)
+    assert [r["what"] for r in rows(capsys)["rows"]] == ["waits"]     # not landed: many commits name it
+    commit(world.skeleton, {SHARED: "better, for all\n"}, f"Carry {sha} (ASK-7405)")
+    world.run(linear)
+    assert rows(capsys)["rows"] == []
+
+
 def test_a_project_that_cannot_be_read_is_named_and_red(world, capsys):
     git(world.checkout, "remote", "set-url", "origin", str(world.project) + "-gone")
     assert world.run(Linear()) == 1

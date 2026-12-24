@@ -138,8 +138,8 @@ def in_a_version(skeleton: str, repo: str, path: str, commit: str, when: str) ->
     except RuntimeError:
         before = ("", None)         # the repo's first commit
     after = mode_and_bytes(repo, commit)
-    if after[1] is None or before[1] == after[1]:
-        return False                # a deletion, or a mode change alone: there is no text to look for
+    if after[1] is None:
+        return False                # a deletion: there is no text to look for
     log = ("log", "--format=%H")
     ships = skeleton_bytes.git(skeleton, *log, f"--max-age={when}", ref, "--", path).split() \
         + skeleton_bytes.git(skeleton, *log, "-1", f"--min-age={when}", ref, "--", path).split()
@@ -261,7 +261,9 @@ def carry_text(row: dict, live_check: bool = False) -> str:
     names its Consumer and Action (RULE-2026-12-13-CONSUMER)."""
     files = "".join(f"  * `{f}`\n" for f in row["files"])
     show = "".join(f"  * `python3 q-system/.q-system/scripts/unlanded-work.py --show {c}`\n" for c in row["commits"])
-    names = "names this ticket" if row["ticket"] else f"names `{row['commit']}`"
+    # carried_by never takes the class ticket's name for a proof, so its work asks for the commits.
+    names = "names this ticket" if row["ticket"] not in ("", CLASS_TICKET) \
+        else "names " + ", ".join(f"`{c}`" for c in row["commits"])
     keys = "\n".join(f"<!-- {key_of(c)}@{int(time.time())} -->" for c in row["commits"])
     # The label comes off, or the worker would not take the ticket. The check it stood for stays.
     check = ("* **Also done only when:** the live check of the first build has its proof. It was still "
