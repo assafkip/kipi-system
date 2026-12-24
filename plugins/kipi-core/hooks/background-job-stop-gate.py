@@ -91,9 +91,15 @@ _SUPPORT_WORK_TAIL = (
     r"|refactor|migrate|deploy|ship|build|land|commit|push|merge|update|add|remove"
     r"|delete|create)\b)"
     r"(?![^.!?\n;]*\b(?:and|or)\s+"
+    r"(?:(?:(?:i|we)(?:['’]ll|['’]m|['’]re|\s+will|\s+am|\s+are)"
+    r"(?:\s+be)?\s+(?:(?:still|now)\s+)?)"
     r"(?:finishing|continuing|starting|completing|running|working|implementing"
+    r"|writing|testing|checking|fixing|deploying|shipping|refactoring|migrating"
+    r"|building|landing|committing|pushing|merging|updating|adding|removing"
+    r"|deleting|creating|doing|making)\b"
+    r"|(?:finishing|continuing|starting|completing|running|working|implementing"
     r"|writing|testing|checking|fixing|deploying|shipping)\s+"
-    r"(?:the|my|our|this|that|these|those|a|an|on|with|to)\b)"
+    r"(?:the|my|our|this|that|these|those|a|an|on|with|to|work)\b))"
 )
 _SUPPORT_TAIL_END = (
     r"(?![^.!?\n;]*\b(?:while|when|before|after|until|because|although|though|but|then|so)\b)"
@@ -106,6 +112,7 @@ _SUPPORT_TAIL_RE = re.compile(
     r"^(?:\s+(?:if\s+you\b|to\s+(?:help|assist|answer|discuss|chat)\b"
     r"|for\s+(?!(?:finishing|continuing|starting|completing|running|working"
     r"|implementing|writing|testing|checking|fixing|deploying|shipping)\b)\w+\b)"
+    r"(?:\s+when\s+needed(?=[.!?]?\s*$))?"
     + _SUPPORT_TAIL_END + r")?[.!?]?\s*$",
     re.I)
 
