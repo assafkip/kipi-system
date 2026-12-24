@@ -22,10 +22,10 @@ required_checks:
 required_reviews: []
 bypass_check: "bash q-system/.q-system/scripts/test/test-fleet-run-scratch.sh"
 gate_lifecycle: regression
-depends_on: [road-08a-tools-fork, road-40-fast-reviews]
+depends_on: [road-08a-tools-fork, road-40c-every-project]
 deliverables_count: 6
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-36 at=2026-12-24T04:38:35Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-36 at=2026-12-24T08:04:50Z -->
 
 # Each builder and reviewer run has its own temp folder, which is gone when the run ends, and its output has a size limit
 
