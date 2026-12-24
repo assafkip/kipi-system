@@ -19,7 +19,9 @@ RED ON THE ROUND-1 FIX HEAD: all three fail there.
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -29,7 +31,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from test_capability_review_1668 import (  # noqa: E402
-    SweepLinear, _board, _live, _summary, _times, load,
+    SweepLinear, _board, _live, _load_live, _summary, _times, load,
 )
 from test_capability_route import BLOCK, LoopLinear  # noqa: E402
 
@@ -152,6 +154,126 @@ def test_attachment_read_failure_fails_the_run_not_exit_zero():
             assert loop.issues[ident]["state"] == "started", out
         finally:
             loop.srv.shutdown()
+
+
+def test_done_commit_then_timeout_leaves_completed_work_unheld():
+    """A Done write can commit before the client times out. The hold must not
+    be restored onto the Completed ticket, or linear-not-done-reopen.py puts
+    the merged work back in the dispatch pool."""
+    t = _times()
+    with tempfile.TemporaryDirectory() as tmp:
+        td = Path(tmp)
+        load(td)
+        loop = LoopLinear()
+        try:
+            ident = "ASK-TC"
+            url = "https://github.com/o/r/pull/12"
+            loop.issues[ident] = {"labels": {"owner:sana", BLOCK}, "state": "started"}
+            os.environ.update(KIPI_LINEAR_API_URL=loop.url,
+                              KIPI_LINEAR_API_KEY="fixture-key-not-a-secret",
+                              KIPI_LOCK_DIR=str(td / "locks"))
+            mod = _load_live(td, "cbe_review_timeout_committed")
+            real_sync = mod._sync
+            calls = []
+
+            def sync(verb, ident, *args):
+                rc, detail = real_sync(verb, ident, *args)
+                calls.append(verb)
+                if verb == "done":
+                    raise subprocess.TimeoutExpired(
+                        cmd=["linear-sync.py", "done"], timeout=120)
+                return rc, detail
+
+            mod._sync = sync
+            line, outcome = mod.route_merged(ident, url, True)
+            assert outcome == "cleared", (line, outcome)
+            assert loop.issues[ident]["state"] == "completed", loop.issues
+            assert BLOCK not in loop.issues[ident]["labels"], loop.issues
+            assert "label" not in calls, calls
+            assert any("The linked PR merged" in c
+                       for c in loop.comments.get(ident, [])), loop.comments
+
+            spec = importlib.util.spec_from_file_location(
+                "linear_not_done_reopen", HERE.parent / "linear-not-done-reopen.py")
+            reopen = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(reopen)
+            issue = loop.issue(ident)
+            issue["attachments"] = {"nodes": [{
+                "url": url,
+                "createdAt": t["linked"],
+                "metadata": {"status": "merged", "mergedAt": t["merged"]},
+            }]}
+            issue["history"] = {"nodes": [{
+                "createdAt": t["parked"],
+                "addedLabelIds": ["l-" + BLOCK],
+            }]}
+            decision = reopen.decide(issue, {})
+            assert decision["reopen"] is False, decision
+        finally:
+            loop.srv.shutdown()
+
+
+def test_done_timeout_with_unreadable_state_does_not_restore_hold():
+    """A timeout leaves the mutation's result unknown. If the state cannot be
+    read, restoring a fresh hold could land it on a Completed ticket."""
+    with tempfile.TemporaryDirectory() as tmp:
+        td = Path(tmp)
+        load(td)
+        loop = LoopLinear()
+        try:
+            ident = "ASK-TU"
+            url = "https://github.com/o/r/pull/13"
+            loop.issues[ident] = {"labels": {"owner:sana", BLOCK}, "state": "started"}
+            os.environ.update(KIPI_LINEAR_API_URL=loop.url,
+                              KIPI_LINEAR_API_KEY="fixture-key-not-a-secret",
+                              KIPI_LOCK_DIR=str(td / "locks"))
+            mod = _load_live(td, "cbe_review_timeout_unknown_state")
+            real_sync = mod._sync
+
+            def sync(verb, ident, *args):
+                if verb == "done":
+                    raise subprocess.TimeoutExpired(
+                        cmd=["linear-sync.py", "done"], timeout=120)
+                return real_sync(verb, ident, *args)
+
+            mod._sync = sync
+
+            class UnreadableState:
+                def graphql(self, query, variables):
+                    if "state" in query:
+                        raise RuntimeError("state read failed")
+                    return {}
+
+            line, outcome = mod.route_merged(ident, url, True, ls=UnreadableState())
+            assert outcome == "failed_unrestored", (line, outcome)
+            assert BLOCK not in loop.issues[ident]["labels"], loop.issues
+            assert loop.issues[ident]["state"] == "started", loop.issues
+            assert "could not be read" in line, line
+        finally:
+            loop.srv.shutdown()
+
+
+def test_review_suites_are_declared_expected_tests():
+    """The capability gate refuses a test artifact with no declaration."""
+    root = HERE.parents[3]
+    scripts = root / "q-system" / ".q-system" / "scripts"
+    spec = importlib.util.spec_from_file_location(
+        "capability_gate_for_review_test", scripts / "capability-gate.py")
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    errors = []
+    manifest = gate.load_manifest(root, errors)
+    assert manifest is not None, errors
+    declared = {e.get("path") for e in manifest.get("expected_tests", [])}
+    suites = {
+        "q-system/.q-system/scripts/test/test_capability_review_1668.py",
+        "q-system/.q-system/scripts/test/test_capability_review_1668_round2.py",
+    }
+    assert not sorted(suites - declared), sorted(suites - declared)
+    diff_errors = []
+    gate.diff_declared_vs_actual(root, manifest, diff_errors)
+    undeclared = [e for e in diff_errors if any(p in e for p in suites)]
+    assert not undeclared, undeclared
 
 
 def main() -> int:

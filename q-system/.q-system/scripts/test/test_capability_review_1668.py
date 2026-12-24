@@ -62,6 +62,8 @@ class SweepLinear:
             return {"issue": {"comments": {
                 "nodes": self.comments.get(variables["id"], []),
                 "pageInfo": {"hasNextPage": False, "endCursor": None}}}}
+        if "state" in query and "issue(" in query:
+            return {"issue": {"state": {"type": "started"}}}
         if "teams(" in query:
             return {"teams": {"nodes": [{"id": "t"}]}}
         return {}

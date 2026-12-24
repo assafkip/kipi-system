@@ -993,7 +993,8 @@ CLAIM_LOST, CLAIM_FAILED = "claim_lost", "claim_failed"
 def unblock_then_post(identifier: str, posts: list, claim: str = "",
                       stop_on_failure: bool = False,
                       restore_on_failure: bool = False,
-                      restore_when=None) -> tuple[str, int, str]:
+                      restore_when=None,
+                      verify_post=None) -> tuple[str, int, str]:
     """Remove the block label, then post the notes, ONLY when this run is the one
     writer. The one function in this file that writes to Linear.
 
@@ -1036,6 +1037,7 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "",
         if crc != 0:
             return CLAIM_FAILED, rc, f"ledger rc {crc}"
     rejected = []
+    unconfirmed = []
     restore_reason = ""
     for verb, *args in posts:
         try:
@@ -1048,11 +1050,30 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "",
             # finding 2).
             prc, pdetail = 124, f"{verb} timed out after {exc.timeout}s"
         if prc != 0:
+            verdict = None
+            if verify_post is not None:
+                try:
+                    verdict = verify_post(verb, prc, pdetail)
+                except Exception:  # noqa: BLE001
+                    verdict = False
+            if verdict is True:
+                continue
+            if verdict is False:
+                unconfirmed.append(f"{verb} outcome UNKNOWN (rc {prc}): {pdetail}")
+                if stop_on_failure:
+                    break
+                continue
             rejected.append(f"{verb} comment REJECTED (rc {prc}): {pdetail}")
             if restore_when is not None and not restore_reason:
                 restore_reason = restore_when(verb, prc, pdetail) or ""
             if stop_on_failure:
                 break
+    if unconfirmed:
+        return FAILED_UNRESTORED, rc, (
+            f"{detail}; {'; '.join(unconfirmed + rejected)}; the write timed out and the "
+            "ticket's state could not be read afterward, so no hold was restored onto an "
+            "unknown state; if it is still open, it is unblocked and no parked-only sweep "
+            "will retry it")
     if rejected and (restore_on_failure or restore_reason):
         try:
             rrc, rdetail = _sync("label", identifier, BLOCK_LABEL)
@@ -1197,11 +1218,34 @@ def merged_pr(ls, identifier: str, since: str | None = None) -> str | None:
     return urls[-1] if urls else None
 
 
+def _issue_state_type(ls, identifier: str) -> str | None:
+    """The issue's current workflow state type, or None when it cannot be read."""
+    query = "query($id:String!){issue(id:$id){state{type}}}"
+    try:
+        issue = (ls.graphql(query, {"id": identifier}) or {}).get("issue") or {}
+    except Exception:  # noqa: BLE001
+        return None
+    return ((issue.get("state") or {}).get("type") or "") or None
+
+
 def _merged_restore_reason(verb: str, _rc: int, _detail: str) -> str:
     return "the Done move did not land" if verb == "done" else ""
 
 
-def route_merged(identifier: str, url: str, apply: bool) -> tuple[str, str]:
+def _merged_verify_post(ls, identifier: str, verb: str, rc: int, _detail: str):
+    """True when a timed-out Done actually committed, False when its state is
+    unreadable, None for an ordinary failure the restore path should handle."""
+    if verb != "done" or rc != 124:
+        return None
+    state = _issue_state_type(ls, identifier)
+    if state == "completed":
+        return True
+    if state is None:
+        return False
+    return None
+
+
+def route_merged(identifier: str, url: str, apply: bool, ls=None) -> tuple[str, str]:
     """Clear one merged-PR block and move its ticket to Done. Writes only with apply.
 
     The Done receipt names the merged PR: the generic verified-no-op wording
@@ -1217,6 +1261,13 @@ def route_merged(identifier: str, url: str, apply: bool) -> tuple[str, str]:
     claim = (f"The linked PR merged: {url}. The block is cleared because the merged PR is the "
              "evidence that the blocked work landed.")
     dedupe = f"capability-expiry-merged:{identifier}:{url}"
+
+    def verify_post(verb, prc, pdetail):
+        if verb != "done" or prc != 124:
+            return None
+        reader = ls if ls is not None else _load_linear_sync()
+        return _merged_verify_post(reader, identifier, verb, prc, pdetail)
+
     fd, path = tempfile.mkstemp(prefix="capability-expiry-", suffix=".txt")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -1225,7 +1276,8 @@ def route_merged(identifier: str, url: str, apply: bool) -> tuple[str, str]:
             ("done", "--evidence-file", path, "--agent", "capability-expiry",
              "--claim", claim, "--dedupe-key", dedupe),
             ("progress", note, "--agent", "capability-expiry", "--evidence", f"merged PR: {url}"),
-        ], stop_on_failure=True, restore_when=_merged_restore_reason)
+        ], stop_on_failure=True, restore_when=_merged_restore_reason,
+           verify_post=verify_post)
     finally:
         try:
             os.unlink(path)
@@ -1335,7 +1387,7 @@ def _main(argv=None) -> int:
             print(f"capability-expiry: {ident} merged PR {url}, but the ticket is {state_type}; not routed")
             continue
         if url:
-            line, outcome = route_merged(ident, url, args.apply)
+            line, outcome = route_merged(ident, url, args.apply, ls)
             print(f"capability-expiry: {ident} " + line)
             counts["merged"] += 1
             if not args.apply:
