@@ -51,6 +51,81 @@ def _texts(record):
     return []
 
 
+_CLAUSE_START = r"(?:^|[.!?]\s+)(?:[-*+]\s+|\d+[.)]\s+)?"
+_RULED_OUT = (
+    r"\b(?:is|are|was|were|would|could|should|might|must"
+    r"|seems?|appears?|looks?|sounds?)\s+"
+    r"(?!(?:not|never|no\s+longer)\b)"
+    r"(?:(?!not\b|never\b)\w+\s+){0,2}"
+    r"(?:unnecessary|premature|pointless|unneeded|optional|waste"
+    r"|complete|completed|done|finished|over)\b"
+    r"|\b(?:not|never|no\s+longer|isn't|aren't|wasn't|weren't)\s+"
+    r"(?:\w+\s+){0,2}(?:needed|required|necessary|planned)\b"
+)
+_RULING_SCOPE = (r"(?:(?!\b(?:because|since|but|although|though|while|when|if|unless|so)\b)"
+                 r"[^.!?\n;])*")
+_CONTINUATION_RE = re.compile(
+    r"\bnext\s+i(?:'ll| will)\s+(?!(?:not|no\s+longer|never)\b)"
+    r"|\bi(?:'ll| will)\s+continue\b"
+    r"|\b(?:i(?:'ll| will)|we(?:'ll| will))\s+be\s+continuing\b"
+    r"|\b(?:i(?:'m| am)|we(?:'re| are))\s+"
+    r"(?!(?:not|no\s+longer|never)\s+)(?:still\s+)?continuing\b"
+    r"|" + _CLAUSE_START + r"continuing\s+"
+    r"(?:with|on|by|to|from|into|in|after|until|as|the|this|that|these|those|my|our|next|now"
+    r"|work\s+(?:on|with|in|for))\b"
+    r"(?!" + _RULING_SCOPE + r"(?:" + _RULED_OUT + r"))"
+    r"|" + _CLAUSE_START + r"continuing\s*[.!?]"
+    r"|" + _CLAUSE_START +
+    r"(?:i(?:'m| am)\s+|we(?:'re| are)\s+)?starting\b(?:(?!\.)[^\n]){0,80}?\bnow"
+    r"(?=\s*[.!?](?:\s|$)|\s*$)",
+    re.I | re.M)
+
+
+def last_assistant_text(transcript_path):
+    """The final assistant prose after the last user record, or "".
+
+    A tool result is a user record: once the announced tool call has run, the
+    prose before it is no longer the message ending the turn.
+    """
+    last = ""
+    try:
+        fh = open(transcript_path, encoding="utf-8", errors="replace")
+    except OSError:
+        return last
+    with fh:
+        for line in fh:
+            try:
+                record = json.loads(line)
+            except (ValueError, TypeError):
+                continue
+            if record.get("type") == "user":
+                last = ""
+                continue
+            if record.get("type") != "assistant":
+                continue
+            text = "\n".join(_texts(record)).strip()
+            if text:
+                last = text
+    return last
+
+
+_FINAL_STATEMENT_SPLIT_RE = re.compile(r"(?:[.!?]+[\"')\]]*\s+|\n+)")
+
+
+def _final_statement(tail):
+    """The last sentence or line: an earlier offer of support is not next work."""
+    parts = _FINAL_STATEMENT_SPLIT_RE.split(tail)
+    return next((part.strip() for part in reversed(parts) if part.strip()), "")
+
+
+def continuation_without_trigger(text):
+    """True when the turn ends by announcing more work with no pending trigger."""
+    tail = (text or "").strip()[-600:]
+    if not tail or tail.endswith("?"):
+        return False
+    return bool(_CONTINUATION_RE.search(_final_statement(tail)))
+
+
 def read_tasks(transcript_path):
     """task id -> {tool_use_id, output_path}, for jobs with no terminal notice."""
     tasks = {}
@@ -213,7 +288,13 @@ def main():
     event = payload.get("hook_event_name")
     if event not in (None, "Stop", "SubagentStop"):
         return 0
-    running = running_tasks(str(payload.get("transcript_path") or ""))
+    transcript = str(payload.get("transcript_path") or "")
+    running = running_tasks(transcript)
+    if not running and not payload.get("stop_hook_active") and continuation_without_trigger(last_assistant_text(transcript)):
+        print("CONTINUATION GATE: the turn ends by announcing more work, but no "
+              "background task is pending to re-invoke the session. Make the next "
+              "tool call now, or end on a direct question for the founder.", file=sys.stderr)
+        return 2
     if not running:
         return 0
     names = ", ".join(task_id for task_id, _task in running[:8])
