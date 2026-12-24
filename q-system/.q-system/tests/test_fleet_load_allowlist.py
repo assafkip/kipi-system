@@ -82,6 +82,11 @@ def problems(doc, market, plugins, servers, by_plugin):
                 out.append(f"{job}: auto_memory must be true or false")
             elif row["auto_memory"] is False and not str(row.get("auto_memory_why", "")).strip():
                 out.append(f"{job}: auto_memory off has no auto_memory_why")
+        # ASK-7964: only the worker states a mode, and only the one it always had. A wider
+        # mode for an unattended run is the founder's decision, so this check refuses it.
+        want = "acceptEdits" if job == "worker" else None
+        if row.get("permission_mode") != want:
+            out.append(f"{job}: permission_mode is {row.get('permission_mode')!r}, want {want!r}")
     for key in doc.get("interactive", {}).get("leave_user_scope", []):
         if not INSTALL_KEY.match(key):
             out.append(f"interactive: {key} is not name@marketplace")
@@ -119,6 +124,9 @@ class FleetLoadAllowlist(unittest.TestCase):
             lambda d: d["jobs"]["worker"]["instruction_excludes"][0].update(why=""),
             lambda d: d["jobs"]["worker"].pop("auto_memory_why"),
             lambda d: d["jobs"]["worker"].update(auto_memory="no"),
+            lambda d: d["jobs"]["worker"].pop("permission_mode", None),
+            lambda d: d["jobs"]["worker"].update(permission_mode="bypassPermissions"),
+            lambda d: d["jobs"]["review"].update(permission_mode="acceptEdits"),
             # ASK-6055: the user-scope file is the worker's alone, and only as that literal.
             lambda d: d["jobs"]["review"].setdefault("instruction_excludes", []).append({"glob": USER_CLAUDE_MD, "why": "x"}),
             lambda d: d["jobs"]["worker"]["instruction_excludes"].append({"glob": "~/.claude/*.md", "why": "x"}),

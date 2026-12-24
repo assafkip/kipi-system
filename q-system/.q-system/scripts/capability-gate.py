@@ -23,6 +23,8 @@ unscoped structure check runs nightly in gates.yml, whose red files an issue
 against the commit that broke it (gates-red-filer.py).
 
 --only <path> runs just that declared test: the nightly filer's bisect probe.
+--plan-out <file> (with --diff-base) runs no test: it does the structure checks,
+picks the tests and writes who runs what. gate_parts.py runs the parts (ASK-7719).
 
 Exit codes: 0 green, 1 red, 3 refused (worktree copy).
 """
@@ -41,6 +43,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 # Same directory, and this script is invoked by path from several
@@ -61,6 +64,17 @@ TEST_PATTERNS = ("test_*.py", "test-*.py", "test-*.sh")
 SCAN_ROOTS = ("q-system/.q-system/scripts", "q-system/.q-system")
 DEFAULT_TIMEOUT_S = 60
 TIMEOUT_MIN_S, TIMEOUT_MAX_S = 5, 600
+# A limit is there to stop a hang, so it stays this far above the recorded time.
+# 2026-12-24: test_dc_receipts.py normally takes 48 s on GitHub, hit its 60 s limit
+# and turned main red; 30 of 586 tests had used over half of theirs in five runs.
+LIMIT_FACTOR = 4
+
+
+def limit_for(entry, recorded):
+    """The declared limit, raised to LIMIT_FACTOR times the test's recorded seconds
+    where that is more. Never lowered, and never raised past TIMEOUT_MAX_S."""
+    declared = entry.get("timeout_s", DEFAULT_TIMEOUT_S)
+    return max(declared, min(TIMEOUT_MAX_S, round(LIMIT_FACTOR * recorded.get(entry["path"], 0))))
 # A FAILING TEST'S FAIL LINE IS USUALLY NOT IN ITS LAST 20 LINES (ASK-3797).
 # test-dispatch-stale-checkout.sh went red on main's nightly and on PR #619
 # three times as "69 passed, 1 failed", and the 20-line tail held only the
@@ -615,11 +629,12 @@ class ContainedResult:
     """What run_contained observed. `timed_out` is the deadline verdict; stdout /
     stderr are always populated, partial on a timeout."""
 
-    def __init__(self, returncode, stdout, stderr, timed_out):
+    def __init__(self, returncode, stdout, stderr, timed_out, seconds=0.0):
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
         self.timed_out = timed_out
+        self.seconds = seconds
 
 
 def run_contained(cmd, cwd, env, timeout):
@@ -641,6 +656,7 @@ def run_contained(cmd, cwd, env, timeout):
     itself. (A cleanup that re-raised at its own pid killed its caller once; that
     is the shape being avoided here.)
     """
+    started = time.monotonic()
     proc = subprocess.Popen(
         cmd, cwd=cwd, env=env, text=True,
         stdin=subprocess.DEVNULL,
@@ -696,6 +712,7 @@ def run_contained(cmd, cwd, env, timeout):
     return ContainedResult(
         None if timed_out else proc.returncode,
         "".join(chunks["out"]), "".join(chunks["err"]), timed_out,
+        time.monotonic() - started,
     )
 
 
@@ -882,11 +899,18 @@ def run_jobs(jobs, root, env, workers):
 
 
 def run_tests(root, manifest, mode, errors, notes, only=None):
+    """Runs the selected tests. Returns one row per selected test, in manifest order:
+    {path, state, seconds, limit}. state is ran | failed | timeout for a test that
+    executed, else why it did not: skeleton-only | quarantined | no-file |
+    zero-execution. gate_parts.py compares the rows with the plan (ASK-7719)."""
+    rows = []
     skeleton_only = set(manifest.get("skeleton_only", []))
     # KIPI_TEST=1: the shell suites' "under a test" signal (pytest sets its own).
     # attempts-ledger.py refuses a live-ledger write while it is set (ASK-4052).
     env = dict(os.environ, QROOT=str(root / "q-system"), KIPI_TEST="1")
     ran = quarantined = skipped = not_selected = 0
+    import gate_parts
+    recorded = gate_parts.read_seconds(root)
     # PLAN FIRST, RUN SECOND (ASK-5808). Measured 2026-11-27: this loop was 2,562 s
     # of a 25 to 43 min `Skeleton Validation`, 266 tests one subprocess at a time
     # on a 4-core runner. The plan pass keeps every decision that reads the
@@ -903,17 +927,21 @@ def run_tests(root, manifest, mode, errors, notes, only=None):
             continue
         if mode == "instance" and path in skeleton_only:
             skipped += 1
+            rows.append({"path": path, "state": "skeleton-only"})
             continue
         q = entry.get("quarantine")
         if q:
             quarantined += 1
+            rows.append({"path": path, "state": "quarantined"})
             slots.append(("note", f"QUARANTINED (until {q['expires']}, {q['spillover_id']}): "
                                   f"{path} — {q['reason']}"))
             continue
         full = root / path
         if not full.is_file():
+            rows.append({"path": path, "state": "no-file"})
             continue  # already reported by the diff
         if executes_nothing(entry, full):
+            rows.append({"path": path, "state": "zero-execution"})
             slots.append(("error",
                 f"zero-execution test: {path} defines test functions but has "
                 f"no __main__ block, so `python3 {path}` binds them and exits "
@@ -930,7 +958,7 @@ def run_tests(root, manifest, mode, errors, notes, only=None):
             cmd = ["python3", str(full)]
         else:
             cmd = ["bash", str(full)]
-        timeout = entry.get("timeout_s", DEFAULT_TIMEOUT_S)
+        timeout = limit_for(entry, recorded)
         slots.append(("job", len(jobs)))
         jobs.append((path, cmd, timeout, entry.get("serial") is True))
 
@@ -947,6 +975,13 @@ def run_tests(root, manifest, mode, errors, notes, only=None):
         else:
             path, _cmd, timeout, _serial = jobs[val]
             r = results[val]
+            # A GREEN RUN SAYS WHAT IT RAN. The diff picks the tests and the log gave
+            # only a count, so 64 validate runs could not show whether a repaired test
+            # was in even one (ASK-7854). The seconds stand beside the limit because a
+            # test near its limit goes red on a slow runner.
+            notes.append(f"ran {path} {r.seconds:.1f}s of {timeout}s")
+            rows.append({"path": path, "seconds": round(r.seconds, 1), "limit": timeout,
+                         "state": "timeout" if r.timed_out else "failed" if r.returncode else "ran"})
             if r.timed_out:
                 # the partial output often names the hang (a prompt, a URL being
                 # polled) — discarding it made timeouts undiagnosable (codex,
@@ -975,6 +1010,7 @@ def run_tests(root, manifest, mode, errors, notes, only=None):
             "otherwise have exited 0. Nothing was quarantined and nothing was skipped, "
             "so there is no account of where the suite went. Check the manifest and the "
             "selection (ASK-1921).")
+    return rows
 
 
 def gather_wiring_text(root, exclude_names):
@@ -1301,7 +1337,13 @@ def main():
     ap.add_argument("--only", action="append", default=[], metavar="PATH",
                     help="run only this declared test (repeatable). The nightly filer's "
                          "bisect probe; the structure checks still run in full")
+    ap.add_argument("--plan-out", default="", metavar="FILE",
+                    help="with --diff-base: run no test, write which tests this diff earns "
+                         "and which machine runs each (gate_parts.py runs them)")
     args = ap.parse_args()
+    if args.plan_out and (not args.diff_base or args.check_only):
+        ap.error("--plan-out writes the tests a diff earns, so it needs --diff-base "
+                 "and not --check-only")
     if args.only and args.diff_base:
         ap.error("--only and --diff-base pick the tests two different ways; pass one")
     root = Path(args.repo_root).resolve()
@@ -1366,7 +1408,14 @@ def main():
             only = set(args.only)
         else:
             only = select_for_diff(root, args.diff_base, notes) if args.diff_base else None
-        run_tests(root, manifest, mode, errors, notes, only)
+        if not args.plan_out:
+            run_tests(root, manifest, mode, errors, notes, only)
+        elif not errors:
+            # A structure finding stops here: no plan, so no part starts, and the
+            # author reads it after one minute instead of twenty.
+            import gate_parts
+            gate_parts.write_plan(root, manifest, only, args.diff_base, args.plan_out, notes,
+                                  capgate_workers()[0])
     report(mode, errors, notes)
     sys.exit(1 if errors else 0)
 
