@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ASK-7912 review rework: the four PR #1666 findings, one file, red before green."""
+"""ASK-7912 review rework: the PR #1666 findings, one file, red before green."""
 from __future__ import annotations
 
 import importlib.util
@@ -139,9 +139,85 @@ def test_failing_probe_is_a_wait_not_a_stall() -> None:
     raw = _issue("bin:definitely-not-installed-ask7912")
     slim = sc.slim_issue(raw)
     assert "comments" not in slim and "description" in slim
-    assert slim["capability_probe"] == "bin:definitely-not-installed-ask7912"
+    # Only the allowlisted kind is kept: a path/write value can name a client.
+    assert slim["capability_probe"] == "bin"
     assert _stall(sc, raw) == []
     assert _stall(sc, slim) == []
+
+
+def test_dump_raw_keeps_only_the_probe_kind() -> None:
+    sc = _load("ask7912_stall", STALL_CHECK)
+    private = "/Users/founder/CLIENT-NAME-PRIVATE/project"
+    with tempfile.TemporaryDirectory() as td:
+        fx = Path(td) / "fixture"
+        fx.mkdir()
+        (fx / "o__r.merged.json").write_text(json.dumps([
+            {"createdAt": "2026-12-01T00:00:00Z",
+             "mergedAt": f"2026-12-01T{h:02d}:00:00Z"} for h in (1, 1, 2)]))
+        (fx / "o__r.open.json").write_text("[]")
+        (fx / "linear.issues.json").write_text(json.dumps([
+            _issue(f"path:{private}")]))
+        out = Path(td) / "captured"
+        os.environ["KIPI_STALL_CHECK_STATE"] = str(Path(td) / "state")
+        os.environ["KIPI_STALL_CHECK_NOW"] = "2026-12-11T12:00:00Z"
+        sc.main(["run", "--repo", "o/r", "--fixture", str(fx),
+                 "--dump-raw", str(out)])
+        captured = (out / "linear.issues.json").read_text()
+        assert private not in captured, captured
+        slim = json.loads(captured)[0]
+        assert slim["capability_probe"] == "path", slim
+        assert "comments" not in slim
+        # An already-slim fixture from before the redaction is redacted on rewrite.
+        legacy = _issue(None)
+        legacy["capability_probe"] = f"write:{private}"
+        assert sc.slim_issue(legacy)["capability_probe"] == "write"
+
+
+class _PagedSync:
+    """One issue whose comment connection serves 100 per page, cursor-driven."""
+
+    def __init__(self, issue: dict, comments: list):
+        self.issue = issue
+        self.comments = comments
+        self.calls = []
+
+    def graphql(self, query: str, variables: dict) -> dict:
+        self.calls.append((query, dict(variables)))
+        if "issues(first: 100" in query:
+            node = dict(self.issue)
+            node["comments"] = {
+                "nodes": self.comments[:100],
+                "pageInfo": {"hasNextPage": len(self.comments) > 100,
+                             "endCursor": "100" if len(self.comments) > 100 else None}}
+            return {"issues": {"nodes": [node], "pageInfo": {
+                "hasNextPage": False, "endCursor": None}}}
+        if "issue(id: $id)" in query and "comments(first: 100, after: $a)" in query:
+            start = int(variables.get("a") or 0)
+            more = start + 100 < len(self.comments)
+            return {"issue": {"comments": {
+                "nodes": self.comments[start:start + 100],
+                "pageInfo": {"hasNextPage": more,
+                             "endCursor": str(start + 100) if more else None}}}}
+        raise AssertionError(query)
+
+
+def test_current_park_after_the_first_comment_page_is_read() -> None:
+    sc = _load("ask7912_stall", STALL_CHECK)
+    issue = _issue(None)
+    issue["id"] = "uuid-ask-902"
+    comments = [{"createdAt": f"2026-12-01T00:{i:02d}:00Z", "body": "discussion"}
+                for i in range(100)]
+    comments.append({"createdAt": "2026-12-02T00:00:00Z",
+                     "body": "Blocked on a missing capability, not on scope.\n\n"
+                             "<!-- capability-probe: bin:definitely-not-installed-ask7912 -->"})
+    fake = _PagedSync(issue, comments)
+    sc._load_sync = lambda: fake
+    got = sc.read_issues(None)
+    assert len(got[0]["comments"]["nodes"]) == 101
+    assert sc.slim_issue(got[0])["capability_probe"] == "bin"
+    assert _stall(sc, got[0]) == []
+    assert any("comments(first: 100, after: $a)" in q and v.get("a") == "100"
+               for q, v in fake.calls), fake.calls
 
 
 def test_an_unprobeable_block_still_stalls() -> None:

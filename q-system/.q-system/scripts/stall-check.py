@@ -175,10 +175,26 @@ query($t: String!, $a: String) {
              {state: {type: {in: ["backlog", "unstarted", "started", "triage"]}}}]}
     ]
   }) {
-    nodes { identifier createdAt startedAt dueDate description
+    nodes { id identifier createdAt startedAt dueDate description
              state { name type } labels { nodes { name } }
-             comments(first: 100) { nodes { body createdAt } } }
+             comments(first: 100) {
+               nodes { body createdAt }
+               pageInfo { hasNextPage endCursor }
+             } }
     pageInfo { hasNextPage endCursor }
+  }
+}
+"""
+
+# The next page of one issue's comment connection. The first page rides on
+# ISSUES_QUERY; this query exists only for a thread longer than 100 comments.
+COMMENTS_QUERY = """
+query($id: String!, $a: String) {
+  issue(id: $id) {
+    comments(first: 100, after: $a) {
+      nodes { body createdAt }
+      pageInfo { hasNextPage endCursor }
+    }
   }
 }
 """
@@ -294,12 +310,40 @@ def _load_sync():
     return mod
 
 
+def _paged_comments(sync, issue: dict) -> list:
+    """Every comment on an issue: the page already read plus its later pages.
+
+    `comments(first: 100)` is only the first page. A park is the ticket's own
+    state, and 100 later comments can push it off that page; a healthy probe
+    then reads as no probe and stalls every run. The cursor is followed until
+    the connection ends, with the same missing/looping cursor guards as
+    capability_block_expiry._park_comments.
+    """
+    conn = issue.get("comments") or {}
+    nodes = list(conn.get("nodes") or [])
+    info = conn.get("pageInfo") or {}
+    ident = issue.get("id") or issue.get("identifier")
+    seen = set()
+    while ident and info.get("hasNextPage"):
+        cursor = info.get("endCursor")
+        if not cursor or cursor in seen:
+            break
+        seen.add(cursor)
+        page = ((sync.graphql(COMMENTS_QUERY, {"id": ident, "a": cursor})
+                 .get("issue") or {}).get("comments") or {})
+        nodes.extend(page.get("nodes") or [])
+        info = page.get("pageInfo") or {}
+    return nodes
+
+
 def read_issues(fixture: pathlib.Path | None) -> list:
     if fixture:
         return json.loads((fixture / "linear.issues.json").read_text())
     sync, nodes, after = _load_sync(), [], None
     while True:
         page = sync.graphql(ISSUES_QUERY, {"t": TEAM_KEY, "a": after})["issues"]
+        for issue in page["nodes"]:
+            issue["comments"] = {"nodes": _paged_comments(sync, issue)}
         nodes += page["nodes"]
         if not page["pageInfo"]["hasNextPage"]:
             return nodes
@@ -458,19 +502,37 @@ def slim_pr(p: dict) -> dict:
             "commits": [{"committedDate": max(dates)}] if dates else []}
 
 
+def _probe_kind(probe) -> str:
+    """The allowlisted kind of a probe spec, or "" when malformed.
+
+    A fixture may keep the kind and never the value: `path:` and `write:` values
+    are arbitrary absolute paths and can name clients. A bare kind is accepted
+    so an already-slim fixture can be slimmed again without losing the wait.
+    """
+    kind, sep, value = str(probe or "").strip().partition(":")
+    kind = kind.strip().lower()
+    if kind not in PROBE_RULES.PROBES:
+        return ""
+    if sep and not value.strip():
+        return ""
+    return kind
+
+
 def slim_issue(i: dict) -> dict:
     """A fixture keeps the alert marker and the current sanitized probe.
 
-    It never keeps the description or comment bodies (client names).
+    It never keeps the description, comment bodies, or a probe value (client
+    names): only the allowlisted probe kind survives a --dump-raw capture.
     """
     alert = is_alert(i)
+    probe = current_park_probe(i) or str(i.get("capability_probe") or "")
     return {"identifier": i["identifier"], "createdAt": i["createdAt"],
             "startedAt": i.get("startedAt"), "dueDate": i.get("dueDate"),
             "description": f"<!-- {ALERT_MARKER}: x -->" if alert else "",
             "state": i.get("state") or {}, "labels": i.get("labels") or {"nodes": []},
             # --dump-raw writes this, so a fixture read back through slim_issue
             # must keep it: an already-slim issue has no comment to parse.
-            "capability_probe": current_park_probe(i) or str(i.get("capability_probe") or "")}
+            "capability_probe": _probe_kind(probe)}
 
 
 # ---------------------------------------------------------------------------
@@ -592,6 +654,9 @@ def current_park_probe(issue: dict) -> str:
     re-park that recorded none.
     """
     nodes = (issue.get("comments") or {}).get("nodes") or []
+    # Linear may serve the connection newest-first; order by createdAt so the
+    # index breaks a same-timestamp tie toward the newer park either way.
+    nodes = sorted(nodes, key=lambda n: str((n or {}).get("createdAt") or ""))
     parks = []
     for index, node in enumerate(nodes):
         body = (node or {}).get("body") or ""
@@ -626,11 +691,8 @@ def probe_waiting(issue: dict) -> bool:
     is read through current_park_probe().
     """
     if "capability_probe" in issue:
-        probe = str(issue.get("capability_probe") or "").strip()
-    else:
-        probe = current_park_probe(issue)
-    kind, sep, value = probe.partition(":")
-    return bool(sep and kind.strip().lower() in PROBE_RULES.PROBES and value.strip())
+        return bool(_probe_kind(issue.get("capability_probe")))
+    return bool(_probe_kind(current_park_probe(issue)))
 
 
 def open_asks() -> set:
