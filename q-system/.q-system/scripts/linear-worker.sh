@@ -730,7 +730,8 @@ $brief"
 #
 # DOWN MEANS THE LINK DID NOT ANSWER: no login here (exit 76), a machine refusal
 # codex_env_reason knows, or a failed exit that left no edit, no commit and no refusal
-# file while another link remains. Everything else is an ANSWER, a refusal included, and
+# file, the last link included (PR #1550 round 1: a crashed Opus parked the ticket).
+# Everything else is an ANSWER, a refusal included, and
 # belongs to the runner that gave it. The stand-in's answers used to be filed as a Codex
 # outage: 33 of 33 in those four days, and that is what kept the hold alive.
 #
@@ -740,8 +741,8 @@ $brief"
 # Sets SEAT_NAME (who answered), SEAT_DOWN ("" or every link's reason). Returns that
 # link's exit code; its output is in RUN_OUT_FILE.
 second_seat_run() {
-  local prompt="$1" label="$2" wip="${3:-}" link cmd settings before head moved why rc=1 falls="" last
-  SEAT_NAME=""; SEAT_DOWN=""; last="${SECOND_RUNNER_CHAIN% }"; last="${last##* }"
+  local prompt="$1" label="$2" wip="${3:-}" link cmd settings before head moved why rc=1 falls=""
+  SEAT_NAME=""; SEAT_DOWN=""
   for link in $SECOND_RUNNER_CHAIN; do
     # Only a Claude seat takes --settings: the guard set of Sana's own run, read again for
     # this moment (ASK-3529). A Codex argv has no such flag.
@@ -769,7 +770,7 @@ second_seat_run() {
     elif why="$(codex_env_reason "$(cat "$RUN_OUT_FILE" 2>/dev/null)" "$rc")"; then
       why="${why:-a machine refusal}"
     elif [ "$rc" != "0" ] && [ -z "$moved" ] && [ ! -f "$TREE/.codex-blocked-capability" ] \
-         && [ ! -f "$TREE/.sana-blocked-capability" ] && [ "$link" != "$last" ]; then
+         && [ ! -f "$TREE/.sana-blocked-capability" ]; then
       why="exited $rc with no answer"
     else
       return "$rc"

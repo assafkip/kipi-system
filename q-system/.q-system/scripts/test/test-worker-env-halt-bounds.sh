@@ -398,6 +398,8 @@ want "opus-refuses calls=codex:primary,codex:secondary,opus continued=0 parked=1
 want "refusal-names-opus: 1" "the park names Opus and its own reason"
 want "ladder-codex-down calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=0 attempts=1 pages=0" "cap-ladder rung 2 walks the same chain"
 want "ladder-all-down calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=1 attempts=0 pages=0" "rung 2 with every runner down charges the ticket nothing"
+want "opus-crash calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=1 attempts=0 pages=0" "a last runner that dies with no answer has not answered: no park, no attempt"
+want "ladder-opus-crash calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=1 attempts=0 pages=0" "the same on rung 2"
 want "all-down calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=1 attempts=0 pages=0" "Opus down too: one log line, no park, no attempt, no page"
 want "all-down-comments: 0" "an outage writes no Linear comment"
 want "all-down-outage-log-after-2: 3" "a second pass the same day logs no link twice"

@@ -81,6 +81,7 @@ case " $* " in
     case "$TEST_OPUS" in
       up) echo "opus work" > opus-did-this.txt; echo "Done." ;;
       refuse) printf '%s' "no kipi-system checkout here" > .codex-blocked-capability; echo "Not equipped either." ;;
+      crash) exit 1 ;;
       down) echo "You've hit your weekly limit · resets Sep 29 at 2pm (America/Los_Angeles)" ;;
     esac
     exit 0 ;;
@@ -135,10 +136,12 @@ echo "opus-note: $(cnt 'second runner (Opus, standing in for Codex' "$WORK/comme
 echo "outage-log: $(cnt 'second runner outage' "$WORK/state-both-codex-down/fleet-run.log")"
 scenario opus-refuses      down  down  refuse
 echo "refusal-names-opus: $(cnt 'Opus, standing in for Codex (unavailable):.. no kipi-system checkout' "$WORK/comments.log")"
+scenario opus-crash        down  down  crash
 
 # The cap ladder's rung 2 runs the whole ticket on Codex: same chain, no charge.
 scenario ladder-codex-down down  down  up '{"ASK-811": {"ladder_runner_codex": true}}'
 scenario ladder-all-down   down  down  down '{"ASK-811": {"ladder_runner_codex": true}}'
+scenario ladder-opus-crash down  down  crash '{"ASK-811": {"ladder_runner_codex": true}}'
 
 # Every runner down: said once, nothing charged or filed, and the next pass offers the
 # other ticket first. ASK-811 is still offered after it: never held.
