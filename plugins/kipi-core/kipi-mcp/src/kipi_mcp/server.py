@@ -988,24 +988,6 @@ def kipi_seo_check(
 
 
 @mcp.tool()
-def kipi_validate_cold_email(subject: str, body: str) -> str:
-    """Validate a cold email for deliverability and response rate best practices.
-
-    Checks subject line length/words, body length, reading level, AI patterns,
-    and CTA count.
-
-    Args:
-        subject: Email subject line.
-        body: Email body text.
-    """
-    try:
-        return json.dumps(linter.validate_cold_email(subject, body))
-    except Exception as e:
-        logger.error("kipi_validate_cold_email failed", exc_info=True)
-        raise ToolError(str(e))
-
-
-@mcp.tool()
 def kipi_linkedin_gate(
     draft: str,
     kind: str = "post",

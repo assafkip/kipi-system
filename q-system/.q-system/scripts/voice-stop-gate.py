@@ -24,7 +24,7 @@ prose blocks + blockquotes) rather than the whole message, so surrounding chat
 and any code fences are not themselves linted. Exits 2 only on a real draft
 violation; Claude must then re-draft before the turn can complete.
 
-Pairs with voice-substance-lint.py for positive-pattern enforcement.
+Pairs with voice-lint.py only; voice-substance-lint.py holds no rule (ASK-6173).
 
 Stdlib only. Reuses voice-lint.py and voice-substance-lint.py via subprocess.
 
@@ -348,21 +348,74 @@ _FENCE_RE = re.compile(r"```([^\n]*)\n(.*?)```", re.DOTALL)
 _PROSE_FENCE_LANGS = {"", "text", "txt", "md", "markdown", "quote", "draft"}
 _QUOTE_RE = re.compile(r"(?m)^>\s?(.*)$")
 
+#: A prose fence can hold machine text rather than a draft: a JSON payload, a shell
+#: command, or a crash/log line. Linting that as a post held ordinary engineering
+#: replies, so the machine fence is skipped (ASK-6173).
+_MACHINE_COMMANDS = (
+    "sudo", "cd", "git", "gh", "bash", "sh", "python", "python3", "npm", "npx",
+    "node", "curl", "cp", "mv", "ls", "cat", "grep", "rg", "find", "sed", "awk",
+    "echo", "export", "launchctl", "kipi", "pytest", "brew", "ssh", "docker",
+    "make",
+)
+_MACHINE_COMMAND_RE = re.compile(
+    r"^(?:\$ |(?:" + "|".join(re.escape(c) for c in _MACHINE_COMMANDS) + r")(?:\s|$))"
+)
+_MACHINE_ERROR_PREFIXES = ("Traceback", "ABORT:", "FAILED ", "ERROR", "fatal:", "error:")
+_MACHINE_FLAG_RE = re.compile(r"\s-[A-Za-z]")
+_MACHINE_PATH_RE = re.compile(r"(?:^|\s)(?:~/|/|\./)\S+")
+
+
+def _is_machine_text(body):
+    """True when a fenced body is a JSON object/list, a command, or a log line.
+
+    A command counts only at the start of the first non-empty line, and a log
+    marker only at the start of a line. A word in the middle of prose decides
+    nothing.
+    """
+    stripped = body.strip()
+    if not stripped:
+        return False
+    try:
+        parsed = json.loads(stripped)
+    except Exception:
+        parsed = None
+    if isinstance(parsed, (dict, list)):
+        return True
+    lines = body.splitlines()
+    if any(line.startswith(_MACHINE_ERROR_PREFIXES) for line in lines):
+        return True
+    first = next((line.lstrip() for line in lines if line.strip()), "")
+    if not _MACHINE_COMMAND_RE.match(first):
+        return False
+    return (
+        "&&" in body
+        or "$(" in body
+        or " | " in body
+        or _MACHINE_FLAG_RE.search(body) is not None
+        or _MACHINE_PATH_RE.search(body) is not None
+    )
+
 
 def extract_publishable(text):
-    """The draft content to lint, or '' when the message is conversational.
+    """The set-off draft to lint, or '' when there is no set-off draft.
 
-    '' (skip) unless the message carries explicit publish framing. When it does, return
-    the set-off draft — prose fences + blockquotes — so surrounding chat and code fences
-    aren't linted; if framing is present but nothing is set off (draft written inline),
-    fall back to the whole message."""
+    A "=== DRAFT ===" section is a draft wherever it appears. Otherwise explicit
+    publish framing is required, and the result is the set-off prose fences
+    (minus machine text) and blockquotes. Ordinary chat that merely says
+    "ready to post" is not a draft and returns '' (ASK-6173). There is no
+    whole-message fallback.
+    """
+    unfenced = _FENCE_RE.sub("", text)
+    sections = [m.strip() for m in _DRAFT_SECTION_RE.findall(unfenced)]
     if not _PUBLISH_MARKER_RE.search(text):
-        return ""
+        return "\n\n".join(s for s in sections if s)
     segments = [body for info, body in _FENCE_RE.findall(text)
-                if info.strip().lower() in _PROSE_FENCE_LANGS]
+                if info.strip().lower() in _PROSE_FENCE_LANGS
+                and not _is_machine_text(body)]
     segments += _QUOTE_RE.findall(text)
+    segments += sections
     draft = "\n\n".join(s.strip() for s in segments if s.strip())
-    return draft if draft else text
+    return draft
 
 
 # A "=== DRAFT ===" section, the way the reply lanes print a draft (RULE-2026-11-12-A): everything up
@@ -403,9 +456,9 @@ def extract_lintable(text):
     Before, "email draft" or "for LinkedIn" in an analysis reply with no fence linted the whole message
     (72 holds in 30 days; replay on ASK-6173).
 
-    `extract_publishable` above is NOT changed: the gtm chat gates (reddit, assaf) and the route path
-    import it, and the whole-message fallback is what lets their persona lint and semantic judge see an
-    inline draft (PR #724 review, majors 1 and 2). main() calls this one only where voice_scope_active() (an exit gate stands behind the lint)."""
+    `extract_publishable` also has no whole-message fallback (ASK-6173): publish
+    words with nothing set off are ordinary chat. main() calls this one only where
+    voice_scope_active() (an exit gate stands behind the lint)."""
     unfenced = _FENCE_RE.sub("", text)
     segments = [m.strip() for m in _DRAFT_SECTION_RE.findall(unfenced)]
     if _PUBLISH_MARKER_RE.search(text):
@@ -418,10 +471,11 @@ def extract_setoff_draft(text):
     whole-message fallback.
 
     Separate from `extract_publishable` on purpose (authorship reporting,
-    2026-08-17). That function falls back to the ENTIRE message when framing is
-    present but nothing is set off, which is right for the lint: a draft written
-    inline still has to pass the voice bar. It is wrong for the authorship
-    scorer, because the fallback sweeps the surrounding engineering chat into the
+    2026-08-17). That function reads prose fences, blockquotes, and a
+    "=== DRAFT ===" section; this one reads only the prose fences and
+    blockquotes, so the authorship scorer never measures a lane's section
+    markers. Both now decline the whole-message fallback (ASK-6173).
+    The old fallback swept the surrounding engineering chat into the
     thing being measured, and the scorer then reports a number about a mixture.
     The lint's false positive costs one stdlib subprocess; this one costs a 319MB
     torch load, so this path takes the strict reading and accepts missing the
@@ -1222,8 +1276,8 @@ def main():
     text = find_final_assistant_text(transcript_path)
     request = find_final_user_text(transcript_path)
     # Gate only real drafts; a conversational reply to the founder is not voice-checked.
-    # ASK-6173 step 4: the LINT reads only set-off drafts. The route-receipt decision below keeps the
-    # loose reading, so a routed turn whose draft is inline is still held (PR #724 review, major 2).
+    # ASK-6173 step 4: the lint and the route-receipt decision both read only set-off drafts. A turn
+    # that answers his own routed request still needs its receipt below, inline draft or not.
     loose = extract_publishable(text)
     draft = extract_lintable(text) if voice_scope_active() else loose
     if len(draft.encode("utf-8")) < MIN_TEXT_BYTES:

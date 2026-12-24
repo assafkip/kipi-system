@@ -27,8 +27,6 @@ This file is the single source of truth for critical rules. Read by:
 - Uses "circling back," "just checking in," "following up on my last message"
 - Lists company names or years of experience in outreach
 - Uses emdashes
-- Uses "leverage," "delve," "innovative," "cutting-edge," "game-changing"
-- Uses hedging: "might," "could potentially," "it's worth noting"
 
 ### Platform Rules
 - Reddit post without a URL link (subreddits like r/blueteamsec require posts to include a link)

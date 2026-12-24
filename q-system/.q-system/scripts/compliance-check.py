@@ -159,21 +159,6 @@ def check_content(source_file, item_id, text, is_not_list, works_today):
             "suggested_fix": "Replace emdashes with commas, periods, or dashes",
         })
 
-    # Warn: DM/email starts with person's name
-    if item_id and ("dm" in item_id.lower() or "email" in item_id.lower()):
-        first_word = text.strip().split()[0] if text.strip() else ""
-        if first_word and first_word[0].isupper() and first_word.lower() not in ("i", "i'm", "i've", "i'd"):
-            # Might start with a name - flag it
-            if not first_word.lower().startswith(("hey", "hi", "hello", "the", "a", "we", "our", "my")):
-                violations.append({
-                    "source_file": source_file,
-                    "item_id": item_id,
-                    "severity": "warn",
-                    "rule": "voice_dm_starts_with_name",
-                    "description": f"DM/email starts with '{first_word}' - should start with 'I'",
-                    "suggested_fix": "Rewrite to start with 'I' not the person's name",
-                })
-
     return violations
 
 

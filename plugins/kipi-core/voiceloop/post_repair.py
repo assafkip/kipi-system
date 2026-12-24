@@ -171,8 +171,14 @@ if __name__ == "__main__":
         original = fh.read()
     cli_linter = _load_linter(sys.argv[2])
     fixed, what = repair(original, None, cli_linter)
-    left = violations(fixed, cli_linter, "")
+    found = violations(fixed, cli_linter, "")
+    # violations() returns the statistics row for its callers to sort. Here it is a note:
+    # voice-lint.py passes the same draft, and this command must not disagree with it.
+    notes = [v for v in found if v.get("rule") in getattr(cli_linter, "WARN_RULES", ())]
+    left = [v for v in found if v not in notes]
     for line in what:
         print(f"  repaired: {line}")
+    for row in notes:
+        print(f"  note: {row.get('detail')}")
     print(f"  blocking violations remaining after repair: {len(left)}")
     raise SystemExit(1 if left else 0)

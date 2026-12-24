@@ -42,8 +42,6 @@ Pick the single most actionable signal for today's posts. **Cross-platform boost
 
 **LinkedIn post:**
    - Start with a scar or sharp observation, NOT a question or "I"
-   - No AI words: no "leverage," "delve," "cutting-edge," "game-changing," "innovative"
-   - No hedging: no "might," "could potentially," "it's worth noting"
    - Max 150 words. Short paragraphs. No walls of text.
    - Tie to a real operational problem, not just "here's what happened"
    - Do NOT pitch {{YOUR_PRODUCT}}

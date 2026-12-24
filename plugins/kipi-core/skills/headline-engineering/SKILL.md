@@ -25,23 +25,17 @@ Founder, 2026-11-16, verbatim: "If something is set to go through my voice in an
 
 ## Load order
 
-1. **Always load** `references/platform-hooks.md` — the 6 viral patterns, char-count sweet spots, first-7-words rule.
-2. **For specific platforms** load `references/headline-templates.md` — proven shapes per platform with char counts.
+1. **Always load** `references/platform-hooks.md` — the 6 viral patterns.
+2. **For specific platforms** load `references/headline-templates.md` — proven shapes per platform with examples.
 3. **For challenges or updates** load `references/research-receipts.md` — the source data behind every claim in this skill.
 
 ## The decision tree
 
 Apply in order:
 
-**Step 1 — Identify the platform.** Different platforms have different optimal lengths and reward different shapes. Don't write a "headline" abstractly. Write for X, OR for Reddit, OR for LinkedIn, OR for Medium. The same idea gets phrased four different ways.
+**Step 1 — Identify the platform.** Don't write a "headline" abstractly. Write for X, OR for Reddit, OR for LinkedIn, OR for Medium. The same idea gets phrased four different ways.
 
-**Step 2 — Identify the length range.**
-- X: under 110 chars, sweet spot 71-100
-- Reddit text titles: 30-66 chars
-- LinkedIn long-form titles: 60-100 chars
-- Medium titles: 50-90 chars
-
-**Step 3 — Pick the pattern.** Six patterns earn clicks (full detail in `references/platform-hooks.md`):
+**Step 2 — Pick the pattern.** Six patterns earn clicks (full detail in `references/platform-hooks.md`):
 - A. Absurd-concrete-object ("Real LLM on a Game Boy Color")
 - B. Confession + reversal ("I'm done with X")
 - C. PSA / "admits" exposé ("Anthropic admits X")
@@ -49,30 +43,11 @@ Apply in order:
 - E. Naive question ("Forgive my ignorance but how is X better than Y?")
 - F. "I asked X to..." setup ("I asked ChatGPT to imagine itself in retirement")
 
-**Step 4 — Front-load the punch.** First 5-7 words decide whether anyone reads word 8. If the punch is "21-byte file," "21" goes in the first 7 words, not at the end.
-
-**Step 5 — Run the check.** Three quick tests:
-- Word 7 test: cover everything after word 7. Does the hook still stop the scroll?
-- Specificity test: are there at least one specific number, name, or concrete object in the first 10 words?
-- Pattern test: which of A-F is this? If you can't name one, it's a generic AI-style title. Rewrite.
-
-## Banned title patterns
-
-Do not write any of these. They are AI-style and underperform on every platform:
-
-- "The Ultimate Guide to X"
-- "X Things You Need to Know About Y"
-- "Why X Matters" (unless paired with a specific number or scar)
-- "How to X" (too soft on every platform)
-- "Mastering X" / "Unlocking the Power of Y"
-- Long subtitle-style titles with colons + clauses + em dashes (no em dashes period)
-- "X: A Comprehensive [Guide / Look / Analysis]"
-- "In Today's Fast-Paced World..."
+**Step 3 — Run the pattern test.** Which of A-F is this? If you can't name one, it's a generic AI-style title. Rewrite.
 
 ## Banned within the title
 
 - Em dashes (—)
-- "Excited," "thrilled," "humbled" (the gratitude tells)
 - Hashtags (in the title itself; OK below the body)
 
 ## When to use this skill alongside [[assaf-voice]]
@@ -86,11 +61,8 @@ For LinkedIn post / Medium article / X thread / Reddit post / Substack → both 
 
 Before returning a title to the founder, verify:
 
-1. Char count fits the platform range
-2. First 5-7 words contain the punch
-3. At least one specific number, name, or concrete object
-4. Identifiable pattern from A-F
-5. No em dashes
-6. Passes [[assaf-voice]] voice checks (scar / contrast / specificity / theater)
+1. Identifiable pattern from A-F
+2. No em dashes
+3. Passes [[assaf-voice]] voice checks (scar / contrast / specificity / theater)
 
 If any check fails, rewrite before output. Never output 3+ candidates without a recommended pick named explicitly ("My call: #1").

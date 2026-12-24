@@ -205,12 +205,12 @@ class TestWhatARefusalMayNotDo:
     def test_an_inline_unfenced_body_is_NOT_caught_and_that_is_measured(self):
         """THE KNOWN LIMIT, written down rather than left as a surprise.
 
-        An inline draft with no fence and no blockquote passes. This test asserted the
-        opposite until PR #375 review, when the guard stopped using
-        `extract_publishable`: that function falls back to the whole message once any
-        publish framing appears, and a refusal reason naming a platform IS framing, so
-        it held 4 of 6 real refusal wordings. Catching this shape again means bringing
-        that fallback back, which re-creates the deadlock the file exists to end.
+        An inline draft with no fence and no blockquote passes. The guard does not use
+        `extract_publishable`: this function once fell back to the whole message when
+        publish framing appeared, and a refusal reason naming a platform IS framing, so
+        it held 4 of 6 real refusal wordings. ASK-6173 removed that fallback from
+        `extract_publishable` too, so the shape stays uncaught without re-creating the
+        deadlock the file exists to end.
 
         This is not a carve-out invented here. `reply_carries_a_draft`, which `main()`
         asks the same question, does not treat an inline sentence as a draft either, so
@@ -246,9 +246,10 @@ class TestWhatARefusalMayNotDo:
 # ------------------------------------------------------------ the wiring, end to end ----
 
 #: The six plausible refusal wordings the PR #375 reviewer measured. Four of them
-#: named a platform, tripped `extract_publishable`'s whole-message fallback, and were
-#: held as carrying a draft they did not carry, which is the deadlock this whole file
-#: exists to end. These are NEGATIVE CONTROLS: every one must PASS.
+#: named a platform and were once held as carrying a draft they did not carry,
+#: which is the deadlock this whole file exists to end. ASK-6173 removed the
+#: whole-message fallback from `extract_publishable` too. These are NEGATIVE
+#: CONTROLS: every one must PASS.
 PLATFORM_REASONS = [
     "300 words, above the 200-word ceiling",
     "the draft for this reply ran 300 words, over the ceiling",
@@ -363,8 +364,8 @@ class TestAFencedDraftUnderARefusalIsStillADraft:
         # the shape that must NOT read as a draft: plain refusal prose naming a platform
         plain = "I could not write the LinkedIn reply for you."
         assert bool(gate.extract_setoff_draft(plain)) is False
-        assert bool(gate.extract_publishable(plain)) is True, (
-            "extract_publishable is the loose one; this is why the guard stopped using it")
+        assert bool(gate.extract_publishable(plain)) is False, (
+            "ASK-6173: publish words with no set-off draft are not a draft")
 
 
 class TestAnAddedSentenceIsNotAForgedReason:

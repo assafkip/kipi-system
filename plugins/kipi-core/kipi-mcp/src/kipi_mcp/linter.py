@@ -33,13 +33,7 @@ _HASHTAG_RE = re.compile(r"#\w+")
 _URL_RE = re.compile(r"https?://\S+")
 _LINKEDIN_ALLOWED_DAYS = {"tue", "tuesday", "wed", "wednesday", "thu", "thursday"}
 
-_SUBJECT_SALESY = re.compile(
-    r"\b(increase|boost|ROI)\b", re.IGNORECASE
-)
-_SUBJECT_URGENCY = re.compile(r"\b(ASAP|urgent)\b", re.IGNORECASE)
-_SUBJECT_SPAM = re.compile(
-    r"\b(free|guarantee|act now)\b", re.IGNORECASE
-)
+
 def _sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"[.!?]+", text) if s.strip()]
 
@@ -322,67 +316,6 @@ class Linter:
             "warnings": warnings,
             "title_length": title_length,
             "meta_length": meta_length,
-        }
-
-    def validate_cold_email(self, subject: str, body: str) -> dict:
-        errors: list[str] = []
-        warnings: list[str] = []
-
-        subject_words = subject.split()
-        subject_word_count = len(subject_words)
-        if not (2 <= subject_word_count <= 4):
-            warnings.append(
-                f"subject word count {subject_word_count} outside optimal range 2-4"
-            )
-
-        if _SUBJECT_SALESY.search(subject):
-            warnings.append("subject contains salesy words (increase/boost/ROI)")
-        if _SUBJECT_URGENCY.search(subject):
-            warnings.append("subject contains urgency language (ASAP/urgent)")
-        if len(re.findall(r"[!?]", subject)) >= 2:
-            warnings.append("subject has excessive punctuation (2+ ! or ?)")
-        if re.search(r"\d+%?", subject):
-            warnings.append("subject contains numbers or percentages")
-        if re.search(r"[^\x00-\x7F]", subject):
-            warnings.append("subject contains emojis or non-ASCII characters")
-        if _SUBJECT_SPAM.search(subject):
-            warnings.append("subject contains spam trigger words (free/guarantee/act now)")
-
-        body_words = body.split()
-        body_word_count = len(body_words)
-
-        if body_word_count > 150:
-            errors.append(f"body word count {body_word_count} exceeds 150 word limit")
-        elif not (25 <= body_word_count <= 75):
-            warnings.append(
-                f"body word count {body_word_count} outside optimal range 25-75"
-            )
-
-        body_sents = _sentences(body)
-        avg_sentence_length = (
-            sum(len(s.split()) for s in body_sents) / len(body_sents)
-            if body_sents else 0.0
-        )
-        if avg_sentence_length > 15:
-            warnings.append(
-                f"avg sentence length {avg_sentence_length:.1f} words suggests high reading complexity"
-            )
-
-        question_count = body.count("?")
-        if question_count > 1:
-            # NOT "consider a single CTA" (2026-08-06). The founder does not end on a CTA,
-            # and `ending_gate` in the content engine BLOCKS one. A linter nudging the writer
-            # toward the thing another gate rejects costs a slot every time it is obeyed.
-            warnings.append(f"body has {question_count} question marks — pick the one that "
-                            f"lands and cut the rest; never replace them with an ask")
-
-        return {
-            "pass": len(errors) == 0,
-            "subject_word_count": subject_word_count,
-            "body_word_count": body_word_count,
-            "avg_sentence_length": round(avg_sentence_length, 2),
-            "errors": errors,
-            "warnings": warnings,
         }
 
     def linkedin_gate(

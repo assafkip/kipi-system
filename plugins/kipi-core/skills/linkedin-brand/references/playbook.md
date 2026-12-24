@@ -70,7 +70,6 @@
 1. Hashtag count: 0 or 1?
 2. External links: first comment only, not body?
 3. `kipi_voice_lint` passes?
-4. First sentence scar-anchored? No hedging?
-5. Format slot matches current rotation?
-6. Day = Tue/Wed/Thu?
-7. Plan to land 3-5 2nd-degree comments in the hour after publishing?
+4. Format slot matches current rotation?
+5. Day = Tue/Wed/Thu?
+6. Plan to land 3-5 2nd-degree comments in the hour after publishing?
