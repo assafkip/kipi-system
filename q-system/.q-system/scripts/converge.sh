@@ -197,7 +197,7 @@ export KIPI_GH_REPO_ARGS
 FINISH_RC=0
 FINISH_BRANCH="$(python3 "$SCRIPT_DIR/cap_states.py" finish-branch --issue "$ISSUE" --slug "$TARGET_SLUG" 2>>"$LOG")" \
   || FINISH_RC=$?
-if [ "$FINISH_RC" = "3" ]; then
+if [ "$FINISH_RC" != "0" ] && [ "$FINISH_RC" != "4" ]; then
   say "STOP exit-7: could not read the ladder finish branch for $ISSUE; no attempt charged"
   exit 7
 fi

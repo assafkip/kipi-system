@@ -3288,8 +3288,8 @@ next_actor() {
   # the issue loop's own reader; a failed read is not "no finish".
   finish_rc=0
   finish_branch="$(python3 "$SCRIPT_DIR/cap_states.py" finish-branch --issue "$issue" --slug "$TARGET_SLUG" 2>>"$LOG")" || finish_rc=$?
-  if [ "$finish_rc" = "3" ]; then
-    _who unknown 'the ladder finish row could not be read (cap_states.py exit 3); no run on a finish branch this tick'
+  if [ "$finish_rc" != "0" ] && [ "$finish_rc" != "4" ]; then
+    _who unknown "the ladder finish row could not be read (cap_states.py exit $finish_rc); no run on a finish branch this tick"
     return 0
   fi
   if [ "$finish_rc" = "0" ]; then branch="$finish_branch"; fi
@@ -3871,8 +3871,8 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
   FINISH_RC=0
   FINISH_BRANCH="$(python3 "$SCRIPT_DIR/cap_states.py" finish-branch --issue "$ISSUE" --slug "$TARGET_SLUG" 2>>"$LOG")" \
     || FINISH_RC=$?
-  if [ "$FINISH_RC" = "3" ]; then
-    say "$ISSUE: the ladder finish row could not be read (cap_states.py exit 3); no run on a finish branch this tick"
+  if [ "$FINISH_RC" != "0" ] && [ "$FINISH_RC" != "4" ]; then
+    say "$ISSUE: the ladder finish row could not be read (cap_states.py exit $FINISH_RC); no run on a finish branch this tick"
     continue
   fi
   [ "$FINISH_RC" = "0" ] || FINISH_BRANCH=""

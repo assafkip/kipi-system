@@ -192,6 +192,25 @@ if [ "$MODE" = new ]; then
   else
     bad "worker-resume starts the tree from the branch" "resume=${RES:-none} cut=${CUT:-none}"
   fi
+
+  echo "== a crash of the finish-branch reader exits 1, as every Python crash does"
+  printf '{"ASK-7814":{"finish":{"pr":1482,"branch":"sana/ask-7814-base-red"}}}\n' > "$CAP_LADDER_STATE"
+  # An unbalanced quote makes the real reader die on its own command line.
+  CRASH="$(export CAP_LADDER_GH='"'; next_actor ASK-7814)"
+  case "$CRASH" in
+    unknown\|*"could not be read"*) ok "next_actor: a crash is unknown, not a first build" ;;
+    *) bad "next_actor: a crash is unknown, not a first build" "$CRASH" ;;
+  esac
+  READ="$(awk '/^  FINISH_RC=0$/ {on=1} on {print} on && /^  BRANCH="sana/ {exit}' "$WORKER")"
+  LOOP="$(export CAP_LADDER_GH='"'; eval "for ISSUE in ASK-7814; do
+$READ
+echo LANE-CHOSEN
+done")"
+  if [ -n "$READ" ] && grep -q 'could not be read' <<<"$LOOP" && ! grep -q LANE-CHOSEN <<<"$LOOP"; then
+    ok "the issue loop skips the ticket before it picks a lane"
+  else
+    bad "the issue loop skips the ticket before it picks a lane" "$LOOP"
+  fi
 fi
 
 echo

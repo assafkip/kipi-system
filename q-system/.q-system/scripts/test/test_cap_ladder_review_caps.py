@@ -260,6 +260,29 @@ _p.write_text(json.dumps({"pr": 10, "verdict": "REQUEST CHANGES", "usable": True
         T.ladder(env, "--apply")
         T.check("delta: a review that never ran (rc 1) does not spend the one shot",
                 len(T.log(env, "reviewer")) == 2 and not closed(env, 10), T.log(env, "gh"))
+    for verdict in ("APPROVE", "REQUEST CHANGES"):
+        with tempfile.TemporaryDirectory() as td:
+            env = world(td)
+            # PR #1508, 2026-12-23: both Codex logins were out of credit, so a seat with
+            # no tools answered the delta review and spent it.
+            (Path(td) / "bin/reviewer").write_text(FAKE_REVIEWER + f"""
+from pathlib import Path
+_d = Path(os.environ["CAP_LADDER_REVIEWS"])
+(_d / "o_r__pr-10-9.md").write_text("no tools")
+with open(_d / ".work-rounds.jsonl", "a") as fh:
+    fh.write(json.dumps({{"slug": "o/r", "pr": 10, "issue": "ASK-1", "head": "a" * 40,
+                         "review": "o_r__pr-10-9.md", "seat": "bedrock:m", "tools": False}}) + "\\n")
+(_d / "o_r__pr-10.verdict.json").write_text(json.dumps(
+    {{"pr": 10, "verdict": {verdict!r}, "usable": True, "round": 4, "usable_round": 4,
+     "head_sha": "a" * 40, "review": str(_d / "o_r__pr-10-9.md")}}))
+""")
+            record(env, 10, 3, "APPROVE", "c" * 40)
+            out = T.ladder(env, "--apply")
+            row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get("ASK-1") or {}
+            merges = [c for c in T.log(env, "gh") if c[:2] == ["pr", "merge"]]
+            T.check(f"delta: {verdict} by a seat with no tools arms nothing and does not spend the one shot",
+                    len(T.log(env, "reviewer")) == 1 and "had no tools" in out and not merges
+                    and not row.get("delta_reviewed") and not closed(env, 10), (out, row, merges))
 
 
 def case_owns_title() -> None:
@@ -807,6 +830,18 @@ def case_rung_is_per_branch_and_restarts_after_merge() -> None:
 
 
 def case_unread_head_never_lands() -> None:
+    spec = importlib.util.spec_from_file_location("cl_codex_head", str(T.LADDER))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    with tempfile.TemporaryDirectory() as td:
+        m.REVIEWS = Path(td)
+        (m.REVIEWS / "codex").mkdir()
+        pr = {"number": 10, "headRefOid": "a" * 40}
+        T.check("head read: no review in either engine folder is unread", not m.head_read("o/r", pr))
+        (m.REVIEWS / "codex/.work-rounds.jsonl").write_text(json.dumps(
+            {"slug": "o/r", "pr": 10, "head": "a" * 40, "review": "o_r__pr-10-1.md",
+             "seat": "codex", "tools": True}) + "\n")
+        T.check("head read: a counted review in the Codex folder read the head", m.head_read("o/r", pr))
     tries = 3                       # DELTA_TRIES
     with tempfile.TemporaryDirectory() as td:
         env = world(td)

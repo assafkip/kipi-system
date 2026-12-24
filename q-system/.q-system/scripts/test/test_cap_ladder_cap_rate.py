@@ -385,7 +385,7 @@ def case_finish_branch_needs_an_open_pr() -> None:
         T.check("finish branch: an OPEN PR returns the PR's own branch",
                 run("open") == (0, "sana/ask-7444-waits"), "the branch was not returned")
         T.check("finish branch: a CLOSED PR returns nothing, so the lane fallback runs",
-                run("closed") == (1, ""), "a closed PR still named the finish branch")
+                run("closed") == (4, ""), "a closed PR still named the finish branch")
         T.check("finish branch: a gh failure is a read failure",
                 run("fail") == (3, ""), "a gh failure was not exit 3")
         T.check("finish branch: no state file is no finish",

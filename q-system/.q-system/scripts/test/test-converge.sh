@@ -193,6 +193,17 @@ unset FAKE_HEAD_BRANCH
 grep -q 'finish' "$WORK/out" || fail "the exit-7 message does not name the finish read: $(cat "$WORK/out")"
 ok "converge: a failed finish-branch read exits 7, charges no attempt and starts no worker"
 
+# A crash of the reader exits 1, as every Python crash does. It is not "no finish".
+printf '{"ASK-999":{"finish":{"pr":107,"branch":"sana/ask-999-waits"}}}\n' > "$WORK/ladder-state.json"
+set +e
+HOME="$WORK/home" CAP_LADDER_STATE="$WORK/ladder-state.json" CAP_LADDER_GH='"' \
+  bash "$CONV" --issue ASK-999 --max-rounds 1 > "$WORK/out" 2>&1
+RC=$?
+set -e
+[ "$RC" = "7" ] && [ "$(cat "$FAKE_ROUND_FILE")" = "0" ] \
+  || fail "a crash of the finish-branch reader was read as no finish, rc=$RC: $(cat "$WORK/out")"
+ok "converge: a crash of the finish-branch reader exits 7 and starts no worker"
+
 # --- ASK-310: an approved PR the record calls unarmed gets ARMED, not a page --
 # THE CAPTURED CASE, from the live converge log for ASK-143 (2026-08-15T01:56:44Z):
 #   DONE exit-1: PR #2 verdict 'APPROVE WITH NITS' after 2 round(s). Auto-merge

@@ -2301,7 +2301,7 @@ branch_guard() {
   # no ladder to ask, so the ordinary lane rule stands.
   BRANCH_GUARD_READ_FAILED=0
   msg=""
-  finish=""; frc=1; slug=""; cap_states=""
+  finish=""; frc=4; slug=""; cap_states=""
   if [ -n "${REPO:-}" ]; then
     cap_states="$REPO/q-system/.q-system/scripts/cap_states.py"
     if [ -f "$cap_states" ]; then
@@ -2321,9 +2321,9 @@ branch_guard() {
     # A finish read that never recovers must not hold one pick forever. The
     # count lives beside the paged- marks; a good read clears it.
     fails="$(dirname "${LOG:-${HOME:-/tmp}/kipi-dispatch.log}")/paged-branch-guard-$NEXT.read-failures"
-    if [ "$frc" = 0 ] || [ "$frc" = 1 ]; then
+    if [ "$frc" = 0 ] || [ "$frc" = 4 ]; then
       rm -f "$fails" 2>/dev/null || true
-    elif [ "$frc" != 1 ]; then
+    else
       fail_n=0
       [ -f "$fails" ] && fail_n="$(sed -n '1p' "$fails" 2>/dev/null)"
       case "$fail_n" in ''|*[!0-9]*) fail_n=0 ;; esac
@@ -2338,7 +2338,7 @@ branch_guard() {
         msg="skip $NEXT: could not read the finish branch from the ladder state; this tick is refused and nothing is set aside for a day"
       fi
     fi
-  elif [ "$frc" != 0 ] && [ "$frc" != 1 ]; then
+  elif [ "$frc" != 0 ] && [ "$frc" != 4 ]; then
     BRANCH_GUARD_READ_FAILED=1
     msg="skip $NEXT: could not read the finish branch from the ladder state; this tick is refused and nothing is set aside for a day"
   fi

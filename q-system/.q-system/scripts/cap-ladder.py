@@ -642,6 +642,13 @@ def counted_rounds(slug: str, pr_number, reviews: Path, branch: str = "", issue:
         return None
 
 
+def _round_counts(slug: str, rec: dict) -> bool:
+    """Does this verdict record's review count, by the review-rounds rule?"""
+    review = str(rec.get("review") or "")
+    d = REVIEWS / "codex" if Path(review).parent.name == "codex" else REVIEWS
+    return bool(_rounds_mod().round_counts(str(d), slug, review))
+
+
 def head_read(slug: str, pr: dict) -> bool:
     """True when a counted, unstruck review read this PR's current head."""
     head = str((pr or {}).get("headRefOid") or "")
@@ -654,12 +661,14 @@ def head_read(slug: str, pr: dict) -> bool:
     rec = review_record(REVIEWS, slug, (pr or {}).get("number"))
     if rec and rec.get("head_sha") == head:
         try:
-            if rr.round_counts(str(REVIEWS), slug, str(rec.get("review") or "")):
+            if _round_counts(slug, rec):
                 return True
         except Exception:
             pass
     try:
-        return bool(rr.head_read(str(REVIEWS), slug, str((pr or {}).get("number")), head))
+        # The Codex engine keeps its own folder, as counted_rounds reads it.
+        return any(rr.head_read(str(d), slug, str((pr or {}).get("number")), head)
+                   for d in (REVIEWS, REVIEWS / "codex"))
     except Exception:
         return False
 
@@ -3134,6 +3143,11 @@ def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: 
     got = review_record(REVIEWS, slug, pr["number"])
     verdict = got.get("verdict") if got.get("head_sha") == head else ""
     recorded = verdict in APPROVES or verdict in REFUSAL_VERDICTS
+    # A seat with no tools could not read the PR, so it neither arms nor spends the one
+    # shot: on 2026-12-23 both Codex logins were out of credit, and a no-tools seat
+    # refused PR #1508 on a cut-off diff.
+    no_tools = recorded and not _round_counts(slug, got)
+    recorded = recorded and not no_tools
     rec = {"head": head, "at": now().isoformat(), "rc": rc}
     if recorded:
         rec["verdict"] = verdict
@@ -3160,7 +3174,8 @@ def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: 
         row.setdefault("delta_failed", {})[key] = fails
         state[issue] = row
         write_state(state)
-        note = (f"delta review left no verdict record at {head[:10]} (rc {rc}); "
+        what = "does not count (its seat had no tools)" if no_tools else "left no verdict record"
+        note = (f"delta review {what} at {head[:10]} (rc {rc}); "
                 "it is neither an approval nor a refusal")
         report.append({"issue": issue, "rung": row.get("rung", 0), "decision": "DELTA",
                        "red": True, "note": note})

@@ -218,6 +218,9 @@ def _ladder_state_path() -> Path:
     return Path.home() / ".local/state/kipi/cap-ladder/state.json"
 
 
+NO_FINISH = 4    # the finish-branch verb's exit code for "no finish is pending"
+
+
 def finish_branch(issue: str, slug: str) -> tuple[int, str]:
     """The finish branch for this issue, when its state row and an open PR agree.
 
@@ -271,7 +274,9 @@ def finish_branch_verb(argv: list) -> int:
     rc, branch = finish_branch(args.issue, args.slug)
     if rc == 0:
         print(branch)
-    return rc
+    # Python itself exits 1 on a crash, so 1 must never mean "no finish": the callers
+    # would reset the PR's lane on it. Only 0 and NO_FINISH are answers (PR #1508).
+    return NO_FINISH if rc == 1 else rc
 
 
 def main(argv: list | None = None) -> int:

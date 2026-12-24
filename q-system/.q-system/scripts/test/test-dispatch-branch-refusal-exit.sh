@@ -386,6 +386,14 @@ finish_guard "$FINISH" fail
   && ok "M2d: a failed finish-branch read refuses the tick and records no day refusal" \
   || bad "M2d: a failed read is not set aside" "say: $(cat "$WORK/u.say") ledger: $(ledger | tr '\n' '|')"
 
+# A crash of the reader exits 1, as every Python crash does. It is not "no finish".
+export CAP_LADDER_GH='"'
+finish_guard "$FINISH" open
+unset CAP_LADDER_GH
+grep -q 'could not read the finish' "$WORK/u.say" \
+  && ok "M2e: a crash of the finish-branch reader is a failed read" \
+  || bad "M2e: a crash was read as no finish" "say: $(cat "$WORK/u.say")"
+
 # --- F. through the real dispatcher -----------------------------------------
 # The client-refusal fixture, reduced to the home repo: the fixture `kipi` records
 # the set-aside list it was handed and answers "no ready issues", so no tick
