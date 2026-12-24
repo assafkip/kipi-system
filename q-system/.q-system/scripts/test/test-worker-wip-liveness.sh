@@ -326,6 +326,7 @@ case "$A" in
     case "$A" in
       *mergeStateStatus*) cat "$WIP_GH_DIR/merge-$n" 2>/dev/null ;;
       *headRefOid*)       cat "$WIP_GH_DIR/head-$n" 2>/dev/null ;;
+      *"--json title"*)   cat "$WIP_GH_DIR/title-$n" 2>/dev/null ;;
     esac ;;
 esac
 exit 0
@@ -870,6 +871,13 @@ prs "$WORK/l19-landed.prs" "584:sana/ask-3574:2026-12-24T09:00:00Z"
 prs "$WORK/l19-canceled.prs" "1627:sana/ask-4627:2026-12-24T09:01:00Z"
 prs "$WORK/l19-unreadable.prs" "1630:sana/ask-4630:2026-12-24T09:02:00Z"
 prs "$WORK/l19-empty.prs" "1631:sana/ask-4631:2026-12-24T09:03:00Z"
+# PR 1645's shape: the branch names a Done ticket, the title another one. 1646 names both.
+echo "Tests no longer read the free disk (ASK-7562)" > "$GHDIR/title-1645"
+echo "The seal of the record (ASK-7562, ASK-7854)" > "$GHDIR/title-1646"
+make_open_work_head 1645 "l19-1645.txt"
+make_open_work_head 1646 "l19-1646.txt"
+prs "$WORK/l19-other.prs" "1645:sana/ask-7854-machine-free:2026-12-24T10:41:00Z" \
+  "1646:sana/ask-7854-seal-two:2026-12-24T10:42:00Z"
 L19ST="$WORK/state-l19"; fresh_state "$L19ST"
 cat > "$WORK/l19-fake-sync.py" <<'PYFAKE'
 import os
@@ -962,6 +970,13 @@ PYLOOK
   grep -q 'release PR #912 (ticket-closed): closed' "$out" \
     || echo "look: the close was not released as ticket-closed"
 }
+l19_other_case() {  # <worker> <tag>
+  local w="$1" tag="$2" out rel
+  out="$WORK/$tag-other.out"; WIP_STATE="$L19ST" run_worker "$w" "$WORK/l19-other.prs" "$out" --limit 12
+  rel="$(releases "$out")"
+  [ "$rel" = "[dry] would release PR #1646 (work-left);" ] || echo "other ticket: $rel"
+  grep -q 'its title names ASK-7562, not ASK-7854' "$out" || echo "other ticket: PR #1645 is not named with its reason"
+}
 l19_checks() {  # l19_checks <worker> <tag>: prints every broken expectation, nothing when green
   l19_work_case "$@"
   l19_landed_case "$@"
@@ -971,6 +986,7 @@ l19_checks() {  # l19_checks <worker> <tag>: prints every broken expectation, no
   l19_apply_case "$@"
   l19_two_case "$@"
   l19_look_case "$@"
+  l19_other_case "$@"
 }
 L19_PROBLEMS="$(l19_checks "$WORKER" l19)"
 [ -z "$L19_PROBLEMS" ] \
@@ -1002,6 +1018,10 @@ l19_mutant l19_work_case "reopen-ticket is not taken by the one-action choice" \
 l19_mutant l19_work_case "lane branches are skipped again" \
   '            if wip_open_work "$w_pr"; then' \
   '            if [ "$w_issue" != "-" ] && wip_open_work "$w_pr"; then'
+l19_mutant l19_other_case "the title is not asked" \
+  '[ "$w_kind" = "ticket-closed" ] && w_other=' 'false && w_other='
+l19_mutant l19_other_case "a title that names this ticket too counts as another's" \
+  'case " $ids" in *" $2 "*) return 1 ;; esac' ':'
 l19_mutant l19_look_case "the look exit code is ignored" \
   '  if [ "$rc" -eq 12 ]; then' '  if false; then'
 l19_mutant l19_look_case "only the first PR number is passed" \

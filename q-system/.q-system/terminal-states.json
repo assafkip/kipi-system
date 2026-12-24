@@ -1207,6 +1207,11 @@
         "what": "The ticket is Done or Canceled; the PR outlived it.",
         "consumer": "linear-worker.sh wip_release (ASK-3866), this table's one reader; kipi-dispatch.sh applies it (WIP-RELEASE-APPLY), on every pass. An approved PR under a completed ticket is kept: GitHub merges it."
       },
+      "other-ticket": {
+        "exit": "wait",
+        "what": "The branch names a closed ticket, and the PR's title names another one.",
+        "consumer": "pr-owner.py (com.kipi.pr-owner, hourly) takes any open PR at 48h old and 12h quiet; the lane that opened it moves it before."
+      },
       "work-left": {
         "exit": "reopen-ticket",
         "what": "The ticket is Done, but the PR is open and holds work main does not have.",

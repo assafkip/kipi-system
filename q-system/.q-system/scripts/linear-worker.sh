@@ -3389,6 +3389,18 @@ wip_open_work() {
   return 0
 }
 
+# wip_other_ticket <pr> <ticket>: the tickets the PR's title names, when this one is not among
+# them. The board takes the ticket from the branch name. On 2026-12-24 PR #1645 sat on a branch
+# of ASK-7854 (Done) with work of ASK-7562 (open), and it was closed for the wrong one.
+wip_other_ticket() {
+  local ids
+  ids="$(gh pr view "$1" $KIPI_GH_REPO_ARGS --json title -q .title 2>/dev/null </dev/null \
+         | grep -oE 'ASK-[0-9]+' | sort -u | tr '\n' ' ')"
+  [ -n "$ids" ] || return 1
+  case " $ids" in *" $2 "*) return 1 ;; esac
+  printf '%s' "${ids% }"
+}
+
 wip_ticket_back() {  # wip_ticket_back <pr> <ticket> <kind> <branch> <why> [pr ...]
   local pr="$1" ticket="$2" kind="$3" branch="$4" why="$5" out rc line p
   shift 5
@@ -3501,7 +3513,9 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
         # main does not have is not closed either: the ticket goes back to In
         # Progress. That holds for a lane branch too: the branch names the ticket,
         # and the worker need not be able to rework it to put the ticket back.
-        if [ "$w_kind:$w_state" = "ticket-closed:completed" ]; then
+        if [ "$w_kind" = "ticket-closed" ] && w_other="$(wip_other_ticket "$w_pr" "$w_ticket")"; then
+          w_why="other-ticket|its title names $w_other, not $w_ticket"
+        elif [ "$w_kind:$w_state" = "ticket-closed:completed" ]; then
           w_prior_why="$w_why"
           w_ap=""
           w_ap="$(approved_head_why "$w_pr" || approved_conflict_why "$w_pr")" && w_why="$w_ap"
