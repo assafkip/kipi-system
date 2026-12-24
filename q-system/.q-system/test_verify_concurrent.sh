@@ -107,7 +107,12 @@ rm -rf "$D"
 D="$(newrepo_with_worktrees 1)"
 ( cd "$D/wt-1" && bash q-system/.q-system/verify.sh --staged >"$D/outv" 2>&1 ) &
 PV=$!
-( git -C "$D/main-checkout" worktree add -q --detach "$D/other" HEAD >"$D/outw" 2>&1 ) &
+# This plain add can lose git's own race too (CASE 5a), so it tries again on those two texts only.
+( for _ in 1 2 3; do
+    git -C "$D/main-checkout" worktree add -q --detach "$D/other" HEAD >"$D/outw" 2>&1 && exit 0
+    grep -qE 'worktrees/[^/]+/(commondir|locked.* for writing: No such file)' "$D/outw" || exit 1
+    sleep 0.2
+  done; exit 1 ) &
 PW=$!
 wait $PV; RCV=$?
 wait $PW; RCW=$?
