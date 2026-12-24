@@ -329,6 +329,7 @@ lessons_half() {
     fi
   else
     echo "$(TS) lessons-validator.py missing: lessons not validated this run" >> "$LOG"
+    LESSON_REFUSED=missing
   fi
 
   # Persist new lessons + ledger in the skeleton, then fan to the fleet.
@@ -639,7 +640,11 @@ PROP_TXT="$PROP"
 MSG="Fleet learning ($(date +%Y-%m-%d)): ${PUB} new lesson(s), ${PROP_TXT}"
 [ "$PUB" -gt 0 ] && [ -n "${TITLES:-}" ] && MSG="$MSG — ${TITLES}"
 [ "$HELD" -gt 0 ] && MSG="$MSG · ${HELD} held for review (possible client data, see lesson-candidates/)"
-[ -n "${LESSON_REFUSED:-}" ] && [ "${LESSON_REFUSED:-0}" != "0" ] && MSG="$MSG · lessons-validator refused changed lesson(s), see log"
+case "${LESSON_REFUSED:-0}" in
+  0) ;;
+  missing) MSG="$MSG · lessons-validator.py is missing, lessons not checked" ;;
+  *) MSG="$MSG · lessons-validator refused changed lesson(s), see log" ;;
+esac
 # THE ALERT NAMES WHAT FAILED (ASK-7491). "propagation FAILED, see log" went out
 # 12-18 to 12-21 while one instance failed its own pre-commit each day; the triage
 # lane held it three times as "names no code path" and closed one copy. The
@@ -666,9 +671,13 @@ esac
 # A held run is never silent: nothing was distilled and someone has to act.
 if [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" = "fleet already current" ]; } && [ -z "${HOLD:-}" ] && [ -z "$ARM_FAIL" ]; then
   echo "$(TS) quiet week: ${PROP_TXT}, nothing new, not slacked" >> "$LOG"
-else
-  notify "$MSG"
+elif notify "$MSG"; then
   echo "$(TS) slacked: $MSG" >> "$LOG"
+else
+  # The line above was written whatever the alert returned, so a refused or timed-out
+  # filing read as sent and the run ended 0 (ASK-7405). The exit code is the second wire.
+  ALERT_FAIL=$?
+  echo "$(TS) alert NOT sent (rc=$ALERT_FAIL): $MSG" >> "$LOG"
 fi
 
 # Lessons that published but never reached the fleet are a half-done run: the
@@ -685,4 +694,5 @@ if [ "${PERSIST:-}" = "FAILED" ]; then echo "$(TS) lessons commit failed -> exit
 if [ -n "${PUBLISH:-}" ]; then echo "$(TS) lessons publish failed -> exit 1" >> "$LOG"; exit 1; fi
 if [ -n "${HOLD:-}" ]; then echo "$(TS) distilling held by an unmerged lessons branch -> exit 1" >> "$LOG"; exit 1; fi
 if [ -n "$LESSONS_FAIL" ]; then echo "$(TS) lessons half failed -> exit 1" >> "$LOG"; exit 1; fi
+if [ -n "${ALERT_FAIL:-}" ]; then echo "$(TS) alert not sent -> exit 1" >> "$LOG"; exit 1; fi
 exit 0

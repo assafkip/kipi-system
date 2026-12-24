@@ -149,6 +149,27 @@ msg_case "failure alert carries a failing test id" "$REAL_FAIL" "FAILED pipeline
 msg_case "failure alert carries the verify line" "$REAL_FAIL" "verify.sh FAILED (1/5): pytest:q-consult (3 selected)"
 msg_case "a failure with no reason in the log keeps see log" "" "propagation FAILED, see log"
 
+# AN ALERT THAT DID NOT GO OUT IS NOT "slacked" (ASK-7405). alert_case <name> <alert rc>
+# <drop the validator: yes|no> <expected exit> <text the log holds>
+alert_case() {
+  local name="$1" tmp rc log
+  tmp="$(build_fixture 0 "$PUBLISHED" 0)"
+  printf '#!/bin/bash\nexit %s\n' "$2" > "$tmp/skel/q-system/.q-system/scripts/slack-notify.sh"
+  [ "$3" = yes ] || printf 'import sys\nsys.exit(0)\n' > "$tmp/skel/q-system/.q-system/scripts/lessons-validator.py"
+  PATH="$tmp/bin:$PATH" bash "$tmp/skel/q-system/.q-system/scripts/lessons-daily.sh" >/dev/null 2>&1
+  rc=$?
+  log="$(cat "$tmp/skel/q-system/output/lessons-daily.log")"
+  if [ "$rc" -eq "$4" ] && grep -qE -- "$5" <<<"$log" && { [ "$2" = 0 ] || ! grep -q ' slacked: ' <<<"$log"; }; then
+    echo "PASS  $name"; PASS=$((PASS + 1))
+  else
+    echo "FAIL  $name (exit $rc, log: $(tail -2 <<<"$log" | tr '\n' ' '))"; FAIL=$((FAIL + 1))
+  fi
+  rm -rf "$tmp"
+}
+alert_case "an alert that failed is not logged as sent and fails the run" 7 no 1 'alert NOT sent \(rc=7\)'
+alert_case "an alert that went out ends the run well" 0 no 0 ' slacked: '
+alert_case "a missing lesson validator is in the alert" 0 yes 0 ' slacked: .*lessons-validator.py is missing'
+
 echo "---"
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
