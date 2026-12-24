@@ -377,7 +377,9 @@ case "$verb:$MODEL" in
             [ "$(tree_print "$DIR")" = "$before" ] || rc=1
           fi ;;
         *)
-          "$OPENCODE" run -m "amazon-bedrock/$lid" --auto --dir "$DIR" "$(ergo_build_prompt "$1")" > "$out" 2>&1
+          # </dev/null: opencode reads an open stdin to its end first, so a build started by hand
+          # waited 14 minutes for 2 seconds of work (2026-12-24, ASK-7973).
+          "$OPENCODE" run -m "amazon-bedrock/$lid" --auto --dir "$DIR" "$(ergo_build_prompt "$1")" </dev/null > "$out" 2>&1
           rc=$?
           line="$(refusal_line "$out")" ;;
       esac

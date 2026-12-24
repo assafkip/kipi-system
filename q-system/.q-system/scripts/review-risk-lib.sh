@@ -39,6 +39,28 @@ _risk_paths() {
   gh pr diff "$PR" $KIPI_GH_REPO_ARGS --name-only 2>/dev/null
 }
 
+# risk_carry_ok <sha>  -> 0 when an approval may move to <sha> without a read. A HIGH change needs
+#                     the approval of both readers for that: a reader who still owes an answer
+#                     would give it on a head whose record names another one, and promote, demote
+#                     and the sweep would all drop it (PR 1686, 2026-12-24). A live check receipt
+#                     lifts the hold but does not count here: the second reader may still run.
+risk_carry_ok() {
+  [ "${STATUS_CONTEXT:-}" != "kipi/reviewer-approved" ] || KIPI_LIVE_RECEIPTS=/dev/null risk_hold "$1"
+}
+
+# risk_seat_carried_from <sha>
+# Prints the head of the second seat's own record when its approval carries to <sha>, by the rules
+# the first seat's approval carries by, else nothing. Without it the hold came back on every close:
+# PR 1595 and PR 1667 each paid a second full read for a merge of main and one closed order.
+risk_seat_carried_from() {
+  local sha="$1" head
+  command -v approval_carry_paths >/dev/null || return 0
+  head="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("head_sha") or "")' \
+            "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" 2>/dev/null)" || return 0
+  [ -n "$head" ] && [ "$head" != "$sha" ] || return 0
+  [ "$(approval_carry_paths "${REVIEW_REPO:-}" "${_cr_base_ref:-}" "$head" "$sha")" != "carry" ] || printf '%s\n' "$head"
+}
+
 # THE CARRY LANE (ASK-7575). A kipi-sync/ PR copies files kipi-update.sh took from
 # kipi-system's main, where each one was already reviewed. A second review in the instance
 # cannot end well: consulting #1086 was 673 files, all identical to one kipi-system commit,
@@ -91,6 +113,7 @@ risk_hold() {
   out="$(python3 "$tier" --risk --paths-file "$paths" --sha "$sha" \
            --primary-record "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" \
            --second-record "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" \
+           --carried-from "$(risk_seat_carried_from "$sha")" \
            --receipts "${KIPI_LIVE_RECEIPTS:-$HOME/.config/kipi/chief-live-checks/receipts.jsonl}" \
            --issue "${ISSUE:-}" 2>&1)" || rc=$?
   rm -f "$paths"
