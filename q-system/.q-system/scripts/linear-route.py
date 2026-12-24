@@ -44,6 +44,12 @@ THE RULES, strongest first
     R3  a relative path that is skeleton-managed and exists there -> the skeleton
     --  no rule fires, or two paths name two different rows       -> UNROUTABLE
 
+A PROJECT TICKET ON SHARED FILES MOVES (ASK-7405). On 2026-12-23, 19 files built and
+merged inside project repos sat on paths the sync owns: the next sync would have put the
+old file back, and hooks and the worker run kipi-system's copy, so none of that work ever
+ran. A ticket whose files are all shared is moved here before a worker builds it. One that
+also names the project's own files stays, and is named in `split_between_repos`.
+
 R3 asks `kipi-update.sh` which subtrees an INSTANCE owns, rather than holding its
 own copy of that list. `q-system/my-project/` and `q-system/canonical/` are
 authored per instance, so a path inside one names no repo; everything else under
@@ -77,6 +83,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
 import importlib.util
 import json
 import os
@@ -446,6 +453,66 @@ def _match_skeleton(path: str, facts: RoutingFacts):
     return facts.skeleton_project
 
 
+_CLAUDE_MD = re.compile(r"\.claude/(agents|output-styles|rules)/[^/]+\.md")
+
+
+@functools.lru_cache(maxsize=1)
+def _change_size():
+    """change-size.py's is_synced: the one list of paths the sync writes."""
+    spec = importlib.util.spec_from_file_location("change_size_for_route", HERE / "change-size.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def shared_files(issue: dict, facts: RoutingFacts) -> tuple:
+    """(shared, own): what the ticket's files are, for an open ticket of a project.
+
+    Shared: the sync writes that path, and kipi-system has it. A folder counts: ASK-7654 named
+    only q-system/lessons/, and its builder then edited a shared hook. A new file goes with
+    the shared ones, except one the project already holds outside a shipped plugin, which
+    the sync leaves alone."""
+    current, labels = project_of(issue), labels_of(issue)
+    row = facts.rows_by_project.get(current)
+    desc = issue.get("description") or ""
+    if (not facts.ok or not row or current == facts.skeleton_project
+            or FOUNDER_LABEL in labels or any(h in labels for h in HELD_LABELS)
+            or (issue.get("state") or {}).get("type") not in OPEN_STATE_TYPES
+            or "Definition of Ready" not in desc):
+        return [], []
+    shared, new, own = [], [], []
+    for path in dor_file_paths(desc):
+        full = os.path.realpath(_expand(path))
+        for root in (row["path"], facts.skeleton_path):
+            if os.path.isabs(_expand(path)) and full.startswith(os.path.realpath(root) + os.sep):
+                path = os.path.relpath(full, os.path.realpath(root))
+        there, here = (os.path.join(root, path) for root in (facts.skeleton_path, row["path"]))
+        synced = path != "q-system/" and _change_size().is_synced(path)
+        if (synced or _CLAUDE_MD.fullmatch(path)) and os.path.exists(there):
+            shared.append(path)
+        elif synced and (path.startswith("plugins/") or not os.path.exists(here)):
+            new.append(path)
+        else:
+            own.append(path)
+    return (shared + new, own) if shared else ([], own + new)
+
+
+def move_row(issue: dict, facts: RoutingFacts) -> dict | None:
+    """The row that moves a ticket on shared files to kipi-system, or None."""
+    shared, own = shared_files(issue, facts)
+    if not shared or own:
+        return None
+    return {
+        "id": issue.get("id"), "identifier": issue.get("identifier"),
+        "title": issue.get("title") or "", "project": project_of(issue),
+        "set_project": facts.skeleton_project, "add_label": None,
+        "mark_unroutable": False, "mark_unknown": False, "rule": "shared-files",
+        "reason": "every file it names is one the fleet sync writes: " + ", ".join(shared[:5]),
+        "not_on_board": None, "label_ids": [], "moved_from": project_of(issue),
+    }
+
+
 def _route_one(path: str, facts: RoutingFacts) -> Decision:
     if os.path.isabs(_expand(path)):
         hit = _match_absolute(path, facts)
@@ -566,6 +633,9 @@ def plan_actions(issues: list, facts: RoutingFacts, board_projects: set | None =
     rows = []
     for issue in issues:
         if not is_pending(issue):
+            move = move_row(issue, facts)
+            if move:
+                rows.append(move)
             continue
         decision = evidence_decision(issue, facts)
         current = project_of(issue)
@@ -627,7 +697,8 @@ def rows_with_work(rows: list) -> list:
 
 
 def measure(issues: list, facts: RoutingFacts, board_projects: set | None = None) -> dict:
-    rows = plan_actions(issues, facts, board_projects)
+    planned = plan_actions(issues, facts, board_projects)
+    rows = [r for r in planned if not r.get("moved_from")]
     routable = [r for r in rows if r["set_project"] or r["project"]]
     refused = [{"id": r["identifier"], "project": r["not_on_board"]}
                for r in rows if r["not_on_board"]]
@@ -650,7 +721,10 @@ def measure(issues: list, facts: RoutingFacts, board_projects: set | None = None
         # 0 refused is also what a check that never ran reports. Saying which is
         # the difference between a pass and silence (PR #679 review r2, minor).
         "board_check_ran": board_projects is not None,
-        "with_work": len(rows_with_work(rows)),
+        "with_work": len(rows_with_work(planned)),
+        "moved_to_skeleton": [r["identifier"] for r in planned if r.get("moved_from")],
+        # Named, not written: a rule cannot split a ticket. The review refuses its shared half.
+        "split_between_repos": [i.get("identifier") for i in issues if all(shared_files(i, facts))],
         "by_rule": {rule: sum(1 for r in rows if r["rule"] == rule)
                     for rule in sorted({r["rule"] for r in rows if r["rule"]})},
     }
@@ -741,6 +815,16 @@ def apply_row(sync, row: dict, projects: dict, labels: dict) -> list:
             raise WriteRefused("linear-refused-project",
                                f"issueUpdate(project) refused for {row['identifier']}")
         done.append(f"project={row['set_project']}")
+        if row.get("moved_from"):
+            res = (sync.graphql(COMMENT_CREATE, {"input": {"issueId": row["id"], "body": (
+                f"Moved from {row['moved_from']} to {row['set_project']}: {row['reason']}.\n\n"
+                f"Built in {row['moved_from']}, the change would be lost at the next sync, and the "
+                f"fleet's hooks would not run it. Build it in {row['set_project']}; the sync carries "
+                f"it to every project.")}}) or {})
+            if not (res.get("commentCreate") or {}).get("success"):
+                raise WriteRefused("linear-refused-comment",
+                                   f"commentCreate refused for {row['identifier']}")
+            done.append("said-why")
     if row["add_label"]:
         lid = labels.get(row["add_label"].lower())
         if not lid:
@@ -793,6 +877,8 @@ def render(m: dict, rows: list) -> str:
         lines.append("  routed by: " + ", ".join(f"{k}={v}" for k, v in m["by_rule"].items()))
     for line in m.get("not_on_board_lines", []):
         lines.append("  " + line)
+    if m.get("split_between_repos"):
+        lines.append("  names shared files and the project's own: " + ", ".join(m["split_between_repos"]))
     for row in rows_with_work(rows):
         acts = [a for a in (
             f"project={row['set_project']}" if row["set_project"] else "",

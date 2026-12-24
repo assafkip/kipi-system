@@ -527,6 +527,95 @@ def test_no_board_list_leaves_the_check_off(board, tmp_path):
 
 
 # --------------------------------------------------------------------------
+# ASK-7405: a project ticket whose files are all shared belongs to kipi-system
+# --------------------------------------------------------------------------
+
+SHARED = "q-system/.q-system/scripts/x.py"
+
+
+def project_ticket(*files, project="ASK Consulting", **kw):
+    names = ", ".join(f"`{f}`" for f in files)
+    return issue("ASK-60", project=project, labels=kw.pop("labels", ("owner:sana",)),
+                 body=f"## Definition of Ready\n\n* **Outcome:** x\n* **Files:** {names}\n* **Check:** y\n", **kw)
+
+
+def moved(board, ticket):
+    return [r["set_project"] for r in route.rows_with_work(route.plan_actions([ticket], board))]
+
+
+@pytest.mark.parametrize("files", [
+    (SHARED,),
+    (SHARED, "q-system/.q-system/tests/test_x_ask_60.py"),      # a new test beside it
+    (SHARED, "plugins/prd-os/scripts/new_helper.py"),
+])
+def test_a_project_ticket_with_only_shared_files_moves_to_the_skeleton(board, files):
+    assert moved(board, project_ticket(*files)) == ["kipi-system"]
+
+
+def test_a_lesson_ticket_that_names_only_the_lessons_folder_moves(board):
+    """The Files line ASK-7654 was filed with. The second word is a job, not a file."""
+    pathlib.Path(board.skeleton_path, "q-system/lessons").mkdir()
+    assert moved(board, project_ticket("q-system/lessons/", "com.kipi.dispatch")) == ["kipi-system"]
+
+
+@pytest.mark.parametrize("folder", ["q-system/", "q-system/my-project", "q-system/my-project/"])
+def test_a_folder_that_is_not_wholly_shared_is_no_evidence(board, folder):
+    assert moved(board, project_ticket(folder)) == []
+
+
+def test_an_absolute_path_into_the_project_checkout_is_read_the_same(board):
+    here = board.rows_by_project["ASK Consulting"]["path"]
+    assert moved(board, project_ticket(f"{here}/{SHARED}")) == ["kipi-system"]
+
+
+@pytest.mark.parametrize("files", [
+    ("q-consult/canonical/crm.md",),
+    ("q-system/my-project/icp.md",),                            # each project writes its own
+    ("q-system/.q-system/scripts/new_here.py",),                # new, beside no shared file
+    ("CLAUDE.md",),                                             # in every repo, shared by none
+])
+def test_a_ticket_on_the_projects_own_files_stays(board, files):
+    assert moved(board, project_ticket(*files)) == []
+    assert route.measure([project_ticket(*files)], board)["split_between_repos"] == []
+
+
+def test_a_file_only_the_project_has_beside_shared_ones_is_the_projects(board):
+    own = pathlib.Path(board.rows_by_project["ASK Consulting"]["path"], "q-system/.q-system/scripts/own.py")
+    own.parent.mkdir(parents=True)
+    own.write_text("#\n")
+    ticket = project_ticket(SHARED, "q-system/.q-system/scripts/own.py")
+    assert moved(board, ticket) == []
+    assert route.measure([ticket], board)["split_between_repos"] == ["ASK-60"]
+
+
+def test_a_ticket_with_both_kinds_stays_and_is_named(board):
+    ticket = project_ticket(SHARED, "q-consult/canonical/crm.md")
+    assert moved(board, ticket) == []
+    assert route.measure([ticket], board)["split_between_repos"] == ["ASK-60"]
+
+
+@pytest.mark.parametrize("kw", [
+    {"state": "started"}, {"state": "completed"}, {"labels": ("owner:sana", "owner:assaf")},
+    {"labels": ("owner:sana", "needs-scope")}, {"project": "kipi-system"}, {"project": "Chief"},
+])
+def test_only_an_open_unheld_project_ticket_moves(board, kw):
+    assert moved(board, project_ticket(SHARED, **kw)) == []
+
+
+def test_a_move_says_on_the_ticket_why_and_from_where(board):
+    row = route.plan_actions([project_ticket(SHARED)], board)[0]
+    sync = FakeSync([{"issueUpdate": {"success": True}}, {"commentCreate": {"success": True}}])
+    assert route.apply_row(sync, row, {"kipi-system": "pid"}, {}) == ["project=kipi-system", "said-why"]
+    body = sync.calls[1][1]["input"]["body"]
+    assert "ASK Consulting" in body and SHARED in body
+
+
+def test_a_move_is_counted_apart_from_the_pending_ones(board):
+    m = route.measure([project_ticket(SHARED), issue("ASK-61")], board)
+    assert (m["pending"], m["routable"], m["moved_to_skeleton"]) == (1, 1, ["ASK-60"])
+
+
+# --------------------------------------------------------------------------
 # why a write failed: a local lookup miss is not Linear refusing
 # --------------------------------------------------------------------------
 
