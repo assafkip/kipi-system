@@ -172,6 +172,39 @@ free text for the reopened commit|r['reopened_from']='acme'
 CASES
 ok "$i ran_evidence leak shapes all blocked"
 
+# --- ASK-7719: repeats, where the ticket's repeats ran. A receipt a real close wrote is held
+# by test_ticket_passes.py; here, what must not get through beside it. ---
+REP='{"issue_id":"x","repeats_at":"2026-12-24T01:00:00Z","repeats":{"where":"github","run_id":7,"commit":"'$(printf 'a%.0s' {1..40})'","tree":"'$(printf 'b%.0s' {1..40})'","n":2,"counts":[{"ran":3,"skipped":null}]}}'
+stage "$REP"
+allows || fail "a repeats row was refused (ASK-7719)"
+i=0
+while IFS='|' read -r label py; do
+  [ -n "$label" ] || continue
+  stage "$(printf '%s' "$REP" | python3 -c "import json,sys; r=json.load(sys.stdin); e=r['repeats']; $py; print(json.dumps(r))")"
+  allows && fail "repeats with $label was allowed"
+  i=$((i + 1))
+done <<'CASES'
+free text in place of the object|r['repeats']='ran it, call acme'
+a place that is neither|r['repeats']={'where':'Acme office','n':2,'seconds':9,'why':'here'}
+the command pasted in|e['checks']='python3 acme.py'
+no run|del e['run_id']
+a typed run|e['run_id']='acme'
+a typed commit|e['commit']='acme'
+a count that is text|e['counts']=[{'ran':'acme','skipped':0}]
+a count with a name in it|e['counts']=[{'ran':1,'skipped':0,'acme':3}]
+a typed reason|r['repeats']={'where':'mac','n':2,'seconds':9,'why':'waiting on acme'}
+CASES
+ok "$i repeats leak shapes all blocked"
+
+# --- ASK-4947: a close before the merge says that its run step is still owed, in one word ----
+stage '{"issue_id": "ASK-4947", "after_the_merge": "pending"}'
+allows || fail "after_the_merge: pending was refused"
+for v in '"done"' '"pending, see Acme Corp"' 'true' '["pending"]' 'null'; do
+  stage "{\"issue_id\": \"ASK-4947\", \"after_the_merge\": $v}"
+  allows && fail "after_the_merge: $v was allowed"
+done
+ok "after_the_merge takes the word pending and nothing else"
+
 # --- ASK-3829: receipt fragments, one new file per close ----------------------
 # Every close now writes its receipt as a fragment (GitHub ignores merge=union, so
 # parallel closes conflicted on the one ledger). Same public repo, same content rule,

@@ -1,0 +1,20 @@
+{
+ "schema_version": 1,
+ "slug": "rule-scope-token-discipline",
+ "reason": "ASK-8001: token-discipline.md declared **/*, so its 37 lines counted as always-on. token-guard.py enforces its first layer on every tool call with its own message; the rest of the text is about changing code. Witnesses: q-system/.q-system/rule-scope-witnesses.json.",
+ "edits": [
+  {
+   "file": ".claude/rules/token-discipline.md",
+   "op": "rescope",
+   "insert": "plugins/**\n.claude/**\n**/*.py\n**/*.sh\n**/*.js\n**/*.ts\n**/*.plist\n**/hooks.json\n.mcp.json\n**/canonical/**\n**/agent-pipeline/**\nkipi\n.githooks/**\n**/*.json\n**/*.yml\n**/*.yaml\n",
+   "reason": "The code surface: scripts, config, plugins, .claude/, canonical files, pipeline prompts, and the extensionless kipi CLI and git hooks."
+  },
+  {
+   "file": ".claude/rules/token-discipline.md",
+   "op": "insert_before",
+   "anchor": "# Token Discipline\n",
+   "insert": "Rule-ID: RULE-2026-12-24-SCOPE-TOKDISC\nEnforced by: q-system/.q-system/tests/test_rule_path_scope.py\n\n",
+   "reason": "A changed preamble is a new rule_gate section; without a Rule-ID the gate strips the paths: block."
+  }
+ ]
+}
