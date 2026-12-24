@@ -673,6 +673,7 @@ RCA_SOURCE_CHARS = 2500      # per collector, before the whole-packet cap
 RCA_PACKET_CHAR_CAP = 40000  # a cap packet is a diff, not a chat tail
 RCA_COLLECT_TIMEOUT = 25
 RCA_WORKER_STDERR_CHARS = 4000
+RCA_ATTEMPTS_CAP = 3  # cap-ladder.py MAX_ATTEMPTS: below it there is no attempts cap
 
 
 def _worker_log_path():
@@ -683,18 +684,28 @@ def _worker_log_path():
                             "linear-worker.log"))
 
 
-def _stderr_tail(lines):
-    """The non-worker-log lines immediately before an rc=1 run marker.
+def _is_worker_log_line(line):
+    return (len(line) >= 21 and line[4:5] == "-" and line[10:11] == "T"
+            and line[19:20] == "Z" and line[20:21] == " ")
 
-    The worker tees the runner's merged stdout+stderr into the shared log, so
-    the tail is the closest durable record of the failure's own text. Bounded
-    twice: a fixed line window here, then RCA_WORKER_STDERR_CHARS in the packet.
+
+def _stderr_tail(lines, issue):
+    """The target issue's own output immediately before an rc=1 run marker.
+
+    The worker tees the runner's merged stdout+stderr into a log shared by
+    concurrent workers. A timestamped line is a segment boundary, not proof of
+    ownership: when it names another issue, the lines collected after it are
+    that worker's output, so drop them and keep walking to this issue's own
+    boundary. Bounded twice: a fixed line window here, then
+    RCA_WORKER_STDERR_CHARS in the packet.
     """
     kept = []
     for line in reversed(lines):
-        if (len(line) >= 21 and line[4:5] == "-" and line[10:11] == "T"
-                and line[19:20] == "Z" and line[20:21] == " "):
-            break
+        if _is_worker_log_line(line):
+            if issue in line:
+                break
+            kept.clear()
+            continue
         kept.append(line)
     while kept and not kept[-1].strip():
         kept.pop()
@@ -706,18 +717,23 @@ def _stderr_tail(lines):
 def _worker_failure_stderr(issue, row):
     """(text, note) for the rc=1 worker run's stderr, or None when not that cap.
 
-    The ledger's `why` is the discriminator: a review cap has no failed runner
-    to explain. A failed run that cannot be read is still declared, with its
-    note, because a missing cause is evidence the RCA must name.
+    A cleared `count` is the ledger's "no attempts cap": cap-ladder clears it
+    after a rung, but leaves the old `why` and `last` behind. Without that gate
+    a later review cap inherits an old worker failure. The run marker, not the
+    ledger timestamp, identifies the output: the worker writes the marker
+    before bump_attempt stamps the row, so a one-second boundary makes an exact
+    timestamp match drop the real stderr.
     """
     row = row or {}
     if "rc=1" not in str(row.get("why") or ""):
         return None
+    count = row.get("count")
+    if not isinstance(count, int) or count < RCA_ATTEMPTS_CAP:
+        return None
     inline = row.get("stderr")
     if isinstance(inline, str) and inline.strip():
-        return inline.strip(), None
+        return inline.strip()[-RCA_WORKER_STDERR_CHARS:], None
     path = _worker_log_path()
-    stamp = str(row.get("last") or "").strip()
     marker = "run-duration %s " % issue
     tail = collections.deque(maxlen=200)
     found = ""
@@ -726,10 +742,9 @@ def _worker_failure_stderr(issue, row):
             for raw in fh:
                 line = raw.rstrip("\n")
                 if marker in line and "outcome=fail rc=1" in line:
-                    if not stamp or line.startswith(stamp + " "):
-                        candidate = _stderr_tail(tail)
-                        if candidate:
-                            found = candidate
+                    candidate = _stderr_tail(tail, issue)
+                    if candidate:
+                        found = candidate
                 tail.append(line)
     except OSError as exc:
         return "", "could not read %s: %s" % (path, exc)
@@ -819,7 +834,9 @@ def collect_rca_sources(issue, pr, branch, repo_args=""):
     worker_stderr = _worker_failure_stderr(issue, row)
     if worker_stderr is not None:
         text, note = worker_stderr
-        add("WORKER RUN STDERR (rc=1)", text, note)
+        # The collector already kept the tail. The generic 2500-character head
+        # slice would cut off the final error lines.
+        add("WORKER RUN STDERR (rc=1)", text, note, limit=None)
 
     spec, note = _spec_for(issue)
     add("THE SPEC (%s Definition of Ready)" % issue, spec, note)
@@ -883,7 +900,9 @@ def build_rca_packet(issue, site, pr, branch, reason, sources, decide=""):
         if len(block) + 2 > budget:
             if label.startswith("REVIEW THREADS ON PR #"):
                 body.append(block)
-                budget = -1
+                # The review is kept whole even over the cap. Dropping later
+                # sources now cannot restore the cap; it only loses evidence.
+                budget = float("inf")
                 continue
             body.append("=== %s ===\n(DROPPED: packet budget exhausted)" % label)
             continue

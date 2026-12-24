@@ -2,6 +2,9 @@
 
 Three holes the ASK-7149 RCA named: review bodies cut at RCA_SOURCE_CHARS,
 `gh pr checks` exit 8 read as unreadable, and the rc=1 worker run's stderr absent.
+The rework covers the layer above each fix: a cleared attempts row is not a
+current failure, a shared worker log is not one issue's output, and preserving
+one oversized source must not drop the sources after it.
 """
 import importlib.util
 import json
@@ -63,6 +66,24 @@ def _packet(mod, tmp_path, monkeypatch, review_body):
         "ASK-7979", "escalated", "1561", "-", "fixture cap", sources)
 
 
+def _failed_run(marker_ts, *output, issue="ASK-7979"):
+    lines = [f"2026-12-24T06:25:42Z start {issue} on sana/ask-7979"]
+    lines.extend(output)
+    lines.append(
+        f"{marker_ts} run-duration {issue} secs=8 limit=1800s "
+        "outcome=fail rc=1")
+    return "\n".join(lines) + "\n"
+
+
+def _rc1_row(marker_ts):
+    return {"ASK-7979": {"count": 3, "last": marker_ts,
+                          "why": "claude run failed rc=1"}}
+
+
+def _worker_block(packet):
+    return packet.split("=== WORKER RUN STDERR (rc=1) ===\n", 1)[1].split("\n=== ", 1)[0]
+
+
 def test_review_body_is_not_truncated(packet_env, monkeypatch):
     mod = _load()
     body = "FINDING-START " + ("x" * 4000) + " FINDING-END"
@@ -72,11 +93,19 @@ def test_review_body_is_not_truncated(packet_env, monkeypatch):
     assert "UNREADABLE" not in packet.split("=== REVIEW THREADS", 1)[1].split("\n===", 1)[0]
 
 
-def test_review_larger_than_the_packet_budget_is_still_whole(packet_env, monkeypatch):
+def test_review_larger_than_the_packet_budget_keeps_later_sources(packet_env, monkeypatch):
+    """ASK-7979 rework finding 5: `budget = -1` dropped every later source."""
     mod = _load()
+    (packet_env / "linear-worker.log").write_text(
+        _failed_run("2026-12-24T06:25:50Z",
+                    "ERROR: worker exploded after the big review"))
+    (packet_env / "attempts.json").write_text(
+        json.dumps(_rc1_row("2026-12-24T06:25:50Z")))
     body = "BIG-FINDING-START " + ("y" * 45000) + " BIG-FINDING-END"
     packet = _packet(mod, packet_env, monkeypatch, body)
     assert "BIG-FINDING-END" in packet
+    assert "ERROR: worker exploded after the big review" in _worker_block(packet)
+    assert "fixture spec" in packet
 
 
 def test_gh_checks_exit_8_is_pending_with_the_check_list(packet_env, monkeypatch):
@@ -90,24 +119,91 @@ def test_gh_checks_exit_8_is_pending_with_the_check_list(packet_env, monkeypatch
 
 def test_rc1_worker_stderr_is_attached(packet_env, monkeypatch):
     mod = _load()
-    log = packet_env / "linear-worker.log"
-    log.write_text(
-        "2026-12-24T06:25:42Z start ASK-7979 on sana/ask-7979\n"
-        "runner noise that is not the failure\n"
-        "ERROR: worker exploded before it could push\n"
-        "2026-12-24T06:25:50Z run-duration ASK-7979 secs=8 limit=1800s "
-        "outcome=fail rc=1\n")
+    (packet_env / "linear-worker.log").write_text(
+        _failed_run("2026-12-24T06:25:50Z",
+                    "runner noise that is not the failure",
+                    "ERROR: worker exploded before it could push"))
+    (packet_env / "attempts.json").write_text(
+        json.dumps(_rc1_row("2026-12-24T06:25:50Z")))
+    packet = _packet(mod, packet_env, monkeypatch, "short review")
+    assert "ERROR: worker exploded before it could push" in _worker_block(packet)
+
+
+def test_rc1_marker_is_matched_across_a_second_boundary(packet_env, monkeypatch):
+    """ASK-7979 rework finding 4: the ledger stamps the later bump_attempt."""
+    mod = _load()
+    (packet_env / "linear-worker.log").write_text(
+        _failed_run("2026-12-24T06:25:50Z", "ERROR: boundary failure"))
+    (packet_env / "attempts.json").write_text(
+        json.dumps(_rc1_row("2026-12-24T06:25:51Z")))
+    packet = _packet(mod, packet_env, monkeypatch, "short review")
+    assert "ERROR: boundary failure" in _worker_block(packet)
+
+
+def test_cleared_attempts_count_does_not_attach_an_old_failure(packet_env, monkeypatch):
+    """ASK-7979 rework finding 1: clear_caps leaves `why` and `last` behind."""
+    mod = _load()
+    (packet_env / "linear-worker.log").write_text(
+        _failed_run("2026-12-24T06:25:50Z", "ERROR: old failed build"))
     (packet_env / "attempts.json").write_text(json.dumps({
         "ASK-7979": {"last": "2026-12-24T06:25:50Z",
                      "why": "claude run failed rc=1"}}))
     packet = _packet(mod, packet_env, monkeypatch, "short review")
-    block = packet.split("=== WORKER RUN STDERR (rc=1) ===\n", 1)[1].split("\n=== ", 1)[0]
-    assert "ERROR: worker exploded before it could push" in block
+    assert "WORKER RUN STDERR" not in packet
 
 
-def test_no_rc1_worker_stderr_source_without_a_failed_run(packet_env, monkeypatch):
+def test_attempts_below_the_cap_do_not_attach_a_failure(packet_env, monkeypatch):
+    """A worker failure is not a review cap's evidence before the attempts cap."""
     mod = _load()
+    (packet_env / "linear-worker.log").write_text(
+        _failed_run("2026-12-24T06:25:50Z", "ERROR: one failed attempt"))
     (packet_env / "attempts.json").write_text(json.dumps({
-        "ASK-7979": {"last": "2026-12-24T06:25:50Z", "why": "review cap"}}))
+        "ASK-7979": {"count": 2, "last": "2026-12-24T06:25:50Z",
+                     "why": "claude run failed rc=1"}}))
     packet = _packet(mod, packet_env, monkeypatch, "short review")
     assert "WORKER RUN STDERR" not in packet
+
+
+def test_concurrent_worker_output_is_not_attached_to_this_issue(packet_env, monkeypatch):
+    """ASK-7979 rework finding 2: the shared log has no per-line owner."""
+    mod = _load()
+    (packet_env / "linear-worker.log").write_text(
+        "2026-12-24T06:25:40Z start ASK-7979 on sana/ask-7979\n"
+        "TARGET: useful failure context\n"
+        "2026-12-24T06:25:45Z start ASK-1234 on sana/ask-1234\n"
+        "ERROR: foreign worker failure\n"
+        "2026-12-24T06:25:50Z run-duration ASK-7979 secs=10 limit=1800s "
+        "outcome=fail rc=1\n")
+    (packet_env / "attempts.json").write_text(
+        json.dumps(_rc1_row("2026-12-24T06:25:50Z")))
+    packet = _packet(mod, packet_env, monkeypatch, "short review")
+    block = _worker_block(packet)
+    assert "TARGET: useful failure context" in block
+    assert "foreign worker failure" not in block
+
+
+def test_worker_stderr_keeps_the_final_error_after_long_output(packet_env, monkeypatch):
+    """ASK-7979 rework finding 3: the collector truncated the tail's head."""
+    mod = _load()
+    (packet_env / "linear-worker.log").write_text(
+        _failed_run("2026-12-24T06:25:50Z",
+                    "x" * 3000,
+                    "ERROR: final failure after long output"))
+    (packet_env / "attempts.json").write_text(
+        json.dumps(_rc1_row("2026-12-24T06:25:50Z")))
+    packet = _packet(mod, packet_env, monkeypatch, "short review")
+    assert "ERROR: final failure after long output" in _worker_block(packet)
+
+
+def test_latest_failed_run_is_the_one_attached(packet_env, monkeypatch):
+    """With no ledger timestamp to match, the last rc=1 marker wins."""
+    mod = _load()
+    (packet_env / "linear-worker.log").write_text(
+        _failed_run("2026-12-24T06:25:40Z", "ERROR: old failed build")
+        + _failed_run("2026-12-24T06:25:50Z", "ERROR: newest failed build"))
+    (packet_env / "attempts.json").write_text(
+        json.dumps(_rc1_row("2026-12-24T06:25:50Z")))
+    packet = _packet(mod, packet_env, monkeypatch, "short review")
+    block = _worker_block(packet)
+    assert "ERROR: newest failed build" in block
+    assert "ERROR: old failed build" not in block
