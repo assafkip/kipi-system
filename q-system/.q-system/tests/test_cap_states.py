@@ -1646,7 +1646,7 @@ def test_rereview_branch_guard_counts_failed_reads_then_sets_aside(tmp_path):
         "p=os.path.join(os.environ['WORLD'],'reads')\n"
         "n=int(open(p).read()) if os.path.exists(p) else 0\n"
         "open(p,'w').write(str(n+1))\n"
-        "sys.exit(1 if os.environ.get('CAP_GOOD')=='1' else 3)\n")
+        "sys.exit(4 if os.environ.get('CAP_GOOD')=='1' else 3)\n")
     home = tmp_path / "home"
     home.mkdir()
     log = tmp_path / "log"

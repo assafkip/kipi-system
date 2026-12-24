@@ -194,6 +194,8 @@ export KIPI_GH_REPO_ARGS
 # THE FINISH LANE (ASK-3829): rung 4 works the PR's own branch, not a fresh
 # sana/<id> lane. cap_states.py is the one reader, and a failed read is not a
 # missing finish: exit 7 before any attempt is charged.
+# The folder comes first: with no log to append to, bash does not start the reader.
+mkdir -p "$(dirname "$LOG")"
 FINISH_RC=0
 FINISH_BRANCH="$(python3 "$SCRIPT_DIR/cap_states.py" finish-branch --issue "$ISSUE" --slug "$TARGET_SLUG" 2>>"$LOG")" \
   || FINISH_RC=$?
