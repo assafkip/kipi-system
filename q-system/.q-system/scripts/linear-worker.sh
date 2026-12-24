@@ -4863,6 +4863,7 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
           commit_runner_edits "$TREE" "$ISSUE" "$SECOND_RUNNER_STANDIN stand-in (second runner) edits, committed by the worker" || true
         fi
       fi
+      [ -z "$COMMIT_REFUSED_WHY" ] || COMMIT_REFUSED_FINAL=1
       CODEX_ENV=""
       # codex_env_reason, not is_environmental: Codex prints a transcript, and
       # the every-line rule never matched a real Codex outage (PR #421 round 8).
