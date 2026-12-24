@@ -39,14 +39,16 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SECONDS_FILE = "q-system/.q-system/test-seconds.json"
-MAX_PARTS = 4
+# Modelled over 94 merges, 2026-12-23 (ASK-7719): with the slow tests made faster, six
+# machines end a median change 65 s sooner than four. Eight gain 19 s more, so six.
+MAX_PARTS = 6
 # One machine's share before a second one is worth its set-up.
-PART_TARGET_S = 240
+PART_TARGET_S = 150
 # A test nobody has timed yet. The median of the 585 timed on 2026-12-23 is
 # 1.6 s; this is above it so a batch of new tests spreads out instead of piling up.
+UNKNOWN_S = 10
 # These need the plugin's own dependencies, installed only on the machine that runs them.
 MCP_TESTS = "plugins/kipi-core/kipi-mcp/tests/"
-UNKNOWN_S = 10
 # States run_tests gives a test that did not execute, each with its own reason.
 ACCOUNTED = {"ran", "failed", "timeout", "quarantined", "skeleton-only", "zero-execution"}
 
