@@ -982,7 +982,7 @@
     },
     "pr-owner.py:AGE_S": {
       "holds": true,
-      "reason": "Before a CLOSE or a rework of a red PR, and before any write on a branch the fleet did not open. A fleet branch nobody is on merges, updates and is reviewed at once.",
+      "reason": "Before a rework of a red PR, and before any write on a branch the fleet did not open. A red PR with an open ticket is asked again at 48h, never closed. A fleet branch nobody is on merges, updates and is reviewed at once.",
       "clears_on": "48h, the PR merging, or no lane on a fleet branch"
     },
     "pr-owner.py:KEEP_DAYS": {

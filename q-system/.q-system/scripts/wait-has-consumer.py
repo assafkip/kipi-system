@@ -425,7 +425,7 @@ def _lane_pr(waiter: str) -> str:
 # (skip, reopened, young, wait, outside, outside-filed, hold) is pr-owner declining.
 # "ladder" stays in: cap-ladder.py is a real consumer of that PR.
 PR_OWNER_ACTS = frozenset({"ladder", "merge", "update", "review", "close-superseded", "rework",
-                           "close-requeue", "close-comment"})
+                           "close-comment"})
 
 
 def _lane_for_pr(po, pr: dict) -> str:
