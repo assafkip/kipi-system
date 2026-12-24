@@ -96,7 +96,18 @@ TMP=""
 LUAR_STATE="$(mktemp -d "${TMPDIR:-/tmp}/kipi-luar-env.XXXXXX" 2>/dev/null || true)"
 [ -n "$LUAR_STATE" ] && export KIPI_LUAR_ENV_STATE_DIR="$LUAR_STATE"
 
+# ENDED BY THE CLOCK IS NOT A FAILED CHECK (ASK-7444). verify-throttle.sh ends a run that has held
+# the machine lock for 45 minutes and first writes "<epoch> <pid> <parent pid>" of it. This script
+# is that run, or its parent when only one suite took the lock (suite_sh). Any exit but 0 then
+# means nothing was checked. The time keeps an old line of a reused pid out.
+_began="$(date +%s)"
+ended_by_clock() {
+  awk -v t="$_began" -v p="$$" '$1 >= t && ($2 == p || $3 == p) { hit = 1 } END { exit !hit }' \
+    "${KIPI_VERIFY_LOCK_DIR:-$HOME/.local/state/kipi}/verify-ended.log" 2>/dev/null
+}
+
 cleanup() {
+  local rc=$?
   if [ -n "$LUAR_STATE" ] && [ -d "$LUAR_STATE" ]; then rm -rf "$LUAR_STATE"; fi
   if [ -n "$TMP" ] && [ -d "$TMP" ]; then rm -rf "$TMP"; fi
   # The staged worktree lived under $TMP, so removing $TMP orphans its
@@ -106,6 +117,11 @@ cleanup() {
   # fills with dead paths until an add starts failing.
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
       -u GIT_COMMON_DIR git worktree prune >/dev/null 2>&1 || true
+  if [ "$rc" -ne 0 ] && ended_by_clock; then
+    echo "verify.sh: COLLISION, not a failed check. The run was ended after 45 minutes with the machine lock." >&2
+    echo "  Nothing was checked. Commit again." >&2
+    exit 75
+  fi
   return 0
 }
 trap cleanup EXIT

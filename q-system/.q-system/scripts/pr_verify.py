@@ -96,7 +96,7 @@ def main() -> int:
 
     started = time.time()
     # No timeout (ASK-7444): it also counted the wait in the machine's line, so it could end a run
-    # that had not begun, with no receipt. verify-holder-limit.py limits the run itself.
+    # that had not begun, with no receipt. verify-throttle.sh ends a run that hangs while others wait.
     r = run(["bash", verify, "--full"], cwd=root)
     out = (r.stdout or "") + (r.stderr or "")
     elapsed = round(time.time() - started, 1)
