@@ -311,7 +311,7 @@ again; PARKED_C9="$(grep -acE -e "-- parking$|parked with|labelled blocked" "$LO
 echo 0 > "$WORK/collide-max"; again; rm -f "$WORK/second-runner"
 if [ "$PARKED_C9" = "0" ] && ! grep -aqE -e "-- parking$|parked with|labelled blocked" "$LOG_C8" \
    && grep -aq "CONTINUED the work Sana was not equipped for" "$LOG_C8" \
-   && git -C "$SKEL_C8" log --all --name-only --format= | grep -qx codex-output.txt; then
+   && [ -n "$(git -C "$SKEL_C8" log --all --format=%h -- codex-output.txt)" ]; then
   ok "C9: the next dispatches keep the edits, then land them as the second runner's work"
 else
   bad "C9: kept edits of the second runner land without a park" "parked while held=$PARKED_C9; log: $(grep -a 'ASK-811' "$LOG_C8" 2>/dev/null | tail -8)"
