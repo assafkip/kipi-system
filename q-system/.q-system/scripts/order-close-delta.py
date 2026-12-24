@@ -34,6 +34,7 @@ import json
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 ORDER_RE = re.compile(r"^\.prd-os/issues/([^/]+)\.md$")
 # The name ledger_fragments gives a receipt. receipt-carry-approval.sh holds the same pattern, and
@@ -102,6 +103,20 @@ def row_at(repo: str, head: str, path: str) -> dict:
     return row
 
 
+def is_finding(row: dict) -> bool:
+    """The writer's own rule, asked where the writer lives. No writer, no carry (PR 1742 review)."""
+    where = str(Path(__file__).resolve().parents[3] / "plugins/kipi-dsse/scripts")
+    sys.path.insert(0, where)
+    try:
+        import issue_findings
+        issue_findings._validate(row, "close")
+    except (ImportError, AttributeError, TypeError, ValueError):
+        return False
+    finally:
+        sys.path.remove(where)
+    return True
+
+
 def findings_added(repo: str, approved: str, head: str, status: str, path: str, order: str) -> bool:
     """Whether `path` is this order's findings file and the close only adds its rows."""
     if path != f".prd-os/findings/issue/{order}-findings.jsonl" or status not in ("A", "M"):
@@ -117,7 +132,7 @@ def findings_added(repo: str, approved: str, head: str, status: str, path: str, 
             row = json.loads(line)
         except ValueError:
             row = None
-        if not isinstance(row, dict) or row.get("issue_id") != order:
+        if not isinstance(row, dict) or row.get("issue_id") != order or not is_finding(row):
             raise No(f"{path} got a line that is no finding of {order}")
     return True
 

@@ -184,7 +184,9 @@ FINDINGS = ".prd-os/findings/issue/probe-1-findings.jsonl"
 
 
 def _finding_row(**changes):
-    row = {"id": "finding-1", "issue_id": "probe-1", "disposition": "accepted", "body": "x"}
+    row = {"id": "finding-1", "issue_id": "probe-1", "source": "claude-adversarial", "severity": "minor",
+           "disposition": "accepted", "body": "x", "affected_path": "README.md", "out_of_scope": False,
+           "created_at": "2026-12-24T12:23:24Z"}
     return json.dumps({**row, **changes}) + "\n"
 
 
@@ -237,6 +239,9 @@ FINDING_REFUSALS = {
         "changed a finding that was there"),
     "an added row has issue_id probe-2": (
         lambda p: p.write_text(p.read_text() + _finding_row(issue_id="probe-2")),
+        "got a line that is no finding of probe-1"),
+    "an added row is no finding the writer would take": (
+        lambda p: p.write_text(p.read_text() + '{"id": "finding-2", "issue_id": "probe-1", "body": "x"}\n'),
         "got a line that is no finding of probe-1"),
     "an added line is no JSON": (
         lambda p: p.write_text(p.read_text() + "import os\n"),

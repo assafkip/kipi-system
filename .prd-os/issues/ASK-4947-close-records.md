@@ -35,7 +35,7 @@ Readers: approval_carry_paths in pr-verdict-lib.sh, which the reviewer, the ladd
 Writers: issue_runner.py import-review and issue_findings.py write the findings file; order-close-delta.py writes nothing
 Callers: _approval_carry_step in pr-verdict-lib.sh
 Copies: receipt-carry-approval.sh holds the receipt-only rule and stays
-Deliberate break: Each of these must turn test_order_close_delta.py red: a push is no longer looked at commit by commit; a changed old row is taken; an added row of another order is taken; a deleted findings file is taken.
+Deliberate break: Each of these must turn test_order_close_delta.py red: a row the writer would refuse is taken; a push is no longer looked at commit by commit; a changed old row is taken; an added row of another order is taken; a deleted findings file is taken.
 Live check: python3 q-system/.q-system/scripts/order-close-delta.py "$HOME/projects/chief" 40702b5e8 264ade4c1 | grep 'order-close ASK-7244'
 
 ## Deliverables
