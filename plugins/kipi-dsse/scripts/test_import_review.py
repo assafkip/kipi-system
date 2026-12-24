@@ -607,6 +607,24 @@ def test_pr_review_agent_carry_without_an_approval_on_the_left_is_refused(tmp_pa
     assert not _state(repo).get("review_completions")
 
 
+def test_a_carried_approvals_second_seat_findings_reach_the_ledger(tmp_path):
+    repo = _s_repo(tmp_path)
+    head = _head(repo)
+    left = [_row("success", "APPROVE", _url(555))]
+    fx = _pr_review_agent_carry(repo, head[:8], left)
+    fx["statuses"][head].insert(0, _row(
+        "success", "APPROVE WITH NITS", _url(888), context="kipi/codex-approved"))
+    fx["comments"]["888"] = _comment(
+        "## Verdict: APPROVE WITH NITS\n\n```\nFINDINGS:\n"
+        "minor|the lock is gone|scripts/tool.py:9\n"
+        "END FINDINGS\n```\n")
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 0, r.stdout + r.stderr
+    imported = _state(repo)["review_completions"]["standard"]["imported"]
+    assert imported["comment_url"] == _url(555)
+    assert any(x["severity"] == "minor" for x in _ledger(repo)), _ledger(repo)
+
+
 def _second_seat(repo, second):
     return {"head": _head(repo),
             "comments": {"555": _comment(APPROVE_BODY), "777": _comment(second)},
