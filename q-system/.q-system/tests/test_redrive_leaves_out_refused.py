@@ -5,6 +5,7 @@ redrive, PR 1630), the gate refused it beside the live ASK-7920 each time, and t
 nothing while ASK-7570 waited. Both redrives, the exclusion list and the gate below are the shipped
 ones; only gh, the process table and the worker's fresh pick are stand-ins.
 """
+import importlib.util
 import json
 import re
 import subprocess
@@ -13,6 +14,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
+SCRIPTS = ROOT / "q-system/.q-system/scripts"
 DISPATCH = (ROOT / "kipi-dispatch.sh").read_text()
 SHA = "a" * 40
 FILES = {"ASK-7920": "linear-worker.sh", "ASK-7562": "q-system/.q-system/scripts/linear-worker.sh",
@@ -111,6 +113,29 @@ def test_the_refused_redrive_stays_owed_and_starts_when_the_repo_frees(tick):
     assert not (tick.dir / "pages").exists()
     assert "redrive" not in ((tick.dir / "att.json").read_text() if (tick.dir / "att.json").exists() else "")
     assert tick("")[0] == "ASK-7562"
+
+
+@pytest.mark.parametrize("name", ["ci-redrive", "review-redrive"])
+def test_the_selector_offers_the_next_candidate(name, tmp_path, monkeypatch, capsys):
+    """The two selectors called directly: with every candidate left out, neither offers one."""
+    for var, value in {"KIPI_ATTEMPTS": tmp_path / "att.json", "KIPI_LANES_DIR": tmp_path / "lanes", "KIPI_PS": "true",
+                       "KIPI_LANE_TICKETS": tmp_path / "tickets.json", "KIPI_NOTIFY": tmp_path / "none"}.items():
+        monkeypatch.setenv(var, str(value))
+    (tmp_path / "tickets.json").write_text("{}")
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), SCRIPTS / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    cands = [{"issue": t, "pr": n, "head_sha": SHA, "branch": f"sana/{t.lower()}", "action": "rework", "reason": "r",
+              "signature": "s", "failing_checks": ["validate"], "agent": "sana"}
+             for n, t in ((1630, "ASK-7562"), (1631, "ASK-7571"))]
+    pick = mod.cmd_redrive if name == "ci-redrive" else lambda c: mod.cmd_select(c, False)
+    monkeypatch.setenv("KIPI_PICK_EXCLUDE", "ASK-7920 ASK-7562")
+    assert pick(cands) == 0
+    out, err = capsys.readouterr()
+    assert "ASK-7571" in out and "ASK-7562" not in out
+    assert "ASK-7562 PR #1630 is left out of this pass" in err
+    monkeypatch.setenv("KIPI_PICK_EXCLUDE", "ASK-7562 ASK-7571")
+    assert pick(cands) == 1
 
 
 def test_a_branch_hold_does_not_reach_the_redrive(tick):
