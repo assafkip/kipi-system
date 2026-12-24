@@ -78,6 +78,21 @@ review-outcome-watch.err.log: COULD NOT READ, nothing judged: gh run list return
 - The separation sweep ran only at night, so a pull request could break it and merge green. PR 1542 fixes that.
 - A failed watcher exits 1 into a log, next to other failing jobs in one bundled ticket.
 
+## The same fault in other watchers
+
+Counted on 2026-12-23 over the 425 open tickets of the team, read-only. Listed here, not fixed in this change.
+
+| Producer | Names itself as consumer | Open | No priority | No Definition of Ready |
+|---|---|---|---|---|
+| `fleet-health-daily.py` | yes | 46 | 46 | 23 |
+| `linear-dor-drafter.py` (run failure) | yes | 1 | 1 | 0 |
+| `stall-sweep.py` | yes | 0 | 0 | 0 |
+
+- 3 of 15 producers name the script that files the ticket.
+- 23 tickets have all three faults, all from `fleet-health-daily.py`. By detector: `liveness-debt-expired` 15, `heartbeat-red` 2, `launchd-dark` 2, and one each for `launchd-failing`, `gates-red`, `useless-lines` and `launchd-never-installed`.
+- A related fault: 5 producers, all `chief-*`, name `linear-route-decide.py` as consumer. Its job was retired on 2026-12-22, so on this machine no schedule runs it.
+- PR 1548 turns ordinary alerts into log rows, which stops most new tickets of this kind. It keeps `fleet-health/gates-red/` as a named exception. Its gate was run on a merge of both changes: a red nightly answers "file", a failing launchd job answers "log".
+
 ## Fixes shipped
 
 - Surface fix: ASK-7886 is worked in this change. PR 1542 cleans the five files the sweep names.
