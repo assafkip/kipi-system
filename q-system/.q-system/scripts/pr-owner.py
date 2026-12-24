@@ -635,6 +635,14 @@ def approved_waits():
     return _AW
 
 
+def pr_holds_work(pr: dict) -> bool:
+    """The worker's release pass asks the same module (ASK-3866)."""
+    spec = importlib.util.spec_from_file_location("pr_open_work_for_pr_owner", SCRIPTS / "pr_open_work.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.holds_work(pr["path"], pr["number"], pr["base"], pr["head"])
+
+
 def ci_state(rollup) -> tuple[str, list]:
     """("green"|"running"|"red"|"none", names). Engine verdict slots are not CI.
 
@@ -1346,6 +1354,9 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
             return {"action": "rework", "ticket": ticket, "reason": why}
         return {"action": "close-requeue", "ticket": ticket, "reason": f"{why}; {ticket['id']} is open, on another branch"}
     tail = f"{ticket['id']} is {ticket['state_name'] or ticket['state_type']}" if ticket else "no ticket named in the branch or title"
+    if ticket and ticket["state_type"] == "completed" and pr_holds_work(pr):
+        return {"action": "wait", "ticket": ticket,
+                "reason": f"{why}; {tail}, and merging it would still change {pr['base']}, so it is not closed"}
     return {"action": "close-comment", "ticket": ticket, "reason": f"{why}; {tail}"}
 
 

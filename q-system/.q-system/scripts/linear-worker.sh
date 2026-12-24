@@ -3489,6 +3489,12 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
         # deliberate stop, so its PR still closes.
         if [ "$w_kind:$w_state" = "ticket-closed:completed" ]; then
           w_ap="$(approved_head_why "$w_pr" || approved_conflict_why "$w_pr")" && w_why="$w_ap"
+          # NOR IS ONE WITH WORK MAIN DOES NOT HAVE (ASK-4947). PR #1688 closed at 10:15 AM PT on
+          # 2026-12-24: its ticket read Done after a sibling PR merged, and its lane mark had a gap
+          # of one minute. A mark says who works on it, never whether the work is on main.
+          if [ -z "${w_ap:-}" ] && python3 "$SCRIPT_DIR/pr_open_work.py" work "$TARGET_REPO" "$w_pr" "$DEFAULT_BRANCH" </dev/null 2>>"$LOG"; then
+            w_why="$(printf 'work-left|its ticket is Done, and merging it would still change %s' "${DEFAULT_BRANCH:-the base}")"
+          fi
         fi
       elif [ "$WIP_PICKED" -ge 1 ]; then
         # ONE OFFER A PASS. wip_move_why reads GitHub about six times per PR, and the

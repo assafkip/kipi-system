@@ -22,6 +22,8 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "scripts"
 FIX = HERE / "fixtures" / "stall-sweep-prs"
@@ -278,3 +280,40 @@ def test_apply_files_records_then_closes_and_comments(tmp_path, monkeypatch):
     close = [a for a in argvs if a[:3] == ["gh", "pr", "close"]]
     assert close and "--delete-branch" not in close[0] and "ASK-7001" in close[0][-1]
     assert any("ASK-6627" == v.get("id") for v in sync.calls)
+
+
+@pytest.mark.parametrize("state, holds, closes", [
+    ("completed", True, False), ("completed", False, True), ("started", True, True), (None, True, False)])
+def test_a_done_tickets_pr_with_unmerged_work_is_kept(tmp_path, monkeypatch, state, holds, closes):
+    """The sweep asks the module the release pass asks (ASK-4947). None: Linear cannot be read."""
+    git = lambda *a: subprocess.run(["git", "-C", str(tmp_path / "r"), "-c", "user.name=t", "-c", "user.email=t@t",
+                                     *a], check=True, capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "init", "-q", "--bare", str(tmp_path / "o.git")], check=True)
+    subprocess.run(["git", "init", "-q", str(tmp_path / "r")], check=True)
+    git("remote", "add", "origin", str(tmp_path / "o.git"))
+    git("commit", "-q", "--allow-empty", "-m", "seed")
+    git("push", "-q", "origin", "HEAD:refs/heads/main")
+    if holds:
+        (tmp_path / "r/work").write_text("x")
+        git("add", "work")
+        git("commit", "-q", "-m", "work")
+    git("push", "-q", "origin", "HEAD:refs/pull/1073/head")
+    pr = dict(PR_1073, baseRefName="main", headRefOid=git("rev-parse", "HEAD"))
+
+    class Sync(FakeSync):
+        def graphql(self, query, variables):
+            if state is None:
+                raise RuntimeError("Linear is down")
+            out = super().graphql(query, variables)
+            if "issue" in out:
+                out["issue"]["state"] = {"type": state}
+            return out
+
+    argvs = []
+    run = lambda argv, **kw: argvs.append(argv) or subprocess.CompletedProcess(argv, 0, "", "")
+    before = {"assafkip/kipi-system#1073": entry(73)}
+    after, report, failed = sweep.apply_pr_lines(
+        Sync(), {"file": [], "clear": [], "close": [(pr, "idle")]}, before, NOW, run=run,
+        paths={"assafkip/kipi-system": str(tmp_path / "r")})
+    assert any(a[:3] == ["gh", "pr", "close"] for a in argvs) is closes, report
+    assert (after == {}) is closes and failed == [], report
