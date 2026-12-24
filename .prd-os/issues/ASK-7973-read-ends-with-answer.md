@@ -1,7 +1,7 @@
 ---
 id: ASK-7973-read-ends-with-answer
 title: A read of a change ends with an answer
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7973
 allowed_files:
@@ -50,4 +50,36 @@ Live check: grep -rhE --include='*.log' 'tests on GitHub: State: (green|running|
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] A read of a change ends with an answer
+- [x] A read of a change ends with an answer
+
+## Amendments
+
+### 2026-12-24T19:17:01Z
+Reason: a time limit is judged on GitHub's seconds: the second read of PR 1508 ended a second time without a verdict after timing one file eight times
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/review-ci-state.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/tests/test_review_ci_state.py', 'q-system/.q-system/hold-label-consumers.json', 'q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-review-late-verdict.sh.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_review_ci_state.py', 'bash q-system/.q-system/scripts/test/test-review-late-verdict.sh']
+- disallowed_files: []
+- run_step: grep -rhE --include='*.log' 'tests on GitHub: State: (green|running|red)' "$HOME/.local/state/kipi/risk-second-seat" | tail -3 | grep .
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/review-ci-state.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/tests/test_review_ci_state.py', 'q-system/.q-system/hold-label-consumers.json', 'q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-review-late-verdict.sh.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_review_ci_state.py', 'bash q-system/.q-system/scripts/test/test-review-late-verdict.sh']
+- disallowed_files: []
+- run_step: grep -rhE --include='*.log' 'tests on GitHub: State: (green|running|red)' "$HOME/.local/state/kipi/risk-second-seat" | tail -3 | grep .
+
+### 2026-12-24T20:30:57Z
+Reason: test_review_lean.py pins the reviewer's Claude line; this change adds a second one, so the test is part of it and is a required check
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/review-ci-state.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/tests/test_review_ci_state.py', 'q-system/.q-system/hold-label-consumers.json', 'q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-review-late-verdict.sh.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_review_ci_state.py', 'bash q-system/.q-system/scripts/test/test-review-late-verdict.sh']
+- disallowed_files: []
+- run_step: grep -rhE --include='*.log' 'tests on GitHub: State: (green|running|red)' "$HOME/.local/state/kipi/risk-second-seat" | tail -3 | grep .
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/review-ci-state.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/tests/test_review_ci_state.py', 'q-system/.q-system/tests/test_review_lean.py', 'q-system/.q-system/hold-label-consumers.json', 'q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-review-late-verdict.sh.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_review_ci_state.py', 'bash q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'python3 -m pytest -q q-system/.q-system/tests/test_review_lean.py']
+- disallowed_files: []
+- run_step: grep -rhE --include='*.log' 'tests on GitHub: State: (green|running|red)' "$HOME/.local/state/kipi/risk-second-seat" | tail -3 | grep .
