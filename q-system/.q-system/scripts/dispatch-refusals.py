@@ -69,7 +69,9 @@ DEFAULT_PATH = os.path.expanduser("~/.config/kipi/dispatch-refusals.tsv")
 DEFAULT_HOURS = 12.0
 DEFAULT_GAP_HOURS = 48.0
 # Checks that are a decision, not a fault. See the docstring.
-DELIBERATE = frozenset({"kill-switch"})
+# could-not-read is a read GitHub refused or never answered (ASK-7444). It ends by
+# itself and nothing in the repo is wrong, so it starts no clock and files nothing.
+DELIBERATE = frozenset({"kill-switch", "could-not-read"})
 
 EXIT_OK = 0
 EXIT_USAGE = 2
