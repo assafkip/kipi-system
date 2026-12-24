@@ -3,7 +3,7 @@
 **Date:** 2026-12-23
 **Trigger:** Founder, by voice, about 5:46 PM Pacific: "I want Sana to identify if we need to change the file or we need to do it differently, or do we just need to wait for the meta fix so we don't keep circling this."
 **Surface-fix commit:** 588ec645d (the commit door, PR 1541)
-**Structural-fix commit:** pending (the ticket door, this PR; the GitHub door, PR 1557 and ASK-7804)
+**Structural-fix commit:** pending (the ticket door, this PR; the GitHub door, 71fc19b75 (PR 1557) and ASK-7804)
 
 Problem-class: C21
 Whole fix: A test run is proven once, by GitHub, and every door reads that proof: the commit (PR 1541), the ticket runner (this PR), and GitHub's own pick, which takes a test only when a derived declaration says the change can reach it (ASK-7804).
@@ -91,7 +91,7 @@ The proof on a real ticket from start to close is an action item below. It canno
 
 - Surface fix: the commit and the push leave their tests to a required GitHub check (588ec645d, PR 1541).
 - Structural fix, ticket door (this PR): `issue_runner.py verify` starts the passes on GitHub and reads the answer from GitHub. The number of passes per size does not change.
-- Structural fix, GitHub door (not this PR): PR 1557 splits the run over four machines. ASK-7804 then replaces the text guess with one required declaration per test file, derived by a script.
+- Structural fix, GitHub door (not this PR): PR 1557 split the run over four machines (71fc19b75). ASK-7804 replaces the text guess with one required declaration per test file, derived by a script.
 
 ## Action items
 
@@ -99,7 +99,7 @@ The proof on a real ticket from start to close is an action item below. It canno
 - [ ] A long repeat on the Mac writes one line to `ticket-repeats.jsonl`, and class C21 reads it — owner: Sana (this lane) — code
 - [ ] One real ticket from start to close on the new path, minutes before and after — owner: Sana (this lane) — test
 - [ ] The road-08b and ASK-7854 readers go, after those tickets close — owner: Sana (this lane) — code
-- [ ] PR 1557 lands — owner: Sana (GitHub lane) — code
+- [x] PR 1557 landed (71fc19b75) — owner: Sana (GitHub lane) — code
 - [ ] One required, derived declaration per test file replaces the default-in set (ASK-7804) — owner: Sana (GitHub lane) — gate
 - [ ] The same workflow in chief and consulting, whose tickets repeat on the Mac until then — owner: Sana (this lane) — code
 

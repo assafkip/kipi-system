@@ -19,6 +19,8 @@ WHAT CANNOT PASS, and what refuses it (test_ticket_passes.py has one test for ea
   re-run until green         only attempt 1 counts, and a red check on a tree stands
   an own workflow file       the run's commit is on the default branch and its file is today's
   a branch or tag named main same rule: the commit is not in the default branch's history
+  a receipt that names its own branch or a smaller count   GitHub says which branch is the
+                             default, and the pull request's own size says how many passes
   a result typed in a file   nothing here reads one. ci_reverify.py asks GitHub again on the PR,
                              so a fake `gh` on the Mac does not reach a merge
 LIMIT. The ticket's own test code can print a false count. That is as true of a local run, and
@@ -93,6 +95,14 @@ def slug(root) -> str:
     if not m:
         raise NoAnswer("origin is not a GitHub repo")
     return m.group(1)
+
+
+def default_branch(repo: str) -> str:
+    """From GitHub, never from the clone or a receipt: whoever names the branch names the judge."""
+    name = _api(f"repos/{repo}").get("default_branch")
+    if not name:
+        raise NoAnswer("GitHub named no default branch")
+    return name
 
 
 def payload(checks: list[tuple[str, int | None]]) -> str:
@@ -170,7 +180,7 @@ def problems(facts: dict, want_title: str, n: int, branch: str) -> list[str]:
 def prove(root, checks: list[tuple[str, int | None]], n: int, dirty: list[str], wait_s: float = WAIT_S) -> dict:
     """`n` green passes of `checks` on HEAD's tree, read from GitHub. Raises when there are not."""
     repo = slug(root)
-    branch = _git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").removeprefix("origin/") or "main"
+    branch = default_branch(repo)
     listing = f"repos/{repo}/actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=100"
     # First, because a repo without the workflow gets today's behaviour and no new demand.
     earlier = _api(listing).get("workflow_runs") or []
@@ -189,7 +199,7 @@ def prove(root, checks: list[tuple[str, int | None]], n: int, dirty: list[str], 
 
     def record(run: dict) -> dict:
         return {"repo": repo, "run_id": run["id"], "url": run.get("html_url"), "commit": commit, "tree": tree,
-                "checks": text, "n": n, "branch": branch}
+                "checks": text, "n": n}
 
     waiting = None
     for run in [r for r in earlier if r.get("display_title") == want]:
@@ -225,17 +235,22 @@ def prove(root, checks: list[tuple[str, int | None]], n: int, dirty: list[str], 
         time.sleep(POLL_S)
 
 
-def recheck(root, rec: dict, required: list[str], repo: str) -> list[str]:
-    """ci_reverify's question: does GitHub, asked from GitHub, still say what the receipt says?"""
+def recheck(root, rec: dict, required: list[str], repo: str, floor: int) -> list[str]:
+    """ci_reverify's question: does GitHub, asked from GitHub, still say what the receipt says?
+
+    The receipt is the thing on trial, so it supplies no rule. `floor` (the passes this pull
+    request's size asks for) and the branch come from outside it (PR #1569 round 1)."""
     try:
         commands = [c["command"] for c in json.loads(rec["checks"])]
-        commit, tree, n, branch = rec["commit"], rec["tree"], int(rec["n"]), rec["branch"]
+        commit, tree, n = rec["commit"], rec["tree"], int(rec["n"])
         run_id = int(rec["run_id"])
     except (KeyError, TypeError, ValueError) as exc:
         return [f"the receipt's GitHub passes cannot be read ({type(exc).__name__})"]
     out = []
     if rec.get("repo") != repo:
         out.append(f"the passes ran in {rec.get('repo')}, not in {repo}")
+    if n < floor:
+        out.append(f"{n} passes, and this change asks for {floor}")
     if not commands or not set(commands) <= set(required):
         out.append("the passes ran checks the spec does not name")
     if _git(root, "rev-parse", f"{commit}^{{tree}}") != tree:
@@ -246,6 +261,7 @@ def recheck(root, rec: dict, required: list[str], repo: str) -> list[str]:
     if out:
         return out
     try:
+        branch = default_branch(repo)
         return problems(read_run(repo, run_id, branch), title(tree, digest(rec["checks"])), n, branch)
     except NoAnswer as exc:
         return [f"COULD NOT READ the passes ({exc}). Run this job again"]

@@ -40,9 +40,11 @@ class Hub:
     def api(self, path, *args, **_):
         def no(code):
             raise tp.NoAnswer(f"HTTP {code}")
-        rest = path.split("/", 3)[3]
         if self.mode == "down":
             no(503)
+        if path.count("/") == 2:
+            return {"default_branch": "main"}
+        rest = path.split("/", 3)[3]
         if rest.endswith("/dispatches"):
             i = dict(re.match(r"inputs\[(\w+)\]=(.*)", a, re.S).groups() for a in args if a.startswith("inputs["))
             assert "ref=refs/heads/main" in args
@@ -263,13 +265,17 @@ def test_the_pull_request_refuses_a_receipt_github_does_not_confirm(tmp_path, mo
     assert t.verify().returncode == 0
     rec, hub = base._state(t.repo)["verified_green"]["repeats"]["github"], t.hub
     monkeypatch.setattr(tp, "_api", hub.api)
-    ask = lambda **over: "; ".join(tp.recheck(t.repo, {**rec, **over}, [COUNTING], "o/r"))  # noqa: E731
+    ask = lambda **over: "; ".join(tp.recheck(t.repo, {**rec, **over}, [COUNTING], "o/r", 5))  # noqa: E731
     assert ask() == ""
     assert "not in o/r" in ask(repo="me/fork")
     assert "does not name" in ask(checks=tp.payload([("true", None)]))
     assert "not that commit's tree" in ask(tree="0" * 40)
     assert "cannot be read" in ask(run_id="typed")
     assert "passes are green" in ask(n=6)
+    assert "this change asks for 5" in ask(n=1)
+    hub.runs[0]["head_branch"] = "sana/x"
+    assert "not a run of .github/workflows/ticket-passes.yml on main" in ask(branch="sana/x")
+    hub.runs[0]["head_branch"] = "main"
     old = subprocess.run(["git", "commit-tree", "-m", "x", "HEAD^{tree}"], cwd=t.repo, capture_output=True, text=True)
     assert "not in this pull request" in ask(commit=old.stdout.strip())
     hub.mode = "down"
@@ -301,6 +307,12 @@ def test_a_closed_ticket_carries_its_passes_and_the_pull_request_reads_them(tmp_
     monkeypatch.setattr(tp, "_api", hub.api)
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     assert ci_reverify.reverify(repo, before) == 0, capsys.readouterr().err
+    monkeypatch.setattr(ci_reverify, "size_class", lambda root: {"class": "L"})
+    assert ci_reverify.reverify(repo, before) == 1
+    assert "2 passes, and this change asks for 5" in capsys.readouterr().err
+    monkeypatch.undo()
+    monkeypatch.setattr(tp, "_api", hub.api)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     hub.runs[0]["conclusion"] = "failure"
     assert ci_reverify.reverify(repo, before) == 1
     assert "its GitHub passes: it ended failure" in capsys.readouterr().err

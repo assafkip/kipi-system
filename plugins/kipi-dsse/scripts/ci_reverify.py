@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import issue_runner as ir  # noqa: E402
 import ledger_fragments  # noqa: E402
 import ticket_passes  # noqa: E402
-from check_budget import full_suite_checks  # noqa: E402
+from check_budget import depth, full_suite_checks, size_class  # noqa: E402
 
 # NO GRANDFATHERING (PR #1141 round 1, major). The first version held a spec generated before
 # contract 2 shipped (9c6f4e6e, 2026-09-20) to contract 1. But cmd_load sets verify_contract=2
@@ -163,7 +163,8 @@ def reverify(root: Path, base: str, now: datetime | None = None) -> int:
                     for row in rows:
                         if row["issue_id"] == issue_id and row.get("github_passes"):
                             bad = ticket_passes.recheck(root, row["github_passes"], list(fm.get("required_checks") or []),
-                                                        os.environ.get("GITHUB_REPOSITORY") or ticket_passes.slug(root))
+                                                        os.environ.get("GITHUB_REPOSITORY") or ticket_passes.slug(root),
+                                                        depth(size_class(root)["class"])["repeat_min"])
                             problems.extend(f"its GitHub passes: {b}" for b in bad)
                     if not refusals:
                         print(f"ci_reverify: {issue_id} contract 2 ok (spec generated "
