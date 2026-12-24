@@ -1816,7 +1816,7 @@ if [ "$SLOT_TAKEN" = "0" ]; then
     [ -n "$PNAME" ] && TURN_FILE="$(repair_turn_file "$PPATH")" || continue
     rm -f "$TURN_FILE" 2>/dev/null || continue
     TARGET_NAME="$PNAME"; TARGET_PATH="$PPATH"; SHARED_LANE=0
-    if printf '%s\n' "$LIVE_REPOS" | grep -qxF -- "$PPATH"; then SHARED_LANE=1; fi
+    if grep -qxF -- "$PPATH" <<<"$LIVE_REPOS"; then SHARED_LANE=1; fi
     say "repair turn: a refusal waits in $PNAME, so it goes first"
     break
   done <<TURNEOF
