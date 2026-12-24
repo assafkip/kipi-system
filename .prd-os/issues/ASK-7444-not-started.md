@@ -1,7 +1,7 @@
 ---
 id: ASK-7444-not-started
 title: A job GitHub never started is a check that has not run
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7444
 allowed_files:
