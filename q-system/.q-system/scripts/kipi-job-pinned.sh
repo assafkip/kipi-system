@@ -147,7 +147,7 @@ fi
 # a login shell runs the profile, and that puts Homebrew's gh first again. Not by CAP_LADDER_GH: with
 # that set, cap-ladder.py takes the gh for a test's stand-in and arms no PR (PR #1648 round 1).
 if [ -x "$TREE/q-system/.q-system/scripts/ghbin/gh" ] && [ "${2:-}" = "-lc" ] && [ $# -ge 3 ]; then
-  export CAP_LADDER_GH=gh KIPI_GHBIN="$TREE/q-system/.q-system/scripts/ghbin"
+  export KIPI_GHBIN="$TREE/q-system/.q-system/scripts/ghbin"
   set -- "$1" "$2" 'command -v gh >/dev/null 2>&1 && PATH="$KIPI_GHBIN:$PATH"; '"$3" "${@:4}"
 fi
 
