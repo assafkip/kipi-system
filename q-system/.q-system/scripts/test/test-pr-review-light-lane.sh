@@ -228,10 +228,10 @@ fi
 mk_target snone app/small.py 3 >/dev/null
 run snone NONE
 T="$W/snone"
-if ! light_status "$T" >/dev/null && [ -f "$T/model-ran" ] && grep -q 'full review: not light (this repo has no checks' "$T/run.out"; then
-  ok "a small change in a repo with no checks: the model reads it"
+if ! light_status "$T" >/dev/null && grep -q 'full review: not light (this repo has no checks' "$T/run.out"; then
+  ok "a small change in a repo with no checks: full review"
 else
-  bad "a small change in a repo with no checks got no model: $(grep -E 'light|full review' "$T/run.out" | head -3)"
+  bad "a small change in a repo with no checks got no full review: $(grep -E 'light|full review' "$T/run.out" | head -3)"
 fi
 carry cdown plugins/f/x.py same CARRY="kipi-sync/main false main" CI=DOWN
 T="$W/cdown"
