@@ -2,7 +2,7 @@
 # weekly-improve.sh -- the ONE registered trigger for the learning lane.
 #
 # Runs one step, logged with its exit code:
-#   1. weekly-improve.py           the weekly pass (friction + inbox -> founder Slack)
+#   1. weekly-improve.py           the weekly pass (friction + inbox -> this log)
 #
 # RETIRED 2026-10-30 (ASK-3402): draft-vs-sent.py (the producer) and
 # route-overrides-to-learn.py (the learner) were removed. Neither had a caller
