@@ -740,10 +740,10 @@
       "reason": "The worker's own time limit, handed to fleet-run.sh so a build ends before the worker does. It bounds one build, not a ticket.",
       "clears_on": "the build ends, or the worker's limit ends it"
     },
-    "linear-worker.sh:fresh": {
+    "linear-worker.sh:secs": {
       "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
+      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
+      "clears_on": "the operation completes, or its caller retries"
     },
     "merge-bypass-gate.py:_GH_BUDGET_S": {
       "holds": false,
@@ -890,7 +890,17 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
+    "pr-review-agent.sh:secs": {
+      "holds": false,
+      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
+      "clears_on": "the operation completes, or its caller retries"
+    },
     "pr-verdict-lib.sh:d_h": {
+      "holds": false,
+      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
+      "clears_on": "the operation completes, or its caller retries"
+    },
+    "pr-verdict-lib.sh:mb_h": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
@@ -1184,6 +1194,11 @@
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
+    },
+    "verify-codex-review-live.sh:INTERVAL": {
+      "holds": false,
+      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
+      "clears_on": "the operation completes, or its caller retries"
     },
     "verify-throttle.sh:held_s": {
       "holds": false,

@@ -628,8 +628,11 @@ def _clock_name(name: str) -> bool:
 # What cannot be read stays a clock, so an odd spelling asks for a row and never hides a limit.
 TIME_WORDS = frozenset("now today timestamp elapsed deadline mtime ctime ts epoch age ttl "
                        "hour day minute second night week weeks nights "
-                       "hours hrs days minutes mins seconds secs".split())
+                       "hours hrs days minutes mins seconds secs "
+                       "interval intervals period duration cooldown lifetime lifespan".split())
 COUNTS = frozenset({"len", "sum", "count", "index", "find", "rfind", "ord"})
+SHELL_PYTHON_RES = (re.compile(r"<<'(?P<tag>PY\w*)'[^\n]*\n(?P<code>.*?)\n(?P=tag)\n", re.S),
+                    re.compile(r"python3 -c '(?P<code>[^']*)'"))
 SH_NUMBER_RE = re.compile(r"(?:(?<=:-)|(?<![\w$.&>{-]))\d[\d_.]*(?![\d_.]*>)")
 
 
@@ -639,10 +642,13 @@ def _time_word(name: str) -> bool:
     return any(t in TIME_WORDS for t in low.split("_")) or low.endswith(CLOCK_SUFFIXES)
 
 
-def _time_value(node, argument=False) -> bool:
-    """True when this value is a time: a number, a timedelta, or something that uses the clock."""
+def _time_value(node, unit=False, argument=False) -> bool:
+    """True when this value is a time: a number, a timedelta, or something that uses the clock.
+
+    `unit`: the name it is bound to says a duration itself. Then a value taken out of a list
+    is a time too: `limit_s = float(sys.argv[6])` is a real limit that comes from the caller."""
     def any_of(nodes):
-        return any(_time_value(n, argument) for n in nodes if n is not None)
+        return any(_time_value(n, unit, argument) for n in nodes if n is not None)
     if isinstance(node, ast.Constant):
         if isinstance(node.value, str):      # "3600" is a time only as somebody's default
             return argument and bool(re.fullmatch(r"\s*\d[\d_.]*\s*", node.value)) \
@@ -655,9 +661,9 @@ def _time_value(node, argument=False) -> bool:
         return _time_word(node.id)
     if isinstance(node, ast.Attribute):
         return _time_word(node.attr) or any_of([node.value])
-    if isinstance(node, ast.Subscript):      # an index is a place, never a duration
+    if isinstance(node, ast.Subscript):      # the index is a place, never a duration
         key = node.slice
-        return (isinstance(key, ast.Constant) and isinstance(key.value, str) and _time_word(key.value)) \
+        return (unit and not isinstance(key, ast.Slice)) or (isinstance(key, ast.Constant) and isinstance(key.value, str) and _time_word(key.value)) \
             or (isinstance(node.value, (ast.Name, ast.Attribute)) and any_of([node.value]))
     if isinstance(node, ast.Call):
         called = getattr(node.func, "id", getattr(node.func, "attr", ""))
@@ -667,7 +673,7 @@ def _time_value(node, argument=False) -> bool:
             return True
         receiver = [node.func.value] if isinstance(node.func, ast.Attribute) else []
         return any_of(receiver) or any(
-            _time_value(a, True) for a in [*node.args, *(k.value for k in node.keywords)])
+            _time_value(a, unit, True) for a in [*node.args, *(k.value for k in node.keywords)])
     if isinstance(node, ast.BinOp):
         counted = any(isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", ""))
                       in COUNTS for n in (node.left, node.right))
@@ -748,8 +754,9 @@ def _shell_word(rhs: str) -> str:
     return rhs
 
 
-def _shell_time_value(rhs: str) -> bool:
-    if rhs[:1].isspace():                    # python in a heredoc: not read, so any digit counts
+def _shell_time_value(name: str, rhs: str) -> bool:
+    # `secs="$1"` is the limit of both watchdogs: the name says it, the value is the caller's.
+    if _time_word(name) or rhs[:1].isspace():       # a space after `=`: python nobody could parse
         return True
     value = re.sub(r"\$\{\w+:\d+(?::\d+)?\}", "", _shell_word(rhs))    # ${head:0:12} cuts a text
     if re.search(r"\bdate\b", value) or any(re.search("[1-9]", n) for n in SH_NUMBER_RE.findall(value)):
@@ -760,12 +767,16 @@ def _shell_time_value(rhs: str) -> bool:
 def clocks_in(text: str, python: bool = False) -> set:
     out = set()
     bindings = _python_values(text) if python else {}
+    for block in () if python else (b for rx in SHELL_PYTHON_RES for b in rx.finditer(text)):
+        above = text.count("\n", 0, block.start("code"))
+        bindings.update({(line + above, name): v
+                         for (line, name), v in _python_values(block.group("code")).items()})
 
     def is_time(name, at, rhs):
-        if not python:
-            return _shell_time_value(rhs)
         bound = bindings.get((text.count("\n", 0, at) + 1, name))
-        return bound is None or any(_time_value(v) for v in bound)
+        if bound is None:
+            return python or _shell_time_value(name, rhs)
+        return any(_time_value(v, _time_word(name)) for v in bound)
     for match in CLOCK_ASSIGN_RE.finditer(text):
         name, rhs = match.group(1), match.group(2)
         if "timedelta(" in rhs.replace(" ", "") or (
@@ -995,7 +1006,7 @@ REAL_LIMITS = {
            "MAX_GREEN_AGE_DAYS = 7",
            "DAILY_HUNG_S = 4 * 3600",
            "deadline = time.monotonic() + max(0, wait_seconds)",
-           "deadline = time.monotonic() + limits[0]",
+           "since = time.time() - limits[0]",
            'SETTLE_S = int(os.environ.get("KIPI_SETTLE_S", str(24 * 3600)))',
            'WAIT = int(os.environ.get("KIPI_WAIT", "90"))',
            "SEND_LOCK_WAIT_S = int(os.environ.get('CAP_LADDER_SEND_WAIT_S') or 90)",
@@ -1003,12 +1014,19 @@ REAL_LIMITS = {
            "BACKOFF = [60, 300, 900]",
            "wait = backoff(3)",
            "fresh = now - float(snap.get('at', 0)) < STALE_HOURS * 3600",
+           "limit_s = float(sys.argv[6])",
            "def f(hold=20): pass\nx = dict(\n    hold=20)"),
     "sh": ('PAGE_TTL="${KIPI_JOB_PIN_PAGE_TTL:-86400}"',
            'HOLD="${KIPI_HOLD:-3600}"',
            "MIN_AGE_S=$((MIN_AGE_H * 3600))",
            "GRACE=600; other=1",
            "limit_s = float(sys.argv[6])",
+           'run_bounded() {\n    local secs="$1"; shift',
+           'INTERVAL="$(plutil -extract StartInterval raw -o - "$PLIST" 2>/dev/null || echo 0)"',
+           "python3 - <<'PY'\nlimit_s = float(sys.argv[6])\nPY",
+           "python3 - <<'PY'\nhold = 20\nPY",
+           "python3 -c '\nhold = 20\nprint(hold)'",
+           'HOLD="$KEEP_SECONDS"   # ASK-7844',
            'BUILD_SECONDS="$TIMEOUT_SECONDS"   # ends before it (ASK-7844)'),
 }
 NO_LIMITS = {
@@ -1026,7 +1044,9 @@ NO_LIMITS = {
     "sh": ('before="$(tree_fingerprint "$TREE")"; after="$(x 2)" 2>/dev/null',
            'before="$(git rev-parse --short HEAD 2>/dev/null)" || exit 1',
            'BEFORE="$(python3 "$LEDGER" get "$ISSUE" count 0 2>/dev/null || echo "?")"',
-           'since="${head:0:12}"'),
+           'since="${head:0:12}"',
+           "python3 - <<'PY'\nfresh = [] if sys.argv[4] == \"1\" else [r for r in rows]\nPY",
+           "x=$(python3 -c 'import sys\nfresh = [] if sys.argv[4] == \"1\" else rows[0]\nprint(fresh)')"),
 }
 
 
