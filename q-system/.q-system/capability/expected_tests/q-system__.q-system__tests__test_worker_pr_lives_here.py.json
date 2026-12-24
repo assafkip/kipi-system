@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/tests/test_worker_pr_lives_here.py",
+ "runner": "python3",
+ "timeout_s": 300
+}
