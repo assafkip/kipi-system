@@ -555,9 +555,9 @@ def close_recovered_launchd(apply: bool, filer: str = "fleet-health-daily.py",
             continue
         try:
             tracked = _tracked_issue(ls, key, remote_keys, ledger)
-            # An ALLOWLIST of open types. CLOSED_STATE_TYPES misses Linear's
-            # `duplicate` type, and the first test leak moved ASK-3348 from
-            # Duplicate to Done (2026-12-15).
+            # An ALLOWLIST of open types, not CLOSED_STATE_TYPES. Duplicate is
+            # closed for the reopen path, but a recovery must never move an
+            # already-closed duplicate to Done (ASK-3348, 2026-12-15).
             if not tracked or tracked.get("state_type") not in OPEN_STATE_TYPES:
                 continue
             if now == "0" and not (ran_clean or _ran_clean)(label):
@@ -4021,7 +4021,7 @@ def issue_description(key: str, finding: dict, tail: str = "",
 # Linear WorkflowState.type values that mean the issue is off the board. Held
 # here rather than read off the injected linear module so the reopen decision is
 # this file's, testable without a Linear surface that must agree about it.
-CLOSED_STATE_TYPES = ("completed", "canceled")
+CLOSED_STATE_TYPES = ("completed", "canceled", "duplicate")
 
 
 # ONE TICKET PER SHARED CAUSE (ASK-7789 intake lane, 2026-12-21).
@@ -4112,8 +4112,116 @@ def bundle_members(description: str) -> list:
     return [s for s in (m.group(1).split(",") if m else []) if s]
 
 
+def _retire_state_id(ls, team_id: str) -> str:
+    """The state a superseded bundle closes into: Canceled, else Done."""
+    nodes = (((ls.graphql(ls.TEAM_STATES_QUERY, {"teamId": team_id}).get("team")
+               or {}).get("states") or {}).get("nodes") or [])
+    closed = [n for n in nodes if n.get("type") in ("canceled", "duplicate")]
+    if not closed:
+        return _done_state_id(ls, team_id)
+    rank = {"canceled": 0, "duplicate": 1}
+    closed.sort(key=lambda n: (rank.get((n.get("name") or "").lower(), 2),
+                               n.get("position") or 0))
+    return closed[0]["id"]
+
+
+def _retire_legacy_bundles(ls, findings: list, apply: bool, remote_keys: dict,
+                           ledger: dict, team_id: str, result: dict,
+                           open_keys=None, recovery_check=None) -> list:
+    """Close open cause-bundle tickets that per-job tickets now replace.
+
+    `bundle=False` is a migration, not just a rendering choice: before it, the
+    watchdog and the fleet scan filed the same `launchd-failing` / `launchd-dark`
+    findings as one bundle keyed by cause. Creating per-job tickets while that
+    bundle stays open leaves two open issues for one failure.
+
+    A member is covered only by an OPEN per-job ticket in `open_keys`, or by
+    positive recovery evidence from `recovery_check(member)`. Absence from the
+    current findings is not recovery: launchctl can return `unknown`, which
+    produces no finding. A member whose per-job write FAILED, whose per-job
+    ticket is closed, or whose status is unknown keeps the bundle open. With no
+    recovery callback, absence keeps it open too. Apply=False only reports the
+    retirement it would make.
+    """
+    detectors = sorted({f.get("detector") for f in findings if f.get("detector")})
+    if not detectors:
+        return []
+    prefixes = tuple(finding_key(d, BUNDLE_SUBJECT_PREFIX) for d in detectors)
+    candidate_keys = {k for k, t in remote_keys.items()
+                      if k.startswith(prefixes)
+                      and t.get("state_type") in OPEN_STATE_TYPES}
+    candidate_keys.update(k for k in ledger if k.startswith(prefixes))
+    landed = open_keys if open_keys is not None else set()
+    current = {f.get("subject"): f.get("key") for f in findings
+               if f.get("subject") and f.get("key")}
+
+    def recovered(member):
+        try:
+            return bool(recovery_check and recovery_check(member))
+        except Exception:  # noqa: BLE001 - unknown is not recovered
+            return False
+
+    retired = []
+    for key in sorted(candidate_keys):
+        try:
+            tracked = _tracked_issue(ls, key, remote_keys, ledger)
+        except Exception as exc:  # noqa: BLE001 - migration must not undo filings
+            print(f"  legacy bundle {key} lookup FAILED: {exc}", file=sys.stderr)
+            result["retire_errors"] = result.get("retire_errors", 0) + 1
+            continue
+        if not tracked or tracked.get("state_type") not in OPEN_STATE_TYPES:
+            continue
+        members = bundle_members(tracked.get("description"))
+        if not members:
+            continue
+        pending = [m for m in members
+                   if m in current and current[m] not in landed]
+        unproven = [m for m in members if m not in current and not recovered(m)]
+        identifier = tracked.get("identifier") or key
+        if pending or unproven:
+            reasons = []
+            if pending:
+                reasons.append("per-job filing did not land for "
+                               + ", ".join(sorted(pending)))
+            if unproven:
+                reasons.append("recovery is unproven for "
+                               + ", ".join(sorted(unproven)))
+            print(f"  legacy bundle {identifier} kept: " + "; ".join(reasons),
+                  file=sys.stderr)
+            continue
+        if not apply:
+            print(f"  would retire legacy bundle {identifier}: per-job tickets "
+                  "replace it")
+            result["retired"] = result.get("retired", 0) + 1
+            continue
+        state_id = _retire_state_id(ls, tracked.get("team_id") or team_id)
+        if not state_id:
+            continue
+        try:
+            ls.graphql(ls.COMMENT_CREATE, {"input": {
+                "issueId": tracked["linear_id"],
+                "body": (f"Retired by ASK-7895: the launchd watchdog now files "
+                         f"one ticket per job. This cause bundle duplicated the "
+                         f"per-job tickets for {', '.join('`' + m + '`' for m in members)}. "
+                         "Each job now has its own ticket and exit path."),
+            }})
+            data = ls.graphql(ls.ISSUE_UPDATE, {
+                "id": tracked["linear_id"], "input": {"stateId": state_id}})
+            if not (data.get("issueUpdate") or {}).get("success"):
+                raise RuntimeError(f"issueUpdate refused for {key}")
+        except Exception as exc:  # noqa: BLE001 - one bundle is not the run
+            print(f"  retiring legacy bundle {identifier} FAILED: {exc}",
+                  file=sys.stderr)
+            result["retire_errors"] = result.get("retire_errors", 0) + 1
+            continue
+        print(f"  retired legacy bundle {identifier} -> per-job tickets")
+        result["retired"] = result.get("retired", 0) + 1
+        retired.append(identifier)
+    return retired
+
+
 def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.py",
-                  linear=None) -> dict:
+                  linear=None, bundle: bool = True, recovery_check=None) -> dict:
     """Create a Linear issue per finding, deduped by kipi-key; UPDATE it if stale.
 
     Reuses linear-sync's graphql + remote guard so 'already exists' has exactly one
@@ -4138,12 +4246,21 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
     provable against an in-memory fake. A test that reached real Linear would
     leave permanent objects behind and could not be re-run.
 
+    `bundle=False` keeps every finding on its own per-subject key. The watchdog
+    passes it: one job's root cause is not another's, so each job gets its own
+    ticket and its own exit path (ASK-7895). The fleet-health scan keeps the
+    default True for its own causes, but LAUNCHD findings are held per-job in
+    BOTH filers: bundling them here would file a cause ticket at 08:15 that the
+    watchdog retires at 09:30, a permanent create/cancel on every multi-job
+    failure.
+
     `skipped_no_key` keeps its name: launchd-health-check.py's own return paths
     and `linear_report_line` read that exact key (ASK-181), and renaming it here
     would make an unreachable-Linear run print `unfiled=0` on the watchdog side.
     """
     result = {"created": 0, "existing": 0, "skipped_no_key": 0, "updated": 0,
-              "reopened": 0, "relisted": 0, "errors": 0}
+              "reopened": 0, "relisted": 0, "errors": 0, "by_key": {}, "retired": 0}
+    open_keys = set()
     if not findings:
         return result
     ls = linear
@@ -4165,6 +4282,7 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
         # exact lie the blind-detector branch exists to prevent (PR #11 fourth
         # review, finding 1).
         result["skipped_no_key"] = len(findings)
+        result["by_key"] = {f["key"]: "skipped_no_key" for f in findings}
         # ASK-204: the exception TYPE and nothing else. The message is arbitrary
         # remote text (a GraphQL error array echoes the request, and this fleet's
         # requests carry an Authorization header), and the destination is a Slack
@@ -4177,14 +4295,28 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
     ledger = ls.read_ledger()
     known = set(ledger) | set(remote_keys)
     # After the fetch: which tickets are open decides what may bundle (ASK-7789).
-    findings = bundle_findings(findings, frozenset(
-        k for k, t in remote_keys.items() if t.get("state_type") in OPEN_STATE_TYPES))
+    if bundle:
+        bundle_open_keys = frozenset(
+            k for k, t in remote_keys.items() if t.get("state_type") in OPEN_STATE_TYPES)
+        # launchd is per-job in BOTH filers (ASK-7895). If this 08:15 scan
+        # bundled it, the watchdog's 09:30 run would create the per-job tickets
+        # and retire the bundle the same morning: one permanent, undeletable
+        # create/cancel for every multi-job failure. Other detectors still
+        # bundle on their shared cause.
+        bundleable = [f for f in findings
+                      if f.get("detector") not in LAUNCHD_FINDING_IDS]
+        per_job = [f for f in findings
+                   if f.get("detector") in LAUNCHD_FINDING_IDS]
+        findings = bundle_findings(bundleable, bundle_open_keys) + per_job
 
     for f in findings:
         key = f["key"]
         try:
             if key not in known:
-                result[_create_one(ls, f, apply, team_id, project, filer)] += 1
+                bucket = _create_one(ls, f, apply, team_id, project, filer)
+                result[bucket] += 1
+                result["by_key"][key] = bucket
+                open_keys.add(key)
                 continue
             tracked = _tracked_issue(ls, key, remote_keys, ledger)
             if not tracked:
@@ -4203,11 +4335,33 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
                       file=sys.stderr)
                 _create_one(ls, f, apply, team_id, project, filer)
                 result["relisted"] += 1
+                result["by_key"][key] = "relisted"
+                open_keys.add(key)
                 continue
-            result[_refresh_one(ls, f, apply, tracked, team_id, filer, unmoved=key in remote_keys)] += 1
+            bucket = _refresh_one(ls, f, apply, tracked, team_id, filer,
+                                  unmoved=key in remote_keys)
+            result[bucket] += 1
+            result["by_key"][key] = bucket
+            # A bucket is not proof of an OPEN ticket. `existing`/`updated`
+            # can describe a closed issue when no reopen state exists, and a
+            # closed Duplicate used to land in `existing` while still closed.
+            # The migration retires the old bundle only on this open-key set.
+            if bucket == "reopened" or (
+                    bucket in ("existing", "updated")
+                    and tracked.get("state_type") in OPEN_STATE_TYPES):
+                open_keys.add(key)
         except Exception as exc:  # noqa: BLE001 - one finding's failure is not the run's
             print(f"  filing {key} FAILED: {exc}", file=sys.stderr)
             result["errors"] += 1
+            result["by_key"][key] = "errors"
+    if not bundle:
+        try:
+            _retire_legacy_bundles(ls, findings, apply, remote_keys, ledger,
+                                   team_id, result, open_keys=open_keys,
+                                   recovery_check=recovery_check)
+        except Exception as exc:  # noqa: BLE001 - migration must not undo filings
+            print(f"  legacy bundle migration FAILED: {exc}", file=sys.stderr)
+            result["retire_errors"] = result.get("retire_errors", 0) + 1
     return result
 
 
