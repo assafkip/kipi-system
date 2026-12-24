@@ -63,7 +63,7 @@ allowed_files:
   - q-system/.q-system/scripts/test/test-risk-seat-session.sh
 disallowed_files: []
 required_checks:
-  - python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py
+  - python3 -m pytest -q -n 4 q-system/.q-system/tests/test_fable_escalation.py
   - python3 -m pytest -q -x -n 4 q-system/.q-system/tests/test_cap_states.py
   - python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py
 required_reviews: []

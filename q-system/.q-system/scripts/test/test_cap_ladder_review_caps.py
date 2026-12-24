@@ -1865,8 +1865,14 @@ def case_approved_head_no_review() -> None:
 
 
 def main() -> int:
+    # `--part K/N` runs every Nth case from the Kth, so N runs side by side cover the
+    # whole list once. No argument runs all of them, which is what CI does.
+    part, parts = 1, 1
+    if sys.argv[1:]:
+        part, parts = (int(x) for x in sys.argv[sys.argv.index("--part") + 1].split("/"))
+        assert 1 <= part <= parts, sys.argv
     print("test_cap_ladder_review_caps.py")
-    for case in (case_title_mapping, case_last_round, case_title_precedence, case_upper_case_lane, case_approved_head,
+    cases = (case_title_mapping, case_last_round, case_title_precedence, case_upper_case_lane, case_approved_head,
                  case_delta_rung, case_owns_title, case_approved_waits_on_ci,
                  case_kept_line_is_read, case_seat_rounds, case_unread_head_before_any_rung,
                   case_no_rung_while_ci_runs, case_rung_is_per_branch_and_restarts_after_merge,
@@ -1884,9 +1890,12 @@ def main() -> int:
                   case_dispute_timeout_and_call_site, case_dispute_histories,
                   case_limit_shares_climbs_and_reviews, case_over_limit_dispute_dry_writes_nothing,
                   case_tries_used_takes_no_slot, case_tries_used_after_a_taken_slot, case_dead_ticket_order,
-                  case_approved_head_no_review):
+                  case_approved_head_no_review)
+    ran = cases[part - 1::parts]
+    for case in ran:
         case()
     print(f"\n{'FAIL' if T.FAILS else 'PASS'}: {len(T.FAILS)} failed")
+    print(f"cases: {len(ran)} of {len(cases)}")
     return 1 if T.FAILS else 0
 
 
