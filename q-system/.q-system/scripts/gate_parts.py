@@ -57,7 +57,8 @@ def load_gate():
 
 
 def read_seconds(root: Path) -> dict[str, float]:
-    """{} when the file is absent or unreadable: balance is lost, no test is."""
+    """{} when the file is absent or unreadable: the balance and the raised limits
+    (capability-gate.py limit_for) are lost, no test is."""
     try:
         raw = json.loads((root / SECONDS_FILE).read_text())["seconds"]
         return {p: float(s) for p, s in raw.items()}
