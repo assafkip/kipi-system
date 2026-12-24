@@ -282,3 +282,21 @@ def test_names_no_machine_path():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+
+
+def installed(job_text):
+    """Every package a job's `pip install` lines name."""
+    out = set()
+    for line in re.findall(r"pip install ([^&\n]+)", job_text):
+        out |= {w.strip("\"'") for w in line.split() if w != "-e"}
+    return out
+
+
+def test_the_red_night_prober_installs_what_the_checks_do():
+    """gates-red-filer.py re-runs a failed check per commit in report-red. A package only the
+    gates job has makes every probe red, so the wrong commit gets the blame (ASK-7886)."""
+    text = WORKFLOW.read_text()
+    checks, rest = text.split("\n  report-red:", 1)
+    prober = rest.split("\n  report-green:", 1)[0]
+    assert {"pytest", "lefthook==2.1.6", "uv", "plugins/kipi-core/kipi-mcp[dev]"} <= installed(checks)
+    assert installed(checks) == installed(prober)
