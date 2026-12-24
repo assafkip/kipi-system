@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -28,10 +29,13 @@ g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 
 FAILS: list[str] = []
+PASSED: list[str] = []
+BEGAN = time.perf_counter()
 
 
 def check(name, got, want):
     if got == want:
+        PASSED.append(name)
         print(f"  ok   {name}")
     else:
         print(f"  FAIL {name}: got {got!r}, want {want!r}")
@@ -319,3 +323,5 @@ if FAILS:
     print(f"FAIL: {len(FAILS)} check(s): " + "; ".join(FAILS))
     sys.exit(1)
 print("all spec-merge-gate checks passed")
+# CI's re-verify of a closed order reads this shape and refuses a test that prints no count.
+print(f"{len(PASSED)} passed in {time.perf_counter() - BEGAN:.2f}s")
