@@ -12,6 +12,7 @@ Run only this file:
 Mutation loop: point BACKGROUND_JOB_STOP_GATE_UNDER_TEST at a mutant copy of
 the hook and run this same file. Each decision point has one mutant.
 """
+import importlib.util
 import json
 import os
 import subprocess
@@ -138,6 +139,71 @@ def test_a_failed_task_is_finished_not_running(tmp_path):
 def test_a_stale_output_file_does_not_block_after_the_process_is_gone(tmp_path):
     p = run_hook(tmp_path, LIVE)
     assert p.returncode == 0, (p.returncode, p.stdout, p.stderr)
+
+
+def load_gate():
+    spec = importlib.util.spec_from_file_location("background_job_stop_gate", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def live_transcript(tmp_path):
+    rows = materialized(LIVE, tmp_path)
+    path = tmp_path / "transcript.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    return path
+
+
+def running_live_task_ids(module, tmp_path):
+    running = module.running_tasks(str(live_transcript(tmp_path)))
+    return [task_id for task_id, _task in running]
+
+
+@pytest.mark.parametrize("payload", [
+    b"x\n[exited with code 0]\n",
+    b"x\n\n[exited with code 137]\n",
+    b"x\n[killed]\n",
+    b"x" * 200_000 + b"\n[exited with code 0]\n",
+], ids=["exit-0", "blank-line-exit-137", "killed", "long-output"])
+def test_lsof_unknown_accepts_a_final_harness_end_mark(tmp_path, monkeypatch, payload):
+    module = load_gate()
+    monkeypatch.setattr(module, "_open_paths", lambda paths: None)
+    (tmp_path / "live.output").write_bytes(payload)
+    assert running_live_task_ids(module, tmp_path) == []
+
+
+def test_lsof_unknown_without_an_end_mark_stays_running(tmp_path, monkeypatch):
+    module = load_gate()
+    monkeypatch.setattr(module, "_open_paths", lambda paths: None)
+    (tmp_path / "live.output").write_bytes(b"x\nstill working\n")
+    assert running_live_task_ids(module, tmp_path) == ["task_live"]
+
+
+@pytest.mark.parametrize("payload", [
+    b"x\n[exited with code 0]\nmore\n",
+    b"x\nsaw [killed]\n",
+], ids=["mark-not-last", "mark-in-longer-last-line"])
+def test_lsof_unknown_ignores_an_end_mark_that_is_not_the_final_line(
+        tmp_path, monkeypatch, payload):
+    module = load_gate()
+    monkeypatch.setattr(module, "_open_paths", lambda paths: None)
+    (tmp_path / "live.output").write_bytes(payload)
+    assert running_live_task_ids(module, tmp_path) == ["task_live"]
+
+
+def test_lsof_open_wins_over_a_final_harness_end_mark(tmp_path, monkeypatch):
+    module = load_gate()
+    monkeypatch.setattr(
+        module, "_open_paths", lambda paths: {module._norm(p) for p in paths})
+    (tmp_path / "live.output").write_bytes(b"x\n[exited with code 0]\n")
+    assert running_live_task_ids(module, tmp_path) == ["task_live"]
+
+
+def test_lsof_unknown_with_a_missing_output_file_stays_running(tmp_path, monkeypatch):
+    module = load_gate()
+    monkeypatch.setattr(module, "_open_paths", lambda paths: None)
+    assert running_live_task_ids(module, tmp_path) == ["task_live"]
 
 
 def test_a_task_with_no_output_path_fails_closed(tmp_path):

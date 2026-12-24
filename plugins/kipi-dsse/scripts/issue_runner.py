@@ -3239,7 +3239,13 @@ def _approval(repo: str, pr: str, sha: str, depth: int = 0) -> dict:
         if (found["status"].get("creator") or {}).get("login") != (newest.get("creator") or {}).get("login"):
             raise ValueError(f"the approval on {sha[:12]} was carried by someone other than the "
                              "reviewer that gave it")
-        return {**found, "form": "carried approval", "carried_from": source}
+        seat_urls = list(found.get("carried_seat_urls") or [])
+        seat = next((st for st in statuses if st.get("context") == SECOND_SEAT_CONTEXT), None)
+        if (seat is not None and seat.get("state") == "success"
+                and _COMMENT_URL.search(seat.get("target_url") or "")):
+            seat_urls.append(seat["target_url"])
+        return {**found, "form": "carried approval", "carried_from": source,
+                "carried_seat_urls": seat_urls}
     if said.startswith(_SECOND_SEAT) and not newest.get("target_url"):
         held = next((st for st in ours[1:] if st.get("state") == "pending" and st.get("target_url")
                      and str(st.get("description")).startswith("risk hold")), None)
@@ -3460,8 +3466,11 @@ def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
         head, found = _read_pr_verdict(repo, pr, _git_head_sha(paths.repo_root))
         status, comment = found["status"], found["comment"]
         # Up to the newest approving comment: a second seat's findings are this import's too.
+        # A carried approval's second seat read the new head, so its comment is newer than the
+        # ones on the source head (review of PR 1538).
         upto = max(int(_COMMENT_URL.search(u).group(1))
-                   for u in (found["url"], found.get("second_seat_url")) if u)
+                   for u in (found["url"], found.get("second_seat_url"),
+                             *found.get("carried_seat_urls", [])) if u)
         rounds_seen = _reviewer_rounds(repo, pr, comment["user"]["login"], upto)
     except (RuntimeError, ValueError, KeyError, TypeError, IndexError) as exc:
         sys.stderr.write(f"refusing import: {exc}\n")

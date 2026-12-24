@@ -24,6 +24,7 @@ class Repo:
         self.origin = root / "origin.git"
         self.clone = root / "clone"
         self.env = os.environ.copy()
+        self.env.pop("DEFAULT_BRANCH", None)  # the worker exports it to the builds it starts
         self.env.update({
             "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_CONFIG_NOSYSTEM": "1",
@@ -528,3 +529,68 @@ def test_failed_temp_write_is_not_an_empty_rule(repo, tmp_path):
     assert r.returncode == 1
     assert "could not write a temp file" in r.stdout
     assert not (tree / "pics/old.png").exists()
+
+
+# --- an older worker tree takes main before its next build (ASK-7719) ---
+
+WORKER = {"DEFAULT_BRANCH": "main"}
+
+
+def _behind(repo, tree_text, subject="other work (ASK-2) (#9)"):
+    """A tree with its own commit, and a main that moved after it was cut."""
+    tree = repo.make_tree("tree", "sana/ask-1")
+    repo.write(tree, "feature.txt", tree_text)
+    repo.git(tree, "add", "-A")
+    repo.git(tree, "commit", "-qm", "feature")
+    repo.write(repo.clone, "hook.txt", "new hook\n")
+    repo.write(repo.clone, "feature.txt", "main\n")
+    repo.git(repo.clone, "add", "-A")
+    repo.git(repo.clone, "commit", "-qm", subject)
+    repo.git(repo.clone, "push", "-q", "origin", "HEAD:main")
+    repo.git(tree, "fetch", "-q", "origin")
+    return tree
+
+
+def _state(repo, tree):
+    reads = (("rev-parse", "HEAD"), ("status", "--porcelain"), ("diff", "HEAD"))
+    return [repo.git(tree, *a).stdout for a in reads] + [(tree / "feature.txt").read_text()]
+
+
+def test_a_kept_tree_takes_main_and_keeps_its_own_commit(repo):
+    tree = _behind(repo, "main\n")
+    own = repo.git(tree, "rev-parse", "HEAD").stdout.strip()
+    r = repo.lean(tree, WORKER)
+    assert r.returncode == 0 and "took main" in r.stdout, r.stdout + r.stderr
+    assert (tree / "hook.txt").read_text() == "new hook\n"
+    repo.git(tree, "merge-base", "--is-ancestor", own, "HEAD")
+    assert repo.git(tree, "status", "--porcelain").stdout == ""
+    assert repo.lean(tree, WORKER).stdout == "", "a second run has nothing to take"
+
+
+def test_a_conflict_leaves_the_tree_as_it_was(repo):
+    tree = _behind(repo, "mine\n")
+    before = _state(repo, tree)
+    r = repo.lean(tree, WORKER)
+    assert r.returncode == 0 and "did not take main" in r.stdout, r.stdout + r.stderr
+    assert _state(repo, tree) == before
+    assert not repo.git(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).stdout
+
+
+@pytest.mark.parametrize("why", ["edited", "staged", "untracked", "detached", "another caller", "merged before"])
+def test_a_tree_that_must_not_move_is_left_alone(repo, why):
+    tree = _behind(repo, "main\n", *(["the work (ASK-1) (#8)"] if why == "merged before" else []))
+    if why == "detached":
+        repo.git(tree, "checkout", "-q", "--detach")
+    elif why not in ("another caller", "merged before"):
+        repo.write(tree, "new.txt" if why == "untracked" else "README.md", "half done\n")
+        if why == "staged":
+            repo.git(tree, "add", "-A")
+    before = _state(repo, tree)
+    r = repo.lean(tree, None if why == "another caller" else WORKER)
+    assert r.returncode == 0 and r.stdout == "", r.stdout + r.stderr
+    assert _state(repo, tree) == before and not (tree / "hook.txt").exists()
+
+
+def test_the_worker_exports_the_branch_this_reads():
+    text = (SCRIPTS / "linear-worker.sh").read_text()
+    assert text.index("\nexport DEFAULT_BRANCH\n") < text.index('lean-tree.sh" "$TREE"')
