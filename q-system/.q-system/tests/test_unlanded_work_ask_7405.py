@@ -126,16 +126,26 @@ def test_merged_work_reopens_its_ticket_in_kipi_system_once(world, capsys):
     assert len(linear.writes) == 1 and rows(capsys)["rows"][0]["what"] == "waits"
 
 
-@pytest.mark.parametrize("subject, left", [
-    ("Carry it, a little different (ASK-9001) (#77)", 0),
-    ("Something else on that file (ASK-90012) (#78)", 1),        # a longer number is another ticket
+@pytest.mark.parametrize("subject, what", [
+    ("Carry it, a little different (ASK-9001) (#77)", "landed"),
+    ("Something else on that file (ASK-90012) (#78)", "rca"),        # a longer number is another ticket
 ])
-def test_a_corrected_carry_counts_as_landed(world, capsys, subject, left):
+def test_a_corrected_carry_counts_once_the_ticket_was_sent_with_the_work(world, capsys, monkeypatch, subject, what):
     """The project keeps its own bytes until the next sync, so bytes would say "lost" for good."""
-    commit(world.project, {SHARED: "better\n"}, "A better check (ASK-9001) (#12)")
+    linear = _sent_and_closed(world, capsys, "completed")
+    _later(monkeypatch, 10)
     commit(world.skeleton, {SHARED: "better, for every project\n"}, subject)
-    world.run(Linear(**{"ASK-9001": ticket(9001)}))
-    assert len(rows(capsys)["rows"]) == left
+    world.run(linear)
+    assert [r["what"] for r in rows(capsys)["rows"]] == [what]
+    assert len(released(world, capsys, linear, SHARED)[1]) == (what == "landed")
+
+
+def test_a_corrected_carry_that_names_the_commit_needs_no_ticket(world, capsys):
+    sha = commit(world.project, {SHARED: "better\n"}, "x (ASK-9001)")
+    commit(world.skeleton, {SHARED: "better, for every project\n"}, f"Carry {sha[:12]}")
+    world.run(Linear())
+    assert rows(capsys)["rows"] == []
+    assert released(world, capsys, Linear(), SHARED) == (0, [f"{sha}\t{SHARED}"])
 
 
 @pytest.mark.parametrize("state, project, what", [
@@ -187,14 +197,74 @@ def test_every_ticket_behind_a_file_has_its_row_not_only_the_newest(world, capsy
     _later(monkeypatch, 10)
     commit(world.skeleton, {SHARED: "one\nsecond\n"}, "carried (ASK-9002)")
     world.run(linear)
-    assert [r["ticket"] for r in rows(capsys)["rows"]] == ["ASK-9001"]              # still here
+    assert {r["ticket"]: r["what"] for r in rows(capsys)["rows"]} == {"ASK-9001": "waits", "ASK-9002": "landed"}
     commit(world.skeleton, {SHARED: "one\nsecond\nfirst, third\n"}, "carried (ASK-9001)")
     world.run(linear)
-    assert rows(capsys)["rows"] == []
+    assert {r["what"] for r in rows(capsys)["rows"]} == {"landed"}
     _later(monkeypatch, 20)
     again = commit(world.project, {SHARED: "one\nfirst\nsecond\nthird\nfourth\n"}, "Once more (ASK-9001)")
     world.run(linear)
-    assert [r["commits"] for r in rows(capsys)["rows"]] == [[again[:12]]]           # newer than its carry
+    assert [r["commits"] for r in rows(capsys)["rows"] if r["what"] != "landed"] == [[again[:12]]]     # never sent
+
+
+def test_work_made_while_the_ticket_was_open_outlives_the_first_carry(world, capsys, monkeypatch):
+    """PR 1703 round 2: the second commit was never in the ticket, and the carry of the first hid it."""
+    _later(monkeypatch, 0)
+    first = commit(world.project, {SHARED: "first\n"}, "first (ASK-9001)")
+    linear = Linear(**{"ASK-9001": ticket(9001)})
+    world.run(linear, "--apply")
+    _later(monkeypatch, 10)
+    second = commit(world.project, {SHARED: "first\nsecond, never carried\n"}, "second (ASK-9001)")
+    capsys.readouterr()
+    world.run(linear, "--apply")
+    assert [(r["what"], r["commits"]) for r in rows(capsys)["rows"]] == [("waits", [first[:12], second[:12]])]
+    _later(monkeypatch, 20)
+    commit(world.skeleton, {SHARED: "first carried, without second\n"}, "carry only first (ASK-9001)")
+    assert released(world, capsys, linear, SHARED) == (0, [])
+    linear.tickets["ASK-9001"]["state"] = {"type": "completed"}
+    monkeypatch.setattr(uw.time, "time", lambda: 2_000_000_030)
+    world.run(linear, "--apply")
+    assert [(r["what"], r["commits"]) for r in rows(capsys)["rows"]] == [("reopened", [second[:12]])]
+    linear.tickets["ASK-9001"]["state"] = {"type": "completed"}
+    assert released(world, capsys, linear, SHARED) == (0, [])           # that carry came before the ticket had it
+
+
+def test_work_of_the_same_second_as_a_carry_is_not_carried_by_it(world, capsys, monkeypatch):
+    _later(monkeypatch, 0)
+    commit(world.skeleton, {SHARED: "something else\n"}, "other work (ASK-9001)")
+    commit(world.project, {SHARED: "better\n"}, "x (ASK-9001)")
+    assert released(world, capsys, Linear(**{"ASK-9001": ticket(9001)}), SHARED) == (0, [])
+
+
+def test_a_change_kipi_system_holds_is_carried_whatever_its_ticket(world, capsys, monkeypatch):
+    """Git answers: the project's change is in a shipped version, next to other work, and later gone again."""
+    _later(monkeypatch, 0)
+    commit(world.skeleton, {SHARED: "a\nb\nc\nd\ne\n"}, "base")
+    commit(world.project, {SHARED: "a\nb\nc\nd\ne\n"}, "sync")
+    sha = commit(world.project, {SHARED: "a\nB better\nc\nd\ne\n"}, "x (ASK-9001)")
+    linear = Linear(**{"ASK-9001": ticket(9001)})
+    assert released(world, capsys, linear, SHARED) == (0, [])
+    _later(monkeypatch, 10)
+    commit(world.skeleton, {SHARED: "a\nB better\nc\nd\ne, more\n"}, "carried under another name (ASK-9555)")
+    commit(world.skeleton, {SHARED: "a\nB best\nc\nd\ne, more\n"}, "and changed again (ASK-9556)")
+    assert released(world, capsys, linear, SHARED) == (0, [f"{sha}\t{SHARED}"])
+
+
+def test_a_project_that_takes_a_change_back_is_not_carried_by_the_version_before_it(world, capsys, monkeypatch):
+    _later(monkeypatch, 0)
+    commit(world.skeleton, {SHARED: "a\nb\nc\nd\ne\n"}, "base")
+    _later(monkeypatch, 10)
+    commit(world.skeleton, {SHARED: "a\nBROKEN\nc\nd\nE\n"}, "a bad change (ASK-9555)")
+    commit(world.project, {SHARED: "a\nBROKEN\nc\nd\nE\n"}, "sync")
+    _later(monkeypatch, 20)
+    commit(world.project, {SHARED: "a\nb\nc\nd\nE\n"}, "take it back (ASK-9001)")
+    assert released(world, capsys, Linear(**{"ASK-9001": ticket(9001)}), SHARED) == (0, [])
+
+
+def test_a_mode_change_alone_is_not_taken_for_carried(world, capsys):
+    os.chmod(world.project / SHARED, 0o755)
+    commit(world.project, {}, "make it run (ASK-9001)")
+    assert released(world, capsys, Linear(**{"ASK-9001": ticket(9001)}), SHARED) == (0, [])
 
 
 def test_work_before_the_last_shipped_version_is_not_on_the_list(world, capsys):
@@ -343,19 +413,18 @@ def test_an_older_commit_nobody_judged_holds_the_file(world, capsys, tmp_path):
     assert released(world, capsys, linear, SHARED) == (0, [])
 
 
-def test_a_carried_file_is_released_though_its_bytes_differ(world, capsys):
-    """Off the report's list and still held would be a hold that nobody has."""
-    sha = commit(world.project, {SHARED: "better\n"}, "x (ASK-9001)")
-    commit(world.skeleton, {SHARED: "better, for every project\n"}, "carried (ASK-9001)")
-    assert released(world, capsys, Linear(), SHARED) == (0, [f"{sha}\t{SHARED}"])
-
-
-def test_a_file_carried_under_the_ticket_it_repeats_is_released(world, capsys):
-    sha = commit(world.project, {SHARED: "better\n"}, "x (ASK-9001)")
-    linear = Linear(**{"ASK-9001": ticket(9001, "duplicate", repeats="ASK-9000")})
-    assert released(world, capsys, linear, SHARED) == (0, [])
-    commit(world.skeleton, {SHARED: "better, for every project\n"}, "carried (ASK-9000)")
-    assert released(world, capsys, linear, SHARED) == (0, [f"{sha}\t{SHARED}"])
+def test_a_file_decided_under_the_ticket_it_repeats_is_released(world, capsys, tmp_path):
+    """PR 1703 round 2: the report said decided, and the sync held the file for ever."""
+    linear = _canceled_by_the_ladder(world, capsys, tmp_path, f"Not needed: {SHARED}")
+    linear.tickets["ASK-9000"] = linear.tickets.pop("ASK-9001")
+    linear.tickets["ASK-9001"] = ticket(9001, "duplicate", repeats="ASK-9000")
+    rca = tmp_path / "rca-cap-ask-9000-a.md"
+    rca.write_text(f"Not needed: {SHARED}")
+    linear.tickets["ASK-9000"].update(identifier="ASK-9000", comments={"nodes": [
+        {"id": "k", "body": f"**Canceled by cap-ladder.py** Reason: RCA {rca}."}]})
+    world.run(linear)
+    assert [(r["ticket"], r["what"]) for r in rows(capsys)["rows"]] == [("ASK-9000", "decided")]
+    assert len(released(world, capsys, linear, SHARED)[1]) == 1
 
 
 def test_nothing_is_released_when_linear_gives_no_answer(world, capsys, tmp_path):
@@ -405,19 +474,29 @@ def test_a_paused_project_is_named_and_left_alone(world, capsys, tmp_path):
     assert row["what"] == "paused" and linear.writes == []
 
 
-def test_a_duplicate_stands_for_the_ticket_it_repeats(world, capsys):
-    commit(world.project, {SHARED: "better\n", LESSON: "better\n"}, "x (ASK-9001)")
-    linear = Linear(**{"ASK-9001": ticket(9001, "duplicate", repeats="ASK-9000"),
-                       "ASK-9000": ticket(9000, "backlog", "kipi-system")})
-    world.run(linear)
+def test_a_duplicate_stands_for_the_ticket_it_repeats(world, capsys, monkeypatch):
+    """Each file by itself: PR 1703 round 2 reopened a finished ticket, because the second file's
+    work was newer than the first file's carry."""
+    _later(monkeypatch, 0)
+    commit(world.project, {SHARED: "better\n"}, "x (ASK-9001)")
+    linear = Linear(**{"ASK-9001": ticket(9001, "duplicate", repeats="ASK-9000"), "ASK-9000": ticket(9000)})
+    world.run(linear, "--apply")
     row, = rows(capsys)["rows"]
-    assert (row["ticket"], row["what"]) == ("ASK-9000", "waits")
-    commit(world.skeleton, {SHARED: "better\n\n"}, "carried (ASK-9000)")
-    world.run(linear)
-    assert rows(capsys)["rows"][0]["files"] == [LESSON]
-    commit(world.skeleton, {LESSON: "better\n\n"}, "carried (ASK-9000)")
-    world.run(linear)
-    assert rows(capsys)["rows"][0]["what"] == "landed"
+    assert (row["ticket"], row["what"]) == ("ASK-9000", "reopened")
+    _later(monkeypatch, 5)
+    commit(world.skeleton, {SHARED: "better, for all\n"}, "carried (ASK-9000)")
+    linear.tickets["ASK-9000"]["state"] = {"type": "completed"}
+    _later(monkeypatch, 10)
+    commit(world.project, {LESSON: "better\n"}, "y (ASK-9001)")
+    world.run(linear, "--apply")
+    row, = rows(capsys)["rows"]
+    assert (row["what"], row["files"]) == ("reopened", [LESSON])
+    _later(monkeypatch, 15)
+    commit(world.skeleton, {LESSON: "better, for all\n"}, "carried (ASK-9000)")
+    linear.tickets["ASK-9000"]["state"] = {"type": "completed"}
+    world.run(linear, "--apply")
+    assert [r["what"] for r in rows(capsys)["rows"]] == ["landed"] and len(linear.writes) == 2
+    assert len(released(world, capsys, linear, SHARED, LESSON)[1]) == 2
 
 
 def test_a_commit_without_a_ticket_is_told_once_on_the_class_ticket(world, capsys):

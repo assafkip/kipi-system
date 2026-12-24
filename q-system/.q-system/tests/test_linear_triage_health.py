@@ -648,6 +648,8 @@ def _stage_health_copy(tmp_path, fake_sync=FAKE_LINEAR_SYNC):
     shutil.copy(os.path.join(SCRIPTS, "linear-triage-health.py"),
                 tmp_path / "linear-triage-health.py")
     (tmp_path / "linear-sync.py").write_text(fake_sync)
+    # A clean answer: the job is red when this neighbour gives none (ASK-7405).
+    (tmp_path / "unlanded-work.py").write_text('import json\nprint(json.dumps({"rows": [], "unread": []}))\n')
     notify = tmp_path / "slack-notify.sh"
     notify.write_text(FAKE_NOTIFY)
     notify.chmod(0o755)
@@ -1656,7 +1658,7 @@ HUMAN_REPORT = [
     "  dormant (>=30d)      : 3",
     "  DoR tickets nothing can pick up: NOT MEASURED "
     "(router did not run or the registry was unreadable)",
-    "  shared-file work only in a project: NOT MEASURED",
+    "  shared-file work only in a project: 0 commit(s), 0 project(s) not read",
     "",
     "DORMANT (report only, writes nothing):",
     "  ASK-0         <N>d  work 0",

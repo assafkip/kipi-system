@@ -23,9 +23,14 @@ NO ROW ENDS WITH NOBODY. Each one names the script that moves it next:
            file, and linear-triage-health.py reports it red.
   paused   the project's registry row says "paused"; removing that field starts it.
 
-CARRIED means kipi-system's main has a commit on that same file that names the same ticket and is
-not older than the work. Bytes cannot say it: the carry may land a corrected version, and the
-project then holds its old one until the next sync.
+CARRIED is proven for each commit on each file, in one of three ways:
+  git      a version kipi-system shipped since then already holds the change (in_a_version)
+  named    a kipi-system commit on the file names the project's commit
+  ticket   a corrected carry: the ticket was sent with this very commit in it, and after that a
+           kipi-system commit on the file names the ticket (carried_by)
+The same ticket and a later date are no proof. Two reviews of PR 1703 found work that such a guess
+let the sync write over: a commit made while the ticket was open was never in its text, and the
+carry of the first commit then counted for both.
 
   unlanded-work.py [--json] [--apply] [--no-fetch]   report; --apply writes to Linear
   unlanded-work.py --show COMMIT                     the commit, from whichever project has it
@@ -47,6 +52,8 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -110,17 +117,68 @@ def projects(registry: str) -> list:
     return out
 
 
-def carried(skeleton: str, path: str, name: str, since: str) -> bool:
-    """`name` is the ticket, or the short commit when that names no ticket. `since` is when the work
-    was committed: an older commit of the same ticket cannot hold it."""
-    return bool(skeleton_bytes.git(
-        skeleton, "log", "-1", "--format=%H", f"--max-age={since}", "-E",
-        f"--grep={name}([^0-9]|$)" if TICKET.fullmatch(name) else f"--grep={name}",
+def _bytes(repo: str, spec: str):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}     # a hook's GIT_DIR would win
+    done = subprocess.run(["git", "-C", repo, "cat-file", "blob", spec], capture_output=True, timeout=60, env=env)
+    return done.stdout if done.returncode == 0 else None
+
+
+def in_a_version(skeleton: str, repo: str, path: str, commit: str, when: str) -> bool:
+    """Git's own merge answers: this commit's change, put on a version kipi-system shipped, changes
+    nothing there. The versions are the one in force when the work was made and every later one. An
+    older one does not count: a project that takes a change back would match what came before it."""
+    entries, ref = _sibling("checkout-follow").entries, skeleton_bytes.main_ref(skeleton)
+
+    def mode_and_bytes(where, at):
+        mode = (entries(where, at, [path]).get(path) or " ").split()
+        return (mode[0], _bytes(where, mode[1])) if mode else ("", None)
+
+    try:
+        before = mode_and_bytes(repo, commit + "^")
+    except RuntimeError:
+        before = ("", None)         # the repo's first commit
+    after = mode_and_bytes(repo, commit)
+    if after[1] is None or before[1] == after[1]:
+        return False                # a deletion, or a mode change alone: there is no text to look for
+    log = ("log", "--format=%H")
+    ships = skeleton_bytes.git(skeleton, *log, f"--max-age={when}", ref, "--", path).split() \
+        + skeleton_bytes.git(skeleton, *log, "-1", f"--min-age={when}", ref, "--", path).split()
+    with tempfile.TemporaryDirectory() as tmp:
+        names = [os.path.join(tmp, n) for n in ("ship", "before", "after")]
+        for name, data in zip(names[1:], (before[1] or b"", after[1])):
+            with open(name, "wb") as fh:
+                fh.write(data)
+        for ship in dict.fromkeys(ships):
+            mode, data = mode_and_bytes(skeleton, ship)
+            if data is None or (before[0] != after[0] and mode != after[0]):
+                continue
+            with open(names[0], "wb") as fh:
+                fh.write(data)
+            done = subprocess.run(["git", "merge-file", "-p", *names], capture_output=True, timeout=60)
+            if done.returncode == 0 and done.stdout == data:
+                return True
+    return False
+
+
+def carried(skeleton: str, repo: str, path: str, commit: str, when: str) -> bool:
+    """The two proofs that need no ticket."""
+    return bool(skeleton_bytes.git(skeleton, "log", "-1", "--format=%H", f"--grep={commit}",
+                                   skeleton_bytes.main_ref(skeleton), "--", path).strip()) \
+        or in_a_version(skeleton, repo, path, commit, when)
+
+
+def carried_by(skeleton: str, issue: dict, path: str, commit: str) -> bool:
+    """The third: the builder had this commit in the ticket, and a commit with the ticket's name came
+    after. Never the class ticket: many commits name it that carry nothing."""
+    told = re.search(re.escape(key_of(commit)) + r"@(\d+)", issue.get("description") or "")
+    name = issue.get("identifier") or ""
+    return bool(told and name != CLASS_TICKET and skeleton_bytes.git(
+        skeleton, "log", "-1", "--format=%H", f"--max-age={int(told[1]) + 1}", "-E", f"--grep={name}([^0-9]|$)",
         skeleton_bytes.main_ref(skeleton), "--", path).strip())
 
 
 def work_on(repo: str, ref: str, path: str, skeleton: str) -> list:
-    """(ticket, commit, time) of every commit on `path` whose work is not in kipi-system, oldest first.
+    """(ticket, commit, time) of every commit on `path` not proven carried, oldest first.
 
     ALL of them since the last version kipi-system shipped there, never only the newest: on
     2026-12-24 four tickets stood behind a newer one on the same file, and its carry would have
@@ -144,7 +202,7 @@ def work_on(repo: str, ref: str, path: str, skeleton: str) -> list:
         if len(sides) == 2 and follow.same_as_git(repo, *sides, {path: entry(commit)}):
             continue
         ticket = (TICKET.search(subject) or [""])[0]
-        if not carried(skeleton, path, ticket or commit[:12], when):
+        if not carried(skeleton, repo, path, commit[:12], when):
             out.append((ticket, commit[:12], int(when)))
     return out
 
@@ -159,17 +217,22 @@ def work_in(repo: str, skeleton: str, fetch: bool = True) -> list:
         if path.startswith(NOT_OURS):
             continue
         for ticket, commit, when in work_on(repo, ref, path, skeleton):
-            row = found.setdefault(ticket or commit, {"ticket": ticket, "when": {}, "files": []})
-            row["when"][commit] = when
-            if path not in row["files"]:
-                row["files"].append(path)
-    return [dict(row_of(r["ticket"], sorted(r["when"], key=r["when"].get), r["files"]),
-                 since=str(max(r["when"].values()))) for r in found.values()]
+            found.setdefault(ticket or commit, []).append((when, commit, path))
+    return [row_of(next(iter(TICKET.findall(key)), ""), [w[1:] for w in sorted(work, key=lambda w: w[0])])
+            for key, work in found.items()]
 
 
-def row_of(ticket: str, commits: list, files: list) -> dict:
-    """`commits` oldest first; `commit` is the newest, for the one-line reports."""
-    return {"commit": commits[-1], "commits": commits, "ticket": ticket, "files": files}
+def row_of(ticket: str, work: list) -> dict:
+    """`work` is (commit, path), oldest commit first; `commit` is the newest, for the one-line reports."""
+    commits = list(dict.fromkeys(c for c, _ in work))
+    return {"commit": commits[-1], "commits": commits, "ticket": ticket, "work": work,
+            "files": sorted({f for _, f in work})}
+
+
+def still_open(skeleton: str, issue: dict, row: dict) -> dict:
+    """The row without what the ticket's own carry brought, or {} when nothing is left."""
+    left = [w for w in row["work"] if not carried_by(skeleton, issue, w[1], w[0])]
+    return dict(row, **row_of(row["ticket"], left)) if left else {}
 
 
 def collect(registry: str, skeleton: str, fetch: bool = True) -> tuple:
@@ -199,7 +262,7 @@ def carry_text(row: dict, live_check: bool = False) -> str:
     files = "".join(f"  * `{f}`\n" for f in row["files"])
     show = "".join(f"  * `python3 q-system/.q-system/scripts/unlanded-work.py --show {c}`\n" for c in row["commits"])
     names = "names this ticket" if row["ticket"] else f"names `{row['commit']}`"
-    keys = "\n".join(f"<!-- {key_of(c)} -->" for c in row["commits"])
+    keys = "\n".join(f"<!-- {key_of(c)}@{int(time.time())} -->" for c in row["commits"])
     # The label comes off, or the worker would not take the ticket. The check it stood for stays.
     check = ("* **Also done only when:** the live check of the first build has its proof. It was still "
              "open when this ticket was closed; what to check is in the text below.\n") if live_check else ""
@@ -314,20 +377,24 @@ def original_of(issue: dict) -> str:
     return next((r["relatedIssue"]["identifier"] for r in issue["relations"]["nodes"] if r["type"] == "duplicate"), "")
 
 
+def ticket_of(sync, row: dict) -> dict:
+    """The ticket that stands for the row: its own, or the one that ticket repeats."""
+    issue = read_issue(sync, row, row["ticket"] or CLASS_TICKET)
+    original = original_of(issue)
+    return read_issue(sync, row, original) if original else issue
+
+
 def replaceable(repo: str, ref: str, path: str, skeleton: str, sync) -> str:
     """The last commit on `path` at ref when nothing in it would be lost, else ""."""
-    commits: dict = {}
-    for ticket, commit, when in work_on(repo, ref, path, skeleton):
+    tickets: dict = {}
+    for ticket, commit, _when in work_on(repo, ref, path, skeleton):
         if not ticket:
             return ""
-        commits.setdefault(ticket, []).append((commit, str(when)))
-    for ticket, work in commits.items():
-        row = row_of(ticket, [c for c, _ in work], [path])
-        issue = read_issue(sync, row, ticket)
-        original = original_of(issue)
-        if original and all(carried(skeleton, path, original, when) for _, when in work):
-            continue
-        if not ((issue.get("state") or {}).get("type") == "canceled" and sent(issue, row) and judged(issue, row)):
+        tickets.setdefault(ticket, []).append((commit, path))
+    for ticket, work in tickets.items():
+        issue = ticket_of(sync, row_of(ticket, work))
+        row = still_open(skeleton, issue, row_of(ticket, work))
+        if row and not ((issue.get("state") or {}).get("type") == "canceled" and sent(issue, row) and judged(issue, row)):
             return ""
     return skeleton_bytes.git(repo, "log", "-1", "--format=%H", ref, "--", path).strip()
 
@@ -338,18 +405,15 @@ def settle(row: dict, sync, route, skeleton: str, apply: bool) -> dict:
     if row.get("paused"):
         return dict(row, what="paused", why="its registry row says so")
 
-    def read(ticket):
-        return read_issue(sync, row, ticket)
-
-    issue = read(row["ticket"] or CLASS_TICKET)
-    original = original_of(issue)
-    if original:
-        left = [f for f in row["files"] if not carried(skeleton, f, original, row["since"])]
-        if not left:
-            return dict(row, ticket=original, what="landed", why="under the ticket this one repeats")
-        row, issue = dict(row, ticket=original, files=left), read(original)
+    issue = ticket_of(sync, row)
     if not issue:
         return dict(row, what="refused", why=f"Linear has no {row['ticket'] or CLASS_TICKET}")
+    if row["ticket"]:
+        row = dict(row, ticket=issue["identifier"])
+        left = still_open(skeleton, issue, row)
+        if not left:
+            return dict(row, what="landed", why="its ticket was sent with this work, and its carry is there")
+        row = left
     # Closed, the class ticket gives a commit without a ticket nobody. Then it goes the way of any
     # closed ticket, further down.
     if not row["ticket"] and (issue.get("state") or {}).get("type") in OPEN:
