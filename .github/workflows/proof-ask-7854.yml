@@ -1,0 +1,68 @@
+name: Proof ASK-7854 (20 passes, branch only, never merged)
+
+# The spec asks for 20 passes of the repaired tests. On the Mac the series kept
+# stopping at the 5 GB disk limit, so the passes run here, each on a clean
+# machine. Every test prints its own path at start and end: a pass counts only
+# when the log names all seven.
+on:
+  push:
+    branches: [sana/ask-7854-proof]
+
+permissions:
+  contents: read
+
+jobs:
+  pass:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      # 10 and not 20: the open PRs need machines too.
+      max-parallel: 10
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Configure git identity for the updater tests
+        run: |
+          git config --global user.name "kipi-ci"
+          git config --global user.email "ci@kipi.invalid"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install pytest git-filter-repo
+      - name: The repaired tests, one after the other
+        env:
+          CI: true
+          KIPI_TEST: "1"
+          N: ${{ matrix.n }}
+        run: |
+          set -euo pipefail
+          export QROOT="$GITHUB_WORKSPACE/q-system"
+          T=q-system/.q-system/scripts/test
+          one() {
+            local name="$1"; shift
+            echo "PASS $N START $name"
+            local t0=$SECONDS
+            "$@" > "$RUNNER_TEMP/out.txt" 2>&1 || { rc=$?; tail -60 "$RUNNER_TEMP/out.txt"; echo "PASS $N RED $name rc=$rc"; exit 1; }
+            echo "PASS $N GREEN $name $((SECONDS - t0))s"
+          }
+          python3 q-system/.q-system/scripts/pipefail-grep-lint.py --repo-root .
+          one q-system/.q-system/tests/test_pipefail_grep_lint.py python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_pipefail_grep_lint.py
+          for t in test-kipi-update-safety.sh test-worker-starts-review.sh test-findings-block-reader.sh test-worker-ready-cap.sh test-converge-removes-tree.sh test-worker-env-halt.sh; do
+            one "$T/$t" bash "$T/$t"
+          done
+          echo "PASS $N ALL GREEN on $GITHUB_SHA"
+      # A measurement, not a check: main went red once because this file ran past
+      # its 60 second limit (run 51446461253). Twenty timings say how often it is close.
+      - name: Time the slow installer test, case by case
+        if: always()
+        continue-on-error: true
+        env:
+          CI: true
+          KIPI_TEST: "1"
+        run: |
+          nproc
+          python3 -m pytest -q -p no:cacheprovider --durations=0 --durations-min=0.5 q-system/.q-system/tests/test_install_claude_hooks.py | tail -40
