@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""A shared checkout stays on main (ASK-7719).
+
+The first case is the command of 2026-12-23 9:41 PM PT: a cd into a worktree that was
+gone, then a git switch that ran in the shared checkout. Every repo here is a temp one.
+"""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+GATE = Path(__file__).resolve().parent / "merge-bypass-gate.py"
+spec = importlib.util.spec_from_file_location("merge_bypass_gate", GATE)
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+
+
+@pytest.fixture()
+def shared(tmp_path, monkeypatch):
+    """A shared checkout on main with a second branch, a linked worktree, and another repo."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "LC_ALL": "C"}
+
+    def git(where, *a):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", *a],
+                       cwd=where, env=env, check=True, capture_output=True)
+    for name in ("shared", "other"):
+        r = tmp_path / name
+        r.mkdir()
+        git(r, "init", "-q", "-b", "main")
+        (r / "file.txt").write_text("x")
+        git(r, "add", "-A")
+        git(r, "commit", "-q", "-m", "one")
+        git(r, "branch", "topic")
+    (tmp_path / "shared/sub").mkdir()
+    git(tmp_path / "shared", "worktree", "add", "-q", "-b", "lane", str(tmp_path / "lane"))
+    monkeypatch.setenv("KIPI_SHARED_CHECKOUTS", str(tmp_path / "shared"))
+    return tmp_path
+
+
+def _says(shared, command, cwd="shared"):
+    return gate.classify(command.replace("ROOT", str(shared)), str(shared / cwd))
+
+
+@pytest.mark.parametrize("command, cwd", [
+    ("cd ROOT/gone; git fetch -q origin main; git switch -c my-branch origin/main", "shared"),
+    ("git switch topic", "shared"),
+    ("git switch -c new", "shared/sub"),
+    ("git switch --detach main", "shared"),
+    ("git switch -", "shared"),
+    ("git checkout topic", "shared"),
+    ("git checkout -b new main", "shared"),
+    ("git checkout -qb new", "shared"),
+    ("cd ROOT/shared && git checkout topic", "other"),
+    ("git -C ROOT/shared switch topic", "lane"),
+    ("bash -c 'git switch topic'", "shared"),
+])
+def test_a_shared_checkout_is_not_taken_off_main(shared, command, cwd):
+    decision, reason = _says(shared, command, cwd)
+    assert decision == "deny" and reason.startswith(gate.SWITCH_SAYS), (decision, reason)
+
+
+@pytest.mark.parametrize("command, cwd", [
+    ("git switch main", "shared"),
+    ("git checkout main", "shared"),
+    ("git fetch origin && git merge --ff-only origin/main", "shared"),
+    ("git pull --ff-only", "shared"),
+    ("git checkout -- file.txt", "shared"),
+    ("git checkout file.txt", "shared"),
+    ("git checkout topic -- file.txt", "shared"),
+    ("git log --oneline -3", "shared"),
+    ("echo git switch topic", "shared"),
+    ("git switch topic", "other"),
+    ("git switch -c new", "lane"),
+    ("cd ROOT/lane && git switch -c new", "shared"),
+    ("git -C ROOT/lane switch -c new", "shared"),
+    ("git -C ROOT/gone switch -c new", "shared"),
+])
+def test_everything_else_stays_allowed(shared, command, cwd):
+    assert _says(shared, command, cwd) == ("allow", "")
+
+
+def test_the_hook_refuses_and_names_the_worktree_way(shared):
+    r = subprocess.run([sys.executable, str(GATE)], capture_output=True, text=True, input=json.dumps(
+        {"tool_name": "Bash", "tool_input": {"command": "git switch topic"}, "cwd": str(shared / "shared")}))
+    out = json.loads(r.stdout)["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny"
+    assert "git worktree add" in out["permissionDecisionReason"]
+    assert "gh pr merge" not in out["permissionDecisionReason"], "the remedy of another refusal"
+
+
+def test_the_three_checkouts_are_the_ones_guarded(monkeypatch):
+    monkeypatch.delenv("KIPI_SHARED_CHECKOUTS", raising=False)
+    assert {Path(p).name for p in gate._shared_checkouts()} == {"kipi-system", "chief", "consulting"}
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))

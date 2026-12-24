@@ -1028,6 +1028,70 @@ def _push_verdict(seg: list[str], cwd: str) -> str | None:
             "request, and both required checks live on the PR.")
 
 
+# The checkouts that jobs and every open session share. They stay on their main branch.
+SHARED_CHECKOUTS = ("~/projects/kipi-system", "~/projects/chief", "~/projects/consulting")
+SWITCH_SAYS = "this git command takes a shared checkout off its main branch"
+
+
+def _shared_checkouts() -> set[str]:
+    raw = os.environ.get("KIPI_SHARED_CHECKOUTS")
+    paths = raw.split(os.pathsep) if raw else SHARED_CHECKOUTS
+    return {str(Path(os.path.expanduser(p)).resolve()) for p in paths if p}
+
+
+def _switch_verdict(seg: list[str], cwd: str) -> str | None:
+    """`git switch` / `git checkout` that moves a SHARED checkout off main -> reason.
+
+    Scar, 2026-12-23 9:41 PM PT (ASK-7719): `cd <a worktree already gone>; git switch
+    -c x origin/main`. The cd failed, the shell stayed where it was, and that was
+    ~/projects/kipi-system: 42 seconds on an agent's branch under every job that reads
+    it. classify() keeps the old folder when a cd cannot be resolved, as the shell does.
+    A linked worktree has a top folder of its own, so it is never refused.
+    """
+    if _tool_position(seg, "git") != "plain":
+        return None
+    where, i = cwd, 1
+    while i < len(seg) and seg[i].startswith("-"):
+        if seg[i] == "-C" and i + 1 < len(seg):
+            # `git -C ""` stays in the current folder. An unknown folder is not judged.
+            where = _resolve_dir(seg[i + 1], where) if seg[i + 1] else where
+            if where is None:
+                return None
+        i += 2 if seg[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+    if i >= len(seg) or seg[i] not in ("switch", "checkout"):
+        return None
+    verb, args = seg[i], seg[i + 1:]
+    if any(a in ("-h", "--help") for a in args):
+        return None
+
+    def git(*a: str) -> str | None:
+        try:
+            r = subprocess.run(["git", "-C", _work_tree_of(where), *a],
+                               capture_output=True, text=True, timeout=3)
+        except Exception:  # noqa: BLE001
+            return None
+        return r.stdout.strip() if r.returncode == 0 else None
+
+    top = git("rev-parse", "--show-toplevel")
+    if top is None or str(Path(top).resolve()) not in _shared_checkouts():
+        return None
+    moves = any(re.match(r"-[a-zA-Z]*[bBcCdt]|--(create|force-create|detach|orphan|track)\b", a)
+                for a in args if a != "--")
+    if not moves:
+        names = [a for a in args if a == "-" or not a.startswith("-")]
+        if not names or names[0] in PROTECTED_BRANCHES:
+            return None         # `git checkout -- file`, or back to main
+        if verb == "checkout" and (len(names) > 1 or "--" in args or (
+                names[0] != "-" and git("rev-parse", "--verify", "-q", names[0] + "^{commit}") is None
+                and git("rev-parse", "--verify", "-q", f"origin/{names[0]}^{{commit}}") is None)):
+            return None         # files, not a branch
+    return (f"{SWITCH_SAYS}: {top}. Jobs and other sessions read that folder.\n"
+            "  Work in a worktree and name it to git, so a folder that is gone is an error:\n"
+            "    git worktree add -b <branch> <folder> origin/main\n"
+            "    git -C <folder> switch <branch>\n"
+            "  `git switch main` and a fast-forward of main stay allowed here.")
+
+
 def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
     """THE decision. One constructor, so the property has one place to be wrong.
 
@@ -1102,7 +1166,7 @@ def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
         reason = _merge_verdict(seg, cur_dir, note)
         if reason:
             return "deny", reason
-        reason = _push_verdict(seg, cur_dir)
+        reason = _push_verdict(seg, cur_dir) or _switch_verdict(seg, cur_dir)
         if reason:
             return "deny", reason
 
@@ -1212,7 +1276,8 @@ def main() -> int:
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
-        "permissionDecisionReason": f"merge-bypass-gate: {reason}\n{REMEDY}",
+        "permissionDecisionReason": "merge-bypass-gate: " + (
+            reason if reason.startswith(SWITCH_SAYS) else f"{reason}\n{REMEDY}"),
     }}))
     return 0
 
