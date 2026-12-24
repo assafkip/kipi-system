@@ -132,8 +132,9 @@ def verdict(pr: dict, files: list[tuple[str, str]], spec_ids: set[str], read_sta
     named = {s for s in spec_ids if names(pr.get("branch", ""), s) or names(pr.get("title", ""), s)}
     # A second order of a named ticket is this PR's own, so it is named too: `open` does not pass.
     own = {s for s in in_diff if ticket_of(s) and (ticket_of(s) in named or s in named)}
-    named = {s for s in named if s in in_diff or ticket_of(s) not in {ticket_of(o) for o in own}} | own
-    in_body = {s for s in spec_ids if names(pr.get("body", ""), s)} - named - set(in_diff)
+    covered = {s for s in spec_ids - set(in_diff) if ticket_of(s) in {ticket_of(o) for o in own}}
+    named = (named - covered) | own
+    in_body = {s for s in spec_ids if names(pr.get("body", ""), s)} - named - set(in_diff) - covered
 
     bad = []
     for sid in sorted(set(in_diff) | named | in_body):

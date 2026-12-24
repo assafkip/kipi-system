@@ -78,6 +78,9 @@ check("a PR of notes only needs no order of its own",
       g.verdict(tick, [("added", ".prd-os/reviews/ASK-7444/n.json")], {"ASK-7444"}, reader(shut)), "")
 check("a second order, closed here, merges while the first PR's order is still open",
       g.verdict(tick, CODE + [two], ids, reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})), "")
+check("... also when the body refers to the ticket, as PR #1644 does",
+      g.verdict({**tick, "body": "Refs ASK-7444"}, CODE + [two], ids,
+                reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})), "")
 for state in ("open", "in-progress"):
     check(f"a second order that reads {state} is refused",
           f"ASK-7444-janitor.md reads status: {state}" in
