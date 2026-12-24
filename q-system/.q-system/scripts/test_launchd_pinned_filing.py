@@ -105,6 +105,9 @@ def test_a_deliberately_paused_pinned_job_is_not_a_missing_install_alert(tmp_pat
     table.write_text(json.dumps({"pinned": [LABEL]}))
 
     saved = health.isolate_machine_inputs(tmp_path)
+    filer = _RecordingFiler()
+    saved_fleet = health._FLEET_HEALTH
+    health._FLEET_HEALTH = filer
     try:
         health.LAUNCH_AGENTS = agents
         health.PAUSED_LABEL_FILES = (ledger,)
@@ -114,12 +117,17 @@ def test_a_deliberately_paused_pinned_job_is_not_a_missing_install_alert(tmp_pat
             paused_problems,
             {LABEL: {"kind": "pinned_never_installed", "pinged_at": 0}},
             12 * 3600)
+        paused_outcome = health.file_linear_findings(
+            paused_problems, apply=False)
         ledger.write_text("")
         unpaused_problems = health.discover_problems()
     finally:
+        health._FLEET_HEALTH = saved_fleet
         for name, value in saved.items():
             setattr(health, name, value)
 
     assert paused_problems == [(LABEL, "paused", "paused on purpose")]
     assert due == []
+    assert paused_outcome["owed"] == 0
+    assert filer.calls == []
     assert unpaused_problems == [(LABEL, "pinned_never_installed", DETAIL)]
