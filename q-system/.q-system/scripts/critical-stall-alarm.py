@@ -60,7 +60,7 @@ STALL_MINUTES = 60
 CLOSED_STATE_TYPES = ("completed", "canceled", "duplicate")
 OPEN_EXCLUDE = list(CLOSED_STATE_TYPES)
 _STATE_FILTER = "state:{type:{nin:[" + ",".join(
-    f'"{s}"' for s in CLOSED_STATE_TYPES) + "]}"
+    f'"{s}"' for s in CLOSED_STATE_TYPES) + "]}}"
 
 Q = """query($n:[Float!],$a:String){issues(first:50,after:$a,filter:{
  team:{key:{eq:"ASK"}},number:{in:$n},__STATE_FILTER__}){

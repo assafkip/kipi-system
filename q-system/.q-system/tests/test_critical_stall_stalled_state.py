@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import pathlib
+import re
 import sys
 
 import pytest
@@ -74,6 +75,21 @@ def test_the_board_queries_filter_the_same_closed_states(name):
     for state_type in a2l.CLOSED_STATE_TYPES:
         assert f'"{state_type}"' in query
     assert "duplicate" in query
+
+
+@pytest.mark.parametrize("name", ["Q", "Q_TAIL"])
+def test_the_generated_board_queries_close_the_filter_before_arguments(name):
+    """ASK-7845: filter interpolation omitted a brace; transport stubs accepted it."""
+    csa = _load("csa_stalled_state", ALARM)
+    query = re.sub(r'"(?:\\.|[^"\\])*"', '""', getattr(csa, name))
+    stack = []
+    pairs = {"}": "{", ")": "(", "]": "["}
+    for char in query:
+        if char in "{([":
+            stack.append(char)
+        elif char in pairs:
+            assert stack and stack.pop() == pairs[char], query
+    assert stack == [], query
 
 
 def test_a_duplicate_ticket_gets_no_alert_escalation_or_fleet_handoff(
