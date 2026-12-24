@@ -228,7 +228,7 @@ with tempfile.TemporaryDirectory() as d:
     r = in_session("start", "ASK-63", "--agent", "z")
     before = json.load(open(Path(d) / "ASK-63.json"))["owner"]
     agent("ddd4", "python3 lane-mark.py touch ASK-63")
-    in_session("touch", "ASK-63")
+    in_session("touch", "ASK-63", "--agent", "z")
     check("a touch gives a mark with no owner its agent",
           (before, json.load(open(Path(d) / "ASK-63.json"))["owner"].get("agent")), ({}, "ddd4"))
     agent("eee5", "python3 lane-mark.py touch ASK-60")
@@ -237,6 +237,67 @@ with tempfile.TemporaryDirectory() as d:
           json.load(open(Path(d) / "ASK-60.json"))["owner"]["agent"], "aaa1")
     check("a start with no agent behind it says only the time limit ends it",
           (r.returncode, "WARNING" in r.stdout, live("ASK-63")), (0, True, True))
+
+    # 2026-12-23, PR 1590: a second agent's start replaced the first one's mark, its end
+    # ended it, and cap-ladder closed the PR while the first agent was still working.
+    print("== lane-mark: two agents on one ticket")
+
+    def by(name, op, issue, *args):
+        """The agent `name` runs one lane-mark command, found by its own transcript."""
+        f = SUBS / f"agent-{name}.jsonl"
+        with open(f, "a") as fh:
+            fh.write(row(f"python3 lane-mark.py {op} {issue} " + " ".join(args), datetime.now(UTC)))
+        if not (SUBS / f"agent-{name}.meta.json").exists():
+            (SUBS / f"agent-{name}.meta.json").write_text(json.dumps({"agentType": "sana"}))
+        time.sleep(0.01)
+        return in_session(op, issue, *args)
+
+    def holders(issue):
+        rec = json.load(open(Path(d) / f"{issue}.json"))
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return sorted((m.get("owner") or {}).get("agent") or m["agent"]
+                      for m in [rec, *rec.get("others", [])] if m["until"] > now)
+
+    # One label for both, as two Sana agents have.
+    by("one1", "start", "ASK-70", "--agent", "sana", "--pr", "1590")
+    r = by("two2", "start", "ASK-70", "--agent", "sana")
+    check("a second agent's start keeps the first one's mark, and says so",
+          (r.returncode, holders("ASK-70"), "ALSO HELD" in r.stdout), (0, ["one1", "two2"], True))
+    began = datetime.now(UTC) - timedelta(hours=1)
+    r = by("two2", "end", "ASK-70")
+    check("the second agent's end ends its own mark only",
+          (r.returncode, holders("ASK-70"), live("ASK-70"), in_state("ASK-70")), (0, ["one1"], True, True))
+    check("the first agent's PR is still on the mark", json.load(open(Path(d) / "ASK-70.json"))["pr"], "1590")
+    check("the lane is not over while one agent holds it", ls.lane_ended("ASK-70", began), "")
+    r = by("thr3", "end", "ASK-70", "--agent", "sana")
+    check("an agent with no mark cannot end another's, the shared name included",
+          (r.returncode, holders("ASK-70")), (1, ["one1"]))
+    r = by("thr3", "touch", "ASK-70", "--agent", "sana")
+    check("nor push its time out", (r.returncode, holders("ASK-70")), (1, ["one1"]))
+    by("one1", "start", "ASK-73", "--agent", "sana")
+    r = in_session("end", "ASK-73", "--agent", "sana")   # no transcript holds this call
+    check("an agent that cannot be named ends no named agent's mark",
+          (r.returncode, holders("ASK-73")), (1, ["one1"]))
+    by("one1", "start", "ASK-70", "--agent", "sana")
+    check("a second start by the same agent renews its one mark", holders("ASK-70"), ["one1"])
+    r = by("one1", "end", "ASK-70")
+    check("the last agent's end frees the ticket", (r.returncode, live("ASK-70"), in_state("ASK-70")), (0, False, False))
+    check("and the worker reads the lane as ended", "ended at" in ls.lane_ended("ASK-70", began), True)
+
+    by("one1", "start", "ASK-71", "--agent", "sana")
+    by("two2", "start", "ASK-71", "--agent", "sana")
+    (SUBS / "agent-two2.meta.json").write_text(json.dumps({"agentType": "sana", "finished": True}))
+    check("the second agent hands back with no end: the first still holds",
+          (live("ASK-71"), in_state("ASK-71")), (True, True))
+    (SUBS / "agent-one1.meta.json").write_text(json.dumps({"agentType": "sana", "finished": True}))
+    check("both handed back: the ticket is free", (live("ASK-71"), in_state("ASK-71")), (False, False))
+
+    mark("start", "ASK-72", "--agent", "old-lane")   # a mark from before the agent was recorded
+    r = by("fou4", "end", "ASK-72")
+    check("a mark with no agent on record is ended by its name, not by who comes first",
+          (r.returncode, live("ASK-72")), (1, True))
+    r = by("fou4", "end", "ASK-72", "--agent", "old-lane")
+    check("... and its name does end it", (r.returncode, live("ASK-72")), (0, False))
 
 print()
 if FAILS:

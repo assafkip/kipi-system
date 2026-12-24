@@ -63,8 +63,8 @@ def pid_started(pid) -> str:
     return " ".join(out.stdout.split())
 
 
-def _starts(path: str, issue: str, at: datetime) -> datetime | None:
-    """When this transcript's agent ran `lane-mark.py start|touch <issue>` last before `at`, or None."""
+def _starts(path: str, issue: str, at: datetime, op: str) -> datetime | None:
+    """When this transcript's agent ran `lane-mark.py <op> <issue>` last before `at`, or None."""
     best = None
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -81,12 +81,12 @@ def _starts(path: str, issue: str, at: datetime) -> datetime | None:
             for block in (row.get("message") or {}).get("content") or []:
                 cmd = str((block.get("input") or {}).get("command") or "") if isinstance(block, dict) else ""
                 # Both doors: the script itself, and `kipi lane start`, which calls it.
-                if re.search(r"(?:lane-mark(?:\.py)?|kipi\W+lane)\W+(?:start|touch)\s+" + re.escape(issue) + r"\b", cmd):
+                if re.search(r"(?:lane-mark(?:\.py)?|kipi\W+lane)\W+" + re.escape(op) + r"\s+" + re.escape(issue) + r"\b", cmd):
                     best = max(best or when, when)
     return best
 
 
-def find(issue: str, at: datetime, session: str = "", pid="") -> dict:
+def find(issue: str, at: datetime, session: str = "", pid="", op: str = "start") -> dict:
     """The agent that marked `issue` at `at`: {"session", "agent", "transcript", ...}, or {}.
 
     An agent's Bash call is in its transcript before the command runs (measured 2026-12-23), so
@@ -102,7 +102,7 @@ def find(issue: str, at: datetime, session: str = "", pid="") -> dict:
         try:
             if _mtime(path) < at - timedelta(seconds=LOOKBACK_S):
                 continue
-            when = _starts(path, issue, at)
+            when = _starts(path, issue, at, op)
         except OSError:
             continue
         if when and (best is None or when > best):
@@ -142,6 +142,13 @@ def _notice(parent: str, agent: str):
             if when and m and m.group(1) in OVER_STATUSES:
                 last = (m.group(1), when)
     return last
+
+
+def marks(record) -> list:
+    """Every mark in one ticket's file, a live one first. Two agents can hold one ticket."""
+    if not isinstance(record, dict):
+        return []
+    return [record] + [m for m in record.get("others") or [] if isinstance(m, dict)]
 
 
 def over(record: dict, now: datetime | None = None):

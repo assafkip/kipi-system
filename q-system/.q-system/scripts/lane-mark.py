@@ -21,6 +21,12 @@ Code agent that ran `start`, found by lane_owner.py. Once that agent has handed 
 stopped, or its session is gone, every reader treats the mark as over at once (ASK-3962:
 PR 1551 was held 4.5h for an agent that had left). A mark with no owner on record still
 expires by itself at "until".
+
+TWO AGENTS ON ONE TICKET (ASK-3962). 2026-12-23: a second agent's `start` replaced the
+first one's mark, its `end` ended it, and cap-ladder closed PR 1590 under the first agent.
+So a mark is one agent's: `start` keeps every other live mark in "others", and `end` and
+`touch` act on the caller's own mark only. A caller that cannot be matched to a live mark
+is refused (exit 1) and told who holds it.
 `end` sets "until" to now and keeps the file, which is the record that the lane
 ran.
 
@@ -82,6 +88,11 @@ def parse_stamp(s):
         return None
 
 
+def is_live(mark: dict, now: datetime) -> bool:
+    until = parse_stamp(mark.get("until"))
+    return bool(until and until > now and not mark.get("ended") and not owner_module().over(mark, now))
+
+
 def live_lanes(now: datetime) -> list:
     """(issue, pr, worktree) for every unexpired, unended marker, issue-sorted.
 
@@ -99,10 +110,9 @@ def live_lanes(now: datetime) -> list:
                 m = json.load(fh)
         except (OSError, ValueError):
             continue
-        if not isinstance(m, dict) or m.get("ended"):
-            continue
-        until = parse_stamp(m.get("until"))
-        if not until or until <= now or owner_module().over(m, now):
+        # One line a ticket: lane-watchdog.py keys its clocks by the ticket.
+        m = next((x for x in owner_module().marks(m) if is_live(x, now)), None)
+        if m is None:
             continue
         issue = str(m.get("issue") or "").strip()
         if not ID_RX.match(issue):
@@ -161,12 +171,67 @@ def owner_module():
     return _OWNER
 
 
-def owner_of(issue: str, at: datetime) -> dict:
+def owner_of(issue: str, at: datetime, op: str = "start") -> dict:
     """The Claude Code agent running this command, or {} outside one (a script, a terminal)."""
     session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     if not session:
         return {}
-    return owner_module().find(issue, at, session, os.environ.get("CLAUDE_PID", ""))
+    return owner_module().find(issue, at, session, os.environ.get("CLAUDE_PID", ""), op)
+
+
+def is_mine(mark: dict, me: dict, label: str) -> bool:
+    """Did this caller make this mark? Two agents often share a label, so it decides last."""
+    made = mark.get("owner") or {}
+    if made and me:
+        return (made.get("session"), made.get("agent")) == (me.get("session"), me.get("agent"))
+    if made and os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        return False   # an agent we could not name never gets a named agent's mark
+    return bool(label) and label == mark.get("agent")
+
+
+def pick(marks: list, me: dict, label: str, now: datetime):
+    """(the mark this caller may change, "") or (None, who holds the ticket)."""
+    mine = [m for m in marks if is_mine(m, me, label)]
+    live = [m for m in marks if is_live(m, now)]
+    for m in mine:
+        if m in live:
+            return m, ""
+    if not live:
+        return (mine or marks)[0], ""   # nothing is held, so nobody can lose a mark
+    in_session = bool(os.environ.get("CLAUDE_CODE_SESSION_ID"))
+    if len(live) == 1 and not live[0].get("owner") and not label and not in_session:
+        return live[0], ""              # a terminal or a script, one mark, no name on either
+    return None, ", ".join(f"{m.get('agent')} until {m.get('until')}" for m in live)
+
+
+def not_yours(op: str, issue: str, held: str) -> int:
+    print(f"lane-mark: {op} refused: {issue} is held by {held}, and none of those marks is yours. "
+          "If one is, run this as its own command with the --agent name it was started with. A mark "
+          "ends by itself when its agent hands back or stops", file=sys.stderr)
+    return 1
+
+
+def read_file(path: str) -> dict:
+    try:
+        with open(path) as fh:
+            cur = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return cur if isinstance(cur, dict) else {}
+
+
+def write_mark(path: str, mark: dict, others: list) -> None:
+    """The one shape on disk: a live mark on top, so a reader that knows one mark is right too."""
+    now = datetime.now(timezone.utc)
+    every = [{k: v for k, v in m.items() if k != "others"} for m in [mark, *others]]
+    every.sort(key=lambda m: not is_live(m, now))
+    top, rest = every[0], every[1:]
+    if rest:
+        top["others"] = rest
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(top, fh, indent=1)
+    os.replace(tmp, path)
 
 
 def load_consumer_module():
@@ -190,8 +255,10 @@ def hold(a, path: str, cur: dict, now: datetime) -> int:
     if not cur:
         print(f"lane-mark: no lane marker for {a.issue} to hold; run start first", file=sys.stderr)
         return 1
-    until0 = parse_stamp(cur.get("until"))
-    if cur.get("ended") or not until0 or until0 <= now:
+    me = owner_of(a.issue, now, "hold")
+    # A hold is a note and ends nothing, so an unmatched caller writes it on the top mark.
+    every = owner_module().marks(cur)
+    if not is_live(pick(every, me, a.agent, now)[0] or every[0], now):
         print(f"lane-mark: {a.issue} has ended or expired; start it again before a hold", file=sys.stderr)
         return 1
     try:
@@ -216,22 +283,16 @@ def hold(a, path: str, cur: dict, now: datetime) -> int:
     with open(lock_path(), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            try:
-                fresh = json.load(open(path))
-            except (OSError, ValueError):
-                fresh = {}
-            until = parse_stamp(fresh.get("until"))
-            if not fresh or fresh.get("ended") or not until or until <= now:
+            every = owner_module().marks(read_file(path))
+            mark = pick(every, me, a.agent, now)[0] or every[0]
+            if not is_live(mark, now):
                 print(f"lane-mark: hold on {a.on} refused: the {a.issue} marker ended, expired or vanished "
                       f"while the consumer was checked", file=sys.stderr)
                 return 1
-            holds = [h for h in fresh.get("holds") or [] if isinstance(h, dict) and h.get("on") != a.on]
+            holds = [h for h in mark.get("holds") or [] if isinstance(h, dict) and h.get("on") != a.on]
             holds.append({"on": a.on, "consumer": text, "at": stamp(now)})
-            fresh["holds"] = holds
-            tmp = path + ".tmp"
-            with open(tmp, "w") as fh:
-                json.dump(fresh, fh, indent=1)
-            os.replace(tmp, path)
+            mark["holds"] = holds
+            write_mark(path, mark, [m for m in every if m is not mark])
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
     # No write_state: hold changes no liveness field, so lanes.state is unchanged.
@@ -272,40 +333,46 @@ def main(argv=None) -> int:
     os.makedirs(lanes_dir(), exist_ok=True)
     path = os.path.join(lanes_dir(), a.issue + ".json")
     now = datetime.now(timezone.utc)
-    try:
-        cur = json.load(open(path))
-    except (OSError, ValueError):
-        cur = {}
+    if a.op == "start" and not a.agent:
+        print("lane-mark: start needs --agent (or KIPI_AGENT)", file=sys.stderr)
+        return 64
     if a.op == "hold":
-        return hold(a, path, cur, now)
-    if a.op in ("touch", "end") and not cur:
-        print(f"lane-mark: no lane marker for {a.issue} to {a.op}", file=sys.stderr)
-        return 1
-    if a.op == "start":
-        if not a.agent:
-            print("lane-mark: start needs --agent (or KIPI_AGENT)", file=sys.stderr)
-            return 64
-        cur = {"issue": a.issue, "agent": a.agent, "since": stamp(now),
-               "pr": a.pr or "-", "worktree": a.worktree or os.getcwd(),
-               "owner": owner_of(a.issue, now)}
-    else:
-        # touch and end may correct the pr or worktree; they never erase one.
-        if a.pr:
-            cur["pr"] = a.pr
-        if a.worktree:
-            cur["worktree"] = a.worktree
-        if a.op == "touch" and not cur.get("owner"):
-            cur["owner"] = owner_of(a.issue, now)
-    if a.op == "end":
-        cur["until"] = stamp(now)
-        cur["ended"] = stamp(now)
-    else:
-        cur["until"] = stamp(now + timedelta(hours=a.hours))
-        cur.pop("ended", None)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(cur, fh, indent=1)
-    os.replace(tmp, path)
+        return hold(a, path, read_file(path), now)
+    me = owner_of(a.issue, now, a.op)   # reads transcripts, so before the lock
+    # Read, change and write are one step: two agents may mark one ticket at once.
+    with open(lock_path(), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            every = owner_module().marks(read_file(path) or None)
+            if a.op == "start":
+                cur = {"issue": a.issue, "agent": a.agent, "since": stamp(now),
+                       "pr": a.pr or "-", "worktree": a.worktree or os.getcwd(), "owner": me}
+                others = [m for m in every if is_live(m, now) and not is_mine(m, me, a.agent)]
+            else:
+                if not every:
+                    print(f"lane-mark: no lane marker for {a.issue} to {a.op}", file=sys.stderr)
+                    return 1
+                cur, held = pick(every, me, a.agent, now)
+                if cur is None:
+                    return not_yours(a.op, a.issue, held)
+                others = [m for m in every if m is not cur]
+                # touch and end may correct the pr or worktree; they never erase one.
+                if a.pr:
+                    cur["pr"] = a.pr
+                if a.worktree:
+                    cur["worktree"] = a.worktree
+                if a.op == "touch" and not cur.get("owner"):
+                    cur["owner"] = me
+            if a.op == "end":
+                cur["until"] = stamp(now)
+                cur["ended"] = stamp(now)
+            else:
+                cur["until"] = stamp(now + timedelta(hours=a.hours))
+                cur.pop("ended", None)
+            write_mark(path, cur, others)
+            still = [m for m in others if is_live(m, now)]
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
     # The watchdog state file is DERIVED, so it is rewritten here and nowhere
     # else. A failure to write it is reported and does not fail the marker: the
     # marker is what the redrives read, and losing the lane's claim to save the
@@ -319,6 +386,8 @@ def main(argv=None) -> int:
         # Said out loud, because this mark has only its time limit to end it.
         note += ("; WARNING no Claude Code agent found behind this start, so only `end` or the time "
                  "limit ends it. Run `lane-mark.py start <issue>` as its own command")
+    if still:
+        note += "; ALSO HELD by " + ", ".join(f"{m.get('agent')} until {m.get('until')}" for m in still)
     print(f"lane-mark: {a.issue} {a.op}: {cur.get('agent')} until {cur['until']}{note}")
     return 0
 

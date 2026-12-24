@@ -776,24 +776,22 @@ def lane_marker(identifier: str, now=None) -> str:
             record = json.load(fh)
     except (OSError, ValueError) as exc:
         return f"its lane marker {path} is unreadable ({str(exc)[:80]})"
-    until = _parse_stamp(record.get("until")) if isinstance(record, dict) else None
-    if until is None:
-        return f"its lane marker {path} names no expiry"
     now = now or datetime.now(timezone.utc)
-    if until <= now:
-        return ""
-    if _lane_owner_over(record, now):
-        return ""   # the agent that made it is gone: the mark is over now, not at "until"
-    return (f"lane marker: {record.get('agent') or 'an agent'} holds {identifier} "
-            f"until {record.get('until')}")
+    for mark in _lane_marks(record):
+        until = _parse_stamp(mark.get("until")) if isinstance(mark, dict) else None
+        if until is None:
+            return f"its lane marker {path} names no expiry"
+        if until <= now:
+            continue
+        if _lane_owner_over(mark, now):
+            continue   # the agent that made it is gone: the mark is over now, not at "until"
+        return (f"lane marker: {mark.get('agent') or 'an agent'} holds {identifier} "
+                f"until {mark.get('until')}")
+    return ""
 
 
-def _lane_owner_over(record, now):
-    """(why, when) once the agent behind this mark is gone, else None (ASK-3962, PR 1551).
-
-    lane_owner.py holds the rule. A copy of this file with no lane_owner.py beside it keeps
-    the old answer, the time limit: a mark is never ended on a check that could not run.
-    """
+def _lane_owner_module():
+    """lane_owner.py, or None in a copy of this file that has none beside it."""
     global _LANE_OWNER
     if _LANE_OWNER is None:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lane_owner.py")
@@ -805,7 +803,23 @@ def _lane_owner_over(record, now):
         except (OSError, SyntaxError, ImportError):
             return None
         _LANE_OWNER = mod
-    return _LANE_OWNER.over(record, now)
+    return _LANE_OWNER
+
+
+def _lane_owner_over(record, now):
+    """(why, when) once the agent behind this mark is gone, else None (ASK-3962, PR 1551).
+
+    With no lane_owner.py the old answer stands, the time limit: a mark is never ended on a
+    check that could not run.
+    """
+    mod = _lane_owner_module()
+    return mod.over(record, now) if mod else None
+
+
+def _lane_marks(record) -> list:
+    """Every agent's mark in one ticket's file (PR 1590: the second one erased the first)."""
+    mod = _lane_owner_module()
+    return (mod.marks(record) if mod else None) or [record]
 
 
 def lane_ended(identifier: str, started, now=None) -> str:
@@ -831,14 +845,21 @@ def lane_ended(identifier: str, started, now=None) -> str:
     if not isinstance(record, dict):
         return ""
     now = now or datetime.now(timezone.utc)
-    end = _parse_stamp(record.get("ended")) or _parse_stamp(record.get("until"))
-    if end is not None and end > now:
-        gone = _lane_owner_over(record, now)
-        if gone and gone[1] >= started:
-            return f"its lane marker ({record.get('agent') or 'an agent'}) is over: {gone[0]}"
-    if end is None or end > now or end < started:
-        return ""
-    return f"its lane marker ({record.get('agent') or 'an agent'}) ended at {record.get('ended') or record.get('until')}"
+    why = ""
+    for mark in _lane_marks(record):
+        who = mark.get("agent") or "an agent"
+        end = _parse_stamp(mark.get("ended")) or _parse_stamp(mark.get("until"))
+        if end is None:
+            return ""
+        if end > now:
+            gone = _lane_owner_over(mark, now)
+            if not gone:
+                return ""   # one agent still holds the ticket, so the lane is not over
+            if gone[1] >= started:
+                why = why or f"its lane marker ({who}) is over: {gone[0]}"
+        elif end >= started:
+            why = why or f"its lane marker ({who}) ended at {mark.get('ended') or mark.get('until')}"
+    return why
 
 
 def _claim_module():

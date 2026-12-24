@@ -231,6 +231,7 @@ def test_main_exit_codes(wc, capsys):
 @pytest.fixture
 def lm(tmp_path, monkeypatch):
     monkeypatch.setenv("KIPI_LANES_DIR", str(tmp_path / "lanes"))
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)   # a terminal, whoever runs the tests
     mod = load("lane-mark.py", "lane_mark_under_test")
     mod.tmp = tmp_path
     return mod

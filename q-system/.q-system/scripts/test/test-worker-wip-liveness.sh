@@ -212,7 +212,7 @@ ledger_seed "$STATE/linear-worker-attempts.json"
 LANES="$WORK/lanes"; mkdir -p "$LANES"
 KIPI_LANES_DIR="$LANES" python3 "$REPO_SCRIPTS/lane-mark.py" start ASK-992 --agent fixture-lane --hours 6 >/dev/null
 KIPI_LANES_DIR="$LANES" python3 "$REPO_SCRIPTS/lane-mark.py" start ASK-987 --agent fixture-lane --hours 6 >/dev/null
-KIPI_LANES_DIR="$LANES" python3 "$REPO_SCRIPTS/lane-mark.py" end ASK-987 >/dev/null
+env -u CLAUDE_CODE_SESSION_ID KIPI_LANES_DIR="$LANES" python3 "$REPO_SCRIPTS/lane-mark.py" end ASK-987 >/dev/null
 
 # --- review records, keyed the way the worker keys them ----------------------------
 # shellcheck disable=SC1091

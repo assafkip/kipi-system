@@ -231,6 +231,7 @@ check_has "it says there are no lanes" "$OUT" "NO-LANES"
 echo "== 12. lane-mark.py is the one writer of the state file =="
 LANES="$TMP/lanes"
 export KIPI_LANES_DIR="$LANES"
+unset CLAUDE_CODE_SESSION_ID   # a terminal, whoever runs the tests
 python3 "$LANE_MARK" start ASK-9001 --agent test-lane --pr 621 --worktree "$WT_OLD" >/dev/null
 STATE_FILE="$LANES/lanes.state"
 if [ -f "$STATE_FILE" ]; then
