@@ -1,0 +1,9 @@
+{
+ "path": "q-system/.q-system/tests/test_verify_skill_home.py",
+ "runner": "pytest",
+ "covers": [
+  ".claude/skills/**",
+  "kipi-migrate.py",
+  ".claude/rules/folder-structure.md"
+ ]
+}

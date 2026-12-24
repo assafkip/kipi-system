@@ -288,3 +288,11 @@ Scripts at different depths must resolve QROOT differently:
 - Never put secrets in committed files (use `${VAR}` references)
 - Never create output files in `q-system/` root (use `output/`)
 - Never modify `canonical/` files without council check (see auto-detection rules)
+
+## The verify skill's home
+
+Rule-ID: RULE-2026-12-23-VERIFYHOME
+Enforced by: q-system/.q-system/tests/test_verify_skill_home.py
+
+- Each repo keeps its own verify skill at `.claude/skills/verify/SKILL.md`. A cloud session loads skills from there and loads no marketplace plugin.
+- `verify` is the only folder allowed under `.claude/skills/`. Every other skill goes in `plugins/<group>/skills/`.
