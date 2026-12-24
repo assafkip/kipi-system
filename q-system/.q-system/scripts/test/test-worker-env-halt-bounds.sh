@@ -347,6 +347,23 @@ else
   bad "a fresh epochless claim is not taken over" "held=$FH may-page=$FP"
 fi
 
+echo "== one ticket's failure holds that ticket only (ASK-3817)"
+# 2026-12-23: ASK-7570's failed second run claimed the outage for the machine, and ASK-7200,
+# ASK-6833 and ASK-6825 were skipped on an old note although nothing had failed for them.
+OWN="$(mktemp -d)"
+held() { ( . "$LIB"; unset ISSUE issue; [ "$1" = ISSUE ] && ISSUE="$2" || issue="$2"; env_alert_held "$OWN" 86400 ) && echo held || echo free; }
+( . "$LIB"; ISSUE=ASK-7570; env_alert_claim "$OWN" 86400 )
+( . "$LIB"; ISSUE=ASK-7825; env_alert_claim "$OWN" 86400 )
+H="$(held ISSUE ASK-7570) $(held ISSUE ASK-7825) $(held ISSUE ASK-7200) $(held issue ASK-6833)"
+if [ "$H" = "held held free free" ]; then
+  ok "a claim holds the two tickets whose own runs failed, and no other ticket"
+else
+  bad "a claim holds only the tickets that failed" "7570 7825 7200 6833 = $H, want held held free free"
+fi
+age_dir "$OWN/asked-by/ASK-7570" 3700
+[ "$(held ISSUE ASK-7570)" = free ] && ok "an hour later the failed ticket runs again" \
+  || bad "the ticket's own hold ends after an hour" "still held"
+
 echo "== round 11: a stale Codex note, a quoted 529, a takeover that nests"
 # Minor: a note from an outage that ended held the issue through a later,
 # unrelated Codex outage.
