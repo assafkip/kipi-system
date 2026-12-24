@@ -672,17 +672,15 @@ def ladder_owns(slug: str, number: int, branch: str, state_dir: str, title: str 
         sigs.append("held on a BLOCKED-ON decision")
     if not sigs:
         return ""
-    # TWO JOBS NEVER WAIT ON EACH OTHER (2026-12-22). The worker commits only onto sana/<id>, so
-    # a suffix lane whose rung is taken at this head has one mover left, pr-owner.py. Owning it
-    # here made pr-owner say "cap-ladder.py takes it" while the ladder said "pr-owner.py moves it".
-    if (head and not e.get(HOLD_FLAG) and issue_of_branch(branch) and branch.lower() != f"{LANE_PREFIX}{issue.lower()}"
-            and any(not s.startswith(CLEARED_SIGS) for s in sigs)
-            and rung_waits_on_head(read_state().get(issue) or {}, head)
-            and _rework_hold(read_state().get(issue) or {}, sigs,
-                             {"number": number, "headRefName": branch, "headRefOid": head,
-                              "title": title}, slug)):
-        return ""
-    return f"cap-ladder owns it: {issue} holds {', '.join(s.split(':', 1)[0] for s in sigs)}"
+    who = ", ".join(s.split(":", 1)[0] for s in sigs)
+    # A SUFFIX LANE STAYS WITH THE LADDER (ASK-7787). pr-owner.py's only decision for a
+    # lane branch is close-requeue (worker_branch_issue returns "" for sana/<id>-<slug>),
+    # which closes the PR this rule exists to keep open, and open_from_branch then refuses
+    # a successor at that same reviewed head. The lane that opened it makes the next commit
+    # (next_mover); the ladder holds until then, and pr-owner stands down on this answer.
+    if issue_of_branch(branch) and branch.lower() != f"{LANE_PREFIX}{issue.lower()}":
+        return f"cap-ladder owns it: {issue} holds {who}; pr-owner stands down"
+    return f"cap-ladder owns it: {issue} holds {who}"
 
 
 HOLD_FLAG = "ladder_hold"             # read by linear-worker.sh, issue loop
@@ -1985,40 +1983,17 @@ def head_moved(row: dict, pr: dict | None, slug: str) -> bool:
 CLEARED_SIGS = ("capout:", "attempts:", "conflict:")    # what clear_caps() removes
 
 
-def rung_waits_on_head(row: dict, head: str) -> bool:
-    """True when a rung, or the round it bought, was already taken at this head."""
-    last = (row.get("history") or [{}])[-1]
-    return bool(head) and head in (last.get("head"), last.get("round_head"))
-
-
 def next_mover(issue: str, pr: dict | None) -> str:
-    """Who moves a PR whose rung is taken. pr-owner.py yields to ladder_owns(), which gives
-    up a suffix lane once its rung is taken, so the two never wait on each other."""
+    """Who moves a PR whose rung is taken: the ticket's own lane, or the lane that opened it.
+
+    A suffix lane stays the ladder's after its rung. pr-owner.py's only decision for one is
+    close-requeue, which closes the PR ASK-7787 keeps open, so the lane that opened it is
+    the one mover left and the ladder holds until that branch gets a commit.
+    """
     branch = (pr or {}).get("headRefName") or f"{LANE_PREFIX}{issue.lower()}"
     if not pr or branch.lower() == f"{LANE_PREFIX}{issue.lower()}" or title_mapped(pr):
         return "linear-worker.sh's rework round (com.kipi.dispatch)"
-    return "the lane that opened it, or pr-owner.py (com.kipi.pr-owner, hourly) once that lane has ended"
-
-
-def _rework_hold(row: dict, sigs: list, pr: dict | None, slug: str) -> bool:
-    """True when the handled memory holds this whole cap set until the PR head moves.
-
-    The one definition of the wait handled_next() ends on, and the one ladder_owns()
-    needs before it hands a suffix lane to pr-owner.py. A fresh cap the rung clears
-    (attempts, capout, conflict) is not in that memory yet: the ladder must act on
-    it, so the lane stays the ladder's. A BLOCKED-ON hold waits on its blocker,
-    not on a new commit, and keeps its one mover too.
-    """
-    if not (hold_applies(row, sigs) and set(sigs) <= set(row.get("handled") or []) and row.get("last_at")):
-        return False
-    if head_moved(row, pr, slug):
-        return False
-    if row.get("held") and (row.get("decision") or {}).get("kind") == "BLOCKED-ON":
-        return False
-    if any(s.startswith(CLEARED_SIGS) for s in sigs):
-        return False
-    head = (pr or {}).get("headRefOid") or handled_head_of(row, pr, slug)
-    return bool(row.get("rung")) and handled_head_of(row, pr, slug) == head
+    return "the lane that opened it (its session); a commit on that branch ends the wait"
 
 
 def handled_next(row: dict, sigs: list, pr: dict | None, slug: str, issue: str) -> tuple[str, str]:

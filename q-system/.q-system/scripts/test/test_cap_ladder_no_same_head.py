@@ -251,7 +251,7 @@ def case_round_then_fix(script: Path) -> bool:
         T.reset(env)
         env["CAP_LADDER_NOW"] = "2026-11-09T04:53:00+00:00"     # 13 minutes later
         out = ladder(env, script)
-        ok = state(td).get("rung") == 3 and "waits 20h" not in out
+        ok = state(td).get("rung") == 3 and "20h" not in out
         if script == LADDER:
             check("round then fix commit: the next rung runs now, not after the 20 h memory", ok, out)
         return ok
@@ -524,7 +524,8 @@ def _no_clock_results(m) -> dict:
         os.environ["CAP_LADDER_NOW"] = at
         verb, why = m.handled_next(ROW_7789, sigs, p, SLUG, "ASK-7789")
         res[f"unmoved at {at}: held on a commit, mover named"] = (
-            verb == "hold" and "ends on a new commit" in why and "pr-owner.py" in why and "20h" not in why)
+            verb == "hold" and "ends on a new commit" in why and "lane that opened it" in why
+            and "pr-owner.py" not in why and "20h" not in why)
     res["moved head acts"] = m.handled_next(ROW_7789, sigs, dict(p, headRefOid="aaaa0000"), SLUG, "ASK-7789")[0] == "act"
     res["bare lane: the worker is named"] = "linear-worker.sh" in m.handled_next(
         ROW_7789, sigs, dict(p, headRefName="sana/ask-7789"), SLUG, "ASK-7789")[1]
@@ -539,14 +540,14 @@ def _no_clock_results(m) -> dict:
     verb, why = m.handled_next(dict(stuck, held=True, decision={"kind": "BLOCKED-ON", "target": "ASK-50"}),
                                [cap], None, SLUG, "ASK-1")
     res["a BLOCKED-ON hold names its blocker"] = verb == "hold" and "ASK-50" in why
-    # Two jobs never wait on each other: the ladder gives up the suffix lane, pr-owner takes it.
+    # The suffix lane stays with the ladder; the lane that opened it makes the next commit.
     m.cap_sigs = lambda *a, **k: list(sigs)
     m.write_state({"ASK-7789": ROW_7789})
     sd = str(Path(os.environ["CAP_LADDER_STATE"]).parent)
 
     def own(branch: str, head: str) -> str:
         return m.ladder_owns(SLUG, 1479, branch, sd, head=head)
-    res["suffix lane, rung taken here: not the ladder's"] = own("sana/ask-7789-one-decision", "443eb9d8") == ""
+    res["suffix lane, rung taken here: the ladder's"] = own("sana/ask-7789-one-decision", "443eb9d8") != ""
     res["suffix lane, moved head: the ladder's"] = own("sana/ask-7789-one-decision", "bbbb0000") != ""
     res["bare lane: the ladder's"] = own("sana/ask-7789", "443eb9d8") != ""
     return res
@@ -578,8 +579,9 @@ def case_no_clock_mutants(script: Path) -> bool:
              '        return "act", ""\n    where = f"PR #{pr['),
             ("a failed clear climbs", "        if set(left) <= taken:", "        if False:"),
             ("a cap no rung took is held", '    if not row.get("rung") or handled_head_of', "    if False and handled_head_of"),
-            ("the ladder keeps the suffix lane", "            and rung_waits_on_head(read_state()",
-             "            and False and rung_waits_on_head(read_state()")):
+            ("the ladder hands the suffix lane to pr-owner",
+             '        return f"cap-ladder owns it: {issue} holds {who}; pr-owner stands down"',
+             '        return ""')):
         with tempfile.TemporaryDirectory() as td:
             d = Path(td) / "q-system/.q-system/scripts"
             shutil.copytree(LADDER.parent, d, ignore=shutil.ignore_patterns("test", "__pycache__"))

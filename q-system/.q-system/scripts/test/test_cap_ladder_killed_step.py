@@ -66,7 +66,7 @@ def case_killed_step_leaves_no_hold() -> None:
         T.at(env, 0)
         out = T.ladder(env, "--apply")
         T.check("killed: the next run retries the review, no 20 h wait",
-                "waits 20h" not in out and reviews(env) == 2, out)
+                "20h" not in out and reviews(env) == 2, out)
         r = row(env)
         T.check("killed: the retry finished, so the cap is handled now",
                 r.get("handled") and r["delta_reviewed"]["o/r#10"].get("rc") == 0, r)
@@ -105,7 +105,7 @@ def case_stale_old_hold_heals() -> None:
         (Path(td) / "reviewer.log").unlink()
         out = T.ladder(env, "--apply")
         T.check("stale: an old-shape hold is released by the ladder, the review reruns",
-                "waits 20h" not in out and reviews(env) == 1, out)
+                "20h" not in out and reviews(env) == 1, out)
 
 
 def case_dead_key_never_voids_hold_forever() -> None:

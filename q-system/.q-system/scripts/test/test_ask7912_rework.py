@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[4]
 SCRIPTS = ROOT / "q-system/.q-system/scripts"
 CAP_LADDER = Path(os.environ.get("ASK7912_CAP_LADDER", SCRIPTS / "cap-ladder.py"))
 STALL_CHECK = Path(os.environ.get("ASK7912_STALL_CHECK", SCRIPTS / "stall-check.py"))
+PR_OWNER = Path(os.environ.get("ASK7912_PR_OWNER", SCRIPTS / "pr-owner.py"))
 SLUG = "assafkip/kipi-system"
 HEAD = "443eb9d8b4e3"
 
@@ -46,7 +47,14 @@ def _pr(head: str = HEAD) -> dict:
             "headRefOid": head, "title": "deadlock (ASK-7789)"}
 
 
-def test_suffix_lane_with_escalation_has_one_mover() -> None:
+def _pr_owner(tmp: str):
+    os.environ["KIPI_PR_OWNER_STATE"] = str(Path(tmp) / "pr-owner-state.json")
+    os.environ["KIPI_STATE_DIR"] = str(Path(tmp) / "worker-state")
+    (Path(tmp) / "worker-state").mkdir(exist_ok=True)
+    return _load("ask7912_pr_owner", PR_OWNER)
+
+
+def test_suffix_lane_with_escalation_stays_with_the_ladder() -> None:
     with tempfile.TemporaryDirectory() as td:
         m, state = _cap(td)
         marker = f"review_escalated_rework_pr1479_{HEAD}"
@@ -58,9 +66,37 @@ def test_suffix_lane_with_escalation_has_one_mover() -> None:
         row = _cap_row(sigs)
         state.write_text(json.dumps({"ASK-7789": row}))
         verb, why = m.handled_next(row, sigs, pr, SLUG, "ASK-7789")
-        assert verb == "hold" and "pr-owner.py" in why, (verb, why)
+        assert verb == "hold", (verb, why)
+        assert "lane that opened it" in why and "pr-owner.py" not in why, why
         owner = m.ladder_owns(SLUG, 1479, pr["headRefName"], td, head=HEAD)
-        assert owner == "", owner
+        assert owner.startswith("cap-ladder owns it"), owner
+
+
+def test_suffix_lane_handoff_is_not_a_close_requeue() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        m, state = _cap(td)
+        marker = f"review_escalated_rework_pr1479_{HEAD}"
+        ledger = {"ASK-7789": {marker: "2026-12-24T03:00:00+00:00"}}
+        (Path(td) / "linear-worker-attempts.json").write_text(json.dumps(ledger))
+        pr = _pr()
+        sigs = m.cap_sigs(ledger["ASK-7789"], SLUG, 1479, Path(td) / "reviews", head=HEAD)
+        state.write_text(json.dumps({"ASK-7789": _cap_row(sigs)}))
+        owner = m.ladder_owns(SLUG, 1479, pr["headRefName"], td, head=HEAD)
+        po = _pr_owner(td)
+        now = 1767225600
+        ticket = {"id": "ASK-7789", "state_type": "backlog", "state_name": "Backlog",
+                  "started": None, "claim": "", "lane_hours": 24}
+        full = {"slug": SLUG, "number": 1479, "branch": pr["headRefName"], "head": HEAD,
+                "base": "main", "title": pr["title"], "created": now - 3 * 86400,
+                "pushed": now - 13 * 3600, "draft": False, "mergeable": "MERGEABLE",
+                "merge_state": "BLOCKED", "ci": "green", "ci_names": [],
+                "provenance": "same-repo",
+                "reviewer": ("cap", "review cap reached (3); needs a human decision"),
+                "ladder": owner, "armed": False, "touches_ledger": False, "lessons": None}
+        decision = po.decide(full, now, {}, lambda ident: ticket if ident == ticket["id"] else None,
+                             1, set())
+        assert owner.startswith("cap-ladder owns it"), owner
+        assert decision["action"] == "ladder", decision
 
 
 def test_fresh_attempts_beside_old_escalation_stay_with_the_ladder() -> None:
@@ -290,7 +326,7 @@ def test_runtime_text_no_longer_promises_removed_clocks() -> None:
                   "the nightly 04:20 re-test"):
         assert stale not in worker, stale
     assert "at day 14" not in plist
-    assert "waits 20h" not in redrive
+    assert "20h" not in redrive
     assert "next capability-expiry run" in worker
     assert "on the next run" in plist
 
