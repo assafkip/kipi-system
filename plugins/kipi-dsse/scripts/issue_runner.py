@@ -45,8 +45,8 @@ Subcommands:
                            change away, runs, and puts it back.
   run-step --pr N --repo O/N --checkout PATH
                            Run the spec's `run_step` in the deployed checkout after the
-                           merge and write the `ran` receipt. close refuses without it when
-                           the spec declares one.
+                           merge and write the `ran` receipt. A close before the merge says
+                           `after_the_merge: pending` in its receipt instead.
   reopen <issue-id> --reason STR
                            Take a CLOSED issue back to in-progress on a new commit. Every
                            receipt starts empty.
@@ -98,6 +98,9 @@ REVIEW_KINDS = ("standard", "adversarial")
 # BUILT was read as done. It is not in RECEIPT_FIELDS because the stop gate reads that list, and
 # a session cannot finish a step that waits for a merge.
 RAN_FIELD = "ran"
+# receipts-ledger-check.py's rule, word for word. The proof of a run holds its command, and that
+# gate refuses such a path in a public repo. test_run_receipt.py holds the two equal.
+ABS_PATH_RE = re.compile(r"(^|[\s='\"(:])[/~]")
 # The per-kind caps live in check_budget.DEPTH, keyed by the diff's ASK-1749 size class
 # (ASK-3827). They were one fixed {"standard": 2, "adversarial": 1} for every issue.
 #
@@ -709,6 +712,21 @@ def _run_step(fm: dict) -> str | None:
     return (_decode_bypass_check(raw).strip() or None) if isinstance(raw, str) else None
 
 
+def _run_step_problem(fm: dict) -> str | None:
+    """ASK-4947: ASK-7444 and ASK-7470 declared a step that reads ~/.config, and only the commit of
+    the proof, after the merge, refused it. So it is refused while the order can still change."""
+    step = _run_step(fm)
+    if step and ABS_PATH_RE.search(step):
+        return (f"run_step holds an absolute or home path ({step!r}). Its proof goes into a public "
+                "ledger that refuses one. Read the thing through a script of this repo, then "
+                "`issue_runner.py amend`")
+    return None
+
+
+def _spec_fields_problem(paths: Paths, fm: dict) -> str | None:
+    return _run_step_problem(fm) or _new_files_problem(paths, fm)
+
+
 def _new_files_problem(paths: Paths, fm: dict) -> str | None:
     """ASK-3829: a spec that marks its new files has every other allowed file checked for being
     real. One plan named 62 new files and nothing said so, so a typo in a path and a file to be
@@ -770,7 +788,7 @@ def cmd_load(paths: Paths, args: argparse.Namespace) -> int:
     except ValueError as exc:
         sys.stderr.write(f"cannot load {args.issue_id}: {exc}\n")
         return 2
-    files_err = _new_files_problem(paths, fm)
+    files_err = _spec_fields_problem(paths, fm)
     if files_err is not None:
         sys.stderr.write(f"cannot load {args.issue_id}: {files_err}.\n")
         return 2
@@ -2113,7 +2131,7 @@ def cmd_approve(paths: Paths, args: argparse.Namespace) -> int:
         # spec mutated to in-progress with a stale deliverables snapshot
         sys.stderr.write(f"cannot approve: {exc}\n")
         return 2
-    files_err = _new_files_problem(paths, fm)
+    files_err = _spec_fields_problem(paths, fm)
     if files_err is not None:
         sys.stderr.write(f"cannot approve {issue_id}: {files_err}.\n")
         return 2
@@ -2156,7 +2174,7 @@ def cmd_amend(paths: Paths, args: argparse.Namespace) -> int:
     except ValueError as exc:
         sys.stderr.write(f"cannot amend: {exc}\n")
         return 2
-    files_err = _new_files_problem(paths, fm)
+    files_err = _spec_fields_problem(paths, fm)
     if files_err is not None:
         sys.stderr.write(f"cannot amend {issue_id}: {files_err}.\n")
         return 2
@@ -2179,6 +2197,7 @@ def cmd_amend(paths: Paths, args: argparse.Namespace) -> int:
     receipts["verified"] = None
     receipts["reviewed"] = None
     cleared = ["verified", "reviewed"] + ([RAN_FIELD] if receipts.pop(RAN_FIELD, None) else [])
+    state.pop("run_failed_at", None)
     # The per-kind completions are WHY `reviewed` can be rewritten, so clearing
     # the receipt without clearing them is not a reset. Codex round 4, with a
     # repro: after an amend, `complete-review standard` alone saw adversarial
@@ -2287,7 +2306,10 @@ def cmd_run_step(paths: Paths, args: argparse.Namespace) -> int:
         tail = "\n".join((r.stdout or b"").decode("utf-8", "replace").strip().splitlines()[-20:])
         sys.stderr.write(f"the run step failed (exit {r.returncode}); no ran receipt written. "
                          f"Whole output: {out}\n{tail}\n")
+        state["run_failed_at"] = ran_at  # a red run is not "pending": see _ran_problem
+        _write_state(paths, state)
         return 2
+    state.pop("run_failed_at", None)
     evidence = {"command": command, "exit_code": r.returncode,
                 "output_sha256": hashlib.sha256(r.stdout or b"").hexdigest(),
                 "output_path": str(out), "checkout": str(checkout), "checkout_head": checkout_head,
@@ -2310,8 +2332,17 @@ def _ran_problem(paths: Paths, state: dict, fm: dict) -> str | None:
                 "`issue_runner.py amend` so the change is on the record")
     if not declared:
         return None
+    if _run_step_problem(fm):
+        return _run_step_problem(fm)
     if not state["receipts"].get(RAN_FIELD):
-        return f"ran receipt missing. The spec declares run_step {declared!r}; {again}"
+        # The step runs in the deployed checkout, so it needs the merge, and spec-merge-gate.py
+        # refuses the merge of an open spec. Refusing here too closed the circle: six PRs merged
+        # round that gate on 2026-12-23 and PR 1550 stood still (ASK-4947). So the close stands
+        # for the build, and its row says that the run is still owed.
+        if state.get("run_failed_at"):
+            return (f"the run step failed at {state['run_failed_at']}, so it is not pending. Fix it, "
+                    f"then {again}")
+        return None
     ev = state.get("ran_evidence") or {}
     log = Path(ev.get("output_path") or os.devnull)
     if (state.get("ran_seal") != _ran_seal(state["issue_id"], ev) or not log.is_file()
@@ -2378,7 +2409,7 @@ def cmd_reopen(paths: Paths, args: argparse.Namespace) -> int:
         sys.stderr.write(f"cannot reopen {issue_id}: no new commit since it was sealed at "
                          f"{sealed[:12]} ({why}). Commit the repair first.\n")
         return 2
-    problem = _require_marker(text) or _new_files_problem(paths, fm)
+    problem = _require_marker(text) or _spec_fields_problem(paths, fm)
     try:
         count = _validate_deliverables_count(fm)
     except ValueError as exc:
@@ -2663,6 +2694,9 @@ def cmd_close(paths: Paths, args: argparse.Namespace) -> int:
     if runtime_ref is not None:
         receipt["runtime_receipt"] = runtime_ref
     ran = state.get("ran_evidence") if state["receipts"].get(RAN_FIELD) else None
+    owed = bool(state.get("run_step_snapshot")) and not ran
+    if owed:
+        receipt["after_the_merge"] = "pending"
     if ran:
         receipt["ran_evidence"] = _public_ran(ran)
     if state.get("reopened_from"):
@@ -2683,6 +2717,7 @@ def cmd_close(paths: Paths, args: argparse.Namespace) -> int:
         "commit_sha": sha,
         "receipt": _rel(paths, landed),
         "run": (f"exit {ran['exit_code']} in {ran['checkout']} at {ran['checkout_head'][:12]}" if ran
+                else "after the merge: pending" if owed
                 else "not declared: this issue proves the build and says nothing about a run"),
     }))
     return 0
