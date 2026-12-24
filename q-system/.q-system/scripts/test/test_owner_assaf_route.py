@@ -70,8 +70,21 @@ def logged(td: Path, name: str) -> list:
     return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
 
 
+def wait_for(done) -> None:
+    for _ in range(200):
+        if done():
+            return
+        time.sleep(0.05)
+
+
 def run(env, script: Path = SCRIPT, *a) -> str:
+    """Run the sweep, and the sender it leaves behind to its last write. That one is detached:
+    it wrote into the temp folder while the folder was being removed (ASK-7854)."""
     p = subprocess.run([sys.executable, str(script), *a], env=env, capture_output=True, text=True, timeout=60)
+    calls = [c[0] for c in logged(Path(env["W"]), "ladder")]
+    if "--founder-ask" in calls:
+        asked = len(calls) - calls[::-1].index("--founder-ask")
+        wait_for(lambda: ["--send-asks"] in logged(Path(env["W"]), "ladder")[asked:])
     return p.stdout + p.stderr
 
 
@@ -92,10 +105,6 @@ def main() -> int:
               any("issueAddLabel" in json.dumps(e) or e["v"].get("l") == "L-owner:sana" for e in lin)
               and any(e["v"].get("l") == "L-owner:assaf" for e in lin)
               and any(c[:2] == ["progress", "ASK-1"] for c in logged(td, "sync")), (out, lin))
-        for _ in range(50):     # the sender is detached; its fake logs a moment after the sweep returns
-            if ["--send-asks"] in logged(td, "ladder"):
-                break
-            time.sleep(0.1)
         sends = [c for c in logged(td, "ladder") if c == ["--send-asks"]]
         check("a sweep that filed an ask starts the ONE sender once, after the asks (PR #778 RCA)",
               len(sends) == 1 and logged(td, "ladder")[-1] == ["--send-asks"], logged(td, "ladder"))
@@ -143,7 +152,9 @@ def main() -> int:
         env["CAP_LADDER_LINEAR_FIXTURE"] = str(td / "no-tickets.json")
         (td / "no-tickets.json").write_text("{}")
         run(env, SCRIPT, "--apply")
-        rows = [json.loads(l) for l in (td / "status.jsonl").read_text().splitlines()] if (td / "status.jsonl").exists() else []
+        status = td / "status.jsonl"
+        wait_for(lambda: status.exists() and "notified_at" in status.read_text())   # the real sender's last write
+        rows = [json.loads(l) for l in status.read_text().splitlines()] if status.exists() else []
         ask_id = next((r["id"] for r in rows if r.get("issue") == "ASK-2"), "")
         p = subprocess.run([sys.executable, str(SCRIPT.parent / "cap-ladder.py"), "--resolve", ask_id or "none",
                             "--note", "keep it", "--by", "founder"], env=env, capture_output=True, text=True, timeout=60)

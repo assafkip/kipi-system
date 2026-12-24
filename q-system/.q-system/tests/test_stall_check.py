@@ -250,6 +250,35 @@ def test_refusal_majority_is_independent_and_needs_most_lines():
     assert mut["consumer_failure"](split) is not None, "the any-check mutant survived"
 
 
+def test_recovered_refusal_is_not_an_edits_left_in_line(tmp_path):
+    # ASK-7777 rework: the worker logs "uncommitted edits await closeout" when
+    # the commit is refused, then stashes and logs "tree is clean". A recovered
+    # refusal is a healthy run; counting it filed a CRITICAL consumer alert on
+    # one refusal in a 4h window.
+    sc = _load("stall_check_recovered_refusal", CHECK)
+    log = tmp_path / "worker.log"
+    now = sc._ts("2026-12-11T16:30:00Z")
+    log.write_text(
+        "2026-12-11T16:00:00Z run-result ASK-7000 session=none pr=123\n"
+        "🥊 verify: verify.sh failed on the STAGED snapshot\n"
+        "2026-12-11T16:00:01Z WARN: ASK-811: the commit of the runner's edits was "
+        "refused (commit refused by verify; see /tmp/linear-worker.log); "
+        "uncommitted edits await closeout in /tmp/ASK-811\n"
+        "2026-12-11T16:00:02Z ASK-811: commit refused by verify; "
+        "uncommitted edits stashed, tree is clean\n")
+    out = sc.read_worker_outcomes(log, now)
+    assert out["refusals"] == 0 and out["checks"] == {}, out
+    assert sc.consumer_failure(out) is None
+
+    log.write_text(
+        "🥊 verify: verify.sh failed on the STAGED snapshot\n"
+        "2026-12-11T16:00:01Z WARN: ASK-811: could not stash uncommitted edits "
+        "after commit refused by verify; edits left in /tmp/ASK-811\n")
+    out = sc.read_worker_outcomes(log, now)
+    assert out["refusals"] == 1 and out["checks"] == {"verify": 1}, out
+    assert sc.consumer_failure(out)["reason"] == "verify"
+
+
 def test_pr_none_only_failure_is_not_attributed_to_a_minority_check():
     # Review r2 minor: a named check without a majority is not the reason.
     sc = _load("stall_check_consumer_reason", CHECK)

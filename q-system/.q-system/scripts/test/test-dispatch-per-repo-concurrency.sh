@@ -277,6 +277,19 @@ MINE="$(live_converges)"; MINE="${MINE:-0}"
   || bad "a dispatch-launched re-review escaped the cap" "it spends a claude -p pair unbounded"
 kill "$PID_X" 2>/dev/null; wait "$PID_X" 2>/dev/null
 
+echo "== 10b. one converge run counts once, whatever subshells it has open =="
+# The real shape: bash forks for a $(...), and each fork shows the same command line.
+mkdir -p "$WORK/fx"
+printf '#!/bin/bash\nx="$( (sleep 20; echo a) | cat; echo done)"\n' > "$WORK/fx/converge.sh"
+count_fx() { ( . "$HELPERS"; LIVE_PATTERN="^bash $WORK/fx/converge[.]sh --issue"; LIVE_LEDGER=/dev/null; live_converges ); }
+bash "$WORK/fx/converge.sh" --issue ASK-901 & FX1=$!
+bash "$WORK/fx/converge.sh" --issue ASK-902 & FX2=$!
+sleep 1
+ONCE="$(count_fx)"; FORKS="$(pgrep -f "$WORK/fx/converge[.]sh --issue" | grep -c .)"
+[ "$ONCE" = "2" ] && ok "two runs count as 2" || bad "two runs count as 2" "got $ONCE"
+[ "$FORKS" -gt 2 ] && ok "a count of every match says $FORKS, so the case is load-bearing" || bad "the fixture opens no subshell" "got $FORKS"
+pkill -f "$WORK/fx/converge[.]sh" 2>/dev/null; wait "$FX1" "$FX2" 2>/dev/null
+
 echo "== 11. a FAILED ledger write is loud, not silently successful =="
 # An unwritten row silently disables per-repo exclusion for that repo. Point the
 # ledger at an unwritable path and require a non-zero return plus a said reason.

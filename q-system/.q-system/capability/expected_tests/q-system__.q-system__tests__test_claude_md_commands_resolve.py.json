@@ -4,6 +4,7 @@
  "covers": [
   "CLAUDE.md",
   "AGENTS.md",
+  "docs/SECURITY.md",
   "plugins/*/commands/*.md",
   "plugins/*/skills/*/commands/*.md",
   "plugins/*/skills/*/SKILL.md"

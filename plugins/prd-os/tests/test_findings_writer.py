@@ -897,7 +897,8 @@ def test_every_seat_on_the_review_route_can_be_recorded(
 ):
     repo = Path(__file__).resolve().parents[3]
     table = repo / "q-system/.q-system/model-routing.json"
-    chain = json.loads(table.read_text())["routes"]["jobs"]["review"]["chain"]
+    row = json.loads(table.read_text())["routes"]["jobs"]["review"]
+    chain = row["chain"] + row["text_chain"]
     families = set()
     for seat in chain:
         hits = [f for prefix, f in _ROUTE_FAMILY.items() if seat.startswith(prefix)]

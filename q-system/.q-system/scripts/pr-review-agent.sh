@@ -176,13 +176,18 @@ NOTIFY="${KIPI_NOTIFY:-$SCRIPT_DIR/slack-notify.sh}"
 # below replaces it. Empty only if python itself is broken: the opus alias then.
 CLAUDE_MODEL="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude 2>/dev/null)"
 CLAUDE_MODEL="${CLAUDE_MODEL:-opus}"
-# THE REVIEW CHAIN (RULE-2026-12-19-ROUTE, ASK-7393): Codex on the primary login,
-# Codex on the second login, Kimi K3.1 on Bedrock, then the Claude seat above,
-# stamped DEGRADED. Read from the routing table, one link per line. A reply with
-# no `provider:` link (KIPI_ROUTE_SEAT=claude, or a table with no route) is the
-# Claude seat alone: the pre-route reviewer, not degraded.
-REVIEW_CHAIN="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review 2>/dev/null | grep -E '^(codex|bedrock|claude):' | tr '\n' ' ')"
-[ -n "$REVIEW_CHAIN" ] || REVIEW_CHAIN="claude:seat"
+# THE REVIEW CHAIN (RULE-2026-12-19-ROUTE, ASK-7393; the fork is ASK-7844). A change with
+# any code: Codex on the primary login, Codex on the second login, then the Claude seat above.
+# A text-only change: the seat with no tools, then the Claude seat, stamped DEGRADED. Read
+# from the routing table, one link per line, once pr.files is known; a call with no files
+# gets the code chain. A reply with no `provider:` link (KIPI_ROUTE_SEAT=claude, or a table
+# with no route) is the Claude seat alone: the pre-route reviewer, not degraded.
+review_chain() {  # review_chain [model_route.py pick args...]
+  local c
+  c="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review "$@" 2>/dev/null | grep -E '^(codex|bedrock|claude):' | tr '\n' ' ')"
+  echo "${c:-claude:seat}"
+}
+REVIEW_CHAIN="$(review_chain)"
 CHAIN_BY=""
 # The one door to a fleet `claude -p` (ASK-4311): it reads the API key from the
 # Keychain, meters the run's own reported cost, and fails over key 1 to key 2.
@@ -481,9 +486,21 @@ retire_unverdicted_review() {
 # 599 round 3 (2026-11-02): the verdict posted at 22:16Z and `... | tail -12` was
 # still blocked at 22:35Z on a lone `sleep 2400`. Now the sleep is the subshell's
 # own background child, a TERM trap kills it, and sleeps write to /dev/null.
+#
+# THE LIMIT ENDS EVERYTHING THE RUN STARTED (ASK-7444). It signalled one pid, the `bash -c`
+# wrapper, so at 2400s on 2026-12-23 the reviewer of PR 1554 lived on with its scratch folder
+# deleted, and 8 minutes later it was running a test suite nobody would read. Each one adds to
+# the load that makes the next review time out. The run gets its own process group, as in
+# linear-worker.sh run_bounded, but the group is not enough: claude starts each command in a
+# new group (measured the same evening: reviewer in 75664, its test suite in 92095). So every
+# descendant is ended too: end_run, in env-failure-lib.sh.
+RUN_PID=""; RUN_WATCH=""
 run_bounded() {
   local secs="$1"; shift
-  "$@" & local job=$!
+  # </dev/null: bash gives a background job that by itself, but not under `set -m`, and codex
+  # exec would then wait on whatever input our caller holds open.
+  set -m; "$@" </dev/null & local job=$!; set +m; RUN_PID="$job"
+  local t0="$SECONDS"
   ( _s=""
     trap '[ -n "$_s" ] && kill "$_s" 2>/dev/null; exit 0' TERM
     sleep "$secs" >/dev/null 2>&1 & _s=$!
@@ -491,12 +508,15 @@ run_bounded() {
     kill -0 "$job" 2>/dev/null && {
       # ASK-7416: name our timeout before sending the signal, in the caller's log.
       echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) run_bounded: ${secs}s timeout expired; sending SIGTERM to pid $job" >&2
-      kill -TERM "$job" 2>/dev/null
-      sleep 5 >/dev/null 2>&1
-      kill -KILL "$job" 2>/dev/null
+      end_run "$job" >/dev/null
     }
   ) >/dev/null &
-  local w=$!; wait "$job"; local rc=$?; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; return "$rc"
+  local w=$!; RUN_WATCH="$w"; wait "$job"; local rc=$?
+  # At the limit the wrapper dies first and `wait` returns while end_run is still ending the rest.
+  [ "$SECONDS" -lt "$((t0 + secs))" ] && kill "$w" 2>/dev/null
+  wait "$w" 2>/dev/null
+  end_run "$job"; RUN_PID=""   # what is left in its group; end_strays has the rest
+  return "$rc"
 }
 
 command -v gh >/dev/null 2>&1 || { echo "gh CLI required" >&2; exit 1; }
@@ -818,13 +838,38 @@ if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
   # branch (ASK-5485: $ISSUE was not the title's id, so the same-issue case never matched).
   _myissue="$(printf '%s' "$_mtitle" | grep -oE 'ASK-[0-9]+' | head -1)"
   _ladder_state="${CAP_LADDER_STATE:-$HOME/.local/state/kipi/cap-ladder/state.json}"
+  _capq=""; _capn=0
   for _m in "$ENGINE_DIR"/.round-cap-"${REVIEW_SLUG//\//_}"-pr-*; do
     [ -f "$_m" ] || continue
     _n="${_m##*-pr-}"
-    [ "$_n" != "$PR" ] || continue
-    _o="$(gh pr view "$_n" $KIPI_GH_REPO_ARGS --json headRefName,state,title -q '.headRefName + "\t" + .state + "\t" + .title' 2>/dev/null || true)"
-    _ohead="${_o%%$'\t'*}"; _rest="${_o#*$'\t'}"; _ostate="${_rest%%$'\t'*}"; _otitle="${_rest#*$'\t'}"
-    [ "$_ostate" = "CLOSED" ] || continue
+    case "$_n" in ''|*[!0-9]*|"$PR") continue ;; esac
+    _capq="$_capq p$_n:pullRequest(number:$_n){number headRefName state title}"; _capn=$((_capn + 1))
+  done
+  # ONE QUERY FOR ALL CAPPED PRS, NOT ONE PER PR (ASK-7444). This block asked GitHub about each
+  # marker by itself: 117 calls and 65 to 80 seconds in every review on 2026-12-23. That was 5,932
+  # of about 9,100 GraphQL calls an hour, over the 5,000 GitHub allows one login, so GitHub refused
+  # the whole fleet's pull request reads. One query with every number costs 1 point.
+  _closed=""
+  if [ -n "$_capq" ]; then
+    # -F, so an empty slug keeps gh's own {owner}/{repo} placeholders (see STATUS_REPO_PATH).
+    _capout="$(gh api graphql -F owner="${STATUS_REPO_PATH%%/*}" -F name="${STATUS_REPO_PATH#*/}" \
+      -f query="query(\$owner:String!,\$name:String!){repository(owner:\$owner,name:\$name){$_capq}}" 2>&1)" || true
+    # Exit 3 = GitHub gave no list. That is unknown, never "no capped PR": say it, do not refuse.
+    _closed="$(CAPOUT="$_capout" python3 -c '
+import json, os, sys
+raw = os.environ["CAPOUT"]
+try:
+    rows = json.JSONDecoder().raw_decode(raw[raw.index("{"):])[0]["data"]["repository"].values()
+except (ValueError, KeyError, TypeError, AttributeError):
+    sys.exit(3)
+for r in rows:
+    if r and r["state"] == "CLOSED":
+        print(r["number"], r["headRefName"], " ".join(r["title"].split()), sep="\t")
+')" || echo "  WARN: could not read the $_capn capped PR(s) of ${REVIEW_SLUG:-this repo} from GitHub; reopen check skipped (unknown, not refused): $(printf '%s' "$_capout" | tr '\n' ' ' | cut -c1-200)" >&2
+  fi
+  # fd 3, not stdin: git and gh run inside this loop and would eat the list.
+  while IFS=$'\t' read -r _n _ohead _otitle <&3; do
+    [ -n "$_n" ] || continue
     _oissue="$(printf '%s' "$_otitle" | grep -oE 'ASK-[0-9]+' | head -1)"
     if { [ -n "$_head" ] && [ "$_head" = "$_ohead" ]; } || { [ -n "$_myissue" ] && [ "$_myissue" = "$_oissue" ]; }; then
       # A REOPEN NEEDS THE CAPPED WORK TO BE LIVE (ASK-6627, ASK-7106). Same rule as
@@ -892,7 +937,9 @@ if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
       case "$_bline" in "Ladder-successor: opened by cap-ladder.py"*|"Resumes #$_n"|"Resumes #$_n"[!0-9]*) continue ;; esac
       REOPEN_OF="$_n"; break
     fi
-  done
+  done 3<<EOF_CAPPED
+$_closed
+EOF_CAPPED
 fi
 # CARRY AN APPROVAL ONLY ACROSS A PUSH THAT LEAVES THE PR'S OWN DIFF UNCHANGED (ASK-6785,
 # narrowed by ASK-6902). Any push after an approval voided the required status, so an
@@ -1961,6 +2008,17 @@ else
 fi
 _ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --diff-from "$PR_CONTEXT_DIR/pr.diff" --tree "$REVIEW_REPO" 2>>"$PR_CONTEXT_DIR/err")"
 [ -n "$_ROUTED" ] && CLAUDE_MODEL="$_ROUTED"
+cp "$PR_CONTEXT_DIR/pr.files" "$PR_CONTEXT_DIR/pr.fork"
+REVIEW_CHAIN="$(review_chain --files-from "$PR_CONTEXT_DIR/pr.fork" --diff-from "$PR_CONTEXT_DIR/pr.diff")"
+# --name-only prints the new name of a rename only, and a delta round's pr.diff holds just the
+# new commits, so code renamed to text in round 1 read as text in round 2 (PR 1568 second
+# read, major). Before a later round goes to a seat without tools, both names of every file in
+# the whole PR are read from its diff headers. A failed read is code.
+case "${REVIEW_BASE:+delta }$REVIEW_CHAIN" in
+  "delta bedrock:"*)
+    gh pr diff "$PR" $KIPI_GH_REPO_ARGS 2>>"$PR_CONTEXT_DIR/err" | grep '^diff --git ' > "$PR_CONTEXT_DIR/pr.fork" || : > "$PR_CONTEXT_DIR/pr.fork"
+    REVIEW_CHAIN="$(review_chain --files-from "$PR_CONTEXT_DIR/pr.fork" --diff-from "$PR_CONTEXT_DIR/pr.diff")" ;;
+esac
 # REUSE THE VERDICT ON AN UNMOVED HEAD (ASK-6052). Set in the delta block above
 # only on the default path, so --full and --base never get here. A model call on
 # the sha this engine already reviewed returns the same code to the same model:
@@ -2420,6 +2478,25 @@ _wt_rows() {
     /^$/{if(p!="")print p" "h" "d; p=""}
     END{if(p!="")print p" "h" "d}'
 }
+# WHAT A RUN THAT ENDED BY ITSELF LEFT BEHIND (ASK-7444, PR 1582 review). end_run follows parent
+# links, and a child that moved to its own group has none once the run is gone. Measured
+# 2026-12-23 21:08 PT: 13 such processes, the oldest 41 minutes old. Each still had its working
+# folder in a finished review's tree, so the folder is the link: no live parent, and working in
+# the tree this review holds locked or in its own scratch folder.
+end_strays() {
+  local line pid="" tree="${ISOLATED:-}" own=""
+  [ -n "${REVIEW_SCRATCH:-}" ] && own="$(cd "$REVIEW_SCRATCH" 2>/dev/null && pwd -P)"
+  [ -n "$tree$own" ] || return 0
+  while IFS= read -r line; do
+    case "$line" in
+      p*) pid="${line#p}" ;;
+      "n${tree:-//}"|"n${tree:-//}"/*|"n${own:-//}"|"n${own:-//}"/*)
+        [ "$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')" = 1 ] && kill -KILL "$pid" 2>/dev/null \
+          && echo "  ended pid $pid, left behind by this review in ${line#n}" >&2 ;;
+    esac
+  done < <(lsof -w -n -P -a -u "$(id -u)" -d cwd -Fpn 2>/dev/null)
+  return 0
+}
 review_scratch_cleanup() {
   # Empty would make "$own"/* read as /*, claiming every path: use a sentinel.
   local own="${REVIEW_SCRATCH:-/nonexistent-review-scratch}"
@@ -2455,7 +2532,11 @@ review_scratch_cleanup() {
   fi
   git -C "$REVIEW_REPO" worktree prune 2>/dev/null || true
 }
-trap 'release_wt_lock; review_scratch_cleanup' EXIT
+# The run first: a reviewer that is itself stopped must not leave its model run without a folder.
+# Its timer goes too, or it would signal that pid 40 minutes later, whoever has it by then.
+# 2s, not 5: our own caller sends KILL 5s after its TERM, and a longer wait here meant the lock and
+# the scratch folder were never released (PR 1582 review).
+trap '[ -z "$RUN_PID" ] || { kill "$RUN_WATCH"; end_run "$RUN_PID" 2; } 2>/dev/null; end_strays; release_wt_lock; review_scratch_cleanup' EXIT
 
 # Reap scratch a SIGKILLed run left behind: the EXIT trap does not fire on
 # SIGKILL, and nothing else deletes under SCRATCH_BASE (PR #495 review).
@@ -2690,6 +2771,10 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
       exit 4; }
   fi
   export TMPDIR="$REVIEW_SCRATCH"
+  # The claude engine is told by its own CLI to use a session scratchpad under /private/tmp and
+  # not $TMPDIR. All 12 reviews of 2026-12-23 that were read did, so their copies of the repo
+  # outlived them. This moves that scratchpad into the folder deleted here (ASK-7844).
+  export CLAUDE_CODE_TMPDIR="$REVIEW_SCRATCH"
   # LIVENESS, NOT AGE (ASK-7321). stall-sweep.py may see a review file older than
   # its 3h age floor while a supported KIPI_REVIEW_TIMEOUT is still running. This
   # marker is the writer's proof: the sweep skips a file whose marker names a live
@@ -2724,7 +2809,7 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
     link)   if [ "${3%%:*}" = "bedrock" ]; then
               printf '%s' "$PROMPT" > "$REVIEW_SCRATCH/chain-prompt.txt"
               run_bounded "$TIMEOUT_SECONDS" bash -c \
-                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --prompt-file '$REVIEW_SCRATCH/chain-prompt.txt' --context-dir '$PR_CONTEXT_DIR' </dev/null > '$2' 2>&1"
+                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --prompt-file '$REVIEW_SCRATCH/chain-prompt.txt' --context-dir '$PR_CONTEXT_DIR' --files-from '$PR_CONTEXT_DIR/pr.fork' </dev/null > '$2' 2>&1"
             else
               run_bounded "$TIMEOUT_SECONDS" bash -c \
                 "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --root '$REVIEW_ROOT' --codex-model '$CODEX_MODEL' --sandbox '$CODEX_SANDBOX' -- \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT"
@@ -2820,23 +2905,48 @@ note_degraded_transition() {   # note_degraded_transition <0|1> [reason]
   bash "$NOTIFY" "$msg" 2>/dev/null || true
 }
 
+# THE SECOND READ OF A HEAD IS ANOTHER MODEL (ASK-7844). The advisory engine is what
+# risk_kick_second_seat starts for a HIGH change. When the approval it seconds came from the
+# Claude seat and both Codex logins are out, this run ends on the Claude seat too, and one
+# model's two approvals are no second signal: the approval was withdrawn and the PR went to
+# cap-ladder.py. So it asks the table for the other Claude model.
+# When Codex gave the first read, the caller asks for the Claude seat (KIPI_ROUTE_SEAT=claude:
+# review-risk-lib.sh, cap-ladder.py) and gets it. Before, that chain fell into the single-login
+# arm below and Codex primary read its own approval, or, out of credit, withdrew it.
+# KIPI_RISK_SEAT_SHA is set by the hold's own launcher, so that start is a second read also when
+# a push moved the head after it. No first read is on record at the new head then: Codex primary
+# gave both reads, or with Codex out one Opus model did and the hold had no end. So the start
+# takes the first reader's name from the PR's record at any head.
+SECOND_READ=0
+[ "$ENGINE" = "codex" ] && [ -n "${KIPI_RISK_SEAT_SHA:-}" ] && SECOND_READ=1
+if [ "$ENGINE" = "codex" ] && [ -n "${HEAD_SHA:-}" ]; then
+  _first_by="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("reviewed_by") or "" if sys.argv[3] or d.get("head_sha")==sys.argv[2] else "")' \
+                 "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" "$HEAD_SHA" "${KIPI_RISK_SEAT_SHA:-}" 2>/dev/null || true)"
+  [ -n "$_first_by" ] && SECOND_READ=1
+  if [ -n "$_first_by" ] && [ "$_first_by" = "$CLAUDE_MODEL" ]; then
+    _other="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude --not-model "$_first_by" --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --tree "$REVIEW_REPO" 2>/dev/null)"
+    [ -n "$_other" ] && CLAUDE_MODEL="$_other"
+  fi
+fi
 echo "$(TS) running the $ENGINE reviewer (bounded at ${TIMEOUT_SECONDS}s)..."
 # WALK THE CHAIN BEFORE THE CLAUDE SEAT (RULE-2026-12-19-ROUTE, ASK-7393). Founder,
-# 2026-12-19: "if one is out of credit, you gotta switch to the other account, and
-# then if ... both of them are out of credits, then you switch to Kimi." Each link
+# 2026-12-19: "if one is out of credit, you gotta switch to the other account", and
+# 2026-12-23: "if codex is down, you switch to opus." Each link
 # must pass the SAME review_is_usable bar as the Claude seat. Any link that does not
 # (out of credit exits 0 with no FINDINGS block, a crash, a timeout) hands the slot
 # to the next link; that is not inventing a verdict, because the next link reviews
 # the PR itself. Exit 76 is a login this machine does not have: skipped, not tried,
-# so it never makes the Claude seat degraded. The Claude seat below is DEGRADED only
-# when at least one non-Claude link was really tried and failed.
+# so it never makes the Claude seat degraded. When the chain itself names claude:seat (any
+# change with code), Opus there is the ruled seat with tools and is not DEGRADED. It is
+# DEGRADED only as the stand-in behind a chain that ends without it, once a link was tried.
 CHAIN_TRIED=0
+CLAUDE_LINK=0   # 1 when claude:seat takes the review as a seat of its own, not as a stand-in
 # EVERY ENGINE WALKS IT, `--engine codex` included (PR #1278 round 1, major): that
 # path used to try the primary login once and drop straight to Opus, skipping the
 # second login and Kimi. Its own single-login arm below now runs only when no chain
 # link was tried, which is a table with no route.
 for _link in $REVIEW_CHAIN; do
-    [ "$_link" = "claude:seat" ] && break
+    [ "$_link" = "claude:seat" ] && { { [ "$REVIEW_CHAIN" = "claude:seat" ] && [ "$SECOND_READ" = 0 ]; } || CLAUDE_LINK=1; break; }
     run_engine link "$REVIEW" "$_link"; _lrc=$?
     if [ "$_lrc" = "76" ]; then
       echo "$(TS) review chain: $_link not provisioned on this machine; next link" >&2
@@ -2853,11 +2963,13 @@ done
 if [ -n "$CHAIN_BY" ]; then
   note_degraded_transition 0
   echo "$(TS) review written by $CHAIN_BY: $REVIEW"
-elif [ "$ENGINE" != "codex" ]; then
-  if [ "$CHAIN_TRIED" = "1" ]; then
+elif [ "$ENGINE" != "codex" ] || [ "$CLAUDE_LINK" = "1" ]; then
+  if [ "$CLAUDE_LINK" = "1" ]; then
+    echo "$(TS) review chain: claude:seat ($CLAUDE_MODEL) takes the review; the links before it are named above" >&2
+  elif [ "$CHAIN_TRIED" = "1" ]; then
     DEGRADED=1
     note_degraded_transition 1 \
-      "every Codex and Bedrock link in the review chain failed, so the Claude seat ($CLAUDE_MODEL) filled the slot and the status is marked DEGRADED"
+      "every link in the review chain failed, so the Claude seat ($CLAUDE_MODEL) filled the slot and the status is marked DEGRADED"
   fi
   if run_engine claude "$REVIEW"; then
     # THE CLAUDE PATH GETS THE SAME PARSEABILITY BAR AS THE OTHER TWO, and this
@@ -3110,6 +3222,7 @@ fi
 REVIEWED_BY="$CODEX_MODEL"
 [ "$ENGINE" = "claude" ] && REVIEWED_BY="$CLAUDE_MODEL"
 [ "$DEGRADED" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"
+[ "${CLAUDE_LINK:-0}" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"
 # A chain link that reviewed is named as itself (ASK-7393), never as the Claude seat.
 [ -n "$CHAIN_BY" ] && REVIEWED_BY="$CHAIN_BY"
 # `set -e` IS OFF IN THIS SCRIPT (line 64 is `set -uo pipefail`) and these two
