@@ -249,7 +249,7 @@ cat > "$TREE/.sana-dispute.json" <<'JSON'
              "break": {"file": "seed", "anchor": "", "replacement": ""}}]}
 JSON
 printf 'built\n' > "$TREE/built.txt"
-lift commit_runner_edits
+lift stage_runner_edits; lift commit_runner_edits
 LOG="$WORK/commit.log"; say() { echo "$*"; }
 commit_runner_edits "$TREE" ASK-7491 "dispute sentinel test" >/dev/null 2>&1; crc=$?
 committed="$(git -C "$TREE" show --pretty=format: --name-only HEAD)"
