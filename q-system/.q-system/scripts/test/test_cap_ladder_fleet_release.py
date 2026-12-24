@@ -24,6 +24,7 @@ import importlib.util
 import json
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -207,6 +208,9 @@ def case_unchanged_head(c, script: Path) -> list:
             c.ladder(env, "--apply", script=script)
             if same:
                 env["CAP_TEST_NO_REWORK"] = "1"         # no commit after the rung: the head stays
+            # A cap is known by its second (capout_at). On a fast machine both caps shared one,
+            # which is the same cap seen twice, not a new one (PR #1508 CI, 2026-12-23).
+            time.sleep(1.1)
             c.led(env, "record-capout", "ASK-1", "hit the 3-round cap still at 'REQUEST CHANGES' on PR #10")
             c.at(env, 1)
             out = c.ladder(env, "--apply", script=script)
