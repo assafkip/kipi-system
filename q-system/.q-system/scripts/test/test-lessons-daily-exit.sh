@@ -166,7 +166,7 @@ alert_case() {
   fi
   rm -rf "$tmp"
 }
-alert_case "an alert that failed is not logged as sent and fails the run" 7 no 1 'alert NOT sent \(rc=7\)'
+alert_case "an alert that failed is not logged as sent, and a good sync stays good" 7 no 0 'alert NOT sent \(rc=7\)'
 alert_case "an alert that went out ends the run well" 0 no 0 ' slacked: '
 alert_case "a missing lesson validator is in the alert" 0 yes 0 ' slacked: .*lessons-validator.py is missing'
 

@@ -674,10 +674,10 @@ if [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" =
 elif notify "$MSG"; then
   echo "$(TS) slacked: $MSG" >> "$LOG"
 else
-  # The line above was written whatever the alert returned, so a refused or timed-out
-  # filing read as sent and the run ended 0 (ASK-7405). The exit code is the second wire.
-  ALERT_FAIL=$?
-  echo "$(TS) alert NOT sent (rc=$ALERT_FAIL): $MSG" >> "$LOG"
+  # The line above was written whatever the alert returned, so an alert that never left
+  # read as sent (ASK-7405). No exit 1 for it: alert-to-linear.py queues what Linear did not
+  # take, and an outage there must not turn a good sync red. A failed sync exits 1 below.
+  echo "$(TS) alert NOT sent (rc=$?): $MSG" >> "$LOG"
 fi
 
 # Lessons that published but never reached the fleet are a half-done run: the
@@ -694,5 +694,4 @@ if [ "${PERSIST:-}" = "FAILED" ]; then echo "$(TS) lessons commit failed -> exit
 if [ -n "${PUBLISH:-}" ]; then echo "$(TS) lessons publish failed -> exit 1" >> "$LOG"; exit 1; fi
 if [ -n "${HOLD:-}" ]; then echo "$(TS) distilling held by an unmerged lessons branch -> exit 1" >> "$LOG"; exit 1; fi
 if [ -n "$LESSONS_FAIL" ]; then echo "$(TS) lessons half failed -> exit 1" >> "$LOG"; exit 1; fi
-if [ -n "${ALERT_FAIL:-}" ]; then echo "$(TS) alert not sent -> exit 1" >> "$LOG"; exit 1; fi
 exit 0
