@@ -23,6 +23,12 @@ temp dir and removed at the end. `git -C` everywhere: a `cd` that fails silently
 falls back to the session's default cwd, which is how one session's git command
 lands in another session's checkout (feedback_cd_then_git_relocates_work).
 
+RE-REVIEW BUDGET. A merge to main changes the ground under every open PR that
+shares a file with it. Before the DIRTY-only filter, the script budgets those
+siblings, including clean ones, so the rebase and re-review cost is explicit.
+Each PR's own files are measured from its merge base with main, so a change that
+exists only on main is not billed to every branch.
+
 Usage:
     pr-restack.py [--dry-run] [--limit N] [--only 123,456]
 """
@@ -53,6 +59,60 @@ def gh_json(args: list[str]):
 UNKNOWN_ATTEMPTS = 3
 # Overridable so the paired suite does not spend 20 real seconds sleeping.
 UNKNOWN_WAIT_SECONDS = int(os.environ.get("PR_RESTACK_UNKNOWN_WAIT", "10"))
+
+
+def merge_changed_files(root: str, sha: str) -> set[str]:
+    """Files this merge brought to main, measured against its first parent."""
+    r = run(["git", "-C", root, "diff", "--name-only", f"{sha}^1", sha])
+    if r.returncode != 0:
+        return set()
+    return {line for line in r.stdout.splitlines() if line}
+
+
+def branch_changed_files(root: str, base: str, ref: str) -> set[str] | None:
+    """Files changed on the branch alone, from its merge base with base."""
+    r = run(["git", "-C", root, "diff", "--name-only", f"{base}...{ref}"])
+    if r.returncode != 0:
+        return None
+    return {line for line in r.stdout.splitlines() if line}
+
+
+def review_budget(merge_files: set[str], prs: list[dict]) -> list[dict]:
+    """Open PRs sharing a file with the merge, each with the shared paths."""
+    budget = []
+    for pr in prs:
+        shared = sorted(set(merge_files) & set(pr.get("files") or set()))
+        if shared:
+            budget.append({"number": pr["number"],
+                           "headRefName": pr["headRefName"],
+                           "shared": shared})
+    return budget
+
+
+def collect_review_budget(root: str, base: str, prs: list[dict]) -> list[dict]:
+    """Read each open PR's own files, then price the siblings of base's change."""
+    merge_files = merge_changed_files(root, base)
+    siblings = []
+    for pr in prs:
+        files = branch_changed_files(root, base, "origin/" + pr["headRefName"])
+        if files is None:
+            continue
+        sibling = dict(pr)
+        sibling["files"] = files
+        siblings.append(sibling)
+    return review_budget(merge_files, siblings)
+
+
+def print_review_budget(budget: list[dict], base: str) -> None:
+    print("\n=== re-review budget: open PR(s) sharing files with %s's latest change ===" % base)
+    if not budget:
+        print("  none: no open PR shares a file with that change")
+    for item in budget:
+        print("  #%-4d %-48s shared: %s" % (
+            item["number"], item["headRefName"], ", ".join(item["shared"])))
+    print("budget %d PR(s): plan 15-20 minutes per PR for rebase and re-review"
+          % len(budget))
+
 
 LEGACY_MANIFEST = "q-system/.q-system/capability-manifest.json"
 FRAGMENT_DIR = "q-system/.q-system/capability"
@@ -281,6 +341,11 @@ def main() -> int:
     prs = gh_json(["pr", "list", "--state", "open", "--limit", "200",
                    "--json", "number,headRefName,mergeStateStatus,title"])
     total_open = len(prs)
+    # Budget before ANY selection, including --only. The merge affects every
+    # sibling whether or not this run was asked to restack it, and a clean
+    # sibling still needs the review its old base did not contain.
+    budget = collect_review_budget(root, "origin/main", prs)
+    print_review_budget(budget, "origin/main")
     if args.only:
         want = {int(x) for x in args.only.split(",") if x.strip()}
         prs = [p for p in prs if p["number"] in want]

@@ -1,0 +1,14 @@
+{
+ "schema_version": 1,
+ "slug": "ticket-needs-consumer-new-id",
+ "reason": "ASK-6093: PR 1620 changed this text and kept its Rule-ID. A session in a worktree inside the shared checkout then sees two texts under one id, and the rule gate removes the merged one after every tool call.",
+ "edits": [
+  {
+   "file": ".claude/rules/ticket-needs-consumer.md",
+   "op": "replace",
+   "anchor": "Rule-ID: RULE-2026-12-13-CONSUMER",
+   "insert": "Rule-ID: RULE-2026-12-24-CONSUMER",
+   "reason": "ASK-6093: a changed text is a new rule to the gate, so it takes a new id"
+  }
+ ]
+}
