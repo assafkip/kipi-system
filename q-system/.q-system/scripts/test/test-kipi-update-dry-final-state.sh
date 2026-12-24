@@ -46,8 +46,9 @@ declare -F worktree_digest >/dev/null && [ "${#SYSTEM_NEVER_COMMIT[@]}" -gt 0 ] 
 modeled_diff() {
   local output="$1"
   local instance_name="$2"
-  printf '%s\n' "$output" |
-    awk -v instance_name="$instance_name" '
+  # A here-string, never `printf | awk`: awk exits at the END line while printf still
+  # writes, and pipefail then ends the test with rc 141 and no message (ASK-7854).
+  awk -v instance_name="$instance_name" '
       $0 ~ "MODELED_FINAL_DIFF_BEGIN " instance_name "$" {
         capture = 1
         next
@@ -56,7 +57,7 @@ modeled_diff() {
         exit
       }
       capture { print }
-    ' |
+    ' <<<"$output" |
     sort
 }
 
@@ -64,10 +65,9 @@ modeled_value() {
   local output="$1"
   local key="$2"
   local instance_name="$3"
-  printf '%s\n' "$output" |
-    awk -v key="$key" -v instance_name="$instance_name" '
+  awk -v key="$key" -v instance_name="$instance_name" '
       $1 == key && $2 == instance_name { print $3; exit }
-    '
+    ' <<<"$output"
 }
 
 mkdir -p \
@@ -82,7 +82,9 @@ mkdir -p \
   "$INSTANCE_MAIN/plugins/demo" \
   "$TEST_TMP"
 
-cp "$ROOT/kipi-update.sh" "$SKELETON/kipi-update.sh"
+# The disk floor is zero in this copy only: under 5 GB free the dry run skips the model (ASK-7854).
+sed 's/^MODEL_FREE_FLOOR_KB=.*/MODEL_FREE_FLOOR_KB=0/' "$ROOT/kipi-update.sh" > "$SKELETON/kipi-update.sh"
+grep -q '^MODEL_FREE_FLOOR_KB=0$' "$SKELETON/kipi-update.sh" || fail "could not zero the disk floor in the test's copy"
 cp "$ROOT/kipi-update-preserve-scan.py" \
   "$SKELETON/kipi-update-preserve-scan.py"
 cp "$ROOT/kipi-update-deletion-guard.py" \

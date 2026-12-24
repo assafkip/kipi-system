@@ -841,7 +841,7 @@ refusal_note() {  # refusal_note <name> <path> <preflight-output-or-empty>
     case "$tag" in
       CLEARED) page_clear "preflight-$key-$check" ;;
       DUE)
-        detail="$(printf '%s\n' "$out" | grep -m1 "^FAIL $check:" | cut -c1-300)"
+        detail="$(grep -m1 "^FAIL $check:" <<<"$out" | cut -c1-300)"
         # No hour count in the text: page_once keys its dedupe on a hash of the
         # message, and a number that grows each tick would file a new ticket each tick.
         page_once "preflight-$key-$check" "kipi dispatch: preflight has refused $name ($path) on check '$check' for ${KIPI_DISPATCH_REFUSAL_HOURS:-12}h or more, so no ticket in that repo can be picked until it passes. ${detail:-FAIL $check}. Do: fix that check in $path (the FAIL text says what is wrong), or turn the repo's dispatch row off with a reason. The first tick that passes clears this."
@@ -2090,7 +2090,11 @@ if [ -z "$REDRIVE_NEXT" ] && [ -f "$REVIEW_REDRIVE" ]; then
 fi
 
 if [ -z "$NEXT" ]; then
-  say "nothing ready ($(printf '%s' "$WORK_OUT" | grep -oE '[0-9]+ ready issue' | head -1))"
+  # "nothing ready (90 ready issue)" on 2026-12-23: the worker had said GitHub did not answer.
+  case "$WORK_OUT" in
+    *"GitHub does not answer"*) say "could not read GitHub, so nothing started here ($(printf '%s' "$WORK_OUT" | grep -oE '[0-9]+ ready issue' | head -1)); the next pass asks again" ;;
+    *) say "nothing ready ($(printf '%s' "$WORK_OUT" | grep -oE '[0-9]+ ready issue' | head -1))" ;;
+  esac
   # Only when the worker answered (rc 0) and printed a count: an infra failure or a
   # changed line is no evidence the repo is empty, so it is asked again next pass.
   READY_N="$(printf '%s' "$WORK_OUT" | grep -oE 'worker: [0-9]+ ready issue' | head -1 | grep -oE '[0-9]+')"
@@ -2467,6 +2471,7 @@ if [ "$DISPATCH_OK" -eq 1 ]; then
 else
   say "DISPATCH DIED: $NEXT was launched but no converge process is alive after 10s"
   page "kipi dispatch: $NEXT was launched but died immediately -- the loop is spending budget and doing no work. Do: check ~/.config/kipi/converge-$NEXT.log and whether launchd is reaping the child."
-  exit 1
+  PASS_PID=""  # no run, so the next pass has none to count
+  exit 5  # kipi-dispatch-pinned.sh goes on after one of these (ASK-7444)
 fi
 exit 0

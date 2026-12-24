@@ -15,6 +15,7 @@ import subprocess
 import tarfile
 import sys
 import time
+import types
 
 import pytest
 
@@ -542,6 +543,25 @@ def test_a_dead_review_lock_does_not_keep_it(env):
     assert out["removed"] == [os.path.realpath(wt)]
 
 
+@pytest.mark.parametrize("reader", ["the reaper", "the janitor"])
+def test_a_lock_older_than_the_process_with_its_number_does_not_keep_it(env, reader):
+    """macOS gives a number out again (ASK-7562). This test's own process stands in for the
+    unrelated one: it runs, and it started after the lock was written."""
+    wt = _review_tree(env, 12)
+    env.prs.write_text(json.dumps([_pr(12, "MERGED")]))
+    lock = wt.parent / (wt.name + ".lock")
+    lock.write_text(str(os.getpid()))
+    ctx = types.SimpleNamespace(pr_state=lambda slug, n: "MERGED")
+    gate = lambda: mod._janitor().finished_pr_gate(ctx, str(wt))  # noqa: E731
+    if reader == "the janitor":
+        assert gate()[0] == "skip-lock-held"      # the lock is younger: a real holder
+    os.utime(lock, (1577836800, 1577836800))
+    if reader == "the janitor":
+        assert gate() is None
+    else:
+        assert mod.run(env.cfg, apply=True, now=LATER)["removed"] == [os.path.realpath(wt)]
+
+
 # --- PR #731 round 1 review -------------------------------------------------
 
 @pytest.mark.parametrize("age_s,kept", [(0, True), (3600, False)])
@@ -697,7 +717,7 @@ def test_a_review_arriving_after_the_reaper_claim_is_turned_away(env, monkeypatc
     "~/projects/_worktrees_chief_radar-li",
     "~/projects/chief-worktrees/ask-1",
     "~/projects/consulting/projects/client-a/.claude/worktrees/agent-a2",
-    "~/projects/ktlyst-saas/projects/product/.git/kipi-recut/ask-4309-clean",
+    "~/projects/client-saas/projects/product/.git/kipi-recut/ask-4309-clean",
     "~/.local/state/kipi/wt-ask5768",
     "/private/tmp/chief-ask7513",
     "/private/tmp/claude-501/s/314321907541/scratchpad/chief-b44",

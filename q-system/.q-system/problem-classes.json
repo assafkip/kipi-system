@@ -547,7 +547,8 @@
     ],
     "tickets": [],
     "not_tickets": {
-     "ASK-3829": "The PRD OS issue runner and the One Road plan in kipi-system. 'live check' there is a field of a work order; nothing in it touches Chief's live gate, its receipts or its canary."
+     "ASK-3829": "The PRD OS issue runner and the One Road plan in kipi-system. 'live check' there is a field of a work order; nothing in it touches Chief's live gate, its receipts or its canary.",
+     "ASK-7470": "The turn order between repos in the fleet dispatcher. 'live check' there is the run_step field of its PRD OS spec, a grep of dispatch.log; nothing in it touches Chief."
     }
    },
    "rca": null,
@@ -1117,6 +1118,10 @@
     {
      "log": ".config/kipi/dispatch.log",
      "re": "hook parity with the skeleton is incomplete"
+    },
+    {
+     "log": ".config/kipi/dispatch.log",
+     "re": "FAIL branch-protection: could not read the default branch"
     }
    ],
    "target": 0,
@@ -1731,6 +1736,53 @@
     {
      "pr": "kipi-system#1541",
      "at": "2026-12-24T00:58:44Z"
+    }
+   ]
+  },
+  {
+   "id": "C23",
+   "name": "A repo with ready work is passed over",
+   "question": "Which repo has the next turn, and does every way to start a run move it?",
+   "symptom": [
+    {
+     "log": ".config/kipi/dispatch.log",
+     "re": "turn: uneven: \\S+ started \\d+ runs in a row"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "repos? take turns|turn order|the turn moves",
+     "fills every free (repo|lane)",
+     "enters? a free repo|ends a repo's turn",
+     "repo rotation|dispatch cursor"
+    ],
+    "files": [
+     "kipi-dispatch.sh",
+     "kipi-dispatch-pinned.sh"
+    ],
+    "tickets": [
+     "ASK-7470"
+    ],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#650",
+     "at": "2026-11-08T17:30:41Z"
+    },
+    {
+     "pr": "kipi-system#660",
+     "at": "2026-11-08T21:35:12Z"
+    },
+    {
+     "pr": "kipi-system#1298",
+     "at": "2026-12-20T07:00:44Z"
+    },
+    {
+     "pr": "kipi-system#1530",
+     "at": "2026-12-23T22:06:21Z"
     }
    ]
   }

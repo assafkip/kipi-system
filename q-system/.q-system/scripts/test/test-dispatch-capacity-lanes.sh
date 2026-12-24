@@ -73,6 +73,7 @@ make_blocks() {  # make_blocks <dispatch file> <pinned file>
   # The fill loop calls stale_readvance (ASK-7444 part b); cut it too, so the loop
   # runs the shipped helper and not a "command not found".
   cut_block "$2" '^# --- STALE READVANCE:BEGIN' '^# --- STALE READVANCE:END ---$' "$WORK/sblock.sh"
+  cut_block "$2" '^# --- DEAD RUN:BEGIN' '^# --- DEAD RUN:END ---$' "$WORK/deadblock.sh"
   # The REAL repo selection (PR #1295 review r1: a stubbed selection proved nothing
   # about which repo a capacity pass enters). The loop and the parallel-lane fallback.
   cut_block "$1" '^LIVE_REPOS="\$(live_repos)"$' '^# --- END REPO SELECTION ---$' "$WORK/sel.sh"
@@ -115,6 +116,10 @@ fake_pass() {  # fake_pass <skip repos> <skip issues>
     for id in $QUEUE; do
       case "$excl" in *" $id "*) continue ;; esac
       case " ${REFUSE:-} " in *" $id "*) PASS_REFUSED="$id"; verdict; exit 0 ;; esac
+      # DEAD: the run dies at launch, so it is in no live list and the pass exits 5.
+      case " ${DEAD:-} " in *" $id "*)
+        echo "$id" >> "$WORK/started.txt"; PASS_DISPATCHED="$id"; verdict; exit 5 ;;
+      esac
       # FAST_EXIT=1: the run ends at once, so the ticket is ready again and not live.
       [ "${FAST_EXIT:-0}" = "1" ] || echo "$id" >> "$WORK/live.txt"
       echo "$id" >> "$WORK/started.txt"
@@ -134,7 +139,7 @@ scenario() {  # scenario <free gb> [live issues]; default one live run (ASK-1)
     started=0; started_pids=""; rc=0; ROT_SKIP="${ROT_SKIP:-}"; ROT_DISPATCHED="${ROT_DISPATCHED:-}"
     say() { printf '%s\n' "$*" >> "$LOG"; }
     # shellcheck disable=SC1091
-    . "$WORK/sblock.sh"; . "$WORK/pblock.sh"
+    . "$WORK/sblock.sh"; . "$WORK/deadblock.sh"; . "$WORK/pblock.sh"
     run_capacity_pass() { fake_pass "$1" "$2"; }
     capacity_fill
   )
@@ -291,7 +296,7 @@ refusal_fill() {  # refusal_fill <pinned block file>; prints the runs started an
     started=0; started_pids=""; rc=0; ROT_SKIP=""; ROT_DISPATCHED=""
     say() { printf '%s\n' "$*" >> "$LOG"; }
     # shellcheck disable=SC1091
-    . "$WORK/sblock.sh"; . "$1"
+    . "$WORK/sblock.sh"; . "$WORK/deadblock.sh"; . "$1"
     LANE_PASSES=2
     run_capacity_pass() {
       echo "${pass_label:-$lane}" >> "$WORK/labels.txt"
@@ -327,7 +332,7 @@ capacity_only_fill() {  # capacity_only_fill <pinned block file> <free lanes>; p
     started=0; started_pids=""; rc=0; ROT_SKIP=""; ROT_DISPATCHED=""
     say() { printf '%s\n' "$*" >> "$LOG"; }
     # shellcheck disable=SC1091
-    . "$WORK/sblock.sh"; . "$1"
+    . "$WORK/sblock.sh"; . "$WORK/deadblock.sh"; . "$1"
     FREE="$2"
     run_capacity_pass() {
       if [ "$(grep -c . "$WORK/started.txt")" -ge "$FREE" ]; then : > "$PASS_FILE"; return 0; fi
@@ -435,7 +440,7 @@ ask_on() {  # ask_on <gate block>; prints the tickets started
     started=0; started_pids=""; rc=0; ROT_SKIP=""; ROT_DISPATCHED=""
     say() { printf '%s\n' "$*" >> "$LOG"; }
     # shellcheck disable=SC1091
-    . "$WORK/sblock.sh"; . "$WORK/pblock.sh"
+    . "$WORK/sblock.sh"; . "$WORK/deadblock.sh"; . "$WORK/pblock.sh"
     LANE_PASSES=8
     run_capacity_pass() (
       : > "$PASS_FILE"
@@ -487,11 +492,11 @@ open(sys.argv[2], "w").write('        refusals=$((refusals + 1))\n'.join(s.rspli
 open(sys.argv[3], "w").write(s.replace(b, '    [ -n "$refused" ] || skip_repos="${skip_repos:+$skip_repos }$entered"\n    if [ -n "$refused" ]; then\n', 1))
 MUT
 out="$(refusal_fill "$WORK/mut-count.sh")"
-[ "${out%%|*}" != "r3-t3 r3-t4" ] \
+[ "${out%%|*}" != "r3-t3 r3-t5" ] \
   && ok "N6 a refusal that costs its lane starts [${out%%|*}] in r3, so case 11 is load-bearing" \
   || bad "N6 the counting mutant behaves like the fix" "[$out]"
 out="$(refusal_fill "$WORK/mut-keep.sh")"
-[ "${out%%|*}" != "r3-t3 r3-t4" ] \
+[ "${out%%|*}" != "r3-t3 r3-t5" ] \
   && ok "N7 a refusal that keeps its repo starts [${out%%|*}] in r3, so case 11 is load-bearing" \
   || bad "N7 the keep-repo mutant behaves like the fix" "[$out]"
 
@@ -570,7 +575,7 @@ for id in $QUEUE; do
 done
 verdict
 STUB
-  sed -n '/^pass=0; rc=0; started=0; started_pids=""$/,/^done$/p' "$1" > "$dir/loop.sh"
+  sed -n '/^TURN_REPO=""; TURN_ROW=0$/,/^done$/p' "$1" > "$dir/loop.sh"
   [ -s "$dir/loop.sh" ] || { echo "FATAL: the rotation loop moved in $1"; exit 1; }
   (
     export ROT_WORK="$dir"
@@ -580,6 +585,7 @@ STUB
     unset KIPI_DISPATCH_CAPACITY_LANE KIPI_DISPATCH_LANE_SKIP_ISSUES
     say() { printf '%s\n' "$*" >> "$LOG"; }
     . "$WORK/sblock.sh"
+    . "$WORK/deadblock.sh"
     . "$dir/loop.sh"
   )
   paste -sd' ' "$dir/started.txt"
@@ -659,6 +665,15 @@ out="$(burst "$DISPATCH")"
 sed 's/KIPI_LANE_STARTED_PIDS="$seen" //' "$DISPATCH" > "$WORK/mut-owed.sh"
 out="$(burst "$WORK/mut-owed.sh")"
 [ "$out" = "17" ] && ok "N20 a count that forgets the memory of started runs starts $out, so case 19 is load-bearing" || bad "N20 the burst behaves like the fix" "[$out]"
+
+# 20 to 22. A run that dies at launch (ASK-7759, 2026-12-23) ended the tick with lanes free.
+make_blocks "$DISPATCH" "$PINNED_SH"
+out="$(DEAD="ASK-2" scenario 6.9)"
+[ "$out" = "ASK-2 ASK-3 ASK-4" ] && ok "20 one run that dies at launch: the tick goes on and the dead run holds no lane" || bad "20 a dead run ends the tick or holds a lane" "[$out]"
+out="$(DEAD="ASK-2 ASK-3" scenario 8.9)"
+[ "$out" = "ASK-2 ASK-3" ] && ok "21 two in a row end the tick: that is the machine" || bad "21 two dead runs in a row" "[$out]"
+out="$(DEAD="ASK-2 ASK-4" scenario 8.9)"
+[ "$out" = "ASK-2 ASK-3 ASK-4 ASK-5" ] && ok "22 two dead runs with a live one between them do not" || bad "22 two dead runs apart" "[$out]"
 
 echo "== $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
