@@ -2059,22 +2059,19 @@ def _repo_points_out(folder, top, pad):
             return _git_points_out(target, pad)
         return _git_points_out(root, pad) if is_git_here(dirs, files) else None
 
-    above = folder
+    above, shut = folder, []        # shut: what cannot be listed can hide a repo
     while above != top:
         above = os.path.dirname(above)
-        why = ask(above, *_names_in(above))
-        if why is not None:
-            return why
-    shut = []
+        for root, dirs, files in os.walk(above, onerror=shut.append):
+            why = ask(root, dirs, files)
+            if why is not None:
+                return why
+            break
     for root, dirs, files in os.walk(folder, followlinks=False, onerror=shut.append):
         why = ask(root, dirs, files)
         if why is not None:
             return why
     return "%s cannot be read" % shut[0].filename if shut else None
-
-
-def _names_in(folder):
-    return next(((dirs, files) for _, dirs, files in os.walk(folder)), ([], []))
 
 
 def no_save_parts(ctx, rule, path):

@@ -15,7 +15,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_disk_janitor_reclaim import SCRIPT  # noqa: E402
+from test_disk_janitor_reclaim import SCRIPT, _load  # noqa: E402
 from test_disk_janitor_session_scratch import LaneCase, janitor_env  # noqa: E402
 
 MB = 1024 * 1024
@@ -170,6 +170,16 @@ class NoSave(LaneCase):
                     self.assertTrue(os.path.exists(os.path.join(d, "r", "big.bin")))
                     self.assertTrue([r for r in rows if r.get("path", "").startswith(os.path.realpath(d))
                                      and "no-save line is not used" in r.get("reason", "")])
+
+    def test_a_folder_above_that_cannot_be_listed_is_not_vouched_for(self):
+        m = _load("janitor_no_save", SCRIPT)
+        d = self.lane("inv")
+        part = os.path.join(d, "mid", "part")
+        self.big(part, "big.bin")
+        self.assertIsNone(m._repo_points_out(part, d, os.path.dirname(d)))
+        os.chmod(os.path.join(d, "mid"), 0o300)
+        self.addCleanup(os.chmod, os.path.join(d, "mid"), 0o700)
+        self.assertIn("cannot be read", m._repo_points_out(part, d, os.path.dirname(d)))
 
     def test_a_file_newer_than_the_marker_is_saved_first(self):
         d = self.lane("inv")
