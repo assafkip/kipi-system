@@ -908,10 +908,64 @@ class OpenCodeEventTrim(unittest.TestCase):
         out = self.run_janitor(live=None)
         self.assertIn("lsof census failed", out)
 
-    def test_no_vacuum_without_free_disk_for_the_rewrite(self):
+    def test_no_vacuum_when_the_rewrite_would_pass_the_fleets_stop(self):
+        """ASK-7562: enough for the copy is not enough. The db here is a few MB, so just over
+        the 5 GB stop covers the copy many times and still leaves less than the stop."""
         self.build()
-        out = self.run_janitor(free_gb="0.000001")
-        self.assertIn("free disk under the db size", out)
+        size0 = os.path.getsize(self.db)
+        out = self.run_janitor(free_gb="5.0001")
+        self.assertIn("must leave 5 GB free", out)
+        self.assertEqual(os.path.getsize(self.db), size0)
+
+    def test_the_rewrite_is_counted_twice(self):
+        import re
+        self.build()
+        self.run_janitor(live=[self.db + "-wal"])       # trims, no rewrite: the file is as it was
+        import sqlite3
+        con = sqlite3.connect(self.db)
+        page, pages, empty = [con.execute("PRAGMA " + n).fetchone()[0]
+                              for n in ("page_size", "page_count", "freelist_count")]
+        con.close()
+        used = (pages - empty) * page / 1e9
+        out = self.run_janitor(free_gb="%.9f" % (5 + 1.5 * used))
+        self.assertIn("no vacuum (it writes", out)
+        out = self.run_janitor(free_gb="%.9f" % (5 + 2.5 * used))
+        self.assertIsNotNone(re.search(r"; vacuumed", out), out)
+
+    def test_after_the_first_rewrite_empty_pages_go_back_in_steps(self):
+        """With the db open in a builder and no room for a rewrite, as on most of 2026-12-24."""
+        import sqlite3
+        self.build()
+        self.assertIn("vacuumed", self.run_janitor())
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE session SET time_updated = 0")
+        con.commit()
+        con.close()
+        size1 = os.path.getsize(self.db)
+        reader = sqlite3.connect(self.db)
+        self.addCleanup(reader.close)
+        reader.execute("SELECT count(*) FROM session").fetchone()
+        out = self.run_janitor(live=[self.db + "-wal"], free_gb="5.0001")
+        self.assertIn("in steps", out)
+        self.assertNotIn("stopped", out)
+        self.assertLess(os.path.getsize(self.db), size1)
+        self.assertEqual(self.counts()[0], {})
+        self.assertEqual(reader.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+
+    def test_the_steps_stop_while_a_reader_holds_the_wal(self):
+        import sqlite3
+        self.build()
+        self.run_janitor()
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE session SET time_updated = 0")
+        con.commit()
+        con.close()
+        reader = sqlite3.connect(self.db, isolation_level=None)
+        self.addCleanup(reader.close)
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM session").fetchone()
+        out = self.run_janitor(live=[self.db + "-wal"])
+        self.assertIn("stopped, a reader holds the WAL", out)
 
 
 def _load(name, path):
