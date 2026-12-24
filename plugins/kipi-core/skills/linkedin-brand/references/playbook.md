@@ -69,7 +69,7 @@
 
 1. Hashtag count: 0 or 1?
 2. External links: first comment only, not body?
-3. AI phrases scrubbed (see `voice-check.md`)?
+3. `kipi_voice_lint` passes?
 4. First sentence scar-anchored? No hedging?
 5. Format slot matches current rotation?
 6. Day = Tue/Wed/Thu?

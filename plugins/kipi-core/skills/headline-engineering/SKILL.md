@@ -72,8 +72,6 @@ Do not write any of these. They are AI-style and underperform on every platform:
 ## Banned within the title
 
 - Em dashes (—)
-- Words from the [[assaf-voice]] banned list: leverage, transformative, etc.
-- Hedging language: "might," "could," "perhaps," "some thoughts on"
 - "Excited," "thrilled," "humbled" (the gratitude tells)
 - Hashtags (in the title itself; OK below the body)
 
@@ -92,8 +90,7 @@ Before returning a title to the founder, verify:
 2. First 5-7 words contain the punch
 3. At least one specific number, name, or concrete object
 4. Identifiable pattern from A-F
-5. No banned words
-6. No em dashes
-7. Passes [[assaf-voice]] voice checks (scar / contrast / specificity / theater)
+5. No em dashes
+6. Passes [[assaf-voice]] voice checks (scar / contrast / specificity / theater)
 
 If any check fails, rewrite before output. Never output 3+ candidates without a recommended pick named explicitly ("My call: #1").

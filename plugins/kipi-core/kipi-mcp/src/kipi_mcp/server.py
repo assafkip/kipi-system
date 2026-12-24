@@ -42,7 +42,7 @@ mcp = FastMCP(
         "log_* (morning routine step logging), "
         "loop_* (follow-up loop tracking), "
         "kipi_build_schedule / kipi_create_template (content). "
-        "kipi_voice_lint / kipi_copy_edit_lint / kipi_validate_* (deterministic text validation). "
+        "kipi_voice_lint / kipi_validate_* (deterministic text validation). "
         "kipi_score_lead / kipi_ab_test_calc / kipi_churn_health_score / kipi_cancel_flow_offer / kipi_crack_detect (scoring). "
         "kipi_generate_schema (JSON-LD structured data). "
         "kipi_backup / kipi_export / kipi_import (data portability). "
@@ -201,7 +201,6 @@ def resource_loops_stats() -> str:
     return json.dumps(loop_tracker.stats())
 
 
-
 # ============================================================
 # Instance Management (2 tools)
 # ============================================================
@@ -266,8 +265,6 @@ def _get_existing_instance_names() -> set[str]:
             if child.is_dir():
                 names.add(child.name)
     return names
-
-
 
 
 # ============================================================
@@ -522,7 +519,6 @@ def loop_prune(days: int = 30) -> str:
 # ============================================================
 
 
-
 @mcp.tool()
 def kipi_create_template(template_name: str, output_name: str) -> str:
     """Create a new output directory from a template.
@@ -701,11 +697,7 @@ def kipi_bus_to_log(date: str = "") -> str:
 
 @mcp.tool()
 def kipi_scan_draft(json_file: str) -> str:
-    """Scan a bus JSON file for banned AI words and phrases.
-
-    Deterministic anti-AI scanner that greps copy fields for banned words,
-    phrases, emdashes, and hedging density. LLMs miss their own banned
-    words — this script does not.
+    """Scan the copy fields of a bus JSON file for his banned phrases and em dashes.
 
     Args:
         json_file: Path to the bus JSON file to scan.
@@ -907,7 +899,6 @@ def kipi_monthly_learnings(days: int = 30) -> str:
         raise ToolError(str(e))
 
 
-
 # ============================================================
 # Linter Tools (9 tools — deterministic text validation + LinkedIn cadence)
 # ============================================================
@@ -915,9 +906,8 @@ def kipi_monthly_learnings(days: int = 30) -> str:
 
 @mcp.tool()
 def kipi_voice_lint(text: str) -> str:
-    """Lint text for AI writing patterns, banned words, and voice violations.
+    """Check text for his banned phrases and em dashes. It holds no rule the system made up.
 
-    Deterministic check — catches banned words LLMs miss in their own output.
     Run on all draft copy before publishing.
 
     Args:
@@ -1016,22 +1006,6 @@ def kipi_validate_cold_email(subject: str, body: str) -> str:
 
 
 @mcp.tool()
-def kipi_copy_edit_lint(text: str) -> str:
-    """Lint text for plain English: complex words, filler, passive voice.
-
-    Returns suggested replacements and flagged patterns.
-
-    Args:
-        text: The text to lint.
-    """
-    try:
-        return json.dumps(linter.copy_edit_lint(text))
-    except Exception as e:
-        logger.error("kipi_copy_edit_lint failed", exc_info=True)
-        raise ToolError(str(e))
-
-
-@mcp.tool()
 def kipi_linkedin_gate(
     draft: str,
     kind: str = "post",
@@ -1040,7 +1014,7 @@ def kipi_linkedin_gate(
 ) -> str:
     """Run the full LinkedIn pre-publish gate on a draft.
 
-    Wraps kipi_voice_lint + kipi_copy_edit_lint plus LinkedIn-specific checks.
+    Wraps kipi_voice_lint plus LinkedIn-specific checks.
     Voice, copy, and hashtag rules apply to every kind. Body-link and
     day-of-week rules apply only when kind="post" (reach-sensitive).
 

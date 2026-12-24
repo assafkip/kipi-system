@@ -124,10 +124,9 @@ This section captures how Assaf writes when he's NOT in "article mode" - the raw
 > registers. Only the casing changes.
 >
 > Scar: a client email was drafted entirely in lowercase because the line below
-> read as a global style rule. The founder caught it on read. The deterministic
-> half now lives in `voice-lint.py`'s `capitalization` rule (BLOCK class, fires on
-> every published-content path), with per-instance proper nouns in
-> `<instance>/canonical/proper-nouns.txt`.
+> read as a global style rule. The founder caught it on read. For posts, his later
+> ruling (2026-08-23) holds: uneven capitals are his voice and stay. No code checks
+> capitals.
 
 - **Lowercase-default IN CHAT ONLY.** In real-time messages he rarely capitalizes unless it's a proper noun or emphasis. Sentence-initial caps are optional there and only there. Anything sent to another human gets real capitalization.
 - **Typos stay.** Speed over polish. The thought matters more than the spelling. Does not go back to fix.

@@ -23,33 +23,14 @@ from glob import glob
 QROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))
 BUS_BASE = os.path.join(QROOT, ".q-system", "agent-pipeline", "bus")
 
-# Import banned words from scan-draft.py's definitions (kept in sync)
-BANNED_WORDS = [
-    "delve", "comprehensive", "crucial", "vital", "pivotal",
-    "innovative", "transformative", "intricate", "meticulous", "nuanced",
-    "vibrant", "enduring", "unparalleled", "unwavering", "cutting-edge",
-    "groundbreaking", "unprecedented", "tapestry", "synergy", "realm",
-    "beacon", "interplay", "treasure trove", "paradigm", "cornerstone",
-    "catalyst", "linchpin", "testament",
-    "leverage", "utilize", "optimize", "underscore", "embark",
-    "garner", "bolster", "showcase", "enhance", "empower", "unlock",
-    "revolutionize", "streamline", "spearhead",
-]
-
-BANNED_PHRASES = [
-    "circling back", "just checking in", "following up on my last message",
-    "game-changer", "game changing", "single pane of glass", "next-gen",
-    "AI-powered",
-]
-
-HEDGING_WORDS = ["might", "could", "perhaps", "generally", "somewhat", "arguably"]
+# His phrases and nothing else (founder ruling 2026-12-24, ASK-6173: a style rule the system
+# made up is deleted). The word list, the stock phrases and the hedge count are gone.
+BANNED_PHRASES = ["circling back", "just checking in", "following up on my last", "the real unlock"]
 
 EMDASH = "\u2014"
 
 # Compile patterns
-WORD_PATTERNS = [re.compile(r'\b' + re.escape(w) + r'\b', re.IGNORECASE) for w in BANNED_WORDS]
-PHRASE_PATTERNS = [re.compile(re.escape(p), re.IGNORECASE) for p in BANNED_PHRASES]
-HEDGE_PATTERNS = [re.compile(r'\b' + re.escape(w) + r'\b', re.IGNORECASE) for w in HEDGING_WORDS]
+PHRASE_PATTERNS = [re.compile(r"\b" + re.escape(p), re.IGNORECASE) for p in BANNED_PHRASES]
 
 
 def read_bus_file(bus_dir, filename):
@@ -154,18 +135,6 @@ def check_content(source_file, item_id, text, is_not_list, works_today):
                     "suggested_fix": "Add {{UNVALIDATED}} marker or verify against current-state.md",
                 })
 
-    # Warn: voice violations - banned words
-    for pattern in WORD_PATTERNS:
-        for m in pattern.finditer(text):
-            violations.append({
-                "source_file": source_file,
-                "item_id": item_id,
-                "severity": "warn",
-                "rule": f"voice_banned_word_{m.group().lower()}",
-                "description": f"Banned word: '{m.group()}'",
-                "suggested_fix": f"Replace '{m.group()}' with plain language",
-            })
-
     # Warn: voice violations - banned phrases
     for pattern in PHRASE_PATTERNS:
         for m in pattern.finditer(text):
@@ -204,21 +173,6 @@ def check_content(source_file, item_id, text, is_not_list, works_today):
                     "description": f"DM/email starts with '{first_word}' - should start with 'I'",
                     "suggested_fix": "Rewrite to start with 'I' not the person's name",
                 })
-
-    # Warn: hedging density
-    words = text.split()
-    if len(words) >= 50:
-        hedge_count = sum(len(p.findall(text)) for p in HEDGE_PATTERNS)
-        density = hedge_count / (len(words) / 500)
-        if density > 1.0:
-            violations.append({
-                "source_file": source_file,
-                "item_id": item_id,
-                "severity": "warn",
-                "rule": "voice_hedging",
-                "description": f"Hedging density {density:.1f}/500w (max 1.0)",
-                "suggested_fix": "Remove hedging words: might, could, perhaps, etc.",
-            })
 
     return violations
 

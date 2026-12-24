@@ -53,7 +53,6 @@ EXPECTED_TOOLS = [
     "kipi_validate_ad_copy",
     "kipi_seo_check",
     "kipi_validate_cold_email",
-    "kipi_copy_edit_lint",
     # Scorer tools
     "kipi_score_lead",
     "kipi_ab_test_calc",

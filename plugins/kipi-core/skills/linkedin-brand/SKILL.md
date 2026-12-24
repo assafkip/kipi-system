@@ -38,9 +38,8 @@ Skip for: internal ops chat, code, system files.
 
 Always read in this order:
 1. `references/playbook.md` — format rules, cadence, first-hour rule
-2. `references/voice-check.md` — AI-detection patterns to avoid
-3. `references/summary-frameworks.md` — if drafting/editing an About section
-4. `references/llm-visibility.md` — if question is about broader visibility
+2. `references/summary-frameworks.md` — if drafting/editing an About section
+3. `references/llm-visibility.md` — if question is about broader visibility
 
 Then read instance-specific files (not bundled in the skill):
 - `my-project/linkedin-playbook.md` — this founder's committed pillars
@@ -58,24 +57,11 @@ If those instance files do not exist, ask the founder to create them before draf
 - Scar-anchored. Lead with real experience, not abstract claims.
 - Personal-adjacent outperforms pure professional.
 
-### AI-detection patterns (scrub before publishing)
+### His phrasing rules
 
-All patterns below are enforced deterministically by `kipi_voice_lint` and `kipi_copy_edit_lint` during the Pre-Publish Checklist. No memory-based self-check.
-
-**Enforced by `kipi_voice_lint` / `kipi_copy_edit_lint`:**
-- Em-dashes (any `\u2014` character)
-- 55+ banned words: leverage, utilize, paradigm, synergy, streamline, empower, delve, comprehensive, crucial, pivotal, innovative, transformative, cutting-edge, groundbreaking, unprecedented, tapestry, realm, catalyst, testament, optimize, underscore, bolster, enhance, revolutionize, spearhead, seamlessly, meticulously, effectively, strategically, furthermore, moreover, additionally, indeed, ecosystem, landscape, holistic, scalable, disruptive, next-gen, seamless, and more. Full list: `plugins/kipi-core/kipi-mcp/src/kipi_mcp/draft_scanner.py` → `TIER1_WORDS / TIER1_VERBS / TIER1_ADVERBS`.
-- Banned phrases: any `"in today's X"` variant (regex), "let's dive in," "let's explore," "it's important to note," "it's worth noting," "in conclusion," "game-changer," "unlock the potential," "revolutionize the way," "circling back," "just checking in," "i'm excited to," "thrilled to share," "humbled by," and more. Full list: `draft_scanner.py` → `BANNED_PHRASES`.
-- Filler words: basically, actually, very, really, extremely, incredibly, just, quite, obviously, of course
-- Passive voice patterns
-- Sentence length: avg >20 words blocks
-- Paragraph uniformity: all paragraphs with identical sentence counts flagged
-- Rule-of-three pattern (`word, word, word`): flagged as warning (non-blocking). Review context; if it reads generic, rewrite.
-- Hedging density: reported in the linter output as a metric (not blocking). Review it and trim hedges if >1 per 500 words.
-
-If a pattern keeps slipping past, extend `draft_scanner.py` or `linter.py`. Never add rules to this file that ask Claude to remember.
-
-See `references/voice-check.md` for the teaching reference.
+`kipi_voice_lint` checks them: no em dash, and the four phrases he does not use. There is no
+banned-word list and no rule on capitals, fillers, passive voice, hedges or sentence length
+(deleted 2026-12-24: the system made them up).
 
 ### Cadence
 - 3 posts per week: Tuesday, Wednesday, Thursday.
@@ -121,9 +107,9 @@ For `kind="post"` only:
 - `day_of_week` is the **ship day** weekday (`tue`/`wed`/`thu`). If you do not know the ship day, OMIT this field — passing today's weekday by default will block drafts prepared a day early.
 - `override_day=true` bypasses the day-of-week gate.
 
-If `pass: false`, read `violations[]`, `lint_voice.violations[]`, and `lint_copy.replacements/filler_words/passive_voice`. Fix each one and re-run until `pass: true`. After 3 iterations, surface the violation verbatim and ask whether to override.
+If `pass: false`, read `violations[]` and `lint_voice.violations[]`. Fix each one and re-run until `pass: true`. After 3 iterations, surface the violation verbatim and ask whether to override.
 
-Violation types: `hashtag_count`, `body_link` (posts only), `day_of_week` (posts only), plus any from `lint_voice` (`emdash`, `banned_word`, `banned_phrase`, `filler_opener`, `structural_opener`, `sentence_length`, `paragraph_uniformity`, `rule_of_three` warning-only) and `lint_copy` (replacements, filler_words, passive_voice).
+Violation types: `hashtag_count`, `body_link` (posts only), `day_of_week` (posts only), plus any from `lint_voice` (`emdash`, `banned_phrase`).
 
 ### Step 2: Subjective checks (not mechanizable)
 
