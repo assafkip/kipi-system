@@ -28,6 +28,10 @@
 #   .prd-os/gates.d/<UTC us>Z-gate-<16 hex>.jsonl  gate fragments (ASK-6961), tracked
 #     so a worktree's gate reaches main only through its merged PR.
 # The receipts-ledger hook checks the fragments' content.
+#
+# THE ONE SKILL EXCEPTION, by exact path: .claude/skills/verify/SKILL.md (ASK-7958). Each
+# repo owns its verify skill, and a cloud session loads skills only from this folder. The
+# folder rule is RULE-2026-12-23-VERIFYHOME in .claude/rules/folder-structure.md.
 set -euo pipefail
 
 BLOCKED_RE='(^|/)(\.env$|\.envrc$|\.env\.local$|\.env\.(production|staging|development|test)($|\..+)|.*\.pem(\..*)?$|.*\.key(\..*)?$|.*\.jsonl$|\.claude/(plans|sessions|skills|MEMORY)/|__pycache__/)'
@@ -52,6 +56,7 @@ changed_paths() {
 paths="$(changed_paths "$@")" || exit 2
 blocked="$(printf '%s\n' "$paths" | grep -E "$BLOCKED_RE" \
   | grep -vxF '.prd-os/receipts.jsonl' \
+  | grep -vxF '.claude/skills/verify/SKILL.md' \
   | grep -vE '^\.prd-os/receipts\.d/[0-9]{8}T[0-9]{12}Z-receipt-[0-9a-f]{16}\.jsonl$' \
   | grep -vE '^\.prd-os/gates\.d/[0-9]{8}T[0-9]{12}Z-gate-[0-9a-f]{16}\.jsonl$' || true)"
 
