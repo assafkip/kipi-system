@@ -2393,7 +2393,18 @@ print(d.get(sys.argv[1],{}).get('count',0))" "$1"; }
 # because nothing in this script turns errexit on behind them. `page_once` did
 # exactly that for one commit (codex round 2), which is why it now reads its exit
 # code through a `||` list instead of bracketing the call in `set +e`/`set -e`.
-bump_attempt() { python3 "$LEDGER" "$ATTEMPTS" bump-attempt "$1" "$2"; }
+bump_attempt() { PICKUP_STANDS=""; python3 "$LEDGER" "$ATTEMPTS" bump-attempt "$1" "$2"; }
+# THE ONE WAY A TICKET IS HELD WITHOUT A CHARGE (ASK-7444, rca-ask7444-no-verdict-three-rounds).
+# env_halt tells converge.sh to charge and page nothing. halted_pickup_noted tells the next
+# dispatch that the pickup note on the ticket is still true. The attempt counter used to end the
+# repeated notes, so a hold that leaves the second mark out repeats them at every dispatch, and
+# nine places wrote these marks by hand in two different ways.
+# PICKUP_STANDS is set where the pickup note is posted. It is empty before that point and after a
+# charge (bump_attempt): the next note then names another attempt, and it must go out.
+hold_uncharged() {  # hold_uncharged <issue>
+  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$1" env_halt >/dev/null 2>&1 || true
+  [ -z "${PICKUP_STANDS:-}" ] || python3 "$LEDGER" "$ATTEMPTS" claim-flag "$1" halted_pickup_noted >/dev/null 2>&1 || true
+}
 # THE LADDER'S RUNNER CHANGE (ASK-3824, rung 2). cap-ladder.py claims this flag
 # when a ticket caps a second time, so its next attempt runs on a different
 # model, not the same one again: a pattern that deadlocks one model deadlocks it
@@ -3582,7 +3593,7 @@ while IFS= read -r ISSUE; do
   flush_run_tokens ""
   PICK_STATE=""; PICK_WHY=""
   # Reset per issue: a done claim from the previous issue must never close this one.
-  ALREADY_DONE_WHY=""
+  ALREADY_DONE_WHY=""; PICKUP_STANDS=""
   case "$ISSUE" in
     *" "*) PICK_REST="${ISSUE#* }"; ISSUE="${ISSUE%% *}"
            PICK_STATE="${PICK_REST%% *}"
@@ -3682,7 +3693,7 @@ while IFS= read -r ISSUE; do
       say "skip $ISSUE: held while the second runner (Codex) is unavailable. No Sana run is spent on it until Codex answers or the outage claim is older than a day."
       # Only a real run writes the ledger (PR #421 round 14, minor): this sits
       # above the dry-run gate below, and --dry must change nothing.
-      [ "$APPLY" = "1" ] && { python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true; }
+      [ "$APPLY" = "1" ] && hold_uncharged "$ISSUE"
       continue
     fi
     # THE OUTAGE THAT NOTED IT IS OVER (PR #421 round 11, minor). The mark was
@@ -4007,7 +4018,7 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     FLOOR_LINE="$(python3 "$SCRIPT_DIR/worktree-disk-floor.py" --check </dev/null 2>>"$LOG")"; FLOOR_RC=$?
     if [ "$FLOOR_RC" -eq 1 ]; then
       say "INFRA: $FLOOR_LINE; no worktree for $ISSUE and no further issue this run (not counted against the issue). kipi-dispatch.sh re-checks the floor every heartbeat."
-      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+      hold_uncharged "$ISSUE"
       printf '%s|%s|%s' "$ISSUE" "$DONE" "the disk is under the worktree floor: $FLOOR_LINE" > "$ENV_HALT_FILE" 2>/dev/null || true
       break
     fi
@@ -4162,12 +4173,13 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
   # (below, at 4a) and the note already on it stays true, because the attempt it
   # names never ran. The mark is cleared the moment the runner answers.
   if [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" halted_pickup_noted "" 2>/dev/null)" = "True" ]; then
-    say "$ISSUE: the pickup note from the outage-halted run still stands (attempt $((N+1)) never ran); not posting it again"
+    say "$ISSUE: the pickup note of a run held without a charge still stands (attempt $((N+1))); not posting it again"
   else
     python3 "$SYNC" progress "$ISSUE" \
       "Picked up by the autonomous worker. Branch \`$BRANCH\`. Attempt $((N+1)) of $MAX_ATTEMPTS." \
       --agent "$AGENT" >/dev/null 2>&1 || true
   fi
+  PICKUP_STANDS=1
 
   # REWORK: if a PR already exists for this branch, the worker is not starting
   # fresh -- it is answering a review. Without this the prompt would say "do the
@@ -4619,8 +4631,11 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       : > "$RUNNER_OK_FILE" 2>/dev/null || true
       python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
       say "ok $ISSUE"
-      python3 "$SYNC" progress "$ISSUE" "Worker run completed. See the branch/PR for the diff." \
-        --agent "$AGENT" >/dev/null 2>&1 || true
+      # Not while the commit has no verdict (ASK-7444): there is no diff to see yet, and the
+      # next dispatch would post the same line again.
+      [ -n "$COMMIT_COLLIDED" ] \
+        || python3 "$SYNC" progress "$ISSUE" "Worker run completed. See the branch/PR for the diff." \
+             --agent "$AGENT" >/dev/null 2>&1 || true
     fi
   else
     rc=$PRIMARY_RC
@@ -4675,10 +4690,9 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     # when the counter did not move. It cannot tell this halt from an interrupted
     # worker -- both leave the counter untouched and no PR -- so without the flag
     # the fix holds inside the worker and leaks straight back in from the driver.
-    python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
-    # Its own flag, not env_halt: converge.sh clears env_halt before every run
-    # it drives, so it cannot also mean "this issue's pickup note is posted".
-    python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
+    # The pickup note's mark is its own flag: converge.sh clears env_halt before every
+    # run it drives, so it cannot also mean "this issue's pickup note is posted".
+    hold_uncharged "$ISSUE"
     # NO LINEAR COMMENT HERE (PR #421 round 1, major). It used to be posted on
     # every halted run while the page was deduped, so one outage wrote one
     # comment per tick on the same issue: the measured Aug 15-18 outage is ~288
@@ -5047,8 +5061,6 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
         say "$ISSUE: no attempt charged and not parked: the commit check got no verdict twice; the edits stay in the tree and the next dispatch goes on"
         [ -z "$SECOND_RUNNER_REFUSED" ] \
           || python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" second_edits_kept >/dev/null 2>&1 || true
-        python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
-        python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
       elif [ -n "$CODEX_ENV" ]; then
         say "$ISSUE the second runner is unavailable ($CODEX_ENV) -- a condition of the machine, not of this issue. NOT parking it."
         # The label is the permanent damage; withholding it is the entire fix.
@@ -5067,14 +5079,14 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
         # as the Sana halt does (PR #421 round 7, major). Without this, Sana's
         # healthy run cleared the mark every tick and each tick of one Codex
         # outage posted another "Attempt 1 of 3".
-        python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
+        #
         # THE MARK CONVERGE READS FIRST (PR #421 round 13, major). This branch
         # also records refused_no_pr, and converge.sh read that alone: it logged
         # the issue as held at a label that was never applied and paged exit 7
         # once per issue for a machine condition the worker had already paged.
         # env_halt is what makes converge exit 9 with no charge and no page, the
         # same mark the Sana halt and the hold leave.
-        python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+        hold_uncharged "$ISSUE"
         mkdir -p "$STATE_DIR/codex-outage" 2>/dev/null || true
         # The note is PER ISSUE and the page is per machine (PR #421 round 8):
         # tying the note to the machine-wide claim left an issue that a later
@@ -5244,7 +5256,10 @@ $SCOPE_WHY
   # THE REFUSAL IS FINAL and the rework pass has had its one chance. Keep the
   # runner's edits on a ref rather than leaving them in the reusable tree. Edits whose
   # check got no verdict were refused by nobody: they stay, whichever runner made them.
-  if [ -n "$COMMIT_REFUSED_FINAL" ] && [ -z "$COMMIT_COLLIDED" ]; then
+  # Held here, once, for a ticket with a PR, one without, and the second runner's commit.
+  if [ -n "$COMMIT_COLLIDED" ]; then
+    hold_uncharged "$ISSUE"
+  elif [ -n "$COMMIT_REFUSED_FINAL" ]; then
     clear_refused_edits "$TREE" "$ISSUE" "$COMMIT_REFUSED_WHY"
   fi
 
@@ -5422,7 +5437,7 @@ print(int(d.get('$ISSUE',{}).get('rounds',0)))" 2>/dev/null || echo 0)"
       else
         say "$ISSUE: the reviewer's runner is unavailable -- a condition of the machine; PR #$PR_NUM stands, unreviewed, until it answers"
       fi
-      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+      hold_uncharged "$ISSUE"
     elif [ "$REVIEW_RC" != "0" ]; then
       say "WARN: the claude reviewer failed on PR #$PR_NUM (the PR stands, unreviewed)"
     fi
@@ -5563,11 +5578,10 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # A closed-head read that failed (gh, or the ladder would not load) is the
       # machine's, not this ticket's: env_halt so converge charges nothing.
       say "$ISSUE: no attempt charged: $CLOSED_HEAD_WHY; the next run asks again"
-      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+      hold_uncharged "$ISSUE"
     elif [ -n "$COMMIT_COLLIDED" ]; then
-      # The time was the machine's (ASK-7444). kipi-dispatch.sh picks the ticket again.
-      say "$ISSUE: no attempt charged: the commit check got no verdict twice; the edits stay in the tree and the next dispatch goes on"
-      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+      # The time was the machine's (ASK-7444). Held above; kipi-dispatch.sh picks it again.
+      say "$ISSUE: no attempt charged for the commit: its check got no verdict twice; the edits stay in the tree and the next dispatch goes on"
     elif SHAPE_KEY="$(fault_shape_key "$COMMIT_REFUSED_WHY")" \
          && fault_shape_seen "$STATE_DIR" "$ISSUE" "$SHAPE_KEY"; then
       # The same refusal on its third ticket inside the hour is the machine's, not
@@ -5575,8 +5589,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # marked line: env_halt so converge charges nothing, the halt file so the
       # loop's one page fires, and the loop stops after this issue.
       say "$ISSUE: NOT ATTEMPTED -- $SHAPE_KEY on $ENV_SHAPE_TICKETS different tickets inside ${ENV_SHAPE_WINDOW_S}s is the machine's fault. No attempt charged; halting the run."
-      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
-      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
+      hold_uncharged "$ISSUE"
       printf '%s|%s|%s' "$ISSUE" "$DONE" "the same no-PR fault ($SHAPE_KEY) on $ENV_SHAPE_TICKETS different tickets inside an hour" > "$ENV_HALT_FILE" 2>/dev/null || true
       SHAPE_HALT=1
     else
