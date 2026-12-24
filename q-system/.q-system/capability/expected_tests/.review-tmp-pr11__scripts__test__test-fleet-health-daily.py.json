@@ -1,0 +1,9 @@
+{
+ "path": ".review-tmp-pr11/scripts/test/test-fleet-health-daily.py",
+ "quarantine": {
+  "expires": "2027-01-23",
+  "reason": "a copy left by the review of PR #11; the real file runs as q-system/.q-system/scripts/test/test-fleet-health-daily.py. The folder waits for its deletion.",
+  "spillover_id": "ASK-7804"
+ },
+ "runner": "python3"
+}

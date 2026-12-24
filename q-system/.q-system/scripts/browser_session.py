@@ -222,6 +222,26 @@ def fetch_html(profile_dir, url: str, timeout_ms: int = DEFAULT_TIMEOUT_MS):
             ctx.close()
 
 
+def fetch_with_visible_fallback(profile_dir, url: str, direct_fetch,
+                                timeout_ms: int = DEFAULT_TIMEOUT_MS,
+                                browser_fetch=None):
+    """(text, error, source). Try the cheap route, then the visible session.
+
+    `direct_fetch(url)` returns the same (text, error) pair as `fetch_html`.
+    A direct answer counts only when it has no error AND a non-empty body:
+    caption endpoints commonly answer HTTP 200 with an empty body when they
+    block an automated client, so an empty success is a failure here. Either
+    failure falls through to the real headful session this module owns.
+    """
+    browser_fetch = browser_fetch or fetch_html
+    text, error = direct_fetch(url)
+    if error is None and text and text.strip():
+        return text, None, "direct"
+    html, browser_error = browser_fetch(
+        profile_dir, url, timeout_ms=timeout_ms)
+    return html, browser_error, "visible"
+
+
 def probe(name: str, profile_dir, url: str, logged_in_marker: str,
           timeout_ms: int = DEFAULT_TIMEOUT_MS, fetcher=None,
           surface: str = "") -> ProbeResult:

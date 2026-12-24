@@ -15,7 +15,6 @@ from reddit_arctic.transport import (  # noqa: F401
     DEFAULT_MAX_ITEMS,
     DEFAULT_TIMEOUT,
     MAX_LIMIT,
-    PULLPUSH_BASE,
     RETIRED_ACTOR,
     USER_AGENT,
     RedditFetchFailed,
@@ -27,17 +26,16 @@ from reddit_arctic.transport import (  # noqa: F401
     coverage,
     fetch_posts,
     normalize,
-    pullpush_url,
     recent,
     search,
     thread,
 )
 
 __all__ = [
-    "ARCTIC_BASE", "PULLPUSH_BASE", "USER_AGENT", "RETIRED_ACTOR",
+    "ARCTIC_BASE", "USER_AGENT", "RETIRED_ACTOR",
     "DEFAULT_TIMEOUT", "DEFAULT_MAX_ITEMS", "MAX_LIMIT",
     "RedditFetchFailed",
-    "arctic_url", "pullpush_url", "fetch_posts",
+    "arctic_url", "fetch_posts",
     "comments_url", "comments", "author_url", "author_items",
     "normalize", "recent", "search", "thread", "coverage",
 ]

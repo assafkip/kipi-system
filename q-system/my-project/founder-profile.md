@@ -35,7 +35,7 @@
 - **LinkedIn URL:**
 - **X/Twitter handle:**
 - **Medium handle:** (e.g. @yourhandle, used for RSS: medium.com/feed/@handle)
-- **Reddit username:** (used by the canonical Reddit tooling: reddit-build-radar)
+- **Reddit username:** (used by the shared Arctic Shift tool, `plugins/kipi-core/reddit_arctic`)
 - **Substack:** (newsletter name, used for RSS: name.substack.com/feed)
 - **GitHub username:**
 - **Instagram:** <!-- @handle or blank -->
