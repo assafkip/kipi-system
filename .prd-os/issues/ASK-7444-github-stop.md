@@ -1,7 +1,7 @@
 ---
 id: ASK-7444-github-stop
 title: A stop at GitHub ends by itself, and what was missed runs again
-status: open
+status: in-progress
 priority: p1
 parent_prd: linear:ASK-7444
 allowed_files:
