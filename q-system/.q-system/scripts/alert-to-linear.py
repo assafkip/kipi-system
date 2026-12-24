@@ -562,6 +562,7 @@ _WATCHDOG_JOB_HEAD = re.compile(
     r"^((?:\[[^\]]*\]\s*)*)launchd watchdog: "
     r"([a-z0-9][a-z0-9._-]*\.[a-z0-9._-]+)(?=\s|$)",
     re.IGNORECASE)
+_WATCHDOG_NOT_FILED = re.compile(r"\[not filed to linear:\s*\d+\]", re.IGNORECASE)
 _ROLLUP_LISTS = [
     # launchd-health-check.py: "launchd watchdog: N job issue(s) -- a (x), b (y)"
     re.compile(r"(launchd watchdog: \d+ job issue\(s\)) -- .*?((?: \[not filed to linear: \d+\])?)$",
@@ -599,6 +600,8 @@ def fingerprint(message: str) -> str:
     if job:
         identity = (f"{job.group(1).lower()}launchd watchdog job "
                     f"{job.group(2)}")
+        if _WATCHDOG_NOT_FILED.search(raw):
+            identity += " [not filed to linear]"
         return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
     norm = raw.lower()
     for pattern in _ROLLUP_LISTS:
@@ -747,6 +750,12 @@ mutation($input: IssueCreateInput!) {
 ISSUE_STATE_QUERY = """
 query($id: String!) {
   issue(id: $id) { id identifier url state { type } }
+}
+"""
+
+ISSUE_RETIRE_QUERY = """
+query($id: String!) {
+  issue(id: $id) { id identifier state { type } team { id } }
 }
 """
 
@@ -2397,7 +2406,10 @@ def file_alert(message: str, now: float | None = None) -> tuple[int, str]:
         return EXIT_NO_KEY, f"no Linear key configured ({exc}); NOT filed: {message}"
 
     with _fingerprint_lock(fp) as held:
-        return _file_alert_serialized(message, fp, ln, now, may_create=held)
+        result = _file_alert_serialized(message, fp, ln, now, may_create=held)
+        if result[0] == EXIT_OK and _WATCHDOG_JOB_HEAD.match(message.strip()):
+            _retire_legacy_watchdog(ln, message, "its per-job tickets", now)
+        return result
 
 
 def _file_alert_serialized(message: str, fp: str, ln, now: float,
@@ -2712,6 +2724,103 @@ def _done_state_id(ln, team_id: str) -> str:
     done = sorted((n for n in nodes if n.get("type") == "completed"),
                   key=lambda n: n.get("position") or 0)
     return done[0]["id"] if done else ""
+
+
+def _retire_state_id(ln, team_id: str) -> str:
+    """The workflow state a superseded ticket closes into, or "".
+
+    Canceled, not Done: the aggregate is being replaced, not completed. A team
+    may carry both Canceled and Duplicate; either retires it, with the plain
+    Canceled state preferred.
+    """
+    nodes = (((ln.graphql(ln.TEAM_STATES_QUERY, {"teamId": team_id}).get("team")
+               or {}).get("states") or {}).get("nodes") or [])
+    closed = [n for n in nodes if n.get("type") in ("canceled", "duplicate")]
+    if not closed:
+        return _done_state_id(ln, team_id)
+    rank = {"canceled": 0, "duplicate": 1}
+    closed.sort(key=lambda n: (rank.get((n.get("name") or "").lower(), 2),
+                               n.get("position") or 0))
+    return closed[0]["id"]
+
+
+def _legacy_watchdog_fingerprints(message: str) -> list:
+    """The two fingerprints the pre-ASK-7895 aggregate shape can own.
+
+    The old rollup normalizer collapsed the job list, and `_VOLATILE` collapsed
+    the count, so one synthetic aggregate per condition reproduces the exact
+    fingerprint without knowing which jobs the open ticket names. The NOT-filed
+    suffix was its own condition then, so it is a second fingerprint.
+    """
+    job = _WATCHDOG_JOB_HEAD.match((message or "").strip())
+    if not job:
+        return []
+    base = (f"{job.group(1)}launchd watchdog: 1 job issue(s) -- "
+            "com.example.job (exit 1)")
+    return list(dict.fromkeys(
+        [fingerprint(base), fingerprint(base + " [NOT filed to Linear: 1]")]))
+
+
+LEGACY_RETIRE_COMMENT = (
+    "Retired by ASK-7895: the launchd watchdog now files one alert and one "
+    "health ticket per job, so this aggregate duplicated {replacement}. "
+    "The per-job tickets are the unit of work now; this ticket is closed so "
+    "the same failures are not tracked twice.")
+
+
+def _retire_legacy_watchdog(ln, message: str, replacement: str, now: float) -> list:
+    """Close an open pre-ASK-7895 aggregate ticket, once, after a per-job
+    ticket exists. Returns the identifiers retired.
+
+    Called only after a per-job alert has landed (created or counted). Closing
+    the aggregate first would leave a window where the old ticket is gone and
+    the replacement write failed. The `retired_at` marker makes the migration
+    idempotent; a failed write leaves it unset and the next per-job alert tries
+    again.
+    """
+    retired = []
+    for legacy_fp in _legacy_watchdog_fingerprints(message):
+        prior = _read_state(legacy_fp)
+        if not prior.get("issue_id") or prior.get("retired_at"):
+            continue
+        with _fingerprint_lock(legacy_fp) as held:
+            prior = _read_state(legacy_fp)
+            if not held or not prior.get("issue_id") or prior.get("retired_at"):
+                continue
+            try:
+                issue = (ln.graphql(ISSUE_RETIRE_QUERY,
+                                    {"id": prior["issue_id"]}) or {}).get("issue") or {}
+                if not ticket_is_open(issue):
+                    _write_state(legacy_fp, {**prior, "retired_at": now})
+                    continue
+                team_id = ((issue.get("team") or {}).get("id")) or ""
+                if not team_id:
+                    nodes = ((ln.graphql(TEAM_QUERY, {"key": TEAM_KEY}) or {})
+                             .get("teams") or {}).get("nodes") or []
+                    team_id = nodes[0]["id"] if nodes else ""
+                state_id = _retire_state_id(ln, team_id) if team_id else ""
+                if not state_id:
+                    continue
+                identifier = (issue.get("identifier")
+                              or prior.get("identifier") or legacy_fp)
+                ln.graphql(COMMENT_CREATE, {"input": {
+                    "issueId": issue["id"],
+                    "body": LEGACY_RETIRE_COMMENT.format(
+                        replacement=replacement or "its per-job tickets"),
+                }})
+                data = ln.graphql(ln.ISSUE_UPDATE, {
+                    "id": issue["id"], "input": {"stateId": state_id}})
+                if not (data or {}).get("issueUpdate", {}).get("success"):
+                    continue
+                _write_state(legacy_fp, {**prior, "retired_at": now,
+                                         "retired_by": replacement or ""})
+                retired.append(identifier)
+                print(f"alert-to-linear: retired legacy aggregate {identifier} "
+                      f"-> {replacement}")
+            except Exception as exc:  # noqa: BLE001 - migration must not break the alert
+                print(f"alert-to-linear: legacy aggregate retirement skipped "
+                      f"for {legacy_fp}: {exc}", file=sys.stderr)
+    return retired
 
 
 def _drop_queued_failure(fp: str) -> int:

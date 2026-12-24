@@ -743,6 +743,12 @@ def file_linear_findings(problems, apply=True):
     # without that number the reporter below can only trust the failure buckets
     # it happens to know the names of.
     outcome["owed"] = len(findings)
+    by_key = outcome.get("by_key")
+    if by_key:
+        outcome["per_job"] = {
+            f["subject"]: by_key.get(f["key"], "unreported")
+            for f in findings
+        }
     return outcome
 
 
@@ -791,6 +797,21 @@ def unfiled_count(outcome):
         return fallback
     landed = sum(outcome.get(bucket, 0) for bucket in LANDED_BUCKETS)
     return max(outcome["owed"] - landed, fallback)
+
+
+def job_filing_failed(outcome, label):
+    """True/False when the filer reported per-job outcomes; None when it did not.
+
+    None means an older or stubbed filer returned only aggregate buckets. The
+    caller keeps the old conservative batch warning for that case rather than
+    inventing an attribution the data cannot support. A bucket the filer did
+    not report for this job is treated as not filed, the same allowlist rule
+    `unfiled_count` applies to the whole batch.
+    """
+    per_job = outcome.get("per_job")
+    if per_job is None:
+        return None
+    return per_job.get(label, "unreported") not in LANDED_BUCKETS
 
 
 def linear_report_line(outcome, dry_run):
@@ -1148,13 +1169,19 @@ def run(dry_run):
         unfiled = unfiled_count(filed)
         for label, kind, detail in due:
             message = job_alert_message(label, kind, detail)
-            if unfiled and kind in LINEAR_DETECTOR_BY_KIND:
+            failed = job_filing_failed(filed, label)
+            if failed is None:
+                failed, not_filed = bool(unfiled), unfiled
+            else:
+                not_filed = 1
+            if failed and kind in LINEAR_DETECTOR_BY_KIND:
                 # Slack is the only channel the founder actually reads. Fixing
                 # the stdout counter alone would leave this alert saying "here
                 # is the problem" while the issue meant to hold it never reached
-                # the board. Each job's own alert carries the warning, so a
-                # per-job ticket is never silent about a failed filing.
-                message += f" [NOT filed to Linear: {unfiled}]"
+                # the board. Only the job whose own filing failed carries the
+                # warning; a batch-wide count on every job mislabels the ones
+                # that landed.
+                message += f" [NOT filed to Linear: {not_filed}]"
             record_pings(state, [(label, kind, detail)], now,
                          send_ping(message))
 
