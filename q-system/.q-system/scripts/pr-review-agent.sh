@@ -899,10 +899,9 @@ if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
       # excuse a reopen of #1.
       case "$_bline" in "Ladder-successor: opened by cap-ladder.py"*|"Resumes #$_n"|"Resumes #$_n"[!0-9]*) continue ;; esac
       # THE LADDER'S OWN UNSPENT RAISE IS NOT A REOPEN (ASK-3829). It is
-      # one-shot, tied to this PR and this head by review-rounds.py; a raise
-      # for another head covers nothing.
-      if [ -n "${HEAD_SHA:-}" ] && python3 "$SCRIPT_DIR/review-rounds.py" raise-covers \
-           --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" --head "$HEAD_SHA" \
+      # one-shot and tied to this PR by review-rounds.py, the rule `allow` reads too.
+      if python3 "$SCRIPT_DIR/review-rounds.py" raise-covers \
+           --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" \
            --ladder-log "$HOME/.local/state/kipi/cap-ladder/raises.jsonl" 2>/dev/null; then
         continue
       fi

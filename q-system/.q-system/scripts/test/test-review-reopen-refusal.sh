@@ -3,8 +3,8 @@
 #
 # Five real capped-then-reopened PR pairs are replayed in temp repos. Each is
 # refused with exit 14, writes <key>.refused.json and spends no round. An
-# unspent ladder raise for this PR at this head lifts the reopen; a raise for
-# another head does not. No live PR, no model, no real state.
+# unspent ladder raise for this PR lifts the reopen, also after the commit it
+# paid for; a raise for another PR does not. No live PR, no model, no real state.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 SRC_DIR="$ROOT/q-system/.q-system/scripts"
@@ -134,10 +134,10 @@ PY
   ok "#$1 reopening #$2: exit 14, record, no model call, no spent round"
   finish_case
 
-  # An unspent raise for this PR at this head lifts the reopen.
+  # An unspent raise for this PR lifts the reopen.
   new_case "$1" "$2"
   python3 "$SRC_DIR/review-rounds.py" raise --dir "$REVIEWS" --slug "$SLUG" --pr "$1" \
-    --at "raise-at-head" --head "$HEAD_SHA" --ladder-log "$LADDER_LOG" >/dev/null
+    --at "raise-at-head" --ladder-log "$LADDER_LOG" >/dev/null
   before="$(calls)"
   run_reviewer "$CASE/raised.out"
   [ "$(calls)" = "$((before + 1))" ] || fail "#$1 with a raise at the head was not reviewed: $(tail -20 "$CASE/raised.out")"
@@ -146,18 +146,39 @@ PY
   ok "#$1 with an unspent raise at the head is reviewed, and the raise is used"
   finish_case
 
-  # The same raise at another head does not cover this PR.
+  # THE RUNG'S OWN FLOW: the grant, then the commit it paid for, then the review. A grant
+  # pinned to the head of its rung refused the very round it was for (PR #1508 round 9).
   new_case "$1" "$2"
   python3 "$SRC_DIR/review-rounds.py" raise --dir "$REVIEWS" --slug "$SLUG" --pr "$1" \
-    --at "raise-other-head" --head "0000000000000000000000000000000000000000" \
-    --ladder-log "$LADDER_LOG" >/dev/null
+    --at "raise-then-commit" --ladder-log "$LADDER_LOG" >/dev/null
+  echo "the rework" >> "$CASE/skel/FILE.txt"
+  G -C "$CASE/skel" commit -q -am "rework after the rung"
+  _new="$(git -C "$CASE/skel" rev-parse HEAD)"
+  python3 - "$CASE/bin/gh" "$HEAD_SHA" "$_new" <<'PY'
+import sys
+p, old, new = sys.argv[1:4]
+s = open(p).read()
+assert old in s
+open(p, "w").write(s.replace(old, new))
+PY
+  HEAD_SHA="$_new"
+  before="$(calls)"
+  run_reviewer "$CASE/rework.out"
+  [ "$(calls)" = "$((before + 1))" ] || fail "#$1: the commit its grant was for was not reviewed: $(tail -20 "$CASE/rework.out")"
+  ok "#$1 with a raise, then a new commit, is reviewed"
+  finish_case
+
+  # A raise for another PR lifts nothing here.
+  new_case "$1" "$2"
+  python3 "$SRC_DIR/review-rounds.py" raise --dir "$REVIEWS" --slug "$SLUG" --pr 999 \
+    --at "raise-other-pr" --ladder-log "$LADDER_LOG" >/dev/null
   before="$(calls)"
   run_reviewer "$CASE/other.out"
-  [ "$(cat "$CASE/other.out.rc")" = 14 ] || fail "#$1 with a raise for another head was not refused: $(tail -20 "$CASE/other.out")"
-  [ "$(calls)" = "$before" ] || fail "#$1 with a raise for another head reached the model"
-  [ -s "$REVIEWS/${KEY}__pr-$1.refused.json" ] || fail "#$1 with a raise for another head left no record"
-  [ -e "$REVIEWS/.raise-used.jsonl" ] && fail "#$1 spent the other-head raise on a refusal"
-  ok "#$1 with a raise for another head is refused"
+  [ "$(cat "$CASE/other.out.rc")" = 14 ] || fail "#$1 with a raise for another PR was not refused: $(tail -20 "$CASE/other.out")"
+  [ "$(calls)" = "$before" ] || fail "#$1 with a raise for another PR reached the model"
+  [ -s "$REVIEWS/${KEY}__pr-$1.refused.json" ] || fail "#$1 with a raise for another PR left no record"
+  [ -e "$REVIEWS/.raise-used.jsonl" ] && fail "#$1 spent the other PR's raise on a refusal"
+  ok "#$1 with a raise for another PR is refused"
   finish_case
 done
 

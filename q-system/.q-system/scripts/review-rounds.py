@@ -335,7 +335,7 @@ def record(d: str, slug: str, pr: str, issue: str, branch: str, review: str, hea
     _append_row(d, row)
 
 
-def write_raise(d: str, slug: str, pr: str, at: str, ladder_log: str, head: str = "") -> str:
+def write_raise(d: str, slug: str, pr: str, at: str, ladder_log: str) -> str:
     """The ladder's raise: the file the reviewer reads AND a row in the ladder's own log.
 
     A ONE-SHOT TOKEN, not a round number (PR #1225 round 1, major): the ladder used to write the
@@ -343,11 +343,11 @@ def write_raise(d: str, slug: str, pr: str, at: str, ladder_log: str, head: str 
     reviewer's by one head or branch wrote a raise the reviewer ignored while the ladder spent
     its delta shot. The reviewer now grants one round beyond ITS OWN count, once per `at`.
     Two records, both written here and both on the guarded path list; the reviewer needs the
-    pair to agree. `head` pins the token to one head; an old record without it covers any.
+    pair to agree.
     """
     os.makedirs(d, exist_ok=True)
     os.makedirs(os.path.dirname(ladder_log), exist_ok=True)
-    row = {"by": "cap-ladder.py", "slug": slug, "pr": int(pr), "at": at, "head": head}
+    row = {"by": "cap-ladder.py", "slug": slug, "pr": int(pr), "at": at}
     fd = os.open(ladder_log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     try:
         os.write(fd, (json.dumps(row, sort_keys=True) + "\n").encode())
@@ -435,24 +435,19 @@ def _valid_raise(d: str, slug: str, pr: str, ladder_log: str,
     return rec
 
 
-def raise_covers(d: str, slug: str, pr: str, head: str, ladder_log: str) -> bool:
-    """True when an unspent ladder raise covers this PR at this head.
+def raise_covers(d: str, slug: str, pr: str, ladder_log: str) -> bool:
+    """True when an unspent ladder raise covers this PR: the same answer allow() gives.
 
-    The checks are allow()'s, plus the head. An old raise with no head covers
-    any head of the PR; a raise written with a head covers only that head.
+    NO HEAD, IN EITHER. The ladder writes the raise at the capped head and the round is for
+    the next commit, so a raise held to its own head refuses the round it was written for.
+    This check once pinned the head and allow() did not (PR #1508 rounds 8 and 9).
     """
-    rec = _valid_raise(d, slug, pr, ladder_log)
-    if rec is None:
-        return False
-    raised_head = rec.get("head")
-    if not raised_head:
-        return True
-    return _head_covers(raised_head, head)
+    return _valid_raise(d, slug, pr, ladder_log) is not None
 
 
 def allow(d: str, slug: str, pr: str, prior: int, ladder_log: str) -> int:
     """3, or prior+1 when a ladder raise for this PR is unspent and the ladder's log agrees."""
-    if _valid_raise(d, slug, pr, ladder_log) is None:
+    if not raise_covers(d, slug, pr, ladder_log):
         return DEFAULT_MAX
     return max(DEFAULT_MAX, prior + 1)
 
@@ -583,9 +578,8 @@ def main(argv: list) -> int:
             p.add_argument("--ladder-log", required=True)
         if name == "raise":
             p.add_argument("--at", required=True)
-            p.add_argument("--head", default="")
             p.add_argument("--ladder-log", required=True)
-        if name in ("raise-covers", "refused"):
+        if name == "refused":
             p.add_argument("--head", required=True)
         if name == "raise-covers":
             p.add_argument("--ladder-log", required=True)
@@ -607,7 +601,7 @@ def main(argv: list) -> int:
     elif a.cmd == "allow":
         print(allow(a.dir, a.slug, a.pr, a.prior, a.ladder_log))
     elif a.cmd == "raise-covers":
-        return 0 if raise_covers(a.dir, a.slug, a.pr, a.head, a.ladder_log) else 1
+        return 0 if raise_covers(a.dir, a.slug, a.pr, a.ladder_log) else 1
     elif a.cmd == "refuse":
         write_refusal(a.dir, a.slug, a.pr, a.head, a.reason, a.next_actor, a.at)
     elif a.cmd == "refused":
@@ -616,7 +610,7 @@ def main(argv: list) -> int:
             return 1
         print(f"refused: {rec['reason']}")
     else:
-        print(write_raise(a.dir, a.slug, a.pr, a.at, a.ladder_log, a.head))
+        print(write_raise(a.dir, a.slug, a.pr, a.at, a.ladder_log))
     return 0
 
 

@@ -1328,8 +1328,8 @@ def rr_run(cmd, env=None, cwd=None):
     return subprocess.run(cmd, env=env, cwd=cwd, capture_output=True, text=True, timeout=600)
 
 
-def rr_raise(mod, d, slug, pr, at, ladder_log, head=RR_HEAD):
-    return mod.write_raise(str(d), slug, str(pr), at, str(ladder_log), head)
+def rr_raise(mod, d, slug, pr, at, ladder_log):
+    return mod.write_raise(str(d), slug, str(pr), at, str(ladder_log))
 
 
 def rr_ladder_log(env):

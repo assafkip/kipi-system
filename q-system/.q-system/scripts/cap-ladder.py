@@ -520,17 +520,16 @@ def _rounds_mod():
     return mod
 
 
-def raise_one_round(slug: str, pr_number, head: str = "") -> None:
+def raise_one_round(slug: str, pr_number) -> None:
     """The ladder's ONE channel past the review cap (ASK-6627): a one-shot raise token.
 
     Replaces `env KIPI_REVIEW_MAX_ROUNDS=n`, which any agent shell could also set. Writes the
     raise file the reviewer reads and the same row in this ladder's raises.jsonl, which the
     reviewer requires to agree. It names no round: the reviewer grants one round beyond its OWN
-    count, so the two can never disagree about the number (PR #1225 round 1). The head is the
-    one the ladder read; an empty head is an old-style raise and covers any head.
+    count, so the two can never disagree about the number (PR #1225 round 1).
     """
     _rounds_mod().write_raise(str(REVIEWS), slug, str(pr_number), now().isoformat(),
-                              str(STATE.parent / "raises.jsonl"), head)
+                              str(STATE.parent / "raises.jsonl"))
 
 
 def review_record(reviews: Path, slug: str, pr_number) -> dict:
@@ -3132,7 +3131,7 @@ def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: 
     if late:
         return late
     head = str(pr.get("headRefOid") or "")
-    raise_one_round(slug, pr["number"], head)
+    raise_one_round(slug, pr["number"])
     env = dict(os.environ, KIPI_FLEET_API_KEYS="0")   # reviews bill the plan (ASK-4857)
     # ASK-6247 / PR #1210: this used to stamp "handled" and spend the one shot HERE,
     # before the run. A caller's 165 s timeout killed the ladder mid-review and the
@@ -3407,7 +3406,7 @@ def _second_seat_once(slug: str, new: int, head: str, prim: Path, issue: str, tg
                     review=d.get("primary_review") or d.get("review"), carry_second_seat=seat)
     write_json(prim, restored)
     _rounds_mod().write_raise(str(REVIEWS / "codex"), slug, str(new), now().isoformat(),
-                              str(STATE.parent / "raises.jsonl"), head)
+                              str(STATE.parent / "raises.jsonl"))
     log = STATE.parent / "reviews" / f"{slug.replace('/', '_')}-pr-{new}-second-seat.log"
     rc = run_logged(REVIEWER + [str(new), "--engine", "codex", "--repo", path, "--issue", issue, "--post"],
                     log, dict(os.environ, KIPI_FLEET_API_KEYS="0", KIPI_ROUTE_SEAT=seat, KIPI_REVIEW_SEAT=seat))
@@ -3699,7 +3698,7 @@ def unread_head_review(issue: str, pr: dict | None, slug: str, row: dict, apply:
                                                 "at": now().isoformat()}
     state[issue] = row
     write_state(state)
-    raise_one_round(slug, n, head)
+    raise_one_round(slug, n)
     reviewed = review_successor(issue, slug, f"https://github.com/{slug}/pull/{n}",
                                 tgts, report, int(row.get("rung", 0) or 0), full=True)
     if tries + 1 >= DELTA_TRIES and not head_read(slug, pr):
@@ -3753,7 +3752,7 @@ def new_head_round(issue: str, pr: dict | None, slug: str, row: dict, last: dict
         return ""        # a gh fault, or a head a closed PR already had: no round for it
     if not apply:
         return f"[dry] {issue}: PR #{n} is new work at {head[:10]} after rung {last['rung']}: would give it one ladder round"
-    raise_one_round(slug, n, head)
+    raise_one_round(slug, n)
     last.update(round_pr=n, round_head=head)       # a cap at this head waits for rework
     mark_handled(state, issue, row, sigs, handled_head=head,
                  new_head_rounds=(row.get("new_head_rounds") or [])[-20:] + [key])
@@ -3993,7 +3992,7 @@ def _judge_entry(issue: str, pr: dict, slug: str, row: dict, apply: bool,
         entry["raise_at"] = started
         _save_dispute_row(state, issue, row)
         try:
-            raise_one_round(slug, n, head)
+            raise_one_round(slug, n)
         except Exception:
             entry.pop("raised", None)
             entry.pop("raise_at", None)
@@ -4522,7 +4521,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         # PR, and the reviewer reuses its record until the head moves, so it is spent on
         # the next commit.
         kept_pr = int(pr["number"])
-        raise_one_round(slug, kept_pr, str(pr.get("headRefOid") or ""))
+        raise_one_round(slug, kept_pr)
     else:
         ok, new_pr = open_from_branch(slug, branch, t.get("title") or issue, body)
         if not ok:
