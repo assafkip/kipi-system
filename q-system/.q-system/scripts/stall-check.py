@@ -128,7 +128,9 @@ REFUSED_FINAL_MARK = re.search(
 REFUSED_FINAL_RE = re.compile(
     r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) (?:WARN: )?(?P<issue>[A-Z][A-Z0-9]*-\d+): "
     + re.escape(REFUSED_FINAL_MARK) + r": (?P<why>.*)$")
-REFUSED_BY_RE = re.compile(r"commit refused by ([A-Za-z0-9_.,-]+)")
+# "a pre-commit hook" is commit_refused_why's name for a hook that printed no
+# lefthook summary; without its own branch it was counted as a check named "a".
+REFUSED_BY_RE = re.compile(r"commit refused by (a pre-commit hook|[A-Za-z0-9_.,-]+)")
 # One ticket refused by a check is that build's fault; the same check on three
 # tickets in the window is the check's (the worker's own ENV_SHAPE_TICKETS).
 CONSUMER_MIN_REFUSED = 3

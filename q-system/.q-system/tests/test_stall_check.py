@@ -305,6 +305,10 @@ def test_final_refusals_are_counted_per_check_and_ticket(tmp_path):
     assert failure["reason"] == "pytest" and failure["reason_count"] == 3, failure
     assert "3 tickets had their commit refused for good by pytest" in sc.consumer_message(failure)
 
+    log.write_text(_refused_for_good(
+        sc, "ASK-4", "commit refused by a pre-commit hook (no lefthook summary)"))
+    assert sc.read_worker_outcomes(log, now)["refused"] == {"a pre-commit hook": 1}
+
     later = sc._ts("2026-12-11T23:30:00Z")
     assert "refused" not in sc.read_worker_outcomes(log, later), "outside the window"
 
