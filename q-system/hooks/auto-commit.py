@@ -1556,10 +1556,48 @@ def page_held_content(paths, reason="the PR drain could not take them"):
 
 
 def clear_held_content_marker():
+    """Clear the hold/pager event markers, never the ASK-5583 dedupe marker.
+
+    This runs on a Stop that finds only memory or unclassified work. Clearing
+    the ASK-5583 marker here made a persistent unclassified tree post the same
+    comment on every Stop (PR #1660 review, major).
+    """
     for directory in (_refusal_marker_dir("auto-commit-skeleton-held"),
-                      _unlandable_marker_dir(),
-                      _refusal_marker_dir("auto-commit-skeleton-ask5583")):
+                      _unlandable_marker_dir()):
         _clear_marker_dir(directory)
+
+
+def clear_ask_5583_marker():
+    """A clean tree ends the report event; the next one is a new event."""
+    _clear_marker_dir(_refusal_marker_dir("auto-commit-skeleton-ask5583"))
+
+
+def _redact_for_linear(text, shown):
+    """The report with client/deal terms masked by the repo's own guard.
+
+    A guard that cannot load must not turn the report into a leak: the path
+    list is replaced with a count instead of posted verbatim.
+    """
+    guard = os.environ.get("KIPI_AUTOCOMMIT_CLIENT_GUARD")
+    if not guard:
+        guard = os.path.normpath(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", ".q-system",
+            "scripts", "client-name-guard.py"))
+        if not os.path.isfile(guard):
+            guard = os.path.join(PROJ_DIR, "q-system", ".q-system", "scripts",
+                                 "client-name-guard.py")
+    if not os.path.isfile(guard):
+        return text.replace(shown, "[paths withheld: client-name guard unavailable]")
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("kipi_client_name_guard",
+                                                      guard)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.redact(text, module.load_tokens() or [])
+    except Exception as e:
+        print(f"auto-commit: client-name guard could not redact the report ({e})")
+        return text.replace(shown, "[paths withheld: client-name guard unavailable]")
 
 
 def _post_ask_5583(note):
@@ -1607,7 +1645,7 @@ def report_unlandable(paths, reason):
             f"default branch in {os.path.abspath(PROJ_DIR)}: {shown}. {reason}. "
             f"They stay dirty and uncommitted; tracked by {DRAIN_ISSUE}.")
     print("auto-commit: " + note)
-    if _post_ask_5583(note):
+    if _post_ask_5583(_redact_for_linear(note, shown)):
         return True
     return page_held_content(paths, reason)
 
@@ -1719,15 +1757,76 @@ def _drop_worktree(root):
     _git_in(PROJ_DIR, ["worktree", "prune"], timeout=60)
 
 
+def _cleanup_scratch_dir():
+    """A same-filesystem scratch dir inside .git, so os.replace is atomic."""
+    r = run(["git", "rev-parse", "--absolute-git-dir"])
+    base = r.stdout.strip() if r.returncode == 0 else ""
+    if not base or not os.path.isdir(base):
+        base = os.path.join(PROJ_DIR, ".git")
+    try:
+        return tempfile.mkdtemp(prefix="kipi-cleanup-", dir=base)
+    except OSError:
+        return None
+
+
+def _index_mode(path):
+    r = run(["git", "ls-files", "-s", "-z", "--", path])
+    if r.returncode == 0 and r.stdout:
+        first = r.stdout.split("\0", 1)[0]
+        if first.split(" ", 1)[0] == "100755":
+            return 0o755
+    return 0o644
+
+
+def _head_file(path, scratch, name):
+    """The HEAD blob of a tracked path, as a real file in scratch."""
+    r = subprocess.run(["git", "-C", PROJ_DIR, "show", f"HEAD:{path}"],
+                       capture_output=True)
+    if r.returncode != 0:
+        return None
+    out = os.path.join(scratch, name)
+    try:
+        with open(out, "wb") as fh:
+            fh.write(r.stdout)
+        os.chmod(out, _index_mode(path))
+    except OSError:
+        return None
+    return out
+
+
+def _put_back(moved, full, scratch, tag):
+    """Restore a moved file, never overwriting a path that appeared meanwhile."""
+    if not os.path.lexists(full):
+        try:
+            os.replace(moved, full)
+            return True
+        except OSError:
+            return False
+    recovery = os.path.join(
+        os.path.dirname(full),
+        f".{os.path.basename(full)}.kipi-recovered-{os.getpid()}-{tag}")
+    try:
+        os.replace(moved, recovery)
+        print(f"auto-commit: a concurrent write at {full} was kept; the drained "
+              f"copy is at {recovery}")
+    except OSError:
+        pass
+    return False
+
+
 def _cleanup_landed(entries):
     """Remove the landed copies from the shared checkout, only if unchanged.
 
-    entries are (path, tracked, expected working-tree blob hash). A path a human
-    touched after the copy stays dirty: the drain never discards live work.
+    entries are (path, tracked, expected working-tree blob hash). The path is
+    moved aside first and the moved inode is re-hashed, so a write that lands
+    after the first check is carried by the rename and restored. The old
+    check-then-restore/remove sequence discarded it (PR #1660 review, major).
     """
     landed = []
     left = []
-    for path, tracked, expected in entries:
+    scratch = None
+    keep_scratch = False
+    for index, (path, tracked, expected) in enumerate(entries):
         if _path_hash(path) != expected:
             left.append(path)
             continue
@@ -1737,25 +1836,111 @@ def _cleanup_landed(entries):
             if staged.returncode != 0 or staged.stdout.strip("\0"):
                 left.append(path)
                 continue
-            r = run(["git", "restore", "--worktree", "--source=HEAD", "--", path])
-            if r.returncode != 0:
-                left.append(path)
-            else:
-                landed.append(path)
         else:
             in_index = run(["git", "ls-files", "-z", "--", path])
             if in_index.returncode != 0 or in_index.stdout.strip("\0"):
                 left.append(path)
                 continue
-            try:
-                os.remove(os.path.join(PROJ_DIR, path))
-                landed.append(path)
-            except OSError:
+        if scratch is None:
+            scratch = _cleanup_scratch_dir()
+            if scratch is None:
                 left.append(path)
+                continue
+        full = os.path.join(PROJ_DIR, path)
+        moved = os.path.join(scratch, f"{index}.src")
+        try:
+            os.replace(full, moved)
+        except OSError:
+            left.append(path)
+            continue
+        if _path_hash(moved) != expected:
+            if not _put_back(moved, full, scratch, index):
+                keep_scratch = True
+            left.append(path)
+            continue
+        if tracked:
+            head_file = _head_file(path, scratch, f"{index}.head")
+            if head_file is None:
+                if not _put_back(moved, full, scratch, index):
+                    keep_scratch = True
+                left.append(path)
+                continue
+            linked = False
+            try:
+                os.link(head_file, full)
+                linked = True
+            except FileExistsError:
+                pass
+            except OSError:
+                if not _put_back(moved, full, scratch, index):
+                    keep_scratch = True
+                left.append(path)
+                continue
+            finally:
+                try:
+                    os.remove(head_file)
+                except OSError:
+                    pass
+            if not linked:
+                if os.path.lexists(full):
+                    try:
+                        os.remove(moved)
+                    except OSError:
+                        keep_scratch = True
+                elif not _put_back(moved, full, scratch, index):
+                    keep_scratch = True
+                left.append(path)
+                continue
+        try:
+            os.remove(moved)
+        except OSError:
+            keep_scratch = True
+            left.append(path)
+            continue
+        landed.append(path)
+    if scratch is not None:
+        if keep_scratch:
+            print(f"auto-commit: cleanup scratch kept at {scratch}")
+        else:
+            shutil.rmtree(scratch, ignore_errors=True)
     return landed, left
 
 
-def drain_skeleton_content(paths):
+def _acquire_drain_lock():
+    """Non-blocking single-flight for the whole drain. False = another run owns it."""
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    directory = _refusal_marker_dir("auto-commit-drain-lock")
+    try:
+        os.makedirs(directory, exist_ok=True)
+        fh = open(os.path.join(directory, "lock"), "a+")
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return False
+    return fh
+
+
+def _release_drain_lock(fh):
+    if fh is None:
+        return
+    try:
+        import fcntl
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except (ImportError, OSError):
+        pass
+    try:
+        fh.close()
+    except OSError:
+        pass
+
+
+def _drain_skeleton_content_locked(paths):
     """Land auto-commit-owned content through a worktree branch and a PR.
 
     Returns (landed, unlanded) path lists. The shared checkout's default branch
@@ -1780,7 +1965,7 @@ def drain_skeleton_content(paths):
     if not candidates:
         return [], sorted(set(blocked))
     digest = hashlib.sha256("\0".join(candidates).encode()).hexdigest()[:10]
-    branch = (f"{DRAIN_BRANCH_PREFIX}"
+    branch = (f"{DRAIN_BRANCH_PREFIX}{DRAIN_ISSUE}-"
               f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{digest}")
     root = tempfile.mkdtemp(prefix="kipi-auto-commit-drain-")
     wt = os.path.join(root, "wt")
@@ -1827,7 +2012,7 @@ def drain_skeleton_content(paths):
         print(f"auto-commit: pushing {branch} failed; the held files stay "
               f"uncommitted. Worktree: {wt}")
         return [], sorted(set(unlanded + applied))
-    title = f"chore: land auto-commit content held on skeleton {default}"
+    title = f"chore({DRAIN_ISSUE}): land auto-commit content held on skeleton {default}"
     pr_body = (f"Automated drain of {len(applied)} file(s) the auto-commit path "
                f"owns on the skeleton's {default}. Local {default} takes no "
                f"unattended commit.\n\nRefs: {DRAIN_ISSUE}")
@@ -1852,6 +2037,28 @@ def drain_skeleton_content(paths):
     _drop_worktree(root)
     landed, left = _cleanup_landed(entries)
     return sorted(landed), sorted(set(unlanded + left))
+
+
+def drain_skeleton_content(paths):
+    """Single-flight the drain, then re-read the tree before copying anything.
+
+    A second Stop while the first is still draining must not open a duplicate
+    PR. Once it gets the lock it re-reads the changed paths, because the first
+    run may already have cleaned them.
+    """
+    lock = _acquire_drain_lock()
+    if lock is False:
+        print("auto-commit: another drain is already running; leaving these "
+              "files for that run")
+        return [], []
+    try:
+        current = get_changed_files()
+        fresh = [p for p in sorted(set(paths)) if p in current]
+        if not fresh:
+            return [], []
+        return _drain_skeleton_content_locked(fresh)
+    finally:
+        _release_drain_lock(lock)
 
 
 def hold_skeleton_default_branch(groups):
@@ -2131,6 +2338,10 @@ def _commit_main():
         # The held set is gone (landed and held aside, or cleaned): the next hold of
         # the same paths is a new event and pages again (PR #879 review round 2, major).
         clear_held_content_marker()
+        # The tree is clean, so the ASK-5583 report event has ended too. A tree
+        # that stays dirty with unclassified files never reaches this path, which
+        # is what keeps its comment from repeating on every Stop.
+        clear_ask_5583_marker()
         print("auto-commit: no changes")
         return
 

@@ -5,14 +5,26 @@ auto-commit path owns is copied to a branch cut from origin/<default>, committed
 pushed, and opened as a PR; only then is the shared working-tree copy cleaned.
 Files the path cannot own (unclassified, staged, .claude losses) stay dirty.
 """
+import importlib.util
 import json
 import os
 import stat
 import subprocess
 import sys
+import time
+
+import pytest
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
                     "hooks", "auto-commit.py")
+GUARD = os.path.join(os.path.dirname(HOOK), "..", ".q-system", "scripts",
+                     "client-name-guard.py")
+PR_OWNER = os.path.join(os.path.dirname(HOOK), "..", ".q-system", "scripts",
+                        "pr-owner.py")
+
+_spec = importlib.util.spec_from_file_location("auto_commit_drain", HOOK)
+ac = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ac)
 
 
 def git(repo, *args):
@@ -56,7 +68,7 @@ def make_repo(tmp_path, origin=True):
 
 def fakes(tmp_path):
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok=True)
     gh_log = tmp_path / "gh.log"
     gh = bin_dir / "gh"
     gh.write_text(
@@ -83,10 +95,12 @@ def fakes(tmp_path):
     }, gh_log, linear_log, notify_log
 
 
-def run_hook(repo, tmp_path):
+def run_hook(repo, tmp_path, extra_env=None):
     extra, gh_log, linear_log, notify_log = fakes(tmp_path)
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(repo),
                KIPI_CACHE_HOME=str(tmp_path / "cache"), **extra)
+    if extra_env:
+        env.update(extra_env)
     env.pop("CLAUDE_CODE_REMOTE", None)
     r = subprocess.run([sys.executable, HOOK], cwd=repo, env=env,
                        capture_output=True, text=True)
@@ -165,3 +179,130 @@ def test_staged_content_is_not_taken_by_the_drain(tmp_path):
     assert git(repo, "branch", "--list", "sana/auto-commit-drain-*").stdout.strip() == ""
     reported = [json.loads(line) for line in linear_log.read_text().splitlines()]
     assert any(call[:2] == ["progress", "ASK-5583"] for call in reported)
+
+
+@pytest.mark.parametrize("tracked", [True, False], ids=["tracked", "untracked"])
+def test_cleanup_preserves_a_write_that_lands_after_the_hash_check(
+        tmp_path, monkeypatch, tracked):
+    repo = make_repo(tmp_path)
+    rel = "q-system/canonical/a.md" if tracked else "q-system/canonical/new.md"
+    write(repo, rel, "after\n")
+    monkeypatch.setattr(ac, "PROJ_DIR", str(repo))
+    expected = ac._path_hash(rel)
+    real_hash = ac._path_hash
+    raced = {"done": False}
+
+    def racy_hash(path):
+        value = real_hash(path)
+        if path == rel and not raced["done"]:
+            raced["done"] = True
+            write(repo, rel, "human late write\n")
+        return value
+
+    monkeypatch.setattr(ac, "_path_hash", racy_hash)
+    landed, left = ac._cleanup_landed([(rel, tracked, expected)])
+
+    assert (repo / rel).read_text() == "human late write\n"
+    assert rel in left
+    assert rel not in landed
+
+
+def test_unclassified_only_tree_reports_ask_5583_once(tmp_path):
+    repo = make_repo(tmp_path)
+    write(repo, "src/human.txt", "human work\n")
+
+    run_hook(repo, tmp_path)
+    run_hook(repo, tmp_path)
+
+    reported = [json.loads(line) for line in
+                (tmp_path / "linear.log").read_text().splitlines()]
+    notes = [call for call in reported
+             if call[:2] == ["progress", "ASK-5583"]
+             and "unclassified path" in call[2]]
+    assert len(notes) == 1, reported
+
+
+def test_unclassified_names_are_client_redacted_before_linear(tmp_path):
+    repo = make_repo(tmp_path)
+    write(repo, "src/privateclient-roadmap.txt", "human work\n")
+    home = tmp_path / "home"
+    tokens = home / ".config" / "kipi" / "client-tokens"
+    tokens.parent.mkdir(parents=True)
+    tokens.write_text("privateclient\n")
+
+    run_hook(repo, tmp_path, {"HOME": str(home),
+                              "KIPI_AUTOCOMMIT_CLIENT_GUARD": GUARD})
+
+    reported = [json.loads(line) for line in
+                (tmp_path / "linear.log").read_text().splitlines()]
+    notes = [call[2] for call in reported
+             if call[:2] == ["progress", "ASK-5583"]]
+    assert notes, reported
+    assert all("privateclient" not in note for note in notes), notes
+    assert any("[client]-roadmap.txt" in note for note in notes), notes
+
+
+def test_concurrent_drains_open_one_pr(tmp_path):
+    repo = make_repo(tmp_path)
+    write(repo, "q-system/canonical/a.md", "after\n")
+    extra, gh_log, _, _ = fakes(tmp_path)
+    gh = tmp_path / "bin" / "gh"
+    gh.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys, time\n"
+        "log = os.environ['GH_LOG']\n"
+        "open(log, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "if sys.argv[1:3] == ['pr', 'create']:\n"
+        "    deadline = time.time() + 3\n"
+        "    while time.time() < deadline:\n"
+        "        n = sum(1 for line in open(log) if '\"pr\", \"create\"' in line)\n"
+        "        if n >= 2:\n"
+        "            break\n"
+        "        time.sleep(0.05)\n"
+        "print('https://example.invalid/pr/1')\n")
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(repo),
+               KIPI_CACHE_HOME=str(tmp_path / "cache"), **extra)
+    env.pop("CLAUDE_CODE_REMOTE", None)
+    popen = lambda: subprocess.Popen(
+        [sys.executable, HOOK], cwd=repo, env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    first = popen()
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if gh_log.exists() and '"pr", "create"' in gh_log.read_text():
+            break
+        time.sleep(0.02)
+    time.sleep(1.1)
+    second = popen()
+    out1 = first.communicate(timeout=40)
+    out2 = second.communicate(timeout=40)
+
+    calls = [json.loads(line) for line in gh_log.read_text().splitlines()]
+    prs = [call for call in calls if call[:2] == ["pr", "create"]]
+    branches = [b for b in git(
+        repo, "branch", "--list", "sana/auto-commit-drain-*").stdout.splitlines()
+        if b.strip()]
+    assert len(prs) == 1, (out1, out2, calls)
+    assert len(branches) == 1, (out1, out2, branches)
+
+
+def test_drain_pr_names_the_ticket_pr_owner_reads(tmp_path):
+    repo = make_repo(tmp_path)
+    write(repo, "q-system/canonical/a.md", "after\n")
+
+    run_hook(repo, tmp_path)
+
+    branch = next(line.strip() for line in git(
+        repo, "branch", "--list", "sana/auto-commit-drain-*").stdout.splitlines()
+        if line.strip())
+    calls = [json.loads(line) for line in
+             (tmp_path / "gh.log").read_text().splitlines()]
+    pr = next(call for call in calls if call[:2] == ["pr", "create"])
+    title = pr[pr.index("--title") + 1]
+
+    spec = importlib.util.spec_from_file_location("pr_owner_under_test", PR_OWNER)
+    pr_owner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pr_owner)
+    assert pr_owner.ticket_candidates(branch, title) == ["ASK-5583"]
