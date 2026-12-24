@@ -18,7 +18,9 @@ Which issues: closeout rows (rows with `closed_at`) that this PR adds to the rec
 
 What it recomputes, with issue_runner's own functions, so the two doors cannot drift: the
 full-suite refusal, the unnamed-runner refusal, every check's exit code, the real path, and
-tests defined vs ran. Not the k-of-N repeats and not mutants: CI runs each check once.
+tests defined vs ran. Not mutants: CI runs each check once. A row that claims its repeats ran
+on GitHub (`github_passes`, ASK-7719) is held to that run, read again from the API here, where
+the agent controls neither `gh` nor the token. A row that claims local repeats is not.
 
 Exit 0: no closed issue, or every one holds. Exit 1: a closed issue fails, named on stderr.
 """
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -34,6 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import issue_runner as ir  # noqa: E402
 import ledger_fragments  # noqa: E402
+import ticket_passes  # noqa: E402
 from check_budget import full_suite_checks  # noqa: E402
 
 # NO GRANDFATHERING (PR #1141 round 1, major). The first version held a spec generated before
@@ -55,7 +59,11 @@ def _lines_at(root: Path, rev: str, rel: str) -> list[str]:
 
 
 def closed_issue_ids(root: Path, paths: ir.Paths, base: str) -> list[str]:
-    """Issue ids from closeout rows that HEAD has and the merge base does not."""
+    return list(dict.fromkeys(r["issue_id"] for r in closed_rows(root, paths, base)))
+
+
+def closed_rows(root: Path, paths: ir.Paths, base: str) -> list[dict]:
+    """The closeout rows that HEAD has and the merge base does not."""
     ledger = paths.receipts_path
     rels = [ledger.relative_to(root).as_posix(),
             ledger_fragments.fragment_dir(ledger).relative_to(root).as_posix()]
@@ -63,7 +71,7 @@ def closed_issue_ids(root: Path, paths: ir.Paths, base: str) -> list[str]:
     if changed.returncode != 0:
         raise SystemExit(f"ci_reverify: cannot diff {base}...HEAD: {changed.stderr.strip()}")
     mb = _git(root, "merge-base", base, "HEAD").stdout.strip() or base
-    ids: list[str] = []
+    rows: list[dict] = []
     for rel in changed.stdout.split():
         old = set(_lines_at(root, mb, rel))
         for line in _lines_at(root, "HEAD", rel):
@@ -73,9 +81,9 @@ def closed_issue_ids(root: Path, paths: ir.Paths, base: str) -> list[str]:
                 row = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(row, dict) and row.get("closed_at") and row.get("issue_id") not in ids:
-                ids.append(row["issue_id"])
-    return ids
+            if isinstance(row, dict) and row.get("closed_at") and row.get("issue_id"):
+                rows.append(row)
+    return rows
 
 
 def marker_refusal(marker_at: str, now: datetime) -> str | None:
@@ -127,7 +135,8 @@ def recompute(paths: ir.Paths, checks: list[str], allowed: list[str]) -> tuple[l
 def reverify(root: Path, base: str, now: datetime | None = None) -> int:
     now = now or datetime.now(timezone.utc)
     paths = ir.Paths(root)
-    ids = closed_issue_ids(root, paths, base)
+    rows = closed_rows(root, paths, base)
+    ids = list(dict.fromkeys(r["issue_id"] for r in rows))
     if not ids:
         print(f"ci_reverify: this PR closes no issue (no closeout row added since {base[:12]}); nothing to re-verify")
         return 0
@@ -151,6 +160,11 @@ def reverify(root: Path, base: str, now: datetime | None = None) -> int:
                     refusals, summary = recompute(paths, list(fm.get("required_checks") or []),
                                                   list(fm.get("allowed_files") or []))
                     problems.extend(refusals)
+                    for row in rows:
+                        if row["issue_id"] == issue_id and row.get("github_passes"):
+                            bad = ticket_passes.recheck(root, row["github_passes"], list(fm.get("required_checks") or []),
+                                                        os.environ.get("GITHUB_REPOSITORY") or ticket_passes.slug(root))
+                            problems.extend(f"its GitHub passes: {b}" for b in bad)
                     if not refusals:
                         print(f"ci_reverify: {issue_id} contract 2 ok (spec generated "
                               f"{marker['marker_at']}); real path "
