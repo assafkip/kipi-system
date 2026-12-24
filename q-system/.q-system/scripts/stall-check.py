@@ -530,8 +530,31 @@ def lane_holder():
     return live
 
 
+def open_asks() -> set:
+    """Tickets with a founder ask still open, from cap-ladder.py's ask file.
+
+    A credential block keeps blocked:capability until its ask is answered, so the ask is
+    the consumer and the job that filed it is not stalled (PR #1489 round 3). Unreadable
+    or absent is no ask: this check then speaks, it never goes quiet on a bad read."""
+    path = pathlib.Path(os.environ.get("CAP_LADDER_STATUS")
+                        or pathlib.Path.home() / ".local/state/kipi/morning-status.jsonl")
+    out = set()
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("issue") and not row.get("resolved"):
+            out.add(row["issue"])
+    return out
+
+
 def decide(repos: dict, issues: list, actions: dict, now: datetime,
-           table: dict | None = None, lane=None) -> tuple:
+           table: dict | None = None, lane=None, asks: set | None = None) -> tuple:
     """(stalled rows, bars). repos: {repo: (merged, open)}. Pure apart from
     `lane`, an optional ident -> reason callable (lane_holder()); "" means no
     live lane."""
@@ -597,6 +620,8 @@ def decide(repos: dict, issues: list, actions: dict, now: datetime,
             # the 1.6h p85: an interactive session makes no PR commit and records
             # no row until it pushes, and the marker is the only sign it is there.
             if lane and lane(ident, now):
+                continue
+            if ident in (asks or ()) and "blocked:capability" in labels_of(issue):
                 continue
             kind = "in-progress" if started else TRIAGE_LABEL
             stalled.append({"item": ident, "kind": kind, "age_h": round(age, 1),
@@ -723,7 +748,7 @@ def cmd_run(args) -> int:
         incomplete.append(f"{HOLD_TABLE.name}: unreadable, ticket consumers not resolved")
     now = _now()
     stalled, bars = decide(repos, issues, read_actions(), now, table,
-                           lane=lane_holder())
+                           lane=lane_holder(), asks=open_asks() if not args.fixture else set())
     failure = consumer_failure(read_worker_outcomes(worker_log_for(fixture), now))
     for repo, bar in bars.items():
         if bar is None:

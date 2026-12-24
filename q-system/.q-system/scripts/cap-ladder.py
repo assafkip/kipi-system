@@ -672,6 +672,13 @@ def ladder_owns(slug: str, number: int, branch: str, state_dir: str, title: str 
         sigs.append("held on a BLOCKED-ON decision")
     if not sigs:
         return ""
+    # TWO JOBS NEVER WAIT ON EACH OTHER (2026-12-22). The worker commits only onto sana/<id>, so
+    # a suffix lane whose rung is taken at this head has one mover left, pr-owner.py. Owning it
+    # here made pr-owner say "cap-ladder.py takes it" while the ladder said "pr-owner.py moves it".
+    if (head and not e.get(HOLD_FLAG) and issue_of_branch(branch) and branch.lower() != f"{LANE_PREFIX}{issue.lower()}"
+            and all(s.startswith("reviewcap:") for s in sigs)
+            and rung_waits_on_head(read_state().get(issue) or {}, head)):
+        return ""
     return f"cap-ladder owns it: {issue} holds {', '.join(s.split(':', 1)[0] for s in sigs)}"
 
 
@@ -1901,7 +1908,7 @@ def delta_died(row: dict, key: str) -> bool:
 
 
 def hold_applies(row: dict, sigs: list) -> bool:
-    """The 20 h memory counts unless a delta review died AND this cap set can still
+    """The handled memory counts unless a delta review died AND this cap set can still
     retry it. PR #1215 round 1: a dead key voided the hold for the issue forever
     once another cap joined the row, so it re-climbed (an RCA and a Linear comment)
     every run. Only an all-approvedmoved cap set reaches delta_review()."""
@@ -1927,7 +1934,7 @@ def prune_died(row: dict, keep: str = "") -> None:
 
 
 def mark_handled(state: dict, issue: str, row: dict, sigs: list, **fields) -> None:
-    """The one writer of the 20 h handled memory that main() reads before climb().
+    """The one writer of the handled memory that handled_next() reads before climb().
 
     Every stamp of last_at goes through here: the rung and decision successes,
     the delta review, and the rung 1-3 retry returns. The rung 4+ retry returns
@@ -1941,11 +1948,11 @@ def mark_handled(state: dict, issue: str, row: dict, sigs: list, **fields) -> No
 
 
 def handled_head_of(row: dict, pr: dict | None, slug: str) -> str:
-    """The head the 20 h handled memory was written for; "" when nothing records one.
+    """The head the handled memory was written for; "" when nothing records one.
 
     A ROW FROM BEFORE handled_head (ASK-7814). Every row in state.json on 2026-12-22 at
     06:30Z was written before PR #1422 stored handled_head, so a new commit on any of
-    them waited out the full 20 h. For such a row the head comes from what the row was
+    them waited out the old 20 h clock. For such a row the head comes from what the row was
     written for, nearest first: the new-head round on this PR, the PR's own verdict
     record (the review the cap is about), then the head the last rung was taken on.
     """
@@ -1970,6 +1977,60 @@ def head_moved(row: dict, pr: dict | None, slug: str) -> bool:
     seen = handled_head_of(row, pr, slug)
     now_head = (pr or {}).get("headRefOid") or ""
     return bool(seen and now_head and seen != now_head)
+
+
+CLEARED_SIGS = ("capout:", "attempts:", "conflict:")    # what clear_caps() removes
+
+
+def rung_waits_on_head(row: dict, head: str) -> bool:
+    """True when a rung, or the round it bought, was already taken at this head."""
+    last = (row.get("history") or [{}])[-1]
+    return bool(head) and head in (last.get("head"), last.get("round_head"))
+
+
+def next_mover(issue: str, pr: dict | None) -> str:
+    """Who moves a PR whose rung is taken. pr-owner.py yields to ladder_owns(), which gives
+    up a suffix lane once its rung is taken, so the two never wait on each other."""
+    branch = (pr or {}).get("headRefName") or f"{LANE_PREFIX}{issue.lower()}"
+    if not pr or branch.lower() == f"{LANE_PREFIX}{issue.lower()}" or title_mapped(pr):
+        return "linear-worker.sh's rework round (com.kipi.dispatch)"
+    return "the lane that opened it, or pr-owner.py (com.kipi.pr-owner, hourly) once that lane has ended"
+
+
+def handled_next(row: dict, sigs: list, pr: dict | None, slug: str, issue: str) -> tuple[str, str]:
+    """("act" | "hold" | "reclear", why) for one cap: what the handled memory says to do now.
+
+    NO CLOCK (2026-12-22). This was a 20 h memory from when the job ran nightly. The job runs
+    every 2 h, and on a PR whose head had not moved the 20 h bought nothing: climb() still
+    answered "waiting on rework". So a line said "waits 20h" on a PR that waited for a commit
+    (ASK-7789), and a clear that failed was not retried for ten runs. The memory now ends on
+    evidence: a cap signature the rung did not answer, or a moved head. ASK-5849's bound
+    stands without a clock: the same cap at the same head never pays for a second RCA.
+    """
+    if not (hold_applies(row, sigs) and set(sigs) <= set(row.get("handled") or []) and row.get("last_at")):
+        return "act", ""
+    # A MOVED HEAD IS NEW WORK, NOT THE SAME CAP (ASK-7787).
+    if head_moved(row, pr, slug):
+        return "act", ""
+    head = (pr or {}).get("headRefOid") or ""
+    decision = row.get("decision") or {}
+    if row.get("held") and decision.get("kind") == "BLOCKED-ON":
+        return "hold", (f"held on {decision.get('target') or 'its blocker'}, decided at {row['last_at']}; "
+                        "ends when that closes")
+    taken = set((row.get("history") or [{}])[-1].get("sigs") or [])
+    left = [s for s in sigs if s.startswith(CLEARED_SIGS)]
+    if left:
+        # The rung clears these, so one still here is a clear that did not land. It is
+        # cleared again now. One no rung answered (a rung that stopped early) climbs.
+        if set(left) <= taken:
+            return "reclear", (f"rung {row.get('rung')} answered {', '.join(left)} but the ledger still holds it: "
+                               "the clear failed and is run again")
+        return "act", ""
+    if not row.get("rung") or handled_head_of(row, pr, slug) != head:
+        return "act", ""        # no rung was taken here: nothing would ever end this hold
+    where = f"PR #{pr['number']} at {head[:10]}" if pr else "no open PR"
+    return "hold", (f"waiting on rework: rung {row.get('rung')} answered this cap at {row['last_at']}, {where}; "
+                    f"ends on a new commit, made by {next_mover(issue, pr)}")
 
 
 def fleet_hold(issue: str, target: str, check: str, t: dict, pr: dict | None,
@@ -2861,12 +2922,17 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             report.append({"issue": issue, "rung": r, "decision": d["kind"], "red": True, "note": out})
             return out
         row.pop("pending_close", None)
-        mark_handled(state, issue, row, sigs, rung=r,
+        mark_handled(state, issue, row, sigs, rung=r, handled_head=head,
                      decision={k: v for k, v in d.items() if k != "text"})
         return out
 
     gate_line = gate_note(slug, pr)    # read before the rung moves anything
-    rca_path, _ = rca(issue, kind, why, pr, slug)
+    # The RCA of a rung whose PR would not open is kept, so the retry pays for none (ASK-5849).
+    kept = row.get("retry") or {}
+    if kept.get("rung") == r and kept.get("sigs") == sigs:
+        rca_path = kept.get("rca") or ""
+    else:
+        rca_path, _ = rca(issue, kind, why, pr, slug)
     late = late_lane(issue, r - 1, report)
     if late:
         return late
@@ -2899,8 +2965,11 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         ok, new_pr = open_from_branch(slug, branch, t.get("title") or issue, body)
         if not ok:
             report.append({"issue": issue, "rung": r, "decision": "RETRY", "red": True})   # PR #928 r2
-            mark_handled(state, issue, row, sigs)
-            return f"{issue}: rung {r} could not open a PR from {branch}; the cap stays, a run after 20h retries"
+            row["retry"] = {"rung": r, "sigs": sigs, "rca": rca_path}
+            state[issue] = row
+            return (f"{issue}: rung {r} could not open a PR from {branch}; the cap stays, the next run (every 2h) "
+                    "retries the open with the same RCA")
+    row.pop("retry", None)
     clear_caps(issue)
     # A SUFFIX LANE IS NOT THE WORKER'S (PR #982 round 1, major 2). linear-worker.sh
     # works sana/<id> only and finds its PR with --head sana/<id>, so a requeue
@@ -3125,22 +3194,10 @@ def main(argv=None) -> int:
         done = 0
         dead: list = []
         effect_planned = effect_failed = 0
+        still_held: set = set()
         for issue in sorted(caps):
             sigs = sorted(caps[issue])
             row = state.get(issue) or {}
-            # HANDLED IS A 20-HOUR MEMORY, NOT A FOREVER SKIP: a signature still
-            # here a night later means a clear failed, and acting again recovers it.
-            # A MOVED HEAD IS NEW WORK, NOT THE SAME CAP (ASK-7787): since the ladder keeps
-            # the PR, its cap signature no longer changes with a new PR number. #1399 got a
-            # fix commit 13 minutes after its new-head round and waited 20 h on this memory.
-            cur = prs_by_issue.get(issue)
-            moved = head_moved(row, cur, slug_by_pr.get((issue, cur["number"])) if cur else "")
-            if (hold_applies(row, sigs) and set(sigs) <= set(row.get("handled") or []) and row.get("last_at")
-                    and not moved
-                    and now() - datetime.fromisoformat(row["last_at"]) < timedelta(hours=20)):
-                if args.issue:   # the one-issue run says why it did nothing (PR #928 review, minor 3)
-                    say(f"{issue}: handled at {row['last_at']}; this cap waits 20h from then")
-                continue
             t = ticket(issue)
             if t is None:
                 continue
@@ -3191,6 +3248,19 @@ def main(argv=None) -> int:
                     continue
                 if verdict == "retry":
                     continue      # superseded, not closed: climbing it would spend a rung on dead work
+            verb, why = handled_next(row, sigs, pr, slug, issue)
+            if verb == "hold":
+                if row.get("held"):
+                    still_held.add(issue)
+                say(f"{issue}: {why}, {NO_RUNG}")
+                report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": why})
+                continue
+            if verb == "reclear":
+                if args.apply:
+                    clear_caps(issue)
+                say(f"{'' if args.apply else '[dry] '}{issue}: {why}, {NO_RUNG}")
+                report.append({"issue": issue, "rung": row.get("rung", 0), "decision": "RECLEAR", "red": True, "note": why})
+                continue
             if issue in fleet_checks:
                 out = fleet_hold(issue, fleet_targets.get(issue, ""), fleet_checks[issue],
                                  t, pr, slug, state, sigs, args.apply, report)
@@ -3245,7 +3315,9 @@ def main(argv=None) -> int:
             # A RELEASED ROW IS STILL READ FOR ITS END (PR #687 round 4, minor). It
             # stays while the ticket lives, because its rung counts the next cap,
             # and it was never dropped once the ticket closed.
-            if issue in caps or not (row.get("held") or row.get("reentered_on")):
+            # A HELD TICKET CAN STILL BE CAPPED (PR #1489 round 3): its clear did not land. The
+            # handled memory holds it, so skipping it here left a closed blocker freeing nobody.
+            if (issue in caps and issue not in still_held) or not (row.get("held") or row.get("reentered_on")):
                 continue
             t = ticket(issue)
             if t is None:

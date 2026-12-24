@@ -194,7 +194,7 @@ lane_case "lane 1: an unexpired lane marker keeps it from the redrive" 1 "lane m
 fresh_state lane2; fixture "$LANE_PR"; lane_reset; lane_marker ASK-296 -1
 lane_case "lane 2: an expired marker does not" 0
 fresh_state lane3; fixture "$LANE_PR"; lane_reset; lane_ticket ASK-296 started 2
-lane_case "lane 3: no fleet run and started 2h ago (the ASK-4011 shape) is a lane" 1 "inside the 24h lane window"
+lane_case "lane 3: no fleet run and started 2h ago (the ASK-4011 shape) is a lane" 1 "inside the 6h lane window"
 fresh_state lane4; fixture "$LANE_PR"; lane_reset; lane_ticket ASK-296 started 2
 printf '{"ASK-296": {"count": 1, "rounds": 1}}' > "$LEDGER"
 lane_case "lane 4: the same ticket, run by the fleet worker, is redriven" 0
@@ -204,7 +204,7 @@ fresh_state lane6; fixture "$LANE_PR"; lane_reset; lane_ticket UNREADABLE
 lane_case "lane 6: a ticket that cannot be read fails closed" 1 "could not be read"
 fresh_state lane7; fixture "$LANE_PR"; lane_reset; lane_ticket ASK-296 started 2
 printf '{"ASK-296": {"ci_redrive_x": true}}' > "$LEDGER"
-lane_case "lane 7: a ledger row of redrive flags only is not a fleet run" 1 "inside the 24h lane window"
+lane_case "lane 7: a ledger row of redrive flags only is not a fleet run" 1 "inside the 6h lane window"
 # MUTANT: the lane gate cut out of a copy beside its libraries goes red on lane 1.
 MUTDIR="$TMP/mut-scripts"; mkdir -p "$MUTDIR"
 cp "$(dirname "$REDRIVE")"/*.py "$MUTDIR/"
