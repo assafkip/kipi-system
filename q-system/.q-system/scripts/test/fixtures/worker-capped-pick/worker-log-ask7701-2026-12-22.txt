@@ -11,6 +11,6 @@
 2026-12-22T05:50:06Z converge[ASK-7701] round 2 -> REQUEST CHANGES (head af75da2504c1620afd3117f03785d0d5cc00e829); reworking
 2026-12-22T05:50:06Z converge[ASK-7701] round 3/3 dispatching Sana
 2026-12-22T05:50:34Z step 0 ASK-7701: pass (adopt)
-2026-12-22T05:50:36Z ASK-7701: /Users/assafkipnis/.config/kipi/worktrees/ask-7701 lacks skeleton guard hooks its settings predate; the agent gets those hooks through --settings, not the deny rules (ASK-3957, ASK-3979)
-2026-12-22T05:50:36Z start ASK-7701 on sana/ask-7701 in /Users/assafkipnis/.config/kipi/worktrees/ask-7701 (attempt 1/3)
+2026-12-22T05:50:36Z ASK-7701: /Users/someone/.config/kipi/worktrees/ask-7701 lacks skeleton guard hooks its settings predate; the agent gets those hooks through --settings, not the deny rules (ASK-3957, ASK-3979)
+2026-12-22T05:50:36Z start ASK-7701 on sana/ask-7701 in /Users/someone/.config/kipi/worktrees/ask-7701 (attempt 1/3)
 2026-12-22T05:52:25Z converge[ASK-7701] STOP exit-5: round 3 changed no code and drew the same verdict 'REQUEST CHANGES'. Not burning another round.

@@ -3196,5 +3196,11 @@
     "status": "published",
     "date": "2026-12-23",
     "lesson_id": "back-up-local-only-git-repositories-to-a-private-remote"
+  },
+  "hand-check-free-disk-space-before-each-test-run-and-commit": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-11-12",
+    "lesson_id": "check-free-disk-space-before-each-test-run-and-commit"
   }
 }

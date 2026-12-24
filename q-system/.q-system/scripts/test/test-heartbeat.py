@@ -689,6 +689,34 @@ check("the root falls back instead of raising when parents run out",
 
 print("-- mutants: the invariant must go red without each rule")
 src = UNDER_TEST.read_text()
+# ASK-7949: a retired job read as `missing` for ever (issue 1509, linear-route-decide).
+# The command itself, on the shipped job list and the shipped templates, with the job's
+# last real report still in the variables: retired raises nothing, not even `unlisted`,
+# and a job that is not retired still reads as missing.
+def _check_cmd(mod):
+    old = {"at": "2026-12-14T13:20:42Z", "in": 1, "done": 1, "queue": 0, "starved_streak": 0}
+    os.environ["TEST_HB_VARS"] = json.dumps(
+        {mod.var_name(j): json.dumps(dict(old, job=j)) for j in ("linear-route-decide", "linear-dor")})
+    buf = io.StringIO()
+    with redirect_stdout(buf), redirect_stderr(io.StringIO()):
+        mod.main(["check", "--vars-env", "TEST_HB_VARS", "--now", "2026-12-23T20:00:00Z"])
+    return buf.getvalue()
+
+
+rt_out = _check_cmd(hb)
+check("a retired job raises nothing", "linear-route-decide missing" in rt_out
+      or "linear-route-decide unlisted" in rt_out, False)
+check("...and the run names it as stopped on purpose",
+      "retired on purpose: linear-route-decide" in rt_out
+      and "paused on purpose" not in rt_out, True)
+# PR #1581 round 1: the note said "paused, in launchd-paused.txt, resume it", all false here.
+rt_note = hb._close_note("heartbeat-red: linear-route-decide missing", set(), "T", {"linear-route-decide"})
+check("the close note names the retirement, not the pause list",
+      ("kipi-retired:" in rt_note, "launchd-paused" in rt_note, "Green" in rt_note), (True, False, False))
+check("a job that is not retired still reads as missing", "linear-dor missing" in rt_out, True)
+check("a folder with no templates retires nothing",
+      hb.retired_jobs(hb.load_table(hb.JOBS_FILE), SANDBOX / "no-templates"), set())
+
 for label, needle, swap in (
         ("starved rule removed", "        if streak >= STARVED_RUNS:\n", "        if False:\n"),
         ("missing rule removed", "        if age > limit:\n", "        if False:\n"),
