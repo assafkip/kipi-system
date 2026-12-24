@@ -468,6 +468,10 @@ def _change_size():
     return mod
 
 
+def label_ids_of(issue: dict) -> list:
+    return sorted({n["id"] for n in ((issue.get("labels") or {}).get("nodes") or []) if n.get("id")})
+
+
 def built_in(issue: dict, facts: RoutingFacts):
     """The project whose worker takes the ticket. A Repo: line in the text beats the board
     (ASK-5296), so a move that left the line alone moved nothing (PR #1629 round 1)."""
@@ -658,10 +662,16 @@ def plan_actions(issues: list, facts: RoutingFacts, board_projects: set | None =
     """
     rows = []
     for issue in issues:
-        if not is_pending(issue):
-            move = move_row(issue, facts)
-            if move and not has_worker_tree(issue):
+        move = move_row(issue, facts)
+        if move:
+            # Before the pending rules: they would give the ticket an owner where it stands,
+            # and a worker would build it there. With an old tree it waits, unowned.
+            if is_pending(issue) and not is_job_inflow(issue):
+                move.update(add_label=OWNER_LABEL, label_ids=label_ids_of(issue))
+            if not has_worker_tree(issue):
                 rows.append(move)
+            continue
+        if not is_pending(issue):
             continue
         decision = evidence_decision(issue, facts)
         current = project_of(issue)
@@ -710,9 +720,7 @@ def plan_actions(issues: list, facts: RoutingFacts, board_projects: set | None =
             "rule": decision.rule,
             "reason": decision.reason,
             "not_on_board": off_board,
-            "label_ids": sorted({n["id"] for n in
-                                 ((issue.get("labels") or {}).get("nodes") or [])
-                                 if n.get("id")}),
+            "label_ids": label_ids_of(issue),
         })
     return rows
 

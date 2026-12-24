@@ -632,12 +632,26 @@ def test_a_move_corrects_the_repo_line_a_worker_obeys(board, line, project):
     assert len(changed) == 2 and line in changed
 
 
-def test_a_ticket_with_an_old_worker_tree_waits_and_is_named(board, tmp_path):
+def test_a_ticket_without_an_owner_moves_first_and_then_gets_one(board):
+    """PR #1629, second reader: it only gained owner:sana, so the worker built it in the
+    wrong project."""
+    ticket = dict(project_ticket(SHARED), labels={"nodes": [{"id": "l-bug", "name": "bug"}]})
+    row = route.plan_actions([ticket], board)[0]
+    assert (row["set_project"], row["add_label"]) == ("kipi-system", "owner:sana")
+    sync = FakeSync([{"issueUpdate": {"success": True}}, {"commentCreate": {"success": True}},
+                     {"issueUpdate": {"success": True}}])
+    done = route.apply_row(sync, row, {"kipi-system": "pid"}, {"owner:sana": "lid"})
+    assert done == ["project=kipi-system", "said-why", "label=owner:sana"]
+    assert sync.calls[2][1]["input"]["labelIds"] == ["l-bug", "lid"]
+
+
+@pytest.mark.parametrize("labels", [("owner:sana",), ()])
+def test_a_ticket_with_an_old_worker_tree_waits_and_is_named(board, tmp_path, labels):
     """The worker reuses a tree by the ticket's number alone, so after a move it would build
     in the old repo's tree (ASK-7933)."""
     (tmp_path / "state" / "worktrees" / "ask-60").mkdir(parents=True)
-    m = route.measure([project_ticket(SHARED)], board)
-    assert (m["moved_to_skeleton"], m["waits_for_old_tree"]) == ([], ["ASK-60"])
+    m = route.measure([project_ticket(SHARED, labels=labels)], board)
+    assert (m["moved_to_skeleton"], m["waits_for_old_tree"], m["with_work"]) == ([], ["ASK-60"], 0)
     assert "ASK-60" in route.render(m, [])
 
 
