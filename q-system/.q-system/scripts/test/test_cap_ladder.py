@@ -87,6 +87,8 @@ elif a[:2] == ["pr", "list"]:
 elif a[:2] == ["pr", "view"]:
     p = [p for p in w.get(slug, []) if str(p["number"]) == a[2]]
     if "headRefOid" in a:                                  # ASK-7786: the live head
+        if w.get("head_fault"):
+            sys.exit(1)
         print(p[0]["headRefOid"] if p else "")
     elif "comments" in a:
         print(json.dumps({"comments": w.get("comments", [])}))

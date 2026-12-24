@@ -2538,7 +2538,11 @@ def new_head_round(issue: str, pr: dict | None, slug: str, row: dict, last: dict
 # costs the PR a rung each time; and a branch gets UNREAD_READS landed reads in all, keyed
 # by branch, so a new PR number brings no new ones. A review that does not land is a failed
 # try; the DELTA_TRIES-th takes the step with no read, so an outage costs one rung and not
-# the reads after it. A step with no read is never a closing one: it is routed to rescope.
+# the reads after it. The last read is kept for rung 4 and above, where a step can close.
+# THE CLOSE: an unread head there is spared ONCE per branch (routed to rescope, or left open
+# when it moved during the decision). The next closing step is taken, read or not. With no
+# limit here a branch with its reads used was rescoped for ever (PR #1613 round 2). An
+# approved head shares that pass: a review cap never climbs there, but a worker cap does.
 UNREAD_READS = 4                      # landed ladder reads per branch: one before each of rungs 1 to 4
 NO_TOOLS_SEAT = "bedrock:"            # bedrock_review.py sends text and gets text: it cannot open the code
 
@@ -2568,6 +2572,20 @@ def _verdict_records(slug: str, number: str = "*") -> list:
 def head_read(slug: str, head: str) -> bool:
     """True when a reviewer with tools gave a verdict on this sha, under any PR number."""
     return any(r.get("head_sha") == head for r in _verdict_records(slug))
+
+
+def read_key(slug: str, pr: dict) -> str:
+    """By branch: a new PR number on it brings no new reads and no new pass."""
+    return f"{slug}:{pr.get('headRefName')}"
+
+
+def spared(row: dict, slug: str, pr: dict) -> bool:
+    """True when this branch used its one pass from a closing step."""
+    return bool(((row.get("unread_reads") or {}).get(read_key(slug, pr)) or {}).get("spared"))
+
+
+def spare(row: dict, slug: str, pr: dict) -> None:
+    row.setdefault("unread_reads", {}).setdefault(read_key(slug, pr), {"landed": 0, "fails": 0})["spared"] = True
 
 
 def live_head(slug: str, number: int) -> str:
@@ -2643,10 +2661,10 @@ def unread_head_review(issue: str, pr: dict, slug: str, row: dict, state: dict, 
                      apply: bool, tgts: list, report: list) -> str:
     """One review of a head no reviewer with tools has read, before rung r. "" = take the step."""
     n, head = int(pr["number"]), pr["headRefOid"]
-    key = f"{slug}:{pr.get('headRefName')}"
+    key = read_key(slug, pr)
     seen = dict((row.get("unread_reads") or {}).get(key) or {"landed": 0, "fails": 0})
     path = next((t.get("path") for t in tgts if t.get("slug") == slug and t.get("path")), "")
-    if not path or seen["landed"] >= UNREAD_READS:
+    if not path or seen["landed"] >= (UNREAD_READS if r >= 4 else UNREAD_READS - 1):
         return ""
     # delta_review() just spent its DELTA_TRIES at this very head: that was the try.
     delta = f"{slug}#{n}"
@@ -2669,8 +2687,13 @@ def unread_head_review(issue: str, pr: dict, slug: str, row: dict, state: dict, 
         return f"{issue}: PR #{n}: {note}; the cap stays, {JOB} tries again at its next run"
 
     major = open_major(slug, pr)
-    if major is None:
-        return red("could not read its diff or comments from GitHub")
+    if major is None:                # a failed try as well: a diff GitHub never gives has an end
+        if apply:
+            seen["fails"] += 1
+            row.setdefault("unread_reads", {})[key] = seen
+            state[issue] = row
+        out = red("could not read its diff or comments from GitHub")
+        return "" if out_of_tries() else out
     if major:
         say(f"{issue}: PR #{n}: no review of {head[:10]}: the last refusal's major on {major} has no fix and no answer")
         return ""
@@ -2758,7 +2781,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             return out
         head = pr["headRefOid"]
         unread = not head_read(slug, head)
-        if unread:
+        if unread and not spared(row, slug, pr):
             row.pop("pending_close", None)     # a close decided at another head
     kind = sigs[0].split(":", 1)[0]
     why = f"{kind} cap ({', '.join(s.split(':', 1)[0] for s in sigs)})"
@@ -2791,14 +2814,18 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     # ASK-7786: rung 4+ under a low cap rate is routed through rescope, never split.
     # A CLOSE already decided and pending is finished as decided, never re-routed.
     act, gate = r, ""
+    rec = review_record(REVIEWS, slug, pr["number"]) if pr else {}
+    approved = bool(head) and rec.get("head_sha") == head and rec.get("verdict") in APPROVES
     if r >= 4 and not row.get("pending_close"):
         rate, gate = split_gate(slug, pr)
         if rate is not None and rate < SPLIT_OFF_BELOW:
             act = 3
             gate += f", below 1 in 10 (ASK-7786): SPLIT off, routed to rescope"
-        elif unread:
+        elif (unread or approved) and not spared(row, slug, pr):
             act = 3
-            gate += f"; no reviewer with tools has read {head[:10]}, so no closing step: routed to rescope"
+            gate += (f"; {head[:10]} " + ("is approved" if approved else "was read by no reviewer with tools")
+                     + f", so no closing step this once on {pr['headRefName']}: routed to rescope")
+    sparing = act == 3 and r >= 4 and (unread or approved)
     name = f"{rung_name(act)}, routed" if act != r else rung_name(r)
     if not apply:
         return f"[dry] {issue}: would take rung {r} ({name}) on its {why}" + (f"; {gate}" if gate else "")
@@ -2817,8 +2844,12 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         late = late_lane(issue, r - 1, report)
         if late:
             return late
-        # The decision run takes minutes: a commit pushed meanwhile is unread, so it is not closed.
-        if pr and live_head(slug, pr["number"]) != head:
+        # The decision run takes minutes: a commit pushed meanwhile is unread, so it is spared once.
+        at = live_head(slug, pr["number"]) if pr and not spared(row, slug, pr) else head
+        if at != head:
+            if at:
+                spare(row, slug, pr)
+                state[issue] = row
             note = f"PR #{pr['number']} is not at {head[:10]} any more, or GitHub could not say"
             report.append({"issue": issue, "rung": r, "decision": d["kind"], "red": True, "note": note})
             return f"{issue}: rung {r}: {note}; the cap stays, {JOB} reads the new head at its next run"
@@ -2839,6 +2870,8 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     late = late_lane(issue, r - 1, report)
     if late:
         return late
+    if sparing:
+        spare(row, slug, pr)
     ledger(["claim-flag" if act == 2 else "clear-flag", issue, RUNNER_FLAG])
     if act == 3:
         run(SYNC + ["label", issue, "needs-scope"])
