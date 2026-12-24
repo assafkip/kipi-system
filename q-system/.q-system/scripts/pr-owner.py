@@ -850,7 +850,14 @@ def hand_start_until(ticket: dict | None) -> int:
 
 
 def hand_started(ticket: dict, why: str, now: int) -> dict | None:
-    """The wait a hand start puts on every write to its PR, with who holds it and until when."""
+    """The wait a hand start puts on a rework, a close or an update-branch of its PR.
+
+    NOT ON A REVIEW OR A MERGE (PR #1535, second seat at bd220b69). Those two push nothing
+    onto that lane's branch and undo none of its work: the merge asks for an approval at this
+    very head and green CI, as auto-merge does. Held here, a finished PR would wait up to 24h
+    on nobody. A lane that is not finished says so with a draft or a lane mark, and
+    lane_on() then stands in front of both.
+    """
     until = hand_start_until(ticket)
     if until <= now:
         return None

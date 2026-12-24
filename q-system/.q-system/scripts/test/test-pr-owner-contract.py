@@ -144,7 +144,7 @@ promise("P27", "once cap-ladder.py is in the tree, ladder_owns() answers and the
         "Once cap-ladder.py is in the pinned tree this path is")
 promise("P28", "a cap-ladder.py that cannot answer holds the PR", '"could not ask" is not "the ladder does not own it"')
 promise("P29", "a live lane is never closed or reworked, and a hand start is one until its window ends",
-        "A LIVE LANE IS NEVER CLOSED OR REWORKED")
+        "A LIVE LANE IS NEVER CLOSED OR REWORKED", "undo none of its work: the merge asks for an approval")
 promise("P30", "one writer: the state file is written under a lock, as a temp file plus rename",
         "is written only here, under a lock", "another pr-owner run holds the lock")
 promise("P31", "Linear writes go through linear-sync.py requeue and progress, and the fork alert's sink",
@@ -1866,7 +1866,12 @@ add(HS, 1, "sana/ask-7570", verdict=CHANGES, statusCheckRollup=RED)    # started
 add(HS, 2, "sana/ask-7571", verdict=CHANGES, statusCheckRollup=RED)    # the same, started by the fleet
 add(HS, 3, "sana/ask-7572", verdict=CHANGES, statusCheckRollup=RED)    # the same, by a lane whose marker ended
 add(HS, 4, "sana/ask-7573", verdict=APPROVE, mergeStateStatus="BEHIND")  # by hand, and the move is a push
-TICKETS.update({i: tk(i, "started", "In Progress", 2) for i in ("ASK-7570", "ASK-7571", "ASK-7572", "ASK-7573")})
+add(HS, 5, "sana/ask-7574", verdict=APPROVE, mergeStateStatus="CLEAN")   # by hand, and finished
+add(HS, 6, "sana/ask-7575")                                              # by hand, and not reviewed yet
+add(HS, 7, "sana/ask-7576", verdict=APPROVE, mergeStateStatus="CLEAN")   # finished, but its lane is marked live
+TICKETS.update({i: tk(i, "started", "In Progress", 2) for i in ("ASK-7570", "ASK-7571", "ASK-7572", "ASK-7573",
+                                                               "ASK-7574", "ASK-7575", "ASK-7576")})
+lane("ASK-7576")
 dispatched("ASK-7571", NOW - 2 * H)
 lane("ASK-7572", until=po.iso(NOW - H))
 tries = [run_main(f"I10-{h}", ["--apply"], NOW + h * H) for h in (0, 21, 23)]
@@ -1881,6 +1886,10 @@ holds("P29", "a start by the fleet, or by a lane whose marker ended, holds nothi
       [verbs(tries[0][1], 2, "ASK-7571"), verbs(tries[0][1], 3, "ASK-7572")], [["comment", "requeue"]] * 2)
 holds("P29", "approved and BEHIND under a hand start: no update-branch onto that lane's branch until the window ends",
       [[a[2] for a in gh_writes(run, HS, 4)] for _rc, run in tries], [[], [], ["update-branch"]])
+holds("P29", "a hand start does not hold a merge at an approved, green head, or a review: neither touches that lane's branch; a lane "
+             "mark holds the merge",
+      ([a[2] for a in gh_writes(tries[0][1], HS, 5)], [a[3] for a in reviews(tries[0][1])], gh_writes(tries[0][1], HS, 7)),
+      (["merge"], ["6"], []))
 
 REPOS.clear()
 sp = fresh_state("I11")
