@@ -332,6 +332,7 @@ case "${KIPI_WORKER_TIMEOUT:-}" in
   *[!0-9]*|0) echo "linear-worker: KIPI_WORKER_TIMEOUT='${KIPI_WORKER_TIMEOUT}' is not a positive whole number of seconds; using 1800" >&2 ;;
   *) TIMEOUT_SECONDS="$KIPI_WORKER_TIMEOUT" ;;
 esac
+export KIPI_BUILD_SECONDS="$TIMEOUT_SECONDS"   # fleet-run.sh build ends before it (ASK-7844)
 LIMIT=1
 APPLY=0
 ONLY_ISSUE=""

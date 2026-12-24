@@ -877,7 +877,16 @@ def run_jobs(jobs, root, env, workers):
 
     def one(i):
         _path, cmd, timeout, _serial = jobs[i]
-        return run_contained(cmd, root, env, timeout)
+        # ONE PYTEST FOLDER PER TEST. Since #1605 a passed run deletes its folder, so the link
+        # pytest-current in the shared pytest-of-<user> is often dead, and every ending run
+        # clears dead links. Two at once: the second one's unlink failed, and pytest 9.2 made
+        # that exit 1 of a green test (ASK-7854, GitHub run 51605040478). The name starts with
+        # pytest-of- so that the janitor's rule also takes the folder of a killed gate.
+        temp = tempfile.mkdtemp(prefix="pytest-of-gate-")
+        try:
+            return run_contained(cmd, root, dict(env, PYTEST_DEBUG_TEMPROOT=temp), timeout)
+        finally:
+            shutil.rmtree(temp, ignore_errors=True)
 
     pooled = [i for i, j in enumerate(jobs) if not j[3]]
     alone = [i for i, j in enumerate(jobs) if j[3]]
