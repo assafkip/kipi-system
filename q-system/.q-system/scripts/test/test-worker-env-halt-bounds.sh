@@ -56,6 +56,49 @@ bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; }
 # fixture repo through KIPI_SKEL, so the inherited value is dropped here.
 run() { env -u KIPI_TARGET_REPO bash "$B/$1.sh" 2>&1 | grep -v 'Terminated'; }
 
+echo "== Codex down: the next runner takes the ticket in the same pass (RULE-2026-11-06-C)"
+# rule: RULE-2026-11-06-C. ASK-3817, founder 2026-12-23: "if codex is down, you switch to
+# opus. that is already in canon". calls= is every runner that was started, in order.
+OUT="$(run repro-second-runner-chain)"
+want() {  # want <exact line> <what it proves>
+  if grep -qxF -- "$1" <<<"$OUT"; then ok "$2"
+  else bad "$2" "want [$1] got [$(grep -- "^${1%%[ :]*}[ :]" <<<"$OUT" | head -1)]"; fi
+}
+want "codex-up calls=codex:primary continued=1 parked=0 down=0 attempts=1 pages=0" "Codex up: Codex takes it, nothing else starts"
+want "primary-down calls=codex:primary,codex:secondary continued=1 parked=0 down=0 attempts=1 pages=0" "the first Codex login is down: the other one takes it"
+want "primary-crash calls=codex:primary,codex:secondary continued=1 parked=0 down=0 attempts=1 pages=0" "a login that dies with no answer is walked past, not parked on"
+want "both-codex-down calls=codex:primary,codex:secondary,opus continued=1 parked=0 down=0 attempts=1 pages=0" "both Codex logins down: Opus does the work in the same pass, no page"
+if grep -q '^opus-argv: -p --model claude-opus-5 ' <<<"$OUT"; then ok "the last link is claude -p --model claude-opus-5"
+else bad "the last link is Opus" "$(grep '^opus-argv' <<<"$OUT")"; fi
+want "opus-note: 1" "the Linear note names Opus, not Codex"
+want "outage-log: 2" "each dead login is one line in fleet-run.log"
+want "opus-refuses calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=0 attempts=1 pages=0" "Opus says no while Codex is only down: one charged attempt, no park"
+want "refusal-names-opus: 1" "the note names Opus and its own reason"
+want "refusal-next-picks: ASK-812 ASK-811 " "the other ticket goes first, and this one is still offered"
+want "codex-timeout-tree: stashed=0 kept=1" "a second runner ended by the wall clock keeps its half-done tree (ASK-7777)"
+want "stop-why: opened no PR: the second runner did not finish it either" "two refusal texts leave one ledger reason, in fixed words"
+want "stop-tickets: pages=2 keys=1 runner-text=0" "converge's stop page for both is one ticket key and carries none of the runner's text"
+want "ladder-codex-down calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=0 attempts=1 pages=0" "cap-ladder rung 2 walks the same chain"
+want "ladder-all-down calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=1 attempts=0 pages=0" "rung 2 with every runner down charges the ticket nothing"
+want "opus-crash calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=1 attempts=0 pages=0" "a last runner that dies with no answer has not answered: no park, no attempt"
+want "ladder-opus-crash calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=1 attempts=0 pages=0" "the same on rung 2"
+want "all-down calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=1 attempts=0 pages=0" "Opus down too: one log line, no park, no attempt, no page"
+want "all-down-comments: 0" "an outage writes no Linear comment"
+want "all-down-completed-notes: 0" "two passes of an outage post no 'Worker run completed'"
+want "all-down-parked-lines: 0" "the log of an unparked ticket never says parked"
+want "all-down-outage-log-after-2: 3" "a second pass the same day logs no link twice"
+want "all-down-env-halt: True" "the mark converge reads to charge and page nothing is set"
+want "all-down-next-picks: ASK-812 ASK-811 " "the next pass offers the other ticket first, and this one after it"
+want "all-down-picks-after-an-hour: ASK-811 ASK-812 " "an hour later the ticket is back in its ordinary place"
+want "noted-picks: ASK-811 ASK-812 " "an old outage note and a live claim on this Mac hold nothing"
+
+# `codex-down`: this part alone. It is ASK-3817's own proof, repeated by the order's verify;
+# GitHub runs the whole suite.
+if [ "${1:-}" = "codex-down" ]; then
+  echo; echo "  $PASS passed, $FAIL failed"
+  [ "$FAIL" -eq 0 ]; exit
+fi
+
 echo "== one outage, one Linear comment"
 OUT="$(run repro-comment-spam2)"
 N="$(printf '%s\n' "$OUT" | grep -A1 "commentCreate calls carrying 'Not attempted'" | tail -1 | tr -dc '0-9')"
@@ -381,40 +424,6 @@ elif ( . "$LIB"; is_environmental "$(printf '%s\n%s' "$TW" "$LIMIT")" ) \
 else
   bad "the trust warning is noise, not speech" "limit+warning=$( ( . "$LIB"; is_environmental "$(printf '%s\n%s' "$TW" "$LIMIT")" ) && echo outage || echo charged) warning-alone=$( ( . "$LIB"; is_environmental "$TW" ) && echo outage || echo issue)"
 fi
-
-echo "== Codex down: the next runner takes the ticket in the same pass (RULE-2026-11-06-C)"
-# rule: RULE-2026-11-06-C. ASK-3817, founder 2026-12-23: "if codex is down, you switch to
-# opus. that is already in canon". calls= is every runner that was started, in order.
-OUT="$(run repro-second-runner-chain)"
-want() {  # want <exact line> <what it proves>
-  if grep -qxF -- "$1" <<<"$OUT"; then ok "$2"
-  else bad "$2" "want [$1] got [$(grep -- "^${1%%[ :]*}[ :]" <<<"$OUT" | head -1)]"; fi
-}
-want "codex-up calls=codex:primary continued=1 parked=0 down=0 attempts=1 pages=0" "Codex up: Codex takes it, nothing else starts"
-want "primary-down calls=codex:primary,codex:secondary continued=1 parked=0 down=0 attempts=1 pages=0" "the first Codex login is down: the other one takes it"
-want "primary-crash calls=codex:primary,codex:secondary continued=1 parked=0 down=0 attempts=1 pages=0" "a login that dies with no answer is walked past, not parked on"
-want "both-codex-down calls=codex:primary,codex:secondary,opus continued=1 parked=0 down=0 attempts=1 pages=0" "both Codex logins down: Opus does the work in the same pass, no page"
-if grep -q '^opus-argv: -p --model claude-opus-5 ' <<<"$OUT"; then ok "the last link is claude -p --model claude-opus-5"
-else bad "the last link is Opus" "$(grep '^opus-argv' <<<"$OUT")"; fi
-want "opus-note: 1" "the Linear note names Opus, not Codex"
-want "outage-log: 2" "each dead login is one line in fleet-run.log"
-want "opus-refuses calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=0 attempts=1 pages=0" "Opus says no while Codex is only down: one charged attempt, no park"
-want "refusal-names-opus: 1" "the note names Opus and its own reason"
-want "refusal-next-picks: ASK-812 ASK-811 " "the other ticket goes first, and this one is still offered"
-want "codex-timeout-tree: stashed=0 kept=1" "a second runner ended by the wall clock keeps its half-done tree (ASK-7777)"
-want "ladder-codex-down calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=0 attempts=1 pages=0" "cap-ladder rung 2 walks the same chain"
-want "ladder-all-down calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=1 attempts=0 pages=0" "rung 2 with every runner down charges the ticket nothing"
-want "opus-crash calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=1 attempts=0 pages=0" "a last runner that dies with no answer has not answered: no park, no attempt"
-want "ladder-opus-crash calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=1 attempts=0 pages=0" "the same on rung 2"
-want "all-down calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=1 attempts=0 pages=0" "Opus down too: one log line, no park, no attempt, no page"
-want "all-down-comments: 0" "an outage writes no Linear comment"
-want "all-down-completed-notes: 0" "two passes of an outage post no 'Worker run completed'"
-want "all-down-parked-lines: 0" "the log of an unparked ticket never says parked"
-want "all-down-outage-log-after-2: 3" "a second pass the same day logs no link twice"
-want "all-down-env-halt: True" "the mark converge reads to charge and page nothing is set"
-want "all-down-next-picks: ASK-812 ASK-811 " "the next pass offers the other ticket first, and this one after it"
-want "all-down-picks-after-an-hour: ASK-811 ASK-812 " "an hour later the ticket is back in its ordinary place"
-want "noted-picks: ASK-811 ASK-812 " "an old outage note and a live claim on this Mac hold nothing"
 
 echo "== a dead run's per-pid files are swept"
 OUT="$(run repro-leak)"
