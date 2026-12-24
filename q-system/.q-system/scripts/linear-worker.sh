@@ -4765,6 +4765,7 @@ print(cbe.validate_recorded_probe(sys.stdin.read()))
     # iterations, so a $CODEX_WHY that survived would attach the previous issue's
     # Codex refusal to the next issue's Linear comment.
     CODEX_WHY=""; CODEX_CONTINUED=""; CODEX_ENV=""; CODEX_ENV_FILED=""; CODEX_OUTAGE_NEW=""
+    SECOND_RUNNER_REFUSED=""
     if [ "$REFUSE_KIND" = "capability" ]; then
       # A stale sentinel from a previous run would be read as this run's refusal,
       # which is the same defect the Sana sentinel already has a comment about.
@@ -4838,7 +4839,9 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
       fi
       # Before the outcome is scored on HEAD moving: Codex edits, the worker commits.
       if [ "$(tree_fingerprint "$TREE")" != "$PRE_SECOND_RUNNER_TREE" ]; then
-        commit_runner_edits "$TREE" "$ISSUE" "Codex (second runner) edits, committed by the worker" || true
+        second_rc=0
+        commit_runner_edits "$TREE" "$ISSUE" "Codex (second runner) edits, committed by the worker" || second_rc=$?
+        [ "$second_rc" != "2" ] || SECOND_RUNNER_REFUSED=1
       fi
       CODEX_OUT="$(cat "$RUN_OUT_FILE" 2>/dev/null)"
       SECOND_RUNNER="Codex"; CODEX_STOOD_IN=""; CODEX_DOWN_WHY=""; CODEX_DOWN_MARK=""
@@ -4860,10 +4863,15 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
         CODEX_OUT="$(cat "$RUN_OUT_FILE" 2>/dev/null)"
         # Same prompt, so the stand-in was also told to leave its edits to the worker.
         if [ "$(tree_fingerprint "$TREE")" != "$PRE_SECOND_RUNNER_TREE" ]; then
-          commit_runner_edits "$TREE" "$ISSUE" "$SECOND_RUNNER_STANDIN stand-in (second runner) edits, committed by the worker" || true
+          second_rc=0
+          commit_runner_edits "$TREE" "$ISSUE" "$SECOND_RUNNER_STANDIN stand-in (second runner) edits, committed by the worker" || second_rc=$?
+          [ "$second_rc" != "2" ] || SECOND_RUNNER_REFUSED=1
         fi
       fi
-      [ -z "$COMMIT_REFUSED_WHY" ] || COMMIT_REFUSED_FINAL=1
+      # Only the second runner's own refused commit is final here. A timed-out
+      # run's refused WIP commit is not: its partial tree is the next attempt's
+      # starting point, and the run-duration row above says the edits stayed.
+      [ -z "$SECOND_RUNNER_REFUSED" ] || COMMIT_REFUSED_FINAL=1
       CODEX_ENV=""
       # codex_env_reason, not is_environmental: Codex prints a transcript, and
       # the every-line rule never matched a real Codex outage (PR #421 round 8).

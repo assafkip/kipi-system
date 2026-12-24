@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # ASK-7777: a commit refused by verify must not leave the runner's edits in the
-# tree, and stall-check must still name the refusing check after the cleanup.
+# tree, and stall-check must count only the refusals whose edits really stayed.
 #
 # Through the real linear-worker.sh, the real Ergo build route and a real git
-# pre-commit hook. The build is unfixable, so the worker's one rework pass runs
-# and the commit is refused twice. Three cases:
-#   clean:  the final stash succeeds, so no "edits left in" row is logged, but
-#     stall-check still counts the refusal under verify.
+# pre-commit hook. Four cases:
+#   clean:  the final stash succeeds, so no "edits left in" row is logged and
+#     stall-check sees no refusal at all: the recovery is not a consumer failure.
 #   stash-fail: the final stash fails (the hook leaves index.lock on the second
 #     refusal), so the dirty tree must still be visible to stall-check.
 #   second-runner: Sana refuses on capability, the second runner's commit is
 #     refused, and the final cleanup must run for that refusal too.
-# Every case must end with the attempts ledger naming verify.
+#   timeout: the wall clock kills the build, its WIP commit is refused, and the
+#     partial tree must stay for the next attempt, not be stashed as a final
+#     refusal. The log must keep telling the truth that the edits are in the tree.
+# The clean and stash-fail cases must end with the attempts ledger naming verify.
 set -uo pipefail
 unset KIPI_ROUTE_SEAT TARGET_REPO KIPI_TARGET_REPO
 export KIPI_FLEET_API_KEYS=0
@@ -84,7 +86,11 @@ printf '%s\n' "$@" > "${KIPI_TEST_CASE_DIR:?}/opencode.argv"
 echo call >> "${KIPI_TEST_CASE_DIR:?}/opencode.calls"
 dir=""; prev=""
 for a in "$@"; do [ "$prev" = "--dir" ] && dir="$a"; prev="$a"; done
-if [ "${KIPI_TEST_SECOND_RUNNER:-0}" = "1" ]; then
+if [ "${KIPI_TEST_TIMEOUT:-0}" = "1" ]; then
+  [ -z "$dir" ] || printf '%s' 'the fixture runner lacks the fixture capability' > "$dir/.sana-blocked-capability"
+  [ -z "$dir" ] || echo "bad build" > "$dir/ergo-output.txt"
+  sleep 30
+elif [ "${KIPI_TEST_SECOND_RUNNER:-0}" = "1" ]; then
   [ -z "$dir" ] || printf '%s' 'the fixture runner lacks the fixture capability' > "$dir/.sana-blocked-capability"
 else
   [ -z "$dir" ] || echo "bad build" > "$dir/ergo-output.txt"
@@ -120,12 +126,14 @@ m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 out = m.read_worker_outcomes(pathlib.Path(os.environ["LOG"]),
                             datetime.datetime.now(datetime.timezone.utc))
-print(out["refusals"], out["checks"].get("verify", 0))
+failure = m.consumer_failure(out)
+print(out["refusals"], out["checks"].get("verify", 0),
+      "none" if failure is None else failure["reason"])
 PY
 }
 
 run_case() {
-  local name="$1" stash_fail="$2" second_runner="${3:-0}" base rc
+  local name="$1" stash_fail="$2" second_runner="${3:-0}" timeout="${4:-0}" base rc
   base="$WORK/$name"; mkdir -p "$base"
   git init --quiet --bare "$base/origin.git"
   git -C "$base/origin.git" symbolic-ref HEAD refs/heads/main
@@ -141,6 +149,8 @@ run_case() {
   cp "$WORK/refusing-hook" "$base/kipi-system/.git/hooks/pre-commit"
   chmod +x "$base/kipi-system/.git/hooks/pre-commit"
   mkdir -p "$base/home"
+  local worker_timeout=1800
+  [ "$timeout" = "0" ] || worker_timeout=1
 
   PATH="$STUB:$PATH" HOME="$base/home" \
      KIPI_SKEL="$base/kipi-system" KIPI_STATE_DIR="$base/state" \
@@ -151,8 +161,8 @@ run_case() {
      KIPI_NOTIFY="$WORK/notify.sh" \
      KIPI_OPENCODE_BIN="$STUB/opencode" KIPI_BEDROCK_PROBE=true \
      KIPI_TEST_CASE_DIR="$base" KIPI_TEST_STASH_FAIL="$stash_fail" \
-     KIPI_TEST_SECOND_RUNNER="$second_runner" \
-     KIPI_TEST_HOOK_COUNT="$base/hook-count" \
+     KIPI_TEST_SECOND_RUNNER="$second_runner" KIPI_TEST_TIMEOUT="$timeout" \
+     KIPI_TEST_HOOK_COUNT="$base/hook-count" KIPI_WORKER_TIMEOUT="$worker_timeout" \
      bash "$WORKER" --apply --limit 1 > "$base/run.out" 2>&1
   rc=$?
   local wt="$base/state/worktrees/ask-811"
@@ -161,7 +171,8 @@ run_case() {
   if [ "$rc" = "0" ]; then ok "$name: worker completed its no-PR path"; else bad "$name: worker exit" "rc=$rc tail: $(tail -c 800 "$base/run.out")"; fi
   local calls expected_calls
   calls="$(wc -l < "$base/opencode.calls" 2>/dev/null | tr -d ' ')"
-  expected_calls=2; [ "$second_runner" = "0" ] || expected_calls=1
+  expected_calls=2
+  if [ "$second_runner" = "1" ] || [ "$timeout" = "1" ]; then expected_calls=1; fi
   if [ "$calls" = "$expected_calls" ]; then ok "$name: the expected build passes ran"; else bad "$name: build passes" "calls=$calls expected=$expected_calls"; fi
   if [ "$second_runner" = "1" ]; then
     local codex_calls
@@ -175,6 +186,24 @@ run_case() {
 
   local dirty
   dirty="$(git -C "$wt" status --porcelain 2>/dev/null | grep -v -e '^?? \.linear-claims\.json$' -e '^?? \.sana-' -e '^?? \.codex-' || true)"
+  if [ "$timeout" = "1" ]; then
+    if [ -n "$dirty" ]; then
+      ok "$name: the timed-out partial tree is left for the next attempt"
+    else
+      bad "$name: timed-out partial tree was stashed" "$dirty"
+    fi
+    if grep -aq "timeout, WIP commit refused, edits left in the tree" "$log" 2>/dev/null; then
+      ok "$name: the run-duration row still says the edits are in the tree"
+    else
+      bad "$name: timeout outcome row" "$(tail -c 800 "$log")"
+    fi
+    if grep -aq "uncommitted edits stashed, tree is clean" "$log" 2>/dev/null; then
+      bad "$name: the timed-out WIP tree was stashed as a final refusal" "$(grep -a 'uncommitted edits stashed' "$log" | tail -2)"
+    else
+      ok "$name: the timed-out WIP tree was not stashed"
+    fi
+    return 0
+  fi
   if [ "$stash_fail" = "0" ]; then
     if [ -z "$dirty" ]; then
       ok "$name: the refused run left no uncommitted runner edits"
@@ -186,13 +215,12 @@ run_case() {
     else
       ok "$name: no edits-left-in row"
     fi
-    local counts want
+    local counts
     counts="$(stall_counts "$log")"
-    want="2 2"; [ "$second_runner" = "0" ] || want="1 1"
-    if [ "$counts" = "$want" ]; then
-      ok "$name: stall-check counts the refusal under verify"
+    if [ "$counts" = "0 0 none" ]; then
+      ok "$name: the recovered refusal files no consumer failure"
     else
-      bad "$name: stall-check consumer count" "refusals/verify='$counts' expected='$want'"
+      bad "$name: stall-check consumer count" "refusals/verify/failure='$counts' expected='0 0 none'"
     fi
   else
     if grep -aq "could not stash uncommitted edits" "$log" 2>/dev/null; then
@@ -214,8 +242,8 @@ run_case() {
     local counts
     counts="$(stall_counts "$log")"
     case "$counts" in
-      "3 2"|"3 3") ok "$name: stall-check counts the failed stash under verify" ;;
-      *) bad "$name: stall-check consumer count" "refusals/verify='$counts'" ;;
+      "1 1 verify") ok "$name: stall-check counts the failed stash under verify" ;;
+      *) bad "$name: stall-check consumer count" "refusals/verify/failure='$counts' expected='1 1 verify'" ;;
     esac
   fi
 
@@ -238,6 +266,7 @@ run_case() {
 run_case clean 0
 run_case stash-fail 1
 run_case second-runner 0 1
+run_case timeout 0 0 1
 
 echo "PASS $PASS  FAIL $FAIL"
 [ "$FAIL" -eq 0 ]
