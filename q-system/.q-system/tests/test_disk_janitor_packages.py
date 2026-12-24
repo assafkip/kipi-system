@@ -8,6 +8,7 @@ Run: python3 -m pytest <this file>
 import base64
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -136,3 +137,26 @@ class Packages(LaneCase):
         self.assertFalse(os.path.exists(lane), self.rows)
         self.assertIn(b"our edit", self.saved.values())
         self.assertNotIn(b"published", self.saved.values())
+
+    def test_the_cleaner_of_finished_trees_asks_the_same(self):
+        """worktree-reaper.py saves a finished review tree by itself and had its own refusal."""
+        spec = importlib.util.spec_from_file_location(
+            "reaper_for_packages", os.path.join(os.path.dirname(SCRIPT), "worktree-reaper.py"))
+        reaper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reaper)
+        for data, kept in ((PEM, False), (PEM + b"a made-up key", True)):
+            lane = self.lane("tree%d" % kept)
+            site = os.path.join(lane, ".venv", "lib", "site-packages")
+            self.package(site, {"certifi/cacert.pem": PEM})
+            self.write(os.path.join(site, "certifi", "cacert.pem"), data)
+            seen = {}
+            for root, _dirs, files in os.walk(lane):
+                for name in files:
+                    full = os.path.join(root, name)
+                    seen[os.path.relpath(full, lane)] = os.lstat(full)
+            if kept:
+                with self.assertRaisesRegex(reaper.Keep, "cacert.pem"):
+                    reaper._files_to_save(lane, None, None, seen)
+            else:
+                self.assertIn(".venv/lib/site-packages/certifi/cacert.pem",
+                              reaper._files_to_save(lane, None, None, seen))
