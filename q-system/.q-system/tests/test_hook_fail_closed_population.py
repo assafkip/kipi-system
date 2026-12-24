@@ -136,6 +136,10 @@ NOT_SECURITY = {
     # cross-check (grant vs decision row, raise vs ladder row) still has to accept whatever
     # got through, and the script itself refuses on a crash when the call names a ledger.
     "review-cap-ledger-guard.py",
+    # ASK-3962: one asks an agent that stops why its PR is left alone, the other wakes a
+    # session. Neither guards a secret or a destructive path. With both crashed, pr-owner.py
+    # still moves the PR, and lane_holds.py gives a ticket nobody took to the queue in 30 min.
+    "lane_hold_gate.py", "lane_wake.py",
 }
 
 
