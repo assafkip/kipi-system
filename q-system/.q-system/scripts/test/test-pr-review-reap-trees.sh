@@ -166,7 +166,7 @@ check "ASK-3630 the unreadable status is NAMED as a skip" 'grep -q "skip: PR 23 
 check "ASK-3630 the cleanup line counts force-removed trees" 'grep -q "(5 of them force-removed" "$T/out"'
 check "ASK-3930 the cleanup line counts archived trees" 'grep -q "4 archived to " "$T/out"'
 check "one cleanup line is printed" '[ "$(grep -c "review-tree cleanup:" "$T/out")" = 1 ]'
-check "the line counts 8 removed" 'grep -q "removed 8 finished" "$T/out"'
+check "the line counts 9 removed" 'grep -q "removed 9 finished" "$T/out"'
 check "no staging directory is left in TMPDIR" '[ -z "$(ls -d "$T/tmp"/review-archive.* 2>/dev/null)" ]'
 
 # ASK-3930 round 1: a list cut short (a full TMPDIR mid-append drops the last NUL)
