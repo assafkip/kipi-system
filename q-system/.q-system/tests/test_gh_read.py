@@ -136,6 +136,13 @@ def test_watcher_does_not_call_a_refused_hour_a_stall(env):
     assert (p.returncode, p.stdout) == (0, "PR7 MERGED abc\n")
 
 
+def test_watcher_still_calls_a_dead_network_a_stall(env):
+    (env / "words").write_text("error connecting to api.github.com")
+    p = run(env, "bash", SCRIPTS / "pr-progress-watch.sh", "7", "--stall-min", "2", "--deadline-min", "20",
+            refusals=999, PR_WATCH_POLL_SEC="1", PR_WATCH_MIN_SEC="1")
+    assert p.returncode == 3 and "STALLED no change for 2min" in p.stdout
+
+
 def test_reviewer_says_could_not_read_and_claims_no_round(env):
     p = run(env, "bash", SCRIPTS / "pr-review-agent.sh", "7", "--post", refusals=99, KIPI_REVIEW_REFUSED_WAIT_S="0")
     assert p.returncode == 9, p.stderr
