@@ -4216,7 +4216,10 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
     `bundle=False` keeps every finding on its own per-subject key. The watchdog
     passes it: one job's root cause is not another's, so each job gets its own
     ticket and its own exit path (ASK-7895). The fleet-health scan keeps the
-    default True, where one machine-wide cause is the unit of work.
+    default True for its own causes, but LAUNCHD findings are held per-job in
+    BOTH filers: bundling them here would file a cause ticket at 08:15 that the
+    watchdog retires at 09:30, a permanent create/cancel on every multi-job
+    failure.
 
     `skipped_no_key` keeps its name: launchd-health-check.py's own return paths
     and `linear_report_line` read that exact key (ASK-181), and renaming it here
@@ -4260,8 +4263,18 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
     known = set(ledger) | set(remote_keys)
     # After the fetch: which tickets are open decides what may bundle (ASK-7789).
     if bundle:
-        findings = bundle_findings(findings, frozenset(
-            k for k, t in remote_keys.items() if t.get("state_type") in OPEN_STATE_TYPES))
+        bundle_open_keys = frozenset(
+            k for k, t in remote_keys.items() if t.get("state_type") in OPEN_STATE_TYPES)
+        # launchd is per-job in BOTH filers (ASK-7895). If this 08:15 scan
+        # bundled it, the watchdog's 09:30 run would create the per-job tickets
+        # and retire the bundle the same morning: one permanent, undeletable
+        # create/cancel for every multi-job failure. Other detectors still
+        # bundle on their shared cause.
+        bundleable = [f for f in findings
+                      if f.get("detector") not in LAUNCHD_FINDING_IDS]
+        per_job = [f for f in findings
+                   if f.get("detector") in LAUNCHD_FINDING_IDS]
+        findings = bundle_findings(bundleable, bundle_open_keys) + per_job
 
     for f in findings:
         key = f["key"]

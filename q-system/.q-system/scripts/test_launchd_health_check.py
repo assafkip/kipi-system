@@ -1540,10 +1540,45 @@ check("the same job keeps its fingerprint when the exit changes",
       _atl.fingerprint(_job_a),
       _atl.fingerprint("[kipi-system] launchd watchdog: com.kipi.job-1 (exit 2)"))
 check("a per-job watchdog alert is budget exempt",
-      _atl.budget_class(_job_a), "exempt")
+      _atl.budget_class(_job_a), "exempt-watchdog")
 check("the legacy aggregate remains budgeted",
       _atl.budget_class("[kipi-system] launchd watchdog: 23 job issue(s) -- "
                         "com.kipi.job-1 (exit 1)"), "budgeted")
+check("a non-job watchdog line keeps its normal budget class",
+      _atl.budget_class(
+          "[kipi-system] launchd watchdog: com.kipi.job-a is down"),
+      "budgeted")
+
+# One watchdog run is one incident against the global intake budget. Charging
+# per job would digest the rest of the day's alerts from other detectors.
+_budget_tally = {}
+for _i in range(21):
+    _msg = f"[kipi-system] launchd watchdog: com.kipi.budget-{_i} (exit 1)"
+    _budget_tally = _atl.budget_charge(
+        _budget_tally, _atl.alert_detector(_msg), _atl.budget_class(_msg))
+check("a 21-job watchdog run spends one global intake slot",
+      _budget_tally.get("global"), 1)
+check("per-job watchdog alerts are never budget-refused",
+      _atl.budget_admits({"global": 99}, _atl.alert_detector(_job_a),
+                         _atl.budget_class(_job_a))[0], True)
+_other_admits = []
+for _name in ("auto-commit", "follow-main", "disk-janitor",
+              "converge", "queue-drain", "pr-review"):
+    _msg = f"[kipi-system] {_name}: something broke"
+    _admit, _ = _atl.budget_admits(
+        _budget_tally, _atl.alert_detector(_msg), _atl.budget_class(_msg))
+    _other_admits.append(_admit)
+    if _admit:
+        _budget_tally = _atl.budget_charge(
+            _budget_tally, _atl.alert_detector(_msg), _atl.budget_class(_msg))
+check("the watchdog run leaves the rest of the day's budget intact",
+      all(_other_admits), True)
+check("six ordinary alerts spend six slots on top of the one watchdog slot",
+      _budget_tally.get("global"), 7)
+_budget_tally = _atl.budget_charge(
+    _budget_tally, _atl.alert_detector(_job_a), _atl.budget_class(_job_a))
+check("an interleaved ordinary alert does not reset the watchdog slot",
+      _budget_tally.get("global"), 7)
 
 # The four families named by the ticket resolve to a list, so a re-run reports
 # zero families as neither watched nor denylisted.

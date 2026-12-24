@@ -176,9 +176,24 @@ def sustained_defers(fp: str, observations: int) -> bool:
 #     in that 30-day window, 165 of them worked. Capping it loses about 150
 #     worked tickets. Its own limit is NEW-5 (ASK-3949), so it is outside the
 #     budget entirely and does not use it up.
-# The exempt classes still use a slot, and are never refused by it.
+# The exempt classes still use a slot, and are never refused by it. A per-job
+# launchd watchdog run is the exception: it is ONE incident, so its alerts share
+# one global slot per day instead of one per job.
 BUDGET_GLOBAL_PER_DAY = 25
 BUDGET_PER_DETECTOR_PER_DAY = 2
+
+# A per-job launchd watchdog alert is the unit of work (ASK-7895): the watchdog
+# used to aggregate every failing job into one fingerprint, and the per-detector
+# cap would digest every job after the second, which is the same silent drop one
+# layer later. These are deduped by exact job label, so a repeat costs nothing;
+# only a NEW failing job opens a ticket.
+_PER_JOB_WATCHDOG_ALERT = re.compile(
+    r"launchd watchdog: [^\s]+ \(", re.IGNORECASE)
+# Its own class because the GLOBAL charge is per incident, not per ticket: 21
+# jobs failing together must not spend 21 of the 25 slots and digest the rest of
+# the day's alerts from other detectors (ASK-7895 codex review, minor).
+WATCHDOG_JOB_BUDGET_CLASS = "exempt-watchdog"
+BUDGET_EXEMPT_CLASSES = ("exempt", WATCHDOG_JOB_BUDGET_CLASS)
 
 # Security, data loss, a red main, the queue's own alarms. Code, not config: a class
 # that pages through any budget is a decision, and a decision is reviewed. The
@@ -197,12 +212,6 @@ _BUDGET_EXEMPT = re.compile(
     r"|queue-throughput-watch \(ASK-7755\): the queue stopped shipping"
     # No disk entry: free-disk levels never file (RULE-2026-12-21-NODISKTICKET),
     # and no_consumer() refuses them before this list is read.
-    # A per-job launchd watchdog alert is the unit of work (ASK-7895): the
-    # watchdog used to aggregate every failing job into one fingerprint, and the
-    # per-detector cap would digest every job after the second, which is the same
-    # silent drop one layer later. These are deduped by exact job label, so a
-    # repeat costs nothing; only a NEW failing job opens a ticket.
-    r"|launchd watchdog: [^\s]+ \("
     # RULE-2026-12-16-LOUDCAP: a model-gate cap that refuses calls stops a job's work for the
     # day. 2026-12-17 its one alert was digested and an agent found the cap hours later.
     # model_gate.check sends it once per job per day, so this cannot flood.
@@ -235,10 +244,13 @@ def alert_detector(message: str) -> str:
 
 
 def budget_class(message: str) -> str:
-    """'spillover' (outside the budget), 'exempt' (counted, never refused) or
-    'budgeted'. One function so the replay scores what production decides."""
+    """'spillover' (outside the budget), 'exempt' (counted, never refused),
+    'exempt-watchdog' (one shared global slot per day), or 'budgeted'. One
+    function so the replay scores what production decides."""
     if _SPILLOVER.search(message or ""):
         return "spillover"
+    if _PER_JOB_WATCHDOG_ALERT.search(message or ""):
+        return WATCHDOG_JOB_BUDGET_CLASS
     if _BUDGET_EXEMPT.search(message or ""):
         return "exempt"
     return "budgeted"
@@ -353,7 +365,7 @@ def budget_admits(tally: dict, detector: str, klass: str,
     """(admit, reason). `tally` is today's {"global": n, "detectors": {d: n}}
     BEFORE this alert; `depth` is read_queue_depth's dict or None. Pure, so the
     replay and the tests call this exact rule."""
-    if klass in ("spillover", "exempt"):
+    if klass == "spillover" or klass in BUDGET_EXEMPT_CLASSES:
         return True, klass
     if depth and depth.get("over_line"):
         return False, (f"queue over the line: {depth.get('open_non_held', '?')} open "
@@ -369,11 +381,34 @@ def budget_admits(tally: dict, detector: str, klass: str,
 
 
 def budget_charge(tally: dict, detector: str, klass: str, sign: int = 1) -> dict:
-    """The tally after charging (sign=1) or refunding (sign=-1) one ticket."""
+    """The tally after charging (sign=1) or refunding (sign=-1) one ticket.
+
+    A watchdog run's per-job alerts share ONE global slot per day. The first
+    new job charges it and the rest ride it; a refund gives it back only when
+    the last charged job is refunded, so one failed create cannot free a slot
+    another job is still using. Other exempt classes keep their one-slot-per-
+    ticket accounting.
+    """
     if klass == "spillover":
         return tally
-    out = {"global": max(0, int(tally.get("global", 0)) + sign),
+    groups = dict(tally.get("metered_exempt") or {})
+    out = {"global": max(0, int(tally.get("global", 0))),
            "detectors": dict(tally.get("detectors") or {})}
+    if groups:
+        out["metered_exempt"] = groups
+    if klass == WATCHDOG_JOB_BUDGET_CLASS:
+        before = int(groups.get(klass, 0))
+        after = max(0, before + sign)
+        if before == after:
+            return tally
+        groups[klass] = after
+        out["metered_exempt"] = groups
+        if before == 0:
+            out["global"] += 1
+        elif after == 0:
+            out["global"] = max(0, out["global"] - 1)
+        return out
+    out["global"] = max(0, out["global"] + sign)
     if klass == "budgeted":
         out["detectors"][detector] = max(
             0, int(out["detectors"].get(detector, 0)) + sign)

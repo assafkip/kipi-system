@@ -278,6 +278,32 @@ class _BundleLinear:
         return {}
 
 
+class _ScanLinear:
+    """An empty Linear board for the 08:15 fleet-scan path."""
+
+    ISSUE_CREATE = "issueCreate"
+
+    def __init__(self):
+        self.created = []
+
+    def fetch_remote_state(self, *_args, **_kwargs):
+        return "team-1", None, {}
+
+    def read_ledger(self):
+        return {}
+
+    def append_ledger(self, records):
+        return len(records)
+
+    def graphql(self, query, variables):
+        if query == self.ISSUE_CREATE:
+            self.created.append(variables["input"])
+            n = len(self.created)
+            return {"issueCreate": {"success": True, "issue": {
+                "id": f"scan-{n}", "identifier": f"ASK-SCAN-{n}"}}}
+        return {}
+
+
 _old_members = [_finding(f"com.kipi.job-{i}") for i in range(3)]
 _bundle = fh.bundle_findings([dict(f) for f in _old_members])[0]
 _saved_gate = fh._exec_ticket_gate
@@ -400,6 +426,33 @@ try:
           _isolated.get("created"), 3)
     check("a migration crash is counted apart from filing errors",
           (_isolated.get("retire_errors"), _isolated.get("errors")), (1, 0))
+
+    # codex review: the 08:15 fleet scan is the second producer of the same
+    # launchd findings. It must not file a cause bundle that the 09:30
+    # watchdog retires, or every multi-job failure is a create plus a cancel.
+    _scan = _ScanLinear()
+    _scan_launchd = [_finding(f"com.kipi.scan-{i}", "exit 2") for i in range(3)]
+    _scan_other = [
+        {"subject": f"dup-{i}",
+         "title": f"double-scheduled: dup-{i} runs from both launchd and cron",
+         "body": "x", "detector": "schedule-duplicate",
+         "key": fh.finding_key("schedule-duplicate", f"dup-{i}")}
+        for i in range(3)
+    ]
+    _scan_out = fh.file_findings(
+        [dict(f) for f in _scan_launchd + _scan_other], apply=True,
+        filer="fleet-health-daily.py", linear=_scan)
+    _scan_titles = [c["title"] for c in _scan.created]
+    check("the fleet scan files one launchd ticket per job",
+          sorted(t for t in _scan_titles if t.startswith("launchd job failing")),
+          sorted(f["title"] for f in _scan_launchd))
+    check("the fleet scan files no launchd cause bundle",
+          [t for t in _scan_titles
+           if "launchd job failing" in t and "at once" in t], [])
+    check("the fleet scan still bundles a non-launchd cause",
+          sum("at once" in t for t in _scan_titles), 1)
+    check("the fleet scan lands every finding",
+          (_scan_out.get("created"), len(_scan.created)), (4, 4))
 finally:
     fh._exec_ticket_gate = _saved_gate
 
