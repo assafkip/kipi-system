@@ -80,17 +80,18 @@ review-outcome-watch.err.log: COULD NOT READ, nothing judged: gh run list return
 
 ## The same fault in other watchers
 
-Counted on 2026-12-23 over the 425 open tickets of the team, read-only. Listed here, not fixed in this change.
+Counted on 2026-12-23 over the 302 open tickets of the team, read-only, ASK-7886 left out. Listed here, not fixed in this change. A first count said 23 tickets. It was wrong: it took tickets in state Duplicate, which is a closed state, as open.
 
-| Producer | Names itself as consumer | Open | No priority | No Definition of Ready |
+| Producer | Consumer it names | Open | No priority | No Definition of Ready |
 |---|---|---|---|---|
-| `fleet-health-daily.py` | yes | 46 | 46 | 23 |
-| `linear-dor-drafter.py` (run failure) | yes | 1 | 1 | 0 |
-| `stall-sweep.py` | yes | 0 | 0 | 0 |
+| `fleet-health-daily.py` | itself | 21 | 21 | 4 |
+| `linear-dor-drafter.py` (run failure) | itself | 1 | 1 | 0 |
+| `stall-sweep.py` | itself | 0 | 0 | 0 |
+| `chief/ping_gate.py` | `linear-route-decide.py`, retired | 4 | 4 | 4 |
 
 - 3 of 15 producers name the script that files the ticket.
-- 23 tickets have all three faults, all from `fleet-health-daily.py`. By detector: `liveness-debt-expired` 15, `heartbeat-red` 2, `launchd-dark` 2, and one each for `launchd-failing`, `gates-red`, `useless-lines` and `launchd-never-installed`.
-- A related fault: 5 producers, all `chief-*`, name `linear-route-decide.py` as consumer. Its job was retired on 2026-12-22, so on this machine no schedule runs it.
+- 5 of 15, all `chief-*`, name `linear-route-decide.py`. Its job was retired on 2026-12-22, so on this machine no schedule runs it.
+- 8 open tickets have no priority, no Definition of Ready and a consumer that will not build them: 4 from `fleet-health-daily.py` (`launchd-failing`, `launchd-never-installed`, `heartbeat-red`, `useless-lines`) and 4 from `chief/ping_gate.py`.
 - PR 1548 turns ordinary alerts into log rows, which stops most new tickets of this kind. It keeps `fleet-health/gates-red/` as a named exception. Its gate was run on a merge of both changes: a red nightly answers "file", a failing launchd job answers "log".
 
 ## Fixes shipped
