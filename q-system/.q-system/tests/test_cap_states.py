@@ -1793,3 +1793,19 @@ wip_exit_rows
     exits = dict(line.split("\t") for line in p.stdout.splitlines())
     assert exits["cap"] == "wait", (p.stdout, p.stderr)
     assert [k for k, v in exits.items() if v != "wait"] == ["ticket-closed"], exits
+
+
+@pytest.mark.parametrize("row,seen", [
+    ("bash /r/q-system/.q-system/scripts/pr-review-agent.sh 1508 --post", True),
+    ("bash /r/kipi review 1508 --post", True),
+    ("bash /r/q-system/.q-system/scripts/pr-review-agent.sh 15080 --post", False),
+    ("bash /r/q-system/.q-system/scripts/pr-review-agent.sh --post --timeout 1508", False),
+    ("grep pr-review-agent.sh 1508", False),
+])
+def test_a_reviewer_started_with_only_the_pr_number_is_live(monkeypatch, row, seen):
+    """PR #1508 round 7, major: `--issue` is optional for the reviewer (lessons-daily.sh sends none)."""
+    lad = _load("cap_ladder_for_live", LADDER)
+    monkeypatch.setattr(lad, "run", lambda *a, **k: (0, f"4242 {row}\n"))
+    monkeypatch.setattr(lad, "own_chain", lambda: set())
+    assert lad.live("ASK-3829", {"number": 1508}) is seen
+    assert lad.live("ASK-3829", None) is False

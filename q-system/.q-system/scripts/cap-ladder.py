@@ -1351,6 +1351,11 @@ def live(issue: str, pr: dict | None) -> bool:
             continue
         if issue in argv[at + 1:] or f"--issue={issue}" in argv[at + 1:]:
             return True
+        # A REVIEWER NAMES ITS PR, AND OFTEN NO TICKET: pr-owner.py and lessons-daily.sh
+        # pass the number alone, right after the script (PR #1508 round 7).
+        first = at + (2 if program == "kipi" else 1)
+        if pr and program in ("kipi", "pr-review-agent.sh") and argv[first:first + 1] == [str(pr["number"])]:
+            return True
     return False
 
 
