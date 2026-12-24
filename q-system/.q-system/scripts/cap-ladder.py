@@ -2552,7 +2552,9 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                               or last.get("pr") == pr["number"])
     # The new-head round's own head waits like the rung's head (ASK-7787): the review
     # it bought already read this sha, so only a commit after it moves the work.
-    if head and pr and last.get("round_pr") == pr["number"] and last.get("round_head") == head:
+    round_spent = bool(head and pr and last.get("round_pr") == pr["number"]
+                       and last.get("round_head") == head)
+    if round_spent:
         successor, last = True, dict(last, head=head)
     # A worker attempts cap is an attempt that ran and failed, so it climbs (ASK-7787):
     # with no successor any more, the PR a rung kept is the one an attempt worked on.
@@ -2563,10 +2565,18 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     if out:
         return out
     if head and successor and last.get("head") == head and not attempted:
-        # Only the cap the rung already answered waits. A NEW cap at this head is a
-        # worker attempt that ran and failed, so the next rung is the mover; waiting
-        # for it parked a capped ticket forever (ASK-7774 re-review, PR #1381).
-        if set(sigs) <= set(last.get("sigs") or []):
+        # A new-head round's own review already read this sha, so its cap waits whatever
+        # set it carries (ASK-7787). The subset test is for the rung-head wait only: there
+        # a NEW cap is a worker attempt that ran, and waiting for it parked a capped
+        # ticket forever (ASK-7774 re-review, PR #1381).
+        if round_spent or set(sigs) <= set(last.get("sigs") or []):
+            if round_spent:
+                report.append({"issue": issue, "rung": row.get("rung", 0),
+                               "waiting_on": f"rework on {head[:10]} (the new-head round after rung "
+                                             f"{last.get('rung')} already reviewed it)"})
+                return (f"{issue}: waiting on rework: PR #{pr['number']} is still at {head[:10]}, the head "
+                        f"the new-head round after rung {last.get('rung')} reviewed; the requeued worker "
+                        f"run or pr-owner.py moves it, {NO_RUNG}")
             report.append({"issue": issue, "rung": row.get("rung", 0),
                            "waiting_on": f"rework on {head[:10]} (rung {last.get('rung')} was taken at this head)"})
             return (f"{issue}: waiting on rework: PR #{pr['number']} is still at {head[:10]}, the head rung "

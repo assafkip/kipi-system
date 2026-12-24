@@ -264,7 +264,7 @@ def main() -> int:
          "    if head and successor and last.get(\"head\") == head and not attempted:\n",
          "    if False:\n", case_unchanged_head),
         ("mutant 9: a new cap at the same head is mistaken for the cap the rung answered",
-         "        if set(sigs) <= set(last.get(\"sigs\") or []):\n",
+         "        if round_spent or set(sigs) <= set(last.get(\"sigs\") or []):\n",
          "        if True:\n", case_unchanged_head),
         ("mutant 5: dead caps counted in the capped total",
          "    say(f\"run complete: {len(caps) - len(dead)} capped, {done} climbed, \"\n",
