@@ -420,10 +420,19 @@ spec = importlib.util.spec_from_file_location("probe", sys.argv[1])
 po = importlib.util.module_from_spec(spec); spec.loader.exec_module(po)
 live = pathlib.Path.home() / ".local/state/kipi/pr-owner/state.json"
 state = {"bare": lambda: {}, "loads": lambda: po.load_state(po.state_path()),
-         "reads the file itself": lambda: json.loads(live.read_text())}[sys.argv[2]]()
-po.run_logged = lambda *a, **k: (0, "restacked 0, conflicted 1")
+         "reads the file itself": lambda: json.loads(live.read_text())}.get(sys.argv[2], dict)()
 pr = {"slug": "o/fx", "repo": "fx", "number": 1306, "path": "/nowhere", "head": "c" * 40, "base": "main", "branch": "sana/x"}
-po.act(pr, {"action": "restack", "reason": "x"}, state, 1)
+
+
+def ran(argv, *a, **k):
+    print("RAN", argv)
+    return (0, "") if a and isinstance(a[0], pathlib.Path) else (0, "", "")
+
+
+po.run = po.run_logged = ran
+if sys.argv[2] == "note asked again":
+    state = {"strikes": {"o/fx#1306": {"head": pr["head"], "at": 1, "noted": False}}}
+po.act(pr, {"action": sys.argv[3], "reason": "x", "ticket": {"id": "ASK-1", "state_type": "started", "state_name": "x"}}, state, 1)
 """
 
 
@@ -437,14 +446,17 @@ def in_home(argv, live=LIVE):
         guard.write_text("exit 0\n")
         env = {k: v for k, v in os.environ.items() if k != "KIPI_PR_OWNER_STATE"}
         p = subprocess.run(argv, env=dict(env, HOME=home), capture_output=True, text=True, timeout=60)
-        return p.returncode != 0, "KIPI_PR_OWNER_STATE" in p.stderr, f.read_text() == live, p.stderr
+        return p.returncode != 0, "KIPI_PR_OWNER_STATE" in p.stderr, f.read_text() == live, p.stdout, p.stderr
 
 
-for how in ("bare", "loads", "reads the file itself"):
-    check(f"a stand-in that calls act() ({how}): refused, told what to set, the live record untouched",
-          in_home([sys.executable, "-c", PROBE, str(SUBJECT), how])[:3], (True, True, True))
+# "rework" comments on GitHub or requeues in Linear before its first save, so a refusal at the
+# save came after the write (PR #1655 round 1). Nothing at all may run.
+for how, action in (("bare", "restack"), ("loads", "restack"), ("reads the file itself", "restack"),
+                    ("bare", "rework"), ("note asked again", "rework"), ("bare", "outside")):
+    check(f"a stand-in that calls act() ({how}, {action}): refused, told what to set, live record untouched, nothing ran",
+          in_home([sys.executable, "-c", PROBE, str(SUBJECT), how, action])[:4], (True, True, True, ""))
 check("control: the job's own run reads the live record",
-      "state.json is unreadable" in in_home([sys.executable, str(SUBJECT)], live="{not json")[3], True)
+      "state.json is unreadable" in in_home([sys.executable, str(SUBJECT)], live="{not json")[4], True)
 
 print("-- a conflicted restack is not done, and the same pair of heads is not restacked twice (ASK-7759 wave 3)")
 # The 4 live restacks of 2026-12-21 each printed "restacked 0, conflicted 1" and were

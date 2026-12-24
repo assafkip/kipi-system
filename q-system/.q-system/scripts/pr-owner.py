@@ -1522,6 +1522,7 @@ def merge(pr: dict) -> tuple[bool, str]:
 
 def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
     """Apply one decision. (ok, what happened, the write that did not take or "")."""
+    state_path()        # refuses a loaded copy here, before a comment or a requeue, not at the first save
     slug, n, head, branch = pr["slug"], str(pr["number"]), pr["head"], pr["branch"]
     key = f"{slug}#{n}"
     short = head[:8]

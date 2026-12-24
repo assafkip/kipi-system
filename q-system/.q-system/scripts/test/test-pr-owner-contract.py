@@ -240,7 +240,8 @@ promise("P61", "a fleet PR whose restack already answered at the same two heads,
 
 promise("P62", "the live record is read and written only by the job's own run: a program that loads pr-owner.py is refused "
         "until it names a file in KIPI_PR_OWNER_STATE",
-        "THE LIVE RECORD IS ONLY FOR THE JOB'S OWN RUN", "was loaded by another program, so it does not touch")
+        "THE LIVE RECORD IS ONLY FOR THE JOB'S OWN RUN", "was loaded by another program, so it does not touch",
+        "refuses a loaded copy here, before a comment or a requeue")
 
 EXEMPT = [
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
