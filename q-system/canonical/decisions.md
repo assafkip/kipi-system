@@ -66,19 +66,18 @@ Monthly audit (1st of month): count decisions by origin tag. If >60% are rubber-
 - **Origin:** [SYSTEM-INFERRED]
 - **Decision:** An entry in `remote-coverage-allow.json` states the CLASS of sensitive
   content and the path carrying it. Never the content itself.
-- **Reason:** That file is committed to a PUBLIC repo. The first draft explained why the
-  family repos stay local by quoting a family member's private records into
-  kipi-system. gitleaks, blocked-paths, and large-files all passed it. Caught by re-reading,
+- **Reason:** That file is committed to a PUBLIC repo. The first draft gave the reason
+  for a local-only repo by quoting the data itself into kipi-system. gitleaks, blocked-paths, and large-files all passed it. Caught by re-reading,
   not by a gate. A reason that quotes the private data defeats the gate it documents.
 - **Date:** 2026-07-29
 - **Revisit:** Permanent
 
-### RULE-007: Family Repos Are Never Pushed, Private Included
+### RULE-007: Two Local-Only Repos Are Never Pushed, Private Included
 - **Origin:** [SYSTEM-INFERRED]
 - **Decision:** `family_repo` and `travel-agent` stay local-only until their carrier files
   move to gitignored paths.
-- **Reason:** Private records about a family member, re-identifying against
-  the owner's public identity. Private on someone else's servers is still off-disk.
+- **Reason:** Their carrier files are declared local-only. Private on someone else's
+  servers is still off-disk.
 - **Probe:** `git remote` returns 0 remotes for both, and `gh repo view` returns not-found,
   re-run after the private-by-default flip.
 - **Date:** 2026-07-29
