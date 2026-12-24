@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""setup_parts.py: the parts of the ticket setup a project needs, in one list (ASK-7405).
+
+WHY. Founder, 2026-12-23: "the other running projects that I have are not running the same
+lean and efficient ticket setup that we're running here." The setup reached kipi-system and
+nothing compared the other projects with it, so nobody knew which part was missing where.
+Both readers use this one list, so a new part cannot reach one of them only:
+  new-setup-check.py   the daily job: report() measures every registered project
+  kipi-new-instance.sh `setup_parts.py seed <project>` gives a new project the parts
+
+report() only reads the projects. Every missing part names what puts it there (`next`) and
+goes into STATE_REL with the day it was first seen missing; the next run reads that file
+again. No part opens a ticket or sends an alert.
+
+  seed <project>      write the parts that are absent; a file the project has stays as it is
+  install <project>   turn the declared commit check on
+Exit 0 done, 1 a part could not be put there; the line on stderr says which and why.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import skeleton_bytes  # noqa: E402
+
+STATE_REL = ".local/state/kipi/new-setup-parts/latest.json"
+_S = "q-system/.q-system/scripts/"
+# The files that carry the way of working: the commit check, the tests left to GitHub, the
+# small copies, the push check, the automatic commit and the PRD OS and issue runners.
+SHARED = ("q-system/.q-system/verify.sh", _S + "tests_on_github.py", _S + "lean-tree.sh",
+          _S + "prepush-capability-gate.sh", "q-system/hooks/auto-commit.py",
+          "plugins/prd-os/scripts/prd_runner.py", "plugins/kipi-dsse/scripts/issue_runner.py")
+COMMIT_CHECK = "verify.sh --staged"
+REVIEW_CHECK = "kipi/reviewer-approved"
+SYNC = "the daily sync"
+SYNC_PR = "the project's sync PR, merged by pr-owner.py"
+PROJECT_PR = "one PR in that project with setup_parts.py seed and install"
+
+LEFTHOOK = """\
+# The commit check of this project, written by kipi new (ASK-7405). `lefthook install` turns it on.
+pre-commit:
+  parallel: true
+  commands:
+    verify:
+      run: bash q-system/.q-system/verify.sh --staged
+      fail_text: "verify.sh failed on the staged files. The lines above name the check."
+
+    gitleaks:
+      run: gitleaks protect --staged --redact --no-banner
+      fail_text: "Secret detected. Run 'gitleaks protect --staged -v' for details."
+"""
+SUITES = """\
+# The folders whose tests verify.sh runs, one a line, each run from inside that folder.
+# Add this project's own test folder here with its first test. Without this file verify.sh
+# would run the shared q-system tests, which kipi-system already runs, at every commit.
+"""
+
+
+def _git(repo: Path, *args: str) -> str:
+    return skeleton_bytes.git(str(repo), *args).strip()
+
+
+def _hook(repo: Path) -> Path:
+    return Path(_git(repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks")) / "pre-commit"
+
+
+def install_commit_check(repo: Path) -> str:
+    """"" when the declared check is installed now, else why not. Never replaces a hook:
+    one that is there is the project's own, and `lefthook install` would rename it away."""
+    if _hook(repo).exists():
+        return "the pre-commit hook there is other code"
+    tool = os.environ.get("KIPI_LEFTHOOK_BIN") or shutil.which("lefthook")
+    if not tool:
+        return "lefthook is not on this machine"
+    try:
+        r = subprocess.run([tool, "install"], cwd=repo, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"lefthook install: {type(exc).__name__}"
+    if r.returncode or not _hook(repo).exists():
+        return f"lefthook install exit {r.returncode}: {(r.stderr or r.stdout).strip()[:120]}"
+    return ""
+
+
+def _shared(at: dict, main: dict, ever: dict) -> str:
+    """"" when every shared file is kipi-system main's, else the ones that are not."""
+    out = []
+    for f in SHARED:
+        if at.get(f) != main.get(f):
+            kind = "absent" if f not in at else "older" if at[f] in ever.get(f, ()) else "own edit"
+            out.append(f"{Path(f).name} {kind}")
+    return ", ".join(out)
+
+
+def _required(repo: Path, branch: str) -> tuple[bool | None, str]:
+    m = re.search(r"github\.com[:/]([^/]+/.+?)(\.git)?$", _git(repo, "remote", "get-url", "origin"))
+    if not m:
+        return None, "no GitHub remote"
+    r = subprocess.run(["gh", "api", f"repos/{m.group(1)}/branches/{branch}/protection/required_status_checks",
+                        "-q", '.contexts|join(",")'], capture_output=True, text=True, timeout=30)
+    if r.returncode == 0:
+        return REVIEW_CHECK in r.stdout.strip().split(","), f"required: {r.stdout.strip() or 'nothing'}"
+    # 404 is GitHub's answer for a branch with no protection. Any other failure is no answer,
+    # and no answer is never written down as "missing".
+    return (False, "no required check") if "404" in r.stderr + r.stdout else (None, "GitHub did not answer")
+
+
+def parts(repo: Path, skel: Path, own: bool = False) -> dict:
+    """part -> (ok, why, next). ok None: it could not be read, or does not apply here."""
+    out: dict = {}
+
+    def part(name: str, fix: str, read) -> None:
+        try:
+            ok, why = read()
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            ok, why = None, f"could not read: {str(exc)[:120]}"
+        out[name] = (ok, why, fix)
+
+    def ref() -> str:
+        return _git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+
+    def level(at: str):
+        want = skeleton_bytes.blobs_at(str(skel), skeleton_bytes.main_ref(str(skel)))
+        why = _shared(skeleton_bytes.blobs_at(str(repo), at), want, skeleton_bytes.shipped(str(skel)))
+        return not why, why or "as on kipi-system main"
+
+    def commit_check():
+        f = repo / "lefthook.yml"
+        if not f.is_file():
+            return False, "no lefthook.yml"
+        if COMMIT_CHECK not in f.read_text(errors="ignore"):
+            return False, "lefthook.yml does not run verify.sh"
+        hook = _hook(repo)
+        if hook.is_file() and "lefthook" in hook.read_text(errors="ignore"):
+            return True, "installed"
+        return False, "declared, not installed: setup_parts.py install <project>"
+
+    if not own:   # kipi-system is where these files come from
+        part("shared files here", SYNC, lambda: level("HEAD"))
+        part("shared files on GitHub", SYNC_PR, lambda: level(ref()))
+    part("commit check", PROJECT_PR, commit_check)
+    part("test list", PROJECT_PR, lambda: (
+        (repo / ".verify-suites").is_file() or (repo / "q-system/.q-system/capability/expected_tests").is_dir() and own,
+        ".verify-suites"))
+    part("PRD OS", PROJECT_PR, lambda: ((repo / ".prd-os/config.json").is_file(), ".prd-os/config.json"))
+    part("review required", "a change of the project's GitHub setting, asked for in ASK-7405",
+         lambda: _required(repo, ref().split("/", 1)[1]))
+    return out
+
+
+def report(home: Path, skel: Path, projects: list, today: str = "") -> list[str]:
+    """One line per project, and STATE_REL rewritten. `since` is the first day a part was
+    missing and stays until it is seen there, so a repair that never comes shows its age."""
+    today = today or datetime.date.today().isoformat()
+    path = home / STATE_REL
+    try:
+        old = json.loads(path.read_text()).get("projects") or {}
+    except (OSError, ValueError, AttributeError):
+        old = {}
+    state, lines, whole = {}, [], 0
+    for name, repo in projects:
+        if not Path(repo).is_dir():
+            lines.append(f"  gone {name}: {repo} is not there")
+            state[name] = old.get(name) or {}
+            continue
+        got = parts(Path(repo), skel, own=name == "kipi-system")
+        before = old.get(name) or {}
+        row = {}
+        for k, (ok, why, fix) in got.items():
+            row[k] = {"ok": ok, "why": why}
+            since = (before.get(k) or {}).get("since")
+            if ok is False:
+                row[k].update(next=fix, since=since or today)
+            elif ok is None and since:   # a day nobody could look is not a day it was there
+                row[k]["since"] = since
+        state[name] = row
+        miss = [k for k, v in row.items() if v["ok"] is False]
+        back = [k for k in row if (before.get(k) or {}).get("ok") is False and row[k]["ok"]]
+        unread = [k for k, v in row.items() if v["ok"] is None]
+        whole += not miss and not unread
+        lines.append(
+            f"  {'miss' if miss else 'ok  '} {name}: {len(got) - len(miss) - len(unread)} of {len(got)} parts"
+            + (", missing: " + ", ".join(k + ("" if row[k]["since"] == today else f" (since {row[k]['since']})")
+                                         for k in miss) if miss else "")
+            + ("; not read: " + ", ".join(f"{k} ({row[k]['why']})" for k in unread) if unread else "")
+            + (f"; there again: {', '.join(back)}" if back else ""))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"day": today, "projects": state}, indent=1) + "\n")
+    os.replace(tmp, path)
+    return [f"SETUP {whole} of {len(projects)} projects have every part; which files, and what puts "
+            f"each part there: {path}", *lines]
+
+
+def seed(repo: Path) -> list[str]:
+    """Write the absent parts. Returns what could not be written."""
+    bad = []
+    for name, text in (("lefthook.yml", LEFTHOOK), (".verify-suites", SUITES)):
+        if not (repo / name).exists():
+            (repo / name).write_text(text)
+            print(f"  setup: wrote {name}")
+    init = repo / "plugins/prd-os/scripts/prd_os_init.py"
+    r = subprocess.run([sys.executable, "-B", str(init), "--repo-root", str(repo)], capture_output=True, text=True)
+    if r.returncode or not (repo / ".prd-os/config.json").is_file():
+        bad.append(f"PRD OS: {(r.stderr or r.stdout).strip()[:200]}")
+    return bad
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("command", choices=("seed", "install"))
+    ap.add_argument("project", type=Path)
+    a = ap.parse_args(argv)
+    if a.command == "seed":
+        bad = seed(a.project.resolve())
+    else:
+        bad = [w for w in [install_commit_check(a.project.resolve())] if w]
+    for why in bad:
+        print(f"  setup: NOT done: {why}", file=sys.stderr)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
