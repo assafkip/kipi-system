@@ -220,6 +220,10 @@ def case_killed_step(w: World) -> None:
     began = until(lambda: w.lines("began.log"))
     reviewer_of = lambda row: row[3]
     os.kill(reviewer_of(began[0]), signal.SIGKILL)          # the step, not its reviewer
+    steps = load("steps_k", HERE.parent / "ladder_steps.py").Steps(w.base)
+    free = until(lambda: not steps.busy("ASK-1"), 10)
+    left = subprocess.run(["pgrep", "-f", f"{w.t}/bin/slow-reviewer"], capture_output=True, text=True).stdout
+    check("what a step leaves behind does not hold its ticket", bool(free) and bool(left.strip()), (free, left))
     subprocess.run(["pkill", "-f", f"{w.t}/bin/slow-reviewer"], check=False)
     until(w.quiet, 30)
     seen = (w.rows()["ASK-1"].get("unread_reads") or {}).get("o/r:sana/ask-1") or {}

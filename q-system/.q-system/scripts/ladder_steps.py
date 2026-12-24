@@ -167,12 +167,11 @@ class Steps:
 
 
 def adopt(spec: str) -> list:
-    """The lock files a pass handed over. Kept out of every program this step starts, or a
-    reviewer's leftover sleep would hold the ticket after the step."""
+    """The lock files a pass handed over. No program this step starts gets them (Popen closes
+    them there), or a reviewer's leftover would hold the ticket after the step."""
     fds = [int(x) for x in spec.split(",") if x]
     for fd in fds:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)      # raises when it is not the lock's own file
-        os.set_inheritable(fd, False)
     return fds
 
 
