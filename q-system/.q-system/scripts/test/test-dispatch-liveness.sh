@@ -133,7 +133,7 @@ reset_state
 make_kipi dead
 run_dispatch >/dev/null; RC=$?
 
-check "1a a died dispatch exits non-zero" "$RC" "1"
+check "1a a died dispatch exits 5, the code the tick loop reads" "$RC" "5"
 
 if dlog | grep -q "DISPATCH DIED"; then
   ok "1b the log says the dispatch died"
@@ -235,7 +235,7 @@ SH
 chmod +x "$FAKE_REPO/kipi"
 run_dispatch >/dev/null; RC=$?
 
-check "4a a decoy converge does not make a dead dispatch succeed" "$RC" "1"
+check "4a a decoy converge does not make a dead dispatch succeed" "$RC" "5"
 
 if dlog | grep -q "DISPATCH DIED"; then
   ok "4b the dead child is still reported as died"

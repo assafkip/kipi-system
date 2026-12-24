@@ -2200,7 +2200,8 @@ def _live_job_types():
     # Unloaded since the list is no finding. Still loaded and no answer is NOT CHECKED, by name:
     # left out, one good job would have made the whole check read clean (PR #1580 round 2).
     if out and unanswered:
-        out.update(dict.fromkeys(set(unanswered) & set(loaded()), "not checked, launchd gave no answer"))
+        still = set(loaded()) or set(unanswered)  # a second list that fails clears nobody
+        out.update(dict.fromkeys(set(unanswered) & still, "not checked, launchd gave no answer"))
     return out
 
 
