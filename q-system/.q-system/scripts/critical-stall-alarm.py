@@ -14,7 +14,7 @@ THE POPULATION. Every ticket on the focus gate's flat critical list
 (~/.config/kipi/focus-gate/focus.json "critical", the list focus_add.py writes), kept
 only when fleet_door.critical_ticket says it is critical (so "active": false means
 nothing is critical here either; the rule lives in one place). Of those, the ones
-Linear reads as open (state type not completed or canceled).
+Linear reads as open (state type not completed, canceled or duplicate).
 
 LAST TOUCH = the newest of: the ticket's creation, a state change (history entry with
 a toState), a comment, a linked attachment (a PR link is an attachment). Label edits
@@ -57,22 +57,25 @@ from datetime import datetime, timedelta, timezone
 
 HERE = pathlib.Path(__file__).resolve().parent
 STALL_MINUTES = 60
-OPEN_EXCLUDE = ["completed", "canceled"]
+CLOSED_STATE_TYPES = ("completed", "canceled", "duplicate")
+OPEN_EXCLUDE = list(CLOSED_STATE_TYPES)
+_STATE_FILTER = "state:{type:{nin:[" + ",".join(
+    f'"{s}"' for s in CLOSED_STATE_TYPES) + "]}"
 
 Q = """query($n:[Float!],$a:String){issues(first:50,after:$a,filter:{
- team:{key:{eq:"ASK"}},number:{in:$n},state:{type:{nin:["completed","canceled"]}}}){
+ team:{key:{eq:"ASK"}},number:{in:$n},__STATE_FILTER__}){
  nodes{identifier title createdAt description state{type} labels{nodes{name}}
    history(first:100){nodes{createdAt toState{id}}}
    comments(first:100){nodes{createdAt}}
    attachments(first:100){nodes{createdAt updatedAt}}}
- pageInfo{hasNextPage endCursor}}}"""
+ pageInfo{hasNextPage endCursor}}}""".replace("__STATE_FILTER__", _STATE_FILTER)
 
 
 Q_TAIL = """query($n:[Float!],$a:String){issues(first:50,after:$a,filter:{
- team:{key:{eq:"ASK"}},number:{in:$n},state:{type:{nin:["completed","canceled"]}}}){
+ team:{key:{eq:"ASK"}},number:{in:$n},__STATE_FILTER__}){
  nodes{identifier
    comments(last:100){nodes{createdAt}}}
- pageInfo{hasNextPage endCursor}}}"""
+ pageInfo{hasNextPage endCursor}}}""".replace("__STATE_FILTER__", _STATE_FILTER)
 
 
 def _load(name, path):
@@ -141,7 +144,7 @@ def last_touch(node: dict):
 def stalled(nodes: list, now: datetime) -> list:
     out = []
     for n in nodes:
-        if ((n.get("state") or {}).get("type") or "") in OPEN_EXCLUDE:
+        if ((n.get("state") or {}).get("type") or "").lower() in OPEN_EXCLUDE:
             continue
         lt = last_touch(n)
         if lt is None:
