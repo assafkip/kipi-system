@@ -2,24 +2,13 @@
 #
 # WHY (ASK-7444). On macOS `mktemp -d` and `mktemp -t name` ignore TMPDIR and use the user's own
 # temp folder. So a build or a review that had its own TMPDIR still left every shell test's
-# folder behind. A PATH entry does not hold: a login shell puts /usr/bin in front again.
+# folder behind. Setting PATH once does not hold: a login shell puts /usr/bin in front again.
+#
+# A program on PATH, not a shell function: tests link their tools with `command -v mktemp`,
+# and for a function that prints no path. A test's own mktemp stays first.
 case "${OSTYPE:-}" in darwin*)
-  mktemp() {
-    local flags="" prefix="tmp" arg want=""
-    for arg in "$@"; do
-      if [ -n "$want" ]; then prefix="$arg"; want=""; continue; fi
-      case "$arg" in
-        -d|-q|-u|-dq|-qd|-du|-ud) flags="$flags $arg" ;;
-        --directory) flags="$flags -d" ;;
-        --quiet) flags="$flags -q" ;;
-        -t) want=1 ;;
-        -dt) flags="$flags -d"; want=1 ;;
-        # Any other form names its own path. It is not ours to move.
-        *) command mktemp "$@"; return ;;
-      esac
-    done
-    if [ -n "$want" ] || [ ! -d "${TMPDIR:-}" ]; then command mktemp "$@"; return; fi
-    # shellcheck disable=SC2086
-    command mktemp $flags "${TMPDIR%/}/$prefix.XXXXXXXXXX"
-  }
+  if [ "$(type -P mktemp)" = /usr/bin/mktemp ]; then
+    PATH="$(cd "${BASH_SOURCE[0]%/*}" && pwd)/tmpbin:$PATH"
+    export PATH
+  fi
 esac

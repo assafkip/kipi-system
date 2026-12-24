@@ -99,6 +99,24 @@ def test_mktemp_follows_tmpdir_and_leaves_a_named_path_alone(tmp_path):
     assert r.returncode == 0, r.stderr
     parents = [str(Path(p).parent) for p in r.stdout.split()]
     assert parents == [str(tmp_path)] * 3 + [str(other)] * 2
+    made = [Path(p) for p in r.stdout.split()]
+    assert [(p.name.split(".")[0], p.is_dir()) for p in made] == [
+        ("tmp", True), ("tmp", False), ("a", True), ("k", False), ("j", True)]
+
+
+@pytest.mark.skipif(not MAC, reason="only the mktemp of macOS ignores TMPDIR")
+def test_a_test_can_link_mktemp_by_its_path_or_bring_its_own(tmp_path):
+    """As a shell function it had no path, so `ln -s "$(command -v mktemp)"` linked a file to itself."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "own").mkdir()
+    (tmp_path / "own/mktemp").write_text("#!/bin/sh\necho its own\n")
+    (tmp_path / "own/mktemp").chmod(0o755)
+    r = subprocess.run(["bash", "-c", 'set -eu; ln -s "$(command -v mktemp)" "$1/bin/mktemp"; "$1/bin/mktemp" -d; '
+                        'PATH="$1/own:$PATH" bash -c "mktemp -d"', "x", str(tmp_path)],
+                       env=env(tmp_path, BASH_ENV=str(FOLLOW)), capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    made, own = r.stdout.splitlines()
+    assert (str(Path(made).parent), own) == (str(tmp_path), "its own")
 
 
 def without_cleanup(text):

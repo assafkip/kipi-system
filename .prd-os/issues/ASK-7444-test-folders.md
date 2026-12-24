@@ -10,6 +10,7 @@ allowed_files:
   - q-system/.q-system/scripts/mktemp-in-tmpdir.sh
   - q-system/.q-system/scripts/pr-review-agent.sh
   - q-system/.q-system/scripts/test/own_tmp.py
+  - q-system/.q-system/scripts/tmpbin/mktemp
   - q-system/.q-system/scripts/test/test-apply-claude-changes.sh
   - q-system/.q-system/scripts/test/test-dispatch-pinned.sh
   - q-system/.q-system/scripts/test/test-kipi-update-build-artifacts.sh
@@ -38,6 +39,7 @@ new_files:
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_own_tmp.py.json
   - q-system/.q-system/scripts/mktemp-in-tmpdir.sh
   - q-system/.q-system/scripts/test/own_tmp.py
+  - q-system/.q-system/scripts/tmpbin/mktemp
   - q-system/.q-system/tests/shell-tests-without-cleanup.txt
   - q-system/.q-system/tests/test_own_tmp.py
 run_step: "bash q-system/.q-system/scripts/test/test-kipi-update-build-artifacts.sh"
@@ -57,7 +59,7 @@ A shell test that starts through own_tmp.py leaves nothing in the temp folder wh
 ## Work order
 
 Outcome: A shell test that starts through own_tmp.py leaves nothing behind when it passes, fails or is stopped, and the next run removes what a killed one left.
-Readers: every bash script under a fleet build or a review reads mktemp-in-tmpdir.sh through BASH_ENV
+Readers: every bash script under a fleet build or a review reads mktemp-in-tmpdir.sh through BASH_ENV, which puts tmpbin/mktemp first on PATH
 Writers: own_tmp.py makes and removes TMPDIR/kipi-own/run-<pid>.*; fleet-run.sh and pr-review-agent.sh keep removing their own folders
 Callers: 17 shell tests start through own_tmp.py with one line each; the 44 others are listed in shell-tests-without-cleanup.txt
 Copies: kipi update carries the scripts into each instance
