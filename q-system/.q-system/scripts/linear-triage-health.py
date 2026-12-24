@@ -1181,9 +1181,9 @@ def breaches(m: dict) -> list:
         kinds = ", ".join(m.get("route_failure_kinds") or ["cause not recorded"])
         out.append(f"{m['route_write_failures']} routing write(s) failed ({kinds})")
     # Only what no script moves on: every other row of unlanded-work.py names its next step.
-    refused = sum(1 for row in m.get("unlanded_rows") or [] if row["what"] == "refused")
+    refused = sum(1 for row in m.get("unlanded_rows") or [] if row["what"] in ("refused", "unnamed"))
     if refused or m.get("unlanded_unread", 0) > 0:
-        out.append(f"{refused} write(s) refused and {m.get('unlanded_unread', 0)} project(s) not read "
+        out.append(f"{refused} commit(s) with no next step and {m.get('unlanded_unread', 0)} project(s) not read "
                    "while looking for unlanded shared-file work (unlanded-work.py lists them)")
     if m["needs_triage"] >= TRIAGE_ALERT_AT:
         out.append(f"{m['needs_triage']} awaiting triage")

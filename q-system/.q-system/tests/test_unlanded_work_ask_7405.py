@@ -71,7 +71,8 @@ class Linear:
             t["state"] = {"type": "started" if v["input"]["stateId"] == "progress" else "backlog"}
             return {"issueUpdate": {"success": True}}
         t = self.tickets.get(v["id"])
-        return {"issue": t and dict(t, comments={"nodes": [c for c in t["comments"]["nodes"] if v["key"] in c["body"]]})}
+        return {"issue": t and dict(t, **{name: {"nodes": [c for c in t["comments"]["nodes"] if v[word] in c["body"]]}
+                                          for name, word in (("comments", "key"), ("cancels", "cancel")) if word in v})}
 
 
 def ticket(n, state="completed", project="Some Project", description="What broke.\n\nRepo: some-project\n",
@@ -182,10 +183,68 @@ def test_no_state_change_when_the_cap_could_not_be_recorded(world, capsys, tmp_p
     assert rows(capsys)["rows"][0]["what"] == "refused" and len(linear.writes) == 1
 
 
-def test_canceled_after_it_was_sent_is_a_decision(world, capsys, tmp_path):
+def _canceled_by_the_ladder(world, capsys, tmp_path, rca):
     linear = _sent_and_closed(world, capsys, "canceled")
+    doc = tmp_path / "rca-cap-ask-9001-build-2026-12-24.md"
+    if rca is not None:
+        doc.write_text(rca)
+    linear.tickets["ASK-9001"]["comments"]["nodes"].append({"id": "k", "body":
+        f"sana: **Canceled by {_load('cap-ladder').JOB}** after rung 1: wrong premise or obsolete work. "
+        f"Reason: RCA {doc}. Reopen to undo."})
+    return linear
+
+
+@pytest.mark.parametrize("rca, what", [
+    (f"Only this project needs it: {SHARED}.", "decided"),
+    (f"It is about {SHARED}.json and x/{SHARED}", "unnamed"),       # other files that contain the name
+    ("Not needed.", "unnamed"),
+    (None, "unnamed"),                                               # the RCA is gone
+])
+def test_a_cancel_decides_only_what_the_ladders_rca_names(world, capsys, tmp_path, rca, what):
+    linear = _canceled_by_the_ladder(world, capsys, tmp_path, rca)
     world.run(linear, "--apply")
-    assert rows(capsys)["rows"][0]["what"] == "decided" and len(linear.writes) == 1
+    assert rows(capsys)["rows"][0]["what"] == what and len(linear.writes) == 1
+
+
+def test_a_cancel_without_the_ladder_goes_to_the_ladder(world, capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv("CAP_RCA_DIR", str(tmp_path / "rca"))
+    linear = _sent_and_closed(world, capsys, "canceled")
+    linear.tickets["ASK-9001"]["comments"]["nodes"].append({"id": "k", "body": f"not needed, RCA /x/rca-cap-ask-9001-a.md {SHARED}"})
+    world.run(linear, "--apply")
+    assert rows(capsys)["rows"][0]["what"] == "sent to rca"
+    entry = json.loads((tmp_path / "state" / "linear-worker-attempts.json").read_text())["ASK-9001"]
+    # The ladder copies this reason into the head of its RCA. An RCA that says nothing about the
+    # file must not name it that way.
+    doc = _load("fable-escalate")._write_rca("ASK-9001", "build", "Not needed.", entry["capout_why"])
+    assert "full path" in entry["capout_why"] and Path(doc).name.startswith("rca-cap-ask-9001-")
+    linear.tickets["ASK-9001"].update(state={"type": "canceled"}, comments={"nodes": [{"id": "k", "body":
+        f"**Canceled by {_load('cap-ladder').JOB}** after rung 1. Reason: RCA {doc}. Reopen to undo."}]})
+    world.run(linear)
+    assert rows(capsys)["rows"][0]["what"] == "unnamed"
+
+
+def released(world, capsys, linear, *paths):
+    git(world.checkout, "pull", "-q")
+    capsys.readouterr()
+    rc = uw.main(["--released", str(world.checkout), *paths], sync=linear, route=route)
+    return rc, capsys.readouterr().out.splitlines()
+
+
+def test_the_sync_may_replace_only_the_commit_that_was_judged(world, capsys, tmp_path):
+    linear = _canceled_by_the_ladder(world, capsys, tmp_path, f"Not needed: {SHARED}")
+    judged = git(world.project, "log", "-1", "--format=%H", "--", SHARED)
+    assert released(world, capsys, linear, SHARED, LESSON) == (0, [f"{judged}\t{SHARED}"])
+    linear.tickets["ASK-9001"]["state"] = {"type": "backlog"}
+    assert released(world, capsys, linear, SHARED) == (0, [])        # open again: no longer decided
+    linear.tickets["ASK-9001"]["state"] = {"type": "canceled"}
+    commit(world.project, {SHARED: "newer\n"}, "Newer (ASK-9001)")
+    assert released(world, capsys, linear, SHARED) == (0, [])        # nobody judged this one
+
+
+def test_nothing_is_released_when_linear_gives_no_answer(world, capsys, tmp_path):
+    linear = _canceled_by_the_ladder(world, capsys, tmp_path, f"Not needed: {SHARED}")
+    linear.graphql = lambda *a: (_ for _ in ()).throw(RuntimeError("no answer"))
+    assert released(world, capsys, linear, SHARED) == (1, [])
 
 
 def test_an_old_worker_tree_goes_first_then_the_ticket_moves(world, capsys, tmp_path):

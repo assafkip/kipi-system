@@ -292,6 +292,7 @@ def test_unlanded_work_reaches_the_report_and_only_a_failure_is_a_breach(monkeyp
     base = {"unrouted": 0, "needs_triage": 0, "oldest_triage_days": 0.0, "oldest_triage_id": ""}
     assert health.breaches(dict(base, unlanded_rows=[dict(out["rows"][0], what="reopened")])) == []
     assert len(health.breaches(dict(base, unlanded_rows=out["rows"]))) == 1
+    assert len(health.breaches(dict(base, unlanded_rows=[dict(out["rows"][0], what="unnamed")]))) == 1
     assert len(health.breaches(dict(base, unlanded_unread=1))) == 1
 
 

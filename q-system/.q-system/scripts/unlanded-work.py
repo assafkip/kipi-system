@@ -16,7 +16,10 @@ NO ROW ENDS WITH NOBODY. Each one names the script that moves it next:
   waits    the ticket is open, or worktree-reaper.py (every 2 h) first removes the old worker tree.
   rca      sent once and closed without landing: cap-ladder.py (every 2 h) writes the root cause
            and puts it back in the queue. Never a second blind reopen.
-  decided  sent once and canceled: the decision not to carry it is on the ticket.
+           The same for one canceled without the ladder: a hold needs a judgement on the files.
+  decided  the ladder canceled it, and its RCA names every file. Only then may the sync replace them.
+  unnamed  the ladder canceled it, but its RCA is gone or misses a file. The sync still holds that
+           file, and linear-triage-health.py reports it red.
   paused   the project's registry row says "paused"; removing that field starts it.
 
 CARRIED means kipi-system's main has a commit on that same file that names the same ticket.
@@ -25,6 +28,9 @@ one until the next sync.
 
   unlanded-work.py [--json] [--apply] [--no-fetch]   report; --apply writes to Linear
   unlanded-work.py --show COMMIT                     the commit, from whichever project has it
+  unlanded-work.py --released REPO PATH...           for the sync: COMMIT<TAB>PATH of each file it
+           may replace. A newer commit on the file was not judged, so the file is not printed.
+           Exit 1, nothing printed: Linear gave no answer.
 
 Exit 0, or 1 when a project could not be read or a write was refused.
 """
@@ -48,6 +54,9 @@ CLASS_TICKET = "ASK-7405"
 # The voice engine has its own owner, and the sync refuses a project ahead on it by itself.
 NOT_OURS = ("plugins/kipi-core/voiceloop/",)
 TICKET = re.compile(r"\bASK-\d+\b")
+# cap-ladder.py's own words when it cancels, then fable-escalate.py's file name for the RCA.
+LADDER_CANCEL = "Canceled by cap-ladder.py"
+LADDER_RCA = r"(/\S*/rca-cap-%s-\S+?\.md)"
 OPEN = ("triage", "backlog", "unstarted", "started")
 OWNER = "owner:sana"
 # linear-worker.sh's ready() never picks a ticket with one of these. Each of them spoke about
@@ -56,10 +65,11 @@ OWNER = "owner:sana"
 LIVE_CHECK = "needs-live-check"
 SPENT_LABELS = ("step0:already-built", LIVE_CHECK, "needs-scope", "blocked:capability", "owner:assaf")
 
-READ = """query($id:String!,$key:String!){issue(id:$id){id identifier description
+READ = """query($id:String!,$key:String!,$cancel:String!){issue(id:$id){id identifier description
  state{type} project{name} team{id} labels{nodes{id name}}
  relations{nodes{type relatedIssue{identifier}}}
- comments(filter:{body:{contains:$key}}){nodes{id}}}}"""
+ comments(filter:{body:{contains:$key}}){nodes{id}}
+ cancels:comments(filter:{body:{contains:$cancel}}){nodes{body}}}}"""
 PLACES = """query($t:String!,$p:String!,$l:String!){
  team(id:$t){projects(filter:{name:{eq:$p}}){nodes{id}}}
  issueLabels(filter:{name:{eq:$l}}){nodes{id}}}"""
@@ -166,6 +176,21 @@ def label_ids(issue: dict) -> dict:
     return {n["name"]: n["id"] for n in (issue.get("labels") or {}).get("nodes") or []}
 
 
+def judged(issue: dict, row: dict):
+    """The row's files that the ladder's RCA names, or None when the ladder did not cancel it."""
+    bodies = [c["body"] for c in (issue.get("cancels") or {}).get("nodes") or []]     # READ asks for its words
+    if not bodies:
+        return None
+    text = ""
+    for path in re.findall(LADDER_RCA % re.escape(issue["identifier"].lower()), "\n".join(bodies)):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text += fh.read()
+        except OSError:
+            continue        # gone: it names nothing, and the sync holds
+    return [f for f in row["files"] if re.search(rf"(?<![\w./-]){re.escape(f)}(?!\.?[\w/-])", text)]
+
+
 def decide(issue: dict, row: dict, has_tree) -> tuple:
     """(what, why) for one row and its ticket as Linear has it now."""
     state = (issue.get("state") or {}).get("type")
@@ -174,9 +199,11 @@ def decide(issue: dict, row: dict, has_tree) -> tuple:
         # files, and one that stays there is about the project's own copy.
         return "waits", f"open in {(issue.get('project') or {}).get('name') or 'no project'}"
     if key_of(row) in (issue.get("description") or ""):
-        if state == "canceled":
-            return "decided", "canceled after it was sent here"
-        return "rca", "closed again without landing; cap-ladder.py writes the root cause"
+        named = judged(issue, row) if state == "canceled" else None
+        if named is None:
+            return "rca", "closed again without landing; cap-ladder.py writes the root cause"
+        left = [f for f in row["files"] if f not in named]
+        return ("unnamed", "the ladder's RCA does not name " + ", ".join(left)) if left else ("decided", "")
     if has_tree(issue):
         return "waits", "worktree-reaper.py removes the old worker tree first"
     return "reopen", ""
@@ -192,7 +219,10 @@ def to_ladder(sync, issue: dict, row: dict) -> bool:
     Only the ledger's own writer writes it, and it adds no attempt or round: none was made."""
     done = subprocess.run([sys.executable, os.path.join(HERE, "attempts-ledger.py"), ledger_path(),
                            "record-capout", issue["identifier"],
-                           f"sent once, closed without landing ({row['commit']})"],
+                           # No path in here: fable-escalate.py copies this line into the RCA file, and
+                           # judged() would then find every file named in an RCA that never spoke of it.
+                           f"sent once, closed without landing ({row['commit']}). If it is not carried, the "
+                           "RCA names each file of the ticket by its full path"],
                           capture_output=True, text=True, timeout=60)
     if done.returncode != 0:
         raise RuntimeError(f"attempts-ledger: {(done.stderr or done.stdout).strip()[:160]}")
@@ -223,6 +253,27 @@ def reopen(sync, issue: dict, row: dict, route) -> bool:
     return bool((res.get("issueUpdate") or {}).get("success"))
 
 
+def read_issue(sync, row: dict, ticket: str) -> dict:
+    return (sync.graphql(READ, {"id": ticket, "key": key_of(row), "cancel": LADDER_CANCEL}) or {}).get("issue") or {}
+
+
+def released(repo: str, paths: list, sync) -> list:
+    """(commit, path) of each file the sync may replace, by the last commit on what is checked out."""
+    out = []
+    for path in paths:
+        commit, _, subject = skeleton_bytes.git(repo, "log", "-1", "--format=%H%x00%s", "HEAD", "--",
+                                                path).rstrip("\n").partition("\0")
+        ticket = TICKET.search(subject)
+        if not ticket:
+            continue
+        row = {"commit": commit[:12], "files": [path]}
+        issue = read_issue(sync, row, ticket[0])
+        if (issue.get("state") or {}).get("type") == "canceled" and key_of(row) in (issue.get("description") or "") \
+                and judged(issue, row):
+            out.append((commit, path))
+    return out
+
+
 def settle(row: dict, sync, route, skeleton: str, apply: bool) -> dict:
     """The row with what happened to it. `what` is a word from the docstring's list, or landed,
     tell/told (no ticket in the commit) or refused (a write or read that Linear turned down)."""
@@ -230,7 +281,7 @@ def settle(row: dict, sync, route, skeleton: str, apply: bool) -> dict:
         return dict(row, what="paused", why="its registry row says so")
 
     def read(ticket):
-        return (sync.graphql(READ, {"id": ticket, "key": key_of(row)}) or {}).get("issue") or {}
+        return read_issue(sync, row, ticket)
 
     issue = read(row["ticket"] or CLASS_TICKET)
     if (issue.get("state") or {}).get("type") == "duplicate":
@@ -276,7 +327,18 @@ def main(argv=None, sync=None, route=None) -> int:
     ap.add_argument("--apply", action="store_true", help="write to Linear (default: report only)")
     ap.add_argument("--no-fetch", action="store_true", help="judge the refs as they are on disk")
     ap.add_argument("--show", metavar="COMMIT")
+    ap.add_argument("--released", metavar="REPO")
+    ap.add_argument("paths", nargs="*", help="with --released")
     a = ap.parse_args(argv)
+    if a.released:
+        try:
+            found = released(a.released, a.paths, sync or _sibling("linear-sync"))
+        except Exception as exc:  # noqa: BLE001 -- no answer releases nothing
+            print(f"unlanded-work: no answer ({str(exc)[:200]})", file=sys.stderr)
+            return 1
+        for commit, path in found:
+            print(f"{commit}\t{path}")
+        return 0
     if not a.registry:
         import linear_registry
         a.registry = linear_registry.default_registry_path()
