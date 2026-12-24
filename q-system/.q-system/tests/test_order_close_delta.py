@@ -8,6 +8,7 @@ import importlib.util
 import json
 import re
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -224,6 +225,12 @@ def life(tmp_path_factory):
         ok("close")
         return commit(text, ".prd-os")
 
+    def reopen(why):
+        ok("reopen", "probe-1", "--reason", why)
+        # The rows count whole seconds, and a tie reads as reopened last. A real close needs minutes;
+        # GitHub's machine did both in one second at 1ece4ca10.
+        time.sleep(1.1)
+
     base, closes = git(repo, "rev-list", "--max-parents=0", "HEAD"), {}
     change("the change")
     review("first round")
@@ -234,13 +241,13 @@ def life(tmp_path_factory):
     closes[CLOSES[0]] = (approved, close("the first close"))
 
     change("a second repair")
-    ok("reopen", "probe-1", "--reason", "CI was red")
+    reopen("CI was red")
     approved = commit("back in progress, and the reopen row is forgotten", ORDER)
     review("third round")
     closes[CLOSES[1]] = (approved, close("the second close"))
 
     approved = change("a third repair")
-    ok("reopen", "probe-1", "--reason", "CI was red again")
+    reopen("CI was red again")
     review("fourth round")
     closes[CLOSES[2]] = (approved, close("the third close"))
     return repo, base, closes
@@ -295,6 +302,11 @@ def _reopen_row(repo):
     return next(p for p in rows if "reopened_at" in json.loads((repo / p).read_text()))
 
 
+def _closed_at(repo):
+    rows = git(repo, "diff", "--name-only", "HEAD~1", "HEAD", "--", ".prd-os/receipts.d").splitlines()
+    return next(r["closed_at"] for r in (json.loads((repo / p).read_text()) for p in rows) if "closed_at" in r)
+
+
 def _set(repo, **changes):
     p = repo / _reopen_row(repo)
     p.write_text(json.dumps({**json.loads(p.read_text()), **changes}) + "\n")
@@ -305,6 +317,8 @@ REOPENED = {
         lambda r: (r / _reopen_row(r)).unlink(), "did not go from in-progress to closed"),
     "reopened after the close": (
         lambda r: _set(r, reopened_at="2999-01-01T00:00:00Z"), "probe-1 was reopened after that close"),
+    "reopened in the same second as the close": (
+        lambda r: _set(r, reopened_at=_closed_at(r)), "probe-1 was reopened after that close"),
     "a reopen row of another order": (lambda r: _set(r, issue_id="probe-2"), "does not close probe-1"),
     "a second row that is no reopen": (lambda r: _set(r, reopened_at=""), "not one close and its reopens"),
     "a second close row": (lambda r: _set(r, closed_at="2026-01-01T00:00:00Z"), "not one close and its reopens"),
