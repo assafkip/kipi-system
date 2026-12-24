@@ -251,7 +251,7 @@ def test_an_unchanged_held_state_is_logged_once(world):
     git(world["run"], "commit", "-q", "--allow-empty", "-m", "local")  # ahead
     world["gain_commit"]("v2")  # and behind: diverged
     first, second = world["tick"](), world["tick"]()
-    assert "run: diverged" in first
+    assert "run: diverged" in first and "Next: a merge by hand" in first
     assert "run: diverged" not in second
     assert "tick: diverged 1" in second  # the tally still names it every tick
 
@@ -303,7 +303,7 @@ def test_a_stuck_busy_pages_once_not_every_hour(world, tmp_path):
 def test_the_live_policy_covers_every_registry_instance_and_names_an_owner():
     doc = json.loads(POLICY.read_text())
     policy = doc["targets"]
-    assert doc["default"]["mode"] == "ff" and doc["default"]["page"] is False
+    assert doc["default"]["mode"] == "merge" and doc["default"]["page"] is False
     assert [n for n, r in policy.items() if r.get("source") == "skeleton"] == ["kipi-system"]
     bad = []
     for name, row in list(policy.items()) + [("default", doc["default"])]:

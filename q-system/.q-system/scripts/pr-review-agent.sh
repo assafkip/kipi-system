@@ -2234,27 +2234,6 @@ fi
 # head; the status says "light lane" so nobody reads it as a model's read.
 # KIPI_REVIEW_LIGHT=0 turns the lane off.
 LIGHT_NOTE=""
-# THE CARRY LANE (ASK-7575). A kipi-sync/ PR copies files kipi-update.sh took from
-# kipi-system's main, where each one was already reviewed. A second review in the instance
-# cannot end well: consulting #1086 was 673 files, all identical to one kipi-system commit,
-# and the review asked for a change to skeleton code that a carry PR may not edit.
-# So the question for a carry is whether the bytes are the skeleton's, and skeleton_bytes.py
-# answers it from git: every changed file equal to ONE commit of kipi-system's origin/main,
-# and none of them put over an instance's own edit. Anything else gets the model review.
-# Same repo only, CI green, and an open REQUEST CHANGES still needs a review.
-carry_lane_why() {   # prints LIGHT:<note> when the carry is exact, else the reason
-  local meta base out
-  meta="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,isCrossRepository,baseRefName \
-          -q '.headRefName + " " + (.isCrossRepository|tostring) + " " + .baseRefName' 2>/dev/null || true)"
-  case "$meta" in kipi-sync/*" false "*) ;; *) echo "not a carry"; return ;; esac
-  base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${meta##* }^{commit}" 2>/dev/null || true)"
-  [ -n "$base" ] || { echo "a carry, but no origin/${meta##* } in the review tree"; return; }
-  if out="$(python3 "$SCRIPT_DIR/skeleton_bytes.py" carry-ok --repo "$REVIEW_ROOT" --base "$base" --head "$HEAD_SHA" 2>&1)"; then
-    echo "LIGHT:sync carry, $out"
-  else
-    echo "a carry, but ${out:-skeleton_bytes.py gave no answer}"
-  fi
-}
 light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it is (runs in $(), so it cannot set vars)
   [ "${KIPI_REVIEW_LIGHT:-1}" = "0" ] && { echo "KIPI_REVIEW_LIGHT=0"; return; }
   [ "$REPLAY" = "1" ] && { echo "a replay"; return; }
