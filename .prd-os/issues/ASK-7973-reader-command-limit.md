@@ -13,6 +13,7 @@ allowed_files:
   - q-system/.q-system/tests/test_review_lean.py
   - q-system/.q-system/hold-label-consumers.json
   - q-system/output/rca/rca-reader-time-goes-into-own-commands-2026-12-24.md
+  - q-system/output/rca/rca-ask7973-pr1735-three-rounds-2026-12-24.md
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_review_command_limit.py
