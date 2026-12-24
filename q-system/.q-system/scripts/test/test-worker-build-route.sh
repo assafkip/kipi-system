@@ -73,6 +73,12 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/notify.sh"
 cat > "$STUB/claude" <<SH
 #!/usr/bin/env bash
 echo "claude \$*" >> "$WORK/claude.calls"
+if [ "\$1" = "-p" ] && [ -f "$WORK/claude-commits" ]; then
+  echo "built by sana" > sana-output.txt; git add sana-output.txt; git commit -q -m "sana's own half (ASK-811)"
+  printf 'the fixture runner lacks the fixture capability' > .sana-blocked-capability
+elif [ "\$1" = "-p" ] && [ -f "$WORK/claude-down" ]; then
+  echo "You've hit your weekly limit"; exit 1
+fi
 exit 0
 SH
 # opencode: records its argv, and edits the tree the way a build would.
@@ -306,15 +312,30 @@ else
 fi
 # C9: the same ticket twice more, first with the lock still held, then free. The kept edits land and
 # count as the second runner's work, so the ticket is never parked for "no commit".
-again() { ( make_skel() { printf '%s' "$SKEL_C8"; }; run_worker c8 true "" > /dev/null ); }
-again; PARKED_C9="$(grep -acE -e "-- parking$|parked with|labelled blocked" "$LOG_C8")"
-echo 0 > "$WORK/collide-max"; again; rm -f "$WORK/second-runner"
+again() { ( REPO="$2"; make_skel() { printf '%s' "$REPO"; }; run_worker "$1" "$3" "" > /dev/null ); }  # <name> <skel> <probe>
+again c8 "$SKEL_C8" true; PARKED_C9="$(grep -acE -e "-- parking$|parked with|labelled blocked" "$LOG_C8")"
+echo 0 > "$WORK/collide-max"; again c8 "$SKEL_C8" true
 if [ "$PARKED_C9" = "0" ] && ! grep -aqE -e "-- parking$|parked with|labelled blocked" "$LOG_C8" \
    && grep -aq "CONTINUED the work Sana was not equipped for" "$LOG_C8" \
    && [ -n "$(git -C "$SKEL_C8" log --all --format=%h -- codex-output.txt)" ]; then
   ok "C9: the next dispatches keep the edits, then land them as the second runner's work"
 else
   bad "C9: kept edits of the second runner land without a park" "parked while held=$PARKED_C9; log: $(grep -a 'ASK-811' "$LOG_C8" 2>/dev/null | tail -8)"
+fi
+# C10: the next dispatch meets an outage of the first runner, and the one after it builds on the Claude
+# seat, which commits only its own file (PR #1677 review).
+rm -f "$WORK/collide.calls"; echo 9 > "$WORK/collide-max"
+SKEL_C10="$(run_worker c10 true "$WORK/collide-hook")"; LOG_C10="$WORK/state-c10/linear-worker.log"
+echo 0 > "$WORK/collide-max"; : > "$WORK/claude-down"; again c10 "$SKEL_C10" false; rm -f "$WORK/claude-down"
+DOWN_C10="$(grep -ac "weekly limit" "$LOG_C10")"
+: > "$WORK/claude-commits"; again c10 "$SKEL_C10" false; rm -f "$WORK/second-runner" "$WORK/claude-commits"
+SAYS_C10="$(git -C "$SKEL_C10" log --all --format=%s -- codex-output.txt)"
+if [ -n "$(git -C "$SKEL_C10" log --all --format=%h -- sana-output.txt)" ] \
+   && [ "$SAYS_C10" = "Codex (second runner) edits, committed by the worker (ASK-811)" ] \
+   && [ "$DOWN_C10" -gt 0 ] && grep -aq "CONTINUED the work Sana was not equipped for" "$LOG_C10"; then
+  ok "C10: the first runner commits only its own file -> the kept edits still get their own commit"
+else
+  bad "C10: kept edits are never counted before a commit holds them" "outage lines=$DOWN_C10; commit of the kept file='$SAYS_C10'; log: $(grep -a 'ASK-811' "$LOG_C10" 2>/dev/null | tail -8)"
 fi
 echo "$MODE_WAS" > "$WORK/refuse-mode"
 

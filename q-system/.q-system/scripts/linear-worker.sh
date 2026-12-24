@@ -4497,12 +4497,14 @@ Anything real you find and are not fixing: capture it, never just mention it:
     return $prc
   }
   COMMIT_COLLIDED=""     # per ticket, as the refusal names below
-  # Edits of the second runner that an earlier dispatch could not get checked (ASK-7444). The first
-  # runner's commit step lands them, so the second one's work is counted from here, not from after.
-  KEPT_SECOND_HEAD=""
+  # Edits of the second runner that an earlier dispatch could not get checked (ASK-7444), by name,
+  # and the head they waited on. Used where the second runner starts, and the mark is cleared only
+  # there: an outage of the first runner in between must not lose it.
+  KEPT_SECOND_HEAD=""; KEPT_SECOND_FILES=""
   if [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" second_edits_kept "" 2>/dev/null)" = "True" ]; then
     KEPT_SECOND_HEAD="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"
-    python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" second_edits_kept >/dev/null 2>&1 || true
+    KEPT_SECOND_FILES="$(git -C "$TREE" ls-files -mo --exclude-standard -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null | LC_ALL=C sort -u)"
+    [ -n "$KEPT_SECOND_FILES" ] || { KEPT_SECOND_HEAD=""; python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" second_edits_kept >/dev/null 2>&1 || true; }
   fi
   primary_run() {
     RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
@@ -4832,7 +4834,18 @@ print(cbe.validate_recorded_probe(sys.stdin.read()))
       # refusal and opened a PR on abandoned half-work (PR #912 round 2). The
       # fingerprint lets the commit below fire only on a tree Codex changed.
       PRE_SECOND_RUNNER_TREE="$(tree_fingerprint "$TREE")"
-      CODEX_HEAD_BEFORE="${KEPT_SECOND_HEAD:-$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)}"
+      CODEX_HEAD_BEFORE="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"
+      # Kept edits count as the second runner's once a commit holds every one of them. The Bedrock
+      # seat's commit step does that. The Claude seat commits only its own files (PR #1677 review),
+      # so what is left is committed after the second runner, changed by it or not.
+      if [ -n "$KEPT_SECOND_HEAD" ]; then
+        python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" second_edits_kept >/dev/null 2>&1 || true
+        if [ -z "$(LC_ALL=C comm -23 <(printf '%s\n' "$KEPT_SECOND_FILES") <(git -C "$TREE" diff --name-only "$KEPT_SECOND_HEAD" HEAD 2>/dev/null | LC_ALL=C sort -u))" ]; then
+          CODEX_HEAD_BEFORE="$KEPT_SECOND_HEAD"
+        else
+          PRE_SECOND_RUNNER_TREE=""
+        fi
+      fi
       say "$ISSUE handing to the Codex runner before parking (ONE attempt, never a loop)"
       CODEX_PROMPT="You are Codex, the SECOND runner on Linear issue $ISSUE.
 
