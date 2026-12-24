@@ -207,7 +207,8 @@ CLAUDE_MODEL="${CLAUDE_MODEL:-opus}"
 # THE REVIEW CHAIN (RULE-2026-12-19-ROUTE, ASK-7393; the fork is ASK-7844). A change with
 # any code: Codex on the primary login, Codex on the second login, Kimi with a shell while its
 # test receipt passes the bar, then the Claude seat above.
-# A text-only change: the seat with no tools, then the Claude seat, stamped DEGRADED. Read
+# A text-only change: Kimi, then the Claude seat, which is a seat of that chain too: a text
+# that Kimi built or could not read was held by converge.sh as DEGRADED (ASK-7844). Read
 # from the routing table, one link per line, once pr.files is known; a call with no files
 # gets the code chain. A reply with no `provider:` link (KIPI_ROUTE_SEAT=claude, or a table
 # with no route) is the Claude seat alone: the pre-route reviewer, not degraded.
@@ -727,6 +728,32 @@ echo "  head sha under review: ${HEAD_SHA:-unknown}"
 # posts a recorded approval through this same writer (ASK-5605), and a bash
 # function must exist before the line that calls it. Moved, not copied: one
 # writer of the gate.
+# THE SECOND READER'S REFUSAL STARTS THE REPAIR (ASK-7973). The worker's run ends with the
+# first reader's approval, so no run is alive when the second one refuses minutes later, and
+# only the dispatcher's 15-minute clock saw it: 7 repairs of 2026-12-21 to 23 waited 274
+# minutes for it, 50 with this start. A tick that is running loses nothing: launchd starts
+# the job again when it ends. A session's lane repairs its own PR and needs no tick. Never
+# from a test (kick_cap_ladder's rule); KIPI_DISPATCH_KICK overrides the command.
+kick_dispatcher() {
+  [ "$REPLAY" = "1" ] && return 0
+  [ -n "$ISSUE" ] || return 0
+  local home lane
+  lane="$(python3 -c 'import importlib.util as u, sys
+s = u.spec_from_file_location("ls", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+print(m.lane_marker(sys.argv[2]))' "$SCRIPT_DIR/linear-sync.py" "$ISSUE" 2>/dev/null)"
+  if [ -n "$lane" ]; then echo "  no dispatcher start for PR #$PR: $lane"; return 0; fi
+  home="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)"
+  if [ -n "${KIPI_DISPATCH_KICK:-}" ]; then
+    $KIPI_DISPATCH_KICK >/dev/null 2>&1 || true
+  elif [ -n "$home" ] && [ "$HOME" = "$home" ] && command -v launchctl >/dev/null 2>&1; then  # portability-lint-skip: the guard itself
+    if launchctl kickstart "gui/$(id -u)/com.kipi.dispatch" >/dev/null 2>&1; then  # portability-lint-skip: guarded above
+      echo "  dispatcher started for the repair of PR #$PR"
+    else
+      echo "  WARN: could not start com.kipi.dispatch; its next tick takes PR #$PR" >&2
+    fi
+  fi
+}
+
 # The verdict as a COMMIT STATUS on the sha the reviewer read (ASK-217).
 #
 # WHY THIS EXISTS: the verdict record above is a LOCAL file. GitHub cannot see
@@ -843,6 +870,7 @@ post_reviewer_status() {
     # ASK-7787: the advisory seat's refusal is the hold's other exit (review-risk-lib.sh).
     if [ "$state" != success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_demote >/dev/null; then
       risk_demote "$sha"
+      case "$verdict" in "REQUEST CHANGES"|BLOCK) kick_dispatcher ;; esac
     fi
   else
     # gh's own reason, already captured in $err: an expired reviewer token and a
@@ -1545,8 +1573,8 @@ review_worktree() {  # review_worktree <sha> -> prints path, or nothing
   acquire_wt_lock "$wt" clear-stale-ref
   case "$?" in
     0) : ;;
-    2) echo "  WARN: another review holds $wt; leaving its ref alone and falling back." >&2
-       return 1 ;;
+    2) echo "  WARN: another review holds $wt; leaving its ref alone." >&2
+       return 2 ;;
     1) echo "  WARN: could not lock $wt, which nobody owns; its stale ref was cleared under the claim mutex." >&2
        return 1 ;;
     *) echo "  WARN: could not tell who owns $wt; leaving its ref alone and falling back." >&2
@@ -1651,7 +1679,20 @@ assert_pr_ref_not_stale() {  # assert_pr_ref_not_stale <dir> <sha>
 }
 
 if [ -n "$HEAD_SHA" ] && git -C "$REVIEW_REPO" cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
-  ISOLATED="$(review_worktree "$HEAD_SHA" || true)"
+  # A TREE IN USE IS WAITED FOR, NEVER REPLACED (ASK-7973). The search below takes any checkout
+  # at this commit, and that is the builder's own: on 2026-12-24 a second reader of PR 1648 read
+  # one there while deliberate breaks ran in it, for 47 seconds. A first reader that has just
+  # started this one ends within seconds; a whole second read running beside it does not.
+  _tree_waited=0
+  while :; do
+    ISOLATED="$(review_worktree "$HEAD_SHA")"; _tree_rc=$?
+    [ "$_tree_rc" = 2 ] || break
+    if ! [ "$_tree_waited" -lt "${KIPI_REVIEW_TREE_WAIT:-300}" ]; then
+      echo "  ENV: another review of PR #$PR still holds the review tree after ${_tree_waited}s, so no review this run (exit 9). Start it again when that one has ended." >&2
+      exit 9
+    fi
+    sleep 5; _tree_waited=$((_tree_waited + 5))
+  done
   assert_pr_ref_not_stale "${ISOLATED:-$REVIEW_REPO}" "$HEAD_SHA"
   if [ -n "$ISOLATED" ]; then
     REVIEW_ROOT="$ISOLATED"
