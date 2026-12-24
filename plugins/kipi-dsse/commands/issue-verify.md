@@ -39,15 +39,6 @@ Verify the active DSSE issue. Execute in order:
      repeats only the checks that run a test file of its own; a neighbour's test
      runs once. A shell test's PASS, ok and FAIL lines are counted, and a run
      that prints none is refused.
-     Repeats that would take over a minute run on GitHub, one machine per pass
-     (ASK-7719): commit and push first, then verify. verify starts the passes, or
-     takes the ones that already ran on the same tree with the same checks, and
-     reads the result from GitHub. A red, missing or cancelled pass is refused,
-     and a check that failed on a tree stays failed until the code changes. No
-     answer from GitHub, or a repo without `ticket-passes.yml`, repeats here as
-     before. A test only the Mac can run carries `@pytest.mark.mac_only` (a shell
-     test: a line `# mac_only: <why>`), stays here and is named. `verify --here
-     "<reason>"` repeats here for code that must not be pushed; it is logged.
    - `break` (a spec with a `work_order` line, ASK-3829): `made: <mutant>` when a
      recorded run shows a test failing on broken code, `none: ...` when the change
      holds no code, else verify refuses. `issue_runner.py mutant without-the-change
