@@ -44,22 +44,25 @@ RED, and why these rules (yield added 2026-12-21, ASK-7755 reopened)
     request (16:18-19:34 UTC). PRs approved before it kept merging, so the merge rule
     saw output while every new run ended "no PR" or "NOT ATTEMPTED".
 
-WHAT IT DOES WITH RED (the act half; the founder is never the next actor)
-  One CRITICAL line through slack-notify.sh (Sana's Linear triage) per STATE CHANGE:
-  only when a RED item appears that the previous run did not have. A repeat of the
-  same state writes a receipt row and files nothing, so there is no "repeat #N"
-  counter line (RCA Part 0 step 3). Each line names the stage and the code that
-  repairs it (REPAIR below). No repair runs from here: the measured causes have no
-  safe unattended repair today. Hook parity is repaired by kipi-update.sh --only,
-  a fleet rsync that the destructive-op hook gates for a reason (ASK-1118), and a
-  launchd job calling it would step around that gate (ASK-3661). Preflight
-  repairing parity itself is RCA step 14.
+WHAT IT DOES WITH RED (ASK-7974; the founder is never the next actor)
+  1. It STARTS the job that repairs the cause (REPAIR_JOB), every run while the RED lasts.
+     A start of a job that already runs does nothing (launchctl kickstart, never -k).
+  2. It sends ONE line per STOP through slack-notify.sh: cause, evidence, what was started.
+     The scar: 2026-12-24, one stop filed ASK-7996 (yield) and two hours later ASK-8004
+     (the fault class behind that yield), because every new RED item was news. Nothing
+     started a repair, and triage held all three tickets as "names no cause".
+  A stop has a LEVEL: 1 = runs end without a PR while merges still land, 2 = nothing
+  merges. The level already said is held in state.json. A higher one is news, the same or
+  a lower one is not, and a run with no queue RED (the queue ships again) sets it to 0.
+  A refused repo is its own stop, held by its item. A cause no job repairs names Sana's
+  triage (linear-alert-triage.py). Hook parity stays named, not started: kipi-update.sh
+  --only is gated by the destructive-op hook for a reason (ASK-1118, ASK-3661).
 
 STATE AND RECEIPTS (this script is the only writer)
   $KIPI_THROUGHPUT_STATE_DIR (default ~/.local/state/kipi/queue-throughput/):
     receipts.jsonl  one row per run: numbers, GREEN/RED, stages, what was filed
     latest.json     the last row, for the orchestrator to read
-    state.json      the RED items of the last run (the state-change memory)
+    state.json      the RED items of the last run and the stop level already said
 
 Usage:
   queue-throughput-watch.py run [--apply]       live: read logs + gh, print, record
@@ -73,11 +76,14 @@ Exit: 0 GREEN, 1 RED, 2 usage, 9 incomplete (a read failed; never read as GREEN)
 from __future__ import annotations
 
 import argparse
+import collections
 import importlib.util
 import json
 import os
 import pathlib
+import pwd
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -145,12 +151,16 @@ REPAIR = {
     "credit": "spend is outside the fleet: the pause line's own file names the switch; RCA Part 0 step 4 removes dated pauses",
     "daily-cap": "ASK-7528 removed the production cap; a cap line now means a lane still carries one",
     "environment": "linear-worker.sh pages the environment failure itself; read linear-worker.log for the run",
-    "stale-checkout": "com.kipi.checkout-follow fast-forwards the pinned checkout",
-    "disk-floor": "com.kipi.disk-janitor frees space",
+    "stale-checkout": "kipi-dispatch-pinned.sh, the dispatcher's wrapper, advances the pinned checkout and runs the pass again",
+    "disk-floor": "disk_janitor.py --floor-check frees space",
     "memory-gate": "the dispatcher's memory stop reads again each tick and clears when memory or disk is free",
-    "dispatcher-silent": "com.kipi.dispatch is not logging: launchctl print gui/501/com.kipi.dispatch",
+    "dispatcher-silent": "com.kipi.dispatch is not logging",
     "after-dispatch": "runs were dispatched and nothing merged: stall-check reads the worker's run outcomes (ASK-7556), cap-ladder the capped PRs",
-    "yield": "runs end without a PR: the fault:<class> line beside it names the class; linear-worker.log has each run",
+    "yield": "no one class leads: linear-alert-triage.py, Sana's triage, reads the run ends in linear-worker.log",
+    "fault:exit-5": "cap-ladder.py takes a ticket whose rework round changed no code: RCA, other runner, rescope, then a decision",
+    "fault:exit-2": "cap-ladder.py takes a ticket at the round cap: RCA, other runner, rescope, then a decision",
+    "fault:ci-red": "the dispatcher's ci-redrive.py hands the PR back to its agent; red on several PRs at once can be main itself, and review-outcome-watch.py names that commit",
+    "fault:no-verdict": "the dispatcher's review-redrive.py runs the review that died again",
     "fault:no-pr": "runs exit with no PR: read the run's linear-worker.log block (a runner refusal reads as rc=0 here)",
     "fault:run-failed": "the runner exited non-zero: the STOP line's Reason in linear-worker.log names the error",
     "fault:commit-refused": "a pre-commit hook refused the runner's commit: the receipt line in linear-worker.log names the hook",
@@ -159,6 +169,23 @@ REPAIR = {
     "fault:runner-unavailable": "the build runner is down: linear-worker.sh holds the queue and retries; its HALTED line names the provider error",
     "preflight:hooks": "hook parity: kipi-update.sh --only <repo> (destructive-op gated, ASK-1118); RCA step 14 makes preflight repair it",
 }
+
+
+# The launchd job that runs each repair above. Started, not only named: ASK-7974, 7996 and
+# 8004 each named a log to read, and nothing read it. Only jobs that are safe at any minute
+# (each holds its own lock) stand here. cap-ladder took 22 of the 24 tickets that ended
+# exit-5 or exit-2 on 12-23 and 12-24, so it is the repair of the review line.
+REPAIR_JOB = {
+    "disk-floor": "com.kipi.disk-janitor-floor",
+    "stale-checkout": "com.kipi.dispatch",
+    "dispatcher-silent": "com.kipi.dispatch",
+    "after-dispatch": "com.kipi.cap-ladder",
+    "fault:exit-5": "com.kipi.cap-ladder",
+    "fault:exit-2": "com.kipi.cap-ladder",
+    "fault:ci-red": "com.kipi.dispatch",
+    "fault:no-verdict": "com.kipi.dispatch",
+}
+TRIAGE = "no known repair: linear-alert-triage.py, Sana's triage, takes it from linear-worker.log"
 
 
 def parse_ts(s: str) -> datetime:
@@ -243,6 +270,11 @@ def classify_end(m) -> str:
         return "refused" if r.group(1).startswith("refused") else r.group(1)
     if rest.startswith("no PR on"):
         return "no-pr"
+    # Two different repairs under one exit code 7 (ASK-7974).
+    if "was not reviewed because CI is red" in rest:
+        return "ci-red"
+    if "has no verdict after round" in rest:
+        return "no-verdict"
     return f"exit-{m.group(5)}"  # STOP lines with no Reason: cap, no verdict, no change
 
 
@@ -280,7 +312,10 @@ def yield_red(ends: list, now: datetime) -> list:
     last = [e for e in recent if e["cls"] not in NOT_YIELD][-YIELD_LAST:]
     prs = sum(1 for e in last if e["cls"] == "pr")
     if len(last) >= YIELD_LAST and prs < YIELD_MIN_PR:
-        red.append({"item": "global:yield", "stage": "yield",
+        # The class behind most of the ten is the cause to repair. A tie has no leader.
+        top = collections.Counter(e["cls"] for e in last if e["cls"] != "pr").most_common(2)
+        lead = len(top) == 1 or top[0][1] > top[1][1]
+        red.append({"item": "global:yield", "stage": f"fault:{top[0][0]}" if lead else "yield",
                     "why": f"{prs} of the last {YIELD_LAST} finished runs produced a PR"})
     hour = [e for e in recent if e["at"] > now - timedelta(hours=FAULT_WINDOW_H)
             and e["cls"] not in ("pr",) + NOT_YIELD]
@@ -392,44 +427,89 @@ def new_red(prev_items: list, report: dict) -> list:
     return [r for r in report["red"] if r["item"] not in seen]
 
 
+def stop_level(items: list) -> int:
+    """How far the queue itself has stopped, from RED item names: 0 ships, 1 runs end
+    without a PR, 2 nothing merges. A refused repo is not a stop of the queue."""
+    if any(i.startswith("global:") and i != "global:yield" for i in items):
+        return 2
+    return int(any(i == "global:yield" or i.startswith("fault:") for i in items))
+
+
+def news(prev: dict, report: dict) -> tuple:
+    """(RED rows to say now, the level held from now on). One stop is said once; see the
+    module docstring. A state.json from before the level reads it from its own items."""
+    old = prev.get("red_items", [])
+    held = prev.get("level", stop_level(old))
+    level = stop_level([r["item"] for r in report["red"]])
+    say = [r for r in new_red(old, report) if r["item"].startswith("repo:")]
+    if level > held:
+        say = [r for r in report["red"] if not r["item"].startswith("repo:")] + say
+    return say, max(level, held) if level else 0
+
+
 def repair_for(stage: str) -> str:
-    if stage in REPAIR:
-        return REPAIR[stage]
-    if stage.startswith("fault:"):
-        return "the run's STOP line in linear-worker.log names the next step"
-    return "no named repair: Sana program lead decides"
+    return REPAIR.get(stage, TRIAGE)
 
 
-def escalation_line(items: list) -> str:
-    """The Linear-bound text. It names STAGES, never a repo: dispatch.log names client
+def start_repairs(red: list, start) -> dict:
+    """{job: rc} for every job that repairs a cause in `red`, each started once."""
+    return {job: start(job) for job in sorted({REPAIR_JOB[r["stage"]] for r in red
+                                               if r["stage"] in REPAIR_JOB})}
+
+
+def escalation_line(items: list, started: dict | None = None, merges: int | None = None) -> str:
+    """The one line per stop. It names STAGES, never a repo: dispatch.log names client
     repos (PR #1319 r1 blocker), and the names sit in latest.json on this machine.
-    No hour count either: alert-to-linear's fingerprint drops digits, so the stage
-    list is what makes two states two tickets."""
+    The words "the queue stopped shipping" are what alert-to-linear.py knows this alarm
+    by; the words after them say whether it stopped or only slowed. 14 merges had landed
+    in the 6h before ASK-7974 said the queue stopped."""
+    started = started or {}
     by_stage = {}
     for r in items:
         by_stage.setdefault(r["stage"], []).append(r)
     parts = []
     for stage, rows in sorted(by_stage.items()):
         where = f" in {len(rows)} repo(s)" if stage.startswith("preflight:") else ""
-        parts.append(f"{stage}{where} ({repair_for(stage)})")
-    return ("CRITICAL queue-throughput-watch (ASK-7755): the queue stopped shipping. "
-            "New RED: " + "; ".join(parts) + ". Repos and numbers: ~/.local/state/kipi/queue-throughput/latest.json")
+        why = "; ".join(r["why"] for r in rows if r.get("why") and not r["item"].startswith("repo:"))
+        job = REPAIR_JOB.get(stage)
+        if job not in started:
+            did = "Repair: "
+        elif started[job] == 0:
+            did = f"Started {job}: "
+        else:
+            did = f"{job} did NOT start (rc {started[job]}), linear-alert-triage.py takes it: "
+        detail = f" ({why})" if why else ""
+        parts.append(f"{stage}{where}{detail}. {did}{repair_for(stage)}")
+    names = [r.get("item", "") for r in items]
+    pace = " at its normal rate" if stop_level(names) == 1 else ""
+    count = "" if merges is None else f" ({merges} worker merges in {WINDOW_H:g}h)"
+    if names and all(n.startswith("repo:") for n in names):
+        pace, count = " in a refused repo", ""
+    return (f"CRITICAL queue-throughput-watch (ASK-7755): the queue stopped shipping{pace}{count}. "
+            "Cause: " + " | ".join(parts) + ". Said once; the next line comes after the queue ships "
+            "again. Repos and numbers: ~/.local/state/kipi/queue-throughput/latest.json")
 
 
-def should_file(fresh: list, apply: bool, incomplete: list) -> bool:
-    """File only a live, complete run's new RED. A failed gh read can hide the only
-    merges in the window, so an incomplete run never files (PR #1319 r1 major 3)."""
-    return bool(fresh) and apply and not incomplete
+def act(report: dict, prev: dict, apply: bool, incomplete: list, start, send) -> dict | None:
+    """Start the repairs, say the stop once, and return the next state.json (None: keep it).
 
-
-def advance_state(fresh: list, apply: bool, incomplete: list, filed) -> bool:
-    """Whether this run's RED items become the "already escalated" memory. Only a live,
-    complete run moves it, and only once its filing landed (or nothing needed one):
-    a dry run that wrote it made the next --apply run file nothing (PR #1319 r1
-    major 2), and a failed filing that wrote it would never be retried."""
+    Only a live, complete run acts: a failed gh read can hide the only merges in the
+    window (PR #1319 r1 major 3), and a dry run that wrote the state made the next --apply
+    run say nothing (major 2). A line that did not land keeps the old state, so the next
+    run says it again."""
+    say, level = news(prev, report)
+    report["new_red"] = [r["item"] for r in new_red(prev.get("red_items", []), report)]
+    report["said"] = [r["item"] for r in say]
+    report["filed"] = None
+    report["started"] = {}
     if not apply or incomplete:
-        return False
-    return not fresh or filed == 0
+        return None
+    report["started"] = start_repairs(report["red"], start)
+    if say:
+        report["filed"] = send(escalation_line(say, report["started"], report["worker_merges"]))
+        if report["filed"] != 0:
+            return None
+    return {"red_items": [r["item"] for r in report["red"]], "level": level, "at": report["at"]}
 
 
 # ---------------------------------------------------------------- live reads
@@ -451,6 +531,25 @@ def slug_of(path: str) -> str | None:
                           capture_output=True, text=True, timeout=30)
     m = re.search(r"github\.com[:/]([^/]+/[^/.]+?)(?:\.git)?$", proc.stdout.strip())
     return m.group(1) if proc.returncode == 0 and m else None
+
+
+def start_job(label: str) -> int:
+    """Start one launchd job now; its own schedule stays the backstop. 0 = started or already
+    running. Never from a fixture world: kick_cap_ladder's rule in pr-review-agent.sh."""
+    tool = shutil.which("launchctl")
+    if not tool or os.environ.get("PYTEST_CURRENT_TEST") or \
+            os.path.expanduser("~") != pwd.getpwuid(os.getuid()).pw_dir:
+        return 127
+    try:
+        return subprocess.run([tool, "kickstart", f"gui/{os.getuid()}/{label}"],
+                              capture_output=True, timeout=30).returncode
+    except (OSError, subprocess.SubprocessError):
+        return 127
+
+
+def send_line(text: str) -> int:
+    env = dict(os.environ, KIPI_NOTIFY_LABEL="queue-throughput")
+    return subprocess.run(["bash", str(HERE / "slack-notify.sh"), text], env=env).returncode
 
 
 def kill_switch_note(path: str) -> str:
@@ -561,19 +660,12 @@ def cmd_run(args) -> int:
 
     sd = state_dir()
     try:
-        prev = json.loads((sd / "state.json").read_text()).get("red_items", [])
+        prev = json.loads((sd / "state.json").read_text())
     except (OSError, ValueError):
-        prev = []
-    fresh = new_red(prev, report)
-    report["new_red"] = [r["item"] for r in fresh]
-    report["filed"] = None
-    if should_file(fresh, args.apply, incomplete):
-        env = dict(os.environ, KIPI_NOTIFY_LABEL="queue-throughput")
-        rc = subprocess.run(["bash", str(HERE / "slack-notify.sh"), escalation_line(fresh)], env=env).returncode
-        report["filed"] = rc
-    if advance_state(fresh, args.apply, incomplete, report["filed"]):
-        atomic_write(sd / "state.json", json.dumps({"red_items": [r["item"] for r in report["red"]],
-                                                    "at": report["at"]}) + "\n")
+        prev = {}
+    state = act(report, prev, args.apply, incomplete, start_job, send_line)
+    if state is not None:
+        atomic_write(sd / "state.json", json.dumps(state) + "\n")
     row = json.dumps(report, sort_keys=True)
     sd.mkdir(parents=True, exist_ok=True)
     with open(sd / "receipts.jsonl", "a", encoding="utf-8") as fh:
@@ -586,15 +678,17 @@ def cmd_run(args) -> int:
           f"dispatched={report['dispatched']} nothing_ready={report['nothing_ready']} "
           f"runs_finished={report['runs_finished_6h']}")
     for r in report["red"]:
-        print(f"  RED {r['item']}: {r['why']} -> {REPAIR.get(r['stage'], 'no named repair')}")
+        print(f"  RED {r['item']}: {r['why']} -> {r['stage']}: {repair_for(r['stage'])}")
     for p in report["pauses"]:
         print(f"  PAUSE {p['repo']} {p['check']} {p['age_h']}h {p['note']}")
     for n, r in report["repos"].items():
         print(f"  repo {n}: merges={r['merges']} last_entered={r['last_entered']} refused_since={r['refused_since']} {r['check'] or ''}")
-    if fresh:
-        why = ("filed rc " + str(report["filed"])) if report["filed"] is not None else \
+    for job, rc in report["started"].items():
+        print(f"  repair {job}: " + ("started" if rc == 0 else f"NOT started, rc {rc}"))
+    if report["said"]:
+        why = f"filed rc {report['filed']}" if report["filed"] is not None else \
             ("not filed: incomplete read" if incomplete else "not filed (no --apply)")
-        print(f"  new RED -> {why}")
+        print(f"  new stop -> {why}")
     if args.apply:
         refresh_problem_classes()
     if incomplete:
@@ -616,7 +710,7 @@ def cmd_replay(args) -> int:
     except OSError as e:
         print(f"replay: worker log unreadable ({e}); the yield rules see no runs", file=sys.stderr)
         ends = []
-    t, prev, reds = start, None, 0
+    t, prev, reds, state, said = start, None, 0, {}, 0
     while t <= end:
         rep = evaluate(events, wm, t, deliberate, ends=ends)
         items = tuple(sorted(r["item"] for r in rep["red"]))
@@ -624,8 +718,12 @@ def cmd_replay(args) -> int:
             print(f"{rep['at']} {rep['status']:5} merges={rep['worker_merges']} {' '.join(items)}")
             prev = items
         reds += bool(items)
+        state = act(rep, state, True, [], lambda job: 0, lambda line: 0)
+        if rep["said"]:
+            said += 1
+            print(f"  says: {', '.join(rep['said'])} | starts: {', '.join(rep['started']) or 'nothing'}")
         t += timedelta(hours=args.step_h)
-    print(f"replay: {reds} RED step(s) of {int((end - start).total_seconds() // (args.step_h * 3600)) + 1}")
+    print(f"replay: {reds} RED step(s) of {int((end - start).total_seconds() // (args.step_h * 3600)) + 1}; {said} line(s) said")
     return EXIT_GREEN
 
 
