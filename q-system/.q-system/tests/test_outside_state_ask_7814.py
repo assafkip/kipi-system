@@ -99,6 +99,18 @@ def test_the_daily_run_names_the_red_one_and_clears_when_it_is_in_step(tree, fhd
     assert fhd.outside_state_findings([("repo", tree)]) == []
 
 
+def test_the_daily_run_also_runs_what_github_cannot(tree, fhd):
+    (tree.parent / "other.txt").write_text("in step")
+    (tree / "suite" / "test_mac.py").write_text(
+        "import pytest\n\nneeds_mac = pytest.mark.mac_only('needs the Mac')\n\n\n"
+        "@needs_mac\ndef test_on_the_mac():\n    assert False\n\n\ndef test_plain():\n    assert False\n")
+    _git(tree, "add", "-A")
+    assert fhd.outside_state_findings([("repo", tree)]) == [], "a tree that names no mark"
+    (tree / ".tests-on-github").write_text("# check  suite  mark\nvalidate  suite  mac_only\n")
+    [f] = fhd.outside_state_findings([("repo", tree)])
+    assert "suite/test_mac.py::test_on_the_mac" in f["body"] and "test_plain" not in f["body"]
+
+
 def test_a_daily_run_that_cannot_finish_is_never_clean(tree, fhd):
     (tree / "suite" / "mod_a.py").write_text("raise ValueError('broken import')\n")
     with pytest.raises(RuntimeError, match="test_mod_a.py exit"):

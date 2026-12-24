@@ -782,7 +782,11 @@ exit 1
 HOOK13
 chmod +x "$I13/.git/hooks/pre-commit"
 
-bash "$SK13/kipi-update.sh" --only stuck >/dev/null 2>&1 || true
+OUT13A="$(bash "$SK13/kipi-update.sh" --only stuck 2>&1 || true)"
+# The two files below exist only if the hook ran. A run that gave up earlier used to read
+# as "restore DELETED ..." (ASK-7854), so this is its own failure, with the reason.
+grep -q "instance pre-commit refuses" <<<"$OUT13A" || \
+  fail "run 1 never reached the instance's commit, so this case measures nothing: $OUT13A"
 # The condition that actually strands an instance is the dirty-tree guard's own:
 # staged entries or modified tracked files. Untracked files are deliberately NOT
 # part of it -- the guard ignores them, and the assertions below require two of
@@ -803,6 +807,26 @@ grep -q "dirty working tree" <<<"$OUT13" && \
 grep -q "skeleton content v2" "$I13/q-system/tracked.md" || \
   fail "run 2 did not converge after run 1 failed: $OUT13"
 echo "PASS: a failed run leaves the instance clean and a later run still converges"
+
+# --- a complete export is never read as failed (ASK-7854) --------------------
+# tar stops at the end marker; git may still be writing the padding. This git makes that
+# moment certain: an archive on stdout gets its padding late, after tar has gone.
+mkdir -p "$WORK13/bin"; REAL_GIT="$(command -v git)"
+cat > "$WORK13/bin/git" <<GIT13
+#!/usr/bin/env bash
+case " \$* " in
+  *" archive "*" -o "*) ;;
+  *" archive "*) "$REAL_GIT" "\$@" || exit; sleep 1; head -c 1048576 /dev/zero; exit ;;
+esac
+exec "$REAL_GIT" "\$@"
+GIT13
+chmod +x "$WORK13/bin/git"
+printf 'skeleton content v3\n' > "$SK13/q-system/tracked.md"
+( cd "$SK13" && G add -A -f && G commit -qm v3 )
+OUT13C="$(PATH="$WORK13/bin:$PATH" bash "$SK13/kipi-update.sh" --only stuck 2>&1 || true)"
+grep -q "skeleton content v3" "$I13/q-system/tracked.md" || \
+  fail "a complete export was read as failed, so the instance kept its old version: $OUT13C"
+echo "PASS: padding that git writes after tar has stopped does not fail the export"
 
 # --- a founder's own in-progress rebase must survive a failed run -----------
 # restore_instance aborts a rebase THIS run started. Deciding which rebases are

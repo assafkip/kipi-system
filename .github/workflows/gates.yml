@@ -63,13 +63,20 @@ jobs:
       # over tests that never ran (dc-25). DC_REQUIRE_REAL_PRODUCERS below makes
       # a skip a failure.
       - name: Install a browser for the design-chain producers
+        id: setup
         run: pip install playwright pillow && python -m playwright install --with-deps chromium
 
+      # EVERY CHECK RUNS EVERY NIGHT (ASK-7886). A failed step used to skip the steps
+      # after it, so one red hid the next: prd-os tests never ran in the 7 scheduled
+      # nights to 2026-12-23. Each check runs unless setup failed or the run was
+      # cancelled. No step carries continue-on-error, so one red still fails the job.
       - name: Coverage declarations are real
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python3 q-system/.q-system/scripts/covers-lint.py --repo-root .
 
       # The FULL declared suite, never the diff-scoped subset a PR earns.
       - name: Capability gate, full suite
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python3 q-system/.q-system/scripts/capability-gate.py --repo-root .
         env:
           CI: true
@@ -80,20 +87,21 @@ jobs:
       # from that discovery, so 61 of its 132 top-level files, plus all of
       # tests/separation/, ran only when a PR's diff pulled them in. test_morning_brief_mail.py and test_model_call_sites.py
       # sat red on main for days (fixed by #1086) under a green nightly.
-      # It runs right after the full suite, before the separation sweep: a step
-      # failure stops the job, and the sweep's red hid prd-os for a month (#696).
       - name: q-system tests, full directory
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pytest q-system/.q-system/tests/ -q
         env:
           CI: true
 
       - name: Skeleton separation, phase 1
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python3 validate-separation.py 1 --verbose
         env:
           CI: true
           CAPABILITY_GATE_SKIP: "1"
 
       - name: prd-os tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pytest plugins/prd-os/tests/ -q
 
   # A RED RUN MUST REACH A QUEUE (ASK-2262), AND NAME ITS CAUSE (ASK-3828). The

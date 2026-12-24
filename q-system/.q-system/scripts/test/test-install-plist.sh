@@ -203,6 +203,32 @@ else
   fail "mutant: the render still has a ProcessType without the stage"
 fi
 
+# A reload of the dispatcher is followed by one start, a reload of worktree-reaper by none
+# (ASK-7444). The shipped installer runs beside plain templates, in a scratch HOME.
+KICK="$TMP/kick/a/b/c"
+mkdir -p "$KICK" "$TMP/kick/home"
+cp "$INSTALLER" "$KICK/install-plist.sh"
+for l in com.kipi.dispatch com.kipi.worktree-reaper; do sed "s#/tmp/clean#$l#" "$NEG/com.kipi.clean-probe.plist" > "$KICK/$l.plist"; done
+cat > "$TMP/kick/launchctl" <<'LC'
+#!/bin/bash
+echo "$*" >> "$LCLOG"
+[ "$1" != "list" ] || printf '%s\t0\t%s\n' "${LCPID:--}" com.kipi.dispatch "-" com.kipi.worktree-reaper
+LC
+chmod +x "$TMP/kick/launchctl"
+starts() {  # starts <label> [pid of a live run]
+  : > "$TMP/kick/log"
+  LCPID="${2:--}" LCLOG="$TMP/kick/log" KIPI_LAUNCHCTL="$TMP/kick/launchctl" HOME="$TMP/kick/home" \
+    bash "$KICK/install-plist.sh" "$1" >"$TMP/kick/out" 2>&1 || { echo "install failed: $(tail -1 "$TMP/kick/out")"; return 0; }
+  grep -q "^bootstrap " "$TMP/kick/log" || { echo "no reload"; return 0; }
+  { grep "^kickstart" "$TMP/kick/log" || true; } | sed "s#gui/[0-9]*/##" | paste -sd'|' -
+}
+got="$(starts com.kipi.dispatch)/$(starts com.kipi.dispatch 4242)/$(starts com.kipi.worktree-reaper)"
+if [ "$got" = "kickstart com.kipi.dispatch//" ]; then
+  pass "a reloaded dispatcher is started once, a running one and the reaper are not"
+else
+  fail "start after a reload (dispatcher idle/dispatcher running/reaper): $got"
+fi
+
 echo
 if [ "$FAILS" -eq 0 ]; then
   echo "test-install-plist.sh: PASS"

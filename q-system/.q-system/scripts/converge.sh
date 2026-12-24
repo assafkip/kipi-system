@@ -173,6 +173,19 @@ if [ -z "${KIPI_TARGET_REPO:-}" ]; then
   fi
 fi
 TARGET_REPO="${KIPI_TARGET_REPO:-$SKEL}"
+# THE TREE SCOPES THE PR LOOKUP, NEVER THE WORKER'S IDENTITY (PR #1533 review
+# round 1, major). A linked worktree is not a checkout the registry names:
+# exporting it as KIPI_TARGET_REPO made the worker derive its Linear project from
+# the worktree basename ("ask-aaa"), so every round on an existing tree paged
+# MISCONFIG and exited 9. Converge keeps TARGET_REPO on the tree for its own gh
+# and worktree calls, because the tree's origin is the repo the PR lives in. The
+# worker inherits the ORIGINAL carrier instead: the dispatched checkout, or the
+# checkout-for answer above.
+ISSUE_TREE="$STATE_DIR/worktrees/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
+if [ -d "$ISSUE_TREE" ] \
+   && git -C "$ISSUE_TREE" rev-parse --verify -q "refs/heads/$BRANCH" >/dev/null 2>&1; then
+  TARGET_REPO="$ISSUE_TREE"
+fi
 TARGET_SLUG="$(slug_for_repo "$TARGET_REPO" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"
 KIPI_GH_REPO_ARGS="$(gh_repo_args "$TARGET_SLUG")"
 export KIPI_GH_REPO_ARGS
