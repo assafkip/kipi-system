@@ -223,6 +223,25 @@ def case_unreadable_schedule_source_exits_1(root: Path) -> None:
     check(out.returncode == 1 and "COULD NOT READ" in out.stderr, f"a missing schedule source exits 1 (got {out.returncode})")
 
 
+def case_a_long_window_is_read_a_week_at_a_time(root: Path) -> None:
+    # ASK-7886: 1000 push runs in 42 days hit GitHub's cap and the loop went blind.
+    import importlib.util
+    from datetime import date
+    spec = importlib.util.spec_from_file_location("row", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    asked = []
+
+    def page(created):
+        asked.append(created)
+        return [{"databaseId": created}, {"databaseId": "same"}]
+
+    rows = mod.week_pages(date(2026, 12, 1), date(2026, 12, 16), page)
+    check(asked == ["2026-12-01..2026-12-07", "2026-12-08..2026-12-14", "2026-12-15..2026-12-16"],
+          f"every day is asked for once, a week at a time: {asked}")
+    check(len(rows) == 4, f"all pages are kept and a repeated run counts once: {len(rows)}")
+
+
 def main() -> int:
     print("test_review_outcome_watch.py")
     for case in (case_replay_reads_worse_on_ci_red, case_labelled_flaky_first_red_stops_counting,
@@ -231,7 +250,7 @@ def main() -> int:
                  case_rca_cites, case_unreadable_source_exits_1, case_missing_rca_dir_or_labels_exits_1,
                  case_old_head_argument_still_runs, case_nightly_red_streak_files_once_per_workflow,
                  case_green_night_ends_the_streak, case_two_dates_one_evening_is_not_a_streak,
-                 case_unreadable_schedule_source_exits_1):
+                 case_unreadable_schedule_source_exits_1, case_a_long_window_is_read_a_week_at_a_time):
         with tempfile.TemporaryDirectory() as tmp:
             case(Path(tmp))
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failed")

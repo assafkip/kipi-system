@@ -1,7 +1,7 @@
 """Ticket work routes off Claude on every path (RULE-2026-12-19-ROUTE, ASK-7393).
 
 Founder, 2026-12-19: "that needs to be for every single path in the code." This pins:
-  - the table: build seats are Ergo, review is Codex, Codex, Kimi, then the Claude seat;
+  - the table: build seats are Ergo, review is Codex, Codex, then Opus, or Kimi on text only;
     writer jobs stay on Claude;
   - coverage: every agent launch site in this repo is classified in
     ticket-route-sites.json, and a BUILD or REVIEW site launches only through
@@ -33,7 +33,7 @@ import model_route  # noqa: E402
 from voiceloop import call_sites as cs  # noqa: E402
 
 ERGO = "bedrock:us.amazon.ergo-1.0"
-CHAIN = ["codex:primary", "codex:secondary", "bedrock:us.moonshotai.kimi-k3.1", "claude:seat"]
+CHAIN = ["codex:primary", "codex:secondary", "claude:seat"]
 DOOR = "fleet-run.sh"
 
 
@@ -80,7 +80,7 @@ class Table(unittest.TestCase):
         self.assertEqual(cli("pick", "--job", "second-runner").splitlines(),
                          ["codex:primary", "codex:secondary", "claude:seat"])
 
-    def test_review_prints_the_four_step_chain_in_order(self):
+    def test_review_prints_the_chain_with_tools_in_order(self):
         self.assertEqual(cli("pick", "--job", "review").splitlines(), CHAIN)
 
     def test_claude_seat_is_a_claude_model(self):
@@ -226,10 +226,46 @@ class Door(unittest.TestCase):
         aws.chmod(0o755)
         pf = self.tmp / "p.txt"
         pf.write_text("review this")
+        files = self.tmp / "files"
+        files.write_text("docs/plan.md\n")
         r = self.door("review", "--model", "bedrock:us.moonshotai.kimi-k3.1", "--prompt-file", str(pf),
-                      KIPI_AWS_BIN=str(aws))
+                      "--files-from", str(files), KIPI_AWS_BIN=str(aws))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "VERDICT: APPROVE")
+
+    def test_the_door_refuses_a_code_review_to_a_seat_without_tools_before_any_call(self):
+        # ASK-7844: 425 reviews of 2026-12-21/22 went to a seat that cannot run anything.
+        calls = self.tmp / "aws.calls"
+        aws = self.bin / "aws"
+        aws.write_text(f"#!/usr/bin/env bash\necho call >> '{calls}'\nexit 1\n")
+        aws.chmod(0o755)
+        text, code = self.tmp / "text", self.tmp / "code"
+        text.write_text("docs/plan.md\n")
+        code.write_text("docs/plan.md\nautomation/x.conf\n")
+        plain, with_diff = self.tmp / "p1", self.tmp / "p2"
+        plain.write_text("review this change to the runner")
+        with_diff.write_text("review\ndiff --git a/run.sh b/run.sh\n+x\n")
+        merge, bare = self.tmp / "p3", self.tmp / "p4"
+        merge.write_text("review\ndiff --cc run.sh\nindex 1,2..3\n")
+        bare.write_text("review\n--- a/run.sh\n+++ b/run.sh\n@@ -1 +1 @@\n")
+        ctx = self.tmp / "ctx"
+        ctx.mkdir()
+        (ctx / "pr.diff").write_text("diff --git a/old.py b/new.md\n")
+        for name, prompt, extra, said in (
+            ("no list at all", plain, [], "no file list: pass --files-from <file>"),
+            ("a code file in the list", plain, ["--files-from", str(code)], "has no tools"),
+            ("a text argument over a code diff in the prompt", with_diff, ["--files-from", str(text)], "has no tools"),
+            ("a rename from code in pr.diff", plain, ["--files-from", str(text), "--context-dir", str(ctx)], "has no tools"),
+            ("a merge diff in the prompt", merge, ["--files-from", str(text)], "has no tools"),
+            ("a plain diff in the prompt", bare, ["--files-from", str(text)], "has no tools"),
+            ("a list that cannot be read", plain, ["--files-from", str(self.tmp / "gone")], "cannot read"),
+        ):
+            with self.subTest(name):
+                r = self.door("review", "--model", "bedrock:us.moonshotai.kimi-k3.1", "--prompt-file",
+                              str(prompt), *extra, KIPI_AWS_BIN=str(aws))
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(said, r.stderr)
+        self.assertFalse(calls.exists(), "Bedrock was called before the door refused")
 
 
 class KimiNoToolsPrompt(unittest.TestCase):

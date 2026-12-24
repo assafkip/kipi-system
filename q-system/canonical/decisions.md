@@ -888,3 +888,23 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Date:** 2026-12-23
 - **Enforcement:** CODE
 - **Held by:** `lane_capacity` in `q-system/.q-system/scripts/linear-lanes.sh` and `capacity_lane_gate` in `kipi-dispatch.sh`; tested by `scripts/test/test-linear-lanes.sh` (case 6), `scripts/test/test-dispatch-capacity-lanes.sh` (case 16) and `scripts/test/test-dispatch-fill-verdict.sh`.
+
+### RULE-2026-12-23-NORUNCAP: No number of live runs holds a start
+- **Origin:** [SYSTEM-INFERRED] from his rule of no invented limits (RULE-2026-12-23-NOPRCOUNT). He never gave a number of runs.
+- **Decision:** the dispatcher's cap on live runs is removed and no other number takes its place, no setting either. What bounds the runs: disk and memory (`linear-lanes.sh --capacity`, RULE-2026-12-23-MEMISDISK), one run per issue, and the shared-files check inside a repo.
+- **Why:** the number was 1, then 3, then the count of repos in the rotation (PR #660, 2026-11-08), kept as a ceiling on spend. Since parallel lanes several runs share a repo, so the count of repos says nothing. On 2026-12-23 at 6:22 PM Pacific it ended a tick with "12 converge run(s) live, cap 10". A minute later 7 were running: every subshell of a run was counted too.
+- **Supersedes:** the derived cap of ASK-4008 (D29).
+- **Date:** 2026-12-23
+- **Enforcement:** CODE
+- **Held by:** `kipi-dispatch.sh` `live_converges` and the `CAPACITY-LANE` block; tested by `scripts/test/test-dispatch-liveness.sh` (case 7) and `scripts/test/test-dispatch-per-repo-concurrency.sh` (case 10b).
+- **Revisit:** Only on his word.
+
+### RULE-2026-12-23-TOOLSFORK: A review of code goes to a model with tools
+- **Origin:** [USER-DIRECTED] (founder, voice, 2026-12-22, 5:36 PM Pacific, verbatim): "If we need a model with tools, it should be Opus, and there should be a fork saying, 'Does this need tools? Go to Opus. Does this not need tools? Go to Kimi or the other one.'" And at 5:53 PM: "Why would reviewer with no tools leave a note? What's the point of that?" And typed on 2026-12-23: "if codex is down, you switch to opus. that is already in canon".
+- **Decision:** the changed files decide, in code, before any call. A change with any code file: Codex on the primary login, Codex on the second login, then Opus, which is not marked degraded there. A change where every file is text (.md, .markdown, .txt, .rst, outside test and fixture folders): Kimi, with a full verdict. A list that is empty or cannot be read counts as code. A seat without tools is never called on code, so there is no note from one.
+- **Replaces, for reviews of code only:** two parts of RULE-2026-12-19-ROUTE: "then `us.moonshotai.kimi-k3.1` on Bedrock" and "Opus only when Kimi cannot be reached, stamped as degraded". Builds do not change.
+- **HIGH changes:** the second read is another model than the first. After a Codex read it is Opus. With both Codex logins out that is `claude-opus-5` and then `claude-opus-5-5`.
+- **Why:** with both Codex logins out on 2026-12-23, Kimi reviewed PR 1535, wrote "Reproducer not run", and blocked it on a major that is false.
+- **Date:** 2026-12-23
+- **Enforcement:** CODE
+- **Held by:** `needs_tools` and `review_door` in `q-system/.q-system/scripts/model_route.py`, `review_door` in `q-system/.q-system/scripts/fleet-run.sh`, and `review_chain` in `q-system/.q-system/scripts/pr-review-agent.sh`; tested by `ReviewFork` in `q-system/.q-system/tests/test_model_routing.py`, `q-system/.q-system/tests/test_ticket_route.py` and `q-system/.q-system/scripts/test/test-review-chain.sh`.
