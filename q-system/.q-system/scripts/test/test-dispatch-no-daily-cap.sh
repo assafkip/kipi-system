@@ -32,6 +32,7 @@ command -v git >/dev/null || { echo "FATAL: git not on PATH"; exit 1; }
 unset KIPI_LINEAR_CLAIMS KIPI_SESSION_ID CLAUDE_SESSION_ID KIPI_WORKTREE_REAPER_CONFIG KIPI_DISPATCH_DAILY_MAX KIPI_DISPATCH_LANE 2>/dev/null || true
 
 WORK="$(mktemp -d)"
+printf 'echo 9\n' > "$WORK/lanes.sh"   # room for 9 more runs: never the reason here
 trap 'rm -rf "$WORK"' EXIT
 G() { git -c user.email=t@t.t -c user.name=t "$@"; }
 
@@ -92,7 +93,7 @@ tick() {  # tick <count-file-suffix> <count> [extra env assignments...]
        KIPI_DISPATCH_REGISTRY="$REG" KIPI_DISPATCH_CURSOR="$WORK/cursor" \
        KIPI_DISPATCH_TURNLOCK="$WORK/turn.lock" KIPI_WORKTREE_REAPER="$REAPER" \
        KIPI_NOTIFY="$WORK/notify" KIPI_DISPATCH_LIVE_PATTERN="kipi-fixture-no-such-converge" \
-       KIPI_DISPATCH_MEM_READING="free=90 procs=0" \
+       KIPI_DISPATCH_LANES_SH="$WORK/lanes.sh" \
        bash "$DISPATCH" ) >"$WORK/stdout.txt" 2>&1
 }
 capped() { grep -q "DAILY CAP" "$DLOG" 2>/dev/null; }
