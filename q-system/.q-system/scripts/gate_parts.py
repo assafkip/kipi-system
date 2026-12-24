@@ -44,6 +44,8 @@ MAX_PARTS = 4
 PART_TARGET_S = 240
 # A test nobody has timed yet. The median of the 585 timed on 2026-12-23 is
 # 1.6 s; this is above it so a batch of new tests spreads out instead of piling up.
+# These need the plugin's own dependencies, installed only on the machine that runs them.
+MCP_TESTS = "plugins/kipi-core/kipi-mcp/tests/"
 UNKNOWN_S = 10
 # States run_tests gives a test that did not execute, each with its own reason.
 ACCOUNTED = {"ran", "failed", "timeout", "quarantined", "skeleton-only", "zero-execution"}
@@ -93,17 +95,23 @@ def write_plan(root: Path, manifest: dict, only, base: str, out: str, notes: lis
     gets no part, and the join then names it instead of nobody noticing."""
     entries = [e for e in manifest.get("expected_tests", []) if only is None or e["path"] in only]
     seconds = read_seconds(root)
-    parts = divide(entries, seconds, workers)
+    # A test whose subject is macOS gets a macOS machine, after the Linux parts.
+    mac = [e for e in entries if e.get("os") == "mac"]
+    linux = divide([e for e in entries if e.get("os") != "mac"], seconds, workers) if len(mac) < len(entries) else []
+    parts = linux + (divide(mac, seconds, workers) if mac else [])
     plan = {"base": base, "digest": digest(parts), 
             "selected": sorted(only if only is not None else [e["path"] for e in entries]),
             "parts": parts, "gate_notes": list(notes)}
     Path(out).write_text(json.dumps(plan, indent=1))
     notes.append(f"plan: {len(entries)} tests in {len(parts)} part(s): "
                  + ", ".join(f"{len(p)} tests {sum(seconds.get(t, UNKNOWN_S) for t in p):.0f}s" for p in parts))
-    # The matrix in validate.yml. Numbers only, so nothing from a path reaches a shell.
+    # The matrix in validate.yml. A number, a fixed runner name and a yes/no, so nothing
+    # from a path reaches a shell.
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-            f.write("parts=" + json.dumps(list(range(1, len(parts) + 1))) + "\n")
+            f.write("parts=" + json.dumps([
+                {"n": n, "os": "ubuntu-latest" if n <= len(linux) else "macos-latest",
+                 "mcp": any(t.startswith(MCP_TESTS) for t in p)} for n, p in enumerate(parts, 1)]) + "\n")
 
 
 def run_part(root: Path, plan: dict, part: int, out: Path) -> int:
