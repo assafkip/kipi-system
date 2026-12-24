@@ -31,6 +31,9 @@ ok()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; }
 
 WORK="$(mktemp -d)"
+# The free disk of this Mac decides nothing here (ASK-7562): the worker reads a floor of 0.
+printf '{"refuse_worktree_below_gb": 0}' > "$WORK/reaper.json"
+export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
 trap 'kill "${SRV_PID:-}" 2>/dev/null; [ -n "${KEEP:-}" ] && echo "kept: $WORK" || rm -rf "$WORK"' EXIT
 
 cat > "$WORK/fixture-server.py" <<'PY'
@@ -110,6 +113,7 @@ for a in "$@"; do [ "$prev" = "--dir" ] && dir="$a"; prev="$a"; done
 if [ "${KIPI_TEST_TIMEOUT:-0}" = "1" ]; then
   [ -z "$dir" ] || printf '%s' 'the fixture runner lacks the fixture capability' > "$dir/.sana-blocked-capability"
   [ -z "$dir" ] || echo "bad build" > "$dir/ergo-output.txt"
+  : > "$KIPI_TEST_CASE_DIR/build.started"
   sleep 30
 elif [ "${KIPI_TEST_SECOND_RUNNER:-0}" = "1" ]; then
   [ -z "$dir" ] || printf '%s' 'the fixture runner lacks the fixture capability' > "$dir/.sana-blocked-capability"
@@ -121,6 +125,17 @@ else
 fi
 echo "done"
 exit 0
+SH
+# The worker's wall clock is `sleep <KIPI_WORKER_TIMEOUT>`. In the timeout case it starts
+# once the build has written its files. One second from the worker's own start ended before
+# a build on a loaded Mac had begun: red 3 of 3 there on 2026-12-23.
+cat > "$STUB/sleep" <<'SH'
+#!/usr/bin/env bash
+if [ "${KIPI_TEST_TIMEOUT:-0}" = "1" ] && [ "${1:-}" = "${KIPI_WORKER_TIMEOUT:-none}" ]; then
+  n=0
+  while [ ! -e "${KIPI_TEST_CASE_DIR:?}/build.started" ] && [ "$n" -lt 1200 ]; do /bin/sleep 0.1; n=$((n+1)); done
+fi
+exec /bin/sleep "$@"
 SH
 chmod +x "$STUB"/* "$WORK"/*.sh
 
