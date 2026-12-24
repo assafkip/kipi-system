@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import sys
 
 import pytest
@@ -153,6 +154,115 @@ def test_the_three_exempt_classes_still_open_a_ticket(cls, linear):
     code, line = a2l.file_alert(EXEMPT[cls], now=1798059600.0)
     assert linear.created == 1, line
     assert gate.ticket_decision(EXEMPT[cls])["class"] == cls
+
+
+# --- the rule is the only answer (PR 1548 round 4) ------------------------------
+#
+# Three repairs met one fault: a second judge took away a ticket the rule had granted. The
+# suites that knew the second judges held the rule open with a stand-in, and this file never
+# had a full queue. So: every kind the rule files, on a real line, through the real door, with
+# the queue over its line and the day's old counters spent, and then past the cleanup.
+MUST_FILE = {
+    "security": EXEMPT["security"],
+    "data-loss": EXEMPT["data-loss"],
+    "retries-spent": ("[alert-to-linear] a queued alert failed 5 retries and was left in the Linear queue for "
+                      "/linear-drain: worker stopped"),
+    "main-red": EXEMPT["main-red"],
+    "red-on-main": "[kipi-system] validate is red on main: 3 failed at 0a88d5ff",
+    "nightly-suite-red": "[kipi-system] nightly red: chief main full suite, main is red: 3 failed",
+    "nightly-run-red": "nightly gates.yml run is red: GitHub issue #1234",  # ASK-7164
+    "review-outcome-red": NIGHTLY_RED,
+    "cap-ladder": ("cap-ladder: the linear-identity pre-commit check refused commits on 12 tickets in 24h; "
+                   "fix the shared check, not the tickets"),  # ASK-7774
+    "pr-owner": ("[kipi-system] pr-owner: o/fx PR #9 (https://github.com/o/fx/pull/9) is outside the fleet "
+                 "(head provenance is fork). pr-owner never acts on it."),
+    "agent-finding": FINDING,
+}
+# Not through alert-to-linear.py: (caller, title, body) for the doors that file these.
+OTHER_DOORS = {
+    "mac-down": ("chief:chief/linear.py", "health:mac-down: no run record for 30 hours", "The Mac is silent."),
+    "gates-red": ("q-system/.q-system/scripts/fleet-health-daily.py", "gates red on main",
+                  "Fix it.\n<!-- kipi-key: fleet-health/gates-red/kipi-system -->"),
+    "standing": ("q-system/.q-system/scripts/fleet-health-daily.py", "x.py keeps failing",
+                 "Fix x.py.\n" + gate.standing_line(3) + "\n<!-- kipi-key: fleet-health/useless-lines/x.py -->"),
+    "drafter": ("q-system/.q-system/scripts/linear-dor-drafter.py", "the drafter's run failed",
+                "Fix it.\n<!-- kipi-key: linear-dor/run-failure -->"),
+}
+AT = 1798059600.0
+
+
+@pytest.fixture(params=["queue-over-its-line", "low-precision-list"])
+def full_queue(request, files, linear):
+    """What the old judges read, as they left it on this Mac: the real files, not a stand-in."""
+    now = dt.datetime.fromtimestamp(AT, dt.timezone.utc)
+    (files / "queue-depth.json").write_text(json.dumps(
+        {"ts": now.isoformat(), "over_line": True, "open_non_held": 574, "line": 150}))
+    (files / f"budget-{now.astimezone():%Y-%m-%d}.json").write_text(json.dumps({"global": 99, "detectors": {}}))
+    if request.param == "low-precision-list":
+        (files / "precision-floor.json").write_text(json.dumps({"computed_at": AT, "floored": [
+            "cap-ladder", "pr-owner", "consulting", "nightly gates", "nightly red", "review-outcome-loop"]}))
+    return linear
+
+
+def _held_for_months(title, body):
+    return _open("A-1", title, body=body, age=60, labels=["triage:held"])
+
+
+@pytest.mark.parametrize("kind", sorted(MUST_FILE))
+def test_every_kind_the_rule_files_gets_its_own_ticket_over_a_full_queue_and_keeps_it(kind, full_queue):
+    line = MUST_FILE[kind]
+    code, said = a2l.file_alert(line, now=AT)
+    assert code == a2l.EXIT_OK and said.startswith("filed "), said
+    ticket = full_queue.create_input
+    assert full_queue.created == 1 and ticket["title"] == a2l.title_for(line)
+    plan = ut.cleanup_plan([_held_for_months(ticket["title"], ticket["description"])], set(), gate, NOW)
+    assert plan == {"cancel": [], "kept": []}
+
+
+@pytest.mark.parametrize("kind", sorted(OTHER_DOORS))
+def test_the_kinds_of_the_other_doors_open_and_stay_open_too(kind):
+    caller, title, body = OTHER_DOORS[kind]
+    text = gate.ensure(title, body, check_hint="a test passes", defect=True, caller=caller)
+    plan = ut.cleanup_plan([_held_for_months(title, text)], set(), gate, NOW)
+    assert plan == {"cancel": [], "kept": []}
+
+
+def _alternatives(pattern):
+    """The top-level `a|b|c` of an exempt pattern, each a kind of its own."""
+    inner = re.fullmatch(r"\(\?i:(.*)\)", pattern)
+    out, depth = [""], 0
+    for ch in inner.group(1) if inner else pattern:
+        depth += (ch == "(") - (ch == ")")
+        if ch == "|" and not depth:
+            out.append("")
+        else:
+            out[-1] += ch
+    return [("(?i)" if inner else "") + a for a in out]
+
+
+def test_the_two_lists_above_name_every_kind_the_registry_files():
+    """A kind added to the registry with no line above is a kind nobody drove through the door."""
+    reg = json.loads((ROOT / "ticket-producers.json").read_text())
+    lines = [gate._alert_line(x, "") for x in MUST_FILE.values()] + [t for _c, t, _b in OTHER_DOORS.values()]
+    keys = [m.group(1) for _c, _t, b in OTHER_DOORS.values() for m in [gate._KEY_MARK.search(b)] if m]
+    for e in reg["alert_rule"]["exempt"]:
+        for alternative in _alternatives(e["match"]):
+            assert any(re.search(alternative, x) for x in lines), alternative
+        assert not e.get("key") or any(re.search(e["key"], k) for k in keys), e
+    for s in reg["alert_rule"]["standing"]:
+        field, seen = ("title", lines) if s.get("title") else ("key", keys)
+        assert any(re.search(s[field], x) for x in seen), s
+    for r in reg["producers"]:
+        if r.get("admission") == "work" and any(p.endswith("/alert-to-linear.py") for p in r["create_paths"]):
+            refused = any(rt.get("match") == "." and rt["consumer"] is None for rt in r.get("routes") or [])
+            assert refused or any(re.search(r["signature"], x) for x in lines), r["id"]
+
+
+@pytest.mark.parametrize("ident", sorted(TODAY))
+def test_a_plain_alert_over_a_full_queue_opens_nothing_and_joins_no_shared_ticket(ident, full_queue):
+    code, said = a2l.file_alert(TODAY[ident], now=AT)
+    assert code == a2l.EXIT_OK and said.startswith("refused ("), said
+    assert full_queue.created == 0 and full_queue.comments == 0
 
 
 def test_a_line_that_quotes_a_red_main_is_not_a_red_main(linear):
@@ -436,8 +546,9 @@ CASES = [
     (_open("A-6", L, comments=[("a person", "<!-- marker --> Still here"), ("Sana", "note"), (None, "bot")]), "cancel"),
     (_open("A-7", EXEMPT["main-red"]), None),
     (_open("A-8", "Extend base-red reading to the other verify.sh suites", body="Consumer: sana"), None),
-    (_open("A-9", "Extend base-red reading", body="Consumer: sana", labels=["triage:held"], age=ut.HELD_MAX_DAYS), "cancel"),
-    (_open("A-10", "Extend base-red reading", body="Consumer: sana", labels=["triage:held"], age=ut.HELD_MAX_DAYS - 1), None),
+    # A hold is no reason to cancel, however old: the rule is the only one asked.
+    (_open("A-9", "Extend base-red reading", body="Consumer: sana", labels=["triage:held"], age=90), None),
+    (_open("A-10", L, labels=["triage:held"]), "cancel"),
 ]
 
 
@@ -447,6 +558,17 @@ def test_cleanup_cancels_what_the_door_would_refuse_and_nothing_a_person_holds(i
     assert [k for k in ("cancel", "kept") if plan[k]] == ([want] if want else [])
     if want:
         assert plan[want][0]["cause"]
+
+
+def test_a_missing_lanes_dir_is_no_lanes_and_an_unreadable_one_stops_the_cleanup(tmp_path, monkeypatch):
+    lane = ut._module("lane_mark_al", "lane-mark.py")
+    monkeypatch.setattr(ut, "_module", lambda *_a: lane)
+    monkeypatch.setattr(lane, "lanes_dir", lambda: str(tmp_path / "none"))
+    assert ut.live_lane_ids(NOW) == set()
+    (tmp_path / "a-file").write_text("")
+    monkeypatch.setattr(lane, "lanes_dir", lambda: str(tmp_path / "a-file"))
+    with pytest.raises(NotADirectoryError):
+        ut.live_lane_ids(NOW)
 
 
 def test_cleanup_cancels_only_with_apply_and_leaves_a_row(monkeypatch):

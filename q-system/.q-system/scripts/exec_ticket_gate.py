@@ -463,8 +463,8 @@ def route(caller: str, text: str, path=None):
     if not rows:
         return None
     hit = [r for r in rows if r.get("signature") and re.search(r["signature"], text or "", re.M)]
-    # Two rows share alert-to-linear.py. A body neither signature matches (the
-    # over-budget digest) belongs to the row that says default_for_path, never
+    # Two rows share alert-to-linear.py. A body neither signature matches
+    # belongs to the row that says default_for_path, never
     # to whichever is listed first: that was the stopped spillover row.
     row = (hit or [r for r in rows if r.get("default_for_path")] or rows)[0]
     out = {"producer": row.get("id"), "consumer": row.get("consumer"), "action": row.get("action"),

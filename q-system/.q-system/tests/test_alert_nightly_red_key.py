@@ -71,11 +71,8 @@ def test_the_chief_nightly_key_takes_over_its_old_ticket():
     assert mod._SUCCEEDS == {mod.fingerprint(NIGHT_1222): "ASK-7108"}
 
 
-def test_a_red_main_is_exempt_from_the_queue_line():
-    assert mod.budget_class(NIGHT_1222) == "exempt"
-    admit, why = mod.budget_admits({"global": 99}, mod.alert_detector(NIGHT_1222), "exempt",
-                                   {"over_line": True, "open_non_held": 331, "line": 150})
-    assert admit, why
+def test_a_red_nightly_gets_its_ticket_from_the_rule():
+    assert mod.no_consumer(NIGHT_1222, mod.fingerprint(NIGHT_1222)) == ""
 
 
 class FakeLinear:
@@ -261,7 +258,7 @@ def test_a_scheduled_workflow_with_no_suite_is_an_ordinary_alert():
     r = {"repo": "app", "door": ".github/workflows/heartbeat.yml", "run": 902,
          "conclusion": "failure", "failed": [], "suite": False}
     red, green = "[app] " + scan.red_line("acme", r), "[app] " + scan.green_line("acme", r)
-    assert "main is red" not in red and mod.budget_class(red) == "budgeted"
+    assert "main is red" not in red
     assert "Definition of Ready" not in mod._alert_description(red, "f")
     assert mod.fingerprint(red) == mod.fingerprint(green)
     assert mod.fingerprint(red) == mod.fingerprint("[app] " + scan.red_line("acme", {**r, "run": 903}))

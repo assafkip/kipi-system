@@ -64,8 +64,8 @@ def fake(tmp_path, monkeypatch):
 @pytest.mark.parametrize("msg", [
     REAPER,
     REAPER + " Kept 2 worktrees, 1.2 GB in all. Largest first: 1.2 GB wt/ask-1 (dirty) idle 2d.",
-    DISPATCH, JANITOR, JANITOR_PAGE,
-], ids=["reaper", "reaper-with-kept-list", "dispatch", "janitor", "janitor-page"])
+    DISPATCH, JANITOR, JANITOR_PAGE, "[kipi-system] disk full on the fleet host",
+], ids=["reaper", "reaper-with-kept-list", "dispatch", "janitor", "janitor-page", "disk-full"])
 def test_a_free_disk_level_files_no_ticket(msg, fake):
     code, line = a2l.file_alert(msg, now=1000.0)
     assert fake.created == 0 and "no consumer" in line, line

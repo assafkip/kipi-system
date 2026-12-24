@@ -159,13 +159,13 @@ def test_the_old_memory_gate_page_files_no_ticket(fake):
 
 
 def test_an_exempt_alert_files_without_a_target(fake):
-    """A red main pages through every gate by decision (_BUDGET_EXEMPT)."""
+    """A red main passes every gate by decision (alert_rule.exempt)."""
     code, line = a2l.file_alert("[kipi-system] main is red on the full suite", now=1000.0)
     assert fake.created == 1, line
 
 
 def test_dry_run_says_the_refusal(fake):
-    assert "machine-condition" in a2l.intake_decision(MACHINE["ASK-7140-usage-limit"], 1000.0)
+    assert "machine-condition" in a2l.intake_decision(MACHINE["ASK-7140-usage-limit"])
 
 
 # --- ASK-7789 r5: the emitter can live in any fleet repo -------------------

@@ -230,8 +230,8 @@ def carry_failed(red: list[dict], prev: dict | None) -> None:
 # digested onto ASK-7162, and a red main, which blocks every commit in that
 # repo, reached no builder. The head below is the ticket's identity:
 # alert-to-linear.py's _ROLLUP_LISTS cuts everything after "full suite", so a
-# new failing set is a repeat on the same ticket, and "main is red" is a
-# _BUDGET_EXEMPT class, so the queue line never digests it.
+# new failing set is a repeat on the same ticket, and "main is red" is exempt in
+# ticket-producers.json, so the alert rule files it.
 def nightly_head(r: dict) -> str:
     if not r.get("suite", True):
         return f"scheduled red: {r['repo']} {Path(r['door']).stem} workflow"

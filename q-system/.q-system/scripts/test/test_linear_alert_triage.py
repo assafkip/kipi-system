@@ -2293,11 +2293,6 @@ class TestR1ARepeatRecurrenceIsPromotedNotHeldAgain(DedupScratch):
 
 class TestR2TheDigestIsNeverHeldOrTriaged(DedupScratch):
 
-    def test_titles_match_alert_to_linear(self):
-        sink = _load("alert_to_linear_titles", "alert-to-linear.py")
-        self.assertEqual(triage.DIGEST_TITLES,
-                         (sink.DIGEST_TITLE, sink._PRECISION_DIGEST_PREFIX))
-
     def test_a_held_digest_is_released_and_not_judged(self):
         a, notes = held("ASK-7162")
         a["title"] = triage.DIGEST_TITLES[0]

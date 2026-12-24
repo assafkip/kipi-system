@@ -333,10 +333,6 @@ OPEN_Q = """query($after: String) { issues(first: 100, after: $after, filter: {
   pageInfo { hasNextPage endCursor }
   nodes { identifier title description createdAt state { type } labels { nodes { name } }
     attachments { nodes { url } } comments(first: 50) { nodes { body user { name } botActor { name } } } } } }"""
-HELD_LABEL = "triage:held"
-#: Triage holds what it cannot write as work and re-tests it each night (run_reentry). The
-#: door now refuses nearly all of those, so a hold this old has had its re-tests.
-HELD_MAX_DAYS = 7
 SCRIPT_USER = "Sana"
 # What the fleet writes under the founder's account: markers, signed notes, counters.
 _MACHINE_COMMENT = re.compile(r"^\s*(?:<!--|\*\*[\w-]+\*\* ·|Still firing\.|Closed by |Over budget |Recovered\.)")
@@ -374,24 +370,32 @@ def hold_on(issue: dict, lanes: set[str]) -> str:
 
 def cleanup_plan(issues: list[dict], lanes: set[str], gate, now: dt.datetime | None = None) -> dict:
     """{cancel, kept}: the open tickets the rule would only log today. A standing ticket is
-    judged on its age, which is how long its finding has been open."""
+    judged on its age, which is how long its finding has been open.
+
+    The rule is the only reason to cancel. A 7-day limit on `triage:held` stood here as a
+    second one. On 2026-12-24 the only held ticket the rule kept was a security alert, so the
+    limit could cancel must-file tickets and nothing else (PR 1548)."""
     now = now or dt.datetime.now(dt.timezone.utc)
     plan: dict = {"cancel": [], "kept": []}
     for i in issues:
         title, body = i.get("title") or "", i.get("description") or ""
         age = (now - dt.datetime.fromisoformat(i["createdAt"].replace("Z", "+00:00"))).days
-        cause = ""
-        if gate.is_alert_ticket(title, body):
-            cause = gate.ticket_decision(title, body, days=age + 1)["cause"]
-        held = HELD_LABEL in {n["name"] for n in (i.get("labels") or {}).get("nodes") or []}
-        if not cause and held and age >= HELD_MAX_DAYS:
-            cause = f"held {age} days: triage could not write it as work, and its nightly re-tests changed nothing"
+        cause = gate.ticket_decision(title, body, days=age + 1)["cause"] if gate.is_alert_ticket(title, body) else ""
         if not cause:
             continue
         why = hold_on(i, lanes)
         plan["kept" if why else "cancel"].append(
-            {"ticket": i["identifier"], "line": title, "cause": cause, "held": held, "why": why})
+            {"ticket": i["identifier"], "line": title, "cause": cause, "why": why})
     return plan
+
+
+def live_lane_ids(now: dt.datetime) -> set[str]:
+    """Tickets a session holds now. No lanes dir means no lanes, as critical-stall-alarm.py
+    reads it. Any other failure raises: a lane this cannot see may be live."""
+    try:
+        return {lane[0] for lane in _module("lane_mark_for_cleanup", "lane-mark.py").live_lanes(now)}
+    except FileNotFoundError:
+        return set()
 
 
 def _close(ticket: str, why: str) -> str:
@@ -416,8 +420,8 @@ def cleanup(ln, lanes: set[str], apply: bool, gate=None, close=None) -> int:
               f"{r['line'][:110]} :: {said if apply and said else r['cause'][:120]}")
     for r in plan["kept"]:
         print(f"kept {r['ticket']} ({r['why']}) {r['line'][:110]}")
-    print(f"alert cleanup: {len(issues)} open, {len(plan['cancel'])} to cancel "
-          f"({sum(r['held'] for r in plan['cancel'])} of them held), {failed} failed, {len(plan['kept'])} kept")
+    print(f"alert cleanup: {len(issues)} open, {len(plan['cancel'])} to cancel, "
+          f"{failed} failed, {len(plan['kept'])} kept")
     return 1 if failed else 0
 
 
@@ -439,9 +443,7 @@ def main(argv=None) -> int:
     ap.add_argument("--apply", action="store_true", help="with --cleanup: cancel them, cause in a comment")
     args = ap.parse_args(argv)
     if args.cleanup:
-        lanes = {lane[0] for lane in _module("lane_mark_for_cleanup", "lane-mark.py").live_lanes(
-            dt.datetime.now(dt.timezone.utc))}
-        return cleanup(_alert_module()._load_linear(), lanes, args.apply)
+        return cleanup(_alert_module()._load_linear(), live_lane_ids(dt.datetime.now(dt.timezone.utc)), args.apply)
     ingest()
     rows = read()
     if args.json:

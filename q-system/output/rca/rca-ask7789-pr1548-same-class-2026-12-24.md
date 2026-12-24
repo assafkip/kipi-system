@@ -1,0 +1,149 @@
+# RCA: the alert rule grants a ticket and another judge takes it away
+
+**Date:** 2026-12-24
+**Trigger:** the review of PR 1548 refused it at 6:21 AM Pacific, the third time for one class of fault.
+**Surface-fix commit:** the commit that adds this file
+**Structural-fix commit:** the same commit
+
+## What happened
+
+The founder ruled that an alert opens no ticket. PR 1548 builds that as one function,
+`ticket_decision()`. A few kinds still need a ticket because something depends on it. Three
+times, one of those tickets was refused, canceled or put on a shared ticket. Each repair fixed
+the kind that the review had named.
+
+## Surface symptom
+
+Real rule and real door, queue over its line, commit 76b8ebb24:
+
+```
+digested into ASK-101 (queue over the line: 574 open non-held, line 150): [consulting] kipi-web/node_modules is absent ...
+digest write failed (alert, only logged (RULE-2026-12-23-ALERTLOG) ...); NOT filed, queued for retry
+held 60 days: triage could not write it as work, and its nightly re-tests changed nothing   (a SECURITY ticket)
+```
+
+The new reproducer had 27 failures. Ten were alerts that lost their own ticket at the door.
+Sixteen were must-file tickets that the hourly cleanup would cancel for their age. One was a
+sample line of the test that did not match the registry; the line was corrected.
+
+## Surface root cause
+
+`alert-to-linear.py` asked the rule first. It then asked three older judges: a precision floor,
+a repeat counter and a day budget with a queue line. All three send a line to a digest ticket.
+The digest is an alert ticket itself, so the door refuses to open it and the cleanup cancels it.
+`useless_tickets.py` had a second reason to cancel: seven days under the label `triage:held`.
+
+## Structural root cause
+
+### Root cause #1
+
+type: implicit-contract
+
+The older judges were built when every alert filed. Their job was to hold back a flood. The rule
+changed the default to "no ticket", and nothing asked what was left for them to hold back. The
+answer is: only the lines that the rule grants. A limiter behind a strict rule can only harm.
+
+### Root cause #2
+
+type: missing-test
+
+The suites that knew the budget held the rule open with a stand-in (`every_alert_files`). The
+suite that knew the rule never had a full queue. Each half was green, and no test ran both.
+
+### Root cause #3
+
+type: process
+
+Each repair started from the kind in the finding. No repair listed every place that decides, or
+every kind that must file. So the next place and the next kind were found by the next review.
+
+## Every place that decides over a ticket
+
+Opening, in the alert door (`alert-to-linear.py`):
+
+- `is_noise()`: fixed noise words. A security line overrides them. Stays, runs before the rule.
+- `no_consumer()`: asks `consumer_verdict()`, which holds the machine-condition routes and then
+  the rule. Stays, it is the rule's own entry.
+- The precision floor, the repeat counter, the day budget with the queue line. Ran after the
+  rule. Deleted.
+- `sustained_defers()`: one fixed fingerprint, a converge stall. The rule logs that line, so it
+  can touch no must-file line. Stays.
+- The fingerprint lock and the dedupe: a repeat is counted on the open ticket. Stays.
+
+Opening, at the other doors:
+
+- `exec_ticket_gate.ensure()` for every script door and the hand door: asks the rule.
+- `fleet-health-daily.py` `_with_days()`: counts the days, then asks the rule.
+- Chief's `ticket_rule.py`: asks the rule, then Chief's own cap of 25 a day. Work, security, data
+  loss and a red main pass that cap. Only `health:mac-down` could meet it, and the cloud check
+  that files it starts with an empty count. Not changed here.
+
+Keeping or canceling:
+
+- `useless_tickets.py` `cleanup_plan()`: asks the rule. Its seven-day limit on a hold was a
+  second answer. On 2026-12-24 the only held ticket that the rule keeps was a security alert, so
+  the limit had only must-file tickets left to cancel. Deleted. It also went against the
+  founder's ruling of 2026-11-08, quoted in `linear-alert-triage.py`, that time alone is no event.
+- `linear-alert-triage.py`: closes on evidence, such as an ended subject or a newer duplicate. Stays.
+- `fleet-health-daily.py` closers and `alert-to-linear.py --recovered`: close when the check runs
+  clean. Stays.
+
+## Who depends on each must-file ticket
+
+- Security, data loss, a queued alert that spent its retries: Sana's queue. No other script acts on them.
+- A red main and a red nightly run: the builder that repairs main. The fleet health job updates and closes the ticket.
+- A red reviewed workflow from `review-outcome-loop`: the builder that reads the failed step.
+- Cap-ladder's broken shared check: `cap-ladder.py` holds the other tickets on it until it closes.
+- A pull request from outside: its only owner, because no script may act on it. `pr-owner.py` records the number and never asks again.
+- A finding that an agent wrote: the finding itself. The door is its only record in the queue.
+- The Mac is silent: the cloud check. Nothing on the Mac can report it.
+- The drafter's run failed: all drafting stops until it is repaired.
+- A script or job seen on three days: `fleet-health-daily.py` updates it in place and closes it.
+
+What went through the budget, and what happens now: spillover and learned lessons do not depend
+on it. Spillover is refused earlier by its own route (RULE-2026-12-13-SPILLCAP), and lessons go
+through Chief's door. The exempt classes were never refused by it. Everything else was an alert
+that the rule now logs, or a kind from the list above. So the budget protected nothing real.
+
+## Verification
+
+- Ran `test_alert_opens_no_ticket.py` with the new cases on the code of 76b8ebb24: 27 failed, 81 passed.
+- Ran it after the repair: 109 passed.
+- The cases use the real rule, the real door and the real registry. Only Linear is a double. The
+  queue file, the day's count and the low-precision list are real files in a test folder.
+- `test_the_two_lists_above_name_every_kind_the_registry_files` fails when the registry gets a
+  kind that no line drives through the door.
+- The opposite holds too: six real alerts of 2026-12-23 over a full queue open no ticket and
+  write no comment on a shared one.
+
+## Contributing factors
+
+- The digest hid the loss. A line put on it counted as handled for every caller.
+- The queue has been over its line for days, so the budget judged nearly every line.
+- The cleanup read the lanes folder without a guard and crashed where the folder does not exist.
+  `critical-stall-alarm.py` already had that guard.
+
+## Fixes shipped
+
+- Surface fix: must-file kinds get their own ticket over a full queue, and an old hold is no reason to cancel.
+- Structural fix: `ticket_decision()` is the only answer. The budget, the queue line, the repeat
+  counter, the precision floor, the digests and the hold limit are deleted with their tests. The
+  reproducer drives every kind in the registry through both halves together.
+
+## Recurrence
+
+- `rca-ask7789-pr1548-three-rounds-2026-12-23.md`: its repairs covered the kinds known that day.
+  They failed because the second judges stayed in place and no list of kinds was held by a test.
+
+## Action items
+
+- [x] Delete every judge that runs after the rule: owner: sana, code
+- [x] Drive every must-file kind through the rule, the door and the cleanup in one test: owner: sana, test
+- [x] A missing lanes folder means no lanes, any other failure stops the cleanup: owner: sana, code
+- [ ] After the merge, run the cleanup's dry list, read it, then run it: owner: sana, process
+
+## Lessons
+
+- When a rule changes a default, list the judges behind it. A limiter behind a strict rule can only take away what the rule grants.
+- A stand-in that holds one gate open must have one test beside it with both gates real.
+- Do not repair the kind in the finding. List every place that decides, then repair the list.

@@ -198,10 +198,6 @@ grep -q "test message" "$TMP/err" \
 #         Every line names a file (notify-fixture.sh, ok_path.py): alert-to-linear
 #         refuses a line that names nothing a builder changes (RULE-2026-12-21-NOUNBUILDABLE).
 #         Every line says main is red: any other alert is only logged (ASK-7789).
-#         Each write is its OWN detector: "test message" has fired about 8
-#         times by now, past the intake budget's 2 a day per detector, and an
-#         over-budget alert lands on the digest whatever the server says
-#         (ASK-3948). The self-test is about the server, not the budget.
 WRITE_MSG="self-test ok-path: main is red, says ok_path.py" \
   write KIPI_LINEAR_API_KEY=stub KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/ok"
 a=$?

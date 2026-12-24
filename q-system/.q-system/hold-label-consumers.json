@@ -82,7 +82,7 @@
       "consumer": {
         "path": "q-system/.q-system/scripts/stall-sweep.py",
         "job": "com.kipi.stall-sweep",
-        "what": "Hourly: cancel_logged_alerts() runs useless_tickets.py --cleanup, which cancels a held ticket the alert door would only log today, and any ticket still held 7 days after it opened (HELD_MAX_DAYS, ASK-7789). Before that, linear-alert-triage.py run_reentry re-tests each hold every night at 02:30 against what changed since (ASK-4014)."
+        "what": "Hourly: cancel_logged_alerts() runs useless_tickets.py --cleanup, which cancels a held ticket when the alert rule would only log it today (ASK-7789). Age alone never ends a hold. A held ticket the rule files (security, data loss, a red main) stays open: every night at 02:30 linear-alert-triage.py run_reentry() puts it back in triage when it fired again, its text changed or the triage model changed, and the pre-pass closes one whose subject ended (ASK-4014)."
       }
     },
     "needs-live-check": {
