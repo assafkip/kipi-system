@@ -80,6 +80,49 @@ def test_its_own_process_and_plain_reading_stay_allowed(command):
     assert ask(command) == (0, ""), command
 
 
+# ASK-7973. The CLI ends a command after 90 seconds, but not what the command left behind: with
+# the limit at 5 seconds `sleep 20 &` ran its full 20 (probed 2026-12-23).
+@pytest.mark.parametrize("command", [
+    "bash x.sh > $TMPDIR/out 2>&1 &",
+    "python3 -m pytest -q t.py > out.txt 2>&1 & echo started",
+    "(bash x.sh > out 2>&1 &)",
+    "bash x.sh &\nsleep 80; tail out",
+    "nohup bash x.sh > out",
+    "setsid bash x.sh",
+    "bash x.sh & disown",
+    "bash x.sh & P=$!; echo $P",
+    "bash a.sh & P=$!; kill $P; bash b.sh &",
+])
+def test_a_command_that_leaves_a_process_is_refused_with_the_limit(command):
+    code, said = ask(command)
+    assert code == 2, command
+    assert "90 seconds" in said
+
+
+@pytest.mark.parametrize("command", [
+    "bash x.sh && echo ok",
+    "bash x.sh > out 2>&1; tail out",
+    "bash x.sh &> out",
+    "bash x.sh &>> out",
+    "bash x.sh |& tail",
+    "echo a >&2",
+    "grep -n 'a & b' x.py",
+    'grep -n "a & b" x.py',
+    "echo a \\& b",
+    "cat > x.py <<'E'\nprint(5 & 3)  # don't\nE\npython3 x.py",
+    "cat > x.py <<-\"END\"\nx = a & b\n\tEND\npython3 x.py",
+    "echo $((5 & 3))",
+    "ls  # this & that",
+    "bash x.sh & bash y.sh & wait",
+    "for i in 1 2; do bash x.sh & done; wait",
+    'bash x.sh & P=$!; sleep 3; kill "$P"',
+    "bash x.sh & P=$!; trap 'kill $P' EXIT; sleep 3",
+    "grep -rn nohup q-system",
+])
+def test_an_ampersand_that_leaves_nothing_behind_stays_allowed(command):
+    assert ask(command) == (0, ""), command
+
+
 def test_what_cannot_be_read_is_refused():
     r = subprocess.run(["python3", str(HOME / "scripts" / "reviewer-process-guard.py")],
                        input="not json", capture_output=True, text=True, timeout=30)

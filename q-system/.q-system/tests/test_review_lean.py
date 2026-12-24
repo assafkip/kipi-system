@@ -24,7 +24,8 @@ OLD = ("cd '{root}' && KIPI_AGENT=pr-reviewer {fleet} -p --model '{model}' \"$1\
 STUB = textwrap.dedent("""\
     #!/usr/bin/env bash
     { printf 'ARGV'; for a in "$@"; do printf '\\t%s' "$a"; done; printf '\\n';
-      printf 'ENV\\t%s\\t%s\\t%s\\n' "${CLAUDE_CODE_DISABLE_CLAUDE_MDS:-}" "${CLAUDE_CODE_DISABLE_AUTO_MEMORY:-}" "${KIPI_REVIEW_SCRIPTS:-}"; } >> "$REC"
+      printf 'ENV\\t%s\\t%s\\t%s\\n' "${CLAUDE_CODE_DISABLE_CLAUDE_MDS:-}" "${CLAUDE_CODE_DISABLE_AUTO_MEMORY:-}" "${KIPI_REVIEW_SCRIPTS:-}";
+      printf 'LIMIT\\t%s\\t%s\\t%s\\n' "${BASH_DEFAULT_TIMEOUT_MS:-}" "${BASH_MAX_TIMEOUT_MS:-}" "${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:-}"; } >> "$REC"
     """)
 
 
@@ -49,7 +50,8 @@ def build(lib, lean, tmp, mode):
     env = {**os.environ, "REC": str(rec), "PATH": f"{stub}:{os.environ['PATH']}"}
     # A lean reviewer runs this suite with the lean env exported; drop it so "off"
     # is measured from a clean env (#799 round 1: false red inside a lean session).
-    for k in ("KIPI_REVIEW_LEAN", "CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "KIPI_REVIEW_SCRIPTS"):
+    for k in ("KIPI_REVIEW_LEAN", "CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "KIPI_REVIEW_SCRIPTS",
+              "BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"):
         env.pop(k, None)
     if lean is not None:
         env["KIPI_REVIEW_LEAN"] = lean
@@ -66,7 +68,7 @@ def build(lib, lean, tmp, mode):
                    capture_output=True, text=True)
     rows = rec.read_text().splitlines()
     argv = rows[0].split("\t")[1:]
-    return cmd, argv, rows[1].split("\t")[1:], str(root), fleet
+    return cmd, argv, rows[1].split("\t")[1:] + rows[2].split("\t")[1:], str(root), fleet
 
 
 def failures(lib, tmp):
@@ -78,7 +80,7 @@ def failures(lib, tmp):
         cmd, argv, env, root, fleet = build(lib, "0", tmp, mode)
         if cmd != OLD.format(root=root, fleet=fleet, model="claude-test", dest=f"{tmp}/out"):
             bad.append(f"{mode}: off is not byte-identical")
-        if "--setting-sources" in argv or env != ["", "", ""]:
+        if "--setting-sources" in argv or env != [""] * 6:
             bad.append(f"{mode}: off leaks lean flags or env")
         _, argv, env, _, _ = build(lib, None, tmp, mode)
         for v in ("1", "true", ""):
@@ -93,6 +95,10 @@ def failures(lib, tmp):
             bad.append(f"{mode}: lean does not attach the guard settings")
         if env[:2] != ["1", "1"] or env[2] != str(SCRIPTS):
             bad.append(f"{mode}: lean env wrong {env}")
+        # ASK-7973: one command of a review ends after 90 seconds. The default alone does not hold
+        # it, a reader can ask for ten minutes; and a background command has no limit at all.
+        if env[3:] != ["90000", "90000", "1"]:
+            bad.append(f"{mode}: a command can run past 90 seconds {env[3:]}")
         if argv[0] != "-p" or "PROMPT" not in argv:
             bad.append(f"{mode}: prompt not passed as \"$1\"")
     return bad
@@ -111,6 +117,9 @@ MUTANTS = {
     "mcp kept": ("--strict-mcp-config ", ""),
     "guards not attached": ("--settings '$sdir/../review-lean-settings.json' ", ""),
     "claude.md kept": ("CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ", ""),
+    "no default limit": ("BASH_DEFAULT_TIMEOUT_MS=90000 ", ""),
+    "a reader can ask for more": ("BASH_MAX_TIMEOUT_MS=90000 ", ""),
+    "background commands on": ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ", ""),
     "scripts dir not exported": ("KIPI_REVIEW_SCRIPTS='$sdir' ", ""),
 }
 
