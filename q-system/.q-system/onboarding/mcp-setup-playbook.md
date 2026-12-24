@@ -176,6 +176,12 @@ Same as CLI - full local access. Friendlier UI than terminal.
 - Second most common: Notion integration wasn't shared with the right databases
 - Fix: regenerate the token and paste again
 
+### "I added an API key to my shell profile but the MCP still fails"
+- Cause: Claude Code reads environment variables when the process starts. Editing `~/.zshrc`, `~/.bashrc`, or another shell profile does not change the environment of the running process.
+- Fix: quit Claude Code completely, open a fresh terminal so the profile is read, then relaunch Claude Code from that terminal. Reconnecting the MCP server is not enough: it starts a child of the same session with the same stale environment.
+- Confirm the variable is set in the fresh terminal without printing its value, then launch from that same terminal.
+- Limit: this applies to values read from the process environment at start. Settings changed inside the running session do not need a relaunch.
+
 ### "I connected everything but Claude can't see my data"
 - For Notion: databases must be explicitly shared with the integration (Connections menu)
 - For Gmail/Calendar: permissions might have been denied during OAuth

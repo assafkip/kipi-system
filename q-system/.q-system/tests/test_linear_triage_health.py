@@ -256,6 +256,26 @@ def test_the_off_board_refusals_survive_the_subprocess(monkeypatch):
     assert out["write_failures"] == 0
 
 
+def test_what_the_router_left_where_it_is_reaches_the_daily_run(monkeypatch):
+    """PR #1629, second reader: both lists stopped here, so a ticket held back for good read
+    as 0 with work. One that waits is a breach. One that names files of two repos is not:
+    the project's half is real work, so an alert would come back every day."""
+    payload = json.dumps({"registry_ok": True, "pending": 0, "unroutable": 0, "written": 0,
+                          "write_failures": 0, "waits_for_old_tree": ["ASK-60"],
+                          "split_between_repos": ["ASK-61"]})
+
+    class Res:
+        stdout = payload
+
+    monkeypatch.setattr(health.subprocess, "run", lambda *a, **k: Res())
+    out = health.route_pending()
+    assert (out["waits_for_old_tree"], out["split_between_repos"]) == (["ASK-60"], ["ASK-61"])
+    base = {"unrouted": 0, "needs_triage": 0, "oldest_triage_days": 0.0, "oldest_triage_id": ""}
+    assert health.breaches(dict(base, route_split_between_repos=["ASK-61"])) == []
+    line, = health.breaches(dict(base, route_waits_for_old_tree=["ASK-60"]))
+    assert line.startswith("1 ticket(s) belong in kipi-system") and "ASK-60" not in line
+
+
 def test_a_route_to_a_project_not_on_the_board_raises_a_named_breach():
     """PR #679 review, major: the refusal removed the no-such-project write failure
     that used to raise this. Without a breach the only consumer was a log line."""

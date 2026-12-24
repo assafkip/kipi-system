@@ -161,7 +161,8 @@ def is_machine_report(title: str, description: str) -> bool:
 
 # ---------------------------------------------------------------------------
 # A ticket is created only for a named consumer with a concrete action
-# (RULE-2026-12-13-CONSUMER, ASK-7043).
+# (RULE-2026-12-13-CONSUMER, ASK-7043). RULE-2026-12-24-CONSUMER is the same rule after its
+# text changed; copies not yet synced still name the first id, so both stay here (ASK-6093).
 #
 # Founder, 2026-12-13: "if you can provide a reason to why a ticket should be
 # created and then if that reason shows that there isn't an agent that will
@@ -192,6 +193,11 @@ PAUSED_LABEL_FILES = (
 PAUSED_FILE = PAUSED_LABEL_FILES[0]
 FLEET_WORKER = "q-system/.q-system/scripts/linear-worker.sh"
 FLEET_WORKER_ACTION = "builds the named change and merges the PR"
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+Q_SYSTEM_DIR = os.path.dirname(SCRIPT_DIR)
+HEARTBEAT_JOBS_FILE = os.path.join(Q_SYSTEM_DIR, "heartbeat-jobs.json")
+LAUNCHD_PLIST_DIR = SCRIPT_DIR
+_PLIST_SCRIPT = re.compile(r"q-system/\.q-system/scripts/[\w.-]+\.(?:py|sh)\b")
 
 # "owner: sana" is a label, not a consumer with an action (coordinator,
 # 2026-12-13): a consumer must be a fleet agent or a script, and the founder is
@@ -260,14 +266,84 @@ def _script_stem(consumer) -> str:
     return re.sub(r"\.(?:py|sh)$", "", os.path.basename(match.group(0)))
 
 
-def paused_consumer_labels(consumer, paused=None) -> set:
-    """The paused launchd labels that make this script consumer dead."""
-    stem = _script_stem(consumer)
-    if not stem:
+def _consumer_script_path(consumer) -> str:
+    """The repo-relative script path a consumer names, when it has one."""
+    match = _SCRIPT.search(consumer or "")
+    if not match:
+        return ""
+    path = match.group(0).replace("\\", "/")
+    marker = "q-system/.q-system/scripts/"
+    if marker in path:
+        return path[path.index(marker):]
+    return path
+
+
+def _launchd_labels_by_script() -> dict:
+    """{script path: launchd labels} from heartbeat-jobs.json and the plists.
+
+    A consumer's script basename is not always its launchd label: the DoR
+    drafter runs as com.kipi.linear-dor and fleet-health-daily.py as
+    com.kipi.fleet-health. The tree already declares those bindings.
+    """
+    labels = {}
+    try:
+        with open(HEARTBEAT_JOBS_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+        jobs = data.get("jobs") or {}
+        rows = jobs.values() if isinstance(jobs, dict) else jobs
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            producer, label = row.get("producer"), row.get("launchd")
+            if producer and label:
+                labels.setdefault(producer, set()).add(label)
+    except (OSError, ValueError):
+        pass
+    try:
+        names = os.listdir(LAUNCHD_PLIST_DIR)
+    except OSError:
+        names = []
+    for name in names:
+        if not name.endswith(".plist"):
+            continue
+        label = name[:-len(".plist")]
+        try:
+            with open(os.path.join(LAUNCHD_PLIST_DIR, name), encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        for match in _PLIST_SCRIPT.finditer(text):
+            producer = match.group(0)
+            if os.path.basename(producer) in ("install-plist.sh", "kipi-job-pinned.sh",
+                                              "heartbeat.py"):
+                continue
+            labels.setdefault(producer, set()).add(label)
+    return labels
+
+
+def declared_launchd_labels(consumer) -> set:
+    """The launchd labels this tree says run `consumer`, else an empty set."""
+    path = _consumer_script_path(consumer)
+    if not path:
         return set()
+    return set(_launchd_labels_by_script().get(path, ()))
+
+
+def paused_consumer_labels(consumer, paused=None) -> set:
+    """The paused launchd labels that make this script consumer dead.
+
+    Uses the declared script->label map first, and keeps the basename-stem
+    fallback for consumers whose plist is not in this tree.
+    """
     labels = load_paused_labels() if paused is None else set(paused)
-    return {label for label in labels
-            if label == stem or label.rsplit(".", 1)[-1] == stem}
+    if not labels:
+        return set()
+    matched = declared_launchd_labels(consumer) & labels
+    stem = _script_stem(consumer)
+    if stem:
+        matched |= {label for label in labels
+                    if label == stem or label.rsplit(".", 1)[-1] == stem}
+    return matched
 
 
 def _paused_consumer(consumer) -> bool:

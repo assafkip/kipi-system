@@ -587,6 +587,68 @@ def group_files(files):
     return groups, unclassified
 
 
+def sparse_checkout_active():
+    """True when this checkout has a live sparse-checkout definition.
+
+    A sparse checkout normally marks its absent files skip-worktree, so git does
+    not report them as deleted. A routine update that rebuilds the index with
+    `read-tree HEAD` drops those bits; the pattern file and core.sparseCheckout
+    are then the only remaining record that the missing files are hidden, not
+    deleted.
+    """
+    patterns = run(["git", "rev-parse", "--git-path", "info/sparse-checkout"])
+    if patterns.returncode != 0 or not patterns.stdout.strip():
+        return False
+    path = patterns.stdout.strip()
+    if not os.path.isabs(path):
+        path = os.path.join(PROJ_DIR, path)
+    if not os.path.isfile(path):
+        return False
+    enabled = run(["git", "config", "--bool", "core.sparseCheckout"])
+    return enabled.returncode == 0 and enabled.stdout.strip().lower() == "true"
+
+
+def hold_sparse_deletions(groups):
+    """Drop absent paths from the commit groups while sparse checkout is live.
+
+    Once the index has lost its skip-worktree bits, only the sparse rules still tell a
+    hidden file from a deleted one. An absent path the rules keep on disk was deleted, so
+    it goes on to the checks every deletion gets (ASK-1515). Any other absent path stays at
+    HEAD and the run says so. Real edits beside those paths still commit. A git without
+    check-rules names nothing, so every absent path is held.
+    """
+    if not sparse_checkout_active():
+        return groups, []
+    absent = {p for paths in groups.values() for p in paths
+              if not os.path.lexists(os.path.join(PROJ_DIR, p))}
+    deleted = set(run(["git", "sparse-checkout", "check-rules", "-z"],
+                      input="\0".join(absent)).stdout.split("\0")) if absent else set()
+    held = []
+    for key in list(groups):
+        kept = []
+        for path in groups[key]:
+            if path in deleted or path not in absent:
+                kept.append(path)
+            else:
+                held.append(path)
+        if kept:
+            groups[key] = kept
+        else:
+            del groups[key]
+    return groups, sorted(held)
+
+
+def report_sparse_held(held):
+    if not held:
+        return
+    print(f"auto-commit: sparse checkout hides {len(held)} tracked path(s); "
+          "their absence is not a deletion, so none are committed:")
+    for path in held[:20]:
+        print(f"  - {path}")
+    if len(held) > 20:
+        print(f"  - ... and {len(held) - 20} more")
+
+
 def report_skipped(unclassified):
     """Say out loud what was left uncommitted, and why.
 
@@ -1717,6 +1779,8 @@ def _commit_main():
         return
 
     groups, unclassified = group_files(files)
+    groups, sparse_held = hold_sparse_deletions(groups)
+    report_sparse_held(sparse_held)
     # SHRINK CHECK BEFORE THE HOLD (PR #879 review, major). The hold empties the groups
     # on the skeleton's main, and the shrink detector reads the groups, so a 198-line
     # deletion of decisions.md there went unpaged. A held file is still at risk: the

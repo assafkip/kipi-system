@@ -10,7 +10,7 @@ DoR-named files, ticket text) and returns the model the table gives that class.
     model_route.py pick --job second-runner
     model_route.py classify --files a.py b.sh [--repo SLUG] [--text "..."]
     model_route.py pick --job worker --seat claude ...   (the Claude class row, never a route)
-    model_route.py review-door --model bedrock:<id> [--files-from F] [--diff-from D]...
+    model_route.py review-door --model bedrock:<id> [--files-from F] [--diff-from D]... [--root T]
                                                          (exit 0 allowed, 2 refused with the reason)
     model_route.py bedrock                               (prints "<profile> <region>")
     model_route.py codex-home primary|secondary          (prints the expanded login dir)
@@ -44,6 +44,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -251,8 +252,37 @@ def needs_tools(paths) -> bool:
 
 
 def seat_has_tools(link: str, table: dict) -> bool:
-    """Only a seat whose row says `tools: true`. A missing row or field is a seat with none."""
-    return (((table.get("routes") or {}).get("seats") or {}).get(link) or {}).get("tools") is True
+    """Only a seat whose row says `tools: true`, or one whose test receipt passes the bar.
+    A missing row, field or receipt is a seat with none."""
+    row = ((table.get("routes") or {}).get("seats") or {}).get(link) or {}
+    if row.get("tools") == "receipt":
+        return not receipt_short_of_bar(link, row)
+    return row.get("tools") is True
+
+
+def receipt_short_of_bar(link: str, row: dict) -> str:
+    """Why this seat's test does not make it a seat for code, or "" when it does (ASK-7844).
+
+    The counts are added up here from one row per past review. The receipt holds no verdict of
+    its own, so nothing in it says "passed"."""
+    bar = row.get("bar") or {}
+    try:
+        rec = json.loads((TABLE.parent / row["receipt"]).read_text())
+        rows = {r["pr"]: r for r in rec["reviews"]}.values()
+        got = {"true_majors": sum(r["true_majors"] for r in rows),
+               "refused_for_a_true_reason": sum(1 for r in rows if r["verdict"] == "REQUEST CHANGES" and r["true_majors"]),
+               "usable": sum(1 for r in rows if r["usable"] is True)}
+        false = sum(r["false_majors"] for r in rows)
+        if rec["seat"] != link:
+            return f"the receipt is for {rec['seat']}"
+        for name, n in got.items():
+            if n < bar[f"min_{name}"]:
+                return f"{name} {n}, the bar is {bar[f'min_{name}']}"
+        if false > bar["max_false_majors"]:
+            return f"false_majors {false}, the bar is {bar['max_false_majors']}"
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return f"no readable receipt ({type(exc).__name__}: {exc})"
+    return ""
 
 
 def diff_paths(text: str) -> list:
@@ -287,8 +317,28 @@ def review_links(row: dict, table: dict, tools: bool) -> list:
     return list(row.get("text_chain") or []) or list(row.get("chain") or [])
 
 
-def review_door(model: str, files_from, diffs) -> str:
-    """Why `model` may not take this review, or "" when it may (fleet-run.sh review:bedrock).
+def built_by(model: str, root: str) -> bool:
+    """Did this model build a commit of the change? linear-worker.sh writes the builder's name
+    first in the subject ("Kimi build edits, ..."). A reader never reviews its own work."""
+    name = next((n for n in ("kimi", "ergo") if n in model.lower()), "")
+    # Seven fleet repos are on master, not main (PR #1622 round 2). With no default branch to
+    # ask, the last 50 commits: that can refuse Kimi once too often, never let it in wrongly.
+    span = ["-50", "HEAD"]
+    for ref in ("origin/main", "origin/HEAD", "origin/master"):
+        if subprocess.run(["git", "-C", root, "rev-parse", "-q", "--verify", f"refs/remotes/{ref}^{{commit}}"],
+                          capture_output=True).returncode == 0:
+            span = [f"refs/remotes/{ref}..HEAD"]
+            break
+    r = subprocess.run(["git", "-C", root, "log", "--format=%s", *span, "--"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"cannot read who built the change: {r.stderr.strip()[:120]}")
+    return bool(name) and any(l.lower().startswith(name + " build edits") for l in r.stdout.splitlines())
+
+
+def review_door(model: str, files_from, diffs, root: str = "") -> tuple:
+    """-> (why `model` may not take this review or "", does it get a shell). fleet-run.sh
+    review:bedrock. Text only is read without one, as before.
 
     Every list that is there is joined, so an argument that names a text file cannot hide the
     code in the prompt's own diff."""
@@ -298,10 +348,18 @@ def review_door(model: str, files_from, diffs) -> str:
             paths += diff_paths(Path(d).read_text(errors="replace"))
     ask = "use codex:primary, codex:secondary or claude:seat"
     if not paths:
-        return f"no file list: pass --files-from <file>, or {ask}"
-    if needs_tools(paths) and not seat_has_tools(model, load()):
-        return f"{model} has no tools and this change has code: {ask}"
-    return ""
+        return f"no file list: pass --files-from <file>, or {ask}", False
+    # Before the text-only exit (PR #1622 round 1): Kimi is the whole chain for text, so there
+    # its own work would have had no other reader at all.
+    if root and built_by(model, root):
+        return f"{model} built this change and may not review it: {ask}", False
+    if not needs_tools(paths):
+        return "", False
+    if not seat_has_tools(model, load()):
+        return f"{model} has no tools and this change has code: {ask}", False
+    if not root:
+        return f"{model} needs --root <the tree of the change> to run its tools: {ask}", False
+    return "", True
 
 
 def _issue(ident: str) -> dict:
@@ -357,6 +415,7 @@ def main(argv=None) -> int:
     d.add_argument("--model", required=True)
     d.add_argument("--files-from")
     d.add_argument("--diff-from", action="append", default=[])
+    d.add_argument("--root", default="")
     sub.add_parser("bedrock")
     f = sub.add_parser("fallback", help="the links a refused build moves to, one per line")
     f.add_argument("--job", required=True)
@@ -372,11 +431,11 @@ def main(argv=None) -> int:
         return 0
     if a.verb == "review-door":
         try:
-            why = review_door(a.model, a.files_from, a.diff_from)
+            why, shell = review_door(a.model, a.files_from, a.diff_from, a.root)
         except Exception as exc:  # noqa: BLE001 -- a door that cannot read its input stays shut
-            why = f"cannot read the file list ({type(exc).__name__}: {exc})"
-        if why:
-            print(why)
+            why, shell = f"cannot read the file list ({type(exc).__name__}: {exc})", False
+        if why or shell:
+            print(why or "shell")
         return 2 if why else 0
     if a.verb == "fallback":
         # Founder 2026-12-21 (ASK-7844): Ergo, then Kimi, then Opus, so a build never
