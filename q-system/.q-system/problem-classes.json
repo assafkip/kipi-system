@@ -547,7 +547,8 @@
     ],
     "tickets": [],
     "not_tickets": {
-     "ASK-3829": "The PRD OS issue runner and the One Road plan in kipi-system. 'live check' there is a field of a work order; nothing in it touches Chief's live gate, its receipts or its canary."
+     "ASK-3829": "The PRD OS issue runner and the One Road plan in kipi-system. 'live check' there is a field of a work order; nothing in it touches Chief's live gate, its receipts or its canary.",
+     "ASK-7470": "The turn order between repos in the fleet dispatcher. 'live check' there is the run_step field of its PRD OS spec, a grep of dispatch.log; nothing in it touches Chief."
     }
    },
    "rca": null,
@@ -1734,33 +1735,80 @@
     }
    ]
   },
+  {
+   "id": "C22",
+   "name": "A scheduled job hangs and nothing ends it",
+   "question": "What did this run wait on with no time limit, and why does that wait have none?",
+   "symptom": [
     {
-      "id": "C22",
-      "name": "A scheduled job hangs and nothing ends it",
-      "question": "What did this run wait on with no time limit, and why does that wait have none?",
-      "symptom": [
-        {
-          "log": ".local/state/kipi/run-limits/ended.log",
-          "re": " (ended|kept) \\S+ after \\d+ min \\(limit"
-        }
-      ],
-      "target": 0,
-      "match": {
-        "words": [
-          "(hung|hangs?|hanging) (job|run|launchd|for ever|forever)|run that never ends",
-          "(no|without a?) ?(time ?limit|timeout)|waits? for ?ever",
-          "maximum run time|run limit"
-        ],
-        "files": [
-          "q-system/.q-system/scripts/launchd-health-check.py"
-        ],
-        "tickets": [
-          "ASK-6847"
-        ],
-        "not_tickets": {}
-      },
-      "rca": null,
-      "fixes": []
+     "log": ".local/state/kipi/run-limits/ended.log",
+     "re": " (ended|kept) \\S+ after \\d+ min \\(limit"
     }
-  ]
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "(hung|hangs?|hanging) (job|run|launchd|for ever|forever)|run that never ends",
+     "(no|without a?) ?(time ?limit|timeout)|waits? for ?ever",
+     "maximum run time|run limit"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/launchd-health-check.py"
+    ],
+    "tickets": [
+     "ASK-6847"
+    ],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": []
+  },
+  {
+   "id": "C23",
+   "name": "A repo with ready work is passed over",
+   "question": "Which repo has the next turn, and does every way to start a run move it?",
+   "symptom": [
+    {
+     "log": ".config/kipi/dispatch.log",
+     "re": "turn: uneven: \\S+ started \\d+ runs in a row"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "repos? take turns|turn order|the turn moves",
+     "fills every free (repo|lane)",
+     "enters? a free repo|ends a repo's turn",
+     "repo rotation|dispatch cursor"
+    ],
+    "files": [
+     "kipi-dispatch.sh",
+     "kipi-dispatch-pinned.sh"
+    ],
+    "tickets": [
+     "ASK-7470"
+    ],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#650",
+     "at": "2026-11-08T17:30:41Z"
+    },
+    {
+     "pr": "kipi-system#660",
+     "at": "2026-11-08T21:35:12Z"
+    },
+    {
+     "pr": "kipi-system#1298",
+     "at": "2026-12-20T07:00:44Z"
+    },
+    {
+     "pr": "kipi-system#1530",
+     "at": "2026-12-23T22:06:21Z"
+    }
+   ]
+  }
+ ]
 }
