@@ -1,7 +1,7 @@
 ---
 id: ASK-7973-tree-in-use
 title: A review tree in use is waited for, never replaced
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7973
 allowed_files:
@@ -44,4 +44,4 @@ Live check: bash q-system/.q-system/scripts/test/test-review-root-and-lock.sh
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] A review tree in use is waited for, never replaced
+- [x] A review tree in use is waited for, never replaced
