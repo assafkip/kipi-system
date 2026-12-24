@@ -120,7 +120,7 @@ CASES = {
         lambda r: _gate(r, command="python3 any.py"), "a command the order does not name"),
     "a gate of another order": (
         lambda r: _gate(r, issue_id="probe-2"), "a command the order does not name"),
-    "no receipt": (lambda r: (r / _receipt(r)).unlink(), "0 receipts, not one"),
+    "no receipt": (lambda r: (r / _receipt(r)).unlink(), "0 close rows in 0 receipts"),
     "notes of another order": (
         lambda r: _note(r, "other-9-standard-r1.md"), "other-9-standard-r1.md is not part of a close"),
 }
@@ -176,6 +176,152 @@ def test_a_note_that_is_gone_is_read_again(at_close):
     repo, base, approved = at_close
     noted, moved = _close_over_a_note(repo, approved, lambda p: p.unlink())
     assert moved == "D" and "r1.md is not part of a close" in carry(repo, base, noted)
+
+
+# THE ORDERS THAT EXIST. PR 1595 was refused three times, each time on an order these tests did not
+# know: reopened, in progress since before the rule, reviewed twice (rca-ask4947-pr1595-three-refusals).
+# So one order lives a real life here, by the real runner, and all three readers of a close are asked
+# about each of its closes: the merge gate, the carry rule and CI's ledger check.
+imp = _load("_import_fixtures", ROOT / "plugins/kipi-dsse/scripts/test_import_review.py")
+gate = _load("_spec_merge_gate", SCRIPTS / "spec-merge-gate.py")
+ledger = _load("_receipts_ledger_check", SCRIPTS / "receipts-ledger-check.py")
+CLOSES = ("reviewed, amended, reviewed again", "the reopen row lands with the close",
+          "read while it still said closed")
+
+
+@pytest.fixture(scope="module")
+def life(tmp_path_factory):
+    """(repo, base, {name: (approved, close)}) of one order that was closed three times."""
+    tmp = tmp_path_factory.mktemp("life")
+    repo, *_ = run._world(tmp, merged=False)
+
+    def ok(*args, env=None):
+        r = run._issue(repo, *args, env_extra=env)
+        assert r.returncode == 0, (args, r.stdout + r.stderr)
+        return r
+
+    def commit(text, *paths):
+        git(repo, "add", "-f", *(paths or (".",)))
+        git(repo, "commit", "-qm", text)
+        return git(repo, "rev-parse", "HEAD")
+
+    def change(text):
+        (repo / "README.md").write_text(text + "\n")
+        return commit(text, "README.md")
+
+    def review(text):
+        sha = git(repo, "rev-parse", "HEAD")
+        body = f"## Verdict: APPROVE\n\n{text}. Findings: 0 (blocker 0, major 0, minor 0, nit 0).\n"
+        seen = imp._verdict(sha, "success", body, desc="APPROVE")
+        ok("verify")
+        r = imp._import(repo, imp._env(tmp, {"head": sha, **seen}, "FINDINGS:\nEND FINDINGS\n"))
+        assert r.returncode == 0, r.stdout + r.stderr
+
+    def close(text):
+        ok("triage")
+        spec = repo / ORDER
+        spec.write_text(spec.read_text().replace("- [ ]", "- [x]"))
+        ok("close")
+        return commit(text, ".prd-os")
+
+    base, closes = git(repo, "rev-list", "--max-parents=0", "HEAD"), {}
+    change("the change")
+    review("first round")
+    commit("the first round's notes", ".prd-os")
+    ok("amend", "--reason", "a repair after the review")
+    approved = change("the repair")
+    review("second round")
+    closes[CLOSES[0]] = (approved, close("the first close"))
+
+    change("a second repair")
+    ok("reopen", "probe-1", "--reason", "CI was red")
+    approved = commit("back in progress, and the reopen row is forgotten", ORDER)
+    review("third round")
+    closes[CLOSES[1]] = (approved, close("the second close"))
+
+    approved = change("a third repair")
+    ok("reopen", "probe-1", "--reason", "CI was red again")
+    review("fourth round")
+    closes[CLOSES[2]] = (approved, close("the third close"))
+    return repo, base, closes
+
+
+def _shape(repo, approved, close):
+    """How the close moved the review notes, how many receipts it holds, and what the reader saw."""
+    moved = {line.split("\t")[0] for line in
+             git(repo, "diff", "--name-status", approved, close, "--", ".prd-os/reviews").splitlines()}
+    receipts = git(repo, "diff", "--name-only", "--diff-filter=A", approved, close, "--", ".prd-os/receipts.d")
+    return moved, len(receipts.splitlines()), gate.spec_status(git(repo, "show", f"{approved}:{ORDER}"))
+
+
+def _fake_gh(repo, base, head):
+    """The gate's five reads, answered from the scratch repo."""
+    def gh(args, _cwd):
+        if args[:2] == ["pr", "view"]:
+            return json.dumps({"number": 7, "headRefOid": head, "headRefName": "x", "title": "probe-1",
+                               "body": "", "baseRefName": base})
+        path = next(a for a in args if a.startswith("repos/"))
+        if "/files" in path:
+            names = {"A": "added", "M": "modified", "D": "removed"}
+            rows = [line.split("\t") for line in
+                    git(repo, "diff", "--name-status", "--no-renames", base, head).splitlines()]
+            return "".join(f"{names[s]}\t{f}\n" for s, f in rows)
+        where, ref = path.split("/contents/")[1].split("?ref=")
+        if where.rstrip("/") == ".prd-os/issues":
+            return "probe-1.md\n"
+        try:
+            return git(repo, "show", f"{ref}:{where}") + "\n"
+        except subprocess.CalledProcessError:
+            raise FileNotFoundError(where)
+    return gh
+
+
+@pytest.mark.parametrize("name", CLOSES)
+def test_all_three_readers_take_each_close_of_a_real_order(life, name, monkeypatch):
+    repo, base, closes = life
+    approved, close = closes[name]
+    want = {CLOSES[0]: ({"M"}, 1, "in-progress"), CLOSES[1]: ({"M"}, 2, "in-progress"),
+            CLOSES[2]: ({"M"}, 2, "closed")}
+    assert _shape(repo, approved, close) == want[name]
+    assert carry(repo, base, approved, close) == "carry"
+    monkeypatch.setattr(gate, "gh", _fake_gh(repo, base, close))
+    assert gate.check("7", str(repo)) == (0, "")
+    for path in git(repo, "diff", "--name-only", approved, close, "--", ".prd-os/receipts.d").splitlines():
+        assert ledger.check_record(1, json.loads(git(repo, "show", f"{close}:{path}")), path) == []
+
+
+def _reopen_row(repo):
+    rows = git(repo, "diff", "--name-only", "HEAD~1", "HEAD", "--", ".prd-os/receipts.d").splitlines()
+    return next(p for p in rows if "reopened_at" in json.loads((repo / p).read_text()))
+
+
+def _set(repo, **changes):
+    p = repo / _reopen_row(repo)
+    p.write_text(json.dumps({**json.loads(p.read_text()), **changes}) + "\n")
+
+
+REOPENED = {
+    "no reopen row, and the order said closed all the time": (
+        lambda r: (r / _reopen_row(r)).unlink(), "did not go from in-progress to closed"),
+    "reopened after the close": (
+        lambda r: _set(r, reopened_at="2999-01-01T00:00:00Z"), "probe-1 was reopened after that close"),
+    "a reopen row of another order": (lambda r: _set(r, issue_id="probe-2"), "does not close probe-1"),
+    "a second row that is no reopen": (lambda r: _set(r, reopened_at=""), "not one close and its reopens"),
+    "a second close row": (lambda r: _set(r, closed_at="2026-01-01T00:00:00Z"), "not one close and its reopens"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(REOPENED))
+def test_a_reopened_order_carries_only_on_its_own_rows(life, case):
+    repo, base, closes = life
+    approved, close = closes[CLOSES[2]]
+    git(repo, "checkout", "-q", "-f", "-B", "case", close)
+    change, why = REOPENED[case]
+    change(repo)
+    git(repo, "add", "-A", "-f", ".prd-os")
+    git(repo, "commit", "-q", "--amend", "--no-edit")
+    out = carry(repo, base, approved)
+    assert out.startswith("no: ") and why in out, out
 
 
 def test_a_second_commit_after_the_close_is_read_again(at_close):
