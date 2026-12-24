@@ -499,7 +499,7 @@ Monthly audit (1st of month): count decisions by origin tag. If >60% are rubber-
 - **Decision:** Every worker tick at a repo does one of four things: works an issue, reworks a movable PR, releases one unmovable PR through a coded exit, or names an external outage that pages once and has an expiry. A stop, cap or ceiling that holds work without one of these exits is a defect. A release closes a PR or adopts it onto a worker branch. It never deletes a branch and never resets a review cap. A kind of hold with no exit row fails the coverage lint.
 - **Reason:** Measured 2026-11-07: 9 open own PRs in kipi-system, 1 movable. After it, 8 unmovable PRs against a ceiling of 5, and the worker starts nothing on every tick. No tracked code closes a PR. #613's review predicted this (sp-55e61d4b, filed as ASK-3866), and it shipped as nonblocking. Source: `q-system/output/rca/rca-worker-wip-deadlock-2026-11-07.md`.
 - **Date:** 2026-11-07
-- **Held by:** `wip_release` in `q-system/.q-system/scripts/linear-worker.sh`, called once from the WIP ceiling block where "Starting nothing" used to print, keyed on hold kinds through its exit table `wip_release.kinds` in `q-system/.q-system/terminal-states.json`, with the age backstop. Wired live by the `WIP-RELEASE-APPLY` block in `kipi-dispatch.sh` (launchd `com.kipi.dispatch`): when the dry pick names a release, it runs `kipi work --release-only --apply`. Test: `q-system/.q-system/scripts/test/test-worker-wip-liveness.sh` (red on d65ac5d5; coverage lint L11; mutants L12 and L13c). Lane adoption with the round count carried: ASK-3938.
+- **Held by:** `wip_release` in `q-system/.q-system/scripts/linear-worker.sh`, called once from the open-PR block on every pass, keyed on hold kinds through its table `wip_release.kinds` in `q-system/.q-system/terminal-states.json`: only a closed ticket closes a PR there, and every other row names its mover (RULE-2026-12-23-NOPRCOUNT). Wired live by the `WIP-RELEASE-APPLY` block in `kipi-dispatch.sh` (launchd `com.kipi.dispatch`): when the dry pick names a release, it runs `kipi work --release-only --apply`. Test: `q-system/.q-system/scripts/test/test-worker-wip-liveness.sh` (red on d65ac5d5; coverage lint L11; mutants L12 and L13c). Lane adoption with the round count carried: ASK-3938.
 - **Revisit:** Only on a founder order.
 
 ## The stuck-work program, decided by Sana (2026-11-07)
@@ -832,7 +832,7 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Decision:**
   - The fleet stays held (`.kipi-no-dispatch`, FOUNDER HOLD) until one real ticket has been built on Ergo and reviewed through the Codex, Codex, Kimi chain, end to end, with the run log as proof.
   - After that, every open owner:sana ticket is worked through RULE-2026-12-19-ROUTE until the queue is empty.
-  - Tickets run in concurrent lanes, each in its own worktree. The lane count is set by measured machine limits (free disk against the 5 GB worktree floor, free memory; load per core was removed by RULE-2026-12-23-NOLOADSTOP), never by a fixed number and never by usage.
+  - Tickets run in concurrent lanes, each in its own worktree. The lane count is set by measured machine limits (free disk against the 5 GB worktree floor, with memory that may swap counted as disk; load per core was removed by RULE-2026-12-23-NOLOADSTOP), never by a fixed number and never by usage.
 - **Measured 2026-12-19:** 210 open (Backlog 173, Todo 29, In Progress 8). Dispatch today runs one issue per 900 s tick (`LIMIT=1`, launchd never overlaps a run), a ceiling of 4 per hour. Chief on Ergo: 1.14 PRs/h over 68.5 h, median 31 min from open to merge. Disk 6 GB free against a 5 GB floor at about 0.4 GB per worktree, so disk binds first: 2 lanes now.
 - **Date:** 2026-12-19
 - **Held by:** pending, ASK-7417 (the lane launcher and its guard test). Until it lands, nothing runs more than one lane per repo.
@@ -860,10 +860,29 @@ secret has no row, or an authority row has no tagged decision here that names it
 
 ### RULE-2026-12-23-NOLOADSTOP: Processor load never stops a ticket lane
 - **Origin:** [USER-DIRECTED] (founder, voice, 2026-12-23 about 12:23 PM Pacific, speech-recognized, verbatim: "I don't want to keep the load low. So you can make that go away. And I don't think it needs a new ticket.")
-- **Decision:** `linear-lanes.sh` counts lanes without reading the load average, and no other processor number takes its place. The 5 GB disk floor, the dispatcher's memory gate and cap, five open PRs per repo and the shared-files check still bound the number.
+- **Decision:** `linear-lanes.sh` counts lanes without reading the load average, and no other processor number takes its place. Its second line, 2 GB of free memory, was set by an agent with no measurement and went too. Memory is counted as disk since RULE-2026-12-23-MEMISDISK. The 5 GB disk floor, memory counted as disk and the shared-files check still bound the number.
 - **Why:** the count was 0 at a load per core of 1.5. One commit check starts a test worker per core, so the fleet's own work closed the gate it waited behind. On 2026-12-23 at 12:13 PM the dispatcher logged no lane free while the disk had room.
 - **Supersedes:** the words "load per core" in RULE-2026-12-19-DRAIN.
 - **Date:** 2026-12-23
 - **Enforcement:** CODE
 - **Held by:** `linear-lanes.sh` `lane_capacity()`; tested by `scripts/test/test-linear-lanes.sh` case 3b.
 - **Revisit:** Only on his word.
+
+### RULE-2026-12-23-NOPRCOUNT: No number of open PRs holds a ticket or closes a PR
+- **Origin:** [USER-DIRECTED] (founder, voice, 2026-12-23, speech-recognized, verbatim, about 12:20 PM Pacific: "I don't want to keep the load low. So you can make that go away. And I don't think it needs a new ticket. It just needs to change where it lives." And about 1:20 PM, on the limit of five open PRs: "But we talked about this. We said that that was not what I meant, and you were about to work on it. Did you not work on it?")
+- **Decision:** The limit of five open PRs per repo is removed and no other number takes its place. A PR closes only for its own reason: its ticket is done or canceled (the worker, every pass), or its change is already in main or replaced by another PR (`pr-owner.py` hourly, `cap-ladder.py` every 2 hours). Every pass offers one PR a round can move beside the new tickets; while one rework runs in a repo, new tickets go first.
+- **Why:** he never gave the number. An agent put 5 in Chief on 2026-09-30 (ASK-2305) and copied it here on 2026-11-06 (PR #613). At 5 the worker started nothing and closed one PR a pass: 26 closes on 2026-12-22 and 12-23 by the worker log, 22 of them for a review cap or a lane name, among them PR #1508 while its lane was working on it. The reason for the old limit, 82 PRs nobody went back to, is met by the offer in every pass and by a named mover per hold.
+- **Supersedes:** the work-in-progress ceiling built under RULE-2026-11-06-B (ASK-3826) and the close by age and by hold kind at that ceiling (ASK-3866). RULE-2026-11-07-A stands: every hold kind has a row and a mover.
+- **Date:** 2026-12-23
+- **Enforcement:** CODE
+- **Held by:** the open-PR block and `wip_release` in `linear-worker.sh`, the table `wip_release.kinds` in `terminal-states.json`; tested by `scripts/test/test-worker-wip-ceiling.sh` and `scripts/test/test-worker-wip-liveness.sh`.
+- **Revisit:** Only on his word.
+
+### RULE-2026-12-23-MEMISDISK: Memory stops a run only when it could take the disk under 5 GB
+- **Origin:** [SYSTEM-INFERRED] from his rule of no invented limits (founder, voice, 2026-12-23, on the limit of five open PRs: "We said that that was not what I meant, and you were about to work on it. Did you not work on it?"). The 5 GB of free disk is his.
+- **Decision:** the dispatcher's memory gate (free memory under 20 percent, or 14 claude processes) is removed. A run starts when free disk stays at 5 GB or more after 0.4 GB for its tree and the memory that new runs may push into swap: 1.1 GB a run, less the memory that is free now. A run this tick started is charged for the memory its own processes have not taken yet. `linear-lanes.sh --capacity` is the one place that counts it, and every dispatcher pass asks it.
+- **Why:** an agent set 20 and 14 after the swap event of 2026-11-08 (PR #660). In 52 of the 53 holds from 2026-12-20 to 12-23 the real reading was 29 to 55 percent free. The gate took 5 points for every run of the tick, also for finished ones. The percentage does not show the disk: at 32 to 44 percent free, swap was 8 to 14 GB. Swap and free disk move together: 4.6 GB free with 14.3 GB of swap on the morning of 12-23, 12 GB free with 5.1 GB of swap in the afternoon.
+- **Measured:** 1.1 GB is the mean of the highest memory of 13 builds, read every 20 seconds on 2026-12-23 (0.68 to 2.06 GB).
+- **Date:** 2026-12-23
+- **Enforcement:** CODE
+- **Held by:** `lane_capacity` in `q-system/.q-system/scripts/linear-lanes.sh` and `capacity_lane_gate` in `kipi-dispatch.sh`; tested by `scripts/test/test-linear-lanes.sh` (case 6), `scripts/test/test-dispatch-capacity-lanes.sh` (case 16) and `scripts/test/test-dispatch-fill-verdict.sh`.

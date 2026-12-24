@@ -85,8 +85,15 @@ His words on 2026-12-16 were "Your work is jamming the CPU for the machine", and
 | Reading | Normal program, share of a core |
 |---|---|
 | same tool, 5 readings on 2026-12-23, 8:32 to 8:35 AM PT, no reinstall yet | 0.53, 0.28, 0.45, 0.56, 0.87 |
-| right before the reinstall | pending, after the merge |
-| 15, 60 and 180 minutes after | pending, after the merge |
+| 11:41 to 11:51 AM PT, before the reinstall at 11:56, 7 readings | 0.93, 0.25, 0.27, 0.37, 0.33, 0.34, 0.99 |
+| right after, 11:56 AM, load 6 | 0.98 |
+| 12:02 PM, load 24 | 0.49 |
+| 15 minutes after, 12:09 PM, load 47 | 0.13 |
+| 35 minutes after, 12:21 PM, load 40 | 0.21 |
+| 60 minutes after, 12:56 PM, load 29 | 0.57 |
+| 180 minutes after, 2:48 PM, load 50 | 0.10. The load was builds, commit checks and tests. The jobs in this RCA were short: disk-janitor-floor took 294 s at 2:31 PM (12,491 s before) and reddit-hourly 119 s at 2:10 PM (676 s before) |
+
+What the share follows is the load, before and after alike. At 12:09 and 12:21 PM no scheduled job was running: the use came from commands of Claude sessions. So no job goes on the exception list on these readings.
 
 ## A reinstall ends the run in progress
 
@@ -107,8 +114,8 @@ launchd reads a job file only when the job is loaded, and loading a new one stop
 - [x] Fail on a template that renders another type without a listed reason, owner: sana, type: test
 - [x] Report installed jobs that have no key and no template, owner: sana, type: gate
 - [x] Write this RCA where the lesson sweep reads it, owner: sana, type: process
-- [ ] Set the key in the consulting job files, owner: sana, next PR on ASK-7444, type: config
-- [ ] Set the key in the 12 Chief templates that lack it, and make its deploy wait for a run to end, owner: sana, Chief PR on ASK-7444, type: code
+- [x] Set the key in the consulting job files, owner: sana, type: config. 30 jobs reloaded 2026-12-23 12:58 PM, all interactive. Three more wait for a template that lacks their billing setting
+- [x] Set the key in the 12 Chief templates that lack it, and make its deploy wait for a run to end, owner: sana, type: code. 58 of 59 interactive after the deploy of 2026-12-23 11:27 AM
 - [ ] Reinstall the jobs that hold the queue and measure one real run each, owner: sana, after the merge, on ASK-7444, type: process
 - [ ] Take the four readings of a normal program and write them into the table above, owner: sana, ASK-7444 lane, type: process
 - [ ] Correct the comment in `verify-throttle.sh`: the lock protects his programs, nice does not, owner: sana, ASK-7444 lane, later PR, type: doc

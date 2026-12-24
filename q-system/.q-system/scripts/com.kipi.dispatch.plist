@@ -28,8 +28,8 @@
 		     home. By 2026-11-08 the rotation held home plus 6, and the founder
 		     asked whether the number "actually stops us". kipi-dispatch.sh now
 		     defaults MAX_CONCURRENT to the rotation size, enforces one run per
-		     repo in its selection loop, and bounds the rest by memory (its
-		     MEMORY GATE, added after about 16 parallel claude processes filled
+		     repo in its selection loop, and bounds the rest by disk and memory
+		     (linear-lanes.sh, after about 16 parallel claude processes filled
 		     the disk that day). kipi-dispatch-pinned.sh fills every free repo
 		     each tick. Set KIPI_DISPATCH_MAX here only to cap below that. -->
 
@@ -38,7 +38,7 @@
 		     ASK-4003) lifted the cap; the number 96 that stood in for "lifted" stopped
 		     production at 96/96 on 2026-12-20 once parallel lanes dispatched several
 		     issues per tick. What still bounds the loop: live concurrency
-		     (KIPI_DISPATCH_MAX), one run per repo, the WIP ceiling of 5 open own PRs,
+		     (KIPI_DISPATCH_MAX), one run per repo,
 		     the review-round cap per issue, the usage-pacer weekly stop and the
 		     API-key gate. Pinned by test-dispatch-no-daily-cap.sh. -->
 

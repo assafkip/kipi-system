@@ -270,10 +270,10 @@ while :; do
   pass=$((pass + 1))
   rm -f "$PASS_FILE" 2>/dev/null || true
   # KIPI_DISPATCH_RESERVED_RUNS and _PIDS: the runs this tick already started, which
-  # the memory gate counts until the process table can see them (PR #660 round 1;
-  # by pid, so a run ps already sees counts once: ASK-4042).
+  # the lane count subtracts until their worktree is on the disk it reads.
   env KIPI_REPO="$PINNED" KIPI_DISPATCH_PASS_FILE="$PASS_FILE" KIPI_DISPATCH_PASS="$pass" \
       KIPI_DISPATCH_RESERVED_RUNS="$started" KIPI_DISPATCH_RESERVED_PIDS="$started_pids" \
+      KIPI_DISPATCH_LANE_SKIP_ISSUES="$ROT_DISPATCHED" \
       KIPI_DISPATCH_STALE_RETRY="$(stale_retry_left)" \
     bash "$PINNED/kipi-dispatch.sh" "$@"
   rc=$?
@@ -310,9 +310,11 @@ done
 #   dispatched=ASK-n  a run started; the same repo may take another.
 #   refused=ASK-n     the parallel gate turned that ticket down: leave that repo out
 #                     for this tick and offer the next repo. The pass is free.
+#   refused=ASK-n,ASK-m ask_on=1  the same, but the list holds every ticket there that
+#                     conflicts with a live one: keep the repo, its next pick is independent.
 #   entered=R only    R had nothing else to start; leave R out for this tick.
 #   no verdict / no entered  no capacity, or no busy repo left: stop.
-# Every pass re-runs the memory gate and daily cap with this tick's reservations.
+# Every pass counts the free lanes again, less this tick's runs that have no worktree yet.
 # LANE_PASSES IS A LOOP GUARD, NOT A CAP (ASK-7444, founder ruling 2026-12-21:
 # "we don't need these caps ... keep the number of tickets being worked low"). The
 # number of runs in work is held by the lanes: every pass asks linear-lanes.sh for
@@ -347,7 +349,7 @@ capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started
     if stale_readvance; then lane=$((lane - 1)); continue; fi
     entered="$(printf '%s' "$verdict" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
     disp="$(printf '%s' "$verdict" | sed -n 's/.*dispatched=\(ASK-[0-9]*\).*/\1/p')"
-    refused="$(printf '%s' "$verdict" | sed -n 's/.*refused=\(ASK-[0-9]*\).*/\1/p')"
+    refused="$(printf '%s' "$verdict" | sed -n 's/.*refused=\(ASK-[-,ASK0-9]*\).*/\1/p' | tr ',' ' ')"
     if [ -n "$disp" ]; then
       started=$((started + 1)); lane_started=$((lane_started + 1))
       skip_issues="${skip_issues:+$skip_issues }$disp"
@@ -356,6 +358,15 @@ capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started
       continue
     fi
     [ -n "$entered" ] || break
+    # Every conflicting ticket is named, so the repo stays (ASK-7444). FILL_MAX bounds it; past
+    # that the repo is left out as below.
+    case "$verdict" in *" ask_on=1"*)
+      if [ "$refusals" -lt "${FILL_MAX:-16}" ]; then
+        skip_issues="${skip_issues:+$skip_issues }$refused"
+        refusals=$((refusals + 1)); lane=$((lane - 1))
+        continue
+      fi ;;
+    esac
     # A PARALLEL-GATE REFUSAL IS FREE AND MOVES ON (ASK-7444 part c). Measured
     # 2026-12-20 to 12-21: 10 ticks ended with LANE_PASSES used up and 2 to 27 lanes
     # free, 45 of their 80 passes refusals ("share files", "declares no files"),
