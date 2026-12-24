@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Refuse `echo`/`printf` piped into `grep -q` in a shell file that runs under pipefail.
+"""Refuse `echo`/`printf` piped into a reader that stops early, in a shell file under pipefail.
+
+The readers: `grep -q`, `grep -m N`, and awk with an `exit` outside its END block.
+`head` is not refused: about 100 lines use it, nearly all where the status is not read.
 
 WHY (ASK-7854): `grep -q` exits on its first match. The writer is still writing
 (bash line-buffers stdout, so a multi-line text is many writes), takes SIGPIPE, and
 pipefail turns the pipeline into a failure. A TRUE MATCH READS AS "NOT FOUND".
 Main went red at random this way (validate run 51307060917: the dry run printed
-its whole model and the check said there was none).
+its whole model and the check said there was none). awk's `exit` does the same: up to
+458 of 1000 runs ended 141 on 1200 lines, and under `set -e` the test died without a word.
 
 Modes:
   (default)          fail on any hit that the baseline does not already hold
@@ -27,6 +31,7 @@ import sys
 BASELINE = "q-system/.q-system/pipefail-grep-baseline.json"
 WRITER = re.compile(r"(?<![\w$./-])(echo|printf)(?=[ \t])")
 GREP_HEAD = re.compile(r"&?(?:[ \t]|\\?\n)*(?=(?:\w+=\S*[ \t]+|command[ \t]+)*(?:[\w./-]*/)?[ef]?grep[ \t])")
+AWK_HEAD = re.compile(r"&?(?:[ \t]|\\?\n)*(?:\w+=\S*[ \t]+|command[ \t]+)*(?:[\w./-]*/)?[gmn]?awk(?=[ \t])")
 # Anything piped into tar: tar stops at the end marker while the writer still writes the padding
 # behind it (ASK-7854: 14 of 1600 complete `git archive | tar` exports read as failed). The
 # cure is a file: `git archive -o F`, `tar -cf F`, then `tar -xf F`.
@@ -194,6 +199,42 @@ def quiet(args):
     return False
 
 
+def stops_at_count(args):
+    """`grep -m 1` leaves at its Nth match, as -q leaves at its first."""
+    for arg in args:
+        if arg == "--":
+            break
+        if arg.startswith("--max-count") or re.fullmatch(r"-(?:(?![efABC])[A-Za-z])*m\d*", arg):
+            return True
+    return False
+
+
+def awk_exits_early(segment):
+    """True when the awk program has an `exit` that is not inside END { ... }, which has read it all."""
+    for word in words(segment):
+        program = re.sub(r"#[^\n]*", "", word)
+        for found in re.finditer(r"\bexit\b", program):
+            # Only `END {` opens that block: a pattern such as /DIFF_END/ does not.
+            block = re.split(r"\bEND\s*(?=\{)", program[:found.start()])
+            if len(block) == 1 or block[-1].count("{") <= block[-1].count("}"):
+                return True
+    return False
+
+
+def awk_hits(text):
+    """Yield the writer's index for each `echo|printf ... | awk '... exit ...'`."""
+    for match in WRITER.finditer(text):
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        if place(text[line_start:match.start()]):
+            continue
+        pipe = scan(text, match.end())
+        if text[pipe:pipe + 1] != "|" or text[pipe + 1:pipe + 2] == "|":
+            continue
+        head = AWK_HEAD.match(text, pipe + 1)
+        if head and awk_exits_early(text[head.end():scan(text, head.end())]):
+            yield match.start()
+
+
 def hits(text):
     """Yield (writer_start, pipe_index, grep_start, grep_end) for each racy pipeline."""
     for match in WRITER.finditer(text):
@@ -220,7 +261,8 @@ def hits(text):
             stop = text.find("'", head.end())
             stop = len(text) if stop < 0 else stop
         end = scan(text[:stop], head.end())
-        if quiet(grep_args(text[head.end():end])):
+        args = grep_args(text[head.end():end])
+        if quiet(args) or stops_at_count(args):
             yield match.start(), pipe, head.end(), end
 
 
@@ -240,7 +282,7 @@ def line_of(text, index):
 
 def count_lines(text):
     counts = {}
-    for writer in [hit[0] for hit in hits(text)] + list(tar_hits(text)):
+    for writer in [hit[0] for hit in hits(text)] + list(awk_hits(text)) + list(tar_hits(text)):
         key = line_of(text, writer)
         counts[key] = counts.get(key, 0) + 1
     return counts
@@ -381,7 +423,7 @@ def main(argv=None):
 
     if failures:
         print("pipefail-grep-lint: a true match can read as 'not found' here (ASK-7854).\n"
-              "Use a here-string: grep -q PATTERN <<<\"$VAR\". For a pipe into tar use a file: "
+              "Use a here-string: grep -q PATTERN <<<\"$VAR\", awk '... exit' <<<\"$VAR\". For a pipe into tar use a file: "
               "git archive -o F, then tar -xf F.", file=sys.stderr)
         for failure in failures:
             print("  " + failure, file=sys.stderr)
