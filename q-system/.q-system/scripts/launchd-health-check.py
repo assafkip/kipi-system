@@ -999,7 +999,9 @@ def publish_heartbeat_pauses(dry_run, run_cmd=None):
 def close_recovered_tickets(dry_run):
     """The other half of filing: a job back at exit 0 (or its declared verdict
     exit) closes its own launchd-failing ticket (ASK-2551). Never fatal to the
-    watchdog. Its own function so a test stubs it like file_linear_findings."""
+    watchdog. Its own function so a test stubs it like file_linear_findings.
+    A failed close is printed and not an exit code, because main() always exits 0. The
+    ticket stays open, and fleet-health-daily.py tries it again that day and exits 1."""
     try:
         closed = _fleet_health().close_recovered_launchd(
             apply=not dry_run, filer="launchd-health-check.py")

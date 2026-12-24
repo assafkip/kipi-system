@@ -86,14 +86,19 @@ def test_cleanup_keeps_a_standing_ticket_opened_today_on_three_days_of_evidence(
     assert bool(ut.cleanup_plan([issue], set(), gate, now)["cancel"]) is canceled
 
 
-@pytest.mark.parametrize("errors", [0, 1])
-def test_a_daily_run_that_could_not_close_a_ticket_is_not_a_clean_run(errors, monkeypatch, tmp_path):
+CLOSERS = ("close_recovered_launchd", "close_recovered_sweep", "close_quiet")
+
+
+# One case per closer. Scar: the first version stubbed two of the three as healthy, so it
+# passed while both of them dropped their failures (PR 1548 round 3).
+@pytest.mark.parametrize("failing", (None,) + CLOSERS)
+def test_a_daily_run_that_could_not_close_a_ticket_is_not_a_clean_run(failing, monkeypatch, tmp_path):
+    errors = int(failing is not None)
     monkeypatch.setattr(sys, "argv", ["fleet-health-daily.py", "--apply"])
     monkeypatch.setattr(fh, "run_detectors", lambda: ([], {}))
     monkeypatch.setattr(fh, "file_findings", lambda *_a: {"created": 0, "errors": 0})
-    for close in ("close_recovered_launchd", "close_recovered_sweep"):
-        monkeypatch.setattr(fh, close, lambda *_a: {"closed": 0, "errors": 0})
-    monkeypatch.setattr(fh, "close_quiet", lambda *_a: {"closed": 0, "errors": errors})
+    for close in CLOSERS:
+        monkeypatch.setattr(fh, close, lambda *_a, n=int(close == failing): {"closed": 0, "errors": n})
     monkeypatch.setattr(fh, "outcome_line", lambda *_a: "")
     monkeypatch.setattr(fh, "STATE", tmp_path / "state.json")
     monkeypatch.setattr(fh, "NOTIFY", tmp_path)
@@ -379,6 +384,32 @@ def test_a_standing_ticket_closes_itself_only_when_its_check_ran_clean(ran, firi
     got = fh.close_quiet(findings, {"useless-lines": ran}, True, linear=board)
     assert got == {"closed": closed, "errors": 0}
     assert (len(board.updates), len(board.comments)) == (closed, closed)
+
+
+class NoDoneBoard(Board):
+    """A team whose states cannot be closed into: every close must be counted as failed."""
+
+    def read_ledger(self):
+        return {}
+
+    def graphql(self, q, v=None):
+        return {"team": {"states": {"nodes": []}}} if q == self.TEAM_STATES_QUERY else super().graphql(q, v)
+
+
+@pytest.mark.parametrize("closer", CLOSERS)
+def test_a_close_with_no_done_state_is_a_failed_close(closer, monkeypatch):
+    key = {"close_recovered_launchd": fh.finding_key("launchd-failing", "com.x.job"),
+           "close_recovered_sweep": fh.finding_key("sweep-degraded", "sweep-regressed-x"),
+           "close_quiet": "fleet-health/useless-lines/x"}[closer]
+    board = NoDoneBoard({key: {"linear_id": "i", "identifier": "ASK-1", "state_type": "unstarted", "team_id": "T"}})
+    monkeypatch.setattr(fh, "sweep_passed", lambda *_a: True)
+    got = {"close_recovered_launchd": lambda: fh.close_recovered_launchd(
+               True, linear=board, verdicts={}, statuses={"com.x.job": "0"}, ran_clean=lambda _l: True),
+           "close_recovered_sweep": lambda: fh.close_recovered_sweep(
+               True, linear=board, log_block=lambda _r: "x",
+               rows=[{"mode": "live", "failed_names": ["x"]}, {"mode": "live", "failed_names": []}]),
+           "close_quiet": lambda: fh.close_quiet([], {"useless-lines": 0}, True, linear=board)}[closer]()
+    assert got == {"closed": 0, "errors": 1} and board.updates == []
 
 
 # --- the open tickets the rule would refuse ------------------------------------

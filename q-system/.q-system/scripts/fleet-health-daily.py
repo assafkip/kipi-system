@@ -563,7 +563,7 @@ def close_recovered_launchd(apply: bool, filer: str = "fleet-health-daily.py",
                 continue
             state_id = _done_state_id(ls, tracked.get("team_id") or team_id)
             if not state_id:
-                continue
+                raise RuntimeError("the team has no completed state")
             ls.graphql(ls.COMMENT_CREATE, {"input": {
                 "issueId": tracked["linear_id"],
                 "body": CLOSE_COMMENT.format(filer=filer, label=label, now=now, why=why)}})
@@ -3387,7 +3387,7 @@ def close_recovered_sweep(apply: bool, filer: str = "fleet-health-daily.py", lin
                 continue
             state_id = _done_state_id(ls, tracked.get("team_id") or team_id)
             if not state_id:
-                continue
+                raise RuntimeError("the team has no completed state")
             ls.graphql(ls.COMMENT_CREATE, {"input": {
                 "issueId": tracked["linear_id"],
                 "body": SWEEP_CLOSE_COMMENT.format(filer=filer, name=name,
@@ -4500,17 +4500,18 @@ def main() -> int:
 
     outcome = file_findings(all_findings, args.apply)
     print(outcome_line(outcome))
-    closed = close_recovered_launchd(args.apply)
-    print(f"  launchd-failing {'closed' if args.apply else '[dry] would close'} on recovery: "
-          f"{closed['closed']} (errors {closed['errors']})")
-    swept = close_recovered_sweep(args.apply)
-    print(f"  sweep-regressed {'closed' if args.apply else '[dry] would close'} on recovery: "
-          f"{swept['closed']} (errors {swept['errors']})")
-
-    quiet = close_quiet(all_findings, per_detector, args.apply)
-    print(f"  no longer found {'closed' if args.apply else '[dry] would close'}: "
-          f"{quiet['closed']} (errors {quiet['errors']})")
-    outcome["errors"] = outcome.get("errors", 0) + quiet["errors"]
+    # One loop, so a closer cannot be added without its failures being counted. Scar: PR 1548
+    # rounds 1 and 3, where two of three hand-written blocks printed their errors and dropped them.
+    close_errors = 0
+    for name, close in (
+            ("launchd-failing, on recovery", lambda: close_recovered_launchd(args.apply)),
+            ("sweep-regressed, on recovery", lambda: close_recovered_sweep(args.apply)),
+            ("no longer found", lambda: close_quiet(all_findings, per_detector, args.apply))):
+        res = close()
+        print(f"  {name}: {'closed' if args.apply else '[dry] would close'} "
+              f"{res['closed']} (errors {res['errors']})")
+        close_errors += res["errors"]
+    outcome["errors"] = outcome.get("errors", 0) + close_errors
 
     STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(
@@ -4521,7 +4522,7 @@ def main() -> int:
                        timeout=20, check=False)
     # A standing ticket that could not be closed stays open with nothing behind it. Exit 0
     # would read as a clean run, so the launchd watchdog has to see this one.
-    return 1 if quiet["errors"] else 0
+    return 1 if close_errors else 0
 
 
 
