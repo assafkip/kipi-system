@@ -144,6 +144,11 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
+    "bedrock_review.py:BUILD_SECONDS": {
+      "holds": false,
+      "reason": "Bounds one build in the closed shell. It ends before the worker's 1800 s, so the worker still commits what is there.",
+      "clears_on": "the build ends, or this limit ends it and the worker commits what is there"
+    },
     "bedrock_review.py:COMMAND_SECONDS": {
       "holds": false,
       "reason": "Bounds one reviewer tool command, not a ticket wait.",
@@ -849,6 +854,11 @@
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
+    },
+    "linear-worker.sh:KIPI_BUILD_SECONDS": {
+      "holds": false,
+      "reason": "The worker's own time limit, handed to fleet-run.sh so a build ends before the worker does. It bounds one build, not a ticket.",
+      "clears_on": "the build ends, or the worker's limit ends it"
     },
     "linear-worker.sh:ROUND_RECORD_BEFORE": {
       "holds": false,
