@@ -97,7 +97,7 @@ mkdir -p "$TMP/home"
 # KIPI_NOTIFY_TEST_ISOLATED: temp HOME, no inherited env, loopback or capture per case,
 # so the shim's test-ancestor guard (ASK-743) stands down and the exit codes under
 # test are the writer's.
-run()    { env -i PATH="$PATH" HOME="$TMP/home" KIPI_NOTIFY_TEST_ISOLATED=1 "$@" bash "$NOTIFY" "test message from notify-fixture.sh" 2>"$TMP/err"; }
+run()    { env -i PATH="$PATH" HOME="$TMP/home" KIPI_NOTIFY_TEST_ISOLATED=1 "$@" bash "$NOTIFY" "test message from notify-fixture.sh: main is red" 2>"$TMP/err"; }
 
 # write() drives alert-to-linear.py DIRECTLY, deliberately bypassing the shim's
 # loopback refusal so the filing path can be exercised at all. That bypass is
@@ -124,7 +124,7 @@ This suite must never be able to file a real ticket."; exit 1 ;;
   # A failed create is queued for retry. Its queue is a tmp file: a fixture
   # message on the real queue would be filed for real by the next good run.
   env -i PATH="$PATH" HOME="$TMP/home" KIPI_LINEAR_QUEUE="$TMP/queue.jsonl" \
-    "$@" python3 "$WRITER" "${WRITE_MSG:-test message from notify-fixture.sh}" 2>"$TMP/err"
+    "$@" python3 "$WRITER" "${WRITE_MSG:-test message from notify-fixture.sh: main is red}" 2>"$TMP/err"
 }
 
 # === the shim: guards and exit codes =========================================
@@ -197,18 +197,19 @@ grep -q "test message" "$TMP/err" \
 #         Prove the /ok path and the /errors path actually differ.
 #         Every line names a file (notify-fixture.sh, ok_path.py): alert-to-linear
 #         refuses a line that names nothing a builder changes (RULE-2026-12-21-NOUNBUILDABLE).
+#         Every line says main is red: any other alert is only logged (ASK-7789).
 #         Each write is its OWN detector: "test message" has fired about 8
 #         times by now, past the intake budget's 2 a day per detector, and an
 #         over-budget alert lands on the digest whatever the server says
 #         (ASK-3948). The self-test is about the server, not the budget.
-WRITE_MSG="self-test ok-path: fresh alert from ok_path.py" \
+WRITE_MSG="self-test ok-path: main is red, says ok_path.py" \
   write KIPI_LINEAR_API_KEY=stub KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/ok"
 a=$?
 # That good run also retried what case 8 queued, over the same real HTTP.
 grep -q '"op": "drain"' "$TMP/queue.jsonl" 2>/dev/null \
   && ok "the next good run drained the queued alert" \
   || bad "the queued alert was never drained by a good run"
-WRITE_MSG="self-test errors-path: fresh alert from errors_path.py" \
+WRITE_MSG="self-test errors-path: main is red, says errors_path.py" \
   write KIPI_LINEAR_API_KEY=stub KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/errors"
 b=$?
 [ "$a" != "$b" ] \

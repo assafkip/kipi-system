@@ -183,7 +183,9 @@ def test_parser_reads_identifier_from_the_producer_lines(tmp_path, monkeypatch):
     monkeypatch.setattr(atl, "_state_dir", lambda: str(tmp_path))
     monkeypatch.setattr(atl, "_load_linear", lambda: fake)
     check = _load("slc_parser", CHECK)
-    msg = check.message_for(_row("sp-prod0001", _now()))
+    # The reply lines are the subject, so the sample is an alert that may open a ticket:
+    # a spillover line and a plain alert are refused at the door (ASK-7789).
+    msg = "nightly.sh: main is red"
 
     code, line = atl.file_alert(msg, now=1000.0)
     link = check.parse_filer_output(code, f"alert-to-linear: {line}\n", "")

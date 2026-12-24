@@ -95,13 +95,13 @@ def test_a_daily_run_that_could_not_close_a_ticket_is_not_a_clean_run(errors, mo
         monkeypatch.setattr(fh, close, lambda *_a: {"closed": 0, "errors": 0})
     monkeypatch.setattr(fh, "close_quiet", lambda *_a: {"closed": 0, "errors": errors})
     monkeypatch.setattr(fh, "outcome_line", lambda *_a: "")
-    monkeypatch.setattr(fh, "notify_text", lambda *_a: "line")
     monkeypatch.setattr(fh, "STATE", tmp_path / "state.json")
     monkeypatch.setattr(fh, "NOTIFY", tmp_path)
     told = []
     monkeypatch.setattr(fh.subprocess, "run", lambda cmd, **_k: told.append(cmd))
     assert fh.main() == errors
-    assert len([c for c in told if str(tmp_path) in c]) == errors
+    told = [c[-1] for c in told if str(tmp_path) in c]
+    assert len(told) == errors and all("1 ticket(s) could not be filed or closed" in t for t in told)
     assert json.loads((tmp_path / "state.json").read_text())["outcome"]["errors"] == errors
 
 
@@ -251,6 +251,21 @@ def test_the_hourly_sweep_runs_the_cleanup_and_reports_a_failure():
     assert sweep.cancel_logged_alerts(ok) == ""
     assert seen[0][1].endswith("useless_tickets.py") and seen[0][2:] == ["--cleanup", "--apply"]
     assert "Linear 500" in sweep.cancel_logged_alerts(bad)
+
+
+@pytest.mark.parametrize("line,verdict", [
+    # Real lines: ASK-7774 of 12-22 and ASK-7019's shape. Work waits on each ticket.
+    ("cap-ladder: the linear-identity pre-commit check refused commits on 12 tickets in 24h; "
+     "fix the shared check, not the tickets", "file"),
+    ("pr-owner: o/fx PR #9 (https://github.com/o/fx/pull/9) is outside the fleet (head provenance is fork). "
+     "pr-owner never acts on it.", "file"),
+    # A write of pr-owner's own that failed, and a line that only quotes one, stay in the log.
+    ("pr-owner: o/fx PR #9 (https://github.com/o/fx/pull/9) at 1234abcd, decision close: a write of "
+     "pr-owner's own did not take (close): HTTP 502", "log"),
+    ("stall-sweep.py: stuck on pr-owner: o/fx PR #9 (https://github.com/o/fx/pull/9) is outside the fleet (x)", "log"),
+])
+def test_only_an_alert_that_work_waits_on_opens_its_ticket_on_day_one(line, verdict):
+    assert gate.ticket_decision(line)["verdict"] == verdict
 
 
 # --- the one standing ticket ---------------------------------------------------

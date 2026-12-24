@@ -117,6 +117,8 @@
     "standing": [
       {"key": "^fleet-health/", "days": 3},
       {"title": "^health:mac-down: ", "days": 1, "why": "the one ticket the cloud health check opens: the Mac, or what publishes its run records, is silent, so nothing on the Mac can count the days; that check closes it"},
+      {"title": "^cap-ladder: the \\S+ pre-commit check refused commits on \\d+ tickets ", "days": 1, "why": "one ticket per broken check: a builder fixes the check, and the tickets it refused are held on this one until it closes"},
+      {"title": "^pr-owner: \\S+ PR #\\d+ \\(\\S+\\) is outside the fleet ", "days": 1, "why": "one ticket per pull request from outside: no script may act on it, so the ticket is its only owner"},
       {"key": "^linear-dor/run-failure$", "days": 1, "why": "one ticket for the whole life of the job, reopened in place and closed by the first clean run"}
     ],
     "founder_only": [

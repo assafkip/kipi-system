@@ -4399,8 +4399,8 @@ def notify_text(outcome: dict, per_detector: dict) -> str:
         warnings.append(f"{outcome['skipped_no_key']} finding(s) NOT filed, Linear "
                         f"unreachable ({outcome.get('unfiled_reason', 'no reason recorded')})")
     if outcome.get("errors"):
-        warnings.append(f"{outcome['errors']} finding(s) failed to file — Linear "
-                        "rejected the write; see the run log")
+        warnings.append(f"{outcome['errors']} ticket(s) could not be filed or closed in Linear; "
+                        "see the run log")
     if outcome.get("relisted"):
         warnings.append(f"{outcome['relisted']} tracked issue(s) had vanished from Linear "
                         "and were re-filed; the ledger now points at the new issue")

@@ -249,7 +249,7 @@ MUTANTS = {
     "ticket phrasing": ("founder_route_gate.py", "TICKET_ROUTE = re.compile(", "TICKET_ROUTE = " + NEVER),
     "ticket session exemption": ("founder_route_gate.py", "        if carried_refusal(f\"{title}\\n{description}\", refusals):",
                                  "        if False:"),
-    "ensure door": ("exec_ticket_gate.py", "    fr = founder_route_problems(title, description)\n",
+    "ensure door": ("exec_ticket_gate.py", "    fr = founder_route_problems(title, mark + order if mark else head)\n",
                     "    fr = []\n"),
     "hook door": ("exec_ticket_gate.py", '    fr = founder_route_problems(title, desc, data.get("transcript_path"))\n',
                   "    fr = []\n"),
@@ -272,7 +272,9 @@ def test_real_producer_bodies_still_file(tmp_path):
     bodies = []
     for det in ("launchd-failing", "launchd-dark"):
         f = fh.launchd_finding(det, "com.example.job", "exit 1")
-        bodies.append(("fleet-health-daily.py", f["title"], f["body"]))
+        # With the key and the proof of 3 days the filer adds: else it is only logged (ASK-7789).
+        proof = f"{gate.standing_line(3)}\n\n<!-- kipi-key: fleet-health/{det}/com.example.job -->"
+        bodies.append(("fleet-health-daily.py", f["title"], f"{f['body']}\n\n{proof}"))
     for state in ("paused", "loaded", "DARK"):
         job = {"label": "com.example.job", "state": state, "schedule": "daily 08:00",
                "program": "/usr/bin/true", "owner": "sana"}

@@ -1286,9 +1286,10 @@ holds("P50", "a 403 every hour for 24 hours: update-branch is asked every run, n
       ([["update-branch"]] * 24, [2] * 24))
 held4e = (json.loads(sp.read_text()).get("held") or {}).get(f"{BH}#1") or {}
 alerts4e = [a for _rc, run in tries for a in sink_calls(run, 1)]
-holds("P52", "... one alert in those 24 hours, carrying GitHub's error, and the state records the ticket the sink named",
+holds("P52", "... one alert in those 24 hours, carrying GitHub's error, and the state records where the sink put it: "
+      "the log, never a ticket (ASK-7789)",
       (len(alerts4e), bool(alerts4e) and "HTTP 403" in alerts4e[0][2],
-       held4e.get("head") == head_of(BH, 1), bool(re.fullmatch(r"ASK-\d+", held4e.get("ticket") or ""))),
+       held4e.get("head") == head_of(BH, 1), held4e.get("ticket") == po.alert_sink().LEDGER_NAME),
       (1, True, True, True))
 holds("P51", "GH_REPO and GH_HOST reach no gh write",
       (sorted({a[2] for _rc, run in tries for a in gh_writes(run)}),
@@ -1508,7 +1509,7 @@ held8b = (json.loads(sp.read_text()).get("held") or {}).get(f"{GQ}#1") or {}
 holds("P52", "a sink that takes the alert and names no ticket (its capture hatch): not recorded, so the next "
              "failure asks the sink again, and that one is recorded",
       (len(sink_calls(G8a, 1)), "PR #1 (" in (cap8.read_text() if cap8.is_file() else ""), held8,
-       len(sink_calls(G8b, 1)), bool(re.fullmatch(r"ASK-\d+", held8b.get("ticket") or ""))),
+       len(sink_calls(G8b, 1)), held8b.get("ticket") == po.alert_sink().LEDGER_NAME),
       (1, True, None, 1, True))
 
 # ================================================================ scenario H: PR #693 round 5

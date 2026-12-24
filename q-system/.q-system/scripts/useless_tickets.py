@@ -368,7 +368,7 @@ def hold_on(issue: dict, lanes: set[str]) -> str:
     for c in (issue.get("comments") or {}).get("nodes") or []:
         who = (c.get("user") or {}).get("name")
         if who and who != SCRIPT_USER and not _MACHINE_COMMENT.match(c.get("body") or ""):
-            return "a person commented on it"
+            return "it has a comment no script wrote"
     return ""
 
 
