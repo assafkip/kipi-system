@@ -1,0 +1,261 @@
+"""A commit refused by a pytest test that is red on clean main is held, not charged (ASK-7908).
+
+Drives the real converge.sh with a fake worker and a fake gh, the way
+linear-worker.sh leaves a refused build: the refusal output in
+$STATE_DIR/refusals/<issue>.out, the edits in a stash, and the attempt already
+bumped. Everything runs in tmp_path; no live worker, GitHub, Linear or Slack.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[4]
+SCRIPTS = ROOT / "q-system/.q-system/scripts"
+CONV = SCRIPTS / "converge.sh"
+LEDGER = SCRIPTS / "attempts-ledger.py"
+STEP0 = SCRIPTS / "ticket_step0.py"
+LIB = SCRIPTS / "no-pr-reason-lib.sh"
+
+RED = "def test_red():\n    assert False\n"
+GREEN = "def test_green():\n    pass\n"
+
+
+def put(root: Path, files: dict) -> None:
+    for rel, text in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+
+
+def git(cwd: Path, *args: str) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(
+        ["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        check=True, capture_output=True, text=True, env=env,
+    ).stdout.strip()
+
+
+def ledger_run(path: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(LEDGER), str(path), *args],
+                          capture_output=True, text=True)
+
+
+def count(path: Path, issue: str) -> int:
+    try:
+        return json.loads(path.read_text()).get(issue, {}).get("count", 0)
+    except (OSError, ValueError):
+        return 0
+
+
+class Rig:
+    def __init__(self, tmp: Path):
+        self.tmp = tmp
+        self.state = tmp / "state"
+        self.state.mkdir()
+        self.attempts = self.state / "linear-worker-attempts.json"
+        self.base_red = self.state / "base-red.json"
+        self.pages = tmp / "pages"
+        self.pages.write_text("")
+        self.pr = tmp / "pr"
+        self.pr.write_text("")
+        self.sha = tmp / "sha"
+        self.sha.write_text("")
+
+        self.seed = tmp / "seed"
+        self.seed.mkdir()
+        put(self.seed, {"tests/test_red.py": RED, "tests/test_green.py": GREEN})
+        git(self.seed, "init", "-q", "-b", "main")
+        git(self.seed, "add", "-A")
+        git(self.seed, "commit", "-qm", "seed")
+        self.repo = tmp / "repo"
+        subprocess.run(["git", "clone", "-q", str(self.seed), str(self.repo)],
+                       check=True, capture_output=True, text=True)
+
+        self.bin = tmp / "bin"
+        self.bin.mkdir()
+        self._executable("gh", """#!/usr/bin/env bash
+case "${1:-} ${2:-}" in
+  "pr list") cat "$FAKE_PR_FILE" 2>/dev/null ;;
+  "pr view") cat "$FAKE_SHA_FILE" 2>/dev/null ;;
+esac
+exit 0
+""")
+        self._executable("pagesink", '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$FAKE_PAGES"\n')
+        self._executable("worker", """#!/usr/bin/env bash
+STATE_DIR="$KIPI_STATE_DIR"; ISSUE="$ISSUE_UNDER_TEST"
+. "$REAL_LIB"
+git -C "$BR_REPO" branch -f "sana/$(printf '%s' "$ISSUE" | tr 'A-Z' 'a-z')" main >/dev/null 2>&1
+case "${BR_EDIT:-other}" in
+  test) printf '\n# build edit\n' >> "$BR_REPO/tests/test_red.py" ;;
+  *) echo x > "$BR_REPO/built.py" ;;
+esac
+git -C "$BR_REPO" add -A
+git -C "$BR_REPO" -c user.name=t -c user.email=t@t stash push -q -u -m "$ISSUE: pre-commit refusal"
+WHY="$(commit_refused_why "$(cat "$BR_REFUSAL_FILE")")"
+python3 "$REAL_LEDGER" "$KIPI_STATE_DIR/linear-worker-attempts.json" bump-attempt "$ISSUE" "$WHY"
+""")
+
+    def _executable(self, name: str, text: str) -> None:
+        p = self.bin / name
+        p.write_text(text)
+        p.chmod(0o755)
+
+    def move_main(self, files: dict) -> None:
+        put(self.seed, files)
+        git(self.seed, "add", "-A")
+        git(self.seed, "commit", "-qm", "main moves")
+        git(self.repo, "fetch", "-q", "origin")
+
+    def run(self, issue: str, test: str = "test_red", edit: str = "other",
+            extra_refusal: str = "", failed: list | None = None) -> subprocess.CompletedProcess:
+        names = failed or [test]
+        refusal = "\n".join(f"FAILED tests/{name}.py::{name}" for name in names)
+        refusal += "\n🥊 pytest: Tests red. (1.17 seconds)"
+        if extra_refusal:
+            refusal += "\n" + extra_refusal
+        refusal_file = self.tmp / f"refusal-{issue}.txt"
+        refusal_file.write_text(refusal)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update({
+            "PATH": f"{self.bin}:{env['PATH']}",
+            "KIPI_STATE_DIR": str(self.state),
+            "KIPI_BASE_RED_LEDGER": str(self.base_red),
+            "KIPI_CONVERGE_WORKER": str(self.bin / "worker"),
+            "KIPI_NOTIFY": str(self.bin / "pagesink"),
+            "KIPI_TARGET_REPO": str(self.repo),
+            "KIPI_VERIFY_PYTHON": sys.executable,
+            "ISSUE_UNDER_TEST": issue,
+            "BR_REPO": str(self.repo),
+            "BR_TEST": test,
+            "BR_EDIT": edit,
+            "BR_REFUSAL_FILE": str(refusal_file),
+            "REAL_LIB": str(LIB),
+            "REAL_LEDGER": str(LEDGER),
+            "FAKE_PR_FILE": str(self.pr),
+            "FAKE_SHA_FILE": str(self.sha),
+            "FAKE_PAGES": str(self.pages),
+        })
+        return subprocess.run(["bash", str(CONV), "--issue", issue, "--max-rounds", "1"],
+                              capture_output=True, text=True, env=env, timeout=180)
+
+    def held(self, issue: str) -> bool:
+        try:
+            return issue in json.loads(self.base_red.read_text()).get("held", {})
+        except (OSError, ValueError):
+            return False
+
+    def step0(self, issue: str) -> subprocess.CompletedProcess:
+        env = dict(os.environ, KIPI_STATE_DIR=str(self.state),
+                   KIPI_BASE_RED_LEDGER=str(self.base_red))
+        return subprocess.run([sys.executable, str(STEP0), "--issue", issue],
+                              input="Fix the weather reply", capture_output=True,
+                              text=True, env=env, timeout=120)
+
+
+@pytest.fixture
+def rig(tmp_path: Path) -> Rig:
+    return Rig(tmp_path)
+
+
+def test_red_on_clean_main_is_held_and_refunded(rig: Rig) -> None:
+    issue = "ASK-T8141"
+    p = rig.run(issue)
+    assert p.returncode == 7, p.stdout + p.stderr
+    assert "Reason [base-red]" in p.stdout, p.stdout
+    assert count(rig.attempts, issue) == 0
+    assert rig.held(issue)
+    assert len(rig.pages.read_text().splitlines()) == 1
+    assert (rig.state / "refusals" / f"{issue}.out").is_file()
+
+    step = rig.step0(issue)
+    assert step.returncode == 3, step.stdout + step.stderr
+    assert json.loads(step.stdout)["decision"] == "hold"
+
+
+def test_green_on_clean_main_keeps_the_charge(rig: Rig) -> None:
+    issue = "ASK-T8142"
+    p = rig.run(issue, test="test_green")
+    assert p.returncode == 7, p.stdout + p.stderr
+    assert "Reason [commit-refused]" in p.stdout, p.stdout
+    assert count(rig.attempts, issue) == 1
+    assert not rig.held(issue)
+
+
+def test_a_build_editing_the_red_test_keeps_the_charge(rig: Rig) -> None:
+    issue = "ASK-T8143"
+    p = rig.run(issue, edit="test")
+    assert p.returncode == 7, p.stdout + p.stderr
+    assert "Reason [commit-refused]" in p.stdout, p.stdout
+    assert count(rig.attempts, issue) == 1
+
+
+def test_a_non_pytest_refusal_is_never_replayed(rig: Rig) -> None:
+    issue = "ASK-T8144"
+    p = rig.run(issue, extra_refusal="🥊 gitleaks: a secret (0.1 seconds)")
+    assert p.returncode == 7, p.stdout + p.stderr
+    assert "Reason [commit-refused]" in p.stdout, p.stdout
+    assert count(rig.attempts, issue) == 1
+
+
+def test_a_known_red_test_pages_once(rig: Rig) -> None:
+    first = rig.run("ASK-T8145")
+    assert "Reason [base-red]" in first.stdout, first.stdout
+    second = rig.run("ASK-T8146")
+    assert "Reason [base-red]" in second.stdout, second.stdout
+    assert count(rig.attempts, "ASK-T8146") == 0
+    assert len(rig.pages.read_text().splitlines()) == 1
+
+
+def test_a_hold_needs_every_test_it_was_made_on_to_stay_red(rig: Rig, monkeypatch) -> None:
+    rig.move_main({
+        "tests/test_red.py": RED,
+        "tests/test_red2.py": "def test_red2():\n    assert False\n",
+    })
+    issue = "ASK-T8148"
+    p = rig.run(issue, failed=["test_red", "test_red2"])
+    assert "Reason [base-red]" in p.stdout, p.stdout
+
+    monkeypatch.setenv("KIPI_BASE_RED_LEDGER", str(rig.base_red))
+    sys.path.insert(0, str(SCRIPTS))
+    import base_red
+    assert "HELD" in base_red.held_line(issue)
+
+    rig.move_main({"tests/test_red.py": "def test_red():\n    pass\n"})
+    assert base_red.held_line(issue) == ""
+
+
+def test_a_flaky_test_must_be_red_twice(rig: Rig) -> None:
+    marker = rig.tmp / "ran"
+    rig.move_main({"tests/test_red.py": (
+        "from pathlib import Path\n"
+        f"p = Path({str(marker)!r})\n"
+        "def test_red():\n"
+        "    seen = p.exists()\n"
+        "    p.write_text('ran')\n"
+        "    assert seen\n"
+    )})
+    issue = "ASK-T8147"
+    p = rig.run(issue)
+    assert p.returncode == 7, p.stdout + p.stderr
+    assert "Reason [commit-refused]" in p.stdout, p.stdout
+    assert count(rig.attempts, issue) == 1
+
+
+def test_refund_only_moves_down_and_an_empty_path_is_noop(rig: Rig) -> None:
+    path = rig.tmp / "attempts.json"
+    path.write_text(json.dumps({"ASK-R": {"count": 2}}))
+    assert ledger_run(path, "refund-attempt", "ASK-R", "1").returncode == 0
+    assert count(path, "ASK-R") == 1
+    assert ledger_run(path, "refund-attempt", "ASK-R", "2").returncode == 0
+    assert count(path, "ASK-R") == 1
+
+    empty = subprocess.run(
+        [sys.executable, str(LEDGER), str(rig.tmp), "refund-attempt", "ASK-1", "1"],
+        capture_output=True, text=True)
+    assert empty.returncode == 0, empty.stderr

@@ -623,7 +623,7 @@
       "class": "counted-retry",
       "marker": "stopped, no PR after round",
       "sites": 1,
-      "what": "exit 7. Sana ran and opened no PR on the branch. The attempt IS recorded, so this round is counted against the 3-attempt cap.",
+      "what": "exit 7. Sana ran and opened no PR on the branch. The attempt IS recorded, so this round is counted against the 3-attempt cap. One exception (ASK-7814): a commit refused by a test that is red on clean main gives the attempt back, and base_red.py holds the ticket until that test is green.",
       "consumer": "com.kipi.dispatch -- the issue is still backlog/unstarted and still ready, so the next dispatch cycle re-selects it and launches converge again, bounded by the attempts cap that the bump above just wrote",
       "liveness_check": {
         "kind": "launchd",
