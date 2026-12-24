@@ -4,6 +4,9 @@
 Usage:
     instance-mirror-push.py            push, then print one line per repo
     instance-mirror-push.py --dry-run  report what would be pushed, push nothing
+    instance-mirror-push.py --may-carry REPO REMOTE
+                                       may the updater push a sync branch there? exit 0 yes,
+                                       3 no (public), 4 not known; prints the word
 
 WHY (ASK-2928, ASK-6508). The fleet updater and auto-commit write to each instance's
 local branch and nothing ever pushes it (kipi-update.sh names the same scar at
@@ -113,6 +116,22 @@ def _gh_visibility_once(slug: str) -> str:
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"
     return out.stdout.strip().lower() if out.returncode == 0 else "unknown"
+
+
+def seen_by(repo, remote: str) -> str:
+    """Who can read this remote: 'private', 'public' or 'unknown' (ASK-7405).
+
+    Every push address counts, since git pushes to all of them, and one public one is enough
+    for 'public'. A folder on this machine is private. A host that is not GitHub is unknown."""
+    urls = git(repo, "remote", "get-url", "--push", "--all", remote)
+    seen = set()
+    for url in urls.stdout.split("\n") if urls.returncode == 0 else []:
+        slug = GITHUB_SLUG.search(url.strip())
+        if url.startswith(("/", "file:///")):
+            seen.add("private")
+        elif url.strip():
+            seen.add(gh_visibility(slug.group(1)) if slug else "unknown")
+    return next((w for w in ("public", "unknown", "private") if w in seen), "unknown")
 
 
 def unpushed_branches(repo) -> list:
@@ -272,7 +291,12 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--registry", default=str(_registry_default()))
+    parser.add_argument("--may-carry", nargs=2, metavar=("REPO", "REMOTE"))
     args = parser.parse_args(argv)
+    if args.may_carry:
+        word = seen_by(*args.may_carry)
+        print(word)
+        return {"private": 0, "public": 3}.get(word, 4)
     try:
         repos = fleet_repos(Path(args.registry))
     except RegistryError as exc:

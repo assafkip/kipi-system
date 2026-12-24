@@ -269,3 +269,33 @@ def test_registry_filter_skips_merged_and_unmanaged(tmp_path, instance):
     reg.write_text('{"instances": [{"path": "%s"}, {"path": "%s", "status": "merged-2026"},'
                    ' {"path": "%s", "skeleton_managed": false}]}' % (repo, repo, tmp_path))
     assert mirror.fleet_repos(reg) == [repo]
+
+
+@pytest.mark.parametrize("urls, words, want, rc", [
+    (["git@github.com:o/a.git"], ["public"], "public", 3),
+    (["https://github.com/o/a"], ["private"], "private", 0),
+    (["https://github.com/o/a"], ["internal"], "unknown", 4),
+    (["https://github.com/o/a"], [""], "unknown", 4),
+    (["https://example.invalid/o/a"], [], "unknown", 4),
+    (["/srv/a.git"], [], "private", 0),
+    (["git@github.com:o/a.git", "git@github.com:o/b.git"], ["private", "public"], "public", 3),
+    (["/srv/a.git", "https://example.invalid/o/a"], [], "unknown", 4),
+])
+def test_who_can_read_a_remote(tmp_path, monkeypatch, capsys, urls, words, want, rc):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=ENV)
+    for i, url in enumerate(urls):
+        args = ["remote", "add", "origin", url] if i == 0 else ["remote", "set-url", "--add", "--push", "origin", url]
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, env=ENV)
+        if i == 0 and len(urls) > 1:    # the first --push address replaces the plain one
+            subprocess.run(["git", "-C", str(tmp_path), "remote", "set-url", "--push", "origin", url], check=True, env=ENV)
+    said = dict(zip(("o/a", "o/b"), words))
+    monkeypatch.setattr(mirror, "_gh_visibility_once", lambda slug: said[slug])
+    monkeypatch.setattr(mirror.time, "sleep", lambda s: None)
+    assert mirror.main(["--may-carry", str(tmp_path), "origin"]) == rc
+    assert capsys.readouterr().out.strip() == want
+
+
+def test_a_remote_that_does_not_exist_is_unknown(tmp_path, capsys):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=ENV)
+    assert mirror.main(["--may-carry", str(tmp_path), "origin"]) == 4
+    assert capsys.readouterr().out.strip() == "unknown"

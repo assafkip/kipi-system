@@ -31,7 +31,8 @@ build() {
            kipi-update-instance-ahead.py kipi-update-shipped-blobs.py validate-separation.py; do
     cp "$ROOT/$f" "$sk/$f"
   done
-  for f in propagation-leak-gate.py containment-targets.py fleet-replica-divergence.py skeleton_bytes.py; do
+  for f in propagation-leak-gate.py containment-targets.py fleet-replica-divergence.py skeleton_bytes.py \
+           instance-mirror-push.py; do
     if [ -f "$ROOT/q-system/.q-system/scripts/$f" ]; then
       cp "$ROOT/q-system/.q-system/scripts/$f" "$sk/q-system/.q-system/scripts/$f"
     fi
@@ -304,6 +305,7 @@ if [ "\$1 \$2" = "pr list" ]; then
   [ -f "$work/gh.pr" ] && echo "https://example.invalid/pr/1"
   exit 0
 fi
+if [ "\$1" = "api" ] && [ -f "$work/gh.vis" ]; then cat "$work/gh.vis"; exit 0; fi
 if [ "\$1 \$2" = "pr create" ]; then touch "$work/gh.pr"; echo "https://example.invalid/pr/1"; exit 0; fi
 exit 1
 GH
@@ -385,6 +387,23 @@ GH
   grep -q '=== Summary ===' "$work/out5" || fail "an unreachable remote ended the run before its summary (rc $rc5): $(tail -n 5 "$work/out5")"
   grep -q 'SYNC CARRY NOT OPENED.*testinst(remote-unreachable)' "$work/out5" || \
     fail "an unreachable remote is not named in the carry handoff: $(grep -i 'carry' "$work/out5")"
+  # A public repo, and one whose visibility gh cannot give, get no push and no PR (ASK-7405).
+  # The project is updated and counted as ever. ssh is `false`, so a push would fail by name.
+  G -C "$inst" remote set-url origin git@github.com:o/r.git
+  local calls rc6=0 rc7=0
+  calls="$(grep -c '^pr ' "$work/gh.log")"
+  echo public > "$work/gh.vis"
+  GIT_SSH_COMMAND=false PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out6" 2>&1 || rc6=$?
+  grep -q 'sync carry: held, origin is a public repo; nothing pushed' "$work/out6" || \
+    fail "a public repo was not held: $(grep -i 'carry' "$work/out6")"
+  ! grep -q 'SYNC CARRY NOT OPENED' "$work/out6" || fail "a held public repo is named as a push to retry"
+  rm "$work/gh.vis"
+  GIT_SSH_COMMAND=false PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out7" 2>&1 || rc7=$?
+  grep -q 'SYNC CARRY NOT OPENED.*testinst(visibility-unknown)' "$work/out7" || \
+    fail "a repo of unknown visibility was not held: $(grep -i 'carry' "$work/out7")"
+  [ "$rc6 $rc7" = "$rc5 $rc5" ] || fail "a held carry changed the run's exit code: $rc5, then $rc6 and $rc7"
+  [ "$(grep 'Updated:' "$work/out6")" = "$(grep 'Updated:' "$work/out5")" ] || fail "a held carry changed the count"
+  [ "$(grep -c '^pr ' "$work/gh.log")" = "$calls" ] || fail "a held carry still asked for a PR"
   echo "PASS: the sync is carried to origin as one kipi-sync/main branch plus one PR, main untouched, founder, system-state and session commits left out, a moved skeleton fast-forwards the same PR"
 }
 
