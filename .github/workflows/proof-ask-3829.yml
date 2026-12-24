@@ -1,0 +1,49 @@
+name: Proof ASK-3829 (5 passes, branch only, never merged)
+
+# Five full passes of road-08b's test files, one machine per pass. On the shared Mac one
+# pass took 428 to 523 s, and the runner needs five inside 1200 s. Each step's name states
+# the count it demands, and the step is red on any other count.
+# .prd-os/reviews/road-08b-ci-passes.py reads the result.
+on:
+  push:
+    branches: [sana/ask-3829-proof]
+
+permissions:
+  contents: read
+
+jobs:
+  pass:
+    name: pass ${{ matrix.n }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Configure git identity
+        run: |
+          git config --global user.name "kipi-ci"
+          git config --global user.email "ci@kipi.invalid"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install pytest pytest-xdist git-filter-repo
+      - name: "test_fable_escalation.py: 64 passed"
+        run: |
+          set -euo pipefail
+          python3 -m pytest -q -n 4 q-system/.q-system/tests/test_fable_escalation.py 2>&1 | tee "$RUNNER_TEMP/o.txt" | tail -40
+          grep -E '^64 passed in ' "$RUNNER_TEMP/o.txt"
+      - name: "test_cap_states.py: 87 passed"
+        run: |
+          set -euo pipefail
+          python3 -m pytest -q -x -n 4 q-system/.q-system/tests/test_cap_states.py 2>&1 | tee "$RUNNER_TEMP/o.txt" | tail -40
+          grep -E '^87 passed in ' "$RUNNER_TEMP/o.txt"
+      - name: "test_cap_keeps_the_work.py: 6 passed"
+        run: |
+          set -euo pipefail
+          python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py 2>&1 | tee "$RUNNER_TEMP/o.txt" | tail -60
+          grep -E '^6 passed in ' "$RUNNER_TEMP/o.txt"
