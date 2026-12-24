@@ -1419,6 +1419,13 @@ def test_rereview_model_names_compare_after_login_and_claude_family(tmp_path):
     assert not tier.same_model("codex:primary/gpt-5.6-sol", "claude-opus-5")
     assert not tier.same_model("", "gpt-5.6-sol")
     assert not tier.same_model("seat", "gpt-5.6-sol")
+    # Two exact Claude ids are two models; a name with no version may be either (ASK-7844).
+    assert tier.different_model("claude-opus-5", "claude-opus-5-5")
+    assert not tier.same_model("claude-opus-5-5", "claude-opus-5")
+    for a, b in (("claude-opus-5", "claude-opus-5"), ("claude-opus-5-20261101", "claude-opus-5"),
+                 ("bedrock:us.anthropic.claude-opus-5", "claude-opus-5"),
+                 ("claude:seat", "claude-opus-5-5"), ("claude-opus-5", "claude:opus")):
+        assert tier.same_model(a, b) and not tier.different_model(a, b), (a, b)
 
     def rec(name, path):
         path.write_text(json.dumps({"reviewed_by": name, "head_sha": RR_HEAD,

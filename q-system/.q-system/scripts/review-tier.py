@@ -52,12 +52,21 @@ EXIT_ERROR = 2
 # slash. Claude names are a family, because the same seat can be named by its
 # CLI, model or vendor. An empty model is never a second opinion.
 CLAUDE_FAMILY = ("claude", "opus", "anthropic", "seat")
+# An id with its version (claude-opus-5, claude-opus-5-5) is one model, and two such ids are
+# two: with both Codex logins out the second read of a HIGH change is the other Opus
+# (RULE-2026-12-23-TOOLSFORK), and as one family that pair held for ever. A name without a
+# version (claude:seat, opus) can be either of them, so it is no second opinion next to any.
+# A date after the version is the same model.
+CLAUDE_ID = re.compile(r"claude-[a-z]+-\d+(?:-\d{1,2}(?!\d))?")
 
 
 def model_name(value) -> str:
     text = str(value or "").strip().lower()
     if not text:
         return ""
+    exact = CLAUDE_ID.search(text)
+    if exact:
+        return exact.group(0)
     if any(word in text for word in CLAUDE_FAMILY):
         return "claude"
     return text.rsplit("/", 1)[-1].strip()
@@ -65,12 +74,13 @@ def model_name(value) -> str:
 
 def same_model(a, b) -> bool:
     left, right = model_name(a), model_name(b)
+    if "claude" in (left, right) and left.startswith("claude") and right.startswith("claude"):
+        return True
     return bool(left and right and left == right)
 
 
 def different_model(a, b) -> bool:
-    left, right = model_name(a), model_name(b)
-    return bool(left and right and left != right)
+    return bool(model_name(a) and model_name(b)) and not same_model(a, b)
 
 # --- escalate: scripts the autonomous loop executes ---------------------------
 # Founder-named, 2026-08-01. These run unattended: a defect here is not caught by
