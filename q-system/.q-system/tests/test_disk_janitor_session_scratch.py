@@ -811,7 +811,8 @@ class SharedTemp(unittest.TestCase):
         self.assertTrue(self.gone(self.folder("ask7392-home4-nAPWtR")))
 
     def test_idle_ticket_scratch_under_the_shared_opencode_folder_goes(self):
-        self.assertTrue(self.gone(self.folder("opencode", "red-ask7587-full.2Jjo1L")))
+        d = self.folder("opencode", "red-ask7587-full.2Jjo1L")
+        self.assertTrue(self.gone(d, rule="systmp-opencode"))
         self.assertTrue(os.path.isdir(os.path.join(self.e.systmp, "opencode")))
 
     def test_a_folder_with_no_ticket_in_its_name_stays(self):

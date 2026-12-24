@@ -2527,7 +2527,7 @@ def _save_source(ctx, folder, name, rows, names, saved):
 
 
 # An object, a pack, a bundle, or anything else in a git folder's object store. HEAD, config
-# and refs hold no commit: 51 saves (141 MB) of tests' empty repos counted as git data, so
+# and refs hold no commit: 53 saves (142 MB) of tests' empty repos counted as git data, so
 # none of them would ever have left (ASK-7562, 2026-12-24). A loose object counts wherever
 # it lies: a save has no HEAD beside it when a remote holds that file, and 23 saves were
 # read as free of git data for that.
@@ -3385,17 +3385,17 @@ RULES = [
     # ASK-7790 (2026-12-22): /private/tmp held 5.8 GB of idle ticket folders and
     # 0.8 GB of pytest runs that no rule looked at. These rules delete only what
     # the proof found recoverable; unreadable stays unreadable.
-    Rule("systmp-ticket-scratch", ["{SYSTMP}", "{SYSTMP}/opencode"], kind="dir",
+    Rule("systmp-ticket-scratch", ["{SYSTMP}"], kind="dir",
          match=TICKET_SCRATCH_RE, min_age_days=OPENCODE_TMP_DAYS,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=new_copy_gate,
          proven=True,
          note="ASK-7790: idle ticket-named scratch; proof saves what no remote holds"),
-    # The rest of the builders' second folder, on the terms of opencode-tmp. Not one rule for
-    # both: a ticket's folder that the rule above keeps (a secret, too big) must stay kept.
-    Rule("systmp-opencode", ["{SYSTMP}/opencode"], kind="any",
-         match=r"(?i)^(?!.*%s)" % TICKET_SCRATCH_RE.replace("(?i)", ""), min_age_days=OPENCODE_TMP_DAYS,
-         floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=opencode_tmp_gate, unlock=UNLOCK_NO_GIT,
-         proven=PROVEN_IF_GIT, note="ASK-7562: builders' scratch with no ticket in its name"),
+    # The builders' second folder, on the ticket rule's terms whatever the name: 188 of its 280
+    # entries had no ticket in theirs. Documents of our own lie there too, so all is proven and
+    # saved. Folders only: a file has no proof, and 225 of them were 4 MB (ASK-7562, PR 1692).
+    Rule("systmp-opencode", ["{SYSTMP}/opencode"], kind="dir", min_age_days=OPENCODE_TMP_DAYS,
+         floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=new_copy_gate, proven=True,
+         note="ASK-7562: idle folders of builds; proof saves what no remote holds"),
     Rule("systmp-pytest", ["{SYSTMP}/pytest-of-*", "{TMP}/T/pytest-of-*",
                            "{TMP}/T/pytest-of-gate-*/pytest-of-*"], kind="dir",
          match=r"^pytest-[0-9]+$", min_age_days=1,
@@ -4103,7 +4103,7 @@ def consider(ctx, rule, parent, path):
             made = None if getattr(rule, "archived", None) else pytest_made(path)
             no_save = no_save_parts(ctx, rule, path)
             git_packs = (rule.name in ("scratch-released", "claude-session-scratch",
-                                       "systmp-ticket-scratch", "systmp-pytest")
+                                       "systmp-ticket-scratch", "systmp-opencode", "systmp-pytest")
                          and getattr(rule, "archived", None) is None)
             prove_kw = dict(own_tree=own_tree, archived=archived or (), made=made, no_save=no_save)
             if git_packs:
