@@ -1,0 +1,25 @@
+name: ASK-7719 proof (leaves before the merge)
+on:
+  push:
+    branches: [sana/ask-7719-github-passes-2]
+permissions:
+  contents: read
+jobs:
+  run:
+    name: ${{ matrix.what }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [new, neighbours, old, "breaks 0/4", "breaks 1/4", "breaks 2/4", "breaks 3/4"]
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - run: |
+          pip install pytest pytest-xdist
+          git config --global user.name "kipi-ci"
+          git config --global user.email "ci@kipi.invalid"
+      - run: python3 .github/ask-7719-proof.py ${{ matrix.what }}

@@ -180,5 +180,8 @@ jobs:
       - name: re-verify contract 2 for every issue this PR closes (ASK-1819)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 plugins/kipi-dsse/scripts/ci_reverify.py --base "$BASE"
+          # ci_reverify reads the ticket's repeats from the API again (ASK-7719).
+          GH_TOKEN: ${{ github.token }}
+        # HEAD is GitHub's test merge: its first parent is main as merged, its second the PR.
+        # Not base.sha: that one goes stale, and then other tickets' merged receipts are judged here.
+        run: python3 plugins/kipi-dsse/scripts/ci_reverify.py --base HEAD^1 --head HEAD^2
