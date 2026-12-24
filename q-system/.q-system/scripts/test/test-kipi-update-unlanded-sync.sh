@@ -6,7 +6,7 @@
 # called before the refusal. Negative self-test: pushed, human-only and
 # no-upstream cases must report 0, so a scan that always says 1 fails here.
 set -euo pipefail
-[ "${KIPI_OWN_TMP:-}" = "$PPID" ] || exec python3 "$(dirname "$0")/../own_tmp.py" "$BASH" "$0" "$@"
+[ "${KIPI_OWN_TMP:-}" = "$PPID" ] || exec python3 "$(dirname "$0")/own_tmp.py" "$BASH" "$0" "$@"
 ROOT="${UNLANDED_TEST_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)}"
 UPD="$ROOT/kipi-update.sh"
 fail() { echo "FAIL: $1" >&2; exit 1; }

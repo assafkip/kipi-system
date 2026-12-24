@@ -9,7 +9,7 @@
 # the engine, break one specific guard in the copy, and prove the matching test
 # goes RED. A guard never seen to fail is not a guard.
 set -euo pipefail
-[ "${KIPI_OWN_TMP:-}" = "$PPID" ] || exec python3 "$(dirname "$0")/../own_tmp.py" "$BASH" "$0" "$@"
+[ "${KIPI_OWN_TMP:-}" = "$PPID" ] || exec python3 "$(dirname "$0")/own_tmp.py" "$BASH" "$0" "$@"
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Ref hatch: point the suite at a pre-fix engine to watch a case fail.

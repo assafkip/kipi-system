@@ -72,7 +72,7 @@ def main(argv):
         signal.signal(sig, stop)
     try:
         child = subprocess.Popen(argv, env={**os.environ, "TMPDIR": own, "KIPI_OWN_TMP": str(os.getpid()),
-                                            "BASH_ENV": str(HERE / "mktemp-in-tmpdir.sh")})
+                                            "BASH_ENV": str(HERE.parent / "mktemp-in-tmpdir.sh")})
         rc = child.wait()
         return rc if rc >= 0 else 128 - rc
     finally:

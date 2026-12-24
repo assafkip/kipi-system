@@ -3,7 +3,7 @@
 # Builds fake skeleton + instance git repos and asserts the helper flags exactly the
 # tracked instance-only file, and nothing else. Run: bash test-kipi-update-preserve-scan.sh
 set -euo pipefail
-[ "${KIPI_OWN_TMP:-}" = "$PPID" ] || exec python3 "$(dirname "$0")/q-system/.q-system/scripts/own_tmp.py" "$BASH" "$0" "$@"
+[ "${KIPI_OWN_TMP:-}" = "$PPID" ] || exec python3 "$(dirname "$0")/q-system/.q-system/scripts/test/own_tmp.py" "$BASH" "$0" "$@"
 
 HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/kipi-update-preserve-scan.py"
 T="$(mktemp -d)"

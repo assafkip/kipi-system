@@ -12,7 +12,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = ROOT / "q-system/.q-system/scripts"
-OWN = SCRIPTS / "own_tmp.py"
+OWN = SCRIPTS / "test/own_tmp.py"
 FOLLOW = SCRIPTS / "mktemp-in-tmpdir.sh"
 KNOWN = Path(__file__).with_name("shell-tests-without-cleanup.txt")
 MAC = sys.platform == "darwin"
@@ -28,7 +28,7 @@ def left(tmp):
 
 
 # What a leaking test does: a folder, a file, a named folder, and one it cannot write in.
-LEAK = ('d="$(mktemp -d)"; f="$(mktemp)"; n="$(mktemp -d -t named)"; mkdir "$d/x"; echo 1 > "$d/x/y"; '
+LEAK = ('d="$(mktemp -d)"; f="$(mktemp)"; n="$(mktemp -d -t named.XXXXXX)"; mkdir "$d/x"; echo 1 > "$d/x/y"; '
         'chmod 500 "$d/x"; printf "%s\\n" "$d" "$f" "$n"; ')
 
 
@@ -39,7 +39,7 @@ def test_the_folder_goes_when_the_command_ends(tmp_path, end, rc):
     assert r.returncode == rc, r.stderr
     made = r.stdout.split()
     assert len(made) == 3
-    assert all("/kipi-own/run-" in m for m in made if MAC or "named" not in m), made
+    assert all("/kipi-own/run-" in m for m in made), made
     assert not any(os.path.exists(m) for m in made)
     assert left(tmp_path) == []
 
