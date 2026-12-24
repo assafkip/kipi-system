@@ -237,7 +237,7 @@ promise("P61", "a fleet PR whose restack already answered at the same two heads,
         'outcome == "refused" and int(prior.get("refusals") or 0) >= RESTACK_MAX_REFUSED',
         "restacks a moved PR head or main", "the same two heads go to the 48h",
         "which closes the PR, and lessons-daily.sh")
-promise("P62", "the reviewer's exit 14 is a refusal (cap or reopen), not a failed review: no alert, not asked again at that "
+promise("P63", "the reviewer's exit 14 is a refusal (cap or reopen), not a failed review: no alert, not asked again at that "
         "head; cap-ladder.py owns the next step",
         "REVIEW_REFUSED_RC", "the reviewer refused this head (cap or reopen)")
 
@@ -1503,10 +1503,10 @@ rc0, G6c = run_main("G6c", ["--apply"], NOW)
 rec14 = (json.loads(sp.read_text()).get("reviews") or {}).get(f"{GRF}#1")
 rc1, G6d = run_main("G6d", ["--apply"], NOW + H)
 REVIEW_RC[0] = 0
-holds("P62", "the reviewer's exit 14: recorded as asked, no alert, exit 0, and not asked again an hour later",
+holds("P63", "the reviewer's exit 14: recorded as asked, no alert, exit 0, and not asked again an hour later",
       ([a[3] for a in reviews(G6c)], rc0, bool(rec14), len(sink_calls(G6c, 1)), [a[3] for a in reviews(G6d)], rc1),
       (["1"], 0, True, 0, [], 0))
-holds("P62", "... and 14 is the code pr-review-agent.sh itself exits with on a refusal",
+holds("P63", "... and 14 is the code pr-review-agent.sh itself exits with on a refusal",
       (po.REVIEW_REFUSED_RC, "REVIEW_REFUSED=14" in (SCRIPTS / "pr-review-agent.sh").read_text()), (14, True))
 
 REPOS.clear()
