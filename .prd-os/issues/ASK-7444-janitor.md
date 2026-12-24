@@ -1,7 +1,7 @@
 ---
 id: ASK-7444-janitor
 title: The janitor takes the made-up repos of shell tests, and a look no longer makes a folder young
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7444
 allowed_files:
