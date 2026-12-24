@@ -30,6 +30,7 @@
     "com.kipi.fleet-model-gate-scan",
     "com.kipi.instance-mirror-push",
     "com.kipi.launchd-health",
+    "com.kipi.lessons-daily",
     "com.kipi.linear-alert-triage",
     "com.kipi.linear-dor",
     "com.kipi.linear-not-done-reopen",
@@ -48,12 +49,6 @@
     "com.kipi.worktree-reaper"
   ],
   "shared_exceptions": {
-    "com.kipi.lessons-daily": {
-      "reason": "Git plan step 5 (ASK-7062): com.kipi.checkout-follow now owns the shared checkout's fast-forward, so sync_skel_to_main is only a precondition check before a fan-out. One thing still holds it here: kipi-update.sh fans out only from a checkout ON main and AT origin/main and refuses a detached HEAD, which is what a pinned tree is. Its launchd log no longer holds it (ASK-6093 moved StandardOutPath and StandardErrorPath to ~/.config/kipi/logs). It moves when the updater accepts a detached HEAD at origin/main. Owner: Sana.",
-      "ticket": "ASK-7062",
-      "since": "2026-12-14",
-      "expires": "2027-01-13"
-    },
     "com.kipi.openloops-heartbeat": {
       "reason": "Git plan step 5 (ASK-7062): paused in launchd-paused.txt on 2026-12-14 and unloaded, and reinstalling it to repoint it would load it. It also writes the tracked q-system/memory/open-loops.json in its checkout. If it resumes, step 2 moves that file first and then it is pinned. Owner: Sana.",
       "ticket": "ASK-7062",
@@ -73,7 +68,7 @@
       "expires": "2027-01-13"
     },
     "com.kipi.lessons-drift": {
-      "reason": "Git plan step 5 (ASK-7062): it reads lessons-daily's streak file and escalations ledger from q-system/output in its own checkout (the reporter's report()). Pinned, it would read neither and report COULD NOT READ on every run. It moves with lessons-daily, after kipi-system's step 2. Owner: Sana.",
+      "reason": "Git plan step 5 (ASK-7062): it reads lessons-daily's streak file and escalations ledger from q-system/output in the primary checkout, its own (the reporter's report()). Pinned, it would read neither and report COULD NOT READ on every run. lessons-daily is pinned since ASK-7953 and still writes both files in the primary checkout, so this reader works where it is. It moves when those two files move to the state dir (kipi-system's step 2). Owner: Sana.",
       "ticket": "ASK-7062",
       "since": "2026-12-14",
       "expires": "2027-01-13"
