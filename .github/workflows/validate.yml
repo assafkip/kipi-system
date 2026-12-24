@@ -54,47 +54,25 @@ jobs:
         env:
           CI: true
 
-  validate:
+  # THE TESTS RUN ON SEVERAL MACHINES (ASK-7719). Measured 2026-12-23 over 155 green
+  # PR runs: 1249 s median, 1148 s of it the capability gate step on one machine.
+  # Three jobs now: `plan` picks the tests once, `tests` runs them in up to four
+  # parts, `validate` proves that every picked test ran and is the required check.
+  # How the parts are made and compared: q-system/.q-system/scripts/gate_parts.py.
+  plan:
     runs-on: ubuntu-latest
+    outputs:
+      parts: ${{ steps.gate.outputs.parts }}
     steps:
+      # The whole history: the step below resolves `before` and origin/<base>.
       - uses: actions/checkout@v6
         with:
-          # test-updater-issue-sequence.py proves the issue order from commit
-          # ancestry against the REAL repo ("a closure commit unreachable from
-          # HEAD is rejected"). The default depth-1 shallow clone carries no
-          # history to probe, so every ancestry check reads as unreachable.
           fetch-depth: 0
-
-      # kipi-update.sh commits the sync it is being tested on (guarded_commit,
-      # kipi-update.sh:705) and passes no identity of its own. The ubuntu runner
-      # user has an empty gecos field, so git cannot guess a name and refuses:
-      # `fatal: empty ident name`. That aborts the instance at kipi-update.sh:1289
-      # via `abandon_instance ... && continue`, which is UPSTREAM of the plugins
-      # rsync at line 1393 -- so one missing identity failed 4 updater tests whose
-      # reported symptoms (stale .venv, unsynced tracked file) look unrelated to
-      # git. Diagnosed 2026-07-26 from run 30219138594; local macOS cannot
-      # reproduce because its git guesses an identity from the passwd gecos field.
-      - name: Configure git identity for the updater tests
-        run: |
-          git config --global user.name "kipi-ci"
-          git config --global user.email "ci@kipi.invalid"
 
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-
-      # pytest must exist BEFORE the gate: declared tests import it (first CI
-      # execution failed on step order, 2026-07-23).
-      - name: Install test dependencies
-        # git-filter-repo: test-history-rewrite-plan.sh drives it (ASK-6264).
-        run: pip install pytest git-filter-repo
-
-      # dc-25: without a browser every design-chain test calls skipTest, the file exits 0 and the
-      # capability gate reports green. test_9 sat red that way since dc-05. A browser here plus
-      # DC_REQUIRE_REAL_PRODUCERS below turns a skip into a failure.
-      - name: Install a browser for the design-chain producers
-        run: pip install playwright pillow && python -m playwright install --with-deps chromium
 
       # The capability gate replaces the old hardcoded 4-test loop: it
       # discovers every test artifact by convention, diffs declared-vs-actual
@@ -137,7 +115,8 @@ jobs:
       # scoping above has nothing to scope against, and guessing would be silent.
       # The checkout above uses fetch-depth 0, so origin/<base> and `before`
       # resolve.
-      - name: Capability gate (the declarations, structure and tests this change earns)
+      - name: Capability gate (the declarations, the structure, and which tests this change earns)
+        id: gate
         run: |
           if [ "$EVENT" = "pull_request" ]; then
             base="origin/$BASE_REF"
@@ -159,15 +138,150 @@ jobs:
           else
             echo "covers-lint: no coverage declaration changed against ${base}"
           fi
-          python3 q-system/.q-system/scripts/capability-gate.py --repo-root . --diff-base "$base"
+          python3 q-system/.q-system/scripts/capability-gate.py --repo-root . --diff-base "$base" --plan-out "$PLAN_OUT"
         env:
           CI: true
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           PUSH_BEFORE: ${{ github.event.before }}
+          PLAN_OUT: ${{ runner.temp }}/plan.json
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gate-plan
+          path: ${{ runner.temp }}/plan.json
+          if-no-files-found: error
+          overwrite: true
+
+  tests:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      # Every part reports, so one red run shows every red test.
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # test-updater-issue-sequence.py proves the issue order from commit
+          # ancestry against the REAL repo ("a closure commit unreachable from
+          # HEAD is rejected"). The default depth-1 shallow clone carries no
+          # history to probe, so every ancestry check reads as unreachable.
+          fetch-depth: 0
+
+      # kipi-update.sh commits the sync it is being tested on (guarded_commit,
+      # kipi-update.sh:705) and passes no identity of its own. The ubuntu runner
+      # user has an empty gecos field, so git cannot guess a name and refuses:
+      # `fatal: empty ident name`. That aborts the instance at kipi-update.sh:1289
+      # via `abandon_instance ... && continue`, which is UPSTREAM of the plugins
+      # rsync at line 1393 -- so one missing identity failed 4 updater tests whose
+      # reported symptoms (stale .venv, unsynced tracked file) look unrelated to
+      # git. Diagnosed 2026-07-26 from run 30219138594; local macOS cannot
+      # reproduce because its git guesses an identity from the passwd gecos field.
+      - name: Configure git identity for the updater tests
+        run: |
+          git config --global user.name "kipi-ci"
+          git config --global user.email "ci@kipi.invalid"
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      # pytest must exist BEFORE the gate: declared tests import it (first CI
+      # execution failed on step order, 2026-07-23).
+      - name: Install test dependencies
+        # git-filter-repo: test-history-rewrite-plan.sh drives it (ASK-6264).
+        run: pip install pytest git-filter-repo
+
+      # dc-25: without a browser every design-chain test calls skipTest, the file exits 0 and the
+      # capability gate reports green. test_9 sat red that way since dc-05. A browser here plus
+      # DC_REQUIRE_REAL_PRODUCERS below turns a skip into a failure.
+      - name: Install a browser for the design-chain producers
+        run: pip install playwright pillow && python -m playwright install --with-deps chromium
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: gate-plan
+          path: ${{ runner.temp }}/plan
+
+      - name: Run this machine's part of the picked tests
+        run: |
+          python3 q-system/.q-system/scripts/gate_parts.py run \
+            --plan "$RUNNER_TEMP/plan/plan.json" --part "$PART" --out "$RUNNER_TEMP/result"
+        env:
+          CI: true
+          PART: ${{ matrix.part }}
           # dc-25: a design-chain test with no browser SKIPS and the file exits 0, so the gate read
           # green over tests that never ran. With this set they fail instead.
           DC_REQUIRE_REAL_PRODUCERS: "1"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: gate-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/result/
+          overwrite: true
+
+  # THE REQUIRED CHECK KEEPS ITS NAME. `if: always()` is load-bearing: without it a
+  # red or cancelled part SKIPS this job, and GitHub reports a skipped required job as
+  # passed. The join then fails on the job results AND on any result that is missing,
+  # so a part that was cancelled or never started is red here.
+  validate:
+    needs: [plan, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      # The whole history: the version-bump guard below reads base.sha.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Configure git identity for the hook tests
+        run: |
+          git config --global user.name "kipi-ci"
+          git config --global user.email "ci@kipi.invalid"
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      # A download that finds nothing must not end the job before the join says WHAT
+      # is missing. The join is what turns an absent file red.
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: gate-plan
+          path: ${{ runner.temp }}/plan
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: gate-part-*
+          path: ${{ runner.temp }}/results
+          merge-multiple: true
+
+      - name: Every picked test ran once, and every part is green
+        run: |
+          python3 q-system/.q-system/scripts/gate_parts.py join \
+            --plan "$RUNNER_TEMP/plan/plan.json" --results "$RUNNER_TEMP/results" \
+            --job "plan=$PLAN_RESULT" --job "tests=$TESTS_RESULT" --record "$RUNNER_TEMP/tests-ran.json"
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          TESTS_RESULT: ${{ needs.tests.result }}
+
+      # What ran, with its seconds, for whoever asks later (90 days).
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tests-ran
+          path: ${{ runner.temp }}/tests-ran.json
+          overwrite: true
+
+      - name: Install pytest for the hook tests
+        run: pip install pytest
 
       # NO UNSCOPED prd-os STEP (RULE-2026-10-01-A). One stood here and ran all of
       # plugins/prd-os/tests on every PR and push, whatever the change touched.

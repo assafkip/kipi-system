@@ -93,6 +93,8 @@ FULL_RUN_PATHS = (
     "q-system/.q-system/scripts/change-size.py",
     "q-system/.q-system/scripts/capability-gate.py",
     "q-system/.q-system/scripts/capability_manifest.py",
+    # Divides the picked tests over machines and proves each one ran (ASK-7719).
+    "q-system/.q-system/scripts/gate_parts.py",
     # The verify door's selector. A change here can make every scoped verify
     # run wrong, so it does not get to grade itself narrowly either.
     "q-system/.q-system/verify_select.py",

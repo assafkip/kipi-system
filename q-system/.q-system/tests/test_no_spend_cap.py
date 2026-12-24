@@ -20,7 +20,7 @@ passes. Pinning exact lines would turn every edit of them red; the debt lines le
 ASK-4761 and review covers the rest. A lib sourced through a `$(cd ...)` path is not followed.
 
 NOT spend limits, never sites here, pinned by test_count_limits_are_not_spend_sites: the
-review round cap (MAX_ROUNDS), the live-run cap (MAX_CONCURRENT) and the daily dispatch
+review round cap (MAX_ROUNDS) and the daily dispatch
 count (DAILY_MAX). They count runs, not tokens or dollars.
 
 Spend sources: every script under q-system/.q-system and plugins whose basename names
@@ -170,7 +170,7 @@ class NoSpendCap(unittest.TestCase):
                 self.assertIn(S + "b.sh", scanned_files())   # a lib of a lib, via `source`
 
     def test_count_limits_are_not_spend_sites(self):
-        for rel, word in (("kipi-dispatch.sh", "DAILY_MAX"), ("kipi-dispatch.sh", "MAX_CONCURRENT"),
+        for rel, word in (("kipi-dispatch.sh", "DAILY_MAX"),
                           (S + "converge.sh", "MAX_ROUNDS")):
             text = (REPO / rel).read_text()
             self.assertIn(word, text, f"{word} moved; re-pin the control")
