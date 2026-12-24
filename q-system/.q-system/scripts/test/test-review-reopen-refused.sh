@@ -83,11 +83,27 @@ case "\$*" in
   *"pr diff"*)              echo "diff --git a/FILE.txt b/FILE.txt" ;;
   *"pr comment"*)           [ -s "$WORK/comment-fails" ] && exit 1; echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
   *"commits/"*"/statuses"*) [ -s "$WORK/read-fails" ] && exit 1; cat "$WORK/cur-state" 2>/dev/null ;;
+  *"api graphql"*)          [ -e "$WORK/capped-refused" ] && { cat "$WORK/capped-refused"; echo "gh: API rate limit already exceeded for user ID 1." >&2; exit 1; }
+                            python3 "$STUB/capped-reply" "$WORK" "\$*" ;;
   *"api"*)                  echo '{}' ;;
 esac
 exit 0
 EOF
 chmod +x "$STUB/gh"
+# GitHub's answer to the one query for every capped PR (ASK-7444), built from the same meta-<n>
+# files the single reads use. A number with no meta file is null, as GitHub answers it.
+cat > "$STUB/capped-reply" <<'EOF'
+import json, os, re, sys
+work, query = sys.argv[1:3]
+repo = {}
+for n in re.findall(r"pullRequest\(number:(\d+)\)", query):
+    path = os.path.join(work, "meta-" + n)
+    repo["p" + n] = None
+    if os.path.exists(path):
+        head, state, title = open(path).read().rstrip("\n").split("\t", 2)
+        repo["p" + n] = {"number": int(n), "headRefName": head, "state": state, "title": title}
+print(json.dumps({"data": {"repository": repo}}))
+EOF
 
 # The engine under count. A REQUEST CHANGES review, so every round is the kind
 # that would send the loop back for another one.
@@ -162,6 +178,33 @@ assert d["head_sha"] == sys.argv[2], d
 PY
 [ "$?" = 0 ] || fail "the reopen refusal record is wrong: $(cat "$REFUSED" 2>/dev/null)"
 ok "same branch, earlier PR closed while capped: 0 model calls, exit 14, record names cap-ladder.py"
+
+# ONE QUERY, HOWEVER MANY PRS ARE CAPPED (ASK-7444). Every review asked GitHub about each capped
+# PR by itself: 117 calls a review on 2026-12-23, which used up the fleet's hourly allowance.
+_marker="$(find "$WORK/home" -name '.round-cap-*-pr-1')"
+for n in 21 22 23; do
+  cp "$_marker" "${_marker%-pr-1}-pr-$n"
+  printf 'sana/other-%s\tMERGED\tOther work (ASK-%s)\n' "$n" "$n" > "$WORK/meta-$n"
+done
+printf 'sana/other-23\tCLOSED\tOther work (ASK-23)\n' > "$WORK/meta-23"
+before="$(calls)"; : > "$GH_LOG"
+PRNUM=2 run_reviewer "$WORK/p2b.out" --post
+[ "$(calls)" = "$before" ] || fail "with 4 capped PRs the reopen of #1 was not refused:
+$(tail -20 "$WORK/p2b.out")"
+[ "$(grep -c 'api graphql' "$GH_LOG")" = "1" ] || fail "4 capped PRs took $(grep -c 'api graphql' "$GH_LOG") list queries, not 1"
+grep -E 'pr view 2[123] ' "$GH_LOG" && fail "a capped PR of other work was read by itself"
+ok "4 capped PRs: one query, and only the matching one is read further"
+
+# GITHUB REFUSED THE LIST: unknown, said out loud, never "no capped PR". The body is what GitHub
+# sent on 2026-12-23 at 6:57 PM PT, with the user id replaced.
+printf '%s' '{"errors":[{"type":"RATE_LIMIT","code":"graphql_rate_limit","message":"API rate limit already exceeded for user ID 1."}]}' > "$WORK/capped-refused"
+# 5: PR 2 left its own marker when it was refused above.
+PRNUM=24 run_reviewer "$WORK/p24.out" --post
+grep -q 'could not read the 5 capped PR(s).*rate limit already exceeded' "$WORK/p24.out" \
+  || fail "a refused list of capped PRs was not reported:
+$(tail -20 "$WORK/p24.out")"
+rm -f -- "$WORK/capped-refused"
+ok "refused list: says could not read, with GitHub's words"
 
 # Same issue on a different branch name is still a reopen WHEN it carries the capped commits and
 # they are not on main. CAPPED_X is the capped head (off main), HEAD_Y a child of it: the new PR's head.
