@@ -123,23 +123,24 @@ def clear_refusals(agent_id):
         pass
 
 
-def _items_with(mm, needle):
-    """Each content item of each transcript record (one JSON line) that holds needle. The
-    transcript is up to 70 MB, so only these lines are parsed, never the whole file."""
-    pos = mm.find(needle)
+def _items_with(mm, needle, pos, back=False):
+    """(line start, content item) for each transcript record (one JSON line) that holds
+    needle, from its place `pos` on, or backwards from there. The transcript is up to 70 MB:
+    only these lines are parsed, and no search starts again at the top of the file."""
     while pos >= 0:
+        start = mm.rfind(b"\n", 0, pos) + 1
         end = mm.find(b"\n", pos)
         end = len(mm) if end < 0 else end
         try:
-            rec = json.loads(mm[mm.rfind(b"\n", 0, pos) + 1:end])
+            rec = json.loads(mm[start:end])
         except ValueError:
             rec = None
         msg = rec.get("message") if isinstance(rec, dict) else None
         content = msg.get("content") if isinstance(msg, dict) else None
         for item in content if isinstance(content, list) else []:
             if isinstance(item, dict):
-                yield item
-        pos = mm.find(needle, end)
+                yield start, item
+        pos = mm.rfind(needle, 0, start) if back else mm.find(needle, end)
 
 
 def _same_command(listed, typed):
@@ -148,20 +149,23 @@ def _same_command(listed, typed):
     return typed.startswith(cut.group(1)) if cut else typed == listed
 
 
-def _started_here(mm, tid, command):
+def _started_here(mm, tid, command, pos):
     """Did a call in this transcript start this task? The result that names the id must
     answer a call with the same command; a printed list of ids answers another command."""
-    for item in _items_with(mm, tid.encode()):
+    for line, item in _items_with(mm, tid.encode(), pos):
         call_id = item.get("tool_use_id")
         if item.get("type") != "tool_result" or not isinstance(call_id, str) or not call_id:
             continue
         if tid not in json.dumps(item.get("content")):
             continue
-        for call in _items_with(mm, call_id.encode()):
+        # A call stands before its result, mostly in the line right above it.
+        needle = call_id.encode()
+        for _, call in _items_with(mm, needle, mm.rfind(needle, 0, line), back=True):
             if call.get("type") == "tool_use" and call.get("id") == call_id:
                 typed = (call.get("input") or {}).get("command")
                 if isinstance(typed, str) and _same_command(command, typed):
                     return True
+                break
     return False
 
 
@@ -182,7 +186,7 @@ def owned_ids(transcript_path, tasks):
                     pos = mm.find(b)
                     if pos < 0:
                         continue
-                    if isinstance(command, str) and command and not _started_here(mm, tid, command):
+                    if isinstance(command, str) and command and not _started_here(mm, tid, command, pos):
                         continue
                     found.add(tid)
                     m = re.search(rb"(/[^\s\"'\\]*/tasks/" + re.escape(b) + rb"\.output)", mm[max(0, pos - 4096): pos + 4096])

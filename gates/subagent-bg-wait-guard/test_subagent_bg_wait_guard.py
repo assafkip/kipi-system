@@ -49,7 +49,7 @@ def task(task_id, command=None, kind="shell", status="running"):
     return t if command is None else dict(t, command=command)
 
 
-class Guard(unittest.TestCase):
+class Stop(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="sbwg-")
         self.addCleanup(self.tmp.cleanup)
@@ -68,6 +68,8 @@ class Guard(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)["reason"] if r.stdout.strip() else None
 
+
+class Guard(Stop):
     def test_sixteen_jobs_of_other_agents_in_a_printed_log_do_not_hold_it(self):
         log = "\n".join('{"event": "block", "owned_blocking": ["%s"]}' % i for i in OTHERS)
         self.assertIsNone(self.stop(call(1, log, command="tail -40 logs/guard.jsonl"),
@@ -125,6 +127,10 @@ class Guard(unittest.TestCase):
         self.assertIsNone(self.stop([5, {"message": "b9fjkjgx7"}, {"message": {"content": "b9fjkjgx7"}}], job))
         self.assertIsNone(self.stop(started(1, "b9fjkjgx7", "sleep 90"), job, hook_event_name="Stop"))
 
+
+class Speed(Stop):
+    """Apart from Guard, so a loaded machine cannot stop an install."""
+
     def test_a_64_mb_transcript_is_read_well_inside_the_10_second_limit(self):
         path = self.dir / "agent.jsonl"
         pad = json.dumps({"agentId": ME, "type": "assistant", "pad": "x" * 1000}) + "\n"
@@ -149,14 +155,19 @@ class Install(unittest.TestCase):
         self.src.mkdir(parents=True)
         self.dst = self.home / ".config/kipi/subagent-bg-wait-guard/hooks/subagent_bg_wait_guard.py"
         (self.src / GUARD.name).write_text("# reviewed\n")
+        self.sent = Path(self.tmp.name) / "alerts"
+        self.notify = Path(self.tmp.name) / "notify.sh"
+        self.notify.write_text('printf "%%s\\n" "$*" >> "%s"\n' % self.sent)
 
     def install(self, tests_pass=True):
         (self.src / ("test_" + GUARD.name)).write_text("raise SystemExit(%d)\n" % (not tests_pass))
         text = (Path(__file__).resolve().parents[2] / "kipi-update.sh").read_text()
-        body = text[text.index("install_wait_guard() {"):]
+        body = text[text.index('WAIT_GUARD_NOT_INSTALLED=""\ninstall_wait_guard() {'):]
         body = body[:body.index("\n}\n") + 3]
-        r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + body + "install_wait_guard"], capture_output=True,
-                           text=True, env=dict(os.environ, HOME=str(self.home), SCRIPT_DIR=str(self.src.parents[1])))
+        r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + body + "install_wait_guard\n"
+                            'echo "summary:$WAIT_GUARD_NOT_INSTALLED"'], capture_output=True,
+                           text=True, env=dict(os.environ, HOME=str(self.home), SCRIPT_DIR=str(self.src.parents[1]),
+                                          KIPI_NOTIFY=str(self.notify)))
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout + r.stderr
 
@@ -164,6 +175,7 @@ class Install(unittest.TestCase):
         self.dst.parent.mkdir(parents=True)
         self.dst.write_text("# old\n")
         self.assertIn("installed the reviewed copy", self.install())
+        self.assertIn("--recovered kipi-update", self.sent.read_text())
         self.assertEqual(self.dst.read_text(), "# reviewed\n")
         self.assertEqual(Path(str(self.dst) + ".previous").read_text(), "# old\n")
         self.assertIn("is the reviewed one", self.install())
@@ -172,11 +184,21 @@ class Install(unittest.TestCase):
     def test_a_guard_that_fails_its_tests_is_not_installed(self):
         self.dst.parent.mkdir(parents=True)
         self.dst.write_text("# old\n")
-        self.assertIn("NOT installed", self.install(tests_pass=False))
+        self.assertIn("summary:its tests fail here", self.install(tests_pass=False))
         self.assertEqual(self.dst.read_text(), "# old\n")
+        self.assertIn("guard is not installed", self.sent.read_text())
+
+    def test_a_copy_that_does_not_land_is_reported(self):
+        self.dst.parent.mkdir(parents=True)
+        self.dst.write_text("# old\n")
+        self.dst.parent.chmod(0o555)
+        self.addCleanup(self.dst.parent.chmod, 0o755)
+        self.assertIn("summary:the copy did not land", self.install())
+        self.assertIn("guard is not installed", self.sent.read_text())
 
     def test_a_machine_without_the_guard_gets_nothing(self):
-        self.assertEqual(self.install(), "")
+        self.assertEqual(self.install(), "summary:\n")
+        self.assertFalse(self.sent.exists())
         self.assertFalse(self.home.exists())
 
 

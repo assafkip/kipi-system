@@ -779,21 +779,31 @@ apply_user_level_proposals() {
 # the only one, so a change to it was read by no reviewer. The source is now in gates/.
 # Only a machine that already runs the guard gets it: this step wires nothing. The guard's
 # own tests decide first, because a broken one could hold or free every agent here. The
-# file it replaces stays beside it as .previous. Never fatal, same as the hook install.
+# file it replaces stays beside it as .previous.
+#
+# Never fatal, and not in the exit code either: that is the propagation verdict (see
+# JOBS_NOT_ARMED). A warning alone has no reader in the daily run (PR #1680 round 1), so
+# an install that did not land goes to Sana's triage through slack-notify.sh, one ticket
+# for all repeats, and to the summary. The next install that lands closes the ticket.
+WAIT_GUARD_NOT_INSTALLED=""
 install_wait_guard() {
+  local notify="${KIPI_NOTIFY:-$SCRIPT_DIR/q-system/.q-system/scripts/slack-notify.sh}"
+  local alert="kipi-update: the reviewed background wait guard is not installed, this machine still runs the previous one"
   local dir="$SCRIPT_DIR/gates/subagent-bg-wait-guard" name="subagent_bg_wait_guard.py"
   local dst="$HOME/.config/kipi/subagent-bg-wait-guard/hooks/$name"
   [ -f "$dir/$name" ] && [ -f "$dst" ] || return 0
   if cmp -s "$dir/$name" "$dst"; then echo "==> background wait guard: installed copy is the reviewed one"; return 0; fi
   if ! python3 "$dir/test_$name" Guard >/dev/null 2>&1; then
-    echo "WARNING: background wait guard NOT installed, its tests fail here: python3 $dir/test_$name Guard" >&2
-    return 0
-  fi
-  if cp -p "$dst" "$dst.previous" && cp "$dir/$name" "$dst.new" && mv -f "$dst.new" "$dst" && cmp -s "$dir/$name" "$dst"; then
+    WAIT_GUARD_NOT_INSTALLED="its tests fail here: python3 $dir/test_$name Guard"
+  elif cp -p "$dst" "$dst.previous" && cp "$dir/$name" "$dst.new" && mv -f "$dst.new" "$dst" && cmp -s "$dir/$name" "$dst"; then
     echo "==> background wait guard: installed the reviewed copy"
+    bash "$notify" --recovered "$alert" "installed by kipi-update.sh" >/dev/null 2>&1 || true
+    return 0
   else
-    echo "WARNING: background wait guard did not install, compare $dir/$name with $dst" >&2
+    WAIT_GUARD_NOT_INSTALLED="the copy did not land: compare $dir/$name with $dst"
   fi
+  echo "WARNING: background wait guard NOT installed, $WAIT_GUARD_NOT_INSTALLED" >&2
+  bash "$notify" "$alert" >/dev/null 2>&1 || echo "WARNING: the alert for it was not filed either" >&2
 }
 
 plugin_copy_rsync_flags() {
@@ -4867,6 +4877,9 @@ fi
 # for the same reason.
 if [ -n "$JOBS_NOT_ARMED" ]; then
   echo "  LAUNCHD JOBS NOT ARMED:$JOBS_NOT_ARMED"
+fi
+if [ -n "$WAIT_GUARD_NOT_INSTALLED" ]; then
+  echo "  BACKGROUND WAIT GUARD NOT INSTALLED: $WAIT_GUARD_NOT_INSTALLED"
 fi
 
 [ "$FAIL" -eq 0 ] && [ -z "${GATE_FAIL:-}" ] && exit 0 || exit 1
