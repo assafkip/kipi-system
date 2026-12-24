@@ -4,7 +4,7 @@
 # Claude; this is its sibling for Bedrock (Ergo, Kimi) and the two Codex logins.
 #
 #   fleet-run.sh build  --model bedrock:<id> --dir <tree> -- <prompt>
-#   fleet-run.sh review --model bedrock:<id> --prompt-file <f> [--context-dir <d>] [--files-from <f>]
+#   fleet-run.sh review --model bedrock:<id> --prompt-file <f> [--context-dir <d>] [--files-from <f>] [--root <tree>]
 #   fleet-run.sh review --model codex:<primary|secondary> --root <dir> --codex-model <m> -- <prompt>
 #   fleet-run.sh codex-exec -- <codex exec args...>          (the worker's Codex runner)
 #
@@ -83,8 +83,9 @@ tree_print() {  # tree_print <dir> -> HEAD plus the CONTENT of every change, or 
 review_door() {
   local why
   why="$(python3 "$HERE/model_route.py" review-door --model "$MODEL" ${FILES_FROM:+--files-from "$FILES_FROM"} \
-           --diff-from "$PROMPT_FILE" ${CONTEXT_DIR:+--diff-from "$CONTEXT_DIR/pr.diff"} 2>/dev/null)" \
+           --diff-from "$PROMPT_FILE" ${CONTEXT_DIR:+--diff-from "$CONTEXT_DIR/pr.diff"} ${ROOT:+--root "$ROOT"} 2>/dev/null)" \
     || die "${why:-model_route.py review-door gave no answer}"
+  TREE=""; [ "$why" = shell ] && TREE="$ROOT"   # a shell for a change with code, never for text
 }
 
 bedrock_env() {  # sets AWS_PROFILE and AWS_REGION from the table, or exits 75
@@ -374,9 +375,11 @@ case "$verb:$MODEL" in
     review_door
     bedrock_env
     _log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"; mkdir -p "$(dirname "$_log")" 2>/dev/null || _log=/dev/null
-    python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} 2>>"$_log"
-    rc=$?
-    [ "$rc" = 75 ] && unreachable "$id gave no review (bedrock_review.py exit 75)"
+    # The review goes to stdout, the seat's own words to the log. When it gave no review they go
+    # to the caller too: "exit 75" alone hid a refused request on 2026-12-24 (ASK-7844).
+    { _err="$(python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} ${TREE:+--tree "$TREE"} 2>&1 >&3)"; rc=$?; } 3>&1
+    [ -n "$_err" ] && printf '%s\n' "$_err" >> "$_log"
+    [ "$rc" = 75 ] && { printf '%s\n' "$_err" >&2; unreachable "$id gave no review (bedrock_review.py exit 75)"; }
     exit "$rc"
     ;;
   review:codex:primary|review:codex:secondary)
@@ -389,11 +392,22 @@ case "$verb:$MODEL" in
     fi
     [ -n "$ROOT" ] && [ -n "$CODEX_MODEL" ] && [ $# -ge 1 ] || die "codex review needs --root, --codex-model and a prompt"
     # The caller's sandbox reaches codex (pr-review-agent.sh CODEX_SANDBOX, pinned by
-    # test-review-blocked-verdict.sh); only "-s <mode>" is accepted, so the flag cannot
+    # test-review-blocked-verdict.sh); only these words are accepted, so the flag cannot
     # smuggle a network grant or another option in. CODEX_HOME picks the account.
-    case "$SANDBOX" in "-s read-only"|"-s workspace-write") ;; *) die "--sandbox must be '-s read-only' or '-s workspace-write', got '$SANDBOX'" ;; esac
-    # shellcheck disable=SC2086  # "-s <mode>" is two words on purpose
-    CODEX_HOME="$home" exec "$CODEX" exec --ignore-user-config --skip-git-repo-check $SANDBOX --model "$CODEX_MODEL" -C "$ROOT" "$1"
+    case "$SANDBOX" in
+      "-s read-only"|"-s workspace-write") read -r -a box <<<"$SANDBOX" ;;
+      scratch)   # reads as before, no network, writes in $TMPDIR and nowhere else
+        t="$(cd "${TMPDIR:-/nonexistent}" 2>/dev/null && pwd -P)"
+        # A temp folder that holds the checkout or the home folder would open them.
+        case "$t" in ""|/|*[\"\\]*) t="" ;; esac
+        case "$(cd "$ROOT" && pwd -P)/ $(cd "$HOME" && pwd -P)/" in *"$t/"*) t="" ;; esac
+        case "$t/" in "$(cd "$ROOT" && pwd -P)"/*) t="" ;; esac   # nor may it lie in the checkout
+        [ -n "$t" ] || die "--sandbox scratch needs a TMPDIR of its own, got '${TMPDIR:-}'"
+        box=(-c 'default_permissions="review"' -c "permissions.review.filesystem={\":root\"=\"read\",\"$t\"=\"write\"}"
+             -c 'permissions.review.network={enabled=false}') ;;
+      *) die "--sandbox must be 'scratch', '-s read-only' or '-s workspace-write', got '$SANDBOX'" ;;
+    esac
+    CODEX_HOME="$home" exec "$CODEX" exec --ignore-user-config --skip-git-repo-check "${box[@]}" --model "$CODEX_MODEL" -C "$ROOT" "$1"
     ;;
   codex-exec:)
     exec "$CODEX" exec "$@"

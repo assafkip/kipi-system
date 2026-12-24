@@ -1,0 +1,247 @@
+"""The Linear connector door: a ticket made by hand passes the script door's check (ASK-6861).
+
+Rule-ID: RULE-2026-12-11-EXECTICKET
+
+The fixtures were captured, not typed. offered.json is every tool name that sessions of
+2026-12-22 and 2026-12-23 were offered by the connector. create_issue.json is the input
+of a real CreateIssue call of 2026-12-23 7:05 PM Pacific, which went through unchecked.
+
+The hook runs as Claude Code runs it: a subprocess, the payload on stdin. No test
+reaches Linear: the update cases replace _linear().
+"""
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPTS = ROOT / "q-system" / ".q-system" / "scripts"
+FIX = Path(__file__).resolve().parent / "fixtures" / "linear_connector"
+BY_ID = "27c3a22e-9ea3-4f57-bfcc-a18f3531e6e4"
+OFFERED = json.loads((FIX / "offered.json").read_text())["tools"]
+REAL_CREATE = json.loads((FIX / "create_issue.json").read_text())["tool_input"]
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+gate = _load("exec_ticket_gate_lc", SCRIPTS / "exec_ticket_gate.py")
+lc = _load("linear_connector_t", SCRIPTS / "linear_connector.py")
+
+
+@pytest.fixture
+def hook(tmp_path):
+    """The hook with a home of its own: no key, no live token list, no live log."""
+    (tmp_path / ".config" / "kipi").mkdir(parents=True)
+
+    def run(tool, tin):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("KIPI_")}
+        env.update(HOME=str(tmp_path), KIPI_EXEC_TICKET_LOG=str(tmp_path / "log.jsonl"))
+        res = subprocess.run([sys.executable, "-I", str(SCRIPTS / "exec_ticket_gate.py"), "--hook"],
+                             input=json.dumps({"tool_name": tool, "tool_input": tin}),
+                             capture_output=True, text=True, env=env, timeout=30)
+        assert res.returncode == 0, res.stderr
+        log = tmp_path / "log.jsonl"
+        assert not (log.exists() and '"error"' in log.read_text()), log.read_text()
+        out = res.stdout.strip()
+        return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out else ""
+    run.home = tmp_path
+    return run
+
+
+# ------------------------------------------------------------ a create
+
+@pytest.mark.parametrize("server", ["linear", "claude_ai_Linear", "plugin_x_linear", BY_ID])
+def test_a_real_create_that_went_through_is_refused_on_every_server(hook, server):
+    why = hook(f"mcp__{server}__CreateIssue", REAL_CREATE)
+    assert "consumer" in why and "is not a fleet agent" in why
+
+
+def test_the_same_ticket_with_a_real_consumer_passes(hook):
+    good = dict(REAL_CREATE, description=re.sub(
+        r"(?mi)^(\W*consumer\W*:\W*).*$", r"Consumer: sana", REAL_CREATE["description"]))
+    assert good["description"] != REAL_CREATE["description"]
+    assert hook("mcp__linear__CreateIssue", good) == ""
+    # The project rule's own hook reads save_issue only, so this door holds it too.
+    assert "needs a `project`" in hook("mcp__linear__CreateIssue", dict(good, project=None))
+
+
+# ------------------------------------------------------------ the names
+
+def test_the_known_list_is_what_the_connector_offers():
+    assert lc.unknown_writes(OFFERED) == []
+    ours = {t for t in lc.WRITES if t[0].isupper()}
+    assert ours - set(OFFERED) == set(), "a known tool that the connector does not offer"
+
+
+def test_a_write_no_check_knows_is_refused_by_name(hook):
+    for tool in ("mcp__linear__IssueCreate", "mcp__linear__make_ticket", f"mcp__{BY_ID}__FileIssue", f"mcp__{BY_ID}__close_issues"):
+        why = hook(tool, {"title": "x"})
+        assert tool in why and "no check knows it" in why
+
+
+def test_reading_tools_and_other_servers_are_free(hook):
+    reads = [t for t in OFFERED if t not in lc.WRITES]
+    assert len(reads) > 50
+    assert {lc.kind(f"mcp__{s}__{t}") for t in reads for s in ("linear", BY_ID)} == {"read"}
+    assert hook("mcp__linear__ListNewThings", {}) == "" == hook("mcp__linear__list_issues", {})
+    for other in (f"mcp__{BY_ID}__create_draft", f"mcp__{BY_ID}__create_kms_issuer", f"mcp__{BY_ID}__issue_cert",
+                  "mcp__github__CreateIssue", "Bash"):
+        assert lc.kind(other) == "" and hook(other, {"title": "x"}) == ""
+
+
+# ------------------------------------------------------------ client names
+
+@pytest.mark.parametrize("tool,tin", [
+    ("CreateIssue", {"title": "t", "customerRequest": {"body": "for Zorblatt"}}),
+    ("UpdateIssue", {"issue": {"id": "u"}, "description": [{"type": "patch", "value": "+Zorblatt"}]}),
+    ("PostComment", {"body": "Zorblatt"}),
+    ("CreateDocument", {"title": "d", "content": "Zorblatt"}),
+    ("CreateIssueTemplate", {"name": "n", "children": [{"title": "Zorblatt"}]}),
+    ("CreateFile", {"name": "a.txt", "encoding": "base64", "content": "Wm9yYmxhdHQ="}),
+])
+def test_a_client_name_is_refused_in_any_text_of_any_write(hook, tool, tin):
+    (hook.home / ".config" / "kipi" / "client-tokens").write_text("Zorblatt\n")
+    why = hook(f"mcp__{BY_ID}__{tool}", tin)
+    assert "names 1 client" in why and "Zorblatt" not in why
+
+
+def test_ids_labels_and_reads_are_no_prose(hook):
+    (hook.home / ".config" / "kipi" / "client-tokens").write_text("Zorblatt\n")
+    assert hook("mcp__linear__CreateIssueLabel", {"name": "Zorblatt"}) == ""
+    assert hook("mcp__linear__SearchEntities", {"query": "Zorblatt"}) == ""
+    assert hook("mcp__linear__PostComment", {"body": "fine", "labels": [{"name": "Zorblatt"}]}) == ""
+
+
+# ------------------------------------------------------------ updates
+
+STATES = [{"id": "s-done", "name": "Shipped", "type": "completed"},
+          {"id": "s-todo", "name": "Todo", "type": "unstarted"}]
+OTHER_TEAM_DONE = "11111111-1111-4111-8111-111111111111"
+GOOD = ("Change q-system/.q-system/scripts/x.py so it returns 0.\n\nTest: pytest test_x.py\n\n"
+        "Consumer: sana\nAction: change q-system/.q-system/scripts/x.py so it returns 0")
+
+
+@pytest.fixture
+def linear(monkeypatch):
+    issues = {"open": ("started", GOOD), "thin": ("completed", "old text"),
+              "closed-good": ("completed", GOOD), "unticked": ("started", "## Done when\n- [ ] ship it")}
+
+    def fake(query, variables):
+        i = variables["id"]
+        if "workflowState" in query:
+            if i != OTHER_TEAM_DONE:
+                raise RuntimeError("Entity not found")
+            return {"workflowState": {"type": "completed"}}
+        kind, desc = issues[i]
+        return {"issue": {"identifier": i, "title": "Fix x.py", "state": {"type": kind}, "description": desc,
+                          "team": {"states": {"nodes": STATES}}, "attachments": {"nodes": []}}}
+    monkeypatch.setattr(gate, "_linear", fake)
+    return lambda tool, tin: gate.connector_refusal(f"mcp__linear__{tool}", tin)
+
+
+def one(ident, **kw):
+    return {"issue": {"id": ident}, **kw}
+
+
+@pytest.mark.parametrize("state", [{"id": "s-done"}, {"name": "Shipped"}, {"type": "completed"},
+                                   {"id": OTHER_TEAM_DONE}])
+def test_done_meets_the_close_guard_however_the_state_is_named(linear, state):
+    assert "cannot move to Done" in linear("UpdateIssue", one("unticked", state=state))
+
+
+def test_a_state_id_linear_does_not_know_is_refused(linear):
+    why = linear("UpdateIssue", one("open", state={"id": "22222222-2222-4222-8222-222222222222"}))
+    assert "Linear knows no state" in why
+
+
+def test_a_reopened_ticket_is_judged_like_a_new_one(linear):
+    todo = {"name": "Todo"}
+    assert "would be open again" in linear("UpdateIssue", one("thin", state=todo))
+    assert linear("UpdateIssue", one("closed-good", state=todo)) == ""
+    assert linear("UpdateIssue", one("thin", state=todo, description=GOOD)) == ""
+    # A closed ticket that stays closed, an open one that moves on, and a plain edit are free.
+    assert linear("UpdateIssue", one("thin", state={"type": "canceled"})) == ""
+    assert linear("UpdateIssue", one("unticked", state=todo)) == ""
+    assert linear("UpdateIssue", one("thin", description="typo")) == ""
+
+
+def test_a_bulk_call_is_refused_whole_and_names_the_ticket(linear):
+    ids = [{"id": "closed-good"}, {"id": "thin"}]
+    assert linear("BulkUpdateIssue", {"issues": ids, "state": {"name": "Todo"}}).startswith("thin would be open")
+    many = {"issues": [{"id": "open"}] * (gate.BULK_MAX + 1), "state": {"name": "Todo"}}
+    assert "Split it" in linear("BulkUpdateIssue", many)
+
+
+def test_a_restore_is_judged_unless_the_ticket_comes_back_closed(linear, monkeypatch):
+    assert linear("RestoreIssue", one("open")) == "" == linear("RestoreIssue", one("thin"))
+    assert "would be open again" in linear("RestoreIssue", one("unticked"))
+
+
+def test_an_automation_that_could_file_tickets_is_refused(linear):
+    grant = "allowChangesOutsideTrigger"
+    assert "could file tickets" in linear("CreateAutomation", {"name": "a"})
+    assert linear("CreateAutomation", {"name": "a", "capabilities": {grant: False}}) == ""
+    assert linear("EditAutomation", {"title": "a"}) == ""
+    assert "could file tickets" in linear("EditAutomation", {"capabilities": {grant: True}})
+
+
+def test_an_edit_is_applied_before_it_is_judged():
+    patch = [{"type": "patch", "value": "@@\n-old\n+new"}]
+    assert lc.edited("keep\nold", patch) == "keep\nnew"
+    assert lc.edited("b", [{"type": "prepend", "value": "a"}, {"type": "append", "value": "c"}]) == "abc"
+    assert lc.edited("b", None) == "b" and lc.edited("b", "c") == "c"
+
+
+# ------------------------------------------------------------ the wiring
+
+# The project settings reach the kipi projects. The plugin reaches the rest: a repo with
+# settings of its own (chief), and a session with no project folder.
+PLUGIN = "plugins/kipi-core/hooks/hooks.json"
+
+
+@pytest.mark.parametrize("path", [".claude/settings.json", "settings-template.json", PLUGIN])
+def test_the_wired_matcher_reaches_every_write_on_every_server(path):
+    data = json.loads((ROOT / path).read_text())
+    found = [g["matcher"] for g in data["hooks"]["PreToolUse"]
+             if any("exec_ticket_gate.py" in h["command"] or "linear-connector-door.py" in h["command"]
+                    for h in g["hooks"])]
+    names = [f"mcp__{s}__{t}" for s in ("linear", "claude_ai_Linear", "plugin_x_linear", BY_ID)
+             for t in OFFERED if t in lc.WRITES] + [f"mcp__{BY_ID}__file_issue", "mcp__linear__anything_new"]
+    missed = [n for n in names if not any(re.fullmatch(m, n) for m in found)]
+    assert missed == []
+    assert not any(re.fullmatch(m, f"mcp__{BY_ID}__create_draft") for m in found)
+
+
+def test_the_plugin_hook_judges_only_where_the_project_does_not(tmp_path):
+    payload = json.dumps({"tool_name": "mcp__linear__CreateIssue", "tool_input": REAL_CREATE})
+
+    def run(project):
+        env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "KIPI_EXEC_TICKET_LOG": str(tmp_path / "l"),
+               "CLAUDE_PROJECT_DIR": str(project)}
+        res = subprocess.run([sys.executable, str(ROOT / "plugins/kipi-core/hooks/linear-connector-door.py")],
+                             input=payload, capture_output=True, text=True, env=env, timeout=30)
+        assert (res.returncode, res.stderr) == (0, "")
+        return res.stdout
+    assert run(tmp_path) == "", "a machine without the checkout that follows main has no gate to run"
+    home = tmp_path / ".local/state/kipi/dispatch"
+    home.mkdir(parents=True)
+    (home / "kipi-system").symlink_to(ROOT)
+    assert "is not a fleet agent" in run(tmp_path), "no project settings"
+    assert run(ROOT) == "", "the project's own hook judges this call"
+    # A worktree from before the rename: its settings know the old tool name only.
+    old = json.loads((ROOT / ".claude/settings.json").read_text())
+    old["hooks"]["PreToolUse"] = [g for g in old["hooks"]["PreToolUse"] if g.get("matcher") == "mcp__linear__save_issue"]
+    assert len(old["hooks"]["PreToolUse"]) == 1
+    (tmp_path / "w/.claude").mkdir(parents=True)
+    (tmp_path / "w/.claude/settings.json").write_text(json.dumps(old))
+    assert "is not a fleet agent" in run(tmp_path / "w")

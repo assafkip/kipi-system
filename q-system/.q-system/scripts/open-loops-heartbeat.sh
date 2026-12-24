@@ -90,7 +90,10 @@ _drop_agent_tmp() {
 }
 trap _drop_agent_tmp EXIT
 
-command -v claude >/dev/null 2>&1 || { echo "$(TS) heartbeat: no claude CLI -> skip" >> "$LOG"; exit 0; }
+command -v claude >/dev/null 2>&1 || {
+  echo "$(TS) heartbeat: no claude CLI on PATH -> FAIL (nothing advanced)" >> "$LOG"
+  exit 1
+}
 # Founder decision 2026-08-01: pin the per-instance agents' model; unpinned they
 # ride the interactive default (Fable on 2026-08-01) and burn quota unattended.
 export ANTHROPIC_MODEL="claude-opus-5"

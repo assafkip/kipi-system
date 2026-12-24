@@ -236,7 +236,7 @@ grep -q 'REFUSING' "$CASE_DIR/err.txt" \
   && fail "a sha that is merely ABSENT from the object store was treated as a mismatch. That wedges
       the whole loop on a stale clone, and it breaks every reviewer case in test-severity-floor.sh,
       all of which report a fabricated sha."
-grep -q 'WARN' "$CASE_DIR/err.txt" \
+grep -q 'WARN: .*the tree/PR match cannot be proven' "$CASE_DIR/err.txt" \
   || fail "an unprovable tree/PR match proceeded SILENTLY. stderr was:
 $(sed 's/^/        /' "$CASE_DIR/err.txt")"
 [ -f "$CASE_DIR/$PRIMARY_MARKER" ] || fail "the unknown-object case did not reach the reviewer"
