@@ -77,7 +77,7 @@ check("... and the line names both ways out", ("reopen ASK-7444 " in said, "ASK-
 check("... and an unattended road, which can bring no order, is not held for it",
       g.verdict(tick, CODE, {"ASK-7444"}, reader(shut)), "")
 check("the ticket's order closed in this PR merges",
-      asked(tick, CODE + [("modified", ".prd-os/issues/ASK-7444.md")], ids, reader(shut)), "")
+      asked(tick, CODE + [("modified", ".prd-os/issues/ASK-7444.md")], {"ASK-7444"}, reader(shut)), "")
 check("a PR of notes only needs no order of its own",
       asked(tick, [("added", ".prd-os/reviews/ASK-7444/n.json")], {"ASK-7444"}, reader(shut)), "")
 check("a second order, closed here, merges while the first PR's order is still open",
@@ -93,6 +93,14 @@ check("another ticket's order does not stand in for this one",
       "ASK-7444.md reads status: in-progress" in
       asked(tick, CODE + [("added", ".prd-os/issues/ASK-74.md")], ids | {"ASK-74"},
                 reader({"ASK-7444": "in-progress", "ASK-74": "closed"})), True)
+
+half = CODE + [two], ids, reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})
+check("... and an unattended road still refuses while the ticket's order is in progress (PR 1688, second reader)",
+      "ASK-7444.md reads status: in-progress" in g.verdict(tick, *half), True)
+sub = pr("sana/ask-7444", "The janitor (ASK-7444-janitor)"), CODE + [("modified", ".prd-os/issues/ASK-7444.md")], ids, \
+    reader({**shut, "ASK-7444-janitor": "open"})
+check("a second order that the title names is judged, whoever asks, when the PR brings only the first",
+      ["ASK-7444-janitor.md reads status: open" in v(*sub) for v in (asked, g.verdict)], [True, True])
 
 print("-- verdict(), the edges")
 in_diff = CODE + [("modified", ".prd-os/issues/gs-x.md")]

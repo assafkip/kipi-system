@@ -134,8 +134,10 @@ def verdict(pr: dict, files: list[tuple[str, str]], spec_ids: set[str], read_sta
             in_diff[m.group(1)] = st
     named = {s for s in spec_ids if names(pr.get("branch", ""), s) or names(pr.get("title", ""), s)}
     # A second order of a named ticket is this PR's own, so it is named too: `open` does not pass.
-    own = {s for s in in_diff if ticket_of(s) and (ticket_of(s) in named or s in named)}
-    covered = {s for s in spec_ids - set(in_diff) if ticket_of(s) in {ticket_of(o) for o in own}}
+    # It stands in for the ticket's first order, and for no other order that the title names. For a
+    # session only: unasked, the worker's arm let a PR go while the ticket's order was in progress.
+    own = {s for s in in_diff if own_order and ticket_of(s) and (ticket_of(s) in named or s in named)}
+    covered = {ticket_of(s) for s in own} - set(in_diff)
     named = (named - covered) | own
     in_body = {s for s in spec_ids if names(pr.get("body", ""), s)} - named - set(in_diff) - covered
 
