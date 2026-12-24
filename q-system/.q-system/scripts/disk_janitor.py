@@ -428,7 +428,12 @@ def finished_pr_gate(ctx, path):
     except OSError:
         holder = ""
     if holder.isdigit() and _pid_alive(int(holder)):
-        return ("skip-lock-held", "review lock held by live pid %s" % holder)
+        try:            # a number given out again is no holder (ASK-7562)
+            again = _fleet_floor()[1]._started_after(int(holder), path + ".lock")
+        except Exception:
+            again = False
+        if not again:
+            return ("skip-lock-held", "review lock held by live pid %s" % holder)
     slug = "%s/%s" % (m.group(1), m.group(2))
     state = ctx.pr_state(slug, m.group(3))
     if state in ("MERGED", "CLOSED"):
