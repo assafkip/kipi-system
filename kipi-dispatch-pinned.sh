@@ -259,7 +259,7 @@ stale_readvance() {  # -> 0 when the pass just run said stale=1 and the checkout
 # --- STALE READVANCE:END ---
 # One line per turn (ASK-7470). kipi-dispatch.sh moves the turn itself, under its lock;
 # this only says which repo had it. A third start in a row with no other repo asked is the
-# symptom line of problem class C21; "entered=" with no name means all were asked.
+# symptom line of problem class C23; "entered=" with no name means all were asked.
 TURN_REPO=""; TURN_ROW=0
 turn_log() {
   local v repo disp

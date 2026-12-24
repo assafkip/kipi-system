@@ -509,7 +509,9 @@ turns_ends() {  # every run in a ends at once, so a is always the free repo
 turns_uneven() {  # how many uneven lines the log has when every run in a ends at once
   local r; r="$(build_turn_fixture)"
   turn_set "$r" 4 a:9:ends b:9:busy c:9:busy
-  turn_tick "$r" "$1"; grep -cE "$UNEVEN_RE" "$r/log"; rm -rf "$r"
+  turn_tick "$r" "$1"   # python, as the class reads it: GNU grep -E has no \d and counts 0
+  python3 -c 'import re,sys; print(sum(bool(re.search(sys.argv[1], l)) for l in open(sys.argv[2])))' "$UNEVEN_RE" "$r/log"
+  rm -rf "$r"
 }
 turns_state() {  # turns_state <wrapper> <missing|garbage|folder|unwritable>: first start and count
   local r TURN_CURSOR=""; r="$(build_turn_fixture)"
@@ -531,9 +533,9 @@ got="$(turns_empty "$WRAPPER")"
 got="$(turns_ends "$WRAPPER")"
 [ "$got" = "$WANT_ENDS" ] && ok "T12c a repo whose runs end at once waits until the others had a turn: $got" \
   || bad "T12c a free repo does not take every turn" "started: [$got] want [$WANT_ENDS]"
-# T12e the symptom line of problem class C21, matched with the ledger's own pattern.
+# T12e the symptom line of problem class C23, matched with the ledger's own pattern.
 UNEVEN_RE="$(python3 -c 'import json,sys
-print(next(c for c in json.load(open(sys.argv[1]))["classes"] if c["id"]=="C21")["symptom"][0]["re"])' "$ROOT/q-system/.q-system/problem-classes.json")"
+print(next(c for c in json.load(open(sys.argv[1]))["classes"] if c["id"]=="C23")["symptom"][0]["re"])' "$ROOT/q-system/.q-system/problem-classes.json")"
 got="$(turns_uneven "$WRAPPER")"
 [ -n "$UNEVEN_RE" ] && [ "$got" = 0 ] && ok "T12e even turns print no uneven line" || bad "T12e even turns print no uneven line" "[$got]"
 for st in missing garbage folder unwritable; do

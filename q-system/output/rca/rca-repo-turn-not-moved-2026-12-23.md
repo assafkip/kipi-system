@@ -5,7 +5,7 @@
 **Surface-fix commit:** cabf929e3, pull request 1553
 **Structural-fix commit:** cabf929e3, pull request 1553
 
-Problem-class: C21
+Problem-class: C23
 Whole fix: every pass that enters a repo moves the turn, under the dispatcher's lock, whatever kind of pass it is; the live number is 0 `turn: uneven:` lines in `~/.config/kipi/dispatch.log`.
 
 ## What happened
@@ -73,24 +73,27 @@ Ran `test-dispatch-pinned.sh` T12, which wraps the real rotation, cursor and rep
 | two busy repos with work, then a second run | `a a a a a a / a a a` | `a b a b a b / a b a` |
 | one free repo with nothing, two busy ones | `c c c c` | `c a c a`, no lane lost |
 
-With the old line put back, the first case gives `a a b a b a / a a b` and the test is red. A live run is not in this file: it needs the merged version in the dispatch checkout. The result goes on ASK-7470.
+With the old line put back, the first case gives `a a b a b a / a a b` and the test is red.
+
+A live run, 7:03 to 7:11 PM PT the same day, with the merged dispatcher and the wrapper from before the merge: 6 starts in three repos, in the order `a b c a b c` (ASK-7570, 7149, 6833, 7743, 7774, 7200).
 
 ## Contributing factors
 
 - The log said which repo was asked, but no line said that one repo got everything. It was found by counting by hand.
 - The first version of the fix moved the turn in the wrapper, after the dispatcher's lock was released. Review round 1 of pull request 1553 caught it.
+- A fault met on the way, not a cause: review rounds are counted per ticket. Pull request 1553 used all 3 for ASK-7470 and merged, so the reviewer refused pull request 1573, which adds this file, before its first review ("already has 3 claude review round(s)"). It belongs to the work "a capped PR always has a next step", which starts after pull request 1508.
 
 ## Fixes shipped
 
 - Surface fix: the two exemptions are gone from the line above. Only the once-a-day urgent slot still takes no turn (cabf929e3).
 - Structural fix: the same line. Every pass that enters a repo now moves the turn, so a new kind of pass moves it too unless someone adds an exemption, and T12 is red if that one is a parallel lane or a capacity pass. The wrapper also lets the other repos be asked before a repo gets a second start in a round.
-- The wrapper prints `turn: uneven:` when a repo starts 3 runs in a row and no other repo was asked. Class C21 reads that line.
+- The wrapper prints `turn: uneven:` when a repo starts 3 runs in a row and no other repo was asked. Class C23 reads that line.
 
 ## Action items
 
 - [x] Move the turn on every pass that enters a repo, under the lock. Owner: Sana. Type: code (pull request 1553)
 - [x] Test the order with every repo busy, one break per decision. Owner: Sana. Type: test (T12 in `test-dispatch-pinned.sh`)
-- [x] Print a line only when the problem happens, and read it in class C21. Owner: Sana. Type: code (the pull request that adds this file)
+- [x] Print a line only when the problem happens, and read it in class C23. Owner: Sana. Type: code (the pull request that adds this file)
 - [ ] Watch the live number for 7 days; the class closes itself when no line prints. Owner: `queue-throughput-watch.py`, which refreshes the classes. Type: gate
 
 ## Lessons
