@@ -2,5 +2,5 @@
  "path": "q-system/.q-system/scripts/test/test-worker-refusal.sh",
  "runner": "bash",
  "timeout_s": 180,
- "always": "no complete file trace of it exists"
+ "always": "reads this repo through git, which a file trace cannot see"
 }

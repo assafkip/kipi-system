@@ -3,6 +3,7 @@
  "runner": "pytest",
  "timeout_s": 300,
  "covers": [
+  "plugins/kipi-core/voiceloop/__init__.py",
   "plugins/kipi-core/voiceloop/call_sites.py",
   "pytest.ini"
  ]

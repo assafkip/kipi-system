@@ -8,6 +8,7 @@
   "q-system/.q-system/job-checkouts.json",
   "q-system/.q-system/scripts/com.kipi.linear-owner-sweep.plist",
   "q-system/.q-system/scripts/linear-owner-sweep.py",
+  "q-system/.q-system/scripts/linear-route.py",
   "q-system/.q-system/tests/conftest.py"
  ]
 }

@@ -4,6 +4,9 @@
  "covers": [
   "q-system/.q-system/scripts/attempts-ledger.py",
   "q-system/.q-system/scripts/cap-ladder.py",
-  "q-system/.q-system/scripts/test/fixtures/ask7787-no-same-head/*.json"
+  "q-system/.q-system/scripts/job_effect.py",
+  "q-system/.q-system/scripts/review-rounds.py",
+  "q-system/.q-system/scripts/test/fixtures/ask7787-no-same-head/*.json",
+  "q-system/.q-system/scripts/test/test_cap_ladder.py"
  ]
 }

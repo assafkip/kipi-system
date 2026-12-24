@@ -1,5 +1,5 @@
 {
  "path": "q-system/.q-system/tests/test_checkout_follow_one_file_ask_7953.py",
  "runner": "pytest",
- "always": "no complete file trace of it exists"
+ "always": "reads this repo through git, which a file trace cannot see"
 }

@@ -9,6 +9,7 @@
   "q-system/.q-system/scripts/com.kipi.weekly-improve.plist",
   "q-system/.q-system/scripts/consulting_board.py",
   "q-system/.q-system/scripts/founder_asks.py",
+  "q-system/.q-system/scripts/founder_notify.py",
   "q-system/.q-system/scripts/friction-note.sh",
   "q-system/.q-system/scripts/groupme_inbox.py",
   "q-system/.q-system/scripts/morning-brief.py",

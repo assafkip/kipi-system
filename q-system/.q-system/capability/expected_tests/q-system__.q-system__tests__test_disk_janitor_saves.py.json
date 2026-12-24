@@ -1,0 +1,13 @@
+{
+ "path": "q-system/.q-system/tests/test_disk_janitor_saves.py",
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/scripts/disk_janitor.py",
+  "q-system/.q-system/scripts/memory_cause.py",
+  "q-system/.q-system/scripts/worktree-disk-floor.py",
+  "q-system/.q-system/tests/conftest.py",
+  "q-system/.q-system/tests/test_disk_janitor_reclaim.py",
+  "q-system/.q-system/worktree-reaper.json"
+ ]
+}

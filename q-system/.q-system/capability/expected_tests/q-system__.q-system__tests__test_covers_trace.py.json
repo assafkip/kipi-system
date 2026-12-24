@@ -1,5 +1,15 @@
 {
  "path": "q-system/.q-system/tests/test_covers_trace.py",
  "runner": "pytest",
- "always": "no complete file trace of it exists"
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/capability/declared_inert/*.json",
+  "q-system/.q-system/capability/expected_tests/*.json",
+  "q-system/.q-system/capability/manifest.json",
+  "q-system/.q-system/capability/scope_exempt/*.json",
+  "q-system/.q-system/capability/skeleton_only/*.json",
+  "q-system/.q-system/capability/uncovered_known/*.json",
+  "q-system/.q-system/scripts/covers-trace.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

@@ -2,7 +2,6 @@
  "path": "q-system/.q-system/scripts/test/test_started_window_evidence.py",
  "runner": "python3",
  "covers": [
-  "q-system/.q-system/scripts/ci-redrive.py",
   "q-system/.q-system/scripts/linear-sync.py"
  ]
 }

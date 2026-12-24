@@ -1,5 +1,12 @@
 {
  "path": "plugins/kipi-core/kipi-mcp/tests/test_backup.py",
  "runner": "pytest",
- "always": "no complete file trace of it exists"
+ "covers": [
+  "plugins/kipi-core/kipi-mcp/pyproject.toml",
+  "plugins/kipi-core/kipi-mcp/src/kipi_mcp/__init__.py",
+  "plugins/kipi-core/kipi-mcp/src/kipi_mcp/backup.py",
+  "plugins/kipi-core/kipi-mcp/src/kipi_mcp/paths.py",
+  "plugins/kipi-core/kipi-mcp/tests/__init__.py",
+  "plugins/kipi-core/kipi-mcp/tests/conftest.py"
+ ]
 }

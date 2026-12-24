@@ -3,8 +3,10 @@
  "runner": "python3",
  "covers": [
   "q-system/.q-system/scripts/design-chain-gate.py",
+  "q-system/.q-system/scripts/design-exemplar-capture.py",
   "q-system/.q-system/scripts/design-gap-check.py",
   "q-system/.q-system/scripts/design-standard-check.py",
+  "q-system/.q-system/scripts/test/dc_fixtures.py",
   "q-system/.q-system/scripts/test/fixtures/design-chain/exemplar-calendly-com.json",
   "q-system/.q-system/scripts/test/fixtures/design-chain/exemplar-exemplars.json",
   "q-system/.q-system/scripts/test/fixtures/design-chain/exemplar-figma-com.json",

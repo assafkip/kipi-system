@@ -3,6 +3,7 @@
  "runner": "python3",
  "covers": [
   "instance-registry.json",
+  "plugins/kipi-core/kipi-mcp/src/kipi_mcp/__init__.py",
   "plugins/kipi-core/kipi-mcp/src/kipi_mcp/morning_init.py"
  ]
 }

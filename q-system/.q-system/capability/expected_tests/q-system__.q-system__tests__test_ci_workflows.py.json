@@ -3,12 +3,7 @@
  "runner": "python3",
  "timeout_s": 60,
  "covers": [
-  ".github/workflows/gates.yml",
-  ".github/workflows/heartbeat.yml",
-  ".github/workflows/reviewer-floor.yml",
-  ".github/workflows/reviewer-hosted.yml",
-  ".github/workflows/validate.yml",
-  ".github/workflows/verify.yml",
+  ".github/workflows/*.yml",
   "pytest.ini",
   "q-system/.q-system/scripts/capability-gate.py",
   "q-system/.q-system/scripts/full_suite_doors.py",

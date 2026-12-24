@@ -1,5 +1,29 @@
 {
  "path": "q-system/.q-system/scripts/test/test-worker-default-branch.sh",
  "runner": "bash",
- "always": "no complete file trace of it exists"
+ "covers": [
+  "q-system/.q-system/fleet-load-allowlist.json",
+  "q-system/.q-system/model-routing.json",
+  "q-system/.q-system/scripts/attempts-ledger.py",
+  "q-system/.q-system/scripts/claude-failover.sh",
+  "q-system/.q-system/scripts/claude_failover.py",
+  "q-system/.q-system/scripts/env-failure-lib.sh",
+  "q-system/.q-system/scripts/fleet_door.py",
+  "q-system/.q-system/scripts/fleet_load.py",
+  "q-system/.q-system/scripts/lean-tree.sh",
+  "q-system/.q-system/scripts/linear-claim.py",
+  "q-system/.q-system/scripts/linear-identity-env.sh",
+  "q-system/.q-system/scripts/linear-worker.sh",
+  "q-system/.q-system/scripts/model_route.py",
+  "q-system/.q-system/scripts/new-setup-gate.sh",
+  "q-system/.q-system/scripts/no-pr-reason-lib.sh",
+  "q-system/.q-system/scripts/pr-verdict-lib.sh",
+  "q-system/.q-system/scripts/repo-slug-lib.sh",
+  "q-system/.q-system/scripts/run_tokens.py",
+  "q-system/.q-system/scripts/skeleton-guard-settings.py",
+  "q-system/.q-system/scripts/worktree-disk-floor.py",
+  "q-system/.q-system/scripts/worktree-reaper.py",
+  "q-system/.q-system/worktree-reaper.json",
+  "settings-template.json"
+ ]
 }

@@ -10,6 +10,8 @@
   "q-system/.q-system/scripts/knowledge_supply.py",
   "q-system/.q-system/scripts/provenance-vocabulary.json",
   "q-system/.q-system/scripts/session_recall.py",
-  "q-system/.q-system/scripts/voice-dna-loader.py"
+  "q-system/.q-system/scripts/turn_classifier.py",
+  "q-system/.q-system/scripts/voice-dna-loader.py",
+  "q-system/.q-system/scripts/voice-stop-gate.py"
  ]
 }

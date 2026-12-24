@@ -8,6 +8,7 @@
   "q-system/.q-system/scripts/design-chain-gate.py",
   "q-system/.q-system/scripts/design-reader-gate.py",
   "q-system/.q-system/scripts/design-standard-check.py",
+  "q-system/.q-system/scripts/test/dc_fixtures.py",
   "q-system/.q-system/scripts/test/test_dc_reader_runs.py",
   "q-system/.q-system/scripts/test/test_dc_reader_verdicts.py"
  ]

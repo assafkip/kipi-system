@@ -5,6 +5,8 @@
   "pytest.ini",
   "q-system/.q-system/scripts/conftest.py",
   "q-system/.q-system/scripts/lessons-inject.py",
+  "q-system/.q-system/scripts/turn_classifier.py",
+  "q-system/.q-system/scripts/voice-stop-gate.py",
   "q-system/lessons/*.md"
  ]
 }

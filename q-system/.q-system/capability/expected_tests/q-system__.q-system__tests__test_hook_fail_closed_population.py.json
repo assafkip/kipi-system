@@ -9,7 +9,6 @@
   "q-system/.q-system/scripts/claude-path-write-guard.py",
   "q-system/.q-system/scripts/code_claim_grounding_guard.py",
   "q-system/.q-system/scripts/hook_fail_closed.py",
-  "q-system/.q-system/scripts/hook_pin.py",
   "q-system/.q-system/scripts/merge-bypass-gate.py",
   "q-system/.q-system/scripts/prompt-only-enforcement-guard.py",
   "q-system/.q-system/scripts/settings-template-sync-check.py",

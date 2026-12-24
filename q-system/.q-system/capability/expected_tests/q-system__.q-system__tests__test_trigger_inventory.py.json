@@ -6,12 +6,7 @@
  "covers": [
   "*.sh",
   ".claude/settings.json",
-  ".github/workflows/gates.yml",
-  ".github/workflows/heartbeat.yml",
-  ".github/workflows/reviewer-floor.yml",
-  ".github/workflows/reviewer-hosted.yml",
-  ".github/workflows/validate.yml",
-  ".github/workflows/verify.yml",
+  ".github/workflows/*.yml",
   "kipi",
   "lefthook.yml",
   "plugins/kipi-core/hooks/hooks.json",

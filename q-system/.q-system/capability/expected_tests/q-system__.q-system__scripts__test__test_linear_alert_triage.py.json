@@ -9,7 +9,9 @@
   "q-system/.q-system/scripts/alert-to-linear.py",
   "q-system/.q-system/scripts/ci-redrive.py",
   "q-system/.q-system/scripts/converge.sh",
+  "q-system/.q-system/scripts/lean_call.py",
   "q-system/.q-system/scripts/linear-alert-triage.py",
+  "q-system/.q-system/scripts/linear-dor-drafter.py",
   "q-system/.q-system/scripts/linear-worker.sh",
   "q-system/.q-system/scripts/model_route.py",
   "q-system/.q-system/scripts/review-redrive.py"

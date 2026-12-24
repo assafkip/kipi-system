@@ -1,5 +1,8 @@
 {
  "path": "q-system/.q-system/test_verify_adversarial.sh",
  "runner": "bash",
- "always": "no complete file trace of it exists"
+ "covers": [
+  "q-system/.q-system/verify.sh",
+  "q-system/.q-system/verify_select.py"
+ ]
 }

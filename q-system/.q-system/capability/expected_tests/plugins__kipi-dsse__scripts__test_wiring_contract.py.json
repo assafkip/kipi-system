@@ -4,6 +4,7 @@
  "covers": [
   "plugins/kipi-dsse/scripts/issue_runner.py",
   "plugins/kipi-dsse/scripts/real_path_observer/sitecustomize.py",
+  "plugins/prd-os/scripts/findings_writer.py",
   "pytest.ini"
  ]
 }

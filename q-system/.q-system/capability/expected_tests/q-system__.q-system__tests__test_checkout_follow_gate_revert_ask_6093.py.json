@@ -3,7 +3,6 @@
  "runner": "pytest",
  "timeout_s": 180,
  "covers": [
-  ".gitattributes",
   "gates/rule-gate/rule_gate.py",
   "pytest.ini",
   "q-system/.q-system/scripts/checkout-follow.py",

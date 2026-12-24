@@ -4,7 +4,6 @@
  "timeout_s": 180,
  "covers": [
   "pytest.ini",
-  "q-system/.q-system/scripts/linear-route.py",
   "q-system/.q-system/tests/conftest.py"
  ]
 }

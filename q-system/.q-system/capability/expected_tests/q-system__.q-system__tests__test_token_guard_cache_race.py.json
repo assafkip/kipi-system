@@ -5,7 +5,6 @@
  "covers": [
   "pytest.ini",
   "q-system/.q-system/scripts/fable-escalate.py",
-  "q-system/.q-system/tests/conftest.py",
-  "q-system/.q-system/token-guard.py"
+  "q-system/.q-system/tests/conftest.py"
  ]
 }

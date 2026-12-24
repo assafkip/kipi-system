@@ -4,12 +4,9 @@
  "covers": [
   "pytest.ini",
   "q-system/.q-system/scripts/conftest.py",
-  "q-system/.q-system/scripts/lean_call.py",
   "q-system/.q-system/scripts/lesson-note.sh",
   "q-system/.q-system/scripts/lessons-daily.sh",
   "q-system/.q-system/scripts/lessons-distill.py",
-  "q-system/.q-system/scripts/lessons-validator.py",
-  "q-system/.q-system/scripts/lessons_scrub.py",
-  "q-system/.q-system/scripts/run_type.py"
+  "q-system/.q-system/scripts/lessons-validator.py"
  ]
 }

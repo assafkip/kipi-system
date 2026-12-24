@@ -1,5 +1,22 @@
 {
  "path": "q-system/.q-system/scripts/test/test-terminal-states.sh",
  "runner": "bash",
- "always": "opens files of this repo that take more than 120 globs to name"
+ "covers": [
+  "kipi-dispatch.sh",
+  "plugins/kipi-core/voiceloop/usage_breaker.py",
+  "q-system/.q-system/capability/declared_inert/*.json",
+  "q-system/.q-system/capability/expected_tests/*.json",
+  "q-system/.q-system/capability/manifest.json",
+  "q-system/.q-system/capability/scope_exempt/*.json",
+  "q-system/.q-system/capability/skeleton_only/*.json",
+  "q-system/.q-system/capability/uncovered_known/*.json",
+  "q-system/.q-system/scripts/cap-ladder.py",
+  "q-system/.q-system/scripts/capability_block_expiry.py",
+  "q-system/.q-system/scripts/capability_manifest.py",
+  "q-system/.q-system/scripts/converge.sh",
+  "q-system/.q-system/scripts/linear-dor-drafter.py",
+  "q-system/.q-system/scripts/linear-worker.sh",
+  "q-system/.q-system/scripts/review-redrive.py",
+  "q-system/.q-system/terminal-states.json"
+ ]
 }

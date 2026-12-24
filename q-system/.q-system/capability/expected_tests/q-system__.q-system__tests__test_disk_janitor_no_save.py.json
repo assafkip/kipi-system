@@ -1,5 +1,11 @@
 {
  "path": "q-system/.q-system/tests/test_disk_janitor_no_save.py",
  "runner": "pytest",
- "always": "no complete file trace of it exists"
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/scripts/disk_janitor.py",
+  "q-system/.q-system/tests/conftest.py",
+  "q-system/.q-system/tests/test_disk_janitor_reclaim.py",
+  "q-system/.q-system/tests/test_disk_janitor_session_scratch.py"
+ ]
 }

@@ -4,7 +4,6 @@
  "timeout_s": 180,
  "covers": [
   "plugins/kipi-dsse/scripts/issue_runner.py",
-  "plugins/kipi-dsse/scripts/test_issue_runner_verifiable_green.py",
   "plugins/prd-os/scripts/findings_writer.py",
   "plugins/prd-os/scripts/prd_os_init.py",
   "plugins/prd-os/scripts/prd_runner.py",

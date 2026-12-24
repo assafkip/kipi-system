@@ -7,6 +7,7 @@
   "q-system/.q-system/scripts/design-gap-check.py",
   "q-system/.q-system/scripts/design-ink-coverage.py",
   "q-system/.q-system/scripts/design-standard-check.py",
+  "q-system/.q-system/scripts/test/dc_fixtures.py",
   "q-system/.q-system/scripts/test/fixtures/design-chain/*.json"
  ]
 }

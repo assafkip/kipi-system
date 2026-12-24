@@ -3,6 +3,8 @@
  "runner": "bash",
  "covers": [
   "kipi-dispatch-pinned.sh",
+  "kipi-dispatch.sh",
+  "q-system/.q-system/problem-classes.json",
   "q-system/.q-system/scripts/com.kipi.dispatch.plist"
  ]
 }

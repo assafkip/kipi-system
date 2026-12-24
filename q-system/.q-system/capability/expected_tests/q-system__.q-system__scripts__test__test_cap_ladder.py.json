@@ -12,6 +12,7 @@
   "q-system/.q-system/scripts/founder_asks.py",
   "q-system/.q-system/scripts/founder_notify.py",
   "q-system/.q-system/scripts/job_effect.py",
+  "q-system/.q-system/scripts/lessons_recall.py",
   "q-system/.q-system/scripts/linear-sync.py",
   "q-system/.q-system/scripts/linear-worker.sh",
   "q-system/.q-system/scripts/linear_registry.py",
@@ -20,6 +21,7 @@
   "q-system/.q-system/scripts/pr-review-agent.sh",
   "q-system/.q-system/scripts/review-redrive.py",
   "q-system/.q-system/scripts/review-rounds.py",
+  "q-system/.q-system/scripts/roadmap_scope.py",
   "q-system/.q-system/scripts/test/fixtures/fable-rung4/ask-5322-fable-5-2.md",
   "q-system/.q-system/scripts/ticket_step0.py"
  ]

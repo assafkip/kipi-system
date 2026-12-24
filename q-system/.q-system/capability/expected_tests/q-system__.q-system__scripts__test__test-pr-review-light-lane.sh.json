@@ -3,6 +3,7 @@
  "runner": "bash",
  "covers": [
   "kipi-update-shipped-blobs.py",
+  "q-system/.q-system/scripts/capability_manifest.py",
   "q-system/.q-system/scripts/change-size.py",
   "q-system/.q-system/scripts/env-failure-lib.sh",
   "q-system/.q-system/scripts/pr-review-agent.sh",
