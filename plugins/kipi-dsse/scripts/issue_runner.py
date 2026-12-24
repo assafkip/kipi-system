@@ -1305,7 +1305,7 @@ def _case_files(paths: Paths, command: str) -> list[str]:
 
 def _defined_vs_ran(paths: Paths, command: str, stdout: str, stderr: str,
                     shell_cases: bool = False) -> dict:
-    """`shell_cases` is contract 3. ci_reverify.py calls without it, so CI counts what it did."""
+    """`shell_cases` is contract 3. ci_reverify.py always counts this way."""
     toks = _check_tokens(command)
     files = _test_files(paths, toks)
     own_runner = _case_files(paths, command) if shell_cases else []
