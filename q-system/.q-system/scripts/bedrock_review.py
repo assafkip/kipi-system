@@ -167,6 +167,11 @@ class Box:
 (allow file-read-metadata)
 (deny file-write*)
 (allow file-write* (subpath "{self.tree}") (subpath "{self.tmp}") (subpath "/dev"))
+(deny mach-lookup)
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.system.notification_center") (global-name "com.apple.system.logger"))
+(deny signal)
+(allow signal (target same-sandbox))
 """
         self.env = {"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": self.tmp, "TMPDIR": self.tmp,
                     "LANG": "en_US.UTF-8", "KIPI_LINEAR_API_URL": "http://127.0.0.1:9/",
@@ -203,6 +208,9 @@ class Box:
             return "the home folder is writable"
         if self.run("exec 3<>/dev/tcp/1.1.1.1/443", 20)[0] == 0:
             return "the network is open"
+        # Measured 2026-12-23: a box without the signal rule stopped another process of the Mac.
+        if self.run(f"kill -0 {os.getpid()}", 20)[0] == 0:
+            return "other processes can be signalled"
         return "" if self.run('echo x > "$TMPDIR/probe" && ls . > /dev/null', 20)[0] == 0 else "its own folder is closed"
 
 

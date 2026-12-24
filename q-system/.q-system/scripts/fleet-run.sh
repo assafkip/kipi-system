@@ -4,7 +4,7 @@
 # Claude; this is its sibling for Bedrock (Ergo, Kimi) and the two Codex logins.
 #
 #   fleet-run.sh build  --model bedrock:<id> --dir <tree> -- <prompt>
-#   fleet-run.sh review --model bedrock:<id> --prompt-file <f> [--context-dir <d>] [--files-from <f>]
+#   fleet-run.sh review --model bedrock:<id> --prompt-file <f> [--context-dir <d>] [--files-from <f>] [--root <tree>]
 #   fleet-run.sh review --model codex:<primary|secondary> --root <dir> --codex-model <m> -- <prompt>
 #   fleet-run.sh codex-exec -- <codex exec args...>          (the worker's Codex runner)
 #
@@ -83,7 +83,7 @@ tree_print() {  # tree_print <dir> -> HEAD plus the CONTENT of every change, or 
 review_door() {
   local why
   why="$(python3 "$HERE/model_route.py" review-door --model "$MODEL" ${FILES_FROM:+--files-from "$FILES_FROM"} \
-           --diff-from "$PROMPT_FILE" ${CONTEXT_DIR:+--diff-from "$CONTEXT_DIR/pr.diff"} 2>/dev/null)" \
+           --diff-from "$PROMPT_FILE" ${CONTEXT_DIR:+--diff-from "$CONTEXT_DIR/pr.diff"} ${ROOT:+--root "$ROOT"} 2>/dev/null)" \
     || die "${why:-model_route.py review-door gave no answer}"
 }
 
@@ -374,7 +374,9 @@ case "$verb:$MODEL" in
     review_door
     bedrock_env
     _log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"; mkdir -p "$(dirname "$_log")" 2>/dev/null || _log=/dev/null
-    python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} 2>>"$_log"
+    # A shell only for a seat that passed its test (ASK-7844), and only with a tree to run in.
+    tree=""; [ "$(python3 "$HERE/model_route.py" seat-tools "$MODEL" 2>/dev/null)" = 1 ] && tree="$ROOT"
+    python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} ${tree:+--tree "$tree"} 2>>"$_log"
     rc=$?
     [ "$rc" = 75 ] && unreachable "$id gave no review (bedrock_review.py exit 75)"
     exit "$rc"
