@@ -730,6 +730,15 @@ def sec_negative_proof():
         add_test(root, "q-system/.q-system/scripts/test_sneaky.py")
         rc, out = run_gate(root, "--check-only")
         check("F1: present-but-undeclared RED", rc == 1 and "present-but-undeclared" in out)
+    # F1b: in an instance too, under every name the skeleton calls a test (PR #1576, round 1:
+    # test_*.sh was one there and not here).
+    for name in ("test_a.sh", "test-a.sh", "test_a.py", "test-a.py"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp, skeleton=False)
+            rel = add_test(root, "q-system/.q-system/" + name)
+            rc, out = run_gate(root, "--check-only")
+            check(f"F1b: {name} undeclared RED in an instance",
+                  rc == 1 and f"present-but-undeclared: {rel}" in out)
     # F3a: declared skeleton_only is SKIPPED in an instance (no crash) — and
     # the skip must be visible via the SKIP path, not an unrelated no-run
     # (codex, sag-negative-proof-matrix)

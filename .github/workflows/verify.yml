@@ -124,13 +124,10 @@ jobs:
         run: bash q-system/.q-system/test_verify_adversarial.sh q-system/.q-system/verify.sh
       # ASK-1900. The concurrency half, wired in the SAME commit that adds it --
       # its sibling above shipped unwired and a Codex review had to find that.
-      # Neither suite is visible to the capability gate: TEST_PATTERNS carries
-      # test-*.sh and not test_*.sh, so a file named like these two is discovered
-      # by nothing. This caller is the only thing that runs it.
+      # The capability gate runs both as well since ASK-7804; here they run on every change.
       - name: concurrent suite (collision is not a failed check)
         run: bash q-system/.q-system/test_verify_concurrent.sh q-system/.q-system/verify.sh
-      # The push door (--changed, 2026-09-30), wired in the SAME commit for the
-      # same reason as the two above: discovered by nothing else.
+      # The push door (--changed, 2026-09-30), wired in the SAME commit as the two above.
       - name: changed suite (push runs only the owning tests, never nothing)
         run: bash q-system/.q-system/test_verify_changed.sh q-system/.q-system/verify.sh
       # LAST, so a refusal here never hides a suite result (PR #677 round 1).

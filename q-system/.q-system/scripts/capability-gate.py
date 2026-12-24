@@ -58,7 +58,6 @@ ALLOWED_TOP_KEYS = {
     "skeleton_only", "declared_inert", "uncovered_known", "scope_exempt",
 }
 OVERLAY_ALLOWED_KEYS = {"expected_tests", "required_data"}
-TEST_PATTERNS = ("test_*.py", "test-*.py", "test-*.sh")
 # Both contracted roots: scripts/ recursive, plus top-level .q-system test
 # files (finding-9/adversarial: token-guard-adjacent tests may land there).
 SCAN_ROOTS = ("q-system/.q-system/scripts", "q-system/.q-system")
@@ -508,17 +507,13 @@ def load_overlay(root, manifest, errors):
 
 
 def discover_tests(root):
-    found = set()
-    scripts_root = root / SCAN_ROOTS[0]
-    for pattern in TEST_PATTERNS:
-        for p in scripts_root.rglob(pattern):
-            if p.is_file():
-                found.add(str(p.relative_to(root)))
-        # top-level .q-system: non-recursive, or scripts/ would double-scan
-        for p in (root / SCAN_ROOTS[1]).glob(pattern):
-            if p.is_file():
-                found.add(str(p.relative_to(root)))
-    return found
+    # What a test file is called is said once, in capability_manifest.TEST_FILE. This gate had
+    # a list of its own without test_*.sh, so three shipped tests ran in no instance and
+    # nothing was red (PR #1576, round 1).
+    # top-level .q-system: non-recursive, or scripts/ would double-scan
+    found = [*(root / SCAN_ROOTS[0]).rglob("test[-_]*"), *(root / SCAN_ROOTS[1]).glob("test[-_]*")]
+    return {str(p.relative_to(root)) for p in found
+            if capability_manifest.TEST_FILE.search(p.name) and p.is_file()}
 
 
 def in_scan_scope(path):
