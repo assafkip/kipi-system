@@ -1,8 +1,9 @@
 """A start that meets a running job is not lost (ASK-7973).
 
 launchctl is a stand-in that behaves as launchd did when measured on 2026-12-24: a start while a
-run is going answers 0 and runs nothing, and `runs` counts every run from its start. The script,
-its waiting part and its files are real.
+run is going answers 0 and runs nothing, and `runs` counts every run from its start. `mute` makes
+print fail, `deaf` makes a start of an idle job answer 0 and run nothing. The script, its waiting
+part and its files are real.
 """
 import importlib.util
 import os
@@ -18,9 +19,11 @@ SCRIPT = SCRIPTS / "start_after_run.py"
 STAND_IN = """#!/bin/bash
 read -r going count < "$PLAY/job"
 case "$1" in
-  print) [ "$going" = no ] || printf '\\tstate = running\\n\\tpid = 4711\\n'
+  print) [ ! -e "$PLAY/mute" ] || exit 113
+         [ "$going" = no ] || printf '\\tstate = running\\n\\tpid = 4711\\n'
          printf '\\truns = %s\\n' "$count" ;;
-  kickstart) [ "$going" = yes ] || echo "$2" >> "$PLAY/started" ;;
+  kickstart) [ "$going" = yes ] || [ -e "$PLAY/deaf" ] || {
+               echo "$2" >> "$PLAY/started"; echo "no $((count + 1))" > "$PLAY/job"; } ;;
 esac
 """
 
@@ -54,9 +57,9 @@ def started(job):
     return len((job / "started").read_text().splitlines()) if (job / "started").exists() else 0
 
 
-def log_has(job, text, times=1):
+def log_has(job, text, times=1, looks=400):
     log = job / "state/start-after-run/log"
-    for _ in range(200):
+    for _ in range(looks):
         if log.exists() and log.read_text().count(text) >= times:
             return True
         time.sleep(0.05)
@@ -65,7 +68,50 @@ def log_has(job, text, times=1):
 
 def test_an_idle_job_starts_now(job):
     assert ask().returncode == 0
+    assert log_has(job, "started com.x.job, run 11: refused")
     assert started(job) == 1
+
+
+def test_no_answer_from_launchd_is_not_an_idle_job(job):
+    # the finding of the second read: one failed print ended the wait with a dropped start
+    job_is(job, "yes", 11)
+    ask()
+    (job / "mute").touch()
+    time.sleep(0.3)
+    (job / "mute").unlink()
+    time.sleep(0.3)
+    assert started(job) == 0 and not log_has(job, "started com.x.job", looks=1)
+    job_is(job, "no", 11)
+    assert log_has(job, "started com.x.job, run 12: refused")
+    assert started(job) == 1
+
+
+def test_a_request_that_cannot_read_the_job_waits_for_an_answer(job):
+    job_is(job, "yes", 11)
+    (job / "mute").touch()
+    ask()
+    time.sleep(0.3)
+    (job / "mute").unlink()
+    time.sleep(0.3)
+    job_is(job, "no", 11)
+    assert log_has(job, "started com.x.job, run 12: refused")
+
+
+def test_a_job_installed_anew_during_the_wait_starts_once(job):
+    job_is(job, "yes", 11)
+    ask()
+    job_is(job, "no", 0)  # launchd counts from 0 again
+    assert log_has(job, "started com.x.job, run 1: refused")
+    time.sleep(0.3)
+    assert started(job) == 1
+
+
+@pytest.mark.parametrize("fault", ["mute", "deaf"])
+def test_a_job_that_never_starts_is_said_so(job, fault):
+    (job / fault).touch()
+    ask()
+    assert log_has(job, "could not start com.x.job, 60 looks without a new run: refused")
+    assert not log_has(job, "started com.x.job", looks=1)
 
 
 def test_a_start_that_meets_a_run_waits_for_its_end(job):
@@ -74,7 +120,7 @@ def test_a_start_that_meets_a_run_waits_for_its_end(job):
     time.sleep(0.5)
     assert started(job) == 0
     job_is(job, "no", 11)
-    assert log_has(job, "started com.x.job: refused")
+    assert log_has(job, "started com.x.job, run 12: refused")
     assert started(job) == 1
 
 

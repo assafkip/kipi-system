@@ -28,6 +28,9 @@ import sys
 import time
 from pathlib import Path
 
+LOOKS = 60  # looks in a row at a job that has no run going and gets none, before the wait gives up
+UNREAD = -1  # the request could not read which run it met
+
 
 def launchctl(*args):
     cmd = shlex.split(os.environ.get("KIPI_LAUNCHCTL", "launchctl"))
@@ -35,10 +38,10 @@ def launchctl(*args):
 
 
 def look(service):
-    """(is a run going, how many runs launchd has started so far)"""
+    """(is a run going, how many runs launchd has started so far), or None without an answer."""
     text = launchctl("print", service).stdout
     count = re.search(r"^\s*runs = (\d+)", text, re.M)
-    return bool(re.search(r"^\s*pid = \d+", text, re.M)), int(count[1]) if count else 0
+    return (bool(re.search(r"^\s*pid = \d+", text, re.M)), int(count[1])) if count else None
 
 
 def say(state, text):
@@ -47,28 +50,32 @@ def say(state, text):
         log.write(line + "\n")
 
 
-def start(service, state, label, why):
-    done = launchctl("kickstart", service)
-    say(state, f"started {label}: {why}" if done.returncode == 0
-        else f"could not start {label} (rc {done.returncode}): {why}")
-    return done.returncode
-
-
 def wait(service, state, label, why, met):
+    """Only the counter ends this. Two reviews of PR 1702 each found a way to lose a start, one
+    while the log said "started": kickstart's 0 proves nothing, a higher counter does."""
     with open(state / f"{label}.{met}", "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             say(state, f"a start of {label} waits for run {met} already: {why}")
             return 0
-        while (now := look(service)) == (True, met):
+        asked, stuck = False, 0
+        while stuck < LOOKS:
+            going, runs = look(service) or (None, None)
+            if runs is not None and (met == UNREAD or runs < met):  # lower: the job was installed anew
+                met = runs
+            if runs is not None and runs > met:
+                say(state, f"started {label}, run {runs}: {why}" if asked
+                    else f"run {runs} of {label} began after the request, nothing to start: {why}")
+                break
+            if not going:
+                asked = launchctl("kickstart", service).returncode == 0 or asked
+            stuck = 0 if going else stuck + 1
             time.sleep(float(os.environ.get("KIPI_START_POLL", "5")))
+        else:
+            say(state, f"could not start {label}, {LOOKS} looks without a new run: {why}")
         os.unlink(lock.name)
-        going, runs = now
-        if going or runs > met:
-            say(state, f"run {runs} of {label} began after the request, nothing to start: {why}")
-            return 0
-        return start(service, state, label, why)
+        return int(stuck >= LOOKS)
 
 
 def main():
@@ -90,16 +97,13 @@ def main():
     state.mkdir(parents=True, exist_ok=True)
     if a.met is not None:
         return wait(service, state, a.label, a.why, a.met)
-    going, met = look(service)
-    if not going:
-        rc = start(service, state, a.label, a.why)
-        print(f"  {a.label} started" if rc == 0 else f"  WARN: could not start {a.label}; its own clock takes it")
-        return rc
-    say(state, f"run {met} of {a.label} is going, the start waits for its end: {a.why}")
+    going, met = look(service) or (None, UNREAD)
+    say(state, f"asked for {a.label} at run {met}{', which is going' if going else ''}: {a.why}")
     subprocess.Popen([sys.executable, os.path.abspath(__file__), a.label, "--why", a.why, "--met", str(met)],
                      cwd="/", start_new_session=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print(f"  {a.label} is running; it starts again when that run has ended")
+    print(f"  {a.label} is running; it starts again when that run has ended" if going
+          else f"  {a.label} is asked to start; {state / 'log'} says when it did")
     return 0
 
 
