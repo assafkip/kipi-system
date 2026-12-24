@@ -548,6 +548,55 @@ run_bounded() {
   return "$rc"
 }
 
+# scratch-sweep-begin
+SCRATCH_BASE="${KIPI_REVIEW_SCRATCH_BASE:-$HOME/.config/kipi/review-scratch}"
+# A review's own tests can leave a mode-000 folder that rm cannot empty. Open it and
+# retry; cleanup never fails the review (ASK-7790 item 64). Folders only: a file in here
+# can be a hard link, and its mode would change outside this folder too.
+drop_scratch() {
+  command rm -rf -- "$1" 2>/dev/null || true
+  if [ -d "$1" ]; then
+    find "$1" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null || true
+    command rm -rf -- "$1" 2>/dev/null || true
+  fi
+  return 0
+}
+# Reap what a SIGKILLed run left: the EXIT trap does not fire on SIGKILL. The number in
+# .review-pid says whose folder it is, so a dead run's folder goes now and not after 12
+# hours, which was GBs (ASK-7790 item 64). A folder with no number keeps the 12 hours.
+# Before every exit below: it stood after the model run was set up, so a head whose verdict was
+# already on record, a capped PR and a light-lane change never reached it (PR 1664 review).
+scratch_owner_lives() {
+  kill -0 "$1" 2>/dev/null || return 1
+  # A killed run its parent has not collected still answers kill -0, and it writes nothing more.
+  case "$(ps -o stat= -p "$1" 2>/dev/null)" in *Z*) return 1 ;; esac
+  return 0
+}
+for _old in "$SCRATCH_BASE"/run.* "$SCRATCH_BASE"/ctx.*; do
+  [ -d "$_old" ] || continue
+  _scratch_pid=""
+  if [ -f "$_old/.review-pid" ]; then
+    _scratch_pid="$(cat "$_old/.review-pid" 2>/dev/null)" || _scratch_pid=""
+  fi
+  case "$_scratch_pid" in
+    ''|*[!0-9]*) ;;
+    *)
+      if scratch_owner_lives "$_scratch_pid"; then
+        if python3 "$SCRIPT_DIR/linear-claim.py" started-after "$_scratch_pid" "$_old/.review-pid" 2>/dev/null; then
+          drop_scratch "$_old"
+        fi
+      else
+        drop_scratch "$_old"
+      fi
+      continue
+      ;;
+  esac
+  if [ -n "$(find "$_old" -maxdepth 0 -mmin +720 2>/dev/null)" ]; then
+    drop_scratch "$_old"
+  fi
+done
+# scratch-sweep-end
+
 command -v gh >/dev/null 2>&1 || { echo "gh CLI required" >&2; exit 1; }
 # ONE read of the PR's state, and the head sha comes out of it (ASK-216).
 # Capturing it here -- before the reviewer is dispatched, in the same API read
@@ -1844,10 +1893,10 @@ fi
 # on purpose (CODEX_SANDBOX), so the script reads GitHub at review start and the
 # prompt points at these files. A failed fetch is the machine's failure, not a
 # review: exit 9, no status posted (absent is not approved).
-SCRATCH_BASE="${KIPI_REVIEW_SCRATCH_BASE:-$HOME/.config/kipi/review-scratch}"
 PR_CONTEXT_DIR="$(mkdir -p "$SCRATCH_BASE" && mktemp -d "$SCRATCH_BASE/ctx.XXXXXX")" || {
   echo "REFUSING: cannot create a PR context dir under $SCRATCH_BASE. No review ran; no verdict posted." >&2
   exit 4; }
+printf '%s\n' "$$" > "$PR_CONTEXT_DIR/.review-pid" 2>/dev/null || true
 # A delta round's pr.diff is the local `git diff <base> <head>`; both shas were
 # proven present and ordered above. The PR view is still fetched, so the PR's
 # title, body and state come from GitHub either way.
@@ -2563,7 +2612,6 @@ END FINDINGS"
 # script owns and deletes, any worktree the model cut from the review tree is
 # pruned with it, and the claude engine cannot run `git clone` at all.
 REVIEW_SCRATCH=""
-SCRATCH_BASE="${KIPI_REVIEW_SCRATCH_BASE:-$HOME/.config/kipi/review-scratch}"
 WT_BEFORE=""
 # Worktrees of the review repo as "<path> <sha> <detached>" lines.
 _wt_rows() {
@@ -2602,10 +2650,10 @@ review_scratch_cleanup() {
   own_p="$(cd "$own" 2>/dev/null && pwd -P)" || own_p="$own"
   base_p="$(cd "$SCRATCH_BASE" 2>/dev/null && pwd -P)" || base_p="$SCRATCH_BASE"
   case "$REVIEW_SCRATCH" in
-    "$SCRATCH_BASE"/run.*) command rm -rf -- "$REVIEW_SCRATCH" 2>/dev/null || true ;;
+    "$SCRATCH_BASE"/run.*) drop_scratch "$REVIEW_SCRATCH" ;;
   esac
   case "${PR_CONTEXT_DIR:-}" in
-    "$SCRATCH_BASE"/ctx.*) command rm -rf -- "$PR_CONTEXT_DIR" 2>/dev/null || true ;;
+    "$SCRATCH_BASE"/ctx.*) drop_scratch "$PR_CONTEXT_DIR" ;;
   esac
   REVIEW_SCRATCH=""
   # ONLY THIS RUN'S OWN DIR IS DELETED; everything else new is REPORTED.
@@ -2633,13 +2681,6 @@ review_scratch_cleanup() {
 # 2s, not 5: our own caller sends KILL 5s after its TERM, and a longer wait here meant the lock and
 # the scratch folder were never released (PR 1582 review).
 trap '[ -z "$RUN_PID" ] || { kill "$RUN_WATCH"; end_run "$RUN_PID" 2; } 2>/dev/null; end_strays; release_wt_lock; review_scratch_cleanup' EXIT
-
-# Reap scratch a SIGKILLed run left behind: the EXIT trap does not fire on
-# SIGKILL, and nothing else deletes under SCRATCH_BASE (PR #495 review).
-for _old in "$SCRATCH_BASE"/run.* "$SCRATCH_BASE"/ctx.*; do
-  [ -d "$_old" ] || continue
-  [ -n "$(find "$_old" -maxdepth 0 -mmin +720 2>/dev/null)" ] && command rm -rf -- "$_old"
-done
 
 # reap-merged-trees-begin
 # REVIEW TREES OF MERGED OR CLOSED PRs ARE REMOVED AT THE START OF EVERY RUN (ASK-3506).
@@ -2864,6 +2905,7 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
     REVIEW_SCRATCH="$(mkdir -p "$SCRATCH_BASE" && mktemp -d "$SCRATCH_BASE/run.XXXXXX")" || {
       echo "REFUSING: cannot create a review scratch dir under $SCRATCH_BASE (disk full?). No review ran; no verdict posted." >&2
       exit 4; }
+    printf '%s\n' "$$" > "$REVIEW_SCRATCH/.review-pid" 2>/dev/null || true
   fi
   export TMPDIR="$REVIEW_SCRATCH"
   # The claude engine is told by its own CLI to use a session scratchpad under /private/tmp and
@@ -3356,7 +3398,9 @@ REVIEWED_BY="$CODEX_MODEL"
 # The record path comes from the ONE resolver (repo-slug-lib.sh), passed in as
 # argv 16 rather than rebuilt in python -- a second place that knows the naming
 # rule is a second writer, which is the defect class this repo keeps finding.
-KIPI_USABLE_ROUND="$((PRIOR_ROUNDS + 1))" python3 - "$PR" "$ISSUE" "$VERDICT" "$REVIEW" "$(TS)" "$STATED_VERDICT" "$DERIVED_VERDICT" "$ROUND" "$HEAD_SHA" "$VERDICT_DIR" "$ENGINE" "$INVOKER" "$REVIEW_USABLE" "$REVIEWED_BY" "$DEGRADED" "$(verdict_record_write_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "${REVIEW_BASE:-}" <<'PY'
+# Whether this reviewer could run the code, asked once, for the record and the round's row (ASK-7844).
+SEAT_TOOLS="$(python3 "${SCRIPT_DIR:-.}/review-rounds.py" tools --by "$REVIEWED_BY" --review "$REVIEW" 2>/dev/null || true)"
+KIPI_SEAT_TOOLS="$SEAT_TOOLS" KIPI_USABLE_ROUND="$((PRIOR_ROUNDS + 1))" python3 - "$PR" "$ISSUE" "$VERDICT" "$REVIEW" "$(TS)" "$STATED_VERDICT" "$DERIVED_VERDICT" "$ROUND" "$HEAD_SHA" "$VERDICT_DIR" "$ENGINE" "$INVOKER" "$REVIEW_USABLE" "$REVIEWED_BY" "$DEGRADED" "$(verdict_record_write_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "${REVIEW_BASE:-}" <<'PY'
 import json, os, sys
 (pr, issue, verdict, review, ts, stated, derived, rnd, head_sha, verdict_dir,
  engine, invoker, usable, reviewed_by, degraded) = sys.argv[1:16]
@@ -3393,6 +3437,8 @@ if review_base:
 # make a first real review "round 3".
 if usable == "1" and os.environ.get("KIPI_USABLE_ROUND", "").isdigit():
     record["usable_round"] = int(os.environ["KIPI_USABLE_ROUND"])
+if os.environ.get("KIPI_SEAT_TOOLS") in ("0", "1"):
+    record["tools"] = os.environ["KIPI_SEAT_TOOLS"] == "1"
 if os.environ.get("KIPI_SEATS_FAILED", "").strip():
     record["seats_failed"] = os.environ["KIPI_SEATS_FAILED"].strip().splitlines()
 json.dump(record, open(out, "w"), indent=2)
@@ -3409,7 +3455,7 @@ PY
 [ "$REVIEW_USABLE" = 1 ] && python3 "$SCRIPT_DIR/review-rounds.py" consume --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" 2>/dev/null
 if [ "$REVIEW_USABLE" = 1 ] && [ -n "$WORK_BRANCH$WORK_ISSUE" ]; then
   python3 "$SCRIPT_DIR/review-rounds.py" record --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" \
-    --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --review "$REVIEW" \
+    --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --review "$REVIEW" --tools "${SEAT_TOOLS:-}" \
     || echo "  WARN: could not record this round against its work (issue $WORK_ISSUE, branch $WORK_BRANCH)" >&2
 fi
 
