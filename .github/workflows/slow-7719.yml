@@ -1,0 +1,32 @@
+name: Where two slow tests spend their time (ASK-7719, branch only, never merged)
+on:
+  push:
+    branches: [ask-7719-measure]
+    paths: [".measure/slowlines.py"]
+permissions:
+  contents: read
+jobs:
+  slow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [test-severity-floor.sh, test-worker-ready-cap.sh, test-worker-env-halt-bounds.sh]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: tool
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          path: repo
+          fetch-depth: 0
+      - run: git config --global user.name kipi-ci && git config --global user.email ci@kipi.invalid
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install pytest
+      - run: cd repo && python3 -u ../tool/.measure/slowlines.py q-system/.q-system/scripts/test/${{ matrix.test }}
+        env:
+          CI: true
