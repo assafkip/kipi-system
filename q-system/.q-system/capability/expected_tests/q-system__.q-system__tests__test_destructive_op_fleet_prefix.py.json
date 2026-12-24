@@ -1,0 +1,9 @@
+{
+ "path": "q-system/.q-system/tests/test_destructive_op_fleet_prefix.py",
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/hooks/destructive-op-deny.sh",
+  "q-system/.q-system/tests/conftest.py"
+ ]
+}

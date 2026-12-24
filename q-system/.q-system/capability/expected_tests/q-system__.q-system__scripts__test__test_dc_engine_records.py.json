@@ -1,4 +1,10 @@
 {
  "path": "q-system/.q-system/scripts/test/test_dc_engine_records.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/design-chain-gate.py",
+  "q-system/.q-system/scripts/design-engine-door.py",
+  "q-system/.q-system/scripts/design-engines.json",
+  "q-system/.q-system/scripts/design-standard-check.py"
+ ]
 }

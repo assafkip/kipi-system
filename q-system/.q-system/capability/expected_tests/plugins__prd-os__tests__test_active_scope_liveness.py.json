@@ -1,0 +1,16 @@
+{
+ "path": "plugins/prd-os/tests/test_active_scope_liveness.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/prd-os/scripts/concurrency.py",
+  "plugins/prd-os/scripts/config.py",
+  "plugins/prd-os/scripts/ledger_fragments.py",
+  "plugins/prd-os/scripts/prd_runner.py",
+  "plugins/prd-os/scripts/review_cap_grants.py",
+  "plugins/prd-os/scripts/review_discipline.py",
+  "plugins/prd-os/scripts/review_rounds.py",
+  "plugins/prd-os/scripts/runtime_receipt.py",
+  "plugins/prd-os/tests/conftest.py",
+  "pytest.ini"
+ ]
+}

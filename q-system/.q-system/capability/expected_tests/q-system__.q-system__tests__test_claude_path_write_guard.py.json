@@ -1,0 +1,10 @@
+{
+ "path": "q-system/.q-system/tests/test_claude_path_write_guard.py",
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/scripts/claude-path-write-guard.py",
+  "q-system/.q-system/scripts/hook_fail_closed.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
+}

@@ -3,7 +3,10 @@
  "runner": "pytest",
  "timeout_s": 180,
  "covers": [
+  "gates/rule-gate/rule_gate.py",
+  "pytest.ini",
   "q-system/.q-system/scripts/checkout-follow.py",
-  "gates/rule-gate/rule_gate.py"
+  "q-system/.q-system/scripts/pr-restack.py",
+  "q-system/.q-system/tests/conftest.py"
  ]
 }

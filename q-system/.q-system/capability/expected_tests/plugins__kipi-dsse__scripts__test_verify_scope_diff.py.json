@@ -1,4 +1,24 @@
 {
  "path": "plugins/kipi-dsse/scripts/test_verify_scope_diff.py",
- "runner": "pytest"
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-dsse/scripts/issue_runner.py",
+  "plugins/kipi-dsse/scripts/real_path_observer/sitecustomize.py",
+  "plugins/kipi-dsse/scripts/test_issue_runner_verifiable_green.py",
+  "plugins/prd-os/scripts/concurrency.py",
+  "plugins/prd-os/scripts/findings_writer.py",
+  "plugins/prd-os/scripts/findings_xref.py",
+  "plugins/prd-os/scripts/judgment_compiler.py",
+  "plugins/prd-os/scripts/ledger_fragments.py",
+  "plugins/prd-os/scripts/one_job.py",
+  "plugins/prd-os/scripts/prd_os_init.py",
+  "plugins/prd-os/scripts/prd_runner.py",
+  "plugins/prd-os/scripts/prd_split.py",
+  "plugins/prd-os/scripts/review_cap_grants.py",
+  "plugins/prd-os/scripts/review_discipline.py",
+  "plugins/prd-os/scripts/runtime_receipt.py",
+  "plugins/prd-os/templates/issue.md",
+  "plugins/prd-os/templates/prd.md",
+  "pytest.ini"
+ ]
 }

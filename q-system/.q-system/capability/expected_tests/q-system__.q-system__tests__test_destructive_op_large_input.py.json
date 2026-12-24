@@ -1,5 +1,10 @@
 {
  "path": "q-system/.q-system/tests/test_destructive_op_large_input.py",
  "runner": "pytest",
- "timeout_s": 300
+ "timeout_s": 300,
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/hooks/destructive-op-deny.sh",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

@@ -1,0 +1,26 @@
+{
+ "path": "q-system/.q-system/tests/separation/test_update_propagation.py",
+ "runner": "pytest",
+ "covers": [
+  "fleet-reach-audit.py",
+  "fleet-unblock.py",
+  "instance-registry.json",
+  "kipi-settings-merge.py",
+  "kipi-update-deletion-guard.py",
+  "kipi-update-gitignore-block.py",
+  "kipi-update-instance-ahead.py",
+  "kipi-update-preservation-overrides.json",
+  "kipi-update-preserve-scan.py",
+  "kipi-update-shipped-blobs.py",
+  "kipi-update-voiceloop-migrate.py",
+  "kipi-update-wip-check.py",
+  "kipi-update.sh",
+  "pytest.ini",
+  "q-system/.q-system/scripts/containment-targets.py",
+  "q-system/.q-system/scripts/fleet-replica-divergence.py",
+  "q-system/.q-system/scripts/propagation-leak-gate.py",
+  "q-system/.q-system/tests/conftest.py",
+  "settings-template.json",
+  "validate-separation.py"
+ ]
+}

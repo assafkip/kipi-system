@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/tests/test_every_test_is_selectable.py",
+ "runner": "pytest",
+ "always": "no complete file trace of it exists"
+}

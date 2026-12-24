@@ -1,5 +1,14 @@
 {
  "path": "q-system/.q-system/tests/test_reddit_read.py",
  "runner": "pytest",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "plugins/kipi-core/reddit_arctic/__init__.py",
+  "plugins/kipi-core/reddit_arctic/transport.py",
+  "pytest.ini",
+  "q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_reddit_read.py.json",
+  "q-system/.q-system/scripts/reddit_read.py",
+  "q-system/.q-system/tests/conftest.py",
+  "q-system/.q-system/tests/fixtures/old_reddit_thread_trimmed.html"
+ ]
 }

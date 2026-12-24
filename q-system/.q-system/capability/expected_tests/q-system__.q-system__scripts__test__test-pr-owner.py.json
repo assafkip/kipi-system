@@ -1,4 +1,27 @@
 {
  "path": "q-system/.q-system/scripts/test/test-pr-owner.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "instance-registry.json",
+  "kipi-dispatch.sh",
+  "q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-pr-owner.py.json",
+  "q-system/.q-system/job-checkouts.json",
+  "q-system/.q-system/scripts/alert-to-linear.py",
+  "q-system/.q-system/scripts/approved_waits.py",
+  "q-system/.q-system/scripts/cap-ladder.py",
+  "q-system/.q-system/scripts/com.kipi.pr-owner.plist",
+  "q-system/.q-system/scripts/exec_ticket_gate.py",
+  "q-system/.q-system/scripts/founder_route_gate.py",
+  "q-system/.q-system/scripts/hook_fail_closed.py",
+  "q-system/.q-system/scripts/linear-worker.sh",
+  "q-system/.q-system/scripts/merge-bypass-gate.py",
+  "q-system/.q-system/scripts/merge-survival.py",
+  "q-system/.q-system/scripts/pr-owner.py",
+  "q-system/.q-system/scripts/pr-verdict-lib.sh",
+  "q-system/.q-system/scripts/repo-slug-lib.sh",
+  "q-system/.q-system/scripts/reviewer-floor.sh",
+  "q-system/.q-system/scripts/slack-notify.sh",
+  "q-system/.q-system/terminal-states.json",
+  "q-system/.q-system/ticket-producers.json"
+ ]
 }

@@ -3,11 +3,19 @@
  "runner": "bash",
  "timeout_s": 300,
  "covers": [
-  "q-system/.q-system/scripts/pr-review-agent.sh",
-  "q-system/.q-system/scripts/fleet-run.sh",
-  "q-system/.q-system/scripts/bedrock_review.py",
+  "q-system/.q-system/kimi-tools-test.json",
   "q-system/.q-system/model-routing.json",
+  "q-system/.q-system/scripts/bedrock_review.py",
+  "q-system/.q-system/scripts/env-failure-lib.sh",
+  "q-system/.q-system/scripts/fleet-run.sh",
+  "q-system/.q-system/scripts/model_route.py",
+  "q-system/.q-system/scripts/pr-review-agent.sh",
+  "q-system/.q-system/scripts/pr-verdict-lib.sh",
+  "q-system/.q-system/scripts/repo-slug-lib.sh",
+  "q-system/.q-system/scripts/review-lean-lib.sh",
   "q-system/.q-system/scripts/review-risk-lib.sh",
-  "q-system/.q-system/scripts/review-tier.py"
+  "q-system/.q-system/scripts/review-rounds.py",
+  "q-system/.q-system/scripts/review-tier.py",
+  "q-system/.q-system/scripts/reviewer-token-lib.sh"
  ]
 }

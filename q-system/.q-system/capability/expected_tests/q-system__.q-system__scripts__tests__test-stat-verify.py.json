@@ -1,4 +1,7 @@
 {
  "path": "q-system/.q-system/scripts/tests/test-stat-verify.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/stat-verify.py"
+ ]
 }

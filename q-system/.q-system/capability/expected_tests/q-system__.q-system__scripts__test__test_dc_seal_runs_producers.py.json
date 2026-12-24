@@ -1,4 +1,9 @@
 {
  "path": "q-system/.q-system/scripts/test/test_dc_seal_runs_producers.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/design-chain-gate.py",
+  "q-system/.q-system/scripts/design-standard-check.py",
+  "q-system/.q-system/scripts/test/stub_producers/*.py"
+ ]
 }

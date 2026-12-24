@@ -1,5 +1,12 @@
 {
  "path": "q-system/.q-system/tests/test_gates_workflow.py",
  "runner": "python3",
- "timeout_s": 60
+ "timeout_s": 60,
+ "covers": [
+  ".github/workflows/gates.yml",
+  "pytest.ini",
+  "q-system/.q-system/scripts/fleet-health-daily.py",
+  "q-system/.q-system/scripts/gates-red-filer.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

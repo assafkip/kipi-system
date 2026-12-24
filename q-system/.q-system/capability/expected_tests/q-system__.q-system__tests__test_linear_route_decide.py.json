@@ -1,4 +1,13 @@
 {
  "path": "q-system/.q-system/tests/test_linear_route_decide.py",
- "runner": "pytest"
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-core/voiceloop/model_gate.py",
+  "plugins/kipi-core/voiceloop/prompt_render.py",
+  "plugins/kipi-core/voiceloop/usage_ledger.py",
+  "pytest.ini",
+  "q-system/.q-system/model-routing.json",
+  "q-system/.q-system/scripts/linear-route-decide.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

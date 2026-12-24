@@ -1,0 +1,9 @@
+{
+ "path": "q-system/.q-system/tests/test_pytest_folders_go.py",
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/tests/conftest.py",
+  "q-system/.q-system/verify.sh"
+ ]
+}

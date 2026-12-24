@@ -1,4 +1,7 @@
 {
  "path": "q-system/.q-system/scripts/test/test_dc_reader_gate_serves_itself.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/design-reader-gate.py"
+ ]
 }

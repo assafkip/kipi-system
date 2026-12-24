@@ -1,0 +1,14 @@
+{
+ "path": "q-system/.q-system/tests/test_live_state_guards.py",
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/scripts/alert-to-linear.py",
+  "q-system/.q-system/scripts/board_rows.py",
+  "q-system/.q-system/scripts/consulting_board.py",
+  "q-system/.q-system/scripts/morning-brief.py",
+  "q-system/.q-system/scripts/notion_board.py",
+  "q-system/.q-system/scripts/voice-stop-gate.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
+}

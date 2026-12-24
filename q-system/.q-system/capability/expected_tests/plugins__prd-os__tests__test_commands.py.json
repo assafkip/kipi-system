@@ -1,0 +1,11 @@
+{
+ "path": "plugins/prd-os/tests/test_commands.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/prd-os/commands/*.md",
+  "plugins/prd-os/templates/prd.md",
+  "plugins/prd-os/templates/review-rubric.md",
+  "plugins/prd-os/tests/conftest.py",
+  "pytest.ini"
+ ]
+}

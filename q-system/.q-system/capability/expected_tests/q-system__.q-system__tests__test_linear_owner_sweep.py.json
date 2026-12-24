@@ -1,5 +1,14 @@
 {
  "path": "q-system/.q-system/tests/test_linear_owner_sweep.py",
  "runner": "pytest",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "instance-registry.json",
+  "pytest.ini",
+  "q-system/.q-system/job-checkouts.json",
+  "q-system/.q-system/scripts/com.kipi.linear-owner-sweep.plist",
+  "q-system/.q-system/scripts/linear-owner-sweep.py",
+  "q-system/.q-system/scripts/linear-route.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

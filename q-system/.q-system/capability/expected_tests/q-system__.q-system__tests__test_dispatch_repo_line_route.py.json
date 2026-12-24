@@ -1,0 +1,10 @@
+{
+ "path": "q-system/.q-system/tests/test_dispatch_repo_line_route.py",
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/scripts/linear-worker.sh",
+  "q-system/.q-system/scripts/wait-has-consumer.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
+}

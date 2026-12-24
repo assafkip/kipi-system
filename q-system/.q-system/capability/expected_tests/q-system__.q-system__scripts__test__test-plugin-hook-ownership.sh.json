@@ -1,4 +1,11 @@
 {
  "path": "q-system/.q-system/scripts/test/test-plugin-hook-ownership.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "plugins/kipi-core/hooks/hooks.json",
+  "plugins/kipi-design/hooks/hooks.json",
+  "plugins/kipi-dsse/hooks/hooks.json",
+  "plugins/prd-os/hooks/hooks.json",
+  "settings-template.json"
+ ]
 }

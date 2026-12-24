@@ -1,5 +1,11 @@
 {
  "path": "q-system/.q-system/tests/test_token_guard_cache_race.py",
  "runner": "python3",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/scripts/fable-escalate.py",
+  "q-system/.q-system/tests/conftest.py",
+  "q-system/.q-system/token-guard.py"
+ ]
 }

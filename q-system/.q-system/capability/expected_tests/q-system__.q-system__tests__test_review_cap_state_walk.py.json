@@ -1,0 +1,23 @@
+{
+ "path": "q-system/.q-system/tests/test_review_cap_state_walk.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-dsse/commands/issue-review.md",
+  "plugins/kipi-dsse/scripts/issue_findings.py",
+  "plugins/kipi-dsse/scripts/issue_runner.py",
+  "plugins/kipi-dsse/scripts/test_issue_runner_verifiable_green.py",
+  "plugins/kipi-dsse/scripts/test_review_rounds_in_code.py",
+  "plugins/kipi-dsse/scripts/test_size_class_depth.py",
+  "plugins/prd-os/commands/prd-review.md",
+  "plugins/prd-os/scripts/findings_writer.py",
+  "plugins/prd-os/scripts/prd_os_init.py",
+  "plugins/prd-os/scripts/prd_runner.py",
+  "plugins/prd-os/scripts/prd_split.py",
+  "plugins/prd-os/scripts/review_cap_grants.py",
+  "plugins/prd-os/templates/issue.md",
+  "plugins/prd-os/templates/prd.md",
+  "pytest.ini",
+  "q-system/.q-system/scripts/review-cap-decide.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
+}

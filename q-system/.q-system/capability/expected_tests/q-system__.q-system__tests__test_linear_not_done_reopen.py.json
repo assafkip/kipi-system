@@ -1,5 +1,12 @@
 {
  "path": "q-system/.q-system/tests/test_linear_not_done_reopen.py",
  "runner": "pytest",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/job-checkouts.json",
+  "q-system/.q-system/scripts/com.kipi.linear-not-done-reopen.plist",
+  "q-system/.q-system/scripts/linear-not-done-reopen.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

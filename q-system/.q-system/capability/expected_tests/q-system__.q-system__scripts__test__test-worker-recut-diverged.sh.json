@@ -1,5 +1,11 @@
 {
  "path": "q-system/.q-system/scripts/test/test-worker-recut-diverged.sh",
  "runner": "bash",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "q-system/.q-system/scripts/disk_janitor.py",
+  "q-system/.q-system/scripts/lean-tree.sh",
+  "q-system/.q-system/scripts/linear-worker.sh",
+  "q-system/.q-system/scripts/worktree-reaper.py"
+ ]
 }

@@ -1,0 +1,21 @@
+{
+ "path": "plugins/kipi-dsse/scripts/test_hooks.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-dsse/hooks/*.py",
+  "plugins/kipi-dsse/scripts/check_budget.py",
+  "plugins/kipi-dsse/scripts/concurrency.py",
+  "plugins/kipi-dsse/scripts/issue_findings.py",
+  "plugins/kipi-dsse/scripts/issue_runner.py",
+  "plugins/kipi-dsse/scripts/ledger_fragments.py",
+  "plugins/kipi-dsse/scripts/real_path_observer/sitecustomize.py",
+  "plugins/kipi-dsse/scripts/review_cap_grants.py",
+  "plugins/kipi-dsse/scripts/review_discipline.py",
+  "plugins/kipi-dsse/scripts/runtime_receipt.py",
+  "plugins/kipi-dsse/scripts/work_item_age.py",
+  "plugins/prd-os/scripts/config.py",
+  "plugins/prd-os/scripts/findings_writer.py",
+  "plugins/prd-os/scripts/review_rounds.py",
+  "pytest.ini"
+ ]
+}

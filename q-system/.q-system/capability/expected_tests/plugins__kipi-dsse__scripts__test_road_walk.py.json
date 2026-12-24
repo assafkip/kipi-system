@@ -2,6 +2,8 @@
  "path": "plugins/kipi-dsse/scripts/test_road_walk.py",
  "runner": "pytest",
  "covers": [
-  "plugins/kipi-dsse/scripts/road_walk.py"
+  "plugins/kipi-dsse/scripts/road_walk.py",
+  "pytest.ini",
+  "q-system/.q-system/scripts/disk_janitor.py"
  ]
 }

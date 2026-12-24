@@ -1,4 +1,10 @@
 {
  "path": "q-system/.q-system/tests/test_fleet_load_allowlist.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  ".claude-plugin/marketplace.json",
+  "plugins/kipi-core/.mcp.json",
+  "plugins/kipi-notebooklm/.mcp.json",
+  "q-system/.q-system/fleet-load-allowlist.json"
+ ]
 }

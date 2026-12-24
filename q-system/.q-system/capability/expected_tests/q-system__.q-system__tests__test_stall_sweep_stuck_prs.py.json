@@ -1,0 +1,12 @@
+{
+ "path": "q-system/.q-system/tests/test_stall_sweep_stuck_prs.py",
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/scripts/ci-redrive.py",
+  "q-system/.q-system/scripts/pr-owner.py",
+  "q-system/.q-system/scripts/stall-sweep.py",
+  "q-system/.q-system/tests/conftest.py",
+  "q-system/.q-system/tests/fixtures/stall-sweep-prs/*.json"
+ ]
+}

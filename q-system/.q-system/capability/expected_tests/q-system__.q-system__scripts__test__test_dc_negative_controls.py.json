@@ -1,4 +1,13 @@
 {
  "path": "q-system/.q-system/scripts/test/test_dc_negative_controls.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/design-chain-gate.py",
+  "q-system/.q-system/scripts/design-exemplar-capture.py",
+  "q-system/.q-system/scripts/design-gap-check.py",
+  "q-system/.q-system/scripts/design-ink-coverage.py",
+  "q-system/.q-system/scripts/design-standard-check.py",
+  "q-system/.q-system/scripts/test/dc_fixtures.py",
+  "q-system/.q-system/scripts/test/fixtures/design-chain/*.json"
+ ]
 }

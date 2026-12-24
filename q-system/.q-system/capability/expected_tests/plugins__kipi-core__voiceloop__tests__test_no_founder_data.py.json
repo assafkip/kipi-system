@@ -1,0 +1,11 @@
+{
+ "path": "plugins/kipi-core/voiceloop/tests/test_no_founder_data.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-core/voiceloop/*.py",
+  "plugins/kipi-core/voiceloop/requirements-authorship.txt",
+  "plugins/kipi-core/voiceloop/tests/*.py",
+  "plugins/kipi-core/voiceloop/tests/fixtures/*.json",
+  "pytest.ini"
+ ]
+}

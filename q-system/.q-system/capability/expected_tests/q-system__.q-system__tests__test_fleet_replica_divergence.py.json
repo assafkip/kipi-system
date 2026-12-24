@@ -1,4 +1,11 @@
 {
  "path": "q-system/.q-system/tests/test_fleet_replica_divergence.py",
- "runner": "pytest"
+ "runner": "pytest",
+ "covers": [
+  "instance-registry.json",
+  "kipi-update.sh",
+  "pytest.ini",
+  "q-system/.q-system/scripts/fleet-replica-divergence.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

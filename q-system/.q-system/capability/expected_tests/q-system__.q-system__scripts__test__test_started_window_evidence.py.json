@@ -1,4 +1,7 @@
 {
  "path": "q-system/.q-system/scripts/test/test_started_window_evidence.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/linear-sync.py"
+ ]
 }

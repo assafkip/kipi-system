@@ -1,5 +1,11 @@
 {
  "path": "q-system/.q-system/tests/test_disk_janitor_session_scratch.py",
  "runner": "python3",
- "timeout_s": 300
+ "timeout_s": 300,
+ "covers": [
+  "q-system/.q-system/scripts/disk_janitor.py",
+  "q-system/.q-system/scripts/worktree-disk-floor.py",
+  "q-system/.q-system/tests/test_disk_janitor_reclaim.py",
+  "q-system/.q-system/worktree-reaper.json"
+ ]
 }

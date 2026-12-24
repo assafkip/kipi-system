@@ -1,4 +1,36 @@
 {
  "path": "plugins/kipi-dsse/scripts/test_run_receipt.py",
- "runner": "pytest"
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-dsse/scripts/check_budget.py",
+  "plugins/kipi-dsse/scripts/concurrency.py",
+  "plugins/kipi-dsse/scripts/fixtures/worker-tickets-2026-12-22.json",
+  "plugins/kipi-dsse/scripts/issue_findings.py",
+  "plugins/kipi-dsse/scripts/issue_runner.py",
+  "plugins/kipi-dsse/scripts/ledger_fragments.py",
+  "plugins/kipi-dsse/scripts/real_path_observer/sitecustomize.py",
+  "plugins/kipi-dsse/scripts/review_cap_grants.py",
+  "plugins/kipi-dsse/scripts/runtime_receipt.py",
+  "plugins/kipi-dsse/scripts/test_issue_runner_verifiable_green.py",
+  "plugins/kipi-dsse/scripts/test_worker_ticket_road.py",
+  "plugins/kipi-dsse/scripts/work_item_age.py",
+  "plugins/prd-os/scripts/concurrency.py",
+  "plugins/prd-os/scripts/config.py",
+  "plugins/prd-os/scripts/findings_writer.py",
+  "plugins/prd-os/scripts/findings_xref.py",
+  "plugins/prd-os/scripts/judgment_compiler.py",
+  "plugins/prd-os/scripts/ledger_fragments.py",
+  "plugins/prd-os/scripts/one_job.py",
+  "plugins/prd-os/scripts/prd_os_init.py",
+  "plugins/prd-os/scripts/prd_runner.py",
+  "plugins/prd-os/scripts/prd_split.py",
+  "plugins/prd-os/scripts/review_cap_grants.py",
+  "plugins/prd-os/scripts/review_discipline.py",
+  "plugins/prd-os/scripts/review_rounds.py",
+  "plugins/prd-os/scripts/runtime_receipt.py",
+  "plugins/prd-os/templates/issue.md",
+  "plugins/prd-os/templates/prd.md",
+  "pytest.ini",
+  "q-system/.q-system/scripts/receipts-ledger-check.py"
+ ]
 }

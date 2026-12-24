@@ -1,5 +1,9 @@
 {
  "path": "q-system/.q-system/scripts/test/test-verify-throttle.sh",
  "runner": "bash",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "q-system/.q-system/scripts/verify-throttle.sh",
+  "q-system/.q-system/verify.sh"
+ ]
 }

@@ -1,4 +1,15 @@
 {
  "path": "q-system/.q-system/scripts/test/test-kipi-update-safety.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "kipi-settings-merge.py",
+  "kipi-update-deletion-guard.py",
+  "kipi-update-preserve-scan.py",
+  "kipi-update.sh",
+  "q-system/.q-system/scripts/containment-targets.py",
+  "q-system/.q-system/scripts/fleet-replica-divergence.py",
+  "q-system/.q-system/scripts/propagation-leak-gate.py",
+  "settings-template.json",
+  "validate-separation.py"
+ ]
 }

@@ -3,8 +3,20 @@
  "runner": "python3",
  "timeout_s": 240,
  "covers": [
-  "plugins/prd-os/scripts/**/*.py",
+  "kipi",
+  "plugins/kipi-core/voiceloop/claude_accounts.py",
   "plugins/prd-os/commands/*.md",
-  "kipi"
+  "plugins/prd-os/scripts/**/*.py",
+  "plugins/prd-os/scripts/findings_writer.py",
+  "plugins/prd-os/scripts/findings_xref.py",
+  "plugins/prd-os/scripts/judgment_compiler.py",
+  "plugins/prd-os/scripts/one_job.py",
+  "plugins/prd-os/scripts/prd_os_init.py",
+  "plugins/prd-os/scripts/prd_runner.py",
+  "plugins/prd-os/scripts/prd_split.py",
+  "plugins/prd-os/templates/prd.md",
+  "plugins/prd-os/tests/conftest.py",
+  "pytest.ini",
+  "q-system/.q-system/scripts/claude_failover.py"
  ]
 }

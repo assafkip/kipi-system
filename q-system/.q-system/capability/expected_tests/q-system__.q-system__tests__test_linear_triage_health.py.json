@@ -1,0 +1,13 @@
+{
+ "path": "q-system/.q-system/tests/test_linear_triage_health.py",
+ "runner": "pytest",
+ "covers": [
+  "instance-registry.json",
+  "pytest.ini",
+  "q-system/.q-system/scripts/linear-claim.py",
+  "q-system/.q-system/scripts/linear-sync.py",
+  "q-system/.q-system/scripts/linear-triage-health.py",
+  "q-system/.q-system/tests/conftest.py",
+  "q-system/.q-system/ticket-producers.json"
+ ]
+}

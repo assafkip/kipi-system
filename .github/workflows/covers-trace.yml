@@ -1,0 +1,95 @@
+name: Covers trace
+
+# The proof that every `covers` is true (ASK-7719). `covers` takes a test off the set that
+# runs on every change, so a wrong one is a test that stops running where it matters. Every
+# night each scanning test runs under strace, and a file it opened that no rule of the picker
+# ties to it is red by name. report-red below files it the way the nightly files its reds.
+on:
+  schedule:
+    - cron: "0 11 * * *"   # 3 AM Pacific, away from the nightly
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/covers-trace.yml"
+      - "q-system/.q-system/scripts/covers-trace.py"
+
+permissions:
+  contents: read
+
+jobs:
+  trace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - run: git config --global user.name kipi-ci && git config --global user.email ci@kipi.invalid
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install pytest git-filter-repo lefthook==2.1.6 playwright pillow && python -m playwright install --with-deps chromium
+      - run: pip install -e "plugins/kipi-core/kipi-mcp[dev]" uv
+      - name: strace, unpacked beside the job
+        run: |
+          mkdir -p "$RUNNER_TEMP/st" && cd "$RUNNER_TEMP/st" && apt-get download strace libunwind8
+          for d in *.deb; do dpkg -x "$d" .; done
+          printf '#!/bin/sh\nLD_LIBRARY_PATH=%s exec %s "$@"\n' "$PWD/usr/lib/x86_64-linux-gnu" "$PWD/usr/bin/strace" > strace.sh
+          chmod +x strace.sh && ./strace.sh -V | head -1
+          echo "STRACE=$PWD/strace.sh" >> "$GITHUB_ENV"
+      - run: python3 q-system/.q-system/scripts/covers-trace.py trace ${{ matrix.shard }} 6 "$RUNNER_TEMP/reads-${{ matrix.shard }}.json" --all
+        env:
+          CI: true
+          DC_REQUIRE_REAL_PRODUCERS: "1"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: reads-${{ matrix.shard }}
+          path: ${{ runner.temp }}/reads-${{ matrix.shard }}.json
+
+  gates:   # the job name gates-red-filer.py reads
+    needs: trace
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: reads-*
+          path: ${{ runner.temp }}/reads
+          merge-multiple: true
+      - name: Every covers names what its test opens
+        run: python3 q-system/.q-system/scripts/covers-trace.py check "$RUNNER_TEMP"/reads/*.json
+
+  report-red:   # files a red as one issue, and closes it on the next green
+    needs: gates
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: File or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 q-system/.q-system/scripts/gates-red-filer.py --repo-root . --workflow covers-trace.yml \
+            --repo "$GH_REPO" --run-id "$RUN_ID" --run-url "$RUN_URL"

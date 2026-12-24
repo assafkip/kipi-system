@@ -1,0 +1,13 @@
+{
+ "path": "plugins/kipi-core/voiceloop/tests/test_selector_form_match.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-core/voiceloop/assemble.py",
+  "plugins/kipi-core/voiceloop/channel_registry.py",
+  "plugins/kipi-core/voiceloop/corpus.py",
+  "plugins/kipi-core/voiceloop/fingerprint.py",
+  "plugins/kipi-core/voiceloop/selector.py",
+  "plugins/kipi-core/voiceloop/validate.py",
+  "pytest.ini"
+ ]
+}

@@ -1,0 +1,27 @@
+{
+ "path": "q-system/.q-system/tests/test_exec_ticket_gate.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/prd-os/scripts/prd_runner.py",
+  "pytest.ini",
+  "q-system/.q-system/scripts/alert-to-linear.py",
+  "q-system/.q-system/scripts/cap-ladder.py",
+  "q-system/.q-system/scripts/client-name-guard.py",
+  "q-system/.q-system/scripts/client-name-pretool.py",
+  "q-system/.q-system/scripts/exec-ticket-sweep.py",
+  "q-system/.q-system/scripts/exec_ticket_gate.py",
+  "q-system/.q-system/scripts/fleet-health-daily.py",
+  "q-system/.q-system/scripts/fleet_door.py",
+  "q-system/.q-system/scripts/lean_call.py",
+  "q-system/.q-system/scripts/linear-dor-drafter.py",
+  "q-system/.q-system/scripts/linear-job-migration.py",
+  "q-system/.q-system/scripts/linear-not-done-reopen.py",
+  "q-system/.q-system/scripts/linear-sync.py",
+  "q-system/.q-system/scripts/linear_connector.py",
+  "q-system/.q-system/scripts/spillover-promote.py",
+  "q-system/.q-system/scripts/stall-sweep.py",
+  "q-system/.q-system/tests/conftest.py",
+  "q-system/.q-system/tests/fixtures/exec_ticket/*.json",
+  "q-system/.q-system/ticket-producers.json"
+ ]
+}

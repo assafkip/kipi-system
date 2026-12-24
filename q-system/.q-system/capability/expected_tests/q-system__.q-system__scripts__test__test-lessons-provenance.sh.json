@@ -1,4 +1,17 @@
 {
  "path": "q-system/.q-system/scripts/test/test-lessons-provenance.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "lesson-candidates/.processed.json",
+  "q-system/.q-system/capability/declared_inert/*.json",
+  "q-system/.q-system/capability/expected_tests/*.json",
+  "q-system/.q-system/capability/manifest.json",
+  "q-system/.q-system/capability/scope_exempt/*.json",
+  "q-system/.q-system/capability/skeleton_only/*.json",
+  "q-system/.q-system/capability/uncovered_known/*.json",
+  "q-system/.q-system/scripts/lessons-distill.py",
+  "q-system/.q-system/scripts/lessons-validator.py",
+  "q-system/.q-system/scripts/lessons_scrub.py",
+  "q-system/lessons/*.md"
+ ]
 }

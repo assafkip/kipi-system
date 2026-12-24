@@ -2,8 +2,11 @@
  "path": "q-system/.q-system/tests/test_verify_skill_home.py",
  "runner": "pytest",
  "covers": [
+  ".claude/rules/folder-structure.md",
   ".claude/skills/**",
+  ".claude/skills/verify/SKILL.md",
   "kipi-migrate.py",
-  ".claude/rules/folder-structure.md"
+  "pytest.ini",
+  "q-system/.q-system/tests/conftest.py"
  ]
 }

@@ -366,6 +366,23 @@ def test_a_double_star_glob_matches_at_every_position(cs):
     case_double_star_matches_at_every_position(cs)
 
 
+def case_the_test_that_covers_a_caller_runs(cs):
+    # `covers` names the script. The script begins to use lib/new_part.py, and until the next
+    # trace no declaration names that file. A change to it still reaches the test.
+    declared = dict(DECLARED, **{PLIST_SCANNER: SCANNER_TEXT})
+    code = dict(CODE, **{"x/covered.sh": "python3 lib/new_part.py\n", "lib/new_part.py": "x = 1\n"})
+    covers = {PLIST_SCANNER: ["x/covered.sh"]}
+    v = cs.plan([("lib/new_part.py", 1)], declared, code, covers=covers)
+    assert PLIST_SCANNER in v["selected_tests"], v["selected_tests"]
+    code["x/covered.sh"] = "# python3 lib/new_part.py\n"
+    v = cs.plan([("lib/new_part.py", 1)], declared, code, covers=covers)
+    assert PLIST_SCANNER not in v["selected_tests"], "a comment is not a use"
+
+
+def test_the_test_that_covers_a_caller_runs(cs):
+    case_the_test_that_covers_a_caller_runs(cs)
+
+
 def case_covers_is_read_even_when_the_changed_file_is_itself_a_test(cs):
     # claude review of PR #385, minor 2. The per-path loop `continue`d as soon as
     # the changed path was itself a declared test (it selects itself, correctly),
@@ -606,7 +623,8 @@ CS_MUTANTS = [
     ("the machinery escalator", "        if why:\n            escalators.append(why)", "        if False:\n            escalators.append(why)", case_escalator_beats_line_count),
     ("imports scoped to app code", 'if line.startswith("+++") or is_test_path(current) or not own(current):', 'if line.startswith("+++"):', case_import_scoping),
     ("a comment is not an edge", 'if not l.lstrip().startswith("#"))', "if True)", case_comment_is_not_a_caller),
-    ("the callers' tests run", "        for dep in dependents(path, live):", "        for dep in []:", None),
+    ("the callers' tests run", "    deps = dependents(path, index)", "    deps = []", None),
+    ("a covered caller's test runs", "if any(covers_matches(g, d) for g in globs for d in deps)", "if False", case_the_test_that_covers_a_caller_runs),
     ("a fixture is matched before it is skipped", "            if is_test_path(path):\n                direct |=", "            if False:\n                direct |=", case_fixture_reaches_its_owner),
     ("every scanner always runs", "    always = {t for t in scanners if t not in declared_covers}", "    always = set()", case_every_scanner_always_runs),
     ("recursive grep is a tree walk", r'    r"|\bgrep\s+(?:-\w+\s+)*-[A-Za-z]*r"' + "\n", "", case_recursive_grep_is_a_tree_walk),

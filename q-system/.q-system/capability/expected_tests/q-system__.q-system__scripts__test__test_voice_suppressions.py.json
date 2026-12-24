@@ -1,4 +1,19 @@
 {
  "path": "q-system/.q-system/scripts/test/test_voice_suppressions.py",
- "runner": "pytest"
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/scripts/*.json",
+  "q-system/.q-system/scripts/*.plist",
+  "q-system/.q-system/scripts/*.py",
+  "q-system/.q-system/scripts/*.sh",
+  "q-system/.q-system/scripts/fixtures/agent_briefs_control_1111.json",
+  "q-system/.q-system/scripts/fixtures/run_tokens/*.ndjson",
+  "q-system/.q-system/scripts/fixtures/startup_census/*.ndjson",
+  "q-system/.q-system/scripts/ghbin/gh",
+  "q-system/.q-system/scripts/review-replay/run.sh",
+  "q-system/.q-system/scripts/review-replay/score.py",
+  "q-system/.q-system/scripts/tests/test-stat-verify.py",
+  "q-system/.q-system/scripts/tripwire-terms.txt"
+ ]
 }

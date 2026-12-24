@@ -1,5 +1,14 @@
 {
  "path": "q-system/.q-system/tests/test_fable_escalation.py",
  "runner": "python3",
- "timeout_s": 180
+ "timeout_s": 180,
+ "git_reason": "reads the time of the last commit, never a file's content",
+ "covers": [
+  ".claude/rules/fable-escalation.md",
+  ".claude/settings.json",
+  "pytest.ini",
+  "q-system/.q-system/scripts/fable-escalate.py",
+  "q-system/.q-system/tests/conftest.py",
+  "q-system/.q-system/token-guard.py"
+ ]
 }

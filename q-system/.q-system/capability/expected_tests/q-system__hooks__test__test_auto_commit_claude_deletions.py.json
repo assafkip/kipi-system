@@ -1,4 +1,9 @@
 {
  "path": "q-system/hooks/test/test_auto_commit_claude_deletions.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/linear-issue-ref-check.py",
+  "q-system/.q-system/scripts/notes-publish.py",
+  "q-system/hooks/auto-commit.py"
+ ]
 }

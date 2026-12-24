@@ -1,0 +1,16 @@
+{
+ "path": "q-system/.q-system/tests/test_review_cap_bypass.py",
+ "runner": "pytest",
+ "covers": [
+  ".claude/settings.json",
+  "pytest.ini",
+  "q-system/.q-system/scripts/cap-ladder.py",
+  "q-system/.q-system/scripts/linear-worker.sh",
+  "q-system/.q-system/scripts/pr-review-agent.sh",
+  "q-system/.q-system/scripts/review-cap-decide.py",
+  "q-system/.q-system/scripts/review-cap-ledger-guard.py",
+  "q-system/.q-system/scripts/review-rounds.py",
+  "q-system/.q-system/tests/conftest.py",
+  "settings-template.json"
+ ]
+}

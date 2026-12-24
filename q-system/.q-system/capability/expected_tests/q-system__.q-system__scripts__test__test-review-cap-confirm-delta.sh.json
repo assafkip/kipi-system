@@ -1,5 +1,19 @@
 {
  "path": "q-system/.q-system/scripts/test/test-review-cap-confirm-delta.sh",
  "runner": "bash",
- "timeout_s": 180
+ "timeout_s": 180,
+ "covers": [
+  "q-system/.q-system/scripts/capability_manifest.py",
+  "q-system/.q-system/scripts/change-size.py",
+  "q-system/.q-system/scripts/ci_red.py",
+  "q-system/.q-system/scripts/env-failure-lib.sh",
+  "q-system/.q-system/scripts/fleet-run.sh",
+  "q-system/.q-system/scripts/pr-review-agent.sh",
+  "q-system/.q-system/scripts/pr-verdict-lib.sh",
+  "q-system/.q-system/scripts/repo-slug-lib.sh",
+  "q-system/.q-system/scripts/review-lean-lib.sh",
+  "q-system/.q-system/scripts/review-rounds.py",
+  "q-system/.q-system/scripts/review-tier.py",
+  "q-system/.q-system/scripts/reviewer-token-lib.sh"
+ ]
 }

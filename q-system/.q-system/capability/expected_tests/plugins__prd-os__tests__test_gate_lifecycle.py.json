@@ -1,0 +1,11 @@
+{
+ "path": "plugins/prd-os/tests/test_gate_lifecycle.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-dsse/scripts/issue_runner.py",
+  "plugins/prd-os/scripts/migrate_gate_lifecycle.py",
+  "plugins/prd-os/scripts/prd_runner.py",
+  "plugins/prd-os/tests/conftest.py",
+  "pytest.ini"
+ ]
+}

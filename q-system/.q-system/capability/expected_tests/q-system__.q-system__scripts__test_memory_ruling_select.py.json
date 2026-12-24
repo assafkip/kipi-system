@@ -1,4 +1,7 @@
 {
  "path": "q-system/.q-system/scripts/test_memory_ruling_select.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/memory_ruling_select.py"
+ ]
 }

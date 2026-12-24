@@ -1,4 +1,5 @@
 {
  "path": "q-system/.q-system/scripts/test/test-loaded-label-has-template.py",
- "runner": "python3"
+ "runner": "python3",
+ "always": "its trace shows no file of this repo"
 }

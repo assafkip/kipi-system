@@ -1,5 +1,11 @@
 {
  "path": "q-system/.q-system/scripts/test_capability_gate.py",
  "runner": "python3",
- "timeout_s": 180
+ "timeout_s": 180,
+ "covers": [
+  "q-system/.q-system/scripts/capability-gate.py",
+  "q-system/.q-system/scripts/capability_manifest.py",
+  "q-system/.q-system/scripts/test_token_guard_observation.py",
+  "q-system/.q-system/token-guard.py"
+ ]
 }

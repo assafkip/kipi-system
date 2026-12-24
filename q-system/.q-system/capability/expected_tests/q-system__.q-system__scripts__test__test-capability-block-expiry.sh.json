@@ -1,4 +1,13 @@
 {
  "path": "q-system/.q-system/scripts/test/test-capability-block-expiry.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "q-system/.q-system/job-checkouts.json",
+  "q-system/.q-system/scripts/cap-ladder.py",
+  "q-system/.q-system/scripts/capability_block_expiry.py",
+  "q-system/.q-system/scripts/com.kipi.capability-expiry.plist",
+  "q-system/.q-system/scripts/linear-sync.py",
+  "q-system/.q-system/scripts/linear-worker.sh",
+  "q-system/.q-system/scripts/linear_registry.py"
+ ]
 }

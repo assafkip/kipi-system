@@ -1,4 +1,10 @@
 {
  "path": "q-system/.q-system/scripts/test/test-settings-merge.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "kipi-retired-hooks.json",
+  "kipi-settings-merge.py",
+  "q-system/.q-system/scripts/hook_pin.py",
+  "settings-template.json"
+ ]
 }

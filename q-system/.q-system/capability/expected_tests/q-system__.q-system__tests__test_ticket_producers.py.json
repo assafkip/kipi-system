@@ -1,5 +1,6 @@
 {
  "path": "q-system/.q-system/tests/test_ticket_producers.py",
  "runner": "python3",
- "timeout_s": 120
+ "timeout_s": 120,
+ "always": "reads this repo through git, which a file trace cannot see"
 }

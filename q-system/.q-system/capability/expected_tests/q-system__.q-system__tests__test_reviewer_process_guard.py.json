@@ -1,0 +1,11 @@
+{
+ "path": "q-system/.q-system/tests/test_reviewer_process_guard.py",
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/review-lean-settings.json",
+  "q-system/.q-system/scripts/review-lean-lib.sh",
+  "q-system/.q-system/scripts/reviewer-process-guard.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
+}

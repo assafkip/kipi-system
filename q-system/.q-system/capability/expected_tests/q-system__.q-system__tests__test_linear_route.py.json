@@ -1,5 +1,9 @@
 {
  "path": "q-system/.q-system/tests/test_linear_route.py",
  "runner": "python3",
- "timeout_s": 180
+ "timeout_s": 180,
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

@@ -1,0 +1,10 @@
+{
+ "path": "q-system/.q-system/tests/test_founder_notify.py",
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/scripts/fleet-api-report.py",
+  "q-system/.q-system/scripts/fleet_api_spend.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
+}

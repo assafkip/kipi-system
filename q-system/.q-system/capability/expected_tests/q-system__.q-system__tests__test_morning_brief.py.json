@@ -1,5 +1,17 @@
 {
  "path": "q-system/.q-system/tests/test_morning_brief.py",
  "runner": "pytest",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "CLAUDE.md",
+  "pytest.ini",
+  "q-system/.q-system/scripts/com.kipi.morning-brief-deadman.plist",
+  "q-system/.q-system/scripts/com.kipi.morning-brief.plist",
+  "q-system/.q-system/scripts/com.kipi.morning-inbox.plist",
+  "q-system/.q-system/scripts/founder_notify.py",
+  "q-system/.q-system/scripts/loops_path.py",
+  "q-system/.q-system/scripts/morning-brief-deadman.py",
+  "q-system/.q-system/scripts/morning-brief.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

@@ -1,5 +1,12 @@
 {
  "path": "q-system/.q-system/scripts/test_fleet_load.py",
  "runner": "pytest",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/fleet-load-allowlist.json",
+  "q-system/.q-system/scripts/conftest.py",
+  "q-system/.q-system/scripts/fleet_load.py",
+  "q-system/.q-system/scripts/linear-worker.sh"
+ ]
 }

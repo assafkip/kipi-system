@@ -1,5 +1,13 @@
 {
-  "path": "q-system/.q-system/tests/test_lessons_daily_label.py",
-  "runner": "python3",
-  "timeout_s": 120
+ "path": "q-system/.q-system/tests/test_lessons_daily_label.py",
+ "runner": "python3",
+ "timeout_s": 120,
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/scripts/*.plist",
+  "q-system/.q-system/scripts/install-disk-janitor.sh",
+  "q-system/.q-system/scripts/install-lessons-daily.sh",
+  "q-system/.q-system/scripts/install-plist.sh",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

@@ -1,1 +1,22 @@
-{"path": "q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py", "runner": "python3"}
+{
+ "path": "q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py",
+ "runner": "python3",
+ "covers": [
+  "plugins/kipi-core/skills/improve/scripts/improve_ground.py",
+  "q-system/.q-system/scripts/approved_waits.py",
+  "q-system/.q-system/scripts/attempts-ledger.py",
+  "q-system/.q-system/scripts/cap-ladder.py",
+  "q-system/.q-system/scripts/review-rounds.py",
+  "q-system/.q-system/scripts/test/fixtures/ask7787-no-same-head/codex-pr-1356.verdict.json",
+  "q-system/.q-system/scripts/test/fixtures/ask7787-no-same-head/codex-pr-1387.verdict.json",
+  "q-system/.q-system/scripts/test/fixtures/ask7787-no-same-head/pr-1356.verdict.json",
+  "q-system/.q-system/scripts/test/fixtures/ask7787-no-same-head/pr-1387.verdict.json",
+  "q-system/.q-system/scripts/test/fixtures/ask7787-no-same-head/pr-1408.verdict.json",
+  "q-system/.q-system/scripts/test/fixtures/ask7787-no-same-head/state-ASK-7323.json",
+  "q-system/.q-system/scripts/test/test_cap_ladder.py",
+  "q-system/.q-system/scripts/test/test_cap_ladder_delta_arm.py",
+  "q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py",
+  "q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py",
+  "q-system/.q-system/scripts/ticket_step0.py"
+ ]
+}

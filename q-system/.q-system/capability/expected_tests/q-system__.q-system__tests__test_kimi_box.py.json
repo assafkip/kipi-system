@@ -1,4 +1,9 @@
 {
  "path": "q-system/.q-system/tests/test_kimi_box.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/model-routing.json",
+  "q-system/.q-system/scripts/bedrock_review.py",
+  "q-system/.q-system/scripts/model_route.py"
+ ]
 }

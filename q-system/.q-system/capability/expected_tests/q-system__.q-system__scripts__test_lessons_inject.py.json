@@ -1,4 +1,10 @@
 {
  "path": "q-system/.q-system/scripts/test_lessons_inject.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/lessons-inject.py",
+  "q-system/.q-system/scripts/turn_classifier.py",
+  "q-system/.q-system/scripts/voice-stop-gate.py",
+  "q-system/lessons/*.md"
+ ]
 }

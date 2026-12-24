@@ -1,4 +1,18 @@
 {
  "path": "plugins/kipi-core/scripts/test/test_voice_send_check.py",
- "runner": "pytest"
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-core/scripts/*.py",
+  "plugins/kipi-core/scripts/*.sh",
+  "plugins/kipi-core/scripts/capability-signer.swift",
+  "plugins/kipi-core/scripts/kipi-approve",
+  "plugins/kipi-core/scripts/test/test_voice_full_gate.py",
+  "plugins/kipi-core/voiceloop/*.py",
+  "plugins/kipi-core/voiceloop/requirements-authorship.txt",
+  "pytest.ini",
+  "q-system/.q-system/scripts/voice-hook-run.sh",
+  "q-system/.q-system/scripts/voice-send-check.py",
+  "q-system/.q-system/scripts/voice_hook_run.py",
+  "settings-template.json"
+ ]
 }

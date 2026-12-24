@@ -1,4 +1,7 @@
 {
  "path": "q-system/.q-system/scripts/test/test-verdict-legacy-scope.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "q-system/.q-system/scripts/repo-slug-lib.sh"
+ ]
 }

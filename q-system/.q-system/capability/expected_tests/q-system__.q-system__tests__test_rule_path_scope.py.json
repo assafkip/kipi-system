@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/tests/test_rule_path_scope.py",
+ "runner": "pytest",
+ "always": "reads this repo through git, which a file trace cannot see"
+}

@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/tests/test_job_logs_out_of_tree.py",
+ "runner": "pytest",
+ "always": "reads this repo through git, which a file trace cannot see"
+}

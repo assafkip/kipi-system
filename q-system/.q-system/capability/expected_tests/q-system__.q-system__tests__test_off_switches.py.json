@@ -1,5 +1,22 @@
 {
  "path": "q-system/.q-system/tests/test_off_switches.py",
  "runner": "python3",
- "timeout_s": 180
+ "timeout_s": 180,
+ "covers": [
+  "plugins/kipi-core/skills/improve/scripts/improve_ground.py",
+  "pytest.ini",
+  "q-system/.q-system/scripts/board_rows.py",
+  "q-system/.q-system/scripts/com.kipi.weekly-improve.plist",
+  "q-system/.q-system/scripts/consulting_board.py",
+  "q-system/.q-system/scripts/founder_asks.py",
+  "q-system/.q-system/scripts/founder_notify.py",
+  "q-system/.q-system/scripts/friction-note.sh",
+  "q-system/.q-system/scripts/groupme_inbox.py",
+  "q-system/.q-system/scripts/morning-brief.py",
+  "q-system/.q-system/scripts/notion_board.py",
+  "q-system/.q-system/scripts/unknown_terms.py",
+  "q-system/.q-system/scripts/weekly-improve.py",
+  "q-system/.q-system/scripts/weekly-improve.sh",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

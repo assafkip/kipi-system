@@ -2,8 +2,18 @@
  "path": "q-system/.q-system/tests/test_promotion_receipt.py",
  "runner": "python3",
  "timeout_s": 180,
+ "git_reason": "hashes files it wrote itself, and asks whether one fixed path is ignored, which .gitignore decides",
  "covers": [
+  ".gitattributes",
+  ".gitignore",
+  "kipi",
   "kipi-promote.sh",
-  "kipi"
+  "kipi-push-upstream.sh",
+  "kipi-update.sh",
+  "pytest.ini",
+  "q-system/.q-system/promotions.receipts",
+  "q-system/.q-system/scripts/linear-identity-env.sh",
+  "q-system/.q-system/scripts/tripwire-terms.txt",
+  "q-system/.q-system/tests/conftest.py"
  ]
 }

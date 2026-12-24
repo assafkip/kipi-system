@@ -1,4 +1,13 @@
 {
  "path": "q-system/.q-system/scripts/test/test-kipi-update-replica-divergence-preflight.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "kipi-update-deletion-guard.py",
+  "kipi-update-preserve-scan.py",
+  "kipi-update.sh",
+  "q-system/.q-system/scripts/containment-targets.py",
+  "q-system/.q-system/scripts/fleet-replica-divergence.py",
+  "q-system/.q-system/scripts/propagation-leak-gate.py",
+  "validate-separation.py"
+ ]
 }

@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/tests/test_plist_templates_strict_xml.py",
+ "runner": "pytest",
+ "always": "reads this repo through git, which a file trace cannot see"
+}

@@ -1,4 +1,11 @@
 {
  "path": "q-system/.q-system/scripts/test/test-lessons-distill.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "q-system/.q-system/scripts/fleet_door.py",
+  "q-system/.q-system/scripts/lean_call.py",
+  "q-system/.q-system/scripts/lessons-distill.py",
+  "q-system/.q-system/scripts/lessons-validator.py",
+  "q-system/.q-system/scripts/lessons_scrub.py"
+ ]
 }

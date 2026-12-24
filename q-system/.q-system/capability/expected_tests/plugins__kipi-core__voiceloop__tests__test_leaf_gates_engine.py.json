@@ -1,0 +1,14 @@
+{
+ "path": "plugins/kipi-core/voiceloop/tests/test_leaf_gates_engine.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-core/voiceloop/assistant_gate.py",
+  "plugins/kipi-core/voiceloop/ending_gate.py",
+  "plugins/kipi-core/voiceloop/opener_gate.py",
+  "plugins/kipi-core/voiceloop/placeholder_gate.py",
+  "plugins/kipi-core/voiceloop/slop_shapes.py",
+  "plugins/kipi-core/voiceloop/source_shape.py",
+  "plugins/kipi-core/voiceloop/substance_gate.py",
+  "pytest.ini"
+ ]
+}

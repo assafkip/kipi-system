@@ -1,4 +1,11 @@
 {
  "path": "q-system/.q-system/tests/test_destructive_op_mcp_namespace.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  ".mcp.json",
+  "plugins/kipi-core/.mcp.json",
+  "plugins/kipi-notebooklm/.mcp.json",
+  "q-system/.q-system/hooks/destructive-op-deny.sh",
+  "q-system/.q-system/scripts/mcp-denylist-namespace-check.py"
+ ]
 }

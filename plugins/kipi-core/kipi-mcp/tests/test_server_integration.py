@@ -10,6 +10,8 @@ from kipi_mcp.loop_tracker import LoopTracker
 
 
 EXPECTED_TOOLS = [
+    "kipi_browser_fetch",
+    "kipi_browser_probe",
     "kipi_suggest_instance_name",
     "kipi_set_instance_name",
     "kipi_validate",

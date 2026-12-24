@@ -1,0 +1,31 @@
+{
+ "path": "q-system/.q-system/tests/test_disk_janitor_reclaim.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-core/voiceloop/model_gate.py",
+  "pytest.ini",
+  "q-system/.q-system/scripts/disk_janitor.py",
+  "q-system/.q-system/scripts/fleet_door.py",
+  "q-system/.q-system/scripts/memory_cause.py",
+  "q-system/.q-system/scripts/pr-restack.py",
+  "q-system/.q-system/scripts/test/test-updater-arms-new-jobs.py",
+  "q-system/.q-system/scripts/test/test_started_window_evidence.py",
+  "q-system/.q-system/scripts/test_enforcement_claim_lint.py",
+  "q-system/.q-system/scripts/test_memory_rule_enforcement.py",
+  "q-system/.q-system/scripts/test_memory_ruling_select.py",
+  "q-system/.q-system/scripts/test_memory_triage.py",
+  "q-system/.q-system/scripts/test_ruling_lands_gate.py",
+  "q-system/.q-system/scripts/worktree-disk-floor.py",
+  "q-system/.q-system/scripts/worktree-reaper.py",
+  "q-system/.q-system/tests/conftest.py",
+  "q-system/.q-system/tests/fixtures/ps-lstart-comm-2026-11-18.json",
+  "q-system/.q-system/tests/test_destructive_op_fleet_prefix.py",
+  "q-system/.q-system/tests/test_destructive_op_mcp_sql.py",
+  "q-system/.q-system/tests/test_destructive_op_runtime_flags.py",
+  "q-system/.q-system/tests/test_guard_argv_spellings.py",
+  "q-system/.q-system/tests/test_headless_connectors.py",
+  "q-system/.q-system/tests/test_linear_triage_health.py",
+  "q-system/.q-system/tests/test_token_guard_subagent_reset.py",
+  "q-system/.q-system/worktree-reaper.json"
+ ]
+}

@@ -1,4 +1,5 @@
 {
-  "path": "q-system/.q-system/scripts/test/test-propagation-entrypoints.py",
-  "runner": "pytest"
+ "path": "q-system/.q-system/scripts/test/test-propagation-entrypoints.py",
+ "runner": "pytest",
+ "always": "opens files of this repo that take more than 120 globs to name"
 }

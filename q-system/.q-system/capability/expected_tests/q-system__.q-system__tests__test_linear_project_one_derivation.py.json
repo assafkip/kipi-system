@@ -1,7 +1,5 @@
 {
  "path": "q-system/.q-system/tests/test_linear_project_one_derivation.py",
  "runner": "pytest",
- "covers": [
-  "q-system/.q-system/scripts/*.py"
- ]
+ "always": "opens files of this repo that take more than 120 globs to name"
 }
