@@ -56,7 +56,8 @@ class Lane:
         self.approved = self.commit("app.py", "one\ntwo\n", "the change")
         self.git("push", "-q", "origin", "topic")
         self.git("fetch", "-q", "origin")
-        subprocess.run(["lefthook", "install"], cwd=self.tree, env=self.env, check=True, capture_output=True)
+        if shutil.which("lefthook"):
+            subprocess.run(["lefthook", "install"], cwd=self.tree, env=self.env, check=True, capture_output=True)
         self.record()
         self.github()
 
@@ -83,6 +84,10 @@ class Lane:
 
     def push(self):
         """(went through, what the hook said). Read from the remote, not from the exit code alone."""
+        # Only a real push needs lefthook. With the skip in the fixture, GitHub's re-verify job ran no
+        # case at all, the script's own run included, and that read as green (PR 1689).
+        if not shutil.which("lefthook"):
+            pytest.skip("lefthook is not installed here")
         p = subprocess.run(["git", "push", "origin", "topic"], cwd=self.tree, env=self.env, capture_output=True, text=True)
         there = subprocess.run(["git", "--git-dir", str(self.tmp / "remote.git"), "rev-parse", "topic"],
                                capture_output=True, text=True, env=self.env).stdout.strip()
@@ -100,8 +105,6 @@ class Lane:
 
 @pytest.fixture
 def lane(tmp_path):
-    if not shutil.which("lefthook"):
-        pytest.skip("lefthook is not installed here")
     return Lane(tmp_path)
 
 
