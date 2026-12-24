@@ -17,7 +17,7 @@
 #   C4. code renamed to text earlier -> a later round still goes to a seat with tools
 #   C2b. text that Kimi built     -> Opus, never Kimi on its own work
 #   C5. code, Codex out, Kimi's test receipt there -> Kimi reviews with a shell, Opus reads second
-#   D. text-only, Kimi unreachable  -> the Claude seat reviews, record degraded=true
+#   D. text-only, Kimi unreachable  -> the Claude seat reviews, record degraded=false
 #   E. no Codex login on the machine -> both skipped (exit 76), Opus reviews
 # No network, no real model, no live state: HOME and KIPI_STATE_DIR are temp dirs.
 set -uo pipefail
@@ -149,6 +149,7 @@ calls() { local n; n=$(grep -c . "$WORK/$1.calls" 2>/dev/null); echo "${n:-0}"; 
 if [ "${1:-}" = G4b ]; then
   echo "automation/com.kipi.example-job.plist" > "$WORK/names"
   eval "$(sed -n '/^# G4b\. /,/^# G5\. /p' "$SRC_DIR/test/test-review-chain.sh")"
+  [ "$PASS" = 1 ] || fail "G4b: its block was not found in this file"
   echo "PASS: $PASS case"; exit 0
 fi
 
@@ -197,7 +198,7 @@ ok "C2: text-only change -> Kimi reviews through Converse with the diff inlined"
 # C2b. The same text, built by Kimi: it has no other reader in that chain, so Opus steps in.
 G -C "$WORK/skel" commit -q --allow-empty -m "Kimi build edits, committed by the worker (ASK-1)"
 run_case ok ok ok
-[ ! -e "$WORK/converse.req" ] && [ "$(field reviewed_by)" = "claude-opus-5" ] || fail "C2b: Kimi's own text was read by $(field reviewed_by)"
+[ ! -e "$WORK/converse.req" ] && [ "$(field reviewed_by)$(field degraded)" = "claude-opus-5False" ] || fail "C2b: Kimi's own text was read by $(field reviewed_by)"
 case "$(field seats_failed)" in *"built this change"*) ;; *) fail "C2b: the record does not say why Kimi was passed over: $(field seats_failed)" ;; esac
 git -C "$WORK/skel" update-ref refs/remotes/origin/main HEAD
 ok "C2b: text that Kimi built -> Opus reviews, and the record says why"
@@ -252,12 +253,12 @@ command rm -f "$SK/kimi-tools-test.json"
 
 echo "docs/FILE.md" > "$WORK/names"
 run_case ok ok fail
-[ "$(field degraded)" = "True" ] || fail "D: degraded=$(field degraded):
+[ "$(field degraded)$(field reviewed_by)" = "Falseclaude-opus-5" ] || fail "D: degraded=$(field degraded) reviewed_by=$(field reviewed_by):
 $(tail -20 "$WORK/out.$n")"
 [ "$(calls claude)" = 1 ] || fail "D: claude calls=$(calls claude)"
 [ "$(calls aws)" -ge 1 ] || fail "D: Kimi was never tried before the Claude seat"
 case "$(field seats_failed)" in *"bedrock:us.moonshotai.kimi-k3.1 rc=75: "*"could not connect"*) ;; *) fail "D: the record does not say what stopped Kimi: $(field seats_failed)" ;; esac
-ok "D: text-only change, Kimi down -> the Claude seat reviews, stamped DEGRADED"
+ok "D: text-only change, Kimi down -> the Claude seat reviews as a seat of its own, not DEGRADED"
 
 echo "src/app.py" > "$WORK/names"
 run_case ok ok ok nologin

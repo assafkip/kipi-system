@@ -207,7 +207,8 @@ CLAUDE_MODEL="${CLAUDE_MODEL:-opus}"
 # THE REVIEW CHAIN (RULE-2026-12-19-ROUTE, ASK-7393; the fork is ASK-7844). A change with
 # any code: Codex on the primary login, Codex on the second login, Kimi with a shell while its
 # test receipt passes the bar, then the Claude seat above.
-# A text-only change: the seat with no tools, then the Claude seat, stamped DEGRADED. Read
+# A text-only change: Kimi, then the Claude seat, which is a seat of that chain too: a text
+# that Kimi built or could not read was held by converge.sh as DEGRADED (ASK-7844). Read
 # from the routing table, one link per line, once pr.files is known; a call with no files
 # gets the code chain. A reply with no `provider:` link (KIPI_ROUTE_SEAT=claude, or a table
 # with no route) is the Claude seat alone: the pre-route reviewer, not degraded.
@@ -1551,9 +1552,8 @@ review_worktree() {  # review_worktree <sha> -> prints path, or nothing
   # two repos' PR #42 shared a single detached worktree, re-checked out to
   # whichever repo asked last -- a review reading the wrong repository's files.
   local sha="$1" wt; wt="$(review_tree_path "$HOME/.config/kipi" "$REVIEW_SLUG" "$PR")"
-  # Refuse rather than share. A second run returning empty here degrades to the
-  # fallback search, which now demands a tree AT the sha and refuses if none --
-  # so a concurrent review says so instead of silently reading a moving tree.
+  # Refuse rather than share. A second run gets rc 2 here and its caller waits for
+  # the tree: the fallback search would hand it the builder's own checkout (ASK-7973).
   # A failure to materialise clears the stale ref -- EXCEPT when the reason is
   # that another run owns the tree.
   #
@@ -2230,27 +2230,6 @@ fi
 # head; the status says "light lane" so nobody reads it as a model's read.
 # KIPI_REVIEW_LIGHT=0 turns the lane off.
 LIGHT_NOTE=""
-# THE CARRY LANE (ASK-7575). A kipi-sync/ PR copies files kipi-update.sh took from
-# kipi-system's main, where each one was already reviewed. A second review in the instance
-# cannot end well: consulting #1086 was 673 files, all identical to one kipi-system commit,
-# and the review asked for a change to skeleton code that a carry PR may not edit.
-# So the question for a carry is whether the bytes are the skeleton's, and skeleton_bytes.py
-# answers it from git: every changed file equal to ONE commit of kipi-system's origin/main,
-# and none of them put over an instance's own edit. Anything else gets the model review.
-# Same repo only, CI green, and an open REQUEST CHANGES still needs a review.
-carry_lane_why() {   # prints LIGHT:<note> when the carry is exact, else the reason
-  local meta base out
-  meta="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,isCrossRepository,baseRefName \
-          -q '.headRefName + " " + (.isCrossRepository|tostring) + " " + .baseRefName' 2>/dev/null || true)"
-  case "$meta" in kipi-sync/*" false "*) ;; *) echo "not a carry"; return ;; esac
-  base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${meta##* }^{commit}" 2>/dev/null || true)"
-  [ -n "$base" ] || { echo "a carry, but no origin/${meta##* } in the review tree"; return; }
-  if out="$(python3 "$SCRIPT_DIR/skeleton_bytes.py" carry-ok --repo "$REVIEW_ROOT" --base "$base" --head "$HEAD_SHA" 2>&1)"; then
-    echo "LIGHT:sync carry, $out"
-  else
-    echo "a carry, but ${out:-skeleton_bytes.py gave no answer}"
-  fi
-}
 light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it is (runs in $(), so it cannot set vars)
   [ "${KIPI_REVIEW_LIGHT:-1}" = "0" ] && { echo "KIPI_REVIEW_LIGHT=0"; return; }
   [ "$REPLAY" = "1" ] && { echo "a replay"; return; }

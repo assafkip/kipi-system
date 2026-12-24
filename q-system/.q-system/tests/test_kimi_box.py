@@ -169,31 +169,64 @@ class OpenBox(Base):
 
 
 class Stopped(Base):
-    def test_a_stop_from_outside_leaves_no_folder(self):
+    def stopped(self, verb, first=None, ends=False, seconds=None):
+        """The verb stopped by TERM while the model is asked. `first`: a command the model gives before that.
+        `ends`: the model then ends by itself, and the only TERM comes while the work goes into the tree.
+        `seconds`: the model does not end, the build's own clock does."""
+        alone = ends or seconds
         asked, aws, box, tmp = self.tmp / "asked", self.tmp / "aws", self.tmp / "box", self.tmp / "tmp"
         tmp.mkdir()
-        aws.write_text(f"#!/usr/bin/env bash\ntouch '{asked}'\nexec sleep 30\n")
+        answer = json.dumps({"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
+            {"toolUse": {"toolUseId": "a", "name": "bash", "input": {"command": first}}}]}}})
+        (self.tmp / "answer").write_text(answer)
+        (self.tmp / "end").write_text(json.dumps({"stopReason": "end_turn", "output": {"message": {
+            "role": "assistant", "content": [{"text": "SUMMARY"}]}}}))
+        once = f"[ -e '{self.tmp}/did' ] || {{ touch '{self.tmp}/did'; exec cat '{self.tmp}/answer'; }}\n" if first else ""
+        aws.write_text(f"#!/usr/bin/env bash\n{once}touch '{asked}'\n"
+                       + (f"exec cat '{self.tmp}/end'\n" if ends else "exec sleep 300\n"))
         box.write_text('#!/usr/bin/env bash\nshift; for c; do :; done; c="${c#*$\'\\n\'}"\n'   # answers as a closed box does
-                       'case "$c" in "ls \\""*|"touch \\""*|"exec 3<>"*|"kill -0 "*) exit 1 ;; esac\nexec "$@"\n')
+                       'case "$c" in "ls \\""*|"touch \\""*|"exec 3<>"*|"kill -0 "*) exit 1 ;;\n'
+                       '  "rsync "*) kill -TERM "$PPID"; sleep 0.5 ;; esac\nexec "$@"\n')   # the worker's second TERM
         for f in (aws, box):
             f.chmod(0o755)
         prompt = self.tmp / "p"
         prompt.write_text("review")
         # left() asks the kernel of a Mac; this test is about the folder, on Linux too.
-        run = ("import sys; sys.path.insert(0, sys.argv[1]); import bedrock_review as b; "
-               "b.Box.left = lambda self: []; sys.exit(b.main(sys.argv[2:]))")
-        p = subprocess.Popen([sys.executable, "-c", run, str(QS / "scripts"), "review", "--model", "m",
-                              "--prompt-file", str(prompt), "--tree", str(git_tree(self.tmp / "t"))],
+        # And a second TERM comes while the folder goes.
+        run = ("import os, sys; sys.path.insert(0, sys.argv[1]); import bedrock_review as b; gone = b.Box.remove; "
+               "b.Box.left = lambda self: []; b.Box.remove = lambda self: (os.kill(os.getpid(), 15), gone(self)); "
+               "sys.exit(b.main(sys.argv[2:]))")
+        tree = git_tree(self.tmp / "t")
+        p = subprocess.Popen([sys.executable, "-c", run, str(QS / "scripts"), verb, "--model", "m",
+                              "--prompt-file", str(prompt), "--tree", str(tree),
+                              *(["--seconds", str(seconds)] if seconds else [])],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              env={**os.environ, "TMPDIR": str(tmp), "KIPI_AWS_BIN": str(aws), "KIPI_SANDBOX_BIN": str(box)})
         end = time.time() + 30
-        while not asked.exists() and p.poll() is None and time.time() < end:
+        while not alone and not asked.exists() and p.poll() is None and time.time() < end:
             time.sleep(0.05)
-        self.assertTrue(list(tmp.glob("kimi-box.*")), "the review never made its folder")
-        p.terminate()
-        out = p.communicate(timeout=30)[0]
-        self.assertEqual(p.returncode, 143, out)
+        if not alone:
+            self.assertTrue(asked.exists() and list(tmp.glob("kimi-box.*")), f"the {verb} never got to the model")
+            p.terminate()
+        out = p.communicate(timeout=60)[0]
+        self.assertEqual(p.returncode, 0 if ends else 75 if seconds else 143, out)
         self.assertEqual(list(tmp.glob("kimi-box.*")), [])
+        return tree
+
+    def test_a_stop_from_outside_leaves_no_folder(self):
+        self.stopped("review")
+
+    def test_a_build_ends_by_its_own_clock_and_leaves_its_work(self):
+        tree = self.stopped("build", first="echo work > kimi.txt", seconds=8)
+        self.assertEqual((tree / "kimi.txt").read_text(), "work\n")
+
+    def test_a_stopped_build_writes_nothing(self):
+        # The copy would go on after the KILL and write under the worker's next run.
+        self.assertFalse((self.stopped("build", first="echo work > kimi.txt") / "kimi.txt").exists())
+
+    def test_a_clock_that_ends_while_the_work_goes_into_the_tree(self):
+        tree = self.stopped("build", first="echo work > kimi.txt", ends=True)
+        self.assertEqual((tree / "kimi.txt").read_text(), "work\n")
 
 
 class FakeBox:
@@ -237,6 +270,15 @@ class Loop(Base):
             bedrock_review.review_with_tools("m", "review", box)
         self.assertEqual(len(box.ran), bedrock_review.MAX_TURNS)
 
+    def test_a_build_is_told_to_build(self):
+        end = {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [{"text": "done"}]}}}
+        sent = self.play([ask("ls"), end])
+        bedrock_review.review_with_tools("m", "the ticket", FakeBox(), note=bedrock_review.BUILD_NOTE, turns=3)
+        first = sent[0]["messages"][0]["content"][0]["text"]
+        self.assertIn("Do not commit", first)
+        self.assertNotIn("reproducer", first)
+        self.assertIn("working state", str(sent[1]["messages"][-1]))
+
     def test_a_verdict_with_no_command_is_no_review(self):
         self.play([{"stopReason": "end_turn", "output": {"message": {"content": [{"text": "VERDICT: APPROVE"}]}}}])
         with self.assertRaises(RuntimeError):
@@ -259,6 +301,85 @@ class RealBox(Base):
             self.assertNotEqual(box.run(cmd)[0], 0, f"the review changed the tree the next seat reads: {cmd}")
         self.assertEqual(box.run("mkdir $TMPDIR/copy && git archive HEAD | tar -x -C $TMPDIR/copy")[0], 0)
         self.assertNotIn("AWS", box.run("env")[1])
+
+    def test_what_goes_into_the_tree_is_code_and_not_the_hooks_or_git(self):
+        tmp = self.tmp / "box"
+        tmp.mkdir()
+        tree = git_tree(self.tmp / "t")
+        (tree / ".claude").mkdir()
+        box = bedrock_review.Box(str(tree), "", str(tmp), build=True)
+        self.assertEqual(box.holds(), "")
+        self.assertEqual(box.run("echo x > code.py")[0], 0)
+        for cmd in ("echo x > .claude/settings.json", "echo x > .git/hooks-probe", "git commit -q --allow-empty -m x"):
+            self.assertNotEqual(box.run(cmd)[0], 0, cmd)
+
+    # The build of these tests: it changes a file, deletes one, adds one, touches the two folders
+    # that stay, and leaves a writer behind in a session of its own.
+    BUILD = """echo new > FILE.txt; rm gone.txt; mkdir d; echo made > d/made.txt; echo bad > .claude/settings.json
+echo bad > .git/hooks/pre-commit
+/usr/bin/perl -MPOSIX -e 'exit if fork; setsid; exit if fork; sleep 6; open(F, ">", "late.txt"); print F "late"; close F; open(F, ">", "TREE/late.txt"); print F "late"; close F' > /dev/null 2>&1
+sleep 0.5"""
+
+    def built(self, *answers):
+        """Kimi's build with these answers -> (the run, the ticket's tree)."""
+        tree = git_tree(self.tmp / "ticket")
+        for name in ("FILE.txt", "gone.txt"):
+            (tree / name).write_text("old\n")
+        (tree / ".claude").mkdir()
+        (tree / ".claude" / "settings.json").write_text("{}\n")
+        for n, (content, stop) in enumerate(answers, 1):
+            (self.tmp / str(n)).write_text(json.dumps(
+                {"stopReason": stop, "output": {"message": {"role": "assistant", "content": content}}}).replace("TREE", str(tree)))
+        aws, n = self.tmp / "aws", self.tmp / "n"
+        aws.write_text(f'#!/bin/bash\necho x >> {n}\ncat "{self.tmp}/$(grep -c x {n})"\n')
+        aws.chmod(0o755)
+        (self.tmp / "p").write_text(f"work in {tree}")
+        r = subprocess.run([sys.executable, str(QS / "scripts" / "bedrock_review.py"), "build", "--model", "m", "--prompt-file",
+                            str(self.tmp / "p"), "--tree", str(tree)], capture_output=True, text=True,
+                           env={**os.environ, "KIPI_AWS_BIN": str(aws)})
+        return r, tree
+
+    def assert_carried(self, tree):
+        self.assertEqual((tree / "FILE.txt").read_text(), "new\n")
+        self.assertFalse((tree / "gone.txt").exists(), "a file the build deleted is still there")
+        self.assertEqual((tree / "d" / "made.txt").read_text(), "made\n")
+        self.assertEqual((tree / ".claude" / "settings.json").read_text(), "{}\n", "a build changed the hooks' settings")
+        self.assertFalse((tree / ".git" / "hooks" / "pre-commit").exists(), "a build left a git hook")
+
+    def test_a_program_that_outlives_the_build_cannot_write_in_the_tree(self):
+        use = [{"toolUse": {"toolUseId": "a", "name": "bash", "input": {"command": self.BUILD}}}]
+        r, tree = self.built((use, "tool_use"), ([{"text": "SUMMARY"}], "end_turn"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("still running after the build, with nowhere to write", r.stderr)
+        self.assert_carried(tree)
+        time.sleep(8)
+        self.assertFalse((tree / "late.txt").exists(), "a program of the build wrote in the tree after it")
+
+    def test_a_build_that_fails_leaves_its_work_for_the_worker(self):
+        use = [{"toolUse": {"toolUseId": "a", "name": "bash", "input": {"command": self.BUILD}}}]
+        r, tree = self.built((use, "tool_use"))   # the next call finds no answer
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assert_carried(tree)
+
+    def test_a_program_left_behind_is_named(self):
+        def answer(content, stop):
+            return json.dumps({"stopReason": stop, "output": {"message": {"role": "assistant", "content": content}},
+                               "usage": {"inputTokens": 1, "cacheReadInputTokens": 900, "cacheWriteInputTokens": 99, "outputTokens": 7}})
+        detach = "/usr/bin/perl -MPOSIX -e 'exit if fork; setsid; exit if fork; sleep 8' > /dev/null 2>&1; sleep 0.5"
+        (self.tmp / "1").write_text(answer([{"toolUse": {"toolUseId": "a", "name": "bash", "input": {"command": detach}}}], "tool_use"))
+        (self.tmp / "2").write_text(answer([{"text": "SUMMARY"}], "end_turn"))
+        aws = self.tmp / "aws"
+        aws.write_text(f'#!/bin/bash\necho x >> {self.tmp}/n\ncat "{self.tmp}/$(grep -c x {self.tmp}/n)"\n')
+        aws.chmod(0o755)
+        (self.tmp / "p").write_text("work")
+        for verb, rc, said in (("build", 0, "still running after the build"), ("review", 0, "still running after the review")):
+            (self.tmp / "n").write_text("")
+            r = subprocess.run([sys.executable, str(QS / "scripts" / "bedrock_review.py"), verb, "--model", "m", "--prompt-file",
+                                str(self.tmp / "p"), "--tree", str(git_tree(self.tmp / verb))], capture_output=True, text=True,
+                               env={**os.environ, "KIPI_AWS_BIN": str(aws)})
+            self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+            self.assertIn(said, r.stderr)
+        self.assertIn("ran 1 commands, 2000 tokens in (1800 from the cache), 14 out", r.stdout)
 
     # What a command can leave for the next reader, one line per place. Every path in it is a
     # folder of this test: were the box open, nothing else of the Mac would change.
