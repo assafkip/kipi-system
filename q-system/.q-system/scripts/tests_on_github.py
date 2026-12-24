@@ -12,8 +12,8 @@ Exit 0: yes. One line per entry of the repo's `.tests-on-github` whose check Git
 requires right now: "<entry>\\t<check>\\t<marker or ->". verify.sh --staged and
 prepush-capability-gate.sh leave those tests to GitHub.
 Exit 1: no, or not known. The reason is on stderr and the tests run here. Each doubt
-ends here: no declaration, a detached HEAD, a commit on the default branch, a remote
-that is not GitHub, no gh, no answer, a check that binds only some people.
+ends here: no declaration, a detached HEAD, a commit on the default branch that is not
+a whole sync from kipi-system (sync_doubt), a remote that is not GitHub, no gh, no answer, a check that binds only some people.
 
 NO CACHE, on purpose. A remembered "protected" would skip tests after somebody took
 the protection away. One call took 0.9 s at load 45.
@@ -24,13 +24,17 @@ the commit being made is what has to carry it.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 
 DECLARATION = ".tests-on-github"
+# kipi-system's own checkout, kept at its origin/main by the dispatch job.
+KIPI_SYSTEM = "~/.local/state/kipi/dispatch/kipi-system"
 GH_TIMEOUT_S = 15
 
 
@@ -83,6 +87,55 @@ def required_checks(repo, branch):
         raise RunHere("GitHub's answer could not be read (%s)" % type(e).__name__)
 
 
+def _kipi(name):
+    path = os.path.join(os.path.expanduser(KIPI_SYSTEM), "q-system/.q-system/scripts", name)
+    spec = importlib.util.spec_from_file_location(name[:-3].replace("-", "_"), path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def sync_doubt(repo):
+    """Why the staged commit is not one whole copy of a kipi-system main version, or "".
+
+    The updater commits a sync on a project's main, and its carry puts the same files in a PR,
+    where GitHub runs the suites. Run here as well, a red test that had nothing to do with the
+    files kept consulting without a sync from 2026-12-18 to 12-21 (ASK-7405).
+
+    Whole: a file copied alone beside old ones is a mix nobody tested (7 of 60 tests failed for
+    one guard, 2026-12-23), and it gets no carry PR. So in each top folder the commit touches,
+    no shared file may be left at another version. A file the project edited may stay; the
+    commit may not replace one."""
+    skel = os.path.expanduser(KIPI_SYSTEM)
+    try:
+        sb, synced = _kipi("skeleton_bytes.py"), _kipi("change-size.py").is_synced
+        tree = _git(repo, "write-tree")
+        if not tree:
+            return "the staged files could not be read"
+        old, new = sb.blobs_at(repo, "HEAD"), sb.blobs_at(repo, tree)
+        changed = [p for p in set(old) | set(new) if old.get(p) != new.get(p)]
+        tops = {p.split("/")[0] for p in changed}
+        if not changed or not all(synced(p) for p in changed):
+            return "it is not only shared files"
+        ever = sb.shipped(skel)
+        if any(p in old and old[p] not in ever.get(p, ()) for p in changed):
+            return "it replaces a file the project edited"
+        if any(p in new and new[p] not in ever.get(p, ()) for p in changed):
+            return "it holds a file kipi-system's main never had"
+        for c in sb.git(skel, "rev-list", "--first-parent", "--max-count=%d" % sb.MAX_COMMITS,
+                        sb.main_ref(skel)).split():
+            at = sb.blobs_at(skel, c)
+            if any(new.get(p) != at.get(p) for p in changed):
+                continue
+            behind = [p for p in at if p.split("/")[0] in tops and synced(p) and new.get(p) != at[p]
+                      and (p not in new or new[p] in ever.get(p, ()))]
+            if all(p not in new and _git(repo, "check-ignore", "--no-index", p) for p in behind):
+                return ""
+        return "it is not one whole version of kipi-system"
+    except (OSError, RuntimeError, AttributeError, subprocess.SubprocessError) as e:
+        return "kipi-system's files could not be read (%s)" % type(e).__name__
+
+
 def answer(repo, branch="", rev=""):
     rows = declared(repo, rev)
     branch = branch or _git(repo, "symbolic-ref", "-q", "--short", "HEAD")
@@ -90,7 +143,9 @@ def answer(repo, branch="", rev=""):
         raise RunHere("detached HEAD, so no branch to look up")
     base = default_branch(repo)
     if branch in (base, "main", "master"):
-        raise RunHere("a commit on %s goes there directly" % branch)
+        doubt = "it is a push" if rev else sync_doubt(repo)
+        if doubt:
+            raise RunHere("a commit on %s goes there directly, and %s" % (branch, doubt))
     required = required_checks(repo, base)
     rows = [r for r in rows if r[1] in required]
     if not rows:

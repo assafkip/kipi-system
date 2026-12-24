@@ -195,6 +195,77 @@ def test_a_test_github_cannot_run_stays_with_the_commit_that_selects_it(repo):
     assert rc == 0 and "mac_only only" not in out, "a change that selects the whole suite runs none of them here: " + out
 
 
+# --- a sync commit on a project's main -----------------------------------
+
+A, B = QS + "shared/a.txt", QS + "shared/b.txt"
+
+
+@pytest.fixture
+def synced(repo, tmp_path):
+    """A project on its main that holds version 1 of two shared files; kipi-system is at 2."""
+    kipi = tmp_path / "home/.local/state/kipi/dispatch/kipi-system"
+    (kipi / QS / "shared").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(kipi)], check=True)
+    for v in ("1", "2"):
+        for f in (A, B):
+            (kipi / f).write_text(f"{f} {v}\n")
+        _git(kipi, "add", "-A")
+        _git(kipi, "-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-q", "-m", v)
+    for f in ("kipi-update-shipped-blobs.py", QS + "scripts/skeleton_bytes.py", QS + "scripts/change-size.py"):
+        (kipi / f).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / f, kipi / f)
+    _git(repo, "checkout", "-q", "main")
+    _version(repo, "1", "1")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "sync 1")
+    return repo
+
+
+def _version(d: Path, a, b):
+    for f, v in ((A, a), (B, b)):
+        _stage(d, f, f"{f} {v}\n")
+
+
+def _here(d: Path, *args):
+    """The reason the suites run on the Mac, or "" when they are left to GitHub."""
+    r = subprocess.run([sys.executable, str(d / QS / "scripts/tests_on_github.py"), "--repo", str(d), *args],
+                       env={**_env(d), "HOME": str(d.parent / "home")}, capture_output=True, text=True)
+    assert r.returncode in (0, 1), r.stderr
+    return "" if r.returncode == 0 else r.stdout + r.stderr
+
+
+def test_a_whole_sync_on_main_leaves_its_tests_to_github(synced):
+    _version(synced, "2", "2")
+    assert _here(synced) == ""
+    assert "it is a push" in _here(synced, "--branch", "main", "--rev", "HEAD")
+
+
+def test_a_sync_leaves_the_projects_own_version_alone(synced):
+    _version(synced, "1", "mine")
+    _git(synced, "commit", "-q", "--no-verify", "-m", "our own b")
+    _version(synced, "2", "mine")
+    assert _here(synced) == ""
+    _version(synced, "2", "2")
+    assert "replaces a file the project edited" in _here(synced)
+
+
+@pytest.mark.parametrize("a, b, own, says", [
+    ("2", "1", False, "not one whole version"),
+    ("2", "2", True, "not only shared files"),
+    ("2", "3", False, "kipi-system's main never had"),
+])
+def test_any_other_commit_on_main_is_tested_here(synced, a, b, own, says):
+    _version(synced, a, b)
+    if own:
+        _stage(synced)
+    assert says in _here(synced)
+
+
+def test_without_kipi_system_a_sync_on_main_is_tested_here(synced):
+    _version(synced, "2", "2")
+    (synced.parent / "home").rename(synced.parent / "gone")
+    assert "could not be read" in _here(synced)
+
+
 # --- the push ------------------------------------------------------------
 
 def _push(d: Path, branch="feature"):
