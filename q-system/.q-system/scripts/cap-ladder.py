@@ -2762,8 +2762,13 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         successor, last = True, dict(last, head=head)
     # A worker attempts cap is an attempt that ran and failed, so it climbs (ASK-7787):
     # with no successor any more, the PR a rung kept is the one an attempt worked on.
+    # ONLY A CAP THE LAST RUNG DID NOT ANSWER IS NEW. A capout whose clear failed
+    # stays in sigs, and counting it again makes a reviewcap arriving beside it look
+    # like a worker attempt and spends the next rung on an unchanged head (ASK-7774).
     attempted = any(s.startswith("attempts:") for s in sigs)
-    worker_attempt = any(s.startswith(("capout:", "attempts:", "conflict:")) for s in sigs)
+    last_sigs = set(last.get("sigs") or [])
+    worker_attempt = any(s.startswith(("capout:", "attempts:", "conflict:")) and s not in last_sigs
+                         for s in sigs)
     # Only a review cap on arrival is the round a rung bought; an attempts cap is the
     # worker's own stop on that new head, so it climbs (PR #1413 round 1, major).
     out = "" if attempted else new_head_round(issue, pr, slug, row, last, apply, tgts, report, state, sigs)

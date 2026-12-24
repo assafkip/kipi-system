@@ -2,6 +2,7 @@
 """A new cap at the head a rung was taken on is a new attempt, not the same wait (ASK-7774)."""
 from __future__ import annotations
 
+import fcntl
 import importlib.util
 import json
 import sys
@@ -45,6 +46,35 @@ def run_case(script: Path) -> tuple[bool, object]:
         fresh = T.ladder(env, "--apply", script=script)
         climbed = state(env).get("rung") == 2 and "waiting on rework" not in fresh
         return first and waited and climbed, (first, waited, climbed, stale[-300:], fresh[-300:])
+
+
+def run_stale_capout_review_case(script: Path) -> tuple[bool, object]:
+    """A capout whose clear failed is old; a reviewcap arriving beside it is no worker attempt."""
+    with tempfile.TemporaryDirectory() as td:
+        env = T.make_world(Path(td))
+        env["CAP_TEST_NO_REWORK"] = "1"
+        why = "hit the 3-round cap still at 'REQUEST CHANGES' on PR #10"
+        T.led(env, "record-capout", "ASK-1", why)
+        old_at = T.ledger_row(env, "ASK-1").get("capout_at")
+        # Hold the attempts-ledger lock so the rung's clear fails, as it does when the
+        # ledger is unwritable. The capout it answered survives into the next run.
+        lock_path = Path(env["CAP_LADDER_ATTEMPTS"] + ".lock")
+        with lock_path.open("a") as held:
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+            env["KIPI_ATTEMPTS_LOCK_TIMEOUT"] = "0.01"
+            env["KIPI_ATTEMPTS_LOCK_TRIES"] = "1"
+            T.ladder(env, "--apply", script=script)
+        env.pop("KIPI_ATTEMPTS_LOCK_TIMEOUT")
+        env.pop("KIPI_ATTEMPTS_LOCK_TRIES")
+        first = state(env).get("rung") == 1
+        survived = (T.ledger_row(env, "ASK-1").get("capout") is True
+                    and T.ledger_row(env, "ASK-1").get("capout_at") == old_at)
+        (Path(env["CAP_LADDER_REVIEWS"]) / ".round-cap-o_r-pr-10").write_text("")
+        T.at(env, 1)
+        out = T.ladder(env, "--apply", script=script)
+        waited = (state(env).get("rung") == 1 and "waiting on rework" in out
+                  and "no rung spent" in out)
+        return first and survived and waited, (first, survived, state(env).get("rung"), out[-500:])
 
 
 def run_review_side_case(script: Path, kind: str) -> tuple[bool, object]:
@@ -125,11 +155,15 @@ def main() -> int:
                 ok, detail)
     ok, detail = run_review_side_cases(T.LADDER)
     T.check("new reviewcap and escalated signatures at the unchanged rung head wait", ok, detail)
+    ok, detail = run_stale_capout_review_case(T.LADDER)
+    T.check("an old capout whose clear failed is not a fresh worker attempt", ok, detail)
     for kind in ("capout", "attempts", "conflict"):
         ok, detail = run_worker_cap_case(T.LADDER, kind)
         T.check(f"a new worker {kind} cap at the unchanged rung head climbs", ok, detail)
 
     old = '        if round_spent or not worker_attempt or set(sigs) <= set(last.get("sigs") or []):\n'
+    old_worker = ('    worker_attempt = any(s.startswith(("capout:", "attempts:", "conflict:")) and s not in last_sigs\n'
+                  '                         for s in sigs)\n')
     src = T.LADDER.read_text()
     with tempfile.TemporaryDirectory() as td:
         control = Path(td) / "control" / "cap-ladder.py"
@@ -139,6 +173,8 @@ def main() -> int:
         T.check("control: the unmutated copy reaches the new-head wait", ok, detail)
         ok, detail = run_review_side_cases(control)
         T.check("control: the unmutated copy reaches the review-side wait", ok, detail)
+        ok, detail = run_stale_capout_review_case(control)
+        T.check("control: the unmutated copy reaches the stale-capout wait", ok, detail)
 
         mut = Path(td) / "cap-ladder.py"
         T.write_ladder_copy(mut, src.replace(old, '        if False:\n', 1), full=True)
@@ -156,6 +192,14 @@ def main() -> int:
         ok, detail = run_review_side_cases(mut2)
         T.check("mutant: dropping the worker-attempt exception turns the review-side cases red",
                 not ok, detail)
+
+        mut3 = Path(td) / "mut3" / "cap-ladder.py"
+        mut3.parent.mkdir()
+        fresh_all = '    worker_attempt = any(s.startswith(("capout:", "attempts:", "conflict:")) for s in sigs)\n'
+        T.write_ladder_copy(mut3, src.replace(old_worker, fresh_all, 1), full=True)
+        T.check("mutant: counting a stale capout as fresh really differs", mut3.read_text() != src)
+        ok, detail = run_stale_capout_review_case(mut3)
+        T.check("mutant: counting a stale capout as fresh turns its case red", not ok, detail)
     print(f"\n{'FAIL' if T.FAILS else 'PASS'}: {len(T.FAILS)} failed")
     return 1 if T.FAILS else 0
 
