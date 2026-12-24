@@ -82,7 +82,7 @@ done <<'EOF'
 commit refused by pytest|commit-refused
 claude run failed rc=1; commit refused by linear-identity|commit-refused
 claude run failed rc=1|run-failed
-run exited 0 but opened no PR on sana/ask-1 (no output)|no-diff
+run exited 0 but opened no PR on sana/ask-1 (its output is in the attempts ledger)|no-diff
 refused by the worker: the spec is not executable as written|refused-spec
 |unrecorded
 something new|unrecorded
@@ -102,7 +102,7 @@ ok "wiring: worker writes and converge reads the same vocabulary"
 [ "$(fault_shape_key "commit refused by verify, then after one rework pass commit refused by pytest")" = "commit-refused:verify" ] \
   || fail "a rework-pass why must key on its first refusal"
 [ "$(fault_shape_key "claude run failed rc=1")" = "run-failed:rc=1" ] || fail "key for rc=1: '$(fault_shape_key "claude run failed rc=1")'"
-[ -z "$(fault_shape_key "run exited 0 but opened no PR on sana/ask-1 (no output)")" ] || fail "a no-diff run must not be counted as a machine fault"
+[ -z "$(fault_shape_key "run exited 0 but opened no PR on sana/ask-1 (its output is in the attempts ledger)")" ] || fail "a no-diff run must not be counted as a machine fault"
 [ -z "$(fault_shape_key "claude run failed rc=143")" ] && [ -z "$(fault_shape_key "claude run failed rc=137")" ] \
   || fail "a run killed by the worker clock (rc=143/137) must not be counted as a machine fault"
 ok "fault_shape_key keys refusals by check and failures by exit code, and skips no-diff"

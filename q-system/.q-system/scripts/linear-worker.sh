@@ -256,6 +256,7 @@ ENV_HALT_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-env-halt.$$"
 # real outage into ordinary output and the issue is charged for it. Same defect
 # as the marker, pointed at the ledger instead of the alert.
 RUN_OUT_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-runout.$$"
+RUN_STATUS_FILE="$RUN_OUT_FILE.status"
 # PROOF THIS RUN HEARD THE RUNNER ANSWER, the only thing that may re-arm the
 # once-per-outage page (PR #421 round 5, major). The release after the loop used
 # to be unconditional, so a tick that SKIPPED every ready issue (attempt cap,
@@ -578,7 +579,12 @@ run_bounded() {  # run_bounded <seconds> <cmd...>
   "$@" &
   local job=$!
   set +m
-  ( sleep "$secs"; kill -0 "$job" 2>/dev/null && {
+  # The sleep dies with the watchdog. A plain `sleep` here outlived every run that finished
+  # in time. `jobs -p`, not a stored $!: a run that ends at once stops the watchdog between
+  # the two, and 7 of 20 timers stayed.
+  ( trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM
+    sleep "$secs" >/dev/null 2>&1 &
+    wait $!; kill -0 "$job" 2>/dev/null && {
       echo "$(TS) TIMEOUT after ${secs}s; killing process group $job" >>"$LOG"
       kill -TERM -"$job" 2>/dev/null
       sleep 5
@@ -2968,7 +2974,7 @@ DONE=0
 # Now that the path carries `$$` this clears only OUR OWN file, which is what
 # makes it safe to run while another worker is mid-loop. The unsuffixed name is
 # swept too: it is what pre-upgrade runs wrote, and nothing reads it any more.
-rm -f "$ENV_HALT_FILE" "$RUN_OUT_FILE" "$RUNNER_OK_FILE" "$STATE_DIR/linear-worker-env-halt" 2>/dev/null || true
+rm -f "$ENV_HALT_FILE" "$RUN_OUT_FILE" "$RUN_STATUS_FILE" "$RUNNER_OK_FILE" "$STATE_DIR/linear-worker-env-halt" 2>/dev/null || true
 # AND ANY PAIR WHOSE PID IS DEAD (PR #421 round 1, minor). A run killed
 # mid-loop (launchd reap, SIGKILL, reboot) never reaches its own clear, and
 # nothing else ever removed its files. A live worker's pair is left alone:
@@ -4417,6 +4423,9 @@ that will outlast the time left. Time spent waiting on background work after you
    Choosing (a) when it is really (b) is the costly mistake: it throws away a good
    spec and hides the real constraint. Ask yourself: would a perfectly written DoR
    still fail here? If yes, it is (b).
+   A STOP CLAUSE in the DoR (\"if this check shows X, the diagnosis is wrong\") ends the same
+   way (ASK-7495): the fault is somewhere else, so write (a) and name where; or nothing is left
+   to build, so write (c). A stop only in your last message counts as a run that did nothing.
 
    Then post the same reasoning via progress and STOP. Do not improvise a different task.
    NEVER route around a refused permission by another route (writing the file through
@@ -5426,7 +5435,12 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     else
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
-      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}}"
+      # The evidence goes first (ASK-7486): the bump can be the one that caps the ticket,
+      # and cap-ladder.py builds its packet from this row.
+      git -C "$TREE" status --porcelain=v1 --branch > "$RUN_STATUS_FILE" 2>&1 || true
+      python3 "$LEDGER" "$ATTEMPTS" record-run "$ISSUE" "$TARGET_REPO" "$BRANCH" "$RUN_STATUS_FILE" "$RUN_OUT_FILE" >/dev/null 2>&1 \
+        || say "WARN: $ISSUE: this run's repo, branch and output were not recorded; the cap RCA will not see them"
+      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH (its output is in the attempts ledger)}}}"
       N3="$(attempts_for "$ISSUE")"
       if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
         requeue_issue "$ISSUE" cap "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"
@@ -5474,7 +5488,7 @@ done
 # it can state how many issues went UNATTEMPTED -- that number is only knowable
 # once the loop has stopped. One machine-wide condition, one ticket, naming what
 # a human would otherwise reconstruct from eleven identical TERMINAL lines.
-rm -f "$RUN_OUT_FILE" 2>/dev/null || true
+rm -f "$RUN_OUT_FILE" "$RUN_STATUS_FILE" 2>/dev/null || true
 if [ -f "$ENV_HALT_FILE" ]; then
   HALT_RAW="$(cat "$ENV_HALT_FILE" 2>/dev/null)"
   # CONSUMED ON READ. The marker has now done its whole job, and leaving it on

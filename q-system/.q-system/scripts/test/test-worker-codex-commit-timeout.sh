@@ -147,6 +147,16 @@ run_bounded 5 true
 [ "${RUN_TIMED_OUT:-}" = "0" ] && ok "a run that finishes in time reads RUN_TIMED_OUT=0" \
   || bad "a fast run read RUN_TIMED_OUT='${RUN_TIMED_OUT:-}'"
 
+# 5c. Its timer goes with it. 108 leftover `sleep 1800` were on the Mac on 2026-12-24.
+SECS="86$((RANDOM % 900 + 100))"     # a length nobody else sleeps
+timers() { ps -axo args= | grep -c "^sleep $SECS\$"; }
+sleep "$SECS" & probe=$!; sleep 0.3
+[ "$(timers)" = "1" ] && ok "self-test: a live timer is counted" || bad "the timer count does not see a live timer"
+kill "$probe" 2>/dev/null; wait "$probe" 2>/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do run_bounded "$SECS" true; done; sleep 0.5
+[ "$(timers)" = "0" ] && ok "ten finished runs leave no timer behind" || bad "$(timers) timer(s) outlived ten finished runs"
+ps -axo pid=,args= | awk -v s="$SECS" '$2 == "sleep" && $3 == s {print $1}' | while read -r p; do kill "$p" 2>/dev/null; done
+
 # 6. The Codex prompt carries the issue and says not to call Linear or commit.
 SYNC="$WORK/stub-sync/sync.py"
 mkdir -p "$WORK/stub-sync"

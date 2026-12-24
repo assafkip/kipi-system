@@ -176,6 +176,7 @@ fi
 # ASK-822: the claim with NO evidence. Not a verified no-op.
 if grep -q 'ASK-822' <<<"\$*"; then
   : > .sana-already-done
+  echo "ASK-822 said why it stopped"
 fi
 exit 0
 SH
@@ -353,6 +354,14 @@ if [ "$N3" = "1" ]; then
   ok "an empty claim takes the normal no-PR path and charges its attempt (count=1)"
 else
   bad "an empty claim charges its attempt" "count=$N3"
+fi
+# The cap RCA reads this row (ASK-7486): where the run stood, and its own last words.
+ROW3="$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1]))["ASK-822"]
+print(e.get("repo"), e.get("branch"), e.get("git_status"), e.get("transcript"), sep="|")' "$STATE3/linear-worker-attempts.json" 2>&1)"
+if grep -qF "$(cd "$SKEL3" && pwd)|sana/ask-822|## sana/ask-822" <<<"$ROW3" && grep -qF 'ASK-822 said why it stopped' <<<"$ROW3"; then
+  ok "a run with no PR records its repo, branch, tree and output"
+else
+  bad "a run with no PR records its repo, branch, tree and output" "row: $(tr '\n' '~' <<<"$ROW3" | cut -c1-600)"
 fi
 
 # ============================================================================

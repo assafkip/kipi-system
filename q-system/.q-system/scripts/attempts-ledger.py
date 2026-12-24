@@ -177,6 +177,11 @@ class RefusedUnderTest(Exception):
 # is told to make is the one that holds (set KIPI_STATE_DIR). Reads stay allowed.
 LEDGER_NAME = "linear-worker-attempts.json"
 
+# What a run without a PR left behind, per file, from the END: that is where a run says why
+# it stopped. The one reader (fable-escalate.py) shows 2500, and this whole file is rewritten
+# on every operation.
+RUN_EVIDENCE_CHARS = 4000
+
 
 def _under_test():
     return bool(os.environ.get("PYTEST_CURRENT_TEST")) or os.environ.get("KIPI_TEST") == "1"
@@ -560,6 +565,27 @@ def op_bump(d, issue, counter, ts_key, ts, why=None):
     return True
 
 
+def _tail(path):
+    """The end of a file, "" when it cannot be read: the rest of the evidence still counts."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read()[-RUN_EVIDENCE_CHARS:]
+    except OSError as exc:
+        sys.stderr.write("attempts-ledger: record-run could not read %s (%s)\n" % (path, exc))
+        return ""
+
+
+def op_record_run(d, issue, repo, branch, git_status, transcript, ts):
+    """What a run that exited 0 without a PR left behind (ASK-7486, ASK-7536).
+
+    The cap's RCA had one sentence to go on: no branch to diff, and the output went with the
+    worker's temp file. It could not tell a run that did nothing from one that built in the
+    wrong checkout. REPLACES the last run's evidence, so a retry does not grow the file."""
+    d.setdefault(issue, {}).update(repo=repo, branch=branch, git_status=git_status,
+                                   transcript=transcript, run_recorded_at=ts)
+    return True
+
+
 def op_clear(d, issue, keys):
     e = d.get(issue)
     # Nothing to clear is NOT a write. Rewriting the file for a no-op would touch
@@ -789,6 +815,11 @@ def _run(path, op, rest, ts):
     if op == "bump-attempt":              # bump-attempt <issue> <why>
         issue, why = _args(op, rest, 2)
         _mutate(path, lambda d: op_bump(d, issue, "count", "last", ts, why))
+        return 0
+    if op == "record-run":                # record-run <issue> <repo> <branch> <status-file> <output-file>
+        issue, repo, branch, status_file, output_file = _args(op, rest, 5)
+        status, output = _tail(status_file), _tail(output_file)
+        _mutate(path, lambda d: op_record_run(d, issue, repo, branch, status, output, ts))
         return 0
     if op == "bump-conflict":             # bump-conflict <issue>
         (issue,) = _args(op, rest, 1)

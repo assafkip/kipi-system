@@ -97,7 +97,7 @@ guard="$(printf '%s\n' "$OPENER" | grep -cxF '    if [ "${AHEAD:-0}" -gt 0 ] && 
 # closed head, and converge's router (the real no-pr-reason-lib.sh) reads it as
 # closed-head, never no-diff ("the run left no edits").
 ACCT="$(awk '/^    elif \[ -n "\$CLOSED_HEAD_FAULT" \]; then$/ {on=1} on {print} on && /requeue_issue "\$ISSUE" cap "run exited 0/ {exit}' "$WORKER")"
-grep -qF 'bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}}"' <<<"$ACCT" \
+grep -qF 'bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH (its output is in the attempts ledger)}}}"' <<<"$ACCT" \
   && ok "5a. the charged why is the closed-head reason when there is one" \
   || bad "5a. the no-PR charge carries CLOSED_HEAD_WHY" "$ACCT"
 # shellcheck disable=SC1091
