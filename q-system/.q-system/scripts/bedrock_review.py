@@ -5,6 +5,7 @@ RULE-2026-12-19-ROUTE puts Kimi K3.1 on Bedrock third in the review chain, after
 two Codex logins. This is how that link runs. fleet-run.sh is its only caller.
 
     bedrock_review.py review --model us.moonshotai.kimi-k3.1 --prompt-file F [--context-dir D]
+    bedrock_review.py review --model ... --prompt-file F --context-dir D --tree T   (with a shell)
     bedrock_review.py probe  --model us.amazon.ergo-1.0
 
 review prints the model's text on stdout, exit 0. The text is judged by the same
@@ -28,9 +29,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -44,6 +48,23 @@ CONTEXT_CAP = 400_000
 # gives this seat text-only changes and refuses code (ASK-7844).
 CONTEXT_FILES = ("pr.txt", "pr.files", "pr.diff")
 EXIT_UNREACHABLE = 75
+
+# WITH A SHELL (ASK-7844). Founder, 2026-12-23: "we should have kimi work as it should and
+# replace opus when its supposed to". Kimi through opencode is refused ("The model rejected
+# this prompt"), so the loop is here: Converse with one tool, bash, in a closed box. The box is
+# macOS sandbox-exec: no network, no read of the home folder but the review tree, the context
+# folder and git's own store, writes in the tree and a scratch folder. The environment is built
+# from nothing, so no key or login reaches a command. fleet-run.sh passes --tree only when the
+# seat's test receipt says so (model_route.py seat_has_tools); a box that does not hold is an
+# exit 75 (Box.holds, run before every review; tests/test_kimi_box.py), and the chain goes on to Opus.
+MAX_TURNS, REVIEW_SECONDS, COMMAND_SECONDS, OUTPUT_CAP = 70, 2400, 180, 14_000
+BASH_TOOL = {"tools": [{"toolSpec": {
+    "name": "bash", "description": "Run one bash command in the review tree; returns exit code and output.",
+    "inputSchema": {"json": {"type": "object", "properties": {"command": {"type": "string"}},
+                             "required": ["command"]}}}}]}
+TOOLS_NOTE = ("\n\nYour one tool is bash. It runs in {tree}, the pull request's head. $TMPDIR is "
+              "writable. There is no network and no home folder. Use it: read the code, and run a "
+              "reproducer for every blocker or major.")
 
 
 def _bedrock() -> tuple[str, str]:
@@ -94,10 +115,18 @@ def build_prompt(prompt: str, context_dir: str | None) -> str:
 
 
 def converse(model: str, text: str, max_tokens: int, timeout: int) -> str:
+    return _text(_turn({"modelId": model,
+                        "messages": [{"role": "user", "content": [{"text": text}]}],
+                        "inferenceConfig": {"maxTokens": max_tokens}}, timeout))
+
+
+def _text(out: dict) -> str:
+    blocks = ((out.get("output") or {}).get("message") or {}).get("content") or []
+    return "".join(b.get("text", "") for b in blocks)
+
+
+def _turn(req: dict, timeout: int) -> dict:
     profile, region = _bedrock()
-    req = {"modelId": model,
-           "messages": [{"role": "user", "content": [{"text": text}]}],
-           "inferenceConfig": {"maxTokens": max_tokens}}
     aws = os.environ.get("KIPI_AWS_BIN", "aws")
     # A file, not argv: a 400 KB diff on a command line hits ARG_MAX.
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
@@ -118,8 +147,94 @@ def converse(model: str, text: str, max_tokens: int, timeout: int) -> str:
     if r.returncode != 0:
         raise RuntimeError(f"converse exited {r.returncode}: {r.stderr.strip()[:300]}")
     out = json.loads(r.stdout)
-    blocks = ((out.get("output") or {}).get("message") or {}).get("content") or []
-    return "".join(b.get("text", "") for b in blocks)
+    return out
+
+
+class Box:
+    """One closed folder for the commands of one review."""
+
+    def __init__(self, tree: str, context_dir: str, tmp: str):
+        self.tree, self.tmp = str(Path(tree).resolve()), str(Path(tmp).resolve())
+        git = subprocess.run(["git", "-C", self.tree, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                             capture_output=True, text=True).stdout.strip()
+        reads = [self.tree, self.tmp] + ([str(Path(context_dir).resolve())] if context_dir else []) + ([git] if git else [])
+        allow = " ".join(f'(subpath "{p}")' for p in reads)
+        self.profile = f"""(version 1)
+(allow default)
+(deny network*)
+(deny file-read* (subpath "/Users") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/Volumes"))
+(allow file-read* {allow})
+(allow file-read-metadata)
+(deny file-write*)
+(allow file-write* (subpath "{self.tree}") (subpath "{self.tmp}") (subpath "/dev"))
+"""
+        self.env = {"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": self.tmp, "TMPDIR": self.tmp,
+                    "LANG": "en_US.UTF-8", "KIPI_LINEAR_API_URL": "http://127.0.0.1:9/",
+                    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def run(self, cmd: str, seconds: int = COMMAND_SECONDS) -> tuple[int, str]:
+        p = subprocess.Popen([os.environ.get("KIPI_SANDBOX_BIN", "/usr/bin/sandbox-exec"), "-p", self.profile,
+                              "/bin/bash", "-c", cmd], cwd=self.tree, env=self.env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                             start_new_session=True)
+        try:
+            out, _ = p.communicate(timeout=seconds)
+            rc = p.returncode
+        except subprocess.TimeoutExpired:
+            out, rc = f"(stopped after {seconds} s)", 124
+        finally:
+            # The whole session, also after a clean exit: a child left in the background
+            # would outlive the review (the Mac ran out of processor time on 2026-12-23).
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if len(out) > OUTPUT_CAP:
+            out = out[:OUTPUT_CAP // 2] + f"\n[... {len(out) - OUTPUT_CAP} characters cut ...]\n" + out[-OUTPUT_CAP // 2:]
+        return rc, out
+
+    def holds(self) -> str:
+        """"" when the box is closed and usable, else what is wrong. Asked before the model is."""
+        if self.run("true", 20)[0] != 0:
+            return "sandbox-exec does not start"
+        if self.run(f'ls "{Path.home()}"', 20)[0] == 0:
+            return "the home folder is readable"
+        if self.run(f'touch "{Path.home()}/.kipi-box-probe"', 20)[0] == 0:
+            return "the home folder is writable"
+        if self.run("exec 3<>/dev/tcp/1.1.1.1/443", 20)[0] == 0:
+            return "the network is open"
+        return "" if self.run('echo x > "$TMPDIR/probe" && ls . > /dev/null', 20)[0] == 0 else "its own folder is closed"
+
+
+def review_with_tools(model: str, prompt: str, box: Box, seconds: int = REVIEW_SECONDS) -> tuple[str, int]:
+    """-> (the review text, commands run). The model runs commands until it stops asking."""
+    msgs = [{"role": "user", "content": [{"text": prompt + TOOLS_NOTE.format(tree=box.tree)}]}]
+    end, ran = time.time() + seconds, 0
+    for turn in range(MAX_TURNS):
+        left = int(end - time.time())
+        if left <= 0:
+            raise RuntimeError(f"no review after {seconds} s and {ran} commands")
+        # The cache point moves with the last message, so each turn pays for its own text only.
+        sent = msgs[:-1] + [dict(msgs[-1], content=msgs[-1]["content"] + [{"cachePoint": {"type": "default"}}])]
+        out = _turn({"modelId": model, "messages": sent, "inferenceConfig": {"maxTokens": 16000},
+                     "toolConfig": BASH_TOOL}, min(left, 600) + 5)
+        msg = (out.get("output") or {}).get("message") or {}
+        msgs.append(msg)
+        if out.get("stopReason") != "tool_use":
+            return _text(out), ran
+        results = []
+        for b in msg.get("content") or []:
+            if "toolUse" not in b:
+                continue
+            ran += 1
+            rc, text = box.run(str((b["toolUse"].get("input") or {}).get("command") or ""),
+                               max(1, min(COMMAND_SECONDS, int(end - time.time()))))
+            results.append({"toolResult": {"toolUseId": b["toolUse"]["toolUseId"],
+                                           "content": [{"text": f"exit {rc}\n{text}"}]}})
+        if turn >= MAX_TURNS - 4:
+            results.append({"text": "Few turns are left. Write the complete review now, in the required format."})
+        msgs.append({"role": "user", "content": results})
+    raise RuntimeError(f"no review after {MAX_TURNS} turns and {ran} commands")
 
 
 def main(argv=None) -> int:
@@ -129,6 +244,7 @@ def main(argv=None) -> int:
     r.add_argument("--model", required=True)
     r.add_argument("--prompt-file", required=True)
     r.add_argument("--context-dir")
+    r.add_argument("--tree", help="review with a shell, closed in this folder")
     r.add_argument("--timeout", type=int, default=1800)
     p = sub.add_parser("probe")
     p.add_argument("--model", required=True)
@@ -141,6 +257,21 @@ def main(argv=None) -> int:
             # words opencode printed, measured 2026-12-19 (8 refused, 512 and 16000 answered).
             converse(a.model, "Reply with the single word OK.", 512, a.timeout)
             return 0
+        if a.tree:
+            tmp = tempfile.mkdtemp(prefix="kimi-box.")
+            try:
+                box = Box(a.tree, a.context_dir, tmp)
+                wrong = box.holds()
+                if wrong:
+                    raise RuntimeError(f"no tools, so no review of code: {wrong}")
+                answer, ran = review_with_tools(a.model, Path(a.prompt_file).read_text(errors="replace"), box)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+            if answer.strip():
+                print(f"bedrock_review: {a.model} ran {ran} commands\n")   # review-tier.py seat_commands
+                print(answer)
+                return 0
+            raise RuntimeError(f"no text after {ran} commands")
         text = build_prompt(Path(a.prompt_file).read_text(errors="replace"), a.context_dir)
         answer = converse(a.model, text, 16000, a.timeout)
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
