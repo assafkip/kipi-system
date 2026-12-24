@@ -280,17 +280,25 @@ def main(guard):
 
     # PR #1129 round 1: a one-word slug that is a dictionary word is ordinary text.
     WORD = "harbor"   # synthetic slug that is also an English word
-    words = Path("/usr/share/dict/words")
-    if words.is_file() and WORD in words.read_text(errors="replace").lower().split():
-        with tempfile.TemporaryDirectory() as tmp:
-            home, repo = armed_with_registry(
-                tmp, ROWS + [{"slug": WORD, "last_touch": "2026-12-01", "contacts": []}])
-            rc, out = commit(repo, home, "ordinary", {"a.md": f"the {WORD} config\n"})
-            rc2, _ = commit(repo, home, "ordinary", {"b.md": f"see {DEAL}\n"})
-            record("a one-word slug that is a dictionary word passes; a two-word slug still BLOCKS",
-                   rc == 0 and rc2 != 0 and head_count(repo) == 1, f"rc={rc},{rc2}")
-    else:
-        print("  [SKIP] dictionary-word slug: no system word list on this host")
+    # A COPY OF THE GUARD WITH ITS OWN WORD LIST. GitHub's Linux has no system list, so
+    # these cases were skipped there and ran on the Mac only: 57 against 61 (2026-12-24).
+    words_dir = tempfile.TemporaryDirectory()
+    word_list = Path(words_dir.name) / "words"
+    word_list.write_text(f"{WORD}\nApple\n")
+    old = 'WORDS_FILE = Path("/usr/share/dict/words")'
+    source = Path(guard).read_text()
+    assert source.count(old) == 1, "the guard's word list moved; this copy would test nothing"
+    with_words = Path(words_dir.name) / "client-name-guard.py"
+    with_words.write_text(source.replace(old, f"WORDS_FILE = Path({str(word_list)!r})"))
+    tracked, guard = guard, with_words
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_registry(
+            tmp, ROWS + [{"slug": WORD, "last_touch": "2026-12-01", "contacts": []}])
+        rc, out = commit(repo, home, "ordinary", {"a.md": f"the {WORD} config\n"})
+        rc2, _ = commit(repo, home, "ordinary", {"b.md": f"see {DEAL}\n"})
+        record("a one-word slug that is a dictionary word passes; a two-word slug still BLOCKS",
+               rc == 0 and rc2 != 0 and head_count(repo) == 1, f"rc={rc},{rc2}")
+    guard = tracked
 
     # --- 12. --redact masks terms and never prints one (ASK-7002) ------------
     with tempfile.TemporaryDirectory() as tmp:
@@ -399,24 +407,23 @@ def main(guard):
     # refused commits re-adding this repo's own words. Roots now get the same
     # skip deal_slugs() uses; a non-dictionary one-word root still arms.
     WORD_ROOT, ODD_ROOT = "harbor", "vexmoor"   # synthetic
-    if words.is_file() and WORD_ROOT in words.read_text(errors="replace").lower().split():
-        roots_text = f"# roots\n{WORD_ROOT}\n{ODD_ROOT}\n"
+    guard = with_words
+    roots_text = f"# roots\n{WORD_ROOT}\n{ODD_ROOT}\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_roots(tmp, roots_text)
+        rc, out = commit(repo, home, f"the {WORD_ROOT} launchd label",
+                         {"a.md": f"com.{WORD_ROOT}.sweep and the {WORD_ROOT} gate\n"})
+        record("REGRESSION: a root that is a bare dictionary word passes",
+               rc == 0 and head_count(repo) == 1, f"rc={rc}")
+    for label, msg, files in (
+            ("content", "ordinary", {"a.md": f"{ODD_ROOT} notes\n"}),
+            ("message", f"follow up {ODD_ROOT}", {"a.md": "x\n"})):
         with tempfile.TemporaryDirectory() as tmp:
-            home, repo = armed_with_roots(tmp, roots_text)
-            rc, out = commit(repo, home, f"the {WORD_ROOT} launchd label",
-                             {"a.md": f"com.{WORD_ROOT}.sweep and the {WORD_ROOT} gate\n"})
-            record("REGRESSION: a root that is a bare dictionary word passes",
-                   rc == 0 and head_count(repo) == 1, f"rc={rc}")
-        for label, msg, files in (
-                ("content", "ordinary", {"a.md": f"{ODD_ROOT} notes\n"}),
-                ("message", f"follow up {ODD_ROOT}", {"a.md": "x\n"})):
-            with tempfile.TemporaryDirectory() as tmp:
-                home, repo = armed_with_roots(tmp, roots_text, tokens=False)
-                rc, out = commit(repo, home, msg, files)
-                record(f"a non-dictionary one-word root still BLOCKS ({label})",
-                       rc != 0 and head_count(repo) == 0, f"rc={rc}")
-    else:
-        print("  [SKIP] dictionary-word root: no system word list on this host")
+            home, repo = armed_with_roots(tmp, roots_text, tokens=False)
+            rc, out = commit(repo, home, msg, files)
+            record(f"a non-dictionary one-word root still BLOCKS ({label})",
+                   rc != 0 and head_count(repo) == 0, f"rc={rc}")
+    guard = tracked
     with tempfile.TemporaryDirectory() as tmp:
         home, repo = armed_with_roots(tmp, None)
         rc1, _ = commit(repo, home, "ordinary", {"a.md": f"{ROOT} notes\n"})
