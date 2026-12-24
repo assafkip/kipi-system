@@ -426,6 +426,13 @@ class _CriticalSection:
                         pass
                     continue
                 if time.monotonic() >= deadline:
+                    # Asked once, at the end: a number given out again is no writer (ASK-7562).
+                    if holder is not None and started_after(holder, self.guard):
+                        try:
+                            os.remove(self.guard)
+                        except FileNotFoundError:
+                            pass
+                        continue
                     raise CorruptLock(
                         f"another live process ({holder}) has held {self.guard} "
                         f"for more than {self.timeout}s; refusing rather than "
@@ -709,6 +716,14 @@ def cmd_status(_args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_started_after(args: argparse.Namespace) -> int:
+    """For a shell script with a lock that holds a number: 0 = not the holder, 1 = no proof."""
+    try:
+        return 0 if started_after(int(args.pid), args.lock) else 1
+    except ValueError:
+        return 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd")
@@ -740,6 +755,11 @@ def main() -> int:
 
     p = sub.add_parser("status", help="who holds this working tree")
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("started-after", help="exit 0 when PID started after LOCK was written")
+    p.add_argument("pid")
+    p.add_argument("lock")
+    p.set_defaults(func=cmd_started_after)
 
     args = ap.parse_args()
     if not getattr(args, "cmd", None):
