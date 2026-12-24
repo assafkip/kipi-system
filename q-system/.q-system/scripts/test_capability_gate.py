@@ -14,6 +14,7 @@ import argparse
 import json
 import pathlib
 import shutil
+import re
 import subprocess
 import sys
 import tempfile
@@ -1015,8 +1016,9 @@ def sec_pool():
         with tempfile.TemporaryDirectory() as tmp:
             root = mixed_repo(tmp)
             rc, out = run_gate(root, env=dict(os.environ, KIPI_CAPGATE_WORKERS=str(w)))
-            # the two runs use two tempdirs; the path is the only thing allowed to differ
-            outs[w] = (rc, out.replace(tmp, "TMP"))
+            # Two runs use two tempdirs and never the same tenth of a second: the path and
+            # the measured seconds are the only things allowed to differ.
+            outs[w] = (rc, re.sub(r"(?m)^(  ran \S+) [\d.]+s of", r"\1 _s of", out.replace(tmp, "TMP")))
     rc4, out4 = outs[4]
     check("pool: a failing and a timed-out entry are both reported at workers=4",
           rc4 == 1 and "test-failed rc=3" in out4 and "boom-detail-xyz" in out4

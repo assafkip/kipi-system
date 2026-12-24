@@ -841,7 +841,7 @@ refusal_note() {  # refusal_note <name> <path> <preflight-output-or-empty>
     case "$tag" in
       CLEARED) page_clear "preflight-$key-$check" ;;
       DUE)
-        detail="$(printf '%s\n' "$out" | grep -m1 "^FAIL $check:" | cut -c1-300)"
+        detail="$(grep -m1 "^FAIL $check:" <<<"$out" | cut -c1-300)"
         # No hour count in the text: page_once keys its dedupe on a hash of the
         # message, and a number that grows each tick would file a new ticket each tick.
         page_once "preflight-$key-$check" "kipi dispatch: preflight has refused $name ($path) on check '$check' for ${KIPI_DISPATCH_REFUSAL_HOURS:-12}h or more, so no ticket in that repo can be picked until it passes. ${detail:-FAIL $check}. Do: fix that check in $path (the FAIL text says what is wrong), or turn the repo's dispatch row off with a reason. The first tick that passes clears this."
