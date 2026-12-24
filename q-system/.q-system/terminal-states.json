@@ -553,6 +553,26 @@
       "rationale": "environmental-trigger (self-healing-retry rule 5), and deliberately silent HERE because the worker already paged this outage once under its shared claim (env_alert_claim) and posted one Linear note on the halted issue. The exit-7 page this replaced filed one 'Sana could not open a PR' ticket per issue per tick for a single dead account (PR #421 round 1). The issue is not parked and nothing is charged, so the next dispatch after the runner recovers re-selects it; the consumer of the page is the worker's own emitter, not this exit."
     },
     {
+      "id": "converge-unread-pr",
+      "source": "converge",
+      "class": "infra-retry",
+      "marker": "say_unread_pr; exit 9",
+      "sites": 3,
+      "what": "exit 9. GitHub refused the list of open or merged PRs, so converge cannot tell whether the branch has one. No attempt is charged and nobody is paged; before ASK-7444 this read as no PR: exit 7, one attempt and a page.",
+      "consumer": "com.kipi.dispatch -- the ticket keeps no label and no charge, so the next run selects it again and asks GitHub again",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The dispatcher starts converge for any ready ticket that has no label and no spent attempts."
+      }
+    },
+    {
       "id": "converge-usage-braked",
       "source": "converge",
       "class": "transient",
