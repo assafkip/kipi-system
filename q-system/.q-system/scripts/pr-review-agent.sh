@@ -2170,6 +2170,45 @@ case "${REVIEW_BASE:+delta }$REVIEW_CHAIN" in
     gh pr diff "$PR" $KIPI_GH_REPO_ARGS 2>>"$PR_CONTEXT_DIR/err" | grep '^diff --git ' > "$PR_CONTEXT_DIR/pr.fork" || : > "$PR_CONTEXT_DIR/pr.fork"
     REVIEW_CHAIN="$(review_chain --files-from "$PR_CONTEXT_DIR/pr.fork" --diff-from "$PR_CONTEXT_DIR/pr.diff")" ;;
 esac
+# WORK FOR KIPI-SYSTEM IS REFUSED HERE (ASK-7405). A project's PR that changes a file the
+# fleet sync owns can only lose it: the next sync puts kipi-system's file back, and hooks
+# and the worker run kipi-system's copy anyway. 19 such files were merged on projects'
+# mains by 2026-12-23. The answer is git's (skeleton_bytes.py), so no model is asked.
+# Asked BEFORE a recorded verdict is reused and before the light lane: an approval from
+# before this check would be posted again, and a 3-line edit approved unread.
+# The list is the WHOLE PR's, with BOTH names of a rename. `gh pr diff --name-only` has the
+# new name only, so a shared file moved out of the sync's folders was approved (PR 1701
+# round 1). GitHub's list ends at 3,000 files. Then git's list against the base; without
+# that base, round 1 reads the names from its diff, which is the whole PR.
+SHARED_EDITS=""; _shared=0; _names="$PR_CONTEXT_DIR/pr.names"
+gh api "repos/$STATUS_REPO_PATH/pulls/$PR/files?per_page=100" --paginate \
+  --jq '.[] | .filename, (.previous_filename // empty)' > "$_names" 2>/dev/null || : > "$_names"
+if [ ! -s "$_names" ] || [ "$(wc -l < "$_names")" -ge 3000 ]; then
+  : > "$_names"
+  _bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
+  for _r in "refs/remotes/origin/${_bn:-main}" "refs/heads/${_bn:-main}"; do
+    git -C "$REVIEW_ROOT" -c core.quotePath=off diff --name-only --no-renames "$_r...$HEAD_SHA" > "$_names" 2>/dev/null && break
+  done
+fi
+if [ ! -s "$_names" ] && [ -z "$REVIEW_BASE" ]; then
+  sed -n -e 's#^diff --git a/.* b/##p' -e 's#^rename from ##p' "$PR_CONTEXT_DIR/pr.diff" > "$_names"
+fi
+if [ "$REPLAY" = "1" ]; then :
+elif [ ! -s "$_names" ]; then
+  _shared=1; echo "neither GitHub nor git gave a list of the PR's files" > "$PR_CONTEXT_DIR/err"
+elif grep -Eq '^(q-system|plugins|\.claude)/' "$_names"; then
+  tr '\n' '\0' < "$_names" \
+    | python3 "$SCRIPT_DIR/skeleton_bytes.py" refused --repo "$REVIEW_ROOT" --head "$HEAD_SHA" \
+      > "$PR_CONTEXT_DIR/pr.shared" 2>"$PR_CONTEXT_DIR/err"
+  _shared="${PIPESTATUS[1]}"
+fi
+case "$_shared" in
+  0) ;;
+  3) SHARED_EDITS="$(tr '\0' '\n' < "$PR_CONTEXT_DIR/pr.shared")" ;;
+  *) echo "$(TS) could not tell whether PR #$PR changes files the fleet sync owns ($(head -c 200 "$PR_CONTEXT_DIR/err")); no review, no status. Run this from kipi-system's own checkout. Exit 9." >&2
+     command rm -rf -- "$PR_CONTEXT_DIR"
+     exit 9 ;;
+esac
 # REUSE THE VERDICT ON AN UNMOVED HEAD (ASK-6052). Set in the delta block above
 # only on the default path, so --full and --base never get here. A model call on
 # the sha this engine already reviewed returns the same code to the same model:
@@ -2186,6 +2225,8 @@ esac
 # ASK-5605 reuse does.
 if [ -n "$SAME_HEAD_REC" ] && [ "$REPLAY" != "1" ]; then
   _want_model="$CLAUDE_MODEL"; [ "$ENGINE" = "claude" ] || _want_model="$CODEX_MODEL"
+  # Only this check's own record answers for a refused head; reusing that one spends no round.
+  [ -z "$SHARED_EDITS" ] || _want_model="shared-files-check"
   _same_fields="$(python3 -c 'import json,sys
 try:
     d=json.load(open(sys.argv[1]))
@@ -2218,41 +2259,6 @@ except Exception: print("0")' "$SAME_HEAD_REC" 2>/dev/null || echo 0)"
   echo "  delta: nothing new since the last reviewed sha ${HEAD_SHA:0:12}, but the record is not reused ($_same_why); reading the whole PR."
 fi
 
-# WORK FOR KIPI-SYSTEM IS REFUSED HERE (ASK-7405). A project's PR that changes a file the
-# fleet sync owns can only lose it: the next sync puts kipi-system's file back, and hooks
-# and the worker run kipi-system's copy anyway. 19 such files were merged on projects'
-# mains by 2026-12-23. The answer is git's (skeleton_bytes.py), so no model is asked.
-# Asked BEFORE the light lane, which would approve a 3-line edit unread, and from the WHOLE
-# PR's file list: a later round's diff leaves out a file changed in round 1.
-# GitHub gives no list above 300 files. Then git's list against the base; without that base,
-# round 1 reads the names from its diff, which is the whole PR.
-SHARED_EDITS=""; _shared=0; _names="$PR_CONTEXT_DIR/pr.names"
-cp "$PR_CONTEXT_DIR/pr.fork" "$_names"
-if [ ! -s "$_names" ]; then
-  _bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
-  for _r in "refs/remotes/origin/${_bn:-main}" "refs/heads/${_bn:-main}"; do
-    git -C "$REVIEW_ROOT" -c core.quotePath=off diff --name-only --no-renames "$_r...$HEAD_SHA" > "$_names" 2>/dev/null && break
-  done
-fi
-if [ ! -s "$_names" ] && [ -z "$REVIEW_BASE" ]; then
-  sed -n 's#^diff --git a/.* b/##p' "$PR_CONTEXT_DIR/pr.diff" > "$_names"
-fi
-if [ "$REPLAY" = "1" ]; then :
-elif [ ! -s "$_names" ]; then
-  _shared=1; echo "neither GitHub nor git gave a list of the PR's files" > "$PR_CONTEXT_DIR/err"
-elif grep -Eq '^(q-system|plugins|\.claude)/' "$_names"; then
-  tr '\n' '\0' < "$_names" \
-    | python3 "$SCRIPT_DIR/skeleton_bytes.py" refused --repo "$REVIEW_ROOT" --head "$HEAD_SHA" \
-      > "$PR_CONTEXT_DIR/pr.shared" 2>"$PR_CONTEXT_DIR/err"
-  _shared="${PIPESTATUS[1]}"
-fi
-case "$_shared" in
-  0) ;;
-  3) SHARED_EDITS="$(tr '\0' '\n' < "$PR_CONTEXT_DIR/pr.shared")" ;;
-  *) echo "$(TS) could not tell whether PR #$PR changes files the fleet sync owns ($(head -c 200 "$PR_CONTEXT_DIR/err")); no review, no status. Run this from kipi-system's own checkout. Exit 9." >&2
-     command rm -rf -- "$PR_CONTEXT_DIR"
-     exit 9 ;;
-esac
 # LIGHT LANE (ASK-6245). Founder 2026-12-02: "File it, don't do a full review on a tiny
 # change." Consulting PR #742 (one function, one test, two config rows) waited ~10 min for
 # a full model review on top of a 9-min commit hook and 10-13 min of CI.

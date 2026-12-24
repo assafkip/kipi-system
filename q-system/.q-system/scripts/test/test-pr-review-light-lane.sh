@@ -76,6 +76,8 @@ case "\$*" in
   *"pr checks"*) case "\$CI" in NONE) echo "no checks reported on the 'x' branch" >&2; exit 1 ;; DOWN) echo "HTTP 502: Bad Gateway" >&2; exit 1 ;; esac
                                   printf '%s\n' "\$CI"; case "\$CI" in *'"fail"'*) exit 1 ;; *'"pending"'*) exit 8 ;; esac ;;
   *"api"*"statuses"*)             echo '{}' ;;
+  # GitHub's own list of a PR's files: both names of a rename (previous_filename).
+  *"api"*"/pulls/"*"/files"*)     [ -z "\${NOFILES:-}" ] || exit 1; "$REAL_GIT" -C "\$FX" diff --name-only --no-renames origin/main...HEAD ;;
   *"pr comment"*)                 echo "https://github.com/assafkip/x/pull/1#issuecomment-1" ;;
   *"api"*)                        echo '{}' ;;
 esac
@@ -306,6 +308,41 @@ if refusal "$T" >/dev/null && ! grep -q 'state=success' "$T/gh.log"; then
   ok "round 2 with the shared file outside the newest commits: still refused"
 else
   bad "round 2 lost the refusal: $(tail -6 "$T/run.out")"
+fi
+# The same head again: the recorded refusal is posted again and no round is spent.
+N="$(ls "$W"/home-rshared/.config/kipi/pr-reviews/*pr-1-*.md | wc -l)"
+run rshared "$GREEN"
+if refusal "$T" >/dev/null && [ "$(ls "$W"/home-rshared/.config/kipi/pr-reviews/*pr-1-*.md | wc -l)" = "$N" ]; then
+  ok "a second run on the refused head: the same answer, no new review file"
+else
+  bad "a second run on the refused head: $(tail -4 "$T/run.out")"
+fi
+# An approval recorded for this head before the check existed is not posted again (PR 1701 round 1).
+mk_target rreuse "$SH" 3 >/dev/null
+T="$W/rreuse"; run rreuse "$GREEN" KIPI_REVIEW_LIGHT=0
+REC="$(ls "$W"/home-rreuse/.config/kipi/pr-reviews/*pr-1.verdict.json)"
+python3 - "$REC" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d.update(verdict="APPROVE", usable=True, degraded=False, reviewed_by="opus")
+json.dump(d, open(sys.argv[1], "w"))
+PY
+run rreuse "$GREEN" KIPI_REVIEW_LIGHT=0
+if refusal "$T" >/dev/null && ! grep -q 'state=success' "$T/gh.log"; then
+  ok "an approval recorded for this head earlier: refused, not posted again"
+else
+  bad "a recorded approval skipped the check: $(tail -4 "$T/run.out")"
+fi
+# A shared file moved out of the sync's folders: the PR's list by name shows only the new name.
+mk_target rmoved "$SH" 3 >/dev/null
+T="$W/rmoved"; mkdir -p "$T/docs"
+printf '# base\n' > "$T/$SH"; G -C "$T" mv "$SH" docs/moved.md; G -C "$T" commit -q -am "move it (ASK-1)"
+run rmoved "$GREEN"; cp "$T/gh.log" "$T/gh1.log"
+run rmoved "$GREEN" NOFILES=1 BASEREF=nosuch
+if grep -q 'state=failure' "$T/gh1.log" && refusal "$T" >/dev/null; then
+  ok "a shared file renamed away: refused, from GitHub's list and from the diff"
+else
+  bad "a rename hid the shared file: $(tail -4 "$T/run.out")"
 fi
 # git cannot answer: no status, exit 9, never an approval.
 mk_target rnoanswer "$SH" 3 >/dev/null
