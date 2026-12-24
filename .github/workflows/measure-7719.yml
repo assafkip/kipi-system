@@ -39,5 +39,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: m-${{ matrix.mode }}-${{ matrix.shard }}
+          name: u-${{ matrix.mode }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/out/*.json

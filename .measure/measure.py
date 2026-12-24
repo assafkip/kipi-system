@@ -20,7 +20,15 @@ cg = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cg)
 errors, notes = [], []
 m = cg.load_manifest(root, errors)
-tests = sorted((e for e in m["expected_tests"] if not e.get("quarantine")), key=lambda e: e["path"])[shard::of]
+# ASK-7804: the test files with NO declaration, run the gate's way.
+import subprocess
+declared = {e["path"] for e in m["expected_tests"]}
+found = [f for f in subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines()
+         if re.fullmatch(r"test_.*\.py|.*_test\.py|test[-_].*\.(py|sh)", f.split("/")[-1])
+         and "/fixtures/" not in f and f not in declared]
+runner = lambda f: "bash" if f.endswith(".sh") else "pytest"
+tests = [{"path": f, "runner": runner(f), "timeout_s": 600} for f in sorted(found)][shard::of]
+print("undeclared", len(found), flush=True)
 rows, real = {}, cg.run_contained
 R = str(root)
 CALL = re.compile(r'^\d+\s+(\w+)\((.*)$')
