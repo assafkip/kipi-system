@@ -1030,6 +1030,23 @@ def sec_pool():
     check("pool: output is byte-identical to the serial path",
           outs[1] == outs[4])
 
+    # ASK-7854: real pytest runs, side by side. Each writes down the folder that pytest gave it.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(tmp)
+        rels = [add_test(root, f"q-system/.q-system/scripts/test_own{i}.py",
+                         'import os\ndef test_a(tmp_path):\n'
+                         '    open(os.path.join(os.environ["REC_DIR"], os.path.basename(__file__)), "w")'
+                         '.write(str(tmp_path.parents[2]))') for i in range(4)]
+        write_manifest(root, base_manifest(expected_tests=[entry(r, runner="pytest") for r in rels]))
+        rec = pathlib.Path(tmp) / "rec"
+        rec.mkdir()
+        rc, out = run_gate(root, env=dict(os.environ, REC_DIR=str(rec), KIPI_CAPGATE_WORKERS="4"))
+        temps = [f.read_text() for f in rec.iterdir()]
+        check("pool: four pytest runs side by side share no temp folder",
+              rc == 0 and len(temps) == 4 and len(set(temps)) == 4)
+        check("pool: a pytest run's own temp folder goes with it",
+              len(temps) == 4 and not any(os.path.exists(t) for t in temps))
+
     # Two tests that fight over one directory stand in for a test that writes a
     # shared repo path or a fixed /tmp name. `serial: true` is the answer the
     # ticket asks for, not a skip, and it has to actually separate them.
