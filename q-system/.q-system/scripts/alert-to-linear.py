@@ -197,6 +197,12 @@ _BUDGET_EXEMPT = re.compile(
     r"|queue-throughput-watch \(ASK-7755\): the queue stopped shipping"
     # No disk entry: free-disk levels never file (RULE-2026-12-21-NODISKTICKET),
     # and no_consumer() refuses them before this list is read.
+    # A per-job launchd watchdog alert is the unit of work (ASK-7895): the
+    # watchdog used to aggregate every failing job into one fingerprint, and the
+    # per-detector cap would digest every job after the second, which is the same
+    # silent drop one layer later. These are deduped by exact job label, so a
+    # repeat costs nothing; only a NEW failing job opens a ticket.
+    r"|launchd watchdog: [^\s]+ \("
     # RULE-2026-12-16-LOUDCAP: a model-gate cap that refuses calls stops a job's work for the
     # day. 2026-12-17 its one alert was digested and an agent found the cap hours later.
     # model_gate.check sends it once per job per day, so this cannot flood.
@@ -547,6 +553,15 @@ def _replace_keyed_content(ln, issue_id: str, message: str, reopen: bool = False
 # text. Group 1 is kept; the list between group 1 and group 2 is dropped; group 2
 # keeps a suffix that is its own condition ("[NOT filed to Linear: N]" means the
 # watchdog's per-job filing failed, which must not count on the plain ticket).
+# A per-job launchd watchdog alert (ASK-7895). The label is the job's identity,
+# so it is kept EXACT in the fingerprint instead of passing through _VOLATILE,
+# which strips digits and punctuation and would merge `job-1` with `job-2` (and
+# `daily_books` with `daily-books`). The legacy aggregate shape below is still
+# collapsed for old deployed copies and historical replay.
+_WATCHDOG_JOB_HEAD = re.compile(
+    r"^((?:\[[^\]]*\]\s*)*)launchd watchdog: "
+    r"([a-z0-9][a-z0-9._-]*\.[a-z0-9._-]+)(?=\s|$)",
+    re.IGNORECASE)
 _ROLLUP_LISTS = [
     # launchd-health-check.py: "launchd watchdog: N job issue(s) -- a (x), b (y)"
     re.compile(r"(launchd watchdog: \d+ job issue\(s\)) -- .*?((?: \[not filed to linear: \d+\])?)$",
@@ -579,7 +594,13 @@ def fingerprint(message: str) -> str:
     messages into one ticket. Tested directly: test_alert_to_linear.py pins the
     real 2026-08-10 #general strings as same-fingerprint pairs.
     """
-    norm = message.strip().lower()
+    raw = message.strip()
+    job = _WATCHDOG_JOB_HEAD.match(raw)
+    if job:
+        identity = (f"{job.group(1).lower()}launchd watchdog job "
+                    f"{job.group(2)}")
+        return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+    norm = raw.lower()
     for pattern in _ROLLUP_LISTS:
         norm = pattern.sub(r"\1\2", norm)
     for pattern, repl in _VOLATILE:

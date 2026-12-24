@@ -4080,7 +4080,7 @@ def bundle_members(description: str) -> list:
 
 
 def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.py",
-                  linear=None) -> dict:
+                  linear=None, bundle: bool = True) -> dict:
     """Create a Linear issue per finding, deduped by kipi-key; UPDATE it if stale.
 
     Reuses linear-sync's graphql + remote guard so 'already exists' has exactly one
@@ -4104,6 +4104,11 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
     `linear` injects the linear-sync module, so the create AND update paths are
     provable against an in-memory fake. A test that reached real Linear would
     leave permanent objects behind and could not be re-run.
+
+    `bundle=False` keeps every finding on its own per-subject key. The watchdog
+    passes it: one job's root cause is not another's, so each job gets its own
+    ticket and its own exit path (ASK-7895). The fleet-health scan keeps the
+    default True, where one machine-wide cause is the unit of work.
 
     `skipped_no_key` keeps its name: launchd-health-check.py's own return paths
     and `linear_report_line` read that exact key (ASK-181), and renaming it here
@@ -4144,8 +4149,9 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
     ledger = ls.read_ledger()
     known = set(ledger) | set(remote_keys)
     # After the fetch: which tickets are open decides what may bundle (ASK-7789).
-    findings = bundle_findings(findings, frozenset(
-        k for k, t in remote_keys.items() if t.get("state_type") in OPEN_STATE_TYPES))
+    if bundle:
+        findings = bundle_findings(findings, frozenset(
+            k for k, t in remote_keys.items() if t.get("state_type") in OPEN_STATE_TYPES))
 
     for f in findings:
         key = f["key"]

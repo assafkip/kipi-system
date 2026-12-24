@@ -63,6 +63,9 @@ WATCHED_PREFIXES = (
     "com.claudedaddy.",  # social posters (Pinterest/X/YouTube/refill/repo)
     "com.ask.",          # ASK AI podcast
     "com.assaf.",        # competitive-analysis morning
+    "com.accountant.",   # daily_books; founder's books job (ASK-7895)
+    "com.leads.",        # daily + respond; founder's lead pipeline (ASK-7895)
+    "com.learned.",      # collect/file/respond; learning pipeline (ASK-7895)
 )
 
 # Instance-local additions, one prefix per line ('#' starts a comment). Lives in
@@ -87,6 +90,7 @@ IGNORED_PREFIXES = (
     "com.docker.",
     "com.google.",
     "com.contourdesign.",
+    "homebrew.mxcl.",   # Homebrew services (postgresql@15); third-party (ASK-7895)
 )
 
 # Host-local denylist additions, same format as EXTRA_PREFIXES_FILE. The skeleton
@@ -728,7 +732,8 @@ def file_linear_findings(problems, apply=True):
         return {"created": 0, "existing": 0, "skipped_no_key": 0, "owed": 0}
     try:
         outcome = _fleet_health().file_findings(
-            findings, apply=apply, filer="launchd-health-check.py")
+            findings, apply=apply, filer="launchd-health-check.py",
+            bundle=False)
     except Exception as exc:  # noqa: BLE001
         print(f"linear filing skipped: {exc}", file=sys.stderr)
         return {"created": 0, "existing": 0, "skipped_no_key": len(findings),
@@ -989,6 +994,17 @@ def run_intent_check(dry_run, broken_labels=frozenset()):
     commit(delivered=bool(everyone_told or delivered))
 
 
+def job_alert_message(label, kind, detail):
+    """One job's alert line. The label is the identity, so it leads.
+
+    ASK-7895: the old aggregate rendered every due job into one message, which
+    alert-to-linear.py's rollup rule fingerprinted as one condition. A line per
+    job is what makes the job label part of the fingerprint input.
+    """
+    shown = "installed but NOT running" if kind == "not_loaded" else detail
+    return f"launchd watchdog: {label} ({shown})"
+
+
 def problems_to_ping(problems, state, now):
     """Problems whose kind changed since the last ping, or whose last ping is
     older than the TTL (dedupe spam, but re-ping when failing -> not_loaded)."""
@@ -1129,19 +1145,18 @@ def run(dry_run):
         return
 
     if due:
-        parts = [
-            f"{label} (installed but NOT running)" if kind == "not_loaded"
-            else f"{label} ({detail})"
-            for label, kind, detail in due
-        ]
-        message = f"launchd watchdog: {len(due)} job issue(s) -- " + ", ".join(parts)
-        if unfiled_count(filed):
-            # Slack is the only channel the founder actually reads. Fixing the
-            # stdout counter alone would leave this ping saying "here are the
-            # problems" while the issues meant to hold them never reached the
-            # board. No NEW ping: the one that was already firing carries it.
-            message += f" [NOT filed to Linear: {unfiled_count(filed)}]"
-        record_pings(state, due, now, send_ping(message))
+        unfiled = unfiled_count(filed)
+        for label, kind, detail in due:
+            message = job_alert_message(label, kind, detail)
+            if unfiled and kind in LINEAR_DETECTOR_BY_KIND:
+                # Slack is the only channel the founder actually reads. Fixing
+                # the stdout counter alone would leave this alert saying "here
+                # is the problem" while the issue meant to hold it never reached
+                # the board. Each job's own alert carries the warning, so a
+                # per-job ticket is never silent about a failed filing.
+                message += f" [NOT filed to Linear: {unfiled}]"
+            record_pings(state, [(label, kind, detail)], now,
+                         send_ping(message))
 
     problem_labels = {label for label, _, _ in problems}
     for label in [k for k in state if k not in problem_labels]:
