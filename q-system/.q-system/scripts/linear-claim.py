@@ -69,6 +69,7 @@ Exit codes, shared with linear-sync.py so callers can branch:
 from __future__ import annotations
 
 import argparse
+import calendar
 import glob
 import json
 import os
@@ -245,6 +246,20 @@ def _proc_snapshot(pid: int) -> tuple[str, str] | None:
     if len(parts) != 2 or not parts[0].strip():
         return None
     return parts[0].strip(), parts[1].strip()
+
+
+def started_after(pid: int, path: str) -> bool:
+    """Did this process start after the lock file at `path` was written? Then it is not the
+    one that wrote it: macOS gives a number out again. On 2026-12-23 a killed review's
+    number belonged to an iCloud process, so every later review of that PR refused as
+    "busy", and two cleaners kept its tree for good (ASK-7562).
+
+    For a lock that holds a number and no start time. False on any doubt, as above."""
+    try:
+        started = time.strptime(_proc_snapshot(pid)[0], "%a %b %d %H:%M:%S %Y")
+        return calendar.timegm(started) > os.stat(path).st_mtime
+    except (OSError, TypeError, ValueError, OverflowError):
+        return False
 
 
 def holder_death_reason(record: dict) -> str | None:

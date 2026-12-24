@@ -82,6 +82,8 @@ def setup(td: str, prs: list, row: dict, cap_on: int | None = None, attempts: bo
     (t / "reviews/codex").mkdir(exist_ok=True)
     for name in ("pr-1356", "pr-1387"):
         (t / "reviews/codex" / f"{KEY}__{name}.verdict.json").write_text((FIX / f"codex-{name}.verdict.json").read_text())
+    # Which PR gets a round is the question here, never whether a head was read (ASK-7786).
+    T.mark_read(env, SLUG, E9, NEW, "e" * 40, D0012)
     if cap_on:
         (t / "reviews" / f".round-cap-{KEY}-pr-{cap_on}").write_text("")
     if attempts:
@@ -196,19 +198,17 @@ def case_kept_attempts(script: Path) -> bool:
 
 
 def case_kept_moved(script: Path) -> bool:
-    """At an unread head the kept PR gets its review first; a read head is the next rung."""
+    """The kept PR got its round at the rung; a cap at its new head is the next rung, no second raise."""
     with tempfile.TemporaryDirectory() as td:
         env = setup(td, [pr(1356, "CLOSED"), pr(1387, "OPEN", head=NEW)], real_row(2), cap_on=1387)
-        env["CAP_TEST_UNREAD"] = "1"             # the new head has no counted review
         T.world(env, branch_heads={BR: NEW})
         st = json.loads(Path(td, "state/state.json").read_text())
         st["ASK-7323"]["history"][-1].update(pr=1387, new_pr="")      # a kept-PR row, as climb writes it now
         Path(td, "state/state.json").write_text(json.dumps(st))
         out = ladder(env, script)
-        ok = (state(td).get("rung") == 2 and raised(env) == [1387]
-              and len(lines(td, "reviewer")) == 1 and "unread head" in out)
+        ok = state(td).get("rung") == 3 and raised(env) == [1387] and not lines(td, "reviewer")
         if script == LADDER:
-            check("kept PR at an unread head: one review of that head runs before rung 3, no rung is spent", ok,
+            check("kept PR capped at its new head: rung 3, its rung round is not given twice", ok,
                   (out, raised(env), lines(td, "reviewer")))
         return ok
 
@@ -354,18 +354,15 @@ def _1399_world(td: str) -> dict:
 
 
 def case_new_head_attempts(script: Path) -> bool:
-    """An attempts cap does not skip the unread-head review; it spends no rung."""
+    """An attempts cap on a worker-opened PR at a new head climbs; it is not the arrival round."""
     with tempfile.TemporaryDirectory() as td:
         env = setup(td, [pr(1356, "CLOSED"), pr(1387, "CLOSED"), pr(1420, "OPEN", head=NEW)],
                     real_row(2), attempts=True)
-        env["CAP_TEST_UNREAD"] = "1"             # the new head has no counted review
         T.world(env, branch_heads={BR: NEW})
         out = ladder(env, script)
-        ok = (state(td).get("rung") == 2 and raised(env) == [1420]
-              and len(lines(td, "reviewer")) == 1 and "unread head" in out)
+        ok = state(td).get("rung") == 3 and "is new work" not in out and not lines(td, "reviewer")
         if script == LADDER:
-            check("new head + attempts cap at an unread head: one review, no rung 3 (PR #1413 r1)", ok,
-                  (out, raised(env), lines(td, "reviewer")))
+            check("new head + attempts cap: rung 3, no arrival round (PR #1413 r1)", ok, out)
         return ok
 
 

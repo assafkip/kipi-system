@@ -149,8 +149,7 @@ def enter(report: list, row: dict, state_id: str, issue: str, pr, slug, note, **
 def may_close(state_id: str, facts) -> bool:
     """True only when this row may close and its close rule holds.
 
-    facts: gate_ok, live_head, decided_head, finish_ran, compared_head,
-    head_read. A missing or empty fact the rule needs is False.
+    facts: gate_ok, live_head, decided_head, finish_over, compared_head. A missing or empty fact the rule needs is False.
     """
     spec = state_row(state_id)
     if not spec.get("closes"):
@@ -167,12 +166,12 @@ def may_close(state_id: str, facts) -> bool:
     if state_id in ("decide_due", "close_interrupted"):
         decided = facts.get("decided_head")
         return bool(facts.get("gate_ok") is True and decided and live == decided
-                    and facts.get("finish_ran") is True and facts.get("head_read") is True)
+                    and facts.get("finish_over") is True)
     if state_id == "superseded":
         compared = facts.get("compared_head")
         return bool(compared and live == compared)
     if state_id == "ticket_canceled":
-        return bool(facts.get("head_read") is True)
+        return True
     return False
 
 

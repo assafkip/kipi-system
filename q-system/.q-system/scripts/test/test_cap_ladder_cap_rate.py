@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""rung 4 finishes the PR, nothing splits, nothing closes on an unread head.
+"""rung 4 finishes the PR, nothing splits, an unread head is read before a decision.
 
 The 21 recorded SPLIT parents replay against the new ladder: their cap sends
 them to rung 4 on the same PR, not to a decision. No ticket is filed, no PR is
 closed and no state is completed or canceled. The two rung 4 commands of
-2026-12-22 then pin the no-surprise-close gate: an unread head is refused even
-when the caller names decide, and finish must have run on that very PR.
+2026-12-22 then pin the no-surprise-close gate: the closing rung needs its name,
+an unread head gets its read first even then, and finish must have run on that PR.
 
 The fixture world, the fakes and the helpers are test_cap_ladder.py's. Nothing
 live is read.
@@ -142,24 +142,32 @@ def case_two_commands() -> None:
     cases = (("ASK-7814", 1482, "sana/ask-7814-base-red", "8ba53e5b3"),
              ("ASK-7444", 1489, "sana/ask-7444-waits", "cfa086584"))
     for issue, pr, branch, head in cases:
-        for label, args in (("no --rung", ()), ("--rung decide", ("--rung", "decide"))):
-            rc, out, facts, td = command_run(issue, pr, branch, head, "--apply", *args)
-            try:
-                env = facts["env"]
-                gh = T.log(env, "gh")
-                ok = (rc == 5 and facts["unchanged"]
-                      and f"PR #{pr} is at {head}, which no counted review has read" in out
-                      and not any(c[:2] == ["pr", "close"] for c in gh)
-                      and not T.log(env, "sync") and not T.writes(env))
-                T.check(f"{issue}: {label} at an unread head exits 5 and writes nothing", ok,
-                        (rc, out[-500:], gh, T.log(env, "sync"), T.writes(env)))
-            finally:
-                td.cleanup()
+        rc, out, facts, td = command_run(issue, pr, branch, head, "--apply")
+        try:
+            env = facts["env"]
+            gh = T.log(env, "gh")
+            T.check(f"{issue}: no --rung at an unread head exits 5 and writes nothing",
+                    rc == 5 and facts["unchanged"] and "pass --rung decide" in out
+                    and not any(c[:2] == ["pr", "close"] for c in gh)
+                    and not T.log(env, "reviewer") and not T.log(env, "sync") and not T.writes(env),
+                    (rc, out[-500:], gh, T.log(env, "sync"), T.writes(env)))
+        finally:
+            td.cleanup()
+        rc, out, facts, td = command_run(issue, pr, branch, head, "--apply", "--rung", "decide")
+        try:
+            env = facts["env"]
+            row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())[issue]
+            T.check(f"{issue}: --rung decide at an unread head starts the read, decides and closes nothing",
+                    len(T.log(env, "reviewer")) == 1 and row["history"][-1]["rung"] == 4
+                    and not T.log(env, "fable") and not T.writes(env)
+                    and not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh")),
+                    (rc, out[-500:], row, T.writes(env)))
+        finally:
+            td.cleanup()
         rc, out, facts, td = command_run(issue, pr, branch, head)
         try:
             T.check(f"{issue}: a dry run prints the same refusal and exits 5",
-                    rc == 5 and facts["unchanged"]
-                    and f"PR #{pr} is at {head}, which no counted review has read" in out,
+                    rc == 5 and facts["unchanged"] and "pass --rung decide" in out,
                     (rc, out[-500:]))
         finally:
             td.cleanup()
@@ -253,21 +261,8 @@ def case_closing_rung() -> None:
                 "scheduled run" in text and "--rung decide" in text
                 and "only when named" not in text, text)
 
-    # The scheduled run calls close_gate directly, so its unread-head guard is tested here.
     pr_dict = {"number": pr, "headRefOid": head, "headRefName": branch}
     row = {"history": _history(pr, branch, head, 4)}
-    unread = "PR #1482 is at 8ba53e5b3, which no counted review has read"
-    ladder.unread_close_refusal = lambda slug, pr: unread
-    answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "decide", True)
-    T.check("closing rung: close_gate refuses an unread head for a named hand run",
-            answer.startswith("refused:") and "which no counted review has read" in answer,
-            answer)
-    answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "", False)
-    T.check("closing rung: close_gate refuses an unread head for the scheduled run",
-            answer.startswith("refused:") and "which no counted review has read" in answer,
-            answer)
-
-    ladder.unread_close_refusal = lambda slug, pr: ""
     import os as _os
     with tempfile.TemporaryDirectory() as fd:
         finish_file = Path(fd) / "finish-runs.jsonl"

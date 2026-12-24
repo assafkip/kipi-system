@@ -723,7 +723,7 @@ def case_unread_head_before_any_rung() -> None:
                 len(rv) == 1 and rv[0]["argv"][:1] == [str(pr)] and "--post" in rv[0]["argv"]
                 and "--full" in rv[0]["argv"]
                 and st.get("rung") == 3 and len(st.get("history") or []) == 3
-                and "unread head" in out and "no rung spent" in out, (out, rv, st))
+                and "the review of its unread head" in out and "the cap stays" in out, (out, rv, st))
         T.check("unread head: the review runs with KIPI_ROUTE_SEAT=claude next to KIPI_FLEET_API_KEYS=0",
                 len(rv) == 1 and rv[0].get("route_seat") == "claude" and rv[0].get("api_keys") == "0", rv)
         T.check("unread head: no PR is closed and no ticket is created",
@@ -772,9 +772,8 @@ def case_no_rung_while_ci_runs() -> None:
         env = ci_world(td, unread=True)
         out = T.ladder(env, "--apply")
         rv = T.log(env, "reviewer")
-        T.check("CI running: an unread head gets its review first, even while CI runs, and no rung",
-                len(rv) == 1 and "unread head" in out and "no rung spent" in out
-                and "a CI check is still running" not in out
+        T.check("CI running: an unread head waits for CI too, with no review and no rung",
+                not rv and "a CI check is still running" in out
                 and not state_row(env, "ASK-7444").get("history"), (out, rv))
 
 
@@ -837,11 +836,17 @@ def case_unread_head_never_lands() -> None:
         m.REVIEWS = Path(td)
         (m.REVIEWS / "codex").mkdir()
         pr = {"number": 10, "headRefOid": "a" * 40}
-        T.check("head read: no review in either engine folder is unread", not m.head_read("o/r", pr))
-        (m.REVIEWS / "codex/.work-rounds.jsonl").write_text(json.dumps(
-            {"slug": "o/r", "pr": 10, "head": "a" * 40, "review": "o_r__pr-10-1.md",
-             "seat": "codex", "tools": True}) + "\n")
-        T.check("head read: a counted review in the Codex folder read the head", m.head_read("o/r", pr))
+        head, rec = pr["headRefOid"], m.REVIEWS / "codex/o_r__pr-10.verdict.json"
+        T.check("head read: no review in either engine folder is unread", not m.head_read("o/r", head))
+        rec.write_text(json.dumps({"usable": True, "verdict": "REQUEST CHANGES", "head_sha": head,
+                                   "reviewed_by": "gpt-5.5", "review": "o_r__pr-10-1.md"}))
+        T.check("head read: a verdict in the Codex folder read the head", m.head_read("o/r", head))
+        finding = "major|app.txt|1|synthetic false finding"
+        (m.REVIEWS / "codex/o_r__pr-10-1.md").write_text(_finding_block([finding]))
+        T.check("head read: with its finding open the head is still read", m.head_read("o/r", head))
+        m._rounds_mod().strike(str(m.REVIEWS / "codex"), "o/r", "10", "o_r__pr-10-1.md", head, finding, "synthetic")
+        rec.write_text(rec.read_text().replace("o_r__pr-10-1.md", str(m.REVIEWS / "codex/o_r__pr-10-1.md")))
+        T.check("head read: a review whose every finding was proved false is no read", not m.head_read("o/r", head))
     tries = 3                       # DELTA_TRIES
     with tempfile.TemporaryDirectory() as td:
         env = world(td)
@@ -853,17 +858,9 @@ def case_unread_head_never_lands() -> None:
             out = T.ladder(env, "--apply")
         rv = T.log(env, "reviewer")
         red = [r for r in report_rows(env) if r.get("issue") == "ASK-1" and r.get("red")]
-        T.check("unread head never lands: DELTA_TRIES reviews, a red row, no rung",
-                len(rv) == tries and red
-                and any("review of this head did not land" in str(r.get("note")) for r in red)
-                and not state_row(env, "ASK-1").get("history")
-                and not state_row(env, "ASK-1").get("rung"), (out, rv, red, state_row(env, "ASK-1")))
-        out = T.ladder(env, "--apply")
-        T.check("unread head never lands: no fourth review and no rung, the line says so",
-                len(T.log(env, "reviewer")) == tries
-                and "review of this head did not land" in out
-                and "no rung" in out
-                and not state_row(env, "ASK-1").get("history"), (out, state_row(env, "ASK-1")))
+        T.check("unread head never lands: two red waits, then the third failed review takes rung 1",
+                len(rv) == tries and state_row(env, "ASK-1").get("rung") == 1
+                and "rung 1 (rca) taken" in out, (out, rv, red, state_row(env, "ASK-1")))
 
 
 def case_count_only_asks_matching_rows() -> None:
@@ -1002,6 +999,9 @@ def case_dispute_settlement() -> None:
 
     with tempfile.TemporaryDirectory() as td:
         env, repo, head, review = _dispute_world(td, [finding])
+        env["CAP_TEST_UNREAD"] = "1"        # the struck review alone answers whether the head was read
+        for stub in Path(env["CAP_LADDER_REVIEWS"]).glob("*__pr-read-*.verdict.json"):
+            stub.unlink()
         _write_dispute(Path(env["CAP_LADDER_REVIEWS"]), "o/r", 1479, head, "ASK-7789",
                        review, [_claim(finding, "sh test_dispute.sh", test_files=test_files)])
         before = _round_count(env, "ASK-7789", "sana/ask-7789-one-decision")
@@ -1597,7 +1597,8 @@ def case_live_head_guard_before_close() -> None:
                 if live == listed:
                     live = "e" * 40
                 world["live_heads"] = {"10": live}
-                want = f"PR #10 is at {live}, which no counted review has read"
+                env["CAP_TEST_UNREAD"] = "1"
+                want = f"{live[:10]} was read by no reviewer with tools, so no closing step this once"
             wpath.write_text(json.dumps(world))
             out = T.ladder(env, "--apply")
             after = json.loads(wpath.read_text())
@@ -1762,14 +1763,6 @@ def cap_world(td: str, specs: list) -> dict:
     return env
 
 
-def mark_read(env: dict, issue: str, pr: int, head: str) -> None:
-    """A counted round at head, so the unread-head review has nothing to start."""
-    row = {"slug": "o/r", "pr": pr, "issue": issue, "branch": f"sana/{issue.lower()}",
-           "review": f"read-{pr}.md", "head": head, "seat": "claude-opus-5-6", "tools": True}
-    with (Path(env["CAP_LADDER_REVIEWS"]) / ".work-rounds.jsonl").open("a") as fh:
-        fh.write(json.dumps(row, sort_keys=True) + "\n")
-
-
 def case_limit_shares_climbs_and_reviews() -> None:
     """The run's limit is one budget: unread-head reviews and climbs together."""
     specs = [(f"ASK-{100 + i}", 100 + i, f"{i + 1:040x}", "started") for i in range(5)]
@@ -1789,8 +1782,8 @@ def case_limit_shares_climbs_and_reviews() -> None:
                   ("ASK-112", 112, "b" * 40, "started"),
                   ("ASK-113", 113, "c" * 40, "started")]
         env = cap_world(td, specs2)
-        for issue, number, head, _state in specs2[1:]:
-            mark_read(env, issue, number, head)
+        for _issue, _number, head, _state in specs2[1:]:
+            T.mark_read(env, "o/r", head)
         out = T.ladder(env, "--apply", "--limit", "2")
         rv = T.log(env, "reviewer")
         over = [line for line in out.splitlines() if "over the limit of 2" in line]
@@ -1819,39 +1812,11 @@ def case_over_limit_dispute_dry_writes_nothing() -> None:
                 and out.count("over the limit of 1") == 2, (out, state, raised))
 
 
-def case_tries_used_takes_no_slot() -> None:
-    """DELTA_TRIES spent starts no review, so the next unread head still gets the slot."""
-    first, second = ("ASK-201", 201, "d" * 40, "started"), ("ASK-202", 202, "e" * 40, "started")
-    with tempfile.TemporaryDirectory() as td:
-        env = cap_world(td, [first, second])
-        put_row(env, first[0], {"head_reviews": {
-            f"o/r#{first[1]}@{first[2]}": {"tries": 3, "head": first[2]}}})
-        out = T.ladder(env, "--apply", "--limit", "1")
-        rv = T.log(env, "reviewer")
-        T.check("tries used: no review starts for that head and the next head uses the slot",
-                len(rv) == 1 and rv[0]["argv"][:1] == [str(second[1])]
-                and f"{first[0]}: over the limit" not in out, (out, rv))
-
-
-def case_tries_used_after_a_taken_slot() -> None:
-    """A head with no tries left takes no slot, so the limit never defers its red row."""
-    first, second = ("ASK-201", 201, "d" * 40, "started"), ("ASK-202", 202, "e" * 40, "started")
-    with tempfile.TemporaryDirectory() as td:
-        env = cap_world(td, [first, second])
-        put_row(env, second[0], {"head_reviews": {
-            f"o/r#{second[1]}@{second[2]}": {"tries": 3, "head": second[2]}}})
-        out = T.ladder(env, "--apply", "--limit", "1")
-        rv = T.log(env, "reviewer")
-        red = [r for r in report_rows(env) if r.get("issue") == second[0] and r.get("red")]
-        T.check("tries used after the slot: the line and red row are the same, never the next-run line",
-                len(rv) == 1 and rv[0]["argv"][:1] == [str(first[1])]
-                and f"{second[0]}: PR #{second[1]}: the review of this head did not land after 3 tries" in out
-                and f"{second[0]}: over the limit" not in out
-                and any(r.get("decision") == "REVIEW" for r in red), (out, rv, red))
-
-
 def case_dead_ticket_order() -> None:
-    """A dead ticket closes before review, but only a superseded PR skips the unread guard."""
+    """A dead ticket's PR closes with no review, and the comment says when nobody read the head."""
+    def comments(gh: list) -> str:
+        return " ".join(" ".join(c) for c in gh if c[:2] == ["pr", "close"])
+
     head = "f" * 40
     with tempfile.TemporaryDirectory() as td:
         env = cap_world(td, [("ASK-301", 301, head, "canceled")])
@@ -1864,23 +1829,32 @@ def case_dead_ticket_order() -> None:
     with tempfile.TemporaryDirectory() as td:
         env = cap_world(td, [("ASK-302", 302, head, "canceled")])
         T.world(env, contents={f"{head}:q-system/a.py": "s1", "main:q-system/a.py": "s1"},
-                live_heads={"302": "b" * 40})
+                live_heads={"302": "b" * 40}, branch_heads={"sana/ask-302": "b" * 40})
         out = T.ladder(env, "--apply", "--limit", "2")
         gh = T.log(env, "gh")
-        # The facts come from the live head now (ASK-3829): the moved head holds unread work,
-        # so it is not proven to be on main and it gets its one review.
+        # The facts come from the live head now (ASK-3829): the moved head is not proven to be
+        # on main, so it closes as a killed ticket's work, not as superseded.
         rv = T.log(env, "reviewer")
-        T.check("dead ticket, superseded, live head moved: not closed, the new head is read once",
-                not any(c[:2] == ["pr", "close"] for c in gh)
-                and len(rv) == 1 and rv[0]["argv"][:1] == ["302"], (out, gh, rv))
+        T.check("dead ticket, live head moved: closed as canceled, the comment names the unread head and the branch",
+                "is canceled in Linear" in comments(gh) and "superseded" not in comments(gh)
+                and f"No reviewer with tools has read this head, {'b' * 40}; branch sana/ask-302 keeps its commits."
+                in comments(gh) and not rv, (out, gh, rv))
     with tempfile.TemporaryDirectory() as td:
         env = cap_world(td, [("ASK-303", 303, head, "canceled")])
         T.world(env, contents={f"{head}:q-system/a.py": "s1", "main:q-system/a.py": "s0"})
         out = T.ladder(env, "--apply", "--limit", "2")
         gh = T.log(env, "gh")
-        T.check("dead ticket, not superseded, unread head: reviewed first, not closed",
-                len(T.log(env, "reviewer")) == 1
-                and not any(c[:2] == ["pr", "close"] for c in gh), (out, gh))
+        T.check("dead ticket, not superseded, unread head: closed with no review, the comment says it was not read",
+                not T.log(env, "reviewer") and f"has read this head, {head}; branch sana/ask-303" in comments(gh),
+                (out, gh))
+    with tempfile.TemporaryDirectory() as td:
+        env = cap_world(td, [("ASK-305", 305, head, "canceled")])
+        T.mark_read(env, "o/r", head)
+        T.world(env, contents={f"{head}:q-system/a.py": "s1", "main:q-system/a.py": "s0"})
+        T.ladder(env, "--apply", "--limit", "2")
+        gh = T.log(env, "gh")
+        T.check("dead ticket, read head: the comment claims nothing about an unread head",
+                comments(gh) and "No reviewer with tools" not in comments(gh), gh)
 
 
 def case_approved_head_no_review() -> None:
@@ -1924,7 +1898,7 @@ def main() -> int:
                   case_live_head_guard_before_close,
                   case_dispute_timeout_and_call_site, case_dispute_histories,
                   case_limit_shares_climbs_and_reviews, case_over_limit_dispute_dry_writes_nothing,
-                  case_tries_used_takes_no_slot, case_tries_used_after_a_taken_slot, case_dead_ticket_order,
+                  case_dead_ticket_order,
                   case_approved_head_no_review)
     ran = cases[part - 1::parts]
     for case in ran:

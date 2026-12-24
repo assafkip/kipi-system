@@ -228,13 +228,13 @@
       "signature": null,
       "signature_note": "The fallback: every ticket no other row matches, as in the 2026-11-09 audit's classifier.",
       "fallback": true,
-      "create_paths": ["mcp:mcp__linear__save_issue"],
+      "create_paths": ["mcp:mcp__linear__CreateIssue", "mcp:mcp__linear__save_issue"],
       "gate": "hook",
       "hook": "~/.config/kipi/gate-locked/hooks/linear_gate.py",
       "consumer": "q-system/.q-system/scripts/linear-worker.sh",
       "declare": "per-ticket",
       "exit": {"kind": "worked", "by": "q-system/.q-system/scripts/linear-worker.sh"},
-      "note": "The hook refuses a create with no project (RULE-2026-11-08-PROJECT). ASK-4196's close job is the age exit once built."
+      "note": "exec_ticket_gate.py --hook judges every ticket tool of a Linear connector (linear_connector.py). It also refuses a CreateIssue with no project (RULE-2026-11-08-PROJECT): linear_gate.py reads save_issue only. ASK-4196's close job is the age exit once built."
     },
     {
       "id": "chief-ping-gate",

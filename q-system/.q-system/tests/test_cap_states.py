@@ -484,14 +484,20 @@ def test_review_refused(tmp_path):
                  rung_before=0, rung_after=0, pr_open=True, exhausted=(i == 3))
 
 
+def checkout(env, tmp_path) -> None:
+    """The repo's checkout: a read of an unread head needs one."""
+    env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "kipi-system", "path": str(tmp_path)}])
+
+
 def test_unread_head(tmp_path):
     env = world(tmp_path)
     env["CAP_TEST_UNREAD"] = "1"
+    checkout(env, tmp_path)
     capout(env)
-    for i in range(4):
-        run_case(env, "unread_head", review_delta=(1 if i < 3 else 0),
-                 model_delta=0, rung_before=0, rung_after=0, pr_open=True,
-                 exhausted=(i == 3))
+    # The stub reviewer leaves no verdict: two failed tries wait, the third takes the step.
+    for i in range(2):
+        run_case(env, "unread_head", review_delta=1, model_delta=0, rung_before=0, rung_after=0, pr_open=True)
+    run_case(env, "read_and_capped", review_delta=1, model_delta=1, rung_before=0, rung_after=1, pr_open=True)
 
 
 def test_ci_running(tmp_path):
@@ -673,6 +679,7 @@ def test_reviewer_cap_refusal_is_the_ladders_turn(tmp_path):
 def test_reviewer_cap_refusal_at_an_unread_head_buys_one_review(tmp_path):
     env = world(tmp_path)
     env["CAP_TEST_UNREAD"] = "1"
+    checkout(env, tmp_path)
     capout(env)
     refusal_record(env, "review cap reached (3)", actor="cap-ladder.py")
     run_case(env, "unread_head", review_delta=1, model_delta=0,
@@ -744,9 +751,12 @@ def test_finish_due(tmp_path):
             row["history"][-1]["head"] = "0" * 40
             rewrite_row(env, "ASK-1", row)
             capout(env)
-        run_case(env, "finish_due", review_delta=0, model_delta=(1 if i < 3 else 0),
-                 rung_before=(3 if i == 0 else 4), rung_after=4, pr_open=True,
-                 exhausted=(i == 3))
+        if i < 3:
+            run_case(env, "finish_due", review_delta=0, model_delta=1,
+                     rung_before=(3 if i == 0 else 4), rung_after=4, pr_open=True)
+        else:       # three finishes asked for, none ran: decide is next, and the PR waits no longer
+            run_case(env, "decide_unusable", review_delta=0, model_delta=2,
+                     rung_before=4, rung_after=4, pr_open=True)
 
 
 # ---- table-wide checks -----------------------------------------------------
@@ -826,23 +836,23 @@ def test_every_row_has_actor_exit_and_limit():
 
 def test_close_rules_need_each_fact():
     base = {"decide_due": {"gate_ok": True, "live_head": "h", "decided_head": "h",
-                           "finish_ran": True, "compared_head": "", "head_read": True,
+                           "finish_over": True, "compared_head": "",
                            "remote_head": "h"},
             "close_interrupted": {"gate_ok": True, "live_head": "h", "decided_head": "h",
-                                  "finish_ran": True, "compared_head": "", "head_read": True,
+                                  "finish_over": True, "compared_head": "",
                                   "remote_head": "h"},
             "superseded": {"gate_ok": False, "live_head": "h", "decided_head": "",
-                           "finish_ran": False, "compared_head": "h", "head_read": False,
+                           "finish_over": False, "compared_head": "h",
                            "remote_head": "h"},
             "ticket_canceled": {"gate_ok": False, "live_head": "h", "decided_head": "",
-                                "finish_ran": False, "compared_head": "", "head_read": True,
+                                "finish_over": False, "compared_head": "",
                                 "remote_head": "h"}}
-    needed = {"decide_due": ("gate_ok", "live_head", "decided_head", "finish_ran", "head_read",
+    needed = {"decide_due": ("gate_ok", "live_head", "decided_head", "finish_over",
                              "remote_head"),
-              "close_interrupted": ("gate_ok", "live_head", "decided_head", "finish_ran", "head_read",
+              "close_interrupted": ("gate_ok", "live_head", "decided_head", "finish_over",
                                     "remote_head"),
               "superseded": ("live_head", "compared_head", "remote_head"),
-              "ticket_canceled": ("live_head", "head_read", "remote_head")}
+              "ticket_canceled": ("live_head", "remote_head")}
     for state_id, facts in base.items():
         assert CS.may_close(state_id, facts) is True, state_id
         for key in needed[state_id]:

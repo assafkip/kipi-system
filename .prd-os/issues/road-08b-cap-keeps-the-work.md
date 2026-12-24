@@ -81,7 +81,7 @@ Parent PRD: `.prd-os/prds/prd-one-road-2026-12-23.md`
 
 ## Acceptance
 
-Done when: the 21 recorded splits replay with 0 tickets filed and 0 PRs closed on an unread head, and the two rung 4 commands of 2026-12-22 replay with 2 of 2 refused. Then `--refold` puts 2 of 2 split parents back on their own PRs (1482 and 1489) with 8 of 8 child tickets folded back.
+Done when: the 21 recorded splits replay with 0 tickets filed and 0 PRs closed at an unread head that was not spared first, and the two rung 4 commands of 2026-12-22 replay with 0 of 2 closed. Then `--refold` puts 2 of 2 split parents back on their own PRs (1482 and 1489) with 8 of 8 child tickets folded back.
 
 The merges of 1482, 1479 and 1489 are not this issue's number. They belong to `road-01`, `road-02` and `road-07`. If they were counted here, this issue would wait for issues that wait for it.
 
@@ -107,7 +107,9 @@ Rung 4 closed PR 1482 at 5:00 PM and PR 1489 at 5:13 PM Pacific on 2026-12-22. I
 
 ### Before any rung
 
-- A head that no counted review has read gets one review first. Remove the skip for a kept PR in `new_head_round`. Start that review with `KIPI_ROUTE_SEAT=claude`, so it is Opus until `road-08a-tools-fork` lands.
+- A head that no reviewer with tools has read gets one review first. The rule is ASK-7786's (PR 1613, on main): up to 4 reads per branch, the 4th kept for the closing rung. Start that review with `KIPI_ROUTE_SEAT=claude` and `--full`, so it is Opus until `road-08a-tools-fork` lands.
+- A closing rung at a head nobody read passes it over once per branch, then closes. The close comment says that the head was not read, gives the commit and names the branch, which keeps its commits.
+- Finish is asked for 3 times on a branch. If it never ran by then, decide follows, so no state waits for ever.
 - No rung while a required CI check on the head is running. The next 2-hour run asks again.
 - The rung count is kept per branch and restarts when a PR for the ticket merges.
 
@@ -121,7 +123,7 @@ Rung 4 closed PR 1482 at 5:00 PM and PR 1489 at 5:13 PM Pacific on 2026-12-22. I
 
 ### No surprise close
 
-`--apply` prints the next rung and whether it can close the PR. If it can, it stops with exit 5 unless the caller passes `--rung <name>` with that rung's name. An unread head is refused even with the name. The check runs before any write. A dry run makes the same check and prints the same refusal. The scheduled job follows it too: it takes a closing rung only through the same function, after the finish rung ran on that PR.
+`--apply` prints the next rung and whether it can close the PR. If it can, it stops with exit 5 unless the caller passes `--rung <name>` with that rung's name. An unread head is read first even with the name, and nothing is closed in that run. The check runs before any write. A dry run makes the same check and prints the same refusal. The scheduled job follows it too: it takes a closing rung only through the same function, after the finish rung ran on that PR.
 
 ### `--refold`, used one time
 
@@ -145,7 +147,7 @@ Red on main first. Add cases to `test_cap_ladder.py`, `test_cap_ladder_review_ca
 - Two more false findings must end as struck: chief PR 804 round 1, and PR 1429 round 3.
 - Control: the same three histories with the seat set to Opus still reach the cap at 3.
 
-One mutant for each decision point, and each must turn a named test red: (1) a no-tools round counts; (2) an unnamed seat does not count; (3) only one of the two counts is fixed; (4) a test that stays green with its break strikes a finding; (5) the kept-PR skip comes back; (6) a rung runs while CI is running; (7) the rung count survives a merge; (8) the branch is built from the ticket; (9) the closing rung is taken with no name; (10) an unread head is closed when the rung is named; (11) refold cancels a started child; (12) refold drops a child's comments.
+One mutant for each decision point, and each must turn a named test red: (1) a no-tools round counts; (2) an unnamed seat does not count; (3) only one of the two counts is fixed; (4) a test that stays green with its break strikes a finding; (5) the kept-PR skip comes back; (6) a rung runs while CI is running; (7) the rung count survives a merge; (8) the branch is built from the ticket; (9) the closing rung is taken with no name; (10) an unread head is closed without its read or its one pass; (11) refold cancels a started child; (12) refold drops a child's comments.
 
 ### Added on 2026-12-23, from the second read of merged PRs
 
@@ -176,7 +178,7 @@ It shares `linear-worker.sh` with open change 1432, in a different part of the f
 
 After the merge, and once `git -C ~/.local/state/kipi/dispatch/kipi-system log -1` shows it:
 
-1. `python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/cap-ladder.py --issue ASK-7789 --rung decide`. No `--apply`, so it writes nothing. It prints the refusal for an unread head and exits 5. If that head has been read by then, use the next capped PR with an unread head.
+1. `python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/cap-ladder.py --issue ASK-7789 --rung decide`. No `--apply`, so it writes nothing. It prints the next rung, whether it can close the PR, and, when nobody with tools has read the head, that it is read or spared first. It closes nothing.
 2. `python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/cap-ladder.py --refold ASK-7814 ASK-7444`, read the plan, then the same command with `--apply`.
 3. `gh pr view 1482 -R assafkip/kipi-system --json state,headRefName`, and the same for 1489. Both say OPEN on their own branches.
 4. `launchctl kickstart gui/501/com.kipi.cap-ladder`, then read `~/.config/kipi/cap-ladder.out`. No new line says SPLIT. A capped PR gets one review or "finish" on the same PR number.
@@ -200,7 +202,7 @@ This spec closes at BUILT, because the merge gate refuses an open spec and the R
 - [x] No rung is taken while a required CI check is running
 - [x] The rung count belongs to one line of work, and it restarts after a merge for the ticket
 - [x] SPLIT is gone. Rung 4 finishes the same work where it is, and the ladder files no ticket
-- [x] A hand run is refused a rung that can close the work unless it names it. The scheduled run takes it only after finish ran on that PR. An unread head is refused in both
+- [x] A hand run is refused a rung that can close the work unless it names it. The scheduled run takes it only after finish ran on that PR, or was asked for 3 times and never ran. An unread head is read or passed over once first, in both
 - [x] The refold code, its tests, and its dry run on the real tickets ("2 parents, 8 children folded back, 0 left"). The live refold is a RUN step after the merge. BUILT is not VERIFIED: ASK-3829 stays open until it has run
 - [x] Every state a capped PR can be in is a row in `cap-states.json`: the evidence, one actor, an exit, a limit. One test runs every row. A read that fails closes nothing, and a close needs the closing check, the head it was decided on, and a finish run record
 - [x] The dispatcher and converge ask the ladder for the finish branch before they assume `sana/<id>`

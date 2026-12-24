@@ -245,32 +245,21 @@ def check_bash(command: str, cwd: str):
                f"'client-name-guard-skip: <reason>' on its own line in the body.")
 
 
-# An agent's Linear comment through any Linear MCP server (ASK-7016). A plugin
+# An agent's write through any Linear connector (ASK-7016, ASK-6861). A plugin
 # hook cannot do this: installed plugins are a cache subtree of the plugin only
-# and cannot reach client-name-guard.py (PR #1129 round 1). Same script, same
-# user-scope wiring, a second matcher. It covers every Linear write that carries
-# prose: two review rounds each found one more save_* tool (save_issue, then
-# save_project), so the class is matched, not a list of tools (PR #1190 round 2).
-# Label tools are left out: a label is a name the workspace already uses, and a
-# refusal there has no body to carry the trailer.
-LINEAR_WRITE = re.compile(r"^mcp__[A-Za-z0-9_-]*[Ll]inear[A-Za-z0-9_-]*__(save|create)_(?![a-z_]*label)[a-z_]+$")
-# The prose fields. Ids, team, state, assignee and label lists are left out.
-LINEAR_TEXT_FIELDS = ("body", "title", "description", "patch", "name", "summary", "content")
+# and cannot reach client-name-guard.py (PR #1129 round 1). exec_ticket_gate.py's
+# hook, which is wired on every Linear tool, calls check_linear_comment() too, so
+# this check runs wherever that one does. Which tools write, and which of their
+# fields are prose, is linear_connector.py's answer for both: this file once matched
+# `save_*` and `create_*` by itself, and the connector's rename switched it off.
 
 
-def _strings(v) -> list:
-    """Every string inside a field (a patch is a dict of old/new text)."""
-    if isinstance(v, str):
-        return [v]
-    if isinstance(v, dict):
-        return [s for x in v.values() for s in _strings(x)]
-    if isinstance(v, list):
-        return [s for x in v for s in _strings(x)]
-    return []
-
-
-def linear_text(tin: dict) -> str:
-    return "\n".join(s for f in LINEAR_TEXT_FIELDS for s in _strings(tin.get(f)))
+def _load_connector():
+    path = GUARD.parent / "linear_connector.py"
+    spec = importlib.util.spec_from_file_location("linear_connector_pretool", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def check_linear_comment(body: str):
@@ -300,10 +289,11 @@ def main() -> int:
     try:
         if tool == "Bash":
             rc, msg = check_bash(str(tin.get("command") or ""), str(event.get("cwd") or ""))
-        elif LINEAR_WRITE.search(tool):
-            rc, msg = check_linear_comment(linear_text(tin))
         else:
-            return 0
+            lc = _load_connector()
+            if lc.kind(tool) in ("", "read"):
+                return 0
+            rc, msg = check_linear_comment(lc.prose(lc.linear_tool(tool), tin))
     except Exception as exc:  # noqa: BLE001 -- never wedge every Bash call
         print(f"client-name-pretool: internal error, allowed ({type(exc).__name__})",
               file=sys.stderr)

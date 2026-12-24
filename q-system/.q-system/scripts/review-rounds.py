@@ -225,18 +225,6 @@ def _head_covers(a, b) -> bool:
     return _same_head(a, b)
 
 
-def head_read(d: str, slug: str, pr: str, head: str) -> bool:
-    """A counted, unstruck round for this slug and PR already read this head."""
-    for r in _rows(d):
-        if "struck" in r or r.get("slug") != slug:
-            continue
-        if str(r.get("pr")) != str(pr) or not _same_head(r.get("head"), head):
-            continue
-        if round_counts(d, slug, r.get("review") or "", r):
-            return True
-    return False
-
-
 def _append_row(d: str, row: dict) -> None:
     # One short line in one O_APPEND write: the reviewer is the only writer.
     os.makedirs(d, exist_ok=True)

@@ -95,13 +95,15 @@ elif a[:2] == ["pr", "view"]:
     if "--json" in a:
         fields = a[a.index("--json") + 1].split(",")
         if fields == ["headRefOid"]:
-            if w.get("head_view_fails"):
+            if w.get("head_view_fails") or w.get("head_fault"):
                 sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
             row = p[0] if p else {}
             head = w.get("live_heads", {}).get(str(a[2]), row.get("headRefOid") or "")
             if w.get("head_view_empty"):
                 head = ""
             print(json.dumps({"headRefOid": head}) if "--jq" not in a else head)
+        elif fields == ["comments"]:
+            print(json.dumps({"comments": w.get("comments", [])}))
         elif set(fields) == {"number", "state", "headRefName", "headRefOid"}:
             row = p[0] if p else {}
             print(json.dumps({k: row.get(k) for k in fields}))
@@ -167,6 +169,11 @@ elif a[:1] == ["api"]:
         print(sha)
     elif "/compare/main..." in path:
         b = path.split("/compare/main...", 1)[1]
+        if "patch" in jq:                                  # ASK-7786: a PR's own diff at a sha
+            d = w.get("own_diffs", {}).get(b, [{"f": "q-system/a.py", "p": "@@ -1 +1 @@\n+" + b, "s": b}])
+            if d == "fault":
+                sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+            print(json.dumps(d)); sys.exit(0)
         if w.get("compare_fails"):
             sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
         branches = w.get("branches", {})
@@ -312,11 +319,10 @@ def make_world(tmp: Path) -> dict:
 
 
 def mark_open_heads_read(env: dict) -> None:
-    """Give every open PR head a read row, unless CAP_TEST_UNREAD asks for a new head.
+    """Mark every open PR head read, unless CAP_TEST_UNREAD asks for a new head.
 
     Most worlds hold no review files, so without this every head is unread and the
-    unread-head review answers before the rung under test. These rows name a
-    branch and issue no PR uses, so they cannot reach a cap count.
+    unread-head review answers before the rung under test.
     """
     if env.get("CAP_TEST_UNREAD") or not env.get("CAP_LADDER_REVIEWS"):
         return
@@ -324,32 +330,11 @@ def mark_open_heads_read(env: dict) -> None:
         w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
     except (OSError, ValueError, KeyError):
         return
-    ledger = Path(env["CAP_LADDER_REVIEWS"]) / ".work-rounds.jsonl"
-    rows = []
-    try:
-        rows = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
-    except (OSError, ValueError):
-        pass
-    seen = {(r.get("slug"), str(r.get("pr")), str(r.get("head"))) for r in rows if isinstance(r, dict)}
-    add = []
+    Path(env["CAP_LADDER_REVIEWS"]).mkdir(parents=True, exist_ok=True)
     for slug, prs in w.items():
-        if not isinstance(prs, list):
-            continue
-        for pr in prs:
-            if not isinstance(pr, dict) or pr.get("state") != "OPEN":
-                continue
-            head = str(pr.get("headRefOid") or "")
-            key = (slug, str(pr.get("number")), head)
-            if not head or key in seen:
-                continue
-            seen.add(key)
-            add.append({"slug": slug, "pr": pr.get("number"), "issue": "", "branch": "fixture-read",
-                        "review": f"r-{head}.md", "head": head, "seat": "claude-opus-5-6"})
-    if add:
-        ledger.parent.mkdir(parents=True, exist_ok=True)
-        with ledger.open("a") as fh:
-            for row in add:
-                fh.write(json.dumps(row, sort_keys=True) + "\n")
+        for pr in prs if isinstance(prs, list) else []:
+            if isinstance(pr, dict) and pr.get("state") == "OPEN" and pr.get("headRefOid"):
+                mark_read(env, slug, w.get("live_heads", {}).get(str(pr.get("number"))) or pr["headRefOid"])
 
 
 def ladder_result(env: dict, *args, script: Path = LADDER) -> subprocess.CompletedProcess:
@@ -367,6 +352,16 @@ def ladder(env: dict, *args, script: Path = LADDER) -> str:
 def ladder_rc(env: dict, *args, script: Path = LADDER) -> tuple[int, str]:
     p = ladder_result(env, *args, script=script)
     return p.returncode, p.stdout + p.stderr
+
+
+def mark_read(env: dict, slug: str, *heads: str) -> None:
+    """A tool reviewer's verdict at each head, under no PR number of the world (ASK-7786).
+
+    The ladder reads an unread head before a step. The worlds here pin other rules, so their
+    capped heads count as read; test_cap_ladder_unread_read.py owns the unread ones."""
+    for h in heads:
+        (Path(env["CAP_LADDER_REVIEWS"]) / f"{slug.replace('/', '_')}__pr-read-{h}.verdict.json").write_text(json.dumps(
+            {"usable": True, "verdict": "REQUEST CHANGES", "reviewed_by": "claude-opus-5", "head_sha": h}))
 
 
 def led(env: dict, *op) -> None:
@@ -390,6 +385,10 @@ def led(env: dict, *op) -> None:
                     w["_rework"] = int(w.get("_rework", 0)) + 1
                     pr["headRefOid"] = format(w["_rework"], "x").rjust(40, "c")
         p.write_text(json.dumps(w))
+    if op and op[0] == "record-capout" and not env.get("CAP_TEST_UNREAD"):
+        for slug, prs in json.loads((Path(env["W"]) / "gh-world.json").read_text()).items():
+            if "/" in slug and isinstance(prs, list):
+                mark_read(env, slug, *[pr["headRefOid"] for pr in prs if pr.get("headRefOid")])
     subprocess.run([sys.executable, str(LEDGER), env["CAP_LADDER_ATTEMPTS"], *op],
                    env=env, capture_output=True, text=True, check=False)
 
