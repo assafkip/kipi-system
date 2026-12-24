@@ -321,7 +321,7 @@ def test_shell_door_ends_with_the_model_not_with_what_it_left_behind(rig, tmp_pa
     assert not mark.exists(), "the front end waited for the leftover"
     assert (rc, (tmp_path / "o").read_text(), (tmp_path / "e").read_text()) == (3, "answer\n", "note\n")
     for _ in range(150):
-        if mark.exists():
+        if mark.exists() and mark.read_text():  # made first, written a moment later
             break
         time.sleep(0.2)
     assert mark.read_text() == "alive\n"
