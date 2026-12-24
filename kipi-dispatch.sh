@@ -1439,13 +1439,13 @@ capacity_lane_gate() {
   say "capacity lane: no lane free ($LIVE live, linear-lanes.sh --capacity minus the runs this tick started = $LANES_FREE); no extra run this tick"
   return 1
 }
-# The pick's exclusion list. On a capacity pass it adds every issue already live
-# in the target repo and every issue an earlier capacity pass this tick was refused
-# on, so the worker's pick lands on a DIFFERENT ticket. Without it the pick
-# returns the live ticket again (it sorts first) and the already-live guard
-# below spends the lane on a skip.
+# The pick's exclusion list. Every pass leaves out the issues this tick already
+# dispatched or was refused on (KIPI_DISPATCH_LANE_SKIP_ISSUES), so a run that
+# ended at once is not started again when the rotation cursor wraps back to its
+# repo (ASK-7472). A capacity pass also adds every issue already live in the
+# target repo, so its pick lands on a DIFFERENT ticket instead of the live one.
 capacity_pick_exclude() {
-  local base="$1" extra=""
+  local base="$1" extra="${KIPI_DISPATCH_LANE_SKIP_ISSUES:-}"
   if [ "${CAPACITY_LANE:-0}" = "1" ]; then
     extra="$(live_issues_in "$TARGET_PATH" | tr ',' ' ') ${KIPI_DISPATCH_LANE_SKIP_ISSUES:-}"
   fi

@@ -273,6 +273,7 @@ while :; do
   # the lane count subtracts until their worktree is on the disk it reads.
   env KIPI_REPO="$PINNED" KIPI_DISPATCH_PASS_FILE="$PASS_FILE" KIPI_DISPATCH_PASS="$pass" \
       KIPI_DISPATCH_RESERVED_RUNS="$started" KIPI_DISPATCH_RESERVED_PIDS="$started_pids" \
+      KIPI_DISPATCH_LANE_SKIP_ISSUES="$ROT_DISPATCHED" \
       KIPI_DISPATCH_STALE_RETRY="$(stale_retry_left)" \
     bash "$PINNED/kipi-dispatch.sh" "$@"
   rc=$?
