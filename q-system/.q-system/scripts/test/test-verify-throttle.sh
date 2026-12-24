@@ -164,7 +164,7 @@ KIPI_VERIFY_HOLD_LIMIT=60 bash "$T" "$tmp/fake.sh" "$tmp/n2" 0.1 2>/dev/null; wa
 
 # 14. PR #1551 round 3: the run is killed right after it started something, so nobody ever saw
 #     parent and child together, and the child hangs with the lock.
-bash "$T" "$tmp/hang.sh" "$tmp/left" 2>/dev/null & a=$!
+KIPI_VERIFY_HOLD_LIMIT=1 bash "$T" "$tmp/hang.sh" "$tmp/left" 2>/dev/null & a=$!  # c3fe2df11 read the limit here
 until_ "[ -s '$tmp/left' ]"; kill -TERM "$a"; wait "$a" 2>/dev/null
 until_ "hangs '$tmp/left'" && ok "the leftover is alive after its run" || no "no leftover to test"
 KIPI_VERIFY_HOLD_LIMIT=1 bash "$T" "$tmp/fake.sh" "$tmp/left2" 0.1 2>/dev/null; rc=$?
