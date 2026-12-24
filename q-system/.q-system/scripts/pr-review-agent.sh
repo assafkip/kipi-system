@@ -492,7 +492,9 @@ retire_unverdicted_review() {
 RUN_PID=""; RUN_WATCH=""
 run_bounded() {
   local secs="$1"; shift
-  set -m; "$@" & local job=$!; set +m; RUN_PID="$job"
+  # </dev/null: bash gives a background job that by itself, but not under `set -m`, and codex
+  # exec would then wait on whatever input our caller holds open.
+  set -m; "$@" </dev/null & local job=$!; set +m; RUN_PID="$job"
   local t0="$SECONDS"
   ( _s=""
     trap '[ -n "$_s" ] && kill "$_s" 2>/dev/null; exit 0' TERM

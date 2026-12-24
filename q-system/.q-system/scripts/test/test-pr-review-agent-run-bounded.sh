@@ -97,5 +97,9 @@ for _ in $(seq 1 100); do [ -s "$W/pid-own" ] && break; sleep 0.1; done
 kill -TERM "$rev" 2>/dev/null; wait "$rev" 2>/dev/null
 gone "reviewer stopped"
 
+# 6. The run never reads our caller's input: codex exec would wait on a pipe that stays open.
+got="$( { echo leaked; sleep 3; } | bash -c ". '$W/fn.sh'; run_bounded 20 bash -c 'read -r x; echo \"got=\$x\"'" 2>/dev/null)"
+[ "$got" = "got=" ] && ok "the run gets no input from the caller" || bad "the run read the caller's input: $got"
+
 echo "PASS: $PASS  FAIL: $FAILS"
 [ "$FAILS" -eq 0 ]
