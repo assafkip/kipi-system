@@ -147,7 +147,7 @@ REPAIR = {
     "environment": "linear-worker.sh pages the environment failure itself; read linear-worker.log for the run",
     "stale-checkout": "com.kipi.checkout-follow fast-forwards the pinned checkout",
     "disk-floor": "com.kipi.disk-janitor frees space",
-    "memory-gate": "the dispatcher's memory gate clears when load drops",
+    "memory-gate": "the dispatcher's memory stop reads again each tick and clears when memory or disk is free",
     "dispatcher-silent": "com.kipi.dispatch is not logging: launchctl print gui/501/com.kipi.dispatch",
     "after-dispatch": "runs were dispatched and nothing merged: stall-check reads the worker's run outcomes (ASK-7556), cap-ladder the capped PRs",
     "yield": "runs end without a PR: the fault:<class> line beside it names the class; linear-worker.log has each run",

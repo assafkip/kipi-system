@@ -293,8 +293,9 @@ def unwrap_autolinks(text: str) -> str:
 # same-named file anywhere (paths_overlap), so a guess errs toward sequential.
 # A body that names no file stays undeclared. Not used when a Files line exists
 # but cannot be read (a path outside the repo): that ticket said where it works.
-_FILE_EXTS = ("py", "sh", "md", "json", "jsonl", "js", "mjs", "ts", "tsx", "plist",
-              "yml", "yaml", "toml", "txt", "html", "css", "sql", "cfg", "ini", "zsh")
+_FILE_EXTS = ("py", "sh", "md", "csv", "json", "jsonl", "ndjson", "js", "mjs",
+              "cjs", "ts", "tsx", "plist", "yml", "yaml", "toml", "txt", "diff",
+              "patch", "html", "css", "sql", "cfg", "ini", "zsh")
 _BODY_FILE_RE = re.compile(
     r"(?<![A-Za-z0-9_.\-])([A-Za-z0-9_.\-/~\\]*[A-Za-z0-9_\-]\.(?:%s))(?![A-Za-z0-9_\-])"
     % "|".join(_FILE_EXTS))

@@ -2549,6 +2549,44 @@ def _find_gh(gh_dirs=None):
     return shutil.which("gh", path=os.pathsep.join(d for d in dirs if d))
 
 
+def _gates_red_ready(issue: dict) -> str:
+    """The Definition of Ready for one red nightly check, built from the filer's markers.
+
+    WHY (ASK-7886). linear-worker.sh ready() refuses a ticket with no Definition of
+    Ready, and its queue sorts "No priority" last. ASK-7164 carried a red for 5 nights
+    unpicked, while the same red filed by hand as Urgent was fixed the same day.
+    Only the group marker, known step names and test paths are read, never the issue's
+    prose: the repo is public and this text becomes a work order."""
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location("gates_red_filer", HERE / "gates-red-filer.py")
+    filer = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(filer)
+    body = issue.get("body") or ""
+    group = filer.GROUP_RE.search(body)
+    step = group.group(1) if group else ""
+    paths = sorted(set(re.findall(
+        r"^- `[a-z -]+: ([\w./-]+\.(?:py|sh))` <!-- gates-red-finding", body, re.M)))
+    if step == filer.CAPABILITY_STEP:
+        command, script = f"python3 {filer.GATE} --repo-root .", filer.GATE
+    elif step in filer.STEP_PROBES:
+        argv = filer.STEP_PROBES[step][0]
+        command, script = " ".join(argv), next(a for a in argv[1:] if "/" in a or a.endswith(".py"))
+        if paths and step in filer.PYTEST_FILE_STEPS:
+            command = f"pytest {' '.join(paths)} -q"
+    else:
+        step, command, script = "the failed step", "", ".github/workflows/gates.yml"
+    since = f" Red since `{group.group(2)[:12]}`, as the filer named it." if group else ""
+    files = ", ".join(f"`{p}`" for p in paths or [script])
+    return ("## Definition of Ready\n\n"
+            f"- **Outcome:** the nightly check `{step}` passes on main.{since}\n"
+            f"- **Files:** {files}, and the code its failing lines name\n"
+            f"- **Check:** {f'`{command}` exits 0. ' if command else ''}The failing lines: "
+            "`gh run view <newest red gates.yml run> --log-failed`. After the merge, "
+            "`gh workflow run gates.yml`, and that check is green.\n"
+            "- **Blast radius:** main's own checks\n"
+            "- **Not doing:** skipping, allowlisting or loosening the check")
+
+
 def gates_red_findings(repo_root=None, run=None, gh_dirs=None) -> list:
     """Every OPEN `gates-red` GitHub issue, as one finding each (ASK-2262).
 
@@ -2575,7 +2613,7 @@ def gates_red_findings(repo_root=None, run=None, gh_dirs=None) -> list:
                                 + ", ".join(gh_dirs if gh_dirs is not None else GH_DIRS))
     try:
         proc = run([gh, "issue", "list", "--label", GATES_RED_LABEL, "--state", "open",
-                    "--limit", "50", "--json", "number,title,url,updatedAt"],
+                    "--limit", "50", "--json", "number,title,url,updatedAt,body"],
                    capture_output=True, text=True, timeout=60, cwd=str(root))
     except (OSError, subprocess.SubprocessError) as exc:
         return _gates_red_blind(exc.__class__.__name__)
@@ -2592,8 +2630,9 @@ def gates_red_findings(repo_root=None, run=None, gh_dirs=None) -> list:
         "body": (f"{i.get('url', '')}\n\nOpened by the `report-red` job in "
                  f"`.github/workflows/gates.yml` (last update {i.get('updatedAt', '?')}). "
                  "Each further red run comments on that issue, and the next green run "
-                 "closes it (`report-green`), after which this finding stops.\n\n## Action\n"
-                 "Open the linked run and fix the failing step."),
+                 "closes it (`report-green`), after which this finding stops.\n\n"
+                 + _gates_red_ready(i)),
+        "priority": 1,
     } for i in issues]
 
 
@@ -3551,16 +3590,23 @@ def _outside_state_trees() -> list:
 
 
 def outside_state_findings(trees, timeout: int = 600) -> list:
-    """Run every test marked `outside_state`, one finding per tree with a red one (ASK-7814).
+    """Run every test no gate of its repo runs in full, one finding per tree with a red one (ASK-7814).
 
     These tests grade something no commit in their repo can change (another repo's checkout,
     a file in another project). At the commit door one red test refused every finished build
     that selected it, so verify.sh skips the marker there. This is where they still run: once
-    a day, one issue, instead of a refusal per commit. A run that cannot finish raises, so
+    a day, one issue, instead of a refusal per commit. So do the tests GitHub cannot run, whose
+    mark the tree's .tests-on-github names: a commit runs only the ones it selects (ASK-7719).
+    A run that cannot finish raises, so
     the detector reads UNKNOWN and never clean."""
     findings = []
     for name, tree in trees:
-        got = subprocess.run(["git", "-C", str(tree), "grep", "-l", "-E", r"^ *@pytest\.mark\.outside_state",
+        rows = tree / ".tests-on-github"
+        marks = {f[2] for f in (l.split("#", 1)[0].split() for l in rows.read_text(encoding="utf-8").splitlines())
+                 if len(f) == 3} if rows.is_file() else set()
+        got = subprocess.run(["git", "-C", str(tree), "grep", "-l", "-E",
+                              "|".join([r"^ *@pytest\.mark\.outside_state"]
+                                       + [r"^[^\"'#]*pytest\.mark\." + m for m in sorted(marks)]),
                               "--", "*.py"], capture_output=True, text=True, timeout=60)
         if got.returncode > 1:
             raise RuntimeError(f"{name}: git grep failed: {got.stderr.strip()[-200:]}")
@@ -3572,7 +3618,7 @@ def outside_state_findings(trees, timeout: int = 600) -> list:
             # The deepest suite holding it: pytest runs FROM there, as verify.sh does.
             suite = max((s for s in suites if rel.startswith(s.rstrip("/") + "/")), key=len, default=".")
             r = subprocess.run([_pytest_python(), "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider",
-                                "-m", "outside_state", str(tree / rel)],
+                                "-m", " or ".join(["outside_state", *sorted(marks)]), str(tree / rel)],
                                cwd=tree / suite, capture_output=True, text=True, timeout=timeout)
             failed = [l[len("FAILED "):].split(" - ")[0] for l in r.stdout.splitlines() if l.startswith("FAILED ")]
             if r.returncode == 1 and failed:
@@ -3583,11 +3629,11 @@ def outside_state_findings(trees, timeout: int = 600) -> list:
             findings.append({
                 "subject": f"outside-state-{slug(name)}",
                 "title": f"{name}: a daily check on state outside the repo is red",
-                "body": (f"These tests in {name} are marked `outside_state`: they grade something no "
-                         "commit there can change, so they run here once a day and not at the commit.\n\n"
+                "body": (f"These tests in {name} are marked `outside_state` (no commit there can change what "
+                         "they grade) or as tests GitHub cannot run, so they all run here once a day.\n\n"
                          + "\n".join(f"- `{t}`" for t in sorted(red))
-                         + "\n\n## Action\nRun `python3 -m pytest -m outside_state <file>` from the suite "
-                         "directory; its failure message names what drifted. Fix that thing, not the test."),
+                         + "\n\n## Action\nRun `python3 -m pytest <file>` from the suite directory; its "
+                         "failure message names what drifted. Fix that thing, not the test."),
             })
     return findings
 
@@ -3601,7 +3647,7 @@ def detect_outside_state(_ctx) -> list:
 DETECTORS = [
     {
         "id": "outside-state",
-        "description": "a test that grades state outside its repo is red (kept out of the commit door)",
+        "description": "a test that grades state outside its repo, or that GitHub cannot run, is red",
         "detect": detect_outside_state,
         "action": "file_issue",
         "lesson": "check-blocking-preconditions-before-spending-a-run-and-give-",
@@ -4170,6 +4216,8 @@ def _create_one(ls, finding: dict, apply: bool, team_id: str, project,
         return "waiting"
     if project:
         payload["projectId"] = project["id"]
+    if finding.get("priority"):
+        payload["priority"] = finding["priority"]
     data = ls.graphql(ls.ISSUE_CREATE, {"input": payload})
     # linear-filer-lint-skip: AUTOMATED and currently unmarked. A nightly launchd
     # detector sweep files one issue per finding, so this SHOULD attach
@@ -4270,6 +4318,8 @@ def _refresh_one(ls, finding: dict, apply: bool, tracked: dict, team_id: str,
         if state_id:
             update["stateId"] = state_id
             reopening = True
+            if finding.get("priority"):  # on reopen only: an open ticket's priority is the operator's
+                update["priority"] = finding["priority"]
         elif not body_stale:
             # No reopenable state and a current body: nothing useful to send.
             # Counting a daily no-op rewrite as progress would be the same false

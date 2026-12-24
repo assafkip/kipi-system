@@ -175,6 +175,7 @@
       "consumer": "q-system/.q-system/scripts/fleet-health-daily.py",
       "action": "re-runs the finding's own check daily and closes the ticket when it passes",
       "routes": [
+        {"id": "gates-red", "match": "kipi-key:\\s*fleet-health/gates-red/gates-red-\\d", "consumer": "q-system/.q-system/scripts/linear-worker.sh", "builds": ["q-system/.q-system/scripts/capability-gate.py", "validate-separation.py", ".github/workflows/gates.yml"], "action": "fixes the red nightly check in code and merges the PR; filed Urgent with a Definition of Ready, so it is picked ahead of older work (ASK-7886)"},
         {"id": "disk-low", "pattern": "disk-low", "consumer": null, "why": "free disk is an environment condition: no code change frees it and no agent or script works the ticket (founder 2026-12-13, ASK-7043). Not filed and not reopened."}
       ],
       "exit": {"kind": "keyed", "by": "q-system/.q-system/scripts/fleet-health-daily.py"}

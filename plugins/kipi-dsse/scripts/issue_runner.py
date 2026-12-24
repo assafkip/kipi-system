@@ -84,6 +84,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from concurrency import ConcurrencyError, assert_no_active_prd  # noqa: E402
 import runtime_receipt  # noqa: E402
 import check_budget  # noqa: E402
+import ticket_passes  # noqa: E402
 import ledger_fragments  # noqa: E402
 import work_item_age  # noqa: E402
 import review_cap_grants  # noqa: E402
@@ -1613,7 +1614,54 @@ def _real_path(paths: Paths, allowed: list[str], seen_per_check: dict[str, set[s
             "not_observed": not_observed, "status": status}
 
 
-def _verify_v2(paths: Paths, state: dict, checks: list[str]) -> int:
+def _github_repeats(paths: Paths, own: list[str], ran: dict, n: int, why_here: str | None) -> tuple:
+    """(checks still to repeat here, GitHub's record or None, why not GitHub, refusal or None).
+
+    ASK-7719: the repeats run on GitHub, one machine per pass. The one local run before this
+    stays, because three answers come only from it: the real file ran at its own path (the
+    observer), a recorded break failed a test the clean run did not, and the count each pass
+    on GitHub has to reach."""
+    if why_here:
+        return own, None, why_here, None
+    stay = [c for c in own if ticket_passes.is_mac_only(
+        paths.repo_root, _test_files(paths, _check_tokens(c), (".py", ".sh")))]
+    go = [c for c in own if c not in stay]
+    note = f"{ONLY_HERE} {', '.join(stay)}" if stay else ""
+    if not go:
+        return own, None, note, None
+    changed = _changed_paths(paths.repo_root, "HEAD")
+    dirty = (["(git could not list the changes)"] if changed is None else
+             sorted(p for p in changed if not _runner_owned(paths, p)))
+    try:
+        return stay, ticket_passes.prove(paths.repo_root, [(c, ran.get(c)) for c in go], n, dirty), note, None
+    except ticket_passes.NoAnswer as exc:
+        return own, None, f"no answer from GitHub: {exc}", None
+    except ticket_passes.NotThere as exc:
+        return [], None, "", (f"{exc}, so GitHub cannot run the {n} passes. Commit, push the branch and "
+                              "verify again. If this code must not be pushed, "
+                              "`verify --here \"<reason>\"` repeats on this Mac.")
+    except ticket_passes.Red as exc:
+        return [], None, "", f"the passes on GitHub are not a proof: {exc}."
+
+
+ONLY_HERE = "only the Mac can run"
+
+
+def _log_long_repeats(issue_id: str, where: str, seconds: float, n: int, why: str) -> None:
+    """The line class C21 is counted from (problem-classes.json). Nothing printed the Mac's
+    repeats before, so eleven fixes to test time were never seen as one problem."""
+    base = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".local/state/kipi")
+    row = {"at": _now_iso(), "issue": issue_id, "where": where, "seconds": round(seconds), "n": n, "why": why}
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        with open(base / "ticket-repeats.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except OSError as exc:
+        sys.stderr.write(f"note: ticket-repeats.jsonl was not written ({exc})\n")
+
+
+def _verify_v2(paths: Paths, state: dict, checks: list[str], why_here: str | None = None) -> int:
+    import time
     from check_budget import full_suite_checks
     issue_id = state["issue_id"]
     v3 = _contract(state) >= 3
@@ -1697,8 +1745,18 @@ def _verify_v2(paths: Paths, state: dict, checks: list[str]) -> int:
            if any(_match(pat, f) for f in _test_files(paths, _check_tokens(c), (".py", ".sh"))
                   for pat in allowed)] if v3 else []
     own = own or checks
+    repeated, github, note = own, None, ""
+    long = (depth["repeat_min"] - 1) * sum(seconds[c] for c in own) > ticket_passes.local_repeats_s()
+    if long and refusals:
+        own = []      # refused already: a repeat would cost minutes and change nothing
+    elif long:
+        own, github, note, refused = _github_repeats(
+            paths, own, {r["command"]: r.get("ran") for r in counts}, depth["repeat_min"], why_here)
+        if refused:
+            refusals.append(refused)
     first = sum(seconds[c] for c in own)
-    n = min(depth["repeat_max"], int(budget // first)) if first > 0 else depth["repeat_max"]
+    n = depth["repeat_min"] if not own else (
+        min(depth["repeat_max"], int(budget // first)) if first > 0 else depth["repeat_max"])
     if n < depth["repeat_min"]:
         slowest = max(own, key=seconds.get)
         refusals.append(
@@ -1707,12 +1765,17 @@ def _verify_v2(paths: Paths, state: dict, checks: list[str]) -> int:
             f"(size class {sized['class']}: {sized['reasons'][0]}). Slowest: "
             f"{slowest!r} at {seconds[slowest]:.0f}s. Narrow it to the files this issue changes.")
         green = 0
+    elif not own:
+        green = n if github else 1
     else:
-        green = 1
+        green, t0 = 1, time.monotonic()
         for _ in range(n - 1):
             ok = all(subprocess.run(c, shell=True, cwd=paths.repo_root, capture_output=True,
                                     text=True).returncode == 0 for c in own)
             green += ok
+        if long:
+            _log_long_repeats(issue_id, "mac-only" if note.startswith(ONLY_HERE) else "mac",
+                              time.monotonic() - t0, n, note)
         if green < n:
             refusals.append(f"green {green} of {n} runs: a check that fails some of the time "
                             "is not a green.")
@@ -1721,10 +1784,14 @@ def _verify_v2(paths: Paths, state: dict, checks: list[str]) -> int:
         "defined_vs_ran": counts,
         "mutants": mutants,
         # The class is sealed with the count, so close can say which minimum it held n to.
-        "repeats": {"green": green, "n": n, "first_pass_seconds": round(first, 2),
+        "repeats": {"green": green, "n": n, "first_pass_seconds": round(sum(seconds[c] for c in repeated), 2),
                     "budget_seconds": budget, "size_class": sized["class"],
-                    "repeat_min": depth["repeat_min"], "repeated": own},
+                    "repeat_min": depth["repeat_min"], "repeated": repeated,
+                    "where": "github" if github else "here", "here": own, "note": note},
     }
+    if github:
+        result_green["repeats"]["github"] = github
+        _log_long_repeats(issue_id, "github", 0, n, note)
     if broke is not None:
         result_green["break"] = broke
     state["verified_green"] = result_green
@@ -1745,7 +1812,9 @@ def _verify_v2(paths: Paths, state: dict, checks: list[str]) -> int:
                                           if k in r} for r in counts],
                       "mutants": {k: mutants[k] for k in ("status", "reason", "rows")},
                       **({"break": broke} if broke is not None else {}),
-                      "repeats": f"{green} of {n}"}))
+                      "repeats": f"{green} of {n}",
+                      "repeats_ran": github["url"] if github else "here" + (f": {note}" if note else ""),
+                      **({"repeats_here": own} if github and own else {})}))
     return 0
 
 
@@ -1930,7 +1999,7 @@ def cmd_verify(paths: Paths, args: argparse.Namespace) -> int:
                 "no required_checks in the spec snapshot; nothing to verify. "
                 "Add a check to the issue spec, or amend the spec if it is wrong.\n")
             return 2
-        return _verify_v2(paths, state, list(checks))
+        return _verify_v2(paths, state, list(checks), getattr(args, "here", None))
     evidence = []
     for command in checks:
         result = subprocess.run(command, shell=True, cwd=paths.repo_root,
@@ -2665,6 +2734,9 @@ def cmd_close(paths: Paths, args: argparse.Namespace) -> int:
     ran = state.get("ran_evidence") if state["receipts"].get(RAN_FIELD) else None
     if ran:
         receipt["ran_evidence"] = _public_ran(ran)
+    passes = ((state.get("verified_green") or {}).get("repeats") or {}).get("github")
+    if passes:
+        receipt["github_passes"] = passes      # ci_reverify.py asks GitHub about it again on the PR
     if state.get("reopened_from"):
         receipt["reopened_from"] = state["reopened_from"]
     landed = _append_receipt(paths.receipts_path, receipt)
@@ -3239,7 +3311,13 @@ def _approval(repo: str, pr: str, sha: str, depth: int = 0) -> dict:
         if (found["status"].get("creator") or {}).get("login") != (newest.get("creator") or {}).get("login"):
             raise ValueError(f"the approval on {sha[:12]} was carried by someone other than the "
                              "reviewer that gave it")
-        return {**found, "form": "carried approval", "carried_from": source}
+        seat_urls = list(found.get("carried_seat_urls") or [])
+        seat = next((st for st in statuses if st.get("context") == SECOND_SEAT_CONTEXT), None)
+        if (seat is not None and seat.get("state") == "success"
+                and _COMMENT_URL.search(seat.get("target_url") or "")):
+            seat_urls.append(seat["target_url"])
+        return {**found, "form": "carried approval", "carried_from": source,
+                "carried_seat_urls": seat_urls}
     if said.startswith(_SECOND_SEAT) and not newest.get("target_url"):
         held = next((st for st in ours[1:] if st.get("state") == "pending" and st.get("target_url")
                      and str(st.get("description")).startswith("risk hold")), None)
@@ -3460,8 +3538,11 @@ def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
         head, found = _read_pr_verdict(repo, pr, _git_head_sha(paths.repo_root))
         status, comment = found["status"], found["comment"]
         # Up to the newest approving comment: a second seat's findings are this import's too.
+        # A carried approval's second seat read the new head, so its comment is newer than the
+        # ones on the source head (review of PR 1538).
         upto = max(int(_COMMENT_URL.search(u).group(1))
-                   for u in (found["url"], found.get("second_seat_url")) if u)
+                   for u in (found["url"], found.get("second_seat_url"),
+                             *found.get("carried_seat_urls", [])) if u)
         rounds_seen = _reviewer_rounds(repo, pr, comment["user"]["login"], upto)
     except (RuntimeError, ValueError, KeyError, TypeError, IndexError) as exc:
         sys.stderr.write(f"refusing import: {exc}\n")
@@ -3620,7 +3701,10 @@ def main(argv: list[str] | None = None) -> int:
     p_mark.add_argument("receipt")
     p_mark.set_defaults(func=cmd_mark)
 
-    sub.add_parser("verify").set_defaults(func=cmd_verify)
+    p_verify = sub.add_parser("verify")
+    p_verify.add_argument("--here", metavar="REASON", default=None,
+                          help="repeat slow checks on this machine and not on GitHub; the reason is logged")
+    p_verify.set_defaults(func=cmd_verify)
     p_mutant = sub.add_parser("mutant", help="record one mutant run for verify to judge")
     p_mutant.add_argument("name")
     p_mutant.add_argument("--revert-change", dest="revert_change", action="store_true",
