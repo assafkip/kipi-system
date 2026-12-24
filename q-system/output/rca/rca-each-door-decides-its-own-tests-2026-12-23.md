@@ -81,6 +81,16 @@ Not a recurrence of ASK-6627-review-cap-grants-round3: that one is about review 
 
 The proof on a real ticket from start to close is an action item below. It cannot exist before the workflow is on main.
 
+Commit and push, before and after the tests left them (2026-12-23, load 60 to 120 in both columns):
+
+| Repo | Commit before | Commit after | Push before | Push after |
+|---|---|---|---|---|
+| kipi-system | 4 min 34 s and 8 min | 11 s, 21 s, 24 s, 37 s | 3.5 to 5.5 min | 1 to 4 s |
+| chief | 68 to 72 min | 10 s, 15 s; 3 min for a file every test loads | not timed | 4 s |
+| consulting | 37 to 50 min; one notes file 12,500 s | 20 s, 24 s, 37 s; 102 s with Mac-only tests in the change | not timed | 6 s |
+
+The consulting notes file waited behind the one lock per machine. That commit runs no test now and does not take the lock: 37 s.
+
 ## Contributing factors
 
 - Five passes on one busy Mac are not five independent answers. Load was 90 to 107 that day, so a slow pass measured the machine.

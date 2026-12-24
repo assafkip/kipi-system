@@ -196,7 +196,10 @@ def ref_sweep(root_dir, pattern, name_excludes=(), dir_excludes=(), suffixes=Non
     allowlist = SEPARATION_ALLOWLIST if allowlist is None else allowlist
     hits, allowed = [], []
     for root, dirs, files in os.walk(root_dir):
-        dirs[:] = [d for d in dirs if d not in dir_excludes]
+        # Compiled copies are not swept: git ignores them and their source is read here.
+        # The nightly runs pytest first, and Python joins a test's split "KT" + "LYST"
+        # when it compiles, so run 51510360180 was red on 6 .pyc files and no source.
+        dirs[:] = [d for d in dirs if d not in dir_excludes and d != "__pycache__"]
         for f in files:
             if any(ex in f for ex in name_excludes):
                 continue
