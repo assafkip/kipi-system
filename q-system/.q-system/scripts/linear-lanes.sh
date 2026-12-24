@@ -3,13 +3,14 @@
 # runs, one worktree per lane (RULE-2026-12-19-DRAIN, ASK-7417).
 #
 # The lane count is measured, never fixed. Before every new lane:
-#   - free disk must hold the worktree-disk-floor floor (5 GB by default) plus
-#     0.4 GB for each lane the reading allows.
+#   - free disk must hold the worktree-disk-floor floor (5 GB, the founder's) plus
+#     0.4 GB for each lane, plus the memory those lanes may push into swap: what
+#     they use at 1.1 GB each beyond the memory that is free now. macOS keeps swap
+#     on this disk, so short memory is counted as disk and needs no level of its own.
 # Processor load never stops a lane (RULE-2026-12-23-NOLOADSTOP): a check run raised the
 # load past the old 1.5 per core, so the fleet kept waiting on its own work.
-# A second line, "free plus inactive memory over 2 GB", went the same way: no measurement
-# stood behind the 2, and the dispatcher's MEMORY GATE (kipi-dispatch.sh, from the swap event
-# of 2026-11-08) reads the system's own number before every run it starts.
+# A second line, "free plus inactive memory over 2 GB", went the same way, and so did the
+# dispatcher's own memory gate (RULE-2026-12-23-MEMISDISK).
 #
 # Existing guards are reused: worktree-disk-floor.py supplies the disk reading
 # and floor, verify-throttle.sh already serializes each lane's verify.sh, and
@@ -114,15 +115,33 @@ disk_reading() {
   return 1
 }
 
-# -> how many lanes this reading allows in total. 0 on any unreadable guard.
+# -> GB of memory a new run can use before macOS swaps. 0 when it cannot be read: then
+# every lane is counted as if all its memory went to disk.
+ram_free_gb() {
+  local pct bytes
+  if [ -n "${KIPI_LANE_RAM_GB:-}" ]; then printf '%s' "$KIPI_LANE_RAM_GB"; return; fi
+  pct="$(memory_pressure -Q 2>/dev/null | sed -n 's/.*free percentage: *\([0-9][0-9]*\)%.*/\1/p' | head -1)"
+  bytes="$(sysctl -n hw.memsize 2>/dev/null)"
+  is_num "$pct" && is_num "$bytes" || { printf '0'; return; }
+  awk -v p="$pct" -v b="$bytes" 'BEGIN { printf "%.2f", p / 100 * b / 1e9 }'
+}
+
+# -> how many lanes this reading allows in total. 0 on any unreadable disk guard.
+# RUN_GB 1.1: the mean of the highest memory of 13 builds sampled every 20 s on 2026-12-23
+# (0.68 to 2.06 GB, the claude and its children; ASK-7444).
+RUN_GB=1.1
 lane_capacity() {
   local reading free floor
   reading="$(disk_reading)" || { echo 0; return 0; }
   read -r free floor <<<"$reading"
   is_num "$free" && is_num "$floor" || { echo 0; return 0; }
-  awk -v free="$free" -v floor="$floor" 'BEGIN {
-    n = int((free - floor) / 0.4)
-    if (n < 0) n = 0
+  awk -v room="$(awk -v a="$free" -v b="$floor" 'BEGIN { print a - b }')" -v ram="$(ram_free_gb)" -v run="$RUN_GB" 'BEGIN {
+    n = 0
+    while (n < 999) {
+      swap = (n + 1) * run - ram; if (swap < 0) swap = 0
+      if ((n + 1) * 0.4 + swap > room + 1e-9) break
+      n++
+    }
     print n
   }'
 }

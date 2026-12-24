@@ -511,5 +511,18 @@ grep -v 'starting=$((starting - 1))' "$DISPATCH" > "$WORK/mut-twice.sh"
 out="$(free_with "$WORK/mut-twice.sh")"
 [ "$out" = "0" ] && ok "N11 a count that keeps every started run says $out free, so case 15 is load-bearing" || bad "N11 the double count behaves like the fix" "[$out]"
 
+# 16. A rotation pass holds on the same count (RULE-2026-12-23-MEMISDISK). When the disk
+# cannot be read it goes on, because nothing would clear a hold there.
+printf 'echo 0\n' > "$WORK/none.sh"
+rotation_gate() {  # rotation_gate <FLOOR_RC>
+  cut_block "$DISPATCH" '^# --- CAPACITY-LANE:BEGIN' '^# --- CAPACITY-LANE:END ---$' "$WORK/cap.sh"
+  ( REPO="$ROOT"; LIVE=0; RESERVED_RUNS=0; KIPI_DISPATCH_LANES_SH="$WORK/none.sh"; KIPI_DISPATCH_CAPACITY_LANE=0; FLOOR_RC="$1"
+    say() { :; }; memory_cause() { :; }
+    # shellcheck disable=SC1091
+    . "$WORK/cap.sh"; capacity_lane_gate && echo "went on" )
+}
+out="$(rotation_gate 0)/$(rotation_gate 2)"
+[ "$out" = "/went on" ] && ok "16 a rotation pass with no lane free stops; with an unreadable disk it goes on" || bad "16 the rotation pass asks the lane count" "[$out]"
+
 echo "== $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
