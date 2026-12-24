@@ -12,8 +12,14 @@
     "",
     "`shared_exceptions`: every other committed template, each with its reason, the ticket that moves it and an",
     "expiry at most 30 days after `since`. test-job-checkouts.py fails a template that is in neither list or in",
-    "both, and a pinned render that reaches outside its own tree with `/..` (PR #632 review, major 2)."
+    "both, and a pinned render that reaches outside its own tree with `/..` (PR #632 review, major 2).",
+    "",
+    "`machine_only`: a job whose script is in no repo and that touches no checkout, with where the script is."
   ],
+  "machine_only": {
+    "com.kipi.audit-rotate": "~/.claude/audit/rotate.sh, on this machine only (ASK-7444)",
+    "com.kipi.usage-pacer": "~/.config/kipi/usage-pacer.py, on this machine only (ASK-7444)"
+  },
   "applies_to_ident": "kipi-system",
   "pinned_root": ".local/state/kipi/jobs",
   "pinned": [

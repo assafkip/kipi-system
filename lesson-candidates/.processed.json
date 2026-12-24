@@ -3598,5 +3598,11 @@
     "status": "published",
     "date": "2026-12-24",
     "lesson_id": "cleanup-jobs-must-enumerate-from-the-source-of-truth-and-hol"
+  },
+  "hand-caption-apis-block-headless-calls-a-visible-browser-session-still-works": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-21",
+    "lesson_id": "caption-apis-block-headless-calls-a-visible-browser-session-still-works"
   }
 }

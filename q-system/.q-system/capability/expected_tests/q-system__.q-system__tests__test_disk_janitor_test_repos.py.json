@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/tests/test_disk_janitor_test_repos.py",
+ "runner": "python3",
+ "timeout_s": 300
+}

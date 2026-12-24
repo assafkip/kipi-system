@@ -2,7 +2,7 @@
   "_source": "Adapted from /Users/assafkipnis/projects/cole-gtm/gtm/scripts/podcast/sources.json",
   "_notes": [
     "Keyless public sources only for the first reusable workflow.",
-    "Reddit uses /.rss with a browser UA, matching the random-stuff RCA fix.",
+    "Reddit is read from Arctic Shift through plugins/kipi-core/reddit_arctic. The type name reddit_rss is historical.",
     "X/Apify and NotebookLM/email delivery are intentionally not included here."
   ],
   "pool_size": 60,

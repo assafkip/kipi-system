@@ -613,6 +613,26 @@
       "rationale": "environmental-trigger (self-healing-retry rule 5), and deliberately silent HERE because the worker already paged this outage once under its shared claim (env_alert_claim) and posted one Linear note on the halted issue. The exit-7 page this replaced filed one 'Sana could not open a PR' ticket per issue per tick for a single dead account (PR #421 round 1). The issue is not parked and nothing is charged, so the next dispatch after the runner recovers re-selects it; the consumer of the page is the worker's own emitter, not this exit."
     },
     {
+      "id": "converge-unread-pr",
+      "source": "converge",
+      "class": "infra-retry",
+      "marker": "say_unread_pr; exit 9",
+      "sites": 3,
+      "what": "exit 9. GitHub refused the list of open or merged PRs, so converge cannot tell whether the branch has one. No attempt is charged and nobody is paged; before ASK-7444 this read as no PR: exit 7, one attempt and a page.",
+      "consumer": "com.kipi.dispatch -- the ticket keeps no label and no charge, so the next run selects it again and asks GitHub again",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The dispatcher starts converge for any ready ticket that has no label and no spent attempts."
+      }
+    },
+    {
       "id": "converge-usage-braked",
       "source": "converge",
       "class": "transient",
@@ -676,16 +696,6 @@
         "marker": "DISPATCH_ARGV=(./kipi converge --issue",
         "why": "The dispatcher's launch line. Re-entry is bounded, not endless: the attempt was persisted before this exit, so the cap can trip, and when it does the issue lands in attempts-cap-stuck, which is registered terminal."
       }
-    },
-    {
-      "id": "converge-degraded-approval-held",
-      "source": "converge",
-      "class": "infra-failure",
-      "marker": "but that verdict came from the DEGRADED Opus fallback",
-      "sites": 1,
-      "what": "UNREACHABLE since ASK-3832. This was exit 7 on rework_gate returning 50 (a degraded approval). rework_gate no longer returns 50 for any input (test-degraded-approval-gate.sh case 5 sweeps all 525 combinations), so this branch cannot fire; a degraded approval now reaches converge-verdict-terminal like any approval.",
-      "terminal": true,
-      "rationale": "Registered only because the dead branch is still in converge.sh source, and the validator enumerates exits from source. RULE-2026-11-06-C ruled that a degraded (Opus) approval is an approval and removed gate 50; ASK-3832 removed it from the lib and the worker. converge.sh was outside that PR's file list, so its branch stays until a converge.sh change deletes it together with this row. terminal:true is honest here: a branch no input reaches strands nothing."
     },
     {
       "id": "converge-verdict-terminal",
