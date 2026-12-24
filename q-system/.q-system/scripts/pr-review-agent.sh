@@ -2845,13 +2845,14 @@ note_degraded_transition() {   # note_degraded_transition <0|1> [reason]
 # review-risk-lib.sh, cap-ladder.py) and gets it. Before, that chain fell into the single-login
 # arm below and Codex primary read its own approval, or, out of credit, withdrew it.
 # KIPI_RISK_SEAT_SHA is set by the hold's own launcher, so that start is a second read also when
-# a push moved the head after it: no first read is on record at the new head then, and Codex
-# primary read it, under a name the hold took for another model.
+# a push moved the head after it. No first read is on record at the new head then: Codex primary
+# gave both reads, or with Codex out one Opus model did and the hold had no end. So the start
+# takes the first reader's name from the PR's record at any head.
 SECOND_READ=0
 [ "$ENGINE" = "codex" ] && [ -n "${KIPI_RISK_SEAT_SHA:-}" ] && SECOND_READ=1
 if [ "$ENGINE" = "codex" ] && [ -n "${HEAD_SHA:-}" ]; then
-  _first_by="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("reviewed_by") or "" if d.get("head_sha")==sys.argv[2] else "")' \
-                 "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" "$HEAD_SHA" 2>/dev/null || true)"
+  _first_by="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("reviewed_by") or "" if sys.argv[3] or d.get("head_sha")==sys.argv[2] else "")' \
+                 "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" "$HEAD_SHA" "${KIPI_RISK_SEAT_SHA:-}" 2>/dev/null || true)"
   [ -n "$_first_by" ] && SECOND_READ=1
   if [ -n "$_first_by" ] && [ "$_first_by" = "$CLAUDE_MODEL" ]; then
     _other="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude --not-model "$_first_by" --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --tree "$REVIEW_REPO" 2>/dev/null)"

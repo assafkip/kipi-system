@@ -256,21 +256,27 @@ $(tail -8 "$WORK/out.f3")"
 done
 ok "F3: HIGH change, Codex read first -> Opus is the second read, not Codex again"
 
-# F4. A push landed while Codex read, so the seat finds no first read at the head it reviews.
-# KIPI_RISK_SEAT_SHA is what the hold's launcher sets. It is still Opus, never Codex primary.
-run_case ok ok ok
+# F4, F5. A push landed during the first read, so the seat finds no first read at the head it
+# reviews. KIPI_RISK_SEAT_SHA is what the hold's launcher sets. After Codex the second read is
+# Opus, never Codex primary; after Opus, with Codex out, it is the other Opus, never the same.
+moved_head() {  # moved_head <case> <codex> <seat> <the second reader>
+run_case "$2" "$2" ok
 python3 - "$REC" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1])); d["head_sha"] = "0" * 40
 json.dump(d, open(sys.argv[1], "w"))
 PY
 : > "$WORK/codex.calls"
-( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" KIPI_ROUTE_SEAT=claude \
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" KIPI_ROUTE_SEAT="$3" \
     KIPI_RISK_SEAT_SHA="$(printf '0%.0s' $(seq 40))" bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.f4" 2>&1
-[ "$(REC_AT="$SEAT_REC" field reviewed_by)" = "claude-opus-5" ] && [ "$(calls codex)" = 0 ] \
-  || fail "F4: second read by $(REC_AT="$SEAT_REC" field reviewed_by), codex calls=$(calls codex):
+[ "$(REC_AT="$SEAT_REC" field reviewed_by)" = "$4" ] && { [ "$2" = credit ] || [ "$(calls codex)" = 0 ]; } \
+  || fail "$1: second read by $(REC_AT="$SEAT_REC" field reviewed_by), codex calls=$(calls codex):
 $(tail -8 "$WORK/out.f4")"
-ok "F4: the head moved during the first read -> the second seat is still Opus"
+}
+moved_head F4 ok claude claude-opus-5
+ok "F4: the head moved while Codex read -> the second seat is still Opus"
+moved_head F5 credit "" claude-opus-5-5
+ok "F5: the head moved while Opus read, Codex out -> the second seat is the other Opus"
 
 # G. Approval by risk (ASK-7787). A change touching a launchd plist gets the reviewer's
 # APPROVE, but kipi/reviewer-approved is posted PENDING with "risk hold" and the second

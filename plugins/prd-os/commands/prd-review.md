@@ -77,7 +77,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/prd_runner.py" review-round "<prd-id>" --
    |---|---|---|
    | Codex | `codex-review` | `codex-adversarial` |
    | Claude senior-staff-engineer subagent | `claude-review` | `claude-adversarial` |
-   | Kimi on Bedrock (`fleet-run.sh review --model bedrock:<id from routes.jobs.review.text_chain> --prompt-file <f> --files-from <changed paths, one a line>`; text only, a list with code is refused) | `kimi-review` | `kimi-adversarial` |
+   | Kimi on Bedrock (`fleet-run.sh review --model <link from routes.jobs.review.text_chain> --prompt-file <f> --files-from <changed paths, one a line>`; text only, a list with code is refused) | `kimi-review` | `kimi-adversarial` |
 
    Pick the row for the reviewer that ACTUALLY ran. Stamping `codex-*` for a pass Codex did not run puts a false provenance record in the findings ledger — worse than being blocked, in a repo whose whole thesis is receipts. If one reviewer is unavailable (no credits, missing auth), use another row and stamp what ran. Do NOT hardcode an outage into this file: a stale availability note outlives the outage and sends every later session to the wrong reviewer. `manual` and `plan` are the author's own words and the writer refuses them here by design.
 
