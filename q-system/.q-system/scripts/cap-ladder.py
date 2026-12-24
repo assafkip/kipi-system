@@ -2530,6 +2530,174 @@ def new_head_round(issue: str, pr: dict | None, slug: str, row: dict, last: dict
             f"review {reviewed}; {NO_RUNG}")
 
 
+# NO STEP ON A COMMIT NOBODY READ (ASK-7786). The cap counts rounds, not commits. On
+# 2026-12-23 PRs 1535 and 1580 lost an Opus approval to a reviewer with no tools, fixed its
+# finding, and stood capped at a head no reviewer had seen; PRs 1482 and 1489 were closed at
+# one. So before a step the ladder buys ONE review of an unread head, in the same run.
+# THE BOUND: a refused read is followed by the step it was bought for, so pushing again
+# costs the PR a rung each time; and a branch gets UNREAD_READS landed reads in all, keyed
+# by branch, so a new PR number brings no new ones. A review that does not land is a failed
+# try; the DELTA_TRIES-th takes the step with no read, so an outage costs one rung and not
+# the reads after it. A step with no read is never a closing one: it is routed to rescope.
+UNREAD_READS = 4                      # landed ladder reads per branch: one before each of rungs 1 to 4
+NO_TOOLS_SEAT = "bedrock:"            # bedrock_review.py sends text and gets text: it cannot open the code
+
+
+def _verdict_records(slug: str, number: str = "*") -> list:
+    """Usable verdict records of both engines, each as its FIRST reviewer left it.
+
+    A second seat that refuses rewrites the primary's record (verdict, review) and leaves
+    reviewed_by alone, so the reviewer named there gave primary_verdict, not verdict.
+    """
+    out = []
+    for d in (REVIEWS, REVIEWS / "codex"):
+        for p in d.glob(f"{slug.replace('/', '_')}__pr-{number}.verdict.json"):
+            try:
+                rec = json.loads(p.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(rec, dict) or rec.get("usable") is not True:
+                continue
+            if rec.get("verdict_from") == "second-seat":
+                rec = dict(rec, verdict=rec.get("primary_verdict"), review=rec.get("primary_review"))
+            if rec.get("verdict") and not str(rec.get("reviewed_by") or "").startswith(NO_TOOLS_SEAT):
+                out.append(rec)
+    return out
+
+
+def head_read(slug: str, head: str) -> bool:
+    """True when a reviewer with tools gave a verdict on this sha, under any PR number."""
+    return any(r.get("head_sha") == head for r in _verdict_records(slug))
+
+
+def live_head(slug: str, number: int) -> str:
+    """The PR's head on GitHub now; "" on a gh fault."""
+    rc, out = run(GH + ["pr", "view", str(number), "-R", slug, "--json", "headRefOid", "--jq", ".headRefOid"])
+    return out.strip() if rc == 0 else ""
+
+
+def own_diff(slug: str, sha: str) -> dict | None:
+    """{file: the lines this PR adds and removes there} at sha, against main; None on a gh fault.
+
+    Without the @@ lines and the context, so main's own edits merged into the branch are not
+    a change of the PR. GitHub leaves the patch out for a very large file: its blob stands in.
+    """
+    rc, out = run(GH + ["api", f"repos/{slug}/compare/main...{sha}", "--jq",
+                        "[.files[]|{f:.filename,p:.patch,s:.sha}]"])
+    try:
+        return {x["f"]: [ln for ln in x["p"].splitlines() if ln[:1] in "+-"] if x.get("p") else x.get("s")
+                for x in json.loads(out)} if rc == 0 else None
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def open_major(slug: str, pr: dict) -> str | None:
+    """The blocker or major of the last tool reviewer's refusal that has no fix and no answer.
+
+    "" when none is open, None when GitHub could not be read. FIXED = the PR's own lines in
+    the file it names changed since the refused head. ANSWERED = a later PR comment names that
+    file; the next reviewer reads the comments. Both are proxies: they show that the author
+    acted on it, not that he was right. That is the read's own question. Scar: PR 1508 fixed
+    one of two majors at 623add6a, got a round for it, and was refused for the other.
+    """
+    recs = _verdict_records(slug, str(pr["number"]))
+    last = max(recs, key=lambda r: str(r.get("ts") or ""), default={})
+    if last.get("verdict") not in REFUSAL_VERDICTS:
+        return ""
+    try:
+        blocks = re.findall(r"^FINDINGS:.*?^END FINDINGS", Path(str(last.get("review"))).read_text(), re.M | re.S)
+    except OSError:
+        blocks = []
+    if not blocks:
+        return "a finding that cannot be read"
+    named = re.findall(r"^(?:blocker|major)\|.*\|([^|\n]+?)(?::[\d,-]+)?\s*$", blocks[-1], re.M)
+    if not named:
+        return ""
+    then, today = own_diff(slug, str(last.get("head_sha"))), own_diff(slug, pr["headRefOid"])
+    rc, out = run(GH + ["pr", "view", str(pr["number"]), "-R", slug, "--json", "comments"])
+    try:
+        said = [c["body"] for c in json.loads(out)["comments"]
+                if c["createdAt"] > str(last.get("ts")) and not c["body"].startswith("## Verdict")]
+    except (ValueError, KeyError, TypeError):
+        return None
+    if then is None or today is None or rc != 0:
+        return None
+    return next((f for f in named if then.get(f) == today.get(f)
+                 and not any(Path(f).name in body for body in said)), "")
+
+
+def unread_head_review(issue: str, pr: dict, slug: str, row: dict, state: dict, r: int, sigs: list,
+                     apply: bool, tgts: list, report: list) -> str:
+    """One review of a head no reviewer with tools has read, before rung r. "" = take the step."""
+    n, head = int(pr["number"]), pr["headRefOid"]
+    key = f"{slug}:{pr.get('headRefName')}"
+    seen = dict((row.get("unread_reads") or {}).get(key) or {"landed": 0, "fails": 0})
+    path = next((t.get("path") for t in tgts if t.get("slug") == slug and t.get("path")), "")
+    if not path or seen["landed"] >= UNREAD_READS:
+        return ""
+    # delta_review() just spent its DELTA_TRIES at this very head: that was the try.
+    delta = f"{slug}#{n}"
+    if (int((row.get("delta_failed") or {}).get(delta, 0)) >= DELTA_TRIES
+            and ((row.get("delta_reviewed") or {}).get(delta) or {}).get("head") == head):
+        return ""
+
+    def out_of_tries() -> bool:
+        if seen["fails"] < DELTA_TRIES:
+            return False
+        seen["fails"] = 0            # the next rung's head may be read again
+        return True
+
+    if out_of_tries():               # the last try was killed
+        row["unread_reads"][key] = seen
+        return ""
+
+    def red(note: str) -> str:
+        report.append({"issue": issue, "rung": r - 1, "decision": "READ", "red": True, "note": note})
+        return f"{issue}: PR #{n}: {note}; the cap stays, {JOB} tries again at its next run"
+
+    major = open_major(slug, pr)
+    if major is None:
+        return red("could not read its diff or comments from GitHub")
+    if major:
+        say(f"{issue}: PR #{n}: no review of {head[:10]}: the last refusal's major on {major} has no fix and no answer")
+        return ""
+    if not apply:
+        return (f"[dry] {issue}: PR #{n}: no reviewer with tools has read {head[:10]}: would review it once "
+                f"before rung {r} (read {seen['landed'] + 1} of {UNREAD_READS} on this branch)")
+    if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("CAP_LADDER_REVIEWER"):
+        return f"{issue}: REFUSED under pytest: CAP_LADDER_REVIEWER not redirected (live reviewer)"
+    late = late_lane(issue, r - 1, report, during="the unread-head check")
+    if late:
+        return late
+    raise_one_round(slug, n)
+    # The try is written BEFORE the run and taken back when it lands, so a run that is
+    # killed here (ASK-6247) is a failed try and not a free one.
+    seen["fails"] += 1
+    row.setdefault("unread_reads", {})[key] = seen
+    state[issue] = row
+    write_state(state)
+    log = STATE.parent / "reviews" / f"{slug.replace('/', '_')}-pr-{n}-unread.log"
+    rc = run_logged(REVIEWER + [str(n), "--repo", path, "--issue", issue, "--post"], log,
+                    dict(os.environ, KIPI_FLEET_API_KEYS="0"))   # reviews bill the plan (ASK-4857)
+    pr["headRefOid"] = live_head(slug, n) or head     # a push during the review
+    heads = {head, pr["headRefOid"]}
+    if not any(head_read(slug, h) for h in heads):
+        out = red(f"the review of its unread head {head[:10]} could not finish (rc {rc}, log {log})")
+        return "" if out_of_tries() else out
+    seen.update(landed=seen["landed"] + 1, fails=0)
+    write_state(state)
+    rec = review_record(REVIEWS, slug, n)
+    if rec.get("verdict") not in APPROVES or rec.get("head_sha") not in heads:
+        return ""
+    # arm_retry_sweep() finds a PR whose arm did not take by this key (ASK-6802).
+    ent = {"head": pr["headRefOid"], "at": now().isoformat(), "rc": rc}
+    row.setdefault("delta_reviewed", {})[delta] = ent
+    armed = arm_if_approved(issue, pr, slug, path, log, ent, report)
+    mark_handled(state, issue, row, sigs, handled_head=rec["head_sha"])
+    write_state(state)
+    return f"{issue}: PR #{n}: its unread head {head[:10]} was reviewed once and approved{armed}; no step taken"
+
+
 def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: dict,
           apply: bool, tgts: list, report: list) -> str:
     row = state.get(issue) or {}
@@ -2570,6 +2738,15 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     if apply:
         prune_died(row)     # the normal rung is taken: a died delta key is not retried, so it must not void the hold
     r = int(row.get("rung", 0)) + 1
+    unread = bool(head) and not head_read(slug, head)
+    if unread:
+        out = unread_head_review(issue, pr, slug, row, state, r, sigs, apply, tgts, report)
+        if out:
+            return out
+        head = pr["headRefOid"]
+        unread = not head_read(slug, head)
+        if unread:
+            row.pop("pending_close", None)     # a close decided at another head
     kind = sigs[0].split(":", 1)[0]
     why = f"{kind} cap ({', '.join(s.split(':', 1)[0] for s in sigs)})"
     if r == 1 or step0_capout(read_ledger().get(issue) or {}):
@@ -2606,6 +2783,9 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         if rate is not None and rate < SPLIT_OFF_BELOW:
             act = 3
             gate += f", below 1 in 10 (ASK-7786): SPLIT off, routed to rescope"
+        elif unread:
+            act = 3
+            gate += f"; no reviewer with tools has read {head[:10]}, so no closing step: routed to rescope"
     name = f"{rung_name(act)}, routed" if act != r else rung_name(r)
     if not apply:
         return f"[dry] {issue}: would take rung {r} ({name}) on its {why}" + (f"; {gate}" if gate else "")
@@ -2624,6 +2804,11 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         late = late_lane(issue, r - 1, report)
         if late:
             return late
+        # The decision run takes minutes: a commit pushed meanwhile is unread, so it is not closed.
+        if pr and live_head(slug, pr["number"]) != head:
+            note = f"PR #{pr['number']} is not at {head[:10]} any more, or GitHub could not say"
+            report.append({"issue": issue, "rung": r, "decision": d["kind"], "red": True, "note": note})
+            return f"{issue}: rung {r}: {note}; the cap stays, {JOB} reads the new head at its next run"
         out = apply_decision(issue, d, t, pr, slug, r, row)
         if "retries" in out:
             if d["kind"] == "CLOSE":
