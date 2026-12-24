@@ -119,3 +119,70 @@ def test_a_daily_run_that_cannot_finish_is_never_clean(tree, fhd):
 
 def test_the_detector_is_registered(fhd):
     assert [d["detect"] for d in fhd.DETECTORS if d["id"] == "outside-state"] == [fhd.detect_outside_state]
+
+
+def test_a_skip_on_this_mac_is_named_and_counted(tree, fhd, capsys):
+    """A folder that went missing turned a marked test into a skip, and a skip read as green (ASK-7719)."""
+    (tree.parent / "other.txt").write_text("in step")
+    (tree / "suite" / "test_gone.py").write_text(
+        "import pytest\n\n\n@pytest.mark.outside_state('x')\nclass TestGone:\n"
+        "    def test_needs_it(self):\n        pytest.skip('no vault here')\n")
+    _git(tree, "add", "-A")
+    [f] = fhd.outside_state_findings([("repo", tree)])
+    assert "suite/test_gone.py::TestGone::test_needs_it: no vault here" in f["body"]
+    assert "1 ran, 0 red, 1 skipped" in f["body"] and "1 ran, 0 red, 1 skipped" in capsys.readouterr().out
+
+
+def test_one_slow_file_does_not_hide_a_red_one(tree, fhd, monkeypatch):
+    """2026-12-23: one file over the limit ended the whole run with no result (ASK-7719)."""
+    (tree / "suite" / "test_a_slow.py").write_text(
+        "import pytest\n\n\n@pytest.mark.outside_state('x')\ndef test_slow():\n    pass\n")
+    _git(tree, "add", "-A")
+    real = subprocess.run
+
+    def run(cmd, **kw):  # no real wait: this Mac runs at load 100, so a short limit ends every file
+        if str(cmd[-1]).endswith("test_a_slow.py"):
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(fhd.subprocess, "run", run)
+    [f] = fhd.outside_state_findings([("repo", tree)])
+    assert "red: `suite/test_mod_a.py::test_other_repo`" in f["body"]
+    assert "did not finish: `suite/test_a_slow.py" in f["body"]
+    (tree.parent / "other.txt").write_text("in step")
+    with pytest.raises(RuntimeError, match="test_a_slow.py still ran after 1800 s"):
+        fhd.outside_state_findings([("repo", tree)])
+
+
+class _Linear:
+    ISSUE_CREATE, TEAM_LABELS = "create", "labels"
+
+    def __init__(self):
+        self.sent = []
+
+    def fetch_remote_state(self, team, project):
+        return "team", {"id": f"id of {project}"}, {}
+
+    def graphql(self, query, variables):
+        if query == "labels":
+            return {"team": {"labels": {"nodes": [{"id": "L1", "name": "owner:sana"}, {"id": "L2", "name": "x"}]}}}
+        self.sent.append(variables["input"])
+        return {"issueCreate": {"issue": {"id": "i", "identifier": "ASK-0"}}}
+
+    def append_ledger(self, rows):
+        pass
+
+
+def test_the_ticket_is_one_the_worker_can_take_in_the_right_repo(tree, fhd, tmp_path, monkeypatch):
+    reg = tmp_path / "registry.json"
+    reg.write_text('{"instances": [{"name": "repo", "path": "/x", "linear_project": "Board Name"}]}')
+    monkeypatch.setenv("KIPI_INSTANCE_REGISTRY", str(reg))
+    [f] = fhd.outside_state_findings([("repo", tree)])
+    ls = _Linear()
+    assert fhd._create_one(ls, dict(f, key="fleet-health/outside-state/repo"), True, "team", {"id": "own"}, "t") == "created"
+    [sent] = ls.sent
+    assert (sent["priority"], sent["labelIds"], sent["projectId"]) == (2, ["L1"], "id of Board Name")
+    assert "## Definition of Ready" in sent["description"]
+    plain = {k: v for k, v in f.items() if k != "linear"}
+    fhd._create_one(ls, dict(plain, key="fleet-health/other/x"), True, "team", {"id": "own"}, "t")
+    assert "priority" not in ls.sent[1] and "labelIds" not in ls.sent[1] and ls.sent[1]["projectId"] == "own"
