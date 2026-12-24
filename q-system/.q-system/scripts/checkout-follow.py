@@ -1083,12 +1083,30 @@ def hidden_work(path: str, head: str, ref: str) -> dict[str, str]:
         base = git(path, "merge-base", one, two).stdout.strip()
         want = sorted(left)
         m, a, b, c = (entries(path, r, want) for r in (merge, one, two, base))
-        for p in want:
-            if (m.get(p) == a.get(p) and b.get(p) not in (None, c.get(p), m.get(p))
+        kept = [p for p in want if m.get(p) == a.get(p) and b.get(p) not in (None, c.get(p), m.get(p))]
+        # A checkout that already holds the upstream's change plus a newer line merges to its own
+        # bytes too. Nothing was dropped there, and putting the upstream's file back took the newer
+        # line away on the next tick. So git merges the two parents again: only a file it would
+        # have settled otherwise was dropped here (ASK-7405, review before round 6).
+        agreed = same_as_git(path, one, two, {p: m.get(p) for p in kept}) if kept else set()
+        for p in kept:
+            if (p not in agreed
                     and not git(path, "log", "--first-parent", "-1", "--format=%H", f"{merge}..{head}", "--", p).stdout):
                 out[p] = there[p]
                 left.discard(p)
     return out
+
+
+def same_as_git(path: str, one: str, two: str, have: dict[str, str | None]) -> set[str]:
+    """The paths of `have` that git's own merge of `one` and `two` settles, with no conflict, to
+    that same entry. A conflict never counts: for a binary file git leaves our side in the tree."""
+    mt = git(path, *ledger_attrs(), "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
+             one, two, timeout=300)
+    fields = [f for f in mt.stdout.split("\0") if f]
+    if mt.returncode not in (0, 1) or not fields:
+        raise RuntimeError(f"git merge-tree of {one[:9]} and {two[:9]} exited {mt.returncode}")
+    own = entries(path, fields[0], sorted(have))
+    return {p for p, e in have.items() if p not in fields[1:] and own.get(p) == e}
 
 
 def put_back(target: dict, path: str, head: str, ref: str) -> str:

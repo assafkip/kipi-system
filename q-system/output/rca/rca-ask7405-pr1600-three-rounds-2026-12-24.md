@@ -127,6 +127,10 @@ conflict 1, ok 15, unlanded 1      -> C09 printed 1 times
 - Round 5 refused the work order, not the code. It was closed with an open box for something only the
   deployed job can do after the merge, while the merge gate asks for a closed order before it. The order
   now promises what the PR ships, and names the step after the merge apart, with a dry run on a copy.
+- The issue review after round 5 found a fault in the repair itself: a merge that kept our bytes because they
+  already held the project's change looked like a dropped change, and the next tick took kipi-system's newer
+  line away. The put-back now asks git to merge the same two parents and skips a file git settles the same
+  way. The two files lost in the live checkout were real conflicts, so they still come back.
 - `rewritten` stays off the list, against the review's proposal. `unlanded` ends by itself when
   kipi-system's main has the files. `rewritten` ends only when somebody compares two histories, so the
   checkout is held, and a held checkout is what C09 counts. `conflict` stays off for the same reason.

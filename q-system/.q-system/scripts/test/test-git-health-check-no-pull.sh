@@ -47,6 +47,6 @@ if grep -q "Run 'git merge" <<<"$OUT"; then fail "hook tells the session to merg
 git -C "$CO" checkout -q -b side
 OUT="$(CLAUDE_PROJECT_DIR="$CO" bash "$H" 2>&1)" || fail "hook exited non-zero on a branch: $OUT"
 grep -q "Run 'git merge origin/main'" <<<"$OUT" || fail "hook names no step on a branch: $OUT"
-if grep -q "checkout-follow merges" <<<"$OUT"; then fail "hook promises a merge nobody makes: $OUT"; fi
+if grep -q "checkout-follow" <<<"$OUT"; then fail "hook promises a merge nobody makes: $OUT"; fi
 
 echo "PASS: behind, dirty and diverged checkouts reported, HEAD unchanged, exit 0"

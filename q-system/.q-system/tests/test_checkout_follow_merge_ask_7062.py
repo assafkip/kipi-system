@@ -517,3 +517,20 @@ def test_an_upstream_that_was_force_moved_is_not_merged_back(default_world):
     git(other, "push", "-q", "origin", "main")
     out = w["tick"]()
     assert w["behind"]() == 0 and (w["live"] / "job.sh").read_text() == "echo v4\n", out
+
+
+def test_a_clean_merge_that_already_held_their_change_is_not_undone(world, tmp_path):
+    """Our side had the project's fix AND kipi-system's newer line, so the merge kept our bytes and
+    dropped nothing. Read as a dropped change, the next tick took the newer line away."""
+    live = world["live"]
+    base, proj, kipi = "a\n-\n-\n-\nz\n", "FIX\n-\n-\n-\nz\n", "FIX\n-\n-\n-\nNEWER\n"
+    world["push"]("job.sh", base)
+    world["tick"]()
+    world["env"]["KIPI_CHECKOUT_FOLLOW_SKELETON"] = str(_skeleton(tmp_path, base, kipi))
+    (live / "job.sh").write_text(kipi)
+    git(live, "commit", "-q", "-am", "chore: sync q-system from skeleton")
+    world["push"]("job.sh", proj)
+    for _ in range(2):
+        out = world["tick"]()
+        assert world["behind"]() == 0 and (live / "job.sh").read_text() == kipi, out
+        assert "put back" not in out
