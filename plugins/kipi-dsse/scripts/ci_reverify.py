@@ -141,7 +141,8 @@ def recompute(paths: ir.Paths, checks: list[str], allowed: list[str]) -> tuple[l
     if real["status"] == "refused":
         refusals.append(f"no required check ran any of {real['targets']} at its tracked path. "
                         f"A test that runs a copy proves the copy. Limits: {ir.REAL_PATH_LIMITS}.")
-    counts = [ir._defined_vs_ran(paths, c, *outputs[c]) for c in checks]
+    # Counted as verify counts it: a rule of its own here refused what verify had passed (PR 1576).
+    counts = [ir._defined_vs_ran(paths, c, *outputs[c], shell_cases=True) for c in checks]
     for row in counts:
         if row["status"] == "refused":
             refusals.append(f"{row['command']}: {row['reason']} ({', '.join(row.get('files', []))})")

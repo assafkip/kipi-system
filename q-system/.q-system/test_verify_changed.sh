@@ -13,7 +13,7 @@
 # holds one RED test that names nothing, test_red_bystander.py. It is the
 # witness: a pass proves it was NOT run; a run that must reach the full suite
 # proves it WAS, because it blocks.
-VERIFY_SRC="${1:?usage: test_verify_changed.sh /path/to/verify.sh}"
+VERIFY_SRC="${1:-$(cd "$(dirname "$0")" && pwd)/verify.sh}"
 SELECT_SRC="$(dirname "$VERIFY_SRC")/verify_select.py"
 pass=0; fail=0
 ROOTS=()
