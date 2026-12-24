@@ -30,6 +30,7 @@ what happens at the cap.
 from __future__ import annotations
 
 import ast
+import functools
 import hashlib
 import importlib.util
 import json
@@ -621,11 +622,154 @@ def _clock_name(name: str) -> bool:
     return any(low.endswith(suffix) for suffix in CLOCK_SUFFIXES)
 
 
-def clocks_in(text: str) -> set:
+# A NAME IS NOT ENOUGH, THE VALUE DECIDES (rca-clock-census-reads-names-2026-12-24). Until then
+# any digit on the line made the name a clock: `wait = unlanded(path, hs[0], ref)` is a list of
+# files, and its `0` took main down for 25 minutes. Three PRs in one hour paid with a row each.
+# What cannot be read stays a clock, so an odd spelling asks for a row and never hides a limit.
+TIME_WORDS = frozenset("now today timestamp elapsed deadline mtime ctime ts epoch age ttl "
+                       "hour day minute second night week weeks nights "
+                       "hours hrs days minutes mins seconds secs".split())
+COUNTS = frozenset({"len", "sum", "count", "index", "find", "rfind", "ord"})
+SH_NUMBER_RE = re.compile(r"(?:(?<=:-)|(?<![\w$.&>{-]))\d[\d_.]*(?![\d_.]*>)")
+
+
+def _time_word(name: str) -> bool:
+    """A name that says a unit or the clock itself. `before`, `start` and `wait` say neither."""
+    low = name.lower().lstrip("_")
+    return any(t in TIME_WORDS for t in low.split("_")) or low.endswith(CLOCK_SUFFIXES)
+
+
+def _time_value(node, argument=False) -> bool:
+    """True when this value is a time: a number, a timedelta, or something that uses the clock."""
+    def any_of(nodes):
+        return any(_time_value(n, argument) for n in nodes if n is not None)
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, str):      # "3600" is a time only as somebody's default
+            return argument and bool(re.fullmatch(r"\s*\d[\d_.]*\s*", node.value)) \
+                and bool(re.search("[1-9]", node.value))
+        return isinstance(node.value, (int, float)) and not isinstance(node.value, bool) \
+            and node.value != 0
+    if isinstance(node, ast.JoinedStr):
+        return False
+    if isinstance(node, ast.Name):
+        return _time_word(node.id)
+    if isinstance(node, ast.Attribute):
+        return _time_word(node.attr) or any_of([node.value])
+    if isinstance(node, ast.Subscript):      # an index is a place, never a duration
+        key = node.slice
+        return (isinstance(key, ast.Constant) and isinstance(key.value, str) and _time_word(key.value)) \
+            or (isinstance(node.value, (ast.Name, ast.Attribute)) and any_of([node.value]))
+    if isinstance(node, ast.Call):
+        called = getattr(node.func, "id", getattr(node.func, "attr", ""))
+        if called in COUNTS:
+            return False
+        if called == "timedelta" or _clock_expression(node):
+            return True
+        receiver = [node.func.value] if isinstance(node.func, ast.Attribute) else []
+        return any_of(receiver) or any(
+            _time_value(a, True) for a in [*node.args, *(k.value for k in node.keywords)])
+    if isinstance(node, ast.BinOp):
+        counted = any(isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", ""))
+                      in COUNTS for n in (node.left, node.right))
+        return not (counted and isinstance(node.op, (ast.Add, ast.Sub))) and any_of([node.left, node.right])
+    if isinstance(node, ast.UnaryOp):
+        return any_of([node.operand])
+    if isinstance(node, ast.BoolOp):
+        return any_of(node.values)
+    if isinstance(node, ast.IfExp):
+        return any_of([node.body, node.orelse])
+    if isinstance(node, ast.Compare):
+        return any_of([node.left, *node.comparators])
+    if isinstance(node, ast.Dict):
+        return any_of(node.values)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return any_of(node.elts)
+    if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+        return any_of([node.elt])
+    if isinstance(node, ast.DictComp):
+        return any_of([node.value])
+    if isinstance(node, ast.Lambda):
+        return any_of([node.body])
+    return True
+
+
+def _python_values(text: str) -> dict:
+    """(line, name) -> the values bound there: assignments, keyword arguments, defaults."""
+    out: dict = {}
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return out
+
+    def bind(target, value):
+        if isinstance(target, ast.Name):
+            out.setdefault((target.lineno, target.id), []).append(value)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            same = isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts)
+            for i, part in enumerate(target.elts):
+                bind(part, value.elts[i] if same else value)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                bind(target, node.value)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            bind(node.target, node.value)
+        elif isinstance(node, ast.keyword) and node.arg:
+            out.setdefault((node.lineno, node.arg), []).append(node.value)
+        elif isinstance(node, ast.arguments):
+            plain = [*node.posonlyargs, *node.args]
+            pairs = [*zip(plain[len(plain) - len(node.defaults):], node.defaults),
+                     *zip(node.kwonlyargs, node.kw_defaults)]
+            for arg, value in pairs:
+                if value is not None:
+                    out.setdefault((arg.lineno, arg.arg), []).append(value)
+    return out
+
+
+def _shell_word(rhs: str) -> str:
+    """The assigned word alone: what follows it on the line is another command."""
+    open_, i = [], 0
+    while i < len(rhs):
+        c, top = rhs[i], open_[-1] if open_ else ""
+        if c == "\\":
+            i += 1
+        elif top == "'":
+            if c == "'":
+                open_.pop()
+        elif c == top:
+            open_.pop()
+        elif c == '"' or (c == "'" and top != '"'):
+            open_.append(c)
+        elif c == "(" and (top != '"' or rhs[i - 1:i] == "$"):
+            open_.append(")")
+        elif not open_ and (c.isspace() or c in ";&|"):
+            return rhs[:i]
+        i += 1
+    return rhs
+
+
+def _shell_time_value(rhs: str) -> bool:
+    if rhs[:1].isspace():                    # python in a heredoc: not read, so any digit counts
+        return True
+    value = re.sub(r"\$\{\w+:\d+(?::\d+)?\}", "", _shell_word(rhs))    # ${head:0:12} cuts a text
+    if re.search(r"\bdate\b", value) or any(re.search("[1-9]", n) for n in SH_NUMBER_RE.findall(value)):
+        return True
+    return any(_time_word(n) for n in re.findall(r"\$\{?([A-Za-z_]\w*)", value))
+
+
+def clocks_in(text: str, python: bool = False) -> set:
     out = set()
+    bindings = _python_values(text) if python else {}
+
+    def is_time(name, at, rhs):
+        if not python:
+            return _shell_time_value(rhs)
+        bound = bindings.get((text.count("\n", 0, at) + 1, name))
+        return bound is None or any(_time_value(v) for v in bound)
     for match in CLOCK_ASSIGN_RE.finditer(text):
         name, rhs = match.group(1), match.group(2)
-        if "timedelta(" in rhs.replace(" ", "") or (_clock_name(name) and re.search(r"\d", rhs)):
+        if "timedelta(" in rhs.replace(" ", "") or (
+                _clock_name(name) and re.search(r"\d", rhs) and is_time(name, match.start(1), rhs)):
             out.add(name)
     for match in CLOCK_TUPLE_ASSIGN_RE.finditer(text):
         names = [n.strip() for n in match.group(1).split(",")]
@@ -633,7 +777,7 @@ def clocks_in(text: str) -> set:
         pairs = zip(names, values) if len(names) == len(values) else (
             (name, match.group(2)) for name in names)
         for name, rhs in pairs:
-            if _clock_name(name) and re.search(r"\d", rhs):
+            if _clock_name(name) and re.search(r"\d", rhs) and is_time(name, match.start(1), " " + rhs):
                 out.add(name)
     return out
 
@@ -750,12 +894,13 @@ def _python_blocks(rel: str, text: str) -> list:
     return re.findall(r"<<'PY'\n(.*?)\nPY\n", text, flags=re.S)
 
 
-def clock_observations(rel: str, text: str) -> set:
+@functools.lru_cache(maxsize=None)          # one test asks about the same 200 scripts 20 times
+def clock_observations(rel: str, text: str) -> frozenset:
     name = pathlib.PurePosixPath(rel).name
-    found = {f"{name}:{clock}" for clock in clocks_in(text)}
+    found = {f"{name}:{clock}" for clock in clocks_in(text, rel.endswith(".py"))}
     for block in _python_blocks(rel, text):
         found.update(f"{name}:{raw}" for raw in _raw_clock_comparisons(block))
-    return found
+    return frozenset(found)
 
 
 def clock_problems(sources: dict, table: dict) -> list:
@@ -842,6 +987,67 @@ def test_a_clock_is_found_without_an_uppercase_unit_name():
     for line in planted:
         src = {rel: "# a Linear ticket\n" + line + "\n"}
         assert any("a wait with no row" in p for p in clock_problems(src, {})), line
+
+
+# Most of these lines stood in scripts or open pull requests on 2026-12-24.
+REAL_LIMITS = {
+    "py": ("RCA_WORKER_RUN_STALE_SECS = 1800",
+           "MAX_GREEN_AGE_DAYS = 7",
+           "DAILY_HUNG_S = 4 * 3600",
+           "deadline = time.monotonic() + max(0, wait_seconds)",
+           "deadline = time.monotonic() + limits[0]",
+           'SETTLE_S = int(os.environ.get("KIPI_SETTLE_S", str(24 * 3600)))',
+           'WAIT = int(os.environ.get("KIPI_WAIT", "90"))',
+           "SEND_LOCK_WAIT_S = int(os.environ.get('CAP_LADDER_SEND_WAIT_S') or 90)",
+           'JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 4}',
+           "BACKOFF = [60, 300, 900]",
+           "wait = backoff(3)",
+           "fresh = now - float(snap.get('at', 0)) < STALE_HOURS * 3600",
+           "def f(hold=20): pass\nx = dict(\n    hold=20)"),
+    "sh": ('PAGE_TTL="${KIPI_JOB_PIN_PAGE_TTL:-86400}"',
+           'HOLD="${KIPI_HOLD:-3600}"',
+           "MIN_AGE_S=$((MIN_AGE_H * 3600))",
+           "GRACE=600; other=1",
+           "limit_s = float(sys.argv[6])",
+           'BUILD_SECONDS="$TIMEOUT_SECONDS"   # ends before it (ASK-7844)'),
+}
+NO_LIMITS = {
+    "py": ("wait = unlanded(path, hs[0], ref)",
+           'wait = f"rework on {head[:10]} was taken at this head"',
+           "before = int(states.get(key, 0) or 0)",
+           "own_before = max(0, int(own_used))",
+           "own_before = 0",
+           'after = text.index("x") + 1',
+           "after = max(0, before + sign)",
+           "before = int(groups.get(klass, 0))",
+           "check_minutes = 0.0",
+           'before = line[i - 1] if i else " "',
+           'STALE_WORDS = ("failed", "exit 1")'),
+    "sh": ('before="$(tree_fingerprint "$TREE")"; after="$(x 2)" 2>/dev/null',
+           'before="$(git rev-parse --short HEAD 2>/dev/null)" || exit 1',
+           'BEFORE="$(python3 "$LEDGER" get "$ISSUE" count 0 2>/dev/null || echo "?")"',
+           'since="${head:0:12}"'),
+}
+
+
+def _planted(kind, line):
+    rel = f"q-system/.q-system/scripts/a-script-written-tomorrow.{kind}"
+    return clock_problems({rel: "# a Linear ticket\n" + line + "\n"}, {})
+
+
+def test_a_limit_from_a_real_pull_request_still_needs_its_row():
+    missed = [line for kind, lines in REAL_LIMITS.items() for line in lines
+              if not any("a wait with no row" in p for p in _planted(kind, line))]
+    assert missed == []
+
+
+def test_a_list_a_text_a_count_or_a_zero_is_no_clock():
+    wrong = {line: _planted(kind, line) for kind, lines in NO_LIMITS.items() for line in lines}
+    assert {line: found for line, found in wrong.items() if found} == {}
+
+
+def test_code_that_cannot_be_read_stays_a_clock():
+    assert _planted("py", "wait = pick(hs[0]\nthis is no python")
 
 
 def test_week_night_and_tuple_clocks_accept_their_truthful_rows():
