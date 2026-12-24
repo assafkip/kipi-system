@@ -33,6 +33,10 @@ export KIPI_ROUTE_SEAT=claude
 # exactly as before the fleet door. The door has its own suites
 # (test_fleet_api_credit.py, test-dispatch-api-key-gate.sh, test-worker-usage-brake.sh).
 export KIPI_FLEET_API_KEYS=0
+# NOT A DISK TEST EITHER (ASK-3817). On 2026-12-23 the Mac was under its 5 GB floor for
+# minutes at a time, so fixture workers never started and rows went red for the disk.
+# The floor has its own suites (test-dispatch-disk-floor.sh, test-disk-floor-followups.sh).
+export KIPI_WORKTREE_REAPER_CONFIG="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/env-halt-bounds/no-disk-floor.json"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_SCRIPTS="$(cd "$SCRIPT_DIR/.." && pwd)"
