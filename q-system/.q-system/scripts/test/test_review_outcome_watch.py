@@ -204,14 +204,20 @@ def case_who_found_the_major(root: Path) -> None:
     read(False, 19, kimi, "")
     read(True, 19, claude, "")
     (d / "codex" / "o_r__pr-19-20261212-120000.md").write_text("cut off")
+    read(False, 20, codex, "")
+    read(True, 20, claude, "")
+    (d / "o_r__pr-20-20261212-120000.md").write_text(codex + "tokens used\n")   # stopped before its answer
+    read(False, 21, claude, "")
+    read(False, 22, claude, "")
+    (d / "o_r__pr-22-20261212-120000.md.codex-primary-failed").write_text("out of credits")
     (root / "review-seats-health.log").write_text(
-        "2026-12-01 codex:primary rc=1 PR 1: old\n2026-12-12 codex:primary rc=1 PR 2: out of credits\n"
+        "2026-12-01 codex:primary rc=1 PR 1: old\n2026-12-10 codex:primary rc=1 PR 1: the eighth day\n2026-12-12 codex:primary rc=1 PR 2: out of credits\n"
         "2026-12-13 codex:primary rc=1 PR 3: out of credits\n2026-12-13 codex:secondary rc=1 PR 3: limit\n")
     out = run(root, W51)
     got = state(root).get("readers")
     want = {"pairs": {"kimi then claude": {"heads": 4, "only_first": 1, "only_second": 1, "both": 1},
                       "codex then claude": {"heads": 1, "only_first": 0, "only_second": 0, "both": 0}},
-            "unreadable": 1, "seats_down": {"codex:primary": 2, "codex:secondary": 1}}
+            "unreadable": 2, "forced_to_claude": ["o/r#21"], "seats_down": {"codex:primary": 2, "codex:secondary": 1}}
     check(got == want, f"who found the major, per pair of readers, and the seats that were down: {got}")
     check('"kimi then claude"' in out.stdout and out.returncode == 0, "the daily line says it")
     check(not any("kimi" in line for line in alerts(root)), "and nobody gets a ticket for it")

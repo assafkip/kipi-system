@@ -121,14 +121,19 @@ REVIEW_AT_RE = re.compile(r"-(\d{8}-\d{6})\.md$")
 FINDINGS_RE = re.compile(r"^FINDINGS:\n(.*?)^END FINDINGS", re.S | re.M)
 
 
+def maker_of(text: str) -> str:
+    return ("kimi" if text.startswith("bedrock_review:") else
+            "codex" if "OpenAI Codex v" in text[:4000] else "claude")
+
+
 def read_review(path: Path) -> tuple[str, bool]:
     """-> (who wrote this review, did it name a blocker or major). The last FINDINGS block is
     the answer: Codex prints its prompt first, with an example block in it."""
     text = path.read_text(errors="replace")
-    maker = ("kimi" if text.startswith("bedrock_review:") else
-             "codex" if "OpenAI Codex v" in text[:4000] else "claude")
+    maker = maker_of(text)
     blocks = FINDINGS_RE.findall(text)
-    if not blocks:
+    # Cut off, a Codex transcript still holds the example block. A whole one ends with its answer.
+    if not blocks or (maker == "codex" and not text.rstrip().endswith("END FINDINGS")):
         raise ValueError(f"no FINDINGS block in {path.name}")
     return maker, any(line.split("|")[0].strip().lower() in ("blocker", "major") for line in blocks[-1].splitlines())
 
@@ -157,12 +162,18 @@ def readers(reviews: Path, start: datetime, end: datetime) -> dict:
         if one or two:
             row["both" if one and two else "only_first" if one else "only_second"] += 1
     down: dict[str, set] = {}
+    # Codex is the first link for each first read, so a Claude read next to no failed seat was asked
+    # for by name: KIPI_ROUTE_SEAT=claude stood in 10 briefs after its reason was gone (2026-12-24).
+    forced = sorted({f"{key[0]}#{key[1]}" for key, path in last[0].items()
+                     if path.exists() and not any(path.parent.glob(path.name + ".*-failed"))
+                     and maker_of(path.read_text(errors="replace")) == "claude"})
     log = reviews.parent / "review-seats-health.log"
     for line in log.read_text(errors="replace").splitlines() if log.exists() else []:
         day, _, rest = line.partition(" ")
-        if start.date().isoformat() <= day <= end.date().isoformat():
+        if start.date().isoformat() < day <= end.date().isoformat():
             down.setdefault(rest.split(" ")[0], set()).add(day)
-    return {"pairs": pairs, "unreadable": unread, "seats_down": {k: len(v) for k, v in sorted(down.items())}}
+    return {"pairs": pairs, "unreadable": unread, "forced_to_claude": forced,
+            "seats_down": {k: len(v) for k, v in sorted(down.items())}}
 
 
 # ---- sources -------------------------------------------------------------
