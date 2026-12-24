@@ -50,20 +50,40 @@ def check_continuation_gate(root: Path) -> None:
         transcript = tmp / "transcript.jsonl"
         rows = [
             {"type": "assistant", "message": {"role": "assistant", "content": [
-                {"type": "text", "text": "The edit is done. Next I'll run the check."}]}},
+                {"type": "text", "text": ""}]}},
         ]
-        transcript.write_text("".join(json.dumps(r) + "\n" for r in rows))
         payload = {"hook_event_name": "Stop", "transcript_path": str(transcript)}
-        p = subprocess.run([sys.executable, str(hook)], input=json.dumps(payload),
-                           capture_output=True, text=True, timeout=20)
+
+        def run_hook(text):
+            rows[0]["message"]["content"][0]["text"] = text
+            transcript.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            return subprocess.run([sys.executable, str(hook)], input=json.dumps(payload),
+                                  capture_output=True, text=True, timeout=20)
+
+        p = run_hook("The edit is done. Next I'll run the check.")
         assert p.returncode == 2, (p.returncode, p.stderr)
         assert "CONTINUATION GATE" in p.stderr, p.stderr
 
-        rows[0]["message"]["content"][0]["text"] = "Done. Which ticket should I take next?"
-        transcript.write_text("".join(json.dumps(r) + "\n" for r in rows))
-        p = subprocess.run([sys.executable, str(hook)], input=json.dumps(payload),
-                           capture_output=True, text=True, timeout=20)
+        p = run_hook("Done. Which ticket should I take next?")
         assert p.returncode == 0, (p.returncode, p.stderr)
+
+        p = run_hook("Continuing with the next batch.")
+        assert p.returncode == 2, (p.returncode, p.stderr)
+
+        p = run_hook("Continuing work on the next batch.")
+        assert p.returncode == 2, (p.returncode, p.stderr)
+
+        p = run_hook("I'm continuing the refactor.")
+        assert p.returncode == 2, (p.returncode, p.stderr)
+
+        for text in (
+            "Done. No continuing work is needed.",
+            "The continuing education note is filed.",
+            "The migration is starting now.",
+            "Starting the migration now would be premature.",
+        ):
+            p = run_hook(text)
+            assert p.returncode == 0, (text, p.returncode, p.stderr)
 
 
 def check_jev_admits_client_tickets(root: Path) -> None:

@@ -51,9 +51,21 @@ def _texts(record):
     return []
 
 
+_CLAUSE_START = r"(?:^|[.!?]\s+)(?:[-*+]\s+|\d+[.)]\s+)?"
 _CONTINUATION_RE = re.compile(
-    r"\bnext\s+i(?:'ll| will)\b|\bi(?:'ll| will)\s+continue\b|\bcontinuing\b"
-    r"|\bstarting\b[^.\n]{0,80}\bnow\b", re.I)
+    r"\bnext\s+i(?:'ll| will)\s+(?!(?:not|no\s+longer|never)\b)"
+    r"|\bi(?:'ll| will)\s+continue\b"
+    r"|\b(?:i(?:'ll| will)|we(?:'ll| will))\s+be\s+continuing\b"
+    r"|\b(?:i(?:'m| am)|we(?:'re| are))\s+"
+    r"(?!(?:not|no\s+longer|never)\s+)(?:still\s+)?continuing\b"
+    r"|" + _CLAUSE_START + r"continuing\s+"
+    r"(?:with|on|by|to|from|into|in|after|until|as|the|this|that|these|those|my|our|next|now"
+    r"|work\s+(?:on|with|in|for))\b"
+    r"|" + _CLAUSE_START + r"continuing\s*[.!?]"
+    r"|" + _CLAUSE_START +
+    r"(?:i(?:'m| am)\s+|we(?:'re| are)\s+)?starting\b(?:(?!\.)[^\n]){0,80}?\bnow"
+    r"(?=\s*[.!?](?:\s|$)|\s*$)",
+    re.I | re.M)
 
 
 def last_assistant_text(transcript_path):
