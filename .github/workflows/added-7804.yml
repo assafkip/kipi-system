@@ -1,0 +1,24 @@
+name: What the one check adds per change (ASK-7804, branch only, never merged)
+on:
+  push:
+    branches: [ask-7719-measure]
+    paths: [".measure/added.py"]
+permissions:
+  contents: read
+jobs:
+  added:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: tool
+      - uses: actions/checkout@v6
+        with:
+          ref: ask-7804-one-check
+          path: repo
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python3 -u tool/.measure/added.py repo 100
