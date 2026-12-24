@@ -1355,6 +1355,11 @@
       "reason": "How far back stubs are read.",
       "clears_on": "not a wait"
     },
+    "stall-sweep.py:age": {
+      "holds": false,
+      "reason": "Hours since the first start of a ticket or PR, compared with OVERDUE_HOURS. It names a next script and holds nothing.",
+      "clears_on": "not a wait; the ticket closes"
+    },
     "stall-sweep.py:age_h": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
