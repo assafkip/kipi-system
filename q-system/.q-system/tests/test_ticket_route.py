@@ -241,6 +241,9 @@ class Door(unittest.TestCase):
         plain, with_diff = self.tmp / "p1", self.tmp / "p2"
         plain.write_text("review this change to the runner")
         with_diff.write_text("review\ndiff --git a/run.sh b/run.sh\n+x\n")
+        merge, bare = self.tmp / "p3", self.tmp / "p4"
+        merge.write_text("review\ndiff --cc run.sh\nindex 1,2..3\n")
+        bare.write_text("review\n--- a/run.sh\n+++ b/run.sh\n@@ -1 +1 @@\n")
         ctx = self.tmp / "ctx"
         ctx.mkdir()
         (ctx / "pr.diff").write_text("diff --git a/old.py b/new.md\n")
@@ -249,6 +252,8 @@ class Door(unittest.TestCase):
             ("a code file in the list", plain, ["--files-from", str(code)], "has no tools"),
             ("a text argument over a code diff in the prompt", with_diff, ["--files-from", str(text)], "has no tools"),
             ("a rename from code in pr.diff", plain, ["--files-from", str(text), "--context-dir", str(ctx)], "has no tools"),
+            ("a merge diff in the prompt", merge, ["--files-from", str(text)], "has no tools"),
+            ("a plain diff in the prompt", bare, ["--files-from", str(text)], "has no tools"),
             ("a list that cannot be read", plain, ["--files-from", str(self.tmp / "gone")], "cannot read"),
         ):
             with self.subTest(name):

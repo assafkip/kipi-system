@@ -14,6 +14,7 @@
 #   C. both Codex logins out        -> Opus reviews, not degraded, Bedrock never called
 #   C2. text-only change            -> Kimi reviews through Converse, with the PR diff inlined
 #   C3. mixed or unread file list   -> a seat with tools
+#   C4. code renamed to text earlier -> a later round still goes to a seat with tools
 #   D. text-only, Kimi unreachable  -> the Claude seat reviews, record degraded=true
 #   E. no Codex login on the machine -> both skipped (exit 76), Opus reviews
 # No network, no real model, no live state: HOME and KIPI_STATE_DIR are temp dirs.
@@ -59,7 +60,7 @@ case "\$*" in
   *"pr view"*"baseRefName"*) echo main ;;
   *"pr view"*)               echo "DESCRIPTION_UNIQUE_7393" ;;
   *"pr diff"*"--name-only"*) cat "$WORK/names" ;;
-  *"pr diff"*)              echo "+WORK_LINE_UNIQUE_7393" ;;
+  *"pr diff"*)              cat "$WORK/heads" 2>/dev/null; echo "+WORK_LINE_UNIQUE_7393" ;;
   *"pr comment"*)           echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
   *"api"*)                  printf '%s\n' "\$*" >> "$WORK/api.calls"; echo '{}' ;;
 esac
@@ -180,6 +181,21 @@ run_case ok credit ok
 [ "$(field reviewed_by)" = "codex:primary/gpt-5.6-sol" ] || fail "C3: empty file list: reviewed_by=$(field reviewed_by)"
 ok "C3: one code file among text, or no file list -> a seat with tools"
 
+# C4. Code renamed to text in round 1, one more text file in round 2: --name-only and the
+# delta both show text only, and the whole PR's diff still names the code file.
+echo "docs/guard.txt" > "$WORK/names"
+{ echo "diff --git a/guard.py b/docs/guard.txt"; echo "similarity index 100%"; } > "$WORK/heads"
+run_case ok ok ok
+( cd "$WORK/skel" && echo note > note.md && G add -A && G commit -q -m "a note" && git rev-parse HEAD > "$WORK/head" )
+sleep 1; : > "$WORK/aws.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine claude --post ) > "$WORK/out.c4" 2>&1
+rm -f "$WORK/heads"
+grep -q "delta: reviewing only" "$WORK/out.c4" || fail "C4: round 2 was not a delta round, so this proves nothing:
+$(tail -8 "$WORK/out.c4")"
+[ "$(calls aws)" = 0 ] && [ "$(field reviewed_by)" = "codex:primary/gpt-5.6-sol" ] || fail "C4: round 2 read by $(field reviewed_by), Bedrock calls=$(calls aws)"
+ok "C4: code renamed to text in an earlier round -> the later round still goes to a seat with tools"
+
 echo "docs/FILE.md" > "$WORK/names"
 run_case ok ok fail
 [ "$(field degraded)" = "True" ] || fail "D: degraded=$(field degraded):
@@ -223,6 +239,22 @@ $(tail -8 "$WORK/out.f2")"
 grep "context=kipi/reviewer-approved" "$WORK/api.calls" | tail -1 | grep -q "state=success" || fail "F2: two reads did not release the hold:
 $(grep -i 'risk\|status' "$WORK/out.f2")"
 ok "F2: HIGH change, both Codex out -> claude-opus-5 then claude-opus-5-5, hold released"
+
+# F3. Codex gave the first read, so the second one is Opus, also with Codex up. The seat the
+# hold starts carries KIPI_ROUTE_SEAT=claude; Codex primary used to read its own approval there.
+for _second in ok credit; do
+  run_case "$_second" ok ok
+  case "$(field reviewed_by)" in codex:*) ;; *) fail "F3: first read by $(field reviewed_by)" ;; esac
+  : > "$WORK/api.calls"; : > "$WORK/codex.calls"
+  ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" KIPI_ROUTE_SEAT=claude \
+      bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.f3" 2>&1
+  [ "$(REC_AT="$SEAT_REC" field reviewed_by)" = "claude-opus-5" ] && [ "$(calls codex)" = 0 ] \
+    || fail "F3: second read by $(REC_AT="$SEAT_REC" field reviewed_by), codex calls=$(calls codex):
+$(tail -8 "$WORK/out.f3")"
+  [ "$(REC_AT="$SEAT_REC" field degraded)" = "False" ] || fail "F3: Opus as the second seat was stamped degraded"
+  grep "context=kipi/reviewer-approved" "$WORK/api.calls" | tail -1 | grep -q "state=success" || fail "F3: the hold was not released"
+done
+ok "F3: HIGH change, Codex read first -> Opus is the second read, not Codex again"
 
 # G. Approval by risk (ASK-7787). A change touching a launchd plist gets the reviewer's
 # APPROVE, but kipi/reviewer-approved is posted PENDING with "risk hold" and the second

@@ -257,6 +257,7 @@ def seat_has_tools(link: str, table: dict) -> bool:
 
 def diff_paths(text: str) -> list:
     """Both names of every `diff --git` line, so a rename from code to text counts as code.
+    A merge diff (`diff --cc`) and a plain `---`/`+++` pair name their files too.
 
     A line this cannot split (a quoted name, another prefix) comes back marked unread, which
     has no text suffix, so the caller reads it as code."""
@@ -271,6 +272,10 @@ def diff_paths(text: str) -> list:
             out.append(rest[2:half])      # the same name twice, with spaces in it
         else:
             out.append(rest + " (unread)")
+    out += re.findall(r"^diff --(?:cc|combined) (.*?)\r?$", text, re.M)
+    if not out:
+        for pair in re.findall(r"^--- (\S.*?)\r?\n\+\+\+ (\S.*?)\r?$", text, re.M):
+            out += [re.sub(r"^[ab]/", "", n.split("\t")[0]) for n in pair if n != "/dev/null"]
     return out
 
 
