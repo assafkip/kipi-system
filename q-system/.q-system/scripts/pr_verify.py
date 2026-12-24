@@ -101,6 +101,11 @@ def main() -> int:
     out = (r.stdout or "") + (r.stderr or "")
     elapsed = round(time.time() - started, 1)
 
+    if r.returncode == 75:
+        # Nothing was checked (the machine lock, or the clock ended the run), so there is no verdict.
+        sys.stderr.write(out[-2000:] + "\nno receipt: verify.sh checked nothing. Run it again.\n")
+        return 75
+
     suites = _PYTEST_LINE.findall(out)
     empty = [m for m in _EMPTY_RUN if m in out]
 

@@ -84,6 +84,15 @@ Why the PR got smaller and did not get the watcher fix below:
 - A watcher beside the run dies with the job's process group. A leftover in another group would then keep the lock with nobody to end it: the same finding again in round 4.
 - `lsof` lists each process that has the lock file open for writing. A waiter is `verify-throttle.sh` itself, so its command names the lock file. A run and what it started do not. That also holds for older copies in other worktrees, which would never set the file position.
 
+An independent read of b01912216 by an agent with tools found four more, each with a run that shows it. Fixed in the next commit:
+
+- After the hung suite the run went on with the next one. Two minutes later it got a hard kill, with no word why. `verify.sh` now stops at the check the clock ended.
+- With no line in the log (a full disk) the run was ended all the same and read as red. Now no line means no signal.
+- A suite that was red before the clock was reported as "nothing was checked". It is a red again.
+- `pr_verify.py` wrote a red receipt for a run that checked nothing. It now writes none.
+
+Known limit: what a test starts through Python does not hold the lock. If it hangs after its test was ended, it runs on beside the next verify. The lock is free, the load is not.
+
 ## Recurrence
 
 <!-- rca-recurrence-skip -->
@@ -103,3 +112,4 @@ The RCA of 2026-12-16 made the lock holder and the verify one process. That stil
 - When a limit is removed on one side, every known gap on the other side stops being acceptable in the same change.
 - To learn who has a kernel lock, ask the kernel. Do not rebuild the answer from a process tree.
 - A sleep in a test that steps over a race hides the race.
+- A fixture with one suite cannot show what a run does after the suite that was ended.

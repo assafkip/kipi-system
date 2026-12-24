@@ -98,8 +98,9 @@ LUAR_STATE="$(mktemp -d "${TMPDIR:-/tmp}/kipi-luar-env.XXXXXX" 2>/dev/null || tr
 
 # ENDED BY THE CLOCK IS NOT A FAILED CHECK (ASK-7444). verify-throttle.sh ends a run that has held
 # the machine lock for 45 minutes and first writes "<epoch> <pid> <parent pid>" of it. This script
-# is that run, or its parent when only one suite took the lock (suite_sh). Any exit but 0 then
-# means nothing was checked. The time keeps an old line of a reused pid out.
+# is that run, or its parent when only one suite took the lock (suite_sh). The run then stops at the
+# check that died: what it starts after that is killed two minutes later, before it can say why. With
+# no red before it, nothing was checked. The time keeps an old line of a reused pid out.
 _began="$(date +%s)"
 ended_by_clock() {
   awk -v t="$_began" -v p="$$" '$1 >= t && ($2 == p || $3 == p) { hit = 1 } END { exit !hit }' \
@@ -117,7 +118,7 @@ cleanup() {
   # fills with dead paths until an add starts failing.
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
       -u GIT_COMMON_DIR git worktree prune >/dev/null 2>&1 || true
-  if [ "$rc" -ne 0 ] && ended_by_clock; then
+  if [ "$rc" -ne 0 ] && [ ${#FAILED[@]} -eq 0 ] && ended_by_clock; then
     echo "verify.sh: COLLISION, not a failed check. The run was ended after 45 minutes with the machine lock." >&2
     echo "  Nothing was checked. Commit again." >&2
     exit 75
@@ -512,6 +513,12 @@ run_check() {
   if "$@" >/tmp/verify-$$-out 2>&1; then
     say "$name" "ok"
   else
+    if ended_by_clock; then
+      say "$name" "ended by the clock"
+      [ ${#FAILED[@]} -eq 0 ] && exit 75
+      echo "verify.sh FAILED (${#FAILED[@]}/${#RAN[@]}): ${FAILED[*]}; then the clock ended the run" >&2
+      exit 1
+    fi
     FAILED+=("$name")
     say "$name" "FAILED"
     # EVERY failure line, THEN the tail for context.

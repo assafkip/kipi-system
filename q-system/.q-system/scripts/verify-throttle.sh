@@ -81,12 +81,13 @@ def end_run():
     who = (run[0].split() or ["0"]) + ["0"]
     root = int(who[0])
     if ended is None or ended[0] != run:
-        # The line comes before the signal: verify.sh looks for it when its check dies.
-        ended = (run, set(them), time.monotonic())
+        # The line comes before the signal: verify.sh looks for it when its check dies. No line
+        # (a full disk), no signal: the next look tries again.
         what = "ended a run after %d min, limit %d min: %s" % (held_s // 60, limit_s // 60, "; ".join(
             "%d %s" % (p, c[-100:]) for p, c in sorted(them.items())[:8]))
         with open(os.path.join(os.path.dirname(lock_path), "verify-ended.log"), "a") as fh:
             fh.write("%d %s %s %s %s\n" % (time.time(), who[0], who[1], time.strftime("%Y-%m-%dT%H:%M:%S%z"), what))
+        ended = (run, set(them), time.monotonic())
         sys.stderr.write("verify-throttle: %s\n" % what[:300])
         sig, mine = signal.SIGTERM, set(them) - {root} or {root}
     elif time.monotonic() - ended[2] < 120:

@@ -137,6 +137,14 @@ def main() -> int:
         check("failing floor exits non-zero", r.returncode != 0, True)
         check("failing floor is red", (receipt_of(repo) or {}).get("result"), "red")
 
+        # --- 75 is "nothing was checked" (the lock, or the clock ended the run): no verdict, no receipt.
+        repo = _repo(root, "verify.sh: COLLISION, not a failed check.", verify_rc=75)
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+        r = run_tool(repo, bindir, head)
+        check("a run that checked nothing exits 75", r.returncode, 75)
+        check("a run that checked nothing writes NO receipt", receipt_of(repo), None)
+
         # --- a floor that waits in the machine's line for longer than an hour (PR #1551 review).
         # A clock 1000 times faster: a limit of 3600 s ends after 3.6, and the floor answers after 6.
         repo = _repo(root, GREEN_OUT)

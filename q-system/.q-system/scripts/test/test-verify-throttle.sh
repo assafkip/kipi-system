@@ -93,6 +93,7 @@ echo start >> "$1"
 python3 -c 'import sys,time; time.sleep(2); open(sys.argv[1],"a").write("end %d\n" % int(time.time()*1000))' "$1"
 EOF
 bash "$T" "$tmp/tail.sh" "$tmp/o" & po=$!
+for _ in $(seq 150); do [ -s "$tmp/o" ] && break; sleep 0.1; done  # at load 130 it began after 0.7 s
 sleep 0.7; kill -TERM "$po"; wait "$po" 2>/dev/null
 bash "$T" "$tmp/fake.sh" "$tmp/o2" 0.1 2>/dev/null
 # Let the orphan finish before judging: without this the check ran before any
@@ -143,6 +144,16 @@ kill -0 "$by" 2>/dev/null && ok "a process outside the run is left alone" || no 
 kill -KILL "$by" "$a" 2>/dev/null; wait "$by" "$a" 2>/dev/null
 [ "$(grep -c . "$noted")" = 1 ] && grep -qE "^[0-9]+ $a $$ .*ended a run after .*time.sleep" "$noted" \
   && ok "one log line names the run, its parent and what hung" || no "log: $(cat "$noted")"
+
+# 12b. No line in the log, no signal: without the line the ended run would read as a failed check.
+mv "$noted" "$tmp/noted.keep"; mkdir "$noted"
+printf '%s\n' 'echo start >> "$1"; python3 -c "import time; time.sleep(4)" && echo end >> "$1"' > "$tmp/whole.sh"
+bash "$T" "$tmp/whole.sh" "$tmp/q" 2>/dev/null & a=$!
+until_ "grep -q start '$tmp/q' 2>/dev/null"
+KIPI_VERIFY_HOLD_LIMIT=1 bash "$T" "$tmp/fake.sh" "$tmp/q2" 0.1 2>"$tmp/q2.err"; wait "$a"; rc=$?
+[ "$rc" = 0 ] && grep -q end "$tmp/q" && [ "$(grep -c 'could not end the run' "$tmp/q2.err")" = 1 ] \
+  && ok "a run is not ended when the log cannot say so" || no "ended with no line (rc=$rc): $(cat "$tmp/q2.err")"
+rmdir "$noted"; mv "$tmp/noted.keep" "$noted"
 
 # 13. A run inside its limit is left alone, however long somebody waits for it.
 : > "$noted"
