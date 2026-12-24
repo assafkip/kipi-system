@@ -22,6 +22,7 @@ is in q-system/output/guard-payload-dump.json, captured live 2026-06-11.
 import json
 import os
 import subprocess
+import tempfile
 import time
 import uuid
 
@@ -29,6 +30,9 @@ import pytest
 
 # The volume ceiling is off by default (founder 2026-11-21); this suite pins the mechanism, so it turns it on.
 os.environ["KIPI_TOKEN_GUARD_VOLUME_CEILING"] = "1"
+# The guard logs a refusal into the checkout unless told; no test leaves a file there (ASK-7854).
+_ledger = tempfile.TemporaryDirectory(prefix="tg-ledger-")
+os.environ["KIPI_FABLE_LEDGER_DIR"] = _ledger.name
 
 GUARD = os.path.join(os.path.dirname(__file__), "..", "token-guard.py")
 VOLUME_CEILING = 50
