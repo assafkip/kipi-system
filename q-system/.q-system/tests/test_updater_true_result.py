@@ -75,6 +75,11 @@ class Fleet:
         self.said = dict(re.findall(r"^  RESULT (\S+): (.+)$", self.out, re.M))
         return self
 
+    def alert(self):
+        """What lessons-daily.sh's alert says about this run."""
+        return subprocess.run(["python3", str(ROOT / SCRIPTS / "fanout_failure_reason.py")], input=self.out,
+                              capture_output=True, text=True, check=True).stdout.strip()
+
 
 @pytest.fixture(scope="module")
 def mixed(tmp_path_factory):
@@ -116,12 +121,14 @@ def test_a_project_without_the_version_fails_the_run_and_is_named(mixed):
     assert "NOT UPDATED" in mixed.out and "- reverted (" in mixed.out
 
 
-def test_a_red_gate_is_not_an_update(tmp_path):
+def test_a_red_gate_fails_the_run_and_the_counts_say_what_the_line_says(tmp_path):
     f = Fleet(tmp_path)
     put(f.src / SCRIPTS / "capability-gate.py", "raise SystemExit(1)\n")
     git(f.src, "commit", "-q", "-am", "a gate that is red")
     f.add("fresh")
-    assert f.run().code == 1 and re.match("failed: .*capability gate", f.said["fresh"]), f.out[-3000:]
+    assert f.run().code == 1 and re.match("updated: .*capability gate is red", f.said["fresh"]), f.out[-3000:]
+    assert "Updated: 1\n  Failed:  0\n" in f.out, f.out[-3000:]
+    assert f.alert() == f"fresh: {f.said['fresh'].removeprefix('updated: ')}"
 
 
 def test_a_reading_that_breaks_is_a_failure(tmp_path):
@@ -172,6 +179,22 @@ def test_one_missing_path_alone_fails_the_run(tmp_path):
     f.add("fresh")
     f.add("gone", make=False)
     assert f.run().code == 1, f.out[-3000:]
+
+
+def test_a_direct_clone_is_read_against_the_origin_it_pulls(tmp_path):
+    f = Fleet(tmp_path)
+    put(tmp_path / "origin" / SCRIPTS / "capability-gate.py", "raise SystemExit(0)\n")
+    origin = repo(tmp_path / "origin", "its own\n")
+    clone = f.add("clone", make=False, type="direct-clone")
+    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True)
+    put(origin / RULE, "newer\n")
+    git(origin, "commit", "-q", "-am", "newer")
+    assert f.run().code == 0 and f.said["clone"] == "updated", f.out[-3000:]
+    # a later step of the run puts the old commit back: the pull said OK, the version is gone
+    put(origin / SCRIPTS / "capability-gate.py", "import os, sys\nos.system(f'git -C {sys.argv[2]} reset -q --keep origin/main~1')\n")
+    git(origin, "commit", "-q", "-am", "newest")
+    assert f.run().code == 1 and re.match("failed: not on this version.*origin/main", f.said["clone"]), f.out[-3000:]
+    assert f.alert() == f"clone not updated ({f.said['clone'].removeprefix('failed: ')})"
 
 
 def test_a_file_the_project_ignores_is_not_a_missing_version(tmp_path):

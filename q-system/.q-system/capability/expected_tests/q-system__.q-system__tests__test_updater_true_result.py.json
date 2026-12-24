@@ -1,5 +1,5 @@
 {
  "path": "q-system/.q-system/tests/test_updater_true_result.py",
  "runner": "pytest",
- "timeout_s": 900
+ "timeout_s": 600
 }

@@ -4814,7 +4814,6 @@ settle_results() {
     elif [ "$DRY_RUN" != "--dry-run" ]; then
       if [ "$state" = "skipped" ]; then SKIP=$((SKIP + 1)); else PASS=$((PASS + 1)); fi
     fi
-    [ "$state" = "gate" ] && state="failed"
     RESULT_LINES="$RESULT_LINES
   RESULT $name: $state${reason:+: $reason}"
   done <<<"$rows"

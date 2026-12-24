@@ -196,6 +196,10 @@ def ignored(repo, prefix, paths):
 def files_off(row, tree, rev="HEAD"):
     """The files of a skeleton version (from blobs) that this registry row's project does not hold."""
     repo, prefix = os.path.expanduser(row["path"]), row.get("subtree_prefix") or "q-system"
+    if row.get("type") == "direct-clone":   # the updater pulls its origin; no file is copied to it
+        held = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", "refs/remotes/origin/main", rev],
+                              capture_output=True)
+        return [] if held.returncode == 0 else ["a commit of its origin/main"]
     mine = blobs(repo, rev, prefix)
     off = [path for path, blob in tree.items() if mine.get(path) != blob]
     missing = [path for path in off if path not in mine]
@@ -220,7 +224,7 @@ def outcome(row, tree, notes, dry):
     if off:
         return "failed", f"not on this version after the run: {len(off)} file(s) differ, first {off[0]}"
     if "gate" in said:
-        return "gate", "has this version, but its capability gate is red"
+        return "updated", "has this version, but its capability gate is red, so the run fails"
     return ("already level" if "before" in said and not files_off(row, tree, said["before"]) else "updated"), ""
 
 

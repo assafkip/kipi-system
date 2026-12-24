@@ -310,7 +310,11 @@ ATTACHED_DRY_STATE="$(
 [ -n "$ATTACHED_DRY_TREE" ] && [ -n "$ATTACHED_DRY_STATE" ] ||
   fail "dry run omitted attached-worktree final-state receipts"
 
-bash "$SKELETON/kipi-update.sh" >/dev/null
+# Its words are kept: this run exited 1 under set -e and the test ended without one (ASK-7405).
+REAL_OUTPUT="$(bash "$SKELETON/kipi-update.sh" 2>&1)" || {
+  echo "$REAL_OUTPUT" >&2
+  fail "the real run exited non-zero"
+}
 REAL_DIFF="$(
   git -C "$INSTANCE" diff --name-status "$BEFORE_HEAD" HEAD |
     sort
