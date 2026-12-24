@@ -2188,7 +2188,9 @@ def _live_job_types():
         if not label or label.startswith(("com.apple.", "application.")):
             continue
         shown = ask("print", f"gui/{os.getuid()}/{label}")
-        text = shown.stdout if shown is not None and shown.returncode == 0 else ""
+        if shown is None or shown.returncode != 0:
+            continue  # unloaded since the list, or no answer: nothing to say about its type
+        text = shown.stdout
         path = re.search(r"^\s*path = (.+)$", text, re.M)
         if path and not path.group(1).startswith(str(Path.home()) + "/"):
             continue  # a vendor job under /Library, not his
@@ -2210,9 +2212,9 @@ def clamped_job_findings(live=None) -> list:
     if not live:
         return [{"subject": "jobs-without-process-type",
                  "title": "UNKNOWN: the live type of the loaded jobs was not checked",
-                 "body": "`launchctl list` failed or named no job from the home folder, so nothing "
+                 "body": "launchd named no job from the home folder or answered for none, so nothing "
                          "was compared. That is UNKNOWN, not clean."}]
-    clamped = [f"{label} ({kind or 'launchd gave no type, so not checked'})"
+    clamped = [f"{label} ({kind or 'launchd gives no type'})"
                for label, kind in sorted(live.items())
                if not (kind or "").startswith("interactive") and not label.startswith(tuple(KEEPS_ITS_TYPE))]
     if not clamped:

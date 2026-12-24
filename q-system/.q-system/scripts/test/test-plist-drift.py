@@ -181,7 +181,7 @@ _jobs = {  # label: (plist path, live type)
     "com.google.GoogleUpdater.wake": (f"{Path.home()}/Library/LaunchAgents/g.plist", "daemon (3)"),
     "com.vendor.helper": ("/Library/LaunchAgents/com.vendor.helper.plist", "daemon (3)"),
 }
-(_bin / "list").write_text("PID\tStatus\tLabel\n" + "".join(f"-\t0\t{l}\n" for l in [*_jobs, "com.apple.x"]))
+(_bin / "list").write_text("PID\tStatus\tLabel\n" + "".join(f"-\t0\t{l}\n" for l in [*_jobs, "com.kipi.reloading", "com.apple.x"]))
 for _l, (_p, _k) in _jobs.items():
     (_bin / _l).write_text(f"gui/501/{_l} = {{\n\tpath = {_p}\n\tstate = not running\n"
                            + (f"\tspawn type = {_k}\n" if _k else "") + "}\n")
@@ -190,7 +190,9 @@ for _l, (_p, _k) in _jobs.items():
 _path_saved = os.environ["PATH"]
 os.environ["PATH"] = f"{_bin}:{_path_saved}"
 try:
-    _found = fh.clamped_job_findings()
+    _found = fh.clamped_job_findings()  # com.kipi.reloading: listed, and print fails
+    (_bin / "launchctl").write_text(f'#!/bin/bash\n[ "$1" = list ] && exec cat "{_bin}/list"\nexit 113\n')
+    _mute = fh.clamped_job_findings()
     (_bin / "launchctl").write_text("#!/bin/bash\nexit 1\n")
     _blind = fh.clamped_job_findings()
 finally:
@@ -198,11 +200,11 @@ finally:
 _names = [l for l in _found[0]["body"].splitlines() if l.startswith("- ")] if _found else []
 check("every throttled job of ours is named with its live type, in ONE finding, whatever repo owns it",
       (len(_found), _names), (1, ["- `com.chief.example (daemon (3))`",
-                                  "- `com.kipi.typeless (launchd gave no type, so not checked)`",
+                                  "- `com.kipi.typeless (launchd gives no type)`",
                                   "- `io.example.engine (background (5))`"]))
 check("all interactive, no finding", fh.clamped_job_findings({"com.kipi.good": "interactive (4)"}), [])
 check("launchd that cannot be asked is UNKNOWN, not clean",
-      [f["title"].startswith("UNKNOWN") for f in _blind], [True])
+      [f["title"].startswith("UNKNOWN") for f in _blind + _mute], [True, True])
 
 # === A JOB WITH NO INSTALLED COPY IS NOT DRIFT =============================
 # `detect_dark_jobs` already owns "a job that should be running is not". A
