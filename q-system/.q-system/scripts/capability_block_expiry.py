@@ -79,6 +79,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 EXIT_OK = 0
 EXIT_USAGE = 1
@@ -984,7 +985,10 @@ CLEARED, CLEARED_SILENT, NOOP, FAILED = "cleared", "cleared_no_evidence", "noop"
 CLAIM_LOST, CLAIM_FAILED = "claim_lost", "claim_failed"
 
 
-def unblock_then_post(identifier: str, posts: list, claim: str = "") -> tuple[str, int, str]:
+def unblock_then_post(identifier: str, posts: list, claim: str = "",
+                      stop_on_failure: bool = False,
+                      restore_on_failure: bool = False,
+                      restore_when=None) -> tuple[str, int, str]:
     """Remove the block label, then post the notes, ONLY when this run is the one
     writer. The one function in this file that writes to Linear.
 
@@ -1027,10 +1031,22 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "") -> tuple[st
         if crc != 0:
             return CLAIM_FAILED, rc, f"ledger rc {crc}"
     rejected = []
+    restore_reason = ""
     for verb, *args in posts:
         prc, pdetail = _sync(verb, identifier, *args)
         if prc != 0:
             rejected.append(f"{verb} comment REJECTED (rc {prc}): {pdetail}")
+            if restore_when is not None and not restore_reason:
+                restore_reason = restore_when(verb, prc, pdetail) or ""
+            if stop_on_failure:
+                break
+    if rejected and (restore_on_failure or restore_reason):
+        rrc, rdetail = _sync("label", identifier, BLOCK_LABEL)
+        if rrc == 0:
+            why = restore_reason or "a route post did not land"
+            return FAILED, rc, (f"{detail}; {'; '.join(rejected)}; {why}; "
+                                "block label restored so the next sweep retries")
+        rejected.append(f"label restore REJECTED (rc {rrc}): {rdetail}")
     return (CLEARED_SILENT, rc, f"{detail}; " + "; ".join(rejected)) if rejected else (CLEARED, rc, detail)
 
 
@@ -1095,6 +1111,60 @@ def clear_block(identifier: str, probe: str, evidence: str,
     return outcome, detail
 
 
+# --- A PARK WHOSE LINKED PR MERGED (ASK-7322) -------------------------------
+# A merged PR is evidence the blocked work landed, whatever the review state.
+# The label is cleared and the ticket is moved to Done on the next sweep, not
+# after the 14-day unprobeable route. Closed tickets are left alone.
+CLOSED_TYPES = ("completed", "canceled", "duplicate")
+MERGED_PR_Q = """query($id:String!){issue(id:$id){attachments(first:50){nodes{url metadata}}}}"""
+
+
+def merged_pr(ls, identifier: str) -> str | None:
+    """The URL of the issue's newest merged PR attachment, or None."""
+    nodes = (((ls.graphql(MERGED_PR_Q, {"id": identifier}) or {}).get("issue") or {})
+             .get("attachments") or {}).get("nodes") or []
+    urls = [n.get("url") for n in nodes
+            if isinstance(n, dict)
+            and "/pull/" in (n.get("url") or "")
+            and str((n.get("metadata") or {}).get("status") or "").lower() == "merged"]
+    return urls[-1] if urls else None
+
+
+def _merged_restore_reason(verb: str, _rc: int, _detail: str) -> str:
+    return "the Done move did not land" if verb == "done" else ""
+
+
+def route_merged(identifier: str, url: str, apply: bool) -> tuple[str, str]:
+    """Clear one merged-PR block and move its ticket to Done. Writes only with apply."""
+    if not apply:
+        return (f"merged PR {url}: WOULD clear {BLOCK_LABEL} and move the ticket to Done", "dry")
+    note = (f"**The linked PR merged. Block cleared and moved to Done.** `{BLOCK_LABEL}` removed; "
+            f"the merged PR is the evidence that the blocked work landed: {url}")
+    fd, path = tempfile.mkstemp(prefix="capability-expiry-", suffix=".txt")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"linked PR merged: {url}\n")
+        outcome, _rc, detail = unblock_then_post(identifier, [
+            ("done", "--evidence-file", path, "--agent", "capability-expiry"),
+            ("progress", note, "--agent", "capability-expiry", "--evidence", f"merged PR: {url}"),
+        ], stop_on_failure=True, restore_when=_merged_restore_reason)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    if outcome == NOOP:
+        return (f"merged PR {url}: a concurrent run removed the block first, so no Done move "
+                f"or note was made here", outcome)
+    if outcome == FAILED:
+        return (f"merged PR {url}: the Done move did NOT finish and the block was restored "
+                f"({detail[:200]})", outcome)
+    if outcome == CLEARED_SILENT:
+        return (f"merged PR {url}: block cleared, but a completion/evidence step did not finish "
+                f"({detail[:200]})", outcome)
+    return f"merged PR {url}: block cleared and the ticket moved to Done", outcome
+
+
 def main(argv=None) -> int:
     rc = _main(argv)
     if _ASKED:
@@ -1141,7 +1211,7 @@ def _main(argv=None) -> int:
 
     counts = {"pass": 0, ROTATED: 0, "fail": 0, "unprobeable": 0, "unknown": 0,
               "cleared": 0, "cleared_unverified": 0, "already_cleared": 0,
-              "cleared_without_evidence": 0, "unblock_failed": 0}
+              "cleared_without_evidence": 0, "unblock_failed": 0, "merged": 0}
     if not parked:
         print(f"capability-expiry: no issue parked at {BLOCK_LABEL}"
               + (f" in {args.repo_project}" if args.repo_project else ""))
@@ -1152,6 +1222,32 @@ def _main(argv=None) -> int:
         block_label_id = next(
             (n["id"] for n in (issue.get("labels") or {}).get("nodes", [])
              if n.get("name") == BLOCK_LABEL), None)
+        try:
+            url = merged_pr(ls, ident)
+        except ls.LinearAPIError as exc:
+            url = None
+            print(f"capability-expiry: {ident} attachments unreadable ({exc}) -- merged-PR check skipped")
+        state_type = (issue.get("state") or {}).get("type") or ""
+        if url and state_type in CLOSED_TYPES:
+            counts["merged"] += 1
+            print(f"capability-expiry: {ident} merged PR {url}, but the ticket is {state_type}; not routed")
+            continue
+        if url:
+            line, outcome = route_merged(ident, url, args.apply)
+            print(f"capability-expiry: {ident} " + line)
+            counts["merged"] += 1
+            if not args.apply:
+                continue
+            if outcome == FAILED:
+                counts["unblock_failed"] += 1
+            elif outcome == NOOP:
+                counts["already_cleared"] += 1
+            elif outcome == CLEARED_SILENT:
+                counts["cleared"] += 1
+                counts["cleared_without_evidence"] += 1
+            else:
+                counts["cleared"] += 1
+            continue
         try:
             probe = recorded_probe(ls, ident, parked_at(ls, ident, block_label_id))
         except ls.LinearAPIError as exc:
@@ -1225,6 +1321,7 @@ def _main(argv=None) -> int:
 
     print("capability-expiry: " + json.dumps({
         "parked": len(parked),
+        "merged_pr": counts["merged"],
         "cleared": counts["cleared"],
         # Reported separately, never folded in: a reader asking "how many blocks
         # lifted on evidence" gets a different number from "how many lifted
