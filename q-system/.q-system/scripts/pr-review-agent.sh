@@ -548,6 +548,55 @@ run_bounded() {
   return "$rc"
 }
 
+# scratch-sweep-begin
+SCRATCH_BASE="${KIPI_REVIEW_SCRATCH_BASE:-$HOME/.config/kipi/review-scratch}"
+# A review's own tests can leave a mode-000 folder that rm cannot empty. Open it and
+# retry; cleanup never fails the review (ASK-7790 item 64). Folders only: a file in here
+# can be a hard link, and its mode would change outside this folder too.
+drop_scratch() {
+  command rm -rf -- "$1" 2>/dev/null || true
+  if [ -d "$1" ]; then
+    find "$1" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null || true
+    command rm -rf -- "$1" 2>/dev/null || true
+  fi
+  return 0
+}
+# Reap what a SIGKILLed run left: the EXIT trap does not fire on SIGKILL. The number in
+# .review-pid says whose folder it is, so a dead run's folder goes now and not after 12
+# hours, which was GBs (ASK-7790 item 64). A folder with no number keeps the 12 hours.
+# Before every exit below: it stood after the model run was set up, so a head whose verdict was
+# already on record, a capped PR and a light-lane change never reached it (PR 1664 review).
+scratch_owner_lives() {
+  kill -0 "$1" 2>/dev/null || return 1
+  # A killed run its parent has not collected still answers kill -0, and it writes nothing more.
+  case "$(ps -o stat= -p "$1" 2>/dev/null)" in *Z*) return 1 ;; esac
+  return 0
+}
+for _old in "$SCRATCH_BASE"/run.* "$SCRATCH_BASE"/ctx.*; do
+  [ -d "$_old" ] || continue
+  _scratch_pid=""
+  if [ -f "$_old/.review-pid" ]; then
+    _scratch_pid="$(cat "$_old/.review-pid" 2>/dev/null)" || _scratch_pid=""
+  fi
+  case "$_scratch_pid" in
+    ''|*[!0-9]*) ;;
+    *)
+      if scratch_owner_lives "$_scratch_pid"; then
+        if python3 "$SCRIPT_DIR/linear-claim.py" started-after "$_scratch_pid" "$_old/.review-pid" 2>/dev/null; then
+          drop_scratch "$_old"
+        fi
+      else
+        drop_scratch "$_old"
+      fi
+      continue
+      ;;
+  esac
+  if [ -n "$(find "$_old" -maxdepth 0 -mmin +720 2>/dev/null)" ]; then
+    drop_scratch "$_old"
+  fi
+done
+# scratch-sweep-end
+
 command -v gh >/dev/null 2>&1 || { echo "gh CLI required" >&2; exit 1; }
 # ONE read of the PR's state, and the head sha comes out of it (ASK-216).
 # Capturing it here -- before the reviewer is dispatched, in the same API read
@@ -1844,7 +1893,6 @@ fi
 # on purpose (CODEX_SANDBOX), so the script reads GitHub at review start and the
 # prompt points at these files. A failed fetch is the machine's failure, not a
 # review: exit 9, no status posted (absent is not approved).
-SCRATCH_BASE="${KIPI_REVIEW_SCRATCH_BASE:-$HOME/.config/kipi/review-scratch}"
 PR_CONTEXT_DIR="$(mkdir -p "$SCRATCH_BASE" && mktemp -d "$SCRATCH_BASE/ctx.XXXXXX")" || {
   echo "REFUSING: cannot create a PR context dir under $SCRATCH_BASE. No review ran; no verdict posted." >&2
   exit 4; }
@@ -2564,19 +2612,7 @@ END FINDINGS"
 # script owns and deletes, any worktree the model cut from the review tree is
 # pruned with it, and the claude engine cannot run `git clone` at all.
 REVIEW_SCRATCH=""
-SCRATCH_BASE="${KIPI_REVIEW_SCRATCH_BASE:-$HOME/.config/kipi/review-scratch}"
 WT_BEFORE=""
-# A review's own tests can leave a mode-000 folder that rm cannot empty. Open it and
-# retry; cleanup never fails the review (ASK-7790 item 64). Folders only: a file in here
-# can be a hard link, and its mode would change outside this folder too.
-drop_scratch() {
-  command rm -rf -- "$1" 2>/dev/null || true
-  if [ -d "$1" ]; then
-    find "$1" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null || true
-    command rm -rf -- "$1" 2>/dev/null || true
-  fi
-  return 0
-}
 # Worktrees of the review repo as "<path> <sha> <detached>" lines.
 _wt_rows() {
   git -C "$REVIEW_REPO" worktree list --porcelain 2>/dev/null | awk '
@@ -2645,33 +2681,6 @@ review_scratch_cleanup() {
 # 2s, not 5: our own caller sends KILL 5s after its TERM, and a longer wait here meant the lock and
 # the scratch folder were never released (PR 1582 review).
 trap '[ -z "$RUN_PID" ] || { kill "$RUN_WATCH"; end_run "$RUN_PID" 2; } 2>/dev/null; end_strays; release_wt_lock; review_scratch_cleanup' EXIT
-
-# Reap what a SIGKILLed run left: the EXIT trap does not fire on SIGKILL. The number in
-# .review-pid says whose folder it is, so a dead run's folder goes now and not after 12
-# hours, which was GBs (ASK-7790 item 64). A folder with no number keeps the 12 hours.
-for _old in "$SCRATCH_BASE"/run.* "$SCRATCH_BASE"/ctx.*; do
-  [ -d "$_old" ] || continue
-  _scratch_pid=""
-  if [ -f "$_old/.review-pid" ]; then
-    _scratch_pid="$(cat "$_old/.review-pid" 2>/dev/null)" || _scratch_pid=""
-  fi
-  case "$_scratch_pid" in
-    ''|*[!0-9]*) ;;
-    *)
-      if kill -0 "$_scratch_pid" 2>/dev/null; then
-        if python3 "$SCRIPT_DIR/linear-claim.py" started-after "$_scratch_pid" "$_old/.review-pid" 2>/dev/null; then
-          drop_scratch "$_old"
-        fi
-      else
-        drop_scratch "$_old"
-      fi
-      continue
-      ;;
-  esac
-  if [ -n "$(find "$_old" -maxdepth 0 -mmin +720 2>/dev/null)" ]; then
-    drop_scratch "$_old"
-  fi
-done
 
 # reap-merged-trees-begin
 # REVIEW TREES OF MERGED OR CLOSED PRs ARE REMOVED AT THE START OF EVERY RUN (ASK-3506).

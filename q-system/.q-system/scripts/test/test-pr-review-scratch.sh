@@ -22,9 +22,12 @@ T="$(mktemp -d)"
 fail=0
 check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi; }
 
-# The scratch block through the end of run_engine.
+# The sweep every start of the script runs, then the scratch block through the end of run_engine.
+sed -n '/^# scratch-sweep-begin$/,/^# scratch-sweep-end$/p' "$AGENT" > "$T/slice.sh"
+check "the sweep stands before the first read of GitHub, so no exit after it can skip it" \
+  '[ "$(grep -n "^# scratch-sweep-end$" "$AGENT" | cut -d: -f1)" -lt "$(grep -n "^read_meta()" "$AGENT" | cut -d: -f1)" ]'
 awk '/^REVIEW_SCRATCH=""$/{on=1} on{print} on && /^}$/ && seen_engine{exit} /^run_engine\(\)/{seen_engine=1}' \
-  "$AGENT" > "$T/slice.sh"
+  "$AGENT" >> "$T/slice.sh"
 check "slice holds the scratch block and run_engine" \
   'grep -q "^run_engine()" "$T/slice.sh" && grep -q "review_scratch_cleanup" "$T/slice.sh"'
 
@@ -59,6 +62,22 @@ touch -t "$stale_ts" "$BASE/run.alive"
 mkdir -p "$BASE/run.reused"
 printf '%s\n' "$$" > "$BASE/run.reused/.review-pid"
 touch -t 202001010000 "$BASE/run.reused/.review-pid"
+# A killed run whose parent has not collected it still answers kill -0.
+python3 -c 'import os, sys, time
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+open(sys.argv[1], "w").write("%d\n" % pid)
+time.sleep(600)' "$T/zombie.pid" &
+zombie_parent=$!
+for _ in $(seq 1 100); do
+  [ -s "$T/zombie.pid" ] && case "$(ps -o stat= -p "$(cat "$T/zombie.pid")")" in *Z*) break ;; esac
+  sleep 0.1
+done
+zombie_pid="$(cat "$T/zombie.pid")"
+case "$(ps -o stat= -p "$zombie_pid")" in *Z*) ;; *) echo "FAIL setup: $zombie_pid is no uncollected process"; fail=1 ;; esac
+mkdir -p "$BASE/run.zombie"
+printf '%s\n' "$zombie_pid" > "$BASE/run.zombie/.review-pid"
 mkdir -p "$BASE/run.word"
 printf 'x\n' > "$BASE/run.word/.review-pid"
 
@@ -118,6 +137,8 @@ EOF
 printf 'read only\n' > "$T/elsewhere"; chmod 400 "$T/elsewhere"
 drive ""
 echo "drive rc=$?"
+check "a killed run that nobody collected does not keep its folder" '[ ! -e "$BASE/run.zombie" ]'
+kill "$zombie_parent" 2>/dev/null; wait "$zombie_parent" 2>/dev/null
 
 scratch="$(cat "$T/tmpdir" 2>/dev/null)"
 check "engine ran with a scratch TMPDIR under the scratch base" \
@@ -186,6 +207,10 @@ anchors = {
         "        if python3 \"$SCRIPT_DIR/linear-claim.py\" started-after \"$_scratch_pid\" \"$_old/.review-pid\" 2>/dev/null; then\n",
         "        if false; then\n",
     ),
+    "zombie": (
+        "  case \"$(ps -o stat= -p \"$1\" 2>/dev/null)\" in *Z*) return 1 ;; esac\n",
+        "",
+    ),
     "chmod": (
         "    find \"$1\" -type d ! -perm -700 -exec chmod u+rwx {} \\; 2>/dev/null || true\n",
         "    : # mutant: no chmod\n",
@@ -215,6 +240,7 @@ PY
   mutant "no .review-pid written in run_engine" run-pid
   mutant "dead-number removal removed" dead-remove
   mutant "started-after question removed" started-after
+  mutant "uncollected-process question removed" zombie
   mutant "chmod removed" chmod
   mutant "a word counted as a dead number" word
 fi
