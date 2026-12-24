@@ -1,0 +1,96 @@
+{
+ "seat": "bedrock:us.moonshotai.kimi-k3.1",
+ "ticket": "ASK-7844",
+ "date": "2026-12-23",
+ "how": "Kimi read 8 past heads with a shell in a closed box. A major is true when its own reproducer, run again on a clean copy of the head, printed the fault.",
+ "reviews": [
+  {
+   "pr": 1302,
+   "head": "334d9c6779edb32a03d8a63e7c0a62275b2d209c",
+   "verdict": "REQUEST CHANGES",
+   "usable": true,
+   "true_majors": 1,
+   "false_majors": 0,
+   "minutes": 8.3,
+   "commands": 30,
+   "dollars": 1.2
+  },
+  {
+   "pr": 1300,
+   "head": "4aedfd013d652ce7bd3ab36f138f9a289693a6ee",
+   "verdict": "REQUEST CHANGES",
+   "usable": true,
+   "true_majors": 1,
+   "false_majors": 0,
+   "minutes": 6.9,
+   "commands": 28,
+   "dollars": 1.06
+  },
+  {
+   "pr": 1296,
+   "head": "db95dd34703bef581d11fe9ed2b2b906c95d0889",
+   "verdict": "REQUEST CHANGES",
+   "usable": true,
+   "true_majors": 1,
+   "false_majors": 0,
+   "minutes": 13.3,
+   "commands": 45,
+   "dollars": 2.02
+  },
+  {
+   "pr": 1323,
+   "head": "e6d614a4e0813f5e1bac1b07624bda350e4f9147",
+   "verdict": "REQUEST CHANGES",
+   "usable": true,
+   "true_majors": 2,
+   "false_majors": 0,
+   "minutes": 8.7,
+   "commands": 31,
+   "dollars": 1.35
+  },
+  {
+   "pr": 1373,
+   "head": "90d4671917ef8ae8839e4c94c63ef7708b10dd18",
+   "verdict": "REQUEST CHANGES",
+   "usable": true,
+   "true_majors": 6,
+   "false_majors": 0,
+   "minutes": 8.8,
+   "commands": 67,
+   "dollars": 2.31
+  },
+  {
+   "pr": 1319,
+   "head": "f3fbce1b9ae61b292572b6b55edfa1c0753a924b",
+   "verdict": "REQUEST CHANGES",
+   "usable": true,
+   "true_majors": 2,
+   "false_majors": 0,
+   "minutes": 8.6,
+   "commands": 43,
+   "dollars": 1.96
+  },
+  {
+   "pr": 1458,
+   "head": "5dd7b7227780de254f3b0b5bffdfbcef84146795",
+   "verdict": "APPROVE",
+   "usable": true,
+   "true_majors": 0,
+   "false_majors": 0,
+   "minutes": 1.9,
+   "commands": 10,
+   "dollars": 0.34
+  },
+  {
+   "pr": 1350,
+   "head": "497f40a99172a51379cbcaa885a991aeac3f86df",
+   "verdict": "REQUEST CHANGES",
+   "usable": true,
+   "true_majors": 1,
+   "false_majors": 0,
+   "minutes": 10.3,
+   "commands": 50,
+   "dollars": 2.2
+  }
+ ]
+}

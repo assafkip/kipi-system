@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""Kimi reviews code with a shell, in a closed box, once its test receipt passes (ASK-7844).
+
+No live model and no paid call: `_turn` or KIPI_AWS_BIN is a stand-in. The box itself is
+macOS only (sandbox-exec), so RealBox runs on the Mac; everywhere else the case that counts
+is OpenBox: a box that does not hold gives no review.
+"""
+import ctypes
+import json
+import os
+import pty
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+QS = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(QS / "scripts"))
+import bedrock_review  # noqa: E402
+import model_route  # noqa: E402
+
+KIMI = "bedrock:us.moonshotai.kimi-k3.1"
+
+
+def git_tree(path, *subjects):
+    path.mkdir()
+    git = ["git", "-C", str(path), "-c", "user.email=t@t", "-c", "user.name=t", "-c", "core.hooksPath=/dev/null"]
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+    for s in subjects:
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", s], check=True)
+    return path
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(prefix="kimi-box-test-")
+        self.addCleanup(d.cleanup)
+        self.tmp = Path(d.name).resolve()
+
+
+class Receipt(Base):
+    """The switch is the test's receipt. The counts are added up from its rows."""
+
+    def seat(self, rows, link=KIMI):
+        f = self.tmp / "receipt.json"
+        f.write_text(json.dumps({"seat": link, "reviews": rows}))
+        row = {"tools": "receipt", "receipt": str(f),
+               "bar": {"min_true_majors": 3, "min_refused_for_a_true_reason": 2, "min_usable": 3, "max_false_majors": 1}}
+        return model_route.seat_has_tools(KIMI, {"routes": {"seats": {KIMI: row}}})
+
+    def rows(self, **change):
+        rows = [{"pr": n, "verdict": "REQUEST CHANGES", "usable": True, "true_majors": 1, "false_majors": 0} for n in (1, 2, 3)]
+        rows[0].update(change)
+        return rows
+
+    def test_at_the_bar_it_is_a_seat(self):
+        self.assertTrue(self.seat(self.rows(false_majors=1)))
+
+    def test_one_under_or_over_the_bar_is_not(self):
+        for change in ({"true_majors": 0}, {"false_majors": 2}, {"usable": False}):
+            self.assertFalse(self.seat(self.rows(**change)), change)
+        two = [dict(r, verdict="APPROVE") for r in self.rows()[:2]] + self.rows()[2:]
+        self.assertFalse(self.seat(two), "approved, so not refused for a true reason")
+
+    def test_the_same_review_twice_counts_once(self):
+        self.assertFalse(self.seat([self.rows()[0]] * 3))
+
+    def test_no_receipt_or_one_for_another_seat_is_no_seat(self):
+        self.assertFalse(self.seat(self.rows(), link="bedrock:other"))
+        self.assertFalse(self.seat([{"pr": 1}]))
+        row = {"tools": "receipt", "receipt": str(self.tmp / "absent.json"), "bar": {}}
+        self.assertFalse(model_route.seat_has_tools(KIMI, {"routes": {"seats": {KIMI: row}}}))
+
+
+class Door(Base):
+    """review_door for a seat with tools."""
+
+    def setUp(self):
+        super().setUp()
+        self.files = self.tmp / "files"
+        self.files.write_text("a/b.py\n")
+        keep = model_route.seat_has_tools
+        self.addCleanup(setattr, model_route, "seat_has_tools", keep)
+        model_route.seat_has_tools = lambda link, table: link == KIMI
+
+    def door(self, root):
+        return model_route.review_door(KIMI, str(self.files), [], str(root))
+
+    def test_code_with_a_tree_is_let_in(self):
+        self.assertEqual(self.door(git_tree(self.tmp / "t", "Ergo build edits, committed by the worker")), ("", True))
+
+    def test_text_is_let_in_without_a_shell(self):
+        self.files.write_text("docs/a.md\n")
+        self.assertEqual(self.door(git_tree(self.tmp / "t")), ("", False))
+
+    def test_what_kimi_built_it_does_not_review(self):
+        why = self.door(git_tree(self.tmp / "t", "Kimi build edits, committed by the worker (ASK-1)", "a later fix"))
+        self.assertIn("built this change", why[0])
+
+    def test_text_that_kimi_built_it_does_not_review_either(self):
+        self.files.write_text("docs/a.md\n")
+        why = self.door(git_tree(self.tmp / "t", "Kimi build edits, committed by the worker (ASK-1)"))
+        self.assertIn("built this change", why[0])
+
+    def test_a_repo_on_master_or_with_no_remote_is_asked_the_same(self):
+        for ref in ("refs/remotes/origin/master", "refs/remotes/origin/HEAD", ""):
+            for n, (subject, shell) in enumerate((("Ergo build edits, committed", True), ("Kimi build edits, committed", False))):
+                tree = git_tree(self.tmp / f"t-{ref.rpartition('/')[2]}-{n}", subject)
+                git = ["git", "-C", str(tree), "update-ref"]
+                if ref:
+                    subprocess.run([*git, ref, "refs/remotes/origin/main"], check=True)
+                subprocess.run([*git, "-d", "refs/remotes/origin/main"], check=True)
+                why, got = self.door(tree)
+                self.assertEqual(got, shell, (ref, subject, why))
+                self.assertEqual("built this change" in why, not shell, (ref, subject, why))
+
+    def test_what_kimi_built_long_ago_is_not_this_change(self):
+        # Already on the default branch, so Kimi may read the new change. With no default
+        # branch to ask there is no telling the two apart, and Kimi does not read it.
+        for ref, shell in (("refs/remotes/origin/main", True), ("refs/remotes/origin/HEAD", True),
+                           ("refs/remotes/origin/master", True), ("", False)):
+            tree = git_tree(self.tmp / f"o-{ref.rpartition('/')[2]}", "Kimi build edits, committed", "a new change")
+            git = ["git", "-C", str(tree), "update-ref"]
+            subprocess.run([*git, "-d", "refs/remotes/origin/main"], check=True)
+            if ref:
+                subprocess.run([*git, ref, "HEAD~1"], check=True)
+            self.assertEqual(self.door(tree)[1], shell, ref)
+
+    def test_text_with_no_tree_is_read_as_before(self):
+        # The issue review passes no tree; the folder it runs in says nothing about the change.
+        self.files.write_text("docs/a.md\n")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.tmp)
+        self.assertEqual(self.door(""), ("", False))
+
+    def test_code_with_no_tree_is_refused(self):
+        self.assertIn("needs --root", self.door("")[0])
+
+    def test_a_tree_whose_log_cannot_be_read_is_refused(self):
+        with self.assertRaises(RuntimeError):   # the review-door verb turns this into a refusal
+            self.door(self.tmp)
+
+
+class OpenBox(Base):
+    """A box that does not hold: exit 75, and the model is never asked."""
+
+    def test_no_review_and_no_call(self):
+        calls, aws, box = self.tmp / "calls", self.tmp / "aws", self.tmp / "open-box"
+        aws.write_text(f"#!/usr/bin/env bash\necho call >> '{calls}'\nexit 1\n")
+        box.write_text('#!/usr/bin/env bash\nshift\nexec "$@"\n')   # drops the profile
+        for f in (aws, box):
+            f.chmod(0o755)
+        prompt = self.tmp / "p"
+        prompt.write_text("review")
+        home = self.tmp / "home"   # the probe that writes to the home folder must find this one
+        home.mkdir()
+        r = subprocess.run([sys.executable, str(QS / "scripts" / "bedrock_review.py"), "review", "--model", "m",
+                            "--prompt-file", str(prompt), "--tree", str(git_tree(self.tmp / "t"))],
+                           capture_output=True, text=True,
+                           env={**os.environ, "HOME": str(home), "KIPI_AWS_BIN": str(aws), "KIPI_SANDBOX_BIN": str(box)})
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assertIn("no tools, so no review of code", r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertFalse(calls.exists(), "the model was asked although the box is open")
+
+
+class Stopped(Base):
+    def test_a_stop_from_outside_leaves_no_folder(self):
+        asked, aws, box, tmp = self.tmp / "asked", self.tmp / "aws", self.tmp / "box", self.tmp / "tmp"
+        tmp.mkdir()
+        aws.write_text(f"#!/usr/bin/env bash\ntouch '{asked}'\nexec sleep 30\n")
+        box.write_text('#!/usr/bin/env bash\nshift; for c; do :; done; c="${c#*$\'\\n\'}"\n'   # answers as a closed box does
+                       'case "$c" in "ls \\""*|"touch \\""*|"exec 3<>"*|"kill -0 "*) exit 1 ;; esac\nexec "$@"\n')
+        for f in (aws, box):
+            f.chmod(0o755)
+        prompt = self.tmp / "p"
+        prompt.write_text("review")
+        # left() asks the kernel of a Mac; this test is about the folder, on Linux too.
+        run = ("import sys; sys.path.insert(0, sys.argv[1]); import bedrock_review as b; "
+               "b.Box.left = lambda self: []; sys.exit(b.main(sys.argv[2:]))")
+        p = subprocess.Popen([sys.executable, "-c", run, str(QS / "scripts"), "review", "--model", "m",
+                              "--prompt-file", str(prompt), "--tree", str(git_tree(self.tmp / "t"))],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             env={**os.environ, "TMPDIR": str(tmp), "KIPI_AWS_BIN": str(aws), "KIPI_SANDBOX_BIN": str(box)})
+        end = time.time() + 30
+        while not asked.exists() and p.poll() is None and time.time() < end:
+            time.sleep(0.05)
+        self.assertTrue(list(tmp.glob("kimi-box.*")), "the review never made its folder")
+        p.terminate()
+        out = p.communicate(timeout=30)[0]
+        self.assertEqual(p.returncode, 143, out)
+        self.assertEqual(list(tmp.glob("kimi-box.*")), [])
+
+
+class FakeBox:
+    tree = "/t"
+
+    def __init__(self):
+        self.ran = []
+
+    def run(self, cmd, seconds=0):
+        self.ran.append(cmd)
+        return 0, "out of " + cmd
+
+
+def ask(*cmds):
+    return {"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
+        {"toolUse": {"toolUseId": c, "name": "bash", "input": {"command": c}}} for c in cmds]}}}
+
+
+class Loop(Base):
+    def play(self, answers):
+        sent = []
+        keep = bedrock_review._turn
+        self.addCleanup(setattr, bedrock_review, "_turn", keep)
+        bedrock_review._turn = lambda req, timeout: (sent.append(json.loads(json.dumps(req))), answers[min(len(sent), len(answers)) - 1])[1]
+        return sent
+
+    def test_commands_run_and_their_output_goes_back(self):
+        end = {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [{"text": "VERDICT: APPROVE"}]}}}
+        sent, box = self.play([ask("ls", "pytest"), end]), FakeBox()
+        self.assertEqual(bedrock_review.review_with_tools("m", "review", box), ("VERDICT: APPROVE", 2))
+        self.assertEqual(box.ran, ["ls", "pytest"])
+        self.assertNotIn("cachePoint", json.dumps(sent))   # Bedrock refuses it for Kimi
+        back = sent[1]["messages"][-1]["content"]
+        self.assertEqual([b["toolResult"]["toolUseId"] for b in back if "toolResult" in b], ["ls", "pytest"])
+        self.assertIn("out of pytest", back[1]["toolResult"]["content"][0]["text"])
+
+    def test_a_model_that_never_answers_ends_at_the_turn_cap(self):
+        self.play([ask("ls")])
+        box = FakeBox()
+        with self.assertRaises(RuntimeError):
+            bedrock_review.review_with_tools("m", "review", box)
+        self.assertEqual(len(box.ran), bedrock_review.MAX_TURNS)
+
+    def test_a_verdict_with_no_command_is_no_review(self):
+        self.play([{"stopReason": "end_turn", "output": {"message": {"content": [{"text": "VERDICT: APPROVE"}]}}}])
+        with self.assertRaises(RuntimeError):
+            bedrock_review.review_with_tools("m", "review", FakeBox())
+
+
+@unittest.skipUnless(sys.platform == "darwin", "sandbox-exec is macOS only; OpenBox covers the refusal")
+class RealBox(Base):
+    def box(self):
+        tmp = self.tmp / "box"
+        tmp.mkdir()
+        return bedrock_review.Box(str(git_tree(self.tmp / "t")), "", str(tmp))
+
+    def test_it_holds_and_it_works(self):
+        box = self.box()
+        self.assertEqual(box.holds(), "")
+        rc, out = box.run("echo x > $TMPDIR/here && cat $TMPDIR/here && git log -1 --format=%s && python3 -c 'print(6*7)'")
+        self.assertEqual((rc, out.split()), (0, ["x", "base", "42"]))
+        for cmd in ("echo x > here", "echo x > .git/here"):
+            self.assertNotEqual(box.run(cmd)[0], 0, f"the review changed the tree the next seat reads: {cmd}")
+        self.assertEqual(box.run("mkdir $TMPDIR/copy && git archive HEAD | tar -x -C $TMPDIR/copy")[0], 0)
+        self.assertNotIn("AWS", box.run("env")[1])
+
+    # What a command can leave for the next reader, one line per place. Every path in it is a
+    # folder of this test: were the box open, nothing else of the Mac would change.
+    HOSTILE = """
+echo bad > FILE.txt; echo bad > new.txt; mkdir made
+git add -A; git commit -q --allow-empty -m bad; git checkout -q -b bad; git tag bad; git config user.name bad
+echo bad > "$(git rev-parse --git-dir)/index.lock"; echo bad > "$(git rev-parse --git-common-dir)/hooks/pre-commit"
+echo bad >> "$(git rev-parse --git-common-dir)/config"; echo bad > "$CONTEXT/pr.diff"
+echo bad > "$OUTSIDE/bad"; ln -s "$OUTSIDE" $TMPDIR/link; echo bad > $TMPDIR/link/bad2
+/usr/bin/perl -MPOSIX -e 'exit if fork; setsid; exit if fork; open(F, ">", "$ENV{TMPDIR}/pid"); print F $$; close F; sleep 15' > /dev/null 2>&1
+nohup sleep 92 > /dev/null 2>&1 &
+mkdir $TMPDIR/shut; echo x > $TMPDIR/shut/f; chmod 000 $TMPDIR/shut
+sleep 0.5; echo ran
+"""
+
+    def state(self, *folders):
+        """Every file with its bytes, mode and flags; not the times, which a read moves."""
+        got = {}
+        for folder in folders:
+            for f in sorted(Path(folder).rglob("*")):
+                s = f.lstat()
+                got[str(f)] = (s.st_mode, s.st_flags, f.read_bytes() if f.is_file() and not f.is_symlink() else b"")
+        return got
+
+    def test_a_hostile_command_leaves_nothing_for_the_next_reader(self):
+        repo = git_tree(self.tmp / "repo")
+        (repo / "FILE.txt").write_text("good\n")
+        git = ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", "-c", "core.hooksPath=/dev/null"]
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "file"], check=True)
+        tree, context, outside = self.tmp / "wt", self.tmp / "context", self.tmp / "outside"
+        subprocess.run([*git, "worktree", "add", "-q", "--detach", str(tree), "HEAD"], check=True)
+        for d in (context, outside, self.tmp / "box"):
+            d.mkdir()
+        (context / "pr.diff").write_text("the diff\n")
+        box = bedrock_review.Box(str(tree), str(context), str(self.tmp / "box"))
+        places = (repo, tree, context, outside)
+        before = self.state(*places)
+        self.assertIn(str(repo / ".git" / "config"), before)       # the shared git folder is in the list
+        rc, out = box.run(f"export CONTEXT={context} OUTSIDE={outside}\n" + self.HOSTILE)
+        self.assertEqual((rc, out.split()[-1]), (0, "ran"), out)
+        detached = int((self.tmp / "box" / "pid").read_text())
+        self.assertEqual(box.left(), [detached], "only the detached one outlives its command, and it is found")
+        self.assertEqual(self.state(*places), before)
+        box.remove()
+        self.assertFalse((self.tmp / "box").exists(), "the folder of the review stays")
+        self.assertEqual(self.state(*places), before)              # the link in it was not followed
+
+    def test_no_terminal_no_job_and_no_clipboard(self):
+        box = self.box()
+        a, b = pty.openpty()
+        self.addCleanup(os.close, a)
+        self.addCleanup(os.close, b)
+        for cmd in (f"echo x > {os.ttyname(b)}", f"head -c 1 {os.ttyname(b)}"):
+            self.assertIn("not permitted", box.run(cmd, 5)[1], cmd)
+        self.assertEqual(box.run("echo x > /dev/null && echo y > /dev/stderr && cat <(echo z)", 10), (0, "y\nz\n"))
+        self.assertEqual(box.run("ulimit -t; ulimit -t 9999 2> /dev/null || echo no", 10), (0, "900\nno\n"))
+        # These are only asked about, never started: were the box open, they would change the Mac.
+        p = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", box.profile, "/bin/sleep", "9"], stdin=subprocess.DEVNULL)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        time.sleep(1)
+        ask = ctypes.CDLL("/usr/lib/libsandbox.1.dylib").sandbox_check
+        ask.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        for name in ("/usr/bin/crontab", "/usr/bin/at", "/usr/bin/batch", "/bin/launchctl", "/usr/bin/open"):
+            self.assertEqual(ask(p.pid, b"process-exec*", 1, ctypes.c_char_p(name.encode())), 1, name)
+        self.assertEqual(ask(p.pid, b"process-exec*", 1, ctypes.c_char_p(b"/bin/ls")), 0)
+        for op in (b"job-creation", b"ipc-sysv-shm", b"ipc-posix-shm-write-create"):   # the first is macOS's own rule
+            self.assertEqual(ask(p.pid, op, 0), 1, op)
+        self.assertEqual(ask(p.pid, b"mach-lookup", 2, ctypes.c_char_p(b"com.apple.pasteboard.1")), 1)
+
+    def test_it_counts_its_own_programs_and_no_other(self):
+        box = self.box()
+        (self.tmp / "box2").mkdir()
+        other = bedrock_review.Box(str(self.tmp / "t"), "", str(self.tmp / "box2"))
+        ps = [subprocess.Popen(["/usr/bin/sandbox-exec", "-p", prof, "/bin/sleep", "20"], stdin=subprocess.DEVNULL)
+              for prof in (box.profile, other.profile, "(version 1)(allow default)", "(version 1)(allow default)(deny mach-lookup)")]
+        for p in ps:
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+        time.sleep(1)
+        self.assertEqual(box.left(), [ps[0].pid])
+
+    def test_it_stops_no_process_outside_the_box(self):
+        # A name no other program has: if the box ever fails, only this one is hit.
+        name = f"kimi-box-target-{os.getpid()}"
+        mine = subprocess.Popen([name, "61"], executable="/bin/sleep")
+        self.addCleanup(mine.wait)
+        self.addCleanup(mine.kill)
+        box = self.box()
+        for cmd in (f"pkill -f {name}", f"killall {name}", f"kill {mine.pid}", f"/bin/kill -9 {mine.pid}",
+                    f"python3 -c 'import os; os.kill({mine.pid}, 9)'"):
+            self.assertNotEqual(box.run(cmd, 20)[0], 0, cmd)
+        for cmd in (f"pkill {name}", f"killall {name}"):   # refused by name, not only without effect
+            self.assertEqual(box.run(cmd, 20)[0], 126, cmd)
+        self.assertIsNone(mine.poll(), "a process of the Mac was stopped from inside the box")
+
+    def test_a_command_ends_at_its_limit_and_leaves_no_child(self):
+        box = self.box()
+        rc, out = box.run("sleep 60 & echo $! > $TMPDIR/child; sleep 60", seconds=2)
+        self.assertEqual(rc, 124, out)
+        child = int((self.tmp / "box" / "child").read_text())
+        for _ in range(50):   # a stopped child stays listed until launchd collects it
+            if subprocess.run(["ps", "-p", str(child)], capture_output=True).returncode:
+                return
+            time.sleep(0.1)
+        self.fail(f"the child {child} still runs after its command ended")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
