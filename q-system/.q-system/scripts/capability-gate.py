@@ -618,11 +618,12 @@ class ContainedResult:
     """What run_contained observed. `timed_out` is the deadline verdict; stdout /
     stderr are always populated, partial on a timeout."""
 
-    def __init__(self, returncode, stdout, stderr, timed_out):
+    def __init__(self, returncode, stdout, stderr, timed_out, seconds=0.0):
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
         self.timed_out = timed_out
+        self.seconds = seconds
 
 
 def run_contained(cmd, cwd, env, timeout):
@@ -644,6 +645,7 @@ def run_contained(cmd, cwd, env, timeout):
     itself. (A cleanup that re-raised at its own pid killed its caller once; that
     is the shape being avoided here.)
     """
+    started = time.monotonic()
     proc = subprocess.Popen(
         cmd, cwd=cwd, env=env, text=True,
         stdin=subprocess.DEVNULL,
@@ -699,6 +701,7 @@ def run_contained(cmd, cwd, env, timeout):
     return ContainedResult(
         None if timed_out else proc.returncode,
         "".join(chunks["out"]), "".join(chunks["err"]), timed_out,
+        time.monotonic() - started,
     )
 
 
@@ -863,10 +866,7 @@ def run_jobs(jobs, root, env, workers):
 
     def one(i):
         _path, cmd, timeout, _serial = jobs[i]
-        started = time.monotonic()
-        result = run_contained(cmd, root, env, timeout)
-        result.seconds = time.monotonic() - started
-        return result
+        return run_contained(cmd, root, env, timeout)
 
     pooled = [i for i, j in enumerate(jobs) if not j[3]]
     alone = [i for i, j in enumerate(jobs) if j[3]]
