@@ -1,0 +1,143 @@
+"""disk_dips.py (ASK-7562): a dip keeps its minute, and a day with holes never reads as a good day.
+
+Every record here goes to a temp folder; the live record is never opened.
+"""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "disk_dips.py")
+
+
+@pytest.fixture
+def d(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("disk_dips_t", SCRIPT)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    monkeypatch.setattr(m, "STATE", str(tmp_path))
+    return m
+
+
+NOW = 1_800_000_000.0
+
+
+def minutes(d, frees, skip=()):
+    """One reading a minute, the last one just before NOW."""
+    for i, free in enumerate(frees):
+        if i not in skip:
+            d.append("free.jsonl", {"t": NOW - 60 * (len(frees) - i) + 1, "free": free, "swap": 4.0})
+
+
+def test_lowest_names_the_reading_and_its_time(d, capsys):
+    frees = [8.0] * 120
+    frees[60] = 5.4
+    minutes(d, frees)
+    assert d.lowest(2, NOW) == 0
+    out = capsys.readouterr().out
+    assert "5.4 GB at " + d.stamp(NOW - 60 * 60 + 1) in out and "100%" in out
+
+
+def test_a_reading_under_the_stop_fails_the_day(d, capsys):
+    frees = [8.0] * 120
+    frees[60] = 4.9
+    minutes(d, frees)
+    assert d.lowest(2, NOW) == 1
+    assert "1 minutes under 5 GB" in capsys.readouterr().out
+
+
+def test_a_record_with_holes_proves_nothing(d, capsys):
+    minutes(d, [8.0] * 120, skip=range(20, 40))
+    assert d.lowest(2, NOW) == 2
+    assert "NOT PROVEN" in capsys.readouterr().out
+
+
+def test_no_record_is_said_and_is_not_a_pass(d, capsys):
+    assert d.lowest(24, NOW) == 2
+    assert "NO READING" in capsys.readouterr().out
+
+
+def test_a_line_cut_off_by_a_full_disk_is_skipped(d, tmp_path):
+    minutes(d, [8.0] * 60)
+    with open(tmp_path / "free.jsonl", "a") as fh:
+        fh.write('{"t": 18000')
+    assert d.lowest(1, NOW) == 0
+
+
+def run_watch(d, monkeypatch, frees):
+    """watch() on made-up readings, 5 seconds apart, without sleeping."""
+    clock = {"t": NOW}
+    feed = iter(frees)
+    monkeypatch.setattr(d, "machine", lambda: {"free": next(feed), "swap": 4.0, "swap_files": 6.0})
+
+    def look(jobs, now):
+        big = 900 if now - NOW > 100 else 100
+        return {"programs": {"builder": [big, 1]}, "jobs": {"com.job": [big, 1]}, "largest": [
+            {"mb": big, "resident_mb": 1, "pid": 7, "program": "builder", "job": "com.job", "age": "1", "parent_gone": False,
+             "command": "builder"}]}
+    monkeypatch.setattr(d, "look", look)
+    d.watch((len(frees) - 1) * 5 / 60.0, clock=lambda: clock["t"], sleep=lambda s: clock.__setitem__("t", clock["t"] + s))
+
+
+def test_a_dip_keeps_the_minute_before_and_after(d, monkeypatch, tmp_path, capsys):
+    run_watch(d, monkeypatch, [8.0] * 24 + [6.8] * 24)
+    dips = [json.loads(line) for line in open(tmp_path / "dips.jsonl")]
+    assert len(dips) == 1
+    times = [s["t"] for s in dips[0]["samples"]]
+    assert dips[0]["t"] - times[0] >= 55 and times[-1] - dips[0]["t"] >= 55
+    assert dips[0]["low"] == 6.8
+    d.dips(1, NOW + 240)
+    out = capsys.readouterr().out
+    assert "free 8.0 -> 6.8 GB" in out and "programs grew: builder +800 MB" in out and "jobs grew: com.job +800 MB" in out
+
+
+def test_a_slow_fall_above_the_stop_is_no_dip(d, monkeypatch, tmp_path):
+    run_watch(d, monkeypatch, [8.0 - 0.02 * i for i in range(60)])
+    assert not (tmp_path / "dips.jsonl").exists()
+
+
+def test_every_minute_leaves_its_lowest_reading(d, monkeypatch, tmp_path):
+    run_watch(d, monkeypatch, [8.0] * 5 + [7.5] + [8.0] * 30)
+    rows = [json.loads(line) for line in open(tmp_path / "free.jsonl")]
+    assert rows[0]["free"] == 7.5 and len(rows) >= 3
+
+
+def test_a_large_process_is_written_down_once(d, monkeypatch, tmp_path):
+    run_watch(d, monkeypatch, [8.0] * 40)
+    rows = [json.loads(line) for line in open(tmp_path / "big.jsonl")]
+    assert [(r["pid"], r["mb"]) for r in rows] == [(7, 900)]
+
+
+def test_a_process_keeps_its_job_when_its_parent_ends(d, monkeypatch):
+    monkeypatch.setattr(d, "labels", lambda: {10: "com.kipi.dispatch"})
+    jobs = d.Jobs()
+    rows = {1: (0, 0, "", "/sbin/launchd"), 10: (1, 0, "", "bash dispatch.sh"),
+            11: (10, 0, "", "opencode run --dir /x/worktrees/ask-77 a")}
+    jobs.update(rows, NOW)
+    left = {1: rows[1], 11: (1, 0, "", rows[11][3])}
+    assert jobs.update(left, NOW + 5)[11] == "com.kipi.dispatch > ask-77"
+    assert d.Jobs().update(left, NOW)[11].startswith("no job: opencode")   # the first look alone cannot know
+
+
+@pytest.mark.parametrize("cmd,want", [
+    ("/Users/x/Library/Application Support/Claude/claude-code/a/claude.app/Contents/MacOS/claude --args-from-env", "claude"),
+    ("claude -p --model m You are", "claude"),
+    ("/bin/bash /Users/x/projects/claude-tools/run.sh", "run.sh"),     # the old count called this a claude
+    ("npm exec @supabase/mcp-server-supabase@latest", "mcp server"),
+    ("/opt/x/Python.app/Contents/MacOS/Python -m pytest -q", "pytest"),
+])
+def test_program_names(d, cmd, want):
+    assert d.program(cmd) == want
+
+
+def test_the_real_reading_of_this_machine(tmp_path):
+    r = subprocess.run([sys.executable, SCRIPT, "watch", "--minutes", "0.01"], capture_output=True, text=True, timeout=90,
+                       env=dict(os.environ, KIPI_DISK_DIPS_DIR=str(tmp_path)))
+    assert r.returncode == 0, r.stderr
+    row = json.loads(open(tmp_path / "free.jsonl").readline())
+    assert row["free"] > 0
+    if sys.platform == "darwin":
+        assert row["cache_min"] > 0 and row["level"] > 0 and "swap" in row
