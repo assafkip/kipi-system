@@ -28,7 +28,7 @@ _ledgers = tempfile.TemporaryDirectory()
 os.environ["LINEAR_BYPASS_LEDGER"] = _ledgers.name + "/linear-bypass.jsonl"
 os.environ["KIPI_LINEAR_LEDGER"] = _ledgers.name + "/linear-ledger.jsonl"
 
-HEALTH =Path(__file__).resolve().parents[1] / "fleet-health-daily.py"
+HEALTH = Path(__file__).resolve().parents[1] / "fleet-health-daily.py"
 _spec = importlib.util.spec_from_file_location("fh", HEALTH)
 fh = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fh)
