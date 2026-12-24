@@ -712,22 +712,34 @@ def _discover_records(repo: str, days: int, now: dt.datetime,
                       runner: Optional[Callable[..., subprocess.CompletedProcess]] = None) -> List[Dict[str, Any]]:
     since = (now - dt.timedelta(days=days)).date().isoformat()
     args = ["run", "list", "--repo", repo, "--workflow", "merge-line.yml",
-            "--event", "push", "--status", "success", "--limit", "100",
-            "--created", f">={since}", "--json", "databaseId"]
+            "--event", "push", "--status", "success", "--limit",
+            str(RUN_LIST_LIMIT), "--created", f">={since}", "--json",
+            "databaseId"]
     runs = _gh_json(args, runner=runner)
-    records: List[Dict[str, Any]] = []
     if not isinstance(runs, list):
-        return records
+        raise ReportError(f"report: could not list merge-line runs for {repo}")
+    if len(runs) >= RUN_LIST_LIMIT:
+        raise ReportError(
+            f"report: {repo} returned {len(runs)} runs, the discovery limit; "
+            "refusing to print a partial report"
+        )
+    records: List[Dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="merge-line-report-") as tmp:
         for run in runs:
             rid = run_id(run)
             if not rid:
-                continue
+                raise ReportError(
+                    f"report: a merge-line run for {repo} has no readable id"
+                )
             target = Path(tmp) / rid
             proc = _gh(["run", "download", rid, "--repo", repo,
                         "--name", RECORD_ARTIFACT, "--dir", str(target)], runner=runner)
             if proc.returncode != 0:
-                continue
+                detail = proc.stderr if isinstance(proc.stderr, str) else ""
+                raise ReportError(
+                    f"report: could not download {RECORD_ARTIFACT} for run {rid} "
+                    f"in {repo}: {detail.strip() or 'gh run download failed'}"
+                )
             records.extend(load_records(target.glob("*.jsonl")))
             records.extend(load_records(target.glob("*.json")))
     return records
@@ -754,8 +766,12 @@ def report_command(args: argparse.Namespace) -> int:
             print("report: no repository given; use --repo or MERGE_LINE_REPOS",
                   file=sys.stderr)
             return 2
-        for repo in repos:
-            records.extend(_discover_records(repo, args.days, now))
+        try:
+            for repo in repos:
+                records.extend(_discover_records(repo, args.days, now))
+        except ReportError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
     summary = summarize(records, days=args.days, now=now)
     print(format_report(summary))
     if args.json:

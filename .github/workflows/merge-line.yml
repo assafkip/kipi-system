@@ -46,8 +46,8 @@ jobs:
       - name: Check out the merge-line script
         uses: actions/checkout@v6
         with:
-          repository: ${{ github.workflow_repository || github.repository }}
-          ref: ${{ github.workflow_sha || github.sha }}
+          repository: ${{ github.workflow_repository }}
+          ref: ${{ github.workflow_sha }}
           path: merge-line-src
           fetch-depth: 1
           persist-credentials: false

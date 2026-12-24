@@ -263,7 +263,7 @@ def test_the_workflows_skip_only_on_proof_and_never_publish_a_rule_status():
     assert "if: always() && github.event_name == 'pull_request'" in validate
 
     assert "workflow_call:" in merge_line_wf
-    assert "job.workflow_sha" in merge_line_wf
+    assert "github.workflow_sha" in merge_line_wf
     assert "statuses: write" not in merge_line_wf
     assert "pull-requests: write" not in merge_line_wf
     assert "contents: write" not in merge_line_wf
