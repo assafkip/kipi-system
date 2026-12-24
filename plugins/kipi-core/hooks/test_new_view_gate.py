@@ -217,6 +217,30 @@ def main():
         # 14l. sp-df1f13a5 nit 4: an internal bug fails open AND names itself on stderr
         rc, err = run_err(tmp, [[{"type": "user", "message": {"content": 5}}]], "Edit", add1)
         check("internal error is loud", (rc, len(err.strip().splitlines()), "TypeError" in err), (0, 1, True))
+        # 14m. ASK-7634: a subagent's payload (keys as captured 2026-12-24) names the MAIN
+        # session's transcript plus agent_id. Only the agent's own calls count.
+        # The agent's file already holds the call being judged, still without a result.
+        def as_agent(case, main_calls, own_calls, sub="subagents", agent_id="a7b4f8f96e1534fed"):
+            judged = use("Edit", add1)[:1]
+            session = t / case / "s.jsonl"
+            (session.with_suffix("") / sub).mkdir(parents=True)
+            lines = lambda calls: "\n".join(json.dumps(r) for c in calls for r in c)
+            session.write_text(lines(main_calls))
+            if own_calls is not None:
+                (session.with_suffix("") / sub / "agent-a7b4f8f96e1534fed.jsonl").write_text(lines(own_calls + [judged]))
+            p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(
+                {"tool_name": "Edit", "tool_input": add1, "transcript_path": str(session),
+                 "tool_use_id": judged[0]["message"]["content"][0]["id"],
+                 "agent_id": agent_id, "agent_type": "general-purpose"}), capture_output=True, text=True,
+                env={k: v for k, v in os.environ.items() if k != "NEW_VIEW_GATE_OFF"})
+            return p.returncode
+        read, wrote = use("Read", {"file_path": src}), use("Edit", add1)
+        check("agent looked at nothing, main session read", as_agent("ag1", [read], []), 2)
+        check("agent read, main session added a test", as_agent("ag2", [read, wrote], [read]), 0)
+        check("agent added a test, then looked at nothing new", as_agent("ag6", [read], [read, wrote]), 2)
+        check("workflow agent looked at nothing", as_agent("ag3", [read], [], "subagents/workflows/wf_1"), 2)
+        check("agent's own file missing: open", as_agent("ag4", [], None), 0)
+        check("agent id that is a path: open", as_agent("ag5", [], [], agent_id="../../s"), 0)
         # 15. no transcript: fail open
         p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(
             {"tool_name": "Edit", "tool_input": add1, "transcript_path": str(t / "none")}),
