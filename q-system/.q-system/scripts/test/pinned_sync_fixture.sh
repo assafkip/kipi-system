@@ -122,8 +122,21 @@ build_case() {
 }
 new_case() { rm -rf "$C"; cp -Rp "$WORK/built" "$C"; }
 
+# Notes every Python process that opens an instance-registry.json: "<script> <file>".
+SPY="$WORK/spy"; mkdir -p "$SPY"
+cat > "$SPY/usercustomize.py" <<'PY'
+import os, sys
+def _note(event, args):
+    if event == "open" and str(args[0]).endswith("instance-registry.json"):
+        line = f"{os.path.basename((getattr(sys, 'argv', None) or ['?'])[0])} {os.path.realpath(args[0])}\n"
+        fd = os.open(os.environ["KIPI_TEST_REGISTRY_READS"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+        os.write(fd, line.encode()); os.close(fd)
+if os.environ.get("KIPI_TEST_REGISTRY_READS"):
+    sys.addaudithook(_note)
+PY
+
 job_env() {
-  env HOME="$C/home" PATH="$C/bin:$PATH" KIPI_LAUNCHCTL="$C/bin/launchctl" \
+  env KIPI_TEST_REGISTRY_READS="$C/registry-reads" PYTHONPATH="$SPY${PYTHONPATH:+:$PYTHONPATH}" HOME="$C/home" PATH="$C/bin:$PATH" KIPI_LAUNCHCTL="$C/bin/launchctl" \
     KIPI_NOTIFY="$C/none" KIPI_NOTIFY_CMD='printf "%s\n" "$1" >> "$HOME/notes"' \
     KIPI_NOTION_SYNC_CMD=true KIPI_FLEET_API_KEYS=0 \
     KIPI_DISTILL_CMD="${DISTILL_FIRST:-:}"'; echo "{\"scanned\":0,\"published\":[],\"held\":[]}"' "$@"

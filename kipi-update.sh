@@ -4812,7 +4812,7 @@ record_sweep_history
 CHARS_AUDIT="$SCRIPT_DIR/q-system/.q-system/scripts/instruction-chars-audit.py"
 CHARS_LINE=""
 if [ -z "$DRY_RUN" ] && [ -f "$CHARS_AUDIT" ]; then
-  CHARS_LINE="$(python3 "$CHARS_AUDIT" --apply 2>&1 | tail -1)" || true
+  CHARS_LINE="$(python3 "$CHARS_AUDIT" --apply --registry "$REGISTRY" 2>&1 | tail -1)" || true
 fi
 
 timing_mark summary
