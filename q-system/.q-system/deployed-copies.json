@@ -20,6 +20,15 @@
       "installer": "q-system/.q-system/scripts/install-disk-janitor.sh",
       "dst_env": "KIPI_JANITOR_DST",
       "stale_after_s": 10800
+    },
+    {
+      "name": "git_low_memory",
+      "labels": ["com.kipi.worktree-reaper"],
+      "src": "q-system/.q-system/scripts/git-low-memory.sh",
+      "dst": ".local/bin/git",
+      "installer": "q-system/.q-system/scripts/install-git-low-memory.sh",
+      "dst_env": "KIPI_GIT_LOW_MEMORY_DST",
+      "stale_after_s": 10800
     }
   ]
 }
