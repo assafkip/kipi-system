@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import fcntl
 import os
-import pwd
 import re
 import shlex
 import subprocess
@@ -175,18 +174,15 @@ def adopt(spec: str) -> list:
     return fds
 
 
-def kick() -> str:
-    """Ask launchd for a pass. A start that meets a running pass is kept and runs right after it."""
+def kick(why: str) -> str:
+    """Ask for a pass that begins after now. launchd drops a start of a running job, and a pass that
+    asks at its own end still is that job, so start_after_run.py waits for its end (ASK-7973)."""
     custom = os.environ.get("KIPI_CAP_LADDER_KICK")
-    if custom:
-        argv = shlex.split(custom)
-    elif sys.platform != "darwin" or os.environ.get("HOME") != pwd.getpwuid(os.getuid()).pw_dir:
-        return "no ladder job here"     # a test world, or a machine without launchd
-    else:
-        argv = ["launchctl", "kickstart", f"gui/{os.getuid()}/{LABEL}"]  # portability-lint-skip: guarded above
+    argv = shlex.split(custom) if custom else [
+        sys.executable, str(Path(__file__).resolve().parent / "start_after_run.py"), LABEL, "--why", why]
     try:
-        rc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, timeout=20).returncode
+        p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
-        rc = 1
-    return "asked for a pass" if rc == 0 else f"could not start {LABEL}; its clock run takes the note"
+        return f"could not ask for {LABEL}; its clock run takes the note"
+    said = " ".join(p.stdout.split()) or "asked for a pass"
+    return said if p.returncode == 0 else f"could not ask for {LABEL} (rc {p.returncode}); its clock run takes the note"

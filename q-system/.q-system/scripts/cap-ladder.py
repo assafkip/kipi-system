@@ -5209,7 +5209,8 @@ def main(argv=None) -> int:
             return 0
         try:
             steps.owe(args.wake, "wake", args.why or "asked")
-            print(f"cap-ladder: {args.wake} noted ({args.why or 'asked'}); {ladder_steps.kick()}")
+            print(f"cap-ladder: {args.wake} noted ({args.why or 'asked'}); "
+                  f"{ladder_steps.kick(args.wake + ': ' + (args.why or 'asked'))}")
         except OSError as exc:          # the caller is another program's last line: never its failure
             print(f"cap-ladder: {args.wake} could not be noted ({exc}); the clock run takes it")
         return 0
@@ -5927,7 +5928,8 @@ def finish_locks(held: dict, steps, step: bool) -> None:
     held.clear()
     waiting = [i for i, k in steps.owed().items() if k in ladder_steps.ASKED] if step else steps.unanswered()
     if waiting:
-        say(f"{len(waiting)} ticket(s) wait for a look ({', '.join(waiting[:8])}); {ladder_steps.kick()}")
+        say(f"{len(waiting)} ticket(s) wait for a look ({', '.join(waiting[:8])}); "
+            f"{ladder_steps.kick('notes wait: ' + ' '.join(waiting[:8]))}")
 
 
 if __name__ == "__main__":

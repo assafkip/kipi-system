@@ -52,24 +52,33 @@ json.dump({"pr": int(n), "verdict": "APPROVE", "usable": True, "head_sha": p["he
           open(W + "/reviews/o_r__pr-" + n + ".verdict.json", "w"))
 open(W + "/ended.log", "a").write(json.dumps([n, a, time.time()]) + "\n")
 '''
-# launchd for one job: a start during a run is kept, and any number of them make one run after it.
-JOB = r'''
-import fcntl, os, subprocess, sys
-W = os.environ["W"]
-if len(sys.argv) == 1:
-    open(W + "/kicks.log", "a").write("kick\n")
-    subprocess.Popen([sys.executable, __file__, "run"], start_new_session=True,
-                     stdin=subprocess.DEVNULL, stdout=open(W + "/job.log", "a"), stderr=subprocess.STDOUT)
-    sys.exit(0)
-q, r = open(W + "/job.queued", "w"), open(W + "/job.running", "w")
-try:
-    fcntl.flock(q, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    fcntl.flock(r, fcntl.LOCK_EX)
-    q.close()
+# launchctl for one job, as measured on 2026-12-24 (ASK-7973): a start during a run answers 0 and is
+# dropped. The first stand-in kept it, and every wake-up test was green on a launchd that is not there.
+LAUNCHCTL = r'''
+import fcntl, os, subprocess, sys, time
+W, what = os.environ["W"], sys.argv[1]
+if what == "run":
     subprocess.run([sys.executable, os.environ["LADDER"], "--apply"])
+    time.sleep(float(os.environ.get("JOB_TAIL", "0")))
+    open(W + "/job.done", "a").write("done\n")
+    sys.exit(0)
+one_at_a_time = open(W + "/launchctl.lock", "w")
+fcntl.flock(one_at_a_time, fcntl.LOCK_EX)
+job = open(W + "/job.running", "a+")
+try:
+    fcntl.flock(job, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    going = False
 except OSError:
-    pass
-open(W + "/job.done", "a").write("done\n")
+    going = True
+if what == "print":
+    print("\tpid = " + open(W + "/job.pid").read() if going else "\tstate = not running")
+elif going:
+    open(W + "/dropped.log", "a").write("dropped\n")
+else:
+    open(W + "/kicks.log", "a").write("kick\n")
+    p = subprocess.Popen([sys.executable, __file__, "run"], start_new_session=True, pass_fds=[job.fileno()],
+                         stdin=subprocess.DEVNULL, stdout=open(W + "/job.log", "a"), stderr=subprocess.STDOUT)
+    open(W + "/job.pid", "w").write(str(p.pid))
 '''
 
 
@@ -105,11 +114,12 @@ class World:
         (self.t / "repo").mkdir()
         (self.t / "reviews/codex").mkdir()
         (self.t / "bin/slow-reviewer").write_text(REVIEWER)
-        (self.t / "bin/job").write_text(JOB)
+        (self.t / "bin/launchctl").write_text(LAUNCHCTL)
         (self.t / "takes").write_text(str(takes))
         py = sys.executable
         self.env.update(KIPI_NOTIFY="/usr/bin/true", CAP_LADDER_REVIEWER=f"{py} {self.t}/bin/slow-reviewer", LADDER=str(LADDER),
-                        KIPI_CAP_LADDER_KICK=f"{py} {self.t}/bin/job",
+                        KIPI_LAUNCHCTL=f"{py} {self.t}/bin/launchctl", KIPI_START_POLL="0.05",
+                        KIPI_STATE_DIR=str(self.t / "starts"),
                         CAP_LADDER_TARGETS=json.dumps([{"slug": "o/r", "project": "kipi-system",
                                                         "path": str(self.t / "repo")}]))
         issues = range(1, prs + 1)
@@ -397,6 +407,22 @@ def case_ci_of_a_sibling(w: World) -> None:
           not w.lines("began.log") and w.rows()["ASK-1"]["rung"] == 4 and "a CI check still runs" in w.text(), w.text())
 
 
+def case_wake_during_a_pass(w: World) -> None:
+    """A note that comes after the pass has read the notes, while the job still runs."""
+    w.env["JOB_TAIL"] = "4"
+    (w.t / "reviews/.round-cap-o_r-pr-10").unlink()          # nothing to do for the first pass
+    subprocess.run([sys.executable, str(w.t / "bin/launchctl"), "kickstart", "x"], env=w.env)
+    until(lambda: "run complete" in w.text(), 60)
+    (w.t / "reviews/.round-cap-o_r-pr-10").write_text("")
+    for _ in range(2):
+        subprocess.run([sys.executable, str(LADDER), "--wake", "ASK-1", "--why", "cap"], env=w.env, capture_output=True)
+    got = until(lambda: w.lines("ended.log"), 40)
+    w.settle()
+    check("a wake-up during a pass gets its PR read right after it, not at the next clock run",
+          bool(got) and w.notes() == {}, (w.notes(), w.kicks(), w.text()))
+    check("two of them are one start", w.kicks() == 2, w.kicks())
+
+
 def case_wake_during_a_step(w: World) -> None:
     (w.t / "takes").write_text("6")
     w.run("--apply")
@@ -495,7 +521,7 @@ def case_watcher(w: World) -> None:
 
 CASES = [(case_five_prs, {"prs": 5}), (case_two_runs_at_once, {"prs": 2, "takes": 3}), (case_killed_step, {}),
          (case_wake, {"prs": 2}), (case_lane_end, {}), (case_half_written_note, {}), (case_job_end, {}), (case_every_pr_of_a_ticket, {}),
-         (case_closing_rung_from_a_pass, {}), (case_ticket_prs_side_by_side, {}), (case_ci_of_a_sibling, {}), (case_wake_during_a_step, {}),
+         (case_closing_rung_from_a_pass, {}), (case_ticket_prs_side_by_side, {}), (case_ci_of_a_sibling, {}), (case_wake_during_a_step, {}), (case_wake_during_a_pass, {}),
          (case_rows, {}), (case_order, {"prs": 6}),
          (case_watcher, {})]
 
