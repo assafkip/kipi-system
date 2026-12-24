@@ -373,6 +373,22 @@ class SavesExit(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertFalse(os.path.exists(path))
 
+    def test_a_save_that_holds_only_the_names_stays(self):
+        self.make_origin({"a.txt": b"hello"})
+        source = os.path.join(self.e.tmpbase, "gone-without-a-save")
+        paths = []
+        for name, files in (("scratch___private_tmp_case15-a.tar.gz",
+                             {".kipi-names.tsv": b"a.txt\t5\n"}),
+                            ("scratch___private_tmp_case15-b.tar.gz", {})):
+            paths.append(self.tar(name, files, dirs=("sub",)))
+            self.row(dir=source, files_tar=paths[-1])
+            age(paths[-1], 24 * 30)
+        r = self.run_saves(apply=True)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual([os.path.exists(p) for p in paths], [True, True])
+        reasons = [x.get("reason", "") for x in self.last() if x.get("action") == "kept"]
+        self.assertEqual(len([x for x in reasons if "holds no file" in x]), 2, reasons)
+
     def test_a_save_that_only_would_go_is_not_counted_as_gone(self):
         self.make_origin({"a.txt": b"hello"})
         self.tar("scratch___private_tmp_case13-abc.tar.gz", {"a.txt": b"hello"})

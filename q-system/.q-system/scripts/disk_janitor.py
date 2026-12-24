@@ -2359,6 +2359,11 @@ def _save_log(ctx, path, action, nbytes=0, reason="", **more):
 
 def _save_verdict(ctx, folder, members, rows, stats, facts):
     """(case, why) by the first matching case."""
+    for name, (found, directories) in facts["archives"].items():
+        # The record of a folder that went without a save (ASK-7790), or an empty tar.
+        # With no file to look up, "every file is on origin" was true of nothing.
+        if not any(m for m in found if m not in directories and not _is_listing_member(m)):
+            return "kept", "%s holds no file, only the record of what went" % name
     elsewhere, why_elsewhere = _group_elsewhere(ctx, folder, members, facts)
     if elsewhere:
         return "elsewhere", why_elsewhere
