@@ -102,7 +102,7 @@ def read_salvage(home):
             for index, member in enumerate(tf.getmembers()):
                 if index == 0 and is_listing_member(member.name):
                     continue
-                if member.isfile():
+                if member.isfile() or member.islnk():     # a twin, read as tar restores it
                     fh = tf.extractfile(member)
                     out[member.name] = fh.read() if fh is not None else b""
                 elif member.issym():
@@ -941,7 +941,7 @@ class SharedTemp(unittest.TestCase):
         self.assertEqual(store["u.bin"], b"unreachable bytes")
         self.assertEqual(store["l.bin"], b"local branch bytes")
 
-    def test_two_names_for_one_inode_are_each_saved(self):
+    def test_two_names_for_one_inode_both_come_back(self):
         d = os.path.join(self.e.systmp, "ask7790-links")
         os.makedirs(d)
         with open(os.path.join(d, "a"), "wb") as fh:
@@ -954,8 +954,14 @@ class SharedTemp(unittest.TestCase):
         tar = glob.glob(os.path.join(self.e.home, ".local", "state", "kipi",
                                      "worktree-salvage", "*.tar.gz"))[0]
         with tarfile.open(tar, "r:gz") as tf:
-            self.assertFalse(tf.getmember("a").islnk())
-            self.assertFalse(tf.getmember("b").islnk())
+            # One copy since part five: 8 equal packs made a save of 9.89 GB.
+            self.assertEqual([tf.getmember(n).islnk() for n in "ab"], [False, True])
+        back = os.path.join(self.e.home, "back")
+        os.makedirs(back)
+        subprocess.run(["tar", "-xzf", tar, "-C", back], check=True)
+        for name in "ab":
+            with open(os.path.join(back, name), "rb") as fh:
+                self.assertEqual(fh.read(), b"same bytes")
 
     def test_a_pyc_with_its_source_is_rebuilt_and_one_without_is_saved(self):
         d = os.path.join(self.e.systmp, "ask7790-pyc")
@@ -2733,12 +2739,12 @@ class IdleLanes(LaneCase):
             self.assertEqual(module.orphan_archived_gate(ctx, tree)[0], "skip-kept-until")
             self.assertEqual(module.orphan_archived_gate(ctx, lane)[0], "skip-kept-until")
 
-    def test_save_room_uses_the_fleet_stop_and_the_hard_floor(self):
+    def test_a_save_leaves_the_hard_floor(self):
         module = self.module("room")
-        ctx = SimpleNamespace(floor_gb=5.0)
-        seen = {"f": SimpleNamespace(st_size=1024 * 1024)}
+        ctx = SimpleNamespace()
+        seen = {"f": SimpleNamespace(st_size=1024 * 1024, st_mode=stat.S_IFREG | 0o644)}
         save = {"f": b"cid"}
-        for free, tag in ((5.0, "skip-no-room"), (4.0, None), (2.0, "skip-no-room")):
+        for free, tag in ((5.0, None), (4.0, None), (2.0, "skip-no-room")):
             with self.subTest(free=free):
                 with mock.patch.object(module, "free_gb", return_value=free):
                     if tag is None:
