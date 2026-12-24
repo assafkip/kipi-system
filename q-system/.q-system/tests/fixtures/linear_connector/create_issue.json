@@ -1,0 +1,25 @@
+{
+ "captured": "2026-12-24T03:05:16.046Z",
+ "tool_name": "mcp__linear__CreateIssue",
+ "tool_input": {
+  "title": "The ticket worker states its own permission mode, so a project setting can change without changing unattended builds",
+  "team": {
+   "key": "ASK"
+  },
+  "project": {
+   "id": "00bec4fd-cdd1-4d5a-992a-4ae3319c2d0a"
+  },
+  "labels": [
+   {
+    "name": "owner:sana"
+   }
+  ],
+  "priority": {
+   "type": "High"
+  },
+  "state": {
+   "name": "In Progress"
+  },
+  "description": "Part of step 4 (auto mode) of the plan the founder approved on 2026-12-23.\n\n## What is wrong\n`linear-worker.sh` starts its Claude seat with no permission mode. It gets `acceptEdits` only because each project's `.claude/settings.json` says so. The plan removes that project setting so the founder's own sessions start in auto mode. Without this change, that removal also changes how unattended builds run. `open-loops-heartbeat.sh` has the same gap.\n\nConsumer: the interactive session claude-code-setup-check, now.\nAction: state `acceptEdits`, the mode both have today and nothing wider, in the launch itself.\n\n## Definition of Ready\n- Repo: kipi-system\n- Files: `q-system/.q-system/scripts/fleet_load.py`, `q-system/.q-system/fleet-load-allowlist.json`, `q-system/.q-system/scripts/test_fleet_load.py`, `q-system/.q-system/scripts/open-loops-heartbeat.sh`\n- Red test: the worker's built settings carry `permissions.defaultMode: acceptEdits` beside the guard's deny list, and the review job's do not.\n- Done: PR merged, and one live worker start seen with the mode in its settings.\n- Out of scope: removing `defaultMode` from any project. That comes after the live start is seen."
+ }
+}
