@@ -15,8 +15,8 @@
 # the scar: income scanners went dark for 6 days that way).
 #
 # LOOP EXITS (loop-exits.md -- an autonomous loop owns 2, 4, 7 at minimum)
-#   2 turn cap      MAX_CONCURRENT live converge runs, counted from the process
-#                   table, not from a state file that can lie.
+#   2 turn cap      no number of live runs (RULE-2026-12-23-NORUNCAP). linear-lanes.sh
+#                   says before every start whether disk and memory have room.
 #   3 budget        one dispatch per heartbeat. The interval IS the rate limit.
 #   4 wall clock    each converge carries --max-rounds; the reviewer is bounded
 #                   at 2400s inside pr-review-agent.sh.
@@ -64,20 +64,10 @@ dispatch_targets_default() {
 KIPI_DISPATCH_TARGETS="$(dispatch_targets_default)"
 export KIPI_DISPATCH_TARGETS
 LOG="$HOME/.config/kipi/dispatch.log"
-# THE GLOBAL CAP IS NOW A SPEND CEILING, NOT THE CONFLICT GUARD (ASK-804).
-# One-run-per-repo is enforced structurally in the selection loop below, so this
-# number no longer decides whether two agents can collide on a file -- it decides
-# how many `claude -p` pairs may be in flight at once.
-#
-# DERIVED EVERY TICK, NOT A HARDCODED 3 (ASK-4008, D29). The 3 was counted on
-# 2026-08-14 from two opted-in repos plus home, one run each. On 2026-11-08 the
-# rotation held home plus 6, so by its own derivation the number was stale, and
-# the founder asked whether it "actually stops us". One run per repo is the rule
-# that matters, and the selection loop enforces it (a repo with a live run is
-# skipped). So the default is the number of rotation candidates, computed below
-# once fleet_candidates is defined; KIPI_DISPATCH_MAX still overrides it.
-# Disk and memory, not this number, bound how many run at once: see CAPACITY-LANE.
-MAX_CONCURRENT="${KIPI_DISPATCH_MAX:-}"
+# NO CAP ON THE NUMBER OF LIVE RUNS (RULE-2026-12-23-NORUNCAP). The one that stood here was
+# 1, then 3, then the number of repos in the rotation (ASK-804, ASK-4008): a spend ceiling
+# nobody set. What bounds the runs: disk and
+# memory (CAPACITY-LANE), one run per issue, and no two runs in a repo that share files.
 MAX_ROUNDS="${KIPI_DISPATCH_ROUNDS:-3}"
 NOTIFY="${KIPI_NOTIFY:-$REPO/q-system/.q-system/scripts/slack-notify.sh}"
 # Founder decision 2026-08-01: the converge/worker claude -p calls inherit this;
@@ -383,16 +373,21 @@ stale_check || exit 0
 #
 # So the two populations are counted from the two sources that can actually
 # identify them:
-#   - CONVERGES via pgrep, because a hand-run converge SHOULD count -- it is real
-#     work in a repo and the cap exists to bound exactly that;
+#   - CONVERGES via the process table, because a hand-run converge SHOULD count -- it is real
+#     work in a repo;
 #   - RE-REVIEWS via the ledger, because only dispatch writes it, so a row there
 #     is by construction a child dispatch launched.
 # A third party's review is in neither, which is the point.
-LIVE_PATTERN="${KIPI_DISPATCH_LIVE_PATTERN:-converge\.sh --issue}"
+# ONE RUN IS ONE, NOT ONE PER SUBSHELL: bash forks for every $(...) and pipe, and each fork shows
+# the same command line. pgrep said 12 on 2026-12-23; 7 ran a minute later. So a match whose parent matches
+# too is not counted. The pattern goes in by environment, or awk would match its own arguments.
+LIVE_PATTERN="${KIPI_DISPATCH_LIVE_PATTERN:-^([^ ]*/)?bash ([^ ]*/)?converge[.]sh --issue}"
 
 live_converges() {
   local conv rr pid issue repo
-  conv="$(pgrep -f "$LIVE_PATTERN" 2>/dev/null | grep -c . || true)"
+  conv="$(ps -axo pid=,ppid=,command= 2>/dev/null | LIVE_RE="$LIVE_PATTERN" awk '
+    { pid = $1; up[pid] = $2; line = $0; sub(/^ *[0-9]+ +[0-9]+ +/, "", line); if (line ~ ENVIRON["LIVE_RE"]) hit[pid] = 1 }
+    END { for (p in hit) if (!(up[p] in hit)) n++; print n + 0 }')"
   conv="${conv:-0}"
   rr=0
   if [ -f "$LIVE_LEDGER" ]; then
@@ -1067,18 +1062,10 @@ else
 fi
 printf '%s' "$NOW_EPOCH" > "$BEAT_FILE"
 
-if [ -z "$MAX_CONCURRENT" ]; then
-  MAX_CONCURRENT="$(fleet_candidates 2>/dev/null | grep -c .)"
-fi
-case "$MAX_CONCURRENT" in ''|*[!0-9]*|0) MAX_CONCURRENT=1 ;; esac
 LIVE="$(live_converges)"; LIVE="${LIVE:-0}"
-if [ "$LIVE" -ge "$MAX_CONCURRENT" ]; then
-  say "skip: $LIVE converge run(s) live, cap $MAX_CONCURRENT"
-  exit 0
-fi
 
 # --- DAILY BUDGET (loop-exits.md exit 3) ---------------------------------
-# The concurrency cap bounds how many run AT ONCE. It does NOT bound how many
+# The lane count bounds how many run AT ONCE. It does NOT bound how many
 # run IN A DAY -- at ~1 issue/hour that is ~24 issues and ~144 `claude -p`
 # sessions overnight, against a subscription with a real weekly ceiling.
 # Measured 2026-07-28: one interactive night spawned 89 sessions and 44 reviewer
@@ -2003,7 +1990,7 @@ fi
 # right now.
 #
 # HERE AND NOT IN A NEW LAUNCHD JOB: every cap this needs already exists in this
-# file and has been proven (MAX_CONCURRENT, the daily budget, the liveness
+# file and has been proven (the lane count, the daily budget, the liveness
 # assert, page_once, one dispatch per heartbeat). A second job would be a second
 # copy of all four, drifting -- and per-repo jobs die silently: the income
 # scanners went dark for 6 days that way. ci-redrive.py holds its own cap of one
@@ -2351,7 +2338,7 @@ fi
 printf '%s' "$((DISPATCHED_TODAY + 1))" > "$COUNT_FILE"
 
 PASS_DISPATCHED="$NEXT"
-say "${LANE_TAG}dispatching $NEXT (live=$LIVE cap=$MAX_CONCURRENT rounds=$MAX_ROUNDS budget=$((DISPATCHED_TODAY + 1))/${DAILY_MAX:-none} lane=$DISPATCH_LANE)"
+say "${LANE_TAG}dispatching $NEXT (live=$LIVE rounds=$MAX_ROUNDS budget=$((DISPATCHED_TODAY + 1))/${DAILY_MAX:-none} lane=$DISPATCH_LANE)"
 
 # THE CHILD NEEDS ITS OWN SESSION, AND THIS IS NOT A STYLE CHOICE.
 #
