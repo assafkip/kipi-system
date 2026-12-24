@@ -47,6 +47,7 @@ cat > "$T/bin/claude" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$@" > "$STUB_ARGV"
 printf '%s\n' "$TMPDIR" > "$STUB_TMPDIR"
+printf '%s\n' "${CLAUDE_CODE_TMPDIR:-unset}" > "$STUB_TMPDIR.cli"
 head -c 1024 /dev/zero > "$TMPDIR/repro-copy"
 # The scar's shape: a mutable copy cut OUTSIDE $TMPDIR.
 git -C "$STUB_REPO" worktree add -q --detach "$STUB_OUTSIDE" HEAD
@@ -107,6 +108,7 @@ check "a review tree that appears mid-run survives" \
 check "a worktree that predates the run survives" \
   '[ -d "$T/bystander" ] && git -C "$T/repo" worktree list | grep -q bystander'
 check "stale scratch from a killed run is reaped" '[ ! -e "$BASE/run.stale" ]'
+check "the CLI's own scratchpad sits in the same folder" 'cmp -s "$T/tmpdir" "$T/tmpdir.cli"'
 check "claude cannot git clone" 'grep -qx "Bash(git clone:\*)" "$T/argv"'
 check "the prompt precedes the variadic flag" \
   '[ "$(grep -n -x "the-prompt" "$T/argv" | cut -d: -f1)" -lt "$(grep -n -x -- "--disallowedTools" "$T/argv" | cut -d: -f1)" ]'

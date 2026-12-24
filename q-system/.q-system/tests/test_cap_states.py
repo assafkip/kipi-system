@@ -1733,8 +1733,11 @@ ok "KIPI_REVIEW_SEAT=claude with --engine codex calls Claude, names it, and neve
 def test_rereview_agent_route_seat_claude_uses_claude_arm(tmp_path):
     # The harness setup only, through run_case(), so this case cannot inherit a
     # record or a background seat from an earlier scenario.
-    lines = (RR_TEST_DIR / "test-review-chain.sh").read_text().splitlines()
-    text = "\n".join(lines[:133]) + "\n" + RR_REVIEW_CHAIN_CASE + '\necho "PASS: route seat"\n'
+    # Cut at the first scenario, never at a line number: PR 1568 made the setup longer and
+    # "the first 133 lines" then ended inside run_case().
+    setup, first, _ = (RR_TEST_DIR / "test-review-chain.sh").read_text().partition("\nrun_case ")
+    assert first
+    text = setup + "\n" + RR_REVIEW_CHAIN_CASE + '\necho "PASS: route seat"\n'
     tmp = RR_TEST_DIR / ".tmp-review-chain-route.sh"
     tmp.write_text(text)
     try:
