@@ -110,6 +110,11 @@
       "reason": "How often a standing alert says it is still true.",
       "clears_on": "not a wait"
     },
+    "bedrock_review.py:LAST_SECONDS": {
+      "holds": false,
+      "reason": "The last minutes of a Kimi read, in which he writes the verdict and no command runs. Nothing waits for it.",
+      "clears_on": "The verdict of that read"
+    },
     "bedrock_review.py:BUILD_SECONDS": {
       "holds": false,
       "reason": "Bounds one build in the closed shell. It ends before the worker's 1800 s, so the worker still commits what is there.",
