@@ -51,6 +51,7 @@ After the fix, on this branch:
 validate-separation.py --changed origin/main, planted "~/projects/ktlyst-probe" in a test file: exit 1, file named
 validate-separation.py --changed origin/main, probe removed: exit 0, 0 new references, 0.3 s
 test_ref_sweep_paths.py + test_ci_workflows.py + test_full_suite_doors.py: 125 passed, 1 skipped
+after review round 1, test_ref_sweep_paths.py + test_ci_workflows.py: 46 passed, 1 skipped
 test_worktree_reaper.py -k no_layout_agents: 14 passed
 test-pr-review-signal-alert.py: 0 failures
 test-lessons-daily-exit.sh 12/12, test-worker-capped-pick.sh 6/6, test-worker-closed-head.sh 10/10
@@ -65,7 +66,7 @@ test-lessons-daily-exit.sh 12/12, test-worker-capped-pick.sh 6/6, test-worker-cl
 
 ## Fixes shipped
 
-- `validate-separation.py --changed <base>`: both sweeps, limited to the diff. It fails a reference the change adds, and only prints one the base already carried.
+- `validate-separation.py --changed <base>`: both sweeps, limited to the diff. It fails a reference the change adds, and only prints one the base already carried. References are counted per token, so a second one beside an older one still fails.
 - `validate.yml` runs it before the capability gate, so a hit shows in seconds.
 - `full_suite_doors.py` and `test_ci_workflows.py` accept that one form and still refuse a phase number on a pull request.
 - The five files no longer carry the rejected text.

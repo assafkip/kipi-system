@@ -11,7 +11,10 @@ Every case runs on a temp tree, never on the repo.
 import importlib.util
 import re
 import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 VALIDATOR = Path(__file__).resolve().parents[4] / "validate-separation.py"
 PATTERN = r"KTLYST|ktlyst|q-ktlyst|/Users/assafkip"
@@ -127,15 +130,38 @@ def test_changed_notes_but_does_not_fail_an_older_hit_in_a_touched_file(tmp_path
     assert "note: q-system/.q-system/tests/old.py" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("added", ["# ktlyst again\n", "P = '/Users/assafkipnis/x'\n"])
+def test_changed_fails_on_a_new_reference_beside_an_older_one(tmp_path, added):
+    repo, git = changed_repo(tmp_path)
+    commit_file(repo, git, "q-system/.q-system/tests/old.py", "# ktlyst on main\n" + added)
+    assert load_validator().sweep_changed("base", str(repo)) == 1
+
+
 def test_changed_refuses_a_base_git_cannot_read(tmp_path):
     repo, _ = changed_repo(tmp_path)
     assert load_validator().sweep_changed("no-such-ref", str(repo)) == 1
 
 
+@pytest.mark.parametrize("text,code", [("P = '~/ktlyst-saas'\n", 1), ("x = 2\n", 0)])
+def test_the_command_line_exits_with_the_verdict(tmp_path, text, code):
+    # validate.yml sees only the exit code. A main() that dropped it passed every test above.
+    repo, git = changed_repo(tmp_path)
+    (repo / "validate-separation.py").write_text(VALIDATOR.read_text())
+    commit_file(repo, git, "q-system/.q-system/tests/new.py", text)
+    run = subprocess.run([sys.executable, "validate-separation.py", "--changed", "base"],
+                         cwd=repo, capture_output=True, text=True)
+    assert run.returncode == code, run.stdout + run.stderr
+
+
 def test_the_real_tree_is_clean():
+    # Tracked files only: a machine's own ignored state (claude-integrity-baseline.json)
+    # holds real home paths and never ships.
     v = load_validator()
-    assert v.scripts_sweep()[0] == []
-    assert v.full_sweep()[0] == []
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=VALIDATOR.parent, check=True,
+                         capture_output=True, text=True).stdout
+    tracked = set(out.split("\0"))
+    assert v.scripts_sweep(only=tracked)[0] == []
+    assert v.full_sweep(only=tracked)[0] == []
 
 
 def test_validate_yml_runs_the_changed_sweep():

@@ -248,11 +248,16 @@ def _git(repo_root, *args):
     return subprocess.run(["git", "-C", repo_root, *args], capture_output=True)
 
 
-def base_already_matches(repo_root, base, rel, pattern):
-    """True when rel carried the reference before this change."""
+def adds_reference(repo_root, base, rel, pattern):
+    """True when rel holds more of any one rejected token than it did on base. Counted
+    per token, not per file: a file main already carries a hit in could otherwise take
+    a second one unseen (review of PR 1542, round 1)."""
     shown = _git(repo_root, "show", f"{base}:{rel}")
-    return shown.returncode == 0 and bool(
-        re.search(pattern, shown.stdout.decode("utf-8", "replace")))
+    before = shown.stdout.decode("utf-8", "replace") if shown.returncode == 0 else ""
+    with open(os.path.join(repo_root, rel), encoding="utf-8", errors="replace") as f:
+        now = f.read()
+    count = collections.Counter
+    return bool(count(re.findall(pattern, now)) - count(re.findall(pattern, before)))
 
 
 def sweep_changed(base, repo_root=SCRIPT_DIR):
@@ -270,7 +275,7 @@ def sweep_changed(base, repo_root=SCRIPT_DIR):
     added = set()
     for sweep, pattern in ((scripts_sweep, SCRIPTS_SWEEP_PATTERN), (full_sweep, FULL_SWEEP_PATTERN)):
         for rel in sweep(repo_root, only=changed)[0]:
-            if base_already_matches(repo_root, base, rel, pattern):
+            if not adds_reference(repo_root, base, rel, pattern):
                 print(f"  note: {rel} already matched on {base}")
                 continue
             added.add(rel)
