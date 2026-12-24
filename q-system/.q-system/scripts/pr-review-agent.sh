@@ -2815,7 +2815,9 @@ reap_finished_review_trees() {
         lock="$path.lock"
         state="$(gh pr view "$n" $KIPI_GH_REPO_ARGS --json state -q .state 2>/dev/null || true)"
         case "$state" in
-          MERGED|CLOSED)
+          # OPEN too (ASK-7562): 31 of 44 trees, 1.9 GB, waited between two rounds, and a new
+          # one takes 5 to 9 seconds. The lock below keeps the tree of a review that runs.
+          MERGED|CLOSED|OPEN)
             # ASK-3508: `--force` below discards untracked files and removes the
             # tree under any process standing in it (PR 568 shipped without
             # either check). A merged PR is not proof the tree is idle: skip a
@@ -2861,6 +2863,13 @@ reap_finished_review_trees() {
             done < <(git -C "$path" status --porcelain=v1 -z -uall --no-renames 2>/dev/null || printf '!!unreadable\0')
             if [ "$unreadable" = 1 ]; then
               echo "  review-tree skip: PR $n tree status is unreadable"
+              kept=$((kept+1)); continue
+            fi
+            # An open PR's next round may want what git ignores, and the archive above does
+            # not see it (PR 1713 review). 44 trees held only these two caches, 2026-12-24.
+            if [ "$state" = OPEN ] && [ -n "$({ git -C "$path" status --porcelain --ignored -uall 2>/dev/null \
+                 || echo '!! unreadable'; } | grep '^!!' | grep -vE '[ /"](__pycache__|\.pytest_cache)/')" ]; then
+              echo "  review-tree skip: PR $n is open and its tree holds an ignored file"
               kept=$((kept+1)); continue
             fi
             if ! command -v lsof >/dev/null 2>&1; then
