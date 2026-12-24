@@ -780,6 +780,10 @@
     {
      "log": ".config/kipi/job-pinned.log",
      "re": "could not advance"
+    },
+    {
+     "log": ".local/state/kipi/kipi-system/logs/checkout-follow.out.log",
+     "re": " tick: (?!(?:(?:ok|busy|delegated|fetch-failed|missing|no-upstream|diverged) \\d+(?:, )?)+$)"
     }
    ],
    "target": 0,
