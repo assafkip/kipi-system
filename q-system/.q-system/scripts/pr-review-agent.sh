@@ -486,9 +486,21 @@ retire_unverdicted_review() {
 # 599 round 3 (2026-11-02): the verdict posted at 22:16Z and `... | tail -12` was
 # still blocked at 22:35Z on a lone `sleep 2400`. Now the sleep is the subshell's
 # own background child, a TERM trap kills it, and sleeps write to /dev/null.
+#
+# THE LIMIT ENDS EVERYTHING THE RUN STARTED (ASK-7444). It signalled one pid, the `bash -c`
+# wrapper, so at 2400s on 2026-12-23 the reviewer of PR 1554 lived on with its scratch folder
+# deleted, and 8 minutes later it was running a test suite nobody would read. Each one adds to
+# the load that makes the next review time out. The run gets its own process group, as in
+# linear-worker.sh run_bounded, but the group is not enough: claude starts each command in a
+# new group (measured the same evening: reviewer in 75664, its test suite in 92095). So every
+# descendant is ended too: end_run, in env-failure-lib.sh.
+RUN_PID=""; RUN_WATCH=""
 run_bounded() {
   local secs="$1"; shift
-  "$@" & local job=$!
+  # </dev/null: bash gives a background job that by itself, but not under `set -m`, and codex
+  # exec would then wait on whatever input our caller holds open.
+  set -m; "$@" </dev/null & local job=$!; set +m; RUN_PID="$job"
+  local t0="$SECONDS"
   ( _s=""
     trap '[ -n "$_s" ] && kill "$_s" 2>/dev/null; exit 0' TERM
     sleep "$secs" >/dev/null 2>&1 & _s=$!
@@ -496,12 +508,15 @@ run_bounded() {
     kill -0 "$job" 2>/dev/null && {
       # ASK-7416: name our timeout before sending the signal, in the caller's log.
       echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) run_bounded: ${secs}s timeout expired; sending SIGTERM to pid $job" >&2
-      kill -TERM "$job" 2>/dev/null
-      sleep 5 >/dev/null 2>&1
-      kill -KILL "$job" 2>/dev/null
+      end_run "$job" >/dev/null
     }
   ) >/dev/null &
-  local w=$!; wait "$job"; local rc=$?; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; return "$rc"
+  local w=$!; RUN_WATCH="$w"; wait "$job"; local rc=$?
+  # At the limit the wrapper dies first and `wait` returns while end_run is still ending the rest.
+  [ "$SECONDS" -lt "$((t0 + secs))" ] && kill "$w" 2>/dev/null
+  wait "$w" 2>/dev/null
+  end_run "$job"; RUN_PID=""   # what is left in its group; end_strays has the rest
+  return "$rc"
 }
 
 command -v gh >/dev/null 2>&1 || { echo "gh CLI required" >&2; exit 1; }
@@ -2464,6 +2479,25 @@ _wt_rows() {
     /^$/{if(p!="")print p" "h" "d; p=""}
     END{if(p!="")print p" "h" "d}'
 }
+# WHAT A RUN THAT ENDED BY ITSELF LEFT BEHIND (ASK-7444, PR 1582 review). end_run follows parent
+# links, and a child that moved to its own group has none once the run is gone. Measured
+# 2026-12-23 21:08 PT: 13 such processes, the oldest 41 minutes old. Each still had its working
+# folder in a finished review's tree, so the folder is the link: no live parent, and working in
+# the tree this review holds locked or in its own scratch folder.
+end_strays() {
+  local line pid="" tree="${ISOLATED:-}" own=""
+  [ -n "${REVIEW_SCRATCH:-}" ] && own="$(cd "$REVIEW_SCRATCH" 2>/dev/null && pwd -P)"
+  [ -n "$tree$own" ] || return 0
+  while IFS= read -r line; do
+    case "$line" in
+      p*) pid="${line#p}" ;;
+      "n${tree:-//}"|"n${tree:-//}"/*|"n${own:-//}"|"n${own:-//}"/*)
+        [ "$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')" = 1 ] && kill -KILL "$pid" 2>/dev/null \
+          && echo "  ended pid $pid, left behind by this review in ${line#n}" >&2 ;;
+    esac
+  done < <(lsof -w -n -P -a -u "$(id -u)" -d cwd -Fpn 2>/dev/null)
+  return 0
+}
 review_scratch_cleanup() {
   # Empty would make "$own"/* read as /*, claiming every path: use a sentinel.
   local own="${REVIEW_SCRATCH:-/nonexistent-review-scratch}"
@@ -2499,7 +2533,11 @@ review_scratch_cleanup() {
   fi
   git -C "$REVIEW_REPO" worktree prune 2>/dev/null || true
 }
-trap 'release_wt_lock; review_scratch_cleanup' EXIT
+# The run first: a reviewer that is itself stopped must not leave its model run without a folder.
+# Its timer goes too, or it would signal that pid 40 minutes later, whoever has it by then.
+# 2s, not 5: our own caller sends KILL 5s after its TERM, and a longer wait here meant the lock and
+# the scratch folder were never released (PR 1582 review).
+trap '[ -z "$RUN_PID" ] || { kill "$RUN_WATCH"; end_run "$RUN_PID" 2; } 2>/dev/null; end_strays; release_wt_lock; review_scratch_cleanup' EXIT
 
 # Reap scratch a SIGKILLed run left behind: the EXIT trap does not fire on
 # SIGKILL, and nothing else deletes under SCRATCH_BASE (PR #495 review).
