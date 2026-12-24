@@ -98,6 +98,28 @@ def test_a_day_the_project_cannot_be_read_does_not_restart_the_age(fleet):
     assert "commit check (since 2026-12-24)" in line and "shared files here (since 2026-12-24)" in line
 
 
+def test_the_named_repair_can_clear_the_state_it_is_named_for(fleet):
+    """PR 1672, round 1: `pr` was named where the project has its own file or hook, which
+    seed and install leave alone, so the part could never go away."""
+    home, skel, proj = fleet
+
+    def check():
+        ok, _, fix = setup_parts.parts(proj, skel)["commit check"]
+        return ok, fix
+    hook = proj / ".git/hooks/pre-commit"
+    assert check() == (False, f"{setup_parts.PROJECT_PR}, then {setup_parts.INSTALL} once it is merged")
+    put(hook, "own hook\n")
+    assert check() == (False, setup_parts.OWN_HOOK)
+    put(proj / "lefthook.yml", setup_parts.LEFTHOOK)
+    assert check() == (False, setup_parts.OWN_HOOK)
+    hook.unlink()
+    assert check() == (False, setup_parts.INSTALL)
+    put(hook, "# lefthook\n")
+    assert check()[0] is True
+    put(proj / "lefthook.yml", "own: 1\n")
+    assert check() == (False, setup_parts.OWN_CONFIG)
+
+
 def test_no_answer_from_github_is_not_a_missing_part(fleet, tmp_path, monkeypatch):
     home, skel, proj = fleet
     put(tmp_path / "bin/gh", "#!/bin/sh\necho \"$GH_SAYS\" >&2\nexit 1\n")

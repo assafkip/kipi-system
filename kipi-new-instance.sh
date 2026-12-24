@@ -230,7 +230,7 @@ done
 git commit -m "Seed kipi-system q-system content with .claude config"
 # After the seed commit, which holds only files kipi-system has already checked.
 python3 "$SETUP_PARTS" install . && echo "  Commit check is on (lefthook)" \
-  || echo "  WARNING: the commit check is not on; the daily new-setup-check tries again." >&2
+  || echo "  WARNING: the commit check is not on. Turn it on with: python3 $SETUP_PARTS install $INST_PATH" >&2
 
 # Register in instance-registry.json
 echo "  Registering in instance-registry.json..."

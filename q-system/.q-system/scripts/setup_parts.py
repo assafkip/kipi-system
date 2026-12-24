@@ -49,7 +49,12 @@ SEEDED = ("lefthook.yml", ".verify-suites", ".prd-os/config.json", ".gitignore")
 _TEST = re.compile(r"(^|/)(test[-_][^/]*\.(py|sh)|[^/]*_test\.py|[^/]*\.test\.[jt]sx?)$")
 SYNC = "the daily sync"
 SYNC_PR = "the project's sync PR, merged by pr-owner.py"
-PROJECT_PR = "setup_parts.py pr <project>, then install once it is merged"
+PROJECT_PR = "setup_parts.py pr <project>"
+INSTALL = "setup_parts.py install <project>"
+# What this script leaves alone on purpose: a file or hook the project wrote itself. Naming
+# `pr` there sent whoever read the list to a command that changes nothing (4 projects of 13).
+OWN_CONFIG = f"a PR written by hand under ASK-7405: add `{COMMIT_CHECK}` to the project's own lefthook.yml"
+OWN_HOOK = "a PR written by hand under ASK-7405: move the project's own pre-commit hook into lefthook.yml"
 
 LEFTHOOK = """\
 # The commit check of this project, written by kipi new (ASK-7405). `lefthook install` turns it on.
@@ -125,12 +130,15 @@ def _required(repo: Path, branch: str) -> tuple[bool | None, str]:
 
 
 def parts(repo: Path, skel: Path, own: bool = False) -> dict:
-    """part -> (ok, why, next). ok None: it could not be read, or does not apply here."""
+    """part -> (ok, why, next). ok None: it could not be read, or does not apply here.
+
+    A reader whose repair depends on what it found returns that repair as a third value."""
     out: dict = {}
 
     def part(name: str, fix: str, read) -> None:
         try:
-            ok, why = read()
+            ok, why, *own_fix = read()
+            fix = own_fix[0] if own_fix else fix
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             ok, why = None, f"could not read: {str(exc)[:120]}"
         out[name] = (ok, why, fix)
@@ -144,15 +152,15 @@ def parts(repo: Path, skel: Path, own: bool = False) -> dict:
         return not why, why or "as on kipi-system main"
 
     def commit_check():
-        f = repo / "lefthook.yml"
+        f, hook = repo / "lefthook.yml", _hook(repo)
+        on = hook.is_file() and "lefthook" in hook.read_text(errors="ignore")
+        if hook.exists() and not on:
+            return False, "the pre-commit hook is the project's own", OWN_HOOK
         if not f.is_file():
-            return False, "no lefthook.yml"
+            return False, "no lefthook.yml", f"{PROJECT_PR}, then {INSTALL} once it is merged"
         if COMMIT_CHECK not in f.read_text(errors="ignore"):
-            return False, "lefthook.yml does not run verify.sh"
-        hook = _hook(repo)
-        if hook.is_file() and "lefthook" in hook.read_text(errors="ignore"):
-            return True, "installed"
-        return False, "declared, not installed: setup_parts.py install <project>"
+            return False, "lefthook.yml does not run verify.sh", OWN_CONFIG
+        return (True, "installed") if on else (False, "declared, not installed", INSTALL)
 
     if not own:   # kipi-system is where these files come from
         part("shared files here", SYNC, lambda: level("HEAD"))
