@@ -855,8 +855,9 @@ def new_ticket_refusal(title: str, desc: str, transcript_path=None) -> str:
 
 
 # One bulk call is judged ticket by ticket over the network, inside the hook's 60 s. A
-# hook that runs out of time lets the call through, so a longer list is split instead.
-BULK_MAX = 25
+# Done move also reads up to five PRs from GitHub, about 3 s a ticket. A hook that runs
+# out of time lets the call through, so a longer list is split instead.
+BULK_MAX = 10
 
 
 def update_refusal(lc, shape: str, tin: dict, transcript_path=None) -> str:
@@ -903,7 +904,7 @@ def update_refusal(lc, shape: str, tin: dict, transcript_path=None) -> str:
 _STATE_Q = "query($id:String!){workflowState(id:$id){type}}"
 
 UNKNOWN_HOWTO = (
-    "exec-ticket-gate: {tool} writes to Linear and no check knows it, so it is refused ({rule}).\n"
+    "exec-ticket-gate: {tool} looks like a write to Linear and no check knows it, so it is refused ({rule}).\n"
     "The connector was renamed or has a new tool. Read the tool's input schema, then add its name to\n"
     "q-system/.q-system/scripts/linear_connector.py: to TICKET_TOOLS when it makes, changes or\n"
     "reopens a ticket, else to the list of other writes. Reading tools are never refused."
