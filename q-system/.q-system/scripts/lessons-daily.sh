@@ -674,10 +674,11 @@ if [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" =
 elif notify "$MSG"; then
   echo "$(TS) slacked: $MSG" >> "$LOG"
 else
+  ALERT_RC=$?
   # The line above was written whatever the alert returned, so an alert that never left
   # read as sent (ASK-7405). No exit 1 for it: alert-to-linear.py queues what Linear did not
   # take, and an outage there must not turn a good sync red. A failed sync exits 1 below.
-  echo "$(TS) alert NOT sent (rc=$?): $MSG" >> "$LOG"
+  echo "$(TS) alert NOT sent (rc=$ALERT_RC): $MSG" >> "$LOG"
 fi
 
 # Lessons that published but never reached the fleet are a half-done run: the
