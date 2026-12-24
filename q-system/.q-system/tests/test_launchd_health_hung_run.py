@@ -167,6 +167,20 @@ def test_every_case():
     wd.run_limits(False, T + 42600)
     check("the third missed answer ends it", ended, [92])
 
+    # one with no socket to ask, like a bot that listens: its processor time is the answer
+    (TMP / "state.json").unlink()
+    ended.clear()
+    wd.answers = lambda pid: None
+    for i in range(6):
+        machine(93, age=17 * 3600 + 300 * i, cpu=1.0 + i, keep=True)
+        wd.run_limits(False, T + 44000 + 300 * i)
+    check("a listener that works for 17 hours is left alone", ended, [])
+    for i in range(3):
+        wd.run_limits(False, T + 45800 + 300 * i)
+    check("15 minutes of nothing: left alone", ended, [])
+    wd.run_limits(False, T + 46700)
+    check("20 minutes of nothing ends it", ended, [93])
+
     # a new job that writes into repos and is on neither list is named and never ended
     def plan(command):
         (wd.LAUNCH_AGENTS / f"{JOB}.plist").write_bytes(plistlib.dumps(

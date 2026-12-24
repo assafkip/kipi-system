@@ -1399,13 +1399,18 @@ def check_job(label, pid, keep_alive, state, table, now):
     state["watch"][label] = row
     # The longest any real run of this job sat: the evidence for or against IDLE_S.
     state["sat"][label] = max(round(sat), state["sat"].get(label, 0))
-    # A job with a socket is asked, and only that counts, however many restarts taught it a
-    # length: five quick crashes would call a healthy idle server hung (PR 1601 round 1). One
-    # that was asked before stays asked when lsof finds no socket this time.
-    alive = answers(pid) if keep_alive else None
-    if alive is not None or "missed" in (old or {}):
-        row["missed"] = 0 if alive is not False else (old or {}).get("missed", 0) + 1
-        return (f"no answer {row['missed']} times in a row" if row["missed"] >= NO_ANSWER_MAX else None), limit
+    if keep_alive:
+        # Never its age: five quick crashes would time a healthy idle server (PR 1601 round 1),
+        # and a listener that polls all day would pass the far limit (its second reader). With no
+        # socket to ask, a look is missed when the job used no processor time for IDLE_S; the 15
+        # listeners sat 304 s at most (2026-12-23). A socket seen once is still the one to ask
+        # when lsof finds none this time.
+        old, alive = old or {}, answers(pid)
+        row["asked"] = alive is not None or old.get("asked", False)
+        if alive is None:
+            alive = row["asked"] or sat < IDLE_S
+        row["missed"] = 0 if alive else old.get("missed", 0) + 1
+        return (f"no sign of life {row['missed']} times in a row" if row["missed"] >= NO_ANSWER_MAX else None), limit
     return why_end(table[pid]["age"], limit, sat), limit
 
 
