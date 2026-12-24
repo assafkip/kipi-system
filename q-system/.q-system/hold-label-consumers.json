@@ -1280,6 +1280,36 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
+    "disk_dips.py:EVERY_S": {
+      "holds": false,
+      "reason": "How often the sampler reads free disk. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
+    "disk_dips.py:KEEP_DAYS": {
+      "holds": false,
+      "reason": "How long the sampler's own record is kept. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
+    "disk_dips.py:MAX_GAP_S": {
+      "holds": false,
+      "reason": "The longest blind spot a minute may have and still count as watched. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
+    "disk_dips.py:TRIM_EVERY_S": {
+      "holds": false,
+      "reason": "How often the sampler drops its own old rows. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
+    "disk_dips.py:WINDOW_S": {
+      "holds": false,
+      "reason": "The seconds kept before and after a dip. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
+    "disk_dips.py:minute": {
+      "holds": false,
+      "reason": "The lowest reading of the running minute, not a wait.",
+      "clears_on": "not a wait"
+    },
     "spillover-linear-check.py:HOLD_MAX_DAYS": {
       "holds": true,
       "reason": "A finding from a PR still in flight is not a ticket yet: a merge files it, a cap puts it on the source ticket. Seven days is the backstop for a source parked for good. Measured 2026-12-22: 7 open rows held in kipi-system, 0 past 7 days.",

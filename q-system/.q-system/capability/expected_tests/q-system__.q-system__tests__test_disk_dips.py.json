@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/tests/test_disk_dips.py",
+ "runner": "pytest"
+}
