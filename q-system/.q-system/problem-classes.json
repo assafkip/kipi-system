@@ -1785,6 +1785,39 @@
      "at": "2026-12-23T22:06:21Z"
     }
    ]
+  },
+  {
+   "id": "C24",
+   "name": "A job of another repo fails or does not start, and launchd shows nothing",
+   "question": "Why did this run fail, and why did its own repo not see it?",
+   "symptom": [
+    {
+     "log": ".config/kipi/launchd-health.out",
+     "re": " stamps: (started|COULD NOT start|NOT started|STILL|UNREAD) "
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "(did not|never) start(ed)? at its time|missed (its )?(start|run)",
+     "failed stamps?|stamped failed|run.control (record|stamp)"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/launchd_stamps.py",
+     "q-system/.q-system/launchd-stamps.json"
+    ],
+    "tickets": [
+     "ASK-7109"
+    ],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "ASK_AI_consultant#1142",
+     "at": "2026-12-24T07:33:51Z"
+    }
+   ]
   }
  ]
 }
