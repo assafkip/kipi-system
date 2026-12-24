@@ -15,9 +15,9 @@ repo under the fleet's GitHub owners, idle 24h with no live lane marker or worke
 claim on its ticket, gets ONE Linear line through slack-notify.sh, naming the PR and
 the fixer that selected it but did not run it. The line time is kept in
 ~/.local/state/kipi/stall-sweep/pr-lines.json; a push, review, check run or lane
-clears it. Still idle 72h after its line, the PR closes (branch kept) with a reason
-comment and a comment on its ticket. A repo outside the registry with no sana/ PR is
-lined, never closed. Excluded: a no-dispatch registry repo and the archived engagement.
+clears it. The PR stays open however old the line gets: a PR closes only for its own
+reason, never by age (RULE-2026-12-23-NOPRCOUNT). Until 2026-12-24 this sweep closed it
+72h after its line. Excluded: a no-dispatch registry repo and the archived engagement.
 
 THE POPULATION
   * tickets: team ASK, state Todo or In Progress (state types unstarted, started),
@@ -33,7 +33,7 @@ THE POPULATION
   * PRs: open PRs in every fleet repo, assafkip/chief included (ASK-7321), with no
     commit, review or check run in 24h. Ownership with pr-owner.py is the split every
     repo already has: pr-owner moves a PR by age (review, merge, close); this sweep
-    only lines a PR nobody moved in 24h and closes it 72h after that line.
+    only lines a PR nobody moved in 24h, and closes none.
   * worker attempts that started and never ended: a started ticket. The worker log
     has no machine-readable end record, so the end state that can be read is the
     ticket's (state, attempts-ledger row, tree claim, open PR), which is what
@@ -314,10 +314,7 @@ _HAS_VERDICT = re.compile(r"(?ims)^\W*(?:findings\b.*^\W*end findings\b|verdict\
 # 48h "young" and review-redrive's only caller (kipi-dispatch.sh) exited on the
 # api-keys pause every tick. A claimed owner that has not moved the PR in 24h is
 # not an owner. Only a live lane marker or a live worker claim on its ticket is.
-CLOSE_AFTER_LINE_HOURS = 72
 MAX_PR_LINES = 30   # per run; the rest file next hour, the sink digests past its budget
-MAX_PR_CLOSES = 10
-MAX_CLOSE_TRIES = 3  # refused closes per PR before the line is left to stand
 NO_DISPATCH_FILE = ".kipi-no-dispatch"
 # One writer: this script under --apply. Never a tracked file (separate-worktrees.md).
 # Resolved per call from HOME, so a suite that sandboxes HOME never reads the live one.
@@ -597,19 +594,7 @@ def stuck_why(pr: dict, hours: float, ctx: dict) -> str:
         why += "; review-redrive.py could not be read for its repo this run"
     else:
         why += "; neither review-redrive.py nor cap-ladder.py selects it"
-    if pr.get("repo") not in (ctx.get("closable") or ()):
-        why += ("; its repo has no instance-registry.json row and no sana/ PR, so the sweep "
-                "reports it and never closes it")
-    elif pr.get("isCrossRepository") is not False:
-        why += "; its head is not a branch of this repo, so the sweep reports it and never closes it"
     return why
-
-
-def may_close(pr: dict, ctx: dict) -> bool:
-    """Per PR, never per repo (PR #1085 review, major 2): the repo is in the close scope
-    AND GitHub says the head is a branch of this repo. An outside contributor's PR, or
-    one whose provenance was not read, is lined and never closed."""
-    return pr.get("repo") in (ctx.get("closable") or ()) and pr.get("isCrossRepository") is False
 
 
 _AW: list = []
@@ -637,8 +622,8 @@ def waits_on_github(pr: dict, reviews) -> str:
     return f"PR #{pr.get('number')} {aw.kept_word(line)}: {line}" if line else ""
 
 
-def _entry_verdict(pr: dict, entry: dict, owner: str, now: datetime, closable: bool, kept: str = "") -> tuple:
-    """("clear" | "close" | "keep", why) for a PR that already has its line."""
+def _entry_verdict(pr: dict, entry: dict, owner: str, kept: str = "") -> tuple:
+    """("clear" | "keep", why) for a PR that already has its line."""
     line_at = _ts(entry.get("line_at"))
     if line_at is None:
         return "clear", "unreadable line time; the next idle run files it again"
@@ -647,29 +632,20 @@ def _entry_verdict(pr: dict, entry: dict, owner: str, now: datetime, closable: b
     act = last_activity(pr)
     if act is not None and act > line_at:
         return "clear", "a commit, review or check run since its line"
-    if (now - line_at).total_seconds() / 3600.0 < CLOSE_AFTER_LINE_HOURS:
-        return "keep", "line filed, under the close age"
-    if not closable:
-        return "keep", "past the close age, but it is outside the close scope (repo or head)"
-    if int(entry.get("close_failures") or 0) >= MAX_CLOSE_TRIES:
-        # PR #1085 review, major 3: a close the API keeps refusing (archived repo, lost
-        # scope) retried hourly and exited red forever, masking the job's next real failure.
-        return "keep", f"close refused {MAX_CLOSE_TRIES} times; its line {entry.get('linear')} stands"
     if kept:
-        # Its line stays open on Sana's board: that line, and the worker's WIP backstop,
-        # are what end an approved PR GitHub never merges. CI red makes kept "" again.
-        return "keep", f"{kept}; its line {entry.get('linear') or '?'} stands, the sweep does not close it"
-    return "close", f"idle {CLOSE_AFTER_LINE_HOURS}h after its line {entry.get('linear') or '?'}"
+        return "keep", f"{kept}; its line {entry.get('linear') or '?'} stands"
+    # Never a close by age (RULE-2026-12-23-NOPRCOUNT): the first ones were due 2026-12-25.
+    return "keep", f"nothing moved it since its line {entry.get('linear') or '?'}, and it stays open"
 
 
 def plan_pr_lines(prs: list, state: dict, ctx: dict, now: datetime) -> dict:
     """The stuck-PR decision for one run. Pure.
 
     ctx keys: owners {ASK-N: text} (live lanes and claims), fixers {key: text},
-    closable (slugs a close may touch), repos_read (slugs whose PRs were read).
+    repos_read (slugs whose PRs were read).
     An entry is cleared only when its repo was read: an unread repo is not "closed".
     """
-    out = {"file": [], "close": [], "clear": [], "keep": [], "owned": [], "fresh": 0}
+    out = {"file": [], "clear": [], "keep": [], "owned": [], "fresh": 0}
     owners = ctx.get("owners") or {}
     listed = {pr_key(p) for p in prs}
     excluded = ctx.get("excluded") or {}
@@ -685,9 +661,8 @@ def plan_pr_lines(prs: list, state: dict, ctx: dict, now: datetime) -> dict:
         key = pr_key(pr)
         owner = owners.get(pr_issue(pr) or "", "")
         if key in state:
-            verdict, why = _entry_verdict(pr, state[key], owner, now, may_close(pr, ctx),
-                                          kept=waits_on_github(pr, ctx.get("reviews")))
-            out[verdict].append((key, why) if verdict != "close" else (pr, why))
+            verdict, why = _entry_verdict(pr, state[key], owner, kept=waits_on_github(pr, ctx.get("reviews")))
+            out[verdict].append((key, why))
             continue
         hours = idle_hours(pr_last_activity(pr), now)
         if hours is None or hours < IDLE_HOURS:
@@ -705,17 +680,8 @@ def pr_line_text(pr: dict, why: str, ref: str) -> str:
     issue = pr_issue(pr) or "its ticket"
     return (f"stall-sweep: {pr.get('repo')} PR #{pr.get('number')} ({pr.get('url')}) is stuck: "
             f"{why}. Fix it, merge it or close it, and record why on the PR. Push to it, or run "
-            f"lane-mark.py start {issue} --pr {pr.get('repo')}#{pr.get('number')}, to keep it. "
-            f"Otherwise stall-sweep.py (com.kipi.stall-sweep) closes it {CLOSE_AFTER_LINE_HOURS}h "
-            f"after this line, branch kept (ASK-6798). Dedup key {ref}.")
-
-
-def pr_close_text(pr: dict, entry: dict) -> str:
-    return (f"Closed by stall-sweep.py (com.kipi.stall-sweep, ASK-6798). Its stuck-PR line "
-            f"{entry.get('linear') or '?'} was filed at {entry.get('line_at')}, and in the "
-            f"{CLOSE_AFTER_LINE_HOURS}h since it got no commit, review or check run, and no lane "
-            f"marker or live worker run took it. The founder's rule (2026-12-10) is that no PR "
-            f"stays stuck. The branch is kept: reopen this PR or push the work again to resume.")
+            f"lane-mark.py start {issue} --pr {pr.get('repo')}#{pr.get('number')}, if a lane has it. "
+            f"The sweep closes no PR; this line stands until something moves it (ASK-6798). Dedup key {ref}.")
 
 
 def set_digest(refs: list) -> str:
@@ -1391,27 +1357,6 @@ def retire_review_stubs(stubs: list, notify) -> tuple:
     return report, failed
 
 
-def close_pr(sync, pr: dict, entry: dict, run=subprocess.run) -> tuple:
-    """(closed, what happened). gh pr close keeps the branch; then a comment on its ticket."""
-    p = run(["gh", "pr", "close", str(pr["number"]), "-R", pr["repo"], "--comment",
-             pr_close_text(pr, entry)], capture_output=True, text=True, timeout=120)
-    if p.returncode != 0:
-        return False, f"close failed: {' '.join((p.stderr or '').split())[:160]}"
-    issue = pr_issue(pr)
-    if not issue:
-        return True, "closed; no ticket named on the PR, so no ticket comment"
-    try:
-        node = ((sync.graphql(BUILDER_QUERY, {"id": issue}) or {}).get("issue")) or {}
-        body = (f"stall-sweep.py closed {pr['repo']} PR #{pr['number']} ({pr.get('url')}): "
-                f"{CLOSE_AFTER_LINE_HOURS}h after its stuck-PR line {entry.get('linear') or '?'} it "
-                f"had no commit, review or check run. The branch is kept (ASK-6798).")
-        res = sync.graphql(COMMENT_CREATE, {"input": {"issueId": node["id"], "body": body}}) or {}
-        ok = (res.get("commentCreate") or {}).get("success")
-    except Exception as exc:
-        return True, f"closed; ticket comment on {issue} failed ({str(exc)[:120]})"
-    return True, f"closed; {issue} commented" if ok else f"closed; {issue} comment refused"
-
-
 def apply_pr_lines(sync, d: dict, state: dict, now: datetime, run=subprocess.run) -> tuple:
     """(new state, report lines, failures). The only writer of PR_LINES_PATH's content."""
     state = dict(state)
@@ -1427,16 +1372,6 @@ def apply_pr_lines(sync, d: dict, state: dict, now: datetime, run=subprocess.run
             continue
         state[pr_key(pr)] = {"repo": pr["repo"], "pr": pr["number"], "issue": pr_issue(pr),
                              "line_at": now.isoformat(timespec="seconds"), "linear": ident}
-    for pr, why in d["close"][:MAX_PR_CLOSES]:
-        ok, what = close_pr(sync, pr, state[pr_key(pr)], run=run)
-        report.append(f"close {pr_key(pr)} ({why}): {what}")
-        if ok:
-            state.pop(pr_key(pr), None)
-        else:
-            entry = dict(state[pr_key(pr)])
-            entry["close_failures"] = int(entry.get("close_failures") or 0) + 1
-            state[pr_key(pr)] = entry
-            failed.append(pr_key(pr))
     return state, report, failed
 
 
@@ -1520,9 +1455,6 @@ def stuck_prs(sync, seen: dict, state_dir: str, now: datetime, apply: bool, inco
     excluded = seen["excluded"]
     population = [p for p in seen["prs"] if p["repo"] not in excluded]
     population += [p for prs in seen["extra"].values() for p in prs]
-    closable = {s for s in seen["paths"] if s not in excluded}
-    closable |= {s for s, prs in seen["extra"].items()
-                 if any(SANA_HEAD.match(p.get("headRefName") or "") for p in prs)}
     state_path = PR_LINES_PATH or (pathlib.Path.home() / ".local" / "state" / "kipi" /
                                    "stall-sweep" / "pr-lines.json")
     state = load_json(state_path)
@@ -1534,10 +1466,10 @@ def stuck_prs(sync, seen: dict, state_dir: str, now: datetime, apply: bool, inco
     except Exception as exc:
         # Unread owners are not "no owner": nothing is filed or closed on a guess.
         incomplete.append(f"stuck PRs: owners unread ({str(exc)[:140]})")
-        return {"file": [], "close": [], "clear": [], "report": [], "failed": [],
+        return {"file": [], "clear": [], "report": [], "failed": [],
                 "excluded": excluded, "state": str(state_path)}
     unread = set()
-    ctx = {"owners": owners, "closable": closable, "repos_read": seen["read"], "reviews": REVIEWS_DIR,
+    ctx = {"owners": owners, "repos_read": seen["read"], "reviews": REVIEWS_DIR,
            "excluded": excluded, "fixers_unread": unread,
            "fixers": pr_fixers(idle, seen["paths"], state_dir, incomplete, unread=unread)}
     d = plan_pr_lines(population, state, ctx, now)
@@ -1546,7 +1478,6 @@ def stuck_prs(sync, seen: dict, state_dir: str, now: datetime, apply: bool, inco
         new_state, report, failed = apply_pr_lines(sync, d, state, now)
         write_json(state_path, new_state)
     return {"file": [f"{pr_key(pr)}: {why}" for pr, why in d["file"]],
-            "close": [f"{pr_key(pr)}: {why}" for pr, why in d["close"]],
             "clear": [f"{k}: {why}" for k, why in d["clear"]],
             "keep": [f"{k}: {why}" for k, why in d["keep"]],
             "owned": [f"{k}: {why}" for k, why in d["owned"]],
@@ -1554,9 +1485,9 @@ def stuck_prs(sync, seen: dict, state_dir: str, now: datetime, apply: bool, inco
 
 
 def print_stuck(stuck: dict) -> None:
-    print(f"  STUCK PRs: {len(stuck['file'])} to line, {len(stuck['close'])} to close, "
+    print(f"  STUCK PRs: {len(stuck['file'])} to line, "
           f"{len(stuck['clear'])} cleared, {len(stuck.get('keep') or [])} waiting; state {stuck['state']}")
-    for kind in ("file", "close", "clear", "keep", "owned"):
+    for kind in ("file", "clear", "keep", "owned"):
         for line in stuck.get(kind) or []:
             print(f"    {kind.upper()} {line[:300]}")
     for slug, why in sorted(stuck["excluded"].items()):
@@ -1668,7 +1599,7 @@ def main(argv: list) -> int:
                                  "read": read}, state_dir, now, args.apply, incomplete)
     except Exception as exc:  # PR #1085 review, minor 6: the ticket half still runs
         incomplete.append(f"stuck PRs: {type(exc).__name__}: {str(exc)[:140]}")
-        stuck = {"file": [], "close": [], "clear": [], "report": [], "failed": [],
+        stuck = {"file": [], "clear": [], "report": [], "failed": [],
                  "excluded": excluded, "state": "unread"}
 
     stubs = killed_review_stubs([REVIEWS_DIR, REVIEWS_DIR / "codex"], now)

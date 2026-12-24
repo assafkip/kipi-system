@@ -1335,11 +1335,6 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
-    "stall-sweep.py:CLOSE_AFTER_LINE_HOURS": {
-      "holds": true,
-      "reason": "Before closing a PR its line named. ASK-7789's lane holds this file.",
-      "clears_on": "any movement on the PR, or 72h"
-    },
     "stall-sweep.py:IDLE_HOURS": {
       "holds": true,
       "reason": "How long an item sits before its line is filed. ASK-7789's lane holds this file and owns the verdict: CHANGE.",
