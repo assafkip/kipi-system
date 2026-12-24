@@ -357,8 +357,9 @@ def main(argv=None) -> int:
                 prompt = Path(a.prompt_file).read_text(errors="replace")
                 if build:
                     tree, copy = box.tree, os.path.join(box.tmp, "tree")
-                    # -c: a clone on APFS, so a copy of this repo is 2 seconds and no disk.
-                    subprocess.run(["/bin/cp", "-Rpc", tree, copy], check=True, capture_output=True, timeout=300)
+                    # c: a clone on APFS, so a copy of this repo is 2 seconds and no disk. Linux has no such letter.
+                    subprocess.run(["cp", "-Rpc" if sys.platform == "darwin" else "-Rp", tree, copy],
+                                   check=True, capture_output=True, timeout=300)
                     box = Box(copy, None, box.tmp)
                     try:
                         answer, ran = review_with_tools(a.model, prompt.replace(tree, copy).replace(a.tree, copy), box,
