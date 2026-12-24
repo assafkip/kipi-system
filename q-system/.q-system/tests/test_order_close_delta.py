@@ -345,6 +345,64 @@ def test_a_second_commit_after_the_close_is_read_again(at_close):
     assert carry(repo, base, approved).startswith("no: ")
 
 
+def _with_main(repo, base, approved, order, theirs, change):
+    """A push with the close and a merge of main in it. `theirs` is main's own commit, `change` is what
+    the merge commit holds on top of it, "" for nothing. Returns git's answer to the merge."""
+    git(repo, "checkout", "-q", "-f", "-B", "main-moved", base)
+    for path, text in theirs.items():
+        (repo / path).write_text(text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "another PR lands")
+    git(repo, "checkout", "-q", "-f", "-B", "case", "closed" if order == "close, main" else approved)
+    merge = subprocess.run(["git", "-C", str(repo), "merge", "-q", "--no-ff", "--no-commit", "main-moved"], capture_output=True)
+    if change:
+        (repo / "README.md").write_text(change)
+        git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "take main in")
+    if order == "main, close":
+        taken = git(repo, "rev-parse", "HEAD")
+        git(repo, "checkout", "closed", "--", *git(repo, "diff", "--name-only", approved, "closed").splitlines())
+        row = repo / _receipt(repo)
+        row.write_text(json.dumps({**json.loads(row.read_text()), "commit_sha": taken}) + "\n")
+        git(repo, "add", "-A", "-f", ".prd-os")
+        git(repo, "commit", "-qm", "close the order")
+    return merge.returncode
+
+
+ORDERS = ["main, close", "close, main"]
+
+
+@pytest.mark.parametrize("order", ORDERS)
+def test_a_merge_of_main_next_to_the_close_keeps_the_approval(at_close, order):
+    """PR 1667, 2026-12-24: read, main taken in, closed. main's own files counted as part of the close,
+    and the close cost a review round."""
+    repo, base, approved = at_close
+    assert _with_main(repo, base, approved, order, {"other.txt": "from main\n"}, "") == 0
+    assert carry(repo, "main-moved", approved) == "carry"
+
+
+UNREAD = {
+    "a conflict resolved by hand": ({"README.md": "main's text\n"}, "the change and main's text\n", 1),
+    "one more line in the merge commit": ({"other.txt": "from main\n"}, "the change\nand one more\n", 0),
+}
+
+
+@pytest.mark.parametrize("order", ORDERS)
+@pytest.mark.parametrize("case", sorted(UNREAD))
+def test_a_merge_with_something_unread_in_it_is_read_again(at_close, order, case):
+    repo, base, approved = at_close
+    theirs, change, conflict = UNREAD[case]
+    assert _with_main(repo, base, approved, order, theirs, change) == conflict
+    assert carry(repo, "main-moved", approved).startswith("no: ")
+
+
+@pytest.mark.parametrize("order", ORDERS)
+def test_a_merge_of_a_branch_that_is_not_on_main_is_read_again(at_close, order):
+    repo, base, approved = at_close
+    assert _with_main(repo, base, approved, order, {"other.txt": "never landed\n"}, "") == 0
+    assert carry(repo, base, approved).startswith("no: ")
+
+
 def test_the_receipt_name_is_the_carry_scripts_name():
     shell = (SCRIPTS / "receipt-carry-approval.sh").read_text()
     theirs = re.search(r"(?m)^RECEIPT_FRAGMENT_RE='(.*)'$", shell).group(1)
