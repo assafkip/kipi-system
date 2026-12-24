@@ -63,7 +63,7 @@ type: missing-test
 ## Verification
 
 - Before, on origin/main aa7e02c6e: `tests/test_alert_opens_no_ticket.py` cannot find `ticket_decision`, and `file_alert()` creates a ticket for each of the six lines of the day in that file.
-- After, on this branch: `python3 -m pytest -q q-system/.q-system/tests/test_alert_opens_no_ticket.py` gave `46 passed`.
+- After, on this branch: `python3 -m pytest -q q-system/.q-system/tests/test_alert_opens_no_ticket.py` gave `51 passed`.
 - 135 older tests went red when the default changed. Each one asserted "this alert files". They now test what happens after a line is admitted, through `tests/alert_door_double.py`, or they assert the log row.
 - Week replay through the new function: of 327 alert tickets, 311 would be a log row and 16 would file (14 red main, 2 security). Four of the first run's 16 were stall lines that quote another ticket's title, "main is red". Quoted text is no longer read.
 - Is the fix already built? Searched origin/main for `ticket_decision`, `alert_rule` and `ALERTLOG`: 0 hits in kipi-system. Control term `no_builder_target`: 9 files. Chief's `ticket_rule.py` already calls `ticket_decision` by name through its pinned checkout, so that half was built and waiting for this one.

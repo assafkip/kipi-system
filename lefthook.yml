@@ -5,8 +5,9 @@ pre-commit:
   parallel: true
   commands:
     verify:
-      # GATE 1 OF 3. The floor. The SAME script CI runs, so a commit that passes
-      # here is a commit that passes there.
+      # GATE 1 OF 3. The floor, the same script CI runs. On a PR branch it reads the
+      # commit's own files and leaves the suites to the required GitHub checks
+      # (.tests-on-github, ASK-7719); anywhere else it runs the owning tests too.
       #
       # WIRED 2026-08-27, and it should have been wired in the commit that added
       # the script. Codex review of PR #259 filed a major: verify.sh shipped to
@@ -167,7 +168,8 @@ pre-push:
   commands:
     # The capability gate's structure checks on each pushed branch TIP (not
     # every commit under it, the same as CI), scoped to the branch
-    # (--check-only --diff-base <merge-base>), about 17 s. It reads the local
+    # (--check-only --diff-base <merge-base>). On a PR branch `validate` grades it
+    # instead (ASK-7719), unless the branch changes a declared_inert file. It reads the local
     # spillover ledger, which CI never has, so it can refuse a dead
     # declared_inert pointer that CI passes; it runs no tests, which CI does.
     # PR #794 went red in CI three times on `inert-engine`, 23 minutes after

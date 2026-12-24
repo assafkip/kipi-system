@@ -370,6 +370,8 @@ class Registry(unittest.TestCase):
             "cap-ladder": "Fix the thing (split after cap)",
             "spillover": "spillover sp-1234abcd (major) from ASK-1: x",
             "alert-to-linear": "Filed automatically by the fleet alert path.",
+            "agent-finding": "[x] y: 2 red tests in z. Reproduce: pytest z. Found by ASK-7149 lane K2.",
+            "chief-learned-lesson": "Lesson: Triage a backlog before trusting its size [learned-lesson:a7064e71]",
             "chief-ping-gate": "ping-gate:radar:audhd: radar.social: a post broke",
             "chief-routine-runs": "Filed by the Mac's daily routine-run check",
             "chief-cloud-health": "Filed by the daily cloud health check",

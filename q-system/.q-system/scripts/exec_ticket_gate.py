@@ -391,7 +391,8 @@ def route(caller: str, text: str, path=None):
     out = {"producer": row.get("id"), "consumer": row.get("consumer"), "action": row.get("action"),
            "chief": (caller or "").startswith("chief:"),
            "why": row.get("why", ""), "declare": row.get("declare"),
-           "admission": row.get("admission"), "builds": row.get("builds")}
+           "admission": row.get("admission"), "builds": row.get("builds"),
+           "judge_from": row.get("judge_from")}
     for rt in row.get("routes") or []:
         if re.search(route_regex(rt, reg), text or "", re.I | re.M):
             if rt.get("yields_to_defect") and names_defect(text):
@@ -499,9 +500,16 @@ def _alert_line(title: str, body: str) -> str:
 
 def is_alert_ticket(title: str, body: str, path=None) -> bool:
     """Did a script open this from an alert? A ticket written on purpose is not one."""
+    reg = _registry(path)
     where = {"title": title or "", "body": body or ""}
-    return any(re.search(o["match"], where[o["in"]], re.M)
-               for o in _registry(path)["alert_rule"]["origin"])
+    if not any(re.search(o["match"], where[o["in"]], re.M) for o in reg["alert_rule"]["origin"]):
+        return False
+    # Work filed through the alert door carries the same marker. The first dry run of the
+    # cleanup would have canceled two findings an agent wrote (ASK-7176, ASK-7177), and any
+    # open spillover: the door reads the row, so this reads it too.
+    line = _alert_line(title, body)
+    return not any(r.get("admission") == "work" and re.search(r["signature"], line)
+                   for r in reg["producers"] if any(p.endswith("/alert-to-linear.py") for p in r["create_paths"]))
 
 
 def ticket_decision(title: str, body: str = "", days: int | None = None, path=None) -> dict:
@@ -666,7 +674,8 @@ def consumer_verdict(title: str, description: str, caller: str, path=None) -> di
                     "producer": r.get("producer"), "route": "alert-log", "declared": False}
     return {"ok": not reasons, "consumer": c, "action": a, "reasons": reasons,
             "producer": r.get("producer"), "route": r.get("route"),
-            "declared": has_decl and not rewritten, "rewritten": rewritten}
+            "declared": has_decl and not rewritten, "rewritten": rewritten,
+            "judge_from": r.get("judge_from")}
 
 
 CONSUMER_HOWTO = (
@@ -772,7 +781,10 @@ def ensure(title: str, description: str, check_hint: str = "", defect: bool = Fa
         raise AlertLogged(cv["reasons"][0])
     if not cv["ok"]:
         raise NoConsumerRefused(consumer_refusal_text(cv))
-    fr = founder_route_problems(title, description)
+    # A lesson's own text is content: "waiting on him" in it routes nothing. Its build
+    # order is judged, from the heading its row names (ASK-7217).
+    head, mark, order = description.partition(cv.get("judge_from") or "\0")
+    fr = founder_route_problems(title, mark + order if mark else head)
     if fr:
         # Founder, 2026-12-15: "not open useless tickets or reach out to me so I
         # can tell Sana." A script has no session, so no refusal exemption here.

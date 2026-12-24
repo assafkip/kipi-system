@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/tests/test_alert_opens_no_ticket.py",
+ "runner": "pytest"
+}

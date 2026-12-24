@@ -57,6 +57,24 @@ QUOTES_RED_MAIN = ('critical-stall (ASK-7452): critical ticket ASK-7782 "main is
                    'move for 6h')
 
 
+# Three real open tickets the first dry run listed, a real spillover, and an alert quoting one.
+A2L_BODY = "Filed automatically by the fleet alert path. The founder is not paged for these.\n\n```\n%s\n```\n"
+NIGHTLY_RED = ("review-outcome-loop: scheduled workflow Nightly gates on main has been red 10 nights running (minimum 2), "
+               "first red commit 40945d01a3, latest run 50769018457. Read the failed step of the latest run and fix main. (ASK-7794)")
+FINDING = ("[consulting] kipi-web/node_modules is absent and the repo has no CI, so the ~70 vitest and playwright gates "
+           "cannot run. Fix: npm ci in kipi-web, or a CI workflow. Found by ASK-7149 lane K2.")
+SPILL = "spillover sp-493beb43 (medium) from ASK-7649: claude-hook-bridge token-guard refuses every tool after 50 calls"
+QUOTES_SPILL = 'critical-stall (ASK-7452): critical ticket ASK-1 "spillover sp-493beb43 (medium)" has had no move for 6h'
+
+
+@pytest.mark.parametrize("line,canceled", [(NIGHTLY_RED, False), (FINDING, False), (SPILL, False), (QUOTES_SPILL, True)])
+def test_cleanup_leaves_a_red_main_and_work_that_came_through_the_alert_door(line, canceled):
+    issue = {"identifier": "A-9", "title": line[:107] + "...", "description": A2L_BODY % line,
+             "createdAt": "2026-12-22T00:00:00Z", "labels": {"nodes": []}, "state": {"type": "backlog"}}
+    now = dt.datetime(2026, 12, 23, tzinfo=dt.timezone.utc)
+    assert bool(ut.cleanup_plan([issue], set(), gate, now)["cancel"]) is canceled
+
+
 @pytest.fixture(autouse=True)
 def files(tmp_path, monkeypatch):
     monkeypatch.setenv(ut.LEDGER_ENV, str(tmp_path / "ledger.jsonl"))
@@ -365,3 +383,34 @@ def test_cleanup_cancels_only_with_apply_and_leaves_a_row(monkeypatch):
     assert gate.ALERT_RULE_ID in closed[0][1], "the cause goes in the comment"
     assert [(r["ticket"], r["action"]) for r in _rows()] == [("A-1", "canceled")]
     assert ut.cleanup(Ln(), set(), True, gate, lambda *_: "Linear said no") == 1
+
+
+# --- a lesson he approved is work, not an alert (ASK-7217) ---------------------
+
+LESSONS = {  # refused at 12:00 PT on 2026-12-23
+    "dd7d0ca2": ("Lesson: Forcing git to add files that a repository's checkout rule excludes recovered 1,116...", ""),
+    "ab0ad577": ("Lesson: Retrying a rate limited lookup with pacing recovered 21 of 23 stalled domain checks.", ""),
+    "a7064e71": ("Lesson: Triage a backlog before trusting its size", "What he learned: Before estimating remaining work, have "
+                 "the ticket count triaged into already done, stale, real and doable, or waiting on him."),
+}
+
+
+def _lesson(text, action="builds the change this lesson names"):
+    return (f"{text}\n\n## Definition of Ready\n- Outcome: the builder names the change from recon\n"
+            f"- Files: q-system/.q-system/scripts/exec_ticket_gate.py\n- Check: pytest\n\nConsumer: sana\nAction: {action}\n")
+
+
+@pytest.mark.parametrize("key", sorted(LESSONS))
+def test_an_approved_lesson_files_whatever_words_it_holds(key):
+    title, text = LESSONS[key]
+    assert gate.ensure(f"{title} [learned-lesson:{key}]", _lesson(text), defect=True, check_hint="pytest",
+                       caller="chief:chief/linear.py")
+
+
+def test_a_lesson_key_opens_no_other_door():
+    title = LESSONS["a7064e71"][0] + " [learned-lesson:a7064e71]"
+    with pytest.raises(gate.FounderRouteRefused):
+        gate.ensure(title, _lesson("x", "waiting on Assaf to approve it"), caller="chief:chief/linear.py")
+    for t in ("Mac ok (was warn)", "Mac ok (was warn) [learned-lesson:a7064e71]"):
+        with pytest.raises(gate.PlanTicketRefused, match="not a failure"):
+            gate.ensure(t, _lesson("x"), defect=True, caller="chief:chief/linear.py")

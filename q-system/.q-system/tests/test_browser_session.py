@@ -427,6 +427,7 @@ def test_plist_template_carries_the_three_placeholders(plist, script):
     assert script in text
 
 
+@pytest.mark.mac_only  # half of it skips on a GitHub runner (ASK-7719)
 def test_health_plist_uses_an_interpreter_that_actually_has_playwright():
     """The trap this pins, measured 2026-08-30 on this Mac:
 

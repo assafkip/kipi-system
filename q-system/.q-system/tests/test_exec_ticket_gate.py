@@ -308,7 +308,15 @@ def test_unguarded_detects_a_filer_without_the_check(tmp_path, monkeypatch):
 
 # --- PR #1093 round 1 ------------------------------------------------------------
 
-@pytest.mark.parametrize("ident", ["ASK-5961", "ASK-6640"])
+def test_the_hand_door_admits_a_drained_spillover_as_the_script_door_does(tmp_path):
+    """A spillover is a finding, not an alert, though the alert path's marker is on it."""
+    d = fx("ASK-6640")
+    assert gate.is_machine_report(d["title"], d["description"])
+    assert not gate.is_alert_ticket(d["title"], d["description"])
+    assert run_hook(create_input(d), tmp_path).strip() == ""
+
+
+@pytest.mark.parametrize("ident", ["ASK-5961"])
 def test_the_hand_door_logs_a_drained_alert_as_the_script_door_does(ident, tmp_path):
     """The hook and ensure() answer the same for one alert. Until 2026-12-23 both
     filed it (PR #1093 round 1 made them agree); RULE-2026-12-23-ALERTLOG logs it."""

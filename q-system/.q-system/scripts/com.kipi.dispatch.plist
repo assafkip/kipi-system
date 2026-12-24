@@ -38,7 +38,7 @@
 		     ASK-4003) lifted the cap; the number 96 that stood in for "lifted" stopped
 		     production at 96/96 on 2026-12-20 once parallel lanes dispatched several
 		     issues per tick. What still bounds the loop: live concurrency
-		     (KIPI_DISPATCH_MAX), one run per repo, the WIP ceiling of 5 open own PRs,
+		     (KIPI_DISPATCH_MAX), one run per repo,
 		     the review-round cap per issue, the usage-pacer weekly stop and the
 		     API-key gate. Pinned by test-dispatch-no-daily-cap.sh. -->
 

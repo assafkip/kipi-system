@@ -3171,8 +3171,12 @@ def _gh_json(*args: str):
 
 
 SECOND_SEAT_CONTEXT = "kipi/codex-approved"
-# receipt-carry-approval.sh and review-risk-lib.sh risk_promote write these, word for word.
+# Each writer's text, word for word: receipt-carry-approval.sh writes `_CARRIED`,
+# pr-review-agent.sh post_reviewer_status writes `_CARRIED_TO`, review-risk-lib.sh risk_promote
+# writes `_SECOND_SEAT`. The second one was missing: PR 1524 was approved, took main in, and its
+# approval could not be imported (2026-12-23).
 _CARRIED = re.compile(r"\Acarried from ([0-9a-f]{7,40}) \(")
+_CARRIED_TO = re.compile(r"\Acarried ([0-9a-f]{7,40})->([0-9a-f]{7,40}), PR diff unchanged")
 _SECOND_SEAT = "risk: reviewer + second signal: "
 _COMMENT_URL = re.compile(r"#issuecomment-(\d+)$")
 _CARRY_DEPTH = 10
@@ -3205,7 +3209,8 @@ def _approval(repo: str, pr: str, sha: str, depth: int = 0) -> dict:
     verdict to import and could not close:
       linked comment     the status links the reviewer's comment
       public floor line  the same, and the comment is the counts-only line a public repo gets
-      carried approval   receipt-carry-approval.sh moved it from an earlier head of this PR
+      carried approval   receipt-carry-approval.sh or pr-review-agent.sh moved it from an earlier
+                         head of this PR; the approval on that head is what is imported
       second seat        a risk hold kept the reviewer's approval waiting for the second seat
     """
     statuses = _gh_json("api", f"repos/{repo}/commits/{sha}/statuses?per_page=100")
@@ -3219,14 +3224,22 @@ def _approval(repo: str, pr: str, sha: str, depth: int = 0) -> dict:
         raise ValueError(f"the newest {REVIEWER_CONTEXT} on {sha[:12]} is {newest.get('state')} "
                          f"({said}). Only an approve imports")
     carried = _CARRIED.match(said)
-    if carried and not newest.get("target_url"):
+    carried_to = _CARRIED_TO.match(said)
+    if (carried or carried_to) and not newest.get("target_url"):
+        if carried_to:
+            if not sha.startswith(carried_to.group(2)):
+                raise ValueError(f"the {REVIEWER_CONTEXT} status was carried to "
+                                 f"{carried_to.group(2)}, not to this head {sha[:12]}")
+            source = carried_to.group(1)
+        else:
+            source = carried.group(1)
         if depth >= _CARRY_DEPTH:
             raise ValueError(f"the approval on {sha[:12]} was carried more than {_CARRY_DEPTH} times")
-        found = _approval(repo, pr, carried.group(1), depth + 1)
+        found = _approval(repo, pr, source, depth + 1)
         if (found["status"].get("creator") or {}).get("login") != (newest.get("creator") or {}).get("login"):
             raise ValueError(f"the approval on {sha[:12]} was carried by someone other than the "
                              "reviewer that gave it")
-        return {**found, "form": "carried approval", "carried_from": carried.group(1)}
+        return {**found, "form": "carried approval", "carried_from": source}
     if said.startswith(_SECOND_SEAT) and not newest.get("target_url"):
         held = next((st for st in ours[1:] if st.get("state") == "pending" and st.get("target_url")
                      and str(st.get("description")).startswith("risk hold")), None)

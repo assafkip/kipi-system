@@ -112,7 +112,7 @@
     "exempt": [
       {"id": "security", "match": "\\bunsanctioned\\b|\\bSECURITY\\b"},
       {"id": "data-loss", "match": "(?i:(?<!no )(?<!0 )(?:data loss|lost data)|a queued alert failed \\d+ retries)"},
-      {"id": "main-red", "match": "(?i:\\bmain is red\\b|\\bred on (?:origin/)?main:|^nightly red: \\S+ main full suite|^nightly \\S+ run is red)", "key": "^fleet-health/gates-red/"}
+      {"id": "main-red", "match": "(?i:\\bmain is red\\b|\\bred on (?:origin/)?main:|^nightly red: \\S+ main full suite|^nightly \\S+ run is red|^review-outcome-loop: scheduled workflow .+ on main has been red )", "key": "^fleet-health/gates-red/"}
     ],
     "standing": [
       {"key": "^fleet-health/", "days": 3},
@@ -228,6 +228,19 @@
       "note": "Promotion hands it to the worker. The 14-day reversible close for medium and major (audit R6b) is owned by ASK-4196's close job."
     },
     {
+      "id": "agent-finding",
+      "admission": "work",
+      "what": "A defect an agent found during a ticket and wrote on purpose, sent through slack-notify.sh and signed 'Found by ASK-n'.",
+      "signature": "\\bFound by ASK-\\d+\\b",
+      "create_paths": ["q-system/.q-system/scripts/alert-to-linear.py"],
+      "via": "q-system/.q-system/scripts/slack-notify.sh",
+      "gate": "static",
+      "consumer": "q-system/.q-system/scripts/linear-alert-triage.py",
+      "action": "promotes the finding to linear-worker.sh, which fixes it in code",
+      "exit": {"kind": "triage", "by": "q-system/.q-system/scripts/linear-alert-triage.py"},
+      "board_state": "needs-triage-alert"
+    },
+    {
       "id": "alert-to-linear",
       "admission": "report",
       "what": "Every alert sent through slack-notify.sh, all families (launchd watchdog, reviewer, lifeguard, degraded sources, tripwire and the rest).",
@@ -266,7 +279,22 @@
       "note": "The hook refuses a create with no project (RULE-2026-11-08-PROJECT). ASK-4196's close job is the age exit once built."
     },
     {
+      "id": "chief-learned-lesson",
+      "admission": "work",
+      "what": "bots/learned/skills/tickets.py: one lesson he approved, as a build order in the repo it changes.",
+      "signature": "^Lesson: .*\\[learned-lesson:[0-9a-f]{8}\\]$",
+      "create_paths": ["chief:chief/linear.py"],
+      "via": "chief:bots/learned/skills/tickets.py",
+      "gate": "runtime",
+      "consumer": "q-system/.q-system/scripts/linear-worker.sh",
+      "action": "builds the change the lesson names and merges the PR",
+      "exit": {"kind": "worked", "by": "q-system/.q-system/scripts/linear-worker.sh"},
+      "judge_from": "## Definition of Ready",
+      "note": "ASK-7217: with no row, a lesson was judged as a ping-gate alert and three were refused every noon for the words 'recovered' and 'waiting on him' in their own text."
+    },
+    {
       "id": "chief-ping-gate",
+      "default_for_path": true,
       "admission": "report",
       "what": "chief/ping_gate.py route_sana: a refused bot post, status post or 3-day streak.",
       "signature": "Routed by chief/ping_gate\\.py|^ping-gate:",
