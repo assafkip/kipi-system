@@ -204,7 +204,7 @@ QUIET_S = 12 * 3600
 KEEP_DAYS = 30
 KEEP_S = KEEP_DAYS * 86400
 LIST_LIMIT = 200
-PER_PR_MAPS = ("closed", "strikes", "reviews", "outside", "updates", "held")
+PER_PR_MAPS = ("closed", "strikes", "reviews", "outside", "updates", "held", "restacks")
 # EXIT 9 IS THE MACHINE, NOT THE PR. pr-review-agent.sh exits 9 when no review ran
 # for a reason of the machine (disk floor, GitHub unreachable, the runner out of
 # usage) and says "the next run reviews it". Read as a crash, it was not asked
@@ -1346,6 +1346,10 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
             return {"action": "rework", "ticket": ticket, "reason": why}
         return {"action": "close-requeue", "ticket": ticket, "reason": f"{why}; {ticket['id']} is open, on another branch"}
     tail = f"{ticket['id']} is {ticket['state_name'] or ticket['state_type']}" if ticket else "no ticket named in the branch or title"
+    if aw.approved_at(rec, pr["head"]):
+        # Closed all the same: no worker picks a Completed ticket, so a real conflict would
+        # keep the PR open for nobody. The close must not hide that the work is missing.
+        tail += f"; this work was approved at {pr['head'][:8]} and not on {pr['base']}"
     return {"action": "close-comment", "ticket": ticket, "reason": f"{why}; {tail}"}
 
 
