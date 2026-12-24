@@ -257,27 +257,15 @@ stale_readvance() {  # -> 0 when the pass just run said stale=1 and the checkout
   return 0
 }
 # --- STALE READVANCE:END ---
-# --- THE REPOS TAKE TURNS (ASK-7470) ------------------------------------------
-# kipi-dispatch.sh asks the repos in order, starting after the one its cursor file
-# names, but it moves the cursor only when it enters a FREE repo. Once every repo has
-# a live run, each pass asked the same first repo again: on 2026-12-23, 3:58 to
-# 4:20 PM PT, 4 tickets started and all 4 were in one repo, while two others had
-# ready tickets. So after every pass this wrapper names the repo that had the turn.
-# It writes only between passes, when the pass has let go of the turn lock. It is the
-# same file, so the order also holds from one tick to the next. The default path is
-# the dispatcher's own; it follows LOG so that a test never writes the live one.
-# A file that is missing, or names no repo, means the first repo goes first. A failed
-# write costs the order, never a start.
-TURN_FILE="${KIPI_DISPATCH_CURSOR:-$(dirname "$LOG")/dispatch-cursor}"
-turn_taken() {
+# One line per turn (ASK-7470). kipi-dispatch.sh moves the turn itself, under its lock;
+# this only says which repo had it, so an uneven order shows in the log.
+turn_log() {
   local v repo disp
   v="$(cat "$PASS_FILE" 2>/dev/null)"
   repo="$(printf '%s' "$v" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
   [ -n "$repo" ] || return 0
   disp="$(printf '%s' "$v" | sed -n 's/.*dispatched=\(ASK-[0-9]*\).*/\1/p')"
-  say "turn: $repo started ${disp:-nothing}; the next repo is asked first"
-  { printf '%s' "$repo" > "$TURN_FILE.tmp.$$" && mv -f "$TURN_FILE.tmp.$$" "$TURN_FILE"; } 2>/dev/null \
-    || say "turn: could not write $TURN_FILE; the next pass starts from the old place"
+  say "turn: $repo started ${disp:-nothing}"
 }
 pass=0; rc=0; started=0; started_pids=""
 # Repos the rotation entered this tick and found nothing to start in. The capacity
@@ -304,7 +292,7 @@ while :; do
   [ "$rc" = "0" ] || break
   verdict="$(cat "$PASS_FILE" 2>/dev/null)"
   if stale_readvance; then pass=$((pass - 1)); continue; fi
-  turn_taken
+  turn_log
   entered="$(printf '%s' "$verdict" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
   repos="$(printf '%s' "$verdict" | sed -n 's/.*repos=\([0-9]*\).*/\1/p')"
   case "$verdict" in
@@ -367,7 +355,7 @@ run_capacity_pass() {  # run_capacity_pass <skip repos> <skip issues> [dispatch 
       KIPI_DISPATCH_LANE_SKIP_ISSUES="$skip_issues" KIPI_DISPATCH_STALE_RETRY="$(stale_retry_left)" \
     bash "$PINNED/kipi-dispatch.sh" "$@"
   local pass_rc=$?
-  turn_taken
+  turn_log
   return "$pass_rc"
 }
 capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started_pids

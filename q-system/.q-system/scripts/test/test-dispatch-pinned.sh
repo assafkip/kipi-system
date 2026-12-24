@@ -457,7 +457,7 @@ eval "$(sed -n '/^while IFS=.*read -r PNAME PPATH/,/^PICKEOF$/p' "$TURN_REAL")"
 [ -n "$TARGET_NAME" ] || { [ -n "$SHARED_PATH" ] && { TARGET_NAME="$SHARED_NAME"; SHARED_LANE=1; }; }
 v() { printf 'entered=%s repos=%s dispatched=%s pid=\n' "$TARGET_NAME" "$(grep -c . "$D/repos")" "$1" > "$KIPI_DISPATCH_PASS_FILE"; }
 [ -n "$TARGET_NAME" ] || { v ""; exit 0; }
-eval "$(grep -E '\|\| cursor_set "\$TARGET_NAME"$' "$TURN_REAL")"
+eval "$(grep -E '^\[ "\$SLOT_TAKEN" .*cursor_set "\$TARGET_NAME"' "$TURN_REAL")"
 echo "$TARGET_NAME" >> "$D/asked"
 n="$(cat "$D/q/$TARGET_NAME")"
 [ "$n" -gt 0 ] || { v ""; exit 0; }
@@ -482,7 +482,7 @@ turn_set() {  # turn_set <root> <lanes> <repo:ready:busy|free|ends>...
   done
 }
 turn_tick() {  # turn_tick <root> <wrapper>; T10 switched the capacity passes off, this needs them
-  KIPI_DISPATCH_LANE_PASSES=64 TURN_DIR="$1/t" TURN_REAL="$ROOT/kipi-dispatch.sh" KIPI_DISPATCH_CURSOR="$1/t/${TURN_CURSOR:-cursor}" \
+  KIPI_DISPATCH_LANE_PASSES=64 TURN_DIR="$1/t" TURN_REAL="${TURN_FROM:-$ROOT/kipi-dispatch.sh}" KIPI_DISPATCH_CURSOR="$1/t/${TURN_CURSOR:-cursor}" \
     run_wrapper "$1" "$2" >/dev/null
 }
 seq_of() { tr '\n' ' ' < "$1/t/$2"; }
@@ -532,15 +532,21 @@ for st in missing garbage folder unwritable; do
     || bad "T12d turn state $st" "first and count: [$got] want [a 4]"
 done
 # One break per decision. Each must turn its case red, or that case proves nothing.
-python3 - "$WRAPPER" "$RF" <<'PY'
+python3 - "$WRAPPER" "$RF" "$ROOT/kipi-dispatch.sh" <<'PY'
 import sys
-src = open(sys.argv[1]).read()
+src, disp = open(sys.argv[1]).read(), open(sys.argv[3]).read()
+line = '[ "$SLOT_TAKEN" = "1" ] || cursor_set "$TARGET_NAME"\n'
+assert disp.count(line) == 1, "the dispatcher's cursor line moved; re-point T12-neg"
+# no-cursor is the line as it was before ASK-7470.
+for name, new in {
+    "no-cursor": line.replace('|| c', '|| [ "$SHARED_LANE" = "1" ] || [ "${CAPACITY_LANE:-0}" = "1" ] || c'),
+    "write-stops": line.replace('NAME"\n', 'NAME" || exit 0\n'),
+}.items():
+    open(f"{sys.argv[2]}/dispatch-{name}.sh", "w").write(disp.replace(line, new, 1))
 breaks = {
-    "no-cursor": ('mv -f "$TURN_FILE.tmp.$$" "$TURN_FILE"; }', 'true; }'),
     "no-wait": ('"$skip_repos${had_turn:+ $had_turn}"', '"$skip_repos"'),
     "no-round": ('      [ -n "$had_turn" ] || break\n', '      break\n'),
     "ask-again": ('  [ "$asked_before" = "0" ] || break\n', ''),
-    "write-stops": ('; the next pass starts from the old place"\n', '; stopping"; [ -d "$TURN_FILE" ] || [ -f "$TURN_FILE" ] || exit 0\n'),
 }
 for name, (a, b) in breaks.items():
     assert src.count(a) == 1, f"the line for the break {name} moved; re-point T12-neg"
@@ -550,11 +556,11 @@ turn_neg() {  # turn_neg <break> <case it must turn red> <what the fix gives> <w
   [ -n "$4" ] && [ "$4" != "$3" ] && ok "T12-neg $1: $2 goes red: $4" \
     || bad "T12-neg $1 behaves like the fix" "[$4]"
 }
-turn_neg no-cursor T12a "$WANT_ALT" "$(turns_alternate "$RF/turn-no-cursor.sh")"
+turn_neg no-cursor T12a "$WANT_ALT" "$(TURN_FROM="$RF/dispatch-no-cursor.sh"; turns_alternate "$WRAPPER")"
 turn_neg no-wait T12c "$WANT_ENDS" "$(turns_ends "$RF/turn-no-wait.sh")"
 turn_neg no-round T12a "$WANT_ALT" "$(turns_alternate "$RF/turn-no-round.sh")"
 turn_neg ask-again T12b "$WANT_EMPTY" "$(turns_empty "$RF/turn-ask-again.sh")"
-turn_neg write-stops "T12d unwritable" "a 4" "$(turns_state "$RF/turn-write-stops.sh" unwritable)"
+turn_neg write-stops "T12d unwritable" "a 4" "$(TURN_FROM="$RF/dispatch-write-stops.sh"; turns_state "$WRAPPER" unwritable)"
 
 [ "$fails" -eq 0 ] && { echo "PASS: dispatch-pinned"; exit 0; }
 echo "FAIL: $fails check(s)"; exit 1

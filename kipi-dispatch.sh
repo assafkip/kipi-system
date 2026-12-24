@@ -1954,9 +1954,9 @@ fi
 # and had nothing ready must still hand the next turn on, or an idle home repo
 # pins the rotation and the fleet starves exactly as it does today.
 # The urgent slot is extra to the rotation, so it hands no turn on (ASK-3996).
-# A parallel lane does not take a rotation turn: that repo was already busy.
-# A capacity pass takes no rotation turn either: the rotation already ran this tick.
-[ "$SLOT_TAKEN" = "1" ] || [ "$SHARED_LANE" = "1" ] || [ "${CAPACITY_LANE:-0}" = "1" ] || cursor_set "$TARGET_NAME"
+# A parallel lane and a capacity pass take a turn too (ASK-7470): when they did not, one
+# busy repo was asked on every pass and got all 4 starts, 2026-12-23 3:58 to 4:20 PM PT.
+[ "$SLOT_TAKEN" = "1" ] || cursor_set "$TARGET_NAME"
 PASS_ENTERED="$TARGET_NAME"
 PASS_REPOS="$(printf '%s\n' "$PICKS" | grep -c .)"
 
