@@ -1,5 +1,10 @@
 {
  "path": "q-system/.q-system/tests/test_fleet_api_credit.py",
  "runner": "pytest",
- "always": "no complete file trace of it exists"
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/scripts/fleet_api_key.py",
+  "q-system/.q-system/scripts/fleet_api_spend.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

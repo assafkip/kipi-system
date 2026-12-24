@@ -1,4 +1,4 @@
-name: Test reads
+name: Covers trace
 
 # The proof that every `covers` is true (ASK-7719). `covers` takes a test off the set that
 # runs on every change, so a wrong one is a test that stops running where it matters. Once a
@@ -10,8 +10,8 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - ".github/workflows/test-reads.yml"
-      - "q-system/.q-system/scripts/test-reads.py"
+      - ".github/workflows/covers-trace.yml"
+      - "q-system/.q-system/scripts/covers-trace.py"
 
 permissions:
   contents: read
@@ -41,7 +41,7 @@ jobs:
           printf '#!/bin/sh\nLD_LIBRARY_PATH=%s exec %s "$@"\n' "$PWD/usr/lib/x86_64-linux-gnu" "$PWD/usr/bin/strace" > strace.sh
           chmod +x strace.sh && ./strace.sh -V | head -1
           echo "STRACE=$PWD/strace.sh" >> "$GITHUB_ENV"
-      - run: python3 q-system/.q-system/scripts/test-reads.py trace ${{ matrix.shard }} 6 "$RUNNER_TEMP/reads-${{ matrix.shard }}.json" --all
+      - run: python3 q-system/.q-system/scripts/covers-trace.py trace ${{ matrix.shard }} 6 "$RUNNER_TEMP/reads-${{ matrix.shard }}.json" --all
         env:
           CI: true
           DC_REQUIRE_REAL_PRODUCERS: "1"
@@ -66,7 +66,7 @@ jobs:
           path: ${{ runner.temp }}/reads
           merge-multiple: true
       - name: Every covers names what its test opens
-        run: python3 q-system/.q-system/scripts/test-reads.py check "$RUNNER_TEMP"/reads/*.json
+        run: python3 q-system/.q-system/scripts/covers-trace.py check "$RUNNER_TEMP"/reads/*.json
 
   report-red:   # files a red as one issue, and closes it on the next green
     needs: gates
@@ -91,5 +91,5 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          python3 q-system/.q-system/scripts/gates-red-filer.py --repo-root . --workflow test-reads.yml \
+          python3 q-system/.q-system/scripts/gates-red-filer.py --repo-root . --workflow covers-trace.yml \
             --repo "$GH_REPO" --run-id "$RUN_ID" --run-url "$RUN_URL"

@@ -1,10 +1,12 @@
-"""test-reads.py turns a file trace into a test's `covers`, and says when one is not true (ASK-7719)."""
+"""covers-trace.py turns a file trace into a test's `covers`, and says when one is not true (ASK-7719)."""
 import importlib.util
+import subprocess
+import time
 from collections import Counter
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "test-reads.py"
-_spec = importlib.util.spec_from_file_location("test_reads_cli", SCRIPT)
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "covers-trace.py"
+_spec = importlib.util.spec_from_file_location("covers_trace_cli", SCRIPT)
 reads = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(reads)
 
@@ -22,15 +24,20 @@ def test_covers_are_the_files_opened_and_a_folder_read_whole():
 
 
 def test_a_trace_that_proves_nothing_keeps_the_test_on_every_change(monkeypatch):
-    monkeypatch.setattr(reads, "MAX_FILES", 2)
+    monkeypatch.setattr(reads, "MAX_GLOBS", 1)
     for row, word in ((None, "no complete"), (_row("a/one.py", rc=1), "no complete"),
                       (_row("a/one.py", to=True), "no complete"),
                       (_row("a/one.py", ".git/objects/pack/p.pack"), "through git"),
                       (_row("a/one.py", ".git/index"), "through git"),
                       (_row("not/tracked"), "no file"),
-                      (_row("a/one.py", "a/two.py", "top.sh"), "more than 2")):
+                      (_row("a/one.py", "a/two.py", "top.sh"), "more than 1")):
         globs, why = reads.verdict(row, FILES, KINDS)
         assert globs is None and word in why, (row, why)
+
+
+def test_a_git_read_that_decides_nothing_says_so_by_hand():
+    row = _row("a/one.py", ".git/index")
+    assert reads.verdict(row, FILES, KINDS, "the script under test asks git where it is")[0] == ["a/one.py"]
 
 
 class _Picker:
@@ -54,9 +61,29 @@ def test_covers_that_miss_an_opened_file_are_red_by_name(monkeypatch, capsys):
     assert reads.check(rows) == 0
     monkeypatch.setattr(reads, "MAX_LEFT", 0)
     assert reads.check(rows) == 1
+    # A git read nobody gave a reason for.
+    monkeypatch.setattr(reads, "scanning", lambda cs: {"t.py": ["a/one.py"]})
+    assert reads.check({"t.py": _row("a/one.py", ".git/index")}) == 1
+    assert "through git" in capsys.readouterr().out
     # A missing trace is not a pass.
     assert reads.check({}) == 1
     assert "NOT PROVEN" in capsys.readouterr().out
+
+
+def test_the_trace_ends_when_the_test_does(tmp_path):
+    """A strace that waits, as the real one does, for the process the test left behind."""
+    fake = tmp_path / "strace"
+    fake.write_text('#!/bin/bash\nwhile [ "$1" != sh ]; do shift; done\n'
+                    'trap "echo flushed > ' + str(tmp_path / "raw") + '; exit 0" TERM\n"$@"\nsleep 60 & wait\n')
+    fake.chmod(0o755)
+    rc = tmp_path / "rc"
+    rc.write_text("")
+    start = time.monotonic()
+    got = subprocess.run(["bash", "-c", reads.UNTIL_THE_TEST_ENDS, "trace", str(fake), str(tmp_path / "raw"),
+                          str(rc), "bash", "-c", "exit 7"], timeout=50)
+    assert got.returncode == 7, "the test's own result, not strace's"
+    assert time.monotonic() - start < 40
+    assert (tmp_path / "raw").read_text() == "flushed\n"
 
 
 def test_the_raw_trace_is_read_as_strace_writes_it(tmp_path, monkeypatch):

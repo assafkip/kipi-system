@@ -1,5 +1,5 @@
 {
  "path": "test-kipi-update-dataloss-guards.sh",
  "runner": "bash",
- "always": "opens more than 60 files of this repo"
+ "always": "opens files of this repo that take more than 120 globs to name"
 }
