@@ -148,7 +148,7 @@ def test_only_lessons_streak_writes_the_streak_file():
     assert 'lessons_streak.py' in src
     for bad in ('> "$STREAK_FILE"', '>> "$STREAK_FILE"', '>> "$ESCALATIONS"', '> "$ESCALATIONS"', "streak_write"):
         assert bad not in src, bad
-    writers = subprocess.run(["grep", "-rl", "lessons-propagation-streak", str(SCRIPTS)], capture_output=True, text=True).stdout.split()
+    writers = subprocess.run(["grep", "-rIl", "lessons-propagation-streak", str(SCRIPTS)], capture_output=True, text=True).stdout.split()
     # fleet-sync-retry.py ends the streak when every project has the version, by calling lessons_streak.py.
     assert sorted(Path(w).name for w in writers) == ["fleet-sync-retry.py", "lessons-daily.sh", "lessons_streak.py"], writers
     retry = (SCRIPTS / "fleet-sync-retry.py").read_text(encoding="utf-8")
