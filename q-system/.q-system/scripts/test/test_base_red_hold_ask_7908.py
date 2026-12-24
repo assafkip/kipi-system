@@ -125,12 +125,16 @@ python3 "$REAL_LEDGER" "$KIPI_STATE_DIR/linear-worker-attempts.json" bump-attemp
         git(self.repo, "fetch", "-q", "origin")
 
     def run(self, issue: str, test: str = "test_red", edit: str = "other",
-            extra_refusal: str = "", failed: list | None = None) -> subprocess.CompletedProcess:
-        names = failed or [test]
-        refusal = "\n".join(f"FAILED tests/{name}.py::{name}" for name in names)
-        refusal += "\n🥊 pytest: Tests red. (1.17 seconds)"
-        if extra_refusal:
-            refusal += "\n" + extra_refusal
+            extra_refusal: str = "", failed: list | None = None,
+            refusal_text: str | None = None) -> subprocess.CompletedProcess:
+        if refusal_text is None:
+            names = failed or [test]
+            refusal = "\n".join(f"FAILED tests/{name}.py::{name}" for name in names)
+            refusal += "\n🥊 pytest: Tests red. (1.17 seconds)"
+            if extra_refusal:
+                refusal += "\n" + extra_refusal
+        else:
+            refusal = refusal_text
         refusal_file = self.tmp / f"refusal-{issue}.txt"
         refusal_file.write_text(refusal)
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -198,6 +202,15 @@ def test_red_on_clean_main_is_held_and_refunded(rig: Rig) -> None:
     assert json.loads(step.stdout)["decision"] == "hold"
 
 
+def test_refusal_message_names_the_full_refused_ref(rig: Rig) -> None:
+    issue = "ASK-T8150"
+    p = rig.run(issue)
+    assert "Reason [base-red]" in p.stdout, p.stdout
+    ref = git(rig.repo, "for-each-ref", "--format=%(refname)", f"refs/kipi/refused/{issue}/")
+    assert ref, p.stdout
+    assert f"its build is kept at {ref}" in p.stdout, p.stdout
+
+
 def test_green_on_clean_main_keeps_the_charge(rig: Rig) -> None:
     issue = "ASK-T8142"
     p = rig.run(issue, test="test_green")
@@ -236,6 +249,20 @@ def test_padded_suite_labels_and_selected_counts_are_read() -> None:
         groups = mod.parse_refusal(text)
         assert groups and groups[0]["failed"] == ["tests/test_red.py::test_red"], (suite_line, groups)
         assert groups[0]["suite"] == "tests", groups
+
+
+def test_mac_only_suite_label_is_held_and_refunded(rig: Rig) -> None:
+    rig.move_main({"q-system/.q-system/tests/test_mac_base_red.py": RED})
+    issue = "ASK-T8149"
+    text = ("  pytest:q-system/.q-system/tests (mac_only only) FAILED\n"
+            "      FAILED test_mac_base_red.py::test_red - assert False\n"
+            "🥊 verify: refused (1.00 seconds)\n"
+            "verify.sh FAILED (1/1): pytest:q-system/.q-system/tests (mac_only only)\n")
+    p = rig.run(issue, refusal_text=text)
+    assert p.returncode == 7, p.stdout + p.stderr
+    assert "Reason [base-red]" in p.stdout, p.stdout
+    assert count(rig.attempts, issue) == 0
+    assert rig.held(issue)
 
 
 def test_file_valued_suite_replays_from_repo_root(rig: Rig, monkeypatch) -> None:

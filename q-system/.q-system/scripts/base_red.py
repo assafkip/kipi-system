@@ -52,7 +52,7 @@ NEW, KNOWN, NOT_BASE_RED = 10, 0, 1
 FAILED = re.compile(r"^\s*FAILED (\S+\.py)((?:::.*?)?)(?: - .*)?$")
 # verify.sh's say() pads a short name to 28 columns. A suite may be one file, which
 # verify.sh runs from the repo root, and its name ends in .py.
-SUITE = re.compile(r"^  pytest:(\S+)(?: \(\d+ selected\))? +(ok|FAILED)\b")
+SUITE = re.compile(r"^  pytest:(\S+)(?: \([^)]*\))? +(ok|FAILED)\b")
 LISTED = re.compile(r"^ {8}(\S*test_\S+\.py|\S+_test\.py)$")
 CHECK = re.compile(r"^🥊 ([A-Za-z0-9_.-]{1,40})[: (]")
 
@@ -260,9 +260,10 @@ def refusal(issue: str, repo: str, text: str, now: float | None = None) -> tuple
             d["tests"][k] = dict(v, red_since=(d["tests"].get(k) or v).get("red_since", now))
         d["held"][issue] = {"tests": sorted(rows), "at": now, "kept": kept}
     said = "; ".join(f"{Path(r['repo']).name} {os.path.normpath(os.path.join(r['suite'], r['failed'][0]))}" for r in rows.values())
+    kept_at = kept if kept.startswith("refs/") else kept[:12]
     return (NEW if new else KNOWN), (
         f"base-red: {said} fails on clean main, twice. {issue} is held with no attempt charged until it is green; "
-        f"its build is kept at {kept[:12] or 'none'}")
+        f"its build is kept at {kept_at or 'none'}")
 
 
 def still_red(key: str, now: float) -> bool | None:
