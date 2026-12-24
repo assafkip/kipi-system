@@ -545,10 +545,11 @@ PYFILES="$(git -C "$TARGET" ls-files -z '*.py' | tr '\0' '\n' | head -4000)"
 if [ -n "$ON_GITHUB" ]; then
   # A commit can only break the syntax of a file it changes, and the whole tree cost 25 s
   # of each commit at load 45. sed, not grep: no match is not an error (ASK-1900).
-  PYFILES="$(sed -n '/\.py$/p' <<<"$STAGED")"
+  # ANY_STAGED: a symlink turned into a file is a type change, which STAGED leaves out.
+  PYFILES="$(sed -n '/\.py$/p' <<<"$ANY_STAGED")"
   # The snapshot is one commit on top of HEAD, so `show` is what this commit adds.
   run_check "conflict markers" bash -c '
-    git -C "$1" show --format= -U0 HEAD | sed -nE "/^\+(<<<<<<<|>>>>>>>) /p" > "$2"
+    git -C "$1" show --no-color --no-ext-diff --text --format= -U0 HEAD | sed -nE "/^\+(<<<<<<<|>>>>>>>) /p" > "$2"
     cat "$2"; [ ! -s "$2" ]' _ "$TARGET" "$TMP/markers"
 fi
 if [ -n "$PYFILES" ]; then
@@ -617,7 +618,7 @@ fi
 
 # --- shell: syntax, every tracked .sh ------------------------------------
 SHFILES="$(git -C "$TARGET" ls-files -z '*.sh' | tr '\0' '\n' | head -2000)"
-if [ -n "$ON_GITHUB" ]; then SHFILES="$(sed -n '/\.sh$/p' <<<"$STAGED")"; fi
+if [ -n "$ON_GITHUB" ]; then SHFILES="$(sed -n '/\.sh$/p' <<<"$ANY_STAGED")"; fi
 if [ -n "$SHFILES" ]; then
   run_check "shell syntax" bash -c '
     cd "$1" || exit 1
@@ -648,7 +649,7 @@ fi
 JSONFILES="$(git -C "$TARGET" ls-files -z '*.json' \
   ':!:dist/**' ':!:**/dist/**' ':!:node_modules/**' ':!:**/node_modules/**' | tr '\0' '\n' | head -3000)"
 if [ -n "$ON_GITHUB" ]; then
-  JSONFILES="$(sed -nE '/(^|\/)(dist|node_modules)\//d; /\.json$/p' <<<"$STAGED")"
+  JSONFILES="$(sed -nE '/(^|\/)(dist|node_modules)\//d; /\.json$/p' <<<"$ANY_STAGED")"
 fi
 if [ -n "$JSONFILES" ]; then
   # One interpreter for all of them, same reason as python syntax (ASK-1795).
@@ -883,7 +884,7 @@ if [ -f "$MANIFEST" ]; then
       # ones it selects, and only them.
       _here=""
       if github_runs "$suite"; then
-        _here="$(git -C "$TARGET" grep -lF "pytest.mark.$GH_MARK" -- "$suite/" || true)"
+        _here="$(git -C "$TARGET" grep -lF "pytest.mark.$GH_MARK" -- "$suite/*test_*.py" "$suite/*_test.py" || true)"
         if [ -z "$_here" ]; then
           say "pytest:$suite" "on GitHub (required check: $GH_CHECK)"
           continue

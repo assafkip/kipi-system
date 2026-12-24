@@ -6,7 +6,6 @@ that is always red: a commit that goes through did not run it, a commit that is 
 with its name in the output did.
 
 2026-12-23: a one-line PR waited 8 minutes at the commit, 5.5 at the push and 25 on GitHub.
-Holds the lesson a-change-is-tested-once-where-the-merge-is-decided.
 """
 from __future__ import annotations
 
@@ -16,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -62,6 +62,7 @@ def repo(tmp_path):
     (d / ".verify-suites").write_text("suite\n")
     (d / ".tests-on-github").write_text("verify * mac_only\nvalidate capability-gate\n")
     (d / "suite/mod.py").write_text("VALUE = 1\n")
+    (d / "link.py").symlink_to("suite/mod.py")
     (d / "suite/test_red.py").write_text("import mod\n\n\ndef test_always_red():\n    assert not mod.VALUE\n")
     subprocess.run(["git", "init", "-q", "-b", "main", str(d)], check=True)
     _git(d, "config", "user.email", "t@t.invalid")
@@ -77,6 +78,8 @@ def repo(tmp_path):
 
 def _stage(d: Path, rel="suite/mod.py", text="VALUE = 2\n"):
     (d / rel).parent.mkdir(parents=True, exist_ok=True)
+    if (d / rel).is_symlink():
+        (d / rel).unlink()
     (d / rel).write_text(text)
     _git(d, "add", "-f", rel)
 
@@ -96,6 +99,12 @@ def test_a_pr_branch_leaves_its_tests_to_github(repo):
     rc, out = _verify(repo)
     assert rc == 0, out
     assert "on GitHub (required check: verify)" in out, out
+
+
+def test_the_shipped_script_reads_the_real_shape(repo):
+    r = subprocess.run([sys.executable, str(ROOT / QS / "scripts/tests_on_github.py"), "--repo", str(repo)],
+                       env=_env(repo), capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout == "*\tverify\tmac_only\ncapability-gate\tvalidate\t-\n", r.stderr
 
 
 def test_a_pr_branch_does_not_wait_for_the_machine_lock(repo):
@@ -159,6 +168,7 @@ def test_a_suite_that_is_not_declared_runs_here(repo):
     ("suite/mod.py", "def broken(:\n", "python syntax"),
     ("run.sh", "if true; then\n", "shell syntax"),
     ("conf.json", "{\n", "json parse"),
+    ("link.py", "def broken(:\n", "python syntax"),  # was a symlink: a type change
     ("notes.md", "<" * 7 + " HEAD\nmine\n", "conflict markers"),
 ])
 def test_a_broken_file_is_refused_on_a_pr_branch(repo, rel, text, says):
@@ -260,6 +270,12 @@ def test_each_declared_check_runs_what_it_is_declared_for():
             if line.strip() and not line.startswith("#")]
     runs = {"*": 'verify.sh --changed --base "$base"', "capability-gate": 'capability-gate.py --repo-root . --diff-base "$base"'}
     assert {r[1] for r in rows} == set(runs)
+    marks = {mark for _, _, *rest in rows for mark in rest}
+    assert marks == {"mac_only"}, "without the marker the Mac-only tests run nowhere"
+    # verify.sh finds the marked files by this exact text, so a renamed import hides them.
+    hidden = subprocess.run(["git", "-C", str(ROOT), "grep", "-nE", r"(^|[^.a-z])mark\.mac_only", "--", "*.py"],
+                            capture_output=True, text=True).stdout
+    assert not hidden, hidden
     for check, what, *_ in rows:
         flow = (ROOT / f".github/workflows/{check}.yml").read_text()
         trigger = flow.split("\njobs:", 1)[0]
