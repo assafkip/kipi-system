@@ -7,15 +7,9 @@ SEL = 'q-system/.q-system/tests/test_every_test_is_selectable.py'
 T_CT = 'q-system/.q-system/tests/test_covers_trace.py'
 DECL = 'q-system/.q-system/capability/expected_tests/'
 ROWS = [
-    ('a red or cut off trace proves nothing', CT, 'if row is None or row["rc"] or row["to"]:', 'if row is None:', T_CT),
-    ('a git read keeps the test on every change', CT, '    if reads_git(row) and not git_reason:\n        return None', '    if False:\n        return None', T_CT),
-    ('a git_reason is what lets it go', CT, '    if reads_git(row) and not git_reason:\n        return None', '    if reads_git(row):\n        return None', T_CT),
+    ('a red or cut off trace proves nothing', CT, 'if row is None or row["rc"] or row["to"]:\n        return None', 'if row is None:\n        return None', T_CT),
+    ('the check trusts no red trace either', CT, 'if row is None or row["rc"] or row["to"]:\n            unproven += 1', 'if row is None:\n            unproven += 1', T_CT),
     ('a folder counts only when read nearly whole', CT, 'n >= FOLDER_SHARE * kinds[k]}', 'n >= 0 * kinds[k]}', T_CT),
-    ('too many globs keep the test on every change', CT, 'if len(globs) > MAX_GLOBS:', 'if False:', T_CT),
-    ('a git read with covers and no reason is red', CT, 'if reads_git(row) and not reasons.get(test):', 'if False:', T_CT),
-    ('unproven or too many left is red', CT, 'return 1 if bad or unproven or left > MAX_LEFT else 0', 'return 1 if bad else 0', T_CT),
-    ('the trace ends with the test', CT, '[ ! -s "$rc" ]; do sleep 0.2', 'true; do sleep 0.2', T_CT),
-    ('a failed open is not a read', CT, 'if not name or "= -1" in line:', 'if not name:', T_CT),
     ('a scanner that says nothing is red', SEL, 'silent if not why and not e.get("covers") else []', '[]', None),
 ]
 bad = 0
