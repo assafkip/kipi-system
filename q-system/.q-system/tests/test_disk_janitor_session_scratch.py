@@ -31,6 +31,8 @@ import tempfile
 import textwrap
 import time
 import unittest
+
+import pytest
 from types import SimpleNamespace
 from unittest import mock
 
@@ -784,11 +786,13 @@ class SharedTemp(unittest.TestCase):
         self.assertIn("skip-unreadable", log_text(self.e.home))
         self.assertIn("is locked against deletion", log_text(self.e.home))
 
+    @pytest.mark.mac_only  # skips on a GitHub runner, so the commit runs it (ASK-7719)
     @unittest.skipUnless(hasattr(os, "chflags") and getattr(stat, "UF_IMMUTABLE", 0),
                          "file flags are not available")
     def test_an_unlocked_top_with_a_locked_file_keeps_both_files(self):
         self.check_locked_entry("file")
 
+    @pytest.mark.mac_only  # skips on a GitHub runner, so the commit runs it (ASK-7719)
     @unittest.skipUnless(hasattr(os, "chflags") and getattr(stat, "UF_IMMUTABLE", 0),
                          "file flags are not available")
     def test_an_unlocked_top_with_a_locked_subfolder_keeps_both_files(self):
@@ -1810,6 +1814,7 @@ class ProofRuns(unittest.TestCase):
         with open(final, "rb") as fh:
             self.assertEqual(fh.read(), before)
 
+    @pytest.mark.mac_only  # skips on a GitHub runner, so the commit runs it (ASK-7719)
     @unittest.skipUnless(hasattr(os, "chflags") and getattr(stat, "UF_IMMUTABLE", 0),
                          "file flags are not available")
     def test_locked_entries_are_kept_without_a_tar(self):
