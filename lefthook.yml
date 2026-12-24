@@ -81,7 +81,7 @@ pre-commit:
     # 2026-09-04). Scoped to THIS repo: a hook that walked every checkout under
     # ~/projects would fail your commit because of somebody else's branch, and a
     # gate that fails for reasons you did not cause is a gate that gets switched
-    # off. The fleet-wide sweep lives in the test suite instead.
+    # off. The fleet-wide sweep is fleet-health-daily.py's reddit-source detector.
     reddit-arctic-only:
       run: python3 q-system/.q-system/scripts/reddit-transport-audit.py "$(git rev-parse --show-toplevel)"
       fail_text: "A non-Arctic Reddit read. The transport is plugins/kipi-core/reddit_arctic -- import it rather than building a URL."

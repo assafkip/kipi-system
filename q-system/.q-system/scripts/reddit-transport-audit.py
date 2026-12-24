@@ -10,9 +10,16 @@ A rule that lives only in a docstring is a rule until the next person writes a
 convenient `urlopen("https://www.reddit.com/r/x/new.json")`. So the rule is a
 script that walks the corpus and exits 1.
 
+Founder, 2026-12-24: "the only reddit that should be used anywehre in the fleet
+on automated work is the arctic shift one. Ensure that is the case across all
+code and instructions involving reddit". Until then this read .py files only and
+listed PullPush as an allowed host, so an MCP server entry, a shell curl and a
+page telling an agent to fall back to PullPush all came back clean.
+
 ## What it looks for
 
-A NON-ARCTIC REDDIT HOST inside a string literal in live code. Parsed with `ast`,
+A NON-ARCTIC REDDIT SOURCE in live Python, shell, JS/TS, MCP server config and
+instruction files. Python is parsed with `ast`,
 not grepped, for a reason that cost a test rewrite the same day this was written:
 the retired hosts are NAMED in the scar comments that explain why they are
 retired, and a line-level grep forbids the file from recording its own reason.
@@ -34,11 +41,26 @@ Comments and docstrings are exempt. String literals are not.
   *.json / .rss endpoints      throttled and 403'd from datacenter IPs
   trudax/reddit-scraper-lite   the retired Apify actor
   api.apify.com + reddit       any Apify run whose input names a subreddit
+  pullpush                     a different archive; the shared tool's fallback
+                               until 2026-12-24
+  a Reddit MCP server          `reddit-no-auth-mcp-server` and mcp__reddit__*
+
+## What it does not see
+
+  .claude/settings.json        Claude Code does not load MCP servers from it, so
+                               a leftover entry there starts nothing.
+  prose outside instruction    decision logs, research notes and case evidence
+  files                        record what was used. They tell no agent what to do.
+  a host built at run time     from parts, or passed in as an argument.
 
 Usage:
 
     python3 reddit-transport-audit.py [root ...]      # defaults to ~/projects
+    python3 reddit-transport-audit.py --fleet         # every repo's default branch
     python3 reddit-transport-audit.py --json
+
+`--fleet` reads what is COMMITTED on each repo's remote default branch, as last
+fetched, plus the user-level agent files. fleet-health-daily.py runs it daily.
 
 Exit 0 clean, exit 1 with one line per violation.
 """
@@ -53,7 +75,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ALLOWED_HOSTS = ("arctic-shift.photon-reddit.com", "api.pullpush.io")
+ALLOWED_HOSTS = ("arctic-shift.photon-reddit.com",)
 
 # WHAT DECIDES A DISPLAY LINK IS THE URL, NOT THE NAME. A DISPLAY_NAMES list
 # lived here and went dead when the endpoint test moved to URL shape: still
@@ -111,6 +133,10 @@ FORBIDDEN_SUBSTRINGS = (
     "reddit.com/api/",
     "trudax/reddit-scraper-lite",
     "trudax~reddit-scraper-lite",
+    "pullpush",
+    "reddit-no-auth-mcp-server",
+    "reddit-mcp-buddy",
+    "mcp__reddit__",
 )
 
 # Directories that are copies, caches, or history. A violation in one of these is
@@ -150,6 +176,48 @@ _HTTP_RECEIVERS = ("requests", "session", "http", "client", "httpx", "urllib",
                    "opener", "curl", "aiohttp")
 
 SUFFIXES = (".py",)
+CODE_SUFFIXES = (".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".jsx", ".ts",
+                 ".tsx")
+
+# INSTRUCTION FILES, by where an agent loads them from. Not every .md: a decision
+# log or a case file names PullPush because that is what happened, and flagging
+# history is the fastest way to get this check switched off.
+INSTRUCTION_NAMES = {
+    "claude.md", "agents.md", "skill.md", "setup.md", "runbook.md", "readme.md",
+    "preflight.md", "commands.md", "channels.md", "lead-sources.md",
+    "founder-profile.md", "agent-brief-constraints.md",
+}
+INSTRUCTION_DIRS = {"commands", "agents", "skills", "rules", "onboarding",
+                    "steps", "agent-pipeline", "prompts", "mcp-servers"}
+# A numbered case folder is the record of one investigation, code included: its
+# collector shows how the evidence was gathered and is not run again.
+_CASE_FOLDER = re.compile(r"^(?:case-)?\d{3}-")
+RECORD_DIRS = {"investigations", "cases", "case", "evidence", "corpus", "output",
+               "outputs", "memory", "canonical", "archive", "decisions", "vendor",
+               "lessons", ".review-tmp", "docs"}
+
+# What a non-Arctic Reddit source looks like in text. `(?<![-\w.])` keeps the
+# mirror's own host, arctic-shift.photon-reddit.com, from matching reddit.com.
+_ENDPOINT = (r"(?<![-\w.])(?:www\.)?reddit\.com/[^\s)\"'`<>|]*"
+             r"(?:\.json|\.rss|/search\b|/api/)")
+_HARD = (r"(?:old|oauth|np)\.reddit\.com|(?:trudax|apify)[/~]reddit-scraper(?:-lite)?"
+         r"|reddit-no-auth-mcp-server|reddit-mcp-buddy|mcp__reddit\b|mcp__reddit__")
+CODE_ROUTE = re.compile(r"pullpush\.io|%s|%s" % (_HARD, _ENDPOINT), re.I)
+TEXT_ROUTE = re.compile(
+    r"pullpush|%s|%s|\breddit(?:'s)?\s+(?:mcp|rss|json)\b"
+    r"|\breddit uses its own mcp\b" % (_HARD, _ENDPOINT), re.I)
+_SHELL_FETCH = re.compile(
+    r"(?:\bcurl\b|\bwget\b|\bfetch\s*\(|\baxios\b|\bhttps?\.get\s*\()"
+    r".*(?<![-\w.])(?:www\.)?reddit\.com", re.I)
+
+# AN INSTRUCTION THAT FORBIDS A ROUTE HAS TO NAME IT. Judged per clause, not per
+# line: "NOT an MCP ... (arctic-shift mirror, pullpush fallback)" is one line that
+# refuses one route and prescribes another, and a line-level test read it as a
+# refusal. A clause carrying a date is a record of what was done that day.
+_REFUSES = re.compile(
+    r"\b(?:never|not|don't|retired|refuse[sd]?|removed|dead|forbidden|blocked|"
+    r"banned|disabled|no longer|instead of|403s?)\b|\b20\d\d-\d\d-\d\d\b", re.I)
+_CLAUSE = re.compile(r"[.;:](?=\s|$)|[()|]")
 
 # THE EXCEPTIONS, each with its reason, in ONE place that is printed with every
 # report. A per-file allowlist rots the moment nobody can say why a row is on it,
@@ -171,6 +239,18 @@ EXCEPTIONS = {
         "this file. Its allow and deny lists have to name the hosts.",
     "plugins/kipi-core/reddit_arctic/transport.py":
         "the sanctioned transport. Its normalizer builds the display link.",
+    "plugins/kipi-core/hooks/reddit-route-guard.py":
+        "the guard that refuses these routes at tool-call time. It has to name "
+        "them.",
+    "automation/bash_sender_gate.py":
+        "a list of hosts a shell command may not send to. It refuses Reddit's "
+        "write API; it reads nothing.",
+    "gtm/scripts/reddit_worker/README.md":
+        "the WRITE path's own notes, same reason as reddit_driver.py.",
+    "gtm/scripts/reddit_worker/RUNBOOK.md":
+        "the WRITE path's runbook, same reason as reddit_driver.py.",
+    "gtm/scripts/linkedin_dm/RUNBOOK.md":
+        "its one Reddit step runs the WRITE path's runbook above.",
 }
 
 
@@ -244,8 +324,10 @@ def _is_test(path: Path) -> bool:
     are how the live paths are held.
     """
     name = path.name
-    return (name.startswith("test_") or name.endswith("_test.py")
-            or "tests" in path.parts or name.startswith("calibrate_"))
+    return (name.startswith(("test_", "test-")) or name.endswith("_test.py")
+            or ".test." in name or ".spec." in name
+            or "tests" in path.parts or "test" in path.parts
+            or "__tests__" in path.parts or name.startswith("calibrate_"))
 
 
 def _is_linked_worktree(root: Path) -> bool:
@@ -287,12 +369,19 @@ def _skip(path: Path, root=None) -> bool:
         rel = path.resolve().relative_to(Path(root).expanduser().resolve())
     except ValueError:
         return False
+    return _skip_parts(rel.parts)
+
+
+def _skip_parts(segments) -> bool:
+    """The skip decision on repo-relative path segments, so a file read out of a
+    git tree is judged by the same rule as one read off the disk."""
+    if any(_CASE_FOLDER.match(seg) for seg in segments):
+        return True
     # SEGMENTS, not substrings. `build` matched `reddit-build-radar`, a real
     # fleet project holding a live old.reddit.com fetch, so the audit walked
     # past it and printed 0. Measured in review: 28,051 .py files under
     # ~/projects were excluded by a substring that is not a directory, 232 of
     # them on `build` alone, including two source files in this repo.
-    segments = rel.parts
     for token in SKIP_DIR_PARTS:
         bare = token.strip("/")
         for seg in segments:
@@ -390,7 +479,118 @@ def violations_in(path: Path) -> list[dict]:
         source = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
-    return violations_in_source(source, str(path))
+    return scan_source(source, str(path))
+
+
+def _kind(path: Path) -> str:
+    """Which reader a file gets, or "" for a file this audit does not read."""
+    name, low = path.name, path.name.lower()
+    if low.endswith(SUFFIXES):
+        return "python"
+    if low.endswith((".mcp.json", ".mcp.json.template")) or low == "mcp.json" \
+            or (name == "config.toml" and ".codex" in path.parts):
+        return "mcp"
+    if low.endswith(CODE_SUFFIXES):
+        return "code"
+    if low.endswith((".md", ".txt")):
+        parts = {p.lower() for p in path.parts[:-1]}
+        if parts & RECORD_DIRS:
+            return ""
+        if low in INSTRUCTION_NAMES or parts & INSTRUCTION_DIRS or "prompt" in low:
+            return "text"
+    return ""
+
+
+def scan_source(source: str, label: str) -> list[dict]:
+    """Every reader behind one door, so the disk walk, the bare-repo reader and
+    the --fleet reader cannot disagree about what a file means."""
+    kind = _kind(Path(label))
+    if kind == "python":
+        return violations_in_source(source, label)
+    if kind == "mcp":
+        return _mcp_violations(source, label)
+    if kind == "code":
+        return _code_violations(source, label)
+    if kind == "text":
+        return _text_violations(source, label)
+    return []
+
+
+def _mcp_violations(source: str, label: str) -> list[dict]:
+    """An MCP server entry that is a Reddit reader. Reports the server NAME only:
+    these files hold env values, and a finding is printed and filed."""
+    out = []
+    for m in re.finditer(r"reddit-no-auth-mcp-server|reddit-mcp-buddy"
+                         r"|\"_?reddit[\w-]*\"\s*:\s*\{"
+                         r"|^\s*\[mcp_servers\.reddit[\w-]*\]", source, re.I | re.M):
+        out.append({"file": label, "line": source.count("\n", 0, m.start()) + 1,
+                    "reason": "Reddit MCP server entry",
+                    "text": m.group(0).strip(' \n{:"[]')})
+    return out
+
+
+def _code_violations(source: str, label: str) -> list[dict]:
+    """Shell and JS/TS, line by line, comments dropped. Not parsed: a URL built
+    from variables is outside what this sees."""
+    shell = label.endswith((".sh", ".bash", ".zsh"))
+    out = []
+    for number, line in enumerate(source.splitlines(), 1):
+        bare = line.strip()
+        if bare.startswith("#" if shell else ("//", "*", "/*")):
+            continue
+        hit = CODE_ROUTE.search(bare) or _SHELL_FETCH.search(bare)
+        if hit:
+            out.append({"file": label, "line": number,
+                        "reason": "non-Arctic Reddit source in code",
+                        "text": hit.group(0)[:120]})
+    return out
+
+
+def _paragraphs(source: str):
+    """(first line number, text) for each paragraph, bullet or table row. Joined,
+    because a refusal wrapped onto the line above its subject is still one."""
+    start, held = 0, []
+    for number, line in enumerate(source.splitlines(), 1):
+        bare = line.strip()
+        opens = re.match(r"[-*+|#>]|\d+[.)]\s", bare)
+        if held and (not bare or opens):
+            yield start, held
+            held = []
+        if bare:
+            if not held:
+                start = number
+            held.append(line)
+    if held:
+        yield start, held
+
+
+def _text_violations(source: str, label: str) -> list[dict]:
+    out = []
+    for start, lines in _paragraphs(source):
+        text = "\n".join(lines)
+        for hit in TEXT_ROUTE.finditer(text):
+            before = [m.end() for m in _CLAUSE.finditer(text, 0, hit.start())]
+            after = _CLAUSE.search(text, hit.end())
+            clause = text[before[-1] if before else 0:
+                          after.start() if after else len(text)]
+            # A table row can name the dead route in one cell and call it dead in
+            # the next. Only a cell that holds nothing but the name earns that.
+            if clause.replace(hit.group(0), "").strip(" `*~/\n") == "" and after \
+                    and after.group(0) == "|":
+                cell = _CLAUSE.search(text, after.end())
+                clause = text[hit.start():cell.start() if cell else len(text)]
+            if _REFUSES.search(clause):
+                continue
+            out.append({"file": label,
+                        "line": start + text.count("\n", 0, hit.start()),
+                        "reason": "instruction names a non-Arctic Reddit source",
+                        "text": " ".join(clause.split())[:120]})
+    seen, unique = set(), []
+    for v in out:
+        if v["line"] not in seen:
+            seen.add(v["line"])
+            unique.append(v)
+    return unique
 
 
 def _name_says(label: str, tokens) -> bool:
@@ -454,6 +654,11 @@ def _joined_text(node: ast.AST) -> str:
     return "".join(parts)
 
 
+def _mentions(source: str) -> bool:
+    low = source.lower()
+    return "reddit" in low or "pullpush" in low
+
+
 def violations_in_source(source: str, label: str) -> list[dict]:
     """The analysis, given content rather than a path.
 
@@ -465,7 +670,7 @@ def violations_in_source(source: str, label: str) -> list[dict]:
     same defect this whole suite exists to refuse.
     """
     path = Path(label)
-    if "reddit" not in source.lower():
+    if not _mentions(source):
         return []
     try:
         tree = ast.parse(source)
@@ -624,6 +829,28 @@ def violations_in_source(source: str, label: str) -> list[dict]:
                         for lit in host_names.get((scope, sub.id), []):
                             fetched_literals.add(id(lit))
 
+    # `feed = url.rstrip("/") + ".rss"`: the host arrives as an argument, so no
+    # literal here names Reddit and every rule above is blind to it. A chief bot
+    # read posts that way until 2026-12-24. The function says so itself: it names
+    # Reddit, adds a feed suffix to a string, and opens a URL.
+    feed_suffixes = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        body = list(ast.walk(node))
+        says_reddit = "reddit" in node.name.lower() or any(
+            isinstance(n, ast.Constant) and isinstance(n.value, str)
+            and "reddit" in n.value.lower() for n in body)
+        opens = any(isinstance(n, ast.Call)
+                    and (getattr(n.func, "attr", "") or getattr(n.func, "id", ""))
+                    in _FETCH_CALLS for n in body)
+        if says_reddit and opens:
+            for n in body:
+                if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add) \
+                        and isinstance(n.right, ast.Constant) \
+                        and n.right.value in (".rss", "/.rss", ".json", "/.json"):
+                    feed_suffixes.add(id(n.right))
+
     skip = _docstring_ids(tree) | _classification_ids(tree)
     labels = _context_names(tree)
     # id(constant) -> the full f-string it is a fragment of
@@ -640,6 +867,11 @@ def violations_in_source(source: str, label: str) -> list[dict]:
             continue
         if id(node) in skip:
             continue
+        if id(node) in feed_suffixes:
+            found.append({"file": str(path), "line": node.lineno,
+                          "reason": "Reddit feed built from a passed-in URL",
+                          "text": node.value})
+            continue
         text = joined.get(id(node), node.value)
         low = text.lower()
         # A URL HAS NO SPACES. Refusal messages and prompt samples mention the
@@ -648,7 +880,7 @@ def violations_in_source(source: str, label: str) -> list[dict]:
         # a host is not a fetch of it.
         if any(ch.isspace() for ch in text.strip()):
             continue
-        if "reddit" not in low:
+        if not _mentions(low):
             continue
         if any(host in low for host in ALLOWED_HOSTS):
             continue
@@ -724,37 +956,94 @@ def violations_in_source(source: str, label: str) -> list[dict]:
     return unique
 
 
-def _bare_repo_violations(repo: Path) -> list[dict]:
-    """Read a bare repo's HEAD tree through git, since there is no checkout.
+def _tree_violations(repo: Path, ref: str = "HEAD") -> list[dict]:
+    """Read one commit's tree through git: a bare repo, which has no checkout, or
+    a repo whose checkout is on somebody's branch.
 
-    Only .py, because that is what this audit parses. A bare repo carrying a
-    Reddit fetcher in another language is a gap this names rather than hides.
+    Raises when git cannot read the ref. This returned [] there, so a repo it
+    could not open was reported clean, which is the defect the bare reader was
+    written to end.
     """
-    try:
-        listing = subprocess.run(
-            ["git", "-C", str(repo), "ls-tree", "-r", "--name-only", "HEAD"],
-            capture_output=True, text=True, timeout=60)
-    except Exception:
-        return []
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args],
+                              capture_output=True, text=True, errors="replace",
+                              timeout=120)
+
+    listing = git("grep", "-lIiE", "-z", "reddit|pullpush", ref, "--")
+    if listing.returncode == 1 and git("rev-parse", "-q", "--verify",
+                                       ref + "^{commit}").returncode == 0:
+        return []                                # read, and nothing mentions it
     if listing.returncode != 0:
-        return []
+        raise RuntimeError("git could not read %s in %s" % (ref, repo))
+    skeleton = _is_the_skeleton(repo)
     out = []
-    for name in listing.stdout.splitlines():
-        if not name.endswith(".py"):
+    for entry in listing.stdout.split("\0"):
+        name = entry[len(ref) + 1:]
+        path = Path(name)
+        if not name or not _kind(path) or _skip_parts(path.parts) \
+                or _is_test(path) or _exception_for(path):
             continue
-        try:
-            blob = subprocess.run(["git", "-C", str(repo), "show", "HEAD:" + name],
-                                  capture_output=True, text=True, timeout=60)
-        except Exception:
+        if not skeleton and any(p in VENDORED for p in path.parts):
             continue
-        if blob.returncode != 0 or "reddit" not in blob.stdout.lower():
-            continue
-        if _exception_for(Path(name)) or _is_test(Path(name)):
-            continue
-        for v in violations_in_source(blob.stdout, name):
+        blob = git("show", "%s:%s" % (ref, name))
+        if blob.returncode != 0:
+            raise RuntimeError("git could not read %s:%s in %s" % (ref, name, repo))
+        for v in scan_source(blob.stdout, name):
             v["file"] = "%s!%s" % (repo, name)   # ! marks a blob, not a file
             out.append(v)
     return out
+
+
+def _git_line(repo: Path, *args) -> str:
+    got = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
+                         text=True, timeout=60)
+    return got.stdout.strip() if got.returncode == 0 else ""
+
+
+def fleet_checkouts(projects: Path) -> list[Path]:
+    """Every main checkout under the projects root, one per remote. A linked
+    worktree is a second copy of a repo already on the list."""
+    out, seen = [], set()
+    for pattern in ("*", "*/*", "*/projects/*"):
+        for repo in sorted(projects.glob(pattern)):
+            if not (repo / ".git").is_dir() or \
+                    _skip_parts(repo.relative_to(projects).parts):
+                continue
+            key = _git_line(repo, "remote", "get-url", "origin") or str(repo)
+            if key not in seen:
+                seen.add(key)
+                out.append(repo)
+    return out
+
+
+def default_ref(repo: Path) -> str:
+    """The remote default branch as last fetched, or HEAD for a repo with none."""
+    named = _git_line(repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
+    for ref in (named, "refs/remotes/origin/main", "refs/remotes/origin/master"):
+        if ref and _git_line(repo, "rev-parse", "-q", "--verify", ref + "^{commit}"):
+            return ref
+    return "HEAD"
+
+
+USER_DIRS = ("agents", "rules", "commands", "skills")
+
+
+def fleet(projects: Path, user_home=None) -> tuple[list[dict], list[str], int]:
+    """(findings, unreadable, repos read) for the whole fleet. An unreadable repo
+    is returned by name: skipping it would print the same zero as a clean one."""
+    found, unreadable = [], []
+    repos = fleet_checkouts(projects)
+    for repo in repos:
+        if not _git_line(repo, "rev-parse", "-q", "--verify", "HEAD^{commit}"):
+            continue                             # no commit yet, nothing to read
+        try:
+            found.extend(_tree_violations(repo, default_ref(repo)))
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            unreadable.append(str(exc))
+    if user_home:
+        found.extend(walk([Path(user_home) / d for d in USER_DIRS
+                           if (Path(user_home) / d).is_dir()]))
+    return found, unreadable, len(repos)
 
 
 def _is_bare_repo(path: Path) -> bool:
@@ -777,7 +1066,7 @@ def walk(roots) -> list[dict]:
     for root in roots:
         root = Path(root).expanduser()
         if _is_bare_repo(root):
-            out.extend(_bare_repo_violations(root))
+            out.extend(_tree_violations(root))
             continue
         # A directory OF bare repos (the publish mirrors) is the shape that hid
         # three findings, so it is handled explicitly rather than left to the
@@ -785,7 +1074,7 @@ def walk(roots) -> list[dict]:
         if root.is_dir():
             bares = [c for c in sorted(root.glob("*.git")) if _is_bare_repo(c)]
             for bare in bares:
-                out.extend(_bare_repo_violations(bare))
+                out.extend(_tree_violations(bare))
         if root.is_file():
             if not _skip(root, root.parent):
                 out.extend(violations_in(root))
@@ -823,8 +1112,8 @@ def walk(roots) -> list[dict]:
             dirnames[:] = [d for d in dirnames
                            if not _skip(Path(dirpath) / d, root)]
             for name in filenames:
-                if name.endswith(SUFFIXES):
-                    path = Path(dirpath) / name
+                path = Path(dirpath) / name
+                if _kind(path):
                     if (not _skip(path, root) and not _is_test(path)
                             and not _exception_for(path)
                             and not _is_vendored_copy(path)):
@@ -836,10 +1125,20 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("roots", nargs="*", default=None)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--fleet", action="store_true",
+                        help="read every repo's remote default branch, not the disk")
     args = parser.parse_args(argv)
 
     roots = args.roots or [Path.home() / "projects"]
-    found = walk(roots)
+    unreadable = []
+    if args.fleet:
+        found, unreadable, repos = fleet(Path(roots[0]).expanduser(),
+                                         Path.home() / ".claude")
+        print("%d repos read at their remote default branch" % repos, file=sys.stderr)
+        for line in unreadable:
+            print("UNREADABLE  %s" % line, file=sys.stderr)
+    else:
+        found = walk(roots)
 
     if args.json:
         print(json.dumps(found, indent=2))
@@ -849,19 +1148,16 @@ def main(argv=None) -> int:
         print("\nStanding exceptions (printed every run, clean or not):")
         for suffix, reason in EXCEPTIONS.items():
             print("  %s\n      %s" % (suffix, reason))
-        # SAY WHAT WAS READ. "in live code" was a claim about the whole corpus
-        # from a checker that parses Python and nothing else, so a shell or JS
-        # Reddit fetcher exits 0 clean under a sentence that implies otherwise
-        # (review). The scope belongs in the sentence, not in the docstring.
-        print("\n%d non-Arctic Reddit reference(s) in %s files. This checker "
-              "parses %s ONLY: a Reddit fetch in shell, JS or any other language "
-              "is outside what this number covers."
-              % (len(found), ", ".join(SUFFIXES), ", ".join(SUFFIXES)))
+        # SAY WHAT WAS READ. The scope belongs in the sentence, not only in the
+        # docstring, so a zero is not read as more than it is.
+        print("\n%d non-Arctic Reddit reference(s). Read: Python, shell, JS/TS, MCP "
+              "server configs and instruction files. Not read: other languages, "
+              ".claude/settings.json, logs and notes." % len(found))
         if found:
             print("Arctic Shift is the only sanctioned transport. It lives at "
                   "plugins/kipi-core/reddit_arctic; import it rather than "
                   "building a URL.")
-    return 1 if found else 0
+    return 1 if found or unreadable else 0
 
 
 if __name__ == "__main__":
