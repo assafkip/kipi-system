@@ -10,16 +10,11 @@ the index. Not `.claude/worktrees`: those are other people's trees.
 
 A process killed outright leaves the copy in the temp folder. The real tree is untouched then too.
 
-A break somebody types into the tree by hand (`issue_runner.py mutant <name>`) cannot move here, so
-it leaves a mark in the worktree's own git folder. Run as a script, this file is the commit step
-that reads the mark: exit 1 while the marked files still hold the break.
-
 Twin: plugins/kipi-dsse/scripts/tree_copy.py, byte-identical (test_tree_copy.py holds it).
 """
 from __future__ import annotations
 
 import contextlib
-import json
 import re
 import shutil
 import signal
@@ -28,7 +23,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-MARK = "kipi-break-in-tree.json"
 
 
 def _git(at, *args: str) -> str:
@@ -85,43 +79,3 @@ def tree_copy(top):
         shutil.rmtree(box, ignore_errors=True)
         for sig, handler in before.items():
             signal.signal(sig, handler)
-
-
-def _content(top, names) -> dict:
-    return {n: _git(top, "hash-object", "--", n) if (Path(top) / n).is_file() else "" for n in names}
-
-
-def mark(top, name: str) -> None:
-    """Remember what the changed files hold while the break `name` is typed into them."""
-    with contextlib.suppress(subprocess.CalledProcessError):  # no git, so no commit to refuse
-        changed = _git(top, "diff", "HEAD", "--name-only", "--no-renames", "-z").split("\0")
-        files = _content(top, [n for n in changed if n])
-        _own(top, MARK).write_text(json.dumps({"name": name, "files": files}))
-
-
-def clear(top) -> None:
-    with contextlib.suppress(subprocess.CalledProcessError):
-        _own(top, MARK).unlink(missing_ok=True)
-
-
-def still_there(top) -> tuple[str, list[str]] | None:
-    """(name, files) while every marked file still holds what it held during the break. Putting the
-    break back changes at least one of them."""
-    try:
-        held = json.loads(_own(top, MARK).read_text())
-    except FileNotFoundError:
-        return None
-    files = held["files"]
-    return (held["name"], sorted(files)) if files and _content(top, files) == files else None
-
-
-def main() -> int:
-    found = still_there(_git(".", "rev-parse", "--show-toplevel"))
-    if found:
-        sys.stderr.write(f"The deliberate break {found[0]!r} is still in this tree: {', '.join(found[1])}. "
-                         "Put the code back, then commit.\n")
-    return 1 if found else 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

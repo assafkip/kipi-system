@@ -4,11 +4,6 @@
 pre-commit:
   parallel: true
   commands:
-    break-in-tree:
-      # Two commits of PR 1648 carried a deliberate break (ASK-7973). mutate.py now breaks a
-      # copy; this refuses the commit while a break typed by hand is still in the tree.
-      run: python3 plugins/kipi-dsse/scripts/tree_copy.py
-
     verify:
       # GATE 1 OF 3. The floor, the same script CI runs. On a PR branch it reads the
       # commit's own files and leaves the suites to the required GitHub checks

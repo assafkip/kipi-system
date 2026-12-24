@@ -39,10 +39,10 @@ Subcommands:
                            output, seals it to the issue, and writes `reviewed`
                            once EVERY kind has landed. Refuses without a slot,
                            without an artifact, or on an empty one.
-  mutant <name> [--revert-change]
-                           Record one run of the checks against broken code. With
-                           --revert-change the runner makes the break itself: it takes the
-                           change away, runs, and puts it back.
+  mutant <name> (--revert-change | --file F --anchor TEXT --replacement TEXT)
+                           Record one run of the checks against broken code. The runner makes
+                           the break itself, in a copy of the tree: it takes the change away,
+                           or replaces one text that is in the file exactly once.
   run-step --pr N --repo O/N --checkout PATH
                            Run the spec's `run_step` in the deployed checkout after the
                            merge and write the `ran` receipt. A close before the merge says
@@ -1360,8 +1360,8 @@ def _defined_vs_ran(paths: Paths, command: str, stdout: str, stderr: str,
 # code-modernization plugin (proof_pack.py check_canary, commit c1785e2e).
 #
 # THE RULE: where mutant runs live and how verify finds them.
-#   `issue_runner.py mutant <name>` is the only writer. With the mutant applied to the tracked
-#   file, it runs every check in the spec snapshot and stores the raw runner output at
+#   `issue_runner.py mutant <name>` is the only writer. It makes the break in a copy of the
+#   tree, runs every check in the spec snapshot there and stores the raw runner output at
 #   <state_dir>/mutants/<issue_id>/<name>.json. verify reads every *.json in that directory
 #   and nothing else. The state dir is gitignored, and it is outside allowed_files, so the
 #   scope hook refuses an Edit or Write there while the issue is loaded.
@@ -1541,7 +1541,7 @@ def _break_line(paths: Paths, state: dict, mutants: dict) -> tuple[str, str | No
     return "not made", (
         "the work order's deliberate break is not made: no recorded run shows a test failing on "
         f"broken code ({mutants['reason']}). Commit the change, then run `issue_runner.py mutant "
-        "without-the-change --revert-change`, or break one line by hand and run `mutant <name>`.")
+        "without-the-change --revert-change`, or `mutant <name> --file F --anchor TEXT --replacement TEXT`.")
 
 
 # Core pytest option, no plugin and no import (PR #621 review, major 1).
@@ -1857,7 +1857,6 @@ def _verify_v2(paths: Paths, state: dict, checks: list[str], why_here: str | Non
             sys.stderr.write(f"verify refused: {r}\n")
         return 2
     state["verified_seal"] = _evidence_seal(issue_id, evidence, result_green)
-    tree_copy.clear(paths.repo_root)  # a green run in this state: no typed break is left in it
     # ASK-5146: the bytes this receipt attests to, so close can refuse a later edit.
     stamp = _write_receipt(paths, state, "verified",
                            {"verified_tree": _worktree_tree(paths.repo_root)})
@@ -2087,7 +2086,6 @@ def cmd_verify(paths: Paths, args: argparse.Namespace) -> int:
             "Add a check to the issue spec, or amend the spec if it is wrong.\n")
         return 2
     state["verified_seal"] = _evidence_seal(state["issue_id"], evidence)
-    tree_copy.clear(paths.repo_root)  # a green run in this state: no typed break is left in it
     # ASK-5146: the bytes this receipt attests to, so close can refuse a later edit.
     stamp = _write_receipt(paths, state, "verified",
                            {"verified_tree": _worktree_tree(paths.repo_root)})
@@ -2117,15 +2115,16 @@ def _put_tree(repo_root: Path, commit: str, files: list[str]) -> None:
 def cmd_mutant(paths: Paths, args: argparse.Namespace) -> int:
     """Record one mutant run. The ONLY writer of <state_dir>/mutants/<issue_id>/<name>.json.
 
-    Run it with the mutant applied to the tracked file; put the code back before verify,
-    which judges the record against its own clean run. Until then tree_copy.py refuses a
-    commit in this tree (ASK-7973). This verb records, never judges, so
-    a count can only reach the receipt through verify (ASK-2768).
+    This verb records, never judges, so a count can only reach the receipt through verify, which
+    judges the record against its own clean run (ASK-2768).
+
+    THE RUNNER MAKES THE BREAK, IN A COPY OF THE TREE (ASK-7973). A break typed into the tree
+    reached two commits of PR 1648. A mark that refused the next commit was tried in PR 1684 and
+    went out with any other edit, so a break nobody types is the repair.
 
     --revert-change (ASK-3829): the runner makes the break itself, because an unattended run has
     nobody to type one. In a copy of the tree it puts every changed file that is not a test back
     to the commit the branch started from, and runs there. The tree itself never changes."""
-    import contextlib
     import tempfile
     state = _read_state(paths)
     issue_id = state.get("issue_id")
@@ -2138,6 +2137,23 @@ def cmd_mutant(paths: Paths, args: argparse.Namespace) -> int:
                          f"dashes only, so the record stays inside {_rel(paths, d)}.\n")
         return 2
     reverted: list[str] = []
+    line = (args.file, args.anchor, args.replacement)
+    if bool(args.revert_change) == any(v is not None for v in line) or (
+            not args.revert_change and None in line):
+        sys.stderr.write("refusing: say which break to make, --revert-change or --file F --anchor TEXT "
+                         "--replacement TEXT. The runner makes it in a copy; never type one into the "
+                         "tree, where a commit can take it along (ASK-7973).\n")
+        return 2
+    if not args.revert_change:
+        broken = (Path(paths.repo_root) / args.file).resolve()
+        if not broken.is_relative_to(Path(paths.repo_root).resolve()) or not broken.is_file():
+            sys.stderr.write(f"refusing --file {args.file!r}: not a file of this tree.\n")
+            return 2
+        found = broken.read_text(encoding="utf-8").count(args.anchor) if args.anchor else 0
+        if found != 1 or args.anchor == args.replacement:
+            sys.stderr.write(f"refusing the break: the anchor is in {args.file} {found} times, and it "
+                             "must be there once and differ from the replacement.\n")
+            return 2
     if args.revert_change:
         reverted = _change_to_break(paths, state) or []
         if not reverted:
@@ -2156,12 +2172,13 @@ def cmd_mutant(paths: Paths, args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="kipi-mutant-pyc-") as pyc:
         env = _count_env({**os.environ, "PYTHONPYCACHEPREFIX": pyc})
         top = str(paths.repo_root)
-        if not reverted:
-            tree_copy.mark(top, args.name)
-        with (tree_copy.tree_copy(top) if reverted else contextlib.nullcontext(top)) as tree:
+        with tree_copy.tree_copy(top) as tree:
             if reverted:
                 _put_tree(Path(tree), _change_base(paths, state), reverted)
-                env = {k: tree_copy.moved(v, top, tree) for k, v in env.items()}
+            else:
+                b = Path(tree) / broken.relative_to(Path(paths.repo_root).resolve())
+                b.write_text(b.read_text(encoding="utf-8").replace(args.anchor, args.replacement), encoding="utf-8")
+            env = {k: tree_copy.moved(v, top, tree) for k, v in env.items()}
             for command in state.get("required_checks_snapshot") or []:
                 r = subprocess.run(tree_copy.moved(command, top, tree), shell=True, cwd=tree,
                                    capture_output=True, text=True, env=env)
@@ -2176,8 +2193,8 @@ def cmd_mutant(paths: Paths, args: argparse.Namespace) -> int:
                                indent=2))
     print(json.dumps({"mutant": args.name, "recorded": _rel(paths, path),
                       "returncodes": [r["returncode"] for r in runs],
-                      **({"reverted": reverted, "next": "run `issue_runner.py verify`"} if reverted
-                         else {"next": "put the code back, then run `issue_runner.py verify`"})}))
+                      **({"reverted": reverted} if reverted else {"broke": args.file}),
+                      "next": "run `issue_runner.py verify`"}))
     return 0
 
 
@@ -3825,8 +3842,10 @@ def main(argv: list[str] | None = None) -> int:
     p_mutant = sub.add_parser("mutant", help="record one mutant run for verify to judge")
     p_mutant.add_argument("name")
     p_mutant.add_argument("--revert-change", dest="revert_change", action="store_true",
-                          help="make the break by taking this issue's committed change away, then "
-                               "put it back")
+                          help="make the break by taking this issue's committed change away")
+    p_mutant.add_argument("--file", help="or: the file to break, from the top of the tree")
+    p_mutant.add_argument("--anchor", help="the text to replace; it must be in the file once")
+    p_mutant.add_argument("--replacement", help="what stands there during the run")
     p_mutant.set_defaults(func=cmd_mutant)
     sub.add_parser("triage").set_defaults(func=cmd_triage)
 

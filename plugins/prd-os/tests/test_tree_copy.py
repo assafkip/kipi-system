@@ -4,7 +4,6 @@ Two commits of PR 1648 carried one on 2026-12-24. Real git repos in tmp_path; th
 mutate.py is a real command that reads the real tree while the break is in the copy.
 """
 import json
-import os
 import signal
 import subprocess
 import sys
@@ -120,30 +119,5 @@ def test_a_stopped_run_leaves_no_copy(tree, tmp_path):
     assert len(git(tree, "worktree", "list").splitlines()) == 1
 
 
-def commit_step(tree):
-    return subprocess.run([sys.executable, str(SCRIPTS / "tree_copy.py")], cwd=str(tree),
-                          capture_output=True, text=True)
-
-
-def test_a_commit_is_refused_until_the_typed_break_is_put_back(tree):
-    assert commit_step(tree).returncode == 0
-    (tree / "check.py").write_text((tree / "check.py").read_text() + "# a real edit\n")
-    (tree / "src/subject.py").write_text(BROKEN)
-    tree_copy.mark(tree, "wrong-value")
-    r = commit_step(tree)
-    assert r.returncode == 1 and "wrong-value" in r.stderr and "src/subject.py" in r.stderr
-    (tree / "src/subject.py").write_text(GOOD)
-    assert commit_step(tree).returncode == 0, "the break is back; the real edit may be committed"
-
-
 def test_the_kipi_dsse_twin_is_byte_identical():
     assert (PLUGINS / "kipi-dsse/scripts/tree_copy.py").read_bytes() == (SCRIPTS / "tree_copy.py").read_bytes()
-
-
-def test_the_commit_hook_runs_it():
-    hook = PLUGINS.parent / "lefthook.yml"
-    if not hook.exists():
-        pytest.skip("not the skeleton")
-    before_push = hook.read_text().split("\npre-push:")[0]
-    assert "run: python3 plugins/kipi-dsse/scripts/tree_copy.py" in before_push
-    assert os.path.exists(PLUGINS / "kipi-dsse/scripts/tree_copy.py")

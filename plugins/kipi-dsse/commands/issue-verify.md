@@ -66,11 +66,10 @@ Verify the active DSSE issue. Execute in order:
      read: verify reads only `<state_dir>/mutants/<issue_id>/*.json`, and only
      the `mutant` verb writes there.
 
-   To record a mutant (founder budget: one per new decision point): apply a
-   one-line break to the tracked file, run
-   `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/issue_runner.py" mutant <name>`
-   (lowercase letters, digits, dashes), put the code back, then run `verify`.
-   Until the code is back, `scripts/tree_copy.py` (a commit step) refuses the commit.
+   To record a mutant (founder budget: one per new decision point), name the one
+   text to break; the runner breaks it in a copy of the tree, never type it in:
+   `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/issue_runner.py" mutant <name>
+   --file F --anchor TEXT --replacement TEXT` (name: lowercase letters, digits, dashes).
    The `mutant` verb runs the snapshot's checks and stores their raw output;
    it never judges. Only `verify` turns that output into a count.
 

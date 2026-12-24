@@ -138,11 +138,11 @@ def _start(repo: Path, tmp_path: Path, *state) -> dict:
     return json.loads(loaded.stdout)
 
 
+WRONG = ("--file", "scripts/tool.py", "--anchor", "42", "--replacement", "41")
+
+
 def _record_break(repo: Path, *state) -> None:
-    good = (repo / "scripts/tool.py").read_text()
-    (repo / "scripts/tool.py").write_text(good.replace("42", "41"))
-    r = _issue(repo, *state, "mutant", "wrong-answer")
-    (repo / "scripts/tool.py").write_text(good)
+    r = _issue(repo, *state, "mutant", "wrong-answer", *WRONG)
     assert r.returncode == 0, r.stderr
 
 
@@ -197,19 +197,15 @@ def test_taking_the_change_away_is_a_break_the_runner_can_make_itself(tmp_path):
     assert json.loads(r.stdout)["break"] == "made: without-the-change"
 
 
-def test_a_hand_break_that_stops_a_shell_test_is_unread_not_silent(tmp_path):
+def test_a_one_line_break_that_stops_a_shell_test_is_unread_not_silent(tmp_path):
     # `set -e` stops it before a FAIL line. The run went red, so "the tests were shown unable
     # to fail" was the opposite of what happened (PR #1511, second seat).
     sh = ("#!/bin/bash\nset -e\npython3 -c 'import sys; sys.path.insert(0, \"scripts\"); "
           "import tool; assert tool.answer() == 42'\necho 'PASS: a'\n")
     repo = _ticket_repo(tmp_path, {"scripts/tool.py": TOOL, "tests/test-tool.sh": sh})
     _start(repo, tmp_path)
-    tool = repo / "scripts/tool.py"
-    good = tool.read_text()
-    tool.write_text(good.replace("42", "41"))
-    r = _issue(repo, "mutant", "wrong-answer")
+    r = _issue(repo, "mutant", "wrong-answer", *WRONG)
     assert r.returncode == 0 and 1 in json.loads(r.stdout)["returncodes"], r.stdout + r.stderr
-    tool.write_text(good)
     r = _issue(repo, "verify")
     assert r.returncode == 2 and "unable to fail" not in r.stderr, r.stdout + r.stderr
     assert "none shown by its own runner output: wrong-answer" in r.stderr, r.stderr
@@ -269,22 +265,35 @@ def test_the_tree_keeps_the_change_while_the_break_runs(tmp_path):
     assert len(_git(repo, "worktree", "list").splitlines()) == 1, "the copy was left behind"
 
 
-def test_a_commit_is_refused_while_a_typed_break_is_in_the_tree(tmp_path):
+def test_a_one_line_break_never_touches_the_tree(tmp_path):
     repo = _ticket_repo(tmp_path, CHANGE)
     _start(repo, tmp_path)
     tool = repo / "scripts/tool.py"
+    new = repo / "scripts/new.py"
+    new.write_text("LIMIT = 42\n")  # not tracked yet: an order that only adds files
+    before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (tool, new)}
+    r = _issue(repo, "mutant", "wrong-answer", *WRONG)
+    assert r.returncode == 0 and 1 in json.loads(r.stdout)["returncodes"], r.stdout + r.stderr
+    r = _issue(repo, "mutant", "wrong-limit", "--file", "scripts/new.py", "--anchor", "42", "--replacement", "1")
+    assert r.returncode == 0, r.stderr
+    assert before == {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (tool, new)}
 
-    def commit_step():
-        return subprocess.run([sys.executable, str(DSSE / "tree_copy.py")], cwd=repo, capture_output=True, text=True)
-    tool.write_text(TOOL.replace("42", "41"))
-    assert _issue(repo, "mutant", "wrong-answer").returncode == 0
-    r = commit_step()
-    assert r.returncode == 1 and "wrong-answer" in r.stderr, r.stderr
-    tool.write_text(TOOL)
-    assert commit_step().returncode == 0
-    assert _issue(repo, "verify").returncode == 0
-    tool.write_text(TOOL.replace("42", "41"))
-    assert commit_step().returncode == 0, "the mark outlived the green run that ended it"
+
+@pytest.mark.parametrize("said, why", [
+    ((), "say which break"),
+    (("--revert-change", *WRONG), "say which break"),
+    (WRONG[:4], "say which break"),
+    (("--file", "../payload.json", *WRONG[2:]), "not a file of this tree"),
+    (("--file", "scripts/tool.py", "--anchor", "nowhere", "--replacement", "x"), "0 times"),
+    (("--file", "scripts/tool.py", "--anchor", "r", "--replacement", "x"), "must be there once"),
+    (("--file", "scripts/tool.py", "--anchor", "42", "--replacement", "42"), "differ"),
+], ids=["typed by hand", "both", "half", "outside", "no such text", "more than once", "no break"])
+def test_a_break_the_runner_cannot_make_is_refused_and_not_recorded(tmp_path, said, why):
+    repo = _ticket_repo(tmp_path, CHANGE)
+    _start(repo, tmp_path)
+    r = _issue(repo, "mutant", "wrong-answer", *said)
+    assert r.returncode == 2 and why in r.stderr, r.stdout + r.stderr
+    assert not list(repo.rglob("mutants/*/wrong-answer.json"))
 
 
 def test_a_break_is_refused_over_uncommitted_work(tmp_path):
