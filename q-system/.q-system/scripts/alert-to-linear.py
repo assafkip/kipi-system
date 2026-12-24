@@ -397,15 +397,15 @@ def budget_charge(tally: dict, detector: str, klass: str, sign: int = 1) -> dict
     if groups:
         out["metered_exempt"] = groups
     if klass == WATCHDOG_JOB_BUDGET_CLASS:
-        before = int(groups.get(klass, 0))
-        after = max(0, before + sign)
-        if before == after:
+        prior = int(groups.get(klass, 0))
+        total = max(0, prior + sign)
+        if prior == total:
             return tally
-        groups[klass] = after
+        groups[klass] = total
         out["metered_exempt"] = groups
-        if before == 0:
+        if prior == 0:
             out["global"] += 1
-        elif after == 0:
+        elif total == 0:
             out["global"] = max(0, out["global"] - 1)
         return out
     out["global"] = max(0, out["global"] + sign)
