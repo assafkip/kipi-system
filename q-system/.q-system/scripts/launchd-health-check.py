@@ -1372,8 +1372,6 @@ def harvest_runs(state, jobs):
             at, label, pid, how, ms = m.groups()
             newest = max(newest, at)
             state["last_exit"][label] = int(pid)
-            if state["ending"].pop(label, None) == int(pid) and not how.startswith("exit("):
-                state["ended"][label] = int(pid)  # an end that was cut short did reach it
             if how.startswith("exit("):
                 runs = state["runs"].setdefault(label, [])
                 runs.append(round(int(ms) / 1000, 1))
@@ -1462,24 +1460,37 @@ def may_end(label):
     return label in named or "*" in named
 
 
+def end_mark(label):
+    """The file end_run writes a run's pid into once that run took our signal."""
+    return RUN_DIR / f"signalled-{label}"
+
+
+def marked(label):
+    """The pid of the last run of this job that we signalled, or None."""
+    try:
+        return int(end_mark(label).read_text())
+    except (OSError, ValueError):
+        return None
+
+
 def end_job(label, pid):
     """End the whole run through the one shared helper. True when it is gone."""
     if live_jobs().get(label) != pid:
         return False  # it finished while we looked: never signal a reused pid
-    subprocess.run(["/bin/bash", "-c", '. "$1"; end_run "$2"', "end-run",
-                    str(HERE / "env-failure-lib.sh"), str(pid)], timeout=60)
+    subprocess.run(["/bin/bash", "-c", '. "$1"; end_run "$2" 5 "$3"', "end-run",
+                    str(HERE / "env-failure-lib.sh"), str(pid), str(end_mark(label))], timeout=60)
     return pid not in processes()
 
 
 def ended_by_limit(label):
-    """True while this job's newest finished run is one the limit ended. Such an exit
+    """True while this job's newest finished run is one we signalled. Such an exit
     is not a job failure, so neither detector files a ticket for it (the other reader
     is fleet-health-daily.detect_failing_jobs). It reads launchd's log itself and saves
     nothing, so an end that was cut short is settled here and not only at the next pass."""
     state = load_run_state()
     harvest_runs(state, {label})
-    ended = state["ended"].get(label)
-    return ended is not None and state["last_exit"].get(label, ended) == ended
+    pid = marked(label)
+    return pid is not None and state["last_exit"].get(label) == pid
 
 
 def load_run_state():
@@ -1487,7 +1498,7 @@ def load_run_state():
         state = json.loads((RUN_DIR / "state.json").read_text())
     except (OSError, ValueError):
         state = {}
-    for key in ("runs", "last_exit", "ending", "ended", "watch", "told", "sat"):
+    for key in ("runs", "last_exit", "watch", "told", "sat"):
         if not isinstance(state.get(key), dict):
             state[key] = {}
     return state
@@ -1544,17 +1555,9 @@ def _one_pass(dry_run, now):
             os.replace(tmp, RUN_DIR / "state.json")
 
     def end(label, pid):
-        """The try is on record before the end: a pass cut in here by its own limit forgot the
-        run it had ended, and the next failed-job check would file a ticket for it. A try is
-        not an end: one that timed out before its signal hid that run's own later failure
-        (PR 1601 round 5). harvest_runs settles a try that stays open."""
-        state["ending"][label] = pid
-        save()
-        gone = end_job(label, pid)
-        del state["ending"][label]
-        if not gone:
+        if not end_job(label, pid):
             return "could not end"
-        state["ended"][label] = state["last_exit"][label] = pid
+        state["last_exit"][label] = pid
         return "ended"
 
     jobs, state = own_jobs(), load_run_state()
@@ -1565,6 +1568,9 @@ def _one_pass(dry_run, now):
               f"Sana adds it to NEVER_END or MAY_END")
     live, table, lines = live_jobs(), processes(), []
     state["watch"] = {k: v for k, v in state["watch"].items() if k in live}
+    for label in () if dry_run else jobs:  # a later run finished: its pid may come round again
+        if marked(label) not in (None, live.get(label), state["last_exit"].get(label)):
+            end_mark(label).unlink()
     for label, pid in sorted(live.items()):
         if label not in jobs or pid not in table or os.getpid() in run_tree(pid, table):
             continue

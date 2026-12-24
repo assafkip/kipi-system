@@ -61,8 +61,14 @@ def test_every_case():
 
 
     ended = []
-    real_end = wd.end_job
-    wd.end_job = lambda label, pid: ended.append(pid) or True
+
+    def end(label, pid):
+        """An end that worked, as end_run leaves it: the mark and the pid that is gone."""
+        ended.append(pid)
+        wd.end_mark(label).write_text(f"{pid}\n")
+        return True
+
+    wd.end_job = end
     T = 1_800_000_000
 
     # the limit comes from the job's own finished runs
@@ -109,26 +115,50 @@ def test_every_case():
     check("a run that could not be ended is not exempt", wd.ended_by_limit(JOB), False)
     wd.ENDED_LOG.unlink()
 
-    # the pass hits its own limit while it ends a job, or the end times out: the try is on
-    # record, and launchd's own line says whether that run was ended or failed by itself
+    # the pass hits its own limit while it ends a job, or the end times out: only a run that
+    # took our signal is exempt. Its own exit and its own watchdog's SIGTERM stay failures.
     class Cut(BaseException):
         pass
 
+    before = wd.RUN_DIR.joinpath("state.json").read_text()
     for fault in (Cut(), subprocess.TimeoutExpired(["launchctl", "list"], 30)):
-        def cut(label, pid):
-            raise fault
-        wd.end_job, name = cut, type(fault).__name__
-        with contextlib.suppress(Cut):
-            wd.run_limits(False, T + 602)
-        check(f"{name}: a try alone is no exemption", wd.ended_by_limit(JOB), False)
-        log_runs(("10:30:00.000001", 77, "exit(3)", 5000))
-        check(f"{name}: that run's own exit is a failure", wd.ended_by_limit(JOB), False)
-        log_runs(("10:30:00.000001", 77, "SIGTERM | sent by bash[3]", 5000))
-        check(f"{name}: a signal ended it, so no failure", wd.ended_by_limit(JOB), True)
-        log_runs(("10:30:00.000001", 78, "SIGTERM | sent by bash[3]", 5000))
-        check(f"{name}: a signal to another run says nothing", wd.ended_by_limit(JOB), False)
-        log_runs()
-    wd.end_job = lambda label, pid: ended.append(pid) or True
+        for sent in (False, True):
+            def cut(label, pid):
+                if sent:
+                    wd.end_mark(label).write_text(f"{pid}\n")
+                raise fault
+            wd.end_job, name = cut, f"{type(fault).__name__}, signal sent {sent}"
+            with contextlib.suppress(Cut):
+                wd.run_limits(False, T + 602)
+            check(f"{name}: a run that still lives is no exemption", wd.ended_by_limit(JOB), False)
+            for how in ("exit(3)", "SIGTERM | sent by bash[3]"):
+                log_runs(("10:30:00.000001", 77, how, 5000))
+                check(f"{name}: {how}", wd.ended_by_limit(JOB), sent)
+            log_runs(("10:30:00.000001", 78, "SIGTERM | sent by bash[3]", 5000))
+            check(f"{name}: a signal to another run says nothing", wd.ended_by_limit(JOB), False)
+            log_runs()
+            wd.end_mark(JOB).unlink(missing_ok=True)
+    wd.end_job = end
+    wd.end_mark(JOB).write_text("77\n")
+    check("a mark with no exit on record is no exemption",
+          (wd.end_mark("com.kipi.b").write_text("5\n"), wd.ended_by_limit("com.kipi.b")), (2, False))
+    # the mark stays while its run lives and while its exit is the newest one, then it goes
+    machine(77, age=5)
+    wd.run_limits(False, T + 602)
+    check("the mark of a run that still lives is kept", wd.marked(JOB), 77)
+    log_runs(("10:31:00.000001", 77, "SIGTERM | sent by bash[3]", 5000))
+    machine(79, age=5)
+    wd.run_limits(False, T + 602)
+    check("the mark of the newest exit is kept", (wd.marked(JOB), wd.ended_by_limit(JOB)), (77, True))
+    log_runs(("10:32:00.000001", 79, "exit(0)", 5000))
+    machine(80, age=5)
+    wd.run_limits(True, T + 602)
+    check("a dry pass drops no mark", wd.marked(JOB), 77)
+    wd.run_limits(False, T + 602)
+    check("a later exit drops the mark", wd.marked(JOB), None)
+    log_runs()
+    wd.RUN_DIR.joinpath("state.json").write_text(before)
+    machine(77, age=60 * 60)
 
     # allowed: ended, with one line
     wd.run_limits(False, T + 603)
@@ -162,6 +192,8 @@ def test_every_case():
     machine(89, age=5)
     wd.run_limits(False, T + 900)
     check("a later real failure is a failure again", wd.status_problem(JOB, set()), (JOB, "failing", "exit 143"))
+    log_runs(("11:10:00.000001", 77, "exit(3)", 5000))
+    check("a later run with the old pid is not exempt", wd.ended_by_limit(JOB), False)
 
     # past the limit but working: left alone, until the far limit
     ended.clear()
@@ -323,14 +355,30 @@ def test_every_case():
                 break
         check("the run has a child in its own group", len(tree), 2)
         fresh.live_jobs = lambda: {JOB: 1}
+        fresh.RUN_DIR = Path(tempfile.mkdtemp())
         check("a label that moved on is not touched", (fresh.end_job(JOB, job.pid), job.poll()), (False, None))
+        check("and gets no mark", fresh.marked(JOB), None)
         fresh.live_jobs = lambda: {JOB: job.pid}
         threading.Thread(target=job.wait, daemon=True).start()  # launchd reaps its job; here we do
         done = fresh.end_job(JOB, job.pid)
         if "\nend_run() {" in (SCRIPTS / "env-failure-lib.sh").read_text():
             check("the run and its child are gone", (done, tree & set(fresh.processes())), (True, set()))
+            check("the mark names the run that took the signal", fresh.marked(JOB), job.pid)
+            fresh.end_mark(JOB).unlink()
+            fresh.end_job(JOB, job.pid)
+            check("a run that was gone before the signal gets no mark", fresh.marked(JOB), None)
         else:  # PR 1582 carries end_run; without it nothing may be reported as ended
             check("no helper: the run is not reported as ended", (done, job.poll()), (False, None))
+        # it exited by itself and left a child: the child is ended, the exit stays the job's own
+        left = subprocess.Popen(["/bin/bash", "-c", "sleep 600 & exit 3"], start_new_session=True,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        left.wait()
+        fresh.live_jobs = lambda: {JOB: left.pid}
+        fresh.end_job(JOB, left.pid)
+        check("a run that exited by itself gets no mark", fresh.marked(JOB), None)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(left.pid, signal.SIGKILL)
+            check("and what it left is ended", "still running", "ended")
     finally:
         for pid in tree:
             with contextlib.suppress(ProcessLookupError):
