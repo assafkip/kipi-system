@@ -10,6 +10,7 @@ that file, so they also run on that version's code, where each of them is red.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -219,26 +220,51 @@ def test_a_pass_is_red_when_a_test_did_not_run(tmp_path):
 
 # --- the whole verify, against the real runner ------------------------------------------
 
+MADE = {}       # a starting state the real commands made, by what went into it
+
+
+@pytest.fixture(scope="session", autouse=True)
+def made(tmp_path_factory):
+    MADE["at"] = tmp_path_factory.mktemp("made")
+
+
+def copy_of(key, into, make):
+    """`make(dir)` runs once per key, and each test gets its own copy (PR #1594: 816s on a busy Mac)."""
+    if key not in MADE:
+        at = MADE["at"] / str(len(list(MADE["at"].iterdir())))
+        make(at)
+        MADE[key] = at
+    shutil.copytree(MADE[key], into, symlinks=True, dirs_exist_ok=True)
+
+
 class Ticket:
     """One loaded ticket whose repeats count as slow, beside a fake GitHub."""
 
     def __init__(self, tmp_path, hub, test=base.REAL_TEST, repo=None):
         tmp_path.mkdir(exist_ok=True)
-        self.repo = repo or base._repo(tmp_path, {"scripts/tool.py": base.TOOL, "tests/test_tool.py": test},
-                                       ["scripts/tool.py", "tests/test_tool.py"], COUNTING)
+
+        def make(at):
+            at.mkdir()
+            made = base._repo(at, {"scripts/tool.py": base.TOOL, "tests/test_tool.py": test},
+                              ["scripts/tool.py", "tests/test_tool.py"], COUNTING)
+            git(made, "add", "-A")
+            git(made, "commit", "-qm", "work")
+        if repo is None:
+            copy_of(("loaded", test), tmp_path, make)
+        self.repo = repo or tmp_path / "repo"
         subprocess.run(["git", "remote", "remove", "origin"], cwd=self.repo, capture_output=True)
         git(self.repo, "remote", "add", "origin", "https://github.com/o/r.git")
-        if repo is None:
-            git(self.repo, "add", "-A")
-            git(self.repo, "commit", "-qm", "work")
-        self.box, self.state = tmp_path / "hub", tmp_path / "state"
-        hub.save(self.box)
         bindir = tmp_path / "bin"
         bindir.mkdir()
         (bindir / "gh").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{__file__}" "$@"\n')
         (bindir / "gh").chmod(0o755)
-        self.env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "FAKE_GH_BOX": str(self.box),
-                    "KIPI_STATE_DIR": str(self.state), "KIPI_LOCAL_REPEATS_S": "0", "GITHUB_REPOSITORY": "o/r"}
+        self.place(tmp_path, self.repo, {})
+        hub.save(self.box)
+
+    def place(self, at, repo, env):
+        self.repo, self.box, self.state = repo, at / "hub", at / "state"
+        self.env = {"PATH": f"{at / 'bin'}{os.pathsep}{os.environ['PATH']}", "FAKE_GH_BOX": str(self.box),
+                    "KIPI_STATE_DIR": str(self.state), "KIPI_LOCAL_REPEATS_S": "0", "GITHUB_REPOSITORY": "o/r", **env}
 
     def run(self, *args, **env):
         return base._issue(self.repo, *args, env_extra={**self.env, **env})
@@ -367,10 +393,16 @@ class Closed(Ticket):
     """A ticket closed through the real commands, its receipt committed on the PR branch."""
 
     def __init__(self, tmp_path, hub=None, **env):
-        super().__init__(tmp_path / "gh", hub or Hub(),
-                         repo=sized._sized_repo(tmp_path, {"scripts/tool.py": sized.SMALL_EDIT}))
+        hub = hub or Hub()
+        copy_of(("closed", json.dumps([vars(hub), env], sort_keys=True)), tmp_path,
+                lambda at: at.mkdir() or self.close(at, hub, env))
+        self.place(tmp_path / "gh", tmp_path / "repo", env)
+        self.before = (tmp_path / "gh/before").read_text()
+
+    def close(self, at, hub, env):
+        super().__init__(at / "gh", hub, repo=sized._sized_repo(at, {"scripts/tool.py": sized.SMALL_EDIT}))
         self.env.update(env)
-        self.before = git(self.repo, "rev-parse", "HEAD")
+        (at / "gh/before").write_text(git(self.repo, "rev-parse", "HEAD"))
         saved = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
         try:
