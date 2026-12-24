@@ -69,9 +69,11 @@ DEFAULT_PATH = os.path.expanduser("~/.config/kipi/dispatch-refusals.tsv")
 DEFAULT_HOURS = 12.0
 DEFAULT_GAP_HOURS = 48.0
 # Checks that are a decision, not a fault. See the docstring.
-# could-not-read is a read GitHub refused or never answered (ASK-7444). It ends by
-# itself and nothing in the repo is wrong, so it starts no clock and files nothing.
-DELIBERATE = frozenset({"kill-switch", "could-not-read"})
+DELIBERATE = frozenset({"kill-switch"})
+# A read GitHub refused or never answered (ASK-7444). It ends by itself and nothing in the repo is
+# wrong, so it starts no clock and files nothing. Preflight goes on after it, unlike after the kill
+# switch, so the other checks of the same pass keep theirs (PR 1606 review).
+UNREAD = "could-not-read"
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -144,9 +146,13 @@ def apply(rows: list, op: str, repo: str, checks: list, t: int, limit: float,
     others = [r for r in rows if r[0] != repo]
     out = []
     keep = []
-    wanted = [] if op == "passed" else list(dict.fromkeys(checks))
+    wanted = [] if op == "passed" else [c for c in dict.fromkeys(checks) if c != UNREAD]
+    unread = op == "refused" and UNREAD in checks
     for check in sorted(set(mine) - set(wanted)):
-        out.append(f"CLEARED {check}")
+        if unread:   # a pass that could not read GitHub does not show that a check is fixed
+            keep.append(mine[check])
+        else:
+            out.append(f"CLEARED {check}")
     for check in wanted:
         # A check keeps its OWN first-seen time. A repo refused on `hooks` for 11h
         # that starts failing `remote` has not been refused on `remote` for 11h.

@@ -294,7 +294,9 @@ tick_goes_on() {  # reads and sets rc; reads the pass's verdict
 # --- DEAD RUN:END ---
 # EVERY gh UNDER A TICK GOES THROUGH gh_read.py (ASK-7444), so a read GitHub refuses says so in
 # every script the tick starts, and each call is counted by its caller. One line a tick shows it.
-if [ -x "$PINNED/q-system/.q-system/scripts/ghbin/gh" ]; then
+# Only with a real gh on PATH: without one, kipi-dispatch.sh looks for it and pages, and this
+# file under the name gh would hide that it is missing.
+if [ -x "$PINNED/q-system/.q-system/scripts/ghbin/gh" ] && command -v gh >/dev/null 2>&1; then
   export PATH="$PINNED/q-system/.q-system/scripts/ghbin:$PATH"
   say "$(python3 "$PINNED/q-system/.q-system/scripts/gh_read.py" --report 2>&1 | tail -1)"
 fi

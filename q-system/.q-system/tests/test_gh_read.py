@@ -6,6 +6,7 @@ stderr carries the refusing counter's reset time.
 """
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -169,6 +170,27 @@ def test_reviewer_says_could_not_read_and_claims_no_round(env):
     assert p.returncode == 9, p.stderr
     assert "could not read GitHub" in p.stderr and "6:58:35 PM PT" in p.stderr and "no PR #7" not in p.stderr
     assert not list(env.rglob("*__pr-7*"))
+
+
+def test_the_launcher_does_not_hide_a_missing_gh(env):
+    src = (SCRIPTS.parents[2] / "kipi-dispatch-pinned.sh").read_text()
+    block = src[src.index("# EVERY gh UNDER A TICK"):src.index("pass=0; rc=0; started=0")]
+    only = env / "only"
+    only.mkdir()
+    for tool in ("python3", "tail", "ps"):
+        (only / tool).symlink_to(shutil.which(tool))
+    (env / "t.sh").write_text(f"PINNED={SCRIPTS.parents[2]}\nsay() {{ :; }}\n{block}\ncommand -v gh || echo none\n")
+    assert run(env, "/bin/bash", env / "t.sh", PATH=only).stdout == "none\n"
+    assert run(env, "/bin/bash", env / "t.sh", PATH=f"{env / 'bin'}:{only}").stdout.endswith("/ghbin/gh\n")
+
+
+def test_a_fault_seen_in_an_unread_pass_keeps_its_clock():
+    ledger = load("dispatch-refusals")
+    rows = [("acme", "credentials", 0, 0), ("acme", "remote", 0, 0)]
+    kept, out = ledger.apply(rows, "refused", "acme", ["remote", "could-not-read"], 13 * 3600, 12 * 3600)
+    assert out == ["DUE remote"]
+    assert sorted(kept) == [("acme", "credentials", 0, 0), ("acme", "remote", 0, 13 * 3600)]
+    assert ledger.apply([], "refused", "acme", ["could-not-read"], 0, 12 * 3600) == ([], [])
 
 
 def load(name):
