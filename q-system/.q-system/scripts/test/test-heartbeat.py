@@ -707,7 +707,12 @@ rt_out = _check_cmd(hb)
 check("a retired job raises nothing", "linear-route-decide missing" in rt_out
       or "linear-route-decide unlisted" in rt_out, False)
 check("...and the run names it as stopped on purpose",
-      "paused on purpose: linear-route-decide" in rt_out, True)
+      "retired on purpose: linear-route-decide" in rt_out
+      and "paused on purpose" not in rt_out, True)
+# PR #1581 round 1: the note said "paused, in launchd-paused.txt, resume it", all false here.
+rt_note = hb._close_note("heartbeat-red: linear-route-decide missing", set(), "T", {"linear-route-decide"})
+check("the close note names the retirement, not the pause list",
+      ("kipi-retired:" in rt_note, "launchd-paused" in rt_note, "Green" in rt_note), (True, False, False))
 check("a job that is not retired still reads as missing", "linear-dor missing" in rt_out, True)
 check("a folder with no templates retires nothing",
       hb.retired_jobs(hb.load_table(hb.JOBS_FILE), SANDBOX / "no-templates"), set())

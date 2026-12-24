@@ -427,8 +427,13 @@ def issue_body(v: dict, table: dict) -> str:
             f"- **Check:** this issue closes on the next heartbeat run.\n\n## Action\n{action}")
 
 
-def _close_note(title: str, paused, when: str) -> str:
-    """A paused job's issue closes as paused, not as "green": it did not recover."""
+def _close_note(title: str, paused, when: str, retired=frozenset()) -> str:
+    """A paused or retired job's issue does not close as "green": it did not recover."""
+    for job in sorted(retired or ()):
+        if title.startswith(f"{TITLE_PREFIX}{job} "):
+            return (f"Closed at {when}: {job} was retired on purpose. Its template in this "
+                    "repo says so on its `kipi-retired:` line. This check reads the job "
+                    "again once that line is gone.")
     for job in sorted(paused or ()):
         if title.startswith(f"{TITLE_PREFIX}{job} "):
             return (f"Closed at {when}: {job} is paused on purpose "
@@ -438,7 +443,7 @@ def _close_note(title: str, paused, when: str) -> str:
 
 
 def file_issues(violations: list, table: dict, run=subprocess.run, now: datetime | None = None,
-                paused=frozenset()) -> int:
+                paused=frozenset(), retired=frozenset()) -> int:
     """Open one issue per (job, kind) not already open; close open ones that went green.
 
     Returns 0, or 1 if gh failed. A check that could not file must not pass: the
@@ -472,7 +477,7 @@ def file_issues(violations: list, table: dict, run=subprocess.run, now: datetime
         if not title.startswith(TITLE_PREFIX) or title in wanted:
             continue
         p = run([gh, "issue", "close", str(number), "--comment",
-                 _close_note(title, paused, when)],
+                 _close_note(title, paused, when, retired)],
                 capture_output=True, text=True, timeout=60)
         print(f"closed: {title} (#{number})" if p.returncode == 0 else f"FAILED to close: #{number}")
         rc = rc or (0 if p.returncode == 0 else 1)
@@ -529,15 +534,16 @@ def main(argv=None) -> int:
         return 1
     now = _parse_time(args.now) if args.now else _now()
     rows, bad = rows_from_vars(variables)
-    paused = paused_from_vars(variables, now) | retired_jobs(table)
-    violations = bad + evaluate(rows, table, now, paused)
+    paused, retired = paused_from_vars(variables, now), retired_jobs(table)
+    violations = bad + evaluate(rows, table, now, paused | retired)
     print(f"heartbeat check {_iso(now)}: {len(rows)} row(s), "
           f"{len((table.get('jobs') or {}))} listed job(s), {len(violations)} violation(s)"
-          + (f", paused on purpose: {', '.join(sorted(paused))}" if paused else ""))
+          + (f", paused on purpose: {', '.join(sorted(paused))}" if paused else "")
+          + (f", retired on purpose: {', '.join(sorted(retired))}" if retired else ""))
     for v in violations:
         print(f"  {issue_title(v)}: {v['detail']}")
     if args.file_issues:
-        return file_issues(violations, table, now=now, paused=paused)
+        return file_issues(violations, table, now=now, paused=paused, retired=retired)
     return 0
 
 
