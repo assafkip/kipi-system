@@ -24,12 +24,16 @@ STUB = r'''#!/usr/bin/env python3
 import json, os, sys
 w, a = os.environ["STUB"], sys.argv[1:]
 open(w + "/log", "a").write(" ".join(a) + "\n")
-if a[0] == "run":
-    sys.exit(0)
 rows = json.load(open(w + "/gh.json"))
+if a[0] == "run":
+    if rows.get("rerun"):
+        sys.stderr.write(rows["rerun"] + "\n"); sys.exit(1)
+    sys.exit(0)
 path = a[1].split("?")[0] if a[0] == "api" else " ".join(a[:2])
 if path == "pr checks":
     keys = a[a.index("--json") + 1].split(",")
+    if "link" in keys and rows.get("link") == "refused":
+        sys.stderr.write("GraphQL: API rate limit already exceeded for user ID 1.\n"); sys.exit(1)
     print(json.dumps([{k: r[k] for k in keys} for r in rows[path]])); sys.exit(rows.get("checks exit", 0))
 if path not in rows:
     sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
@@ -121,6 +125,12 @@ def test_a_refused_job_read_is_no_answer(gh):
     assert (p.returncode, p.stdout) == (75, "") and "could not read GitHub" in p.stderr
 
 
+def test_a_refused_link_read_is_no_answer(gh):
+    gh(rows={"link": "refused"})
+    p = reader("pr", "checks", "922", "--json", "name,bucket")
+    assert (p.returncode, p.stdout) == (75, "") and "could not read GitHub" in p.stderr
+
+
 def test_the_ladder_and_the_redrive_spend_nothing_on_it(gh, monkeypatch):
     """The real launcher with a login shell whose profile puts another gh first, as Homebrew's does on
     the Mac; then cap-ladder's own list and judgement, and the red-CI redrive's own check."""
@@ -179,6 +189,16 @@ def test_the_tick_waits_then_runs_them_again_once(gh):
     assert reruns(home) == ["run rerun 110 -R o/r", "run rerun 120 -R o/r"]
     tick(home)
     assert len(reruns(home)) == 2
+
+
+def test_a_rerun_github_did_not_take_is_tried_three_times(gh):
+    started = {"workflow_runs": [{"id": 77, "status": "completed", "created_at": "2026-12-24T12:00:00Z"}]}
+    home = gh(rows={"repos/o/r/actions/runs": started, "repos/o/r/actions/runs/77/jobs": {"jobs": [job(6)]},
+                    "repos/o/r/actions/jobs/12": job(6), "rerun": "failed to rerun: HTTP 403"})
+    reader("pr", "view", "922", "--json", "statusCheckRollup")
+    said = [tick(home) for _ in range(4)]
+    assert ["try 1 of 3: failed to rerun" in said[0][0], "try 3 of 3" in said[2][0], said[3]] == [True, True, []]
+    assert len(reruns(home)) == 3
 
 
 def test_a_run_whose_branch_moved_on_is_not_run_again(gh):

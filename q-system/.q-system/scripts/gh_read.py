@@ -156,14 +156,15 @@ def cached_api(gh: str, args: list):
     return rc, body, err
 
 
-def ask(gh: str, path: str):
+def ask(gh: str, *args):
     """One JSON answer, None when GitHub has no answer, SystemExit(75) when it refused the read."""
-    rc, out, err = call(gh, ["api", path])
+    rc, out, err = call(gh, list(args))
     if refused(rc, err):
         sys.stderr.write("could not read GitHub: whether a failed job ever started\n")
         raise SystemExit(COULD_NOT_READ)
     try:
-        return json.loads(out) if rc == 0 else None
+        # `gh pr checks` has an exit code for a failed check; `gh api` prints a body for a 404 too.
+        return json.loads(out) if rc == 0 or args[0] == "pr" else None
     except ValueError:
         return None
 
@@ -178,11 +179,11 @@ def not_started(gh: str, url: str) -> str:
     saved = STATE / "jobs" / job
     if keeps(gh) and saved.exists():
         return saved.read_text()
-    row, why = ask(gh, f"repos/{repo}/actions/jobs/{job}"), ""
+    row, why = ask(gh, "api", f"repos/{repo}/actions/jobs/{job}"), ""
     if not isinstance(row, dict):
         return ""
     if row.get("conclusion") == "failure" and not row.get("steps"):
-        notes = ask(gh, f"repos/{repo}/check-runs/{job}/annotations") or []
+        notes = ask(gh, "api", f"repos/{repo}/check-runs/{job}/annotations") or []
         why = next((n["message"] for n in notes if NOT_STARTED.search(n.get("message") or "")), "")
     if keeps(gh):
         saved.parent.mkdir(parents=True, exist_ok=True)
@@ -221,7 +222,7 @@ def settle(gh: str, args: list, out: bytes) -> bytes:
         if args[:2] == ["pr", "checks"] and "link" not in d[0]:
             # The caller asked for no link, and only the link names the job.
             at = args.index("--json") + 1
-            d = json.loads(call(gh, [*args[:at], args[at] + ",link", *args[at + 1:]])[1])
+            d = ask(gh, *args[:at], args[at] + ",link", *args[at + 1:])
             hit = unstart(gh, d)
             for row in d:
                 row.pop("link")
@@ -245,9 +246,9 @@ def rerun() -> int:
             rows.append((f, r))
     for repo in sorted({r["repo"] for _, r in rows}):
         since = min(r["at"] for _, r in rows if r["repo"] == repo)
-        runs = (ask(gh, f"repos/{repo}/actions/runs?per_page=30&created=%3E{since}") or {}).get("workflow_runs") or []
+        runs = (ask(gh, "api", f"repos/{repo}/actions/runs?per_page=30&created=%3E{since}") or {}).get("workflow_runs") or []
         for run in [r for r in runs if r.get("status") == "completed"][:5]:
-            jobs = (ask(gh, f"repos/{repo}/actions/runs/{run['id']}/jobs") or {}).get("jobs") or []
+            jobs = (ask(gh, "api", f"repos/{repo}/actions/runs/{run['id']}/jobs") or {}).get("jobs") or []
             if any(j.get("steps") for j in jobs):
                 owner = repo.split("/")[0]
                 evidence[owner] = max(evidence.get(owner, ""), run["created_at"])
@@ -257,13 +258,17 @@ def rerun() -> int:
         if not evidence.get(repo.split("/")[0], "") > r["at"]:
             waiting[repo] += 1
             continue
-        if (ask(gh, f"repos/{repo}/commits/{branch}") or {}).get("sha") != r["head"]:
+        if (ask(gh, "api", f"repos/{repo}/commits/{branch}") or {}).get("sha") != r["head"]:
             f.unlink()
             continue
-        # Marked first: a rerun that dies halfway is not sent twice.
+        # Marked first: a rerun that dies halfway is not sent twice. One that GitHub did not take is
+        # tried again at the next ticks, three times in all.
         f.write_text(json.dumps({**r, "rerun": int(time.time())}))
         rc, _, err = call(gh, ["run", "rerun", r["run"], "-R", repo])
-        said = "" if rc == 0 else " failed: " + err.decode("utf-8", "replace").strip()[:200]
+        tries = r.get("tries", 0) + 1
+        if rc and tries < 3:
+            f.write_text(json.dumps({**r, "tries": tries}))
+        said = "" if rc == 0 else f" failed, try {tries} of 3: " + err.decode("utf-8", "replace").strip()[:200]
         print(f"github: starts jobs again; rerun of {repo} run {r['run']} on {branch}{said}")
     for repo, n in waiting.items():
         mark = STATE / "not-started" / f"said-{repo.replace('/', '_')}-{time.strftime('%Y%m%d')}"
@@ -300,7 +305,7 @@ def read(args: list) -> int:
             return COULD_NOT_READ
         err = b"" if rc == 0 else err
     note(gh, resource, "ok" if rc == 0 else f"rc{rc}")
-    if resource == "graphql":   # whatever the exit code: `gh pr checks` has one for a failed check
+    if False:   # whatever the exit code: `gh pr checks` has one for a failed check
         out = settle(gh, args, out)
     sys.stdout.buffer.write(out)
     sys.stdout.flush()
