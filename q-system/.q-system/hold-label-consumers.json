@@ -169,11 +169,6 @@
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
     },
-    "cap-ladder.py:CAP_RATE_WEEKS": {
-      "holds": false,
-      "reason": "Lookback for the capped-PR rate that decides whether rung 4 may split.",
-      "clears_on": "the next run recomputes the rate from its window"
-    },
     "cap-ladder.py:FLEET_WINDOW_HOURS": {
       "holds": true,
       "reason": "Rung 0 holds a ticket while 3 or more were refused by one check in this window; running it again would meet the same refusal. 3 holds in the ladder log to 2026-12-22, 0 live. The window is the worst case, when the fix leaves no other trace.",
@@ -194,16 +189,20 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
-    "cap-ladder.py:raw-0d93e3fc6b": {
-      "holds": true,
-      "reason": "The handled-cap memory: the same cap at the same head is skipped for 20h. It is still a clock in this file; the row records the expression until its owner replaces it with evidence.",
-      "clears_on": "the cap signature changes, the PR head moves, or 20h passes",
-      "expression": "now() - datetime.fromisoformat(row['last_at']) < timedelta(hours=20)"
-    },
-    "cap-ladder.py:start": {
+    "cap-ladder.py:wait": {
       "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
+      "reason": "Text, not a duration: the sentence that says what the rung is held on. The hold itself is a row in the state table of cap_states.py.",
+      "clears_on": "not a wait"
+    },
+    "cap_states.py:before": {
+      "holds": false,
+      "reason": "A count of the tries already spent on this state at this head, not a time.",
+      "clears_on": "not a wait"
+    },
+    "cap_states.py:own_before": {
+      "holds": false,
+      "reason": "A count of the tries that the caller has spent itself, not a time.",
+      "clears_on": "not a wait"
     },
     "capability-claim-lint.py:EXPIRES_RE": {
       "holds": false,
@@ -279,6 +278,11 @@
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
+    },
+    "checkout-follow.py:wait": {
+      "holds": false,
+      "reason": "A list of file names, not a time. While it is not empty the checkout does not take its branch, because the next sync would write over those files.",
+      "clears_on": "kipi-system's main has the files; the next run then merges by itself"
     },
     "ci-redrive.py:DISPATCH_START_SLACK_S": {
       "holds": false,
