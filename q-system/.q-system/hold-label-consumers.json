@@ -184,11 +184,6 @@
       "reason": "Seconds one run waits for a second sender's lock before it gives up.",
       "clears_on": "the lock is free"
     },
-    "cap-ladder.py:after": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
     "cap-ladder.py:cutoff": {
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
@@ -204,11 +199,6 @@
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
-    },
-    "capability-claim-lint.py:EXPIRES_RE": {
-      "holds": false,
-      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
-      "clears_on": "the operation completes, or its caller retries"
     },
     "capability-claim-lint.py:WINDOW": {
       "holds": false,
@@ -275,16 +265,6 @@
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
     },
-    "checkout-follow.py:after_move": {
-      "holds": false,
-      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
-      "clears_on": "the operation completes, or its caller retries"
-    },
-    "checkout-follow.py:wait": {
-      "holds": false,
-      "reason": "A list of file names, not a time. While it is not empty the checkout does not take its branch, because the next sync would write over those files.",
-      "clears_on": "kipi-system's main has the files; the next run then merges by itself"
-    },
     "ci-redrive.py:DISPATCH_START_SLACK_S": {
       "holds": false,
       "reason": "How close a dispatch line and a start must be to count as the same start; the log line lands minutes before the state change.",
@@ -296,11 +276,6 @@
       "clears_on": "not a wait; the named clock's row holds it"
     },
     "claude-integrity-tripwire.py:LOCK_WAIT_DEFAULT": {
-      "holds": false,
-      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
-      "clears_on": "the operation completes, or its caller retries"
-    },
-    "claude-path-write-guard.py:LAYER2_BASELINE_NAME": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
@@ -320,11 +295,6 @@
       "reason": "A merged branch younger than this is not cleaned up; no ticket waits on the cleanup.",
       "clears_on": "not a wait"
     },
-    "client-name-pretool.py:quiet": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
     "consulting_board.py:WEEK_DAYS": {
       "holds": false,
       "reason": "How far ahead the This Week section reads.",
@@ -335,22 +305,12 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
-    "converge.sh:before": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
     "critical-stall-alarm.py:STALL_MINUTES": {
       "holds": false,
       "reason": "When a critical ticket that did not move is raised. It speeds work up.",
       "clears_on": "not a wait"
     },
     "daily-linear-digest.py:since": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
-    "daily-linear-digest.py:since_iso": {
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
@@ -480,11 +440,6 @@
       "reason": "Slack when two logs of one run are matched.",
       "clears_on": "not a wait"
     },
-    "fleet-health-daily.py:since": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
     "fleet-run.sh:deadline": {
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
@@ -530,11 +485,6 @@
       "reason": "Bounds the probes of one run.",
       "clears_on": "not a wait"
     },
-    "gates-red-filer.py:span": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
     "gh_read.py:KEEP_HOURS": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
@@ -555,16 +505,6 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
-    "hook-path-resolve-check.py:window": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
-    "jev_backlog_rank.py:STALE_WORDS": {
-      "holds": false,
-      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
-      "clears_on": "the operation completes, or its caller retries"
-    },
     "jev_backlog_rank.py:WINDOW_DAYS": {
       "holds": false,
       "reason": "How much history the ranking reads.",
@@ -584,11 +524,6 @@
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
-    },
-    "jev_backlog_rank.py:n_min": {
-      "holds": false,
-      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
-      "clears_on": "the operation completes, or its caller retries"
     },
     "job_effect.py:DEFAULT_STALE_INTERVALS": {
       "holds": false,
@@ -630,26 +565,6 @@
       "reason": "How often one unchanged refusal is reported again.",
       "clears_on": "not a wait"
     },
-    "kipi-job-pinned.sh:after": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
-    "kipi-job-pinned.sh:before": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
-    "lane-watchdog.py:after": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
-    "lane-watchdog.py:before": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
     "lane-watchdog.py:cooldown_s": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
@@ -675,16 +590,6 @@
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
     },
-    "launchd-intent-verify.py:age": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
-    "lessons-daily.sh:HOLD_OUT": {
-      "holds": false,
-      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
-      "clears_on": "the operation completes, or its caller retries"
-    },
     "lessons-daily.sh:KEEP_WT": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
@@ -705,16 +610,6 @@
       "reason": "A held alert not counted for a day has ended and is closed without a model call. Measured 2026-12-21: 40 of the 82 held alerts were that quiet. Nothing waits on it.",
       "clears_on": "the alert fires again, which files a new ticket"
     },
-    "linear-alert-triage.py:baseline": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
-    "linear-alert-triage.py:by_age": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
     "linear-alert-triage.py:hours": {
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
@@ -734,11 +629,6 @@
       "holds": false,
       "reason": "The human seven-day outage reminder window, converted to 84 two-hour runs.",
       "clears_on": "a successful run clears the outage; the next outage pings on its first run"
-    },
-    "linear-dor-drafter.py:before": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
     },
     "linear-not-done-reopen.py:LOOKBACK_DAYS": {
       "holds": false,
@@ -825,21 +715,6 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
-    "linear-triage-health.py:oldest_days": {
-      "holds": false,
-      "reason": "A local accumulator for the oldest alert's age in one report.",
-      "clears_on": "not a wait; the named dormant thresholds hold it"
-    },
-    "linear-worker.sh:CODEX_HEAD_AFTER": {
-      "holds": false,
-      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
-      "clears_on": "the operation completes, or its caller retries"
-    },
-    "linear-worker.sh:CODEX_HEAD_BEFORE": {
-      "holds": false,
-      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
-      "clears_on": "the operation completes, or its caller retries"
-    },
     "linear-worker.sh:CODEX_OUTAGE_MAX_AGE": {
       "holds": true,
       "reason": "A run would reach the same dead second runner. The bound is not true today: each day a new refusal takes the claim again (ASK-7570 and ASK-7743 held 34.5h). The change is written on ASK-7701, whose PR holds this file.",
@@ -865,16 +740,6 @@
       "reason": "The worker's own time limit, handed to fleet-run.sh so a build ends before the worker does. It bounds one build, not a ticket.",
       "clears_on": "the build ends, or the worker's limit ends it"
     },
-    "linear-worker.sh:ROUND_RECORD_BEFORE": {
-      "holds": false,
-      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
-      "clears_on": "the operation completes, or its caller retries"
-    },
-    "linear-worker.sh:fresh": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
     "linear-worker.sh:secs": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
@@ -889,11 +754,6 @@
       "holds": false,
       "reason": "Bounds one GitHub read.",
       "clears_on": "not a wait"
-    },
-    "merge-bypass-gate.py:_gh_deadline": {
-      "holds": false,
-      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
-      "clears_on": "the operation completes, or its caller retries"
     },
     "merge-survival.py:end": {
       "holds": false,
@@ -920,11 +780,6 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
-    "model_route.py:span": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
     "morning-brief.py:COLLECT_BUDGET_S": {
       "holds": false,
       "reason": "Bounds one section read.",
@@ -945,11 +800,6 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
-    "morning-brief.py:since": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
     "new-setup-check.py:REFRESH_BUDGET_S": {
       "holds": false,
       "reason": "Bounds one refresh.",
@@ -959,11 +809,6 @@
       "holds": false,
       "reason": "How soon a failed plugin refresh is tried again; the spawn itself is answered at once.",
       "clears_on": "not a wait"
-    },
-    "notify-callsite-audit.py:window": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
     },
     "notion_board.py:BUDGET_S": {
       "holds": false,
@@ -1024,11 +869,6 @@
       "holds": false,
       "reason": "Seconds between reads while GitHub still computes mergeable.",
       "clears_on": "GitHub answers"
-    },
-    "pr-review-agent.sh:WT_BEFORE": {
-      "holds": false,
-      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
-      "clears_on": "the operation completes, or its caller retries"
     },
     "pr-review-agent.sh:_rb_fresh": {
       "holds": false,
@@ -1170,16 +1010,6 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
-    "redrive-unattempted.sh:AFTER": {
-      "holds": false,
-      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
-      "clears_on": "the operation completes, or its caller retries"
-    },
-    "redrive-unattempted.sh:BEFORE": {
-      "holds": false,
-      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
-      "clears_on": "the operation completes, or its caller retries"
-    },
     "review-outcome-watch.py:BASELINE": {
       "holds": false,
       "reason": "What it is compared with.",
@@ -1244,11 +1074,6 @@
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
-    },
-    "review-risk-lib.sh:RISK_HOLD": {
-      "holds": false,
-      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
-      "clears_on": "the operation completes, or its caller retries"
     },
     "review-tier.py:end": {
       "holds": false,
