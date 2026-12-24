@@ -82,8 +82,9 @@ def test_the_nightly_still_exists_and_is_nightly_only():
 #     `--check-only` alone is the whole-tree structure check.
 #   * covers-lint.py WITH path arguments: only the declarations the change
 #     touched. With none it sweeps every fragment.
-#   * never validate-separation.py or `kipi check`: phase 1 is a whole-skeleton
-#     sweep with no diff mode.
+#   * validate-separation.py only as `--changed <base>` (ASK-7832): it fails a
+#     reference the change adds. A phase number is a whole-skeleton sweep.
+#   * never `kipi check`.
 # Honest limit, same as the pytest rule above: a path argument held in a shell
 # variable is trusted, and the step's own `if [ -n ... ]` guard is what keeps an
 # empty variable from turning into a sweep.
@@ -118,7 +119,7 @@ def tree_wide_gates(text: str) -> list[str]:
             hits.append(f"covers-lint with no paths sweeps every declaration: {s}")
         # As a command only: validate.yml's protected-file list names the file
         # as a string, and a string runs nothing.
-        if re.search(r"\bpython3?\s+\S*validate-separation\.py\b", s):
+        if re.search(r"\bpython3?\s+\S*validate-separation\.py\b(?!\s+--changed\s+\S)", s):
             hits.append(f"validate-separation.py is a whole-skeleton sweep: {s}")
         if re.search(r"\bkipi\s+check\b", s):
             hits.append(f"kipi check is a whole-tree gate: {s}")
@@ -138,6 +139,8 @@ def test_no_pr_or_push_workflow_runs_a_tree_wide_gate(wf):
     ("          python3 s/capability-gate.py --repo-root . --check-only", True),
     ("          python3 s/capability-gate.py --repo-root . --diff-base \"$base\"", False),
     ("        run: python3 validate-separation.py 1 --verbose", True),
+    ("          python3 validate-separation.py --changed \"$base\"", False),
+    ("          python3 validate-separation.py --changed", True),
     ("        run: kipi check", True),
     ("        run: pytest q-system/.q-system/tests/test_auto_commit.py -q", False),
     ("      # covers-lint.py --repo-root . used to sweep here", False),

@@ -203,7 +203,8 @@ def _copy(tmp_path, edit=None):
     root = tmp_path / "copy"
     s = root / "q-system/.q-system/scripts"
     s.mkdir(parents=True, exist_ok=True)
-    for f in ("founder_route_gate.py", "exec_ticket_gate.py"):
+    for f in ("founder_route_gate.py", "exec_ticket_gate.py", "linear_connector.py",
+              "client-name-pretool.py"):
         shutil.copy(SCRIPTS / f, s / f)
     shutil.copy(REGISTRY, s.parent / "ticket-producers.json")
     if edit:
@@ -251,7 +252,7 @@ MUTANTS = {
                                  "        if False:"),
     "ensure door": ("exec_ticket_gate.py", "    fr = founder_route_problems(title, description)\n",
                     "    fr = []\n"),
-    "hook door": ("exec_ticket_gate.py", '    fr = founder_route_problems(title, desc, data.get("transcript_path"))\n',
+    "hook door": ("exec_ticket_gate.py", '    fr = founder_route_problems(title, desc, transcript_path)\n',
                   "    fr = []\n"),
 }
 
