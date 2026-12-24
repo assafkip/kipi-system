@@ -2514,6 +2514,13 @@ $DELTA_TESTS"
   # in the delta was still caught. Round 1 and --full keep the model default. The
   # model is unchanged; Part H showed a cheaper model drops breadth.
   REVIEW_LEAN_FLAGS="${REVIEW_LEAN_FLAGS:-} --effort medium"
+else
+  # SIZE DECIDES THE EFFORT (road-40, as Cloudflare does). KIPI_REVIEW_SMALL_LINES=0 turns it off.
+  _changed="$(grep -E '^[+-]' "$PR_CONTEXT_DIR/pr.diff" 2>/dev/null | grep -cvE '^(\+\+\+|---) ')" || _changed=0
+  if [ "$_changed" -gt 0 ] && [ "$_changed" -le "${KIPI_REVIEW_SMALL_LINES:-100}" ]; then
+    REVIEW_LEAN_FLAGS="${REVIEW_LEAN_FLAGS:-} --effort medium"
+    echo "  effort: medium ($_changed changed lines)"
+  fi
 fi
 # Said to the engine on every round that left paths out, full or delta (review
 # round 2 of ASK-6292: the delta round dropped hunks and told nobody).
