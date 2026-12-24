@@ -81,6 +81,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import fcntl
 import hashlib
 import json
@@ -4439,8 +4440,107 @@ def unread_head_review(issue: str, pr: dict, slug: str, row: dict, state: dict, 
     return f"{issue}: PR #{n}: its unread head {head[:10]} was reviewed once and approved{armed}; no step taken"
 
 
+def delta_step(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: dict,
+               apply: bool, tgts: list, report: list) -> str | None:
+    """The delta review of an approved PR that moved, with its row. None = it is spent."""
+    if apply:
+        prune_died(row, keep=f"{slug}#{pr['number']}")
+    if cap_states.tries_left(row, "approved_then_moved", slug, pr):
+        out = delta_review(issue, sigs, pr, slug, row, state, apply, tgts, report)
+        if out is not None:
+            if "which appeared while" in out:
+                enter(report, row, "lane_held", issue, pr, slug, out, wait=True)
+            else:
+                enter(report, row, "approved_then_moved", issue, pr, slug, out,
+                      red="no verdict record" in out or "used its tries" in out)
+        return out
+    if cap_states.tries_used(row, "approved_then_moved", slug, pr) == int(
+            cap_states.state_row("approved_then_moved").get("tries") or 0):
+        out = (f"{issue}: the delta review used its tries at this head; the PR stays open, "
+               f"{NO_RUNG}")
+        enter(report, row, "approved_then_moved", issue, pr, slug, out, red=True)
+        return out
+    return None
+
+
+def siblings_of(issue: str, pr: dict, slug: str, listed: list, ledger_now: dict) -> tuple[list, list]:
+    """The ticket's other open PRs, as (slug, PR, caps): the ladder's own, and those of pr-owner.py.
+
+    A PR that only names the ticket in its title is the ticket's when it holds a cap of its own,
+    as in ladder_owns(). One without is somebody else's work and is in neither list.
+    """
+    ours, others = [], []
+    for sl, p in listed:
+        branch = p.get("headRefName", "")
+        if (sl, p["number"]) == (slug, pr["number"]) or issue_of_pr(branch, p.get("title", "")) != issue:
+            continue
+        sigs = cap_sigs(ledger_now.get(issue) or {}, sl, p["number"], head=p.get("headRefOid", ""),
+                        branch=branch, issue=issue)
+        if title_mapped(p):
+            sigs = [x for x in sigs if x.startswith(PR_CAP_KINDS)]
+            if sigs:
+                ours.append((sl, p, sigs))
+        elif sigs and is_lane_branch(branch, issue):
+            ours.append((sl, p, sigs))
+        else:
+            others.append((sl, p, sigs))
+    return ours, others
+
+
+def read_siblings(issue: str, row: dict, state: dict, r: int, ours: list, others: list,
+                  apply: bool, tgts: list, report: list) -> tuple[str, bool | None]:
+    """(what this run did for one unread PR of the ticket, whether it was read). "" = none is left;
+    None = no review was started, only a wait.
+
+    A ticket was judged by one of its PRs. On 2026-12-24 ASK-7444 had six: 1648, refused at its
+    head, was picked at every run, the next rung was "decide" for the whole ticket, and 1638 and
+    1580, approved and then moved, never got the one read they waited for.
+    One read a run: the next pass takes the next PR, with a fresh list.
+    """
+    waits = []
+    for slug, p, sigs in ours:
+        n = p["number"]
+        ok, head = _live_pr_head(slug, p)
+        if not ok:
+            waits.append(f"the head of PR #{n} could not be read")
+            continue
+        p = dict(p, headRefOid=head)
+        if head_read(slug, head):
+            continue                        # refused or approved at this head: passed over
+        moved = all(x.startswith("approvedmoved:") for x in sigs)
+        refusal = None if moved else review_refusal(REVIEWS, slug, p)
+        if refusal and str(refusal.get("next_actor") or "").strip() != "cap-ladder.py":
+            others.append((slug, p, sigs))  # another actor's turn: only the closing rung waits
+            continue
+        running = running_ci_checks(p.get("statusCheckRollup"))
+        if running:
+            waits.append(f"PR #{n}: a CI check still runs at {head[:10]}")
+            continue
+        # The handled memory is about the PR the ticket is judged by, not about this one.
+        kept = {k: row[k] for k in ("last_at", "handled", "handled_head") if k in row}
+        out = delta_step(issue, sigs, p, slug, row, state, apply, tgts, report) if moved else None
+        if out is None:
+            out = unread_head_review(issue, p, slug, row, state, r, [f"reviewcap:{slug}#{n}"], apply, tgts, report)
+            read = head_read(slug, p["headRefOid"])
+            if read and not out:
+                out = f"{issue}: PR #{n}: its unread head {head[:10]} was reviewed once and refused, {NO_RUNG}"
+            if out:
+                enter(report, row, "unread_head", issue, p, slug, out, own_used=0, decision="READ",
+                      red="the cap stays" in out)
+        for k in ("last_at", "handled", "handled_head"):
+            row.pop(k, None)
+        row.update(kept)
+        if out:
+            return out, head_read(slug, p["headRefOid"])
+    if waits:
+        out = f"{issue}: {'; '.join(waits)}; no step for the ticket before its read, {NO_RUNG}"
+        enter(report, row, "unread_head", issue, None, "", out, own_used=0, wait=True)
+        return out, None
+    return "", None
+
+
 def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: dict,
-          apply: bool, tgts: list, report: list, force_rung: int = 0) -> str:
+          apply: bool, tgts: list, report: list, force_rung: int = 0, others: list | None = None) -> str:
     row = state.get(issue)
     if row is None:
         row = {}
@@ -4451,22 +4551,8 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         enter(report, row, "facts_unreadable", issue, pr, slug, wait, wait=True)
         return f"{issue}: {wait}, {NO_RUNG}"
     if pr and sigs and all(s.startswith("approvedmoved:") for s in sigs):
-        if apply:
-            prune_died(row, keep=f"{slug}#{pr['number']}")
-        if cap_states.tries_left(row, "approved_then_moved", slug, pr):
-            out = delta_review(issue, sigs, pr, slug, row, state, apply, tgts, report)
-            if out is not None:
-                if "which appeared while" in out:
-                    enter(report, row, "lane_held", issue, pr, slug, out, wait=True)
-                else:
-                    enter(report, row, "approved_then_moved", issue, pr, slug, out,
-                          red="no verdict record" in out or "used its tries" in out)
-                return out
-        elif cap_states.tries_used(row, "approved_then_moved", slug, pr) == int(
-                cap_states.state_row("approved_then_moved").get("tries") or 0):
-            out = (f"{issue}: the delta review used its tries at this head; the PR stays open, "
-                   f"{NO_RUNG}")
-            enter(report, row, "approved_then_moved", issue, pr, slug, out, red=True)
+        out = delta_step(issue, sigs, pr, slug, row, state, apply, tgts, report)
+        if out is not None:
             return out
         # Its one delta review is spent, or its tries are used: a cap like any
         # other. After the tries, the unread head takes the normal path.
@@ -4615,6 +4701,12 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         if unread and not spared(row, slug, pr):
             row.pop("pending_close", None)     # a close decided at another head
             row.pop("pending_close_head", None)
+    left = [f"#{p['number']}" for s, p, _ in others or [] if not head_read(s, p.get("headRefOid", ""))]
+    if r >= CLOSE_RUNG and left:
+        out = (f"{issue}: PR {', '.join(left)} of this ticket has an unread head and is not the ladder's; "
+               f"pr-owner.py has it read, and no step that can close comes before that, {NO_RUNG}")
+        enter(report, row, "unread_head", issue, pr, slug, out, own_used=0, actor="pr-owner.py", wait=True)
+        return out
     rec = review_record(REVIEWS, slug, pr["number"]) if pr else {}
     approved = bool(head) and ((rec.get("head_sha") == head and rec.get("verdict") in APPROVES)
                                or head_approved(slug, head))
@@ -5188,19 +5280,17 @@ def main(argv=None) -> int:
         bare = b.lower() == f"{LANE_PREFIX}{issue.lower()}"
         return (0 if bare else 1) if own else (2 if bare else 3)
 
-    for want in (0, 1, 2, 3, 4):
-        for slug, pr in listed:
-            if rank(slug, pr) != want:
-                continue
-            issue = issue_of_pr(pr.get("headRefName", ""), pr.get("title", ""))
-            if issue and issue not in prs_by_issue:
-                prs_by_issue[issue] = pr
-                slug_by_pr[(issue, pr["number"])] = slug
+    for _, slug, pr in sorted(((rank(sl, p), sl, p) for sl, p in listed), key=lambda x: x[0]):
+        issue = issue_of_pr(pr.get("headRefName", ""), pr.get("title", ""))
+        if issue and issue not in prs_by_issue:
+            prs_by_issue[issue] = pr
+            slug_by_pr[(issue, pr["number"])] = slug
 
     # --issue: SAY THE NEXT STEP BEFORE ANY WRITE (no surprise close). The PR is
     # matched above, and the checks below run before carry_sweep, risk_sweep or
     # any state, Linear, review or GitHub write. The issue need not be in caps.
-    if args.issue:
+    # A step that a pass started is no hand run: its locks say so, and climb() asks close_gate().
+    if args.issue and not args.step_locks:
         pr = prs_by_issue.get(args.issue)
         if not pr:
             say(f"{args.issue}: no open PR; there is no PR for a rung to close")
@@ -5226,6 +5316,13 @@ def main(argv=None) -> int:
                    else f"cannot close PR #{pr['number']}")
                 + (f" now: no reviewer with tools has read {head[:10]}, so it is read or spared first"
                    if first else ""))
+            ours, others = siblings_of(args.issue, pr, slug, listed, ledger_now)
+            first_read, _ = read_siblings(args.issue, copy.deepcopy(row), {}, r, ours, others, False, tgts, [])
+            if first_read:
+                say(f"{args.issue}: before that rung: {first_read}")
+                if args.rung:
+                    say(f"{args.issue}: refused: another PR of the ticket has an unread head")
+                    return 5
             if args.rung and args.rung != name:
                 say(f"{args.issue}: refused: the next rung is {name}, not {args.rung}")
                 return 5
@@ -5564,6 +5661,26 @@ def main(argv=None) -> int:
                           actor=str(d.get("target") or "the blocker"))
                     state[issue] = row
                     continue
+            # EVERY OPEN PR OF THE TICKET IS READ BEFORE A STEP FOR THE TICKET (ASK-7786).
+            ours, others = siblings_of(issue, pr, slug, listed, ledger_now) if pr else ([], [])
+            if t.get("state_type") in DEAD_TYPES or (args.apply and not side and done + review_starts >= args.limit):
+                ours = []
+            if ours:
+                # A pass only asks: on copies, or it would use up what its step has to see.
+                look = args.apply and not side
+                seen_row, seen_state = (row, state) if look else (copy.deepcopy(row), dict(state))
+                out, was_read = read_siblings(issue, seen_row, seen_state, int(row.get("rung", 0) or 0) + 1, ours,
+                                              others, look, tgts, report if not side else [])
+                review_starts += 1 if out and look and was_read is not None else 0
+                if out and side:
+                    start_step(issue, row, pr, slug)
+                    continue
+                if out:
+                    say(out)
+                    state[issue] = row
+                    if was_read and args.apply:
+                        turned[issue] = ("slot", "the next PR of this ticket")
+                    continue
             # A DISPUTE SETTLES BEFORE THE UNREAD-HEAD REVIEW, AND BEFORE ANY
             # RUNG, BOTH UNDER THE RUN'S LIMIT. A false claim gives its round
             # back, so the head is unread below. A true or unsettled claim is
@@ -5688,7 +5805,7 @@ def main(argv=None) -> int:
             state[issue] = row
             before_climb = len(report)
             out = climb(issue, sigs, t, pr, slug, state, args.apply, tgts, report,
-                        force_rung=4 if force_finish else 0)
+                        force_rung=4 if force_finish else 0, others=others)
             say(out)
             for _row in report[before_climb:]:
                 _row["_effect_planned"] = True

@@ -306,6 +306,94 @@ def case_job_end(w: World) -> None:
     w.settle()
 
 
+SHA = lambda short: short.ljust(40, "0")
+SEVERAL = {1648: ("not-started", SHA("508db55b7")), 1638: ("refused-redrive", SHA("bb5bc7395")),
+           1580: ("live-type", SHA("b77753fb4"))}
+
+
+def several(w: World, titled: bool = False) -> None:
+    """ASK-7444 on 2026-12-24, as ASK-1 at rung 4: 1648 refused at its head, 1638 and 1580 approved and
+    then moved, and with `titled` 1580 shares the ticket by its title only."""
+    prs = [pr(1, number=n, headRefName=("claude/live" if titled and n == 1580 else f"sana/ask-1-{b}"), headRefOid=h)
+           for n, (b, h) in SEVERAL.items()]
+    world = json.loads((w.t / "gh-world.json").read_text())
+    (w.t / "gh-world.json").write_text(json.dumps(dict(world, **{"o/r": prs})))
+    for n, (_, h) in SEVERAL.items():
+        (w.t / f"reviews/.round-cap-o_r-pr-{n}").write_text("")
+        (w.t / f"reviews/o_r__pr-{n}.verdict.json").write_text(json.dumps(
+            {"pr": n, "verdict": "REQUEST CHANGES" if n == 1648 else "APPROVE", "usable": True, "round": 4,
+             "usable_round": 4, "head_sha": h if n == 1648 else "e" * 40, "reviewed_by": "claude-opus-5",
+             "ts": "2026-11-09T03:00:00Z"}))
+    w.base.mkdir(exist_ok=True)
+    (w.base / "state.json").write_text(json.dumps({"ASK-1": {"rung": 4}}))
+    T.finish_ran(w.env, "ASK-1", 1648, "sana/ask-1-not-started", SEVERAL[1648][1])
+
+
+def case_every_pr_of_a_ticket(w: World) -> None:
+    several(w)
+    read = lambda: [n for n, *_ in w.lines("began.log")]
+    w.run("--issue", "ASK-1")
+    dry = w.text()
+    check("the announced step is the read of the next PR, and --rung is refused before it",
+          "before that rung:" in dry and "PR #1638" in dry and w.run("--issue", "ASK-1", "--rung", "decide")[0] == 5, dry)
+    w.run("--apply", "--in-line")
+    check("a PR refused at its head is passed over: the next one with an unread head is read",
+          read() == ["1638"] and w.rows()["ASK-1"]["rung"] == 4, (read(), w.text()))
+    rep = [r for r in json.loads((w.base / "report.json").read_text())["rows"] if r["issue"] == "ASK-1"]
+    check("the report names the PR that was read", rep[-1].get("pr") == 1638, rep)
+    w.run("--apply", "--in-line")
+    check("the run after it reads the one after that, and still no rung",
+          read() == ["1638", "1580"] and w.rows()["ASK-1"]["rung"] == 4, (read(), w.text()))
+    # A fourth PR of the ticket (1640 that day): unread, with no cap of its own, so not the ladder's.
+    world = json.loads((w.t / "gh-world.json").read_text())
+    other = pr(1, number=1640, headRefName="sana/ask-1-test-folders", headRefOid=SHA("058a245fe"))
+    (w.t / "gh-world.json").write_text(json.dumps(dict(world, **{"o/r": [*world["o/r"], other]})))
+    (w.t / "out.log").unlink()
+    w.run("--apply", "--in-line")
+    check("no closing rung while a PR that is not the ladder's is unread, and the ladder does not read it",
+          "PR #1640 of this ticket has an unread head" in w.text() and len(read()) == 2
+          and w.rows()["ASK-1"]["rung"] == 4, (read(), w.text()))
+    (w.t / "reviews/o_r__pr-1640.verdict.json").write_text(json.dumps(
+        {"pr": 1640, "verdict": "APPROVE", "usable": True, "head_sha": SHA("058a245fe"), "reviewed_by": "claude-opus-5"}))
+    (w.t / "out.log").unlink()
+    w.run("--apply", "--in-line")
+    check("with every head read the ticket is judged again", "unread head" not in w.text() and T.log(w.env, "fable"), w.text())
+
+
+def case_closing_rung_from_a_pass(w: World) -> None:
+    """--issue by hand refuses a closing rung without its name. A step that a pass started is no hand."""
+    several(w)
+    for n in (1638, 1580):
+        world = json.loads((w.t / "gh-world.json").read_text())
+        (w.t / "gh-world.json").write_text(json.dumps(dict(world, **{"o/r": [p for p in world["o/r"] if p["number"] != n]})))
+    w.run("--apply")
+    asked = until(lambda: T.log(w.env, "fable"), 60)
+    w.settle()
+    check("a pass gets its closing rung taken by the step", bool(asked) and "pass --rung decide" not in w.text(), w.text())
+    w.run("--issue", "ASK-1", "--apply")
+    check("and a run by hand is still refused or done", len(T.log(w.env, "fable")) == len(asked or []), w.text())
+
+
+def case_ticket_prs_side_by_side(w: World) -> None:
+    several(w, titled=True)
+    w.run("--apply")
+    got = until(lambda: len(w.lines("ended.log")) == 2, 90)
+    w.settle()
+    check("one pass, and the ends of the steps get every PR of the ticket read, by branch or by title",
+          bool(got) and [n for n, *_ in w.lines("began.log")] == ["1638", "1580"], (w.lines("began.log"), w.text()))
+
+
+def case_ci_of_a_sibling(w: World) -> None:
+    several(w)
+    world = json.loads((w.t / "gh-world.json").read_text())
+    for p in world["o/r"][1:]:
+        p["statusCheckRollup"] = [{"__typename": "CheckRun", "name": "verify", "status": "IN_PROGRESS"}]
+    (w.t / "gh-world.json").write_text(json.dumps(world))
+    w.run("--apply", "--in-line")
+    check("while CI runs on them nothing is read and no rung is taken",
+          not w.lines("began.log") and w.rows()["ASK-1"]["rung"] == 4 and "a CI check still runs" in w.text(), w.text())
+
+
 def case_wake_during_a_step(w: World) -> None:
     (w.t / "takes").write_text("6")
     w.run("--apply")
@@ -403,7 +491,9 @@ def case_watcher(w: World) -> None:
 
 
 CASES = [(case_five_prs, {"prs": 5}), (case_two_runs_at_once, {"prs": 2, "takes": 3}), (case_killed_step, {}),
-         (case_wake, {"prs": 2}), (case_lane_end, {}), (case_half_written_note, {}), (case_job_end, {}), (case_wake_during_a_step, {}), (case_rows, {}), (case_order, {"prs": 6}),
+         (case_wake, {"prs": 2}), (case_lane_end, {}), (case_half_written_note, {}), (case_job_end, {}), (case_every_pr_of_a_ticket, {}),
+         (case_closing_rung_from_a_pass, {}), (case_ticket_prs_side_by_side, {}), (case_ci_of_a_sibling, {}), (case_wake_during_a_step, {}),
+         (case_rows, {}), (case_order, {"prs": 6}),
          (case_watcher, {})]
 
 

@@ -817,7 +817,7 @@ def test_every_main_loop_exit_has_enter():
 
     def call_enter(stmt) -> bool:
         return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-                   and n.func.id in ("enter", "step_runs", "start_step") for n in ast.walk(stmt))
+                   and n.func.id in ("enter", "step_runs", "start_step", "read_siblings", "delta_step") for n in ast.walk(stmt))
 
     def walk(body, entered: bool) -> bool:
         for stmt in body:
