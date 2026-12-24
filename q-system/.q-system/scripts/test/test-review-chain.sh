@@ -47,7 +47,9 @@ cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slu
 # The real table, so the chain under test is the one production reads.
 cp "$ROOT/q-system/.q-system/model-routing.json" "$SK/"
 # STUB_ROUNDS / STUB_ALLOW put one run past its review cap (G5); unset, no cap ever.
+# Only the counts are made up: `tools` and `record` go to the real script.
 printf '%s\n' '#!/usr/bin/env python3' 'import os, sys' \
+  "if sys.argv[1] in ('tools', 'record'): os.execv(sys.executable, [sys.executable, '$SRC_DIR/review-rounds.py'] + sys.argv[1:])" \
   'print({"allow": os.environ.get("STUB_ALLOW", "99"), "count": os.environ.get("STUB_ROUNDS", "0")}.get(sys.argv[1], ""))' > "$SK/scripts/review-rounds.py"
 G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "control code"
 git -C "$WORK/skel" update-ref refs/remotes/origin/main HEAD   # every review tree has it; built_by reads from there
