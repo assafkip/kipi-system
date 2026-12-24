@@ -19,8 +19,9 @@ jobs:
       - run: |
           mkdir -p "$RUNNER_TEMP/out"
           for p in .measure/pickers/*.py; do
-            python3 .measure/replay.py "$p" . .measure/hist-slim.json "$RUNNER_TEMP/out/$(basename "$p" .py).json"
+            python3 .measure/replay.py "$p" . .measure/hist-slim.json "$RUNNER_TEMP/out/$(basename "$p" .py).json" &
           done
+          wait
       - uses: actions/upload-artifact@v4
         if: always()
         with:

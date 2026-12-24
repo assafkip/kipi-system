@@ -103,6 +103,12 @@ def inputs(sha, base):
                 c = e.get("covers")
                 if isinstance(c, list) and c and all(isinstance(x, str) and x for x in c):
                     cov[q] = c
+    if getattr(cs, "ALL_TESTS", False):
+        for p in t:
+            n = p.rsplit("/", 1)[-1]
+            if (n.startswith(("test_", "test-")) and n.endswith((".py", ".sh")) and "/fixtures/" not in p
+                    and not p.startswith(".review-tmp") and p not in decl):
+                decl[p] = blob(t[p])
     texts, stems = {}, set()
     for p in t:
         if p.endswith((".py", ".sh")):
