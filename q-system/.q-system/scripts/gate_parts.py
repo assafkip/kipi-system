@@ -8,8 +8,8 @@ never WHETHER: change-size.py stays the one picker.
 
 THREE STEPS, one per job in validate.yml:
   plan   capability-gate.py --diff-base B --plan-out plan.json. Picks once and calls
-         write_plan here. One pick, because four machines that each picked for
-         themselves could disagree, and a test all four leave to another runs nowhere.
+         write_plan here. One pick, because machines that each picked for
+         themselves could disagree, and a test each leaves to another runs nowhere.
   run    gate_parts.py run --plan plan.json --part K --out DIR. Runs part K through
          capability-gate.py's own runner and writes DIR/part-K.json.
   join   gate_parts.py join --plan plan.json --results DIR. The required check.
@@ -39,9 +39,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SECONDS_FILE = "q-system/.q-system/test-seconds.json"
-MAX_PARTS = 4
+# Replayed over 40 green runs of 2026-12-24 (ASK-8014): on four machines the slowest one
+# tested for over 420 s in 6 of them (longest 558 s), on six in none (longest 386 s).
+# Eight gained 14 s at the median, so six.
+MAX_PARTS = 6
 # One machine's share before a second one is worth its set-up.
-PART_TARGET_S = 240
+PART_TARGET_S = 150
 # A test nobody has timed yet. The median of the 585 timed on 2026-12-23 is
 # 1.6 s; this is above it so a batch of new tests spreads out instead of piling up.
 # These need the plugin's own dependencies, installed only on the machine that runs them.

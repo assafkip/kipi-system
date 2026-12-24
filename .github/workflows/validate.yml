@@ -56,7 +56,7 @@ jobs:
 
   # THE TESTS RUN ON SEVERAL MACHINES (ASK-7719). Measured 2026-12-23 over 155 green
   # PR runs: 1249 s median, 1148 s of it the capability gate step on one machine.
-  # Three jobs now: `plan` picks the tests once, `tests` runs them in up to four
+  # Three jobs now: `plan` picks the tests once, `tests` runs them in several
   # parts, `validate` proves that every picked test ran and is the required check.
   # How the parts are made and compared: q-system/.q-system/scripts/gate_parts.py.
   plan:
