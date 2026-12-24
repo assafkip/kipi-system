@@ -162,6 +162,8 @@ def ask(gh: str, *args):
     if refused(rc, err):
         sys.stderr.write("could not read GitHub: whether a failed job ever started\n")
         raise SystemExit(COULD_NOT_READ)
+    if b"No commit found" in err:   # the branch is gone: an answer, and the wait on it is over
+        return {"sha": "gone"}
     try:
         # `gh pr checks` has an exit code for a failed check; `gh api` prints a body for a 404 too.
         return json.loads(out) if rc == 0 or args[0] == "pr" else None
@@ -275,7 +277,7 @@ def rerun() -> int:
         if not (attempt and head):   # no answer is not "the branch moved on"
             waiting[repo] += 1
             continue
-        if attempt > r["attempt"] or head != r["head"]:
+        if attempt > r.get("attempt", 1) or head != r["head"]:
             f.unlink()
             continue
         # Counted before it is sent. Whether it worked is read from GitHub at the next tick, so a tick

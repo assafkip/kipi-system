@@ -40,6 +40,8 @@ if path == "pr checks":
     if "link" in keys and rows.get("link") == "refused":
         sys.stderr.write("GraphQL: API rate limit already exceeded for user ID 1.\n"); sys.exit(1)
     print(json.dumps([{k: r[k] for k in keys} for r in rows[path]])); sys.exit(rows.get("checks exit", 0))
+if rows.get(path) == "gone":
+    sys.stderr.write("gh: No commit found for SHA: sana/ask-7956 (HTTP 422)\n"); sys.exit(1)
 if path not in rows:
     sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
 if rows[path] == "refused":
@@ -272,6 +274,22 @@ def test_a_read_without_an_answer_does_not_end_the_wait(gh, path):
     said = tick(home)
     assert len(said) == 1 and "did not start the jobs of 1 runs" in said[0]
     assert reruns(home) == [] and len(waits(home)) == 1
+
+
+def test_a_deleted_branch_ends_the_wait(gh):
+    """GitHub's answer for a branch that is gone, read on 2026-12-24. Nobody needs its checks."""
+    home = gh(rows={**ONE, **started(77, "2026-12-24T12:00:00Z"), "repos/o/r/commits/sana/ask-7956": "gone"})
+    reader("pr", "view", "922", "--json", "statusCheckRollup")
+    assert tick(home) == [] and reruns(home) == [] and not waits(home)
+
+
+def test_a_record_without_an_attempt_is_attempt_one(gh):
+    home = gh(rows={**ONE, **started(77, "2026-12-24T12:00:00Z")})
+    reader("pr", "view", "922", "--json", "statusCheckRollup")
+    f = waits(home)[0]
+    f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text()).items() if k != "attempt"}))
+    tick(home)
+    assert reruns(home) == ["run rerun 110 -R o/r"]
 
 
 def test_a_wait_older_than_the_records_starts_again_at_the_next_read(gh):
