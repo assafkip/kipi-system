@@ -368,6 +368,18 @@ def file_alert(line: str) -> bool:
     return out.returncode == 0
 
 
+def review_wait(repo: str) -> dict | None:
+    """The minutes a green change waits for its verdict (ASK-7973), in the same daily row. A
+    number that was not read is None and never stops this loop."""
+    try:
+        out = subprocess.run([sys.executable, str(HERE / "review-wait.py"), "--repo", repo, "--json"],
+                             capture_output=True, text=True, timeout=600)
+        row = json.loads(out.stdout) if out.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return {k: v for k, v in row.items() if k != "rows"} if row else None
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", required=True, help="owner/name on GitHub")
@@ -414,6 +426,8 @@ def main(argv: list[str]) -> int:
               "baseline": [base_start.isoformat(), win_start.isoformat()], "min_sample": MIN_SAMPLE,
               "status": "worse" if worse or nightly else "healthy", "worse": worse,
               "nightly_red": nightly, "last_7_days": window, "baseline_per_week": per_week}
+    if not a.prs_json:   # a fixture run never reads the live GitHub
+        result["review_wait"] = review_wait(a.repo)
     failed = []
     pending = [(m, alert_line(m, window, per_week)) for m in worse]
     pending += [(f"nightly_red:{row['workflow']}", nightly_alert_line(row)) for row in nightly]
@@ -433,6 +447,7 @@ def main(argv: list[str]) -> int:
         "nightly_red": [f"{r['workflow']}:{r['nights']}" for r in nightly],
         "last_7_days": {k: window[k] for k in ("merges", *METRICS, "reverts_per_1000")},
         "baseline_per_week": per_week,
+        "review_wait": result.get("review_wait"),
         "ci_red_labelled": len(window["detail"]["ci_red_labelled"]),
         "alerted_this_week": sorted(m for m, w in alerted.items() if w == week)}))
     if failed:
