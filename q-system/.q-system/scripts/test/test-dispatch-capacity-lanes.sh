@@ -487,11 +487,11 @@ open(sys.argv[2], "w").write('        refusals=$((refusals + 1))\n'.join(s.rspli
 open(sys.argv[3], "w").write(s.replace(b, '    [ -n "$refused" ] || skip_repos="${skip_repos:+$skip_repos }$entered"\n    if [ -n "$refused" ]; then\n', 1))
 MUT
 out="$(refusal_fill "$WORK/mut-count.sh")"
-[ "${out%%|*}" != "r3-t3 r3-t4" ] \
+[ "${out%%|*}" != "r3-t3 r3-t5" ] \
   && ok "N6 a refusal that costs its lane starts [${out%%|*}] in r3, so case 11 is load-bearing" \
   || bad "N6 the counting mutant behaves like the fix" "[$out]"
 out="$(refusal_fill "$WORK/mut-keep.sh")"
-[ "${out%%|*}" != "r3-t3 r3-t4" ] \
+[ "${out%%|*}" != "r3-t3 r3-t5" ] \
   && ok "N7 a refusal that keeps its repo starts [${out%%|*}] in r3, so case 11 is load-bearing" \
   || bad "N7 the keep-repo mutant behaves like the fix" "[$out]"
 
@@ -570,7 +570,7 @@ for id in $QUEUE; do
 done
 verdict
 STUB
-  sed -n '/^pass=0; rc=0; started=0; started_pids=""$/,/^done$/p' "$1" > "$dir/loop.sh"
+  sed -n '/^TURN_REPO=""; TURN_ROW=0$/,/^done$/p' "$1" > "$dir/loop.sh"
   [ -s "$dir/loop.sh" ] || { echo "FATAL: the rotation loop moved in $1"; exit 1; }
   (
     export ROT_WORK="$dir"

@@ -697,7 +697,7 @@ def test_a_review_arriving_after_the_reaper_claim_is_turned_away(env, monkeypatc
     "~/projects/_worktrees_chief_radar-li",
     "~/projects/chief-worktrees/ask-1",
     "~/projects/consulting/projects/client-a/.claude/worktrees/agent-a2",
-    "~/projects/ktlyst-saas/projects/product/.git/kipi-recut/ask-4309-clean",
+    "~/projects/client-saas/projects/product/.git/kipi-recut/ask-4309-clean",
     "~/.local/state/kipi/wt-ask5768",
     "/private/tmp/chief-ask7513",
     "/private/tmp/claude-501/s/314321907541/scratchpad/chief-b44",
