@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """disk_janitor.py: the low-disk run takes the made-up repos that shell tests leave, and nothing
 that could hold work (ASK-7444). Every case runs the real script on a temp HOME and temp folder."""
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -70,6 +72,37 @@ class TestRepos(unittest.TestCase):
         d = self.leftover(hours=5)
         self.assertIn("skip-young", self.janitor())
         self.assertTrue(os.path.isdir(d))
+
+    def look(self, d):
+        """What the janitor before this one did at each run: `git status`, which writes the index."""
+        for repo in ("skel", "inst", "out"):
+            f = os.path.join(d, repo, "f.txt")
+            os.utime(f, (time.time() - 7 * 3600,) * 2)
+            git("status", cwd=os.path.join(d, repo))
+        self.assertGreater(os.stat(os.path.join(d, "skel", ".git")).st_mtime, time.time() - 600)
+
+    def test_an_earlier_look_does_not_keep_it(self):
+        d = self.leftover(hours=8)
+        self.look(d)
+        out = self.janitor()
+        self.assertFalse(os.path.exists(d), out)
+
+    def test_a_commit_in_it_keeps_it(self):
+        d = self.leftover(hours=8)
+        git("commit", "-q", "--allow-empty", "-m", "new work", cwd=os.path.join(d, "inst"))
+        self.assertIn("skip-young", self.janitor())
+        self.assertTrue(os.path.isdir(d))
+
+    def test_a_file_that_goes_during_the_look_makes_it_young(self):
+        """Then something still works in there."""
+        spec = importlib.util.spec_from_file_location("dj_clock", SCRIPT)
+        dj = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dj)
+        d = self.leftover(hours=8)
+        ctx = mock.Mock(now=time.time())
+        self.assertLess(dj.newest_written(ctx, d), ctx.now - 7 * 3600)
+        with mock.patch.object(dj.os, "lstat", side_effect=FileNotFoundError):
+            self.assertEqual(dj.newest_written(ctx, d), ctx.now)
 
     def test_it_stays_while_a_process_works_in_it(self):
         d = self.leftover()

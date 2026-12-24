@@ -637,6 +637,22 @@ def _is_inside(top, path):
     return os.path.realpath(path).startswith(os.path.realpath(top) + os.sep)
 
 
+def newest_written(ctx, path):
+    """newest_mtime without the two dates that a plain `git status` changes: the index and
+    the git folder that holds it. On 2026-12-24 this janitor's own looks had made 1,692
+    finished test folders (1.6 GB) young again. A commit, a fetch or an add writes more
+    than those two, so it still counts."""
+    newest = 0.0
+    for root, dirs, files in os.walk(path, followlinks=False):
+        looked_at = {"index"} if "HEAD" in files and "index" in files else set()
+        for full in [os.path.join(root, f) for f in files if f not in looked_at] + ([] if looked_at else [root]):
+            try:
+                newest = max(newest, os.lstat(full).st_mtime)
+            except OSError:
+                return ctx.now      # cannot tell its age: young
+    return newest
+
+
 def test_repos_gate(ctx, path):
     """tmp-test-repos: pass a folder of a known test shape whose repos are all made up.
 
@@ -3135,7 +3151,7 @@ RULES = [
     # Before tmp-mktemp-shell, which sees the same folders and keeps every repo in them.
     Rule("tmp-test-repos", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$", min_age_days=1,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=test_repos_gate, unlock=True,
-         note="ASK-7444: made-up repos of shell tests; TEST_REPO_SHAPES names them"),
+         clock=newest_written, note="ASK-7444: made-up repos of shell tests; TEST_REPO_SHAPES names them"),
     Rule("tmp-pymp", ["{TMP}/T"], match=r"^pymp-", min_age_days=1,
          note="multiprocessing temp dirs left by killed workers"),
     # ASK-7790: a day in the daily run. It was a day under low disk too, because a
