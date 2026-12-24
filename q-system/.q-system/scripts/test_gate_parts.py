@@ -138,6 +138,17 @@ def test_a_serial_test_counts_for_the_whole_machine():
     assert len(gate_parts.divide([{"path": "t000"}, {"path": "z"}], seconds, 4)) == 1
 
 
+
+def test_a_limit_stays_well_above_the_recorded_time():
+    gate = gate_parts.load_gate()
+    rec = {"a": 48.0, "b": 3.0, "c": 281.0}
+    assert gate.limit_for({"path": "a"}, rec) == 192
+    assert gate.limit_for({"path": "b"}, rec) == 60, "a short test keeps the default"
+    assert gate.limit_for({"path": "b", "timeout_s": 300}, rec) == 300, "a declared limit is never lowered"
+    assert gate.limit_for({"path": "c"}, rec) == gate.TIMEOUT_MAX_S
+    assert gate.limit_for({"path": "never timed"}, rec) == 60
+
+
 @pytest.fixture
 def repo(tmp_path):
     """A small repo with two declared tests, on a commit after `base`."""
@@ -195,6 +206,15 @@ def test_plan_run_and_join_end_to_end(repo, tmp_path):
     assert len(json.loads((tmp_path / "ran.json").read_text())["rows"]) == 2
     rc, out = _run(r, env, "gate_parts.py", "join", "--plan", plan, "--results", tmp_path / "none", *jobs)
     assert rc == 1 and "  RED: part 1 of 1 left no result" in out, out
+
+
+def test_the_gate_runs_a_test_under_its_raised_limit(repo, tmp_path):
+    r, git, env = repo
+    (r / "q-system/.q-system/test-seconds.json").write_text(
+        json.dumps({"seconds": {"q-system/.q-system/scripts/test-one.sh": 48}}))
+    rc, out = _run(r, env, "capability-gate.py", "--repo-root", ".", "--diff-base", "base")
+    assert re.search(r"test-one\.sh \d+\.\ds of 192s", out), out
+    assert re.search(r"test-two\.sh \d+\.\ds of 60s", out), out
 
 
 def test_a_red_test_reaches_the_join_with_its_own_line(repo, tmp_path):
