@@ -111,6 +111,22 @@ class SparseCheckout(unittest.TestCase):
             "the sparse-hidden file was deleted by the same run",
         )
 
+    def test_a_file_the_sparse_rules_keep_on_disk_is_a_real_deletion(self):
+        """PR #1625 review round 1: every absent path was excused, so a guarded file deleted
+        for real lost its ASK-1515 refusal and the run said it was not a deletion."""
+        self._write(".claude/rules/hidden.md", "hidden\n")
+        self._write("q-system/canonical/decisions.md", "line\n" * 60)
+        self._seed()
+        git(self.repo, "sparse-checkout", "set", "--no-cone", "/*", "!/.claude/rules/")
+        self.assertEqual(git(self.repo, "read-tree", "HEAD").returncode, 0)
+        (self.repo / "q-system/canonical/decisions.md").unlink()
+
+        before = self._head()
+        hook = run_hook(self.repo, self.cache)
+        self.assertIn("sparse checkout hides 1 tracked path(s)", hook.stdout)
+        self.assertIn("decisions.md: lost 60 of 60 lines", hook.stdout + hook.stderr)
+        self.assertEqual(self._head(), before)
+
     def test_a_real_deletion_outside_a_sparse_checkout_still_commits(self):
         self._write("q-system/memory/last-handoff.md", "v1\n")
         self._seed()

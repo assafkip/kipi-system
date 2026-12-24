@@ -611,18 +611,23 @@ def sparse_checkout_active():
 def hold_sparse_deletions(groups):
     """Drop absent paths from the commit groups while sparse checkout is live.
 
-    An unattended commit cannot tell a sparse-hidden file from a real deletion
-    once the index has lost its skip-worktree bits. In a sparse checkout it
-    therefore takes no absent path at all; the file stays at HEAD and the run
-    says so. Real edits beside those paths still commit.
+    Once the index has lost its skip-worktree bits, only the sparse rules still tell a
+    hidden file from a deleted one. An absent path the rules keep on disk was deleted, so
+    it goes on to the checks every deletion gets (ASK-1515). Any other absent path stays at
+    HEAD and the run says so. Real edits beside those paths still commit. A git without
+    check-rules names nothing, so every absent path is held.
     """
     if not sparse_checkout_active():
         return groups, []
+    absent = {p for paths in groups.values() for p in paths
+              if not os.path.lexists(os.path.join(PROJ_DIR, p))}
+    deleted = set(run(["git", "sparse-checkout", "check-rules", "-z"],
+                      input="\0".join(absent)).stdout.split("\0")) if absent else set()
     held = []
     for key in list(groups):
         kept = []
         for path in groups[key]:
-            if os.path.lexists(os.path.join(PROJ_DIR, path)):
+            if path in deleted or path not in absent:
                 kept.append(path)
             else:
                 held.append(path)
