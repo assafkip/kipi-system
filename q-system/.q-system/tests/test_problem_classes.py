@@ -358,7 +358,7 @@ def test_the_doors_and_the_job_are_wired():
 
 def test_the_shipped_ledger_is_whole():
     classes = pc.load_ledger()
-    assert len({c["id"] for c in classes}) == len(classes) == 22
+    assert len({c["id"] for c in classes}) == len(classes) == 23
     for c in classes:
         assert c["question"].strip().endswith((".", "?")) and c["match"]["words"] and c["fixes"], c["id"]
         for s in c["symptom"]:
