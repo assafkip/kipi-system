@@ -521,7 +521,7 @@
       "id": "finish-unreadable",
       "source": "linear-worker",
       "class": "transient",
-      "marker": "the ladder finish row could not be read (cap_states.py exit 3)",
+      "marker": "the ladder finish row could not be read (cap_states.py exit $FINISH_RC)",
       "sites": 1,
       "what": "cap_states.py could not read the ladder's finish row, so the worker does not know which branch this ticket builds on. No attempt is charged and nothing is built.",
       "consumer": "com.kipi.dispatch -- the next worker run reads the row again; the read has no state of its own to clear",

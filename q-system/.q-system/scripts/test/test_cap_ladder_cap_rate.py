@@ -389,7 +389,7 @@ def case_finish_branch_needs_an_open_pr() -> None:
         T.check("finish branch: a gh failure is a read failure",
                 run("fail") == (3, ""), "a gh failure was not exit 3")
         T.check("finish branch: no state file is no finish",
-                run("open", with_state=False) == (1, ""), "a missing state file named a branch")
+                run("open", with_state=False) == (4, ""), "a missing state file named a branch")
 
 
 def case_two_unusable_answers_hold_their_head() -> None:
