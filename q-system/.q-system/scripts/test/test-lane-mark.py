@@ -146,7 +146,9 @@ with tempfile.TemporaryDirectory() as d:
     SUBS.mkdir(parents=True)
 
     def iso(t):
-        return t.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        # Milliseconds, as Claude Code writes them. Whole seconds made two agents tie on a fast
+        # GitHub runner (run 51531896922) and never on a loaded Mac.
+        return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
 
     def row(command, at):
         return json.dumps({"type": "assistant", "timestamp": iso(at), "message": {"content": [
