@@ -72,7 +72,7 @@ def _pr(repo: Path, issue_id="probe-1", base=None) -> str:
 
 def _reverify(repo: Path, base: str):
     env = {k: v for k, v in os.environ.items()
-           if k not in ("PYTHONPATH", "KIPI_REAL_PATH_LOG", "CLAUDE_PROJECT_DIR")}
+           if k not in ("PYTHONPATH", "KIPI_REAL_PATH_LOG", "CLAUDE_PROJECT_DIR", "GITHUB_REPOSITORY")}
     return subprocess.run([sys.executable, str(REVERIFY), "--base", base], cwd=repo,
                           capture_output=True, text=True, env=env)
 
