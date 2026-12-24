@@ -267,6 +267,18 @@ while [ $# -gt 0 ]; do
     --refuse-instance-ahead) REFUSE_INSTANCE_AHEAD=1; shift ;;
     --refuse-unlanded-sync) REFUSE_UNLANDED_SYNC=1; shift ;;
     --skip-reach-preflight) SKIP_REACH_PREFLIGHT=1; shift ;;
+    # WHICH FLEET, SAID OUT LOUD (ASK-7953). A pinned source tree holds origin's registry,
+    # which lacks the machine-local rows (ASK-7012), so lessons-daily.sh names the primary's.
+    # A FLAG, NOT KIPI_INSTANCE_REGISTRY: a pinned job that opts in exports that to every child, so a test
+    # fixture running this script would have inherited it and synced into the live fleet.
+    --registry)
+      if [ -z "${2:-}" ] || [ "${2#-}" != "$2" ]; then
+        echo "ERROR: --registry needs a path" >&2
+        exit 1
+      fi
+      REGISTRY="$2"
+      shift 2
+      ;;
     --only)
       ONLY="${2:-}"
       # A dash value is a flag eaten as a name (ASK-6894): `--only --dry-run` made
@@ -279,7 +291,7 @@ while [ $# -gt 0 ]; do
       ;;
     *)
       echo "ERROR: unknown argument: $1" >&2
-      echo "Usage: kipi-update.sh [--dry-run] [--only <instance-name>] [--refuse-instance-ahead] [--refuse-unlanded-sync] [--skip-reach-preflight]" >&2
+      echo "Usage: kipi-update.sh [--dry-run] [--only <instance-name>] [--refuse-instance-ahead] [--refuse-unlanded-sync] [--skip-reach-preflight] [--registry <path>]" >&2
       exit 1
       ;;
   esac
@@ -1455,14 +1467,15 @@ fi
 # printed DISARMED and fanned an unproven HEAD to every instance.
 if [ -n "${KIPI_SKELETON_REMOTE:-}" ] || git -C "$SCRIPT_DIR" remote get-url origin >/dev/null 2>&1; then
   SKELETON_HEAD_BRANCH="$(git -C "$SCRIPT_DIR" symbolic-ref --short -q HEAD || true)"
-  if [ "$SKELETON_HEAD_BRANCH" != "$SKELETON_BRANCH" ]; then
+  # A DETACHED HEAD GOES TO THE PROOF, NOT TO A REFUSAL (ASK-7953). A checkout pinned to
+  # origin/main is detached by construction, and refusing its shape is what kept this job in
+  # the checkout people edit: 19 aborts in its log, the last over a single untracked file. A
+  # detached HEAD has no branch name to be wrong about. What matters is the commit, and
+  # skeleton-provenance.sh below refuses any commit that is not the tip of the branch.
+  if [ -n "$SKELETON_HEAD_BRANCH" ] && [ "$SKELETON_HEAD_BRANCH" != "$SKELETON_BRANCH" ]; then
     echo ""
     echo "ABORT: the skeleton is not on $SKELETON_BRANCH."
-    if [ -z "$SKELETON_HEAD_BRANCH" ]; then
-      echo "  HEAD is detached."
-    else
-      echo "  HEAD is on $SKELETON_HEAD_BRANCH."
-    fi
+    echo "  HEAD is on $SKELETON_HEAD_BRANCH."
     echo ".claude/ and plugins/ rsync from this working tree, so a feature"
     echo "branch fans its unmerged -- or merely older -- copy to every instance."
     echo "Check out $SKELETON_BRANCH and pull before propagating."
@@ -1497,6 +1510,7 @@ if [ -n "${KIPI_SKELETON_REMOTE:-}" ] || git -C "$SCRIPT_DIR" remote get-url ori
     exit 1
   fi
   if ! bash "$PROVENANCE" "$SCRIPT_DIR" "$SKELETON_REMOTE" "$SKELETON_BRANCH"; then
+    [ -n "$SKELETON_HEAD_BRANCH" ] || echo "  HEAD is detached."
     exit 1
   fi
   PROVENANCE_OK=1     # fleet_ship_ref ships HEAD from here on: it is the proven ref
@@ -1557,7 +1571,7 @@ fi
 # fleet against a tree it was not going to copy from -- reproduced against a
 # 137-commit unmerged branch. One reader of "which tree is the source", and it is
 # the script doing the copying.
-if REPLICA_OUT="$(python3 "$REPLICA_GATE" --registry "$SCRIPT_DIR/instance-registry.json" --skeleton "$SCRIPT_DIR" "${REPLICA_SCOPE[@]+"${REPLICA_SCOPE[@]}"}" 2>&1)"; then
+if REPLICA_OUT="$(python3 "$REPLICA_GATE" --registry "$REGISTRY" --skeleton "$SCRIPT_DIR" "${REPLICA_SCOPE[@]+"${REPLICA_SCOPE[@]}"}" 2>&1)"; then
   REPLICA_RC=0
 else
   REPLICA_RC=$?
@@ -1591,7 +1605,7 @@ if [ "$REPLICA_RC" -ne 0 ]; then
     # (PR #460 review, minor).
     echo "ABORT: the divergence gate resolved NO instance roots (named above)."
     echo "Nothing was compared, so this is not a drift report. Fix"
-    echo "$SCRIPT_DIR/instance-registry.json; a gate with an empty population"
+    echo "$REGISTRY; a gate with an empty population"
     echo "cannot report on a fleet it never read."
   else
     echo "ABORT: a replica has drifted ahead of the skeleton (named above)."
@@ -3015,7 +3029,7 @@ reach_preflight() {
   # --gates: run each target's own pre-commit gates in a scratch worktree BEFORE
   # any write (ASK-3621). Scoped to --only so a red gate in one instance cannot
   # stop a run aimed at another. A dry run probes too: the probe is read-only.
-  local audit_args=(--json --gates)
+  local audit_args=(--json --gates --registry "$REGISTRY")
   [ -n "${ONLY:-}" ] && audit_args+=(--only "$ONLY")
   out="$(python3 "$audit" "${audit_args[@]}")" && rc=0 || rc=$?
   if [ -z "$out" ] || [ "$rc" -ne 0 ]; then
@@ -3138,7 +3152,7 @@ PYEOF
     echo "pathspec. It does NOT cover a stale skeleton or a dangling symlink;"
     echo "those are separate gates, above and inside the loop."
     echo ""
-    echo "  clear what is attributable:  python3 $SCRIPT_DIR/fleet-unblock.py --apply"
+    echo "  clear what is attributable:  python3 $SCRIPT_DIR/fleet-unblock.py --apply --registry $REGISTRY"
     echo "  re-measure:                  python3 $audit"
     echo "  proceed anyway:              $0 $UPDATE_ARGV --skip-reach-preflight"
     echo ""
@@ -4767,15 +4781,19 @@ record_sweep_history() {
   fi
   [ "$DRY_RUN" = "--dry-run" ] && mode="dry"
   sha="$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
-  python3 - "$hist" "$mode" "$sha" "$PASS" "$FAIL" "$SKIP" "${ONLY:-}" "$FAILED_IDS" "${GATE_FAIL:-}" <<'PYEOF' ||
+  python3 - "$hist" "$mode" "$sha" "$PASS" "$FAIL" "$SKIP" "${ONLY:-}" "$FAILED_IDS" "${GATE_FAIL:-}" "$REGISTRY" <<'PYEOF' ||
 import json, os, sys
 from datetime import datetime, timezone
-hist, mode, sha, updated, failed, skipped, only, ids, gates = sys.argv[1:10]
+hist, mode, sha, updated, failed, skipped, only, ids, gates, registry = sys.argv[1:11]
+# Who this run covered (ASK-7953): with --registry, two runs at one SHA can cover different
+# fleets, and fleet_sweep_current.py must not read the smaller one as "every instance".
+with open(registry, encoding="utf-8") as handle:
+    population = sorted(i["name"] for i in json.load(handle)["instances"])
 row = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": mode,
        "skeleton_sha": sha, "updated": int(updated), "failed": int(failed),
        "skipped": int(skipped), "only": only,
        "failed_names": [n for n in ids.splitlines() if n],
-       "gate_failed": gates.split()}
+       "gate_failed": gates.split(), "population": population}
 os.makedirs(os.path.dirname(hist) or ".", exist_ok=True)
 with open(hist, "a", encoding="utf-8") as handle:
     handle.write(json.dumps(row) + "\n")

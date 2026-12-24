@@ -399,6 +399,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="write (default: dry run)")
     parser.add_argument("--skeleton", default=str(SKELETON))
+    parser.add_argument("--registry", default="",
+                        help="the fleet to read (default: <skeleton>/instance-registry.json); "
+                             "a pinned skeleton's own copy lacks the machine-local rows (ASK-7953)")
     parser.add_argument("--only", action="append", default=[],
                         help="limit to these instance names (repeatable)")
     # The [no-issue:] token is NOT a bypass added to get past a gate. One client
@@ -422,7 +425,7 @@ def main():
     audit.SKEL_BLOBS = audit.SkeletonBlobs(skeleton)
     rescued = RescuedBlobs(skeleton)
 
-    registry = json.loads((skeleton / "instance-registry.json").read_text())
+    registry = json.loads(pathlib.Path(args.registry or skeleton / "instance-registry.json").read_text())
     entries = [
         i for i in registry["instances"]
         if not str(i.get("status", "")).startswith("merged")
