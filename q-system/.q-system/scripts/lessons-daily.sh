@@ -578,32 +578,32 @@ streak() { python3 "$STREAK_PY" --file "$STREAK_FILE" --ledger "$ESCALATIONS" "$
 # Where this run's fan-out output starts in the log; the failure alert reads from here (ASK-7491).
 PROP_LOG_OFFSET="$(wc -c < "$LOG" 2>/dev/null | tr -d ' ')"
 
+# Sets PROP. The updater decides who was reached; this only reads it (its exit codes are at the
+# end of kipi-update.sh).
+PARTIAL_WHY="$REGISTRY_BAD"
+fan_out() {
+  local rc n
+  if [ -n "${KIPI_PROPAGATE_CMD:-}" ]; then bash -c "$KIPI_PROPAGATE_CMD" >> "$LOG" 2>&1; rc=$?
+  else ( cd "$SKEL" && bash kipi-update.sh ${REG_ARGS[@]+"${REG_ARGS[@]}"} ) >> "$LOG" 2>&1; rc=$?; fi
+  case $rc in
+    0) PROP="propagated to fleet" ;;
+    3) PROP="propagated PARTIALLY"
+       n="$(tail -c +"$(( ${PROP_LOG_OFFSET:-0} + 1 ))" "$LOG" | sed -n 's/^  PARTIAL: \([0-9]* of [0-9]*\) .*/\1/p' | tail -1)"
+       PARTIAL_WHY="${PARTIAL_WHY:+$PARTIAL_WHY; }${n:-not all} instance(s) on the fleet list were reached, the rest are named in $LOG" ;;
+    *) PROP="propagate FAILED" ;;
+  esac
+}
+
 # Rule (finding-10): only a real propagation attempt bumps the streak. In local
 # mode a run that publishes nothing neither resets nor increments it; that is the
 # branch below ("no propagation (nothing published)") and the "nothing new" exit
 # above. In PR mode every run attempts the fan-out, so every run moves it.
-fan_out() {
-  if [ -n "${KIPI_PROPAGATE_CMD:-}" ]; then bash -c "$KIPI_PROPAGATE_CMD"
-  else ( cd "$SKEL" && bash kipi-update.sh ${REG_ARGS[@]+"${REG_ARGS[@]}"} ); fi
-}
-PARTIAL_WHY="$REGISTRY_BAD"
 if [ "${PERSIST:-}" = "FAILED" ] && [ "$PUBLISH_MODE" != pr ]; then
   PROP="no propagation (lessons commit did not land)"
 elif [ "$PUB" -gt 0 ] || [ "$PUBLISH_MODE" = pr ]; then  # PR mode fans out main every run (ASK-2736)
   [ "$PUBLISH_MODE" = pr ] && sync_skel_to_main
   if fleet_already_current; then PROP="fleet already current"
-  else
-    unblock_exhaust
-    fan_out >> "$LOG" 2>&1
-    # The updater decides who was reached; this only reads it (its exit codes: end of kipi-update.sh).
-    case $? in
-      0) PROP="propagated to fleet" ;;
-      3) PROP="propagated PARTIALLY"
-         _n="$(tail -c +"$(( ${PROP_LOG_OFFSET:-0} + 1 ))" "$LOG" | sed -n 's/^  PARTIAL: \([0-9]* of [0-9]*\) .*/\1/p' | tail -1)"
-         PARTIAL_WHY="${PARTIAL_WHY:+$PARTIAL_WHY; }${_n:-not all} instance(s) on the fleet list were reached, the rest are named in $LOG" ;;
-      *) PROP="propagate FAILED" ;;
-    esac
-  fi
+  else unblock_exhaust; fan_out; fi
 else
   PROP="no propagation (nothing published)"
 fi
