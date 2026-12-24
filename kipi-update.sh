@@ -755,6 +755,7 @@ install_vendored_hooks() {
 # Re-running is a no-op ("already-applied"). Never fatal, same as the hook install.
 USER_LEVEL_PROPOSALS=(
   "wire-tool-output-trim-user.json"
+  "linear-connector-door-user.json"
 )
 apply_user_level_proposals() {
   local applier="$SCRIPT_DIR/q-system/.q-system/scripts/apply-claude-changes.sh"

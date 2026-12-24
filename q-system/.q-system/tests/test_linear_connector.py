@@ -217,3 +217,9 @@ def test_the_wired_matcher_reaches_every_write_on_every_server(path):
     missed = [n for n in names if not any(re.fullmatch(m, n) for m in found)]
     assert missed == []
     assert not any(re.fullmatch(m, f"mcp__{BY_ID}__create_draft") for m in found)
+
+
+def test_the_updater_applies_the_user_settings_proposal():
+    # A repo with no kipi settings of its own has only the user hook (PR #1579, second seat).
+    listed = (ROOT / "kipi-update.sh").read_text().split("USER_LEVEL_PROPOSALS=(", 1)[1].split(")", 1)[0]
+    assert '"linear-connector-door-user.json"' in listed
