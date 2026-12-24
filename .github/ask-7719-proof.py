@@ -41,6 +41,7 @@ BREAKS = [
     (TP, '                if all(r.get("status") == "completed" for r in runs):\n', "                if True:\n"),
     (TP, '        if said.get("where") != "github" and not slow:\n            return []\n', ""),
     (TP, '        if said.get("where") != "github":\n            return ["its', '        if False:\n            return ["its'),
+    (TP, '        if len(said.get("counts") or []) != len(need):\n', "        if False:\n"),
     (TP, "        if n < floor:\n", "        if False:\n"),
     (TP, "            if here is not None and (not", "            if False and (not"),
     (TP, "for p in drift(tree)[:3]]", "for p in []]"),
@@ -125,6 +126,8 @@ if what == "old":           # the reproducers on PR #1569's own code: every one 
     sys.exit(0 if lines and all(x.startswith("FAILED") for x in lines) else 1)
 k, of = map(int, sys.argv[2].split("/"))
 lost = 0
+if tests()[0] or subprocess.run(["bash", SH], capture_output=True).returncode:
+    sys.exit("the unbroken code is not green, so no break would show anything")
 for i, (path, good, bad) in enumerate(BREAKS):
     if i % of == k:
         got = broken(path, good, bad)

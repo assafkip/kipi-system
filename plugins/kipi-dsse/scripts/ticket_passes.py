@@ -379,9 +379,11 @@ def recheck(root, said, need: dict, repo: str, floor: int, head: str, drift, slo
         if said.get("where") != "github":
             return ["its receipt names no run on GitHub"
                     + (f" (it says: {said.get('where')}, {said.get('why')})" if said else "")]
+        if len(said.get("counts") or []) != len(need):
+            return [f"the passes ran {len(said.get('counts') or [])} of the {len(need)} checks the spec has now"]
         try:
             asked = [{"command": c, "ran": k["ran"], "skipped": k["skipped"]}
-                     for c, k in zip(need, said["counts"], strict=True)]
+                     for c, k in zip(need, said["counts"])]
             run_id, n = int(said["run_id"]), int(said["n"])
         except (KeyError, TypeError, ValueError) as exc:
             return [f"its receipt cannot be read ({type(exc).__name__})"]

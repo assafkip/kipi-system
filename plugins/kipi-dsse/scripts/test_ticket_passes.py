@@ -297,7 +297,7 @@ def test_a_red_check_stands_so_nobody_repeats_until_it_is_green(tmp_path):
     t.change(mode="green")
     # A commit that changes only the runner's records is the same code.
     (t.repo / ".prd-os/issues/note.md").write_text("n\n")
-    git(t.repo, "add", "-A")
+    git(t.repo, "add", ".prd-os/issues/note.md")
     git(t.repo, "commit", "-qm", "records")
     again = t.verify()
     assert again.returncode == 2 and "refused before running anything" in again.stderr
@@ -490,14 +490,14 @@ def test_a_ticket_closed_without_passes_gets_them_after_the_fact(tmp_path):
 @pytest.mark.parametrize("which", ["the code that ran", "the code of the pull request"])
 def test_a_red_run_counts_for_the_code_that_ran_and_for_the_code_that_merges(tmp_path, which):
     t = Closed(tmp_path)
-    ran = git(t.repo, "rev-parse", "HEAD")
+    ran = t.receipt()[1]["repeats"]["tree"]
     (t.repo / "not-this-tickets-file.txt").write_text("came with main\n")
     t.commit("main merged in")
     assert t.check().returncode == 0
-    rev = ran if which == "the code that ran" else "HEAD"
+    rev = ran if which == "the code that ran" else "HEAD^{tree}"
+    assert tp.code_id(t.repo, ran) != tp.code_id(t.repo, "HEAD")
     hub = t.hub
-    hub.add(tp.title(git(t.repo, "rev-parse", f"{rev}^{{tree}}"), tp.code_id(t.repo, rev), "0" * 40, 2), [1, 2],
-            check="failure")
+    hub.add(tp.title(git(t.repo, "rev-parse", rev), tp.code_id(t.repo, rev), "0" * 40, 2), [1, 2], check="failure")
     hub.save(t.box)
     r = t.check()
     assert r.returncode == 1 and "a check failed on this code" in r.stderr
@@ -538,12 +538,21 @@ def test_faulty_code_that_changed_after_the_passes_is_refused(tmp_path):
     assert t.check().returncode == 1
 
 
-@pytest.mark.parametrize("checks", [[], [{"command": "true", "ran": 1, "skipped": 0}], [{"command": sized.FAST_CHECK, "ran": None, "skipped": None}]],
-                         ids=["no check", "another check", "no count"])
-def test_faulty_a_run_of_less_than_the_spec_is_refused(tmp_path, checks):
+def test_faulty_a_run_without_a_count_is_refused(tmp_path):
     t = Closed(tmp_path)
-    t.forge(checks)
+    t.forge([{"command": sized.FAST_CHECK, "ran": None, "skipped": None}])
     assert t.check().returncode == 1
+
+
+def test_faulty_a_run_of_some_of_the_specs_checks_is_refused(tmp_path):
+    t = Closed(tmp_path)
+    spec = t.repo / ".prd-os/issues/probe-1.md"
+    text = spec.read_text()
+    line = next(x for x in text.splitlines() if x.lstrip().startswith("- ") and sized.FAST_CHECK in x)
+    spec.write_text(text.replace(line, f"{line}\n{line.replace(sized.FAST_CHECK, sized.FAST_CHECK + ' -v')}", 1))
+    t.commit("a second check, which no pass ran")
+    r = t.check()
+    assert r.returncode == 1, r.stdout + r.stderr
 
 
 def test_faulty_a_newer_green_run_does_not_hide_a_red_one_at_verify(tmp_path):
