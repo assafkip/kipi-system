@@ -237,7 +237,8 @@ def workflow_doors(text: str) -> list[str]:
             continue
         for line in step.splitlines():
             hits += line_doors(line)
-        if re.search(r"python3?\s+\S*validate-separation\.py", step) and \
+        # `--changed <base>` sweeps the diff's own files and never reaches the gate (ASK-7832).
+        if re.search(r"python3?\s+\S*validate-separation\.py(?!\s+--changed\s+\S)", step) and \
                 not re.search(r'CAPABILITY_GATE_SKIP:\s*"?1"?', step):
             hits.append("validate-separation.py without CAPABILITY_GATE_SKIP runs the full gate")
         u = re.search(r"(?m)^\s*(?:-\s*)?uses:\s*(\S*\.github/workflows/\S+)", step)
