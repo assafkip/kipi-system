@@ -127,13 +127,13 @@ def case_mutant() -> None:
     """Flip each decision: the low-rate fixture must split, and the thin-coverage
     fixture must route, so both cases can fail."""
     src = T.LADDER.read_text()
-    needle = "if rate is not None and rate < SPLIT_OFF_BELOW:"
+    needle = "if rate is not None and rate < SPLIT_OFF_BELOW"
     if needle not in src:
         T.check("mutant: the comparison exists to flip", False, needle)
     else:
         with tempfile.TemporaryDirectory() as d:
             mut = Path(d) / "cap-ladder.py"
-            T.write_ladder_copy(mut, src.replace(needle, "if rate is not None and rate >= SPLIT_OFF_BELOW:"))
+            T.write_ladder_copy(mut, src.replace(needle, "if rate is not None and rate >= SPLIT_OFF_BELOW"))
             ok, _, out = low_rate_routes(mut)
             T.check("mutant (comparison flipped) is killed: the 1-in-20 fixture no longer routes", not ok, out[-400:])
 

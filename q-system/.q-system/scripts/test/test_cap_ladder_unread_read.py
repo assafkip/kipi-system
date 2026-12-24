@@ -12,6 +12,7 @@ RED ON MAIN: CAP_LADDER_TEST_ROOT=<main scripts dir> python3 <this file>.
 """
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import os
@@ -86,6 +87,14 @@ class World:
 
     def record(self, engine: str, rec: dict) -> None:
         (self.t / "reviews" / engine / "o_r__pr-10.verdict.json").write_text(json.dumps(rec))
+
+    def answered(self, ts: str = "2026-11-09T04:50:00Z", by: str = OPUS) -> None:
+        """Another repo's PR gets a verdict, after the clock of these runs: no outage."""
+        (self.t / "reviews/o_other__pr-77.verdict.json").write_text(json.dumps(
+            {"pr": 77, "verdict": "APPROVE", "usable": True, "head_sha": sha(77), "ts": ts, "reviewed_by": by}))
+
+    def reads_row(self) -> dict:
+        return (self.row().get("unread_reads") or {}).get("o/r:sana/ask-1") or {}
 
     def cap(self) -> None:
         (self.t / "reviews/.round-cap-o_r-pr-10").write_text("")
@@ -214,8 +223,13 @@ def case_pending_close_after_the_pass(w: World) -> None:
 
 
 def case_delta_tries_are_the_tries(w: World) -> None:
-    """delta_review() failed 3 times at this head: no three more here."""
-    st = {"ASK-1": {"rung": 0, "delta_failed": {"o/r#10": 3}, "delta_reviewed": {"o/r#10": {"head": A, "rc": 1}}}}
+    """delta_review() failed 3 times at this head while others got verdicts: no three more here."""
+    st = {"ASK-1": {"rung": 0, "delta_failed": {"o/r#10": 3},
+                    "delta_reviewed": {"o/r#10": {"head": A, "rc": 1, "at": "2026-11-09T04:20:00.1+00:00"}}}}
+    (w.t / "state/state.json").write_text(json.dumps(st))
+    out = w.run("--issue", "ASK-1")
+    check("three failed delta reviews in an outage are no tries: the read comes first", "would review it once" in out, out)
+    w.answered()
     (w.t / "state/state.json").write_text(json.dumps(st))
     out = w.run()
     check("3 failed delta reviews at this head: the step is taken, no 4th try", not w.reads() and w.rung() == 1, out)
@@ -317,20 +331,112 @@ def case_old_comment_is_no_answer(w: World) -> None:
 def case_gh_fault_takes_no_step(w: World) -> None:
     out = w.run()
     check("GitHub cannot be read: no read, no rung, a red line", not w.reads() and w.rung() == 0 and "the cap stays" in out, out)
-    w.run()
-    out = w.run()
-    check("the 3rd run in a row that cannot read it takes the step, with no read", not w.reads() and w.rung() == 1, out)
+    for _ in range(4):
+        w.run()
+    check("a GitHub outage takes no step, however long", not w.reads() and w.rung() == 0, w.row())
+    w.answered()
+    for _ in range(3):
+        out = w.run()
+    check("a diff only this PR cannot get: after 3 such runs the step, with no read", not w.reads() and w.rung() == 1, out)
 
 
 def case_review_that_does_not_land(w: World) -> None:
     rungs = []
-    for i in range(4):
-        w.push(A if i < 3 else sha(5))
+    w.answered()
+    for i in range(5):
+        w.push(A if i < 4 else sha(5))
         w.run()
         rungs.append((len(w.reads()), w.rung()))
-    check("a review that does not land spends no rung twice; the 3rd failure takes the step",
-          rungs[:3] == [(1, 0), (2, 0), (3, 1)], rungs)
-    check("and the next rung's head can be read again", rungs[3] == (4, 2), rungs)
+    check("others get verdicts and this PR does not: 3 failed reads, then the step with no 4th",
+          rungs[:4] == [(1, 0), (2, 0), (3, 0), (3, 1)], rungs)
+    check("and the next rung's head can be read again", rungs[4] == (4, 2), rungs)
+
+
+# Every reviewer with tools is out. The code of PR #1613 used the pass at the 3rd failed read
+# and closed the PR at the 6th, with a push in between.
+SEATS_OUT = {
+    "a timeout": "sys.exit(124)",
+    "a seat without tools": """
+open(W + "/kimi.md", "w").write("FINDINGS:\\nmajor|wrong|q-system/a.py:3\\nEND FINDINGS\\n")
+json.dump({"pr": 10, "verdict": "REQUEST CHANGES", "usable": True, "head_sha": w["o/r"][0]["headRefOid"],
+           "review": W + "/kimi.md", "ts": "2026-11-09T05:00:00Z", "reviewed_by": "bedrock:us.moonshotai.kimi-k3.1"},
+          open(W + "/reviews/o_r__pr-10.verdict.json", "w"))""",
+    "no seat at all": "sys.exit(9)",
+}
+
+
+def case_outage_counts_nothing(w: World, seat: str) -> None:
+    stand_in = w.t / "bin/reviewer"
+    works = stand_in.read_text()
+    stand_in.write_text("import json, os, sys\nW = os.environ['W']\nw = json.load(open(W + '/gh-world.json'))\n"
+                        "open(W + '/reviewer.log', 'a').write(json.dumps([sys.argv[1], w['o/r'][0]['headRefOid']]) + chr(10))\n"
+                        + SEATS_OUT[seat])
+    rung = w.rung()
+    w.answered(ts="2026-11-09T04:10:00Z")          # a verdict from before the outage
+    for i in range(8):
+        w.push(A if i < 4 else sha(5))
+        out = w.run()
+    row = w.reads_row()
+    check(f"next rung {rung + 1}, {seat}, 8 runs and a push: no step, no read counted, the pass unused, still open",
+          w.rung() == rung and not w.closed() and len(w.reads()) == 8 and not row.get("spared")
+          and (row.get("landed"), row.get("fails")) == (0, 0), (w.rung(), row, out[-300:]))
+    check("and the report is red", "could not finish" in out, out[-300:])
+    w.answered(by=KIMI)
+    w.cap()
+    w.run()
+    check("a verdict elsewhere by a seat without tools does not end the outage", w.reads_row().get("fails") == 0, w.reads_row())
+    stand_in.write_text(works)
+    w.cap()
+    w.run()
+    check("the seats are back: the head gets its read, and no failed try stays behind",
+          w.reads_row() == {"landed": 1, "fails": 0}, w.reads_row())
+
+
+def case_whose_verdict_ends_an_outage(w: World) -> None:
+    m, since = _ladder_module(w), "2026-11-09T04:40:00Z"
+    w.record("", {"pr": 10, "verdict": "REQUEST CHANGES", "usable": True, "head_sha": sha(3),
+                  "ts": "2026-11-09T04:50:00Z", "reviewed_by": OPUS})
+    got = [m.seats_answered("o/r", 10, since)]
+    w.answered(ts="2026-11-09T04:39:59Z")
+    got.append(m.seats_answered("o/r", 10, since))
+    w.answered(by="light-lane")
+    got.append(m.seats_answered("o/r", 10, since))
+    w.answered()
+    got.append(m.seats_answered("o/r", 10, since))
+    check("only a later verdict by a model with tools on another PR, in any repo, says the seats answer",
+          got == [False, False, False, True], got)
+
+
+def case_cap_rate_route_keeps_the_pass(w: World) -> None:
+    """The rescope for a low cap rate leaves the pass alone, and rung 6 ends it."""
+    m = _ladder_module(w)
+    low = dict(MOVES[0], low=True)
+
+    def climb(rung: int, spared: bool = False) -> dict:
+        return _climb_once(m, (rung, 4, 0, spared, "unread"), low)
+
+    got = [climb(3)["next"][0][3], climb(4)["next"][0][3]]
+    check("rescoped for a low cap rate at rungs 4 and 5: the pass is unused", got == [False, False], got)
+    got = climb(5)
+    check("rung 6 is a closing step whatever the rate says; the unread head gets its pass there",
+          not got["closed"] and got["next"][0][3] is True, got)
+    check("and the next one closes", bool(climb(6, spared=True)["closed"]))
+    check("the note promises another rescope only while there is one",
+          "to rescope again" in m.next_step_line(4, routed=True)
+          and "to rescope again" not in m.next_step_line(5, routed=True))
+
+
+def case_close_names_approved_work(w: World) -> None:
+    m, said = _ladder_module(w), []
+    m.run = lambda cmd, *_a, **_k: (said.append(cmd[-1]), (0, ""))[1]
+    pr = {"number": 10, "headRefOid": A}
+    for rec in ({"verdict": "APPROVE WITH NITS", "head_sha": A}, {"verdict": "REQUEST CHANGES", "head_sha": A},
+                {"verdict": "APPROVE", "head_sha": sha(1)}):
+        w.record("", dict(rec, usable=True))
+        m.close_pr("o/r", pr, "Closed.")
+    check("the close comment names approved work and its commit, so the next builder starts there",
+          "APPROVED" in said[0] and A in said[0] and said[0].startswith("Closed."), said)
+    check("a refused head, or an approval of another commit, claims nothing", said[1:] == ["Closed."] * 2, said)
 
 
 def case_killed_run_is_a_try(w: World) -> None:
@@ -340,7 +446,8 @@ def case_killed_run_is_a_try(w: World) -> None:
     w.run()
     p = w.t / "during.json"
     d = json.loads(p.read_text())["ASK-1"]["unread_reads"]["o/r:sana/ask-1"] if p.exists() else "no review ran"
-    check("a killed run counts as a failed try", d == {"landed": 0, "fails": 1}, d)
+    check("a killed run leaves its time, so it is judged as a failed try", d == {"landed": 0, "fails": 0,
+                                                                                "try_at": "2026-11-09T04:40:00Z"}, d)
     st = {"ASK-1": {"rung": 0, "unread_reads": {"o/r:sana/ask-1": {"landed": 0, "fails": 3}}}}
     (w.t / "state/state.json").write_text(json.dumps(st))
     w.reset_raises()
@@ -374,12 +481,15 @@ def case_gh_fault_before_the_close(w: World) -> None:
 # rung 1 to 5, the pass used or not. From each one the real climb() is driven through every move
 # below, with a new commit or none after each run, until the PR is closed. The stubs answer for GitHub,
 # the reviewer and Fable; the cases above run those for real.
-# Left out, because no move of the branch ends them: a cap rate under 1 in 10 (rescope for ever,
-# main's own rule), a lane marker, and GitHub giving no head right before a close.
+# A move is also made under a low cap rate, and a failed read also in an outage.
+# Left out, because no move of the branch ends them: a lane marker, and GitHub giving no head
+# right before a close. An outage has no end here either: it must change nothing, checked per state.
 HEADS = ("unread", "refused", "approved")
 MOVES = [dict(review=v, major=m, moved=d) for d in (False, True) for v, m in (
     ("refuse", ""), ("refuse+push", ""), ("approve", ""), ("approve+push", ""), ("none", ""), ("refuse", "a.py"),
     ("refuse", None))]
+MOVES += [dict(m, low=True) for m in MOVES]
+OUTAGE = [dict(review="none", major=m, moved=False, outage=True) for m in ("", None)]
 ROUTES = [(landed, head, rung, spared) for landed in range(5) for head in HEADS for rung in range(5)
           for spared in (False, True)]
 
@@ -387,7 +497,9 @@ ROUTES = [(landed, head, rung, spared) for landed in range(5) for head in HEADS 
 def _climb_once(m, start: tuple, move: dict) -> dict:
     """One run of climb() from `start` under one move. The next row state, what was read and closed."""
     rung, landed, fails, spared, head = start
-    seen = {"landed": landed, "fails": fails, **({"spared": True} if spared else {})}
+    # `fails` counts the last try too, which is still to be judged ("try_at").
+    seen = {"landed": landed, "fails": max(fails - 1, 0), **({"spared": True} if spared else {}),
+            **({"try_at": "t"} if fails else {})}
     row = {"rung": rung, "unread_reads": {"o/r:sana/ask-1": seen}}
     pr = {"number": 10, "headRefName": "sana/ask-1", "headRefOid": A}
     w = {"live": A, "read": {A: head} if head != "unread" else {}, "reads": 0, "closed": ""}
@@ -417,7 +529,8 @@ def _climb_once(m, start: tuple, move: dict) -> dict:
     for name, fn in {"head_read": lambda _s, h: h in w["read"], "open_major": lambda *_a: move["major"],
                      "live_head": lambda *_a: w["live"], "run_logged": review, "review_record": record,
                      "decide": decide, "apply_decision": close, "late_lane": lambda *_a, **_k: "",
-                     "rung_zero": lambda *_a: None, "split_gate": lambda *_a: (None, "n/a"),
+                     "rung_zero": lambda *_a: None, "split_gate": lambda *_a: (0.02 if move.get("low") else None, "n/a"),
+                     "seats_answered": lambda *_a: not move.get("outage"),
                      "raise_one_round": lambda *_a: None, "rca": lambda *_a: ("p", ""), "gate_note": lambda *_a: "",
                      "ledger": lambda *_a: (0, ""), "run": lambda *_a, **_k: (0, ""), "clear_caps": lambda *_a: None,
                      "write_state": lambda *_a: None, "say": lambda *_a: None,
@@ -430,16 +543,21 @@ def _climb_once(m, start: tuple, move: dict) -> dict:
     now = state["ASK-1"]
     s = now["unread_reads"]["o/r:sana/ask-1"]
     # A new commit, or none: the cap comes back at the head as it is now.
-    return {"next": [(now["rung"], s["landed"], s["fails"], bool(s.get("spared")), h)
+    return {"next": [(now["rung"], s["landed"], s["fails"] + bool(s.get("try_at")), bool(s.get("spared")), h)
                      for h in sorted({"unread", w["read"].get(w["live"], "unread")})],
             "reads": w["reads"], "closed": w["closed"]}
 
 
-def case_every_way_through(w: World) -> None:
+def _ladder_module(w: World):
     os.environ.update({k: v for k, v in w.env.items() if k.startswith("CAP_LADDER_")})
     lspec = importlib.util.spec_from_file_location("ladder_every_way", LADDER)
     m = importlib.util.module_from_spec(lspec)
     lspec.loader.exec_module(m)
+    return m
+
+
+def case_every_way_through(w: World) -> None:
+    m = _ladder_module(w)
     done: dict = {}       # state -> (most runs to the end, most reads to the end)
     bad: list = []
 
@@ -449,8 +567,18 @@ def case_every_way_through(w: World) -> None:
             return (999, 999)
         if s not in done:
             runs = reads = 0
-            for move in MOVES:
+            for move in OUTAGE:
                 got = _climb_once(m, s, move)
+                n = got["next"][0]
+                tried = got["reads"] or (move["major"] is None and n[0] == s[0])
+                if tried and ((n[0], n[1], n[3]) != (s[0], s[1], s[3]) or n[2] > max(s[2], 1) or got["closed"]):
+                    bad.append(("an outage changed something", s, move, got))
+            for move in MOVES:
+                if move.get("low") and s[0] < 3:
+                    continue                  # the rate is read from rung 4 on
+                got = _climb_once(m, s, move)
+                if move.get("low") and s[0] < 5 and (got["closed"] or got["next"][0][3] != s[3]):
+                    bad.append(("a low cap rate closed it or used the pass", s, move))
                 if got["closed"] in ("unread", "approved") and not s[3]:
                     bad.append((f"closed at an {got['closed']} head with the pass unused", s, move))
                 if got["closed"] and s[0] < 3:
@@ -478,6 +606,9 @@ def _said(body: str, at: str = "2026-11-09T04:00:00Z") -> list:
     return [{"createdAt": at, "body": body}]
 
 
+# The refused head's own lines differ from the new heads': its major was acted on.
+FIXED = [{"f": "q-system/a.py", "p": "@@ -1 +1 @@\n+another fix", "s": "4"}]
+OUTAGE_WORLD = {"record": REFUSED, "own_diffs": {sha(1): SAME, A: FIXED, sha(5): FIXED}, "fable": {"ASK-1": [CLOSE] * 9}}
 CASES = [
     (case_every_way_through, {}),
     (case_one_read_then_the_step, {}),
@@ -510,6 +641,11 @@ CASES = [
                                      + _said("## Verdict: REQUEST CHANGES a.py")}),
     (case_gh_fault_takes_no_step, {"record": REFUSED, "own_diffs": {A: "fault"}}),
     (case_review_that_does_not_land, {"answers": [{"none": 1}] * 3}),
+    *[(functools.partial(case_outage_counts_nothing, seat=seat), dict(OUTAGE_WORLD, rung=rung))
+      for seat in SEATS_OUT for rung in (3, 4)],
+    (case_whose_verdict_ends_an_outage, {}),
+    (case_cap_rate_route_keeps_the_pass, {}),
+    (case_close_names_approved_work, {}),
     (case_killed_run_is_a_try, {}),
     (case_push_during_the_decision, {"rung": 3, "record": dict(REFUSED, head_sha=A), "fable": {"ASK-1": [CLOSE, CLOSE]}}),
     (case_gh_fault_before_the_close, {"rung": 3, "record": dict(REFUSED, head_sha=A), "fable": {"ASK-1": [CLOSE]},
@@ -520,7 +656,7 @@ CASES = [
 def main() -> int:
     only = sys.argv[1:]
     for case, kw in CASES:
-        if only and case.__name__ not in only:
+        if only and getattr(case, "func", case).__name__ not in only:
             continue
         with tempfile.TemporaryDirectory() as td:
             case(World(td, **kw))
