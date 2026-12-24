@@ -2080,16 +2080,17 @@ def _save_origin_is_temp(ctx, source):
     if not isinstance(source, str) or not source:
         return False
     path = os.path.realpath(source)
+    # First, so a save from the home folder stays wherever that home lies. A test's
+    # throwaway home sits in the machine's temp folder: /tmp on a GitHub runner, where
+    # the bases below called it temp and the save was deleted (PR 1552, verify).
+    if _path_under(path, getattr(ctx, "home", None)):
+        return False
     bases = [getattr(ctx, "systmp", None), getattr(ctx, "claudetmp", None),
              getattr(ctx, "tmp", None),
              os.path.join(getattr(ctx, "tmp", "") or "", "T"),
              "/tmp", "/private/tmp"]
     if any(_path_under(path, base) for base in bases):
         return True
-    # In tests the throwaway home itself sits under the machine's per-user T.
-    # It stands for /Users, not for temp.
-    if _path_under(path, getattr(ctx, "home", None)):
-        return False
     return SAVE_TMP_VAR_RE.match(path) is not None
 
 
