@@ -200,8 +200,8 @@ def setup_run(status, receipt=None, base="in-progress"):
     state.write_text(json.dumps(st))
 
 
-def cli(n="395"):
-    p = subprocess.run([sys.executable, str(GATE), n, "--dir", str(repo)], capture_output=True, text=True, env=env)
+def cli(n="395", *more):
+    p = subprocess.run([sys.executable, str(GATE), n, "--dir", str(repo), *more], capture_output=True, text=True, env=env)
     return p.returncode, p.stdout.strip()
 
 
@@ -227,6 +227,15 @@ for label, args, want in (
         ("PR 1550's shape, in-progress with a pending receipt -> exit 2", ("in-progress", PEND), 2)):
     setup_run(*args)
     check(label, cli()[0], want)
+print("-- the verify job: red only when auto-merge is on and the order is open")
+for label, spec_now, armed, down, want, words in (
+        ("armed and open", "in-progress", "true", False, 1, ("NOT A TEST FAILURE", "#395", "gs-runtime-checkout", "push")),
+        ("armed and closed", "closed", "true", False, 0, ("no open work order",)),
+        ("not armed and open", "in-progress", "false", False, 0, ("auto-merge is off", "gs-runtime-checkout")),
+        ("GitHub not readable", "in-progress", "true", True, 0, ("not checked", "COULD NOT TELL"))):
+    setup(spec_now, reads502=down)
+    rc, out = cli("395", "--ci-armed", armed)
+    check(f"{label} -> exit {want}", (rc, [w for w in words if w not in out]), (want, []))
 calls.write_text("")
 p = subprocess.run([sys.executable, str(GATE), "395", "--dir", str(nospec)], capture_output=True, text=True, env=env)
 check("a checkout with no .prd-os/issues is allowed with no gh call",

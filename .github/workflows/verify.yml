@@ -150,6 +150,16 @@ jobs:
           gh api "repos/$REPO/pulls/$PR/commits" --paginate --jq '.[].commit.message' > pr-commits.tmp
           python3 q-system/.q-system/scripts/pr-closing-keyword-check.py --repo "$REPO" --pr "$PR" \
             --body-file pr-body.tmp --commits-file pr-commits.tmp
+      # ASK-4947: auto-merge asks no gate, so an armed PR whose work order is open merged that way.
+      # Armed comes from the event, not from the API: this job's token may not read it, and what the
+      # step cannot read is green. !cancelled(): a red test must not hide it, nor it a test.
+      - name: an armed PR holds no open work order (ASK-4947)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          ARMED: ${{ github.event.pull_request.auto_merge != null }}
+        run: python3 q-system/.q-system/scripts/spec-merge-gate.py "$PR" --ci-armed "$ARMED"
       # ASK-7854: `echo "$X" | grep -q` under pipefail reads a true match as "not found"
       # at random. No NEW line of that shape lands, and the baseline of the lines still
       # left (files other open PRs held) may only shrink against the diff base.
