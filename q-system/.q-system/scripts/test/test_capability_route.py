@@ -513,6 +513,8 @@ class LoopLinear:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         self.lock = threading.Lock()
         self.issues, self.comments, self.removals = {}, {}, {}
+        self.fail_done_move = False
+        self.fail_label_restore = False
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -540,7 +542,10 @@ class LoopLinear:
                         {"id": "s-backlog", "name": "backlog", "type": "backlog", "position": 0},
                         {"id": "s-completed", "name": "Done", "type": "completed", "position": 1}]}},
                     "state": {"id": "s-" + i["state"], "name": i["state"], "type": i["state"]},
-                    "labels": {"nodes": [{"id": "l-" + n, "name": n} for n in sorted(i["labels"])]}}
+                    "labels": {"nodes": [{"id": "l-" + n, "name": n} for n in sorted(i["labels"])]},
+                    "comments": {"nodes": [
+                        {"id": f"c{n}", "createdAt": f"2026-12-0{n + 1}T00:00:00Z", "body": b}
+                        for n, b in enumerate(self.comments.get(ident, []))]}}
 
     def answer(self, q, v):
         import time
@@ -557,8 +562,14 @@ class LoopLinear:
             with self.lock:
                 change = v.get("input") or {}
                 if "labelIds" in change:
+                    if self.fail_label_restore:
+                        return {"issueUpdate": {"success": False,
+                                                "issue": {"id": v["id"], "identifier": v["id"]}}}
                     self.issues[v["id"]]["labels"] = {lid[2:] for lid in change["labelIds"]}
                 else:
+                    if self.fail_done_move:
+                        return {"issueUpdate": {"success": False,
+                                                "issue": {"id": v["id"], "identifier": v["id"]}}}
                     self.issues[v["id"]]["state"] = change.get("stateId", "s-backlog")[2:]
             return {"issueUpdate": {"success": True, "issue": {"id": v["id"], "identifier": v["id"]}}}
         if "issueLabelCreate" in q:
@@ -760,9 +771,15 @@ def _load_live(td: Path, name: str):
 
 
 def test_only_a_merged_linked_pr_is_cleared_and_moved_to_done():
-    """ASK-7322: merged/open/no PR/closed. Only an open ticket's merged PR is cleared."""
+    """ASK-7322: only a merged PR linked AFTER this park clears the block."""
     import contextlib
     import io
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    park = (now - timedelta(days=4)).isoformat()
+    linked = (now - timedelta(days=3)).isoformat()
+    merged = (now - timedelta(days=2)).isoformat()
 
     with tempfile.TemporaryDirectory() as t:
         td = Path(t)
@@ -775,10 +792,13 @@ def test_only_a_merged_linked_pr_is_cleared_and_moved_to_done():
             for ident in ("ASK-M", "ASK-O", "ASK-N", "ASK-C"):
                 loop.issues[ident] = {"labels": {"owner:sana", BLOCK}, "state": "started"}
             attachments = {
-                "ASK-M": [{"url": "https://github.com/o/r/pull/1", "metadata": {"status": "merged"}}],
-                "ASK-O": [{"url": "https://github.com/o/r/pull/2", "metadata": {"status": "open"}}],
+                "ASK-M": [{"url": "https://github.com/o/r/pull/1", "createdAt": linked,
+                           "metadata": {"status": "merged", "mergedAt": merged}}],
+                "ASK-O": [{"url": "https://github.com/o/r/pull/2", "createdAt": linked,
+                           "metadata": {"status": "open"}}],
                 "ASK-N": [],
-                "ASK-C": [{"url": "https://github.com/o/r/pull/3", "metadata": {"status": "merged"}}],
+                "ASK-C": [{"url": "https://github.com/o/r/pull/3", "createdAt": linked,
+                           "metadata": {"status": "merged", "mergedAt": merged}}],
             }
 
             class LS:
@@ -791,7 +811,8 @@ def test_only_a_merged_linked_pr_is_cleared_and_moved_to_done():
                     if "attachments" in query:
                         return {"issue": {"attachments": {"nodes": attachments.get(variables["id"], [])}}}
                     if "history(" in query:
-                        return {"issue": {"history": {"nodes": []}}}
+                        return {"issue": {"history": {"nodes": [
+                            {"createdAt": park, "addedLabelIds": ["l-b"]}]}}}
                     if "comments(" in query:
                         return {"issue": {"comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}
                     if "teams(" in query:
@@ -814,6 +835,8 @@ def test_only_a_merged_linked_pr_is_cleared_and_moved_to_done():
             assert loop.issues["ASK-M"]["state"] == "completed", (out, loop.issues)
             assert BLOCK not in loop.issues["ASK-M"]["labels"], loop.issues
             assert any("Moving to Done" in c for c in loop.comments.get("ASK-M", [])), loop.comments
+            assert any("The linked PR merged" in c for c in loop.comments.get("ASK-M", [])), loop.comments
+            assert not any("so there is no PR" in c for c in loop.comments.get("ASK-M", [])), loop.comments
             for ident in ("ASK-O", "ASK-N"):
                 assert loop.removals.get(ident, 0) == 0, (ident, out, loop.removals)
                 assert loop.issues[ident]["state"] == "started", (ident, loop.issues[ident])

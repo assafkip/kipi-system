@@ -1186,6 +1186,42 @@ def is_lesson_issue(issue: dict) -> bool:
     return LESSON_TITLE_MARK in str(issue.get("title") or "").lower()
 
 
+DONE_EVIDENCE_MARKER = "kipi-done-evidence"
+DONE_EVIDENCE_COMMENTS = """
+query($id: String!, $a: String) {
+  issue(id: $id) {
+    comments(first: 100, after: $a) {
+      nodes { body }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}
+"""
+
+
+def _evidence_already_posted(issue_id: str, marker: str) -> bool:
+    """True when this issue's thread already carries `marker`.
+
+    A Done evidence comment is permanent. The caller that retries a failed
+    state move must not append another copy, and the writer that posted the
+    first one is the only place that can know (PR #1668 review, finding 3).
+    Every page is read: a chatty thread must not push the evidence past the
+    one page a reader happened to ask for.
+    """
+    after, seen = None, set()
+    while True:
+        issue = (graphql(DONE_EVIDENCE_COMMENTS, {"id": issue_id, "a": after}) or {}).get("issue") or {}
+        comments = issue.get("comments") or {}
+        if any(marker in (n.get("body") or "") for n in comments.get("nodes") or []):
+            return True
+        info = comments.get("pageInfo") or {}
+        cursor = info.get("endCursor")
+        if not info.get("hasNextPage") or not cursor or cursor in seen:
+            return False
+        seen.add(cursor)
+        after = cursor
+
+
 def cmd_done(args) -> int:
     """Move an issue to Done because recon proved its outcome already holds (ASK-7448).
 
@@ -1197,6 +1233,11 @@ def cmd_done(args) -> int:
     same order cmd_close keeps. If the comment fails, nothing moves; if the move fails
     after the comment, exit 1 and the caller treats the run as not done.
     Canceled is never touched: that was a deliberate decision by someone else.
+
+    --claim replaces the no-repo-change sentence for a caller whose evidence is
+    not a no-op. --dedupe-key makes the evidence comment idempotent: a retry
+    after a state-update rejection finds its own marker and moves the state
+    without posting a second permanent copy.
     """
     try:
         evidence = open(args.evidence_file, encoding="utf-8", errors="replace").read(6000).strip()
@@ -1206,6 +1247,10 @@ def cmd_done(args) -> int:
     if not evidence:
         print("BLOCK: empty evidence; a verified no-op names the commands and their output", file=sys.stderr)
         return EXIT_USAGE
+    claim = (getattr(args, "claim", "") or "").strip()
+    dedupe = (getattr(args, "dedupe_key", "") or "").strip()
+    marker = f"<!-- {DONE_EVIDENCE_MARKER}: {dedupe} -->" if dedupe else ""
+    already = False
     try:
         issue = (graphql(ISSUE_FOR_DONE_Q, {"id": args.issue}) or {}).get("issue")
         if not issue:
@@ -1231,16 +1276,31 @@ def cmd_done(args) -> int:
             return EXIT_USAGE
         who = args.agent or os.environ.get("KIPI_AGENT") or "sana"
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        # Three answers reach this writer since ASK-7806 (PR #1386 review, minor):
-        # already true, made true by a step outside the repo, or no change is right.
-        # The evidence says which; this line must not claim the first for all three.
-        body = (f"**{who}** · {stamp}\n\nVerified with no repo change: the evidence below shows the "
-                f"outcome holds (already true, made true by a step outside the repo, or no change is "
-                f"the right answer), so there is no PR. Moving to Done. Evidence:\n\n```\n{evidence}\n```")
-        made = (graphql(COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": body}}) or {})
-        if not (made.get("commentCreate") or {}).get("success"):
-            print(f"BLOCK: {ident}: the evidence comment did not post, nothing moved. Raw: {made}", file=sys.stderr)
-            return EXIT_USAGE
+        if claim:
+            body = (f"**{who}** · {stamp}\n\n{claim} "
+                    f"Moving to Done. Evidence:\n\n```\n{evidence}\n```")
+        else:
+            # Three answers reach this writer since ASK-7806 (PR #1386 review, minor):
+            # already true, made true by a step outside the repo, or no change is right.
+            # The evidence says which; this line must not claim the first for all three.
+            body = (f"**{who}** · {stamp}\n\nVerified with no repo change: the evidence below shows the "
+                    f"outcome holds (already true, made true by a step outside the repo, or no change is "
+                    f"the right answer), so there is no PR. Moving to Done. Evidence:\n\n```\n{evidence}\n```")
+        if marker:
+            body = f"{marker}\n{body}"
+            try:
+                already = _evidence_already_posted(issue["id"], marker)
+            except LinearAPIError as exc:
+                print(f"BLOCK: {ident}: cannot read prior Done evidence ({exc}); nothing moved",
+                      file=sys.stderr)
+                return EXIT_USAGE
+        if already:
+            print(f"{ident}: Done evidence already posted for this outcome; not posting it twice")
+        else:
+            made = (graphql(COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": body}}) or {})
+            if not (made.get("commentCreate") or {}).get("success"):
+                print(f"BLOCK: {ident}: the evidence comment did not post, nothing moved. Raw: {made}", file=sys.stderr)
+                return EXIT_USAGE
         res = (graphql(ISSUE_UPDATE, {"id": issue["id"], "input": {"stateId": done[0]["id"]}}) or {})
         if not (res.get("issueUpdate") or {}).get("success"):
             print(f"BLOCK: {ident}: evidence posted but Linear did not move it to Done. Raw: {res}", file=sys.stderr)
@@ -1248,7 +1308,10 @@ def cmd_done(args) -> int:
     except LinearAPIError as exc:
         print(f"BLOCK: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    print(f"{ident}: moved to {done[0].get('name') or 'Done'} (verified already done)")
+    if already:
+        print(f"{ident}: moved to {done[0].get('name') or 'Done'} (evidence already on the issue)")
+    else:
+        print(f"{ident}: moved to {done[0].get('name') or 'Done'} (verified already done)")
     return EXIT_OK
 
 
@@ -2411,6 +2474,10 @@ def main() -> int:
     p.add_argument("issue", help="issue identifier, e.g. ASK-7377")
     p.add_argument("--evidence-file", required=True, help="file holding the commands run and their real output")
     p.add_argument("--agent", help="who is reporting (default: $KIPI_AGENT or sana)")
+    p.add_argument("--claim", default="",
+                   help="the sentence before 'Moving to Done', for evidence that is not a verified no-op")
+    p.add_argument("--dedupe-key", default="",
+                   help="stable key for this evidence; its comment is not posted twice on a retry")
     p.set_defaults(func=cmd_done)
 
     p = sub.add_parser("close", help="cancel one issue reversibly, reason and undo in a comment (dry unless --apply)")

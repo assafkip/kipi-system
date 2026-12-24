@@ -980,6 +980,11 @@ def _sync(*args) -> tuple[int, str]:
 # tell apart. CLEARED_SILENT is a real recovery whose EVIDENCE did not land --
 # see clear_block for why that is its own word and not a warning inside CLEARED.
 CLEARED, CLEARED_SILENT, NOOP, FAILED = "cleared", "cleared_no_evidence", "noop", "failed"
+# The label came off and the route's post failed, and the compensating restore
+# ALSO failed: the ticket is open, unblocked, and no parked-only sweep will
+# retry it. This is the worst recovery state, and it is not a still-blocked
+# count (the label is gone) -- it is reported apart and fails the run.
+FAILED_UNRESTORED = "failed_unrestored"
 # This run removed the label, but the route's one-shot claim went to another run
 # (CLAIM_LOST) or did not land (CLAIM_FAILED). Nothing was posted either way.
 CLAIM_LOST, CLAIM_FAILED = "claim_lost", "claim_failed"
@@ -1047,6 +1052,11 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "",
             return FAILED, rc, (f"{detail}; {'; '.join(rejected)}; {why}; "
                                 "block label restored so the next sweep retries")
         rejected.append(f"label restore REJECTED (rc {rrc}): {rdetail}")
+        why = restore_reason or "a route post did not land"
+        return FAILED_UNRESTORED, rc, (
+            f"{detail}; {'; '.join(rejected)}; {why}; the block label could NOT be "
+            "restored, so the ticket is open, unblocked, and no parked-only sweep "
+            "will retry it")
     return (CLEARED_SILENT, rc, f"{detail}; " + "; ".join(rejected)) if rejected else (CLEARED, rc, detail)
 
 
@@ -1116,17 +1126,58 @@ def clear_block(identifier: str, probe: str, evidence: str,
 # The label is cleared and the ticket is moved to Done on the next sweep, not
 # after the 14-day unprobeable route. Closed tickets are left alone.
 CLOSED_TYPES = ("completed", "canceled", "duplicate")
-MERGED_PR_Q = """query($id:String!){issue(id:$id){attachments(first:50){nodes{url metadata}}}}"""
+MERGED_PR_Q = """query($id:String!){issue(id:$id){
+ attachments(first:50){nodes{url createdAt metadata}}}}"""
 
 
-def merged_pr(ls, identifier: str) -> str | None:
-    """The URL of the issue's newest merged PR attachment, or None."""
+def _iso_time(value):
+    """An ISO timestamp as an aware datetime, or None."""
+    from datetime import datetime, timezone
+    try:
+        parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def merged_pr(ls, identifier: str, since: str | None = None) -> str | None:
+    """The URL of the issue's newest merged PR attachment linked AFTER this
+    park began, or None.
+
+    A merged attachment is evidence for the CURRENT park only when the PR was
+    linked after the park started. An older attachment is history: it cannot
+    be the work this park is waiting on, and linear-not-done-reopen.py treats a
+    block added after the PR was linked as deliberately reopened unfinished
+    work. Routing that case to Done would undo that recovery, and its
+    once-per-merge record would then suppress another reopen (PR #1668 review,
+    finding 1).
+
+    No readable park time means the attachment cannot be scoped, so it is not
+    trusted: fail closed, the direction every ambiguity in this file takes.
+    """
+    parked = _iso_time(since)
+    if parked is None:
+        return None
     nodes = (((ls.graphql(MERGED_PR_Q, {"id": identifier}) or {}).get("issue") or {})
              .get("attachments") or {}).get("nodes") or []
-    urls = [n.get("url") for n in nodes
-            if isinstance(n, dict)
-            and "/pull/" in (n.get("url") or "")
-            and str((n.get("metadata") or {}).get("status") or "").lower() == "merged"]
+    urls = []
+    for n in nodes:
+        if not isinstance(n, dict):
+            continue
+        url = n.get("url") or ""
+        if "/pull/" not in url:
+            continue
+        metadata = n.get("metadata") or {}
+        if str(metadata.get("status") or "").lower() != "merged":
+            continue
+        linked = _iso_time(n.get("createdAt"))
+        merged = _iso_time(metadata.get("mergedAt"))
+        # Both facts have to belong to this park. A PR linked after the park
+        # but merged before it is still history: the merge is the evidence,
+        # and that happened before this block existed.
+        if linked is None or merged is None or linked <= parked or merged <= parked:
+            continue
+        urls.append(url)
     return urls[-1] if urls else None
 
 
@@ -1135,17 +1186,28 @@ def _merged_restore_reason(verb: str, _rc: int, _detail: str) -> str:
 
 
 def route_merged(identifier: str, url: str, apply: bool) -> tuple[str, str]:
-    """Clear one merged-PR block and move its ticket to Done. Writes only with apply."""
+    """Clear one merged-PR block and move its ticket to Done. Writes only with apply.
+
+    The Done receipt names the merged PR: the generic verified-no-op wording
+    says "there is no PR", which is false on this route (PR #1668 review,
+    finding 5). The evidence is keyed to this issue+PR, so a retry after a
+    state-update rejection reuses the comment that already landed instead of
+    appending another identical permanent one (finding 3).
+    """
     if not apply:
         return (f"merged PR {url}: WOULD clear {BLOCK_LABEL} and move the ticket to Done", "dry")
     note = (f"**The linked PR merged. Block cleared and moved to Done.** `{BLOCK_LABEL}` removed; "
             f"the merged PR is the evidence that the blocked work landed: {url}")
+    claim = (f"The linked PR merged: {url}. The block is cleared because the merged PR is the "
+             "evidence that the blocked work landed.")
+    dedupe = f"capability-expiry-merged:{identifier}:{url}"
     fd, path = tempfile.mkstemp(prefix="capability-expiry-", suffix=".txt")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(f"linked PR merged: {url}\n")
         outcome, _rc, detail = unblock_then_post(identifier, [
-            ("done", "--evidence-file", path, "--agent", "capability-expiry"),
+            ("done", "--evidence-file", path, "--agent", "capability-expiry",
+             "--claim", claim, "--dedupe-key", dedupe),
             ("progress", note, "--agent", "capability-expiry", "--evidence", f"merged PR: {url}"),
         ], stop_on_failure=True, restore_when=_merged_restore_reason)
     finally:
@@ -1156,6 +1218,9 @@ def route_merged(identifier: str, url: str, apply: bool) -> tuple[str, str]:
     if outcome == NOOP:
         return (f"merged PR {url}: a concurrent run removed the block first, so no Done move "
                 f"or note was made here", outcome)
+    if outcome == FAILED_UNRESTORED:
+        return (f"merged PR {url}: the Done move did NOT finish and the block could NOT be "
+                f"restored ({detail[:200]})", outcome)
     if outcome == FAILED:
         return (f"merged PR {url}: the Done move did NOT finish and the block was restored "
                 f"({detail[:200]})", outcome)
@@ -1211,7 +1276,8 @@ def _main(argv=None) -> int:
 
     counts = {"pass": 0, ROTATED: 0, "fail": 0, "unprobeable": 0, "unknown": 0,
               "cleared": 0, "cleared_unverified": 0, "already_cleared": 0,
-              "cleared_without_evidence": 0, "unblock_failed": 0, "merged": 0}
+              "cleared_without_evidence": 0, "unblock_failed": 0,
+              "restore_failed": 0, "merged": 0}
     if not parked:
         print(f"capability-expiry: no issue parked at {BLOCK_LABEL}"
               + (f" in {args.repo_project}" if args.repo_project else ""))
@@ -1222,11 +1288,26 @@ def _main(argv=None) -> int:
         block_label_id = next(
             (n["id"] for n in (issue.get("labels") or {}).get("nodes", [])
              if n.get("name") == BLOCK_LABEL), None)
+        # The park time is the boundary for BOTH readers below: the probe and
+        # the merged attachment must belong to THIS park. Read once.
         try:
-            url = merged_pr(ls, ident)
+            since = parked_at(ls, ident, block_label_id)
         except ls.LinearAPIError as exc:
-            url = None
-            print(f"capability-expiry: {ident} attachments unreadable ({exc}) -- merged-PR check skipped")
+            print(f"capability-expiry: {ident} park history unreadable ({exc}) -- left parked")
+            counts["fail"] += 1
+            continue
+        try:
+            url = merged_pr(ls, ident, since)
+        except ls.LinearAPIError as exc:
+            # FAIL CLOSED (PR #1668 review, finding 4). Whether this ticket has
+            # a merged PR is unknown, and a passing probe would remove the
+            # label without Done -- after which no parked-only sweep would
+            # ever reconsider the merged ticket. Leave it parked; the next
+            # sweep retries the read.
+            print(f"capability-expiry: {ident} attachments unreadable ({exc}) -- left parked, "
+                  "probe skipped")
+            counts["fail"] += 1
+            continue
         state_type = (issue.get("state") or {}).get("type") or ""
         if url and state_type in CLOSED_TYPES:
             counts["merged"] += 1
@@ -1238,7 +1319,12 @@ def _main(argv=None) -> int:
             counts["merged"] += 1
             if not args.apply:
                 continue
-            if outcome == FAILED:
+            if outcome == FAILED_UNRESTORED:
+                # Counted in both: unblock_failed is the alert, and
+                # restore_failed is the state (open, unblocked, no retry).
+                counts["restore_failed"] += 1
+                counts["unblock_failed"] += 1
+            elif outcome == FAILED:
                 counts["unblock_failed"] += 1
             elif outcome == NOOP:
                 counts["already_cleared"] += 1
@@ -1249,7 +1335,7 @@ def _main(argv=None) -> int:
                 counts["cleared"] += 1
             continue
         try:
-            probe = recorded_probe(ls, ident, parked_at(ls, ident, block_label_id))
+            probe = recorded_probe(ls, ident, since)
         except ls.LinearAPIError as exc:
             # One unreadable thread does not stop the sweep: the other blocks
             # are still worth re-testing, and a whole run lost to one bad read
@@ -1262,7 +1348,7 @@ def _main(argv=None) -> int:
 
         if status == "unprobeable":
             print(f"capability-expiry: {ident} "
-                  + route_unprobeable(ls, ident, parked_at(ls, ident, block_label_id), args.apply,
+                  + route_unprobeable(ls, ident, since, args.apply,
                                       state_type=(issue.get("state") or {}).get("type") or ""))
             continue
         if status not in CLEARING:
@@ -1332,15 +1418,19 @@ def _main(argv=None) -> int:
         # board from Linear alone will find nothing on them.
         "cleared_without_evidence": counts["cleared_without_evidence"],
         "already_cleared": counts["already_cleared"],
-        # Probe-failed PLUS removal-refused. Both leave the label on the issue,
-        # and a reader asking "how many are still parked" is asking about the
-        # BOARD, not about which step fell over. Leaving the refused ones out
-        # made the summary add up to a healthier board than Linear held.
-        "still_blocked": counts["fail"] + counts["unblock_failed"],
-        # ...and named apart, because it is the only still-blocked this process
-        # is responsible for: the probe said the capability is there and the
-        # write did not land.
+        # Probe-failed plus the failed removals that left the ticket parked.
+        # unblock_failed also counts a restore failure, because every failed
+        # recovery is an alert. A restore failure is SUBTRACTED here: its label
+        # is gone, so it is not still parked, and saying it is would hide the
+        # worse state this file names separately below.
+        "still_blocked": (counts["fail"] + counts["unblock_failed"]
+                          - counts["restore_failed"]),
+        # Every recovery whose write did not finish, whether or not the label
+        # was put back. The exit code below reads this one.
         "unblock_failed": counts["unblock_failed"],
+        # The worst recovery state: the label is gone, Done did not happen,
+        # and no parked-only sweep will retry the ticket (finding 2).
+        "restore_failed": counts["restore_failed"],
         "unprobeable": counts["unprobeable"],
         "unrunnable_probe": counts["unknown"],
         "applied": bool(args.apply),
@@ -1348,7 +1438,7 @@ def _main(argv=None) -> int:
     # A refused removal is the recovery path failing, so the process says so in
     # the only field a supervisor reads without parsing. Probe failures are NOT
     # in here: "the capability still is not there" is this job working.
-    return EXIT_PARTIAL if counts["unblock_failed"] else EXIT_OK
+    return EXIT_PARTIAL if counts["unblock_failed"] or counts["restore_failed"] else EXIT_OK
 
 
 if __name__ == "__main__":
