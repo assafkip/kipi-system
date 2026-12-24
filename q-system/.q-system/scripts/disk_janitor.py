@@ -1568,7 +1568,7 @@ def prove(ctx, top, own_tree=False):
     return seen, save
 
 
-def prove_named(ctx, top, own_tree=False, archived=(), made=None):
+def prove_named(ctx, top, own_tree=False, archived=(), made=None, no_save=()):
     """(seen, save, names): every entry under top, what no remote or archive
     holds, and a name for every entry that is not in save.
 
@@ -1576,7 +1576,8 @@ def prove_named(ctx, top, own_tree=False, archived=(), made=None):
     never archived: it keeps the whole folder. made(rel folder) true (pytest_made) names
     the entry "test-made" before it is read or hashed; such files are deleted with the
     folder and never saved. names holds a 40 hex content id for a held or
-    archived entry, "rebuilt" for a .pyc, "socket" for a socket and "test-made".
+    archived entry, "rebuilt" for a .pyc, "socket" for a socket, "test-made", and "no-save"
+    for what the owner's marker says needs none (no_save_parts), never for a secret file.
     A git pack is a file like any other, so it is saved: a rule that called one
     "held" lost the only copy in two reviews
     (rca-janitor-held-elsewhere-2026-12-23).
@@ -1601,6 +1602,10 @@ def prove_named(ctx, top, own_tree=False, archived=(), made=None):
             continue
         if stat.S_ISSOCK(st.st_mode):
             names[rel] = "socket"
+            continue
+        if _no_save_reason(rel, no_save) is not None and (
+                stat.S_ISLNK(st.st_mode) or not is_secret(rel)):
+            names[rel] = "no-save"
             continue
         # Every size is hashed: a save entry with no id could never be read back.
         cid = content_id(os.path.join(top, rel), st)
@@ -1812,18 +1817,22 @@ def save_proven(ctx, top, seen, save, prefix="scratch", names=None):
     With names=None the tar holds exactly save, as in 47355e15b. A names dict,
     even an empty one, adds the listing member. An existing tar is accepted
     when it holds exactly save or save plus one listing member. An empty save
-    needs no tar and returns None. A non-scratch prefix is the reaper's own
+    needs no tar and returns None, unless something goes unsaved on its owner's word: then
+    the tar holds the names. A non-scratch prefix is the reaper's own
     archive. Finished tars already in the store are left alone; only a stale scratch part is
     dropped.
     """
-    if not save:
+    unsaved = "no-save" in (names or {}).values()
+    if not save and not unsaved:
         return None
     for rel in save:
         if not os.path.islink(os.path.join(top, rel)) and is_secret(rel):
             raise Kept("skip-secret",
                        "%s is a secret file no remote holds; it is never archived" % rel)
     dest = save_dir(ctx, top)
-    final = os.path.join(dest, _tar_name(top, save) if prefix == "scratch"
+    # The names too: the next box at this path is another box.
+    named = dict(save, **{LISTING: _blob_id(_listing_bytes(names))}) if unsaved else save
+    final = os.path.join(dest, _tar_name(top, named) if prefix == "scratch"
                          else _tar_name(top, save, prefix))
     if os.path.lexists(final):
         try:
@@ -1995,6 +2004,125 @@ def _written_after(ctx, path, marker, stamp_ns):
             if value is not None:
                 return value
     return next((value for value in _all_names_here(linked) if value is not None), None)
+
+
+NO_SAVE_LINE = re.compile(r"^no-save(?: ([^:]+))?:[ \t]*(\S.*)$")
+NO_SAVE_BYTES = 64 * 1024
+
+
+def _in_pad(path, pad):
+    """True for an absolute path, or a file:// one, in the scratchpad pad. All else is outside."""
+    path = path.strip().strip('"')
+    path = path[len("file://"):] if path.startswith("file:///") else path
+    return os.path.isabs(path) and "\0" not in path and \
+        os.path.realpath(path).startswith(os.path.realpath(pad) + os.sep)
+
+
+def _git_points_out(gitdir, pad):
+    """What ties the git folder gitdir to a repo outside the scratchpad pad, or None.
+
+    Read as text: git would run what a stranger's config names. What cannot be read counts
+    as outside. The clone line in the log is for a clone whose remote was removed."""
+    def read(name):
+        try:
+            with open(os.path.join(gitdir, name), encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return None
+
+    try:
+        config = read("config")
+        if config is None:
+            return "%s has no config" % gitdir
+        if re.search(r"\[include|insteadof", config, re.I):
+            return "%s takes settings from elsewhere" % gitdir
+        found = re.findall(r"url[ \t]*=(.*)", config + "\n" + (read("config.worktree") or ""), re.I)
+        found += re.findall(r"\tclone: from (.*)", read("logs/HEAD") or "")
+        found += [line.split()[-1] for line in (read("FETCH_HEAD") or "").splitlines() if line.strip()]
+        for name, base in (("objects/info/alternates", "objects"), ("commondir", "")):
+            found += [os.path.join(gitdir, base, line)
+                      for line in (read(name) or "").splitlines() if line.strip()]
+    except OSError as e:
+        return "%s cannot be read: %s" % (gitdir, e)
+    return next(("%s comes from %s" % (gitdir, value.strip()) for value in found
+                 if not _in_pad(value, pad)), None)
+
+
+def _repo_points_out(folder, top, pad):
+    """_git_points_out for every repo in folder, and for one that folder is a part of."""
+    def ask(root, dirs, files):
+        if ".git" in files or ".git" in dirs:
+            dotgit = os.path.join(root, ".git")
+            target = dotgit if ".git" in dirs else _gitdir_target(dotgit)
+            if target is None or not os.path.isdir(target) or not _in_pad(target, pad):
+                return "%s belongs to a repo outside the scratchpad" % root
+            return _git_points_out(target, pad)
+        return _git_points_out(root, pad) if is_git_here(dirs, files) else None
+
+    above = folder
+    while above != top:
+        above = os.path.dirname(above)
+        why = ask(above, *_names_in(above))
+        if why is not None:
+            return why
+    shut = []
+    for root, dirs, files in os.walk(folder, followlinks=False, onerror=shut.append):
+        why = ask(root, dirs, files)
+        if why is not None:
+            return why
+    return "%s cannot be read" % shut[0].filename if shut else None
+
+
+def _names_in(folder):
+    return next(((dirs, files) for _, dirs, files in os.walk(folder)), ([], []))
+
+
+def no_save_parts(ctx, rule, path):
+    """[(part of path, reason)] that the owner's release marker says need no save.
+
+    1.8 GB of made-up test data stayed after its release: only that folder had it, so a save
+    cost as much as the delete gave back. The founder: "I want to delete those" (2026-12-23).
+
+    A line in the .scratch-released at the top of a scratchpad folder: "no-save: why" for all
+    of it, or "no-save some/part: why". Only there: a marker deeper down can come with a
+    clone or an archive. An empty marker, a line without a reason and any other text save
+    first. So does a part that changed after the marker, and a part of a repo that came from
+    outside the scratchpad: its commits can be the only copy of real work."""
+    names = os.path.relpath(path, ctx.claudetmp).split(os.sep)
+    if len(names) < 4 or names[0] == os.pardir or names[2] != "scratchpad":
+        return []
+    pad = os.path.join(ctx.claudetmp, *names[:3])
+    top = os.path.join(pad, names[3])
+    marker = os.path.join(top, RELEASE_MARKER)
+    try:
+        fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as fh:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+                return []
+            text = fh.read(NO_SAVE_BYTES).decode("utf-8", "replace")
+    except OSError:
+        return []
+    out = []
+    for part, reason in (m.groups() for m in map(NO_SAVE_LINE.match, text.splitlines()) if m):
+        part = os.path.normpath(os.path.join(top, (part or ".").strip()))
+        if (path + os.sep).startswith(part + os.sep):
+            part = path         # the line covers all of path
+        elif not part.startswith(path + os.sep):
+            continue
+        late = _written_after(ctx, part, marker, _ctime_ns(ctx, marker, st))
+        why = ("%s was written after the marker" % late if late is not None
+               else _repo_points_out(part, top, pad))
+        if why is not None:
+            ctx.log(rule.name, part, "note", reason="its no-save line is not used: %s" % why)
+            continue
+        out.append((os.path.relpath(part, path), reason.strip()[:200]))
+    return out
+
+
+def _no_save_reason(rel, no_save):
+    return next((why for part, why in no_save
+                 if part == "." or (rel + os.sep).startswith(part + os.sep)), None)
 
 
 def released_scratch_gate(ctx, path):
@@ -2773,7 +2901,7 @@ def consider(ctx, rule, parent, path):
     if rule.unlock == UNLOCK_FOR_PROOF and ctx.mode == "apply" and _open_for_owner(ctx, path):
         # What was shut has an age and may hold a marker. The next pass finds nothing shut.
         return consider(ctx, rule, parent, path)
-    seen, save, names, save_bytes = None, {}, {}, 0
+    seen, save, names, save_bytes, no_save = None, {}, {}, 0, []
     # Asked after the unlock, so a repo in a folder that was shut is seen.
     prove_it = rule.proven
     if prove_it == PROVEN_IF_GIT:
@@ -2783,8 +2911,9 @@ def consider(ctx, rule, parent, path):
             archived = rule.archived(ctx, path) if getattr(rule, "archived", None) else ()
             own_tree = ONE_DOWN if rule.wt_child else False
             made = None if getattr(rule, "archived", None) else pytest_made(path)
-            seen, save, names = prove_named(ctx, path, own_tree=own_tree,
-                                            archived=archived or (), made=made)
+            no_save = no_save_parts(ctx, rule, path)
+            seen, save, names = prove_named(ctx, path, own_tree=own_tree, archived=archived or (),
+                                            made=made, no_save=no_save)
         except Kept as kept:
             _log_kept(ctx, rule, path, kept)
             # Not for the PROVEN_IF_GIT rules, which prove nothing in a part without git, nor
@@ -2802,6 +2931,9 @@ def consider(ctx, rule, parent, path):
             _log_kept(ctx, rule, path, kept)
             return "skip"
     made_count = sum(1 for value in names.values() if value == "test-made")
+    unsaved = sum(1 for value in names.values() if value == "no-save")
+    no_save_note = "; %d files not saved, on the word of the owner's marker: %s" % (
+        unsaved, "; ".join(sorted(set(why for _, why in no_save)))) if unsaved else ""
     # The founder asked for a tracker of what can be cleaned (2026-11-18). A clone
     # that shares the app's blocks would show 1.5 GB each that no delete frees, so
     # its du bytes go to a separate "shared" bucket and count 0 toward freed.
@@ -2832,7 +2964,7 @@ def consider(ctx, rule, parent, path):
                 len(save), save_bytes / (1024.0 * 1024.0))
         if made_count:
             reason += "; %d files in pytest run folders are not saved" % made_count
-        ctx.log(rule.name, path, "would-delete", nbytes, reason=reason)
+        ctx.log(rule.name, path, "would-delete", nbytes, reason=reason + no_save_note)
         return "would-delete"
     errors = []
 
@@ -2871,7 +3003,7 @@ def consider(ctx, rule, parent, path):
         age_days, "; shares the app's blocks, %.2f GB du, ~0 freed" % (nbytes_du / GB) if shared else "")
     if made_count:
         reason += "; %d files in pytest run folders are not saved" % made_count
-    ctx.log(rule.name, path, "delete", nbytes, reason=reason)
+    ctx.log(rule.name, path, "delete", nbytes, reason=reason + no_save_note)
     if repo:
         ctx.prune_repos.add(repo)
     return "delete"
