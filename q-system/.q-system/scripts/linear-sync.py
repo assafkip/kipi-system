@@ -1456,6 +1456,73 @@ def _reopen_locked(args) -> int:
     return EXIT_OK
 
 
+def cmd_back_in_progress(args) -> int:
+    """Move a Done ticket back to In Progress because its PR still holds work.
+
+    A ticket reaches Done when any PR naming it merges. With two PRs, the
+    second one can still hold work main does not have. This writer is the
+    worker's exit for that case: it moves only a completed ticket, and it
+    leaves one comment per PR so a later Done does not duplicate the note.
+    """
+    with _IssueLock(args.issue) as lock:
+        refusal = lock.refusal
+        if refusal:
+            print(f"BLOCK: {args.issue}: {refusal}", file=sys.stderr)
+            return EXIT_USAGE
+        return _back_in_progress_locked(args)
+
+
+def _back_in_progress_locked(args) -> int:
+    issue, code = _read_for_close(args.issue)
+    if issue is None:
+        return code
+    ident = issue.get("identifier") or args.issue
+    state = issue.get("state") or {}
+    if (state.get("type") or "") != "completed":
+        print(f"{ident}: is {state.get('name') or state.get('type') or 'unknown'}, nothing to put back")
+        return EXIT_OK
+    target = _state_id(issue, "started", "In Progress")
+    if not target:
+        print(f"BLOCK: no started state named In Progress for {ident}", file=sys.stderr)
+        return EXIT_USAGE
+    marker = f"Back to In Progress: PR #{args.pr} is"
+    bodies = []
+    try:
+        bodies = [n.get("body") or "" for n in
+                  ((((graphql(ISSUE_COMMENTS, {"id": issue["id"]}) or {}).get("issue") or {})
+                    .get("comments") or {}).get("nodes") or [])]
+    except LinearAPIError as exc:
+        # The comment is the duplicate guard, so an unreadable thread is not
+        # a reason to leave the ticket Done while its PR holds the work.
+        print(f"WARN: {ident}: could not read its comments ({exc}); moving and commenting",
+              file=sys.stderr)
+    already_noted = any(body.startswith(marker) for body in bodies)
+    try:
+        res = graphql(ISSUE_UPDATE, {"id": issue["id"], "input": {"stateId": target}}) or {}
+    except LinearAPIError as exc:
+        print(f"BLOCK: {ident}: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if not (res.get("issueUpdate") or {}).get("success"):
+        print(f"BLOCK: Linear did not move {ident} to In Progress", file=sys.stderr)
+        return EXIT_USAGE
+    if already_noted:
+        print(f"{ident}: back to In Progress (PR #{args.pr} was already noted)")
+        return EXIT_OK
+    body = (f"Back to In Progress: PR #{args.pr} is still open and holds work that main does not have. "
+            "Linear sets a ticket to Done when any pull request that names it merges. "
+            f"Merge or close PR #{args.pr} first; then Done holds.")
+    try:
+        noted = _comment(issue["id"], body)
+    except LinearAPIError:
+        noted = False
+    if not noted:
+        print(f"WARN: {ident} is back to In Progress, but the PR #{args.pr} comment did not land",
+              file=sys.stderr)
+        return EXIT_USAGE
+    print(f"{ident}: back to In Progress")
+    return EXIT_OK
+
+
 def cmd_progress(args) -> int:
     """Post a progress note onto an issue, and optionally move its state.
 
@@ -2424,6 +2491,12 @@ def main() -> int:
     p.add_argument("--reason", default="")
     p.add_argument("--apply", action="store_true")
     p.set_defaults(func=cmd_reopen)
+
+    p = sub.add_parser("back-in-progress", help="put a Done ticket back to In Progress while its PR holds work")
+    p.add_argument("issue")
+    p.add_argument("--pr", required=True, type=int, help="the open PR that still holds work")
+    p.add_argument("--agent", help="who is reporting (default: $KIPI_AGENT or sana)")
+    p.set_defaults(func=cmd_back_in_progress)
 
     p = sub.add_parser("unblock", help="remove one label from an issue, keeping the rest")
     p.add_argument("issue", help="issue identifier, e.g. ASK-288")

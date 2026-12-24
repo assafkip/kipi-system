@@ -58,6 +58,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 LOG = os.environ["FIXTURE_LOG"]
 NOW = datetime.now(timezone.utc)
 NAMES = {"backlog": "Backlog", "started": "In Progress", "completed": "Done", "canceled": "Canceled"}
+STATES = [{"id": "st-backlog", "type": "backlog", "name": "Backlog", "position": 0},
+          {"id": "st-doing", "type": "started", "name": "In Progress", "position": 1},
+          {"id": "st-done", "type": "completed", "name": "Done", "position": 2},
+          {"id": "st-cancel", "type": "canceled", "name": "Canceled", "position": 3}]
 ALERT = "\n<!-- kipi-alert-fingerprint: fixture-fp -->"
 
 
@@ -69,9 +73,10 @@ def issue(ident, state, started_hours=None, alert=False, dor=True, project="kipi
     return {"id": "uuid-" + ident, "identifier": ident, "title": "fixture " + ident,
             "description": ("## Definition of Ready\nOutcome: x" if dor else "Outcome: x") + (ALERT if alert else ""),
             "state": {"name": NAMES[state], "type": state},
-            "startedAt": ago(started_hours) if started_hours is not None else None,
-            "project": {"name": project} if project else None, "team": {"id": "team-fixture"},
-            "labels": {"nodes": [{"id": "lab-owner", "name": "owner:sana"}]}}
+             "startedAt": ago(started_hours) if started_hours is not None else None,
+             "project": {"name": project} if project else None,
+             "team": {"id": "team-fixture", "states": {"nodes": STATES}},
+             "labels": {"nodes": [{"id": "lab-owner", "name": "owner:sana"}]}}
 
 
 def pr(branch, n):
@@ -121,6 +126,12 @@ for n in (1301, 1302, 1304, 1305, 1306, 1307, 1309):
     TICKETS.append(issue("ASK-%d" % n, "started", MONTH))
     BOARD["ASK-%d" % n] = TICKETS[-1]
     ATTACH["uuid-ASK-%d" % n] = [pr("sana/ask-%d" % n, n)]
+# L19 (ASK-3866): a Done ticket never takes an open PR that holds work with it.
+for n in (3912, 4570, 4626, 4630, 4631):
+    TICKETS.append(issue("ASK-%d" % n, "completed", MONTH))
+    BOARD["ASK-%d" % n] = TICKETS[-1]
+TICKETS.append(issue("ASK-4627", "canceled", MONTH))
+BOARD["ASK-4627"] = TICKETS[-1]
 
 
 def find(ref):
@@ -193,6 +204,20 @@ git -C "$SKEL" remote add origin "$SKEL_PARENT/origin.git"
 git -C "$SKEL" push --quiet -u origin HEAD:main 2>/dev/null
 git -C "$SKEL" config url."$SKEL_PARENT/origin.git".insteadOf "https://github.com/x/kipi-system.git"
 git -C "$SKEL" remote set-url origin "https://github.com/x/kipi-system.git"
+# PR #584 is already in main: its head is a merged branch, not an unreadable
+# fake sha. The close cases still prove a Done ticket closes a PR whose work
+# main already has.
+SKEL_BRANCH="$(git -C "$SKEL" symbolic-ref --short HEAD)"
+git -C "$SKEL" checkout --quiet -b fixture/pr-584
+printf 'PR 584 work\n' > "$SKEL/pr-584.txt"
+git -C "$SKEL" add pr-584.txt
+git -C "$SKEL" commit --quiet -m "fixture PR 584 work"
+git -C "$SKEL" push --quiet origin HEAD:refs/pull/584/head 2>/dev/null
+PR584_HEAD="$(git -C "$SKEL" rev-parse HEAD)"
+printf '%s\n' "$PR584_HEAD" > "$WORK/pr584.head"
+git -C "$SKEL" checkout --quiet "$SKEL_BRANCH"
+git -C "$SKEL" merge --quiet --no-ff fixture/pr-584 -m "fixture merge PR 584"
+git -C "$SKEL" push --quiet origin HEAD:main 2>/dev/null
 STATE="$WORK/state"; mkdir -p "$STATE/worktrees" "$STATE/pr-reviews"
 
 # --- the attempts ledger: who the fleet has run (lanes have no row) ----------------
@@ -242,12 +267,27 @@ review() {  # review <pr> <verdict> <usable-rounds> <merge-state> [head-moved]
   if [ -n "$moved" ]; then printf '%040d\n' "$((pr + 1))" > "$GHDIR/head-$pr"
   else printf '%s\n' "$sha" > "$GHDIR/head-$pr"; fi
 }
+# make_open_work_head <pr> <file>: a real commit main does not have, published
+# at refs/pull/<pr>/head and reported as the PR head. No stub of wip_open_work.
+make_open_work_head() {
+  local pr="$1" file="$2" base branch
+  base="$(git -C "$SKEL" rev-parse HEAD)"
+  branch="fixture/pr-$pr"
+  git -C "$SKEL" checkout --quiet -b "$branch" "$base"
+  printf 'PR %s work\n' "$pr" > "$SKEL/$file"
+  git -C "$SKEL" add "$file"
+  git -C "$SKEL" commit --quiet -m "fixture PR $pr work"
+  git -C "$SKEL" push --quiet origin "HEAD:refs/pull/$pr/head" 2>/dev/null
+  git -C "$SKEL" rev-parse HEAD > "$GHDIR/head-$pr"
+  git -C "$SKEL" checkout --quiet "$SKEL_BRANCH"
+}
 # #543's approval sits at an OLDER head (ASK-7814): an approval AT the head is never a
 # WIP close any more (test-worker-wip-approved-conflict.sh), so the cap-close shape
 # this suite releases is an approval the head has moved past.
 review 543 "APPROVE" 3 DIRTY moved
 review 559 "REQUEST CHANGES" 3 BLOCKED
 review 584 "APPROVE" 3 BLOCKED moved
+cp "$WORK/pr584.head" "$GHDIR/head-584"   # #584's change is already in main
 for n in 606 614; do review "$n" "REQUEST CHANGES" 3 DIRTY; done
 review 609 "APPROVE WITH NITS" 3 BLOCKED
 for n in 618 621; do review "$n" "REQUEST CHANGES" 2 DIRTY; done
@@ -471,11 +511,12 @@ import json, re, sys
 src = open(sys.argv[1]).read()
 emitted = set(re.findall(r'hold\("([a-z][a-z-]*)"', src))
 emitted |= set(re.findall(r"printf '([a-z][a-z-]*)\|", src))
+emitted |= set(re.findall(r'w_why="([a-z][a-z-]*)\|', src))
 try:
     rows = json.load(open(sys.argv[2]))["wip_release"]["kinds"]
 except Exception as exc:
     print("no wip_release.kinds table: %s" % exc); sys.exit(1)
-vocab = {"close-comment", "wait"}
+vocab = {"close-comment", "reopen-ticket", "wait"}
 bad = []
 if len(emitted) < 10:
     bad.append("only %d hold kinds found in the worker; the lint is not reading it" % len(emitted))
@@ -808,6 +849,105 @@ l18_mutant "a moved head reads as approved (#1304)" \
   '[ "$g" = "10" ] || return 1' '[ "$g" != "0" ] || return 1'
 l18_mutant "a canceled ticket's PR is spared (#1308)" \
   '"$w_kind:$w_state" = "ticket-closed:completed"' '"$w_kind" = "ticket-closed"'
+restore
+
+# ============================================================================
+# L19. A DONE TICKET NEVER TAKES AN OPEN PR WITH WORK DOWN WITH IT
+# ============================================================================
+# Real commits in the target checkout: the merge-tree check itself runs. The
+# three 2026-12-24 cases are oldest first, each with its ticket already Done.
+make_open_work_head 912 "l19-912.txt"
+make_open_work_head 1570 "l19-1570.txt"
+make_open_work_head 1626 "l19-1626.txt"
+make_open_work_head 1627 "l19-1627.txt"   # its ticket is Canceled
+printf '%040d\n' 1630 > "$GHDIR/head-1630"  # no such object and no refs/pull/1630/head
+: > "$GHDIR/head-1631"                    # gh answers with an empty head
+prs "$WORK/l19-work.prs" "912:sana/ask-3912:2026-12-24T08:47:20Z" \
+  "1570:sana/ask-4570:2026-12-24T08:49:39Z" "1626:sana/ask-4626:2026-12-24T08:51:47Z"
+prs "$WORK/l19-landed.prs" "584:sana/ask-3574:2026-12-24T09:00:00Z"
+prs "$WORK/l19-canceled.prs" "1627:sana/ask-4627:2026-12-24T09:01:00Z"
+prs "$WORK/l19-unreadable.prs" "1630:sana/ask-4630:2026-12-24T09:02:00Z"
+prs "$WORK/l19-empty.prs" "1631:sana/ask-4631:2026-12-24T09:03:00Z"
+L19ST="$WORK/state-l19"; fresh_state "$L19ST"
+l19_work_case() {  # <worker> <tag>
+  local w="$1" tag="$2" out rel
+  out="$WORK/$tag-work.out"; WIP_STATE="$L19ST" run_worker "$w" "$WORK/l19-work.prs" "$out" --limit 12
+  rel="$(releases "$out")"
+  [ "$rel" = "[dry] would release PR #912 (work-left);" ] || echo "work rows: $rel"
+  grep -q '(ticket-closed)' "$out" && echo "work rows: a Done ticket closed its PR"
+  grep -q '\[dry\] would release PR #1570 ' "$out" && echo "work rows: more than one release"
+}
+l19_landed_case() {  # <worker> <tag>
+  local w="$1" tag="$2" out rel
+  out="$WORK/$tag-landed.out"; WIP_STATE="$L19ST" run_worker "$w" "$WORK/l19-landed.prs" "$out" --limit 12
+  rel="$(releases "$out")"
+  [ "$rel" = "[dry] would release PR #584 (ticket-closed);" ] || echo "landed: $rel"
+}
+l19_canceled_case() {  # <worker> <tag>
+  local w="$1" tag="$2" out rel
+  out="$WORK/$tag-canceled.out"; WIP_STATE="$L19ST" run_worker "$w" "$WORK/l19-canceled.prs" "$out" --limit 12
+  rel="$(releases "$out")"
+  [ "$rel" = "[dry] would release PR #1627 (ticket-closed);" ] || echo "canceled: $rel"
+}
+l19_unreadable_case() {  # <worker> <tag>
+  local w="$1" tag="$2" out rel
+  out="$WORK/$tag-unreadable.out"; WIP_STATE="$L19ST" run_worker "$w" "$WORK/l19-unreadable.prs" "$out" --limit 12
+  rel="$(releases "$out")"
+  [ "$rel" = "[dry] would release PR #1630 (work-left);" ] || echo "unreadable head: $rel"
+}
+l19_empty_case() {  # <worker> <tag>
+  local w="$1" tag="$2" out rel
+  out="$WORK/$tag-empty.out"; WIP_STATE="$L19ST" run_worker "$w" "$WORK/l19-empty.prs" "$out" --limit 12
+  rel="$(releases "$out")"
+  [ "$rel" = "[dry] would release PR #1631 (work-left);" ] || echo "empty head: $rel"
+}
+l19_apply_case() {  # <worker> <tag>
+  local w="$1" tag="$2" out
+  out="$WORK/$tag-apply.out"; : > "$FIXLOG"
+  WIP_STATE="$L19ST" run_worker "$w" "$WORK/l19-work.prs" "$out" --release-only --apply --limit 12
+  grep -q '^pr close ' "$GHDIR/calls.log" && echo "apply: gh pr close was called"
+  grep -q 'Back to In Progress: PR #912 is still open' "$FIXLOG" \
+    || echo "apply: the fake Linear saw no back-in-progress comment"
+  grep 'uuid-ASK-3912' "$FIXLOG" | grep -q 'issueUpdate' \
+    || echo "apply: the fake Linear saw no back-in-progress state write"
+  grep -q 'release PR #912 (work-left): it stays open; ASK-3912: back to In Progress' "$out" \
+    || echo "apply: the work-left release line is missing"
+}
+l19_checks() {  # l19_checks <worker> <tag>: prints every broken expectation, nothing when green
+  l19_work_case "$@"
+  l19_landed_case "$@"
+  l19_canceled_case "$@"
+  l19_unreadable_case "$@"
+  l19_empty_case "$@"
+  l19_apply_case "$@"
+}
+L19_PROBLEMS="$(l19_checks "$WORKER" l19)"
+[ -z "$L19_PROBLEMS" ] \
+  && ok "L19: a Done ticket's open PR keeps its work: the oldest of 912/1570/1626 is work-left, a landed or canceled PR closes, an unreadable head is work-left, and apply never closes" \
+  || bad "L19: a Done ticket never takes an open PR with work down" "$L19_PROBLEMS"
+
+M19N=0
+l19_mutant() {  # l19_mutant <case-fn> <name> <old> <new>
+  local case_fn="$1" name="$2" old="$3" new="$4"
+  restore
+  M19N=$((M19N + 1))
+  if mutate "$old" "$new"; then
+    [ -n "$("$case_fn" "$MUT/linear-worker.sh" "m19-$M19N")" ] \
+      && ok "mutant killed: $name" || bad "mutant survived: $name" "L19 stayed green"
+  else
+    bad "mutant anchor: $name" "the line moved"
+  fi
+}
+l19_mutant l19_work_case "wip_open_work always returns 1" \
+  '  local pr="$1" head base_tree merged' '  return 1
+  local pr="$1" head base_tree merged'
+l19_mutant l19_canceled_case "the canceled guard is gone" \
+  '"$w_kind:$w_state" = "ticket-closed:completed"' '"$w_kind" = "ticket-closed"'
+l19_mutant l19_unreadable_case "an unreadable head reads as nothing new" \
+  'git -C "$TARGET_REPO" fetch --quiet origin "refs/pull/$pr/head" </dev/null 2>/dev/null || return 0' \
+  'git -C "$TARGET_REPO" fetch --quiet origin "refs/pull/$pr/head" </dev/null 2>/dev/null || return 1'
+l19_mutant l19_work_case "reopen-ticket is not taken by the one-action choice" \
+  'close-comment|reopen-ticket)' 'close-comment)'
 restore
 
 # ============================================================================

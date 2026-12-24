@@ -1140,14 +1140,17 @@
       "ONE ROW PER REASON AN OPEN FLEET PR IS NOT OFFERED (ASK-3866, RULE-2026-11-07-A).",
       "",
       "Every worker pass offers the oldest own PR a round can move, and closes one PR",
-      "whose ticket is done or canceled. Their number decides nothing: the limit of 5",
-      "is gone (RULE-2026-12-23-NOPRCOUNT, ASK-7444). Every other PR waits on the mover",
-      "named here. pr-owner.py (com.kipi.pr-owner, hourly) takes any open PR at 48h old",
-      "and 12h quiet, so no row is without one.",
+      "whose ticket is Done or Canceled. A Done ticket's open PR that still holds work",
+      "main does not have is not closed: the ticket goes back to In Progress. Their",
+      "number decides nothing: the limit of 5 is gone (RULE-2026-12-23-NOPRCOUNT,",
+      "ASK-7444). Every other PR waits on the mover named here. pr-owner.py",
+      "(com.kipi.pr-owner, hourly) takes any open PR at 48h old and 12h quiet, so no",
+      "row is without one.",
       "",
       "A kind is the machine key the picker (hold(...) in linear-worker.sh) or",
       "wip_move_why (printf '<kind>|...') emits. Exits:",
       "  close-comment  close the PR, keep the branch, one comment on the ticket",
+      "  reopen-ticket  keep the PR open and put its Done ticket back to In Progress",
       "  wait           the consumer named in the row moves it",
       "A close never deletes a branch and never touches a review record; reopening the",
       "PR undoes it. A kind with no row waits, and test-worker-wip-liveness.sh L11",
@@ -1203,6 +1206,11 @@
         "exit": "close-comment",
         "what": "The ticket is Done or Canceled; the PR outlived it.",
         "consumer": "linear-worker.sh wip_release (ASK-3866), this table's one reader; kipi-dispatch.sh applies it (WIP-RELEASE-APPLY), on every pass. An approved PR under a completed ticket is kept: GitHub merges it."
+      },
+      "work-left": {
+        "exit": "reopen-ticket",
+        "what": "The ticket is Done, but the PR is open and holds work main does not have.",
+        "consumer": "linear-worker.sh wip_ticket_back puts the ticket back to In Progress through linear-sync.py; pr-owner.py keeps the open PR until its next run merges or closes it."
       },
       "not-on-board": {
         "exit": "wait",
