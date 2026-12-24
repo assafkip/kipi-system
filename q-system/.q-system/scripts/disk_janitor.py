@@ -3776,14 +3776,20 @@ def expand_parents(ctx, rule):
 
 def _files_under(path):
     """{file: (inode, size, mtime)}. No ctime: a delete of a file renews it on the hard
-    links that stay, and 27 files in one folder had their second name in another part."""
+    links that stay, and 27 files in one folder had their second name in another part.
+
+    A link counts as itself, wherever os.walk lists it: with the folders while its target
+    is there, with the files once it is gone. Our own delete of the target made a link look
+    new, and a uv cache of 1.3 GB stayed for it (2026-12-23)."""
     found = {}
-    for root, _, files in os.walk(path, followlinks=False):
-        for name in files:
+    for root, dirs, files in os.walk(path, followlinks=False):
+        for name in dirs + files:
             full = os.path.join(root, name)
             try:
                 st = os.lstat(full)
             except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
                 continue
             found[full] = (st.st_ino, st.st_size, st.st_mtime_ns)
     return found
