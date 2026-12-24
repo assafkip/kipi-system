@@ -133,9 +133,13 @@ snapshot_collision() {
 
 # Does this git error name a lock or a name clash on shared state? Used to
 # classify, never to decide whether to refuse -- a refusal happens either way.
+# The two worktrees/ texts name no lock: `worktree add` reads the other runs' half-made
+# folders, and a prune can take ours before it is locked. Each run having its own name does
+# not help (ASK-7854: 6 of 800 adds made at the same moment, git 2.54). Only these two: a
+# "Permission denied" there is a real fault and stays exit 1.
 is_collision_error() {
   grep -qiE \
-    'index\.lock|\.lock.: File exists|already (exists|registered|checked out)|Another git process|unable to create.*lock' <<<"$1"
+    'failed to read .*worktrees/[^/]+/commondir|could not open .*worktrees/[^/]+/locked.* for writing: No such file|index\.lock|\.lock.: File exists|already (exists|registered|checked out)|Another git process|unable to create.*lock' <<<"$1"
 }
 
 case "$MODE" in
@@ -515,7 +519,7 @@ run_check() {
     _sum="$(grep -E '^(FAILED|ERROR) ' /tmp/verify-$$-out || true)"
     if [ -n "$_sum" ]; then
       _n=$(printf '%s\n' "$_sum" | wc -l | tr -d ' ')
-      printf '%s\n' "$_sum" | head -200 | sed 's/^/      /'
+      head -200 <<<"$_sum" | sed 's/^/      /'
       # `if`, NOT `[ ... ] && echo`. Under `set -e` a bare test that evaluates
       # FALSE returns 1 and kills the script mid-check -- which is exactly what
       # the first version of this block did, silently, before `say` could even

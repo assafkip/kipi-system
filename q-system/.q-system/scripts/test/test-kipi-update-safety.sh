@@ -14,6 +14,12 @@ TOP="$(command mktemp -d)"
 mktemp() { command mktemp "$@" "$TOP/case.XXXXXX"; }
 trap 'chmod 755 "${I7:-$TOP}/projects/nested/locked" 2>/dev/null || true; rm -rf "$TOP"' EXIT
 
+# Every case copies this one: the updater with its disk floor at zero. Under 5 GB free the
+# dry run skips the model, and the test read that as "no model printed" (ASK-7854).
+sed 's/^MODEL_FREE_FLOOR_KB=.*/MODEL_FREE_FLOOR_KB=0/' "$SCRIPT" > "$TOP/updater.sh"
+grep -q '^MODEL_FREE_FLOOR_KB=0$' "$TOP/updater.sh" || fail "could not zero the disk floor in the test's copy"
+SCRIPT="$TOP/updater.sh"
+
 WORK="$(mktemp -d)"; SK="$WORK/skel"; INST="$WORK/inst"
 
 # skeleton: git repo with committed q-system/ + a copy of the script + a registry
