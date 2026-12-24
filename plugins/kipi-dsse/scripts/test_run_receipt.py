@@ -7,7 +7,9 @@ checkout's HEAD contains the PR's merge commit and is itself on origin/main.
 """
 import importlib.util
 import json
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -47,14 +49,48 @@ def _declare(repo: Path, step: str) -> None:
     assert _issue(repo, "amend", "--reason", "declare the run step").returncode == 0
 
 
+_BUILT: dict = {}
+
+
+def _built(key, make) -> Path:
+    """The one repo of this key. `make(folder)` builds it; the folder goes when the run ends."""
+    if key not in _BUILT:
+        home = tempfile.TemporaryDirectory()
+        repo = make(Path(home.name).resolve())
+        # A path of the shared repo in its own files would let a test work on it by accident.
+        assert not [f for f in repo.rglob("*") if f.is_file() and str(repo).encode() in f.read_bytes()]
+        _BUILT[key] = (home, repo)
+    return _BUILT[key][1]
+
+
+def _copy(repo: Path, folder: Path) -> Path:
+    return Path(shutil.copytree(repo, folder / "repo", symlinks=True))
+
+
+def _order(tmp_path: Path, step) -> Path:
+    """A private copy of the approved order with this run step.
+
+    Built once, and once more per step. Each test built its own, 13 of its 22 seconds, and at load
+    70 this file took 504 s: five passes no longer fit verify's budget (2026-12-23).
+    """
+    def approved(folder: Path) -> Path:
+        return _repo(folder, {"README.md": "hi\n", ".gitignore": ".claude/\n"}, ["README.md"],
+                     "python3 -c \"print('ok')\"")
+
+    def with_step(folder: Path) -> Path:
+        repo = _copy(_built("approved", approved), folder)
+        if step:
+            _declare(repo, step)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "issue change")
+        return repo
+
+    return _copy(_built(("step", step), with_step), tmp_path)
+
+
 def _world(tmp_path: Path, step=STEP, merged=True):
     """An issue repo whose change is squash-merged to main, and a second checkout of main."""
-    repo = _repo(tmp_path, {"README.md": "hi\n", ".gitignore": ".claude/\n"}, ["README.md"],
-                 "python3 -c \"print('ok')\"")
-    if step:
-        _declare(repo, step)
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "--allow-empty", "-m", "issue change")
+    repo = _order(tmp_path, step)
     head = _git(repo, "rev-parse", "HEAD")
     deployed = tmp_path / "deployed"
     _git(tmp_path, "clone", "-q", str(repo), str(deployed))
