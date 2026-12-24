@@ -86,12 +86,12 @@ Keeping or canceling:
   founder's ruling of 2026-11-08, quoted in `linear-alert-triage.py`, that time alone is no event.
 - `linear-alert-triage.py`: closes on evidence, such as an ended subject or a newer duplicate. Stays.
 - `fleet-health-daily.py` closers and `alert-to-linear.py --recovered`: close when the check runs
-  clean. Stays.
+  clean. Stays. This line was wrong for `close_quiet()`, see "The fifth finding" below.
 
 ## Who depends on each must-file ticket
 
 - Security, data loss, a queued alert that spent its retries: Sana's queue. No other script acts on them.
-- A red main and a red nightly run: the builder that repairs main. The fleet health job updates and closes the ticket.
+- A red main and a red nightly run: the builder that repairs main. The fleet health job updates the ticket in place.
 - A red reviewed workflow from `review-outcome-loop`: the builder that reads the failed step.
 - Cap-ladder's broken shared check: `cap-ladder.py` holds the other tickets on it until it closes.
 - A pull request from outside: its only owner, because no script may act on it. `pr-owner.py` records the number and never asks again.
@@ -101,7 +101,7 @@ Keeping or canceling:
 - A finding that an agent wrote: the finding itself. The door is its only record in the queue.
 - The Mac is silent: the cloud check. Nothing on the Mac can report it.
 - The drafter's run failed: all drafting stops until it is repaired.
-- A script or job seen on three days: `fleet-health-daily.py` updates it in place and closes it.
+- A script or job seen on three days: `fleet-health-daily.py` updates it in place, and closes it after a proven quiet week.
 
 What went through the budget, and what happens now: spillover and learned lessons do not depend
 on it. Spillover is refused earlier by its own route (RULE-2026-12-13-SPILLCAP), and lessons go
@@ -118,6 +118,36 @@ that the rule now logs, or a kind from the list above. So the budget protected n
   kind that no line drives through the door.
 - The opposite holds too: six real alerts of 2026-12-23 over a full queue open no ticket and
   write no comment on a shared one.
+
+## The fifth finding, 2026-12-24 9:23 AM: a closer that read "no answer" as "repaired"
+
+The second reader found the class once more, on the closing side. `close_quiet()` was new in this
+PR. It closed every ticket whose key was missing from today's findings. A detector that cannot look
+does not fail. It returns a "blind" finding and none of its real ones. With `gh` down, the open
+red-main tickets were closed as "no longer found".
+
+The list above had the closers on it and marked them "stays" without running a must-file kind
+through them. A list that is not run is the same fault as no list.
+
+Every path in this PR that ends a ticket, and what each needs before it does:
+
+- `close_recovered_launchd()`: a clean last exit and proof that the job ran. No status, no close.
+- `close_recovered_sweep()`: the instance's own section in the log of the latest sweep. No log, no close.
+- `close_quiet()`: rebuilt. It asks only `quiet_subjects()` of the alert ledger, which must prove
+  three things: the ledger holds the days that earned the ticket, the last line is 7 days old, and
+  the door that wrote them wrote something else within a day. It can reach no other check's ticket.
+- `cleanup_plan()`: the rule's answer on the ticket's own text, so nothing has to be looked at. Lanes
+  that cannot be read stop it. `hold_on()` now also keeps a ticket that triage gave to the worker.
+
+Why `close_quiet()` stays: the order's acceptance says the standing ticket is "closed when it goes
+quiet", and nothing else closes one. Why it is narrow: no other ticket kind in the order needs it. A
+later version for another check needs the same form: the check says yes for one subject, after it
+looked. A missing answer is never a yes, and neither is a subject whose name does not end in "-blind".
+
+Proof: `test_no_closer_ends_a_ticket_on_a_run_that_could_not_look` puts a ticket of every daily
+check on the board, the red main included, and runs all three closers with a lost ledger, an
+unreadable one, a silent door and a line six days old. None closes. After a proven quiet week one
+ticket closes, the one of that script.
 
 ## Contributing factors
 
@@ -154,6 +184,8 @@ that the rule now logs, or a kind from the list above. So the budget protected n
 - [x] A missing lanes folder means no lanes, any other failure stops the cleanup: owner: sana, code
 - [x] File the page of a kept file on its first day, as its producer asks: owner: sana, code
 - [ ] After the merge, run the cleanup's dry list, read it, then run it: owner: sana, process
+
+- [x] Close only on a yes for one subject, and run every kind through every closer: owner: sana, code and test
 
 ## Lessons
 

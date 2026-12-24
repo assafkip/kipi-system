@@ -614,11 +614,11 @@ def ticket_decision(title: str, body: str = "", days: int | None = None, path=No
             # The higher of the two: a ticket opened today on 3 days of evidence is 1 day old,
             # and the hourly cleanup would cancel it on its age alone (PR 1548 round 1).
             d = _STANDING.search(body or "")
-            days = max(days or 1, int(d.group(1)) if d else 1)
-            if days >= s["days"]:
+            seen = max(days or 1, int(d.group(1)) if d else 1)
+            if seen >= s["days"]:
                 return {"verdict": "file", "class": "standing", "cause": ""}
             return {"verdict": "log", "class": "waiting",
-                    "cause": f"alert, only logged ({ALERT_RULE_ID}): seen on {days} day(s); its one standing "
+                    "cause": f"alert, only logged ({ALERT_RULE_ID}): seen on {seen} day(s); its one standing "
                              f"ticket opens when it has been seen on {s['days']}"}
     return {"verdict": "log", "class": "alert",
             "cause": f"alert, only logged ({ALERT_RULE_ID}): an alert opens no ticket of its own. Seen on 3 "

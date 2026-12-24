@@ -263,34 +263,82 @@ def days_seen(key: str, rows: list[dict] | None = None, now: dt.datetime | None 
                 if r.get("job") == key and r["at"] >= since} | {local_day(_iso(now))})
 
 
+def _ago(now: dt.datetime, n: float) -> str:
+    return _iso(now - dt.timedelta(days=n))
+
+
+def _for_a_builder(r: dict) -> bool:
+    """A fleet-health finding counts its own days under its own key, and a line only he can
+    act on never becomes a builder's standing ticket."""
+    return (not str(r.get("job") or "").startswith("fleet-health/")
+            and not str(r.get("cause") or "").startswith("founder-only"))
+
+
+def _doors_heard(rows: list[dict], since: str) -> set[str]:
+    """The doors that wrote something, about any subject, after `since`. Kipi's door is heard
+    in its own noise.log: other gates write rows for it here, and they would hide its silence."""
+    heard = {r.get("door") for r in rows if r["at"] >= since} - {"kipi"}
+    try:
+        raws = noise_log_path().read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        raws = []
+    if any(m and _iso(int(m.group())) >= since for m in (re.match(r"\d{9,}(?= )", x) for x in raws)):
+        heard.add("kipi")
+    return heard
+
+
+def quiet_subjects(now: dt.datetime | None = None) -> list[str]:
+    """The subjects whose standing ticket may close: a yes this module can prove.
+
+    A subject that is only missing from findings() is no proof, because an empty, lost or
+    stopped ledger looks the same as a repaired script (PR 1548). So all three are needed:
+    the ledger holds the days that earned the ticket, its last line is WINDOW_DAYS old, and
+    the door that wrote those lines wrote something else within the last day."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    ingest()
+    rows = read()
+    heard = _doors_heard(rows, _ago(now, 1))
+    raised, last = collections.defaultdict(list), {}
+    for r in sorted(filter(_for_a_builder, rows), key=lambda r: r["at"]):
+        subject = subject_of(r)
+        last[subject] = r["at"]  # a canceled ticket counts here: its alert may still be coming
+        if r.get("action") == "refused":
+            raised[subject].append(r)
+    out = []
+    for subject, rs in sorted(raised.items()):
+        if last[subject] >= _ago(now, WINDOW_DAYS) or not {r.get("door") for r in rs} <= heard:
+            continue
+        day_ends = {local_day(r["at"]): r["at"] for r in rs}.values()
+        if any(findings([r for r in rs if r["at"] <= at], dt.datetime.fromisoformat(at)) for at in day_ends):
+            out.append(subject)
+    return out
+
+
 def findings(rows: list[dict] | None = None, now: dt.datetime | None = None) -> list[dict]:
     """The one standing ticket a broken script or job may have (RULE-2026-12-23-ALERTLOG).
 
     A subject is here when its alerts were logged on STANDING_DAYS different days, or
-    when it raises MIN_LINES lines in WINDOW_DAYS that no builder can fix. It leaves when
-    it has been quiet for WINDOW_DAYS, and fleet-health-daily.py then closes its ticket.
+    when it raises MIN_LINES lines in WINDOW_DAYS that no builder can fix. Its ticket closes
+    on quiet_subjects(), never because a subject is missing here.
     `days` is the evidence file_findings() shows the gate.
 
     The body holds only what stays the same while nothing changes, so the ticket is
     rewritten when the subject raises a NEW kind of line and not each morning."""
     now = now or dt.datetime.now(dt.timezone.utc)
     since = _iso(now - dt.timedelta(days=STANDING_WINDOW_DAYS))
-    week, fresh = (_iso(now - dt.timedelta(days=d)) for d in (WINDOW_DAYS, STILL_RAISING_DAYS))
     by = collections.defaultdict(list)
     for r in read() if rows is None else rows:
-        # A canceled ticket is dated by its cancel, which is no day the alert was seen. A
-        # fleet-health finding counts its own days under its own key.
-        # A line only he can act on never becomes a builder's standing ticket either.
-        if (r["at"] >= since and r.get("action") == "refused" and not str(r.get("job") or "").startswith("fleet-health/")
-                and not str(r.get("cause") or "").startswith("founder-only")):
+        # A canceled ticket is dated by its cancel, which is no day the alert was seen.
+        if r["at"] >= since and r.get("action") == "refused" and _for_a_builder(r):
             by[subject_of(r)].append(r)
     out = []
     for subject, rs in sorted(by.items()):
         alerts = [r for r in rs if ALERT_RULE in (r.get("cause") or "")]
         alert_days = {local_day(r["at"]) for r in alerts}
-        failing = len(alert_days) >= STANDING_DAYS and max(r["at"] for r in alerts) >= week
-        useless = [r for r in rs if r not in alerts and r["at"] >= week]
-        noisy = subject != UNNAMED and len(useless) >= MIN_LINES and max(r["at"] for r in useless) >= fresh
+        failing = len(alert_days) >= STANDING_DAYS and max(r["at"] for r in alerts) >= _ago(now, WINDOW_DAYS)
+        useless = [r for r in rs if r not in alerts and r["at"] >= _ago(now, WINDOW_DAYS)]
+        noisy = (subject != UNNAMED and len(useless) >= MIN_LINES
+                 and max(r["at"] for r in useless) >= _ago(now, STILL_RAISING_DAYS))
         if not (failing or noisy):
             continue
         told = alerts if failing else useless
@@ -335,6 +383,9 @@ OPEN_Q = """query($after: String) { issues(first: 100, after: $after, filter: {
     attachments { nodes { url } } comments(first: 50) { nodes { body user { name } botActor { name } } } } } }"""
 SCRIPT_USER = "Sana"
 # What the fleet writes under the founder's account: markers, signed notes, counters.
+# linear-alert-triage.py promote_body() writes this line when it hands an alert to the worker.
+# The promoted body keeps the alert text, so the rule still reads it as an alert.
+_PROMOTED = re.compile(r"^(?:Promoted from a fleet alert by linear-alert-triage\.py|<!-- kipi-alert-promoted:)", re.M)
 _MACHINE_COMMENT = re.compile(r"^\s*(?:<!--|\*\*[\w-]+\*\* ·|Still firing\.|Closed by |Over budget |Recovered\.)")
 
 
@@ -361,6 +412,8 @@ def hold_on(issue: dict, lanes: set[str]) -> str:
         return "it has a pull request"
     if issue["identifier"] in lanes or (issue.get("state") or {}).get("type") == "started":
         return "it is being worked"
+    if _PROMOTED.search(issue.get("description") or ""):
+        return "triage handed it to the worker"
     for c in (issue.get("comments") or {}).get("nodes") or []:
         who = (c.get("user") or {}).get("name")
         if who and who != SCRIPT_USER and not _MACHINE_COMMENT.match(c.get("body") or ""):
@@ -379,8 +432,8 @@ def cleanup_plan(issues: list[dict], lanes: set[str], gate, now: dt.datetime | N
     plan: dict = {"cancel": [], "kept": []}
     for i in issues:
         title, body = i.get("title") or "", i.get("description") or ""
-        age = (now - dt.datetime.fromisoformat(i["createdAt"].replace("Z", "+00:00"))).days
-        cause = gate.ticket_decision(title, body, days=age + 1)["cause"] if gate.is_alert_ticket(title, body) else ""
+        opened = (now - dt.datetime.fromisoformat(i["createdAt"].replace("Z", "+00:00"))).days
+        cause = gate.ticket_decision(title, body, days=opened + 1)["cause"] if gate.is_alert_ticket(title, body) else ""
         if not cause:
             continue
         why = hold_on(i, lanes)

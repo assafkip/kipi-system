@@ -3448,23 +3448,31 @@ def close_recovered_sweep(apply: bool, filer: str = "fleet-health-daily.py", lin
     return result
 
 
-# A detector with evidence of its own for a recovery closes its own tickets.
-OWN_CLOSERS = ("launchd-failing", "sweep-degraded")
-QUIET_COMMENT = ("Closed by {filer}: this check ran today and no longer finds it. If it comes "
-                 "back, this same ticket reopens (RULE-2026-12-23-ALERTLOG).")
+QUIET_COMMENT = ("Closed by {filer}: the alert ledger was read today and holds no such line of this script "
+                 "or job for {days} days. If it comes back, this same ticket reopens (RULE-2026-12-23-ALERTLOG).")
 
 
-def close_quiet(findings: list, per_detector: dict, apply: bool,
-                filer: str = "fleet-health-daily.py", linear=None) -> dict:
-    """Close every open finding ticket whose detector ran today and did not find it.
+def close_quiet(apply: bool, filer: str = "fleet-health-daily.py", linear=None, quiet=None) -> dict:
+    """Close the standing ticket of a script or job whose alerts stopped.
 
-    why (ASK-7789): every ticket said "closes the ticket when it no longer fires", and
-    only launchd and sweep tickets did. A detector that could not look proves nothing, so
-    its tickets stay open."""
+    Evidence, not absence, as in the two closers above. The first version closed every ticket
+    whose key was missing from today's findings. A detector that cannot look returns a "blind"
+    finding and no real ones, so with `gh` down it closed the open red-main tickets (PR 1548).
+    So only the detector that can prove a quiet week is asked, and it names its subjects itself.
+    A second detector gets a close here the same way: by saying yes for one subject."""
     result = {"closed": 0, "errors": 0}
     if linear is None and _under_test():
         result["skipped"] = "test run without an injected linear"
         return result
+    mod = _useless_tickets()
+    try:
+        subjects = (quiet or mod.quiet_subjects)()
+    except Exception as exc:  # noqa: BLE001 - a close pass must not crash the run
+        print(f"  the alert ledger could not be read, quiet tickets NOT closed: {exc}", file=sys.stderr)
+        result["errors"] += 1
+        return result
+    if not subjects:
+        return result  # nothing to close, so a Linear outage is no failure of this run
     ls = linear
     if ls is None:
         import importlib.util
@@ -3473,30 +3481,29 @@ def close_quiet(findings: list, per_detector: dict, apply: bool,
         spec.loader.exec_module(ls)
     try:
         team_id, _project, remote_keys = ls.fetch_remote_state(TEAM_KEY, HEALTH_PROJECT)
+        ledger = ls.read_ledger()
     except Exception as exc:  # noqa: BLE001 - a close pass must not crash the run
         print(f"  linear unreachable, quiet tickets NOT closed: {type(exc).__name__}", file=sys.stderr)
         result["errors"] += 1
         return result
-    firing = {f["key"] for f in findings}
-    firing |= {bundle_key(f["detector"], cause_shape(f))[1] for f in findings if cause_shape(f)}
-    for key, tracked in sorted(remote_keys.items()):
-        prefix, _, rest = key.partition("/")
-        detector = rest.partition("/")[0]
-        if (prefix != "fleet-health" or detector in OWN_CLOSERS or key in firing
-                or tracked.get("state_type") not in OPEN_STATE_TYPES
-                or not isinstance(per_detector.get(detector), int)):
+    for subject in subjects:
+        key = finding_key("useless-lines", subject)
+        if key not in remote_keys and key not in ledger:
             continue
         try:
+            tracked = _tracked_issue(ls, key, remote_keys, ledger)
+            if not tracked or tracked.get("state_type") not in OPEN_STATE_TYPES:
+                continue
             if apply:
                 state_id = _done_state_id(ls, tracked.get("team_id") or team_id)
                 if not state_id:
                     raise RuntimeError("the team has no completed state")
-                ls.graphql(ls.COMMENT_CREATE, {"input": {"issueId": tracked["linear_id"],
-                                                         "body": QUIET_COMMENT.format(filer=filer)}})
+                ls.graphql(ls.COMMENT_CREATE, {"input": {
+                    "issueId": tracked["linear_id"], "body": QUIET_COMMENT.format(filer=filer, days=mod.WINDOW_DAYS)}})
                 data = ls.graphql(ls.ISSUE_UPDATE, {"id": tracked["linear_id"], "input": {"stateId": state_id}})
                 if not (data.get("issueUpdate") or {}).get("success"):
                     raise RuntimeError(f"issueUpdate refused for {key}")
-                print(f"  closed {tracked.get('identifier') or key}: no longer found")
+                print(f"  closed {tracked.get('identifier') or key}: quiet for {mod.WINDOW_DAYS} days")
             result["closed"] += 1
         except Exception as exc:  # noqa: BLE001 - one ticket's failure is not the run's
             print(f"  closing {key} FAILED: {exc}", file=sys.stderr)
@@ -4675,7 +4682,7 @@ def main() -> int:
     for name, close in (
             ("launchd-failing, on recovery", lambda: close_recovered_launchd(args.apply)),
             ("sweep-regressed, on recovery", lambda: close_recovered_sweep(args.apply)),
-            ("no longer found", lambda: close_quiet(all_findings, per_detector, args.apply))):
+            ("useless-lines, quiet", lambda: close_quiet(args.apply))):
         res = close()
         print(f"  {name}: {'closed' if args.apply else '[dry] would close'} "
               f"{res['closed']} (errors {res['errors']})")

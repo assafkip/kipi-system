@@ -81,7 +81,7 @@ type: missing-test
 - Structural fix:
   - `ticket_decision()` answers inside `consumer_verdict()`, which `ensure()` (every script door) and the hook on the hand door already call. A new door cannot skip it: `test_every_registered_create_path_runs_the_check` fails on a filer that does not call the gate, and `test_ticket_producers.py` fails on an `issueCreate` with no registry row.
   - `ensure()` writes the ledger row itself, so no door can refuse in silence.
-  - A script or job whose alerts come back on 3 different days gets one standing ticket, updated in place. `close_quiet()` closes it when its check runs and finds nothing.
+  - A script or job whose alerts come back on 3 different days gets one standing ticket, updated in place. `close_quiet()` closes it after 7 quiet days that the ledger can prove.
   - `stall-sweep.py` asks the same question about every open ticket each hour. An old instance copy costs an hour, not a queue.
   - A hold ends: re-tested each night, canceled with its cause after 7 days.
 

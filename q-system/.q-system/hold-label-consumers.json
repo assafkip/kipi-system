@@ -105,45 +105,10 @@
     }
   },
   "clocks": {
-    "alert-to-linear.py:PRECISION_REFRESH_HOURS": {
-      "holds": false,
-      "reason": "How often that judgement is computed again.",
-      "clears_on": "not a wait"
-    },
-    "alert-to-linear.py:PRECISION_STALE_HOURS": {
-      "holds": false,
-      "reason": "A judgement older than this is ignored, and the alert files.",
-      "clears_on": "not a wait"
-    },
-    "alert-to-linear.py:PRECISION_WINDOW_DAYS": {
-      "holds": false,
-      "reason": "How much history a detector is judged on.",
-      "clears_on": "not a wait"
-    },
-    "alert-to-linear.py:QUEUE_DEPTH_MAX_AGE_HOURS": {
-      "holds": false,
-      "reason": "A queue depth read older than this is ignored, and the alert files.",
-      "clears_on": "not a wait"
-    },
     "alert-to-linear.py:REPEAT_COMMENT_AFTER_HOURS": {
       "holds": false,
       "reason": "How often a standing alert says it is still true.",
       "clears_on": "not a wait"
-    },
-    "alert-to-linear.py:REPEAT_WINDOW_DAYS": {
-      "holds": false,
-      "reason": "How far back a repeat of one alert is looked for.",
-      "clears_on": "not a wait"
-    },
-    "alert-to-linear.py:SWEEP_WINDOW_SECONDS": {
-      "holds": false,
-      "reason": "How close two closes must be to count as one sweep.",
-      "clears_on": "not a wait"
-    },
-    "alert-to-linear.py:fresh": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
     },
     "bedrock_review.py:BUILD_SECONDS": {
       "holds": false,
@@ -1361,11 +1326,6 @@
       "reason": "How much history a producer is judged on.",
       "clears_on": "not a wait"
     },
-    "useless_tickets.py:fresh": {
-      "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
-    },
     "useless_tickets.py:since": {
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
@@ -1426,6 +1386,16 @@
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
+    },
+    "useless_tickets.py:STANDING_DAYS": {
+      "holds": true,
+      "reason": "An alert becomes its script's one ticket only when it came on 3 different days: 139 of 184 alert subjects in the week of 2026-12-16 were seen on one day and repaired themselves (ASK-7789).",
+      "clears_on": "the third day it is seen; until then each day is a row in the useless-tickets ledger. Security, data loss and a red main never wait"
+    },
+    "useless_tickets.py:STANDING_WINDOW_DAYS": {
+      "holds": false,
+      "reason": "How far back the days of an alert are counted. Three weeks, so a weekly job reaches three days.",
+      "clears_on": "not a wait"
     }
   },
   "event_holds": [

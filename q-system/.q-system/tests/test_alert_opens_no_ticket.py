@@ -31,6 +31,7 @@ gate = _load("exec_ticket_gate_al", SCRIPTS / "exec_ticket_gate.py")
 a2l = _load("alert_to_linear_al", SCRIPTS / "alert-to-linear.py")
 fh = _load("fleet_health_al", SCRIPTS / "fleet-health-daily.py")
 ut = _load("useless_tickets_al", SCRIPTS / "useless_tickets.py")
+triage = _load("linear_alert_triage_al", SCRIPTS / "linear-alert-triage.py")
 sweep = _load("stall_sweep_al", SCRIPTS / "stall-sweep.py")
 sweep_kit = _load("t_stall_sweep_al", ROOT / "tests" / "test_stall_sweep.py")
 FakeLinear = _load("t_a2l_al", ROOT / "tests" / "test_alert_to_linear.py").FakeLinear
@@ -405,6 +406,9 @@ class Board:
     def append_ledger(self, _records):
         return 1
 
+    def read_ledger(self):
+        return {}
+
     def fetch_remote_state(self, *_a, **_k):
         return "T", {"id": "P"}, self.keys
 
@@ -486,26 +490,88 @@ def test_a_job_with_a_launchd_ticket_gets_no_second_one():
     assert fh.one_per_job([FINDING, other, kept]) == [FINDING, kept]
 
 
-@pytest.mark.parametrize("ran,firing,state,closed", [
-    (0, False, "unstarted", 1),
-    ("could not look", False, "unstarted", 0),
-    (1, True, "unstarted", 0),
-    (0, False, "completed", 0),
-])
-def test_a_standing_ticket_closes_itself_only_when_its_check_ran_clean(ran, firing, state, closed):
-    key = "fleet-health/useless-lines/x"
-    board = Board({key: {"linear_id": "i", "identifier": "ASK-7950", "state_type": state, "team_id": "T"}})
-    findings = [{"detector": "useless-lines", "key": key, "subject": "x", "title": "t", "body": "b"}] if firing else []
-    got = fh.close_quiet(findings, {"useless-lines": ran}, True, linear=board)
-    assert got == {"closed": closed, "errors": 0}
-    assert (len(board.updates), len(board.comments)) == (closed, closed)
+# --- closing: on a yes, never on a missing answer (PR 1548 round 5) --------------
+#
+# The closer took "not in today's findings" for "repaired". A detector that could not look
+# has no findings either, so with `gh` down the open red-main tickets were closed.
+
+REAPER = "kipi-system:q-system/.q-system/scripts/worktree-reaper.py"
+
+
+def _heard(files, hours_ago=2):
+    """The alert door wrote a line about something else, so its silence on a script is real."""
+    at = int((NOW - dt.timedelta(hours=hours_ago)).timestamp())
+    (files / "noise.log").write_text(f"{at} [kipi-system] nightly sync finished\n")
+
+
+def _ledger(state, files):
+    if state != "the ledger is lost":
+        _alerts([8, 9, 10] if state != "a line came six days ago" else [6, 9, 10])
+    _heard(files, 2 if state != "the door is silent" else 30)
+    # Another gate writes its own row for the same door. That does not prove the alert door writes.
+    _alerts([0], "kipi-system:q-system/.q-system/scripts/stall-sweep.py", job="stall-sweep/x")
+    if state == "the ledger cannot be read":
+        (files / "ledger.jsonl").unlink()
+        (files / "ledger.jsonl").mkdir()
+
+
+@pytest.mark.parametrize("state,errors", [("the ledger is lost", 0), ("the ledger cannot be read", 1),
+                                          ("the door is silent", 0), ("a line came six days ago", 0), ("quiet", 0)])
+def test_no_closer_ends_a_ticket_on_a_run_that_could_not_look(state, errors, files):
+    """Every kind of fleet-health ticket, through every closer. Only a proven quiet week closes
+    one, and only the ticket of that one script."""
+    _ledger(state, files)
+    quiet_key = fh.finding_key("useless-lines", REAPER)
+    keys = [fh.finding_key(d["id"], "x") for d in fh.DETECTORS] + ["fleet-health/gates-red/gates-red-101", quiet_key]
+    assert "fleet-health/gates-red/x" in keys
+    board = Board({k: {"linear_id": k, "identifier": k, "state_type": "unstarted", "team_id": "T"} for k in keys})
+    fh.close_recovered_launchd(True, linear=board, verdicts={}, statuses={}, ran_clean=lambda _l: False)
+    fh.close_recovered_sweep(True, linear=board, rows=[], log_block=lambda _r: None)
+    got = fh.close_quiet(True, linear=board, quiet=lambda: ut.quiet_subjects(NOW))
+    want = [quiet_key] if state == "quiet" else []
+    assert [u["id"] for u in board.updates] == want and len(board.comments) == len(want)
+    assert got == {"closed": len(want), "errors": errors}
+
+
+def test_a_quiet_script_that_never_earned_a_ticket_is_no_close(files):
+    _alerts([8, 9])
+    _heard(files)
+    assert ut.quiet_subjects(NOW) == []
+    _alerts([10])
+    assert ut.quiet_subjects(NOW) == [REAPER]
+    # An old copy of the door opened a ticket for it this week and the cleanup canceled it.
+    ut.append(door="cleanup", producer=REAPER, line="reaper FAILED", cause="c", ticket="ASK-1", action="canceled",
+              at=NOW - dt.timedelta(days=2))
+    assert ut.quiet_subjects(NOW) == []
+
+
+def test_a_chief_job_is_quiet_only_while_chief_still_writes(files):
+    _heard(files)
+    _alerts([8, 9, 10], "chief:chief/jobs.py", door="chief", job="chief.prep")
+    assert ut.quiet_subjects(NOW) == []
+    _alerts([0], "chief:chief/jobs.py", door="chief", job="cole.daily")
+    assert ut.quiet_subjects(NOW) == ["chief-job:chief.prep"]
+
+
+class DownBoard(Board):
+    def fetch_remote_state(self, *_a, **_k):
+        raise OSError("Linear is down")
+
+
+@pytest.mark.parametrize("subjects,errors", [([], 0), ([REAPER], 1)])
+def test_a_linear_outage_is_a_failure_only_when_there_is_something_to_close(subjects, errors):
+    assert fh.close_quiet(True, linear=DownBoard(), quiet=lambda: subjects) == {"closed": 0, "errors": errors}
+
+
+def test_a_closed_ticket_is_not_closed_again():
+    key = fh.finding_key("useless-lines", REAPER)
+    board = Board({key: {"linear_id": "i", "identifier": "ASK-1", "state_type": "completed", "team_id": "T"}})
+    assert fh.close_quiet(True, linear=board, quiet=lambda: [REAPER]) == {"closed": 0, "errors": 0}
+    assert board.updates == board.comments == []
 
 
 class NoDoneBoard(Board):
     """A team whose states cannot be closed into: every close must be counted as failed."""
-
-    def read_ledger(self):
-        return {}
 
     def graphql(self, q, v=None):
         return {"team": {"states": {"nodes": []}}} if q == self.TEAM_STATES_QUERY else super().graphql(q, v)
@@ -523,7 +589,7 @@ def test_a_close_with_no_done_state_is_a_failed_close(closer, monkeypatch):
            "close_recovered_sweep": lambda: fh.close_recovered_sweep(
                True, linear=board, log_block=lambda _r: "x",
                rows=[{"mode": "live", "failed_names": ["x"]}, {"mode": "live", "failed_names": []}]),
-           "close_quiet": lambda: fh.close_quiet([], {"useless-lines": 0}, True, linear=board)}[closer]()
+           "close_quiet": lambda: fh.close_quiet(True, linear=board, quiet=lambda: ["x"])}[closer]()
     assert got == {"closed": 0, "errors": 1} and board.updates == []
 
 
@@ -552,6 +618,10 @@ CASES = [
     # A hold is no reason to cancel, however old: the rule is the only one asked.
     (_open("A-9", "Extend base-red reading", body="Consumer: sana", labels=["triage:held"], age=90), None),
     (_open("A-10", L, labels=["triage:held"]), "cancel"),
+    # Triage gave it to the worker, which had no free lane yet: that is work.
+    (_open("A-11", L, body=triage.promote_body(ALERT_BODY.format(L), "1. Do it.", "ab", "It is real.")), "kept"),
+    (_open("A-12", L, body=triage.promote_body(ALERT_BODY.format(L), "1. Do it.", "", "")), "kept"),
+    (_open("A-13", L, body=ALERT_BODY.format(f"{L} Promoted from a fleet alert by linear-alert-triage.py.")), "cancel"),
 ]
 
 
