@@ -1061,11 +1061,10 @@ def started_hold_reason(issue: dict, now=None, state_dir: str = "") -> str:
     # ticket the fleet once ran is as unseen as one on a ticket it never ran.
     if never_ran or (fleet is None and not lane_ended(ident, started, now)):
         quiet, unknown = quiet_hours(issue, now)
-        # Unread is not quiet. On a ticket the fleet once ran, a day old stands in for it, as before.
+        # Unread is not quiet, whatever the ticket's history: a failed read holds
+        # the ticket rather than proving its lane went quiet.
         if unknown:
-            if never_ran or hours < STARTED_STALE_HOURS:
-                return unknown
-            quiet = STARTED_ABANDONED_QUIET_HOURS
+            return unknown
         if quiet < STARTED_ABANDONED_QUIET_HOURS:
             return (f"{NO_HISTORY_PREFIX if never_ran else 'no lane mark'}, but updated {quiet:.1f}h ago, inside the "
                     f"{STARTED_ABANDONED_QUIET_HOURS}h quiet window; ends after {STARTED_ABANDONED_QUIET_HOURS}h "
@@ -1183,7 +1182,8 @@ LESSON_ENDINGS = (
     "test, and the PR body shows a one-line break of the behaviour that makes the test fail, with "
     "the failing output; (3) refused: it must not be built, so the lesson file gains "
     "prose_accepted: <date> <reason naming the ruling it conflicts with, or why no check can hold it>. "
-    "The lesson file is in q-system/lessons/ of this ticket's repo, titled with the ticket's first line"
+    "The lesson file is in q-system/lessons/ of kipi-system, or docs/lessons/ of any other repo, titled with "
+    "the ticket's first line"
 )
 
 
@@ -1557,8 +1557,8 @@ LABEL_CREATE = """mutation($input: IssueLabelCreateInput!){
 ICEBOX_LABEL = "icebox"
 PARKED_LABEL = "parked"
 # NO READY CAP (founder ruling 2026-12-21, ASK-7444, RULE-2026-12-21-NOCAPS). The
-# cap hid work; it never limited work in progress (the WIP ceiling and the lanes do
-# that). On 2026-12-21 the worker log read "63 were already iceboxed and waiting".
+# cap hid work; it never limited work in progress (memory, disk and the lanes
+# do that). On 2026-12-21 the worker log read "63 were already iceboxed and waiting".
 # icebox_plan now caps nothing and returns every iceboxed ticket to the view, so
 # icebox_apply unlabels them, bounded per tick, and nothing reaches the park close.
 # READY_CAP stays only because linear-worker.sh (owned by other lanes) still reads
