@@ -27,6 +27,7 @@ VOLUME = "/System/Volumes/Data" if os.path.isdir("/System/Volumes/Data") else "/
 FLOOR_GB = 5.0        # the fleet's stop, worktree-disk-floor.py
 EVERY_S = 5
 WINDOW_S = 60         # kept before and after a dip
+MAX_GAP_S = 15        # a dip can last 20 s: a minute with a longer blind spot proves nothing
 FALL_GB = 1.0         # one swap file is 1 GB
 KEEP_DAYS = 8
 TRIM_EVERY_S = 86400   # old rows are dropped once a day
@@ -120,10 +121,12 @@ class Jobs:
 
     def __init__(self):
         self.known, self.names, self.asked = {}, {}, 0.0
+        self.roots, self.unsure = {}, set()
 
     def update(self, rows, now):
         for pid in [p for p in self.known if p not in rows]:
-            del self.known[pid]
+            del self.known[pid], self.roots[pid]
+        self.ask_again(now)
         for pid in rows:
             if pid in self.known or pid < 2:      # launchd itself is nobody's job
                 continue
@@ -132,19 +135,34 @@ class Jobs:
                 path.append(p)
                 p = rows[p][0]
             if p in self.known:
-                job = self.known[p]
+                job, root = self.known[p], self.roots[p]
             else:
                 root = path[-1] if path else pid
-                if root not in self.names and now - self.asked > 20:
-                    self.asked = now
-                    self.names = labels()
+                if root not in self.names and not self.ask(now):
+                    self.unsure.add(root)      # started after the last list of jobs
                 job = self.names.get(root) or "no job: " + program(rows[root][3])
             for q in reversed(path or [pid]):
                 task = re.search(r"/worktrees/(ask-\d+)|(?:pull request #|pr-review-agent\.sh |--pr[ =])(\d+)", rows[q][3])
                 if task and " > " not in job:
                     job += " > " + (task.group(1) or "PR " + task.group(2))
-                self.known[q] = job
+                self.known[q], self.roots[q] = job, root
         return self.known
+
+    def ask(self, now):
+        if now - self.asked <= 20:
+            return False
+        self.asked, self.names = now, labels()
+        return True
+
+    def ask_again(self, now):
+        """A job seen between two lists was called "no job" for its whole life (PR 1733, first read)."""
+        if not self.unsure or not self.ask(now):
+            return
+        for pid, root in self.roots.items():
+            if root in self.unsure and root in self.names:
+                _, mark, task = self.known[pid].partition(" > ")
+                self.known[pid] = self.names[root] + mark + task
+        self.unsure.clear()
 
 
 def look(jobs, now):
@@ -225,7 +243,7 @@ def note_big(row, seen):
 
 def watch(minutes, clock=time.time, sleep=time.sleep):
     start, jobs, window, dip, minute, trimmed = clock(), Jobs(), deque(), None, None, 0.0
-    seen = set()
+    seen, last = set(), None
     while True:
         now = clock()
         row = {"t": round(now, 1)}
@@ -239,7 +257,10 @@ def watch(minutes, clock=time.time, sleep=time.sleep):
             if minute and int(now // 60) != int(minute["t"] // 60):
                 save("free.jsonl", minute)
                 minute = None
-            minute = minute or {"t": row["t"], "free": row["free"], "n": 0}
+            minute = minute or {"t": row["t"], "free": row["free"], "n": 0, "gap": 0}
+            # the first reading of a run cannot say how long nobody looked before it
+            minute["gap"] = max(minute["gap"], 60 if last is None else round(now - last, 1))
+            last = now
             if row["free"] <= minute["free"]:
                 minute.update({k: v for k, v in row.items() if k not in ("programs", "jobs", "largest", "error")})
             minute["n"] += 1
@@ -272,6 +293,11 @@ def stamp(t):
     return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(t))
 
 
+def watched(row):
+    """No blind spot over MAX_GAP_S in this minute. Rows from before "gap" need 8 readings."""
+    return row.get("gap", 120.0 / max(row.get("n", 1), 1)) <= MAX_GAP_S
+
+
 def lowest(hours, now=None):
     now = now or time.time()
     rows = read("free.jsonl", now - hours * 3600)
@@ -279,7 +305,7 @@ def lowest(hours, now=None):
         print("NO READING in the last %g hours: the sampler com.kipi.disk-dips is not running" % hours)
         return 2
     low = min(rows, key=lambda r: r["free"])
-    cover = min(1.0, len({int(r["t"] // 60) for r in rows}) / (hours * 60.0))
+    cover = min(1.0, len({int(r["t"] // 60) for r in rows if watched(r)}) / (hours * 60.0))
     print("lowest free disk of the last %g hours: %.1f GB at %s (swap in use %s GB; %d minutes under %g GB; "
           "readings cover %.0f%% of the time)" % (hours, low["free"], stamp(low["t"]), low.get("swap"),
                                                   sum(r["free"] < FLOOR_GB for r in rows), FLOOR_GB, cover * 100))

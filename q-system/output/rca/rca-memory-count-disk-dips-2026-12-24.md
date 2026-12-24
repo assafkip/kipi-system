@@ -52,7 +52,7 @@ new runs. It cannot shrink those.
 - `bash test-linear-lanes.sh`: PASS=14 FAIL=0. With the old script: red, 9/9 where 5/6 is right.
 - `bash test-dispatch-capacity-lanes.sh`: 36 passed, 0 failed. Case 19b replays the reading of
   12:15:57: one tick starts 1 run, on the old number 3.
-- `pytest test_disk_dips.py`: 16 passed. 12 planted breaks, all red.
+- `pytest test_disk_dips.py`: 25 passed. 18 planted breaks, all red.
 - Live, 13:30 PT, same moment: the old script allows 6 more runs, the new one 2.
 - Not verified: 24 hours without a reading under 5 GB. The clock started at 12:47 PT.
 

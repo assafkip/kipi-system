@@ -1280,6 +1280,11 @@
       "reason": "How long the sampler's own record is kept. It holds no ticket.",
       "clears_on": "not a wait"
     },
+    "disk_dips.py:MAX_GAP_S": {
+      "holds": false,
+      "reason": "The longest blind spot a minute may have and still count as watched. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
     "disk_dips.py:TRIM_EVERY_S": {
       "holds": false,
       "reason": "How often the sampler drops its own old rows. It holds no ticket.",
