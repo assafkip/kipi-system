@@ -161,7 +161,8 @@ def is_machine_report(title: str, description: str) -> bool:
 
 # ---------------------------------------------------------------------------
 # A ticket is created only for a named consumer with a concrete action
-# (RULE-2026-12-13-CONSUMER, ASK-7043).
+# (RULE-2026-12-13-CONSUMER, ASK-7043). RULE-2026-12-24-CONSUMER is the same rule after its
+# text changed; copies not yet synced still name the first id, so both stay here (ASK-6093).
 #
 # Founder, 2026-12-13: "if you can provide a reason to why a ticket should be
 # created and then if that reason shows that there isn't an agent that will

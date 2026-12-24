@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A ticket is created only for a named consumer with a concrete action.
 
-Rule-ID: RULE-2026-12-13-CONSUMER (ASK-7043).
+Rule-ID: RULE-2026-12-24-CONSUMER, before that RULE-2026-12-13-CONSUMER (ASK-7043).
 Founder, 2026-12-13: "if that reason shows that there isn't an agent that will
 work on it or there isn't anything that they would actually do ... the ticket
 should not have been created at all."
