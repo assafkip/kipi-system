@@ -97,7 +97,7 @@ def test_every_registered_project_has_one_line(mixed):
 
 @pytest.mark.parametrize("name,line", [
     ("fresh", r"updated"),
-    ("refused", r"failed: .+"),
+    ("refused", r"failed: .*commit.*"),   # the cause, not only "not on this version"
     ("reverted", r"failed: .*not on this version.*demo\.md"),
     ("gone", r"failed: .*does not exist.*absent.*"),
     ("parked", r"skipped: .*kept on the other Mac"),
