@@ -21,7 +21,8 @@ jobs:
       - run: /bin/bash --version | head -1; awk --version 2>&1 | head -1
       - name: Each red one, once
         run: |
-          for t in test-kipi-update-bash32-empty-array.sh test-kipi-update-config-commit-unwind.sh \
+          set +e
+          for t in test-kipi-update-config-commit-unwind.sh \
                    test-kipi-update-dry-model-utf8-name.sh test-kipi-update-never-commit-coverage.sh \
                    test-kipi-update-target-gate-preflight.sh plugins/kipi-core/scripts/test/test-capability-signer.sh; do
             s=$(date +%s); /bin/bash "$t" > out.txt 2>&1; rc=$?
