@@ -2502,8 +2502,8 @@ a level or drop it.
 Each finding comes with a reproducer you ran and its real output. If you cannot
 make it fail, drop it; that is a correct outcome. Write reproducers under
 \$TMPDIR. For a copy of the tree to change, run git worktree add --detach
-\"\$TMPDIR/copy\" HEAD from the tree you are in; if that is refused, make the
-folder and run git archive HEAD | tar -x -C \"\$TMPDIR/copy\". Do not clone and do not write
+\"\$TMPDIR/copy\" HEAD from the tree you are in; if that is refused, run
+git archive -o \"\$TMPDIR/copy.tar\" HEAD and unpack it there. Do not clone and do not write
 outside \$TMPDIR: it is deleted when you finish, and a copy elsewhere outlives the
 review and fills the disk. Do not modify the repo, commit or push.
 
