@@ -46,6 +46,11 @@ TREE_ARTIFACT = "merge-line-tested-tree"
 RECORD_ARTIFACT = "merge-line-record"
 MAX_GREEN_AGE_DAYS = 7
 GROUP_LIMIT = 8
+RUN_LIST_LIMIT = 1000
+
+
+class ReportError(RuntimeError):
+    """The report could not read all of its evidence, so it must not print a summary."""
 
 # Public aliases.  The private repository names from the measurements stay out.
 COLLISIONS = [
@@ -848,7 +853,7 @@ def record_command(args: argparse.Namespace) -> int:
     check_minutes = 0.0
     timing_run = pr_green or tested
     if timing_run:
-        started = _parse_time(_first(timing_run, "created_at", "createdAt", "started_at", "startedAt"))
+        started = run_started_at(timing_run)
         finished = run_finished_at(timing_run)
         if started and finished:
             check_minutes = max(0.0, (finished - started).total_seconds() / 60.0)
