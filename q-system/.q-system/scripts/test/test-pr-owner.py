@@ -374,6 +374,78 @@ check("act: the attempt is recorded with its head, and the summary line is the o
       (ok_, rs_state.get("restacks", {}).get("assafkip/kipi-system#1306", {}).get("at"), "restacked 1" in what),
       (True, NOW, True))
 
+print("-- a restack that already came back at these two heads leaves the gate, whatever branch it is (ASK-7759)")
+# The gate runs before the age gate and before every close, so such a PR printed "NOT DONE, not
+# run again" every hour for ever. #1531 gave the lessons branches the exit, the others had none.
+OLD = dict(created=NOW - 72 * H, pushed=NOW - 24 * H)
+MOVED = "9afb04d7a2b9b9c87806f824ee5ff4d214032023"
+done_w = verdict_file(pr(number=1324, branch="sana/ask-7444", title="x (ASK-7444)", base_now=LESSONS_TIP, **RS_NOW))
+done_s = verdict_file(pr(number=1325, branch="kipi-sync/master", title="kipi sync", base_now=LESSONS_TIP, **RS_NOW))
+
+
+def came_back(p, outcome="conflicted", **kw):
+    return {"restacks": {f"{p['slug']}#{p['number']}": {
+        "head": p["head"], "main": LESSONS_TIP, "outcome": outcome, "at": NOW - H, **kw}}}
+
+
+for outcome in ("conflicted", "refused", "ran"):
+    check(f"young worker PR, its restack {outcome} at the same two heads -> young, its worker's rebase round",
+          act_of(done_w, {"ASK-7444": ticket("ASK-7444")}, state=came_back(done_w, outcome))["action"], "young")
+check("the same PR after 48h, its ticket open -> rework, which the worker reads",
+      act_of(dict(done_w, **OLD), {"ASK-7444": ticket("ASK-7444")}, state=came_back(done_w))["action"], "rework")
+check("the same PR after 48h, its ticket done -> close-comment",
+      act_of(dict(done_w, **OLD), {"ASK-7444": ticket("ASK-7444", "completed")}, state=came_back(done_w))["action"],
+      "close-comment")
+d = act_of(done_s, state=came_back(done_s))
+check("an updater PR -> its own line names kipi-update.sh as the next step",
+      (d["action"], "kipi-update.sh" in d["reason"]), ("wait", True))
+check("control: main moved since -> restack", act_of(dict(done_w, base_now=MOVED), state=came_back(done_w))["action"], "restack")
+check("control: a crash is no answer -> restack, act() keeps its day rule",
+      act_of(done_w, state=came_back(done_w, "crashed"))["action"], "restack")
+twice = came_back(done_s, "refused", refusals=po.RESTACK_MAX_REFUSED)
+moved_s = dict(done_s, head="d" * 40)
+verdict_file(moved_s)
+check("a push refused twice is about the branch: a moved head does not bring it back into the gate",
+      act_of(moved_s, state=twice)["action"], "wait")
+check("control: refused once, then the head moved -> restack",
+      act_of(moved_s, state=came_back(done_s, "refused", refusals=1))["action"], "restack")
+
+print("-- the live record is only for the job's own run (2026-12-24)")
+# At 02:28 PT a hand-made stand-in called act() with a record of its own and no
+# KIPI_PR_OWNER_STATE. save_state() put it over the live one: every strike and alert was gone,
+# three rework notes went out again and their 48 hours started over.
+LIVE = json.dumps({"last_run": {"at": "x"}, "strikes": {"o/r#1": {"head": "a" * 40, "at": 1}}})
+PROBE = """import importlib.util, json, pathlib, sys
+spec = importlib.util.spec_from_file_location("probe", sys.argv[1])
+po = importlib.util.module_from_spec(spec); spec.loader.exec_module(po)
+live = pathlib.Path.home() / ".local/state/kipi/pr-owner/state.json"
+state = {"bare": lambda: {}, "loads": lambda: po.load_state(po.state_path()),
+         "reads the file itself": lambda: json.loads(live.read_text())}[sys.argv[2]]()
+po.run_logged = lambda *a, **k: (0, "restacked 0, conflicted 1")
+pr = {"slug": "o/fx", "repo": "fx", "number": 1306, "path": "/nowhere", "head": "c" * 40, "base": "main", "branch": "sana/x"}
+po.act(pr, {"action": "restack", "reason": "x"}, state, 1)
+"""
+
+
+def in_home(argv, live=LIVE):
+    with tempfile.TemporaryDirectory() as home:
+        f = Path(home) / ".local/state/kipi/pr-owner/state.json"
+        f.parent.mkdir(parents=True)
+        f.write_text(live)
+        guard = Path(home) / ".claude/hooks/ps-archive-deny.sh"     # main() asks for it first
+        guard.parent.mkdir(parents=True)
+        guard.write_text("exit 0\n")
+        env = {k: v for k, v in os.environ.items() if k != "KIPI_PR_OWNER_STATE"}
+        p = subprocess.run(argv, env=dict(env, HOME=home), capture_output=True, text=True, timeout=60)
+        return p.returncode != 0, "KIPI_PR_OWNER_STATE" in p.stderr, f.read_text() == live, p.stderr
+
+
+for how in ("bare", "loads", "reads the file itself"):
+    check(f"a stand-in that calls act() ({how}): refused, told what to set, the live record untouched",
+          in_home([sys.executable, "-c", PROBE, str(SUBJECT), how])[:3], (True, True, True))
+check("control: the job's own run reads the live record",
+      "state.json is unreadable" in in_home([sys.executable, str(SUBJECT)], live="{not json")[3], True)
+
 print("-- a conflicted restack is not done, and the same pair of heads is not restacked twice (ASK-7759 wave 3)")
 # The 4 live restacks of 2026-12-21 each printed "restacked 0, conflicted 1" and were
 # counted as success; a day later each would rerun against the same two heads.
@@ -391,9 +463,9 @@ check("conflicted: not done (its own outcome), the line names who takes it next,
       (ok_, write, "NOT DONE" in what, "linear-worker.sh" in what and "cap-ladder.py" in what,
        cf_state["restacks"][k].get("outcome"), cf_state["restacks"][k].get("main"), cf_state["restacks"][k].get("head")),
       (True, "conflicted", True, True, "conflicted", TIP, rs["head"]))
-check("control: a worker branch keeps its own rebase owner after the conflict, still restack",
+check("a worker branch after the conflict act() just recorded: its rebase round comes from its ticket, not from here",
       act_of(rs, {"ASK-7444": ticket("ASK-7444", "started", started_h=3)}, cf_state)["action"],
-      "restack")
+      "young")
 # The not-done line names a real actor. For a lessons PR the worker and the ladder
 # cannot take the branch; the 48h age gate and lessons-daily.sh are the exit.
 lessons_rs = verdict_file(pr(number=1323, branch="auto/lessons-20261223-abc1234",
@@ -1177,6 +1249,23 @@ else:
 po.state_path().unlink()
 check("a moved live main restacks even though gh's baseRefOid is unchanged",
       "[dry] would restack o/fx#14" in out_live, True)
+# The same read for the other fleet branches: without it a moved main could not be seen, and a
+# conflict once recorded would keep a worker's PR out of the gate for ever.
+PRS[:] = [raw(14, "sana/ask-7587", title="x (ASK-7587)", createdAt=po.iso(NOW - 3 * H), mergeable="CONFLICTING",
+              mergeStateStatus="DIRTY", autoMergeRequest={"enabledAt": FRESH})]
+po.state_path().write_text(json.dumps({"restacks": {f"{SLUG}#14": {
+    "head": SHA[14], "main": LESSONS_TIP, "outcome": "conflicted", "at": NOW - H}}}))
+os.environ["KIPI_PR_OWNER_NOW"] = str(NOW)
+po.remote_tip = lambda path, branch: "9afb04d7a2b9b9c87806f824ee5ff4d214032023"
+with contextlib.redirect_stdout(io.StringIO()) as buf:
+    po.main([])
+po.remote_tip = _save_tip3
+os.environ.pop("KIPI_PR_OWNER_NOW")
+if _now_env is not None:
+    os.environ["KIPI_PR_OWNER_NOW"] = _now_env
+PRS[:] = keep
+po.state_path().unlink()
+check("a worker branch: a moved live main restacks", "[dry] would restack o/fx#14" in buf.getvalue(), True)
 check("... and the stale gh snapshot does not send it to the age gate",
       "young o/fx#14" not in out_live, True)
 po.state_path().write_text("{not json")
