@@ -17,6 +17,7 @@
 # The plugins rsync already carries --delete-excluded, so adding the exclude
 # also REMOVES the stale copy already sitting in every instance.
 set -euo pipefail
+[ "${KIPI_OWN_TMP:-}" = "$PPID" ] || exec python3 "$(dirname "$0")/../own_tmp.py" "$BASH" "$0" "$@"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 SCRIPT="$ROOT/kipi-update.sh"
 fail() { echo "FAIL: $1" >&2; exit 1; }

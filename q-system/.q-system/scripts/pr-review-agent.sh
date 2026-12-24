@@ -2830,6 +2830,8 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
       exit 4; }
   fi
   export TMPDIR="$REVIEW_SCRATCH"
+  # macOS mktemp ignores TMPDIR without this (ASK-7444).
+  [ ! -f "$SCRIPT_DIR/mktemp-in-tmpdir.sh" ] || export BASH_ENV="$SCRIPT_DIR/mktemp-in-tmpdir.sh"
   # The claude engine is told by its own CLI to use a session scratchpad under /private/tmp and
   # not $TMPDIR. All 12 reviews of 2026-12-23 that were read did, so their copies of the repo
   # outlived them. This moves that scratchpad into the folder deleted here (ASK-7844).

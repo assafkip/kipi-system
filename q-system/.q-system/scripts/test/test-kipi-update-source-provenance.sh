@@ -24,6 +24,7 @@
 # The dirty half runs unconditionally, because staleness against HEAD needs no
 # remote to be wrong.
 set -euo pipefail
+[ "${KIPI_OWN_TMP:-}" = "$PPID" ] || exec python3 "$(dirname "$0")/../own_tmp.py" "$BASH" "$0" "$@"
 # The override arms the provenance half on its own (ASK-2935). A fork maintainer who
 # exports it would otherwise turn the no-origin case below into a real fetch, and the
 # origin cases into a comparison against their fork. Each case sets it on purpose.

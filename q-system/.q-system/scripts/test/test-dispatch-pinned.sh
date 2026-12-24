@@ -12,6 +12,7 @@
 # an assertion that has only ever been green cannot tell "the wrapper refuses to
 # force" from "the test cannot see forcing".
 set -uo pipefail
+[ "${KIPI_OWN_TMP:-}" = "$PPID" ] || exec python3 "$(dirname "$0")/../own_tmp.py" "$BASH" "$0" "$@"
 # The subject lives at the REPO ROOT (RULE-2026-06-30-A: instance automation is
 # not written into the synced q-system/ subtree), while this test lives in a
 # capability-gate scan root -- same split as test-kipi-update-safety.sh and its
