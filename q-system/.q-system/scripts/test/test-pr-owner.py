@@ -393,9 +393,12 @@ for outcome in ("conflicted", "refused", "ran"):
           act_of(done_w, {"ASK-7444": ticket("ASK-7444")}, state=came_back(done_w, outcome))["action"], "young")
 check("the same PR after 48h, its ticket open -> rework, which the worker reads",
       act_of(dict(done_w, **OLD), {"ASK-7444": ticket("ASK-7444")}, state=came_back(done_w))["action"], "rework")
-check("the same PR after 48h, its ticket done -> close-comment",
-      act_of(dict(done_w, **OLD), {"ASK-7444": ticket("ASK-7444", "completed")}, state=came_back(done_w))["action"],
-      "close-comment")
+d = act_of(dict(done_w, **OLD), {"ASK-7444": ticket("ASK-7444", "completed")}, state=came_back(done_w))
+check("the same PR after 48h, its ticket done -> close-comment, which says that approved work is not on main",
+      (d["action"], f"approved at {done_w['head'][:8]} and not on main" in d["reason"]), ("close-comment", True))
+d = act_of(dict(done_w, number=1326, **OLD), {"ASK-7444": ticket("ASK-7444", "completed")})
+check("control: nobody approved it -> the close says nothing of an approval",
+      (d["action"], "approved" in d["reason"]), ("close-comment", False))
 d = act_of(done_s, state=came_back(done_s))
 check("an updater PR -> its own line names kipi-update.sh as the next step",
       (d["action"], "kipi-update.sh" in d["reason"]), ("wait", True))

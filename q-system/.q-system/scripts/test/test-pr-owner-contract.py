@@ -1201,23 +1201,24 @@ st0["closed"].update({f"{PRN}#3": old(head_of(PRN, 3)), f"{PRN}#4000": {**old(),
                       f"{BIG}#9999": old(), **{f"{DOWN}#{n}": old() for n in range(1, 11)}})
 st0.update({"strikes": {f"{PRN}#5001": old()}, "reviews": {f"{PRN}#5002": old()},
             "outside": {f"{PRN}#5003": {**old(), "ticket": "ASK-1"}}, "updates": {f"{PRN}#5004": old()},
-            "held": {f"{PRN}#5005": {**old(), "ticket": "ASK-2"}}})
+            "held": {f"{PRN}#5005": {**old(), "ticket": "ASK-2"}},
+            "restacks": {f"{PRN}#5006": {**old(), "outcome": "ran"}}})
 sp.parent.mkdir(parents=True)
 sp.write_text(json.dumps(st0))
 before = sp.read_bytes()
 rc, _ = run_main("F2-dry", [], NOW)
 holds("P48", "a dry run leaves the state file byte for byte and says what it would prune",
-      (sp.read_bytes() == before, "would prune 1005 state entr" in OUT["F2-dry"]), (True, True))
+      (sp.read_bytes() == before, "would prune 1006 state entr" in OUT["F2-dry"]), (True, True))
 rc, F2 = run_main("F2", ["--apply"], NOW)
 st = json.loads(sp.read_text())
 holds("P48", "1,000 closed entries 40 days old for PRs gone from a listed repo are pruned; the rest stay",
       sorted(st.get("closed") or {}),
       sorted([f"{PRN}#3", f"{PRN}#4000", f"{BIG}#9999"] + [f"{DOWN}#{n}" for n in range(1, 11)]))
-holds("P48", "... and the same rule prunes strikes, reviews, fork alerts, updates and held alerts",
-      [st.get(m) or {} for m in ("strikes", "reviews", "outside", "updates", "held")], [{}, {}, {}, {}, {}])
+holds("P48", "... and the same rule prunes strikes, reviews, fork alerts, updates, held alerts and restacks",
+      [st.get(m) or {} for m in ("strikes", "reviews", "outside", "updates", "held", "restacks")], [{}] * 6)
 holds("P48", "#3, reopened at the head pr-owner closed it at 40 days ago, keeps its undo: no write",
       (writes_for(F2, PRN, 3), f"reopened {PRN}#3" in OUT["F2"]), ([], True))
-holds("P48", "the run says how many it pruned", "pruned 1005 state entr" in OUT["F2"], True)
+holds("P48", "the run says how many it pruned", "pruned 1006 state entr" in OUT["F2"], True)
 
 # F3: no check reported is not CI green.
 REPOS.clear()
