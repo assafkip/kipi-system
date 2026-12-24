@@ -124,7 +124,7 @@ class SavesExit(unittest.TestCase):
     def dropped_rows(self):
         return [r for r in self.rows() if "dropped" in r]
 
-    def last(self, mode="apply"):
+    def last(self, mode="saves"):
         return read_jsonl(os.path.join(self.e.home, ".config", "kipi",
                                        "disk-janitor-last-%s.log" % mode))
 
@@ -372,6 +372,37 @@ class SavesExit(unittest.TestCase):
         r = self.run_daily()
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertFalse(os.path.exists(path))
+
+    def test_a_save_that_only_would_go_is_not_counted_as_gone(self):
+        self.make_origin({"a.txt": b"hello"})
+        self.tar("scratch___private_tmp_case13-abc.tar.gz", {"a.txt": b"hello"})
+        for r in (self.run_daily(), self.run_saves(apply=False)):
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            summary = json.JSONDecoder().raw_decode(r.stdout.lstrip())[0]
+            self.assertEqual(list(summary["saves"]), ["would-drop elsewhere"])
+        r = self.run_saves(apply=True)
+        summary = json.JSONDecoder().raw_decode(r.stdout.lstrip())[0]
+        self.assertEqual(list(summary["saves"]), ["elsewhere"])
+
+    def test_other_runs_leave_the_daily_list_alone(self):
+        self.make_origin({"a.txt": b"hello"})
+        self.tar("scratch___private_tmp_case14-abc.tar.gz", {"a.txt": b"unique"})
+        self.assertEqual(self.run_daily().returncode, 0)
+        folder = os.path.join(self.e.home, ".config", "kipi")
+        daily = os.path.join(folder, "disk-janitor-last-apply.log")
+        with open(daily) as fh:
+            before = fh.read()
+        self.assertIn("case14", before)
+        self.assertEqual(self.run_saves(apply=True).returncode, 0)
+        r = subprocess.run([sys.executable, SCRIPT, "--floor-check", "--json"],
+                           capture_output=True, text=True, env=self.env(JANITOR_FREE_GB="1"),
+                           timeout=180)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        with open(daily) as fh:
+            self.assertEqual(fh.read(), before)
+        for kind in ("saves", "floor"):
+            self.assertTrue(os.path.exists(
+                os.path.join(folder, "disk-janitor-last-%s.log" % kind)), kind)
 
     def test_floor_run_does_not_touch_saves(self):
         self.make_origin({"a.txt": b"hello"})

@@ -1742,11 +1742,13 @@ class LockedAndGitLeftovers(unittest.TestCase):
         return [r for r in recs if r.get("path") == path and r["action"] == "contents"]
 
     def log_lines(self):
-        """Both files: a name that may not be printed may not be in either."""
+        """Every log: a name that may not be printed may not be in any of them."""
         lines = []
-        for name in ("disk-janitor.log", "disk-janitor-last-apply.log"):
-            with open(os.path.join(self.e.home, ".config", "kipi", name)) as fh:
-                lines += fh.read().splitlines()
+        folder = os.path.join(self.e.home, ".config", "kipi")
+        for name in sorted(os.listdir(folder)):
+            if name.startswith("disk-janitor") and name.endswith(".log"):
+                with open(os.path.join(folder, name)) as fh:
+                    lines += fh.read().splitlines()
         return lines
 
     def test_a_delete_with_no_save_says_what_the_folder_held(self):

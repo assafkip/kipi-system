@@ -117,7 +117,7 @@ class LookedAtLog(unittest.TestCase):
     def test_last_log_follows_janitor_log(self):
         module = _load("janitor_log_path", SCRIPT)
         ctx = type("C", (), {"log_path": os.path.join(self.e.home, "elsewhere", "x.log"),
-                             "mode": "apply"})()
+                             "mode": "apply", "trigger": "run"})()
         self.assertEqual(module._looked_at_path(ctx),
                          os.path.join(self.e.home, "elsewhere", "x-last-apply.log"))
         custom = os.path.join(self.e.home, "elsewhere", "x.log")
@@ -274,6 +274,29 @@ class AuditCompression(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertFalse(os.path.lexists(left))
         self.assertTrue(os.path.exists(near))
+
+    def test_a_compressed_log_goes_when_the_rotation_would_delete_a_log(self):
+        """rotate.sh deletes *.log at -mtime +90 (91 whole days) and cannot see a .gz."""
+        past = self.audit_file("a.2026-01-01.log.gz", b"past", 91.5)
+        near = self.audit_file("b.2026-01-02.log.gz", b"near", 90.5)
+        other = self.audit_file("notes.gz", b"mine", 400)
+        link = os.path.join(self.archive, "c.log.gz")
+        os.symlink(other, link)
+        fresh = self.audit_file("d.log", b"line\n" * 100, 91.5)
+        rc, out = self.run_janitor("--dry", "--rules", "tmp-test-prefixes", "--json")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.exists(past))
+        rc, out = self.run_janitor("--apply", "--rules", "tmp-test-prefixes", "--json")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([os.path.lexists(p) for p in (past, near, other, link)],
+                         [False, True, True, True])
+        rows = [r for r in main_log(self.e.home)
+                if r.get("rule") == "audit-archive" and r.get("action") == "delete"]
+        self.assertEqual([(r["path"], r["bytes"]) for r in rows], [(past, 4)])
+        # The compressed copy keeps the log's age, so it goes at the next run.
+        self.assertTrue(os.path.exists(fresh + ".gz"))
+        self.run_janitor("--apply", "--rules", "tmp-test-prefixes", "--json")
+        self.assertFalse(os.path.lexists(fresh + ".gz"))
 
     def test_dry_mode_compresses_nothing(self):
         old = self.audit_file("dry.log", b"dry\n", 3)

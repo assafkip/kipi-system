@@ -34,7 +34,8 @@ that incident:
   DRY DEFAULT --dry prints the plan and deletes nothing; only --apply deletes.
   LOG         one JSON line per action in ~/.config/kipi/disk-janitor.log. What
               was only looked at (skip, would-delete) goes to
-              disk-janitor-last-<mode>.log next to it, replaced each run.
+              disk-janitor-last-<kind>.log next to it, replaced by the next run
+              of that kind: apply (daily), floor, released, saves or dry.
   ALERT       a delete error goes to slack-notify.sh (Sana's Linear triage,
               founder-notifications.md), once per PATH: a builder can fix it. The
               path is remembered until it is gone. Exit 1 means a delete failed and
@@ -175,6 +176,9 @@ KEEP_MARKER = ".scratch-keep-until"
 # The audit archive is written once a day by the rotation, so a file of 2 days is
 # finished.
 AUDIT_COMPRESS_DAYS = 2
+# ~/.claude/audit/rotate.sh deletes *.log at find's -mtime +90. A .log.gz is out of its
+# reach, so the janitor holds the same limit (PR 1552 round 1: they would stay for good).
+AUDIT_KEEP_DAYS = 90
 # OpenCode rereads a printed command's output at once; a big one is only worth
 # keeping for the rule's one hour, and a small one for LOW_DISK_IDLE_DAYS.
 TOOL_OUTPUT_HUGE = 100 * 1024 * 1024
@@ -2305,9 +2309,12 @@ def _delete_bundle_refs(ctx, folder, names, rows):
                 break
 
 
+SAVE_CASES = ("elsewhere", "temp", "would-drop elsewhere", "would-drop temp", "kept")
+
+
 def _saves_summary(tally):
     summary = {}
-    for case in ("elsewhere", "temp", "kept"):
+    for case in SAVE_CASES:
         if case not in tally:
             continue
         count, nbytes = tally[case]
@@ -2447,7 +2454,7 @@ def drop_saves(ctx, apply):
         if case != "kept":
             extra["case"] = case
         _save_log(ctx, first, action, nbytes, reason=reason, **extra)
-        final_case = "kept" if action == "kept" else case
+        final_case = {"kept": "kept", "would-drop": "would-drop " + case}.get(action, case)
         count, total = tally.get(final_case, (0, 0))
         tally[final_case] = (count + 1, total + nbytes)
     ctx.saves = _saves_summary(tally)
@@ -2921,12 +2928,18 @@ def _log_path(home):
 
 
 def _looked_at_path(ctx):
-    """The last-run file next to ctx.log_path, named for this mode."""
+    """The last-run file next to ctx.log_path, named for this kind of run: the daily
+    list has to outlive the 5-minute check (trigger floor or released)."""
+    kind = ctx.mode
+    if kind == "apply" and ctx.trigger != "run":
+        kind = ctx.trigger
+    elif kind == "apply" and getattr(ctx, "saves_only", False):
+        kind = "saves"
     name = os.path.basename(ctx.log_path)
     if name.endswith(".log"):
         name = name[:-len(".log")]
     return os.path.join(os.path.dirname(ctx.log_path),
-                        "%s-last-%s.log" % (name, ctx.mode))
+                        "%s-last-%s.log" % (name, kind))
 
 
 def _path_key(path):
@@ -3801,7 +3814,8 @@ def compress_audit(ctx):
 
     The original is checked again after compression, so a file still being
     written is never replaced. Errors leave the original and are not delete
-    errors: the run must not page for an archive it could not compress.
+    errors: the run must not page for an archive it could not compress. A .gz past
+    AUDIT_KEEP_DAYS is deleted; the rename keeps the log's own time, so that is its age.
     """
     folder = os.path.join(ctx.home, ".claude", "audit", "archive")
     try:
@@ -3817,7 +3831,7 @@ def compress_audit(ctx):
             except OSError as e:
                 ctx.log("audit-archive", os.path.join(folder, name), "error", reason=str(e)[:500])
     for name in names:
-        if not name.endswith(".log"):
+        if not name.endswith((".log", ".log.gz")):
             continue
         path = os.path.join(folder, name)
         try:
@@ -3827,6 +3841,18 @@ def compress_audit(ctx):
             ctx.log("audit-archive", path, "error", reason=str(e)[:500])
             continue
         if not stat.S_ISREG(st.st_mode):
+            continue
+        if name.endswith(".gz"):
+            if int((ctx.now - st.st_mtime) / DAY) > AUDIT_KEEP_DAYS:    # find's rounding
+                try:
+                    os.unlink(path)
+                except OSError as e:
+                    ctx.bump("audit-archive", "error")
+                    ctx.log("audit-archive", path, "error", reason=str(e)[:500])
+                    continue
+                ctx.bump("audit-archive", "delete", st.st_size)
+                ctx.log("audit-archive", path, "delete", nbytes=st.st_size,
+                        reason="compressed audit log older than %d days" % AUDIT_KEEP_DAYS)
             continue
         if (ctx.now - st.st_mtime) / DAY <= AUDIT_COMPRESS_DAYS:
             continue
@@ -4063,8 +4089,9 @@ def hard_floor(ctx, free):
         return False
     line = ("disk-janitor: HARD FLOOR internal disk at %.2f GB free after cleanup, under the %.0f GB "
             "hard floor; jobs that write to disk will fail. Junk rules are exhausted; see "
-            "~/.config/kipi/disk-janitor-last-apply.log run %s for what is left; %s" % (
-                free, HARD_FLOOR_GB, ctx.run_id, memory_cause()))
+            "~/.config/kipi/%s run %s for what is left; %s" % (
+                free, HARD_FLOOR_GB, os.path.basename(_looked_at_path(ctx)), ctx.run_id,
+                memory_cause()))
     ctx.log("floor", "", "hard-floor", reason=line)
     print(line)
     return True
@@ -4265,11 +4292,11 @@ def _summary_kept(ctx, label, entries):
 
 def run_janitor(mode, rules, args, trigger="run"):
     ctx = Ctx(mode, rules, trigger)
+    ctx.saves_only = saves_only = bool(getattr(args, "saves", False))
     # A run that skips nothing must not leave the previous run's lines here.
     _reset_log(_looked_at_path(ctx))
     before = free_gb(ctx.home)
     saves_ran = False
-    saves_only = bool(getattr(args, "saves", False))
     oc_line = ""
     if saves_only:
         drop_saves(ctx, ctx.mode == "apply")
@@ -4338,12 +4365,11 @@ def run_janitor(mode, rules, args, trigger="run"):
         if oc_line:
             print("  " + oc_line)
         if saves_ran:
-            cases = (("elsewhere", "temp", "kept") if saves_only else
-                     tuple(case for case in ("elsewhere", "temp", "kept")
-                           if case in ctx.saves))
+            shown = ("elsewhere", "temp", "kept") if saves_only and ctx.mode == "apply" else ()
+            cases = tuple(case for case in SAVE_CASES if case in ctx.saves or case in shown)
             for case in cases:
                 line = ctx.saves.get(case, {"saves": 0, "mb": 0.0})
-                print("  saves %-9s %d saves, %.1f MB" % (
+                print("  saves %-20s %d saves, %.1f MB" % (
                     case, line["saves"], line["mb"]))
             if not cases:
                 print("  saves: none")
