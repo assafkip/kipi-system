@@ -176,6 +176,9 @@ MUST_FILE = {
                    "fix the shared check, not the tickets"),  # ASK-7774
     "pr-owner": ("[kipi-system] pr-owner: o/fx PR #9 (https://github.com/o/fx/pull/9) is outside the fleet "
                  "(head provenance is fork). pr-owner never acts on it."),
+    "checkout-kept": ("[kipi-system] checkout-follow kept for app-main-kept (/Users/x/projects/app): 1 file(s) here hold "
+                      "edits on lines origin/main also changed: job.sh. To do: open a PR on that repo that adds to "
+                      "origin/main the lines of his"),
     "agent-finding": FINDING,
 }
 # Not through alert-to-linear.py: (caller, title, body) for the doors that file these.

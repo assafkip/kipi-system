@@ -95,6 +95,9 @@ Keeping or canceling:
 - A red reviewed workflow from `review-outcome-loop`: the builder that reads the failed step.
 - Cap-ladder's broken shared check: `cap-ladder.py` holds the other tickets on it until it closes.
 - A pull request from outside: its only owner, because no script may act on it. `pr-owner.py` records the number and never asks again.
+- A file that a run checkout kept back: a person's lines wait there until a builder puts them in a
+  pull request. `checkout-follow.py` waits a day before it asks, repeats every 20 hours and closes
+  the ticket itself. Its other states also repeat, so they reach the three-day ticket.
 - A finding that an agent wrote: the finding itself. The door is its only record in the queue.
 - The Mac is silent: the cloud check. Nothing on the Mac can report it.
 - The drafter's run failed: all drafting stops until it is repaired.
@@ -108,7 +111,7 @@ that the rule now logs, or a kind from the list above. So the budget protected n
 ## Verification
 
 - Ran `test_alert_opens_no_ticket.py` with the new cases on the code of 76b8ebb24: 27 failed, 81 passed.
-- Ran it after the repair: 109 passed.
+- Ran it after the repair: 109 passed, and 111 with the kept file added.
 - The cases use the real rule, the real door and the real registry. Only Linear is a double. The
   queue file, the day's count and the low-precision list are real files in a test folder.
 - `test_the_two_lists_above_name_every_kind_the_registry_files` fails when the registry gets a
@@ -120,6 +123,9 @@ that the rule now logs, or a kind from the list above. So the budget protected n
 
 - The digest hid the loss. A line put on it counted as handled for every caller.
 - The queue has been over its line for days, so the budget judged nearly every line.
+- One must-file kind was missing from the registry until this change: the kept file above. Its own
+  suite (ASK-7953) asks the real door and went red on GitHub at 85db146bb. That suite was on the
+  list of suites that name the door and had not been run before the push.
 - The cleanup read the lanes folder without a guard and crashed where the folder does not exist.
   `critical-stall-alarm.py` already had that guard.
 
@@ -140,6 +146,7 @@ that the rule now logs, or a kind from the list above. So the budget protected n
 - [x] Delete every judge that runs after the rule: owner: sana, code
 - [x] Drive every must-file kind through the rule, the door and the cleanup in one test: owner: sana, test
 - [x] A missing lanes folder means no lanes, any other failure stops the cleanup: owner: sana, code
+- [x] File the page of a kept file on its first day, as its producer asks: owner: sana, code
 - [ ] After the merge, run the cleanup's dry list, read it, then run it: owner: sana, process
 
 ## Lessons
