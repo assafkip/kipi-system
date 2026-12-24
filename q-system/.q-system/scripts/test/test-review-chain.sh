@@ -256,6 +256,22 @@ $(tail -8 "$WORK/out.f3")"
 done
 ok "F3: HIGH change, Codex read first -> Opus is the second read, not Codex again"
 
+# F4. A push landed while Codex read, so the seat finds no first read at the head it reviews.
+# KIPI_RISK_SEAT_SHA is what the hold's launcher sets. It is still Opus, never Codex primary.
+run_case ok ok ok
+python3 - "$REC" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["head_sha"] = "0" * 40
+json.dump(d, open(sys.argv[1], "w"))
+PY
+: > "$WORK/codex.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" KIPI_ROUTE_SEAT=claude \
+    KIPI_RISK_SEAT_SHA="$(printf '0%.0s' $(seq 40))" bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.f4" 2>&1
+[ "$(REC_AT="$SEAT_REC" field reviewed_by)" = "claude-opus-5" ] && [ "$(calls codex)" = 0 ] \
+  || fail "F4: second read by $(REC_AT="$SEAT_REC" field reviewed_by), codex calls=$(calls codex):
+$(tail -8 "$WORK/out.f4")"
+ok "F4: the head moved during the first read -> the second seat is still Opus"
+
 # G. Approval by risk (ASK-7787). A change touching a launchd plist gets the reviewer's
 # APPROVE, but kipi/reviewer-approved is posted PENDING with "risk hold" and the second
 # seat is kicked on a different seat (the approver was Codex, so the Claude seat).
