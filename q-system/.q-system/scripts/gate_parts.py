@@ -34,6 +34,7 @@ import importlib.util
 import json
 import math
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -49,6 +50,11 @@ PART_TARGET_S = 150
 UNKNOWN_S = 10
 # These need the plugin's own dependencies, installed only on the machine that runs them.
 MCP_TESTS = "plugins/kipi-core/kipi-mcp/tests/"
+# A browser takes 21 s to install, once 1,079 s, and few changes pick a test that opens one.
+# Run on GitHub with and without it, 2026-12-23: 19 of the 48 tests that could need it answered
+# differently, all named like this. The words are for one that comes later under another name.
+BROWSER_NAME = re.compile(r"test_(dc|design)_")
+BROWSER_WORDS = re.compile(r"(?m)^\s*(import|from) (playwright|PIL)\b|environ[^\n]*DC_REQUIRE_REAL_PRODUCERS")
 # States run_tests gives a test that did not execute, each with its own reason.
 ACCOUNTED = {"ran", "failed", "timeout", "quarantined", "skeleton-only", "zero-execution"}
 
@@ -86,6 +92,15 @@ def divide(entries: list[dict], seconds: dict[str, float], workers: int) -> list
     return parts
 
 
+def needs_browser(root: Path, test: str) -> bool:
+    if BROWSER_NAME.match(Path(test).name):
+        return True
+    try:
+        return bool(BROWSER_WORDS.search((root / test).read_text(errors="replace")))
+    except OSError:
+        return False    # no such file: the run says so by name
+
+
 def digest(parts: list[list[str]]) -> str:
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
 
@@ -113,7 +128,8 @@ def write_plan(root: Path, manifest: dict, only, base: str, out: str, notes: lis
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
             f.write("parts=" + json.dumps([
                 {"n": n, "os": "ubuntu-latest" if n <= len(linux) else "macos-latest",
-                 "mcp": any(t.startswith(MCP_TESTS) for t in p)} for n, p in enumerate(parts, 1)]) + "\n")
+                 "mcp": any(t.startswith(MCP_TESTS) for t in p),
+                 "browser": any(needs_browser(root, t) for t in p)} for n, p in enumerate(parts, 1)]) + "\n")
 
 
 def run_part(root: Path, plan: dict, part: int, out: Path) -> int:

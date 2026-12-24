@@ -185,13 +185,28 @@ def test_a_mac_test_gets_a_mac_machine_and_never_counts_as_run_on_linux(tmp_path
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "o"))
     gate_parts.write_plan(tmp_path, manifest, None, "b", str(tmp_path / "p.json"), [], 4)
     assert json.loads((tmp_path / "o").read_text()[len("parts="):]) == [
-        {"n": 1, "os": "ubuntu-latest", "mcp": True}, {"n": 2, "os": "macos-latest", "mcp": False}]
+        {"n": 1, "os": "ubuntu-latest", "mcp": True, "browser": False},
+        {"n": 2, "os": "macos-latest", "mcp": False, "browser": False}]
     assert json.loads((tmp_path / "p.json").read_text())["parts"][1] == ["m.sh"]
     gate = gate_parts.load_gate()
     monkeypatch.setattr(gate.sys, "platform", "linux")
     rows = gate.run_tests(tmp_path, {"expected_tests": manifest["expected_tests"][1:2]}, "skeleton", [], [])
     assert rows == [{"path": "m.sh", "state": "needs-mac"}]
     assert not {r["state"] for r in rows} & gate_parts.ACCOUNTED
+
+
+def test_the_machine_of_a_test_that_opens_a_browser_gets_one(tmp_path, monkeypatch):
+    for name, text in (("test_dc_x.py", ""), ("test_shot.py", "from playwright.sync_api import x\n"),
+                       ("test_loud.py", 'if os.environ.get("DC_REQUIRE_REAL_PRODUCERS"):\n'),
+                       ("test_words.py", '"""reads design-chain-gate.py, which starts playwright"""\n')):
+        (tmp_path / name).write_text(text)
+    assert [n for n in ("test_dc_x.py", "test_shot.py", "test_loud.py", "test_words.py", "gone.py")
+            if gate_parts.needs_browser(tmp_path, n)] == ["test_dc_x.py", "test_shot.py", "test_loud.py"]
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "o"))
+    gate_parts.write_plan(tmp_path, {"expected_tests": [{"path": "test_shot.py", "runner": "pytest"}]},
+                          None, "b", str(tmp_path / "p.json"), [], 4)
+    assert json.loads((tmp_path / "o").read_text()[len("parts="):])[0]["browser"] is True
+    assert "if: matrix.part.browser\n" in _job("tests")
 
 
 def test_an_os_needs_its_reason():
@@ -220,7 +235,7 @@ def test_plan_run_and_join_end_to_end(repo, tmp_path):
     rc, out, plan, output = _plan_run(r, env, tmp_path)
     assert rc == 0, out
     assert "tests: ran=" not in out, "the plan step ran a test"
-    assert output.read_text() == 'parts=[{"n": 1, "os": "ubuntu-latest", "mcp": false}]\n'
+    assert output.read_text() == 'parts=[{"n": 1, "os": "ubuntu-latest", "mcp": false, "browser": false}]\n'
     rc, out = _run(r, env, "gate_parts.py", "run", "--plan", plan, "--part", 1, "--out", tmp_path / "res")
     assert rc == 0, out
     assert re.search(r"ran q-system/\.q-system/scripts/test-one\.sh \d+\.\ds of 60s", out), out
