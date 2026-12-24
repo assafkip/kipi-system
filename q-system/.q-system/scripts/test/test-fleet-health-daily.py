@@ -15,9 +15,18 @@ Run: python3 test-fleet-health-daily.py   (exit 0 = pass)
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+# Set before the load: one check below runs the real sweeper, which logs into the checkout
+# unless told. test_off_switches.py looks at that folder at the same moment and went red
+# (ASK-7854, 2026-12-23).
+_ledgers = tempfile.TemporaryDirectory()
+os.environ["LINEAR_BYPASS_LEDGER"] = _ledgers.name + "/linear-bypass.jsonl"
+os.environ["KIPI_LINEAR_LEDGER"] = _ledgers.name + "/linear-ledger.jsonl"
 
 HEALTH = Path(__file__).resolve().parents[1] / "fleet-health-daily.py"
 _spec = importlib.util.spec_from_file_location("fh", HEALTH)
