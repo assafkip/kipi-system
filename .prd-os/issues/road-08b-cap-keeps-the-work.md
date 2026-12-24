@@ -35,6 +35,7 @@ allowed_files:
   - q-system/.q-system/scripts/test/test-pr-owner.py
   - q-system/.q-system/tests/test_cap_states.py
   - q-system/.q-system/tests/conftest.py
+  - q-system/output/rca/rca-ask3829-pr1508-second-2026-12-24.md
   - q-system/.q-system/scripts/test/test_cap_ladder_unread_read.py
   - q-system/.q-system/scripts/test/test-converge.sh
   - q-system/.q-system/scripts/test/test-dispatch-branch-refusal-exit.sh
