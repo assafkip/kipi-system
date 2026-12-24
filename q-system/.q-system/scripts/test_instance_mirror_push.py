@@ -301,6 +301,20 @@ def test_who_can_read_a_remote(tmp_path, monkeypatch, capsys, urls, words, want,
     assert capsys.readouterr().out.strip() == want
 
 
+@pytest.mark.parametrize("second, status", [
+    ("public", "skipped: a push address of acme/inst is public"),
+    ("unknown", "failed: visibility of a push address of acme/inst unknown; pushed nothing"),
+])
+def test_the_mirror_counts_every_push_address(instance, monkeypatch, second, status):
+    """origin's own repo is private and its second push address is not: neither one gets a push."""
+    repo, bare, _tip = instance
+    sh(repo, "remote", "set-url", "--add", "--push", "origin", str(bare))
+    sh(repo, "remote", "set-url", "--add", "--push", "origin", "https://github.com/o/second")
+    monkeypatch.setattr(mirror, "mirror_branch", lambda *a: pytest.fail("pushed"))
+    row = mirror.run([repo], visibility_of={"acme/inst": "private", "o/second": second}.get)[0]
+    assert (row["status"], row["branches"]) == (status, {})
+
+
 def test_a_remote_that_does_not_exist_is_unknown(tmp_path, capsys):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=ENV)
     assert mirror.main(["--may-carry", str(tmp_path), "origin"]) == 4

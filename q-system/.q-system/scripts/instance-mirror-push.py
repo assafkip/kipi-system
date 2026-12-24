@@ -122,7 +122,7 @@ def _gh_visibility_once(slug: str) -> str:
     return out.stdout.strip().lower() if out.returncode == 0 else "unknown"
 
 
-def seen_by(repo, remote: str) -> str:
+def seen_by(repo, remote: str, visibility_of=None) -> str:
     """Who can read this remote: 'private', 'public' or 'unknown' (ASK-7405).
 
     Every push address counts, since git pushes to all of them, and one public one is enough
@@ -134,7 +134,7 @@ def seen_by(repo, remote: str) -> str:
         if url.startswith(("/", "file:///")):
             seen.add("private")
         elif url.strip():
-            seen.add(gh_visibility(slug.group(1)) if slug else "unknown")
+            seen.add((visibility_of or gh_visibility)(slug.group(1)) if slug else "unknown")
     return next((w for w in ("public", "unknown", "private") if w in seen), "unknown")
 
 
@@ -251,6 +251,11 @@ def mirror_repo(repo, visibility_of, dry_run: bool) -> dict:
         row["status"] = "skipped: origin is not a GitHub repo"
         return row
     visibility = visibility_of(slug)
+    if visibility == "private":
+        # git pushes to EVERY push address, and origin_slug reads only the fetch one: a second,
+        # public address got the branch while its repo was never asked about (review of ASK-7405).
+        visibility = seen_by(repo, "origin", visibility_of)
+        slug = f"a push address of {slug}" if visibility != "private" else slug
     if visibility == "unknown":
         # why failed, not skipped: under launchd a missing `gh` made every repo unknown,
         # and a run that skips all of them must not exit 0 as if it had nothing to do.
