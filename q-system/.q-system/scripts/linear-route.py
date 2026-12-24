@@ -506,15 +506,28 @@ def shared_files(issue: dict, facts: RoutingFacts) -> tuple:
     return (shared + new, own) if shared else ([], own + new)
 
 
+def with_repo_line(description: str, repo: str) -> str:
+    """The text with its Repo: line naming `repo`; every other line as it was."""
+    lines = (description or "").splitlines()
+    for n, line in enumerate(lines):
+        if linear_registry.repo_line(line):
+            lines[n] = re.match(r"\s*(?:[-*]\s+)?", line).group() + f"Repo: {repo}"
+            break
+    return "\n".join(lines)
+
+
+def has_worker_tree(issue: dict) -> bool:
+    """linear-worker.sh reuses this tree by the ticket's number and does not compare its repo,
+    so a moved ticket would be built in the old repo (ASK-7933)."""
+    state = os.environ.get("KIPI_STATE_DIR") or os.path.expanduser("~/.config/kipi")
+    return os.path.isdir(os.path.join(state, "worktrees", (issue.get("identifier") or "-").lower()))
+
+
 def move_row(issue: dict, facts: RoutingFacts) -> dict | None:
     """The row that moves a ticket on shared files to kipi-system, or None."""
     shared, own = shared_files(issue, facts)
     if not shared or own:
         return None
-    lines = (issue.get("description") or "").splitlines()
-    at = next((n for n, line in enumerate(lines) if linear_registry.repo_line(line)), None)
-    if at is not None:
-        lines[at] = re.match(r"\s*(?:[-*]\s+)?", lines[at]).group() + f"Repo: {facts.skeleton_project}"
     return {
         "id": issue.get("id"), "identifier": issue.get("identifier"),
         "title": issue.get("title") or "", "project": project_of(issue),
@@ -522,7 +535,7 @@ def move_row(issue: dict, facts: RoutingFacts) -> dict | None:
         "mark_unroutable": False, "mark_unknown": False, "rule": "shared-files",
         "reason": "every file it names is one the fleet sync writes: " + ", ".join(shared[:5]),
         "not_on_board": None, "label_ids": [], "moved_from": built_in(issue, facts),
-        "description": None if at is None else "\n".join(lines),
+        "repo_line": bool(linear_registry.repo_line(issue.get("description"))),
     }
 
 
@@ -647,7 +660,7 @@ def plan_actions(issues: list, facts: RoutingFacts, board_projects: set | None =
     for issue in issues:
         if not is_pending(issue):
             move = move_row(issue, facts)
-            if move:
+            if move and not has_worker_tree(issue):
                 rows.append(move)
             continue
         decision = evidence_decision(issue, facts)
@@ -738,6 +751,8 @@ def measure(issues: list, facts: RoutingFacts, board_projects: set | None = None
         "moved_to_skeleton": [r["identifier"] for r in planned if r.get("moved_from")],
         # Named, not written: a rule cannot split a ticket. The review refuses its shared half.
         "split_between_repos": [i.get("identifier") for i in issues if all(shared_files(i, facts))],
+        "waits_for_old_tree": [i.get("identifier") for i in issues
+                               if move_row(i, facts) and has_worker_tree(i)],
         "by_rule": {rule: sum(1 for r in rows if r["rule"] == rule)
                     for rule in sorted({r["rule"] for r in rows if r["rule"]})},
     }
@@ -823,8 +838,13 @@ def apply_row(sync, row: dict, projects: dict, labels: dict) -> list:
             raise WriteRefused("no-such-project",
                                f"no board project named {row['set_project']!r}")
         change = {"projectId": pid}
-        if row.get("description"):
-            change["description"] = row["description"]
+        if row.get("repo_line"):
+            # Read again here: the plan's copy would write over an edit made since.
+            now = sync.graphql("query($id:String!){issue(id:$id){description}}", {"id": row["id"]}) or {}
+            change["description"] = with_repo_line((now.get("issue") or {}).get("description"),
+                                                   row["set_project"])
+            if not change["description"]:
+                raise WriteRefused("linear-refused-project", f"no text read for {row['identifier']}")
         res = (sync.graphql(ISSUE_UPDATE, {"id": row["id"], "input": change}) or {})
         if not (res.get("issueUpdate") or {}).get("success"):
             raise WriteRefused("linear-refused-project",
@@ -894,6 +914,9 @@ def render(m: dict, rows: list) -> str:
         lines.append("  " + line)
     if m.get("split_between_repos"):
         lines.append("  names shared files and the project's own: " + ", ".join(m["split_between_repos"]))
+    if m.get("waits_for_old_tree"):
+        lines.append("  belongs in kipi-system, not moved while its old worker tree stands: "
+                     + ", ".join(m["waits_for_old_tree"]))
     for row in rows_with_work(rows):
         acts = [a for a in (
             f"project={row['set_project']}" if row["set_project"] else "",

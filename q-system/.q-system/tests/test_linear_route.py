@@ -83,12 +83,13 @@ class FakeSync:
 
 
 @pytest.fixture()
-def board(tmp_path):
+def board(tmp_path, monkeypatch):
     """A registry and a matching on-disk tree, so the rules have something to read.
 
     The directories are REAL because R1 and R3 both ask the filesystem. A fixture
     that only described the tree would let a rule that never touches disk pass.
     """
+    monkeypatch.setenv("KIPI_STATE_DIR", str(tmp_path / "state"))   # never the live worker trees
     skel = tmp_path / "kipi-system"
     (skel / "q-system" / ".q-system" / "scripts").mkdir(parents=True)
     (skel / "q-system" / ".q-system" / "scripts" / "x.py").write_text("#\n")
@@ -618,14 +619,26 @@ def test_a_move_corrects_the_repo_line_a_worker_obeys(board, line, project):
     ticket = project_ticket(SHARED, project=project)
     ticket["description"] += line + "\nRepo: is explained here\n"
     row = route.plan_actions([ticket], board)[0]
-    sync = FakeSync([{"issueUpdate": {"success": True}}, {"commentCreate": {"success": True}}])
+    # Round 2: the text is read again at the write, so an edit made since the plan survives.
+    ticket["description"] += "added meanwhile\n"
+    sync = FakeSync([{"issue": {"description": ticket["description"]}},
+                     {"issueUpdate": {"success": True}}, {"commentCreate": {"success": True}}])
     route.apply_row(sync, row, {"kipi-system": "pid"}, {})
-    sent = sync.calls[0][1]["input"]
+    sent = sync.calls[1][1]["input"]
     registry = route.linear_registry
     assert sent["projectId"] == "pid"
     assert registry.route_project(sent["description"], "kipi-system", board.repo_routes) == "kipi-system"
     changed = set(ticket["description"].splitlines()) ^ set(sent["description"].splitlines())
     assert len(changed) == 2 and line in changed
+
+
+def test_a_ticket_with_an_old_worker_tree_waits_and_is_named(board, tmp_path):
+    """The worker reuses a tree by the ticket's number alone, so after a move it would build
+    in the old repo's tree (ASK-7933)."""
+    (tmp_path / "state" / "worktrees" / "ask-60").mkdir(parents=True)
+    m = route.measure([project_ticket(SHARED)], board)
+    assert (m["moved_to_skeleton"], m["waits_for_old_tree"]) == ([], ["ASK-60"])
+    assert "ASK-60" in route.render(m, [])
 
 
 def test_a_ticket_whose_repo_line_already_says_kipi_system_is_built_there(board):
