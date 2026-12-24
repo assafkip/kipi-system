@@ -61,6 +61,9 @@ def run_hook(cfg, command):
     "env -u ANTHROPIC_API_KEY python3 -m pytest -q",
     "env -i PATH=/usr/bin pytest -q",
     "timeout -k 5 600 pytest -q",
+    "time -p pytest -q",
+    "sudo -u kipi pytest -q",
+    "exec -a name pytest -q",
     "bash -l -c 'pytest -q'",
     "bash -o pipefail -c 'pytest -q'",
     "zsh --login -c 'pytest -q'",
@@ -77,6 +80,9 @@ def test_a_test_run_is_refused_under_the_floor(tmp_path, command):
     "git commit -m 'ASK-7654 save'",
     "git -C /tmp/repo -c user.name=t commit -m 'ASK-7654 save'",
     "git add -A && git commit -m 'ASK-7654 save'",
+    # An odd quote and a separator in the text around it.
+    "git commit -m 'ASK-7654 save' # (pytest did't pass yet)",
+    "git add -A && git commit -m 'don't (worktree add is refused)'",
     # A message that TALKS about a test run is still only a commit.
     "git commit -F - <<'EOF'\nASK-7654 save\n\npytest q-system/tests is green\nEOF",
 ])
@@ -95,6 +101,7 @@ def test_a_commit_is_warned_about_and_never_refused(tmp_path, command):
     "cat > notes.md <<EOF\npytest tests/\ngit commit\nEOF",
     "rg pytest q-system",
     "env -u pytest git status",
+    "command -v pytest",                   # asks where it is, runs nothing
     "bash 'pytest notes.sh' -c now",       # -c after the script is the script's own flag
     "bash -l -c 'echo pytest'",
 ])

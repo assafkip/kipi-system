@@ -51,9 +51,11 @@ ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 # verify.sh and pr_verify.py are this repo's own test runners.
 TEST_SCRIPT = re.compile(r"(test[-_].*|verify|pr_verify)\.(sh|py)$")
 SEPARATORS = ";&|()\n"
-# Options of a prefix or a shell that take the next word, so that word is not the command.
+# Whose options are skipped to find the command, with the ones that take the next word.
+# `command` is not here on purpose: `command -v pytest` runs nothing.
 VALUE_OPTS = {"env": {"-u", "--unset", "-C", "--chdir"}, "timeout": {"-k", "-s", "--kill-after", "--signal"},
-              "shell": {"-o", "-O", "+o", "+O", "--rcfile", "--init-file"}}
+              "sudo": {"-u", "-g", "-h", "-p"}, "time": {"-o", "-f"}, "exec": {"-a"}}
+SHELL_VALUE_OPTS = {"-o", "-O", "+o", "+O", "--rcfile", "--init-file"}
 PREFIXES = {"sudo", "command", "builtin", "time", "nohup", "exec", "env", "do", "then", "else", "!"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
@@ -80,7 +82,13 @@ def _segments(command: str) -> list:
     try:
         words = list(lex)
     except ValueError:       # an open quote: split at every separator, quoted or not
-        return [part.split() for part in re.split(r"[;&|()\n]+", command)]
+        parts = []
+        for line in command.splitlines():
+            pieces = re.split(r"[;&|()]+", line)
+            # From a commit on, the line is its message: a word in there must not refuse the commit.
+            cut = next((i for i, p in enumerate(pieces) if _segment_action(p.split()) == "commit"), len(pieces))
+            parts += pieces[:cut] + [" ".join(pieces[cut:])]
+        return [part.split() for part in parts]
     out = [[]]
     for word in words:
         if word and set(word) <= set(SEPARATORS):
@@ -101,10 +109,9 @@ def _strip_prefix(words: list) -> list:
     """`FOO=1 timeout 600 pytest` is a pytest."""
     i = 0
     while i < len(words):
-        if words[i] == "timeout":
-            i = _skip_options(words, i + 1, VALUE_OPTS["timeout"]) + 1       # and the duration
-        elif words[i] == "env":
-            i = _skip_options(words, i + 1, VALUE_OPTS["env"])
+        if words[i] in VALUE_OPTS:
+            duration = words[i] == "timeout"
+            i = _skip_options(words, i + 1, VALUE_OPTS[words[i]]) + duration
         elif words[i] in PREFIXES or ASSIGNMENT.match(words[i]):
             i += 1
         else:
@@ -120,7 +127,7 @@ def _segment_action(words: list):
     script = next((a for a in args if not a.startswith("-")), "")
     if cmd in SHELLS:
         # bash reads flags up to its first plain word, so `-c` may follow `-l` or `-o pipefail`.
-        end = _skip_options(args, 0, VALUE_OPTS["shell"])
+        end = _skip_options(args, 0, SHELL_VALUE_OPTS)
         if any(re.match(r"-[a-z]*c$", a) for a in args[:end]):
             return _command_action(args[end]) if end < len(args) else None
         script = args[end] if end < len(args) else ""
