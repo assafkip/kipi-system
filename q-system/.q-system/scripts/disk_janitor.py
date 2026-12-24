@@ -1696,24 +1696,28 @@ def _compressed_size(top, seen, save, limit):
     return total + len(comp.flush())
 
 
-def check_save_pays(ctx, top, seen, save, nbytes):
+def check_save_pays(ctx, top, seen, save, nbytes, and_git=False):
     """Keep a folder whose save would not free space or would not fit.
 
     The only limits on a save (item 45): one over 1 MB takes at most half of what the
     delete gives back, and it leaves HARD_FLOOR_GB. Not the fleet's stop: the delete gives
     back more than the save took, and just above the stop a released folder stayed until the
-    disk was worse (ASK-7790)."""
-    if not save:
-        return
+    disk was worse (ASK-7790).
+
+    Returns what the objects of git packs may take beside this save (and_git), under the same
+    limit. Both count compressed: 30 MB of text once left a budget below zero, and one local
+    commit kept the folder in every run (PR 1619 review)."""
     mb = 1024.0 * 1024.0
+    if not save:
+        return max(mb, nbytes / 2.0)
     twins = _twins(seen, save)
     save = dict((rel, cid) for rel, cid in save.items() if rel not in twins)
     raw = sum(seen[rel].st_size for rel in save)
     need = raw
     limit = nbytes / 2.0
-    if raw > max(mb, limit):
-        need = _compressed_size(top, seen, save, limit)
-        if need > limit:
+    if and_git or raw > max(mb, limit):
+        need = min(raw, _compressed_size(top, seen, save, max(mb, limit)))
+        if raw > max(mb, limit) and need > limit:
             biggest = max(sorted(save), key=lambda rel: seen[rel].st_size)
             raise Kept("skip-save-too-big",
                        "deleting it frees %.1f MB, and a save of the %d files (%.1f MB) that only it has "
@@ -1724,6 +1728,7 @@ def check_save_pays(ctx, top, seen, save, nbytes):
         raise Kept("skip-no-room",
                    "%.2f GB free, and a save of %.2f GB must leave %.2f GB"
                    % (free, need / GB, HARD_FLOOR_GB))
+    return max(mb, limit) - need
 
 
 def rebuilt(rel, seen, top):
@@ -4109,7 +4114,8 @@ def consider(ctx, rule, parent, path):
     nbytes = freed_bytes(path, seen) if is_dir else tree_bytes(path)
     if prove_it:
         try:
-            check_save_pays(ctx, path, seen, save, nbytes)
+            git_limit = check_save_pays(ctx, path, seen, save, nbytes,
+                                        and_git="git-pack" in names.values())
         except Kept as kept:
             _log_kept(ctx, rule, path, kept)
             return "skip"
@@ -4166,7 +4172,7 @@ def consider(ctx, rule, parent, path):
     if is_dir and prove_it:
         try:
             save_and_delete(ctx, rule, path, seen, save, names, own_tree=own_tree,
-                            git_limit=nbytes / 2.0 - save_bytes)
+                            git_limit=git_limit)
         except Kept as kept:
             _log_kept(ctx, rule, path, kept)
             return "skip"

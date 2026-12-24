@@ -144,6 +144,16 @@ class GitPacks(LaneCase):
         self.assertTrue(os.path.exists(os.path.join(clone, "mine.txt")), self.rows)
         self.assertIn("skip-save-too-big", [r.get("tag") for r in self.rows])
 
+    def test_much_text_beside_one_local_commit_is_saved_with_it(self):
+        # Raw, the text is over half of what the delete frees. Compressed, it is nothing.
+        lane, clone = self.copy(self.project())
+        commit = self.commit(clone, b"one line of work")
+        git(clone, "repack", "-q", "-a", "-d")
+        self.write(os.path.join(lane, "report.txt"), b"a line of a report\n" * (2 * MB))
+        self.run_released(lane)
+        self.assertFalse(os.path.exists(lane), self.rows)
+        self.assertEqual(git(self.saved_objects(), "show", commit + ":mine.txt"), "one line of work")
+
     def test_a_pack_git_cannot_read_is_an_ordinary_file(self):
         for label in ("one byte changed", "no index", "the index of another pack"):
             with self.subTest(label):
