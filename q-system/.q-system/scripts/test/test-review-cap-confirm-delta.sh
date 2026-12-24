@@ -27,6 +27,7 @@ set -uo pipefail
 export KIPI_ROUTE_SEAT=claude
 export KIPI_FLEET_API_KEYS=0
 export KIPI_REVIEW_LOCAL_DIFF_NO_FETCH=1
+export PYTHONDONTWRITEBYTECODE=1  # change-size.py imports a module; its cache is not the push under test
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 SRC_DIR="$ROOT/q-system/.q-system/scripts"

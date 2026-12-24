@@ -854,12 +854,14 @@ def sec_scan_scope():
         rc, out = run_gate(root)
         check("one-check: an exemption does not silence it",
               rc == 1 and f"test-failed rc=1: {stray}" in out)
-    # 3. CONTROL: an untracked file inside a scan root is still red by name.
+    # 3. A scan root ships to every instance, so there a tracked file needs its fragment too.
     with tempfile.TemporaryDirectory() as tmp:
         root = make_repo(tmp)
         add_test(root, "q-system/.q-system/scripts/test-stray-probe.sh")
+        _git(root, "init", "-q", "-b", "main")
+        _git(root, "add", "-A")
         rc, out = run_gate(root, "--check-only")
-        check("one-check CONTROL: an untracked test in a scan root is RED",
+        check("one-check: a tracked test in a scan root with no fragment is RED",
               rc == 1 and "present-but-undeclared" in out)
     # 4. A declaration outside the scan roots still has to exist.
     with tempfile.TemporaryDirectory() as tmp:

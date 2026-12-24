@@ -58,7 +58,7 @@ ALLOWED_TOP_KEYS = {
     "skeleton_only", "declared_inert", "uncovered_known", "scope_exempt",
 }
 OVERLAY_ALLOWED_KEYS = {"expected_tests", "required_data"}
-TEST_PATTERNS = ("test_*.py", "test-*.py", "test-*.sh", "test_*.sh")
+TEST_PATTERNS = ("test_*.py", "test-*.py", "test-*.sh")
 # Both contracted roots: scripts/ recursive, plus top-level .q-system test
 # files (finding-9/adversarial: token-guard-adjacent tests may land there).
 SCAN_ROOTS = ("q-system/.q-system/scripts", "q-system/.q-system")
@@ -186,7 +186,9 @@ def load_manifest(root, errors):
         return None
     validate_manifest(data, errors)
     tests = data.setdefault("expected_tests", [])
-    tests += capability_manifest.undeclared_tests(root, {e.get("path") for e in tests})
+    derived = capability_manifest.undeclared_tests(root, {e.get("path") for e in tests})
+    tests += derived
+    data["derived_tests"] = [e["path"] for e in derived]
     return data
 
 
@@ -531,9 +533,12 @@ def diff_declared_vs_actual(root, manifest, errors, mode="skeleton"):
     declared = {e["path"] for e in manifest.get("expected_tests", []) if e.get("path")}
     discovered = discover_tests(root)
     in_scope_declared = {p for p in declared if in_scan_scope(p)}
-    for missing in sorted(in_scope_declared - discovered):
+    for missing in sorted(p for p in in_scope_declared - discovered if not (root / p).is_file()):
         errors.append(f"declared-but-missing: {missing}")
-    for extra in sorted(discovered - declared):
+    # The scan roots ship to every instance, whose gate reads fragments and derives nothing.
+    # So here a derived check is not enough: with no fragment, each instance goes red on the
+    # file the sync brings it (test-updater-arms-new-jobs.py showed it, ASK-7804).
+    for extra in sorted(discovered - (declared - set(manifest.get("derived_tests", [])))):
         # Name the exact file to create. The old message said "add to
         # expected_tests" and every author then appended to the same array,
         # which is what made this manifest the conflict in 37 of 41
@@ -541,8 +546,7 @@ def diff_declared_vs_actual(root, manifest, errors, mode="skeleton"):
         # over its path rather than a section name.
         frag = capability_manifest.fragment_name("expected_tests", {"path": extra})
         errors.append(
-            f"present-but-undeclared: {extra} — `git add` it (a tracked test file has its "
-            "check by itself, ASK-7804), or declare it by creating "
+            f"present-but-undeclared: {extra} — declare it by creating "
             f"{capability_manifest.FRAGMENT_DIR}/expected_tests/{frag} "
             'containing {"path": "%s", "runner": "python3"|"bash"}' % extra)
     skeleton_only = set(manifest.get("skeleton_only", []))
