@@ -299,6 +299,10 @@ def test_unlanded_work_reaches_the_report_and_only_a_failure_is_a_breach(monkeyp
 def test_unlanded_work_that_did_not_run_is_not_a_clean_answer(monkeypatch):
     monkeypatch.setattr(health.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": ""})())
     assert health.unlanded_work() == {"ran": False}
+    base = {"unrouted": 0, "needs_triage": 0, "oldest_triage_days": 0.0, "oldest_triage_id": ""}
+    assert health.breaches(dict(base, unlanded_ran=True)) == []
+    line, = health.breaches(dict(base, unlanded_ran=False))      # GREEN here said "nothing unlanded"
+    assert "gave no answer" in line
 
 
 def test_a_route_to_a_project_not_on_the_board_raises_a_named_breach():

@@ -1182,6 +1182,9 @@ def breaches(m: dict) -> list:
         out.append(f"{m['route_write_failures']} routing write(s) failed ({kinds})")
     # Only what no script moves on: every other row of unlanded-work.py names its next step.
     refused = sum(1 for row in m.get("unlanded_rows") or [] if row["what"] in ("refused", "unnamed"))
+    if m.get("unlanded_ran") is False:
+        # No count at all is not a count of zero (PR 1703 round 1).
+        out.append("unlanded-work.py gave no answer, so no project was read for unlanded shared-file work")
     if refused or m.get("unlanded_unread", 0) > 0:
         out.append(f"{refused} commit(s) with no next step and {m.get('unlanded_unread', 0)} project(s) not read "
                    "while looking for unlanded shared-file work (unlanded-work.py lists them)")

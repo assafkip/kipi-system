@@ -7,8 +7,8 @@ merged them there. Nothing carried them to kipi-system, so the next sync put the
 is for what is merged all the same: before the refusal, past it, or in a repo without it.
 
 For each project it reads the default branch on GitHub, takes the files the next sync would
-destroy (skeleton_bytes.unlanded, the one rule the follower and the review use too), finds the
-commit and ticket behind each one, and reopens that ticket in kipi-system. It copies no file:
+destroy (skeleton_bytes.unlanded, the one rule the follower and the review use too), finds every
+commit and ticket behind each one, and reopens those tickets in kipi-system. It copies no file:
 the carry is a build with a review, because the edit may be wrong for the other projects.
 
 NO ROW ENDS WITH NOBODY. Each one names the script that moves it next:
@@ -16,22 +16,23 @@ NO ROW ENDS WITH NOBODY. Each one names the script that moves it next:
   waits    the ticket is open, or worktree-reaper.py (every 2 h) first removes the old worker tree.
   rca      sent once and closed without landing: cap-ladder.py (every 2 h) writes the root cause
            and puts it back in the queue. Never a second blind reopen.
-           The same for one canceled without the ladder: a hold needs a judgement on the files.
+           The same for every canceled ticket the ladder has not judged for these commits: somebody
+           said no to the ticket, so only a judgement may start it again.
   decided  the ladder canceled it, and its RCA names every file. Only then may the sync replace them.
   unnamed  the ladder canceled it, but its RCA is gone or misses a file. The sync still holds that
            file, and linear-triage-health.py reports it red.
   paused   the project's registry row says "paused"; removing that field starts it.
 
-CARRIED means kipi-system's main has a commit on that same file that names the same ticket.
-Bytes cannot say it: the carry may land a corrected version, and the project then holds its old
-one until the next sync.
+CARRIED means kipi-system's main has a commit on that same file that names the same ticket and is
+not older than the work. Bytes cannot say it: the carry may land a corrected version, and the
+project then holds its old one until the next sync.
 
   unlanded-work.py [--json] [--apply] [--no-fetch]   report; --apply writes to Linear
   unlanded-work.py --show COMMIT                     the commit, from whichever project has it
   unlanded-work.py --released REPO PATH...           for the sync: COMMIT<TAB>PATH of each file it
-           may replace: decided, or git's own merge of versions kipi-system shipped (two follower
-           merges had made such files by 2026-12-24, and no ticket could ever have released them).
-           A newer commit on the file was not judged, so the file is not printed.
+           may replace: every commit on it is carried or decided, or it is git's own merge of
+           versions kipi-system shipped (two follower merges had made such files by 2026-12-24, and
+           no ticket could ever have released them). One commit nobody judged holds the file.
            Exit 1, nothing printed: Linear gave no answer.
 
 Exit 0, or 1 when a project could not be read or a write was refused.
@@ -39,6 +40,7 @@ Exit 0, or 1 when a project could not be read or a write was refused.
 from __future__ import annotations
 
 import argparse
+import functools
 import importlib.util
 import json
 import os
@@ -86,6 +88,7 @@ def ledger_path() -> str:
                         "linear-worker-attempts.json")
 
 
+@functools.lru_cache(maxsize=None)
 def _sibling(name: str):
     spec = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(HERE, name + ".py"))
     mod = importlib.util.module_from_spec(spec)
@@ -107,27 +110,66 @@ def projects(registry: str) -> list:
     return out
 
 
-def carried(skeleton: str, path: str, ticket: str) -> bool:
-    return bool(ticket and skeleton_bytes.git(
-        skeleton, "log", "-1", "--format=%H", "-E", f"--grep={ticket}([^0-9]|$)",
+def carried(skeleton: str, path: str, name: str, since: str) -> bool:
+    """`name` is the ticket, or the short commit when that names no ticket. `since` is when the work
+    was committed: an older commit of the same ticket cannot hold it."""
+    return bool(skeleton_bytes.git(
+        skeleton, "log", "-1", "--format=%H", f"--max-age={since}", "-E",
+        f"--grep={name}([^0-9]|$)" if TICKET.fullmatch(name) else f"--grep={name}",
         skeleton_bytes.main_ref(skeleton), "--", path).strip())
 
 
+def work_on(repo: str, ref: str, path: str, skeleton: str) -> list:
+    """(ticket, commit, time) of every commit on `path` whose work is not in kipi-system, oldest first.
+
+    ALL of them since the last version kipi-system shipped there, never only the newest: on
+    2026-12-24 four tickets stood behind a newer one on the same file, and its carry would have
+    taken them off the list. The report and --released both ask this, so a file the sync holds
+    always has a row here."""
+    def log(*args):
+        return [r.split("\0") for r in skeleton_bytes.git(
+            repo, "log", "--format=%H%x00%ct%x00%P%x00%s", *args, "--", path).splitlines()]
+
+    follow, ours = _sibling("checkout-follow"), skeleton_bytes.shipped(skeleton).get(path, ())
+
+    def entry(commit):
+        return follow.entries(repo, commit, [path]).get(path)
+
+    stops = [row[0] for row in log(ref) if entry(row[0]) in ours]
+    out = []
+    for commit, when, parents, subject in reversed(log(ref, "--not", *stops)):
+        sides = parents.split()
+        # The follower's own question: does git, merging again, settle this file the same way? Then
+        # the merge holds nothing of its own, and the work of its two sides is in this list.
+        if len(sides) == 2 and follow.same_as_git(repo, *sides, {path: entry(commit)}):
+            continue
+        ticket = (TICKET.search(subject) or [""])[0]
+        if not carried(skeleton, path, ticket or commit[:12], when):
+            out.append((ticket, commit[:12], int(when)))
+    return out
+
+
 def work_in(repo: str, skeleton: str, fetch: bool = True) -> list:
-    """One row per commit on the repo's default branch that holds unlanded work."""
+    """One row per ticket with unlanded work on the repo's default branch, or per commit without one."""
     if fetch:
         skeleton_bytes.git(repo, "fetch", "--quiet", "origin")
     ref = skeleton_bytes.git(repo, "symbolic-ref", "refs/remotes/origin/HEAD").strip()
-    rows: dict = {}
+    found: dict = {}
     for path in skeleton_bytes.unlanded(skeleton_bytes.blobs_at(repo, ref), skeleton):
         if path.startswith(NOT_OURS):
             continue
-        commit, subject = skeleton_bytes.git(repo, "log", "-1", "--format=%H%x00%s", ref, "--",
-                                             path).rstrip("\n").split("\0")
-        ticket = (TICKET.search(subject) or [""])[0]
-        if not carried(skeleton, path, ticket):
-            rows.setdefault(commit, {"commit": commit[:12], "ticket": ticket, "files": []})["files"].append(path)
-    return list(rows.values())
+        for ticket, commit, when in work_on(repo, ref, path, skeleton):
+            row = found.setdefault(ticket or commit, {"ticket": ticket, "when": {}, "files": []})
+            row["when"][commit] = when
+            if path not in row["files"]:
+                row["files"].append(path)
+    return [dict(row_of(r["ticket"], sorted(r["when"], key=r["when"].get), r["files"]),
+                 since=str(max(r["when"].values()))) for r in found.values()]
+
+
+def row_of(ticket: str, commits: list, files: list) -> dict:
+    """`commits` oldest first; `commit` is the newest, for the one-line reports."""
+    return {"commit": commits[-1], "commits": commits, "ticket": ticket, "files": files}
 
 
 def collect(registry: str, skeleton: str, fetch: bool = True) -> tuple:
@@ -141,8 +183,13 @@ def collect(registry: str, skeleton: str, fetch: bool = True) -> tuple:
     return rows, unread
 
 
-def key_of(row: dict) -> str:
-    return f"unlanded-work:{row['commit']}"
+def key_of(commit: str) -> str:
+    return f"unlanded-work:{commit}"
+
+
+def sent(issue: dict, row: dict) -> bool:
+    """Has this ticket already been sent with every one of these commits?"""
+    return all(key_of(c) in (issue.get("description") or "") for c in row["commits"])
 
 
 def carry_text(row: dict, live_check: bool = False) -> str:
@@ -150,6 +197,9 @@ def carry_text(row: dict, live_check: bool = False) -> str:
     up in commits. The worker takes a ticket only with a Definition of Ready, and every ticket
     names its Consumer and Action (RULE-2026-12-13-CONSUMER)."""
     files = "".join(f"  * `{f}`\n" for f in row["files"])
+    show = "".join(f"  * `python3 q-system/.q-system/scripts/unlanded-work.py --show {c}`\n" for c in row["commits"])
+    names = "names this ticket" if row["ticket"] else f"names `{row['commit']}`"
+    keys = "\n".join(f"<!-- {key_of(c)} -->" for c in row["commits"])
     # The label comes off, or the worker would not take the ticket. The check it stood for stays.
     check = ("* **Also done only when:** the live check of the first build has its proof. It was still "
              "open when this ticket was closed; what to check is in the text below.\n") if live_check else ""
@@ -160,16 +210,16 @@ The change is built and merged in a project's repo, on files kipi-system owns. T
 ## Definition of Ready
 
 * **Files:**
-{files}* **The commit:** `python3 q-system/.q-system/scripts/unlanded-work.py --show {row['commit']}`
-* **Do:** carry it, do not design it again. Change only what does not fit every project.
+{files}* **The work, oldest first:**
+{show}* **Do:** carry it, do not design it again. Change only what does not fit every project.
 * **If it belongs to that one project only:** put kipi-system's bytes back there, and keep the project's part in a file of its own.
-* **Done when:** a kipi-system commit on these files names this ticket. That is how unlanded-work.py knows it has landed.
+* **Done when:** a kipi-system commit on these files {names}. That is how unlanded-work.py knows it has landed.
 {check}* **Not:** client or project names in code, commits or the PR.
 
 Consumer: q-system/.q-system/scripts/linear-worker.sh
-Action: carry the commit named above to kipi-system in one PR
+Action: carry the work named above to kipi-system in one PR
 
-<!-- {key_of(row)} -->
+{keys}
 
 """
 
@@ -200,7 +250,7 @@ def decide(issue: dict, row: dict, has_tree) -> tuple:
         # Also when it is open in the project: linear-route.py moves a ticket that names shared
         # files, and one that stays there is about the project's own copy.
         return "waits", f"open in {(issue.get('project') or {}).get('name') or 'no project'}"
-    if key_of(row) in (issue.get("description") or ""):
+    if sent(issue, row):
         named = judged(issue, row) if state == "canceled" else None
         if named is None:
             return "rca", "closed again without landing; cap-ladder.py writes the root cause"
@@ -208,78 +258,78 @@ def decide(issue: dict, row: dict, has_tree) -> tuple:
         return ("unnamed", "the ladder's RCA does not name " + ", ".join(left)) if left else ("decided", "")
     if has_tree(issue):
         return "waits", "worktree-reaper.py removes the old worker tree first"
+    if state == "canceled":
+        return "rca", "canceled, and nobody judged this work; cap-ladder.py does"
     return "reopen", ""
 
 
-def to_ladder(sync, issue: dict, row: dict) -> bool:
-    """Hand a ticket that was closed twice without landing to cap-ladder.py.
+def to_ladder(sync, issue: dict, row: dict, route) -> bool:
+    """Hand a ticket that was closed twice without landing, or canceled, to cap-ladder.py.
 
     The cap goes first, and the state is started, not backlog: linear-worker.sh does not read a
     cap-out, so from Backlog it would build the ticket again before the ladder's next run. The
     ladder does not look at a closed ticket, so without the state the cap would wait for ever.
     Its first rung writes the RCA and requeues the ticket (linear-sync.py requeue).
     Only the ledger's own writer writes it, and it adds no attempt or round: none was made."""
+    why = "sent once, closed without landing" if sent(issue, row) else "canceled, but its work is merged in a project"
     done = subprocess.run([sys.executable, os.path.join(HERE, "attempts-ledger.py"), ledger_path(),
                            "record-capout", issue["identifier"],
                            # No path in here: fable-escalate.py copies this line into the RCA file, and
                            # judged() would then find every file named in an RCA that never spoke of it.
-                           f"sent once, closed without landing ({row['commit']}). If it is not carried, the "
+                           f"{why} ({row['commit']}). If it is not carried, the "
                            "RCA names each file of the ticket by its full path"],
                           capture_output=True, text=True, timeout=60)
     if done.returncode != 0:
         raise RuntimeError(f"attempts-ledger: {(done.stderr or done.stdout).strip()[:160]}")
-    team = (issue.get("team") or {}).get("id") or ""
-    found = sync.graphql(STARTED, {"t": team})["team"]["states"]["nodes"]
-    if not found:
-        return False
-    state = min(found, key=lambda n: n.get("position") or 0)["id"]
-    res = sync.graphql(sync.ISSUE_UPDATE, {"id": issue["id"], "input": {"stateId": state}}) or {}
-    return bool((res.get("issueUpdate") or {}).get("success"))
+    found = sync.graphql(STARTED, {"t": (issue.get("team") or {}).get("id") or ""})["team"]["states"]["nodes"]
+    return bool(found) and send(sync, issue, row, route, min(found, key=lambda n: n.get("position") or 0)["id"])
 
 
-def reopen(sync, issue: dict, row: dict, route) -> bool:
+def send(sync, issue: dict, row: dict, route, state: str) -> bool:
     """One write, so a crash leaves the ticket either as it was or fully moved."""
-    team = (issue.get("team") or {}).get("id") or ""
-    found = sync.graphql(PLACES, {"t": team, "p": SKELETON_PROJECT, "l": OWNER})
-    project = [n["id"] for n in found["team"]["projects"]["nodes"]]
-    owner = [n["id"] for n in found["issueLabels"]["nodes"]]
-    state = sync.reopen_state_id(team)
-    if not (project and owner and state):
-        return False
-    # labelIds is the complete set: what is left out is taken off.
-    keep = {i for name, i in label_ids(issue).items() if name not in SPENT_LABELS}
-    text = carry_text(row, LIVE_CHECK in label_ids(issue)) + route.with_repo_line(issue.get("description"), SKELETON_PROJECT)
-    res = sync.graphql(sync.ISSUE_UPDATE, {"id": issue["id"], "input": {
-        "projectId": project[0], "stateId": state, "description": text,
-        "labelIds": sorted(keep | {owner[0]})}}) or {}
+    change = {"stateId": state}
+    if not sent(issue, row):
+        found = sync.graphql(PLACES, {"t": (issue.get("team") or {}).get("id") or "", "p": SKELETON_PROJECT, "l": OWNER})
+        project = [n["id"] for n in found["team"]["projects"]["nodes"]]
+        owner = [n["id"] for n in found["issueLabels"]["nodes"]]
+        if not (project and owner):
+            return False
+        # labelIds is the complete set: what is left out is taken off.
+        keep = {i for name, i in label_ids(issue).items() if name not in SPENT_LABELS}
+        change.update(projectId=project[0], labelIds=sorted(keep | {owner[0]}),
+                      description=carry_text(row, LIVE_CHECK in label_ids(issue))
+                      + route.with_repo_line(issue.get("description"), SKELETON_PROJECT))
+    res = (sync.graphql(sync.ISSUE_UPDATE, {"id": issue["id"], "input": change}) if state else None) or {}
     return bool((res.get("issueUpdate") or {}).get("success"))
 
 
 def read_issue(sync, row: dict, ticket: str) -> dict:
-    return (sync.graphql(READ, {"id": ticket, "key": key_of(row), "cancel": LADDER_CANCEL}) or {}).get("issue") or {}
+    return (sync.graphql(READ, {"id": ticket, "key": key_of(row["commit"]), "cancel": LADDER_CANCEL}) or {}).get("issue") or {}
+
+
+def original_of(issue: dict) -> str:
+    """The ticket a duplicate repeats. It is closed for good, so that one gets worked, and carried."""
+    if (issue.get("state") or {}).get("type") != "duplicate":
+        return ""
+    return next((r["relatedIssue"]["identifier"] for r in issue["relations"]["nodes"] if r["type"] == "duplicate"), "")
 
 
 def replaceable(repo: str, ref: str, path: str, skeleton: str, sync) -> str:
     """The last commit on `path` at ref when nothing in it would be lost, else ""."""
-    commit, parents, subject = skeleton_bytes.git(repo, "log", "-1", "--format=%H%x00%P%x00%s", ref, "--",
-                                                  path).rstrip("\n").split("\0")
-    follow = _sibling("checkout-follow")
-    have = follow.entries(repo, ref, [path]).get(path)
-    if have in skeleton_bytes.shipped(skeleton).get(path, ()):
-        return commit
-    sides = parents.split()
-    if len(sides) == 2:
-        # The follower's own question: does git, merging again, settle this file the same way?
-        same = follow.same_as_git(repo, *sides, {path: have})
-        return commit if same and all(replaceable(repo, s, path, skeleton, sync) for s in sides) else ""
-    ticket = TICKET.search(subject)
-    if not ticket:
-        return ""
-    row = {"commit": commit[:12], "files": [path]}
-    issue = read_issue(sync, row, ticket[0])
-    ok = (issue.get("state") or {}).get("type") == "canceled" and key_of(row) in (issue.get("description") or "") \
-        and judged(issue, row)
-    return commit if ok else ""
+    commits: dict = {}
+    for ticket, commit, when in work_on(repo, ref, path, skeleton):
+        if not ticket:
+            return ""
+        commits.setdefault(ticket, []).append((commit, str(when)))
+    for ticket, work in commits.items():
+        row = row_of(ticket, [c for c, _ in work], [path])
+        issue = read_issue(sync, row, ticket)
+        original = original_of(issue)
+        if original and all(carried(skeleton, path, original, when) for _, when in work):
+            continue
+        if not ((issue.get("state") or {}).get("type") == "canceled" and sent(issue, row) and judged(issue, row)):
+            return ""
+    return skeleton_bytes.git(repo, "log", "-1", "--format=%H", ref, "--", path).strip()
 
 
 def settle(row: dict, sync, route, skeleton: str, apply: bool) -> dict:
@@ -292,27 +342,28 @@ def settle(row: dict, sync, route, skeleton: str, apply: bool) -> dict:
         return read_issue(sync, row, ticket)
 
     issue = read(row["ticket"] or CLASS_TICKET)
-    if (issue.get("state") or {}).get("type") == "duplicate":
-        # Closed for good: the ticket it repeats is the one that gets worked, and carried.
-        for original in [r["relatedIssue"]["identifier"] for r in issue["relations"]["nodes"]
-                         if r["type"] == "duplicate"][:1]:
-            left = [f for f in row["files"] if not carried(skeleton, f, original)]
-            if not left:
-                return dict(row, ticket=original, what="landed", why="under the ticket this one repeats")
-            row, issue = dict(row, ticket=original, files=left), read(original)
+    original = original_of(issue)
+    if original:
+        left = [f for f in row["files"] if not carried(skeleton, f, original, row["since"])]
+        if not left:
+            return dict(row, ticket=original, what="landed", why="under the ticket this one repeats")
+        row, issue = dict(row, ticket=original, files=left), read(original)
     if not issue:
         return dict(row, what="refused", why=f"Linear has no {row['ticket'] or CLASS_TICKET}")
-    if not row["ticket"]:
-        if (issue.get("comments") or {}).get("nodes"):
+    # Closed, the class ticket gives a commit without a ticket nobody. Then it goes the way of any
+    # closed ticket, further down.
+    if not row["ticket"] and (issue.get("state") or {}).get("type") in OPEN:
+        if (issue.get("comments") or {}).get("nodes") or sent(issue, row):
             return dict(row, what="waits", why=f"told on {CLASS_TICKET}")
         done = not apply or sync._comment(issue["id"], "No ticket is named by the commit.\n\n" + carry_text(row))
         return dict(row, what=("told" if apply else "tell") if done else "refused",
                     why=f"no ticket in the commit; {CLASS_TICKET}")
     what, why = decide(issue, row, route.has_worker_tree)
     if what == "reopen" and apply:
-        what = "reopened" if reopen(sync, issue, row, route) else "refused"
+        state = sync.reopen_state_id((issue.get("team") or {}).get("id") or "")
+        what = "reopened" if send(sync, issue, row, route, state) else "refused"
     elif what == "rca" and apply:
-        what = "sent to rca" if to_ladder(sync, issue, row) else "refused"
+        what = "sent to rca" if to_ladder(sync, issue, row, route) else "refused"
     return dict(row, what=what, why=why)
 
 

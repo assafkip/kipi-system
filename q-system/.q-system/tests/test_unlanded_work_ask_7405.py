@@ -142,12 +142,67 @@ def test_a_corrected_carry_counts_as_landed(world, capsys, subject, left):
     ("started", "Some Project", "waits"),
     ("backlog", "kipi-system", "waits"),
     ("backlog", "Some Project", "waits"),       # linear-route.py moves it, or it is the project's own
-    ("canceled", "kipi-system", "reopen"),
+    ("canceled", "kipi-system", "rca"),         # somebody said no: a judgement, never a blind reopen
 ])
 def test_who_has_the_ticket_now_decides(world, capsys, state, project, what):
     commit(world.project, {SHARED: "better\n"}, "x (ASK-9001)")
     world.run(Linear(**{"ASK-9001": ticket(9001, state, project)}))
     assert rows(capsys)["rows"][0]["what"] == what
+
+
+def test_a_canceled_ticket_goes_to_the_ladder_with_the_work_in_it(world, capsys, tmp_path):
+    sha = commit(world.project, {SHARED: "better\n"}, "x (ASK-9001)")
+    linear = Linear(**{"ASK-9001": ticket(9001, "canceled")})
+    world.run(linear, "--apply")
+    assert rows(capsys)["rows"][0]["what"] == "sent to rca"
+    (_, _, change), = linear.writes
+    assert (change["stateId"], change["projectId"]) == ("progress", "kipi-id")       # never Backlog
+    assert f"--show {sha[:12]}" in change["description"]                              # what the ladder judges
+    entry = json.loads((tmp_path / "state" / "linear-worker-attempts.json").read_text())["ASK-9001"]
+    assert entry["capout_why"].startswith("canceled, but its work is merged")
+    linear.tickets["ASK-9001"]["state"] = {"type": "canceled"}
+    world.run(linear)
+    assert rows(capsys)["rows"][0]["what"] == "rca"
+
+
+def _later(monkeypatch, seconds):
+    for who in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+        monkeypatch.setitem(ENV, who, f"{2_000_000_000 + seconds} +0000")
+
+
+def test_every_ticket_behind_a_file_has_its_row_not_only_the_newest(world, capsys, monkeypatch):
+    """PR 1703 round 1: four real tickets stood behind a newer one on 2026-12-24."""
+    _later(monkeypatch, 0)
+    first = commit(world.project, {SHARED: "one\nfirst\n"}, "First (ASK-9001)")
+    second = commit(world.project, {SHARED: "one\nfirst\nsecond\n"}, "Second (ASK-9002)")
+    third = commit(world.project, {SHARED: "one\nfirst\nsecond\nthird\n"}, "First again (ASK-9001)")
+    linear = Linear(**{"ASK-9001": ticket(9001), "ASK-9002": ticket(9002)})
+    world.run(linear)
+    assert {r["ticket"]: r["commits"] for r in rows(capsys)["rows"]} == {
+        "ASK-9001": [first[:12], third[:12]], "ASK-9002": [second[:12]]}
+    world.run(linear, "--apply")
+    text = linear.tickets["ASK-9001"]["description"]
+    assert text.index(f"--show {first[:12]}") < text.index(f"--show {third[:12]}")   # both, oldest first
+    capsys.readouterr()
+    _later(monkeypatch, 10)
+    commit(world.skeleton, {SHARED: "one\nsecond\n"}, "carried (ASK-9002)")
+    world.run(linear)
+    assert [r["ticket"] for r in rows(capsys)["rows"]] == ["ASK-9001"]              # still here
+    commit(world.skeleton, {SHARED: "one\nsecond\nfirst, third\n"}, "carried (ASK-9001)")
+    world.run(linear)
+    assert rows(capsys)["rows"] == []
+    _later(monkeypatch, 20)
+    again = commit(world.project, {SHARED: "one\nfirst\nsecond\nthird\nfourth\n"}, "Once more (ASK-9001)")
+    world.run(linear)
+    assert [r["commits"] for r in rows(capsys)["rows"]] == [[again[:12]]]           # newer than its carry
+
+
+def test_work_before_the_last_shipped_version_is_not_on_the_list(world, capsys):
+    commit(world.project, {SHARED: "old work\n"}, "Old (ASK-9001)")
+    commit(world.project, {SHARED: "one\n"}, "sync")
+    commit(world.project, {SHARED: "new work\n"}, "New (ASK-9002)")
+    world.run(Linear(**{"ASK-9001": ticket(9001), "ASK-9002": ticket(9002)}))
+    assert [r["ticket"] for r in rows(capsys)["rows"]] == ["ASK-9002"]
 
 
 def _sent_and_closed(world, capsys, state):
@@ -281,6 +336,28 @@ def test_a_merge_of_work_nobody_judged_is_not_released(world, capsys):
     assert released(world, capsys, Linear(**{"ASK-9001": ticket(9001)}), SHARED) == (0, [])
 
 
+def test_an_older_commit_nobody_judged_holds_the_file(world, capsys, tmp_path):
+    commit(world.project, {SHARED: "one\nolder\n"}, "Older (ASK-9002)")
+    linear = _canceled_by_the_ladder(world, capsys, tmp_path, f"Not needed: {SHARED}")
+    linear.tickets["ASK-9002"] = ticket(9002)
+    assert released(world, capsys, linear, SHARED) == (0, [])
+
+
+def test_a_carried_file_is_released_though_its_bytes_differ(world, capsys):
+    """Off the report's list and still held would be a hold that nobody has."""
+    sha = commit(world.project, {SHARED: "better\n"}, "x (ASK-9001)")
+    commit(world.skeleton, {SHARED: "better, for every project\n"}, "carried (ASK-9001)")
+    assert released(world, capsys, Linear(), SHARED) == (0, [f"{sha}\t{SHARED}"])
+
+
+def test_a_file_carried_under_the_ticket_it_repeats_is_released(world, capsys):
+    sha = commit(world.project, {SHARED: "better\n"}, "x (ASK-9001)")
+    linear = Linear(**{"ASK-9001": ticket(9001, "duplicate", repeats="ASK-9000")})
+    assert released(world, capsys, linear, SHARED) == (0, [])
+    commit(world.skeleton, {SHARED: "better, for every project\n"}, "carried (ASK-9000)")
+    assert released(world, capsys, linear, SHARED) == (0, [f"{sha}\t{SHARED}"])
+
+
 def test_nothing_is_released_when_linear_gives_no_answer(world, capsys, tmp_path):
     linear = _canceled_by_the_ladder(world, capsys, tmp_path, f"Not needed: {SHARED}")
     linear.graphql = lambda *a: (_ for _ in ()).throw(RuntimeError("no answer"))
@@ -350,6 +427,26 @@ def test_a_commit_without_a_ticket_is_told_once_on_the_class_ticket(world, capsy
     assert rows(capsys)["rows"][0]["what"] == "told"
     world.run(linear, "--apply")
     assert rows(capsys)["rows"][0]["what"] == "waits" and len(linear.writes) == 1
+
+
+def test_a_closed_class_ticket_is_opened_for_a_commit_without_one(world, capsys):
+    """PR 1703 round 1: told once and then closed, the commit waited for nobody."""
+    sha = commit(world.project, {SHARED: "better\n"}, "a hand edit")
+    linear = Linear(**{"ASK-7405": ticket(7405, "started", "kipi-system")})
+    world.run(linear, "--apply")
+    linear.tickets["ASK-7405"]["state"] = {"type": "completed"}
+    capsys.readouterr()
+    world.run(linear, "--apply")
+    assert rows(capsys)["rows"][0]["what"] == "reopened"
+    assert f"names `{sha[:12]}`" in linear.tickets["ASK-7405"]["description"]
+    world.run(linear, "--apply")
+    assert rows(capsys)["rows"][0]["what"] == "waits" and len(linear.writes) == 2
+    commit(world.skeleton, {SHARED: "better, for all\n"}, "Something else (ASK-7405)")
+    world.run(linear)
+    assert len(rows(capsys)["rows"]) == 1               # the class ticket has many commits
+    commit(world.skeleton, {SHARED: "better, for everybody\n"}, f"Carry {sha[:12]} (ASK-7405)")
+    world.run(linear)
+    assert rows(capsys)["rows"] == []
 
 
 def test_a_project_that_cannot_be_read_is_named_and_red(world, capsys):
