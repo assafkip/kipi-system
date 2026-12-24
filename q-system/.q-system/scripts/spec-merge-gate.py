@@ -76,12 +76,18 @@ def has_run_step(text: str) -> bool:
     return False
 
 
+def last_move(rows: list[dict], spec_id: str) -> dict | None:
+    """The newest close or reopen row of this spec. A reopen takes the close before it back, so a
+    `closed` typed over a reopened order must not live on the old row (PR #1595 review, major)."""
+    def at(r: dict) -> tuple:
+        return max(str(r.get("closed_at") or ""), str(r.get("reopened_at") or "")), bool(r.get("reopened_at"))
+    mine = [r for r in rows if isinstance(r, dict) and r.get("issue_id") == spec_id and at(r)[0]]
+    return max(mine, key=at) if mine else None
+
+
 def run_said(rows: list[dict], spec_id: str) -> bool:
-    """Does the newest close row of this spec say that its step ran, or that it waits for the merge?"""
-    mine = [r for r in rows if isinstance(r, dict) and r.get("issue_id") == spec_id and r.get("closed_at")]
-    if not mine:
-        return False
-    last = max(mine, key=lambda r: str(r["closed_at"]))
+    """Does the last move of this spec close it, and say that its step ran or waits for the merge?"""
+    last = last_move(rows, spec_id) or {}
     return last.get("after_the_merge") == "pending" or isinstance(last.get("ran_evidence"), dict)
 
 
@@ -194,9 +200,9 @@ def check(n: str, cwd: str) -> tuple[int, str]:
             for st, path in files:
                 if st == "added" and RECEIPT_RE.match(path):
                     rows += [json.loads(line) for line in raw_at(path, head).splitlines() if line.strip()]
-            if any(isinstance(r, dict) and r.get("issue_id") == sid and r.get("closed_at") for r in rows):
+            if last_move(rows, sid):
                 return not run_said(rows, sid)
-            # No close row here. An edit of a spec the base already holds as closed closes nothing.
+            # No row here. An edit of a spec the base already holds as closed closes nothing.
             try:
                 return spec_status(raw_at(f"{SPEC_DIR}{sid}.md", view.get("baseRefName") or "main")) != "closed"
             except FileNotFoundError:

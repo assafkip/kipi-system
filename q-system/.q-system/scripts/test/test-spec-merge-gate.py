@@ -113,6 +113,13 @@ check("a closed spec the title names and this PR does not touch is not asked",
       g.verdict(pr(branch="feat/y", title="gs-y again"), CODE, {"gs-y"}, closed_x, lambda sid: True), "")
 row = {"issue_id": "gs-x", "closed_at": "2026-12-24T04:00:00Z"}
 later = {**row, "closed_at": "2026-12-24T05:00:00Z"}
+back = {"issue_id": "gs-x", "reopened_at": "2026-12-24T04:30:00Z", "reopened_from": "a" * 40}
+pend = {**row, "after_the_merge": "pending"}
+check("a reopen takes the close before it back, and a newer close stands again",
+      [g.run_said(r, "gs-x") for r in ([pend, back], [back, pend], [pend, {**back, "reopened_at": row["closed_at"]}],
+                                       [back], [pend, back, {**later, "after_the_merge": "pending"}],
+                                       [pend, {**back, "issue_id": "gs-y"}])],
+      [False, False, False, False, True, True])
 check("run_said reads the newest close row of that spec only",
       [g.run_said(r, "gs-x") for r in (
           [], [row], [{**row, "after_the_merge": "pending"}], [{**row, "ran_evidence": {"exit_code": 0}}],
@@ -211,6 +218,8 @@ for label, args, want in (
         ("... with `closed` typed in and no receipt -> exit 2", ("closed", None), 2),
         ("... already closed on the base, only edited here -> exit 0", ("closed", None, "closed"), 0),
         ("... closed again here with a silent receipt -> exit 2", ("closed", CLOSE, "closed"), 2),
+        ("... reopened here and closed by hand -> exit 2",
+         ("closed", {"issue_id": "gs-runtime-checkout", "reopened_at": "2026-12-24T04:00:00Z"}, "closed"), 2),
         ("PR 1550's shape, in-progress with a pending receipt -> exit 2", ("in-progress", PEND), 2)):
     setup_run(*args)
     check(label, cli()[0], want)
