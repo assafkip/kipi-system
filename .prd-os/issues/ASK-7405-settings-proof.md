@@ -37,7 +37,7 @@ Readers: pr-review-agent.sh, light_lane_why, review-risk-lib.sh, carry_lane_why 
 Writers: none, the proof only reads git
 Callers: pr-owner.py, which starts the review of a sync PR, cap-ladder.py's sweep, through --gate-only
 Copies: none
-Deliberate break: Each of these must turn a test red: made_again answers yes without the merge; an old REQUEST CHANGES sends an exact copy to a full review; an open BLOCK gives way to the proof.
+Deliberate break: Each of these must turn a test red: a changed JSON type passes as equal; made_again answers yes without the merge; an old REQUEST CHANGES sends an exact copy to a full review; an open BLOCK gives way to the proof.
 Live check: python3 q-system/.q-system/scripts/skeleton_bytes.py approved
 
 ## Deliverables

@@ -136,7 +136,9 @@ def made_again(repo: str, base: str, head: str, skeleton: str, commit: str) -> b
         spec.loader.exec_module(merge)
         template = json.loads(git(skeleton, "show", f"{commit}:settings-template.json"))
         old, new = (json.loads(git(repo, "show", f"{ref}:{SETTINGS}")) for ref in (base, head))
-        return merge.merge_settings(template, old) == new
+        # As text: in Python True == 1, so a changed type passed as the merge (PR 1717 review).
+        made = merge.merge_settings(template, old)
+        return json.dumps(made, sort_keys=True) == json.dumps(new, sort_keys=True)
     except (RuntimeError, OSError, ValueError, AttributeError, TypeError, KeyError):
         return False        # a file that is new, gone or unreadable is no copy, and gets a review
 

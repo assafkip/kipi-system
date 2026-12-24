@@ -247,7 +247,7 @@ printf '{"verdict":"REQUEST CHANGES","pr":1,"usable":true}\n' \
   > "$W/home-cprior/.config/kipi/pr-reviews/assafkip_cprior__pr-1.verdict.json"
 carry cprior plugins/d/x.py same CARRY="kipi-sync/main false main"
 T="$W/cprior"
-if light_status "$T" >/dev/null && [ ! -f "$T/model-ran" ] && grep -q 'over an earlier REQUEST CHANGES' "$T/run.out"; then
+if light_status "$T" >/dev/null && [ ! -f "$T/model-ran" ] && grep -q 'light lane: sync carry, over an earlier REQUEST CHANGES, 1 file' "$T/run.out"; then
   ok "an exact carry goes light over an old refusal, and says so"
 else
   bad "an old refusal sent an exact carry to a full review: $(grep -E 'light|full review' "$T/run.out" | head -3)"

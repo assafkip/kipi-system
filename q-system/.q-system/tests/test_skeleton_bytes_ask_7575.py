@@ -133,14 +133,14 @@ def test_unlanded_names_what_the_next_sync_would_write_over_or_delete(tmp_path):
                                              "q-system/.q-system/scripts/retired.py"]
 
 
-def hooks(*cmds):
-    return {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": c} for c in cmds]}]}}
+def hooks(*cmds, **more):
+    return {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": c, **more} for c in cmds]}]}}
 
 
 def test_settings_json_is_proven_by_making_the_merge_again(repos):
     """The updater writes it anew for each project: 6 of 12 sync PRs failed on this one file (ASK-7405)."""
     sk, inst, base = repos
-    f, own = ".claude/settings.json", dict(hooks("own.sh"), model="mine")
+    f, own = ".claude/settings.json", dict(hooks("own.sh", **{"async": True}), model="mine")
     commit(sk, {"settings-template.json": json.dumps(hooks("kipi.sh"))})
     base = commit(inst, {f: json.dumps(own)})
     spec = importlib.util.spec_from_file_location("ksm", Path(sb.SKELETON) / "kipi-settings-merge.py")
@@ -157,6 +157,7 @@ def test_settings_json_is_proven_by_making_the_merge_again(repos):
     for other in (dict(made, model="other"), hooks("kipi.sh"), hooks("own.sh", "kipi.sh", "new.sh")):
         ok, why = carry(json.dumps(other))
         assert not ok and "not the updater's merge" in why, why
+    assert "true" in json.dumps(made) and not carry(json.dumps(made).replace("true", "1"))[0]
     assert not carry(None)[0] and not carry("no json")[0]
 
 

@@ -2247,7 +2247,8 @@ light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it 
   # A BLOCK STAYS: equal bytes do not show that a file belongs in this project.
   cw="$(carry_lane_why)"
   case "$cw|$prev" in
-    LIGHT:*"|REQUEST CHANGES") echo "$cw, over an earlier REQUEST CHANGES"; return ;;
+    # In front: the posted status is cut at 140 characters (PR 1717 review).
+    LIGHT:*"|REQUEST CHANGES") echo "LIGHT:sync carry, over an earlier REQUEST CHANGES, ${cw#LIGHT:sync carry, }"; return ;;
     LIGHT:*"|"|LIGHT:*"|APPROVE"|LIGHT:*"|APPROVE WITH NITS") echo "$cw"; return ;;
     "a carry, but "*) echo "$cw"; return ;;
   esac
