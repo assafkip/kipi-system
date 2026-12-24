@@ -1,0 +1,30 @@
+{
+  "_doc": [
+    "Jobs that write their own last run and result to a store, and the name each one uses there (ASK-7109).",
+    "Read by launchd_stamps.py for launchd-health-check.py.",
+    "A job named here is STARTED ONCE by the watchdog when its record says failed or it did not start at its time.",
+    "Leave a job out when a second run is not safe: content-engine and the podcast jobs publish, ask-runner-update moves the tree the others run from, ask-hiring-harvest is paid and paused."
+  ],
+  "stores": {
+    "ask": "~/.local/state/kipi/ask/run-control.json"
+  },
+  "jobs": {
+    "io.askconsulting.ask-base44-board": {"store": "ask", "job": "ask-base44-board"},
+    "io.askconsulting.ask-base44-taps": {"store": "ask", "job": "ask-base44-taps"},
+    "io.askconsulting.ask-checkout-drift": {"store": "ask", "job": "checkout-drift"},
+    "io.askconsulting.ask-crm-morning-refresh": {"store": "ask", "job": "morning-refresh"},
+    "io.askconsulting.ask-influencer-hourly": {"store": "ask", "job": "influencer-hourly"},
+    "io.askconsulting.ask-influencer-prune": {"store": "ask", "job": "influencer-prune"},
+    "io.askconsulting.ask-mine-work": {"store": "ask", "job": "mine-work"},
+    "io.askconsulting.ask-post-watch": {"store": "ask", "job": "post-watch"},
+    "io.askconsulting.ask-problem-bank": {"store": "ask", "job": "problem-bank"},
+    "io.askconsulting.ask-reddit-hourly": {"store": "ask", "job": "reddit-hourly"},
+    "io.askconsulting.ask-sameness": {"store": "ask", "job": "sameness"},
+    "io.askconsulting.ask-social-metrics": {"store": "ask", "job": "social-metrics"},
+    "io.askconsulting.ask-state-writers": {"store": "ask", "job": "state-writers"},
+    "io.askconsulting.ask-substack-chat-hook": {"store": "ask", "job": "substack-chat-hook"},
+    "io.askconsulting.ask-substack-lane": {"store": "ask", "job": "substack-lane"},
+    "io.askconsulting.ask-threat-signals": {"store": "ask", "job": "threat-signals"},
+    "io.askconsulting.ask-trigger-watch": {"store": "ask", "job": "ask-trigger-watch"}
+  }
+}

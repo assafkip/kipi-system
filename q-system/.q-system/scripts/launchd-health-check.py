@@ -389,6 +389,27 @@ def discover_problems():
     return problems
 
 
+def _stamps():
+    """launchd_stamps.py beside this file: what a job says about itself (ASK-7109)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("launchd_stamps", HERE / "launchd_stamps.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def read_stamps(problems, dry_run):
+    """Jobs launchd calls fine and their own record does not: failed, or not started at its time.
+    launchd_stamps.py starts each once and prints its lines here; no ticket, no message. A label
+    already in `problems` or stopped on purpose is not looked at."""
+    try:
+        verdicts = load_verdict_exits()
+        skip = {label for label, _kind, _detail in problems} | load_stopped_labels()
+        _stamps().sweep(skip, dry_run, verdict=lambda label, code: verdict_reason(label, code, verdicts))
+    except Exception as exc:  # noqa: BLE001 - the watchdog outlives one reader, and says so
+        print(f"stamps: UNREAD, the check could not run: {exc.__class__.__name__}: {exc}"[:300])
+
+
 def stale_copy_problems(module=None):
     """A job that is loaded and exits 0 can still be running an old COPY of its
     script (ASK-7790: two janitor merges on 2026-12-21 were not live until an
@@ -1009,6 +1030,7 @@ def close_recovered_tickets(dry_run):
 
 def run(dry_run):
     problems = discover_problems()
+    read_stamps(problems, dry_run)
 
     # BEFORE the early return below, not after. `problems` is empty exactly when
     # every watched job is loaded and healthy -- which is the state a job running

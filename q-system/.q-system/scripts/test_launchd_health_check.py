@@ -352,6 +352,9 @@ def run_capture(problems, fleet_health, dry=False, state=None):
     wd.close_recovered_tickets = lambda dry_run: None
     _intent_calls.clear()
     wd.discover_problems = lambda: (_intent_calls.append("discover"), problems)[1]
+    # Live, it reads the real job records and can start a job. test_launchd_stamps.py owns it.
+    _saved_stamps = wd.read_stamps
+    wd.read_stamps = lambda problems, dry_run: None
     wd.load_state = lambda: dict(state or {})
     wd.write_state = lambda s: writes.append(s)
     wd.send_ping = lambda message: (pings.append(message), True)[1]
@@ -365,6 +368,7 @@ def run_capture(problems, fleet_health, dry=False, state=None):
             wd.run(dry)
     finally:
         wd.close_recovered_tickets = _saved_close
+        wd.read_stamps = _saved_stamps
         (wd.discover_problems, wd.load_state, wd.write_state,
          wd.send_ping, wd._FLEET_HEALTH, wd.run_intent_check,
          wd.publish_heartbeat_pauses) = saved
@@ -1023,6 +1027,8 @@ def _run_with_verdict(delivered, state=None):
     saved = (wd.discover_problems, wd.load_state, wd.write_state,
              wd.send_ping, wd.run_intent_check, wd.file_linear_findings,
              wd.close_recovered_tickets)
+    _saved_stamps = wd.read_stamps
+    wd.read_stamps = lambda problems, dry_run: None  # live, it can start a job
     writes = []
     wd.close_recovered_tickets = lambda dry_run: None
     wd.discover_problems = lambda: [_ONE_DEAD_JOB]
@@ -1041,6 +1047,7 @@ def _run_with_verdict(delivered, state=None):
         (wd.discover_problems, wd.load_state, wd.write_state,
          wd.send_ping, wd.run_intent_check, wd.file_linear_findings,
          wd.close_recovered_tickets) = saved
+        wd.read_stamps = _saved_stamps
     return writes[-1] if writes else {}, err.getvalue()
 
 
