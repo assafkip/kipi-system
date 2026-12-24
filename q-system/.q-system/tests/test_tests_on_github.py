@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -129,6 +130,39 @@ def test_a_commit_on_main_runs_its_tests(repo):
     _git(repo, "checkout", "-q", "main")
     _stage(repo)
     _ran_here(repo)
+
+
+@pytest.mark.parametrize("branch,early_red", [("main", False), ("feature", False), ("main", True)])
+def test_a_run_ended_by_the_clock_is_no_verdict(repo, branch, early_red):
+    """ASK-7444: a hung test holds the lock, a waiter ends it. The commit reads "nothing was checked",
+    not a red suite. On main the whole run has the lock, on the feature branch only this suite.
+    The run stops there: a suite that started after it was killed two minutes later, with no word why.
+    A suite that was red before the clock is still a red."""
+    started, after = repo.parent / "started", repo.parent / "after"
+    _git(repo, "checkout", "-q", branch)
+    _stage(repo, ".verify-suites", "early\nsuite\nlate\n")
+    _stage(repo, "early/test_early.py", f"def test_early():\n    assert {not early_red}\n")
+    _stage(repo, "late/test_late.py", "import pathlib\n\n\ndef test_late():\n"
+           f"    pathlib.Path({str(after)!r}).touch()\n")
+    _stage(repo, ".tests-on-github", "verify other-suite\n")
+    _stage(repo, "suite/test_hang.py", "import pathlib, time\n\n\ndef test_h():\n"
+           f"    pathlib.Path({str(started)!r}).touch()\n    time.sleep(60)\n")
+    hung = subprocess.Popen(["bash", QS + "verify.sh", "--staged"], cwd=repo, env=_env(repo), text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    end = time.monotonic() + 40
+    while not started.exists() and hung.poll() is None and time.monotonic() < end:
+        time.sleep(0.1)
+    assert started.exists(), "the suite never ran"
+    (repo.parent / "next.sh").write_text("true\n")
+    env = {**_env(repo), "KIPI_VERIFY_LOCK_WAIT": "50", "KIPI_VERIFY_HOLD_LIMIT": "0.1"}
+    waited = subprocess.run(["bash", str(repo / QS / "scripts/verify-throttle.sh"), str(repo.parent / "next.sh")], env=env)
+    out = hung.communicate(timeout=60)[0]
+    assert waited.returncode == 0
+    assert not after.exists(), out
+    if early_red:
+        assert hung.returncode == 1 and "COLLISION" not in out and "verify.sh FAILED (1/" in out, out
+    else:
+        assert hung.returncode == 75 and "verify.sh: COLLISION" in out, out
 
 
 def test_a_detached_head_runs_its_tests(repo):
