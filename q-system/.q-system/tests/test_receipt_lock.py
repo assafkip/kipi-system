@@ -88,3 +88,53 @@ def test_a_guard_that_changed_hands_during_the_question_stays(tmp_path, monkeypa
     with pytest.raises(claim.CorruptLock):
         waiter.__enter__()
     assert asked and guard.read_text() == "%d:first" % os.getpid()
+
+
+def load_claim(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIPI_LINEAR_CLAIMS", str(tmp_path / "claims.json"))
+    spec = importlib.util.spec_from_file_location("linear_claim_kernel_lock", SCRIPTS / "linear-claim.py")
+    claim = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = claim
+    spec.loader.exec_module(claim)
+    return claim
+
+
+def test_no_second_waiter_fits_between_the_look_and_the_removal(tmp_path, monkeypatch):
+    """The review's own reproducer: the second waiter comes as the first removes the old guard."""
+    claim = load_claim(tmp_path, monkeypatch)
+    first, second = claim._CriticalSection(timeout=0), claim._CriticalSection(timeout=0)
+    guard = Path(first.guard)
+    guard.write_text("2147483647:0")
+    remove, tried = os.remove, []
+
+    def remove_late(path):
+        if not tried:
+            tried.append(path)
+            with pytest.raises(claim.CorruptLock):
+                second.__enter__()
+        remove(path)
+
+    monkeypatch.setattr(claim.os, "remove", remove_late)
+    with first:
+        assert tried and guard.read_text() == first.token
+    with second:      # free again, once the first is out
+        assert guard.read_text() == second.token
+    assert not list(tmp_path.iterdir())          # nothing stays in the tree
+
+
+def test_a_refused_waiter_and_a_killed_holder_leave_no_lock(tmp_path, monkeypatch):
+    claim = load_claim(tmp_path, monkeypatch)
+    waiter = claim._CriticalSection(timeout=0)
+    guard = Path(waiter.guard)
+    guard.write_text("%d:0" % os.getpid())       # an older copy of the script is inside
+    with pytest.raises(claim.CorruptLock):
+        waiter.__enter__()
+    guard.unlink()
+    code = ("import importlib.util, os, signal, sys; "
+            "s = importlib.util.spec_from_file_location('c', sys.argv[1]); "
+            "c = importlib.util.module_from_spec(s); sys.modules['c'] = c; s.loader.exec_module(c); "
+            "c._CriticalSection().__enter__(); os.kill(os.getpid(), signal.SIGKILL)")
+    assert subprocess.run([sys.executable, "-c", code, str(SCRIPTS / "linear-claim.py")]).returncode == -9
+    assert guard.exists()
+    with claim._CriticalSection(timeout=0) as after:
+        assert guard.read_text() == after.token

@@ -70,6 +70,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+import fcntl
 import glob
 import json
 import os
@@ -393,12 +394,42 @@ class _CriticalSection:
 
     __exit__ removes the guard only when WE still own it. Blind removal let a
     second process enter while the first was still inside.
+
+    The guard is judged and removed under a kernel lock on its folder. Reading the guard and
+    removing it are two steps, and a second waiter fitted between them twice (PR 1642, two
+    reviews). The kernel lock ends with its process, so it has no old holder to judge. It is
+    on the folder because a lock file would stay in every tree as an untracked file. The
+    guard itself stays for the copies of this script in older trees, which know nothing of
+    the kernel lock.
     """
 
     def __init__(self, timeout: float = GUARD_TIMEOUT_SECONDS) -> None:
         self.guard = f"{claims_path()}.guard"
         self.timeout = timeout
         self.token = f"{os.getpid()}:{time.time()}"
+        self.lock_fd: int | None = None
+
+    def _take_kernel_lock(self, deadline: float) -> None:
+        folder = os.path.dirname(self.guard) or "."
+        fd = os.open(folder, os.O_RDONLY)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.lock_fd = fd
+                return
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    os.close(fd)
+                    raise CorruptLock(
+                        f"another live process has held the claim lock on {folder} for more "
+                        f"than {self.timeout}s; refusing rather than barging into the critical section"
+                    ) from None
+                time.sleep(0.05)
+
+    def _free_kernel_lock(self) -> None:
+        if self.lock_fd is not None:
+            os.close(self.lock_fd)
+            self.lock_fd = None
 
     def _read_guard(self) -> str:
         try:
@@ -420,6 +451,14 @@ class _CriticalSection:
     def __enter__(self) -> "_CriticalSection":
         os.makedirs(os.path.dirname(self.guard) or ".", exist_ok=True)
         deadline = time.monotonic() + self.timeout
+        self._take_kernel_lock(deadline)
+        try:
+            return self._take_guard(deadline)
+        except BaseException:
+            self._free_kernel_lock()
+            raise
+
+    def _take_guard(self, deadline: float) -> "_CriticalSection":
         while True:
             try:
                 fd = os.open(self.guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -449,7 +488,10 @@ class _CriticalSection:
                 time.sleep(0.05)
 
     def __exit__(self, *_exc) -> None:
-        self._drop_guard(self.token)  # someone else's guard is not ours to remove
+        try:
+            self._drop_guard(self.token)  # someone else's guard is not ours to remove
+        finally:
+            self._free_kernel_lock()
 
 
 # ---------------------------------------------------------------------------
