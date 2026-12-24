@@ -1,0 +1,32 @@
+name: What three pickers pick (ASK-7719, branch only, never merged)
+on:
+  push:
+    branches: [ask-7719-measure]
+    paths: [".measure/after.py"]
+permissions:
+  contents: read
+jobs:
+  after:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [main, ask-7804-one-check, ask-7719-covers]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: tool
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.ref }}
+          path: repo
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python3 -u tool/.measure/after.py repo 100 "$RUNNER_TEMP/after-${{ matrix.ref }}.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: after-${{ matrix.ref }}
+          path: ${{ runner.temp }}/after-${{ matrix.ref }}.json
