@@ -31,7 +31,7 @@ THE FOUR DECISIONS, MADE (ASK-295's Definition of Ready)
 2. WHERE THE CONSUMER RUNS: inside the existing registry-driven dispatcher
    (kipi-dispatch.sh), as a preferred pick ahead of a fresh issue -- NOT a new
    launchd job. Per-repo jobs die silently (the income-scanner scar: 6 days dark)
-   and the dispatcher already owns every bound this needs: the lane count, the
+   and the dispatcher already owns every cap this needs: MAX_CONCURRENT, the
    daily budget, the liveness assert, the notify sink. A second job would be a
    second copy of all four, drifting.
 
@@ -449,7 +449,7 @@ def last_dispatch(issue, path=None):
 
 
 LANE_TICKET_QUERY = """
-query($id: String!) { issue(id: $id) { identifier state { type } startedAt } }
+query($id: String!) { issue(id: $id) { identifier state { type } startedAt updatedAt } }
 """
 
 
@@ -460,8 +460,8 @@ def lane_live(issue, path=None, now=None):
     back to "its agent" and the dispatcher started a converge on #666 while the
     rules-to-code agent was working it by hand: two writers on one branch. A lane
     is live when (a) it says so, with an unexpired lane-mark.py marker, or (b) the
-    fleet never ran the issue and its ticket is In Progress, started inside the
-    24h window linear-sync gives a lane (STARTED_STALE_HOURS). A non-fleet ticket
+    fleet did not make this start and its ticket is In Progress, started inside the
+    window linear-sync gives an unmarked lane (UNMARKED_START_HOURS). A non-fleet ticket
     that cannot be read is live: fail closed, a skipped tick is recoverable and a
     second writer is not. KIPI_LANE_TICKETS (a JSON file, id -> {state,
     startedAt}, or the string "UNREADABLE") replaces the Linear read in tests.
@@ -474,8 +474,10 @@ def lane_live(issue, path=None, now=None):
     marker = ls.lane_marker(issue, now=now)
     if marker:
         return marker
-    if fleet_ran(path or attempts_path(), issue):
-        return ""
+    # A LEDGER ROW IS NOT THIS START'S EVIDENCE (PR #1489 round 1). An old fleet run answered ""
+    # here while started_hold_reason held the same ticket for the session that started it
+    # since, so the redrive was that session's second writer. The dispatch log below says
+    # who made this start, the one rule both readers share.
     fixture = os.environ.get("KIPI_LANE_TICKETS")
     try:
         if fixture:
@@ -503,9 +505,18 @@ def lane_live(issue, path=None, now=None):
         return ""
     # An ended marker ends the guess (ASK-7444): the lane that started it said it is
     # done. ASK-7444's own PR #1409 was refused here 8h in, its marker ended 05:13Z.
-    if hours < ls.STARTED_STALE_HOURS and not ls.lane_ended(issue, began, now):
+    if ls.lane_ended(issue, began, now):
+        return ""
+    if hours < ls.UNMARKED_START_HOURS:
         return (f"no fleet run on record, started {hours:.1f}h ago, inside the "
-                f"{ls.STARTED_STALE_HOURS}h lane window")
+                f"{ls.UNMARKED_START_HOURS}h lane window")
+    # The window is 6h now, not a day, so an unmarked lane that runs longer is seen the way
+    # started_hold_reason sees it: it touched the ticket. No stamp in a fixture reads quiet.
+    if node.get("updatedAt"):
+        quiet, _ = ls.quiet_hours(node, now or datetime.now(timezone.utc))
+        if quiet < ls.STARTED_ABANDONED_QUIET_HOURS:
+            return (f"no fleet run on record and its ticket was updated {quiet:.1f}h ago, inside the "
+                    f"{ls.STARTED_ABANDONED_QUIET_HOURS}h quiet window")
     return ""
 
 
