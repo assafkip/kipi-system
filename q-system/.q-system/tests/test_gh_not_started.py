@@ -26,10 +26,15 @@ w, a = os.environ["STUB"], sys.argv[1:]
 open(w + "/log", "a").write(" ".join(a) + "\n")
 rows = json.load(open(w + "/gh.json"))
 if a[0] == "run":
+    if not rows.get("rerun") or rows.get("ran anyway"):
+        open(w + "/took-" + a[2], "a").write("x")
     if rows.get("rerun"):
         sys.stderr.write(rows["rerun"] + "\n"); sys.exit(1)
     sys.exit(0)
 path = a[1].split("?")[0] if a[0] == "api" else " ".join(a[:2])
+if path in ("repos/o/r/actions/runs/110", "repos/o/r/actions/runs/120") and path not in rows:
+    took = w + "/took-" + path[-3:]
+    print(json.dumps({"run_attempt": 1 + (os.path.getsize(took) if os.path.exists(took) else 0)})); sys.exit(0)
 if path == "pr checks":
     keys = a[a.index("--json") + 1].split(",")
     if "link" in keys and rows.get("link") == "refused":
@@ -43,15 +48,21 @@ print(json.dumps(rows[path]))
 '''
 
 
-def check(name, job, conclusion):
+def check(name, job, conclusion, run=None):
     return {"__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": conclusion,
             "startedAt": "2026-12-24T10:45:42Z", "completedAt": "2026-12-24T10:45:49Z", "workflowName": name,
-            "detailsUrl": f"https://github.com/o/r/actions/runs/{job}0/job/{job}"}
+            "detailsUrl": f"https://github.com/o/r/actions/runs/{run or job * 10}/job/{job}"}
 
 
-def job(steps, conclusion="failure"):
-    return {"conclusion": conclusion, "steps": [{"name": "s"}] * steps, "head_sha": HEAD, "run_id": 1,
-            "head_branch": "sana/ask-7956", "completed_at": "2026-12-24T10:45:49Z", "runner_name": ""}
+def job(steps, conclusion="failure", attempt=1, at="2026-12-24T10:45:49Z"):
+    return {"conclusion": conclusion, "steps": [{"name": "s"}] * steps, "head_sha": HEAD, "run_attempt": attempt,
+            "head_branch": "sana/ask-7956", "completed_at": at, "runner_name": ""}
+
+
+def started(run, at):
+    """GitHub started a job of this owner at that time, so it starts jobs again."""
+    return {"repos/o/r/actions/runs": {"workflow_runs": [{"id": run, "status": "completed", "created_at": at}]},
+            f"repos/o/r/actions/runs/{run}/jobs": {"jobs": [job(6, "success")]}}
 
 
 @pytest.fixture
@@ -191,14 +202,88 @@ def test_the_tick_waits_then_runs_them_again_once(gh):
     assert len(reruns(home)) == 2
 
 
-def test_a_rerun_github_did_not_take_is_tried_three_times(gh):
-    started = {"workflow_runs": [{"id": 77, "status": "completed", "created_at": "2026-12-24T12:00:00Z"}]}
-    home = gh(rows={"repos/o/r/actions/runs": started, "repos/o/r/actions/runs/77/jobs": {"jobs": [job(6)]},
-                    "repos/o/r/actions/jobs/12": job(6), "rerun": "failed to rerun: HTTP 403"})
+ONE = {"repos/o/r/actions/jobs/12": job(6)}   # only run 110 waits
+# The two forms gh 2.103 has for it: a 403 with GitHub's sentence, and any other answer.
+NO = ["run 110 cannot be rerun; Resource not accessible by personal access token",
+      "failed to rerun: HTTP 502: Server Error (https://api.github.com/repos/o/r/actions/runs/110/rerun)"]
+
+
+def waits(home):
+    return list((home / "state/not-started").glob("*.json"))
+
+
+def older(files, seconds):
+    for f in files:
+        os.utime(f, (f.stat().st_mtime - seconds,) * 2)
+
+
+@pytest.mark.parametrize("no", NO, ids=["403", "502"])
+def test_a_refused_rerun_waits_until_github_takes_it(gh, no):
+    """The second reader on ea5ef1960: after the third refusal the record looked like one that had
+    worked, and nothing tried or said it again."""
+    home = gh(rows={**ONE, **started(77, "2026-12-24T12:00:00Z"), "rerun": no})
     reader("pr", "view", "922", "--json", "statusCheckRollup")
-    said = [tick(home) for _ in range(4)]
-    assert ["try 1 of 3: failed to rerun" in said[0][0], "try 3 of 3" in said[2][0], said[3]] == [True, True, []]
-    assert len(reruns(home)) == 3
+    said = [tick(home) for _ in range(5)]
+    assert len(said[0]) == 1 and no in said[0][0] and said[1:] == [[]] * 4, "GitHub's words, one line a repo and day"
+    assert len(reruns(home)) == 3, "three ticks in a row, then slower"
+    for tries in (4, 5, 6):
+        older(waits(home), 3601)
+        tick(home), tick(home)
+        assert len(reruns(home)) == tries, "then once an hour, without an end"
+    for mark in (home / "state/not-started").glob("refused-*"):
+        mark.unlink()   # the next day
+    older(waits(home), 3601)
+    assert no in tick(home)[0], "said again on the next day"
+    gh(rows={"rerun": None})
+    older(waits(home), 3601)
+    assert "rerun of o/r run 110" in tick(home)[0]
+    sent = len(reruns(home))
+    older(waits(home), 3601)
+    assert tick(home) == [] and len(reruns(home)) == sent and not waits(home)
+
+
+def test_githubs_count_of_attempts_ends_the_wait(gh):
+    """gh said 502 and GitHub ran it all the same: no second rerun, and the wait is over."""
+    home = gh(rows={**ONE, **started(77, "2026-12-24T12:00:00Z"), "rerun": NO[1], "ran anyway": True})
+    reader("pr", "view", "922", "--json", "statusCheckRollup")
+    tick(home), tick(home)
+    assert len(reruns(home)) == 1 and not waits(home)
+
+
+def test_a_rerun_that_was_not_started_either_waits_again(gh):
+    home = gh(rows={**ONE, **started(77, "2026-12-24T12:00:00Z")})
+    reader("pr", "view", "922", "--json", "statusCheckRollup")
+    tick(home)
+    gh(rows={"repos/o/r/actions/jobs/21": job(0, attempt=2, at="2026-12-24T12:30:00Z"),
+             "repos/o/r/check-runs/21/annotations": [{"message": WHY}],
+             "pr view": {"statusCheckRollup": [check("p1-gate", 21, "FAILURE", run=110)]}})
+    reader("pr", "view", "922", "--json", "statusCheckRollup")
+    tick(home)
+    assert len(reruns(home)) == 1 and len(waits(home)) == 1, "that proof is older than the second refusal"
+    gh(rows=started(78, "2026-12-24T14:00:00Z"))
+    tick(home), tick(home)
+    assert len(reruns(home)) == 2 and not waits(home)
+
+
+@pytest.mark.parametrize("path", ["repos/o/r/commits/sana/ask-7956", "repos/o/r/actions/runs/110"], ids=["branch", "run"])
+def test_a_read_without_an_answer_does_not_end_the_wait(gh, path):
+    home = gh(rows={**ONE, **started(77, "2026-12-24T12:00:00Z"), path: {"message": "Bad credentials"}})
+    reader("pr", "view", "922", "--json", "statusCheckRollup")
+    said = tick(home)
+    assert len(said) == 1 and "did not start the jobs of 1 runs" in said[0]
+    assert reruns(home) == [] and len(waits(home)) == 1
+
+
+def test_a_wait_older_than_the_records_starts_again_at_the_next_read(gh):
+    home = gh(rows=ONE)
+    reader("pr", "view", "922", "--json", "statusCheckRollup")
+    older(home.glob("state/*/*"), 49 * 3600)
+    reader("--report")
+    assert not waits(home)
+    reader("pr", "view", "922", "--json", "statusCheckRollup")
+    gh(rows=started(77, "2026-12-24T12:00:00Z"))
+    tick(home)
+    assert reruns(home) == ["run rerun 110 -R o/r"]
 
 
 def test_a_run_whose_branch_moved_on_is_not_run_again(gh):

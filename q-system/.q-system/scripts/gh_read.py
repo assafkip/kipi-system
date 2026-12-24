@@ -187,10 +187,12 @@ def not_started(gh: str, url: str) -> str:
         why = next((n["message"] for n in notes if NOT_STARTED.search(n.get("message") or "")), "")
     if keeps(gh):
         saved.parent.mkdir(parents=True, exist_ok=True)
-        waits = STATE / "not-started" / f"{run}.json"
+        # One record an attempt: a rerun that GitHub does not start either waits again.
+        attempt = row.get("run_attempt") or 1
+        waits = STATE / "not-started" / f"{run}-{attempt}.json"
         if why and not waits.exists():
             waits.parent.mkdir(exist_ok=True)
-            waits.write_text(json.dumps({"repo": repo, "run": run, "head": row.get("head_sha"), "why": why,
+            waits.write_text(json.dumps({"repo": repo, "run": run, "attempt": attempt, "head": row.get("head_sha"), "why": why,
                                          "branch": row.get("head_branch"), "at": row.get("completed_at")}))
         saved.write_text(why)
     return why
@@ -233,16 +235,26 @@ def settle(gh: str, args: list, out: bytes) -> bytes:
     return json.dumps(d).encode() + b"\n" if hit else out
 
 
-def rerun() -> int:
-    """Run again what GitHub did not start, once per run, after it started a newer job of that owner.
+def say_once(repo: str, about: str, line: str) -> None:
+    """One line a repo and day."""
+    mark = STATE / "not-started" / f"{about}-{repo.replace('/', '_')}-{time.strftime('%Y%m%d')}"
+    if not mark.exists():
+        mark.touch()
+        print(line)
 
-    One line a repo and day while checks wait, one line a rerun. A run whose branch moved on is
-    dropped: its checks are not on the PR any more.
+
+def rerun() -> int:
+    """Run again what GitHub did not start, after it started a newer job of that owner.
+
+    A wait ends when GitHub counts a newer attempt of the run, or when the branch moved on and the
+    checks are not on the PR any more. A number of tries does not end it: on ea5ef1960 the third refused
+    rerun left a record that looked like one that had worked, and nothing tried or said it again.
     """
     gh, evidence, waiting, rows = real_gh(), {}, Counter(), []
     for f in sorted((STATE / "not-started").glob("*.json")):
         r = json.loads(f.read_text())
-        if not r.get("rerun"):
+        # Three ticks in a row, then once an hour. Every try writes the record, so its age is the pause.
+        if r.get("tries", 0) < 3 or f.stat().st_mtime < time.time() - 3600:
             rows.append((f, r))
     for repo in sorted({r["repo"] for _, r in rows}):
         since = min(r["at"] for _, r in rows if r["repo"] == repo)
@@ -258,24 +270,26 @@ def rerun() -> int:
         if not evidence.get(repo.split("/")[0], "") > r["at"]:
             waiting[repo] += 1
             continue
-        if (ask(gh, "api", f"repos/{repo}/commits/{branch}") or {}).get("sha") != r["head"]:
+        attempt = (ask(gh, "api", f"repos/{repo}/actions/runs/{r['run']}") or {}).get("run_attempt")
+        head = (ask(gh, "api", f"repos/{repo}/commits/{branch}") or {}).get("sha")
+        if not (attempt and head):   # no answer is not "the branch moved on"
+            waiting[repo] += 1
+            continue
+        if attempt > r["attempt"] or head != r["head"]:
             f.unlink()
             continue
-        # Marked first: a rerun that dies halfway is not sent twice. One that GitHub did not take is
-        # tried again at the next ticks, three times in all.
-        f.write_text(json.dumps({**r, "rerun": int(time.time())}))
+        # Counted before it is sent. Whether it worked is read from GitHub at the next tick, so a tick
+        # that dies here, or an error on a rerun that GitHub did take, changes nothing.
+        f.write_text(json.dumps({**r, "tries": r.get("tries", 0) + 1}))
         rc, _, err = call(gh, ["run", "rerun", r["run"], "-R", repo])
-        tries = r.get("tries", 0) + 1
-        if rc and tries < 3:
-            f.write_text(json.dumps({**r, "tries": tries}))
-        said = "" if rc == 0 else f" failed, try {tries} of 3: " + err.decode("utf-8", "replace").strip()[:200]
-        print(f"github: starts jobs again; rerun of {repo} run {r['run']} on {branch}{said}")
+        if rc:
+            say_once(repo, "refused", f"github: starts jobs again, but did not take the rerun of {repo} run {r['run']} on {branch}: "
+                     f"{err.decode('utf-8', 'replace').strip()[:200]}; tried again three ticks in a row, then every hour")
+        else:
+            print(f"github: starts jobs again; rerun of {repo} run {r['run']} on {branch}")
     for repo, n in waiting.items():
-        mark = STATE / "not-started" / f"said-{repo.replace('/', '_')}-{time.strftime('%Y%m%d')}"
-        if not mark.exists():
-            mark.touch()
-            print(f"github: did not start the jobs of {n} runs in {repo}; their checks read as not run yet, "
-                  "nothing is spent on them, and they run again when GitHub starts jobs there")
+        say_once(repo, "said", f"github: did not start the jobs of {n} runs in {repo}; their checks read as not run yet, "
+                 "nothing is spent on them, and they run again when GitHub starts jobs there")
     return 0
 
 
@@ -316,7 +330,7 @@ def read(args: list) -> int:
 def report() -> int:
     since, calls, no = time.time() - 3600, Counter(), 0
     # The folder a call ran in is part of a saved answer's name, so every worktree adds its own.
-    # A job GitHub still has not started is asked again after that time, and may run again once more.
+    # A job GitHub still has not started is asked again after that time, and its wait starts again.
     for f in [*STATE.glob("calls-*.tsv"), *(f for d in ("etag", "jobs", "not-started") for f in STATE.glob(d + "/*"))]:
         try:
             if f.stat().st_mtime < time.time() - KEEP_HOURS * 3600:
