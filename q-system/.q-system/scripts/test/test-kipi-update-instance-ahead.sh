@@ -305,6 +305,7 @@ if [ "\$1 \$2" = "pr list" ]; then
   exit 0
 fi
 if [ "\$1 \$2" = "pr create" ]; then touch "$work/gh.pr"; echo "https://example.invalid/pr/1"; exit 0; fi
+if [ "\$1 \$2" = "pr edit" ]; then exit 0; fi
 exit 1
 GH
   chmod +x "$work/bin/gh"
@@ -348,6 +349,11 @@ GH
   grep -q -- "pr create --base main --head $branch" "$work/gh.log" || \
     fail "no PR was opened for $branch: $(cat "$work/gh.log" 2>/dev/null || echo 'gh never called')"
   grep -q 'SYNC CARRY PR OPENED' "$work/out" || fail "the summary does not name the opened carry"
+  [ "$(grep -c 'pr list' "$work/gh.log")" = "1" ] || fail "a checkout on its default branch was carried twice"
+  # The PR says what it left out: the three edits build() planted and the founder's plugin
+  # fix. Never a path under an instance-owned subtree.
+  grep -q '^Left out, because this project changed them itself: .claude/rules/demo.md, plugins/demo/content.txt, q-system/.q-system/scripts/calibrated.txt, q-system/.q-system/scripts/gate.py$' "$work/gh.log" || \
+    fail "the PR does not name exactly the files the project changed: $(grep 'Left out' "$work/gh.log")"
   # Re-run with nothing new: same branch tip, no second PR.
   local tip1; tip1="$(G -C "$origin" rev-parse "$branch")"
   PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out2" 2>&1 || true
@@ -364,6 +370,23 @@ GH
   G -C "$origin" merge-base --is-ancestor "$tip1" "$branch" || fail "the carry branch was rewritten, not fast-forwarded"
   [ "$(grep -c 'pr create' "$work/gh.log")" = "1" ] || fail "a re-run opened a second PR: $(cat "$work/gh.log")"
   grep -q 'updated the open PR' "$work/out3" || fail "the re-run did not reuse the open PR: $(grep 'sync carry' "$work/out3")"
+  # A checkout on a case branch: the default branch gets the sync too, as its own PR.
+  local before_case; before_case="$(G -C "$origin" rev-parse "$branch")"
+  G -C "$inst" remote set-head origin main
+  G -C "$inst" checkout -q -b case-1
+  printf 'case notes\n' > "$inst/case.md"
+  G -C "$inst" add case.md && G -C "$inst" commit -qm "case work (ASK-5)"
+  G -C "$inst" push -q -u origin case-1
+  printf 'skeleton v3.5+++++\n' > "$sk/q-system/.q-system/scripts/steady.txt"
+  ( cd "$sk" && G commit -qam skel-v3-5 )
+  PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out35" 2>&1 || true
+  [ "$(G -C "$origin" show "$branch:q-system/.q-system/scripts/steady.txt")" = "skeleton v3.5+++++" ] || \
+    fail "a sync on a case branch did not reach the PR to main: $(grep 'sync carry' "$work/out35")"
+  G -C "$origin" merge-base --is-ancestor "$before_case" "$branch" || fail "the case-branch sync rewrote the PR to main"
+  if G -C "$origin" cat-file -e "$branch:case.md" 2>/dev/null; then fail "case work rode along in the PR to main"; fi
+  [ "$(G -C "$origin" show "kipi-sync/case-1:q-system/.q-system/scripts/steady.txt")" = "skeleton v3.5+++++" ] || \
+    fail "the case branch lost its own sync PR"
+  G -C "$inst" checkout -q main
   # Round 2 minor: a human commit pushed onto the open carry PR is never
   # overwritten by the next run.
   local tip3 human

@@ -106,14 +106,29 @@ unlanded_sync_scan() {
 # names it; the consumer is the next kipi-update.sh run, which retries the PR.
 SYNC_CARRY_HANDOFF=""
 SYNC_CARRY_OPENED=""
+#
+# A checkout on another branch gets TWO: one for that branch and one for the default
+# branch. Two projects work on a case branch, so no sync ever reached their main, and
+# every worktree and GitHub run there kept the old files (ASK-7405, 2026-12-24).
 carry_unlanded_sync() {
+  local cur remote main
+  carry_sync_to "$@" ""
+  cur="$(git -C "$1" symbolic-ref -q --short HEAD)" || return 0
+  remote="$(git -C "$1" config --get "branch.$cur.remote")" || return 0
+  main="$(git -C "$1" symbolic-ref -q --short "refs/remotes/$remote/HEAD")" || return 0
+  main="${main#"$remote"/}"
+  if [ "$(git -C "$1" config --get "branch.$cur.merge")" != "refs/heads/$main" ]; then
+    carry_sync_to "$@" "$main"
+  fi
+}
+carry_sync_to() {
   local path="$1" name="$2" mode="$3" prefix="$4" cur remote merge base up tmp tree branch n
-  local skipped edits sha url tip tip_tree rurl
+  local skipped edits sha url tip tip_tree rurl named body
   local -a parents repo_arg
   cur="$(git -C "$path" symbolic-ref -q --short HEAD)" || return 0
   remote="$(git -C "$path" config --get "branch.$cur.remote")" || return 0
   merge="$(git -C "$path" config --get "branch.$cur.merge")" || return 0
-  base="${merge#refs/heads/}"
+  base="${5:-${merge#refs/heads/}}"
   up="$(git -C "$path" rev-parse -q --verify "refs/remotes/$remote/$base^{commit}")" || return 0
   tmp="$(mktemp -d)"
   git -C "$path" log --no-merges --fixed-strings --grep='[no-issue: fleet updater skeleton sync]' \
@@ -148,7 +163,9 @@ sync = {p for p in paths(sys.argv[1]) if p.startswith(scopes)}
 other = paths(sys.argv[2]) | {p for p in sync if p.startswith(owned)}
 edited = (paths(sys.argv[6]) & sync) - other - {b".claude/settings.json"}
 keep = sync - other - edited
-open(sys.argv[6] + ".txt", "w").write(", ".join(sorted(p.decode("utf-8", "replace") for p in edited)))
+def names(ps): return ", ".join(sorted(p.decode("utf-8", "replace") for p in ps))
+open(sys.argv[6] + ".txt", "w").write(names(edited))
+open(sys.argv[6] + ".named", "w").write(names(edited | {p for p in sync & other if not p.startswith(owned)}))
 open(sys.argv[5], "w").write(str(len(sync & other)))
 f = open(sys.argv[3], "rb").read().split(b"\0")
 out = sys.stdout.buffer
@@ -166,6 +183,7 @@ for meta, p in zip(f[0::2], f[1::2]):
   fi
   skipped="$(cat "$tmp/skipped" 2>/dev/null || echo 0)"
   edits="$(cat "$tmp/edited.txt" 2>/dev/null || true)"
+  named="$(cat "$tmp/edited.named" 2>/dev/null || true)"
   rm -r -- "$tmp"
   if [ "$skipped" != "0" ]; then
     echo "  sync carry: left out $skipped synced path(s) that a non-sync commit also touched or that sit in an instance-owned subtree"
@@ -236,12 +254,17 @@ for meta, p in zip(f[0::2], f[1::2]):
   if [[ "$rurl" =~ github\.com[:/]([^/]+/[^/]+)$ ]]; then
     repo_arg=(--repo "${BASH_REMATCH[1]%.git}")
   fi
+  body="kipi-update.sh carried $n synced file(s) from the running checkout of $name so origin, worktrees and CI run the synced plugin (ASK-6783). Only paths touched by skeleton sync commits, by no other commit, and outside instance-owned subtrees are included.
+
+Left out, because this project changed them itself: ${named:-none}"
   if url="$(cd "$path" && gh pr list ${repo_arg[@]+"${repo_arg[@]}"} --head "$branch" --state open --json url -q '.[0].url' 2>/dev/null)" &&
       [ -n "$url" ]; then
     echo "  sync carry: updated the open PR for $branch: $url"
+    (cd "$path" && gh pr edit "$url" --body "$body" >/dev/null 2>&1) ||
+      echo "  WARN: sync carry: the text of $url was not updated; the next kipi-update.sh run retries"
   elif url="$(cd "$path" && gh pr create ${repo_arg[@]+"${repo_arg[@]}"} --base "$base" --head "$branch" \
       --title "chore: carry skeleton sync to $base [no-issue: fleet updater skeleton sync carry]" \
-      --body "kipi-update.sh carried $n synced file(s) from the running checkout of $name so origin, worktrees and CI run the synced plugin (ASK-6783). Only paths touched by skeleton sync commits, by no other commit, and outside instance-owned subtrees are included." \
+      --body "$body" \
       2>&1)"; then
     echo "  sync carry: opened PR for $n file(s): $(printf '%s\n' "$url" | tail -n 1)"
     SYNC_CARRY_OPENED="$SYNC_CARRY_OPENED $name"
