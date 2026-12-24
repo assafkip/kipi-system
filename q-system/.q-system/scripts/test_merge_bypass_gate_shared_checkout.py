@@ -64,6 +64,7 @@ def _says(shared, command, cwd="shared"):
     ("git checkout far", "shared"),                             # git makes it from upstream/far
     ("git --git-dir ROOT/shared/.git --work-tree ROOT/shared switch topic", "other"),
     ("git --git-dir=ROOT/shared/.git switch topic", "other"),
+    ("git --git-dir=ROOT/shared/.git --work-tree=ROOT/other switch topic", "other"),
     ("git --config-env user.name=USER switch topic", "shared"),
 ])
 def test_a_shared_checkout_is_not_taken_off_main(shared, command, cwd):
@@ -77,6 +78,11 @@ def test_a_shared_checkout_is_not_taken_off_main(shared, command, cwd):
     "cd ROOT/gone; git commit -qm x",
     "cd ROOT/gone\ngit reset HEAD~1",
     "cd ROOT/gone; git stash",
+    "cd ROOT/gone; git add -A",
+    "pushd ROOT/gone; git add -A",
+    "cd -- ROOT/gone; git add -A",
+    "cd ROOT/gone\n\ngit add -A",
+    "cd ROOT/gone || return 1; git commit -qm x",               # not in a function: bash goes on
     "cd ROOT/gone && git fetch; git merge origin/main",
     "cd ROOT/gone || git commit -qm x",
     "cd ROOT/gone && cd ROOT/lane; git commit -qm x",           # the second cd is skipped too
@@ -93,6 +99,8 @@ def test_a_cd_that_fails_lets_no_change_through(shared, command):
     ("cd ROOT/gone && bash -c 'git commit -qm x; git switch topic'", "shared"),
     ("git worktree add -b n ROOT/new main && cd ROOT/new && git switch -c n2", "shared"),
     ("cd ROOT/gone && git log | head -3 && git merge topic", "shared"),
+    ("cd ROOT/gone &&\n  git merge topic", "shared"),
+    ("cd - ; git merge topic", "shared"),
     ("cd ROOT/gone || exit 1; git commit -qm x; git switch topic", "shared"),
     ("cd ROOT/gone; git stash list; git log -1", "shared"),
     ("cd ROOT/gone; cd ROOT/lane; git commit -qm x", "shared"),

@@ -1032,7 +1032,7 @@ def _push_verdict(seg: list[str], cwd: str) -> str | None:
 SHARED_CHECKOUTS = ("~/projects/kipi-system", "~/projects/chief", "~/projects/consulting")
 SWITCH_SAYS = "this git command takes a shared checkout off its main branch"
 LOST_CD_SAYS = "the folder this command enters does not exist, so git would run in a shared checkout"
-CHANGES_A_CHECKOUT = {"commit", "reset", "stash", "merge", "rebase", "cherry-pick", "revert", "restore",
+CHANGES_A_CHECKOUT = {"add", "commit", "reset", "stash", "merge", "rebase", "cherry-pick", "revert", "restore",
                       "checkout", "switch", "clean", "am", "apply", "pull", "rm", "mv"}
 
 
@@ -1058,16 +1058,19 @@ def _switch_verdict(seg: list[str], cwd: str, lost: bool = False) -> str | None:
     if _tool_position(seg, "git") != "plain":
         return None
     where, i = cwd, 1
+    named = []                  # a git dir and a work tree are two folders; either can be shared
     while i < len(seg) and seg[i].startswith("-"):
         opt, eq, value = seg[i].partition("=")
         apart = not eq and opt in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env")
         value = seg[i + 1] if apart and i + 1 < len(seg) else value
         if opt in ("-C", "--git-dir", "--work-tree") and value:   # `git -C ""` stays where it is
-            where = _resolve_dir(value, where)
-            if where is None:
+            place = _resolve_dir(value, where)
+            if place is None:
                 return None     # An unknown folder is not judged.
-            if opt == "--git-dir" and Path(where).name == ".git":
-                where = str(Path(where).parent)
+            if opt == "-C":
+                where = place
+            else:
+                named.append(str(Path(place).parent) if Path(place).name == ".git" else place)
         i += 2 if apart else 1
     if i >= len(seg) or seg[i] not in (CHANGES_A_CHECKOUT if lost else ("switch", "checkout")):
         return None
@@ -1083,8 +1086,11 @@ def _switch_verdict(seg: list[str], cwd: str, lost: bool = False) -> str | None:
             return None
         return r.stdout.strip() if r.returncode == 0 else None
 
-    top = git("rev-parse", "--show-toplevel")
-    if top is None or str(Path(top).resolve()) not in _shared_checkouts():
+    for where in named or [where]:
+        top = git("rev-parse", "--show-toplevel")
+        if top is not None and str(Path(top).resolve()) in _shared_checkouts():
+            break
+    else:
         return None
     if lost:
         return None if verb == "stash" and args[:1] in (["list"], ["show"]) else (
@@ -1130,9 +1136,14 @@ def classify(command: str, cwd: str, _depth: int = 0, _cd: str = "") -> tuple[st
     # command and neither verdict ever saw line 2 (Codex round 5).
     parsed = True
     segments: list[tuple[str, list[str]]] = []
+    ends = ""
     for line in _logical_lines(command):
         toks, ok = _tokenize(line)
         parsed = parsed and ok
+        # A line that ends in && goes on in the next one.
+        if segments and ends in ("&&", "||", "|", "|&") and toks:
+            toks = [ends, *toks]
+        ends = toks[-1] if toks else ends
         segments.extend(_split_segments(toks))
 
     cur_dir = cwd
@@ -1145,7 +1156,7 @@ def classify(command: str, cwd: str, _depth: int = 0, _cd: str = "") -> tuple[st
         seg = _strip_env_prefix(raw_seg)
         if not seg:
             continue
-        if cd and op == "||" and seg[0] in ("exit", "return"):
+        if cd and op == "||" and seg[0] == "exit":
             cd = "left"         # `cd x || exit`: nothing after it runs in the old folder
             continue
         # An env prefix is not cosmetic on a merge: GH_REPO / GH_HOST retarget gh
@@ -1175,12 +1186,13 @@ def classify(command: str, cwd: str, _depth: int = 0, _cd: str = "") -> tuple[st
                 return "deny", reason
             continue
 
-        if Path(seg[0]).name == "cd" and len(seg) > 1:
+        to = [a for a in seg[1:] if a not in ("--", "-P", "-L")]
+        if Path(seg[0]).name in ("cd", "pushd") and to:
             if held:
                 continue        # the cd before it failed, so the shell skips this one
-            resolved = _resolve_dir(seg[1], cur_dir)
+            resolved = _resolve_dir(to[0], cur_dir)
             cur_dir = resolved if resolved else cur_dir
-            cd = "" if resolved else "unknown" if re.search(r"^-|[$`*?]", seg[1]) else "gone"
+            cd = "" if resolved else "unknown" if re.search(r"^[-+]|[$`*?]", to[0]) else "gone"
             held = bool(cd)
             continue
         # `cur_dir`, NOT `cwd` (Codex major, PR #269 round 3). `cd` is tracked
