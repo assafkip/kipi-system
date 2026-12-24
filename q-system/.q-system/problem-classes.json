@@ -1733,6 +1733,34 @@
      "at": "2026-12-24T00:58:44Z"
     }
    ]
-  }
- ]
+  },
+    {
+      "id": "C22",
+      "name": "A scheduled job hangs and nothing ends it",
+      "question": "What did this run wait on with no time limit, and why does that wait have none?",
+      "symptom": [
+        {
+          "log": ".local/state/kipi/run-limits/ended.log",
+          "re": " (ended|kept) \\S+ after \\d+ min \\(limit"
+        }
+      ],
+      "target": 0,
+      "match": {
+        "words": [
+          "(hung|hangs?|hanging) (job|run|launchd|for ever|forever)|run that never ends",
+          "(no|without a?) ?(time ?limit|timeout)|waits? for ?ever",
+          "maximum run time|run limit"
+        ],
+        "files": [
+          "q-system/.q-system/scripts/launchd-health-check.py"
+        ],
+        "tickets": [
+          "ASK-6847"
+        ],
+        "not_tickets": {}
+      },
+      "rca": null,
+      "fixes": []
+    }
+  ]
 }

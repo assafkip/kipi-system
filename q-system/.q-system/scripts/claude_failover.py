@@ -607,32 +607,33 @@ def runner(caller, spawn=None):
 
 
 # -------------------------------------------------------------------- shell ----
-def _pump(src, dst, keep_tail, out):
-    kept = bytearray()
-    for chunk in iter(lambda: src.read1(KEEP), b""):
-        dst.write(chunk)
-        dst.flush()
-        kept += chunk
-        if len(kept) > 2 * KEEP:
-            kept = kept[-KEEP:] if keep_tail else kept[:KEEP]
-    out.append(bytes(kept[-KEEP:] if keep_tail else kept[:KEEP]))
-
-
 def stream(cmd, *, env):
     """Run `cmd`, passing stdout and stderr through as they come; return the stdout head
     and stderr tail for classification. A buffered front end left 0 bytes when the
-    worker's run_bounded killed it (round 1 major 4)."""
-    proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    outs, errs = [], []
-    threads = [threading.Thread(target=_pump, args=(proc.stdout, sys.stdout.buffer, False, outs)),
-               threading.Thread(target=_pump, args=(proc.stderr, sys.stderr.buffer, True, errs))]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    rc = proc.wait()
-    return subprocess.CompletedProcess(cmd, rc, outs[0] if outs else b"", errs[0] if errs else b"")
+    worker's run_bounded killed it (round 1 major 4).
+
+    The run ends when `cmd` ends. It writes to files, not pipes: a pipe reaches its end only
+    when every process that inherited it closes it, so one leftover of the model held this
+    for as long as it lived (ASK-6847). A leftover is not ours to end, and closing the pipe
+    on it would end it at its next line; the file stays open for it."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+        ended = threading.Event()
+        threading.Thread(target=lambda: (proc.wait(), ended.set()), daemon=True).start()
+        sinks = {out.fileno(): sys.stdout.buffer, err.fileno(): sys.stderr.buffer}
+        at = dict.fromkeys(sinks, 0)
+        last = False
+        while not last:
+            last = ended.wait(0.5)  # read once more after the end: its last lines
+            for fd, sink in sinks.items():
+                end = os.fstat(fd).st_size  # a leftover that keeps printing cannot hold this
+                while at[fd] < end and (chunk := os.pread(fd, min(65536, end - at[fd]), at[fd])):
+                    sink.write(chunk)
+                    sink.flush()
+                    at[fd] += len(chunk)
+        tail = max(0, at[err.fileno()] - KEEP)
+        return subprocess.CompletedProcess(cmd, proc.returncode, os.pread(out.fileno(), KEEP, 0),
+                                           os.pread(err.fileno(), KEEP, tail))
 
 
 def main(argv=None):

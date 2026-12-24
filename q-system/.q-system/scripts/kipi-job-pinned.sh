@@ -68,7 +68,9 @@ fi
 
 # A worktree shares the skeleton's object store, so this fetch also updates origin/main
 # for every other worktree. Offline is not fatal: the job runs on the head it has.
-git -C "$TREE" fetch --quiet origin main 2>/dev/null || say "fetch failed; running the head this checkout has"
+# A dead connection gives up after 60s: this runs before every pinned job, the run-limit
+# check included, so a fetch that waits for ever would silence them all (ASK-6847).
+git -C "$TREE" -c http.lowSpeedLimit=1 -c http.lowSpeedTime=60 fetch --quiet origin main 2>/dev/null || say "fetch failed; running the head this checkout has"
 
 before="$(git -C "$TREE" rev-parse --short HEAD 2>/dev/null || echo '?')"
 # THREE CAUSES, NOT ONE SENTENCE (ASK-7133). This used to report every non-advance as

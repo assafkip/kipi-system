@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- com.kipi.run-limits: ends a scheduled run that never ends (ASK-6847).
+
+     launchd starts no new run while the last one is alive, so a hung run is silent. This job
+     compares every running job of ours with its own history and ends one that is past its
+     limit and sitting. The check is launchd-health-check.py in its run-limits mode; that
+     job's own twice-daily run makes the same pass, so a hung run of THIS job is ended too.
+
+     EVERY 5 MINUTES because launchd's log, the only record of how long a run took, keeps
+     about two hours, and because ten minutes of sitting has to be seen by two checks.
+
+     kipi-scope: skeleton-only (one per machine: it reads every installed job at once). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kipi.run-limits</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string><string>-lc</string>
+    <string>python3 __KIPI_REPO__/q-system/.q-system/scripts/launchd-health-check.py --run-limits</string>
+  </array>
+  <key>StartInterval</key><integer>300</integer>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>__HOME__</string>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>StandardOutPath</key><string>__HOME__/.config/kipi/logs/run-limits.out.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/logs/run-limits.err.log</string>
+</dict>
+</plist>

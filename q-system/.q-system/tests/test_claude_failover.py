@@ -300,6 +300,26 @@ def test_shell_door_streams_so_a_killed_run_keeps_its_bytes(rig, monkeypatch, tm
     assert out.read_text() == "agent line 1\n"
 
 
+def test_shell_door_ends_with_the_model_not_with_what_it_left_behind(rig, tmp_path):
+    # ASK-6847: a leftover that kept the model's output open held the front end for as long
+    # as it lived. The run ends with the model, and the leftover is neither ended nor cut off.
+    mark, stub = tmp_path / "leftover.txt", tmp_path / "leaver"
+    stub.write_text("#!/bin/bash\n(sleep 8; echo late; echo late >&2; echo alive > '%s') &\n"
+                    "echo answer; echo note >&2; exit 3\n" % mark)
+    stub.chmod(0o755)
+    # Files here too: this test must not wait on a pipe itself.
+    with open(tmp_path / "o", "wb") as out, open(tmp_path / "e", "wb") as err:
+        rc = subprocess.run(["bash", str(SCRIPTS / "claude-failover.sh"), "--caller", "t", "--",
+                             str(stub), "-p", "x"], stdout=out, stderr=err, timeout=60).returncode
+    assert not mark.exists(), "the front end waited for the leftover"
+    assert (rc, (tmp_path / "o").read_text(), (tmp_path / "e").read_text()) == (3, "answer\n", "note\n")
+    for _ in range(150):
+        if mark.exists():
+            break
+        time.sleep(0.2)
+    assert mark.read_text() == "alive\n"
+
+
 def test_fleet_claude_plan_branch_routes_to_the_door(rig, monkeypatch):
     monkeypatch.setenv("STUB_DEFAULT", "weekly")
     env = {**os.environ, "KIPI_FLEET_API_KEYS": "0", "KIPI_CLAUDE_BIN": rig.stub}
