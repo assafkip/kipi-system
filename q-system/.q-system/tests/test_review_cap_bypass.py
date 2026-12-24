@@ -434,3 +434,43 @@ def test_an_unfetched_capped_head_is_fetched_before_it_is_judged(tmp_path, monke
     # negative control: with the fetch switched off the head stays unknown and the round counts
     monkeypatch.setenv("KIPI_REVIEW_LOCAL_DIFF_NO_FETCH", "1")
     assert rr.count(d, SLUG, "ASK-5", "fresh", fresh, str(other), work_base) == 3  # monkeypatch above
+
+
+def test_the_rounds_of_a_squash_merged_pr_count_for_no_later_pr(tmp_path):
+    # PR #1590 (2026-12-23): stacked on #1568, refused at the cap on #1568's 3 rounds after its squash merge.
+    repo, d = tmp_path / "repo", str(tmp_path / "d")
+    repo.mkdir()
+
+    def commit(msg):
+        (repo / "f").write_text(msg)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", msg)
+        return _git(repo, "rev-parse", "HEAD")
+
+    _git(repo, "init", "-q", "-b", "main")
+    commit("base")
+    _git(repo, "checkout", "-q", "-b", "first")
+    read = commit("the first PR's work")
+    _git(repo, "checkout", "-q", "-b", "stacked")
+    head = commit("the stacked PR's own work")
+    _git(repo, "checkout", "-q", "main")
+    for n in range(3):
+        rr.record(d, SLUG, "10", "ASK-5", "first", f"o_r__pr-10-{n}.md", read)
+    rr.record(d, SLUG, "11", "ASK-5", "stacked", "o_r__pr-11-0.md", head)
+
+    def count(branch):
+        return rr.count(d, SLUG, "ASK-5", branch, head, str(repo), "main")
+
+    assert count("stacked") == 4, "nothing is merged: the stacked PR carries the first PR's commits"
+    commit("Repair what the first PR's work (#10) broke (ASK-5) (#12)")
+    assert count("stacked") == 4, "a merge that only names PR 10 is not PR 10's merge"
+    title = "the first PR's work (ASK-5) (#10)"
+    commit(title)
+    assert count("stacked") == 1, "PR 11's own round is what is left"
+    assert count("first") == 1, "a later PR on the reused branch does not inherit the merged rounds"
+    commit(f'Revert "{title}" (#13)')
+    assert count("stacked") == 4, "a reverted merge is open work again"
+    commit(f'Reapply "{title}" (#14)')
+    assert count("stacked") == 1
+    # no base branch to ask: every round counts, the safe side for a cap
+    assert rr.count(d, SLUG, "ASK-5", "stacked", head, str(repo)) == 4

@@ -30,6 +30,7 @@ with a raw shell outside the hook is outside what a file can stop.
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -95,6 +96,36 @@ def _ancestor(repo: str, old: str, new: str, base: str = "", pr: str = "") -> bo
         return True
 
 
+def _squash_merged(repo: str, base: str, pr: str) -> bool:
+    """True when `pr` was squash-merged into `base` and that merge still stands.
+
+    A squash leaves none of the PR's commits on the base branch, so _ancestor() can not see it.
+    PR #1590 was built on #1568. After #1568 was merged, its 3 rounds counted as #1590's, which
+    nobody had read: refused at the cap, split into 4 tickets and closed (2026-12-23).
+    GitHub ends the squash subject in "(#<pr>)". The newest commit that lands, reverts or
+    reapplies the PR decides: a reverted PR is open work again and its rounds count again.
+    """
+    if not (repo and base and pr):
+        return False
+    import subprocess
+
+    tag = f"(#{pr})"
+    try:
+        log = subprocess.run(["git", "-C", repo, "log", base, "--fixed-strings", f"--grep={tag}", "--format=%s"],
+                             capture_output=True, text=True)
+    except OSError:
+        return False
+    if log.returncode != 0:
+        return False
+    for subject in log.stdout.splitlines():
+        undo = re.match(r'((?:(?:Revert|Reapply) ")+).*' + re.escape(tag) + '"', subject)
+        if undo:
+            return undo.group(1).count("Revert") % 2 == 0
+        if subject.endswith(tag):
+            return True
+    return False
+
+
 def count(d: str, slug: str, issue: str, branch: str, head: str = "", repo: str = "", base: str = "") -> int:
     """Usable rounds spent on this work.
 
@@ -103,8 +134,12 @@ def count(d: str, slug: str, issue: str, branch: str, head: str = "", repo: str 
     #1201 capped) is new work, while a successor that carries the capped commits is the same
     work. Limit: the same diff re-made as fresh commits on a new branch has no shared history
     and reads as new; the reviewer's own diff check is what sees that.
+
+    A MERGED PR's rounds count for no later PR, stacked on it or on its reused branch
+    (_squash_merged). That needs the base branch: without `base` every row counts as before.
     """
     seen = set()
+    merged = {}
     for r in _rows(d):
         if r.get("slug") != slug:
             continue
@@ -112,6 +147,11 @@ def count(d: str, slug: str, issue: str, branch: str, head: str = "", repo: str 
         same_issue = (bool(issue) and r.get("issue") == issue and not same_branch
                       and (not head or _ancestor(repo, r.get("head") or "", head, base, str(r.get("pr") or ""))))
         if same_issue or same_branch:
+            n = str(r.get("pr") or "")
+            if n not in merged:
+                merged[n] = _squash_merged(repo, base, n)
+            if merged[n]:
+                continue
             # One row per review file: a replayed append is not a second round.
             seen.add(r.get("review") or json.dumps(r, sort_keys=True))
     return len(seen)
