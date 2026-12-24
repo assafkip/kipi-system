@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# The review chain: Codex primary, Codex secondary, Kimi on Bedrock, then the Claude
-# seat stamped DEGRADED (RULE-2026-12-19-ROUTE, ASK-7393).
+# The review chain (RULE-2026-12-19-ROUTE, ASK-7393) and its fork (ASK-7844): a change with
+# code goes to Codex primary, Codex secondary, Opus; a text-only change goes to Kimi.
 #
-# Founder, 2026-12-19: "if one is out of credit, you gotta switch to the other
-# account, and then if ... both of them are out of credits, then you switch to Kimi."
+# Founder, 2026-12-22: "If we need a model with tools, it should be Opus, and there should be
+# a fork saying, 'Does this need tools? Go to Opus. Does this not need tools? Go to Kimi or
+# the other one.'"
 #
 # WHAT IS PINNED, through the real pr-review-agent.sh, fleet-run.sh, bedrock_review.py
 # and model_route.py reading the real model-routing.json, with stub codex, aws and
 # claude that each can fail:
 #   A. primary Codex answers        -> reviewed_by codex:primary, no claude call, not degraded
 #   B. primary out of credit        -> secondary reviews, reviewed_by codex:secondary
-#   C. both Codex logins out        -> Kimi reviews through Converse, with the PR diff inlined
-#   D. Kimi unreachable too         -> the Claude seat reviews, record degraded=true
-#   E. no Codex login on the machine -> both skipped (exit 76), Kimi tried and down -> Claude seat, degraded
+#   C. both Codex logins out        -> Opus reviews, not degraded, Bedrock never called
+#   C2. text-only change            -> Kimi reviews through Converse, with the PR diff inlined
+#   C3. mixed or unread file list   -> a seat with tools
+#   D. text-only, Kimi unreachable  -> the Claude seat reviews, record degraded=true
+#   E. no Codex login on the machine -> both skipped (exit 76), Opus reviews
 # No network, no real model, no live state: HOME and KIPI_STATE_DIR are temp dirs.
 set -uo pipefail
 export KIPI_FLEET_API_KEYS=0
@@ -106,7 +109,7 @@ json.dump(d, open(p, "w"))
 PY
 exit 0
 KICK
-echo "docs/FILE.md" > "$WORK/names"
+echo "src/app.py" > "$WORK/names"
 chmod +x "$STUB"/*
 export PATH="$STUB:$PATH" KIPI_AWS_BIN="$STUB/aws" KIPI_RISK_SECOND_SEAT_KICK="$STUB/kick"
 [ "$(command -v git)" = "$REAL_GIT" ] || fail "git was shadowed by a stub"
@@ -148,27 +151,49 @@ $(grep -i 'chain' "$WORK/out.$n")"
 ok "B: primary out of credit -> Codex secondary reviews"
 
 run_case credit credit ok
-[ "$(field reviewed_by)" = "bedrock:us.moonshotai.kimi-k3.1" ] || fail "C: reviewed_by=$(field reviewed_by):
+[ "$(field reviewed_by)" = "claude-opus-5" ] || fail "C: reviewed_by=$(field reviewed_by):
 $(grep -i 'chain\|bedrock' "$WORK/out.$n")"
-grep -q "WORK_LINE_UNIQUE_7393" "$WORK/converse.req" || fail "C: the PR diff was not inlined into the Converse request"
-grep -q "DESCRIPTION_UNIQUE_7393" "$WORK/converse.req" || fail "C: the PR description was not inlined into the Converse request"
-grep -q '"us.moonshotai.kimi-k3.1"' "$WORK/converse.req" || fail "C: Converse asked for another model"
-[ "$(field degraded)" = "False" ] || fail "C: a Kimi review was stamped degraded"
-[ "$(calls claude)" = 0 ] || fail "C: claude was called"
-ok "C: both Codex logins out -> Kimi reviews through Converse with the diff inlined"
+[ "$(calls aws)" = 0 ] || fail "C: a seat with no tools was called on a code change ($(calls aws) Bedrock calls)"
+[ "$(calls claude)" = 1 ] || fail "C: claude calls=$(calls claude)"
+[ "$(field degraded)" = "False" ] || fail "C: Opus on a code change was stamped degraded"
+grep -q "claude:seat (claude-opus-5) takes the review" "$WORK/out.$n" || fail "C: the log does not say who took it"
+ok "C: code change, both Codex logins out, Kimi up -> Opus reviews, not degraded, 0 Bedrock calls"
 
-run_case credit fail fail
+# C2. The text side of the fork: nothing to run, so the seat with no tools gives the verdict.
+echo "docs/FILE.md" > "$WORK/names"
+run_case ok ok ok
+[ "$(field reviewed_by)" = "bedrock:us.moonshotai.kimi-k3.1" ] || fail "C2: reviewed_by=$(field reviewed_by):
+$(grep -i 'chain\|bedrock' "$WORK/out.$n")"
+grep -q "WORK_LINE_UNIQUE_7393" "$WORK/converse.req" || fail "C2: the PR diff was not inlined into the Converse request"
+grep -q "DESCRIPTION_UNIQUE_7393" "$WORK/converse.req" || fail "C2: the PR description was not inlined into the Converse request"
+grep -q '"us.moonshotai.kimi-k3.1"' "$WORK/converse.req" || fail "C2: Converse asked for another model"
+[ "$(field degraded)" = "False" ] || fail "C2: a Kimi review was stamped degraded"
+[ "$(calls claude)$(calls codex)" = 00 ] || fail "C2: claude=$(calls claude) codex=$(calls codex) calls on a text-only change"
+ok "C2: text-only change -> Kimi reviews through Converse with the diff inlined"
+
+# C3. One code file among the text files, and a list that could not be read: both need tools.
+printf 'docs/FILE.md\nautomation/new.conf\n' > "$WORK/names"
+run_case credit credit ok
+[ "$(calls aws)$(calls claude)" = 01 ] || fail "C3: mixed change: aws=$(calls aws) claude=$(calls claude)"
+: > "$WORK/names"
+run_case ok credit ok
+[ "$(field reviewed_by)" = "codex:primary/gpt-5.6-sol" ] || fail "C3: empty file list: reviewed_by=$(field reviewed_by)"
+ok "C3: one code file among text, or no file list -> a seat with tools"
+
+echo "docs/FILE.md" > "$WORK/names"
+run_case ok ok fail
 [ "$(field degraded)" = "True" ] || fail "D: degraded=$(field degraded):
 $(tail -20 "$WORK/out.$n")"
 [ "$(calls claude)" = 1 ] || fail "D: claude calls=$(calls claude)"
 [ "$(calls aws)" -ge 1 ] || fail "D: Kimi was never tried before the Claude seat"
-ok "D: every Codex and Bedrock link down -> the Claude seat reviews, stamped DEGRADED"
+ok "D: text-only change, Kimi down -> the Claude seat reviews, stamped DEGRADED"
 
-run_case ok ok fail nologin
+echo "src/app.py" > "$WORK/names"
+run_case ok ok ok nologin
 [ ! -f "$WORK/codex.calls" ] || fail "E: codex ran with no login on the machine"
-[ "$(calls claude)" = 1 ] || fail "E: claude calls=$(calls claude)"
-[ "$(field degraded)" = "True" ] || fail "E: Kimi WAS tried and failed, so the Claude seat is degraded; got $(field degraded)"
-ok "E: no Codex login -> skipped (exit 76), Kimi tried, Claude seat degraded"
+[ "$(calls aws)$(calls claude)" = 01 ] || fail "E: aws=$(calls aws) claude=$(calls claude)"
+[ "$(field degraded)" = "False" ] || fail "E: Opus on a code change was stamped degraded"
+ok "E: no Codex login -> skipped (exit 76), Opus reviews the code change"
 
 # F. `--engine codex` walks the same chain (PR #1278 round 1, major: it used to fall
 # from an unavailable primary straight to Opus). Its record sits in the codex subdir.
@@ -181,6 +206,23 @@ $(grep -i 'chain\|fallback' "$WORK/out.$n")"
 [ "$(calls claude)" = 0 ] || fail "F: the codex engine fell to claude with the second login available"
 ok "F: --engine codex, primary out of credit -> Codex secondary reviews, no Opus"
 unset REC_AT
+
+# F2. A HIGH change with both Codex logins out still gets its two reads: Opus holds it, and
+# the second seat is the table's other Claude model, not the same one again (which was
+# withdrawn as "same model" and sent every such PR to cap-ladder) and not Kimi.
+echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+run_case credit credit ok
+[ "$(field reviewed_by)" = "claude-opus-5" ] || fail "F2: first read by $(field reviewed_by)"
+: > "$WORK/api.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.f2" 2>&1
+SEAT_REC="$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json"
+[ "$(REC_AT="$SEAT_REC" field reviewed_by)" = "claude-opus-5-5" ] || fail "F2: second read by $(REC_AT="$SEAT_REC" field reviewed_by):
+$(tail -8 "$WORK/out.f2")"
+[ "$(calls aws)" = 0 ] || fail "F2: Bedrock was called on a code change"
+grep "context=kipi/reviewer-approved" "$WORK/api.calls" | tail -1 | grep -q "state=success" || fail "F2: two reads did not release the hold:
+$(grep -i 'risk\|status' "$WORK/out.f2")"
+ok "F2: HIGH change, both Codex out -> claude-opus-5 then claude-opus-5-5, hold released"
 
 # G. Approval by risk (ASK-7787). A change touching a launchd plist gets the reviewer's
 # APPROVE, but kipi/reviewer-approved is posted PENDING with "risk hold" and the second
@@ -211,7 +253,7 @@ $(grep -i 'risk\|status' "$WORK/out.g3")"
 ok "G3: a different seat approves the same head -> kipi/reviewer-approved promoted to success"
 
 echo "docs/FILE.md" > "$WORK/names"
-run_case ok credit fail
+run_case ok credit ok
 [ "$(status_of)" = "state=success" ] || fail "G2: docs change got $(status_of), want success:
 $(grep -i 'risk\|status' "$WORK/out.$n")"
 [ ! -s "$WORK/kick.calls" ] || fail "G2: a docs change kicked a second seat"
@@ -312,13 +354,13 @@ ok "G5d: an unusable seat record leaves the held approval as it was"
 
 # G6. A low-risk approval is never demoted: the second seat's REQUEST CHANGES posts its own
 # slot only. (The demote is the hold's exit, not a new veto on every PR.)
-echo "docs/FILE.md" > "$WORK/names"
+echo "src/app.py" > "$WORK/names"
 run_case ok credit fail
 : > "$WORK/api.calls"
 echo "credit" > "$WORK/mode..codex"; echo "reject" > "$WORK/mode..codex-alt"
 ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
     bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g6" 2>&1
-[ "$(field verdict)" = "APPROVE" ] || fail "G6: a docs approval was demoted to $(field verdict)"
+[ "$(field verdict)" = "APPROVE" ] || fail "G6: a normal-risk approval was demoted to $(field verdict)"
 ! grep -q "context=kipi/reviewer-approved" "$WORK/api.calls" || fail "G6: reviewer-approved was written by the second seat:
 $(cat "$WORK/api.calls")"
 ok "G6: normal-risk approval, second seat REQUEST CHANGES -> gating record and status untouched"

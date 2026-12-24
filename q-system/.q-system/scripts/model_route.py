@@ -10,6 +10,8 @@ DoR-named files, ticket text) and returns the model the table gives that class.
     model_route.py pick --job second-runner
     model_route.py classify --files a.py b.sh [--repo SLUG] [--text "..."]
     model_route.py pick --job worker --seat claude ...   (the Claude class row, never a route)
+    model_route.py review-door --model bedrock:<id> [--files-from F] [--diff-from D]...
+                                                         (exit 0 allowed, 2 refused with the reason)
     model_route.py bedrock                               (prints "<profile> <region>")
     model_route.py codex-home primary|secondary          (prints the expanded login dir)
 
@@ -19,6 +21,8 @@ prints one provider-qualified id (`bedrock:us.amazon.ergo-1.0`), the review job
 prints its chain, one link per line. `--seat claude` asks for the class row and
 is what the degraded reviewer uses. The Python `pick()` stays the Claude seat:
 its callers are the writer jobs (triage, DoR), which the ruling keeps on Claude.
+The review job forks on its files (needs_tools): any code gives `chain`, a
+text-only list gives `text_chain`, no list gives `chain`.
 Why the CLI and not a new verb: every build and review call site already calls
 `pick`, so a caller nobody remembered to migrate lands on the route, and a
 `bedrock:` id handed to `claude --model` fails loudly instead of billing Claude.
@@ -221,6 +225,80 @@ def route_text(row: dict) -> str:
     return "\n".join(row.get("chain") or [])
 
 
+# DOES THIS REVIEW NEED TOOLS (ASK-7844, founder 2026-12-22). Kimi and Ergo answer through
+# Bedrock Converse and cannot run or open anything, and 425 reviews of 2026-12-21/22 went to
+# one of them, code changes included. So the changed paths decide, in code, before any call.
+TEST_INPUT_DIRS = {"test", "tests", "fixtures"}
+
+
+def is_text_path(path: str) -> bool:
+    """Prose by review-tier.py's own suffix list, and not test input. Anything else is code."""
+    p = Path(path)
+    return (p.suffix.lower() in _load_script("review_tier", "review-tier.py").DOC_SUFFIX
+            and not TEST_INPUT_DIRS & set(p.parts[:-1]))
+
+
+def needs_tools(paths) -> bool:
+    """True unless every path is text. No path at all is True: an unread list is not a text list."""
+    paths = [p for p in paths if p]
+    if not paths:
+        return True
+    try:
+        return not all(is_text_path(p) for p in paths)
+    except Exception as exc:  # noqa: BLE001 -- no classifier means the seat that can check
+        _say(f"cannot classify the files ({type(exc).__name__}: {exc}); the review needs tools")
+        return True
+
+
+def seat_has_tools(link: str, table: dict) -> bool:
+    """Only a seat whose row says `tools: true`. A missing row or field is a seat with none."""
+    return (((table.get("routes") or {}).get("seats") or {}).get(link) or {}).get("tools") is True
+
+
+def diff_paths(text: str) -> list:
+    """Both names of every `diff --git` line, so a rename from code to text counts as code.
+
+    A line this cannot split (a quoted name, another prefix) comes back marked unread, which
+    has no text suffix, so the caller reads it as code."""
+    out = []
+    for line in re.findall(r"^diff --git .*$", text, re.M):
+        rest = line[len("diff --git "):].rstrip("\r")
+        half = (len(rest) - 1) // 2
+        two = re.fullmatch(r"a/(\S+) b/(\S+)", rest)
+        if two:
+            out += two.groups()
+        elif rest[:2] == "a/" and rest[half:half + 3] == " b/" and rest[2:half] == rest[half + 3:]:
+            out.append(rest[2:half])      # the same name twice, with spaces in it
+        else:
+            out.append(rest + " (unread)")
+    return out
+
+
+def review_links(row: dict, table: dict, tools: bool) -> list:
+    """The links a review may walk. A seat without tools never appears for a job that needs them,
+    even when a later edit of the table puts one in `chain`."""
+    if tools:
+        return [l for l in row.get("chain") or [] if seat_has_tools(l, table)]
+    return list(row.get("text_chain") or []) or list(row.get("chain") or [])
+
+
+def review_door(model: str, files_from, diffs) -> str:
+    """Why `model` may not take this review, or "" when it may (fleet-run.sh review:bedrock).
+
+    Every list that is there is joined, so an argument that names a text file cannot hide the
+    code in the prompt's own diff."""
+    paths = _diff_files(files_from) if files_from else []
+    for d in diffs or []:
+        if Path(d).is_file():
+            paths += diff_paths(Path(d).read_text(errors="replace"))
+    ask = "use codex:primary, codex:secondary or claude:seat"
+    if not paths:
+        return f"no file list: pass --files-from <file>, or {ask}"
+    if needs_tools(paths) and not seat_has_tools(model, load()):
+        return f"{model} has no tools and this change has code: {ask}"
+    return ""
+
+
 def _issue(ident: str) -> dict:
     """title and description of one issue, read-only, through linear-sync's graphql().
 
@@ -237,8 +315,19 @@ def _issue(ident: str) -> dict:
 def _diff_files(path: str) -> list:
     """Changed paths from a unified diff or a plain one-path-per-line list."""
     text = Path(path).read_text(errors="replace")
-    heads = re.findall(r"^diff --git a/(\S+) b/", text, re.M)
-    return heads or [l.strip() for l in text.splitlines() if l.strip()]
+    return diff_paths(text) or [l.strip() for l in text.splitlines() if l.strip()]
+
+
+def _job_needs_tools(a) -> bool:
+    """The fork for one `pick`: the file list, joined with the names in the diff."""
+    try:
+        files = _diff_files(a.files_from) if a.files_from else []
+        if files and a.diff_from:
+            files += diff_paths(Path(a.diff_from).read_text(errors="replace"))
+    except OSError as exc:
+        _say(f"could not read the changed files ({exc}); the review needs tools")
+        return True
+    return needs_tools(files)
 
 
 def main(argv=None) -> int:
@@ -257,6 +346,12 @@ def main(argv=None) -> int:
     p.add_argument("--seat", choices=["route", "claude"],
                    default=os.environ.get("KIPI_ROUTE_SEAT") or "route",
                    help="claude: the Claude class row (the degraded reviewer), never the route")
+    p.add_argument("--not-model", default="",
+                   help="with --seat claude: the model that already read this head; prints another")
+    d = sub.add_parser("review-door")
+    d.add_argument("--model", required=True)
+    d.add_argument("--files-from")
+    d.add_argument("--diff-from", action="append", default=[])
     sub.add_parser("bedrock")
     f = sub.add_parser("fallback", help="the links a refused build moves to, one per line")
     f.add_argument("--job", required=True)
@@ -270,6 +365,14 @@ def main(argv=None) -> int:
     if a.verb == "classify":
         print(classify(a.repo, a.files, a.text))
         return 0
+    if a.verb == "review-door":
+        try:
+            why = review_door(a.model, a.files_from, a.diff_from)
+        except Exception as exc:  # noqa: BLE001 -- a door that cannot read its input stays shut
+            why = f"cannot read the file list ({type(exc).__name__}: {exc})"
+        if why:
+            print(why)
+        return 2 if why else 0
     if a.verb == "fallback":
         # Founder 2026-12-21 (ASK-7844): Ergo, then Kimi, then Opus, so a build never
         # fails closed on one refusing model. No row prints nothing: the caller holds.
@@ -303,9 +406,12 @@ def main(argv=None) -> int:
         a.seat = "route"
     if a.seat == "route":
         row = route(a.job)
-        if row and route_text(row):
-            _say(f"job={a.job} routed (RULE-2026-12-19-ROUTE) -> {route_text(row).replace(chr(10), ' > ')}")
-            print(route_text(row))
+        links = route_text(row) if row else ""
+        if row and row.get("needs_tools") == "from-diff":
+            links = "\n".join(review_links(row, load(), _job_needs_tools(a)))
+        if links:
+            _say(f"job={a.job} routed (RULE-2026-12-19-ROUTE) -> {links.replace(chr(10), ' > ')}")
+            print(links)
             return 0
     try:
         t = load()
@@ -341,6 +447,10 @@ def main(argv=None) -> int:
         if small:
             _say(f"small diff in class {cls}: {model} -> {small}")
             model = small
+    if a.not_model and a.not_model == model:
+        # The second read of a HIGH change must be another model (ASK-7787). With both Codex
+        # logins out the first read is Opus, and Kimi no longer stands in for the second one.
+        model = (route(a.job) or {}).get("second_claude") or model
     _say(f"job={a.job} class={cls} files={len(files)} -> {model}")
     print(model)
     return 0
