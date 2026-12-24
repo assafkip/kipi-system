@@ -109,7 +109,7 @@ route="$(no_pr_route "$real")"
   || bad "5b. the closed-head reason routes as closed-head" "'$real' -> '${route%%$'\t'*}'"
 # 6. A failed read is the machine's: env_halt is claimed and no attempt is charged.
 awk '/CLOSED_HEAD_FAULT" \]; then/ {on=1} on && /elif SHAPE_KEY/ {exit} on {print}' <<<"$ACCT" > "$WORK/fault-arm"
-grep -q 'claim-flag "$ISSUE" env_halt' "$WORK/fault-arm" && ! grep -q 'bump_attempt' "$WORK/fault-arm" \
+grep -q 'hold_uncharged "$ISSUE"' "$WORK/fault-arm" && ! grep -q 'bump_attempt' "$WORK/fault-arm" \
   && grep -qF 'case "$CLOSED_WHY" in *"already had head"*) ;; *) CLOSED_HEAD_FAULT=1 ;; esac' "$WORKER" \
   && ok "6. a failed closed-head read charges nothing and claims env_halt" \
   || bad "6. the fault arm" "$(cat "$WORK/fault-arm")"

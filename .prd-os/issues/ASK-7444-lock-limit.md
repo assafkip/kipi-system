@@ -1,7 +1,7 @@
 ---
 id: ASK-7444-lock-limit
 title: Dispatcher starts more than one run per repo when linear-lanes.sh capacity allows
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7444
 allowed_files:
@@ -16,7 +16,7 @@ disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-verify-throttle.sh
   - python3 q-system/.q-system/scripts/test_pr_verify.py
-  - python3 -m pytest -q q-system/.q-system/tests/test_tests_on_github.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_tests_on_github.py -k ended_by_the_clock
 required_reviews: []
 work_order: stated
 new_files: []
@@ -47,4 +47,21 @@ Live check: bash q-system/.q-system/scripts/test/test-verify-throttle.sh
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] Dispatcher starts more than one run per repo when linear-lanes.sh capacity allows
+- [x] The waiter ends a run that holds the machine lock past its limit, and the ended run says nothing was checked
+
+## Amendments
+
+### 2026-12-24T13:18:25Z
+Reason: the runner refused five passes of the whole file (431 s a pass): the check runs the cases this issue added, and GitHub ran the whole file green on 0190fcb68
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/verify-throttle.sh', 'q-system/.q-system/verify.sh', 'q-system/.q-system/scripts/test/test-verify-throttle.sh', 'q-system/.q-system/tests/test_tests_on_github.py', 'q-system/.q-system/scripts/pr_verify.py', 'q-system/.q-system/scripts/test_pr_verify.py', 'q-system/output/rca/rca-ask7444-commit-line-three-rounds-2026-12-23.md']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-verify-throttle.sh', 'python3 q-system/.q-system/scripts/test_pr_verify.py', 'python3 -m pytest -q q-system/.q-system/tests/test_tests_on_github.py']
+- disallowed_files: []
+- run_step: bash q-system/.q-system/scripts/test/test-verify-throttle.sh
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/verify-throttle.sh', 'q-system/.q-system/verify.sh', 'q-system/.q-system/scripts/test/test-verify-throttle.sh', 'q-system/.q-system/tests/test_tests_on_github.py', 'q-system/.q-system/scripts/pr_verify.py', 'q-system/.q-system/scripts/test_pr_verify.py', 'q-system/output/rca/rca-ask7444-commit-line-three-rounds-2026-12-23.md']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-verify-throttle.sh', 'python3 q-system/.q-system/scripts/test_pr_verify.py', 'python3 -m pytest -q q-system/.q-system/tests/test_tests_on_github.py -k ended_by_the_clock']
+- disallowed_files: []
+- run_step: bash q-system/.q-system/scripts/test/test-verify-throttle.sh

@@ -32,7 +32,7 @@ export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
 trap 'kill "${SRV_PID:-}" 2>/dev/null; [ -n "${KEEP:-}" ] && echo "kept: $WORK" || rm -rf "$WORK"' EXIT
 
 cat > "$WORK/fixture-server.py" <<'PY'
-import json
+import json, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 def issue(ident):
@@ -48,8 +48,11 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
-        data = ({"teams": {"nodes": [{"id": "t"}]}} if "teams(" in body else
-                {"issue": dict(BOARD[0], comments={"nodes": []})} if "issue(" in body and "comments" in body else
+        if "commentCreate" in body:
+            with open(sys.argv[1], "a") as f: f.write(body.replace("\n", " ") + "\n")
+        data = ({"commentCreate": {"success": True, "comment": {"id": "c"}}} if "commentCreate" in body else
+                {"teams": {"nodes": [{"id": "t"}]}} if "teams(" in body else
+                {"issue": dict(BOARD[0], comments={"nodes": []})} if "issue(" in body else
                 {"issues": {"nodes": BOARD,
                             "pageInfo": {"hasNextPage": False, "endCursor": None}}})
         out = json.dumps({"data": data}).encode()
@@ -61,7 +64,7 @@ srv = HTTPServer(("127.0.0.1", 0), H)
 print(srv.server_port, flush=True)
 srv.serve_forever()
 PY
-python3 "$WORK/fixture-server.py" > "$WORK/port" 2> "$WORK/server.err" &
+python3 "$WORK/fixture-server.py" "$WORK/comments.log" > "$WORK/port" 2> "$WORK/server.err" &
 SRV_PID=$!
 for _ in $(seq 1 100); do PORT="$(cat "$WORK/port" 2>/dev/null)"; [ -n "${PORT:-}" ] && break; sleep 0.1; done
 [ -n "${PORT:-}" ] || { echo "fixture server did not start"; exit 1; }
@@ -69,11 +72,17 @@ for _ in $(seq 1 100); do PORT="$(cat "$WORK/port" 2>/dev/null)"; [ -n "${PORT:-
 STUB="$WORK/stub"; mkdir -p "$STUB"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/gh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/fake-reviewer.sh"
-printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/fake-codex.sh"
+printf '#!/usr/bin/env bash\n[ ! -f "%s" ] || echo "built by codex" > codex-output.txt\nexit 0\n' "$WORK/second-runner" > "$WORK/fake-codex.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/notify.sh"
 cat > "$STUB/claude" <<SH
 #!/usr/bin/env bash
 echo "claude \$*" >> "$WORK/claude.calls"
+if [ "\$1" = "-p" ] && [ -f "$WORK/claude-commits" ]; then
+  echo "built by sana" > sana-output.txt; git add sana-output.txt; git commit -q -m "sana's own half (ASK-811)"
+  printf 'the fixture runner lacks the fixture capability' > .sana-blocked-capability
+elif [ "\$1" = "-p" ] && [ -f "$WORK/claude-down" ]; then
+  echo "You've hit your weekly limit"; exit 1
+fi
 exit 0
 SH
 # opencode: records its argv, and edits the tree the way a build would.
@@ -92,10 +101,13 @@ if [ -n "\$dir" ] && [ -f "$WORK/refuse-mode" ]; then
                       [ "\$(cat "$WORK/refuse-mode")" = "fixable" ] && echo "built by ergo" > "\$dir/ergo-output.txt" ;;
     *) echo "bad build" > "\$dir/ergo-output.txt" ;;
   esac
+elif [ -n "\$dir" ] && [ -f "$WORK/second-runner" ]; then
+  printf 'the fixture runner lacks the fixture capability' > "\$dir/.sana-blocked-capability"
 elif [ -n "\$dir" ]; then
   echo "built by ergo" > "\$dir/ergo-output.txt"
 fi
 echo "done"
+[ ! -f "$WORK/build-fails" ] || exit 1
 exit 0
 SH
 chmod +x "$STUB"/* "$WORK"/*.sh
@@ -239,6 +251,141 @@ if [ ! -s "$WORK/claude.calls" ] && grep -aq "one rework pass with the refusal o
   ok "F4: links down on the rework pass -> held, no Claude build over refused edits"
 else
   bad "F4: no Claude build over refused edits" "claude: $(cut -c1-80 "$WORK/claude.calls" 2>/dev/null); log: $(grep -a 'ASK-811' "$WORK/state-f4/linear-worker.log" | tail -4)"
+fi
+echo "$MODE_WAS" > "$WORK/refuse-mode"
+
+# C. A COMMIT CHECK WITH NO VERDICT (ASK-7444): the lock was held too long, or the check was ended.
+# The worker commits again in the same tree. No rework build, no attempt charged, the edits stay.
+cat > "$WORK/collide-hook" <<SH
+#!/usr/bin/env bash
+echo x >> "$WORK/collide.calls"
+[ "\$(wc -l < "$WORK/collide.calls")" -gt "\$(cat "$WORK/collide-max")" ] && exit 0
+if [ -f "$WORK/collide-quoted" ]; then echo "E   assert (75 == 75 and 'verify.sh: COLLISION' in '')" >&2
+else echo "verify.sh: COLLISION, not a failed check: ended verify.sh --staged" >&2; fi
+[ ! -f "$WORK/collide-failed" ] || echo "verify.sh FAILED (1/5): pytest:q-consult" >&2
+echo "🥊 verify: verify.sh failed on the STAGED snapshot. (2700.00 seconds)" >&2
+[ ! -f "$WORK/collide-red" ] || echo "🥊 gitleaks: a secret in the diff (0.40 seconds)" >&2
+exit 1
+SH
+rm -f "$WORK/refuse-mode" "$WORK/collide.calls"; echo 1 > "$WORK/collide-max"
+SKEL_C1="$(run_worker c1 true "$WORK/collide-hook")"
+CALLS_C1="$(wc -l < "$WORK/opencode.calls" 2>/dev/null | tr -d ' ')"
+case "$CALLS_C1 $(git -C "$SKEL_C1" log --all --format=%s | grep -m1 'build edits')" in
+  "1 "*"Ergo build edits, committed by the worker"*) ok "C1: no verdict once -> the worker commits again, no rework build" ;;
+  *) bad "C1: commit again after a check with no verdict" "builds=$CALLS_C1; log: $(grep -a 'ASK-811' "$WORK/state-c1/linear-worker.log" 2>/dev/null | tail -5)" ;;
+esac
+rm -f "$WORK/collide.calls"; echo 9 > "$WORK/collide-max"
+SKEL_C2="$(run_worker c2 true "$WORK/collide-hook")"
+LOG_C2="$WORK/state-c2/linear-worker.log"
+CALLS_C2="$(wc -l < "$WORK/opencode.calls" 2>/dev/null | tr -d ' ')"
+TRIES_C2="$(wc -l < "$WORK/collide.calls" 2>/dev/null | tr -d ' ')"
+COUNT_C2="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('ASK-811',{}).get('count',0))" "$WORK/state-c2/linear-worker-attempts.json" 2>/dev/null || echo 0)"
+if [ "$CALLS_C2" = "1" ] && [ "$TRIES_C2" = "2" ]; then
+  ok "C2: no verdict twice -> two tries, one build"
+else
+  bad "C2: two tries, one build" "builds=$CALLS_C2 tries=$TRIES_C2; log: $(grep -a 'ASK-811' "$LOG_C2" 2>/dev/null | tail -5)"
+fi
+if [ "$COUNT_C2" = "0" ] && grep -aq "no attempt charged for the commit: its check got no verdict twice" "$LOG_C2"; then
+  ok "C3: no verdict twice -> no attempt charged"
+else
+  bad "C3: no attempt charged" "count=$COUNT_C2; log: $(grep -a 'ASK-811' "$LOG_C2" 2>/dev/null | tail -5)"
+fi
+if grep -aq "start ASK-811" "$LOG_C2" && [ -z "$(git -C "$SKEL_C2" for-each-ref refs/kipi/refused)" ]; then
+  ok "C4: no verdict twice -> the edits stay in the tree for the next dispatch"
+else
+  bad "C4: the edits stay in the tree" "refs: $(git -C "$SKEL_C2" for-each-ref refs/kipi/refused); log: $(grep -a 'ASK-811' "$LOG_C2" 2>/dev/null | tail -5)"
+fi
+rm -f "$WORK/collide.calls"; : > "$WORK/collide-red"
+run_worker c5 true "$WORK/collide-hook" > /dev/null; rm -f "$WORK/collide-red"
+if [ "$(wc -l < "$WORK/opencode.calls" 2>/dev/null | tr -d ' ')" = "2" ] \
+   && grep -aq "commit refused by gitleaks,verify; one rework pass" "$WORK/state-c5/linear-worker.log"; then
+  ok "C5: another check is red beside it -> a refusal, with its rework pass"
+else
+  bad "C5: a red check is never read as no verdict" "log: $(grep -a 'ASK-811' "$WORK/state-c5/linear-worker.log" 2>/dev/null | tail -5)"
+fi
+# C6 and C7: verify itself is red and its output holds the marker's words (PR #1677 review).
+for c in "c6 collide-quoted" "c7 collide-failed"; do
+  n="${c%% *}"; f="$WORK/${c#* }"
+  rm -f "$WORK/collide.calls"; : > "$f"
+  run_worker "$n" true "$WORK/collide-hook" > /dev/null; rm -f "$f"
+  if [ "$(wc -l < "$WORK/opencode.calls" 2>/dev/null | tr -d ' ')" = "2" ]; then
+    ok "$n: verify is red and prints the words (${c#* }) -> a refusal, with its rework pass"
+  else
+    bad "$n: a red verify is never read as no verdict" "log: $(grep -a 'ASK-811' "$WORK/state-$n/linear-worker.log" 2>/dev/null | tail -5)"
+  fi
+done
+# C8: the second runner's commit gets no verdict twice. Its edits wait, the ticket is not parked.
+rm -f "$WORK/collide.calls"; : > "$WORK/second-runner"
+SKEL_C8="$(run_worker c8 true "$WORK/collide-hook")"
+LOG_C8="$WORK/state-c8/linear-worker.log"
+FLAGS_C8="$(python3 -c "import json,sys; r=json.load(open(sys.argv[1])).get('ASK-811',{}); print(r.get('count',0), bool(r.get('env_halt')))" "$WORK/state-c8/linear-worker-attempts.json" 2>/dev/null)"
+if [ "$FLAGS_C8" = "0 True" ] && [ "$(wc -l < "$WORK/collide.calls" | tr -d ' ')" = "2" ] \
+   && ! grep -aqE -e "-- parking$|parked with|labelled blocked" "$LOG_C8" && [ -f "$WORK/state-c8/worktrees/ask-811/codex-output.txt" ]; then
+  ok "C8: the second runner's commit with no verdict -> not parked, not charged, the edits stay"
+else
+  bad "C8: a second runner with no verdict is not a park" "flags=$FLAGS_C8; log: $(grep -a 'ASK-811' "$LOG_C8" 2>/dev/null | tail -8)"
+fi
+# C9: the same ticket twice more, first with the lock still held, then free. The kept edits land and
+# count as the second runner's work, so the ticket is never parked for "no commit".
+again() { ( REPO="$2"; make_skel() { printf '%s' "$REPO"; }; run_worker "$1" "$3" "" > /dev/null ); }  # <name> <skel> <probe>
+again c8 "$SKEL_C8" true; PARKED_C9="$(grep -acE -e "-- parking$|parked with|labelled blocked" "$LOG_C8")"
+echo 0 > "$WORK/collide-max"; again c8 "$SKEL_C8" true
+if [ "$PARKED_C9" = "0" ] && ! grep -aqE -e "-- parking$|parked with|labelled blocked" "$LOG_C8" \
+   && grep -aq "CONTINUED the work Sana was not equipped for" "$LOG_C8" \
+   && [ -n "$(git -C "$SKEL_C8" log --all --format=%h -- codex-output.txt)" ]; then
+  ok "C9: the next dispatches keep the edits, then land them as the second runner's work"
+else
+  bad "C9: kept edits of the second runner land without a park" "parked while held=$PARKED_C9; log: $(grep -a 'ASK-811' "$LOG_C8" 2>/dev/null | tail -8)"
+fi
+# C10: the next dispatch meets an outage of the first runner, and the one after it builds on the Claude
+# seat, which commits only its own file (PR #1677 review).
+rm -f "$WORK/collide.calls"; echo 9 > "$WORK/collide-max"
+SKEL_C10="$(run_worker c10 true "$WORK/collide-hook")"; LOG_C10="$WORK/state-c10/linear-worker.log"
+echo 0 > "$WORK/collide-max"; : > "$WORK/claude-down"; again c10 "$SKEL_C10" false; rm -f "$WORK/claude-down"
+DOWN_C10="$(grep -ac "weekly limit" "$LOG_C10")"
+: > "$WORK/claude-commits"; again c10 "$SKEL_C10" false; rm -f "$WORK/second-runner" "$WORK/claude-commits"
+SAYS_C10="$(git -C "$SKEL_C10" log --all --format=%s -- codex-output.txt)"
+if [ -n "$(git -C "$SKEL_C10" log --all --format=%h -- sana-output.txt)" ] \
+   && [ "$SAYS_C10" = "Codex (second runner) edits, committed by the worker (ASK-811)" ] \
+   && [ "$DOWN_C10" -gt 0 ] && grep -aq "CONTINUED the work Sana was not equipped for" "$LOG_C10"; then
+  ok "C10: the first runner commits only its own file -> the kept edits still get their own commit"
+else
+  bad "C10: kept edits are never counted before a commit holds them" "outage lines=$DOWN_C10; commit of the kept file='$SAYS_C10'; log: $(grep -a 'ASK-811' "$LOG_C10" 2>/dev/null | tail -8)"
+fi
+# C11: what the ticket hears while the lock stays jammed. Two dispatches, one pickup note, and no
+# "completed" for a commit nobody checked (PR #1677 review). Then the lock is free: one "completed".
+notes() { cat "$WORK/comments.log" 2>/dev/null | grep -c -e "$1"; }  # how many comments hold these words
+rm -f "$WORK/collide.calls" "$WORK/comments.log"; echo 9 > "$WORK/collide-max"
+SKEL_C11="$(run_worker c11 true "$WORK/collide-hook")"; again c11 "$SKEL_C11" true
+HELD_C11="$(grep -ac "no attempt charged for the commit" "$WORK/state-c11/linear-worker.log")"
+SAID_C11="$(notes 'Attempt 1 of 3') pickup, $(notes 'Worker run completed') completed"
+echo 0 > "$WORK/collide-max"; again c11 "$SKEL_C11" true
+SAID_C11="$SAID_C11; then $(notes 'Attempt 1 of 3') and $(notes 'Worker run completed')"
+if [ "$HELD_C11" = "2" ] && [ "$SAID_C11" = "1 pickup, 0 completed; then 1 and 1" ]; then
+  ok "C11: two dispatches under a jammed lock -> one pickup note, no completed note until a commit lands"
+else
+  bad "C11: a held ticket hears each note once" "held=$HELD_C11; $SAID_C11"
+fi
+# C12: the builder itself failed, so the run is charged, and its commit got no verdict too. The next
+# pickup note names attempt 2 and must go out.
+rm -f "$WORK/collide.calls" "$WORK/comments.log"; echo 9 > "$WORK/collide-max"; : > "$WORK/build-fails"
+SKEL_C12="$(run_worker c12 true "$WORK/collide-hook")"; rm -f "$WORK/build-fails"
+COUNT_C12="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('ASK-811',{}).get('count',0))" "$WORK/state-c12/linear-worker-attempts.json" 2>/dev/null)"
+again c12 "$SKEL_C12" true
+if [ "$COUNT_C12" = "1" ] && [ "$(notes 'Attempt 1 of 3') $(notes 'Attempt 2 of 3')" = "1 1" ]; then
+  ok "C12: a charged run with no verdict on its commit -> one charge, and the next pickup note goes out"
+else
+  bad "C12: a charge ends the old pickup note" "count=$COUNT_C12; attempt 1: $(notes 'Attempt 1 of 3'), attempt 2: $(notes 'Attempt 2 of 3')"
+fi
+# C13: a hold before the pickup note was ever posted (the disk floor) must not silence the first one.
+rm -f "$WORK/comments.log"; echo 0 > "$WORK/collide-max"
+printf '{"refuse_worktree_below_gb": 99999999}' > "$WORK/reaper.json"
+SKEL_C13="$(run_worker c13 true)"; SAID_C13="$(notes 'Picked up by')"
+printf '{"refuse_worktree_below_gb": 0}' > "$WORK/reaper.json"; again c13 "$SKEL_C13" true
+if grep -aq "no worktree for ASK-811" "$WORK/state-c13/linear-worker.log" && [ "$SAID_C13 $(notes 'Picked up by')" = "0 1" ]; then
+  ok "C13: held before any pickup note -> the first one still goes out"
+else
+  bad "C13: a hold before the pickup keeps the first note" "notes: $SAID_C13 then $(notes 'Picked up by'); log: $(grep -a 'ASK-811' "$WORK/state-c13/linear-worker.log" 2>/dev/null | tail -4)"
 fi
 echo "$MODE_WAS" > "$WORK/refuse-mode"
 
