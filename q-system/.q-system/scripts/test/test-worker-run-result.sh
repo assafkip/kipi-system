@@ -19,15 +19,18 @@ import sys
 open("$ARGS", "a").write(" ".join(sys.argv[1:]) + "\n")
 EOF
 LOG="$WORK/worker.log"; : > "$LOG"
+RUN_RESULTS="$WORK/results.log"; : > "$RUN_RESULTS"
 TS() { printf '2026-12-23T00:00:00Z'; }
 say() { echo "$(TS) $*" >> "$LOG"; }
 SID="0f0e0d0c-0b0a-4909-8807-060504030201"
 
 eval "$(lift record_run_tokens)"
+RESULT_FN="$(lift emit_run_result)"
+[ -z "$RESULT_FN" ] || eval "$RESULT_FN"
 eval "$(lift flush_run_tokens)"
 
 run_flush() { # run_flush <pr> <result>
-  : > "$ARGS"; : > "$LOG"
+  : > "$ARGS"; : > "$LOG"; : > "$RUN_RESULTS"
   RUN_TOKENS_SID="$SID"; RUN_TOKENS_ISSUE="ASK-1"; RUN_TOKENS_REPO="o/r"; RUN_RESULT="$2"
   flush_run_tokens "$1"
 }
@@ -37,6 +40,9 @@ grep -q "run-result ASK-1 session=$SID pr=idle" "$LOG" \
   && ok "an idle run reports pr=idle" || bad "idle was not reported as its own result" "$(cat "$LOG")"
 grep -q -- "--ticket ASK-1 --repo o/r --pr \$" "$ARGS" \
   && ok "an idle run's token row keeps an empty PR" || bad "the token row got a fake PR" "$(cat "$ARGS")"
+grep -q "run-result ASK-1 session=$SID pr=idle" "$RUN_RESULTS" \
+  && ok "the private result file carries the idle row" \
+  || bad "the private result file missed the idle row" "$(cat "$RUN_RESULTS")"
 
 run_flush "" already-done
 grep -q "run-result ASK-1 session=$SID pr=already-done" "$LOG" \
@@ -53,14 +59,26 @@ grep -q "run-result ASK-1 session=$SID pr=none" "$LOG" \
 run_flush 4242 stale-result
 grep -q "run-result ASK-1 session=$SID pr=4242" "$LOG" \
   && ok "a PR wins over any pending result" || bad "the PR number was lost" "$(cat "$LOG")"
+grep -q "run-result ASK-1 session=$SID pr=4242" "$RUN_RESULTS" \
+  && ok "the private result file carries the PR row" \
+  || bad "the private result file missed the PR row" "$(cat "$RUN_RESULTS")"
+cp "$LOG" "$WORK/console-copy"
+cat "$WORK/console-copy" >> "$LOG"
+[ "$(grep -c "run-result ASK-1 session=$SID pr=4242" "$LOG")" -eq 2 ] \
+  && [ "$(grep -c "run-result ASK-1 session=$SID pr=4242" "$RUN_RESULTS")" -eq 1 ] \
+  && ok "a copy in the build console is not a second worker result" \
+  || bad "a console copy became a worker result" "log=$(cat "$LOG") private=$(cat "$RUN_RESULTS")"
 
 IDLE_FN="$(lift emit_idle_result)"
 if [ -n "$IDLE_FN" ]; then
   eval "$IDLE_FN"
-  : > "$LOG"; ONLY_ISSUE=""
+  : > "$LOG"; : > "$RUN_RESULTS"; ONLY_ISSUE=""
   emit_idle_result
   grep -q "run-result none session=none pr=idle" "$LOG" \
     && ok "the no-eligible-ticket path emits pr=idle" || bad "the idle row is wrong" "$(cat "$LOG")"
+  grep -q "run-result none session=none pr=idle" "$RUN_RESULTS" \
+    && ok "the no-eligible-ticket path writes the private result" \
+    || bad "the private idle row is missing" "$(cat "$RUN_RESULTS")"
 else
   bad "emit_idle_result() is missing from the worker"
 fi

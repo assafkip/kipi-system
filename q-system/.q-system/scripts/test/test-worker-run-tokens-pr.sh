@@ -29,12 +29,15 @@ import sys
 open("$ARGS", "a").write(" ".join(sys.argv[1:]) + "\n")
 EOF
 LOG="$WORK/worker.log"; : > "$LOG"
+RUN_RESULTS="$WORK/results.log"; : > "$RUN_RESULTS"
 KIPI_RUN_TOKENS_FILE="$WORK/run-tokens.jsonl"
 TS() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 say() { echo "$(TS) $*" >> "$LOG"; }
 SID="0f0e0d0c-0b0a-4909-8807-060504030201"
 
 eval "$(lift record_run_tokens)"
+RESULT_FN="$(lift emit_run_result)"
+[ -z "$RESULT_FN" ] || eval "$RESULT_FN"
 FLUSH="$(lift flush_run_tokens)"
 if [ -n "$FLUSH" ]; then eval "$FLUSH"; else bad "flush_run_tokens() is missing from the worker"; fi
 

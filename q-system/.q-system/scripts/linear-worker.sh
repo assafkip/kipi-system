@@ -229,6 +229,11 @@ ATTEMPTS="$STATE_DIR/linear-worker-attempts.json"
 # my round-4 lock covered only one of the six.
 LEDGER="$SCRIPT_DIR/attempts-ledger.py"
 LOG="$STATE_DIR/linear-worker.log"
+# The worker's own run-result rows (ASK-7920 review). linear-worker.log is tee'd
+# console output, so a build can print text that looks like a worker result.
+# stall-check reads this file, and a hand run with another KIPI_STATE_DIR writes
+# another file, so its console never enters the live 4-hour window.
+RUN_RESULTS="$STATE_DIR/linear-worker-results.log"
 REVIEWS_DIR="$STATE_DIR/pr-reviews"
 # Verdict semantics shared with pr-review-agent.sh -- one extractor, one gate.
 . "$SCRIPT_DIR/pr-verdict-lib.sh"
@@ -564,10 +569,20 @@ record_run_tokens() {
   return 0
 }
 
+# emit_run_result <issue> <session> <result>: one worker result row on the
+# console (for the human log) and in the private file stall-check reads
+# (ASK-7920 review). The console copy is for people; it is not the count.
+emit_run_result() {
+  local issue="$1" sid="$2" result="$3"
+  say "run-result $issue session=$sid pr=$result"
+  printf '%s run-result %s session=%s pr=%s\n' "$(TS)" "$issue" "$sid" "$result" \
+    >>"$RUN_RESULTS"
+}
+
 # The no-eligible-ticket result (ASK-7920). A dispatch that finds nothing to
 # work is a legitimate idle run, not a picked ticket that failed to ship.
 emit_idle_result() {
-  say "run-result ${ONLY_ISSUE:-none} session=none pr=idle"
+  emit_run_result "${ONLY_ISSUE:-none}" none idle
 }
 
 # flush_run_tokens <pr>: write the pending run's token row with the PR it ended
@@ -583,7 +598,7 @@ flush_run_tokens() {
   [ -n "${RUN_TOKENS_ISSUE:-}" ] || return 0
   local pr="${1:-}" shown
   if [ -n "$pr" ]; then shown="$pr"; else shown="${RUN_RESULT:-none}"; fi
-  say "run-result $RUN_TOKENS_ISSUE session=${RUN_TOKENS_SID:-none} pr=$shown"
+  emit_run_result "$RUN_TOKENS_ISSUE" "${RUN_TOKENS_SID:-none}" "$shown"
   record_run_tokens "${RUN_TOKENS_SID:-}" "$RUN_TOKENS_ISSUE" "${RUN_TOKENS_REPO:-}" "$pr"
   RUN_TOKENS_SID=""; RUN_TOKENS_ISSUE=""; RUN_TOKENS_REPO=""; RUN_RESULT=""
   return 0

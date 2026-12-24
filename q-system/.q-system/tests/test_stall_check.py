@@ -55,8 +55,10 @@ def _env(tmp_path, **extra):
                # The lanes dir too (PR #1103 review r1, minor 2): stall-check reads
                # markers now, and the founder's live lanes turned a green run red.
                KIPI_LANES_DIR=str(tmp_path / "lanes"),
-               # The worker log too (ASK-7556): never the founder's live log.
-               KIPI_STALL_CHECK_WORKER_LOG=str(tmp_path / "worker.log"))
+               # The worker log too (ASK-7556): never the founder's live log. The
+               # private result file follows the same seam (ASK-7920 review).
+               KIPI_STALL_CHECK_WORKER_LOG=str(tmp_path / "worker.log"),
+               KIPI_STALL_CHECK_WORKER_RESULTS=str(tmp_path / "worker-results.log"))
     env.pop("PYTEST_CURRENT_TEST", None)
     env.update(extra)
     return env
@@ -164,10 +166,18 @@ def _worker_log(runs, refusals=()):
     return "\n".join(lines) + "\n"
 
 
-def _fixture_with_log(tmp_path, log_text):
+def _fixture_with_log(tmp_path, log_text, console_text=""):
+    """The run-result rows go to the worker's private file; the console keeps
+    the refusal lines. A real worker tees its result to the console too, but
+    stall-check must read only the private file (ASK-7920 review)."""
     fx = tmp_path / "fx"
     shutil.copytree(FIX, fx)
-    (fx / "linear-worker.log").write_text(log_text)
+    rows = [l for l in log_text.splitlines() if " run-result " in l]
+    console = [l for l in log_text.splitlines() if " run-result " not in l]
+    (fx / "linear-worker-results.log").write_text(
+        "".join(l + "\n" for l in rows))
+    (fx / "linear-worker.log").write_text(
+        "".join(l + "\n" for l in console) + console_text)
     return fx
 
 
@@ -233,14 +243,15 @@ def test_idle_and_verified_noops_are_not_consumer_failures(tmp_path):
         "2026-12-11T16:04:00Z run-result ASK-7003 session=none pr=123\n"
         "2026-12-11T16:05:00Z run-result ASK-7004 session=none pr=refused-scope\n"
         "2026-12-11T16:06:00Z run-result ASK-7005 session=none pr=env-halt\n")
-    out = sc.read_worker_outcomes(log, sc._ts("2026-12-11T16:30:00Z"))
-    assert out["runs"] == 7, out
-    assert out["idle"] == 1, out
-    assert out["pr_none"] == 1, out
+    out = sc.read_worker_outcomes(log, sc._ts("2026-12-11T16:30:00Z"), log)
+    # idle is a run of the worker but not a picked ticket: it counts toward the
+    # activity floor, not the failure numerator. The key is absent at zero, so
+    # the capability-declared exact-shape reader is unchanged.
+    assert out == {"runs": 7, "pr_none": 1, "idle": 1, "refusals": 0, "checks": {}}, out
     assert sc.consumer_failure(out) is None
 
 
-def test_idle_rows_do_not_reach_the_failure_ratio(tmp_path):
+def test_idle_rows_do_not_enter_the_failure_ratio(tmp_path):
     sc = _load("stall_check_idle_ratio", CHECK)
     log = tmp_path / "worker.log"
     log.write_text(
@@ -248,9 +259,14 @@ def test_idle_rows_do_not_reach_the_failure_ratio(tmp_path):
                 for n in range(8))
         + "".join(f"2026-12-11T16:{n + 8:02d}:00Z run-result ASK-{n} session=none pr=none\n"
                  for n in range(2)))
-    out = sc.read_worker_outcomes(log, sc._ts("2026-12-11T16:30:00Z"))
+    out = sc.read_worker_outcomes(log, sc._ts("2026-12-11T16:30:00Z"), log)
     assert out["runs"] == 10 and out["idle"] == 8 and out["pr_none"] == 2, out
-    assert sc.consumer_failure(out) is None
+    failure = sc.consumer_failure(out)
+    assert failure["reason"] == "pr=none" and failure["reason_count"] == 2, failure
+    # One mutant for the denominator decision: putting idle back into the
+    # failed share hides a worker that failed both tickets it picked.
+    mut = _mutant('ticket_runs = runs - outcome.get("idle", 0)', "ticket_runs = runs")
+    assert mut["consumer_failure"](out) is None, "the idle-denominator mutant survived"
 
 
 def test_idle_classification_mutant_is_killed(tmp_path):
@@ -261,11 +277,66 @@ def test_idle_classification_mutant_is_killed(tmp_path):
         "2026-12-11T16:01:00Z run-result ASK-7000 session=none pr=already-done\n"
         "2026-12-11T16:02:00Z run-result ASK-7001 session=none pr=commit-refused\n")
     now = sc._ts("2026-12-11T16:30:00Z")
-    assert sc.read_worker_outcomes(log, now)["pr_none"] == 1
-    mut = _mutant("result not in NON_FAILURE_RESULTS",
-                  'result not in (NON_FAILURE_RESULTS - {"idle"})')
-    assert mut["read_worker_outcomes"](log, now)["pr_none"] == 2, \
-        "the idle-is-not-a-failure mutant survived"
+    assert sc.read_worker_outcomes(log, now, log)["idle"] == 1
+    mut = _mutant('if result == "idle":', "if False:")
+    assert mut["read_worker_outcomes"](log, now, log).get("idle", 0) == 0, \
+        "the idle-is-not-counted mutant survived"
+
+
+def test_run_results_come_from_the_private_file_not_the_console(tmp_path):
+    sc = _load("stall_check_result_source", CHECK)
+    console = tmp_path / "linear-worker.log"
+    private = tmp_path / "linear-worker-results.log"
+    row = "2026-12-11T16:00:00Z run-result ASK-7000 session=none pr=none\n"
+    # The worker tees its row to the console and appends it to the private
+    # file; a build in the same run prints the same text again. Only the
+    # private row is the worker's.
+    console.write_text(
+        row + row
+        + "🥊 verify: refusing the commit\n"
+        + "2026-12-11T16:01:00Z WARN: ASK-7000: the commit was refused; "
+        + "edits left in /tmp/ASK-7000\n")
+    private.write_text(row)
+    now = sc._ts("2026-12-11T16:30:00Z")
+    assert sc.read_worker_outcomes(console, now, private) == {
+        "runs": 1, "pr_none": 1, "refusals": 1, "checks": {"verify": 1}}, \
+        "console rows counted"
+
+
+def test_fixture_console_rows_are_not_worker_results(tmp_path):
+    fx = _fixture_with_log(tmp_path, "")
+    (fx / "linear-worker.log").write_text(
+        "".join(f"2026-12-11T16:{n:02d}:00Z run-result ASK-{n} session=none pr=none\n"
+                for n in range(10)))
+    proc = _check(tmp_path, fixture=fx)
+    assert "CONSUMER-FAILING" not in proc.stdout, proc.stdout + proc.stderr
+
+
+def test_private_result_source_mutant_is_killed(tmp_path):
+    sc = _load("stall_check_result_source_mutant", CHECK)
+    console = tmp_path / "linear-worker.log"
+    private = tmp_path / "linear-worker-results.log"
+    row = "2026-12-11T16:00:00Z run-result ASK-7000 session=none pr=none\n"
+    console.write_text(row)
+    private.write_text("")
+    now = sc._ts("2026-12-11T16:30:00Z")
+    assert sc.read_worker_outcomes(console, now, private)["runs"] == 0
+    mut = _mutant(
+        "(results_path, True, False), (path, False, True)",
+        "(path, True, False), (path, False, True)")
+    assert mut["read_worker_outcomes"](console, now, private)["runs"] == 1, \
+        "the console-source mutant survived"
+
+
+def test_worker_results_path_mutant_is_killed(tmp_path):
+    sc = _load("stall_check_results_path_mutant", CHECK)
+    fx = tmp_path / "fx"
+    fx.mkdir()
+    assert sc.worker_results_for(fx).name == "linear-worker-results.log"
+    mut = _mutant("return fixture / CONSUMER_RESULTS_NAME",
+                  "return fixture / CONSUMER_LOG_NAME")
+    assert mut["worker_results_for"](fx).name == "linear-worker.log", \
+        "the console-path mutant survived"
 
 
 def test_an_unknown_result_fails_closed_and_its_mutant_is_killed(tmp_path):
@@ -274,10 +345,10 @@ def test_an_unknown_result_fails_closed_and_its_mutant_is_killed(tmp_path):
     log.write_text(
         "2026-12-11T16:00:00Z run-result ASK-7000 session=none pr=some-future-result\n")
     now = sc._ts("2026-12-11T16:30:00Z")
-    assert sc.read_worker_outcomes(log, now)["pr_none"] == 1
+    assert sc.read_worker_outcomes(log, now, log)["pr_none"] == 1
     mut = _mutant("if not result.isdigit() and result not in NON_FAILURE_RESULTS:",
                   "if False:")
-    assert mut["read_worker_outcomes"](log, now)["pr_none"] == 0, \
+    assert mut["read_worker_outcomes"](log, now, log)["pr_none"] == 0, \
         "the unknown-result fail-closed mutant survived"
 
 
@@ -289,7 +360,8 @@ def test_consumer_ratio_boundaries_and_mutants():
     assert sc.consumer_failure({"runs": 9, "pr_none": 9, "refusals": 0,
                                 "checks": {}}) is None
     # One mutant per decision point: exactly half, and the 10-run floor.
-    over = _mutant('outcome["pr_none"] * 2 > runs', 'outcome["pr_none"] * 2 >= runs')
+    over = _mutant('outcome["pr_none"] * 2 > ticket_runs',
+                   'outcome["pr_none"] * 2 >= ticket_runs')
     assert over["consumer_failure"](half) is not None, "the 5-of-10 mutant survived"
     floor = _mutant("CONSUMER_MIN_RUNS = 10", "CONSUMER_MIN_RUNS = 9")
     assert floor["consumer_failure"]({"runs": 9, "pr_none": 9, "refusals": 0,
@@ -325,7 +397,7 @@ def test_recovered_refusal_is_not_an_edits_left_in_line(tmp_path):
         "uncommitted edits await closeout in /tmp/ASK-811\n"
         "2026-12-11T16:00:02Z ASK-811: commit refused by verify; "
         "uncommitted edits stashed, tree is clean\n")
-    out = sc.read_worker_outcomes(log, now)
+    out = sc.read_worker_outcomes(log, now, log)
     assert out["refusals"] == 0 and out["checks"] == {}, out
     assert sc.consumer_failure(out) is None
 
@@ -333,7 +405,7 @@ def test_recovered_refusal_is_not_an_edits_left_in_line(tmp_path):
         "🥊 verify: verify.sh failed on the STAGED snapshot\n"
         "2026-12-11T16:00:01Z WARN: ASK-811: could not stash uncommitted edits "
         "after commit refused by verify; edits left in /tmp/ASK-811\n")
-    out = sc.read_worker_outcomes(log, now)
+    out = sc.read_worker_outcomes(log, now, log)
     assert out["refusals"] == 1 and out["checks"] == {"verify": 1}, out
     assert sc.consumer_failure(out)["reason"] == "verify"
 
