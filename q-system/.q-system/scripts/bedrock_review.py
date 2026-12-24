@@ -330,6 +330,8 @@ def review_with_tools(model: str, prompt: str, box: Box, seconds: int = REVIEW_S
         for b in msg.get("content") or []:
             if "toolUse" not in b:
                 continue
+            # Asked again for each command: the model's own turn can take 10 minutes (PR #1699 review).
+            last = last or end - time.time() < LAST_SECONDS
             if last and not build:
                 results.append({"toolResult": {"toolUseId": b["toolUse"]["toolUseId"], "content": [{"text": "not run"}]}})
                 continue
@@ -413,9 +415,10 @@ def main(argv=None) -> int:
                             deaf()
                             box.carry(tree)
                     answer = answer.replace(copy, tree)
-                    lost = subprocess.run(["diff", "-rq", ".claude", os.path.join(copy, ".claude")], cwd=tree,
-                                          capture_output=True, text=True).stdout.replace(copy, tree).strip()
-                    if lost:   # said to the worker's log, or the summary claims a change nobody has
+                    # stderr too: there diff names a folder that is gone as a whole.
+                    lost = subprocess.run(["diff", "-rq", ".claude", os.path.join(copy, ".claude")], cwd=tree, text=True,
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.replace(copy, "the build's copy").strip()
+                    if lost and any(os.path.exists(os.path.join(d, ".claude")) for d in (tree, copy)):   # said to the worker's log, or the summary claims a change nobody has
                         answer += "\n\nNOT KEPT, a build here may not change .claude/:\n" + lost
                 else:
                     answer, ran = review_with_tools(a.model, prompt, box)
