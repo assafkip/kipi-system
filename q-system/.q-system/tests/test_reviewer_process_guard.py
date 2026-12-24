@@ -43,7 +43,13 @@ def ask(command):
     "P=$(pgrep -f x.sh); kill $P",
     "for p in $(pgrep -f x.sh); do kill $p; done",
     "ps -ax -o pid,command | grep x.sh | while read p c; do kill -TERM \"$p\"; done",
+    "trap 'pkill -f \"claude-failover.sh\" 2>/dev/null' EXIT; bash x.sh",
+    "eval pkill -f x.sh",
+    'eval "pkill -f x.sh"',
+    "nice -n 10 pkill -f x.sh",
+    "timeout 5 pkill -f x.sh",
     "kill -9 -1",
+    "kill -9 -1 2>/dev/null",
     "kill -- -1",
 ])
 def test_a_kill_by_name_is_refused_with_the_way_that_works(command):
@@ -60,6 +66,8 @@ def test_a_kill_by_name_is_refused_with_the_way_that_works(command):
     "kill 4711; ps -p 4711",
     "ps aux | grep x.sh; kill 4711",
     "kill -0 4711",
+    "kill -1 4711",
+    "bash x.sh & P=$!; trap 'kill $P' EXIT; pgrep x",
     "set -m; bash x.sh & P=$!; kill -TERM -$P; pgrep x",
     'grep -rn "pkill" q-system | head',
     "grep -n 'killall\\|pgrep' x.sh",

@@ -18,9 +18,11 @@ import re
 import sys
 
 # A word is a command at the start, after a separator, after an opening $( or `, after a
-# word that runs another command, or as the text of `sh -c`. So a grep for "pkill" is fine.
-COMMAND = (r"(?:^|[;&|(){}`\n!]|\b(?:sudo|exec|command|env|nohup|xargs|time|then|do|else|if|while)\b"
-           r"(?:[ \t]+(?:-\S+|\w+=\S*))*|-\w*c[ \t]*['\"])[ \t]*(?:\\|[\w./-]*/)?")
+# word that runs another command, or as the text of `sh -c`, trap or eval. So a grep for
+# "pkill" is fine.
+COMMAND = (r"(?:^|[;&|(){}`\n!]|\b(?:sudo|exec|command|env|nohup|xargs|time|then|do|else|if|while"
+           r"|nice|setsid|caffeinate|timeout|eval)\b(?:[ \t]+(?:-\S+|\w+=\S*|\d+[smh]?))*"
+           r"|(?:-\w*c|\b(?:trap|eval))[ \t]*['\"])[ \t]*(?:\\|[\w./-]*/)?")
 BY_NAME = re.compile(COMMAND + r"(pkill|killall)\b")
 KILL = re.compile(COMMAND + r"kill\b([^;&|\n)`]*)")
 LOOKUP = re.compile(COMMAND + r"(?:pgrep|pidof|ps(?![ \t]+(?:-o[ \t]*\S+[ \t]+)?-p))\b")
@@ -37,8 +39,12 @@ def refusal(command):
         return "%s ends every process on this Mac that matches a name. %s" % (named.group(1), HOW)
     own = set(OWN.findall(text))
     for match in KILL.finditer(text):
-        words = match.group(1).replace('"', " ").replace("'", " ").split()
-        if len(words) > 1 and words[-1] == "-1":
+        body = match.group(1)
+        opened = re.search(r"['\"](?=[ \t]*[\w./-]*$)", text[:match.start(1)])
+        if opened:                  # sh -c '...' and trap '...' end at the same quote
+            body = body.split(opened.group(0), 1)[0]
+        words = body.replace('"', " ").replace("'", " ").split()
+        if "-1" in words[1:]:       # as the first word it is the signal
             return "kill with the target -1 ends every process of this user. " + HOW
         targets = [word for word in words if not re.fullmatch(r"--?\w*|\d*>.*|/dev/null", word)]
         fixed = [word for word in targets if re.fullmatch(r"\d+|%\S+|\$!", word)
