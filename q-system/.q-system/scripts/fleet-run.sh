@@ -375,9 +375,11 @@ case "$verb:$MODEL" in
     review_door
     bedrock_env
     _log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"; mkdir -p "$(dirname "$_log")" 2>/dev/null || _log=/dev/null
-    python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} ${TREE:+--tree "$TREE"} 2>>"$_log"
-    rc=$?
-    [ "$rc" = 75 ] && unreachable "$id gave no review (bedrock_review.py exit 75)"
+    # The review goes to stdout, the seat's own words to the log. When it gave no review they go
+    # to the caller too: "exit 75" alone hid a refused request on 2026-12-24 (ASK-7844).
+    { _err="$(python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} ${TREE:+--tree "$TREE"} 2>&1 >&3)"; rc=$?; } 3>&1
+    [ -n "$_err" ] && printf '%s\n' "$_err" >> "$_log"
+    [ "$rc" = 75 ] && { printf '%s\n' "$_err" >&2; unreachable "$id gave no review (bedrock_review.py exit 75)"; }
     exit "$rc"
     ;;
   review:codex:primary|review:codex:secondary)

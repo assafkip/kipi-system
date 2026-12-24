@@ -2942,6 +2942,22 @@ echo "$(TS) running the $ENGINE reviewer (bounded at ${TIMEOUT_SECONDS}s)..."
 # so it never makes the Claude seat degraded. When the chain itself names claude:seat (any
 # change with code), Opus there is the ruled seat with tools and is not DEGRADED. It is
 # DEGRADED only as the stand-in behind a chain that ends without it, once a link was tried.
+# A SEAT THAT FAILS IS NAMED WITH ITS ERROR (ASK-7844, RULE-2026-11-06-C "never fails
+# silently"): in this review's record (seats_failed) and once a day for each seat in
+# review-seats-health.log. A line in a run's own log was all there was.
+export KIPI_SEATS_FAILED=""   # set here, so a seat this run starts begins with none
+seat_failed() {  # seat_failed <link> <rc> <its output>
+  local why log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/review-seats-health.log" day
+  # The LAST such line: Codex prints a failed Canva login first and its own cause at the end.
+  why="$(grep -aiE 'error|limit|credit|did not answer|refused|denied' "$3" 2>/dev/null | tail -1)"
+  [ -n "$why" ] || why="$(grep -av '^[[:space:]]*$' "$3" 2>/dev/null | tail -1)"
+  why="$(printf '%s' "${why:-no output}" | tr -d '\000-\037' | cut -c1-240)"
+  KIPI_SEATS_FAILED="$KIPI_SEATS_FAILED$1 rc=$2: $why
+"
+  day="$(date +%F)"; mkdir -p "${log%/*}" 2>/dev/null
+  grep -qF "$day $1 " "$log" 2>/dev/null || printf '%s %s rc=%s PR %s: %s\n' "$day" "$1" "$2" "$PR" "$why" >> "$log" \
+    || echo "$(TS) WARN: no health line for $1 in $log" >&2
+}
 CHAIN_TRIED=0
 CLAUDE_LINK=0   # 1 when claude:seat takes the review as a seat of its own, not as a stand-in
 # EVERY ENGINE WALKS IT, `--engine codex` included (PR #1278 round 1, major): that
@@ -2960,6 +2976,7 @@ for _link in $REVIEW_CHAIN; do
       CHAIN_BY="$_link"; [ "${_link%%:*}" = "codex" ] && CHAIN_BY="$_link/$CODEX_MODEL"
       break
     fi
+    seat_failed "$_link" "$_lrc" "$REVIEW"
     mv -f "$REVIEW" "$REVIEW.${_link//[:\/]/-}-failed" 2>/dev/null || true
     echo "$(TS) review chain: $_link gave no usable review (rc=$_lrc); next link. Output: $REVIEW.${_link//[:\/]/-}-failed" >&2
 done
@@ -3282,6 +3299,8 @@ if review_base:
 # make a first real review "round 3".
 if usable == "1" and os.environ.get("KIPI_USABLE_ROUND", "").isdigit():
     record["usable_round"] = int(os.environ["KIPI_USABLE_ROUND"])
+if os.environ.get("KIPI_SEATS_FAILED", "").strip():
+    record["seats_failed"] = os.environ["KIPI_SEATS_FAILED"].strip().splitlines()
 json.dump(record, open(out, "w"), indent=2)
 PY
 

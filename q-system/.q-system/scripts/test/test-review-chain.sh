@@ -82,7 +82,7 @@ echo "\$acct" >> "$WORK/codex.calls"
 case "\$(cat "$WORK/mode.\$acct" 2>/dev/null)" in
   ok)     printf '%s\n' "$APPROVE" ;;
   reject) printf '%s\n' "$REJECT" ;;
-  credit) echo "error: your workspace is out of credits" ;;
+  credit) echo "ERROR worker quit: another login failed"; echo "error: your workspace is out of credits" ;;
   *)      echo "codex crashed"; exit 1 ;;
 esac
 EOF
@@ -146,6 +146,7 @@ $(tail -20 "$WORK/out.$n")"
 $(grep -i 'chain\|review written' "$WORK/out.$n")"
 [ "$(field degraded)" = "False" ] || fail "A: degraded=$(field degraded)"
 [ "$(calls claude)" = 0 ] || fail "A: claude was called although Codex primary answered"
+[ "$(field seats_failed)" = None ] && [ ! -e "$WORK/state/review-seats-health.log" ] || fail "A: a failed seat is named although none failed"
 ok "A: Codex primary reviews; no Claude call"
 
 run_case credit ok fail
@@ -153,7 +154,9 @@ run_case credit ok fail
 $(grep -i 'chain' "$WORK/out.$n")"
 [ "$(cat "$WORK/codex.calls" | tr '\n' ' ')" = ".codex .codex-alt " ] || fail "B: logins tried: $(cat "$WORK/codex.calls")"
 [ "$(calls claude)" = 0 ] || fail "B: claude was called"
-ok "B: primary out of credit -> Codex secondary reviews"
+case "$(field seats_failed)" in *"codex:primary rc="*"out of credits"*) ;; *) fail "B: the record does not name the failed seat and its error: $(field seats_failed)" ;; esac
+[ "$(grep -c "codex:primary rc=.*out of credits" "$WORK/state/review-seats-health.log")" = 1 ] || fail "B: no health line for the failed seat"
+ok "B: primary out of credit -> Codex secondary reviews; record and health log name the seat and the error"
 
 run_case credit credit ok
 [ "$(field reviewed_by)" = "claude-opus-5" ] || fail "C: reviewed_by=$(field reviewed_by):
@@ -230,6 +233,7 @@ run_case ok ok fail
 $(tail -20 "$WORK/out.$n")"
 [ "$(calls claude)" = 1 ] || fail "D: claude calls=$(calls claude)"
 [ "$(calls aws)" -ge 1 ] || fail "D: Kimi was never tried before the Claude seat"
+case "$(field seats_failed)" in *"bedrock:us.moonshotai.kimi-k3.1 rc=75: "*"could not connect"*) ;; *) fail "D: the record does not say what stopped Kimi: $(field seats_failed)" ;; esac
 ok "D: text-only change, Kimi down -> the Claude seat reviews, stamped DEGRADED"
 
 echo "src/app.py" > "$WORK/names"
@@ -264,6 +268,7 @@ SEAT_REC="$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json"
 [ "$(REC_AT="$SEAT_REC" field reviewed_by)" = "claude-opus-5-5" ] || fail "F2: second read by $(REC_AT="$SEAT_REC" field reviewed_by):
 $(tail -8 "$WORK/out.f2")"
 [ "$(calls aws)" = 0 ] || fail "F2: Bedrock was called on a code change"
+[ "$(grep -c "codex:primary rc=" "$WORK/state/review-seats-health.log")$(grep -c "codex:secondary rc=" "$WORK/state/review-seats-health.log")" = 11 ] || fail "F2: not one health line a day for each seat: $(cat "$WORK/state/review-seats-health.log")"
 grep "context=kipi/reviewer-approved" "$WORK/api.calls" | tail -1 | grep -q "state=success" || fail "F2: two reads did not release the hold:
 $(grep -i 'risk\|status' "$WORK/out.f2")"
 ok "F2: HIGH change, both Codex out -> claude-opus-5 then claude-opus-5-5, hold released"
