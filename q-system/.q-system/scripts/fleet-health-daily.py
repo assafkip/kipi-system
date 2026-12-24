@@ -4689,9 +4689,9 @@ def main() -> int:
     if not args.quiet and should_notify(outcome, per_detector, args.apply) and NOTIFY.exists():
         subprocess.run(["bash", str(NOTIFY), notify_text(outcome, per_detector)],
                        timeout=20, check=False)
-    # A standing ticket that could not be closed stays open with nothing behind it. Exit 0
-    # would read as a clean run, so the launchd watchdog has to see this one.
-    return 1 if close_errors else 0
+    # The total, filing and closing. The Slack line above is a log row and no ticket since
+    # ASK-7789, so the exit code is what the launchd watchdog hears.
+    return 1 if outcome["errors"] else 0
 
 
 

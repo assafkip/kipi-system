@@ -91,12 +91,14 @@ CLOSERS = ("close_recovered_launchd", "close_recovered_sweep", "close_quiet")
 
 # One case per closer. Scar: the first version stubbed two of the three as healthy, so it
 # passed while both of them dropped their failures (PR 1548 round 3).
-@pytest.mark.parametrize("failing", (None,) + CLOSERS)
+# The filer is a case too: its Slack line is only a log row since ASK-7789, so the exit code
+# is what the launchd watchdog hears.
+@pytest.mark.parametrize("failing", (None, "file_findings") + CLOSERS)
 def test_a_daily_run_that_could_not_close_a_ticket_is_not_a_clean_run(failing, monkeypatch, tmp_path):
     errors = int(failing is not None)
     monkeypatch.setattr(sys, "argv", ["fleet-health-daily.py", "--apply"])
     monkeypatch.setattr(fh, "run_detectors", lambda: ([], {}))
-    monkeypatch.setattr(fh, "file_findings", lambda *_a: {"created": 0, "errors": 0})
+    monkeypatch.setattr(fh, "file_findings", lambda *_a: {"created": 0, "errors": int(failing == "file_findings")})
     for close in CLOSERS:
         monkeypatch.setattr(fh, close, lambda *_a, n=int(close == failing): {"closed": 0, "errors": n})
     monkeypatch.setattr(fh, "outcome_line", lambda *_a: "")

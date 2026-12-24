@@ -64,6 +64,7 @@ Each finding was fixed at the line the review named. No step asked which other c
 - Surface fix: `close_recovered_launchd` and `close_recovered_sweep` count into `outcome["errors"]` and the exit code.
 - Structural fix: `main()` runs the three closers in one loop that prints, sums and sets the exit code, so a fourth closer cannot be left out. The test has one case per closer.
 - Same shape, found by the search: both older closers skipped a ticket without a word when the team had no completed state. That is now a failed close, as in `close_quiet`.
+- Same shape, found on 2026-12-24 before the next review: a finding that could not be filed also ended with exit 0, and its Slack line opens no ticket since this PR. The exit code now follows the total of filing and closing errors. Ran the real job against a local fake board that refuses writes, got exit 1; the code before it gave exit 0.
 - Same shape, left as it is: `launchd-health-check.py` calls `close_recovered_launchd` and prints the error count. It always exits 0 by its own contract. The ticket stays open, and the daily run tries it again and exits 1. A comment there says so.
 
 ## Action items
