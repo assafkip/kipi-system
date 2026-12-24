@@ -1,7 +1,7 @@
 ---
 id: ASK-7405-public-hold
 title: The fleet sync pushes no branch to a public repo
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7405
 allowed_files:
@@ -42,4 +42,4 @@ Live check: test "$(python3 q-system/.q-system/scripts/instance-mirror-push.py -
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] The fleet sync pushes no branch to a public repo
+- [x] The fleet sync pushes no branch to a public repo
