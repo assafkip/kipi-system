@@ -201,6 +201,9 @@ else
     FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"
   fi
 fi
+# A CLAUDE BUILD WRITES IN ITS OWN TREE ONLY (ASK-6034), as Ergo's does in fleet-run.sh. Both launches
+# below stand in $TREE when they use this.
+CLAUDE_BOX="python3 $SCRIPT_DIR/build_box.py run --tree . --seat claude --"
 # The stand-in's model is the routing table's second-runner row (ASK-4013). If the
 # read fails the string carries no --model and the run inherits ANTHROPIC_MODEL.
 SECOND_RUNNER_MODEL="$(python3 "$SCRIPT_DIR/model_route.py" pick --job second-runner 2>/dev/null)"
@@ -212,7 +215,7 @@ if [ "${SECOND_RUNNER_MODEL#bedrock:}" != "$SECOND_RUNNER_MODEL" ]; then
   _sr_default="bash $SCRIPT_DIR/fleet-run.sh build --model $SECOND_RUNNER_MODEL --dir . --"
   SECOND_RUNNER_STANDIN="Ergo on Bedrock"
 else
-  _sr_default="$FLEET_CLAUDE -p${SECOND_RUNNER_MODEL:+ --model $SECOND_RUNNER_MODEL}"
+  _sr_default="$CLAUDE_BOX $FLEET_CLAUDE -p${SECOND_RUNNER_MODEL:+ --model $SECOND_RUNNER_MODEL}"
   SECOND_RUNNER_STANDIN="Opus"
 fi
 SECOND_RUNNER_FALLBACK="${KIPI_SECOND_RUNNER_FALLBACK-$_sr_default}"
@@ -4474,7 +4477,9 @@ Anything real you find and are not fixing: capture it, never just mention it:
     # KIPI_DISPATCHED_ISSUE (ASK-5967): focus_gate.py refused every worker's own `gh pr create`,
     # because fleet tickets are on no critical list. With it plus KIPI_AGENT the gate passes this
     # one ticket only. Pinned by tests/test_worker_dispatched_issue_env.py.
-    run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' $FLEET_CLAUDE -p \"\$1\" \${4:+--session-id \"\$4\"} \${3:+--model \"\$3\"} \${2:+--settings \"\$2\"} \${5:+--strict-mcp-config --mcp-config \"\$5\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT" "$(lean_settings_now)" "$WORK_MODEL" "$RUN_SID" "$(lean_mcp_config_now)"
+    run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' $CLAUDE_BOX $FLEET_CLAUDE -p \"\$1\" \${4:+--session-id \"\$4\"} \${3:+--model \"\$3\"} \${2:+--settings \"\$2\"} \${5:+--strict-mcp-config --mcp-config \"\$5\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT
+
+$(python3 "$SCRIPT_DIR/build_box.py" note)" "$(lean_settings_now)" "$WORK_MODEL" "$RUN_SID" "$(lean_mcp_config_now)"
     local prc=$?
     RUN_TOKENS_SID="$RUN_SID"
     record_startup "$RUN_SID" "$ISSUE"

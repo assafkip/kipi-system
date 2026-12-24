@@ -190,6 +190,12 @@ LAST_TURNS = (LIMIT_TEXT, "Few turns are left. Leave the files in a working stat
 BUILD_TURNS, BUILD_SECONDS = 120, 1500
 
 
+# Programs that ask another one, outside the box, to work for them. build_box.py uses the same list.
+NO_HELPERS = """(deny process-exec (literal "/usr/bin/pkill") (literal "/usr/bin/killall") (literal "/usr/bin/crontab")
+  (literal "/usr/bin/at") (literal "/usr/bin/batch") (literal "/bin/launchctl") (literal "/usr/bin/open")
+  (literal "/usr/bin/osascript"))"""
+
+
 class Box:
     """One closed folder for the commands of one review."""
 
@@ -219,8 +225,7 @@ class Box:
 (allow signal (target same-sandbox))
 (deny ipc-sysv*)
 (deny ipc-posix-shm-write*)
-(deny process-exec (literal "/usr/bin/pkill") (literal "/usr/bin/killall") (literal "/usr/bin/crontab")
-  (literal "/usr/bin/at") (literal "/usr/bin/batch") (literal "/bin/launchctl") (literal "/usr/bin/open"))
+{NO_HELPERS}
 """
         self.env = {"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": self.tmp, "TMPDIR": self.tmp,
                     "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "KIPI_LINEAR_API_URL": "http://127.0.0.1:9/",

@@ -17,6 +17,11 @@
 # credential paths and writes under .claude/. So commit, push and PR are the
 # worker's, after this returns (commit_runner_edits, then its push/PR block).
 #
+# AND ONLY IN ITS TREE (ASK-6034). The bridge reads the text of a call, and on 2026-12-24 Ergo changed
+# ~/.claude/agents/sana.md by the one script the bridge itself recommends. Every builder now runs where
+# the kernel refuses a write outside: Ergo in build_box.py, Kimi in bedrock_review.py's Box, Codex in its
+# own sandbox. A build whose box does not start is not started.
+#
 # EXIT CONTRACT, read by the callers:
 #   0   the model ran (its own text on stdout; the caller judges it)
 #   75  Bedrock unreachable: for a build, every bedrock: link of the chain refused
@@ -196,6 +201,26 @@ def alive(pid):
     return bool(stat) and not stat.startswith("Z")
 
 
+def tell_refusals(failed):
+    """The writes the box refused, in the kernel's words, to the builder that asked (ASK-6034). `2>/dev/null`
+    hides the refusal itself, and a pipe hides the exit code. The lines come from build_box.py watch."""
+    path = os.environ.get("KIPI_BUILD_REFUSALS", "")
+    if not os.path.isfile(path):
+        return
+    if failed:
+        time.sleep(0.5)   # the kernel's line takes a moment
+    try:
+        with open(path) as fh:
+            lines = fh.read().splitlines()
+        told = int(open(path + ".told").read()) if os.path.exists(path + ".told") else 0
+        with open(path + ".told", "w") as fh:
+            fh.write(str(len(lines)))
+    except (OSError, ValueError):
+        return
+    for line in lines[told:told + 10]:
+        print("fleet-run: %s. This is final: do not try another way" % line, file=sys.stderr, flush=True)
+
+
 child = subprocess.Popen([shell, *flags, "-c", command])
 try:
     rc = child.wait(timeout=limit)
@@ -223,7 +248,9 @@ except subprocess.TimeoutExpired:
     if len(shown) > 200:
         shown = shown[:197] + "..."
     print("fleet-run: HANG KILLED after %ss: %s" % (limit, shown), file=sys.stderr, flush=True)
+    tell_refusals(True)
     sys.exit(124)
+tell_refusals(rc != 0)
 sys.exit(128 + -rc if rc < 0 else rc)
 PY
   chmod +x "$tmp" 2>/dev/null && mv -f "$tmp" "$wrapper" 2>/dev/null || {
@@ -288,8 +315,29 @@ own_build_tmp() {
     kill -0 "$pid" 2>/dev/null || drop_build_tmp "$d"
   done
   build_tmp="$(mktemp -d "$base/build-$$.XXXXXX")" || return 1
-  trap 'drop_build_tmp "$build_tmp"' EXIT  # bash runs it on TERM too
+  trap 'box_watch_end; drop_build_tmp "$build_tmp"' EXIT  # bash runs it on TERM too
   export TMPDIR="$build_tmp"
+}
+
+# The refused writes of one build: to the builder's shell while it works, then to the worker's log and
+# fleet-run.log. Only the kernel knows them, so they are read from its log (build_box.py watch).
+box_watch=""
+box_watch_end() {
+  [ -z "$box_watch" ] || { kill "$box_watch" 2>/dev/null; wait "$box_watch" 2>/dev/null; }
+  box_watch=""
+}
+box_watch_start() {
+  export KIPI_BUILD_REFUSALS="$build_tmp/box-refused"
+  : > "$KIPI_BUILD_REFUSALS"
+  python3 "$HERE/build_box.py" watch --tag "kipi-build-$$" --out "$KIPI_BUILD_REFUSALS" >/dev/null 2>&1 &
+  box_watch=$!
+}
+box_report() {  # box_report <link-id> <out-file>
+  local line
+  [ ! -s "$KIPI_BUILD_REFUSALS" ] || while IFS= read -r line; do
+    printf 'fleet-run: %s\n' "$line" >> "$2"
+    fall_log "${KIPI_DISPATCHED_ISSUE:-no ticket} $1: $line"
+  done < "$KIPI_BUILD_REFUSALS"
 }
 
 verb="${1:-}"; shift || true
@@ -377,8 +425,19 @@ case "$verb:$MODEL" in
             [ "$(tree_print "$DIR")" = "$before" ] || rc=1
           fi ;;
         *)
-          "$OPENCODE" run -m "amazon-bedrock/$lid" --auto --dir "$DIR" "$(ergo_build_prompt "$1")" > "$out" 2>&1
+          if ! boxed="$(python3 "$HERE/build_box.py" check --tree "$DIR" --seat opencode 2>&1)"; then
+            rm -f "$out"; why="${why:+$why; }$lid got no build: $(printf '%s' "$boxed" | tail -1)"
+            fall_log "$why; next link"
+            continue
+          fi
+          box_watch_start
+          python3 "$HERE/build_box.py" run --tree "$DIR" --seat opencode --tag "kipi-build-$$" -- \
+            "$OPENCODE" run -m "amazon-bedrock/$lid" --auto --dir "$DIR" "$(ergo_build_prompt "$1")
+
+$(python3 "$HERE/build_box.py" note)" > "$out" 2>&1
           rc=$?
+          box_watch_end
+          box_report "$lid" "$out"
           line="$(refusal_line "$out")" ;;
       esac
       # A REFUSAL IS A NO-EDIT REFUSAL (PR #1411 second seat, major). A link that
@@ -439,6 +498,11 @@ case "$verb:$MODEL" in
     CODEX_HOME="$home" exec "$CODEX" exec --ignore-user-config --skip-git-repo-check "${box[@]}" --model "$CODEX_MODEL" -C "$ROOT" "$1"
     ;;
   codex-exec:)
+    # Codex adds the folders of ~/.codex/config.toml to what a workspace-write run may write: there, every
+    # ticket's tree and the fleet's own checkout. A build gets its own tree only (ASK-6034).
+    case " $* " in
+      *" workspace-write "*) exec "$CODEX" exec -c 'sandbox_workspace_write.writable_roots=[]' "$@" ;;
+    esac
     exec "$CODEX" exec "$@"
     ;;
   *)

@@ -303,6 +303,30 @@ class Refusal(Exception):
 _ROOT = None
 
 
+def refuse_outside_a_build(root):
+    """A fleet build applies a proposal in its own work tree only.
+
+    SCAR (ASK-6034, 2026-12-24 9:52 AM PT): the builder of ASK-8010 had a red test about the live
+    ~/.claude/agents/sana.md. It ran the command in the proposal's own text, with --root $HOME, and the
+    test went green. The worker sets KIPI_DISPATCHED_ISSUE for every seat, and cuts every build a linked
+    worktree, where .git is a file: a main checkout is not the build's either.
+    """
+    issue = os.environ.get("KIPI_DISPATCHED_ISSUE")
+    if not issue:
+        return
+    real = os.path.realpath(root)
+    homes = [os.path.realpath(tempfile.gettempdir())]  # where the tests of this script work
+    for start in (os.getcwd(), os.path.dirname(os.path.abspath(__file__))):
+        at = os.path.realpath(start)
+        while not os.path.exists(os.path.join(at, ".git")) and os.path.dirname(at) != at:
+            at = os.path.dirname(at)
+        if os.path.isfile(os.path.join(at, ".git")):
+            homes.append(at)
+    if not any(real == h or real.startswith(h + os.sep) for h in homes):
+        raise Refusal("the build of %s works in its own tree only, and %s is outside it. A red test about a live file "
+                      "is not the build's to repair: leave it and say so in the report" % (issue, root))
+
+
 def acquire_lock(root):
     """Serialise the whole read-decide-write. Returns what must stay held.
 
@@ -1961,11 +1985,13 @@ def main(argv):
             raise Refusal("--mirror-logins takes no proposal")
         root = os.path.abspath(root or repo_root_from_script())
         _ROOT = root
+        refuse_outside_a_build(root)
         return mirror_logins(root)
     if proposal_path is None:
         raise Refusal("usage: apply-claude-changes.sh <proposal.json> [--root DIR]")
     root = os.path.abspath(root or repo_root_from_script())
     _ROOT = root
+    refuse_outside_a_build(root)
     if not os.path.isdir(os.path.join(root, ".claude")):
         raise Refusal("no .claude/ directory under %s" % root)
 

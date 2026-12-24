@@ -155,13 +155,21 @@ def test_fleet_rules_block_covers_the_rules_a_builder_needs():
     assert _omit_edits()[1]["anchor"] == "Rule-ID: RULE-2026-11-13-LEAN\n"
 
 
+def _live_agent():
+    """The live agent file. In a fleet build it is skipped: on 2026-12-24 the builder of ASK-8010 saw it red
+    and changed the file in his home folder to turn it green (ASK-6034)."""
+    import os
+    if os.environ.get("KIPI_DISPATCHED_ISSUE"):
+        pytest.skip("a live file on this Mac, not this build's to repair; fleet-health-daily.py checks it daily")
+    return Path(os.path.expanduser("~/.claude/agents/sana.md"))
+
+
 @pytest.mark.outside_state("reads the live ~/.claude/agents/sana.md, which no commit here can "
                            "change; fleet-health-daily.py runs it daily (ASK-7719)")
 def test_live_sana_agent_carries_the_decision():
     # Ties the record to the file the CLI reads, so a re-cut sana.md (ASK-6034) that
     # drops the key or the block goes red here. Read-only; skipped where it is absent.
-    import os
-    live = Path(os.path.expanduser("~/.claude/agents/sana.md"))
+    live = _live_agent()
     if not live.is_file():
         pytest.skip("no live sana agent on this machine")
     text = live.read_text()
@@ -212,6 +220,19 @@ def test_unused_tools_and_denied_servers_stay_out():
     assert all(d["tools_dropped"][t].strip() for t in MEASURED_UNUSED), "each drop says why"
 
 
+@pytest.mark.parametrize("live", ["test_live_sana_agent_carries_the_decision", "test_live_sana_agent_carries_the_allowlist"])
+def test_a_fleet_build_never_sees_the_live_file_red(live, monkeypatch, tmp_path):
+    (tmp_path / ".claude/agents").mkdir(parents=True)
+    (tmp_path / ".claude/agents/sana.md").write_text("---\nname: sana\n---\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("KIPI_DISPATCHED_ISSUE", raising=False)
+    with pytest.raises(AssertionError):
+        globals()[live]()
+    monkeypatch.setenv("KIPI_DISPATCHED_ISSUE", "ASK-1")
+    with pytest.raises(pytest.skip.Exception, match="not this build's to repair"):
+        globals()[live]()
+
+
 def test_deferred_tools_keep_their_loader():
     # MCP tools and Monitor/TaskStop/SendMessage arrive deferred; without ToolSearch a
     # run sees their names and cannot call one (the probe: select:mcp__linear__whoami).
@@ -258,8 +279,7 @@ def test_tools_line_never_lands_in_the_body():
 def test_live_sana_agent_carries_the_allowlist():
     # The record is only true if the file the CLI loads matches it. Set comparison: a
     # later add-a-tool insert puts its name at the front of the line.
-    import os
-    live = Path(os.path.expanduser("~/.claude/agents/sana.md"))
+    live = _live_agent()
     if not live.is_file():
         pytest.skip("no live sana agent on this machine")
     lines = [l for l in _frontmatter(live.read_text()).splitlines() if l.startswith("tools: ")]
