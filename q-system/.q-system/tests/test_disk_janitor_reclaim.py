@@ -942,6 +942,10 @@ class ReaperOrphans(unittest.TestCase):
         gd = os.path.join(self.e.repo, ".git", "worktrees", name)
         if gitdir_exists:
             os.makedirs(gd)
+            # As git writes it: with no gitdir file, any `git worktree prune` (git gc runs
+            # one) removes the registration, and the tree is then a true orphan.
+            with open(os.path.join(gd, "gitdir"), "w") as fh:
+                fh.write(os.path.join(d, ".git") + "\n")
         with open(os.path.join(d, ".git"), "w") as fh:
             fh.write("gitdir: %s\n" % gd)
         with open(os.path.join(d, "work.txt"), "w") as fh:

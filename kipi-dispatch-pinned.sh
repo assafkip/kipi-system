@@ -258,15 +258,48 @@ stale_readvance() {  # -> 0 when the pass just run said stale=1 and the checkout
 }
 # --- STALE READVANCE:END ---
 # One line per turn (ASK-7470). kipi-dispatch.sh moves the turn itself, under its lock;
-# this only says which repo had it, so an uneven order shows in the log.
+# this only says which repo had it. A third start in a row with no other repo asked is the
+# symptom line of problem class C23; "entered=" with no name means all were asked.
+TURN_REPO=""; TURN_ROW=0
 turn_log() {
   local v repo disp
   v="$(cat "$PASS_FILE" 2>/dev/null)"
   repo="$(printf '%s' "$v" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
-  [ -n "$repo" ] || return 0
+  if [ -z "$repo" ]; then case "$v" in entered=*) TURN_ROW=0 ;; esac; return 0; fi
+  [ "$repo" = "$TURN_REPO" ] || { TURN_REPO="$repo"; TURN_ROW=0; }
   disp="$(printf '%s' "$v" | sed -n 's/.*dispatched=\(ASK-[0-9]*\).*/\1/p')"
   say "turn: $repo started ${disp:-nothing}"
+  [ -n "$disp" ] || return 0
+  TURN_ROW=$((TURN_ROW + 1))
+  [ "$TURN_ROW" -lt 3 ] || say "turn: uneven: $repo started $TURN_ROW runs in a row and no other repo was asked"
 }
+# --- DEAD RUN:BEGIN (ASK-7444) ------------------------------------------------
+# A run that dies at launch (kipi-dispatch.sh exit 5) says little about the next ticket,
+# and it ended the whole tick 12 times from 2026-12-05 to 12-23: on 12-23 one failed read
+# of a PR cost a tick with 2 lanes free. The tick goes on and does not offer that ticket
+# again. TWO IN A ROW, with no run that stayed up between them, is the machine and not a
+# ticket: the tick ends, so a broken machine costs two launches, not one per ready ticket.
+dead_before=0
+tick_goes_on() {  # reads and sets rc; reads the pass's verdict
+  if [ "$rc" = "5" ] && [ "$dead_before" = "0" ]; then
+    dead_before=1; rc=0
+    started=$((started - 1))  # the loop counts every dispatched ticket; this one holds no lane
+    say "the run died at launch; the tick goes on with the other tickets"
+    return 0
+  fi
+  [ "$rc" = "0" ] || return 1
+  if grep -q 'dispatched=ASK-' "$PASS_FILE" 2>/dev/null; then dead_before=0; fi
+  return 0
+}
+# --- DEAD RUN:END ---
+# EVERY gh UNDER A TICK GOES THROUGH gh_read.py (ASK-7444), so a read GitHub refuses says so in
+# every script the tick starts, and each call is counted by its caller. One line a tick shows it.
+# Only with a real gh on PATH: without one, kipi-dispatch.sh looks for it and pages, and this
+# file under the name gh would hide that it is missing.
+if [ -x "$PINNED/q-system/.q-system/scripts/ghbin/gh" ] && command -v gh >/dev/null 2>&1; then
+  export PATH="$PINNED/q-system/.q-system/scripts/ghbin:$PATH"
+  say "$(python3 "$PINNED/q-system/.q-system/scripts/gh_read.py" --report 2>&1 | tail -1)"
+fi
 pass=0; rc=0; started=0; started_pids=""
 # Repos the rotation entered this tick and found nothing to start in. The capacity
 # passes skip them, so an idle repo costs one pass a tick, not two (ASK-7470).
@@ -289,7 +322,7 @@ while :; do
       KIPI_DISPATCH_STALE_RETRY="$(stale_retry_left)" \
     bash "$PINNED/kipi-dispatch.sh" "$@"
   rc=$?
-  [ "$rc" = "0" ] || break
+  tick_goes_on || break
   verdict="$(cat "$PASS_FILE" 2>/dev/null)"
   if stale_readvance; then pass=$((pass - 1)); continue; fi
   turn_log
@@ -372,7 +405,7 @@ capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started
     rm -f "$PASS_FILE" 2>/dev/null || true
     run_capacity_pass "$skip_repos${had_turn:+ $had_turn}" "$skip_issues" "$@"
     rc=$?
-    [ "$rc" = "0" ] || break
+    tick_goes_on || break
     verdict="$(cat "$PASS_FILE" 2>/dev/null)"
     if stale_readvance; then lane=$((lane - 1)); continue; fi
     entered="$(printf '%s' "$verdict" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
@@ -417,7 +450,7 @@ capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started
       fi
     fi
   done
-  say "capacity fill: $lane_started extra run(s) in $lane pass(es), $refusals parallel-gate refusal(s) not counted"
+  say "capacity fill: $lane_started extra run(s) in $lane pass(es), $refusals parallel-gate refusal(s) not counted, $rounds new round(s) not counted"
 }
 # --- CAPACITY FILL:END ---
 # The markers are load-bearing: test-dispatch-capacity-lanes.sh cuts this block

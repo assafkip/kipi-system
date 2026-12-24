@@ -8,6 +8,7 @@ runs in a temp home: no GitHub, no Linear, no live log.
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -162,15 +163,19 @@ def test_c09_reads_a_held_checkout_and_is_silent_on_a_healthy_day(home):
     """Its one symptom line had printed once, on 2026-12-16, so the class was due to close
     while a checkout sat held (ASK-7953). `diverged` is the default ff row's standing answer for
     a client tree with its own commits, there on every tick, healthy or not: counted, the class
-    could never close, and two planned fixes would have read as two failed ones."""
+    could never close, and two planned fixes would have read as two failed ones. `unlanded` is a
+    planned wait that ends by itself (ASK-7405). `rewritten` ends only when somebody compares two
+    histories, so it counts."""
     c09 = next(c for c in pc.load_ledger() if c["id"] == "C09")
     log = home / ".local/state/kipi/kipi-system/logs/checkout-follow.out.log"
     log.parent.mkdir(parents=True)
     held = ["conflict 1, diverged 4, no-upstream 1, ok 11", "diverged 4, dirty-overlap 1, ok 11",
             "diverged 4, no-upstream 1, ok 12, staged 1", "busy-stuck 1, ok 16", "a-new-word 1, ok 16",
-            "diverged 4, kept 1, ok 13", "ok 17, refresh-failed 1", "ok 16, unfinished 1"]
+            "diverged 4, kept 1, ok 13", "ok 17, refresh-failed 1", "ok 16, unfinished 1",
+            "ok 16, rewritten 1"]
     well = ["diverged 4, no-upstream 1, ok 12", "busy 1, diverged 4, no-upstream 1, ok 11", "ok 17",
-            "delegated 1, diverged 4, missing 1, no-upstream 1, ok 10", "fetch-failed 1, ok 16"]
+            "delegated 1, diverged 4, missing 1, no-upstream 1, ok 10", "fetch-failed 1, ok 16",
+            "no-upstream 1, ok 15, unlanded 1"]
     for text, n in [(t, 1) for t in held] + [(t, 0) for t in well]:
         log.write_text(f"2026-12-23T22:32:09Z tick: {text}\n")
         assert len(pc.read_seen([c09], at(0))[0]["C09"]) == n, text
@@ -220,11 +225,22 @@ def git(repo, *a):
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo, check=True, capture_output=True, text=True)
 
 
+def own_tree(home):
+    """The script with the shipped classes in a tree that holds no RCA. Run from this repo, the
+    first RCA of the class these tests hold (C01, 2026-12-24) lifted the stop and turned them red."""
+    script = home / "tree/q-system/.q-system/scripts" / SCRIPT.name
+    if not script.exists():
+        script.parent.mkdir(parents=True)
+        shutil.copy(SCRIPT, script)
+        shutil.copy(pc.LEDGER, script.parent.parent)
+    return script
+
+
 def commit_door(home, repo, msg):
     f = home / "MSG"
     f.write_text(msg)
     env = {**os.environ, "KIPI_CLASS_HOME": str(home), "KIPI_STATE_DIR": str(home / "state")}
-    return subprocess.run([sys.executable, str(SCRIPT), "commit-msg", str(f)], cwd=repo, env=env, capture_output=True, text=True)
+    return subprocess.run([sys.executable, str(own_tree(home)), "commit-msg", str(f)], cwd=repo, env=env, capture_output=True, text=True)
 
 
 def seed_live_class(home):
@@ -358,7 +374,7 @@ def test_the_doors_and_the_job_are_wired():
 
 def test_the_shipped_ledger_is_whole():
     classes = pc.load_ledger()
-    assert len({c["id"] for c in classes}) == len(classes) == 21
+    assert len({c["id"] for c in classes}) == len(classes) == 22
     for c in classes:
         assert c["question"].strip().endswith((".", "?")) and c["match"]["words"] and c["fixes"], c["id"]
         for s in c["symptom"]:

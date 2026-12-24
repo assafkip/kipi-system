@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -131,6 +132,39 @@ def test_a_commit_on_main_runs_its_tests(repo):
     _ran_here(repo)
 
 
+@pytest.mark.parametrize("branch,early_red", [("main", False), ("feature", False), ("main", True)])
+def test_a_run_ended_by_the_clock_is_no_verdict(repo, branch, early_red):
+    """ASK-7444: a hung test holds the lock, a waiter ends it. The commit reads "nothing was checked",
+    not a red suite. On main the whole run has the lock, on the feature branch only this suite.
+    The run stops there: a suite that started after it was killed two minutes later, with no word why.
+    A suite that was red before the clock is still a red."""
+    started, after = repo.parent / "started", repo.parent / "after"
+    _git(repo, "checkout", "-q", branch)
+    _stage(repo, ".verify-suites", "early\nsuite\nlate\n")
+    _stage(repo, "early/test_early.py", f"def test_early():\n    assert {not early_red}\n")
+    _stage(repo, "late/test_late.py", "import pathlib\n\n\ndef test_late():\n"
+           f"    pathlib.Path({str(after)!r}).touch()\n")
+    _stage(repo, ".tests-on-github", "verify other-suite\n")
+    _stage(repo, "suite/test_hang.py", "import pathlib, time\n\n\ndef test_h():\n"
+           f"    pathlib.Path({str(started)!r}).touch()\n    time.sleep(60)\n")
+    hung = subprocess.Popen(["bash", QS + "verify.sh", "--staged"], cwd=repo, env=_env(repo), text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    end = time.monotonic() + 40
+    while not started.exists() and hung.poll() is None and time.monotonic() < end:
+        time.sleep(0.1)
+    assert started.exists(), "the suite never ran"
+    (repo.parent / "next.sh").write_text("true\n")
+    env = {**_env(repo), "KIPI_VERIFY_LOCK_WAIT": "50", "KIPI_VERIFY_HOLD_LIMIT": "0.1"}
+    waited = subprocess.run(["bash", str(repo / QS / "scripts/verify-throttle.sh"), str(repo.parent / "next.sh")], env=env)
+    out = hung.communicate(timeout=60)[0]
+    assert waited.returncode == 0
+    assert not after.exists(), out
+    if early_red:
+        assert hung.returncode == 1 and "COLLISION" not in out and "verify.sh FAILED (1/" in out, out
+    else:
+        assert hung.returncode == 75 and "verify.sh: COLLISION" in out, out
+
+
 def test_a_detached_head_runs_its_tests(repo):
     _git(repo, "checkout", "-q", "--detach")
     _stage(repo)
@@ -193,6 +227,107 @@ def test_a_test_github_cannot_run_stays_with_the_commit_that_selects_it(repo):
     _stage(repo, "suite/conftest.py", "X = 1\n")
     rc, out = _verify(repo)
     assert rc == 0 and "mac_only only" not in out, "a change that selects the whole suite runs none of them here: " + out
+
+
+# --- a sync commit on a project's main -----------------------------------
+
+A, B = QS + "shared/a.txt", QS + "shared/b.txt"
+
+
+RULE = ".claude/rules/shared.md"
+
+
+@pytest.fixture
+def synced(repo, tmp_path):
+    """A project on its main that holds version 1 of two shared files; kipi-system is at 2."""
+    kipi = tmp_path / "home/.local/state/kipi/dispatch/kipi-system"
+    (kipi / QS / "shared").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(kipi)], check=True)
+    for v in ("1", "2"):
+        for f in (A, B):
+            (kipi / f).write_text(f"{f} {v}\n")
+        (kipi / RULE).parent.mkdir(parents=True, exist_ok=True)
+        (kipi / RULE).write_text(f"{RULE} {v}\n")
+        _git(kipi, "add", "-A")
+        _git(kipi, "-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-q", "-m", v)
+    for f in ("kipi-update-shipped-blobs.py", QS + "scripts/skeleton_bytes.py", QS + "scripts/change-size.py"):
+        (kipi / f).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / f, kipi / f)
+    _git(repo, "checkout", "-q", "main")
+    _version(repo, "1", "1")
+    _stage(repo, RULE, f"{RULE} 1\n")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "sync 1")
+    _marker(repo).write_text(f"{os.getpid()} 2026-12-24T16:00:00Z\n")  # as kipi-update.sh writes it
+    return repo
+
+
+def _marker(d: Path) -> Path:
+    return d / ".git/kipi-update.run"
+
+
+def _version(d: Path, a, b):
+    for f, v in ((A, a), (B, b)):
+        _stage(d, f, f"{f} {v}\n")
+
+
+def _here(d: Path, *args):
+    """The reason the suites run on the Mac, or "" when they are left to GitHub."""
+    r = subprocess.run([sys.executable, str(d / QS / "scripts/tests_on_github.py"), "--repo", str(d), *args],
+                       env={**_env(d), "HOME": str(d.parent / "home")}, capture_output=True, text=True)
+    assert r.returncode in (0, 1), r.stderr
+    return "" if r.returncode == 0 else r.stdout + r.stderr
+
+
+def test_a_whole_sync_on_main_leaves_its_tests_to_github(synced):
+    _version(synced, "2", "2")
+    assert _here(synced) == ""
+    assert "it is a push" in _here(synced, "--branch", "main", "--rev", "HEAD")
+
+
+def test_the_config_commit_of_a_sync_leaves_its_tests_to_github_too(synced):
+    """PR #1634 review: the updater commits twice, and the second commit was still held up."""
+    _stage(synced, RULE, f"{RULE} 2\n")
+    _stage(synced, ".claude/settings.json", '{"made": "for this project"}\n')
+    assert _here(synced) == ""
+    _stage(synced, ".claude/rules/mine.md", "our own rule\n")
+    assert "kipi-system's main never had" in _here(synced)
+
+
+@pytest.mark.parametrize("marker", [None, "1 2026-12-24T16:00:00Z\n", ""], ids=["none", "another process", "empty"])
+def test_the_same_bytes_without_the_updater_are_tested_here(synced, marker):
+    """A rollback puts a whole older version back, and no PR carries it to GitHub."""
+    _marker(synced).unlink()
+    if marker is not None:
+        _marker(synced).write_text(marker)
+    _version(synced, "2", "2")
+    assert "the fleet updater did not make it" in _here(synced)
+
+
+def test_a_sync_leaves_the_projects_own_version_alone(synced):
+    _version(synced, "1", "mine")
+    _git(synced, "commit", "-q", "--no-verify", "-m", "our own b")
+    _version(synced, "2", "mine")
+    assert _here(synced) == ""
+    _version(synced, "2", "2")
+    assert "replaces a file the project edited" in _here(synced)
+
+
+@pytest.mark.parametrize("a, b, own, says", [
+    ("2", "1", False, "not one whole version"),
+    ("2", "2", True, "not only shared files"),
+    ("2", "3", False, "kipi-system's main never had"),
+])
+def test_any_other_commit_on_main_is_tested_here(synced, a, b, own, says):
+    _version(synced, a, b)
+    if own:
+        _stage(synced)
+    assert says in _here(synced)
+
+
+def test_without_kipi_system_a_sync_on_main_is_tested_here(synced):
+    _version(synced, "2", "2")
+    (synced.parent / "home").rename(synced.parent / "gone")
+    assert "could not be read" in _here(synced)
 
 
 # --- the push ------------------------------------------------------------

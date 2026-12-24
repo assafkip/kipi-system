@@ -74,16 +74,43 @@ def test_without_the_map_the_reader_test_is_missed(tmp_path):
     assert "pipeline/tests/test_email_voice_loop.py" not in chosen
 
 
-def test_readers_never_replace_the_fallback_for_an_unowned_path(tmp_path):
-    # PR #1094 review round 1: a mapped path that no test names must still reach
-    # the fallback (here the full suite), not shrink to the readers' importers.
+def test_declared_readers_own_a_path_no_test_names(tmp_path):
+    # ASK-7947: the readers declaration is the ownership, so a generated note
+    # does not fall through to the generic fallback's unrelated tests.
     root = _repo(tmp_path, DECL)
     p = tmp_path / SUITE / "voice" / "drafts.jsonl"
     p.write_text("{}\n")
     subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
     for door in ("staged", "changed"):
         mode, chosen, why = vs.select(str(root), SUITE, [f"{SUITE}/voice/drafts.jsonl"], door=door)
+        assert mode == "select", (door, why)
+        assert "pipeline/tests/test_email_voice_loop.py" in chosen, (door, why)
+        assert not any("fallback:" in w for w in why), (door, why)
+
+
+def test_a_path_no_reader_declares_still_reaches_the_fallback(tmp_path):
+    # The other side of ASK-7947: readers own only the paths their glob matches.
+    root = _repo(tmp_path, DECL)
+    p = tmp_path / SUITE / "memory" / "weekly" / "2026-W52.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("# note\n")
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    for door in ("staged", "changed"):
+        mode, chosen, why = vs.select(
+            str(root), SUITE, [f"{SUITE}/memory/weekly/2026-W52.md"], door=door)
         assert mode == "full", (door, why)
+        assert any("fallback:" in w for w in why), (door, why)
+
+
+def test_a_reader_no_test_imports_owns_nothing(tmp_path):
+    # In a commit with another file, that file's tests must not hide that this path has none.
+    root = _repo(tmp_path, "voice/*.jsonl pipeline/lonely.py\n")
+    for rel in ("pipeline/lonely.py", "voice/drafts.jsonl"):
+        (tmp_path / SUITE / rel).write_text("")
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    mode, _chosen, why = vs.select(
+        str(root), SUITE, [f"{SUITE}/voice/drafts.jsonl", f"{SUITE}/pipeline/unrelated.py"], door="changed")
+    assert mode == "full" and any("fallback:" in w for w in why), why
 
 
 def test_a_stale_reader_runs_the_full_suite(tmp_path):
