@@ -492,10 +492,7 @@ pr_head_sha() {
 # PR. A run that never got there (another session's claim, a worktree that could
 # not be made) leaves the previous run's word standing. That is safe in the
 # direction that matters: "armed" goes false only when a human turns auto-merge
-# off or when automerge_disarm does it at gate 50 (ASK-2036) -- the disarmer is
-# the SECOND writer of this record and writes it at the same call site, so the
-# next reader never sees a stale "armed" over a PR it just
-# unqueued. converge re-arms anything recorded "unarmed"/"unknown" or absent
+# off. converge re-arms anything recorded "unarmed"/"unknown" or absent
 # (ASK-310), which is a no-op on a PR that is in fact armed. Absent means absent -- the
 # reader gets an empty string and must claim nothing.
 record_automerge() {
@@ -701,7 +698,7 @@ automerge_arm() {
 # verdict. The arm has to come back off.
 #
 # SINCE ASK-3832 rework_gate never returns 50, so the worker no longer calls
-# this. It stays for converge.sh, whose gate-50 branch is now unreachable.
+# this. The arm above does, when it armed what it should not have.
 #
 # THE SAFE DIRECTION IS TO WRITE, NOT TO SKIP. gh is only skipped when the probe
 # says EXPLICITLY false: disabling auto-merge on a PR that does not have it is a
@@ -779,8 +776,7 @@ _sha_norm() { printf '%s' "${1:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower
 #                     re-review at the new sha. NEVER merge, never auto-approve.)
 #   There is no 50 any more. It was "degraded" (ASK-2036) and ASK-3832 removed
 #   it: a degraded (Opus fallback) approval is an approval. The 5th argument is
-#   accepted and IGNORED, because converge.sh still passes the flag. See the
-#   degraded section below.
+#   accepted and IGNORED. See the degraded section below.
 #
 # WHY MERGEABILITY IS PART OF THE GATE (ASK-212, sp-71b63e62)
 # ----------------------------------------------------------
@@ -1100,8 +1096,30 @@ later_round_drop_apply() {
 #   - a merge base is unknown, or a diff cannot be read
 #   - the approved head's PR diff is empty (nothing was approved to carry)
 #   - the PR's own diff changed between the two heads
+# ONE CHANGE OF THE PR'S DIFF CARRIES (ASK-4947): the commit in which `issue_runner.py close`
+# closes the work order. The close needs the approval, so it always lands after it, and it cost
+# PR 1503 and PR 1573 a round with nothing to read. order-close-delta.py proves from the diff that
+# the push holds that and no other line; without the script, or on any other answer, no carry.
+# A PUSH WITH MERGES IN IT IS JUDGED MERGE BY MERGE. Read, main taken in, closed: over the whole
+# range main's own files looked like part of the close, and PR 1667 paid a round (2026-12-24).
+# Every merge and every stretch between two merges must carry by itself, by the rules above, so
+# a conflict resolved by hand or one more line in a merge commit is still read.
 approval_carry_paths() {
-  local repo="$1" base="$2" approved="$3" head="$4" mb_a mb_h d_a d_h
+  local repo="$1" base="$2" at="$3" head="$4" why step
+  why="$(_approval_carry_step "$@")"
+  if [ "$why" != "carry" ]; then
+    # Each merge as two steps: up to its first parent, then the merge itself.
+    for step in $(git -C "$repo" rev-list --first-parent --merges --reverse --parents "$at..$head" 2>/dev/null | awk '{print $2; print $1}') "$head"; do
+      why="$(_approval_carry_step "$repo" "$base" "$at" "$step")"
+      [ "$why" = "carry" ] || break
+      at="$step"
+    done
+  fi
+  echo "$why"
+}
+
+_approval_carry_step() {
+  local repo="$1" base="$2" approved="$3" head="$4" mb_a mb_h d_a d_h close
   [ -n "$repo" ] && [ -n "$base" ] && [ -n "$approved" ] && [ -n "$head" ] || { echo "no: missing input"; return 0; }
   # A missing object is said as missing, not as a rebase (PR #1082 review, minor).
   git -C "$repo" cat-file -e "${head}^{commit}" 2>/dev/null || { echo "no: ${head:0:12} is not in $repo"; return 0; }
@@ -1113,7 +1131,13 @@ approval_carry_paths() {
   d_a="$(git -C "$repo" diff --full-index --binary --no-renames "$mb_a" "$approved" 2>/dev/null)" || { echo "no: cannot read the approved PR diff"; return 0; }
   d_h="$(git -C "$repo" diff --full-index --binary --no-renames "$mb_h" "$head" 2>/dev/null)" || { echo "no: cannot read the PR diff at ${head:0:12}"; return 0; }
   [ -n "$d_a" ] || { echo "no: the approved head has an empty PR diff"; return 0; }
-  [ "$d_a" = "$d_h" ] || { echo "no: the push changes the PR's own diff, so a delta review reads it"; return 0; }
+  if [ "$d_a" != "$d_h" ]; then
+    close="$(python3 "$_PV_LIB_DIR/order-close-delta.py" "$repo" "$approved" "$head" 2>/dev/null)" || close=""
+    case "$close" in
+      "order-close "*) ;;
+      *) echo "no: the push changes the PR's own diff, so a delta review reads it (${close:-order-close-delta.py gave no answer})"; return 0 ;;
+    esac
+  fi
   echo "carry"
 }
 
@@ -1568,8 +1592,7 @@ except Exception: pass' "$f" 2>/dev/null || true
 # certified Claude reviewing Claude as the independent second opinion.
 #
 # WHO READS IT NOW (ASK-3832). Not rework_gate: a degraded approval is an
-# approval (RULE-2026-11-06-C). converge.sh still passes it to the gate, where
-# it is ignored, and linear-worker.sh reads it to say in its run log that an
+# approval (RULE-2026-11-06-C). linear-worker.sh reads it to say in its run log that an
 # approval it is arming came from the fallback. Both engine defaults have read
 # `claude` since #319, so `1` appears only on an `--engine codex` run that hit
 # an outage. case 9 of test-degraded-approval-gate.sh pins this contract so the

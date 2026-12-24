@@ -13,7 +13,7 @@
 set -uo pipefail
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SUT="$SCRIPTS/open-loops-heartbeat.sh"
+SUT="${KIPI_HEARTBEAT_UNDER_TEST:-$SCRIPTS/open-loops-heartbeat.sh}"
 # The heartbeat sources the worker's classifier (PR #421 round 16), so every
 # fixture tree needs it beside the script. Resolved once, here: the fixture
 # builders cd elsewhere, and a path relative to BASH_SOURCE breaks there.
@@ -60,7 +60,7 @@ build_fixture() {
   printf '{"instances":[{"name":"fake","path":"%s"}]}\n' "$inst" \
     > "$skel/instance-registry.json"
 
-  printf '#!/bin/bash\nexit %s\n' "$claude_rc" > "$tmp/bin/claude"
+  printf '#!/bin/bash\necho "$*" > "%s/claude-args"\nexit %s\n' "$tmp" "$claude_rc" > "$tmp/bin/claude"
   chmod +x "$tmp/bin/claude"
   door_stub "$skel" "$tmp"
 
@@ -111,6 +111,50 @@ else
   FAIL=$((FAIL + 1))
 fi
 rm -rf "$TMPD"
+
+# --- ASK-7964: the agent launch states its own permission mode ----------------
+# The heartbeat's claude seat used to inherit permissions.defaultMode from each
+# project's .claude/settings.json, so changing that file for the founder's own
+# sessions also changed this unattended run. The launch itself must state the
+# mode it has always had, and nothing wider.
+TMPM="$(build_fixture 0)"
+PATH="$TMPM/bin:$PATH" KIPI_REPO="$TMPM/skel" \
+  bash "$TMPM/skel/q-system/.q-system/scripts/open-loops-heartbeat.sh" >/dev/null 2>&1
+MODE_ARGS="$(cat "$TMPM/claude-args" 2>/dev/null)"
+MODE_FLAGS="$(grep -o -- '--permission-mode[ =][^ ]*' <<<"$MODE_ARGS" | tr '\n' ' ')"
+if [ "$MODE_FLAGS" = "--permission-mode acceptEdits " ]; then
+  echo "PASS  the heartbeat launch states --permission-mode acceptEdits, and nothing wider"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL  the heartbeat launch permission mode is ${MODE_FLAGS:-unset}, want --permission-mode acceptEdits"
+  FAIL=$((FAIL + 1))
+fi
+rm -rf "$TMPM"
+
+# --- the job must be able to find the program it calls ------------------------
+# The launchd PATH is not the shell's. A job that cannot find its program must
+# report a FAILED run, never a quiet successful skip: a skip that exits 0 is
+# indistinguishable from a night with no work, which is how a wrong path can
+# process zero items for days.
+run_without_claude() {
+  local tmp rc
+  tmp="$(build_fixture 0)"
+  rm -f "$tmp/bin/claude"
+  # The real launchd PATH from com.kipi.openloops-heartbeat.plist, minus the
+  # home directory this fixture controls. No claude can be found on it.
+  PATH="$tmp/bin:/usr/bin:/bin:/usr/sbin:/sbin" KIPI_REPO="$tmp/skel" \
+    bash "$tmp/skel/q-system/.q-system/scripts/open-loops-heartbeat.sh" >/dev/null 2>&1
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "PASS  a missing claude CLI fails the sweep instead of skipping it (exit $rc)"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL  a missing claude CLI reported a clean run with no work done"
+    FAIL=$((FAIL + 1))
+  fi
+  rm -rf "$tmp"
+}
+run_without_claude
 
 # --- ASK-869: one machine-wide condition is ONE alert, not one per instance ---
 # Measured 2026-08-15: the account hit its weekly limit, every `claude -p` in the
@@ -480,6 +524,15 @@ else
   FAIL=$((FAIL + 1))
 fi
 rm -rf "$(dirname "$MUT")"
+
+LESSON="$SCRIPTS/../../lessons/a-scheduled-job-must-find-the-program-it-calls.md"
+if [ -f "$LESSON" ] && grep -q "^held_by: q-system/.q-system/scripts/test/test-open-loops-heartbeat-exit.sh$" "$LESSON"; then
+  echo "PASS  the lesson names this test as its holder"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL  the lesson does not name this test as its holder"
+  FAIL=$((FAIL + 1))
+fi
 
 echo "---"
 echo "passed=$PASS failed=$FAIL"

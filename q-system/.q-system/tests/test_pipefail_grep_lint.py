@@ -70,12 +70,20 @@ RACY = {
     "flag with a value": 'echo "$OUT" | grep -qm1 x',
     "after a # that is no comment": 'echo "a # b" "${X#y}"; echo "$OUT" | grep -q x',
     "inside $( )": 'N="$(echo "$OUT" | grep -q x && echo yes)"',
+    "grep -m": 'D="$(printf \'%s\\n\' "$OUT" | grep -m1 x | cut -c1-9)"',
+    "awk exit": 'F="$(printf \'%s\\n\' "$OUT" | awk \'NF {print; exit}\')"',
+    "awk exit, a program of many lines": 'printf \'%s\\n\' "$OUT" |\n  awk -v k="$K" \'\n    $1 == k { print $3; exit }\n  \'',
+    "awk exit after a pattern with END in it": 'echo "$OUT" | awk \'/DIFF_END x/ && c { exit } c { print }\'',
+    "awk exit before END": 'echo "$OUT" | awk \'/x/ {exit 1} END {print n}\'',
     "git archive into tar": 'git -C "$D/x y" archive HEAD -- q-system/ 2>/dev/null | tar -x -C "$T"',
     "tar into tar": '(cd "$D" && tar -cf - .) | tar -xf - -C "$T"',
     "git archive, continued": 'git archive --format=tar HEAD \\\n  | /usr/bin/tar -xf - -C "$T"',
 }
 SAFE = {
     "here-string": 'grep -q x <<<"$OUT"',
+    "awk here-string": 'F="$(awk \'NF {print; exit}\' <<<"$OUT")"',
+    "awk that reads it all": 'echo "$OUT" | awk \'{n++} END {exit n!=140}\'',
+    "awk with exit in a comment": 'echo "$OUT" | awk \'{print} # no exit here\n\'',
     "archive through a file": 'git archive -o "$T.tar" HEAD && tar -xf "$T.tar" -C "$T"',
     "archive to a reader of everything": 'git archive HEAD | wc -c',
     "tar in a comment": 'X=1  # was: git archive HEAD | tar -x',
@@ -182,7 +190,7 @@ def test_a_fixed_line_cannot_come_back_through_its_old_baseline_entry(tmp_path):
 
 def test_mutant_that_drops_the_quiet_test_lets_the_line_through(tmp_path):
     source = LINT.read_text()
-    broken = source.replace("if quiet(grep_args(text[head.end():end])):", "if False:")
+    broken = source.replace("if quiet(args) or stops_at_count(args):", "if False:")
     assert broken != source
     mutant = tmp_path / "mutant.py"
     mutant.write_text(broken)

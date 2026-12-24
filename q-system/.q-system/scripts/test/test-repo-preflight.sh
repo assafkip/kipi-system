@@ -116,6 +116,8 @@ case "${*}" in
         echo '{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","documentation_url":"https://docs.github.com/rest","status":"403"}'
         echo "gh: Upgrade to GitHub Pro (HTTP 403)" >&2
         exit 1 ;;
+      # The reviews object is there on purpose: any review passed check 7 before.
+      only=*) echo '{"required_pull_request_reviews":{"x":1},"required_status_checks":'"${STUB_GH_PROTECTION#only=}"'}'; exit 0 ;;
       ok) : ;;
       *) echo "Branch not protected" >&2; exit 1 ;;
     esac
@@ -1474,6 +1476,25 @@ OUT="$(pf26 "$UNREG")"; RC=$?
 { [ "$RC" != "0" ] && [ "$(calls26)" = "0" ] && grep -q '^FAIL hooks:.*nothing picks this up: no row in instance-registry.json' <<<"$OUT"; } \
   && ok "no registry row: refused, and the line says no fleet job clears it" \
   || bad "an unregistered repo's FAIL line names a job that does not reach it (rc=$RC calls=$(calls26)): $OUT"
+
+echo "== chief main must require the reviewer's status BY NAME (ASK-7570) =="
+# chief PR 703 merged one second after auto-merge was armed, with no verdict: main required
+# validate and p1-gate only, and check 7 passed on any required check.
+CHIEF="$(make_good_repo chief)"
+OUT="$(STUB_GH_PROTECTION='only={"contexts":["validate","p1-gate"]}' run_preflight "$CHIEF")"
+{ [ "$(STUB_GH_PROTECTION='only={"contexts":["validate","p1-gate"]}' pf_rc "$CHIEF")" != "0" ] \
+    && grep -q '^FAIL branch-protection:.*does not require kipi/reviewer-approved;' <<<"$OUT"; } \
+  && ok "chief without kipi/reviewer-approved is refused, and the line names only that check" \
+  || bad "THE DEFECT: chief passed with no reviewer status required: $OUT"
+for BODY in '{"contexts":["validate","p1-gate","kipi/reviewer-approved"]}' \
+            '{"checks":[{"context":"validate"},{"context":"p1-gate"},{"context":"kipi/reviewer-approved"}]}'; do
+  [ "$(STUB_GH_PROTECTION="only=$BODY" pf_rc "$CHIEF")" = "0" ] \
+    && ok "chief with all three required passes: ${BODY%%:*}}" \
+    || bad "chief with all three required was refused: $BODY"
+done
+[ "$(STUB_GH_PROTECTION='only={"contexts":["ci"]}' pf_rc "$GOOD")" = "0" ] \
+  && ok "another repo keeps the old rule: any required check is enough" \
+  || bad "the three names were asked of a repo that is not chief"
 
 echo
 echo "-------- $PASS passed, $FAIL failed --------"

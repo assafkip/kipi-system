@@ -233,7 +233,14 @@ sleep 1
 MDS="$WORK/home/.config/kipi/pr-reviews"
 n_md() { ls "$MDS"/example-owner_example-repo__pr-1-*.md 2>/dev/null | wc -l | tr -d ' '; }
 before="$(calls)"; md_before="$(n_md)"; rec_before="$(cksum < "$REC")"; : > "$GH_LOG"
+# What a killed run left goes on this short road too (PR 1664 review): it stayed for good while
+# every later run reused the verdict.
+SCRATCH="$WORK/home/.config/kipi/review-scratch"
+bash -c 'exit 0' & gone=$!; wait "$gone" 2>/dev/null || true
+for d in run.killed ctx.killed; do mkdir -p "$SCRATCH/$d"; echo "$gone" > "$SCRATCH/$d/.review-pid"; done
 run_reviewer "$WORK/r3a.out"
+[ ! -e "$SCRATCH/run.killed" ] && [ ! -e "$SCRATCH/ctx.killed" ] \
+  || fail "the same-head reuse left a killed run's folders: $(ls "$SCRATCH")"
 [ "$(calls)" = "$before" ] || fail "THE DEFECT (ASK-6052): a dry run on the reviewed head called the model again:
 $(tail -10 "$WORK/r3a.out")"
 [ "$(cat "$WORK/r3a.out.rc")" = "0" ] || fail "a dry run on the reviewed head exited $(cat "$WORK/r3a.out.rc"):

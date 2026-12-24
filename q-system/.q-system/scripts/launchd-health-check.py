@@ -63,6 +63,9 @@ WATCHED_PREFIXES = (
     "com.claudedaddy.",  # social posters (Pinterest/X/YouTube/refill/repo)
     "com.ask.",          # ASK AI podcast
     "com.assaf.",        # competitive-analysis morning
+    "com.accountant.",   # daily_books; founder's books job (ASK-7895)
+    "com.leads.",        # daily + respond; founder's lead pipeline (ASK-7895)
+    "com.learned.",      # collect/file/respond; learning pipeline (ASK-7895)
 )
 
 # Instance-local additions, one prefix per line ('#' starts a comment). Lives in
@@ -87,6 +90,7 @@ IGNORED_PREFIXES = (
     "com.docker.",
     "com.google.",
     "com.contourdesign.",
+    "homebrew.mxcl.",   # Homebrew services (postgresql@15); third-party (ASK-7895)
 )
 
 # Host-local denylist additions, same format as EXTRA_PREFIXES_FILE. The skeleton
@@ -251,7 +255,11 @@ def load_stopped_labels():
 DEFAULT_PRODUCERS_FILE = HERE.parent / "ticket-producers.json"
 PRODUCERS_FILE = DEFAULT_PRODUCERS_FILE
 TICKET_PRODUCERS_FILE = DEFAULT_PRODUCERS_FILE
+HEARTBEAT_JOBS_FILE = HERE.parent / "heartbeat-jobs.json"
+LAUNCHD_PLIST_DIR = HERE
 PAUSED_CONSUMER_DETAIL = "RED: paused but still named as a ticket consumer"
+_CONSUMER_SCRIPT = re.compile(r"[\w.\-/~]+\.(?:py|sh)\b")
+_PLIST_SCRIPT = re.compile(r"q-system/\.q-system/scripts/[\w.-]+\.(?:py|sh)\b")
 
 
 def _producers_file(path=None):
@@ -270,30 +278,93 @@ def _consumer_script_stem(consumer):
     return re.sub(r"\.(?:py|sh)$", "", os.path.basename(match.group(0)))
 
 
-def producer_consumer_stems(path=None):
-    """Launchd label stems for every script named as a producer/route consumer."""
+def _producer_consumers(path=None):
     try:
         data = json.loads(_producers_file(path).read_text())
     except (OSError, ValueError):
-        return set()
-    stems = set()
+        return []
+    consumers = []
     for row in data.get("producers") or []:
-        consumers = [row.get("consumer")]
+        consumers.append(row.get("consumer"))
         consumers.extend(rt.get("consumer") for rt in row.get("routes") or []
                          if isinstance(rt, dict))
-        for consumer in consumers:
-            stem = _consumer_script_stem(consumer)
-            if stem:
-                stems.add(stem)
+    return [c for c in consumers if c]
+
+
+def _consumer_script_path(consumer):
+    match = _CONSUMER_SCRIPT.search(consumer or "")
+    if not match:
+        return ""
+    path = match.group(0).replace("\\", "/")
+    marker = "q-system/.q-system/scripts/"
+    if marker in path:
+        return path[path.index(marker):]
+    return path
+
+
+def _launchd_labels_by_script():
+    """{script path: launchd labels} from heartbeat-jobs.json and the plists."""
+    labels = {}
+    try:
+        data = json.loads(Path(HEARTBEAT_JOBS_FILE).read_text())
+        jobs = data.get("jobs") or {}
+        rows = jobs.values() if isinstance(jobs, dict) else jobs
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            producer, label = row.get("producer"), row.get("launchd")
+            if producer and label:
+                labels.setdefault(producer, set()).add(label)
+    except (OSError, ValueError):
+        pass
+    try:
+        names = os.listdir(LAUNCHD_PLIST_DIR)
+    except OSError:
+        names = []
+    for name in names:
+        if not name.endswith(".plist"):
+            continue
+        label = name[:-len(".plist")]
+        try:
+            text = (Path(LAUNCHD_PLIST_DIR) / name).read_text()
+        except OSError:
+            continue
+        for match in _PLIST_SCRIPT.finditer(text):
+            producer = match.group(0)
+            if os.path.basename(producer) in ("install-plist.sh", "kipi-job-pinned.sh",
+                                              "heartbeat.py"):
+                continue
+            labels.setdefault(producer, set()).add(label)
+    return labels
+
+
+def producer_consumer_stems(path=None):
+    """Launchd label stems for every script named as a producer/route consumer."""
+    stems = set()
+    for consumer in _producer_consumers(path):
+        stem = _consumer_script_stem(consumer)
+        if stem:
+            stems.add(stem)
     return stems
+
+
+def producer_consumer_launchd_labels(path=None):
+    """The declared launchd labels for every script consumer in the registry."""
+    table = _launchd_labels_by_script()
+    labels = set()
+    for consumer in _producer_consumers(path):
+        labels |= table.get(_consumer_script_path(consumer), set())
+    return labels
 
 
 def paused_route_consumer_labels(paused, path=None):
     """The paused labels that ticket-producers.json still names as consumers."""
     stems = producer_consumer_stems(path)
-    if not stems:
+    declared = producer_consumer_launchd_labels(path)
+    if not stems and not declared:
         return set()
-    return {label for label in paused if label.rsplit(".", 1)[-1] in stems}
+    return {label for label in paused
+            if label in declared or label.rsplit(".", 1)[-1] in stems}
 
 
 # A job whose exit code IS its answer (ASK-1687, ASK-2551). io.askconsulting.ask-sameness
@@ -332,23 +403,54 @@ def status_problem(label, paused, paused_consumers=None):
     A paused label that ticket-producers.json still names as a consumer is RED,
     not an ordinary deliberate pause. `paused_consumers` is the precomputed set
     for the caller's registry; a direct caller gets it computed once here.
+    The job's actual loaded state wins over a possibly stale pause ledger.
     """
+    kind, code = job_status(label)
+    if kind == "failing":
+        if verdict_reason(label, code):
+            return None  # its declared verdict exit: the job ran and answered
+        return (label, "failing", f"exit {code}")
+    if kind == "ok":
+        return None
     if label in paused:
         if paused_consumers is None:
             paused_consumers = paused_route_consumer_labels(paused)
         if label in paused_consumers:
             return (label, "paused_consumer", PAUSED_CONSUMER_DETAIL)
-    kind, code = job_status(label)
-    if kind == "failing" and verdict_reason(label, code):
-        return None  # its declared verdict exit: the job ran and answered
-    if kind == "failing":
-        return (label, "failing", f"exit {code}")
-    if kind != "not_loaded":
-        return None
-    if label in paused:
+        if kind == "unknown":
+            return None
         # Intentional. Reported so it stays visible, never pinged.
         return (label, "paused", "paused on purpose")
+    if kind == "unknown":
+        return None
     return (label, "not_loaded", "installed but not running")
+
+
+def job_recovered(label, stopped=None, ran_clean=None):
+    """Positive evidence that a bundle member absent from findings recovered.
+
+    Unknown is NOT recovered. A deliberately stopped job and a job whose plist
+    is gone are intentionally absent; a clean launchctl status and a declared
+    verdict exit are recovered. Used only by legacy bundle retirement.
+
+    `ran_clean` is the caller's launchctl-print probe. Status 0 alone is not
+    recovery: a loaded job that has never exited also reports status 0.
+    """
+    stopped = load_stopped_labels() if stopped is None else stopped
+    kind, code = job_status(label)
+    if kind == "ok":
+        try:
+            probe = ran_clean if ran_clean is not None else _fleet_health()._ran_clean
+            return bool(probe(label))
+        except Exception:  # noqa: BLE001 - no evidence is not recovery
+            return False
+    if kind == "failing":
+        return bool(verdict_reason(label, code))
+    if label in stopped:
+        return True
+    if kind == "not_loaded" and not (LAUNCH_AGENTS / f"{label}.plist").exists():
+        return True
+    return False
 
 
 def discover_problems():
@@ -366,6 +468,7 @@ def discover_problems():
     paused_consumers = paused_route_consumer_labels(paused_ledger) if paused_ledger else set()
     watched = load_watched_prefixes()
     ignored = load_ignored_prefixes()
+    checked = set()
     for plist in sorted(LAUNCH_AGENTS.glob("*.plist")):
         label = plist.stem
         is_watched = label.startswith(watched)
@@ -373,14 +476,23 @@ def discover_problems():
             continue
         if not is_watched:
             unwatched.setdefault(family_of(label), []).append(label)
+        checked.add(label)
         problem = status_problem(label, paused, paused_consumers)
         if problem:
             problems.append(problem)
     # A paused consumer may have no plist on this host any more. It is still a
-    # dead route, so it gets the same single red row, once per label.
-    seen = {label for label, _kind, _detail in problems}
-    for label in sorted(paused_consumers - seen):
-        problems.append((label, "paused_consumer", PAUSED_CONSUMER_DETAIL))
+    # dead route, so it gets the same single red row, once per label. A loaded
+    # healthy job is a stale ledger line, not a dead consumer.
+    for label in sorted(paused_consumers - checked):
+        kind, code = job_status(label)
+        if kind == "failing":
+            if verdict_reason(label, code):
+                continue
+            problems.append((label, "failing", f"exit {code}"))
+        elif kind == "ok":
+            continue
+        else:
+            problems.append((label, "paused_consumer", PAUSED_CONSUMER_DETAIL))
     for family, members in sorted(unwatched.items()):
         problems.append((family, "unwatched_family",
                          f"{len(members)} installed job(s) in a family neither "
@@ -483,6 +595,39 @@ def _notify_sender():
         except Exception:  # noqa: BLE001
             _NOTIFY_SENDER = None
     return _NOTIFY_SENDER
+
+
+def notify_label():
+    """The label slack-notify.sh prefixes to every alert it files.
+
+    Retirement looks up the legacy aggregate under the fingerprint of the
+    message the notifier actually filed, so this is the same resolution the
+    shell script runs: explicit env first, then the git checkout basename, then
+    the degenerate-label guard. A mismatch here leaves the old aggregate open
+    next to its per-job replacements.
+    """
+    label = os.environ.get("KIPI_NOTIFY_LABEL") or os.environ.get("KIPI_INSTANCE_NAME") or ""
+    if not label:
+        top = ""
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"],
+                capture_output=True, text=True, timeout=10)
+            if result.returncode == 0:
+                top = result.stdout.strip()
+        except Exception:  # noqa: BLE001 - fall back to the working directory
+            pass
+        if not top:
+            top = os.getcwd()
+        label = os.path.basename(top)
+    if label in ("", "/", ".", ".."):
+        label = "unknown-project"
+    return label
+
+
+def notify_message(message):
+    """`message` as slack-notify.sh files it, with the instance prefix."""
+    return f"[{notify_label()}] {message}"
 
 
 def send_ping(message):
@@ -599,6 +744,38 @@ def _fleet_health():
     return _FLEET_HEALTH
 
 
+_ALERT_TO_LINEAR = None
+
+
+def _alert_to_linear():
+    """Lazily load alert-to-linear.py for whole-batch legacy migration."""
+    global _ALERT_TO_LINEAR
+    if _ALERT_TO_LINEAR is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "a2l_watchdog", HERE / "alert-to-linear.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _ALERT_TO_LINEAR = module
+    return _ALERT_TO_LINEAR
+
+
+def retire_legacy_alerts(alerts):
+    """Retire the old aggregate only after every per-job alert landed.
+
+    `alerts` is (message, delivered) for this run's due alerts. A failed or
+    undelivered job keeps the aggregate open, because it is still the only
+    ticket carrying that job. Migration failures never stop the watchdog.
+    """
+    try:
+        return _alert_to_linear().retire_legacy_watchdog_batch(alerts)
+    except Exception as exc:  # noqa: BLE001 - migration must not stop the watchdog
+        print(f"legacy aggregate retirement skipped: "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return []
+
+
 def linear_findings(problems):
     """Turn watchdog problems into fleet-health finding dicts, ready to file."""
     fleet_health = _fleet_health()
@@ -645,9 +822,24 @@ def file_linear_findings(problems, apply=True):
         return {"created": 0, "existing": 0, "skipped_no_key": owed, "owed": owed}
     if not findings:
         return {"created": 0, "existing": 0, "skipped_no_key": 0, "owed": 0}
+    filer = _fleet_health()
+    migration = {}
     try:
-        outcome = _fleet_health().file_findings(
-            findings, apply=apply, filer="launchd-health-check.py")
+        import inspect
+        if "recovery_check" in inspect.signature(
+                filer.file_findings).parameters:
+            try:
+                stopped = load_stopped_labels()
+            except Exception:  # noqa: BLE001 - unknown stopped is not recovery
+                stopped = set()
+            migration["recovery_check"] = (
+                lambda label: job_recovered(label, stopped))
+    except (TypeError, ValueError):
+        pass  # an older filer has no recovery-evidence contract
+    try:
+        outcome = filer.file_findings(
+            findings, apply=apply, filer="launchd-health-check.py",
+            bundle=False, **migration)
     except Exception as exc:  # noqa: BLE001
         print(f"linear filing skipped: {exc}", file=sys.stderr)
         return {"created": 0, "existing": 0, "skipped_no_key": len(findings),
@@ -657,6 +849,12 @@ def file_linear_findings(problems, apply=True):
     # without that number the reporter below can only trust the failure buckets
     # it happens to know the names of.
     outcome["owed"] = len(findings)
+    by_key = outcome.get("by_key")
+    if by_key:
+        outcome["per_job"] = {
+            f["subject"]: by_key.get(f["key"], "unreported")
+            for f in findings
+        }
     return outcome
 
 
@@ -705,6 +903,21 @@ def unfiled_count(outcome):
         return fallback
     landed = sum(outcome.get(bucket, 0) for bucket in LANDED_BUCKETS)
     return max(outcome["owed"] - landed, fallback)
+
+
+def job_filing_failed(outcome, label):
+    """True/False when the filer reported per-job outcomes; None when it did not.
+
+    None means an older or stubbed filer returned only aggregate buckets. The
+    caller keeps the old conservative batch warning for that case rather than
+    inventing an attribution the data cannot support. A bucket the filer did
+    not report for this job is treated as not filed, the same allowlist rule
+    `unfiled_count` applies to the whole batch.
+    """
+    per_job = outcome.get("per_job")
+    if per_job is None:
+        return None
+    return per_job.get(label, "unreported") not in LANDED_BUCKETS
 
 
 def linear_report_line(outcome, dry_run):
@@ -908,6 +1121,17 @@ def run_intent_check(dry_run, broken_labels=frozenset()):
     commit(delivered=bool(everyone_told or delivered))
 
 
+def job_alert_message(label, kind, detail):
+    """One job's alert line. The label is the identity, so it leads.
+
+    ASK-7895: the old aggregate rendered every due job into one message, which
+    alert-to-linear.py's rollup rule fingerprinted as one condition. A line per
+    job is what makes the job label part of the fingerprint input.
+    """
+    shown = "installed but NOT running" if kind == "not_loaded" else detail
+    return f"launchd watchdog: {label} ({shown})"
+
+
 def problems_to_ping(problems, state, now):
     """Problems whose kind changed since the last ping, or whose last ping is
     older than the TTL (dedupe spam, but re-ping when failing -> not_loaded)."""
@@ -1048,19 +1272,31 @@ def run(dry_run):
         return
 
     if due:
-        parts = [
-            f"{label} (installed but NOT running)" if kind == "not_loaded"
-            else f"{label} ({detail})"
-            for label, kind, detail in due
-        ]
-        message = f"launchd watchdog: {len(due)} job issue(s) -- " + ", ".join(parts)
-        if unfiled_count(filed):
-            # Slack is the only channel the founder actually reads. Fixing the
-            # stdout counter alone would leave this ping saying "here are the
-            # problems" while the issues meant to hold them never reached the
-            # board. No NEW ping: the one that was already firing carries it.
-            message += f" [NOT filed to Linear: {unfiled_count(filed)}]"
-        record_pings(state, due, now, send_ping(message))
+        unfiled = unfiled_count(filed)
+        alert_outcomes = []
+        for label, kind, detail in due:
+            message = job_alert_message(label, kind, detail)
+            failed = job_filing_failed(filed, label)
+            if failed is None:
+                failed, not_filed = bool(unfiled), unfiled
+            else:
+                not_filed = 1
+            if failed and kind in LINEAR_DETECTOR_BY_KIND:
+                # Slack is the only channel the founder actually reads. Fixing
+                # the stdout counter alone would leave this alert saying "here
+                # is the problem" while the issue meant to hold it never reached
+                # the board. Only the job whose own filing failed carries the
+                # warning; a batch-wide count on every job mislabels the ones
+                # that landed.
+                message += f" [NOT filed to Linear: {not_filed}]"
+            delivered = send_ping(message)
+            # alert-to-linear fingerprints the notifier's prefixed text, so
+            # retirement must see that same identity, not the raw message.
+            alert_outcomes.append((notify_message(message), delivered))
+            record_pings(state, [(label, kind, detail)], now, delivered)
+        # Every per-job alert is its own alert-to-linear process. Only this
+        # caller saw the whole set, so only it may retire the legacy aggregate.
+        retire_legacy_alerts(alert_outcomes)
 
     problem_labels = {label for label, _, _ in problems}
     for label in [k for k in state if k not in problem_labels]:

@@ -108,7 +108,7 @@ SYNC_CARRY_HANDOFF=""
 SYNC_CARRY_OPENED=""
 carry_unlanded_sync() {
   local path="$1" name="$2" mode="$3" prefix="$4" cur remote merge base up tmp tree branch n
-  local skipped edits sha url tip tip_tree rurl
+  local skipped edits sha url tip tip_tree rurl may=0
   local -a parents repo_arg
   cur="$(git -C "$path" symbolic-ref -q --short HEAD)" || return 0
   remote="$(git -C "$path" config --get "branch.$cur.remote")" || return 0
@@ -178,6 +178,19 @@ for meta, p in zip(f[0::2], f[1::2]):
   fi
   n="$(git -C "$path" diff --name-only "$up" "$tree" | wc -l | tr -d ' ')" || n="?"
   branch="kipi-sync/$base"
+  # A PUBLIC REPO GETS NO CARRY (ASK-7405), and one whose visibility cannot be read gets none
+  # either. This is the only push in this script. The project itself is updated and counted as
+  # before, so the run's result does not change. The next run asks again.
+  python3 "$SCRIPT_DIR/q-system/.q-system/scripts/instance-mirror-push.py" --may-carry "$path" "$remote" \
+    >/dev/null 2>&1 || may=$?
+  if [ "$may" = "3" ]; then
+    echo "  sync carry: held, $remote is a public repo; nothing pushed"
+    return 0
+  elif [ "$may" != "0" ]; then
+    echo "  WARN: sync carry: held, could not read whether $remote is public; nothing pushed, the next kipi-update.sh run retries"
+    SYNC_CARRY_HANDOFF="$SYNC_CARRY_HANDOFF $name(visibility-unknown)"
+    return 0
+  fi
   if [ "$mode" = "model" ]; then
     echo "  sync carry: would push $n synced file(s) to $remote $branch and open or update a PR to $base"
     return 0
@@ -771,6 +784,39 @@ apply_user_level_proposals() {
       echo "WARNING: user-level proposal $name did not apply (exit $_rc, line above)." >&2
     fi
   done
+}
+
+# LAND THE REVIEWED BACKGROUND WAIT GUARD (ASK-7634).
+#
+# ~/.claude/settings.json runs it from ~/.config/kipi, and until 2026-12-24 that copy was
+# the only one, so a change to it was read by no reviewer. The source is now in gates/.
+# Only a machine that already runs the guard gets it: this step wires nothing. The guard's
+# own tests decide first, because a broken one could hold or free every agent here. The
+# file it replaces stays beside it as .previous.
+#
+# Never fatal, and not in the exit code either: that is the propagation verdict (see
+# JOBS_NOT_ARMED). A warning alone has no reader in the daily run (PR #1680 round 1), so
+# an install that did not land goes to Sana's triage through slack-notify.sh, one ticket
+# for all repeats, and to the summary. The next install that lands closes the ticket.
+WAIT_GUARD_NOT_INSTALLED=""
+install_wait_guard() {
+  local notify="${KIPI_NOTIFY:-$SCRIPT_DIR/q-system/.q-system/scripts/slack-notify.sh}"
+  local alert="kipi-update: the reviewed background wait guard is not installed, this machine still runs the previous one"
+  local dir="$SCRIPT_DIR/gates/subagent-bg-wait-guard" name="subagent_bg_wait_guard.py"
+  local dst="$HOME/.config/kipi/subagent-bg-wait-guard/hooks/$name"
+  [ -f "$dir/$name" ] && [ -f "$dst" ] || return 0
+  if cmp -s "$dir/$name" "$dst"; then echo "==> background wait guard: installed copy is the reviewed one"; return 0; fi
+  if ! python3 "$dir/test_$name" Guard >/dev/null 2>&1; then
+    WAIT_GUARD_NOT_INSTALLED="its tests fail here: python3 $dir/test_$name Guard"
+  elif cp -p "$dst" "$dst.previous" && cp "$dir/$name" "$dst.new" && mv -f "$dst.new" "$dst" && cmp -s "$dir/$name" "$dst"; then
+    echo "==> background wait guard: installed the reviewed copy"
+    bash "$notify" --recovered "$alert" "installed by kipi-update.sh" >/dev/null 2>&1 || true
+    return 0
+  else
+    WAIT_GUARD_NOT_INSTALLED="the copy did not land: compare $dir/$name with $dst"
+  fi
+  echo "WARNING: background wait guard NOT installed, $WAIT_GUARD_NOT_INSTALLED" >&2
+  bash "$notify" "$alert" >/dev/null 2>&1 || echo "WARNING: the alert for it was not filed either" >&2
 }
 
 plugin_copy_rsync_flags() {
@@ -1626,6 +1672,7 @@ DRY_TMP=""
 if [ "$DRY_RUN" != "--dry-run" ]; then
   install_vendored_hooks
   apply_user_level_proposals
+  install_wait_guard
   echo ""
 fi
 
@@ -4843,6 +4890,9 @@ fi
 # for the same reason.
 if [ -n "$JOBS_NOT_ARMED" ]; then
   echo "  LAUNCHD JOBS NOT ARMED:$JOBS_NOT_ARMED"
+fi
+if [ -n "$WAIT_GUARD_NOT_INSTALLED" ]; then
+  echo "  BACKGROUND WAIT GUARD NOT INSTALLED: $WAIT_GUARD_NOT_INSTALLED"
 fi
 
 [ "$FAIL" -eq 0 ] && [ -z "${GATE_FAIL:-}" ] && exit 0 || exit 1

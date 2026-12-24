@@ -124,13 +124,10 @@ jobs:
         run: bash q-system/.q-system/test_verify_adversarial.sh q-system/.q-system/verify.sh
       # ASK-1900. The concurrency half, wired in the SAME commit that adds it --
       # its sibling above shipped unwired and a Codex review had to find that.
-      # Neither suite is visible to the capability gate: TEST_PATTERNS carries
-      # test-*.sh and not test_*.sh, so a file named like these two is discovered
-      # by nothing. This caller is the only thing that runs it.
+      # The capability gate runs both as well since ASK-7804; here they run on every change.
       - name: concurrent suite (collision is not a failed check)
         run: bash q-system/.q-system/test_verify_concurrent.sh q-system/.q-system/verify.sh
-      # The push door (--changed, 2026-09-30), wired in the SAME commit for the
-      # same reason as the two above: discovered by nothing else.
+      # The push door (--changed, 2026-09-30), wired in the SAME commit as the two above.
       - name: changed suite (push runs only the owning tests, never nothing)
         run: bash q-system/.q-system/test_verify_changed.sh q-system/.q-system/verify.sh
       # LAST, so a refusal here never hides a suite result (PR #677 round 1).
@@ -150,6 +147,16 @@ jobs:
           gh api "repos/$REPO/pulls/$PR/commits" --paginate --jq '.[].commit.message' > pr-commits.tmp
           python3 q-system/.q-system/scripts/pr-closing-keyword-check.py --repo "$REPO" --pr "$PR" \
             --body-file pr-body.tmp --commits-file pr-commits.tmp
+      # ASK-4947: auto-merge asks no gate, so an armed PR whose work order is open merged that way.
+      # Armed comes from the event, not from the API: this job's token may not read it, and what the
+      # step cannot read is green. !cancelled(): a red test must not hide it, nor it a test.
+      - name: an armed PR holds no open work order (ASK-4947)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          ARMED: ${{ github.event.pull_request.auto_merge != null }}
+        run: python3 q-system/.q-system/scripts/spec-merge-gate.py "$PR" --ci-armed "$ARMED"
       # ASK-7854: `echo "$X" | grep -q` under pipefail reads a true match as "not found"
       # at random. No NEW line of that shape lands, and the baseline of the lines still
       # left (files other open PRs held) may only shrink against the diff base.
@@ -180,5 +187,8 @@ jobs:
       - name: re-verify contract 2 for every issue this PR closes (ASK-1819)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 plugins/kipi-dsse/scripts/ci_reverify.py --base "$BASE"
+          # ci_reverify reads the ticket's repeats from the API again (ASK-7719).
+          GH_TOKEN: ${{ github.token }}
+        # HEAD is GitHub's test merge: its first parent is main as merged, its second the PR.
+        # Not base.sha: that one goes stale, and then other tickets' merged receipts are judged here.
+        run: python3 plugins/kipi-dsse/scripts/ci_reverify.py --base HEAD^1 --head HEAD^2

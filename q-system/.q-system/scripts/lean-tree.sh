@@ -147,7 +147,7 @@ if ! changed="$(git -C "$tree" diff -z --cached --name-only --no-renames --diff-
 fi
 both="$(comm -12 <(printf '%s\n' "$hidden") <(printf '%s\n' "$changed"))"
 if [ -n "$both" ]; then
-  first="$(printf '%s\n' "$both" | awk 'NF {print; exit}')"
+  first="$(awk 'NF {print; exit}' <<<"$both")"
   count="$(printf '%s\n' "$both" | awk 'NF {n++} END {print n+0}')"
   make_full
   printf 'lean-tree: full copy, this branch changes %s (%s in all)\n' "$first" "$count"

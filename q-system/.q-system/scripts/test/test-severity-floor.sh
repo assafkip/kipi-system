@@ -59,6 +59,9 @@ ok()   { PASS=$((PASS + 1)); echo "  ok: $1"; }
 . "$LIB"
 
 WORK="$(mktemp -d)"
+# The free disk of this Mac decides nothing here (ASK-7562): the worker reads a floor of 0.
+printf '{"refuse_worktree_below_gb": 0}' > "$WORK/reaper.json"
+export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
 # THE LANE RULE READS NOTHING LIVE HERE (ASK-4095): an empty ticket table and
 # lanes dir, so no run reaches Linear or the real ~/.config/kipi/lanes.
 printf '{}' > "$WORK/lane-tickets.json"; mkdir -p "$WORK/lanes"
