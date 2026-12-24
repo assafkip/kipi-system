@@ -68,7 +68,7 @@ for _ in $(seq 1 100); do PORT="$(cat "$WORK/port" 2>/dev/null)"; [ -n "${PORT:-
 STUB="$WORK/stub"; mkdir -p "$STUB"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/gh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/fake-reviewer.sh"
-printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/fake-codex.sh"
+printf '#!/usr/bin/env bash\n[ ! -f "%s" ] || echo "built by codex" > codex-output.txt\nexit 0\n' "$WORK/second-runner" > "$WORK/fake-codex.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/notify.sh"
 cat > "$STUB/claude" <<SH
 #!/usr/bin/env bash
@@ -91,6 +91,8 @@ if [ -n "\$dir" ] && [ -f "$WORK/refuse-mode" ]; then
                       [ "\$(cat "$WORK/refuse-mode")" = "fixable" ] && echo "built by ergo" > "\$dir/ergo-output.txt" ;;
     *) echo "bad build" > "\$dir/ergo-output.txt" ;;
   esac
+elif [ -n "\$dir" ] && [ -f "$WORK/second-runner" ]; then
+  printf 'the fixture runner lacks the fixture capability' > "\$dir/.sana-blocked-capability"
 elif [ -n "\$dir" ]; then
   echo "built by ergo" > "\$dir/ergo-output.txt"
 fi
@@ -237,7 +239,9 @@ cat > "$WORK/collide-hook" <<SH
 #!/usr/bin/env bash
 echo x >> "$WORK/collide.calls"
 [ "\$(wc -l < "$WORK/collide.calls")" -gt "\$(cat "$WORK/collide-max")" ] && exit 0
-echo "verify.sh: COLLISION, not a failed check: ended verify.sh --staged" >&2
+if [ -f "$WORK/collide-quoted" ]; then echo "E   assert (75 == 75 and 'verify.sh: COLLISION' in '')" >&2
+else echo "verify.sh: COLLISION, not a failed check: ended verify.sh --staged" >&2; fi
+[ ! -f "$WORK/collide-failed" ] || echo "verify.sh FAILED (1/5): pytest:q-consult" >&2
 echo "🥊 verify: verify.sh failed on the STAGED snapshot. (2700.00 seconds)" >&2
 [ ! -f "$WORK/collide-red" ] || echo "🥊 gitleaks: a secret in the diff (0.40 seconds)" >&2
 exit 1
@@ -277,6 +281,40 @@ if [ "$(wc -l < "$WORK/opencode.calls" 2>/dev/null | tr -d ' ')" = "2" ] \
   ok "C5: another check is red beside it -> a refusal, with its rework pass"
 else
   bad "C5: a red check is never read as no verdict" "log: $(grep -a 'ASK-811' "$WORK/state-c5/linear-worker.log" 2>/dev/null | tail -5)"
+fi
+# C6 and C7: verify itself is red and its output holds the marker's words (PR #1677 review).
+for c in "c6 collide-quoted" "c7 collide-failed"; do
+  n="${c%% *}"; f="$WORK/${c#* }"
+  rm -f "$WORK/collide.calls"; : > "$f"
+  run_worker "$n" true "$WORK/collide-hook" > /dev/null; rm -f "$f"
+  if [ "$(wc -l < "$WORK/opencode.calls" 2>/dev/null | tr -d ' ')" = "2" ]; then
+    ok "$n: verify is red and prints the words (${c#* }) -> a refusal, with its rework pass"
+  else
+    bad "$n: a red verify is never read as no verdict" "log: $(grep -a 'ASK-811' "$WORK/state-$n/linear-worker.log" 2>/dev/null | tail -5)"
+  fi
+done
+# C8: the second runner's commit gets no verdict twice. Its edits wait, the ticket is not parked.
+rm -f "$WORK/collide.calls"; : > "$WORK/second-runner"
+SKEL_C8="$(run_worker c8 true "$WORK/collide-hook")"
+LOG_C8="$WORK/state-c8/linear-worker.log"
+FLAGS_C8="$(python3 -c "import json,sys; r=json.load(open(sys.argv[1])).get('ASK-811',{}); print(r.get('count',0), bool(r.get('env_halt')))" "$WORK/state-c8/linear-worker-attempts.json" 2>/dev/null)"
+if [ "$FLAGS_C8" = "0 True" ] && [ "$(wc -l < "$WORK/collide.calls" | tr -d ' ')" = "2" ] \
+   && ! grep -aqE -e "-- parking$|parked with|labelled blocked" "$LOG_C8" && [ -f "$WORK/state-c8/worktrees/ask-811/codex-output.txt" ]; then
+  ok "C8: the second runner's commit with no verdict -> not parked, not charged, the edits stay"
+else
+  bad "C8: a second runner with no verdict is not a park" "flags=$FLAGS_C8; log: $(grep -a 'ASK-811' "$LOG_C8" 2>/dev/null | tail -8)"
+fi
+# C9: the same ticket twice more, first with the lock still held, then free. The kept edits land and
+# count as the second runner's work, so the ticket is never parked for "no commit".
+again() { ( make_skel() { printf '%s' "$SKEL_C8"; }; run_worker c8 true "" > /dev/null ); }
+again; PARKED_C9="$(grep -acE -e "-- parking$|parked with|labelled blocked" "$LOG_C8")"
+echo 0 > "$WORK/collide-max"; again; rm -f "$WORK/second-runner"
+if [ "$PARKED_C9" = "0" ] && ! grep -aqE -e "-- parking$|parked with|labelled blocked" "$LOG_C8" \
+   && grep -aq "CONTINUED the work Sana was not equipped for" "$LOG_C8" \
+   && git -C "$SKEL_C8" log --all --name-only --format= | grep -qx codex-output.txt; then
+  ok "C9: the next dispatches keep the edits, then land them as the second runner's work"
+else
+  bad "C9: kept edits of the second runner land without a park" "parked while held=$PARKED_C9; log: $(grep -a 'ASK-811' "$LOG_C8" 2>/dev/null | tail -8)"
 fi
 echo "$MODE_WAS" > "$WORK/refuse-mode"
 

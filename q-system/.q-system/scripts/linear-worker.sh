@@ -669,16 +669,18 @@ commit_runner_edits() {
   # On 2026-12-23 ASK-7399 got a paid rework pass for it. Commit once more, same edits. Twice in a
   # row leaves COMMIT_COLLIDED set: no rework, no attempt charged, the edits stay in the tree.
   # The hooks run side by side, so a second red check beside it is a refusal like any other.
+  # Only verify's own line counts, at the start of a line and with no "verify.sh FAILED" line: a
+  # red test can print the same words inside its assertion (PR #1677 review).
   local commit_out commit_rc try
   for try in 1 2; do
     commit_rc=0; COMMIT_COLLIDED=""
     commit_out="$(git -C "$tree" commit -q -m "$subject ($issue)" 2>&1)" || commit_rc=$?
     [ -z "$commit_out" ] || printf '%s\n' "$commit_out" >>"$LOG"
     [ "$commit_rc" -ne 0 ] || break
-    case "$(refusing_checks "$commit_out")|$commit_out" in
-      "|"*"verify.sh: COLLISION"*|"verify|"*"verify.sh: COLLISION"*) COMMIT_COLLIDED=1 ;;
-      *) break ;;
-    esac
+    case "$(refusing_checks "$commit_out")" in ""|verify) ;; *) break ;; esac
+    grep -q '^verify\.sh: COLLISION' <<<"$commit_out" || break
+    ! grep -q '^verify\.sh FAILED' <<<"$commit_out" || break
+    COMMIT_COLLIDED=1
     say "$issue: the commit check ended with no verdict (try $try of 2)"
   done
   if [ "$commit_rc" -eq 0 ]; then
@@ -4495,6 +4497,13 @@ Anything real you find and are not fixing: capture it, never just mention it:
     return $prc
   }
   COMMIT_COLLIDED=""     # per ticket, as the refusal names below
+  # Edits of the second runner that an earlier dispatch could not get checked (ASK-7444). The first
+  # runner's commit step lands them, so the second one's work is counted from here, not from after.
+  KEPT_SECOND_HEAD=""
+  if [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" second_edits_kept "" 2>/dev/null)" = "True" ]; then
+    KEPT_SECOND_HEAD="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"
+    python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" second_edits_kept >/dev/null 2>&1 || true
+  fi
   primary_run() {
     RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
     if [ "$(ladder_runner_for "$ISSUE")" != "codex" ] && [ "${WORK_MODEL#bedrock:}" != "$WORK_MODEL" ]; then
@@ -4814,7 +4823,7 @@ print(cbe.validate_recorded_probe(sys.stdin.read()))
     # iterations, so a $CODEX_WHY that survived would attach the previous issue's
     # Codex refusal to the next issue's Linear comment.
     CODEX_WHY=""; CODEX_CONTINUED=""; CODEX_ENV=""; CODEX_ENV_FILED=""; CODEX_OUTAGE_NEW=""
-    SECOND_RUNNER_REFUSED=""
+    SECOND_RUNNER_REFUSED=""; SECOND_NO_VERDICT=""
     if [ "$REFUSE_KIND" = "capability" ]; then
       # A stale sentinel from a previous run would be read as this run's refusal,
       # which is the same defect the Sana sentinel already has a comment about.
@@ -4823,7 +4832,7 @@ print(cbe.validate_recorded_probe(sys.stdin.read()))
       # refusal and opened a PR on abandoned half-work (PR #912 round 2). The
       # fingerprint lets the commit below fire only on a tree Codex changed.
       PRE_SECOND_RUNNER_TREE="$(tree_fingerprint "$TREE")"
-      CODEX_HEAD_BEFORE="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"
+      CODEX_HEAD_BEFORE="${KEPT_SECOND_HEAD:-$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)}"
       say "$ISSUE handing to the Codex runner before parking (ONE attempt, never a loop)"
       CODEX_PROMPT="You are Codex, the SECOND runner on Linear issue $ISSUE.
 
@@ -5016,7 +5025,17 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
       # the false-halt cost env-failure-lib.sh spent two review rounds refusing.
       # The issue simply is not parked: it keeps no label, returns to the pool,
       # and the next run retries both runners once the account can answer again.
-      if [ -n "$CODEX_ENV" ]; then
+      #
+      # A COMMIT WITH NO VERDICT COMES BEFORE ALL OF THEM (ASK-7444, PR #1677 review): the work is
+      # done and the machine lock kept it from landing. Not parked, not charged.
+      if [ -n "$COMMIT_COLLIDED" ]; then
+        SECOND_NO_VERDICT=1; REFUSE_LABEL=""; CODEX_ENV=""; DONE=$((DONE+1))
+        say "$ISSUE: no attempt charged and not parked: the commit check got no verdict twice; the edits stay in the tree and the next dispatch goes on"
+        [ -z "$SECOND_RUNNER_REFUSED$KEPT_SECOND_HEAD" ] \
+          || python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" second_edits_kept >/dev/null 2>&1 || true
+        python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
+        python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+      elif [ -n "$CODEX_ENV" ]; then
         say "$ISSUE the second runner is unavailable ($CODEX_ENV) -- a condition of the machine, not of this issue. NOT parking it."
         # The label is the permanent damage; withholding it is the entire fix.
         REFUSE_LABEL=""
@@ -5094,7 +5113,9 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
     [ -n "$REFUSE_LABEL" ] && requeue_issue "$ISSUE" park "refused on $REFUSE_KIND, labelled $REFUSE_LABEL"
     # Different next action per class. A capability block that says "re-scope this"
     # sends the drafter to rewrite a spec that was already right.
-    if [ -n "$CODEX_CONTINUED" ]; then
+    if [ -n "$SECOND_NO_VERDICT" ]; then
+      REFUSE_NOTE="" # Nothing was decided about the issue: the log line above is its record.
+    elif [ -n "$CODEX_CONTINUED" ]; then
       REFUSE_NOTE="**Sana was not equipped; the second runner was.** Not labelled \`blocked:capability\` -- the issue stays in the pool.
 
 Sana stopped here:
@@ -5152,7 +5173,7 @@ $SCOPE_WHY
     # parked" comment per tick on the same issue. CODEX_OUTAGE_NEW is set by
     # this issue's own claim above. Every other refusal note is a decision
     # about this issue and still posts each time.
-    if [ -z "$CODEX_ENV" ] || [ -n "$CODEX_OUTAGE_NEW" ]; then
+    if [ -n "$REFUSE_NOTE" ] && { [ -z "$CODEX_ENV" ] || [ -n "$CODEX_OUTAGE_NEW" ]; }; then
       python3 "$SYNC" progress "$ISSUE" "$REFUSE_NOTE" --agent "$AGENT" >/dev/null 2>&1 || true
     fi
     # A REFUSAL DOES NOT SKIP THE REVIEW (ASK-275, 2026-08-01).
