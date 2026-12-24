@@ -130,12 +130,32 @@ ram_free_gb() {
 # RUN_GB 1.1: the mean of the highest memory of 13 builds sampled every 20 s on 2026-12-23
 # (0.68 to 2.06 GB, the claude and its children; ASK-7444).
 RUN_GB=1.1
+
+# -> memory the runs in KIPI_LANE_STARTED_PIDS have still to take: RUN_GB less what each one's
+# processes hold now, never below 0; a run that ended owes nothing. A run seconds old is not in
+# the memory reading yet, so without this one tick started 17 runs where the first count said 8
+# (PR #1547 round 1, major). KIPI_LANE_PS_TABLE is the test seam: lines of "pid ppid rss_kb".
+started_owed_gb() {
+  [ -n "${KIPI_LANE_STARTED_PIDS:-}" ] || { printf '0'; return; }
+  { if [ -n "${KIPI_LANE_PS_TABLE:-}" ]; then cat "$KIPI_LANE_PS_TABLE"; else ps -axo pid=,ppid=,rss=; fi; } 2>/dev/null \
+    | awk -v pids="$KIPI_LANE_STARTED_PIDS" -v run="$RUN_GB" '
+      { up[$1] = $2; kb[$1] = $3 }
+      END {
+        k = split(pids, want, " ")
+        for (i = 1; i <= k; i++) if (want[i] in up) mine[want[i]] = 0
+        for (p in up) { q = p; for (d = 0; d < 40 && (q in up); d++) { if (q in mine) { mine[q] += kb[p]; break } q = up[q] } }
+        for (m in mine) { left = run - mine[m] * 1024 / 1e9; if (left > 0) owed += left }
+        printf "%.2f", owed + 0
+      }'
+}
+
 lane_capacity() {
   local reading free floor
   reading="$(disk_reading)" || { echo 0; return 0; }
   read -r free floor <<<"$reading"
   is_num "$free" && is_num "$floor" || { echo 0; return 0; }
-  awk -v room="$(awk -v a="$free" -v b="$floor" 'BEGIN { print a - b }')" -v ram="$(ram_free_gb)" -v run="$RUN_GB" 'BEGIN {
+  awk -v room="$(awk -v a="$free" -v b="$floor" 'BEGIN { print a - b }')" -v ram="$(ram_free_gb)" -v owed="$(started_owed_gb)" -v run="$RUN_GB" 'BEGIN {
+    ram -= owed
     n = 0
     while (n < 999) {
       swap = (n + 1) * run - ram; if (swap < 0) swap = 0

@@ -128,6 +128,14 @@ sed 's/swap = (n + 1) \* run - ram;/swap = 0;/' "$LANES" > "$SCRIPTS/.lanes-mut-
 got="$(cap_at 5 "$SCRIPTS/.lanes-mut-$$.sh")"; rm -- "$SCRIPTS/.lanes-mut-$$.sh"
 [ "$got" = "17" ] && ok "mutant: a count that ignores memory gives 17, so case 6 can go red" || bad "case 6 mutant" "got $got"
 
+# --- 6b: a run just started owes the memory it has not taken. 11 holds 0.1 GB (owes 1.0), 12 and
+# its child hold 1.1 (owes 0), 13 ended (owes 0). 5 GB free becomes 4: 7 runs, not 8.
+printf '11 1 97656\n12 1 500000\n21 12 600000\n99 1 900000\n' > "$WORK/ps.table"
+owed_at() { KIPI_LANE_FREE_GB=12 KIPI_LANE_RAM_GB=5 KIPI_LANE_PS_TABLE="$WORK/ps.table" KIPI_LANE_STARTED_PIDS="$1" bash "$LANES" --capacity; }
+got="$(owed_at "")/$(owed_at "12 13")/$(owed_at "11 12 13")"
+[ "$got" = "8/8/7" ] && ok "a run just started is charged the memory it has not taken, and only that" \
+  || bad "memory owed by started runs" "got $got, want 8/8/7"
+
 # --- 3c: without --start nothing starts, with ids or without ------------------
 printf '#!/bin/bash\ncase "$*" in *--ready-json*) echo "{\\"ready\\": [{\\"id\\": \\"ASK-7417-R\\"}]}" ;; *) echo "START $*" >> "%s" ;; esac\n' "$CALLS" > "$WORK/worker-ready"
 : > "$CALLS"
