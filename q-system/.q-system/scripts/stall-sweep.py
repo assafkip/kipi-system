@@ -230,7 +230,7 @@ COMMENT_UPDATE = """mutation($id:String!,$input:CommentUpdateInput!){commentUpda
 
 GITHUB_SLUG = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
 PR_FIELDS = ("number,url,title,headRefName,isCrossRepository,createdAt,commits,reviews,statusCheckRollup,"
-             "headRefOid,mergeable,isDraft,autoMergeRequest")   # the last four: approved_waits (ASK-3866, ASK-7787)
+             "headRefOid,mergeable,isDraft,autoMergeRequest,baseRefName")   # from headRefOid: approved_waits (ASK-3866, ASK-7787)
 PR_LIMIT = 30
 PR_MAX_PAGES = 20
 PR_PAGE_QUERY = """
@@ -247,6 +247,7 @@ query($owner: String!, $name: String!, $limit: Int!, $cursor: String = null) {
         isCrossRepository
         createdAt
         headRefOid
+        baseRefName
         mergeable
         isDraft
         autoMergeRequest { enabledAt }
@@ -1053,7 +1054,7 @@ def _pr_page(slug: str, cursor, run) -> dict:
 def _flatten_pr(node: dict, slug: str) -> dict:
     pr = {k: node.get(k) for k in (
         "number", "url", "title", "headRefName", "isCrossRepository", "createdAt",
-        "headRefOid", "mergeable", "isDraft", "autoMergeRequest")}
+        "headRefOid", "mergeable", "isDraft", "autoMergeRequest", "baseRefName")}
     pr["commits"] = [(n.get("commit") or {}) for n in
                      (node.get("commits") or {}).get("nodes") or []]
     pr["reviews"] = (node.get("reviews") or {}).get("nodes") or []
@@ -1391,6 +1392,27 @@ def retire_review_stubs(stubs: list, notify) -> tuple:
     return report, failed
 
 
+def done_with_work(sync, pr: dict, paths: dict) -> str:
+    """Why this PR stays open, or "". A Done ticket resumes nothing, so a close would hide its
+    unmerged work; the worker and pr-owner.py ask the same module (ASK-3866)."""
+    issue = pr_issue(pr)
+    if not issue:
+        return ""
+    try:
+        node = ((sync.graphql(BUILDER_QUERY, {"id": issue}) or {}).get("issue")) or {}
+    except Exception as exc:
+        return f"{issue} could not be read ({str(exc)[:120]})"
+    if (node.get("state") or {}).get("type") != "completed":
+        return ""
+    spec = importlib.util.spec_from_file_location("pr_open_work_for_stall_sweep", HERE / "pr_open_work.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    base = pr.get("baseRefName") or ""
+    if mod.holds_work(paths.get(pr["repo"]), pr["number"], base, pr.get("headRefOid") or ""):
+        return f"{issue} is Done, and merging it would still change {base or 'its base'}"
+    return ""
+
+
 def close_pr(sync, pr: dict, entry: dict, run=subprocess.run) -> tuple:
     """(closed, what happened). gh pr close keeps the branch; then a comment on its ticket."""
     p = run(["gh", "pr", "close", str(pr["number"]), "-R", pr["repo"], "--comment",
@@ -1412,7 +1434,7 @@ def close_pr(sync, pr: dict, entry: dict, run=subprocess.run) -> tuple:
     return True, f"closed; {issue} commented" if ok else f"closed; {issue} comment refused"
 
 
-def apply_pr_lines(sync, d: dict, state: dict, now: datetime, run=subprocess.run) -> tuple:
+def apply_pr_lines(sync, d: dict, state: dict, now: datetime, run=subprocess.run, paths=None) -> tuple:
     """(new state, report lines, failures). The only writer of PR_LINES_PATH's content."""
     state = dict(state)
     report, failed = [], []
@@ -1428,6 +1450,10 @@ def apply_pr_lines(sync, d: dict, state: dict, now: datetime, run=subprocess.run
         state[pr_key(pr)] = {"repo": pr["repo"], "pr": pr["number"], "issue": pr_issue(pr),
                              "line_at": now.isoformat(timespec="seconds"), "linear": ident}
     for pr, why in d["close"][:MAX_PR_CLOSES]:
+        kept = done_with_work(sync, pr, paths or {})
+        if kept:
+            report.append(f"keep {pr_key(pr)}: {kept}")
+            continue
         ok, what = close_pr(sync, pr, state[pr_key(pr)], run=run)
         report.append(f"close {pr_key(pr)} ({why}): {what}")
         if ok:
@@ -1543,7 +1569,7 @@ def stuck_prs(sync, seen: dict, state_dir: str, now: datetime, apply: bool, inco
     d = plan_pr_lines(population, state, ctx, now)
     report, failed = [], []
     if apply:
-        new_state, report, failed = apply_pr_lines(sync, d, state, now)
+        new_state, report, failed = apply_pr_lines(sync, d, state, now, paths=seen["paths"])
         write_json(state_path, new_state)
     return {"file": [f"{pr_key(pr)}: {why}" for pr, why in d["file"]],
             "close": [f"{pr_key(pr)}: {why}" for pr, why in d["close"]],

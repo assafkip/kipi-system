@@ -123,6 +123,13 @@ for n in (1301, 1302, 1304, 1305, 1306, 1307, 1309):
     ATTACH["uuid-ASK-%d" % n] = [pr("sana/ask-%d" % n, n)]
 
 
+# L19 (ASK-4947): PR #1688 as it was at 10:15 AM PT on 2026-12-24, and its canceled twin.
+TICKETS.append(issue("ASK-4947", "completed", 5))
+TICKETS.append(issue("ASK-4948", "canceled", MONTH))
+for ident in ("ASK-4947", "ASK-4948"):
+    BOARD[ident] = [i for i in TICKETS if i["identifier"] == ident][0]
+
+
 def find(ref):
     for i in BOARD.values():
         if ref in (i["id"], i["identifier"]):
@@ -191,6 +198,7 @@ mkdir -p "$SKEL/.claude"; printf '{}\n' > "$SKEL/.claude/settings.json"
 : > "$SKEL/seed"; git -C "$SKEL" add seed .claude/settings.json; git -C "$SKEL" commit --quiet -m seed
 git -C "$SKEL" remote add origin "$SKEL_PARENT/origin.git"
 git -C "$SKEL" push --quiet -u origin HEAD:main 2>/dev/null
+git -C "$SKEL" push --quiet origin HEAD:refs/pull/584/head 2>/dev/null   # #584: all of it is on main
 git -C "$SKEL" config url."$SKEL_PARENT/origin.git".insteadOf "https://github.com/x/kipi-system.git"
 git -C "$SKEL" remote set-url origin "https://github.com/x/kipi-system.git"
 STATE="$WORK/state"; mkdir -p "$STATE/worktrees" "$STATE/pr-reviews"
@@ -808,6 +816,48 @@ l18_mutant "a moved head reads as approved (#1304)" \
   '[ "$g" = "10" ] || return 1' '[ "$g" != "0" ] || return 1'
 l18_mutant "a canceled ticket's PR is spared (#1308)" \
   '"$w_kind:$w_state" = "ticket-closed:completed"' '"$w_kind" = "ticket-closed"'
+restore
+
+# ============================================================================
+# L19. A GAP IN THE LANE MARK DOES NOT CLOSE A PR WITH UNMERGED WORK (ASK-4947)
+# ============================================================================
+# PR #1688: a sibling PR merged, so Linear set the ticket to Done. The lane's mark ended, the
+# next one began a minute later, and a pass in between closed the PR. Real commits and the
+# real mark writer. #1689 is the same shape under a canceled ticket, which still closes.
+for n in 1688 1689; do
+  git -C "$SKEL" checkout --quiet -b "fixture/pr-$n" origin/main
+  echo "work $n" > "$SKEL/work-$n"; git -C "$SKEL" add "work-$n"; git -C "$SKEL" commit --quiet -m "work $n"
+  git -C "$SKEL" push --quiet origin "HEAD:refs/pull/$n/head" 2>/dev/null
+  git -C "$SKEL" checkout --quiet -
+done
+prs "$WORK/gap.prs" "1688:sana/ask-4947-merge-hook:2026-12-24T12:00:00Z"
+prs "$WORK/gap-canceled.prs" "1689:sana/ask-4948-merge-hook:2026-12-24T12:00:00Z"
+lane_4947() { KIPI_LANES_DIR="$LANES" python3 "$REPO_SCRIPTS/lane-mark.py" "$@" >/dev/null; }
+gap_case() {  # gap_case <worker> <out>: "" when the PR lives through the gap, else what went wrong
+  lane_4947 start ASK-4947 --agent fixture-lane --hours 6
+  run_worker "$1" "$WORK/gap.prs" "$2" --release-only --apply --limit 1
+  grep -q 'in work: #1688' "$2" || echo "marked: #1688 is not named as in work"
+  lane_4947 end ASK-4947
+  run_worker "$1" "$WORK/gap.prs" "$2" --release-only --apply --limit 1
+  grep -q '^pr close ' "$GHDIR/calls.log" && echo "in the gap: the PR was closed"
+  grep -q '#1688 ([^)]*): its ticket is Done, and merging it would still change main' "$2" || echo "in the gap: no reason"
+}
+P19="$(gap_case "$WORKER" "$WORK/l19.out")"
+[ -z "$P19" ] && ok "L19: a Done ticket and a gap between two lane marks: #1688 stays open and the log says why" \
+              || bad "L19: a mark gap closes no PR with work" "$(printf '%s' "$P19" | tr '\n' '|') $(flat "$WORK/l19.out")"
+run_worker "$WORKER" "$WORK/gap-canceled.prs" "$WORK/l19b.out" --limit 1
+[ "$(releases "$WORK/l19b.out")" = "[dry] would release PR #1689 (ticket-closed);" ] \
+  && ok "L19b (control): the canceled ticket's PR closes, work or not" \
+  || bad "L19b (control): a canceled ticket's PR closes" "$(flat "$WORK/l19b.out")"
+restore
+if mutate '"$SCRIPT_DIR/pr_open_work.py" work "$TARGET_REPO" "$w_pr" "$DEFAULT_BRANCH"' '-c "raise SystemExit(1)"'; then
+  P19="$(gap_case "$MUT/linear-worker.sh" "$WORK/m19.out")"
+  grep -q 'the PR was closed' <<<"$P19" \
+    && ok "mutant L19 killed: without the check the gap closes #1688" \
+    || bad "mutant L19 survived" "$(flat "$WORK/m19.out")"
+else
+  bad "mutant L19: anchor" "the line moved"
+fi
 restore
 
 # ============================================================================

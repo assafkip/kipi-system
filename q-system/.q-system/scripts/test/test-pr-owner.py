@@ -129,6 +129,12 @@ def loader(table):
     return load
 
 
+# The fixture paths are no repos, so the real answer is always "holds work" (cannot tell).
+HOLDS = {"asked": [], "answer": False}
+REAL_HOLDS = po.pr_holds_work
+po.pr_holds_work = lambda p: HOLDS["asked"].append(p["number"]) or HOLDS["answer"]
+
+
 def act_of(p, tickets=None, state=None, review_left=1, skip=()):
     return po.decide(p, NOW, state or {}, loader(tickets or {}), review_left, set(skip))
 
@@ -203,6 +209,14 @@ check("review asked at this head 49h ago, no verdict -> review again, held, neve
 check("... and with the run's one review spent -> wait, still never a close",
       act_of(unrev, state={"reviews": {rv_key: {"head": unrev["head"], "at": NOW - 49 * H}}}, review_left=0)["action"],
       "wait")
+HOLDS["answer"] = True
+d = act_of(pr(mergeable="CONFLICTING"), {"ASK-2540": ticket("ASK-2540", "completed")})
+check("ticket Done, the PR holds work -> stays open", d["action"], "wait")
+check("... and the reason says so", "would still change main" in d["reason"], True)
+check("ticket Canceled, the PR holds work -> close-comment",
+      act_of(pr(mergeable="CONFLICTING"), {"ASK-2540": ticket("ASK-2540", "canceled")})["action"], "close-comment")
+check("the real check, on a path that is no repo -> holds work", REAL_HOLDS(pr()), True)
+HOLDS["answer"] = False
 check("CI red, no ticket -> close-comment",
       act_of(pr(ci="red", ci_names=["validate=FAILURE"], branch="feat/x", title="x", reviewer=("unreviewed", FLOOR)))["action"],
       "close-comment")
