@@ -11,6 +11,8 @@ import importlib.util
 import re
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[3]
 SKILLS = REPO / ".claude" / "skills"
 
@@ -78,3 +80,19 @@ def test_migrate_dry_run_removes_nothing(tmp_path, monkeypatch):
     skills, _ = instance_with_skills(tmp_path)
     run_struct(tmp_path, monkeypatch, dry_run=True)
     assert sorted(p.name for p in skills.iterdir()) == ["council", "linked", "verify"]
+
+
+@pytest.mark.parametrize("linked", [".claude", ".claude/skills"])
+def test_migrate_leaves_a_linked_folder_alone(tmp_path, monkeypatch, capsys, linked):
+    # Review of PR 1563: a link at the folder itself was followed, and every skill but
+    # verify was deleted from wherever it pointed.
+    outside = tmp_path / "outside"
+    council = outside / ("skills" if linked == ".claude" else "") / "council"
+    council.mkdir(parents=True)
+    (council / "SKILL.md").write_text("not ours")
+    link = tmp_path / "instance" / linked
+    link.parent.mkdir(parents=True)
+    link.symlink_to(outside)
+    run_struct(tmp_path, monkeypatch, dry_run=False)
+    assert (council / "SKILL.md").read_text() == "not ours"
+    assert ".claude/skills/ is reached through a link" in capsys.readouterr().out

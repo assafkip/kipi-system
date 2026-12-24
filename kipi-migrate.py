@@ -75,9 +75,14 @@ def log(msg, verbose=False, level="INFO"):
         print(f"  {prefix} {msg}")
 
 
+def reached_through_link(skills_dir):
+    """True when .claude/skills, or .claude itself, is a link: its files are not ours."""
+    return os.path.islink(skills_dir) or os.path.islink(os.path.dirname(skills_dir))
+
+
 def old_skill_entries(skills_dir):
     """What the old skills location still holds, minus the repo's own skills."""
-    if not os.path.isdir(skills_dir):
+    if not os.path.isdir(skills_dir) or reached_through_link(skills_dir):
         return []
     return sorted(n for n in os.listdir(skills_dir) if n not in REPO_OWNED_SKILLS)
 
@@ -278,6 +283,8 @@ def phase_struct(ctx):
 
     # Remove old .claude/skills/ if present
     old_skills = ctx.p(OLD_SKILLS_INDICATOR)
+    if reached_through_link(old_skills):
+        ctx.warn(".claude/skills/ is reached through a link; left as it is")
     if old_skill_entries(old_skills):
         ctx.fix("Removing old copies from .claude/skills/ (replaced by marketplace plugins)",
                 lambda: remove_old_skills(old_skills))
