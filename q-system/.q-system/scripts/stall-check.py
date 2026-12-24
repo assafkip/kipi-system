@@ -175,12 +175,13 @@ query($t: String!, $a: String) {
              {state: {type: {in: ["backlog", "unstarted", "started", "triage"]}}}]}
     ]
   }) {
-    nodes { id identifier createdAt startedAt dueDate description
-             state { name type } labels { nodes { name } }
-             comments(first: 100) {
-               nodes { body createdAt }
-               pageInfo { hasNextPage endCursor }
-             } }
+     nodes { id identifier createdAt startedAt dueDate description
+              state { name type } labels { nodes { id name } }
+              history(first: 100) { nodes { createdAt addedLabelIds } }
+              comments(first: 100) {
+                nodes { body createdAt }
+                pageInfo { hasNextPage endCursor }
+              } }
     pageInfo { hasNextPage endCursor }
   }
 }
@@ -645,6 +646,24 @@ def lane_holder():
     return live
 
 
+def current_park_started_at(issue: dict) -> str:
+    """When the current blocked:capability label was added, or "".
+
+    The producer scopes a probe to this same history edge before it trusts a
+    marker. Without the label id or a matching history row, a marker cannot be
+    attributed to the current park and stays untrusted.
+    """
+    labels = (issue.get("labels") or {}).get("nodes") or []
+    wanted = {n.get("id") for n in labels
+              if n.get("name") == PROBE_RULES.BLOCK_LABEL and n.get("id")}
+    if not wanted:
+        return ""
+    rows = (issue.get("history") or {}).get("nodes") or []
+    stamps = [str((n or {}).get("createdAt") or "") for n in rows
+              if wanted.intersection((n or {}).get("addedLabelIds") or [])]
+    return max(stamps, default="")
+
+
 def current_park_probe(issue: dict) -> str:
     """The newest capability park's runnable probe, sanitized, or "".
 
@@ -653,7 +672,14 @@ def current_park_probe(issue: dict) -> str:
     newest park is the current one; an older park's probe must not quiet a
     re-park that recorded none.
     """
+    since = current_park_started_at(issue)
+    if not since:
+        return ""
     nodes = (issue.get("comments") or {}).get("nodes") or []
+    # The park comment is best-effort. A re-park whose comment was lost still
+    # has the previous park's marker in its thread, so only comments created
+    # at or after the current label addition are evidence for this park.
+    nodes = [n for n in nodes if str((n or {}).get("createdAt") or "") >= since]
     # Linear may serve the connection newest-first; order by createdAt so the
     # index breaks a same-timestamp tie toward the newer park either way.
     nodes = sorted(nodes, key=lambda n: str((n or {}).get("createdAt") or ""))

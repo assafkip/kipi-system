@@ -119,7 +119,12 @@ def _issue(probe: str | None, second_park: bool = False) -> dict:
     return {"identifier": "ASK-902", "createdAt": "2026-12-01T00:00:00Z",
             "startedAt": "2026-12-01T00:00:00Z",
             "state": {"type": "started"}, "labels": {"nodes": [
-                {"name": "owner:sana"}, {"name": "blocked:capability"}]},
+                {"id": "label-owner", "name": "owner:sana"},
+                {"id": "label-capability", "name": "blocked:capability"}]},
+            "history": {"nodes": [{
+                "createdAt": "2026-12-02T00:00:00Z" if second_park
+                             else "2026-12-01T00:00:00Z",
+                "addedLabelIds": ["label-capability"]}]},
             "comments": {"nodes": comments}}
 
 
@@ -225,6 +230,19 @@ def test_an_unprobeable_block_still_stalls() -> None:
     assert len(_stall(sc, _issue("none"))) == 1
     assert len(_stall(sc, _issue("quantum:maybe"))) == 1
     assert len(_stall(sc, _issue("bin:old", second_park=True))) == 1
+
+
+def test_lost_repark_comment_does_not_reuse_an_old_parks_probe() -> None:
+    sc = _load("ask7912_stall", STALL_CHECK)
+    raw = _issue("bin:definitely-not-installed-ask7912")
+    # The current park began after the only marker, whose best-effort re-park
+    # comment failed to post. The producer sees no current-park probe.
+    raw["history"]["nodes"] = [{"createdAt": "2026-12-10T00:00:00Z",
+                                "addedLabelIds": ["label-capability"]}]
+    assert sc.current_park_probe(raw) == ""
+    assert not sc.probe_waiting(raw)
+    assert sc.slim_issue(raw)["capability_probe"] == ""
+    assert len(_stall(sc, raw)) == 1
 
 
 def test_rework_suite_is_declared_to_capability_gate() -> None:
