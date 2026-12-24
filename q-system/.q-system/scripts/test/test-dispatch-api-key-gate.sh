@@ -54,7 +54,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 GATE="$WORK/gate.sh"
-awk '/^# --- API-CREDIT BUDGET GATE/{on=1} on && /^# --- MEMORY GATE/{exit} on' \
+awk '/^# --- API-CREDIT BUDGET GATE/{on=1} on && /^# The runs this tick already started, from kipi-dispatch-pinned/{exit} on' \
   "$DISPATCH" > "$GATE"
 grep -q 'probe' "$GATE" || {
   echo "FATAL: the API-credit gate block was not extracted (anchors moved in $DISPATCH)"; exit 1; }

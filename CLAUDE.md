@@ -3,10 +3,10 @@
 @q-system/CLAUDE.md
 
 ## Project Structure
-- `plugins/` - Plugin groups: kipi-core (every instance), kipi-ops (GTM), kipi-design (UI)
-- `.claude/agents/` - Custom agent definitions (preflight, data-ingest, synthesizer, etc.)
-- `.claude/rules/` - Path-scoped instruction files
-- `q-system/` - Core OS (canonical/, marketing/, methodology/, output/, my-project/, memory/)
+Rule-ID: RULE-2026-12-23-SECPAGE
+Enforced by: q-system/.q-system/tests/test_claude_md_commands_resolve.py
+- `docs/SECURITY.md` - What this repo protects and from whom. Read it before changing a hook, a guard, a workflow or the updater
+- `plugins/` - Plugin groups: kipi-core (every instance), kipi-ops (GTM), kipi-design (UI). `.claude/agents/` - Agent definitions. `.claude/rules/` - Path-scoped instructions. `q-system/` - Core OS (canonical/, marketing/, methodology/, output/, my-project/, memory/)
 
 ## Conventions
 - No filler phrases ("leverage," "innovative," "cutting-edge," "game-changing")

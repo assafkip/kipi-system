@@ -251,7 +251,11 @@ def load_stopped_labels():
 DEFAULT_PRODUCERS_FILE = HERE.parent / "ticket-producers.json"
 PRODUCERS_FILE = DEFAULT_PRODUCERS_FILE
 TICKET_PRODUCERS_FILE = DEFAULT_PRODUCERS_FILE
+HEARTBEAT_JOBS_FILE = HERE.parent / "heartbeat-jobs.json"
+LAUNCHD_PLIST_DIR = HERE
 PAUSED_CONSUMER_DETAIL = "RED: paused but still named as a ticket consumer"
+_CONSUMER_SCRIPT = re.compile(r"[\w.\-/~]+\.(?:py|sh)\b")
+_PLIST_SCRIPT = re.compile(r"q-system/\.q-system/scripts/[\w.-]+\.(?:py|sh)\b")
 
 
 def _producers_file(path=None):
@@ -270,30 +274,93 @@ def _consumer_script_stem(consumer):
     return re.sub(r"\.(?:py|sh)$", "", os.path.basename(match.group(0)))
 
 
-def producer_consumer_stems(path=None):
-    """Launchd label stems for every script named as a producer/route consumer."""
+def _producer_consumers(path=None):
     try:
         data = json.loads(_producers_file(path).read_text())
     except (OSError, ValueError):
-        return set()
-    stems = set()
+        return []
+    consumers = []
     for row in data.get("producers") or []:
-        consumers = [row.get("consumer")]
+        consumers.append(row.get("consumer"))
         consumers.extend(rt.get("consumer") for rt in row.get("routes") or []
                          if isinstance(rt, dict))
-        for consumer in consumers:
-            stem = _consumer_script_stem(consumer)
-            if stem:
-                stems.add(stem)
+    return [c for c in consumers if c]
+
+
+def _consumer_script_path(consumer):
+    match = _CONSUMER_SCRIPT.search(consumer or "")
+    if not match:
+        return ""
+    path = match.group(0).replace("\\", "/")
+    marker = "q-system/.q-system/scripts/"
+    if marker in path:
+        return path[path.index(marker):]
+    return path
+
+
+def _launchd_labels_by_script():
+    """{script path: launchd labels} from heartbeat-jobs.json and the plists."""
+    labels = {}
+    try:
+        data = json.loads(Path(HEARTBEAT_JOBS_FILE).read_text())
+        jobs = data.get("jobs") or {}
+        rows = jobs.values() if isinstance(jobs, dict) else jobs
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            producer, label = row.get("producer"), row.get("launchd")
+            if producer and label:
+                labels.setdefault(producer, set()).add(label)
+    except (OSError, ValueError):
+        pass
+    try:
+        names = os.listdir(LAUNCHD_PLIST_DIR)
+    except OSError:
+        names = []
+    for name in names:
+        if not name.endswith(".plist"):
+            continue
+        label = name[:-len(".plist")]
+        try:
+            text = (Path(LAUNCHD_PLIST_DIR) / name).read_text()
+        except OSError:
+            continue
+        for match in _PLIST_SCRIPT.finditer(text):
+            producer = match.group(0)
+            if os.path.basename(producer) in ("install-plist.sh", "kipi-job-pinned.sh",
+                                              "heartbeat.py"):
+                continue
+            labels.setdefault(producer, set()).add(label)
+    return labels
+
+
+def producer_consumer_stems(path=None):
+    """Launchd label stems for every script named as a producer/route consumer."""
+    stems = set()
+    for consumer in _producer_consumers(path):
+        stem = _consumer_script_stem(consumer)
+        if stem:
+            stems.add(stem)
     return stems
+
+
+def producer_consumer_launchd_labels(path=None):
+    """The declared launchd labels for every script consumer in the registry."""
+    table = _launchd_labels_by_script()
+    labels = set()
+    for consumer in _producer_consumers(path):
+        labels |= table.get(_consumer_script_path(consumer), set())
+    return labels
 
 
 def paused_route_consumer_labels(paused, path=None):
     """The paused labels that ticket-producers.json still names as consumers."""
     stems = producer_consumer_stems(path)
-    if not stems:
+    declared = producer_consumer_launchd_labels(path)
+    if not stems and not declared:
         return set()
-    return {label for label in paused if label.rsplit(".", 1)[-1] in stems}
+    return {label for label in paused
+            if label in declared or label.rsplit(".", 1)[-1] in stems}
 
 
 # A job whose exit code IS its answer (ASK-1687, ASK-2551). io.askconsulting.ask-sameness
@@ -332,22 +399,26 @@ def status_problem(label, paused, paused_consumers=None):
     A paused label that ticket-producers.json still names as a consumer is RED,
     not an ordinary deliberate pause. `paused_consumers` is the precomputed set
     for the caller's registry; a direct caller gets it computed once here.
+    The job's actual loaded state wins over a possibly stale pause ledger.
     """
+    kind, code = job_status(label)
+    if kind == "failing":
+        if verdict_reason(label, code):
+            return None  # its declared verdict exit: the job ran and answered
+        return (label, "failing", f"exit {code}")
+    if kind == "ok":
+        return None
     if label in paused:
         if paused_consumers is None:
             paused_consumers = paused_route_consumer_labels(paused)
         if label in paused_consumers:
             return (label, "paused_consumer", PAUSED_CONSUMER_DETAIL)
-    kind, code = job_status(label)
-    if kind == "failing" and verdict_reason(label, code):
-        return None  # its declared verdict exit: the job ran and answered
-    if kind == "failing":
-        return (label, "failing", f"exit {code}")
-    if kind != "not_loaded":
-        return None
-    if label in paused:
+        if kind == "unknown":
+            return None
         # Intentional. Reported so it stays visible, never pinged.
         return (label, "paused", "paused on purpose")
+    if kind == "unknown":
+        return None
     return (label, "not_loaded", "installed but not running")
 
 
@@ -366,6 +437,7 @@ def discover_problems():
     paused_consumers = paused_route_consumer_labels(paused_ledger) if paused_ledger else set()
     watched = load_watched_prefixes()
     ignored = load_ignored_prefixes()
+    checked = set()
     for plist in sorted(LAUNCH_AGENTS.glob("*.plist")):
         label = plist.stem
         is_watched = label.startswith(watched)
@@ -373,14 +445,23 @@ def discover_problems():
             continue
         if not is_watched:
             unwatched.setdefault(family_of(label), []).append(label)
+        checked.add(label)
         problem = status_problem(label, paused, paused_consumers)
         if problem:
             problems.append(problem)
     # A paused consumer may have no plist on this host any more. It is still a
-    # dead route, so it gets the same single red row, once per label.
-    seen = {label for label, _kind, _detail in problems}
-    for label in sorted(paused_consumers - seen):
-        problems.append((label, "paused_consumer", PAUSED_CONSUMER_DETAIL))
+    # dead route, so it gets the same single red row, once per label. A loaded
+    # healthy job is a stale ledger line, not a dead consumer.
+    for label in sorted(paused_consumers - checked):
+        kind, code = job_status(label)
+        if kind == "failing":
+            if verdict_reason(label, code):
+                continue
+            problems.append((label, "failing", f"exit {code}"))
+        elif kind == "ok":
+            continue
+        else:
+            problems.append((label, "paused_consumer", PAUSED_CONSUMER_DETAIL))
     for family, members in sorted(unwatched.items()):
         problems.append((family, "unwatched_family",
                          f"{len(members)} installed job(s) in a family neither "

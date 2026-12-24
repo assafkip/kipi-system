@@ -40,8 +40,8 @@ HERE = Path(__file__).resolve().parent
 CONTEXT_CAP = 400_000
 # pr.txt is `gh pr view`: the title and description, so Kimi can judge the change
 # against its stated goal (PR #1281 round 1, major). Kimi has no file tools, so
-# repository files beyond the diff never reach it; that limit is why it is the
-# third link, after two Codex reviews that can read the tree.
+# repository files beyond the diff never reach it; that limit is why fleet-run.sh
+# gives this seat text-only changes and refuses code (ASK-7844).
 CONTEXT_FILES = ("pr.txt", "pr.files", "pr.diff")
 EXIT_UNREACHABLE = 75
 
@@ -61,7 +61,7 @@ def _bedrock() -> tuple[str, str]:
 # and stopped, so every Codex outage fell to the degraded Opus seat. This
 # preamble goes first so the instructions below it read as context, not steps.
 NO_TOOLS_PREAMBLE = (
-    "You are the third reviewer in a chain and you have NO tools: you cannot run "
+    "You are reviewing a text-only change and you have NO tools: you cannot run "
     "commands, run tests, or open files. Everything you can see is in this message. "
     "Where the instructions below ask you to run or open something, judge from the "
     "inlined PR text instead and say what you could not verify. Do not describe a "

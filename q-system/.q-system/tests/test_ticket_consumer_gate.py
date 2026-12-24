@@ -273,6 +273,28 @@ def test_a_paused_consumer_with_no_live_fallback_is_still_refused(tmp_path, monk
     assert any("paused" in r for r in v["reasons"]), v
 
 
+def test_a_paused_consumer_uses_the_declared_launchd_map(tmp_path, monkeypatch):
+    paused = tmp_path / "launchd-paused.txt"
+    paused.write_text("com.kipi.linear-dor\ncom.kipi.fleet-health\n")
+    monkeypatch.setattr(gate, "PAUSED_LABEL_FILES", (str(paused),))
+    assert gate.paused_consumer_labels(
+        "q-system/.q-system/scripts/linear-dor-drafter.py") == {"com.kipi.linear-dor"}
+    assert gate.paused_consumer_labels(
+        "q-system/.q-system/scripts/fleet-health-daily.py") == {"com.kipi.fleet-health"}
+
+
+def test_a_paused_alias_consumer_reroutes_to_a_live_consumer(tmp_path, monkeypatch):
+    paused = tmp_path / "launchd-paused.txt"
+    paused.write_text("com.kipi.linear-dor\n")
+    monkeypatch.setattr(gate, "PAUSED_LABEL_FILES", (str(paused),))
+    v = gate.consumer_verdict(
+        "DoR drafter run failure",
+        "<!-- kipi-key: linear-dor/run-failure -->\nThe nightly DoR draft failed",
+        "q-system/.q-system/scripts/linear-dor-drafter.py")
+    assert v["ok"], v
+    assert v["consumer"] == gate.FLEET_WORKER, v
+
+
 def test_ensure_refuses_a_stopped_route_and_declares_a_real_one():
     caller = os.path.join(SCRIPTS, "alert-to-linear.py")
     desc = a2l._alert_description(DISK_LOW["ASK-7045"], "fp")

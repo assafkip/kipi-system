@@ -129,7 +129,8 @@ def test_settings_attach_exactly_the_guards():
     s = json.loads(SETTINGS.read_text())
     cmds = [h["command"] for g in s["hooks"]["PreToolUse"] for h in g["hooks"]]
     joined = " ".join(cmds)
-    for guard in ("destructive-op-deny.sh", "ps-archive-deny.sh", "claude-path-write-guard.py"):
+    for guard in ("destructive-op-deny.sh", "ps-archive-deny.sh", "claude-path-write-guard.py",
+                  "reviewer-process-guard.py"):
         assert guard in joined
     # ASK-4769 (b): no Stop or SubagentStop hook either. rule_gate.py's Stop scan reads every
     # rule file under ~/projects, so one unrelated tree's debt blocked a reviewer's Stop

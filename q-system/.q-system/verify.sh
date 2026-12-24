@@ -133,9 +133,13 @@ snapshot_collision() {
 
 # Does this git error name a lock or a name clash on shared state? Used to
 # classify, never to decide whether to refuse -- a refusal happens either way.
+# The two worktrees/ texts name no lock: `worktree add` reads the other runs' half-made
+# folders, and a prune can take ours before it is locked. Each run having its own name does
+# not help (ASK-7854: 6 of 800 adds made at the same moment, git 2.54). Only these two: a
+# "Permission denied" there is a real fault and stays exit 1.
 is_collision_error() {
   grep -qiE \
-    'index\.lock|\.lock.: File exists|already (exists|registered|checked out)|Another git process|unable to create.*lock' <<<"$1"
+    'failed to read .*worktrees/[^/]+/commondir|could not open .*worktrees/[^/]+/locked.* for writing: No such file|index\.lock|\.lock.: File exists|already (exists|registered|checked out)|Another git process|unable to create.*lock' <<<"$1"
 }
 
 case "$MODE" in
@@ -515,7 +519,7 @@ run_check() {
     _sum="$(grep -E '^(FAILED|ERROR) ' /tmp/verify-$$-out || true)"
     if [ -n "$_sum" ]; then
       _n=$(printf '%s\n' "$_sum" | wc -l | tr -d ' ')
-      printf '%s\n' "$_sum" | head -200 | sed 's/^/      /'
+      head -200 <<<"$_sum" | sed 's/^/      /'
       # `if`, NOT `[ ... ] && echo`. Under `set -e` a bare test that evaluates
       # FALSE returns 1 and kills the script mid-check -- which is exactly what
       # the first version of this block did, silently, before `say` could even
@@ -819,6 +823,10 @@ _verify_pick_python() {
 }
 VERIFY_PY="$(_verify_pick_python)"
 export VERIFY_PY
+# A passed test's temp folder goes at once. pytest keeps the last three runs, and leaves the
+# folder of a killed run for 3 days whatever the count: 911 MB in 45 folders on 2026-12-23
+# (ASK-7562). A failed test keeps its folder. Here once, for every pytest call below.
+export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }-o tmp_path_retention_policy=failed"
 
 MANIFEST="$TARGET/.verify-suites"
 if [ -f "$MANIFEST" ]; then
@@ -881,7 +889,8 @@ if [ -f "$MANIFEST" ]; then
       fi
       # The suite's files with a test GitHub cannot run (a Mac-only API, a model on this
       # disk). No required check covers those tests, so they stay: this commit runs the
-      # ones it selects, and only them.
+      # ones it selects, and only them. A change that selects the whole suite (a conftest)
+      # runs none here: all of them run once a day, in fleet-health-daily.py's outside-state.
       _here=""
       if github_runs "$suite"; then
         _here="$(git -C "$TARGET" grep -lF "pytest.mark.$GH_MARK" -- "$suite/*test_*.py" "$suite/*_test.py" || true)"
@@ -964,7 +973,7 @@ if [ -f "$MANIFEST" ]; then
         if [ -n "$_here" ]; then
           _pick=()
           while IFS= read -r _f; do
-            if [ "$_sel_mode" != "select" ] || grep -qxF "${_f#"$suite"/}" <<<"$_sel_out"; then
+            if [ "$_sel_mode" = "select" ] && grep -qxF "${_f#"$suite"/}" <<<"$_sel_out"; then
               _pick+=("${_f#"$suite"/}")
             fi
           done <<<"$_here"
