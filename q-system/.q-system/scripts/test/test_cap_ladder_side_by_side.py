@@ -307,7 +307,8 @@ def case_job_end(w: World) -> None:
 
 
 SHA = lambda short: short.ljust(40, "0")
-SEVERAL = {1648: ("not-started", SHA("508db55b7")), 1638: ("refused-redrive", SHA("bb5bc7395")),
+REFUSED = (1648, 1639)          # 1639 is made up: a second refused PR, or nothing is passed over in the list
+SEVERAL = {1648: ("not-started", SHA("508db55b7")), 1639: ("second", SHA("1639")), 1638: ("refused-redrive", SHA("bb5bc7395")),
            1580: ("live-type", SHA("b77753fb4"))}
 
 
@@ -321,8 +322,8 @@ def several(w: World, titled: bool = False) -> None:
     for n, (_, h) in SEVERAL.items():
         (w.t / f"reviews/.round-cap-o_r-pr-{n}").write_text("")
         (w.t / f"reviews/o_r__pr-{n}.verdict.json").write_text(json.dumps(
-            {"pr": n, "verdict": "REQUEST CHANGES" if n == 1648 else "APPROVE", "usable": True, "round": 4,
-             "usable_round": 4, "head_sha": h if n == 1648 else "e" * 40, "reviewed_by": "claude-opus-5",
+            {"pr": n, "verdict": "REQUEST CHANGES" if n in REFUSED else "APPROVE", "usable": True, "round": 4,
+             "usable_round": 4, "head_sha": h if n in REFUSED else "e" * 40, "reviewed_by": "claude-opus-5",
              "ts": "2026-11-09T03:00:00Z"}))
     w.base.mkdir(exist_ok=True)
     (w.base / "state.json").write_text(json.dumps({"ASK-1": {"rung": 4}}))
@@ -363,15 +364,17 @@ def case_every_pr_of_a_ticket(w: World) -> None:
 def case_closing_rung_from_a_pass(w: World) -> None:
     """--issue by hand refuses a closing rung without its name. A step that a pass started is no hand."""
     several(w)
-    for n in (1638, 1580):
+    for n in (1639, 1638, 1580):
         world = json.loads((w.t / "gh-world.json").read_text())
         (w.t / "gh-world.json").write_text(json.dumps(dict(world, **{"o/r": [p for p in world["o/r"] if p["number"] != n]})))
+    hand = w.run("--issue", "ASK-1", "--apply")[0]
+    check("a run by hand is refused before it asks a model",
+          hand != 0 and "pass --rung decide" in w.text() and not T.log(w.env, "fable"), (hand, w.text()))
+    (w.t / "out.log").unlink()
     w.run("--apply")
     asked = until(lambda: T.log(w.env, "fable"), 60)
     w.settle()
     check("a pass gets its closing rung taken by the step", bool(asked) and "pass --rung decide" not in w.text(), w.text())
-    w.run("--issue", "ASK-1", "--apply")
-    check("and a run by hand is still refused or done", len(T.log(w.env, "fable")) == len(asked or []), w.text())
 
 
 def case_ticket_prs_side_by_side(w: World) -> None:
