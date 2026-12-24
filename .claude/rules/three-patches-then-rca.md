@@ -7,6 +7,9 @@ paths:
   - "q-system/output/rca/**"
 ---
 
+Rule-ID: RULE-2026-12-23-SCOPE-PATCHES
+Enforced by: q-system/.q-system/tests/test_rule_path_scope.py
+
 # Three patches, then a root cause analysis
 
 Rule-ID: RULE-2026-12-22-CORE
