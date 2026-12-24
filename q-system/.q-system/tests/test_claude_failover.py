@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -39,7 +40,6 @@ case "$mode" in
   ok) echo "answer from $acct" ;;
   weekly) echo "$STUB_WEEKLY"; exit 1 ;;
   weekly0) echo "$STUB_WEEKLY"; exit 0 ;;
-  slowlimit) sleep 1.2; echo "$STUB_WEEKLY"; exit 1 ;;
   json429) echo '{"type":"result","is_error":true,"api_error_status":429,"result":"x"}' ;;
   expired) echo "Failed to authenticate: OAuth session expired" >&2; exit 1 ;;
   json401) echo '{"type":"result","is_error":true,"api_error_status":401,"result":"x"}' ;;
@@ -192,15 +192,17 @@ def test_a_later_unrelated_failure_keeps_the_first_output(rig, monkeypatch):
 def test_a_later_timeout_keeps_the_first_output_and_its_row(rig, monkeypatch):
     monkeypatch.setenv("STUB_DEFAULT", "weekly")
     monkeypatch.setenv("STUB_BOTS", "slow")
-    assert _run(rig, timeout=2).stdout.strip() == WEEKLY
+    assert _run(rig, timeout=4).stdout.strip() == WEEKLY  # under the stub's 5 s, room for a busy machine
     assert rig.rows()[0]["failover"] == "bots did not finish, first output kept"
 
 
 def test_the_walk_stays_inside_the_callers_timeout(rig, monkeypatch):
-    monkeypatch.setenv("STUB_DEFAULT", "slowlimit")
-    t0 = time.monotonic()
-    _run(rig, timeout=1.8)
-    assert rig.calls() == ["default"] and time.monotonic() - t0 < 1.8
+    # Its own clock: with a real one, 0.6 s was all a busy machine had to start the stub.
+    monkeypatch.setenv("STUB_DEFAULT", "weekly")
+    now = iter([0.0, 59.5])
+    monkeypatch.setattr(cf, "time", types.SimpleNamespace(**{**vars(time), "monotonic": lambda: next(now)}))
+    _run(rig, timeout=60)
+    assert rig.calls() == ["default"] and rig.rows()[0]["failover"] == "no time left"
 
 
 def test_check_applies_to_the_answer(rig, monkeypatch):

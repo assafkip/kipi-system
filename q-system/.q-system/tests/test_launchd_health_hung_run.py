@@ -211,9 +211,12 @@ def test_every_case():
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     tree = {job.pid}
     try:
-        time.sleep(1)
         fresh = load("launchd-health-check")
-        tree = fresh.run_tree(job.pid, fresh.processes())
+        for _ in range(50):
+            time.sleep(0.2)
+            tree = fresh.run_tree(job.pid, fresh.processes())
+            if len(tree) == 2:
+                break
         check("the run has a child in its own group", len(tree), 2)
         fresh.live_jobs = lambda: {JOB: 1}
         check("a label that moved on is not touched", (fresh.end_job(JOB, job.pid), job.poll()), (False, None))
