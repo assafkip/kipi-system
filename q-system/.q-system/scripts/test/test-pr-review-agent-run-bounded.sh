@@ -19,7 +19,8 @@ ok()  { PASS=$((PASS + 1)); echo "  ok: $1"; }
 bad() { FAILS=$((FAILS + 1)); echo "  FAIL: $1"; }
 
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
-awk '/^run_bounded\(\) \{/{on=1} on{print} on && /^\}/{exit}' "$AGENT" > "$W/fn.sh"
+cat "$ROOT/q-system/.q-system/scripts/env-failure-lib.sh" > "$W/fn.sh"
+awk '/^run_bounded\(\) \{/{on=1} on{print} on && /^\}/{exit}' "$AGENT" >> "$W/fn.sh"
 grep -q '^run_bounded() {' "$W/fn.sh" && grep -q '^}' "$W/fn.sh" \
   || { echo "FAIL: could not extract run_bounded from $AGENT"; exit 1; }
 
@@ -65,6 +66,36 @@ if [ "$took" -lt 15 ] && [ -n "$rc3" ] && [ "$rc3" != "0" ]; then
 else
   bad "the timeout did not fire as expected (took ${took}s, rc=${rc3:-none})"
 fi
+
+# 4. EVERYTHING THE RUN STARTED ENDS WITH IT (ASK-7444). The stub starts one child that ignores
+# TERM in the run's group, and one in a group of its own, the way claude starts every command.
+cat > "$W/run.sh" <<EOF
+( trap '' TERM; while :; do sleep 0.2; done ) & echo \$! > "$W/pid-same"
+python3 -c 'import os, signal, time
+os.setsid(); signal.signal(signal.SIGTERM, signal.SIG_IGN)
+open("$W/pid-own", "w").write(str(os.getpid())); time.sleep(600)' &
+wait
+EOF
+gone() {  # gone <when>: both children existed and neither is left
+  local n p
+  for n in same own; do
+    p="$(cat "$W/pid-$n" 2>/dev/null)"
+    [ -n "$p" ] || { bad "$1: the stub never started its '$n' child, so this proves nothing"; continue; }
+    if kill -0 "$p" 2>/dev/null; then bad "$1: the '$n' child is still running"; kill -KILL "$p" 2>/dev/null
+    else ok "$1: the '$n' child is gone"; fi
+  done
+  rm -f -- "$W/pid-same" "$W/pid-own"
+}
+bash -c ". '$W/fn.sh'; run_bounded 3 bash '$W/run.sh'" >/dev/null 2>&1
+gone "at the limit"
+
+# 5. The reviewer itself is stopped: its EXIT trap, taken from the script, ends the run.
+TRAP="$(grep '^trap .*review_scratch_cleanup. EXIT' "$AGENT")"
+bash -c ". '$W/fn.sh'; release_wt_lock() { :; }; review_scratch_cleanup() { :; }; $TRAP
+run_bounded 600 bash '$W/run.sh'" >/dev/null 2>&1 & rev=$!
+for _ in $(seq 1 100); do [ -s "$W/pid-own" ] && break; sleep 0.1; done
+kill -TERM "$rev" 2>/dev/null; wait "$rev" 2>/dev/null
+gone "reviewer stopped"
 
 echo "PASS: $PASS  FAIL: $FAILS"
 [ "$FAILS" -eq 0 ]
