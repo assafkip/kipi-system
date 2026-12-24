@@ -3,6 +3,7 @@
  "runner": "python3",
  "timeout_s": 120,
  "covers": [
+  "q-system/.q-system/scripts/env-failure-lib.sh",
   "q-system/.q-system/scripts/pr-review-agent.sh"
  ]
 }

@@ -4,8 +4,12 @@
  "timeout_s": 60,
  "covers": [
   "q-system/.q-system/scripts/attempts-ledger.py",
+  "q-system/.q-system/scripts/cap-ladder.py",
   "q-system/.q-system/scripts/lane-mark.py",
+  "q-system/.q-system/scripts/linear-sync.py",
   "q-system/.q-system/scripts/linear-worker.sh",
+  "q-system/.q-system/scripts/linear_registry.py",
+  "q-system/.q-system/scripts/merge-survival.py",
   "q-system/.q-system/scripts/pr-verdict-lib.sh",
   "q-system/.q-system/scripts/repo-slug-lib.sh",
   "q-system/.q-system/scripts/review-rounds.py",

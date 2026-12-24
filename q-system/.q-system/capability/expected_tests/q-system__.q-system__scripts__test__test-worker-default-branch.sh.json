@@ -13,6 +13,7 @@
   "q-system/.q-system/scripts/lean-tree.sh",
   "q-system/.q-system/scripts/linear-claim.py",
   "q-system/.q-system/scripts/linear-identity-env.sh",
+  "q-system/.q-system/scripts/linear-sync.py",
   "q-system/.q-system/scripts/linear-worker.sh",
   "q-system/.q-system/scripts/model_route.py",
   "q-system/.q-system/scripts/new-setup-gate.sh",

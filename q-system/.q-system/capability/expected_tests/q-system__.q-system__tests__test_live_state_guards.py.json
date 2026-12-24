@@ -3,6 +3,7 @@
  "runner": "pytest",
  "covers": [
   "pytest.ini",
+  "q-system/.q-system/scripts/alert-to-linear.py",
   "q-system/.q-system/scripts/board_rows.py",
   "q-system/.q-system/scripts/consulting_board.py",
   "q-system/.q-system/scripts/morning-brief.py",

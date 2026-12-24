@@ -460,6 +460,19 @@ def dependents(path: str, index: tuple[dict, dict]) -> list[str]:
     return sorted(c for c in files_naming(path, index) if c != path)
 
 
+def callers_tests(path: str, index, test_index, covers: dict[str, list[str]]) -> set[str]:
+    """The tests of the code files that use <path>: a test names such a file, or covers it.
+
+    `covers` is written from a trace of one day. On 2026-12-24, one day and 40 merges later,
+    15 of 259 no longer named every file their test opened, most of them because a covered
+    script had begun to use another file. Eight were reached here by name, five more are
+    through `covers`. The price is a median of 3.5 more tests for each code file.
+    """
+    deps = dependents(path, index)
+    return ({t for d in deps for t in files_naming(d, test_index)}
+            | {t for t, globs in covers.items() if any(covers_matches(g, d) for g in globs for d in deps)})
+
+
 def third_party_imports(diff_text: str, local_stems: set[str], own=lambda p: True) -> list[str]:
     """New imports in APP code only. A test file importing pytest is not a new
     dependency of the product: CI already installs it, and 9 of the last 40
@@ -533,6 +546,7 @@ def plan(changed: list[tuple[str, int]], declared: dict[str, str], code_texts: d
     always = {t for t in scanners if t not in declared_covers}
     live = name_index({c: executable_text(text) for c, text in code_texts.items()}) if code_texts else ({}, {})
     test_index = name_index(declared) if declared else ({}, {})
+    scanner_covers = {t: pats for t, pats in declared_covers.items() if t in scanners}
     mention_idx = mention_index(declared)
 
     # A DECLARED COVERAGE GLOB SELECTS (ASK-1918), and only for a test that
@@ -592,10 +606,7 @@ def plan(changed: list[tuple[str, int]], declared: dict[str, str], code_texts: d
         # An edge is a mention on a line that EXECUTES. This repo's scripts carry
         # long why-comments naming other scripts by their scars; a script that
         # only talks about another script does not run it.
-        hop = set()
-        for dep in dependents(path, live):
-            hop |= files_naming(dep, test_index)
-        selected |= direct | hop
+        selected |= direct | callers_tests(path, live, test_index, scanner_covers)
 
     selected = {t for t in selected if t in declared} | always
     # NO WIDTH CAP (ASK-2388). A cap at 60 named tests escalated PR #362 to the

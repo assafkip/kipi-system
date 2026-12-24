@@ -29,6 +29,7 @@
   "q-system/.q-system/scripts/fleet_door.py",
   "q-system/.q-system/scripts/format-lint.py",
   "q-system/.q-system/scripts/founder_route_gate.py",
+  "q-system/.q-system/scripts/gh_read.py",
   "q-system/.q-system/scripts/handoff-provenance-lint.py",
   "q-system/.q-system/scripts/headline-lint.py",
   "q-system/.q-system/scripts/hook-path-resolve-check.py",

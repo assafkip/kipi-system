@@ -19,13 +19,14 @@ test_every_test_is_selectable.py is red when it says neither:
   check <trace.json>...           red when a test opened a file whose change would not pick it,
                                   or when more than MAX_LEFT `always` tests could have covers
 
-`check` is the proof that a `covers` is true. .github/workflows/covers-trace.yml runs it weekly.
+`check` is the proof that a `covers` is true. .github/workflows/covers-trace.yml runs it every night.
 
 WHAT A TRACE CANNOT SHOW, so such a test keeps `always`: a read of this repo through git
 (one pack file holds every path), a run that was red or cut off, more globs than MAX_GLOBS.
 A test whose git read decides nothing says so by hand: "git_reason": "why".
 """
 import importlib.util
+import functools
 import json
 import os
 import re
@@ -44,7 +45,7 @@ CAPABILITY = ROOT / capability_manifest.FRAGMENT_DIR
 # Globs, not files: a test that copies a whole folder opens 356 files and needs one glob.
 MAX_GLOBS = 120
 # A new scanning test starts with `always`. Past this many that a trace could take off, the
-# weekly run is red and asks for `write`; with no such line the set grew from 72 to 288.
+# nightly run is red and asks for `write`; with no such line the set grew from 72 to 288.
 MAX_LEFT = 10
 # A folder counts when the test opened nearly every file of one kind in it: it reads that
 # folder, so a new file there reaches it too. That a folder was LISTED proves nothing,
@@ -137,8 +138,19 @@ def check(rows):
     named = cs.mention_index(declared)
     reasons = {e["path"]: e.get("git_reason") for e in capability_manifest.load(ROOT, [])["expected_tests"]}
     kinds = Counter((str(Path(p).parent), Path(p).suffix) for p in files)
+    scan = scanning(cs)
+    covers = {t: globs for t, globs in scan.items() if globs}
+    live = cs.name_index({p: cs.executable_text(text) for p, text in cs.read_code(ROOT)[0].items()})
+    test_index = cs.name_index(declared)
+
+    @functools.lru_cache(None)
+    def picked_for(p):
+        """The tests a change to <p> runs besides those whose own covers name it."""
+        near = cs.callers_tests(p, live, test_index, covers) if cs.is_code(p) else set()
+        return cs.tests_mentioning(p, declared, named) | near
+
     bad = unproven = left = 0
-    for test, globs in sorted(scanning(cs).items()):
+    for test, globs in sorted(scan.items()):
         row = rows.get(test)
         if not globs:
             if verdict(row, files - {test}, kinds, reasons.get(test))[0]:
@@ -154,7 +166,7 @@ def check(rows):
             print(f"  RED: {test} has covers and reads this repo through git: give it `always`, or a git_reason")
         out = sorted(p for p in (set(row["open"]) & files) - {test}
                      if not any(cs.covers_matches(g, p) for g in globs)
-                     and test not in cs.tests_mentioning(p, declared, named))
+                     and test not in picked_for(p))
         if out:
             bad += 1
             print(f"  RED: {test} opens {len(out)} file(s) its covers do not name: {', '.join(out[:8])}")

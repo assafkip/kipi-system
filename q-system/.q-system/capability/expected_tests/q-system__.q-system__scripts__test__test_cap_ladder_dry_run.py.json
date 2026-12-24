@@ -6,6 +6,7 @@
   "q-system/.q-system/scripts/approved_waits.py",
   "q-system/.q-system/scripts/attempts-ledger.py",
   "q-system/.q-system/scripts/cap-ladder.py",
+  "q-system/.q-system/scripts/review-rounds.py",
   "q-system/.q-system/scripts/test/fixtures/ask7787-no-same-head/codex-pr-1356.verdict.json",
   "q-system/.q-system/scripts/test/fixtures/ask7787-no-same-head/codex-pr-1387.verdict.json",
   "q-system/.q-system/scripts/test/fixtures/ask7787-no-same-head/pr-1356.verdict.json",

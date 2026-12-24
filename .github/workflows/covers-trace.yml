@@ -1,12 +1,12 @@
 name: Covers trace
 
 # The proof that every `covers` is true (ASK-7719). `covers` takes a test off the set that
-# runs on every change, so a wrong one is a test that stops running where it matters. Once a
-# week each scanning test runs under strace, and a file it opened that no rule of the picker
+# runs on every change, so a wrong one is a test that stops running where it matters. Every
+# night each scanning test runs under strace, and a file it opened that no rule of the picker
 # ties to it is red by name. report-red below files it the way the nightly files its reds.
 on:
   schedule:
-    - cron: "0 11 * * 0"   # Sunday 3 AM Pacific, away from the nightly
+    - cron: "0 11 * * *"   # 3 AM Pacific, away from the nightly
   workflow_dispatch:
   pull_request:
     paths:

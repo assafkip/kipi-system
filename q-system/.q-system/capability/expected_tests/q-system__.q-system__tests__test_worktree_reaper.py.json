@@ -7,6 +7,8 @@
   "q-system/.q-system/deployed-copies.json",
   "q-system/.q-system/scripts/com.kipi.worktree-reaper.plist",
   "q-system/.q-system/scripts/deployed_copies.py",
+  "q-system/.q-system/scripts/linear-claim.py",
+  "q-system/.q-system/scripts/memory_cause.py",
   "q-system/.q-system/scripts/pr-review-agent.sh",
   "q-system/.q-system/scripts/worktree-disk-floor.py",
   "q-system/.q-system/scripts/worktree-reaper.py",

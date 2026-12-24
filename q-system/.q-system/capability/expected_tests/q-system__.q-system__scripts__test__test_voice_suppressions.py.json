@@ -10,6 +10,7 @@
   "q-system/.q-system/scripts/fixtures/agent_briefs_control_1111.json",
   "q-system/.q-system/scripts/fixtures/run_tokens/*.ndjson",
   "q-system/.q-system/scripts/fixtures/startup_census/*.ndjson",
+  "q-system/.q-system/scripts/ghbin/gh",
   "q-system/.q-system/scripts/review-replay/run.sh",
   "q-system/.q-system/scripts/review-replay/score.py",
   "q-system/.q-system/scripts/tests/test-stat-verify.py",

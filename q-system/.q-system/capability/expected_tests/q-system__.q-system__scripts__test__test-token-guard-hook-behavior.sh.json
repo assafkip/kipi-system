@@ -2,7 +2,10 @@
  "path": "q-system/.q-system/scripts/test/test-token-guard-hook-behavior.sh",
  "runner": "bash",
  "covers": [
+  "plugins/kipi-core/voiceloop/claude_accounts.py",
+  "q-system/.q-system/scripts/claude_failover.py",
   "q-system/.q-system/scripts/fable-escalate.py",
+  "q-system/.q-system/scripts/fleet_door.py",
   "q-system/.q-system/scripts/linear-issue-ref-check.py",
   "q-system/.q-system/token-guard.py"
  ]

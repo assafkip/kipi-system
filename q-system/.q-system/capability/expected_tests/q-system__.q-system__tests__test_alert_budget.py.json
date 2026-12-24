@@ -5,6 +5,7 @@
   "instance-registry.json",
   "pytest.ini",
   "q-system/.q-system/scripts/alert-to-linear.py",
+  "q-system/.q-system/scripts/exec_ticket_gate.py",
   "q-system/.q-system/scripts/founder_route_gate.py",
   "q-system/.q-system/scripts/linear-queue.py",
   "q-system/.q-system/scripts/linear-triage-health.py",

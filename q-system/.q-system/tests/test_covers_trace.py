@@ -48,14 +48,21 @@ class _Picker:
     mention_index = staticmethod(lambda declared: None)
     tests_mentioning = staticmethod(lambda path, declared, index: {"t.py"} if path == "a/two.py" else set())
     read_declared = staticmethod(lambda root: ({"t.py": ""}, {}, {}))
+    read_code = staticmethod(lambda root: ({}, set()))
+    name_index = staticmethod(lambda texts: None)
+    executable_text = staticmethod(str)
+    is_code = staticmethod(lambda path: path.endswith(".py"))
+    callers_tests = staticmethod(lambda path, live, names, covers: set(covers) if path == "a/part.py" else set())
 
 
 def test_covers_that_miss_an_opened_file_are_red_by_name(monkeypatch, capsys):
     monkeypatch.setattr(reads, "load", lambda name: _Picker)
-    monkeypatch.setattr(reads, "tracked", lambda: FILES | {"t.py"})
+    monkeypatch.setattr(reads, "tracked", lambda: FILES | {"t.py", "a/part.py"})
     monkeypatch.setattr(reads, "scanning", lambda cs: {"t.py": ["a/one.py"], "always.py": None})
     # a/two.py is picked by its name in the test, so covers need not say it.
     assert reads.check({"t.py": _row("t.py", "a/one.py", "a/two.py")}) == 0
+    # a/part.py is used by a file t.py covers: the picker's step out reaches it.
+    assert reads.check({"t.py": _row("a/one.py", "a/part.py")}) == 0
     assert reads.check({"t.py": _row("a/one.py", "top.sh")}) == 1
     assert "top.sh" in capsys.readouterr().out
     # `always` on a test whose trace gives covers: counted, and red past the limit.

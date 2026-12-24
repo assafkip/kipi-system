@@ -1,5 +1,15 @@
 {
  "path": "q-system/.q-system/scripts/test/test_cap_ladder_unread_read.py",
  "runner": "python3",
- "timeout_s": 180
+ "timeout_s": 180,
+ "covers": [
+  "plugins/kipi-core/skills/improve/scripts/improve_ground.py",
+  "q-system/.q-system/scripts/attempts-ledger.py",
+  "q-system/.q-system/scripts/cap-ladder.py",
+  "q-system/.q-system/scripts/job_effect.py",
+  "q-system/.q-system/scripts/pr-verdict-lib.sh",
+  "q-system/.q-system/scripts/repo-slug-lib.sh",
+  "q-system/.q-system/scripts/test/test_cap_ladder.py",
+  "q-system/.q-system/scripts/ticket_step0.py"
+ ]
 }

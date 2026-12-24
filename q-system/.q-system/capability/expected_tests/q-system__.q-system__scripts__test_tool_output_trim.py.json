@@ -9,6 +9,7 @@
   "q-system/.q-system/scripts/apply-claude-changes.sh",
   "q-system/.q-system/scripts/apply_claude_changes.py",
   "q-system/.q-system/scripts/conftest.py",
+  "q-system/.q-system/scripts/hook_pin.py",
   "q-system/.q-system/scripts/tool-output-trim.py",
   "settings-template.json"
  ]

@@ -1,0 +1,11 @@
+{
+ "path": "q-system/.q-system/tests/test_receipt_lock.py",
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/scripts/converge.sh",
+  "q-system/.q-system/scripts/linear-claim.py",
+  "q-system/.q-system/scripts/stall-sweep.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
+}

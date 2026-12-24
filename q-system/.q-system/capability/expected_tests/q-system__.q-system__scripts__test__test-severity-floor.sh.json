@@ -22,6 +22,7 @@
   "q-system/.q-system/scripts/fleet-run.sh",
   "q-system/.q-system/scripts/fleet_door.py",
   "q-system/.q-system/scripts/fleet_load.py",
+  "q-system/.q-system/scripts/gh_read.py",
   "q-system/.q-system/scripts/lean-tree.sh",
   "q-system/.q-system/scripts/linear-claim.py",
   "q-system/.q-system/scripts/linear-identity-env.sh",

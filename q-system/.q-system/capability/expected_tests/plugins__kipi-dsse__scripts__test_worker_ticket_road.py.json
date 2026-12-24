@@ -6,6 +6,7 @@
   "plugins/kipi-dsse/scripts/fixtures/worker-tickets-2026-12-22.json",
   "plugins/kipi-dsse/scripts/issue_runner.py",
   "plugins/kipi-dsse/scripts/real_path_observer/sitecustomize.py",
+  "plugins/kipi-dsse/scripts/test_issue_runner_verifiable_green.py",
   "plugins/prd-os/scripts/findings_writer.py",
   "plugins/prd-os/scripts/prd_os_init.py",
   "plugins/prd-os/scripts/prd_runner.py",

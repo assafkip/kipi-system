@@ -58,7 +58,6 @@ ALLOWED_TOP_KEYS = {
     "skeleton_only", "declared_inert", "uncovered_known", "scope_exempt",
 }
 OVERLAY_ALLOWED_KEYS = {"expected_tests", "required_data"}
-TEST_PATTERNS = ("test_*.py", "test-*.py", "test-*.sh")
 # Both contracted roots: scripts/ recursive, plus top-level .q-system test
 # files (finding-9/adversarial: token-guard-adjacent tests may land there).
 SCAN_ROOTS = ("q-system/.q-system/scripts", "q-system/.q-system")
@@ -508,17 +507,13 @@ def load_overlay(root, manifest, errors):
 
 
 def discover_tests(root):
-    found = set()
-    scripts_root = root / SCAN_ROOTS[0]
-    for pattern in TEST_PATTERNS:
-        for p in scripts_root.rglob(pattern):
-            if p.is_file():
-                found.add(str(p.relative_to(root)))
-        # top-level .q-system: non-recursive, or scripts/ would double-scan
-        for p in (root / SCAN_ROOTS[1]).glob(pattern):
-            if p.is_file():
-                found.add(str(p.relative_to(root)))
-    return found
+    # What a test file is called is said once, in capability_manifest.TEST_FILE. This gate had
+    # a list of its own without test_*.sh, so three shipped tests ran in no instance and
+    # nothing was red (PR #1576, round 1).
+    # top-level .q-system: non-recursive, or scripts/ would double-scan
+    found = [*(root / SCAN_ROOTS[0]).rglob("test[-_]*"), *(root / SCAN_ROOTS[1]).glob("test[-_]*")]
+    return {str(p.relative_to(root)) for p in found
+            if capability_manifest.TEST_FILE.search(p.name) and p.is_file()}
 
 
 def in_scan_scope(path):
@@ -830,7 +825,16 @@ def run_jobs(jobs, root, env, workers):
 
     def one(i):
         _path, cmd, timeout, _serial = jobs[i]
-        return run_contained(cmd, root, env, timeout)
+        # ONE PYTEST FOLDER PER TEST. Since #1605 a passed run deletes its folder, so the link
+        # pytest-current in the shared pytest-of-<user> is often dead, and every ending run
+        # clears dead links. Two at once: the second one's unlink failed, and pytest 9.2 made
+        # that exit 1 of a green test (ASK-7854, GitHub run 51605040478). The name starts with
+        # pytest-of- so that the janitor's rule also takes the folder of a killed gate.
+        temp = tempfile.mkdtemp(prefix="pytest-of-gate-")
+        try:
+            return run_contained(cmd, root, dict(env, PYTEST_DEBUG_TEMPROOT=temp), timeout)
+        finally:
+            shutil.rmtree(temp, ignore_errors=True)
 
     pooled = [i for i, j in enumerate(jobs) if not j[3]]
     alone = [i for i, j in enumerate(jobs) if j[3]]

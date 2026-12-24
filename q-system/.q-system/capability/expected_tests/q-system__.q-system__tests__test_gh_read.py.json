@@ -1,4 +1,29 @@
 {
  "path": "q-system/.q-system/tests/test_gh_read.py",
- "runner": "pytest"
+ "runner": "pytest",
+ "covers": [
+  "instance-registry.json",
+  "kipi-dispatch-pinned.sh",
+  "pytest.ini",
+  "q-system/.q-system/kimi-tools-test.json",
+  "q-system/.q-system/model-routing.json",
+  "q-system/.q-system/scripts/dispatch-refusals.py",
+  "q-system/.q-system/scripts/env-failure-lib.sh",
+  "q-system/.q-system/scripts/exec-ticket-sweep.py",
+  "q-system/.q-system/scripts/fleet_door.py",
+  "q-system/.q-system/scripts/gh_read.py",
+  "q-system/.q-system/scripts/ghbin/gh",
+  "q-system/.q-system/scripts/lane-watchdog.py",
+  "q-system/.q-system/scripts/model_route.py",
+  "q-system/.q-system/scripts/new-setup-gate.sh",
+  "q-system/.q-system/scripts/pr-progress-watch.sh",
+  "q-system/.q-system/scripts/pr-review-agent.sh",
+  "q-system/.q-system/scripts/pr-verdict-lib.sh",
+  "q-system/.q-system/scripts/queue-throughput-watch.py",
+  "q-system/.q-system/scripts/repo-slug-lib.sh",
+  "q-system/.q-system/scripts/review-lean-lib.sh",
+  "q-system/.q-system/scripts/review-risk-lib.sh",
+  "q-system/.q-system/scripts/reviewer-token-lib.sh",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

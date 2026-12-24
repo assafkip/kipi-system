@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/test_verify_concurrent.sh",
+ "runner": "bash",
+ "timeout_s": 180
+}

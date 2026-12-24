@@ -4,6 +4,7 @@
  "covers": [
   "q-system/.q-system/deployed-copies.json",
   "q-system/.q-system/heartbeat-jobs.json",
+  "q-system/.q-system/scripts/*.plist",
   "q-system/.q-system/scripts/deployed_copies.py",
   "q-system/.q-system/scripts/fleet-health-daily.py",
   "q-system/.q-system/scripts/heartbeat.py",
