@@ -23,6 +23,8 @@ SILENCE IS NOT PROOF. An agent waiting on a long check writes nothing for an hou
 alone never ends a mark. Any doubt (no owner recorded, a record that cannot be read, a field a
 later Claude Code renames) keeps the mark, and its "until" still ends it as before.
 """
+from __future__ import annotations   # /usr/bin/python3 is 3.9, and launchd jobs run on it
+
 import glob
 import json
 import os
