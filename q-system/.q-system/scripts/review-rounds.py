@@ -30,11 +30,36 @@ with a raw shell outside the hook is outside what a file can stop.
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 
 DEFAULT_MAX = 3
 LEDGER = ".work-rounds.jsonl"
+
+
+def had_tools(rec: dict):
+    """Could the reviewer behind this record open and run the code? True, False, or None when
+    nothing names him. THE ONE ANSWER, for a verdict record and for a row of the round ledger.
+
+    `tools` says it: pr-review-agent.sh writes it with every review since 2026-12-24. A record
+    from before has no such field. A bedrock seat reads a text-only change with no tools and a
+    change with code in a shell, under one name. Line 1 of its review, written by
+    bedrock_review.py and not by the model, says how many commands it ran.
+    Scar: cap-ladder.py went by the name, so Kimi's reads of PRs 1508 and 1595 were "could not
+    finish", and each would have been bought again.
+    """
+    if isinstance(rec.get("tools"), bool):
+        return rec["tools"]
+    by = str(rec.get("reviewed_by") or "")
+    if not by.startswith("bedrock:"):
+        return True if by else None
+    try:
+        with open(str(rec.get("review") or ""), encoding="utf-8", errors="replace") as fh:
+            ran = re.match(r"bedrock_review: \S+ ran ([0-9]+) commands", fh.readline())
+    except OSError:
+        return False
+    return bool(ran) and int(ran.group(1)) > 0
 
 
 def _key(slug: str) -> str:
@@ -95,6 +120,45 @@ def _ancestor(repo: str, old: str, new: str, base: str = "", pr: str = "") -> bo
         return True
 
 
+def _squash_merged(repo: str, base: str, pr: str) -> bool:
+    """True when `pr` was squash-merged into `base` and that merge still stands.
+
+    A squash leaves none of the PR's commits on the base branch, so _ancestor() can not see it.
+    PR #1590 was built on #1568. After #1568 was merged, its 3 rounds counted as #1590's, which
+    nobody had read: refused at the cap, split into 4 tickets and closed (2026-12-23).
+    GitHub ends the squash subject in "(#<pr>)". The newest commit that lands, reverts or
+    reapplies the PR decides: a reverted PR is open work again and its rounds count again.
+    PR #889 has its own title and names the reverted PRs only in its body, so those body decision
+    lines must be read too.
+    """
+    if not (repo and base and pr):
+        return False
+    import subprocess
+
+    tag = f"(#{pr})"
+    try:
+        log = subprocess.run(
+            ["git", "-C", repo, "log", base, "--fixed-strings", f"--grep={tag}", "--format=%B%x00"],
+            capture_output=True, text=True)
+    except OSError:
+        return False
+    if log.returncode != 0:
+        return False
+    for message in log.stdout.split("\0"):
+        lines = message.strip("\n").splitlines()
+        decision = None
+        for n, raw in enumerate(lines):
+            line = raw[2:] if raw.startswith("* ") else raw
+            undo = re.match(r'((?:(?:Revert|Reapply) ")+).*' + re.escape(tag) + '"', line)
+            if undo:
+                decision = undo.group(1).count("Revert") % 2 == 0
+            elif n == 0 and line.endswith(tag):
+                decision = True
+        if decision is not None:
+            return decision
+    return False
+
+
 def count(d: str, slug: str, issue: str, branch: str, head: str = "", repo: str = "", base: str = "") -> int:
     """Usable rounds spent on this work.
 
@@ -103,8 +167,12 @@ def count(d: str, slug: str, issue: str, branch: str, head: str = "", repo: str 
     #1201 capped) is new work, while a successor that carries the capped commits is the same
     work. Limit: the same diff re-made as fresh commits on a new branch has no shared history
     and reads as new; the reviewer's own diff check is what sees that.
+
+    A MERGED PR's rounds count for no later PR, stacked on it or on its reused branch
+    (_squash_merged). That needs the base branch: without `base` every row counts as before.
     """
     seen = set()
+    merged = {}
     for r in _rows(d):
         if r.get("slug") != slug:
             continue
@@ -112,15 +180,23 @@ def count(d: str, slug: str, issue: str, branch: str, head: str = "", repo: str 
         same_issue = (bool(issue) and r.get("issue") == issue and not same_branch
                       and (not head or _ancestor(repo, r.get("head") or "", head, base, str(r.get("pr") or ""))))
         if same_issue or same_branch:
+            n = str(r.get("pr") or "")
+            if n not in merged:
+                merged[n] = _squash_merged(repo, base, n)
+            if merged[n]:
+                continue
             # One row per review file: a replayed append is not a second round.
             seen.add(r.get("review") or json.dumps(r, sort_keys=True))
     return len(seen)
 
 
-def record(d: str, slug: str, pr: str, issue: str, branch: str, review: str, head: str = "") -> None:
+def record(d: str, slug: str, pr: str, issue: str, branch: str, review: str, head: str = "",
+           tools: str = "") -> None:
     os.makedirs(d, exist_ok=True)
     row = {"slug": slug, "pr": int(pr), "issue": issue, "branch": branch,
            "review": os.path.basename(review), "head": head}
+    if tools in ("0", "1"):
+        row["tools"] = tools == "1"
     # One short line in one O_APPEND write: the reviewer is the only writer.
     fd = os.open(os.path.join(d, LEDGER), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     try:
@@ -227,6 +303,9 @@ def allow(d: str, slug: str, pr: str, prior: int, ladder_log: str) -> int:
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("tools")      # 1, 0, or an empty line for not known
+    p.add_argument("--by", required=True)
+    p.add_argument("--review", required=True)
     for name in ("count", "record", "allow", "raise", "consume"):
         p = sub.add_parser(name)
         p.add_argument("--dir", required=True)
@@ -242,6 +321,7 @@ def main(argv: list) -> int:
             p.add_argument("--base", default="")
         if name == "record":
             p.add_argument("--review", required=True)
+            p.add_argument("--tools", default="")
         if name == "allow":
             p.add_argument("--prior", type=int, required=True)
             p.add_argument("--ladder-log", required=True)
@@ -249,10 +329,12 @@ def main(argv: list) -> int:
             p.add_argument("--at", required=True)
             p.add_argument("--ladder-log", required=True)
     a = ap.parse_args(argv)
-    if a.cmd == "count":
+    if a.cmd == "tools":
+        print({True: "1", False: "0"}.get(had_tools({"reviewed_by": a.by, "review": a.review}), ""))
+    elif a.cmd == "count":
         print(count(a.dir, a.slug, a.issue, a.branch, a.head, a.repo, a.base))
     elif a.cmd == "record":
-        record(a.dir, a.slug, a.pr, a.issue, a.branch, a.review, a.head)
+        record(a.dir, a.slug, a.pr, a.issue, a.branch, a.review, a.head, a.tools)
     elif a.cmd == "consume":
         consume(a.dir, a.slug, a.pr)
     elif a.cmd == "allow":
