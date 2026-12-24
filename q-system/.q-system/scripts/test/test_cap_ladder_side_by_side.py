@@ -71,7 +71,10 @@ try:
 except OSError:
     going = True
 if what == "print":
-    print("\tpid = " + open(W + "/job.pid").read() if going else "\tstate = not running")
+    log = W + "/kicks.log"
+    print("\truns = %d" % (len(open(log).readlines()) if os.path.exists(log) else 0))
+    if going:
+        print("\tpid = " + open(W + "/job.pid").read())
 elif going:
     open(W + "/dropped.log", "a").write("dropped\n")
 else:
