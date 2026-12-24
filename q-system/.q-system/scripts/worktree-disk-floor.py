@@ -38,6 +38,7 @@ import os
 import re
 import shlex
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORKTREE_ADD = re.compile(r"\bworktree\s+add\b")
@@ -185,6 +186,20 @@ def floor_of(cfg: dict, reaper) -> tuple:
             f" (refuse_worktree_below_gb {raw!r} is not a usable number; using the default)")
 
 
+def grew() -> str:
+    """The scratch folder that grew most, from the cleaner's last look (disk_janitor.py
+    grown_scratch, every 5 minutes on a low disk), or "" when that is old or unreadable."""
+    try:
+        with open(os.path.expanduser("~/.config/kipi/disk-janitor-floor.json"), encoding="utf-8") as fh:
+            g = json.load(fh)["grew"]
+        if time.time() - g["at"] > 1800:
+            return ""
+        return (f" The scratch folder that grew most in 30 minutes: {g['path']}, {g['bytes'] / 2**20:.0f} MB, "
+                f"session {g['session']}. Report it to your lead; no ticket.")
+    except Exception:  # noqa: BLE001 - it only adds a name; the refusal stands without it
+        return ""
+
+
 def check() -> int:
     # The floor read and the comparison sit INSIDE the try (PR #656 review,
     # finding 2): exit 1 holds the whole fleet, so a crash after the measure (a
@@ -238,13 +253,14 @@ def main() -> int:
     floor, note = floor_of(cfg, reaper)   # the bound module, never a second load
     if free < floor:
         reading = f"{free:.1f} GB free, under the {floor:g} GB floor{note}. "
+        named = grew()
         remedy = (f"python3 {HERE}/worktree-reaper.py lists finished worktrees, "
                   f"and --apply removes them.")
         if action == "worktree":
-            deny(f"{reading}A worktree is ~0.4 GB. Free space first: {remedy}")
+            deny(f"{reading}A worktree is ~0.4 GB. Free space first: {remedy}{named}")
         elif action == "test":
             deny(f"{reading}A test run can fail partway on a full disk and read as broken "
-                 f"code. Free space first: {remedy}")
+                 f"code. Free space first: {remedy}{named}")
         else:
             warn(f"{reading}The commit goes ahead, since a committed tree can be freed. If it "
                  f"fails, suspect the disk before the code. To free space: {remedy}")
