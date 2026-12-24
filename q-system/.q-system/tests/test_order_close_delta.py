@@ -414,7 +414,8 @@ def _hold(repo, tmp, base, seat, first="", then='risk_hold "$HEAD"', **env):
         ["bash", "-c", '. "$SCRIPT_DIR/repo-slug-lib.sh"; . "$SCRIPT_DIR/pr-verdict-lib.sh"; . "$SCRIPT_DIR/review-risk-lib.sh"\n'
          '_risk_paths() { echo "${RISK_PATH:-automation/x.plist}"; }\nREVIEW_SLUG=o/r PR=7; ' + then],
         capture_output=True, text=True,
-        env={"PATH": os.environ["PATH"], "HOME": str(tmp), "KIPI_LIVE_RECEIPTS": "/dev/null", "SCRIPT_DIR": str(SCRIPTS),
+        env={**{k: v for k, v in os.environ.items() if k.startswith("PYTHON")},   # the verify sees review-tier.py run
+             "PATH": os.environ["PATH"], "HOME": str(tmp), "KIPI_LIVE_RECEIPTS": "/dev/null", "SCRIPT_DIR": str(SCRIPTS),
              "OUT_DIR": str(tmp), "REVIEW_REPO": str(repo), "_cr_base_ref": base, "HEAD": git(repo, "rev-parse", "HEAD"), **env})
     return r.returncode, r.stdout + r.stderr
 
