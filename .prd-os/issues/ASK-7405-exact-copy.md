@@ -1,7 +1,7 @@
 ---
 id: ASK-7405-exact-copy
 title: An exact copy from kipi-system is not judged a second time
-status: open
+status: in-progress
 priority: p1
 parent_prd: linear:ASK-7405
 allowed_files:
