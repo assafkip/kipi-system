@@ -1,46 +1,2817 @@
 {
   "issue": "ASK-7149",
-  "inventory": "notes held only by test_memory_rulings_held_f2.py",
-  "source": "~/.local/state/kipi/memory-triage.json (2026-12-23T13:21:13)",
-  "note_count": 36,
-  "read": "Every note read 2026-12-23. review is the next batch candidate; class is the live triage result.",
-  "counts": {"DELIVERED": 35, "HELD": 1},
+  "inventory": "every founder-ruling memory note listed by memory_ruling_select.py",
+  "source": "~/.local/state/kipi/memory-triage.json (2026-12-23T18:23:28)",
+  "note_listing_command": "python3 q-system/.q-system/scripts/memory_ruling_select.py",
+  "lookup": "Public rows carry note basenames and content sha256 only. Resolve a row to its local note by sha256 in memory-triage.json; client/deal terms are redacted.",
+  "note_count": 349,
+  "read": "Destinations are proposals only. Prior ASK-7149 read rows keep their ruling; all other ACTIVE-UNENFORCED notes stay needs-founder. No note was moved, rewritten, retired, or deleted.",
+  "counts": {
+    "ACTIVE-UNENFORCED": 39,
+    "DELIVERED": 32,
+    "ENFORCED-ELSEWHERE": 34,
+    "HELD": 203,
+    "HISTORY": 37,
+    "SUPERSEDED": 4
+  },
+  "destination_counts": {
+    "code-read": 13,
+    "enforcer": 243,
+    "needs-founder": 47,
+    "retire": 46
+  },
   "notes": [
-    {"note":"parallel-when-independent.md","sha256":"a51f1333af26151f4ca408be3e416b9aef119a1cddf3043abb12a2b2eb0f485f","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Step independence and parallel dispatch need coordination judgment."},
-    {"note":"prove-on-telegram-with-chrome.md","sha256":"fca429190986a7a75e70ece6789507a032e9fe8d5b05bbdd9251f275b3f6939d","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Choosing sufficient live Telegram proof is verification method."},
-    {"note":"cole-lane-not-kipi-system-tooling.md","sha256":"7ce042a4f90c7a75eff518c899d8bdc6c4252e59af6ba5f83a0962a60b21b06d","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Routing work between persona lanes needs coordination judgment."},
-    {"note":"gemini-image-free-in-browser.md","sha256":"3e311fe72055bff68198b353652577fe741e6f31f9886f76d22978a4192b351f","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Billing fallback guidance requires tool and context judgment."},
-    {"note":"tool-radar-daily-job.md","sha256":"5f8f5a1255d127ee11a1fa1536b8dee8da8823eb74cf8df3917b5c6ab635ac34","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HELD","next_check":"score.py canonicalize_target guard and tests already hold the anchor rule."},
-    {"note":"verify-mechanism-in-code-before-building.md","sha256":"6ce7617312f166e50f0bebc6394190ba5f8fe35e630dd3f76661f4ab9c780e8c","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Proving a mechanism absent requires contextual code investigation."},
-    {"note":"design-kit-means-full-process.md","sha256":"6f0ac887f7e1ab3998222ae3d2fb4c58f73f286426aba8b73eab5f9bfc5a80e9","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"Design output needs every phase artifact and a blocking convergence gate."},
-    {"note":"feedback_articles_ship_with_repos.md","sha256":"45140cc5b8f3a9d4306ab6b5fb3c82b04a3f4860fa29d75c8c877c3648895aae","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"A post about a repo must link it, and the post pipeline must create no repo."},
-    {"note":"feedback_canonical_tracks_reorg.md","sha256":"379d2745a8b6e578bbb4da16a9b3afcf3bfda166086da97ff421291ea686a245","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HELD","next_check":"decision-origin-tag-lint already enforces decision-log origin tags."},
-    {"note":"feedback_cheapest_model_that_works.md","sha256":"ef1745424d89de1f391ecce1587333c82c964ff5638ab8d3c9d5ab57fc736fd0","class":"HELD","enforcer":"","previous_sha256":"c45145d37c56453a3bc821228cec4434ea5a0c04b5466136f49733fcf2eaeba1","review":"HELD","next_check":"Note names test_model_routing.py as holder."},
-    {"note":"feedback_consult_peer_sessions.md","sha256":"a07992bb27e7525a102c9d465556a1622687e888ebb6b786144716ccd8ccb8cf","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Identifying and messaging affected peer sessions is coordination."},
-    {"note":"feedback_continuation_trigger.md","sha256":"70f9486e213ee1ce56a1d6966b0acdcb083cec73a9e6200050e849650a187108","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"A Stop hook can reject continuation-only endings without a pending trigger."},
-    {"note":"feedback_faang_analyst_bar.md","sha256":"a05f1c154774630926fc0faa2561b60ee8300ee3dca1d7b889397b5c02124156","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"The senior-analyst quality bar depends on domain taste."},
-    {"note":"feedback_founder_durations_are_the_baseline.md","sha256":"39bcd2ac9df4cdcb95b18ca0ad5d959645b5a99fb5f4c68ee8d39cbfcc991acd","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"Claim audit must label founder-stated durations founder-estimated."},
-    {"note":"feedback_iterate_on_the_picked_baseline.md","sha256":"e397a78df1957001a8c96a5519430ee85a23b474f98656b33f90aa7891eb2db7","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"A baseline diff must contain only the enumerated deltas."},
-    {"note":"feedback_jev_no_privacy_block.md","sha256":"38caeb2e7639451b99e9c39bc6d749ad0b9d88461dd63c5e7541286a5dd297f4","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"Routing must admit Jev for consulting and client tickets."},
-    {"note":"feedback_reference_is_vocabulary.md","sha256":"048d0e30bf2c13783c20450c2edf088f6b8df815f01a8304c968e3b23d2b67fe","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Turning reference elements into original story requires taste."},
-    {"note":"feedback_run_status_is_not_a_site_claim.md","sha256":"4a945e32cc74c8e14d555264f248e95c438d318bac06829c525002c7eae6f86c","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"A stopped pipeline must yield no run-status finding or tense correction."},
-    {"note":"feedback_same_finding_twice_go_structural.md","sha256":"93a99564b1e27cd44eec1db79738c9cd924cf3f38b6103667f90c84d36d53b99","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Recognizing the same finding class requires review judgment."},
-    {"note":"feedback_stay_in_scope_hook_prompts_are_not_the_ask.md","sha256":"16c87f12fe46b9e8a2b0deab3b7383582a84f87e68ecd8835feabdf3aec685bc","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Separating founder scope from hook requests needs context judgment."},
-    {"note":"feedback_surface_dont_pick_on_reentry.md","sha256":"baaef21a49eeafd6d27a793f265eb41c3d9c8a20c14f185b4edf96ded0520330","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Choosing to surface findings instead of asking needs interaction judgment."},
-    {"note":"feedback_test_budget_option_1.md","sha256":"33046062c7a3f4739c13cd82e0661501e09c7a0a11f42932ac255c0db55016fd","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"Issue-run command logs must reject full-suite invocations. Assigned to the issue_runner mutant-verb lane (PR 1508), not this batch."},
-    {"note":"feedback_voice_is_kokoro.md","sha256":"e513d1beb60e047014bbfabe0bd26c38f730730770f70bc8b7c20d7c2f977b7c","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"Narration config must default to Kokoro unless the project overrides it."},
-    {"note":"project_claudemy_sonos_cut.md","sha256":"76b9fd44d20b5435c49bcf46ff147ecb7fa280c7ee410424fc5373b729b9885b","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HISTORY","next_check":"Dated approved video and pipeline record without a standing rule."},
-    {"note":"project_cole_pause_pending_linear.md","sha256":"e48651b51ae6033e3fe4c37b5b8fd8a8aafefcee20484b5b43d1841d9cb9f8e6","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"SUPERSEDED","next_check":"Full stop and partial reactivation replaced the original resume condition."},
-    {"note":"project_consulting_engine_ahead_of_skeleton.md","sha256":"b8dcc87f8d3af67ba114a3ecd5a0ba66ff59394a8957a111caf01ffb22d73693","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HISTORY","next_check":"Resolved parity record with the old hold and sync rule retired."},
-    {"note":"project_disk_janitor.md","sha256":"6bcdc440eb4688b0db43e93652ab3014b974378b92ae1e8129821cae76195737","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HELD","next_check":"disk_janitor.py HOME/temp allowlist already refuses out-of-bounds rules."},
-    {"note":"project_fleet_audit_2026_08_18.md","sha256":"a786930be8e77126b4838e5011eae7e2c293b3349c50732eebe1b0dd5ed63f24","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HISTORY","next_check":"Dated fleet audit, measurements, and executed actions."},
-    {"note":"project_fleet_sync_2026_09_06.md","sha256":"334c2fb294a183f87870c0f9b020ba93327d246e2977af2294cb5aee37444167","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HISTORY","next_check":"Dated fleet sync log with incident-specific traps."},
-    {"note":"project_gtm_consolidation_ask_to_cole.md","sha256":"12afac36c51a01ce4b172cbe211594b0b8d55547c674755760587bfc27fff5ca","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HELD","next_check":"persona-reorg.py is_live_selfref deny-list already protects evidence paths."},
-    {"note":"project_hub_spokes_gbp.md","sha256":"7d51850328a948a6c11564874c1eb0f157185b54aa4450db21f9fc96cf27c61d","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"GBP profile payloads must contain no address or in-person-contact claim."},
-    {"note":"project_knowledge_supply_reader.md","sha256":"9ec488e21b267d47b63a01b1aad75b19efffe2cf09ad12599fa91c7b786545e0","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"Reader must open only instance-store files, never kipi-system files."},
-    {"note":"project_research_bot.md","sha256":"a855e78749ed282eccb5a1c2ddbb07b168a4ce70d35b0ee80bb01c4ef5c06650","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HELD","next_check":"Note states citation filtering and answer shape are decided in code."},
-    {"note":"project_reverse_engineer.md","sha256":"2011d2fc027fc1bfe60716b76f71eb2f529c09cf0929d0a37536ef39cf4373dc","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"The rea-agents MCP pin and vendored skill version must match."},
-    {"note":"project_site_redesign_canon.md","sha256":"592c554fd4ee60ffdc7a3f22a134c56ca0f84a0ef4d263e58da907b313b3dda7","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HELD","next_check":"Wired design-chain gate requires canon-anchored design chain artifacts."},
-    {"note":"user_github_pro.md","sha256":"328dbd214aa814dfdda2e8911a03581dc64d8faf828d4ddd63aedc07fd982ae6","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Checking the API before blaming the plan is a debugging method."}
+    {
+      "note": "feedback_audience_picks_subject_never_register.md",
+      "sha256": "1da0928d829a7e48329cc4a7e18e89d0a6055ed2a1a0a51a94575467817c6280",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_compounding_across_revision_rounds_needs_a_file.md",
+      "sha256": "680b43db0f8f4c9f07671e17b61b7e42a12c46f008eb18680f3221d8fbac50f8",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_critic_row_polarity_needs_explicit_statement.md",
+      "sha256": "8a9de806981a029c83f0a2e4cd4a2d9efd8da9fcb59c6f8953db1df57bd1260d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_stacked_hyphen_ai_tell.md",
+      "sha256": "1ac3f33f6a6cd792e3f2c84e9947b9117042e849c29e667a4c4f45f688940d02",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_voice_ruling_must_not_prune_subject_supply.md",
+      "sha256": "9cf6d46c5549cc13ec52db8929233e36354f860e1abf80fea23b29981e40b71d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "project_generate_py_prompt_rounds.md",
+      "sha256": "980d9cf3d25738190ec7d7aa93d89e2e721eadf0aa8b36b1d729b8a6dd6a20cd",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "critic.py"
+    },
+    {
+      "note": "project_calendar_link_kills_warm_leads.md",
+      "sha256": "90420d3d6fa64535a16a4d66470c364ad6f0e068f5120080cd60c0c5bfe838fb",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_collect-broad-assess-strict.md",
+      "sha256": "93bc2b4022686ee7442233d3ce1ffb8ef1bc3577521eaf40ca6f41f518399271",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "ask-byline-lane.md",
+      "sha256": "ccdb119bb750bc960a335e26610410d7b6bd2b7878e72910154fb83101ed573e",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "ask-two-business-decision.md",
+      "sha256": "06dc6264d3c3884ad99a85fbc5d8ec6e2e34a7f0667be534ecb95a7fcf619f3e",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "evidence-bar-three-observations.md",
+      "sha256": "57ce960fbe9a1b4ff48b71d334a50ad4e234569e8694be7640e71de83e498c0b",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback-never-rank-non-competing-lanes.md",
+      "sha256": "b5e6cec612ca26b3438c4d11b89be8a1550f0dadcfa132dca61bbd4eb00cff8e",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback-signals-not-gates-on-social.md",
+      "sha256": "341014bb95f1c6185bb90d46e4dbac19feb1ac7aafff859bd0cd2aecdfbe2299",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "voice_full_gate.py"
+    },
+    {
+      "note": "feedback_agent_file_edits_need_new_ruled_section.md",
+      "sha256": "ea531a22203596fed1b19d07f1737a31c3e2772b8cf151819229be98ff7a7ad2",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_bound_claim_is_authority.md",
+      "sha256": "63e6d31fb6b7f9693155723eb2f79f8c5212c88764de6305d3e70e76dbb2d440",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "feedback_census_row_owned_by_a_plan.md",
+      "sha256": "909204ddbab8dcbe04560d28052272820d3b6700cee646fbf312b2a330543b7b",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_default_invocation_is_not_ci_invocation.md",
+      "sha256": "9c4f3edecc2e81015e367e994cc440f374e247f5382b4438b37674c7a427fa35",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_evidence_from_the_thing_under_test.md",
+      "sha256": "446f00fc5ed2f422b8617737aada7eab4789abaa9dfb8863c8cf8774a69ea6fb",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_fixture_uses_real_producer_shape.md",
+      "sha256": "42e7af334415f6fc8490559c729161d72f4e8f42d53011b79a61e8e51a9972d9",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_founder_never_the_next_actor.md",
+      "sha256": "de6de4c8ffb31706cc0911e8b17fca01b2d403e285a51605ca995ede580ddc24",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "exec_ticket_gate.py"
+    },
+    {
+      "note": "feedback_gate_cost_is_part_of_the_gate.md",
+      "sha256": "005542d5a62f43b38c61c2f4f8c8c57ec52ec0fcb3c055b771d1fd5f256e30e8",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_gate_input_is_part_of_the_gate.md",
+      "sha256": "f8ececcbbb0988de8c452359e959e163c0815e307469c1c4aa1c418386a53277",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_grandfather_baseline_taken_at_merge.md",
+      "sha256": "745f49201e6a7b73555c7394ff34b5e05876484808068f18e8c1b1f37eea4773",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_lexical_same_content_filter_drops_news.md",
+      "sha256": "507553549fe9c46816a7beb3e0871f516f2bdf29eca13f12ca3ded4f9397f6d3",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_masking_replacement_traps.md",
+      "sha256": "c88f6a6d1b0c7cd223d1067f00cbfe6548a720141829c52c06c013c67c74c6f8",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_model_judge_allow_needs_closed_positive_shape.md",
+      "sha256": "5ca2a8ea795b47c6fb2b33409650353fb54ffb682dad71ea42ca5c2fbf4ab7c6",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_mutation_test_the_detector.md",
+      "sha256": "1731760ef0933b11e049d5440b828a6cb0bde9dc3c6609ea01615f72545963cf",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_new_ruling_trips_social_plan_census.md",
+      "sha256": "fdc86f7e0495d3cf1063baddf8a5539fba810841cd5a100719d875f9fa8473d4",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_no_caps_and_quality_before_price.md",
+      "sha256": "c0dcaf8c65b3b2e92bbe7ec4520dec6a05c30ef5691486c3cde9be83a00e18b4",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_no_guarded_action_pending.md",
+      "sha256": "deab2b5e694e002e25428f5d47cee95037723d11734fb6957ea814e6d8ce942b",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_prompt_material_is_a_live_output_path.md",
+      "sha256": "463c3e471474bf48a2dbbb726d9583b036dfc02b88c4719ced21bd5a437a824b",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_refusal_yet_is_a_claim.md",
+      "sha256": "7af4fc17dd9e28dde64dcd35f3f78bc533d720704c7915b4eeb5b9125653869a",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_replicate_the_checker_not_a_grep.md",
+      "sha256": "ebfd3cbecc6db0f61ac80d57efdf761a13d05e1f4008a474e54ac5ef49c80606",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_review_evidence_is_extracted_not_transcribed.md",
+      "sha256": "1b2d0e16ab2783d51bc706d05901ecc7985afae7ce837cb59e4af6d1b16ba942",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_reviewer_claim_about_its_own_fix.md",
+      "sha256": "8ee9223854fed45a4196894f83b183a1e2ddfce33426d33a51968f2ccc718574",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_rule_and_skill_text_are_skeleton_owned.md",
+      "sha256": "96f26199529afc223de588634ba1b6f6473f49d92388a179abd3eaa9f0e61e18",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_voice_scope_skeleton.py"
+    },
+    {
+      "note": "feedback_sibling_column_may_already_hold_it.md",
+      "sha256": "97351ca119d0bce096127a613327893112a4313adbe2b1f27a48c24793fef53d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_the_template_job_may_itself_be_dead.md",
+      "sha256": "a39d13369fb6c60f2f202e2d0a1ae4b94e68036c9a737619be686681b3737b6c",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_truncation_hides_the_target.md",
+      "sha256": "4a25eca31faaebc45f110ea3a017c4e14b3928bd3409b423691a7e366336e131",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_updater_dry_run_copies_whole_instance.md",
+      "sha256": "9c054807c8f9a9a67538e33d375a9d3963e32a9d18146209e7c14c9f54be39c7",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_whole_text_verdict_does_not_carry.md",
+      "sha256": "1d33a35560cfed2be830fa0856ad547c43f345dbbfa42425363b9060788b2a17",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "feedback_writer_claude_p_runs_bare.md",
+      "sha256": "8311bfab7aa74249179f71d9fcaa685df7b07e15eb0920dd34e82b6e67d79a62",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_your_own_triage_note_is_a_hypothesis.md",
+      "sha256": "10c803e457266902a4d8594bb2617b7f8a090f569f0f7218bf26ad0d281e7d66",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_zero_yield_check_the_filter.md",
+      "sha256": "0309b101e5730d6f63c1d335768c7c561245c5052ea2df8af2398cd174ae2bc3",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "project_consulting_cleanup_shapes.md",
+      "sha256": "856432ca827ac7aaa62b2e8c3de5e44450446803b5a950a85072f232fd52a1da",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "project_consulting_commit_and_merge_costs.md",
+      "sha256": "4fa1bbfb0f1357a139eb8487a30f364daf5f4546fd101cf772947b681e48f0d2",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "reference_dsse_verify_repeats_and_findings_enum.md",
+      "sha256": "f081bec06248b0dca15841b5feb082c6cab11f316f9ecf9ec395cbd2e723b001",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "reference_linear_dor_text_rewrites.md",
+      "sha256": "ff6d875907347b5434bceccb51036460372c9a78ce29235c4b972c6c938404e5",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "reference_prdos_dsse_runner_mechanics.md",
+      "sha256": "bac6e28da992bb24244d217e8062dcd65f361fceb4e2f3eff1b5b557dfc12e28",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "topics_deploy_env.md",
+      "sha256": "62d2aa45690ed071b68074786059827e68cd530e151ebb715110e5d8dafc81ec",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "topics_review_merge.md",
+      "sha256": "29f5d443cda2eb703c9245701e4861700eb4fe08e7514d47bf01f647d8c08a49",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "topics_tests.md",
+      "sha256": "23912bc356bfc2f86f5324bc29fd4609412723c54d843961bdbb54cbd028f38b",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "feedback_no_cpa_routing.md",
+      "sha256": "dc73052b0997b9ef335322e344761df89238e44ddd92d5727f260e26ac2e1d9b",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_autonomous_stopping_ritual.md",
+      "sha256": "0adc6a510631f5d81d4c2b3c484dffc332840078e0bce86fe85eb280f40dbe4e",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_check_v1_before_rebuilding.md",
+      "sha256": "074a4409e5c8415c081429366609080ff30b5c926508f2645956cec0c4522b0a",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_contract_drift_pattern.md",
+      "sha256": "46f5f65e2bc35fecb83dfa0af6d09ef67dd570090b8b312a28c1f299af273dd2",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "feedback_correlation_is_the_wedge.md",
+      "sha256": "50ad740e14bbadc4c5ea61389a9f4704be86b206ee1eac87ec07c657dbe64703",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_hardcode_structure_not_facts.md",
+      "sha256": "0809ee89301a67678815dfaf918e4b75def2dc3d611f480c06b1235240e0afa9",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_never_fabricate_cost.md",
+      "sha256": "1e73e6ec7e8ccaeded8498de04fe7d7c4d62ef2ba8548b07c24c599e1284033d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_prose_grounding_redundant.md",
+      "sha256": "375903d23926126716112230246602df86355642b06b14b0bfa21b243be896be",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_rca_check_gate_exists_first.md",
+      "sha256": "79cb73d83ae8cef16fef980ee8107bdfe0d20492f186865708419d975b9782ab",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "feedback_smoke_only_when_done.md",
+      "sha256": "016d365ca7edb50906653e352161866539845f3d90213977e716c36a7dab88b6",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_structural_lint_breaks_cycle.md",
+      "sha256": "cb6a3bca9346b09f9be5313c7b5aad0f33112cf0b36b7800dc4bca7b30c896bb",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "project_darkcloud_demo_video_2026-06-09.md",
+      "sha256": "c750c825a788fa4558d42f0c30ac42c1c339684dbf658cd2dbe274cd8618f7df",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "project_positioning_lock_2026-05-22.md",
+      "sha256": "6bef55e05f619e06e17ba1b7b0498692115f049d93c321007725f58d86356daa",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "project_ship_now_decision_2026-05-24.md",
+      "sha256": "bb3ff87df7a485289366031e64015e5d6c9b43c3c5d2dace3d3e327ce7a2273d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "project_v5_design_canonical_port_2026-06-08.md",
+      "sha256": "6ab1ac56e22cc0024c01d800ce488072760bb8a4fab32e82006e36d28febf7c9",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "reference_agent_os_novelty_verdict_2026-05-29.md",
+      "sha256": "38e16dad1b5025ace066c1cd08891bd0d0651ca17e5d8060671e62ae2eec0525",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_audhd_actionability.md",
+      "sha256": "bb46215dbaf8ec3d079888246a9757017e8436a5635c46ae9b5ae5193ff0259c",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "feedback_cite_sources.md",
+      "sha256": "ee5209033dfeca01e8feacc6945d2f57b4ae030c4e6dca14ccc234a6453a12d1",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "feedback_lead_hygiene.md",
+      "sha256": "1c5b92ac6b0fe3e0148c74d6bbff6255b6be5aa58c5004a787cb0e111c5ea7d4",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_no_governance_word.md",
+      "sha256": "c077bd38e0de6b89acb1efe9181288938f695592ccd31001dd7f15a702b3bd8c",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_read_agent_files_verbatim.md",
+      "sha256": "2504e7820cff4d132f8339a25d3490c9bd52d3a88b8fe70040478eca264e5e87",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "feedback_social_content_for_posts.md",
+      "sha256": "1532efc7c0b2eec3ea3e89a6809dc5ce2ddb8a35985a1609da334df4884614cf",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_voice_start_with_I.md",
+      "sha256": "81e25fa9d6576c99ae42fdaed32e9e5a874ba850da2dc999f6481a9917b47cda",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "project_investor_update_cadences.md",
+      "sha256": "385d56923c515996fc22614326bb5723b0117fb848861fcd1a57726b22ea0c9b",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_audhd_constrains_founder_not_me.md",
+      "sha256": "699097b0a243b29c14ae350b8df37d9e8cd054ca5c65628b15fa940cdf211a62",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "feedback_calendar_batched_not_single.md",
+      "sha256": "376d28af92aa4ef7b3fba5d9c338f140817477bc830d54a7754604533208e417",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "feedback_compound_learnings_canonical_log.md",
+      "sha256": "14072fd0fafc6dd93d6d16639890f24342ab4c0141f9de8bd76bc7beaaf0e884",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "feedback_hostile_self_review_unblocks_engineering.md",
+      "sha256": "b01f75bef78f0161f74be7b2ad4365e7813dbae3ec646bd30d9f777fda3275e0",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "feedback_no_bolting_on_tools.md",
+      "sha256": "d01c0794f8495c401aac434e7735c2464d3dbd4064bfc4eedd544b75d431e508",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "project_claudedaddy_distribution_live.md",
+      "sha256": "d3d81c959ea2a6526d0c6e081af331128ce00b6b728828127d23f83515fd071d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_research_tools.md",
+      "sha256": "f35b25537618577b84e7fa54ca738f89d896a049de7f3013724aa9182d422c4c",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_qep-demo-data-no-pii-worry.md",
+      "sha256": "27b92cc2b0722a600f8fb99a94bcc32312a73763146373abb733bf5e73285400",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "project_qep-real-ticket-files.md",
+      "sha256": "738104dea8c4e511ce397433d45840e6627a69c0d3c3d4bc429397a2a1d2ef7a",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "bot-review-is-the-plan.md",
+      "sha256": "8c2da54dd5eed6a96c1788e49c1d6aecc8c8687fa56132a920e365b928dbbd00",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "code-or-jev-before-agent.md",
+      "sha256": "c213628a73b10610e3865c3eabaabc67b28dd7ff639ef2a878630168c3b5f999",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "no-full-suite-on-commit.md",
+      "sha256": "6b4d41fbcbc1a2597c122c2d3dc321fe88baedfe6d42a76e8a8e0673768d4264",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_ask_7149_open_rulings.py"
+    },
+    {
+      "note": "no-script-messages-to-founder.md",
+      "sha256": "509f1445a985e868d8ef7a6e40e274f87e64a6362c63b12c417592f92bd0d941",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "parallel-when-independent.md",
+      "sha256": "a51f1333af26151f4ca408be3e416b9aef119a1cddf3043abb12a2b2eb0f485f",
+      "class": "DELIVERED",
+      "destination": "code-read",
+      "reason": "Step independence and parallel dispatch need coordination judgment.",
+      "code-read": "target file pending founder approval"
+    },
+    {
+      "note": "prove-on-telegram-with-chrome.md",
+      "sha256": "fca429190986a7a75e70ece6789507a032e9fe8d5b05bbdd9251f275b3f6939d",
+      "class": "DELIVERED",
+      "destination": "code-read",
+      "reason": "Choosing sufficient live Telegram proof is verification method.",
+      "code-read": "target file pending founder approval"
+    },
+    {
+      "note": "reddit-arctic-only.md",
+      "sha256": "9baba171eb9765f8ca16823594cb08b4af06b91aa6f3ab2f08d754226fcdffa6",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "slack-is-not-a-channel.md",
+      "sha256": "f154e035b72ed102e0043d294581b90f893953dd4a455177ca55d084b7c61d0d",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "two-build-lanes-max.md",
+      "sha256": "6d195e185e97097b9fda7adea5637ebe05c86e5f5a689fa05f777d4347da2f52",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "usage-stop-95.md",
+      "sha256": "b36e5c56f6268ae3f2f4ebb55bb5b385bd2125833f7a72a7408411c2625a1663",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_usage_stop_95.sh"
+    },
+    {
+      "note": "auto-build-loop-prd.md",
+      "sha256": "92ffe6274dc7b8e74cd70fe931795fa0b724cf3f21c0c5b733d8d01fca241864",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "claude-cli-subscription-auth-under-cron.md",
+      "sha256": "fb3980c05012e8c0222cc61b6bb2f70c5a03e8d228d042b1e5b63644c636cc7f",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "cole-lane-not-kipi-system-tooling.md",
+      "sha256": "7ce042a4f90c7a75eff518c899d8bdc6c4252e59af6ba5f83a0962a60b21b06d",
+      "class": "DELIVERED",
+      "destination": "code-read",
+      "reason": "Routing work between persona lanes needs coordination judgment.",
+      "code-read": "target file pending founder approval"
+    },
+    {
+      "note": "cole-publishes-bip-no-review.md",
+      "sha256": "80b4e9c17372a45c56487819e4cd54556038424a209fc067e6bcb25b38494dc4",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "content-machine-cloud-state.md",
+      "sha256": "169cc4a296fed75c84c26a459448e12e53afcfa64ae192a650d313f2007916d0",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "gemini-image-free-in-browser.md",
+      "sha256": "3e311fe72055bff68198b353652577fe741e6f31f9886f76d22978a4192b351f",
+      "class": "DELIVERED",
+      "destination": "code-read",
+      "reason": "Billing fallback guidance requires tool and context judgment.",
+      "code-read": "target file pending founder approval"
+    },
+    {
+      "note": "ktlyst-extract-url-intake.md",
+      "sha256": "27a825cd4b34bcfe7129f401a3b9e5ea5b9a163f506c1b3104ad7cd10ff37217",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "linkedin-cold-dm-structure.md",
+      "sha256": "6e6f54ee7add4c5e824d0ddc1a32316ccd75e4b2b74acfe03f01b7256d8b08e8",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "no-ai-illustrations-for-credibility-content.md",
+      "sha256": "3f4b99f50570f1165c0329c7f766837d2368d79371019eff449d036a9ad76bcb",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "reddit-need-autobuild.md",
+      "sha256": "e124878066c8ac9b65081f16127ba426033e66fcce359394ec595d1ea74305dc",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "tool-radar-daily-job.md",
+      "sha256": "5f8f5a1255d127ee11a1fa1536b8dee8da8823eb74cf8df3917b5c6ab635ac34",
+      "class": "DELIVERED",
+      "destination": "enforcer",
+      "reason": "score.py canonicalize_target guard and tests already hold the anchor rule.",
+      "enforcer": "test_memory_rulings_held_f2.py"
+    },
+    {
+      "note": "verify-mechanism-in-code-before-building.md",
+      "sha256": "6ce7617312f166e50f0bebc6394190ba5f8fe35e630dd3f76661f4ab9c780e8c",
+      "class": "DELIVERED",
+      "destination": "code-read",
+      "reason": "Proving a mechanism absent requires contextual code investigation.",
+      "code-read": "target file pending founder approval"
+    },
+    {
+      "note": "feedback_check-existing-work-before-lane.md",
+      "sha256": "f03a4687d756501670b03c9897749b537540f8aa225f6e3e26a4488c13681e82",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_check-sheet-for-founder-review.md",
+      "sha256": "2be72d9eccd365315ab68049e83b0518ffed8c28b61066f447592ed0445a815e",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_clear-disk-routine.md",
+      "sha256": "a7f8f706ca4b6182d47c0e70f5a4e028aa26cb977e9518bb1aa99afc2201fc2b",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_code-allowed-with-approval.md",
+      "sha256": "10e2ffd57ac971e9dbb9e0504db69d7aa480d64db5e29375a5c9784ed644d846",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_esteban-deliverable-package.md",
+      "sha256": "2de9172dff4177ed0f6a17bf8e77f6ccd62bffcfc524da6a151455798b358677",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_esteban-keep-it-simple.md",
+      "sha256": "d46b52d2ad28de630197a079b30dbec10c4825fa0ed3ad85bb5dbae76e0c1372",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_how-not-whether.md",
+      "sha256": "4cee52b7cac0355ad49783928a1e1c849dffc8e3ac5624bba7ad1842d8ed9594",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_[client]-mcp-not-questions.md",
+      "sha256": "438ee5b31527d81b64f000803d5445843e6fc6e83f7475d5e56ca7f96ed0b6ec",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_[client]-news-as-kb.md",
+      "sha256": "f38f1e24530d6f276f6699a4e43ccfcae4112bde9c5a799e0fb07bad25ebdf8a",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_investigation-agents-on-opus.md",
+      "sha256": "02d41479b118f418b6ac41655a57ec5a57f8986efcacb5cb003d71d36778b2c9",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_investigation-keep-pulling-threads.md",
+      "sha256": "fd47fc1a3b697256cd27b215faf3a3b072ed2e1a4479cecf9b438e0ab9a23d51",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_kipi-work-runs-in-kipi-queue.md",
+      "sha256": "c011636601cff2df39bd265c71dfba45787844cae9d858c4d879a39d921c575d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_no-future-todos-for-founder.md",
+      "sha256": "91de515f07375679aee712b11e12412d8479ec3679bad5f5dc77554b91ac5f47",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_no-ledger-tags-in-outside-articles.md",
+      "sha256": "f9e925e5dc6d47de91f8ede86478fc374bdcecfa2902bc486387cda7400831c7",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_open-everything-you-find.md",
+      "sha256": "03d445133e7e3640f52103e92435b9abb85cc3d753b6ac70a0b41b011db50ba0",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_osint-attribution-basics-expected.md",
+      "sha256": "e92bda54541350bd2048177b92faf02236a09929c505e9a8f86cbeaa7caeed69",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_project-owns-its-work-queue-for-leftovers.md",
+      "sha256": "c22cf3d315067cec64f0e200bfd8373404375fab06feaed547e9b5a9d90e2bde",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_read-external-articles-with-agent.md",
+      "sha256": "4346527c5a0efcf508ba61549ad1b991cc5c9417bd3505ca4c70c7eb1a07999f",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_reuse-before-building.md",
+      "sha256": "807c0e5b637d196f48c5f87e18a46191afe734dcafd03e387c560ea992a9b67d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_review-runs-on-account-not-api.md",
+      "sha256": "2e5d2490ee7566a41a12d265df2dc475e1700348ce21a43917ec6109bacef2a3",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_sana-decides-not-founder.md",
+      "sha256": "15958b3e6a17f7bb453a26b0b0d2156846a41690ecbd200bea97ba9b511367b6",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_script-before-agent.md",
+      "sha256": "43af6484baa3eea9e99938ec66852c6c492527c8e1e5ce7338adc2379a1dc7ba",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_test-assumptions-before-reporting.md",
+      "sha256": "325ffd635acf913f63ce7d07d4dc9668d9d235af71d52c1cf19cfbe01f6a44a5",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_tools-wired-project-wide.md",
+      "sha256": "ead1ff28dd3e959bdc96e8af23433b23eabbce0ccaa0d9569bca3a999c899536",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_voice-requests-need-no-card.md",
+      "sha256": "17f823407bfba5dd209ac1b9df4f650b8d1ec18cbc629ba1c63e32c417dfc701",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "a-channel-is-the-threat-actor.md",
+      "sha256": "af00d0ca7208bccf2c7de1d8c5ae0927230281add3b3810e2d243e0d01b6269c",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "a-ruling-never-overrides-his-own-yes.md",
+      "sha256": "d3d404e644f052ca4fea19e2d1c549c678c759d9ac9acdb74600b779c5c2516a",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "account-procurement-verify-programmatic.md",
+      "sha256": "39da1d8475af4e13aab651e32a521d23d0dd787b4f8987084a198cffd47810fe",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "arctic-shift-is-the-only-reddit-transport.md",
+      "sha256": "62644c8fe4c613c8a1658c1be95a0d9115820544d5f4f65bc347696fe0dc9b9f",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_ask_7149_open_rulings.py"
+    },
+    {
+      "note": "client-briefs-carry-no-mistake-log.md",
+      "sha256": "036e7fce9c7155f94949dfda381657e4bc313f7ff3df2eacab3a9aafdfd5fb00",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "conclusion-before-evidence.md",
+      "sha256": "40144ef2c21268daae2f6e142f3cc679c5a653b265ccb35a67386ca2777d3975",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "findings-not-analysis.md",
+      "sha256": "22980ffa42d2b6bbc9caf9e0a27e25ceaf74108b94ac2084fd62f0bb0592b461",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "mine-true-positive-heuristics-after-every-sweep.md",
+      "sha256": "1e032c78322c8dd5caac2177126e5042809ba3243c33aa4b24451bfbc7b62f3e",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "never-defend-against-an-objection-nobody-raised.md",
+      "sha256": "97515bc8ccd3d7194b054e9b6b2993df44731861e7bc9723d529b87d7aac1cbc",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "official-channels-are-out-of-population.md",
+      "sha256": "22b7555c809af3c93d383966a175baa8b9e2f125958dc2d4a474aa02d36e1f82",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "one-question-at-a-time-when-he-pushes-back.md",
+      "sha256": "10540385f2aeaec66179fada2d7af2e301d05426c4f24f9461190c8d81d27dde",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "research-inputs-are-not-evidence.md",
+      "sha256": "d890b2d5d1cc77ef4d9258b567aaada7bb9cd86ebcf4c525cca7ee0fe5085656",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "sana-is-a-person.md",
+      "sha256": "f60d45d3c344eef131a5838699d36c39d0ecf1264634782290a826b175c1aed7",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "sheet-generator-reads-the-sweeps.md",
+      "sha256": "71f033eae37b0811779f772fdbcd65e553207979daab422601e4c094d0a9b107",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "agent-merges-prs.md",
+      "sha256": "cc271128fa474e52a012c293268b4bd18cdd21cec0fd7944c6e099ce7cd18ed6",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "retainer-mental-model.md",
+      "sha256": "830f68ba3508db230c0ef61ea4336902de008ae2b2b0bb06e52909450c4e0f4d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "run-small-tests-without-asking.md",
+      "sha256": "1b278dfbd2a6b884060770483310d1d3c9ae569868a06fc8b28a0ec9a655c296",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "books-founder-reality.md",
+      "sha256": "043ff32a3c7e1d9afd2237fceabcac81c802243a5f4071723451946b403c0ebc",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_claude_md_reach.py"
+    },
+    {
+      "note": "feedback-check-accounts-before-numbers.md",
+      "sha256": "444aec6a1a81df3e7e7e4de18380213db2f2cbfc31b3e8348a36933caebadefa",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback-self-file-no-cpa.md",
+      "sha256": "bdbdd04ea4d2d6205a4d932b141b3284931008bf1dbae38b41505f194e39dc45",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "a-cap-needs-a-named-consumer-not-a-morning.md",
+      "sha256": "8581041b533dd5cead2b69f401e2326fa0797937757133d51951c9daa7ab42c0",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "a-copy-edit-is-not-a-design-round.md",
+      "sha256": "f2d299fd3a15a5084dd07187c27653bce460c22e821f0c901de5d4b4f26ddcfd",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "a-daily-cap-is-a-file-he-resets-it-not-tomorrow.md",
+      "sha256": "ddd74c6eab5325db1c143661892984e20fb834bba29b9b2b3239027dc6db2712",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "a-project-builds-its-own-tickets-the-queue-gets-leftovers.md",
+      "sha256": "16b242d155b806ae3664025d1ae13d5c61ed62c668db7610acd0b581acc86570",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "a-ticket-needs-a-consumer-and-an-action.md",
+      "sha256": "4827dc6f2c61d61ac2e8c1e6ce9084b8095609e3b6fe0537a37eb66cd74aad61",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "pr-review-agent.sh"
+    },
+    {
+      "note": "ai-influencer-comments-bring-leads.md",
+      "sha256": "c0143016a77e64239df6175e771a3343228efdda18d85ff3421cf3b797ca2502",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "arming-auto-merge-is-the-merge-on-this-repo.md",
+      "sha256": "e46c2530046de4d9d7de3cbbb47a8f548a95ee8f1592d7ba6ee8f28abb605a89",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "ask-documents-name-no-companies.md",
+      "sha256": "3c8fa3776b690d0d361e86f78ff0b54e9a81eb7616bbf9f8d41b7926214780e8",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "base44-work-goes-through-the-base44-mcp.md",
+      "sha256": "a5f2f370ee349bad1da7f7473ec08e7c302b429b7d1abedb5d40e7d1a3e45e24",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "blocked-sources-go-through-apify-no-new-keys.md",
+      "sha256": "3b80b963540ceb5f80f40afa4e101f80b30611d3c10cb5b940a415d0138d3f47",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "blocking-tickets-go-critical-without-asking.md",
+      "sha256": "05e3afb8216d974421cf379217db669ae7f25866441bf057592efe7ee2d0f80f",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "bots-move-to-telegram-one-chat-per-bot.md",
+      "sha256": "35cb4a1429e627a2c326910f91ebd5ee01df7f769741d7cd9b9a2f659aed548d",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "capability-sells-guards-do-not.md",
+      "sha256": "1bf3710f59f42fd308fc7865a503879e4f18fef2bd24f99dd02b8edbb5850750",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "check-it-is-not-already-built.md",
+      "sha256": "1ad594b049e26914177d62f9b5555f9a0abc35b9689dec02ca22e375fe9e286a",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "chrome-clones-fill-the-disk.md",
+      "sha256": "356b8a03e39316bf63bf198e7b3bfc8a0ca79656d458c134a6bea5e1ee23a784",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "claims-need-three-observations.md",
+      "sha256": "836d662ebc26fc72442c78eeb17f2af6c132cb8f90a09e355d9d403a1e0fab3e",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "claude-tokens-are-scarce-jev-is-free.md",
+      "sha256": "0b25fe5930731f973d9f5cf350718997e4e966f47882dcc81bafb932266266fc",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "closing-questions-stay-on-scheduled-posts.md",
+      "sha256": "cde39f90cbbc8fd2d5bc72e1fcbd0974fac9533fff9a45e16030bb65dfab4bc5",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "codex-out-of-credits-since-2026-09-16.md",
+      "sha256": "5e97ade8b3bc8b311c60a45bdaec540f148dada23f7f6e3dc5e7c3eccd30ff22",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "cold-outreach-is-scc-email-only.md",
+      "sha256": "447f5a582a9eac2fa4c34c2c8fee6161567b553c0e3a77b7ff67227c79422333",
+      "class": "SUPERSEDED",
+      "destination": "retire",
+      "reason": "A later ruling replaced it; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "cole-and-sal-decide-site-copy.md",
+      "sha256": "400146e2778a32602668a2e42b0e30c6a57632e1a3280e971f0c1a5a390e82c7",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "consulting-path-first-builds-serve-it.md",
+      "sha256": "bc9fd5178361c1578cf16841fcd082f0ed2c4a257c982c2b3a0819d64c9efb4d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "crm-backlog-is-parked-in-linear-newsletters-stay.md",
+      "sha256": "a7efdcdd2a489ae66bd93045c729c675fc2af7c10ea428fd4c5ef3e207fd5f0b",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "design-chain-reference-stage.md",
+      "sha256": "6821f471207d3ee5a36cdebbd7c815c6807296cf28b5b01a7d2543a4093ef196",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "design-round-2026-09-21b-is-retired.md",
+      "sha256": "13f1b06a7a514bd8fa84671032dc028b5c9eadca80d1b8298774d905cb7a2e8e",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "done-means-substack-is-posting.md",
+      "sha256": "407384d9ef0a8d49856e7d625788c66f87f955c30d11d5e6597f521a35bfed18",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "dont-babysit-another-sessions-pr.md",
+      "sha256": "aeba9f0d452e16aad6946b6cc4ae9ee29df133440368ec88804655996c1d31ad",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "dont-route-agent-decisions-to-the-founder.md",
+      "sha256": "f0edf1ed5c7ee0289b5b912f4b1b6b62f50bcb23039434c47ca66047947eee0b",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "every-post-passes-the-prospective-client-test.md",
+      "sha256": "2aa51a5e7eb1de6288279d5361e89c3ebeee9558c2e4633da3dbf2073166f266",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "every-social-draft-gets-the-engine-voice-gate.md",
+      "sha256": "63440fc8296847b5b29f63f289f2486a6a4024f69bd689e6d9cd15182e1c70b4",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_enforcement_claim_lint.py"
+    },
+    {
+      "note": "first-run-proves-nothing.md",
+      "sha256": "e22ed1d603df89a65b5a27a66e4332c0d348336636a26dcd94977d6783c0e1fd",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "fix-plans-ship-in-thirty-minutes.md",
+      "sha256": "7bd713d1b1e979395554ffd96772063a0dc31688834889007219ac498663d810",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "founder-reaches-buyers-by-writing.md",
+      "sha256": "ff405be4912897835ce6d9bfd9a8e004e0b0efaee152447df793ff52b484fe28",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_outreach_rule_ask_6833.py"
+    },
+    {
+      "note": "redacted-93a689afbf28.md",
+      "sha256": "93a689afbf28fb7da83ba7c2f83b94de2cf4a16eea946f19ec9c89b7c0f95e42",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "git-rebase-is-denied-merge-main-in.md",
+      "sha256": "c80f7845bab89d8e88260cbf41529005b25955e48d3ebcf09d74e6f2caa8ef90",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "granola-has-verbatim-transcripts.md",
+      "sha256": "21c68c59ebc7959271f9e2564439cfe28ed631d0fd30c0bec27769d1370c674b",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "he-never-writes-statistics.md",
+      "sha256": "de11a73d060e21663b7f8f8f515516104f7d076cfe1ff6cb10504720e176a77b",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "he-says-it-i-run-it-never-hand-him-commands.md",
+      "sha256": "964d61c9664a24633504ebcb6ee44b72a0fcdfe61cf9eaa33f2513e201f73a03",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_outreach_rule_ask_6833.py"
+    },
+    {
+      "note": "he-writes-on-the-notion-card.md",
+      "sha256": "8ec012e018394772464343c603318b248bb21daca09616a89733f6f90b778af1",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "his-ruling-on-his-own-writing-is-terminal.md",
+      "sha256": "940aaa6ea0185cd7068582fa5f979c4e9b8f6b752390180056cddd12d1f4e35f",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "jev_backlog_rank.py"
+    },
+    {
+      "note": "his-work-corpus-is-mined-not-typed.md",
+      "sha256": "d687ea8756c266d1ffea5cf83cf6e1efd97ae49bac614c1f702bbbbea9ae9045",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "hunt-export-addresses-are-already-verified.md",
+      "sha256": "eecd8de33be33af00a60da66db052c6169b0624a233ca0c08b1858e4ba2fe825",
+      "class": "SUPERSEDED",
+      "destination": "retire",
+      "reason": "A later ruling replaced it; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "i-raised-the-review-cap-and-it-churned-all-day.md",
+      "sha256": "949a7a7fa38b3f7576c846bb907ed7521a7e93828ec52a0191524901dce87b2a",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "icp-work-lives-in-icp-working-md.md",
+      "sha256": "e666598d85e561c808f6e2933b691965be0eff818c0004eb2b901f9f00a9f5d0",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_memory_rulings_held_g.py"
+    },
+    {
+      "note": "idea-plus-voice-file-is-the-working-shape.md",
+      "sha256": "895131c62fac166a08de393c1711ae952272ab64a7ddc5a97f8528d7cb27fc84",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "[client]-malware-work-hits-cyber-blocks.md",
+      "sha256": "70c886f7c7a37370f8cb7a8ad89923d738abd41ceb5525c3fb640a04d9cf589c",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "killing-the-vector-is-not-solving-it.md",
+      "sha256": "d67fdcb720a20b1e71d062bae8c4d2846d3809cb948513a7c8d1a6b91b9f1fc1",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "ktlyst-is-stopped-cole-is-asks.md",
+      "sha256": "3d57388a1bd01d01fdcc6d9198839de31b63759a7f383cb8b9fc67e7089760c3",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "laura-owns-site-design.md",
+      "sha256": "2c16fd64965f0af93b1698767b012a72c5b10eaff561024a1f029dcedeebb44a",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "lessons-are-learned-but-never-compiled.md",
+      "sha256": "bddb9ff1c4e97c620c45cd36d063a988ec090b57ad76145285e741c5d767bf44",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "lift-the-brake-when-the-engine-proof-build-is-done.md",
+      "sha256": "8c87f1a337461d41ec76fbd420c6753723bb6619b84e6a0e66663e45e539b0de",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_ask_6833_agent_rows.py"
+    },
+    {
+      "note": "match-the-review-depth-to-the-blast-radius.md",
+      "sha256": "c72386d4ff71daa9c7512bd03058cd8e85479b55a19295e326f18890009d7929",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "merging-prs-is-sanas-job.md",
+      "sha256": "d1f5883ccec57eaba6024d0f45c1a02c0416dd1365122abd325d972aee1cd03e",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "moving-client-checkouts-is-sanas-job.md",
+      "sha256": "bbf73278b7900414e465026ee4835010b03c22b5527849299cd878ed7d5f78e8",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "name-the-test-list-and-arm-a-stall-watcher.md",
+      "sha256": "27a0474796063d1093bb134e17452ddf7c94c85bf7e2df3f971c259357e00938",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "never-condition-a-loop-on-founder-confirmation.md",
+      "sha256": "a37500536c0797b0f896c126477fb275d42b264ce13c8a16f27d54628e838ad4",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "never-save-money-on-model-passes.md",
+      "sha256": "575f23a926876a39ee0abfbb9c434314191960e58846fcaf5068ab149144026d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "no-more-comment-examples-from-him.md",
+      "sha256": "bee87fc0cee14c7b64734af5e77cb6f0176bc5778c97a37239f5ecdfa19498e4",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "no-tickets-on-the-old-setup.md",
+      "sha256": "b3b10cef4be4828c0b9f85f3e5b255d7186d95a97c79f72cfe0a3e52699573ac",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "no-videos-on-disk-or-in-git.md",
+      "sha256": "8ba0f0a3aa00f237f55ada23f9f4b216b188f551e0c26f34a5b02344037edb9d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "nothing-needs-a-person-sana-is-the-person.md",
+      "sha256": "34ca1645e4c1a6aa8f144a3e2ea60f3a44d8e78864910090228db038ef16ab27",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "off-path-tickets-go-to-the-fleet-worker.md",
+      "sha256": "4b16e584b93894b06c7ab9c040bb88225aa8460a7283ffa5c1cc53e8c566909f",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "offer-is-1000-then-priced-after-the-week.md",
+      "sha256": "45271c8e680d734b3a2efed04471da8f73a6ad2338bcd0c22334acd623a05d9d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "opus-wraps-posts-in-narration.md",
+      "sha256": "7b62777d951351c632019bc590b49290207cf023d2a2e59a219a8a0095df8b9e",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "podcast-alerts-go-to-general-not-sana.md",
+      "sha256": "7791396ce0f7a1a334989e5a93b98f631ca0d3b034db703abe845798029d691d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "posts-carry-no-numbers-and-are-checked-at-the-gist.md",
+      "sha256": "983e5995fe3cdd8ece94a0e353ddf0e8981b271265c7f2fc6b4088d2d05ddcdf",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "posts-credit-his-work-to-him.md",
+      "sha256": "3e6e6b3ad180c8b57ad02c6b06531f70e37b93d71ee36cc2d7f38d23517f4838",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "posts-go-out-automatically-nothing-waits-on-him.md",
+      "sha256": "c70efe250393c210a7e2b8dce2f1296beca54a6c4a9e9a5a14b40075d4d1e7f9",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "posts-lead-with-his-built-work-and-may-embellish.md",
+      "sha256": "bad8f1615c29b82e92b7ae9c6d33e9e416b6beeb86e3489f9f4209108630eb17",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "posts-name-the-readers-problem.md",
+      "sha256": "35957de073f7c6a224eb288570fae48ada79801b4e1c4ef641eca809b34b3818",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "program-runs-take-the-light-path.md",
+      "sha256": "009c5c7776b0e3d58d78c8cdb4bf85505f2c1b8f3a955c3a329ae5474b94a929",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "publishing-is-not-a-feature-to-report.md",
+      "sha256": "76ac316ae900ac1afb8564c21aa4a2ab821cfb9c3ce7b46c6220f90edcbd5f80",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "punchline-closers-read-as-ai.md",
+      "sha256": "0e4d12c6c709595fec00ca1a6d4259289ed484ddc726c025652d80f977405c97",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "radar-digest-no-same-day-repeats.md",
+      "sha256": "fd22f677e144e583fb482d46d915c1cd75fe02600a99cfd4d26c337010e98cb3",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "reddit-api-app-cannot-be-created.md",
+      "sha256": "d06098145dfbced3ca9203e2b55db3144c80f65803cc17536927219a6a27a685",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "reddit-goes-through-one-plugin-transport.md",
+      "sha256": "f6707e36728a59e9bd8baf350be83b1e021b5d447956976f18d5535f1de50e4a",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "reddit-is-an-hourly-ping-lane.md",
+      "sha256": "0bfad7c672c22affb6dafc6b3db098e68f5951dd8f022500b3aa547255ac6345",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "reddit-research-is-one-command.md",
+      "sha256": "6c7d7d5402114caf6736c9a6ea3d670c4b4e55b4704263129413629976a5cf4d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "refused-drafts-get-an-rca-and-a-writer-model-comparison.md",
+      "sha256": "0d2b84a9570bc67e9eec923fbfbecfe90ace591b493b11516d2dc27da5eadeb8",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "ryan-the-agent-writes-every-post.md",
+      "sha256": "102022bc9d7219261f32fccda2098e709792566907d7b067c0ed401be6997ad2",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "scheduled-posts-copy-influencer-style.md",
+      "sha256": "4e3f37a6ecbd1d1ad83415e010e6482f98fed6533f4028ecdcd03cd34214fee4",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "scope-tests-to-the-change.md",
+      "sha256": "aa87ebf24f372982c622ca2f0fd377291ed95eef9ff1b370cca9d652664448df",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "show-the-text-before-running-the-pipeline.md",
+      "sha256": "4ba831a22242179ed0dbd67e65a026e7c09ca51eafa186c93774f11153c94bdb",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "site-folder-is-the-strategy-source.md",
+      "sha256": "b3f286f7972e3dff40e2e19b23374093076def6bf43bf4c6d195a37cb233d266",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "slack-pings-must-carry-the-action.md",
+      "sha256": "4eb566ce3f2224299c658d3c0addf985a9264a715c9096771e5bd9aa4ce264e8",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "slack-to-him-is-actionable-and-audhd-friendly.md",
+      "sha256": "470afb91ec943421c50cec31dd4240c7a05a7a176bbbf121ca53cfa483f6684c",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "stop-the-agent-when-it-circles.md",
+      "sha256": "861a603dcf44925522bc41005fe199d1e12ab0f4824a5254f6bcf44ef9eac56e",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "substack-posts-through-chrome-and-its-own-scheduler.md",
+      "sha256": "3e10a0227efbd81ccd553263fa5625a52aa7063d489f00aaf19943bb6211284d",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "the-customer-who-breaks-the-metrics.md",
+      "sha256": "92d6d1a40b1a6de6cc2b7e09924b4c87d0b445d5cad8ad3737c9304726f81265",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "the-founders-inbox-is-the-kipi-backlog-painted-by-the-brief.md",
+      "sha256": "9f75993b1f89d5c00e7b4d52dd9cf2da13fcd9e2dd7b544d3453ef9d9dc0273b",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "the-part-nobody-knew-is-an-ai-trope.md",
+      "sha256": "f93970513cced0fed2f2e34a153dd61afd24b3572ebb9c9b84bfda24531a78b2",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "ticket-creation-is-the-backlog-problem.md",
+      "sha256": "7f7e3d8052d0c2cf51b977819284cd6a88d97db62f740cdd746db56a9d61bb3b",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "token-waste-loops-get-a-code-cap.md",
+      "sha256": "3e5c10574ae20dba6dd867e981ce7e2eff9505c0a22292aeefa43db5e955090f",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "use-sonnet-where-it-makes-sense.md",
+      "sha256": "6e73294a0ba7677db48cf6b23f718d2d72809c35218581df538854506b0e3b99",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "vercel-deploys-are-mine-rest-via-chrome.md",
+      "sha256": "835e90d5a65b6f598fb794b81651c1b700027a12f1f1f912f700a323708f056a",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "working-files-compound-never-restart.md",
+      "sha256": "9db2dfd437836dde5777dd240de0cea25a8feee37f4d8efcd35eec27b14f149b",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "writer-instructions-merge-never-stack.md",
+      "sha256": "1b330887eda596c15922af6ae4d19a38f8bbbab12b52387ff09cca02118599de",
+      "class": "SUPERSEDED",
+      "destination": "retire",
+      "reason": "A later ruling replaced it; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "x-and-threads-are-their-own-short-form-lane.md",
+      "sha256": "5fd0efaf54137b7d5b7413b6561d5d2d87052ad10d655c12a4ab733227359215",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_claude_md_reach.py"
+    },
+    {
+      "note": "x-replies-use-the-borrowed-linkedin-band.md",
+      "sha256": "f2c92aee6c7c1c174457daf87eb7979c71e667ad29650f563573220d65228d13",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "design-kit-means-full-process.md",
+      "sha256": "6f0ac887f7e1ab3998222ae3d2fb4c58f73f286426aba8b73eab5f9bfc5a80e9",
+      "class": "DELIVERED",
+      "destination": "needs-founder",
+      "reason": "OPEN: design-room runner and publish gate live in the consulting instance and global skill; a full-phase blocking check is a separate cross-repo change.",
+      "needs-founder": true
+    },
+    {
+      "note": "agent-recovers-silently.md",
+      "sha256": "d6438486e1db0226f42f1d53e7ee497f82c9ce6bb58a70d8fb75f8899d72bc62",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "brief-leads-with-active-threat.md",
+      "sha256": "6480ab588400bf8c45535240683f53b8facbde9d61f9e3c37526a0b73a8dda7e",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "bucket-b-decisions-2026-06-22.md",
+      "sha256": "a3b412d912ca114bdbcaac4a7b043defbcefed21f40286631fab79ccb2ba9191",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "built-not-wired-rca.md",
+      "sha256": "05053c0e8bc6d0dcd9a2d3a553884b6aec2f5213eae667bd4dc70b57d77a880e",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "client-side-web-app-plan.md",
+      "sha256": "a270692699f2ffa6d412ca4e5e873cd976c111dc565b62725f1472460898157d",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "clone-requests-mean-clean-copy.md",
+      "sha256": "403d6d9875985a56228d9fec5964cbfc7e2c5961c4ab60ce7103eb9f23cce238",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "co-investigator-response-model.md",
+      "sha256": "6c29498b05d37e11765527087a73502b8bab4b6c7f56813269d2b7a5eeb1a948",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "cutoff-run-no-salvage-honest-error.md",
+      "sha256": "1c1ff76de3fcc887a9c75f9c2460061dcb84149397ab5a7c680add16c9886f71",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "domains-are-never-operator.md",
+      "sha256": "8d9c4dd2f753b91c108e70fc3b45c08bbd49f157c5c3ef19bd757f7fff808f2f",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "investigator-agent.md",
+      "sha256": "d70f260340cd9a7e67e6e64fcca9051a44683726f3775514f82b97dbcaae651c",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "kipi-update-clobbers-instance-files.md",
+      "sha256": "f6dd9619527f3d627ca239255eb493ba6678f85079528944256f6b4302d05672",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "kipi-web-clone-not-at-parity.md",
+      "sha256": "4b77709cb5c6f24689d52edad3e78f6956a2336f850db27d711e632338dd6b7c",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "mupdf-swap-and-flexible-tlds.md",
+      "sha256": "5785dbe8d0be3426217ba2e1b015140eda0a84edb940eb90d3bc28a8bd64ea12",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "no-cooccurrence-edges.md",
+      "sha256": "e981260e9d914f54c4641d54d4e70ddd2a4edfd610bf0d2925bf4648e9c5ab96",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "per-case-schema-gate.md",
+      "sha256": "b39e232a174448880a4ada58a465b22730a52cd0ead09909e04e569cffd57778",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "pymupdf-agpl-constraint.md",
+      "sha256": "4e668f731a868df0065040cb6fd886174e91ff33ec9ff145a2c36b7f288a110d",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "run-survives-navigation-shipped.md",
+      "sha256": "ac7f7fb56ec29c20084e36fe7a0799f0e341ad4a1c583672d003ca74d1fc6599",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "spillover-backlog-cleanup-goal.md",
+      "sha256": "da533036ecfa101a55c915d501bfa0b7c862ae6b46ee11344d2276b78fb57741",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "triage-undercounts-flips-are-builds.md",
+      "sha256": "f8f9b7338cec0e3e539eaef5c34d65c95374af100b1e65711ea85911029d3c21",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "would-stop-launch-agent-team.md",
+      "sha256": "28972608afea5d88c520c00cf64739a671137e2dbd4d921bcab5b15889ccd538",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_articles_ship_with_repos.md",
+      "sha256": "45140cc5b8f3a9d4306ab6b5fb3c82b04a3f4860fa29d75c8c877c3648895aae",
+      "class": "DELIVERED",
+      "destination": "needs-founder",
+      "reason": "OPEN: post validation and repo-creation guard live in consulting q-consult/pipeline, outside this branch.",
+      "needs-founder": true
+    },
+    {
+      "note": "feedback_canonical_tracks_reorg.md",
+      "sha256": "379d2745a8b6e578bbb4da16a9b3afcf3bfda166086da97ff421291ea686a245",
+      "class": "DELIVERED",
+      "destination": "enforcer",
+      "reason": "decision-origin-tag-lint already enforces decision-log origin tags.",
+      "enforcer": "test_memory_rulings_held_f2.py"
+    },
+    {
+      "note": "feedback_cap_means_rca_not_reopen.md",
+      "sha256": "68162aa3d72f9ea9a19fdcbe7c7b1fff319220e8b254ba196e58d3c183e68068",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "pr-review-agent.sh"
+    },
+    {
+      "note": "feedback_cheapest_model_that_works.md",
+      "sha256": "ef1745424d89de1f391ecce1587333c82c964ff5638ab8d3c9d5ab57fc736fd0",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "Note names test_model_routing.py as holder.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_consult_peer_sessions.md",
+      "sha256": "a07992bb27e7525a102c9d465556a1622687e888ebb6b786144716ccd8ccb8cf",
+      "class": "DELIVERED",
+      "destination": "code-read",
+      "reason": "Identifying and messaging affected peer sessions is coordination.",
+      "code-read": "target file pending founder approval"
+    },
+    {
+      "note": "feedback_continuation_trigger.md",
+      "sha256": "70f9486e213ee1ce56a1d6966b0acdcb083cec73a9e6200050e849650a187108",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "Stop hook blocks a continuation-only ending when no background trigger is pending.",
+      "enforcer": "q-system/.q-system/scripts/test_ask_7149_code_enforcers.py"
+    },
+    {
+      "note": "feedback_counts_exclude_self_closing_alerts.md",
+      "sha256": "a1db6df6f777ec19d5e7f26a442378191e13302bf7a4dd6adcb9f141f95267b4",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "feedback_detect_act_learn.md",
+      "sha256": "77d4946409d401c45220b233b9468059fd06f03e3825dd2e2021982d3891f982",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_detect_act_learn_rule.py"
+    },
+    {
+      "note": "feedback_every_ticket_through_prd_os.md",
+      "sha256": "346c2fe6a1d2969542263c26b9d816a796200ccdaa2bc146bd51f28d8fd9f97d",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "feedback_faang_analyst_bar.md",
+      "sha256": "a05f1c154774630926fc0faa2561b60ee8300ee3dca1d7b889397b5c02124156",
+      "class": "DELIVERED",
+      "destination": "code-read",
+      "reason": "The senior-analyst quality bar depends on domain taste.",
+      "code-read": "target file pending founder approval"
+    },
+    {
+      "note": "feedback_find_existing_switch_first.md",
+      "sha256": "bb3c29baf50b35f16be910a1f51efb39435517d251e600a73fdd097f5021f560",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "model_gate.py"
+    },
+    {
+      "note": "feedback_find_it_yourself.md",
+      "sha256": "d4800879bbeecd708bfd36f1e5dd0c5a34401b23d8d6836b016956e8c001be7c",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_founder_durations_are_the_baseline.md",
+      "sha256": "39bcd2ac9df4cdcb95b18ca0ad5d959645b5a99fb5f4c68ee8d39cbfcc991acd",
+      "class": "DELIVERED",
+      "destination": "needs-founder",
+      "reason": "OPEN: claim-audit classification lives in consulting q-consult; no founder-estimated label exists yet.",
+      "needs-founder": true
+    },
+    {
+      "note": "feedback_founder_never_the_next_actor.md",
+      "sha256": "c14842dcdc1e3ae1947ca1c28d1a927c3c5a96e7692e5c8cea2ddb17fabacdb8",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "exec_ticket_gate.py"
+    },
+    {
+      "note": "feedback_founder_uses_chief_not_q_morning.md",
+      "sha256": "416aa9b3973a96d17249832ef89d3338d7e53a5cca16285d5c04d00cba5e6fb9",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_iterate_on_the_picked_baseline.md",
+      "sha256": "e397a78df1957001a8c96a5519430ee85a23b474f98656b33f90aa7891eb2db7",
+      "class": "DELIVERED",
+      "destination": "needs-founder",
+      "reason": "OPEN: needs an approved-baseline/enumerated-delta comparator in design-chain; too large for this batch.",
+      "needs-founder": true
+    },
+    {
+      "note": "feedback_jev_no_privacy_block.md",
+      "sha256": "38caeb2e7639451b99e9c39bc6d749ad0b9d88461dd63c5e7541286a5dd297f4",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "build_gold and cmd_rank admit consulting/client tickets; the accuracy gate is unchanged.",
+      "enforcer": "q-system/.q-system/scripts/test_ask_7149_code_enforcers.py"
+    },
+    {
+      "note": "feedback_linear_changes_are_mine.md",
+      "sha256": "fd6ebd8242c091feadc088734bd8021346467a4c9540d4b7c34fbb0180921f49",
+      "class": "ACTIVE-UNENFORCED",
+      "destination": "needs-founder",
+      "reason": "ACTIVE-UNENFORCED; destination not decided in this inventory-only pass.",
+      "needs-founder": true
+    },
+    {
+      "note": "feedback_never_message_reviewer_sessions.md",
+      "sha256": "a4415d13ffbabb6aeda762c65ec1348cfd2d3fe3e73c255a8bfbff5e5de070ed",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_session_habit_guards.py"
+    },
+    {
+      "note": "feedback_no_spend_cap_measure_dollars.md",
+      "sha256": "367bc58c057d8a0f2a03cbc1443bec098f83932d4aeb6a8b5f62f988ad8b3caf",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_no_style_check_on_messages_to_him.md",
+      "sha256": "99fae181cde2e19e61ff7b4beceaa9a4edc8874fa117c4f4c83f1db91ba06492",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_no_unbuildable_tickets.md",
+      "sha256": "0ed81866ee659341acc4732bacee3ccd76272d0ffc57a0be0ec6943147a043b6",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_noncritical_waits_for_fleet.md",
+      "sha256": "15b67ebddb1ce026bfe7f4b91bc21f81412676e00b62b1ba89a508bd0c9e39a3",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_plan_to_100_no_plan_caps.md",
+      "sha256": "5837ee09fd64641c5cf37a051574fba77f371bd997315b3ccf3fabcd00267e3e",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_reddit_use_arctic.md",
+      "sha256": "549c21085f9435ccc07786a31b28991f29b0f843d614ebf39cfc230c98c32c84",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_reference_is_vocabulary.md",
+      "sha256": "048d0e30bf2c13783c20450c2edf088f6b8df815f01a8304c968e3b23d2b67fe",
+      "class": "DELIVERED",
+      "destination": "code-read",
+      "reason": "Turning reference elements into original story requires taste.",
+      "code-read": "target file pending founder approval"
+    },
+    {
+      "note": "feedback_remove_unneeded_holds.md",
+      "sha256": "0392a5c92b127fe4d6d17c6533cda47719b560839fca910893275f292e6f5dda",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "pr-progress-watch-guard.py"
+    },
+    {
+      "note": "feedback_repeated_narrow_fixes_mean_full_rca.md",
+      "sha256": "1c6cdc98dd3db4a10d35efa78fd7bbf043789ce3985df414d67df46a2bee4afd",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_ask_7149_open_rulings.py"
+    },
+    {
+      "note": "feedback_reviews_bill_the_plan.md",
+      "sha256": "33541b71bc9a6e837f6cc076ef8028eec6b278796aec62e5a0a21fb297e7c48b",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "linear-worker.sh"
+    },
+    {
+      "note": "feedback_run_status_is_not_a_site_claim.md",
+      "sha256": "4a945e32cc74c8e14d555264f248e95c438d318bac06829c525002c7eae6f86c",
+      "class": "DELIVERED",
+      "destination": "needs-founder",
+      "reason": "OPEN: the claim ledger/validator lives in consulting q-consult/pipeline/site_claims.py.",
+      "needs-founder": true
+    },
+    {
+      "note": "feedback_same_finding_twice_go_structural.md",
+      "sha256": "93a99564b1e27cd44eec1db79738c9cd924cf3f38b6103667f90c84d36d53b99",
+      "class": "DELIVERED",
+      "destination": "code-read",
+      "reason": "Recognizing the same finding class requires review judgment.",
+      "code-read": "target file pending founder approval"
+    },
+    {
+      "note": "feedback_sana_owns_the_build.md",
+      "sha256": "a0db8a95cb60368403f4746b5b3c5151aa7c363c9a3a57a0173ad8498df79fe6",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_site_starts_from_pain.md",
+      "sha256": "714464e79f2f7e8c5ef5280fa95d9d054eaf238d96e2c79251a69fa24d7893ce",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_design_chain_gate.py"
+    },
+    {
+      "note": "feedback_spillover_is_not_linear.md",
+      "sha256": "63932ba6794a48ce62d309499e5378c6bb9a844e095027299a614fe43cd588d9",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "spillover-linear-check.py"
+    },
+    {
+      "note": "feedback_stay_in_scope_hook_prompts_are_not_the_ask.md",
+      "sha256": "16c87f12fe46b9e8a2b0deab3b7383582a84f87e68ecd8835feabdf3aec685bc",
+      "class": "DELIVERED",
+      "destination": "code-read",
+      "reason": "Separating founder scope from hook requests needs context judgment.",
+      "code-read": "target file pending founder approval"
+    },
+    {
+      "note": "feedback_surface_dont_pick_on_reentry.md",
+      "sha256": "baaef21a49eeafd6d27a793f265eb41c3d9c8a20c14f185b4edf96ded0520330",
+      "class": "DELIVERED",
+      "destination": "code-read",
+      "reason": "Choosing to surface findings instead of asking needs interaction judgment.",
+      "code-read": "target file pending founder approval"
+    },
+    {
+      "note": "feedback_test_budget_option_1.md",
+      "sha256": "33046062c7a3f4739c13cd82e0661501e09c7a0a11f42932ac255c0db55016fd",
+      "class": "DELIVERED",
+      "destination": "needs-founder",
+      "reason": "Issue-run command logs must reject full-suite invocations. Assigned to the issue_runner mutant-verb lane (PR 1508), not this batch.",
+      "needs-founder": true
+    },
+    {
+      "note": "feedback_times_in_pacific.md",
+      "sha256": "949e7e285fd4a56f1d00f0f9eeaca97f82dd8b67a4946c1a3c6be7852f520a6d",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_session_habit_guards.py"
+    },
+    {
+      "note": "feedback_verifiable_green.md",
+      "sha256": "0df003af6fe3ed366b5d6258141827ae032a0059ae0877f78556090e0241990c",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "handoff-provenance-lint.py"
+    },
+    {
+      "note": "feedback_voice_is_kokoro.md",
+      "sha256": "e513d1beb60e047014bbfabe0bd26c38f730730770f70bc8b7c20d7c2f977b7c",
+      "class": "DELIVERED",
+      "destination": "needs-founder",
+      "reason": "OPEN: narration provider selection lives in global hyperframes skills, outside this repo.",
+      "needs-founder": true
+    },
+    {
+      "note": "project_chris_pi_deal.md",
+      "sha256": "e76b24937dabc2d689874132481ff2712cd3eeaf66a908fe164dde7597ed2523",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_session_recall.py"
+    },
+    {
+      "note": "project_claudemy_sonos_cut.md",
+      "sha256": "76b9fd44d20b5435c49bcf46ff147ecb7fa280c7ee410424fc5373b729b9885b",
+      "class": "DELIVERED",
+      "destination": "retire",
+      "reason": "Dated approved video and pipeline record without a standing rule.",
+      "retire": true
+    },
+    {
+      "note": "project_cole_gtm_retired.md",
+      "sha256": "b93d76353913377971ebb8abaca5abeb6f101abc18fbec84d9ab6ea310da58e1",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "test_ask_6833_agent_rows.py"
+    },
+    {
+      "note": "project_cole_pause_pending_linear.md",
+      "sha256": "e48651b51ae6033e3fe4c37b5b8fd8a8aafefcee20484b5b43d1841d9cb9f8e6",
+      "class": "DELIVERED",
+      "destination": "retire",
+      "reason": "Full stop and partial reactivation replaced the original resume condition.",
+      "retire": true
+    },
+    {
+      "note": "project_consulting_engine_ahead_of_skeleton.md",
+      "sha256": "b8dcc87f8d3af67ba114a3ecd5a0ba66ff59394a8957a111caf01ffb22d73693",
+      "class": "DELIVERED",
+      "destination": "retire",
+      "reason": "Resolved parity record with the old hold and sync rule retired.",
+      "retire": true
+    },
+    {
+      "note": "project_crm_canonical_and_writeback.md",
+      "sha256": "bfc883d68ba228bfd8a13661bca247b2eea1b24a950f7ab63376fc22db9a6054",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "project_design_chain_rebuild.md",
+      "sha256": "5d372ccb6aba1d1bae62cf62eb77ecdd5dc1472d5428e909ca85a9648e48dc8f",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "project_disk_janitor.md",
+      "sha256": "6bcdc440eb4688b0db43e93652ab3014b974378b92ae1e8129821cae76195737",
+      "class": "DELIVERED",
+      "destination": "enforcer",
+      "reason": "disk_janitor.py HOME/temp allowlist already refuses out-of-bounds rules.",
+      "enforcer": "test_memory_rulings_held_f2.py"
+    },
+    {
+      "note": "project_fleet_audit_2026_08_18.md",
+      "sha256": "a786930be8e77126b4838e5011eae7e2c293b3349c50732eebe1b0dd5ed63f24",
+      "class": "DELIVERED",
+      "destination": "retire",
+      "reason": "Dated fleet audit, measurements, and executed actions.",
+      "retire": true
+    },
+    {
+      "note": "project_fleet_sync_2026_09_06.md",
+      "sha256": "334c2fb294a183f87870c0f9b020ba93327d246e2977af2294cb5aee37444167",
+      "class": "DELIVERED",
+      "destination": "retire",
+      "reason": "Dated fleet sync log with incident-specific traps.",
+      "retire": true
+    },
+    {
+      "note": "project_grokbot_vs_kipi_research.md",
+      "sha256": "5b1cbf6f2f404bca200d7d54167fba9f27f86579270a8fa663a42f4b14344336",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "project_gtm_consolidation_ask_to_cole.md",
+      "sha256": "12afac36c51a01ce4b172cbe211594b0b8d55547c674755760587bfc27fff5ca",
+      "class": "DELIVERED",
+      "destination": "enforcer",
+      "reason": "persona-reorg.py is_live_selfref deny-list already protects evidence paths.",
+      "enforcer": "test_memory_rulings_held_f2.py"
+    },
+    {
+      "note": "project_hub_spokes_gbp.md",
+      "sha256": "7d51850328a948a6c11564874c1eb0f157185b54aa4450db21f9fc96cf27c61d",
+      "class": "DELIVERED",
+      "destination": "code-read",
+      "reason": "Judgment: no GBP payload builder or API code exists; inventing one would be unwired. Revisit when payload automation exists.",
+      "code-read": "target file pending founder approval"
+    },
+    {
+      "note": "project_knowledge_supply_reader.md",
+      "sha256": "9ec488e21b267d47b63a01b1aad75b19efffe2cf09ad12599fa91c7b786545e0",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "supply() refuses the kipi-system skeleton root before any manifest read.",
+      "enforcer": "q-system/.q-system/scripts/test_ask_7149_code_enforcers.py"
+    },
+    {
+      "note": "project_ktlyst_paused_2026_11_12.md",
+      "sha256": "1decf8b2924c63ce174940597ddb496d5a826e406f5be9d9bac517e7876d9232",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "project_lessons_propagation_2026_11_01.md",
+      "sha256": "f453639efee3d1671123c1def164094680514facbc3d8719218934bf74b6ad4b",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "project_linear_worker_is_cloud_routine.md",
+      "sha256": "4eb289d2cf0031110f689b0a56f90fa5d3fdf24a02b20104a2ee48176db3b9fc",
+      "class": "ENFORCED-ELSEWHERE",
+      "destination": "enforcer",
+      "reason": "A Rule-ID enforcer already holds this note.",
+      "enforcer": "linear-issue-ref-check.py"
+    },
+    {
+      "note": "project_morning_brief_overhaul.md",
+      "sha256": "8e82c0772ecbe97525a2c2f163f31a21574c18bf53e51b3be80c9c4254576e1d",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "project_openwitness.md",
+      "sha256": "60c699481f847be026ce649f72ae4cf6efabf12402a93089a3f6eba9626afd66",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "project_readme_knowledge_supply_and_docs_pr306.md",
+      "sha256": "029bd9f86d4c9583371f2eb2dba342489b133dbbfe4389879f74997039f2992f",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "project_research_bot.md",
+      "sha256": "a855e78749ed282eccb5a1c2ddbb07b168a4ce70d35b0ee80bb01c4ef5c06650",
+      "class": "DELIVERED",
+      "destination": "enforcer",
+      "reason": "Note states citation filtering and answer shape are decided in code.",
+      "enforcer": "test_memory_rulings_held_f2.py"
+    },
+    {
+      "note": "project_reverse_engineer.md",
+      "sha256": "2011d2fc027fc1bfe60716b76f71eb2f529c09cf0929d0a37536ef39cf4373dc",
+      "class": "DELIVERED",
+      "destination": "needs-founder",
+      "reason": "OPEN: rea-agents pin and vendor VERSION live in a separate local-only repo with no remote.",
+      "needs-founder": true
+    },
+    {
+      "note": "project_site_redesign_canon.md",
+      "sha256": "592c554fd4ee60ffdc7a3f22a134c56ca0f84a0ef4d263e58da907b313b3dda7",
+      "class": "DELIVERED",
+      "destination": "enforcer",
+      "reason": "Wired design-chain gate requires canon-anchored design chain artifacts.",
+      "enforcer": "test_memory_rulings_held_f2.py"
+    },
+    {
+      "note": "project_tool_radar_dead_loop.md",
+      "sha256": "015c8d1e8f6b95ca874525d699e5ed7b338373e285a8879d6cb06cfdb645df7e",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "user_github_pro.md",
+      "sha256": "328dbd214aa814dfdda2e8911a03581dc64d8faf828d4ddd63aedc07fd982ae6",
+      "class": "DELIVERED",
+      "destination": "code-read",
+      "reason": "Checking the API before blaming the plan is a debugging method.",
+      "code-read": "target file pending founder approval"
+    },
+    {
+      "note": "feedback_no_rsac.md",
+      "sha256": "ad1ef09e323fbd646f41e5578603e75e3aaadae766973a42eac7ac85be4be235",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_scope_creep.md",
+      "sha256": "f4a45983f229c83a830cbe8d333ba725df240e90193ea6c73fa0d82d90ec59ad",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "handoff_prospect_pipeline.md",
+      "sha256": "b8b14769146db4ff3053f2a8edf3c05b34aec5223e620c7ee5268ad0f97077e6",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "feedback_antler-volume-framing-rejected.md",
+      "sha256": "115259c270db1346414dc54b13778a510e9e88a48286cfb68b34a046305cd0d9",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_error-body-not-label.md",
+      "sha256": "101f72fd5e40df8ec27da07e80299b2cf684b90d85a411683ffb25fffbbea5e4",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "feedback_linkedin-post-self-report.md",
+      "sha256": "fbeec562369be00790e981e36c1c5fa3c2c85616876d33f7daba820b0064499b",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_simple-terms-always.md",
+      "sha256": "170d0ff9a4ef8f937e900049c76c2219df246ed52c9359806d9a34cdd6d57997",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "feedback_stage-cards-topic-bullets-only.md",
+      "sha256": "9ff6f8dc435587f445aef73fcdaba18ce2514199decb2f6776d4e5063a3ca908",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "feedback_sticky-product-positioning.md",
+      "sha256": "136c94cb7898653c7f6501e2da357ce68688e8fc7d692144d35fbe6fec46a6ea",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "feedback_trim-in-place-not-reauthor.md",
+      "sha256": "c78776ff381c8fbf90c35f65c4b5143db8a554d9e4999e819cbb168b0690ba33",
+      "class": "HISTORY",
+      "destination": "retire",
+      "reason": "Dated history; proposed for retirement.",
+      "retire": true
+    },
+    {
+      "note": "engineering-decisions-go-to-sana.md",
+      "sha256": "66d0742c16ce6495da3850e4d7f475b9b6346283c2bf940f23adfbe101799231",
+      "class": "HELD",
+      "destination": "enforcer",
+      "reason": "A wired held_by already names this note.",
+      "enforcer": "existing wired held_by (see note)"
+    },
+    {
+      "note": "no-unattended-agents-in-client-repos.md",
+      "sha256": "04b1d97540bdb27d6f55652fecc1f845ede846e0fbc585ac34118fe0e9a2df47",
+      "class": "SUPERSEDED",
+      "destination": "retire",
+      "reason": "A later ruling replaced it; proposed for retirement.",
+      "retire": true
+    }
   ]
 }
