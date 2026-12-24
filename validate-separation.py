@@ -152,11 +152,12 @@ def grep_count_multi(patterns, path):
 
 
 def file_contains(filepath, pattern):
-    """Check if a file contains a pattern."""
+    """Check if a file contains a pattern. An unreadable byte is replaced, not a reason to
+    skip the file: one bad byte in a log hid every reference in it (ASK-7832)."""
     try:
-        with open(filepath) as f:
+        with open(filepath, encoding="utf-8", errors="replace") as f:
             return bool(re.search(pattern, f.read()))
-    except (FileNotFoundError, Exception):
+    except OSError:
         return False
 
 
@@ -281,7 +282,7 @@ def sweep_changed(base, repo_root=SCRIPT_DIR):
             added.add(rel)
     for rel in sorted(added):
         print(f"  hit {rel}: names KTLYST or this machine's home path. Use a neutral name, or "
-              "/Users/someone in a captured log, or add it to SEPARATION_ALLOWLIST with the reason.")
+              "/Users/example in a captured log, or add it to SEPARATION_ALLOWLIST with the reason.")
     print(f"separation sweep: {len(changed)} changed file(s), {len(added)} new reference(s)")
     return 1 if added else 0
 

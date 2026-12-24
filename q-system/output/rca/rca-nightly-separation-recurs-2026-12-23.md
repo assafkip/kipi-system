@@ -52,6 +52,7 @@ validate-separation.py --changed origin/main, planted "~/projects/ktlyst-probe" 
 validate-separation.py --changed origin/main, probe removed: exit 0, 0 new references, 0.3 s
 test_ref_sweep_paths.py + test_ci_workflows.py + test_full_suite_doors.py: 125 passed, 1 skipped
 after review round 1, test_ref_sweep_paths.py + test_ci_workflows.py: 46 passed, 1 skipped
+validate run 51481373274 then failed on two things this change caused: the propagation baseline stamps the hash of validate-separation.py (restamped, findings unchanged), and a message said "someone" (reworded). A trial agent also found that one non-UTF-8 byte hid a whole file from both sweeps (fixed, with a test).
 test_worktree_reaper.py -k no_layout_agents: 14 passed
 test-pr-review-signal-alert.py: 0 failures
 test-lessons-daily-exit.sh 12/12, test-worker-capped-pick.sh 6/6, test-worker-closed-head.sh 10/10

@@ -137,6 +137,16 @@ def test_changed_fails_on_a_new_reference_beside_an_older_one(tmp_path, added):
     assert load_validator().sweep_changed("base", str(repo)) == 1
 
 
+def test_a_byte_that_is_not_utf8_does_not_hide_a_reference(tmp_path):
+    repo, git = changed_repo(tmp_path)
+    log = repo / "q-system/.q-system/tests/run.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_bytes(b"caf\xe9 ktlyst\n")
+    git("add", "-A")
+    git("commit", "-qm", "log")
+    assert load_validator().sweep_changed("base", str(repo)) == 1
+
+
 def test_changed_refuses_a_base_git_cannot_read(tmp_path):
     repo, _ = changed_repo(tmp_path)
     assert load_validator().sweep_changed("no-such-ref", str(repo)) == 1
