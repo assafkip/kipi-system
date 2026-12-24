@@ -54,6 +54,10 @@ RULES_FRONTMATTER_PATTERN = re.compile(
 
 # Files that must never be in .claude/skills/ (old location)
 OLD_SKILLS_INDICATOR = ".claude/skills"
+# The one skill that lives there on purpose (ASK-7958, RULE-2026-12-23-VERIFYHOME): a
+# cloud session loads a repo's own .claude/skills and no marketplace plugin, so the
+# repo's verify skill is reachable nowhere else. Removing the folder whole deleted it.
+REPO_OWNED_SKILLS = {"verify"}
 
 # Coding standards checks
 BASH_SHEBANG = "#!/bin/bash"
@@ -69,6 +73,25 @@ def log(msg, verbose=False, level="INFO"):
     prefix = colors.get(level, "") + f"[{level}]" + reset
     if level in ("PASS", "FAIL", "WARN", "FIX") or verbose:
         print(f"  {prefix} {msg}")
+
+
+def old_skill_entries(skills_dir):
+    """What the old skills location still holds, minus the repo's own skills."""
+    if not os.path.isdir(skills_dir):
+        return []
+    return sorted(n for n in os.listdir(skills_dir) if n not in REPO_OWNED_SKILLS)
+
+
+def remove_old_skills(skills_dir):
+    """Remove only the old copies. A link is unlinked, never followed."""
+    for name in old_skill_entries(skills_dir):
+        full = os.path.join(skills_dir, name)
+        if os.path.isdir(full) and not os.path.islink(full):
+            shutil.rmtree(full)
+        else:
+            os.remove(full)
+    if not os.listdir(skills_dir):
+        os.rmdir(skills_dir)
 
 
 class MigrationContext:
@@ -140,8 +163,10 @@ def phase_audit(ctx):
             ctx.warn(f"{d}/ missing")
 
     # Old .claude/skills/ (should be plugins now)
-    if ctx.is_dir(OLD_SKILLS_INDICATOR):
-        ctx.warn(".claude/skills/ exists (old location, should be marketplace plugins)")
+    old_skills = old_skill_entries(ctx.p(OLD_SKILLS_INDICATOR))
+    if old_skills:
+        ctx.warn(".claude/skills/ holds old copies (should be marketplace plugins): "
+                 + ", ".join(old_skills))
 
     # settings.json
     if ctx.exists(".claude", "settings.json"):
@@ -253,9 +278,9 @@ def phase_struct(ctx):
 
     # Remove old .claude/skills/ if present
     old_skills = ctx.p(OLD_SKILLS_INDICATOR)
-    if os.path.isdir(old_skills):
-        ctx.fix("Removing .claude/skills/ (replaced by marketplace plugins)",
-                lambda: shutil.rmtree(old_skills))
+    if old_skill_entries(old_skills):
+        ctx.fix("Removing old copies from .claude/skills/ (replaced by marketplace plugins)",
+                lambda: remove_old_skills(old_skills))
 
     # Create .githooks/
     hooks_dir = ctx.p(".githooks")
