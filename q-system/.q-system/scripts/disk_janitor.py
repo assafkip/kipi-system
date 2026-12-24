@@ -3373,12 +3373,14 @@ def pytest_run_gate(ctx, path):
     number of a dead process (2026-12-24). No lock means the run ended by itself."""
     try:
         with open(os.path.join(path, ".lock")) as fh:
-            pid = int(fh.read())
+            pid, written = int(fh.read()), os.fstat(fh.fileno()).st_mtime
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as e:
         return ("skip-unreadable", "its lock names no process: %s" % e)
-    return ("skip-live", "process %d still runs these tests" % pid) if _pid_alive(pid) else None
+    if _wrote_the_lock(pid, written):
+        return ("skip-live", "process %d still runs these tests" % pid)
+    return None
 
 
 RULES = [
@@ -3862,6 +3864,28 @@ def _pid_alive(pid):
     except OSError:
         return True     # cannot tell -> treat as live
     return True
+
+
+def _wrote_the_lock(pid, written):
+    """True when pid lives and can be the process that wrote a lock at `written`.
+
+    A number alone kept a killed run for good (PR 1713 review): a dead child that nobody
+    collected still has one, and a later process can get it again. What ps cannot tell
+    counts as living."""
+    if not _pid_alive(pid):
+        return False
+    try:
+        r = subprocess.run(["ps", "-p", str(pid), "-o", "stat=", "-o", "lstart=", "-o", "comm="],
+                           capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, LC_ALL="C", LANG="C"))
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    state, _, rest = r.stdout.strip().partition(" ")
+    if state.startswith("Z"):
+        return False
+    born = parse_ps_lstart(rest)
+    # One hour of slack: ps prints local time, and one hour a year exists twice.
+    return not born or born[0][0] <= written + 3600
 
 
 def load_config(home):

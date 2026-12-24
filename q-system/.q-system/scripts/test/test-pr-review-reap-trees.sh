@@ -41,6 +41,7 @@ tree 11   # merged
 tree 12   # closed
 tree 13   # open, no review running (ASK-7562)
 tree 27   # open, a review holds its lock: the negative control
+tree 28   # open, no review running, a file that git ignores (PR 1713 review)
 tree 14   # the PR under review
 tree 15   # merged but a live run holds its lock
 tree 16   # state unreadable (gh fails)
@@ -57,6 +58,10 @@ tree 26   # merged, a STAGED version that differs from both HEAD and the worktre
 git -C "$T/repo" worktree add -q --detach "$RT/other_repo__pr-11" HEAD   # another repo's key
 git -C "$T/repo" worktree add -q --detach "$T/bystander" HEAD           # not a review tree
 printf 'unsaved' > "$(path_of 17)/untracked.txt"
+printf '__pycache__/\n.pytest_cache/\nonly-here\n' >> "$T/repo/.git/info/exclude"
+mkdir -p "$(path_of 13)/a b/__pycache__" "$(path_of 13)/.pytest_cache" "$(path_of 28)/__pycache__"
+touch "$(path_of 13)/a b/__pycache__/x.pyc" "$(path_of 13)/.pytest_cache/v" "$(path_of 28)/__pycache__/x.pyc"
+printf 'unsaved' > "$(path_of 28)/only-here"
 printf edited > "$(path_of 22)/tracked.txt"; printf edited > "$T/repo/tracked.txt"
 printf garbage > "$(git -C "$(path_of 23)" rev-parse --absolute-git-dir)/index"
 mkdir -p "$T/repo/out" "$(path_of 20)/out" "$(path_of 21)/out"
@@ -79,7 +84,7 @@ cat > "$T/bin/gh" <<'EOF'
 #!/bin/bash
 n="$3"
 case "$n" in
-  11|15|17|18|19|20|21|22|23|24|25|26|99) echo MERGED ;; 12) echo CLOSED ;; 13|14|27) echo OPEN ;; *) exit 1 ;;
+  11|15|17|18|19|20|21|22|23|24|25|26|99) echo MERGED ;; 12) echo CLOSED ;; 13|14|27|28) echo OPEN ;; *) exit 1 ;;
 esac
 EOF
 chmod +x "$T/bin/gh"
@@ -124,6 +129,8 @@ check "removed trees are unregistered from the repo" \
   '! git -C "$T/repo" worktree list | grep -q "__pr-11\$"'
 check "ASK-7562 an open PR's tree goes between two rounds" '[ ! -e "$(path_of 13)" ]'
 check "NEGATIVE CONTROL: an open PR's tree stays while a review holds it" '[ -d "$(path_of 27)" ]'
+check "NEGATIVE CONTROL: an open PR's tree with an ignored file stays" '[ -f "$(path_of 28)/only-here" ]'
+check "the ignored file is named as a skip" 'grep -q "skip: PR 28 is open and its tree holds an ignored file" "$T/out"'
 check "the PR under review keeps its tree" '[ -d "$(path_of 14)" ]'
 check "a merged PR with a live lock holder keeps its tree" '[ -d "$(path_of 15)" ]'
 check "an unreadable PR state keeps the tree" '[ -d "$(path_of 16)" ]'

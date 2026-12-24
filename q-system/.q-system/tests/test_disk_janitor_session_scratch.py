@@ -877,6 +877,25 @@ class SharedTemp(unittest.TestCase):
         d, at = self.pytest_run("pytest-41", 50, os.getpid())
         self.assertFalse(self.gone(d, **at))
 
+    def test_a_dead_child_nobody_collected_does_not_keep_a_pytest_run(self):
+        child = subprocess.Popen(["true"])
+        self.addCleanup(child.wait)
+        for _ in range(100):
+            state = subprocess.run(["ps", "-p", str(child.pid), "-o", "stat="],
+                                   capture_output=True, text=True).stdout.strip()
+            if state.startswith("Z"):
+                break
+            time.sleep(0.1)
+        self.assertTrue(state.startswith("Z"), state)
+        d, at = self.pytest_run("pytest-41", 1.1, child.pid)
+        self.assertTrue(self.gone(d, **at))
+
+    def test_a_process_younger_than_the_lock_does_not_keep_a_pytest_run(self):
+        d, at = self.pytest_run("pytest-41", 1.1, os.getpid())
+        lock = os.path.join(d, ".lock")
+        os.utime(lock, (0, 0))
+        self.assertTrue(self.gone(d, **at))
+
     def test_a_pytest_lock_that_names_no_process_keeps_the_run(self):
         d, at = self.pytest_run("pytest-41", 50, "")
         self.assertFalse(self.gone(d, **at))

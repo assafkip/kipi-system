@@ -2865,6 +2865,13 @@ reap_finished_review_trees() {
               echo "  review-tree skip: PR $n tree status is unreadable"
               kept=$((kept+1)); continue
             fi
+            # An open PR's next round may want what git ignores, and the archive above does
+            # not see it (PR 1713 review). 44 trees held only these two caches, 2026-12-24.
+            if [ "$state" = OPEN ] && [ -n "$({ git -C "$path" status --porcelain --ignored -uall 2>/dev/null \
+                 || echo '!! unreadable'; } | grep '^!!' | grep -vE '[ /"](__pycache__|\.pytest_cache)/')" ]; then
+              echo "  review-tree skip: PR $n is open and its tree holds an ignored file"
+              kept=$((kept+1)); continue
+            fi
             if ! command -v lsof >/dev/null 2>&1; then
               echo "  review-tree skip: PR $n tree kept, lsof missing so live processes cannot be ruled out"
               kept=$((kept+1)); continue
