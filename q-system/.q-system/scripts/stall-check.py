@@ -825,6 +825,9 @@ def cmd_run(args) -> int:
     if not fixture:
         try:
             lines, drifted = schedule_drift(args.apply)
+            # fleet-health marks a template it cannot compare as --unrenderable:
+            # that is a failed read, not a real difference, in dry-run too.
+            schedule_unread = any(str(d).endswith("--unrenderable") for d in drifted)
         except Exception as exc:  # noqa: BLE001 - "could not compare" is never "the same"
             lines, drifted = [f"SCHEDULE-DRIFT unread: {str(exc)[:160]}"], ["unread"]
             schedule_unread = True

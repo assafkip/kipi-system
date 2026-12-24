@@ -20,7 +20,7 @@ is_fleet_alert() skips, so no worker would ever pick them; the nightly triage
 promotes 60 a night against 1,094 queued. The lane waited on work nothing would do.
 test_no_handoff_to_nobody.py checks a message's wording and never a real wait.
 
-FOUR CONSUMERS (a nightly queue counts only while the ticket is within its cap, so it acts inside 24h), EACH READ FROM THE CODE THAT ACTS, NEVER A COPY OF ITS RULE.
+FOUR CONSUMERS (a scheduled queue counts only while the ticket is within its whole-window cap, so it acts inside 24h), EACH READ FROM THE CODE THAT ACTS, NEVER A COPY OF ITS RULE.
   * An open PR with an owner: pr-owner.py is imported, and its own repo set
     (fleet_repos), kill switch, archive guard and head-provenance test are asked.
     A PR in a repo pr-owner does not sweep, or a fork PR, has no owner.
@@ -31,9 +31,10 @@ FOUR CONSUMERS (a nightly queue counts only while the ticket is within its cap, 
     if the worker's text changes shape instead of falling back to a private rule.
   * A ticket In Progress with a live lane-mark.py marker or a live worker claim:
     linear-sync.py lane_marker() and live_claim(), the same two the worker reads.
-  * A nightly queue: linear-dor-drafter.py (no-DoR, needs-scope) and linear-alert-triage.py
+  * A scheduled queue: linear-dor-drafter.py (no-DoR, needs-scope) and linear-alert-triage.py
     (alert tickets), only while the ticket's place in the job's own queue is under the
-    --limit read from its plist. Beyond the cap: "queued behind N", a wait on nobody.
+    capacity its plist implies: the per-run --limit times its runs in 24h. Beyond the
+    cap: "queued behind N", a wait on nobody.
 A started ticket with neither is judged by ready() too, because started_open
 releases a ticket abandoned past the lane window back to the worker.
 """
@@ -198,25 +199,42 @@ def _ticket(ident: str):
 WITHIN_HOURS = 24  # a consumer counts only if it acts inside this window (RULE-2026-11-09-B)
 
 
-def _plist_limit(name: str) -> int:
-    """The nightly cap, READ from the job's plist so this check cannot drift from the job."""
+def _plist_text(name: str) -> str:
     try:
-        text = (SCRIPTS / name).read_text()
+        return (SCRIPTS / name).read_text()
     except OSError as exc:
         raise CannotLook(f"{name} could not be read ({exc})")
+
+
+def _plist_limit(name: str) -> int:
+    """The per-run --limit, READ from the job's plist so this check cannot drift from the job."""
+    text = _plist_text(name)
     # Inside a <string> element only, so a comment or a description that mentions
     # --limit cannot be read as the job's cap (PR #715 review, round 1 nit).
     m = re.search(r"<string>[^<]*--limit\s+(\d+)[^<]*</string>", text)
     if not m:
-        raise CannotLook(f"{name} no longer passes --limit, so the nightly cap is unknown")
+        raise CannotLook(f"{name} no longer passes --limit, so the per-run cap is unknown")
     return int(m.group(1))
 
 
+def _plist_runs(name: str) -> int:
+    """Runs inside WITHIN_HOURS, from the job's own StartInterval."""
+    m = re.search(r"<key>StartInterval</key>\s*<integer>(\d+)</integer>", _plist_text(name))
+    if not m or int(m.group(1)) <= 0:
+        raise CannotLook(f"{name} has no usable StartInterval, so its cadence is unknown")
+    return max(1, (WITHIN_HOURS * 3600) // int(m.group(1)))
+
+
+def _plist_capacity(name: str) -> int:
+    """The whole window's capacity: the per-run --limit times the runs in WITHIN_HOURS."""
+    return _plist_limit(name) * _plist_runs(name)
+
+
 def _dor_queue() -> list:
-    """[(mode, identifier)] in the order linear-dor-drafter.py would take them tonight
-    (its own fetch_draftable + prioritise, the same two calls its main() makes). The
-    mode is kept because a "terminal" pass uses a cap slot and writes no Definition of
-    Ready (PR #715 review, round 1 major)."""
+    """[(mode, identifier)] in the order linear-dor-drafter.py would take them in
+    its next pass (its own fetch_draftable + prioritise, the same two calls its
+    main() makes). The mode is kept because a "terminal" pass uses a cap slot and
+    writes no Definition of Ready (PR #715 review, round 1 major)."""
     dd = _load("dd", "linear-dor-drafter.py", "linear_dor_drafter_for_wait")
     ls = linear_sync()
     try:
@@ -238,9 +256,9 @@ def _triage_queue() -> list:
 
 
 def _queue_consumer(ident: str, issue: dict, labels: set, projects: set) -> tuple:
-    """(consumer_text | None, note). A nightly job counts only while the ticket sits
-    within its cap, so it acts inside WITHIN_HOURS. Beyond the cap the note says
-    how far behind it is: that is a wait on nobody, tonight and tomorrow.
+    """(consumer_text | None, note). A scheduled job counts only while the ticket sits
+    within its whole-window capacity, so it acts inside WITHIN_HOURS. Beyond the cap
+    the note says how far behind it is: that is a wait on nobody.
     """
     if "owner:sana" not in labels or labels & {"owner:assaf", "blocked:capability"}:
         return None, ""
@@ -252,7 +270,7 @@ def _queue_consumer(ident: str, issue: dict, labels: set, projects: set) -> tupl
         queue, job, plist, what = _triage_queue, "linear-alert-triage.py (com.kipi.linear-alert-triage)", \
             "com.kipi.linear-alert-triage.plist", "promote-or-hold"
     elif "needs-scope" in labels or "Definition of Ready" not in desc:
-        queue, job, plist, what = _dor_queue, "linear-dor-drafter.py (com.kipi.linear-dor, 03:00)", \
+        queue, job, plist, what = _dor_queue, "linear-dor-drafter.py (com.kipi.linear-dor)", \
             "com.kipi.linear-dor.plist", "write its Definition of Ready"
     else:
         return None, ""
@@ -262,14 +280,14 @@ def _queue_consumer(ident: str, issue: dict, labels: set, projects: set) -> tupl
     modes = {x[1]: x[0] for x in raw if isinstance(x, tuple)}
     if ident not in order:
         return None, ""
-    cap = _plist_limit(plist)
+    cap = _plist_capacity(plist)
     behind = order.index(ident)
     if queue is _dor_queue and modes.get(ident) not in ("draft", "redraft"):
         return None, f"; {job.split()[0]} would only mark {ident} {modes.get(ident) or 'unknown'}, which writes no Definition of Ready"
     if behind < cap:
-        return (f"{job} will {what} for {ident} tonight (position {behind + 1} of {len(order)}, "
-                f"cap {cap} a night, inside {WITHIN_HOURS}h)"), ""
-    return None, f"; queued behind {behind} in {job.split()[0]}, which takes {cap} a night, so not inside {WITHIN_HOURS}h"
+        return (f"{job} will {what} for {ident} inside {WITHIN_HOURS}h "
+                f"(position {behind + 1} of {len(order)}, cap {cap} per {WITHIN_HOURS}h)"), ""
+    return None, f"; queued behind {behind} in {job.split()[0]}, which takes {cap} per {WITHIN_HOURS}h, so not inside {WITHIN_HOURS}h"
 
 
 def _why_not(issue: dict, ns: dict, projects: set, note: str = "") -> str:

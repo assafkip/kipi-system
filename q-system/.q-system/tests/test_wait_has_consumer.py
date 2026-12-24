@@ -354,7 +354,7 @@ def test_an_unreadable_lane_marker_is_not_a_consumer(wc):
         wc.consumer_for("ASK-5002")
 
 
-# --- ASK-4306 round 4: nightly queues count only inside their cap (PR #712 review, round 3) ---
+# --- ASK-4306 round 4: scheduled queues count only inside their whole-window cap (PR #712 review, round 3) ---
 
 @pytest.mark.parametrize("ident,mode", [("ASK-7001", "draft"), ("ASK-7002", "redraft")])
 def test_a_ticket_inside_the_drafters_cap_has_a_consumer(wc, monkeypatch, ident, mode):
@@ -362,6 +362,23 @@ def test_a_ticket_inside_the_drafters_cap_has_a_consumer(wc, monkeypatch, ident,
     ok, text = wc.consumer_for(ident)
     assert ok, text
     assert "linear-dor-drafter.py" in text and "inside 24h" in text
+
+
+def test_the_whole_day_cap_is_the_per_run_limit_times_the_two_hour_cadence(wc):
+    assert wc._plist_capacity("com.kipi.linear-dor.plist") == 8 * 12
+    assert wc._plist_capacity("com.kipi.linear-alert-triage.plist") == 60 * 12
+
+
+def test_a_ticket_inside_the_next_two_hour_runs_has_a_consumer(wc, monkeypatch):
+    # ASK-7914 review: position 9 and 61 are next-run work, not beyond a nightly cap.
+    monkeypatch.setattr(wc, "_dor_queue", lambda: [("draft", f"ASK-{n}") for n in range(100, 108)] + [("draft", "ASK-7001")])
+    ok, text = wc.consumer_for("ASK-7001")
+    assert ok, text
+    assert "inside 24h" in text and "cap 96 per 24h" in text
+    monkeypatch.setattr(wc, "_triage_queue", lambda: [f"ASK-{n}" for n in range(2000, 2060)] + ["ASK-4195"])
+    ok, text = wc.consumer_for("ASK-4195")
+    assert ok, text
+    assert "cap 720 per 24h" in text
 
 
 def test_a_ticket_the_drafter_only_marks_terminal_is_nobody(wc, monkeypatch):
@@ -373,7 +390,7 @@ def test_a_ticket_the_drafter_only_marks_terminal_is_nobody(wc, monkeypatch):
 
 
 def test_a_ticket_behind_the_drafters_cap_is_nobody(wc, monkeypatch):
-    cap = wc._plist_limit("com.kipi.linear-dor.plist")
+    cap = wc._plist_capacity("com.kipi.linear-dor.plist")
     monkeypatch.setattr(wc, "_dor_queue", lambda: [("draft", f"ASK-{n}") for n in range(100, 100 + cap)] + [("draft", "ASK-7001")])
     ok, text = wc.consumer_for("ASK-7001")
     assert not ok
@@ -386,14 +403,16 @@ def test_a_ticket_behind_the_drafters_cap_is_nobody(wc, monkeypatch):
 def test_the_cap_is_read_from_a_plist_string_never_from_prose(wc, tmp_path, monkeypatch):
     # PR #715 review round 1 nit: a --limit in a comment must not be read as the cap.
     p = tmp_path / "fake.plist"
-    p.write_text("<!-- old: --limit 999 -->\n<array><string>run --limit 7 --apply</string></array>\n")
+    p.write_text("<!-- old: --limit 999 -->\n<array><string>run --limit 7 --apply</string></array>\n"
+                 "<key>StartInterval</key><integer>7200</integer>\n")
     monkeypatch.setattr(wc, "SCRIPTS", tmp_path)
     assert wc._plist_limit("fake.plist") == 7
+    assert wc._plist_capacity("fake.plist") == 7 * 12
 
 
 def test_the_alert_spillover_case_still_refuses_when_it_is_behind_the_cap(wc, monkeypatch):
-    # ASK-4195, the scar: the nightly triage takes 60 of 1,094. Behind the cap it is nobody.
-    cap = wc._plist_limit("com.kipi.linear-alert-triage.plist")
+    # ASK-4195, the scar: one night's 1,094 alerts exceed a whole day's cap.
+    cap = wc._plist_capacity("com.kipi.linear-alert-triage.plist")
     monkeypatch.setattr(wc, "_triage_queue", lambda: [f"ASK-{n}" for n in range(2000, 2000 + cap + 5)] + ["ASK-4195"])
     ok, text = wc.consumer_for("ASK-4195")
     assert not ok and "queued behind" in text and "fleet alert" in text

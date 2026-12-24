@@ -538,6 +538,42 @@ def test_a_dry_run_schedule_read_failure_is_incomplete(monkeypatch, tmp_path, ca
     assert "stall-check: 0 stalled, 1 incomplete read(s)" in capsys.readouterr().out
 
 
+def test_a_dry_run_unrenderable_schedule_is_incomplete(monkeypatch, tmp_path, capsys):
+    sc = _load("stall_check_schedule_unrenderable", CHECK)
+    monkeypatch.setenv("KIPI_STALL_CHECK_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("KIPI_STALL_CHECK_NOW", CAPTURED_AT)
+    monkeypatch.setenv("KIPI_STALL_CHECK_WORKER_LOG", str(tmp_path / "worker.log"))
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(sc, "read_repo", lambda repo, fixture: ([], []))
+    monkeypatch.setattr(sc, "read_issues", lambda fixture: [])
+    monkeypatch.setattr(sc, "load_hold_table", lambda: {})
+    monkeypatch.setattr(sc, "lane_holder", lambda: None)
+    monkeypatch.setattr(sc, "decide", lambda *a, **k: ([], {"o/r": 1.0}))
+    monkeypatch.setattr(sc, "worker_log_for", lambda fixture: None)
+    monkeypatch.setattr(sc, "read_worker_outcomes", lambda *a: {})
+    monkeypatch.setattr(sc, "consumer_failure", lambda _: None)
+    finding = sc._fleet_health()._unrenderable("com.kipi.pinned", "simulated render failure")
+
+    class Health:
+        def _disabled_labels(self):
+            return set()
+
+        def plist_drift_findings(self):
+            return [finding]
+
+        def heal_plist_drift(self, found):
+            return found, []
+
+    real_drift = sc.schedule_drift
+    monkeypatch.setattr(sc, "schedule_drift",
+                        lambda apply: real_drift(apply, Health(), {"com.kipi.pinned"}))
+    args = types.SimpleNamespace(fixture=None, apply=False, repo=["o/r"], dump_raw=None)
+    assert sc.cmd_run(args) == sc.EXIT_INCOMPLETE
+    out = capsys.readouterr().out
+    assert "stall-check: 0 stalled, 1 incomplete read(s)" in out
+    assert "SCHEDULE-DRIFT com.kipi.pinned--unrenderable" in out
+
+
 def test_recorded_action_survives_the_next_scheduled_run(tmp_path):
     """Review r1 minor 5: the remedy the filed line names must clear the next run."""
     rec = _run(CHECK, ["record", "--item", "ASK-6171", "--consumer", "sana",
