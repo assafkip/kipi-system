@@ -277,6 +277,9 @@ RUN_OUT_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-runout.$$"
 # permanent Linear comment. A file and not a variable because the loop runs in a
 # pipe subshell, the same reason as the two files above.
 RUNNER_OK_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-runner-ok.$$"
+# Not per run: its age says when any run last got an answer from a runner (pick_reason.py).
+RUNNER_ANSWERED_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-runner-answered"
+NEXT_SEEN_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-next-seen.$$"
 
 MAX_ATTEMPTS=3
 # Conflict rounds are capped SEPARATELY from failed attempts (ASK-212).
@@ -2900,6 +2903,7 @@ already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
     return 1
   fi
   python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" already_done_no_pr >/dev/null 2>&1 </dev/null || true
+  python3 "$LEDGER" "$ATTEMPTS" record-start "$issue" '{"parked": "Done"}' >/dev/null 2>&1 </dev/null || true
   say "$issue: verified already done, no diff and no PR: ${out:-moved to Done}. No attempt charged."
   return 0
 }
@@ -3224,6 +3228,17 @@ pr_armed() {
   gh pr view "$1" $KIPI_GH_REPO_ARGS --json autoMergeRequest -q '.autoMergeRequest != null' 2>/dev/null
 }
 
+# branch_own_head <branch>: the newest commit that is this ticket's own work, local branch
+# first (a push can fail), else the remote's. Main merged in is not work, and a tree cut
+# from main has none: both would read as "the last run saved something" (pick_reason.py).
+branch_own_head() {
+  local ref sha
+  for ref in "refs/heads/$1" "refs/remotes/origin/$1"; do
+    sha="$(git -C "$TARGET_REPO" log -1 --no-merges --format=%H "$ref" --not "origin/${DEFAULT_BRANCH:-main}" 2>/dev/null)"
+    [ -z "$sha" ] || { printf '%s' "$sha"; return 0; }
+  done
+}
+
 # next_actor <issue>: "<actor>|<why>", the one answer to "who takes the next step
 # on this ticket" (ASK-7814). The pick builds only when it says worker, or starts a
 # review when it says reviewer (gate 20, a run that ends in a verdict, not a build).
@@ -3245,6 +3260,8 @@ next_actor() {
   # (test-worker-wip-liveness.sh L11) reads that shape as a WIP hold kind.
   _who() { local a="$1" f="$2"; shift 2; printf "%s|$f" "$a" "$@"; }
   local issue="$1" branch pr out rc=0 rec verdict reviewed current merge gate cap n rounds head lane
+  local seen="${NEXT_SEEN_FILE:-/dev/null}"   # what it read, for repeat_answer: no second gh read
+  printf '\t%s\n' "$(branch_own_head "sana/$(echo "$issue" | tr 'A-Z' 'a-z')")" > "$seen"
   branch="sana/$(echo "$issue" | tr 'A-Z' 'a-z')"
   # A live lane mark holds the ticket in ANY state. started_hold_reason asks it for
   # started tickets only, so a Backlog ticket under a mark was picked anyway
@@ -3295,6 +3312,7 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
   merge="$(pr_merge_state "$pr")"
   if [ -z "$current$merge" ]; then _who unknown 'gh could not read the head or merge state of PR #%s' "$pr"; return 0; fi
   gate=0; rework_gate "$verdict" "$merge" "$reviewed" "$current" >/dev/null || gate=$?
+  printf '%s\t%s\t%s\t%s\t%s\n' "$pr" "$current" "$gate" "$verdict" "$rec" > "$seen"
   head="${current:0:8}"
   case "$gate" in
     10) # The apply gate does three things here a skip would lose: it arms auto-merge
@@ -3358,6 +3376,21 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
     *)  _who worker 'PR #%s has %s: a rework' "$pr" "${verdict:-a verdict to answer}" ;;
   esac
   return 0
+}
+
+# repeat_answer <issue>: "go|why", "hold|why" or "ladder|why" for a ticket next_actor gave
+# to a build, and the state as JSON on line 2 (ASK-7444-no-repeat). next_actor says WHO
+# moves the ticket; it never asked whether the last run already did this very step. Night
+# of 2026-12-23: 129 starts on 55 tickets, 13 of them on a state the ticket's last run had
+# already had. RCA: q-system/output/rca/rca-same-ticket-started-again-2026-12-24.md.
+# A rule that cannot tell lets the ticket through: it saves runs, it guards nothing.
+repeat_answer() {
+  local text
+  text="$(printf '%s' "$PICKED" | python3 -c 'import json,sys
+print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) if i.get("id") == sys.argv[1]), ""))' "$1" 2>/dev/null)"
+  printf '%s' "$text" | python3 "$SCRIPT_DIR/pick_reason.py" pick --ledger "$ATTEMPTS" --issue "$1" \
+    --seen "$NEXT_SEEN_FILE" --runner-ok "$RUNNER_ANSWERED_FILE" 2>>"$LOG" \
+    || printf 'go|the repeat rule could not tell (see the log), started as before\n'
 }
 
 # --- THE OPEN PRs OF THIS REPO (ASK-3866, RULE-2026-11-07-A, ASK-7444) -------
@@ -3720,6 +3753,31 @@ print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) i
     worker|worker-resume|reviewer|handoff) ;;
     *) say "skip $ISSUE: the next step is ${NEXT_ACTOR%%|*}'s, not a worker build: ${NEXT_ACTOR#*|}"
        continue ;;
+  esac
+
+  # THE SAME STEP TWICE NEEDS A NEW REASON (ASK-7444-no-repeat). Builds only: a review
+  # start and a hand-off run cost no build. The answer rides on the pick line and on the
+  # start line, so the log says why every repeat was one.
+  START_STATE=""
+  case "${NEXT_ACTOR%%|*}" in worker|worker-resume)
+    REPEAT="$(repeat_answer "$ISSUE")"
+    START_STATE="$(printf '%s\n' "$REPEAT" | sed -n 2p)"
+    REPEAT="$(printf '%s\n' "$REPEAT" | sed -n 1p)"
+    case "${REPEAT%%|*}" in
+      hold)
+        say "skip $ISSUE: not started again: ${REPEAT#*|}"
+        continue ;;
+      ladder)
+        # Offered in a dry run, because only an --apply run may write the hand-over.
+        if [ "$APPLY" = "1" ]; then
+          say "$ISSUE: no build: ${REPEAT#*|}. Handed to cap-ladder.py, which gives it another runner or another scope"
+          while [ "$(attempts_for "$ISSUE")" -lt "$MAX_ATTEMPTS" ]; do
+            bump_attempt "$ISSUE" "not started again: ${REPEAT#*|}" || break
+          done
+          continue
+        fi ;;
+      *) [ "$REPEAT" = "go|first start" ] || PICK_WHY="${PICK_WHY:+$PICK_WHY; }again: ${REPEAT#*|}" ;;
+    esac ;;
   esac
 
   if [ "$APPLY" = "0" ]; then
@@ -4137,6 +4195,8 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     say "$ISSUE: PR #$EXISTING_PR is '$PR_VERDICT' at $REVIEWED_SHA but the head is $CURRENT_SHA -- dispatching re-review round $DRIFT_ROUND/$MAX_DRIFT_ROUNDS"
   fi
   say "start $ISSUE on $BRANCH in $TREE (attempt $((N+1))/$MAX_ATTEMPTS)${PICK_WHY:+ -- $PICK_WHY}"
+  [ -z "$START_STATE" ] || python3 "$LEDGER" "$ATTEMPTS" record-start "$ISSUE" "$START_STATE" >/dev/null 2>>"$LOG" \
+    || say "WARN: $ISSUE: this start was not recorded; the next pick cannot tell it from a first one"
   # ONE PICKUP NOTE PER ATTEMPT THAT RUNS, not one per tick of an outage (PR #421
   # round 6, major). The note goes out BEFORE the runner is reached, so while the
   # account is dead every tick picked the same issue up and posted another
@@ -4590,6 +4650,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       ENV_FAIL="$(environmental_marker "$AGENT_OUT") (the rest of the line is in the worker log, not copied here)"
     else
       : > "$RUNNER_OK_FILE" 2>/dev/null || true
+      : > "$RUNNER_ANSWERED_FILE" 2>/dev/null || true
       python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
       say "ok $ISSUE"
       python3 "$SYNC" progress "$ISSUE" "Worker run completed. See the branch/PR for the diff." \
@@ -4620,6 +4681,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     else
     # The runner answered and the failure is the issue's: the machine is up.
     : > "$RUNNER_OK_FILE" 2>/dev/null || true
+    : > "$RUNNER_ANSWERED_FILE" 2>/dev/null || true
     python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
     bump_attempt "$ISSUE" "claude run failed rc=$rc${COMMIT_REFUSED_WHY:+; $COMMIT_REFUSED_WHY}"
     N2="$(attempts_for "$ISSUE")"
@@ -5067,6 +5129,7 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
         # in each branch above already recorded which of the two happened.
     elif python3 "$SYNC" label "$ISSUE" "$REFUSE_LABEL" >>"$LOG" 2>&1; then
       say "$ISSUE labelled $REFUSE_LABEL -- the picker will stop offering it"
+      python3 "$LEDGER" "$ATTEMPTS" record-start "$ISSUE" "{\"parked\": \"$REFUSE_LABEL\"}" >/dev/null 2>&1 || true
     else
       # The label is the ONLY thing that makes this stick. If it did not land, the
       # issue returns as the top pick next run, so say so rather than reporting a
@@ -5666,7 +5729,7 @@ fi
 if [ -f "$RUNNER_OK_FILE" ]; then
   env_alert_release "$STATE_DIR"
 fi
-rm -f "$RUNNER_OK_FILE" 2>/dev/null || true
+rm -f "$RUNNER_OK_FILE" "$NEXT_SEEN_FILE" 2>/dev/null || true
 say "worker: run complete"
 # The `exit 0` below is the last statement INSIDE the ASK-351 brace, and it has to
 # stay last and stay unconditional: it is what stops bash from ever reading this

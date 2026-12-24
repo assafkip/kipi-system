@@ -51,6 +51,7 @@ if ! { lift pr_armed; lift next_actor; }; then
   MODE=old
   lift capped_rework_why || { bad "the worker has neither next_actor nor capped_rework_why"; exit 1; }
 fi
+lift branch_own_head || true   # not there on a worker before ASK-7444-no-repeat
 # shellcheck disable=SC1091
 . "$SCRIPTS/repo-slug-lib.sh"
 # shellcheck disable=SC1091

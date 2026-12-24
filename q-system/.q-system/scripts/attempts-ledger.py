@@ -564,6 +564,10 @@ def op_clear(d, issue, keys):
     e = d.get(issue)
     # Nothing to clear is NOT a write. Rewriting the file for a no-op would touch
     # mtime on every scheduled run and make "when did this last change" useless.
+    if e and e.get("count") and "count" in keys:
+        # A cleared budget is somebody's decision to try again, and pick_reason.py must not
+        # hold the ticket on what its last run looked like (cap-ladder.py release).
+        e["last_start"] = {"cleared": True}
     if not e or not any(e.get(k) for k in keys):
         return False
     for k in keys:
@@ -627,6 +631,26 @@ def op_claim(d, issue, flag):
     if e.get(flag):
         return False
     e[flag] = True
+    # HOW THE LAST START ENDED, for pick_reason.py (ASK-7444-no-repeat). Told here because
+    # every place that ends a run uncharged already claims env_halt, and converge.sh clears
+    # that flag before the next run, so it cannot be the memory itself. A refusal claims
+    # env_halt too while the second runner is down, but there the first runner DID answer:
+    # its refusal is claimed after, and it takes the mark off again.
+    start = e.get("last_start")
+    if isinstance(start, dict):
+        if flag == "env_halt" and not e.get("codex_outage_noted"):
+            start["halted"] = True
+        elif flag in ("refused_no_pr", "codex_outage_noted"):
+            start.pop("halted", None)
+    return True
+
+
+def op_start(d, issue, state):
+    """The state a run was started on. It also ends the previous run's env_halt, so a halt
+    of THIS run is a first claim and reaches the mark above."""
+    e = d.setdefault(issue, {})
+    e["last_start"] = state
+    e.pop("env_halt", None)
     return True
 
 
@@ -891,6 +915,14 @@ def _run(path, op, rest, ts):
                       "%s clear-capout %s" % (
                           issue, e.get("capout_at") or "?",
                           e.get("capout_why") or "no reason recorded", path, issue))
+        return 0
+
+    if op == "record-start":              # record-start <issue> <state as JSON>
+        issue, raw = _args(op, rest, 2)
+        state = json.loads(raw)
+        if not isinstance(state, dict):
+            raise Usage("`record-start` takes a JSON object, got %s" % type(state).__name__)
+        _mutate(path, lambda d: op_start(d, issue, state))
         return 0
 
     if op == "claim-flag":                # claim-flag <issue> <flag> -> 0 first time, 1 after

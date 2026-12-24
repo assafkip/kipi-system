@@ -2404,6 +2404,7 @@ if [ "$REVIEW_ACTION" = "re-review" ] && [ "$NEXT" = "$REVIEW_NEXT" ]; then
   export KIPI_REVIEW_INVOKER="dispatcher"
 fi
 
+RUN_LOG_FROM="$(wc -l < "$CONVERGE_LOG" 2>/dev/null | tr -d ' ')"; RUN_LOG_FROM="${RUN_LOG_FROM:-0}"
 CHILD_PID="$(python3 - "$CONVERGE_LOG" \
          "${DISPATCH_ARGV[@]}" <<'PY'
 import subprocess, sys
@@ -2477,6 +2478,14 @@ case "$CHILD_PID" in
 esac
 if [ "$DISPATCH_OK" -eq 1 ]; then
   say "dispatched $NEXT (confirmed running)"
+elif REFUSED_LINE="$(sed -n "$((RUN_LOG_FROM + 1)),\$p" "$CONVERGE_LOG" 2>/dev/null | grep -m1 'REFUSING: ')"; then
+  # A RUN THAT SAID NO IS NOT A DEAD ONE (ASK-7444-no-repeat). On 2026-12-24 04:54Z the
+  # reviewer refused PR #1508 at its round cap in 5 seconds, as it should, and this block
+  # called it DIED and paged. Only this run's own lines are read, from its boundary on:
+  # the log is appended, and an older refusal must not excuse a run that crashed.
+  say "not started: $NEXT was refused, nothing died: ${REFUSED_LINE#"${REFUSED_LINE%%[![:space:]]*}"}"
+  PASS_PID=""
+  exit 5  # the same code as below: the pinned tick goes on to other work
 else
   say "DISPATCH DIED: $NEXT was launched but no converge process is alive after 10s"
   page "kipi dispatch: $NEXT was launched but died immediately -- the loop is spending budget and doing no work. Do: check ~/.config/kipi/converge-$NEXT.log and whether launchd is reaping the child."

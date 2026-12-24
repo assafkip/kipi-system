@@ -342,6 +342,41 @@ else
 fi
 pkill -f "$ROOT/converge.sh" 2>/dev/null
 
+# --- 8. a run that refused is not a dead one (ASK-7444-no-repeat) ------------
+# The real words, from the refusal of PR #1508 at its cap on 2026-12-24 04:54Z, which this
+# block called DISPATCH DIED and paged.
+make_refusing() {  # make_refusing <what the run prints before it ends>
+  cat > "$FAKE_REPO/kipi" <<SH
+#!/usr/bin/env bash
+case "\$1" in
+  work) printf '1 ready issue\n[dry] would work $ISS\n' ;;
+  converge) echo "$1" ;;
+esac
+SH
+  chmod +x "$FAKE_REPO/kipi"
+}
+reset_state
+make_refusing "  REFUSING: PR #1508 already has 6 claude review round(s). No model call made."
+run_dispatch >/dev/null; RC=$?
+check "8a a refusal keeps exit 5, so the tick goes on" "$RC" "5"
+if dlog | grep -q "not started: $ISS was refused, nothing died: REFUSING: PR #1508" && ! dlog | grep -q "DISPATCH DIED"; then
+  ok "8b the log says refused, with the run's own reason"
+else
+  bad "8b the log says refused" "$(dlog | tail -3)"
+fi
+if grep -q "died immediately" "$PAGES" 2>/dev/null; then bad "8c a refusal pages nobody" "$(cat "$PAGES")"; else ok "8c a refusal pages nobody"; fi
+# The run log is appended: the refusal above must not excuse the next run's crash.
+KEPT="$(cat "$ROOT/home/.config/kipi/converge-$ISS.log")"
+reset_state
+printf '%s\n' "$KEPT" > "$ROOT/home/.config/kipi/converge-$ISS.log"
+make_kipi dead
+run_dispatch >/dev/null
+if grep -q "REFUSING: " "$ROOT/home/.config/kipi/converge-$ISS.log" && dlog | grep -q "DISPATCH DIED"; then
+  ok "8d a crash after an older refusal is still DIED"
+else
+  bad "8d a crash after an older refusal is still DIED" "$(dlog | tail -3)"
+fi
+
 echo
 printf '== %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

@@ -397,6 +397,47 @@
       }
     },
     {
+      "id": "worker-same-step-hold",
+      "source": "linear-worker",
+      "class": "transient",
+      "marker": "say \"skip $ISSUE: not started again: ${REPEAT#*|}\"",
+      "sites": 1,
+      "what": "ASK-7444-no-repeat: the ticket's last run already had this very state, and the change that is due has an actor: a review of the head that run pushed, or an answer from a runner. Nothing is charged.",
+      "consumer": "com.kipi.dispatch -- every tick asks pick_reason.py again: a verdict or a runner's answer starts the ticket, and a review that is two hours overdue sends it to cap-ladder.py",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "q-system/.q-system/scripts/pick_reason.py",
+        "marker": "if age < REVIEW_DUE_S",
+        "why": "The hold is computed at each pick from the state, never stored, so nothing has to clear it. The two clocks in pick_reason.py bound it."
+      }
+    },
+    {
+      "id": "worker-same-step-ladder",
+      "source": "linear-worker",
+      "class": "exhausted-counter",
+      "marker": "say \"$ISSUE: no build: ${REPEAT#*|}. Handed to cap-ladder.py",
+      "sites": 1,
+      "what": "ASK-7444-no-repeat: the last run changed nothing and nothing is due. The attempts are spent in one step, so cap-ladder.py takes the ticket at its next run instead of after two more builds with the same end.",
+      "consumer": "cap-ladder.py -- reads the attempt count this branch tests and climbs one rung: RCA and continue, other runner, re-scope, a recorded decision",
+      "consumer_test": "q-system/.q-system/scripts/test/test_cap_ladder.py",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.cap-ladder",
+        "run_evidence": "~/.config/kipi/cap-ladder.out",
+        "max_age_s": 172800
+      },
+      "reentry": {
+        "path": "q-system/.q-system/scripts/cap-ladder.py",
+        "marker": "f\"attempts:{e.get(",
+        "why": "The same record attempts-cap-stuck writes, so the same rung takes it. The ladder clears the count when it hands the ticket back, and that is a named reason to start again."
+      }
+    },
+    {
       "id": "needs-live-check",
       "source": "linear-worker",
       "class": "selection-filter",
@@ -1143,6 +1184,26 @@
       "what": "The tail of the dispatch confirmation block, both arms: exit 1 when the launched converge is gone after 10s, and the final exit 0 when it is confirmed running. Registered as one row because the two arms sit inside one if/else with nothing between them a marker could anchor to -- claiming otherwise would be a marker inventing a boundary the source does not have.",
       "terminal": true,
       "rationale": "The failing arm is environmental-trigger: the process launched and died immediately, which is a broken interpreter or a crashing ./kipi, and the budget slot is already spent -- so a retry tier would burn the daily cap on a process that cannot stay up. It pages with the log path. The succeeding arm is not a dead end at all: the converge run IS the consumer and its own exits are registered under the converge source above. Both are honest ends of this driver's cycle, which is why one rationale covers the pair."
+    },
+    {
+      "id": "dispatch-launch-refused",
+      "source": "kipi-dispatch",
+      "class": "transient",
+      "marker": "say \"not started: $NEXT was refused, nothing died:",
+      "sites": 1,
+      "what": "exit 5. The launched run ended within ten seconds because it said REFUSING, for example the reviewer at its round cap. No page. It was logged as DISPATCH DIED before ASK-7444-no-repeat.",
+      "consumer": "com.kipi.dispatch -- exit 5 lets the pinned tick go on to other work, and review-redrive.py offers a head once, so the refusal is not repeated until the head moves",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "q-system/.q-system/scripts/review-redrive.py",
+        "marker": "reviewed %s but head is now %s",
+        "why": "A refused review is offered again when the head moves; a PR at its cap is cap-ladder.py's by the review-cap rows."
+      }
     }
   ],
   "wip_release": {

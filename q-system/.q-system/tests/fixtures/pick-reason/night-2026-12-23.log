@@ -1,0 +1,750 @@
+2026-12-24T06:21:54Z start ASK-7749 on its branch
+2026-12-24T06:25:41Z start ASK-7149 on its branch
+2026-12-24T06:25:50Z fail ASK-7149
+2026-12-24T06:25:56Z ASK-7149: pushed sana/branch to origin (70b57529)
+2026-12-24T06:25:56Z run-result ASK-7149 session=none pr=1561
+2026-12-24T06:26:03Z review PR #1561 for ASK-7149
+2026-12-24T06:28:33Z review landed ASK-7149 PR #1561: REQUEST CHANGES
+2026-12-24T06:28:34Z ok ASK-7749
+2026-12-24T06:28:37Z ASK-7749: pushed sana/branch to origin (6089afd9)
+2026-12-24T06:28:37Z run-result ASK-7749 session=none pr=893
+2026-12-24T06:28:40Z ASK-7149: REQUEST CHANGES (round 5)
+2026-12-24T06:28:41Z review PR #893 for ASK-7749
+2026-12-24T06:28:51Z start ASK-7962 on its branch
+2026-12-24T06:29:21Z next actor ASK-7149: worker -- PR #1561 has REQUEST CHANGES at its head 70b57529
+2026-12-24T06:29:26Z start ASK-7149 on its branch
+2026-12-24T06:29:42Z fail ASK-7149
+2026-12-24T06:29:47Z ASK-7149: pushed sana/branch to origin (71593460)
+2026-12-24T06:29:47Z run-result ASK-7149 session=none pr=1561
+2026-12-24T06:29:54Z review PR #1561 for ASK-7149
+2026-12-24T06:31:19Z ASK-7749: REQUEST CHANGES (round 4)
+2026-12-24T06:33:39Z start ASK-7777 on its branch
+2026-12-24T06:33:53Z fail ASK-7777
+2026-12-24T06:34:00Z ASK-7777: pushed sana/branch to origin (6ac57f50)
+2026-12-24T06:34:00Z run-result ASK-7777 session=none pr=1566
+2026-12-24T06:34:05Z review PR #1566 for ASK-7777
+2026-12-24T06:36:09Z review landed ASK-7777 PR #1566: APPROVE
+2026-12-24T06:36:55Z start ASK-6825 on its branch
+2026-12-24T06:38:05Z ok ASK-6825
+2026-12-24T06:38:18Z next actor ASK-7749: worker -- PR #893 has REQUEST CHANGES at its head 6089afd9
+2026-12-24T06:38:24Z start ASK-7749 on its branch
+2026-12-24T06:38:33Z ASK-7749: NOT ATTEMPTED -- the runner itself is unavailable
+2026-12-24T06:38:42Z ASK-6825: refused (capability)
+2026-12-24T06:39:42Z start ASK-7788 on its branch
+2026-12-24T06:42:21Z start ASK-7743 on its branch
+2026-12-24T06:43:41Z next actor ASK-7494: worker -- PR #1062 has REQUEST CHANGES at its head f3bbc190
+2026-12-24T06:43:52Z ok ASK-7743
+2026-12-24T06:44:01Z start ASK-7494 on its branch
+2026-12-24T06:44:03Z start ASK-7845 on its branch
+2026-12-24T06:44:14Z ASK-7494: NOT ATTEMPTED -- the runner itself is unavailable
+2026-12-24T06:44:54Z ASK-7743: refused (capability)
+2026-12-24T06:47:51Z ok ASK-7845
+2026-12-24T06:47:56Z ASK-7845: pushed sana/branch to origin (d02b8b11)
+2026-12-24T06:48:02Z ASK-7845: opened PR #1609
+2026-12-24T06:48:02Z run-result ASK-7845 session=none pr=1609
+2026-12-24T06:48:07Z review PR #1609 for ASK-7845
+2026-12-24T06:48:39Z ok ASK-7788
+2026-12-24T06:59:01Z fail ASK-7962
+2026-12-24T06:59:05Z ASK-7962: pushed sana/branch to origin (5b280e83)
+2026-12-24T07:00:44Z next actor ASK-7749: worker -- PR #893 has REQUEST CHANGES at its head 6089afd9
+2026-12-24T07:00:47Z red-CI redrive: handing ASK-7109 back
+2026-12-24T07:04:05Z start ASK-7494 on its branch
+2026-12-24T07:04:22Z review landed ASK-7777 PR #1566: REQUEST CHANGES
+2026-12-24T07:05:41Z start ASK-7149 on its branch
+2026-12-24T07:06:48Z start ASK-7962 on its branch
+2026-12-24T07:08:32Z start ASK-6332 on its branch
+2026-12-24T07:10:04Z start ASK-7109 on its branch
+2026-12-24T07:10:42Z ok ASK-7149
+2026-12-24T07:10:50Z ASK-7149: pushed sana/branch to origin (eac9fba1)
+2026-12-24T07:10:50Z run-result ASK-7149 session=none pr=1561
+2026-12-24T07:10:59Z review PR #1561 for ASK-7149
+2026-12-24T07:14:34Z ok ASK-7494
+2026-12-24T07:14:39Z ASK-7494: pushed sana/branch to origin (0e1d62f0)
+2026-12-24T07:14:39Z run-result ASK-7494 session=none pr=1062
+2026-12-24T07:14:54Z review PR #1062 for ASK-7494
+2026-12-24T07:19:27Z ASK-7494: REQUEST CHANGES (round 2)
+2026-12-24T07:20:09Z ok ASK-6332
+2026-12-24T07:20:15Z next actor ASK-7494: worker -- PR #1062 has REQUEST CHANGES at its head 0e1d62f0
+2026-12-24T07:20:15Z ASK-6332: pushed sana/branch to origin (7cf6d37f)
+2026-12-24T07:20:19Z start ASK-7494 on its branch
+2026-12-24T07:20:21Z ASK-6332: opened PR #1615
+2026-12-24T07:20:21Z run-result ASK-6332 session=none pr=1615
+2026-12-24T07:20:25Z ok ASK-7109
+2026-12-24T07:20:27Z review PR #1615 for ASK-6332
+2026-12-24T07:20:29Z ASK-7109: pushed sana/branch to origin (d71d7e4a)
+2026-12-24T07:20:34Z ASK-7109: opened PR #1142
+2026-12-24T07:20:34Z run-result ASK-7109 session=none pr=1142
+2026-12-24T07:20:36Z review landed ASK-7845 PR #1609: REQUEST CHANGES
+2026-12-24T07:20:41Z review PR #1142 for ASK-7109
+2026-12-24T07:21:29Z next actor ASK-7845: worker -- PR #1609 has REQUEST CHANGES at its head d02b8b11
+2026-12-24T07:21:34Z start ASK-7845 on its branch
+2026-12-24T07:22:09Z next actor ASK-7494: worker -- PR #1062 has REQUEST CHANGES at its head 0e1d62f0
+2026-12-24T07:27:58Z review landed ASK-7149 PR #1561: REQUEST CHANGES
+2026-12-24T07:28:05Z ASK-7149: REQUEST CHANGES (round 6)
+2026-12-24T07:28:11Z ok ASK-7494
+2026-12-24T07:28:16Z ASK-7494: pushed sana/branch to origin (f4844586)
+2026-12-24T07:28:16Z run-result ASK-7494 session=none pr=1062
+2026-12-24T07:28:19Z review PR #1062 for ASK-7494
+2026-12-24T07:28:57Z next actor ASK-7149: worker -- PR #1561 has REQUEST CHANGES at its head eac9fba1
+2026-12-24T07:29:00Z start ASK-7149 on its branch
+2026-12-24T07:32:01Z review landed ASK-6332 PR #1615: APPROVE WITH NITS
+2026-12-24T07:32:28Z next actor ASK-7749: worker -- PR #893 has REQUEST CHANGES at its head 6089afd9
+2026-12-24T07:32:32Z ok ASK-7845
+2026-12-24T07:32:42Z ASK-7845: pushed sana/branch to origin (7a8f312f)
+2026-12-24T07:32:42Z run-result ASK-7845 session=none pr=1609
+2026-12-24T07:32:48Z review PR #1609 for ASK-7845
+2026-12-24T07:33:44Z next actor ASK-7749: worker -- PR #893 has REQUEST CHANGES at its head 6089afd9
+2026-12-24T07:33:50Z start ASK-7749 on its branch
+2026-12-24T07:34:06Z fail ASK-7749
+2026-12-24T07:34:10Z ASK-7749: pushed sana/branch to origin (53efec8e)
+2026-12-24T07:34:10Z run-result ASK-7749 session=none pr=893
+2026-12-24T07:34:17Z review PR #893 for ASK-7749
+2026-12-24T07:37:03Z fail ASK-7962
+2026-12-24T07:37:08Z ASK-7962: pushed sana/branch to origin (8cb35931)
+2026-12-24T07:39:20Z start ASK-7882 on its branch
+2026-12-24T07:40:48Z start ASK-7920 on its branch
+2026-12-24T07:42:21Z start ASK-7227 on its branch
+2026-12-24T07:42:56Z ok ASK-7149
+2026-12-24T07:43:04Z ASK-7149: pushed sana/branch to origin (717077e1)
+2026-12-24T07:43:04Z run-result ASK-7149 session=none pr=1561
+2026-12-24T07:43:12Z review PR #1561 for ASK-7149
+2026-12-24T07:43:33Z ok ASK-7882
+2026-12-24T07:43:35Z ASK-7882 labelled needs-scope
+2026-12-24T07:43:36Z ASK-7882: refused (scope)
+2026-12-24T07:44:01Z start ASK-7542 on its branch
+2026-12-24T07:45:17Z start ASK-7962 on its branch
+2026-12-24T07:46:52Z start ASK-7743 on its branch
+2026-12-24T07:48:52Z start ASK-7558 on its branch
+2026-12-24T07:50:39Z ok ASK-7743
+2026-12-24T07:51:18Z start ASK-6825 on its branch
+2026-12-24T07:51:29Z fail ASK-7542
+2026-12-24T07:51:43Z ok ASK-7227
+2026-12-24T07:51:44Z ASK-7743: refused (capability)
+2026-12-24T07:51:47Z ASK-7227: pushed sana/branch to origin (f8ef471f)
+2026-12-24T07:51:52Z ASK-7227: opened PR #908
+2026-12-24T07:51:52Z run-result ASK-7227 session=none pr=908
+2026-12-24T07:51:57Z review PR #908 for ASK-7227
+2026-12-24T07:52:38Z ok ASK-6825
+2026-12-24T07:53:38Z ASK-6825: refused (capability)
+2026-12-24T07:54:45Z start ASK-7570 on its branch
+2026-12-24T07:54:49Z ASK-7542: refused (capability)
+2026-12-24T07:56:08Z start ASK-7830 on its branch
+2026-12-24T07:56:31Z ok ASK-7570
+2026-12-24T07:57:14Z ASK-7570: refused (capability)
+2026-12-24T07:57:16Z ok ASK-7558
+2026-12-24T07:57:22Z ASK-7558: pushed sana/branch to origin (0d265504)
+2026-12-24T07:57:28Z ASK-7558: opened PR #1621
+2026-12-24T07:57:28Z run-result ASK-7558 session=none pr=1621
+2026-12-24T07:57:33Z review PR #1621 for ASK-7558
+2026-12-24T08:02:44Z ASK-7227: REQUEST CHANGES (round 1)
+2026-12-24T08:03:10Z fail ASK-7830
+2026-12-24T08:03:12Z ASK-7920: NOT ATTEMPTED -- the runner itself is unavailable
+2026-12-24T08:03:15Z ASK-7830: pushed sana/branch to origin (39286927)
+2026-12-24T08:03:20Z ASK-7830: opened PR #1143
+2026-12-24T08:03:20Z run-result ASK-7830 session=none pr=1143
+2026-12-24T08:03:25Z review PR #1143 for ASK-7830
+2026-12-24T08:03:29Z start ASK-7227 on its branch
+2026-12-24T08:03:48Z ASK-7962: NOT ATTEMPTED -- the runner itself is unavailable
+2026-12-24T08:04:45Z ASK-7227: NOT ATTEMPTED -- the runner itself is unavailable
+2026-12-24T08:08:44Z ASK-7830: REQUEST CHANGES (round 1)
+2026-12-24T08:09:26Z start ASK-7830 on its branch
+2026-12-24T08:10:31Z ASK-7830: NOT ATTEMPTED -- the runner itself is unavailable
+2026-12-24T08:13:30Z start ASK-7227 on its branch
+2026-12-24T08:14:48Z start ASK-7845 on its branch
+2026-12-24T08:15:00Z ASK-7845: NOT ATTEMPTED -- the runner itself is unavailable
+2026-12-24T08:15:11Z red-CI redrive: handing ASK-7830 back
+2026-12-24T08:16:09Z start ASK-7830 on its branch
+2026-12-24T08:17:23Z start ASK-7920 on its branch
+2026-12-24T08:18:22Z start ASK-7882 on its branch
+2026-12-24T08:19:46Z start ASK-7358 on its branch
+2026-12-24T08:19:51Z ok ASK-7830
+2026-12-24T08:19:55Z ASK-7830: pushed sana/branch to origin (107b4b68)
+2026-12-24T08:19:55Z run-result ASK-7830 session=none pr=1143
+2026-12-24T08:19:58Z review PR #1143 for ASK-7830
+2026-12-24T08:22:43Z start ASK-7962 on its branch
+2026-12-24T08:24:33Z ok ASK-7882
+2026-12-24T08:24:43Z ASK-7882: opened PR #1144
+2026-12-24T08:24:43Z run-result ASK-7882 session=none pr=1144
+2026-12-24T08:24:49Z review PR #1144 for ASK-7882
+2026-12-24T08:24:49Z ok ASK-7358
+2026-12-24T08:24:57Z ASK-7358: opened PR #911
+2026-12-24T08:24:57Z run-result ASK-7358 session=none pr=911
+2026-12-24T08:25:03Z review PR #911 for ASK-7358
+2026-12-24T08:26:24Z ok ASK-7920
+2026-12-24T08:26:26Z ok ASK-7227
+2026-12-24T08:26:29Z ASK-7227: pushed sana/branch to origin (ea3ed972)
+2026-12-24T08:26:29Z run-result ASK-7227 session=none pr=908
+2026-12-24T08:26:30Z ASK-7920: pushed sana/branch to origin (28fe9d8b)
+2026-12-24T08:26:33Z review PR #908 for ASK-7227
+2026-12-24T08:26:34Z ASK-7920: opened PR #1624
+2026-12-24T08:26:34Z run-result ASK-7920 session=none pr=1624
+2026-12-24T08:26:41Z review PR #1624 for ASK-7920
+2026-12-24T08:31:27Z ASK-7358: REQUEST CHANGES (round 1)
+2026-12-24T08:32:14Z start ASK-7358 on its branch
+2026-12-24T08:32:59Z ok ASK-7358
+2026-12-24T08:33:02Z ASK-7358: pushed sana/branch to origin (84e0eba8)
+2026-12-24T08:33:02Z run-result ASK-7358 session=none pr=911
+2026-12-24T08:33:06Z review PR #911 for ASK-7358
+2026-12-24T08:35:18Z review landed ASK-7558 PR #1621: APPROVE WITH NITS
+2026-12-24T08:37:00Z review landed ASK-7920 PR #1624: REQUEST CHANGES
+2026-12-24T08:37:06Z ASK-7920: REQUEST CHANGES (round 1)
+2026-12-24T08:37:50Z start ASK-7920 on its branch
+2026-12-24T08:41:24Z ASK-7882: REQUEST CHANGES (round 3)
+2026-12-24T08:41:25Z ok ASK-7962
+2026-12-24T08:41:29Z ASK-7962: pushed sana/branch to origin (7caa90e4)
+2026-12-24T08:41:35Z ASK-7962: opened PR #1145
+2026-12-24T08:41:35Z run-result ASK-7962 session=none pr=1145
+2026-12-24T08:41:40Z review PR #1145 for ASK-7962
+2026-12-24T08:42:06Z next actor ASK-7882: worker -- PR #1144 has REQUEST CHANGES at its head dd6a13c6
+2026-12-24T08:42:16Z start ASK-7882 on its branch
+2026-12-24T08:45:59Z ASK-7358: REQUEST CHANGES (round 2)
+2026-12-24T08:48:05Z start ASK-7433 on its branch
+2026-12-24T08:49:42Z red-CI redrive: handing ASK-4947 back
+2026-12-24T08:51:52Z red-CI redrive: handing ASK-7405 back
+2026-12-24T08:53:04Z ASK-7962: REQUEST CHANGES (round 1)
+2026-12-24T08:53:50Z start ASK-7962 on its branch
+2026-12-24T08:54:59Z ok ASK-7433
+2026-12-24T08:55:06Z ASK-7433: opened PR #913
+2026-12-24T08:55:06Z run-result ASK-7433 session=none pr=913
+2026-12-24T08:55:11Z review PR #913 for ASK-7433
+2026-12-24T08:55:29Z ok ASK-7920
+2026-12-24T08:55:34Z ASK-7920: pushed sana/branch to origin (90ecbba1)
+2026-12-24T08:55:34Z run-result ASK-7920 session=none pr=1624
+2026-12-24T08:55:38Z review PR #1624 for ASK-7920
+2026-12-24T08:57:17Z ok ASK-7882
+2026-12-24T08:57:20Z ASK-7882: pushed sana/branch to origin (cef4132d)
+2026-12-24T08:57:20Z run-result ASK-7882 session=none pr=1144
+2026-12-24T08:57:24Z review PR #1144 for ASK-7882
+2026-12-24T09:02:34Z ok ASK-7962
+2026-12-24T09:02:37Z ASK-7962: pushed sana/branch to origin (8aeb888c)
+2026-12-24T09:02:37Z run-result ASK-7962 session=none pr=1145
+2026-12-24T09:02:40Z review PR #1145 for ASK-7962
+2026-12-24T09:07:52Z review landed ASK-7920 PR #1624: REQUEST CHANGES
+2026-12-24T09:07:57Z ASK-7920: REQUEST CHANGES (round 2)
+2026-12-24T09:08:39Z start ASK-7920 on its branch
+2026-12-24T09:08:55Z red-CI redrive: handing ASK-7433 back
+2026-12-24T09:10:49Z start ASK-7963 on its branch
+2026-12-24T09:12:27Z ok ASK-7963
+2026-12-24T09:15:00Z ok ASK-7920
+2026-12-24T09:15:06Z ASK-7920: pushed sana/branch to origin (6002b5a6)
+2026-12-24T09:15:06Z run-result ASK-7920 session=none pr=1624
+2026-12-24T09:15:11Z review PR #1624 for ASK-7920
+2026-12-24T09:16:38Z start ASK-7570 on its branch
+2026-12-24T09:17:23Z ok ASK-7570
+2026-12-24T09:18:00Z ASK-7570 labelled blocked:capability
+2026-12-24T09:18:02Z ASK-7570: refused (capability)
+2026-12-24T09:18:09Z review landed ASK-7920 PR #1624: APPROVE
+2026-12-24T09:19:17Z start ASK-7749 on its branch
+2026-12-24T09:20:40Z start ASK-7845 on its branch
+2026-12-24T09:22:02Z start ASK-7882 on its branch
+2026-12-24T09:22:57Z start ASK-7743 on its branch
+2026-12-24T09:23:10Z ok ASK-7845
+2026-12-24T09:23:15Z ASK-7845: pushed sana/branch to origin (16095bb7)
+2026-12-24T09:23:15Z run-result ASK-7845 session=none pr=1609
+2026-12-24T09:23:20Z review PR #1609 for ASK-7845
+2026-12-24T09:24:40Z ok ASK-7882
+2026-12-24T09:24:41Z run-result ASK-7882 session=none pr=1144
+2026-12-24T09:24:45Z review PR #1144 for ASK-7882
+2026-12-24T09:26:00Z review landed ASK-7845 PR #1609: APPROVE
+2026-12-24T09:26:56Z ok ASK-7743
+2026-12-24T09:29:24Z ok ASK-7749
+2026-12-24T09:29:27Z ASK-7749: pushed sana/branch to origin (f4248e38)
+2026-12-24T09:29:27Z run-result ASK-7749 session=none pr=893
+2026-12-24T09:29:34Z review PR #893 for ASK-7749
+2026-12-24T09:31:37Z ASK-7743: pushed sana/branch to origin (b00bef65)
+2026-12-24T09:31:42Z ASK-7743: opened PR #917
+2026-12-24T09:31:42Z run-result ASK-7743 session=none pr=917
+2026-12-24T09:31:47Z review PR #917 for ASK-7743
+2026-12-24T09:38:33Z red-CI redrive: handing ASK-7774 back
+2026-12-24T09:40:17Z start ASK-7980 on its branch
+2026-12-24T09:46:51Z start ASK-7435 on its branch
+2026-12-24T09:48:42Z red-CI redrive: handing ASK-7962 back
+2026-12-24T09:50:36Z red-CI redrive: handing ASK-7962 back
+2026-12-24T09:52:28Z start ASK-7459 on its branch
+2026-12-24T09:52:45Z ok ASK-7980
+2026-12-24T09:52:49Z ASK-7980: pushed sana/branch to origin (58985474)
+2026-12-24T09:52:54Z ASK-7980: opened PR #1150
+2026-12-24T09:52:54Z run-result ASK-7980 session=none pr=1150
+2026-12-24T09:52:58Z red-CI redrive: handing ASK-7962 back
+2026-12-24T09:53:01Z review PR #1150 for ASK-7980
+2026-12-24T09:53:55Z red-CI redrive: handing ASK-7962 back
+2026-12-24T09:54:50Z red-CI redrive: handing ASK-7962 back
+2026-12-24T09:55:51Z red-CI redrive: handing ASK-7962 back
+2026-12-24T09:56:02Z ok ASK-7435
+2026-12-24T09:56:05Z ASK-7435: pushed sana/branch to origin (a364c744)
+2026-12-24T09:56:09Z ok ASK-7459
+2026-12-24T09:56:12Z ASK-7435: opened PR #919
+2026-12-24T09:56:12Z run-result ASK-7435 session=none pr=919
+2026-12-24T09:56:18Z review PR #919 for ASK-7435
+2026-12-24T09:56:50Z red-CI redrive: handing ASK-7962 back
+2026-12-24T09:57:44Z red-CI redrive: handing ASK-7962 back
+2026-12-24T09:58:42Z red-CI redrive: handing ASK-7962 back
+2026-12-24T09:59:36Z red-CI redrive: handing ASK-7962 back
+2026-12-24T10:00:30Z red-CI redrive: handing ASK-7962 back
+2026-12-24T10:01:32Z red-CI redrive: handing ASK-7962 back
+2026-12-24T10:02:53Z red-CI redrive: handing ASK-7962 back
+2026-12-24T10:03:54Z red-CI redrive: handing ASK-7962 back
+2026-12-24T10:04:47Z red-CI redrive: handing ASK-7962 back
+2026-12-24T10:05:42Z red-CI redrive: handing ASK-7962 back
+2026-12-24T10:05:53Z ASK-7980: REQUEST CHANGES (round 1)
+2026-12-24T10:06:33Z start ASK-7980 on its branch
+2026-12-24T10:07:16Z start ASK-7460 on its branch
+2026-12-24T10:07:47Z red-CI redrive: handing ASK-7405 back
+2026-12-24T10:09:09Z ok ASK-7460
+2026-12-24T10:10:40Z ok ASK-7980
+2026-12-24T10:10:43Z ASK-7980: pushed sana/branch to origin (c88c60ca)
+2026-12-24T10:10:43Z run-result ASK-7980 session=none pr=1150
+2026-12-24T10:10:46Z review PR #1150 for ASK-7980
+2026-12-24T10:25:00Z red-CI redrive: handing ASK-7405 back
+2026-12-24T10:25:55Z red-CI redrive: handing ASK-7962 back
+2026-12-24T10:27:11Z review landed ASK-7774 PR #1564: REQUEST CHANGES
+2026-12-24T10:30:43Z review landed ASK-7845 PR #1609: APPROVE
+2026-12-24T10:31:57Z start ASK-7436 on its branch
+2026-12-24T10:35:32Z start ASK-7461 on its branch
+2026-12-24T10:37:01Z next actor ASK-7962: worker -- PR #1145 has REQUEST CHANGES at its head 5e276ba7
+2026-12-24T10:37:10Z start ASK-7962 on its branch
+2026-12-24T10:38:12Z start ASK-7229 on its branch
+2026-12-24T10:38:48Z ok ASK-7461
+2026-12-24T10:40:37Z ok ASK-7962
+2026-12-24T10:40:38Z run-result ASK-7962 session=none pr=1145
+2026-12-24T10:40:42Z review PR #1145 for ASK-7962
+2026-12-24T10:40:52Z start ASK-7936 on its branch
+2026-12-24T10:41:15Z ok ASK-7229
+2026-12-24T10:41:36Z next actor ASK-7962: worker -- PR #1145 has REQUEST CHANGES at its head 5e276ba7
+2026-12-24T10:41:38Z start ASK-7962 on its branch
+2026-12-24T10:41:58Z ASK-7229: refused (capability)
+2026-12-24T10:42:12Z start ASK-7934 on its branch
+2026-12-24T10:44:59Z ok ASK-7436
+2026-12-24T10:45:03Z ASK-7436: pushed sana/branch to origin (f438d697)
+2026-12-24T10:45:08Z ASK-7436: opened PR #921
+2026-12-24T10:45:08Z run-result ASK-7436 session=none pr=921
+2026-12-24T10:45:15Z review PR #921 for ASK-7436
+2026-12-24T10:48:51Z next actor ASK-7882: worker -- PR #1144 is approved at its head 1200b3f3 but DIRTY: a rebase round
+2026-12-24T10:49:39Z next actor ASK-7882: worker -- PR #1144 is approved at its head 1200b3f3 but DIRTY: a rebase round
+2026-12-24T10:49:50Z start ASK-7882 on its branch
+2026-12-24T10:49:52Z ok ASK-7934
+2026-12-24T10:54:22Z ok ASK-7882
+2026-12-24T10:54:24Z run-result ASK-7882 session=none pr=1144
+2026-12-24T10:54:29Z review PR #1144 for ASK-7882
+2026-12-24T10:56:16Z ok ASK-7936
+2026-12-24T10:56:19Z ASK-7936: pushed sana/branch to origin (593705e3)
+2026-12-24T10:56:25Z ASK-7936: opened PR #923
+2026-12-24T10:56:25Z run-result ASK-7936 session=none pr=923
+2026-12-24T10:56:30Z review PR #923 for ASK-7936
+2026-12-24T11:02:11Z ok ASK-7962
+2026-12-24T11:02:14Z ASK-7962: pushed sana/branch to origin (8cbe351f)
+2026-12-24T11:02:14Z run-result ASK-7962 session=none pr=1145
+2026-12-24T11:02:18Z review PR #1145 for ASK-7962
+2026-12-24T11:10:15Z red-CI redrive: handing ASK-7405 back
+2026-12-24T11:29:24Z start ASK-7774 on its branch
+2026-12-24T11:30:47Z start ASK-7758 on its branch
+2026-12-24T11:32:09Z start ASK-7895 on its branch
+2026-12-24T11:34:38Z start ASK-7899 on its branch
+2026-12-24T11:36:05Z start ASK-7908 on its branch
+2026-12-24T11:38:23Z ok ASK-7758
+2026-12-24T11:38:29Z ASK-7758: pushed sana/branch to origin (15f4efc2)
+2026-12-24T11:38:35Z ASK-7758: opened PR #1653
+2026-12-24T11:38:35Z run-result ASK-7758 session=none pr=1653
+2026-12-24T11:38:41Z review PR #1653 for ASK-7758
+2026-12-24T11:38:46Z start ASK-7912 on its branch
+2026-12-24T11:39:21Z ok ASK-7899
+2026-12-24T11:40:35Z start ASK-7913 on its branch
+2026-12-24T11:42:42Z start ASK-7914 on its branch
+2026-12-24T11:43:31Z red-CI redrive: handing ASK-7405 back
+2026-12-24T11:43:56Z review landed ASK-7758 PR #1653: REQUEST CHANGES
+2026-12-24T11:44:03Z ASK-7758: REQUEST CHANGES (round 1)
+2026-12-24T11:44:45Z start ASK-7758 on its branch
+2026-12-24T11:45:00Z ok ASK-7908
+2026-12-24T11:45:02Z ASK-7908 labelled needs-scope
+2026-12-24T11:45:05Z ASK-7908: refused (scope)
+2026-12-24T11:45:47Z start ASK-7915 on its branch
+2026-12-24T11:47:59Z start ASK-7918 on its branch
+2026-12-24T11:49:05Z ok ASK-7758
+2026-12-24T11:49:13Z ASK-7758: pushed sana/branch to origin (b1bc2c60)
+2026-12-24T11:49:13Z run-result ASK-7758 session=none pr=1653
+2026-12-24T11:49:18Z review PR #1653 for ASK-7758
+2026-12-24T11:49:42Z start ASK-7975 on its branch
+2026-12-24T11:50:53Z ok ASK-7895
+2026-12-24T11:51:01Z ASK-7895: pushed sana/branch to origin (6c56a8f6)
+2026-12-24T11:51:06Z review landed ASK-7758 PR #1653: APPROVE
+2026-12-24T11:51:12Z ASK-7895: opened PR #1656
+2026-12-24T11:51:12Z run-result ASK-7895 session=none pr=1656
+2026-12-24T11:51:24Z review PR #1656 for ASK-7895
+2026-12-24T11:52:32Z ok ASK-7914
+2026-12-24T11:53:21Z fail ASK-7915
+2026-12-24T11:53:29Z ASK-7915: pushed sana/branch to origin (0373b776)
+2026-12-24T11:53:37Z ASK-7915: opened PR #1657
+2026-12-24T11:53:37Z run-result ASK-7915 session=none pr=1657
+2026-12-24T11:53:44Z review PR #1657 for ASK-7915
+2026-12-24T11:54:05Z ok ASK-7774
+2026-12-24T11:54:12Z ASK-7774: pushed sana/branch to origin (4fbdb3a8)
+2026-12-24T11:54:12Z run-result ASK-7774 session=none pr=1564
+2026-12-24T11:54:23Z review PR #1564 for ASK-7774
+2026-12-24T11:55:59Z ok ASK-7913
+2026-12-24T11:56:06Z ASK-7913: pushed sana/branch to origin (2b75ea1a)
+2026-12-24T11:56:12Z ASK-7913: opened PR #1658
+2026-12-24T11:56:12Z run-result ASK-7913 session=none pr=1658
+2026-12-24T11:56:21Z review PR #1658 for ASK-7913
+2026-12-24T11:56:44Z ok ASK-7975
+2026-12-24T11:56:51Z ASK-7975: pushed sana/branch to origin (1d7b24b3)
+2026-12-24T11:56:57Z ASK-7975: opened PR #1659
+2026-12-24T11:56:57Z run-result ASK-7975 session=none pr=1659
+2026-12-24T11:57:04Z review PR #1659 for ASK-7975
+2026-12-24T11:57:31Z review landed ASK-7895 PR #1656: REQUEST CHANGES
+2026-12-24T11:57:41Z ASK-7895: REQUEST CHANGES (round 1)
+2026-12-24T11:58:29Z start ASK-7895 on its branch
+2026-12-24T12:00:22Z ok ASK-7918
+2026-12-24T12:00:28Z ASK-7918: pushed sana/branch to origin (5e7919d0)
+2026-12-24T12:00:34Z ASK-7918: opened PR #1660
+2026-12-24T12:00:34Z run-result ASK-7918 session=none pr=1660
+2026-12-24T12:00:40Z review PR #1660 for ASK-7918
+2026-12-24T12:02:06Z review landed ASK-7913 PR #1658: APPROVE WITH NITS
+2026-12-24T12:02:14Z review landed ASK-7774 PR #1564: REQUEST CHANGES
+2026-12-24T12:02:26Z ASK-7774: REQUEST CHANGES (round 3)
+2026-12-24T12:02:59Z ASK-7914: refused (capability)
+2026-12-24T12:03:09Z next actor ASK-7774: worker -- PR #1564 has REQUEST CHANGES at its head 4fbdb3a8
+2026-12-24T12:03:15Z start ASK-7774 on its branch
+2026-12-24T12:08:52Z review landed ASK-7918 PR #1660: REQUEST CHANGES
+2026-12-24T12:08:59Z fail ASK-7912
+2026-12-24T12:09:01Z ASK-7918: REQUEST CHANGES (round 1)
+2026-12-24T12:09:08Z ASK-7912: pushed sana/branch to origin (78d4af00)
+2026-12-24T12:09:08Z red-CI redrive: handing ASK-7975 back
+2026-12-24T12:09:46Z start ASK-7918 on its branch
+2026-12-24T12:11:04Z ok ASK-7774
+2026-12-24T12:11:10Z ASK-7774: pushed sana/branch to origin (de41d0bc)
+2026-12-24T12:11:10Z run-result ASK-7774 session=none pr=1564
+2026-12-24T12:11:18Z review PR #1564 for ASK-7774
+2026-12-24T12:11:58Z red-CI redrive: handing ASK-7913 back
+2026-12-24T12:12:40Z start ASK-7913 on its branch
+2026-12-24T12:13:37Z ok ASK-7913
+2026-12-24T12:13:42Z ASK-7913: pushed sana/branch to origin (b24818f0)
+2026-12-24T12:13:42Z run-result ASK-7913 session=none pr=1658
+2026-12-24T12:13:49Z review PR #1658 for ASK-7913
+2026-12-24T12:14:53Z start ASK-7913 on its branch
+2026-12-24T12:15:22Z ok ASK-7913
+2026-12-24T12:15:23Z run-result ASK-7913 session=none pr=1658
+2026-12-24T12:15:24Z red-CI redrive: handing ASK-7915 back
+2026-12-24T12:15:29Z review PR #1658 for ASK-7913
+2026-12-24T12:15:33Z ok ASK-7895
+2026-12-24T12:15:38Z ASK-7895: pushed sana/branch to origin (b8a3a1ea)
+2026-12-24T12:15:38Z run-result ASK-7895 session=none pr=1656
+2026-12-24T12:15:44Z review PR #1656 for ASK-7895
+2026-12-24T12:17:14Z red-CI redrive: handing ASK-7758 back
+2026-12-24T12:18:06Z start ASK-7758 on its branch
+2026-12-24T12:18:52Z ok ASK-7758
+2026-12-24T12:18:59Z ASK-7758: pushed sana/branch to origin (8d0e32d4)
+2026-12-24T12:18:59Z run-result ASK-7758 session=none pr=1653
+2026-12-24T12:19:04Z review PR #1653 for ASK-7758
+2026-12-24T12:19:08Z red-CI redrive: handing ASK-7774 back
+2026-12-24T12:19:26Z ok ASK-7918
+2026-12-24T12:19:35Z ASK-7918: pushed sana/branch to origin (3c12581e)
+2026-12-24T12:19:35Z run-result ASK-7918 session=none pr=1660
+2026-12-24T12:19:41Z review PR #1660 for ASK-7918
+2026-12-24T12:20:00Z start ASK-7774 on its branch
+2026-12-24T12:22:06Z review landed ASK-7895 PR #1656: REQUEST CHANGES
+2026-12-24T12:22:12Z ASK-7895: REQUEST CHANGES (round 2)
+2026-12-24T12:22:19Z review landed ASK-7758 PR #1653: APPROVE
+2026-12-24T12:22:50Z review landed ASK-7774 PR #1564: REQUEST CHANGES
+2026-12-24T12:22:53Z start ASK-7895 on its branch
+2026-12-24T12:25:16Z ok ASK-7774
+2026-12-24T12:25:17Z run-result ASK-7774 session=none pr=1564
+2026-12-24T12:25:24Z review PR #1564 for ASK-7774
+2026-12-24T12:26:13Z next actor ASK-7774: worker -- PR #1564 has REQUEST CHANGES at its head de41d0bc
+2026-12-24T12:26:16Z start ASK-7774 on its branch
+2026-12-24T12:28:03Z review landed ASK-7918 PR #1660: REQUEST CHANGES
+2026-12-24T12:28:09Z ASK-7918: REQUEST CHANGES (round 2)
+2026-12-24T12:28:10Z red-CI redrive: handing ASK-4947 back
+2026-12-24T12:28:53Z start ASK-7918 on its branch
+2026-12-24T12:29:24Z red-CI redrive: handing ASK-4947 back
+2026-12-24T12:30:37Z red-CI redrive: handing ASK-4947 back
+2026-12-24T12:31:59Z ok ASK-7774
+2026-12-24T12:32:05Z ASK-7774: pushed sana/branch to origin (6cc05d58)
+2026-12-24T12:32:05Z run-result ASK-7774 session=none pr=1564
+2026-12-24T12:32:10Z review landed ASK-7913 PR #1658: REQUEST CHANGES
+2026-12-24T12:32:12Z review PR #1564 for ASK-7774
+2026-12-24T12:32:43Z start ASK-7909 on its branch
+2026-12-24T12:34:33Z start ASK-7913 on its branch
+2026-12-24T12:35:25Z ok ASK-7909
+2026-12-24T12:35:29Z ASK-7909 labelled needs-scope
+2026-12-24T12:35:31Z ASK-7909: refused (scope)
+2026-12-24T12:37:29Z review landed ASK-7758 PR #1653: APPROVE
+2026-12-24T12:37:51Z ok ASK-7918
+2026-12-24T12:37:57Z ASK-7918: pushed sana/branch to origin (1c0b7538)
+2026-12-24T12:37:57Z run-result ASK-7918 session=none pr=1660
+2026-12-24T12:38:02Z start ASK-7910 on its branch
+2026-12-24T12:38:03Z review PR #1660 for ASK-7918
+2026-12-24T12:39:52Z start ASK-7912 on its branch
+2026-12-24T12:41:48Z start ASK-7976 on its branch
+2026-12-24T12:43:01Z red-CI redrive: handing ASK-7774 back
+2026-12-24T12:43:30Z ok ASK-7895
+2026-12-24T12:43:35Z ASK-7895: pushed sana/branch to origin (3b8b0eea)
+2026-12-24T12:43:35Z run-result ASK-7895 session=none pr=1656
+2026-12-24T12:43:41Z review PR #1656 for ASK-7895
+2026-12-24T12:44:27Z review landed ASK-7918 PR #1660: REQUEST CHANGES
+2026-12-24T12:44:35Z ASK-7918: REQUEST CHANGES (round 3)
+2026-12-24T12:44:35Z ok ASK-7913
+2026-12-24T12:44:41Z ASK-7913: pushed sana/branch to origin (5cea243e)
+2026-12-24T12:44:41Z run-result ASK-7913 session=none pr=1658
+2026-12-24T12:44:47Z review PR #1658 for ASK-7913
+2026-12-24T12:47:32Z ok ASK-7976
+2026-12-24T12:47:38Z ASK-7976: pushed sana/branch to origin (90e7b89e)
+2026-12-24T12:47:45Z ASK-7976: opened PR #1665
+2026-12-24T12:47:45Z run-result ASK-7976 session=none pr=1665
+2026-12-24T12:47:52Z review PR #1665 for ASK-7976
+2026-12-24T12:49:22Z review landed ASK-7913 PR #1658: APPROVE
+2026-12-24T12:50:26Z ok ASK-7910
+2026-12-24T12:50:57Z review landed ASK-7895 PR #1656: REQUEST CHANGES
+2026-12-24T12:51:03Z ASK-7895: REQUEST CHANGES (round 3)
+2026-12-24T12:51:40Z review landed ASK-7976 PR #1665: REQUEST CHANGES
+2026-12-24T12:51:46Z ASK-7976: REQUEST CHANGES (round 1)
+2026-12-24T12:52:30Z start ASK-7976 on its branch
+2026-12-24T12:53:08Z ok ASK-7912
+2026-12-24T12:53:14Z ASK-7912: pushed sana/branch to origin (6706d111)
+2026-12-24T12:53:19Z ASK-7912: opened PR #1666
+2026-12-24T12:53:19Z run-result ASK-7912 session=none pr=1666
+2026-12-24T12:53:26Z review PR #1666 for ASK-7912
+2026-12-24T12:54:19Z review landed ASK-7774 PR #1564: APPROVE
+2026-12-24T12:59:23Z review landed ASK-7895 PR #1656: REQUEST CHANGES
+2026-12-24T13:02:28Z ok ASK-7976
+2026-12-24T13:02:34Z ASK-7976: pushed sana/branch to origin (4e340a81)
+2026-12-24T13:02:34Z run-result ASK-7976 session=none pr=1665
+2026-12-24T13:02:38Z review PR #1665 for ASK-7976
+2026-12-24T13:02:39Z red-CI redrive: handing ASK-7913 back
+2026-12-24T13:04:59Z start ASK-7898 on its branch
+2026-12-24T13:05:16Z review landed ASK-7918 PR #1660: REQUEST CHANGES
+2026-12-24T13:05:38Z review landed ASK-7976 PR #1665: REQUEST CHANGES
+2026-12-24T13:05:45Z ASK-7976: REQUEST CHANGES (round 2)
+2026-12-24T13:06:25Z start ASK-7976 on its branch
+2026-12-24T13:09:44Z ok ASK-7898
+2026-12-24T13:09:51Z ASK-7898: pushed sana/branch to origin (8504a934)
+2026-12-24T13:09:56Z ASK-7898: opened PR #1668
+2026-12-24T13:09:56Z run-result ASK-7898 session=none pr=1668
+2026-12-24T13:10:03Z review PR #1668 for ASK-7898
+2026-12-24T13:12:44Z review landed ASK-7895 PR #1656: REQUEST CHANGES
+2026-12-24T13:16:15Z review landed ASK-7898 PR #1668: REQUEST CHANGES
+2026-12-24T13:16:25Z ASK-7898: REQUEST CHANGES (round 1)
+2026-12-24T13:17:16Z start ASK-7898 on its branch
+2026-12-24T13:17:38Z ok ASK-7976
+2026-12-24T13:17:44Z ASK-7976: pushed sana/branch to origin (46cb4a95)
+2026-12-24T13:17:44Z run-result ASK-7976 session=none pr=1665
+2026-12-24T13:17:49Z review PR #1665 for ASK-7976
+2026-12-24T13:20:43Z review landed ASK-7918 PR #1660: REQUEST CHANGES
+2026-12-24T13:20:52Z review landed ASK-7976 PR #1665: REQUEST CHANGES
+2026-12-24T13:20:59Z ASK-7976: REQUEST CHANGES (round 3)
+2026-12-24T13:23:13Z review landed ASK-7912 PR #1666: REQUEST CHANGES
+2026-12-24T13:23:19Z ASK-7912: REQUEST CHANGES (round 1)
+2026-12-24T13:23:59Z start ASK-7912 on its branch
+2026-12-24T13:25:43Z review landed ASK-7895 PR #1656: REQUEST CHANGES
+2026-12-24T13:29:15Z review landed ASK-7976 PR #1665: REQUEST CHANGES
+2026-12-24T13:32:15Z review landed ASK-7913 PR #1658: APPROVE
+2026-12-24T13:34:47Z ok ASK-7912
+2026-12-24T13:34:48Z start ASK-7904 on its branch
+2026-12-24T13:34:53Z ASK-7912: pushed sana/branch to origin (b1bc20bc)
+2026-12-24T13:34:53Z run-result ASK-7912 session=none pr=1666
+2026-12-24T13:34:59Z review PR #1666 for ASK-7912
+2026-12-24T13:35:26Z ok ASK-7898
+2026-12-24T13:35:32Z ASK-7898: pushed sana/branch to origin (e7255d95)
+2026-12-24T13:35:32Z run-result ASK-7898 session=none pr=1668
+2026-12-24T13:35:38Z review PR #1668 for ASK-7898
+2026-12-24T13:37:48Z start ASK-7914 on its branch
+2026-12-24T13:40:08Z start ASK-7977 on its branch
+2026-12-24T13:41:31Z ok ASK-7904
+2026-12-24T13:43:28Z start ASK-1873 on its branch
+2026-12-24T13:43:33Z review landed ASK-7912 PR #1666: REQUEST CHANGES
+2026-12-24T13:43:40Z ASK-7912: REQUEST CHANGES (round 2)
+2026-12-24T13:43:52Z review landed ASK-7898 PR #1668: REQUEST CHANGES
+2026-12-24T13:43:58Z ASK-7898: REQUEST CHANGES (round 2)
+2026-12-24T13:44:22Z start ASK-7912 on its branch
+2026-12-24T13:44:41Z start ASK-7898 on its branch
+2026-12-24T13:45:27Z ok ASK-7977
+2026-12-24T13:45:29Z start ASK-278 on its branch
+2026-12-24T13:45:33Z ASK-7977: pushed sana/branch to origin (639dd6be)
+2026-12-24T13:45:39Z ASK-7977: opened PR #1673
+2026-12-24T13:45:39Z run-result ASK-7977 session=none pr=1673
+2026-12-24T13:45:46Z review PR #1673 for ASK-7977
+2026-12-24T13:47:16Z start ASK-1360 on its branch
+2026-12-24T13:48:45Z ok ASK-278
+2026-12-24T13:50:07Z review landed ASK-7977 PR #1673: REQUEST CHANGES
+2026-12-24T13:50:14Z ASK-7977: REQUEST CHANGES (round 1)
+2026-12-24T13:51:02Z start ASK-7977 on its branch
+2026-12-24T13:51:16Z ok ASK-1360
+2026-12-24T13:51:54Z ok ASK-7912
+2026-12-24T13:52:00Z ASK-7912: pushed sana/branch to origin (c1f8d152)
+2026-12-24T13:52:00Z run-result ASK-7912 session=none pr=1666
+2026-12-24T13:52:06Z review PR #1666 for ASK-7912
+2026-12-24T13:53:40Z ok ASK-7898
+2026-12-24T13:53:45Z ASK-7898: pushed sana/branch to origin (9656ebed)
+2026-12-24T13:53:45Z run-result ASK-7898 session=none pr=1668
+2026-12-24T13:53:51Z review PR #1668 for ASK-7898
+2026-12-24T13:54:40Z ok ASK-7977
+2026-12-24T13:54:45Z ASK-7977: pushed sana/branch to origin (90a7b5f9)
+2026-12-24T13:54:45Z run-result ASK-7977 session=none pr=1673
+2026-12-24T13:54:49Z review PR #1673 for ASK-7977
+2026-12-24T13:57:36Z ok ASK-1873
+2026-12-24T13:57:47Z ASK-1873: pushed sana/branch to origin (f075f972)
+2026-12-24T13:57:53Z ASK-1873: opened PR #1674
+2026-12-24T13:57:53Z run-result ASK-1873 session=none pr=1674
+2026-12-24T13:57:56Z review PR #1674 for ASK-1873
+2026-12-24T13:57:59Z review landed ASK-7977 PR #1673: APPROVE
+2026-12-24T13:58:59Z review landed ASK-7912 PR #1666: REQUEST CHANGES
+2026-12-24T13:59:06Z ASK-7912: REQUEST CHANGES (round 3)
+2026-12-24T13:59:15Z review landed ASK-7898 PR #1668: REQUEST CHANGES
+2026-12-24T13:59:21Z ASK-7898: REQUEST CHANGES (round 3)
+2026-12-24T14:02:23Z ok ASK-7914
+2026-12-24T14:02:28Z ASK-7914: pushed sana/branch to origin (933bd171)
+2026-12-24T14:02:34Z ASK-7914: opened PR #1676
+2026-12-24T14:02:34Z run-result ASK-7914 session=none pr=1676
+2026-12-24T14:02:39Z review PR #1676 for ASK-7914
+2026-12-24T14:04:05Z review landed ASK-1873 PR #1674: REQUEST CHANGES
+2026-12-24T14:04:11Z ASK-1873: REQUEST CHANGES (round 1)
+2026-12-24T14:04:53Z start ASK-1873 on its branch
+2026-12-24T14:07:02Z next actor ASK-7774: worker -- PR #1564 is approved at its head 6cc05d58 but DIRTY: a rebase round
+2026-12-24T14:07:55Z start ASK-7976 on its branch
+2026-12-24T14:08:33Z next actor ASK-7774: worker -- PR #1564 is approved at its head 6cc05d58 but DIRTY: a rebase round
+2026-12-24T14:09:30Z ok ASK-1873
+2026-12-24T14:10:09Z review landed ASK-7914 PR #1676: REQUEST CHANGES
+2026-12-24T14:10:15Z ASK-7914: REQUEST CHANGES (round 1)
+2026-12-24T14:10:22Z next actor ASK-7774: worker -- PR #1564 is approved at its head 6cc05d58 but DIRTY: a rebase round
+2026-12-24T14:10:26Z start ASK-7774 on its branch
+2026-12-24T14:10:57Z start ASK-7914 on its branch
+2026-12-24T14:12:28Z ASK-1873: pushed sana/branch to origin (72060978)
+2026-12-24T14:12:29Z run-result ASK-1873 session=none pr=1674
+2026-12-24T14:12:33Z review PR #1674 for ASK-1873
+2026-12-24T14:13:32Z ok ASK-7774
+2026-12-24T14:13:35Z run-result ASK-7774 session=none pr=1564
+2026-12-24T14:13:40Z start ASK-7565 on its branch
+2026-12-24T14:13:42Z review PR #1564 for ASK-7774
+2026-12-24T14:15:21Z start ASK-6137 on its branch
+2026-12-24T14:16:44Z review landed ASK-1873 PR #1674: REQUEST CHANGES
+2026-12-24T14:16:49Z ASK-1873: REQUEST CHANGES (round 2)
+2026-12-24T14:20:00Z red-CI redrive: handing ASK-1873 back
+2026-12-24T14:21:07Z ok ASK-7565
+2026-12-24T14:21:46Z ASK-7565: pushed sana/branch to origin (f6c132b3)
+2026-12-24T14:21:52Z red-CI redrive: handing ASK-1873 back
+2026-12-24T14:21:53Z ASK-7565: opened PR #1681
+2026-12-24T14:21:53Z run-result ASK-7565 session=none pr=1681
+2026-12-24T14:22:00Z review PR #1681 for ASK-7565
+2026-12-24T14:22:53Z ok ASK-7976
+2026-12-24T14:22:59Z ASK-7976: pushed sana/branch to origin (0169b64e)
+2026-12-24T14:22:59Z run-result ASK-7976 session=none pr=1665
+2026-12-24T14:23:04Z review PR #1665 for ASK-7976
+2026-12-24T14:23:10Z ok ASK-7914
+2026-12-24T14:23:16Z ASK-7914: pushed sana/branch to origin (29b4bc3f)
+2026-12-24T14:23:16Z run-result ASK-7914 session=none pr=1676
+2026-12-24T14:23:20Z review PR #1676 for ASK-7914
+2026-12-24T14:23:32Z ok ASK-6137
+2026-12-24T14:28:05Z review landed ASK-7976 PR #1665: REQUEST CHANGES
+2026-12-24T14:28:11Z ASK-7976: REQUEST CHANGES (round 4)
+2026-12-24T14:28:49Z next actor ASK-7976: worker -- PR #1665 has REQUEST CHANGES at its head 0169b64e
+2026-12-24T14:28:51Z start ASK-7976 on its branch
+2026-12-24T14:30:14Z review landed ASK-7914 PR #1676: REQUEST CHANGES
+2026-12-24T14:30:21Z ASK-7914: REQUEST CHANGES (round 2)
+2026-12-24T14:31:06Z start ASK-7914 on its branch
+2026-12-24T14:32:23Z review landed ASK-7758 PR #1653: APPROVE
+2026-12-24T14:32:57Z ok ASK-7976
+2026-12-24T14:35:45Z next actor ASK-7774: worker -- PR #1564 is approved at its head 6cc05d58 but DIRTY: a rebase round
+2026-12-24T14:35:51Z red-CI redrive: handing ASK-7898 back
+2026-12-24T14:36:08Z run-result ASK-7976 session=none pr=1665
+2026-12-24T14:36:12Z review PR #1665 for ASK-7976
+2026-12-24T14:36:33Z start ASK-7898 on its branch
+2026-12-24T14:37:10Z next actor ASK-7774: worker -- PR #1564 is approved at its head 6cc05d58 but DIRTY: a rebase round
+2026-12-24T14:37:15Z red-CI redrive: handing ASK-7895 back
+2026-12-24T14:37:59Z start ASK-7895 on its branch
+2026-12-24T14:38:42Z next actor ASK-7774: worker -- PR #1564 is approved at its head 6cc05d58 but DIRTY: a rebase round
+2026-12-24T14:39:40Z start ASK-7912 on its branch
+2026-12-24T14:39:46Z review landed ASK-7913 PR #1658: APPROVE
+2026-12-24T14:40:21Z next actor ASK-7774: worker -- PR #1564 is approved at its head 6cc05d58 but DIRTY: a rebase round
+2026-12-24T14:41:44Z ok ASK-7914
+2026-12-24T14:41:49Z ASK-7914: pushed sana/branch to origin (e9642c2e)
+2026-12-24T14:41:49Z run-result ASK-7914 session=none pr=1676
+2026-12-24T14:41:54Z review PR #1676 for ASK-7914
+2026-12-24T14:42:01Z next actor ASK-7774: worker -- PR #1564 is approved at its head 6cc05d58 but DIRTY: a rebase round
+2026-12-24T14:45:42Z ok ASK-7912
+2026-12-24T14:45:51Z ASK-7912: pushed sana/branch to origin (3dc03bee)
+2026-12-24T14:45:51Z run-result ASK-7912 session=none pr=1666
+2026-12-24T14:46:00Z review PR #1666 for ASK-7912
+2026-12-24T14:46:51Z ok ASK-7898
+2026-12-24T14:46:57Z ASK-7898: pushed sana/branch to origin (5ebff758)
+2026-12-24T14:46:57Z run-result ASK-7898 session=none pr=1668
+2026-12-24T14:47:04Z review PR #1668 for ASK-7898
+2026-12-24T14:47:08Z start ASK-7978 on its branch
+2026-12-24T14:47:59Z ok ASK-7895
+2026-12-24T14:48:06Z ASK-7895: pushed sana/branch to origin (dbc9ffeb)
+2026-12-24T14:48:06Z run-result ASK-7895 session=none pr=1656
+2026-12-24T14:48:13Z review PR #1656 for ASK-7895
+2026-12-24T14:50:08Z review landed ASK-7914 PR #1676: REQUEST CHANGES
+2026-12-24T14:50:19Z ASK-7914: REQUEST CHANGES (round 3)
+2026-12-24T14:51:26Z review landed ASK-7898 PR #1668: REQUEST CHANGES
+2026-12-24T14:51:36Z ASK-7898: REQUEST CHANGES (round 4)
+2026-12-24T14:51:43Z start ASK-6143 on its branch
+2026-12-24T14:52:19Z next actor ASK-7898: worker -- PR #1668 has REQUEST CHANGES at its head 5ebff758
+2026-12-24T14:52:24Z start ASK-7898 on its branch
+2026-12-24T14:53:47Z review landed ASK-7912 PR #1666: REQUEST CHANGES
+2026-12-24T14:53:51Z ok ASK-7978
+2026-12-24T14:53:53Z ASK-7912: REQUEST CHANGES (round 4)
+2026-12-24T14:54:17Z start ASK-7124 on its branch
+2026-12-24T14:54:33Z next actor ASK-7912: worker -- PR #1666 has REQUEST CHANGES at its head 3dc03bee
+2026-12-24T14:54:35Z start ASK-7912 on its branch
+2026-12-24T14:55:05Z review landed ASK-7895 PR #1656: REQUEST CHANGES
+2026-12-24T14:55:18Z ASK-7895: REQUEST CHANGES (round 4)
+2026-12-24T14:56:19Z next actor ASK-7895: worker -- PR #1656 has REQUEST CHANGES at its head dbc9ffeb
+2026-12-24T14:56:23Z start ASK-7895 on its branch
+2026-12-24T14:57:52Z ok ASK-7124
+2026-12-24T14:58:35Z ASK-7124: pushed sana/branch to origin (f8c59efe)
+2026-12-24T14:58:39Z red-CI redrive: handing ASK-7634 back
+2026-12-24T14:58:41Z ASK-7124: opened PR #1683
+2026-12-24T14:58:41Z run-result ASK-7124 session=none pr=1683
+2026-12-24T14:58:47Z review PR #1683 for ASK-7124
+2026-12-24T14:59:12Z ok ASK-7898
+2026-12-24T14:59:19Z ASK-7898: pushed sana/branch to origin (d3380d79)
+2026-12-24T14:59:19Z run-result ASK-7898 session=none pr=1668
+2026-12-24T14:59:27Z review PR #1668 for ASK-7898
+2026-12-24T14:59:30Z ok ASK-7912
+2026-12-24T14:59:37Z ASK-7912: pushed sana/branch to origin (5f582c22)
+2026-12-24T14:59:37Z run-result ASK-7912 session=none pr=1666
+2026-12-24T14:59:43Z review PR #1666 for ASK-7912
+2026-12-24T15:01:47Z ok ASK-6143
+2026-12-24T15:02:19Z ok ASK-7895
+2026-12-24T15:02:25Z ASK-7895: pushed sana/branch to origin (d543bdea)
+2026-12-24T15:02:25Z run-result ASK-7895 session=none pr=1656
+2026-12-24T15:02:30Z review PR #1656 for ASK-7895
+2026-12-24T15:03:52Z review landed ASK-7124 PR #1683: REQUEST CHANGES
+2026-12-24T15:03:58Z ASK-7124: REQUEST CHANGES (round 4)
+2026-12-24T15:04:36Z start ASK-7124 on its branch
+2026-12-24T15:11:29Z ok ASK-7124
+2026-12-24T15:12:01Z run-result ASK-7124 session=none pr=1683
+2026-12-24T15:12:05Z review PR #1683 for ASK-7124
+2026-12-24T15:16:13Z review landed ASK-7124 PR #1683: REQUEST CHANGES
+2026-12-24T15:16:19Z ASK-7124: REQUEST CHANGES (round 5)
+2026-12-24T15:23:54Z review landed ASK-7895 PR #1656: APPROVE
+2026-12-24T15:26:25Z review landed ASK-7898 PR #1668: APPROVE
+2026-12-24T15:29:01Z review landed ASK-7912 PR #1666: APPROVE
+2026-12-24T15:30:30Z red-CI redrive: handing ASK-7914 back
+2026-12-24T15:31:15Z start ASK-7914 on its branch
+2026-12-24T15:31:58Z next actor ASK-7774: worker -- PR #1564 is approved at its head 6cc05d58 but DIRTY: a rebase round
+2026-12-24T15:32:04Z red-CI redrive: handing ASK-7444 back
+2026-12-24T15:38:35Z ok ASK-7914
+2026-12-24T15:38:41Z ASK-7914: pushed sana/branch to origin (e584cfeb)
+2026-12-24T15:38:41Z run-result ASK-7914 session=none pr=1676
+2026-12-24T15:38:46Z review PR #1676 for ASK-7914
+2026-12-24T15:43:56Z review landed ASK-7914 PR #1676: APPROVE
+2026-12-24T15:53:07Z start ASK-7124 on its branch
+2026-12-24T15:53:53Z next actor ASK-7774: worker -- PR #1564 is approved at its head 6cc05d58 but DIRTY: a rebase round
+2026-12-24T15:54:43Z next actor ASK-7898: worker -- PR #1668 has REQUEST CHANGES at its head d3380d79
+2026-12-24T15:54:46Z ok ASK-7124
+2026-12-24T15:54:47Z start ASK-7898 on its branch
+2026-12-24T15:55:18Z run-result ASK-7124 session=none pr=1683
+2026-12-24T15:55:21Z review PR #1683 for ASK-7124
+2026-12-24T15:55:37Z next actor ASK-7774: worker -- PR #1564 is approved at its head 6cc05d58 but DIRTY: a rebase round
+2026-12-24T15:56:26Z next actor ASK-7912: worker -- PR #1666 has REQUEST CHANGES at its head 5f582c22
+2026-12-24T15:56:31Z start ASK-7912 on its branch
+2026-12-24T15:57:19Z next actor ASK-7774: worker -- PR #1564 is approved at its head 6cc05d58 but DIRTY: a rebase round
+2026-12-24T15:58:18Z start ASK-7918 on its branch
+2026-12-24T15:59:00Z review landed ASK-7124 PR #1683: REQUEST CHANGES
+2026-12-24T15:59:09Z next actor ASK-7774: worker -- PR #1564 is approved at its head 6cc05d58 but DIRTY: a rebase round
+2026-12-24T15:59:09Z ASK-7124: REQUEST CHANGES (round 6)
+2026-12-24T15:59:46Z ok ASK-7912
+2026-12-24T15:59:46Z next actor ASK-7124: worker -- PR #1683 has REQUEST CHANGES at its head f8c59efe
+2026-12-24T15:59:50Z start ASK-7124 on its branch
+2026-12-24T15:59:53Z ASK-7912: pushed sana/branch to origin (839a75c0)
+2026-12-24T15:59:53Z run-result ASK-7912 session=none pr=1666
