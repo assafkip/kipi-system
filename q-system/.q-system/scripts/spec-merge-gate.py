@@ -261,10 +261,29 @@ def check(n: str, cwd: str) -> tuple[int, str]:
     return (2, why) if why else (0, "")
 
 
+def in_ci(n: str, rc: int, line: str, armed: bool) -> tuple[int, str]:
+    """The required `verify` job's answer: red only when auto-merge is on and the gate refuses.
+
+    WHY (ASK-4947). Auto-merge asks nobody. PR #1595 was armed after its close and then reopened,
+    and two approvals would have merged it with an open order. Unarmed stays green, because the
+    review comes before the close, and pr-owner.py and others read a red check as a failed test.
+    What it cannot read is green too: a fault here would stop every merge."""
+    if rc == 0:
+        return 0, f"spec-merge-gate: PR #{n} holds no open work order"
+    if rc != 2:
+        return 0, f"not checked, and this check passes: {line}"
+    if not armed:
+        return 0, f"auto-merge is off, so this check passes for now: {line}"
+    return 1, (f"NOT A TEST FAILURE. Auto-merge is on for PR #{n} and its work order is open, so GitHub would "
+               f"merge it that way. Next step: close the order on this branch and push.\n{line}")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("pr")
     ap.add_argument("--dir", default=".")
+    ap.add_argument("--ci-armed", choices=("true", "false"),
+                    help="in the verify job: is auto-merge on for this PR, as the event says")
     a = ap.parse_args(argv)
     # lessons-daily.sh holds the PR as the URL gh pr create printed.
     m = re.fullmatch(r"https://github\.com/[^/]+/[^/]+/pull/(\d+)/?", a.pr)
@@ -274,6 +293,8 @@ def main(argv=None) -> int:
         print(f"spec-merge-gate: '{a.pr}' is not a PR number, so no merge")
         return 3
     rc, line = check(a.pr, a.dir)
+    if a.ci_armed:
+        rc, line = in_ci(a.pr, rc, line, a.ci_armed == "true")
     if line:
         print(line)
     return rc

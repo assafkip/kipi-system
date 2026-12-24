@@ -906,3 +906,14 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Date:** 2026-12-23
 - **Enforcement:** CODE
 - **Held by:** `needs_tools` and `review_door` in `q-system/.q-system/scripts/model_route.py`, `review_door` in `q-system/.q-system/scripts/fleet-run.sh`, and `review_chain` in `q-system/.q-system/scripts/pr-review-agent.sh`; tested by `ReviewFork` in `q-system/.q-system/tests/test_model_routing.py`, `q-system/.q-system/tests/test_ticket_route.py` and `q-system/.q-system/scripts/test/test-review-chain.sh`.
+
+### RULE-2026-12-23-KIMITOOLS: Kimi with tools reviews code before Opus, once its test passes
+- **Origin:** [USER-DIRECTED] (founder, typed, 2026-12-23, about 7:30 PM Pacific, verbatim): "great. we should have kimi work as it should and replace opus when its supposed to". And by voice at about 6:45 PM: "The review list should not have Kimi ahead of Opus if the ticket necessitates tools. But can't we just give Kimi the tools that it needs?"
+- **Decision:** a review of code goes to Codex on the primary login, Codex on the second login, Kimi with a shell, and Opus last. Kimi is on that list only while its test receipt passes the bar in `model-routing.json`. With no receipt, or one under the bar, the list is the one of RULE-2026-12-23-TOOLSFORK. Nothing is switched on by hand.
+- **The shell:** `bedrock_review.py` runs each command in a closed macOS sandbox. It can write in the review's own copy and in its temp folder. It has no network, no home folder and no other process. If the box does not hold, there is no review from Kimi, the log says so, and Opus takes it.
+- **Kimi's own work:** a change Kimi built is not reviewed by Kimi.
+- **What the test showed:** 14 true majors, 0 false ones, 7 of 8 reviews that refused for a true reason, 8 of 8 usable, 12.44 dollars, 8.4 minutes on average. It missed PR 1458. Of the 10 majors Opus had found in the same 8 PRs, Kimi found 4. The receipt is `q-system/.q-system/kimi-tools-test.json`.
+- **The bar, fixed before the test ran:** on 8 past heads, at least 7 true majors, at least 6 reviews that refuse for a true reason, at most 2 false majors, at least 7 usable reviews. A major is true when its own reproducer, run again on a clean copy, prints the fault.
+- **Date:** 2026-12-23
+- **Enforcement:** CODE
+- **Held by:** `receipt_short_of_bar`, `built_by` and `review_door` in `q-system/.q-system/scripts/model_route.py` and `Box` in `q-system/.q-system/scripts/bedrock_review.py`; tested by `q-system/.q-system/tests/test_kimi_box.py`.

@@ -1616,6 +1616,60 @@ def test_claude_is_found_off_a_launchd_path(monkeypatch, tmp_path):
     assert mod.claude_binary() is None
 
 
+def _cap_rca_ci_block(monkeypatch, tmp_path, exit_code, check_list):
+    """Build the real cap packet with only gh's CI result controlled."""
+    mod = _escalate_module()
+    gh = _stub(tmp_path, "gh", f"""#!/usr/bin/env python3
+import sys
+if sys.argv[1:3] == ["pr", "checks"]:
+    sys.stdout.write({check_list!r})
+    raise SystemExit({exit_code})
+sys.stdout.write('{{"title": "fixture PR"}}')
+""")
+    monkeypatch.setenv(
+        "PATH", os.path.dirname(gh) + os.pathsep + os.environ.get("PATH", ""))
+    attempts = tmp_path / "attempts.json"
+    attempts.write_text("{}")
+    monkeypatch.setenv("CAP_ATTEMPTS", str(attempts))
+    monkeypatch.setattr(mod, "_spec_for", lambda _issue: ("fixture spec", None))
+
+    sources = mod.collect_rca_sources("ASK-7970", "1590", "-")
+    packet = mod.build_rca_packet(
+        "ASK-7970", "ci", "1590", "-", "fixture cap", sources)
+    marker = "=== CI CHECKS ON PR #1590 ===\n"
+    assert marker in packet
+    return packet.split(marker, 1)[1].split("\n=== ", 1)[0]
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "status_line"),
+    [
+        (8, "CI STATUS: checks pending (gh pr checks exit 8)"),
+        (1, "CI STATUS: a check failed (gh pr checks exit 1)"),
+    ],
+    ids=["pending", "failed"],
+)
+def test_cap_rca_preserves_gh_checks_output(
+        monkeypatch, tmp_path, exit_code, status_line):
+    """ASK-7970: pending and failed are CI states, not unreadable CI."""
+    check_list = (
+        "pass\tbuild\thttps://example.test/build\n"
+        "pending\ttests\thttps://example.test/tests")
+    block = _cap_rca_ci_block(monkeypatch, tmp_path, exit_code, check_list)
+
+    assert block.splitlines()[0] == status_line
+    assert check_list in block
+    assert "UNREADABLE" not in block
+
+
+def test_cap_rca_empty_gh_checks_output_stays_unreadable(monkeypatch, tmp_path):
+    """The preservation must not manufacture evidence from a bare exit 1."""
+    block = _cap_rca_ci_block(monkeypatch, tmp_path, 1, "")
+
+    assert block.startswith("(UNREADABLE: gh exit 1")
+    assert "CI STATUS:" not in block
+
+
 def test_rule_names_the_model_the_door_calls():
     """RULE-2026-11-30-FABLEMODEL: .claude/rules/fable-escalation.md names the model
     fable-escalate.py actually calls. Scar (2026-11-30, PR #958): the constant moved to

@@ -712,19 +712,22 @@ def _run_step(fm: dict) -> str | None:
     return (_decode_bypass_check(raw).strip() or None) if isinstance(raw, str) else None
 
 
-def _run_step_problem(fm: dict) -> str | None:
+def _run_step_problem(fm: dict, held: str | None = None) -> str | None:
     """ASK-4947: ASK-7444 and ASK-7470 declared a step that reads ~/.config, and only the commit of
-    the proof, after the merge, refused it. So it is refused while the order can still change."""
+    the proof, after the merge, refused it. So a new step is refused while the order can still change.
+
+    `held` is the step the order already runs under, and that one stays. The first version refused
+    it too, and `load` then failed on ASK-7822 and ASK-7844, both in progress (PR 1595 round 5)."""
     step = _run_step(fm)
-    if step and ABS_PATH_RE.search(step):
+    if step and step != held and ABS_PATH_RE.search(step):
         return (f"run_step holds an absolute or home path ({step!r}). Its proof goes into a public "
                 "ledger that refuses one. Read the thing through a script of this repo, then "
                 "`issue_runner.py amend`")
     return None
 
 
-def _spec_fields_problem(paths: Paths, fm: dict) -> str | None:
-    return _run_step_problem(fm) or _new_files_problem(paths, fm)
+def _spec_fields_problem(paths: Paths, fm: dict, held: str | None = None) -> str | None:
+    return _run_step_problem(fm, held) or _new_files_problem(paths, fm)
 
 
 def _new_files_problem(paths: Paths, fm: dict) -> str | None:
@@ -788,7 +791,8 @@ def cmd_load(paths: Paths, args: argparse.Namespace) -> int:
     except ValueError as exc:
         sys.stderr.write(f"cannot load {args.issue_id}: {exc}\n")
         return 2
-    files_err = _spec_fields_problem(paths, fm)
+    started = (fm.get("status") or "").strip() == "in-progress"
+    files_err = _spec_fields_problem(paths, fm, _run_step(fm) if started else None)
     if files_err is not None:
         sys.stderr.write(f"cannot load {args.issue_id}: {files_err}.\n")
         return 2
@@ -2174,7 +2178,7 @@ def cmd_amend(paths: Paths, args: argparse.Namespace) -> int:
     except ValueError as exc:
         sys.stderr.write(f"cannot amend: {exc}\n")
         return 2
-    files_err = _spec_fields_problem(paths, fm)
+    files_err = _spec_fields_problem(paths, fm, state.get("run_step_snapshot"))
     if files_err is not None:
         sys.stderr.write(f"cannot amend {issue_id}: {files_err}.\n")
         return 2
@@ -2332,8 +2336,6 @@ def _ran_problem(paths: Paths, state: dict, fm: dict) -> str | None:
                 "`issue_runner.py amend` so the change is on the record")
     if not declared:
         return None
-    if _run_step_problem(fm):
-        return _run_step_problem(fm)
     if not state["receipts"].get(RAN_FIELD):
         # The step runs in the deployed checkout, so it needs the merge, and spec-merge-gate.py
         # refuses the merge of an open spec. Refusing here too closed the circle: six PRs merged
@@ -2343,6 +2345,8 @@ def _ran_problem(paths: Paths, state: dict, fm: dict) -> str | None:
             return (f"the run step failed at {state['run_failed_at']}, so it is not pending. Fix it, "
                     f"then {again}")
         return None
+    if _run_step_problem(fm):   # this close would write the command into the public ledger
+        return _run_step_problem(fm)
     ev = state.get("ran_evidence") or {}
     log = Path(ev.get("output_path") or os.devnull)
     if (state.get("ran_seal") != _ran_seal(state["issue_id"], ev) or not log.is_file()
@@ -2409,7 +2413,7 @@ def cmd_reopen(paths: Paths, args: argparse.Namespace) -> int:
         sys.stderr.write(f"cannot reopen {issue_id}: no new commit since it was sealed at "
                          f"{sealed[:12]} ({why}). Commit the repair first.\n")
         return 2
-    problem = _require_marker(text) or _spec_fields_problem(paths, fm)
+    problem = _require_marker(text) or _spec_fields_problem(paths, fm, _run_step(fm))
     try:
         count = _validate_deliverables_count(fm)
     except ValueError as exc:

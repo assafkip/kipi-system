@@ -250,6 +250,77 @@ def test_refusal_majority_is_independent_and_needs_most_lines():
     assert mut["consumer_failure"](split) is not None, "the any-check mutant survived"
 
 
+def test_recovered_refusal_is_not_an_edits_left_in_line(tmp_path):
+    # ASK-7777 rework: the worker logs "uncommitted edits await closeout" when
+    # the commit is refused. A refusal that the rework pass repaired is a healthy
+    # run; counting it filed a CRITICAL consumer alert on one refusal in 4h.
+    sc = _load("stall_check_recovered_refusal", CHECK)
+    log = tmp_path / "worker.log"
+    now = sc._ts("2026-12-11T16:30:00Z")
+    log.write_text(
+        "2026-12-11T16:00:00Z run-result ASK-7000 session=none pr=123\n"
+        "🥊 verify: verify.sh failed on the STAGED snapshot\n"
+        "2026-12-11T16:00:01Z WARN: ASK-811: the commit of the runner's edits was "
+        "refused (commit refused by verify; see /tmp/linear-worker.log); "
+        "uncommitted edits await closeout in /tmp/ASK-811\n"
+        "2026-12-11T16:00:02Z ASK-811: the worker committed the runner's edits: "
+        "Ergo build edits, committed by the worker after one rework pass\n")
+    out = sc.read_worker_outcomes(log, now)
+    assert out["refusals"] == 0 and out["checks"] == {}, out
+    assert sc.consumer_failure(out) is None
+
+    log.write_text(
+        "🥊 verify: verify.sh failed on the STAGED snapshot\n"
+        "2026-12-11T16:00:01Z WARN: ASK-811: could not stash uncommitted edits "
+        "after commit refused by verify; edits left in /tmp/ASK-811\n")
+    out = sc.read_worker_outcomes(log, now)
+    assert out["refusals"] == 1 and out["checks"] == {"verify": 1}, out
+    assert sc.consumer_failure(out)["reason"] == "verify"
+
+
+def _refused_for_good(sc, ident, why, minute=5):
+    """The worker's own line, built from the mark it sources; tee writes it twice."""
+    line = (f"2026-12-11T16:{minute:02d}:00Z {ident}: {sc.REFUSED_FINAL_MARK}: {why}; uncommitted "
+            f"edits kept on refs/kipi/refused/{ident}/20261211T160500Z, tree is clean\n")
+    return line + line
+
+
+def test_final_refusals_are_counted_per_check_and_ticket(tmp_path):
+    # ASK-7872: 34 builds were refused for good in 2 days and this reader saw 0,
+    # because the worker wrote one phrase and the reader looked for another.
+    sc = _load("stall_check_final_refusal", CHECK)
+    now = sc._ts("2026-12-11T16:30:00Z")
+    log = tmp_path / "linear-worker.log"
+    twice = "commit refused by verify, then after one rework pass commit refused by pytest"
+
+    log.write_text(_refused_for_good(sc, "ASK-1", twice) + _refused_for_good(sc, "ASK-1", twice, 6)
+                   + _refused_for_good(sc, "ASK-2", "commit refused by pytest,verify"))
+    out = sc.read_worker_outcomes(log, now)
+    assert out["refused"] == {"pytest": 2, "verify": 1}, out
+    assert sc.consumer_failure(out) is None, "two tickets are below the floor"
+
+    with log.open("a") as fh:
+        fh.write(_refused_for_good(sc, "ASK-3", "commit refused by pytest"))
+    failure = sc.consumer_failure(sc.read_worker_outcomes(log, now))
+    assert failure["reason"] == "pytest" and failure["reason_count"] == 3, failure
+    assert "3 tickets had their commit refused for good by pytest" in sc.consumer_message(failure)
+
+    log.write_text(_refused_for_good(
+        sc, "ASK-4", "commit refused by a pre-commit hook (no lefthook summary)"))
+    assert sc.read_worker_outcomes(log, now)["refused"] == {"a pre-commit hook": 1}
+
+    later = sc._ts("2026-12-11T23:30:00Z")
+    assert "refused" not in sc.read_worker_outcomes(log, later), "outside the window"
+
+
+def test_the_refusal_mark_is_the_one_the_worker_writes():
+    sc = _load("stall_check_mark", CHECK)
+    worker = (CHECK.parent / "linear-worker.sh").read_text()
+    assert '. "$SCRIPT_DIR/no-pr-reason-lib.sh"' in worker
+    assert worker.count("$issue: $REFUSED_FINAL_MARK: $reason; ") == 2
+    assert sc.REFUSED_FINAL_MARK not in worker, "a second hand-typed copy of the mark"
+
+
 def test_pr_none_only_failure_is_not_attributed_to_a_minority_check():
     # Review r2 minor: a named check without a majority is not the reason.
     sc = _load("stall_check_consumer_reason", CHECK)

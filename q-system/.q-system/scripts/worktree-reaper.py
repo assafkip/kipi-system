@@ -495,8 +495,21 @@ def _lock_holder(lock: str) -> tuple[bool, str]:
     except (ProcessLookupError, OverflowError):
         return False, text
     except PermissionError:
-        return True, text
-    return True, text
+        pass
+    return not _started_after(pid, lock), text
+
+
+def _started_after(pid: int, lock: str) -> bool:
+    """linear-claim.py's answer, or False: without it the lock stands."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "linear_claim_for_reaper", os.path.join(HERE, "linear-claim.py"))
+        claim = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = claim
+        spec.loader.exec_module(claim)
+        return claim.started_after(pid, lock)
+    except Exception:
+        return False
 
 
 def _review_lock_held(wt: str) -> bool:
@@ -1374,7 +1387,7 @@ def _files_to_save(wt: str, primary: str | None, head: str | None, seen: dict,
             heads[os.fsdecode(path)] = (mode, bytes.fromhex(oid.decode("ascii")))
     dj = _janitor()
     mine = {(st.st_dev, st.st_ino) for st in seen.values()}
-    save = {}
+    save, packages = {}, None
     for rel in sorted(seen):
         st = seen[rel]
         if head is not None and rel == ".git":
@@ -1401,7 +1414,12 @@ def _files_to_save(wt: str, primary: str | None, head: str | None, seen: dict,
             except (OSError, Keep):
                 pass
         if not stat.S_ISLNK(st.st_mode) and dj.is_secret(rel):
-            raise Keep(f"{rel} {SECRET}")
+            # certifi's cacert.pem is public and in every venv; it kept finished review
+            # trees for good (ASK-7562). The janitor's own check says whose file it is.
+            if packages is None:
+                packages = _ask("package_records", wt, seen)
+            if dj.from_package(wt, rel, st, packages) is None:
+                raise Keep(f"{rel} {SECRET}")
         save[rel] = cid
     return save
 
