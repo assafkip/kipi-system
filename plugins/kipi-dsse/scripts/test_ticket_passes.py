@@ -306,8 +306,9 @@ def test_a_red_check_stands_so_nobody_repeats_until_it_is_green(tmp_path):
     git(t.repo, "commit", "-qm", "records")
     again = t.verify()
     assert again.returncode == 2 and "refused before running anything" in again.stderr
+    assert "starts a new count" in again.stderr
     assert t.hub.started == 1 and t.runs_here == 1
-    # Other code is asked again.
+    # The way out of a random red: other code, or a mended test, is asked again.
     (t.repo / "scripts/tool.py").write_text(base.TOOL + "\n# mended\n")
     git(t.repo, "commit", "-qam", "mended")
     assert t.verify().returncode == 0

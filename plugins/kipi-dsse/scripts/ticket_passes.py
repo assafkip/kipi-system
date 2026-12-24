@@ -18,7 +18,8 @@ The first version (PR #1569, taken out by #1578) let the receipt supply those ru
 THE RULES, each with a test in test_ticket_passes.py:
   red wins         a check that failed on this code refuses every pass of it, in any order, from
                    any run, however old. `code` is the tree without .prd-os/, so a receipt or a
-                   spec edit does not wash a red away. A changed file does.
+                   spec edit does not wash a red away. A commit that changes any other file starts
+                   a new count, and that is the one exit from a random red.
   same code        the title carries the tree, the code, the checks and the number of passes. The
                    pass holds its checkout to them before anything runs. On the pull request the
                    ticket's own files must still be the ones that ran.
@@ -27,7 +28,8 @@ THE RULES, each with a test in test_ticket_passes.py:
                    were there when it started. A later edit does not void it.
   no answer        no gh, no reply, no machine, no end in time: the caller repeats on the Mac and
                    says so. That lets a ticket go on. It is not a pass on the pull request.
-LIMITS. The ticket's own test code can print a false count; that is as true of a local run, and it
+LIMITS. A commit that changes nothing of worth also starts a new count; the pull request shows it.
+The ticket's own test code can print a false count; that is as true of a local run, and it
 is in the diff the reviewer reads. Somebody with write access can delete a run on GitHub.
 
 stdlib only. Usage on GitHub: ticket_passes.py inputs|run (reads TREE, CODE, DIGEST, CHECKS, COUNT, PASSES).
@@ -54,6 +56,10 @@ POLL_S = 10.0
 _MAC_ONLY = re.compile(r"^\s*@pytest\.mark\.mac_only\b|^pytestmark\b.*\bmac_only\b|^#\s*mac_only\b", re.M)
 _TITLE = re.compile(r"ticket passes ([0-9a-f]{40}) ([0-9a-f]{40}) ([0-9a-f]{40}) x(\d+)")
 _RUN = "{id,display_title,path,event,head_branch,head_sha,status,conclusion,run_attempt,created_at,html_url}"
+
+
+WAY_OUT = ("Read that run. A random red is a fault in the test: mend it. A commit that changes the code or a test "
+           "starts a new count; asking again, or a commit of records only, does not")
 
 
 class NoAnswer(Exception):
@@ -266,7 +272,7 @@ class Ready:
         found = runs_of(self.repo, self.code)
         red = red_run(self.repo, found)
         if red:
-            raise Red(f"a check already failed on this code ({red}). Fix the test or the code")
+            raise Red(f"a check already failed on this code ({red}). {WAY_OUT}")
         return found
 
 
@@ -373,7 +379,7 @@ def recheck(root, said, need: dict, repo: str, floor: int, head: str, drift, slo
                 time.sleep(POLL_S)
             red = red_run(repo, runs)
             if red:
-                return [f"a check failed on this code ({red}). Fix the test or the code"]
+                return [f"a check failed on this code ({red}). {WAY_OUT}"]
         if said.get("where") != "github" and not slow:
             return []
         if said.get("where") != "github":

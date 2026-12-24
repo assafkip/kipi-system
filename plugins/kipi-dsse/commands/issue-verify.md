@@ -43,7 +43,9 @@ Verify the active DSSE issue. Execute in order:
      (ASK-7719): commit and push first, then verify. verify starts the passes, or
      takes green ones that ran on the same tree with the same checks, and reads
      the result from GitHub. A check that failed there on this code refuses every
-     verify, `--here` too, until the code changes. A missing or cancelled pass is
+     verify, `--here` too. The way out of a random red is to mend the test: a
+     commit that changes the code or a test starts a new count, asking again or
+     a commit of records only does not. A missing or cancelled pass is
      refused; verify again for a new run. No answer from GitHub, or no pass that
      got as far as the checks, repeats here. So does `--here "<reason>"`. A test
      only the Mac can run carries `@pytest.mark.mac_only` (a shell test: a line
