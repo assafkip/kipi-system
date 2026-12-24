@@ -622,7 +622,11 @@ printf '#!/usr/bin/env bash\nsleep 30\n' > "$DROOT/converge.sh"; chmod +x "$DROO
 cat > "$FAKE_REPO/kipi" <<SH
 #!/usr/bin/env bash
 case "\$1" in
-  work) printf '1 ready issue\n[dry] would work $FRESH_ISS\n' ;;
+  work)
+    # Not the urgent slot's one scan a day, which every first pass of a day makes.
+    [ "\${KIPI_PICK_PRIORITY:-0}" = "1" ] || printf '%s\n' "\$*" >> "$DROOT/work.calls"
+    case " \$* " in *" --may-start "*) [ -z "\${MAY_SAY:-}" ] || printf '%s\n' "\$MAY_SAY"; exit "\${MAY_RC:-0}" ;; esac
+    printf '1 ready issue\n[dry] would work $FRESH_ISS\n' ;;
   converge)
     printf '%s\n' "\$3" >> "$DROOT/dispatched"
     exec bash "$DROOT/converge.sh" --issue "\$3" --max-rounds 3
@@ -692,6 +696,18 @@ check "14d a gh failure leaves the fresh pick standing" "$(dispatched)" "$FRESH_
 contains "14e the log says gh could not read PR state" "$(dlog)" "gh could not read PR state"
 check "14f a gh failure claims nothing" \
   "$([ -f "$D_LEDGER" ] && echo yes || echo no)" "no"
+pkill -f "$DROOT/converge.sh" 2>/dev/null
+
+# 14r. this tick already refused the red issue (ASK-7444): the fresh pick starts, and the red one
+# stays owed, attempt unspent. 2026-12-24T09:12Z: the same refused redrive ended four passes.
+d_reset
+printf '%s' "$RED_WORLD" > "$D_PRS"
+KIPI_DISPATCH_LANE_SKIP_ISSUES="$RED_ISS" run_dispatch
+check "14r a redrive refused earlier in the tick does not cost the fresh pick its slot" \
+  "$(dispatched)" "$FRESH_ISS"
+contains "14s the log says the redrive stays owed" "$(dlog)" "$RED_ISS PR #91 is left out of this pass"
+check "14t no attempt is spent on it" \
+  "$(grep -q ci_redrive "$D_LEDGER" 2>/dev/null && echo spent || echo unspent)" "unspent"
 pkill -f "$DROOT/converge.sh" 2>/dev/null
 
 # 14g. THE FINDING-2 CASE, driven for real. A converge for the red issue is
@@ -783,6 +799,28 @@ run_dispatch
 check "14i with nothing red the fresh pick is dispatched as before" \
   "$(dispatched)" "$FRESH_ISS"
 lacks "14j and no redrive line is logged" "$(dlog)" "handing"
+pkill -f "$DROOT/converge.sh" 2>/dev/null
+
+# 17. THE REPAIR IS ASKED FOR FIRST (ASK-7444). On 2026-12-24 every repair start read the whole
+# board for a fresh ticket, 60 s and more, and threw it away: the last of five waited 19 minutes.
+work_asked() { sed 's/ --repo [^ ]*//' "$DROOT/work.calls" 2>/dev/null | tr '\n' '|'; }
+d_reset; printf '%s' "$RED_WORLD" > "$D_PRS"; : > "$DROOT/work.calls"
+run_dispatch
+check "17a a repair starts, and the board is not read for a fresh ticket" \
+  "$(dispatched) $(work_asked)" "$RED_ISS work --may-start|"
+pkill -f "$DROOT/converge.sh" 2>/dev/null
+# The full pick also carried the stops. A repair past one of them would spend its one attempt
+# on a run that ends at its first step.
+for stop in "3|PAUSED: usage breaker" "9|INFRA: git fetch failed in x" "0|INFRA: linear unreachable (HTTP 401)"; do
+  d_reset; printf '%s' "$RED_WORLD" > "$D_PRS"
+  MAY_RC="${stop%%|*}" MAY_SAY="${stop#*|}" run_dispatch
+  check "17b no repair starts and no attempt is claimed at: ${stop#*|}" \
+    "$(dispatched)|$(cat "$D_LEDGER" 2>/dev/null)" "|"
+  pkill -f "$DROOT/converge.sh" 2>/dev/null
+done
+printf '[]' > "$D_PRS"; d_reset; : > "$DROOT/work.calls"
+run_dispatch
+check "17c with no repair the fresh pick is asked as before" "$(dispatched) $(work_asked)" "$FRESH_ISS work|"
 pkill -f "$DROOT/converge.sh" 2>/dev/null
 
 fi

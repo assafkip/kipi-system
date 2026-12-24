@@ -970,13 +970,25 @@ empty_repo_count_is_whole() {  # empty_repo_count_is_whole <target path> <exclud
 # A REFUSED REPO IS SKIPPED, NOT A WALL. It drops out of the list and the rotation
 # carries on past it; a repo that is permanently unsafe must not stall the repos
 # behind it forever.
+# THE REPAIR TURN (ASK-7444). pr-review-agent.sh leaves one file per repo when a refusal starts
+# the dispatcher. The next pass gives that repo its turn, once, ahead of the rotation, also in
+# a tick that is already running: on 2026-12-24 a round first asked 3 repos with nothing to do.
+REPAIR_TURNS="$HOME/.config/kipi/repair-turns"
+repair_turn_file() {  # repair_turn_file <repo-path>: prints the repo's waiting turn, else fails
+  local slug f
+  [ -n "$(ls "$REPAIR_TURNS" 2>/dev/null)" ] || return 1
+  slug="$(. "$REPO/q-system/.q-system/scripts/repo-slug-lib.sh" 2>/dev/null && slug_for_repo "$1" 2>/dev/null)"
+  f="$REPAIR_TURNS/${slug//\//__}"
+  [ -n "$slug" ] && [ -f "$f" ] && printf '%s' "$f"
+}
+
 pick_list() {
   local name path remote out empty=""
   while IFS=$'\t' read -r name path remote; do
     [ -n "$name" ] || continue
     # Before the preflight on purpose: the preflight is part of what a known-empty
     # repo costs (EMPTY-REPO MEMORY above).
-    if empty_repo_recent "$name"; then
+    if empty_repo_recent "$name" && ! repair_turn_file "$path" >/dev/null; then
       empty="${empty:+$empty }$name"
       continue
     fi
@@ -1796,6 +1808,23 @@ if [ -z "$TARGET_NAME" ] && [ -n "$SHARED_PATH" ]; then
   TARGET_NAME="$SHARED_NAME"; TARGET_PATH="$SHARED_PATH"; SHARED_LANE=1
 fi
 
+# --- REPAIR TURN:BEGIN ---
+# After the rotation and the lane chose, so neither changes. The urgent slot goes first and the
+# turn waits one pass. A busy repo gets it as a parallel lane, through the shared-files gate.
+if [ "$SLOT_TAKEN" = "0" ]; then
+  while IFS=$'\t' read -r PNAME PPATH; do
+    [ -n "$PNAME" ] && TURN_FILE="$(repair_turn_file "$PPATH")" || continue
+    rm -f "$TURN_FILE" 2>/dev/null || continue
+    TARGET_NAME="$PNAME"; TARGET_PATH="$PPATH"; SHARED_LANE=0
+    if grep -qxF -- "$PPATH" <<<"$LIVE_REPOS"; then SHARED_LANE=1; fi
+    say "repair turn: a refusal waits in $PNAME, so it goes first"
+    break
+  done <<TURNEOF
+$PICKS
+TURNEOF
+fi
+# --- REPAIR TURN:END ---
+
 if [ -z "$TARGET_NAME" ]; then
   say "no dispatchable repo this cycle"
   exit 0
@@ -1871,7 +1900,141 @@ PICK_EXCLUDE="$(capacity_pick_exclude "$BRANCH_EXCLUDE")"
 [ "${CAPACITY_LANE:-0}" != "1" ] || say "capacity lane in $TARGET_NAME: the pick leaves out ${PICK_EXCLUDE:-nothing}"
 READY_IDS_FILE="${KIPI_DISPATCH_PASS_FILE:+$KIPI_DISPATCH_PASS_FILE.ready}"
 [ -z "$READY_IDS_FILE" ] || : > "$READY_IDS_FILE" 2>/dev/null || READY_IDS_FILE=""
-WORK_OUT="$(KIPI_READY_IDS_FILE="$READY_IDS_FILE" KIPI_PICK_EXCLUDE="$PICK_EXCLUDE" bash ./kipi work $WORK_ARGS 2>&1)"
+# --- REPAIR FIRST (ASK-7444) -------------------------------------------------
+# A PR that waits for a repair is asked for before the board is read. Until 2026-12-24 the pass
+# read the whole board for a fresh ticket (60 s and more), and then threw that ticket away
+# because a repair went first: five repairs in one morning, the last 19 minutes after its
+# refusal. A pass that starts a repair does not run the fresh pick's side jobs (the ready-cap
+# labels, the release of a closed ticket's PR); the next pass without a repair does.
+NEXT=""
+# --- RED-CI REDRIVE (ASK-295) -----------------------------------------------
+# A PR this loop opened going red is a dead end: ready() only returns
+# backlog/unstarted issues, and an issue with a live PR is In Progress, so the
+# fresh pick above can never return it. GitHub's notifier is then the only thing
+# that noticed, and its only addressee is the repo owner -- who does not work on
+# the code. Three such emails reached him on 2026-08-02.
+#
+# BEFORE the empty-NEXT exit, not after. Nothing ready is the ORDINARY state of
+# a healthy queue, so handling the red PR only when something else was also
+# waiting would leave it unhandled on exactly the quiet cycles.
+#
+# AHEAD of a fresh pick, because finishing an issue that already has a PR beats
+# starting a new one, and because the red PR is what is generating founder mail
+# right now.
+#
+# HERE AND NOT IN A NEW LAUNCHD JOB: every cap this needs already exists in this
+# file and has been proven (the lane count, the daily budget, the liveness
+# assert, page_once, one dispatch per heartbeat). A second job would be a second
+# copy of all four, drifting -- and per-repo jobs die silently: the income
+# scanners went dark for 6 days that way. ci-redrive.py holds its own cap of one
+# attempt per PR per failure signature in the SAME attempts ledger the worker
+# uses, so a handler cannot re-run a flake forever.
+#
+# rc 2 (gh could not answer) is NOT treated as "no red PRs": the fresh pick
+# stands and the reason is logged. rc 1 is the ordinary "nothing red".
+#
+# THE OFFER IS NOT THE CLAIM (PR #73 review, finding 2). `redrive` writes
+# nothing: it prints `<issue>\t<signature>\t<head_sha>` and leaves the ledger
+# alone. This block is still ~70 lines above the launch, and one of the guards
+# in between (a converge run already live for that issue) exits 0 without
+# launching anything. Claiming here spent the PR's one machine attempt on a
+# dispatch that never happened, and the next heartbeat then paged the founder
+# with a message asserting a re-dispatch and a second CI failure, neither of
+# which had occurred. The claim now happens at MARK-DISPATCHED below, past every
+# guard that can still abort.
+#
+# AND AN OFFER MUST NOT COST THE FRESH PICK ITS SLOT (PR #73 review r2, finding
+# 2). NEXT is overwritten below, and the duplicate-dispatch guard ~40 lines down
+# exits 0 without launching anything when a converge for that issue is already
+# live. So a red PR whose converge was still running discarded the ready issue
+# that WAS dispatchable -- every heartbeat, for the whole run.
+#
+# Fixed where the decision is made, not here: ci-redrive.py's converge_live()
+# reads the same `ps -Ao args=` command line the guard below matches and does not
+# OFFER a candidate that is already in flight, so NEXT keeps the fresh pick. A
+# second liveness rule spelled out in this file is the drift this repo keeps
+# paying for, and only the Python side can also suppress the founder page (that
+# page is finding 1). Its stderr lands in this log, so the skip is visible here.
+REDRIVE="$REPO/q-system/.q-system/scripts/ci-redrive.py"
+REDRIVE_NEXT=""; REDRIVE_SIG=""; REDRIVE_SHA=""; REDRIVE_BRANCH=""; REDRIVE_PR=""
+# Both redrives leave out what this tick refused or started (ASK-7444, offerable()). Without the
+# one-day branch holds of PICK_EXCLUDE: a redrive leaves such a hold with its PR's next head.
+REDRIVE_EXCLUDE="$(capacity_pick_exclude "")"
+if [ -f "$REDRIVE" ]; then
+  REDRIVE_LINE="$(KIPI_PICK_EXCLUDE="$REDRIVE_EXCLUDE" KIPI_NOTIFY="$NOTIFY" python3 "$REDRIVE" \
+                    --repo-dir "$TARGET_PATH" redrive 2>>"$LOG")"
+  REDRIVE_RC=$?
+  if [ "$REDRIVE_RC" = "0" ] && [ -n "$REDRIVE_LINE" ]; then
+    REDRIVE_NEXT="$(printf '%s' "$REDRIVE_LINE" | cut -f1)"
+    REDRIVE_SIG="$(printf '%s' "$REDRIVE_LINE" | cut -f2)"
+    REDRIVE_SHA="$(printf '%s' "$REDRIVE_LINE" | cut -f3)"
+    # The branch the selected PR is ACTUALLY on, as the selector read it, and the
+    # PR number so the refusal can name it. Kept for the same reason REVIEW_BRANCH
+    # is kept below: branch_guard must not ask gh a question it has just been
+    # answered -- see its FROM THE SELECTOR note. Empty when ci-redrive could not
+    # confirm the head lives in this repo, which branch_guard reads as "no earlier
+    # observation" and handles on its fail-open arm.
+    REDRIVE_BRANCH="$(printf '%s' "$REDRIVE_LINE" | cut -f4)"
+    REDRIVE_PR="$(printf '%s' "$REDRIVE_LINE" | cut -f5)"
+    say "red-CI redrive: handing $REDRIVE_NEXT back to its agent ahead of a fresh pick"
+    NEXT="$REDRIVE_NEXT"
+  elif [ "$REDRIVE_RC" = "2" ]; then
+    say "red-CI redrive: gh could not read PR state in $TARGET_NAME -- fresh pick stands, nothing claimed"
+  fi
+fi
+
+# --- REVIEWER REDRIVE (ASK-352) ----------------------------------------------
+# The OTHER half of a failing status check. ci-redrive.py above deliberately
+# EXCLUDES the reviewer's own verdict slots from what it calls red CI, and that
+# exclusion stays -- including them re-dispatched PRs whose build was passing
+# (PR #73, live). But its docstring justified the exclusion by asserting the
+# reviewer's Linear comment already caused a re-dispatch, and no such selector
+# existed. Six PRs sat parked ~29 hours. This is that selector: one consumer per
+# event, neither reading the other's slot.
+#
+# AFTER ci-redrive AND ONLY IF IT PASSED. Red CI outranks a reviewer refusal --
+# a build that does not compile makes any review of it moot, and re-reviewing a
+# broken tree spends a codex call to be told the build is broken.
+#
+# TWO ACTIONS, NOT ONE, and this is the whole reason the selector exists. A
+# `failure` on the reviewer slot means either "someone objected" (rework: the
+# review is the spec) or "nobody read the code" (re-review: there is no spec).
+# The verdict does not separate them -- PR #80 recorded REQUEST CHANGES from the
+# prompt's own echoed grading rule. review-redrive.py reads the `usable` key
+# pr-review-agent.sh now persists, and answers with the action.
+#
+# rc 2 (gh could not answer) leaves the fresh pick standing, same as above.
+REVIEW_REDRIVE="$REPO/q-system/.q-system/scripts/review-redrive.py"
+REVIEW_ACTION=""; REVIEW_NEXT=""; REVIEW_PR=""; REVIEW_SHA=""; REVIEW_BRANCH=""
+if [ -z "$REDRIVE_NEXT" ] && [ -f "$REVIEW_REDRIVE" ]; then
+  REVIEW_LINE="$(KIPI_PICK_EXCLUDE="$REDRIVE_EXCLUDE" python3 "$REVIEW_REDRIVE" --repo-dir "$TARGET_PATH" select 2>>"$LOG")"
+  REVIEW_RC=$?
+  if [ "$REVIEW_RC" = "0" ] && [ -n "$REVIEW_LINE" ]; then
+    REVIEW_ACTION="$(printf '%s' "$REVIEW_LINE" | cut -f1)"
+    REVIEW_NEXT="$(printf '%s' "$REVIEW_LINE" | cut -f2)"
+    REVIEW_PR="$(printf '%s' "$REVIEW_LINE" | cut -f3)"
+    REVIEW_SHA="$(printf '%s' "$REVIEW_LINE" | cut -f4)"
+    # The branch the selected PR is ACTUALLY on, as the selector read it. Kept so
+    # branch_guard below need not ask gh the same question a second time -- see
+    # its FROM THE SELECTOR note.
+    REVIEW_BRANCH="$(printf '%s' "$REVIEW_LINE" | cut -f5)"
+    say "reviewer redrive: $REVIEW_NEXT PR #$REVIEW_PR needs $REVIEW_ACTION, ahead of a fresh pick"
+    NEXT="$REVIEW_NEXT"
+  elif [ "$REVIEW_RC" = "2" ]; then
+    say "reviewer redrive: gh could not read PR state in $TARGET_NAME -- fresh pick stands, nothing claimed"
+  fi
+fi
+
+# --- END REPAIR FIRST ---
+
+if [ -n "$NEXT" ]; then
+  # A repair needs no board, only a machine that may start: the usage brake, git and Linear, in
+  # the worker's own words and exit codes, so every guard below reads both answers alike.
+  # Without it a repair would spend its one attempt on a run that stops at its first step.
+  WORK_OUT="$(bash ./kipi work $WORK_ARGS --may-start 2>&1)"
+else
+  WORK_OUT="$(KIPI_READY_IDS_FILE="$READY_IDS_FILE" KIPI_PICK_EXCLUDE="$PICK_EXCLUDE" bash ./kipi work $WORK_ARGS 2>&1)"
+fi
 WORK_RC=$?
 
 # THE READY CAP'S LABELS (ASK-3950, PR #1018 codex P1). The dry pick above names a
@@ -1956,7 +2119,7 @@ fi
 page_clear linear-down
 # --- LINEAR-OUTAGE-GUARD:END ---
 
-NEXT="$(printf '%s' "$WORK_OUT" | grep -oE '\[dry\] would work ASK-[0-9]+' | grep -oE 'ASK-[0-9]+' | head -1)"
+[ -n "$NEXT" ] || NEXT="$(printf '%s' "$WORK_OUT" | grep -oE '\[dry\] would work ASK-[0-9]+' | grep -oE 'ASK-[0-9]+' | head -1)"
 
 # --- WIP-RELEASE-APPLY:BEGIN (ASK-3866, RULE-2026-11-07-A) -------------------
 # The pick above is a DRY run, and this loop never runs the worker with --apply
@@ -1978,121 +2141,6 @@ if printf '%s' "$WORK_OUT" | grep -qE '\[dry\] would release PR #[0-9]+'; then
   say "PR release pass (rc=$REL_RC): $(printf '%s\n' "$REL_OUT" | grep -E 'release PR #|WARN' | tail -3 | tr '\n' ' ')"
 fi
 # --- WIP-RELEASE-APPLY:END ---------------------------------------------------
-
-# --- RED-CI REDRIVE (ASK-295) -----------------------------------------------
-# A PR this loop opened going red is a dead end: ready() only returns
-# backlog/unstarted issues, and an issue with a live PR is In Progress, so the
-# fresh pick above can never return it. GitHub's notifier is then the only thing
-# that noticed, and its only addressee is the repo owner -- who does not work on
-# the code. Three such emails reached him on 2026-08-02.
-#
-# BEFORE the empty-NEXT exit, not after. Nothing ready is the ORDINARY state of
-# a healthy queue, so handling the red PR only when something else was also
-# waiting would leave it unhandled on exactly the quiet cycles.
-#
-# AHEAD of a fresh pick, because finishing an issue that already has a PR beats
-# starting a new one, and because the red PR is what is generating founder mail
-# right now.
-#
-# HERE AND NOT IN A NEW LAUNCHD JOB: every cap this needs already exists in this
-# file and has been proven (the lane count, the daily budget, the liveness
-# assert, page_once, one dispatch per heartbeat). A second job would be a second
-# copy of all four, drifting -- and per-repo jobs die silently: the income
-# scanners went dark for 6 days that way. ci-redrive.py holds its own cap of one
-# attempt per PR per failure signature in the SAME attempts ledger the worker
-# uses, so a handler cannot re-run a flake forever.
-#
-# rc 2 (gh could not answer) is NOT treated as "no red PRs": the fresh pick
-# stands and the reason is logged. rc 1 is the ordinary "nothing red".
-#
-# THE OFFER IS NOT THE CLAIM (PR #73 review, finding 2). `redrive` writes
-# nothing: it prints `<issue>\t<signature>\t<head_sha>` and leaves the ledger
-# alone. This block is still ~70 lines above the launch, and one of the guards
-# in between (a converge run already live for that issue) exits 0 without
-# launching anything. Claiming here spent the PR's one machine attempt on a
-# dispatch that never happened, and the next heartbeat then paged the founder
-# with a message asserting a re-dispatch and a second CI failure, neither of
-# which had occurred. The claim now happens at MARK-DISPATCHED below, past every
-# guard that can still abort.
-#
-# AND AN OFFER MUST NOT COST THE FRESH PICK ITS SLOT (PR #73 review r2, finding
-# 2). NEXT is overwritten below, and the duplicate-dispatch guard ~40 lines down
-# exits 0 without launching anything when a converge for that issue is already
-# live. So a red PR whose converge was still running discarded the ready issue
-# that WAS dispatchable -- every heartbeat, for the whole run.
-#
-# Fixed where the decision is made, not here: ci-redrive.py's converge_live()
-# reads the same `ps -Ao args=` command line the guard below matches and does not
-# OFFER a candidate that is already in flight, so NEXT keeps the fresh pick. A
-# second liveness rule spelled out in this file is the drift this repo keeps
-# paying for, and only the Python side can also suppress the founder page (that
-# page is finding 1). Its stderr lands in this log, so the skip is visible here.
-REDRIVE="$REPO/q-system/.q-system/scripts/ci-redrive.py"
-REDRIVE_NEXT=""; REDRIVE_SIG=""; REDRIVE_SHA=""; REDRIVE_BRANCH=""; REDRIVE_PR=""
-if [ -f "$REDRIVE" ]; then
-  REDRIVE_LINE="$(KIPI_NOTIFY="$NOTIFY" python3 "$REDRIVE" \
-                    --repo-dir "$TARGET_PATH" redrive 2>>"$LOG")"
-  REDRIVE_RC=$?
-  if [ "$REDRIVE_RC" = "0" ] && [ -n "$REDRIVE_LINE" ]; then
-    REDRIVE_NEXT="$(printf '%s' "$REDRIVE_LINE" | cut -f1)"
-    REDRIVE_SIG="$(printf '%s' "$REDRIVE_LINE" | cut -f2)"
-    REDRIVE_SHA="$(printf '%s' "$REDRIVE_LINE" | cut -f3)"
-    # The branch the selected PR is ACTUALLY on, as the selector read it, and the
-    # PR number so the refusal can name it. Kept for the same reason REVIEW_BRANCH
-    # is kept below: branch_guard must not ask gh a question it has just been
-    # answered -- see its FROM THE SELECTOR note. Empty when ci-redrive could not
-    # confirm the head lives in this repo, which branch_guard reads as "no earlier
-    # observation" and handles on its fail-open arm.
-    REDRIVE_BRANCH="$(printf '%s' "$REDRIVE_LINE" | cut -f4)"
-    REDRIVE_PR="$(printf '%s' "$REDRIVE_LINE" | cut -f5)"
-    say "red-CI redrive: handing $REDRIVE_NEXT back to its agent ahead of the fresh pick${NEXT:+ ($NEXT waits)}"
-    NEXT="$REDRIVE_NEXT"
-  elif [ "$REDRIVE_RC" = "2" ]; then
-    say "red-CI redrive: gh could not read PR state in $TARGET_NAME -- fresh pick stands, nothing claimed"
-  fi
-fi
-
-# --- REVIEWER REDRIVE (ASK-352) ----------------------------------------------
-# The OTHER half of a failing status check. ci-redrive.py above deliberately
-# EXCLUDES the reviewer's own verdict slots from what it calls red CI, and that
-# exclusion stays -- including them re-dispatched PRs whose build was passing
-# (PR #73, live). But its docstring justified the exclusion by asserting the
-# reviewer's Linear comment already caused a re-dispatch, and no such selector
-# existed. Six PRs sat parked ~29 hours. This is that selector: one consumer per
-# event, neither reading the other's slot.
-#
-# AFTER ci-redrive AND ONLY IF IT PASSED. Red CI outranks a reviewer refusal --
-# a build that does not compile makes any review of it moot, and re-reviewing a
-# broken tree spends a codex call to be told the build is broken.
-#
-# TWO ACTIONS, NOT ONE, and this is the whole reason the selector exists. A
-# `failure` on the reviewer slot means either "someone objected" (rework: the
-# review is the spec) or "nobody read the code" (re-review: there is no spec).
-# The verdict does not separate them -- PR #80 recorded REQUEST CHANGES from the
-# prompt's own echoed grading rule. review-redrive.py reads the `usable` key
-# pr-review-agent.sh now persists, and answers with the action.
-#
-# rc 2 (gh could not answer) leaves the fresh pick standing, same as above.
-REVIEW_REDRIVE="$REPO/q-system/.q-system/scripts/review-redrive.py"
-REVIEW_ACTION=""; REVIEW_NEXT=""; REVIEW_PR=""; REVIEW_SHA=""; REVIEW_BRANCH=""
-if [ -z "$REDRIVE_NEXT" ] && [ -f "$REVIEW_REDRIVE" ]; then
-  REVIEW_LINE="$(python3 "$REVIEW_REDRIVE" --repo-dir "$TARGET_PATH" select 2>>"$LOG")"
-  REVIEW_RC=$?
-  if [ "$REVIEW_RC" = "0" ] && [ -n "$REVIEW_LINE" ]; then
-    REVIEW_ACTION="$(printf '%s' "$REVIEW_LINE" | cut -f1)"
-    REVIEW_NEXT="$(printf '%s' "$REVIEW_LINE" | cut -f2)"
-    REVIEW_PR="$(printf '%s' "$REVIEW_LINE" | cut -f3)"
-    REVIEW_SHA="$(printf '%s' "$REVIEW_LINE" | cut -f4)"
-    # The branch the selected PR is ACTUALLY on, as the selector read it. Kept so
-    # branch_guard below need not ask gh the same question a second time -- see
-    # its FROM THE SELECTOR note.
-    REVIEW_BRANCH="$(printf '%s' "$REVIEW_LINE" | cut -f5)"
-    say "reviewer redrive: $REVIEW_NEXT PR #$REVIEW_PR needs $REVIEW_ACTION${NEXT:+ ($NEXT waits)}"
-    NEXT="$REVIEW_NEXT"
-  elif [ "$REVIEW_RC" = "2" ]; then
-    say "reviewer redrive: gh could not read PR state in $TARGET_NAME -- fresh pick stands, nothing claimed"
-  fi
-fi
 
 if [ -z "$NEXT" ]; then
   # "nothing ready (90 ready issue)" on 2026-12-23: the worker had said GitHub did not answer.
@@ -2283,6 +2331,7 @@ parallel_lane_gate() {
     # refusal names every conflicting ticket at once, and the next pass picks past all of them.
     local ready others
     ready="$(cat "${READY_IDS_FILE:-/dev/null}" 2>/dev/null)"
+    [ -z "${REDRIVE_NEXT:-}${REVIEW_NEXT:-}" ] || PASS_ASK_ON=1  # a repair: the board was not read, ask on
     if [ -n "$ready" ] && others="$(python3 "$PARALLEL_PY" conflicts --candidates "$ready" --live "$live" ${PARALLEL_ISSUES_JSON:+--issues-json "$PARALLEL_ISSUES_JSON"} </dev/null 2>>"$LOG")"; then
       PASS_REFUSED="$NEXT${others:+,$others}"; PASS_ASK_ON=1
       say "parallel lane in $TARGET_NAME: $(printf '%s' "$others" | tr ',' '\n' | grep -c .) of $(printf '%s' "$ready" | wc -w | tr -d ' ') ready ticket(s) conflict with $live; the next pass asks one that does not"

@@ -236,6 +236,7 @@ picklist() {  # picklist <dispatch file> <now>; prints the rotation names pick_l
     say() { printf "%s\n" "$*" >> "$W/dispatch.log"; }
     rotation() { printf "home\t/repos/home\t\nalpha\t/repos/alpha\t\nbeta\t/repos/beta\t\n"; }
     pacer_pause_file() { return 1; }; refusal_note() { :; }
+    repair_turn_file() { [ "$1" = "${TURN_AT:-}" ]; }
     . "$2"; . "$3"
     pick_list | cut -f1 | paste -sd" " -
   ' _ "$WORK" "$WORK/empty.sh" "$WORK/picklist.sh"
@@ -674,6 +675,57 @@ out="$(DEAD="ASK-2 ASK-3" scenario 8.9)"
 [ "$out" = "ASK-2 ASK-3" ] && ok "21 two in a row end the tick: that is the machine" || bad "21 two dead runs in a row" "[$out]"
 out="$(DEAD="ASK-2 ASK-4" scenario 8.9)"
 [ "$out" = "ASK-2 ASK-3 ASK-4 ASK-5" ] && ok "22 two dead runs with a live one between them do not" || bad "22 two dead runs apart" "[$out]"
+
+# 23. THE REPAIR TURN (ASK-7444): the refusal's mark gives its repo the next pass, once, ahead of
+# what the rotation chose. The reviewer's own line writes the mark. Real slug reader, real git remotes.
+for r in ks alpha; do git init -q "$WORK/turn/$r"; git -C "$WORK/turn/$r" remote add origin "https://github.com/o/$r.git"; done
+mark() { sed -n '/repair-turns" \\$/,/|| true$/p' "$ROOT/q-system/.q-system/scripts/pr-review-agent.sh" > "$WORK/mark.sh"
+  HOME="$WORK/turn" REVIEW_SLUG="$1" bash "$WORK/mark.sh"; }
+turn() {  # turn <dispatch file> <slot taken> <live paths>: the target of two passes, and the marks left
+  sed -n '/^REPAIR_TURNS=/,/^}/p' "$1" > "$WORK/turnfile.sh"
+  cut_block "$1" '^# --- REPAIR TURN:BEGIN' '^# --- REPAIR TURN:END' "$WORK/turnblock.sh"
+  HOME="$WORK/turn" REPO="$ROOT" LIVE_REPOS="$3" SLOT_TAKEN="$2" W="$WORK" bash -c '
+    set -uo pipefail; unset KIPI_SLUG_REGISTRY KIPI_DISPATCH_TARGETS; say() { :; }; . "$W/turnfile.sh"
+    PICKS="$(printf "%s\t%s\n" alpha "$W/turn/alpha" ks "$W/turn/ks")"
+    for p in 1 2; do TARGET_NAME=alpha; TARGET_PATH="$W/turn/alpha"; SHARED_LANE=0; . "$W/turnblock.sh"
+      printf "%s:%s " "$TARGET_NAME" "$SHARED_LANE"; done; ls "$HOME/.config/kipi/repair-turns" | tr "\n" " "'
+}
+mark o/ks; out="$(turn "$DISPATCH" 0 "")"
+[ "$out" = "ks:0 alpha:0 " ] && ok "23a the refused repo goes first, once" || bad "23a the refused repo goes first, once" "[$out]"
+mark o/ks; out="$(turn "$DISPATCH" 0 "$WORK/turn/ks")"
+[ "$out" = "ks:1 alpha:0 " ] && ok "23b a busy repo gets it through the shared-files gate" || bad "23b busy repo" "[$out]"
+mark o/ks; out="$(turn "$DISPATCH" 1 "")"
+[ "$out" = "alpha:0 alpha:0 o__ks " ] && ok "23c the urgent slot goes first and the mark waits" || bad "23c urgent slot" "[$out]"
+rm -f "$WORK/turn/.config/kipi/repair-turns/"*; mark o/other; out="$(turn "$DISPATCH" 0 "")"
+[ "$out" = "alpha:0 alpha:0 o__other " ] && ok "23d another repo's mark moves nothing" || bad "23d another repo's mark" "[$out]"
+turn_breaks() {  # each break must change 23a or 23b
+  local n e want live
+  while IFS='~' read -r n live want e; do
+    sed "$e" "$DISPATCH" > "$WORK/turn-broken.sh"; rm -f "$WORK/turn/.config/kipi/repair-turns/"*; mark o/ks
+    out="$(turn "$WORK/turn-broken.sh" 0 "${live:+$WORK/turn/ks}")"
+    if cmp -s "$DISPATCH" "$WORK/turn-broken.sh"; then bad "23-neg $n" "the break did not apply"
+    elif [ "$out" = "$want" ]; then bad "23-neg $n" "still [$out]"; else ok "23-neg $n goes red"; fi
+  done <<'EOF'
+mark kept~~ks:0 alpha:0 ~s/rm -f "\$TURN_FILE" 2>.dev.null/true/
+gate skipped~busy~ks:1 alpha:0 ~s/then SHARED_LANE=1; fi$/then :; fi/
+turn ignored~~ks:0 alpha:0 ~s/^if \[ "\$SLOT_TAKEN" = "0" \]; then$/if false; then/
+EOF
+}
+turn_breaks
+
+# A repo remembered as empty is asked again when a refusal waits there.
+: > "$WORK/empty.tsv"; note "$DISPATCH" alpha 0 1000
+out="$(picklist "$DISPATCH" 1600)|$(TURN_AT=/repos/alpha picklist "$DISPATCH" 1600)"
+[ "$out" = "home beta|home alpha beta" ] && ok "23e the empty-repo memory does not hide a waiting repair" \
+  || bad "23e empty-repo memory" "[$out]"
+
+# 24. A repair that the shared-files gate refuses keeps its repo in the tick, with no list of ready
+# tickets beside it (the board was not read).
+out="$(sed -n '/^parallel_lane_gate() {/,/^}/p' "$DISPATCH" > "$WORK/gate24.sh"; printf 'import sys; sys.exit(1)\n' > "$WORK/no.py"
+  W="$WORK" bash -c 'set -uo pipefail; say() { :; }; live_issues_in() { :; }; LOG=/dev/null; PARALLEL_PY="$W/no.py"
+    SHARED_LANE=1; CAPACITY_LANE=1; TARGET_PATH=/r; TARGET_NAME=ks; READY_IDS_FILE=""; . "$W/gate24.sh"
+    for r in "" ASK-9; do NEXT=ASK-9; REVIEW_NEXT="$r"; PASS_ASK_ON=0; parallel_lane_gate; printf "%s:%s " "$PASS_REFUSED" "$PASS_ASK_ON"; done')"
+[ "$out" = "ASK-9:0 ASK-9:1 " ] && ok "24 a refused repair keeps its repo" || bad "24 a refused repair keeps its repo" "[$out]"
 
 echo "== $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

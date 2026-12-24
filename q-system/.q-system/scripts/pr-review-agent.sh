@@ -742,6 +742,9 @@ kick_dispatcher() {
 s = u.spec_from_file_location("ls", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
 print(m.lane_marker(sys.argv[2]))' "$SCRIPT_DIR/linear-sync.py" "$ISSUE" 2>/dev/null)"
   if [ -n "$lane" ]; then echo "  no dispatcher start for PR #$PR: $lane"; return 0; fi
+  # The turn that start is for (kipi-dispatch.sh, REPAIR TURN): the repo goes first, once.
+  [ -z "${REVIEW_SLUG:-}" ] || { mkdir -p "$HOME/.config/kipi/repair-turns" \
+    && : > "$HOME/.config/kipi/repair-turns/${REVIEW_SLUG//\//__}"; } 2>/dev/null || true
   home="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)"
   if [ -n "${KIPI_DISPATCH_KICK:-}" ]; then
     $KIPI_DISPATCH_KICK >/dev/null 2>&1 || true
