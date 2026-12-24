@@ -675,6 +675,7 @@ RCA_PACKET_CHAR_CAP = 40000  # a cap packet is a diff, not a chat tail
 RCA_COLLECT_TIMEOUT = 25
 RCA_WORKER_STDERR_CHARS = 4000
 RCA_ATTEMPTS_CAP = 3  # cap-ladder.py MAX_ATTEMPTS: below it there is no attempts cap
+RCA_WORKER_RUN_STALE_SECS = 1800  # linear-worker.sh wall clock: no run outlives it
 
 
 def _worker_log_path():
@@ -701,6 +702,16 @@ def _worker_run_event(line):
             if fields:
                 return action, fields[0]
     return None
+
+
+def _worker_log_time(line):
+    """The UTC timestamp on a worker log line, or None when it is not one."""
+    if not _is_worker_log_line(line):
+        return None
+    try:
+        return datetime.datetime.strptime(line[:20], "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
 
 
 def _worker_output_text(state):
