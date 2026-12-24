@@ -1547,8 +1547,8 @@ LABEL_CREATE = """mutation($input: IssueLabelCreateInput!){
 ICEBOX_LABEL = "icebox"
 PARKED_LABEL = "parked"
 # NO READY CAP (founder ruling 2026-12-21, ASK-7444, RULE-2026-12-21-NOCAPS). The
-# cap hid work; it never limited work in progress (the WIP ceiling and the lanes do
-# that). On 2026-12-21 the worker log read "63 were already iceboxed and waiting".
+# cap hid work; it never limited work in progress (memory, disk and the lanes
+# do that). On 2026-12-21 the worker log read "63 were already iceboxed and waiting".
 # icebox_plan now caps nothing and returns every iceboxed ticket to the view, so
 # icebox_apply unlabels them, bounded per tick, and nothing reaches the park close.
 # READY_CAP stays only because linear-worker.sh (owned by other lanes) still reads

@@ -1048,10 +1048,10 @@ def held_alert(pr: dict, d: dict, what: str, write: str, state: dict, now: int) 
     """
     key = f"{pr['slug']}#{pr['number']}"
     tag = f"{d['action']}/{write or '?'}"
+    if alert_filed(pr, state, tag):
+        return f"its alert {alert_filed(pr, state, tag)} is filed for this write ({write}) at this head already"
     rec = (state.get("held") or {}).get(key) or {}
     filed = dict(rec.get("filed") or {}) if rec.get("head") == pr["head"] else {}
-    if tag in filed:
-        return f"its alert {filed[tag] or '?'} is filed for this write ({write}) at this head already"
     notify = os.environ.get("KIPI_NOTIFY") or str(SCRIPTS / "slack-notify.sh")
     rc, out, err = run(["bash", notify, held_text(pr, d, what, write)])
     ident = filed_ticket(out) if rc == 0 else ""
@@ -1183,10 +1183,14 @@ def evidence(pr: dict, floor: str, no_ci_at: dict | None = None) -> dict:
     return pr
 
 
-def alert_filed(pr: dict, state: dict) -> str:
-    """The ticket that holds this PR's alert at this head, or ''."""
+def alert_filed(pr: dict, state: dict, tag: str) -> str:
+    """The ticket filed for `tag` (action/write) on this PR at this head, or ''. The one reader of "filed".
+
+    THE TAG IS AN ARGUMENT, NOT A DEFAULT (PR #1535 round 3). This took the first ticket
+    in the record, so a crashed review's alert answered for "no owner": no alert was filed,
+    the run exited 4, and the watchdog said nothing."""
     rec = (state.get("held") or {}).get(f"{pr['slug']}#{pr['number']}") or {}
-    return (next(iter((rec.get("filed") or {}).values()), "") or "") if rec.get("head") == pr["head"] else ""
+    return ((rec.get("filed") or {}).get(tag) or "") if rec.get("head") == pr["head"] else ""
 
 
 def by_pt(at: int) -> str:
@@ -1763,8 +1767,7 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         return True, f"alert filed on {ident} (once per PR)", ""
     if d["action"] == "sync-red":
         what = held_alert(pr, d, d["reason"], "sync-red", state, now)
-        filed = ((state.get("held") or {}).get(key) or {})
-        ok = filed.get("head") == head and "sync-red/sync-red" in (filed.get("filed") or {})
+        ok = bool(alert_filed(pr, state, "sync-red/sync-red"))
         return ok, what, "" if ok else "alert"
     if d["action"] == "restack":
         # Recorded BEFORE the run, as a review is: a restack that crashes is not asked
@@ -1898,9 +1901,6 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         detail = f": {tail}" if tail else ""
         return False, f"review exited {rc} (log {log}){detail}", "review"
     if d["action"] == "no-owner":
-        # ONE ALERT PER HEAD: a write of ours that already alerted at this head named it.
-        if alert_filed(pr, state):
-            return False, f"its alert {alert_filed(pr, state)} is filed at this head already", "no-owner"
         return False, held_alert(pr, d, d["reason"], "no-owner", state, now), "no-owner"
     if d["action"] == "rework" and (d.get("capped") or d.get("again")):
         # Back to the queue, no PR comment and no close clock: a capped PR is never closed
@@ -2158,7 +2158,7 @@ def _run(argv=None) -> int:
             recount(counts, d["action"], ok, write)
             if not ok:
                 n_failed += 1
-                n_unowned += d["action"] == "no-owner" and bool(alert_filed(pr, state))
+                n_unowned += d["action"] == "no-owner" and bool(alert_filed(pr, state, "no-owner/no-owner"))
                 if d["action"] not in ("outside", "sync-red", "no-owner"):  # an alert failing is its own retry, at act()
                     what += "; " + held_alert(pr, d, what, write, state, now)
             print(f"{d['action'].upper()} {tag}: {said} -> {what}")

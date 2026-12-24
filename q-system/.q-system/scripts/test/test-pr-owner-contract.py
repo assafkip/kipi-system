@@ -1538,7 +1538,35 @@ holds("P12", "a crashed review: exit 2 and one alert; not asked again at hour 1 
              "never closed",
       (rc0, len(sink_calls(G7a, 1)), [[a[3] for a in reviews(run)] for _rc, run in tries],
        [a for _rc, run in tries for a in gh_writes(run, GK, 1)], sum(len(sink_calls(run, 1)) for _rc, run in tries)),
-      (2, 1, [[], [], ["1"]], [], 0))
+      (2, 1, [[], [], ["1"]], [], 1))
+# TWO ALERTS AT ONE HEAD (PR #1535 round 3). The crash's alert answered for "no owner": the
+# line said an alert was filed for the triage, exit 4 kept the watchdog quiet, and none was.
+holds("P64", "the crash alert is not the no-owner alert: one that says so at hour 1, none at 47, exit 4 on both",
+      (["has no owner" in a[2] for a in sink_calls(G7a, 1)],
+       [["has no owner" in a[2] for a in sink_calls(run, 1)] for _rc, run in tries], [r for r, _run in tries[:2]]),
+      ([False], [[True], [], []], [4, 4]))
+
+REPOS.clear()
+fresh_state("G7b")
+GK = repo("o/gcrash", "gcrash")
+add(GK, 1, "feat/a")
+add(GK, 2, "kipi-sync/main", verdict=("success", "APPROVE"), mergeStateStatus="BEHIND")
+WRITE_RC[("update-branch", GK, 2)] = (1, "HTTP 403: Resource not accessible by integration")
+REVIEW_RC[0] = 1
+_rc, G7c = run_main("G7b-0", ["--apply"], NOW)
+REVIEW_RC[0] = 0
+WRITE_RC.clear()
+REPOS[GK]["prs"].pop(2)   # alone in the run, or #2's own failed alert is the 2
+_filed, po.filed_ticket = po.filed_ticket, lambda out: ""
+rc1, G7d = run_main("G7b-1", ["--apply"], NOW + H)
+po.filed_ticket = _filed
+add(GK, 2, "kipi-sync/main", verdict=CHANGES)
+rc2, G7e = run_main("G7b-2", ["--apply"], NOW + 2 * H)
+holds("P64", "a write's alert at the head and a sink that files nothing: exit 2, not 4, and the next run asks again; a red carry's "
+             "alert is read by its own key too",
+      ([[len(sink_calls(run, n)) for n in (1, 2)] for run in (G7c, G7d, G7e)], rc1, rc2,
+       [f"NO-OWNER {GK}#1" in OUT["G7b-2"], f"SYNC-RED {GK}#2" in OUT["G7b-2"]]),
+      ([[1, 1], [1, 0], [1, 1]], 2, 4, [True, True]))
 
 REPOS.clear()
 sp = fresh_state("G8")

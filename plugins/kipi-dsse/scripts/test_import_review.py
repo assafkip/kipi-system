@@ -554,6 +554,59 @@ def test_an_approval_carried_by_somebody_else_is_refused(tmp_path):
     assert r.returncode == 2 and "someone other than" in r.stderr, r.stdout + r.stderr
 
 
+# --- PR 1524: pr-review-agent.sh post_reviewer_status carries to the head it stands on ----
+
+
+def _pr_review_agent_carry(repo, right, left):
+    head = _head(repo)
+    return {"head": head,
+            "comments": {"555": _comment(APPROVE_BODY),
+                         "777": _comment("## Verdict: APPROVE\n\nFindings: 0.\n")},
+            "statuses": {head: [_row(
+                "success",
+                f"carried dc67d525->{right}, PR diff unchanged, no new review: APPROVE")],
+                "dc67d525": left}}
+
+
+def test_pr_review_agent_carry_from_the_approved_head_imports(tmp_path):
+    repo = _s_repo(tmp_path)
+    head = _head(repo)
+    left = [
+        _row("success", "risk: reviewer + second signal: APPROVE"),
+        _row("success", "APPROVE", _url(777), context="kipi/codex-approved"),
+        _row("pending", "risk hold (high x): APPROVE", _url(555)),
+    ]
+    r = _import(repo, _env(tmp_path, _pr_review_agent_carry(repo, head[:8], left)))
+    assert r.returncode == 0, r.stdout + r.stderr
+    imported = _state(repo)["review_completions"]["standard"]["imported"]
+    assert imported["form"] == "carried approval"
+    assert imported["carried_from"] == "dc67d525"
+    assert imported["comment_url"] == _url(555)
+
+
+def test_pr_review_agent_carry_to_another_head_is_refused(tmp_path):
+    repo = _s_repo(tmp_path)
+    head = _head(repo)
+    right = "41f108b5" if head.startswith("41f108b4") else "41f108b4"
+    left = [_row("success", "APPROVE", _url(555))]
+    r = _import(repo, _env(tmp_path, _pr_review_agent_carry(repo, right, left)))
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "refusing import" in r.stderr and "not to this head" in r.stderr
+    assert not _state(repo).get("review_completions")
+
+
+@pytest.mark.parametrize("left", [
+    [],
+    [_row("failure", "REQUEST CHANGES", _url(555))],
+], ids=["no status", "failure status"])
+def test_pr_review_agent_carry_without_an_approval_on_the_left_is_refused(tmp_path, left):
+    repo = _s_repo(tmp_path)
+    head = _head(repo)
+    r = _import(repo, _env(tmp_path, _pr_review_agent_carry(repo, head[:8], left)))
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert not _state(repo).get("review_completions")
+
+
 def _second_seat(repo, second):
     return {"head": _head(repo),
             "comments": {"555": _comment(APPROVE_BODY), "777": _comment(second)},
