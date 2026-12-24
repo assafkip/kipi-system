@@ -582,6 +582,22 @@ def _unique_pairs(pairs) -> list:
     return out
 
 
+def _past_a_pause(pairs) -> tuple:
+    """(consumer, action) for a ticket whose first consumer is paused.
+
+    PAUSED IS A WAIT, NOT A REFUSAL (ASK-3962). A refused ticket is gone: nothing files it
+    again when the pause ends. So it goes to the next consumer that runs now, and with none
+    running to the fleet worker's queue, where the ticket waits and the worker takes it at
+    its first pick after its own pause. A fallback with no action is passed over: the
+    hand-filed row names the worker and no action, and taking it refused a correct ticket
+    with "no action" (reproduced 2026-12-24).
+    """
+    for c, a in _unique_pairs(pairs)[1:]:
+        if not _paused_consumer(c) and not consumer_problems(c, a):
+            return c, a
+    return pairs[0] if pairs[0][0] == FLEET_WORKER else (FLEET_WORKER, FLEET_WORKER_ACTION)
+
+
 def consumer_verdict(title: str, description: str, caller: str, path=None) -> dict:
     """{ok, consumer, action, reasons, producer, declared}. A per-ticket
     declaration wins over the row's; a row that says declare: per-ticket (the
@@ -590,7 +606,7 @@ def consumer_verdict(title: str, description: str, caller: str, path=None) -> di
     consumer and an action does not make an on-track report a ticket.
 
     A paused script consumer is not a live route. The next route consumer, the
-    row's default, and finally the fleet worker are tried in that order, and
+    row's default, and finally the fleet worker are tried in that order (_past_a_pause), and
     `rewritten` tells _with_declaration to replace stale Consumer/Action lines.
     """
     text = f"{title or ''}\n{description or ''}"
@@ -619,31 +635,20 @@ def consumer_verdict(title: str, description: str, caller: str, path=None) -> di
             pairs.append((r.get("consumer"), r.get("action")))
         if _paused_consumer(c):
             pairs.extend(_route_fallbacks(r, text, path))
-            pairs.append((FLEET_WORKER, FLEET_WORKER_ACTION))
-            for fc, fa in _unique_pairs(pairs)[1:]:
-                if fc and not _paused_consumer(fc):
-                    c, a = fc, fa
-                    break
+            c, a = _past_a_pause(pairs)
         rewritten = (c, a) != declared_pair
     elif r.get("declare") != "per-ticket":
         c, a = r.get("consumer"), r.get("action")
         if _paused_consumer(c):
             pairs = [(c, a)]
             pairs.extend(_route_fallbacks(r, text, path))
-            pairs.append((FLEET_WORKER, FLEET_WORKER_ACTION))
-            for fc, fa in _unique_pairs(pairs)[1:]:
-                if fc and not _paused_consumer(fc):
-                    c, a = fc, fa
-                    break
+            c, a = _past_a_pause(pairs)
     reasons = consumer_problems(c, a)
-    paused_reason = _paused_reason(c)
-    if paused_reason:
-        reasons.append(paused_reason)
     if reasons and r.get("why"):
         reasons.append(f"why ({r.get('route') or r.get('producer')}): {r['why']}")
     return {"ok": not reasons, "consumer": c, "action": a, "reasons": reasons,
             "producer": r.get("producer"), "route": r.get("route"),
-            "declared": has_decl and not rewritten, "rewritten": rewritten}
+            "declared": has_decl and not rewritten, "rewritten": rewritten, "waits": _paused_reason(c)}
 
 
 CONSUMER_HOWTO = (

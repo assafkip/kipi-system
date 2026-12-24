@@ -262,15 +262,32 @@ def test_a_paused_route_consumer_falls_back_to_the_fleet_worker(tmp_path, monkey
     assert "linear-route-decide.py" not in out, out
 
 
-def test_a_paused_consumer_with_no_live_fallback_is_still_refused(tmp_path, monkeypatch):
+def test_with_every_consumer_paused_the_ticket_waits_in_the_fleet_queue(tmp_path, monkeypatch):
+    # Refused until 2026-12-24 (ASK-3962): the pause ended and nothing filed the ticket again.
     paused = tmp_path / "launchd-paused.txt"
     paused.write_text("com.kipi.linear-route-decide\ncom.kipi.linear-worker\n")
     monkeypatch.setattr(gate, "PAUSED_LABEL_FILES", (str(paused),))
     reg = _paused_registry(tmp_path)
     v = gate.consumer_verdict("chief run_failed", "daily routine-run check",
                               "chief:chief/linear.py", path=str(reg))
+    assert (v["ok"], v["consumer"], v["action"]) == (True, gate.FLEET_WORKER, gate.FLEET_WORKER_ACTION), v
+    assert "com.kipi.linear-worker" in v["waits"], v
+    own = "Consumer: q-system/.q-system/scripts/linear-worker.sh\nAction: fixes the off-by-one in foo.py"
+    v = gate.consumer_verdict("foo.py drops a row", own, gate.HOOK_CALLER)
+    assert (v["ok"], v["action"], v["rewritten"]) == (True, "fixes the off-by-one in foo.py", False), v
+
+
+def test_a_correct_hand_filed_ticket_is_not_refused_for_a_pause(tmp_path, monkeypatch):
+    # The shipped registry: its hand-filed row names the worker with no action, and that row
+    # is the first fallback.
+    paused = tmp_path / "launchd-paused.txt"
+    paused.write_text("com.kipi.linear-dor\n")
+    monkeypatch.setattr(gate, "PAUSED_LABEL_FILES", (str(paused),))
+    who = "Consumer: q-system/.q-system/scripts/linear-dor-drafter.py\nAction: "
+    v = gate.consumer_verdict("foo.py drops a row", who + "adds the missing check to foo.py", gate.HOOK_CALLER)
+    assert (v["ok"], v["consumer"], v["waits"]) == (True, gate.FLEET_WORKER, ""), v
+    v = gate.consumer_verdict("foo.py drops a row", "Consumer: nobody\nAction: adds a check to foo.py", gate.HOOK_CALLER)
     assert v["ok"] is False, v
-    assert any("paused" in r for r in v["reasons"]), v
 
 
 def test_a_paused_consumer_uses_the_declared_launchd_map(tmp_path, monkeypatch):
