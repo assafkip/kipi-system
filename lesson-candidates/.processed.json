@@ -3202,5 +3202,29 @@
     "status": "hand-authored",
     "date": "2026-11-12",
     "lesson_id": "check-free-disk-space-before-each-test-run-and-commit"
+  },
+  "hand-a-newly-set-api-key-needs-a-full-relaunch-not-just-reconnecting": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-11-02",
+    "lesson_id": "a-newly-set-api-key-needs-a-full-relaunch-not-just-reconnecting"
+  },
+  "hand-a-scheduled-job-must-find-the-program-it-calls": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-11-07",
+    "lesson_id": "a-scheduled-job-must-find-the-program-it-calls"
+  },
+  "hand-budget-a-rebase-and-re-review-after-every-merge-when-sibling-prs-share-files": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-11-12",
+    "lesson_id": "budget-a-rebase-and-re-review-after-every-merge-when-sibling-prs-share-files"
+  },
+  "hand-a-sparse-checkout-can-hide-tracked-files-from-an-unattended-commit": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-11-12",
+    "lesson_id": "a-sparse-checkout-can-hide-tracked-files-from-an-unattended-commit"
   }
 }
