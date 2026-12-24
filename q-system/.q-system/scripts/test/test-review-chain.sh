@@ -147,6 +147,7 @@ calls() { local n; n=$(grep -c . "$WORK/$1.calls" 2>/dev/null); echo "${n:-0}"; 
 if [ "${1:-}" = G4b ]; then
   echo "automation/com.kipi.example-job.plist" > "$WORK/names"
   eval "$(sed -n '/^# G4b\. /,/^# G5\. /p' "$SRC_DIR/test/test-review-chain.sh")"
+  [ "$PASS" = 1 ] || fail "G4b: its block was not found in this file"
   echo "PASS: $PASS case"; exit 0
 fi
 

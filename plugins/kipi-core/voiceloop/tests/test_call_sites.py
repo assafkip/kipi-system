@@ -27,6 +27,16 @@ IFEXP_LINE = ('r = subprocess.run(\n    [CLAUDE_BIN if os.access(CLAUDE_BIN, os.
               '     "-p", "--output-format", "json", "--model", MODEL, PROMPT])\n')  # claude_auth_probe.py:96
 FIRST_LINE = 'CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")\nDEFAULT_ARGS = ["-p", "--permission-mode", "acceptEdits"]\n'  # executor.py:22
 
+# automation/separate_suites.py in the consulting instance, 2026-12-24: the file
+# classifies .claude/ paths and builds a pytest argv. The nested plugin fragment
+# starts with pytest's own -p, which is not the model's --print.
+PYTEST_PLUGIN_FRAGMENT = '''SKELETON = ("q-system/", "plugins/", ".claude/")
+cmd = ([sys.executable, "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider",
+        *([] if where.startswith("gtm/") else ["-p", "automation.skip_is_red"]),
+        "-m", "not machine_local", *members])
+'''
+
+
 GIT_TAIL = '''import subprocess
 NOTE = "claude -p is metered elsewhere"
 
@@ -102,6 +112,10 @@ def test_real_call_shapes_are_seen_and_mentions_are_not(tmp_path):
         ".review-scratch/x.sh": "#!/bin/bash\n" + SH_LINE,
     })
     assert cs.call_sites(root) == {"a.py", "b.sh", "c.py", "f.py", "i.py", "j.py", "k.sh", "m.sh", "n.py", "o.sh", "q.sh", "s.sh", "t.sh", "u.sh", "v.sh", "x.sh", "y.sh"}
+
+
+def test_a_pytest_plugin_fragment_is_not_a_model_call():
+    assert cs.py_calls(PYTEST_PLUGIN_FRAGMENT) is False
 
 
 def test_git_commit_tree_tail_is_not_a_model_call():

@@ -30,12 +30,19 @@ RED = "test_red.py::test_always_red"
 # `gh api repos/OWNER/NAME/branches/main` on 2026-12-23, the fields the helper reads.
 GUARDED = {"name": "main", "protected": True, "protection": {"enabled": True, "required_status_checks": {
     "enforcement_level": "everyone", "contexts": ["validate", "kipi/reviewer-approved", "verify"]}}}
+# launchd hands fleet-health-daily.py PATH=/usr/bin:/bin:/usr/sbin:/sbin, while the
+# Mac-only secret check needs Homebrew's lefthook and gitleaks.
+MAC_TOOL_DIRS = ("/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin"))
+
+
+def _tool_path() -> str:
+    return os.pathsep.join([os.environ.get("PATH", ""), *MAC_TOOL_DIRS])
 
 
 def _env(d: Path) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "KIPI_VERIFY"))}
     env.pop("CI", None)  # the throttle and the setup gate stand aside on CI; this is a Mac commit
-    return {**env, "PATH": f"{d.parent / 'bin'}:{env['PATH']}", "KIPI_VERIFY_NO_XDIST": "1",
+    return {**env, "PATH": f"{d.parent / 'bin'}:{_tool_path()}", "KIPI_VERIFY_NO_XDIST": "1",
             "KIPI_VERIFY_LOCK_DIR": str(d.parent / "lock"), "KIPI_VERIFY_LOCK_WAIT": "1",
             "KIPI_VERIFY_LOCK_POLL": "0.2"}
 
@@ -229,6 +236,107 @@ def test_a_test_github_cannot_run_stays_with_the_commit_that_selects_it(repo):
     assert rc == 0 and "mac_only only" not in out, "a change that selects the whole suite runs none of them here: " + out
 
 
+# --- a sync commit on a project's main -----------------------------------
+
+A, B = QS + "shared/a.txt", QS + "shared/b.txt"
+
+
+RULE = ".claude/rules/shared.md"
+
+
+@pytest.fixture
+def synced(repo, tmp_path):
+    """A project on its main that holds version 1 of two shared files; kipi-system is at 2."""
+    kipi = tmp_path / "home/.local/state/kipi/dispatch/kipi-system"
+    (kipi / QS / "shared").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(kipi)], check=True)
+    for v in ("1", "2"):
+        for f in (A, B):
+            (kipi / f).write_text(f"{f} {v}\n")
+        (kipi / RULE).parent.mkdir(parents=True, exist_ok=True)
+        (kipi / RULE).write_text(f"{RULE} {v}\n")
+        _git(kipi, "add", "-A")
+        _git(kipi, "-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-q", "-m", v)
+    for f in ("kipi-update-shipped-blobs.py", QS + "scripts/skeleton_bytes.py", QS + "scripts/change-size.py"):
+        (kipi / f).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / f, kipi / f)
+    _git(repo, "checkout", "-q", "main")
+    _version(repo, "1", "1")
+    _stage(repo, RULE, f"{RULE} 1\n")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "sync 1")
+    _marker(repo).write_text(f"{os.getpid()} 2026-12-24T16:00:00Z\n")  # as kipi-update.sh writes it
+    return repo
+
+
+def _marker(d: Path) -> Path:
+    return d / ".git/kipi-update.run"
+
+
+def _version(d: Path, a, b):
+    for f, v in ((A, a), (B, b)):
+        _stage(d, f, f"{f} {v}\n")
+
+
+def _here(d: Path, *args):
+    """The reason the suites run on the Mac, or "" when they are left to GitHub."""
+    r = subprocess.run([sys.executable, str(d / QS / "scripts/tests_on_github.py"), "--repo", str(d), *args],
+                       env={**_env(d), "HOME": str(d.parent / "home")}, capture_output=True, text=True)
+    assert r.returncode in (0, 1), r.stderr
+    return "" if r.returncode == 0 else r.stdout + r.stderr
+
+
+def test_a_whole_sync_on_main_leaves_its_tests_to_github(synced):
+    _version(synced, "2", "2")
+    assert _here(synced) == ""
+    assert "it is a push" in _here(synced, "--branch", "main", "--rev", "HEAD")
+
+
+def test_the_config_commit_of_a_sync_leaves_its_tests_to_github_too(synced):
+    """PR #1634 review: the updater commits twice, and the second commit was still held up."""
+    _stage(synced, RULE, f"{RULE} 2\n")
+    _stage(synced, ".claude/settings.json", '{"made": "for this project"}\n')
+    assert _here(synced) == ""
+    _stage(synced, ".claude/rules/mine.md", "our own rule\n")
+    assert "kipi-system's main never had" in _here(synced)
+
+
+@pytest.mark.parametrize("marker", [None, "1 2026-12-24T16:00:00Z\n", ""], ids=["none", "another process", "empty"])
+def test_the_same_bytes_without_the_updater_are_tested_here(synced, marker):
+    """A rollback puts a whole older version back, and no PR carries it to GitHub."""
+    _marker(synced).unlink()
+    if marker is not None:
+        _marker(synced).write_text(marker)
+    _version(synced, "2", "2")
+    assert "the fleet updater did not make it" in _here(synced)
+
+
+def test_a_sync_leaves_the_projects_own_version_alone(synced):
+    _version(synced, "1", "mine")
+    _git(synced, "commit", "-q", "--no-verify", "-m", "our own b")
+    _version(synced, "2", "mine")
+    assert _here(synced) == ""
+    _version(synced, "2", "2")
+    assert "replaces a file the project edited" in _here(synced)
+
+
+@pytest.mark.parametrize("a, b, own, says", [
+    ("2", "1", False, "not one whole version"),
+    ("2", "2", True, "not only shared files"),
+    ("2", "3", False, "kipi-system's main never had"),
+])
+def test_any_other_commit_on_main_is_tested_here(synced, a, b, own, says):
+    _version(synced, a, b)
+    if own:
+        _stage(synced)
+    assert says in _here(synced)
+
+
+def test_without_kipi_system_a_sync_on_main_is_tested_here(synced):
+    _version(synced, "2", "2")
+    (synced.parent / "home").rename(synced.parent / "gone")
+    assert "could not be read" in _here(synced)
+
+
 # --- the push ------------------------------------------------------------
 
 def _push(d: Path, branch="feature"):
@@ -282,7 +390,9 @@ def test_a_key_file_is_refused_in_both_modes(repo, answer):
 
 
 @pytest.mark.mac_only  # lefthook and gitleaks are on the Mac, not on the runner
-@pytest.mark.skipif(not (shutil.which("lefthook") and shutil.which("gitleaks")), reason="needs lefthook and gitleaks")
+@pytest.mark.skipif(not (shutil.which("lefthook", path=_tool_path())
+                         and shutil.which("gitleaks", path=_tool_path())),
+                    reason="needs lefthook and gitleaks")
 @pytest.mark.parametrize("answer", [GUARDED, None], ids=["pr-branch", "tests-here"])
 def test_a_secret_is_refused_in_both_modes(repo, answer):
     _github(repo, answer)
