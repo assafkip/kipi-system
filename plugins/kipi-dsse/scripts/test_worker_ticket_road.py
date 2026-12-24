@@ -245,8 +245,8 @@ def test_a_ticket_that_only_adds_files_shows_its_break_too(tmp_path, test, body)
     assert json.loads(r.stdout)["break"] == "made: without-the-change"
 
 
-def test_a_stopped_break_puts_the_change_back(tmp_path):
-    # A worker's timeout sends SIGTERM. The next commit in that tree would drop the change.
+def test_the_tree_keeps_the_change_while_the_break_runs(tmp_path):
+    # Two commits of PR 1648 carried a break: it ran in the tree they were made from (ASK-7973).
     import signal
     import time
     repo = _ticket_repo(tmp_path, {**CHANGE, "tests/test_tool.py": TOOL_TEST +
@@ -260,11 +260,31 @@ def test_a_stopped_break_puts_the_change_back(tmp_path):
         if (tmp_path / "started").exists():
             break
         time.sleep(0.1)
-    assert (repo / "scripts/tool.py").read_text() != TOOL
+    assert (tmp_path / "started").exists()
+    assert (repo / "scripts/tool.py").read_text() == TOOL
     p.send_signal(signal.SIGTERM)
     assert p.wait(timeout=30) == 128 + signal.SIGTERM
     assert (repo / "scripts/tool.py").read_text() == TOOL
     assert not _git(repo, "status", "--porcelain", "scripts", "tests")
+    assert len(_git(repo, "worktree", "list").splitlines()) == 1, "the copy was left behind"
+
+
+def test_a_commit_is_refused_while_a_typed_break_is_in_the_tree(tmp_path):
+    repo = _ticket_repo(tmp_path, CHANGE)
+    _start(repo, tmp_path)
+    tool = repo / "scripts/tool.py"
+
+    def commit_step():
+        return subprocess.run([sys.executable, str(DSSE / "tree_copy.py")], cwd=repo, capture_output=True, text=True)
+    tool.write_text(TOOL.replace("42", "41"))
+    assert _issue(repo, "mutant", "wrong-answer").returncode == 0
+    r = commit_step()
+    assert r.returncode == 1 and "wrong-answer" in r.stderr, r.stderr
+    tool.write_text(TOOL)
+    assert commit_step().returncode == 0
+    assert _issue(repo, "verify").returncode == 0
+    tool.write_text(TOOL.replace("42", "41"))
+    assert commit_step().returncode == 0, "the mark outlived the green run that ended it"
 
 
 def test_a_break_is_refused_over_uncommitted_work(tmp_path):

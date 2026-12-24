@@ -88,6 +88,7 @@ import ledger_fragments  # noqa: E402
 import work_item_age  # noqa: E402
 import review_cap_grants  # noqa: E402
 import review_discipline  # noqa: E402
+import tree_copy  # noqa: E402
 import issue_findings  # noqa: E402
 
 
@@ -1734,6 +1735,7 @@ def _verify_v2(paths: Paths, state: dict, checks: list[str]) -> int:
             sys.stderr.write(f"verify refused: {r}\n")
         return 2
     state["verified_seal"] = _evidence_seal(issue_id, evidence, result_green)
+    tree_copy.clear(paths.repo_root)  # a green run in this state: no typed break is left in it
     # ASK-5146: the bytes this receipt attests to, so close can refuse a later edit.
     stamp = _write_receipt(paths, state, "verified",
                            {"verified_tree": _worktree_tree(paths.repo_root)})
@@ -1961,6 +1963,7 @@ def cmd_verify(paths: Paths, args: argparse.Namespace) -> int:
             "Add a check to the issue spec, or amend the spec if it is wrong.\n")
         return 2
     state["verified_seal"] = _evidence_seal(state["issue_id"], evidence)
+    tree_copy.clear(paths.repo_root)  # a green run in this state: no typed break is left in it
     # ASK-5146: the bytes this receipt attests to, so close can refuse a later edit.
     stamp = _write_receipt(paths, state, "verified",
                            {"verified_tree": _worktree_tree(paths.repo_root)})
@@ -1991,13 +1994,14 @@ def cmd_mutant(paths: Paths, args: argparse.Namespace) -> int:
     """Record one mutant run. The ONLY writer of <state_dir>/mutants/<issue_id>/<name>.json.
 
     Run it with the mutant applied to the tracked file; put the code back before verify,
-    which judges the record against its own clean run. This verb records, never judges, so
+    which judges the record against its own clean run. Until then tree_copy.py refuses a
+    commit in this tree (ASK-7973). This verb records, never judges, so
     a count can only reach the receipt through verify (ASK-2768).
 
     --revert-change (ASK-3829): the runner makes the break itself, because an unattended run has
-    nobody to type one. It puts every changed file that is not a test back to the commit the
-    branch started from, runs, and restores HEAD. Committed files only, so a kill in the middle
-    loses nothing: `git restore .` brings them back."""
+    nobody to type one. In a copy of the tree it puts every changed file that is not a test back
+    to the commit the branch started from, and runs there. The tree itself never changes."""
+    import contextlib
     import tempfile
     state = _read_state(paths)
     issue_id = state.get("issue_id")
@@ -2020,30 +2024,26 @@ def cmd_mutant(paths: Paths, args: argparse.Namespace) -> int:
         if dirty is None or dirty & set(reverted):
             sys.stderr.write("refusing --revert-change: uncommitted edits in "
                              f"{', '.join(sorted((dirty or set()) & set(reverted))) or 'this tree'}. "
-                             "Commit them first; HEAD is what puts the change back.\n")
+                             "Commit them first; the break is recorded against HEAD.\n")
             return 2
     runs = []
     # Bytecode goes to a folder of its own: a break and its repair can share a second and a
     # size, and Python then runs the broken version's .pyc against the good file.
     with tempfile.TemporaryDirectory(prefix="kipi-mutant-pyc-") as pyc:
         env = _count_env({**os.environ, "PYTHONPYCACHEPREFIX": pyc})
-        if reverted:
-            # A worker's timeout sends SIGTERM, which skips `finally`: the change would stay taken
-            # away in the tree the worker commits from next.
-            import signal
-            for sig in (signal.SIGTERM, signal.SIGHUP):
-                signal.signal(sig, lambda n, _f: sys.exit(128 + n))
-        try:
+        top = str(paths.repo_root)
+        if not reverted:
+            tree_copy.mark(top, args.name)
+        with (tree_copy.tree_copy(top) if reverted else contextlib.nullcontext(top)) as tree:
             if reverted:
-                _put_tree(paths.repo_root, _change_base(paths, state), reverted)
+                _put_tree(Path(tree), _change_base(paths, state), reverted)
+                env = {k: tree_copy.moved(v, top, tree) for k, v in env.items()}
             for command in state.get("required_checks_snapshot") or []:
-                r = subprocess.run(command, shell=True, cwd=paths.repo_root, capture_output=True,
-                                   text=True, env=env)
+                r = subprocess.run(tree_copy.moved(command, top, tree), shell=True, cwd=tree,
+                                   capture_output=True, text=True, env=env)
                 runs.append({"command": command, "returncode": r.returncode,
-                             "stdout": r.stdout or "", "stderr": r.stderr or ""})
-        finally:
-            if reverted:
-                _put_tree(paths.repo_root, "HEAD", reverted)
+                             "stdout": tree_copy.moved(r.stdout or "", tree, top),
+                             "stderr": tree_copy.moved(r.stderr or "", tree, top)})
     d.mkdir(parents=True, exist_ok=True)
     path = d / f"{args.name}.json"
     path.write_text(json.dumps({"name": args.name, "issue_id": issue_id,
