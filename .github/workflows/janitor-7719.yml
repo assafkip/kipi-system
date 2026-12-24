@@ -1,0 +1,27 @@
+name: The janitor test at the head of 1627 (ASK-7719, branch only, never merged)
+on:
+  push:
+    branches: [ask-7719-measure]
+    paths: [".github/workflows/janitor-7719.yml"]
+permissions:
+  contents: read
+jobs:
+  janitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: d86dededcf27ce587e361828ea0b2b2f66389c3f
+          fetch-depth: 0
+      - run: git config --global user.name kipi-ci && git config --global user.email ci@kipi.invalid
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install pytest
+      - run: git fetch -q origin main && git merge -q --no-edit origin/main && git log --oneline -1
+      - run: python3 -m pytest -q -rs -p no:cacheprovider q-system/.q-system/tests/test_disk_janitor_reclaim.py
