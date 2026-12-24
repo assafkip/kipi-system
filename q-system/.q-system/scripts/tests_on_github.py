@@ -95,6 +95,24 @@ def _kipi(name):
     return mod
 
 
+def updater_made_it(repo):
+    """The updater's run marker in this project names a process that started this one.
+
+    kipi-update.sh keeps the marker over both of its commits. A rollback puts an old version
+    back with the same bytes, and gets no carry PR (PR #1634 review)."""
+    common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    try:
+        with open(os.path.join(common, "kipi-update.run")) as f:
+            updater = int(f.read().split()[0])
+        pid = os.getppid()
+        while pid > 1 and pid != updater:
+            pid = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)],
+                                     capture_output=True, text=True).stdout.strip() or 0)
+        return pid == updater > 1
+    except (OSError, ValueError, IndexError):
+        return False
+
+
 def sync_doubt(repo):
     """Why the staged commit is not one whole copy of a kipi-system main version, or "".
 
@@ -105,7 +123,12 @@ def sync_doubt(repo):
     Whole: a file copied alone beside old ones is a mix nobody tested (7 of 60 tests failed for
     one guard, 2026-12-23), and it gets no carry PR. So in each top folder the commit touches,
     no shared file may be left at another version. A file the project edited may stay; the
-    commit may not replace one."""
+    commit may not replace one.
+
+    The updater's second commit holds plugins/ and .claude/. Only a part of .claude/ is shipped,
+    so its files are proven one by one, and settings.json is made anew for each project."""
+    if not updater_made_it(repo):
+        return "the fleet updater did not make it"
     skel = os.path.expanduser(KIPI_SYSTEM)
     try:
         sb, synced = _kipi("skeleton_bytes.py"), _kipi("change-size.py").is_synced
@@ -114,9 +137,10 @@ def sync_doubt(repo):
             return "the staged files could not be read"
         old, new = sb.blobs_at(repo, "HEAD"), sb.blobs_at(repo, tree)
         changed = [p for p in set(old) | set(new) if old.get(p) != new.get(p)]
-        tops = {p.split("/")[0] for p in changed}
-        if not changed or not all(synced(p) for p in changed):
+        if not changed or not all(synced(p) or p.startswith(".claude/") for p in changed):
             return "it is not only shared files"
+        changed = [p for p in changed if p != ".claude/settings.json"]
+        tops = {p.split("/")[0] for p in changed}
         ever = sb.shipped(skel)
         if any(p in old and old[p] not in ever.get(p, ()) for p in changed):
             return "it replaces a file the project edited"

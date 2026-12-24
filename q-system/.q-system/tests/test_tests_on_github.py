@@ -200,6 +200,9 @@ def test_a_test_github_cannot_run_stays_with_the_commit_that_selects_it(repo):
 A, B = QS + "shared/a.txt", QS + "shared/b.txt"
 
 
+RULE = ".claude/rules/shared.md"
+
+
 @pytest.fixture
 def synced(repo, tmp_path):
     """A project on its main that holds version 1 of two shared files; kipi-system is at 2."""
@@ -209,6 +212,8 @@ def synced(repo, tmp_path):
     for v in ("1", "2"):
         for f in (A, B):
             (kipi / f).write_text(f"{f} {v}\n")
+        (kipi / RULE).parent.mkdir(parents=True, exist_ok=True)
+        (kipi / RULE).write_text(f"{RULE} {v}\n")
         _git(kipi, "add", "-A")
         _git(kipi, "-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-q", "-m", v)
     for f in ("kipi-update-shipped-blobs.py", QS + "scripts/skeleton_bytes.py", QS + "scripts/change-size.py"):
@@ -216,8 +221,14 @@ def synced(repo, tmp_path):
         shutil.copy2(ROOT / f, kipi / f)
     _git(repo, "checkout", "-q", "main")
     _version(repo, "1", "1")
+    _stage(repo, RULE, f"{RULE} 1\n")
     _git(repo, "commit", "-q", "--no-verify", "-m", "sync 1")
+    _marker(repo).write_text(f"{os.getpid()} 2026-12-24T16:00:00Z\n")  # as kipi-update.sh writes it
     return repo
+
+
+def _marker(d: Path) -> Path:
+    return d / ".git/kipi-update.run"
 
 
 def _version(d: Path, a, b):
@@ -237,6 +248,25 @@ def test_a_whole_sync_on_main_leaves_its_tests_to_github(synced):
     _version(synced, "2", "2")
     assert _here(synced) == ""
     assert "it is a push" in _here(synced, "--branch", "main", "--rev", "HEAD")
+
+
+def test_the_config_commit_of_a_sync_leaves_its_tests_to_github_too(synced):
+    """PR #1634 review: the updater commits twice, and the second commit was still held up."""
+    _stage(synced, RULE, f"{RULE} 2\n")
+    _stage(synced, ".claude/settings.json", '{"made": "for this project"}\n')
+    assert _here(synced) == ""
+    _stage(synced, ".claude/rules/mine.md", "our own rule\n")
+    assert "kipi-system's main never had" in _here(synced)
+
+
+@pytest.mark.parametrize("marker", [None, "1 2026-12-24T16:00:00Z\n", ""], ids=["none", "another process", "empty"])
+def test_the_same_bytes_without_the_updater_are_tested_here(synced, marker):
+    """A rollback puts a whole older version back, and no PR carries it to GitHub."""
+    _marker(synced).unlink()
+    if marker is not None:
+        _marker(synced).write_text(marker)
+    _version(synced, "2", "2")
+    assert "the fleet updater did not make it" in _here(synced)
 
 
 def test_a_sync_leaves_the_projects_own_version_alone(synced):
