@@ -392,11 +392,22 @@ case "$verb:$MODEL" in
     fi
     [ -n "$ROOT" ] && [ -n "$CODEX_MODEL" ] && [ $# -ge 1 ] || die "codex review needs --root, --codex-model and a prompt"
     # The caller's sandbox reaches codex (pr-review-agent.sh CODEX_SANDBOX, pinned by
-    # test-review-blocked-verdict.sh); only "-s <mode>" is accepted, so the flag cannot
+    # test-review-blocked-verdict.sh); only these words are accepted, so the flag cannot
     # smuggle a network grant or another option in. CODEX_HOME picks the account.
-    case "$SANDBOX" in "-s read-only"|"-s workspace-write") ;; *) die "--sandbox must be '-s read-only' or '-s workspace-write', got '$SANDBOX'" ;; esac
-    # shellcheck disable=SC2086  # "-s <mode>" is two words on purpose
-    CODEX_HOME="$home" exec "$CODEX" exec --ignore-user-config --skip-git-repo-check $SANDBOX --model "$CODEX_MODEL" -C "$ROOT" "$1"
+    case "$SANDBOX" in
+      "-s read-only"|"-s workspace-write") read -r -a box <<<"$SANDBOX" ;;
+      scratch)   # reads as before, no network, writes in $TMPDIR and nowhere else
+        t="$(cd "${TMPDIR:-/nonexistent}" 2>/dev/null && pwd -P)"
+        # A temp folder that holds the checkout or the home folder would open them.
+        case "$t" in ""|/|*[\"\\]*) t="" ;; esac
+        case "$(cd "$ROOT" && pwd -P)/ $(cd "$HOME" && pwd -P)/" in *"$t/"*) t="" ;; esac
+        case "$t/" in "$(cd "$ROOT" && pwd -P)"/*) t="" ;; esac   # nor may it lie in the checkout
+        [ -n "$t" ] || die "--sandbox scratch needs a TMPDIR of its own, got '${TMPDIR:-}'"
+        box=(-c 'default_permissions="review"' -c "permissions.review.filesystem={\":root\"=\"read\",\"$t\"=\"write\"}"
+             -c 'permissions.review.network={enabled=false}') ;;
+      *) die "--sandbox must be 'scratch', '-s read-only' or '-s workspace-write', got '$SANDBOX'" ;;
+    esac
+    CODEX_HOME="$home" exec "$CODEX" exec --ignore-user-config --skip-git-repo-check "${box[@]}" --model "$CODEX_MODEL" -C "$ROOT" "$1"
     ;;
   codex-exec:)
     exec "$CODEX" exec "$@"

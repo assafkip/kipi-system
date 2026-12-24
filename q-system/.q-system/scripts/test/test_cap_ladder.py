@@ -46,7 +46,8 @@ def write_ladder_copy(path: Path, text: str) -> None:
     shutil.copy(SCRIPTS / "merge-survival.py", path.parent / "merge-survival.py")
     # ASK-3866: and approved_waits.py (with the ci-redrive.py slot rule it imports), which
     # main() asks for every capped PR before a rung.
-    for name in ("approved_waits.py", "ci-redrive.py"):
+    # ASK-7844: and review-rounds.py, which says whether a head was read by a reviewer with tools.
+    for name in ("approved_waits.py", "ci-redrive.py", "review-rounds.py"):
         shutil.copy(SCRIPTS / name, path.parent / name)
 FAILS: list = []
 
