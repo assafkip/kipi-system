@@ -716,6 +716,12 @@ echo "  head sha under review: ${HEAD_SHA:-unknown}"
 # at a stub). Best effort: a failed kick leaves the 2h run to take the cap.
 kick_cap_ladder() {
   [ "$REPLAY" = "1" ] && return 0   # a replay moves nothing
+  # WITH A TICKET, A NOTE FOR IT AND THEN THE START (ASK-7786): a plain start says nothing about
+  # which PR asked, so each one cost a pass over every capped PR.
+  if [ -n "${ISSUE:-}" ] && [ -f "$SCRIPT_DIR/cap-ladder.py" ]; then
+    python3 "$SCRIPT_DIR/cap-ladder.py" --wake "$ISSUE" --why "PR #$PR is at its review cap" 2>&1 | sed 's/^/  /'
+    return 0
+  fi
   local acct_home
   acct_home="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)"
   if [ -n "${KIPI_CAP_LADDER_KICK:-}" ]; then

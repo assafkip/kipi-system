@@ -223,6 +223,16 @@ def test_lane_held(tmp_path):
     run_case(env, "lane_held", review_delta=0, model_delta=0, rung_before=0, rung_after=0)
 
 
+def test_step_running(tmp_path):
+    env = world(tmp_path)
+    capout(env)
+    lock = Path(env["CAP_LADDER_STATE"]).parent / "steps/ASK-1.lock"
+    lock.parent.mkdir(parents=True)
+    with open(lock, "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run_case(env, "step_running", review_delta=0, model_delta=0, rung_before=0, rung_after=0)
+
+
 def test_run_live(tmp_path):
     env = world(tmp_path)
     capout(env)
@@ -767,7 +777,7 @@ CASE_IDS = {
     "done_not_landed", "dispute_open", "judge_due", "approved_then_moved",
     "review_refused", "unread_head", "ci_running", "fleet_refusal", "over_limit",
     "close_interrupted", "decide_unusable", "already_built", "waits_for_rework",
-    "read_and_capped", "finish_due", "decide_due", "second_seat_due",
+    "read_and_capped", "finish_due", "decide_due", "second_seat_due", "step_running",
 }
 PENDING = set()
 
@@ -793,15 +803,14 @@ def test_every_main_loop_exit_has_enter():
     loop = None
     for node in ast.walk(tree):
         if (isinstance(node, ast.For) and isinstance(node.iter, ast.Call)
-                and isinstance(node.iter.func, ast.Name) and node.iter.func.id == "sorted"
-                and node.iter.args and isinstance(node.iter.args[0], ast.Name)
-                and node.iter.args[0].id == "caps"):
+                and isinstance(node.iter.func, ast.Name) and node.iter.func.id == "turns"):
             loop = node
     assert loop is not None
+    inner = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
 
     def call_enter(stmt) -> bool:
-        return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "enter"
-                   for n in ast.walk(stmt))
+        return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                   and n.func.id in ("enter", "step_runs", "start_step") for n in ast.walk(stmt))
 
     def walk(body, entered: bool) -> bool:
         for stmt in body:
@@ -821,6 +830,9 @@ def test_every_main_loop_exit_has_enter():
         return entered
 
     walk(loop.body, False)
+    assert walk(inner["step_runs"].body, False) and walk(inner["start_step"].body, False)
+    busy = next(n for n in ast.walk(inner["turns"]) if isinstance(n, ast.If) and "fd is None" in ast.unparse(n.test))
+    walk(busy.body, False)
 
     climb = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "climb")
     walk(climb.body, False)

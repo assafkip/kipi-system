@@ -131,6 +131,17 @@ def _load_bounded_run():
 
 
 bounded_run = _load_bounded_run()
+
+
+def _load_ladder_steps():
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("ladder_steps", HERE / "ladder_steps.py")
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    return _mod
+
+
+ladder_steps = _load_ladder_steps()
 enter = cap_states.enter
 may_close = cap_states.may_close
 finish_ran_record = cap_states.finish_ran
@@ -399,11 +410,81 @@ def read_state() -> dict:
         return {}
 
 
-def write_state(data: dict) -> None:
+_READ: dict | None = None      # issue -> its row as this process last read or wrote it
+
+
+def _row_text(row) -> str | None:
+    return None if row is None else json.dumps(row, sort_keys=True)
+
+
+def track(data: dict) -> dict:
+    """From here on write_state() writes only the rows this process changed."""
+    global _READ
+    _READ = {i: _row_text(r) for i, r in data.items()}
+    return data
+
+
+def refresh(data: dict, issue: str) -> None:
+    """The ticket's row as it is on disk now. Called once its lock is held."""
+    row = read_state().get(issue)
+    data.pop(issue, None)
+    if row is not None:
+        data[issue] = row
+    if _READ is not None:
+        _READ[issue] = _row_text(row)
+
+
+@contextlib.contextmanager
+def _writing():
     STATE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = STATE.with_suffix(f".tmp.{os.getpid()}")
-    tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
-    os.replace(tmp, STATE)
+    with open(STATE.with_suffix(".write"), "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)          # held for one read and one rename, so it may wait
+        yield
+
+
+def write_state(data: dict) -> None:
+    """Write the rows this process changed. A row another process changed since stays as it is there.
+
+    The file used to be written whole, so two runs at once would each erase the other's steps.
+    That is why one lock covered every run from its start to its end, reviews included, and why
+    the PRs behind a review stood in line (ASK-7786).
+    """
+    with _writing():
+        out = data
+        if _READ is not None:
+            out = read_state()
+            for issue in set(data) | set(_READ):
+                mine, base, there = _row_text(data.get(issue)), _READ.get(issue), _row_text(out.get(issue))
+                if mine == base:
+                    continue
+                if there not in (base, mine):
+                    say(f"WARN {issue}: another run changed its row meanwhile; that row stays, this run's is dropped")
+                    continue
+                out.pop(issue, None)
+                if mine is not None:
+                    out[issue] = json.loads(mine)
+                _READ[issue] = mine
+        tmp = STATE.with_suffix(f".tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(out, indent=1, sort_keys=True))
+        os.replace(tmp, STATE)
+
+
+def write_report(rows: list, whole: bool, since: str) -> None:
+    """The report, ticket by ticket: a step replaces its own rows, a full pass all but a running step's."""
+    at = now().isoformat()
+    rows = [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
+    with _writing():
+        try:
+            old = json.loads(REPORT.read_text())
+        except (OSError, ValueError):
+            old = {}
+        before = [r for r in old.get("rows") or [] if isinstance(r, dict)]
+        answered = {r.get("issue") for r in before if str(r.get("at") or "") >= since}
+        rows = [r for r in rows if not (r.get("state") == "step_running" and r.get("issue") in answered)]
+        mine = {r.get("issue") for r in rows}
+        kept = [r for r in before if r.get("issue") not in mine and (not whole or r.get("issue") in answered)]
+        write_json(REPORT, {"at": at if whole else old.get("at", at),
+                            "rows": kept + (rows if whole else [dict(r, at=at) for r in rows])})
 
 
 # --- targets and their open PRs ----------------------------------------------
@@ -1174,7 +1255,7 @@ def ticket(issue: str) -> dict | None:
                         text=f"{i.get('title') or ''}\n\n{i.get('description') or ''}")
         data = _sync().graphql(
             "query($id:String!){issue(id:$id){id title description state{type} team{id} "
-            "project{id name} labels{nodes{name}} relations{nodes{type relatedIssue{identifier}}} "
+            "project{id name} labels{nodes{name}} relations{nodes{type relatedIssue{identifier state{type}}}} "
             "inverseRelations{nodes{type issue{identifier}}}}}", {"id": issue})
         i = data.get("issue") or {}
         return {"state_type": (i.get("state") or {}).get("type", ""),
@@ -4901,6 +4982,83 @@ def run_record_verb(argv: list) -> int:
     return 0
 
 
+RETURN_AFTER_S = 2 * 3600      # a ticket others wait for goes first once in this time, not at every pass
+
+
+def _contained(prs: list, path: str) -> list:
+    """(PR, other PR) for every open PR whose head is in the other's branch, in one git call."""
+    heads = {p.get("headRefOid"): p for p in prs if p.get("headRefOid")}
+    if not path or len(heads) < 2:
+        return []
+    bases = sorted({"^origin/" + (p.get("baseRefName") or "main") for p in prs})
+    rc, out = run(["git", "-C", path, "rev-list", "--parents", "--ignore-missing", *heads, *bases])
+    parents = {l.split()[0]: l.split()[1:] for l in out.splitlines() if l.strip()} if rc == 0 else {}
+    found = []
+    for head, pr in heads.items():
+        seen, todo = set(), list(parents.get(head, []))
+        while todo:
+            c = todo.pop()
+            if c not in seen:
+                seen.add(c)
+                todo += parents.get(c, [])
+        found += [(heads[c], pr) for c in seen if c in heads]
+    return found
+
+
+def waited_for(caps: dict, prs_by_issue: dict, slug_by_pr: dict, state: dict, listed: list, tgts: list) -> dict:
+    """{capped ticket: who waits for it}, from records that machines write.
+
+    The ladder's own holds, commits of one PR inside another's branch, "blocks" in Linear, and the
+    holds on lane marks. A source that cannot be read adds nobody: it changes the order, no result.
+    """
+    who: dict = {i: set() for i in caps}
+    of_pr = {}
+    for i in caps:
+        pr = prs_by_issue.get(i)
+        if pr:
+            of_pr[f"{slug_by_pr.get((i, pr['number']))}#{pr['number']}"] = i
+    for i, row in state.items():
+        d = row.get("decision") or {}
+        if row.get("held") and d.get("target_kind") == "ticket" and d.get("target") in who:
+            who[d["target"]].add(i)
+    for slug in {s for s, _ in listed}:
+        path = next((t.get("path") for t in tgts if t.get("slug") == slug and t.get("path")), "")
+        for inner, outer in _contained([p for s, p in listed if s == slug], path):
+            i = of_pr.get(f"{slug}#{inner['number']}")
+            if i:
+                who[i].add(f"#{outer['number']}")
+    for mark in sorted(Path(os.environ.get("KIPI_LANES_DIR") or HOME / ".config/kipi/lanes").glob("*.json")):
+        try:
+            m = json.loads(mark.read_text())
+            for h in m.get("holds") or []:
+                i = h.get("on") if h.get("on") in who else of_pr.get(h.get("on"))
+                if i and _sync().lane_marker(m.get("issue"), now=now()):
+                    who[i].add(m.get("issue"))
+        except Exception:  # noqa: BLE001 - see the docstring
+            continue
+    for i in caps:
+        for n in ((ticket(i) or {}).get("relations") or {}).get("nodes") or []:
+            other = n.get("relatedIssue") or {}
+            if n.get("type") == "blocks" and (other.get("state") or {}).get("type") not in DEAD_TYPES:
+                who[i].add(other.get("identifier"))
+    return {i: {w for w in ws if w and w != i} for i, ws in who.items()}
+
+
+def in_order(caps: dict, state: dict, waiting: dict) -> list:
+    """Tickets others wait for, then the longest wait for a step; never started is the longest."""
+    def key(issue: str):
+        last = str((state.get(issue) or {}).get("last_step_at") or "")
+        try:
+            rested = not last or (now() - datetime.fromisoformat(last)).total_seconds() >= RETURN_AFTER_S
+        except ValueError:
+            rested = True
+        return (not (waiting.get(issue) and rested), last, issue)
+    return sorted(caps, key=key)
+
+
+AT_END: list = []       # what this process does last: let its locks go, then ask for a pass if one is owed
+
+
 def main(argv=None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw[:1] == ["finish-record"]:
@@ -4929,6 +5087,15 @@ def main(argv=None) -> int:
     ap.add_argument("--fixture", nargs="?", const="", metavar="WORKER_LOG",
                      help="fixture run: read caps from the worker log's refusals "
                           "(default CAP_LADDER_WORKER_LOG), then apply rung 0")
+    ap.add_argument("--in-line", action="store_true",
+                    help="take every step in this process, one after another; without it a full "
+                         "--apply run starts each step as its own process and ends")
+    ap.add_argument("--step-locks", default="", help=argparse.SUPPRESS)     # a pass gives its step these
+    ap.add_argument("--wake", metavar="ISSUE",
+                    help="note that the ladder owes this ticket a look and start its job; exit 0 always")
+    ap.add_argument("--if-waiting", action="store_true",
+                    help="with --wake: only when the ladder was turned away from this ticket")
+    ap.add_argument("--why", default="", help="with --wake: what ended")
     args = ap.parse_args(raw)
     if args.rung and not args.issue:
         ap.error("--rung needs --issue")
@@ -4943,6 +5110,17 @@ def main(argv=None) -> int:
         print(f"cap-ladder: REFUSED under pytest: {', '.join(missing)} not redirected (live data path)",
               file=sys.stderr)
         return 4
+    steps = ladder_steps.Steps(STATE.parent)
+    if args.wake:
+        if not ladder_steps.ISSUE.fullmatch(args.wake) or (args.if_waiting and args.wake not in steps.owed()):
+            print(f"cap-ladder: nothing waits for {args.wake}")
+            return 0
+        try:
+            steps.owe(args.wake, "wake", args.why or "asked")
+            print(f"cap-ladder: {args.wake} noted ({args.why or 'asked'}); {ladder_steps.kick()}")
+        except OSError as exc:          # the caller is another program's last line: never its failure
+            print(f"cap-ladder: {args.wake} could not be noted ({exc}); the clock run takes it")
+        return 0
     if args.resolve:
         # NEVER "resolved" WHEN NOTHING WAS (round 3: the command the brief prints
         # said success while the hold stayed). No open match is exit 1.
@@ -5067,8 +5245,10 @@ def main(argv=None) -> int:
     # holds, waits for a time of day you dont need ... and remove them"), so one
     # capped ticket need not wait for the next 2-hourly run. It is a filter on this loop, not a second loop: PR #893's --rung0
     # was one, and it skipped lane_hold and live() (round 3, finding 1).
-    if args.issue:
-        caps = {k: v for k, v in caps.items() if k == args.issue}
+    side = args.apply and not args.issue and not args.in_line
+    only = {args.issue} if args.issue else steps.scope() if side else None
+    if only is not None:
+        caps = {k: v for k, v in caps.items() if k in only}
     fixture_mode = args.fixture is not None
     worker_log = Path(args.fixture) if args.fixture else WORKER_LOG
     refusal_causes, _, refusal_tests = worker_refusal_scan(worker_log)
@@ -5081,28 +5261,45 @@ def main(argv=None) -> int:
     live_fleet = fleet_groups if refusal_tests is not None else None
     active = {check: issues for check, issues in fleet_groups.items()
               if any(issue in caps for issue in issues)}
-    if args.issue:
-        active = {check: [i for i in issues if i == args.issue]
+    if only is not None:
+        active = {check: [i for i in issues if i in only]
                   for check, issues in active.items()}
         active = {check: issues for check, issues in active.items() if issues}
     fleet_checks = {issue: check for check, issues in active.items() for issue in issues}
     group_targets = {}
     fleet_targets = {}
-    state = read_state()
+    state = track(read_state())
     report: list = []
+    began = now().isoformat()
     lock_path = STATE.with_suffix(".lock")
+    # ONE TICKET NEEDS ONE TICKET'S LOCK. The run's lock keeps two passes apart, not two tickets.
+    held: dict = {}                     # ticket -> the open lock files this process holds for it
+    if args.apply and args.issue:
+        held[args.issue] = ladder_steps.adopt(args.step_locks)
+        if not held[args.issue]:
+            mine = steps.ticket(args.issue)
+            if mine is None:
+                say(f"{args.issue}: its step runs in another process; this one exits")
+                return 0
+            slot = steps.slot()         # a run by hand counts as a step, and waits for none
+            held[args.issue] = [mine] + ([slot] if slot is not None else [])
     # A DRY RUN TAKES NO LOCK (ASK-7814). The lock is non-blocking, so a dry run from the
     # pinned checkout that held it made the scheduled --apply run exit "another cap-ladder
     # run holds the lock". A dry run writes nothing, so it needs no exclusion.
     if args.apply:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with (open(lock_path, "w") if args.apply else contextlib.nullcontext()) as lock:
+        AT_END.append(lambda: finish_locks(held, steps, bool(args.issue)))
+    with (open(lock_path, "w") if args.apply and not args.issue else contextlib.nullcontext()) as lock:
         try:
             if lock is not None:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             say("another cap-ladder run holds the lock; this one exits")
             return 0
+        if args.apply and args.issue:
+            refresh(state, args.issue)
+        elif args.apply and only is None:
+            steps.full_pass()
         global REVIEW_STARTS
         REVIEW_STARTS = 0
         done = 0
@@ -5125,9 +5322,12 @@ def main(argv=None) -> int:
                          if check in group_targets}
         # Both sweeps write, post and start reviews, so both live behind the lock.
         sweep_listed = listed
-        if args.issue:
+        if only is not None:
             sweep_listed = [(s, p) for s, p in listed
-                            if issue_of_pr(p.get("headRefName", ""), p.get("title", "")) == args.issue]
+                            if issue_of_pr(p.get("headRefName", ""), p.get("title", "")) in only]
+        if side:                        # a ticket whose step runs now is that step's
+            sweep_listed = [(s, p) for s, p in sweep_listed
+                            if not steps.busy(issue_of_pr(p.get("headRefName", ""), p.get("title", "")) or "-")]
         for line in carry_sweep(sweep_listed, tgts, args.apply):
             say(line)
         for line in risk_sweep(sweep_listed, tgts, args.apply, state, report):
@@ -5136,7 +5336,71 @@ def main(argv=None) -> int:
         def over_limit_review(issue: str, row: dict, pr, slug) -> None:
             say(f"{issue}: over the limit of {args.limit}; its review runs at the next run")
 
-        for issue in sorted(caps):
+        turned: dict = {}               # ticket -> (note kind, why): this look was turned away
+
+        def turns():
+            """Each capped ticket under its own lock, with its row as it is on disk now."""
+            waiting = waited_for(caps, prs_by_issue, slug_by_pr, state, listed, tgts) if len(caps) > 1 else {}
+            for issue in in_order(caps, state, waiting):
+                if not args.apply:
+                    yield issue
+                    continue
+                if issue not in held:
+                    fd = steps.ticket(issue)
+                    if fd is None:
+                        steps.left(issue)       # its step reads the notes when it ends
+                        step_runs(issue, "its step runs in another process")
+                        continue
+                    held[issue] = [fd]
+                refresh(state, issue)
+                steps.begin(issue)
+                if waiting.get(issue):
+                    say(f"{issue}: {len(waiting[issue])} wait for it ({', '.join(sorted(waiting[issue])[:8])})")
+                yield issue
+                if issue not in held:
+                    continue                    # its step has the locks and the row now
+                write_state(state)
+                if issue in turned:
+                    steps.turned_away(issue, *turned[issue])
+                else:
+                    steps.looked(issue)
+                if issue != args.issue:
+                    for fd in held.pop(issue):
+                        os.close(fd)
+
+        def step_runs(issue: str, note: str) -> None:
+            pr = prs_by_issue.get(issue)
+            say(f"{issue}: {note}")
+            enter(report, {}, "step_running", issue, pr, slug_by_pr.get((issue, pr["number"])) if pr else "",
+                  note, wait=True)
+
+        def start_step(issue: str, row: dict, pr, slug) -> None:
+            """The long part of this ticket, in its own process: `--issue <ticket> --apply`, every guard again."""
+            nonlocal done
+            slot = steps.slot() if done < args.limit else None
+            if slot is None:
+                turned[issue] = ("slot", "every step is taken")
+                say(f"{issue}: every step is taken; it starts when one ends")
+                enter(report, row, "over_limit", issue, pr, slug, "a free step: the end of one starts the next pass",
+                      wait=True)
+                return
+            row["last_step_at"] = now().isoformat()
+            state[issue] = row
+            write_state(state)
+            steps.looked(issue)
+            try:
+                steps.start([sys.executable, str(Path(__file__).resolve()), "--issue", issue, "--apply"],
+                            (*held.pop(issue), slot))
+            except OSError as exc:
+                steps.owe(issue, "back", "its step did not start")
+                note = f"its step did not start ({exc}); {JOB} tries again at its next run"
+                say(f"RED: {issue}: {note}")
+                enter(report, row, "over_limit", issue, pr, slug, note, wait=True, red=True)
+                return
+            done += 1
+            step_runs(issue, "its step started as a process of its own")
+
+        for issue in turns():
             sigs = sorted(caps[issue])
             row = state.get(issue) or {}
             pr = prs_by_issue.get(issue)
@@ -5211,12 +5475,16 @@ def main(argv=None) -> int:
             # limit, so it spends no rung and no slot. See lane_hold.
             held_by = lane_hold(issue)
             if held_by:
-                say(f"{issue}: {held_by}; the rung is not spent, the ladder looks again at its next run")
+                say(f"{issue}: {held_by}; the rung is not spent, the lane's end asks the ladder again (--wake), "
+                    "and without that the ladder looks again at its next run")
                 enter(report, row, "lane_held", issue, pr, slug, held_by, wait=True)
+                turned[issue] = ("back", held_by)
                 state[issue] = row
                 continue
             if live(issue, pr):
-                say(f"{issue}: a run is live on it; the ladder looks again at its next run (every 2h)")
+                say(f"{issue}: a run is live on it; its end asks the ladder again (--wake), "
+                    "and without that the ladder looks again at its next run (every 2h)")
+                turned[issue] = ("back", "a run is live on it")
                 enter(report, row, "run_live", issue, pr, slug,
                       "a run is live on it; the ladder looks again at its next run", wait=True)
                 state[issue] = row
@@ -5307,7 +5575,7 @@ def main(argv=None) -> int:
                 enter(report, row, "dispute_open", issue, pr, slug, out, red=True)
                 state[issue] = row
                 continue
-            limit_reached = args.apply and done + review_starts >= args.limit
+            limit_reached = side or (args.apply and done + review_starts >= args.limit)
             step_apply = args.apply and not limit_reached
             before = REVIEW_STARTS
             row["_defer_enter"] = True
@@ -5316,10 +5584,13 @@ def main(argv=None) -> int:
             review_starts += REVIEW_STARTS - before
             if dispute:
                 if limit_reached:
+                    row.pop("_judge_pending", None)
+                    if side:
+                        start_step(issue, row, pr, slug)
+                        continue
                     over_limit_review(issue, row, pr, slug)
                     enter(report, row, "over_limit", issue, pr, slug,
                           "the next run (limit)", wait=True)
-                    row.pop("_judge_pending", None)
                     continue
                 fresh = bool(row.pop("_dispute_fresh", False))
                 state[issue] = row
@@ -5406,6 +5677,9 @@ def main(argv=None) -> int:
                 state[issue] = row
                 say(out)
                 continue
+            if side:
+                start_step(issue, row, pr, slug)
+                continue
             if done + review_starts >= args.limit:
                 over_limit_review(issue, row, pr, slug)
                 enter(report, row, "over_limit", issue, pr, slug,
@@ -5428,13 +5702,18 @@ def main(argv=None) -> int:
             effect_planned += 1
             effect_failed += 1 if (CLIMB_FAILED.search(out)
                                    or any(r.get("exhausted") for r in report[before_climb:])) else 0
-        if args.issue:
-            # One ticket only: the held sweep, the founder asks and the scheduled
-            # report belong to the scheduled run, and a one-issue report would
-            # overwrite its rows.
+        if args.apply:
+            steps.drop_all_but(caps)    # a noted ticket with no cap left: nothing here to look at
+        if only is not None:
+            # These tickets only: the held sweep and the founder asks belong to the full run.
             if args.apply:
                 write_state(state)
-            say(f"run complete for {args.issue}: {len(caps) - len(dead)} capped, {done} climbed{'' if args.apply else ' (dry)'}"
+                write_report(report, False, began)
+                if effect_planned:
+                    _job_effect().record("com.kipi.cap-ladder", effect_planned,
+                                         effect_planned - effect_failed, effect_failed)
+            say(f"run complete for {', '.join(sorted(only))}: {len(caps) - len(dead)} capped, "
+                f"{done} {'started' if side else 'climbed'}{'' if args.apply else ' (dry)'}"
                 + (f", {len(dead)} closed" if dead else ""))
             # A RED ROW IS EXIT 1 (PR #899 round 1, finding 5): there is no report
             # file here, so the caller's `|| WARN` is the only place it shows.
@@ -5452,7 +5731,8 @@ def main(argv=None) -> int:
         if dead:
             say(f"{len(dead)} closed ticket(s) skipped, not capped: Done or Canceled with no open PR, "
                 f"their attempts-ledger rows still match ({', '.join(dead[:8])}{' ...' if len(dead) > 8 else ''})")
-        for line in arm_retry_sweep(state, listed, tgts, args.apply, report):
+        free = {i: r for i, r in state.items() if not (args.apply and steps.busy(i))}
+        for line in arm_retry_sweep(free, listed, tgts, args.apply, report):
             say(line)
         # THE HELD TICKETS: no event, no run, one line naming what it waits on.
         for issue, row in sorted(state.items()):
@@ -5462,7 +5742,7 @@ def main(argv=None) -> int:
             # A RELEASED ROW IS STILL READ FOR ITS END (PR #687 round 4, minor). It
             # stays while the ticket lives, because its rung counts the next cap,
             # and it was never dropped once the ticket closed.
-            if issue in caps or not (row.get("held") or row.get("reentered_on")):
+            if issue in caps or issue not in free or not (row.get("held") or row.get("reentered_on")):
                 continue
             t = ticket(issue)
             if t is None:
@@ -5512,15 +5792,30 @@ def main(argv=None) -> int:
         if args.apply:
             write_state(state)
             write_json(BLOCKERS, blockers)
-            write_json(REPORT, {"at": now().isoformat(), "rows": report})
+            write_report(report, True, began)
             _job_effect().record("com.kipi.cap-ladder", effect_planned,
                                  effect_planned - effect_failed, effect_failed)
     say(notify_new_asks(args.apply, alert=True))
-    say(f"run complete: {len(caps) - len(dead)} capped, {done} climbed, "
+    say(f"run complete: {len(caps) - len(dead)} capped, {done} {'started' if side else 'climbed'}, "
         f"{sum(1 for r in state.values() if r.get('held'))} held, "
         f"{moot} ask{'' if moot == 1 else 's'} resolved as moot{'' if args.apply else ' (dry)'}")
     return 0
 
 
+def finish_locks(held: dict, steps, step: bool) -> None:
+    """Locks first, then the notes: whoever leaves a note later finds the locks free itself."""
+    for fds in held.values():
+        for fd in fds:
+            os.close(fd)
+    held.clear()
+    waiting = [i for i, k in steps.owed().items() if k in ladder_steps.ASKED] if step else steps.unanswered()
+    if waiting:
+        say(f"{len(waiting)} ticket(s) wait for a look ({', '.join(waiting[:8])}); {ladder_steps.kick()}")
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    finally:
+        for last in AT_END:
+            last()

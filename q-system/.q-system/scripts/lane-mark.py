@@ -49,6 +49,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -288,7 +289,25 @@ def main(argv=None) -> int:
     except OSError as e:
         note = f"; WARNING watchdog state not written ({e})"
     print(f"lane-mark: {a.issue} {a.op}: {cur.get('agent')} until {cur['until']}{note}")
+    if a.op == "end":
+        wake_ladder(a.issue)
     return 0
+
+
+def wake_ladder(issue: str) -> None:
+    """A lane turned the ladder away: its end asks again (ASK-7786). Never waited for, never a failure.
+
+    Its own process, so an end takes no longer than before; when many marks end together launchd
+    makes one run of all the starts. Marks in another folder are a test's, and so is the ladder then.
+    """
+    if os.environ.get("KIPI_LANES_DIR") and not os.environ.get("CAP_LADDER_STATE"):
+        return
+    try:
+        subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cap-ladder.py"),
+                          "--wake", issue, "--if-waiting", "--why", "its lane ended"], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass                            # the ladder's clock run looks at it
 
 
 if __name__ == "__main__":

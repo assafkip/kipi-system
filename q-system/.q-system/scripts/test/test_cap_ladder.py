@@ -48,7 +48,7 @@ def write_ladder_copy(path: Path, text: str) -> None:
     # main() asks for every capped PR before a rung. road-08b: review-rounds.py, which
     # the counted-round and unread-head reads load from beside the ladder.
     for name in ("approved_waits.py", "ci-redrive.py", "review-rounds.py", "cap_states.py",
-                 "bounded_run.py", "env-failure-lib.sh"):
+                 "bounded_run.py", "ladder_steps.py", "env-failure-lib.sh"):
         shutil.copy(SCRIPTS / name, path.parent / name)
     shutil.copy(SCRIPTS.parent / "cap-states.json", path.parent / "cap-states.json")
 FAILS: list = []
@@ -340,6 +340,10 @@ def mark_open_heads_read(env: dict) -> None:
 
 def ladder_result(env: dict, *args, script: Path = LADDER) -> subprocess.CompletedProcess:
     mark_open_heads_read(env)
+    # A full pass starts its steps as processes of their own and ends before they do. These tests
+    # read what a step did, so it runs in this one; test_cap_ladder_side_by_side.py has the other.
+    if "--apply" in args and not {"--issue", "--refold", "--in-line"} & set(args):
+        args = (*args, "--in-line")
     # The marker is the harness's switch, never a setting of the run under test.
     run_env = {k: v for k, v in env.items() if k != "CAP_TEST_UNREAD"}
     return subprocess.run([sys.executable, str(script), *args], env=run_env, capture_output=True, text=True, timeout=60)
@@ -1963,13 +1967,22 @@ def case_step0(script: Path = LADDER) -> None:
         edit_ticket(env, "ASK-1", title=built)
         led(env, "record-capout", "ASK-1", "hit the 3-round cap on PR #10")
         led(env, "record-capout", "ASK-2", "hit the 3-round cap")
+        nightly = {"at": "2026-11-09T02:40:00+00:00", "rows": [
+            {"issue": "ASK-1", "note": "old", "at": "2026-11-09T02:40:00+00:00"},
+            {"issue": "ASK-2", "note": "the nightly run's", "at": "2026-11-09T02:40:00+00:00"}]}
+        Path(env["CAP_LADDER_REPORT"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(env["CAP_LADDER_REPORT"]).write_text(json.dumps(nightly))
         out = ladder(env, "--issue", "ASK-1", "--apply", script=script)
+        rep = json.loads(Path(env["CAP_LADDER_REPORT"]).read_text())
         check("step0: --issue labels the built ticket now, cancels nothing, spends no RCA",
               label in log(env, "sync") and not destroyed(env) and not log(env, "fable"), out[-300:])
-        check("step0: --issue leaves every other cap and writes no nightly report",
+        # ASK-7786: a step is a process of its own now, so it writes what it did. Its own row only:
+        # the nightly report keeps its time and every other ticket's row.
+        check("step0: --issue leaves every other cap, and in the nightly report writes only its own row",
               ledger_row(env, "ASK-2").get("capout") is True
               and not any("ASK-2" in c for c in log(env, "sync"))
-              and not Path(env["CAP_LADDER_REPORT"]).exists(), ledger_row(env, "ASK-2"))
+              and rep["at"] == nightly["at"] and [r for r in rep["rows"] if r["issue"] != "ASK-1"] == nightly["rows"][1:]
+              and "old" not in [r.get("note") for r in rep["rows"]], (ledger_row(env, "ASK-2"), rep))
     for guard in ("lane", "live"):
         with tempfile.TemporaryDirectory() as td:
             # PR #893 round 3, finding 1: a lane or a live converge run holds rung 0.

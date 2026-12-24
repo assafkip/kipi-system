@@ -69,6 +69,7 @@ cat > "$STUB/gh" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$GH_LOG"
 case "\$*" in
+  *"pr view 4 "*"headRefName,body"*) printf '%s\n%s\n' "sana/ask-44-seat" "ASK-44 seat work" ;;
   *"pr view 3 "*"headRefName,title"*) printf '%s\t%s\n' "sana/ask-33-seat" "ASK-33 seat work" ;;
   *"pr view 4 "*"headRefName,title"*) printf '%s\t%s\n' "sana/ask-44-seat" "ASK-44 seat work" ;;
   *"pr view 3 "*"headRefName,state,title"*) printf '%s\tOPEN\t%s\n' "sana/ask-33-seat" "ASK-33 seat work" ;;
@@ -371,5 +372,16 @@ echo $? > "$WORK/seat4.out.rc"
 grep -q 'review cap reached (3)' "$WORK/seat4.out" \
   || fail "PR 4 made no model call but not because its four counted rounds reached the cap: $(tail -20 "$WORK/seat4.out")"
 ok "PR 4 control: four rows with no seat and no failed files count, so the cap makes 0 model calls"
+
+# With a ticket the ladder is told WHICH one is at its cap (ASK-7786), and not kicked bare as well.
+printf 'import sys\nopen("%s", "a").write(" ".join(sys.argv[1:]) + "\\n")\n' "$WORK/wake.txt" \
+  > "$WORK/skel/q-system/.q-system/scripts/cap-ladder.py"
+: > "$KICK_LOG"
+rm -f "$PRD_DIR"/.round-cap-*-pr-4 "$PRD_DIR"/*__pr-4.refused.json     # the refusal that writes the mark is the one that asks
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 4 --issue ASK-44 --engine claude --full --post ) >"$WORK/wake.out" 2>&1
+[ "$(cat "$WORK/wake.txt" 2>/dev/null)" = "--wake ASK-44 --why PR #4 is at its review cap" ] && [ "$(kicks)" = 0 ] \
+  || fail "the cap named '$(cat "$WORK/wake.txt" 2>/dev/null)' and kicked $(kicks) time(s): $(tail -20 "$WORK/wake.out")"
+ok "at the cap the ladder is asked for this ticket"
 
 echo "PASS ($PASS checks) test-review-round-cap.sh"
