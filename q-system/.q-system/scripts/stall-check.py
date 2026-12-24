@@ -40,10 +40,11 @@ refusing check. The worker itself and cap-ladder are not changed.
 
 EXIT
   0  nothing stalled, or (--apply) every stalled item was filed
-  1  at least one stalled item, without --apply (each printed with its consumer)
+  1  at least one stalled item, or an installed job that is not main's, without --apply
   2  usage
   9  incomplete: a read failed or a repo has fewer than 3 merged PRs. What was
      read is still printed and still filed, never "could not look" read as clean.
+     Also a job whose installed plist is not main's and could not be reinstalled.
 
 --apply files ONE slack-notify.sh line per consumer, listing every item id
 (alert-to-linear.py dedupes repeats into the open ticket), plus one critical line
@@ -102,8 +103,10 @@ ICEBOX_DAYS = 30            # linear-sync.py ICEBOX_DAYS, the floor when no due 
 # test pins it to the consumer's own constant.
 CAPABILITY_ROUTE_DAYS = 14
 # linear-owner-sweep: 1h since the founder ruling of 2026-12-21 (ASK-7444), StartInterval 3600.
-JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 24, "com.kipi.linear-owner-sweep": 1,
-                 "com.kipi.linear-dor": 24, "com.kipi.cap-ladder": 2,
+# linear-alert-triage and linear-dor run every 2h; the floor is two runs, so a ticket
+# filed just after one is not a stall.
+JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 4, "com.kipi.linear-owner-sweep": 1,
+                 "com.kipi.linear-dor": 4, "com.kipi.cap-ladder": 2,
                  "com.kipi.capability-expiry": 24 * (CAPABILITY_ROUTE_DAYS + 1),
                  "com.kipi.dispatch": 0.25}
 # com.kipi.stall-check StartInterval in hours; the test pins it to the plist. A
@@ -730,6 +733,50 @@ def notify_consumer(failure: dict) -> int:
     return 0
 
 
+def _fleet_health():
+    """fleet-health-daily.py on THIS checkout: it owns the plist compare and reinstall."""
+    spec = importlib.util.spec_from_file_location("fleet_health_for_stall_check",
+                                                  HERE / "fleet-health-daily.py")
+    mod = importlib.util.module_from_spec(spec)
+    primary = os.environ.pop("KIPI_SKELETON", None)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        if primary is not None:
+            os.environ["KIPI_SKELETON"] = primary
+    return mod
+
+
+def schedule_drift(apply: bool, fh=None, pinned: set | None = None) -> tuple:
+    """(lines to print, labels still wrong): every pinned job whose installed plist is not main's.
+
+    A MERGED SCHEDULE CHANGES NOTHING UNTIL IT IS INSTALLED. fleet-health compares
+    once a day against the shared primary checkout, which can lag main, so a plist
+    changed on main reads as "no drift". This job runs every 4h from its own pinned
+    checkout of main, so here the template is main's. Only pinned jobs: a job that
+    runs from the primary renders this checkout's path here, which is not a change.
+    """
+    if fh is None:
+        if apply and "pytest" in sys.modules:
+            raise RuntimeError("refused under pytest: it would reinstall live launchd jobs")
+        fh = _fleet_health()
+    if pinned is None:
+        pinned = set(json.loads((HERE.parent / "job-checkouts.json").read_text())["pinned"])
+    off = fh._disabled_labels()
+    found = [f for f in fh.plist_drift_findings()
+             if (label := f["subject"].removesuffix("--unrenderable")) in pinned and label not in off]
+    if not found:
+        return [], []
+    left, healed = fh.heal_plist_drift(found) if apply else (found, [])
+    lines = [f"REINSTALLED {label}: its installed plist was not main's (ASK-7914)"
+             for label in healed]
+    lines += [f"SCHEDULE-DRIFT {f['subject']}: {f['title']}"
+              + (f". {f['body'].split('## Not healed', 1)[1].strip()[:200]}"
+                 if "## Not healed" in f["body"] else "")
+              for f in left]
+    return lines, [f["subject"] for f in left]
+
+
 def cmd_run(args) -> int:
     fixture = pathlib.Path(args.fixture) if args.fixture else None
     if args.apply and (fixture or os.environ.get("PYTEST_CURRENT_TEST")):
@@ -776,6 +823,16 @@ def cmd_run(args) -> int:
     for line in incomplete:
         print(f"INCOMPLETE {line}", file=sys.stderr)
     print(f"stall-check: {len(stalled)} stalled, {len(incomplete)} incomplete read(s)")
+    drifted = []
+    if not fixture:
+        try:
+            lines, drifted = schedule_drift(args.apply)
+        except Exception as exc:  # noqa: BLE001 - "could not compare" is never "the same"
+            lines, drifted = [f"SCHEDULE-DRIFT unread: {str(exc)[:160]}"], ["unread"]
+        for line in lines:
+            print(line)
+    if args.apply and drifted:
+        incomplete.append("schedule")      # exit 9: launchd-health reads this job as failing
     if args.apply and failure and notify_consumer(failure):
         incomplete.append("notify")
     if args.apply and stalled and notify(stalled):
@@ -787,7 +844,7 @@ def cmd_run(args) -> int:
     # items are this job's steady state, so exit 1 under --apply made a working job
     # look broken and hid a real crash in the noise (PR #1091 review r1, major 1).
     # stall-sweep.py exits the same way.
-    if (stalled or failure) and not args.apply:
+    if (stalled or failure or drifted) and not args.apply:
         return EXIT_RED
     return EXIT_OK
 
