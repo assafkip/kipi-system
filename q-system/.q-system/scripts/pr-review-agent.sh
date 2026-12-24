@@ -1309,7 +1309,7 @@ acquire_wt_lock() {  # acquire_wt_lock <worktree-path> [clear-stale-ref]
   # as unknown (3), which keeps refs, so that leak fails closed.
   [ -e "$mutex" ] || (umask 077; : >> "$mutex") 2>/dev/null
   { exec 8>>"$mutex"; } 2>/dev/null || return 3
-  python3 -I - "$lock" "$$" 8 <<'PYLOCK' 2>/dev/null
+  python3 -I - "$lock" "$$" 8 "${SCRIPT_DIR:-}/linear-claim.py" <<'PYLOCK' 2>/dev/null
 import fcntl, os, sys, time
 lock, me, fd = sys.argv[1], sys.argv[2], int(sys.argv[3])
 # 0, BUSY and UNOWNED are the only verdicts. Every other exit, an uncaught
@@ -1339,8 +1339,24 @@ def proven_dead(text):
     except OverflowError:
         return True   # past pid_t: no process can hold it
     except PermissionError:
-        return False  # another user's live process
-    return False
+        pass          # another user's live process
+    return started_after_lock(pid)
+
+def started_after_lock(pid):
+    # macOS gives a number out again. On 2026-12-23 a killed review's number belonged
+    # to an iCloud process, so every later review of that PR refused as "busy"
+    # (ASK-7562). The process that wrote the lock started before the lock was written.
+    # No answer proves nothing, so the lock stands.
+    try:
+        import calendar, importlib.util
+        spec = importlib.util.spec_from_file_location("linear_claim", sys.argv[4])
+        claim = importlib.util.module_from_spec(spec)
+        sys.modules["linear_claim"] = claim
+        spec.loader.exec_module(claim)
+        started = time.strptime(claim._proc_snapshot(pid)[0], "%a %b %d %H:%M:%S %Y")
+        return calendar.timegm(started) > os.stat(lock).st_mtime
+    except Exception:
+        return False
 
 deadline = time.monotonic() + 5
 while True:
@@ -2641,7 +2657,7 @@ _reap_release_lock() {
 }
 
 reap_finished_review_trees() {
-  local path sha det n state lock holder expect kept=0 gone=0 forced=0 unk=0 archived=0
+  local path sha det n state lock expect kept=0 gone=0 forced=0 unk=0 archived=0
   local list arch arc any unreadable tracked nondup code rel rec cwds force held="" listbad
   list="$(mktemp "${TMPDIR:-/tmp}/review-archive.list.XXXXXX" 2>/dev/null)" || list=""
   while read -r path sha det; do
@@ -2655,8 +2671,7 @@ reap_finished_review_trees() {
         # basename compare: git lists PHYSICAL paths (macOS /var is /private/var).
         [ "${path##*/}" = "${expect##*/}" ] || continue
         [ "$n" = "$PR" ] && { kept=$((kept+1)); continue; }
-        lock="$path.lock"; holder="$(cat "$lock" 2>/dev/null || true)"
-        if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then kept=$((kept+1)); continue; fi
+        lock="$path.lock"
         state="$(gh pr view "$n" $KIPI_GH_REPO_ARGS --json state -q .state 2>/dev/null || true)"
         case "$state" in
           MERGED|CLOSED)
