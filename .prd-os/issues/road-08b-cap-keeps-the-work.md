@@ -5,6 +5,11 @@ status: in-progress
 priority: p1
 parent_prd: prd-one-road-2026-12-23
 allowed_files:
+  - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_split_open_prs.py.json
+  - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_cap_keeps_the_work.py.json
+  - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_cap_states.py.json
+  - q-system/.q-system/scripts/test/test_cap_ladder_reads_at_once.py
+  - q-system/.q-system/scripts/test/test_cap_ladder_split_open_prs.py
   - q-system/.q-system/scripts/cap-ladder.py
   - q-system/.q-system/scripts/review-rounds.py
   - q-system/.q-system/scripts/review_dispute.py
