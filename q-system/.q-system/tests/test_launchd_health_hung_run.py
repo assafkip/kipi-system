@@ -8,6 +8,7 @@ import io
 import json
 import os
 import plistlib
+import re
 import signal
 import subprocess
 import sys
@@ -71,6 +72,10 @@ def test_every_case():
     state = json.loads((TMP / "state.json").read_text())
     check("a run ended by a signal teaches no length", state["runs"][JOB], [600.0] * 6)
     wd.run_limits(False, T + 300)
+    check("the log is there before the first hang", wd.ENDED_LOG.read_text(), "")
+    reader = next(c for c in json.loads((SCRIPTS.parent / "problem-classes.json").read_text())["classes"]
+                  if c["id"] == "C22")["symptom"][0]["re"]
+    read = lambda: len(re.findall(reader, wd.ENDED_LOG.read_text()))  # noqa: E731
     check("a line already read is not counted twice",
           len(json.loads((TMP / "state.json").read_text())["runs"][JOB]), 6)
     check("no history: four hours", wd.limit_for([5.0] * 4), 4 * 3600)
@@ -84,11 +89,13 @@ def test_every_case():
     check("one would-end line for one run",
           [l.split(" ", 1)[1][:9] for l in wd.ENDED_LOG.read_text().splitlines()], ["would end"])
     check("the longest sit is kept", json.loads((TMP / "state.json").read_text())["sat"][JOB], 601)
+    check("problem class C22 reads a would-end line", read(), 1)
     wd.ENDED_LOG.unlink()
     wd.END_FILE.write_text("*\n")
     wd.NEVER_END[JOB] = "writes into several repos"
     wd.run_limits(False, T + 602)
     check("a job that writes into repos is never ended", (ended, " kept " in wd.ENDED_LOG.read_text()), ([], True))
+    check("problem class C22 reads a kept line", read(), 1)
     del wd.NEVER_END[JOB]
     wd.ENDED_LOG.unlink()
 
@@ -97,6 +104,7 @@ def test_every_case():
     check("ended once it sat ten minutes past its limit", ended, [77])
     line = wd.ENDED_LOG.read_text()
     check("one line", line.count("\n"), 1)
+    check("problem class C22 reads an ended line", read(), 1)
     check("it names the job and what it waited on",
           f"ended {JOB} after 60 min (limit 50): no processor time" in line
           and "drop.py, lock followups.lock, network 1.2.3.4:443" in line, True)
@@ -143,6 +151,15 @@ def test_every_case():
     for i in range(5):
         wd.run_limits(False, T + 40000 + 300 * i)
     check("13 days old and answering: left alone", ended, [])
+    state = json.loads((TMP / "state.json").read_text())
+    state["runs"][JOB] = [120.0] * 5  # what a short crash loop leaves behind
+    (TMP / "state.json").write_text(json.dumps(state))
+    for i in range(3):
+        wd.run_limits(False, T + 41000 + 300 * i)
+    check("five quick crashes do not time a server that answers", ended, [])
+    wd.answers = lambda pid: None
+    wd.run_limits(False, T + 41900)
+    check("nor does one look that finds no socket", ended, [])
     wd.answers = lambda pid: False
     for i in range(2):
         wd.run_limits(False, T + 42000 + 300 * i)
@@ -173,6 +190,11 @@ def test_every_case():
             wd.run_limits(False, T + 60000 + 300 * i)
     check("the check names it", f"NOT SORTED {JOB} writes into repos" in out.getvalue(), True)
     check("and never ends it", ended, [])
+    (wd.LAUNCH_AGENTS / f"{JOB}.plist").unlink()
+
+    # an always-on job is sorted like any other
+    plan("git commit -m x")
+    check("an always-on job that writes into repos is named too", list(wd.unsorted_jobs({JOB: True})), [JOB])
     (wd.LAUNCH_AGENTS / f"{JOB}.plist").unlink()
 
     # dry ends nothing; importing and calling main never arms it

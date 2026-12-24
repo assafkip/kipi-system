@@ -1120,6 +1120,7 @@ MAY_END = {
     "com.kipi.launchd-health": "only names these commands",
     "com.kipi.run-limits": "only names these commands",
     "com.chief.livegate": "only names these commands",
+    "com.chief.hands": "a screen helper outside every repo; launchd starts it again",
     "com.ask.linear-project-updates": "only names these commands",
     "com.kipi.fleet-full-suite-scan": "changes no repo, replaces its report whole",
     "com.kipi.linear-alert-triage": "changes no repo, only Linear and its state",
@@ -1243,8 +1244,8 @@ def unsorted_jobs(jobs):
         try:
             plist = plistlib.loads(path.read_bytes())
             label = str(plist.get("Label") or path.stem)
-            if label not in jobs or label in NEVER_END or label in MAY_END or jobs[label]:
-                continue  # an always-on job is asked, and launchd starts it again
+            if label not in jobs or label in NEVER_END or label in MAY_END:
+                continue
             writes = writes_repos(plist)
         except Exception:  # noqa: BLE001 - unreadable is unknown, never safe
             label, writes = path.stem, None
@@ -1398,8 +1399,11 @@ def check_job(label, pid, keep_alive, state, table, now):
     state["watch"][label] = row
     # The longest any real run of this job sat: the evidence for or against IDLE_S.
     state["sat"][label] = max(round(sat), state["sat"].get(label, 0))
-    if keep_alive and len(runs) < MIN_RUNS:  # it never ends by itself: ask it instead
-        alive = answers(pid)
+    # A job with a socket is asked, and only that counts, however many restarts taught it a
+    # length: five quick crashes would call a healthy idle server hung (PR 1601 round 1). One
+    # that was asked before stays asked when lsof finds no socket this time.
+    alive = answers(pid) if keep_alive else None
+    if alive is not None or "missed" in (old or {}):
         row["missed"] = 0 if alive is not False else (old or {}).get("missed", 0) + 1
         return (f"no answer {row['missed']} times in a row" if row["missed"] >= NO_ANSWER_MAX else None), limit
     return why_end(table[pid]["age"], limit, sat), limit
@@ -1417,6 +1421,7 @@ def run_limits(dry_run, now=None):
         except BlockingIOError:
             print("run limits: another pass is running")
             return []
+        ENDED_LOG.touch()  # its reader calls a missing file unreadable, and says so every two hours
         jobs, state = own_jobs(), load_run_state()
         harvest_runs(state, jobs)
         never = {**unsorted_jobs(jobs), **NEVER_END}
