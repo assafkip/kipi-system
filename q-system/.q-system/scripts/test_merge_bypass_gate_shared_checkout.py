@@ -2,7 +2,8 @@
 """A shared checkout stays on main (ASK-7719).
 
 The first case is the command of 2026-12-23 9:41 PM PT: a cd into a worktree that was
-gone, then a git switch that ran in the shared checkout. Every repo here is a temp one.
+gone, then a git switch that ran in the shared checkout. The second is 2026-12-24 7:07 AM
+PT: the && guarded only the first command after it. Every repo here is a temp one.
 """
 import importlib.util
 import json
@@ -47,6 +48,7 @@ def _says(shared, command, cwd="shared"):
 
 @pytest.mark.parametrize("command, cwd", [
     ("cd ROOT/gone; git fetch -q origin main; git switch -c my-branch origin/main", "shared"),
+    ("cd ROOT/gone && git status --short | head -3; git switch -q -c new topic", "shared"),
     ("git switch topic", "shared"),
     ("git switch -c new", "shared/sub"),
     ("git switch --detach main", "shared"),
