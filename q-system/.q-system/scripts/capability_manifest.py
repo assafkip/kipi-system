@@ -37,6 +37,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -53,7 +54,7 @@ LIST_SECTIONS = (
     "skeleton_only",
     "declared_inert",
     "uncovered_known",
-    "scope_exempt",
+    "scope_exempt",  # read by nothing since ASK-7804: no test file is exempt
 )
 
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -455,3 +456,45 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# EVERY TEST FILE HAS ITS CHECK, BY CODE (ASK-7804). Founder, 2026-12-23: "each of the
+# two test checks assumed that the other one covered it. We can't have that. Each test
+# needs to have its own test check. It shouldn't be up to choice." On that day 284 of 870
+# test files had no declaration, five exemptions said another check ran them, and 35 were
+# run by nothing; a red test in one of them reached main (PR #1555). So a tracked test
+# file with no fragment is declared HERE, for the gate, and a fragment only adds detail:
+# a longer limit, `covers`, a quarantine with an end date.
+TEST_FILE = re.compile(r"(^|/)test[-_][^/]*\.(py|sh)$")
+_TEST_DEF = re.compile(r"^\s*(?:async\s+)?def test_\w*\s*\(", re.M)
+
+
+def runner_for(path, text):
+    """How a test file runs. Agrees with all 586 fragments of 2026-12-23: the only
+    difference is `python3` on a file that defines tests, and those have a fragment."""
+    if path.endswith(".sh"):
+        return "bash"
+    return "pytest" if _TEST_DEF.search(text) else "python3"
+
+
+def tracked_tests(root):
+    """Every test file git tracks, or None when `root` is not the top of a checkout.
+
+    git and not a directory walk: a walk of the main checkout enters the worktrees kept
+    inside it, which are other branches."""
+    if not (Path(root) / ".git").exists():
+        return None
+    got = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, text=True)
+    if got.returncode != 0:
+        # Never "no tests": the gate goes red and the picker runs everything.
+        raise RuntimeError("git ls-files failed in %s: %s" % (root, got.stderr.strip()[-200:]))
+    return [p for p in got.stdout.split("\0") if TEST_FILE.search(p) and (Path(root) / p).is_file()]
+
+
+def undeclared_tests(root, declared):
+    """[{path, runner}] for each tracked test file that is not in `declared`. Only in the
+    skeleton: an instance's own tests are its overlay's to declare."""
+    if not (Path(root) / "instance-registry.json").is_file():
+        return []
+    return [{"path": p, "runner": runner_for(p, (Path(root) / p).read_text(errors="replace"))}
+            for p in tracked_tests(root) or [] if p not in declared]

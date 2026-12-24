@@ -14,6 +14,7 @@ import argparse
 import json
 import pathlib
 import shutil
+import re
 import subprocess
 import sys
 import tempfile
@@ -819,97 +820,63 @@ def sec_skeleton_only_absent():
               rc == 1 and "declared-but-missing (outside scan root)" in out)
 
 
+def _git(root, *a):
+    env = {"PATH": __import__("os").environ["PATH"], "HOME": str(root.parent), "LC_ALL": "C"}
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", *a],
+                          cwd=root, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
 def sec_scan_scope():
-    """ASK-972: a declaration outside SCAN_ROOTS escaped BOTH directions silently.
+    """ASK-7804: every tracked test file has its check; none is exempt and none is asked for.
 
-    The F3 direction (an artifact appearing with no declaration) only ever sees
-    what `discover_tests` walks, so anything declared elsewhere sat in a scope
-    nothing measured -- and nothing SAID so. These cases pin the two halves of
-    the fix: an unannounced escape is refused, an announced one is counted out
-    loud and still has to exist.
-    """
-    stray = "test-stray-probe.sh"
-    # 1. THE REPRODUCER. Declaring a repo-root path is out of both scan roots.
-    #    Before the fix this was accepted in silence and the gate went GREEN.
+    ASK-972 refused a declaration outside the scan roots unless a scope_exempt entry named
+    it. Five entries then exempted 284 files on the word that another check ran them."""
+    stray = "plugins/x/tests/test-stray-probe.sh"
+    # 1. THE REPRODUCER. A red test outside the scan roots, declared nowhere: the gate runs it.
     with tempfile.TemporaryDirectory() as tmp:
-        root = make_repo(tmp)
-        add_test(root, stray)
-        m = base_manifest(expected_tests=[entry(stray)])
-        write_manifest(root, m)
-        rc, out = run_gate(root, "--check-only")
-        check("scan-scope: undeclared-exemption escape is RED",
-              rc == 1 and "outside the scan roots" in out)
-        check("scan-scope: the refusal NAMES the scan roots",
-              "q-system/.q-system/scripts" in out)
-
-    # 2. CONTROL. The same artifact inside a scan root is still reported by the
-    #    F3 direction exactly as before -- the fix must not trade one blindness
-    #    for another.
+        root = make_repo(pathlib.Path(tmp) / "r")
+        add_test(root, stray, body="echo FAIL stray; exit 1\n")
+        rc, out = run_gate(root)
+        check("one-check CONTROL: outside a git checkout the stray is not seen",
+              "test-stray-probe.sh" not in out)
+        _git(root, "init", "-q", "-b", "main")
+        _git(root, "add", "-A")
+        rc, out = run_gate(root)
+        check("one-check: a tracked test nobody declared RUNS and its red is the gate's",
+              rc == 1 and f"test-failed rc=1: {stray}" in out)
+    # 2. A scope_exempt entry buys nothing any more.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(pathlib.Path(tmp) / "r")
+        add_test(root, stray, body="echo FAIL stray; exit 1\n")
+        write_manifest(root, base_manifest(scope_exempt=[{"prefix": "plugins/", "reason": "x"}]))
+        _git(root, "init", "-q", "-b", "main")
+        _git(root, "add", "-A")
+        rc, out = run_gate(root)
+        check("one-check: an exemption does not silence it",
+              rc == 1 and f"test-failed rc=1: {stray}" in out)
+    # 3. CONTROL: an untracked file inside a scan root is still red by name.
     with tempfile.TemporaryDirectory() as tmp:
         root = make_repo(tmp)
         add_test(root, "q-system/.q-system/scripts/test-stray-probe.sh")
         rc, out = run_gate(root, "--check-only")
-        check("scan-scope CONTROL: in-scope undeclared still RED",
+        check("one-check CONTROL: an untracked test in a scan root is RED",
               rc == 1 and "present-but-undeclared" in out)
-
-    # 3. An ANNOUNCED escape is accepted -- and the run says how many entries
-    #    are riding it, so the boundary is legible on every run instead of
-    #    being a property you have to go read the source to discover.
-    exempt = [{"prefix": "test-", "reason": "repo-root automation tests"}]
+    # 4. A declaration outside the scan roots still has to exist.
     with tempfile.TemporaryDirectory() as tmp:
         root = make_repo(tmp)
-        add_test(root, stray)
-        m = base_manifest(expected_tests=[entry(stray)], scope_exempt=exempt)
-        write_manifest(root, m)
+        write_manifest(root, base_manifest(expected_tests=[entry(stray)]))
         rc, out = run_gate(root, "--check-only")
-        check("scan-scope: declared exemption is accepted", rc == 0)
-        check("scan-scope: the run REPORTS the F3-blind count",
-              "1 exempt from undeclared-artifact detection" in out)
-
-    # 4. An exemption waives the SCOPE check, never the EXISTENCE check. If it
-    #    waived both, `scope_exempt` would be a delete-anything hatch.
-    with tempfile.TemporaryDirectory() as tmp:
-        root = make_repo(tmp)
-        m = base_manifest(expected_tests=[entry(stray)], scope_exempt=exempt)
-        write_manifest(root, m)
-        rc, out = run_gate(root, "--check-only")
-        check("scan-scope: exempt-but-vanished is still RED",
+        check("one-check: declared-but-vanished is RED",
               rc == 1 and "declared-but-missing (outside scan root)" in out)
-
-    # 5. The instance-local overlay runs through the same validator, so it
-    #    cannot be used to smuggle in an escape the canonical manifest refuses.
+    # 5. An instance's overlay may not name a test its own discovery cannot see.
     with tempfile.TemporaryDirectory() as tmp:
         root = make_repo(tmp, skeleton=False)
         add_test(root, stray)
         (root / "capability-manifest.local.json").write_text(
             json.dumps({"expected_tests": [entry(stray)]}))
         rc, out = run_gate(root, "--check-only")
-        check("scan-scope: overlay cannot smuggle an escape",
+        check("one-check: an overlay test outside the scan roots is RED",
               rc == 1 and "outside the scan roots" in out)
-
-    # 6. The exemption list is itself validated: a reasonless or unsafe prefix
-    #    is a silent hole in the one place that is allowed to make holes.
-    #    The expected message is asserted EXACTLY, and the unknown-top-level-key
-    #    error is asserted ABSENT -- before scope_exempt was a known key these
-    #    same cases went red on "unknown top-level keys", which is a pass for
-    #    entirely the wrong reason.
-    for bad, want, why in (
-        (({"prefix": "test-"},), "scope_exempt entry needs prefix+reason", "reasonless"),
-        (({"prefix": "/etc/", "reason": "x"},),
-         "unsafe or non-relative prefix in scope_exempt", "absolute"),
-        (("test-",), "scope_exempt entry needs prefix+reason", "bare string"),
-    ):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_repo(tmp, manifest=base_manifest(scope_exempt=list(bad)))
-            rc, out = run_gate(root, "--check-only")
-            check(f"scan-scope: {why} scope_exempt entry RED",
-                  rc == 1 and want in out and "unknown top-level keys" not in out)
-
-
-def _git(root, *a):
-    env = {"PATH": __import__("os").environ["PATH"], "HOME": str(root.parent), "LC_ALL": "C"}
-    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", *a],
-                          cwd=root, env=env, check=True, capture_output=True, text=True).stdout.strip()
 
 
 def sec_diff_scope():
@@ -1015,8 +982,9 @@ def sec_pool():
         with tempfile.TemporaryDirectory() as tmp:
             root = mixed_repo(tmp)
             rc, out = run_gate(root, env=dict(os.environ, KIPI_CAPGATE_WORKERS=str(w)))
-            # the two runs use two tempdirs; the path is the only thing allowed to differ
-            outs[w] = (rc, out.replace(tmp, "TMP"))
+            # Two runs use two tempdirs and never the same tenth of a second: the path and
+            # the measured seconds are the only things allowed to differ.
+            outs[w] = (rc, re.sub(r"(?m)^(  ran \S+) [\d.]+s of", r"\1 _s of", out.replace(tmp, "TMP")))
     rc4, out4 = outs[4]
     check("pool: a failing and a timed-out entry are both reported at workers=4",
           rc4 == 1 and "test-failed rc=3" in out4 and "boom-detail-xyz" in out4

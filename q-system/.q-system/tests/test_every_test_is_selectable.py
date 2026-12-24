@@ -1,0 +1,74 @@
+"""Every test file has one check that runs it, and a change to it picks it (ASK-7804).
+
+Founder, 2026-12-23: "each of the two test checks assumed that the other one covered it.
+We can't have that. Each test needs to have its own test check. It shouldn't be up to
+choice." The capability gate (`validate` on GitHub) is that check. PR #1555 is the miss:
+its red test lived in this folder, `validate` exempted the folder and `verify` only maps
+a changed file inside a test's own suite.
+
+What proves a picked test RAN is not here: gate_parts.py --join compares the plan with the
+rows each part measured, on every run of `validate`.
+"""
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPTS = ROOT / "q-system" / ".q-system" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import capability_manifest  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("change_size", SCRIPTS / "change-size.py")
+cs = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cs)
+
+
+def _ls(*globs):
+    return subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", *globs], check=True,
+                          capture_output=True, text=True).stdout.split("\0")[:-1]
+
+
+def _picked(changed):
+    declared, fragments, covers = cs.read_declared(ROOT)
+    texts, _ = cs.read_code(ROOT)
+    verdict = cs.plan([(p, 1) for p in changed], declared, texts, fragments=fragments, covers=covers)
+    return set(declared) if verdict["full_suite"] else set(verdict["selected_tests"])
+
+
+def test_every_tracked_test_file_is_in_the_picker():
+    # Its own list, not the module's: a pattern that lost a spelling must show here.
+    files = {p for p in _ls() if Path(p).name.startswith(("test_", "test-"))
+             and p.endswith((".py", ".sh"))}
+    assert len(files) > 800
+    left = sorted(files - set(cs.read_declared(ROOT)[0]))
+    assert not left, f"{len(left)} test file(s) no check can pick: {left[:10]}"
+
+
+def test_a_change_to_a_test_picks_that_test():
+    # One that had no declaration on 2026-12-23, in the folder PR #1555 fell through.
+    mine = "q-system/.q-system/tests/test_disk_janitor_reclaim.py"
+    assert mine in _picked([mine])
+
+
+def test_a_change_to_a_script_picks_the_undeclared_test_that_drives_it():
+    # The One Road acceptance line, and the janitor of PR #1555.
+    assert "q-system/.q-system/tests/test_lean_call.py" in _picked(
+        ["q-system/.q-system/scripts/linear-dor-drafter.py"])
+    assert "q-system/.q-system/tests/test_disk_janitor_reclaim.py" in _picked(
+        ["q-system/.q-system/scripts/disk_janitor.py"])
+
+
+def test_the_runner_by_rule_is_the_runner_declared():
+    """A wrong runner is a green that ran nothing (ASK-1145)."""
+    for frag in (ROOT / capability_manifest.FRAGMENT_DIR / "expected_tests").glob("*.json"):
+        e = json.loads(frag.read_text())
+        got = capability_manifest.runner_for(e["path"], (ROOT / e["path"]).read_text(errors="replace"))
+        assert got == e["runner"] or (got, e["runner"]) == ("pytest", "python3"), e["path"]
+
+
+def test_every_tracked_shell_script_parses_with_bin_bash():
+    bad = [p for p in _ls("*.sh") if (ROOT / p).is_file()
+           and subprocess.run(["/bin/bash", "-n", str(ROOT / p)], capture_output=True).returncode]
+    assert not bad, bad
