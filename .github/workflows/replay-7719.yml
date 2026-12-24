@@ -1,0 +1,28 @@
+name: Replay ASK-7719 (branch only, never merged)
+on:
+  push:
+    branches: [ask-7719-measure]
+    paths: ['.measure/hist-slim.json', '.measure/replay.py', '.measure/pickers/**']
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          for p in .measure/pickers/*.py; do
+            python3 .measure/replay.py "$p" . .measure/hist-slim.json "$RUNNER_TEMP/out/$(basename "$p" .py).json"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: replay
+          path: ${{ runner.temp }}/out/*.json

@@ -2,6 +2,7 @@ name: Measure ASK-7719 (branch only, never merged)
 on:
   push:
     branches: [ask-7719-measure]
+    paths: [".measure/measure.py"]
 permissions:
   contents: read
 jobs:
