@@ -29,6 +29,7 @@
     "com.kipi.capability-expiry",
     "com.kipi.checkout-follow",
     "com.kipi.critical-stall",
+    "com.kipi.disk-dips",
     "com.kipi.dispatch",
     "com.kipi.fleet-api-report",
     "com.kipi.fleet-full-suite-scan",
