@@ -1650,6 +1650,44 @@ def reconcile_unlandable_markers(current_paths):
             pass
 
 
+def clear_report_markers_for(paths):
+    """End the ASK-5583 and fallback report events for paths just landed.
+
+    Reconcile runs at the start of a Stop. A path that drains, then is edited
+    and blocked again before the next Stop, is still dirty at that reconcile,
+    so the old marker survived a successful drain and suppressed the new report
+    (PR #1660 review, minor). Clearing at the moment the path lands closes that
+    window. Markers for paths still unlanded are left alone.
+    """
+    paths = set(paths)
+    if not paths:
+        return
+    stores = ((_refusal_marker_dir("auto-commit-skeleton-ask5583"), 2),
+              (_unlandable_marker_dir(), 1))
+    for directory, index in stores:
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            continue
+        for name in names:
+            marker = os.path.join(directory, name)
+            try:
+                with open(marker, encoding="utf-8") as fh:
+                    key = json.loads(fh.read().strip())
+            except (OSError, ValueError):
+                continue
+            if not (isinstance(key, list) and len(key) > index
+                    and isinstance(key[index], list)):
+                continue
+            recorded = {str(path) for path in key[index]}
+            if not recorded & paths:
+                continue
+            try:
+                os.remove(marker)
+            except OSError:
+                pass
+
+
 def _redact_for_linear(text, shown):
     """The report with client/deal terms masked by the repo's own guard.
 
@@ -2177,16 +2215,26 @@ def _retry_published_cleanups(paths):
     for pub in _read_drain_publications():
         entries = [(entry["path"], entry["tracked"], entry["hash"])
                    for entry in pub["entries"]]
-        retry = [entry for entry in entries if entry[0] in dirty]
-        if not retry:
-            changed = True
-            continue
-        covered.update(entry[0] for entry in retry)
-        done, still = _cleanup_landed(retry)
+        current = []
+        for entry in entries:
+            path, _tracked, expected = entry
+            if path not in dirty:
+                changed = True
+                continue
+            if _path_hash(path) != expected:
+                # The path was edited after its PR was published, so that PR
+                # no longer covers the working-tree bytes. Drop the stale
+                # record and let the new content drain instead of keeping it
+                # covered forever (PR #1660 review, major).
+                changed = True
+                continue
+            current.append(entry)
+        covered.update(entry[0] for entry in current)
+        done, still = _cleanup_landed(current)
         landed.extend(done)
         left.extend(still)
         still_set = set(still)
-        keep = [entry for entry in entries if entry[0] in still_set]
+        keep = [entry for entry in current if entry[0] in still_set]
         if keep:
             pub["entries"] = [{"path": path, "tracked": tracked, "hash": expected}
                               for path, tracked, expected in keep]
@@ -2357,6 +2405,10 @@ def hold_skeleton_default_branch(groups):
                   "(uncommitted, so local main stays at origin/main)")
     if content:
         landed, unlanded = drain_skeleton_content(content)
+        if landed:
+            # A landed path's earlier report is over. Do not let its marker
+            # dedupe a distinct blocked edit before the next clean Stop.
+            clear_report_markers_for(landed)
         for path in landed:
             print(f"auto-commit: landed {path} from the shared checkout; its "
                   "working-tree copy is clean")

@@ -485,3 +485,63 @@ def test_fallback_alert_returns_after_the_path_leaves_a_dirty_tree(tmp_path):
 
     alerts = (tmp_path / "notify.log").read_text().splitlines()
     assert len(alerts) == 2, alerts
+
+
+def test_an_edit_after_a_deferred_cleanup_is_not_covered_by_the_old_pr(tmp_path):
+    repo = make_repo(tmp_path)
+    rel = "q-system/canonical/a.md"
+    write(repo, rel, "after\n")
+    _transient_lsof(tmp_path)
+
+    first, gh_log, _, _ = run_hook(repo, tmp_path)
+    assert "opened https://example.invalid/pr/1" in first.stdout
+    assert (repo / rel).read_text() == "after\n"
+    first_branch = next(line.strip() for line in git(
+        repo, "branch", "--list", "sana/auto-commit-drain-*").stdout.splitlines()
+        if line.strip())
+
+    write(repo, rel, "new human bytes\n")
+    second, _, _, _ = run_hook(repo, tmp_path)
+
+    calls = [json.loads(line) for line in gh_log.read_text().splitlines()]
+    prs = [call for call in calls if call[:2] == ["pr", "create"]]
+    branches = [b.strip() for b in git(
+        repo, "branch", "--list", "sana/auto-commit-drain-*").stdout.splitlines()
+        if b.strip()]
+    new_branches = [b for b in branches if b != first_branch]
+    assert len(prs) == 2, (first.stdout, second.stdout, calls)
+    assert len(new_branches) == 1, (first.stdout, second.stdout, branches)
+    assert git(repo, "show",
+               f"{new_branches[0]}:{rel}").stdout == "new human bytes\n"
+
+
+@pytest.mark.parametrize("linear_available", [True, False],
+                         ids=["ask5583", "fallback"])
+def test_a_successful_drain_ends_the_report_event_for_the_landed_path(
+        tmp_path, linear_available):
+    repo = make_repo(tmp_path)
+    rel = "q-system/canonical/a.md"
+    write(repo, "q-system/memory/open-loops.json", '["live"]\n')
+    env = {} if linear_available else {
+        "KIPI_AUTOCOMMIT_LINEAR_SYNC": str(tmp_path / "no-linear-sync.py")}
+
+    write(repo, rel, "first\n")
+    git(repo, "add", "--", rel)
+    run_hook(repo, tmp_path, env)
+
+    git(repo, "reset", "-q", "HEAD", "--", rel)
+    run_hook(repo, tmp_path, env)
+
+    write(repo, rel, "second\n")
+    git(repo, "add", "--", rel)
+    run_hook(repo, tmp_path, env)
+
+    if linear_available:
+        reported = [json.loads(line) for line in
+                    (tmp_path / "linear.log").read_text().splitlines()]
+        notes = [call for call in reported
+                 if call[:2] == ["progress", "ASK-5583"] and rel in call[2]]
+        assert len(notes) == 2, reported
+    else:
+        alerts = (tmp_path / "notify.log").read_text().splitlines()
+        assert len([alert for alert in alerts if rel in alert]) == 2, alerts
