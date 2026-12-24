@@ -2942,6 +2942,41 @@ class PartsBesideASecret(LaneCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.left(lane), [".env", "c.txt"], log_text(self.e.home))
 
+    def lane_with_a_link_to_a_part(self, slug):
+        """A uv cache: wheels-v6 holds absolute links to folders in archive-v0."""
+        lane = self.lane(slug)
+        for rel in (".env", "a/pkg/f.txt", "b/g.txt", "c/h.txt"):
+            self.write(os.path.join(lane, rel), b"x")
+        os.symlink(os.path.join(lane, "a", "pkg"), os.path.join(lane, "b", "link"))
+        return lane
+
+    def test_a_link_whose_target_this_run_took_is_not_work(self):
+        """1.3 GB stayed for it (2026-12-23): a link to a folder counts as a file for os.walk
+        from the moment its target is gone, so it looked new."""
+        lane = self.lane_with_a_link_to_a_part("links")
+        rc, out = self.run_rule(self.module("links"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.left(lane), [".env"], log_text(self.e.home))
+        self.assertEqual([n for n in "abc" if os.path.lexists(os.path.join(lane, n))], [])
+
+    def test_a_link_the_owner_points_elsewhere_during_the_run_is_work(self):
+        lane = self.lane_with_a_link_to_a_part("relink")
+        module = self.module("relink")
+        real, link = module.delete_proven, os.path.join(lane, "b", "link")
+
+        def then_relink(*args, **kwargs):
+            done = real(*args, **kwargs)
+            if os.path.lexists(link):
+                os.unlink(link)
+                os.symlink(os.path.join(lane, "c"), link)
+            return done
+        with mock.patch.object(module, "delete_proven", then_relink):
+            rc, out = self.run_rule(module)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([n for n in "abc" if os.path.isdir(os.path.join(lane, n))], ["b", "c"],
+                         log_text(self.e.home))
+        self.assertIn("b/link was written during this run", looked_text(self.e.home))
+
     def test_every_part_of_a_ticket_folder_goes_in_one_run(self):
         """A delete renews the ctime of the folder above. The clock stands one second past
         the rule's day, so that new ctime reads as "put here just now"."""
