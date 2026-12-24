@@ -30,24 +30,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      # The caller's tree: used to prove the revert on a copy.
+      # The caller's tree: used to prove the revert on a copy of latest main.
       - name: Check out the repository this merge landed in
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository }}
-          ref: ${{ inputs.merge_sha || github.sha }}
+          ref: ${{ github.event.repository.default_branch || 'main' }}
           path: target
           fetch-depth: 0
           persist-credentials: false
 
-      # The one copy of the script. In a reusable workflow job.workflow_* names
-      # the called workflow, so a caller runs the reviewed file at the commit
-      # it pinned, not a copy in its own tree.
+      # The one copy of the script. In a reusable workflow github.workflow_*
+      # names the called workflow, so a caller runs the reviewed file at the
+      # commit it pinned, not a copy in its own tree.
       - name: Check out the merge-line script
         uses: actions/checkout@v6
         with:
-          repository: ${{ job.workflow_repository || github.repository }}
-          ref: ${{ job.workflow_sha || github.sha }}
+          repository: ${{ github.workflow_repository || github.repository }}
+          ref: ${{ github.workflow_sha || github.sha }}
           path: merge-line-src
           fetch-depth: 1
           persist-credentials: false

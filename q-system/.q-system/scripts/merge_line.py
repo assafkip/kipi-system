@@ -129,6 +129,12 @@ def run_finished_at(run: Mapping[str, Any]) -> Optional[dt.datetime]:
                               "createdAt", "started_at", "startedAt"))
 
 
+def run_started_at(run: Mapping[str, Any]) -> Optional[dt.datetime]:
+    """The run list's start time, never the artifact's end-of-run write time."""
+    return _parse_time(_first(run, "started_at", "startedAt", "createdAt",
+                              "created_at"))
+
+
 def run_id(run: Mapping[str, Any]) -> Optional[str]:
     value = _first(run, "databaseId", "database_id", "run_id", "runId", "id")
     if value is None:
@@ -222,7 +228,7 @@ def tested_tree_record(repo_dir: Path, sha: str = "HEAD",
         raise ValueError(f"cannot read tree for {sha}")
     parents = commit_parents(repo_dir, sha)
     tested_sha = git_output(repo_dir, "rev-parse", sha) or sha
-    base_sha = parents[1] if len(parents) > 1 else (parents[0] if parents else "")
+    base_sha = parents[0] if parents else ""
     record: Dict[str, Any] = {
         "schema": SCHEMA,
         "tree": tree,

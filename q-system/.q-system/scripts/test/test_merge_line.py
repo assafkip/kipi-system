@@ -270,3 +270,134 @@ def test_the_workflows_skip_only_on_proof_and_never_publish_a_rule_status():
     assert "git push" not in merge_line_wf
     assert "gh pr comment" not in merge_line_wf
     assert "gh pr create" not in merge_line_wf
+
+
+def test_reusable_workflow_uses_the_called_workflow_repository_and_sha():
+    root = Path(__file__).resolve().parents[4]
+    text = (root / ".github/workflows/merge-line.yml").read_text()
+    assert "repository: ${{ github.workflow_repository }}" in text
+    assert "ref: ${{ github.workflow_sha }}" in text
+    assert "job.workflow_repository" not in text
+    assert "job.workflow_sha" not in text
+
+
+def test_the_revert_checkout_tracks_the_latest_default_branch():
+    root = Path(__file__).resolve().parents[4]
+    text = (root / ".github/workflows/merge-line.yml").read_text()
+    assert "ref: ${{ github.event.repository.default_branch || 'main' }}" in text
+
+
+def test_pr_merge_answer_names_the_target_parent_as_its_base(tmp_path):
+    repo, merge_sha = _git_repo(tmp_path)
+    parents = _run(repo, "show", "-s", "--format=%P", merge_sha).split()
+    assert len(parents) == 2
+    answer = merge_line.tested_tree_record(repo, merge_sha)
+    assert answer["base_sha"] == parents[0]
+    assert answer["base_sha"] != parents[1]
+    assert answer["base_tree"] == merge_line.tree_for_commit(repo, parents[0])
+
+
+def test_reused_green_wait_uses_the_run_start_not_the_artifact_write(tmp_path, monkeypatch):
+    repo, merge_sha = _git_repo(tmp_path)
+    started = NOW - timedelta(minutes=20)
+    finished = NOW
+    monkeypatch.setattr(merge_line, "_github_commit", lambda repo, sha: {
+        "commit": {"committer": {"date": finished.isoformat()}},
+        "parents": [{"sha": "new-main"}],
+    })
+    monkeypatch.setattr(merge_line, "_wait_for_validate", lambda *args, **kwargs: None)
+    monkeypatch.setattr(merge_line, "find_tested_green", lambda *args, **kwargs: {
+        "tree": "tree",
+        "base_sha": "old-base",
+        "created_at": finished.isoformat(),
+        "createdAt": started.isoformat(),
+        "updatedAt": finished.isoformat(),
+        "conclusion": "success",
+        "databaseId": 42,
+        "url": "https://example.invalid/runs/42",
+    })
+    out = tmp_path / "record.jsonl"
+    rc = merge_line.main([
+        "record", "--repo", "owner/repo", "--repo-dir", str(repo),
+        "--sha", merge_sha, "--out", str(out),
+    ])
+    assert rc == 0
+    record = json.loads(out.read_text())
+    assert record["line"]["wait_minutes"] == 20.0
+
+
+def test_report_discovery_reads_past_one_hundred_runs(tmp_path):
+    runs = [{"databaseId": number} for number in range(1, 102)]
+
+    def runner(argv, **kwargs):
+        if argv[:3] == ["gh", "run", "list"]:
+            limit = int(argv[argv.index("--limit") + 1])
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps(runs[:limit]), stderr="")
+        if argv[:3] == ["gh", "run", "download"]:
+            rid = argv[3]
+            target = Path(argv[argv.index("--dir") + 1])
+            target.mkdir(parents=True, exist_ok=True)
+            (target / f"{rid}.jsonl").write_text(json.dumps({"merge_sha": rid}) + "\n")
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        raise AssertionError(argv)
+
+    records = merge_line._discover_records("owner/repo", 7, NOW, runner=runner)
+    assert len(records) == 101
+
+
+def test_report_api_failure_is_not_a_clean_empty_report(monkeypatch, capsys):
+    monkeypatch.setattr(merge_line, "_gh_json", lambda *args, **kwargs: None)
+    rc = merge_line.main(["report", "--days", "7", "--repo", "owner/repo"])
+    captured = capsys.readouterr()
+    assert rc != 0
+    assert "merges:" not in captured.out
+    assert "report" in captured.err.lower()
+
+
+def test_report_download_failure_is_not_a_partial_report(monkeypatch, capsys):
+    monkeypatch.setattr(
+        merge_line, "_gh_json", lambda *args, **kwargs: [{"databaseId": 1}])
+    monkeypatch.setattr(
+        merge_line, "_gh",
+        lambda args, **kwargs: subprocess.CompletedProcess(
+            args, 1, stdout="", stderr="artifact unavailable"))
+    rc = merge_line.main(["report", "--days", "7", "--repo", "owner/repo"])
+    captured = capsys.readouterr()
+    assert rc != 0
+    assert "merges:" not in captured.out
+    assert "report" in captured.err.lower()
+
+
+def test_revert_probe_uses_latest_main_when_the_checkout_is_historical(tmp_path):
+    repo, merge_sha = _git_repo(tmp_path)
+    (repo / "change.txt").write_text("main moved on\n")
+    _run(repo, "add", "-A")
+    _run(repo, "commit", "-q", "-m", "later main change")
+    _run(repo, "checkout", "-q", "--detach", merge_sha)
+    assert merge_line.probe_revert(repo, merge_sha) is False
+
+
+def test_overlapping_breaks_share_one_red_interval_and_one_change_count():
+    started = NOW - timedelta(minutes=60)
+    first = merge_line.build_record(
+        repo="owner/repo", merge_sha="first", merged_at=started.isoformat(),
+        base_sha="base", parent_sha="base",
+        validate_run=_green(conclusion="failure"),
+        rerun=_green(conclusion="failure"),
+    )
+    second = merge_line.build_record(
+        repo="owner/repo", merge_sha="second",
+        merged_at=(started + timedelta(minutes=10)).isoformat(),
+        base_sha="base", parent_sha="base",
+        validate_run=_green(conclusion="failure"),
+        rerun=_green(conclusion="failure"),
+    )
+    green = merge_line.build_record(
+        repo="owner/repo", merge_sha="green", merged_at=NOW.isoformat(),
+        base_sha="base", parent_sha="base",
+        validate_run=_green(conclusion="success"),
+    )
+    summary = merge_line.summarize([first, second, green], now=NOW)
+    assert summary["red_main_minutes"] == 60.0
+    assert summary["changes_hit"] == 2
