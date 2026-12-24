@@ -3,7 +3,8 @@ name: Proof ASK-7854 (20 passes, branch only, never merged)
 # The spec asks for 20 passes of the repaired tests. On the Mac the series kept
 # stopping at the 5 GB disk limit, so the passes run here, each on a clean
 # machine. Every test prints its own path at start and end: a pass counts only
-# when the log names all seven.
+# when the log names it. The first seven are the tests of the first proof run. The
+# other nine are the ones that #1556, #1593 and #1584 repaired after that run.
 on:
   push:
     branches: [sana/ask-7854-proof]
@@ -20,7 +21,7 @@ jobs:
       # 10 and not 20: the open PRs need machines too.
       max-parallel: 10
       matrix:
-        n: [1, 2]
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -54,39 +55,14 @@ jobs:
           for t in test-kipi-update-safety.sh test-worker-starts-review.sh test-findings-block-reader.sh test-worker-ready-cap.sh test-converge-removes-tree.sh test-worker-env-halt.sh; do
             one "$T/$t" bash "$T/$t"
           done
+          for t in test-kipi-update-dry-final-state.sh test-worker-closed-head.sh test-token-guard-hook-behavior.sh; do
+            one "$T/$t" bash "$T/$t"
+          done
+          one q-system/.q-system/test_verify_concurrent.sh bash q-system/.q-system/test_verify_concurrent.sh q-system/.q-system/verify.sh
+          for t in "$T/test-fleet-health-daily.py" "$T/test_owner_assaf_route.py" q-system/.q-system/scripts/test_token_guard_commit_forms.py; do
+            one "$t" python3 "$t"
+          done
+          for t in q-system/.q-system/tests/test_token_guard.py q-system/.q-system/tests/test_install_claude_hooks.py; do
+            one "$t" python3 -m pytest -q -p no:cacheprovider "$t"
+          done
           echo "PASS $N ALL GREEN on $GITHUB_SHA"
-      - name: Probe, which of the later repaired tests run on Linux
-        if: always()
-        env:
-          CI: true
-          KIPI_TEST: "1"
-          N: ${{ matrix.n }}
-        run: |
-          export QROOT="$GITHUB_WORKSPACE/q-system"
-          T=q-system/.q-system/scripts/test
-          probe() {
-            local name="$1"; shift
-            local t0=$SECONDS rc=0
-            timeout 600 "$@" > "$RUNNER_TEMP/out.txt" 2>&1 || rc=$?
-            echo "PROBE $N rc=$rc $((SECONDS - t0))s $name"
-            [ "$rc" = 0 ] || tail -25 "$RUNNER_TEMP/out.txt"
-          }
-          probe dry-final-state bash $T/test-kipi-update-dry-final-state.sh
-          probe worker-closed-head bash $T/test-worker-closed-head.sh
-          probe verify-concurrent bash q-system/.q-system/test_verify_concurrent.sh q-system/.q-system/verify.sh
-          probe fleet-health-daily python3 $T/test-fleet-health-daily.py
-          probe token-guard-hook bash $T/test-token-guard-hook-behavior.sh
-          probe owner-assaf-route python3 $T/test_owner_assaf_route.py
-          probe commit-forms python3 q-system/.q-system/scripts/test_token_guard_commit_forms.py
-          probe token-guard python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_token_guard.py
-      # A measurement, not a check: main went red once because this file ran past
-      # its 60 second limit (run 51446461253). Twenty timings say how often it is close.
-      - name: Time the slow installer test, case by case
-        if: always()
-        continue-on-error: true
-        env:
-          CI: true
-          KIPI_TEST: "1"
-        run: |
-          nproc
-          python3 -m pytest -q -p no:cacheprovider --durations=0 --durations-min=0.5 q-system/.q-system/tests/test_install_claude_hooks.py | tail -40
