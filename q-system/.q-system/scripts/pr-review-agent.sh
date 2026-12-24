@@ -823,13 +823,38 @@ if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
   # branch (ASK-5485: $ISSUE was not the title's id, so the same-issue case never matched).
   _myissue="$(printf '%s' "$_mtitle" | grep -oE 'ASK-[0-9]+' | head -1)"
   _ladder_state="${CAP_LADDER_STATE:-$HOME/.local/state/kipi/cap-ladder/state.json}"
+  _capq=""; _capn=0
   for _m in "$ENGINE_DIR"/.round-cap-"${REVIEW_SLUG//\//_}"-pr-*; do
     [ -f "$_m" ] || continue
     _n="${_m##*-pr-}"
-    [ "$_n" != "$PR" ] || continue
-    _o="$(gh pr view "$_n" $KIPI_GH_REPO_ARGS --json headRefName,state,title -q '.headRefName + "\t" + .state + "\t" + .title' 2>/dev/null || true)"
-    _ohead="${_o%%$'\t'*}"; _rest="${_o#*$'\t'}"; _ostate="${_rest%%$'\t'*}"; _otitle="${_rest#*$'\t'}"
-    [ "$_ostate" = "CLOSED" ] || continue
+    case "$_n" in ''|*[!0-9]*|"$PR") continue ;; esac
+    _capq="$_capq p$_n:pullRequest(number:$_n){number headRefName state title}"; _capn=$((_capn + 1))
+  done
+  # ONE QUERY FOR ALL CAPPED PRS, NOT ONE PER PR (ASK-7444). This block asked GitHub about each
+  # marker by itself: 117 calls and 65 to 80 seconds in every review on 2026-12-23. That was 5,932
+  # of about 9,100 GraphQL calls an hour, over the 5,000 GitHub allows one login, so GitHub refused
+  # the whole fleet's pull request reads. One query with every number costs 1 point.
+  _closed=""
+  if [ -n "$_capq" ]; then
+    # -F, so an empty slug keeps gh's own {owner}/{repo} placeholders (see STATUS_REPO_PATH).
+    _capout="$(gh api graphql -F owner="${STATUS_REPO_PATH%%/*}" -F name="${STATUS_REPO_PATH#*/}" \
+      -f query="query(\$owner:String!,\$name:String!){repository(owner:\$owner,name:\$name){$_capq}}" 2>&1)" || true
+    # Exit 3 = GitHub gave no list. That is unknown, never "no capped PR": say it, do not refuse.
+    _closed="$(CAPOUT="$_capout" python3 -c '
+import json, os, sys
+raw = os.environ["CAPOUT"]
+try:
+    rows = json.JSONDecoder().raw_decode(raw[raw.index("{"):])[0]["data"]["repository"].values()
+except (ValueError, KeyError, TypeError, AttributeError):
+    sys.exit(3)
+for r in rows:
+    if r and r["state"] == "CLOSED":
+        print(r["number"], r["headRefName"], " ".join(r["title"].split()), sep="\t")
+')" || echo "  WARN: could not read the $_capn capped PR(s) of ${REVIEW_SLUG:-this repo} from GitHub; reopen check skipped (unknown, not refused): $(printf '%s' "$_capout" | tr '\n' ' ' | cut -c1-200)" >&2
+  fi
+  # fd 3, not stdin: git and gh run inside this loop and would eat the list.
+  while IFS=$'\t' read -r _n _ohead _otitle <&3; do
+    [ -n "$_n" ] || continue
     _oissue="$(printf '%s' "$_otitle" | grep -oE 'ASK-[0-9]+' | head -1)"
     if { [ -n "$_head" ] && [ "$_head" = "$_ohead" ]; } || { [ -n "$_myissue" ] && [ "$_myissue" = "$_oissue" ]; }; then
       # A REOPEN NEEDS THE CAPPED WORK TO BE LIVE (ASK-6627, ASK-7106). Same rule as
@@ -897,7 +922,9 @@ if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
       case "$_bline" in "Ladder-successor: opened by cap-ladder.py"*|"Resumes #$_n"|"Resumes #$_n"[!0-9]*) continue ;; esac
       REOPEN_OF="$_n"; break
     fi
-  done
+  done 3<<EOF_CAPPED
+$_closed
+EOF_CAPPED
 fi
 # CARRY AN APPROVAL ONLY ACROSS A PUSH THAT LEAVES THE PR'S OWN DIFF UNCHANGED (ASK-6785,
 # narrowed by ASK-6902). Any push after an approval voided the required status, so an
@@ -2846,13 +2873,14 @@ note_degraded_transition() {   # note_degraded_transition <0|1> [reason]
 # review-risk-lib.sh, cap-ladder.py) and gets it. Before, that chain fell into the single-login
 # arm below and Codex primary read its own approval, or, out of credit, withdrew it.
 # KIPI_RISK_SEAT_SHA is set by the hold's own launcher, so that start is a second read also when
-# a push moved the head after it: no first read is on record at the new head then, and Codex
-# primary read it, under a name the hold took for another model.
+# a push moved the head after it. No first read is on record at the new head then: Codex primary
+# gave both reads, or with Codex out one Opus model did and the hold had no end. So the start
+# takes the first reader's name from the PR's record at any head.
 SECOND_READ=0
 [ "$ENGINE" = "codex" ] && [ -n "${KIPI_RISK_SEAT_SHA:-}" ] && SECOND_READ=1
 if [ "$ENGINE" = "codex" ] && [ -n "${HEAD_SHA:-}" ]; then
-  _first_by="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("reviewed_by") or "" if d.get("head_sha")==sys.argv[2] else "")' \
-                 "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" "$HEAD_SHA" 2>/dev/null || true)"
+  _first_by="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("reviewed_by") or "" if sys.argv[3] or d.get("head_sha")==sys.argv[2] else "")' \
+                 "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" "$HEAD_SHA" "${KIPI_RISK_SEAT_SHA:-}" 2>/dev/null || true)"
   [ -n "$_first_by" ] && SECOND_READ=1
   if [ -n "$_first_by" ] && [ "$_first_by" = "$CLAUDE_MODEL" ]; then
     _other="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude --not-model "$_first_by" --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --tree "$REVIEW_REPO" 2>/dev/null)"
