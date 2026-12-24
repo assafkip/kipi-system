@@ -51,6 +51,9 @@ ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 # verify.sh and pr_verify.py are this repo's own test runners.
 TEST_SCRIPT = re.compile(r"(test[-_].*|verify|pr_verify)\.(sh|py)$")
 SEPARATORS = ";&|()\n"
+# Options of a prefix or a shell that take the next word, so that word is not the command.
+VALUE_OPTS = {"env": {"-u", "--unset", "-C", "--chdir"}, "timeout": {"-k", "-s", "--kill-after", "--signal"},
+              "shell": {"-o", "-O", "+o", "+O", "--rcfile", "--init-file"}}
 PREFIXES = {"sudo", "command", "builtin", "time", "nohup", "exec", "env", "do", "then", "else", "!"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
@@ -76,8 +79,8 @@ def _segments(command: str) -> list:
     lex.commenters = ""      # shlex eats the newline with the comment, joining two commands
     try:
         words = list(lex)
-    except ValueError:       # an open quote: read it line by line
-        return [line.split() for line in command.splitlines()]
+    except ValueError:       # an open quote: split at every separator, quoted or not
+        return [part.split() for part in re.split(r"[;&|()\n]+", command)]
     out = [[]]
     for word in words:
         if word and set(word) <= set(SEPARATORS):
@@ -87,15 +90,21 @@ def _segments(command: str) -> list:
     return out
 
 
+def _skip_options(words: list, i: int, takes_value: set) -> int:
+    """The index of the first word from i on that is no option and no option's value."""
+    while i < len(words) and words[i][:1] in ("-", "+"):
+        i += 2 if words[i] in takes_value else 1
+    return i
+
+
 def _strip_prefix(words: list) -> list:
     """`FOO=1 timeout 600 pytest` is a pytest."""
     i = 0
     while i < len(words):
         if words[i] == "timeout":
-            i += 1
-            while i < len(words) and words[i].startswith("-"):
-                i += 1
-            i += 1           # the duration
+            i = _skip_options(words, i + 1, VALUE_OPTS["timeout"]) + 1       # and the duration
+        elif words[i] == "env":
+            i = _skip_options(words, i + 1, VALUE_OPTS["env"])
         elif words[i] in PREFIXES or ASSIGNMENT.match(words[i]):
             i += 1
         else:
@@ -110,8 +119,11 @@ def _segment_action(words: list):
     cmd, args = os.path.basename(words[0]), words[1:]
     script = next((a for a in args if not a.startswith("-")), "")
     if cmd in SHELLS:
-        if args and re.match(r"-[a-z]*c$", args[0]):
-            return _command_action(args[1]) if len(args) > 1 else None
+        # bash reads flags up to its first plain word, so `-c` may follow `-l` or `-o pipefail`.
+        end = _skip_options(args, 0, VALUE_OPTS["shell"])
+        if any(re.match(r"-[a-z]*c$", a) for a in args[:end]):
+            return _command_action(args[end]) if end < len(args) else None
+        script = args[end] if end < len(args) else ""
         return "test" if TEST_SCRIPT.match(os.path.basename(script)) else None
     if cmd.startswith("python"):
         if "-m" in args:

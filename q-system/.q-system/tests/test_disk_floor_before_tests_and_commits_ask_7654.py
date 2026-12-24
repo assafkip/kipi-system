@@ -57,6 +57,15 @@ def run_hook(cfg, command):
     "cd /tmp/repo # the lane's tree\npython3 -m pytest -q 2>&1 | tail -5",
     "(cd /tmp/repo && pytest -q)",
     "git commit -m 'save' && pytest -q",
+    # A prefix command's own options, and a shell with flags before -c.
+    "env -u ANTHROPIC_API_KEY python3 -m pytest -q",
+    "env -i PATH=/usr/bin pytest -q",
+    "timeout -k 5 600 pytest -q",
+    "bash -l -c 'pytest -q'",
+    "bash -o pipefail -c 'pytest -q'",
+    "zsh --login -c 'pytest -q'",
+    # An open quote: each command on the line still counts.
+    "echo it's done; pytest -q",
 ])
 def test_a_test_run_is_refused_under_the_floor(tmp_path, command):
     kind, text = answer(tmp_path, command)
@@ -85,6 +94,9 @@ def test_a_commit_is_warned_about_and_never_refused(tmp_path, command):
     "python3 -c 'print(\"pytest\")'",
     "cat > notes.md <<EOF\npytest tests/\ngit commit\nEOF",
     "rg pytest q-system",
+    "env -u pytest git status",
+    "bash 'pytest notes.sh' -c now",       # -c after the script is the script's own flag
+    "bash -l -c 'echo pytest'",
 ])
 def test_an_unrelated_command_is_silent_under_the_floor(tmp_path, command):
     assert answer(tmp_path, command)[0] == "silent", command
