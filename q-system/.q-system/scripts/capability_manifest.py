@@ -175,7 +175,8 @@ def load(root, errors=None):
         items = []
         if sdir.is_dir():
             for frag in sorted(sdir.iterdir()):
-                if frag.name.startswith("."):
+                # .DS_Store, yes; the declaration of a test inside a dot folder, no.
+                if frag.name.startswith(".") and frag.suffix != ".json":
                     continue
                 if not frag.is_file() or frag.suffix != ".json":
                     _err(errors, "non-JSON fragment: %s/%s/%s"

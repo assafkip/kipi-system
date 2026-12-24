@@ -224,6 +224,10 @@ def validate_test_entry(entry, seen, errors):
         reason = entry.get("serial_reason")
         if entry["serial"] is not True or not (isinstance(reason, str) and reason.strip()):
             errors.append(f"serial must be true and come with a non-empty serial_reason: {p}")
+    # ASK-7804: a test whose subject is macOS itself. It gets a macOS machine in
+    # `validate`; it is never skipped, so the only value is the one a machine exists for.
+    if "os" in entry and (entry["os"] != "mac" or not str(entry.get("os_reason") or "").strip()):
+        errors.append(f"os must be \"mac\" and come with a non-empty os_reason: {p}")
 
 
 # A declared test's runner has to be the one that actually EXECUTES it.
@@ -881,6 +885,12 @@ def run_tests(root, manifest, mode, errors, notes, only=None):
             slots.append(("note", f"QUARANTINED (until {q['expires']}, {q['spillover_id']}): "
                                   f"{path} — {q['reason']}"))
             continue
+        if entry.get("os") == "mac" and sys.platform != "darwin":
+            # Not in gate_parts.ACCOUNTED: a plan that sends it to a Linux machine is
+            # red at the join. The nightly has no parts, so there it is said by name.
+            rows.append({"path": path, "state": "needs-mac"})
+            notes.append(f"NOT RUN, needs macOS: {path} ({entry['os_reason']})")
+            continue
         full = root / path
         if not full.is_file():
             rows.append({"path": path, "state": "no-file"})
@@ -1316,7 +1326,7 @@ def main():
                  f"{len(manifest.get('skeleton_only', []))} skeleton-only, "
                  f"{len(manifest.get('declared_inert', []))} declared-inert")
     derived = sum(1 for e in expected if isinstance(e, dict) and set(e) == {"path", "runner"})
-    notes.append(f"one check per test file: {len(expected)} files, all run by this gate; "
+    notes.append(f"one check per test file: {len(expected)} files, all this gate's; "
                  f"{derived} carry no detail beyond their path and runner")
     # Measured before anything is failed, so a manifest-level finding main
     # already carries is demoted too. Under --diff-base only.

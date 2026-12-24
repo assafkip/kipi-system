@@ -12,6 +12,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPTS="$(cd "$HERE/.." && pwd)"
 REAL_HOOK="$HOME/.claude/hooks/destructive-op-deny.sh"
+# No live hook (a GitHub runner): the copy this repo installs from (ASK-7804).
+[ -f "$REAL_HOOK" ] || REAL_HOOK="$HERE/../../../../q-system/.q-system/hooks/destructive-op-deny.sh"
 
 fail=0
 ok()  { printf 'ok   - %s\n' "$1"; }

@@ -1,0 +1,9 @@
+{
+ "path": "plugins/kipi-design/hooks/tests/test_publish_gate.py",
+ "quarantine": {
+  "expires": "2027-01-23",
+  "reason": "its subject, design_room_pipeline, lives in another repo (ASK-1129), so here its one test always skips and pytest exits 5. It moves to that repo or goes; until then no check in this repo proves it.",
+  "spillover_id": "ASK-7804"
+ },
+ "runner": "pytest"
+}
