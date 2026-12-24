@@ -280,7 +280,7 @@ pairs = {"view": threading.Barrier(2), "text": threading.Barrier(2)}
 alone, seen, real_gh = [], [], g.gh
 
 
-def paired_gh(args, cwd):
+def paired_gh(args, cwd, until=None):
     seen.append(tuple(args))
     joined = " ".join(args)
     kind = "view" if args[1] == "view" or "/files" in joined else "text" if "contents/.prd-os/issues/" in joined else ""

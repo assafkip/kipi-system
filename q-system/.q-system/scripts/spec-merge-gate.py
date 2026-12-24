@@ -53,6 +53,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 SPEC_DIR = ".prd-os/issues/"
 TICKET_RE = re.compile(r"^(ASK-\d+)(?:-[\w-]+)?$")
@@ -171,9 +172,10 @@ class CannotTell(Exception):
     pass
 
 
-def gh(args: list[str], cwd: str) -> str:
+def gh(args: list[str], cwd: str, until: float | None = None) -> str:
+    timeout = 60 if until is None else max(0.05, until - time.monotonic())
     try:
-        p = subprocess.run(["gh"] + args, capture_output=True, text=True, timeout=60, cwd=cwd,
+        p = subprocess.run(["gh"] + args, capture_output=True, text=True, timeout=timeout, cwd=cwd,
                            stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise CannotTell(f"gh {' '.join(args[:2])} could not run ({exc})")
@@ -185,7 +187,9 @@ def gh(args: list[str], cwd: str) -> str:
     return p.stdout
 
 
-def check(n: str, cwd: str, own_order: bool = False) -> tuple[int, str]:
+def check(n: str, cwd: str, own_order: bool = False, until: float | None = None) -> tuple[int, str]:
+    """(exit code, line). `until` is a time.monotonic() at which every call to GitHub ends, for
+    merge-bypass-gate.py, which has five seconds for everything."""
     # A REPO WITH NO SPEC DIR HAS NO SPEC TO HOLD. Asked of the checkout, with no
     # gh call: most fleet repos and every fake-gh test repo have no .prd-os/issues,
     # and a gh round trip there could only fail closed on a question with no
@@ -194,14 +198,14 @@ def check(n: str, cwd: str, own_order: bool = False) -> tuple[int, str]:
     if not os.path.isdir(os.path.join(cwd, SPEC_DIR)):
         return 0, ""
     # SIDE BY SIDE (ASK-4947). One call after the other took 3.6 to 4.6 s at load 73 on 2026-12-23,
-    # and merge-bypass-gate.py has 4 s for everything: it let five real PRs with an open order
+    # and merge-bypass-gate.py had 4 s for everything: it let five real PRs with an open order
     # through, each time because this gate had not answered yet.
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
     asked: dict = {}
 
     def ask(*args: str):
         if args not in asked:
-            asked[args] = pool.submit(gh, list(args), cwd)
+            asked[args] = pool.submit(gh, list(args), cwd, until)
         return asked[args]
 
     try:

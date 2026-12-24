@@ -28,7 +28,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -205,17 +204,47 @@ def test_merge_commit_and_rebase_stay_denied_even_when_green(tmp_path):
         assert decision == "deny", (cmd, out)
 
 
-def test_a_slow_github_still_ends_in_a_deny_inside_the_hook_timeout(tmp_path):
-    """Every gh call sleeps 1.9s: the round-1 build was killed at 5s here and
-    emitted nothing, taking a chained push to main with it (PR #974 r1)."""
-    import time
+# Longer than any limit here, and then the call answers. So only the hook's own clock can end a case
+# that uses it. The bound itself is held by the settings test below, not by a stopwatch: this one
+# took 4.82 s against 4.8 on a busy Mac, with nothing broken (PR #1688).
+HANGS = 20
+
+
+def test_a_slow_github_still_ends_in_a_deny(tmp_path):
+    """The round-1 build was killed at 5s here and emitted nothing, taking a
+    chained push to main with it (PR #974 r1)."""
     s = _green_scenario()
-    s["__sleep__"] = 1.9
-    t0 = time.monotonic()
+    s["__sleep__"] = HANGS
     decision, out, _ = _run(tmp_path, s, PLAIN + " && git push origin main")
-    elapsed = time.monotonic() - t0
     assert decision == "deny", out
-    assert elapsed < 4.8, f"hook took {elapsed:.2f}s against a 5s timeout"
+
+
+def test_the_hook_answers_well_before_the_runner_ends_it():
+    """A hook that is ended says nothing, and the command goes through. The room is for what the
+    hook's clock cannot see: the shell and python's start took 0.61 s at most in 310 starts."""
+    repo = HERE.parents[2]
+    spec = importlib.util.spec_from_file_location("mbg_limits", GATE)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    files = [p for p in (repo / ".claude/settings.json", repo / "settings-template.json") if p.is_file()]
+    limits = [hook["timeout"] for p in files
+              for group in json.loads(p.read_text())["hooks"]["PreToolUse"] for hook in group["hooks"]
+              if GATE.name in hook.get("command", "")]
+    assert files and len(limits) == len(files), (files, limits)
+    assert gate._GH_BUDGET_S < gate._ANSWER_TIMEOUT_S <= min(limits) - 1.5
+
+
+@pytest.mark.parametrize("command, want", [("git push origin x", "deny"), ("ls -la", None)])
+def test_a_decision_that_hangs_is_answered_at_the_deadline(tmp_path, command, want):
+    """Whatever hangs: git has its own 3 s a call, and the budget for GitHub does not see it."""
+    text = GATE.read_text()
+    start = "    if not command or not command.strip():\n"
+    assert text.count(start) == 1
+    slow = tmp_path / GATE.name
+    slow.write_text(text.replace(start, f"    time.sleep({HANGS})\n    return 'deny', 'too late'\n" + start))
+    decision, out, _ = _run(tmp_path, {}, command, slow)
+    assert decision == want and "too late" not in out, out
+    assert ("the time for this check is up" in out) == (want == "deny"), out
 
 
 def test_lookup_error_is_denied(tmp_path):
@@ -272,6 +301,14 @@ def test_an_open_work_order_is_denied(tmp_path, command):
     """Six PRs merged like this on 2026-12-23."""
     decision, out, _ = _run(tmp_path, _order(tmp_path, "in-progress"), command)
     assert decision == "deny" and "ASK-9.md" in out and "in-progress" in out, out
+    assert "gh pr merge" not in out, "it tells the reader to give the refused command again"
+
+
+def test_an_open_order_is_denied_after_a_cd_into_the_checkout(tmp_path):
+    """PR 1704 merged like this on 2026-12-24, while main's hook did not ask for the order."""
+    lane = tmp_path / "lane"
+    decision, out, _ = _run(tmp_path, _order(lane, "in-progress"), f"cd {lane} && {PLAIN}")
+    assert decision == "deny" and "ASK-9.md" in out, out
 
 
 def test_a_closed_work_order_is_allowed(tmp_path):
@@ -357,11 +394,19 @@ def test_another_repos_pr_is_not_judged_by_this_checkouts_orders(tmp_path):
     assert _run(tmp_path, s, "gh pr merge --auto --squash https://github.com/o/r/pull/701")[0] is None
 
 
-def test_the_order_gate_stays_inside_the_hooks_five_seconds(tmp_path):
+def test_a_plain_merge_reads_the_order_beside_the_checks(tmp_path):
+    """One after the other, 3 of 10 plain merges of a green PR ran out of time on 2026-12-24."""
+    s = _order(tmp_path, "closed")
+    s["__sleep__"] = 0.5
+    _, _, calls = _run(tmp_path, s, PLAIN)
+    first = {word: next(i for i, c in enumerate(calls) if word in c) for word in ("/files", "/check-runs")}
+    assert first["/files"] < first["/check-runs"], calls
+
+
+def test_an_order_that_github_is_too_slow_to_show_is_refused(tmp_path):
+    """Silence and a note both let the merge go on unasked. The text may not send the reader round."""
     s = _order(tmp_path, "in-progress")
-    s["__sleep__"] = 3
-    began = time.monotonic()
+    s["__sleep__"] = HANGS
     decision, out, _ = _run(tmp_path, s, ARM)
-    assert decision is None
-    _one_note(out)
-    assert time.monotonic() - began < 5
+    assert decision == "deny" and "the work order of 701 was not read" in out, out
+    assert "gh pr merge" not in out, out
