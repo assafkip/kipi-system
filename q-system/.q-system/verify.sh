@@ -49,6 +49,7 @@ fi
 MODE="${1:---full}"
 CHANGED_BASE=""
 CHANGED_REV="HEAD"
+RUFF_BASE=""
 if [ "$MODE" = "--changed" ]; then
   shift
   while [ $# -gt 0 ]; do
@@ -228,6 +229,8 @@ if [ "$MODE" = "--staged" ]; then
   # with `-c diff.renames=false`, both names appear and test_helper.py is picked.
   ANY_STAGED="$(git -C "$REPO" diff -z --cached --no-renames --name-only | tr '\0' '\n')"
   STAGED="$(git -C "$REPO" diff -z --cached --name-only --diff-filter=ACMR | tr '\0' '\n')"
+  # What the ruff step compares with. A repo's first commit compares with the empty tree.
+  RUFF_BASE="$(git -C "$REPO" rev-parse --verify -q HEAD || git -C "$REPO" hash-object -t tree /dev/null)"
   # A MERGE OF THE DEFAULT BRANCH COUNTS ONLY THE BRANCH'S OWN DIFF (ASK-6892).
   # Against HEAD, the merge commit's index holds every file main changed since
   # the branch last synced: consulting PR #845's main merge selected 343 test
@@ -245,6 +248,7 @@ if [ "$MODE" = "--staged" ]; then
          && git -C "$REPO" merge-base --is-ancestor "$_mh" "$_cand" 2>/dev/null; then
         ANY_STAGED="$(git -C "$REPO" diff -z --cached --no-renames --name-only "$_mh" | tr '\0' '\n')"
         STAGED="$(git -C "$REPO" diff -z --cached --name-only --diff-filter=ACMR "$_mh" | tr '\0' '\n')"
+        RUFF_BASE="$_mh"
         echo "verify.sh --staged: merge of $_cand, checking only the branch's own diff ($(printf '%s' "$ANY_STAGED" | grep -c .) paths)"
         break
       fi
@@ -432,6 +436,7 @@ elif [ "$MODE" = "--changed" ]; then
       exit 0
     fi
     SCOPED=1
+    RUFF_BASE="$_mb"
     _nchg=$(printf '%s\n' "$ANY_STAGED" | sed -n '$=')
     echo "verify.sh --changed: $_nchg path(s) changed since merge-base with $_base_ref (${_mb:0:12})"
   else
@@ -704,8 +709,20 @@ fi
 # --- ruff, only if the machine has it ------------------------------------
 # Optional TOOL, never an optional CHECK: if ruff is installed it must pass.
 # The discovery is about what exists, not about what is allowed to fail.
+# A change fails for the findings it ADDS (ASK-8083, scripts/ruff_added.py says why).
+# --full has no change to judge: it prints the total, and fails only when ruff cannot run.
+# --changed with no merge-base cannot say what was added, so there every finding still fails.
 if command -v ruff >/dev/null 2>&1; then
-  run_check "ruff" bash -c 'cd "$1" && ruff check .' _ "$TARGET"
+  if [ -n "$RUFF_BASE" ]; then
+    run_check "ruff" bash -c 'printf "%s\n" "$1" | python3 "$2" "$3" "$4" "$5"' _ \
+      "$ANY_STAGED" "$SCRIPT_DIR/scripts/ruff_added.py" "$TARGET" "$REPO" "$RUFF_BASE"
+  elif [ "$MODE" = "--changed" ]; then
+    run_check "ruff" bash -c 'cd "$1" && ruff check .' _ "$TARGET"
+  else
+    _ruff_total="$(python3 "$SCRIPT_DIR/scripts/ruff_added.py" --total "$TARGET" 2>&1)" && _ruff_rc=0 || _ruff_rc=$?
+    run_check "ruff" bash -c 'echo "$1"; exit "$2"' _ "$_ruff_total" "$_ruff_rc"
+    if [ "$_ruff_rc" = 0 ]; then echo "      $_ruff_total"; fi
+  fi
 fi
 
 # --- tests ---------------------------------------------------------------
