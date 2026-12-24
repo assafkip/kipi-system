@@ -10,12 +10,14 @@ allowed_files:
   - q-system/.q-system/scripts/pr-review-agent.sh
   - q-system/.q-system/scripts/test/test-ci-redrive.sh
   - q-system/.q-system/scripts/test/test-dispatch-capacity-lanes.sh
+  - q-system/.q-system/scripts/test/test-dispatch-pinned.sh
   - q-system/.q-system/scripts/test/test-review-chain.sh
   - q-system/.q-system/scripts/test/test-worker-ready-json.sh
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-ci-redrive.sh
   - bash q-system/.q-system/scripts/test/test-dispatch-capacity-lanes.sh
+  - bash q-system/.q-system/scripts/test/test-dispatch-pinned.sh
   - bash q-system/.q-system/scripts/test/test-review-chain.sh G4b
   - bash q-system/.q-system/scripts/test/test-worker-ready-json.sh
 required_reviews: []
@@ -38,7 +40,7 @@ Measured 2026-12-24: 14.7 and 19.0 minutes from a refusal to the start of its re
 1. A pass asks both repair selectors first. It reads the board for a fresh ticket only when neither has a repair.
 2. A repair starts only when the usage brake, the git fetch and Linear let a run start. Else no attempt is claimed.
 3. A refusal that starts the dispatcher leaves a turn for its repo. The next pass takes that repo first, once, also in a tick that is already running. The urgent slot stays ahead of it.
-4. A repair that the shared-files gate refuses keeps its repo in the tick.
+4. A repair that the shared-files gate or its branch refuses keeps its repo in the tick. The refused branch spends that repair's attempt once.
 
 ## Work order
 

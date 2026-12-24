@@ -605,10 +605,10 @@ done
 echo "$NEXT" >> "$D/asked"
 why="$(cat "$D/why/$NEXT" 2>/dev/null)"
 REDRIVE_NEXT=""; REDRIVE_SIG=""; REDRIVE_SHA=s; REVIEW_NEXT=""; REVIEW_ACTION=""; REVIEW_PR=1; REVIEW_SHA=s
-case "$why" in red) REDRIVE_NEXT="$NEXT"; REDRIVE_SIG=x ;; review) REVIEW_NEXT="$NEXT"; REVIEW_ACTION=rework ;; esac
+case "$why" in red*) REDRIVE_NEXT="$NEXT"; REDRIVE_SIG=x ;; review*) REVIEW_NEXT="$NEXT"; REVIEW_ACTION=rework ;; esac
 ps() { [ "$why" != live ] || echo "bash converge.sh --issue $NEXT"; }
-python3() { [ "$why" != red ] && [ "$why" != review ]; }   # mark-dispatched: another run has the attempt
-branch_guard() { [ "$why" != branch ]; }
+python3() { echo "$*" >> "$D/spent"; [ "$why" != red ] && [ "$why" != review ]; }   # mark-dispatched: another run has the attempt
+branch_guard() { case "$why" in *branch) return 1 ;; esac; }
 branch_refused_record() { :; }
 eval "$(sed -n '/^PS_SNAPSHOT=/,/^fi$/p;/^if ! branch_guard; then/,/^fi$/p' "$TURN_REAL")"
 eval "$(sed -n '/^if \[ -n "\$REDRIVE_SIG" \] && /,/^fi$/p;/^if \[ -n "\$REVIEW_ACTION" \] && \[ "\$NEXT" = "\$REVIEW_NEXT" \]; then/,/^fi$/p' "$TURN_REAL")"
@@ -628,6 +628,7 @@ refusal_tick() {  # refusal_tick <wrapper> <what stops the first ticket>: what s
   turn_tick "$r" "$1"
   printf '%s| lanes left %s, ASK-7444 asked %s' "$(seq_of "$r" started)" "$(cat "$r/t/lanes")" \
     "$(grep -cx ASK-7444 "$r/t/asked")"
+  [ -z "${SPENT_LOG:-}" ] || cat "$r/t/spent" > "$SPENT_LOG" 2>/dev/null
   rm -rf "$r"
 }
 refusal_flood() {  # every one of 40 tickets in k is refused, and a has two that start
@@ -643,6 +644,21 @@ for why in branch live red review; do
   got="$(refusal_tick "$WRAPPER" "$why")"
   [ "$got" = "$WANT_REF" ] && ok "T13a a first ticket that does not start ($why) leaves its repo in the tick: $got" \
     || bad "T13a $why" "[$got] want [$WANT_REF]"
+done
+# A REPAIR THAT ITS BRANCH REFUSES (ASK-7444). On 2026-12-24 at 9:19 AM PT the red-CI redrive offered
+# ASK-6847, its branch was refused, and the tick ended with 6 lanes free and 7 red PRs waiting. So the
+# same exit is asked with a ticket that a redrive offered, and that attempt is spent once.
+spent_tick() {  # spent_tick <dispatcher> <shape>: refusal_tick, and the attempts it spent
+  local log="$RF/spent.$2"; : > "$log"
+  printf '%s, spent: %s' "$(TURN_FROM="$1"; SPENT_LOG="$log"; refusal_tick "$WRAPPER" "$2")" \
+    "$(grep -o '^[rv] mark-dispatched --issue ASK-7444' "$log" | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+}
+WANT_SPENT_red="$WANT_REF, spent:  1 r mark-dispatched --issue ASK-7444;"
+WANT_SPENT_review="$WANT_REF, spent:  1 v mark-dispatched --issue ASK-7444;"
+for why in red review; do
+  want="WANT_SPENT_$why"; got="$(spent_tick "$ROOT/kipi-dispatch.sh" "$why-branch")"
+  [ "$got" = "${!want}" ] && ok "T13c a $why redrive whose branch is refused leaves its repo in the tick, its attempt spent once" \
+    || bad "T13c $why" "[$got] want [${!want}]"
 done
 WANT_FLOOD="ASK-501 ASK-502 | k asked 20 at most"
 got="$(refusal_flood "$WRAPPER")"
@@ -663,6 +679,19 @@ open(f"{sys.argv[2]}/turn-deaf.sh", "w").write(src.replace(line, '    *" never=1
 PY
 for why in live branch red review; do
   turn_neg "mute-$why" "T13a $why" "$WANT_REF" "$(TURN_FROM="$RF/dispatch-mute-$why.sh"; refusal_tick "$WRAPPER" "$why")"
+done
+python3 - "$RF" "$ROOT/kipi-dispatch.sh" <<'PY'
+import re
+import sys
+disp = open(sys.argv[2]).read()
+a, b = re.search(r"^if ! branch_guard; then\n(  if .*?^  fi\n)", disp, re.S | re.M).span(1)
+assert disp[a:b].count("mark-dispatched") == 2, "the refused branch spends attempts elsewhere; re-point T13c-neg"
+open(f"{sys.argv[1]}/dispatch-unspent.sh", "w").write(disp[:a] + disp[b:])
+PY
+for why in red review; do
+  want="WANT_SPENT_$why"
+  turn_neg "mute-branch" "T13c $why" "${!want}" "$(spent_tick "$RF/dispatch-mute-branch.sh" "$why-branch")"
+  turn_neg "unspent" "T13c $why" "${!want}" "$(spent_tick "$RF/dispatch-unspent.sh" "$why-branch")"
 done
 turn_neg deaf "T13a branch" "$WANT_REF" "$(refusal_tick "$RF/turn-deaf.sh" branch)"
 
