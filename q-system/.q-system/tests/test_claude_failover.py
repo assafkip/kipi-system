@@ -294,7 +294,12 @@ def test_shell_door_streams_so_a_killed_run_keeps_its_bytes(rig, monkeypatch, tm
         proc = subprocess.Popen(["bash", str(SCRIPTS / "claude-failover.sh"), "--caller", "t",
                                  "--", rig.stub, "-p", "x"], stdout=fh,
                                 stderr=subprocess.STDOUT, start_new_session=True)
-        time.sleep(1.5)
+        # Until the first bytes, not 1.5 s: at load 89 the front end had not started by then.
+        for _ in range(100):
+            if out.stat().st_size or proc.poll() is not None:
+                break
+            time.sleep(0.2)
+        assert proc.poll() is None, "the model ended first, so this proved nothing"
         os.killpg(proc.pid, signal.SIGTERM)
         proc.wait(timeout=10)
     assert out.read_text() == "agent line 1\n"
