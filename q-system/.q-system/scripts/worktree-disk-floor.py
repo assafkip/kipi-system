@@ -38,6 +38,7 @@ import os
 import re
 import shlex
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORKTREE_ADD = re.compile(r"\bworktree\s+add\b")
@@ -50,6 +51,11 @@ ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 # verify.sh and pr_verify.py are this repo's own test runners.
 TEST_SCRIPT = re.compile(r"(test[-_].*|verify|pr_verify)\.(sh|py)$")
 SEPARATORS = ";&|()\n"
+# Whose options are skipped to find the command, with the ones that take the next word.
+# `command` is not here on purpose: `command -v pytest` runs nothing.
+VALUE_OPTS = {"env": {"-u", "--unset", "-C", "--chdir"}, "timeout": {"-k", "-s", "--kill-after", "--signal"},
+              "sudo": {"-u", "-g", "-h", "-p"}, "time": {"-o", "-f"}, "exec": {"-a"}}
+SHELL_VALUE_OPTS = {"-o", "-O", "+o", "+O", "--rcfile", "--init-file"}
 PREFIXES = {"sudo", "command", "builtin", "time", "nohup", "exec", "env", "do", "then", "else", "!"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
@@ -75,8 +81,14 @@ def _segments(command: str) -> list:
     lex.commenters = ""      # shlex eats the newline with the comment, joining two commands
     try:
         words = list(lex)
-    except ValueError:       # an open quote: read it line by line
-        return [line.split() for line in command.splitlines()]
+    except ValueError:       # an open quote: split at every separator, quoted or not
+        parts = []
+        for line in command.splitlines():
+            pieces = re.split(r"[;&|()]+", line)
+            # From a commit on, the line is its message: a word in there must not refuse the commit.
+            cut = next((i for i, p in enumerate(pieces) if _segment_action(p.split()) == "commit"), len(pieces))
+            parts += pieces[:cut] + [" ".join(pieces[cut:])]
+        return [part.split() for part in parts]
     out = [[]]
     for word in words:
         if word and set(word) <= set(SEPARATORS):
@@ -86,15 +98,20 @@ def _segments(command: str) -> list:
     return out
 
 
+def _skip_options(words: list, i: int, takes_value: set) -> int:
+    """The index of the first word from i on that is no option and no option's value."""
+    while i < len(words) and words[i][:1] in ("-", "+"):
+        i += 2 if words[i] in takes_value else 1
+    return i
+
+
 def _strip_prefix(words: list) -> list:
     """`FOO=1 timeout 600 pytest` is a pytest."""
     i = 0
     while i < len(words):
-        if words[i] == "timeout":
-            i += 1
-            while i < len(words) and words[i].startswith("-"):
-                i += 1
-            i += 1           # the duration
+        if words[i] in VALUE_OPTS:
+            duration = words[i] == "timeout"
+            i = _skip_options(words, i + 1, VALUE_OPTS[words[i]]) + duration
         elif words[i] in PREFIXES or ASSIGNMENT.match(words[i]):
             i += 1
         else:
@@ -109,8 +126,11 @@ def _segment_action(words: list):
     cmd, args = os.path.basename(words[0]), words[1:]
     script = next((a for a in args if not a.startswith("-")), "")
     if cmd in SHELLS:
-        if args and re.match(r"-[a-z]*c$", args[0]):
-            return _command_action(args[1]) if len(args) > 1 else None
+        # bash reads flags up to its first plain word, so `-c` may follow `-l` or `-o pipefail`.
+        end = _skip_options(args, 0, SHELL_VALUE_OPTS)
+        if any(re.match(r"-[a-z]*c$", a) for a in args[:end]):
+            return _command_action(args[end]) if end < len(args) else None
+        script = args[end] if end < len(args) else ""
         return "test" if TEST_SCRIPT.match(os.path.basename(script)) else None
     if cmd.startswith("python"):
         if "-m" in args:
@@ -185,6 +205,20 @@ def floor_of(cfg: dict, reaper) -> tuple:
             f" (refuse_worktree_below_gb {raw!r} is not a usable number; using the default)")
 
 
+def grew() -> str:
+    """The scratch folder that grew most, from the cleaner's last look (disk_janitor.py
+    grown_scratch, every 5 minutes on a low disk), or "" when that is old or unreadable."""
+    try:
+        with open(os.path.expanduser("~/.config/kipi/disk-janitor-floor.json"), encoding="utf-8") as fh:
+            g = json.load(fh)["grew"]
+        if time.time() - g["at"] > 1800:
+            return ""
+        return (f" The scratch folder that grew most in 30 minutes: {g['path']}, {g['bytes'] / 2**20:.0f} MB, "
+                f"session {g['session']}. Report it to your lead; no ticket.")
+    except Exception:  # noqa: BLE001 - it only adds a name; the refusal stands without it
+        return ""
+
+
 def check() -> int:
     # The floor read and the comparison sit INSIDE the try (PR #656 review,
     # finding 2): exit 1 holds the whole fleet, so a crash after the measure (a
@@ -238,13 +272,14 @@ def main() -> int:
     floor, note = floor_of(cfg, reaper)   # the bound module, never a second load
     if free < floor:
         reading = f"{free:.1f} GB free, under the {floor:g} GB floor{note}. "
+        named = grew()
         remedy = (f"python3 {HERE}/worktree-reaper.py lists finished worktrees, "
                   f"and --apply removes them.")
         if action == "worktree":
-            deny(f"{reading}A worktree is ~0.4 GB. Free space first: {remedy}")
+            deny(f"{reading}A worktree is ~0.4 GB. Free space first: {remedy}{named}")
         elif action == "test":
             deny(f"{reading}A test run can fail partway on a full disk and read as broken "
-                 f"code. Free space first: {remedy}")
+                 f"code. Free space first: {remedy}{named}")
         else:
             warn(f"{reading}The commit goes ahead, since a committed tree can be freed. If it "
                  f"fails, suspect the disk before the code. To free space: {remedy}")

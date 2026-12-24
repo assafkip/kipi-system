@@ -59,6 +59,13 @@ would have shown first in the nightly full run. A listed module that does not
 exist selects the full suite: a stale map costs time, never coverage. fnmatch
 globs, so `*` also crosses `/`.
 
+A path a reader glob matches is OWNED by those readers (ASK-7947). It does not
+fall to the generic fallback merely because no test names its basename: the
+generated weekly note `memory/weekly/2026-W52.md` is named by no test, and the
+fallback's test_route_boundary.py runs the voice engine. The declaration says
+which tests read that folder. A path no reader glob matches still falls back,
+and a matched path whose reader tests select nothing falls back too.
+
 Protocol (read by verify.sh):
   stdin   the staged paths, repo-relative, one per line (deletions included:
           a deleted module still selects the tests that name it)
@@ -268,10 +275,11 @@ def select(target: str, suite: str, staged: list[str], door: str = "changed") ->
             owners = [t for t in tests if t != rel and imports_or_names(rel, t, text_of(t), suite)]
         else:
             owners = [t for t in tests if t != rel and pat.search(text_of(t))]
-        # Readers are ADDED, never a substitute for ownership: a path no test
-        # names still goes to the fallback below. Review round 1 of PR #1094
-        # caught them in `owners`, which turned a full-suite path into one file.
-        for mod in declared_readers_for(rel, readers):
+        # Readers ADD their importers. A path their glob matches is owned by
+        # them even when no test names its basename (ASK-7947); the fallback is
+        # for paths no reader declaration covers.
+        declared = declared_readers_for(rel, readers)
+        for mod in declared:
             if not os.path.isfile(os.path.join(target, suite, mod)):
                 why.append(f"{rel}: declared reader {mod} is missing -> full suite")
                 return "full", [], why
@@ -283,6 +291,8 @@ def select(target: str, suite: str, staged: list[str], door: str = "changed") ->
             chosen.update(owners)
             how = "imported or named" if narrow else "named"
             why.append(f"{rel}: {how} as '{name}' by {len(owners)} test file(s)")
+        elif any(reader_tests[mod] for mod in declared):
+            why.append(f"{rel}: no test names '{name}'; declared readers own it")
         else:
             unowned.append(rel)
             why.append(f"{rel}: no test names '{name}' -> fallback")

@@ -8,6 +8,7 @@ runs in a temp home: no GitHub, no Linear, no live log.
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -220,11 +221,22 @@ def git(repo, *a):
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo, check=True, capture_output=True, text=True)
 
 
+def own_tree(home):
+    """The script with the shipped classes in a tree that holds no RCA. Run from this repo, the
+    first RCA of the class these tests hold (C01, 2026-12-24) lifted the stop and turned them red."""
+    script = home / "tree/q-system/.q-system/scripts" / SCRIPT.name
+    if not script.exists():
+        script.parent.mkdir(parents=True)
+        shutil.copy(SCRIPT, script)
+        shutil.copy(pc.LEDGER, script.parent.parent)
+    return script
+
+
 def commit_door(home, repo, msg):
     f = home / "MSG"
     f.write_text(msg)
     env = {**os.environ, "KIPI_CLASS_HOME": str(home), "KIPI_STATE_DIR": str(home / "state")}
-    return subprocess.run([sys.executable, str(SCRIPT), "commit-msg", str(f)], cwd=repo, env=env, capture_output=True, text=True)
+    return subprocess.run([sys.executable, str(own_tree(home)), "commit-msg", str(f)], cwd=repo, env=env, capture_output=True, text=True)
 
 
 def seed_live_class(home):

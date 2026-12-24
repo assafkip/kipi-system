@@ -172,6 +172,15 @@ free text for the reopened commit|r['reopened_from']='acme'
 CASES
 ok "$i ran_evidence leak shapes all blocked"
 
+# --- ASK-4947: a close before the merge says that its run step is still owed, in one word ----
+stage '{"issue_id": "ASK-4947", "after_the_merge": "pending"}'
+allows || fail "after_the_merge: pending was refused"
+for v in '"done"' '"pending, see Acme Corp"' 'true' '["pending"]' 'null'; do
+  stage "{\"issue_id\": \"ASK-4947\", \"after_the_merge\": $v}"
+  allows && fail "after_the_merge: $v was allowed"
+done
+ok "after_the_merge takes the word pending and nothing else"
+
 # --- ASK-3829: receipt fragments, one new file per close ----------------------
 # Every close now writes its receipt as a fragment (GitHub ignores merge=union, so
 # parallel closes conflicted on the one ledger). Same public repo, same content rule,
