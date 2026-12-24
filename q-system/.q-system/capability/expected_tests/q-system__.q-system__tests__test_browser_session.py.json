@@ -1,5 +1,17 @@
 {
  "path": "q-system/.q-system/tests/test_browser_session.py",
  "runner": "pytest",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_browser_session.py.json",
+  "q-system/.q-system/scripts/browser_profiles.json",
+  "q-system/.q-system/scripts/browser_session.py",
+  "q-system/.q-system/scripts/browser_session_deadman.py",
+  "q-system/.q-system/scripts/browser_session_health.py",
+  "q-system/.q-system/scripts/com.kipi.browser-session-deadman.plist",
+  "q-system/.q-system/scripts/com.kipi.browser-session-health.plist",
+  "q-system/.q-system/scripts/founder_notify.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

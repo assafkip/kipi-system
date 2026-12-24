@@ -1,4 +1,5 @@
 {
  "path": "q-system/.q-system/scripts/test/test-install-plist.sh",
- "runner": "bash"
+ "runner": "bash",
+ "always": "reads this repo through git, which a file trace cannot see"
 }

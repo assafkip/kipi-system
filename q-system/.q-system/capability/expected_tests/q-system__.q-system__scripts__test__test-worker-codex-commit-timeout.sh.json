@@ -1,5 +1,9 @@
 {
  "path": "q-system/.q-system/scripts/test/test-worker-codex-commit-timeout.sh",
  "runner": "bash",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "kipi-dispatch.sh",
+  "q-system/.q-system/scripts/linear-worker.sh"
+ ]
 }

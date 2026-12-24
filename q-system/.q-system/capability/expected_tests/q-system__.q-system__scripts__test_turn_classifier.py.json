@@ -1,4 +1,5 @@
 {
  "path": "q-system/.q-system/scripts/test_turn_classifier.py",
- "runner": "python3"
+ "runner": "python3",
+ "always": "opens more than 60 files of this repo"
 }

@@ -1,4 +1,5 @@
 {
  "path": "q-system/.q-system/scripts/test_memory_rulings_held_f2.py",
- "runner": "pytest"
+ "runner": "pytest",
+ "always": "opens more than 60 files of this repo"
 }

@@ -1,5 +1,8 @@
 {
  "path": "q-system/.q-system/scripts/test/test_review_replay_score.py",
  "runner": "python3",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "q-system/.q-system/scripts/review-replay/score.py"
+ ]
 }

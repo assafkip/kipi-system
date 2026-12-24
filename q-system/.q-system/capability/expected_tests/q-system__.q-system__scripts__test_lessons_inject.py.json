@@ -1,4 +1,5 @@
 {
  "path": "q-system/.q-system/scripts/test_lessons_inject.py",
- "runner": "python3"
+ "runner": "python3",
+ "always": "opens more than 60 files of this repo"
 }

@@ -1,5 +1,10 @@
 {
  "path": "q-system/.q-system/tests/test_cleanup_merged_refs.py",
  "runner": "pytest",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/scripts/cleanup-merged-refs.sh",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

@@ -1,4 +1,11 @@
 {
  "path": "q-system/.q-system/scripts/test/test-review-blocked-verdict.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "q-system/.q-system/scripts/pr-review-agent.sh",
+  "q-system/.q-system/scripts/pr-verdict-lib.sh",
+  "q-system/.q-system/scripts/repo-slug-lib.sh",
+  "q-system/.q-system/scripts/test/fixtures/pr-verdict/real-review-request-changes.md",
+  "q-system/.q-system/scripts/test/fixtures/pr-verdict/usable-review-states-changes-derives-nits.md"
+ ]
 }

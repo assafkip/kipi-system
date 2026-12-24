@@ -1,4 +1,12 @@
 {
  "path": "q-system/.q-system/scripts/test/test_dc_seal_binds_outside_inputs.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/design-chain-gate.py",
+  "q-system/.q-system/scripts/design-standard-check.py",
+  "q-system/.q-system/scripts/read-first-gate.py",
+  "q-system/.q-system/scripts/test/test_dc_chain_reads_snapshot.py",
+  "q-system/.q-system/scripts/test/test_dc_seal_holds_outside_inputs.py",
+  "q-system/.q-system/scripts/test/test_dc_seal_snapshot.py"
+ ]
 }

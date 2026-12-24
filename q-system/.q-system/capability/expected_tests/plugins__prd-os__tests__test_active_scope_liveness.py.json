@@ -1,0 +1,9 @@
+{
+ "path": "plugins/prd-os/tests/test_active_scope_liveness.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/prd-os/scripts/prd_runner.py",
+  "plugins/prd-os/tests/conftest.py",
+  "pytest.ini"
+ ]
+}

@@ -1,4 +1,13 @@
 {
  "path": "q-system/.q-system/scripts/test_change_size.py",
- "runner": "pytest"
+ "runner": "pytest",
+ "covers": [
+  "kipi-update.sh",
+  "pytest.ini",
+  "q-system/.q-system/scripts/capability-gate.py",
+  "q-system/.q-system/scripts/change-size.py",
+  "q-system/.q-system/scripts/conftest.py",
+  "q-system/.q-system/scripts/test/test-token-guard-hook-behavior.sh",
+  "q-system/.q-system/scripts/test/test-zero-safe-count-idiom.sh"
+ ]
 }

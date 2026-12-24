@@ -1,4 +1,11 @@
 {
  "path": "q-system/.q-system/scripts/test/test_capability_route.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/attempts-ledger.py",
+  "q-system/.q-system/scripts/cap-ladder.py",
+  "q-system/.q-system/scripts/capability_block_expiry.py",
+  "q-system/.q-system/scripts/linear-sync.py",
+  "q-system/.q-system/scripts/linear_registry.py"
+ ]
 }

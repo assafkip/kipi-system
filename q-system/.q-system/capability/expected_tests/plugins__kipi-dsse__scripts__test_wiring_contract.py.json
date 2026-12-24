@@ -1,0 +1,9 @@
+{
+ "path": "plugins/kipi-dsse/scripts/test_wiring_contract.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-dsse/scripts/issue_runner.py",
+  "plugins/kipi-dsse/scripts/real_path_observer/sitecustomize.py",
+  "pytest.ini"
+ ]
+}

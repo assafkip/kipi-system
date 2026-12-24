@@ -1,4 +1,7 @@
 {
  "path": "q-system/.q-system/tests/test_fable_cap_page_deleted.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/fable-escalate.py"
+ ]
 }

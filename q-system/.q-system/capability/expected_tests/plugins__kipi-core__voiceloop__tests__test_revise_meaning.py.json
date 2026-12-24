@@ -1,0 +1,9 @@
+{
+ "path": "plugins/kipi-core/voiceloop/tests/test_revise_meaning.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-core/voiceloop/gate_and_judge.py",
+  "plugins/kipi-core/voiceloop/source_shape.py",
+  "pytest.ini"
+ ]
+}

@@ -1,4 +1,8 @@
 {
  "path": "q-system/.q-system/scripts/test/test-canonical-digest-real-values.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "instance-registry.json",
+  "plugins/kipi-core/kipi-mcp/src/kipi_mcp/morning_init.py"
+ ]
 }

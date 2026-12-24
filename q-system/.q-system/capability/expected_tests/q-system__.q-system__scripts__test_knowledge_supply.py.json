@@ -1,4 +1,15 @@
 {
  "path": "q-system/.q-system/scripts/test_knowledge_supply.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/knowledge-sources.investigation.json",
+  "q-system/.q-system/knowledge-sources.json",
+  "q-system/.q-system/scripts/conftest.py",
+  "q-system/.q-system/scripts/knowledge-inject.py",
+  "q-system/.q-system/scripts/knowledge_supply.py",
+  "q-system/.q-system/scripts/provenance-vocabulary.json",
+  "q-system/.q-system/scripts/session_recall.py",
+  "q-system/.q-system/scripts/voice-dna-loader.py"
+ ]
 }

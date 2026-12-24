@@ -1,5 +1,15 @@
 {
  "path": "q-system/.q-system/tests/test_web_read_tools.py",
  "runner": "pytest",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "plugins/kipi-core/kipi-mcp/src/kipi_mcp/server.py",
+  "plugins/kipi-core/kipi-mcp/src/kipi_mcp/web_read.py",
+  "pytest.ini",
+  "q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_web_read_tools.py.json",
+  "q-system/.q-system/scripts/browser_profiles.json",
+  "q-system/.q-system/scripts/browser_session.py",
+  "q-system/.q-system/scripts/browser_session_health.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
 }

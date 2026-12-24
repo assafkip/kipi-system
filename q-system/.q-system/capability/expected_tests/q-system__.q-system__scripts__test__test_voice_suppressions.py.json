@@ -1,4 +1,5 @@
 {
  "path": "q-system/.q-system/scripts/test/test_voice_suppressions.py",
- "runner": "pytest"
+ "runner": "pytest",
+ "always": "opens more than 60 files of this repo"
 }

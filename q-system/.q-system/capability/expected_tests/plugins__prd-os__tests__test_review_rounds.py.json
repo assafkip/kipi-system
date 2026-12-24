@@ -1,0 +1,10 @@
+{
+ "path": "plugins/prd-os/tests/test_review_rounds.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/prd-os/scripts/findings_writer.py",
+  "plugins/prd-os/scripts/prd_runner.py",
+  "plugins/prd-os/tests/conftest.py",
+  "pytest.ini"
+ ]
+}

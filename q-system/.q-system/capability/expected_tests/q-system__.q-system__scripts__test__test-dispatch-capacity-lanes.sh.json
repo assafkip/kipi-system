@@ -1,1 +1,12 @@
-{"path": "q-system/.q-system/scripts/test/test-dispatch-capacity-lanes.sh", "runner": "bash"}
+{
+ "path": "q-system/.q-system/scripts/test/test-dispatch-capacity-lanes.sh",
+ "runner": "bash",
+ "covers": [
+  "kipi-dispatch-pinned.sh",
+  "kipi-dispatch.sh",
+  "q-system/.q-system/scripts/linear-lanes.sh",
+  "q-system/.q-system/scripts/parallel_eligibility.py",
+  "q-system/.q-system/scripts/worktree-disk-floor.py",
+  "q-system/.q-system/scripts/worktree-reaper.py"
+ ]
+}

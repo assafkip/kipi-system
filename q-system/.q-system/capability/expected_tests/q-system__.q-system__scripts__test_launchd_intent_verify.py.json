@@ -1,4 +1,11 @@
 {
  "path": "q-system/.q-system/scripts/test_launchd_intent_verify.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/deployed-copies.json",
+  "q-system/.q-system/heartbeat-jobs.json",
+  "q-system/.q-system/scripts/deployed_copies.py",
+  "q-system/.q-system/scripts/launchd-intent-verify.py",
+  "q-system/.q-system/ticket-producers.json"
+ ]
 }

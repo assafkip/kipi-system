@@ -1,0 +1,11 @@
+{
+ "path": "q-system/.q-system/tests/test_ask_6270_sal_pricing.py",
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/proposals/*.json",
+  "q-system/.q-system/scripts/apply_claude_changes.py",
+  "q-system/.q-system/tests/conftest.py",
+  "q-system/.q-system/tests/fixtures/sal-agent-2026-12-03.md"
+ ]
+}

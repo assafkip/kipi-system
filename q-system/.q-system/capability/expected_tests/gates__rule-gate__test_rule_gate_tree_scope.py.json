@@ -1,5 +1,9 @@
 {
  "path": "gates/rule-gate/test_rule_gate_tree_scope.py",
  "runner": "python3",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "gates/rule-gate/rule_gate.py",
+  "pytest.ini"
+ ]
 }

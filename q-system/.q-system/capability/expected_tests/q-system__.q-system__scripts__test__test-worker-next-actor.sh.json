@@ -1,5 +1,16 @@
 {
  "path": "q-system/.q-system/scripts/test/test-worker-next-actor.sh",
  "runner": "bash",
- "timeout_s": 60
+ "timeout_s": 60,
+ "covers": [
+  "q-system/.q-system/scripts/attempts-ledger.py",
+  "q-system/.q-system/scripts/lane-mark.py",
+  "q-system/.q-system/scripts/linear-worker.sh",
+  "q-system/.q-system/scripts/pr-verdict-lib.sh",
+  "q-system/.q-system/scripts/repo-slug-lib.sh",
+  "q-system/.q-system/scripts/review-rounds.py",
+  "q-system/.q-system/scripts/test/fixtures/worker-capped-pick/*.md",
+  "q-system/.q-system/scripts/test/fixtures/worker-next-actor/cases.json",
+  "q-system/.q-system/scripts/test/fixtures/worker-next-actor/worker-log-2026-12-22.txt"
+ ]
 }

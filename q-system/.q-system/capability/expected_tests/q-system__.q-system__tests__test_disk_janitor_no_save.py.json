@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/tests/test_disk_janitor_no_save.py",
+ "runner": "pytest",
+ "always": "no complete file trace of it exists"
+}

@@ -1,5 +1,6 @@
 {
  "path": "q-system/.q-system/scripts/test/test-worker-env-halt-bounds.sh",
  "runner": "bash",
- "timeout_s": 300
+ "timeout_s": 300,
+ "always": "no complete file trace of it exists"
 }

@@ -1,4 +1,10 @@
 {
  "path": "q-system/.q-system/scripts/test/test-review-redrive.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "q-system/.q-system/scripts/attempts-ledger.py",
+  "q-system/.q-system/scripts/pr-verdict-lib.sh",
+  "q-system/.q-system/scripts/repo-slug-lib.sh",
+  "q-system/.q-system/scripts/review-redrive.py"
+ ]
 }

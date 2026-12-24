@@ -1,0 +1,8 @@
+{
+ "path": "test-kipi-update-preserve-scan.sh",
+ "runner": "bash",
+ "covers": [
+  "kipi-update-preserve-scan.py",
+  "kipi-update.sh"
+ ]
+}

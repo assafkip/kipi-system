@@ -1,0 +1,16 @@
+{
+ "path": "q-system/.q-system/tests/test_claude_failover.py",
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/config/claude-accounts.json",
+  "q-system/.q-system/pinned-hooks.json",
+  "q-system/.q-system/scripts/apply_claude_changes.py",
+  "q-system/.q-system/scripts/claude-failover.sh",
+  "q-system/.q-system/scripts/claude_failover.py",
+  "q-system/.q-system/scripts/fleet-claude.sh",
+  "q-system/.q-system/scripts/fleet_door.py",
+  "q-system/.q-system/scripts/hook_pin.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
+}

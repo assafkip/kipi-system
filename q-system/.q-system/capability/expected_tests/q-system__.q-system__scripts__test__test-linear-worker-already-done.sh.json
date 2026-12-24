@@ -1,4 +1,5 @@
 {
  "path": "q-system/.q-system/scripts/test/test-linear-worker-already-done.sh",
- "runner": "bash"
+ "runner": "bash",
+ "always": "no complete file trace of it exists"
 }

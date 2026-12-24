@@ -1,0 +1,5 @@
+{
+ "path": "plugins/kipi-core/voiceloop/tests/test_no_founder_data.py",
+ "runner": "pytest",
+ "always": "opens more than 60 files of this repo"
+}

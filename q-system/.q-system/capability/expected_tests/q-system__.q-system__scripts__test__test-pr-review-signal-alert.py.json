@@ -1,5 +1,9 @@
 {
  "path": "q-system/.q-system/scripts/test/test-pr-review-signal-alert.py",
  "runner": "python3",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "q-system/.q-system/scripts/pr-owner.py",
+  "q-system/.q-system/scripts/pr-review-agent.sh"
+ ]
 }

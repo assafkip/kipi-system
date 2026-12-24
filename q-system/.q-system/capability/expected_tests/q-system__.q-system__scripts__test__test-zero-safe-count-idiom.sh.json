@@ -1,5 +1,6 @@
 {
  "path": "q-system/.q-system/scripts/test/test-zero-safe-count-idiom.sh",
  "runner": "bash",
- "timeout_s": 60
+ "timeout_s": 60,
+ "always": "opens more than 60 files of this repo"
 }

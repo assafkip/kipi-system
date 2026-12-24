@@ -3,7 +3,19 @@
  "runner": "bash",
  "timeout_s": 120,
  "covers": [
+  "kipi-dispatch.sh",
+  "plugins/kipi-core/voiceloop/claude_accounts.py",
+  "q-system/.q-system/model-routing.json",
+  "q-system/.q-system/scripts/ci-redrive.py",
+  "q-system/.q-system/scripts/claude_failover.py",
+  "q-system/.q-system/scripts/env-failure-lib.sh",
+  "q-system/.q-system/scripts/fleet_door.py",
+  "q-system/.q-system/scripts/linear-identity-env.sh",
   "q-system/.q-system/scripts/linear-worker.sh",
+  "q-system/.q-system/scripts/model_route.py",
+  "q-system/.q-system/scripts/no-pr-reason-lib.sh",
+  "q-system/.q-system/scripts/pr-verdict-lib.sh",
+  "q-system/.q-system/scripts/repo-slug-lib.sh",
   "q-system/.q-system/scripts/review-redrive.py"
  ]
 }

@@ -1,5 +1,6 @@
 {
  "path": "q-system/.q-system/tests/test_fable_escalation.py",
  "runner": "python3",
- "timeout_s": 180
+ "timeout_s": 180,
+ "always": "reads this repo through git, which a file trace cannot see"
 }

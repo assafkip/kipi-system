@@ -1,4 +1,7 @@
 {
  "path": "q-system/.q-system/scripts/test/test_dc_bash_enroll_attribution.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/design-chain-gate.py"
+ ]
 }

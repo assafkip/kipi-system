@@ -1,4 +1,10 @@
 {
  "path": "q-system/.q-system/scripts/test/test-review-later-round-scope.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "plugins/prd-os/scripts/review_discipline.py",
+  "q-system/.q-system/scripts/pr-review-agent.sh",
+  "q-system/.q-system/scripts/pr-verdict-lib.sh",
+  "q-system/.q-system/scripts/repo-slug-lib.sh"
+ ]
 }

@@ -1,4 +1,9 @@
 {
  "path": "q-system/.q-system/scripts/test_skill_hook_audit_local.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "plugins/kipi-core/scripts/skill-hook-audit.py",
+  "pytest.ini",
+  "q-system/.q-system/scripts/conftest.py"
+ ]
 }

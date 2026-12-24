@@ -1,5 +1,16 @@
 {
  "path": "q-system/.q-system/scripts/test_tool_output_trim.py",
  "runner": "pytest",
- "timeout_s": 180
+ "timeout_s": 180,
+ "covers": [
+  "kipi-update.sh",
+  "pytest.ini",
+  "q-system/.q-system/proposals/wire-tool-output-trim-user.json",
+  "q-system/.q-system/scripts/apply-claude-changes.sh",
+  "q-system/.q-system/scripts/apply_claude_changes.py",
+  "q-system/.q-system/scripts/conftest.py",
+  "q-system/.q-system/scripts/hook_pin.py",
+  "q-system/.q-system/scripts/tool-output-trim.py",
+  "settings-template.json"
+ ]
 }

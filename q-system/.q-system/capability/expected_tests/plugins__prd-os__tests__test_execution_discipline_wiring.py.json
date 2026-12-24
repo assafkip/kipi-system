@@ -1,0 +1,10 @@
+{
+ "path": "plugins/prd-os/tests/test_execution_discipline_wiring.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-core/hooks/hooks.json",
+  "plugins/prd-os/hooks/hooks.json",
+  "plugins/prd-os/tests/conftest.py",
+  "pytest.ini"
+ ]
+}

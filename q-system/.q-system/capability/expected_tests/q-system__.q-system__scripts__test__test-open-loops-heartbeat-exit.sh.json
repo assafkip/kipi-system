@@ -1,4 +1,9 @@
 {
  "path": "q-system/.q-system/scripts/test/test-open-loops-heartbeat-exit.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "q-system/.q-system/scripts/env-failure-lib.sh",
+  "q-system/.q-system/scripts/open-loops-heartbeat.sh",
+  "q-system/.q-system/scripts/run-step-audit.py"
+ ]
 }

@@ -1,5 +1,6 @@
 {
  "path": "q-system/.q-system/scripts/test/test-dispatch-api-key-gate.sh",
  "runner": "bash",
- "timeout_s": 300
+ "timeout_s": 300,
+ "always": "reads this repo through git, which a file trace cannot see"
 }

@@ -1,4 +1,7 @@
 {
  "path": "q-system/.q-system/scripts/test/test-attempts-ledger.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/attempts-ledger.py"
+ ]
 }

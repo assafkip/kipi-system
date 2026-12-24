@@ -1,0 +1,5 @@
+{
+ "path": "plugins/kipi-core/kipi-mcp/tests/test_backup.py",
+ "runner": "pytest",
+ "always": "no complete file trace of it exists"
+}

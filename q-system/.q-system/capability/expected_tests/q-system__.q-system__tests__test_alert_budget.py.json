@@ -1,0 +1,17 @@
+{
+ "path": "q-system/.q-system/tests/test_alert_budget.py",
+ "runner": "pytest",
+ "covers": [
+  "instance-registry.json",
+  "pytest.ini",
+  "q-system/.q-system/scripts/alert-to-linear.py",
+  "q-system/.q-system/scripts/founder_route_gate.py",
+  "q-system/.q-system/scripts/linear-queue.py",
+  "q-system/.q-system/scripts/linear-triage-health.py",
+  "q-system/.q-system/scripts/queue-throughput-watch.py",
+  "q-system/.q-system/tests/*.json",
+  "q-system/.q-system/tests/conftest.py",
+  "q-system/.q-system/tests/replay_alert_sustained_rule.py",
+  "q-system/.q-system/ticket-producers.json"
+ ]
+}

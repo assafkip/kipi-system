@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/tests/test_reddit_transport_audit.py",
+ "runner": "pytest",
+ "always": "opens more than 60 files of this repo"
+}

@@ -2,7 +2,17 @@
  "path": "plugins/kipi-dsse/scripts/test_import_review.py",
  "runner": "pytest",
  "covers": [
+  "plugins/kipi-dsse/commands/issue-closeout.md",
+  "plugins/kipi-dsse/scripts/issue_findings.py",
   "plugins/kipi-dsse/scripts/issue_runner.py",
-  "plugins/kipi-dsse/commands/issue-closeout.md"
+  "plugins/kipi-dsse/scripts/test_issue_runner_verifiable_green.py",
+  "plugins/kipi-dsse/scripts/test_size_class_depth.py",
+  "plugins/prd-os/scripts/findings_writer.py",
+  "plugins/prd-os/scripts/prd_os_init.py",
+  "plugins/prd-os/scripts/prd_runner.py",
+  "plugins/prd-os/scripts/prd_split.py",
+  "plugins/prd-os/templates/issue.md",
+  "plugins/prd-os/templates/prd.md",
+  "pytest.ini"
  ]
 }

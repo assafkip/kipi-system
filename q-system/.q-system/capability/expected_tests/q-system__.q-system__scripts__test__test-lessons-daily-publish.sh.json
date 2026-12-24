@@ -1,4 +1,19 @@
 {
  "path": "q-system/.q-system/scripts/test/test-lessons-daily-publish.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "kipi-settings-merge.py",
+  "kipi-update-deletion-guard.py",
+  "kipi-update-preserve-scan.py",
+  "kipi-update.sh",
+  "q-system/.q-system/scripts/containment-targets.py",
+  "q-system/.q-system/scripts/fleet-replica-divergence.py",
+  "q-system/.q-system/scripts/lessons-daily.sh",
+  "q-system/.q-system/scripts/lessons-push-guard.py",
+  "q-system/.q-system/scripts/lessons_streak.py",
+  "q-system/.q-system/scripts/propagation-leak-gate.py",
+  "q-system/.q-system/scripts/skeleton-provenance.sh",
+  "q-system/.q-system/scripts/spec-merge-gate.py",
+  "validate-separation.py"
+ ]
 }

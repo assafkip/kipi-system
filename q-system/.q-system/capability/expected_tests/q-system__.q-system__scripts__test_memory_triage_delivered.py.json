@@ -1,4 +1,8 @@
 {
-  "path": "q-system/.q-system/scripts/test_memory_triage_delivered.py",
-  "runner": "python3"
+ "path": "q-system/.q-system/scripts/test_memory_triage_delivered.py",
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/capability-claim-lint.py",
+  "q-system/.q-system/scripts/memory_triage.py"
+ ]
 }

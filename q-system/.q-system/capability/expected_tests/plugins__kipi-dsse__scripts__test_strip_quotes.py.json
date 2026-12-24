@@ -1,0 +1,7 @@
+{
+ "path": "plugins/kipi-dsse/scripts/test_strip_quotes.py",
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini"
+ ]
+}

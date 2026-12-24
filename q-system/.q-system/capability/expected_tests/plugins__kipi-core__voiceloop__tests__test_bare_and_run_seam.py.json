@@ -1,0 +1,18 @@
+{
+ "path": "plugins/kipi-core/voiceloop/tests/test_bare_and_run_seam.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-core/voiceloop/__init__.py",
+  "plugins/kipi-core/voiceloop/content_key.py",
+  "plugins/kipi-core/voiceloop/critic.py",
+  "plugins/kipi-core/voiceloop/figure_gate.py",
+  "plugins/kipi-core/voiceloop/meaning_check.py",
+  "plugins/kipi-core/voiceloop/model_gate.py",
+  "plugins/kipi-core/voiceloop/prompt_render.py",
+  "plugins/kipi-core/voiceloop/repair_scope.py",
+  "plugins/kipi-core/voiceloop/revise.py",
+  "plugins/kipi-core/voiceloop/tests/fixtures/claude-p-capture-2026-09-22.json",
+  "plugins/kipi-core/voiceloop/usage_ledger.py",
+  "pytest.ini"
+ ]
+}

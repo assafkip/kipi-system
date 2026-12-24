@@ -1,5 +1,15 @@
 {
  "path": "q-system/.q-system/scripts/test/test-worker-capped-pick.sh",
  "runner": "bash",
- "timeout_s": 60
+ "timeout_s": 60,
+ "covers": [
+  "q-system/.q-system/scripts/attempts-ledger.py",
+  "q-system/.q-system/scripts/linear-worker.sh",
+  "q-system/.q-system/scripts/pr-verdict-lib.sh",
+  "q-system/.q-system/scripts/repo-slug-lib.sh",
+  "q-system/.q-system/scripts/review-rounds.py",
+  "q-system/.q-system/scripts/test/fixtures/worker-capped-pick/*.md",
+  "q-system/.q-system/scripts/test/fixtures/worker-capped-pick/assafkip_kipi-system__pr-1418.verdict.json",
+  "q-system/.q-system/scripts/test/fixtures/worker-capped-pick/worker-log-ask7701-2026-12-22.txt"
+ ]
 }

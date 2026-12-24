@@ -1,0 +1,12 @@
+{
+ "path": "q-system/.q-system/tests/test_founder_route_gate.py",
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/scripts/exec_ticket_gate.py",
+  "q-system/.q-system/scripts/founder_route_gate.py",
+  "q-system/.q-system/scripts/linear-job-migration.py",
+  "q-system/.q-system/tests/conftest.py",
+  "q-system/.q-system/ticket-producers.json"
+ ]
+}

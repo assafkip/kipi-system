@@ -1,4 +1,7 @@
 {
  "path": "q-system/.q-system/scripts/test/test-history-rewrite-plan.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "q-system/.q-system/scripts/history-rewrite-plan.sh"
+ ]
 }

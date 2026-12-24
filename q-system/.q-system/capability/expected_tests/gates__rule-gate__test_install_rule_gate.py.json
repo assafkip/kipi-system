@@ -1,5 +1,17 @@
 {
  "path": "gates/rule-gate/test_install_rule_gate.py",
  "runner": "python3",
- "timeout_s": 300
+ "timeout_s": 300,
+ "covers": [
+  "gates/rule-gate/install-rule-gate.sh",
+  "gates/rule-gate/rule_gate.py",
+  "gates/rule-gate/test_rule_gate_founder_token.py",
+  "gates/rule-gate/test_rule_gate_rulings.py",
+  "gates/rule-gate/test_rule_gate_shared_rule_id.py",
+  "gates/rule-gate/test_rule_gate_tree_scope.py",
+  "gates/rule-gate/test_rule_gate_wired_git_error.py",
+  "gates/rule-gate/test_rule_gate_worktree_baseline.py",
+  "plugins/kipi-core/scripts/kipi-approve",
+  "pytest.ini"
+ ]
 }

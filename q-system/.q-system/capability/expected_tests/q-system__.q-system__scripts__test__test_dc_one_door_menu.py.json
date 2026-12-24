@@ -1,4 +1,25 @@
 {
  "path": "q-system/.q-system/scripts/test/test_dc_one_door_menu.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  ".claude/rules/design-auto-invoke.md",
+  ".claude/rules/dogfood-gate.md",
+  "plugins/kipi-core/skills/architecture-review/SKILL.md",
+  "plugins/kipi-core/skills/audhd-executive-function/SKILL.md",
+  "plugins/kipi-core/skills/deck-ai/SKILL.md",
+  "plugins/kipi-core/skills/founder-voice/SKILL.md",
+  "plugins/kipi-core/skills/headline-engineering/SKILL.md",
+  "plugins/kipi-core/skills/improve/SKILL.md",
+  "plugins/kipi-core/skills/learn-from-correction/SKILL.md",
+  "plugins/kipi-core/skills/linkedin-brand/SKILL.md",
+  "plugins/kipi-core/skills/rca/SKILL.md",
+  "plugins/kipi-core/skills/research-mode/SKILL.md",
+  "plugins/kipi-design/skills/brand/SKILL.md",
+  "plugins/kipi-design/skills/design/SKILL.md",
+  "plugins/kipi-design/skills/ui-ux-pro-max/SKILL.md",
+  "plugins/kipi-ops/skills/council/SKILL.md",
+  "plugins/prd-os/skills/fable-discipline/SKILL.md",
+  "plugins/prd-os/skills/prd-os/SKILL.md",
+  "q-system/.q-system/scripts/design-engines.json"
+ ]
 }

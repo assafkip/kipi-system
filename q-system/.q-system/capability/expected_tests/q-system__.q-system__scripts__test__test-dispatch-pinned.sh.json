@@ -1,4 +1,8 @@
 {
  "path": "q-system/.q-system/scripts/test/test-dispatch-pinned.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "kipi-dispatch-pinned.sh",
+  "q-system/.q-system/scripts/com.kipi.dispatch.plist"
+ ]
 }

@@ -1,4 +1,11 @@
 {
  "path": "q-system/.q-system/scripts/test_review_tier.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  ".claude/settings.json",
+  "instance-registry.json",
+  "q-system/.q-system/scripts/review-tier.py",
+  "q-system/.q-system/scripts/test/fixtures/review-tier/*.diff",
+  "settings-template.json"
+ ]
 }

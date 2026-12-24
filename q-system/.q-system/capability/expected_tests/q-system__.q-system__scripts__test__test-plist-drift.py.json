@@ -1,4 +1,5 @@
 {
  "path": "q-system/.q-system/scripts/test/test-plist-drift.py",
- "runner": "python3"
+ "runner": "python3",
+ "always": "reads this repo through git, which a file trace cannot see"
 }

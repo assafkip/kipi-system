@@ -1,0 +1,32 @@
+{
+ "path": "q-system/.q-system/tests/test_writer_lane_entry_points.py",
+ "runner": "pytest",
+ "covers": [
+  ".claude/agents/*.md",
+  "plugins/kipi-core/commands/*.md",
+  "plugins/kipi-core/skills/architecture-review/SKILL.md",
+  "plugins/kipi-core/skills/audhd-executive-function/SKILL.md",
+  "plugins/kipi-core/skills/deck-ai/SKILL.md",
+  "plugins/kipi-core/skills/founder-voice/SKILL.md",
+  "plugins/kipi-core/skills/headline-engineering/SKILL.md",
+  "plugins/kipi-core/skills/improve/SKILL.md",
+  "plugins/kipi-core/skills/learn-from-correction/SKILL.md",
+  "plugins/kipi-core/skills/linkedin-brand/SKILL.md",
+  "plugins/kipi-core/skills/rca/SKILL.md",
+  "plugins/kipi-core/skills/research-mode/SKILL.md",
+  "plugins/kipi-design/skills/brand/SKILL.md",
+  "plugins/kipi-design/skills/design/SKILL.md",
+  "plugins/kipi-design/skills/ui-ux-pro-max/SKILL.md",
+  "plugins/kipi-dsse/commands/*.md",
+  "plugins/kipi-ops/skills/council/SKILL.md",
+  "plugins/prd-os/commands/*.md",
+  "plugins/prd-os/skills/fable-discipline/SKILL.md",
+  "plugins/prd-os/skills/prd-os/SKILL.md",
+  "pytest.ini",
+  "q-system/.q-system/config/writer-lane-entry-section.md",
+  "q-system/.q-system/proposals/writer-lane-agent-tools.json",
+  "q-system/.q-system/proposals/writer-lane-entry-home.json",
+  "q-system/.q-system/proposals/writer-lane-entry-repo.json",
+  "q-system/.q-system/tests/conftest.py"
+ ]
+}

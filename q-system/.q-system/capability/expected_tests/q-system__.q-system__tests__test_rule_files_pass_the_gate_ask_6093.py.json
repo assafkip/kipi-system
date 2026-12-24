@@ -1,5 +1,6 @@
 {
  "path": "q-system/.q-system/tests/test_rule_files_pass_the_gate_ask_6093.py",
  "runner": "pytest",
- "timeout_s": 180
+ "timeout_s": 180,
+ "always": "reads this repo through git, which a file trace cannot see"
 }

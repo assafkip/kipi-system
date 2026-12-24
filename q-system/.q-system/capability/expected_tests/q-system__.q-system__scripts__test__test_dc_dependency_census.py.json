@@ -1,4 +1,18 @@
 {
  "path": "q-system/.q-system/scripts/test/test_dc_dependency_census.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/check_technique_parity.py",
+  "q-system/.q-system/scripts/design-axis-coverage.py",
+  "q-system/.q-system/scripts/design-chain-gate.py",
+  "q-system/.q-system/scripts/design-engine-door.py",
+  "q-system/.q-system/scripts/design-engines.json",
+  "q-system/.q-system/scripts/design-exemplar-capture.py",
+  "q-system/.q-system/scripts/design-gap-check.py",
+  "q-system/.q-system/scripts/design-impeccable-check.py",
+  "q-system/.q-system/scripts/design-ink-coverage.py",
+  "q-system/.q-system/scripts/design-reader-gate.py",
+  "q-system/.q-system/scripts/design-standard-check.py",
+  "q-system/.q-system/scripts/design-standard-from-exemplars.py"
+ ]
 }

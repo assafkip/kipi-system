@@ -1,0 +1,5 @@
+{
+ "path": "test-kipi-update-never-commit-coverage.sh",
+ "runner": "bash",
+ "always": "no complete file trace of it exists"
+}

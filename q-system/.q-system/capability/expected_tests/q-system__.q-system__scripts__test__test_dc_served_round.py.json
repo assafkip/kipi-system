@@ -1,4 +1,16 @@
 {
  "path": "q-system/.q-system/scripts/test/test_dc_served_round.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/design-chain-gate.py",
+  "q-system/.q-system/scripts/design-gap-check.py",
+  "q-system/.q-system/scripts/design-standard-check.py",
+  "q-system/.q-system/scripts/test/fixtures/design-chain/exemplar-calendly-com.json",
+  "q-system/.q-system/scripts/test/fixtures/design-chain/exemplar-exemplars.json",
+  "q-system/.q-system/scripts/test/fixtures/design-chain/exemplar-figma-com.json",
+  "q-system/.q-system/scripts/test/fixtures/design-chain/exemplar-notion-com.json",
+  "q-system/.q-system/scripts/test/fixtures/design-chain/exemplar-squarespace-com.json",
+  "q-system/.q-system/scripts/test/fixtures/design-chain/exemplar-stripe-com.json",
+  "q-system/.q-system/scripts/test/stub_producers/*.py"
+ ]
 }

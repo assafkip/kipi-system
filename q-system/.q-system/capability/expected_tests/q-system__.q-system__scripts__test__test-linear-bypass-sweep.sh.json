@@ -1,4 +1,8 @@
 {
  "path": "q-system/.q-system/scripts/test/test-linear-bypass-sweep.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "q-system/.q-system/scripts/linear-bypass-sweep.py",
+  "q-system/.q-system/scripts/linear-issue-ref-check.py"
+ ]
 }

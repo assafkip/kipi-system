@@ -1,4 +1,9 @@
 {
-  "path": "q-system/.q-system/scripts/test/test-dor-files-backfill.py",
-  "runner": "python3"
+ "path": "q-system/.q-system/scripts/test/test-dor-files-backfill.py",
+ "runner": "python3",
+ "covers": [
+  "kipi",
+  "q-system/.q-system/scripts/dor-files-backfill.py",
+  "q-system/.q-system/scripts/parallel_eligibility.py"
+ ]
 }

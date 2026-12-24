@@ -1,4 +1,12 @@
 {
-  "path": "q-system/.q-system/scripts/test/test-dor-files-line.py",
-  "runner": "python3"
+ "path": "q-system/.q-system/scripts/test/test-dor-files-line.py",
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/cap-ladder.py",
+  "q-system/.q-system/scripts/fleet_door.py",
+  "q-system/.q-system/scripts/lean_call.py",
+  "q-system/.q-system/scripts/linear-dor-drafter.py",
+  "q-system/.q-system/scripts/merge-survival.py",
+  "q-system/.q-system/scripts/parallel_eligibility.py"
+ ]
 }

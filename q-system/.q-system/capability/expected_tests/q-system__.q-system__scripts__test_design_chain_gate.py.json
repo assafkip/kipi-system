@@ -1,4 +1,10 @@
 {
  "path": "q-system/.q-system/scripts/test_design_chain_gate.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/design-chain-gate.py",
+  "q-system/.q-system/scripts/read-first-gate.py",
+  "q-system/.q-system/scripts/test/fixtures/design-chain/impeccable-receipt.json",
+  "q-system/.q-system/scripts/test/stub_producers/*.py"
+ ]
 }

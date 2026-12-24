@@ -1,4 +1,7 @@
 {
  "path": "q-system/.q-system/scripts/test_ruling_lands_gate.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  "q-system/.q-system/scripts/ruling_lands_gate.py"
+ ]
 }

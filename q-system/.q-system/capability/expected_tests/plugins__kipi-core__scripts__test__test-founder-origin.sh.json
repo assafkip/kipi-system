@@ -1,5 +1,8 @@
 {
  "path": "plugins/kipi-core/scripts/test/test-founder-origin.sh",
  "runner": "bash",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "plugins/kipi-core/scripts/kipi-approve"
+ ]
 }

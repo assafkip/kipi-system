@@ -1,0 +1,8 @@
+{
+ "path": "plugins/kipi-dsse/tests/test_deferred_spillover_dsse.py",
+ "runner": "pytest",
+ "covers": [
+  "plugins/kipi-dsse/scripts/issue_findings.py",
+  "pytest.ini"
+ ]
+}

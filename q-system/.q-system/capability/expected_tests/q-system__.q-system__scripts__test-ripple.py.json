@@ -1,4 +1,19 @@
 {
  "path": "q-system/.q-system/scripts/test-ripple.py",
- "runner": "python3"
+ "runner": "python3",
+ "covers": [
+  ".gitignore",
+  "q-system/.q-system/ripple-graph.json",
+  "q-system/.q-system/scripts/changelog-write.py",
+  "q-system/.q-system/scripts/content-lint.py",
+  "q-system/.q-system/scripts/ripple-verify.py",
+  "q-system/canonical/changelog.md",
+  "q-system/canonical/discovery.md",
+  "q-system/canonical/market-intelligence.md",
+  "q-system/canonical/objections.md",
+  "q-system/canonical/talk-tracks.md",
+  "q-system/marketing/assets/proof-points.md",
+  "q-system/my-project/competitive-landscape.md",
+  "q-system/my-project/current-state.md"
+ ]
 }

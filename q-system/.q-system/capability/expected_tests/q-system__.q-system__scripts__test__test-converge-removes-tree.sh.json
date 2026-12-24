@@ -1,4 +1,13 @@
 {
  "path": "q-system/.q-system/scripts/test/test-converge-removes-tree.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "instance-registry.json",
+  "q-system/.q-system/scripts/attempts-ledger.py",
+  "q-system/.q-system/scripts/converge.sh",
+  "q-system/.q-system/scripts/no-pr-reason-lib.sh",
+  "q-system/.q-system/scripts/pr-verdict-lib.sh",
+  "q-system/.q-system/scripts/repo-slug-lib.sh",
+  "q-system/.q-system/scripts/spec-merge-gate.py"
+ ]
 }

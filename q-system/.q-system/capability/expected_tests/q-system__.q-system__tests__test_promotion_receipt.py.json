@@ -2,8 +2,5 @@
  "path": "q-system/.q-system/tests/test_promotion_receipt.py",
  "runner": "python3",
  "timeout_s": 180,
- "covers": [
-  "kipi-promote.sh",
-  "kipi"
- ]
+ "always": "reads this repo through git, which a file trace cannot see"
 }

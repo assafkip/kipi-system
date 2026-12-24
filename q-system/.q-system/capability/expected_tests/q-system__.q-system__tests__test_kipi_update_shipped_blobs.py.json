@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/tests/test_kipi_update_shipped_blobs.py",
+ "runner": "pytest",
+ "always": "reads this repo through git, which a file trace cannot see"
+}

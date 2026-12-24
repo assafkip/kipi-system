@@ -1,0 +1,10 @@
+{
+ "path": "q-system/.q-system/tests/test_prune_dead_plugin_rows.py",
+ "runner": "pytest",
+ "covers": [
+  "pytest.ini",
+  "q-system/.q-system/scripts/prune-dead-plugin-rows.py",
+  "q-system/.q-system/scripts/runtime-plugin-freshness.py",
+  "q-system/.q-system/tests/conftest.py"
+ ]
+}

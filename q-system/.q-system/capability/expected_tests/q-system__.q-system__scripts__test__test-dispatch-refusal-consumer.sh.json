@@ -1,4 +1,10 @@
 {
  "path": "q-system/.q-system/scripts/test/test-dispatch-refusal-consumer.sh",
- "runner": "bash"
+ "runner": "bash",
+ "covers": [
+  "kipi-dispatch.sh",
+  "q-system/.q-system/scripts/dispatch-refusals.py",
+  "q-system/.q-system/scripts/linear-worker.sh",
+  "q-system/.q-system/scripts/repo-preflight.sh"
+ ]
 }
