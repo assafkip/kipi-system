@@ -19,7 +19,7 @@ work_order: stated
 new_files:
   - q-system/.q-system/tests/test_redrive_leaves_out_refused.py
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_redrive_leaves_out_refused.py.json
-run_step: "bash -c 'grep \"is left out of this pass\" \"$HOME/.config/kipi/dispatch.log\" | tail -3 | grep .'"
+run_step: "bash -c 'export KIPI_ATTEMPTS=\"$(mktemp -d)/attempts.json\" KIPI_NOTIFY=true; export KIPI_PICK_EXCLUDE=\"$(python3 q-system/.q-system/scripts/review-redrive.py --repo-dir . select --all | cut -f2 | xargs)\"; python3 q-system/.q-system/scripts/review-redrive.py --repo-dir . select 2>&1 | grep \"is left out of this pass\"'"
 ---
 <!-- generated-by: prd_split.py prd=linear:ASK-7444 finding=linear-dor at=2026-12-24T09:56:36Z -->
 
@@ -41,7 +41,7 @@ Writers: kipi-dispatch.sh builds the list with capacity_pick_exclude from this t
 Callers: kipi-dispatch.sh is the only caller of redrive and select; stall-sweep.py calls select --all, which leaves nothing out
 Copies: the pinned dispatch checkout carries all three files at one commit
 Deliberate break: on main both redrives offer the refused ticket again and the pass starts nothing
-Live check: bash -c 'grep "is left out of this pass" "$HOME/.config/kipi/dispatch.log" | tail -3 | grep .'
+Live check: bash -c 'export KIPI_ATTEMPTS="$(mktemp -d)/attempts.json" KIPI_NOTIFY=true; export KIPI_PICK_EXCLUDE="$(python3 q-system/.q-system/scripts/review-redrive.py --repo-dir . select --all | cut -f2 | xargs)"; python3 q-system/.q-system/scripts/review-redrive.py --repo-dir . select 2>&1 | grep "is left out of this pass"'
 
 ## Deliverables
 
