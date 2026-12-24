@@ -4,6 +4,7 @@ A stand-in git prints what reached it. Nothing here reads or writes the live shi
 """
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -154,14 +155,15 @@ def test_the_memory_of_a_search_over_a_picture(world, tmp_path):
     """Measured with /usr/bin/time: the peak of the search, not of git's start."""
     repo = tmp_path / "pic"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    line = bytes(range(128, 256)) * 8000 + b"\n"
-    (repo / "p.bin").write_bytes(b"\0" + line * 2)
+    # Random bytes, as in a picture. Long lines, zeros and plain letters do not trigger it (measured).
+    (repo / "p.bin").write_bytes(b"\0" + random.Random(1).getrandbits(8 * 3_000_000).to_bytes(3_000_000, "big"))
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
     git = shutil.which("git", path="/opt/homebrew/bin:/usr/bin")
 
     def peak(first):
-        r = subprocess.run(["/usr/bin/time", "-l", first, "-C", str(repo), "grep", "-E", "aaaa|bbbb|cccc|dddd"],
-                           capture_output=True, text=True, env={"PATH": "%s:/usr/bin:/bin" % os.path.dirname(git), "HOME": str(tmp_path)}, timeout=60)
+        r = subprocess.run(["/usr/bin/time", "-l", first, "-C", str(repo), "grep", "-E", "wordaaaa|wordbbbb|wordcccc|worddddd"],
+                           capture_output=True, text=True, timeout=60,
+                           env={"PATH": "%s:/usr/bin:/bin" % os.path.dirname(git), "HOME": str(tmp_path), "LC_CTYPE": "en_US.UTF-8"})
         return [int(l.split()[0]) for l in r.stderr.splitlines() if "peak memory footprint" in l][0] / 1e6
-    with_it = peak(world.shim + "/git")
-    assert with_it < 30, "%.0f MB with the wrapper, %.0f MB without" % (with_it, peak(git))
+    with_it, without = peak(world.shim + "/git"), peak(git)
+    assert with_it < 30 and without > 3 * with_it, "%.0f MB with the wrapper, %.0f MB without" % (with_it, without)

@@ -222,7 +222,8 @@ class Box:
 (deny process-exec (literal "/usr/bin/pkill") (literal "/usr/bin/killall") (literal "/usr/bin/crontab")
   (literal "/usr/bin/at") (literal "/usr/bin/batch") (literal "/bin/launchctl") (literal "/usr/bin/open"))
 """
-        # LC_CTYPE: git grep over pictures took gigabytes without it (git-low-memory.sh, ASK-7562).
+        # LC_CTYPE: git grep over pictures took gigabytes without it (git-low-memory.sh, ASK-7562). The
+        # wrapper is not in the box, so here it holds for every pattern: [é] matches a byte, not a letter.
         self.env = {"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": self.tmp, "TMPDIR": self.tmp,
                     "LANG": "en_US.UTF-8", "LC_CTYPE": "C", "PYTHONDONTWRITEBYTECODE": "1", "KIPI_LINEAR_API_URL": "http://127.0.0.1:9/",
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
