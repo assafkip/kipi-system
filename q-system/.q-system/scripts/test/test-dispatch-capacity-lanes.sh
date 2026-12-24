@@ -162,7 +162,7 @@ out="$(scenario 6)"
 # Since ASK-7444 part c a refusal leaves its REPO out for the tick, so with one repo
 # nothing more starts there (case 11 shows the fill moving on to the next repo).
 out="$(REFUSE="ASK-2" scenario 7.2)"
-[ -z "$out" ] && grep -q '1 parallel-gate refusal(s) not counted' "$WORK/dispatch.log" \
+[ -z "$out" ] && grep -q '1 refused ticket(s) not counted' "$WORK/dispatch.log" \
   && ok "3 a repo whose ticket the parallel gate refused gets nothing more this tick" \
   || bad "3 a refused ticket's repo is left out" "started: [$out]; log: $(tr '\n' '|' < "$WORK/dispatch.log")"
 
