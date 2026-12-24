@@ -432,5 +432,129 @@ stale_run dirty "$RF/silent.sh"
   && ok "T11-neg3 a failed re-advance that just ends the tick never runs a retry=0 pass, so T11c is load-bearing" \
   || bad "T11-neg3 the silent mutant behaves like the fix" "out: $(printf '%s' "$outs" | tr '\n' '|')"
 
+# ---------------------------------------------------------------------------
+# TEST 12: THE REPOS TAKE TURNS (ASK-7470). Measured 2026-12-23, 3:58 to 4:20 PM PT:
+# 4 tickets started, all 4 in one repo, while two other repos had ready tickets. The
+# rotation moved its cursor only for a FREE repo, so with a run live in every repo
+# each pass asked the same one. The pass below is a stub around the REAL rotation,
+# cursor and repo selection, cut out of kipi-dispatch.sh.
+#   q/<repo>  ready tickets there;  live  repos with a run;  lanes  free lanes
+#   ends/<repo>  its runs end at once, so it is free again on the next pass
+# ---------------------------------------------------------------------------
+build_turn_fixture() {
+  local root; root="$(build_fixture)"
+  cat >"$root/upstream/kipi-dispatch.sh" <<'STUB'
+#!/bin/bash
+D="$TURN_DIR"; REPO=/none
+say() { :; }
+fleet_candidates() { local r; for r in $(cat "$D/repos"); do printf '%s\t/r/%s\t\n' "$r" "$r"; done; }
+eval "$(sed -n '/^cursor_set() {/,/^}/p;/^cursor_get() {/,/^}/p;/^rotation() {/,/^}/p' "$TURN_REAL")"
+CAPACITY_LANE="${KIPI_DISPATCH_CAPACITY_LANE:-0}"; lanes="$(cat "$D/lanes")"
+[ "$CAPACITY_LANE" != 1 ] || [ "$lanes" -gt 0 ] || exit 0
+PICKS="$(rotation)"; LIVE_REPOS="$(sed 's|^|/r/|' "$D/live")"
+TARGET_NAME=""; SHARED_PATH=""; SHARED_NAME=""; SHARED_LANE=0; SLOT_TAKEN=0
+eval "$(sed -n '/^while IFS=.*read -r PNAME PPATH/,/^PICKEOF$/p' "$TURN_REAL")"
+[ -n "$TARGET_NAME" ] || { [ -n "$SHARED_PATH" ] && { TARGET_NAME="$SHARED_NAME"; SHARED_LANE=1; }; }
+v() { printf 'entered=%s repos=%s dispatched=%s pid=\n' "$TARGET_NAME" "$(grep -c . "$D/repos")" "$1" > "$KIPI_DISPATCH_PASS_FILE"; }
+[ -n "$TARGET_NAME" ] || { v ""; exit 0; }
+eval "$(grep -E '\|\| cursor_set "\$TARGET_NAME"$' "$TURN_REAL")"
+echo "$TARGET_NAME" >> "$D/asked"
+n="$(cat "$D/q/$TARGET_NAME")"
+[ "$n" -gt 0 ] || { v ""; exit 0; }
+echo $((n - 1)) > "$D/q/$TARGET_NAME"
+[ "$CAPACITY_LANE" != 1 ] || echo $((lanes - 1)) > "$D/lanes"
+[ -e "$D/ends/$TARGET_NAME" ] || echo "$TARGET_NAME" >> "$D/live"
+echo "$TARGET_NAME" >> "$D/started"
+v "ASK-$(grep -c . "$D/started")"
+STUB
+  git -C "$root/upstream" add -A
+  git -C "$root/upstream" -c user.email=t@t -c user.name=t commit -qm turns
+  git -C "$root/main" pull -q
+  mkdir -p "$root/t/q" "$root/t/ends"; : > "$root/t/live"; : > "$root/t/asked"; : > "$root/t/started"
+  echo "$root"
+}
+turn_set() {  # turn_set <root> <lanes> <repo:ready:busy|free|ends>...
+  local root="$1" row r n st; echo "$2" > "$root/t/lanes"; shift 2
+  for row in "$@"; do
+    IFS=: read -r r n st <<<"$row"
+    echo "$r" >> "$root/t/repos"; echo "$n" > "$root/t/q/$r"
+    case "$st" in busy) echo "$r" >> "$root/t/live" ;; ends) : > "$root/t/ends/$r" ;; esac
+  done
+}
+turn_tick() {  # turn_tick <root> <wrapper>; T10 switched the capacity passes off, this needs them
+  KIPI_DISPATCH_LANE_PASSES=64 TURN_DIR="$1/t" TURN_REAL="$ROOT/kipi-dispatch.sh" KIPI_DISPATCH_CURSOR="$1/t/${TURN_CURSOR:-cursor}" \
+    run_wrapper "$1" "$2" >/dev/null
+}
+seq_of() { tr '\n' ' ' < "$1/t/$2"; }
+
+# Each case prints one line, so the same case runs against the fix and a break of it.
+turns_alternate() {  # two busy repos with work and 4 free lanes, then a second tick with 1
+  local r; r="$(build_turn_fixture)"
+  turn_set "$r" 4 a:9:busy b:9:busy
+  turn_tick "$r" "$1"; echo 1 > "$r/t/lanes"; echo / >> "$r/t/started"; turn_tick "$r" "$1"
+  seq_of "$r" started; rm -rf "$r"
+}
+turns_empty() {  # b is the one free repo and has nothing; a and c have work, 4 free lanes
+  local r; r="$(build_turn_fixture)"
+  turn_set "$r" 4 a:9:busy b:0:free c:9:busy
+  turn_tick "$r" "$1"
+  printf '%s| b asked %s, lanes left %s' "$(seq_of "$r" started)" "$(grep -c '^b$' "$r/t/asked")" "$(cat "$r/t/lanes")"
+  rm -rf "$r"
+}
+turns_ends() {  # every run in a ends at once, so a is always the free repo
+  local r; r="$(build_turn_fixture)"
+  turn_set "$r" 4 a:9:ends b:9:busy c:9:busy
+  turn_tick "$r" "$1"; seq_of "$r" started; rm -rf "$r"
+}
+turns_state() {  # turns_state <wrapper> <missing|garbage|folder|unwritable>: first start and count
+  local r TURN_CURSOR=""; r="$(build_turn_fixture)"
+  turn_set "$r" 2 a:9:busy b:9:busy
+  case "$2" in garbage) printf 'no such repo\n\001' > "$r/t/cursor" ;; folder) mkdir "$r/t/cursor" ;;
+    unwritable) TURN_CURSOR=lanes/cursor ;; esac   # lanes is a file, so nothing can be written there
+  turn_tick "$r" "$1"
+  printf '%s %s' "$(head -1 "$r/t/started")" "$(grep -c . "$r/t/started")"; rm -rf "$r"
+}
+WANT_ALT="a b a b a b / a b a "
+WANT_EMPTY="c a c a | b asked 2, lanes left 0"
+WANT_ENDS="a a b c a b "
+got="$(turns_alternate "$WRAPPER")"
+[ "$got" = "$WANT_ALT" ] && ok "T12a two repos with work alternate, and the next tick goes on after the last start: $got" \
+  || bad "T12a the repos take turns" "started: [$got] want [$WANT_ALT]"
+got="$(turns_empty "$WRAPPER")"
+[ "$got" = "$WANT_EMPTY" ] && ok "T12b a repo with nothing to start gives its turn away and no lane is lost: $got" \
+  || bad "T12b an empty repo costs no lane" "started: [$got] want [$WANT_EMPTY]"
+got="$(turns_ends "$WRAPPER")"
+[ "$got" = "$WANT_ENDS" ] && ok "T12c a repo whose runs end at once waits until the others had a turn: $got" \
+  || bad "T12c a free repo does not take every turn" "started: [$got] want [$WANT_ENDS]"
+for st in missing garbage folder unwritable; do
+  got="$(turns_state "$WRAPPER" "$st")"
+  [ "$got" = "a 4" ] && ok "T12d turn state $st: it starts from the first repo and fills every lane" \
+    || bad "T12d turn state $st" "first and count: [$got] want [a 4]"
+done
+# One break per decision. Each must turn its case red, or that case proves nothing.
+python3 - "$WRAPPER" "$RF" <<'PY'
+import sys
+src = open(sys.argv[1]).read()
+breaks = {
+    "no-cursor": ('mv -f "$TURN_FILE.tmp.$$" "$TURN_FILE"; }', 'true; }'),
+    "no-wait": ('"$skip_repos${had_turn:+ $had_turn}"', '"$skip_repos"'),
+    "no-round": ('      [ -n "$had_turn" ] || break\n', '      break\n'),
+    "ask-again": ('  [ "$asked_before" = "0" ] || break\n', ''),
+    "write-stops": ('; the next pass starts from the old place"\n', '; stopping"; [ -d "$TURN_FILE" ] || [ -f "$TURN_FILE" ] || exit 0\n'),
+}
+for name, (a, b) in breaks.items():
+    assert src.count(a) == 1, f"the line for the break {name} moved; re-point T12-neg"
+    open(f"{sys.argv[2]}/turn-{name}.sh", "w").write(src.replace(a, b, 1))
+PY
+turn_neg() {  # turn_neg <break> <case it must turn red> <what the fix gives> <what the break gives>
+  [ -n "$4" ] && [ "$4" != "$3" ] && ok "T12-neg $1: $2 goes red: $4" \
+    || bad "T12-neg $1 behaves like the fix" "[$4]"
+}
+turn_neg no-cursor T12a "$WANT_ALT" "$(turns_alternate "$RF/turn-no-cursor.sh")"
+turn_neg no-wait T12c "$WANT_ENDS" "$(turns_ends "$RF/turn-no-wait.sh")"
+turn_neg no-round T12a "$WANT_ALT" "$(turns_alternate "$RF/turn-no-round.sh")"
+turn_neg ask-again T12b "$WANT_EMPTY" "$(turns_empty "$RF/turn-ask-again.sh")"
+turn_neg write-stops "T12d unwritable" "a 4" "$(turns_state "$RF/turn-write-stops.sh" unwritable)"
+
 [ "$fails" -eq 0 ] && { echo "PASS: dispatch-pinned"; exit 0; }
 echo "FAIL: $fails check(s)"; exit 1

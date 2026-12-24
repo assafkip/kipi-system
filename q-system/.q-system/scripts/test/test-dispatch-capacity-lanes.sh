@@ -291,7 +291,7 @@ refusal_fill() {  # refusal_fill <pinned block file>; prints the runs started an
       echo "${pass_label:-$lane}" >> "$WORK/labels.txt"
       local r n
       for r in r1 r2 r3; do case " $1 " in *" $r "*) continue ;; esac; break; done
-      case " $1 " in *" $r "*) : > "$PASS_FILE"; return 0 ;; esac   # every repo done
+      case " $1 " in *" $r "*) echo "entered= repos=0" > "$PASS_FILE"; return 0 ;; esac   # every repo done
       n="$r-t$(grep -c . "$WORK/labels.txt")"
       if [ "$r" = "r3" ]; then
         echo "$n" >> "$WORK/started.txt"
@@ -305,7 +305,7 @@ refusal_fill() {  # refusal_fill <pinned block file>; prints the runs started an
   printf '%s|%s' "$(paste -sd' ' "$WORK/started.txt")" "$(paste -sd' ' "$WORK/labels.txt")"
 }
 out="$(refusal_fill "$WORK/pblock.sh")"
-[ "$out" = "r3-t3 r3-t4|1 2 3 4" ] \
+[ "$out" = "r3-t3 r3-t5|1 2 3 4 5" ] \
   && ok "11 two refusals cost no lane and the fill moves to the next repo: r3 gets both lanes (labels distinct)" \
   || bad "11 parallel-gate refusals and LANE_PASSES" "started|labels: [$out]; log: $(tr '\n' '|' < "$WORK/dispatch.log")"
 
@@ -433,7 +433,7 @@ ask_on() {  # ask_on <gate block>; prints the tickets started
     LANE_PASSES=8
     run_capacity_pass() (
       : > "$PASS_FILE"
-      case " $1 " in *" ks "*) exit 0 ;; esac
+      case " $1 " in *" ks "*) echo "entered= repos=0" > "$PASS_FILE"; exit 0 ;; esac
       REPO="$ROOT"; SHARED_LANE=1; CAPACITY_LANE=1; TARGET_PATH=/repos/ks; TARGET_NAME=ks
       PARALLEL_ISSUES_JSON="$WORK/issues.json"; READY_IDS_FILE="$WORK/ready.ids"
       PASS_ENTERED=ks; PASS_DISPATCHED=""; PASS_REFUSED=""; PASS_ASK_ON=""; PASS_REPOS=1; PASS_PID=""

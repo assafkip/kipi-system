@@ -257,6 +257,28 @@ stale_readvance() {  # -> 0 when the pass just run said stale=1 and the checkout
   return 0
 }
 # --- STALE READVANCE:END ---
+# --- THE REPOS TAKE TURNS (ASK-7470) ------------------------------------------
+# kipi-dispatch.sh asks the repos in order, starting after the one its cursor file
+# names, but it moves the cursor only when it enters a FREE repo. Once every repo has
+# a live run, each pass asked the same first repo again: on 2026-12-23, 3:58 to
+# 4:20 PM PT, 4 tickets started and all 4 were in one repo, while two others had
+# ready tickets. So after every pass this wrapper names the repo that had the turn.
+# It writes only between passes, when the pass has let go of the turn lock. It is the
+# same file, so the order also holds from one tick to the next. The default path is
+# the dispatcher's own; it follows LOG so that a test never writes the live one.
+# A file that is missing, or names no repo, means the first repo goes first. A failed
+# write costs the order, never a start.
+TURN_FILE="${KIPI_DISPATCH_CURSOR:-$(dirname "$LOG")/dispatch-cursor}"
+turn_taken() {
+  local v repo disp
+  v="$(cat "$PASS_FILE" 2>/dev/null)"
+  repo="$(printf '%s' "$v" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
+  [ -n "$repo" ] || return 0
+  disp="$(printf '%s' "$v" | sed -n 's/.*dispatched=\(ASK-[0-9]*\).*/\1/p')"
+  say "turn: $repo started ${disp:-nothing}; the next repo is asked first"
+  { printf '%s' "$repo" > "$TURN_FILE.tmp.$$" && mv -f "$TURN_FILE.tmp.$$" "$TURN_FILE"; } 2>/dev/null \
+    || say "turn: could not write $TURN_FILE; the next pass starts from the old place"
+}
 pass=0; rc=0; started=0; started_pids=""
 # Repos the rotation entered this tick and found nothing to start in. The capacity
 # passes skip them, so an idle repo costs one pass a tick, not two (ASK-7470).
@@ -266,6 +288,8 @@ ROT_SKIP=""
 # rotation started ASK-7413 at 07:08, its run ended, and a capacity pass started it
 # again at 07:12:48, two daily-budget slots for one ticket in one tick.
 ROT_DISPATCHED=""
+# Repos the rotation started a run in. The capacity passes ask the others first.
+ROT_STARTED=""
 while :; do
   pass=$((pass + 1))
   rm -f "$PASS_FILE" 2>/dev/null || true
@@ -280,6 +304,7 @@ while :; do
   [ "$rc" = "0" ] || break
   verdict="$(cat "$PASS_FILE" 2>/dev/null)"
   if stale_readvance; then pass=$((pass - 1)); continue; fi
+  turn_taken
   entered="$(printf '%s' "$verdict" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
   repos="$(printf '%s' "$verdict" | sed -n 's/.*repos=\([0-9]*\).*/\1/p')"
   case "$verdict" in
@@ -288,13 +313,20 @@ while :; do
       run_pid="$(printf '%s' "$verdict" | sed -n 's/.* pid=\([0-9][0-9]*\).*/\1/p')"
       [ -z "$run_pid" ] || started_pids="${started_pids:+$started_pids }$run_pid" ;;
   esac
+  # Back at a repo this rotation already asked: no other repo is free. The capacity
+  # passes ask the busy ones, by turns. Measured 2026-12-23: 3 passes of about 2
+  # minutes each went to one free repo that had nothing to start.
+  asked_before=0
+  case " $ROT_SKIP $ROT_STARTED " in *" ${entered:-/} "*) asked_before=1 ;; esac
   case "$verdict" in
     *dispatched=ASK-*)
+      ROT_STARTED="${ROT_STARTED:+$ROT_STARTED }$entered"
       d="$(printf '%s' "$verdict" | sed -n 's/.*dispatched=\(ASK-[0-9]*\).*/\1/p')"
       [ -z "$d" ] || ROT_DISPATCHED="${ROT_DISPATCHED:+$ROT_DISPATCHED }$d" ;;
     *) [ -z "$entered" ] || ROT_SKIP="${ROT_SKIP:+$ROT_SKIP }$entered" ;;
   esac
   [ -n "$entered" ] || break
+  [ "$asked_before" = "0" ] || break
   [ "$pass" -lt "${repos:-1}" ] || break
   [ "$pass" -lt "$FILL_MAX" ] || break
 done
@@ -307,13 +339,15 @@ done
 # linear-lanes.sh says the machine has a lane left; kipi-dispatch.sh checks that
 # capacity itself on every pass (CAPACITY-LANE block) and exits with no verdict
 # when none is left, which ends this loop.
-#   dispatched=ASK-n  a run started; the same repo may take another.
+#   dispatched=ASK-n  a run started. That repo waits until the others were asked, then a
+#                     new round begins (ASK-7470).
 #   refused=ASK-n     the parallel gate turned that ticket down: leave that repo out
 #                     for this tick and offer the next repo. The pass is free.
 #   refused=ASK-n,ASK-m ask_on=1  the same, but the list holds every ticket there that
 #                     conflicts with a live one: keep the repo, its next pick is independent.
 #   entered=R only    R had nothing else to start; leave R out for this tick.
-#   no verdict / no entered  no capacity, or no busy repo left: stop.
+#   no entered        no repo left to ask: a new round, or stop when no repo had a turn.
+#   no verdict        no capacity: stop.
 # Every pass re-runs the memory gate and daily cap with this tick's reservations.
 # LANE_PASSES IS A LOOP GUARD, NOT A CAP (ASK-7444, founder ruling 2026-12-21:
 # "we don't need these caps ... keep the number of tickets being worked low"). The
@@ -332,17 +366,23 @@ run_capacity_pass() {  # run_capacity_pass <skip repos> <skip issues> [dispatch 
       KIPI_DISPATCH_CAPACITY_LANE=1 KIPI_DISPATCH_LANE_SKIP_REPOS="$skip_repos" \
       KIPI_DISPATCH_LANE_SKIP_ISSUES="$skip_issues" KIPI_DISPATCH_STALE_RETRY="$(stale_retry_left)" \
     bash "$PINNED/kipi-dispatch.sh" "$@"
+  local pass_rc=$?
+  turn_taken
+  return "$pass_rc"
 }
 capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started_pids
   local skip_repos="${ROT_SKIP:-}" skip_issues="${ROT_DISPATCHED:-}" verdict entered disp refused run_pid lane_started=0 refusals=0
+  # The repos that started a run in this round. The cursor alone is not enough: a free
+  # repo goes before a busy one, so a repo whose runs end at once would win every pass.
+  local had_turn="${ROT_STARTED:-}" rounds=0
   lane=0
   while [ "$lane" -lt "$LANE_PASSES" ]; do
     lane=$((lane + 1))
-    # pass: the dispatcher's pass label, distinct across refused passes too, where
+    # pass: the dispatcher's pass label, distinct across refused passes and rounds, where
     # `lane` is the count against LANE_PASSES.
-    pass_label="$((lane + refusals))"
+    pass_label="$((lane + refusals + rounds))"
     rm -f "$PASS_FILE" 2>/dev/null || true
-    run_capacity_pass "$skip_repos" "$skip_issues" "$@"
+    run_capacity_pass "$skip_repos${had_turn:+ $had_turn}" "$skip_issues" "$@"
     rc=$?
     [ "$rc" = "0" ] || break
     verdict="$(cat "$PASS_FILE" 2>/dev/null)"
@@ -352,12 +392,19 @@ capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started
     refused="$(printf '%s' "$verdict" | sed -n 's/.*refused=\(ASK-[-,ASK0-9]*\).*/\1/p' | tr ',' ' ')"
     if [ -n "$disp" ]; then
       started=$((started + 1)); lane_started=$((lane_started + 1))
+      had_turn="${had_turn:+$had_turn }$entered"
       skip_issues="${skip_issues:+$skip_issues }$disp"
       run_pid="$(printf '%s' "$verdict" | sed -n 's/.* pid=\([0-9][0-9]*\).*/\1/p')"
       [ -z "$run_pid" ] || started_pids="${started_pids:+$started_pids }$run_pid"
       continue
     fi
-    [ -n "$entered" ] || break
+    if [ -z "$entered" ]; then
+      # "entered=" with no name: there is capacity, and no repo is left in this round.
+      case "$verdict" in entered=*) ;; *) break ;; esac
+      [ -n "$had_turn" ] || break
+      had_turn=""; rounds=$((rounds + 1)); lane=$((lane - 1))
+      continue
+    fi
     # Every conflicting ticket is named, so the repo stays (ASK-7444). FILL_MAX bounds it; past
     # that the repo is left out as below.
     case "$verdict" in *" ask_on=1"*)
