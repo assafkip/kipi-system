@@ -17,7 +17,7 @@ required_checks:
   - bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh
 required_reviews: []
 work_order: stated
-run_step: "git -C \"$HOME/projects/consulting\" log -5 --format='%h %cd %s' --grep='from skeleton' | grep ."
+run_step: "grep 'pytest:.*on GitHub (required check' \"$HOME/projects/kipi-system/q-system/output/lessons-daily.log\" | tail -3 | grep ."
 ---
 <!-- generated-by: prd_split.py prd=linear:ASK-7405 finding=linear-dor at=2026-12-24T17:07:40Z -->
 
@@ -39,7 +39,7 @@ Writers: kipi-update.sh makes the sync commits; it is not changed here
 Callers: verify.sh, pr-review-agent.sh
 Copies: skeleton_bytes.py answers the same question for a merge in checkout-follow.py; both read kipi-system's own git history
 Deliberate break: Each of these must turn a test red: a commit the updater did not make passes; a file with a content kipi-system never had passes; an unreadable kipi-system checkout passes.
-Live check: git -C "$HOME/projects/consulting" log -5 --format='%h %cd %s' --grep='from skeleton' | grep .
+Live check: grep 'pytest:.*on GitHub (required check' "$HOME/projects/kipi-system/q-system/output/lessons-daily.log" | tail -3 | grep .
 
 ## Deliverables
 
