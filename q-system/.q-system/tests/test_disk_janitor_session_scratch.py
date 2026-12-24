@@ -811,7 +811,8 @@ class SharedTemp(unittest.TestCase):
         self.assertTrue(self.gone(self.folder("ask7392-home4-nAPWtR")))
 
     def test_idle_ticket_scratch_under_the_shared_opencode_folder_goes(self):
-        self.assertTrue(self.gone(self.folder("opencode", "red-ask7587-full.2Jjo1L")))
+        d = self.folder("opencode", "red-ask7587-full.2Jjo1L")
+        self.assertTrue(self.gone(d, rule="systmp-opencode"))
         self.assertTrue(os.path.isdir(os.path.join(self.e.systmp, "opencode")))
 
     def test_a_folder_with_no_ticket_in_its_name_stays(self):
@@ -856,6 +857,21 @@ class SharedTemp(unittest.TestCase):
         d = self.folder("pytest-of-me", "pytest-41")
         self.assertTrue(self.gone(d, rule="systmp-pytest"))
         self.assertTrue(os.path.isdir(os.path.dirname(d)))
+
+    def test_a_killed_gate_run_leaves_nothing_for_good(self):
+        # capability-gate.py removes its folder itself, unless it is killed (PR 1685). A test's
+        # repo in it made the rule for the empty folder keep the whole of it.
+        gate = os.path.join(self.e.tmpbase, "T", "pytest-of-gate-ab12")
+        run = os.path.join(gate, "pytest-of-me", "pytest-0")
+        repo = os.path.join(run, "test_x0")
+        os.makedirs(repo)
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        age(gate, 30)
+        self.gone(run, rule="tmp-test-prefixes")
+        self.assertTrue(os.path.isdir(run))
+        self.assertTrue(self.gone(run, rule="systmp-pytest"))
+        age(gate, 30)
+        self.assertTrue(self.gone(gate, rule="tmp-test-prefixes"))
 
     def test_every_document_suffix_and_an_invoice_folder_are_saved(self):
         d = os.path.join(self.e.systmp, "ASK-2026-invoices")
