@@ -520,17 +520,21 @@ try:
     check("a new outage after a healthy night pings again", len(pings()), _before + 1)
 
     # Edge-triggered ALONE buys unbounded silence: miss the one ping and a
-    # three-week outage is three weeks of nothing. So the silence is bounded --
-    # night 1, then every 7th. Nights 2..7 of this run continue the outage above,
-    # so the second ping lands on night 7 and nothing else does.
+    # three-week outage is three weeks of nothing. At the 2h cadence the silence is
+    # bounded at run 1, then every 84th run (7 days), not every 7th run (12h).
     for _ in range(6):
         run_main(FakeLinear(unreachable=True), DRAFTABLE)
     saved = json.loads(STATE_FILE.read_text())
-    check("seven nights down is counted, not just flagged", saved.get("down_nights"), 7)
+    check("seven runs down is counted, not just flagged", saved.get("down_runs"), 7)
+    check("...run 7 is silent", len(pings()), _before + 1)
+    for _ in range(77):
+        run_main(FakeLinear(unreachable=True), DRAFTABLE)
+    saved = json.loads(STATE_FILE.read_text())
+    check("84 runs down is counted", saved.get("down_runs"), 84)
     check("...and the weekly re-ping fires exactly once more",
           len(pings()), _before + 2)
     run_main(FakeLinear(unreachable=True), DRAFTABLE)
-    check("...night 8 is silent again", len(pings()), _before + 2)
+    check("...run 85 is silent again", len(pings()), _before + 2)
 finally:
     dor._linear, dor.draft_one, sys.argv = _real_linear, _real_draft, _real_argv
     dor.STATE, dor.fetch_draftable = _real_state, _real_fetch

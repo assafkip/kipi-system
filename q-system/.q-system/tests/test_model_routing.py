@@ -555,7 +555,7 @@ class ReviewFork(unittest.TestCase):
     TOOLS = ["codex:primary", "codex:secondary",
              *([KIMI] if model_route.seat_has_tools(KIMI, json.loads((QS / "model-routing.json").read_text())) else []),
              "claude:seat"]
-    TEXT = ["bedrock:us.moonshotai.kimi-k3.1"]
+    TEXT = ["bedrock:us.moonshotai.kimi-k3.1", "claude:seat"]
 
     def chain(self, names, diff=None):
         with tempfile.TemporaryDirectory() as d:

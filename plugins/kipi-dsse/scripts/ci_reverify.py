@@ -18,7 +18,10 @@ Which issues: closeout rows (rows with `closed_at`) that this PR adds to the rec
 
 What it recomputes, with issue_runner's own functions, so the two doors cannot drift: the
 full-suite refusal, the unnamed-runner refusal, every check's exit code, the real path, and
-tests defined vs ran. Not the k-of-N repeats and not mutants: CI runs each check once.
+tests defined vs ran. Not mutants: CI runs each check once. The repeats are read again from
+GitHub's API (ticket_passes.recheck, ASK-7719): an issue whose own checks are slow HERE needs
+green passes there, whatever its receipt says, and a red run on its code refuses it. A short
+issue's repeats on the Mac are taken from its receipt, as before.
 
 Exit 0: no closed issue, or every one holds. Exit 1: a closed issue fails, named on stderr.
 """
@@ -26,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -34,7 +38,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import issue_runner as ir  # noqa: E402
 import ledger_fragments  # noqa: E402
-from check_budget import full_suite_checks  # noqa: E402
+import ticket_passes  # noqa: E402
+from check_budget import depth, full_suite_checks, size_class  # noqa: E402
 
 # NO GRANDFATHERING (PR #1141 round 1, major). The first version held a spec generated before
 # contract 2 shipped (9c6f4e6e, 2026-09-20) to contract 1. But cmd_load sets verify_contract=2
@@ -55,15 +60,34 @@ def _lines_at(root: Path, rev: str, rel: str) -> list[str]:
 
 
 def closed_issue_ids(root: Path, paths: ir.Paths, base: str) -> list[str]:
-    """Issue ids from closeout rows that HEAD has and the merge base does not."""
+    return list(dict.fromkeys(r["issue_id"] for r in closed_rows(root, paths, base)))
+
+
+def closed_rows(root: Path, paths: ir.Paths, base: str) -> list[dict]:
+    """The closeout rows that HEAD has and the merge base does not."""
+    return [r for r in added_rows(root, paths, base) if r.get("closed_at")]
+
+
+def newest_repeats(rows: list[dict], issue_id: str):
+    """What the issue's newest receipt says about its repeats. Only the newest: an issue that
+    closed, was reopened and closed again is judged on the close that stands (review of #1569)."""
+    said = [r for r in rows if r["issue_id"] == issue_id and (r.get("closed_at") or r.get("repeats_at"))]
+    said.sort(key=lambda r: str(r.get("repeats_at") or r.get("closed_at")))
+    return said[-1].get("repeats") if said else None
+
+
+def added_rows(root: Path, paths: ir.Paths, base: str) -> list[dict]:
+    """The ledger rows with an issue id that HEAD has and the merge base does not."""
     ledger = paths.receipts_path
     rels = [ledger.relative_to(root).as_posix(),
             ledger_fragments.fragment_dir(ledger).relative_to(root).as_posix()]
-    changed = _git(root, "diff", "--name-only", "--diff-filter=AM", f"{base}...HEAD", "--", *rels)
+    # --no-renames: git shows a new receipt as a rename of a deleted one, and a filter on added
+    # and modified files then never saw it.
+    changed = _git(root, "diff", "--name-only", "--no-renames", f"{base}...HEAD", "--", *rels)
     if changed.returncode != 0:
         raise SystemExit(f"ci_reverify: cannot diff {base}...HEAD: {changed.stderr.strip()}")
     mb = _git(root, "merge-base", base, "HEAD").stdout.strip() or base
-    ids: list[str] = []
+    rows: list[dict] = []
     for rel in changed.stdout.split():
         old = set(_lines_at(root, mb, rel))
         for line in _lines_at(root, "HEAD", rel):
@@ -73,9 +97,9 @@ def closed_issue_ids(root: Path, paths: ir.Paths, base: str) -> list[str]:
                 row = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(row, dict) and row.get("closed_at") and row.get("issue_id") not in ids:
-                ids.append(row["issue_id"])
-    return ids
+            if isinstance(row, dict) and row.get("issue_id"):
+                rows.append(row)
+    return rows
 
 
 def marker_refusal(marker_at: str, now: datetime) -> str | None:
@@ -103,8 +127,9 @@ def recompute(paths: ir.Paths, checks: list[str], allowed: list[str]) -> tuple[l
         return ["the spec has no required_checks, so there is nothing to recompute"], {}
     refusals, seen, outputs = [], {}, {}
     targets, _ = ir._real_path_targets(paths, allowed)
+    seconds = {}
     for command in checks:
-        result, _took, observed = ir._run_observed(paths, command, targets)
+        result, seconds[command], observed = ir._run_observed(paths, command, targets)
         seen[command] = observed
         outputs[command] = (result.stdout or "", result.stderr or "")
         if result.returncode != 0:
@@ -120,14 +145,37 @@ def recompute(paths: ir.Paths, checks: list[str], allowed: list[str]) -> tuple[l
     for row in counts:
         if row["status"] == "refused":
             refusals.append(f"{row['command']}: {row['reason']} ({', '.join(row.get('files', []))})")
-    return refusals, {"driven": real["driven"],
+    return refusals, {"driven": real["driven"], "seconds": seconds, "ran": {r["command"]: r.get("ran") for r in counts},
                       "defined_vs_ran": [f"{r.get('defined', '-')}/{r.get('ran', '-')}" for r in counts]}
 
 
-def reverify(root: Path, base: str, now: datetime | None = None) -> int:
+# Times what the Mac calls slow. The two machines differ, and an issue near the line would pass
+# there and be refused here.
+SLOW = 2
+
+
+def repeats_problems(root: Path, paths: ir.Paths, fm: dict, said, summary: dict, head: str) -> list[str]:
+    """Why this issue's repeats are not proven. The rules come from the spec, the size of the
+    change and this machine's own clock, never from the receipt."""
+    checks, allowed = list(fm.get("required_checks") or []), list(fm.get("allowed_files") or [])
+    go = ir._github_checks(paths, ir._own_checks(paths, checks, allowed))
+    floor = depth(size_class(root)["class"])["repeat_min"]
+    slow = (floor - 1) * sum(summary["seconds"][c] for c in go) > SLOW * ticket_passes.local_repeats_s()
+    try:
+        repo = os.environ.get("GITHUB_REPOSITORY") or ticket_passes.slug(root)
+    except ticket_passes.NoAnswer:
+        return []       # a clone with no GitHub behind it
+    return ticket_passes.recheck(
+        root, said, {c: summary["ran"].get(c) for c in go}, repo, floor, head,
+        lambda tree: (["(git cannot compare the two trees)"] if
+                      (d := ir._allowed_drift(paths, tree, f"{head}^{{tree}}", allowed)) is None else d), slow)
+
+
+def reverify(root: Path, base: str, now: datetime | None = None, head: str = "HEAD") -> int:
     now = now or datetime.now(timezone.utc)
     paths = ir.Paths(root)
-    ids = closed_issue_ids(root, paths, base)
+    rows = added_rows(root, paths, base)
+    ids = list(dict.fromkeys(r["issue_id"] for r in rows if r.get("closed_at")))
     if not ids:
         print(f"ci_reverify: this PR closes no issue (no closeout row added since {base[:12]}); nothing to re-verify")
         return 0
@@ -152,6 +200,11 @@ def reverify(root: Path, base: str, now: datetime | None = None) -> int:
                                                   list(fm.get("allowed_files") or []))
                     problems.extend(refusals)
                     if not refusals:
+                        bad = repeats_problems(root, paths, fm, newest_repeats(rows, issue_id), summary, head)
+                        if bad:
+                            problems.append(f"its repeats: {'; '.join(bad)}. New passes for a closed issue: push, "
+                                            f"run `issue_runner.py repeats {issue_id}`, commit the receipt and push")
+                    if not problems:
                         print(f"ci_reverify: {issue_id} contract 2 ok (spec generated "
                               f"{marker['marker_at']}); real path "
                               f"{summary['driven'] or 'none required'}; defined/ran "
@@ -172,9 +225,10 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--base", required=True, help="the PR base sha")
     ap.add_argument("--repo", default=".", help="repo root (default: cwd)")
+    ap.add_argument("--head", default="HEAD", help="the PR's own commit, when HEAD is GitHub's test merge")
     a = ap.parse_args(argv)
     root = Path(_git(Path(a.repo), "rev-parse", "--show-toplevel").stdout.strip() or a.repo).resolve()
-    return reverify(root, a.base)
+    return reverify(root, a.base, head=a.head)
 
 
 if __name__ == "__main__":

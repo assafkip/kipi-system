@@ -207,7 +207,8 @@ CLAUDE_MODEL="${CLAUDE_MODEL:-opus}"
 # THE REVIEW CHAIN (RULE-2026-12-19-ROUTE, ASK-7393; the fork is ASK-7844). A change with
 # any code: Codex on the primary login, Codex on the second login, Kimi with a shell while its
 # test receipt passes the bar, then the Claude seat above.
-# A text-only change: the seat with no tools, then the Claude seat, stamped DEGRADED. Read
+# A text-only change: Kimi, then the Claude seat, which is a seat of that chain too: a text
+# that Kimi built or could not read was held by converge.sh as DEGRADED (ASK-7844). Read
 # from the routing table, one link per line, once pr.files is known; a call with no files
 # gets the code chain. A reply with no `provider:` link (KIPI_ROUTE_SEAT=claude, or a table
 # with no route) is the Claude seat alone: the pre-route reviewer, not degraded.
@@ -727,6 +728,32 @@ echo "  head sha under review: ${HEAD_SHA:-unknown}"
 # posts a recorded approval through this same writer (ASK-5605), and a bash
 # function must exist before the line that calls it. Moved, not copied: one
 # writer of the gate.
+# THE SECOND READER'S REFUSAL STARTS THE REPAIR (ASK-7973). The worker's run ends with the
+# first reader's approval, so no run is alive when the second one refuses minutes later, and
+# only the dispatcher's 15-minute clock saw it: 7 repairs of 2026-12-21 to 23 waited 274
+# minutes for it, 50 with this start. A tick that is running loses nothing: launchd starts
+# the job again when it ends. A session's lane repairs its own PR and needs no tick. Never
+# from a test (kick_cap_ladder's rule); KIPI_DISPATCH_KICK overrides the command.
+kick_dispatcher() {
+  [ "$REPLAY" = "1" ] && return 0
+  [ -n "$ISSUE" ] || return 0
+  local home lane
+  lane="$(python3 -c 'import importlib.util as u, sys
+s = u.spec_from_file_location("ls", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+print(m.lane_marker(sys.argv[2]))' "$SCRIPT_DIR/linear-sync.py" "$ISSUE" 2>/dev/null)"
+  if [ -n "$lane" ]; then echo "  no dispatcher start for PR #$PR: $lane"; return 0; fi
+  home="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)"
+  if [ -n "${KIPI_DISPATCH_KICK:-}" ]; then
+    $KIPI_DISPATCH_KICK >/dev/null 2>&1 || true
+  elif [ -n "$home" ] && [ "$HOME" = "$home" ] && command -v launchctl >/dev/null 2>&1; then  # portability-lint-skip: the guard itself
+    if launchctl kickstart "gui/$(id -u)/com.kipi.dispatch" >/dev/null 2>&1; then  # portability-lint-skip: guarded above
+      echo "  dispatcher started for the repair of PR #$PR"
+    else
+      echo "  WARN: could not start com.kipi.dispatch; its next tick takes PR #$PR" >&2
+    fi
+  fi
+}
+
 # The verdict as a COMMIT STATUS on the sha the reviewer read (ASK-217).
 #
 # WHY THIS EXISTS: the verdict record above is a LOCAL file. GitHub cannot see
@@ -843,6 +870,7 @@ post_reviewer_status() {
     # ASK-7787: the advisory seat's refusal is the hold's other exit (review-risk-lib.sh).
     if [ "$state" != success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_demote >/dev/null; then
       risk_demote "$sha"
+      case "$verdict" in "REQUEST CHANGES"|BLOCK) kick_dispatcher ;; esac
     fi
   else
     # gh's own reason, already captured in $err: an expired reviewer token and a
@@ -2203,27 +2231,6 @@ fi
 # head; the status says "light lane" so nobody reads it as a model's read.
 # KIPI_REVIEW_LIGHT=0 turns the lane off.
 LIGHT_NOTE=""
-# THE CARRY LANE (ASK-7575). A kipi-sync/ PR copies files kipi-update.sh took from
-# kipi-system's main, where each one was already reviewed. A second review in the instance
-# cannot end well: consulting #1086 was 673 files, all identical to one kipi-system commit,
-# and the review asked for a change to skeleton code that a carry PR may not edit.
-# So the question for a carry is whether the bytes are the skeleton's, and skeleton_bytes.py
-# answers it from git: every changed file equal to ONE commit of kipi-system's origin/main,
-# and none of them put over an instance's own edit. Anything else gets the model review.
-# Same repo only, CI green, and an open REQUEST CHANGES still needs a review.
-carry_lane_why() {   # prints LIGHT:<note> when the carry is exact, else the reason
-  local meta base out
-  meta="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,isCrossRepository,baseRefName \
-          -q '.headRefName + " " + (.isCrossRepository|tostring) + " " + .baseRefName' 2>/dev/null || true)"
-  case "$meta" in kipi-sync/*" false "*) ;; *) echo "not a carry"; return ;; esac
-  base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${meta##* }^{commit}" 2>/dev/null || true)"
-  [ -n "$base" ] || { echo "a carry, but no origin/${meta##* } in the review tree"; return; }
-  if out="$(python3 "$SCRIPT_DIR/skeleton_bytes.py" carry-ok --repo "$REVIEW_ROOT" --base "$base" --head "$HEAD_SHA" 2>&1)"; then
-    echo "LIGHT:sync carry, $out"
-  else
-    echo "a carry, but ${out:-skeleton_bytes.py gave no answer}"
-  fi
-}
 light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it is (runs in $(), so it cannot set vars)
   [ "${KIPI_REVIEW_LIGHT:-1}" = "0" ] && { echo "KIPI_REVIEW_LIGHT=0"; return; }
   [ "$REPLAY" = "1" ] && { echo "a replay"; return; }

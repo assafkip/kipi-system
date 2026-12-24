@@ -49,6 +49,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
         data = ({"teams": {"nodes": [{"id": "t"}]}} if "teams(" in body else
+                {"issue": dict(BOARD[0], comments={"nodes": []})} if "issue(" in body and "comments" in body else
                 {"issues": {"nodes": BOARD,
                             "pageInfo": {"hasNextPage": False, "endCursor": None}}})
         out = json.dumps({"data": data}).encode()
@@ -180,7 +181,17 @@ grep -aq "every Bedrock link refused (fleet-run.log has each reason); building o
 
 # K1. A build Ergo refused and Kimi made is committed under Kimi's name.
 echo 1 > "$WORK/ergo-refuses"
-SKEL_K="$(run_worker k true)"; rm "$WORK/ergo-refuses"
+# Kimi builds in the closed shell of bedrock_review.py: its aws, its box and the Mac library are
+# the stand-ins of test_ticket_route.py, so there is one copy of them.
+mkdir -p "$WORK/kimi"
+python3 -c 'import sys, types, pathlib
+sys.path.insert(0, sys.argv[1])
+import test_ticket_route as t
+d = pathlib.Path(sys.argv[2])
+case = next(c for c in vars(t).values() if hasattr(c, "kimi_stub"))
+case.kimi_stub(types.SimpleNamespace(tmp=d, calls=d / "calls"), "build")' "$REPO_SCRIPTS/../tests" "$WORK/kimi"
+SKEL_K="$(KIPI_AWS_BIN="$WORK/kimi/aws" KIPI_SANDBOX_BIN="$WORK/kimi/sandbox" PYTHONPATH="$WORK/kimi/py" run_worker k true)"
+rm "$WORK/ergo-refuses"
 case "$(git -C "$SKEL_K" log --all --format=%s 2>/dev/null)" in
   *"Kimi build edits"*) ok "K1: a build that fell to Kimi is committed as Kimi's" ;;
   *) bad "K1: a build that fell to Kimi is committed as Kimi's" "$(git -C "$SKEL_K" log --all --oneline 2>/dev/null | head -3); $(grep -a 'fleet-run' "$WORK/state-k/linear-worker.log" 2>/dev/null | tail -3)" ;;
