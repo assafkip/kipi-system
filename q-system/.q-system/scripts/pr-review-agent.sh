@@ -2431,6 +2431,45 @@ Earlier rounds' findings are in $PR_CONTEXT_DIR/comments.txt. $_EARLIER_ORDER
   commit, or on code those lines change the behaviour of."
 fi
 
+# WHICH TESTS A READER RUNS (ASK-7973). The second reader gets GitHub's results for this commit
+# and runs only what GitHub cannot: on 2026-12-24 the second read of PR 1508 used up its 40 minutes
+# twice on tests that were green there and gave no verdict. The second time it ran one file eight
+# times, the PR's and main's in turn, to judge a time limit; another file took over 580 seconds here
+# and 38 there. The first reader keeps its text word for word, so each pair of reads shows whether
+# the new text finds less. With no answer from GitHub the second reader keeps it too.
+TEST_RULE="Run only the test files the PR adds or changes, plus the files that import a
+changed module (find them with grep), passed by path."
+DELTA_TESTS="Run only the test files the delta adds or changes, or that import a file it
+changes."
+if [ "$STATUS_CONTEXT" != "kipi/reviewer-approved" ]; then
+  CI_STATE_TEXT="$(python3 "$SCRIPT_DIR/review-ci-state.py" --repo "$REVIEW_SLUG" --sha "$HEAD_SHA" \
+    --files-from "$PR_CONTEXT_DIR/pr.files" --record-out "$PR_CONTEXT_DIR/ci-tests.txt" 2>>"$PR_CONTEXT_DIR/err")" || CI_STATE_TEXT=""
+  [ -n "$CI_STATE_TEXT" ] || CI_STATE_TEXT="State: not known."
+  echo "  tests on GitHub: ${CI_STATE_TEXT%%$'\n'*}"
+  if [ "${CI_STATE_TEXT#State: not known}" = "$CI_STATE_TEXT" ]; then
+    DELTA_TESTS="Which tests to run is said under Test runs."
+    TEST_RULE="What GitHub said about the tests of this commit when this review started:
+
+$CI_STATE_TEXT
+
+$PR_CONTEXT_DIR/ci-tests.txt has one line with result and seconds for each test
+file GitHub ran on this commit, merged with main. It is long: grep it by path.
+
+- A test file that passed there: do not run it again to see that it passes. Read
+  what it checks. A run here can take many times GitHub's seconds.
+- Judge a time limit, or a test that got slower, on GitHub's seconds only. Never
+  time a test here: this machine is shared and its load changes all the time.
+- Run only what GitHub cannot: your own reproducer, or one test file against your
+  copy of the tree with the change broken or taken out. A test that stays green
+  then is a finding.
+- A test file that is not in the record: the check named verify runs the changed
+  test files of its suites without naming them. Run it only to prove a finding.
+- State running: do not wait for GitHub and do not run its tests for it. The merge
+  waits for that result, not you.
+- State red: read whether this PR caused it, and report it if it did."
+  fi
+fi
+
 # The delta round's instructions. Empty on a full review, so the full-review
 # prompt stays byte-identical to what every earlier round was given.
 DELTA_RULE=""
@@ -2466,8 +2505,7 @@ Two jobs, in this order, then the verdict:
    change alters. Code outside the delta is in scope only when a delta line
    changes how it behaves; cite that delta line.
 
-Run only the test files the delta adds or changes, or that import a file it
-changes."
+$DELTA_TESTS"
   # MEDIUM EFFORT ON A DELTA ROUND ONLY (ASK-6021). The scoped prompt alone did not
   # cut cost: replayed 2026-11-30 it moved PR #906 -17% and #908 +33%. With
   # --effort medium both fell below the old delta prompt, and a regression planted
@@ -2577,8 +2615,7 @@ review and fills the disk. Do not modify the repo, commit or push.
 
 ## Test runs
 
-Run only the test files the PR adds or changes, plus the files that import a
-changed module (find them with grep), passed by path. The whole suite runs in
+$TEST_RULE The whole suite runs in
 CI, not here: a reviewer that ran it repeatedly was killed at the 2400 s cap with
 no verdict (2026-11-10). Run each command once with its output saved under
 \$TMPDIR, then read that file as often as you like.
@@ -2921,6 +2958,27 @@ CODEX_SANDBOX="-s read-only"
 # review records. fleet-run.sh turns the word into the box.
 CODEX_CHAIN_SANDBOX="scratch"
 # codex-sandbox-end
+# THE LIMIT DOES NOT TAKE THE REVIEW WITH IT (ASK-7973). The session that ran into the 40 minutes
+# is asked once for its verdict; it answered in 45 seconds on PR 1684, with a major the cut read
+# had found and lost. 10 of 696 Claude reads from 2026-12-20 to 12-24 ended with nothing.
+# The words and the check are bedrock_review.py's, which asks Kimi the same at its limit of turns:
+# an approval is taken only when its NOT READ line says none.
+LATE_SECONDS=300
+late_verdict() {   # late_verdict <destination-file> -> 0 when the review is in it now
+  local late="$1.late" why ask
+  ask="$(python3 "$SCRIPT_DIR/bedrock_review.py" limit 2>/dev/null)" && [ -n "$ask" ] || return 1
+  echo "$(TS) the ${TIMEOUT_SECONDS}s are over; asking the same session once for its verdict (bounded at ${LATE_SECONDS}s)" >&2
+  KIPI_BLOCKED_CLAIM_LINT_MODE=advisory run_bounded "$LATE_SECONDS" bash -c \
+    "cd '$REVIEW_ROOT' && ${REVIEW_LEAN_ENV}KIPI_AGENT=pr-reviewer $FLEET_CLAUDE -p --model '$CLAUDE_MODEL' \"\$1\" --resume '$REVIEW_SESSION' --disallowedTools Bash${REVIEW_LEAN_FLAGS} </dev/null > '$late' 2>&1" _ "$ask"
+  if ! review_is_usable "$late"; then why="it is not a usable review"
+  else why="$(python3 "$SCRIPT_DIR/bedrock_review.py" limit --review "$late" 2>&1)" || why="${why:-the check could not run}"; fi
+  if [ -n "$why" ]; then
+    echo "$(TS) the late verdict is not taken: $why. It is kept at $late" >&2
+    return 1
+  fi
+  mv -f "$late" "$1" && echo "$(TS) the late verdict is taken" >&2
+}
+
 run_engine() {   # run_engine <claude|codex> <destination-file>
   local _live="$2.live" _rc
   if [ -z "$REVIEW_SCRATCH" ]; then
@@ -2942,6 +3000,8 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
   # marker is the writer's proof: the sweep skips a file whose marker names a live
   # PID. A killed run cannot remove it, and a dead PID is what marks the stub.
   printf '%s\n' "$$" > "$_live" 2>/dev/null || true
+  REVIEW_SESSION="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+  local _t0="$SECONDS"
   case "$1" in
     # KIPI_BLOCKED_CLAIM_LINT_MODE=advisory (ASK-459): the reviewer's FINAL text is
     # its verdict and the FINDINGS block this script parses. A Stop hook that exits 2
@@ -2958,7 +3018,7 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
     # text apart from those two splices, so call_sites.py and every test that reads this
     # file still see the call (ASK-4796).
     claude) KIPI_BLOCKED_CLAIM_LINT_MODE=advisory run_bounded "$TIMEOUT_SECONDS" bash -c \
-              "cd '$REVIEW_ROOT' && ${REVIEW_LEAN_ENV}KIPI_AGENT=pr-reviewer $FLEET_CLAUDE -p --model '$CLAUDE_MODEL' \"\$1\" --disallowedTools 'Bash(git clone:*)' 'Bash(gh:*)' 'Bash(curl:*)'${REVIEW_LEAN_FLAGS} </dev/null > '$2' 2>&1" _ "$PROMPT" ;;
+              "cd '$REVIEW_ROOT' && ${REVIEW_LEAN_ENV}KIPI_AGENT=pr-reviewer $FLEET_CLAUDE -p --model '$CLAUDE_MODEL' \"\$1\" --disallowedTools 'Bash(git clone:*)' 'Bash(gh:*)' 'Bash(curl:*)' --session-id '$REVIEW_SESSION'${REVIEW_LEAN_FLAGS} </dev/null > '$2' 2>&1" _ "$PROMPT" ;;
     # The single-login arm: it runs only when the table gives no chain (CHAIN_TRIED=0),
     # so it keeps main's codex call and CODEX_HOME. Routing it through the door's login
     # check made 3 suites with an isolated HOME exit 76 and go DEGRADED (CI run 50533057162).
@@ -2978,6 +3038,9 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
             fi ;;
   esac
   _rc=$?
+  if [ "$1" = claude ] && [ "$_rc" != 0 ] && [ "$((SECONDS - _t0))" -ge "$TIMEOUT_SECONDS" ]; then
+    late_verdict "$2" && _rc=0
+  fi
   command rm -f -- "$_live" 2>/dev/null || true
   return "$_rc"
 }
