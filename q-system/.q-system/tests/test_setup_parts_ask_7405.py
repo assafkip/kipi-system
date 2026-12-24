@@ -113,9 +113,11 @@ def test_no_answer_from_github_is_not_a_missing_part(fleet, tmp_path, monkeypatc
 def test_seed_and_install_leave_what_the_project_has(tmp_path, monkeypatch):
     git(tmp_path, "init", "-q", str(tmp_path / "p"))
     p = tmp_path / "p"
-    shutil.copytree(ROOT / "plugins/prd-os/scripts", p / "plugins/prd-os/scripts")
     put(p / "lefthook.yml", "own: 1\n")
+    put(p / "lib/tests/test_own.py", "x = 1\n")
+    git(p, "add", "-A")
     assert setup_parts.seed(p) == []
+    assert "# own tests, not run yet: lib/tests\n" in (p / ".verify-suites").read_text()
     assert (p / "lefthook.yml").read_text() == "own: 1\n" and (p / ".verify-suites").is_file()
     put(tmp_path / "lefthook", "#!/bin/sh\necho '# lefthook' > .git/hooks/pre-commit\n")
     (tmp_path / "lefthook").chmod(0o755)
@@ -123,6 +125,42 @@ def test_seed_and_install_leave_what_the_project_has(tmp_path, monkeypatch):
     put(p / ".git/hooks/pre-commit", "own hook\n")
     assert "other code" in setup_parts.install_commit_check(p)
     assert (p / ".git/hooks/pre-commit").read_text() == "own hook\n"
+
+
+def test_pr_adds_only_absent_files_in_the_projects_own_repository(tmp_path, monkeypatch):
+    """The checkout holds a half-done edit, on another branch: neither may change or travel."""
+    hub, p = tmp_path / "hub.git", tmp_path / "p"
+    git(tmp_path, "init", "-q", "-b", "main", str(p))
+    put(p / "a.txt", "1\n")
+    commit(p)
+    git(tmp_path, "clone", "-q", "--bare", str(p), str(hub))
+    git(p, "remote", "add", "origin", "https://github.com/example/fork.git")
+    git(p, "config", f"url.{hub}.insteadOf", "https://github.com/example/fork.git")
+    git(p, "fetch", "-q", "origin")
+    git(p, "remote", "set-head", "origin", "main")
+    git(p, "checkout", "-q", "-b", "case")
+    put(p / "case.txt", "work of the case\n")
+    commit(p, "case work")
+    put(p / "a.txt", "half done\n")
+    put(tmp_path / "bin/gh", '#!/bin/sh\nprintf "%s\\n" "$@" > "$GH_LOG"\necho https://example.invalid/pull/1\n')
+    (tmp_path / "bin/gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    monkeypatch.setenv("GH_LOG", str(tmp_path / "gh.log"))
+    for k in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{k}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{k}_EMAIL", "t@t.invalid")
+    monkeypatch.setattr(setup_parts, "_slug", lambda repo: "example/fork")
+    put(p / ".kipi-no-dispatch", "closed\n")
+    assert "closed" in setup_parts.open_pr(p)[0] and not (tmp_path / "gh.log").exists()
+    (p / ".kipi-no-dispatch").unlink()
+    assert setup_parts.open_pr(p) == []
+    said = (tmp_path / "gh.log").read_text().splitlines()
+    assert said[said.index("-R") + 1] == "example/fork" and "--draft" in said and said[said.index("--base") + 1] == "main"
+    changed = git(hub, "diff", "--name-status", "main", setup_parts.BRANCH).split("\n")
+    assert sorted(changed) == ["", "A\t.gitignore", "A\t.prd-os/config.json", "A\t.verify-suites", "A\tlefthook.yml"]
+    assert git(p, "status", "--short") == " M a.txt\n" and git(p, "branch", "--show-current") == "case\n"
+    assert len(git(p, "worktree", "list").splitlines()) == 1
+    assert "comes first" in setup_parts.open_pr(p)[0]
 
 
 def test_the_daily_run_prints_the_list_and_keeps_its_exit_code(tmp_path):

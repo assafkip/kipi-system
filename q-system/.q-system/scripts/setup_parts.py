@@ -14,6 +14,8 @@ again. No part opens a ticket or sends an alert.
 
   seed <project>      write the parts that are absent; a file the project has stays as it is
   install <project>   turn the declared commit check on
+  pr <project>        one draft PR in that project with the parts it lacks, made in a
+                      throwaway worktree of its own GitHub main; its checkout is not touched
 Exit 0 done, 1 a part could not be put there; the line on stderr says which and why.
 """
 from __future__ import annotations
@@ -26,11 +28,13 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import skeleton_bytes  # noqa: E402
 
+ROOT = Path(skeleton_bytes.SKELETON)
 STATE_REL = ".local/state/kipi/new-setup-parts/latest.json"
 _S = "q-system/.q-system/scripts/"
 # The files that carry the way of working: the commit check, the tests left to GitHub, the
@@ -40,9 +44,12 @@ SHARED = ("q-system/.q-system/verify.sh", _S + "tests_on_github.py", _S + "lean-
           "plugins/prd-os/scripts/prd_runner.py", "plugins/kipi-dsse/scripts/issue_runner.py")
 COMMIT_CHECK = "verify.sh --staged"
 REVIEW_CHECK = "kipi/reviewer-approved"
+BRANCH = "kipi-setup/parts"
+SEEDED = ("lefthook.yml", ".verify-suites", ".prd-os/config.json", ".gitignore")
+_TEST = re.compile(r"(^|/)(test[-_][^/]*\.(py|sh)|[^/]*_test\.py|[^/]*\.test\.[jt]sx?)$")
 SYNC = "the daily sync"
 SYNC_PR = "the project's sync PR, merged by pr-owner.py"
-PROJECT_PR = "one PR in that project with setup_parts.py seed and install"
+PROJECT_PR = "setup_parts.py pr <project>, then install once it is merged"
 
 LEFTHOOK = """\
 # The commit check of this project, written by kipi new (ASK-7405). `lefthook install` turns it on.
@@ -99,11 +106,16 @@ def _shared(at: dict, main: dict, ever: dict) -> str:
     return ", ".join(out)
 
 
-def _required(repo: Path, branch: str) -> tuple[bool | None, str]:
+def _slug(repo: Path) -> str:
     m = re.search(r"github\.com[:/]([^/]+/.+?)(\.git)?$", _git(repo, "remote", "get-url", "origin"))
-    if not m:
+    return m.group(1) if m else ""
+
+
+def _required(repo: Path, branch: str) -> tuple[bool | None, str]:
+    slug = _slug(repo)
+    if not slug:
         return None, "no GitHub remote"
-    r = subprocess.run(["gh", "api", f"repos/{m.group(1)}/branches/{branch}/protection/required_status_checks",
+    r = subprocess.run(["gh", "api", f"repos/{slug}/branches/{branch}/protection/required_status_checks",
                         "-q", '.contexts|join(",")'], capture_output=True, text=True, timeout=30)
     if r.returncode == 0:
         return REVIEW_CHECK in r.stdout.strip().split(","), f"required: {r.stdout.strip() or 'nothing'}"
@@ -199,27 +211,86 @@ def report(home: Path, skel: Path, projects: list, today: str = "") -> list[str]
             f"each part there: {path}", *lines]
 
 
+def own_test_folders(repo: Path) -> list[str]:
+    """Folders with tests kipi-system does not have, so nothing but this project can run them."""
+    main = skeleton_bytes.blobs_at(str(ROOT), skeleton_bytes.main_ref(str(ROOT)))
+    own = [f for f in _git(repo, "ls-files").splitlines() if _TEST.search(f) and f not in main]
+    return sorted({os.path.dirname(f) or "." for f in own})
+
+
 def seed(repo: Path) -> list[str]:
-    """Write the absent parts. Returns what could not be written."""
+    """Write the absent parts. Returns what could not be written.
+
+    A project's own test folders go into the list as comments. An empty list would say "no
+    tests here" and they would never run at a commit; running them unseen could stop every
+    commit there. So they are named, and whoever makes the PR runs each one and opens its line."""
     bad = []
-    for name, text in (("lefthook.yml", LEFTHOOK), (".verify-suites", SUITES)):
+    suites = SUITES + "".join(f"# own tests, not run yet: {d}\n" for d in own_test_folders(repo))
+    for name, text in (("lefthook.yml", LEFTHOOK), (".verify-suites", suites)):
         if not (repo / name).exists():
             (repo / name).write_text(text)
             print(f"  setup: wrote {name}")
-    init = repo / "plugins/prd-os/scripts/prd_os_init.py"
+    init = ROOT / "plugins/prd-os/scripts/prd_os_init.py"
     r = subprocess.run([sys.executable, "-B", str(init), "--repo-root", str(repo)], capture_output=True, text=True)
     if r.returncode or not (repo / ".prd-os/config.json").is_file():
         bad.append(f"PRD OS: {(r.stderr or r.stdout).strip()[:200]}")
     return bad
 
 
+def open_pr(repo: Path) -> list[str]:
+    """One draft PR with the absent parts. Returns why there is none.
+
+    `-R` and `--base` are always given: in a fork, gh would else open the PR in the
+    repository it was forked from."""
+    if (repo / ".kipi-no-dispatch").exists():
+        return ["the project is closed for the fleet (.kipi-no-dispatch)"]
+    slug = _slug(repo)
+    if not slug:
+        return ["no GitHub remote"]
+    _git(repo, "fetch", "-q", "origin")
+    base = _git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").split("/", 1)[1]
+    if _git(repo, "ls-remote", "--heads", "origin", BRANCH):
+        return [f"{BRANCH} is on GitHub already; that PR comes first"]
+    tree = Path(tempfile.mkdtemp(prefix="kipi-setup-")) / "tree"
+    _git(repo, "worktree", "add", "-q", "--detach", str(tree), f"origin/{base}")
+    try:
+        bad = seed(tree)
+        if bad:
+            return bad
+        _git(tree, "add", "--", *[f for f in SEEDED if (tree / f).exists()])
+        added = _git(tree, "diff", "--cached", "--name-only").splitlines()
+        if not added:
+            return ["nothing is absent"]
+        _git(tree, "commit", "-q", "-m", "The ticket setup's missing parts (ASK-7405)")
+        _git(tree, "push", "-q", "origin", f"HEAD:refs/heads/{BRANCH}")
+        body = "The parts of the shared ticket setup this project lacked: " + ", ".join(added) + (
+            ".\n\nOnly absent files were added. The commit check is on after "
+            "`setup_parts.py install` in the project's checkout.")
+        r = subprocess.run(["gh", "pr", "create", "-R", slug, "--draft", "--base", base, "--head", BRANCH,
+                            "--title", "The ticket setup's missing parts (ASK-7405)", "--body", body],
+                           capture_output=True, text=True, timeout=120)
+        if r.returncode:
+            return [f"pushed, but no PR: {r.stderr.strip()[:200]}"]
+        print(f"  setup: {r.stdout.strip()}")
+        return []
+    finally:
+        # --force: a refused seed leaves its own new files there, and nothing else is in it.
+        _git(repo, "worktree", "remove", "--force", str(tree))
+        tree.parent.rmdir()
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=("seed", "install"))
+    ap.add_argument("command", choices=("seed", "install", "pr"))
     ap.add_argument("project", type=Path)
     a = ap.parse_args(argv)
     if a.command == "seed":
         bad = seed(a.project.resolve())
+    elif a.command == "pr":
+        try:
+            bad = open_pr(a.project.resolve())
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            bad = [str(exc)[:300]]
     else:
         bad = [w for w in [install_commit_check(a.project.resolve())] if w]
     for why in bad:
