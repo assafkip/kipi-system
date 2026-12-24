@@ -245,9 +245,9 @@ PY
 }
 # `gh pr list` exits 0 on an empty list, so any other exit is a read that failed. It used to read as
 # "no PR": exit 7, an attempt charged and a page, for a PR that was there (ASK-7444).
-unread_stop() {
+# The exit stands at each caller, where the check of terminal-states.json sees it.
+say_unread_pr() {
   say "STOP exit-9: could not read from GitHub whether $BRANCH has a PR. A condition of the machine: no attempt charged, no page. The next run asks again."
-  exit 9
 }
 # The head sha comes from pr_head_sha in the shared lib, not a local copy of the
 # same `gh pr view`: this driver and linear-worker.sh now BOTH compare it against
@@ -255,7 +255,7 @@ unread_stop() {
 # comparisons drift apart.
 
 if [ "$DRY" = "1" ]; then
-  PR="$(pr_for_branch)" || unread_stop
+  PR="$(pr_for_branch)" || { say_unread_pr; exit 9; }
   V=""; [ -n "$PR" ] && V="$(verdict_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")")"
   say "[dry] branch=$BRANCH pr=${PR:-none} verdict=${V:-none} would run up to $MAX_ROUNDS round(s)"
   exit 0
@@ -1229,14 +1229,14 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     exit 9
   fi
 
-  PR="$(pr_for_branch)" || unread_stop
+  PR="$(pr_for_branch)" || { say_unread_pr; exit 9; }
   if [ -z "$PR" ]; then
     # A MERGED PR IS THE WORK LANDING, NOT A MISSING PR (ASK-4112). Read before
     # the attempt logic below, because that logic charges the ledger and pages.
     # Charging here is what turned 7 landed runs into failures in one week.
     # No page: nothing is left for anyone to do, and GitHub's merge already
     # closed the ticket through Linear's integration.
-    MERGED_ROW="$(merged_pr_for_branch_since "$RUN_START")" || unread_stop
+    MERGED_ROW="$(merged_pr_for_branch_since "$RUN_START")" || { say_unread_pr; exit 9; }
     if [ -n "$MERGED_ROW" ]; then
       MERGED_PR="$(printf '%s' "$MERGED_ROW" | cut -f1)"
       MERGED_AT="$(printf '%s' "$MERGED_ROW" | cut -f2)"

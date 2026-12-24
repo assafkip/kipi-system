@@ -6,6 +6,7 @@ priority: p1
 parent_prd: linear:ASK-7444
 allowed_files:
   - q-system/.q-system/scripts/converge.sh
+  - q-system/.q-system/terminal-states.json
   - q-system/.q-system/tests/test_converge_unread_pr.py
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_converge_unread_pr.py.json
 disallowed_files: []
