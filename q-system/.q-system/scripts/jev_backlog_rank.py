@@ -28,24 +28,11 @@ Why the gate margin is 0.05: Linear project routing was DROPPED on 2026-09-21 at
 a vendor". That margin is therefore the documented floor for what does not count
 as a win.
 
-Client tickets never reach the vendor. The vendor's terms take a perpetual licence
-over outputs, so the guard checks the project field AND the ticket text, because a
-project-less ticket is not covered by a project list.
-
-The client names themselves are NOT in this file. This repo is public, so the roots
-live outside the tree in `~/.config/kipi/jev-client-roots`, and this module refuses
-to run when that file is absent or empty.
-
-That file is NOT the same list as `client-name-guard.py`'s `~/.config/kipi/
-client-tokens`, and the difference is a measured scar rather than a preference.
-On 2026-09-28 this module derived its roots from the commit guard's token list on
-the reasoning that one list beats two. The guard's list answers "which names must
-not go public"; three of the seven projects the DoR forbids sending were absent
-from it, and the next scoring run put 18 tickets in front of the vendor, 6 of them
-in a client project. Two questions with different consequences need two lists. The
-guard's tokens are still read and UNIONED in, because a name that must not go
-public is also a name that must not reach a vendor -- but the union can only widen
-the refusal, never narrow it.
+Founder, 2026-12-08: Jev may process consulting and client tickets. The old
+client-ticket refusal was retired for current score/rank runs; is_client() remains
+for pre-ruling score reproduction and the close path's safety check. ROOTS_FILE is
+required only by those historical/close paths, not by a current score or rank.
+Accuracy is still the gate: Jev only ranks when a scored run beats the free control.
 """
 from __future__ import annotations
 
@@ -254,6 +241,7 @@ def build_gold(issues, decisions, now=None, window_days=WINDOW_DAYS):
     """
     now = now or dt.datetime.now(dt.timezone.utc)
     cut = now - dt.timedelta(days=window_days)
+    admit_client = now.date() >= dt.date(2026, 12, 8)
     ruling = {}
     for d in decisions:
         if d.get("kind") != "sana_decision":
@@ -264,7 +252,7 @@ def build_gold(issues, decisions, now=None, window_days=WINDOW_DAYS):
 
     out = []
     for i in issues:
-        if is_client(i):
+        if not admit_client and is_client(i):
             continue
         ident = i["identifier"]
         created = _dt(i.get("createdAt"))
@@ -725,16 +713,11 @@ def cmd_score(args):
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     issues = fetch_issues(cache=RUN_DIR / "issues.json", refresh=args.refresh)
     decisions = load_decisions(args.observations)
-    n_client = sum(1 for i in issues if is_client(i))
-    n_client_proj = sum(1 for i in issues
-                        if any(_norm((i.get("project") or {}).get("name", "")).startswith(r)
-                               for r in client_roots()))
     cases = build_gold(issues, decisions)
     labels = {c.ident: c.label for c in cases}
     srcs = collections.Counter(c.source for c in cases)
     print(f"ASK issues fetched: {len(issues)}")
-    print(f"client-excluded: {n_client} ({n_client_proj} by project, "
-          f"{n_client - n_client_proj} by the text guard)")
+    print("client tickets: admitted to current score/rank (founder, 2026-12-08)")
     print(f"answer key: {len(cases)} cases | by source {dict(srcs)} | "
           f"close={sum(labels.values())} keep={len(labels) - sum(labels.values())}")
     if len(set(labels.values())) < 2:
@@ -824,7 +807,7 @@ def cmd_rank(args):
     now = dt.datetime.now(dt.timezone.utc)
     cases = []
     for i in issues:
-        if is_client(i) or (i.get("state") or {}).get("type") not in open_types:
+        if (i.get("state") or {}).get("type") not in open_types:
             continue
         created = _dt(i.get("createdAt"))
         cases.append(Case(ident=i["identifier"], title=i.get("title") or "",
@@ -832,7 +815,7 @@ def cmd_rank(args):
                           age_days=(now - created).total_seconds() / 86400 if created else 0.0,
                           is_alert=_is_alert(i),
                           project=(i.get("project") or {}).get("name") or ""))
-    print(f"open non-client tickets: {len(cases)}")
+    print(f"open tickets: {len(cases)}")
     jev, errs, usage = jev_scores(cases, RUN_DIR / "jev_open_raw.jsonl")
     print(f"scored {len(jev)} | errors {len(errs)} | usd "
           f"{round(usage['tokens_for_cases'] / 1e6 * USD_PER_MTOK, 4)}")

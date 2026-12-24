@@ -14,6 +14,12 @@
 # a reason is a fixed phrase plus, at most, lefthook check names and an exit code,
 # each cut to a safe charset. The whole output stays in the worker log.
 
+# THE MARK OF A COMMIT REFUSED FOR GOOD (ASK-7872). linear-worker.sh writes it once
+# per run whose rework pass was refused too; stall-check.py reads this very line to
+# count those runs. Before it, the worker wrote "await closeout in" and the reader
+# looked for "edits left in", so 34 refused builds in 2 days counted as 0.
+REFUSED_FINAL_MARK="commit refused for good"
+
 # refusing_checks <commit-output> -> the lefthook checks that refused, comma-joined
 # lefthook ends a refused commit with one summary line per failed check:
 #   🥊 pytest: Tests red. The owning tests are the floor ... (0.59 seconds)

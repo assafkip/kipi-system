@@ -371,7 +371,17 @@ drop_finished_tree() {
     say "tree kept: git worktree remove refused $tree (reason in $LOG)"
   fi
 }
-trap 'drop_finished_tree' EXIT
+
+# The cap ladder turned away from this ticket while this run was alive, and then waited for its
+# own two-hour clock (ASK-7973). So the last act of a run is to wake it, once this process has
+# left the process list: the ladder reads that list. A ladder without --wake keeps its clock.
+wake_ladder() {
+  local ladder="$SCRIPT_DIR/cap-ladder.py"
+  python3 "$ladder" --help 2>/dev/null | grep -q -- '--wake' || return 0
+  nohup bash -c 'for _ in {1..100}; do kill -0 "$1" 2>/dev/null || break; sleep 0.2; done; shift; exec python3 "$@"' \
+    wake "$$" "$ladder" --wake "$ISSUE" --if-waiting --why "converge ended rc $1" </dev/null >>"$LOG" 2>&1 &
+}
+trap 'RUN_RC=$?; drop_finished_tree; wake_ladder "$RUN_RC"' EXIT
 
 # --- THE PRD-OS RECEIPT (ASK-218) -------------------------------------------
 #
@@ -674,7 +684,7 @@ receipt_commit() {
 # changed hands in between is left alone.
 #
 # RESIDUAL, named rather than papered over: that re-read is a narrow TOCTOU
-# window, and pid reuse can make a corpse look live. Both degrade in the SAFE
+# window, and a start time that cannot be read leaves a corpse standing. Both degrade in the SAFE
 # direction -- either a second run enters (which is where this PR started, and
 # receipt_append's dedup plus origin confirmation make that idempotent), or this
 # run writes no receipt and says so. Neither can delete a live run's lock, which
@@ -685,6 +695,13 @@ receipt_commit() {
 RECEIPT_LOCK_TRIES="${KIPI_RECEIPT_LOCK_TRIES:-100}"
 RECEIPT_LOCK_HELD=""
 RECEIPT_LOCK_TOKEN=""
+
+# A number given out again is no owner either: it started after the lock was written
+# (ASK-7562). Asked once per take, on the first try; without an answer the lock stands.
+receipt_owner_gone() {  # receipt_owner_gone <pid> <lock> <try>
+  kill -0 "$1" 2>/dev/null || return 0
+  [ "$3" = 0 ] && python3 "$SCRIPT_DIR/linear-claim.py" started-after "$1" "$2" 2>/dev/null
+}
 
 receipt_lock_take() {
   local lock="$1" i=0 seen owner
@@ -698,9 +715,9 @@ receipt_lock_take() {
     fi
     seen="$(cat "$lock" 2>/dev/null)"
     owner="${seen%%:*}"
-    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null \
+    if [ -n "$owner" ] && receipt_owner_gone "$owner" "$lock" "$i" \
        && [ -n "$seen" ] && [ "$seen" = "$(cat "$lock" 2>/dev/null)" ]; then
-      say "receipt: breaking the receipt lock at $lock -- it was left by pid $owner, which is no longer running"
+      say "receipt: breaking the receipt lock at $lock -- it was left by pid $owner, which no longer runs or is another process now"
       rm -f "$lock" 2>/dev/null || true
     fi
     sleep 0.1
