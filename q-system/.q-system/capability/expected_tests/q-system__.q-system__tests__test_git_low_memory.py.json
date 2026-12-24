@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/tests/test_git_low_memory.py",
+ "runner": "pytest"
+}

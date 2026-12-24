@@ -113,8 +113,9 @@ def stale(root: Path, home: Path, agents: Path, now: float | None = None) -> lis
     now = time.time() if now is None else now
     out = []
     for c in load(root):
-        label = c["labels"][0]
-        if not any((agents / f"{lb}.plist").exists() for lb in c["labels"]):
+        labels = c["labels"] or [load_manifest(root)["carrier"]]
+        label = labels[0]
+        if not any((agents / f"{lb}.plist").exists() for lb in labels):
             continue
         shown = _git(root, "show", f"origin/main:{c['src']}")
         if shown.returncode != 0:
