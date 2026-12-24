@@ -222,6 +222,50 @@ def test_consumer_only_dry_run_exit_mutant(tmp_path, monkeypatch):
     assert mut["cmd_run"](args) == 0, "the consumer-only exit mutant survived"
 
 
+def test_idle_and_verified_noops_are_not_consumer_failures(tmp_path):
+    sc = _load("stall_check_idle_results", CHECK)
+    log = tmp_path / "worker.log"
+    log.write_text(
+        "2026-12-11T16:00:00Z run-result none session=none pr=idle\n"
+        "2026-12-11T16:01:00Z run-result ASK-7000 session=none pr=already-done\n"
+        "2026-12-11T16:02:00Z run-result ASK-7001 session=none pr=refused-capability\n"
+        "2026-12-11T16:03:00Z run-result ASK-7002 session=none pr=commit-refused\n"
+        "2026-12-11T16:04:00Z run-result ASK-7003 session=none pr=123\n")
+    out = sc.read_worker_outcomes(log, sc._ts("2026-12-11T16:30:00Z"))
+    assert out["runs"] == 5, out
+    assert out["idle"] == 1, out
+    assert out["pr_none"] == 1, out
+    assert sc.consumer_failure(out) is None
+
+
+def test_idle_rows_do_not_reach_the_failure_ratio(tmp_path):
+    sc = _load("stall_check_idle_ratio", CHECK)
+    log = tmp_path / "worker.log"
+    log.write_text(
+        "".join(f"2026-12-11T16:{n:02d}:00Z run-result none session=none pr=idle\n"
+                for n in range(8))
+        + "".join(f"2026-12-11T16:{n + 8:02d}:00Z run-result ASK-{n} session=none pr=none\n"
+                 for n in range(2)))
+    out = sc.read_worker_outcomes(log, sc._ts("2026-12-11T16:30:00Z"))
+    assert out["runs"] == 10 and out["idle"] == 8 and out["pr_none"] == 2, out
+    assert sc.consumer_failure(out) is None
+
+
+def test_idle_classification_mutant_is_killed(tmp_path):
+    sc = _load("stall_check_idle_mutant", CHECK)
+    log = tmp_path / "worker.log"
+    log.write_text(
+        "2026-12-11T16:00:00Z run-result none session=none pr=idle\n"
+        "2026-12-11T16:01:00Z run-result ASK-7000 session=none pr=already-done\n"
+        "2026-12-11T16:02:00Z run-result ASK-7001 session=none pr=commit-refused\n")
+    now = sc._ts("2026-12-11T16:30:00Z")
+    assert sc.read_worker_outcomes(log, now)["pr_none"] == 1
+    mut = _mutant("result not in NON_FAILURE_RESULTS",
+                  'result not in (NON_FAILURE_RESULTS - {"idle"})')
+    assert mut["read_worker_outcomes"](log, now)["pr_none"] == 2, \
+        "the idle-is-not-a-failure mutant survived"
+
+
 def test_consumer_ratio_boundaries_and_mutants():
     sc = _load("stall_check_consumer_ratio", CHECK)
     half = {"runs": 10, "pr_none": 5, "refusals": 0, "checks": {}}

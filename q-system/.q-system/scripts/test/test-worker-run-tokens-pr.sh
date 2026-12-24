@@ -97,7 +97,7 @@ else
 fi
 # The loop is the right side of a pipe: a flush after `done` runs in the parent
 # shell and never sees the pending row, so the last one must be inside the body.
-if [ "$(sed -n "$((LOOP_END - 1))p" "$WORKER")" = '  flush_run_tokens ""' ] \
+if [ "$(sed -n "$((LOOP_END - 1))p" "$WORKER")" = '  flush_run_tokens "$PR_NUM"' ] \
    && ! sed -n "$((LOOP_END + 1)),\$p" "$WORKER" | grep -q '^flush_run_tokens'; then
   ok "the last flush is inside the loop body, not after done"
 else

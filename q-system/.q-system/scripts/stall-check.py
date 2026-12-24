@@ -34,9 +34,10 @@ WHAT COUNTS AS A CONSUMER ACTION (fresh = inside the last p85 window)
 THE CONSUMER'S OWN OUTCOME (ASK-7556). The per-item question above is blind to a
 consumer that fails every ticket it touches: a named worker reads like a working
 one. run-result rows in linear-worker.log for the last 4h are read too. 10+ runs
-with over half ending pr=none, or one pre-commit check on most "edits left in"
-lines, is one CONSUMER-FAILING line and, with --apply, one critical alert per
-refusing check. The worker itself and cap-ladder are not changed.
+with over half ending in a failed result (a PR or a non-failure result such as
+idle, already-done, or a refusal does not count), or one pre-commit check on most
+"edits left in" lines, is one CONSUMER-FAILING line and, with --apply, one
+critical alert per refusing check. The worker itself and cap-ladder are not changed.
 
 EXIT
   0  nothing stalled, or (--apply) every stalled item was filed
@@ -118,6 +119,12 @@ CONSUMER_LOG_NAME = "linear-worker.log"
 RUN_RESULT_RE = re.compile(
     r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) run-result \S+ "
     r"session=\S+ pr=(?P<pr>\S+)\s*$")
+# Results that mean the worker did its job without a PR (ASK-7920). They stay
+# in `runs` but never enter `pr_none`, so an idle queue or a verified no-op is
+# not reported as a consumer failure. An unknown result counts as a failure.
+NON_FAILURE_RESULTS = frozenset({
+    "idle", "already-done", "refused-capability", "refused-scope", "env-halt",
+})
 # Only a tree the worker could not clean is a failure. The refusal WARN also
 # says "uncommitted edits await closeout" while the stash is still pending;
 # counting that line filed a CRITICAL on a healthy fleet (ASK-7777 rework).
@@ -299,10 +306,13 @@ def read_worker_outcomes(path: pathlib.Path | None, now: datetime) -> dict:
 
     The worker logs through tee, so one logical row usually appears twice; both
     copies count, the same way the incident's 286-of-348 count was made. A
+    run-result's pr value is a PR number or an outcome: `idle`, `already-done`,
+    `refused-*` and `env-halt` are legitimate no-PR outcomes (ASK-7920), every
+    other non-numeric value is a failure. An unknown value fails closed. A
     refusal names its check on the nearest 🥊 line above it, as cap-ladder reads
     the same log; a repeated WARN for one commit reuses that check.
     """
-    out = {"runs": 0, "pr_none": 0, "refusals": 0, "checks": {}}
+    out = {"runs": 0, "pr_none": 0, "idle": 0, "refusals": 0, "checks": {}}
     if not path:
         return out
     try:
@@ -327,8 +337,11 @@ def read_worker_outcomes(path: pathlib.Path | None, now: datetime) -> dict:
             except ValueError:
                 continue
             if cutoff <= at <= latest:
+                result = run.group("pr")
                 out["runs"] += 1
-                if run.group("pr") == "none":
+                if result == "idle":
+                    out["idle"] += 1
+                elif not result.isdigit() and result not in NON_FAILURE_RESULTS:
                     out["pr_none"] += 1
             continue
         refusal = EDIT_LEFT_RE.match(line)
