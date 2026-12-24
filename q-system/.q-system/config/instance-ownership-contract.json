@@ -33,7 +33,7 @@
       "class": "generic_managed",
       "operation": "replace_with_preservation",
       "selection": "skeleton_archive_contents",
-      "updater_marker": "rsync -a --delete \"$ARCHIVE_TMP/q-system/\" \"$path/$prefix/\"",
+      "updater_marker": "rsync -a -c --delete \"$ARCHIVE_TMP/q-system/\" \"$path/$prefix/\"",
       "applies_to": [
         "subtree"
       ]
