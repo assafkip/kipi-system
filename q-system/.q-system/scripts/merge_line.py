@@ -773,7 +773,7 @@ def _discover_records(repo: str, days: int, now: dt.datetime,
                       runner: Optional[Callable[..., subprocess.CompletedProcess]] = None) -> List[Dict[str, Any]]:
     since = (now - dt.timedelta(days=days)).date().isoformat()
     args = ["run", "list", "--repo", repo, "--workflow", "merge-line.yml",
-            "--event", "push", "--status", "success", "--limit",
+            "--event", "push", "--status", "completed", "--limit",
             str(RUN_LIST_LIMIT), "--created", f">={since}", "--json",
             "databaseId"]
     runs = _gh_json(args, runner=runner)

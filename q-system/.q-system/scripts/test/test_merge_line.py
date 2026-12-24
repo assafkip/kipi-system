@@ -369,6 +369,35 @@ def test_report_download_failure_is_not_a_partial_report(monkeypatch, capsys):
     assert "report" in captured.err.lower()
 
 
+def test_a_failed_recording_run_is_not_a_clean_empty_report(monkeypatch, capsys):
+    backend = [{"databaseId": 88, "conclusion": "failure", "status": "completed"}]
+
+    def runner(argv, **kwargs):
+        if argv[:3] == ["gh", "run", "list"]:
+            status = (argv[argv.index("--status") + 1]
+                      if "--status" in argv else "completed")
+            if status == "success":
+                shown = [run for run in backend
+                         if run["conclusion"] == "success"]
+            elif status == "completed":
+                shown = [run for run in backend if run["status"] == "completed"]
+            else:
+                shown = list(backend)
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps(shown), stderr="")
+        if argv[:3] == ["gh", "run", "download"]:
+            return subprocess.CompletedProcess(
+                argv, 1, stdout="", stderr="no record artifact on a failed run")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(merge_line.subprocess, "run", runner)
+    rc = merge_line.main(["report", "--days", "7", "--repo", "owner/repo"])
+    captured = capsys.readouterr()
+    assert rc != 0
+    assert "merges:" not in captured.out
+    assert "report" in captured.err.lower()
+
+
 def test_revert_probe_uses_latest_main_when_the_checkout_is_historical(tmp_path):
     repo, merge_sha = _git_repo(tmp_path)
     (repo / "change.txt").write_text("main moved on\n")
