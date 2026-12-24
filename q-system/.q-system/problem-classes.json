@@ -547,7 +547,8 @@
     ],
     "tickets": [],
     "not_tickets": {
-     "ASK-3829": "The PRD OS issue runner and the One Road plan in kipi-system. 'live check' there is a field of a work order; nothing in it touches Chief's live gate, its receipts or its canary."
+     "ASK-3829": "The PRD OS issue runner and the One Road plan in kipi-system. 'live check' there is a field of a work order; nothing in it touches Chief's live gate, its receipts or its canary.",
+     "ASK-7470": "The turn order between repos in the fleet dispatcher. 'live check' there is the run_step field of its PRD OS spec, a grep of dispatch.log; nothing in it touches Chief."
     }
    },
    "rca": null,

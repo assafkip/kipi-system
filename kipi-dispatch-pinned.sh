@@ -423,7 +423,7 @@ capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started
       fi
     fi
   done
-  say "capacity fill: $lane_started extra run(s) in $lane pass(es), $refusals parallel-gate refusal(s) not counted"
+  say "capacity fill: $lane_started extra run(s) in $lane pass(es), $refusals parallel-gate refusal(s) not counted, $rounds new round(s) not counted"
 }
 # --- CAPACITY FILL:END ---
 # The markers are load-bearing: test-dispatch-capacity-lanes.sh cuts this block
