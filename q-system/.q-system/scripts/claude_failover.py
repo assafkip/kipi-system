@@ -50,6 +50,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -615,7 +616,8 @@ def stream(cmd, *, env):
     The run ends when `cmd` ends. It writes to files, not pipes: a pipe reaches its end only
     when every process that inherited it closes it, so one leftover of the model held this
     for as long as it lived (ASK-6847). A leftover is not ours to end, and closing the pipe
-    on it would end it at its next line; the file stays open for it."""
+    on it would end it at its next line; the file stays open for it. The model itself does
+    end when this stops early: a file never tells it that its reader is gone, as a pipe did."""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
         ended = threading.Event()
@@ -623,14 +625,18 @@ def stream(cmd, *, env):
         sinks = {out.fileno(): sys.stdout.buffer, err.fileno(): sys.stderr.buffer}
         at = dict.fromkeys(sinks, 0)
         last = False
-        while not last:
-            last = ended.wait(0.5)  # read once more after the end: its last lines
-            for fd, sink in sinks.items():
-                end = os.fstat(fd).st_size  # a leftover that keeps printing cannot hold this
-                while at[fd] < end and (chunk := os.pread(fd, min(65536, end - at[fd]), at[fd])):
-                    sink.write(chunk)
-                    sink.flush()
-                    at[fd] += len(chunk)
+        try:
+            while not last:
+                last = ended.wait(0.5)  # read once more after the end: its last lines
+                for fd, sink in sinks.items():
+                    end = os.fstat(fd).st_size  # a leftover that keeps printing cannot hold this
+                    while at[fd] < end and (chunk := os.pread(fd, min(65536, end - at[fd]), at[fd])):
+                        sink.write(chunk)
+                        sink.flush()
+                        at[fd] += len(chunk)
+        finally:
+            if not ended.is_set():
+                proc.terminate()
         tail = max(0, at[err.fileno()] - KEEP)
         return subprocess.CompletedProcess(cmd, proc.returncode, os.pread(out.fileno(), KEEP, 0),
                                            os.pread(err.fileno(), KEEP, tail))
@@ -655,6 +661,7 @@ def main(argv=None):
     cmd = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
     if not cmd:
         ap.error("no command after --")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so stream() can end the model
     try:
         env = start_env({k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}, cmd)
         proc = stream(cmd, env=env)

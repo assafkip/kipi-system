@@ -327,6 +327,26 @@ def test_shell_door_ends_with_the_model_not_with_what_it_left_behind(rig, tmp_pa
     assert mark.read_text() == "alive\n"
 
 
+@pytest.mark.parametrize("how", ["ended", "reader gone"])
+def test_shell_door_takes_the_model_with_it(rig, tmp_path, how):
+    # ASK-6847: the model writes to a file, so nothing told it that its front end was gone. A
+    # signal to the front end alone, or a reader that left, kept it running and spending.
+    beat, stub = tmp_path / "beat.txt", tmp_path / "steps"
+    stub.write_text("#!/bin/bash\nfor i in $(seq 60); do echo step; echo $i > '%s'; sleep 0.5; done\n" % beat)
+    stub.chmod(0o755)
+    proc = subprocess.Popen(["bash", str(SCRIPTS / "claude-failover.sh"), "--caller", "t", "--", str(stub)],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    assert proc.stdout.readline() == b"step\n"
+    if how == "ended":
+        proc.terminate()
+    proc.stdout.close()
+    proc.wait(timeout=20)
+    time.sleep(1)
+    last = beat.read_text()
+    time.sleep(2)
+    assert beat.read_text() == last, "the model ran on without its front end"
+
+
 def test_fleet_claude_plan_branch_routes_to_the_door(rig, monkeypatch):
     monkeypatch.setenv("STUB_DEFAULT", "weekly")
     env = {**os.environ, "KIPI_FLEET_API_KEYS": "0", "KIPI_CLAUDE_BIN": rig.stub}

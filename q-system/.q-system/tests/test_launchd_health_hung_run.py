@@ -10,6 +10,7 @@ import os
 import plistlib
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -90,14 +91,39 @@ def test_every_case():
           [l.split(" ", 1)[1][:9] for l in wd.ENDED_LOG.read_text().splitlines()], ["would end"])
     check("the longest sit is kept", json.loads((TMP / "state.json").read_text())["sat"][JOB], 601)
     check("problem class C22 reads a would-end line", read(), 1)
+    wd.NEVER_END[JOB] = "writes into several repos"
+    check("report only does not say it would end a job that is never ended",
+          " kept " in "".join(wd.run_limits(True, T + 601)), True)
     wd.ENDED_LOG.unlink()
     wd.END_FILE.write_text("*\n")
-    wd.NEVER_END[JOB] = "writes into several repos"
     wd.run_limits(False, T + 602)
     check("a job that writes into repos is never ended", (ended, " kept " in wd.ENDED_LOG.read_text()), ([], True))
     check("problem class C22 reads a kept line", read(), 1)
     del wd.NEVER_END[JOB]
     wd.ENDED_LOG.unlink()
+
+    # an end that failed is on record for C22 and is no exemption
+    wd.end_job = lambda label, pid: False
+    wd.run_limits(False, T + 602)
+    check("problem class C22 reads a failed end", (" could not end " in wd.ENDED_LOG.read_text(), read()), (True, 1))
+    check("a run that could not be ended is not exempt", wd.ended_by_limit(JOB), False)
+    wd.ENDED_LOG.unlink()
+
+    # the pass hits its own limit while it ends a job: the end is on record, or the next
+    # failed-job check would file a ticket for a run this check ended
+    class Cut(BaseException):
+        pass
+
+    def cut(label, pid):
+        raise Cut
+    wd.end_job = cut
+    with contextlib.suppress(Cut):
+        wd.run_limits(False, T + 602)
+    check("a pass cut inside an end still has the end on record", wd.ended_by_limit(JOB), True)
+    state = json.loads((TMP / "state.json").read_text())
+    state["ended"], state["last_exit"] = {}, {}
+    (TMP / "state.json").write_text(json.dumps(state))
+    wd.end_job = lambda label, pid: ended.append(pid) or True
 
     # allowed: ended, with one line
     wd.run_limits(False, T + 603)
@@ -166,12 +192,38 @@ def test_every_case():
     wd.answers = lambda pid: None
     wd.run_limits(False, T + 41900)
     check("nor does one look that finds no socket", ended, [])
+    wd.answers = lambda pid: True
+    wd.run_limits(False, T + 41950)
     wd.answers = lambda pid: False
     for i in range(2):
         wd.run_limits(False, T + 42000 + 300 * i)
     check("two missed answers: left alone", ended, [])
     wd.run_limits(False, T + 42600)
     check("the third missed answer ends it", ended, [92])
+
+    # a miss belongs to one process, and to looks that follow each other
+    ended.clear()
+    machine(192, age=3, keep=True)
+    wd.answers = lambda pid: False
+    wd.run_limits(False, T + 42900)
+    wd.run_limits(False, T + 43200)
+    machine(193, age=3, keep=True)
+    wd.run_limits(False, T + 43500)
+    check("a fresh start does not inherit the misses of the process before it", ended, [])
+    wd.run_limits(False, T + 43800)
+    wd.run_limits(False, T + 43800 + 8 * 3600)
+    check("nor do misses count across a sleep", ended, [])
+    ended.clear()
+
+    # its socket was there once and is gone for good: then its processor time is the answer
+    (TMP / "state.json").unlink()
+    machine(194, age=86400, keep=True)
+    wd.answers = lambda pid: True
+    wd.run_limits(False, T + 43000)
+    wd.answers = lambda pid: None
+    for i in range(1, 7):
+        wd.run_limits(False, T + 43000 + 300 * i)
+    check("a server that lost its socket and does nothing is ended", ended[:1], [194])
 
     # one with no socket to ask, like a bot that listens: its processor time is the answer
     (TMP / "state.json").unlink()
@@ -200,6 +252,15 @@ def test_every_case():
     check("a program that commits", plan(f"python3 {TMP}/copy.py"), {JOB: "writes into repos"})
     check("a wrapper around one", plan(f"bash {TMP}/wrap.sh"), {JOB: "writes into repos"})
     check("a program that only reads", plan(f"python3 {TMP}/read.py"), {})
+    check("the job's own command, next to a script that only reads",
+          plan(f"cd /r && git commit -am x; python3 {TMP}/read.py"), {JOB: "writes into repos"})
+    for verb in ("reset", "checkout", "rebase", "stash", "pull", "add"):
+        (TMP / "verb.py").write_text(f"run(['git', '-C', d, '{verb}', 'x'])\n")
+        check(f"git {verb} in a list", plan(f"python3 {TMP}/verb.py"), {JOB: "writes into repos"})
+        (TMP / "verb.sh").write_text(f'git -C "$R" {verb} x\n')
+        check(f"git {verb} in a shell", plan(f"bash {TMP}/verb.sh"), {JOB: "writes into repos"})
+    (TMP / "words.py").write_text('a = sub.add_parser("add")\nlog("checkout", "clean")\n')
+    check("the same words without git", plan(f"python3 {TMP}/words.py"), {})
     check("a program that cannot be read", plan("./kipi dor"), {JOB: "has a program this check cannot read"})
     plan(f"python3 {TMP}/copy.py")
     ended.clear()
@@ -223,6 +284,24 @@ def test_every_case():
     check("dry prints the line", len(wd.run_limits(True, T + 60900)), 1)
     check("dry ends nothing", ended, [])
     check("main() alone never ends a run", (wd.main(["--run-limits"]), ended), (0, []))
+    kept_dir, wd.RUN_DIR = wd.RUN_DIR, TMP / "dry"
+    kept_log, wd.ENDED_LOG = wd.ENDED_LOG, TMP / "dry" / "ended.log"
+    wd.run_limits(True, T + 61000)
+    check("dry writes no file", wd.RUN_DIR.exists(), False)
+    wd.RUN_DIR, wd.ENDED_LOG = kept_dir, kept_log
+
+    # the check's own limit gets out of the wait for an answer; it is no missed answer
+    slow = load("launchd-health-check")
+    here = Path(tempfile.mkdtemp(dir="/tmp"))  # a socket path has a length limit
+    with contextlib.closing(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) as mute:
+        mute.bind(str(here / "s"))
+        mute.listen(1)
+        slow._lsof, slow.PASS_LIMIT_S = (lambda pids, *flags: [str(here / "s")]), 1
+        got = []
+        slow.run_limits = lambda dry: got.append(slow.answers(1))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            slow.bounded_run_limits(True)
+    check("the check's own limit is not read as a missed answer", (got, "own 1s limit" in err.getvalue()), ([], True))
 
     # the real end: the whole tree, and only while the label still owns the pid. No pipe to the
     # job, and it is always cleaned up: a leftover child holding stdout kept this test's own

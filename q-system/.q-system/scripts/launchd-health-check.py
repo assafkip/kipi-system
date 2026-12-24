@@ -1169,8 +1169,8 @@ def run(dry_run):
 # starved (jobs of 1 to 3 s took up to 271 s), and the founder's brief ran 154
 # minutes against a normal 2 and then delivered. Past its limit a run is ended
 # only when it also SITS: no processor time and no new process for IDLE_S. A run
-# still working is ended at HARD_S, above the longest slow run that finished
-# (mail triage, 204 minutes).
+# still working is ended at the later of HARD_S and four limits, above the longest
+# slow run that finished (mail triage, 204 minutes).
 #
 # THE ONE LOG LINE goes to ENDED_LOG, never to Linear (founder: no alert opens a
 # ticket). Its reader is problem-classes.json C22: queue-throughput-watch.py
@@ -1219,8 +1219,13 @@ MAY_END = {
     "com.kipi.stall-check": "changes no repo, only its state",
     "io.askconsulting.ask-sameness": "changes no repo, replaces its report",
 }
+# In a list the common words count only after a "git" on the same line: "add" and "checkout"
+# alone named four jobs of 129 that touch no repo (2026-12-24).
+_GIT_VERBS = (r"commit|push|pull|add|rm|mv|merge|rebase|reset|checkout|switch|restore|stash|clean|cherry-pick"
+              r"|worktree")
 _REPO_WRITE = re.compile(
-    r"\bgit\b[^\n|;]*\s(commit|push|merge|rebase|worktree\s+(add|remove)|reset|checkout|stash)\b"
+    rf"\bgit\b[^\n|;]*\s(?!worktree\s+list)({_GIT_VERBS})\b"
+    rf"|(?i:git)[^\n]*[\"']({_GIT_VERBS})[\"']"
     r"|[\"'](commit|push|merge|worktree)[\"']\s*[,\])]|\brsync\s+-")
 _SCRIPT = re.compile(r"[\w./-]+\.(?:py|sh)\b")
 KEEP_RUNS = 50              # run lengths kept per job
@@ -1233,6 +1238,11 @@ STALE_CHECK_S = 15 * 60     # a longer gap between checks (Mac asleep) proves no
 NO_ANSWER_MAX = 3           # an always-on job misses this many checks in a row
 PASS_LIMIT_S = 240          # this check's own limit
 _RAN = re.compile(r"^(\S+ \S+) \(gui/\d+/(\S+) \[(\d+)\]\) .*exited due to (.+), ran for (\d+)ms")
+
+
+class PassLimit(BaseException):
+    """This check's own limit. No Exception and no OSError on purpose: as a TimeoutError it
+    was read as one more missed answer of the job being asked (ASK-6847)."""
 
 
 def _seconds(text):
@@ -1312,6 +1322,8 @@ def writes_repos(plist):
         return "\n".join(line for line in lines if not line.lstrip().startswith("#"))
 
     command = " ".join(map(str, plist.get("ProgramArguments") or []))
+    if _REPO_WRITE.search(command):
+        return True
     command = re.sub(r"-m ([\w.]+)", lambda m: m.group(1).replace(".", "/") + ".py", command)
     bases = [plist.get("WorkingDirectory") or "/"]
     bases += [str(p) for n in _SCRIPT.findall(command) for p in Path(n).parents if str(p) not in (".", "/")]
@@ -1491,22 +1503,24 @@ def check_job(label, pid, keep_alive, state, table, now):
         # Never its age: five quick crashes would time a healthy idle server (PR 1601 round 1),
         # and a listener that polls all day would pass the far limit (its second reader). With no
         # socket to ask, a look is missed when the job used no processor time for IDLE_S; the 15
-        # listeners sat 304 s at most (2026-12-23). A socket seen once is still the one to ask
-        # when lsof finds none this time.
-        old, alive = old or {}, answers(pid)
-        row["asked"] = alive is not None or old.get("asked", False)
+        # listeners sat 304 s at most (2026-12-23). One look where lsof finds no socket is one
+        # miss at most. Misses count for one process only, and only looks that follow each other.
+        alive = answers(pid)
         if alive is None:
-            alive = row["asked"] or sat < IDLE_S
-        row["missed"] = 0 if alive else old.get("missed", 0) + 1
+            alive = sat < IDLE_S
+        follows = old and old["pid"] == pid and now - old["at"] <= STALE_CHECK_S
+        row["missed"] = 0 if alive else (old.get("missed", 0) if follows else 0) + 1
         return (f"no sign of life {row['missed']} times in a row" if row["missed"] >= NO_ANSWER_MAX else None), limit
     return why_end(table[pid]["age"], limit, sat), limit
 
 
 def run_limits(dry_run, now=None):
-    """One pass over our running jobs. Returns the lines it wrote."""
+    """One pass over our running jobs. Returns its lines. Dry writes no file, so no lock."""
     import fcntl
 
     now = time.time() if now is None else now
+    if dry_run:
+        return _one_pass(True, now)
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     with open(RUN_DIR / "pass.lock", "a") as lock:
         try:
@@ -1515,52 +1529,66 @@ def run_limits(dry_run, now=None):
             print("run limits: another pass is running")
             return []
         ENDED_LOG.touch()  # its reader calls a missing file unreadable, and says so every two hours
-        jobs, state = own_jobs(), load_run_state()
-        harvest_runs(state, jobs)
-        never = {**unsorted_jobs(jobs), **NEVER_END}
-        for label in sorted(never.keys() - NEVER_END.keys()):
-            print(f"run limits: NOT SORTED {label} {never[label]} and is on neither list, so it is never ended. "
-                  f"Sana adds it to NEVER_END or MAY_END")
-        live, table, lines = live_jobs(), processes(), []
-        state["watch"] = {k: v for k, v in state["watch"].items() if k in live}
-        for label, pid in sorted(live.items()):
-            if label not in jobs or pid not in table or os.getpid() in run_tree(pid, table):
-                continue
-            try:
-                why, limit = check_job(label, pid, jobs[label], state, table, now)
-                if not why:
-                    continue
-                held = waited_on(run_tree(pid, table), table)
-                if label in never:
-                    why += f"; never ended because it {never[label]}"
-                if dry_run or not may_end(label):
-                    done = "would end"
-                elif label in never:
-                    done = "kept"
-                else:
-                    done = "ended" if end_job(label, pid) else "could not end"
-            except Exception as exc:  # noqa: BLE001 - one job never stops the rest
-                if isinstance(exc, TimeoutError):
-                    raise
-                print(f"run limits: {label} not checked: {type(exc).__name__}: {exc}", file=sys.stderr)
-                continue
-            line = (f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))} {done} {label} after "
-                    f"{table[pid]['age'] / 60:.0f} min (limit {limit / 60:.0f}): {why}; waited on: {held}")
-            print(line)
-            lines.append(line)
-            if done == "ended":
-                state["ended"][label] = state["last_exit"][label] = pid
-                state["watch"].pop(label, None)
-            if not dry_run and state["told"].get(label) != [pid, done]:  # one line per run
-                state["told"][label] = [pid, done]
-                with open(ENDED_LOG, "a", encoding="utf-8") as log:
-                    log.write(line + "\n")
+        return _one_pass(False, now)
+
+
+def _one_pass(dry_run, now):
+    def save():
         if not dry_run:
             tmp = RUN_DIR / "state.json.tmp"
             tmp.write_text(json.dumps(state))
             os.replace(tmp, RUN_DIR / "state.json")
-        print(f"run limits: {len(live.keys() & jobs.keys())} running, {len(lines)} over")
-        return lines
+
+    def end(label, pid):
+        """On record before the end, not after: a pass cut in here by its own limit forgot
+        the run it had ended, and the next failed-job check would file a ticket for it."""
+        before = {key: dict(state[key]) for key in ("ended", "last_exit")}
+        state["ended"][label] = state["last_exit"][label] = pid
+        save()
+        if end_job(label, pid):
+            return "ended"
+        state.update(before)
+        return "could not end"
+
+    jobs, state = own_jobs(), load_run_state()
+    harvest_runs(state, jobs)
+    never = {**unsorted_jobs(jobs), **NEVER_END}
+    for label in sorted(never.keys() - NEVER_END.keys()):
+        print(f"run limits: NOT SORTED {label} {never[label]} and is on neither list, so it is never ended. "
+              f"Sana adds it to NEVER_END or MAY_END")
+    live, table, lines = live_jobs(), processes(), []
+    state["watch"] = {k: v for k, v in state["watch"].items() if k in live}
+    for label, pid in sorted(live.items()):
+        if label not in jobs or pid not in table or os.getpid() in run_tree(pid, table):
+            continue
+        try:
+            why, limit = check_job(label, pid, jobs[label], state, table, now)
+            if not why:
+                continue
+            held = waited_on(run_tree(pid, table), table)
+            if label in never:
+                why += f"; never ended because it {never[label]}"
+                done = "kept"
+            elif dry_run or not may_end(label):
+                done = "would end"
+            else:
+                done = end(label, pid)
+        except Exception as exc:  # noqa: BLE001 - one job never stops the rest
+            print(f"run limits: {label} not checked: {type(exc).__name__}: {exc}", file=sys.stderr)
+            continue
+        line = (f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))} {done} {label} after "
+                f"{table[pid]['age'] / 60:.0f} min (limit {limit / 60:.0f}): {why}; waited on: {held}")
+        print(line)
+        lines.append(line)
+        if done == "ended":
+            state["watch"].pop(label, None)
+        if not dry_run and state["told"].get(label) != [pid, done]:  # one line per run
+            state["told"][label] = [pid, done]
+            with open(ENDED_LOG, "a", encoding="utf-8") as log:
+                log.write(line + "\n")
+    save()
+    print(f"run limits: {len(live.keys() & jobs.keys())} running, {len(lines)} over")
+    return lines
 
 
 def bounded_run_limits(dry_run):
@@ -1568,13 +1596,13 @@ def bounded_run_limits(dry_run):
     import signal
 
     def stop(_sig, _frame):
-        raise TimeoutError(f"the run-limit check passed its own {PASS_LIMIT_S}s limit")
+        raise PassLimit(f"the run-limit check passed its own {PASS_LIMIT_S}s limit")
 
     signal.signal(signal.SIGALRM, stop)
     signal.alarm(PASS_LIMIT_S)
     try:
         run_limits(dry_run)
-    except Exception:  # noqa: BLE001 - a watchdog exits 0 and says why
+    except (Exception, PassLimit):  # noqa: BLE001 - a watchdog exits 0 and says why
         traceback.print_exc()
     finally:
         signal.alarm(0)

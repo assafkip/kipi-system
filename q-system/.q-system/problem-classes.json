@@ -1746,7 +1746,7 @@
    "symptom": [
     {
      "log": ".local/state/kipi/run-limits/ended.log",
-     "re": " (would end|ended|kept) \\S+ after \\d+ min \\(limit"
+     "re": " (would end|ended|could not end|kept) \\S+ after \\d+ min \\(limit"
     }
    ],
    "target": 0,
