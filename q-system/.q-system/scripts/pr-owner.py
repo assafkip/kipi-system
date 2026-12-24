@@ -175,16 +175,22 @@ RESTACK_MAX_REFUSED = 2
 PR_OWNER_INTERVAL_S = 3600
 
 
-def restack_next(now: int) -> str:
+def restack_next(now: int, pr: dict | None = None) -> str:
     """Who takes a PR whose restack did not land, with a time or a trigger, not a cadence.
 
-    linear-worker.sh gives an approved, conflicting PR a rebase round when com.kipi.dispatch
-    picks its ticket (MAX_CONFLICT_ROUNDS 2); cap-ladder.py takes it at that cap. pr-owner
-    itself looks again at its next run and restacks only if a head moved.
+    linear-worker.sh gives an approved, conflicting worker PR a rebase round when
+    com.kipi.dispatch picks its ticket (MAX_CONFLICT_ROUNDS 2); cap-ladder.py takes it at
+    that cap. A lessons PR has neither owner, so its exit is the one lessons-daily.sh
+    already reads: the 48h age gate closes it and the sources distill again from main.
+    pr-owner itself looks again at its next run and restacks only if a head moved.
     """
     at = datetime.fromtimestamp(now + PR_OWNER_INTERVAL_S, ZoneInfo("America/Los_Angeles"))
-    return (f"next: pr-owner looks again at {at.strftime('%Y-%m-%d %H:%M')} PT (com.kipi.pr-owner) and "
-            f"restacks only if the PR head or main moved; the trigger for the PR itself is "
+    when = f"next: pr-owner looks again at {at.strftime('%Y-%m-%d %H:%M')} PT (com.kipi.pr-owner)"
+    if pr is not None and (pr.get("branch") or "").startswith(LESSONS_PREFIX):
+        return (f"{when} and restacks a moved PR head or main; the same two heads go to the 48h "
+                f"age gate, which closes the PR, and lessons-daily.sh distills its sources again "
+                f"from main (ASK-7491)")
+    return (f"{when} and restacks only if the PR head or main moved; the trigger for the PR itself is "
             f"linear-worker.sh's rebase round, run when com.kipi.dispatch picks its ticket, at most 2 "
             f"rounds, then cap-ladder.py (com.kipi.cap-ladder) takes the cap")
 QUIET_S = 12 * 3600
@@ -564,7 +570,7 @@ def archived(path: str, label: str) -> bool:
 
 # ---------------------------------------------------------------- reading a PR
 
-PR_FIELDS = ("number,title,url,headRefName,headRefOid,baseRefName,createdAt,isDraft,"
+PR_FIELDS = ("number,title,url,headRefName,headRefOid,baseRefName,baseRefOid,createdAt,isDraft,"
              "isCrossRepository,mergeable,mergeStateStatus,statusCheckRollup,autoMergeRequest")
 # Read per aged PR, never in the list. Measured 2026-11-08, first live dry run:
 # `commits` in a 200-PR list traverses the authors connection and GitHub refuses the
@@ -756,7 +762,7 @@ def normalize(slug: str, name: str, path: str, raw: dict) -> dict:
         "slug": slug, "repo": name, "path": path,
         "number": int(raw["number"]), "title": raw.get("title") or "", "url": raw.get("url") or "",
         "branch": raw.get("headRefName") or "", "head": raw.get("headRefOid") or "",
-        "base": raw.get("baseRefName") or "",
+        "base": raw.get("baseRefName") or "", "base_tip": raw.get("baseRefOid") or "",
         "created": iso_s(raw.get("createdAt")),
         # The head commit's committer date. A rebase or amend rewrites it, so it is
         # the last push for every way the fleet pushes; an old commit pushed as-is
@@ -1043,6 +1049,28 @@ def held_alert(pr: dict, d: dict, what: str, write: str, state: dict, now: int) 
 
 # ---------------------------------------------------------------- the decision
 
+def lessons_restack_terminal(pr: dict, state: dict) -> bool:
+    """A conflicted auto/lessons-* restack at the same two heads is the red table's.
+
+    The lessons ledger has no merge driver, so pr-restack.py's conflict is the normal
+    shape, and neither linear-worker.sh nor cap-ladder.py takes this branch. lessons-daily.sh
+    holds distilling while its PR is open and exits 1, so repeating an identical merge
+    forever is a permanent hold. Once the conflict is recorded at this PR head and base
+    tip, decide() falls through to the age gate, which closes it; lessons-daily.sh then
+    distills the sources again from main (ASK-7491). A moved base tip is a different
+    merge and is retried, and a worker or carry branch keeps its own owner.
+    """
+    if not (pr.get("branch") or "").startswith(LESSONS_PREFIX):
+        return False
+    prior = (state.get("restacks") or {}).get(f"{pr['slug']}#{pr['number']}") or {}
+    if prior.get("outcome") != "conflicted" or prior.get("head") != pr.get("head"):
+        return False
+    was, now_tip = prior.get("main") or "", pr.get("base_tip") or ""
+    if not was:
+        return False
+    return not now_tip or was == now_tip
+
+
 def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=()) -> dict:
     """What to do with one open PR. Pure apart from load_ticket, which a test fakes.
 
@@ -1080,10 +1108,14 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     # worker's own rule (OWN_PREFIX, linear-worker.sh), the updater's (SYNC_PREFIX)
     # and the lessons publisher's (LESSONS_PREFIX, lessons-daily.sh):
     # the head ref is set by whoever pushed the branch, while a title or a ticket id in
-    # it can be typed onto any PR by anyone who can edit it.
+    # it can be typed onto any PR by anyone who can edit it. A lessons restack that
+    # already came back conflicted at these two heads is the exception: nobody else
+    # takes that branch, so it falls through to the red table's age-gate close instead
+    # of repeating the same unresolvable merge forever (PR #1531 review).
     if (pr.get("armed") and pr["mergeable"] == "CONFLICTING" and not pr["draft"]
             and not pr.get("ladder") and pr.get("provenance") == ci_redrive().SAME_REPO
             and (pr.get("branch") or "").startswith((OWN_PREFIX, SYNC_PREFIX, LESSONS_PREFIX))
+            and not lessons_restack_terminal(pr, state)
             and approved_waits().approved_at(
                 approved_waits().record(worker_state_dir() / "pr-reviews", pr["slug"], pr["number"]), pr["head"])):
         return {"action": "restack",
@@ -1505,7 +1537,7 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         prior = (state.get("restacks") or {}).get(key) or {}
         base = pr["base"] or "main"
         tip = remote_tip(pr["path"], base)
-        nxt = restack_next(now)
+        nxt = restack_next(now, pr)
         outcome = prior.get("outcome") or ""
         if (outcome in ("ran", "conflicted", "refused") and prior.get("head") == head
                 and tip and prior.get("main") == tip):

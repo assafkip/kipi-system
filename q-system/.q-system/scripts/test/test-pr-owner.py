@@ -303,6 +303,30 @@ check("an old lessons-daily PR -> restack, never the age gate's close-comment",
                              title="chore(lessons): auto-learn",
                              **dict(RS_NOW, created=NOW - 72 * H, pushed=NOW - 24 * H))))["action"],
       "restack")
+# PR #1531 review, major: a lessons ledger conflict is not resolvable by
+# pr-restack.py (the ledger has no merge driver), and neither linear-worker.sh nor
+# cap-ladder.py owns an auto/lessons-* branch. Repeating the same conflicted merge
+# left lessons-daily.sh holding distilling and exiting 1 every night. Once the
+# conflict is recorded at this PR head and base tip, the red table owns it again:
+# young waits its 48h, old closes, and a moved base is a different merge, so retry.
+LESSONS_TIP = "b" * 40
+lessons_cf = verdict_file(pr(number=1322, branch="auto/lessons-20261223-abc1234",
+                             title="chore(lessons): auto-learn", base_tip=LESSONS_TIP, **RS_NOW))
+lessons_cf_state = {"restacks": {"assafkip/kipi-system#1322": {
+    "head": lessons_cf["head"], "main": LESSONS_TIP, "outcome": "conflicted", "at": NOW}}}
+check("young lessons PR, same conflicted heads -> young, not another identical restack",
+      act_of(lessons_cf, state=lessons_cf_state)["action"], "young")
+check("old lessons PR, same conflicted heads -> close-comment, the exit lessons-daily.sh reads",
+      act_of(dict(lessons_cf, created=NOW - 72 * H, pushed=NOW - 24 * H),
+             state=lessons_cf_state)["action"], "close-comment")
+check("lessons PR, the base moved since the conflict -> restack the new merge",
+      act_of(dict(lessons_cf, base_tip="c" * 40), state=lessons_cf_state)["action"], "restack")
+check("lessons PR, an unreadable base tip cannot prove a move -> the red table owns it",
+      act_of(dict(lessons_cf, base_tip=""), state=lessons_cf_state)["action"], "young")
+check("lessons PR, the recorded attempt had no base tip -> no same-pair hold, restack",
+      act_of(lessons_cf, state={"restacks": {"assafkip/kipi-system#1322": {
+          "head": lessons_cf["head"], "main": "", "outcome": "conflicted", "at": NOW}}})["action"],
+      "restack")
 check("control: a title naming a ticket does not make a human branch the fleet's",
       act_of(verdict_file(pr(number=1319, branch="assaf/site-copy", title="site copy (ASK-7444)", **RS_NOW)),
              {"ASK-7444": ticket("ASK-7444", "started", started_h=3)})["action"] != "restack", True)
@@ -359,6 +383,21 @@ check("conflicted: not done (its own outcome), the line names who takes it next,
       (ok_, write, "NOT DONE" in what, "linear-worker.sh" in what and "cap-ladder.py" in what,
        cf_state["restacks"][k].get("outcome"), cf_state["restacks"][k].get("main"), cf_state["restacks"][k].get("head")),
       (True, "conflicted", True, True, "conflicted", TIP, rs["head"]))
+check("control: a worker branch keeps its own rebase owner after the conflict, still restack",
+      act_of(rs, {"ASK-7444": ticket("ASK-7444", "started", started_h=3)}, cf_state)["action"],
+      "restack")
+# The not-done line names a real actor. For a lessons PR the worker and the ladder
+# cannot take the branch; the 48h age gate and lessons-daily.sh are the exit.
+lessons_rs = verdict_file(pr(number=1323, branch="auto/lessons-20261223-abc1234",
+                             title="chore(lessons): auto-learn", base_tip=TIP, **RS_NOW))
+lessons_state: dict = {}
+po.run_logged = lambda argv, log, timeout=2700, cwd=None: (0, CONFLICTED)
+ok_, what, write = po.act(lessons_rs, {"action": "restack", "reason": "x"}, lessons_state, NOW)
+po.run_logged = lambda argv, log, timeout=2700, cwd=None: (RESTACK_RUNS.append((argv, cwd)), (0, CONFLICTED))[1]
+check("a conflicted lessons restack's line names lessons-daily.sh and the age gate, not the worker or ladder",
+      (write, "lessons-daily.sh" in what, "age gate" in what,
+       "linear-worker.sh" not in what and "cap-ladder.py" not in what),
+      ("conflicted", True, True, True))
 ok_, what, write = po.act(rs, {"action": "restack", "reason": "x"}, cf_state, NOW + 25 * H)
 check("same PR head, same main, a day later: pr-restack.py is not run again, still not done",
       (len(RESTACK_RUNS), write, "not run again" in what, cf_state["restacks"][k]["at"]), (1, "conflicted", True, NOW + 25 * H))
