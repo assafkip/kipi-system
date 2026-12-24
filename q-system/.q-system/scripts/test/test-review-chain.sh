@@ -61,7 +61,7 @@ cat > "$STUB/gh" <<EOF
 case "\$*" in
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/head")" "a PR title" ;;
   *"pr view"*"baseRefName"*) echo main ;;
-  *"pr view"*)               echo "DESCRIPTION_UNIQUE_7393" ;;
+  *"pr view"*)               echo "DESCRIPTION_UNIQUE_7393 \$(cat "$WORK/ticket" 2>/dev/null)" ;;
   *"pr diff"*"--name-only"*) cat "$WORK/names" ;;
   *"pr diff"*)              cat "$WORK/heads" 2>/dev/null; echo "+WORK_LINE_UNIQUE_7393" ;;
   *"pr comment"*)           echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
@@ -374,6 +374,40 @@ grep -q SECOND_SEAT_FINDING_7787 "$(field review)" || fail "G4: the gating recor
 [ "$(status_of)" = "state=failure" ] || fail "G4: reviewer-approved is $(status_of), want failure:
 $(cat "$WORK/api.calls")"
 ok "G4: second seat REQUEST CHANGES on a held head -> gating record REQUEST CHANGES with its review, status failure"
+
+# G4b. That refusal starts the repair (ASK-7973): no run is alive when the second reader ends,
+# and 7 of 8 repairs waited for the dispatcher's 15-minute clock. The stub notes the gating
+# verdict it was started at, so a start before the refusal is on record fails too. A ticket a
+# session's lane holds, and an approval, start nothing. linear-sync.py here is only the real
+# lane_marker: a Linear call from this harness must fail, never reach the live board.
+cat > "$SK/scripts/linear-sync.py" <<EOF
+import importlib.util as u, sys
+if __name__ == "__main__": sys.exit(1)
+s = u.spec_from_file_location("real_ls", "$SRC_DIR/linear-sync.py"); m = u.module_from_spec(s); s.loader.exec_module(m)
+lane_marker = m.lane_marker
+EOF
+cat > "$STUB/dispatch" <<EOF
+#!/usr/bin/env bash
+python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["verdict"])' "$REC" >> "$WORK/dispatch.calls"
+EOF
+chmod +x "$STUB/dispatch"; echo ASK-1 > "$WORK/ticket"
+second_read() {  # second_read <reject|ok> [lane]: prints one line per start of the dispatcher
+  run_case ok credit fail
+  echo "credit" > "$WORK/mode..codex"; echo "$1" > "$WORK/mode..codex-alt"
+  mkdir -p "$WORK/home/.config/kipi/lanes"
+  [ -z "${2:-}" ] || echo '{"agent":"a session","until":"2999-01-01T00:00:00Z"}' > "$WORK/home/.config/kipi/lanes/ASK-1.json"
+  ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" KIPI_DISPATCH_KICK="$STUB/dispatch" \
+      bash "$AGENT" 1 --engine codex --issue ASK-1 --post ) > "$WORK/out.g4b" 2>&1
+  cat "$WORK/dispatch.calls" 2>/dev/null
+}
+unset KIPI_LANES_DIR
+[ "$(second_read reject)" = "REQUEST CHANGES" ] || fail "G4b: a refusal did not start the dispatcher once, after the record:
+$(tail -8 "$WORK/out.g4b")"
+[ -z "$(second_read reject lane)" ] || fail "G4b: the dispatcher was started for a ticket a session's lane holds"
+grep -q "no dispatcher start for PR #1: lane marker: a session" "$WORK/out.g4b" || fail "G4b: no line says why nothing was started"
+[ -z "$(second_read ok)" ] || fail "G4b: an approval started the dispatcher"
+unlink "$SK/scripts/linear-sync.py"; unlink "$WORK/ticket"
+ok "G4b: the second reader's refusal starts the dispatcher once; a lane's ticket and an approval start nothing"
 
 # G5. The second seat refused at its review cap (live on #1345 2026-12-21): no verdict
 # at this head can ever come. The gating record loses its approval (empty verdict) and
