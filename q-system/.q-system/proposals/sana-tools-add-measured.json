@@ -1,0 +1,14 @@
+{
+ "schema_version": 1,
+ "slug": "sana-tools-add-measured",
+ "reason": "ASK-6034 recount of 2026-12-24 (407 sana runs, 7 days). The November tools: line is live since 2026-12-24 09:52 PT and has none of these six names that runs called: StructuredOutput (190 runs), SubagentHandback (179), scheduled-tasks (8), ListAgents (4), ccd_session (1), ccd_session_mgmt (1). Adds them in front of the line. Apply with: bash q-system/.q-system/scripts/apply-claude-changes.sh q-system/.q-system/proposals/sana-tools-add-measured.json --root $HOME",
+ "edits": [
+  {
+   "file": ".claude/agents/sana.md",
+   "op": "insert_after",
+   "anchor": "\ntools: ",
+   "insert": "SubagentHandback, StructuredOutput, ListAgents, mcp__scheduled-tasks, mcp__ccd_session, mcp__ccd_session_mgmt, ",
+   "reason": "The names a sana run was measured calling that the November line does not have."
+  }
+ ]
+}

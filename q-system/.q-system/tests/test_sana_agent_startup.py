@@ -178,9 +178,18 @@ MEASURED_CALLED = {
     "Bash", "Write", "Read", "Edit", "ToolSearch", "Monitor", "TaskStop", "REPL", "Poll", "Skill",
     "searchTools", "Agent", "bash", "Grep", "describeTool", "Glob", "Yield", "SendMessage",
     "EnterWorktree", "mcp__linear", "mcp__miyo",
+    # 7 days to 2026-12-24, 407 runs.
+    "SubagentHandback", "StructuredOutput", "ListAgents", "WebFetch", "WebSearch", "mcp__scheduled-tasks",
+    "mcp__ccd_session", "mcp__ccd_session_mgmt",
 }
 # 0 calls in the same window. Artifact alone was 37,533 of 53,319 builtin chars.
-MEASURED_UNUSED = {"Artifact", "ListAgents", "ReportFindings", "SubagentHandback", "advisor"}
+MEASURED_UNUSED = {"Artifact", "ReportFindings", "advisor"}
+
+
+#: The line of PR #964, as it went live on 2026-12-24.
+NOVEMBER = ("Bash, Read, Edit, Write, Grep, Glob, Agent, Skill, ToolSearch, Monitor, TaskStop, SendMessage, EnterWorktree, "
+            "ExitWorktree, WebFetch, WebSearch, REPL, Poll, Yield, searchTools, describeTool, bash, mcp__linear, "
+            "mcp__claude_ai_Gmail, mcp__miyo")
 
 
 def _tools_edit():
@@ -201,7 +210,25 @@ def test_tools_line_is_generated_from_the_decision():
 def test_every_tool_a_run_called_stays():
     d = _decision()
     assert MEASURED_CALLED <= set(_allow(d))
-    assert set(d["tools_measured"]) - {"_"} <= set(_allow(d)), "a measured tool is missing from the line"
+    for window in ("tools_measured", "tools_measured_2026_12_24"):
+        assert set(d[window]) - {"_"} <= set(_allow(d)), "a measured tool is missing from the line"
+
+
+def _tools_of(text):
+    line, = [x for x in _frontmatter(text).splitlines() if x.startswith("tools: ")]
+    return line[len("tools: "):].split(", ")
+
+
+def test_the_november_line_plus_the_additions_is_todays_line():
+    # The November line is live. Both roads must end at one list, each name once.
+    import sys
+    sys.path.insert(0, str(QS / "scripts"))
+    import apply_claude_changes as engine
+    edits = json.loads((QS / "proposals" / "sana-tools-add-measured.json").read_text())["edits"]
+    assert len(edits) == 1
+    live = _tools_edit()["anchor"] + "tools: " + NOVEMBER + "\ndisallowedTools: x\n---\n\n# Sana\n"
+    new, _ = engine.apply_edit(live, edits[0], ".claude/agents/sana.md")
+    assert sorted(_tools_of(new)) == sorted(_allow())
 
 
 def test_unused_tools_and_denied_servers_stay_out():

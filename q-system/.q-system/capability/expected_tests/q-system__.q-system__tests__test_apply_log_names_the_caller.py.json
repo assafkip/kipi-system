@@ -1,0 +1,5 @@
+{
+  "path": "q-system/.q-system/tests/test_apply_log_names_the_caller.py",
+  "runner": "pytest",
+  "timeout_s": 60
+}

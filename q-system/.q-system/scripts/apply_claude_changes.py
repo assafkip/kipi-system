@@ -2423,6 +2423,33 @@ def _fmt_gates(g):
                      for k, v in sorted(g.items()))
 
 
+def _caller():
+    """Who started this run: the programs above it, nearest first, and the folder.
+
+    SCAR (ASK-6034, 2026-12-24): a list went into the live ~/.claude/agents/sana.md and this log had the
+    time and the proposal, not the caller. It took an hour to find the fleet's builder. Program names only:
+    an argument can hold a secret.
+    """
+    chain, pid = [], os.getppid()
+    try:
+        for _ in range(8):
+            if pid <= 1:
+                break
+            row = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True,
+                                 timeout=5).stdout.split(None, 1)
+            if len(row) != 2:
+                break
+            chain.append("%s(%d)" % (os.path.basename(row[1].strip()), pid))
+            pid = int(row[0])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        chain.append("unreadable")
+    try:
+        here = os.getcwd()
+    except OSError:
+        here = "(folder is gone)"
+    return "caller: %s, in %s" % (" < ".join(chain) or "unreadable", here)
+
+
 def emit(line, log, root, code):
     """One line to stdout. Everything else to the log file."""
     log_path = os.path.join(root, "q-system", "output", "claude-changes", "apply.log")
@@ -2430,6 +2457,7 @@ def emit(line, log, root, code):
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
         with open(log_path, "a") as fh:
             fh.write("=== %s\n" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+            fh.write("  %s\n" % _caller())
             for entry in log:
                 fh.write("  %s\n" % entry)
             fh.write("  RESULT: %s\n" % line)
