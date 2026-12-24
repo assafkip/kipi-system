@@ -218,10 +218,13 @@ def trim(now):
             os.replace(path + ".new", path)
 
 
-def is_dip(window, floor=FLOOR_GB, fall=FALL_GB):
-    """The last reading is under the floor, or a swap file's worth under the best of the minute before."""
+def is_dip(window, was_low=False, floor=FLOOR_GB, fall=FALL_GB):
+    """The last reading went under the floor, or is a swap file's worth under the best of the minute before.
+
+    was_low: free disk was under the floor already. Without it a low hour with no change at all left 55
+    records, 165 MB a day, on the very disk that was full (second reader of PR 1733)."""
     free = window[-1]["free"]
-    return free < floor or max(r["free"] for r in window) - free >= fall
+    return (free < floor and not was_low) or max(r["free"] for r in window) - free >= fall
 
 
 def save(name, row):
@@ -243,7 +246,7 @@ def note_big(row, seen):
 
 def watch(minutes, clock=time.time, sleep=time.sleep):
     start, jobs, window, dip, minute, trimmed = clock(), Jobs(), deque(), None, None, 0.0
-    seen, last = set(), None
+    seen, last, low = set(), None, False
     while True:
         now = clock()
         row = {"t": round(now, 1)}
@@ -267,7 +270,7 @@ def watch(minutes, clock=time.time, sleep=time.sleep):
             window.append(row)
             while window and window[0]["t"] < now - WINDOW_S:
                 window.popleft()
-            if dip is None and is_dip(window):
+            if dip is None and is_dip(window, low):
                 dip = {"t": row["t"], "samples": list(window)}
             elif dip:
                 dip["samples"].append(row)
@@ -276,6 +279,8 @@ def watch(minutes, clock=time.time, sleep=time.sleep):
                     save("dips.jsonl", dip)
                     dip = None
                     window.clear()
+            # it ends half a GB above the floor, so a reading that swings around the floor is one dip
+            low = row["free"] < FLOOR_GB + (0.5 if low else 0)
         if now - trimmed > TRIM_EVERY_S:
             trimmed = now
             try:

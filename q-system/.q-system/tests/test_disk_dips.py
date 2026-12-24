@@ -110,6 +110,25 @@ def test_a_dip_keeps_the_minute_before_and_after(d, monkeypatch, tmp_path, capsy
     assert "free 8.0 -> 6.8 GB" in out and "programs grew: builder +800 MB" in out and "jobs grew: com.job +800 MB" in out
 
 
+def low_records(tmp_path):
+    return [json.loads(line)["low"] for line in open(tmp_path / "dips.jsonl")]
+
+
+def test_an_hour_under_the_floor_is_one_dip(d, monkeypatch, tmp_path):
+    run_watch(d, monkeypatch, [4.5] * 720)
+    assert low_records(tmp_path) == [4.5]
+
+
+def test_a_fall_while_it_is_low_is_still_a_dip(d, monkeypatch, tmp_path):
+    run_watch(d, monkeypatch, [4.5] * 60 + [3.4] * 60)
+    assert low_records(tmp_path) == [4.5, 3.4]
+
+
+def test_a_swing_around_the_floor_is_one_dip_and_a_new_low_after_it_ended_another(d, monkeypatch, tmp_path):
+    run_watch(d, monkeypatch, [4.9, 5.1] * 60 + [5.6] * 30 + [4.8] * 30)
+    assert low_records(tmp_path) == [4.9, 4.8]
+
+
 def test_a_slow_fall_above_the_stop_is_no_dip(d, monkeypatch, tmp_path):
     run_watch(d, monkeypatch, [8.0 - 0.02 * i for i in range(60)])
     assert not (tmp_path / "dips.jsonl").exists()
