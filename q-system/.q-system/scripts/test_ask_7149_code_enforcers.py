@@ -82,6 +82,7 @@ def check_continuation_gate(root: Path) -> None:
             "Continuing the refactor is unnecessary; the requested fix is complete.",
             "Continuing the refactor would be premature.",
             "Continuing the migration is not required.",
+            "Continuing with the migration is no longer planned; the requested fix is complete.",
             "The migration is starting now.",
             "Starting the migration now would be premature.",
         ):

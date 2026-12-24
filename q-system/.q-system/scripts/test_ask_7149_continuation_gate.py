@@ -44,6 +44,8 @@ NONBLOCKING = (
     "Continuing this is pointless.",
     "Continuing the refactor is not necessary.",
     "Continuing the refactor is not really necessary.",
+    "Continuing the migration is no longer planned; the requested fix is complete.",
+    "Continuing the migration is not planned.",
     "Continuing with the next batch is unnecessary.",
     "The migration is starting now.",
     "Starting the migration now would be premature.",
@@ -61,8 +63,12 @@ MUTANTS = (
      'r"|seems?|appears?|looks?|sounds?|be)\\s+"',
      HOOK.name),
     ("negation requires immediate necessity",
-     'r"(?:\\w+\\s+){0,2}(?:needed|required|necessary)\\b"',
-     'r"(?:needed|required|necessary)\\b"',
+     'r"(?:\\w+\\s+){0,2}(?:needed|required|necessary|planned)\\b"',
+     'r"(?:needed|required|necessary|planned)\\b"',
+     HOOK.name),
+    ("no longer planned is not ruled out",
+     '(?:needed|required|necessary|planned)\\b',
+     '(?:needed|required|necessary)\\b',
      HOOK.name),
 )
 

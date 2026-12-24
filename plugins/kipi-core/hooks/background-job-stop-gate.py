@@ -60,7 +60,7 @@ _RULED_OUT = (
     r"(?:unnecessary|premature|pointless|unneeded|optional|waste"
     r"|complete|completed|done|finished|over)\b"
     r"|\b(?:not|never|no\s+longer|isn't|aren't|wasn't|weren't)\s+"
-    r"(?:\w+\s+){0,2}(?:needed|required|necessary)\b"
+    r"(?:\w+\s+){0,2}(?:needed|required|necessary|planned)\b"
 )
 _RULING_SCOPE = (r"(?:(?!\b(?:because|since|but|although|though|while|when|if|unless|so)\b)"
                  r"[^.!?\n;])*")
