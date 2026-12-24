@@ -1787,6 +1787,13 @@ table("  501 bash /x/converge.sh --issue ASK-7555 --round 2")
 who["converge"] = po.lane_on(TK)
 table("  502 bash /x/pr-review-agent.sh 1514 --post")
 who["review"] = po.lane_on(TK)
+for _r in ("live", "other"):   # one checkout of this PR's repo, one of another repo
+    subprocess.run(f"git init -q {TMP}/rv-{_r} && git -C {TMP}/rv-{_r} remote add origin https://github.com/o/{_r}.git",
+                   shell=True, check=True)
+table(f"  503 bash /x/pr-review-agent.sh 1514 --repo {TMP}/rv-live --post")
+who["a review that names this repo"] = po.lane_on(TK)
+table(f"  504 bash /x/pr-review-agent.sh 1514 --repo {TMP}/rv-other --post")
+who["the same number under review in another repo"] = po.lane_on(TK)
 os.environ["KIPI_PS"] = "true"
 _lm = po.linear_sync().lane_marker
 po.linear_sync().lane_marker = lambda ident: 1 / 0
@@ -1795,7 +1802,7 @@ po.linear_sync().lane_marker = _lm
 holds("P66", "marker, marker by PR number, converge, review, torn marker, crashed reader: somebody; nobody, ended "
              "marker and another repo's number: nobody",
       sorted(k for k, v in who.items() if v),
-      ["a reader that crashes", "converge", "marker", "marker by PR number", "review",
+      ["a reader that crashes", "a review that names this repo", "converge", "marker", "marker by PR number", "review",
        "the second mark on a ticket", "torn marker"])
 
 # The ring of 2026-12-23: capped, the ladder done at this head, the ticket held In Progress.

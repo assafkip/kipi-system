@@ -607,6 +607,11 @@ check("approved, no check at the head, base has no workflow -> merge, never logg
        [act_of(pr(reviewer=ok_rv, merge_state="CLEAN", ci="none", no_ci=True))]], [("merge", False)])
 check("approved, no check at the head, base has a workflow -> red, not a merge",
       act_of(pr(reviewer=ok_rv, merge_state="CLEAN", ci="none", no_ci=False), t2540)["action"], "close-requeue")
+# PR #1535 round 7: 40h old, nobody live on it. GitHub makes a new head's checks after the push.
+_head = lambda ago: act_of(pr(created=NOW - 40 * H, pushed=NOW - ago, lane="", ci="none", no_ci=False), t2540)  # noqa: E731
+check("pushed 30 seconds ago with no check yet -> wait for GitHub; 31 minutes ago -> red",
+      ([_head(30).get(k) for k in ("action", "owner")], "no CI check reported" in _head(31 * 60)["reason"]),
+      (["wait", "GitHub Actions"], True))
 check("no check at the head and the workflow read never happened -> hold",
       act_of(pr(reviewer=ok_rv, merge_state="CLEAN", ci="none"))["action"], "hold")
 _lib = getattr(po, "VERDICT_LIB", None)

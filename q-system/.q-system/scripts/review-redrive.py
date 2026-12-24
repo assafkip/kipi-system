@@ -861,7 +861,21 @@ def flag(cand):
                                   cand["pr"], (cand["head_sha"] or "nohead")[:12])
 
 
-def reviewer_live(pr):
+def _review_repo(line):
+    """The owner/name behind a review's --repo checkout, "" when it is not said or not read."""
+    m = re.search(r"--repo\s+(\S+)", line)
+    if not m:
+        return ""
+    try:
+        got = subprocess.run(["git", "-C", m.group(1), "remote", "get-url", "origin"],
+                             capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", got)
+    return m.group(1) if m else ""
+
+
+def reviewer_live(pr, slug=""):
     """True if pr-review-agent.sh is reviewing THIS PR in the process table now.
 
     THE SYMMETRIC GATE TO converge_live, AND IT WAS MISSING (codex round 4 on
@@ -881,6 +895,9 @@ def reviewer_live(pr):
     and for the same reason. Reading "I cannot see the process table" as
     "nothing is running" is the direction that FIRES the false page, and the
     false page is the unrecoverable outcome; skipping one heartbeat is not.
+
+    `slug` LEAVES OUT ANOTHER REPO'S REVIEW (PR #1535 rounds 4 and 7): a review of #11 in
+    one repo held #11 in every other. Only a line whose repo is read and differs is left out.
     """
     table = CI.process_table()
     if table is None:
@@ -891,9 +908,9 @@ def reviewer_live(pr):
     # `(?:\s|$)` with MULTILINE so a live review of PR #1010 does not read as a
     # review of #101 -- the same boundary converge_live's pattern guards for
     # `--issue ASK-29` against `ASK-295`.
-    pattern = re.compile(
-        r"pr-review-agent\.sh\s+%s(?:\s|$)" % re.escape(str(pr)), re.MULTILINE)
-    return bool(pattern.search(table))
+    pattern = re.compile(r"pr-review-agent\.sh\s+%s(?:\s|$)" % re.escape(str(pr)))
+    return any(not slug or _review_repo(line) in ("", slug)
+               for line in table.splitlines() if pattern.search(line))
 
 
 def escalate_flag(cand):

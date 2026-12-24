@@ -209,6 +209,8 @@ MAX_REQUEUES = 3
 # A review that was asked and left no verdict is asked again after this long, not after AGE_S:
 # with nothing live on the PR, two days on a crashed run is two days on nobody.
 REVIEW_RETRY_S = 6 * 3600
+# GitHub creates a new head's checks some time after the push. Until this long, none is not red.
+CHECKS_APPEAR_S = 1800
 
 
 def restack_next(now: int, pr: dict | None = None) -> str:
@@ -1174,7 +1176,7 @@ def lane_on(pr: dict) -> str:
                     who = "a running converge"
             if who:
                 return who if ident in who else f"{ident}: {who}"
-        return "a running review of this PR" if review_redrive().reviewer_live(pr["number"]) else ""
+        return "a running review of this PR" if review_redrive().reviewer_live(pr["number"], pr["slug"]) else ""
     except Exception as exc:  # noqa: BLE001 - unread is not empty
         return f"a lane record that could not be read ({type(exc).__name__}: {str(exc)[:80]})"
 
@@ -1545,6 +1547,11 @@ def decide_pr(pr: dict, now: int, state: dict, load_ticket, review_left: int, sk
     if pr["ci"] == "none" and no_ci is None:
         return {"action": "hold",
                 "reason": f"no CI check at this head, and pr-owner could not tell whether {pr['base']} has a workflow file"}
+    # A HEAD PUSHED A MOMENT AGO HAS NO CHECK YET (PR #1535 round 7). With no clock in front of a
+    # rework, one pushed seconds before the hourly run was sent back as red.
+    if pr["ci"] == "none" and no_ci is False and now - (pr["pushed"] or pr["created"] or 0) < CHECKS_APPEAR_S:
+        return {"action": "wait", "owner": "GitHub Actions",
+                "reason": f"no check at this head yet, and it was pushed under {hours(CHECKS_APPEAR_S)} ago"}
     ci_ok = pr["ci"] == "green" or (pr["ci"] == "none" and no_ci is True)
     ci_said = ("CI green" if pr["ci"] == "green"
                else f"no CI check at this head and no workflow file on {pr['base']}, so the review is this repo's one check")

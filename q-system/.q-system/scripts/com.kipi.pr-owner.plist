@@ -15,10 +15,9 @@
      origin/main by kipi-job-pinned.sh at the start of each run, never from the
      shared checkout a human works in (founder, 2026-11-08, separate worktrees).
 
-     HOURLY, NOT DAILY. Each run writes at most one review and acts only on PRs 48h
-     old with 12h of quiet, so most runs read and do nothing. The hour is the delay
-     AFTER a PR crosses those two bars, not the whole wait: an approved PR that its
-     own pipeline did not merge still waits 48h for this job (PR #659 round 1).
+     HOURLY, NOT DAILY. A PR with nobody live on it gets its next step at the next run,
+     whatever its age: a merge, one review a run, or its ticket back in the queue. Only a
+     close waits for 48h of age and 12h of quiet (ASK-3962).
 
      PATH, USER AND LOGNAME, because the review step runs `claude -p` through
      pr-review-agent.sh: a bash login shell does not put ~/.local/bin on PATH
