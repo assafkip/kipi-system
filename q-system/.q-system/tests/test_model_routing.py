@@ -550,7 +550,11 @@ class ReviewFork(unittest.TestCase):
     """ASK-7844, founder 2026-12-22: "Does this need tools? Go to Opus. Does this not need
     tools? Go to Kimi or the other one." Decided from the changed files, in code."""
 
-    TOOLS = ["codex:primary", "codex:secondary", "claude:seat"]
+    # Kimi stands before Opus only while its test receipt passes the bar in the table (ASK-7844).
+    KIMI = "bedrock:us.moonshotai.kimi-k3.1"
+    TOOLS = ["codex:primary", "codex:secondary",
+             *([KIMI] if model_route.seat_has_tools(KIMI, json.loads((QS / "model-routing.json").read_text())) else []),
+             "claude:seat"]
     TEXT = ["bedrock:us.moonshotai.kimi-k3.1"]
 
     def chain(self, names, diff=None):
@@ -592,7 +596,13 @@ class ReviewFork(unittest.TestCase):
         t = json.loads((QS / "model-routing.json").read_text())
         review, seats = t["routes"]["jobs"]["review"], t["routes"]["seats"]
         for link in review["chain"] + review["text_chain"]:
-            self.assertIsInstance(seats[link]["tools"], bool, link)
+            if seats[link]["tools"] != "receipt":
+                self.assertIsInstance(seats[link]["tools"], bool, link)
+                continue
+            # A seat that has to pass a test: the bar is in the table, and no bar number may be missing.
+            self.assertEqual(set(seats[link]["bar"]), {"min_true_majors", "min_refused_for_a_true_reason",
+                                                       "min_usable", "max_false_majors"}, link)
+            self.assertTrue(seats[link]["receipt"].endswith(".json"), link)
         self.assertIn(review["second_claude"], t["known_models"])
         self.assertIn("opus", review["second_claude"])
         self.assertNotEqual(review["second_claude"], t["default"])
