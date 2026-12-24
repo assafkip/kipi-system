@@ -27,7 +27,8 @@ found = [f for f in subprocess.run(["git", "ls-files"], capture_output=True, tex
          if re.fullmatch(r"test_.*\.py|.*_test\.py|test[-_].*\.(py|sh)", f.split("/")[-1])
          and "/fixtures/" not in f and f not in declared]
 runner = lambda f: "bash" if f.endswith(".sh") else "pytest"
-tests = [{"path": f, "runner": runner(f), "timeout_s": 600} for f in sorted(found)][shard::of]
+und = [{"path": f, "runner": runner(f), "timeout_s": 600} for f in sorted(found)]
+tests = sorted([e for e in m["expected_tests"] if not e.get("quarantine")] + und, key=lambda e: e["path"])[shard::of]
 print("undeclared", len(found), flush=True)
 rows, real = {}, cg.run_contained
 R = str(root)
@@ -76,8 +77,8 @@ def wrapped(cmd, cwd, env, timeout):
     raw = out / (rel.replace("/", "__") + ".raw")
     if mode == "trace":
         cmd = [os.environ["STRACE"], "-f", "-qq", "-y", "-s", "400",
-               "-e", "trace=%file,getdents64,getdents", "-o", str(raw)] + cmd
-        timeout *= 6
+               "--seccomp-bpf", "-z", "-e", "trace=open,openat,openat2,execve", "-o", str(raw)] + cmd
+        timeout *= 2
     t = time.monotonic()
     r = real(cmd, cwd, env, timeout)
     sec = time.monotonic() - t
