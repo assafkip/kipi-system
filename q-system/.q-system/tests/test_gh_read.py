@@ -8,6 +8,7 @@ import importlib.util
 import os
 import shutil
 import subprocess
+from datetime import datetime, timedelta, timezone
 import sys
 import time
 from pathlib import Path
@@ -191,6 +192,16 @@ def test_a_fault_seen_in_an_unread_pass_keeps_its_clock():
     assert out == ["DUE remote"]
     assert sorted(kept) == [("acme", "credentials", 0, 0), ("acme", "remote", 0, 13 * 3600)]
     assert ledger.apply([], "refused", "acme", ["could-not-read"], 0, 12 * 3600) == ([], [])
+
+
+def test_the_queue_watcher_calls_an_unread_repo_a_pause():
+    watch = load("queue-throughput-watch")
+    now = datetime(2026, 12, 24, 12, tzinfo=timezone.utc)
+    said = "preflight REFUSED acme (/tmp/acme); not entering it -- FAIL could-not-read: o/acme: could not read GitHub"
+    seen = [(now - timedelta(minutes=15 * n), said) for n in range(30, 0, -1)]   # 7.5 hours
+    got = watch.evaluate(seen, [], now, watch.deliberate_checks())
+    assert [p["check"] for p in got["pauses"]] == ["could-not-read"]
+    assert not [r for r in got["red"] if r["item"].startswith("repo:")]
 
 
 def load(name):

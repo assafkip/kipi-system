@@ -69,11 +69,14 @@ DEFAULT_PATH = os.path.expanduser("~/.config/kipi/dispatch-refusals.tsv")
 DEFAULT_HOURS = 12.0
 DEFAULT_GAP_HOURS = 48.0
 # Checks that are a decision, not a fault. See the docstring.
-DELIBERATE = frozenset({"kill-switch"})
+KILL_SWITCH = "kill-switch"
 # A read GitHub refused or never answered (ASK-7444). It ends by itself and nothing in the repo is
 # wrong, so it starts no clock and files nothing. Preflight goes on after it, unlike after the kill
 # switch, so the other checks of the same pass keep theirs (PR 1606 review).
 UNREAD = "could-not-read"
+# Refusals that are no fault of the repo. queue-throughput-watch.py reads this set too: a check
+# taken out of it turns the watcher red and files a ticket (PR 1606 review, round 2).
+DELIBERATE = frozenset({KILL_SWITCH, UNREAD})
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -140,7 +143,7 @@ def write_rows(path: str, rows: list) -> None:
 def apply(rows: list, op: str, repo: str, checks: list, t: int, limit: float,
           gap: float = DEFAULT_GAP_HOURS * 3600):
     """Pure: the new rows and the action lines. Other repos are never touched."""
-    if op == "refused" and DELIBERATE.intersection(checks):
+    if op == "refused" and KILL_SWITCH in checks:
         return rows, []
     mine = {r[1]: r for r in rows if r[0] == repo}
     others = [r for r in rows if r[0] != repo]
