@@ -31,6 +31,7 @@ import argparse
 import ctypes
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -136,6 +137,12 @@ def _text(out: dict) -> str:
 USED = {"inputTokens": 0, "cacheReadInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 0}
 
 
+def _line_one(model: str, ran: int) -> str:
+    """Line 1 of every answer. review-rounds.py had_tools() reads the commands from it."""
+    return (f"bedrock_review: {model} ran {ran} commands, {sum(USED.values()) - USED['outputTokens']} tokens in "
+            f"({USED['cacheReadInputTokens']} from the cache), {USED['outputTokens']} out\n")
+
+
 def _turn(req: dict, timeout: int) -> dict:
     profile, region = _bedrock()
     aws = os.environ.get("KIPI_AWS_BIN", "aws")
@@ -165,8 +172,8 @@ def _turn(req: dict, timeout: int) -> dict:
 
 BUILD_NOTE = (
     "\n\nYour one tool is bash. It runs in {tree}, the checkout for this ticket. Change the files there "
-    "directly. Do not commit, push or open a pull request: the worker does that after you. .claude/ and "
-    ".git are read-only. There is no network and no home folder; $TMPDIR is writable. Read the code first, "
+    "directly. Do not commit, push or open a pull request: the worker does that after you. A change in "
+    ".claude/ or .git is thrown away. There is no network and no home folder; $TMPDIR is writable. Read the code first, "
     "make the change, run the ticket's required check, then end with a short summary of what you changed "
     "and the output of that check.")
 LAST_TURNS = ("Few turns are left. Write the complete review now, in the required format.",
@@ -210,6 +217,15 @@ class Box:
         self.env = {"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": self.tmp, "TMPDIR": self.tmp,
                     "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "KIPI_LINEAR_API_URL": "http://127.0.0.1:9/",
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def carry(self, tree: str) -> None:
+        """What a build changed goes from its copy into the ticket's tree, once, by a box of its own.
+        The build never writes in the tree itself: a program that outlives it would change what the
+        worker commits, or the next try (PR #1650 round 1). .claude and .git stay as they were."""
+        rc, out = Box(tree, None, self.tmp, True).run(
+            f"rsync -a --checksum --delete --exclude=/.git --exclude=/.claude {shlex.quote(self.tree)}/ ./", 300)
+        if rc != 0:
+            raise RuntimeError(f"the build could not be put in the tree: {out.strip()[-200:]}")
 
     def left(self) -> list[int]:
         """The programs of this box that still run. One that calls setsid leaves its command's
@@ -333,36 +349,45 @@ def main(argv=None) -> int:
         if a.tree:
             # A stop from outside must still reach the finally below, or the folder stays (PR #1622).
             signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-            box = Box(a.tree, a.context_dir, tempfile.mkdtemp(prefix="kimi-box."), a.verb == "build")
+            box, build = Box(a.tree, a.context_dir, tempfile.mkdtemp(prefix="kimi-box.")), a.verb == "build"
             try:
-                build = a.verb == "build"
                 wrong = box.holds()
                 if wrong:
                     raise RuntimeError(f"no tools, so no {a.verb} of code: {wrong}")
                 prompt = Path(a.prompt_file).read_text(errors="replace")
-                answer, ran = (review_with_tools(a.model, prompt, box, BUILD_SECONDS, BUILD_NOTE, BUILD_TURNS) if build
-                               else review_with_tools(a.model, prompt, box))
+                if build:
+                    tree, copy = box.tree, os.path.join(box.tmp, "tree")
+                    # -c: a clone on APFS, so a copy of this repo is 2 seconds and no disk.
+                    subprocess.run(["/bin/cp", "-Rpc", tree, copy], check=True, capture_output=True, timeout=300)
+                    box = Box(copy, None, box.tmp)
+                    try:
+                        answer, ran = review_with_tools(a.model, prompt.replace(tree, copy).replace(a.tree, copy), box,
+                                                        BUILD_SECONDS, BUILD_NOTE, BUILD_TURNS)
+                    finally:
+                        if not isinstance(sys.exc_info()[1], SystemExit):   # time ran out: the worker commits what is there
+                            box.carry(tree)
+                    answer = answer.replace(copy, tree)
+                else:
+                    answer, ran = review_with_tools(a.model, prompt, box)
                 left = box.left()
-                if left and build:   # it can still write in the tree, so this build is not finished
-                    raise RuntimeError(f"programs of the build still run: {left}")
                 if left:
-                    print(f"bedrock_review: still running after the review, with nowhere to write: {left}", file=sys.stderr)
+                    print(f"bedrock_review: still running after the {a.verb}, with nowhere to write: {left}", file=sys.stderr)
             finally:
                 box.remove()
             if answer.strip():
-                print(f"bedrock_review: {a.model} ran {ran} commands, {sum(USED.values()) - USED['outputTokens']} tokens in "
-                      f"({USED['cacheReadInputTokens']} from the cache), {USED['outputTokens']} out\n")   # for the person who reads the review
+                print(_line_one(a.model, ran))
                 print(answer)
                 return 0
             raise RuntimeError(f"no text after {ran} commands")
         text = build_prompt(Path(a.prompt_file).read_text(errors="replace"), a.context_dir)
         answer = converse(a.model, text, 16000, a.timeout)
-    except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"bedrock_review: {a.model} did not answer: {exc}", file=sys.stderr)
         return EXIT_UNREACHABLE
     if not answer.strip():
         print(f"bedrock_review: {a.model} answered with no text", file=sys.stderr)
         return EXIT_UNREACHABLE
+    print(_line_one(a.model, 0))
     print(answer)
     return 0
 

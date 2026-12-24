@@ -269,7 +269,7 @@ class RealBox(Base):
         self.assertEqual(box.run("mkdir $TMPDIR/copy && git archive HEAD | tar -x -C $TMPDIR/copy")[0], 0)
         self.assertNotIn("AWS", box.run("env")[1])
 
-    def test_a_build_writes_code_but_not_the_hooks_or_git(self):
+    def test_what_goes_into_the_tree_is_code_and_not_the_hooks_or_git(self):
         tmp = self.tmp / "box"
         tmp.mkdir()
         tree = git_tree(self.tmp / "t")
@@ -280,7 +280,55 @@ class RealBox(Base):
         for cmd in ("echo x > .claude/settings.json", "echo x > .git/hooks-probe", "git commit -q --allow-empty -m x"):
             self.assertNotEqual(box.run(cmd)[0], 0, cmd)
 
-    def test_a_build_with_a_program_left_behind_is_refused_and_a_review_names_it(self):
+    # The build of these tests: it changes a file, deletes one, adds one, touches the two folders
+    # that stay, and leaves a writer behind in a session of its own.
+    BUILD = """echo new > FILE.txt; rm gone.txt; mkdir d; echo made > d/made.txt; echo bad > .claude/settings.json
+echo bad > .git/hooks/pre-commit
+/usr/bin/perl -MPOSIX -e 'exit if fork; setsid; exit if fork; sleep 6; open(F, ">", "late.txt"); print F "late"; close F; open(F, ">", "TREE/late.txt"); print F "late"; close F' > /dev/null 2>&1
+sleep 0.5"""
+
+    def built(self, *answers):
+        """Kimi's build with these answers -> (the run, the ticket's tree)."""
+        tree = git_tree(self.tmp / "ticket")
+        for name in ("FILE.txt", "gone.txt"):
+            (tree / name).write_text("old\n")
+        (tree / ".claude").mkdir()
+        (tree / ".claude" / "settings.json").write_text("{}\n")
+        for n, (content, stop) in enumerate(answers, 1):
+            (self.tmp / str(n)).write_text(json.dumps(
+                {"stopReason": stop, "output": {"message": {"role": "assistant", "content": content}}}).replace("TREE", str(tree)))
+        aws, n = self.tmp / "aws", self.tmp / "n"
+        aws.write_text(f'#!/bin/bash\necho x >> {n}\ncat "{self.tmp}/$(grep -c x {n})"\n')
+        aws.chmod(0o755)
+        (self.tmp / "p").write_text(f"work in {tree}")
+        r = subprocess.run([sys.executable, str(QS / "scripts" / "bedrock_review.py"), "build", "--model", "m", "--prompt-file",
+                            str(self.tmp / "p"), "--tree", str(tree)], capture_output=True, text=True,
+                           env={**os.environ, "KIPI_AWS_BIN": str(aws)})
+        return r, tree
+
+    def assert_carried(self, tree):
+        self.assertEqual((tree / "FILE.txt").read_text(), "new\n")
+        self.assertFalse((tree / "gone.txt").exists(), "a file the build deleted is still there")
+        self.assertEqual((tree / "d" / "made.txt").read_text(), "made\n")
+        self.assertEqual((tree / ".claude" / "settings.json").read_text(), "{}\n", "a build changed the hooks' settings")
+        self.assertFalse((tree / ".git" / "hooks" / "pre-commit").exists(), "a build left a git hook")
+
+    def test_a_program_that_outlives_the_build_cannot_write_in_the_tree(self):
+        use = [{"toolUse": {"toolUseId": "a", "name": "bash", "input": {"command": self.BUILD}}}]
+        r, tree = self.built((use, "tool_use"), ([{"text": "SUMMARY"}], "end_turn"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("still running after the build, with nowhere to write", r.stderr)
+        self.assert_carried(tree)
+        time.sleep(8)
+        self.assertFalse((tree / "late.txt").exists(), "a program of the build wrote in the tree after it")
+
+    def test_a_build_that_fails_leaves_its_work_for_the_worker(self):
+        use = [{"toolUse": {"toolUseId": "a", "name": "bash", "input": {"command": self.BUILD}}}]
+        r, tree = self.built((use, "tool_use"))   # the next call finds no answer
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assert_carried(tree)
+
+    def test_a_program_left_behind_is_named(self):
         def answer(content, stop):
             return json.dumps({"stopReason": stop, "output": {"message": {"role": "assistant", "content": content}},
                                "usage": {"inputTokens": 1, "cacheReadInputTokens": 900, "cacheWriteInputTokens": 99, "outputTokens": 7}})
@@ -291,7 +339,7 @@ class RealBox(Base):
         aws.write_text(f'#!/bin/bash\necho x >> {self.tmp}/n\ncat "{self.tmp}/$(grep -c x {self.tmp}/n)"\n')
         aws.chmod(0o755)
         (self.tmp / "p").write_text("work")
-        for verb, rc, said in (("build", 75, "programs of the build still run"), ("review", 0, "still running after the review")):
+        for verb, rc, said in (("build", 0, "still running after the build"), ("review", 0, "still running after the review")):
             (self.tmp / "n").write_text("")
             r = subprocess.run([sys.executable, str(QS / "scripts" / "bedrock_review.py"), verb, "--model", "m", "--prompt-file",
                                 str(self.tmp / "p"), "--tree", str(git_tree(self.tmp / verb))], capture_output=True, text=True,

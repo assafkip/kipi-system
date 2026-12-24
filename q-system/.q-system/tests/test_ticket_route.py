@@ -229,7 +229,8 @@ class Door(unittest.TestCase):
         r = self.door("review", "--model", "bedrock:us.moonshotai.kimi-k3.1", "--prompt-file", str(pf),
                       "--files-from", str(files), KIPI_AWS_BIN=str(aws))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.strip(), "VERDICT: APPROVE")
+        self.assertEqual(r.stdout.split("\n\n"), ["bedrock_review: us.moonshotai.kimi-k3.1 ran 0 commands, 0 tokens in "
+                                                  "(0 from the cache), 0 out", "VERDICT: APPROVE\n"])
 
     def test_the_door_refuses_a_code_review_to_a_seat_without_tools_before_any_call(self):
         # ASK-7844: 425 reviews of 2026-12-21/22 went to a seat that cannot run anything.
