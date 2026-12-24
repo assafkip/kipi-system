@@ -1545,8 +1545,8 @@ review_worktree() {  # review_worktree <sha> -> prints path, or nothing
   acquire_wt_lock "$wt" clear-stale-ref
   case "$?" in
     0) : ;;
-    2) echo "  WARN: another review holds $wt; leaving its ref alone and falling back." >&2
-       return 1 ;;
+    2) echo "  WARN: another review holds $wt; leaving its ref alone." >&2
+       return 2 ;;
     1) echo "  WARN: could not lock $wt, which nobody owns; its stale ref was cleared under the claim mutex." >&2
        return 1 ;;
     *) echo "  WARN: could not tell who owns $wt; leaving its ref alone and falling back." >&2
@@ -1651,7 +1651,20 @@ assert_pr_ref_not_stale() {  # assert_pr_ref_not_stale <dir> <sha>
 }
 
 if [ -n "$HEAD_SHA" ] && git -C "$REVIEW_REPO" cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
-  ISOLATED="$(review_worktree "$HEAD_SHA" || true)"
+  # A TREE IN USE IS WAITED FOR, NEVER REPLACED (ASK-7973). The search below takes any checkout
+  # at this commit, and that is the builder's own: on 2026-12-24 a second reader of PR 1648 read
+  # one there while deliberate breaks ran in it, for 47 seconds. A first reader that has just
+  # started this one ends within seconds; a whole second read running beside it does not.
+  _tree_waited=0
+  while :; do
+    ISOLATED="$(review_worktree "$HEAD_SHA")"; _tree_rc=$?
+    [ "$_tree_rc" = 2 ] || break
+    if ! [ "$_tree_waited" -lt "${KIPI_REVIEW_TREE_WAIT:-300}" ]; then
+      echo "  ENV: another review of PR #$PR still holds the review tree after ${_tree_waited}s, so no review this run (exit 9). Start it again when that one has ended." >&2
+      exit 9
+    fi
+    sleep 5; _tree_waited=$((_tree_waited + 5))
+  done
   assert_pr_ref_not_stale "${ISOLATED:-$REVIEW_REPO}" "$HEAD_SHA"
   if [ -n "$ISOLATED" ]; then
     REVIEW_ROOT="$ISOLATED"
@@ -2551,7 +2564,8 @@ a level or drop it.
 Each finding comes with a reproducer you ran and its real output. If you cannot
 make it fail, drop it; that is a correct outcome. Write reproducers under
 \$TMPDIR. For a copy of the tree to change, run git worktree add --detach
-\"\$TMPDIR/copy\" HEAD from the tree you are in. Do not clone and do not write
+\"\$TMPDIR/copy\" HEAD from the tree you are in; if that is refused, run
+git archive -o \"\$TMPDIR/copy.tar\" HEAD and unpack it there. Do not clone and do not write
 outside \$TMPDIR: it is deleted when you finish, and a copy elsewhere outlives the
 review and fills the disk. Do not modify the repo, commit or push.
 
@@ -2895,6 +2909,11 @@ reap_finished_review_trees
 # inside the PR's worktree so it loads that PR's own .claude/settings.json.
 # Follow-up ASK-2648: no gh token in the claude engine's environment, or no Bash.
 CODEX_SANDBOX="-s read-only"
+# The chain's Codex may also write in this run's own temp folder, and nowhere else (ASK-7844):
+# read-only, it could not run one test (PR #1622 round 2: "Runtime tests could not start").
+# None of the reasons above moves: still no network, no gh, no write into a checkout or the
+# review records. fleet-run.sh turns the word into the box.
+CODEX_CHAIN_SANDBOX="scratch"
 # codex-sandbox-end
 run_engine() {   # run_engine <claude|codex> <destination-file>
   local _live="$2.live" _rc
@@ -2949,7 +2968,7 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
                 "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --prompt-file '$REVIEW_SCRATCH/chain-prompt.txt' --context-dir '$PR_CONTEXT_DIR' --files-from '$PR_CONTEXT_DIR/pr.fork' --root '$REVIEW_ROOT' </dev/null > '$2' 2>&1"
             else
               run_bounded "$TIMEOUT_SECONDS" bash -c \
-                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --root '$REVIEW_ROOT' --codex-model '$CODEX_MODEL' --sandbox '$CODEX_SANDBOX' -- \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT"
+                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --root '$REVIEW_ROOT' --codex-model '$CODEX_MODEL' --sandbox '$CODEX_CHAIN_SANDBOX' -- \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT"
             fi ;;
   esac
   _rc=$?
