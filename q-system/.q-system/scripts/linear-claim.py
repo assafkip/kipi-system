@@ -400,12 +400,22 @@ class _CriticalSection:
         self.timeout = timeout
         self.token = f"{os.getpid()}:{time.time()}"
 
-    def _read_guard_pid(self) -> int | None:
+    def _read_guard(self) -> str:
         try:
             with open(self.guard, encoding="utf-8") as fh:
-                return int(fh.read().split(":")[0])
-        except (OSError, ValueError, IndexError):
-            return None
+                return fh.read()
+        except (OSError, ValueError):
+            return ""
+
+    def _drop_guard(self, seen: str) -> None:
+        """Remove the guard only while it still holds `seen`. Asking about a process takes
+        time, and by then another waiter can have taken the guard (PR 1642 review)."""
+        if self._read_guard() != seen:
+            return
+        try:
+            os.remove(self.guard)
+        except FileNotFoundError:
+            pass
 
     def __enter__(self) -> "_CriticalSection":
         os.makedirs(os.path.dirname(self.guard) or ".", exist_ok=True)
@@ -417,21 +427,19 @@ class _CriticalSection:
                     fh.write(self.token)
                 return self
             except FileExistsError:
-                holder = self._read_guard_pid()
+                seen = self._read_guard()
+                try:
+                    holder = int(seen.split(":")[0])
+                except ValueError:
+                    holder = None
                 if holder is not None and not _pid_alive(holder):
                     # The writer is gone; the guard is debris, not a lock.
-                    try:
-                        os.remove(self.guard)
-                    except FileNotFoundError:
-                        pass
+                    self._drop_guard(seen)
                     continue
                 if time.monotonic() >= deadline:
                     # Asked once, at the end: a number given out again is no writer (ASK-7562).
                     if holder is not None and started_after(holder, self.guard):
-                        try:
-                            os.remove(self.guard)
-                        except FileNotFoundError:
-                            pass
+                        self._drop_guard(seen)
                         continue
                     raise CorruptLock(
                         f"another live process ({holder}) has held {self.guard} "
@@ -441,16 +449,7 @@ class _CriticalSection:
                 time.sleep(0.05)
 
     def __exit__(self, *_exc) -> None:
-        try:
-            with open(self.guard, encoding="utf-8") as fh:
-                if fh.read() != self.token:
-                    return  # someone else owns it now; not ours to remove
-        except OSError:
-            return
-        try:
-            os.remove(self.guard)
-        except FileNotFoundError:
-            pass
+        self._drop_guard(self.token)  # someone else's guard is not ours to remove
 
 
 # ---------------------------------------------------------------------------

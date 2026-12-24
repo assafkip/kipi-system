@@ -59,3 +59,32 @@ def test_a_review_marker_older_than_the_process_with_its_number_is_not_live(tmp_
     assert sweep.review_run_live(review)
     os.utime(marker, (1577836800, 1577836800))
     assert not sweep.review_run_live(review)
+
+
+@pytest.mark.parametrize("answer", ["_pid_alive", "started_after"])
+def test_a_guard_that_changed_hands_during_the_question_stays(tmp_path, monkeypatch, answer):
+    """Two waiters ask about one old guard. The first takes it; the second leaves it alone."""
+    monkeypatch.setenv("KIPI_LINEAR_CLAIMS", str(tmp_path / "claims.json"))
+    spec = importlib.util.spec_from_file_location("linear_claim_guard", SCRIPTS / "linear-claim.py")
+    claim = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = claim
+    spec.loader.exec_module(claim)
+    waiter = claim._CriticalSection(timeout=0)
+    guard = Path(waiter.guard)
+    guard.write_text("2147483647:0")
+    asked = []
+
+    def ask(name, usual):
+        def answered(*_args):
+            if name != answer or asked:
+                return usual
+            asked.append(name)
+            guard.write_text("%d:first" % os.getpid())
+            return not usual
+        return answered
+
+    monkeypatch.setattr(claim, "_pid_alive", ask("_pid_alive", True))
+    monkeypatch.setattr(claim, "started_after", ask("started_after", False))
+    with pytest.raises(claim.CorruptLock):
+        waiter.__enter__()
+    assert asked and guard.read_text() == "%d:first" % os.getpid()
