@@ -19,9 +19,13 @@ Contract (Claude Code 2.1.319, measured, not assumed):
 - `background_tasks` is the WHOLE session's registry: it lists the stopping
   agent's own task (id == agent_id), the parent's work and siblings' work, with
   no owner field. Ownership is therefore derived from the agent's own
-  transcript: a task is this agent's when its id (a random token like b9fjkjgx7)
-  appears in agent_transcript_path. Without that, sibling A would be refused
-  for sibling B's job (edge case 11).
+  transcript: a task is this agent's when a tool result there names its id AND
+  answers a call by this agent with the command the registry lists for that task.
+  Without that, sibling A would be refused for sibling B's job (edge case 11).
+  Until 2026-12-24 the id appearing ANYWHERE was enough: an agent that printed a
+  log with 16 ids of other agents' jobs was refused three times for them
+  (ASK-7634, the fault PR #1661 fixed in background-job-stop-gate.py). A listed
+  task with no command keeps the old rule, so nothing of its own slips past.
 - Child agents (type "subagent") never block: each child is under this same
   guard, so it cannot park on unbounded work, and its completion is delivered
   by the harness, not by a wait loop.
@@ -50,6 +54,7 @@ NON_BLOCKING_TYPES = {"subagent"}
 IN_FLIGHT = {"running", "pending"}
 AGENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 TASK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+CUT_RE = re.compile(r"(.*)\u2026 \[\+\d+ chars\]\Z", re.S)
 HOME_DIR = os.path.join(os.path.expanduser("~"), ".config", "kipi", "subagent-bg-wait-guard")
 
 
@@ -118,8 +123,51 @@ def clear_refusals(agent_id):
         pass
 
 
-def owned_ids(transcript_path, ids):
-    """Return (set of ids found in the transcript, {id: output_path}) or None if unreadable."""
+def _items_with(mm, needle):
+    """Each content item of each transcript record (one JSON line) that holds needle. The
+    transcript is up to 70 MB, so only these lines are parsed, never the whole file."""
+    pos = mm.find(needle)
+    while pos >= 0:
+        end = mm.find(b"\n", pos)
+        end = len(mm) if end < 0 else end
+        try:
+            rec = json.loads(mm[mm.rfind(b"\n", 0, pos) + 1:end])
+        except ValueError:
+            rec = None
+        msg = rec.get("message") if isinstance(rec, dict) else None
+        content = msg.get("content") if isinstance(msg, dict) else None
+        for item in content if isinstance(content, list) else []:
+            if isinstance(item, dict):
+                yield item
+        pos = mm.find(needle, end)
+
+
+def _same_command(listed, typed):
+    """The registry cuts a command over 1000 characters and says so: `... [+N chars]`."""
+    cut = CUT_RE.match(listed)
+    return typed.startswith(cut.group(1)) if cut else typed == listed
+
+
+def _started_here(mm, tid, command):
+    """Did a call in this transcript start this task? The result that names the id must
+    answer a call with the same command; a printed list of ids answers another command."""
+    for item in _items_with(mm, tid.encode()):
+        call_id = item.get("tool_use_id")
+        if item.get("type") != "tool_result" or not isinstance(call_id, str) or not call_id:
+            continue
+        if tid not in json.dumps(item.get("content")):
+            continue
+        for call in _items_with(mm, call_id.encode()):
+            if call.get("type") == "tool_use" and call.get("id") == call_id:
+                typed = (call.get("input") or {}).get("command")
+                if isinstance(typed, str) and _same_command(command, typed):
+                    return True
+    return False
+
+
+def owned_ids(transcript_path, tasks):
+    """Return (set of this agent's task ids, {id: output_path}) or None if unreadable."""
+    ids = {t["id"]: t.get("command") for t in tasks}
     if not transcript_path or not ids:
         return (set(), {}) if transcript_path else None
     try:
@@ -129,10 +177,12 @@ def owned_ids(transcript_path, ids):
             mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
             try:
                 found, outputs = set(), {}
-                for tid in ids:
+                for tid, command in ids.items():
                     b = tid.encode()
                     pos = mm.find(b)
                     if pos < 0:
+                        continue
+                    if isinstance(command, str) and command and not _started_here(mm, tid, command):
                         continue
                     found.add(tid)
                     m = re.search(rb"(/[^\s\"'\\]*/tasks/" + re.escape(b) + rb"\.output)", mm[max(0, pos - 4096): pos + 4096])
@@ -192,7 +242,7 @@ def decide(payload):
             and t["id"] != agent_id and t.get("status") in IN_FLIGHT]
     if not cand:
         return "allow", {"why": "nothing_in_flight", "agent_id": agent_id, "session_tasks": len(tasks)}
-    got = owned_ids(payload.get("agent_transcript_path"), [t["id"] for t in cand])
+    got = owned_ids(payload.get("agent_transcript_path"), cand)
     if got is None:
         return "allow", {"why": "transcript_unavailable_fail_open", "agent_id": agent_id, "candidates": len(cand)}
     found, outputs = got

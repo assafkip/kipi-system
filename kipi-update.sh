@@ -773,6 +773,29 @@ apply_user_level_proposals() {
   done
 }
 
+# LAND THE REVIEWED BACKGROUND WAIT GUARD (ASK-7634).
+#
+# ~/.claude/settings.json runs it from ~/.config/kipi, and until 2026-12-24 that copy was
+# the only one, so a change to it was read by no reviewer. The source is now in gates/.
+# Only a machine that already runs the guard gets it: this step wires nothing. The guard's
+# own tests decide first, because a broken one could hold or free every agent here. The
+# file it replaces stays beside it as .previous. Never fatal, same as the hook install.
+install_wait_guard() {
+  local dir="$SCRIPT_DIR/gates/subagent-bg-wait-guard" name="subagent_bg_wait_guard.py"
+  local dst="$HOME/.config/kipi/subagent-bg-wait-guard/hooks/$name"
+  [ -f "$dir/$name" ] && [ -f "$dst" ] || return 0
+  if cmp -s "$dir/$name" "$dst"; then echo "==> background wait guard: installed copy is the reviewed one"; return 0; fi
+  if ! python3 "$dir/test_$name" Guard >/dev/null 2>&1; then
+    echo "WARNING: background wait guard NOT installed, its tests fail here: python3 $dir/test_$name Guard" >&2
+    return 0
+  fi
+  if cp -p "$dst" "$dst.previous" && cp "$dir/$name" "$dst.new" && mv -f "$dst.new" "$dst" && cmp -s "$dir/$name" "$dst"; then
+    echo "==> background wait guard: installed the reviewed copy"
+  else
+    echo "WARNING: background wait guard did not install, compare $dir/$name with $dst" >&2
+  fi
+}
+
 plugin_copy_rsync_flags() {
   local entry
   for entry in "${PLUGIN_COPY_EXCLUDES[@]}"; do
@@ -1626,6 +1649,7 @@ DRY_TMP=""
 if [ "$DRY_RUN" != "--dry-run" ]; then
   install_vendored_hooks
   apply_user_level_proposals
+  install_wait_guard
   echo ""
 fi
 
