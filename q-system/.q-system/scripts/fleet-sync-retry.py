@@ -22,7 +22,7 @@ found the same way as one that failed.
 ONE PROJECT AT A TIME (`kipi-update.sh --only`), so one that fails holds no other. The
 updater's own run marker refuses a second updater; this script also waits while the
 08:00 job is alive, because a copy made between its lessons half and its fan-out would
-make that fan-out fail on the marker.
+make that fan-out fail on the marker. A daily job past 4 hours is handed over, once that day.
 
 THREE TIMES THE SAME REASON ENDS THE BLIND RETRY. If the block is the updater's own
 leftovers, fleet-unblock.py clears them and the project gets one more try. Otherwise the
@@ -111,17 +111,18 @@ def holds(row, versions):
     return any(all(mine.get(path) == blob for path, blob in tree.items()) for tree in versions)
 
 
-def daily_job_alive():
+def daily_job_seconds():
+    """How long the 08:00 job has been running, 0 when it is not."""
     r = subprocess.run(["launchctl", "list", DAILY_JOB], capture_output=True, text=True)
     m = re.search(r'"PID" = (\d+)', r.stdout)
     if not m:
-        return False
+        return 0
     t = subprocess.run(["ps", "-o", "etime=", "-p", m.group(1)], capture_output=True, text=True).stdout.strip()
     days, _, clock = t.rpartition("-")
     secs = 0
     for part in clock.split(":"):
         secs = secs * 60 + int(part or 0)
-    return bool(t) and secs + int(days or 0) * 86400 < DAILY_HUNG_S
+    return max(secs + int(days or 0) * 86400, 1) if t else 0
 
 
 def run_updater(source, registry, name):
@@ -160,8 +161,8 @@ def hand_over(name, reason):
     spec.loader.exec_module(ls)
     try:
         issue = (ls.graphql(ls.ISSUE_FOR_CLOSE_Q, {"id": HANDOFF_TICKET}) or {}).get("issue") or {}
-        body = (f"The fleet sync failed {SAME_REASON_MAX} times for the same reason, so "
-                f"fleet-sync-retry.py stopped trying it.\n\nProject: {name}\n\nReason: {reason}\n\n"
+        body = (f"The fleet sync cannot finish by itself, so fleet-sync-retry.py stopped trying.\n\n"
+                f"Where: {name}\n\nReason: {reason}\n\n"
                 "Fix the reason. The retry sees a changed updater or project and copies again by itself; "
                 "done when the project's files match main.")
         if not issue.get("id") or not ls._comment(issue["id"], body):
@@ -176,7 +177,7 @@ def hand_over(name, reason):
         print(f"hand-over not delivered: {e}")
         return False
     added = subprocess.run([sys.executable, os.path.expanduser("~/.config/kipi/focus-gate/focus_add.py"), "kipi-system",
-                            HANDOFF_TICKET, "the fleet sync failed 3 times for one reason (fleet-sync-retry.py)"],
+                            HANDOFF_TICKET, "the fleet sync cannot finish by itself (fleet-sync-retry.py)"],
                            capture_output=True, text=True)
     return added.returncode == 0
 
@@ -202,7 +203,7 @@ class Pass:
         self.state_file, self.now, self.dry = Path(state_file), now, dry
         self.update = lambda name: run_updater(self.source, self.registry, name)
         self.unblock = lambda name: clear_leftovers(self.source, self.registry, name)
-        self.hand_over, self.daily_alive = hand_over, daily_job_alive
+        self.hand_over, self.daily_seconds = hand_over, daily_job_seconds
         self.reset_streak = lambda: reset_streak(self.primary)
         self.undelivered = False
 
@@ -268,8 +269,18 @@ class Pass:
         minutes = self.now.hour * 60 + self.now.minute
         if DAILY_HOUR * 60 - QUIET_BEFORE_MIN <= minutes < DAILY_HOUR * 60:
             return "waiting: the daily run is about to start"
-        if self.daily_alive():
-            return "waiting: the daily run is still working"
+        ran = self.daily_seconds()
+        if ran:
+            # Never beside it, however long it takes: its fan-out would meet this copy's run
+            # marker and fail. Nothing in it ends a hang, so past the limit it is handed over.
+            state, today = self.load(), str(day_start(self.now).date())
+            if ran >= DAILY_HUNG_S and state.get("hung") != today and not self.dry:
+                if self.hand_over(DAILY_JOB, f"the job has been running for more than {DAILY_HUNG_S // 3600} hours, "
+                                             "and no project can be copied beside it"):
+                    self.save({**state, "hung": today})
+                else:
+                    self.undelivered = True
+            return f"waiting: the daily run is still working ({ran // 60} min)"
         target, self.versions = wanted_versions(self.source, day_start(self.now))
         if not self.versions:
             raise ValueError(f"no readable main in {self.source}")
@@ -301,7 +312,7 @@ class Pass:
                 if holds(row, self.versions):
                     words[name] = "ok"
                     done.append(name)
-            self.save({"held": held, "behind": True})
+            self.save({**state, "held": held, "behind": True})
             if words[name] in ("busy", "fleet"):
                 break
         left = [r["name"] for r in behind if r["name"] not in done]
@@ -309,7 +320,7 @@ class Pass:
             held.clear()
             if done or state.get("behind"):
                 self.reset_streak()
-        self.save({"held": held, "behind": bool(left)})
+        self.save({**state, "held": held, "behind": bool(left)})
         text = f"{len(rows) - len(left)} of {len(rows)} have {target[:9]} or newer"
         if done:
             text += f"; copied now: {', '.join(done)}"

@@ -51,7 +51,7 @@ def fleet(tmp_path):
                                              for n in names]}))
 
     class Fleet:
-        alive, delivered = False, True
+        daily, delivered = 0, True
 
         def look(self, now=NOON):
             p = fsr.Pass(src, reg, tmp_path, tmp_path / "state" / "state.json", now)
@@ -62,7 +62,7 @@ def fleet(tmp_path):
                     return self.answers[name]
                 commit(tmp_path / name, "newer")
                 return "ok"
-            p.update, p.daily_alive = update, lambda: self.alive
+            p.update, p.daily_seconds = update, lambda: self.daily
             p.unblock = self.cleared.append
             p.hand_over = lambda name, why: self.handed.append((name, why)) or self.delivered
             p.reset_streak = lambda: self.resets.append(1)
@@ -176,13 +176,27 @@ def test_another_updater_is_waited_for_and_not_counted(fleet):
 
 
 def test_it_stays_out_of_the_daily_runs_way(fleet):
-    fleet.alive = True
-    assert fleet.look().startswith("waiting")
-    fleet.alive = False
+    fleet.daily = 60
+    assert fleet.look().startswith("waiting") and fleet.handed == []
+    fleet.daily = 0
     assert fleet.look(NOON.replace(hour=7, minute=40)).startswith("waiting")
     assert fleet.calls == []
     fleet.look(NOON.replace(hour=8, minute=30))
     assert fleet.calls == ["alpha", "beta"], "a daily run that never started is made up for"
+
+
+def test_a_daily_run_that_hangs_is_handed_over_once_and_never_run_beside(fleet):
+    fleet.daily = fsr.DAILY_HUNG_S
+    for _ in range(2):
+        assert fleet.look().startswith("waiting")
+    assert fleet.calls == [] and [n for n, _ in fleet.handed] == [fsr.DAILY_JOB]
+
+
+@pytest.mark.parametrize("etime,want", [("04:05", 245), ("05:00:00", 18000), ("1-00:00:01", 86401), ("00:00", 1), ("", 0)])
+def test_the_daily_runs_age_is_read_from_ps(monkeypatch, etime, want):
+    monkeypatch.setattr(fsr.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(
+        cmd, 0, stdout='{\n\t"PID" = 42;\n}' if cmd[0] == "launchctl" else etime + "\n"))
+    assert fsr.daily_job_seconds() == want
 
 
 def test_a_source_or_registry_it_cannot_read_is_an_error(fleet):
