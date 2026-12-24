@@ -1152,6 +1152,10 @@ def in_this_repo(i):
     # Unset project is NOT this repo. "Target unknown" and "target is here" are
     # different claims, and treating the first as the second is how 18 foreign
     # issues got into this queue in the first place.
+    # An open PR is repaired where its branch lives, whatever project its ticket is on
+    # (ASK-7974): rework_hold names the ticket here for the length of its one question.
+    if i["identifier"] in globals().get("_PR_LIVES_HERE", ()):
+        return True
     return route_of(i) == repo_project
 
 # A STARTED TICKET NOBODY IS WORKING IS WORK AGAIN (ASK-3825, RULE-2026-11-06-B).
@@ -1777,7 +1781,23 @@ def refusal(i):
     return hold("ticket-state", name)
 
 
+_PR_LIVES_HERE = set()
+
+
 def rework_hold(ident, url):
+    # THE PR IS IN THIS REPO, SO ITS REPAIR IS TOO (ASK-7974). Lesson tickets sit on
+    # the kipi-system project and are built in the repo they are about. Read by
+    # project, such a PR was offered in neither repo: two sat 72 h red on 2026-12-24
+    # while pr-owner.py asked for a rework no worker could take. Fresh picks still
+    # go by project: only this question lifts it.
+    _PR_LIVES_HERE.add(ident)
+    try:
+        return rework_hold_here(ident, url)
+    finally:
+        _PR_LIVES_HERE.discard(ident)
+
+
+def rework_hold_here(ident, url):
     # "" when the worker may rework this PR for its ticket, else why not.
     # ONE ELIGIBILITY RULE, NOT TWO: the ticket must pass ready(), the same
     # predicate that picks fresh work, with the ASK-3825 started rule inside
