@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- com.kipi.run-limits: ends a scheduled run that never ends (ASK-6847).
+<!-- com.kipi.run-limits: finds a scheduled run that never ends (ASK-6847).
 
      launchd starts no new run while the last one is alive, so a hung run is silent. This job
-     compares every running job of ours with its own history and ends one that is past its
-     limit and sitting. The check is launchd-health-check.py in its run-limits mode; that
-     job's own twice-daily run makes the same pass, so a hung run of THIS job is ended too.
+     compares every running job of ours with its own history and logs one that is past its
+     limit and sitting. It ends one only when ~/.config/kipi/run-limits-end.txt names it.
+     The check is launchd-health-check.py in its run-limits mode; that job's own twice-daily
+     run makes the same pass, so a hung run of THIS job is seen too.
 
      EVERY 5 MINUTES because launchd's log, the only record of how long a run took, keeps
      about two hours, and because ten minutes of sitting has to be seen by two checks.
@@ -23,6 +24,7 @@
   <key>ProcessType</key><string>Interactive</string>
   <key>EnvironmentVariables</key>
   <dict>
+    <key>KIPI_FLEET_API_KEYS</key><string>0</string>
     <key>HOME</key><string>__HOME__</string>
     <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
