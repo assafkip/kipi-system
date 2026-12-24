@@ -1,0 +1,25 @@
+name: Token rights (ASK-7719, temporary)
+on:
+  push:
+    branches: [sana/ask-7719-token]
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd plugins/kipi-dsse/scripts
+          python3 - <<'PY'
+          import ticket_passes as tp
+          repo = "assafkip/kipi-system"
+          branch = tp.default_branch(repo)
+          print("branch", branch)
+          got = tp.runs_of(repo, "")
+          print("runs", len(got))
+          for r in got:
+              f = tp.read_run(repo, r["id"], branch)
+              print(r["id"], r["status"], r["conclusion"], "judge_ok", f["judge_ok"], "jobs", len(f["jobs"]))
+          print("red", tp.red_run(repo, got) or "none")
+          PY
