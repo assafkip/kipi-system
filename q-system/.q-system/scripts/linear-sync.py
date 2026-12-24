@@ -1173,7 +1173,8 @@ LESSON_ENDINGS = (
     "test, and the PR body shows a one-line break of the behaviour that makes the test fail, with "
     "the failing output; (3) refused: it must not be built, so the lesson file gains "
     "prose_accepted: <date> <reason naming the ruling it conflicts with, or why no check can hold it>. "
-    "The lesson file is in q-system/lessons/ of this ticket's repo, titled with the ticket's first line"
+    "The lesson file is in q-system/lessons/ of kipi-system, or docs/lessons/ of any other repo, titled with "
+    "the ticket's first line"
 )
 
 

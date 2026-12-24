@@ -1,4 +1,0 @@
-{
-  "_why": "The two env-halt suites start fixture workers. The disk floor of the machine they run on must not decide whether those start (ASK-3817). 0 is the explicit off.",
-  "refuse_worktree_below_gb": 0
-}
