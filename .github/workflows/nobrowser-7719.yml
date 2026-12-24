@@ -1,0 +1,35 @@
+name: Which tests need a browser (ASK-7719, branch only, never merged)
+on:
+  push:
+    branches: [ask-7719-measure]
+    paths: [".measure/nobrowser.py"]
+permissions:
+  contents: read
+jobs:
+  nobrowser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: tool
+      - uses: actions/checkout@v6
+        with:
+          ref: ask-7719-covers
+          path: repo
+          fetch-depth: 0
+      - run: git config --global user.name kipi-ci && git config --global user.email ci@kipi.invalid
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install pytest git-filter-repo lefthook==2.1.6
+      - run: python3 -u tool/.measure/nobrowser.py repo "$RUNNER_TEMP/without.json"
+        env:
+          CI: true
+          DC_REQUIRE_REAL_PRODUCERS: "1"
+      - run: pip install playwright pillow && python -m playwright install --with-deps chromium
+      - run: git -C repo status --short | head -20
+      - run: python3 -u tool/.measure/nobrowser.py repo "$RUNNER_TEMP/with.json" "$RUNNER_TEMP/without.json"
+        env:
+          CI: true
+          DC_REQUIRE_REAL_PRODUCERS: "1"
