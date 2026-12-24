@@ -3482,16 +3482,23 @@ def _outside_state_trees() -> list:
 
 
 def outside_state_findings(trees, timeout: int = 600) -> list:
-    """Run every test marked `outside_state`, one finding per tree with a red one (ASK-7814).
+    """Run every test no gate of its repo runs in full, one finding per tree with a red one (ASK-7814).
 
     These tests grade something no commit in their repo can change (another repo's checkout,
     a file in another project). At the commit door one red test refused every finished build
     that selected it, so verify.sh skips the marker there. This is where they still run: once
-    a day, one issue, instead of a refusal per commit. A run that cannot finish raises, so
+    a day, one issue, instead of a refusal per commit. So do the tests GitHub cannot run, whose
+    mark the tree's .tests-on-github names: a commit runs only the ones it selects (ASK-7719).
+    A run that cannot finish raises, so
     the detector reads UNKNOWN and never clean."""
     findings = []
     for name, tree in trees:
-        got = subprocess.run(["git", "-C", str(tree), "grep", "-l", "-E", r"^ *@pytest\.mark\.outside_state",
+        rows = tree / ".tests-on-github"
+        marks = {f[2] for f in (l.split("#", 1)[0].split() for l in rows.read_text(encoding="utf-8").splitlines())
+                 if len(f) == 3} if rows.is_file() else set()
+        got = subprocess.run(["git", "-C", str(tree), "grep", "-l", "-E",
+                              "|".join([r"^ *@pytest\.mark\.outside_state"]
+                                       + [r"^[^\"'#]*pytest\.mark\." + m for m in sorted(marks)]),
                               "--", "*.py"], capture_output=True, text=True, timeout=60)
         if got.returncode > 1:
             raise RuntimeError(f"{name}: git grep failed: {got.stderr.strip()[-200:]}")
@@ -3503,7 +3510,7 @@ def outside_state_findings(trees, timeout: int = 600) -> list:
             # The deepest suite holding it: pytest runs FROM there, as verify.sh does.
             suite = max((s for s in suites if rel.startswith(s.rstrip("/") + "/")), key=len, default=".")
             r = subprocess.run([_pytest_python(), "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider",
-                                "-m", "outside_state", str(tree / rel)],
+                                "-m", " or ".join(["outside_state", *sorted(marks)]), str(tree / rel)],
                                cwd=tree / suite, capture_output=True, text=True, timeout=timeout)
             failed = [l[len("FAILED "):].split(" - ")[0] for l in r.stdout.splitlines() if l.startswith("FAILED ")]
             if r.returncode == 1 and failed:
@@ -3514,11 +3521,11 @@ def outside_state_findings(trees, timeout: int = 600) -> list:
             findings.append({
                 "subject": f"outside-state-{slug(name)}",
                 "title": f"{name}: a daily check on state outside the repo is red",
-                "body": (f"These tests in {name} are marked `outside_state`: they grade something no "
-                         "commit there can change, so they run here once a day and not at the commit.\n\n"
+                "body": (f"These tests in {name} are marked `outside_state` (no commit there can change what "
+                         "they grade) or as tests GitHub cannot run, so they all run here once a day.\n\n"
                          + "\n".join(f"- `{t}`" for t in sorted(red))
-                         + "\n\n## Action\nRun `python3 -m pytest -m outside_state <file>` from the suite "
-                         "directory; its failure message names what drifted. Fix that thing, not the test."),
+                         + "\n\n## Action\nRun `python3 -m pytest <file>` from the suite directory; its "
+                         "failure message names what drifted. Fix that thing, not the test."),
             })
     return findings
 
@@ -3532,7 +3539,7 @@ def detect_outside_state(_ctx) -> list:
 DETECTORS = [
     {
         "id": "outside-state",
-        "description": "a test that grades state outside its repo is red (kept out of the commit door)",
+        "description": "a test that grades state outside its repo, or that GitHub cannot run, is red",
         "detect": detect_outside_state,
         "action": "file_issue",
         "lesson": "check-blocking-preconditions-before-spending-a-run-and-give-",
