@@ -41,6 +41,8 @@ ONE ORDER PER PR (ASK-4947). ASK-7444 had four open PRs on one order file. Once 
 it, the next took main in, touched no order, and merged under a scope that was never its own; #1513
 and #1558 did that. So a PR of a Linear ticket brings its own order: the ticket's file, reopened on
 the branch, or a second file such as ASK-7444-janitor.md, which leaves the first PR's file alone.
+Asked with --own-order only, and merge-bypass-gate.py is who asks: a session can bring an order. An
+unattended build writes none, so the worker and pr-owner.py would hold its PR with nobody to act.
 """
 from __future__ import annotations
 
@@ -115,9 +117,10 @@ def names(text: str, spec_id: str) -> bool:
 
 
 def verdict(pr: dict, files: list[tuple[str, str]], spec_ids: set[str], read_status,
-            run_unsaid=lambda sid: False) -> str:
+            run_unsaid=lambda sid: False, own_order: bool = False) -> str:
     """"" when the PR may merge, else the refusal line. Pure: read_status(id) -> status str.
     run_unsaid(id) -> True when this PR closes a spec with a run step and no receipt names the run.
+    own_order: refuse a PR of a ticket whose order another PR closed (see ONE ORDER PER PR).
 
     pr: {"number", "head", "branch", "title", "body"}. files: (status, path) from the
     PR's file list, status as GitHub names it (added, modified, removed, renamed).
@@ -143,7 +146,7 @@ def verdict(pr: dict, files: list[tuple[str, str]], spec_ids: set[str], read_sta
             if sid in in_diff and run_unsaid(sid):
                 bad.append(f"{SPEC_DIR}{sid}.md reads closed, but it has a run_step and no close receipt "
                            "in this PR says `ran` or `after_the_merge: pending`")
-            elif sid in named and sid not in in_diff and ticket_of(sid) and not prd_only:
+            elif own_order and sid in named and sid not in in_diff and ticket_of(sid) and not prd_only:
                 bad.append(f"{SPEC_DIR}{sid}.md reads closed, but another PR closed it, so nothing checked "
                            f"this PR's scope. Reopen it here (issue_runner.py reopen {sid} --reason ...), or "
                            f"give this PR its own order, {SPEC_DIR}{sid}-<word>.md")
@@ -180,7 +183,7 @@ def gh(args: list[str], cwd: str) -> str:
     return p.stdout
 
 
-def check(n: str, cwd: str) -> tuple[int, str]:
+def check(n: str, cwd: str, own_order: bool = False) -> tuple[int, str]:
     # A REPO WITH NO SPEC DIR HAS NO SPEC TO HOLD. Asked of the checkout, with no
     # gh call: most fleet repos and every fake-gh test repo have no .prd-os/issues,
     # and a gh round trip there could only fail closed on a question with no
@@ -253,7 +256,7 @@ def check(n: str, cwd: str) -> tuple[int, str]:
 
         pr = {"number": n, "head": head, "branch": view.get("headRefName") or "",
               "title": view.get("title") or "", "body": view.get("body") or ""}
-        why = verdict(pr, files, spec_ids, read_status, run_unsaid)
+        why = verdict(pr, files, spec_ids, read_status, run_unsaid, own_order)
     except (CannotTell, FileNotFoundError, ValueError) as exc:
         return 3, f"spec-merge-gate: COULD NOT TELL for PR #{n}, so no merge: {exc}"
     finally:
@@ -284,6 +287,8 @@ def main(argv=None) -> int:
     ap.add_argument("--dir", default=".")
     ap.add_argument("--ci-armed", choices=("true", "false"),
                     help="in the verify job: is auto-merge on for this PR, as the event says")
+    ap.add_argument("--own-order", action="store_true",
+                    help="a session asks: an order that another PR closed does not count")
     a = ap.parse_args(argv)
     # lessons-daily.sh holds the PR as the URL gh pr create printed.
     m = re.fullmatch(r"https://github\.com/[^/]+/[^/]+/pull/(\d+)/?", a.pr)
@@ -292,7 +297,7 @@ def main(argv=None) -> int:
     if not a.pr.isdigit():
         print(f"spec-merge-gate: '{a.pr}' is not a PR number, so no merge")
         return 3
-    rc, line = check(a.pr, a.dir)
+    rc, line = check(a.pr, a.dir, a.own_order)
     if a.ci_armed:
         rc, line = in_ci(a.pr, rc, line, a.ci_armed == "true")
     if line:

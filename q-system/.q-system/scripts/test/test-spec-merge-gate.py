@@ -10,6 +10,7 @@ The scar: chief PR #395 merged with .prd-os/issues/gs-runtime-checkout.md in-pro
 """
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import os
@@ -69,25 +70,28 @@ print("-- verdict(), several PRs on one ticket (ASK-4947)")
 tick, two = pr("sana/ask-7444-janitor", "A janitor rule (ASK-7444)"), ("added", ".prd-os/issues/ASK-7444-janitor.md")
 ids = {"ASK-7444", "ASK-7444-janitor"}
 shut = {"ASK-7444": "closed"}
-said = g.verdict(tick, CODE, ids, reader(shut))
+asked = functools.partial(g.verdict, own_order=True)
+said = asked(tick, CODE, ids, reader(shut))
 check("an order that another PR closed does not cover this one", "another PR closed it" in said, True)
 check("... and the line names both ways out", ("reopen ASK-7444 " in said, "ASK-7444-<word>.md" in said), (True, True))
+check("... and an unattended road, which can bring no order, is not held for it",
+      g.verdict(tick, CODE, {"ASK-7444"}, reader(shut)), "")
 check("the ticket's order closed in this PR merges",
-      g.verdict(tick, CODE + [("modified", ".prd-os/issues/ASK-7444.md")], ids, reader(shut)), "")
+      asked(tick, CODE + [("modified", ".prd-os/issues/ASK-7444.md")], ids, reader(shut)), "")
 check("a PR of notes only needs no order of its own",
-      g.verdict(tick, [("added", ".prd-os/reviews/ASK-7444/n.json")], {"ASK-7444"}, reader(shut)), "")
+      asked(tick, [("added", ".prd-os/reviews/ASK-7444/n.json")], {"ASK-7444"}, reader(shut)), "")
 check("a second order, closed here, merges while the first PR's order is still open",
-      g.verdict(tick, CODE + [two], ids, reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})), "")
+      asked(tick, CODE + [two], ids, reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})), "")
 check("... also when the body refers to the ticket, as PR #1644 does",
-      g.verdict({**tick, "body": "Refs ASK-7444"}, CODE + [two], ids,
+      asked({**tick, "body": "Refs ASK-7444"}, CODE + [two], ids,
                 reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})), "")
 for state in ("open", "in-progress"):
     check(f"a second order that reads {state} is refused",
           f"ASK-7444-janitor.md reads status: {state}" in
-          g.verdict(tick, CODE + [two], ids, reader({**shut, "ASK-7444-janitor": state})), True)
+          asked(tick, CODE + [two], ids, reader({**shut, "ASK-7444-janitor": state})), True)
 check("another ticket's order does not stand in for this one",
       "ASK-7444.md reads status: in-progress" in
-      g.verdict(tick, CODE + [("added", ".prd-os/issues/ASK-74.md")], ids | {"ASK-74"},
+      asked(tick, CODE + [("added", ".prd-os/issues/ASK-74.md")], ids | {"ASK-74"},
                 reader({"ASK-7444": "in-progress", "ASK-74": "closed"})), True)
 
 print("-- verdict(), the edges")

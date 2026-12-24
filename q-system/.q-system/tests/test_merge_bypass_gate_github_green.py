@@ -279,6 +279,15 @@ def test_a_closed_work_order_is_allowed(tmp_path):
     assert any("ASK-9.md" in c for c in calls), calls
 
 
+def test_an_order_that_another_pr_closed_does_not_cover_this_one(tmp_path):
+    """PRs 1513 and 1558 merged like this. Only a session is asked, so the hook has to say it is one."""
+    s = _order(tmp_path, "closed")
+    s["pr view 701 --json"].update(title="Something else (ASK-9)")
+    s["api --paginate repos/{owner}/{repo}/pulls/701/files"] = "modified\tq-system/x.py"
+    decision, out, _ = _run(tmp_path, s, ARM)
+    assert decision == "deny" and "another PR closed it" in out, out
+
+
 def test_an_order_gate_that_cannot_tell_does_not_block_a_merge(tmp_path):
     s = _order(tmp_path, "in-progress")
     s["pr view 701 --json"] = {"__fail__": "HTTP 502"}

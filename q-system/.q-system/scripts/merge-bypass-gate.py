@@ -559,8 +559,8 @@ def _open_order(rest: list[str], cwd: str) -> str | None:
             return None  # another repo's PR: this checkout holds no order for it
     gate = Path(__file__).resolve().parent / "spec-merge-gate.py"
     try:
-        p = subprocess.run([sys.executable, str(gate), ref, "--dir", _repo_root(cwd)], cwd=cwd, text=True,
-                           stdin=subprocess.DEVNULL, capture_output=True, timeout=_gh_timeout(_GH_BUDGET_S))
+        p = subprocess.run([sys.executable, str(gate), ref, "--dir", _repo_root(cwd), "--own-order"], cwd=cwd,
+                           text=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=_gh_timeout(_GH_BUDGET_S))
         said = p.stdout.strip()
         if p.returncode == 0:
             return None
