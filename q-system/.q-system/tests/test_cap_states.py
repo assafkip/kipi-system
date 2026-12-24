@@ -1706,7 +1706,8 @@ def rr_append_case_and_run(source_name, marker, case, tmp_path):
     text = src.read_text()
     assert marker in text
     text = text.replace(marker, case + "\n" + marker, 1)
-    tmp = RR_TEST_DIR / (".tmp-" + source_name)
+    # The process number, so two runs side by side do not remove each other's file.
+    tmp = RR_TEST_DIR / f".tmp-{os.getpid()}-{source_name}"
     tmp.write_text(text)
     try:
         return rr_run(["bash", str(tmp)], env=dict(os.environ, HOME=str(tmp_path)))
@@ -1740,21 +1741,50 @@ ok "KIPI_REVIEW_SEAT=claude with --engine codex calls Claude, names it, and neve
 '''
 
 
-def test_rereview_agent_route_seat_claude_uses_claude_arm(tmp_path):
+RR_REVIEW_LEAK_CASE = r'''
+# The second seat's start names its head. The reviewer reads that; what it starts must not
+# have it, or a test the reader runs takes itself for a second read (PR #1508, 2026-12-24).
+unset KIPI_ROUTE_SEAT KIPI_REVIEW_SEAT
+for s in codex claude; do
+  { head -1 "$STUB/$s"; echo "echo \"$s \${KIPI_RISK_SEAT_SHA-unset}\" >> '$WORK/leak'"; tail -n +2 "$STUB/$s"; } > "$STUB/$s.new"
+  mv "$STUB/$s.new" "$STUB/$s"; chmod +x "$STUB/$s"
+done
+export KIPI_RISK_SEAT_SHA=1111111111111111111111111111111111111111
+CASE_ENGINE=codex run_case ok ok fail
+unset KIPI_RISK_SEAT_SHA
+[ -s "$WORK/leak" ] || fail "control: no reader ran: $(tail -5 "$WORK/out.$n")"
+grep -q ' unset$' "$WORK/leak" && ! grep -q ' 1111' "$WORK/leak" || fail "the reader got the second seat's variable: $(cat "$WORK/leak")"
+'''
+
+
+def rr_chain_case(case, tmp_path):
     # The harness setup only, through run_case(), so this case cannot inherit a
     # record or a background seat from an earlier scenario.
     # Cut at the first scenario, never at a line number: PR 1568 made the setup longer and
     # "the first 133 lines" then ended inside run_case().
     setup, first, _ = (RR_TEST_DIR / "test-review-chain.sh").read_text().partition("\nrun_case ")
     assert first
-    text = setup + "\n" + RR_REVIEW_CHAIN_CASE + '\necho "PASS: route seat"\n'
-    tmp = RR_TEST_DIR / ".tmp-review-chain-route.sh"
+    text = setup + "\n" + case + '\necho "PASS: chain case"\n'
+    tmp = RR_TEST_DIR / f".tmp-{os.getpid()}-{len(case)}-review-chain.sh"
     tmp.write_text(text)
     try:
         p = rr_run(["bash", str(tmp)], env=dict(os.environ, HOME=str(tmp_path)))
     finally:
         tmp.unlink()
     assert p.returncode == 0, (p.stdout[-4000:], p.stderr[-4000:])
+
+
+def test_rereview_agent_route_seat_claude_uses_claude_arm(tmp_path):
+    rr_chain_case(RR_REVIEW_CHAIN_CASE, tmp_path)
+
+
+def test_a_reader_is_not_handed_the_second_seats_variable(tmp_path):
+    rr_chain_case(RR_REVIEW_LEAK_CASE, tmp_path)
+
+
+def test_a_test_does_not_see_who_is_reading():
+    # conftest.py drops them: a second seat that runs this file has all three set.
+    assert not [n for n in ("KIPI_RISK_SEAT_SHA", "KIPI_REVIEW_SEAT", "KIPI_ROUTE_SEAT") if n in os.environ]
 
 
 RR_WORKER_CAP_CASE = r'''
@@ -1829,3 +1859,19 @@ def test_a_reviewer_started_with_only_the_pr_number_is_live(monkeypatch, row, se
     monkeypatch.setattr(lad, "own_chain", lambda: set())
     assert lad.live("ASK-3829", {"number": 1508}) is seen
     assert lad.live("ASK-3829", None) is False
+
+
+@pytest.mark.parametrize("row,seen", [
+    # Real rows of `ps -Ao pid=,args=` on the fleet's Mac, 2026-12-24: the program is "Python".
+    ("/opt/homebrew/Cellar/python@3.14/3.14.0/Frameworks/Python.framework/Versions/3.14/Resources/"
+     "Python.app/Contents/MacOS/Python /r/q-system/.q-system/scripts/cap-ladder.py --issue ASK-3829 --apply", True),
+    ("python3.14 -u /r/q-system/.q-system/scripts/cap-ladder.py --issue ASK-3829", True),
+    ("bash /r/q-system/.q-system/scripts/linear-worker.sh --issue ASK-3829 --note it's open", True),
+    ("python3 /r/q-system/.q-system/scripts/ticket_step0.py --issue ASK-3829", False),
+    ("/bin/zsh -c python3 cap-ladder.py --issue ASK-3829", False),
+])
+def test_a_writer_is_live_however_ps_prints_it(monkeypatch, row, seen):
+    lad = _load("cap_ladder_for_live", LADDER)
+    monkeypatch.setattr(lad, "run", lambda *a, **k: (0, f"4242 {row}\n"))
+    monkeypatch.setattr(lad, "own_chain", lambda: set())
+    assert lad.live("ASK-3829", None) is seen

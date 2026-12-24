@@ -679,17 +679,25 @@ RCA_PACKET_CHAR_CAP = 40000  # a cap packet is a diff, not a chat tail
 RCA_COLLECT_TIMEOUT = 25
 
 
-def _run_capture(argv, timeout=RCA_COLLECT_TIMEOUT, cwd=None):
-    """(text, note). Never raises. `note` names the failure, or is None."""
+def _run_capture(argv, timeout=RCA_COLLECT_TIMEOUT, cwd=None,
+                 exit_status_lines=None):
+    """(text, note). Never raises. `note` names the failure, or is None.
+
+    `exit_status_lines` names expected nonzero exits whose stdout is evidence;
+    its label is prepended to that output. Empty output remains unreadable.
+    """
     try:
         proc = subprocess.run(argv, capture_output=True, text=True,
                               timeout=timeout, cwd=cwd, stdin=subprocess.DEVNULL)
     except (subprocess.SubprocessError, OSError) as exc:
         return "", "%s failed: %s" % (argv[0], exc)
+    text = (proc.stdout or "").strip()
     if proc.returncode != 0:
+        status_line = (exit_status_lines or {}).get(proc.returncode)
+        if status_line and text:
+            return "%s\n%s" % (status_line, text), None
         return "", "%s exit %s: %s" % (argv[0], proc.returncode,
                                        (proc.stderr or "").strip()[:160])
-    text = (proc.stdout or "").strip()
     return text, None if text else "%s produced nothing" % argv[0]
 
 
@@ -722,7 +730,12 @@ def collect_rca_sources(issue, pr, branch, repo_args=""):
             ["gh", "pr", "view", str(pr)] + gh_args
             + ["--json", "reviews,comments,title,mergeStateStatus"])
         add("REVIEW THREADS ON PR #%s" % pr, text, note)
-        text, note = _run_capture(["gh", "pr", "checks", str(pr)] + gh_args)
+        text, note = _run_capture(
+            ["gh", "pr", "checks", str(pr)] + gh_args,
+            exit_status_lines={
+                1: "CI STATUS: a check failed (gh pr checks exit 1)",
+                8: "CI STATUS: checks pending (gh pr checks exit 8)",
+            })
         add("CI CHECKS ON PR #%s" % pr, text, note)
     else:
         add("REVIEW THREADS", "", "no PR supplied, so no review thread was read")

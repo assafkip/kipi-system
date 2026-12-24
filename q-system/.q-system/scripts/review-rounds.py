@@ -14,11 +14,10 @@ WHAT THIS DOES.
           PR, review file). pr-review-agent.sh is the writer, after its record is written.
   count   usable rounds already spent on this WORK: rows whose issue id OR head branch match.
           A successor PR for the same issue or branch inherits the count; renaming a marker
-          changes nothing here, because no marker is read. A row counts only when its seat
-          could do the job: tools true, or tools false on a text-only job (needs_tools false).
-          An old row has no tools key, so the seat decides: bedrock:* has no tools, any other
-          named seat does. With no seat, the failed-seat files beside the review decide. A
-          seat nobody can name counts, so a lost record cannot give endless rounds.
+          changes nothing here, because no marker is read. WHO read it is not asked: code
+          goes only to a reader with tools (PR #1568), so a round with none is a text
+          change, and it counts. This file once worked that out from names and from
+          failed-login files, and dropped real rounds (PR #1508, 2026-12-24).
   strike  appends a STRUCK ROW: one blocker or major claim in a review is false. review_dispute.py
           is the writer. When every blocker and major in that review is struck, the round is
           given back. count skips struck rows, and a strike never counts as a round.
@@ -37,7 +36,6 @@ with a raw shell outside the hook is outside what a file can stop.
 from __future__ import annotations
 
 import argparse
-import glob
 import hashlib
 import json
 import os
@@ -76,56 +74,6 @@ def _rows(d: str) -> list:
 
 def _review_basename(review) -> str:
     return os.path.basename(str(review or ""))
-
-
-def _flag(value):
-    """True/False for a JSON bool or the CLI's "true"/"false"; None when not given."""
-    if value is True or (isinstance(value, str) and value.lower() == "true"):
-        return True
-    if value is False or (isinstance(value, str) and value.lower() == "false"):
-        return False
-    return None
-
-
-def _seat_tools(d: str, review: str, row: dict) -> bool:
-    """Could the seat that wrote this round use tools?
-
-    A row that records tools answers directly. Old rows have no tools key: a
-    bedrock: seat could not, any other named seat could. With no seat, the
-    failed-seat files beside the review are the evidence. No evidence at all is
-    an unnamed seat, and that counts: a lost record must not give endless rounds.
-    """
-    if "tools" in row:
-        tools = _flag(row.get("tools"))
-        if tools is True:
-            return True
-        if tools is False:
-            return _flag(row.get("needs_tools")) is False
-    seat = str(row.get("seat") or "")
-    if seat.startswith("bedrock:"):
-        return False
-    if seat:
-        return True
-    base = _review_basename(review)
-    dirs = []
-    review_dir = os.path.dirname(str(review or ""))
-    if review_dir:
-        dirs.append(review_dir)
-    if d not in dirs:
-        dirs.append(d)
-    pattern = glob.escape(base) + ".bedrock-*-failed"
-    bedrock = False
-    both_codex = False
-    for directory in dirs:
-        bedrock = bedrock or bool(glob.glob(os.path.join(directory, pattern)))
-        both_codex = both_codex or (
-            os.path.exists(os.path.join(directory, base + ".codex-primary-failed"))
-            and os.path.exists(os.path.join(directory, base + ".codex-secondary-failed")))
-    if bedrock:
-        return True
-    if both_codex:
-        return False
-    return True
 
 
 def _review_text(d: str, review: str) -> str:
@@ -178,23 +126,12 @@ def open_blocking(d: str, slug: str, review: str) -> list:
     return [line for line in _blocking_lines(d, review) if finding_key(line) not in struck]
 
 
-def round_counts(d: str, slug: str, review: str, row: dict = None) -> bool:
+def round_counts(d: str, slug: str, review: str) -> bool:
     """Does this review's round spend one of the cap's rounds?
 
-    row is the ledger row for this review. With none given, the newest row for
-    the slug and review basename is used, and no row means an empty one.
-    A round whose blockers and majors are all struck is given back.
+    Every usable round does, but one: a round whose blockers and majors are all
+    struck is given back.
     """
-    base = _review_basename(review)
-    if row is None:
-        row = {}
-        for r in _rows(d):
-            if r.get("slug") != slug or "struck" in r:
-                continue
-            if _review_basename(r.get("review")) == base:
-                row = r
-    if not _seat_tools(d, review, row):
-        return False
     blocking = _blocking_lines(d, review)
     if blocking and not open_blocking(d, slug, review):
         return False
@@ -281,6 +218,45 @@ def _ancestor(repo: str, old: str, new: str, base: str = "", pr: str = "") -> bo
         return True
 
 
+def _squash_merged(repo: str, base: str, pr: str) -> bool:
+    """True when `pr` was squash-merged into `base` and that merge still stands.
+
+    A squash leaves none of the PR's commits on the base branch, so _ancestor() can not see it.
+    PR #1590 was built on #1568. After #1568 was merged, its 3 rounds counted as #1590's, which
+    nobody had read: refused at the cap, split into 4 tickets and closed (2026-12-23).
+    GitHub ends the squash subject in "(#<pr>)". The newest commit that lands, reverts or
+    reapplies the PR decides: a reverted PR is open work again and its rounds count again.
+    PR #889 has its own title and names the reverted PRs only in its body, so those body decision
+    lines must be read too.
+    """
+    if not (repo and base and pr):
+        return False
+    import subprocess
+
+    tag = f"(#{pr})"
+    try:
+        log = subprocess.run(
+            ["git", "-C", repo, "log", base, "--fixed-strings", f"--grep={tag}", "--format=%B%x00"],
+            capture_output=True, text=True)
+    except OSError:
+        return False
+    if log.returncode != 0:
+        return False
+    for message in log.stdout.split("\0"):
+        lines = message.strip("\n").splitlines()
+        decision = None
+        for n, raw in enumerate(lines):
+            line = raw[2:] if raw.startswith("* ") else raw
+            undo = re.match(r'((?:(?:Revert|Reapply) ")+).*' + re.escape(tag) + '"', line)
+            if undo:
+                decision = undo.group(1).count("Revert") % 2 == 0
+            elif n == 0 and line.endswith(tag):
+                decision = True
+        if decision is not None:
+            return decision
+    return False
+
+
 def count(d: str, slug: str, issue: str, branch: str, head: str = "", repo: str = "", base: str = "") -> int:
     """Usable rounds spent on this work.
 
@@ -289,8 +265,12 @@ def count(d: str, slug: str, issue: str, branch: str, head: str = "", repo: str 
     #1201 capped) is new work, while a successor that carries the capped commits is the same
     work. Limit: the same diff re-made as fresh commits on a new branch has no shared history
     and reads as new; the reviewer's own diff check is what sees that.
+
+    A MERGED PR's rounds count for no later PR, stacked on it or on its reused branch
+    (_squash_merged). That needs the base branch: without `base` every row counts as before.
     """
     seen = set()
+    merged = {}
     for r in _rows(d):
         if r.get("slug") != slug or "struck" in r:
             continue
@@ -301,25 +281,19 @@ def count(d: str, slug: str, issue: str, branch: str, head: str = "", repo: str 
             # The live ledger has hundreds of rows; round_counts reads the review
             # file and the ledger again, so only a row for this work may ask it.
             continue
-        if not round_counts(d, slug, r.get("review") or "", r):
+        n = str(r.get("pr") or "")
+        if n not in merged:
+            merged[n] = _squash_merged(repo, base, n)
+        if merged[n] or not round_counts(d, slug, r.get("review") or ""):
             continue
         # One row per review file: a replayed append is not a second round.
         seen.add(r.get("review") or json.dumps(r, sort_keys=True))
     return len(seen)
 
 
-def record(d: str, slug: str, pr: str, issue: str, branch: str, review: str, head: str = "",
-           seat: str = "", tools: str = "", needs_tools: str = "") -> None:
+def record(d: str, slug: str, pr: str, issue: str, branch: str, review: str, head: str = "") -> None:
     row = {"slug": slug, "pr": int(pr), "issue": issue, "branch": branch,
            "review": os.path.basename(review), "head": head}
-    if seat:
-        row["seat"] = seat
-    tools_value = _flag(tools)
-    needs_tools_value = _flag(needs_tools)
-    if tools_value is not None:
-        row["tools"] = tools_value
-    if needs_tools_value is not None:
-        row["needs_tools"] = needs_tools_value
     _append_row(d, row)
 
 
@@ -557,10 +531,6 @@ def main(argv: list) -> int:
             p.add_argument("--base", default="")
         if name in ("record", "counts"):
             p.add_argument("--review", required=True)
-        if name == "record":
-            p.add_argument("--seat", default="")
-            p.add_argument("--tools", choices=("", "true", "false"), default="")
-            p.add_argument("--needs-tools", choices=("", "true", "false"), default="")
         if name == "allow":
             p.add_argument("--prior", type=int, required=True)
             p.add_argument("--ladder-log", required=True)
@@ -582,8 +552,7 @@ def main(argv: list) -> int:
     elif a.cmd == "counts":
         print(1 if round_counts(a.dir, a.slug, a.review) else 0)
     elif a.cmd == "record":
-        record(a.dir, a.slug, a.pr, a.issue, a.branch, a.review, a.head,
-               a.seat, a.tools, a.needs_tools)
+        record(a.dir, a.slug, a.pr, a.issue, a.branch, a.review, a.head)
     elif a.cmd == "consume":
         consume(a.dir, a.slug, a.pr)
     elif a.cmd == "allow":

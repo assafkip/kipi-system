@@ -629,6 +629,10 @@ def counted_rounds(slug: str, pr_number, reviews: Path, branch: str = "", issue:
     round in each folder has one round, not two (finding-11). No review file
     and no ledger row for this work means None: a lost record must not take the
     cap away.
+
+    An upper bound: with no head and no base branch it also counts a merged PR's rounds,
+    which the reviewer leaves out (#1607). It is asked only when the reviewer itself left a
+    cap marker or a last round, so the surplus can keep that cap and never make one.
     """
     reviews = Path(reviews)
     try:
@@ -653,13 +657,6 @@ def counted_rounds(slug: str, pr_number, reviews: Path, branch: str = "", issue:
         return max(counts) if counts else None
     except Exception:
         return None
-
-
-def _round_counts(slug: str, rec: dict) -> bool:
-    """Does this verdict record's review count, by the review-rounds rule?"""
-    review = str(rec.get("review") or "")
-    d = REVIEWS / "codex" if Path(review).parent.name == "codex" else REVIEWS
-    return bool(_rounds_mod().round_counts(str(d), slug, review))
 
 
 def _disproved(slug: str, rec: dict) -> bool:
@@ -740,8 +737,8 @@ def review_sigs(slug: str, pr_number, reviews: Path, head: str | None,
     # that PR still reaches the ladder through the refusal marker and its kick
     # (round 2, minor 3: falling back to `round` would bring finding 1 back).
     last_round = isinstance(rec.get("usable_round"), int) and rec["usable_round"] >= review_cap_rounds()
-    # COUNTED ROUNDS ONLY: a marker or a usable_round left by rounds whose seat
-    # had no tools is not a cap (Kimi rounds on 2026-12-22 read nothing).
+    # COUNTED ROUNDS ONLY: a marker or a usable_round left by a round that a dispute
+    # gave back is not a cap.
     if marked or last_round:
         counted = counted_rounds(slug, pr_number, reviews, branch, issue)
         if counted is not None and counted < review_cap_rounds():
@@ -1277,7 +1274,9 @@ def _not_mine(row: str, chain: set) -> bool:
 
 
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
-PYTHONS = {"python", "python2", "python3", "pypy", "pypy3"}
+# ps on this Mac shows a running Python as ".../Python.app/Contents/MacOS/Python", 69 of 74
+# rows on 2026-12-24. A list of lower-case names called every one of them "not a run".
+PYTHONS = re.compile(r"(python|pypy)[0-9.]*", re.I)
 WRITER_SCRIPTS = {"cap-ladder.py", "linear-worker.sh", "converge.sh", "pr-review-agent.sh"}
 
 
@@ -1305,7 +1304,7 @@ def _program_argv(argv: list) -> int | None:
         while j < len(argv) and argv[j].startswith("-"):
             j += 1
         return j if j < len(argv) else None
-    if base in PYTHONS:
+    if PYTHONS.fullmatch(base):
         j = i + 1
         while j < len(argv):
             if argv[j] == "-m":
@@ -1342,7 +1341,7 @@ def live(issue: str, pr: dict | None) -> bool:
         try:
             argv = shlex.split(row)
         except ValueError:
-            continue
+            argv = row.split()   # ps prints no quotes: one apostrophe must not hide a writer
         if argv and argv[0].isdigit():
             argv = argv[1:]
         at = _program_argv(argv)
@@ -3145,11 +3144,6 @@ def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: 
     got = review_record(REVIEWS, slug, pr["number"])
     verdict = got.get("verdict") if got.get("head_sha") == head else ""
     recorded = verdict in APPROVES or verdict in REFUSAL_VERDICTS
-    # A seat with no tools could not read the PR, so it neither arms nor spends the one
-    # shot: on 2026-12-23 both Codex logins were out of credit, and a no-tools seat
-    # refused PR #1508 on a cut-off diff.
-    no_tools = recorded and not _round_counts(slug, got)
-    recorded = recorded and not no_tools
     rec = {"head": head, "at": now().isoformat(), "rc": rc}
     if recorded:
         rec["verdict"] = verdict
@@ -3176,8 +3170,7 @@ def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: 
         row.setdefault("delta_failed", {})[key] = fails
         state[issue] = row
         write_state(state)
-        what = "does not count (its seat had no tools)" if no_tools else "left no verdict record"
-        note = (f"delta review {what} at {head[:10]} (rc {rc}); "
+        note = (f"delta review left no verdict record at {head[:10]} (rc {rc}); "
                 "it is neither an approval nor a refusal")
         report.append({"issue": issue, "rung": row.get("rung", 0), "decision": "DELTA",
                        "red": True, "note": note})
@@ -3776,11 +3769,10 @@ def _review_file_for_row(reviews: Path, row: dict):
 
 def _judge_landed(slug: str, pr_number, head: str, started, reviews: Path = REVIEWS,
                   epoch=None) -> bool:
-    """True when a counted tools-seat round for this PR and head is new enough.
+    """True when a counted round for this PR and head is new enough.
 
-    The round is read through review-rounds.py, so a seat with no tools never
-    lands. Its time is the row's own `at` when it has one, else the review file's
-    mtime against the judge start. The epoch is the real clock, because the
+    The round is read through review-rounds.py. Its time is the row's own
+    `at` when it has one, else the review file's mtime against the judge start. The epoch is the real clock, because the
     ladder's CAP_LADDER_NOW is a test clock and file mtimes are not.
     """
     start = _at_time(started)
@@ -3826,7 +3818,7 @@ def _judge_landed(slug: str, pr_number, head: str, started, reviews: Path = REVI
                 continue
         review = str(path) if path is not None else str(row.get("review") or "")
         try:
-            if rr.round_counts(str(reviews), slug, review, row):
+            if rr.round_counts(str(reviews), slug, review):
                 return True
         except Exception:
             continue

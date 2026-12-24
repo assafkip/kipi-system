@@ -205,7 +205,8 @@ NOTIFY="${KIPI_NOTIFY:-$SCRIPT_DIR/slack-notify.sh}"
 CLAUDE_MODEL="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude 2>/dev/null)"
 CLAUDE_MODEL="${CLAUDE_MODEL:-opus}"
 # THE REVIEW CHAIN (RULE-2026-12-19-ROUTE, ASK-7393; the fork is ASK-7844). A change with
-# any code: Codex on the primary login, Codex on the second login, then the Claude seat above.
+# any code: Codex on the primary login, Codex on the second login, Kimi with a shell while its
+# test receipt passes the bar, then the Claude seat above.
 # A text-only change: the seat with no tools, then the Claude seat, stamped DEGRADED. Read
 # from the routing table, one link per line, once pr.files is known; a call with no files
 # gets the code chain. A reply with no `provider:` link (KIPI_ROUTE_SEAT=claude, or a table
@@ -826,8 +827,8 @@ for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
   [ -f "$_f" ] || continue
   review_is_usable "$_f" || continue
   # Both this per-PR count and review-rounds.py count ask round_counts, and the
-  # larger wins. Fixing only one count leaves the other one capping no-tools
-  # rounds, so both call the same verb. A failed python read prints no 0, so
+  # larger wins. Fixing only one count leaves the other one capping a round that a
+  # dispute gave back, so both call the same verb. A failed python read prints no 0, so
   # the round counts: unknown is not a free round.
   _counts="$(python3 "$SCRIPT_DIR/review-rounds.py" counts --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --review "$_f" 2>/dev/null)"
   [ "$_counts" = "0" ] || PRIOR_ROUNDS=$((PRIOR_ROUNDS + 1))
@@ -2097,6 +2098,9 @@ _ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude 
 [ -n "$_ROUTED" ] && CLAUDE_MODEL="$_ROUTED"
 # Read once and dropped, so a ladder or seat this run starts does not inherit it.
 REVIEW_SEAT="${KIPI_REVIEW_SEAT:-}"; unset KIPI_REVIEW_SEAT
+# This script still reads it below; a program the reader starts must not. A test run by the
+# second seat took itself for a second read and blocked PR #1508 on a red GitHub never had.
+export -n KIPI_RISK_SEAT_SHA 2>/dev/null || true
 cp "$PR_CONTEXT_DIR/pr.files" "$PR_CONTEXT_DIR/pr.fork"
 REVIEW_CHAIN="$(review_chain --files-from "$PR_CONTEXT_DIR/pr.fork" --diff-from "$PR_CONTEXT_DIR/pr.diff")"
 # --name-only prints the new name of a rename only, and a delta round's pr.diff holds just the
@@ -2228,15 +2232,35 @@ light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it 
   [ "$rt" = "ok" ] || { echo "review-tier.py: ${rt#x }"; return; }
   local rest="${sz#S }"; echo "LIGHT:size S (${rest%% *} app lines), no explicit review-tier trigger"
 }
-# light_ci_state -> pass | pending | fail:<names>. The reviewer's own contexts are left out:
+# no_ci_here -> 0 when neither the base branch nor this head has a workflow file. Any git or gh
+# failure is "not known", so the lane keeps waiting. Real scar (ASK-7945): a sync carry in an
+# instance with no workflows waited 30 minutes for a check that could never come, ended exit 9,
+# and com.kipi.pr-owner did that again every hour and exited 2 each time.
+no_ci_here() {
+  local bn ref out
+  bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null)" && [ -n "$bn" ] || return 1
+  for ref in "refs/remotes/origin/$bn" "$HEAD_SHA"; do
+    out="$(git -C "$REVIEW_ROOT" ls-tree --name-only "$ref" .github/workflows/ 2>/dev/null)" || return 1
+    [ -z "$out" ] || return 1
+  done
+}
+# light_ci_state -> pass | pending | none | fail:<names>. "none" = GitHub answered that no check
+# is reported AND no_ci_here; a gh that failed is "pending". The reviewer's own contexts are left out:
 # the hosted reviewer runs THIS script inside CI, and waiting on itself would never end.
 # gh pr checks EXITS NON-ZERO while a check is pending (8) or failing (1), so its output is
 # taken first and its code ignored: under pipefail a `| python3 ... || echo pending` added a
 # second line and the lane never saw "pass" (PR #1175 round 1, major 1).
 light_ci_state() {
-  local rows
+  local rows state
   rows="$(gh pr checks "$PR" $KIPI_GH_REPO_ARGS --json name,bucket 2>/dev/null || true)"
-  printf '%s' "$rows" | python3 -c '
+  # For a head with no check gh prints a sentence on stderr and no list, as it does for an
+  # error, so the sentence is read to tell the two apart.
+  if [ -z "$rows" ]; then
+    case "$(gh pr checks "$PR" $KIPI_GH_REPO_ARGS --json name,bucket 2>&1 >/dev/null || true)" in
+      *"no checks reported on the "*) rows="[]" ;;
+    esac
+  fi
+  state="$(printf '%s' "$rows" | python3 -c '
 import json, sys
 own = {"kipi/reviewer-approved", "kipi/codex-approved", "reviewer-floor", "reviewer-hosted"}
 try:
@@ -2246,10 +2270,14 @@ except Exception:
 bad = sorted({r["name"] for r in rows if r.get("bucket") in ("fail", "cancel")})
 if bad:
     print("fail:" + ",".join(bad))
-elif not rows or any(r.get("bucket") == "pending" for r in rows):
+elif not rows:
+    print("empty")
+elif any(r.get("bucket") == "pending" for r in rows):
     print("pending")
 else:
-    print("pass")' 2>/dev/null || echo pending
+    print("pass")' 2>/dev/null || echo pending)"
+  if [ "$state" = "empty" ]; then no_ci_here && state="none" || state="pending"; fi
+  echo "$state"
 }
 _light_why="$(light_lane_why)"
 case "$_light_why" in LIGHT:*) LIGHT_NOTE="${_light_why#LIGHT:}"; _light_why="" ;; esac
@@ -2261,10 +2289,21 @@ if [ -z "$_light_why" ] && [ -n "$LIGHT_NOTE" ]; then
     [ "$_ci" = "pending" ] && [ "$SECONDS" -lt "$_ci_end" ] || break
     sleep "${KIPI_REVIEW_LIGHT_POLL:-30}"
   done
+  # A repo with no checks: a carry's bytes already passed kipi-system's own checks on main, so
+  # it is approved and the status says so. Any other small change gets the model's read, because
+  # that read is the only check the repo has.
+  if [ "$_ci" = "none" ]; then
+    case "$LIGHT_NOTE" in
+      "sync carry, "*) LIGHT_NOTE="$LIGHT_NOTE, no checks in this repo"; _ci="carry-no-ci" ;;
+      *) _light_why="this repo has no checks, so the review is its only one"; LIGHT_NOTE="" ;;
+    esac
+  fi
+fi
+if [ -z "$_light_why" ] && [ -n "$LIGHT_NOTE" ]; then
   command rm -rf -- "$PR_CONTEXT_DIR"
   case "$_ci" in
-    pass)
-      LIGHT_NOTE="$LIGHT_NOTE, CI green"
+    pass|carry-no-ci)
+      [ "$_ci" = "carry-no-ci" ] || LIGHT_NOTE="$LIGHT_NOTE, CI green"
       VERDICT="APPROVE"; DEGRADED=0; REVIEW_BASE=""
       # The same record shape every reader already takes, marked light, written by the one
       # path builder. No review .md, so no round is spent.
@@ -2892,12 +2931,12 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
               "bash '$SCRIPT_DIR/fleet-run.sh' codex-exec -- --ignore-user-config --skip-git-repo-check $CODEX_SANDBOX --model '$CODEX_MODEL' -C '$REVIEW_ROOT' \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT" ;;
     # One chain link through fleet-run.sh (ASK-7393). The door picks the Codex login
     # by CODEX_HOME or runs Kimi through Bedrock Converse; this script never names a
-    # profile, region or login dir. Kimi has no file tools, so the door inlines the
-    # PR context this script fetched into PR_CONTEXT_DIR.
+    # profile, region or login dir. The door gives Kimi a closed shell in REVIEW_ROOT
+    # once its test receipt passes the bar (ASK-7844), else the inlined PR context.
     link)   if [ "${3%%:*}" = "bedrock" ]; then
               printf '%s' "$PROMPT" > "$REVIEW_SCRATCH/chain-prompt.txt"
               run_bounded "$TIMEOUT_SECONDS" bash -c \
-                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --prompt-file '$REVIEW_SCRATCH/chain-prompt.txt' --context-dir '$PR_CONTEXT_DIR' --files-from '$PR_CONTEXT_DIR/pr.fork' </dev/null > '$2' 2>&1"
+                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --prompt-file '$REVIEW_SCRATCH/chain-prompt.txt' --context-dir '$PR_CONTEXT_DIR' --files-from '$PR_CONTEXT_DIR/pr.fork' --root '$REVIEW_ROOT' </dev/null > '$2' 2>&1"
             else
               run_bounded "$TIMEOUT_SECONDS" bash -c \
                 "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --root '$REVIEW_ROOT' --codex-model '$CODEX_MODEL' --sandbox '$CODEX_SANDBOX' -- \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT"
@@ -3015,6 +3054,8 @@ if [ "$ENGINE" = "codex" ] && [ -n "${HEAD_SHA:-}" ]; then
     _other="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude --not-model "$_first_by" --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --tree "$REVIEW_REPO" 2>/dev/null)"
     [ -n "$_other" ] && CLAUDE_MODEL="$_other"
   fi
+  # Kimi gave the first read: it is not asked for the second one.
+  case "$_first_by" in bedrock:*) REVIEW_CHAIN="${REVIEW_CHAIN//$_first_by /}"; REVIEW_CHAIN="${REVIEW_CHAIN:-claude:seat}" ;; esac
 fi
 echo "$(TS) running the $ENGINE reviewer (bounded at ${TIMEOUT_SECONDS}s)..."
 # WALK THE CHAIN BEFORE THE CLAUDE SEAT (RULE-2026-12-19-ROUTE, ASK-7393). Founder,
@@ -3027,6 +3068,22 @@ echo "$(TS) running the $ENGINE reviewer (bounded at ${TIMEOUT_SECONDS}s)..."
 # so it never makes the Claude seat degraded. When the chain itself names claude:seat (any
 # change with code), Opus there is the ruled seat with tools and is not DEGRADED. It is
 # DEGRADED only as the stand-in behind a chain that ends without it, once a link was tried.
+# A SEAT THAT FAILS IS NAMED WITH ITS ERROR (ASK-7844, RULE-2026-11-06-C "never fails
+# silently"): in this review's record (seats_failed) and once a day for each seat in
+# review-seats-health.log. A line in a run's own log was all there was.
+export KIPI_SEATS_FAILED=""   # set here, so a seat this run starts begins with none
+seat_failed() {  # seat_failed <link> <rc> <its output>
+  local why log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/review-seats-health.log" day
+  # The LAST such line: Codex prints a failed Canva login first and its own cause at the end.
+  why="$(grep -aiE 'error|limit|credit|did not answer|refused|denied' "$3" 2>/dev/null | tail -1)"
+  [ -n "$why" ] || why="$(grep -av '^[[:space:]]*$' "$3" 2>/dev/null | tail -1)"
+  why="$(printf '%s' "${why:-no output}" | tr -d '\000-\037' | cut -c1-240)"
+  KIPI_SEATS_FAILED="$KIPI_SEATS_FAILED$1 rc=$2: $why
+"
+  day="$(date +%F)"; mkdir -p "${log%/*}" 2>/dev/null
+  grep -qF "$day $1 " "$log" 2>/dev/null || printf '%s %s rc=%s PR %s: %s\n' "$day" "$1" "$2" "$PR" "$why" >> "$log" \
+    || echo "$(TS) WARN: no health line for $1 in $log" >&2
+}
 CHAIN_TRIED=0
 CLAUDE_LINK=0   # 1 when claude:seat takes the review as a seat of its own, not as a stand-in
 # EVERY ENGINE WALKS IT, `--engine codex` included (PR #1278 round 1, major): that
@@ -3045,6 +3102,7 @@ for _link in $REVIEW_CHAIN; do
       CHAIN_BY="$_link"; [ "${_link%%:*}" = "codex" ] && CHAIN_BY="$_link/$CODEX_MODEL"
       break
     fi
+    seat_failed "$_link" "$_lrc" "$REVIEW"
     mv -f "$REVIEW" "$REVIEW.${_link//[:\/]/-}-failed" 2>/dev/null || true
     echo "$(TS) review chain: $_link gave no usable review (rc=$_lrc); next link. Output: $REVIEW.${_link//[:\/]/-}-failed" >&2
 done
@@ -3377,6 +3435,8 @@ if review_base:
 # make a first real review "round 3".
 if usable == "1" and os.environ.get("KIPI_USABLE_ROUND", "").isdigit():
     record["usable_round"] = int(os.environ["KIPI_USABLE_ROUND"])
+if os.environ.get("KIPI_SEATS_FAILED", "").strip():
+    record["seats_failed"] = os.environ["KIPI_SEATS_FAILED"].strip().splitlines()
 json.dump(record, open(out, "w"), indent=2)
 PY
 
@@ -3392,7 +3452,6 @@ PY
 if [ "$REVIEW_USABLE" = 1 ] && [ -n "$WORK_BRANCH$WORK_ISSUE" ]; then
   python3 "$SCRIPT_DIR/review-rounds.py" record --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" \
     --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --review "$REVIEW" \
-    --seat "$REVIEWED_BY" \
     || echo "  WARN: could not record this round against its work (issue $WORK_ISSUE, branch $WORK_BRANCH)" >&2
 fi
 
