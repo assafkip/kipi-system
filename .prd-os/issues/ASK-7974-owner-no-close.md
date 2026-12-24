@@ -15,7 +15,7 @@ required_checks:
 required_reviews: []
 work_order: stated
 new_files: []
-run_step: "after the merge, the next hourly run logs no close of a PR with an open ticket; the three red lesson PRs due 2026-12-26 are still open after that time"
+run_step: "python3 q-system/.q-system/scripts/pr-owner.py"
 ---
 <!-- generated-by: prd_split.py prd=linear:ASK-7974 finding=linear-dor at=2026-12-24T23:15:54Z -->
 
