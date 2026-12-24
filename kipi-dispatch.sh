@@ -2090,7 +2090,11 @@ if [ -z "$REDRIVE_NEXT" ] && [ -f "$REVIEW_REDRIVE" ]; then
 fi
 
 if [ -z "$NEXT" ]; then
-  say "nothing ready ($(printf '%s' "$WORK_OUT" | grep -oE '[0-9]+ ready issue' | head -1))"
+  # "nothing ready (90 ready issue)" on 2026-12-23: the worker had said GitHub did not answer.
+  case "$WORK_OUT" in
+    *"GitHub does not answer"*) say "could not read GitHub, so nothing started here ($(printf '%s' "$WORK_OUT" | grep -oE '[0-9]+ ready issue' | head -1)); the next pass asks again" ;;
+    *) say "nothing ready ($(printf '%s' "$WORK_OUT" | grep -oE '[0-9]+ ready issue' | head -1))" ;;
+  esac
   # Only when the worker answered (rc 0) and printed a count: an infra failure or a
   # changed line is no evidence the repo is empty, so it is asked again next pass.
   READY_N="$(printf '%s' "$WORK_OUT" | grep -oE 'worker: [0-9]+ ready issue' | head -1 | grep -oE '[0-9]+')"
