@@ -199,6 +199,8 @@ def case_release(c, script: Path) -> list:
 
 def case_unchanged_head(c, script: Path) -> list:
     """Rung 1 keeps PR #10. The cap it answered waits; a new cap at that head takes rung 2."""
+    if script != c.LADDER:
+        c.write_ladder_copy(script, script.read_text(), full=True)
     bad = []
     for new_cap in (False, True):
         with tempfile.TemporaryDirectory() as td:
@@ -283,6 +285,12 @@ def main() -> int:
             c.write_ladder_copy(mut, src.replace(old, new, 1), full=name.startswith("mutant 9:"))
             c.check(f"{name}: the copy really differs", mut.read_text() != src)
             c.check(f"{name}: turns its case red", bool(fn(c, mut)))
+    with tempfile.TemporaryDirectory() as td:
+        control = Path(td) / "cap-ladder.py"
+        src = c.LADDER.read_text()
+        c.write_ladder_copy(control, src)
+        c.check("mutant 4 control: the unmutated fast copy passes the unchanged-head case",
+                not case_unchanged_head(c, control))
     with tempfile.TemporaryDirectory() as td:
         control = Path(td) / "cap-ladder.py"
         src = c.LADDER.read_text()
