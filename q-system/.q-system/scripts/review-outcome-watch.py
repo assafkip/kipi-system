@@ -118,7 +118,7 @@ def state_dir() -> Path:
 # ---- the readers (ASK-7844) ------------------------------------------------
 
 REVIEW_AT_RE = re.compile(r"-(\d{8}-\d{6})\.md$")
-FINDINGS_RE = re.compile(r"^FINDINGS:\n(.*?)^END FINDINGS", re.S | re.M)
+SEVERITY_RE = re.compile(r"(blocker|major|minor|nit)\|")
 
 
 def maker_of(text: str) -> str:
@@ -127,15 +127,23 @@ def maker_of(text: str) -> str:
 
 
 def read_review(path: Path) -> tuple[str, bool]:
-    """-> (who wrote this review, did it name a blocker or major). The last FINDINGS block is
-    the answer: Codex prints its prompt first, with an example block in it."""
+    """-> (who wrote this review, did it name a blocker or major). The answer is found the way
+    findings_block() in pr-verdict-lib.sh finds it: the last block, not one left open, not the
+    prompt's example, whose row has no real severity. Notes after it are the parser's own."""
     text = path.read_text(errors="replace")
-    maker = maker_of(text)
-    blocks = FINDINGS_RE.findall(text)
-    # Cut off, a Codex transcript still holds the example block. A whole one ends with its answer.
-    if not blocks or (maker == "codex" and not text.rstrip().endswith("END FINDINGS")):
+    answer = rows = None
+    for line in text.splitlines():
+        if line.startswith("FINDINGS:"):
+            rows = []
+        elif rows is not None and line.startswith("END FINDINGS"):
+            if not rows or any(SEVERITY_RE.match(r) for r in rows):
+                answer = rows
+            rows = None
+        elif rows is not None and line.strip():
+            rows.append(line)
+    if answer is None or rows is not None:
         raise ValueError(f"no FINDINGS block in {path.name}")
-    return maker, any(line.split("|")[0].strip().lower() in ("blocker", "major") for line in blocks[-1].splitlines())
+    return maker_of(text), any(r.startswith(("blocker|", "major|")) for r in answer)
 
 
 def readers(reviews: Path, start: datetime, end: datetime) -> dict:

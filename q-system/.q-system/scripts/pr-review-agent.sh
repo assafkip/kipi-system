@@ -3113,7 +3113,10 @@ seat_failed() {  # seat_failed <link> <rc> <its output>
   # At the start of a line: a seat that stops half way leaves the code it read, and "except
   # ReceiptError as exc:" was logged as the reason of PR 1154 (2026-12-24). rmcp is the Canva login.
   why="$(grep -aiE '^([0-9TZ:.-]+ )?error|^(bedrock_review|fleet-run): ' "$3" 2>/dev/null | grep -v rmcp | tail -1)"
-  [ -n "$why" ] || [ "$2" != 0 ] || why="it ended without a complete FINDINGS block"
+  if [ -z "$why" ] && [ "$2" = 0 ]; then
+    why="it ended without a complete FINDINGS block"
+    has_complete_findings_block "$3" && why="it answered, but with no review: no verdict, or it waited for an OK"
+  fi
   [ -n "$why" ] || why="$(grep -av '^[[:space:]]*$' "$3" 2>/dev/null | tail -1)"
   why="$(printf '%s' "${why:-no output}" | tr -d '\000-\037' | cut -c1-240)"
   KIPI_SEATS_FAILED="$KIPI_SEATS_FAILED$1 rc=$2: $why
