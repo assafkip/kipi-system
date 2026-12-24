@@ -255,5 +255,10 @@ def main():
     return 1 if fails else 0
 
 
+def test_every_case():
+    """The same cases under pytest: the check on GitHub reads only a pytest or unittest count."""
+    assert main() == 0
+
+
 if __name__ == "__main__":
     sys.exit(main())
