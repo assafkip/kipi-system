@@ -10,7 +10,9 @@ Its later <task-notification> says the job ended. Match the two by task id or
 tool-use-id. A transcript outlives the process that ran the job, so an unmatched
 id alone is not proof it is still running: a resumed or compacted session would
 block forever on a dead job. The job's output file must still be held open by a
-live process. This reads no model prose and runs no shell.
+live process. This reads no model prose and runs no shell. When lsof is
+silent, the harness's end mark on the output's last line is a second proof
+that the job finished.
 
 Exit 0 = end the turn. Exit 2 = keep the turn open; stderr is the reason the
 harness feeds back to the agent.
@@ -23,6 +25,7 @@ import subprocess
 import sys
 
 _NOTIFICATION_RE = re.compile(r"<task-notification\b[^>]*>(.*?)</task-notification>", re.I | re.S)
+_END_MARK_RE = re.compile(rb"\n\[(?:exited with code \d+|killed)\]\n\Z")
 _TERMINAL = {"completed", "failed", "killed", "stopped", "cancelled", "canceled",
              "timed_out", "timeout", "error", "success", "succeeded"}
 
@@ -144,6 +147,17 @@ def _norm(path):
         return os.path.abspath(path)
 
 
+def _has_end_mark(path):
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - 64), os.SEEK_SET)
+            return _END_MARK_RE.search(fh.read()) is not None
+    except OSError:
+        return False
+
+
 def _open_paths(paths):
     """Which of paths are held open by a live process, or None if unknowable."""
     targets = {_norm(p) for p in paths if p}
@@ -209,7 +223,16 @@ def running_tasks(transcript_path):
     running = []
     for task_id, task in pending.items():
         output_path = task["output_path"]
-        if not output_path or live is None or _norm(output_path) in live:
+        # 2026-12-23: an lsof timeout made 29 finished jobs look running and
+        # blocked turn end. While lsof is silent, the last-line end mark is
+        # only a second proof: a running job whose own last line so far is a
+        # copied mark is taken as finished. Any answer from lsof wins.
+        if not output_path:
+            running.append((task_id, task))
+        elif live is not None:
+            if _norm(output_path) in live:
+                running.append((task_id, task))
+        elif not _has_end_mark(output_path):
             running.append((task_id, task))
     return running
 

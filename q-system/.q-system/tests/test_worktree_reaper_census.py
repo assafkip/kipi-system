@@ -804,6 +804,7 @@ def _case_tree(env):
     return env.tmp / "Lanes" / "w"
 
 
+@pytest.mark.mac_only  # skips on a GitHub runner, so the commit runs it (ASK-7719)
 @pytest.mark.parametrize("by", ["process", "pattern", "plist"])
 def test_a_path_typed_in_another_letter_case_is_the_same_folder(env, by):
     true = _case_tree(env)
