@@ -97,6 +97,13 @@ exit 0
         self._executable("pagesink", '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$FAKE_PAGES"\n')
         self._executable("worker", """#!/usr/bin/env bash
 STATE_DIR="$KIPI_STATE_DIR"; ISSUE="$ISSUE_UNDER_TEST"
+# A later dispatch of a ticket step 0 holds: the worker skips before it edits,
+# bumps or writes this round's refusal (ASK-7908). The hold itself is asserted
+# through ticket_step0.py by the test.
+case "${BR_SKIP:-0}" in
+  1) exit 0 ;;
+  bump) python3 "$REAL_LEDGER" "$KIPI_STATE_DIR/linear-worker-attempts.json" bump-attempt "$ISSUE" "worker bumped despite hold"; exit 0 ;;
+esac
 . "$REAL_LIB"
 git -C "$BR_REPO" branch -f "sana/$(printf '%s' "$ISSUE" | tr 'A-Z' 'a-z')" main >/dev/null 2>&1
 case "${BR_EDIT:-other}" in
@@ -126,7 +133,7 @@ python3 "$REAL_LEDGER" "$KIPI_STATE_DIR/linear-worker-attempts.json" bump-attemp
 
     def run(self, issue: str, test: str = "test_red", edit: str = "other",
             extra_refusal: str = "", failed: list | None = None,
-            refusal_text: str | None = None) -> subprocess.CompletedProcess:
+            refusal_text: str | None = None, skip: bool | str = False) -> subprocess.CompletedProcess:
         if refusal_text is None:
             names = failed or [test]
             refusal = "\n".join(f"FAILED tests/{name}.py::{name}" for name in names)
@@ -151,6 +158,7 @@ python3 "$REAL_LEDGER" "$KIPI_STATE_DIR/linear-worker-attempts.json" bump-attemp
             "BR_TEST": test,
             "BR_EDIT": edit,
             "BR_REFUSAL_FILE": str(refusal_file),
+            "BR_SKIP": "1" if skip is True else (str(skip) if skip else "0"),
             "REAL_LIB": str(LIB),
             "REAL_LEDGER": str(LEDGER),
             "FAKE_PR_FILE": str(self.pr),
@@ -202,6 +210,38 @@ def test_red_on_clean_main_is_held_and_refunded(rig: Rig) -> None:
     assert json.loads(step.stdout)["decision"] == "hold"
 
 
+def test_a_later_dispatch_of_a_held_ticket_is_not_charged_or_paged(rig: Rig) -> None:
+    issue = "ASK-T8151"
+    first = rig.run(issue)
+    assert "Reason [base-red]" in first.stdout, first.stdout
+    assert count(rig.attempts, issue) == 0
+    assert len(rig.pages.read_text().splitlines()) == 1
+
+    # The next dispatch: step 0 skips the worker (no edit, bump or refusal file),
+    # so converge has to read the hold itself, not this round's refusal.
+    step = rig.step0(issue)
+    assert step.returncode == 4, step.stdout + step.stderr
+    for _ in range(3):
+        again = rig.run(issue, skip=True)
+        assert again.returncode == 7, again.stdout + again.stderr
+        assert "Reason [base-red]" in again.stdout, again.stdout
+        assert count(rig.attempts, issue) == 0
+        assert len(rig.pages.read_text().splitlines()) == 1
+
+
+def test_a_held_worker_that_still_bumped_is_refunded(rig: Rig) -> None:
+    issue = "ASK-T8153"
+    first = rig.run(issue)
+    assert "Reason [base-red]" in first.stdout, first.stdout
+    assert count(rig.attempts, issue) == 0
+    # A worker that bumped before the hold was visible still leaves no charge.
+    again = rig.run(issue, skip="bump")
+    assert again.returncode == 7, again.stdout + again.stderr
+    assert "Reason [base-red]" in again.stdout, again.stdout
+    assert count(rig.attempts, issue) == 0
+    assert len(rig.pages.read_text().splitlines()) == 1
+
+
 def test_refusal_message_names_the_full_refused_ref(rig: Rig) -> None:
     issue = "ASK-T8150"
     p = rig.run(issue)
@@ -234,6 +274,27 @@ def test_a_non_pytest_refusal_is_never_replayed(rig: Rig) -> None:
     assert p.returncode == 7, p.stdout + p.stderr
     assert "Reason [commit-refused]" in p.stdout, p.stdout
     assert count(rig.attempts, issue) == 1
+
+
+def test_a_colon_free_non_pytest_check_is_not_replayed(rig: Rig) -> None:
+    mod = base_red_module()
+    suite = ("  pytest:tests                 FAILED\n"
+             "      FAILED tests/test_red.py::test_red - assert False\n")
+    check = "  mcp-denylist-namespaces     FAILED\n"
+    # The failed check's own line is enough, even without a summary.
+    assert mod.parse_refusal(suite + check + "🥊 verify: refused (1.00 seconds)\n") is None
+    # So is the verify.sh summary when the check's own line is absent.
+    summary = ("🥊 verify: refused (1.00 seconds)\n"
+               "verify.sh FAILED (2/3): mcp-denylist-namespaces pytest:tests (1 selected)\n")
+    assert mod.parse_refusal(suite + summary) is None
+
+    issue = "ASK-T8152"
+    text = suite + check + summary
+    p = rig.run(issue, refusal_text=text)
+    assert p.returncode == 7, p.stdout + p.stderr
+    assert "Reason [commit-refused]" in p.stdout, p.stdout
+    assert count(rig.attempts, issue) == 1
+    assert not rig.held(issue)
 
 
 def test_padded_suite_labels_and_selected_counts_are_read() -> None:

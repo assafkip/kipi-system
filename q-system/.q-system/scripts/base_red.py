@@ -27,6 +27,8 @@ The one writer of ~/.config/kipi/base-red.json.
 CLI:  base_red.py refusal --issue ASK-n --repo CHECKOUT --refusal FILE
         exit 0 = base-red, already known; 10 = base-red, new (the caller alerts);
         exit 1 = not base-red or not readable. One line on stdout either way.
+      base_red.py held --issue ASK-n
+        exit 0 = this ticket is held, one line; exit 1 = not held. No test is run.
       base_red.py list
 """
 from __future__ import annotations
@@ -55,6 +57,14 @@ FAILED = re.compile(r"^\s*FAILED (\S+\.py)((?:::.*?)?)(?: - .*)?$")
 SUITE = re.compile(r"^  pytest:(\S+)(?: \([^)]*\))? +(ok|FAILED)\b")
 LISTED = re.compile(r"^ {8}(\S*test_\S+\.py|\S+_test\.py)$")
 CHECK = re.compile(r"^🥊 ([A-Za-z0-9_.-]{1,40})[: (]")
+# A verify.sh refusal lists every failed check after "verify.sh FAILED (n/m): ".
+# A pytest suite may be a directory or one file, with an optional parenthesized
+# note. Anything left after those names is a non-pytest check: not replayable.
+VERIFY_FAILED = re.compile(r"^verify\.sh FAILED \(\d+/\d+\): (.*?)(?:; then the clock ended the run)?$")
+PYTEST_SUITE_NAME = re.compile(r"pytest:\S+(?:\s+\([^)]*\))?")
+# run_check prints a failed non-pytest check as "  <name> ... FAILED"; a pytest
+# suite line is the SUITE shape above and is excluded here.
+FAILED_CHECK = re.compile(r"^  (?!pytest:).*?\S\s+FAILED\s*$")
 
 
 def ledger_path() -> Path:
@@ -105,13 +115,22 @@ def main_ref(repo) -> str:
 def parse_refusal(text: str) -> list | None:
     """[{suite, failed: [node ids], listed: [files]}], or None when a check other than
     pytest refused, or no failing test is named."""
-    checks = {m.group(1) for m in map(CHECK.match, text.splitlines()) if m}
+    lines = text.splitlines()
+    # A non-pytest check failed beside pytest (mcp-denylist-namespaces, python syntax,
+    # ...): the refusal is not replayable, even when its name has no colon for the
+    # summary scan below.
+    if any(FAILED_CHECK.match(line) for line in lines):
+        return None
+    checks = {m.group(1) for m in map(CHECK.match, lines) if m}
     if not checks or not checks <= {"pytest", "verify"}:
         return None
-    for line in text.splitlines():
+    for line in lines:
         if line.startswith("verify.sh FAILED"):
-            names = [w for w in line.split(": ", 1)[-1].split() if ":" in w]
-            if not names or not all(n.startswith("pytest:") for n in names):
+            m = VERIFY_FAILED.match(line)
+            if not m:
+                return None
+            rest = m.group(1)
+            if not PYTEST_SUITE_NAME.search(rest) or PYTEST_SUITE_NAME.sub("", rest).strip():
                 return None
     groups, listed, cur = {}, [], None
     for line in text.splitlines():
@@ -313,6 +332,28 @@ def held_line(issue: str, now: float | None = None) -> str:
     return ""
 
 
+def held_refusal(issue: str) -> str:
+    """Why converge must not charge this ticket this round, or "" when it is not held.
+
+    Read-only: no test runs. The hold was made from two red runs on clean main, and
+    ticket_step0.py is what skips the worker on a later dispatch, so converge reads
+    the same ledger rather than this round's refusal file (which a step-0 skip never
+    writes).
+    """
+    row = read()["held"].get(issue)
+    if not row or not row.get("tests"):
+        return ""
+    first = str(row["tests"][0]).split("|")
+    repo = first[0] if first else "?"
+    suite = first[1] if len(first) > 1 else "."
+    node = first[2] if len(first) > 2 else ""
+    where = os.path.normpath(os.path.join(suite, node)) if node else suite
+    kept = str(row.get("kept") or "")
+    kept_at = kept if kept.startswith("refs/") else kept[:12]
+    return (f"base-red: {repo} {where} is red on clean main, twice; {issue} is held with no attempt charged until it is green; "
+            f"its build is kept at {kept_at or 'none'}")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="is a refused commit red on clean main too")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -320,11 +361,19 @@ def main(argv=None) -> int:
     r.add_argument("--issue", required=True)
     r.add_argument("--repo", required=True)
     r.add_argument("--refusal", required=True)
+    h = sub.add_parser("held")
+    h.add_argument("--issue", required=True)
     sub.add_parser("list")
     a = ap.parse_args(argv)
     if a.cmd == "list":
         print(json.dumps(read(), indent=1, sort_keys=True))
         return 0
+    if a.cmd == "held":
+        line = held_refusal(a.issue)
+        if line:
+            print(line)
+            return 0
+        return 1
     try:
         text = Path(a.refusal).read_text(encoding="utf-8", errors="replace")
     except OSError as exc:

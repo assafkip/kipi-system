@@ -1285,6 +1285,15 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
       say "DONE exit-0: $ISSUE verified already done by the worker (no diff, no PR); it moved the issue to Done with the evidence. No attempt charged and no page."
       exit 0
     fi
+    # A BASE-RED HOLD IS NOT A FAILED ATTEMPT, EVEN ON A LATER DISPATCH (ASK-7908).
+    # Step 0 skips a held ticket before the worker can write this round's refusal file,
+    # so the no-PR branch below would see no reason and charge the hold as a worker
+    # defect. base_red.py's ledger is the one place that still names the hold. Read it
+    # only when this round left no refusal: a fresh refusal is judged by base_red_check.
+    HELD_MARK=""
+    if [ ! -s "$STATE_DIR/refusals/$ISSUE.out" ]; then
+      HELD_MARK="$(python3 "$SCRIPT_DIR/base_red.py" held --issue "$ISSUE" 2>>"$LOG")" || HELD_MARK=""
+    fi
     # A REFUSAL IS A CORRECT TERMINAL OUTCOME, NOT A FAILED ATTEMPT (PR #192
     # review round 2, major). An unchanged counter cannot on its own tell "the
     # worker refused this spec" from "the worker was interrupted": both leave no
@@ -1293,7 +1302,9 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # routing ASK-275 removed, re-entering from the driver instead of the worker.
     # The worker now records the refusal in the shared ledger; this reads it.
     REFUSED_MARK="$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" refused_no_pr "" 2>/dev/null || echo "")"
-    if [ -n "$REFUSED_MARK" ] && [ "$REFUSED_MARK" != "None" ]; then
+    if [ -n "$HELD_MARK" ]; then
+      say "$ISSUE is HELD by base_red.py from an earlier refusal, so step 0 skipped the worker this round: no attempt is charged and nobody is paged. The ticket stays held until its red test is green."
+    elif [ -n "$REFUSED_MARK" ] && [ "$REFUSED_MARK" != "None" ]; then
       say "$ISSUE was REFUSED by the worker and left no PR. A refusal is a correct terminal outcome, so it costs no attempt; the issue is held at its refusal label, not marked stuck."
     elif [ "$ATT_AFTER" = "$ATT_BEFORE" ]; then
       # A FAILED BUMP IS NOT A DETAIL TO SWALLOW (PR #192 review, major).
@@ -1326,7 +1337,9 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # when the counter moved, otherwise converge's own bump above wrote it.
     NO_PR_WHY="$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" why "" 2>/dev/null || echo "")"
     [ "$NO_PR_WHY" = "None" ] && NO_PR_WHY=""
-    if [ -n "$REFUSED_MARK" ] && [ "$REFUSED_MARK" != "None" ]; then
+    if [ -n "$HELD_MARK" ]; then
+      NO_PR_WHY="$HELD_MARK"
+    elif [ -n "$REFUSED_MARK" ] && [ "$REFUSED_MARK" != "None" ]; then
       # A refusal charges nothing, so the ledger why is an older round's.
       NO_PR_WHY="refused by the worker: the spec is not executable as written"
     else
@@ -1334,8 +1347,8 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
       case "$NO_PR_WHY" in *"recorded nothing itself"*) NO_PR_WHY="" ;; esac
     fi
     base_red_check
-    if [ -n "$BASE_RED" ]; then
-      NO_PR_WHY="$BASE_RED"
+    if [ -n "$BASE_RED" ] || [ -n "$HELD_MARK" ]; then
+      NO_PR_WHY="${BASE_RED:-$HELD_MARK}"
       python3 "$LEDGER" "$ATTEMPTS" refund-attempt "$ISSUE" "$ATT_BEFORE" >>"$LOG" 2>&1 \
         || say "WARN: $ISSUE: could not give the attempt back; see $LOG"
     fi
