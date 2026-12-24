@@ -515,7 +515,7 @@ run_check() {
     _sum="$(grep -E '^(FAILED|ERROR) ' /tmp/verify-$$-out || true)"
     if [ -n "$_sum" ]; then
       _n=$(printf '%s\n' "$_sum" | wc -l | tr -d ' ')
-      printf '%s\n' "$_sum" | head -200 | sed 's/^/      /'
+      head -200 <<<"$_sum" | sed 's/^/      /'
       # `if`, NOT `[ ... ] && echo`. Under `set -e` a bare test that evaluates
       # FALSE returns 1 and kills the script mid-check -- which is exactly what
       # the first version of this block did, silently, before `say` could even
