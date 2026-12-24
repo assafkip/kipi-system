@@ -31,7 +31,9 @@ SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts
 
 
 def git(*a, cwd=None):
-    return subprocess.run(["git"] + list(a), cwd=cwd, check=True, capture_output=True, text=True,
+    # A commit starts git's own upkeep in the background, which writes into .git after age() made the
+    # folder old: "skip-young" on a slow machine, PR 1728's first run (ASK-7562).
+    return subprocess.run(["git", "-c", "maintenance.auto=false"] + list(a), cwd=cwd, check=True, capture_output=True, text=True,
                           env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
                                    GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")).stdout.strip()
 
