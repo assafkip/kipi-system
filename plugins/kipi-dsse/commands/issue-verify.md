@@ -57,7 +57,7 @@ Verify the active DSSE issue. Execute in order:
      recorded run shows a test failing on broken code, `none: ...` when the change
      holds no code, else verify refuses. `issue_runner.py mutant without-the-change
      --revert-change` makes one with no typing: it takes the committed change
-     away, runs the checks and puts it back.
+     away in a copy of the tree and runs the checks there.
    - `mutants` (ASK-2768): each mutant run recorded for this issue, judged
      against verify's own clean run. `caught` names the tests that failed only
      under the mutant; a test failing in both runs is not counted. A `silent`
@@ -66,10 +66,10 @@ Verify the active DSSE issue. Execute in order:
      read: verify reads only `<state_dir>/mutants/<issue_id>/*.json`, and only
      the `mutant` verb writes there.
 
-   To record a mutant (founder budget: one per new decision point): apply a
-   one-line break to the tracked file, run
-   `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/issue_runner.py" mutant <name>`
-   (lowercase letters, digits, dashes), put the code back, then run `verify`.
+   To record a mutant (founder budget: one per new decision point), name the one
+   text to break; the runner breaks it in a copy of the tree, never type it in:
+   `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/issue_runner.py" mutant <name>
+   --file F --anchor TEXT --replacement TEXT` (name: lowercase letters, digits, dashes).
    The `mutant` verb runs the snapshot's checks and stores their raw output;
    it never judges. Only `verify` turns that output into a count.
 

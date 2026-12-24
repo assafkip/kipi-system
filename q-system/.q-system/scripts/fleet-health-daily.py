@@ -2169,47 +2169,80 @@ def plist_drift_findings(template_dir=None, launch_agents=None, render=None) -> 
     return out
 
 
-# Jobs this machine's fleet owns whose plist has no template here. Client families are
-# private names and com.chief.* sets the key in its own templates on purpose, per job.
-_CLAMP_PREFIXES = ("com.kipi.", "io.askconsulting.")
+# Loaded jobs that keep the type they have, by label prefix, each with its reason. A job of
+# ours belongs here only when nothing waits for it. Everything else is reported by name.
+KEEPS_ITS_TYPE = {
+    "com.google.": "Google's updater, not ours",
+    "homebrew.mxcl.": "a Homebrew service, not ours",
+}
 
 
-def clamped_job_findings(launch_agents=None, templates=None) -> list:
-    """ONE finding naming every installed job with no ProcessType and no template (ASK-7444).
-
-    launchd throttles a job with no ProcessType: 0.056 of a core against 0.929 with
-    Interactive, measured 2026-12-23. install-plist.sh writes the key into every render,
-    so a TEMPLATED job without it is ordinary drift and heals. A job with no template is
-    invisible to that compare, which is how both disk-janitor jobs ran throttled while
-    this check read clean. A job that names ANY type made a choice and is not reported.
-    """
-    agents = Path(launch_agents) if launch_agents else LAUNCH_AGENTS
-    known = {Path(t).stem for t in (committed_plist_templates() if templates is None else templates)}
-    if not known:  # an empty list would make every job read as having no template
-        return [{"subject": "jobs-without-process-type",
-                 "title": "UNKNOWN: installed jobs not checked for ProcessType, no committed template was found",
-                 "body": f"No `com.kipi.*.plist` template under `{STATE_ROOT}`, so nothing was compared. "
-                         "That is UNKNOWN, not clean."}]
-    clamped = []
-    for path in sorted(agents.glob("*.plist")):
-        if not path.stem.startswith(_CLAMP_PREFIXES) or path.stem in known:
-            continue
+def _live_job_types():
+    """{label: spawn type, or None when launchd gave none} for each loaded job whose plist is in
+    the home folder, whatever repo installed it. Empty when launchd could not be asked."""
+    def ask(*args):
         try:
-            if "ProcessType" not in plist_pairs(path.read_bytes()):
-                clamped.append(path.stem)
-        except (OSError, ValueError):
-            clamped.append(f"{path.stem} (plist unreadable, so not checked)")
+            return subprocess.run(["launchctl", *args], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return None
+    def loaded():
+        listed = ask("list")
+        if listed is None or listed.returncode != 0:
+            return []
+        names = [line.split("\t")[-1].strip() for line in listed.stdout.splitlines()[1:]]
+        return [n for n in names if n and not n.startswith(("com.apple.", "application."))]
+    out, unanswered = {}, []
+    for label in loaded():
+        shown = ask("print", f"gui/{os.getuid()}/{label}")
+        if shown is None or shown.returncode != 0:
+            unanswered.append(label)
+            continue
+        text = shown.stdout
+        path = re.search(r"^\s*path = (.+)$", text, re.M)
+        if path and not path.group(1).startswith(str(Path.home()) + "/"):
+            continue  # a vendor job under /Library, not his
+        kind = re.search(r"^\s*spawn type = (.+)$", text, re.M)
+        out[label] = kind.group(1).strip() if kind else None
+    # Unloaded since the list is no finding. Still loaded and no answer is NOT CHECKED, by name:
+    # left out, one good job would have made the whole check read clean (PR #1580 round 2).
+    if out and unanswered:
+        still = set(loaded()) or set(unanswered)  # a second list that fails clears nobody
+        out.update(dict.fromkeys(set(unanswered) & still, "not checked, launchd gave no answer"))
+    return out
+
+
+def clamped_job_findings(live=None) -> list:
+    """ONE finding naming every loaded job of ours that launchd does not run as Interactive (ASK-7444).
+
+    launchd throttles every other type: 0.056 of a core against 0.929, measured 2026-12-23.
+    THE LIVE TYPE, NOT THE FILE. This read the file, for two label families, and only for a
+    missing key. That evening 31 of our loaded jobs still ran throttled and it could name 2: a
+    key in a file does nothing until the job is loaded again, a job that says Background is
+    throttled too, and Chief's and the client repos' jobs were never looked at.
+    Client labels reach Linear here as they do from the detectors that use job_prefixes():
+    Linear is private. This file is public, so no client prefix is written in it.
+    """
+    live = _live_job_types() if live is None else live
+    if not live:
+        return [{"subject": "jobs-without-process-type",
+                 "title": "UNKNOWN: the live type of the loaded jobs was not checked",
+                 "body": "launchd named no job from the home folder or answered for none, so nothing "
+                         "was compared. That is UNKNOWN, not clean."}]
+    clamped = [f"{label} ({kind or 'launchd gives no type'})"
+               for label, kind in sorted(live.items())
+               if not (kind or "").startswith("interactive") and not label.startswith(tuple(KEEPS_ITS_TYPE))]
     if not clamped:
         return []
     return [{
         "subject": "jobs-without-process-type",
-        "title": f"{len(clamped)} installed job(s) run throttled: no ProcessType and no template here",
-        "body": ("launchd gives a job with no `ProcessType` about a tenth of a core or less when the "
-                 "machine is busy, and everything the job starts inherits it.\n\n"
+        "title": f"{len(clamped)} loaded job(s) that launchd does not show as interactive",
+        "body": ("launchd gives a job of any other type about a tenth of a core or less when the machine is busy, "
+                 "and everything the job starts inherits it.\n\n"
                  + "\n".join(f"- `{c}`" for c in clamped)
-                 + "\n\n## Action\nSet `ProcessType` to `Interactive` in the repo that installs the job, "
-                   "then reinstall it there. A job no repo owns needs a committed template first: "
-                   "`install-plist.sh` writes the key into every render."),
+                 + "\n\n## Action\nSet `ProcessType` to `Interactive` in the template in the repo that "
+                   "owns the job, then run that repo's installer while the job is idle: the setting only "
+                   "counts once the job is loaded again. For a `com.kipi.*` job `install-plist.sh <label>` "
+                   "does both. If nothing waits for a job, name it in `KEEPS_ITS_TYPE` with the reason."),
     }]
 
 
