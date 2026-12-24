@@ -68,8 +68,6 @@ _CONTINUATION_RE = re.compile(
     r"\bnext\b[\s,;:.\-–—]*i(?:['’]ll| will)\s+"
     r"(?!(?:not|no\s+longer|never)\b)"
     r"|\bi(?:['’]ll| will)\s+continue\b"
-    r"(?!\s+to\s+be\s+(?:available|here|around)\b"
-    r"(?:\s+(?:if|for)\b[^.!?\n]*)?[.!?]?\s*$)"
     r"|\b(?:i(?:'ll| will)|we(?:'ll| will))\s+be\s+continuing\b"
     r"|\b(?:i(?:'m| am)|we(?:'re| are))\s+"
     r"(?!(?:not|no\s+longer|never)\s+)(?:still\s+)?continuing\b"
@@ -82,6 +80,34 @@ _CONTINUATION_RE = re.compile(
     r"(?:i(?:'m| am)\s+|we(?:'re| are)\s+)?starting\b(?:(?!\.)[^\n]){0,80}?\bnow"
     r"(?=\s*[.!?](?:\s|$)|\s*$)",
     re.I | re.M)
+
+
+_AVAILABILITY_RE = re.compile(
+    r"\bi(?:['’]ll| will)\s+continue\s+to\s+be\s+(?:available|here|around)\b",
+    re.I)
+_SUPPORT_WORK_TAIL = (
+    r"(?![^.!?\n;]*\b(?:and|or)\s+(?:(?:i|we)(?:['’]ll|\s+will)?\s+)?"
+    r"(?:run|finish|continue|start|complete|do|make|write|test|check|fix|implement"
+    r"|refactor|migrate|deploy|ship|build|land|commit|push|merge|update|add|remove"
+    r"|delete|create)\b)"
+    r"(?![^.!?\n;]*\b(?:and|or)\s+"
+    r"(?:finishing|continuing|starting|completing|running|working|implementing"
+    r"|writing|testing|checking|fixing|deploying|shipping)\s+"
+    r"(?:the|my|our|this|that|these|those|a|an|on|with|to)\b)"
+)
+_SUPPORT_TAIL_END = (
+    r"(?![^.!?\n;]*\b(?:while|when|before|after|until|because|although|though|but|then|so)\b)"
+    + _SUPPORT_WORK_TAIL +
+    r"(?![^.!?\n;]*,\s*(?:finishing|continuing|starting|completing|running|working"
+    r"|implementing|writing|testing|checking|fixing|deploying|shipping)\b)"
+    r"[^.!?\n;]*"
+)
+_SUPPORT_TAIL_RE = re.compile(
+    r"^(?:\s+(?:if\s+you\b|to\s+(?:help|assist|answer|discuss|chat)\b"
+    r"|for\s+(?!(?:finishing|continuing|starting|completing|running|working"
+    r"|implementing|writing|testing|checking|fixing|deploying|shipping)\b)\w+\b)"
+    + _SUPPORT_TAIL_END + r")?[.!?]?\s*$",
+    re.I)
 
 
 def last_assistant_text(transcript_path):
@@ -121,12 +147,25 @@ def _final_statement(tail):
     return next((part.strip() for part in reversed(parts) if part.strip()), "")
 
 
+def _strip_availability_offer(statement):
+    """Drop a support-only 'I will continue to be available ...' ending.
+
+    The exemption stops at a clause boundary: 'available for questions while I
+    finish the refactor' still announces work and must keep the turn open.
+    """
+    match = _AVAILABILITY_RE.search(statement)
+    if match and _SUPPORT_TAIL_RE.match(statement[match.end():]):
+        return statement[:match.start()]
+    return statement
+
+
 def continuation_without_trigger(text):
     """True when the turn ends by announcing more work with no pending trigger."""
     tail = (text or "").strip()[-600:]
     if not tail or tail.endswith("?"):
         return False
-    return bool(_CONTINUATION_RE.search(_final_statement(tail)))
+    statement = _strip_availability_offer(_final_statement(tail))
+    return bool(_CONTINUATION_RE.search(statement))
 
 
 def read_tasks(transcript_path):

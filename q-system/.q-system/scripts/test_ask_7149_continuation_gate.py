@@ -35,6 +35,14 @@ BLOCKING = (
     "I'm continuing the refactor.",
     "I'll be continuing with the next batch.",
     "Starting the migration now.",
+    "I will continue to be available and run the check.",
+    "I will continue to be available to run the check.",
+    "I'll continue to be available for questions while I finish the refactor.",
+    "I'll continue to be available for questions, finishing the refactor now.",
+    "I'll continue to be available for questions and run the check.",
+    "I'll continue to be available for questions and finishing the refactor.",
+    "I'll continue to be available to help and run the check.",
+    "I'll continue to be available for questions and I'll finish the refactor.",
 )
 
 NONBLOCKING = (
@@ -55,12 +63,15 @@ NONBLOCKING = (
     "I am not continuing the refactor.",
     "I will continue to be available if you want changes. The requested edit is complete.",
     "The requested edit is complete. I will continue to be available if you want changes.",
+    "The requested edit is complete. I will continue to be available to help.",
+    "I will continue to be available for questions and answers.",
+    "I will continue to be available to help with the refactor.",
     "We will be continuing to support the released version. No further work is planned.",
 )
 
 MUTANTS = (
     ("bare continuing blocks a completed summary",
-     "return bool(_CONTINUATION_RE.search(_final_statement(tail)))",
+     "return bool(_CONTINUATION_RE.search(statement))",
      "return bool(re.search(r'\\bcontinuing\\b', tail, re.I) "
      "or _CONTINUATION_RE.search(tail))",
      HOOK.name),
@@ -77,8 +88,24 @@ MUTANTS = (
      '(?:needed|required|necessary)\\b',
      HOOK.name),
     ("continuation matched outside the final statement",
-     "return bool(_CONTINUATION_RE.search(_final_statement(tail)))",
-     "return bool(_CONTINUATION_RE.search(tail))",
+     "statement = _strip_availability_offer(_final_statement(tail))",
+     "statement = _strip_availability_offer(tail)",
+     HOOK.name),
+    ("support offer exemption drops the clause-boundary guard",
+     'r"(?![^.!?\\n;]*\\b(?:while|when|before|after|until|because|although|though|but|then|so)\\b)"',
+     'r""',
+     HOOK.name),
+    ("support offer exemption accepts any purpose verb",
+     'to\\s+(?:help|assist|answer|discuss|chat)\\b"',
+     'to\\s+\\w+\\b"',
+     HOOK.name),
+    ("support offer exemption allows coordinated work",
+     "+ _SUPPORT_WORK_TAIL +",
+     '+ r"" +',
+     HOOK.name),
+    ("availability offer exemption removed",
+     "statement = _strip_availability_offer(_final_statement(tail))",
+     "statement = _final_statement(tail)",
      HOOK.name),
     ("tool result leaves the earlier announcement readable",
      '            if record.get("type") == "user":\n                last = ""\n                continue\n',
@@ -181,7 +208,7 @@ def run_mutant(name: str, old: str, new: str, filename: str) -> str:
 
 
 def check_mutant_harness_executes() -> None:
-    old = "return bool(_CONTINUATION_RE.search(_final_statement(tail)))"
+    old = "statement = _strip_availability_offer(_final_statement(tail))"
     outcome = run_mutant("no-op control", old, old, HOOK.name)
     assert outcome == "survived", f"no-op control was {outcome}, not executed"
 
