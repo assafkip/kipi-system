@@ -62,13 +62,17 @@ def wait(service, state, label, why, met):
         asked, stuck = False, 0
         while stuck < LOOKS:
             going, runs = look(service) or (None, None)
-            if runs is not None and (met == UNREAD or runs < met):  # lower: the job was installed anew
+            if runs is not None and met == UNREAD:
                 met = runs
+            elif runs is not None and runs < met:
+                met = 0   # installed anew and counted from 0: any run it has is newer than the request
             if runs is not None and runs > met:
                 say(state, f"started {label}, run {runs}: {why}" if asked
                     else f"run {runs} of {label} began after the request, nothing to start: {why}")
                 break
-            if not going:
+            # No answer is not "idle": it asked on every look, and a run that launchd's own clock
+            # began was then logged as started here (second read of PR 1702).
+            if going is False:
                 asked = launchctl("kickstart", service).returncode == 0 or asked
             stuck = 0 if going else stuck + 1
             time.sleep(float(os.environ.get("KIPI_START_POLL", "5")))

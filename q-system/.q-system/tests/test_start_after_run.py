@@ -114,6 +114,25 @@ def test_a_job_that_never_starts_is_said_so(job, fault):
     assert not log_has(job, "started com.x.job", looks=1)
 
 
+def test_a_job_installed_anew_that_has_run_is_not_started_again(job):
+    job_is(job, "yes", 11)
+    ask()
+    job_is(job, "no", 1)
+    assert log_has(job, "run 1 of com.x.job began after the request")
+    assert started(job) == 0
+
+
+def test_a_look_without_an_answer_asks_for_no_start(job):
+    job_is(job, "yes", 11)
+    ask()
+    (job / "mute").touch()
+    time.sleep(0.3)
+    job_is(job, "yes", 12)   # launchd's own clock began it
+    (job / "mute").unlink()
+    assert log_has(job, "run 12 of com.x.job began after the request")
+    assert not log_has(job, "started com.x.job", looks=1)
+
+
 def test_a_start_that_meets_a_run_waits_for_its_end(job):
     job_is(job, "yes", 11)
     assert "starts again when that run has ended" in ask().stdout
