@@ -426,17 +426,24 @@ def status_problem(label, paused, paused_consumers=None):
     return (label, "not_loaded", "installed but not running")
 
 
-def job_recovered(label, stopped=None):
+def job_recovered(label, stopped=None, ran_clean=None):
     """Positive evidence that a bundle member absent from findings recovered.
 
     Unknown is NOT recovered. A deliberately stopped job and a job whose plist
     is gone are intentionally absent; a clean launchctl status and a declared
     verdict exit are recovered. Used only by legacy bundle retirement.
+
+    `ran_clean` is the caller's launchctl-print probe. Status 0 alone is not
+    recovery: a loaded job that has never exited also reports status 0.
     """
     stopped = load_stopped_labels() if stopped is None else stopped
     kind, code = job_status(label)
     if kind == "ok":
-        return True
+        try:
+            probe = ran_clean if ran_clean is not None else _fleet_health()._ran_clean
+            return bool(probe(label))
+        except Exception:  # noqa: BLE001 - no evidence is not recovery
+            return False
     if kind == "failing":
         return bool(verdict_reason(label, code))
     if label in stopped:
@@ -588,6 +595,39 @@ def _notify_sender():
         except Exception:  # noqa: BLE001
             _NOTIFY_SENDER = None
     return _NOTIFY_SENDER
+
+
+def notify_label():
+    """The label slack-notify.sh prefixes to every alert it files.
+
+    Retirement looks up the legacy aggregate under the fingerprint of the
+    message the notifier actually filed, so this is the same resolution the
+    shell script runs: explicit env first, then the git checkout basename, then
+    the degenerate-label guard. A mismatch here leaves the old aggregate open
+    next to its per-job replacements.
+    """
+    label = os.environ.get("KIPI_NOTIFY_LABEL") or os.environ.get("KIPI_INSTANCE_NAME") or ""
+    if not label:
+        top = ""
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"],
+                capture_output=True, text=True, timeout=10)
+            if result.returncode == 0:
+                top = result.stdout.strip()
+        except Exception:  # noqa: BLE001 - fall back to the working directory
+            pass
+        if not top:
+            top = os.getcwd()
+        label = os.path.basename(top)
+    if label in ("", "/", ".", ".."):
+        label = "unknown-project"
+    return label
+
+
+def notify_message(message):
+    """`message` as slack-notify.sh files it, with the instance prefix."""
+    return f"[{notify_label()}] {message}"
 
 
 def send_ping(message):
@@ -1250,7 +1290,9 @@ def run(dry_run):
                 # that landed.
                 message += f" [NOT filed to Linear: {not_filed}]"
             delivered = send_ping(message)
-            alert_outcomes.append((message, delivered))
+            # alert-to-linear fingerprints the notifier's prefixed text, so
+            # retirement must see that same identity, not the raw message.
+            alert_outcomes.append((notify_message(message), delivered))
             record_pings(state, [(label, kind, detail)], now, delivered)
         # Every per-job alert is its own alert-to-linear process. Only this
         # caller saw the whole set, so only it may retire the legacy aggregate.

@@ -8,6 +8,7 @@ import importlib.util
 import inspect
 import io
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -458,6 +459,58 @@ check("the failed job is labelled NOT filed",
 check("per-job attribution still sends one alert per job", len(_pings), 2)
 
 
+# The notifier prefixes every alert with "[label] " before alert-to-linear
+# fingerprints it. Retirement must look up the old aggregate under that same
+# identity, not under run()'s raw pre-notifier message.
+_retire_tmp = tempfile.mkdtemp()
+_retire_fake = _AlertLinear()
+_saved_alert = (atl._state_dir, atl._load_linear)
+_saved_retire_run = (wd.discover_problems, wd.load_state, wd.write_state,
+                     wd.send_ping, wd.file_linear_findings,
+                     wd.run_intent_check, wd.close_recovered_tickets,
+                     wd._alert_to_linear)
+_saved_label = os.environ.get("KIPI_NOTIFY_LABEL")
+os.environ["KIPI_NOTIFY_LABEL"] = "kipi-system"
+atl._state_dir = lambda: _retire_tmp
+atl._load_linear = lambda: _retire_fake
+wd._alert_to_linear = lambda: atl
+wd.discover_problems = lambda: [
+    ("com.kipi.prefixed", "failing", "exit 1")]
+wd.load_state = lambda: {}
+wd.write_state = lambda _state: None
+wd.send_ping = lambda _message: True
+wd.file_linear_findings = lambda *_a, **_k: {
+    "created": 1, "existing": 0, "skipped_no_key": 0, "updated": 0,
+    "reopened": 0, "relisted": 0, "errors": 0, "owed": 1,
+    "per_job": {"com.kipi.prefixed": "created"}}
+wd.run_intent_check = lambda *_a, **_k: None
+wd.close_recovered_tickets = lambda *_a, **_k: None
+try:
+    _prefixed_legacy = atl.fingerprint(
+        "[kipi-system] launchd watchdog: 23 job issue(s) -- "
+        "com.kipi.job-1 (exit 1)")
+    atl._write_state(_prefixed_legacy, {
+        "issue_id": "old-prefixed", "identifier": "ASK-OLD-PREFIXED",
+        "count": 1, "first_at": 1, "last_at": 1, "last_comment_at": 1})
+    with contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(io.StringIO()):
+        wd.run(False)
+    check("run retires the aggregate under the notifier's prefix",
+          [u["id"] for u in _retire_fake.updates], ["old-prefixed"])
+    check("the prefixed aggregate is closed once",
+          len(_retire_fake.comments), 1)
+finally:
+    atl._state_dir, atl._load_linear = _saved_alert
+    (wd.discover_problems, wd.load_state, wd.write_state,
+     wd.send_ping, wd.file_linear_findings,
+     wd.run_intent_check, wd.close_recovered_tickets,
+     wd._alert_to_linear) = _saved_retire_run
+    if _saved_label is None:
+        os.environ.pop("KIPI_NOTIFY_LABEL", None)
+    else:
+        os.environ["KIPI_NOTIFY_LABEL"] = _saved_label
+
+
 _recovery_tmp = Path(tempfile.mkdtemp())
 for _label in ("com.kipi.unknown", "com.kipi.ok", "com.kipi.failing"):
     (_recovery_tmp / f"{_label}.plist").write_text("<plist/>")
@@ -475,8 +528,10 @@ wd.job_status = lambda label: _statuses.get(label, ("not_loaded", None))
 try:
     check("unknown launchctl state is not recovery evidence",
           wd.job_recovered("com.kipi.unknown"), False)
-    check("a clean launchctl state is recovery evidence",
-          wd.job_recovered("com.kipi.ok"), True)
+    check("status 0 with clean-run evidence is recovery",
+          wd.job_recovered("com.kipi.ok", ran_clean=lambda _label: True), True)
+    check("a loaded never-run job is not recovery evidence",
+          wd.job_recovered("com.kipi.ok", ran_clean=lambda _label: False), False)
     check("a still-failing job is not recovery evidence",
           wd.job_recovered("com.kipi.failing"), False)
     check("a deliberate pause is recovery evidence",
