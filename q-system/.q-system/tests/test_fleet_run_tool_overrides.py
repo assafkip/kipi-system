@@ -12,7 +12,6 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
 QS = Path(__file__).resolve().parents[1]
 SCRIPT = QS / "scripts" / "fleet-run.sh"
@@ -45,6 +44,7 @@ class ToolOverrides(unittest.TestCase):
             KIPI_STATE_DIR=str(self.tmp / "state"),
             KIPI_OPENCODE_BIN=str(self.opencode),
             KIPI_BEDROCK_PROBE="true",
+            TMPDIR=str(self.tmp),  # a build sweeps $TMPDIR/opencode: never the real one
         )
         env.pop("KIPI_ROUTE_SEAT", None)
         if prior is None:
@@ -78,21 +78,20 @@ class ToolOverrides(unittest.TestCase):
         return Path((self.tmp / "tmpdir").read_text())
 
     def test_a_builds_temp_folder_ends_with_the_build(self):
-        with mock.patch.dict(os.environ, {"TMPDIR": str(self.tmp)}):
-            self.config_for(ERGO)
-            done = Path((self.tmp / "tmpdir").read_text())
-            self.assertEqual(done.parent, self.tmp / "opencode", "outside the janitor's opencode-tmp rule")
-            self.assertFalse(done.exists(), "it outlived a build that ended by itself")
-            self.assertFalse(self.killed_build(signal.SIGTERM).exists(), "it outlived a TERM")
-            killed = self.killed_build(signal.SIGKILL)
-            self.assertTrue(killed.exists(), "KILL leaves it; without this the next line proves nothing")
-            alive = self.tmp / "opencode" / f"build-{os.getpid()}.live"
-            alive.mkdir()
-            self.config_for(ERGO)
-            self.assertFalse(killed.exists(), "the next build left a dead build's folder")
-            self.assertTrue(alive.exists(), "the next build took a live build's folder")
-            self.assertEqual((self.tmp / "outside").stat().st_mode & 0o777, 0o444,
-                             "the cleanup changed the mode of a file outside the folder")
+        self.config_for(ERGO)
+        done = Path((self.tmp / "tmpdir").read_text())
+        self.assertEqual(done.parent, self.tmp / "opencode", "outside the janitor's opencode-tmp rule")
+        self.assertFalse(done.exists(), "it outlived a build that ended by itself")
+        self.assertFalse(self.killed_build(signal.SIGTERM).exists(), "it outlived a TERM")
+        killed = self.killed_build(signal.SIGKILL)
+        self.assertTrue(killed.exists(), "KILL leaves it; without this the next line proves nothing")
+        alive = self.tmp / "opencode" / f"build-{os.getpid()}.live"
+        alive.mkdir()
+        self.config_for(ERGO)
+        self.assertFalse(killed.exists(), "the next build left a dead build's folder")
+        self.assertTrue(alive.exists(), "the next build took a live build's folder")
+        self.assertEqual((self.tmp / "outside").stat().st_mode & 0o777, 0o444,
+                         "the cleanup changed the mode of a file outside the folder")
 
     def test_ergo_gets_linear_and_miyo_overrides(self):
         config = json.loads(self.config_for(ERGO, '{"tools":{"keep_me":false}}'))
