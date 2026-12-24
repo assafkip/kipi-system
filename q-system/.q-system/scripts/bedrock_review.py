@@ -132,7 +132,8 @@ def _text(out: dict) -> str:
     return "".join(b.get("text", "") for b in blocks)
 
 
-USED = {"inputTokens": 0, "outputTokens": 0}
+# inputTokens leaves the cached part out: a build of 17 commands said "126 tokens in".
+USED = {"inputTokens": 0, "cacheReadInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 0}
 
 
 def _turn(req: dict, timeout: int) -> dict:
@@ -349,7 +350,8 @@ def main(argv=None) -> int:
             finally:
                 box.remove()
             if answer.strip():
-                print(f"bedrock_review: {a.model} ran {ran} commands, {USED['inputTokens']} tokens in, {USED['outputTokens']} out\n")   # for the person who reads the review
+                print(f"bedrock_review: {a.model} ran {ran} commands, {sum(USED.values()) - USED['outputTokens']} tokens in "
+                      f"({USED['cacheReadInputTokens']} from the cache), {USED['outputTokens']} out\n")   # for the person who reads the review
                 print(answer)
                 return 0
             raise RuntimeError(f"no text after {ran} commands")

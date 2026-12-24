@@ -283,7 +283,7 @@ class RealBox(Base):
     def test_a_build_with_a_program_left_behind_is_refused_and_a_review_names_it(self):
         def answer(content, stop):
             return json.dumps({"stopReason": stop, "output": {"message": {"role": "assistant", "content": content}},
-                               "usage": {"inputTokens": 1000, "outputTokens": 7}})
+                               "usage": {"inputTokens": 1, "cacheReadInputTokens": 900, "cacheWriteInputTokens": 99, "outputTokens": 7}})
         detach = "/usr/bin/perl -MPOSIX -e 'exit if fork; setsid; exit if fork; sleep 8' > /dev/null 2>&1; sleep 0.5"
         (self.tmp / "1").write_text(answer([{"toolUse": {"toolUseId": "a", "name": "bash", "input": {"command": detach}}}], "tool_use"))
         (self.tmp / "2").write_text(answer([{"text": "SUMMARY"}], "end_turn"))
@@ -298,7 +298,7 @@ class RealBox(Base):
                                env={**os.environ, "KIPI_AWS_BIN": str(aws)})
             self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
             self.assertIn(said, r.stderr)
-        self.assertIn("ran 1 commands, 2000 tokens in, 14 out", r.stdout)
+        self.assertIn("ran 1 commands, 2000 tokens in (1800 from the cache), 14 out", r.stdout)
 
     # What a command can leave for the next reader, one line per place. Every path in it is a
     # folder of this test: were the box open, nothing else of the Mac would change.
