@@ -1006,6 +1006,7 @@ TEST_TEMP_PREFIXES = (
     ("mre-mut-", "q-system/.q-system/scripts/test_memory_rule_enforcement.py"),
     ("fleet-door-test-", "q-system/.q-system/scripts/fleet_door.py"),
     ("pr-restack-", "q-system/.q-system/scripts/pr-restack.py"),
+    ("pytest-of-gate-", "q-system/.q-system/scripts/capability-gate.py"),
 )
 TEST_TEMP_RE = r"^(?:%s)" % "|".join(re.escape(p) for p, _ in TEST_TEMP_PREFIXES)
 # model_gate.py names its folder after the pytest process that owns it.
@@ -2525,26 +2526,20 @@ def _save_source(ctx, folder, name, rows, names, saved):
     return None
 
 
-def _git_markers(members):
-    """Names in an archive that may hold a commit no remote has."""
-    found = []
-    names = list(members)
-    for name in names:
-        parts = [part for part in name.split("/") if part not in ("", ".")]
-        if any(part.lower() == ".git" for part in parts):
-            found.append(name)
-            continue
-        base = name.rstrip("/").rsplit("/", 1)[-1]
-        if base == "HEAD":
-            prefix = name[:-len("HEAD")]
-            if any(other.startswith(prefix + "objects/") or other == prefix + "objects"
-                   for other in names):
-                found.append(name)
-                continue
-        low = name.lower()
-        if low.endswith(".bundle") or low.endswith(".pack"):
-            found.append(name)
-    return found
+# An object, a pack, a bundle, or anything else in a git folder's object store. HEAD, config
+# and refs hold no commit: 53 saves (142 MB) of tests' empty repos counted as git data, so
+# none of them would ever have left (ASK-7562, 2026-12-24). A loose object counts wherever
+# it lies: a save has no HEAD beside it when a remote holds that file, and 23 saves were
+# read as free of git data for that.
+GIT_DATA_RE = re.compile(
+    r"(?i)\.(?:bundle|pack)$"
+    r"|(?:^|/)objects/[0-9a-f]{2}/(?:[0-9a-f]{38}|[0-9a-f]{62})$"
+    r"|(?:^|/)\.git/(?:.*/)?(?:objects/(?!info/)|lfs/).")
+
+
+def _git_markers(files):
+    """The files of an archive that may hold a commit no remote has."""
+    return [name for name in files if GIT_DATA_RE.search(name)]
 
 
 def _group_temp(ctx, folder, names, rows, stats, facts):
@@ -2572,8 +2567,8 @@ def _group_temp(ctx, folder, names, rows, stats, facts):
         if not _save_origin_is_temp(ctx, source):
             return False, "%s came from %s, not a temp folder" % (name, source)
     markers = []
-    for members, _directories in facts["archives"].values():
-        markers.extend(_git_markers(members))
+    for members, directories in facts["archives"].values():
+        markers.extend(_git_markers(m for m in members if m not in directories))
     if markers:
         return False, "%s holds git data" % markers[0]
     return True, "a temp folder's save, over 14 days old, with no git data"
@@ -3390,12 +3385,19 @@ RULES = [
     # ASK-7790 (2026-12-22): /private/tmp held 5.8 GB of idle ticket folders and
     # 0.8 GB of pytest runs that no rule looked at. These rules delete only what
     # the proof found recoverable; unreadable stays unreadable.
-    Rule("systmp-ticket-scratch", ["{SYSTMP}", "{SYSTMP}/opencode"], kind="dir",
+    Rule("systmp-ticket-scratch", ["{SYSTMP}"], kind="dir",
          match=TICKET_SCRATCH_RE, min_age_days=OPENCODE_TMP_DAYS,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=new_copy_gate,
          proven=True,
          note="ASK-7790: idle ticket-named scratch; proof saves what no remote holds"),
-    Rule("systmp-pytest", ["{SYSTMP}/pytest-of-*", "{TMP}/T/pytest-of-*"], kind="dir",
+    # The builders' second folder, on the ticket rule's terms whatever the name: 188 of its 280
+    # entries had no ticket in theirs. Documents of our own lie there too, so all is proven and
+    # saved. Folders only: a file has no proof, and 225 of them were 4 MB (ASK-7562, PR 1692).
+    Rule("systmp-opencode", ["{SYSTMP}/opencode"], kind="dir", min_age_days=OPENCODE_TMP_DAYS,
+         floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=new_copy_gate, proven=True,
+         note="ASK-7562: idle folders of builds; proof saves what no remote holds"),
+    Rule("systmp-pytest", ["{SYSTMP}/pytest-of-*", "{TMP}/T/pytest-of-*",
+                           "{TMP}/T/pytest-of-gate-*/pytest-of-*"], kind="dir",
          match=r"^pytest-[0-9]+$", min_age_days=1,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, proven=True,
          note="ASK-7790: idle pytest runs under /private/tmp and the user temp folder"),
@@ -4101,7 +4103,7 @@ def consider(ctx, rule, parent, path):
             made = None if getattr(rule, "archived", None) else pytest_made(path)
             no_save = no_save_parts(ctx, rule, path)
             git_packs = (rule.name in ("scratch-released", "claude-session-scratch",
-                                       "systmp-ticket-scratch", "systmp-pytest")
+                                       "systmp-ticket-scratch", "systmp-opencode", "systmp-pytest")
                          and getattr(rule, "archived", None) is None)
             prove_kw = dict(own_tree=own_tree, archived=archived or (), made=made, no_save=no_save)
             if git_packs:
