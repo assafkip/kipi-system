@@ -176,13 +176,18 @@ NOTIFY="${KIPI_NOTIFY:-$SCRIPT_DIR/slack-notify.sh}"
 # below replaces it. Empty only if python itself is broken: the opus alias then.
 CLAUDE_MODEL="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude 2>/dev/null)"
 CLAUDE_MODEL="${CLAUDE_MODEL:-opus}"
-# THE REVIEW CHAIN (RULE-2026-12-19-ROUTE, ASK-7393): Codex on the primary login,
-# Codex on the second login, Kimi K3.1 on Bedrock, then the Claude seat above,
-# stamped DEGRADED. Read from the routing table, one link per line. A reply with
-# no `provider:` link (KIPI_ROUTE_SEAT=claude, or a table with no route) is the
-# Claude seat alone: the pre-route reviewer, not degraded.
-REVIEW_CHAIN="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review 2>/dev/null | grep -E '^(codex|bedrock|claude):' | tr '\n' ' ')"
-[ -n "$REVIEW_CHAIN" ] || REVIEW_CHAIN="claude:seat"
+# THE REVIEW CHAIN (RULE-2026-12-19-ROUTE, ASK-7393; the fork is ASK-7844). A change with
+# any code: Codex on the primary login, Codex on the second login, then the Claude seat above.
+# A text-only change: the seat with no tools, then the Claude seat, stamped DEGRADED. Read
+# from the routing table, one link per line, once pr.files is known; a call with no files
+# gets the code chain. A reply with no `provider:` link (KIPI_ROUTE_SEAT=claude, or a table
+# with no route) is the Claude seat alone: the pre-route reviewer, not degraded.
+review_chain() {  # review_chain [model_route.py pick args...]
+  local c
+  c="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review "$@" 2>/dev/null | grep -E '^(codex|bedrock|claude):' | tr '\n' ' ')"
+  echo "${c:-claude:seat}"
+}
+REVIEW_CHAIN="$(review_chain)"
 CHAIN_BY=""
 # The one door to a fleet `claude -p` (ASK-4311): it reads the API key from the
 # Keychain, meters the run's own reported cost, and fails over key 1 to key 2.
@@ -1988,6 +1993,17 @@ else
 fi
 _ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --diff-from "$PR_CONTEXT_DIR/pr.diff" --tree "$REVIEW_REPO" 2>>"$PR_CONTEXT_DIR/err")"
 [ -n "$_ROUTED" ] && CLAUDE_MODEL="$_ROUTED"
+cp "$PR_CONTEXT_DIR/pr.files" "$PR_CONTEXT_DIR/pr.fork"
+REVIEW_CHAIN="$(review_chain --files-from "$PR_CONTEXT_DIR/pr.fork" --diff-from "$PR_CONTEXT_DIR/pr.diff")"
+# --name-only prints the new name of a rename only, and a delta round's pr.diff holds just the
+# new commits, so code renamed to text in round 1 read as text in round 2 (PR 1568 second
+# read, major). Before a later round goes to a seat without tools, both names of every file in
+# the whole PR are read from its diff headers. A failed read is code.
+case "${REVIEW_BASE:+delta }$REVIEW_CHAIN" in
+  "delta bedrock:"*)
+    gh pr diff "$PR" $KIPI_GH_REPO_ARGS 2>>"$PR_CONTEXT_DIR/err" | grep '^diff --git ' > "$PR_CONTEXT_DIR/pr.fork" || : > "$PR_CONTEXT_DIR/pr.fork"
+    REVIEW_CHAIN="$(review_chain --files-from "$PR_CONTEXT_DIR/pr.fork" --diff-from "$PR_CONTEXT_DIR/pr.diff")" ;;
+esac
 # REUSE THE VERDICT ON AN UNMOVED HEAD (ASK-6052). Set in the delta block above
 # only on the default path, so --full and --base never get here. A model call on
 # the sha this engine already reviewed returns the same code to the same model:
@@ -2751,7 +2767,7 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
     link)   if [ "${3%%:*}" = "bedrock" ]; then
               printf '%s' "$PROMPT" > "$REVIEW_SCRATCH/chain-prompt.txt"
               run_bounded "$TIMEOUT_SECONDS" bash -c \
-                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --prompt-file '$REVIEW_SCRATCH/chain-prompt.txt' --context-dir '$PR_CONTEXT_DIR' </dev/null > '$2' 2>&1"
+                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --prompt-file '$REVIEW_SCRATCH/chain-prompt.txt' --context-dir '$PR_CONTEXT_DIR' --files-from '$PR_CONTEXT_DIR/pr.fork' </dev/null > '$2' 2>&1"
             else
               run_bounded "$TIMEOUT_SECONDS" bash -c \
                 "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --root '$REVIEW_ROOT' --codex-model '$CODEX_MODEL' --sandbox '$CODEX_SANDBOX' -- \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT"
@@ -2847,23 +2863,48 @@ note_degraded_transition() {   # note_degraded_transition <0|1> [reason]
   bash "$NOTIFY" "$msg" 2>/dev/null || true
 }
 
+# THE SECOND READ OF A HEAD IS ANOTHER MODEL (ASK-7844). The advisory engine is what
+# risk_kick_second_seat starts for a HIGH change. When the approval it seconds came from the
+# Claude seat and both Codex logins are out, this run ends on the Claude seat too, and one
+# model's two approvals are no second signal: the approval was withdrawn and the PR went to
+# cap-ladder.py. So it asks the table for the other Claude model.
+# When Codex gave the first read, the caller asks for the Claude seat (KIPI_ROUTE_SEAT=claude:
+# review-risk-lib.sh, cap-ladder.py) and gets it. Before, that chain fell into the single-login
+# arm below and Codex primary read its own approval, or, out of credit, withdrew it.
+# KIPI_RISK_SEAT_SHA is set by the hold's own launcher, so that start is a second read also when
+# a push moved the head after it. No first read is on record at the new head then: Codex primary
+# gave both reads, or with Codex out one Opus model did and the hold had no end. So the start
+# takes the first reader's name from the PR's record at any head.
+SECOND_READ=0
+[ "$ENGINE" = "codex" ] && [ -n "${KIPI_RISK_SEAT_SHA:-}" ] && SECOND_READ=1
+if [ "$ENGINE" = "codex" ] && [ -n "${HEAD_SHA:-}" ]; then
+  _first_by="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("reviewed_by") or "" if sys.argv[3] or d.get("head_sha")==sys.argv[2] else "")' \
+                 "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" "$HEAD_SHA" "${KIPI_RISK_SEAT_SHA:-}" 2>/dev/null || true)"
+  [ -n "$_first_by" ] && SECOND_READ=1
+  if [ -n "$_first_by" ] && [ "$_first_by" = "$CLAUDE_MODEL" ]; then
+    _other="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude --not-model "$_first_by" --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --tree "$REVIEW_REPO" 2>/dev/null)"
+    [ -n "$_other" ] && CLAUDE_MODEL="$_other"
+  fi
+fi
 echo "$(TS) running the $ENGINE reviewer (bounded at ${TIMEOUT_SECONDS}s)..."
 # WALK THE CHAIN BEFORE THE CLAUDE SEAT (RULE-2026-12-19-ROUTE, ASK-7393). Founder,
-# 2026-12-19: "if one is out of credit, you gotta switch to the other account, and
-# then if ... both of them are out of credits, then you switch to Kimi." Each link
+# 2026-12-19: "if one is out of credit, you gotta switch to the other account", and
+# 2026-12-23: "if codex is down, you switch to opus." Each link
 # must pass the SAME review_is_usable bar as the Claude seat. Any link that does not
 # (out of credit exits 0 with no FINDINGS block, a crash, a timeout) hands the slot
 # to the next link; that is not inventing a verdict, because the next link reviews
 # the PR itself. Exit 76 is a login this machine does not have: skipped, not tried,
-# so it never makes the Claude seat degraded. The Claude seat below is DEGRADED only
-# when at least one non-Claude link was really tried and failed.
+# so it never makes the Claude seat degraded. When the chain itself names claude:seat (any
+# change with code), Opus there is the ruled seat with tools and is not DEGRADED. It is
+# DEGRADED only as the stand-in behind a chain that ends without it, once a link was tried.
 CHAIN_TRIED=0
+CLAUDE_LINK=0   # 1 when claude:seat takes the review as a seat of its own, not as a stand-in
 # EVERY ENGINE WALKS IT, `--engine codex` included (PR #1278 round 1, major): that
 # path used to try the primary login once and drop straight to Opus, skipping the
 # second login and Kimi. Its own single-login arm below now runs only when no chain
 # link was tried, which is a table with no route.
 for _link in $REVIEW_CHAIN; do
-    [ "$_link" = "claude:seat" ] && break
+    [ "$_link" = "claude:seat" ] && { { [ "$REVIEW_CHAIN" = "claude:seat" ] && [ "$SECOND_READ" = 0 ]; } || CLAUDE_LINK=1; break; }
     run_engine link "$REVIEW" "$_link"; _lrc=$?
     if [ "$_lrc" = "76" ]; then
       echo "$(TS) review chain: $_link not provisioned on this machine; next link" >&2
@@ -2880,11 +2921,13 @@ done
 if [ -n "$CHAIN_BY" ]; then
   note_degraded_transition 0
   echo "$(TS) review written by $CHAIN_BY: $REVIEW"
-elif [ "$ENGINE" != "codex" ]; then
-  if [ "$CHAIN_TRIED" = "1" ]; then
+elif [ "$ENGINE" != "codex" ] || [ "$CLAUDE_LINK" = "1" ]; then
+  if [ "$CLAUDE_LINK" = "1" ]; then
+    echo "$(TS) review chain: claude:seat ($CLAUDE_MODEL) takes the review; the links before it are named above" >&2
+  elif [ "$CHAIN_TRIED" = "1" ]; then
     DEGRADED=1
     note_degraded_transition 1 \
-      "every Codex and Bedrock link in the review chain failed, so the Claude seat ($CLAUDE_MODEL) filled the slot and the status is marked DEGRADED"
+      "every link in the review chain failed, so the Claude seat ($CLAUDE_MODEL) filled the slot and the status is marked DEGRADED"
   fi
   if run_engine claude "$REVIEW"; then
     # THE CLAUDE PATH GETS THE SAME PARSEABILITY BAR AS THE OTHER TWO, and this
@@ -3137,6 +3180,7 @@ fi
 REVIEWED_BY="$CODEX_MODEL"
 [ "$ENGINE" = "claude" ] && REVIEWED_BY="$CLAUDE_MODEL"
 [ "$DEGRADED" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"
+[ "${CLAUDE_LINK:-0}" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"
 # A chain link that reviewed is named as itself (ASK-7393), never as the Claude seat.
 [ -n "$CHAIN_BY" ] && REVIEWED_BY="$CHAIN_BY"
 # `set -e` IS OFF IN THIS SCRIPT (line 64 is `set -uo pipefail`) and these two
