@@ -276,30 +276,64 @@ def test_a_read_without_an_answer_does_not_end_the_wait(gh, path):
     assert reruns(home) == [] and len(waits(home)) == 1
 
 
-def test_a_deleted_branch_ends_the_wait(gh):
+@pytest.mark.parametrize("run", [{}, {"repos/o/r/actions/runs/110": {"message": "Not Found"}}], ids=["run", "run-deleted-too"])
+def test_a_deleted_branch_ends_the_wait(gh, run):
     """GitHub's answer for a branch that is gone, read on 2026-12-24. Nobody needs its checks."""
-    home = gh(rows={**ONE, **started(77, "2026-12-24T12:00:00Z"), "repos/o/r/commits/sana/ask-7956": "gone"})
+    home = gh(rows={**ONE, **started(77, "2026-12-24T12:00:00Z"), "repos/o/r/commits/sana/ask-7956": "gone", **run})
     reader("pr", "view", "922", "--json", "statusCheckRollup")
     assert tick(home) == [] and reruns(home) == [] and not waits(home)
 
 
-def test_a_record_without_an_attempt_is_attempt_one(gh):
+SECOND = {**ONE, **started(77, "2026-12-24T12:00:00Z"), "repos/o/r/actions/jobs/11": job(0, attempt=2)}
+
+
+def test_the_records_name_says_which_attempt_waits(gh):
+    """The third reader on 508db55b7: the field was missing, the code took 1, and GitHub's 2 ended a
+    wait for attempt 2 with no rerun sent. Now the name is the one place that says it."""
+    home = gh(rows={**SECOND, "repos/o/r/actions/runs/110": {"run_attempt": 2}})
+    reader("pr", "view", "922", "--json", "statusCheckRollup")
+    f, = waits(home)
+    f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text()).items() if k != "attempt"}))
+    tick(home)
+    assert f.name == "110-2.json" and reruns(home) == ["run rerun 110 -R o/r"] and waits(home) == [f]
+    gh(rows={"repos/o/r/actions/runs/110": {"run_attempt": 3}})
+    assert tick(home) == [] and len(reruns(home)) == 1 and not waits(home)
+
+
+@pytest.mark.parametrize("name, text", [
+    ("100.json", None), ("100-None.json", None), ("100-1.json", ""), ("100-1.json", '{"repo": "o/r", "he'),
+    ("100-1.json", "[]"), ("100-1.json", '{"repo": "o/r"}')],
+    ids=["old-name", "no-attempt", "empty", "cut-off", "a-list", "a-field-short"])
+def test_a_record_that_cannot_be_read_is_named_and_stops_nothing(gh, name, text):
     home = gh(rows={**ONE, **started(77, "2026-12-24T12:00:00Z")})
     reader("pr", "view", "922", "--json", "statusCheckRollup")
-    f = waits(home)[0]
-    f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text()).items() if k != "attempt"}))
+    bad = home / "state/not-started" / name   # sorts before 110-1.json
+    bad.write_text(waits(home)[0].read_text() if text is None else text)
+    kept = bad.read_text()
+    said = tick(home)
+    assert len(said) == 2 and name in said[0] and "could not read" in said[0] and "rerun of o/r run 110" in said[1]
+    assert tick(home) == [] and waits(home) == [bad] and bad.read_text() == kept, "left in place, one line a day"
+    assert reruns(home) == ["run rerun 110 -R o/r"]
+
+
+def test_age_does_not_end_a_wait(gh):
+    """The clean-up took the record after 48 hours and could leave the job's saved answer, so the check
+    read as not run and nothing waited for it."""
+    home = gh(rows=ONE)
+    reader("pr", "view", "922", "--json", "statusCheckRollup")
+    older(home.glob("state/not-started/*"), 49 * 3600)
+    reader("--report")
+    gh(rows=started(77, "2026-12-24T12:00:00Z"))
     tick(home)
     assert reruns(home) == ["run rerun 110 -R o/r"]
 
 
-def test_a_wait_older_than_the_records_starts_again_at_the_next_read(gh):
-    home = gh(rows=ONE)
+def test_a_branch_name_is_asked_for_as_it_is(gh):
+    """Unquoted, GitHub gets the name up to the # and answers that there is no such branch."""
+    row = {**job(0), "head_branch": "sana/fix#1"}
+    home = gh(rows={**ONE, **started(77, "2026-12-24T12:00:00Z"), "repos/o/r/actions/jobs/11": row,
+                    "repos/o/r/commits/sana/fix#1": "gone", "repos/o/r/commits/sana/fix%231": {"sha": HEAD}})
     reader("pr", "view", "922", "--json", "statusCheckRollup")
-    older(home.glob("state/*/*"), 49 * 3600)
-    reader("--report")
-    assert not waits(home)
-    reader("pr", "view", "922", "--json", "statusCheckRollup")
-    gh(rows=started(77, "2026-12-24T12:00:00Z"))
     tick(home)
     assert reruns(home) == ["run rerun 110 -R o/r"]
 
