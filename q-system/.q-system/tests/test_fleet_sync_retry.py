@@ -24,11 +24,14 @@ def git(repo, *args, when=""):
                    check=True, capture_output=True, env=env)
 
 
-def commit(repo, text, when=""):
+def commit(repo, text, when="", plugin=""):
     f = repo / "q-system" / ".q-system" / "scripts" / "tool.py"
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(text)
     (f.parent / "same.py").write_text("equal in every version\n")   # one equal file is not a version
+    p = repo / "plugins" / "kipi-core" / "hook.py"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(plugin or text)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "--allow-empty", "-m", text, when=when)
 
@@ -97,6 +100,23 @@ def test_success_is_the_projects_files_not_the_updaters_word(fleet):
     fleet.answers["alpha"] = "--- alpha (subtree) ---\n  OK (already up to date)\n"
     said = fleet.look()
     assert "1 of 2 have" in said and "alpha: failed, 1x" in said and fleet.resets == []
+
+
+def test_half_a_sync_is_not_current(fleet):
+    (fleet.root / "alpha" / ".gitignore").write_text("plugins/\n")   # tracked and old: ignoring it excuses nothing
+    commit(fleet.root / "alpha", "newer", plugin="old")
+    fleet.look()
+    assert fleet.calls == ["alpha", "beta"]
+
+
+def test_a_file_the_project_ignores_is_not_asked_for(fleet):
+    (fleet.src / "plugins" / "note.bak").write_text("x")
+    commit(fleet.src, "newest")
+    for name, rule in (("alpha", "*.bak\n"), ("beta", "*.log\n")):
+        (fleet.root / name / ".gitignore").write_text(rule)
+        commit(fleet.root / name, "newest")
+    fleet.look(NOON + dt.timedelta(days=400))
+    assert fleet.calls == ["beta"]
 
 
 def test_one_that_fails_holds_no_other_and_is_tried_alone(fleet):

@@ -11,8 +11,11 @@ try again next time?"
 
 SUCCESS IS READ IN THE PROJECT, never from an exit code or a log line. A project has a
 version when every file of PROBE at that skeleton commit is in the project's HEAD with
-the same bytes. Measured 2026-12-23: 906 of 906 in 13 of 13 projects for the commit they
-were last synced to, and 79 files off for the commit one day older.
+the same bytes. PROBE spans both halves the updater writes, q-system/ and then plugins/ with
+.claude/: they are two commits, and a project that got one of them is not current. Measured
+2026-12-23 against the commit last synced: 906 of 906 and 680 of 680 files equal in 12 of 13
+projects, and 79 off for the commit one day older. The thirteenth had 3 off, one of them a
+*.bak its own .gitignore keeps out for good, so a file a project ignores is not asked for.
 
 WHAT IT OWES A PROJECT. Main as it stood at 08:00 today, or newer. Main moves about 40
 times a day, and chasing each commit would open a carry PR per project per half hour.
@@ -50,7 +53,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parents[2]
-PROBE = (".q-system/scripts", ".q-system/verify.sh", "hooks")
+PROBE = ("q-system/.q-system/scripts", "q-system/.q-system/verify.sh", "q-system/hooks",
+         "plugins", ".claude/rules", ".claude/agents", ".claude/output-styles")
 DAILY_JOB = "com.kipi.lessons-daily"
 DAILY_HOUR = 8
 QUIET_BEFORE_MIN = 30       # start nothing this close to the daily run
@@ -85,11 +89,13 @@ def read_registry(path):
             and not str(r.get("status", "")).startswith("merged") and r.get("skeleton_managed") is not False]
 
 
-def blobs(repo, rev, prefix):
-    """{path under prefix: blob} of the probe files at rev."""
-    out = git(repo, "-c", "core.quotepath=off", "ls-tree", "-r", rev, "--", *[f"{prefix}/{p}" for p in PROBE])
+def blobs(repo, rev, prefix="q-system"):
+    """{path: blob} of the probe files at rev, with a project's own prefix read as q-system."""
+    ask = [re.sub(r"^q-system(?=/)", prefix, p) for p in PROBE]
+    out = git(repo, "-c", "core.quotepath=off", "ls-tree", "-r", rev, "--", *ask)
     rows = (line.split("\t", 1) for line in out.splitlines())
-    return {path[len(prefix) + 1:]: meta.split()[2] for meta, path in rows}
+    return {"q-system" + path[len(prefix):] if path.startswith(prefix + "/") else path: meta.split()[2]
+            for meta, path in rows}
 
 
 def wanted_versions(source, since):
@@ -99,16 +105,29 @@ def wanted_versions(source, since):
         return "", []
     trees, seen = [], set()
     for sha in [first, *git(source, "rev-list", "--first-parent", f"{first}..HEAD").split()]:
-        key = tuple(git(source, "rev-parse", f"{sha}:q-system/{p}") for p in PROBE)
+        key = tuple(git(source, "rev-parse", f"{sha}:{p}") for p in PROBE)
         if key not in seen:
             seen.add(key)
-            trees.append(blobs(source, sha, "q-system"))
+            trees.append(blobs(source, sha))
     return first, [t for t in trees if t]
 
 
+def ignored(repo, prefix, paths):
+    """True when the project's own .gitignore keeps every one of these out."""
+    names = [re.sub(r"^q-system(?=/)", prefix, p) for p in paths]
+    r = subprocess.run(["git", "-C", repo, "check-ignore", "--no-index", "--stdin"], input="\n".join(names),
+                       capture_output=True, text=True)
+    return r.returncode == 0 and len(r.stdout.splitlines()) == len(names)
+
+
 def holds(row, versions):
-    mine = blobs(os.path.expanduser(row["path"]), "HEAD", row.get("subtree_prefix") or "q-system")
-    return any(all(mine.get(path) == blob for path, blob in tree.items()) for tree in versions)
+    repo, prefix = os.path.expanduser(row["path"]), row.get("subtree_prefix") or "q-system"
+    mine = blobs(repo, "HEAD", prefix)
+    for tree in versions:
+        off = [path for path, blob in tree.items() if mine.get(path) != blob]
+        if not off or not any(path in mine for path in off) and ignored(repo, prefix, off):
+            return True
+    return False
 
 
 def daily_job_seconds():
