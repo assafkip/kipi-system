@@ -55,7 +55,11 @@ MIRROR_REF = "refs/kipi-mirror/"
 LOCAL_REF = "refs/remotes/kipi-mirror/"
 ARCHIVE_REF = "refs/kipi-mirror-archive/"
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
-GITHUB_SLUG = re.compile(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$")
+# github.com must be the HOST, not the end of another name or a folder on another host: the review
+# of ASK-7405 showed https://notgithub.com/o/r judged by GitHub's word on o/r. Any other shape is
+# no slug, and no slug is never pushed.
+GITHUB_SLUG = re.compile(r"^(?:(?:https|ssh)://(?:[\w.:%-]+@)?github\.com(?::\d+)?/|(?:[\w.-]+@)?github\.com:)"
+                         r"([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
 
 
 class RegistryError(Exception):

@@ -277,6 +277,12 @@ def test_registry_filter_skips_merged_and_unmanaged(tmp_path, instance):
     (["https://github.com/o/a"], ["internal"], "unknown", 4),
     (["https://github.com/o/a"], [""], "unknown", 4),
     (["https://example.invalid/o/a"], [], "unknown", 4),
+    # github.com that is not the host: o/a on GitHub is private, and that says nothing about these
+    (["https://notgithub.com/o/a"], ["private"], "unknown", 4),
+    (["https://example.invalid/github.com/o/a"], ["private"], "unknown", 4),
+    (["https://example.invalid?x@github.com/o/a"], ["private"], "unknown", 4),
+    (["git@example.invalid:github.com/o/a"], ["private"], "unknown", 4),
+    (["ssh://git@github.com:22/o/a.git"], ["private"], "private", 0),
     (["/srv/a.git"], [], "private", 0),
     (["git@github.com:o/a.git", "git@github.com:o/b.git"], ["private", "public"], "public", 3),
     (["/srv/a.git", "https://example.invalid/o/a"], [], "unknown", 4),
