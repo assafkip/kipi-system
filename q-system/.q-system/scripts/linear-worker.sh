@@ -511,6 +511,8 @@ TARGET_SLUG="$(slug_for_repo "$TARGET_REPO" "${KIPI_SLUG_REGISTRY:-$SKEL/instanc
 # dispatcher's own checkout.
 KIPI_GH_REPO_ARGS="$(gh_repo_args "$TARGET_SLUG")"
 export KIPI_GH_REPO_ARGS
+RUN_TARGET_SLUG="$TARGET_SLUG"
+RUN_KIPI_GH_REPO_ARGS="$KIPI_GH_REPO_ARGS"
 
 export SCRIPT_DIR
 mkdir -p "$STATE_DIR"
@@ -2991,7 +2993,12 @@ review_unreviewed_pr() {
     *) say "$issue: PR #$pr has no recorded review verdict; the attempts ledger could not record the start (claim-flag rc=$crc), so no review is started this run"; return 0 ;;
   esac
   say "$issue: PR #$pr has no recorded review verdict; the worker starts the review now (the reviewer holds its own round cap)"
-  KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude >>"$LOG" 2>&1 || rc=$?
+  local tree="${TREE:-}"
+  if [ -n "$tree" ] && [ -d "$tree" ]; then
+    KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude --repo "$tree" >>"$LOG" 2>&1 || rc=$?
+  else
+    KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude >>"$LOG" 2>&1 || rc=$?
+  fi
   if [ "$rc" = "14" ]; then
     # A REFUSAL IS NOT A DEAD REVIEW (ASK-3829). It has its own record and its
     # own next actor, and it spends no round.
@@ -3686,6 +3693,22 @@ while IFS= read -r ISSUE; do
            PICK_STATE="${PICK_REST%% *}"
            case "$PICK_REST" in *" "*) PICK_WHY="${PICK_REST#* }" ;; esac ;;
   esac
+  TARGET_SLUG="$RUN_TARGET_SLUG"
+  KIPI_GH_REPO_ARGS="$RUN_KIPI_GH_REPO_ARGS"
+  # The directory whose checkout owns the PR number, for gh calls that bind by
+  # cwd rather than -R (auto-merge arm/disarm). Normally the target; when this
+  # issue's tree is on another remote, the tree (PR #1533 review round 1).
+  PR_SCOPE_DIR="$TARGET_REPO"
+  TREE="$STATE_DIR/worktrees/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
+  if [ -d "$TREE" ]; then
+    _tree_slug="$(slug_for_repo "$TREE" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"
+    if [ -n "$_tree_slug" ]; then
+      TARGET_SLUG="$_tree_slug"
+      KIPI_GH_REPO_ARGS="$(gh_repo_args "$TARGET_SLUG")"
+      PR_SCOPE_DIR="$TREE"
+    fi
+  fi
+  export KIPI_GH_REPO_ARGS
   [ "$DONE" -ge "$LIMIT" ] && break
 
   N="$(attempts_for "$ISSUE")"
@@ -3955,7 +3978,9 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
       # a skip; only the arm is new.
       [ "$PR_DEGRADED" = "1" ] && \
         say "$ISSUE: PR #$EXISTING_PR's only review is the degraded Opus fallback (codex was down). It is an approval and gets the same arm (RULE-2026-11-06-C)"
-      arm_automerge "$EXISTING_PR" "$TARGET_REPO"
+      # The PR number came from the tree's repo (the lookup above), so the arm
+      # must run in that same repo. $TARGET_REPO can be a different checkout.
+      arm_automerge "$EXISTING_PR" "$PR_SCOPE_DIR"
       # AND THE LINE SAYS WHO MERGES IT (round 3, finding 2 -- minor). Round 2
       # fixed this sentence at the closing line and at converge's and left this
       # third site saying "waiting on founder merge". For a PR armed a round ago,
@@ -5541,7 +5566,7 @@ print(int(d.get('$ISSUE',{}).get('rounds',0)))" 2>/dev/null || echo 0)"
     if [ -n "$DISPUTED" ]; then
       say "$ISSUE: no review started this run: at the cap it would be refused, and the dispute waits on cap-ladder.py"; REVIEW_RC=0
     else
-      KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$PR_NUM" --issue "$ISSUE" --post --engine claude >>"$LOG" 2>&1
+      KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$PR_NUM" --issue "$ISSUE" --post --engine claude --repo "$TREE" >>"$LOG" 2>&1
       REVIEW_RC=$?
     fi
     if [ "$REVIEW_RC" = "14" ]; then

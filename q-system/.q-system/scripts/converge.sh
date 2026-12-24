@@ -131,6 +131,9 @@ done
 TS() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 say() { echo "$(TS) converge[$ISSUE] $*" | tee -a "$LOG"; }
 
+# The ordinary lane, set before the tree lookup below reads it. The finish lane,
+# when the ladder named one, replaces it after the repo is known.
+BRANCH="sana/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
 # SCOPED TO THE REPO THE WORK IS IN, not to cwd (ASK-738). This driver runs
 # from the dispatcher's cwd (the home checkout), so an unqualified `gh pr list`
 # asked the HOME repo whether the TARGET's branch had a PR: after the worker
@@ -172,6 +175,19 @@ if [ -z "${KIPI_TARGET_REPO:-}" ]; then
   fi
 fi
 TARGET_REPO="${KIPI_TARGET_REPO:-$SKEL}"
+# THE TREE SCOPES THE PR LOOKUP, NEVER THE WORKER'S IDENTITY (PR #1533 review
+# round 1, major). A linked worktree is not a checkout the registry names:
+# exporting it as KIPI_TARGET_REPO made the worker derive its Linear project from
+# the worktree basename ("ask-aaa"), so every round on an existing tree paged
+# MISCONFIG and exited 9. Converge keeps TARGET_REPO on the tree for its own gh
+# and worktree calls, because the tree's origin is the repo the PR lives in. The
+# worker inherits the ORIGINAL carrier instead: the dispatched checkout, or the
+# checkout-for answer above.
+ISSUE_TREE="$STATE_DIR/worktrees/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
+if [ -d "$ISSUE_TREE" ] \
+   && git -C "$ISSUE_TREE" rev-parse --verify -q "refs/heads/$BRANCH" >/dev/null 2>&1; then
+  TARGET_REPO="$ISSUE_TREE"
+fi
 TARGET_SLUG="$(slug_for_repo "$TARGET_REPO" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"
 KIPI_GH_REPO_ARGS="$(gh_repo_args "$TARGET_SLUG")"
 export KIPI_GH_REPO_ARGS
@@ -179,14 +195,14 @@ export KIPI_GH_REPO_ARGS
 # sana/<id> lane. cap_states.py is the one reader, and a failed read is not a
 # missing finish: exit 7 before any attempt is charged.
 FINISH_RC=0
-BRANCH="$(python3 "$SCRIPT_DIR/cap_states.py" finish-branch --issue "$ISSUE" --slug "$TARGET_SLUG" 2>>"$LOG")" \
+FINISH_BRANCH="$(python3 "$SCRIPT_DIR/cap_states.py" finish-branch --issue "$ISSUE" --slug "$TARGET_SLUG" 2>>"$LOG")" \
   || FINISH_RC=$?
 if [ "$FINISH_RC" = "3" ]; then
   say "STOP exit-7: could not read the ladder finish branch for $ISSUE; no attempt charged"
   exit 7
 fi
-if [ "$FINISH_RC" != "0" ] || [ -z "$BRANCH" ]; then
-  BRANCH="sana/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
+if [ "$FINISH_RC" = "0" ] && [ -n "$FINISH_BRANCH" ]; then
+  BRANCH="$FINISH_BRANCH"
 fi
 # shellcheck disable=SC2086
 pr_for_branch() { gh pr list $KIPI_GH_REPO_ARGS --head "$BRANCH" --json number -q '.[0].number' 2>/dev/null; }
