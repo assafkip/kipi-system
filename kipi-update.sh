@@ -106,6 +106,42 @@ unlanded_sync_scan() {
 # names it; the consumer is the next kipi-update.sh run, which retries the PR.
 SYNC_CARRY_HANDOFF=""
 SYNC_CARRY_OPENED=""
+SYNC_CARRY_AT=""
+# The commits on a carry branch that somebody wrote. A merge that only brings the project's
+# default branch in is nobody's work: its tree is what git merge-tree makes of its two
+# parents. pr-owner.py's update-branch and pr-restack.py both write one, and it stopped
+# every later carry until the PR was landed or closed (ASK-7405). $1 path $2 up $3 tip
+foreign_carry_commits() {
+  local c p1 p2 rest
+  git -C "$1" log --format='%H %s' "$2..$3" 2>/dev/null |
+    { grep -v -F '[no-issue: fleet updater skeleton sync carry]' || true; } |
+    while read -r c _; do
+      read -r p1 p2 rest <<< "$(git -C "$1" log -1 --format=%P "$c")"
+      if [ -n "$p2" ] && [ -z "$rest" ] && git -C "$1" merge-base --is-ancestor "$p2" "$2" &&
+          [ "$(git -C "$1" merge-tree --write-tree "$p1" "$p2" 2>/dev/null)" = "$(git -C "$1" rev-parse "$c^{tree}")" ]; then
+        continue
+      fi
+      echo "$c"
+    done
+}
+# Everything is on the default branch already, so an open sync PR only holds old content.
+close_spent_carry() {
+  local path="$1" remote="$2" branch="$3" up="$4" tip url rurl
+  local -a repo_arg=()
+  tip="$(GIT_TERMINAL_PROMPT=0 git -C "$path" ls-remote "$remote" "refs/heads/$branch" 2>/dev/null | cut -f1)" || return 0
+  [ -n "$tip" ] || return 0
+  GIT_TERMINAL_PROMPT=0 git -C "$path" fetch -q "$remote" "refs/heads/$branch" 2>/dev/null || return 0
+  [ -z "$(foreign_carry_commits "$path" "$up" "$tip")" ] || return 0
+  rurl="$(git -C "$path" remote get-url "$remote" 2>/dev/null || true)"
+  case "$rurl" in *github.com*) repo_arg=(--repo "$rurl") ;; esac
+  url="$(cd "$path" && gh pr list ${repo_arg[@]+"${repo_arg[@]}"} --head "$branch" --state open --json url -q '.[0].url' 2>/dev/null)" || return 0
+  [ -n "$url" ] || return 0
+  if (cd "$path" && gh pr close "$url" --comment "Closed by kipi-update.sh: every synced file is on the default branch already, or this project changed it itself. The next sync with something to carry opens a new PR." >/dev/null 2>&1); then
+    echo "  sync carry: closed $url, nothing is left to carry"
+  else
+    echo "  WARN: sync carry: $url holds nothing new and could not be closed; the next kipi-update.sh run retries"
+  fi
+}
 #
 # ONE PR per project, to its default branch, whatever branch the checkout is on. Two
 # projects work on a case branch: their sync PR went to that branch, so no sync ever
@@ -120,7 +156,10 @@ carry_unlanded_sync() {
   merge="$(git -C "$path" config --get "branch.$cur.merge")" || return 0
   base="$(git -C "$path" symbolic-ref -q --short "refs/remotes/$remote/HEAD")" || base="$remote/${merge#refs/heads/}"
   base="${base#"$remote"/}"
+  # Fetched here, best effort: rebuilt on a stale ref, the PR conflicts again the same day.
+  [ "$mode" = "model" ] || GIT_TERMINAL_PROMPT=0 git -C "$path" fetch -q "$remote" "$base" 2>/dev/null || true
   up="$(git -C "$path" rev-parse -q --verify "refs/remotes/$remote/$base^{commit}")" || return 0
+  SYNC_CARRY_AT="$remote kipi-sync/$base $up"
   tmp="$(mktemp -d)"
   git -C "$path" log --no-merges --fixed-strings --grep='[no-issue: fleet updater skeleton sync]' \
     --format= --name-only --no-renames -z "$up..HEAD" > "$tmp/sync" 2>/dev/null || true
@@ -183,6 +222,7 @@ for meta, p in zip(f[0::2], f[1::2]):
     echo "  sync carry: left out file(s) that $name's origin edited and the skeleton never held; port the edit to the skeleton: $edits"
   fi
   if [ "$tree" = "$(git -C "$path" rev-parse "$up^{tree}")" ]; then
+    [ "$mode" = "model" ] || close_spent_carry "$path" "$remote" "kipi-sync/$base" "$up"
     return 0
   fi
   n="$(git -C "$path" diff --name-only "$up" "$tree" | wc -l | tr -d ' ')" || n="?"
@@ -216,8 +256,7 @@ for meta, p in zip(f[0::2], f[1::2]):
     # takes EPIPE (this script traps PIPE to ""), and pipefail turned the hit
     # into a miss on about 1 run in 3 (PR #1170 review round 3).
     local foreign
-    foreign="$(git -C "$path" log --format=%s "$up..$tip" 2>/dev/null |
-      grep -v -F '[no-issue: fleet updater skeleton sync carry]' || true)"
+    foreign="$(foreign_carry_commits "$path" "$up" "$tip")"
     if [ -n "$foreign" ]; then
       echo "  WARN: sync carry: $branch on $remote holds a commit the carry did not write; not overwriting it. Land or close that PR, then the next kipi-update.sh run carries again"
       SYNC_CARRY_HANDOFF="$SYNC_CARRY_HANDOFF $name(branch-has-human-commit)"
@@ -226,7 +265,8 @@ for meta, p in zip(f[0::2], f[1::2]):
     tip_tree="$(git -C "$path" rev-parse "$tip^{tree}")"
     parents=(-p "$tip" -p "$up")
   fi
-  if [ -n "$tip" ] && [ "$tip_tree" = "$tree" ]; then
+  # The same tree on an older base can still conflict, so the base has to be in it too.
+  if [ -n "$tip" ] && [ "$tip_tree" = "$tree" ] && git -C "$path" merge-base --is-ancestor "$up" "$tip"; then
     echo "  sync carry: $branch on $remote already holds this sync"
   else
     sha="$(printf 'chore: carry skeleton sync to %s [no-issue: fleet updater skeleton sync carry]\n\nkipi-update.sh carried %s synced file(s) from the running checkout (ASK-6783).\n' \
@@ -293,6 +333,17 @@ while [ $# -gt 0 ]; do
       REGISTRY="$2"
       shift 2
       ;;
+    # Rebuild ONE project's open sync PR on its current default branch; syncs nothing.
+    # Caller: pr-owner.py, for a sync PR that conflicts (ASK-7405).
+    --carry-only)
+      CARRY_ONLY_NAME="${2:-}"
+      CARRY_ONLY_PATH="${3:-}"
+      if [ -z "$CARRY_ONLY_NAME" ] || ! git -C "$CARRY_ONLY_PATH" rev-parse --git-dir >/dev/null 2>&1; then
+        echo "ERROR: --carry-only needs a project name and the path of its checkout" >&2
+        exit 1
+      fi
+      shift 3
+      ;;
     --only)
       ONLY="${2:-}"
       # A dash value is a flag eaten as a name (ASK-6894): `--only --dry-run` made
@@ -305,7 +356,7 @@ while [ $# -gt 0 ]; do
       ;;
     *)
       echo "ERROR: unknown argument: $1" >&2
-      echo "Usage: kipi-update.sh [--dry-run] [--only <instance-name>] [--refuse-instance-ahead] [--refuse-unlanded-sync] [--skip-reach-preflight] [--registry <path>]" >&2
+      echo "Usage: kipi-update.sh [--dry-run] [--only <instance-name>] [--refuse-instance-ahead] [--refuse-unlanded-sync] [--skip-reach-preflight] [--registry <path>] | --carry-only <name> <path>" >&2
       exit 1
       ;;
   esac
@@ -457,6 +508,25 @@ INSTANCE_OWNED_SUBTREES=(
   .q-system/data
   .q-system/agent-pipeline/bus
 )
+
+# --carry-only ends here: before the skeleton checks, the preflights and every write to a
+# project. The carry itself never touches the checkout. Exit 0 = the sync PR merges cleanly
+# or is gone; 1 = it does not, with the files that conflict.
+if [ -n "${CARRY_ONLY_NAME:-}" ]; then
+  carry_unlanded_sync "$CARRY_ONLY_PATH" "$CARRY_ONLY_NAME" real q-system
+  read -r _remote _branch _up <<< "$SYNC_CARRY_AT"
+  _tip="$(GIT_TERMINAL_PROMPT=0 git -C "$CARRY_ONLY_PATH" ls-remote "${_remote:-origin}" "refs/heads/${_branch:-none}" 2>/dev/null | cut -f1)" || _tip=""
+  if [ -z "$_tip" ] || [ -n "$SYNC_CARRY_HANDOFF" ]; then
+    echo "carry-only: $CARRY_ONLY_NAME not rebuilt:${SYNC_CARRY_HANDOFF:- no sync branch on its remote}"
+    exit 1
+  fi
+  if ! _files="$(git -C "$CARRY_ONLY_PATH" merge-tree --write-tree --name-only --no-messages "$_up" "$_tip" 2>/dev/null)"; then
+    echo "carry-only: $CARRY_ONLY_NAME still conflicts in: $(printf '%s\n' "$_files" | sed 1d | paste -sd, - | sed 's/,/, /g')"
+    exit 1
+  fi
+  echo "carry-only: $CARRY_ONLY_NAME's sync PR is on its current ${_branch#kipi-sync/}"
+  exit 0
+fi
 
 # sp-a4a933ad. A dry run's output was TEXTUALLY IDENTICAL to a real one, because
 # dry mode really does perform the update -- against a throwaway clone. It printed

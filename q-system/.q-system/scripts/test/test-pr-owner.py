@@ -1093,9 +1093,21 @@ check("the same carry when GitHub also says BEHIND -> still the alert, never the
       act_of(pr(merge_state="BEHIND", **old_sy))["action"], "sync-red")
 check("an approved, green carry that is only BEHIND -> update-branch",
       act_of(pr(reviewer=("approved", "APPROVE"), merge_state="BEHIND", **SY))["action"], "update")
-check("a conflict alone -> wait, and it names the next actor",
-      [(d["action"], "kipi-update.sh" in d["reason"]) for d in
-       [act_of(pr(reviewer=("unreviewed", FLOOR), mergeable="CONFLICTING", **old_sy))]], [("wait", True)])
+# ASK-7405: this said "wait", exit 0, for as long as the project's sync was refused.
+_cf, _cf_st, _cf_run, _cf_rl = pr(reviewer=("unreviewed", FLOOR), mergeable="CONFLICTING", **old_sy), {}, [], po.run_logged
+_cf_d = lambda: act_of(_cf, state=_cf_st)
+po.run_logged = lambda argv, log, timeout=2700, cwd=None: (
+    _cf_run.append(argv), (1, "x carry-only: fx still conflicts in: a/b.py"))[1]
+_cf_1 = _cf_d()
+_cf_a = po.act(_cf, _cf_1, _cf_st, NOW)
+po.run_logged = _cf_rl
+check("a conflict alone -> rebuilt now, through the updater, for this one project",
+      (_cf_1["action"], [a[2:] for a in _cf_run], _cf_run[0][1].endswith("/kipi-update.sh")),
+      ("recarry", [["--carry-only", _cf["repo"], _cf["path"]]], True))
+check("a rebuild that failed is not counted as done", (_cf_a[0], _cf_a[2]), (False, "recarry"))
+check("the same head still in conflict -> one alert with the files, never a second rebuild",
+      [(d["action"], "a/b.py" in d["reason"]) for d in [_cf_d()]], [("sync-red", True)])
+check("a new head gets its own rebuild", act_of({**_cf, "head": "b" * 40}, state=_cf_st)["action"], "recarry")
 _sy = pr(**old_sy)
 _sy_state, _sy_sent, _sy_run = {}, [], po.run
 

@@ -408,6 +408,41 @@ GH
   grep -q '=== Summary ===' "$work/out5" || fail "an unreachable remote ended the run before its summary (rc $rc5): $(tail -n 5 "$work/out5")"
   grep -q 'SYNC CARRY NOT OPENED.*testinst(remote-unreachable)' "$work/out5" || \
     fail "an unreachable remote is not named in the carry handoff: $(grep -i 'carry' "$work/out5")"
+  # A SYNC PR THAT CANNOT GET STUCK (ASK-7405): --carry-only, pr-owner.py's call.
+  local w2="$work/w2" merged rc6
+  G -C "$inst" remote set-url origin "$origin"
+  G -C "$origin" update-ref "refs/heads/$branch" "$tip3"
+  carry_only() { rc6=0; PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" --carry-only testinst "$inst" >"$work/out6" 2>&1 || rc6=$?; }
+  clean() { G -C "$origin" merge-tree --write-tree main "$branch" >/dev/null 2>&1; }
+  G clone -q "$origin" "$w2"
+  # 1. pr-owner brought main in with a merge commit: nobody's work, so the carry goes on.
+  printf 'project work\n' > "$w2/side.md"; G -C "$w2" add side.md; G -C "$w2" commit -qm "project work"; G -C "$w2" push -q origin main
+  merged="$(G -C "$origin" merge-tree --write-tree "$tip3" main)"
+  merged="$(printf 'Merge branch main into %s\n' "$branch" | G -C "$origin" commit-tree "$merged" -p "$tip3" -p main)"
+  G -C "$origin" update-ref "refs/heads/$branch" "$merged"
+  carry_only
+  [ "$rc6" = 0 ] && [ "$(G -C "$origin" rev-parse "$branch^")" = "$merged" ] || fail "a merge of main alone stopped the carry (rc $rc6): $(cat "$work/out6")"
+  [ "$(G -C "$origin" show "$branch:q-system/.q-system/scripts/steady.txt")" = "skeleton v5++++" ] || fail "the rebuilt PR does not hold the newest sync"
+  # 2. main edited a synced file, so the PR conflicts: one rebuild clears it and keeps main's edit.
+  printf 'the project own line\n' > "$w2/q-system/.q-system/scripts/steady.txt"; G -C "$w2" commit -qam "own fix"; G -C "$w2" push -q origin main
+  ! clean || fail "fixture: the PR does not conflict, so this proves nothing"
+  carry_only
+  [ "$rc6" = 0 ] && clean || fail "the rebuild left the conflict (rc $rc6): $(cat "$work/out6")"
+  [ "$(G -C "$origin" show "$branch:q-system/.q-system/scripts/steady.txt")" = "the project own line" ] || fail "the rebuild put the sync over the project's own fix"
+  grep 'Left out' "$work/gh.log" | tail -n 1 | grep -q 'scripts/steady.txt' || fail "the PR does not name the file the project fixed: $(grep 'Left out' "$work/gh.log" | tail -n 1)"
+  # 3. a commit with somebody's work in it still stops the rebuild, and it says so.
+  local good; good="$(G -C "$origin" rev-parse "$branch")"
+  human="$(printf 'review fix (ASK-4)\n' | G -C "$origin" commit-tree "$good^{tree}" -p "$good")"
+  G -C "$origin" update-ref "refs/heads/$branch" "$human"
+  carry_only
+  [ "$rc6" = 1 ] && [ "$(G -C "$origin" rev-parse "$branch")" = "$human" ] && grep -q '^carry-only: testinst not rebuilt:.*branch-has-human-commit' "$work/out6" || \
+    fail "the rebuild went over somebody's commit, or did not say why it stopped (rc $rc6): $(cat "$work/out6")"
+  # 4. everything is on main by another way: the open PR holds only old content and is closed.
+  G -C "$origin" update-ref "refs/heads/$branch" "$good"
+  ! grep -q 'pr close' "$work/gh.log" || fail "a PR with something left to carry was closed"
+  G -C "$origin" update-ref refs/heads/main "$good"
+  carry_only
+  [ "$rc6" = 0 ] && grep -q 'pr close' "$work/gh.log" || fail "a sync PR with nothing left to carry stays open (rc $rc6): $(cat "$work/out6")"
   echo "PASS: the sync is carried to origin as one kipi-sync/main branch plus one PR, main untouched, founder, system-state and session commits left out, a moved skeleton fast-forwards the same PR"
 }
 
