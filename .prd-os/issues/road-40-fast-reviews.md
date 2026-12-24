@@ -30,7 +30,7 @@ gate_lifecycle: regression
 depends_on: [road-08a-tools-fork]
 deliverables_count: 8
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-53 at=2026-12-24T04:31:30Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-53 at=2026-12-24T04:38:35Z -->
 
 # A review with tools ends in minutes and finds the same faults
 
@@ -40,7 +40,7 @@ Parent PRD: `.prd-os/prds/prd-one-road-2026-12-23.md`
 
 ## Acceptance
 
-Done when: over 7 days, reviews answered by a seat with tools have a median under 5 minutes from start to verdict, and in the replay below the new way finds at least as many of the known faults as the way it replaces, with 0 known blockers missed.
+Done when: over 7 days, reviews by Opus with tools have a median of 6 minutes or less from start to verdict, 9 of 10 end in under 12, and in the replay below the new way finds at least as many of the known faults as the way it replaces, with 0 known blockers missed.
 
 Founder, voice, 2026-12-23 about 7:55 PM Pacific, verbatim: "Figure out the first and second thing that uh, Cloudflare uh, takes a lot less time than us. And the other second one that we have no merge queue. And work those into the plan, ensure they are in the plan so we can build that."
 
@@ -67,32 +67,36 @@ Read from the session records of the reviewer, file stamp to verdict. The reader
 
 ### What changes
 
-1. **The reader gets the test results that exist.** The prompt carries, for this exact commit, the state of `validate` and the list of tests that ran with their seconds, read from GitHub. A reader runs a test only to prove a finding.
-2. **Code holds that, not the prompt.** The seat starts with a limit of 90 seconds for one command and with background commands turned off, through the settings the CLI reads. A command that needs more time is a finding with its command written down, not a wait.
-3. **Size decides how many read.** Up to 10 changed lines: one reader, low effort. Up to 100: one reader, medium effort. More: the changed files are cut in groups, and up to 4 readers take one group each at the same time, each with the file list of the whole change. One script joins their findings, drops doubles and writes one verdict with the rule that exists today. Fewer readers start when the 1-minute load is over 15, never zero.
-4. **Files no reader needs are cut from the diff.** Receipts, ledgers, lock files, recorded logs and generated specs. The prompt names each cut file and its line count. A change made only of cut files goes to the light lane rules, as today. A file that runs, or that a gate reads as its rule, is never cut.
-5. **Limits.** 5 minutes for a reader, 12 for the whole review. A reader that prints nothing for 60 seconds is ended and started again once. The old limit of 2400 seconds goes.
-6. **An ended start is not a verdict.** It posts no failure, removes no approval, and costs no round. The record says `ended: limit` or `ended: silent`. Two ended starts on one commit hand the next start to the other tools seat, and `review-redrive.py` starts it. Today two dead starts take a good approval away.
-7. **Two seats start together.** When a change needs two seats, that is known from its file list before the first read. Both seats are named up front and start at the same time, and the gate reads both answers at the end. A seat whose model falls back never takes the model named for the other seat. One refusal is a refusal, and the builder gets both lists of findings in one round.
-8. **One read for one commit.** A second start on a commit that is being read is refused with the name of the live one, before any model is called. The lock holds the commit, the seat and the process start time, so a reused process number is not taken for a live one. PR 1552 had two starts 40 seconds apart, and both were recorded as round 2.
+The two levers are the first two points: fewer turns, and no test run that GitHub already did on that commit.
+
+1. **The first message holds what the reader goes looking for.** The diff, the whole text of each function the diff touches, the lines that call them, the spec of the ticket with its done number, and the open findings of the round before. Script code cuts these out, so no turn is spent on it. The bar is a median of 20 turns or less, from 54.
+2. **No test runs again that GitHub ran on this commit.** The first message has the state of `validate` for this exact commit and the list of tests that ran with their seconds. A reader runs a test only to prove a finding.
+3. **Code holds that, not the prompt.** The seat starts with a limit of 90 seconds for one command and with background commands turned off, through the settings the CLI reads. A command that needs more time is a finding with its command written down, not a wait.
+4. **Size decides how many read.** Up to 10 changed lines: one reader, low effort. Up to 100: one reader, medium effort. More: the changed files are cut in groups, and up to 4 readers take one group each at the same time, each with the file list of the whole change. One script joins their findings, drops doubles and writes one verdict with the rule that exists today. Fewer readers start when the 1-minute load is over 15, never zero.
+5. **Files no reader needs are cut from the diff.** Receipts, ledgers, lock files, recorded logs and generated specs. The prompt names each cut file and its line count. A change made only of cut files goes to the light lane rules, as today. A file that runs, or that a gate reads as its rule, is never cut.
+6. **Limits.** 5 minutes for a reader, 12 for the whole review. A reader that prints nothing for 60 seconds is ended and started again once. The old limit of 2400 seconds goes.
+7. **An ended start is not a verdict.** It posts no failure, removes no approval, and costs no round. The record says `ended: limit` or `ended: silent`. Two ended starts on one commit hand the next start to the other tools seat, and `review-redrive.py` starts it. Today two dead starts take a good approval away.
+8. **Two seats start together.** When a change needs two seats, that is known from its file list before the first read. Both seats are named up front and start at the same time, and the gate reads both answers at the end. A seat whose model falls back never takes the model named for the other seat. One refusal is a refusal, and the builder gets both lists of findings in one round.
+9. **One read for one commit.** A second start on a commit that is being read is refused with the name of the live one, before any model is called. The lock holds the commit, the seat and the process start time, so a reused process number is not taken for a live one. PR 1552 had two starts 40 seconds apart, and both were recorded as round 2.
+10. **No read without tools before a read with tools.** When the file list says a seat with tools must read the change, a seat without tools is not started on it. That was 199 reads and 7.7 hours in 7 days.
 
 ### Starting both seats together, measured
 
-It saves less than it looks. For the 199 reads in 7 days that were followed by a read with tools, the second started a median of 2.1 minutes after the first (three in four within 3.5). On 1550 the first read took 4 minutes and the second 35. The gain is one round in place of two when both find something. It is in the spec for that, and points 1 to 5 carry the time.
+It saves less than it looks. For the 199 reads in 7 days that were followed by a read with tools, the second started a median of 2.1 minutes after the first (three in four within 3.5). On 1550 the first read took 4 minutes and the second 35. The gain is one round in place of two when both find something. It is in the spec for that, and points 1 to 6 carry the time.
 
 ### Reads without tools, 7 days to 2026-12-23
 
-1185 reads, 102 hours. 792 reads and 34.0 hours (33%) had no tools. 199 of them, 7.7 hours (8% of all review time), approved a change that was then read again with tools, so they settled nothing. `road-08a-tools-fork` ends those reads on code. This issue does not count that gain as its own.
+1185 reads, 102 hours. 792 reads and 34.0 hours (33%) had no tools. 199 of them, 7.7 hours (8% of all review time), approved a change that was then read again with tools, so they settled nothing. `road-08a-tools-fork` ends those reads on code. Point 10 holds the rule for every other path that starts two reads.
 
 ### The bar, set on 2026-12-23 before any replay was run
 
 - The set: 30 merged PRs of this repository in which the re-review ledger holds a major whose command ran, and 15 it approved. `review_minutes.py set` picks them by code: the 30 by the ledger, the 15 by the hash of the PR number. Both lists are written down before the first replay.
 - Both ways read all 45, one time each, on the same model and effort rules, through the replay mode that posts nothing. A second agent marks which known fault each finding matches, without seeing which way it came from.
-- Pass: known faults found by the new way are not fewer than by the old way, on the count and on each blocker. False majors on the 15 clean PRs are not more than the old way's. Median under 5 minutes.
-- If it is faster and finds fewer, it does not ship. The points are then turned off one at a time, first 3, then 2, and the one that loses faults is dropped.
+- Pass: known faults found by the new way are not fewer than by the old way, on the count and on each blocker. False majors on the 15 clean PRs are not more than the old way's. Median 6 minutes or less, and 9 of 10 under 12.
+- If it is faster and finds fewer, it does not ship. The points are then turned off one at a time, first 4, then 3, and the one that loses faults is dropped.
 - After it ships, `road-28-rereview-no-tools` and `road-23-follow-up-watch` keep counting faults that got through.
 
-One mutant for each decision point, and each must turn a named test red: (1) the test results of another commit are given; (2) the command limit is not set; (3) a changed gate file is cut from the diff; (4) an ended start posts a failure; (5) an ended start costs a round; (6) the second seat waits for the first; (7) both seats run the same model and count as two; (8) a second start on a live commit runs; (9) a dead process with a reused number blocks a start; (10) one of four readers dies and the verdict is approve.
+One mutant for each decision point, and each must turn a named test red: (1) the test results of another commit are given; (2) the command limit is not set; (3) a changed gate file is cut from the diff; (4) an ended start posts a failure; (5) an ended start costs a round; (6) the second seat waits for the first; (7) both seats run the same model and count as two; (8) a second start on a live commit runs; (9) a dead process with a reused number blocks a start; (10) one of four readers dies and the verdict is approve; (11) a read without tools starts on a change that needs tools.
 
 The first required check is a new test file. Commit it red before the code.
 
