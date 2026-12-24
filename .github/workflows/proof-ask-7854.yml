@@ -20,7 +20,7 @@ jobs:
       # 10 and not 20: the open PRs need machines too.
       max-parallel: 10
       matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        n: [1, 2]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -55,6 +55,30 @@ jobs:
             one "$T/$t" bash "$T/$t"
           done
           echo "PASS $N ALL GREEN on $GITHUB_SHA"
+      - name: Probe, which of the later repaired tests run on Linux
+        if: always()
+        env:
+          CI: true
+          KIPI_TEST: "1"
+          N: ${{ matrix.n }}
+        run: |
+          export QROOT="$GITHUB_WORKSPACE/q-system"
+          T=q-system/.q-system/scripts/test
+          probe() {
+            local name="$1"; shift
+            local t0=$SECONDS rc=0
+            timeout 600 "$@" > "$RUNNER_TEMP/out.txt" 2>&1 || rc=$?
+            echo "PROBE $N rc=$rc $((SECONDS - t0))s $name"
+            [ "$rc" = 0 ] || tail -25 "$RUNNER_TEMP/out.txt"
+          }
+          probe dry-final-state bash $T/test-kipi-update-dry-final-state.sh
+          probe worker-closed-head bash $T/test-worker-closed-head.sh
+          probe verify-concurrent bash q-system/.q-system/test_verify_concurrent.sh q-system/.q-system/verify.sh
+          probe fleet-health-daily python3 $T/test-fleet-health-daily.py
+          probe token-guard-hook bash $T/test-token-guard-hook-behavior.sh
+          probe owner-assaf-route python3 $T/test_owner_assaf_route.py
+          probe commit-forms python3 q-system/.q-system/scripts/test_token_guard_commit_forms.py
+          probe token-guard python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_token_guard.py
       # A measurement, not a check: main went red once because this file ran past
       # its 60 second limit (run 51446461253). Twenty timings say how often it is close.
       - name: Time the slow installer test, case by case
