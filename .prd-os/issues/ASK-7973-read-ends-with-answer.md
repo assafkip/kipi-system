@@ -8,6 +8,7 @@ allowed_files:
   - q-system/.q-system/scripts/review-ci-state.py
   - q-system/.q-system/scripts/pr-review-agent.sh
   - q-system/.q-system/tests/test_review_ci_state.py
+  - q-system/.q-system/tests/test_review_lean.py
   - q-system/.q-system/hold-label-consumers.json
   - q-system/.q-system/scripts/test/test-review-late-verdict.sh
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-review-late-verdict.sh.json
@@ -15,6 +16,7 @@ disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_review_ci_state.py
   - bash q-system/.q-system/scripts/test/test-review-late-verdict.sh
+  - python3 -m pytest -q q-system/.q-system/tests/test_review_lean.py
 required_reviews: []
 work_order: stated
 new_files:
