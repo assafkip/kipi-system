@@ -146,6 +146,9 @@ PY
   ok "#$1 with an unspent raise at the head is reviewed, and the raise is used"
   finish_case
 
+  # The next two cases do not depend on the pair: one pair, inside the gate's 60 s.
+  [ "$1" = 1068 ] || continue
+
   # THE RUNG'S OWN FLOW: the grant, then the commit it paid for, then the review. A grant
   # pinned to the head of its rung refused the very round it was for (PR #1508 round 9).
   new_case "$1" "$2"
