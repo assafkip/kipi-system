@@ -311,4 +311,4 @@ def test_ASK_7575_NEGATIVE_one_edit_beside_a_skeleton_file_holds_and_names_only_
     world["tick"]()
     assert git(live, "rev-parse", "HEAD") == head
     pages = world["paged"]()
-    assert len(pages) == 1 and "1 path(s): notes.md." in pages[0], pages
+    assert len(pages) == 1 and "1 path(s): notes.md" in pages[0], pages

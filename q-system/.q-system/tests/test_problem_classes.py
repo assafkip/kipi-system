@@ -158,15 +158,19 @@ def test_only_stamped_lines_count_because_the_log_also_quotes_itself(home):
     assert seen["C02"] == ["2026-12-19T01:00:00Z", "2026-12-19T03:30:00Z"] and missing == []
 
 
-def test_c09_stays_open_while_any_checkout_is_held(home):
+def test_c09_reads_a_held_checkout_and_is_silent_on_a_healthy_day(home):
     """Its one symptom line had printed once, on 2026-12-16, so the class was due to close
-    while the follow job wrote a refusal every 5 minutes (ASK-7953). Real tick lines."""
+    while a checkout sat held (ASK-7953). `diverged` is the default ff row's standing answer for
+    a client tree with its own commits, there on every tick, healthy or not: counted, the class
+    could never close, and two planned fixes would have read as two failed ones."""
     c09 = next(c for c in pc.load_ledger() if c["id"] == "C09")
     log = home / ".local/state/kipi/kipi-system/logs/checkout-follow.out.log"
     log.parent.mkdir(parents=True)
-    held = ["conflict 1, diverged 4, no-upstream 1, ok 11", "diverged 4, no-upstream 1, ok 12", "dirty-overlap 1, ok 16",
-            "ok 16, staged 1", "a-new-word 1, ok 16"]
-    well = ["ok 17", "busy 1, ok 16", "delegated 1, missing 1, no-upstream 1, ok 14", "fetch-failed 1, ok 16"]
+    held = ["conflict 1, diverged 4, no-upstream 1, ok 11", "diverged 4, dirty-overlap 1, ok 11",
+            "diverged 4, no-upstream 1, ok 12, staged 1", "busy-stuck 1, ok 16", "a-new-word 1, ok 16",
+            "diverged 4, kept 1, ok 13", "ok 17, refresh-failed 1", "ok 16, unfinished 1"]
+    well = ["diverged 4, no-upstream 1, ok 12", "busy 1, diverged 4, no-upstream 1, ok 11", "ok 17",
+            "delegated 1, diverged 4, missing 1, no-upstream 1, ok 10", "fetch-failed 1, ok 16"]
     for text, n in [(t, 1) for t in held] + [(t, 0) for t in well]:
         log.write_text(f"2026-12-23T22:32:09Z tick: {text}\n")
         assert len(pc.read_seen([c09], at(0))[0]["C09"]) == n, text

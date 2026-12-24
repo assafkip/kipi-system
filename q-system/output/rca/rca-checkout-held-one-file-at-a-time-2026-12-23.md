@@ -6,7 +6,7 @@
 **Structural-fix commit:** the same commit. The rule changed from "one bad file holds the checkout" to "one bad file holds itself".
 
 Problem-class: C09
-Whole fix: `checkout-follow.py` decides each conflicted, staged or edited file by itself, so no file can hold the commits that do not touch it, and a committed conflict ends by this script after 24 hours. The live number is the behind count in the follow job's own row for `ASK_AI_consultant`: 147 today, must read "now 0 behind".
+Whole fix: `checkout-follow.py` decides each conflicted, staged or edited file by itself, so no file can hold the commits that do not touch it, and a committed conflict ends by this script 24 hours after its page was delivered. The live number is the behind count in the follow job's own row for `ASK_AI_consultant`: 147 today, must read "now 0 behind".
 
 ## The answer to his question
 
@@ -63,13 +63,17 @@ type: process
 ### Root cause #4: the class that names this problem could not see it
 type: process
 
-C09 in `problem-classes.json` read one log for one phrase, "could not advance". That phrase has printed once, on 2026-12-16. So `problem_classes.py status` said `seen_7d=0`, and the 7-day rule was due to close the class. In the same week the follow job logged 152 refusals for this checkout. Fixed here: C09 now also reads the follow job's summary line, and any held target keeps the class open.
+C09 in `problem-classes.json` read one log for one phrase, "could not advance". That phrase has printed once, on 2026-12-16. So `problem_classes.py status` said `seen_7d=0`, and the 7-day rule was due to close the class. Since its last `ok` on December 15, the follow job had logged 46 conflict rows and 28 dirty-overlap rows for this checkout, and it logs a hold only when it starts or changes. Fixed here: C09 now also reads the follow job's summary line, and any held target keeps the class open.
+
+The first version of that line was wrong too. It matched all 2371 summary lines in the log, because four client checkouts read `diverged` on every one, healthy or not. The line now leaves `diverged` out. On the same 2371 lines it matches 2102 and is silent on the 269 where no checkout was held: 196 of the 232 on December 15, the last healthy day.
 
 ## What acts on a held checkout now
 
-- Conflicting commits: `checkout-follow.py`, 24 hours after the first refusal.
+- Conflicting commits: `checkout-follow.py`, once the file was held for 24 hours with this Mac awake. The clock starts when the page that names the file was delivered, and a new local commit on the file starts it again. Only the consulting row does this (`conflicts: settle`). The other three `merge` rows hold and page, as before.
 - A staged or edited file: `checkout-follow.py`, in the same 5-minute run. It never holds the checkout.
-- An edit that collides with origin: `checkout-follow.py` moves everything else. After 24 hours it files one ticket that asks for a PR with his lines. The real ticket door accepts that page (tested). When the PR merges, the next run takes the merged file.
+- An edit that collides with origin: `checkout-follow.py` moves everything else. After 24 hours it files one ticket that asks for a PR with his lines. The real ticket door accepts that page (tested). The commit has to name the id of his copy (`git hash-object`). When a commit on origin names it, the next run takes the merged file.
+- A run that stopped half way: the next run of `checkout-follow.py`, from the plan it wrote before the move.
+- A generator that failed: `checkout-follow.py`, every 15 minutes until it works.
 - Four other instances (two are private client or case work): nothing picks this up. They have local commits, they are in `ff` mode, and `--ff-only` can never move them. This change does not cover them. The switch is `mode: merge` in their policy rows, now that merge mode is safe around edited files. Each row needs the same replay first.
 - One target that is gone and one with no upstream: nothing acts, and nothing can fall behind there. They do not keep C09 open.
 - C13 and C14 still have no symptom line, so they can neither stop work nor close. That is a different change and is not made here. Nothing picks this up.
@@ -84,16 +88,30 @@ C09 in `problem-classes.json` read one log for one phrase, "could not advance". 
 - **Skeleton files:** `kipi-update.sh` writes them here. On a conflict the local copy stays when its bytes are the skeleton's own. The carry PR is how they reach origin. It is no longer needed for the checkout to move.
 - **Session documents** (`q-system/output/`, `q-system/memory/`): the instance's own sessions. The local copy stays.
 - **All other committed code:** a PR on origin. A local commit that conflicts holds for 24 hours, then the job takes origin's file and keeps a copy of the local one.
-- **A staged or edited file:** the person. If origin already has the edit, origin's file is taken. If the lines do not collide, both are merged. If they collide, his copy stays as it is and the checkout moves around it.
-- **`exemplars.jsonl` and `corrections.jsonl`:** rows with an id, written by live jobs and by PRs. Merged per row. A row changed on both sides is left as his.
+- **A staged or edited file:** the person. git's own 3-way merge decides. If it merges, the file gets both edits, and what was staged stays staged. If it collides, his copy stays as it is and the checkout moves around it. No other test may say "origin already has it".
+- **`exemplars.jsonl` and `corrections.jsonl`:** rows with an id, written by live jobs and by PRs. Merged per row, committed or not. A row changed on both sides is left as his.
 - **`fingerprint.json` and `style-thresholds.json`:** `voice.py` generates both from the exemplars. They stay with the rows on disk, and `voice.py` recomputes them only when they are stale.
 - **`feed.xml`:** origin stopped tracking it. The file on disk stays.
 
 ## Fixes shipped
 
 - `checkout-follow.py`: the merge commit is built without touching the checkout, and the checkout then fast-forwards to it. Git leaves a file alone when its index entry is already the target's, so a staged or edited file stays on disk where it is.
+- The plan for every file is on disk before the move. `land()` is the one function that finishes a move, in the same run or the next.
 - `checkout-follow.json`: names the two row ledgers and the two generated files for the consulting row.
 - Hold 1 (commits that conflict), hold 2 (a staged file) and hold 3 (edited files) are each settled by the rules in the section above.
+
+## The first version of this fix had the same kind of defect
+
+Four reviewers read PR #1539 at 5b09bc3c and found one blocker and six majors. All of them were real.
+
+- **A cheap test stood in for git's answer.** `has_edit()` counted lines and ignored their place. A moved line read as "origin already has it", and his file would have been replaced. It decided five places. My mutants came from my own list of decisions, so none of them moved a line.
+- **The move came before the record.** A stop between the two left his files on the old text, and the next run said ok.
+- **What it could not finish, it forgot:** a generator that failed once, a page that never arrived, a staged version that differed from the file.
+- **A measuring line was never run on a healthy day.** See root cause 4.
+
+What changed in how it is checked: the mutants come from the new decision points in the diff. The tests kill the job at the two points where a stop hurts.
+
+A second case came up the same evening. The skeleton's own checkout only fast-forwards, and git refuses that over an untracked file even when the bytes are equal. That is root cause 1 again, in the other mode. It now uses the same per-file answer and the same finisher.
 
 ## Was the whole fix already built?
 
@@ -109,16 +127,19 @@ C09 in `problem-classes.json` read one log for one phrase, "could not advance". 
 ## Verification
 
 - Ran the deployed code on the replica. Got `conflict: 147 behind`, 287 ahead and 147 behind after it.
-- Ran the new code on the same replica. Got `ok: merged 147 commits from origin/main, now 0 behind` in 6 seconds.
-- Compared all 40 of his files with their copies after the move. Got 39 byte for byte unchanged. The one changed file is the staged one: it now holds origin's version, which has all 6 lines he had staged. The 4 absent lines are lines origin deleted.
-- Ran the follow job's test files. Got every test passing on this branch.
-- Ran 15 mutants, one for each decision in the new code. The first run let 3 live. Changed or added a test for each and ran those again. Got all 15 caught, and the unmutated control passed.
+- Ran the new code on a replica of the checkout as it was at 4:57 PM Pacific, with 40 edited files and the 2 untracked files that origin also adds. Got `ok: merged 151 commits from origin/main, now 0 behind`.
+- Ran it again and killed the job right after the move. Got the same end state from the next run.
+- Compared all 42 of his files after the killed run. Got 41 byte for byte unchanged. The changed one is the staged file: it equals origin's version, and no line he wrote is absent.
+- Ran the named cases on the reviewed head 5b09bc3c. Got red: the moved line, the line main added elsewhere, the untracked directory, the stop between move and write, and the untracked file main also adds all fail there, each for its own reason. On this branch they pass.
+- The replica runs were done before the last edits of the evening (the `ff` case and three small changes in the merge code). The replica was cleaned up by then, so the last edits are proven by the tests only.
+- Ran 18 mutants, one per new decision point, each on its own test: all caught. Two survived at first. One showed a flag that did nothing, now removed. One showed a missing case, now added.
 - Not run: the live checkout. The follow job runs from a tree pinned to origin/main, so it moves only after this merges.
 
 ## Action items
 
 - [x] Each file is decided by itself in `merge_follow()`. Owner: Sana. Type: code
-- [x] A committed conflict ends by `checkout-follow.py` after 24 hours. Owner: Sana. Type: code
+- [x] A committed conflict ends by `checkout-follow.py`, 24 hours after its page arrived. Owner: Sana. Type: code
+- [x] A move that stopped half way is finished by the next run. Owner: Sana. Type: code
 - [x] A file kept back for 24 hours is paged as a PR a builder can open, and the job takes the merged file by itself afterwards. Owner: Sana. Type: code
 - [x] The real cases from this checkout are tests in `test_checkout_follow_one_file_ask_7953.py`. Owner: Sana. Type: test
 - [x] C09 reads the follow job's own summary line. Owner: Sana. Type: detection
@@ -129,6 +150,9 @@ C09 in `problem-classes.json` read one log for one phrase, "could not advance". 
 
 ## Lessons
 
+- "It already has this" is a question for the tool that merges, or for equal bytes. A count is not an answer.
+- Write the plan down before the step that cannot be taken back.
+- Run a new measuring line on a healthy day before trusting it on a bad one.
 - A fix for a stacked hold is done when a replica of the whole thing moves, not when its own line leaves the log.
 - An all-or-nothing rule makes the rarest file decide for the most common one.
 - A job that repairs pull requests does not repair folders. Ask what each repair job reads before saying stuck work is covered.

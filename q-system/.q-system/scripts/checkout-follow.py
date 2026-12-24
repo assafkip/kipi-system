@@ -10,10 +10,12 @@ short interval, not a webhook.
 
 One tick, per row of checkout-follow.json (the owner of each checkout and why):
   fetch, rev-parse HEAD and the upstream. Equal is the no-op: nothing else runs.
-  ff        this script moves it, --ff-only, never a merge.
+  ff        this script moves it, --ff-only, never a merge. An untracked file where the upstream
+            adds one holds only itself.
   merge     this script merges the upstream into local main, which is ahead by design
             (auto-commit state). A dirty or staged file holds only itself, never the merge;
-            a committed conflict holds SETTLE_S at most. Never a push, rebase or abort.
+            a committed conflict holds, for SETTLE_S on a row that says so. Never a push,
+            rebase or abort.
   delegate  the named owner moves it; this only runs the owner when behind.
   hold      nothing moves it.
 
@@ -32,12 +34,10 @@ import hashlib
 import importlib.util
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
-from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -60,8 +60,9 @@ DELEGATE_RETRY_S = int(os.environ.get("KIPI_CHECKOUT_FOLLOW_DELEGATE_RETRY_S", "
 RESAY_S = 20 * 3600
 # A run that stays busy this long is stuck, not busy: it pages (once).
 BUSY_PAGE_S = int(os.environ.get("KIPI_CHECKOUT_FOLLOW_BUSY_PAGE_S", "3600"))
-# A committed conflict nobody resolved in this time is settled HERE, by this script, with the
-# upstream's file; a file kept back this long is paged with the PR that would end it (ASK-7953).
+# On a row with `"conflicts": "settle"`, a committed conflict nobody resolved in this time is
+# settled HERE, by this script, with the upstream's file. On every merge row, a file kept back
+# this long is paged with the PR that would end it (ASK-7953).
 SETTLE_S = int(os.environ.get("KIPI_CHECKOUT_FOLLOW_SETTLE_S", str(24 * 3600)))
 # An instance's own sessions write these (hooks/auto-commit.py commits them on local main), and
 # nothing runs them, so on a conflict the local file is the one to keep.
@@ -158,10 +159,15 @@ def read_state(name: str) -> dict:
         return {"state": "ok", "since": time.time()}
 
 
-def outcome(target: dict, state: str, detail: str) -> str:
-    """Record `state`; page on a change into a non-ok state, once. Returns the state kept."""
+def outcome(target: dict, state: str, detail: str, key: str = "") -> str:
+    """Record `state`; page on a change into a non-ok state, once. Returns the state kept.
+
+    `key` names one page inside a state that can need more than one ("conflict:<which files>").
+    Without it, a state already paged that way is the same page again."""
     name = target["name"]
     prev = read_state(name)
+    new_page = bool(key) and key not in prev.get("paged", [])
+    key = key or next((k for k in reversed(prev.get("paged", [])) if k.startswith(state + ":")), state)
     # busy and busy-stuck are one family: resetting `since` on the flip back to busy paged
     # a stuck job every BUSY_PAGE_S instead of once (self-review before PR, ASK-7062).
     family = lambda s: "busy" if s in ("busy", "busy-stuck") else s  # noqa: E731
@@ -175,7 +181,7 @@ def outcome(target: dict, state: str, detail: str) -> str:
     # 5 diverged client trees on every tick, 1440 repeat lines a day (ASK-7062, after #1193).
     # ok is excluded: a fast-forward is ok -> ok and is the one line that says a tree moved
     # (PR #1194 review major: the first version of this guard swallowed it).
-    if not (state == prev.get("state") and state not in ("ok", "busy", "busy-stuck")):
+    if new_page or not (state == prev.get("state") and state not in ("ok", "busy", "busy-stuck")):
         log(f"{name}: {state}: {detail}")
     # ONCE PER STATE SINCE THE LAST ok, not once per change from the previous tick. A
     # transient busy or fetch-failed tick between two dirty ticks re-paged the same dirt
@@ -206,10 +212,10 @@ def outcome(target: dict, state: str, detail: str) -> str:
                 log(f"{name}: recovery report failed (rc {rc}); state kept at {prev.get('state')} so the next tick reports again")
                 return prev.get("state", "ok")
     if (state not in ("ok", "busy") and target.get("page", True)
-            and (state not in paged or time.time() - said_at.get(state, 0) >= RESAY_S)):
+            and (key not in paged or time.time() - said_at.get(key, 0) >= RESAY_S)):
         # A repeat carries the text of the first page: a new one would open a second ticket
         # and the recovery below would close only one of them.
-        msg = paged_msgs.get(state) or f"checkout-follow {state} for {name} ({target['path']}): {detail}"
+        msg = paged_msgs.get(key) or f"checkout-follow {state} for {name} ({target['path']}): {detail}"
         try:
             rc = subprocess.run(["bash", NOTIFY, msg], capture_output=True, timeout=120).returncode
         except (OSError, subprocess.TimeoutExpired):
@@ -217,10 +223,10 @@ def outcome(target: dict, state: str, detail: str) -> str:
         if rc != 0:
             log(f"{name}: page failed (rc {rc}); state kept at {prev.get('state')} so the next tick pages again")
             return prev.get("state", "ok")
-        if state not in paged:
-            paged.append(state)
-        paged_msgs[state] = msg
-        said_at[state] = time.time()
+        if key not in paged:
+            paged.append(key)
+        paged_msgs[key] = msg
+        said_at[key] = time.time()
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = _state_file(name).with_suffix(".tmp")
     tmp.write_text(json.dumps({"state": state, "since": since, "detail": detail, "at": now_iso(),
@@ -342,23 +348,11 @@ def unexpected_dirt(path: str, allow: list[str]) -> list[str]:
 
 def dirty_paths(path: str) -> list[str] | None:
     """Every path `git status --porcelain` names, untracked included (an untracked file the
-    merge would add is in its way too). Untracked dirs come collapsed, ending in '/'."""
+    merge would add is in its way too)."""
     r = git(path, "status", "--porcelain", "-z", "--no-renames", timeout=300)
     if r.returncode != 0:
         return None
     return [e[3:] for e in r.stdout.split("\0") if len(e) > 3]
-
-
-def overlap(changed: list[str], dirty: list[str]) -> list[str]:
-    """Merge-changed paths that touch a dirty path: equal, inside a dirty dir, or a path the
-    merge turns into a file where the live tree has files under it."""
-    hits = []
-    for p in changed:
-        for d in dirty:
-            if p == d or (d.endswith("/") and p.startswith(d)) or d.startswith(p + "/"):
-                hits.append(p)
-                break
-    return hits
 
 
 def hook_running(path: str) -> bool:
@@ -487,7 +481,9 @@ def keep_copy(target: dict, rel: str, data: bytes) -> Path:
     """Named by content, so the same bytes levelled twice keep one copy."""
     d = STATE_DIR / "levelled"
     d.mkdir(parents=True, exist_ok=True)
-    f = d / f"{target['name']}-{hashlib.sha256(data).hexdigest()[:12]}-{rel.replace('/', '_')}"
+    # A file name holds 255 bytes, and a path may be longer: its tail says enough.
+    tail = rel.replace("/", "_").encode()[-150:].decode(errors="ignore")
+    f = d / f"{target['name']}-{hashlib.sha256(data).hexdigest()[:12]}-{tail}"
     f.write_bytes(data)
     return f
 
@@ -567,10 +563,32 @@ def ledger_attrs() -> list[str]:
 # ---- one file at a time (ASK-7953) -----------------------------------------------------
 # The scar. Three merged fixes (consulting #1099 and #1100, kipi-system #1484) each removed one
 # reason, and consulting's checkout stayed held from 2026-12-15 to 12-23, because every rule
-# here was all or nothing. One RCA whose two copies differed by a final newline held 147
+# here was all or nothing: one document whose two copies differed by a final newline held 147
 # commits, and so did one staged file whose edit was already on main. Now each file is decided
-# by itself. His copy is never replaced by a version that lacks his edit, and the commits that
-# do not touch it move.
+# by itself, and the commits that do not touch it move.
+#
+# TWO RULES, BOTH FROM THE FIRST REVIEW OF PR #1539.
+# 1. "The other side already has this edit" is git's own 3-way answer or equal bytes, never a
+#    count of lines. The first version compared the versions as bags of lines, so a moved line,
+#    or a line main added somewhere else, read as already there and his edit was replaced.
+# 2. The whole plan is on disk before the checkout moves, and land() is the one place that
+#    finishes it, in this run or the next. The first version moved, then wrote: a stop between
+#    the two left his files on the old text with no record, and the next tick said ok.
+
+# What one tick may add to a conflict's age: the interval is 300 s, so a night asleep is not
+# time in which anybody could have answered the page.
+TICK_CAP_S = 900
+REFRESH_RETRY_S = 900
+SIDE_ROWS = ("-kept", "-derived")
+
+
+def git_bytes(path: str, *args, data: bytes | None = None, env=None) -> bytes:
+    r = subprocess.run(["git", "-C", str(path), *args], env=_env(env), input=data,
+                       capture_output=True, timeout=300)
+    if r.returncode != 0:
+        raise RuntimeError(f"git {args[0]}: {r.stderr.decode(errors='replace').strip()[:200]}")
+    return r.stdout
+
 
 def show(path: str, spec: str) -> bytes | None:
     r = subprocess.run(["git", "-C", str(path), "cat-file", "blob", spec], env=_env(),
@@ -578,14 +596,16 @@ def show(path: str, spec: str) -> bytes | None:
     return r.stdout if r.returncode == 0 else None
 
 
+def store(path: str, data: bytes) -> str:
+    return git_bytes(path, "hash-object", "-w", "--stdin", data=data).decode().strip()
+
+
 def entries(path: str, ref: str, rels: list[str]) -> dict[str, str]:
     """rel -> "mode blob" at ref."""
     out = {}
     for i in range(0, len(rels), 200):
-        r = git(path, "--literal-pathspecs", "ls-tree", "-z", ref, "--", *rels[i:i + 200])
-        if r.returncode != 0:
-            raise RuntimeError(f"git ls-tree {ref}: {r.stderr.strip()[:200]}")
-        for row in filter(None, r.stdout.split("\0")):
+        raw = git_bytes(path, "--literal-pathspecs", "ls-tree", "-z", ref, "--", *rels[i:i + 200])
+        for row in filter(None, os.fsdecode(raw).split("\0")):
             meta, rel = row.split("\t", 1)
             mode, kind, blob = meta.split()
             if kind == "blob":
@@ -593,11 +613,34 @@ def entries(path: str, ref: str, rels: list[str]) -> dict[str, str]:
     return out
 
 
-def has_edit(base: bytes | None, edited: bytes, other: bytes) -> bool:
-    """Does `other` already carry the edit base -> edited? Every line it added is added there
-    too, and every line it removed is gone there too."""
-    b, e, o = (Counter((x or b"").splitlines()) for x in (base, edited, other))
-    return not ((e - b) - (o - b)) and not ((b - e) - (b - o))
+def index_entries(path: str, rels: list[str]) -> dict[str, str]:
+    """rel -> "mode blob" in the index."""
+    out = {}
+    for i in range(0, len(rels), 200):
+        raw = git_bytes(path, "--literal-pathspecs", "ls-files", "-s", "-z", "--", *rels[i:i + 200])
+        for row in filter(None, os.fsdecode(raw).split("\0")):
+            meta, rel = row.split("\t", 1)
+            mode, blob, stage = meta.split()
+            if stage == "0" and rel in rels:
+                out[rel] = f"{mode} {blob}"
+    return out
+
+
+def set_index(path: str, want: dict[str, str | None], env=None) -> None:
+    """All of them or none: one git process, so one index.lock. Entry by entry, a lock taken
+    half way left the upstream's version staged for the files already done (PR #1539 review)."""
+    if want:
+        git_bytes(path, "update-index", "-z", "--index-info", env=env, data=b"".join(
+            os.fsencode(f"{e or '0 ' + '0' * 40}\t{p}\0") for p, e in want.items()))
+
+
+def edit_tree(path: str, tree: str, take: dict[str, str | None]) -> str:
+    """`tree` with each path set to its entry (None removes it), through a throwaway index."""
+    with tempfile.TemporaryDirectory() as d:
+        env = {"GIT_INDEX_FILE": f"{d}/index"}
+        git_bytes(path, "read-tree", tree, env=env)
+        set_index(path, take, env)
+        return git_bytes(path, "write-tree", env=env).decode().strip()
 
 
 def merge_rows(base: bytes | None, mine: bytes, theirs: bytes, key: str) -> bytes | None:
@@ -616,15 +659,17 @@ def merge_rows(base: bytes | None, mine: bytes, theirs: bytes, key: str) -> byte
         b, m, t = rows(base), rows(mine), rows(theirs)
     except (ValueError, KeyError, TypeError):
         return None
-    out = []
+    out = {}
     for k in list(t) + [k for k in m if k not in t]:
         was, his, new = b.get(k), m.get(k), t.get(k)
         if his != new and was not in (his, new):
             return None
         pick = new if his == was else his
         if pick is not None:
-            out.append(pick)
-    return b"".join(line + b"\n" for line in out)
+            out[k] = pick
+    if out == m:
+        return mine  # it holds every row already: a live job may have this file open
+    return b"".join(line + b"\n" for line in out.values())
 
 
 def merge_lines(base: bytes, mine: bytes, theirs: bytes) -> bytes | None:
@@ -640,55 +685,95 @@ def merge_lines(base: bytes, mine: bytes, theirs: bytes) -> bytes | None:
 
 
 def settle_file(target: dict, rel: str, base: bytes | None, mine: bytes, theirs: bytes) -> bytes | None:
-    """What the working file should hold after the move, or None: keep his copy as it is."""
-    if has_edit(base, mine, theirs):
-        return theirs
-    if has_edit(base, theirs, mine):
+    """The bytes that hold both edits, or None: they collide. THE ONE ANSWER every caller asks:
+    his file on disk, his staged version, and a ledger committed on both sides. A result equal
+    to `theirs` is what "the upstream already has his edit" means here, and nothing else is."""
+    if theirs in (mine, base):
         return mine
+    if mine == base:
+        return theirs
     key = target.get("row_keys", {}).get(rel)
     if key:
         return merge_rows(base, mine, theirs, key)
-    return merge_lines(base, mine, theirs) if base is not None else None
+    if base is None:
+        # Both sides added it, so git has nothing to merge from. The upstream's holds his when it
+        # has every line of his IN THE SAME ORDER: it only added to it.
+        rest = iter(theirs.splitlines())
+        return theirs if all(line in rest for line in mine.splitlines()) else None
+    return merge_lines(base, mine, theirs)
 
+
+# ---- the records beside the state ------------------------------------------------------
 
 def notes_file(target: dict) -> Path:
     return STATE_DIR / f"{target['name']}.files.json"
 
 
-def read_notes(target: dict) -> dict:
-    """{"conflict": {path: first seen}, "kept": {path: {"since", "base"}}}"""
+def move_file(target: dict) -> Path:
+    return STATE_DIR / f"{target['name']}.move.json"
+
+
+def read_json(f: Path) -> dict:
     try:
-        return json.loads(notes_file(target).read_text())
+        return json.loads(f.read_text())
     except (OSError, ValueError):
         return {}
 
 
+def write_json(f: Path, doc: dict) -> None:
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(".tmp")
+    with open(tmp, "w") as out:
+        json.dump(doc, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(tmp, f)
+
+
+def read_notes(target: dict) -> dict:
+    """{"conflict": {path: {"local": entry, "held": seconds or None, "at"}},
+        "kept": {path: {"since", "base": "commit:path"}},
+        "refresh": {derived input: time of the last try}}"""
+    return read_json(notes_file(target))
+
+
 def write_notes(target: dict, notes: dict) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = notes_file(target).with_suffix(".tmp")
-    tmp.write_text(json.dumps(notes))
-    os.replace(tmp, notes_file(target))
+    write_json(notes_file(target), notes)
 
 
 def report_kept(target: dict, path: str) -> None:
     """A file kept back holds no commit, but it is old text for as long as it stays. Past
     SETTLE_S it is one ticket a builder can do: a PR that puts his lines on the upstream.
-    When that merges, has_edit() is true and the next tick takes the upstream's file."""
-    notes = read_notes(target)
-    kept = {p: k for p, k in notes.get("kept", {}).items()
-            if git(path, "--literal-pathspecs", "diff", "--quiet", "HEAD", "--", p).returncode == 1}
+
+    It ends only when the file equals the upstream's. Equal to HEAD is not the end: the
+    checkout's own auto-commit can commit it, and then local main carries the old text."""
+    notes, up = read_notes(target), target["upstream"]
+    kept = {}
+    for p, k in notes.get("kept", {}).items():
+        now, theirs = _bytes(Path(path) / p), show(path, f"{up}:{p}")
+        if None not in (now, theirs) and now != theirs:
+            kept[p] = k
     if kept != notes.get("kept", {}):
         write_notes(target, dict(notes, kept=kept))
     old = sorted(p for p, k in kept.items() if time.time() - k["since"] >= SETTLE_S)
     row = dict(target, name=f"{target['name']}-kept")
-    up = target["upstream"]
     if old:
         outcome(row, "kept", f"{len(old)} file(s) here hold edits on lines {up} also changed: "
                 f"{', '.join(old[:8])}. To do: open a PR on that repo that adds to {up} the lines of his "
-                f"that `git -C {path} diff HEAD -- <file>` shows. checkout-follow.py then takes the "
-                "merged file here by itself")
+                f"that `git -C {path} diff {up} -- <file>` shows, and put the output of `git hash-object "
+                "<file>` for his copy in the commit message. checkout-follow.py reads that id and then "
+                "takes the merged file here by itself")
     elif read_state(row["name"]).get("state") != "ok":
         outcome(row, "ok", "no file is kept back")
+
+
+def carried(path: str, ref: str, rel: str, since: str, mine: bytes) -> bool:
+    """A commit on `ref` that changes this file names these exact bytes: the PR the page above
+    asks for. Whoever wrote it looked at his copy and placed his lines, which no comparison of
+    texts can prove once both sides changed the same lines. A later edit has another id."""
+    blob = git_bytes(path, "hash-object", "--stdin", data=mine).decode().strip()
+    return bool(git_bytes(path, "--literal-pathspecs", "log", "--format=%H", "-F", f"--grep={blob}",
+                          f"{since}..{ref}", "--", rel).strip())
 
 
 def skeletons_own(p: str, entry: str) -> bool:
@@ -699,85 +784,112 @@ def skeletons_own(p: str, entry: str) -> bool:
         return False  # could not look is not "it is the skeleton's"
 
 
-def put_entry(run, p: str, entry: str | None) -> None:
-    if entry:
-        mode, blob = entry.split()
-        run("update-index", "--add", "--cacheinfo", f"{mode},{blob},{p}")
-    else:
-        run("update-index", "--force-remove", "--", p)
+# ---- the merge -------------------------------------------------------------------------
 
+def merged_tree(target: dict, path: str, head: str, ref: str) -> tuple[str | None, list[str], list[str], str]:
+    """(tree, conflicts that hold, notes for the log, error). Writes objects and notes only.
 
-def edit_tree(path: str, tree: str, take: dict[str, str | None]) -> str:
-    """`tree` with each path set to its entry (None removes it), through a throwaway index."""
-    with tempfile.TemporaryDirectory() as d:
-        def idx(*args):
-            r = subprocess.run(["git", "-C", path, *args], env=_env({"GIT_INDEX_FILE": f"{d}/index"}),
-                               capture_output=True, text=True, timeout=300)
-            if r.returncode != 0:
-                raise RuntimeError(f"git {args[0]}: {r.stderr.strip()[:200]}")
-            return r.stdout.strip()
-        idx("read-tree", tree)
-        for p, entry in take.items():
-            put_entry(idx, p, entry)
-        return idx("write-tree")
-
-
-def merged_tree(target: dict, path: str, ref: str) -> tuple[str | None, list[str], list[str], str]:
-    """(tree, conflicts that hold, notes for the log, error). Writes objects only.
-
-    A conflicted path takes ONE side's whole file, never a mix:
-      * the upstream already has the local edit    -> the upstream's
+    Git already said these paths do not merge, so each one takes ONE side's whole file:
       * the local bytes are the skeleton's own     -> local (kipi-update.sh writes it here;
         origin keeps the worker's edit, and the next sync writes the skeleton's here anyway)
+    and, on a row with `"conflicts": "settle"`:
       * a session document (SESSION_DOCS)          -> local
-      * anything else holds and pages until SETTLE_S, then the upstream's: code has one
-        writer, a PR on origin. The local version stays in this checkout's history and in
-        `levelled`."""
+      * a `row_keys` ledger                        -> both sides' rows
+      * a `derived` output                         -> the upstream's, and the generator runs
+      * anything else holds until it was held SETTLE_S with the page delivered, then the
+        upstream's: code has one writer, a PR on origin. The local version stays in this
+        checkout's history and in `levelled`. A new local commit on it starts a new hold."""
     mt = git(path, *ledger_attrs(), "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
-             "HEAD", ref, timeout=300)
+             head, ref, timeout=300)
     fields = [f for f in mt.stdout.split("\0") if f]
     if mt.returncode not in (0, 1) or not fields:
         return None, [], [], f"git merge-tree exited {mt.returncode}: {(mt.stderr or '').strip()[:200]}"
     tree, paths = fields[0], sorted(set(fields[1:])) if mt.returncode == 1 else []
-    notes = read_notes(target)
-    seen = {p: notes.get("conflict", {}).get(p, time.time()) for p in paths}
-    if seen != notes.get("conflict", {}):
-        write_notes(target, dict(notes, conflict=seen))
-    if not paths:
-        return tree, [], [], ""
-    base = git(path, "merge-base", "HEAD", ref).stdout.strip()
-    ours, theirs = entries(path, "HEAD", paths), entries(path, ref, paths)
-    take, hold, say = {}, [], []
+    notes, now = read_notes(target), time.time()
+    seen, take, hold, say = {}, {}, [], []
+    base = git(path, "merge-base", head, ref).stdout.strip()
+    ours, theirs = entries(path, head, paths), entries(path, ref, paths)
+    settle = target.get("conflicts") == "settle"
+    outputs = {p for d in target.get("derived", []) for p in d["outputs"]}
     for p in paths:
         o, t = ours.get(p), theirs.get(p)
-        mine = show(path, f"HEAD:{p}") if o else None
-        new = show(path, f"{ref}:{p}") if t else None
-        if mine is not None and new is not None and has_edit(show(path, f"{base}:{p}"), mine, new):
-            take[p] = t
-            say.append(f"{p}: {ref} already has the local edit")
-        elif o and skeletons_own(p, o):
+        if o and skeletons_own(p, o):
             take[p] = o
             say.append(f"kept the skeleton's version here of {p}")
-        elif o and p.startswith(SESSION_DOCS):
+            continue
+        if settle and o and p.startswith(SESSION_DOCS):
             take[p] = o
             say.append(f"kept the local session document {p}")
-        elif (o or t) and time.time() - seen[p] >= SETTLE_S:
+            continue
+        if settle and o and t and p in target.get("row_keys", {}):
+            both = settle_file(target, p, show(path, f"{base}:{p}"), show(path, f"{head}:{p}"),
+                               show(path, f"{ref}:{p}"))
+            if both is not None:
+                take[p] = f"{t.split()[0]} {store(path, both)}"
+                say.append(f"{p}: holds both sides' rows")
+                continue
+        if settle and t and p in outputs:
             take[p] = t
-            where = f" (local copy in {keep_copy(target, p, mine)})" if mine is not None else ""
+            say.append(f"{p}: generated, made again after the move")
+            continue
+        was = notes.get("conflict", {}).get(p, {})
+        held = was.get("held") if was.get("local") == o else None
+        if held is not None:
+            held += min(max(now - was["at"], 0), TICK_CAP_S)
+        seen[p] = {"local": o, "held": held, "at": now}
+        if settle and (o or t) and held is not None and held >= SETTLE_S:
+            take[p] = t
+            where = f" (local copy in {keep_copy(target, p, show(path, f'{head}:{p}'))})" if o else ""
             say.append(f"{p}: held past {SETTLE_S // 3600}h, took {ref}'s version{where}")
         else:
             hold.append(p)
+    if seen or notes.get("conflict"):
+        write_notes(target, dict(notes, conflict=seen))
     if hold:
         return None, hold, [], ""
-    return edit_tree(path, tree, take), [], say, ""
+    return (edit_tree(path, tree, take) if take else tree), [], say, ""
 
 
-def plan_files(target: dict, path: str, tree: str, hits: list[str]) -> tuple[dict, list[str], list[str]]:
-    """({path: (his bytes, bytes to write or None, tree entry)}, paths that still hold, the
-    rule gate's own reverts).
-    Reads only. None to write means the file on disk stays exactly as it is."""
-    kept = read_notes(target).get("kept", {})
-    new = entries(path, tree, hits)
+def page_conflict(target: dict, ref: str, behind: int, held: list[str]) -> str:
+    """The hold's clock starts when a page that names the file was delivered. A file that joins
+    a hold already paged, or a new local commit on one, is a new page."""
+    text = f"{behind} behind {ref}, not merged: local commits conflict with it in "
+    if target.get("conflicts") != "settle":
+        return outcome(target, "conflict", f"{text}{len(held)} path(s): {', '.join(held[:8])}")
+    seen = read_notes(target)["conflict"]
+    fresh = [p for p in held if seen[p]["held"] is None]
+    if not fresh:
+        return outcome(target, "conflict", f"{text}{len(held)} path(s)")
+    key = "conflict:" + hashlib.sha256(json.dumps([(p, seen[p]["local"]) for p in fresh]).encode()).hexdigest()[:12]
+    kept = outcome(target, "conflict", f"{text}{len(fresh)} path(s): {', '.join(fresh)}. Next: "
+                   f"checkout-follow.py takes {ref}'s version once this was held for {SETTLE_S // 3600}h "
+                   "with this Mac awake, and keeps a copy of the local one", key=key)
+    if key in read_state(target["name"]).get("paged", []) or not target.get("page", True):
+        notes, now = read_notes(target), time.time()
+        for p in fresh:
+            notes["conflict"][p].update(held=0, at=now)
+        write_notes(target, notes)
+    return kept
+
+
+def executable(entry: str | None) -> bool:
+    return bool(entry) and entry.split()[0] == "100755"
+
+
+def plan_files(target: dict, path: str, head: str, ref: str, tree: str,
+               hits: list[str]) -> tuple[dict, list[str], list[str]]:
+    """({path: plan}, paths that still hold, the rule gate's own reverts). Writes objects only.
+
+    A plan, all of it plain data so it can be read back from the move record:
+      mine, want  blob ids: his bytes, and the bytes to write (None: leave the file alone)
+      kept        his edit collides with the upstream's, so his copy stays
+      base        what his edit was made on, as "commit:path"
+      entry       the merge's entry; index, staged: the index entry before the move and the
+                  one to put back after it ("-" when nothing was staged)
+      fixed       the decision does not come from his edit, so a newer write is left alone
+      mode        his file's mode is HEAD's, so it follows the merge's"""
+    notes_kept = read_notes(target).get("kept", {})
+    old, new, idx = entries(path, head, hits), entries(path, tree, hits), index_entries(path, hits)
     plan, hold, gates = {}, [], [p for p in hits if is_gate_revert(path, p)]
     for p in hits:
         f = Path(path) / p
@@ -786,98 +898,84 @@ def plan_files(target: dict, path: str, tree: str, hits: list[str]) -> tuple[dic
                 or new.get(p, "100644").split()[0] not in ("100644", "100755"):
             hold.append(p)  # a directory or a link where the other side has a file
             continue
+        base = notes_kept[p]["base"] if p in notes_kept else f"{head}:{p}"
         theirs = show(path, f"{tree}:{p}") if p in new else None
-        if mine is None or theirs is None:
-            # He deleted it, or the upstream stopped tracking a file something here still
-            # writes (feed.xml, 2026-12-15). What is on disk stays as it is.
-            plan[p] = (mine, None, new.get(p))
-            continue
-        # The base of a kept file is the one it had when it was first kept: HEAD has moved past
-        # it since, and against HEAD his copy would read as a revert of the upstream's edit.
-        base = show(path, kept[p]["base"] if p in kept else f"HEAD:{p}")
-        want = theirs if p in gates else settle_file(target, p, base, mine, theirs)
-        plan[p] = (mine, want if want != mine else None, new[p])
+        was = show(path, base)
+        row = {"mine": store(path, mine) if mine is not None else None, "want": None, "kept": False,
+               "base": base, "entry": new.get(p), "index": idx.get(p), "staged": "-",
+               "fixed": p in gates, "mode": mine is not None and p in old
+               and bool(f.stat().st_mode & 0o100) == executable(old[p])}
+        # He deleted it, or the upstream stopped tracking a file something here still writes
+        # (feed.xml, 2026-12-15): what is on disk stays as it is.
+        if mine is not None and theirs is not None:
+            if p in gates or (p in notes_kept and carried(path, ref, p, base.split(":")[0], mine)):
+                want = theirs
+            else:
+                want = settle_file(target, p, was, mine, theirs)
+            row["kept"] = want is None
+            row["want"] = store(path, want) if want is not None else None
+        if theirs is not None and idx.get(p) != old.get(p):
+            staged = show(path, idx[p].split()[1]) if p in idx else None
+            if staged is None:
+                row["staged"] = None  # he staged the deletion
+            elif staged != mine or row["want"] is None:
+                both = settle_file(target, p, was, staged, theirs)
+                row["staged"] = idx[p] if both is None else f"{idx[p].split()[0]} {store(path, both)}"
+            else:
+                row["staged"] = f"{idx[p].split()[0]} {row['want']}"
+        plan[p] = row
     # A generated file follows its input, never a merge of two runs' numbers.
     for d in target.get("derived", []):
         src = d["input"]
         upstreams = show(path, f"{tree}:{src}")
         if src in plan:
-            final = plan[src][1] if plan[src][1] is not None else plan[src][0]
+            final = show(path, plan[src]["want"] or plan[src]["mine"] or "-")
         else:
             final = _bytes(Path(path) / src)
-            if final == show(path, f"HEAD:{src}"):
+            if final == show(path, f"{head}:{src}"):
                 final = upstreams  # clean here, so the move writes the upstream's
         for p in d["outputs"]:
-            if p in plan and plan[p][0] is not None and p in new:
-                theirs = show(path, f"{tree}:{p}")
-                take = final == upstreams and theirs != plan[p][0]
-                plan[p] = (plan[p][0], theirs if take else None, new[p])
+            if p in plan and plan[p]["mine"] and p in new:
+                row = plan[p]
+                row.update(kept=False, fixed=True, want=new[p].split()[1] if final == upstreams else None)
+                if row["staged"] != "-":
+                    row["staged"] = "-" if row["want"] else row["index"]
     return plan, hold, gates
 
 
-def write_file(f: Path, data: bytes, expect: bytes) -> bool:
+def keep_copies(target: dict, path: str, plan: dict) -> None:
+    head = entries(path, "HEAD", list(plan))
+    for p, row in plan.items():
+        # What HEAD holds is in the history already.
+        for blob in {row["mine"], (row["index"] or "").split(" ")[-1]} - {None, "", head.get(p, "").split(" ")[-1]}:
+            if f"100644 {blob}" != row["entry"]:
+                keep_copy(target, p, show(path, blob))
+
+
+def in_the_way(target: dict, path: str, ref: str) -> list[str]:
+    """What an --ff-only move refuses on and this script can decide: a file here that git does not
+    track and `ref` adds (git refuses even on equal bytes), and a file kept back earlier."""
+    def names(*extra):
+        raw = git_bytes(path, "diff", "--name-only", "-z", "--no-renames", *extra, "HEAD", ref)
+        return [p for p in os.fsdecode(raw).split("\0") if p]
+    adds = [p for p in names("--diff-filter=A") if os.path.lexists(os.path.join(path, p))]
+    tracked = index_entries(path, adds)
+    kept = read_notes(target).get("kept", {})
+    return sorted({p for p in adds if p not in tracked} | ({*names()} & {*kept} if kept else set()))
+
+
+def write_file(f: Path, data: bytes, expect: bytes, mode: int | None) -> bool:
     """Replace f only while it still holds the bytes that were decided on."""
-    tmp = f.with_name(f.name + ".follow-tmp")
-    tmp.write_bytes(data)
-    shutil.copymode(f, tmp)
-    if _bytes(f) != expect:
-        tmp.unlink()
-        return False
-    os.replace(tmp, f)
-    return True
-
-
-def move_to(target: dict, path: str, head: str, ref: str, tree: str, plan: dict) -> str:
-    """Commit the merge and fast-forward to it with every planned path's index entry already the
-    target's, so git leaves the file on disk alone. "" when it moved, else why not, with the
-    index put back.
-
-    A dirty file the upstream stopped tracking takes a second step: git refuses to drop a path
-    whose file differs. So the checkout first moves to the same merge with that path still in
-    it, then the branch swaps to the real one. A stop in between leaves a valid merge."""
-    def index(*args):
-        r = git(path, *args)
-        if r.returncode != 0:
-            raise RuntimeError(f"git {args[0]}: {r.stderr.strip()[:200]}")
-        return r.stdout.strip()
-
-    def commit(t):
-        branch = target.get("branch", "main")
-        return index("commit-tree", t, "-p", head, "-p", ref, "-m",
-                     f"Merge {ref} into {branch} (checkout-follow)")
-
-    tracked = entries(path, head, list(plan))
-    gone = {p: tracked[p] for p, (mine, _w, entry) in plan.items()
-            if entry is None and mine is not None and p in tracked}
-    before = {}
-    for p, (mine, _want, _entry) in plan.items():
-        row = git(path, "--literal-pathspecs", "ls-files", "-s", "-z", "--", p).stdout.split("\0")[0]
-        before[p] = " ".join(row.split("\t")[0].split()[:2]) if row else None
-        if mine is not None:
-            keep_copy(target, p, mine)
-        staged = show(path, before[p].split()[1]) if before[p] else None
-        if staged is not None and staged != show(path, f"{head}:{p}"):
-            keep_copy(target, p, staged)  # a staged version can differ from the file on disk
-    final = first = ""
+    tmp = f.with_name(f".{hashlib.sha256(f.name.encode()).hexdigest()[:8]}.follow-tmp")
     try:
-        final = first = commit(tree)
-        if gone:
-            first = commit(edit_tree(path, tree, gone))
-        for p, (_mine, _want, entry) in plan.items():
-            put_entry(index, p, gone.get(p, entry))
-        r = git(path, "merge", "--ff-only", "-q", first, timeout=300)
-        why = " ".join((r.stderr or r.stdout).strip().splitlines()[:3]) or f"git merge exited {r.returncode}"
-    except (RuntimeError, subprocess.TimeoutExpired) as e:
-        why = str(e)
-    if not first or git(path, "rev-parse", "HEAD").stdout.strip() != first:
-        for p, entry in before.items():
-            put_entry(index, p, entry)
-        return why
-    if gone:
-        index("update-ref", "-m", "checkout-follow: stop tracking what the upstream dropped", "HEAD", final, first)
-        for p in gone:
-            put_entry(index, p, None)
-    return ""
+        tmp.write_bytes(data)
+        os.chmod(tmp, f.stat().st_mode & 0o7777 if mode is None else mode)
+        if _bytes(f) != expect:
+            return False
+        os.replace(tmp, f)
+        return True
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
@@ -888,29 +986,47 @@ def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
     path, while a fast-forward leaves alone a path whose index entry already is the target's.
     So no edit is ever stashed or taken off the disk, and a job writing its file mid-move keeps
     its write."""
+    # The marker is held from before HEAD is read: a second run that finished between this
+    # one's plan and its move left a stale plan to be written (PR #1539 review).
+    marker, busy = claim(target, path)
+    if marker is None:
+        return busy
+    try:
+        return merge_locked(target, path, ref, behind)
+    finally:
+        release_marker(marker)
+
+
+def claim(target: dict, path: str) -> tuple[Path | None, str]:
+    """(the run marker, "") when this tree is this script's to change, else (None, outcome)."""
     branch = target.get("branch", "main")
     cur = git(path, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
     if cur != branch:
-        return outcome(target, "off-branch", f"HEAD is {cur or 'detached'}, not {branch}; left alone")
+        return None, outcome(target, "off-branch", f"HEAD is {cur or 'detached'}, not {branch}; left alone")
     gitdir = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
     ops = [m for m in GIT_OPS if (gitdir / m).exists()]
     if ops:
-        return outcome(target, "busy", f"{', '.join(ops)} present; a git operation is in flight")
+        return None, outcome(target, "busy", f"{', '.join(ops)} present; a git operation is in flight")
+    if git(path, "ls-files", "-u").stdout.strip():
+        return None, outcome(target, "busy", "the index has unresolved conflicts; a git operation is in flight")
     if marker_live(path):
-        return outcome(target, "busy", "kipi-update.sh's run marker is held")
+        return None, outcome(target, "busy", "kipi-update.sh's run marker is held")
     if hook_running(path):
-        return outcome(target, "busy", "auto-commit.py is running in this tree")
+        return None, outcome(target, "busy", "auto-commit.py is running in this tree")
+    marker = take_marker(path)
+    if marker is None:
+        return None, outcome(target, "busy", "kipi-update.sh's run marker was taken at the same moment")
+    return marker, ""
+
+
+def merge_locked(target: dict, path: str, ref: str, behind: int) -> str:
     head = git(path, "rev-parse", "HEAD").stdout.strip()
-    tree, held, say, err = merged_tree(target, path, ref)
+    tree, held, say, err = merged_tree(target, path, head, ref)
     if err:
         return outcome(target, "measure-failed", err)
     if held:
-        return outcome(target, "conflict",
-                       f"{behind} behind {ref}, not merged: local commits conflict with it in "
-                       f"{len(held)} path(s): {', '.join(held[:8])}. Next: checkout-follow.py takes "
-                       f"{ref}'s version {SETTLE_S // 3600}h after it first saw the conflict and keeps "
-                       "a copy of the local one")
-    d = git(path, "diff", "--name-only", "-z", "--no-renames", "HEAD", tree, timeout=300)
+        return page_conflict(target, ref, behind, held)
+    d = git(path, "diff", "--name-only", "-z", "--no-renames", head, tree, timeout=300)
     dirty = dirty_paths(path)
     if d.returncode != 0 or dirty is None:
         return outcome(target, "measure-failed", "could not list the merge's paths or the dirty paths")
@@ -918,69 +1034,158 @@ def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
     # A path the merge adds that already exists on disk is in its way even when ignored:
     # status never lists ignored files, and git overwrites them silently. Jobs write
     # ignored output under dirs main also tracks (PR #1195 review minor).
-    a = git(path, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", tree)
+    a = git(path, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", head, tree)
     dirty += [p for p in a.stdout.split("\0") if p and os.path.lexists(os.path.join(path, p))]
-    plan, held, gates = plan_files(target, path, tree, sorted(set(overlap(changed, dirty))))
+    # Status collapses a directory only he has to `?? dir/`. That is not a hit on a file the merge
+    # ADDS inside it: read as one of his, that file was never written (PR #1539 review).
+    taken = set(dirty)
+    hits = sorted(p for p in set(changed) if p in taken or any(q.startswith(p + "/") for q in dirty))
+    plan, held, gates = plan_files(target, path, head, ref, tree, hits)
     if held:
         return outcome(target, "dirty-overlap",
                        f"{behind} behind {ref}, not merged: a directory or link sits where the merge "
                        f"writes a file: {', '.join(held[:8])}")
-    marker = take_marker(path)
-    if marker is None:
-        return outcome(target, "busy", "kipi-update.sh's run marker was taken at the same moment")
+    if gates:
+        say.append(f"levelled {', '.join(gates)}, which the rule gate had reverted")
+    keep_copies(target, path, plan)
+
+    def commit(t):
+        return git_bytes(path, "commit-tree", t, "-p", head, "-p", ref, "-m",
+                         f"Merge {ref} into {target.get('branch', 'main')} (checkout-follow)").decode().strip()
+    # A dirty file the upstream stopped tracking takes a second step: git refuses to drop a path
+    # whose file differs. So the checkout first moves to the same merge with that path still in
+    # it, then the branch swaps to the real one.
+    old = entries(path, head, list(plan))
+    gone = {p: old[p] for p, row in plan.items() if row["entry"] is None and row["mine"] and p in old}
+    final = commit(tree)
+    move = {"head": head, "ref": ref, "behind": behind, "final": final, "gone": gone, "say": say,
+            "did": "merged {} commits from {}", "refresh": [d["input"] for d in target.get("derived", [])
+                        if {d["input"], *d["outputs"]} & {*changed, *plan}],
+            "first": commit(edit_tree(path, tree, gone)) if gone else final, "files": plan}
+    write_json(move_file(target), move)
+    why = "the move stopped"
     try:
-        why = move_to(target, path, head, ref, tree, plan)
-        if why:
-            return outcome(target, "refused",
-                           f"the move of {behind} commits was refused, no file changed: {why}")
-        if gates:
-            say.append(f"levelled {', '.join(gates)}, which the rule gate had reverted")
-        say += land_files(target, path, ref, head, tree, plan)
-        say += refresh_derived(target, path, plan)
+        set_index(path, {p: gone.get(p, row["entry"]) for p, row in plan.items()})
+        r = git(path, "merge", "--ff-only", "-q", move["first"], timeout=300)
+        why = " ".join((r.stderr or r.stdout).strip().splitlines()[:3]) or f"git merge exited {r.returncode}"
+    except (RuntimeError, subprocess.TimeoutExpired) as e:
+        why = str(e)
+    return land(target, path, move) or outcome(
+        target, "refused", f"the move of {behind} commits was refused, no file changed: {why}")
+
+
+def resume(target: dict, path: str) -> str:
+    """Finish the move a stopped run left behind. "" when there is none, or it never moved."""
+    move = read_json(move_file(target))
+    if not move:
+        return ""
+    marker, busy = claim(target, path)
+    if marker is None:
+        return busy
+    try:
+        log(f"{target['name']}: finishing the move an earlier run left behind")
+        return land(target, path, move)
     finally:
         release_marker(marker)
+
+
+def land(target: dict, path: str, move: dict) -> str:
+    """The second half of a move, from its record alone: every step can be done twice, and the
+    record goes only when the last one is done. "" when the checkout never moved; then the index
+    is as it was before."""
+    files, gone, ref = move["files"], move["gone"], move["ref"]
+    idx = index_entries(path, list(files))
+    set_by_move = [p for p, row in files.items() if idx.get(p) == gone.get(p, row["entry"])]
+    now = git(path, "rev-parse", "HEAD").stdout.strip()
+    if all(git(path, "merge-base", "--is-ancestor", m, now).returncode for m in (move["first"], move["final"])):
+        if now == move["head"]:
+            set_index(path, {p: files[p]["index"] for p in set_by_move})
+        else:
+            # Somebody committed after the stop, and with it the merge's index entries. HEAD now
+            # says the upstream's text, so only this note knows what his copy was made from.
+            notes = read_notes(target)
+            for p in set_by_move:
+                notes.setdefault("kept", {}).setdefault(p, {"since": time.time(), "base": files[p]["base"]})
+            write_notes(target, notes)
+        move_file(target).unlink()
+        return ""
+    if now == move["first"] != move["final"]:  # with a commit on top, it is no longer ours to swap
+        git_bytes(path, "update-ref", "-m", "checkout-follow: stop tracking what the upstream dropped",
+                  "HEAD", move["final"], now)
+    drop = [p for p in gone if idx.get(p) == gone[p]]
+    set_index(path, {p: None for p in drop})
+    notes, say, left = read_notes(target), list(move["say"]), {}
+    kept = notes.setdefault("kept", {})
+    outputs = {p for d in target.get("derived", []) for p in d["outputs"]}
+    for p, row in files.items():
+        try:
+            state = land_file(target, path, p, row)
+        except OSError as e:
+            left[p] = row
+            say.append(f"{p}: not written yet ({type(e).__name__})")
+            continue
+        if state == "kept":
+            kept.setdefault(p, {"since": time.time(), "base": row["base"]})
+            say.append(f"{p}: his copy kept, {ref} changed the same lines")
+        else:
+            kept.pop(p, None)
+            say.append(f"{p}: " + ("generated, stays with its input here" if p in outputs and state != "theirs"
+                                   else {"disk": "left as it is on disk", "both": "holds both sides' edits",
+                                         "theirs": f"now {ref}'s, which has the edit made here"}[state]))
+    stage = {p: files[p]["staged"] for p in set_by_move if p not in gone and files[p]["staged"] != "-"}
+    set_index(path, stage)
+    notes["conflict"] = {}
+    due = notes.setdefault("refresh", {})
+    for src in move["refresh"]:
+        due.setdefault(src, 0)
+    write_notes(target, notes)
+    if left:
+        write_json(move_file(target), dict(move, files=left, gone={}))
+        return outcome(target, "unfinished", f"moved, but {len(left)} file(s) are not written yet, tried again "
+                                             f"every run: {'; '.join(say)}"[:1500])
+    move_file(target).unlink()
+    run_refresh(target, path)
     after = count(path, f"HEAD..{ref}")
     return outcome(target, "ok" if after == 0 else "measure-failed",
-                   "; ".join([f"merged {behind} commits from {ref}, now {after} behind", *say]))
+                   "; ".join([f"{move['did'].format(move['behind'], ref)}, now {after} behind", *say]))
 
 
-def land_files(target: dict, path: str, ref: str, head: str, tree: str, plan: dict) -> list[str]:
-    """Write the planned files and record which of his copies are kept back."""
-    notes, say = read_notes(target), []
-    kept = notes.get("kept", {})
-    for p, (mine, want, entry) in plan.items():
-        if want is not None and not write_file(Path(path) / p, want, mine):
-            want = None  # written during the move: that write is newer than this decision
-        now = want if want is not None else mine
-        theirs = show(path, f"{tree}:{p}") if entry else None
-        if mine is None or theirs is None:
-            kept.pop(p, None)
-            say.append(f"{p}: left as it is on disk")
-        elif now == theirs:
-            kept.pop(p, None)
-            say.append(f"{p}: now {ref}'s, which has the edit made here")
-        elif any(p in d["outputs"] for d in target.get("derived", [])):
-            kept.pop(p, None)
-            say.append(f"{p}: generated, stays with its input here")
-        else:
-            base = kept[p]["base"] if p in kept else f"{head}:{p}"
-            if want is not None or has_edit(show(path, base), theirs, now):
-                kept.pop(p, None)
-                say.append(f"{p}: holds both sides' edits")
-            else:
-                kept.setdefault(p, {"since": time.time(), "base": base})
-                say.append(f"{p}: his copy kept, {ref} changed the same lines")
-    write_notes(target, dict(notes, kept=kept, conflict={}))
-    return say
+def land_file(target: dict, path: str, p: str, row: dict) -> str:
+    """Write one planned file: "theirs", "both", "kept", or "disk" (nothing to decide)."""
+    f = Path(path) / p
+    theirs = show(path, row["entry"].split()[1]) if row["entry"] else None
+    mine = show(path, row["mine"]) if row["mine"] else None
+    for _ in range(3):
+        now = _bytes(f)
+        if now is None or theirs is None or mine is None:
+            return "disk"
+        want = show(path, row["want"]) if row["want"] else None
+        if now not in (mine, want):
+            if row["fixed"]:
+                return "both"
+            # Written since the plan was made: decided again, on what is there now.
+            want = settle_file(target, p, show(path, row["base"]), now, theirs)
+        elif want is None and row["fixed"]:
+            return "both"
+        if want is None:
+            return "kept"
+        mode = (0o755 if executable(row["entry"]) else 0o644) if row["mode"] else None
+        if want == now or write_file(f, want, now, mode):
+            return "theirs" if want == theirs else "both"
+    return "kept"  # something writes it without a pause: that writer's copy stays
 
 
-def refresh_derived(target: dict, path: str, plan: dict) -> list[str]:
-    """Ask the generator, the one writer of its outputs, once its files were touched. It
-    recomputes only when they no longer match their input."""
-    say = []
+def run_refresh(target: dict, path: str) -> None:
+    """Ask the generator, the one writer of its outputs, until it says it is done. It recomputes
+    only when they no longer match their input. Run once and forgotten, one failure left the
+    numbers of another corpus for good (PR #1539 review)."""
     for d in target.get("derived", []):
-        if not any(p in plan for p in (d["input"], *d["outputs"])):
+        notes = read_notes(target)
+        last = notes.get("refresh", {}).get(d["input"])
+        if last is None or time.time() - last < REFRESH_RETRY_S:
             continue
+        notes["refresh"][d["input"]] = time.time()
+        write_notes(target, notes)
         try:
             r = subprocess.run(d["refresh"], cwd=Path(path) / d.get("cwd", "."), env=_env(),
                                capture_output=True, text=True, timeout=300)
@@ -989,12 +1194,13 @@ def refresh_derived(target: dict, path: str, plan: dict) -> list[str]:
             rc, tail = -1, type(e).__name__
         row = dict(target, name=f"{target['name']}-derived")
         if rc != 0:
-            outcome(row, "refresh-failed", f"the generator for {', '.join(d['outputs'])} exited {rc}: "
-                                           f"{tail[:200]}")
-            say.append(f"the generator for {d['input']}'s derived files FAILED")
-        elif read_state(row["name"]).get("state") != "ok":
+            outcome(row, "refresh-failed", f"the generator for {', '.join(d['outputs'])} exited {rc}, tried "
+                                           f"again every {REFRESH_RETRY_S // 60} minutes: {tail[:200]}")
+            continue
+        del notes["refresh"][d["input"]]
+        write_notes(target, notes)
+        if read_state(row["name"]).get("state") != "ok" and not notes["refresh"]:
             outcome(row, "ok", "the derived files are fresh")
-    return say
 
 
 def detach_follow(target: dict, path: str, ref: str, behind: int) -> str:
@@ -1057,9 +1263,15 @@ def follow(target: dict, live_labels) -> str:
     ref = upstream_ref(path, target.get("upstream", "origin/main"))
     if not ref:
         return outcome(target, "no-upstream", "the checked-out branch has no upstream")
+    if mode in ("merge", "ff"):
+        # First, and before the fetch: finishing a move and the generator need no network.
+        unfinished = resume(target, path)
+        if unfinished:
+            return unfinished
+        run_refresh(target, path)
     if not fetch(path, ref):
         return outcome(target, "fetch-failed", f"git fetch for {ref} failed or hung past {FETCH_S}s")
-    if mode == "merge":
+    if mode == "merge" or (mode == "ff" and read_notes(target)):
         report_kept(dict(target, upstream=ref), path)
     hs = heads(path, ref)
     if not hs:
@@ -1128,7 +1340,9 @@ def follow(target: dict, live_labels) -> str:
         return outcome(target, "busy", "kipi-update.sh's run marker is held")
     ours = []
     if target.get("clean_required"):
-        dirt, ours, note = split_dirt(path, unexpected_dirt(path, target.get("allow_dirty", [])))
+        kept = read_notes(target).get("kept", {})  # paged on its own row; it holds only itself
+        dirt, ours, note = split_dirt(path, [p for p in unexpected_dirt(path, target.get("allow_dirty", []))
+                                             if p not in kept])
         if dirt:
             return outcome(target, "dirty",
                            f"{behind} behind {ref}, not moved: tracked changes outside allow_dirty, "
@@ -1145,6 +1359,10 @@ def follow(target: dict, live_labels) -> str:
             and git(path, "diff", "--quiet", "HEAD", ref, "--", rel).returncode == 1):
         carry = carried_rows(path, ref, rel)
     after_move = None
+    plan, blocked, _ = plan_files(target, path, hs[0], ref, ref, in_the_way(target, path, ref))
+    if blocked:
+        return outcome(target, "dirty-overlap", f"{behind} behind {ref}, not moved: a directory or link sits "
+                       f"where it writes a file: {', '.join(blocked[:8])}")
     # After hold_helper: it puts back any file whose bytes already equal the target's.
     note = level(target, path, ours, ref)
     try:
@@ -1152,6 +1370,12 @@ def follow(target: dict, live_labels) -> str:
             keep_copy(target, rel, carry[0])
             after_move = carry[0]  # until the move lands, what goes back is the local file
             git(path, "checkout", "-q", "HEAD", "--", rel)
+        if plan:
+            keep_copies(target, path, plan)
+            move = {"head": hs[0], "ref": ref, "behind": behind, "first": hs[1], "final": hs[1], "gone": {},
+                    "did": "fast-forwarded {} commits to {}", "say": [], "refresh": [], "files": plan}
+            write_json(move_file(target), move)
+            set_index(path, {p: row["entry"] for p, row in plan.items()})
         r = git(path, "merge", "--ff-only", "-q", ref, timeout=300)
         if carry and r.returncode == 0:
             after_move = carry[1]
@@ -1161,6 +1385,11 @@ def follow(target: dict, live_labels) -> str:
             tmp = Path(path) / (rel + ".follow-tmp")
             tmp.write_bytes(after_move)
             os.replace(tmp, Path(path) / rel)
+    if plan:
+        move["say"] = [note[2:]] if note else []
+        landed = land(target, path, move)
+        if landed:
+            return landed
     if r.returncode != 0:
         unlevel(path, ours)
         why = " ".join((r.stderr or r.stdout).strip().splitlines()[:3])
@@ -1200,6 +1429,10 @@ def main(argv=None) -> int:
         except Exception as e:  # one broken checkout never stops the rest
             s = outcome(t, "error", f"{type(e).__name__}: {e}")
         tally[s] = tally.get(s, 0) + 1
+        for side in SIDE_ROWS:  # a kept file or a failed generator is not "ok" on this line
+            s = read_state(t["name"] + side).get("state", "ok")
+            if s != "ok":
+                tally[s] = tally.get(s, 0) + 1
     log("tick: " + ", ".join(f"{k} {v}" for k, v in sorted(tally.items())))
     # Opt-in from the policy file, never from a default: a test's fixture policy has
     # no key, so no test of this job can reach the real `claude plugin` install.
