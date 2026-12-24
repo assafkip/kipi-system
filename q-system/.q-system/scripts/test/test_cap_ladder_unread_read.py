@@ -256,6 +256,16 @@ def case_pending_close_at_an_approved_head(w: World) -> None:
         check(f"an approved head with a pending close, {label}: not closed, not canceled", ok, (out, w.row()))
 
 
+def case_demoted_approval_gets_the_pass(w: World) -> None:
+    """Opus approved this head and the second seat refused it: spared once, a pending close is dropped."""
+    (w.t / "state/state.json").write_text(json.dumps({"ASK-1": {
+        "rung": CLOSES - 1, "pending_close": {"kind": "CLOSE", "rca": "x", "text": CLOSE}, "pending_close_head": A}}))
+    out = w.run()
+    check("a demoted approval is not closed with the pass unused", not w.closed() and w.rung() == CLOSES
+          and any(v.get("spared") for v in (w.row().get("unread_reads") or {}).values())
+          and "pending_close" not in w.row(), (out, w.row()))
+
+
 def case_delta_tries_are_the_tries(w: World) -> None:
     """delta_review() failed 3 times at this head: no three more here."""
     st = {"ASK-1": {"rung": 0, "delta_failed": {"o/r#10": 3}, "delta_reviewed": {"o/r#10": {"head": A, "rc": 1}}}}
@@ -414,7 +424,8 @@ def case_gh_fault_before_the_close(w: World) -> None:
 
 
 # EVERY WAY A BRANCH GOES THROUGH THE LADDER. Both majors of PR #1613 were a state nobody had
-# listed. So this lists them: reads used 0 to 4, the head unread, refused or approved, the next
+# listed. So this lists them: reads used 0 to 4, the head unread, refused, approved, or approved
+# and then refused by the second seat (demoted, PR #1508 round 7), the next
 # rung 1 to one past the closing one, the pass used or not, and the finish: ran, or asked for
 # 0 to 3 times and never ran (road-08b: no close before finish ran, or its asks are used). From the
 # finish rung on also a CLOSE decided earlier and not finished yet, at this head or at an older one.
@@ -423,9 +434,9 @@ def case_gh_fault_before_the_close(w: World) -> None:
 # the reviewer and Fable; the cases above run those for real.
 # How long the ladder waits for a finish that never comes is case_a_finish_that_never_runs_ends.
 # Left out, because no move of the branch ends them: a lane marker, and GitHub giving no head right before a close.
-HEADS = ("unread", "refused", "approved")
+HEADS = ("unread", "refused", "approved", "demoted")
 MOVES = [dict(review=v, major=m, moved=d) for d in (False, True) for v, m in (
-    ("refuse", ""), ("refuse+push", ""), ("approve", ""), ("approve+push", ""), ("none", ""), ("refuse", "a.py"),
+    ("refuse", ""), ("refuse+push", ""), ("approve", ""), ("approve+push", ""), ("demote", ""), ("none", ""), ("refuse", "a.py"),
     ("refuse", None))]
 RAN = "ran"
 FINISH = (RAN, 0, 1, 2, 3)
@@ -452,14 +463,18 @@ def _climb_once(m, start: tuple, move: dict) -> dict:
         what = move["review"]
         w["reads"] += 1
         if what != "none":
-            w["read"][w["live"]] = "approved" if what.startswith("approve") else "refused"
+            w["read"][w["live"]] = {"approve": "approved", "demote": "demoted"}.get(what.split("+")[0], "refused")
         if what.endswith("+push"):
             w["live"] = sha(8)
         return 0
 
     def record(*_a, **_k):
         at = A if A in w["read"] else ""
-        return {"head_sha": at, "verdict": {"approved": "APPROVE", "refused": "REQUEST CHANGES"}.get(w["read"].get(at))}
+        return {"head_sha": at, "verdict": {"approved": "APPROVE", "refused": "REQUEST CHANGES",
+                                            "demoted": "REQUEST CHANGES"}.get(w["read"].get(at))}
+
+    def records(*_a, **_k):      # each record as its first reviewer left it
+        return [{"head_sha": h, "verdict": "REQUEST CHANGES" if v == "refused" else "APPROVE"} for h, v in w["read"].items()]
 
     def decide(*_a, **_k):
         if move["moved"]:
@@ -470,7 +485,7 @@ def _climb_once(m, start: tuple, move: dict) -> dict:
         w["closed"] = w["read"].get(p["headRefOid"], "unread")
         return "closed"
 
-    for name, fn in {"head_read": lambda _s, h: h in w["read"], "open_major": lambda *_a: move["major"],
+    for name, fn in {"_verdict_records": records, "open_major": lambda *_a: move["major"],
                      "live_head": lambda *_a: w["live"], "run_logged": review, "review_record": record,
                      "decide": decide, "apply_decision": close, "late_lane": lambda *_a, **_k: "",
                      "rung_zero": lambda *_a: None, "finish_taken": lambda *_a: finish == RAN,
@@ -510,7 +525,7 @@ def case_every_way_through(w: World) -> None:
             runs = reads = 0
             for move in MOVES:
                 got = _climb_once(m, s, move)
-                if got["closed"] in ("unread", "approved") and not s[3]:
+                if got["closed"] in ("unread", "approved", "demoted") and not s[3]:
                     bad.append((f"closed at an {got['closed']} head with the pass unused", s, move))
                 if got["closed"] and s[0] < CLOSES - (2 if s[5] == m.FINISH_TRIES else 1):
                     bad.append(("closed before the closing rung", s, move))
@@ -596,6 +611,7 @@ CASES = [
     (case_no_tools_is_no_read, {"record": {"verdict": "REQUEST CHANGES", "reviewed_by": KIMI, "head_sha": A}}),
     (case_read_by_tools_is_a_read, {"record": dict(REFUSED, head_sha=A)}),
     (case_demoted_opus_record_is_a_read, {"record": dict(DEMOTED, head_sha=A)}),
+    (case_demoted_approval_gets_the_pass, {"record": dict(DEMOTED, head_sha=A), "fable": {"ASK-1": [T.RCA]}}),
     (case_demoted_unread_head, {"record": DEMOTED, "own_diffs": {sha(1): SAME, A: SHIFTED}}),
     (case_open_major_gets_no_read, {"record": REFUSED, "own_diffs": {sha(1): SAME, A: SHIFTED}}),
     (case_open_major_is_not_closed_unread, {"record": REFUSED, "own_diffs": {sha(1): SAME, A: SHIFTED, sha(2): SAME}, "rung": CLOSES - 1,
