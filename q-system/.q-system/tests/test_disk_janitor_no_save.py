@@ -154,13 +154,18 @@ class NoSave(LaneCase):
             self.big(d, "r", "big.bin")
             self.write(os.path.join(d, "r", ".git"), b"gitdir: /nowhere/.git/worktrees/r\n")
 
+        def tree_of_a_local_repo(d):
+            self.big(d, "r", "big.bin")
+            self.write(os.path.join(d, "r", ".git"),
+                       b"gitdir: " + os.path.join(real, ".git").encode() + b"\n")
+
         def other_settings(d):
             r = self.repo(os.path.join(d, "r"))
             with open(os.path.join(r, ".git", "config"), "a") as fh:
                 fh.write("[include]\n\tpath = more\n")
 
         for case in (remote, shares_objects, remote_removed, fetched, tree_without_its_repo,
-                     other_settings):
+                     tree_of_a_local_repo, other_settings):
             for line in ("no-save", "no-save r/big.bin", "no-save r"):
                 with self.subTest(case=case.__name__, line=line):
                     d = self.lane("%s%d" % (case.__name__, len(line)))
