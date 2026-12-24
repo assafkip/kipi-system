@@ -585,9 +585,11 @@ def is_alert_ticket(title: str, body: str, path=None) -> bool:
         return False
     # Work filed through the alert door carries the same marker. The first dry run of the
     # cleanup would have canceled two findings an agent wrote (ASK-7176, ASK-7177), and any
-    # open spillover: the door reads the row, so this reads it too.
-    line = _alert_line(title, body)
-    return not any(r.get("admission") == "work" and re.search(r["signature"], line)
+    # open spillover: the door reads the row, so this reads it too, on the same text as
+    # route(). On a shortened text it canceled a finding whose signature came after a log
+    # excerpt, right after the door had filed it (PR 1548 round 5).
+    text = f"{title or ''}\n{body or ''}"
+    return not any(r.get("admission") == "work" and re.search(r["signature"], text, re.M)
                    for r in reg["producers"] if any(p.endswith("/alert-to-linear.py") for p in r["create_paths"]))
 
 

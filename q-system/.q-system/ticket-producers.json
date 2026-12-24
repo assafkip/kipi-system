@@ -108,11 +108,11 @@
     ]
   },
   "alert_rule": {
-    "_doc": "RULE-2026-12-23-ALERTLOG (ASK-7789). Founder, 2026-12-23, by voice: 'Didn't we remove the opening new tickets for alerts because they're useless?' An alert is a log row and opens no ticket. Read by exec_ticket_gate.py ticket_decision(), which every door asks. `exempt`: the only alerts that may open a ticket of their own, matched on the alert's own line with quoted text removed, or on its key. `standing`: the one ticket a broken script or job may have; `days` is on how many different days it must have been seen. `origin`: how a ticket that a script opened from an alert is told from one written on purpose; used by the hand-filed door and by useless_tickets.py --cleanup.",
+    "_doc": "RULE-2026-12-23-ALERTLOG (ASK-7789). Founder, 2026-12-23, by voice: 'Didn't we remove the opening new tickets for alerts because they're useless?' An alert is a log row and opens no ticket. Read by exec_ticket_gate.py ticket_decision(), which every door asks. `exempt`: the only alerts that may open a ticket of their own, matched on the alert's own line with quoted text removed, or on its key. `standing`: the one ticket a broken script or job may have; `days` is on how many different days it must have been seen. `origin`: how a ticket that a script opened from an alert is told from one written on purpose: the marker on a line of its own inside an HTML comment, never the words in a text about it (ASK-839), or a machine key in the title; used by the hand-filed door and by useless_tickets.py --cleanup.",
     "exempt": [
       {"id": "security", "match": "\\bunsanctioned\\b|\\bSECURITY\\b"},
       {"id": "data-loss", "match": "(?i:(?<!no )(?<!0 )(?:data loss|lost data)|a queued alert failed \\d+ retries)"},
-      {"id": "main-red", "match": "(?i:\\bmain is red\\b|\\bred on (?:origin/)?main:|^nightly red: \\S+ main full suite|^nightly \\S+ run is red|^review-outcome-loop: scheduled workflow .+ on main has been red )", "key": "^fleet-health/gates-red/"}
+      {"id": "main-red", "match": "(?i:\\bmain is red\\b|\\bred on (?:origin/)?main:|^nightly red: \\S+ main full suite|^nightly \\S+ run is red|^review-outcome-loop: scheduled workflow .+ on main has been red )", "key": "^fleet-health/gates-red/gates-red-\\d"}
     ],
     "standing": [
       {"key": "^fleet-health/", "days": 3},
@@ -126,9 +126,9 @@
       {"match": "NotebookLM login expired", "action": "ASK-7882's 8:00 AM message to him through Chief, once per outage; until it merges, this row only"}
     ],
     "origin": [
-      {"in": "title", "match": "^(?:chief-bot:|health:|stuck:handoff:|breaks:|ping-gate:|Chief alerts over the daily cap|Alert intake digest)"},
-      {"in": "body", "match": "kipi-alert-fingerprint:|^Filed automatically by the fleet alert path"},
-      {"in": "body", "match": "kipi-key:\\s*(?:fleet-health/|stall-sweep/|linear-dor/run-failure)"}
+      {"in": "title", "match": "^(?:(?:chief-bot|health|stuck:handoff|breaks|ping-gate):[\\w.-]+:|Chief alerts over the daily cap|Alert intake digest)"},
+      {"in": "body", "match": "^\\s*<!--\\s*kipi-alert-fingerprint:|^Filed automatically by the fleet alert path"},
+      {"in": "body", "match": "^\\s*<!--\\s*kipi-key:\\s*(?:fleet-health/|stall-sweep/|linear-dor/run-failure)"}
     ]
   },
   "producers": [

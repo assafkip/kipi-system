@@ -469,7 +469,8 @@ def _log_noise(message: str, now: float) -> None:
     try:
         os.makedirs(_state_dir(), exist_ok=True)
         with open(_noise_log_path(), "a", encoding="utf-8") as fh:
-            fh.write(f"{now:.0f} {message}\n")
+            # One alert, one line: useless_tickets.py reads this log by line.
+            fh.write(f"{now:.0f} {' '.join(message.splitlines())}\n")
     except OSError:
         pass
 

@@ -108,20 +108,25 @@ def _id(row: dict) -> tuple:
     return (row.get("door"), row.get("at"), row.get("line"))
 
 
-def read(path: Path | None = None) -> list[dict]:
+def _parsed(path: Path | None = None) -> list[dict | None]:
+    """Every line of the ledger, None for one that cannot be read."""
     try:
         text = (path or ledger_path()).read_text(encoding="utf-8")
     except FileNotFoundError:
         return []
-    rows = []
-    for line in text.splitlines():
+    out = []
+    for line in filter(str.strip, text.splitlines()):
         try:
             row = json.loads(line)
         except ValueError:
-            continue  # a torn last line is one lost row, never a lost report
-        if isinstance(row, dict) and row.get("at"):
-            rows.append(row)
-    return rows
+            row = None
+        out.append(row if isinstance(row, dict) and row.get("at") else None)
+    return out
+
+
+def read(path: Path | None = None) -> list[dict]:
+    """A torn line is one lost row, never a lost report. quiet_subjects() asks for more."""
+    return [r for r in _parsed(path) if r]
 
 
 def _write(rows: list[dict]) -> int:
@@ -274,31 +279,56 @@ def _for_a_builder(r: dict) -> bool:
             and not str(r.get("cause") or "").startswith("founder-only"))
 
 
-def _doors_heard(rows: list[dict], since: str) -> set[str]:
-    """The doors that wrote something, about any subject, after `since`. Kipi's door is heard
-    in its own noise.log: other gates write rows for it here, and they would hide its silence."""
-    heard = {r.get("door") for r in rows if r["at"] >= since} - {"kipi"}
+def _lost_a_line(stamps: list[str | None], since: str) -> bool:
+    """Whether a log that is only appended to holds a line of the days after `since` that
+    cannot be read (None). A torn line may be the very alert whose absence would close a
+    ticket. An old line below it dates it as old."""
+    lost = False
+    for at in stamps:
+        lost = at is None or (lost and at >= since)
+    return lost
+
+
+def _noise_stamps() -> list[str | None]:
+    """When each line of the kipi door's own log was written; None for one that was cut off."""
     try:
         raws = noise_log_path().read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
-        raws = []
-    if any(m and _iso(int(m.group())) >= since for m in (re.match(r"\d{9,}(?= )", x) for x in raws)):
-        heard.add("kipi")
-    return heard
+        return []
+    out = []
+    for raw in raws:
+        m = re.match(r"(\d+) \[[^\[\]]+\] \S", raw)
+        if not m or (_NOISE_ROW.match(raw) and " :: " not in raw):
+            out.append(None)
+        elif len(m.group(1)) >= 9:  # "1 [alert] ..." is a test's row, not a time
+            out.append(_iso(int(m.group(1))))
+    return out
+
+
+def _heard_every_day(stamps: list[str], now: dt.datetime) -> bool:
+    """A door that slept for the week and spoke an hour ago proves nothing about the week."""
+    return {(now - dt.datetime.fromisoformat(at)).days for at in stamps} >= set(range(WINDOW_DAYS))
 
 
 def quiet_subjects(now: dt.datetime | None = None) -> list[str]:
     """The subjects whose standing ticket may close: a yes this module can prove.
 
     A subject that is only missing from findings() is no proof, because an empty, lost or
-    stopped ledger looks the same as a repaired script (PR 1548). So all three are needed:
-    the ledger holds the days that earned the ticket, its last line is WINDOW_DAYS old, and
-    the door that wrote those lines wrote something else within the last day."""
+    stopped ledger looks the same as a repaired script (PR 1548). So all of this is needed:
+    the ledger holds the days that earned the ticket, its last line is WINDOW_DAYS old, the
+    door that wrote those lines wrote something on every day since, and no line of those days
+    is torn. Kipi's door is heard in its own noise.log: other gates write rows for it here."""
     now = now or dt.datetime.now(dt.timezone.utc)
     ingest()
-    rows = read()
-    heard = _doors_heard(rows, _ago(now, 1))
-    raised, last = collections.defaultdict(list), {}
+    rows, week = read(), _ago(now, WINDOW_DAYS)
+    noise = _noise_stamps()
+    if _lost_a_line(noise, week) or _lost_a_line([r and r["at"] for r in _parsed()], week):
+        print("alert ledger: a line of the last days cannot be read, so no quiet ticket closes today", file=sys.stderr)
+        return []
+    raised, last, spoke = collections.defaultdict(list), {}, collections.defaultdict(list)
+    for r in rows:
+        spoke[r.get("door")].append(r["at"])
+    spoke["kipi"] = [at for at in noise if at]
     for r in sorted(filter(_for_a_builder, rows), key=lambda r: r["at"]):
         subject = subject_of(r)
         last[subject] = r["at"]  # a canceled ticket counts here: its alert may still be coming
@@ -306,7 +336,7 @@ def quiet_subjects(now: dt.datetime | None = None) -> list[str]:
             raised[subject].append(r)
     out = []
     for subject, rs in sorted(raised.items()):
-        if last[subject] >= _ago(now, WINDOW_DAYS) or not {r.get("door") for r in rs} <= heard:
+        if last[subject] >= week or not all(_heard_every_day(spoke[d], now) for d in {r.get("door") for r in rs}):
             continue
         day_ends = {local_day(r["at"]): r["at"] for r in rs}.values()
         if any(findings([r for r in rs if r["at"] <= at], dt.datetime.fromisoformat(at)) for at in day_ends):
@@ -384,8 +414,9 @@ OPEN_Q = """query($after: String) { issues(first: 100, after: $after, filter: {
 SCRIPT_USER = "Sana"
 # What the fleet writes under the founder's account: markers, signed notes, counters.
 # linear-alert-triage.py promote_body() writes this line when it hands an alert to the worker.
-# The promoted body keeps the alert text, so the rule still reads it as an alert.
-_PROMOTED = re.compile(r"^(?:Promoted from a fleet alert by linear-alert-triage\.py|<!-- kipi-alert-promoted:)", re.M)
+# The promoted body keeps the alert text, so the rule still reads it as an alert. The script's
+# name stays out: Linear stores it as a link (`[linear-alert-triage.py](<http://...>)`).
+_PROMOTED = re.compile(r"^(?:Promoted from a fleet alert by |<!-- kipi-alert-promoted:)", re.M)
 _MACHINE_COMMENT = re.compile(r"^\s*(?:<!--|\*\*[\w-]+\*\* ·|Still firing\.|Closed by |Over budget |Recovered\.)")
 
 

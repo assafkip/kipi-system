@@ -186,7 +186,7 @@ MUST_FILE = {
 OTHER_DOORS = {
     "mac-down": ("chief:chief/linear.py", "health:mac-down: no run record for 30 hours", "The Mac is silent."),
     "gates-red": ("q-system/.q-system/scripts/fleet-health-daily.py", "gates red on main",
-                  "Fix it.\n<!-- kipi-key: fleet-health/gates-red/kipi-system -->"),
+                  "Fix it.\n<!-- kipi-key: fleet-health/gates-red/gates-red-101 -->"),
     "standing": ("q-system/.q-system/scripts/fleet-health-daily.py", "x.py keeps failing",
                  "Fix x.py.\n" + gate.standing_line(3) + "\n<!-- kipi-key: fleet-health/useless-lines/x.py -->"),
     "drafter": ("q-system/.q-system/scripts/linear-dor-drafter.py", "the drafter's run failed",
@@ -439,10 +439,16 @@ def test_a_red_main_does_not_wait_for_a_readable_ledger(monkeypatch):
     def broken(key):
         raise OSError("ledger")
     monkeypatch.setattr(fh, "days_seen", broken)
-    red = {**FINDING, "key": "fleet-health/gates-red/kipi-system", "title": "gates red on main"}
+    red = {**FINDING, "key": "fleet-health/gates-red/gates-red-101", "title": "gates red on main"}
     assert fh._with_days(red) is red
     with pytest.raises(OSError):
         fh._with_days(FINDING)
+
+
+def test_a_check_that_could_not_ask_github_is_no_red_main():
+    blind = "Could not read the nightly gates-red issues on GitHub", "<!-- kipi-key: fleet-health/gates-red/gates-red-blind -->"
+    assert gate.ticket_decision(*blind)["class"] == "waiting"
+    assert gate.ticket_decision(*blind, days=3)["class"] == "standing"
 
 
 def test_days_are_counted_from_the_waiting_rows():
@@ -498,25 +504,38 @@ def test_a_job_with_a_launchd_ticket_gets_no_second_one():
 REAPER = "kipi-system:q-system/.q-system/scripts/worktree-reaper.py"
 
 
-def _heard(files, hours_ago=2):
-    """The alert door wrote a line about something else, so its silence on a script is real."""
-    at = int((NOW - dt.timedelta(hours=hours_ago)).timestamp())
-    (files / "noise.log").write_text(f"{at} [kipi-system] nightly sync finished\n")
+def _heard(files, days=range(10, -1, -1), torn=None):
+    """The alert door wrote a line about something else each day, so its silence on a script is
+    real. `torn`: how many days ago a line of it was cut off."""
+    out = []
+    for d in days:
+        at = int((NOW - dt.timedelta(days=d, hours=2)).timestamp())
+        out.append(f"{at} [kipi-system] nightly sync finished")
+        if d == torn:
+            out.append(f"{at + 9} [alert] [kipi-system] reaper FAI")
+    (files / "noise.log").write_text("\n".join(out) + "\n")
 
 
 def _ledger(state, files):
     if state != "the ledger is lost":
         _alerts([8, 9, 10] if state != "a line came six days ago" else [6, 9, 10])
-    _heard(files, 2 if state != "the door is silent" else 30)
+    _heard(files, {"the door is silent": [10, 9], "the door slept and is back": [10, 9, 0]}.get(state, range(10, -1, -1)),
+           torn={"a line of its log is cut off": 3, "quiet, and an old line is cut off": 9}.get(state))
     # Another gate writes its own row for the same door. That does not prove the alert door writes.
     _alerts([0], "kipi-system:q-system/.q-system/scripts/stall-sweep.py", job="stall-sweep/x")
+    if state == "a row of the ledger is cut off":
+        with open(files / "ledger.jsonl", "a") as fh:
+            fh.write('{"at": "2026-12-22T10:00:00+00:00", "door": "ki\n')
     if state == "the ledger cannot be read":
         (files / "ledger.jsonl").unlink()
         (files / "ledger.jsonl").mkdir()
 
 
 @pytest.mark.parametrize("state,errors", [("the ledger is lost", 0), ("the ledger cannot be read", 1),
-                                          ("the door is silent", 0), ("a line came six days ago", 0), ("quiet", 0)])
+                                          ("the door is silent", 0), ("the door slept and is back", 0),
+                                          ("a line of its log is cut off", 0), ("a row of the ledger is cut off", 0),
+                                          ("a line came six days ago", 0), ("quiet, and an old line is cut off", 0),
+                                          ("quiet", 0)])
 def test_no_closer_ends_a_ticket_on_a_run_that_could_not_look(state, errors, files):
     """Every kind of fleet-health ticket, through every closer. Only a proven quiet week closes
     one, and only the ticket of that one script."""
@@ -528,7 +547,7 @@ def test_no_closer_ends_a_ticket_on_a_run_that_could_not_look(state, errors, fil
     fh.close_recovered_launchd(True, linear=board, verdicts={}, statuses={}, ran_clean=lambda _l: False)
     fh.close_recovered_sweep(True, linear=board, rows=[], log_block=lambda _r: None)
     got = fh.close_quiet(True, linear=board, quiet=lambda: ut.quiet_subjects(NOW))
-    want = [quiet_key] if state == "quiet" else []
+    want = [quiet_key] if state.startswith("quiet") else []
     assert [u["id"] for u in board.updates] == want and len(board.comments) == len(want)
     assert got == {"closed": len(want), "errors": errors}
 
@@ -550,6 +569,8 @@ def test_a_chief_job_is_quiet_only_while_chief_still_writes(files):
     _alerts([8, 9, 10], "chief:chief/jobs.py", door="chief", job="chief.prep")
     assert ut.quiet_subjects(NOW) == []
     _alerts([0], "chief:chief/jobs.py", door="chief", job="cole.daily")
+    assert ut.quiet_subjects(NOW) == [], "one day heard is not a week heard"
+    _alerts(range(1, 7), "chief:chief/jobs.py", door="chief", job="cole.daily")
     assert ut.quiet_subjects(NOW) == ["chief-job:chief.prep"]
 
 
@@ -620,7 +641,9 @@ CASES = [
     (_open("A-10", L, labels=["triage:held"]), "cancel"),
     # Triage gave it to the worker, which had no free lane yet: that is work.
     (_open("A-11", L, body=triage.promote_body(ALERT_BODY.format(L), "1. Do it.", "ab", "It is real.")), "kept"),
-    (_open("A-12", L, body=triage.promote_body(ALERT_BODY.format(L), "1. Do it.", "", "")), "kept"),
+    # As Linear stores it: the script's name becomes a link (ASK-7955).
+    (_open("A-12", L, body=triage.promote_body(ALERT_BODY.format(L), "1. Do it.", "", "").replace(
+        "linear-alert-triage.py", "[linear-alert-triage.py](<http://linear-alert-triage.py>)")), "kept"),
     (_open("A-13", L, body=ALERT_BODY.format(f"{L} Promoted from a fleet alert by linear-alert-triage.py.")), "cancel"),
 ]
 
@@ -631,6 +654,49 @@ def test_cleanup_cancels_what_the_door_would_refuse_and_nothing_a_person_holds(i
     assert [k for k in ("cancel", "kept") if plan[k]] == ([want] if want else [])
     if want:
         assert plan[want][0]["cause"]
+
+
+# Work written on purpose that is ABOUT alerts. The first reader matched the bare words, so the
+# hand door refused these and the hourly cleanup would have canceled them (ASK-839 again).
+ABOUT_ALERTS = [
+    ("The worker skips spillover tickets", "is_fleet_alert() skips every body with `kipi-alert-fingerprint: <fp>`."),
+    ("A sweep ticket stays open", "The ticket with `kipi-key: fleet-health/sweep-regressed/x` stayed open."),
+    ("A sweep ticket stays open", "It holds <!-- kipi-key: stall-sweep/x --> in the middle of a line."),
+    ("health: the /status endpoint returns 500", "Fix `chief/health.py`."),
+    ("breaks: login on Safari", "Fix `site/login.js`."),
+]
+
+
+@pytest.mark.parametrize("title,text", ABOUT_ALERTS)
+def test_a_work_ticket_about_alerts_is_not_an_alert(title, text):
+    body = f"{text}\n\nConsumer: sana\nAction: changes the code path this names\n"
+    assert gate.consumer_verdict(title, body, gate.HOOK_CALLER)["ok"]
+    assert ut.cleanup_plan([_open("A-1", title, body=body, age=30)], set(), gate, NOW) == {"cancel": [], "kept": []}
+
+
+# Real titles of the open board on 2026-12-24.
+@pytest.mark.parametrize("title", [
+    "chief-bot:triage.stuck:failure: triage.stuck: a failure report from a scheduled job",
+    "stuck:handoff:stuck:job:com.learned.:unwatched_family: [stuck-work] com.learned. failed",
+    "breaks:gate:ping-gate:chief:followups:default:no-action: a chief followups message",
+    "health:chief.sweep: chief sweep was due Wed 07:05 PT",
+])
+def test_a_machine_key_in_the_title_still_marks_an_alert(title):
+    assert gate.is_alert_ticket(title, "x")
+
+
+@pytest.mark.parametrize("before", ["", 'the page has a 13" view and the "gate" is red. ', "log:\n```\nboom\n```\n"])
+def test_a_signed_finding_the_door_files_is_not_canceled_by_the_cleanup(before, linear):
+    line = f"[consulting] kipi-web/build.sh fails. {before}Found by ASK-7149 lane K2."
+    assert a2l.file_alert(line, now=AT)[1].startswith("filed "), line
+    ticket = linear.create_input
+    assert ut.cleanup_plan([_held_for_months(ticket["title"], ticket["description"])], set(), gate, NOW)["cancel"] == []
+
+
+def test_an_alert_with_a_line_break_is_one_line_of_the_log(linear, files):
+    a2l.file_alert(TODAY["ASK-7926"] + "\nsecond line", now=AT)
+    (raw,) = (files / "noise.log").read_text().splitlines()
+    assert "second line" in raw and " :: " in raw
 
 
 def test_a_missing_lanes_dir_is_no_lanes_and_an_unreadable_one_stops_the_cleanup(tmp_path, monkeypatch):

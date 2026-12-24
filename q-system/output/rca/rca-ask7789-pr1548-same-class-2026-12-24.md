@@ -134,8 +134,9 @@ Every path in this PR that ends a ticket, and what each needs before it does:
 - `close_recovered_launchd()`: a clean last exit and proof that the job ran. No status, no close.
 - `close_recovered_sweep()`: the instance's own section in the log of the latest sweep. No log, no close.
 - `close_quiet()`: rebuilt. It asks only `quiet_subjects()` of the alert ledger, which must prove
-  three things: the ledger holds the days that earned the ticket, the last line is 7 days old, and
-  the door that wrote them wrote something else within a day. It can reach no other check's ticket.
+  four things: the ledger holds the days that earned the ticket, the last line is 7 days old, the
+  door that wrote them wrote something on every day since, and no line of those days is cut off. It
+  can reach no other check's ticket.
 - `cleanup_plan()`: the rule's answer on the ticket's own text, so nothing has to be looked at. Lanes
   that cannot be read stop it. `hold_on()` now also keeps a ticket that triage gave to the worker.
 
@@ -146,8 +147,30 @@ looked. A missing answer is never a yes, and neither is a subject whose name doe
 
 Proof: `test_no_closer_ends_a_ticket_on_a_run_that_could_not_look` puts a ticket of every daily
 check on the board, the red main included, and runs all three closers with a lost ledger, an
-unreadable one, a silent door and a line six days old. None closes. After a proven quiet week one
+unreadable one, a silent door, a cut-off line and a line six days old. None closes. After a proven quiet week one
 ticket closes, the one of that script.
+
+### Found before the push, by the two readers of the order
+
+After that repair the order's own two reviews ran on the code before the push (Kimi, and Opus with an
+adversarial brief). They found the class twice more. All six points below are repaired in this push.
+
+- Major: `is_alert_ticket()` matched the bare words `kipi-alert-fingerprint:` and `kipi-key: fleet-health/`
+  in any text, and any title that starts with `health:`. So a work ticket ABOUT alerts was refused at
+  the hand door and canceled by the hourly cleanup. ASK-839 was this fault in two other readers. The
+  marker now counts only on a line of its own inside an HTML comment, or as a machine key in the
+  title. On the open board of 2026-12-24 all 63 real markers have that form.
+- Major: a cut-off line in the ledger or in the door's log was skipped without a word, so a torn
+  alert read as a quiet week.
+- Minor: the promotion line was matched with the script's name. Linear stores that name as a link.
+- Minor: a finding signed "Found by ASK-n" after a log excerpt was filed by the door and canceled by
+  the cleanup, because the two read different text. Both read the full text now.
+- Minor: a door that slept all week and wrote one line an hour ago passed as heard.
+- Minor, the other direction: the red-main exemption also took `gates-red-blind`, so one failed `gh`
+  call opened a ticket on the first day. It is a finding like the others now, and files on day 3.
+
+What these share: a pattern was written from the text our script sends, not from the text Linear
+gives back, and it was tested on alerts only. The new cases use the stored form and work tickets.
 
 ## Contributing factors
 
@@ -186,6 +209,8 @@ ticket closes, the one of that script.
 - [ ] After the merge, run the cleanup's dry list, read it, then run it: owner: sana, process
 
 - [x] Close only on a yes for one subject, and run every kind through every closer: owner: sana, code and test
+
+- [x] Read a ticket's origin from the marker's stored form, and test it on work tickets about alerts: owner: sana, code and test
 
 ## Lessons
 
