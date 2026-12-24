@@ -48,6 +48,40 @@ def _texts(record):
     return []
 
 
+_CONTINUATION_RE = re.compile(
+    r"\bnext\s+i(?:'ll| will)\b|\bi(?:'ll| will)\s+continue\b|\bcontinuing\b"
+    r"|\bstarting\b[^.\n]{0,80}\bnow\b", re.I)
+
+
+def last_assistant_text(transcript_path):
+    """The final assistant prose in the transcript, or ""."""
+    last = ""
+    try:
+        fh = open(transcript_path, encoding="utf-8", errors="replace")
+    except OSError:
+        return last
+    with fh:
+        for line in fh:
+            try:
+                record = json.loads(line)
+            except (ValueError, TypeError):
+                continue
+            if record.get("type") != "assistant":
+                continue
+            text = "\n".join(_texts(record)).strip()
+            if text:
+                last = text
+    return last
+
+
+def continuation_without_trigger(text):
+    """True when the turn ends by announcing more work with no pending trigger."""
+    tail = (text or "").strip()[-600:]
+    if not tail or tail.endswith("?"):
+        return False
+    return bool(_CONTINUATION_RE.search(tail))
+
+
 def read_tasks(transcript_path):
     """task id -> {tool_use_id, output_path}, for jobs with no terminal notice."""
     tasks = {}
@@ -190,7 +224,13 @@ def main():
     event = payload.get("hook_event_name")
     if event not in (None, "Stop", "SubagentStop"):
         return 0
-    running = running_tasks(str(payload.get("transcript_path") or ""))
+    transcript = str(payload.get("transcript_path") or "")
+    running = running_tasks(transcript)
+    if not running and continuation_without_trigger(last_assistant_text(transcript)):
+        print("CONTINUATION GATE: the turn ends by announcing more work, but no "
+              "background task is pending to re-invoke the session. Make the next "
+              "tool call now, or end on a direct question for the founder.", file=sys.stderr)
+        return 2
     if not running:
         return 0
     names = ", ".join(task_id for task_id, _task in running[:8])

@@ -1,46 +1,332 @@
 {
-  "issue": "ASK-7149",
-  "inventory": "notes held only by test_memory_rulings_held_f2.py",
-  "source": "~/.local/state/kipi/memory-triage.json (2026-12-23T13:21:13)",
-  "note_count": 36,
-  "read": "Every note read 2026-12-23. review is the next batch candidate; class is the live triage result.",
-  "counts": {"DELIVERED": 35, "HELD": 1},
-  "notes": [
-    {"note":"parallel-when-independent.md","sha256":"a51f1333af26151f4ca408be3e416b9aef119a1cddf3043abb12a2b2eb0f485f","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Step independence and parallel dispatch need coordination judgment."},
-    {"note":"prove-on-telegram-with-chrome.md","sha256":"fca429190986a7a75e70ece6789507a032e9fe8d5b05bbdd9251f275b3f6939d","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Choosing sufficient live Telegram proof is verification method."},
-    {"note":"cole-lane-not-kipi-system-tooling.md","sha256":"7ce042a4f90c7a75eff518c899d8bdc6c4252e59af6ba5f83a0962a60b21b06d","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Routing work between persona lanes needs coordination judgment."},
-    {"note":"gemini-image-free-in-browser.md","sha256":"3e311fe72055bff68198b353652577fe741e6f31f9886f76d22978a4192b351f","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Billing fallback guidance requires tool and context judgment."},
-    {"note":"tool-radar-daily-job.md","sha256":"5f8f5a1255d127ee11a1fa1536b8dee8da8823eb74cf8df3917b5c6ab635ac34","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HELD","next_check":"score.py canonicalize_target guard and tests already hold the anchor rule."},
-    {"note":"verify-mechanism-in-code-before-building.md","sha256":"6ce7617312f166e50f0bebc6394190ba5f8fe35e630dd3f76661f4ab9c780e8c","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Proving a mechanism absent requires contextual code investigation."},
-    {"note":"design-kit-means-full-process.md","sha256":"6f0ac887f7e1ab3998222ae3d2fb4c58f73f286426aba8b73eab5f9bfc5a80e9","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"Design output needs every phase artifact and a blocking convergence gate."},
-    {"note":"feedback_articles_ship_with_repos.md","sha256":"45140cc5b8f3a9d4306ab6b5fb3c82b04a3f4860fa29d75c8c877c3648895aae","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"A post about a repo must link it, and the post pipeline must create no repo."},
-    {"note":"feedback_canonical_tracks_reorg.md","sha256":"379d2745a8b6e578bbb4da16a9b3afcf3bfda166086da97ff421291ea686a245","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HELD","next_check":"decision-origin-tag-lint already enforces decision-log origin tags."},
-    {"note":"feedback_cheapest_model_that_works.md","sha256":"ef1745424d89de1f391ecce1587333c82c964ff5638ab8d3c9d5ab57fc736fd0","class":"HELD","enforcer":"","previous_sha256":"c45145d37c56453a3bc821228cec4434ea5a0c04b5466136f49733fcf2eaeba1","review":"HELD","next_check":"Note names test_model_routing.py as holder."},
-    {"note":"feedback_consult_peer_sessions.md","sha256":"a07992bb27e7525a102c9d465556a1622687e888ebb6b786144716ccd8ccb8cf","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Identifying and messaging affected peer sessions is coordination."},
-    {"note":"feedback_continuation_trigger.md","sha256":"70f9486e213ee1ce56a1d6966b0acdcb083cec73a9e6200050e849650a187108","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"A Stop hook can reject continuation-only endings without a pending trigger."},
-    {"note":"feedback_faang_analyst_bar.md","sha256":"a05f1c154774630926fc0faa2561b60ee8300ee3dca1d7b889397b5c02124156","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"The senior-analyst quality bar depends on domain taste."},
-    {"note":"feedback_founder_durations_are_the_baseline.md","sha256":"39bcd2ac9df4cdcb95b18ca0ad5d959645b5a99fb5f4c68ee8d39cbfcc991acd","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"Claim audit must label founder-stated durations founder-estimated."},
-    {"note":"feedback_iterate_on_the_picked_baseline.md","sha256":"e397a78df1957001a8c96a5519430ee85a23b474f98656b33f90aa7891eb2db7","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"A baseline diff must contain only the enumerated deltas."},
-    {"note":"feedback_jev_no_privacy_block.md","sha256":"38caeb2e7639451b99e9c39bc6d749ad0b9d88461dd63c5e7541286a5dd297f4","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"Routing must admit Jev for consulting and client tickets."},
-    {"note":"feedback_reference_is_vocabulary.md","sha256":"048d0e30bf2c13783c20450c2edf088f6b8df815f01a8304c968e3b23d2b67fe","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Turning reference elements into original story requires taste."},
-    {"note":"feedback_run_status_is_not_a_site_claim.md","sha256":"4a945e32cc74c8e14d555264f248e95c438d318bac06829c525002c7eae6f86c","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"A stopped pipeline must yield no run-status finding or tense correction."},
-    {"note":"feedback_same_finding_twice_go_structural.md","sha256":"93a99564b1e27cd44eec1db79738c9cd924cf3f38b6103667f90c84d36d53b99","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Recognizing the same finding class requires review judgment."},
-    {"note":"feedback_stay_in_scope_hook_prompts_are_not_the_ask.md","sha256":"16c87f12fe46b9e8a2b0deab3b7383582a84f87e68ecd8835feabdf3aec685bc","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Separating founder scope from hook requests needs context judgment."},
-    {"note":"feedback_surface_dont_pick_on_reentry.md","sha256":"baaef21a49eeafd6d27a793f265eb41c3d9c8a20c14f185b4edf96ded0520330","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Choosing to surface findings instead of asking needs interaction judgment."},
-    {"note":"feedback_test_budget_option_1.md","sha256":"33046062c7a3f4739c13cd82e0661501e09c7a0a11f42932ac255c0db55016fd","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"Issue-run command logs must reject full-suite invocations. Assigned to the issue_runner mutant-verb lane (PR 1508), not this batch."},
-    {"note":"feedback_voice_is_kokoro.md","sha256":"e513d1beb60e047014bbfabe0bd26c38f730730770f70bc8b7c20d7c2f977b7c","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"Narration config must default to Kokoro unless the project overrides it."},
-    {"note":"project_claudemy_sonos_cut.md","sha256":"76b9fd44d20b5435c49bcf46ff147ecb7fa280c7ee410424fc5373b729b9885b","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HISTORY","next_check":"Dated approved video and pipeline record without a standing rule."},
-    {"note":"project_cole_pause_pending_linear.md","sha256":"e48651b51ae6033e3fe4c37b5b8fd8a8aafefcee20484b5b43d1841d9cb9f8e6","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"SUPERSEDED","next_check":"Full stop and partial reactivation replaced the original resume condition."},
-    {"note":"project_consulting_engine_ahead_of_skeleton.md","sha256":"b8dcc87f8d3af67ba114a3ecd5a0ba66ff59394a8957a111caf01ffb22d73693","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HISTORY","next_check":"Resolved parity record with the old hold and sync rule retired."},
-    {"note":"project_disk_janitor.md","sha256":"6bcdc440eb4688b0db43e93652ab3014b974378b92ae1e8129821cae76195737","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HELD","next_check":"disk_janitor.py HOME/temp allowlist already refuses out-of-bounds rules."},
-    {"note":"project_fleet_audit_2026_08_18.md","sha256":"a786930be8e77126b4838e5011eae7e2c293b3349c50732eebe1b0dd5ed63f24","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HISTORY","next_check":"Dated fleet audit, measurements, and executed actions."},
-    {"note":"project_fleet_sync_2026_09_06.md","sha256":"334c2fb294a183f87870c0f9b020ba93327d246e2977af2294cb5aee37444167","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HISTORY","next_check":"Dated fleet sync log with incident-specific traps."},
-    {"note":"project_gtm_consolidation_ask_to_cole.md","sha256":"12afac36c51a01ce4b172cbe211594b0b8d55547c674755760587bfc27fff5ca","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HELD","next_check":"persona-reorg.py is_live_selfref deny-list already protects evidence paths."},
-    {"note":"project_hub_spokes_gbp.md","sha256":"7d51850328a948a6c11564874c1eb0f157185b54aa4450db21f9fc96cf27c61d","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"GBP profile payloads must contain no address or in-person-contact claim."},
-    {"note":"project_knowledge_supply_reader.md","sha256":"9ec488e21b267d47b63a01b1aad75b19efffe2cf09ad12599fa91c7b786545e0","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"Reader must open only instance-store files, never kipi-system files."},
-    {"note":"project_research_bot.md","sha256":"a855e78749ed282eccb5a1c2ddbb07b168a4ce70d35b0ee80bb01c4ef5c06650","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HELD","next_check":"Note states citation filtering and answer shape are decided in code."},
-    {"note":"project_reverse_engineer.md","sha256":"2011d2fc027fc1bfe60716b76f71eb2f529c09cf0929d0a37536ef39cf4373dc","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"CODE","next_check":"The rea-agents MCP pin and vendored skill version must match."},
-    {"note":"project_site_redesign_canon.md","sha256":"592c554fd4ee60ffdc7a3f22a134c56ca0f84a0ef4d263e58da907b313b3dda7","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"HELD","next_check":"Wired design-chain gate requires canon-anchored design chain artifacts."},
-    {"note":"user_github_pro.md","sha256":"328dbd214aa814dfdda2e8911a03581dc64d8faf828d4ddd63aedc07fd982ae6","class":"DELIVERED","enforcer":"test_memory_rulings_held_f2.py","review":"DELIVERED","next_check":"Checking the API before blaming the plan is a debugging method."}
-  ]
+ "issue": "ASK-7149",
+ "inventory": "notes held only by test_memory_rulings_held_f2.py",
+ "source": "~/.local/state/kipi/memory-triage.json (2026-12-23T13:21:13)",
+ "note_count": 36,
+ "read": "Every note read 2026-12-23; code/judgment/open rows re-read 2026-12-24. class is the live triage result.",
+ "counts": {
+  "HELD": 1,
+  "ENFORCED-ELSEWHERE": 3,
+  "DELIVERED": 32
+ },
+ "notes": [
+  {
+   "note": "parallel-when-independent.md",
+   "sha256": "a51f1333af26151f4ca408be3e416b9aef119a1cddf3043abb12a2b2eb0f485f",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "DELIVERED",
+   "next_check": "Step independence and parallel dispatch need coordination judgment."
+  },
+  {
+   "note": "prove-on-telegram-with-chrome.md",
+   "sha256": "fca429190986a7a75e70ece6789507a032e9fe8d5b05bbdd9251f275b3f6939d",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "DELIVERED",
+   "next_check": "Choosing sufficient live Telegram proof is verification method."
+  },
+  {
+   "note": "cole-lane-not-kipi-system-tooling.md",
+   "sha256": "7ce042a4f90c7a75eff518c899d8bdc6c4252e59af6ba5f83a0962a60b21b06d",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "DELIVERED",
+   "next_check": "Routing work between persona lanes needs coordination judgment."
+  },
+  {
+   "note": "gemini-image-free-in-browser.md",
+   "sha256": "3e311fe72055bff68198b353652577fe741e6f31f9886f76d22978a4192b351f",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "DELIVERED",
+   "next_check": "Billing fallback guidance requires tool and context judgment."
+  },
+  {
+   "note": "tool-radar-daily-job.md",
+   "sha256": "5f8f5a1255d127ee11a1fa1536b8dee8da8823eb74cf8df3917b5c6ab635ac34",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "HELD",
+   "next_check": "score.py canonicalize_target guard and tests already hold the anchor rule."
+  },
+  {
+   "note": "verify-mechanism-in-code-before-building.md",
+   "sha256": "6ce7617312f166e50f0bebc6394190ba5f8fe35e630dd3f76661f4ab9c780e8c",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "DELIVERED",
+   "next_check": "Proving a mechanism absent requires contextual code investigation."
+  },
+  {
+   "note": "design-kit-means-full-process.md",
+   "sha256": "6f0ac887f7e1ab3998222ae3d2fb4c58f73f286426aba8b73eab5f9bfc5a80e9",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "OPEN",
+   "next_check": "OPEN: design-room runner and publish gate live in the consulting instance and global skill; a full-phase blocking check is a separate cross-repo change."
+  },
+  {
+   "note": "feedback_articles_ship_with_repos.md",
+   "sha256": "45140cc5b8f3a9d4306ab6b5fb3c82b04a3f4860fa29d75c8c877c3648895aae",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "OPEN",
+   "next_check": "OPEN: post validation and repo-creation guard live in consulting q-consult/pipeline, outside this branch."
+  },
+  {
+   "note": "feedback_canonical_tracks_reorg.md",
+   "sha256": "379d2745a8b6e578bbb4da16a9b3afcf3bfda166086da97ff421291ea686a245",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "HELD",
+   "next_check": "decision-origin-tag-lint already enforces decision-log origin tags."
+  },
+  {
+   "note": "feedback_cheapest_model_that_works.md",
+   "sha256": "ef1745424d89de1f391ecce1587333c82c964ff5638ab8d3c9d5ab57fc736fd0",
+   "class": "HELD",
+   "enforcer": "",
+   "previous_sha256": "c45145d37c56453a3bc821228cec4434ea5a0c04b5466136f49733fcf2eaeba1",
+   "review": "HELD",
+   "next_check": "Note names test_model_routing.py as holder."
+  },
+  {
+   "note": "feedback_consult_peer_sessions.md",
+   "sha256": "a07992bb27e7525a102c9d465556a1622687e888ebb6b786144716ccd8ccb8cf",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "DELIVERED",
+   "next_check": "Identifying and messaging affected peer sessions is coordination."
+  },
+  {
+   "note": "feedback_continuation_trigger.md",
+   "sha256": "70f9486e213ee1ce56a1d6966b0acdcb083cec73a9e6200050e849650a187108",
+   "class": "ENFORCED-ELSEWHERE",
+   "enforcer": "q-system/.q-system/scripts/test_ask_7149_code_enforcers.py",
+   "review": "HELD",
+   "next_check": "Stop hook blocks a continuation-only ending when no background trigger is pending."
+  },
+  {
+   "note": "feedback_faang_analyst_bar.md",
+   "sha256": "a05f1c154774630926fc0faa2561b60ee8300ee3dca1d7b889397b5c02124156",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "DELIVERED",
+   "next_check": "The senior-analyst quality bar depends on domain taste."
+  },
+  {
+   "note": "feedback_founder_durations_are_the_baseline.md",
+   "sha256": "39bcd2ac9df4cdcb95b18ca0ad5d959645b5a99fb5f4c68ee8d39cbfcc991acd",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "OPEN",
+   "next_check": "OPEN: claim-audit classification lives in consulting q-consult; no founder-estimated label exists yet."
+  },
+  {
+   "note": "feedback_iterate_on_the_picked_baseline.md",
+   "sha256": "e397a78df1957001a8c96a5519430ee85a23b474f98656b33f90aa7891eb2db7",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "OPEN",
+   "next_check": "OPEN: needs an approved-baseline/enumerated-delta comparator in design-chain; too large for this batch."
+  },
+  {
+   "note": "feedback_jev_no_privacy_block.md",
+   "sha256": "38caeb2e7639451b99e9c39bc6d749ad0b9d88461dd63c5e7541286a5dd297f4",
+   "class": "ENFORCED-ELSEWHERE",
+   "enforcer": "q-system/.q-system/scripts/test_ask_7149_code_enforcers.py",
+   "review": "HELD",
+   "next_check": "build_gold and cmd_rank admit consulting/client tickets; the accuracy gate is unchanged."
+  },
+  {
+   "note": "feedback_reference_is_vocabulary.md",
+   "sha256": "048d0e30bf2c13783c20450c2edf088f6b8df815f01a8304c968e3b23d2b67fe",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "DELIVERED",
+   "next_check": "Turning reference elements into original story requires taste."
+  },
+  {
+   "note": "feedback_run_status_is_not_a_site_claim.md",
+   "sha256": "4a945e32cc74c8e14d555264f248e95c438d318bac06829c525002c7eae6f86c",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "OPEN",
+   "next_check": "OPEN: the claim ledger/validator lives in consulting q-consult/pipeline/site_claims.py."
+  },
+  {
+   "note": "feedback_same_finding_twice_go_structural.md",
+   "sha256": "93a99564b1e27cd44eec1db79738c9cd924cf3f38b6103667f90c84d36d53b99",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "DELIVERED",
+   "next_check": "Recognizing the same finding class requires review judgment."
+  },
+  {
+   "note": "feedback_stay_in_scope_hook_prompts_are_not_the_ask.md",
+   "sha256": "16c87f12fe46b9e8a2b0deab3b7383582a84f87e68ecd8835feabdf3aec685bc",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "DELIVERED",
+   "next_check": "Separating founder scope from hook requests needs context judgment."
+  },
+  {
+   "note": "feedback_surface_dont_pick_on_reentry.md",
+   "sha256": "baaef21a49eeafd6d27a793f265eb41c3d9c8a20c14f185b4edf96ded0520330",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "DELIVERED",
+   "next_check": "Choosing to surface findings instead of asking needs interaction judgment."
+  },
+  {
+   "note": "feedback_test_budget_option_1.md",
+   "sha256": "33046062c7a3f4739c13cd82e0661501e09c7a0a11f42932ac255c0db55016fd",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "CODE",
+   "next_check": "Issue-run command logs must reject full-suite invocations. Assigned to the issue_runner mutant-verb lane (PR 1508), not this batch."
+  },
+  {
+   "note": "feedback_voice_is_kokoro.md",
+   "sha256": "e513d1beb60e047014bbfabe0bd26c38f730730770f70bc8b7c20d7c2f977b7c",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "OPEN",
+   "next_check": "OPEN: narration provider selection lives in global hyperframes skills, outside this repo."
+  },
+  {
+   "note": "project_claudemy_sonos_cut.md",
+   "sha256": "76b9fd44d20b5435c49bcf46ff147ecb7fa280c7ee410424fc5373b729b9885b",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "HISTORY",
+   "next_check": "Dated approved video and pipeline record without a standing rule."
+  },
+  {
+   "note": "project_cole_pause_pending_linear.md",
+   "sha256": "e48651b51ae6033e3fe4c37b5b8fd8a8aafefcee20484b5b43d1841d9cb9f8e6",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "SUPERSEDED",
+   "next_check": "Full stop and partial reactivation replaced the original resume condition."
+  },
+  {
+   "note": "project_consulting_engine_ahead_of_skeleton.md",
+   "sha256": "b8dcc87f8d3af67ba114a3ecd5a0ba66ff59394a8957a111caf01ffb22d73693",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "HISTORY",
+   "next_check": "Resolved parity record with the old hold and sync rule retired."
+  },
+  {
+   "note": "project_disk_janitor.md",
+   "sha256": "6bcdc440eb4688b0db43e93652ab3014b974378b92ae1e8129821cae76195737",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "HELD",
+   "next_check": "disk_janitor.py HOME/temp allowlist already refuses out-of-bounds rules."
+  },
+  {
+   "note": "project_fleet_audit_2026_08_18.md",
+   "sha256": "a786930be8e77126b4838e5011eae7e2c293b3349c50732eebe1b0dd5ed63f24",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "HISTORY",
+   "next_check": "Dated fleet audit, measurements, and executed actions."
+  },
+  {
+   "note": "project_fleet_sync_2026_09_06.md",
+   "sha256": "334c2fb294a183f87870c0f9b020ba93327d246e2977af2294cb5aee37444167",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "HISTORY",
+   "next_check": "Dated fleet sync log with incident-specific traps."
+  },
+  {
+   "note": "project_gtm_consolidation_ask_to_cole.md",
+   "sha256": "12afac36c51a01ce4b172cbe211594b0b8d55547c674755760587bfc27fff5ca",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "HELD",
+   "next_check": "persona-reorg.py is_live_selfref deny-list already protects evidence paths."
+  },
+  {
+   "note": "project_hub_spokes_gbp.md",
+   "sha256": "7d51850328a948a6c11564874c1eb0f157185b54aa4450db21f9fc96cf27c61d",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "DELIVERED",
+   "next_check": "Judgment: no GBP payload builder or API code exists; inventing one would be unwired. Revisit when payload automation exists."
+  },
+  {
+   "note": "project_knowledge_supply_reader.md",
+   "sha256": "9ec488e21b267d47b63a01b1aad75b19efffe2cf09ad12599fa91c7b786545e0",
+   "class": "ENFORCED-ELSEWHERE",
+   "enforcer": "q-system/.q-system/scripts/test_ask_7149_code_enforcers.py",
+   "review": "HELD",
+   "next_check": "supply() refuses the kipi-system skeleton root before any manifest read."
+  },
+  {
+   "note": "project_research_bot.md",
+   "sha256": "a855e78749ed282eccb5a1c2ddbb07b168a4ce70d35b0ee80bb01c4ef5c06650",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "HELD",
+   "next_check": "Note states citation filtering and answer shape are decided in code."
+  },
+  {
+   "note": "project_reverse_engineer.md",
+   "sha256": "2011d2fc027fc1bfe60716b76f71eb2f529c09cf0929d0a37536ef39cf4373dc",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "OPEN",
+   "next_check": "OPEN: rea-agents pin and vendor VERSION live in a separate local-only repo with no remote."
+  },
+  {
+   "note": "project_site_redesign_canon.md",
+   "sha256": "592c554fd4ee60ffdc7a3f22a134c56ca0f84a0ef4d263e58da907b313b3dda7",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "HELD",
+   "next_check": "Wired design-chain gate requires canon-anchored design chain artifacts."
+  },
+  {
+   "note": "user_github_pro.md",
+   "sha256": "328dbd214aa814dfdda2e8911a03581dc64d8faf828d4ddd63aedc07fd982ae6",
+   "class": "DELIVERED",
+   "enforcer": "test_memory_rulings_held_f2.py",
+   "review": "DELIVERED",
+   "next_check": "Checking the API before blaming the plan is a debugging method."
+  }
+ ],
+ "batch_2026_12_24": {
+  "held": [
+   "feedback_continuation_trigger.md",
+   "feedback_jev_no_privacy_block.md",
+   "project_knowledge_supply_reader.md"
+  ],
+  "delivered_judgment": [
+   "project_hub_spokes_gbp.md"
+  ],
+  "open": [
+   "design-kit-means-full-process.md",
+   "feedback_articles_ship_with_repos.md",
+   "feedback_founder_durations_are_the_baseline.md",
+   "feedback_iterate_on_the_picked_baseline.md",
+   "feedback_run_status_is_not_a_site_claim.md",
+   "feedback_voice_is_kokoro.md",
+   "project_reverse_engineer.md"
+  ],
+  "triage": {
+   "rule_notes": 1261,
+   "scanned": 1412,
+   "HELD": 203,
+   "SUPERSEDED": 7,
+   "ENFORCED-ELSEWHERE": 65,
+   "DELIVERED": 32,
+   "HISTORY": 304,
+   "ACTIVE-UNENFORCED": 650
+  }
+ }
 }

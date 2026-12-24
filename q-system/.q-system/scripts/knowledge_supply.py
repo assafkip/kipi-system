@@ -266,6 +266,16 @@ def writing_intent(prompt: str) -> bool:
 
 # ------------------------------------------------------------------ discovery
 
+def is_kipi_skeleton(root: Path) -> bool:
+    """True for the skeleton checkout itself, never for an instance.
+
+    The reader belongs to an instance's own store. Running it with the skeleton
+    root used to resolve q-system/ and read the skeleton's knowledge files.
+    """
+    return ((root / "instance-registry.json").is_file()
+            and (root / "q-system" / ".q-system" / "scripts" / "knowledge_supply.py").is_file())
+
+
 def find_qroot(root: Path) -> Path | None:
     """Same family of rule as kb-graph-guard.find_kb: an instance q-dir first,
     the nested and flat q-system layouts next, the repo root last. A non-q-system
@@ -1981,6 +1991,8 @@ def supply(root: Path, prompt: str, *, session_id: str, now: dt.date | None = No
     deadline_hit: dict | None = None
     root = Path(root)
     now = now or dt.date.today()
+    if is_kipi_skeleton(root):
+        return None
     qroot = find_qroot(root)
     if qroot is None:
         return None
