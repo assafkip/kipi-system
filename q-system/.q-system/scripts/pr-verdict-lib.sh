@@ -492,10 +492,7 @@ pr_head_sha() {
 # PR. A run that never got there (another session's claim, a worktree that could
 # not be made) leaves the previous run's word standing. That is safe in the
 # direction that matters: "armed" goes false only when a human turns auto-merge
-# off or when automerge_disarm does it at gate 50 (ASK-2036) -- the disarmer is
-# the SECOND writer of this record and writes it at the same call site, so the
-# next reader never sees a stale "armed" over a PR it just
-# unqueued. converge re-arms anything recorded "unarmed"/"unknown" or absent
+# off. converge re-arms anything recorded "unarmed"/"unknown" or absent
 # (ASK-310), which is a no-op on a PR that is in fact armed. Absent means absent -- the
 # reader gets an empty string and must claim nothing.
 record_automerge() {
@@ -701,7 +698,7 @@ automerge_arm() {
 # verdict. The arm has to come back off.
 #
 # SINCE ASK-3832 rework_gate never returns 50, so the worker no longer calls
-# this. It stays for converge.sh, whose gate-50 branch is now unreachable.
+# this. The arm above does, when it armed what it should not have.
 #
 # THE SAFE DIRECTION IS TO WRITE, NOT TO SKIP. gh is only skipped when the probe
 # says EXPLICITLY false: disabling auto-merge on a PR that does not have it is a
@@ -779,8 +776,7 @@ _sha_norm() { printf '%s' "${1:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower
 #                     re-review at the new sha. NEVER merge, never auto-approve.)
 #   There is no 50 any more. It was "degraded" (ASK-2036) and ASK-3832 removed
 #   it: a degraded (Opus fallback) approval is an approval. The 5th argument is
-#   accepted and IGNORED, because converge.sh still passes the flag. See the
-#   degraded section below.
+#   accepted and IGNORED. See the degraded section below.
 #
 # WHY MERGEABILITY IS PART OF THE GATE (ASK-212, sp-71b63e62)
 # ----------------------------------------------------------
@@ -1578,8 +1574,7 @@ except Exception: pass' "$f" 2>/dev/null || true
 # certified Claude reviewing Claude as the independent second opinion.
 #
 # WHO READS IT NOW (ASK-3832). Not rework_gate: a degraded approval is an
-# approval (RULE-2026-11-06-C). converge.sh still passes it to the gate, where
-# it is ignored, and linear-worker.sh reads it to say in its run log that an
+# approval (RULE-2026-11-06-C). linear-worker.sh reads it to say in its run log that an
 # approval it is arming came from the fallback. Both engine defaults have read
 # `claude` since #319, so `1` appears only on an `--engine codex` run that hit
 # an outage. case 9 of test-degraded-approval-gate.sh pins this contract so the
