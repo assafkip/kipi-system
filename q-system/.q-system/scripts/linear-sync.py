@@ -53,6 +53,9 @@ import sys
 from datetime import datetime, timezone
 
 QROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+# The git checkout that holds q-system/.q-system/scripts/linear-sync.py. Lesson
+# proofs are read from this repo's origin/main, never from the caller's tree.
+REPO_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
 # Exit codes are distinct so a test can tell a refusal from a crash.
 EXIT_OK = 0
@@ -1148,7 +1151,7 @@ def cmd_requeue(args) -> int:
 
 
 ISSUE_FOR_DONE_Q = """
-query($id: String!) { issue(id: $id) { id identifier title state { name type } team { id }
+query($id: String!) { issue(id: $id) { id identifier title description state { name type } team { id }
                                        labels { nodes { name } } } }
 """
 
@@ -1161,6 +1164,9 @@ query($id: String!) { issue(id: $id) { id identifier title state { name type } t
 # (chief bots/learned/skills/tickets.py LABELS and ticket_title). Either one refuses.
 # Chief's own `drop N` veto cancels a lesson through its own path; this writer
 # never touches Canceled, so the veto is unchanged.
+# ASK-7974: the absolute refusal kept four finished tickets open on 2026-12-24
+# because another ticket's merged, reviewed PR had already landed the lesson on
+# main, so a landed proof read from Linear's own description now opens the one exit.
 LESSON_LABEL = "learned-lesson"
 LESSON_TITLE_MARK = "learned-lesson:"
 # Kept word for word with lesson_held_check.py ENDINGS; test_done_refuses_lessons.py
@@ -1176,6 +1182,28 @@ LESSON_ENDINGS = (
     "The lesson file is in q-system/lessons/ of kipi-system, or docs/lessons/ of any other repo, titled with "
     "the ticket's first line"
 )
+
+
+_LESSON_HELD_MODULE = None
+
+
+def _lesson_held_module():
+    """lesson_held_check.py, loaded on the first lesson close only."""
+    global _LESSON_HELD_MODULE
+    if _LESSON_HELD_MODULE is None:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lesson_held_check.py")
+        spec = importlib.util.spec_from_file_location("lesson_held_check_for_sync", path)
+        if spec is None or spec.loader is None:
+            raise ImportError(path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _LESSON_HELD_MODULE = mod
+    return _LESSON_HELD_MODULE
+
+
+def _landed_lesson_proof(description: str, title: str) -> str:
+    return _lesson_held_module().landed_proof(description, title, REPO_DIR)
 
 
 def is_lesson_issue(issue: dict) -> bool:
@@ -1213,9 +1241,16 @@ def cmd_done(args) -> int:
             return EXIT_USAGE
         ident = issue.get("identifier") or args.issue
         stype = (issue.get("state") or {}).get("type") or ""
+        landed = ""
         if is_lesson_issue(issue):
-            print(f"BLOCK: {ident}: .sana-already-done refused, {LESSON_ENDINGS} (ASK-7734)", file=sys.stderr)
-            return EXIT_USAGE
+            try:
+                proof = _landed_lesson_proof(issue.get("description") or "", issue.get("title") or "")
+                landed = proof if isinstance(proof, str) else ""
+            except Exception:  # noqa: BLE001 - an unreadable proof is no proof
+                landed = ""
+            if not landed:
+                print(f"BLOCK: {ident}: .sana-already-done refused, {LESSON_ENDINGS} (ASK-7734)", file=sys.stderr)
+                return EXIT_USAGE
         if stype == "completed":
             print(f"{ident}: already Done, nothing to move")
             return EXIT_OK
@@ -1237,6 +1272,8 @@ def cmd_done(args) -> int:
         body = (f"**{who}** · {stamp}\n\nVerified with no repo change: the evidence below shows the "
                 f"outcome holds (already true, made true by a step outside the repo, or no change is "
                 f"the right answer), so there is no PR. Moving to Done. Evidence:\n\n```\n{evidence}\n```")
+        if landed:
+            body += f"\n\nLanded: {landed}"
         made = (graphql(COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": body}}) or {})
         if not (made.get("commentCreate") or {}).get("success"):
             print(f"BLOCK: {ident}: the evidence comment did not post, nothing moved. Raw: {made}", file=sys.stderr)

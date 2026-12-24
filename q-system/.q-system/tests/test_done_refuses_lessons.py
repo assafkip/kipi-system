@@ -15,6 +15,7 @@ pre-fix one, to see the reproducer red).
 """
 import argparse
 import importlib.util
+import json
 import os
 from pathlib import Path
 
@@ -38,16 +39,20 @@ def _load(path, name):
 
 
 class FakeLinear:
-    def __init__(self, title, labels, stype="started"):
+    def __init__(self, title, labels, stype="started", description=""):
         self.issue = {"id": "uuid-1", "identifier": "ASK-9001", "title": title,
+                      "description": description,
                       "state": {"name": "In Progress", "type": stype}, "team": {"id": "team-1"},
                       "labels": {"nodes": [{"name": n} for n in labels]}}
         self.writes = []
+        self.bodies = []
 
     def __call__(self, query, variables):
         if "issueUpdate" in query or "commentCreate" in query:
             self.writes.append(query.split("(")[0].strip())
             key = "issueUpdate" if "issueUpdate" in query else "commentCreate"
+            if key == "commentCreate":
+                self.bodies.append((variables.get("input") or {}).get("body") or "")
             return {key: {"success": True}}
         if "team(" in query:
             return {"team": {"states": {"nodes": [{"id": "s-done", "type": "completed", "name": "Done", "position": 1}]}}}
@@ -94,3 +99,73 @@ def test_a_non_lesson_still_closes(tmp_path, monkeypatch, capsys):
 
 def test_the_writer_and_the_worker_check_say_the_same_line():
     assert _load(SYNC, "linear_sync_line").LESSON_ENDINGS == _load(HELD, "lesson_held_line").ENDINGS
+
+
+def test_done_reads_linears_own_description_for_the_proof():
+    assert "description" in _load(SYNC, "linear_sync_description").ISSUE_FOR_DONE_Q
+
+
+LESSON_PATH = "q-system/lessons/a-lesson.md"
+HELPER_PATH = "q-system/.q-system/tests/test_done_refuses_lessons.py"
+LESSON_SHA = "abcdef1234567890"
+
+
+def _landed_runner(repo_dir):
+    responses = {
+        ("git", "-C", repo_dir, "fetch", "-q", "origin", "main"): (0, "", ""),
+        ("git", "-C", repo_dir, "show", f"origin/main:{LESSON_PATH}"): (
+            0, f"---\nheld_by: {HELPER_PATH}\n---\n", ""),
+        ("git", "-C", repo_dir, "show", f"origin/main:{HELPER_PATH}"): (0, "held\n", ""),
+        ("git", "-C", repo_dir, "log", "origin/main", "-1", "--format=%H",
+         "-G^(held_by|prose_accepted):", "--", LESSON_PATH): (0, LESSON_SHA + "\n", ""),
+        ("git", "-C", repo_dir, "remote", "get-url", "origin"): (
+            0, "https://github.com/acme/widgets.git\n", ""),
+        ("gh", "api", f"repos/acme/widgets/commits/{LESSON_SHA}/pulls"): (0, json.dumps([{
+            "number": 7, "state": "closed", "merged_at": "2026-12-24T00:00:00Z",
+            "base": {"ref": "main"}, "head": {"sha": "head123"},
+        }]), ""),
+        ("gh", "api", "repos/acme/widgets/commits/head123/statuses"): (0, json.dumps([
+            {"context": "kipi/reviewer-approved", "state": "success"},
+        ]), ""),
+    }
+    calls = []
+
+    def run(argv, timeout=60, **_kw):
+        calls.append(argv)
+        return responses[tuple(argv)]
+
+    return run, calls
+
+
+def test_a_landed_lesson_closes_and_the_comment_carries_the_proof(tmp_path, monkeypatch, capsys):
+    sync = _load(SYNC, "linear_sync_landed")
+    lesson = _load(HELD, "lesson_held_landed")
+    runner, _calls = _landed_runner(sync.REPO_DIR)
+    lesson.run = runner
+    monkeypatch.setattr(sync, "_lesson_held_module", lambda: lesson)
+    fake = FakeLinear(T_7734, L_7734, description=f"Build it.\n\n* **Files:** `{LESSON_PATH}`")
+    monkeypatch.setattr(sync, "graphql", fake)
+    ev = tmp_path / "ev.txt"
+    ev.write_text("won't-fix: the lesson landed in another ticket's reviewed PR")
+    rc = sync.cmd_done(argparse.Namespace(issue="ASK-9001", evidence_file=str(ev), agent="test"))
+    assert rc == 0, capsys.readouterr()
+    assert fake.writes == ["mutation", "mutation"], fake.writes
+    expected = (f"{LESSON_PATH} is on main at abcdef1 by PR #7, reviewed; held_by {HELPER_PATH}")
+    assert f"Landed: {expected}" in fake.bodies[0], fake.bodies
+
+
+def test_a_lesson_proof_loader_failure_refuses(tmp_path, monkeypatch, capsys):
+    sync = _load(SYNC, "linear_sync_landed_load_failure")
+
+    def broken_loader():
+        raise ImportError("cannot load lesson_held_check.py")
+
+    monkeypatch.setattr(sync, "_lesson_held_module", broken_loader)
+    fake = FakeLinear(T_7734, L_7734, description=f"* **Files:** `{LESSON_PATH}`")
+    monkeypatch.setattr(sync, "graphql", fake)
+    ev = tmp_path / "ev.txt"
+    ev.write_text("evidence")
+    rc = sync.cmd_done(argparse.Namespace(issue="ASK-9001", evidence_file=str(ev), agent="test"))
+    assert rc != 0
+    assert fake.writes == []
+    assert "a learned-lesson ticket never closes" in capsys.readouterr().err

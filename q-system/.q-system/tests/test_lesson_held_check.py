@@ -194,3 +194,152 @@ def test_a_crash_refuses(monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", open(os.devnull))
     assert mod.main(["--issue", "ASK-9001", "--tree", "/nonexistent", "--evidence-file", "/nonexistent"]) == 1
     assert "refused, the lesson check crashed: RuntimeError: kaboom" in capsys.readouterr().out
+
+
+LESSON_PATH = "q-system/lessons/a-lesson.md"
+HELPER_PATH = "q-system/.q-system/tests/test_lesson_held_check.py"
+DESCRIPTION = f"Build the holder.\n\n* **Files:** `scripts/x.py`, `{LESSON_PATH}`"
+BASE_PR = {
+    "number": 7,
+    "state": "closed",
+    "merged_at": "2026-12-24T00:00:00Z",
+    "base": {"ref": "main"},
+    "head": {"sha": "head123"},
+}
+
+
+class LandedRunner:
+    """One fake for git and gh. Every command arrives as a list."""
+
+    def __init__(self, *, lesson_path=LESSON_PATH, lesson_text=None, held_exists=True,
+                 fetch_rc=0, prs=None, statuses=None, gh_rc=0,
+                 origin="git@github.com:acme/widgets.git", sha="abcdef1234567890"):
+        self.lesson_path = lesson_path
+        self.lesson_text = lesson_text if lesson_text is not None else (
+            f"---\nid: a-lesson\nheld_by: {HELPER_PATH}\n---\nbody\n")
+        self.held_exists = held_exists
+        self.fetch_rc = fetch_rc
+        self.prs = [dict(BASE_PR)] if prs is None else prs
+        self.statuses = ([{"context": "kipi/reviewer-approved", "state": "success", "id": 1}]
+                         if statuses is None else statuses)
+        self.gh_rc = gh_rc
+        self.origin = origin
+        self.sha = sha
+        self.calls = []
+
+    def __call__(self, argv, timeout=60, **_kw):
+        self.calls.append(argv)
+        assert isinstance(argv, list)
+        if argv[0] == "git":
+            action = argv[3]
+            if action == "fetch":
+                return self.fetch_rc, "", "" if self.fetch_rc == 0 else "fetch failed"
+            if action == "show":
+                path = argv[4].split("origin/main:", 1)[1]
+                if path == self.lesson_path or path.startswith(("q-system/lessons/", "docs/lessons/")):
+                    return 0, self.lesson_text, ""
+                if path == HELPER_PATH and self.held_exists:
+                    return 0, "held test\n", ""
+                return 1, "", "missing"
+            if action == "log":
+                return 0, self.sha + "\n", ""
+            if action == "remote":
+                return 0, self.origin + "\n", ""
+            raise AssertionError(argv)
+        if argv[0] == "gh":
+            if self.gh_rc:
+                return self.gh_rc, "", "gh failed"
+            if argv[2].endswith("/pulls"):
+                return 0, json.dumps(self.prs), ""
+            if argv[2].endswith("/statuses"):
+                return 0, json.dumps(self.statuses), ""
+            raise AssertionError(argv)
+        raise AssertionError(argv)
+
+
+def _load_lesson():
+    spec = importlib.util.spec_from_file_location("lesson_held_landed", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _landed_description():
+    return DESCRIPTION
+
+
+def test_a_landed_lesson_proof_allows_the_check():
+    mod = _load_lesson()
+    fake = LandedRunner()
+    proof = mod.landed_proof(_landed_description(), T_LESSON, "/repo", run=fake)
+    assert proof == (f"{LESSON_PATH} is on main at abcdef1 by PR #7, reviewed; "
+                     f"held_by {HELPER_PATH}"), proof
+    row = {"id": "ASK-9001", "text": f"{T_LESSON}\n\n{_landed_description()}"}
+    rc, out = mod.check("ASK-9001", json.dumps({"ready": [row]}), "/repo", run=fake)
+    assert (rc, out) == (0, proof), (rc, out)
+    assert fake.calls[0] == ["git", "-C", "/repo", "fetch", "-q", "origin", "main"]
+
+
+def test_a_prose_accepted_line_is_also_a_landed_proof():
+    mod = _load_lesson()
+    fake = LandedRunner(lesson_text="---\nprose_accepted: 2026-12-24 no deterministic holder\n---\n")
+    proof = mod.landed_proof(_landed_description(), T_LESSON, "/repo", run=fake)
+    assert proof.endswith("prose_accepted 2026-12-24"), proof
+
+
+@pytest.mark.parametrize("line", [
+    "prose_accepted: 2026-12-24",
+    "prose_accepted: 2026-12-24 ",
+    "prose_accepted: 2026-13-45 no deterministic holder",
+    "prose_accepted: yesterday no deterministic holder",
+])
+def test_prose_accepted_needs_a_real_date_and_a_reason(line):
+    mod = _load_lesson()
+    fake = LandedRunner(lesson_text=f"---\n{line}\n---\n")
+    assert mod.landed_proof(_landed_description(), T_LESSON, "/repo", run=fake) == ""
+
+
+NO_PROOF_CASES = [
+    ("no lesson path", "nothing names a lesson file", {}),
+    ("two lesson paths", f"**Files:** {LESSON_PATH} and docs/lessons/other.md", {}),
+    ("a lesson cited outside the Files line", f"See {LESSON_PATH}.\n\n**Files:** scripts/x.py", {}),
+    ("held_by missing", DESCRIPTION, {"lesson_text": "---\nid: a-lesson\n---\n"}),
+    ("held_by names a file not on main", DESCRIPTION, {"held_exists": False}),
+    ("commit with no PR", DESCRIPTION, {"prs": []}),
+    ("PR not merged", DESCRIPTION, {"prs": [dict(BASE_PR, merged_at=None)]}),
+    ("base not main", DESCRIPTION, {"prs": [dict(BASE_PR, base={"ref": "develop"})]}),
+    ("review status missing", DESCRIPTION, {"statuses": []}),
+    ("newest review status failure", DESCRIPTION, {"statuses": [
+        {"context": "kipi/reviewer-approved", "state": "failure", "id": 2},
+        {"context": "kipi/reviewer-approved", "state": "success", "id": 1},
+    ]}),
+    ("fetch fails", DESCRIPTION, {"fetch_rc": 1}),
+    ("gh fails", DESCRIPTION, {"gh_rc": 1}),
+]
+
+
+@pytest.mark.parametrize("label,description,overrides", NO_PROOF_CASES)
+def test_every_case_without_a_landed_proof_still_refuses(label, description, overrides):
+    mod = _load_lesson()
+    fake = LandedRunner(**overrides)
+    assert mod.landed_proof(description, T_LESSON, "/repo", run=fake) == "", label
+    row = {"id": "ASK-9001", "text": f"{T_LESSON}\n\n{description}"}
+    rc, out = mod.check("ASK-9001", json.dumps({"ready": [row]}), "/repo", run=fake)
+    assert rc == 1, (label, rc, out)
+    assert out.startswith("ASK-9001: .sana-already-done refused, a learned-lesson ticket never closes"), out
+
+
+def test_evidence_claiming_a_landed_lesson_does_not_change_the_refusal(tmp_path):
+    evidence = f"{LESSON_PATH} is on main at abcdef1 by PR #7, reviewed; held_by {HELPER_PATH}"
+    rc, out, _ = run(tmp_path, "ASK-9001", T_LESSON, evidence)
+    assert rc == 1, (rc, out)
+    assert out.startswith("ASK-9001: .sana-already-done refused"), out
+
+
+def test_landed_proof_never_raises_on_a_bad_runner():
+    mod = _load_lesson()
+
+    def broken(_argv, **_kwargs):
+        raise OSError("no runner")
+
+    assert mod.landed_proof(DESCRIPTION, T_LESSON, "/repo", run=broken) == ""

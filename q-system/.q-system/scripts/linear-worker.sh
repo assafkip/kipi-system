@@ -1051,6 +1051,64 @@ while True:
     if not p["pageInfo"]["hasNextPage"]: break
     after = p["pageInfo"]["endCursor"]
 
+# Blocked-by is read once per pick, only for tickets that name a blocker. The
+# board query does not carry it, so this is a second paged read.
+def open_blockers(nodes):
+    blocked_by = {}
+    for node in nodes or []:
+        if not isinstance(node, dict):
+            continue
+        ident = node.get("identifier") or ""
+        if not ident:
+            continue
+        blockers = []
+        relations = ((node.get("inverseRelations") or {}).get("nodes") or [])
+        for rel in relations:
+            if not isinstance(rel, dict) or rel.get("type") != "blocks":
+                continue
+            other = rel.get("issue") or {}
+            blocker = other.get("identifier") or ""
+            state = (other.get("state") or {}).get("type") or ""
+            if blocker and state not in ("completed", "canceled") and blocker not in blockers:
+                blockers.append(blocker)
+        if blockers:
+            blocked_by[ident] = blockers
+    return blocked_by
+
+def in_blocker_cycle(ident, blocked_by):
+    seen = set()
+    stack = list(blocked_by.get(ident) or [])
+    while stack:
+        cur = stack.pop()
+        if cur == ident:
+            return True
+        if cur in seen:
+            continue
+        seen.add(cur)
+        stack.extend(blocked_by.get(cur) or [])
+    return False
+
+BLOCKED_Q = (
+    """query($t:ID!,$a:String){issues(first:50,after:$a,filter:{team:{id:{eq:$t}},"""
+    """hasBlockedByRelations:{eq:true},state:{type:{in:["backlog","unstarted","started"]}}})"""
+    """{nodes{identifier inverseRelations(first:20){nodes{type issue{identifier state{type}}}}} """
+    """pageInfo{hasNextPage endCursor}}}"""
+)
+BLOCKED_BY = {}
+BLOCKER_READ_ERROR = ""
+try:
+    blocked_nodes, after = [], None
+    while True:
+        p = ls.graphql(BLOCKED_Q, {"t": tid, "a": after})["issues"]
+        blocked_nodes += p["nodes"]
+        if not p["pageInfo"]["hasNextPage"]: break
+        after = p["pageInfo"]["endCursor"]
+    BLOCKED_BY = open_blockers(blocked_nodes)
+except Exception as exc:
+    # A missing relation read must not stop the run or invent a blocker.
+    BLOCKED_BY = {}
+    BLOCKER_READ_ERROR = " ".join(str(exc).split())[:200]
+
 repo_project = os.environ["REPO_PROJECT"]
 # Reachability, from the SAME registry read that produced repo_project (ASK-729),
 # now carrying the board name, the path and the pinned remote per row (ASK-840).
@@ -1413,6 +1471,23 @@ step0_held = held_with("step0:already-built")
 # sort last rather than wait for E2 (ASK-4031, PR #663 round 1).
 
 pool = [i for i in issues if ready(i)]
+# The fresh pool only. ready() stays unaware so rework_hold can still repair an
+# open PR of a blocked ticket, and the only branch below restores --issue.
+blocked_skipped = []
+blocker_cycles = []
+_unblocked = []
+for i in pool:
+    ident = i["identifier"]
+    blockers = BLOCKED_BY.get(ident) or []
+    if blockers and in_blocker_cycle(ident, BLOCKED_BY):
+        # A cycle waits for ever if both sides are passed over, so it is kept.
+        blocker_cycles.append(ident)
+        _unblocked.append(i)
+    elif blockers:
+        blocked_skipped.append({"id": ident, "blockers": blockers})
+    else:
+        _unblocked.append(i)
+pool = _unblocked
 # A CRITICAL TICKET GOES FIRST, AHEAD OF EVERY TIER (ASK-7452). Founder, 2026-12-19:
 # critical tickets stay out of the fleet, "and if they are in the fleet, that they
 # must go first." ASK-7444 sat on the kipi-system critical list 5.5 hours, Todo with no
@@ -1600,6 +1675,8 @@ expired_parks = [i for i in pool if expired_park(i)]
 # NOTE: no backticks either. Inside a $( ) a backtick opens a nested command
 # substitution even here, which is the second way this heredoc has been broken.
 if only:
+    blocked_skipped = []
+    blocker_cycles = []
     pool = [i for i in issues if i["identifier"] == only]
 
 # The started tickets this repo would take but for the hold rule, with the
@@ -1890,6 +1967,9 @@ print(json.dumps({
                "text": (f"{i.get('title') or ''}\n\n{i.get('description') or ''}")[:4000]}
               for i in pool],
     "started_held": started_held,
+    "blocked_skipped": blocked_skipped,
+    "blocker_cycles": blocker_cycles,
+    "blocker_read_error": BLOCKER_READ_ERROR,
     "total_open": len(issues),
     "dropped_out_of_repo": len(dropped),
     "dropped_projects": sorted({route_of(i) or "(unset)" for i in dropped}),
@@ -1948,6 +2028,26 @@ if [ -n "$INFRA" ]; then
   say "INFRA: linear unreachable ($INFRA). Not counted against any issue."
   exit 0
 fi
+
+BLOCKER_ROWS="$(printf "%s" "$PICKED" | python3 -c "import json,sys
+d = json.load(sys.stdin)
+for row in d.get(\"blocked_skipped\", []):
+    print(\"skip|%s|%s\" % (row.get(\"id\", \"\"), \", \".join(row.get(\"blockers\") or [])))
+for ident in d.get(\"blocker_cycles\", []):
+    print(\"cycle|%s|\" % ident)
+" 2>/dev/null)"
+if [ -n "$BLOCKER_ROWS" ]; then
+  while IFS="|" read -r blocker_kind blocker_ident blocker_names; do
+    case "$blocker_kind" in
+      skip) say "pick: skip $blocker_ident: blocked by $blocker_names, still open" ;;
+      cycle) say "pick: keep $blocker_ident: it is part of a blocker cycle, so it is not passed over" ;;
+    esac
+  done <<<"$BLOCKER_ROWS"
+fi
+BLOCKER_READ_ERROR="$(printf "%s" "$PICKED" \
+  | python3 -c "import json,sys;print(json.load(sys.stdin).get(\"blocker_read_error\",\"\"))" 2>/dev/null)"
+[ -z "$BLOCKER_READ_ERROR" ] || say "blocked-by: the relation could not be read ($BLOCKER_READ_ERROR);" \
+  "no ticket is passed over for a blocker this run"
 
 READY_COUNT="$(printf '%s' "$PICKED" | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["ready"]))')"
 
