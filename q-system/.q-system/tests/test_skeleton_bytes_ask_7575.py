@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -130,3 +131,40 @@ def test_unlanded_names_what_the_next_sync_would_write_over_or_delete(tmp_path):
                           "plugins/kipi-core/ours.py", "plugins/our-own-plugin/x.py"), "100644 " + "0" * 40)
     assert sb.unlanded(mine, str(sk)) == [md, "plugins/kipi-core/ours.py", shared,
                                              "q-system/.q-system/scripts/retired.py"]
+
+
+def hooks(*cmds):
+    return {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": c} for c in cmds]}]}}
+
+
+def test_settings_json_is_proven_by_making_the_merge_again(repos):
+    """The updater writes it anew for each project: 6 of 12 sync PRs failed on this one file (ASK-7405)."""
+    sk, inst, base = repos
+    f, own = ".claude/settings.json", dict(hooks("own.sh"), model="mine")
+    commit(sk, {"settings-template.json": json.dumps(hooks("kipi.sh"))})
+    base = commit(inst, {f: json.dumps(own)})
+    spec = importlib.util.spec_from_file_location("ksm", Path(sb.SKELETON) / "kipi-settings-merge.py")
+    ksm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ksm)
+    made = ksm.merge_settings(hooks("kipi.sh"), own)
+    assert "own.sh" in json.dumps(made) and "kipi.sh" in json.dumps(made) and made["model"] == "mine"
+
+    def carry(settings):
+        git(inst, "checkout", "-q", "--detach", base)
+        return sb.carry_ok(str(inst), base, commit(inst, {"a.py": "a2\n", "b.py": "b2\n", f: settings}), str(sk))
+    ok, why = carry(json.dumps(made))
+    assert ok and "updater's merge" in why, why
+    for other in (dict(made, model="other"), hooks("kipi.sh"), hooks("own.sh", "kipi.sh", "new.sh")):
+        ok, why = carry(json.dumps(other))
+        assert not ok and "not the updater's merge" in why, why
+    assert not carry(None)[0] and not carry("no json")[0]
+
+
+def test_the_count_of_approvals_names_no_project(tmp_path, capsys):
+    for name, body in (("a", {"light_reason": "sync carry, 3 file(s), and .claude/settings.json is the updater's merge"}),
+                       ("b", {"light_reason": "size S"}), ("c", {"verdict": "BLOCK"}), ("d", [])):
+        (tmp_path / f"{name}__pr-1.verdict.json").write_text(json.dumps(body))
+    (tmp_path / "torn__pr-1.verdict.json").write_text("{")
+    assert sb.main(["approved", "--records", str(tmp_path)]) == 0
+    assert capsys.readouterr().out == "1 sync PR(s) approved with a remade settings.json\n"
+    assert sb.main(["approved", "--records", str(tmp_path / "none")]) == 1

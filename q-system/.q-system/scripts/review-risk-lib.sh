@@ -46,7 +46,7 @@ _risk_paths() {
 # So the question for a carry is whether the bytes are the skeleton's, and skeleton_bytes.py
 # answers it from git: every changed file equal to ONE commit of kipi-system's origin/main,
 # and none of them put over an instance's own edit. Anything else gets the model review.
-# Same repo only, CI green, and an open REQUEST CHANGES still needs a review.
+# Same repo only, CI green. .claude/settings.json is the updater's merge, and it is redone.
 # HERE, AND WITH ITS OWN FETCH: risk_hold also runs for --gate-only, a carried approval and
 # the cap, before the reviewer has a review tree or the PR's head. The proof was missing
 # there, so cap-ladder.py's sweep went on holding every exact carry (PR #1634 round 2).
