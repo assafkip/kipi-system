@@ -16,11 +16,13 @@ WORKER="${KIPI_WORKER_UNDER_TEST:-$ROOT/q-system/.q-system/scripts/linear-worker
 WORK="$(mktemp -d)"
 cleanup() { kill "${SRV_PID:-}" 2>/dev/null; /bin/rm -rf "$WORK"; }
 trap cleanup EXIT
+# The free disk of this Mac decides nothing here (ASK-7562): the worker reads a floor of 0.
+printf '{"refuse_worktree_below_gb": 0}' > "$WORK/reaper.json"
+export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
 
 cat > "$WORK/srv.py" <<PY
 import json
-from http.server import BaseHTTPRequestHandler, HTTPServer
-LOG = "$WORK/comments.log"
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 def mk(i):
     return {"id": i, "identifier": i, "title": "fixture " + i,
             "description": "## Definition of Ready\nOutcome: x",
@@ -33,7 +35,8 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         b = self.rfile.read(int(self.headers["Content-Length"])).decode()
         if "commentCreate" in b:
-            open(LOG, "a").write(b[:6000].replace("\\\\n", " ") + "\n")
+            # The scenario is the last part of the address, so each one has its own comments.
+            open("$WORK/comments-" + self.path.split("/")[-1] + ".log", "a").write(b[:6000].replace("\\\\n", " ") + "\n")
             d = {"commentCreate": {"success": True, "comment": {"id": "c1"}}}
         elif "teams(" in b:
             d = {"teams": {"nodes": [{"id": "t"}]}}
@@ -45,7 +48,7 @@ class H(BaseHTTPRequestHandler):
         o = json.dumps({"data": d}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(o))); self.end_headers(); self.wfile.write(o)
-s = HTTPServer(("127.0.0.1", 0), H); print(s.server_port, flush=True); s.serve_forever()
+s = ThreadingHTTPServer(("127.0.0.1", 0), H); print(s.server_port, flush=True); s.serve_forever()
 PY
 python3 "$WORK/srv.py" > "$WORK/port" 2>"$WORK/srv.err" &
 SRV_PID=$!
@@ -81,7 +84,7 @@ case " $* " in
     echo "opus" >> "$TEST_CALLS"; echo "OPUS-ARGV $*" | tr '\n' ' ' >> "$TEST_CALLS.argv"
     case "$TEST_OPUS" in
       up) echo "opus work" > opus-did-this.txt; echo "Done." ;;
-      refuse) printf '%s' "no kipi-system checkout here" > .codex-blocked-capability; echo "Not equipped either." ;;
+      refuse) printf '%s' "${TEST_REFUSAL:-no kipi-system checkout here}" > .codex-blocked-capability; echo "Not equipped either." ;;
       crash) exit 1 ;;
       down) echo "You've hit your weekly limit · resets Sep 29 at 2pm (America/Los_Angeles)" ;;
     esac
@@ -103,18 +106,19 @@ mkrepo() { mkdir -p "$1"; git init --quiet --bare "$1/origin.git" && git -C "$1/
   git -C "$1/kipi-system" push --quiet -u origin HEAD:main 2>/dev/null; }
 
 cnt() { local n; n="$(grep -c -- "$1" "$2" 2>/dev/null)"; printf '%s' "${n:-0}"; }
-pass() {  # pass <name> <worker args...>: one worker pass on this scenario's repo and state
+in_fixture() {  # in_fixture <name> <command...>: run it on this scenario's repo, state and stubs
   local name="$1"; shift
   env HOME="$WORK/home" PATH="$STUB:$PATH" KIPI_SKEL="$WORK/t-$name/kipi-system" KIPI_STATE_DIR="$WORK/state-$name" \
-    KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" \
+    KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql/$name" KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" \
     KIPI_PR_REVIEWER="bash $WORK/fake-reviewer.sh" KIPI_FLEET_CLAUDE="$STUB/claude" KIPI_FLEET_API_KEYS=1 \
     TEST_CALLS="$WORK/calls-$name" KIPI_NOTIFY="$WORK/notify.sh" TEST_NOTIFY_LOG="$WORK/notify-$name.log" \
-    bash "$WORKER" "$@" 2>&1
+    KIPI_CONVERGE_WORKER="bash $WORKER" "$@" 2>&1
 }
+pass() { local name="$1"; shift; in_fixture "$name" bash "$WORKER" "$@"; }  # one worker pass
 scenario() {  # scenario <name> <primary> <secondary> <opus> [seed-ledger-json]
   local name="$1"; export TEST_PRIMARY="$2" TEST_SECONDARY="$3" TEST_OPUS="$4"
   local st="$WORK/state-$name" out="$WORK/run-$name.out"; mkdir -p "$st"
-  : > "$WORK/comments.log"; : > "$WORK/calls-$name"; : > "$WORK/calls-$name.argv"; : > "$WORK/notify-$name.log"
+  : > "$WORK/comments-$name.log"; : > "$WORK/calls-$name"; : > "$WORK/calls-$name.argv"; : > "$WORK/notify-$name.log"
   [ -z "${5:-}" ] || printf '%s\n' "$5" > "$st/linear-worker-attempts.json"
   mkrepo "$WORK/t-$name"
   # slow: the wall clock ends the runner in the middle of its edits, and the hook refuses them.
@@ -130,40 +134,72 @@ try: print(json.load(open(sys.argv[1])).get("ASK-811",{}).get("count",0))
 except OSError: print(0)' "$st/linear-worker-attempts.json")" \
     "$(cnt NOTIFY "$WORK/notify-$name.log")"
 }
+# SIDE BY SIDE: every scenario has its own repo, state and comments, and one after the other
+# they took over four minutes on a loaded Mac, too long to repeat five times as proof.
+PIDS=""; NAMES=""
+start() { ( "$@" ) > "$WORK/row-$2" & PIDS="$PIDS $!"; NAMES="$NAMES $2"; }
 picks() { pass "$1" --limit 2 | sed -n 's/.*\[dry\] would work \(ASK-[0-9]*\).*/\1/p' | tr '\n' ' '; }
 
-scenario codex-up          up    up    up
-scenario primary-down      down  up    up
-scenario primary-crash     crash up    up
-scenario both-codex-down   down  down  up
-echo "opus-argv: $(sed 's/^OPUS-ARGV //' "$WORK/calls-both-codex-down.argv" | cut -c1-60)"
-echo "opus-note: $(cnt 'second runner (Opus, standing in for Codex' "$WORK/comments.log")"
-echo "outage-log: $(cnt 'second runner outage' "$WORK/state-both-codex-down/fleet-run.log")"
-scenario opus-refuses      down  down  refuse
-echo "refusal-names-opus: $(cnt 'Opus, standing in for Codex (unavailable):.. no kipi-system checkout' "$WORK/comments.log")"
-echo "refusal-next-picks: $(picks opus-refuses)"
-scenario opus-crash        down  down  crash
-
+start scenario codex-up          up    up    up
+start scenario primary-down      down  up    up
+start scenario primary-crash     crash up    up
+start scenario both-codex-down   down  down  up
+start scenario opus-refuses      down  down  refuse
+start scenario opus-crash        down  down  crash
+# The cap ladder's rung 2 runs the whole ticket on Codex: same chain, no charge.
+start scenario ladder-codex-down down  down  up '{"ASK-811": {"ladder_runner_codex": true}}'
+start scenario ladder-all-down   down  down  down '{"ASK-811": {"ladder_runner_codex": true}}'
+start scenario ladder-opus-crash down  down  crash '{"ASK-811": {"ladder_runner_codex": true}}'
+# Every runner down: said once, nothing charged or filed, and the next pass offers the
+# other ticket first. ASK-811 is still offered after it: never held.
+start scenario all-down          down  down  down
 # The wall clock ends the second runner and its commit is refused: the half-done tree is the
 # next attempt's start, so it stays in place and is not put into a stash nobody opens again.
 export KIPI_WORKER_TIMEOUT=25
-scenario codex-timeout     slow  up    up
+start scenario codex-timeout     slow  up    up
 unset KIPI_WORKER_TIMEOUT
+
+# THE NEXT PROCESS READS WHAT THE WORKER WROTE (PR #1550 round 3, major). The ledger `why`
+# goes to converge's stop page, and the page's words are the ticket key. The runner's own
+# text was in it, so each wording opened a ticket. Real worker, real converge, real key.
+SCRIPTS="$ROOT/q-system/.q-system/scripts"
+stop_page() {  # stop_page <name> <the refusal, in the runner's words>
+  export TEST_PRIMARY=down TEST_SECONDARY=down TEST_OPUS=refuse TEST_REFUSAL="$2"
+  mkdir -p "$WORK/state-$1"; : > "$WORK/notify-$1.log"; mkrepo "$WORK/t-$1"
+  KIPI_TARGET_REPO="$WORK/t-$1/kipi-system" in_fixture "$1" bash "$SCRIPTS/converge.sh" --issue ASK-811 --max-rounds 1 > "$WORK/run-$1.out"
+}
+start stop_page stop-one "no kipi-system checkout here"
+start stop_page stop-two "Edit refused on settings.json by the sensitive path guard"
+
+# By pid: a bare wait would also wait for the fixture server, which never ends.
+for p in $PIDS; do wait "$p"; done
+for n in $NAMES; do cat "$WORK/row-$n"; done
+echo "opus-argv: $(sed 's/^OPUS-ARGV //' "$WORK/calls-both-codex-down.argv" | cut -c1-60)"
+echo "opus-note: $(cnt 'second runner (Opus, standing in for Codex' "$WORK/comments-both-codex-down.log")"
+echo "outage-log: $(cnt 'second runner outage' "$WORK/state-both-codex-down/fleet-run.log")"
+echo "refusal-names-opus: $(cnt 'Opus, standing in for Codex (unavailable):.. no kipi-system checkout' "$WORK/comments-opus-refuses.log")"
+echo "refusal-next-picks: $(picks opus-refuses)"
+python3 - "$SCRIPTS/alert-to-linear.py" "$WORK" <<'PYK'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("a2l", sys.argv[1])
+a2l = importlib.util.module_from_spec(spec); spec.loader.exec_module(a2l)
+whys, pages, leaks = set(), [], 0
+for name, word in (("stop-one", "checkout"), ("stop-two", "sensitive")):
+    ledger = open(f"{sys.argv[2]}/state-{name}/linear-worker-attempts.json").read()
+    sent = [l[7:] for l in open(f"{sys.argv[2]}/notify-{name}.log").read().split("\n") if l.startswith("NOTIFY ")]
+    whys.add(json.loads(ledger)["ASK-811"].get("why")); pages += sent
+    leaks += (word in ledger) + sum(word in p for p in sent)
+print("stop-why: " + " | ".join(sorted(map(str, whys))))
+print(f"stop-tickets: pages={len(pages)} keys={len(set(map(a2l.fingerprint, pages)))} runner-text={leaks}")
+PYK
+
 SLOW="$WORK/t-codex-timeout/kipi-system"
 echo "codex-timeout-tree: stashed=$(git -C "$SLOW" rev-parse -q --verify refs/stash >/dev/null && echo 1 || echo 0) kept=$(git -C "$SLOW" worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r t; do [ ! -f "$t/half-done.txt" ] || echo 1; done | grep -c 1)"
 
-# The cap ladder's rung 2 runs the whole ticket on Codex: same chain, no charge.
-scenario ladder-codex-down down  down  up '{"ASK-811": {"ladder_runner_codex": true}}'
-scenario ladder-all-down   down  down  down '{"ASK-811": {"ladder_runner_codex": true}}'
-scenario ladder-opus-crash down  down  crash '{"ASK-811": {"ladder_runner_codex": true}}'
-
-# Every runner down: said once, nothing charged or filed, and the next pass offers the
-# other ticket first. ASK-811 is still offered after it: never held.
-scenario all-down          down  down  down
-echo "all-down-comments: $(cnt 'second runner was unavailable' "$WORK/comments.log")"
+echo "all-down-comments: $(cnt 'second runner was unavailable' "$WORK/comments-all-down.log")"
 pass all-down --apply --limit 1 --issue ASK-811 > /dev/null
 echo "all-down-outage-log-after-2: $(cnt 'second runner outage' "$WORK/state-all-down/fleet-run.log")"
-echo "all-down-completed-notes: $(cnt 'Worker run completed' "$WORK/comments.log")"
+echo "all-down-completed-notes: $(cnt 'Worker run completed' "$WORK/comments-all-down.log")"
 echo "all-down-parked-lines: $(cnt 'parked with' "$WORK/run-all-down.out")"
 echo "all-down-env-halt: $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ASK-811"].get("env_halt"))' "$WORK/state-all-down/linear-worker-attempts.json")"
 echo "all-down-next-picks: $(picks all-down)"

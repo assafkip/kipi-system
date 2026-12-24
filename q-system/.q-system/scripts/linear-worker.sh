@@ -4958,8 +4958,13 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
         # it would hold the ticket because Codex is down. It is still an answer: this run is
         # one charged attempt (REFUSED stays empty below), so repeats end at MAX_ATTEMPTS
         # with cap-ladder.py. It touches no other ticket; those go first for an hour.
-        STANDIN_WHY="opened no PR: $SECOND_RUNNER did not finish it either: ${CODEX_WHY:-no commit (rc=$crc) and no reason}"
-        say "$ISSUE $STANDIN_WHY -- NOT parking it, one attempt charged, other tickets go first for an hour"
+        #
+        # FIXED WORDS, NEVER THE RUNNER'S (PR #1550 round 3, major). This is the ledger `why`
+        # (no-pr-reason-lib.sh, closed vocabulary): converge.sh puts it on its stop page and
+        # the page's words are the ticket key, so runner text here is a ticket per wording.
+        # The full text stays in the line below and in the note on the ticket.
+        STANDIN_WHY="opened no PR: the second runner did not finish it either"
+        say "$ISSUE $SECOND_RUNNER did not finish it either: ${CODEX_WHY:-no commit (rc=$crc) and no reason} -- NOT parking it, one attempt charged if no PR opens, other tickets go first for an hour"
         REFUSE_LABEL=""
         mkdir -p "$STATE_DIR/second-runner-down" 2>/dev/null && touch "$STATE_DIR/second-runner-down/$ISSUE" 2>/dev/null || true
       elif [ -n "$CODEX_WHY" ]; then
@@ -5007,7 +5012,7 @@ The second runner ($SECOND_RUNNER) was handed the same issue and committed on \`
     elif [ -n "$SEAT_DOWN" ]; then
       REFUSE_NOTE=""
     elif [ -n "$STANDIN_WHY" ]; then
-      REFUSE_NOTE="**Not parked: Codex was down and Opus could not finish it.** No label was applied. This run counts as one attempt.
+      REFUSE_NOTE="**Not parked: Codex was down and Opus could not finish it.** No label was applied. This run counts as one attempt if it opened no PR.
 
 - **Sana:** $SCOPE_WHY
 - **$SECOND_RUNNER:** ${CODEX_WHY:-no commit and no reason}

@@ -44,6 +44,9 @@ REAL_PY="$(command -v python3)" || fail "python3 not on PATH"
 REAL_GIT="$(command -v git)"    || fail "git not on PATH"
 
 WORK="$(mktemp -d)"
+# The free disk of this Mac decides nothing here (ASK-7562): the worker reads a floor of 0.
+printf '{"refuse_worktree_below_gb": 0}' > "$WORK/reaper.json"
+export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
 trap 'rm -rf "$WORK"' EXIT
 unset KIPI_LINEAR_CLAIMS KIPI_SESSION_ID CLAUDE_SESSION_ID KIPI_TARGET_REPO KIPI_DISPATCH_TARGETS 2>/dev/null || true
 
@@ -317,25 +320,33 @@ ok "G: no guard set means no agent, a stated reason, and no attempt charged"
 # invisible until its name is added to LAUNCHERS.
 # `$FLEET_CLAUDE -p` is the main run since ASK-4311: the fleet door execs
 # `claude -p`, so it is a launch like any other.
-LAUNCHERS='claude -p|\$\{?FLEET_CLAUDE\}? -p|\$\{?SECOND_RUNNER_FALLBACK|\$\{?REVIEWER_CMD'
+# A variable ASSIGNED the stand-in launches it too (PR #1550 round 3, minor): the second
+# runner starts through `$cmd`, a copy of `$SECOND_RUNNER_FALLBACK`. The copy was skipped as
+# a definition and the launch had no known name, so dropping --settings there stayed green.
+# The copies' names are read from the code, and a stand-in with no launch found is a failure.
+STANDIN_VARS="$(grep -vE '^[[:space:]]*#' "$WORKER" | grep -oE '[A-Za-z_][A-Za-z0-9_]*="\$\{?SECOND_RUNNER_FALLBACK' | sed 's/=.*//' | sort -u | paste -sd'|' -)"
+STANDIN_RX='\$\{?(SECOND_RUNNER_FALLBACK'"${STANDIN_VARS:+|$STANDIN_VARS}"')([^A-Za-z0-9_]|$)'
+LAUNCHERS='claude -p|\$\{?FLEET_CLAUDE\}? -p|\$\{?REVIEWER_CMD|'"$STANDIN_RX"
 KNOWN_REVIEWER='$REVIEWER_CMD "$PR_NUM"'   # pr-review-agent.sh runs its own review tree: ASK-3571
 # The gate-20 start (ASK-5846) is the same reviewer, the same review tree, the same gap.
 KNOWN_REVIEWER_G20='$REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude'
 # A definition is a line that IS an assignment of a quoted string (NAME="...").
 # Anchored, so an env-prefixed launch (NAME=value $LAUNCHER ...) still counts.
 DEF_RX='^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*="'
-LAUNCHES=""; KNOWN_HIT=0; N_LAUNCH=0
+LAUNCHES=""; KNOWN_HIT=0; STANDIN_HIT=0; N_LAUNCH=0
 while IFS= read -r ln; do
   code="${ln#*:}"
   [[ $code =~ $DEF_RX ]] && continue                                # a definition, not a launch
   case "$code" in *'[ -n "$SECOND_RUNNER_FALLBACK" ]'*) continue ;; esac   # a presence test
   N_LAUNCH=$((N_LAUNCH + 1))
+  [[ $code =~ $STANDIN_RX ]] && STANDIN_HIT=1
   case "$code" in *"$KNOWN_REVIEWER"*) KNOWN_HIT=1; continue ;; esac
   case "$code" in *"$KNOWN_REVIEWER_G20"*) continue ;; esac
   grep -q -- '--settings' <<<"$code" || LAUNCHES="$LAUNCHES
 $ln"
 done < <(grep -nE "$LAUNCHERS" "$WORKER" | grep -vE '^[0-9]+:[[:space:]]*#')
 [ "$N_LAUNCH" -ge 3 ] || fail "H: found $N_LAUNCH agent launches, expected at least 3 (Sana, the stand-in, the reviewer); the census pattern is stale"
+[ "$STANDIN_HIT" = "1" ] || fail "H: no line starts the second runner's Claude seat under a name this census knows; it launches unseen, so add its name"
 [ "$KNOWN_HIT" = "1" ] || fail "H: the reviewer launch tracked as ASK-3571 is gone or reshaped; re-check whether it now needs the set"
 [ -z "$LAUNCHES" ] || fail "H: an agent launch starts without the guard set and is not a named gap:$LAUNCHES"
 ok "H: $N_LAUNCH agent launches found; each passes the guard set, except the reviewer (ASK-3571)"
