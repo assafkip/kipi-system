@@ -9,6 +9,7 @@ the allowlist is the open way to keep a file, and every entry says why.
 Every case runs on a temp tree, never on the repo.
 """
 import importlib.util
+import py_compile
 import re
 import subprocess
 import sys
@@ -68,6 +69,22 @@ def test_suffix_filter_matches_the_scripts_gate(tmp_path):
     hits, _ = v.ref_sweep(str(tree(tmp_path)), r"KTLYST|ktlyst|q-ktlyst",
                           suffixes=(".py", ".sh"), allowlist={}, repo_root=str(tmp_path))
     assert hits == ["q-system/scripts/leak.py"]
+
+
+def test_a_compiled_copy_is_not_a_finding_but_its_source_is(tmp_path):
+    """Nightly run 51510360180: pytest ran first, and the sweep then failed on 6 .pyc files."""
+    v, scripts = load_validator(), tmp_path / "q-system"
+    scripts.mkdir()
+    split = scripts / "split.py"
+    split.write_text('X = "KT" + "LYST"\n')
+    # Named by hand: PYTHONPYCACHEPREFIX would put it outside the swept tree, and the
+    # test would then pass with the fix taken away.
+    cache = scripts / "__pycache__" / "split.pyc"
+    compiled = Path(py_compile.compile(str(split), cfile=str(cache)))
+    assert b"KTLYST" in compiled.read_bytes()  # the bait is real
+    assert v.full_sweep(repo_root=str(tmp_path))[0] == []
+    (scripts / "plain.py").write_text('X = "KT' + 'LYST"\n')
+    assert v.full_sweep(repo_root=str(tmp_path))[0] == ["q-system/plain.py"]
 
 
 def test_every_allowlist_entry_has_a_reason_and_exists():

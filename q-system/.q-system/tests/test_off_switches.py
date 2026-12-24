@@ -89,8 +89,8 @@ def test_weekly_pass_with_no_friction_file_sends_nothing(tmp_path, capsys):
     rc = weekly.main(["--friction", str(tmp_path / "absent.jsonl"), "--inbox", str(tmp_path / "no-inbox")])
     out = capsys.readouterr().out
     assert "input missing" in out
-    assert '"refused": true' in out and '"delivered": false' in out, "under pytest a send must be refused, and refused is not delivered"
-    assert rc == 1, "a refused send is not a success exit"
+    assert "[send]" not in out, "the pass has no sender: its report stays in the log (ASK-7822)"
+    assert rc == 0, "a quiet week is not a failure"
     assert not (tmp_path / "absent.jsonl").exists(), "the consumer must not create the ledger"
 
 

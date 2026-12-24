@@ -361,17 +361,14 @@ class SavesExit(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertTrue(os.path.exists(path))
 
-    def test_daily_run_needs_a_dropped_row_first(self):
+    def test_the_daily_run_is_the_exit(self):
+        """It waited for a first run by hand that nobody made, so no save ever went."""
         self.make_origin({"a.txt": b"hello"})
         path = self.tar("scratch___private_tmp_case11-abc.tar.gz", {"a.txt": b"hello"})
         r = self.run_daily()
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        self.assertTrue(os.path.exists(path))
-        self.assertEqual(self.dropped_rows(), [])
-        self.row(dropped=["earlier.tar.gz"], case="temp", bytes=1, ts="x", why="x")
-        r = self.run_daily()
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertFalse(os.path.exists(path))
+        self.assertEqual(self.dropped_rows()[0]["dropped"], [os.path.basename(path)])
 
     def test_a_save_that_holds_only_the_names_stays(self):
         self.make_origin({"a.txt": b"hello"})
@@ -392,10 +389,10 @@ class SavesExit(unittest.TestCase):
     def test_a_save_that_only_would_go_is_not_counted_as_gone(self):
         self.make_origin({"a.txt": b"hello"})
         self.tar("scratch___private_tmp_case13-abc.tar.gz", {"a.txt": b"hello"})
-        for r in (self.run_daily(), self.run_saves(apply=False)):
-            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-            summary = json.JSONDecoder().raw_decode(r.stdout.lstrip())[0]
-            self.assertEqual(list(summary["saves"]), ["would-drop elsewhere"])
+        r = self.run_saves(apply=False)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        summary = json.JSONDecoder().raw_decode(r.stdout.lstrip())[0]
+        self.assertEqual(list(summary["saves"]), ["would-drop elsewhere"])
         r = self.run_saves(apply=True)
         summary = json.JSONDecoder().raw_decode(r.stdout.lstrip())[0]
         self.assertEqual(list(summary["saves"]), ["elsewhere"])
@@ -437,7 +434,6 @@ class SavesExit(unittest.TestCase):
     def test_floor_run_does_not_touch_saves(self):
         self.make_origin({"a.txt": b"hello"})
         path = self.tar("scratch___private_tmp_case12-abc.tar.gz", {"a.txt": b"hello"})
-        self.row(dropped=["earlier.tar.gz"], case="temp", bytes=1, ts="x", why="x")
         env = self.env(JANITOR_FREE_GB="1")
         r = subprocess.run([sys.executable, SCRIPT, "--floor-check", "--json"],
                            capture_output=True, text=True, env=env, timeout=180)
