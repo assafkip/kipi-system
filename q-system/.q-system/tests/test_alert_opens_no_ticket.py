@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import importlib.util
 import json
+import os
 import pathlib
 
 import pytest
@@ -167,7 +168,8 @@ def test_the_calling_script_is_named_even_through_a_shell(files):
     script.write_text(f'#!/bin/bash\n"{sys.executable}" -c "import importlib.util as u;'
                       f's=u.spec_from_file_location(\'a\',\'{SCRIPTS}/alert-to-linear.py\');'
                       'm=u.module_from_spec(s);s.loader.exec_module(m);print(m.raised_by())"\necho\n')
-    out = subprocess.run(["bash", str(script)], capture_output=True, text=True)
+    out = subprocess.run(["bash", str(script)], capture_output=True, text=True,
+                         env={**os.environ, "COLUMNS": "40"})
     assert out.stdout.strip().endswith("nightly-thing.sh"), out
 
 

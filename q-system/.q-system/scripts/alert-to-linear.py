@@ -2534,7 +2534,9 @@ def _ancestors():
     pid, depth = os.getppid(), 0
     while pid > 1 and depth < 40:
         try:
-            out = subprocess.run(["ps", "-o", "ppid=", "-o", "command=", "-p", str(pid)],
+            # -ww: Linux ps cuts a line at the terminal width, and a cut path names no
+            # script (PR 1548, first CI run: verify.sh was named for nightly-thing.sh).
+            out = subprocess.run(["ps", "-ww", "-o", "ppid=", "-o", "command=", "-p", str(pid)],
                                  capture_output=True, text=True, timeout=5).stdout.strip()
         except Exception:
             return
