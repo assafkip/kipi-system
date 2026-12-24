@@ -16,7 +16,6 @@ from pathlib import Path
 QS = Path(__file__).resolve().parents[1]
 SCRIPT = QS / "scripts" / "fleet-run.sh"
 ERGO = "bedrock:us.amazon.ergo-1.0"
-KIMI = "bedrock:us.moonshotai.kimi-k3.1"
 OTHER = "bedrock:us.amazon.nova-pro-v1:0"
 
 
@@ -107,17 +106,6 @@ class ToolOverrides(unittest.TestCase):
             {"linear_*": False, "miyo_*": False},
             config,
         )
-
-    def test_kimi_keeps_miyo_workaround_without_linear_schema(self):
-        config = json.loads(self.config_for(KIMI, '{"tools":{"keep_me":false}}'))
-        self.assertEqual(
-            config["tools"],
-            {"keep_me": False, "miyo_*": False},
-            config,
-        )
-        self.assertTrue(Path(config["shell"]).is_file(), config)
-        config = json.loads(self.config_for(KIMI))
-        self.assertEqual(config["tools"], {"miyo_*": False}, config)
 
     def test_other_models_are_byte_identical(self):
         raw = '{"tools":{"keep_me":false}}'

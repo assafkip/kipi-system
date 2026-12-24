@@ -256,10 +256,7 @@ model = sys.argv[2]
 tools = cfg.get("tools") if isinstance(cfg.get("tools"), dict) else {}
 if model == "bedrock:us.amazon.ergo-1.0":
     tools["linear_*"] = False
-# Kimi, the fallback link, refuses miyo's read_file, edit_file and create_file
-# ("invalid_prompt", bisected 2026-12-21). A build never reads the founder's
-# notes. This is independent of the Ergo-only Linear workaround above.
-if model in ("bedrock:us.amazon.ergo-1.0", "bedrock:us.moonshotai.kimi-k3.1"):
+    # A build never reads the founder's notes. Kimi needs no line: it does not come here (ASK-7844).
     tools["miyo_*"] = False
 if tools:
     cfg["tools"] = tools
