@@ -30,12 +30,19 @@ RED = "test_red.py::test_always_red"
 # `gh api repos/OWNER/NAME/branches/main` on 2026-12-23, the fields the helper reads.
 GUARDED = {"name": "main", "protected": True, "protection": {"enabled": True, "required_status_checks": {
     "enforcement_level": "everyone", "contexts": ["validate", "kipi/reviewer-approved", "verify"]}}}
+# launchd hands fleet-health-daily.py PATH=/usr/bin:/bin:/usr/sbin:/sbin, while the
+# Mac-only secret check needs Homebrew's lefthook and gitleaks.
+MAC_TOOL_DIRS = ("/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin"))
+
+
+def _tool_path() -> str:
+    return os.pathsep.join([os.environ.get("PATH", ""), *MAC_TOOL_DIRS])
 
 
 def _env(d: Path) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "KIPI_VERIFY"))}
     env.pop("CI", None)  # the throttle and the setup gate stand aside on CI; this is a Mac commit
-    return {**env, "PATH": f"{d.parent / 'bin'}:{env['PATH']}", "KIPI_VERIFY_NO_XDIST": "1",
+    return {**env, "PATH": f"{d.parent / 'bin'}:{_tool_path()}", "KIPI_VERIFY_NO_XDIST": "1",
             "KIPI_VERIFY_LOCK_DIR": str(d.parent / "lock"), "KIPI_VERIFY_LOCK_WAIT": "1",
             "KIPI_VERIFY_LOCK_POLL": "0.2"}
 
@@ -383,7 +390,9 @@ def test_a_key_file_is_refused_in_both_modes(repo, answer):
 
 
 @pytest.mark.mac_only  # lefthook and gitleaks are on the Mac, not on the runner
-@pytest.mark.skipif(not (shutil.which("lefthook") and shutil.which("gitleaks")), reason="needs lefthook and gitleaks")
+@pytest.mark.skipif(not (shutil.which("lefthook", path=_tool_path())
+                         and shutil.which("gitleaks", path=_tool_path())),
+                    reason="needs lefthook and gitleaks")
 @pytest.mark.parametrize("answer", [GUARDED, None], ids=["pr-branch", "tests-here"])
 def test_a_secret_is_refused_in_both_modes(repo, answer):
     _github(repo, answer)

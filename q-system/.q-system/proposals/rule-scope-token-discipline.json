@@ -6,8 +6,8 @@
   {
    "file": ".claude/rules/token-discipline.md",
    "op": "rescope",
-   "insert": "plugins/**\n.claude/**\n**/*.py\n**/*.sh\n**/*.js\n**/*.ts\n**/*.plist\n**/hooks.json\n.mcp.json\n**/canonical/**\nagent-pipeline/**\n**/*.json\n**/*.yml\n**/*.yaml\n",
-   "reason": "Same code surface as wiring-check.md. Drops only reads and writes of prose."
+   "insert": "plugins/**\n.claude/**\n**/*.py\n**/*.sh\n**/*.js\n**/*.ts\n**/*.plist\n**/hooks.json\n.mcp.json\n**/canonical/**\n**/agent-pipeline/**\nkipi\n.githooks/**\n**/*.json\n**/*.yml\n**/*.yaml\n",
+   "reason": "The code surface: scripts, config, plugins, .claude/, canonical files, pipeline prompts, and the extensionless kipi CLI and git hooks."
   },
   {
    "file": ".claude/rules/token-discipline.md",

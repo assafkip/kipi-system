@@ -189,7 +189,10 @@ work_instance() {
   # $FLEET_CLAUDE at the call (ASK-4311): the metered key door, never a bare
   # `claude -p` that inherits whatever key is in the environment
   # (test-subscription-only.sh holds every call to one of the two shapes).
-  ( cd "$path" && KIPI_INSTANCE_NAME="$name" KIPI_AGENT=openloops-heartbeat $TO $FLEET_CLAUDE -p "$prompt" </dev/null 2>&1 | tee -a "$LOG" > "$agent_tmp" ) || agent_rc=$?
+  # ASK-7964: state the permission mode in the launch itself. This unattended run
+  # has always had acceptEdits through the project's settings.json; stating it
+  # here means changing that file for interactive sessions cannot widen it.
+  ( cd "$path" && KIPI_INSTANCE_NAME="$name" KIPI_AGENT=openloops-heartbeat $TO $FLEET_CLAUDE -p "$prompt" --permission-mode acceptEdits </dev/null 2>&1 | tee -a "$LOG" > "$agent_tmp" ) || agent_rc=$?
   # Read it out, then delete it, BEFORE either branch decides anything. The
   # classifier below reads $agent_out and never the file, so there is exactly one
   # place the file has to go away and no future branch can be added past it --
