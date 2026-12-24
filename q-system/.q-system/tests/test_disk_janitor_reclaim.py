@@ -1060,6 +1060,12 @@ class TestTempPrefixes(unittest.TestCase):
         with open(p) as fh:
             return [json.loads(line) for line in fh if line.strip()]
 
+    def last_log(self, mode="apply"):
+        p = os.path.join(self.e.home, ".config", "kipi",
+                         "disk-janitor-last-%s.log" % mode)
+        with open(p) as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
     def test_a_listed_folder_a_day_untouched_is_removed(self):
         d = self.made("mcpsql-abc123")
         r = self.e.run("tmp-test-prefixes")
@@ -1075,7 +1081,7 @@ class TestTempPrefixes(unittest.TestCase):
         d = self.made("arm-new-jobs-abc123", files=("skeleton/.git/HEAD", "skeleton/a.txt"))
         self.e.run("tmp-test-prefixes")
         self.assertTrue(os.path.exists(os.path.join(d, "skeleton", "a.txt")))
-        self.assertTrue(any(r.get("reason", "").startswith("holds a .git") for r in self.log()))
+        self.assertTrue(any(r.get("reason", "").startswith("holds a .git") for r in self.last_log()))
 
     def test_a_registered_worktree_inside_stays(self):
         d = self.made("argvspell-abc123")
@@ -1117,7 +1123,7 @@ class TestTempPrefixes(unittest.TestCase):
                            capture_output=True, text=True, env=env, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertTrue(os.path.exists(d))
-        rows = [x for x in self.log() if x.get("action") == "would-delete"]
+        rows = [x for x in self.last_log("dry") if x.get("action") == "would-delete"]
         self.assertEqual([x["path"] for x in rows], [d])
         self.assertGreater(rows[0]["bytes"], 0)
 
@@ -1736,8 +1742,12 @@ class LockedAndGitLeftovers(unittest.TestCase):
         return [r for r in recs if r.get("path") == path and r["action"] == "contents"]
 
     def log_lines(self):
-        with open(os.path.join(self.e.home, ".config", "kipi", "disk-janitor.log")) as fh:
-            return fh.read().splitlines()
+        """Both files: a name that may not be printed may not be in either."""
+        lines = []
+        for name in ("disk-janitor.log", "disk-janitor-last-apply.log"):
+            with open(os.path.join(self.e.home, ".config", "kipi", name)) as fh:
+                lines += fh.read().splitlines()
+        return lines
 
     def test_a_delete_with_no_save_says_what_the_folder_held(self):
         for rule, name in (("tmp-mkdtemp", "tmpheld0001"), ("tmp-mktemp-shell", "tmp.Held123456")):
