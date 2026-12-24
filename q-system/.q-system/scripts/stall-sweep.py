@@ -232,6 +232,46 @@ GITHUB_SLUG = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
 PR_FIELDS = ("number,url,title,headRefName,isCrossRepository,createdAt,commits,reviews,statusCheckRollup,"
              "headRefOid,mergeable,isDraft,autoMergeRequest")   # the last four: approved_waits (ASK-3866, ASK-7787)
 PR_LIMIT = 30
+PR_MAX_PAGES = 20
+PR_PAGE_QUERY = """
+query($owner: String!, $name: String!, $limit: Int!, $cursor: String = null) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: $limit, after: $cursor,
+                 orderBy: {field: CREATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        url
+        title
+        headRefName
+        isCrossRepository
+        createdAt
+        headRefOid
+        mergeable
+        isDraft
+        autoMergeRequest { enabledAt }
+        commits(last: 1) { nodes { commit { committedDate } } }
+        reviews(last: 100) { nodes { submittedAt } }
+        statusCheckRollup: commits(last: 1) {
+          nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+            __typename
+            ... on StatusContext { context state targetUrl createdAt description }
+            ... on CheckRun {
+              name
+              checkSuite { workflowRun { workflow { name } } }
+              status
+              conclusion
+              startedAt
+              completedAt
+              detailsUrl
+            }
+          } } } } }
+        }
+      }
+    }
+  }
+}
+"""
 
 # KILLED REVIEW STUBS (ASK-7321). pr-review-agent.sh renames a verdict-less review to
 # <name>.no-verdict in retire_unverdicted_review, but only when the run reaches that
@@ -991,18 +1031,59 @@ def fleet_repos(facts: dict, run=subprocess.run, is_archived=None, paths=None) -
     return sorted(slugs), unread
 
 
-def fetch_prs(slug: str, run=subprocess.run) -> list:
-    p = run(["gh", "pr", "list", "-R", slug, "--state", "open", "--limit", str(PR_LIMIT),
-             "--json", PR_FIELDS], capture_output=True, text=True)
+def _pr_page(slug: str, cursor, run) -> dict:
+    owner, name = slug.split("/", 1)
+    cmd = ["gh", "api", "graphql", "-f", "query=" + PR_PAGE_QUERY,
+           "-f", "owner=" + owner, "-f", "name=" + name,
+           "-F", "limit=" + str(PR_LIMIT)]
+    if cursor:
+        cmd += ["-f", "cursor=" + cursor]
+    p = run(cmd, capture_output=True, text=True)
     if p.returncode != 0:
         raise RuntimeError((p.stderr or "gh failed").strip()[:200])
-    prs = json.loads(p.stdout or "[]")
-    if len(prs) >= PR_LIMIT:
-        # A full page is not "all of them"; the run reports itself incomplete.
-        raise RuntimeError(f"{slug}: {PR_LIMIT}+ open PRs, page may be truncated")
-    for pr in prs:
-        pr["repo"] = slug
-    return prs
+    payload = json.loads(p.stdout or "{}")
+    if payload.get("errors"):
+        raise RuntimeError(str(payload["errors"])[:200])
+    try:
+        return payload["data"]["repository"]["pullRequests"]
+    except (KeyError, TypeError):
+        raise RuntimeError(f"{slug}: repository read failed") from None
+
+
+def _flatten_pr(node: dict, slug: str) -> dict:
+    pr = {k: node.get(k) for k in (
+        "number", "url", "title", "headRefName", "isCrossRepository", "createdAt",
+        "headRefOid", "mergeable", "isDraft", "autoMergeRequest")}
+    pr["commits"] = [(n.get("commit") or {}) for n in
+                     (node.get("commits") or {}).get("nodes") or []]
+    pr["reviews"] = (node.get("reviews") or {}).get("nodes") or []
+    rollup = []
+    for entry in (node.get("statusCheckRollup") or {}).get("nodes") or []:
+        contexts = ((entry.get("commit") or {}).get("statusCheckRollup") or {}).get("contexts") or {}
+        rollup.extend(contexts.get("nodes") or [])
+    for context in rollup:
+        if context.get("__typename") == "CheckRun":
+            workflow = (((context.get("checkSuite") or {}).get("workflowRun") or {})
+                        .get("workflow") or {}).get("name")
+            if workflow:
+                context["workflowName"] = workflow
+    pr["statusCheckRollup"] = rollup
+    pr["repo"] = slug
+    return pr
+
+
+def fetch_prs(slug: str, run=subprocess.run) -> list:
+    prs = []
+    cursor = None
+    for _ in range(PR_MAX_PAGES):
+        page = _pr_page(slug, cursor, run)
+        prs.extend(_flatten_pr(node, slug) for node in page.get("nodes") or [])
+        info = page.get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            return prs
+        cursor = info.get("endCursor")
+    raise RuntimeError(f"{slug}: more than {PR_LIMIT * PR_MAX_PAGES} open PRs, "
+                       "page may be truncated")
 
 
 def label_ids(sync, team_id: str, names: list) -> list:
@@ -1196,19 +1277,33 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _started_after(pid: int, marker: pathlib.Path) -> bool:
+    """linear-claim.py's answer, or False: without it the marker stands."""
+    try:
+        spec = importlib.util.spec_from_file_location("claim_for_stall_sweep", HERE / "linear-claim.py")
+        claim = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = claim
+        spec.loader.exec_module(claim)
+        return claim.started_after(pid, str(marker))
+    except Exception:
+        return False
+
+
 def review_run_live(f: pathlib.Path, pid_alive=_pid_alive) -> bool:
     """True when a review's own .live marker names a process that still exists.
 
     The marker is written by run_engine before the engine starts and removed when
     it returns, so a live PID is the writer's proof, not an age inference. A marker
-    left by a killed run names a dead PID and does not hide the stub.
+    left by a killed run names a dead PID and does not hide the stub. Nor does one whose
+    number was given out again: that process started after the marker (ASK-7562).
     """
+    marker = f.with_name(f.name + LIVE_SUFFIX)
     try:
-        text = f.with_name(f.name + LIVE_SUFFIX).read_text().strip()
+        text = marker.read_text().strip()
         pid = int(text.splitlines()[0])
     except (OSError, ValueError, IndexError):
         return False
-    return pid_alive(pid)
+    return pid_alive(pid) and not _started_after(pid, marker)
 
 
 def killed_review_stubs(dirs, now: datetime, pid_alive=_pid_alive) -> list:

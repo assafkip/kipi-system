@@ -37,6 +37,7 @@ fi
 # --- 2. the review tree is locked against concurrent runs --------------------
 eval "$(sed -n '/^acquire_wt_lock() {/,/^}/p' "$AGENT")"
 eval "$(sed -n '/^release_wt_lock() {/,/^}/p' "$AGENT")"
+SCRIPT_DIR="$(cd "$(dirname "$AGENT")" && pwd)"   # the lock asks linear-claim.py there
 for _fn in acquire_wt_lock release_wt_lock; do
   declare -f "$_fn" >/dev/null 2>&1 || { echo "FAIL: could not extract $_fn" >&2; exit 1; }
 done
@@ -60,6 +61,16 @@ if acquire_wt_lock "$WT"; then
 else
   ok "a live concurrent holder is refused"
 fi
+# ASK-7562: a number that macOS gave to a later process is no holder. The process here
+# started after its lock was written, as on 2026-12-23. With no start time to read, the
+# lock stands.
+touch -t 202001010000 "$WT.lock"
+_wt_lock_path=""
+SCRIPT_DIR=/nonexistent acquire_wt_lock "$WT" \
+  && bad "a start time nobody could read freed a live lock" \
+  || ok "with no start time to read, the lock stands"
+acquire_wt_lock "$WT" && ok "a lock older than the process with its number is reclaimed" \
+                      || bad "a reused process number blocks every later review of the PR"
 kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
 
 # A dead holder must be reclaimed, or an operator clears locks by hand and

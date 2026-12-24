@@ -46,7 +46,8 @@ def write_ladder_copy(path: Path, text: str) -> None:
     shutil.copy(SCRIPTS / "merge-survival.py", path.parent / "merge-survival.py")
     # ASK-3866: and approved_waits.py (with the ci-redrive.py slot rule it imports), which
     # main() asks for every capped PR before a rung.
-    for name in ("approved_waits.py", "ci-redrive.py"):
+    # ASK-7844: and review-rounds.py, which says whether a head was read by a reviewer with tools.
+    for name in ("approved_waits.py", "ci-redrive.py", "review-rounds.py"):
         shutil.copy(SCRIPTS / name, path.parent / name)
 FAILS: list = []
 
@@ -86,7 +87,14 @@ elif a[:2] == ["pr", "list"]:
     print(json.dumps([p for p in w.get(slug, []) if p["state"] == "OPEN"]))
 elif a[:2] == ["pr", "view"]:
     p = [p for p in w.get(slug, []) if str(p["number"]) == a[2]]
-    print(p[0]["state"] if p else "CLOSED")
+    if "headRefOid" in a:                                  # ASK-7786: the live head
+        if w.get("head_fault"):
+            sys.exit(1)
+        print(p[0]["headRefOid"] if p else "")
+    elif "comments" in a:
+        print(json.dumps({"comments": w.get("comments", [])}))
+    else:
+        print(p[0]["state"] if p else "CLOSED")
 elif a[:2] == ["pr", "close"]:
     if w.get("close_fails"):
         sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
@@ -116,6 +124,11 @@ elif a[:1] == ["api"]:
         print(sha)
     elif "/compare/main..." in path:
         b = path.split("/compare/main...", 1)[1]
+        if "patch" in jq:                                  # ASK-7786: a PR's own diff at a sha
+            d = w.get("own_diffs", {}).get(b, [{"f": "q-system/a.py", "p": "@@ -1 +1 @@\n+" + b, "s": b}])
+            if d == "fault":
+                sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+            print(json.dumps(d)); sys.exit(0)
         if w.get("compare_fails"):
             sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
         if b not in w.get("branches", {}):
@@ -251,6 +264,16 @@ def ladder(env: dict, *args, script: Path = LADDER) -> str:
     return p.stdout + p.stderr
 
 
+def mark_read(env: dict, slug: str, *heads: str) -> None:
+    """A tool reviewer's verdict at each head, under no PR number of the world (ASK-7786).
+
+    The ladder reads an unread head before a step. The worlds here pin other rules, so their
+    capped heads count as read; test_cap_ladder_unread_read.py owns the unread ones."""
+    for h in heads:
+        (Path(env["CAP_LADDER_REVIEWS"]) / f"{slug.replace('/', '_')}__pr-read-{h}.verdict.json").write_text(json.dumps(
+            {"usable": True, "verdict": "REQUEST CHANGES", "reviewed_by": "claude-opus-5", "head_sha": h}))
+
+
 def led(env: dict, *op) -> None:
     # A RECORDED CAP FOLLOWS AN ATTEMPT THAT COMMITTED (ASK-7787). The ladder no longer opens
     # a successor PR per rung: the open PR continues, and a cap at the head its rung was
@@ -272,6 +295,10 @@ def led(env: dict, *op) -> None:
                     w["_rework"] = int(w.get("_rework", 0)) + 1
                     pr["headRefOid"] = format(w["_rework"], "x").rjust(40, "c")
         p.write_text(json.dumps(w))
+    if op and op[0] == "record-capout":
+        for slug, prs in json.loads((Path(env["W"]) / "gh-world.json").read_text()).items():
+            if "/" in slug and isinstance(prs, list):
+                mark_read(env, slug, *[pr["headRefOid"] for pr in prs if pr.get("headRefOid")])
     subprocess.run([sys.executable, str(LEDGER), env["CAP_LADDER_ATTEMPTS"], *op],
                    env=env, capture_output=True, text=True, check=False)
 
@@ -1734,14 +1761,32 @@ def case_step0(script: Path = LADDER) -> None:
                   not log(env, "sync") and not destroyed(env), (out[-300:], log(env, "sync")))
     with tempfile.TemporaryDirectory() as td:
         # PR #899 round 1, finding 1: with the REAL process table, --issue saw its
-        # own argv ("--issue ASK-1") and held itself on every tick.
-        env = make_world(Path(td))
+        # own argv ("--issue ASK-1") and held itself on every tick. The shell that
+        # starts it carries the same text, so it stays in the case.
+        # THE ID IS THIS RUN'S OWN (ASK-7854). The real table holds the neighbours too:
+        # GitHub runs test files side by side, the ladder tests all start
+        # `cap-ladder.py --issue ASK-1`, and main went red on 9359decc2 that way.
+        # `beside` is such a neighbour.
+        env, mine = make_world(Path(td)), f"ASK-9{os.getpid()}"
         env["CAP_LADDER_PS"] = "ps -Ao pid=,args="
-        edit_ticket(env, "ASK-1", title=built)
-        led(env, "record-capout", "ASK-1", "hit the 3-round cap on PR #10")
-        out = ladder(env, "--issue", "ASK-1", "--apply", script=script)
+        for name in ("linear.json", "gh-world.json"):
+            f = Path(td) / name
+            f.write_text(re.sub(r"\bask-1\b", lambda m: mine if m[0].isupper() else mine.lower(), f.read_text(), flags=re.I))
+        edit_ticket(env, mine, title=built)
+        led(env, "record-capout", mine, "hit the 3-round cap on PR #10")
+        fake = Path(td) / "beside/cap-ladder.py"
+        fake.parent.mkdir()
+        fake.write_text("import time\ntime.sleep(60)\n")
+        beside = subprocess.Popen([sys.executable, str(fake), "--issue", "ASK-1", "--apply"])
+        try:
+            p = subprocess.run(["/bin/sh", "-c", f"{sys.executable} {script} --issue {mine} --apply; exit $?"],
+                               env=env, capture_output=True, text=True, timeout=60)
+        finally:
+            beside.kill()
+            beside.wait()
+        out = p.stdout + p.stderr
         check("step0: --issue under the real ps is not held by its own command line",
-              label in log(env, "sync") and "a run is live" not in out, out[-300:])
+              ["label", mine, label[2]] in log(env, "sync") and "a run is live" not in out, out[-300:])
     # PR #903 round 1, Codex P1 x2. The stand-in ps prints $PPID, the ladder's
     # own PID, so "mine" is decided by PID; 999999 is an identical second writer.
     for name, rows, held in (

@@ -118,6 +118,25 @@ CONSUMER_LOG_NAME = "linear-worker.log"
 RUN_RESULT_RE = re.compile(
     r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) run-result \S+ "
     r"session=\S+ pr=(?P<pr>\S+)\s*$")
+# A run whose commit was refused for good, after its rework pass (ASK-7872). The
+# mark is the worker's own, read from the file the worker sources, so the writer
+# and this reader cannot drift apart again. A file without it stops this script:
+# counting 0 in silence is the fault this replaced.
+REFUSED_MARK_FILE = pathlib.Path(__file__).resolve().parent / "no-pr-reason-lib.sh"
+REFUSED_FINAL_MARK = re.search(
+    r'^REFUSED_FINAL_MARK="([^"]+)"$', REFUSED_MARK_FILE.read_text(), re.M).group(1)
+REFUSED_FINAL_RE = re.compile(
+    r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) (?:WARN: )?(?P<issue>[A-Z][A-Z0-9]*-\d+): "
+    + re.escape(REFUSED_FINAL_MARK) + r": (?P<why>.*)$")
+# "a pre-commit hook" is commit_refused_why's name for a hook that printed no
+# lefthook summary; without its own branch it was counted as a check named "a".
+REFUSED_BY_RE = re.compile(r"commit refused by (a pre-commit hook|[A-Za-z0-9_.,-]+)")
+# One ticket refused by a check is that build's fault; the same check on three
+# tickets in the window is the check's (the worker's own ENV_SHAPE_TICKETS).
+CONSUMER_MIN_REFUSED = 3
+# Only a tree the worker could not clean is a failure. The refusal WARN also
+# says "uncommitted edits await closeout" while the stash is still pending;
+# counting that line filed a CRITICAL on a healthy fleet (ASK-7777 rework).
 EDIT_LEFT_RE = re.compile(
     r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) (?P<body>.*edits left in .*)$")
 WARN_ISSUE_RE = re.compile(r"\bWARN: (\S+?):")
@@ -310,7 +329,7 @@ def read_worker_outcomes(path: pathlib.Path | None, now: datetime) -> dict:
         return out
     cutoff = now - timedelta(hours=CONSUMER_WINDOW_H)
     latest = now + timedelta(minutes=5)
-    pending, seen = "", {}
+    pending, seen, refused = "", {}, {}
     for line in lines:
         check = REFUSING_CHECK_RE.search(line)
         if check:
@@ -328,6 +347,17 @@ def read_worker_outcomes(path: pathlib.Path | None, now: datetime) -> dict:
                 if run.group("pr") == "none":
                     out["pr_none"] += 1
             continue
+        final = REFUSED_FINAL_RE.match(line)
+        if final:
+            try:
+                in_window = cutoff <= _ts(final.group("ts")) <= latest
+            except ValueError:
+                in_window = False
+            # The LAST check named refused the rework pass; tickets, not lines,
+            # because tee writes each line twice.
+            named = REFUSED_BY_RE.findall(final.group("why")) if in_window else []
+            for name in (named[-1].strip(",").split(",") if named else []):
+                refused.setdefault(name, set()).add(final.group("issue"))
         refusal = EDIT_LEFT_RE.match(line)
         if not refusal:
             continue
@@ -349,6 +379,8 @@ def read_worker_outcomes(path: pathlib.Path | None, now: datetime) -> dict:
             out["refusals"] += 1
             if name:
                 out["checks"][name] = out["checks"].get(name, 0) + 1
+    if refused:
+        out["refused"] = {name: len(tickets) for name, tickets in refused.items()}
     return out
 
 
@@ -368,6 +400,12 @@ def consumer_failure(outcome: dict) -> dict | None:
             top, top_n = name, counts[name]
     ratio_bad = runs >= CONSUMER_MIN_RUNS and outcome["pr_none"] * 2 > runs
     majority_bad = bool(top) and top_n * 2 > refusals
+    refused = outcome.get("refused", {})
+    by = max(sorted(refused), key=refused.get, default="")
+    if by and refused[by] >= CONSUMER_MIN_REFUSED and not majority_bad:
+        return {"reason": by, "reason_count": refused[by], "refused": refused[by],
+                "runs": runs, "pr_none": outcome["pr_none"],
+                "refusals": refusals, "refusal_count": top_n}
     if not (ratio_bad or majority_bad):
         return None
     reason, reason_count = (top, top_n) if majority_bad else ("pr=none", outcome["pr_none"])
@@ -379,6 +417,8 @@ def consumer_failure(outcome: dict) -> dict | None:
 def consumer_detail(failure: dict) -> str:
     if failure["reason"] == "pr=none":
         return f"{failure['pr_none']} of {failure['runs']} runs ended pr=none"
+    if failure.get("refused"):
+        return f"{failure['refused']} tickets had their commit refused for good by {failure['reason']}"
     return (f"{failure['refusal_count']} of {failure['refusals']} edits-left-in "
             f"lines name {failure['reason']}")
 

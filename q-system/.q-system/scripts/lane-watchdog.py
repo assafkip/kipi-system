@@ -207,8 +207,12 @@ def pr_signals(pr):
     except json.JSONDecodeError:
         return "UNKNOWN", 0, 0.0
     newest = ts(d.get("updatedAt"))
-    rc, out = run(["gh", "pr", "checks", num, "-R", repo, "--required",
-                   "--json", "bucket,completedAt"])
+    # gh exits 1 for red checks and for a read GitHub refused; gh_read.py exits 75 for the second
+    # (ASK-7444). Zero pending checks from a refused read made a waiting lane look stalled.
+    rc, out = run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gh_read.py"),
+                   "pr", "checks", num, "-R", repo, "--required", "--json", "bucket,completedAt"])
+    if rc == 75:
+        return "UNKNOWN", 0, 0.0
     pending = 0
     if out.strip():
         try:

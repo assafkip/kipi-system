@@ -134,7 +134,7 @@
    "symptom": [
     {
      "log": ".config/kipi/linear-worker.log",
-     "re": "commit of the runner's edits was refused|uncommitted edits stashed"
+     "re": "commit of the runner's edits was refused|commit refused for good|uncommitted edits stashed"
     }
    ],
    "target": 0,
@@ -1118,6 +1118,10 @@
     {
      "log": ".config/kipi/dispatch.log",
      "re": "hook parity with the skeleton is incomplete"
+    },
+    {
+     "log": ".config/kipi/dispatch.log",
+     "re": "FAIL branch-protection: could not read the default branch"
     }
    ],
    "target": 0,
