@@ -1574,8 +1574,9 @@ def pick_tier(i):
 # ones included (ASK-3817). Without it the next dispatcher tick picks the same ticket and
 # meets the same dead runners. Order only: it stays in the pool and is offered.
 def _all_seats_down(i):
+    import time
     try:
-        return now.timestamp() - os.path.getmtime(os.path.join(state_dir, "second-runner-down", i["identifier"])) < 3600
+        return time.time() - os.path.getmtime(os.path.join(state_dir, "second-runner-down", i["identifier"])) < 3600
     except OSError:
         return False
 
@@ -4836,7 +4837,8 @@ runner unequipped, and wrote this:
   $SCOPE_WHY
 
 You are a different runner, and what stopped her may not stop you: a Codex harness has
-no Claude Code sensitive-path guard, and a Claude seat has tools the build runner lacks.
+no Claude Code sensitive-path guard over \`.claude/**\`, and a Claude seat has tools the
+build runner lacks.
 So the question is only: can YOU finish what she could not?
 
 1. Read the issue's Definition of Ready (Outcome, Files, Check, Blast radius, Not

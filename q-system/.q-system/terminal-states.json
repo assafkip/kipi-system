@@ -172,6 +172,26 @@
       }
     },
     {
+      "id": "second-runners-all-down",
+      "source": "linear-worker",
+      "class": "infra-retry",
+      "marker": "second_seats_down \"$ISSUE\"",
+      "sites": 1,
+      "what": "Cap-ladder rung 2 asked for the second runner and no runner on the chain answered: Codex on both logins, then Opus. No attempt is charged and nothing is filed. Other tickets go first for an hour; this one stays in the pool (ASK-3817).",
+      "consumer": "com.kipi.dispatch -- the next run offers the ticket again, behind the others for the first hour",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The ticket keeps no label and no attempt charge, so the dispatcher re-selects it."
+      }
+    },
+    {
       "id": "guard-set-unbuildable",
       "source": "linear-worker",
       "class": "infra-retry",
@@ -1238,11 +1258,6 @@
         "exit": "wait",
         "what": "No recorded review verdict.",
         "consumer": "linear-worker.sh review_unreviewed_pr starts the reviewer at gate 20, once per PR head (ASK-5846); review-redrive.py runs it for the PRs the worker does not reach."
-      },
-      "codex": {
-        "exit": "wait",
-        "what": "Held while the second runner (Codex) is unavailable.",
-        "consumer": "The Codex outage claim, released when Codex answers or at CODEX_OUTAGE_MAX_AGE (a day)."
       },
       "ticket-held": {
         "exit": "wait",
