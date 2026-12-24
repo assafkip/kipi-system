@@ -237,7 +237,12 @@ promise("P61", "a lessons PR whose restack conflicted at the same two heads retu
         "restacks a moved PR head or main", "the same two heads go to the 48h",
         "which closes the PR, and lessons-daily.sh")
 
+promise("P63", "a sync PR in conflict is rebuilt by kipi-update.sh once per head; the same head again is an alert",
+        "REBUILT HERE, ONCE PER HEAD")
+
 EXEMPT = [
+    ('"--carry-only", pr["repo"]', "a CLI flag of kipi-update.sh, not a promise"),
+    ('tail.rfind("carry-only:")', "the prefix of kipi-update.sh's result line, not a promise"),
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
     ("select `sana` branches only", "history: what the 2026-11-08 audit found in other scripts"),
     ("counts only `sana/` heads", "history: the audit"),
@@ -1710,6 +1715,12 @@ holds("P61", "lessons PR, the recorded attempt had no base tip -> no same-pair h
                                                 "outcome": "conflicted", "at": NOW}}}), "restack")
 holds("P61", "control: a worker branch keeps its rebase owner after the same conflict",
       _dec(_rs, _l_cf), "restack")
+
+_sy_cf = dict(_rs, branch="kipi-sync/main", armed=False)
+_sy_past = {"carries": {"o/fx#1306": {"head": _rs_head, "at": NOW, "said": "still conflicts in: a.py"}}}
+holds("P63", "a sync PR in conflict -> rebuilt; the same head again -> the alert; a new head -> rebuilt",
+      [po.decide(p, NOW, st, lambda i: None, 1, set())["action"] for p, st in
+       ((_sy_cf, {}), (_sy_cf, _sy_past), (dict(_sy_cf, head="d" * 40), _sy_past))], ["recarry", "sync-red", "recarry"])
 
 print("-- a conflicted restack is not done and is not repeated on the same two heads (ASK-7759 wave 3)")
 _cf_runs: list = []

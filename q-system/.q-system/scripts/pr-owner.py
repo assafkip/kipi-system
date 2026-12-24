@@ -1271,8 +1271,8 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
         nxt = "the next kipi-update.sh run rebuilds the carry on current main"
         if red == ["conflicts with " + pr["base"]]:
             # REBUILT HERE, ONCE PER HEAD (ASK-7405). This waited for the next sync, and a
-            # project the sync refuses has none: consulting #1086 sat in conflict, exit 0,
-            # nobody told. A rebuild that worked moved the head, so the same head here again
+            # project whose sync is held has none: consulting #1086 sat in conflict and
+            # nobody was told. A rebuild that worked moved the head, so the same head here again
             # means it did not, and that is one alert with what the updater said.
             past = (state.get("carries") or {}).get(key) or {}
             if past.get("head") != pr["head"]:
