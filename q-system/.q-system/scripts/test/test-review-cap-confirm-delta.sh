@@ -27,6 +27,7 @@ set -uo pipefail
 export KIPI_ROUTE_SEAT=claude
 export KIPI_FLEET_API_KEYS=0
 export KIPI_REVIEW_LOCAL_DIFF_NO_FETCH=1
+export PYTHONDONTWRITEBYTECODE=1  # change-size.py imports a module; its cache is not the push under test
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 SRC_DIR="$ROOT/q-system/.q-system/scripts"
@@ -55,7 +56,7 @@ echo "code" > "$R/FILE.txt"
 echo "rule" > "$R/.claude/rule.md"
 cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/fleet-run.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slug-lib.sh" \
    "$SRC_DIR/env-failure-lib.sh" "$SRC_DIR/reviewer-token-lib.sh" "$SRC_DIR/review-lean-lib.sh" \
-   "$SRC_DIR/change-size.py" "$SRC_DIR/review-tier.py" "$SRC_DIR/review-rounds.py" "$SRC_DIR/ci_red.py" \
+   "$SRC_DIR/change-size.py" "$SRC_DIR/capability_manifest.py" "$SRC_DIR/review-tier.py" "$SRC_DIR/review-rounds.py" "$SRC_DIR/ci_red.py" \
    "$R/q-system/.q-system/scripts/"
 if [ "${KIPI_TEST_MUTANT:-}" = "anyconfirm" ]; then
   python3 - "$R/q-system/.q-system/scripts/pr-verdict-lib.sh" <<'PY' || fail "mutant anchor missing"
@@ -204,7 +205,7 @@ git -C "$R" checkout -q base
 mkdir -p "$R/q-system/.q-system/scripts"
 cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/fleet-run.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slug-lib.sh" \
    "$SRC_DIR/env-failure-lib.sh" "$SRC_DIR/reviewer-token-lib.sh" "$SRC_DIR/review-lean-lib.sh" \
-   "$SRC_DIR/change-size.py" "$SRC_DIR/review-tier.py" "$SRC_DIR/review-rounds.py" "$SRC_DIR/ci_red.py" \
+   "$SRC_DIR/change-size.py" "$SRC_DIR/capability_manifest.py" "$SRC_DIR/review-tier.py" "$SRC_DIR/review-rounds.py" "$SRC_DIR/ci_red.py" \
    "$R/q-system/.q-system/scripts/"
 cp "$WORK/agent-under-test.sh" "$R/q-system/.q-system/scripts/pr-review-agent.sh"
 G -C "$R" add -A; G -C "$R" commit -q -m "base with the scripts under test"

@@ -217,15 +217,16 @@ def test_the_wired_matcher_reaches_every_write_on_every_server(path):
                     for h in g["hooks"])]
     names = [f"mcp__{s}__{t}" for s in ("linear", "claude_ai_Linear", "plugin_x_linear", BY_ID)
              for t in OFFERED if t in lc.WRITES] + [f"mcp__{BY_ID}__file_issue", "mcp__linear__anything_new"]
+    if path == PLUGIN:  # the old names on an id-named server: the plugin reaches them for every project
+        names += [f"mcp__{BY_ID}__{t}" for t in lc.WRITES]
     missed = [n for n in names if not any(re.fullmatch(m, n) for m in found)]
     assert missed == []
     assert not any(re.fullmatch(m, f"mcp__{BY_ID}__create_draft") for m in found)
 
 
 def test_the_plugin_hook_judges_only_where_the_project_does_not(tmp_path):
-    payload = json.dumps({"tool_name": "mcp__linear__CreateIssue", "tool_input": REAL_CREATE})
-
-    def run(project):
+    def run(project, tool="mcp__linear__CreateIssue", tin=REAL_CREATE):
+        payload = json.dumps({"tool_name": tool, "tool_input": tin})
         env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "KIPI_EXEC_TICKET_LOG": str(tmp_path / "l"),
                "CLAUDE_PROJECT_DIR": str(project)}
         res = subprocess.run([sys.executable, str(ROOT / "plugins/kipi-core/hooks/linear-connector-door.py")],
@@ -238,6 +239,9 @@ def test_the_plugin_hook_judges_only_where_the_project_does_not(tmp_path):
     (home / "kipi-system").symlink_to(ROOT)
     assert "is not a fleet agent" in run(tmp_path), "no project settings"
     assert run(ROOT) == "", "the project's own hook judges this call"
+    (tmp_path / ".config/kipi").mkdir(parents=True)
+    (tmp_path / ".config/kipi/client-tokens").write_text("Zorblatt\n")
+    assert "names 1 client" in run(ROOT, f"mcp__{BY_ID}__save_comment", {"issueId": "ASK-1", "body": "for Zorblatt"})
     # A worktree from before the rename: its settings know the old tool name only.
     old = json.loads((ROOT / ".claude/settings.json").read_text())
     old["hooks"]["PreToolUse"] = [g for g in old["hooks"]["PreToolUse"] if g.get("matcher") == "mcp__linear__save_issue"]

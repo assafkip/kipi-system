@@ -177,6 +177,31 @@ def repo(tmp_path):
     return r, git, env
 
 
+def test_a_mac_test_gets_a_mac_machine_and_never_counts_as_run_on_linux(tmp_path, monkeypatch):
+    manifest = {"expected_tests": [
+        {"path": "a.sh", "runner": "bash"},
+        {"path": "m.sh", "runner": "bash", "os": "mac", "os_reason": "bash 3.2"},
+        {"path": gate_parts.MCP_TESTS + "test_x.py", "runner": "pytest"}]}
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "o"))
+    gate_parts.write_plan(tmp_path, manifest, None, "b", str(tmp_path / "p.json"), [], 4)
+    assert json.loads((tmp_path / "o").read_text()[len("parts="):]) == [
+        {"n": 1, "os": "ubuntu-latest", "mcp": True}, {"n": 2, "os": "macos-latest", "mcp": False}]
+    assert json.loads((tmp_path / "p.json").read_text())["parts"][1] == ["m.sh"]
+    gate = gate_parts.load_gate()
+    monkeypatch.setattr(gate.sys, "platform", "linux")
+    rows = gate.run_tests(tmp_path, {"expected_tests": manifest["expected_tests"][1:2]}, "skeleton", [], [])
+    assert rows == [{"path": "m.sh", "state": "needs-mac"}]
+    assert not {r["state"] for r in rows} & gate_parts.ACCOUNTED
+
+
+def test_an_os_needs_its_reason():
+    gate = gate_parts.load_gate()
+    for extra, bad in (({"os": "mac", "os_reason": "awk"}, 0), ({"os": "mac"}, 1), ({"os": "linux", "os_reason": "x"}, 1)):
+        errors = []
+        gate.validate_test_entry({"path": "a.sh", "runner": "bash", **extra}, set(), errors)
+        assert len(errors) == bad, errors
+
+
 def _run(repo_dir, env, script, *args, **extra):
     p = subprocess.run([sys.executable, str(HERE / script), *map(str, args)], cwd=repo_dir,
                        env={**env, **extra}, capture_output=True, text=True)
@@ -195,7 +220,7 @@ def test_plan_run_and_join_end_to_end(repo, tmp_path):
     rc, out, plan, output = _plan_run(r, env, tmp_path)
     assert rc == 0, out
     assert "tests: ran=" not in out, "the plan step ran a test"
-    assert output.read_text() == "parts=[1]\n"
+    assert output.read_text() == 'parts=[{"n": 1, "os": "ubuntu-latest", "mcp": false}]\n'
     rc, out = _run(r, env, "gate_parts.py", "run", "--plan", plan, "--part", 1, "--out", tmp_path / "res")
     assert rc == 0, out
     assert re.search(r"ran q-system/\.q-system/scripts/test-one\.sh \d+\.\ds of 60s", out), out

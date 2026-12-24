@@ -144,6 +144,11 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
+    "bedrock_review.py:LAST_SECONDS": {
+      "holds": false,
+      "reason": "The last minutes of a Kimi read, in which he writes the verdict and no command runs. Nothing waits for it.",
+      "clears_on": "The verdict of that read"
+    },
     "bedrock_review.py:BUILD_SECONDS": {
       "holds": false,
       "reason": "Bounds one build in the closed shell. It ends before the worker's 1800 s, so the worker still commits what is there.",
@@ -408,6 +413,11 @@
     "disk_janitor.py:OPENCODE_TMP_DAYS": {
       "holds": false,
       "reason": "Idle age before build scratch is deleted.",
+      "clears_on": "not a wait"
+    },
+    "disk_janitor.py:PYTEST_IDLE_HOURS": {
+      "holds": false,
+      "reason": "Idle age before the folder of an ended test run is deleted.",
       "clears_on": "not a wait"
     },
     "disk_janitor.py:SAVE_TEMP_DAYS": {
@@ -1020,6 +1030,11 @@
       "reason": "Seconds between reads while GitHub still computes mergeable.",
       "clears_on": "GitHub answers"
     },
+    "pr-review-agent.sh:LATE_SECONDS": {
+      "holds": false,
+      "reason": "Bounds the one question for a verdict after a read ran into its time limit. Without an answer the review ends as before.",
+      "clears_on": "the session answers, or this limit ends the question"
+    },
     "pr-review-agent.sh:WT_BEFORE": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
@@ -1175,6 +1190,11 @@
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
     },
+    "review-ci-state.py:ASK_SECONDS": {
+      "holds": false,
+      "reason": "Bounds one question to GitHub before a second read. Without an answer the reader gets today's order.",
+      "clears_on": "GitHub answers, or this limit ends the question and the review goes on"
+    },
     "review-outcome-watch.py:BASELINE": {
       "holds": false,
       "reason": "What it is compared with.",
@@ -1309,11 +1329,6 @@
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
-    },
-    "stall-sweep.py:CLOSE_AFTER_LINE_HOURS": {
-      "holds": true,
-      "reason": "Before closing a PR its line named. ASK-7789's lane holds this file.",
-      "clears_on": "any movement on the PR, or 72h"
     },
     "stall-sweep.py:IDLE_HOURS": {
       "holds": true,

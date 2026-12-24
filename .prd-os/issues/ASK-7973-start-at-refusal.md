@@ -44,4 +44,4 @@ Live check: grep -rhE --include='*.log' 'dispatcher started for the repair|no di
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] The second reader's refusal starts the repair at once
+- [x] The second reader's refusal starts the repair at once
