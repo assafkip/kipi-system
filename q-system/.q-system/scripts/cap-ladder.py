@@ -2563,10 +2563,14 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     if out:
         return out
     if head and successor and last.get("head") == head and not attempted:
-        report.append({"issue": issue, "rung": row.get("rung", 0),
-                       "waiting_on": f"rework on {head[:10]} (rung {last.get('rung')} was taken at this head)"})
-        return (f"{issue}: waiting on rework: PR #{pr['number']} is still at {head[:10]}, the head rung "
-                f"{last.get('rung')} was taken on; the requeued worker run or pr-owner.py moves it, {NO_RUNG}")
+        # Only the cap the rung already answered waits. A NEW cap at this head is a
+        # worker attempt that ran and failed, so the next rung is the mover; waiting
+        # for it parked a capped ticket forever (ASK-7774 re-review, PR #1381).
+        if set(sigs) <= set(last.get("sigs") or []):
+            report.append({"issue": issue, "rung": row.get("rung", 0),
+                           "waiting_on": f"rework on {head[:10]} (rung {last.get('rung')} was taken at this head)"})
+            return (f"{issue}: waiting on rework: PR #{pr['number']} is still at {head[:10]}, the head rung "
+                    f"{last.get('rung')} was taken on; the requeued worker run or pr-owner.py moves it, {NO_RUNG}")
     if apply:
         prune_died(row)     # the normal rung is taken: a died delta key is not retried, so it must not void the hold
     r = int(row.get("rung", 0)) + 1
