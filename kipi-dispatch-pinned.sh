@@ -270,8 +270,7 @@ while :; do
   pass=$((pass + 1))
   rm -f "$PASS_FILE" 2>/dev/null || true
   # KIPI_DISPATCH_RESERVED_RUNS and _PIDS: the runs this tick already started, which
-  # the memory gate counts until the process table can see them (PR #660 round 1;
-  # by pid, so a run ps already sees counts once: ASK-4042).
+  # the lane count subtracts until their worktree is on the disk it reads.
   env KIPI_REPO="$PINNED" KIPI_DISPATCH_PASS_FILE="$PASS_FILE" KIPI_DISPATCH_PASS="$pass" \
       KIPI_DISPATCH_RESERVED_RUNS="$started" KIPI_DISPATCH_RESERVED_PIDS="$started_pids" \
       KIPI_DISPATCH_LANE_SKIP_ISSUES="$ROT_DISPATCHED" \
@@ -315,7 +314,7 @@ done
 #                     conflicts with a live one: keep the repo, its next pick is independent.
 #   entered=R only    R had nothing else to start; leave R out for this tick.
 #   no verdict / no entered  no capacity, or no busy repo left: stop.
-# Every pass re-runs the memory gate and daily cap with this tick's reservations.
+# Every pass counts the free lanes again, less this tick's runs that have no worktree yet.
 # LANE_PASSES IS A LOOP GUARD, NOT A CAP (ASK-7444, founder ruling 2026-12-21:
 # "we don't need these caps ... keep the number of tickets being worked low"). The
 # number of runs in work is held by the lanes: every pass asks linear-lanes.sh for

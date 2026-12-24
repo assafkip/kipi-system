@@ -341,6 +341,29 @@ def test_unknown_files_line_falls_back_to_the_body(tmp_path, env):
     assert files == ["launchd-health-check.py"]
 
 
+@pytest.mark.parametrize("name", [
+    "styles.csv", "worker.cjs", "fix.diff", "fix.patch", "events.ndjson",
+])
+def test_body_files_reads_an_extension_the_allow_list_missed(name):
+    assert pe.body_files(f"the ticket changes `{name}`") == [name]
+    assert pe.body_files(f"the ticket changes `some/dir/{name}`") == [name]
+
+
+def test_a_body_csv_path_meets_a_declared_csv(tmp_path, env):
+    # PR #1300 re-review, major: the extension allow-list had no csv, so a body
+    # naming this full path derived only the .sh and the gate ruled parallel
+    # against a live ticket that declared the same csv.
+    csv = "plugins/kipi-design/skills/ui-ux-pro-max/data/styles.csv"
+    body = ("Row 77 of `%s` shipped with unquoted commas. Re-align it to 22 "
+            "columns and add a width gate in "
+            "`q-system/.q-system/scripts/test/test-styles-csv-width.sh`." % csv)
+    issues = {"ASK-A": {"description": body},
+              "ASK-B": {"description": dor(csv)}}
+    assert "styles.csv" in pe.item_from_payload("ASK-A", issues["ASK-A"]).files
+    rc, out = run(tmp_path, env, issues, "ASK-A", "ASK-B")
+    assert rc == 1 and "share files" in out, out
+
+
 def test_a_body_that_names_no_file_is_unknown_scope(tmp_path, env):
     issues = {"ASK-1": {"description": "compare two reviewers on ten PRs"},
               "ASK-2": {"description": dor("b/two.py")}}
