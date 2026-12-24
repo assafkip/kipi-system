@@ -1298,7 +1298,7 @@ def opened_after_done(pr: dict, ticket: dict | None) -> bool:
     landed without this PR and it closes; opened after, it is new work under an old number. Such a
     PR merges when green like any other (chief #886 did), and only a red one that nobody is on
     reopens the ticket, so the worker can take it. Canceled is a deliberate stop and never counts.
-    linear-worker.sh lane_hold() and refusal() hold the same rule for its own close."""
+    linear-worker.sh newer_than_done() holds the same rule for its own close."""
     done = (ticket or {}).get("done_at") if (ticket or {}).get("state_type") == "completed" else None
     return bool(done and pr.get("created") and pr["created"] > done)
 
