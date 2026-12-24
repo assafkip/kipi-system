@@ -40,15 +40,15 @@ def _fake_uv(dirpath, body):
 
 
 def _drive(bin_dir, state_dir, budget=3, wall=60, extra=None):
-    # PYTEST_CURRENT_TEST is dropped too: this child drives the real spawner against
-    # a FAKE uv, and the ASK-7106 guard would otherwise refuse it as a test spawn.
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith("KIPI_LUAR") and k != "PYTEST_CURRENT_TEST"}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("KIPI_LUAR")}
     env["PATH"] = bin_dir + os.pathsep + env.get("PATH", "")
     env["PYTHONPATH"] = PLUGIN_ROOT
     env["KIPI_LUAR_ENV_BUILD_TIMEOUT"] = str(budget)
     env["TMPDIR"] = state_dir
     env["KIPI_LUAR_CACHE_DIR"] = os.path.join(state_dir, "cache")   # never the live cache
+    # ASK-7206: the long-lived worker is machine-wide by default. A test must
+    # never reach (or leave) a worker in the founder's real state dir.
+    env["KIPI_LUAR_WORKER_DIR"] = os.path.join(state_dir, "worker-state")
     # Floor off unless a test sets it: these tests ran red on 2026-11-23 only
     # because the real disk sat at 4 GB, which is not what they test (ASK-5577).
     env["KIPI_LUAR_MIN_FREE_GB"] = "0"
@@ -169,19 +169,36 @@ class LuarEnvGuard(unittest.TestCase):
         self.assertIn("offline reuse check failed (exit 3)", out)
         self.assertFalse(built)
 
+    def _fake_worker_python(self, d):
+        """The env's direct interpreter: record the worker env, then exit.
+
+        ASK-7206 spawns the shared worker with the declared env's python, not
+        `uv run`, so the fake worker is reached through `bin/python`.
+        """
+        bindir = os.path.join(d, "cache", "uv", "archive-v0", "id1", "bin")
+        os.makedirs(bindir, exist_ok=True)
+        p = os.path.join(bindir, "python")
+        with open(p, "w") as fh:
+            fh.write("#!/bin/sh\n")
+            fh.write('echo "hub=$HF_HUB_OFFLINE" > %s/worker\n' % d)
+            fh.write("exit 0\n")
+        os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+
     def test_reused_env_runs_the_worker_with_the_hub_offline(self):
         with tempfile.TemporaryDirectory() as d:
             self._built_cache(d)
-            _fake_uv(d, 'case "$*" in *--worker*) echo "hub=$HF_HUB_OFFLINE" > %s/worker;; esac;'
-                        ' exit 0' % d)
+            self._fake_worker_python(d)
+            _fake_uv(d, "exit 0")
             _drive(d, d, budget=5, extra={"KIPI_LUAR_MIN_FREE_GB": "99999999"})
             seen = open(os.path.join(d, "worker")).read().strip()
         self.assertEqual(seen, "hub=1")
 
     def test_built_env_worker_keeps_the_hub_online(self):
         with tempfile.TemporaryDirectory() as d:
-            _fake_uv(d, 'case "$*" in *--worker*) echo "hub=$HF_HUB_OFFLINE" > %s/worker;; esac;'
-                        ' exit 0' % d)
+            # An incomplete model makes this the BUILD path, not reuse.
+            self._built_cache(d, weights=False)
+            self._fake_worker_python(d)
+            _fake_uv(d, "exit 0")
             _drive(d, d, budget=5)
             seen = open(os.path.join(d, "worker")).read().strip()
         self.assertEqual(seen, "hub=")

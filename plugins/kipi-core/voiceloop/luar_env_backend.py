@@ -18,12 +18,16 @@ makes it run is not in the repo.
 
 ## The shape
 
-One subprocess, one JSON exchange, one declared requirements file:
+One long-lived worker, one socket, one declared requirements file:
 
     parent (repo interpreter, no torch)
-      -> uv run --python 3.12 --with-requirements requirements-authorship.txt
-           python3 -m voiceloop.luar_env_backend --worker
-      -> child (declared env, has torch) imports luar_scorer.TransformersBackend
+      -> short-lived client (repo interpreter, no torch)
+           -> Unix socket under ~/.local/state/kipi
+                -> long-lived worker (declared env, has torch)
+                     imports luar_scorer.TransformersBackend
+
+The worker starts on first use and serves every caller on the machine, so
+concurrent pytest runs pay one model load instead of one per run.
 
 THE CHILD RUNS THE SAME `TransformersBackend` THIS REPO ALREADY HAD. That is the
 load-bearing part, not an implementation detail. The scorer contract pins
@@ -35,17 +39,17 @@ contract, so the worker imports it instead of restating it.
 
 ## Why this file holds BOTH sides of the protocol
 
-The spawner and the worker are one file on purpose. They agree on a wire format,
-and a wire format split across two files drifts the first time one side gains a
-key. There is no import cycle risk: the worker half only runs under `--worker`.
+The spawner, the client protocol and the worker are one file on purpose. They
+agree on a wire format, and a wire format split across two files drifts the first
+time one side gains a key. There is no import cycle risk: the worker half only
+runs under `--worker` (one request) or `--serve` (the shared worker).
 
 ## What is deliberately NOT here
 
-No caching, no warm pool, no batching. A `gate_post.py` run pays one model load
-(~20s warm). That is a human-in-the-loop command run a few times a day, and the
-daily posting lane never reaches this file at all because `drift_report`'s
-`authorship` default is False. Optimizing an unmeasured cost would add state to
-a path whose whole value is that it has none.
+No batching and no model changes. Requests are served one at a time so the model
+is never called concurrently, and the caller's JSON is unchanged. The worker
+idles out after `WORKER_IDLE_SECONDS`; its socket and pid files live under
+`~/.local/state/kipi`, or `KIPI_LUAR_WORKER_DIR` for a test.
 """
 from __future__ import annotations
 
@@ -55,6 +59,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -119,6 +124,47 @@ OFFLINE_CHECK_TIMEOUT_SECONDS = float(os.environ.get("KIPI_LUAR_OFFLINE_CHECK_TI
 #: machine is too close to the 2026-10-30 disk-full event to run anything here.
 REUSE_MIN_FREE_BYTES = int(float(os.environ.get("KIPI_LUAR_REUSE_MIN_FREE_GB", "1")) * 1024 ** 3)
 
+#: The long-lived worker's home. Machine-wide on purpose: every lane, worktree
+#: and test run on this machine shares it. `KIPI_LUAR_WORKER_DIR` exists so a
+#: test can point the whole lifecycle at a temp dir.
+WORKER_STATE_DIR_ENV = "KIPI_LUAR_WORKER_DIR"
+
+#: A worker that has served nothing for this long exits, so a lane that stopped
+#: using the model does not leave a 319MB process behind forever.
+WORKER_IDLE_SECONDS = float(os.environ.get("KIPI_LUAR_WORKER_IDLE_SECONDS", "1800"))
+
+#: Bound on spawning the worker and waiting for its socket. The model load is
+#: inside this window on first use.
+WORKER_START_TIMEOUT_SECONDS = float(
+    os.environ.get("KIPI_LUAR_WORKER_START_TIMEOUT", "300"))
+
+#: The per-call client. It is deliberately a `python -c` program with no
+#: reference to this module's name: `pgrep -f luar_env_backend` must count the
+#: one model worker, not every short-lived caller. It also needs no torch, so it
+#: runs under the repo interpreter instead of paying a `uv run` per call.
+_PROXY_CODE = r"""
+import json, socket, sys
+out = sys.argv[sys.argv.index("--out") + 1]
+sock_path = sys.argv[sys.argv.index("--socket") + 1]
+timeout = float(sys.argv[sys.argv.index("--timeout") + 1])
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(timeout)
+s.connect(sock_path)
+s.sendall(sys.stdin.buffer.read())
+s.shutdown(socket.SHUT_WR)
+chunks = []
+while True:
+    chunk = s.recv(65536)
+    if not chunk:
+        break
+    chunks.append(chunk)
+s.close()
+data = b"".join(chunks)
+json.loads(data)
+with open(out, "wb") as fh:
+    fh.write(data)
+"""
+
 
 def _cache_root():
     return os.environ.get("KIPI_LUAR_CACHE_DIR") or os.path.join(
@@ -160,66 +206,6 @@ def _env_key():
     except OSError:
         pass
     return h.hexdigest()[:16]
-
-
-#: The env var carrying the lifeline fd number to the worker.
-LIFELINE_ENV = "KIPI_LUAR_LIFELINE_FD"
-#: A test that really needs a worker sets this; nothing else may start one.
-OPT_IN_ENV = "KIPI_LUAR_ALLOW_REAL_WORKER"
-
-
-class RealWorkerInTest(BaseException):
-    """Deliberately NOT an Exception: consulting's `voicefp_gate` wraps this call
-    in several `except Exception` blocks that turn any failure into a null score,
-    which would let the test pass while hiding that it tried to run a worker.
-    Only ever raised when PYTEST_CURRENT_TEST is set, never in production."""
-
-
-_REAL_RUN = subprocess.run
-
-
-def _refuse_real_worker_in_a_test():
-    """Scar (ASK-7106, 2026-12-15): a pre-commit pytest run with parallel workers
-    left ~24 real LUAR workers (~270 MB each) alive; swap hit 12 of 13 GB and free
-    disk fell to 0.85 GB. Tests that score must use a fake backend. Only a REAL
-    `subprocess.run` is refused: suites that patch it to count spawns still run.
-    """
-    if (os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get(OPT_IN_ENV)
-            and subprocess.run is _REAL_RUN):
-        raise RealWorkerInTest(
-            "a test tried to start a real LUAR worker; use the fake backend, or "
-            f"set {OPT_IN_ENV}=1 in a test that must run one")
-
-
-def _start_parent_watchdog():
-    """Run in the WORKER: exit the moment the parent's end of the lifeline closes.
-
-    Scar (ASK-7106): getppid() is useless here, because `uv run` sits between the
-    spawner and python, so the parent stays alive after the spawner dies. A pipe
-    held only by the spawner has no such gap. A worker started without one refuses
-    to run, so the guard cannot be skipped by forgetting to pass it.
-    """
-    import threading
-    raw = os.environ.get(LIFELINE_ENV, "")
-    try:
-        fd = int(raw)
-        os.fstat(fd)
-    except (ValueError, OSError):
-        print(f"worker refused: no usable {LIFELINE_ENV}", file=sys.stderr)
-        os._exit(2)
-
-    def _watch():
-        while True:
-            try:
-                if os.read(fd, 1) == b"":
-                    break
-            except InterruptedError:
-                continue
-            except OSError:
-                break
-        os._exit(75)
-
-    threading.Thread(target=_watch, daemon=True, name="luar-lifeline").start()
 
 
 def _run_bounded(cmd, cwd, env, timeout):
@@ -387,20 +373,12 @@ def _pins():
     return out
 
 
-def _env_installed(uv_dir):
-    """A uv `--with` env holding EVERY pin of requirements-authorship.txt, fully.
-
-    PR #872 review (P1): `--offline` only disables the network; with wheels cached
-    but the env evicted, uv would re-install gigabytes before the floor ran.
-    Consulting PR #637 review (major): "any env with a torch/ dir" matched a stale
-    sibling env or a half-written one, so the probe could still install under the
-    skipped floor. Now one python{PYTHON_PIN} site-packages must hold
-    <name>-<version>.dist-info with a RECORD for each pin, read without running uv.
-    """
+def _env_with_pins(uv_dir):
+    """The env directory holding EVERY pin of the requirements, or None."""
     pins = _pins()
     envs = os.path.join(uv_dir, "environments-v2")
     if not pins or not os.path.isdir(envs):
-        return False
+        return None
     # Measured 2026-11-23 (uv on this Mac): environments-v2/<key>/<key2> is a
     # symlink into archive-v0/<id>, which is the venv. Both depths are read.
     candidates = []
@@ -413,8 +391,38 @@ def _env_installed(uv_dir):
         sp = os.path.join(env, "lib", f"python{PYTHON_PIN}", "site-packages")
         if all(os.path.isfile(os.path.join(sp, f"{n}-{v}.dist-info", "RECORD"))
                for n, v in pins):
-            return True
-    return False
+            return env
+    return None
+
+
+def _env_python(uv_dir):
+    """The `bin/python` of a uv env holding EVERY pin, or None.
+
+    The shared worker is spawned with this interpreter directly. Going through
+    `uv run` leaves a uv parent whose own command line also names the worker, so
+    `pgrep -f luar_env_backend` would count two processes for one worker.
+    """
+    env = _env_with_pins(uv_dir)
+    if not env:
+        return None
+    for exe in ("python3", "python"):
+        path = os.path.join(env, "bin", exe)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def _env_installed(uv_dir):
+    """A uv `--with` env holding EVERY pin of requirements-authorship.txt, fully.
+
+    PR #872 review (P1): `--offline` only disables the network; with wheels cached
+    but the env evicted, uv would re-install gigabytes before the floor ran.
+    Consulting PR #637 review (major): "any env with a torch/ dir" matched a stale
+    sibling env or a half-written one, so the probe could still install under the
+    skipped floor. Now one python{PYTHON_PIN} site-packages must hold
+    <name>-<version>.dist-info with a RECORD for each pin, read without running uv.
+    """
+    return _env_with_pins(uv_dir) is not None
 
 
 def _built_env_reusable(cache, cwd):
@@ -488,6 +496,281 @@ def _child_env(package_parent):
     return env
 
 
+def _worker_state_dir():
+    override = os.environ.get(WORKER_STATE_DIR_ENV)
+    if override:
+        return override
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "kipi")
+
+
+def _worker_key():
+    """One worker per env AND per worker source.
+
+    Keying only on the requirements would let a worker running yesterday's code
+    serve today's protocol or model after a pull. Hashing the backend and the
+    scorer means changed worker code gets its own socket; the old one idles out
+    instead of being killed under a lane that is still using it.
+    """
+    h = hashlib.sha256()
+    h.update(_env_key().encode())
+    for path in (os.path.abspath(__file__), os.path.join(HERE, "luar_scorer.py")):
+        try:
+            with open(path, "rb") as fh:
+                h.update(fh.read())
+        except OSError:
+            pass
+    return h.hexdigest()[:16]
+
+
+def _worker_paths():
+    root = _worker_state_dir()
+    key = _worker_key()
+    stem = os.path.join(root, f"luar-worker-{key}")
+    return (root, key, stem + ".sock", stem + ".pid", stem + ".lock",
+            stem + ".log")
+
+
+def _declared_python():
+    """The interpreter of the built declared env, without a `uv run` parent."""
+    from .luar_scorer import ScorerUnavailable
+    python = _env_python(_local_cache_env()["UV_CACHE_DIR"])
+    if python:
+        return python
+    cwd = os.path.dirname(HERE)
+    cmd = ["uv", "run", "--offline", "--python", PYTHON_PIN,
+           "--with-requirements", REQUIREMENTS,
+           "python3", "-c", "import sys; print(sys.executable)"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=OFFLINE_CHECK_TIMEOUT_SECONDS,
+                              cwd=cwd, env=_child_env(cwd))
+    except Exception as exc:                              # noqa: BLE001
+        raise ScorerUnavailable(
+            f"could not resolve the declared LUAR interpreter: {exc}") from exc
+    lines = (proc.stdout or "").strip().splitlines()
+    if proc.returncode == 0 and lines:
+        candidate = lines[-1].strip()
+        if os.path.isfile(candidate):
+            return candidate
+    raise ScorerUnavailable(
+        "could not find the declared LUAR interpreter after building it")
+
+
+def _pid_alive(pid):
+    if not pid or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _stop_worker_process(pid):
+    if not _pid_alive(pid):
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid):
+            return
+        time.sleep(0.05)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _worker_command_line_matches(pid, sock_path):
+    """True only for a live worker of ours, so a reused pid is never killed."""
+    try:
+        out = subprocess.check_output(
+            ["ps", "-p", str(pid), "-o", "command="],
+            text=True, stderr=subprocess.DEVNULL, timeout=5)
+    except Exception:                                     # noqa: BLE001
+        return False
+    return (WORKER_MODULE in out and "--serve" in out and sock_path in out)
+
+
+def _clear_stale_worker(sock_path, pid_path):
+    pid = None
+    try:
+        with open(pid_path) as fh:
+            pid = int(fh.read().strip())
+    except (OSError, ValueError):
+        pass
+    if pid and _worker_command_line_matches(pid, sock_path):
+        _stop_worker_process(pid)
+    for path in (sock_path, pid_path):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _can_connect(sock_path, timeout=1.0):
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(timeout)
+    try:
+        client.connect(sock_path)
+        return True
+    except OSError:
+        return False
+    finally:
+        client.close()
+
+
+def _tail_file(path, lines=4):
+    try:
+        with open(path, errors="replace") as fh:
+            tail = fh.read().splitlines()[-lines:]
+        return " | ".join(tail) or "no worker log"
+    except OSError:
+        return "no worker log"
+
+
+def _worker_command(sock_path, pid_path):
+    return [_declared_python(), "-m", WORKER_MODULE, "--serve",
+            "--socket", sock_path, "--pid-file", pid_path]
+
+
+def _spawn_shared_worker(sock_path, pid_path, log_path):
+    cwd = os.path.dirname(HERE)
+    log = open(log_path, "ab", buffering=0)
+    try:
+        return subprocess.Popen(
+            _worker_command(sock_path, pid_path),
+            stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            cwd=cwd, env=_worker_env(cwd), start_new_session=True,
+            close_fds=True)
+    finally:
+        log.close()
+
+
+def _ensure_shared_worker():
+    """Start the machine's worker if it is not already accepting requests.
+
+    The socket is the readiness signal; the lock is what makes the first two
+    concurrent callers start one process instead of two. A pid file whose
+    process is gone is stale state, not a reason to refuse forever.
+    """
+    from .luar_scorer import ScorerUnavailable
+    root, _, sock_path, pid_path, lock_path, log_path = _worker_paths()
+    os.makedirs(root, exist_ok=True)
+    if _can_connect(sock_path):
+        return
+    deadline = time.monotonic() + WORKER_START_TIMEOUT_SECONDS
+    lock_fh = open(lock_path, "w")
+    try:
+        while True:
+            try:
+                fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if _can_connect(sock_path):
+                    return
+                if time.monotonic() >= deadline:
+                    raise ScorerUnavailable(
+                        "timed out waiting for another process to start the "
+                        "shared LUAR worker")
+                time.sleep(0.1)
+        if _can_connect(sock_path):
+            return
+        _clear_stale_worker(sock_path, pid_path)
+        proc = _spawn_shared_worker(sock_path, pid_path, log_path)
+        while True:
+            if _can_connect(sock_path):
+                return
+            rc = proc.poll()
+            if rc is not None:
+                raise ScorerUnavailable(
+                    f"shared LUAR worker exited during startup (exit {rc}): "
+                    f"{_tail_file(log_path)}")
+            if time.monotonic() >= deadline:
+                _stop_worker_process(proc.pid)
+                raise ScorerUnavailable(
+                    "shared LUAR worker did not open its socket within "
+                    f"{WORKER_START_TIMEOUT_SECONDS}s: {_tail_file(log_path)}")
+            time.sleep(0.1)
+    finally:
+        lock_fh.close()
+
+
+def _proxy_once(request, out_path):
+    """One short-lived socket client. Returns (completed_process, payload)."""
+    from .luar_scorer import ScorerUnavailable
+    _, _, sock_path, _, _, _ = _worker_paths()
+    cwd = os.path.dirname(HERE)
+    cmd = [sys.executable, "-c", _PROXY_CODE,
+           "--out", out_path, "--socket", sock_path,
+           "--timeout", str(TIMEOUT_SECONDS)]
+    try:
+        os.unlink(out_path)
+    except OSError:
+        pass
+    try:
+        proc = subprocess.run(
+            cmd, input=json.dumps(request), capture_output=True, text=True,
+            timeout=TIMEOUT_SECONDS + 30, cwd=cwd, env=_child_env(cwd))
+    except subprocess.TimeoutExpired as exc:
+        raise ScorerUnavailable(
+            f"declared-env embedding timed out after {TIMEOUT_SECONDS}s") from exc
+    except Exception as exc:                              # noqa: BLE001
+        raise ScorerUnavailable(f"could not run the LUAR worker client: {exc}") from exc
+    try:
+        with open(out_path) as fh:
+            payload = json.load(fh)
+    except Exception:                                     # noqa: BLE001
+        payload = None
+    return proc, payload
+
+
+def _worker_error_detail(proc, payload):
+    detail = str((payload or {}).get("error") or "")
+    if not detail:
+        tail = (proc.stderr or "").strip().splitlines()
+        detail = " | ".join(tail[-3:]) or "no output on stdout or stderr"
+    return detail
+
+
+def _shared_worker_payload(request, out_path):
+    """Send one request to the shared worker, starting it on first use.
+
+    A missing socket is the normal first-call case, so the first client fails
+    fast, starts the worker, and retries. A worker that answered with its own
+    error is NOT retried: that is a model/scorer failure, not a transport one.
+    """
+    from .luar_scorer import ScorerUnavailable
+    proc, payload = _proxy_once(request, out_path)
+    if payload is not None and "error" in payload:
+        raise ScorerUnavailable(
+            f"declared-env embedding failed (exit {proc.returncode}): "
+            f"{_worker_error_detail(proc, payload)}")
+    if proc.returncode == 0 and payload is not None:
+        return payload
+
+    _ensure_shared_worker()
+    proc, payload = _proxy_once(request, out_path)
+    if payload is not None and "error" in payload:
+        raise ScorerUnavailable(
+            f"declared-env embedding failed (exit {proc.returncode}): "
+            f"{_worker_error_detail(proc, payload)}")
+    if proc.returncode != 0 or payload is None:
+        raise ScorerUnavailable(
+            f"declared-env embedding failed (exit {proc.returncode}): "
+            f"{_worker_error_detail(proc, payload)}")
+    return payload
+
+
 def encode_via_declared_env(documents, windowed_text=None, windowed_texts=None):
     """Vectors for `documents`, computed in the declared environment.
 
@@ -512,93 +795,21 @@ def encode_via_declared_env(documents, windowed_text=None, windowed_texts=None):
 
     ensure_declared_env()
 
-    # `-m <this module>`, NOT a path to this file. Handing python3 a script path
-    # puts that script's OWN directory on sys.path[0] -- the package dir -- so
-    # every module sitting next to this one shadows a top-level package of the
-    # same name for the whole child process. That is not hypothetical: it is what
-    # produced round 3's `attempted relative import with no known parent package`
-    # from inside the transformers import, a message that names nothing in this
-    # repo. `-m` gives the worker a real package context and leaves the package
-    # dir off sys.path entirely, which retires the shadowing class rather than
-    # dodging one instance of it.
-    #
-    # THE NAME IS DERIVED, never typed (2026-09-06). It was the literal
-    # "pipeline.luar_env_backend" and the module moved to `voiceloop` in extraction
-    # slice 12e. Nothing caught it: every test here mocks `subprocess.run`, so the
-    # string was never resolved by an interpreter. It failed only in the child, as
-    # `ModuleNotFoundError: No module named 'pipeline'`, which `encode_via_declared_env`
-    # correctly turns into ScorerUnavailable and `_advisory_authorship` correctly
-    # turns into a null score -- so the authorship number the founder asked to
-    # always be computed was silently absent on every run, at exit 0, with the
-    # reason sitting in a sidecar nobody reads. `__name__` cannot go stale.
+    # One long-lived worker per machine. The first caller starts it; every
+    # later caller, in every pytest run and lane, reuses the same process.
+    # The result file is still the only data channel: the proxy writes the
+    # worker's JSON there, and stdout stays prose from the model loader.
     out_fd, out_path = tempfile.mkstemp(prefix="luar-vectors-", suffix=".json")
     os.close(out_fd)
-    cmd = ["uv", "run", "--python", PYTHON_PIN,
-           "--with-requirements", REQUIREMENTS,
-           "python3", "-m", WORKER_MODULE, "--worker",
-           "--out", out_path]
-    # cwd is the PARENT of the package dir so the worker's sibling import resolves
-    # the same package this process is running, not a copy that happens to be on
-    # the child's sys.path.
-    cwd = os.path.dirname(HERE)
-    _refuse_real_worker_in_a_test()
-    # THE LIFELINE (ASK-7106). We hold the write end; the worker holds the read end
-    # and exits on EOF. Closing happens in `finally` on every Python exit path, and
-    # the KERNEL closes it when we die by SIGKILL/SIGTERM/pytest teardown, which no
-    # `finally` or atexit can promise. `subprocess.run` kills only `uv` on a timeout
-    # or exception, and `uv run` does not exec: python stays alive as uv's child.
-    life_r, life_w = os.pipe()
-    env = _worker_env(cwd)
-    env[LIFELINE_ENV] = str(life_r)
     try:
-        proc = subprocess.run(
-            cmd, input=json.dumps(_request(documents, windowed_text, windowed_texts)),
-            capture_output=True, text=True,
-            timeout=TIMEOUT_SECONDS, cwd=cwd, pass_fds=(life_r,),
-            # The child must not inherit a pytest marker: luar_scorer is imported
-            # there, and a suite-detection chokepoint keyed on PYTEST_CURRENT_TEST
-            # would read the worker as a test and refuse the real work.
-            env=env)
-    except subprocess.TimeoutExpired as exc:
-        raise ScorerUnavailable(
-            f"declared-env embedding timed out after {TIMEOUT_SECONDS}s") from exc
-    except Exception as exc:                              # noqa: BLE001
-        raise ScorerUnavailable(f"could not run uv: {exc}") from exc
-    finally:
-        for fd in (life_w, life_r):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-
-    # The result file is the ONLY data channel. Read it once, delete it once,
-    # and judge the run by what it holds -- stdout is prose from whatever the
-    # model's remote code felt like printing.
-    try:
-        with open(out_path) as fh:
-            payload = json.load(fh)
-    except Exception:                                     # noqa: BLE001
-        payload = None
+        payload = _shared_worker_payload(
+            _request(documents, windowed_text, windowed_texts), out_path)
     finally:
         try:
             os.unlink(out_path)
         except OSError:
             pass
 
-    if proc.returncode != 0 or payload is None or "error" in (payload or {}):
-        # THE WORKER'S OWN MESSAGE FIRST, stderr only as a fallback. The worker
-        # writes its failure into the result file and ALSO exits non-zero, so a
-        # parent that reads only stderr throws away the one message written for
-        # it. That is exactly what the first live run of this file did:
-        # `declared-env embedding failed (exit 1): no stderr`, which named the
-        # transport and hid the cause. Two halves of one protocol drifted despite
-        # sitting in one file, which is why the fallback order is explicit here.
-        detail = str((payload or {}).get("error") or "")
-        if not detail:
-            tail = (proc.stderr or "").strip().splitlines()
-            detail = " | ".join(tail[-3:]) or "no output on stdout or stderr"
-        raise ScorerUnavailable(
-            f"declared-env embedding failed (exit {proc.returncode}): {detail}")
     vectors = payload.get("vectors")
     if not isinstance(vectors, list):
         raise ScorerUnavailable("declared-env worker returned no vectors")
@@ -674,6 +885,16 @@ class UvEnvBackend:
         return encode_via_declared_env(documents, windowed_texts=list(texts))
 
 
+def _worker_payload(request, backend):
+    if "windowed_texts" in request:
+        return backend.encode_windowed_many(request["windowed_texts"],
+                                            request["documents"])
+    if "windowed_text" in request:
+        return backend.encode_windowed(request["windowed_text"],
+                                       request["documents"])
+    return {"vectors": backend.encode(request["documents"])}
+
+
 def _worker_main(argv):
     """Run INSIDE the declared environment. stdin -> a FILE, never stdout.
 
@@ -702,20 +923,110 @@ def _worker_main(argv):
         from .luar_scorer import TransformersBackend
         request = json.load(sys.stdin)
         backend = TransformersBackend()
-        if "windowed_texts" in request:
-            payload = backend.encode_windowed_many(request["windowed_texts"],
-                                                   request["documents"])
-        elif "windowed_text" in request:
-            payload = backend.encode_windowed(request["windowed_text"],
-                                              request["documents"])
-        else:
-            payload = {"vectors": backend.encode(request["documents"])}
+        payload = _worker_payload(request, backend)
         code = 0
     except Exception as exc:                              # noqa: BLE001
         payload, code = {"error": f"{type(exc).__name__}: {exc}"}, 1
     with open(out_path, "w") as fh:
         json.dump(payload, fh)
     return code
+
+
+def _serve_main(argv):
+    """The long-lived worker: one model load, many requests over a socket.
+
+    Started by `_ensure_shared_worker` under the machine lock. It writes its own
+    pid file, serves one request per connection, and exits after an idle period
+    or a signal. The proxy client deliberately never imports this module, so
+    `pgrep -f luar_env_backend` counts this one process and not the callers.
+    """
+    def arg(name):
+        if name not in argv:
+            return None
+        i = argv.index(name) + 1
+        return argv[i] if i < len(argv) else None
+
+    sock_path, pid_path = arg("--socket"), arg("--pid-file")
+    if not sock_path or not pid_path:
+        return 2
+
+    server = None
+    stopping = {"flag": False}
+
+    def stop(_signum, _frame):
+        stopping["flag"] = True
+        if server is not None:
+            try:
+                server.close()
+            except OSError:
+                pass
+
+    try:
+        with open(pid_path, "w") as fh:
+            fh.write(str(os.getpid()))
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        # Load once, before accepting. A load failure exits non-zero and the
+        # parent's startup wait reports the log tail instead of a null score.
+        from .luar_scorer import TransformersBackend
+        backend = TransformersBackend()
+        try:
+            os.unlink(sock_path)
+        except OSError:
+            pass
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(sock_path)
+        os.chmod(sock_path, 0o600)
+        server.listen(64)
+        server.settimeout(WORKER_IDLE_SECONDS)
+        while not stopping["flag"]:
+            try:
+                conn, _ = server.accept()
+            except socket.timeout:
+                break
+            except OSError:
+                break
+            with conn:
+                conn.settimeout(TIMEOUT_SECONDS)
+                chunks = []
+                while True:
+                    try:
+                        chunk = conn.recv(65536)
+                    except (OSError, socket.timeout):
+                        chunk = b""
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                data = b"".join(chunks)
+                if not data:
+                    continue
+                try:
+                    request = json.loads(data)
+                except ValueError:
+                    response = {"error": "invalid worker request"}
+                else:
+                    try:
+                        response = _worker_payload(request, backend)
+                    except Exception as exc:              # noqa: BLE001
+                        response = {"error": f"{type(exc).__name__}: {exc}"}
+                if isinstance(response, dict):
+                    response.setdefault("worker_pid", os.getpid())
+                try:
+                    conn.sendall(json.dumps(response).encode())
+                except OSError:
+                    pass
+    finally:
+        if server is not None:
+            try:
+                server.close()
+            except OSError:
+                pass
+        for path in (sock_path, pid_path):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+    return 0
 
 
 if __name__ == "__main__" and "--ensure" in sys.argv[1:]:
@@ -727,6 +1038,6 @@ if __name__ == "__main__" and "--ensure" in sys.argv[1:]:
         sys.exit(1)
 
 if __name__ == "__main__":
-    if "--worker" in sys.argv[1:]:
-        _start_parent_watchdog()
+    if "--serve" in sys.argv[1:]:
+        sys.exit(_serve_main(sys.argv[1:]))
     sys.exit(_worker_main(sys.argv[1:]) if "--worker" in sys.argv[1:] else 2)
