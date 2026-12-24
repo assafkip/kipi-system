@@ -676,7 +676,7 @@ def ladder_owns(slug: str, number: int, branch: str, state_dir: str, title: str 
     # a suffix lane whose rung is taken at this head has one mover left, pr-owner.py. Owning it
     # here made pr-owner say "cap-ladder.py takes it" while the ladder said "pr-owner.py moves it".
     if (head and not e.get(HOLD_FLAG) and issue_of_branch(branch) and branch.lower() != f"{LANE_PREFIX}{issue.lower()}"
-            and all(s.startswith("reviewcap:") for s in sigs)
+            and any(not s.startswith(CLEARED_SIGS) for s in sigs)
             and rung_waits_on_head(read_state().get(issue) or {}, head)):
         return ""
     return f"cap-ladder owns it: {issue} holds {', '.join(s.split(':', 1)[0] for s in sigs)}"
@@ -2012,7 +2012,7 @@ def handled_next(row: dict, sigs: list, pr: dict | None, slug: str, issue: str) 
     # A MOVED HEAD IS NEW WORK, NOT THE SAME CAP (ASK-7787).
     if head_moved(row, pr, slug):
         return "act", ""
-    head = (pr or {}).get("headRefOid") or ""
+    head = (pr or {}).get("headRefOid") or handled_head_of(row, pr, slug)
     decision = row.get("decision") or {}
     if row.get("held") and decision.get("kind") == "BLOCKED-ON":
         return "hold", (f"held on {decision.get('target') or 'its blocker'}, decided at {row['last_at']}; "

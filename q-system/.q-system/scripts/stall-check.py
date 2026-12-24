@@ -67,6 +67,18 @@ from datetime import datetime, timedelta, timezone
 
 HERE = pathlib.Path(__file__).resolve().parent
 
+
+def _load_probe_rules():
+    """The producer's own marker and allowlist, so this reader cannot drift from the park."""
+    spec = importlib.util.spec_from_file_location(
+        "capability_probe_rules", HERE / "capability_block_expiry.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+PROBE_RULES = _load_probe_rules()
+
 EXIT_OK, EXIT_RED, EXIT_USAGE, EXIT_INCOMPLETE = 0, 1, 2, 9
 DEFAULT_REPOS = ("assafkip/kipi-system", "assafkip/ASK_AI_consultant")
 TEAM_KEY = "ASK"
@@ -164,7 +176,8 @@ query($t: String!, $a: String) {
     ]
   }) {
     nodes { identifier createdAt startedAt dueDate description
-            state { name type } labels { nodes { name } } }
+             state { name type } labels { nodes { name } }
+             comments(first: 100) { nodes { body createdAt } } }
     pageInfo { hasNextPage endCursor }
   }
 }
@@ -564,6 +577,36 @@ def lane_holder():
     return live
 
 
+def probe_waiting(issue: dict) -> bool:
+    """True when the CURRENT capability park recorded a runnable probe.
+
+    A block whose probe still fails is waiting on the outside capability, exactly
+    like a credential block waits on its open founder ask. capability_block_expiry.py
+    is acting on it every 6h, so a stall line would name a healthy consumer.
+
+    The current park is the newest park comment, not the newest marker anywhere:
+    a re-park can have no probe, and an old marker must not quiet it. Comments are
+    sorted by createdAt because Linear may serve the connection newest-first.
+    Missing comments or a malformed marker is False: the 12h floor still speaks.
+    """
+    nodes = (issue.get("comments") or {}).get("nodes") or []
+    parks = []
+    for index, node in enumerate(nodes):
+        body = (node or {}).get("body") or ""
+        matches = list(PROBE_RULES.PROBE_MARKER.finditer(body))
+        if "blocked on a missing capability" not in body.lower() and not matches:
+            continue
+        parks.append((str((node or {}).get("createdAt") or ""), index, matches))
+    if not parks:
+        return False
+    matches = max(parks, key=lambda row: (row[0], row[1]))[2]
+    if not matches:
+        return False
+    probe = matches[-1].group(1).strip()
+    kind, sep, value = probe.partition(":")
+    return bool(sep and kind.strip().lower() in PROBE_RULES.PROBES and value.strip())
+
+
 def open_asks() -> set:
     """Tickets with a founder ask still open, from cap-ladder.py's ask file.
 
@@ -655,7 +698,14 @@ def decide(repos: dict, issues: list, actions: dict, now: datetime,
             # no row until it pushes, and the marker is the only sign it is there.
             if lane and lane(ident, now):
                 continue
+            # A CAPABILITY BLOCK WAITS ON SOMETHING OUTSIDE (PR #1489 round 3). A
+            # credential waits on its open founder ask; a block with a recorded
+            # probe waits on the capability the 6h job re-tests. Neither is a
+            # stalled consumer. A block with no probe, or a malformed one, keeps
+            # the 12h floor so a route that never landed still speaks.
             if ident in (asks or ()) and "blocked:capability" in labels_of(issue):
+                continue
+            if probe_waiting(issue) and "blocked:capability" in labels_of(issue):
                 continue
             kind = "in-progress" if started else TRIAGE_LABEL
             stalled.append({"item": ident, "kind": kind, "age_h": round(age, 1),

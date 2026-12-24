@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""ASK-7912 review rework: the four PR #1666 findings, one file, red before green."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[4]
+SCRIPTS = ROOT / "q-system/.q-system/scripts"
+CAP_LADDER = Path(os.environ.get("ASK7912_CAP_LADDER", SCRIPTS / "cap-ladder.py"))
+STALL_CHECK = Path(os.environ.get("ASK7912_STALL_CHECK", SCRIPTS / "stall-check.py"))
+SLUG = "assafkip/kipi-system"
+HEAD = "443eb9d8b4e3"
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _cap(tmp: str):
+    state = Path(tmp) / "state.json"
+    reviews = Path(tmp) / "reviews"
+    reviews.mkdir(exist_ok=True)
+    os.environ["CAP_LADDER_STATE"] = str(state)
+    os.environ["CAP_LADDER_REVIEWS"] = str(reviews)
+    return _load("ask7912_cap", CAP_LADDER), state
+
+
+def _cap_row(sigs: list[str]) -> dict:
+    return {"rung": 1, "handled": list(sigs), "last_at": "2026-12-24T04:00:00+00:00",
+            "handled_head": HEAD,
+            "history": [{"rung": 1, "head": HEAD, "round_head": HEAD,
+                         "round_pr": 1479, "sigs": list(sigs)}]}
+
+
+def _pr(head: str = HEAD) -> dict:
+    return {"number": 1479, "headRefName": "sana/ask-7789-one-decision",
+            "headRefOid": head, "title": "deadlock (ASK-7789)"}
+
+
+def test_suffix_lane_with_escalation_has_one_mover() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        m, state = _cap(td)
+        marker = f"review_escalated_rework_pr1479_{HEAD}"
+        ledger = {"ASK-7789": {marker: "2026-12-24T03:00:00+00:00"}}
+        (Path(td) / "linear-worker-attempts.json").write_text(json.dumps(ledger))
+        pr = _pr()
+        sigs = m.cap_sigs(ledger["ASK-7789"], SLUG, 1479, Path(td) / "reviews", head=HEAD)
+        assert any(s.startswith("escalated:") for s in sigs), sigs
+        row = _cap_row(sigs)
+        state.write_text(json.dumps({"ASK-7789": row}))
+        verb, why = m.handled_next(row, sigs, pr, SLUG, "ASK-7789")
+        assert verb == "hold" and "pr-owner.py" in why, (verb, why)
+        owner = m.ladder_owns(SLUG, 1479, pr["headRefName"], td, head=HEAD)
+        assert owner == "", owner
+
+
+def test_unread_pr_head_keeps_handled_memory() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        m, _ = _cap(td)
+        sigs = [f"reviewcap:{SLUG}#1399"]
+        row = {"rung": 3, "handled": list(sigs), "last_at": "2026-12-22T04:55:18+00:00",
+               "handled_head": "7b26ee6f46720a653e2d6a58461368ac2c9f604f",
+               "history": [{"rung": 3, "sigs": list(sigs), "head": "7b26ee6f46720a653e2d6a58461368ac2c9f604f"}]}
+        pr = {"number": 1399, "headRefName": "sana/ask-7787-dead-seat",
+              "headRefOid": "", "title": "dead seat (ASK-7787)"}
+        assert m.head_moved(row, pr, SLUG) is False
+        verb, _ = m.handled_next(row, sigs, pr, SLUG, "ASK-7787")
+        assert verb == "hold", verb
+
+
+def _issue(probe: str | None, second_park: bool = False) -> dict:
+    comments = []
+    if probe is not None:
+        comments.append({"createdAt": "2026-12-01T00:00:00Z",
+                         "body": "Blocked on a missing capability, not on scope.\n\n"
+                                f"<!-- capability-probe: {probe} -->"})
+    if second_park:
+        comments.append({"createdAt": "2026-12-02T00:00:00Z",
+                         "body": "Blocked on a missing capability, not on scope."})
+    return {"identifier": "ASK-902", "createdAt": "2026-12-01T00:00:00Z",
+            "startedAt": "2026-12-01T00:00:00Z",
+            "state": {"type": "started"}, "labels": {"nodes": [
+                {"name": "owner:sana"}, {"name": "blocked:capability"}]},
+            "comments": {"nodes": comments}}
+
+
+def _stall(sc, issue: dict) -> list:
+    repos = {"o/r": ([{"createdAt": "2026-12-01T00:00:00Z",
+                       "mergedAt": f"2026-12-01T{h:02d}:00:00Z"} for h in (1, 1, 2)], [])}
+    table = {"blocked:capability": {"consumer": {
+        "path": "q-system/.q-system/scripts/capability_block_expiry.py",
+        "job": "com.kipi.capability-expiry"}}}
+    return sc.decide(repos, [issue], {}, sc._ts("2026-12-11T12:00:00Z"), table)[0]
+
+
+def test_failing_probe_is_a_wait_not_a_stall() -> None:
+    sc = _load("ask7912_stall", STALL_CHECK)
+    assert "comments(first: 100)" in sc.ISSUES_QUERY
+    assert _stall(sc, _issue("bin:definitely-not-installed-ask7912")) == []
+
+
+def test_an_unprobeable_block_still_stalls() -> None:
+    sc = _load("ask7912_stall", STALL_CHECK)
+    assert len(_stall(sc, _issue("none"))) == 1
+    assert len(_stall(sc, _issue("quantum:maybe"))) == 1
+    assert len(_stall(sc, _issue("bin:old", second_park=True))) == 1
+
+
+def test_runtime_text_no_longer_promises_removed_clocks() -> None:
+    worker = (SCRIPTS / "linear-worker.sh").read_text()
+    plist = (SCRIPTS / "com.kipi.capability-expiry.plist").read_text()
+    redrive = (SCRIPTS / "ci-redrive.py").read_text()
+    for stale in ("takes a route at day 14", "at day 14 routes", "every night at 04:20",
+                  "the nightly 04:20 re-test"):
+        assert stale not in worker, stale
+    assert "at day 14" not in plist
+    assert "waits 20h" not in redrive
+    assert "next capability-expiry run" in worker
+    assert "on the next run" in plist
+
+
+def main() -> int:
+    tests = [(name, fn) for name, fn in sorted(globals().items())
+             if name.startswith("test_") and callable(fn)]
+    failed = []
+    for name, fn in tests:
+        try:
+            fn()
+        except Exception as exc:
+            failed.append(name)
+            print(f"FAIL {name}: {type(exc).__name__}: {exc}")
+        else:
+            print(f"PASS {name}")
+    print(f"{len(tests) - len(failed)} passed, {len(failed)} failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
