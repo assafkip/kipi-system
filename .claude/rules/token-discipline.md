@@ -19,7 +19,7 @@ paths:
   - "**/*.yaml"
 ---
 
-Rule-ID: RULE-2026-12-24-SCOPE-TOKDISC
+Rule-ID: RULE-2026-12-24-SCOPE-TOKCODE
 Enforced by: q-system/.q-system/tests/test_rule_path_scope.py
 
 # Token Discipline

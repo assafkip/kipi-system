@@ -91,8 +91,10 @@ SCOPED = {
     # runs on every tool call and prints its own message whether or not the rule is loaded.
     # What the text adds (echo the plan, two grep passes) is about changing code, so it
     # loads on that surface, extensionless scripts and pipeline prompts included.
+    # Its first scope (#1696) was RULE-2026-12-24-SCOPE-TOKDISC. That id stays named here:
+    # a copy that has not synced yet still carries it, and the gate looks for it in this file.
     "token-discipline.md": (
-        "RULE-2026-12-24-SCOPE-TOKDISC",
+        "RULE-2026-12-24-SCOPE-TOKCODE",
         {"plugins/**", ".claude/**", "**/*.py", "**/*.sh", "**/*.js", "**/*.ts",
          "**/*.plist", "**/hooks.json", ".mcp.json", "**/canonical/**", "**/agent-pipeline/**",
          "kipi", ".githooks/**",
