@@ -459,12 +459,18 @@ def slim_pr(p: dict) -> dict:
 
 
 def slim_issue(i: dict) -> dict:
-    """A fixture keeps the alert marker, never the description text (client names)."""
+    """A fixture keeps the alert marker and the current sanitized probe.
+
+    It never keeps the description or comment bodies (client names).
+    """
     alert = is_alert(i)
     return {"identifier": i["identifier"], "createdAt": i["createdAt"],
             "startedAt": i.get("startedAt"), "dueDate": i.get("dueDate"),
             "description": f"<!-- {ALERT_MARKER}: x -->" if alert else "",
-            "state": i.get("state") or {}, "labels": i.get("labels") or {"nodes": []}}
+            "state": i.get("state") or {}, "labels": i.get("labels") or {"nodes": []},
+            # --dump-raw writes this, so a fixture read back through slim_issue
+            # must keep it: an already-slim issue has no comment to parse.
+            "capability_probe": current_park_probe(i) or str(i.get("capability_probe") or "")}
 
 
 # ---------------------------------------------------------------------------
@@ -577,6 +583,34 @@ def lane_holder():
     return live
 
 
+def current_park_probe(issue: dict) -> str:
+    """The newest capability park's runnable probe, sanitized, or "".
+
+    A slim issue keeps this field and never the comment bodies: a park comment
+    can name clients, while this check only needs the allowlisted marker. The
+    newest park is the current one; an older park's probe must not quiet a
+    re-park that recorded none.
+    """
+    nodes = (issue.get("comments") or {}).get("nodes") or []
+    parks = []
+    for index, node in enumerate(nodes):
+        body = (node or {}).get("body") or ""
+        matches = list(PROBE_RULES.PROBE_MARKER.finditer(body))
+        if "blocked on a missing capability" not in body.lower() and not matches:
+            continue
+        parks.append((str((node or {}).get("createdAt") or ""), index, matches))
+    if not parks:
+        return ""
+    matches = max(parks, key=lambda row: (row[0], row[1]))[2]
+    if not matches:
+        return ""
+    probe = matches[-1].group(1).strip()
+    kind, sep, value = probe.partition(":")
+    if not (sep and kind.strip().lower() in PROBE_RULES.PROBES and value.strip()):
+        return ""
+    return probe
+
+
 def probe_waiting(issue: dict) -> bool:
     """True when the CURRENT capability park recorded a runnable probe.
 
@@ -588,21 +622,13 @@ def probe_waiting(issue: dict) -> bool:
     a re-park can have no probe, and an old marker must not quiet it. Comments are
     sorted by createdAt because Linear may serve the connection newest-first.
     Missing comments or a malformed marker is False: the 12h floor still speaks.
+    A slim issue carries only the sanitized `capability_probe` field; a raw one
+    is read through current_park_probe().
     """
-    nodes = (issue.get("comments") or {}).get("nodes") or []
-    parks = []
-    for index, node in enumerate(nodes):
-        body = (node or {}).get("body") or ""
-        matches = list(PROBE_RULES.PROBE_MARKER.finditer(body))
-        if "blocked on a missing capability" not in body.lower() and not matches:
-            continue
-        parks.append((str((node or {}).get("createdAt") or ""), index, matches))
-    if not parks:
-        return False
-    matches = max(parks, key=lambda row: (row[0], row[1]))[2]
-    if not matches:
-        return False
-    probe = matches[-1].group(1).strip()
+    if "capability_probe" in issue:
+        probe = str(issue.get("capability_probe") or "").strip()
+    else:
+        probe = current_park_probe(issue)
     kind, sep, value = probe.partition(":")
     return bool(sep and kind.strip().lower() in PROBE_RULES.PROBES and value.strip())
 

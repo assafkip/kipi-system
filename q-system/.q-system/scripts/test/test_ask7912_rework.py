@@ -63,6 +63,36 @@ def test_suffix_lane_with_escalation_has_one_mover() -> None:
         assert owner == "", owner
 
 
+def test_fresh_attempts_beside_old_escalation_stay_with_the_ladder() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        m, state = _cap(td)
+        marker = f"review_escalated_rework_pr1479_{HEAD}"
+        ledger = {"ASK-7789": {"count": 3, "last": "2026-12-24T04:00:00+00:00",
+                               marker: "2026-12-24T03:00:00+00:00"}}
+        (Path(td) / "linear-worker-attempts.json").write_text(json.dumps(ledger))
+        pr = _pr()
+        sigs = m.cap_sigs(ledger["ASK-7789"], SLUG, 1479, Path(td) / "reviews", head=HEAD)
+        assert any(s.startswith("attempts:") for s in sigs), sigs
+        assert any(s.startswith("escalated:") for s in sigs), sigs
+        escalated = [s for s in sigs if s.startswith("escalated:")]
+        # The old rung answered only the escalation. A new attempts cap is work
+        # the ladder must climb, not handled memory to hand to pr-owner.
+        row = _cap_row(escalated)
+        state.write_text(json.dumps({"ASK-7789": row}))
+        verb, _ = m.handled_next(row, sigs, pr, SLUG, "ASK-7789")
+        assert verb == "act", verb
+        owner = m.ladder_owns(SLUG, 1479, pr["headRefName"], td, head=HEAD)
+        assert owner.startswith("cap-ladder owns it"), owner
+        # The same cap set already answered at this head is a reclear, also the
+        # ladder's, never a handoff while the ledger still holds the cap.
+        row = _cap_row(sigs)
+        state.write_text(json.dumps({"ASK-7789": row}))
+        verb, _ = m.handled_next(row, sigs, pr, SLUG, "ASK-7789")
+        assert verb == "reclear", verb
+        owner = m.ladder_owns(SLUG, 1479, pr["headRefName"], td, head=HEAD)
+        assert owner.startswith("cap-ladder owns it"), owner
+
+
 def test_unread_pr_head_keeps_handled_memory() -> None:
     with tempfile.TemporaryDirectory() as td:
         m, _ = _cap(td)
@@ -99,13 +129,19 @@ def _stall(sc, issue: dict) -> list:
     table = {"blocked:capability": {"consumer": {
         "path": "q-system/.q-system/scripts/capability_block_expiry.py",
         "job": "com.kipi.capability-expiry"}}}
-    return sc.decide(repos, [issue], {}, sc._ts("2026-12-11T12:00:00Z"), table)[0]
+    # cmd_run's production transform: it strips comments before decide().
+    return sc.decide(repos, [sc.slim_issue(issue)], {}, sc._ts("2026-12-11T12:00:00Z"), table)[0]
 
 
 def test_failing_probe_is_a_wait_not_a_stall() -> None:
     sc = _load("ask7912_stall", STALL_CHECK)
     assert "comments(first: 100)" in sc.ISSUES_QUERY
-    assert _stall(sc, _issue("bin:definitely-not-installed-ask7912")) == []
+    raw = _issue("bin:definitely-not-installed-ask7912")
+    slim = sc.slim_issue(raw)
+    assert "comments" not in slim and "description" in slim
+    assert slim["capability_probe"] == "bin:definitely-not-installed-ask7912"
+    assert _stall(sc, raw) == []
+    assert _stall(sc, slim) == []
 
 
 def test_an_unprobeable_block_still_stalls() -> None:
@@ -113,6 +149,14 @@ def test_an_unprobeable_block_still_stalls() -> None:
     assert len(_stall(sc, _issue("none"))) == 1
     assert len(_stall(sc, _issue("quantum:maybe"))) == 1
     assert len(_stall(sc, _issue("bin:old", second_park=True))) == 1
+
+
+def test_rework_suite_is_declared_to_capability_gate() -> None:
+    frag = (ROOT / "q-system/.q-system/capability/expected_tests"
+            / "q-system__.q-system__scripts__test__test_ask7912_rework.py.json")
+    assert json.loads(frag.read_text()) == {
+        "path": "q-system/.q-system/scripts/test/test_ask7912_rework.py",
+        "runner": "python3"}
 
 
 def test_runtime_text_no_longer_promises_removed_clocks() -> None:

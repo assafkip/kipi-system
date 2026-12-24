@@ -677,7 +677,10 @@ def ladder_owns(slug: str, number: int, branch: str, state_dir: str, title: str 
     # here made pr-owner say "cap-ladder.py takes it" while the ladder said "pr-owner.py moves it".
     if (head and not e.get(HOLD_FLAG) and issue_of_branch(branch) and branch.lower() != f"{LANE_PREFIX}{issue.lower()}"
             and any(not s.startswith(CLEARED_SIGS) for s in sigs)
-            and rung_waits_on_head(read_state().get(issue) or {}, head)):
+            and rung_waits_on_head(read_state().get(issue) or {}, head)
+            and _rework_hold(read_state().get(issue) or {}, sigs,
+                             {"number": number, "headRefName": branch, "headRefOid": head,
+                              "title": title}, slug)):
         return ""
     return f"cap-ladder owns it: {issue} holds {', '.join(s.split(':', 1)[0] for s in sigs)}"
 
@@ -1995,6 +1998,27 @@ def next_mover(issue: str, pr: dict | None) -> str:
     if not pr or branch.lower() == f"{LANE_PREFIX}{issue.lower()}" or title_mapped(pr):
         return "linear-worker.sh's rework round (com.kipi.dispatch)"
     return "the lane that opened it, or pr-owner.py (com.kipi.pr-owner, hourly) once that lane has ended"
+
+
+def _rework_hold(row: dict, sigs: list, pr: dict | None, slug: str) -> bool:
+    """True when the handled memory holds this whole cap set until the PR head moves.
+
+    The one definition of the wait handled_next() ends on, and the one ladder_owns()
+    needs before it hands a suffix lane to pr-owner.py. A fresh cap the rung clears
+    (attempts, capout, conflict) is not in that memory yet: the ladder must act on
+    it, so the lane stays the ladder's. A BLOCKED-ON hold waits on its blocker,
+    not on a new commit, and keeps its one mover too.
+    """
+    if not (hold_applies(row, sigs) and set(sigs) <= set(row.get("handled") or []) and row.get("last_at")):
+        return False
+    if head_moved(row, pr, slug):
+        return False
+    if row.get("held") and (row.get("decision") or {}).get("kind") == "BLOCKED-ON":
+        return False
+    if any(s.startswith(CLEARED_SIGS) for s in sigs):
+        return False
+    head = (pr or {}).get("headRefOid") or handled_head_of(row, pr, slug)
+    return bool(row.get("rung")) and handled_head_of(row, pr, slug) == head
 
 
 def handled_next(row: dict, sigs: list, pr: dict | None, slug: str, issue: str) -> tuple[str, str]:
