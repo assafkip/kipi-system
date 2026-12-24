@@ -51,4 +51,4 @@ Live check: grep -rhE --include='*.log' 'review-command-limit: ended a command o
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] No command of a reviewer eats the read
+- [x] No command of a reviewer eats the read
