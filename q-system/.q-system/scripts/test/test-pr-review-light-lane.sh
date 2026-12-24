@@ -33,7 +33,7 @@ STUB="$W/bin"; mkdir -p "$STUB"
 # The home repo carries the control code; the target is the repo under review.
 mkdir -p "$W/skel/q-system/.q-system/scripts"
 for f in pr-review-agent.sh pr-verdict-lib.sh repo-slug-lib.sh env-failure-lib.sh \
-         reviewer-token-lib.sh review-lean-lib.sh change-size.py review-tier.py skeleton_bytes.py; do
+         reviewer-token-lib.sh review-lean-lib.sh change-size.py review-tier.py skeleton_bytes.py review-risk-lib.sh; do
   cp "$SRC/$f" "$W/skel/q-system/.q-system/scripts/" || { echo "FAIL: missing $f"; exit 1; }
 done
 cp "$ROOT/kipi-update-shipped-blobs.py" "$W/skel/"
@@ -67,6 +67,9 @@ case "\$*" in
   *"pr view"*"isCrossRepository,baseRefName"*) printf '%s\n' "\${CARRY:-sana/ask-1 false main}" ;;
   *"pr view"*"headRefOid"*)       printf '%s\t%s\n' "\$("$REAL_GIT" -C "\$FX" rev-parse HEAD)" "the change (ASK-1)" ;;
   *"pr view"*"baseRefName"*)      echo main ;;
+  # GitHub lists no files for a PR of over 300: HTTP 406, which is what a sync carry gets.
+  *"pr diff"*"--name-only"*)      case "\${CARRY:-}" in kipi-sync/*) echo "HTTP 406" >&2; exit 1 ;; esac
+                                  "$REAL_GIT" -C "\$FX" diff --name-only origin/main...HEAD ;;
   *"pr diff"*)                    "$REAL_GIT" -C "\$FX" diff origin/main...HEAD ;;
   # Real gh exits 8 while a check is pending and 1 when one fails (PR #1175 round 1).
   *"pr checks"*)                  printf '%s\n' "\$CI"; case "\$CI" in *'"fail"'*) exit 1 ;; *'"pending"'*) exit 8 ;; esac ;;
@@ -186,9 +189,19 @@ carry cexact plugins/a/x.py same CARRY="kipi-sync/main false main"
 T="$W/cexact"
 if light_status "$T" >/dev/null && [ ! -f "$T/model-ran" ] && grep -q 'light lane: sync carry, 1 file(s) identical to kipi-system main' "$T/run.out"; then
   ok "a carry of the skeleton's own bytes: approved without a model"
+  grep -q 'risk: normal, sync carry, 1 file(s) identical' "$T/run.out" && ok "and it passes the risk check, though GitHub lists no files" \
+    || bad "the risk check did not take the carry's proof: $(grep risk "$T/run.out" | head -3)"
 else
   bad "an exact carry did not take the carry lane: $(grep -E 'light|full review' "$T/run.out" | head -3)"
 fi
+# The real risk_hold, GitHub listing no files: only the proof for this very head lets it pass.
+risk_says() {  # risk_says <carry_lane_why's answer> <sha asked about>
+  ( . "$SRC/repo-slug-lib.sh"; . "$SRC/review-risk-lib.sh"
+    SCRIPT_DIR="$SRC" OUT_DIR="$W/no-records" REVIEW_SLUG=assafkip/x PR=1 HEAD_SHA=aaaa KIPI_GH_REPO_ARGS=""
+    why="$1"; carry_lane_why() { echo "$why"; }
+    export FX="$T" CARRY="kipi-sync/main false main"
+    risk_hold "$2" >/dev/null 2>&1 && echo pass || echo hold )
+}
 carry cforeign plugins/b/x.py none CARRY="kipi-sync/main false main"
 T="$W/cforeign"
 if ! light_status "$T" >/dev/null && grep -q 'full review: not light (a carry, but' "$T/run.out"; then
@@ -196,6 +209,8 @@ if ! light_status "$T" >/dev/null && grep -q 'full review: not light (a carry, b
 else
   bad "a carry of unknown bytes was approved without a model: $(grep -E 'light|full review' "$T/run.out" | head -3)"
 fi
+got="$(risk_says "LIGHT:sync carry, 1 file(s)" aaaa) $(risk_says "a carry, but 1 file is not the skeleton's" aaaa) $(risk_says "LIGHT:sync carry, 1 file(s)" bbbb)"
+[ "$got" = "pass hold hold" ] && ok "the risk check holds unknown bytes, and a proof for another head" || bad "the risk check answered: $got"
 carry cfork plugins/c/x.py same CARRY="kipi-sync/main true main"
 T="$W/cfork"
 if ! light_status "$T" >/dev/null && grep -q 'full review: not light (size tier' "$T/run.out"; then

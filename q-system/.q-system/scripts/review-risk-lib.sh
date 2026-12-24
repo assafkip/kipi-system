@@ -45,6 +45,14 @@ risk_hold() {
   # A fixture that copies only some libs has no classifier. Production ships both
   # files in the same skeleton sync, so this branch is the test world only.
   [ -f "$tier" ] || { echo "  WARN: review-tier.py missing; no risk check" >&2; return 0; }
+  # Every file of the PR is one kipi-system main commit's own, and none replaces an edit of
+  # the project: that code passed this check there. Without this a sync PR never landed: it
+  # has over 300 files, GitHub refuses to list them (HTTP 406), and no list reads as HIGH
+  # (ASK-7405, 2026-12-23: 11 sync PRs open).
+  if command -v carry_lane_why >/dev/null && [ "$sha" = "${HEAD_SHA:-}" ]; then
+    out="$(carry_lane_why)"
+    case "$out" in LIGHT:*) echo "  risk: normal, ${out#LIGHT:}"; return 0 ;; esac
+  fi
   paths="$(mktemp "${TMPDIR:-/tmp}/risk-paths.XXXXXX")"
   _risk_paths > "$paths"
   out="$(python3 "$tier" --risk --paths-file "$paths" --sha "$sha" \
