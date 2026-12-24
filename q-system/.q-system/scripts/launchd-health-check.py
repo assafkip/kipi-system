@@ -426,6 +426,26 @@ def status_problem(label, paused, paused_consumers=None):
     return (label, "not_loaded", "installed but not running")
 
 
+def job_recovered(label, stopped=None):
+    """Positive evidence that a bundle member absent from findings recovered.
+
+    Unknown is NOT recovered. A deliberately stopped job and a job whose plist
+    is gone are intentionally absent; a clean launchctl status and a declared
+    verdict exit are recovered. Used only by legacy bundle retirement.
+    """
+    stopped = load_stopped_labels() if stopped is None else stopped
+    kind, code = job_status(label)
+    if kind == "ok":
+        return True
+    if kind == "failing":
+        return bool(verdict_reason(label, code))
+    if label in stopped:
+        return True
+    if kind == "not_loaded" and not (LAUNCH_AGENTS / f"{label}.plist").exists():
+        return True
+    return False
+
+
 def discover_problems():
     """List (label, kind, detail) for every installed job that is failing or
     installed-but-unloaded, plus one `unwatched_family` finding per family that
@@ -684,6 +704,38 @@ def _fleet_health():
     return _FLEET_HEALTH
 
 
+_ALERT_TO_LINEAR = None
+
+
+def _alert_to_linear():
+    """Lazily load alert-to-linear.py for whole-batch legacy migration."""
+    global _ALERT_TO_LINEAR
+    if _ALERT_TO_LINEAR is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "a2l_watchdog", HERE / "alert-to-linear.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _ALERT_TO_LINEAR = module
+    return _ALERT_TO_LINEAR
+
+
+def retire_legacy_alerts(alerts):
+    """Retire the old aggregate only after every per-job alert landed.
+
+    `alerts` is (message, delivered) for this run's due alerts. A failed or
+    undelivered job keeps the aggregate open, because it is still the only
+    ticket carrying that job. Migration failures never stop the watchdog.
+    """
+    try:
+        return _alert_to_linear().retire_legacy_watchdog_batch(alerts)
+    except Exception as exc:  # noqa: BLE001 - migration must not stop the watchdog
+        print(f"legacy aggregate retirement skipped: "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return []
+
+
 def linear_findings(problems):
     """Turn watchdog problems into fleet-health finding dicts, ready to file."""
     fleet_health = _fleet_health()
@@ -730,10 +782,24 @@ def file_linear_findings(problems, apply=True):
         return {"created": 0, "existing": 0, "skipped_no_key": owed, "owed": owed}
     if not findings:
         return {"created": 0, "existing": 0, "skipped_no_key": 0, "owed": 0}
+    filer = _fleet_health()
+    migration = {}
     try:
-        outcome = _fleet_health().file_findings(
+        import inspect
+        if "recovery_check" in inspect.signature(
+                filer.file_findings).parameters:
+            try:
+                stopped = load_stopped_labels()
+            except Exception:  # noqa: BLE001 - unknown stopped is not recovery
+                stopped = set()
+            migration["recovery_check"] = (
+                lambda label: job_recovered(label, stopped))
+    except (TypeError, ValueError):
+        pass  # an older filer has no recovery-evidence contract
+    try:
+        outcome = filer.file_findings(
             findings, apply=apply, filer="launchd-health-check.py",
-            bundle=False)
+            bundle=False, **migration)
     except Exception as exc:  # noqa: BLE001
         print(f"linear filing skipped: {exc}", file=sys.stderr)
         return {"created": 0, "existing": 0, "skipped_no_key": len(findings),
@@ -1167,6 +1233,7 @@ def run(dry_run):
 
     if due:
         unfiled = unfiled_count(filed)
+        alert_outcomes = []
         for label, kind, detail in due:
             message = job_alert_message(label, kind, detail)
             failed = job_filing_failed(filed, label)
@@ -1182,8 +1249,12 @@ def run(dry_run):
                 # warning; a batch-wide count on every job mislabels the ones
                 # that landed.
                 message += f" [NOT filed to Linear: {not_filed}]"
-            record_pings(state, [(label, kind, detail)], now,
-                         send_ping(message))
+            delivered = send_ping(message)
+            alert_outcomes.append((message, delivered))
+            record_pings(state, [(label, kind, detail)], now, delivered)
+        # Every per-job alert is its own alert-to-linear process. Only this
+        # caller saw the whole set, so only it may retire the legacy aggregate.
+        retire_legacy_alerts(alert_outcomes)
 
     problem_labels = {label for label, _, _ in problems}
     for label in [k for k in state if k not in problem_labels]:

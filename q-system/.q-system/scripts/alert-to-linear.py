@@ -2406,10 +2406,7 @@ def file_alert(message: str, now: float | None = None) -> tuple[int, str]:
         return EXIT_NO_KEY, f"no Linear key configured ({exc}); NOT filed: {message}"
 
     with _fingerprint_lock(fp) as held:
-        result = _file_alert_serialized(message, fp, ln, now, may_create=held)
-        if result[0] == EXIT_OK and _WATCHDOG_JOB_HEAD.match(message.strip()):
-            _retire_legacy_watchdog(ln, message, "its per-job tickets", now)
-        return result
+        return _file_alert_serialized(message, fp, ln, now, may_create=held)
 
 
 def _file_alert_serialized(message: str, fp: str, ln, now: float,
@@ -2772,11 +2769,11 @@ def _retire_legacy_watchdog(ln, message: str, replacement: str, now: float) -> l
     """Close an open pre-ASK-7895 aggregate ticket, once, after a per-job
     ticket exists. Returns the identifiers retired.
 
-    Called only after a per-job alert has landed (created or counted). Closing
-    the aggregate first would leave a window where the old ticket is gone and
-    the replacement write failed. The `retired_at` marker makes the migration
-    idempotent; a failed write leaves it unset and the next per-job alert tries
-    again.
+    Called only by `retire_legacy_watchdog_batch`, after every affected per-job
+    alert in that watchdog run has landed. Closing the aggregate first would
+    leave a window where the old ticket is gone and a replacement write failed.
+    The `retired_at` marker makes the migration idempotent; a failed write
+    leaves it unset and the next complete batch tries again.
     """
     retired = []
     for legacy_fp in _legacy_watchdog_fingerprints(message):
@@ -2820,6 +2817,37 @@ def _retire_legacy_watchdog(ln, message: str, replacement: str, now: float) -> l
             except Exception as exc:  # noqa: BLE001 - migration must not break the alert
                 print(f"alert-to-linear: legacy aggregate retirement skipped "
                       f"for {legacy_fp}: {exc}", file=sys.stderr)
+    return retired
+
+
+def retire_legacy_watchdog_batch(alerts, ln=None, now: float | None = None) -> list:
+    """Retire the pre-ASK-7895 aggregate after a WHOLE watchdog run lands.
+
+    `alerts` is (message, landed) for each alert the run attempted. Only the
+    per-job watchdog messages vote; an unrelated alert in the same run does not
+    hold the migration open. One failed per-job create leaves the old aggregate
+    in place, because it is still the only ticket carrying that job.
+
+    This is deliberately NOT called by file_alert(). Each per-job alert is an
+    independent process, so only the caller that saw the whole batch can know
+    whether every replacement exists.
+    """
+    rows = [(m, bool(landed)) for m, landed in alerts
+            if _WATCHDOG_JOB_HEAD.match((m or "").strip())]
+    if not rows or not all(landed for _message, landed in rows):
+        return []
+    now = time.time() if now is None else now
+    ln = ln or _load_linear()
+    retired = []
+    seen = set()
+    for message, _landed in rows:
+        job = _WATCHDOG_JOB_HEAD.match(message.strip())
+        prefix = (job.group(1).lower() if job else "")
+        if prefix in seen:
+            continue
+        seen.add(prefix)
+        retired.extend(
+            _retire_legacy_watchdog(ln, message, "its per-job tickets", now))
     return retired
 
 

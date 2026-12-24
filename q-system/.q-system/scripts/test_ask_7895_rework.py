@@ -5,6 +5,7 @@ Run: python3 test_ask_7895_rework.py   (exit 0 = pass, 1 = fail)
 """
 import contextlib
 import importlib.util
+import inspect
 import io
 import json
 import sys
@@ -116,24 +117,45 @@ try:
         "issue_id": "old-not-filed", "identifier": "ASK-OLD-NOT-FILED",
         "count": 1, "first_at": 1, "last_at": 1, "last_comment_at": 1})
     fake = _alert_fake
+    other = PLAIN.replace("job-1", "job-2")
     code, _line = atl.file_alert(PLAIN, now=1000.0)
     check("the per-job alert files", code, atl.EXIT_OK)
-    check("both legacy aggregates are retired",
-          sorted(u["id"] for u in fake.updates),
-          ["old-not-filed", "old-plain"])
-    check("each retired aggregate gets a visible reason",
-          sorted(c["input"]["issueId"] for c in fake.comments),
-          ["old-not-filed", "old-plain"])
-    check("the retirement uses a canceled state",
-          {u["input"]["stateId"] for u in fake.updates}, {"state-cancel"})
-    first_updates = len(fake.updates)
-    atl.file_alert(PLAIN, now=1001.0)
-    check("retirement is idempotent on the next per-job repeat",
-          len(fake.updates), first_updates)
-    check("the plain legacy state records the migration",
-          bool(atl._read_state(legacy_plain).get("retired_at")), True)
-    check("the NOT-filed legacy state records the migration",
-          bool(atl._read_state(legacy_not_filed).get("retired_at")), True)
+    check("one per-job alert does not retire the aggregate", fake.updates, [])
+    check("the plain legacy state stays active after one job",
+          bool(atl._read_state(legacy_plain).get("retired_at")), False)
+    check("the NOT-filed legacy state stays active after one job",
+          bool(atl._read_state(legacy_not_filed).get("retired_at")), False)
+
+    _batch = getattr(atl, "retire_legacy_watchdog_batch", None)
+    check("legacy retirement has a whole-batch entry point", callable(_batch), True)
+    if _batch is not None:
+        check("a batch with one unlanded job retires nothing",
+              _batch([(PLAIN, True), (other, False)], ln=fake, now=1000.5), [])
+        check("a partial batch leaves the aggregate open", fake.updates, [])
+        second_code, _ = atl.file_alert(other, now=1000.75)
+        check("the second per-job alert files", second_code, atl.EXIT_OK)
+        check("independent per-alert calls do not migrate the aggregate",
+              fake.updates, [])
+        check("a complete batch retires both legacy aggregates",
+              sorted(_batch([(PLAIN, True), (other, True)], ln=fake, now=1001.0)),
+              ["old-not-filed", "old-plain"])
+        check("both legacy aggregates are closed",
+              sorted(u["id"] for u in fake.updates),
+              ["old-not-filed", "old-plain"])
+        check("each retired aggregate gets a visible reason",
+              sorted(c["input"]["issueId"] for c in fake.comments),
+              ["old-not-filed", "old-plain"])
+        check("the retirement uses a canceled state",
+              {u["input"]["stateId"] for u in fake.updates}, {"state-cancel"})
+        first_updates = len(fake.updates)
+        check("retirement is idempotent on the next batch",
+              _batch([(PLAIN, True), (other, True)], ln=fake, now=1002.0), [])
+        check("an idempotent batch writes no second close",
+              len(fake.updates), first_updates)
+        check("the plain legacy state records the migration",
+              bool(atl._read_state(legacy_plain).get("retired_at")), True)
+        check("the NOT-filed legacy state records the migration",
+              bool(atl._read_state(legacy_not_filed).get("retired_at")), True)
 finally:
     atl._state_dir, atl._load_linear, atl.no_consumer = _saved
 
@@ -182,7 +204,8 @@ class _BundleLinear:
     COMMENT_CREATE = "commentCreate"
     TEAM_STATES_QUERY = "teamStates"
 
-    def __init__(self, bundle_finding, fail_subject=None):
+    def __init__(self, bundle_finding, fail_subject=None, tracked_findings=None,
+                 can_reopen=True):
         self.bundle_key = bundle_finding["key"]
         self.bundle_description = fh.issue_description(
             self.bundle_key, bundle_finding, filer="fleet-health-daily.py")
@@ -191,19 +214,38 @@ class _BundleLinear:
         self.updates = []
         self.comments = []
         self.bundle_state = "unstarted"
+        self.can_reopen = can_reopen
+        self.extra = {}
+        self.extra_states = {}
+        for finding, state in tracked_findings or []:
+            key = finding["key"]
+            self.extra[key] = {
+                "linear_id": f"per-job-{finding['subject']}",
+                "identifier": f"ASK-{finding['subject']}",
+                "description": fh.issue_description(
+                    key, finding, filer="launchd-health-check.py"),
+                "state_type": state, "team_id": "team-1",
+            }
+            self.extra_states[key] = state
 
     def fetch_remote_state(self, *_args, **_kwargs):
-        return "team-1", None, {self.bundle_key: {
+        remote = {self.bundle_key: {
             "linear_id": "old-bundle", "identifier": "ASK-BUNDLE",
             "description": self.bundle_description,
             "state_type": self.bundle_state, "team_id": "team-1",
         }}
+        for key, tracked in self.extra.items():
+            remote[key] = {**tracked, "state_type": self.extra_states[key]}
+        return "team-1", None, remote
 
     def read_ledger(self):
         return {}
 
     def append_ledger(self, records):
         return len(records)
+
+    def reopen_state_id(self, _team_id):
+        return "state-reopen" if self.can_reopen else ""
 
     def graphql(self, query, variables):
         if query == self.ISSUE_CREATE:
@@ -217,6 +259,10 @@ class _BundleLinear:
             self.updates.append(variables)
             if variables["id"] == "old-bundle":
                 self.bundle_state = "canceled"
+            for key, tracked in self.extra.items():
+                if variables["id"] == tracked["linear_id"] \
+                        and variables["input"].get("stateId"):
+                    self.extra_states[key] = "unstarted"
             return {"issueUpdate": {"success": True}}
         if query == self.COMMENT_CREATE:
             self.comments.append(variables)
@@ -259,6 +305,86 @@ try:
     check("the failed per-job write is still counted",
           _pending.get("errors"), 1)
 
+    _dup_members = [_finding(f"com.kipi.dup-{i}") for i in range(3)]
+    _dup_bundle = fh.bundle_findings([dict(f) for f in _dup_members])[0]
+    _dup_board = _BundleLinear(
+        _dup_bundle, tracked_findings=[(_dup_members[0], "duplicate")])
+    _dup_out = fh.file_findings(
+        [dict(f) for f in _dup_members], apply=True,
+        filer="launchd-health-check.py", linear=_dup_board, bundle=False)
+    _dup_key = _dup_members[0]["key"]
+    check("a closed-Duplicate per-job ticket is reopened",
+          _dup_out["by_key"][_dup_key], "reopened")
+    check("the replacement is reopened before the bundle retires",
+          [u["input"].get("stateId") for u in _dup_board.updates
+           if u["id"].startswith("per-job-")], ["state-reopen"])
+    check("the reopened replacement is open",
+          _dup_board.extra_states[_dup_key], "unstarted")
+    check("bundle retires after the replacement is reopened",
+          _dup_out.get("retired"), 1)
+
+    _stuck_board = _BundleLinear(
+        _dup_bundle, tracked_findings=[(_dup_members[0], "duplicate")],
+        can_reopen=False)
+    _stuck = fh.file_findings(
+        [dict(f) for f in _dup_members], apply=True,
+        filer="launchd-health-check.py", linear=_stuck_board, bundle=False)
+    check("a closed replacement with no reopen path is not landed",
+          _stuck["by_key"][_dup_key], "existing")
+    check("the bundle stays open when the replacement stays closed",
+          _stuck_board.updates, [])
+    check("a closed replacement reports no retirement",
+          _stuck.get("retired"), 0)
+
+    _supports_recovery = (
+        "recovery_check" in inspect.signature(fh.file_findings).parameters)
+    check("bundle migration accepts explicit recovery evidence",
+          _supports_recovery, True)
+    if _supports_recovery:
+        _unknown_board = _BundleLinear(_bundle)
+        _unknown = fh.file_findings(
+            [dict(_old_members[0])], apply=True,
+            filer="launchd-health-check.py", linear=_unknown_board,
+            bundle=False,
+            recovery_check=lambda member: member == "com.kipi.job-2")
+        check("an unknown absent member keeps the bundle open",
+              _unknown_board.updates, [])
+        check("an unknown absent member is not counted as retired",
+              _unknown.get("retired"), 0)
+
+        _no_evidence_board = _BundleLinear(_bundle)
+        _no_evidence = fh.file_findings(
+            [dict(_old_members[0])], apply=True,
+            filer="launchd-health-check.py", linear=_no_evidence_board,
+            bundle=False)
+        check("absence alone is not recovery evidence",
+              _no_evidence_board.updates, [])
+        check("absence alone reports no retirement",
+              _no_evidence.get("retired"), 0)
+
+        _recovered_board = _BundleLinear(_bundle)
+        _recovered = fh.file_findings(
+            [dict(_old_members[0])], apply=True,
+            filer="launchd-health-check.py", linear=_recovered_board,
+            bundle=False,
+            recovery_check=lambda member: member in (
+                "com.kipi.job-1", "com.kipi.job-2"))
+        check("positive recovery evidence lets the bundle retire",
+              [u["id"] for u in _recovered_board.updates], ["old-bundle"])
+        check("recovery evidence is reported",
+              _recovered.get("retired"), 1)
+    else:
+        # Pre-fix behaviour: an absent member is equated with recovered.
+        _unknown_board = _BundleLinear(_bundle)
+        _unknown = fh.file_findings(
+            [dict(_old_members[0])], apply=True,
+            filer="launchd-health-check.py", linear=_unknown_board,
+            bundle=False)
+        check("an unknown absent member keeps the bundle open",
+              _unknown_board.updates, [])
+        check("an unknown absent member is not counted as retired",
+              _unknown.get("retired"), 0)
+
     _saved_retire = fh._retire_legacy_bundles
     fh._retire_legacy_bundles = lambda *_a, **_k: (
         _ for _ in ()).throw(RuntimeError("migration exploded"))
@@ -287,7 +413,7 @@ class _PartialFiler:
         return fh.launchd_finding(detector, label, detail)
 
     @staticmethod
-    def file_findings(findings, apply, filer=None, bundle=True):
+    def file_findings(findings, apply, filer=None, bundle=True, recovery_check=None):
         by_key = {}
         for finding in findings:
             by_key[finding["key"]] = (
@@ -302,7 +428,8 @@ _problems = [("com.kipi.created", "failing", "exit 1"),
 _pings = []
 _saved_run = (wd.discover_problems, wd.load_state, wd.write_state, wd.send_ping,
               wd._FLEET_HEALTH, wd.run_intent_check,
-              wd.publish_heartbeat_pauses, wd.close_recovered_tickets)
+              wd.publish_heartbeat_pauses, wd.close_recovered_tickets,
+              wd.retire_legacy_alerts)
 wd.discover_problems = lambda: _problems
 wd.load_state = lambda: {}
 wd.write_state = lambda _state: None
@@ -311,6 +438,7 @@ wd._FLEET_HEALTH = _PartialFiler
 wd.run_intent_check = lambda *_a, **_k: None
 wd.publish_heartbeat_pauses = lambda *_a, **_k: None
 wd.close_recovered_tickets = lambda *_a, **_k: None
+wd.retire_legacy_alerts = lambda _alerts: []
 try:
     with contextlib.redirect_stdout(io.StringIO()), \
             contextlib.redirect_stderr(io.StringIO()):
@@ -318,7 +446,8 @@ try:
 finally:
     (wd.discover_problems, wd.load_state, wd.write_state, wd.send_ping,
      wd._FLEET_HEALTH, wd.run_intent_check,
-     wd.publish_heartbeat_pauses, wd.close_recovered_tickets) = _saved_run
+     wd.publish_heartbeat_pauses, wd.close_recovered_tickets,
+     wd.retire_legacy_alerts) = _saved_run
 
 _created_ping = [p for p in _pings if "com.kipi.created" in p]
 _failed_ping = [p for p in _pings if "com.kipi.failed" in p]
@@ -327,6 +456,37 @@ check("a successfully filed job is not labelled NOT filed",
 check("the failed job is labelled NOT filed",
       [("NOT filed to Linear: 1" in p) for p in _failed_ping], [True])
 check("per-job attribution still sends one alert per job", len(_pings), 2)
+
+
+_recovery_tmp = Path(tempfile.mkdtemp())
+for _label in ("com.kipi.unknown", "com.kipi.ok", "com.kipi.failing"):
+    (_recovery_tmp / f"{_label}.plist").write_text("<plist/>")
+_recovery_saved = (wd.LAUNCH_AGENTS, wd.load_stopped_labels, wd.job_status)
+wd.LAUNCH_AGENTS = _recovery_tmp
+wd.load_stopped_labels = lambda: {"com.kipi.paused"}
+_statuses = {
+    "com.kipi.unknown": ("unknown", None),
+    "com.kipi.ok": ("ok", 0),
+    "com.kipi.failing": ("failing", 1),
+    "com.kipi.paused": ("unknown", None),
+    "com.kipi.removed-failing": ("failing", 1),
+}
+wd.job_status = lambda label: _statuses.get(label, ("not_loaded", None))
+try:
+    check("unknown launchctl state is not recovery evidence",
+          wd.job_recovered("com.kipi.unknown"), False)
+    check("a clean launchctl state is recovery evidence",
+          wd.job_recovered("com.kipi.ok"), True)
+    check("a still-failing job is not recovery evidence",
+          wd.job_recovered("com.kipi.failing"), False)
+    check("a deliberate pause is recovery evidence",
+          wd.job_recovered("com.kipi.paused"), True)
+    check("a job whose plist is gone is recovery evidence",
+          wd.job_recovered("com.kipi.removed"), True)
+    check("a removed plist does not hide a loaded failure",
+          wd.job_recovered("com.kipi.removed-failing"), False)
+finally:
+    (wd.LAUNCH_AGENTS, wd.load_stopped_labels, wd.job_status) = _recovery_saved
 
 
 def _report():

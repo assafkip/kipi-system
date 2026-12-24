@@ -351,7 +351,7 @@ class _Boom:
         return _fh.launchd_finding(detector, label, detail)
 
     @staticmethod
-    def file_findings(findings, apply, filer=None, bundle=True):
+    def file_findings(findings, apply, filer=None, bundle=True, recovery_check=None):
         raise RuntimeError("linear unreachable")
 
 
@@ -363,6 +363,35 @@ finally:
     wd._FLEET_HEALTH = _saved_fh
 check("a filing error is swallowed, not raised", _broken["created"], 0)
 check("a filing error is counted", _broken["skipped_no_key"], 1)
+
+
+class _OldFiler:
+    """A pre-recovery-evidence filer: the mixed-version compatibility case."""
+
+    @staticmethod
+    def finding_key(detector, subject):
+        return _fh.finding_key(detector, subject)
+
+    @staticmethod
+    def launchd_finding(detector, label, detail=""):
+        return _fh.launchd_finding(detector, label, detail)
+
+    @staticmethod
+    def file_findings(findings, apply, filer=None, bundle=True):
+        return {"created": len(findings), "existing": 0, "skipped_no_key": 0,
+                "by_key": {f["key"]: "created" for f in findings}}
+
+
+wd._FLEET_HEALTH = _OldFiler
+try:
+    _old_filer = wd.file_linear_findings(
+        [("com.kipi.alpha", "failing", "exit 127")])
+finally:
+    wd._FLEET_HEALTH = _saved_fh
+check("an older filer still receives the findings",
+      _old_filer["created"], 1)
+check("an older filer's outcome still carries the denominator",
+      _old_filer["owed"], 1)
 
 # Nothing to file must not reach the network at all.
 wd._FLEET_HEALTH = _Boom
@@ -402,7 +431,7 @@ def _fh_stub(created=0, existing=0, unfiled=0, record=None):
             return _fh.launchd_finding(detector, label, detail)
 
         @staticmethod
-        def file_findings(findings, apply, filer=None, bundle=True):
+        def file_findings(findings, apply, filer=None, bundle=True, recovery_check=None):
             if record is not None:
                 record.append({"n": len(findings), "apply": apply, "filer": filer,
                             "bundle": bundle})
@@ -443,13 +472,14 @@ def run_capture(problems, fleet_health, dry=False, state=None):
     """
     saved = (wd.discover_problems, wd.load_state, wd.write_state,
              wd.send_ping, wd._FLEET_HEALTH, wd.run_intent_check,
-             wd.publish_heartbeat_pauses)
+             wd.publish_heartbeat_pauses, wd.retire_legacy_alerts)
     pings, writes = [], []
     # Stubbed like run_intent_check: live, it runs `gh variable set` on the repo.
     wd.publish_heartbeat_pauses = lambda dry_run: _intent_calls.append(f"pauses:{dry_run}")
     # Live, it closes real Linear tickets (PR #1201: an unstubbed call closed 3).
     _saved_close = wd.close_recovered_tickets
     wd.close_recovered_tickets = lambda dry_run: None
+    wd.retire_legacy_alerts = lambda alerts: []
     _intent_calls.clear()
     wd.discover_problems = lambda: (_intent_calls.append("discover"), problems)[1]
     wd.load_state = lambda: dict(state or {})
@@ -467,7 +497,7 @@ def run_capture(problems, fleet_health, dry=False, state=None):
         wd.close_recovered_tickets = _saved_close
         (wd.discover_problems, wd.load_state, wd.write_state,
          wd.send_ping, wd._FLEET_HEALTH, wd.run_intent_check,
-         wd.publish_heartbeat_pauses) = saved
+         wd.publish_heartbeat_pauses, wd.retire_legacy_alerts) = saved
     return out.getvalue(), err.getvalue(), pings, writes
 
 
@@ -531,7 +561,7 @@ def _fh_stub_shape(record=None, **buckets):
             return _fh.launchd_finding(detector, label, detail)
 
         @staticmethod
-        def file_findings(findings, apply, filer=None, bundle=True):
+        def file_findings(findings, apply, filer=None, bundle=True, recovery_check=None):
             if record is not None:
                 record.append({"n": len(findings), "apply": apply, "filer": filer,
                             "bundle": bundle})
@@ -1125,9 +1155,10 @@ def _run_with_verdict(delivered, state=None):
     """run() live, send_ping scripted to `delivered`. Returns the state written."""
     saved = (wd.discover_problems, wd.load_state, wd.write_state,
              wd.send_ping, wd.run_intent_check, wd.file_linear_findings,
-             wd.close_recovered_tickets)
+             wd.close_recovered_tickets, wd.retire_legacy_alerts)
     writes = []
     wd.close_recovered_tickets = lambda dry_run: None
+    wd.retire_legacy_alerts = lambda alerts: []
     wd.discover_problems = lambda: [_ONE_DEAD_JOB]
     wd.load_state = lambda: dict(state or {})
     wd.write_state = writes.append
@@ -1143,7 +1174,7 @@ def _run_with_verdict(delivered, state=None):
     finally:
         (wd.discover_problems, wd.load_state, wd.write_state,
          wd.send_ping, wd.run_intent_check, wd.file_linear_findings,
-         wd.close_recovered_tickets) = saved
+         wd.close_recovered_tickets, wd.retire_legacy_alerts) = saved
     return writes[-1] if writes else {}, err.getvalue()
 
 
@@ -1290,7 +1321,7 @@ def _cov_fh_stub(filed, outcomes):
             return f"fleet-health/{detector}/{subject}"
 
         @staticmethod
-        def file_findings(findings, apply, filer=None, bundle=True):
+        def file_findings(findings, apply, filer=None, bundle=True, recovery_check=None):
             detectors = {f["detector"] for f in findings}
             assert len(detectors) == 1, f"one call mixed detectors: {detectors}"
             filed.extend(f["key"] for f in findings)
