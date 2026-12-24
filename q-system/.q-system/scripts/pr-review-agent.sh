@@ -143,6 +143,34 @@ if [ -z "$_SKEL_TOPLEVEL" ] || [ "$_SKEL_TOPLEVEL" != "$_SKEL_PHYS" ]; then
   exit 2
 fi
 unset _SKEL_TOPLEVEL _SKEL_PHYS
+
+# AN OLD LANE COPY HANDS OVER TO THE DEPLOYED REVIEWER (ASK-7444). A fix to this script reached a
+# hand-started review only when the lane took main: on 2026-12-23, half an hour after the fix for
+# 100 needless GitHub reads per review was deployed, a review from a lane still made them, and 33
+# lane copies were old. Kept on its own copy: a lane that changes the reviewer (its test drives
+# must run what it wrote), a copy that is not behind the deployed one, and any checkout of another
+# git store, which is what every fixture and every instance is.
+hand_over_to_deployed() {
+  local dep base d="q-system/.q-system/scripts"
+  dep="${KIPI_REVIEW_DEPLOYED:-$HOME/.local/state/kipi/dispatch/kipi-system}"
+  [ -z "${KIPI_REVIEW_HANDED_OVER:-}" ] && [ -f "$dep/$d/pr-review-agent.sh" ] || return 0
+  [ "$(git -C "$SKEL" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = \
+    "$(git -C "$dep" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ] || return 0
+  dep="$(cd "$dep" && pwd -P)"
+  base="$(git -C "$SKEL" merge-base HEAD "$(git -C "$dep" rev-parse HEAD 2>/dev/null)" 2>/dev/null)" || return 0
+  set -- "$dep" "$base" "$d/pr-review-agent.sh" "$d/*-lib.sh" "$d/fleet-run.sh" "$d/model_route.py"
+  shift 2
+  git -C "$dep" diff --quiet "$base" HEAD -- "$@" && return 0   # the deployed copy has nothing newer
+  git -C "$SKEL" diff --quiet "$base" -- "$@" || return 0       # this lane changes the reviewer
+  HAND_OVER_TO="$dep/$d/pr-review-agent.sh"
+}
+HAND_OVER_TO=""; hand_over_to_deployed
+if [ -n "$HAND_OVER_TO" ]; then
+  echo "pr-review-agent: this copy is older than the deployed reviewer, so the deployed one runs: $HAND_OVER_TO" >&2
+  # The PR stays the same one: --repo goes along, and without it both copies resolve to this repo.
+  export KIPI_REVIEW_HANDED_OVER=1
+  exec bash "$HAND_OVER_TO" "$@"
+fi
 SYNC="$SCRIPT_DIR/linear-sync.py"
 OUT_DIR="$HOME/.config/kipi/pr-reviews"
 # KIPI_REVIEW_TIMEOUT overrides the cap for one run (ASK-4511). It was hardcoded,
@@ -529,8 +557,28 @@ command -v gh >/dev/null 2>&1 || { echo "gh CLI required" >&2; exit 1; }
 # the other way (a push between here and the reviewer's own `gh pr diff`) pins
 # the OLDER sha, which reads as drift and routes to a re-review. Safe direction.
 # The sha is first in the tuple so a tab inside a PR title cannot displace it.
-PR_META="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefOid,title -q '.headRefOid + "\t" + .title' 2>/dev/null)" \
-  || { echo "no PR #$PR" >&2; exit 1; }
+#
+# A READ GITHUB REFUSED IS NOT "NO PR" (ASK-7444). On 2026-12-23 this printed "no PR #1552" three
+# times while GitHub's hourly limit was used up. gh_read.py exits 75 for that and says when the
+# limit resets; the review waits for the reset once and asks again. Nothing has been claimed yet,
+# so no round and no failure is counted. Exit 9 is the code every caller already reads as the
+# machine's condition: the worker releases the start and spends no attempt on it.
+GH_READ=(gh); [ -f "$SCRIPT_DIR/gh_read.py" ] && GH_READ=(python3 "$SCRIPT_DIR/gh_read.py")
+_meta_err="$(mktemp "${TMPDIR:-/tmp}/review-meta.XXXXXX")"
+read_meta() { "${GH_READ[@]}" pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefOid,title -q '.headRefOid + "\t" + .title' 2>"$_meta_err"; }
+PR_META="$(read_meta)"; _meta_rc=$?
+if [ "$_meta_rc" = 75 ]; then
+  _wait="$(sed -n 's/.*(in \([0-9]*\)s).*/\1/p' "$_meta_err")"
+  echo "PR #$PR: $(cat "$_meta_err"). No round and no failure is counted; asking again in ${_wait:=60}s." >&2
+  sleep "${KIPI_REVIEW_REFUSED_WAIT_S:-$_wait}"
+  PR_META="$(read_meta)"; _meta_rc=$?
+fi
+if [ "$_meta_rc" != 0 ]; then
+  if [ "$_meta_rc" = 75 ]; then echo "PR #$PR: $(cat "$_meta_err"). No review ran, no round and no failure is counted (a condition of the machine, exit 9)." >&2; _meta_rc=9
+  else echo "no PR #$PR: $(head -c 200 "$_meta_err" | tr '\n' ' ')" >&2; _meta_rc=1; fi
+  rm -f -- "$_meta_err"; exit "$_meta_rc"
+fi
+rm -f -- "$_meta_err"
 HEAD_SHA="${PR_META%%$'\t'*}"
 PR_TITLE="${PR_META#*$'\t'}"
 # --issue MUST BE THIS PR'S ISSUE (ASK-6916). The 2026-12-11 run above posted a
@@ -1310,7 +1358,7 @@ acquire_wt_lock() {  # acquire_wt_lock <worktree-path> [clear-stale-ref]
   # as unknown (3), which keeps refs, so that leak fails closed.
   [ -e "$mutex" ] || (umask 077; : >> "$mutex") 2>/dev/null
   { exec 8>>"$mutex"; } 2>/dev/null || return 3
-  python3 -I - "$lock" "$$" 8 <<'PYLOCK' 2>/dev/null
+  python3 -I - "$lock" "$$" 8 "${SCRIPT_DIR:-}/linear-claim.py" <<'PYLOCK' 2>/dev/null
 import fcntl, os, sys, time
 lock, me, fd = sys.argv[1], sys.argv[2], int(sys.argv[3])
 # 0, BUSY and UNOWNED are the only verdicts. Every other exit, an uncaught
@@ -1340,8 +1388,20 @@ def proven_dead(text):
     except OverflowError:
         return True   # past pid_t: no process can hold it
     except PermissionError:
-        return False  # another user's live process
-    return False
+        pass          # another user's live process
+    return started_after_lock(pid)
+
+def started_after_lock(pid):
+    # A number given out again is no holder (ASK-7562). No answer: the lock stands.
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("linear_claim", sys.argv[4])
+        claim = importlib.util.module_from_spec(spec)
+        sys.modules["linear_claim"] = claim
+        spec.loader.exec_module(claim)
+        return claim.started_after(pid, lock)
+    except Exception:
+        return False
 
 deadline = time.monotonic() + 5
 while True:
@@ -2140,15 +2200,35 @@ light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it 
   [ "$rt" = "ok" ] || { echo "review-tier.py: ${rt#x }"; return; }
   local rest="${sz#S }"; echo "LIGHT:size S (${rest%% *} app lines), no explicit review-tier trigger"
 }
-# light_ci_state -> pass | pending | fail:<names>. The reviewer's own contexts are left out:
+# no_ci_here -> 0 when neither the base branch nor this head has a workflow file. Any git or gh
+# failure is "not known", so the lane keeps waiting. Real scar (ASK-7945): a sync carry in an
+# instance with no workflows waited 30 minutes for a check that could never come, ended exit 9,
+# and com.kipi.pr-owner did that again every hour and exited 2 each time.
+no_ci_here() {
+  local bn ref out
+  bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null)" && [ -n "$bn" ] || return 1
+  for ref in "refs/remotes/origin/$bn" "$HEAD_SHA"; do
+    out="$(git -C "$REVIEW_ROOT" ls-tree --name-only "$ref" .github/workflows/ 2>/dev/null)" || return 1
+    [ -z "$out" ] || return 1
+  done
+}
+# light_ci_state -> pass | pending | none | fail:<names>. "none" = GitHub answered that no check
+# is reported AND no_ci_here; a gh that failed is "pending". The reviewer's own contexts are left out:
 # the hosted reviewer runs THIS script inside CI, and waiting on itself would never end.
 # gh pr checks EXITS NON-ZERO while a check is pending (8) or failing (1), so its output is
 # taken first and its code ignored: under pipefail a `| python3 ... || echo pending` added a
 # second line and the lane never saw "pass" (PR #1175 round 1, major 1).
 light_ci_state() {
-  local rows
+  local rows state
   rows="$(gh pr checks "$PR" $KIPI_GH_REPO_ARGS --json name,bucket 2>/dev/null || true)"
-  printf '%s' "$rows" | python3 -c '
+  # For a head with no check gh prints a sentence on stderr and no list, as it does for an
+  # error, so the sentence is read to tell the two apart.
+  if [ -z "$rows" ]; then
+    case "$(gh pr checks "$PR" $KIPI_GH_REPO_ARGS --json name,bucket 2>&1 >/dev/null || true)" in
+      *"no checks reported on the "*) rows="[]" ;;
+    esac
+  fi
+  state="$(printf '%s' "$rows" | python3 -c '
 import json, sys
 own = {"kipi/reviewer-approved", "kipi/codex-approved", "reviewer-floor", "reviewer-hosted"}
 try:
@@ -2158,10 +2238,14 @@ except Exception:
 bad = sorted({r["name"] for r in rows if r.get("bucket") in ("fail", "cancel")})
 if bad:
     print("fail:" + ",".join(bad))
-elif not rows or any(r.get("bucket") == "pending" for r in rows):
+elif not rows:
+    print("empty")
+elif any(r.get("bucket") == "pending" for r in rows):
     print("pending")
 else:
-    print("pass")' 2>/dev/null || echo pending
+    print("pass")' 2>/dev/null || echo pending)"
+  if [ "$state" = "empty" ]; then no_ci_here && state="none" || state="pending"; fi
+  echo "$state"
 }
 _light_why="$(light_lane_why)"
 case "$_light_why" in LIGHT:*) LIGHT_NOTE="${_light_why#LIGHT:}"; _light_why="" ;; esac
@@ -2173,10 +2257,21 @@ if [ -z "$_light_why" ] && [ -n "$LIGHT_NOTE" ]; then
     [ "$_ci" = "pending" ] && [ "$SECONDS" -lt "$_ci_end" ] || break
     sleep "${KIPI_REVIEW_LIGHT_POLL:-30}"
   done
+  # A repo with no checks: a carry's bytes already passed kipi-system's own checks on main, so
+  # it is approved and the status says so. Any other small change gets the model's read, because
+  # that read is the only check the repo has.
+  if [ "$_ci" = "none" ]; then
+    case "$LIGHT_NOTE" in
+      "sync carry, "*) LIGHT_NOTE="$LIGHT_NOTE, no checks in this repo"; _ci="carry-no-ci" ;;
+      *) _light_why="this repo has no checks, so the review is its only one"; LIGHT_NOTE="" ;;
+    esac
+  fi
+fi
+if [ -z "$_light_why" ] && [ -n "$LIGHT_NOTE" ]; then
   command rm -rf -- "$PR_CONTEXT_DIR"
   case "$_ci" in
-    pass)
-      LIGHT_NOTE="$LIGHT_NOTE, CI green"
+    pass|carry-no-ci)
+      [ "$_ci" = "carry-no-ci" ] || LIGHT_NOTE="$LIGHT_NOTE, CI green"
       VERDICT="APPROVE"; DEGRADED=0; REVIEW_BASE=""
       # The same record shape every reader already takes, marked light, written by the one
       # path builder. No review .md, so no round is spent.
@@ -2643,7 +2738,7 @@ _reap_release_lock() {
 }
 
 reap_finished_review_trees() {
-  local path sha det n state lock holder expect kept=0 gone=0 forced=0 unk=0 archived=0
+  local path sha det n state lock expect kept=0 gone=0 forced=0 unk=0 archived=0
   local list arch arc any unreadable tracked nondup code rel rec cwds force held="" listbad
   list="$(mktemp "${TMPDIR:-/tmp}/review-archive.list.XXXXXX" 2>/dev/null)" || list=""
   while read -r path sha det; do
@@ -2657,8 +2752,7 @@ reap_finished_review_trees() {
         # basename compare: git lists PHYSICAL paths (macOS /var is /private/var).
         [ "${path##*/}" = "${expect##*/}" ] || continue
         [ "$n" = "$PR" ] && { kept=$((kept+1)); continue; }
-        lock="$path.lock"; holder="$(cat "$lock" 2>/dev/null || true)"
-        if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then kept=$((kept+1)); continue; fi
+        lock="$path.lock"
         state="$(gh pr view "$n" $KIPI_GH_REPO_ARGS --json state -q .state 2>/dev/null || true)"
         case "$state" in
           MERGED|CLOSED)

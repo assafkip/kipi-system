@@ -86,7 +86,14 @@ elif a[:2] == ["pr", "list"]:
     print(json.dumps([p for p in w.get(slug, []) if p["state"] == "OPEN"]))
 elif a[:2] == ["pr", "view"]:
     p = [p for p in w.get(slug, []) if str(p["number"]) == a[2]]
-    print(p[0]["state"] if p else "CLOSED")
+    if "headRefOid" in a:                                  # ASK-7786: the live head
+        if w.get("head_fault"):
+            sys.exit(1)
+        print(p[0]["headRefOid"] if p else "")
+    elif "comments" in a:
+        print(json.dumps({"comments": w.get("comments", [])}))
+    else:
+        print(p[0]["state"] if p else "CLOSED")
 elif a[:2] == ["pr", "close"]:
     if w.get("close_fails"):
         sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
@@ -116,6 +123,11 @@ elif a[:1] == ["api"]:
         print(sha)
     elif "/compare/main..." in path:
         b = path.split("/compare/main...", 1)[1]
+        if "patch" in jq:                                  # ASK-7786: a PR's own diff at a sha
+            d = w.get("own_diffs", {}).get(b, [{"f": "q-system/a.py", "p": "@@ -1 +1 @@\n+" + b, "s": b}])
+            if d == "fault":
+                sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+            print(json.dumps(d)); sys.exit(0)
         if w.get("compare_fails"):
             sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
         if b not in w.get("branches", {}):
@@ -251,6 +263,16 @@ def ladder(env: dict, *args, script: Path = LADDER) -> str:
     return p.stdout + p.stderr
 
 
+def mark_read(env: dict, slug: str, *heads: str) -> None:
+    """A tool reviewer's verdict at each head, under no PR number of the world (ASK-7786).
+
+    The ladder reads an unread head before a step. The worlds here pin other rules, so their
+    capped heads count as read; test_cap_ladder_unread_read.py owns the unread ones."""
+    for h in heads:
+        (Path(env["CAP_LADDER_REVIEWS"]) / f"{slug.replace('/', '_')}__pr-read-{h}.verdict.json").write_text(json.dumps(
+            {"usable": True, "verdict": "REQUEST CHANGES", "reviewed_by": "claude-opus-5", "head_sha": h}))
+
+
 def led(env: dict, *op) -> None:
     # A RECORDED CAP FOLLOWS AN ATTEMPT THAT COMMITTED (ASK-7787). The ladder no longer opens
     # a successor PR per rung: the open PR continues, and a cap at the head its rung was
@@ -272,6 +294,10 @@ def led(env: dict, *op) -> None:
                     w["_rework"] = int(w.get("_rework", 0)) + 1
                     pr["headRefOid"] = format(w["_rework"], "x").rjust(40, "c")
         p.write_text(json.dumps(w))
+    if op and op[0] == "record-capout":
+        for slug, prs in json.loads((Path(env["W"]) / "gh-world.json").read_text()).items():
+            if "/" in slug and isinstance(prs, list):
+                mark_read(env, slug, *[pr["headRefOid"] for pr in prs if pr.get("headRefOid")])
     subprocess.run([sys.executable, str(LEDGER), env["CAP_LADDER_ATTEMPTS"], *op],
                    env=env, capture_output=True, text=True, check=False)
 
