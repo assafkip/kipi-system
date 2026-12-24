@@ -230,9 +230,11 @@ def test_idle_and_verified_noops_are_not_consumer_failures(tmp_path):
         "2026-12-11T16:01:00Z run-result ASK-7000 session=none pr=already-done\n"
         "2026-12-11T16:02:00Z run-result ASK-7001 session=none pr=refused-capability\n"
         "2026-12-11T16:03:00Z run-result ASK-7002 session=none pr=commit-refused\n"
-        "2026-12-11T16:04:00Z run-result ASK-7003 session=none pr=123\n")
+        "2026-12-11T16:04:00Z run-result ASK-7003 session=none pr=123\n"
+        "2026-12-11T16:05:00Z run-result ASK-7004 session=none pr=refused-scope\n"
+        "2026-12-11T16:06:00Z run-result ASK-7005 session=none pr=env-halt\n")
     out = sc.read_worker_outcomes(log, sc._ts("2026-12-11T16:30:00Z"))
-    assert out["runs"] == 5, out
+    assert out["runs"] == 7, out
     assert out["idle"] == 1, out
     assert out["pr_none"] == 1, out
     assert sc.consumer_failure(out) is None
@@ -264,6 +266,19 @@ def test_idle_classification_mutant_is_killed(tmp_path):
                   'result not in (NON_FAILURE_RESULTS - {"idle"})')
     assert mut["read_worker_outcomes"](log, now)["pr_none"] == 2, \
         "the idle-is-not-a-failure mutant survived"
+
+
+def test_an_unknown_result_fails_closed_and_its_mutant_is_killed(tmp_path):
+    sc = _load("stall_check_unknown_result", CHECK)
+    log = tmp_path / "worker.log"
+    log.write_text(
+        "2026-12-11T16:00:00Z run-result ASK-7000 session=none pr=some-future-result\n")
+    now = sc._ts("2026-12-11T16:30:00Z")
+    assert sc.read_worker_outcomes(log, now)["pr_none"] == 1
+    mut = _mutant("if not result.isdigit() and result not in NON_FAILURE_RESULTS:",
+                  "if False:")
+    assert mut["read_worker_outcomes"](log, now)["pr_none"] == 0, \
+        "the unknown-result fail-closed mutant survived"
 
 
 def test_consumer_ratio_boundaries_and_mutants():

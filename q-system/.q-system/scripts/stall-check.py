@@ -339,10 +339,10 @@ def read_worker_outcomes(path: pathlib.Path | None, now: datetime) -> dict:
             if cutoff <= at <= latest:
                 result = run.group("pr")
                 out["runs"] += 1
+                if not result.isdigit() and result not in NON_FAILURE_RESULTS:
+                    out["pr_none"] += 1
                 if result == "idle":
                     out["idle"] += 1
-                elif not result.isdigit() and result not in NON_FAILURE_RESULTS:
-                    out["pr_none"] += 1
             continue
         refusal = EDIT_LEFT_RE.match(line)
         if not refusal:
