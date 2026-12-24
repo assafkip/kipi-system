@@ -3,7 +3,7 @@
 
 Measured 2026-11-08: 50 parked across the dispatch targets, 50 unprobeable, 0
 clearable. Founder, 2026-11-08: "but what happens if nothing changed? the ticket
-just stays?" So at day 14 each unprobeable block takes a route by the capability
+just stays?" So each unprobeable block takes a route by the capability
 its park comment names, and this pins every route.
 
 Drives route_unprobeable() in-process with a fake Linear (comments only), a
@@ -156,14 +156,12 @@ def review_round1(td: Path) -> None:
     check("round 1 minor: the park comment on page 2 is read (the cursor is walked)",
           out.startswith("unprobeable credential"), out)
 
-    # Round 1 major 2: an undated park never skips the 14 days.
+    # An undated park routes on the first run that sees it: there is no clock to count.
     calls.clear()
     ls = FakeLinear({"ASK-63": [park_comment("nothing here can do it", "same")]})
     out = m.route_unprobeable(ls, "ASK-63", None, True, NOW)
-    first = not calls and not ledger(td).get("ASK-63") and "2026-11-22" in out
-    out2 = m.route_unprobeable(ls, "ASK-63", None, True, "2026-11-23T05:00:00+00:00")
-    check("round 1 major 2: an undated park starts its 14 days the first night it is seen, then routes",
-          first and ledger(td).get("ASK-63", {}).get("capout") is True, (out, out2))
+    check("an undated park routes on the first run that sees it",
+          ledger(td).get("ASK-63", {}).get("capout") is True, out)
 
     # PR #778 RCA: --founder-ask only records, so a sweep that filed an ask starts cap-ladder's ONE
     # sender once after the sweep; a sweep that filed none starts nothing.
@@ -193,7 +191,7 @@ def review_round1(td: Path) -> None:
     # The answered ask: a credential the founder granted is unblocked, never asked again.
     ask = m.credential_ask("ASK-65")
     # "answered before this park": an answer to an EARLIER park must not unblock
-    # this one, or a ticket whose grant never arrived re-enters every 14 days.
+    # this one, or a ticket whose grant never arrived re-enters on every run.
     for case, resolved, at in (("answered", True, "2026-11-01T00:00:00+00:00"), ("open", False, ""),
                                ("answered before this park", True, "2026-09-01T00:00:00+00:00")):
         calls.clear()
@@ -746,12 +744,13 @@ def main() -> int:
         ls = FakeLinear({"ASK-570": [PARK + "Sana: the Write tool refuses .claude/settings.json"],
                          "ASK-148": [PARK + "Sana: the vendor login is missing for this account"],
                          "ASK-7": [PARK + "Sana: nothing here can do it"]})
-        out = m.route_unprobeable(ls, "ASK-7", "2026-11-01T00:00:00Z", True, NOW)
-        check("under 14 days: no writes, and the line names the route date",
-              not calls and "2026-11-15" in out and not ledger(td).get("ASK-7"), out)
+        fresh = FakeLinear({"ASK-9": [PARK + "Sana: nothing here can do it"]})
+        out = m.route_unprobeable(fresh, "ASK-9", NOW, True, NOW)
+        check("no clock: a block parked this run with no probe takes its route now (2026-12-22)",
+              "handed to cap-ladder.py" in out and ledger(td).get("ASK-9", {}).get("capout") is True, out)
 
         out = m.route_unprobeable(ls, "ASK-570", OLD, True, NOW)
-        check("claude-write at day 14: unblocked, told the apply-claude-changes.sh path, requeued",
+        check("claude-write: unblocked, told the apply-claude-changes.sh path, requeued",
               ["unblock", "ASK-570", "blocked:capability"] in calls
               and any(c[0] == "progress" and "apply-claude-changes.sh" in c[2] for c in calls)
               and any(c[:2] == ["requeue", "ASK-570"] for c in calls), (out, calls))
@@ -763,7 +762,7 @@ def main() -> int:
 
         out = m.route_unprobeable(ls, "ASK-148", OLD, True, NOW)
         asks = lines(td, "ladder.log")
-        check("credential at day 14: one ask through cap-ladder.py --founder-ask, the label stays",
+        check("credential: one ask through cap-ladder.py --founder-ask, the label stays",
               any(a[:2] == ["--founder-ask", "ASK-148"] for a in asks)
               and not any(c[:2] == ["unblock", "ASK-148"] for c in calls), (out, asks))
         check("credential: the module never writes the status file itself (one writer)",
@@ -771,7 +770,7 @@ def main() -> int:
 
         calls.clear()
         out = m.route_unprobeable(ls, "ASK-7", OLD, True, NOW)
-        check("unknown at day 14: handed to cap-ladder.py as a capout, and unblocked",
+        check("unknown: handed to cap-ladder.py as a capout, and unblocked",
               ledger(td).get("ASK-7", {}).get("capout") is True
               and ["unblock", "ASK-7", "blocked:capability"] in calls, (out, calls))
 
@@ -787,10 +786,12 @@ def main() -> int:
               "REFUSED" in out, out)
         del os.environ["KIPI_LINEAR_API_URL"]
 
-        # MUTANT: a route that ignores the 14-day gate must turn the first case red.
+        # MUTANT: the 14-day clock put back must turn the no-clock case red.
         src = (td / "capability_block_expiry.py").read_text()
-        mut = src.replace("if now - start < timedelta(days=ROUTE_AFTER_DAYS):", "if False:", 1)
-        # A renamed gate line made this mutant a silent no-op once (PR #668 round 2).
+        at = "    text = park_text(ls, identifier, since if parked else None)\n"
+        mut = src.replace(at, "    from datetime import timedelta\n    if now - start < timedelta(days=14):\n"
+                              "        return 'waits 14 days'\n" + at, 1)
+        # A renamed anchor made this mutant a silent no-op once (PR #668 round 2).
         check("mutant: the gate copy really differs from the module", mut != src)
         (td / "mut.py").write_text(mut)
         spec = importlib.util.spec_from_file_location("cbe_mut", str(td / "mut.py"))
@@ -798,10 +799,9 @@ def main() -> int:
         spec.loader.exec_module(mm)
         mm._sync = lambda *a: (0, "ok")
         os.environ["CAP_LADDER_STATUS"] = str(td / "status.jsonl")
-        out = mm.route_unprobeable(FakeLinear({"ASK-8": [PARK + "nothing"]}), "ASK-8",
-                                   "2026-11-01T00:00:00Z", True, NOW)
-        check("mutant: a route with no 14-day gate acts on a 7-day park (so the gate case can fail)",
-              "2026-11-15" not in out, out)
+        out = mm.route_unprobeable(FakeLinear({"ASK-8": [PARK + "nothing"]}), "ASK-8", NOW, True, NOW)
+        check("mutant: a 14-day clock holds a park made today (so the no-clock case can fail)",
+              "handed to cap-ladder.py" not in out and not ledger(td).get("ASK-8"), out)
     with tempfile.TemporaryDirectory() as t:
         review_round1(Path(t))
     with tempfile.TemporaryDirectory() as t:

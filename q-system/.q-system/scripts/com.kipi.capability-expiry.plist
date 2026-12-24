@@ -10,7 +10,7 @@
 
      cap-ladder.py runs every 2h, so a block this job hands to the ladder as a
      capout is climbed within 2h. A probe that passes clears its label; a
-     block with no probe takes its route by capability kind at day 14. A nonzero
+     block with no probe takes its route by capability kind on the next run. A nonzero
      exit (2: Linear refused an unblock) is what launchd-health reads.
      No double hyphen in this comment: XML forbids one there. -->
 <plist version="1.0">

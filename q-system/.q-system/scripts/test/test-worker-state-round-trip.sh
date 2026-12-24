@@ -21,7 +21,7 @@
 #
 # NEGATIVE SELF-TESTS (case 9). The picker cases run again against two mutant
 # copies of the scripts dir: one with the started rule removed (case 1 must go
-# red) and one with the 24h window set to zero (case 2 must go red).
+# red) and one with the lane window set to zero (case 2 must go red).
 set -uo pipefail
 # This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
 # without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
@@ -301,8 +301,8 @@ if picked ASK-952; then
 else
   ok "case 2 (THE TRAP): a ticket moved to In Progress 1 hour ago with no claim is NOT picked"
 fi
-grep -q 'ASK-952 (started 1.0h ago, inside the 24h window' <<<"$held_line" \
-  && ok "case 2b: the held line names ASK-952 and the 24h window" \
+grep -q 'ASK-952 (started 1.0h ago, inside the 6h window' <<<"$held_line" \
+  && ok "case 2b: the held line names ASK-952 and the 6h window" \
   || bad "case 2b: the held line names the window" "held line: $held_line"
 
 if picked ASK-953; then
@@ -472,18 +472,27 @@ cp "$REPO_SCRIPTS/linear-worker.sh" "$MUT/linear-worker.sh"
 python3 - "$MUT/linear-sync.py" <<'PY'
 import sys
 p = sys.argv[1]; s = open(p).read()
-assert "STARTED_STALE_HOURS = 24" in s, "mutation anchor missing"
-open(p, "w").write(s.replace("STARTED_STALE_HOURS = 24", "STARTED_STALE_HOURS = 0"))
+assert "UNMARKED_START_HOURS = 6" in s, "mutation anchor missing"
+open(p, "w").write(s.replace("UNMARKED_START_HOURS = 6", "UNMARKED_START_HOURS = 0"))
 PY
 M="$(dry_with "$MUT")"
-grep -q '\[dry\] would work ASK-963 ' <<<"$M" \
-  && ok "mutant killed: with no window the hour-old fleet ticket ASK-963 is picked, so case 11 can go red" \
-  || bad "mutant 9b survived" "case 11 cannot tell a window from none"
 if grep -q '\[dry\] would work ASK-952 ' <<<"$M"; then
   bad "with no window, the hour-old lane ticket ASK-952 is still held" "the history rule did not hold it"
 else
   ok "with no window, the hour-old lane ticket ASK-952 is still held: no worker history"
 fi
+# 9b2. the quiet clock behind the window removed too: an unmarked start asks both now.
+python3 - "$MUT/linear-sync.py" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+old = "if never_ran or (fleet is None and not lane_ended(ident, started, now)):"
+assert old in s, "mutation anchor missing"
+open(p, "w").write(s.replace(old, "if never_ran:"))
+PY
+M="$(dry_with "$MUT")"
+grep -q '\[dry\] would work ASK-963 ' <<<"$M" \
+  && ok "mutant killed: with no window the hour-old fleet ticket ASK-963 is picked, so case 11 can go red" \
+  || bad "mutant 9b survived" "case 11 cannot tell a window from none"
 cp "$REPO_SCRIPTS/linear-sync.py" "$MUT/linear-sync.py"
 
 # 9c. the history rule removed: the reviewer's case must go red.

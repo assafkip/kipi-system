@@ -67,6 +67,18 @@ from datetime import datetime, timedelta, timezone
 
 HERE = pathlib.Path(__file__).resolve().parent
 
+
+def _load_probe_rules():
+    """The producer's own marker and allowlist, so this reader cannot drift from the park."""
+    spec = importlib.util.spec_from_file_location(
+        "capability_probe_rules", HERE / "capability_block_expiry.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+PROBE_RULES = _load_probe_rules()
+
 EXIT_OK, EXIT_RED, EXIT_USAGE, EXIT_INCOMPLETE = 0, 1, 2, 9
 DEFAULT_REPOS = ("assafkip/kipi-system", "assafkip/ASK_AI_consultant")
 TEAM_KEY = "ASK"
@@ -96,15 +108,12 @@ ICEBOX_DAYS = 30            # linear-sync.py ICEBOX_DAYS, the floor when no due 
 # read stalled 2.2h after filing on a healthy night (638 of 667 items, 2026-12-11).
 # Hours, from each job's plist. Keyed by job so a hold-label row's consumer gets
 # its own cadence from the same table.
-# capability-expiry is not its cadence: a block with no probe waits
-# capability_block_expiry.py ROUTE_AFTER_DAYS by design, so a 24h floor read every
-# healthy wait as stalled (PR #1330 r1 major). The wait plus one nightly run; the
-# test pins it to the consumer's own constant.
-CAPABILITY_ROUTE_DAYS = 14
+# capability-expiry runs every 6h, and a block with no probe takes its route on
+# the first run (ASK-7912): no 14-day wait is left for this floor to cover.
 # linear-owner-sweep: 1h since the founder ruling of 2026-12-21 (ASK-7444), StartInterval 3600.
 JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 24, "com.kipi.linear-owner-sweep": 1,
                  "com.kipi.linear-dor": 24, "com.kipi.cap-ladder": 2,
-                 "com.kipi.capability-expiry": 24 * (CAPABILITY_ROUTE_DAYS + 1),
+                 "com.kipi.capability-expiry": 12,
                  "com.kipi.dispatch": 0.25}
 # com.kipi.stall-check StartInterval in hours; the test pins it to the plist. A
 # recorded action must outlive the next run, or `record` (the remedy the filed line
@@ -166,9 +175,27 @@ query($t: String!, $a: String) {
              {state: {type: {in: ["backlog", "unstarted", "started", "triage"]}}}]}
     ]
   }) {
-    nodes { identifier createdAt startedAt dueDate description
-            state { name type } labels { nodes { name } } }
+     nodes { id identifier createdAt startedAt dueDate description
+              state { name type } labels { nodes { id name } }
+              history(first: 100) { nodes { createdAt addedLabelIds } }
+              comments(first: 100) {
+                nodes { body createdAt }
+                pageInfo { hasNextPage endCursor }
+              } }
     pageInfo { hasNextPage endCursor }
+  }
+}
+"""
+
+# The next page of one issue's comment connection. The first page rides on
+# ISSUES_QUERY; this query exists only for a thread longer than 100 comments.
+COMMENTS_QUERY = """
+query($id: String!, $a: String) {
+  issue(id: $id) {
+    comments(first: 100, after: $a) {
+      nodes { body createdAt }
+      pageInfo { hasNextPage endCursor }
+    }
   }
 }
 """
@@ -284,12 +311,40 @@ def _load_sync():
     return mod
 
 
+def _paged_comments(sync, issue: dict) -> list:
+    """Every comment on an issue: the page already read plus its later pages.
+
+    `comments(first: 100)` is only the first page. A park is the ticket's own
+    state, and 100 later comments can push it off that page; a healthy probe
+    then reads as no probe and stalls every run. The cursor is followed until
+    the connection ends, with the same missing/looping cursor guards as
+    capability_block_expiry._park_comments.
+    """
+    conn = issue.get("comments") or {}
+    nodes = list(conn.get("nodes") or [])
+    info = conn.get("pageInfo") or {}
+    ident = issue.get("id") or issue.get("identifier")
+    seen = set()
+    while ident and info.get("hasNextPage"):
+        cursor = info.get("endCursor")
+        if not cursor or cursor in seen:
+            break
+        seen.add(cursor)
+        page = ((sync.graphql(COMMENTS_QUERY, {"id": ident, "a": cursor})
+                 .get("issue") or {}).get("comments") or {})
+        nodes.extend(page.get("nodes") or [])
+        info = page.get("pageInfo") or {}
+    return nodes
+
+
 def read_issues(fixture: pathlib.Path | None) -> list:
     if fixture:
         return json.loads((fixture / "linear.issues.json").read_text())
     sync, nodes, after = _load_sync(), [], None
     while True:
         page = sync.graphql(ISSUES_QUERY, {"t": TEAM_KEY, "a": after})["issues"]
+        for issue in page["nodes"]:
+            issue["comments"] = {"nodes": _paged_comments(sync, issue)}
         nodes += page["nodes"]
         if not page["pageInfo"]["hasNextPage"]:
             return nodes
@@ -448,13 +503,39 @@ def slim_pr(p: dict) -> dict:
             "commits": [{"committedDate": max(dates)}] if dates else []}
 
 
+def _probe_kind(probe) -> str:
+    """The allowlisted kind of a probe spec, or "" when malformed.
+
+    A fixture may keep the kind and never the value: `path:` and `write:` values
+    are arbitrary absolute paths and can name clients. A bare kind is accepted
+    so an already-slim fixture can be slimmed again without losing the wait.
+    """
+    kind, sep, value = str(probe or "").strip().partition(":")
+    kind = kind.strip().lower()
+    if kind not in PROBE_RULES.PROBES:
+        return ""
+    if sep and not value.strip():
+        return ""
+    return kind
+
+
 def slim_issue(i: dict) -> dict:
-    """A fixture keeps the alert marker, never the description text (client names)."""
+    """A fixture keeps the alert marker and the current sanitized probe.
+
+    It never keeps the description, comment bodies, or a probe value (client
+    names): only the allowlisted probe kind survives a --dump-raw capture.
+    """
     alert = is_alert(i)
+    probe = current_park_probe(i) or str(i.get("capability_probe") or "")
     return {"identifier": i["identifier"], "createdAt": i["createdAt"],
             "startedAt": i.get("startedAt"), "dueDate": i.get("dueDate"),
             "description": f"<!-- {ALERT_MARKER}: x -->" if alert else "",
-            "state": i.get("state") or {}, "labels": i.get("labels") or {"nodes": []}}
+            "state": i.get("state") or {}, "labels": i.get("labels") or {"nodes": []},
+            # --dump-raw writes this, so a fixture read back through slim_issue
+            # must keep it: an already-slim issue has no comment to parse.
+            "capability_probe": _probe_kind(probe),
+            "capability_parked_at": current_park_started_at(i)
+                                     or str(i.get("capability_parked_at") or "")}
 
 
 # ---------------------------------------------------------------------------
@@ -567,8 +648,117 @@ def lane_holder():
     return live
 
 
+def current_park_started_at(issue: dict) -> str:
+    """When the current blocked:capability label was added, or "".
+
+    The producer scopes a probe to this same history edge before it trusts a
+    marker. Without the label id or a matching history row, a marker cannot be
+    attributed to the current park and stays untrusted.
+    """
+    labels = (issue.get("labels") or {}).get("nodes") or []
+    wanted = {n.get("id") for n in labels
+              if n.get("name") == PROBE_RULES.BLOCK_LABEL and n.get("id")}
+    if not wanted:
+        return ""
+    rows = (issue.get("history") or {}).get("nodes") or []
+    stamps = [str((n or {}).get("createdAt") or "") for n in rows
+              if wanted.intersection((n or {}).get("addedLabelIds") or [])]
+    return max(stamps, default="")
+
+
+def capability_park_started_at(issue: dict) -> str:
+    """When the CURRENT blocked:capability label was added, or "".
+
+    A slim issue keeps only `capability_parked_at`; a raw one resolves it from
+    Linear history. Unknown is not zero: decide() falls back to the ticket age.
+    """
+    if "capability_parked_at" in issue:
+        return str(issue.get("capability_parked_at") or "")
+    return current_park_started_at(issue)
+
+
+def current_park_probe(issue: dict) -> str:
+    """The newest capability park's runnable probe, sanitized, or "".
+
+    A slim issue keeps this field and never the comment bodies: a park comment
+    can name clients, while this check only needs the allowlisted marker. The
+    newest park is the current one; an older park's probe must not quiet a
+    re-park that recorded none.
+    """
+    since = current_park_started_at(issue)
+    if not since:
+        return ""
+    nodes = (issue.get("comments") or {}).get("nodes") or []
+    # The park comment is best-effort. A re-park whose comment was lost still
+    # has the previous park's marker in its thread, so only comments created
+    # at or after the current label addition are evidence for this park.
+    nodes = [n for n in nodes if str((n or {}).get("createdAt") or "") >= since]
+    # Linear may serve the connection newest-first; order by createdAt so the
+    # index breaks a same-timestamp tie toward the newer park either way.
+    nodes = sorted(nodes, key=lambda n: str((n or {}).get("createdAt") or ""))
+    parks = []
+    for index, node in enumerate(nodes):
+        body = (node or {}).get("body") or ""
+        matches = list(PROBE_RULES.PROBE_MARKER.finditer(body))
+        if "blocked on a missing capability" not in body.lower() and not matches:
+            continue
+        parks.append((str((node or {}).get("createdAt") or ""), index, matches))
+    if not parks:
+        return ""
+    matches = max(parks, key=lambda row: (row[0], row[1]))[2]
+    if not matches:
+        return ""
+    probe = matches[-1].group(1).strip()
+    kind, sep, value = probe.partition(":")
+    if not (sep and kind.strip().lower() in PROBE_RULES.PROBES and value.strip()):
+        return ""
+    return probe
+
+
+def probe_waiting(issue: dict) -> bool:
+    """True when the CURRENT capability park recorded a runnable probe.
+
+    A block whose probe still fails is waiting on the outside capability, exactly
+    like a credential block waits on its open founder ask. capability_block_expiry.py
+    is acting on it every 6h, so a stall line would name a healthy consumer.
+
+    The current park is the newest park comment, not the newest marker anywhere:
+    a re-park can have no probe, and an old marker must not quiet it. Comments are
+    sorted by createdAt because Linear may serve the connection newest-first.
+    Missing comments or a malformed marker is False: the 12h floor still speaks.
+    A slim issue carries only the sanitized `capability_probe` field; a raw one
+    is read through current_park_probe().
+    """
+    if "capability_probe" in issue:
+        return bool(_probe_kind(issue.get("capability_probe")))
+    return bool(_probe_kind(current_park_probe(issue)))
+
+
+def open_asks() -> set:
+    """Tickets with a founder ask still open, from cap-ladder.py's ask file.
+
+    A credential block keeps blocked:capability until its ask is answered, so the ask is
+    the consumer and the job that filed it is not stalled (PR #1489 round 3). Unreadable
+    or absent is no ask: this check then speaks, it never goes quiet on a bad read."""
+    path = pathlib.Path(os.environ.get("CAP_LADDER_STATUS")
+                        or pathlib.Path.home() / ".local/state/kipi/morning-status.jsonl")
+    out = set()
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("issue") and not row.get("resolved"):
+            out.add(row["issue"])
+    return out
+
+
 def decide(repos: dict, issues: list, actions: dict, now: datetime,
-           table: dict | None = None, lane=None) -> tuple:
+           table: dict | None = None, lane=None, asks: set | None = None) -> tuple:
     """(stalled rows, bars). repos: {repo: (merged, open)}. Pure apart from
     `lane`, an optional ident -> reason callable (lane_holder()); "" means no
     live lane."""
@@ -619,6 +809,17 @@ def decide(repos: dict, issues: list, actions: dict, now: datetime,
             started = (issue.get("state") or {}).get("type") == "started"
             since = issue.get("startedAt") if started and issue.get("startedAt") \
                 else issue["createdAt"]
+            # A CAPABILITY PARK HAS ITS OWN CLOCK (codex review, PR #1666).
+            # The 12h floor is how long the capability consumer may take from
+            # the park, not from a ticket that can be years old. A block parked
+            # minutes ago is not stalled because its ticket is.
+            if "blocked:capability" in labels_of(issue):
+                parked = capability_park_started_at(issue)
+                try:
+                    if parked and _ts(parked) > _ts(since):
+                        since = parked
+                except ValueError:
+                    pass
             age = (now - _ts(since)).total_seconds() / 3600
             consumer, floor = ticket_consumer(issue, table, _ts(since))
             bar = max(pooled_bar, floor)
@@ -634,6 +835,15 @@ def decide(repos: dict, issues: list, actions: dict, now: datetime,
             # the 1.6h p85: an interactive session makes no PR commit and records
             # no row until it pushes, and the marker is the only sign it is there.
             if lane and lane(ident, now):
+                continue
+            # A CAPABILITY BLOCK WAITS ON SOMETHING OUTSIDE (PR #1489 round 3). A
+            # credential waits on its open founder ask; a block with a recorded
+            # probe waits on the capability the 6h job re-tests. Neither is a
+            # stalled consumer. A block with no probe, or a malformed one, keeps
+            # the 12h floor so a route that never landed still speaks.
+            if ident in (asks or ()) and "blocked:capability" in labels_of(issue):
+                continue
+            if probe_waiting(issue) and "blocked:capability" in labels_of(issue):
                 continue
             kind = "in-progress" if started else TRIAGE_LABEL
             stalled.append({"item": ident, "kind": kind, "age_h": round(age, 1),
@@ -760,7 +970,7 @@ def cmd_run(args) -> int:
         incomplete.append(f"{HOLD_TABLE.name}: unreadable, ticket consumers not resolved")
     now = _now()
     stalled, bars = decide(repos, issues, read_actions(), now, table,
-                           lane=lane_holder())
+                           lane=lane_holder(), asks=open_asks() if not args.fixture else set())
     failure = consumer_failure(read_worker_outcomes(worker_log_for(fixture), now))
     for repo, bar in bars.items():
         if bar is None:

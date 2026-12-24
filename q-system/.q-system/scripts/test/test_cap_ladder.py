@@ -449,6 +449,7 @@ def case_decisions() -> None:
     td.cleanup()
 
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON ASK-50\n"])
+    sigs_before = dict(ledger_row(env, "ASK-1"))
     ladder(env, "--apply")
     bpath = Path(env["CAP_LADDER_BLOCKERS"])
     blockers = json.loads(bpath.read_text()) if bpath.exists() else {}
@@ -473,13 +474,33 @@ def case_decisions() -> None:
     # the consumer the docstring names for a red row, cannot fix a failed read.
     fx = Path(env["CAP_LADDER_LINEAR_FIXTURE"])
     tickets = json.loads(fx.read_text())
-    tickets.pop("ASK-50")
+    saved_50 = tickets.pop("ASK-50")
     fx.write_text(json.dumps(tickets))
     out = ladder(env, "--apply")
     rep = json.loads(Path(env["CAP_LADDER_REPORT"]).read_text())["rows"]
     check("an unreadable blocker is NOT red as ownerless; the hold stays and the next run reads it again",
           not any(r["issue"] == "ASK-1" and r.get("red") for r in rep) and "no owner" not in out
           and ledger_row(env, "ASK-1").get("ladder_hold") is True, (out, rep))
+    # ASK-7912: the clear did not land, so the cap is still on the record beside the hold.
+    # The release loop must read a held ticket whose cap is still on, or a closed blocker
+    # frees nobody. An open blocker keeps the hold; a closed one re-enters it.
+    p = Path(env["CAP_LADDER_ATTEMPTS"])
+    led_all = json.loads(p.read_text())
+    led_all["ASK-1"] = dict(sigs_before, ladder_hold=True)
+    p.write_text(json.dumps(led_all))
+    reset(env)
+    at(env, 32)
+    out = ladder(env, "--apply")
+    check("a held ticket still in caps stays held while its blocker is open",
+          "re-entered" not in out and ledger_row(env, "ASK-1").get("ladder_hold") is True, out)
+    tickets["ASK-50"] = saved_50
+    fx.write_text(json.dumps(tickets))
+    edit_ticket(env, "ASK-50", state_type="completed")
+    reset(env)
+    at(env, 33)
+    out = ladder(env, "--apply")
+    check("a held ticket still in caps is released when its blocker closes",
+          "re-entered" in out and ledger_row(env, "ASK-1").get("ladder_hold") is not True, out)
     td.cleanup()
 
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON waiting for the vendor to answer\n",
@@ -610,6 +631,51 @@ def case_events() -> None:
     ladder(env, "--apply")
     check("a change on main to an unrelated file is not an event", not log(env, "sync"))
     td.cleanup()
+
+
+def cap_still_on_result(script: Path, closed: bool) -> tuple:
+    td, env = decision_world([RCA + "DECISION: BLOCKED-ON ASK-50\n"])
+    sigs_before = dict(ledger_row(env, "ASK-1"))
+    ladder(env, "--apply", script=script)
+    p = Path(env["CAP_LADDER_ATTEMPTS"])
+    led_all = json.loads(p.read_text())
+    led_all["ASK-1"] = dict(sigs_before, ladder_hold=True)           # the clear did not land
+    p.write_text(json.dumps(led_all))
+    reset(env)
+    at(env, 4)
+    if closed:
+        edit_ticket(env, "ASK-50", state_type="completed")
+    out = ladder(env, "--apply", script=script)
+    if closed:
+        ok = "re-entered" in out and ledger_row(env, "ASK-1").get("ladder_hold") is not True
+    else:
+        ok = ("held on ASK-50" in out and "re-entered" not in out
+              and ledger_row(env, "ASK-1").get("ladder_hold") is True and not log(env, "fable"))
+    td.cleanup()
+    return ok, out
+
+
+def case_event_with_the_cap_still_on() -> None:
+    """The hold's own exit (PR #1489 round 3): a held ticket whose cap is still on record is
+    held by handled_next(), so the release loop must read it too, or a closed blocker frees
+    nobody. The 20h memory hid this by climbing again the next day."""
+    ok, out = cap_still_on_result(LADDER, True)
+    check("a held ticket still in caps is released when its blocker closes", ok, out)
+    ok, out = cap_still_on_result(LADDER, False)
+    check("... and stays held, with no rung spent, while the blocker is open", ok, out)
+
+
+def case_cap_still_on_release_mutant() -> None:
+    src = LADDER.read_text()
+    a = ('            if (issue in caps and issue not in still_held) '
+         'or not (row.get("held") or row.get("reentered_on")):')
+    b = '            if issue in caps or not (row.get("held") or row.get("reentered_on")): '
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td) / "q-system/.q-system/scripts"
+        shutil.copytree(SCRIPTS, d, ignore=shutil.ignore_patterns("test", "__pycache__"))
+        (d / "cap-ladder.py").write_text(src.replace(a, b, 1))
+        red = src.count(a) == 1 and not cap_still_on_result(d / "cap-ladder.py", True)[0]
+    check("mutant: skipping a held ticket that is still capped keeps its blocker from freeing it", red)
 
 
 def case_edges() -> None:
@@ -1299,7 +1365,10 @@ RETRY_PATHS = {
 
 
 def retry_stamps(script: Path = LADDER, only: str = "") -> dict:
-    """{path: (stamped, quiet_within_20h, retried_after_20h)} for each retry return."""
+    """{path: (unspent, no_second_rca, opened_with_it)} for each retry return.
+
+    No clock (2026-12-22): the next 2 h run retries the open at once and reuses the RCA the
+    first try paid for, so ASK-5849's twelve RCAs a day cannot come back."""
     out = {}
     for name, faults in RETRY_PATHS.items():
         if only and name != only:
@@ -1311,7 +1380,7 @@ def retry_stamps(script: Path = LADDER, only: str = "") -> dict:
             first = ladder(env, "--apply", script=script)
             state = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()) if Path(env["CAP_LADDER_STATE"]).exists() else {}
             row = state.get("ASK-1") or {}
-            stamped = (row.get("last_at") == env["CAP_LADDER_NOW"] and bool(row.get("handled"))
+            stamped = (bool((row.get("retry") or {}).get("sigs")) and not row.get("handled")
                        and int(row.get("rung", 0)) == 0 and "retries" in first)
             rep = Path(env["CAP_LADDER_REPORT"])
             rows = json.loads(rep.read_text()) if rep.exists() else {}
@@ -1321,11 +1390,13 @@ def retry_stamps(script: Path = LADDER, only: str = "") -> dict:
             reset(env)
             env["CAP_LADDER_NOW"] = "2026-11-09T06:40:00+00:00"     # the next 2 h run
             ladder(env, "--apply", script=script)
-            quiet = not log(env, "fable") and not log(env, "sync") and not writes(env)
+            quiet = not log(env, "fable") and not log(env, "sync")
             reset(env)
-            env["CAP_LADDER_NOW"] = "2026-11-10T01:00:00+00:00"     # 20 h 20 m later
+            world(env, **{k: False for k in faults if k.endswith("_fails")})
+            env["CAP_LADDER_NOW"] = "2026-11-09T08:40:00+00:00"     # the fault is gone, 2 h on
             ladder(env, "--apply", script=script)
-            retried = any(c[:2] == ["--kind", "rca"] for c in log(env, "fable"))
+            row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get("ASK-1") or {}
+            retried = row.get("rung") == 1 and not row.get("retry") and not log(env, "fable")
             out[name] = (stamped, quiet, retried)
     return out
 
@@ -1335,13 +1406,12 @@ def case_retry_stamp() -> None:
     for name in RETRY_PATHS:
         check(f"retry ({name}): the run's report carries a red RETRY row", res.pop(name + " report", False))
     for name, (stamped, quiet, retried) in res.items():
-        check(f"retry ({name}): the run stamps last_at and handled, rung unspent", stamped)
-        check(f"retry ({name}): a run 2 h later spends no RCA and writes nothing", quiet)
-        check(f"retry ({name}): past 20 h the cap is retried, not skipped forever", retried)
-    # One mutant per retry return: drop that path's stamp and its case must go red.
-    anchors = {"no PR, open fails": "rung {r} could not open a PR from"}
+        check(f"retry ({name}): the run keeps its RCA for the retry, rung unspent", stamped)
+        check(f"retry ({name}): a run 2 h later retries the open and spends no RCA", quiet)
+        check(f"retry ({name}): once the PR opens the rung is taken with the kept RCA", retried)
+    # The mutant: forget the kept RCA, and the next run pays for a second one.
     src = LADDER.read_text()
-    stamp = "mark_handled(state, issue, row, sigs)\n"
+    reuse = 'if kept.get("rung") == r and kept.get("sigs") == sigs:'
 
     def copy_run(text: str, name: str) -> tuple:
         # The copy keeps the repo layout: rung 0 loads ticket_step0.py from beside
@@ -1357,13 +1427,8 @@ def case_retry_stamp() -> None:
 
     control = copy_run(src, "no PR, open fails")
     check("mutant control: an unmutated copy is green on the same setup", control[:2] == (True, True), control)
-    for name, anchor in anchors.items():
-        i = src.index(anchor)
-        j = src.rindex(stamp, 0, i)
-        mut = src[:j] + "pass\n" + src[j + len(stamp):]
-        stamped, quiet, _ = copy_run(mut, name)
-        check(f"mutant ({name}): dropping that one stamp turns its case red",
-              i - j < 200 and not stamped and not quiet, (i - j, stamped, quiet))
+    _, quiet, _ = copy_run(src.replace(reuse, "if False:", 1), "no PR, open fails")
+    check("mutant: dropping the kept RCA makes the retry pay for a second one", src.count(reuse) == 1 and not quiet, quiet)
 
 
 def fleet_refusal_world(tmp: Path, pairs: list) -> dict:
@@ -1881,7 +1946,8 @@ def main() -> int:
     if not LADDER.exists():
         check("cap-ladder.py exists", False, f"no {LADDER}: every cap still ends in a page and a park")
     else:
-        cases = [case_rungs, case_decisions, case_events, case_edges, case_owns, case_review_fixes,
+        cases = [case_rungs, case_decisions, case_events, case_event_with_the_cap_still_on,
+                 case_cap_still_on_release_mutant, case_edges, case_owns, case_review_fixes,
                  case_review_round2, case_ask_lifecycle, case_pytest_refusal, case_review_687,
                  case_mutant, case_lane_marker, case_founder_asks_reach_chief] + cases
     # case_step0 runs from test_cap_ladder_step0.py, its own manifest entry: here it

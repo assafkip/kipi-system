@@ -540,20 +540,47 @@ def test_blocked_capability_resolves_to_the_installed_nightly_consumer():
     name, floor = sc.ticket_consumer(
         _issue("G", ["owner:sana", "blocked:capability"]), table, since)
     assert name == "capability_block_expiry.py (com.kipi.capability-expiry)"
-    # PR #1330 r1 major: a block with no probe waits ROUTE_AFTER_DAYS by design, so
-    # the floor is that wait plus one nightly run, read from the consumer itself.
-    expiry = _load("capability_expiry_route_days", CHECK.parent / "capability_block_expiry.py")
-    assert floor == 24 * (expiry.ROUTE_AFTER_DAYS + 1)
+    # No 14-day wait since ASK-7912: the floor is two runs of the 6h job.
+    assert floor == sc.JOB_CADENCE_H["com.kipi.capability-expiry"] == 12
 
     repos = {"o/r": (_merged([1, 1, 2]), [])}
     blocked = [_issue("ASK-1", ["owner:sana", "blocked:capability"])]
-    # Day 10.5: inside the designed wait, the healthy consumer is not a stall.
+    # Nothing moved it past two runs, so the consumer is stalled.
     stalled, _ = sc.decide(repos, blocked, {}, sc._ts("2026-12-11T12:00:00Z"), table)
-    assert stalled == []
-    # Day 16.5: past the route and its nightly run, nothing moved it.
-    stalled, _ = sc.decide(repos, blocked, {}, sc._ts("2026-12-17T12:00:00Z"), table)
     assert len(stalled) == 1
     assert stalled[0]["consumer"] == name
+
+
+def test_an_open_founder_ask_is_the_consumer_not_a_stalled_job(tmp_path, monkeypatch):
+    """A credential block keeps its label until its ask is answered (PR #1489 round 3)."""
+    sc = _load("stall_check_open_ask", CHECK)
+    status = tmp_path / "status.jsonl"
+    monkeypatch.setenv("CAP_LADDER_STATUS", str(status))
+    table = sc.load_hold_table()
+    repos = {"o/r": (_merged([1, 1, 2]), [])}
+    blocked = [_issue("ASK-1", ["owner:sana", "blocked:capability"])]
+    # Past the 12h capability floor, so the open ask is the only thing that
+    # can make the row quiet.
+    now = sc._ts("2026-12-11T12:00:00Z")
+
+    def stalled(resolved, issue="ASK-1"):
+        status.write_text(json.dumps({"id": "a", "issue": issue, "resolved": resolved}) + "\n")
+        return len(sc.decide(repos, blocked, {}, now, table, asks=sc.open_asks())[0])
+
+    assert stalled(False) == 0
+    assert stalled(True) == 1, "an answered ask is no reason to stay quiet"
+    assert stalled(False, "ASK-2") == 1, "another ticket's ask covers nothing here"
+    other = [_issue("ASK-1", ["owner:sana"])]
+    assert len(sc.decide(repos, other, {}, now, table, asks={"ASK-1"})[0]) == 1, "an ask quiets a block, not any ticket"
+    mut = _mutant('            if ident in (asks or ()) and', '            if False and')
+    assert len(mut["decide"](repos, blocked, {}, now, table, asks={"ASK-1"})[0]) == 1, "the ask mutant survived"
+    mut_label = _mutant(' and "blocked:capability" in labels_of(issue)', '')
+    assert len(mut_label["decide"](repos, other, {}, now, table, asks={"ASK-1"})[0]) == 0, "the label mutant survived"
+    mut_resolved = _mutant(' and not row.get("resolved")', '')
+    status.write_text(json.dumps({"id": "a", "issue": "ASK-1", "resolved": True}) + "\n")
+    assert mut_resolved["open_asks"]() == {"ASK-1"}, "the resolved-ask mutant survived"
+    status.unlink()
+    assert sc.open_asks() == set()
 
 
 def test_an_outside_consumer_is_named_not_a_missing_ticket():

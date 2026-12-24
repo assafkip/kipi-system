@@ -64,7 +64,7 @@
       "consumer": {
         "path": "q-system/.q-system/scripts/capability_block_expiry.py",
         "job": "com.kipi.capability-expiry",
-        "what": "Every 6h (StartInterval 21600 since 2026-12-21): re-runs the probe recorded in each park comment and removes the label on a pass; a block with no probe takes its route at day 14 (ASK-3960)."
+        "what": "Every 6h (StartInterval 21600 since 2026-12-21): re-runs the probe recorded in each park comment and removes the label on a pass; a block with no probe takes its route on that same run (ASK-3960)."
       }
     },
     "step0:already-built": {
