@@ -83,9 +83,12 @@ notify() { if [ -n "${KIPI_NOTIFY_CMD:-}" ]; then bash -c "$KIPI_NOTIFY_CMD" "_"
 # THE FLEET LIST, AND THE ONE WAY THE PRIMARY COULD STILL STOP A SYNC (ASK-7953). The
 # primary's instance-registry.json is an edited file like any other. Unreadable, it falls back
 # to main's copy, which reaches every instance but the machine-local ones. Most of the fleet
-# synced beats an abort, but it is not a synced fleet: the run ends PARTIAL, names what it
-# skipped and exits 1. It first exited 0 with "propagated to fleet" (PR #1554 review, round 1).
-# A job tree whose primary cannot be found is the same case: main's copy is all it has.
+# synced beats an abort, but it is not a synced fleet: the run ends PARTIAL and exits 1. It
+# first exited 0 with "propagated to fleet" (PR #1554 review, round 1). A job tree whose
+# primary cannot be found is the same case: main's copy is all it has.
+#
+# WHO WAS SKIPPED IS SAID IN THE LOG ONLY. The rows main lacks are private, and an alert becomes
+# a ticket nobody can take back, so MSG gets a count and the log's path (round 3).
 REG_ARGS=()
 DISTILL_ARGS=()
 REGISTRY_BAD=""
@@ -98,8 +101,9 @@ elif [ -n "$PINNED" ]; then
     # The file does not parse, so its names are read as text: those main's copy lacks were skipped.
     _names() { grep -oE '"name"[[:space:]]*:[[:space:]]*"[^"]+"' "$1" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/' | sort -u; }
     _skipped="$(comm -23 <(_names "$_reg") <(_names "$SKEL/instance-registry.json") | paste -sd, - | sed 's/,/, /g')"
-    REGISTRY_BAD="the primary checkout's instance-registry.json is unreadable, so this run used main's copy; skipped: ${_skipped:-the machine-local instances (names unreadable)}"
-    echo "$(TS) $REGISTRY_BAD" >> "$LOG"
+    _n="$(printf '%s' "$_skipped" | awk -F', ' '{print NF}')"
+    REGISTRY_BAD="the primary checkout's instance-registry.json is unreadable, so this run used main's copy; ${_n:-an unknown number of} machine-local instance(s) skipped, named in $LOG"
+    echo "$(TS) $REGISTRY_BAD; skipped: ${_skipped:-names unreadable}" >> "$LOG"
     _reg="$SKEL/instance-registry.json"
   fi
   REG_ARGS=(--registry "$_reg")
@@ -135,7 +139,7 @@ if ARM_OUT="$(bash "$STATE/q-system/.q-system/scripts/install-plist.sh" --missin
   echo "$(TS) jobs: $(printf '%s' "$ARM_OUT" | sed -n 's/^install-jobs: //p' | tail -1)" >> "$LOG"
 else
   echo "$(TS) jobs: arming FAILED (non-fatal)" >> "$LOG"
-  [ -n "$PINNED" ] && ARM_FAIL="arming newly committed jobs FAILED: $(printf '%s' "$ARM_OUT" | tail -1 | cut -c1-200)"
+  [ -n "$PINNED" ] && ARM_FAIL="arming newly committed jobs FAILED, see log $LOG"
   printf '%s\n' "$ARM_OUT" >> "$LOG"
 fi
 
@@ -208,6 +212,10 @@ lessons_half() {
   # with a clean exit status -- the one state the four bars forbid.
   command -v "${KIPI_CLAUDE_BIN:-claude}" >/dev/null 2>&1 \
     || { lessons_fail "no claude CLI on PATH -> nothing distilled"; return 1; }
+  # The distiller holds a lesson that carries an instance's name, and it knows the names from
+  # the registry. Main's copy lacks the private ones, so they would pass into a public repo.
+  [ -z "$REGISTRY_BAD" ] \
+    || { lessons_fail "the fleet list is incomplete, so a lesson cannot be checked for private names; nothing distilled"; return 1; }
 
   if [ "$PUBLISH_MODE" = pr ]; then
     mkdir -p "$WT_ROOT"
@@ -574,15 +582,27 @@ PROP_LOG_OFFSET="$(wc -c < "$LOG" 2>/dev/null | tr -d ' ')"
 # mode a run that publishes nothing neither resets nor increments it; that is the
 # branch below ("no propagation (nothing published)") and the "nothing new" exit
 # above. In PR mode every run attempts the fan-out, so every run moves it.
+fan_out() {
+  if [ -n "${KIPI_PROPAGATE_CMD:-}" ]; then bash -c "$KIPI_PROPAGATE_CMD"
+  else ( cd "$SKEL" && bash kipi-update.sh ${REG_ARGS[@]+"${REG_ARGS[@]}"} ); fi
+}
+PARTIAL_WHY="$REGISTRY_BAD"
 if [ "${PERSIST:-}" = "FAILED" ] && [ "$PUBLISH_MODE" != pr ]; then
   PROP="no propagation (lessons commit did not land)"
 elif [ "$PUB" -gt 0 ] || [ "$PUBLISH_MODE" = pr ]; then  # PR mode fans out main every run (ASK-2736)
   [ "$PUBLISH_MODE" = pr ] && sync_skel_to_main
   if fleet_already_current; then PROP="fleet already current"
-  elif unblock_exhaust && [ -n "${KIPI_PROPAGATE_CMD:-}" ]; then
-    if bash -c "$KIPI_PROPAGATE_CMD" >> "$LOG" 2>&1; then PROP="propagated to fleet"; else PROP="propagate FAILED"; fi
   else
-    if ( cd "$SKEL" && bash kipi-update.sh ${REG_ARGS[@]+"${REG_ARGS[@]}"} >> "$LOG" 2>&1 ); then PROP="propagated to fleet"; else PROP="propagate FAILED"; fi
+    unblock_exhaust
+    fan_out >> "$LOG" 2>&1
+    # The updater decides who was reached; this only reads it (its exit codes: end of kipi-update.sh).
+    case $? in
+      0) PROP="propagated to fleet" ;;
+      3) PROP="propagated PARTIALLY"
+         _n="$(tail -c +"$(( ${PROP_LOG_OFFSET:-0} + 1 ))" "$LOG" | sed -n 's/^  PARTIAL: \([0-9]* of [0-9]*\) .*/\1/p' | tail -1)"
+         PARTIAL_WHY="${PARTIAL_WHY:+$PARTIAL_WHY; }${_n:-not all} instance(s) on the fleet list were reached, the rest are named in $LOG" ;;
+      *) PROP="propagate FAILED" ;;
+    esac
   fi
 else
   PROP="no propagation (nothing published)"
@@ -643,11 +663,14 @@ MSG="Fleet learning ($(date +%Y-%m-%d)): ${PUB} new lesson(s), ${PROP_TXT}"
 # THE ALERT NAMES WHAT FAILED (ASK-7491). "propagation FAILED, see log" went out
 # 12-18 to 12-21 while one instance failed its own pre-commit each day; the triage
 # lane held it three times as "names no code path" and closed one copy. The
-# reason was in this run's log the whole time, so it goes into the alert text.
+# reason was in this run's log the whole time, so it goes into the alert text. An instance the
+# committed registry does not list is only counted (ASK-7953): HEAD is main here, because the
+# updater refuses any other source.
 case "$PROP" in "propagate FAILED"*)
-  PROP_WHY="$(tail -c +"$(( ${PROP_LOG_OFFSET:-0} + 1 ))" "$LOG" 2>/dev/null | python3 "$SKEL/q-system/.q-system/scripts/fanout_failure_reason.py" 2>/dev/null || true)"
-  if [ -n "$PROP_WHY" ]; then MSG="$MSG · propagation FAILED: $PROP_WHY"
-  else MSG="$MSG · propagation FAILED, see log"; fi ;;
+  PROP_WHY="$(tail -c +"$(( ${PROP_LOG_OFFSET:-0} + 1 ))" "$LOG" 2>/dev/null | python3 "$SKEL/q-system/.q-system/scripts/fanout_failure_reason.py" \
+    --public <(git -C "$SKEL" show HEAD:instance-registry.json 2>/dev/null) --fleet "${_reg:-$SKEL/instance-registry.json}" 2>/dev/null || true)"
+  if [ -n "$PROP_WHY" ]; then MSG="$MSG · propagation FAILED: $PROP_WHY · log $LOG"
+  else MSG="$MSG · propagation FAILED, see log $LOG"; fi ;;
 esac
 [ "${PERSIST:-}" = "FAILED" ] && MSG="$MSG · lessons commit FAILED (hook refusal or git error), not persisted, see log"
 [ "$PUBLISH_MODE" = pr ] && [ "${PERSIST:-}" = "FAILED" ] && MSG="$MSG · lessons left in $LREPO"
@@ -660,7 +683,7 @@ case "$PROP" in "propagate FAILED"*)
 esac
 [ -n "${HOLD:-}" ] && MSG="$MSG · $HOLD"
 [ -n "$LESSONS_FAIL" ] && MSG="$MSG · lessons FAILED: $LESSONS_FAIL"
-[ -n "$REGISTRY_BAD" ] && MSG="$MSG · PARTIAL: $REGISTRY_BAD"
+[ -n "$PARTIAL_WHY" ] && MSG="$MSG · PARTIAL: $PARTIAL_WHY"
 [ -n "$ARM_FAIL" ] && MSG="$MSG · $ARM_FAIL"
 # Silent when nothing new and the weekly update went out: the header contract.
 # A held run is never silent: nothing was distilled and someone has to act.
@@ -679,7 +702,7 @@ case "$PROP" in
   "propagate FAILED"*) echo "$(TS) propagation failed -> exit 1" >> "$LOG"; exit 1 ;;
 esac
 # Not only when PROP is PARTIAL: a run that never reached the fan-out read the wrong list too.
-if [ -n "$REGISTRY_BAD" ]; then echo "$(TS) propagation partial -> exit 1" >> "$LOG"; exit 1; fi
+if [ -n "$PARTIAL_WHY" ]; then echo "$(TS) propagation partial -> exit 1" >> "$LOG"; exit 1; fi
 if [ -n "$ARM_FAIL" ]; then echo "$(TS) arming jobs failed -> exit 1" >> "$LOG"; exit 1; fi
 if [ "${PERSIST:-}" = "FAILED" ]; then echo "$(TS) lessons commit failed -> exit 1" >> "$LOG"; exit 1; fi
 if [ -n "${PUBLISH:-}" ]; then echo "$(TS) lessons publish failed -> exit 1" >> "$LOG"; exit 1; fi

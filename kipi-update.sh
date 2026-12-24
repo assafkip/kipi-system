@@ -1619,6 +1619,7 @@ fi
 PASS=0
 FAIL=0
 SKIP=0
+PLANNED_SKIP=0   # the skips the registry declares; any other skip makes the run PARTIAL
 GATE_FAIL=""
 UNDECLARED=""
 MODEL_RUN=0
@@ -3205,6 +3206,8 @@ while IFS='|' read -r name path prefix itype declared; do
   if [ ! -d "$path" ]; then
     echo "  SKIP: path $path does not exist"
     SKIP=$((SKIP + 1))
+    # A row declared not managed gets nothing either way, so its missing folder is no news.
+    [ "$declared" != "declared" ] || PLANNED_SKIP=$((PLANNED_SKIP + 1))
     echo ""
     continue
   fi
@@ -3224,6 +3227,7 @@ while IFS='|' read -r name path prefix itype declared; do
     if [ "$declared" = "declared" ]; then
       echo "  SKIP: declared not skeleton-managed (skeleton_managed=false)"
       SKIP=$((SKIP + 1))
+      PLANNED_SKIP=$((PLANNED_SKIP + 1))
     else
       echo "  UNDECLARED NON-PROPAGATING: registered as an instance but receives"
       echo "    no skeleton propagation, and nothing on record says that is intended."
@@ -4863,4 +4867,23 @@ if [ -n "$JOBS_NOT_ARMED" ]; then
   echo "  LAUNCHD JOBS NOT ARMED:$JOBS_NOT_ARMED"
 fi
 
-[ "$FAIL" -eq 0 ] && [ -z "${GATE_FAIL:-}" ] && exit 0 || exit 1
+# WHO SHOULD HAVE GOT IT, AGAINST WHO DID (ASK-7953, rca-ask7953-pr1554-review-rounds). The
+# one place a run's outcome is decided. Exit 0 used to mean "no failure was counted", so each
+# way of missing an instance needed its own flag, and one without a flag was a success: a
+# registered path that was gone, a list that broke half-way. EXPECTED is read from the registry
+# and not counted in the loop, which cannot count a row it never reached. An unreadable list is
+# "unknown", which equals no number.
+#   0 everyone   1 something failed   3 nothing failed, and still not everyone
+# 3 is its own code because lessons-daily.sh counts a 1 as a failed propagation.
+if [ "$FAIL" -ne 0 ] || [ -n "${GATE_FAIL:-}" ]; then exit 1; fi
+EXPECTED="$(python3 -c '
+import json, sys
+print(sum(1 for i in json.load(open(sys.argv[1], encoding="utf-8"))["instances"]
+          if not str(i.get("status", "")).startswith("merged") and sys.argv[2] in ("", i.get("name"))))
+' "$REGISTRY" "${ONLY:-}" 2>/dev/null || echo unknown)"
+REACHED=$((PASS + PLANNED_SKIP))
+if [ "$REACHED" != "$EXPECTED" ]; then
+  echo "  PARTIAL: $REACHED of $EXPECTED instance(s) on the fleet list are accounted for; see the SKIP lines above"
+  exit 3
+fi
+exit 0

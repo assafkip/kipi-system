@@ -123,17 +123,27 @@ arm_case "publish run arms new jobs"           "$PUBLISHED"
 # THE FAILURE ALERT NAMES THE INSTANCE AND ITS ERROR (ASK-7491). The stub prints
 # the real 2026-12-21 updater lines for the instance that failed, copied from
 # lessons-daily.log (fixtures/fanout-failure-2026-12-21.log), then exits 1.
+# Named only because main's committed registry lists it (ASK-7953): $4 replaces that name, $5 is
+# text the alert must not hold.
 msg_case() {
-  local name="$1" stub_out="$2" want="$3" tmp line
+  local name="$1" stub_out="$2" want="$3" listed="${4:-ASK_AI_consultant}" never="${5:-}" tmp line
   tmp="$(build_fixture 0 "$PUBLISHED" 1)"
   cp "$SCRIPTS/fanout_failure_reason.py" "$tmp/skel/q-system/.q-system/scripts/"
+  printf '{"instances": [{"name": "%s", "path": "/nowhere/%s"}]}\n' "$listed" "$listed" > "$tmp/skel/instance-registry.json"
+  git -C "$tmp/skel" add instance-registry.json
+  git -C "$tmp/skel" -c commit.gpgsign=false commit -qm registry
+  # The working copy also lists a private row, as the machine's own registry does.
+  printf '{"instances": [{"name": "%s", "path": "/nowhere/%s"}, {"name": "Quartz_Heron", "path": "/nowhere/slate-kite"}]}\n' "$listed" "$listed" > "$tmp/skel/instance-registry.json"
   if [ -n "$stub_out" ]; then
     printf '#!/bin/bash\ncat "%s"\nexit 1\n' "$stub_out" > "$tmp/skel/kipi-update.sh"
   fi
   PATH="$tmp/bin:$PATH" \
     bash "$tmp/skel/q-system/.q-system/scripts/lessons-daily.sh" >/dev/null 2>&1
   line="$(grep ' slacked: ' "$tmp/skel/q-system/output/lessons-daily.log" | tail -1)"
-  if grep -qF -- "$want" <<<"$line"; then
+  if [ -n "$never" ] && { grep -qiF -- "$never" <<<"$line" || ! grep -qF -- "$never" "$tmp/skel/q-system/output/lessons-daily.log"; }; then
+    echo "FAIL  $name ('$never' is in the alert, or not in the log: $line)"
+    FAIL=$((FAIL + 1))
+  elif grep -qF -- "$want" <<<"$line"; then
     echo "PASS  $name"
     PASS=$((PASS + 1))
   else
@@ -148,6 +158,18 @@ msg_case "failure alert carries the commit error" "$REAL_FAIL" "ERROR: could not
 msg_case "failure alert carries a failing test id" "$REAL_FAIL" "FAILED pipeline/tests/test_whatsapp_alert.py::test_delivered_is_ok_and_the_argv_is_chiefs_enqueue"
 msg_case "failure alert carries the verify line" "$REAL_FAIL" "verify.sh FAILED (1/5): pytest:q-consult (3 selected)"
 msg_case "a failure with no reason in the log keeps see log" "" "propagation FAILED, see log"
+# Same real output, and now main does not list the instance that failed: neither its name nor
+# its error lines may leave the machine.
+msg_case "a failing private instance is counted" "$REAL_FAIL" "1 instance(s) not updated that main's list does not name" someone_else "ASK_AI_consultant"
+msg_case "a failing private instance keeps its error lines" "$REAL_FAIL" "lessons-daily.log" someone_else "test_whatsapp_alert"
+# A listed instance whose error lines hold a private row's folder: that line stays in the log.
+NESTED="$(mktemp)"
+sed 's|^  ERROR: could not commit q-system sync|  ERROR: could not commit projects/slate-kite|' "$REAL_FAIL" > "$NESTED"
+msg_case "a line holding a private folder stays in the log" "$NESTED" "ASK_AI_consultant not updated" ASK_AI_consultant "slate-kite"
+# A run that died before its summary names nobody, so its instance lines cannot be judged.
+sed '/=== Summary ===/,$d' "$REAL_FAIL" > "$NESTED"
+msg_case "a run with no summary gives no instance's error line" "$NESTED" "propagation FAILED, see log" someone_else "could not commit"
+rm -f "$NESTED"
 
 echo "---"
 echo "passed=$PASS failed=$FAIL"
