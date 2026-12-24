@@ -43,8 +43,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WORKTREE_ADD = re.compile(r"\bworktree\s+add\b")
 # The body of a heredoc is text, not commands: a commit message may name pytest.
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n.*?^[ \t]*\2[ \t]*$", re.S | re.M)
+# The same, only where the heredoc is a commit's own message.
+COMMIT_HEREDOC = re.compile(r"(\bgit\b[^\n;&|]*\bcommit\b[^\n;&|]*)<<-?[ \t]*(['\"]?)(\w+)\2([^\n]*)\n"
+                            r".*?^[ \t]*\3[ \t]*$", re.S | re.M)
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
-TEST_SCRIPT = re.compile(r"test[-_].*\.(sh|py)$")
+# verify.sh and pr_verify.py are this repo's own test runners.
+TEST_SCRIPT = re.compile(r"(test[-_].*|verify|pr_verify)\.(sh|py)$")
 SEPARATORS = ";&|()\n"
 PREFIXES = {"sudo", "command", "builtin", "time", "nohup", "exec", "env", "do", "then", "else", "!"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
@@ -65,7 +69,6 @@ def _reaper():
 def _segments(command: str) -> list:
     """The simple commands in a command line, as word lists. A quoted text stays one
     word, so `echo "run pytest"` is an echo and not a test run."""
-    command = HEREDOC.sub(r"\3", command)
     lex = shlex.shlex(command, posix=True, punctuation_chars=SEPARATORS)
     lex.whitespace_split = True
     lex.whitespace = " \t\r"
@@ -124,11 +127,20 @@ def _segment_action(words: list):
     return None
 
 
+def _names_worktree_add(command: str) -> bool:
+    """Any mention counts, except in a commit's message: refusing that commit would
+    keep its tree from being freed."""
+    if not WORKTREE_ADD.search(command):
+        return False
+    return any(WORKTREE_ADD.search(" ".join(words)) and _segment_action(words) != "commit"
+               for words in _segments(COMMIT_HEREDOC.sub(r"\1\4", command)))
+
+
 def _command_action(command: str):
     """"worktree", "test", "commit" or None: the strictest thing the command does."""
-    if WORKTREE_ADD.search(command):
+    if _names_worktree_add(command):
         return "worktree"
-    found = {_segment_action(words) for words in _segments(command)}
+    found = {_segment_action(words) for words in _segments(HEREDOC.sub(r"\3", command))}
     return next((a for a in ("test", "commit") if a in found), None)
 
 

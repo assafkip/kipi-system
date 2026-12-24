@@ -90,8 +90,33 @@ def test_an_unrelated_command_is_silent_under_the_floor(tmp_path, command):
     assert answer(tmp_path, command)[0] == "silent", command
 
 
-def test_a_new_worktree_is_still_refused(tmp_path):
-    assert answer(tmp_path, "git -C repo worktree add ../x -b y")[0] == "deny"
+@pytest.mark.parametrize("command", [
+    "bash q-system/.q-system/verify.sh --full",
+    "python3 q-system/.q-system/scripts/pr_verify.py --pr 1603",
+])
+def test_the_repos_own_test_runners_are_refused_too(tmp_path, command):
+    assert answer(tmp_path, command)[0] == "deny", command
+
+
+@pytest.mark.parametrize("command", [
+    "git -C repo worktree add ../x -b y",
+    "bash -c 'git worktree add ../x'",
+    "for d in a b; do git worktree add ../$d; done",
+    "bash <<EOF\ngit worktree add ../x\nEOF",
+    "git commit -m x && git worktree add ../x",
+    "git commit -m x && bash -c 'git worktree add ../x'",
+    "git commit -m x && bash <<EOF\ngit worktree add ../x\nEOF",
+])
+def test_a_new_worktree_is_still_refused(tmp_path, command):
+    assert answer(tmp_path, command)[0] == "deny", command
+
+
+@pytest.mark.parametrize("command", [
+    "git commit -m 'the worktree add path is refused under the floor'",
+    "git add -A && git commit -F - <<'EOF'\nworktree add is refused\nEOF",
+])
+def test_a_commit_message_that_names_worktree_add_is_a_commit(tmp_path, command):
+    assert answer(tmp_path, command)[0] == "warn", command
 
 
 @pytest.mark.parametrize("command", ["pytest -q", "git commit -m x", "git worktree add ../x"])
