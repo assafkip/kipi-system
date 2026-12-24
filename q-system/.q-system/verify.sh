@@ -625,7 +625,9 @@ if [ -n "$SHFILES" ]; then
     fail=0
     while IFS= read -r f; do
       [ -f "$f" ] || continue
-      bash -n "$f" 2>&1 || fail=1
+      # The bash every hook and job here runs under. A newer one first on PATH accepts
+      # syntax that /bin/bash 3.2 on a Mac refuses (ASK-7804).
+      /bin/bash -n "$f" 2>&1 || fail=1
     done <<< "$2"
     exit $fail
   ' _ "$TARGET" "$SHFILES"

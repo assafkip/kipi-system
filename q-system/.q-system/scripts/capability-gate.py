@@ -58,7 +58,7 @@ ALLOWED_TOP_KEYS = {
     "skeleton_only", "declared_inert", "uncovered_known", "scope_exempt",
 }
 OVERLAY_ALLOWED_KEYS = {"expected_tests", "required_data"}
-TEST_PATTERNS = ("test_*.py", "test-*.py", "test-*.sh")
+TEST_PATTERNS = ("test_*.py", "test-*.py", "test-*.sh", "test_*.sh")
 # Both contracted roots: scripts/ recursive, plus top-level .q-system test
 # files (finding-9/adversarial: token-guard-adjacent tests may land there).
 SCAN_ROOTS = ("q-system/.q-system/scripts", "q-system/.q-system")
