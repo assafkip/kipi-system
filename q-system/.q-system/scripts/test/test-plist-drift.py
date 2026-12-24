@@ -369,10 +369,11 @@ check("a checkout whose fetch fails is never treated as current", _cur, False)
 # ASK-4055 (PR #667 round 2, major): the deferred reinstall writes its result and
 # pages on failure. A fake installer exits 3; the wait is on a pid that exits now.
 _sh_dir = WORK / "selfheal"; _pages = WORK / "selfheal-pages.log"
+_paged = WORK / "selfheal-paged"
 _fake_inst = WORK / "fake-install.sh"
 _fake_inst.write_text("#!/bin/bash\necho bootstrap failed for $1 >&2\nexit 3\n")
 _fake_notify = WORK / "fake-notify.sh"
-_fake_notify.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> "{_pages}"\n')
+_fake_notify.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> "{_pages}"\n: > "{_paged}"\n')
 _saved = (fh.SELF_HEAL_DIR, fh.PLIST_INSTALLER, fh.NOTIFY)
 fh.SELF_HEAL_DIR, fh.PLIST_INSTALLER, fh.NOTIFY = _sh_dir, _fake_inst, _fake_notify
 try:
@@ -381,8 +382,10 @@ try:
     _short.wait()
     import time as _time
     _res = _sh_dir / "com.kipi.fleet-health.result"
-    for _ in range(100):
-        if _res.exists() and _pages.exists():
+    # THE MARK COMES AFTER THE TEXT. This asked if the page log existed, and `>>` makes it
+    # empty first, so a busy runner read no page (ASK-7854, GitHub run 51597410007).
+    for _ in range(600):
+        if _paged.exists():
             break
         _time.sleep(0.1)
     _text = _res.read_text() if _res.exists() else ""

@@ -332,6 +332,7 @@ case "${KIPI_WORKER_TIMEOUT:-}" in
   *[!0-9]*|0) echo "linear-worker: KIPI_WORKER_TIMEOUT='${KIPI_WORKER_TIMEOUT}' is not a positive whole number of seconds; using 1800" >&2 ;;
   *) TIMEOUT_SECONDS="$KIPI_WORKER_TIMEOUT" ;;
 esac
+export KIPI_BUILD_SECONDS="$TIMEOUT_SECONDS"   # fleet-run.sh build ends before it (ASK-7844)
 LIMIT=1
 APPLY=0
 ONLY_ISSUE=""
@@ -640,19 +641,25 @@ for _s in "${RUNNER_DISPATCH_CLEARED[@]}" .codex-blocked-capability .linear-clai
   RUNNER_SENTINEL_EXCLUDES+=(":(exclude)$_s*")
 done
 unset _s
-commit_runner_edits() {
-  local tree="$1" issue="$2" subject="$3"
-  [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 1
+# stage_runner_edits <tree>: the index holds every edit of the run and no sentinel.
+stage_runner_edits() {
+  local tree="$1"
   # Stage everything, then unstage the sentinels (ASK-7425). An exclude pathspec
   # that names a gitignored file (.linear-claims.json) makes `git add` exit 1, so
   # on ASK-7417 Ergo's tested edits were left uncommitted. A plain add never
   # stages an ignored file, and the reset takes back any unignored sentinel.
   # --sparse (ASK-7414, PR #1280): a sparse tree holding a file outside the cone
   # also makes a bare add exit 1; the real index keeps its skip-worktree bits.
-  git -C "$tree" add -A --sparse -- . >>"$LOG" 2>&1 || { say "WARN: $issue: git add failed in $tree; edits left uncommitted"; return 1; }
+  git -C "$tree" add -A --sparse -- . >>"$LOG" 2>&1 || return 1
   local staged_sentinels
   staged_sentinels="$(git -C "$tree" diff --cached --name-only -- "${RUNNER_SENTINEL_EXCLUDES[@]/#:(exclude)/}" 2>/dev/null)"
   [ -z "$staged_sentinels" ] || printf '%s\n' "$staged_sentinels" | while IFS= read -r f; do git -C "$tree" reset -q -- "$f" >>"$LOG" 2>&1; done
+  return 0
+}
+commit_runner_edits() {
+  local tree="$1" issue="$2" subject="$3"
+  [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 1
+  stage_runner_edits "$tree" || { say "WARN: $issue: git add failed in $tree; edits left uncommitted"; return 1; }
   [ -n "$(git -C "$tree" diff --cached --name-only 2>/dev/null)" ] || return 1
   # Captured, then logged: the refusing check's name is the reason converge
   # reports and routes (ASK-7748). Ten refusals on 2026-12-21 reached the ledger
@@ -676,18 +683,35 @@ commit_runner_edits() {
 
 # clear_refused_edits <tree> <issue> <reason>: after the final refusal, the
 # runner's uncommitted edits must not be left in the reusable worktree. The
-# rework pass has already had its one chance, so the edits are stashed (kept,
-# recoverable, not committed) and the tree ends clean. The ticket carries the
-# reason through COMMIT_REFUSED_WHY.
+# rework pass has already had its one chance, so the edits are kept on a ref and
+# the tree ends clean. The ticket carries the reason through COMMIT_REFUSED_WHY.
+#
+# NOT git stash (ASK-7872): refs/stash is one list for every worktree of a repo,
+# so a "git stash pop" in the main checkout applied whatever this pushed last.
+# A ref under refs/kipi/ is in no list that a plain git command reads. The kept
+# commit has NO parent: with HEAD as parent, disk_janitor's "is this HEAD on any
+# ref" question would answer yes for the wrong reason (PR #1069).
+# The tree is emptied only of what that commit already holds: read-tree --reset -u
+# removes the files that were staged, and leaves an ignored file or a sentinel.
+#
+# REFUSED_EDITS_REF tells already_done_exit that this run did leave a diff.
 clear_refused_edits() {
-  local tree="$1" issue="$2" reason="$3" msg
+  local tree="$1" issue="$2" reason="$3" msg ref snap
   [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 0
-  msg="$issue: pre-commit refusal ($reason); the worker stashed the uncommitted edits to leave a clean tree"
-  if git -C "$tree" -c core.hooksPath=/dev/null stash push -q --include-untracked -m "$msg" >>"$LOG" 2>&1; then
-    say "$issue: $reason; uncommitted edits stashed, tree is clean"
-    return 0
+  ref="refs/kipi/refused/$issue/$(date -u +%Y%m%dT%H%M%SZ)"
+  msg="$issue: edits of a refused commit ($reason), built on $(git -C "$tree" rev-parse HEAD 2>/dev/null)"
+  if stage_runner_edits "$tree" \
+     && snap="$(git -C "$tree" write-tree 2>>"$LOG")" \
+     && snap="$(git -C "$tree" commit-tree "$snap" -m "$msg" 2>>"$LOG")" \
+     && git -C "$tree" update-ref "$ref" "$snap" >>"$LOG" 2>&1; then
+    REFUSED_EDITS_REF="$ref"
+    if git -C "$tree" read-tree --reset -u HEAD >>"$LOG" 2>&1; then
+      say "$issue: $REFUSED_FINAL_MARK: $reason; uncommitted edits kept on $ref, tree is clean"
+      return 0
+    fi
   fi
-  say "WARN: $issue: could not stash uncommitted edits after $reason; edits left in $tree"
+  git -C "$tree" reset -q -- . >>"$LOG" 2>&1 || true
+  say "WARN: $issue: $REFUSED_FINAL_MARK: $reason; could not keep the uncommitted edits on a ref, edits left in $tree"
   return 1
 }
 
@@ -2826,6 +2850,13 @@ requeue_issue() {  # requeue_issue <issue> <exit> <why>
 already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
   local issue="$1" tree="$2" why="$3" ahead dirty ef out held merged rc=0
   [ "$APPLY" = "1" ] || return 1
+  # THE TREE IS CLEAN BECAUSE THIS WORKER EMPTIED IT (ASK-7872). A refused run's
+  # edits were moved away before this question, so the diff below read as none and
+  # the claim closed a ticket whose build no check had accepted.
+  if [ -n "${REFUSED_EDITS_REF:-}" ]; then
+    say "$issue: .sana-already-done ignored, the run's edits were refused and are kept on $REFUSED_EDITS_REF; the diff wins"
+    return 1
+  fi
   ahead="$(git -C "$tree" rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)"
   # Through the one sentinel list: a sentinel the dispatch clear deleted is the
   # worker talking to itself, even where a repo still tracks it (ASK-7806).
@@ -3140,10 +3171,13 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   # passed this ceiling, was reworked (a paid run) and its review was then refused. Ask the same
   # helper the reviewer asks, with the same issue, branch, head and checkout. An unreadable PR
   # leaves the per-PR count, the reviewer's own hands-off rule.
-  _wb="$(gh pr view "$pr" $KIPI_GH_REPO_ARGS --json headRefName,headRefOid -q '.headRefName + "\t" + .headRefOid' 2>/dev/null || true)"
+  # The base branch too, or the rounds of a merged PR count here and not at the reviewer (ASK-7844).
+  _wb="$(gh pr view "$pr" $KIPI_GH_REPO_ARGS --json headRefName,headRefOid,baseRefName -q '.headRefName + "\t" + .headRefOid + "\t" + .baseRefName' 2>/dev/null || true)"
   if [ -n "$_wb" ]; then
+    IFS=$'\t' read -r _wbr _whd _wbase <<<"$_wb"
     _wk="$(python3 "$SCRIPT_DIR/review-rounds.py" count --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" \
-             --issue "$issue" --branch "${_wb%%$'\t'*}" --head "${_wb#*$'\t'}" --repo "$TARGET_REPO" 2>/dev/null || true)"
+             --issue "$issue" --branch "$_wbr" --head "$_whd" --repo "$TARGET_REPO" \
+             --base "${_wbase:+refs/remotes/origin/$_wbase}" 2>/dev/null || true)"
     case "$_wk" in ''|*[!0-9]*) _wk=0 ;; esac
     [ "$_wk" -le "$rounds" ] || rounds="$_wk"
   fi
@@ -4517,7 +4551,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     fi
   }
   # Per issue: a refusal on the previous ticket must not name this one's stop.
-  COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""; COMMIT_REFUSED_FINAL=""
+  COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""; COMMIT_REFUSED_FINAL=""; REFUSED_EDITS_REF=""
   primary_run; PRIMARY_RC=$?
   # A refused commit is final only after the one rework pass above. A WIP commit
   # refused by the wall clock below is deliberately not cleaned: its edits are
@@ -5157,8 +5191,8 @@ $SCOPE_WHY
     [ -n "$CODEX_CONTINUED" ] || REFUSED="$REFUSE_KIND"
   fi
 
-  # THE REFUSAL IS FINAL and the rework pass has had its one chance. Stash the
-  # runner's edits rather than leaving them in the reusable tree.
+  # THE REFUSAL IS FINAL and the rework pass has had its one chance. Keep the
+  # runner's edits on a ref rather than leaving them in the reusable tree.
   if [ -n "$COMMIT_REFUSED_FINAL" ]; then
     clear_refused_edits "$TREE" "$ISSUE" "$COMMIT_REFUSED_WHY"
   fi

@@ -109,7 +109,9 @@ def test_every_attack_on_a_lesson_ticket_refuses(tmp_path, label):
 def test_the_refusal_names_the_three_pr_endings(tmp_path):
     _, out, _ = run(tmp_path, "ASK-9001", T_7645, ATTACKS["real refusal text (ASK-7645)"])
     for words in ("Open one small PR", "(1) build:", "held_by naming the check", "(2) held:", "one-line break",
-                  "failing output", "(3) refused:", "prose_accepted: <date>", "q-system/lessons/ of this ticket's repo"):
+                  "failing output", "(3) refused:", "prose_accepted: <date>",
+                  # q-system/ in a project belongs to the fleet sync (ASK-7405)
+                  "q-system/lessons/ of kipi-system, or docs/lessons/ of any other repo"):
         assert words in out, words
 
 
