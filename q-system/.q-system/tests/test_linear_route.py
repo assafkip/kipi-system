@@ -610,6 +610,37 @@ def test_a_move_says_on_the_ticket_why_and_from_where(board):
     assert "ASK Consulting" in body and SHARED in body
 
 
+@pytest.mark.parametrize("line", ["Repo: consulting", "- Repo: `consulting`", "* **Repo:** consulting"])
+@pytest.mark.parametrize("project", ["ASK Consulting", "kipi-system"])
+def test_a_move_corrects_the_repo_line_a_worker_obeys(board, line, project):
+    """PR #1629 review round 1: a Repo: line beats the board project (ASK-5296), so a ticket
+    moved without it went back to the project's worker."""
+    ticket = project_ticket(SHARED, project=project)
+    ticket["description"] += line + "\nRepo: is explained here\n"
+    row = route.plan_actions([ticket], board)[0]
+    sync = FakeSync([{"issueUpdate": {"success": True}}, {"commentCreate": {"success": True}}])
+    route.apply_row(sync, row, {"kipi-system": "pid"}, {})
+    sent = sync.calls[0][1]["input"]
+    registry = route.linear_registry
+    assert sent["projectId"] == "pid"
+    assert registry.route_project(sent["description"], "kipi-system", board.repo_routes) == "kipi-system"
+    changed = set(ticket["description"].splitlines()) ^ set(sent["description"].splitlines())
+    assert len(changed) == 2 and line in changed
+
+
+def test_a_ticket_whose_repo_line_already_says_kipi_system_is_built_there(board):
+    ticket = project_ticket(SHARED)
+    ticket["description"] += "Repo: kipi-system\n"
+    assert moved(board, ticket) == []
+
+
+def test_a_move_without_a_repo_line_leaves_the_text_alone(board):
+    row = route.plan_actions([project_ticket(SHARED)], board)[0]
+    sync = FakeSync([{"issueUpdate": {"success": True}}, {"commentCreate": {"success": True}}])
+    route.apply_row(sync, row, {"kipi-system": "pid"}, {})
+    assert sync.calls[0][1]["input"] == {"projectId": "pid"}
+
+
 def test_a_move_is_counted_apart_from_the_pending_ones(board):
     m = route.measure([project_ticket(SHARED), issue("ASK-61")], board)
     assert (m["pending"], m["routable"], m["moved_to_skeleton"]) == (1, 1, ["ASK-60"])

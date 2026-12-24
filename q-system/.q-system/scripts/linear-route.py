@@ -193,6 +193,7 @@ class RoutingFacts:
     instance_owned: list           # subtrees an instance authors, relative to q-system/
     skeleton_project: str
     skeleton_path: str
+    repo_routes: dict = dataclasses.field(default_factory=dict)   # repo alias -> board project
 
     @classmethod
     def load(cls, registry_path: str, updater_path: str | None = None) -> "RoutingFacts":
@@ -219,7 +220,8 @@ class RoutingFacts:
         # An empty owned-list is UNKNOWN, not "nothing is instance-owned": R3
         # would then claim every path under q-system/ for the skeleton.
         return cls(bool(rows) and bool(owned), rows,
-                   owned, linear_registry.linear_project(skel_row or {}), skel_path)
+                   owned, linear_registry.linear_project(skel_row or {}), skel_path,
+                   linear_registry.repo_routes(reg))
 
 
 # ---------------------------------------------------------------------------
@@ -466,6 +468,12 @@ def _change_size():
     return mod
 
 
+def built_in(issue: dict, facts: RoutingFacts):
+    """The project whose worker takes the ticket. A Repo: line in the text beats the board
+    (ASK-5296), so a move that left the line alone moved nothing (PR #1629 round 1)."""
+    return linear_registry.route_project(issue.get("description"), project_of(issue), facts.repo_routes)
+
+
 def shared_files(issue: dict, facts: RoutingFacts) -> tuple:
     """(shared, own): what the ticket's files are, for an open ticket of a project.
 
@@ -473,7 +481,7 @@ def shared_files(issue: dict, facts: RoutingFacts) -> tuple:
     only q-system/lessons/, and its builder then edited a shared hook. A new file goes with
     the shared ones, except one the project already holds outside a shipped plugin, which
     the sync leaves alone."""
-    current, labels = project_of(issue), labels_of(issue)
+    current, labels = built_in(issue, facts), labels_of(issue)
     row = facts.rows_by_project.get(current)
     desc = issue.get("description") or ""
     if (not facts.ok or not row or current == facts.skeleton_project
@@ -503,13 +511,18 @@ def move_row(issue: dict, facts: RoutingFacts) -> dict | None:
     shared, own = shared_files(issue, facts)
     if not shared or own:
         return None
+    lines = (issue.get("description") or "").splitlines()
+    at = next((n for n, line in enumerate(lines) if linear_registry.repo_line(line)), None)
+    if at is not None:
+        lines[at] = re.match(r"\s*(?:[-*]\s+)?", lines[at]).group() + f"Repo: {facts.skeleton_project}"
     return {
         "id": issue.get("id"), "identifier": issue.get("identifier"),
         "title": issue.get("title") or "", "project": project_of(issue),
         "set_project": facts.skeleton_project, "add_label": None,
         "mark_unroutable": False, "mark_unknown": False, "rule": "shared-files",
         "reason": "every file it names is one the fleet sync writes: " + ", ".join(shared[:5]),
-        "not_on_board": None, "label_ids": [], "moved_from": project_of(issue),
+        "not_on_board": None, "label_ids": [], "moved_from": built_in(issue, facts),
+        "description": None if at is None else "\n".join(lines),
     }
 
 
@@ -809,8 +822,10 @@ def apply_row(sync, row: dict, projects: dict, labels: dict) -> list:
         if not pid:
             raise WriteRefused("no-such-project",
                                f"no board project named {row['set_project']!r}")
-        res = (sync.graphql(ISSUE_UPDATE, {"id": row["id"],
-                                           "input": {"projectId": pid}}) or {})
+        change = {"projectId": pid}
+        if row.get("description"):
+            change["description"] = row["description"]
+        res = (sync.graphql(ISSUE_UPDATE, {"id": row["id"], "input": change}) or {})
         if not (res.get("issueUpdate") or {}).get("success"):
             raise WriteRefused("linear-refused-project",
                                f"issueUpdate(project) refused for {row['identifier']}")
