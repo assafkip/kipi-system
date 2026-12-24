@@ -1574,7 +1574,7 @@ class LockedAndGitLeftovers(unittest.TestCase):
                 continue
             with tarfile.open(os.path.join(store, n)) as tf:
                 for m in tf.getmembers():
-                    if m.isfile() or m.islnk():   # a twin is a link to the same bytes
+                    if m.isfile() or m.islnk():     # an equal file is a link to it (ASK-7790)
                         out[m.name] = tf.extractfile(m).read()
         return out
 
