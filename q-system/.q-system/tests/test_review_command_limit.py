@@ -65,7 +65,7 @@ def test_the_age_of_a_process_is_read_in_all_three_forms():
     assert [rcl.seconds_of(x) for x in ("00:07", "03:01", "01:00:02", "2-00:00:01")] == [7, 181, 3602, 172801]
 
 
-def test_only_the_outermost_old_shell_that_leads_its_group_is_a_command():
+def test_only_the_outermost_old_leader_of_a_group_is_a_command():
     rows = {10: (1, 10, 999, "bash"),    # the run
             11: (10, 10, 999, "claude"),
             20: (11, 20, 200, "zsh"),    # a command, too long
@@ -74,7 +74,6 @@ def test_only_the_outermost_old_shell_that_leads_its_group_is_a_command():
             30: (11, 30, 100, "zsh"),    # a command, young
             40: (11, 10, 999, "bash"),   # a shell in the run's group: the CLI's own
             50: (11, 50, 999, "caffeinate"),
-            51: (11, 51, 999, "sh"),     # a plugin's server
             60: (1, 60, 999, "zsh")}     # another session
     assert rcl.too_long(rows, 10, 180) == [20]
 
@@ -84,15 +83,15 @@ def test_a_lone_command_counts_although_its_shell_is_gone():
             20: (11, 20, 300, "Python"),       # `bash -c "python3 -m pytest x"`: the shell became it
             30: (11, 30, 300, "caffeinate"),   # the CLI's own, started again and again
             40: (11, 40, 300, "sh"),           # a command, `sh -c`
-            50: (11, 50, 950, "node")}         # a plugin's server, as old as the reader
-    assert rcl.too_long(rows, 10, 180) == [20, 40]
+            50: (11, 50, 998, "node"),         # a second after the reader's start is no excuse
+            60: (11, 60, 998, "codex")}        # the reader itself
+    assert rcl.too_long(rows, 10, 180) == [20, 40, 50]
 
 
 def test_a_real_lone_command_is_found(start):
     run, (pid,) = start("sleep 300")
     assert until(lambda: rcl.table()[pid][3] == "sleep" and rcl.table()[pid][2] > 1)
     rows = rcl.table()
-    rows[run.pid] = (*rows[run.pid][:2], 500, rows[run.pid][3])   # the reader started long before it
     assert rcl.too_long(rows, run.pid, 1) == [pid]
 
 

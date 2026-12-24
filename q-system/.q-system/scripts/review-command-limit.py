@@ -13,11 +13,13 @@ WHY FROM OUTSIDE. BASH_MAX_TIMEOUT_MS does not end a command. Measured on 2.1.35
 the CLI moves it to the background, lets it run up to 10 more minutes, and the model waits for
 it. A hook that rewrites the command would hide it from the deny list and the other guards.
 
-WHICH PROCESS IS A COMMAND. The CLI starts each command as a shell in a process group of its own
-(ASK-7444). So: a shell below the review run that leads its group, and is not the run itself. A
-shell with one lone command turns into that command (`bash -c "sleep 300"` is `sleep`), so any
-other leader counts too when it began a minute after the run: what the reader keeps open for
-itself, a plugin's server, starts with it. The outermost one is ended, with everything below it.
+WHICH PROCESS IS A COMMAND. The CLI starts each command in a process group of its own (ASK-7444),
+so every process below the review run that leads its group is one, whatever its name: a shell with
+one lone command turns into that command (`bash -c "sleep 300"` is `sleep`). Two versions that
+went by names and start times each missed some (PR 1735). Six looks in one minute at the reviews
+alive on 2026-12-24, 3 Claude readers and several Kimi ones: no other leader below a reader. OWN
+is for the CLI's own helper and for the reader itself. A plugin's server would count too; a review has none
+(review-lean-lib.sh). The outermost command is ended, with everything below it.
 """
 from __future__ import annotations
 
@@ -28,9 +30,7 @@ import subprocess
 import sys
 import time
 
-SHELLS = {"bash", "zsh"}   # not sh: a plugin's server is an `sh` that lives as long as the reader
-OWN = {"caffeinate"}       # the CLI starts this one again and again
-LATE = 60                  # seconds after the run's start
+OWN = {"caffeinate", "claude", "codex"}
 
 
 def seconds_of(etime: str) -> int:
@@ -66,10 +66,9 @@ def below(rows: dict, root: int) -> list[int]:
 def too_long(rows: dict, run: int, limit: int) -> list[int]:
     """The outermost commands of the review run that are older than the limit."""
     old: list[int] = []
-    began = rows[run][2] - LATE if run in rows else -1
     for pid in below(rows, run):
         _, group, age, program = rows[pid]
-        if group == pid and age > limit and (program in SHELLS or (age < began and program not in OWN)) and not any(pid in below(rows, o) for o in old):
+        if group == pid and age > limit and program not in OWN and not any(pid in below(rows, o) for o in old):
             old.append(pid)
     return old
 

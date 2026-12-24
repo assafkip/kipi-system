@@ -45,7 +45,7 @@ Readers: the reviewer (Claude or Codex) sees its command end; whoever reads the 
 Writers: review-command-limit.py writes one line per ended command to the review log, nothing else
 Callers: run_bounded in pr-review-agent.sh, once per read
 Copies: COMMAND_SECONDS in bedrock_review.py is the same limit for Kimi, whose commands that script runs itself; it stays
-Deliberate break: Each of these must turn a check red: a lone command whose shell is gone is missed (test_review_command_limit.py); run_bounded does not start the limit (test-review-late-verdict.sh); any shell counts as a command, also one in the run's own group (test_review_command_limit.py); only the shell is ended and its children live on (test_review_command_limit.py).
+Deliberate break: Each of these must turn a check red: a lone command whose shell is gone is missed (test_review_command_limit.py); run_bounded does not start the limit (test-review-late-verdict.sh); a process in the run's own group counts as a command (test_review_command_limit.py); only the shell is ended and its children live on (test_review_command_limit.py).
 Live check: grep -rhE --include='*.log' 'review-command-limit: ended a command of the reviewer after' "$HOME/.local/state/kipi" | tail -3 | grep .
 
 ## Deliverables
