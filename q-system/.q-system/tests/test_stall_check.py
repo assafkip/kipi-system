@@ -514,6 +514,30 @@ def test_a_schedule_that_stays_wrong_fails_the_run(monkeypatch, tmp_path):
     assert _apply_run(monkeypatch, tmp_path, 0, drift=(["SCHEDULE-DRIFT x"], ["x"])) == 9
 
 
+def test_a_dry_run_schedule_read_failure_is_incomplete(monkeypatch, tmp_path, capsys):
+    sc = _load("stall_check_schedule_unread", CHECK)
+    monkeypatch.setenv("KIPI_STALL_CHECK_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("KIPI_STALL_CHECK_NOW", CAPTURED_AT)
+    monkeypatch.setenv("KIPI_STALL_CHECK_WORKER_LOG", str(tmp_path / "worker.log"))
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(sc, "read_repo", lambda repo, fixture: ([], []))
+    monkeypatch.setattr(sc, "read_issues", lambda fixture: [])
+    monkeypatch.setattr(sc, "load_hold_table", lambda: {})
+    monkeypatch.setattr(sc, "lane_holder", lambda: None)
+    monkeypatch.setattr(sc, "decide", lambda *a, **k: ([], {"o/r": 1.0}))
+    monkeypatch.setattr(sc, "worker_log_for", lambda fixture: None)
+    monkeypatch.setattr(sc, "read_worker_outcomes", lambda *a: {})
+    monkeypatch.setattr(sc, "consumer_failure", lambda _: None)
+
+    def unread(apply):
+        raise OSError("simulated plist read failure")
+
+    monkeypatch.setattr(sc, "schedule_drift", unread)
+    args = types.SimpleNamespace(fixture=None, apply=False, repo=["o/r"], dump_raw=None)
+    assert sc.cmd_run(args) == sc.EXIT_INCOMPLETE
+    assert "stall-check: 0 stalled, 1 incomplete read(s)" in capsys.readouterr().out
+
+
 def test_recorded_action_survives_the_next_scheduled_run(tmp_path):
     """Review r1 minor 5: the remedy the filed line names must clear the next run."""
     rec = _run(CHECK, ["record", "--item", "ASK-6171", "--consumer", "sana",

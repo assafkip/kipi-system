@@ -144,15 +144,30 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
+    "bedrock_review.py:COMMAND_SECONDS": {
+      "holds": false,
+      "reason": "Bounds one reviewer tool command, not a ticket wait.",
+      "clears_on": "the command exits, or its timeout kills it"
+    },
     "bedrock_review.py:CPU_SECONDS": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
     },
+    "bedrock_review.py:REVIEW_SECONDS": {
+      "holds": false,
+      "reason": "Bounds one full review, not a ticket wait.",
+      "clears_on": "the review exits, or its timeout kills it"
+    },
     "browser_session_health.py:UNKNOWN_ESCALATION_AFTER": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
+    },
+    "cap-ladder.py:CAP_RATE_WEEKS": {
+      "holds": false,
+      "reason": "Lookback for the capped-PR rate that decides whether rung 4 may split.",
+      "clears_on": "the next run recomputes the rate from its window"
     },
     "cap-ladder.py:FLEET_WINDOW_HOURS": {
       "holds": true,
@@ -420,6 +435,11 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
+    "disk_janitor.py:since": {
+      "holds": false,
+      "reason": "A local time baseline for one cleanup pass.",
+      "clears_on": "not a wait; the named age rules hold it"
+    },
     "env-failure-lib.sh:ENV_SHAPE_WINDOW_S": {
       "holds": true,
       "reason": "The same fault on 3 tickets is the machine failing, so no ticket is charged for it.",
@@ -509,6 +529,11 @@
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
+    },
+    "gh_read.py:since": {
+      "holds": false,
+      "reason": "A local time baseline for the cache read.",
+      "clears_on": "not a wait; the named cache age rules hold it"
     },
     "heartbeat.py:PAUSED_FRESH": {
       "holds": false,
@@ -690,6 +715,16 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
+    "linear-dor-drafter.py:START_UNREACHABLE_REPING_INTERVALS": {
+      "holds": false,
+      "reason": "84 two-hour runs is the seven-day reminder interval during a Linear outage.",
+      "clears_on": "a successful run clears the outage; the next outage pings on its first run"
+    },
+    "linear-dor-drafter.py:START_UNREACHABLE_REPING_NIGHTS": {
+      "holds": false,
+      "reason": "The human seven-day outage reminder window, converted to 84 two-hour runs.",
+      "clears_on": "a successful run clears the outage; the next outage pings on its first run"
+    },
     "linear-dor-drafter.py:before": {
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
@@ -779,6 +814,11 @@
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
+    },
+    "linear-triage-health.py:oldest_days": {
+      "holds": false,
+      "reason": "A local accumulator for the oldest alert's age in one report.",
+      "clears_on": "not a wait; the named dormant thresholds hold it"
     },
     "linear-worker.sh:CODEX_HEAD_AFTER": {
       "holds": false,
@@ -1130,6 +1170,11 @@
       "reason": "What it is compared with.",
       "clears_on": "not a wait"
     },
+    "review-outcome-watch.py:NIGHTLY_MIN_NIGHTS": {
+      "holds": false,
+      "reason": "A scheduled workflow must be red for this many distinct days before it files.",
+      "clears_on": "a green scheduled run, or the finding is filed"
+    },
     "review-outcome-watch.py:NIGHTLY_SPAN": {
       "holds": false,
       "reason": "How two nightly runs are told apart.",
@@ -1164,6 +1209,11 @@
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
+    },
+    "review-outcome-watch.py:per_week": {
+      "holds": false,
+      "reason": "A local weekly baseline rate used by the comparison.",
+      "clears_on": "not a wait; the named window constants bound it"
     },
     "review-outcome-watch.py:prs": {
       "holds": false,
@@ -1319,6 +1369,16 @@
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
+    },
+    "verify-throttle.sh:poll_s": {
+      "holds": false,
+      "reason": "Seconds between machine-lock checks.",
+      "clears_on": "the lock is free or the wait expires"
+    },
+    "verify-throttle.sh:wait_s": {
+      "holds": false,
+      "reason": "Seconds one verify run waits for the machine lock before refusing.",
+      "clears_on": "the lock is free or the wait expires"
     },
     "wait-has-consumer.py:WITHIN_HOURS": {
       "holds": false,

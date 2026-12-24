@@ -37,6 +37,7 @@ import pathlib
 import re
 import subprocess
 import textwrap
+from datetime import timedelta
 
 import pytest
 
@@ -581,6 +582,9 @@ MOVES_WORK_RE = re.compile(r"linear|\bgh\b|pull request|slack-notify", re.I)
 CLOCK_ASSIGN_RE = re.compile(
     r"^[ \t]*(?:(?:local|export|readonly|declare|typeset)\s+(?:-\w+\s+)*)?"
     r"([A-Za-z_]\w*)(?:[ \t]*:[^=\n]+)?[ \t]*=(?!=)([^\n]*)", re.M)
+CLOCK_TUPLE_ASSIGN_RE = re.compile(
+    r"^[ \t]*(?:(?:local|export|readonly|declare|typeset)\s+(?:-\w+\s+)*)?"
+    r"([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)+)[ \t]*=(?!=)([^\n]*)", re.M)
 NOT_A_HOLD_RE = re.compile("TIMEOUT", re.I)      # bounds one call, never a ticket
 INLINE_RE = re.compile(r"timedelta\((?:hours|days|minutes|seconds)=\d+\)")
 NO_INLINE = ("linear-sync.py", "ci-redrive.py", "review-redrive.py", "pr-owner.py",
@@ -591,14 +595,15 @@ NO_INLINE = ("linear-sync.py", "ci-redrive.py", "review-redrive.py", "pr-owner.p
 # not a licence to add an unnamed one anywhere else.
 REGISTERED_INLINE = ("cap-ladder.py",)
 CLOCK_SUFFIXES = ("_hours", "_hrs", "_hr", "_h", "_days", "_d", "_minutes", "_mins",
-                  "_min", "_m", "_seconds", "_secs", "_sec", "_s", "_ttl", "_age")
+                  "_min", "_m", "_seconds", "_secs", "_sec", "_s", "_ttl", "_age",
+                  "_weeks", "_week", "_nights", "_night")
 CLOCK_TOKENS = frozenset("""
     hours hrs days minutes mins seconds secs ttl age window grace delay hold wait stale expiry
-    expires retention lookback deadline backoff quiet elapsed interval cooldown within every
-    period duration fresh freshness lifespan lifetime horizon span gap lag keep since after
+    expires retention lookback deadline backoff quiet elapsed interval intervals cooldown within
+    every period duration fresh freshness lifespan lifetime horizon span gap lag keep since after
     before recent baseline
 """.split())
-CLOCK_BARE = CLOCK_TOKENS | frozenset({"hour", "day", "minute", "second"})
+CLOCK_BARE = CLOCK_TOKENS | frozenset({"hour", "day", "minute", "second", "night", "week"})
 RAW_TIME_NAMES = frozenset("""
     now time datetime date today timestamp ts epoch start started begin end elapsed age last
     since at expires expired deadline ctime mtime created updated
@@ -622,6 +627,14 @@ def clocks_in(text: str) -> set:
         name, rhs = match.group(1), match.group(2)
         if "timedelta(" in rhs.replace(" ", "") or (_clock_name(name) and re.search(r"\d", rhs)):
             out.add(name)
+    for match in CLOCK_TUPLE_ASSIGN_RE.finditer(text):
+        names = [n.strip() for n in match.group(1).split(",")]
+        values = [v.strip() for v in match.group(2).split(",")]
+        pairs = zip(names, values) if len(names) == len(values) else (
+            (name, match.group(2)) for name in names)
+        for name, rhs in pairs:
+            if _clock_name(name) and re.search(r"\d", rhs):
+                out.add(name)
     return out
 
 
@@ -819,6 +832,9 @@ def test_a_clock_is_found_without_an_uppercase_unit_name():
         "HOLD_SECONDS = timedelta(seconds=72000)",
         "hold_window = timedelta(seconds=72000)",
         "GRACE = timedelta(seconds=72000)",
+        "CAP_RATE_WEEKS = 4",
+        "START_UNREACHABLE_REPING_NIGHTS = 7",
+        "MAX_TURNS, REVIEW_SECONDS, COMMAND_SECONDS, OUTPUT_CAP = 70, 2100, 180, 14000",
         "if age_seconds > 72000:",
         "if time.time() - last_run > 86400:",
         "if now - datetime.fromisoformat(row['last_at']) < timedelta(seconds=72000):",
@@ -826,6 +842,46 @@ def test_a_clock_is_found_without_an_uppercase_unit_name():
     for line in planted:
         src = {rel: "# a Linear ticket\n" + line + "\n"}
         assert any("a wait with no row" in p for p in clock_problems(src, {})), line
+
+
+def test_week_night_and_tuple_clocks_accept_their_truthful_rows():
+    rel = "q-system/.q-system/scripts/a-script-written-tomorrow.py"
+    text = ("# a Linear ticket\n"
+            "CAP_RATE_WEEKS = 4\n"
+            "START_UNREACHABLE_REPING_NIGHTS = 7\n"
+            "MAX_TURNS, REVIEW_SECONDS, COMMAND_SECONDS, OUTPUT_CAP = 70, 2100, 180, 14000\n")
+    found = clock_observations(rel, text)
+    expected = {f"a-script-written-tomorrow.py:{name}" for name in
+                ("CAP_RATE_WEEKS", "START_UNREACHABLE_REPING_NIGHTS",
+                 "REVIEW_SECONDS", "COMMAND_SECONDS")}
+    assert expected <= found
+    assert "a-script-written-tomorrow.py:MAX_TURNS" not in found
+    table = {key: {"holds": False, "reason": "x", "clears_on": "y"} for key in found}
+    assert clock_problems({rel: text}, table) == []
+
+
+def test_two_hour_jobs_keep_their_consumers_on_the_two_hour_cadence():
+    spec = importlib.util.spec_from_file_location(
+        "heartbeat_cadence", QDIR / "scripts" / "heartbeat.py")
+    hb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hb)
+    jobs = json.loads((QDIR / "heartbeat-jobs.json").read_text())["jobs"]
+    now = hb._parse_time("2026-12-24T05:00:00Z")
+    row = {"at": "2026-12-24T00:00:00Z", "in": 1, "done": 1, "queue": 0,
+           "starved_streak": 0}
+    for name in ("linear-dor", "linear-alert-triage"):
+        assert jobs[name]["period_hours"] == 2
+        assert [v["kind"] for v in hb.evaluate(
+            {name: row}, {"jobs": {name: jobs[name]}}, now)] == ["missing"]
+
+    spec = importlib.util.spec_from_file_location(
+        "job_effect_cadence", QDIR / "scripts" / "job_effect.py")
+    je = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(je)
+    job = je.load_config()["jobs"]["com.kipi.linear-dor"]
+    assert job["interval_s"] == 7200
+    receipt = {"planned": 8, "done": 8, "_ts": now - timedelta(hours=7)}
+    assert je.evaluate("com.kipi.linear-dor", job, [receipt], now)[0] == "RED"
 
 
 def test_an_hour_constant_in_a_file_nobody_listed_goes_red():

@@ -820,23 +820,25 @@ def cmd_run(args) -> int:
         print(f"STALLED {row['kind']} {row['item']} age {row['age_h']}h > p85 "
               f"{row['bar_h']}h, no consumer action. consumer: {row['consumer']}"
               + (f" [{row['note']}]" if row["note"] else ""))
-    for line in incomplete:
-        print(f"INCOMPLETE {line}", file=sys.stderr)
-    print(f"stall-check: {len(stalled)} stalled, {len(incomplete)} incomplete read(s)")
-    drifted = []
+    drifted, lines = [], []
+    schedule_unread = False
     if not fixture:
         try:
             lines, drifted = schedule_drift(args.apply)
         except Exception as exc:  # noqa: BLE001 - "could not compare" is never "the same"
             lines, drifted = [f"SCHEDULE-DRIFT unread: {str(exc)[:160]}"], ["unread"]
-        for line in lines:
-            print(line)
-    if args.apply and drifted:
+            schedule_unread = True
+    if schedule_unread or (args.apply and drifted):
         incomplete.append("schedule")      # exit 9: launchd-health reads this job as failing
     if args.apply and failure and notify_consumer(failure):
         incomplete.append("notify")
     if args.apply and stalled and notify(stalled):
         incomplete.append("notify")
+    for line in incomplete:
+        print(f"INCOMPLETE {line}", file=sys.stderr)
+    print(f"stall-check: {len(stalled)} stalled, {len(incomplete)} incomplete read(s)")
+    for line in lines:
+        print(line)
     if incomplete:
         return EXIT_INCOMPLETE
     # Filed is handed. launchd-health-check and fleet-health-daily read a non-zero
