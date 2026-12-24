@@ -2717,6 +2717,10 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
       exit 4; }
   fi
   export TMPDIR="$REVIEW_SCRATCH"
+  # The claude engine is told by its own CLI to use a session scratchpad under /private/tmp and
+  # not $TMPDIR. All 12 reviews of 2026-12-23 that were read did, so their copies of the repo
+  # outlived them. This moves that scratchpad into the folder deleted here (ASK-7844).
+  export CLAUDE_CODE_TMPDIR="$REVIEW_SCRATCH"
   # LIVENESS, NOT AGE (ASK-7321). stall-sweep.py may see a review file older than
   # its 3h age floor while a supported KIPI_REVIEW_TIMEOUT is still running. This
   # marker is the writer's proof: the sweep skips a file whose marker names a live
