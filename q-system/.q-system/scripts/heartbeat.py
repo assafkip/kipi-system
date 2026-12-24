@@ -178,6 +178,37 @@ def paused_labels() -> set:
         return set()
 
 
+def retired_jobs(table: dict, scripts: Path | None = None) -> set:
+    """Listed jobs whose committed launchd template says `kipi-retired:`.
+
+    A retired job never reports, and nothing said so here: linear-route-decide left the
+    pause ledger when it was retired on 2026-12-22 and read as `missing` from then on
+    (issue 1509, ASK-7949). Taking its row out of the list is no fix: its last report is
+    still a GitHub variable, so it would read as `unlisted`. The template is in the
+    checkout, so this works on GitHub too. One definition of the marker:
+    launchd-intent-verify.py. Any failure reads as "not retired", so the alarm stays loud.
+    """
+    scripts = scripts or HERE
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("iv", HERE / "launchd-intent-verify.py")
+        iv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(iv)
+    except Exception as exc:  # noqa: BLE001
+        print(f"heartbeat: retirement reader failed ({type(exc).__name__}); "
+              "treating nothing as retired", file=sys.stderr)
+        return set()
+    out = set()
+    for job, row in ((table or {}).get("jobs") or {}).items():
+        template = scripts / f"{job_label(job, row)}.plist"
+        try:
+            if iv.declares_retirement(template.read_text(errors="replace")):
+                out.add(job)
+        except OSError:
+            continue
+    return out
+
+
 def job_label(job: str, spec: dict | None) -> str:
     return (spec or {}).get("launchd") or f"com.kipi.{job}"
 
@@ -498,7 +529,7 @@ def main(argv=None) -> int:
         return 1
     now = _parse_time(args.now) if args.now else _now()
     rows, bad = rows_from_vars(variables)
-    paused = paused_from_vars(variables, now)
+    paused = paused_from_vars(variables, now) | retired_jobs(table)
     violations = bad + evaluate(rows, table, now, paused)
     print(f"heartbeat check {_iso(now)}: {len(rows)} row(s), "
           f"{len((table.get('jobs') or {}))} listed job(s), {len(violations)} violation(s)"
