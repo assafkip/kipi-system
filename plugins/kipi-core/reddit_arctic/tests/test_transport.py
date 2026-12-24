@@ -37,8 +37,8 @@ class _Resp:
 
 
 def opener_for(payload_by_host):
-    """A fake urlopen that answers per host, so an arctic failure and a pullpush
-    success can be expressed without patching two different things."""
+    """A fake urlopen that answers per host, so a read that reaches for a host
+    nobody expected fails the test instead of passing quietly."""
     def _open(req, timeout=None):
         url = req.full_url if hasattr(req, "full_url") else str(req)
         for host, payload in payload_by_host.items():
@@ -57,14 +57,13 @@ POST = {"id": "abc", "title": "invoice pile", "selftext": "we key them by hand",
 
 # --- 1. failure is raised, never returned as emptiness ----------------------
 
-def test_both_mirrors_refusing_raises_and_never_returns_empty():
+def test_a_refused_read_raises_and_never_returns_empty():
     """sp-a5461e0a: the kipi-mcp copy returned [] here, so a dead mirror and a
     quiet subreddit were the same value and no caller could tell them apart."""
-    op = opener_for({"arctic-shift": OSError("arctic down"),
-                     "pullpush": OSError("pullpush down")})
+    op = opener_for({"arctic-shift": OSError("arctic down")})
     with pytest.raises(t.RedditFetchFailed) as err:
         t.fetch_posts("taxpros", limit=10, _opener=op)
-    assert "arctic" in str(err.value) and "pullpush" in str(err.value)
+    assert "r/taxpros" in str(err.value) and "arctic down" in str(err.value)
 
 
 def test_a_quiet_subreddit_returns_empty_and_does_not_raise():
@@ -74,11 +73,26 @@ def test_a_quiet_subreddit_returns_empty_and_does_not_raise():
     assert posts == [] and mirror == "arctic"
 
 
-def test_pullpush_is_the_fallback_and_reports_itself():
-    op = opener_for({"arctic-shift": OSError("arctic down"),
-                     "pullpush": {"data": [POST]}})
-    posts, mirror = t.fetch_posts("taxpros", limit=10, _opener=op)
-    assert len(posts) == 1 and mirror == "pullpush"
+@pytest.mark.parametrize("read", [
+    lambda op: t.fetch_posts("taxpros", limit=10, _opener=op),
+    lambda op: t.recent("taxpros", _opener=op),
+    lambda op: t.search("taxpros", "invoice", _opener=op),
+])
+def test_no_second_host_answers_when_arctic_is_down(read):
+    """Founder, 2026-12-24: Arctic Shift is the only Reddit source. This module
+    fell back to PullPush until that day. Every host except Arctic answers here
+    with a good post, so a fallback of any kind returns rows and fails this."""
+    asked = []
+
+    def opener(req, timeout=None):
+        asked.append(req.full_url)
+        if req.full_url.startswith(t.ARCTIC_BASE):
+            raise OSError("arctic down")
+        return _Resp({"data": [POST]})
+
+    with pytest.raises(t.RedditFetchFailed, match="arctic down"):
+        read(opener)
+    assert asked and all(u.startswith(t.ARCTIC_BASE) for u in asked), asked
 
 
 def test_comments_raise_rather_than_return_an_empty_thread():
@@ -95,12 +109,11 @@ def test_author_items_raise_rather_than_return_an_empty_history():
 
 # --- 2. every fetch goes to a mirror ---------------------------------------
 
-MIRROR_HOSTS = ("arctic-shift.photon-reddit.com", "api.pullpush.io")
+MIRROR_HOSTS = ("arctic-shift.photon-reddit.com",)
 
 
 @pytest.mark.parametrize("url", [
     t.arctic_url("taxpros", 10),
-    t.pullpush_url("taxpros", 10),
     t.comments_url("t3_abc", 100),
     t.author_url("posts", "someone", 25),
     t.author_url("comments", "someone", 25),
@@ -154,6 +167,65 @@ def test_normalize_emits_iso_created_and_carries_the_body():
     assert out["matched_term"] == "invoice"
 
 
+# The names Arctic's API page documents for `fields`, read 2026-12-24. `permalink`
+# is on neither list. What the API answers for a name outside them is not
+# documented, so the fake refuses one.
+_BOTH = {"author", "author_fullname", "author_flair_text", "created_utc", "distinguished",
+         "id", "retrieved_on", "subreddit", "subreddit_id", "score"}
+DOCUMENTED = {
+    "posts": _BOTH | {"crosspost_parent", "link_flair_text", "num_comments", "over_18",
+                      "post_hint", "selftext", "spoiler", "title", "url"},
+    "comments": _BOTH | {"body", "link_id", "parent_id"},
+}
+FULL = {
+    "posts": {"id": "p1", "created_utc": 1788136000, "author": "someone",
+              "subreddit": "taxpros", "score": 4, "title": "a link post", "selftext": "why",
+              "url": "https://example.com/elsewhere", "num_comments": 11},
+    "comments": {"id": "c1", "created_utc": 1788136001, "author": "someone",
+                 "subreddit": "taxpros", "score": 7, "body": "a reply", "link_id": "t3_p9",
+                 "parent_id": "t3_p9"},
+}
+
+
+def arctic_that_honours_fields(url):
+    """Full rows in, only the requested fields out. A fake that hands back whole
+    rows whatever was asked is what let the narrow list through."""
+    import urllib.parse as up
+    kind = url.split("/api/", 1)[1].split("/", 1)[0]
+    asked = dict(up.parse_qsl(url.split("?", 1)[1])).get("fields")
+    row = FULL[kind]
+    if asked is None:
+        return {"data": [dict(row)]}
+    unknown = set(asked.split(",")) - DOCUMENTED[kind]
+    if unknown:
+        raise OSError("HTTP 400: unknown fields %s" % sorted(unknown))
+    return {"data": [{k: row[k] for k in asked.split(",") if k in row}]}
+
+
+def test_an_author_row_keeps_its_author_its_link_and_its_score():
+    got = t.author_items("someone", _get=arctic_that_honours_fields)
+    post, reply = t.normalize(got["posts"][0]), t.normalize(got["comments"][0])
+    assert (post["author"], post["score"], post["num_comments"]) == ("someone", 4, 11)
+    assert (reply["author"], reply["score"], reply["body"]) == ("someone", 7, "a reply")
+    # where he POSTED, not the page his link post points at
+    assert post["url"] == "https://www.reddit.com/r/taxpros/comments/p1/"
+    assert reply["url"] == "https://www.reddit.com/r/taxpros/comments/p9/_/c1/"
+    assert t.link_id_from_permalink(reply["permalink"]) == "p9"
+
+
+def test_a_thread_comment_keeps_its_room_and_its_link():
+    row = t.normalize(t.comments("t3_p9", _get=arctic_that_honours_fields)[0])
+    assert (row["subreddit"], row["author"], row["score"]) == ("taxpros", "someone", 7)
+    assert row["url"] == "https://www.reddit.com/r/taxpros/comments/p9/_/c1/"
+
+
+def test_a_permalink_the_row_carries_is_never_rebuilt():
+    assert t.normalize(dict(FULL["comments"], permalink="/r/a/comments/p9/slug/c1/"))[
+        "permalink"] == "/r/a/comments/p9/slug/c1/"
+    # and a row with no ids to spell one from claims no link
+    assert t.normalize({"id": "x", "body": "b"})["url"] == ""
+
+
 def test_recent_tags_every_post_with_the_mirror_that_served_it():
     op = opener_for({"arctic-shift": {"data": [POST]}})
     posts = t.recent("r/taxpros", max_items=5, _opener=op)
@@ -176,7 +248,7 @@ def test_search_matches_the_written_body_not_reddits_index():
 
 
 def test_a_bare_list_payload_is_accepted():
-    """One PullPush deployment returns a bare list rather than {"data": [...]}."""
+    """Injected `_get` doubles hand back plain rows rather than {"data": [...]}."""
     op = opener_for({"arctic-shift": [POST]})
     posts, _ = t.fetch_posts("taxpros", limit=5, _opener=op)
     assert len(posts) == 1
@@ -186,7 +258,6 @@ def test_limits_are_capped_at_the_mirrors_own_ceiling():
     """Asking past the ceiling is not more data, it is a silently truncated
     answer, which is the shape this module exists to refuse."""
     assert "limit=100" in t.arctic_url("taxpros", 5000)
-    assert "size=100" in t.pullpush_url("taxpros", 5000)
 
 
 def test_subreddit_prefixes_are_stripped_once_here():
@@ -312,7 +383,7 @@ def test_the_contract_competitive_intel_depends_on():
 
     What that module now does with Reddit is delegate to this transport through
     the `_get` seam, so the ONE rule it depends on can be pinned HERE, in a suite
-    the floor runs: both mirrors refusing raises, and a quiet subreddit returns
+    the floor runs: a refused read raises, and a quiet subreddit returns
     an empty list. Reverting `_reddit_archive_posts` to `return []` still would
     not fail its own suite; reverting THIS breaks a suite that runs.
 
@@ -320,7 +391,7 @@ def test_the_contract_competitive_intel_depends_on():
     the true one. The dependency install is a CI-environment change with its own
     blast radius and belongs to its ticket, not to this PR.
     """
-    op = opener_for({"arctic-shift": OSError("down"), "pullpush": OSError("down")})
+    op = opener_for({"arctic-shift": OSError("down")})
     with pytest.raises(t.RedditFetchFailed):
         t.fetch_posts("taxpros", limit=5, _opener=op)
 
@@ -335,26 +406,24 @@ def test_the_contract_competitive_intel_depends_on():
 
 # --- a caller's budget is not a host's problem ----------------------------
 
-def test_a_socket_timeout_still_takes_the_pullpush_fallback():
+def test_a_socket_timeout_is_a_refusal_like_any_other():
     """THE ROUND-9 MAJOR, and a regression I shipped in round 8.
 
     `socket.timeout` IS `TimeoutError` since Python 3.10. Round 8 let bare
     TimeoutError through every handler here so a caller's deadline would not be
-    mistaken for a refusal, and in doing so stopped a genuinely hung mirror from
-    falling back to PullPush, at exactly the moment a fallback matters most.
+    mistaken for a refusal, and in doing so let a genuinely hung mirror crash
+    callers that handle RedditFetchFailed and nothing else.
     """
     import socket
     calls = []
 
     def opener(req, timeout=None):
         calls.append(req.full_url)
-        if "arctic-shift" in req.full_url:
-            raise socket.timeout("hung")
-        return _Resp({"data": [{"id": "a"}]})
+        raise socket.timeout("hung")
 
-    rows, mirror = t.fetch_posts("taxpros", limit=5, _opener=opener)
-    assert mirror == "pullpush" and len(rows) == 1
-    assert len(calls) == 2, calls
+    with pytest.raises(t.RedditFetchFailed, match="hung"):
+        t.fetch_posts("taxpros", limit=5, _opener=opener)
+    assert len(calls) == 1, calls
 
 
 def test_a_callers_own_deadline_still_propagates():
