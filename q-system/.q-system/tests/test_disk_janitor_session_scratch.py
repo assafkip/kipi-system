@@ -857,6 +857,21 @@ class SharedTemp(unittest.TestCase):
         self.assertTrue(self.gone(d, rule="systmp-pytest"))
         self.assertTrue(os.path.isdir(os.path.dirname(d)))
 
+    def test_a_killed_gate_run_leaves_nothing_for_good(self):
+        # capability-gate.py removes its folder itself, unless it is killed (PR 1685). A test's
+        # repo in it made the rule for the empty folder keep the whole of it.
+        gate = os.path.join(self.e.tmpbase, "T", "pytest-of-gate-ab12")
+        run = os.path.join(gate, "pytest-of-me", "pytest-0")
+        repo = os.path.join(run, "test_x0")
+        os.makedirs(repo)
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        age(gate, 30)
+        self.gone(run, rule="tmp-test-prefixes")
+        self.assertTrue(os.path.isdir(run))
+        self.assertTrue(self.gone(run, rule="systmp-pytest"))
+        age(gate, 30)
+        self.assertTrue(self.gone(gate, rule="tmp-test-prefixes"))
+
     def test_every_document_suffix_and_an_invoice_folder_are_saved(self):
         d = os.path.join(self.e.systmp, "ASK-2026-invoices")
         os.makedirs(d)

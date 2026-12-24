@@ -1320,6 +1320,35 @@ class LowDiskRun(unittest.TestCase):
         self.janitor("--apply", ahead_h=25)
         self.assertFalse(os.path.exists(d))
 
+    def test_every_folder_in_the_other_opencode_folder_goes_after_a_day(self):
+        # /private/tmp/opencode: 188 of 280 entries had no ticket in their name, and no rule.
+        def other(name):
+            d = os.path.join(self.e.systmp, "opencode", name)
+            os.makedirs(d)
+            with open(os.path.join(d, "x.py"), "w") as fh:
+                fh.write("x")
+            return d
+        plain, git_dir, ticket = other("capmut3.0o4COU"), other("base"), other("ASK-7914-mutant")
+        git("init", "-q", cwd=git_dir)
+        git("add", "-A", cwd=git_dir)
+        git("commit", "-qm", "only here", cwd=git_dir)
+        busy = other("capmut4")
+        live = [os.path.join(busy, "x.py")]
+        self.janitor("--apply", ahead_h=20, live=live)
+        self.assertEqual([d for d in (plain, git_dir, ticket, busy) if not os.path.exists(d)], [])
+        # The ticket rule proves and saves what it takes. What it keeps, this rule keeps too.
+        self.janitor("--apply", "--rules", "systmp-opencode", ahead_h=25, live=live)
+        self.assertEqual([d for d in (plain, git_dir, ticket, busy) if os.path.exists(d)], [ticket, busy])
+        self.janitor("--apply", ahead_h=25, live=live)
+        self.assertEqual([d for d in (ticket, busy) if os.path.exists(d)], [busy])
+        store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
+        saved = []
+        for n in os.listdir(store):
+            if "_base" in n:
+                with tarfile.open(os.path.join(store, n)) as tf:
+                    saved += tf.getnames()
+        self.assertTrue(any(n.startswith(".git/objects/") for n in saved), saved)
+
     # -- the plan
 
     def test_a_dry_run_can_show_what_the_low_disk_run_would_take(self):
