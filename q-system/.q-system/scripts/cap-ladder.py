@@ -4168,6 +4168,15 @@ def head_read(slug: str, head: str) -> bool:
     return any(r.get("head_sha") == head for r in _verdict_records(slug))
 
 
+def head_approved(slug: str, head: str) -> bool:
+    """True when a reviewer with tools approved this sha, also when a second seat refused after it.
+
+    head_read() and this read the same records: PR 1508 round 7, a demoted approval was a read
+    to the one and a refusal to the other, and the closing rung skipped its pass.
+    """
+    return any(r.get("head_sha") == head and r.get("verdict") in APPROVES for r in _verdict_records(slug))
+
+
 def seats_answered(slug: str, number: int, since: str) -> bool:
     """Has a reviewer with tools given a verdict on ANOTHER PR, in any repo, since then?
 
@@ -4522,7 +4531,8 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             row.pop("pending_close", None)     # a close decided at another head
             row.pop("pending_close_head", None)
     rec = review_record(REVIEWS, slug, pr["number"]) if pr else {}
-    approved = bool(head) and rec.get("head_sha") == head and rec.get("verdict") in APPROVES
+    approved = bool(head) and ((rec.get("head_sha") == head and rec.get("verdict") in APPROVES)
+                               or head_approved(slug, head))
     if approved and not spared(row, slug, pr):
         # A close decided before the approval. Finishing it would skip the pass and cancel
         # approved work (found on merged PR 1613).
