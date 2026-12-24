@@ -868,7 +868,8 @@ class TestD1LaneHasAScheduledCaller(unittest.TestCase):
         self.assertIn("alert-triage run", cmd)
         self.assertIn("--apply", cmd)
         self.assertEqual(d["Label"], path.stem, "label and filename disagree")
-        self.assertIn("StartCalendarInterval", d)
+        self.assertNotIn("StartCalendarInterval", d)
+        self.assertEqual(d["StartInterval"], 7200)
 
     def test_the_template_is_portable(self):
         """install-plist.sh materializes __KIPI_REPO__/__HOME__; a hardcoded home

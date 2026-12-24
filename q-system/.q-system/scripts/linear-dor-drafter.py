@@ -164,11 +164,12 @@ START_UNREACHABLE = "unreachable-at-start"
 
 # ...but edge-triggered alone buys UNBOUNDED silence: miss the one ping and a
 # three-week outage is three weeks of nothing. launchd-health-check.py solves the
-# same problem with FAIL_PING_TTL_SECONDS = 6h, which for a job that runs once a
-# night degenerates to a ping every night. So the cadence is counted in nights
-# instead: night 1, then every 7th. Once a week says "still dark" without
-# training the founder to swipe the channel away.
+# same problem with FAIL_PING_TTL_SECONDS = 6h. This job now runs every 2 hours,
+# so the bound is counted in runs, not nights: run 1, then every 84th (12 runs a
+# day for 7 days). Once a week says "still dark" without training the founder to
+# swipe the channel away.
 START_UNREACHABLE_REPING_NIGHTS = 7
+START_UNREACHABLE_REPING_INTERVALS = START_UNREACHABLE_REPING_NIGHTS * 12
 
 # Linear does NOT answer {"issue": null} for an id it does not have. It answers
 # HTTP 200 with an `errors` array, and linear-sync.graphql raises on any errors
@@ -1527,21 +1528,21 @@ def main() -> int:
                          {})["teams"]["nodes"][0]["id"]
     except Exception as exc:  # noqa: BLE001
         # Nothing has been attempted, so nothing new is lost -- but the backlog
-        # stops draining and the night is a no-op. Leave a heartbeat, keep the
+        # stops draining and the run is a no-op. Leave a heartbeat, keep the
         # held failures, and ping once per outage. See START_UNREACHABLE.
         print(f"linear unreachable: {exc}", file=sys.stderr)
-        nights = (prior.get("down_nights") or 0) + 1 if (
+        run_count = (prior.get("down_runs") or 0) + 1 if (
             prior.get("failures_reported") == START_UNREACHABLE) else 1
         write_state(ran_at=_now(), drafted=0, failed=0, carried_in=0,
-                    failures_reported=START_UNREACHABLE, down_nights=nights,
+                    failures_reported=START_UNREACHABLE, down_runs=run_count,
                     pending_failures=held, remaining=None)
-        if nights == 1 or nights % START_UNREACHABLE_REPING_NIGHTS == 0:
+        if run_count == 1 or run_count % START_UNREACHABLE_REPING_INTERVALS == 0:
             note = f" {len(held)} earlier failure(s) still unfiled." if held else ""
-            notify(f"linear-dor: Linear unreachable at start for {nights} night(s), "
+            notify(f"linear-dor: Linear unreachable at start for {run_count} run(s), "
                    f"the DoR drip is not running.{note} Next ping in "
-                   f"{START_UNREACHABLE_REPING_NIGHTS} nights if it stays down.")
+                   f"{START_UNREACHABLE_REPING_INTERVALS} runs if it stays down.")
         print(f"dor-drafter: SKIPPED, Linear unreachable at start "
-              f"(night {nights}); {len(held)} failure(s) still held")
+              f"(run {run_count}); {len(held)} failure(s) still held")
         if args.heartbeat:
             heartbeat(0, 0, error="linear-unreachable")
         return 0
