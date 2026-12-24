@@ -2467,6 +2467,7 @@ if [ "$DISPATCH_OK" -eq 1 ]; then
 else
   say "DISPATCH DIED: $NEXT was launched but no converge process is alive after 10s"
   page "kipi dispatch: $NEXT was launched but died immediately -- the loop is spending budget and doing no work. Do: check ~/.config/kipi/converge-$NEXT.log and whether launchd is reaping the child."
-  exit 1
+  PASS_PID=""  # no run, so the next pass has none to count
+  exit 5  # kipi-dispatch-pinned.sh goes on after one of these (ASK-7444)
 fi
 exit 0

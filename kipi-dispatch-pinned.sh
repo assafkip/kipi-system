@@ -267,6 +267,25 @@ turn_log() {
   disp="$(printf '%s' "$v" | sed -n 's/.*dispatched=\(ASK-[0-9]*\).*/\1/p')"
   say "turn: $repo started ${disp:-nothing}"
 }
+# --- DEAD RUN:BEGIN (ASK-7444) ------------------------------------------------
+# A run that dies at launch (kipi-dispatch.sh exit 5) says little about the next ticket,
+# and it ended the whole tick 12 times from 2026-12-05 to 12-23: on 12-23 one failed read
+# of a PR cost a tick with 2 lanes free. The tick goes on and does not offer that ticket
+# again. TWO IN A ROW, with no run that stayed up between them, is the machine and not a
+# ticket: the tick ends, so a broken machine costs two launches, not one per ready ticket.
+dead_before=0
+tick_goes_on() {  # reads and sets rc; reads the pass's verdict
+  if [ "$rc" = "5" ] && [ "$dead_before" = "0" ]; then
+    dead_before=1; rc=0
+    started=$((started - 1))  # the loop counts every dispatched ticket; this one holds no lane
+    say "the run died at launch; the tick goes on with the other tickets"
+    return 0
+  fi
+  [ "$rc" = "0" ] || return 1
+  if grep -q 'dispatched=ASK-' "$PASS_FILE" 2>/dev/null; then dead_before=0; fi
+  return 0
+}
+# --- DEAD RUN:END ---
 pass=0; rc=0; started=0; started_pids=""
 # Repos the rotation entered this tick and found nothing to start in. The capacity
 # passes skip them, so an idle repo costs one pass a tick, not two (ASK-7470).
@@ -289,7 +308,7 @@ while :; do
       KIPI_DISPATCH_STALE_RETRY="$(stale_retry_left)" \
     bash "$PINNED/kipi-dispatch.sh" "$@"
   rc=$?
-  [ "$rc" = "0" ] || break
+  tick_goes_on || break
   verdict="$(cat "$PASS_FILE" 2>/dev/null)"
   if stale_readvance; then pass=$((pass - 1)); continue; fi
   turn_log
@@ -372,7 +391,7 @@ capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started
     rm -f "$PASS_FILE" 2>/dev/null || true
     run_capacity_pass "$skip_repos${had_turn:+ $had_turn}" "$skip_issues" "$@"
     rc=$?
-    [ "$rc" = "0" ] || break
+    tick_goes_on || break
     verdict="$(cat "$PASS_FILE" 2>/dev/null)"
     if stale_readvance; then lane=$((lane - 1)); continue; fi
     entered="$(printf '%s' "$verdict" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
