@@ -18,6 +18,8 @@ The rule_gate reads this file as the enforcer named in sana.md's preamble.
 import json
 from pathlib import Path
 
+import pytest
+
 QS = Path(__file__).resolve().parents[1]
 DECISION = QS / "sana-startup.json"
 PROPOSAL = QS / "proposals" / "sana-lean-startup.json"
@@ -153,11 +155,12 @@ def test_fleet_rules_block_covers_the_rules_a_builder_needs():
     assert _omit_edits()[1]["anchor"] == "Rule-ID: RULE-2026-11-13-LEAN\n"
 
 
+@pytest.mark.outside_state("reads the live ~/.claude/agents/sana.md, which no commit here can "
+                           "change; fleet-health-daily.py runs it daily (ASK-7719)")
 def test_live_sana_agent_carries_the_decision():
     # Ties the record to the file the CLI reads, so a re-cut sana.md (ASK-6034) that
     # drops the key or the block goes red here. Read-only; skipped where it is absent.
     import os
-    import pytest
     live = Path(os.path.expanduser("~/.claude/agents/sana.md"))
     if not live.is_file():
         pytest.skip("no live sana agent on this machine")
@@ -250,11 +253,12 @@ def test_tools_line_never_lands_in_the_body():
     raise AssertionError("no omitClaudeMd anchor must refuse, not edit")
 
 
+@pytest.mark.outside_state("reads the live ~/.claude/agents/sana.md, which no commit here can "
+                           "change; fleet-health-daily.py runs it daily (ASK-7719)")
 def test_live_sana_agent_carries_the_allowlist():
     # The record is only true if the file the CLI loads matches it. Set comparison: a
     # later add-a-tool insert puts its name at the front of the line.
     import os
-    import pytest
     live = Path(os.path.expanduser("~/.claude/agents/sana.md"))
     if not live.is_file():
         pytest.skip("no live sana agent on this machine")
