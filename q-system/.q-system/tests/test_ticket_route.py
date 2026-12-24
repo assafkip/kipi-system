@@ -16,6 +16,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -178,6 +179,50 @@ class Door(unittest.TestCase):
         lib = SCRIPTS / "env-failure-lib.sh"
         held = subprocess.run(["bash", "-c", f'. "{lib}"; is_environmental "$1"', "_", r.stdout])
         self.assertEqual(held.returncode, 0, "the worker would charge this outage to the ticket")
+
+    def scratch_door(self, tmpdir, root):
+        """The box fleet-run.sh asks Codex for, as Codex gets it."""
+        cx = self.tmp / "cx"
+        cx.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "{self.tmp}/cx.argv"\n')
+        cx.chmod(0o755)
+        home = self.tmp / "home" / ".codex"
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "auth.json").write_text("{}")   # a fake login in the temp HOME
+        r = self.door("review", "--model", "codex:primary", "--root", str(root), "--codex-model", "m",
+                      "--sandbox", "scratch", "--", "p", KIPI_CODEX_BIN=str(cx), TMPDIR=str(tmpdir))
+        argv = (self.tmp / "cx.argv").read_text().splitlines() if (self.tmp / "cx.argv").exists() else []
+        return r, argv
+
+    def test_the_scratch_box_opens_one_folder(self):
+        tree, scratch = self.tmp / "tree", self.tmp / "scratch"
+        tree.mkdir()
+        scratch.mkdir()
+        r, argv = self.scratch_door(scratch, tree)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([a for a in argv if "write" in a],
+                         [f'permissions.review.filesystem={{":root"="read","{scratch.resolve()}"="write"}}'])
+        self.assertIn("permissions.review.network={enabled=false}", argv)
+        self.assertIn('default_permissions="review"', argv)
+        if not shutil.which("codex") or sys.platform != "darwin":
+            self.skipTest("the box itself runs where codex is installed")
+        # The real box, no model asked: one pytest file runs, a write into the checkout does not.
+        (tree / "test_one.py").write_text("def test_one(tmp_path):\n    (tmp_path / 'f').write_text('x')\n")
+        conf = [x for a in argv if a.startswith("permissions.") for x in ("-c", a)]
+        box = subprocess.run(["codex", "sandbox", "-P", "review", *conf, "-C", str(tree), "bash", "-c",
+                              f"'{sys.executable}' -m pytest -q -p no:cacheprovider test_one.py; touch in-checkout; "
+                              "curl -sS -m 5 https://api.github.com >/dev/null 2>&1 && echo NETWORK"],
+                             capture_output=True, text=True, timeout=90,
+                             env=dict(os.environ, TMPDIR=str(scratch), PYTHONDONTWRITEBYTECODE="1"))
+        self.assertIn("1 passed", box.stdout, box.stdout + box.stderr)
+        self.assertFalse((tree / "in-checkout").exists(), "the box let a write into the checkout")
+        self.assertNotIn("NETWORK", box.stdout)
+
+    def test_a_temp_folder_that_holds_the_checkout_is_refused(self):
+        tree = self.tmp / "tree"
+        (tree / ".git").mkdir(parents=True)
+        for tmpdir in (self.tmp, tree, tree / ".git", "/", self.tmp / "not-there"):
+            r, argv = self.scratch_door(tmpdir, tree)
+            self.assertEqual((r.returncode, argv), (2, []), (tmpdir, r.stdout + r.stderr))
 
     def test_codex_sandbox_reaches_codex_and_only_s_modes_pass(self):
         # PR #1278 CI: the door hard-coded "-s read-only", so the reviewer's
