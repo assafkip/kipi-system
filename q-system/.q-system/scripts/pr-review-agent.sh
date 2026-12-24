@@ -2551,7 +2551,8 @@ a level or drop it.
 Each finding comes with a reproducer you ran and its real output. If you cannot
 make it fail, drop it; that is a correct outcome. Write reproducers under
 \$TMPDIR. For a copy of the tree to change, run git worktree add --detach
-\"\$TMPDIR/copy\" HEAD from the tree you are in. Do not clone and do not write
+\"\$TMPDIR/copy\" HEAD from the tree you are in; if that is refused, run
+git archive -o \"\$TMPDIR/copy.tar\" HEAD and unpack it there. Do not clone and do not write
 outside \$TMPDIR: it is deleted when you finish, and a copy elsewhere outlives the
 review and fills the disk. Do not modify the repo, commit or push.
 
@@ -2895,6 +2896,11 @@ reap_finished_review_trees
 # inside the PR's worktree so it loads that PR's own .claude/settings.json.
 # Follow-up ASK-2648: no gh token in the claude engine's environment, or no Bash.
 CODEX_SANDBOX="-s read-only"
+# The chain's Codex may also write in this run's own temp folder, and nowhere else (ASK-7844):
+# read-only, it could not run one test (PR #1622 round 2: "Runtime tests could not start").
+# None of the reasons above moves: still no network, no gh, no write into a checkout or the
+# review records. fleet-run.sh turns the word into the box.
+CODEX_CHAIN_SANDBOX="scratch"
 # codex-sandbox-end
 run_engine() {   # run_engine <claude|codex> <destination-file>
   local _live="$2.live" _rc
@@ -2949,7 +2955,7 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
                 "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --prompt-file '$REVIEW_SCRATCH/chain-prompt.txt' --context-dir '$PR_CONTEXT_DIR' --files-from '$PR_CONTEXT_DIR/pr.fork' --root '$REVIEW_ROOT' </dev/null > '$2' 2>&1"
             else
               run_bounded "$TIMEOUT_SECONDS" bash -c \
-                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --root '$REVIEW_ROOT' --codex-model '$CODEX_MODEL' --sandbox '$CODEX_SANDBOX' -- \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT"
+                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --root '$REVIEW_ROOT' --codex-model '$CODEX_MODEL' --sandbox '$CODEX_CHAIN_SANDBOX' -- \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT"
             fi ;;
   esac
   _rc=$?
