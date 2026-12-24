@@ -1282,19 +1282,33 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _started_after(pid: int, marker: pathlib.Path) -> bool:
+    """linear-claim.py's answer, or False: without it the marker stands."""
+    try:
+        spec = importlib.util.spec_from_file_location("claim_for_stall_sweep", HERE / "linear-claim.py")
+        claim = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = claim
+        spec.loader.exec_module(claim)
+        return claim.started_after(pid, str(marker))
+    except Exception:
+        return False
+
+
 def review_run_live(f: pathlib.Path, pid_alive=_pid_alive) -> bool:
     """True when a review's own .live marker names a process that still exists.
 
     The marker is written by run_engine before the engine starts and removed when
     it returns, so a live PID is the writer's proof, not an age inference. A marker
-    left by a killed run names a dead PID and does not hide the stub.
+    left by a killed run names a dead PID and does not hide the stub. Nor does one whose
+    number was given out again: that process started after the marker (ASK-7562).
     """
+    marker = f.with_name(f.name + LIVE_SUFFIX)
     try:
-        text = f.with_name(f.name + LIVE_SUFFIX).read_text().strip()
+        text = marker.read_text().strip()
         pid = int(text.splitlines()[0])
     except (OSError, ValueError, IndexError):
         return False
-    return pid_alive(pid)
+    return pid_alive(pid) and not _started_after(pid, marker)
 
 
 def killed_review_stubs(dirs, now: datetime, pid_alive=_pid_alive) -> list:

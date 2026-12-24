@@ -134,7 +134,7 @@
    "symptom": [
     {
      "log": ".config/kipi/linear-worker.log",
-     "re": "commit of the runner's edits was refused|uncommitted edits stashed"
+     "re": "commit of the runner's edits was refused|commit refused for good|uncommitted edits stashed"
     }
    ],
    "target": 0,
@@ -784,7 +784,7 @@
     },
     {
      "log": ".local/state/kipi/kipi-system/logs/checkout-follow.out.log",
-     "re": " tick: (?!(?:(?:ok|busy|delegated|fetch-failed|missing|no-upstream|diverged) \\d+(?:, )?)+$)"
+     "re": " tick: (?!(?:(?:ok|busy|delegated|fetch-failed|missing|no-upstream|diverged|unlanded) \\d+(?:, )?)+$)"
     }
    ],
    "target": 0,

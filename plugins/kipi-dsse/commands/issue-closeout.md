@@ -85,11 +85,17 @@ Close the active DSSE issue. Execute in order:
    `allowed_files`, it ran after the issue was loaded, and no other issue's close row
    already holds it. A missing `exit_code` does not skip the crash check.
 
-   If the spec has a `run_step`, `close` also needs the `ran` receipt (ASK-3829), so it runs
-   after the merge. `issue_runner.py run-step --pr <n> --repo <owner/name> --checkout <path>`
-   runs the declared command in the deployed checkout. It refuses unless the PR merged this
-   issue's commit and the checkout holds that merge with nothing edited on top. BUILT is the
-   merge; RUN is this receipt.
+   If the spec has a `run_step`, close before the merge as usual (ASK-4947). The step needs the
+   deployed checkout, so it can only run later: the receipt says `after_the_merge: pending`, and
+   `spec-merge-gate.py` takes that receipt. Commit the order file, the receipt, and the gate file
+   and review note if there are any, in one commit with nothing else in it: the approval then stays.
+   The Linear ticket stays open until the step is green. A `run_step` with an absolute or home path
+   is refused, because its proof goes into a public ledger.
+
+   `issue_runner.py run-step --pr <n> --repo <owner/name> --checkout <path>` runs the declared
+   command in the deployed checkout (ASK-3829). It refuses unless the PR merged this issue's commit
+   and the checkout holds that merge with nothing edited on top. A step that ran red is not pending:
+   `close` refuses until it is fixed and run again.
 
    `close` re-runs the gate as a final check (receipts present + zero in-scope pending findings + no invalid dispositions), flips `status: closed` in the spec, and clears the state file. Do not edit the spec or state file manually to bypass it.
 
