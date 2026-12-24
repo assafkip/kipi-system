@@ -1,0 +1,21 @@
+{
+ "schema_version": 1,
+ "slug": "ticket-needs-consumer-connector-names",
+ "reason": "ASK-6861: the connector renamed save_issue on 2026-12-22 and the hook now covers every tool that makes, changes or reopens a ticket. The rule still named the old tool.",
+ "edits": [
+  {
+   "file": ".claude/rules/ticket-needs-consumer.md",
+   "op": "replace",
+   "anchor": "and the PreToolUse hook on `mcp__linear__save_issue`.",
+   "insert": "and the PreToolUse hook on every Linear connector tool that makes, changes or reopens a ticket (names in `q-system/.q-system/scripts/linear_connector.py`).",
+   "reason": "ASK-6861: the hook no longer hangs on one tool name"
+  },
+  {
+   "file": ".claude/rules/ticket-needs-consumer.md",
+   "op": "replace",
+   "anchor": "and for mcp__linear__save_issue through the PreToolUse hook.",
+   "insert": "and for the Linear connector's ticket tools (linear_connector.py) through the PreToolUse hook.",
+   "reason": "ASK-6861: same fact in the enforcement note"
+  }
+ ]
+}
