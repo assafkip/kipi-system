@@ -945,6 +945,22 @@ instance_ahead_candidates() {
   done < <(rsync -ain "$src/" "$dest/" "$@" 2>/dev/null || true)
 }
 
+# The skeleton's committed q-system/, unpacked into the empty folder $1.
+#
+# THROUGH A FILE, NEVER `git archive | tar` (ASK-7854). tar stops at the archive's end
+# marker while git may still be writing the padding behind it; git then takes SIGPIPE and
+# pipefail reports a COMPLETE export as failed. Measured 2026-12-23 on a busy machine:
+# 14 of 1600 exports, git 141, tar 0, every file there. The instance was then counted as
+# Failed and kept its old version, and the instance-ahead scan was skipped.
+export_q_system() {
+  local dest="$1" tarball rc=0
+  tarball="$(mktemp)" || return 1
+  { git -C "$SCRIPT_DIR" archive --format=tar -o "$tarball" HEAD -- q-system/ \
+      && tar -x -f "$tarball" -C "$dest"; } || rc=1
+  rm -- "$tarball"
+  return "$rc"
+}
+
 # Every scope the run writes, from the same sources: the skeleton's committed
 # q-system/ (git archive HEAD, as the real sync uses), each managed plugin from
 # the working tree (as the plugins rsync uses), and the three .claude/ md dirs
@@ -954,8 +970,7 @@ instance_ahead_preflight() {
   INSTANCE_AHEAD_HITS=0
   VOICELOOP_AHEAD_HITS=0
   src_tmp="$(mktemp -d)"
-  if git -C "$SCRIPT_DIR" archive --format=tar HEAD -- q-system/ 2>/dev/null \
-      | tar -x -C "$src_tmp" 2>/dev/null; then
+  if export_q_system "$src_tmp"; then
     dest="$path"
     [ -n "$prefix" ] && dest="$path/$prefix"
     # shellcheck disable=SC2046
@@ -1733,7 +1748,7 @@ SYNC_GUARD_REFUSED=""
 sync_guard_stream() {
   local path="$1" prefix="$2" itype="$3" src_tmp="$4" plugin_name kept
   if [ "$itype" != "direct-clone" ] && [ -d "$path/$prefix" ]; then
-    git -C "$SCRIPT_DIR" archive --format=tar HEAD -- q-system/ | tar -x -C "$src_tmp" || return 1
+    export_q_system "$src_tmp" || return 1
     # Same function, same archive shape as the real sync, so the guard judges
     # against the list that sync restores. stdout here is the guard's stdin.
     mkdir -p "$src_tmp/.snap" &&
@@ -4243,7 +4258,7 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
     echo "  Syncing $prefix/ from skeleton..."
     if [ "$DRY_RUN" != "--dry-run" ] || [ "$MODEL_RUN" = "1" ]; then
       ARCHIVE_TMP=$(mktemp -d)
-      if git -C "$SCRIPT_DIR" archive --format=tar HEAD -- q-system/ 2>/dev/null | tar -x -C "$ARCHIVE_TMP" 2>/dev/null; then
+      if export_q_system "$ARCHIVE_TMP"; then
         # Snapshot untracked instance files before the destructive --delete.
         # `git ls-files --others` lists untracked files INCLUDING gitignored ones
         # (so it covers q-system/sources/ etc. that `git stash -u` would miss).
@@ -4359,7 +4374,7 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
       # source AND the same excludes the real run uses, so --dry cannot drift from
       # what a real run would change/delete.
       DRY_TMP=$(mktemp -d)
-      if git -C "$SCRIPT_DIR" archive --format=tar HEAD -- q-system/ 2>/dev/null | tar -x -C "$DRY_TMP" 2>/dev/null; then
+      if export_q_system "$DRY_TMP"; then
         CHANGED=$(rsync -ain --delete "$DRY_TMP/q-system/" "$path/$prefix/" \
           $(rsync_owned_excludes) 2>/dev/null)
         if [ -n "$CHANGED" ]; then

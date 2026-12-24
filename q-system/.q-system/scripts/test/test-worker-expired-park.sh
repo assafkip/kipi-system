@@ -217,8 +217,8 @@ grep -qE '\[dry\] pick priority ASK-990 0$' <<<"$OUTU" \
   || bad "the urgent-slot scan reads an expired Urgent park as 0" "$(printf '%s\n' "$OUTU" | grep -E 'pick priority|would work|ready issue' | head -3)"
 # What the copy guarantees, and only that (PR #673 delta, minor): the worker's own
 # libraries beside it and terminal-states.json one level up, so a missing table
-# is not why a mutant behaves differently. The pick this mutant runs is below the
-# WIP ceiling, so the table is never read on this path, and plugins/ still resolves
+# is not why a mutant behaves differently. The pick this mutant runs closes
+# no PR, so the table is never read on this path, and plugins/ still resolves
 # outside the copy; neither matters to a pick-priority line.
 MUTW="$WORK/mut/scripts"; mkdir -p "$WORK/mut"; cp -R "$REPO_SCRIPTS" "$MUTW"
 # The copy sits outside the repo, so claude_failover.py cannot find plugins/kipi-core beside it

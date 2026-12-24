@@ -108,7 +108,7 @@ def test_a_ladder_raise_through_cap_ladder_py_writes_the_pair(tmp_path, monkeypa
 
 
 def test_the_worker_asks_the_same_helper_the_reviewer_asks():
-    # PR #1225 round 1: the worker's WIP ceiling counted per PR, so a successor passed it and its
+    # PR #1225 round 1: the worker's cap check counted per PR, so a successor passed it and its
     # review was then refused. Same helper, same arguments.
     w = (SCRIPTS / "linear-worker.sh").read_text()
     assert 'review-rounds.py" count' in w and '--head "${_wb#*$' in w and '--repo "$TARGET_REPO"' in w

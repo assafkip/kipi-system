@@ -254,6 +254,7 @@ def test_every_founder_notify_caller_has_a_census_case():
     assert not stale, f"{stale} have a census case but no longer call founder_notify"
 
 
+@pytest.mark.mac_only  # skips on a GitHub runner, so the commit runs it (ASK-7719)
 @pytest.mark.parametrize("caller", sorted(CASES))
 def test_every_founder_message_passes_chiefs_phone_gate(caller, chief, tmp_path, monkeypatch):
     """Claim (a): each caller's own template on clean data passes chief DIRECTLY.
@@ -279,6 +280,7 @@ def test_an_engineering_caller_goes_to_sana_on_purpose(caller):
     assert caller not in CASES
 
 
+@pytest.mark.mac_only  # skips on a GitHub runner, so the commit runs it (ASK-7719)
 def test_the_replica_refuses_what_chief_refuses(chief):
     """A gate check that cannot fail is not one. The digest's old first line with an
     id, a dash and a PR number is refused; a plain count line passes."""
@@ -307,6 +309,7 @@ def test_digest_blocked_wording_cannot_drift(tmp_path):
     _load("daily_linear_digest_aligned", "daily-linear-digest.py")  # the shipped tuples load
 
 
+@pytest.mark.mac_only  # skips on a GitHub runner, so the commit runs it (ASK-7719)
 def test_a_brief_naming_a_ticket_reaches_him_through_the_fallback(chief):
     """PR #749 review, major 2: a mail subject carrying a Linear id made chief refuse
     the whole brief; it reached nobody and became a Sana ticket. Now the child sees the
