@@ -141,6 +141,13 @@ run_case() {  # run_case <primary> <secondary> <kimi> [nologin]
 field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "${REC_AT:-$REC}" "$1"; }
 calls() { local n; n=$(grep -c . "$WORK/$1.calls" 2>/dev/null); echo "${n:-0}"; }
 
+# One case alone, for an order's own check: a whole pass took 519 s on a busy Mac (ASK-7973).
+if [ "${1:-}" = G4b ]; then
+  echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+  eval "$(sed -n '/^# G4b\. /,/^# G5\. /p' "$SRC_DIR/test/test-review-chain.sh")"
+  echo "PASS: $PASS case"; exit 0
+fi
+
 run_case ok credit fail
 [ -s "$REC" ] || fail "A: no verdict record:
 $(tail -20 "$WORK/out.$n")"

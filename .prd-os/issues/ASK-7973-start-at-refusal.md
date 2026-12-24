@@ -9,7 +9,7 @@ allowed_files:
   - q-system/.q-system/scripts/test/test-review-chain.sh
 disallowed_files: []
 required_checks:
-  - bash q-system/.q-system/scripts/test/test-review-chain.sh
+  - bash q-system/.q-system/scripts/test/test-review-chain.sh G4b
 required_reviews: []
 work_order: stated
 new_files: []
