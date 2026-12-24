@@ -415,7 +415,10 @@ second_read() {  # second_read <reject|ok> [lane]: prints one line per start of 
 unset KIPI_LANES_DIR
 [ "$(second_read reject)" = "REQUEST CHANGES" ] || fail "G4b: a refusal did not start the dispatcher once, after the record:
 $(tail -8 "$WORK/out.g4b")"
+[ "$(ls "$WORK/home/.config/kipi/repair-turns" | wc -l | tr -d ' ')" = 1 ] || fail "G4b: the refusal left no turn for its repo (ASK-7444)"
+rm -f "$WORK/home/.config/kipi/repair-turns/"*
 [ -z "$(second_read reject lane)" ] || fail "G4b: the dispatcher was started for a ticket a session's lane holds"
+[ -z "$(ls "$WORK/home/.config/kipi/repair-turns" 2>/dev/null)" ] || fail "G4b: a lane's ticket left a turn for its repo"
 grep -q "no dispatcher start for PR #1: lane marker: a session" "$WORK/out.g4b" || fail "G4b: no line says why nothing was started"
 [ -z "$(second_read ok)" ] || fail "G4b: an approval started the dispatcher"
 unlink "$SK/scripts/linear-sync.py"; unlink "$WORK/ticket"

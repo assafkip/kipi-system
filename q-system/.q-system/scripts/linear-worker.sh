@@ -339,6 +339,7 @@ ONLY_ISSUE=""
 TARGET_REPO_ARG=""
 RELEASE_ONLY=0
 ICEBOX_ONLY=0
+MAY_START=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -351,6 +352,9 @@ while [ $# -gt 0 ]; do
     # dispatcher picks with a dry run and works through converge --issue, and
     # neither writes the labels; this is the pass that does, spending no model call.
     --icebox-only) ICEBOX_ONLY=1 ;;
+    # May a run start here: the usage brake, the fetch, the base and one Linear call, then stop.
+    # kipi-dispatch.sh asks it for a repair, which needs no pick from the board (ASK-7444).
+    --may-start) MAY_START=1 ;;
     # Print the pick list and exit, before anything with a side effect. The
     # daily API-credit report's only source for "tickets left" (ASK-4311).
     --ready-json) READY_JSON=1 ;;
@@ -864,6 +868,20 @@ else
   fi
 fi
 export DEFAULT_BRANCH
+
+if [ "$MAY_START" = "1" ]; then
+  if INFRA="$(python3 -c 'import importlib.util as u, sys
+s = u.spec_from_file_location("ls", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+try:
+    m.graphql("query{viewer{id}}", {})
+except Exception as exc:
+    print(str(exc)[:200] or type(exc).__name__); raise SystemExit(1)' "$SCRIPT_DIR/linear-sync.py" 2>/dev/null)"; then
+    say "may start: the usage stop, git and Linear let a run start in $TARGET_REPO"
+  else
+    say "INFRA: linear unreachable (${INFRA:-no answer}). Not counted against any issue."
+  fi
+  exit 0
+fi
 
 # --- repo identity, for the project-scope filter -----------------------------
 # The worker cuts EVERY worktree from $TARGET_REPO (which defaults to $SKEL). An issue filed against

@@ -208,4 +208,32 @@ grep -qi "fetch" "$WORK/pages.txt" \
   || fail "the page no longer names the cause: $(head -1 "$WORK/pages.txt")"
 ok "--apply still pages and exits 9 on a failed fetch"
 
+# ===========================================================================
+# PART C -- --may-start, the short question a repair asks (ASK-7444)
+# ===========================================================================
+run_worker state3 "$WORK/breaker-pause.sh" --may-start; RC=$?
+[ "$RC" = "3" ] || fail "--may-start went past a holding usage brake (rc=$RC)"
+grep -q -- '--dry' "$WORK/breaker-calls.txt" || fail "--may-start spent the brake's trial run"
+run_worker state4 true --may-start; RC=$?
+[ "$RC" = "9" ] || fail "--may-start went past a failed fetch (rc=$RC)"
+git init -q --bare "$WORK/nowhere.git"; git -C "$WORK/nowhere.git" symbolic-ref HEAD refs/heads/main; git -C "$WORK/skel" push -q origin main
+# Linear, as the real call sees it: the stub takes the place of the one -c that loads linear-sync.py.
+cat > "$STUB/python3" <<EOF
+#!/usr/bin/env bash
+case "\${1:-} \${3:-}" in
+  "-c "*linear-sync.py) echo asked >> "$WORK/linear-calls.txt"; [ -z "\${LINEAR_SAYS:-}" ] || { echo "\$LINEAR_SAYS"; exit 1; }; exit 0 ;;
+  "- "*) echo board >> "$WORK/linear-calls.txt" ;;
+esac
+exec "$REAL_PY" "\$@"
+EOF
+: > "$WORK/linear-calls.txt"
+run_worker state5 true --may-start; RC=$?
+[ "$RC" = "0" ] && grep -q 'may start:' "$WORK/out.txt" && [ "$(cat "$WORK/linear-calls.txt")" = asked ] \
+  || fail "--may-start on a healthy machine: rc=$RC, calls $(tr '\n' ' ' < "$WORK/linear-calls.txt"), said $(tail -2 "$WORK/out.txt")"
+LINEAR_SAYS="HTTP 401" run_worker state6 true --may-start; RC=$?
+[ "$RC" = "0" ] && grep -q 'INFRA: linear unreachable (HTTP 401)' "$WORK/out.txt" && ! grep -q 'may start:' "$WORK/out.txt" \
+  || fail "--may-start with Linear down: rc=$RC, said $(tail -2 "$WORK/out.txt")"
+[ ! -s "$WORK/worked.txt" ] || fail "--may-start started an agent"
+ok "--may-start stops at the brake, a failed fetch and a silent Linear, never reads the board and starts nothing"
+
 echo "PASS ($PASS checks)"
