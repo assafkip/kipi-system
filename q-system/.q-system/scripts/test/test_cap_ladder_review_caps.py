@@ -776,12 +776,17 @@ def case_unread_head_never_lands() -> None:
         env["CAP_TEST_UNREAD"] = "1"
         add_issue(env, "ASK-1")
         T.led(env, "record-capout", "ASK-1", "capped")
+        # Reviewers answer on another PR, so a failed try here is this PR's and not an outage's.
+        # Each try is counted at the next run: one more run than tries.
+        (Path(env["CAP_LADDER_REVIEWS"]) / "o_other__pr-77.verdict.json").write_text(json.dumps(
+            {"pr": 77, "verdict": "APPROVE", "usable": True, "head_sha": "7" * 40,
+             "ts": "2026-11-09T05:00:00Z", "reviewed_by": "claude-opus-5"}))
         out = ""
-        for _ in range(tries):
+        for _ in range(tries + 1):
             out = T.ladder(env, "--apply")
         rv = T.log(env, "reviewer")
         red = [r for r in report_rows(env) if r.get("issue") == "ASK-1" and r.get("red")]
-        T.check("unread head never lands: two red waits, then the third failed review takes rung 1",
+        T.check("unread head never lands: three failed reviews, then rung 1 with no fourth",
                 len(rv) == tries and state_row(env, "ASK-1").get("rung") == 1
                 and "rung 1 (rca) taken" in out, (out, rv, red, state_row(env, "ASK-1")))
 
@@ -1522,6 +1527,10 @@ def case_live_head_guard_before_close() -> None:
                 world["live_heads"] = {"10": live}
                 env["CAP_TEST_UNREAD"] = "1"
                 want = f"{live[:10]} was read by no reviewer with tools, so no closing step this once"
+                # Its branch has had its reads, so the run comes to the close.
+                rows = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
+                rows["ASK-1"]["unread_reads"] = {"o/r:sana/ask-1": {"landed": 4, "fails": 0}}
+                Path(env["CAP_LADDER_STATE"]).write_text(json.dumps(rows))
             wpath.write_text(json.dumps(world))
             out = T.ladder(env, "--apply")
             after = json.loads(wpath.read_text())

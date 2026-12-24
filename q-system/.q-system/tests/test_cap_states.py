@@ -504,10 +504,17 @@ def test_unread_head(tmp_path):
     env["CAP_TEST_UNREAD"] = "1"
     checkout(env, tmp_path)
     capout(env)
-    # The stub reviewer leaves no verdict: two failed tries wait, the third takes the step.
+    # The stub reviewer leaves no verdict. While no reviewer answers on any PR that is an outage:
+    # four tries, more than the three that count, and still no step (ASK-7786).
+    for i in range(4):
+        run_case(env, "unread_head", review_delta=1, model_delta=0, rung_before=0, rung_after=0, pr_open=True)
+    # Another PR gets its verdict: from here two more failed tries wait, and the third counts to three.
+    (Path(env["CAP_LADDER_REVIEWS"]) / "o_other__pr-77.verdict.json").write_text(json.dumps(
+        {"pr": 77, "verdict": "APPROVE", "usable": True, "head_sha": "7" * 40, "ts": "2026-11-09T05:00:00Z",
+         "reviewed_by": "claude-opus-5"}))
     for i in range(2):
         run_case(env, "unread_head", review_delta=1, model_delta=0, rung_before=0, rung_after=0, pr_open=True)
-    run_case(env, "read_and_capped", review_delta=1, model_delta=1, rung_before=0, rung_after=1, pr_open=True)
+    run_case(env, "read_and_capped", review_delta=0, model_delta=1, rung_before=0, rung_after=1, pr_open=True)
 
 
 def test_ci_running(tmp_path):
