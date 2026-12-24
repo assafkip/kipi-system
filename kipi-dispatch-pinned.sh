@@ -389,6 +389,7 @@ run_capacity_pass() {  # run_capacity_pass <skip repos> <skip issues> [dispatch 
       KIPI_DISPATCH_RESERVED_RUNS="$started" KIPI_DISPATCH_RESERVED_PIDS="$started_pids" \
       KIPI_DISPATCH_CAPACITY_LANE=1 KIPI_DISPATCH_LANE_SKIP_REPOS="$skip_repos" \
       KIPI_DISPATCH_LANE_SKIP_ISSUES="$skip_issues" KIPI_DISPATCH_STALE_RETRY="$(stale_retry_left)" \
+      KIPI_DISPATCH_LANE_TURN_REPOS="${had_turn:-}" \
     bash "$PINNED/kipi-dispatch.sh" "$@"
   local pass_rc=$?
   turn_log

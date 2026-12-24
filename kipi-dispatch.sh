@@ -909,22 +909,46 @@ PACER_ROUTE_EOF
 # the worker's route_of into a second place. A 0 from the dry pick this script
 # already runs costs nothing extra and means the same thing the pass would find.
 #
-# ONLY A COUNT OF 0 IS REMEMBERED. "nothing ready (3 ready issue)" is a repo held
-# by a hold that can lift any minute; skipping it for an hour
-# would starve the busiest repo. The cost of the hour: a ticket made ready in an
-# empty repo waits up to EMPTY_REPO_TTL_S for its first pass.
+# AFTER THE HOUR IT IS ASKED LAST, NOT FIRST (ASK-7444). A repo with no live run goes before a
+# busy one, so each hour the empty repos were asked ahead of kipi-system. Measured 2026-12-24,
+# 4:04 to 10:12 AM PT: 44 turns in six empty repos and 16 in one whose only ticket was held,
+# 51 minutes in all. So an empty repo is offered only when no other repo has something left to
+# start, and it has its old place again once its answer is 4 hours old. The cost: while another
+# repo has work, a first ticket in an empty repo waits up to 4 hours, and so does a red PR there.
+#
+# A COUNT ABOVE 0 IS REMEMBERED FOR 15 MINUTES ONLY: "nothing ready (3 ready issue)" is a hold
+# that can lift any minute, so an hour would starve the busiest repo. A repo that starts
+# something is forgotten at once.
 #
 # One writer (empty_repo_note, at the "nothing ready" exit), one reader (pick_list).
 EMPTY_REPOS_FILE="${KIPI_DISPATCH_EMPTY_FILE:-$HOME/.config/kipi/dispatch-empty-repos.tsv}"
 EMPTY_REPO_TTL_S="${KIPI_DISPATCH_EMPTY_TTL_S:-3600}"
-empty_repo_recent() {  # empty_repo_recent <name> -> 0 when its last 0-ready answer is inside the TTL
-  local now at
+EMPTY_REPO_LATE_S="${KIPI_DISPATCH_EMPTY_LATE_S:-14400}"
+HELD_REPO_TTL_S="${KIPI_DISPATCH_HELD_TTL_S:-900}"
+repo_memory() {  # repo_memory <name>: skip (asked not long ago), late (asked last), or nothing
+  local now at count age
   now="${KIPI_DISPATCH_NOW:-$(date +%s)}"
-  at="$(awk -F'\t' -v n="$1" '$1 == n { t = $2 } END { print t }' "$EMPTY_REPOS_FILE" 2>/dev/null)"
-  case "$at" in ''|*[!0-9]*) return 1 ;; esac
-  [ $((now - at)) -lt "$EMPTY_REPO_TTL_S" ]
+  # A row from before the count was written has two fields, and it was always a 0.
+  IFS=' ' read -r at count <<<"$(awk -F'\t' -v n="$1" '$1 == n { t = $2; c = ($3 == "" ? 0 : $3) } END { print t, c }' "$EMPTY_REPOS_FILE" 2>/dev/null)"
+  case "$at" in ''|*[!0-9]*) return 0 ;; esac
+  age=$((now - at))
+  if [ "$count" != "0" ]; then
+    [ "$age" -ge "$HELD_REPO_TTL_S" ] || echo skip
+  elif [ "$age" -lt "$EMPTY_REPO_TTL_S" ]; then echo skip
+  elif [ "$age" -lt "$EMPTY_REPO_LATE_S" ]; then echo late
+  fi
 }
-empty_repo_note() {  # empty_repo_note <name> <ready count>: remember a 0, forget anything else
+repo_left_to_ask() {  # repo_left_to_ask <names...> -> 0 when one of them may still start something this tick
+  local name
+  for name in "$@"; do
+    [ "${CAPACITY_LANE:-0}" = "1" ] || return 0
+    # A repo that had its turn in this round comes again in the next one: it is not done.
+    case " ${KIPI_DISPATCH_LANE_TURN_REPOS:-} " in *" $name "*) return 0 ;; esac
+    case " ${KIPI_DISPATCH_LANE_SKIP_REPOS:-} " in *" $name "*) ;; *) return 0 ;; esac
+  done
+  return 1
+}
+empty_repo_note() {  # empty_repo_note <name> <ready count>: remember it; no count forgets the repo
   local now tmp
   now="${KIPI_DISPATCH_NOW:-$(date +%s)}"
   tmp="$EMPTY_REPOS_FILE.$$"
@@ -932,7 +956,7 @@ empty_repo_note() {  # empty_repo_note <name> <ready count>: remember a 0, forge
   # `if`, not `[ ] && printf`: as the group's last command a false test made the
   # group fail, the mv never ran, and a repo that got tickets stayed skipped.
   { awk -F'\t' -v n="$1" '$1 != n' "$EMPTY_REPOS_FILE" 2>/dev/null
-    if [ "$2" = "0" ]; then printf '%s\t%s\n' "$1" "$now"; fi
+    if [ -n "$2" ]; then printf '%s\t%s\t%s\n' "$1" "$now" "$2"; fi
   } > "$tmp" 2>/dev/null && mv -f "$tmp" "$EMPTY_REPOS_FILE" 2>/dev/null \
     || { rm -f "$tmp" 2>/dev/null; say "empty-repo memory: could not write $EMPTY_REPOS_FILE; $1 will be asked again next pass"; }
   return 0
@@ -970,16 +994,20 @@ empty_repo_count_is_whole() {  # empty_repo_count_is_whole <target path> <exclud
 # A REFUSED REPO IS SKIPPED, NOT A WALL. It drops out of the list and the rotation
 # carries on past it; a repo that is permanently unsafe must not stall the repos
 # behind it forever.
+# pick_list [late]: the repos to ask, or with `late` only those that are asked last.
 pick_list() {
-  local name path remote out empty=""
+  local name path remote out memory empty="" listed="" late=""
   while IFS=$'\t' read -r name path remote; do
     [ -n "$name" ] || continue
     # Before the preflight on purpose: the preflight is part of what a known-empty
     # repo costs (EMPTY-REPO MEMORY above).
-    if empty_repo_recent "$name"; then
+    memory="$(repo_memory "$name")"
+    if [ "$memory" = "skip" ]; then
       empty="${empty:+$empty }$name"
       continue
     fi
+    [ "$memory" != "late" ] || late="${late:+$late }$name"
+    [ "$memory" = "${1:-}" ] || continue
     if [ "$path" = "$REPO" ]; then
       # The home repo skips repo-preflight (it is the checkout this runs from), but
       # NOT the kill switch. SCAR (ASK-5803): usage-pacer.py writes .kipi-no-dispatch
@@ -999,6 +1027,7 @@ pick_list() {
         fi
       fi
       printf '%s\t%s\n' "$name" "$path"
+      listed="${listed:+$listed }$name"
       continue
     fi
     # A pacer pause on a target repo is decided here, not in preflight: preflight
@@ -1020,13 +1049,21 @@ pick_list() {
     # gives is the only thing that makes the gate legible.
     if out="$(bash "$PREFLIGHT" "$path" "$remote" 2>&1)"; then
       printf '%s\t%s\n' "$name" "$path"
+      listed="${listed:+$listed }$name"
       refusal_note "$name" "$path" "" >/dev/null
     else
       say "preflight REFUSED $name ($path); not entering it -- $(printf '%s' "$out" | grep '^FAIL' | tr '\n' ';' | sed 's/;$//')"
       refusal_note "$name" "$path" "${out:-FAIL unnamed: preflight exited non-zero with no output}" >/dev/null
     fi
   done < <(rotation)
-  [ -z "$empty" ] || say "skip $empty: 0 ready at the last pass inside ${EMPTY_REPO_TTL_S}s, not asked this pass (ASK-7444)"
+  [ "${1:-}" != "late" ] || return 0
+  [ -z "$empty" ] || say "skip $empty: nothing to start at the last pass (0 ready inside ${EMPTY_REPO_TTL_S}s, or held inside ${HELD_REPO_TTL_S}s), not asked this pass (ASK-7444)"
+  # shellcheck disable=SC2086  # a space-joined list of registry names
+  if [ -n "$late" ] && repo_left_to_ask $listed; then
+    say "asked last: $late, 0 ready at the last pass and another repo has something left to start (ASK-7444)"
+  elif [ -n "$late" ]; then
+    pick_list late
+  fi
   # The counted "REFUSED as client engagement repos" line that used to follow is
   # gone with the refusal it counted (RULE-2026-10-30-A). A client repo that fails
   # a remaining check is named by the REFUSED line above, like any other repo.
@@ -2103,11 +2140,13 @@ if [ -z "$NEXT" ]; then
   # Only when the worker answered (rc 0) and printed a count: an infra failure or a
   # changed line is no evidence the repo is empty, so it is asked again next pass.
   READY_N="$(printf '%s' "$WORK_OUT" | grep -oE 'worker: [0-9]+ ready issue' | head -1 | grep -oE '[0-9]+')"
+  case "$WORK_OUT" in *"GitHub does not answer"*) READY_N="" ;; esac   # its count says nothing about the repo
   # shellcheck disable=SC2086  # PICK_EXCLUDE is one space-joined list of ids
   [ "$WORK_RC" != "0" ] || [ -z "$READY_N" ] || ! empty_repo_count_is_whole "$TARGET_PATH" $PICK_EXCLUDE \
     || empty_repo_note "$TARGET_NAME" "$READY_N"
   exit 0
 fi
+empty_repo_note "$TARGET_NAME" ""   # it has a ticket to start, so it is not asked last
 
 # Belt and braces against the race between dispatch and the In Progress
 # transition: two converge runs on one issue would fight over one worktree.
