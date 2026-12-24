@@ -64,6 +64,17 @@ TEST_PATTERNS = ("test_*.py", "test-*.py", "test-*.sh")
 SCAN_ROOTS = ("q-system/.q-system/scripts", "q-system/.q-system")
 DEFAULT_TIMEOUT_S = 60
 TIMEOUT_MIN_S, TIMEOUT_MAX_S = 5, 600
+# A limit is there to stop a hang, so it stays this far above the recorded time.
+# 2026-12-24: test_dc_receipts.py normally takes 48 s on GitHub, hit its 60 s limit
+# and turned main red; 30 of 586 tests had used over half of theirs in five runs.
+LIMIT_FACTOR = 4
+
+
+def limit_for(entry, recorded):
+    """The declared limit, raised to LIMIT_FACTOR times the test's recorded seconds
+    where that is more. Never lowered, and never raised past TIMEOUT_MAX_S."""
+    declared = entry.get("timeout_s", DEFAULT_TIMEOUT_S)
+    return max(declared, min(TIMEOUT_MAX_S, round(LIMIT_FACTOR * recorded.get(entry["path"], 0))))
 # A FAILING TEST'S FAIL LINE IS USUALLY NOT IN ITS LAST 20 LINES (ASK-3797).
 # test-dispatch-stale-checkout.sh went red on main's nightly and on PR #619
 # three times as "69 passed, 1 failed", and the 20-line tail held only the
@@ -898,6 +909,8 @@ def run_tests(root, manifest, mode, errors, notes, only=None):
     # attempts-ledger.py refuses a live-ledger write while it is set (ASK-4052).
     env = dict(os.environ, QROOT=str(root / "q-system"), KIPI_TEST="1")
     ran = quarantined = skipped = not_selected = 0
+    import gate_parts
+    recorded = gate_parts.read_seconds(root)
     # PLAN FIRST, RUN SECOND (ASK-5808). Measured 2026-11-27: this loop was 2,562 s
     # of a 25 to 43 min `Skeleton Validation`, 266 tests one subprocess at a time
     # on a 4-core runner. The plan pass keeps every decision that reads the
@@ -945,7 +958,7 @@ def run_tests(root, manifest, mode, errors, notes, only=None):
             cmd = ["python3", str(full)]
         else:
             cmd = ["bash", str(full)]
-        timeout = entry.get("timeout_s", DEFAULT_TIMEOUT_S)
+        timeout = limit_for(entry, recorded)
         slots.append(("job", len(jobs)))
         jobs.append((path, cmd, timeout, entry.get("serial") is True))
 
