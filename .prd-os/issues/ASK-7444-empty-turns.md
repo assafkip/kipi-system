@@ -7,11 +7,13 @@ parent_prd: linear:ASK-7444
 allowed_files:
   - kipi-dispatch.sh
   - kipi-dispatch-pinned.sh
+  - q-system/.q-system/hold-label-consumers.json
   - q-system/.q-system/scripts/test/test-dispatch-capacity-lanes.sh
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-dispatch-capacity-lanes.sh
   - bash q-system/.q-system/scripts/test/test-dispatch-pinned.sh
+  - python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py
 required_reviews: []
 work_order: stated
 new_files: []
