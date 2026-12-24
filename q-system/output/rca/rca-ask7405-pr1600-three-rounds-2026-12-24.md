@@ -124,6 +124,9 @@ conflict 1, ok 15, unlanded 1      -> C09 printed 1 times
   The work order of ASK-7405 now points at this list.
 - Round 4 approved, with one minor on the new hook text: on a branch other than main the follower brings no
   origin/main, so the promise was wrong there. The hook now says it on main only.
+- Round 5 refused the work order, not the code. It was closed with an open box for something only the
+  deployed job can do after the merge, while the merge gate asks for a closed order before it. The order
+  now promises what the PR ships, and names the step after the merge apart, with a dry run on a copy.
 - `rewritten` stays off the list, against the review's proposal. `unlanded` ends by itself when
   kipi-system's main has the files. `rewritten` ends only when somebody compares two histories, so the
   checkout is held, and a held checkout is what C09 counts. `conflict` stays off for the same reason.
@@ -135,6 +138,8 @@ conflict 1, ok 15, unlanded 1      -> C09 printed 1 times
 - [x] Add `unlanded` to C09's healthy words, with both words in its test — owner: this PR — type: code
 - [x] Session-start hook sends a diverged checkout to the follower's reason, with a test — owner: this PR — type: code
 - [x] A comment at the `tick:` line names C09 as its reader, so a new word is decided there — owner: this PR — type: doc
+- [x] Run the put-back on a copy of the checkout that lost files: 0 of 2 were the merged version before, 2 of 2 after, and a second run changed nothing — owner: this PR — type: process
+- [ ] Read the same two files in the live checkout after the merge, and put the output on ASK-7405 — owner: Sana, the agent on PR #1600 — type: process
 - [ ] Read C09 on the live log after the merge: `unlanded` must not count — owner: Sana, the agent on PR #1600 — type: process
 
 ## Lessons
