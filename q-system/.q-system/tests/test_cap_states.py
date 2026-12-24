@@ -790,13 +790,10 @@ def test_ids_cases_and_enter_calls_match():
 
 def test_every_main_loop_exit_has_enter():
     tree = ast.parse(LADDER.read_text())
-    loop = None
-    for node in ast.walk(tree):
-        if (isinstance(node, ast.For) and isinstance(node.iter, ast.Call)
-                and isinstance(node.iter.func, ast.Name) and node.iter.func.id == "sorted"
-                and node.iter.args and isinstance(node.iter.args[0], ast.Name)
-                and node.iter.args[0].id == "caps"):
-            loop = node
+    # The body of one ticket is one() inside main() since reads run side by side (ASK-7786).
+    main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+    one = next((n for n in ast.walk(main) if isinstance(n, ast.FunctionDef) and n.name == "one"), None)
+    loop = next((n for n in one.body if isinstance(n, ast.For)), None) if one else None
     assert loop is not None
 
     def call_enter(stmt) -> bool:

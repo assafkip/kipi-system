@@ -5393,13 +5393,13 @@ def main(argv=None) -> int:
                 continue
             limit_reached = args.apply and done + review_starts >= args.limit
             step_apply = args.apply and not limit_reached
-            before = getattr(_SIDE_LOCAL, "starts", 0)
+            seen_starts = getattr(_SIDE_LOCAL, "starts", 0)
             done += 1 if step_apply else 0     # held while its review runs
             row["_defer_enter"] = True
             dispute = settle_dispute(issue, pr, slug, row, step_apply, tgts, report, state)
             row.pop("_defer_enter", None)
             done -= 1 if step_apply else 0
-            review_starts += getattr(_SIDE_LOCAL, "starts", 0) - before
+            review_starts += getattr(_SIDE_LOCAL, "starts", 0) - seen_starts
             if dispute:
                 if limit_reached:
                     over_limit_review(issue, row, pr, slug)
