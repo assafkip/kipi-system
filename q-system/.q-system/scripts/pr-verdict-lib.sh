@@ -393,6 +393,22 @@ _reviewer_answer_is_quoted() {   # <review-file> <answer> <marker-line>
              plain ~ /^exec[[:space:]]*$/ { if (getline > 0 && NR <= upto) print }' "$f" 2>/dev/null)
   return 1
 }
+_reviewer_strip_trailing_harness_lines() {
+  awk '
+    { lines[NR] = $0 }
+    END {
+      end = NR
+      while (end > 0) {
+        plain = lines[end]
+        gsub(/\033\[[0-9;]*[A-Za-z]/, "", plain)
+        sub(/\r$/, "", plain)
+        if (plain ~ /^[[:space:]]*$/) { end--; continue }
+        if (plain ~ /^hook: /) { end--; continue }
+        break
+      }
+      for (i = 1; i <= end; i++) print lines[i]
+    }'
+}
 _reviewer_final_answer() {
   local f="${1:-}" last answer
   [ -s "$f" ] || return 0
@@ -407,6 +423,7 @@ _reviewer_final_answer() {
                      if (plain ~ /^exec[[:space:]]*$/) break
                      print lines[i]
                    } }' "$f" 2>/dev/null)"
+  answer="$(printf '%s\n' "$answer" | _reviewer_strip_trailing_harness_lines)"
   [ -n "$answer" ] || return 0
   _reviewer_answer_is_quoted "$f" "$answer" "$last" && return 0
   printf '%s\n' "$answer"

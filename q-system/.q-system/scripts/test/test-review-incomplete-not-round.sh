@@ -126,5 +126,36 @@ else
   ok "a half transcript is not usable after the earlier review file moved away"
 fi
 
+# Real Codex transcripts close tool output with PostToolUse trailer lines.
+# That harness noise must not break the quoted-answer comparison.
+EARLIER_TRAILER="$WORK/earlier-trailer.md"
+printf 'codex\nRead the diff.\n\nVERDICT: APPROVE\n\nFINDINGS:\nEND FINDINGS\n' > "$EARLIER_TRAILER"
+review_comment_body "$EARLIER_TRAILER" APPROVE codex 0 > "$WORK/comments-trailer.txt"
+{
+  printf 'codex\nI will read the earlier-round record before answering.\nexec\n/bin/zsh -lc "cat comments-trailer.txt" in %s\n succeeded in 0ms:\n' "$WORK"
+  cat "$WORK/comments-trailer.txt"
+  printf 'hook: PostToolUse\nhook: PostToolUse\nhook: PostToolUse Completed\nhook: PostToolUse Completed\n'
+} > "$WORK/o_r__pr-7-20261224-100000.md"
+
+if review_is_usable "$WORK/o_r__pr-7-20261224-100000.md"; then
+  bad "a half transcript with a PostToolUse trailer inherits the earlier APPROVE"
+else
+  ok "a half transcript with a PostToolUse trailer does not inherit the earlier APPROVE"
+fi
+
+if [ -n "$(_reviewer_final_answer "$WORK/o_r__pr-7-20261224-100000.md")" ]; then
+  bad "a PostToolUse trailer makes the earlier answer this reviewer's final answer"
+else
+  ok "a PostToolUse trailer does not make the earlier answer this reviewer's final answer"
+fi
+
+mv "$EARLIER_TRAILER" "$WORK/earlier-trailer-moved.md"
+
+if review_is_usable "$WORK/o_r__pr-7-20261224-100000.md"; then
+  bad "a half transcript with a PostToolUse trailer is usable after the earlier review moved"
+else
+  ok "a half transcript with a PostToolUse trailer is not usable after the earlier review moved"
+fi
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
