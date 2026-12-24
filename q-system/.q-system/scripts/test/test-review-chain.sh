@@ -86,7 +86,9 @@ echo "\$acct" >> "$WORK/codex.calls"
 case "\$(cat "$WORK/mode.\$acct" 2>/dev/null)" in
   ok)     printf '%s\n' "$APPROVE" ;;
   reject) printf '%s\n' "$REJECT" ;;
-  credit) echo "ERROR worker quit: another login failed"; echo "error: your workspace is out of credits" ;;
+  credit) echo "ERROR worker quit: another login failed"; echo "error: your workspace is out of credits"
+          echo "    except ReceiptError as exc:" ;;
+  cut)    printf '2026-12-24T15:22:15.782141Z ERROR rmcp::transport::worker: worker quit\nFINDINGS:\n    except ReceiptError as exc:\n' ;;
   *)      echo "codex crashed"; exit 1 ;;
 esac
 EOF
@@ -275,6 +277,11 @@ $(grep -i 'chain\|fallback' "$WORK/out.$n")"
 [ "$(calls claude)" = 0 ] || fail "F: the codex engine fell to claude with the second login available"
 ok "F: --engine codex, primary out of credit -> Codex secondary reviews, no Opus"
 unset REC_AT
+
+# F1. A seat that stops half way: the health line says that, never a line of the code it read.
+run_case cut ok fail
+case "$(field seats_failed)" in *"codex:primary rc=0: it ended without a complete FINDINGS block"*) ;; *) fail "F1: $(field seats_failed)" ;; esac
+ok "F1: a review cut off half way is named as that"
 
 # F2. A HIGH change with both Codex logins out still gets its two reads: Opus holds it, and
 # the second seat is the table's other Claude model, not the same one again (which was

@@ -34,6 +34,15 @@ baseline, scaled to a week):
                 baseline comparison: one red night is noise, two is a broken main
                 nobody pushed. Alerted per workflow, once per ISO week (ASK-7794).
 
+  readers       (ASK-7844) heads that two reviewers with tools read: how many had a
+                blocker or major, and who named one: the first reader, the second or both.
+                Per pair of makers, the last 7 days, from the two .work-rounds.jsonl
+                ledgers and the review files. The order of the readers rests on seven
+                heads of evidence so far; this adds to it every day.
+                Also seats_down: the days each seat gave no review, from
+                review-seats-health.log. Reported, never alerted: a login without
+                credit is an outage, not work.
+
 WORSE = the window value is above the baseline AND the window has at least
 MIN_SAMPLE events. The minimum sample is what ASK-7038's cancel asked for: 3 vs 2
 is not a signal.
@@ -104,6 +113,56 @@ def parse_ts(value: str) -> datetime:
 
 def state_dir() -> Path:
     return Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".local/state/kipi")
+
+
+# ---- the readers (ASK-7844) ------------------------------------------------
+
+REVIEW_AT_RE = re.compile(r"-(\d{8}-\d{6})\.md$")
+FINDINGS_RE = re.compile(r"^FINDINGS:\n(.*?)^END FINDINGS", re.S | re.M)
+
+
+def read_review(path: Path) -> tuple[str, bool]:
+    """-> (who wrote this review, did it name a blocker or major). The last FINDINGS block is
+    the answer: Codex prints its prompt first, with an example block in it."""
+    text = path.read_text(errors="replace")
+    maker = ("kimi" if text.startswith("bedrock_review:") else
+             "codex" if "OpenAI Codex v" in text[:4000] else "claude")
+    blocks = FINDINGS_RE.findall(text)
+    if not blocks:
+        raise ValueError(f"no FINDINGS block in {path.name}")
+    return maker, any(line.split("|")[0].strip().lower() in ("blocker", "major") for line in blocks[-1].splitlines())
+
+
+def readers(reviews: Path, start: datetime, end: datetime) -> dict:
+    last: tuple[dict, dict] = ({}, {})
+    for seen, folder in zip(last, (reviews, reviews / "codex")):
+        for line in (folder / ".work-rounds.jsonl").read_text().splitlines():
+            row = json.loads(line)
+            at = REVIEW_AT_RE.search(row.get("review") or "")
+            # `tools` is written since 2026-12-24; a row without it cannot say who could run code.
+            if row.get("tools") is not True or not row.get("head") or not at:
+                continue
+            if start <= datetime.strptime(at.group(1), "%Y%m%d-%H%M%S").astimezone(timezone.utc) < end:
+                seen[(row["slug"], row["pr"], row["head"])] = folder / row["review"]
+    pairs: dict[str, dict[str, int]] = {}
+    unread = 0
+    for key in sorted(last[0].keys() & last[1].keys(), key=str):
+        try:
+            (first, one), (second, two) = read_review(last[0][key]), read_review(last[1][key])
+        except (OSError, ValueError):
+            unread += 1
+            continue
+        row = pairs.setdefault(f"{first} then {second}", {"heads": 0, "only_first": 0, "only_second": 0, "both": 0})
+        row["heads"] += 1
+        if one or two:
+            row["both" if one and two else "only_first" if one else "only_second"] += 1
+    down: dict[str, set] = {}
+    log = reviews.parent / "review-seats-health.log"
+    for line in log.read_text(errors="replace").splitlines() if log.exists() else []:
+        day, _, rest = line.partition(" ")
+        if start.date().isoformat() <= day <= end.date().isoformat():
+            down.setdefault(rest.split(" ")[0], set()).add(day)
+    return {"pairs": pairs, "unreadable": unread, "seats_down": {k: len(v) for k, v in sorted(down.items())}}
 
 
 # ---- sources -------------------------------------------------------------
@@ -382,6 +441,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--schedule-runs-json",
                     help="fixture: scheduled runs on main (tests); default: the schedule rows of --runs-json")
     ap.add_argument("--commits-json", help="fixture: commits on main (tests)")
+    ap.add_argument("--reviews-dir", default=str(Path.home() / ".config/kipi/pr-reviews"),
+                    help="the reviewer's records and round ledgers")
     # The one-off watch's selectors. A plist installed before ASK-7785 still passes
     # them; they are accepted and ignored so a stale install runs the loop, not exit 2.
     ap.add_argument("--head", help=argparse.SUPPRESS)
@@ -404,6 +465,7 @@ def main(argv: list[str]) -> int:
         labels = load_labels(Path(a.labels))
         window = count(prs, commits, red, labels, rca_dir, win_start, now, a.fix_days)
         base = count(prs, commits, red, labels, rca_dir, base_start, win_start, a.fix_days)
+        read_by = readers(Path(a.reviews_dir), win_start, now)
     except (MS.SourceError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"review-outcome-loop: COULD NOT READ, nothing judged: {exc}", file=sys.stderr)
         return 1
@@ -413,7 +475,7 @@ def main(argv: list[str]) -> int:
     result = {"run_at": now.isoformat(), "mode": "rolling", "window": [win_start.isoformat(), now.isoformat()],
               "baseline": [base_start.isoformat(), win_start.isoformat()], "min_sample": MIN_SAMPLE,
               "status": "worse" if worse or nightly else "healthy", "worse": worse,
-              "nightly_red": nightly, "last_7_days": window, "baseline_per_week": per_week}
+              "nightly_red": nightly, "last_7_days": window, "baseline_per_week": per_week, "readers": read_by}
     failed = []
     pending = [(m, alert_line(m, window, per_week)) for m in worse]
     pending += [(f"nightly_red:{row['workflow']}", nightly_alert_line(row)) for row in nightly]
@@ -432,7 +494,7 @@ def main(argv: list[str]) -> int:
         "status": result["status"], "worse": worse,
         "nightly_red": [f"{r['workflow']}:{r['nights']}" for r in nightly],
         "last_7_days": {k: window[k] for k in ("merges", *METRICS, "reverts_per_1000")},
-        "baseline_per_week": per_week,
+        "baseline_per_week": per_week, "readers": read_by,
         "ci_red_labelled": len(window["detail"]["ci_red_labelled"]),
         "alerted_this_week": sorted(m for m, w in alerted.items() if w == week)}))
     if failed:
