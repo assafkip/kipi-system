@@ -1590,6 +1590,8 @@ def main(argv=None) -> int:
             s = read_state(t["name"] + side).get("state", "ok")
             if s != "ok":
                 tally[s] = tally.get(s, 0) + 1
+    # C09 in problem-classes.json reads this line and counts every word it does not list as the
+    # problem being back. A new state is decided there too (PR #1600 was refused for one).
     log("tick: " + ", ".join(f"{k} {v}" for k, v in sorted(tally.items())))
     # Opt-in from the policy file, never from a default: a test's fixture policy has
     # no key, so no test of this job can reach the real `claude plugin` install.

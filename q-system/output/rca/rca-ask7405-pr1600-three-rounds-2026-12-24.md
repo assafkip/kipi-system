@@ -2,8 +2,8 @@
 
 **Date:** 2026-12-24
 **Trigger:** PR #1600 (ASK-7405) reached its cap of 3 review rounds with a major still open
-**Surface-fix commit:** pending
-**Structural-fix commit:** pending
+**Surface-fix commit:** the commit after this file's first one, on the same branch
+**Structural-fix commit:** the same commit
 
 ## What happened
 
@@ -96,7 +96,19 @@ True unlanded 1, ok 16
 - What the new follower will say on this Mac, measured with the PR's code on scratch clones of the three
   projects that read `diverged` today: two merge with no conflict. The third holds 3 unlanded files,
   so it waits, and behind that wait are 11 files that conflict. `rewritten` is false for all three.
-- After the fix: pending, filled in below under "Fixes shipped".
+
+After the fix, the real reader (`problem_classes.read_seen`) on a scratch log:
+
+```
+no-upstream 1, ok 15, unlanded 1   -> C09 printed 0 times
+ok 16, rewritten 1                 -> C09 printed 1 times
+conflict 1, ok 15, unlanded 1      -> C09 printed 1 times
+```
+
+- Ran `test_problem_classes.py`: 29 passed. With `unlanded` taken off the list again 1 failed, and with
+  `rewritten` put on it 1 failed.
+- Ran `test-git-health-check-no-pull.sh`: PASS. Against the hook of origin/main it failed.
+- Not proved yet: the live log. That needs the merge, and it is an action below.
 
 ## Contributing factors
 
@@ -107,14 +119,20 @@ True unlanded 1, ok 16
 
 ## Fixes shipped
 
-- Surface fix: pending
-- Structural fix: pending
+- Surface fix: `unlanded` is on C09's list of healthy words, and the test holds it.
+- Structural fix: the list of readers above, and the second stale reader it found, the session-start hook.
+  The work order of ASK-7405 now points at this list.
+- `rewritten` stays off the list, against the review's proposal. `unlanded` ends by itself when
+  kipi-system's main has the files. `rewritten` ends only when somebody compares two histories, so the
+  checkout is held, and a held checkout is what C09 counts. `conflict` stays off for the same reason.
+- `off-branch` stays off too. No default checkout is in that state today, and the log holds no tick with
+  it. In a checkout that jobs run from it is a real fault.
 
 ## Action items
 
-- [ ] Add `unlanded` to C09's healthy words, with both words in its test — owner: this PR — type: code
-- [ ] Session-start hook sends a diverged checkout to the follower's reason, with a test — owner: this PR — type: code
-- [ ] A comment at the `tick:` line names C09 as its reader, so a new word is decided there — owner: this PR — type: doc
+- [x] Add `unlanded` to C09's healthy words, with both words in its test — owner: this PR — type: code
+- [x] Session-start hook sends a diverged checkout to the follower's reason, with a test — owner: this PR — type: code
+- [x] A comment at the `tick:` line names C09 as its reader, so a new word is decided there — owner: this PR — type: doc
 - [ ] Read C09 on the live log after the merge: `unlanded` must not count — owner: Sana, the agent on PR #1600 — type: process
 
 ## Lessons
