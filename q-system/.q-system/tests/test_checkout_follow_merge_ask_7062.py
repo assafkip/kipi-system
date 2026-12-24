@@ -416,6 +416,22 @@ def test_an_unnamed_project_that_conflicts_names_who_is_next(default_world):
     assert out.count("live: conflict: ") == 1 and "Next: a merge by hand" in out, out
 
 
+def test_ASK_7405_the_shipped_social_voice_row_ends_a_conflict_by_itself(world):
+    """PR 4 there fixed scripts the Mac's own older commits still hold. No page and no hand merge:
+    the hold ends with the version on GitHub, and the Mac's one stays as a copy."""
+    policy = Path(world["env"]["KIPI_CHECKOUT_FOLLOW_POLICY"])
+    shipped = json.loads((SCRIPT.parents[1] / "checkout-follow.json").read_text())["targets"]["social-voice"]
+    policy.write_text(json.dumps({"targets": {"live": shipped}}))
+    old = (world["live"] / "state.json").read_text()
+    world["push"]("state.json", '{"n": 2}\n')
+    world["env"]["KIPI_CHECKOUT_FOLLOW_SETTLE_S"] = "0"
+    out = world["tick"]() + world["tick"]()
+    assert world["behind"]() == 0 and world["paged"]() == [], out
+    assert (world["live"] / "state.json").read_text() == '{"n": 2}\n', out
+    copies = Path(world["env"]["KIPI_CHECKOUT_FOLLOW_STATE"]) / "levelled"
+    assert [f.read_text() for f in copies.iterdir()] == [old], out
+
+
 @pytest.mark.parametrize("newest", ("here", "on GitHub"))
 def test_two_kipi_system_versions_are_never_joined_into_a_third(default_world, tmp_path, newest):
     w, rel = default_world, "q-system/.q-system/rows.txt"
