@@ -29,6 +29,13 @@ touches nothing but `.prd-os/`. A spec in the diff that reads open is not being
 implemented when the PR is .prd-os-only, or when this PR adds the file (a code PR
 filing its follow-up). An open spec the branch or title names is still refused:
 that PR says it implements it.
+
+THE RUN STEP (ASK-4947, reopened 2026-12-23). A `run_step` runs in the deployed checkout, so it can
+only run after the merge. The close refused without it and this gate refused without the close, so
+six PRs went round the gate by the plain merge command. Now the close happens before the merge and
+its receipt says `after_the_merge: pending`. A spec that this PR closes and that has a run step
+therefore needs a close receipt in this PR that says either that, or that the step ran. `closed`
+typed into the file is refused, and an in-progress spec is refused as before.
 """
 from __future__ import annotations
 
@@ -41,6 +48,7 @@ import sys
 
 SPEC_DIR = ".prd-os/issues/"
 SPEC_RE = re.compile(r"^\.prd-os/issues/([^/]+)\.md$")
+RECEIPT_RE = re.compile(r"^\.prd-os/receipts\.d/[^/]+-receipt-[^/]+\.jsonl$")
 
 
 def spec_status(text: str) -> str:
@@ -57,6 +65,32 @@ def spec_status(text: str) -> str:
     return ""
 
 
+def has_run_step(text: str) -> bool:
+    """Does the leading frontmatter block hold a non-empty `run_step:`?"""
+    lines = text.splitlines()
+    for line in lines[1:] if lines and lines[0].strip() == "---" else []:
+        if line.strip() == "---":
+            return False
+        if line.startswith("run_step:"):
+            return line.split(":", 1)[1].strip().strip("'\"") not in ("", "null", "~")
+    return False
+
+
+def last_move(rows: list[dict], spec_id: str) -> dict | None:
+    """The newest close or reopen row of this spec. A reopen takes the close before it back, so a
+    `closed` typed over a reopened order must not live on the old row (PR #1595 review, major)."""
+    def at(r: dict) -> tuple:
+        return max(str(r.get("closed_at") or ""), str(r.get("reopened_at") or "")), bool(r.get("reopened_at"))
+    mine = [r for r in rows if isinstance(r, dict) and r.get("issue_id") == spec_id and at(r)[0]]
+    return max(mine, key=at) if mine else None
+
+
+def run_said(rows: list[dict], spec_id: str) -> bool:
+    """Does the last move of this spec close it, and say that its step ran or waits for the merge?"""
+    last = last_move(rows, spec_id) or {}
+    return last.get("after_the_merge") == "pending" or isinstance(last.get("ran_evidence"), dict)
+
+
 def names(text: str, spec_id: str) -> bool:
     """True when spec_id appears in text as a whole token (ids carry - and _).
 
@@ -67,8 +101,10 @@ def names(text: str, spec_id: str) -> bool:
     return re.search(r"(?<![\w-])" + re.escape(spec_id) + r"(?![\w-])", text or "", re.IGNORECASE) is not None
 
 
-def verdict(pr: dict, files: list[tuple[str, str]], spec_ids: set[str], read_status) -> str:
+def verdict(pr: dict, files: list[tuple[str, str]], spec_ids: set[str], read_status,
+            run_unsaid=lambda sid: False) -> str:
     """"" when the PR may merge, else the refusal line. Pure: read_status(id) -> status str.
+    run_unsaid(id) -> True when this PR closes a spec with a run step and no receipt names the run.
 
     pr: {"number", "head", "branch", "title", "body"}. files: (status, path) from the
     PR's file list, status as GitHub names it (added, modified, removed, renamed).
@@ -87,6 +123,9 @@ def verdict(pr: dict, files: list[tuple[str, str]], spec_ids: set[str], read_sta
     for sid in sorted(set(in_diff) | named | in_body):
         status = read_status(sid)
         if status == "closed":
+            if sid in in_diff and run_unsaid(sid):
+                bad.append(f"{SPEC_DIR}{sid}.md reads closed, but it has a run_step and no close receipt "
+                           "in this PR says `ran` or `after_the_merge: pending`")
             continue
         if sid in in_body and status == "open":
             continue
@@ -129,7 +168,8 @@ def check(n: str, cwd: str) -> tuple[int, str]:
     if not os.path.isdir(os.path.join(cwd, SPEC_DIR)):
         return 0, ""
     try:
-        view = json.loads(gh(["pr", "view", n, "--json", "number,headRefOid,headRefName,title,body"], cwd) or "{}")
+        view = json.loads(gh(["pr", "view", n, "--json", "number,headRefOid,headRefName,title,body,baseRefName"],
+                             cwd) or "{}")
         head = view.get("headRefOid") or ""
         if not head:
             raise CannotTell(f"gh pr view {n} gave no head commit")
@@ -143,25 +183,62 @@ def check(n: str, cwd: str) -> tuple[int, str]:
             listing = ""  # no spec dir at the head: nothing to implement
         spec_ids = {x[:-3] for x in listing.split() if x.endswith(".md")}
 
+        def raw_at(path: str, ref: str) -> str:
+            return gh(["api", "-H", "Accept: application/vnd.github.raw",
+                       f"repos/{{owner}}/{{repo}}/contents/{path}?ref={ref}"], cwd)
+
         def read_status(sid: str) -> str:
             try:
-                return spec_status(gh(["api", "-H", "Accept: application/vnd.github.raw",
-                                       f"repos/{{owner}}/{{repo}}/contents/{SPEC_DIR}{sid}.md?ref={head}"], cwd))
+                return spec_status(raw_at(f"{SPEC_DIR}{sid}.md", head))
             except FileNotFoundError:
                 return "missing"
 
+        def run_unsaid(sid: str) -> bool:
+            if not has_run_step(raw_at(f"{SPEC_DIR}{sid}.md", head)):
+                return False
+            rows = []
+            for st, path in files:
+                if st == "added" and RECEIPT_RE.match(path):
+                    rows += [json.loads(line) for line in raw_at(path, head).splitlines() if line.strip()]
+            if last_move(rows, sid):
+                return not run_said(rows, sid)
+            # No row here. An edit of a spec the base already holds as closed closes nothing.
+            try:
+                return spec_status(raw_at(f"{SPEC_DIR}{sid}.md", view.get("baseRefName") or "main")) != "closed"
+            except FileNotFoundError:
+                return True
+
         pr = {"number": n, "head": head, "branch": view.get("headRefName") or "",
               "title": view.get("title") or "", "body": view.get("body") or ""}
-        why = verdict(pr, files, spec_ids, read_status)
+        why = verdict(pr, files, spec_ids, read_status, run_unsaid)
     except (CannotTell, FileNotFoundError, ValueError) as exc:
         return 3, f"spec-merge-gate: COULD NOT TELL for PR #{n}, so no merge: {exc}"
     return (2, why) if why else (0, "")
+
+
+def in_ci(n: str, rc: int, line: str, armed: bool) -> tuple[int, str]:
+    """The required `verify` job's answer: red only when auto-merge is on and the gate refuses.
+
+    WHY (ASK-4947). Auto-merge asks nobody. PR #1595 was armed after its close and then reopened,
+    and two approvals would have merged it with an open order. Unarmed stays green, because the
+    review comes before the close, and pr-owner.py and others read a red check as a failed test.
+    What it cannot read is green too: a fault here would stop every merge."""
+    if rc == 0:
+        return 0, f"spec-merge-gate: PR #{n} holds no open work order"
+    if rc != 2:
+        return 0, f"not checked, and this check passes: {line}"
+    if not armed:
+        return 0, f"auto-merge is off, so this check passes for now: {line}"
+    return 1, (f"NOT A TEST FAILURE. Auto-merge is on for PR #{n} and its work order is open, so GitHub would "
+               f"merge it that way. Next step: close the order on this branch and push.\n{line}")
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("pr")
     ap.add_argument("--dir", default=".")
+    ap.add_argument("--ci-armed", choices=("true", "false"),
+                    help="in the verify job: is auto-merge on for this PR, as the event says")
     a = ap.parse_args(argv)
     # lessons-daily.sh holds the PR as the URL gh pr create printed.
     m = re.fullmatch(r"https://github\.com/[^/]+/[^/]+/pull/(\d+)/?", a.pr)
@@ -171,6 +248,8 @@ def main(argv=None) -> int:
         print(f"spec-merge-gate: '{a.pr}' is not a PR number, so no merge")
         return 3
     rc, line = check(a.pr, a.dir)
+    if a.ci_armed:
+        rc, line = in_ci(a.pr, rc, line, a.ci_armed == "true")
     if line:
         print(line)
     return rc
