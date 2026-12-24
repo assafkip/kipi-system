@@ -95,7 +95,9 @@ def main() -> int:
         sys.exit("no floor to run: %s is missing" % verify)
 
     started = time.time()
-    r = run(["bash", verify, "--full"], cwd=root, timeout=3600)
+    # No timeout (ASK-7444): it also counted the wait in the machine's line, so it could end a run
+    # that had not begun, with no receipt. verify-holder-limit.py limits the run itself.
+    r = run(["bash", verify, "--full"], cwd=root)
     out = (r.stdout or "") + (r.stderr or "")
     elapsed = round(time.time() - started, 1)
 

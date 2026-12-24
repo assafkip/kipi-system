@@ -137,6 +137,28 @@ def main() -> int:
         check("failing floor exits non-zero", r.returncode != 0, True)
         check("failing floor is red", (receipt_of(repo) or {}).get("result"), "red")
 
+        # --- a floor that waits in the machine's line for longer than an hour (PR #1551 review).
+        # A clock 1000 times faster: a limit of 3600 s ends after 3.6, and the floor answers after 6.
+        repo = _repo(root, GREEN_OUT)
+        floor = repo / "q-system" / ".q-system" / "verify.sh"
+        floor.write_text(floor.read_text().replace("cat <<", "sleep 6; cat <<", 1))
+        _git(repo, "commit", "-qam", "slow line")
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+        fast = ("import runpy, subprocess, sys\n"
+                "real = subprocess.run\n"
+                "def run(*a, timeout=None, **k):\n"
+                "    return real(*a, timeout=timeout / 1000 if (timeout or 0) > 60 else timeout, **k)\n"
+                "subprocess.run = run\n"
+                "sys.argv = sys.argv[1:]\n"
+                "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+        r = subprocess.run([sys.executable, "-c", fast, str(TOOL), "9", "--root", str(repo)],
+                           capture_output=True, text=True,
+                           env=dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ["PATH"],
+                                    PRVERIFY_FAKE_HEAD=head))
+        check("a long wait in line is not ended", r.returncode, 0)
+        check("a long wait in line still writes its receipt", (receipt_of(repo) or {}).get("result"), "green")
+
     if FAILURES:
         print("FAIL %d/%d\n" % (len(FAILURES), CHECKS))
         for f in FAILURES:

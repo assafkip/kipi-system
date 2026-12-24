@@ -5,8 +5,7 @@
 
 verify-throttle.sh starts this right before it becomes the verify. ASK-7444, 2026-12-23: one
 commit check held verify.flock for more than three hours at 1.3% of a core, and every commit on
-the machine waited. Nothing ended it: pr_verify.py limits only the verify it starts itself, and
-linear-worker.sh only its own jobs.
+the machine waited. Nothing ended it: linear-worker.sh limits only its own jobs.
 
 Rules, from rca-verify-throttle-three-rounds-2026-12-16.md:
 - The verify still owns the lock. This process never has the fd, so it cannot free the lock while
