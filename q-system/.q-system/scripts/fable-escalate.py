@@ -50,6 +50,7 @@ in the process table and has no length limit.
 
 import argparse
 import collections
+import datetime
 import hashlib
 # notify_channel_configured() loads linear-sync.py through importlib.util. It
 # was never imported, so the NameError was swallowed by that function's own
@@ -689,29 +690,26 @@ def _is_worker_log_line(line):
             and line[19:20] == "Z" and line[20:21] == " ")
 
 
-def _stderr_tail(lines, issue):
-    """The target issue's own output immediately before an rc=1 run marker.
+def _worker_run_event(line):
+    """(action, issue) for a worker start/run-duration line, else None."""
+    if not _is_worker_log_line(line):
+        return None
+    body = line[21:]
+    for action, prefix in (("start", "start "), ("end", "run-duration ")):
+        if body.startswith(prefix):
+            fields = body[len(prefix):].split()
+            if fields:
+                return action, fields[0]
+    return None
 
-    The worker tees the runner's merged stdout+stderr into a log shared by
-    concurrent workers. A timestamped line is a segment boundary, not proof of
-    ownership: when it names another issue, the lines collected after it are
-    that worker's output, so drop them and keep walking to this issue's own
-    boundary. Bounded twice: a fixed line window here, then
-    RCA_WORKER_STDERR_CHARS in the packet.
-    """
-    kept = []
-    for line in reversed(lines):
-        if _is_worker_log_line(line):
-            if issue in line:
-                break
-            kept.clear()
-            continue
-        kept.append(line)
-    while kept and not kept[-1].strip():
-        kept.pop()
-    while kept and not kept[0].strip():
-        kept.pop(0)
-    return "\n".join(reversed(kept)).strip()
+
+def _worker_output_text(state):
+    lines = state["lines"]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    while lines and not lines[0].strip():
+        lines.popleft()
+    return "\n".join(lines).strip()
 
 
 def _worker_failure_stderr(issue, row):
@@ -723,6 +721,13 @@ def _worker_failure_stderr(issue, row):
     ledger timestamp, identifies the output: the worker writes the marker
     before bump_attempt stamps the row, so a one-second boundary makes an exact
     timestamp match drop the real stderr.
+
+    The worker tees runner output into a log shared by concurrent workers, so
+    raw lines carry no owner. Only lines written while this issue's run is the
+    sole active run are attributed to it. A start or run-duration line from
+    another issue opens an overlap; overlapping raw lines are dropped, and
+    collection resumes when that worker ends. An empty latest rc=1 run clears
+    an earlier run's output instead of inheriting it.
     """
     row = row or {}
     if "rc=1" not in str(row.get("why") or ""):
@@ -735,21 +740,49 @@ def _worker_failure_stderr(issue, row):
         return inline.strip()[-RCA_WORKER_STDERR_CHARS:], None
     path = _worker_log_path()
     marker = "run-duration %s " % issue
-    tail = collections.deque(maxlen=200)
-    found = ""
+    active = {}
+    target = None
+    found = None
+    found_state = None
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             for raw in fh:
                 line = raw.rstrip("\n")
-                if marker in line and "outcome=fail rc=1" in line:
-                    candidate = _stderr_tail(tail, issue)
-                    if candidate:
-                        found = candidate
-                tail.append(line)
+                event = _worker_run_event(line)
+                if event:
+                    action, owner = event
+                    if action == "start":
+                        state = {
+                            "lines": collections.deque(maxlen=200),
+                            "concurrent": bool(active),
+                        }
+                        active[owner] = state
+                        if owner == issue:
+                            target = state
+                        elif target is not None:
+                            target["concurrent"] = True
+                        continue
+                    state = active.pop(owner, None)
+                    if owner == issue:
+                        if marker in line and "outcome=fail rc=1" in line:
+                            found = _worker_output_text(state) if state else ""
+                            found_state = state
+                        target = None
+                    continue
+                if _is_worker_log_line(line):
+                    continue
+                if target is not None and len(active) == 1:
+                    target["lines"].append(line)
     except OSError as exc:
         return "", "could not read %s: %s" % (path, exc)
     if found:
         return found[-RCA_WORKER_STDERR_CHARS:], None
+    if found_state is not None and found_state.get("concurrent"):
+        return "", ("rc=1 run output for %s was withheld: a concurrent "
+                    "worker shared %s" % (issue, path))
+    if found == "":
+        return "", "the latest rc=1 run for %s captured no output in %s" % (
+            issue, path)
     return "", "no rc=1 run output for %s in %s" % (issue, path)
 
 

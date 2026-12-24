@@ -207,3 +207,71 @@ def test_latest_failed_run_is_the_one_attached(packet_env, monkeypatch):
     block = _worker_block(packet)
     assert "ERROR: newest failed build" in block
     assert "ERROR: old failed build" not in block
+
+def test_other_worker_started_first_does_not_attach_its_interleaved_output(
+        packet_env, monkeypatch):
+    """Round 2 finding 1: the other run began before this issue's boundary."""
+    mod = _load()
+    (packet_env / "linear-worker.log").write_text(
+        "2026-12-24T06:25:40Z start ASK-1234 on sana/ask-1234\n"
+        "2026-12-24T06:25:42Z start ASK-7979 on sana/ask-7979\n"
+        "ERROR: foreign worker failure\n"
+        "2026-12-24T06:25:50Z run-duration ASK-7979 secs=8 limit=1800s "
+        "outcome=fail rc=1\n")
+    (packet_env / "attempts.json").write_text(
+        json.dumps(_rc1_row("2026-12-24T06:25:50Z")))
+    packet = _packet(mod, packet_env, monkeypatch, "short review")
+    block = _worker_block(packet)
+    assert "ERROR: foreign worker failure" not in block
+    assert "withheld" in block
+
+
+def test_output_after_a_concurrent_worker_ends_is_still_attached(
+        packet_env, monkeypatch):
+    """Suppress only the ambiguous overlap, not this issue's whole run."""
+    mod = _load()
+    (packet_env / "linear-worker.log").write_text(
+        "2026-12-24T06:25:40Z start ASK-1234 on sana/ask-1234\n"
+        "2026-12-24T06:25:42Z start ASK-7979 on sana/ask-7979\n"
+        "ERROR: foreign output during the overlap\n"
+        "2026-12-24T06:25:44Z run-duration ASK-1234 secs=4 limit=1800s "
+        "outcome=ok\n"
+        "ERROR: target failure after the other worker ended\n"
+        "2026-12-24T06:25:50Z run-duration ASK-7979 secs=8 limit=1800s "
+        "outcome=fail rc=1\n")
+    (packet_env / "attempts.json").write_text(
+        json.dumps(_rc1_row("2026-12-24T06:25:50Z")))
+    packet = _packet(mod, packet_env, monkeypatch, "short review")
+    block = _worker_block(packet)
+    assert "ERROR: target failure after the other worker ended" in block
+    assert "ERROR: foreign output during the overlap" not in block
+
+
+def test_latest_failed_run_without_output_clears_an_earlier_failure(
+        packet_env, monkeypatch):
+    """Round 2 finding 2: an empty latest run must not reuse old stderr."""
+    mod = _load()
+    (packet_env / "linear-worker.log").write_text(
+        _failed_run("2026-12-24T06:25:40Z", "ERROR: old failed build")
+        + _failed_run("2026-12-24T06:25:50Z"))
+    (packet_env / "attempts.json").write_text(
+        json.dumps(_rc1_row("2026-12-24T06:25:50Z")))
+    packet = _packet(mod, packet_env, monkeypatch, "short review")
+    block = _worker_block(packet)
+    assert "ERROR: old failed build" not in block
+    assert "captured no output" in block
+
+
+def test_a_stale_worker_start_does_not_hide_this_runs_output(
+        packet_env, monkeypatch):
+    """A crashed worker's unmatched start must not silence later packets."""
+    mod = _load()
+    (packet_env / "linear-worker.log").write_text(
+        "2026-12-20T06:25:40Z start ASK-1234 on sana/ask-1234 in "
+        "/tmp/ASK-1234 (attempt 1/3)\n"
+        + _failed_run("2026-12-24T06:25:50Z",
+                      "ERROR: target failure after a stale start"))
+    (packet_env / "attempts.json").write_text(
+        json.dumps(_rc1_row("2026-12-24T06:25:50Z")))
+    packet = _packet(mod, packet_env, monkeypatch, "short review")
+    assert "ERROR: target failure after a stale start" in _worker_block(packet)
