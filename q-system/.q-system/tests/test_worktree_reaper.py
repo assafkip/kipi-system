@@ -15,6 +15,7 @@ import subprocess
 import tarfile
 import sys
 import time
+import types
 
 import pytest
 
@@ -540,6 +541,25 @@ def test_a_dead_review_lock_does_not_keep_it(env):
     (wt.parent / (wt.name + ".lock")).write_text(str(p.pid))
     out = mod.run(env.cfg, apply=True, now=LATER)
     assert out["removed"] == [os.path.realpath(wt)]
+
+
+@pytest.mark.parametrize("reader", ["the reaper", "the janitor"])
+def test_a_lock_older_than_the_process_with_its_number_does_not_keep_it(env, reader):
+    """macOS gives a number out again (ASK-7562). This test's own process stands in for the
+    unrelated one: it runs, and it started after the lock was written."""
+    wt = _review_tree(env, 12)
+    env.prs.write_text(json.dumps([_pr(12, "MERGED")]))
+    lock = wt.parent / (wt.name + ".lock")
+    lock.write_text(str(os.getpid()))
+    ctx = types.SimpleNamespace(pr_state=lambda slug, n: "MERGED")
+    gate = lambda: mod._janitor().finished_pr_gate(ctx, str(wt))  # noqa: E731
+    if reader == "the janitor":
+        assert gate()[0] == "skip-lock-held"      # the lock is younger: a real holder
+    os.utime(lock, (1577836800, 1577836800))
+    if reader == "the janitor":
+        assert gate() is None
+    else:
+        assert mod.run(env.cfg, apply=True, now=LATER)["removed"] == [os.path.realpath(wt)]
 
 
 # --- PR #731 round 1 review -------------------------------------------------

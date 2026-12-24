@@ -3,6 +3,7 @@ id: re-audit-ported-rules-against-their-source-decisions
 kind: methodology
 title: Re-Audit Ported Rules Against Their Source Decisions
 date: 2026-11-06
+prose_accepted: 2026-12-24 held in the consulting repo by q-consult/pipeline/tests/test_port_audit_ask_7625.py, no check here
 ---
 
 ## Problem

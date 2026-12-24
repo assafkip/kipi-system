@@ -14,7 +14,7 @@ THE POPULATION. Every ticket on the focus gate's flat critical list
 (~/.config/kipi/focus-gate/focus.json "critical", the list focus_add.py writes), kept
 only when fleet_door.critical_ticket says it is critical (so "active": false means
 nothing is critical here either; the rule lives in one place). Of those, the ones
-Linear reads as open (state type not completed or canceled).
+Linear reads as open (state type not completed, canceled or duplicate).
 
 LAST TOUCH = the newest of: the ticket's creation, a state change (history entry with
 a toState), a comment, a linked attachment (a PR link is an attachment). Label edits
@@ -57,22 +57,25 @@ from datetime import datetime, timedelta, timezone
 
 HERE = pathlib.Path(__file__).resolve().parent
 STALL_MINUTES = 60
-OPEN_EXCLUDE = ["completed", "canceled"]
+CLOSED_STATE_TYPES = ("completed", "canceled", "duplicate")
+OPEN_EXCLUDE = list(CLOSED_STATE_TYPES)
+_STATE_FILTER = "state:{type:{nin:[" + ",".join(
+    f'"{s}"' for s in CLOSED_STATE_TYPES) + "]}}"
 
 Q = """query($n:[Float!],$a:String){issues(first:50,after:$a,filter:{
- team:{key:{eq:"ASK"}},number:{in:$n},state:{type:{nin:["completed","canceled"]}}}){
+ team:{key:{eq:"ASK"}},number:{in:$n},__STATE_FILTER__}){
  nodes{identifier title createdAt description state{type} labels{nodes{name}}
    history(first:100){nodes{createdAt toState{id}}}
    comments(first:100){nodes{createdAt}}
    attachments(first:100){nodes{createdAt updatedAt}}}
- pageInfo{hasNextPage endCursor}}}"""
+ pageInfo{hasNextPage endCursor}}}""".replace("__STATE_FILTER__", _STATE_FILTER)
 
 
 Q_TAIL = """query($n:[Float!],$a:String){issues(first:50,after:$a,filter:{
- team:{key:{eq:"ASK"}},number:{in:$n},state:{type:{nin:["completed","canceled"]}}}){
+ team:{key:{eq:"ASK"}},number:{in:$n},__STATE_FILTER__}){
  nodes{identifier
    comments(last:100){nodes{createdAt}}}
- pageInfo{hasNextPage endCursor}}}"""
+ pageInfo{hasNextPage endCursor}}}""".replace("__STATE_FILTER__", _STATE_FILTER)
 
 
 def _load(name, path):
@@ -141,7 +144,7 @@ def last_touch(node: dict):
 def stalled(nodes: list, now: datetime) -> list:
     out = []
     for n in nodes:
-        if ((n.get("state") or {}).get("type") or "") in OPEN_EXCLUDE:
+        if ((n.get("state") or {}).get("type") or "").lower() in OPEN_EXCLUDE:
             continue
         lt = last_touch(n)
         if lt is None:
@@ -379,10 +382,11 @@ def hand_to_fleet(row: dict, lanes: set) -> str:
 
 def open_alert(message: str, label: str) -> str:
     """The identifier of the OPEN ticket alert-to-linear already holds for this exact
-    message shape, or "". Read through alert-to-linear's own fingerprint() and state
-    file, so "the same finding" has one definition (its dedupe). slack-notify.sh
-    prefixes "[label] ", so the shape is computed on that. Any failed read returns "":
-    the caller then files as before, and a lost escalation never swallows a filing."""
+    message shape, or "". Read through alert-to-linear's own fingerprint(), state
+    file and ticket_is_open(), so "the same finding" and "still open" each have one
+    definition (its dedupe). slack-notify.sh prefixes "[label] ", so the shape is
+    computed on that. Any failed read returns "": the caller then files as before,
+    and a lost escalation never swallows a filing."""
     state_dir = os.environ.get("KIPI_ALERT_STATE_DIR", "")
     if not state_dir and (os.environ.get("PYTEST_CURRENT_TEST")
                           or os.environ.get("KIPI_LINEAR_API_URL")):
@@ -399,8 +403,7 @@ def open_alert(message: str, label: str) -> str:
         ls = _load("ls_for_open_alert", HERE / "linear-sync.py")
         issue = (ls.graphql(a2l.ISSUE_STATE_QUERY,
                             {"id": prior.get("issue_id") or ident}) or {}).get("issue") or {}
-        kind = ((issue.get("state") or {}).get("type") or "").lower()
-        if issue.get("id") and kind not in ("completed", "canceled"):
+        if a2l.ticket_is_open(issue):
             return issue.get("identifier") or ident
     except Exception:  # noqa: BLE001 - see docstring: fall through to filing
         return ""

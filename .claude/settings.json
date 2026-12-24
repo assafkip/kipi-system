@@ -172,6 +172,16 @@
     ],
     "PreToolUse": [
       {
+        "matcher": "mcp__(.*[Ll]inear.*__.+|[0-9a-f]{8}-[0-9a-f-]{27}__([A-Z].*|.*[Ii]ssue.*))",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/exec_ticket_gate.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/exec_ticket_gate.py\"; [ -f \"$KIPI_HOOK\" ] || { echo \"exec_ticket_gate.py: no pinned or instance copy, the gate cannot run (ASK-7106)\" >&2; exit 2; }; test -f \"$KIPI_HOOK\" && python3 -I \"$KIPI_HOOK\" --hook",
+            "timeout": 60
+          }
+        ]
+      },
+      {
         "matcher": "mcp__[A-Za-z0-9_-]*[Ss]lack[A-Za-z0-9_-]*__[A-Za-z0-9_-]*(send|schedule)[A-Za-z0-9_-]*",
         "hooks": [
           {
