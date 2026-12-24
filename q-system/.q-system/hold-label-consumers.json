@@ -285,6 +285,11 @@
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
     },
+    "checkout-follow.py:wait": {
+      "holds": false,
+      "reason": "A list of file names, not a time. While it is not empty the checkout does not take its branch, because the next sync would write over those files.",
+      "clears_on": "kipi-system's main has the files; the next run then merges by itself"
+    },
     "ci-redrive.py:DISPATCH_START_SLACK_S": {
       "holds": false,
       "reason": "How close a dispatch line and a start must be to count as the same start; the log line lands minutes before the state change.",
