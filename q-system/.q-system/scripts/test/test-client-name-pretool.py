@@ -24,6 +24,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HOOK = HERE.parent / "client-name-pretool.py"
 GUARD = HERE.parent / "client-name-guard.py"
+CONNECTOR = HERE.parent / "linear_connector.py"
 CLIENT = "Zorptech"   # synthetic
 
 results = []
@@ -44,6 +45,7 @@ def setup(tmp, hook):
     scripts.mkdir()
     shutil.copy2(hook, scripts / "client-name-pretool.py")
     shutil.copy2(GUARD, scripts / "client-name-guard.py")
+    shutil.copy2(CONNECTOR, scripts / "linear_connector.py")
     return home, scripts / "client-name-pretool.py"
 
 
@@ -231,6 +233,9 @@ def main(hook):
             ("mcp__linear__save_status_update", {"body": f"{CLIENT} is on track"}),
             ("mcp__linear__save_milestone", {"name": "m", "description": f"{CLIENT} cut"}),
             ("mcp__claude_ai_Linear__create_attachment", {"title": f"{CLIENT} export"}),
+            # The connector's names since 2026-12-22 (ASK-6861).
+            ("mcp__linear__CreateIssue", {"title": f"{CLIENT} rollout"}),
+            ("mcp__linear__PostComment", {"body": f"notes on {CLIENT}"}),
         ]:
             rc, _ = run(h, home, {"tool_name": tool, "tool_input": fields})
             record(f"REGRESSION: {tool.rsplit('__', 1)[1]} {sorted(fields)} naming a client BLOCKS",
@@ -257,6 +262,7 @@ def main(hook):
         scripts.mkdir()
         shutil.copy2(hook, scripts / "client-name-pretool.py")
         shutil.copy2(GUARD, scripts / "client-name-guard.py")
+        shutil.copy2(CONNECTOR, scripts / "linear_connector.py")
         rc, _ = run(scripts / "client-name-pretool.py", home,
                     bash(f'gh pr create --body "about {CLIENT}"'))
         record("no token list: allowed", rc == 0, f"rc={rc}")
