@@ -510,7 +510,7 @@ run_bounded() {
   # At the limit the wrapper dies first and `wait` returns while end_run is still ending the rest.
   [ "$SECONDS" -lt "$((t0 + secs))" ] && kill "$w" 2>/dev/null
   wait "$w" 2>/dev/null
-  end_run "$job"; RUN_PID=""   # a run that ended by itself can leave a child behind too
+  end_run "$job"; RUN_PID=""   # what is left in its group; end_strays has the rest
   return "$rc"
 }
 
@@ -2462,6 +2462,25 @@ _wt_rows() {
     /^$/{if(p!="")print p" "h" "d; p=""}
     END{if(p!="")print p" "h" "d}'
 }
+# WHAT A RUN THAT ENDED BY ITSELF LEFT BEHIND (ASK-7444, PR 1582 review). end_run follows parent
+# links, and a child that moved to its own group has none once the run is gone. Measured
+# 2026-12-23 21:08 PT: 13 such processes, the oldest 41 minutes old. Each still had its working
+# folder in a finished review's tree, so the folder is the link: no live parent, and working in
+# the tree this review holds locked or in its own scratch folder.
+end_strays() {
+  local line pid="" tree="${ISOLATED:-}" own=""
+  [ -n "${REVIEW_SCRATCH:-}" ] && own="$(cd "$REVIEW_SCRATCH" 2>/dev/null && pwd -P)"
+  [ -n "$tree$own" ] || return 0
+  while IFS= read -r line; do
+    case "$line" in
+      p*) pid="${line#p}" ;;
+      "n${tree:-//}"|"n${tree:-//}"/*|"n${own:-//}"|"n${own:-//}"/*)
+        [ "$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')" = 1 ] && kill -KILL "$pid" 2>/dev/null \
+          && echo "  ended pid $pid, left behind by this review in ${line#n}" >&2 ;;
+    esac
+  done < <(lsof -w -n -P -a -u "$(id -u)" -d cwd -Fpn 2>/dev/null)
+  return 0
+}
 review_scratch_cleanup() {
   # Empty would make "$own"/* read as /*, claiming every path: use a sentinel.
   local own="${REVIEW_SCRATCH:-/nonexistent-review-scratch}"
@@ -2499,7 +2518,9 @@ review_scratch_cleanup() {
 }
 # The run first: a reviewer that is itself stopped must not leave its model run without a folder.
 # Its timer goes too, or it would signal that pid 40 minutes later, whoever has it by then.
-trap '[ -z "$RUN_PID" ] || { kill "$RUN_WATCH"; end_run "$RUN_PID"; } 2>/dev/null; release_wt_lock; review_scratch_cleanup' EXIT
+# 2s, not 5: our own caller sends KILL 5s after its TERM, and a longer wait here meant the lock and
+# the scratch folder were never released (PR 1582 review).
+trap '[ -z "$RUN_PID" ] || { kill "$RUN_WATCH"; end_run "$RUN_PID" 2; } 2>/dev/null; end_strays; release_wt_lock; review_scratch_cleanup' EXIT
 
 # Reap scratch a SIGKILLed run left behind: the EXIT trap does not fire on
 # SIGKILL, and nothing else deletes under SCRATCH_BASE (PR #495 review).

@@ -548,20 +548,21 @@ fault_shape_seen() {
   [ "${n:-0}" -ge "$ENV_SHAPE_TICKETS" ]
 }
 
-# end_run <pid>: END EVERYTHING A RUN STARTED (ASK-7444). TERM, up to 5s to finish, then KILL.
+# end_run <pid> [seconds]: END EVERYTHING A RUN STARTED (ASK-7444). TERM, up to 5s (or the given
+# seconds) to finish, then KILL.
 # <pid> is the run's own process, started under `set -m` so that it leads a process group. The
 # group is not enough: claude starts each command in a new group (measured 2026-12-23: a reviewer
 # in 75664, its test suite in 92095), so a group kill left test suites running for nobody. Every
 # descendant is therefore listed BEFORE the first signal, while its parent still links it to the
 # run. One copy, here, because the reviewer, the worker and the job wrapper all need it.
 end_run() {
-  local pids i=0
+  local pids i=0 n=$(( ${2:-5} * 4 ))
   pids="$(ps -axo pid=,ppid= | awk -v r="$1" '{ p[$1] = $2 }
     END { for (k in p) { q = k; while (q != r && q in p && q > 1) q = p[q]; if (q == r) print k } }')"
   kill -0 -- "-$1" 2>/dev/null || [ -n "$pids" ] || return 0
   # shellcheck disable=SC2086  # a list of pids
   { kill -TERM -- "-$1" $pids
-    while [ "$i" -lt 20 ] && { kill -0 -- "-$1" || ps -p "$(echo $pids | tr ' ' ',')"; } >/dev/null; do sleep 0.25; i=$((i + 1)); done
+    while [ "$i" -lt "$n" ] && { kill -0 -- "-$1" || ps -p "$(echo $pids | tr ' ' ',')"; } >/dev/null; do sleep 0.25; i=$((i + 1)); done
     kill -KILL -- "-$1" $pids; } 2>/dev/null
   return 0
 }

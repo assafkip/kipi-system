@@ -91,11 +91,40 @@ gone "at the limit"
 
 # 5. The reviewer itself is stopped: its EXIT trap, taken from the script, ends the run.
 TRAP="$(grep '^trap .*review_scratch_cleanup. EXIT' "$AGENT")"
-bash -c ". '$W/fn.sh'; release_wt_lock() { :; }; review_scratch_cleanup() { :; }; $TRAP
-run_bounded 600 bash '$W/run.sh'" >/dev/null 2>&1 & rev=$!
+bash -c ". '$W/fn.sh'; release_wt_lock() { :; }; end_strays() { :; }; review_scratch_cleanup() { :; }; $TRAP
+run_bounded 60 bash '$W/run.sh'" >/dev/null 2>&1 & rev=$!
 for _ in $(seq 1 100); do [ -s "$W/pid-own" ] && break; sleep 0.1; done
 kill -TERM "$rev" 2>/dev/null; wait "$rev" 2>/dev/null
 gone "reviewer stopped"
+
+# 5b. Its caller sends KILL 5s after TERM: the lock and the folder are released before that.
+bash -c ". '$W/fn.sh'; release_wt_lock() { :; }; end_strays() { :; }; review_scratch_cleanup() { : > '$W/cleaned'; }; $TRAP
+run_bounded 60 bash '$W/run.sh'" >/dev/null 2>&1 & rev=$!
+for _ in $(seq 1 100); do [ -s "$W/pid-own" ] && break; sleep 0.1; done
+kill -TERM "$rev" 2>/dev/null; sleep 4; [ -f "$W/cleaned" ] && ok "a stopped reviewer cleans up before its caller's KILL" \
+  || bad "4s after TERM the stopped reviewer has not cleaned up"
+wait "$rev" 2>/dev/null; gone "reviewer stopped again"
+
+# 5c. The run ended by itself and left children that no parent link leads to. The folder they work
+# in is the link: ours are ended, a child with a live parent and one in another folder are not.
+awk '/^end_strays\(\) \{/{on=1} on{print} on && /^\}/{exit}' "$AGENT" >> "$W/fn.sh"
+P="$(cd "$W" && pwd -P)"; mkdir -p "$P/tree/sub" "$P/scratch" "$P/tree-2"
+orphan() {  # orphan <folder> <name>: a process in its own session whose parent is gone
+  python3 -c 'import os, sys, time
+os.chdir(sys.argv[1])
+if os.fork(): os._exit(0)
+os.setsid(); open(sys.argv[2], "w").write(str(os.getpid())); time.sleep(120)' "$1" "$P/pid-$2" >/dev/null 2>&1
+  for _ in $(seq 1 50); do [ -s "$P/pid-$2" ] && return; sleep 0.1; done
+}
+orphan "$P/tree/sub" tree; orphan "$P/scratch" scratch; orphan "$P/tree-2" other
+( cd "$P/tree" && exec sleep 120 ) & echo $! > "$P/pid-parented"; sleep 0.3
+bash -c ". '$W/fn.sh'; ISOLATED='$P/tree' REVIEW_SCRATCH='$P/scratch'; end_strays" 2> "$W/strays.err"
+for n in tree:gone scratch:gone other:alive parented:alive; do
+  p="$(cat "$P/pid-${n%:*}" 2>/dev/null)"; got=gone; kill -0 "${p:-0}" 2>/dev/null && got=alive
+  [ -n "$p" ] && [ "$got" = "${n#*:}" ] && ok "left behind, '${n%:*}': ${n#*:}" || bad "left behind, '${n%:*}': $got, want ${n#*:}"
+done
+for n in tree scratch other parented; do kill -KILL "$(cat "$P/pid-$n")" 2>/dev/null; done
+grep -q 'left behind by this review' "$W/strays.err" && ok "it says which process it ended" || bad "it ended a process and said nothing"
 
 # 6. The run never reads our caller's input: codex exec would wait on a pipe that stays open.
 got="$( { echo leaked; sleep 3; } | bash -c ". '$W/fn.sh'; run_bounded 20 bash -c 'read -r x; echo \"got=\$x\"'" 2>/dev/null)"
