@@ -40,7 +40,10 @@ def _fake_uv(dirpath, body):
 
 
 def _drive(bin_dir, state_dir, budget=3, wall=60, extra=None):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("KIPI_LUAR")}
+    # PYTEST_CURRENT_TEST is dropped too: this child drives the real spawner against
+    # a FAKE uv, and the ASK-7106 guard would otherwise refuse it as a test spawn.
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("KIPI_LUAR") and k != "PYTEST_CURRENT_TEST"}
     env["PATH"] = bin_dir + os.pathsep + env.get("PATH", "")
     env["PYTHONPATH"] = PLUGIN_ROOT
     env["KIPI_LUAR_ENV_BUILD_TIMEOUT"] = str(budget)

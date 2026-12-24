@@ -42,13 +42,15 @@ contract, so the worker imports it instead of restating it.
 The spawner, the client protocol and the worker are one file on purpose. They
 agree on a wire format, and a wire format split across two files drifts the first
 time one side gains a key. There is no import cycle risk: the worker half only
-runs under `--worker` (one request) or `--serve` (the shared worker).
+runs under `--serve`. There is no entry that starts a worker for one caller.
 
 ## What is deliberately NOT here
 
 No batching and no model changes. Requests are served one at a time so the model
 is never called concurrently, and the caller's JSON is unchanged. The worker
-idles out after `WORKER_IDLE_SECONDS`; its socket and pid files live under
+outlives its first caller on purpose, so two limits end it: it idles out after
+`WORKER_IDLE_SECONDS`, and one request that never returns ends it after
+`REQUEST_LIMIT_SECONDS`. Its socket and pid files live under
 `~/.local/state/kipi`, or `KIPI_LUAR_WORKER_DIR` for a test.
 """
 from __future__ import annotations
@@ -63,14 +65,18 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REQUIREMENTS = os.path.join(HERE, "requirements-authorship.txt")
 
 #: What the child is told to run. Derived from THIS module's own dotted name, so a
-#: move takes it along; see the comment at the `-m` in `encode_via_declared_env`.
+#: move takes it along. Scar (2026-09-06): the name was typed, the module moved, and
+#: every authorship score went null at exit 0. Run with `-m`, never as a file path:
+#: a path puts the package dir on sys.path[0] and its modules shadow real packages.
 WORKER_MODULE = __name__ if "." in __name__ else f"voiceloop.{__name__}"
+_REAL_WORKER_MODULE = WORKER_MODULE
 
 # THE INTERPRETER PIN. It cannot live in requirements-authorship.txt (a
 # requirements file has no way to say it), and it is not cosmetic: the repo
@@ -133,8 +139,16 @@ WORKER_STATE_DIR_ENV = "KIPI_LUAR_WORKER_DIR"
 #: using the model does not leave a 319MB process behind forever.
 WORKER_IDLE_SECONDS = float(os.environ.get("KIPI_LUAR_WORKER_IDLE_SECONDS", "1800"))
 
-#: Bound on spawning the worker and waiting for its socket. The model load is
-#: inside this window on first use.
+#: Bound on ONE request inside the worker, the model load of the first one included.
+#: The accept timeout above cannot see a request that never returns, so without this
+#: a hung load kept the process for ever once its caller was gone (ASK-7106 is the
+#: scar: orphans filled the swap). Past TIMEOUT_SECONDS the caller has given up; the
+#: margin lets the socket's own timeout answer first.
+REQUEST_LIMIT_SECONDS = float(
+    os.environ.get("KIPI_LUAR_WORKER_REQUEST_LIMIT", str(TIMEOUT_SECONDS + 30)))
+
+#: Bound on spawning the worker and waiting for its socket. The model load is NOT
+#: in this window: the weights load inside the first request.
 WORKER_START_TIMEOUT_SECONDS = float(
     os.environ.get("KIPI_LUAR_WORKER_START_TIMEOUT", "300"))
 
@@ -206,6 +220,38 @@ def _env_key():
     except OSError:
         pass
     return h.hexdigest()[:16]
+
+
+#: A test that really needs a worker sets this; nothing else may start one.
+OPT_IN_ENV = "KIPI_LUAR_ALLOW_REAL_WORKER"
+
+_REAL_STARTERS = {"run": subprocess.run, "Popen": subprocess.Popen}
+
+
+class RealWorkerInTest(BaseException):
+    """Deliberately NOT an Exception: consulting's `voicefp_gate` wraps this call
+    in several `except Exception` blocks that turn any failure into a null score,
+    which would let the test pass while hiding that it tried to run a worker.
+    Only ever raised when PYTEST_CURRENT_TEST is set, never in production."""
+
+
+def _refuse_real_worker_in_a_test(starter="run"):
+    """Scar (ASK-7106, 2026-12-15): a pre-commit pytest run with parallel workers
+    left ~24 real LUAR workers (~270 MB each) alive; swap hit 12 of 13 GB and free
+    disk fell to 0.85 GB. Tests that score must use a fake backend.
+
+    Asked twice, because the shared worker has two doors. "run" is the client: a
+    test must not score through the machine's live worker either, or it passes only
+    where one is up. "Popen" is the start: a suite that patches `subprocess.run`
+    passes the first door and its failed client would then start a real worker.
+    A patched starter or a stand-in WORKER_MODULE is not a real worker.
+    """
+    if (os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get(OPT_IN_ENV)
+            and WORKER_MODULE == _REAL_WORKER_MODULE
+            and getattr(subprocess, starter) is _REAL_STARTERS[starter]):
+        raise RealWorkerInTest(
+            "a test tried to use a real LUAR worker; use the fake backend, or "
+            f"set {OPT_IN_ENV}=1 in a test that must run one")
 
 
 def _run_bounded(cmd, cwd, env, timeout):
@@ -644,6 +690,7 @@ def _worker_command(sock_path, pid_path):
 
 
 def _spawn_shared_worker(sock_path, pid_path, log_path):
+    _refuse_real_worker_in_a_test("Popen")
     cwd = os.path.dirname(HERE)
     log = open(log_path, "ab", buffering=0)
     try:
@@ -794,6 +841,7 @@ def encode_via_declared_env(documents, windowed_text=None, windowed_texts=None):
         raise ScorerUnavailable(f"missing requirements file: {REQUIREMENTS}")
 
     ensure_declared_env()
+    _refuse_real_worker_in_a_test()
 
     # One long-lived worker per machine. The first caller starts it; every
     # later caller, in every pytest run and lane, reuses the same process.
@@ -932,6 +980,27 @@ def _worker_main(argv):
     return code
 
 
+def _end_stuck_worker():
+    print(f"worker ended: one request ran past {REQUEST_LIMIT_SECONDS}s",
+          file=sys.stderr, flush=True)
+    os._exit(75)
+
+
+def _limited_payload(request, backend):
+    """`_worker_payload`, or the end of this process when it never returns.
+
+    `os._exit` from a timer thread: a stuck load cannot be cancelled from inside,
+    and the next caller already clears the stale socket and starts a new worker.
+    """
+    timer = threading.Timer(REQUEST_LIMIT_SECONDS, _end_stuck_worker)
+    timer.daemon = True
+    timer.start()
+    try:
+        return _worker_payload(request, backend)
+    finally:
+        timer.cancel()
+
+
 def _serve_main(argv):
     """The long-lived worker: one model load, many requests over a socket.
 
@@ -966,8 +1035,8 @@ def _serve_main(argv):
             fh.write(str(os.getpid()))
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
-        # Load once, before accepting. A load failure exits non-zero and the
-        # parent's startup wait reports the log tail instead of a null score.
+        # One backend for the life of the process. The weights load inside the
+        # first request, and a load failure is that request's own error reply.
         from .luar_scorer import TransformersBackend
         backend = TransformersBackend()
         try:
@@ -1006,7 +1075,7 @@ def _serve_main(argv):
                     response = {"error": "invalid worker request"}
                 else:
                     try:
-                        response = _worker_payload(request, backend)
+                        response = _limited_payload(request, backend)
                     except Exception as exc:              # noqa: BLE001
                         response = {"error": f"{type(exc).__name__}: {exc}"}
                 if isinstance(response, dict):
@@ -1040,4 +1109,6 @@ if __name__ == "__main__" and "--ensure" in sys.argv[1:]:
 if __name__ == "__main__":
     if "--serve" in sys.argv[1:]:
         sys.exit(_serve_main(sys.argv[1:]))
-    sys.exit(_worker_main(sys.argv[1:]) if "--worker" in sys.argv[1:] else 2)
+    # No `--worker` entry (ASK-7206). It started one model per caller, which is what
+    # was orphaned on 2026-12-15, and nothing calls it now that callers share one.
+    sys.exit(2)
