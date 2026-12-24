@@ -28,7 +28,11 @@ class ToolOverrides(unittest.TestCase):
         self.opencode.write_text(
             "#!/usr/bin/env bash\n"
             f'printf "%s" "${{OPENCODE_CONFIG_CONTENT:-}}" > "{self.tmp}/config"\n'
-            f'mkdir -p "$TMPDIR/opencode/copy"; printf "%s" "$TMPDIR" > "{self.tmp}/tmpdir"\n'
+            # Write-protected folders, as a chief test leaves them, and a hard link to a file outside.
+            'd="$TMPDIR/opencode/copy/ro/in"; mkdir -p "$d"\n'
+            f'[ -e "{self.tmp}/outside" ] || {{ touch "{self.tmp}/outside"; chmod 444 "{self.tmp}/outside"; }}\n'
+            f'ln "{self.tmp}/outside" "$d/f"; chmod 555 "$d" "$TMPDIR/opencode/copy/ro"\n'
+            f'printf "%s" "$TMPDIR" > "{self.tmp}/tmpdir"\n'
             f'[ ! -e "{self.tmp}/hang" ] || sleep 60\n'
             "echo built\n"
         )
@@ -87,6 +91,8 @@ class ToolOverrides(unittest.TestCase):
             self.config_for(ERGO)
             self.assertFalse(killed.exists(), "the next build left a dead build's folder")
             self.assertTrue(alive.exists(), "the next build took a live build's folder")
+            self.assertEqual((self.tmp / "outside").stat().st_mode & 0o777, 0o444,
+                             "the cleanup changed the mode of a file outside the folder")
 
     def test_ergo_gets_linear_and_miyo_overrides(self):
         config = json.loads(self.config_for(ERGO, '{"tools":{"keep_me":false}}'))

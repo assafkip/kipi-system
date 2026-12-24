@@ -284,6 +284,13 @@ codex_login_home() {  # <primary|secondary> -> its CODEX_HOME; exit 76 when not 
 # and no trap outlives KILL, so each build also removes the folders whose build (the pid in
 # the name) is gone. They sit inside $TMPDIR/opencode, where disk_janitor.py's opencode-tmp
 # rule is the last net.
+# drop_build_tmp opens the folders first: rm cannot empty a write-protected one, and the first
+# live build kept 48 KB because a test it ran had made some. Folders only: a file in here can
+# be a hard link into a real repo, and its mode would change there too.
+drop_build_tmp() {
+  find "$1" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; 2>/dev/null
+  rm -rf -- "$1"
+}
 own_build_tmp() {
   local base="${TMPDIR:-/tmp}/opencode" d pid
   mkdir -p "$base" || return 1
@@ -291,10 +298,10 @@ own_build_tmp() {
     [ -d "$d" ] || continue
     pid="${d##*/build-}"; pid="${pid%%.*}"
     case "$pid" in ''|*[!0-9]*) continue ;; esac
-    kill -0 "$pid" 2>/dev/null || rm -rf -- "$d"
+    kill -0 "$pid" 2>/dev/null || drop_build_tmp "$d"
   done
   build_tmp="$(mktemp -d "$base/build-$$.XXXXXX")" || return 1
-  trap 'rm -rf -- "$build_tmp"' EXIT  # bash runs it on TERM too
+  trap 'drop_build_tmp "$build_tmp"' EXIT  # bash runs it on TERM too
   export TMPDIR="$build_tmp"
 }
 
