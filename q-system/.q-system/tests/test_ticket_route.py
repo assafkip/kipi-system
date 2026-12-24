@@ -13,11 +13,13 @@ and scripts/test/test-review-chain.sh. No live model, no live state: stubs and t
 """
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -344,6 +346,7 @@ class BuildFallbackChain(unittest.TestCase):
         aws.write_text(
             "#!/usr/bin/env bash\n"
             f'n=$(cat "{turns}/n" 2>/dev/null || echo 0); echo $((n+1)) > "{turns}/n"\n'
+            f'for a; do case "$a" in file://*) cp "${{a#file://}}" "{turns}/asked.$n" ;; esac; done\n'
             f'[ "$n" = 0 ] && echo amazon-bedrock/us.moonshotai.kimi-k3.1 >> "{self.calls}"\n'
             f'[ -f "{turns}/$n" ] || {{ echo "{REFUSAL}" >&2; exit 254; }}\n'
             f'cat "{turns}/$n"\n')
@@ -353,10 +356,12 @@ class BuildFallbackChain(unittest.TestCase):
         for f in (aws, box):
             f.chmod(0o755)
 
-    def build(self, probe="true"):
+    def build(self, probe="true", **more):
         env = dict(os.environ, HOME=str(self.tmp), KIPI_STATE_DIR=str(self.state),
                    KIPI_OPENCODE_BIN=str(self.opencode), KIPI_BEDROCK_PROBE=probe, TMPDIR=str(self.tmp),
                    KIPI_AWS_BIN=str(self.tmp / "aws"), KIPI_SANDBOX_BIN=str(self.tmp / "sandbox"))
+        env.pop("KIPI_DISPATCHED_ISSUE", None)
+        env.update(more)
         env.pop("KIPI_ROUTE_SEAT", None)
         env.pop("OPENCODE_CONFIG_CONTENT", None)
         return subprocess.run(["bash", str(SCRIPTS / DOOR), "build", "--model", ERGO, "--dir", str(self.tree),
@@ -409,6 +414,47 @@ class BuildFallbackChain(unittest.TestCase):
         self.assertIn("ThrottlingException", r.stdout)
         self.assertEqual(self.falls(), [])
         self.assertTrue((self.tree / "half.txt").exists())
+
+    def linear(self, issue):
+        """A Linear on this machine that knows one answer."""
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                body = json.dumps({"data": {"issue": issue}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return {"KIPI_LINEAR_API_URL": f"http://127.0.0.1:{srv.server_port}/graphql", "KIPI_LINEAR_API_KEY": "t",
+                "KIPI_DISPATCHED_ISSUE": "ASK-9999"}
+
+    def test_kimi_gets_the_text_of_the_ticket(self):
+        # Its shell has no network; the worker's prompt only says where to read the ticket.
+        self.stub(ergo="refuse", kimi="build")
+        r = self.build(**self.linear({"identifier": "ASK-9999", "title": "T", "description": "OUTCOME_LINE_7844",
+                                      "comments": {"nodes": []}}))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OUTCOME_LINE_7844", (self.tmp / "turns" / "asked.0").read_text())
+
+    def test_no_text_of_the_ticket_is_no_build_by_kimi(self):
+        self.stub(ergo="refuse", kimi="build")
+        r = self.build(**self.linear(None))
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assertFalse((self.tmp / "turns" / "asked.0").exists(), "Kimi was asked to build a ticket nobody could read")
+        self.assertIn("ASK-9999 could not be read", self.falls()[1])
+
+    def test_a_box_that_does_not_hold_is_the_hold(self):
+        self.stub(ergo="refuse", kimi="build")
+        r = self.build(KIPI_SANDBOX_BIN="/usr/bin/false")
+        self.assertEqual((r.returncode, r.stdout), (75, "bedrock is unreachable\n"), r.stderr)
+        self.assertIn("no tools, so no build of code", self.falls()[1])
 
     def test_kimi_edits_and_then_no_answer_is_a_failed_build_not_the_hold(self):
         # 75 is the hold: the worker commits nothing after it, so the edits would be lost.

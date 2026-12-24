@@ -179,7 +179,8 @@ CLAUDE_MODEL="${CLAUDE_MODEL:-opus}"
 # THE REVIEW CHAIN (RULE-2026-12-19-ROUTE, ASK-7393; the fork is ASK-7844). A change with
 # any code: Codex on the primary login, Codex on the second login, Kimi with a shell while its
 # test receipt passes the bar, then the Claude seat above.
-# A text-only change: the seat with no tools, then the Claude seat, stamped DEGRADED. Read
+# A text-only change: Kimi, then the Claude seat, which is a seat of that chain too: a text
+# that Kimi built or could not read was held by converge.sh as DEGRADED (ASK-7844). Read
 # from the routing table, one link per line, once pr.files is known; a call with no files
 # gets the code chain. A reply with no `provider:` link (KIPI_ROUTE_SEAT=claude, or a table
 # with no route) is the Claude seat alone: the pre-route reviewer, not degraded.

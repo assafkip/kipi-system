@@ -353,8 +353,21 @@ case "$verb:$MODEL" in
       # opencode, Bedrock refused every Kimi request ("The provided request is not valid").
       case "$link" in
         bedrock:*kimi*)
+          # The shell has no network, and the worker's prompt says to read the ticket in Linear.
+          # So the ticket travels in the prompt, as it does for Codex; without it, no build.
+          ticket=""
+          if [ -n "${KIPI_DISPATCHED_ISSUE:-}" ]; then
+            ticket="$(python3 "$HERE/linear-sync.py" comments "$KIPI_DISPATCHED_ISSUE" --with-description 2>/dev/null | head -c 16000)"
+            if [ -z "$ticket" ]; then
+              rm -f "$out"; why="${why:+$why; }$lid got no build: the text of $KIPI_DISPATCHED_ISSUE could not be read"
+              fall_log "$why; next link"
+              continue
+            fi
+          fi
           pfile="$(mktemp "${TMPDIR:-/tmp}/fleet-run-prompt.XXXXXX")" || die "no temp file for the build prompt"
-          ergo_build_prompt "$1" > "$pfile"
+          { ergo_build_prompt "$1"
+            [ -z "$ticket" ] || printf '\n\n=== %s, read from Linear for you: do not call Linear, gh or kipi ===\n%s\n' "$KIPI_DISPATCHED_ISSUE" "$ticket"
+          } > "$pfile"
           python3 "$HERE/bedrock_review.py" build --model "$lid" --prompt-file "$pfile" --tree "$DIR" > "$out" 2>&1
           rc=$?; rm -f "$pfile"
           line="$(refusal_line "$out")"

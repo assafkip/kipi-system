@@ -160,7 +160,8 @@ BUILD_NOTE = (
     "and the output of that check.")
 LAST_TURNS = ("Few turns are left. Write the complete review now, in the required format.",
               "Few turns are left. Leave the files in a working state now and write the summary.")
-BUILD_TURNS = 120
+# 1500 s ends before the worker's 1800 s, so the worker still commits what is there.
+BUILD_TURNS, BUILD_SECONDS = 120, 1500
 
 
 class Box:
@@ -298,7 +299,7 @@ def main(argv=None) -> int:
                 if wrong:
                     raise RuntimeError(f"no tools, so no {a.verb} of code: {wrong}")
                 prompt = Path(a.prompt_file).read_text(errors="replace")
-                answer, ran = (review_with_tools(a.model, prompt, box, note=BUILD_NOTE, turns=BUILD_TURNS) if build
+                answer, ran = (review_with_tools(a.model, prompt, box, BUILD_SECONDS, BUILD_NOTE, BUILD_TURNS) if build
                                else review_with_tools(a.model, prompt, box))
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)

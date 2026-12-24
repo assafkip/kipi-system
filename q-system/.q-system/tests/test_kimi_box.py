@@ -211,10 +211,11 @@ class Loop(Base):
     def test_a_build_is_told_to_build(self):
         end = {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [{"text": "done"}]}}}
         sent = self.play([ask("ls"), end])
-        bedrock_review.review_with_tools("m", "the ticket", FakeBox(), note=bedrock_review.BUILD_NOTE)
+        bedrock_review.review_with_tools("m", "the ticket", FakeBox(), note=bedrock_review.BUILD_NOTE, turns=3)
         first = sent[0]["messages"][0]["content"][0]["text"]
         self.assertIn("Do not commit", first)
         self.assertNotIn("reproducer", first)
+        self.assertIn("working state", str(sent[1]["messages"][-1]))
 
     def test_a_verdict_with_no_command_is_no_review(self):
         self.play([{"stopReason": "end_turn", "output": {"message": {"content": [{"text": "VERDICT: APPROVE"}]}}}])
