@@ -79,6 +79,23 @@ def test_only_the_outermost_old_shell_that_leads_its_group_is_a_command():
     assert rcl.too_long(rows, 10, 180) == [20]
 
 
+def test_a_lone_command_counts_although_its_shell_is_gone():
+    rows = {10: (1, 10, 999, "bash"), 11: (10, 10, 999, "claude"),
+            20: (11, 20, 300, "Python"),       # `bash -c "python3 -m pytest x"`: the shell became it
+            30: (11, 30, 300, "caffeinate"),   # the CLI's own, started again and again
+            40: (11, 40, 300, "sh"),           # a command, `sh -c`
+            50: (11, 50, 950, "node")}         # a plugin's server, as old as the reader
+    assert rcl.too_long(rows, 10, 180) == [20, 40]
+
+
+def test_a_real_lone_command_is_found(start):
+    run, (pid,) = start("sleep 300")
+    assert until(lambda: rcl.table()[pid][3] == "sleep" and rcl.table()[pid][2] > 1)
+    rows = rcl.table()
+    rows[run.pid] = (*rows[run.pid][:2], 500, rows[run.pid][3])   # the reader started long before it
+    assert rcl.too_long(rows, run.pid, 1) == [pid]
+
+
 def test_a_long_command_ends_with_its_children_and_the_run_goes_on(start, tmp_path):
     child = tmp_path / "child"
     run, (long, short) = start(f"trap '' TERM; sleep 300 & echo $! > {child}; wait; sleep 300", "sleep 300")
