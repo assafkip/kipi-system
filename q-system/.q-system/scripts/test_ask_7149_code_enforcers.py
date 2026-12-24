@@ -73,7 +73,9 @@ def check_jev_admits_client_tickets(root: Path) -> None:
 
         jbr.client_roots = no_roots
         jbr.fetch_issues = lambda cache, refresh: [opened]
-        args = type("Args", (), {"refresh": False, "observations": None})()
+        observations = run_dir / "observations.jsonl"
+        observations.write_text("")
+        args = type("Args", (), {"refresh": False, "observations": str(observations)})()
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 jbr.cmd_score(args)
@@ -83,15 +85,20 @@ def check_jev_admits_client_tickets(root: Path) -> None:
             raise AssertionError("score did not reach its answer-key guard")
 
 
+def make_skeleton(base: Path) -> Path:
+    skeleton = base / "kipi-system"
+    scripts = skeleton / "q-system" / ".q-system" / "scripts"
+    scripts.mkdir(parents=True)
+    (skeleton / "q-system" / "memory").mkdir()
+    (skeleton / "instance-registry.json").write_text("{}")
+    (scripts / "knowledge_supply.py").write_text("# skeleton copy\n")
+    return skeleton
+
+
 def check_knowledge_refuses_skeleton(root: Path) -> None:
     ks = load("ks_ask7149", root / "knowledge_supply.py")
     with tempfile.TemporaryDirectory(prefix="ask7149-ks-") as d:
-        skeleton = Path(d) / "kipi-system"
-        scripts = skeleton / "q-system" / ".q-system" / "scripts"
-        scripts.mkdir(parents=True)
-        (skeleton / "q-system" / "memory").mkdir()
-        (skeleton / "instance-registry.json").write_text("{}")
-        (scripts / "knowledge_supply.py").write_text("# skeleton copy\n")
+        skeleton = make_skeleton(Path(d))
         called = []
         real = ks.load_manifest
         ks.load_manifest = lambda *a, **k: called.append(a) or real(*a, **k)
@@ -102,8 +109,39 @@ def check_knowledge_refuses_skeleton(root: Path) -> None:
         assert not called, "the skeleton manifest was opened"
 
 
+def check_knowledge_manual_refuses_skeleton(root: Path) -> None:
+    ks = load("ks_ask7149_manual", root / "knowledge_supply.py")
+    with tempfile.TemporaryDirectory(prefix="ask7149-ks-manual-") as d:
+        skeleton = make_skeleton(Path(d))
+        opened = []
+        real = (ks.load_manifest, ks.load_all_stores, ks.build_index, ks.resolve_entities)
+
+        def fake_manifest(*a, **k):
+            opened.append("manifest")
+            return {}, Path("unused")
+
+        def fake_stores(*a, **k):
+            opened.append("stores")
+            return {"doc_files": []}, [], {}
+
+        ks.load_manifest = fake_manifest
+        ks.load_all_stores = fake_stores
+        ks.build_index = lambda *a, **k: {}
+        ks.resolve_entities = lambda *a, **k: []
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = ks.manual_probe(skeleton, "what do we know")
+        finally:
+            ks.load_manifest, ks.load_all_stores, ks.build_index, ks.resolve_entities = real
+        assert rc == 0, rc
+        assert not opened, f"manual skeleton diagnostics opened: {opened}"
+        assert "reason=skeleton_root" in out.getvalue(), out.getvalue()
+
+
 CASES = (check_jev_admits_client_tickets,
-         check_knowledge_refuses_skeleton)
+         check_knowledge_refuses_skeleton,
+         check_knowledge_manual_refuses_skeleton)
 
 MUTANTS = (
     ("client tickets still refused by scoring",
