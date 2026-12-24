@@ -181,6 +181,35 @@ else
   check "forced worktree clash: says no verdict reached" 0 1
 fi
 
+# --- CASE 5a: git's other words for the same race (ASK-7854) ----------------
+# Both texts are git 2.54's own, taken from adds made at the same moment. The stub says
+# one for the first N adds, then lets the real git run: once is retried and passes, always
+# is a named collision, and a text that is no race stays a plain refusal.
+add_fails() {  # add_fails <times> <text>
+  : > "$D/adds"; printf '%s\n' "$2" > "$D/text"
+  {
+    echo '#!/usr/bin/env bash'
+    echo 'prev=""'
+    echo 'for a in "$@"; do'
+    echo '  if [ "$prev" = "worktree" ] && [ "$a" = "add" ]; then'
+    echo '    echo x >> "'"$D"'/adds"'
+    echo '    [ "$(grep -c . "'"$D"'/adds")" -gt '"$1"' ] || { cat "'"$D"'/text" >&2; exit 128; }'
+    echo '  fi'
+    echo '  prev="$a"'
+    echo 'done'
+    echo "exec $REALGIT \"\$@\""
+  } > "$D/stub/git"
+  ( cd "$D/wt-1" && PATH="$D/stub:$PATH" bash q-system/.q-system/verify.sh --staged >/dev/null 2>&1 )
+  echo "$? after $(grep -c . "$D/adds")"
+}
+HALF_MADE="fatal: failed to read .git/worktrees/verify-x/commondir: Undefined error: 0"
+TAKEN="fatal: could not open '.git/worktrees/verify-x/locked' for writing: No such file or directory"
+DENIED="fatal: could not open '.git/worktrees/verify-x/locked' for writing: Permission denied"
+check "half-made folder once: tried again, passes" "0 after 2" "$(add_fails 1 "$HALF_MADE")"
+check "folder taken once: tried again, passes" "0 after 2" "$(add_fails 1 "$TAKEN")"
+check "half-made folder always: a named collision" "75 after 3" "$(add_fails 9 "$HALF_MADE")"
+check "no permission: a real refusal, not tried again" "1 after 1" "$(add_fails 9 "$DENIED")"
+
 # --- CASE 5b: each run gets its own worktree admin name ---------------------
 # PR #899 verify, 2026-11-27: every run used "$TMP/wt", so concurrent runs raced
 # for .git/worktrees/wt and one read the other's half-written commondir ("failed
