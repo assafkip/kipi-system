@@ -122,6 +122,8 @@ conflict 1, ok 15, unlanded 1      -> C09 printed 1 times
 - Surface fix: `unlanded` is on C09's list of healthy words, and the test holds it.
 - Structural fix: the list of readers above, and the second stale reader it found, the session-start hook.
   The work order of ASK-7405 now points at this list.
+- Round 4 approved, with one minor on the new hook text: on a branch other than main the follower brings no
+  origin/main, so the promise was wrong there. The hook now says it on main only.
 - `rewritten` stays off the list, against the review's proposal. `unlanded` ends by itself when
   kipi-system's main has the files. `rewritten` ends only when somebody compares two histories, so the
   checkout is held, and a held checkout is what C09 counts. `conflict` stays off for the same reason.

@@ -42,4 +42,11 @@ grep -q "have diverged" <<<"$OUT" || fail "hook did not report the diverged chec
 grep -q "state/kipi/checkout-follow" <<<"$OUT" || fail "hook does not say where the reason is: $OUT"
 if grep -q "Run 'git merge" <<<"$OUT"; then fail "hook tells the session to merge by hand: $OUT"; fi
 
+# The same commits on a branch of its own, as in every agent worktree: the follower brings no
+# origin/main there, so the merge by hand is the step.
+git -C "$CO" checkout -q -b side
+OUT="$(CLAUDE_PROJECT_DIR="$CO" bash "$H" 2>&1)" || fail "hook exited non-zero on a branch: $OUT"
+grep -q "Run 'git merge origin/main'" <<<"$OUT" || fail "hook names no step on a branch: $OUT"
+if grep -q "checkout-follow merges" <<<"$OUT"; then fail "hook promises a merge nobody makes: $OUT"; fi
+
 echo "PASS: behind, dirty and diverged checkouts reported, HEAD unchanged, exit 0"
