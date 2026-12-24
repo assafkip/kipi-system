@@ -1524,9 +1524,8 @@ review_worktree() {  # review_worktree <sha> -> prints path, or nothing
   # two repos' PR #42 shared a single detached worktree, re-checked out to
   # whichever repo asked last -- a review reading the wrong repository's files.
   local sha="$1" wt; wt="$(review_tree_path "$HOME/.config/kipi" "$REVIEW_SLUG" "$PR")"
-  # Refuse rather than share. A second run returning empty here degrades to the
-  # fallback search, which now demands a tree AT the sha and refuses if none --
-  # so a concurrent review says so instead of silently reading a moving tree.
+  # Refuse rather than share. A second run gets rc 2 here and its caller waits for
+  # the tree: the fallback search would hand it the builder's own checkout (ASK-7973).
   # A failure to materialise clears the stale ref -- EXCEPT when the reason is
   # that another run owns the tree.
   #
