@@ -4134,7 +4134,19 @@ def _target_path(slug: str, tgts: list) -> str:
 # limit here a branch with its reads used was rescoped for ever (PR #1613 round 2). An
 # approved head shares that pass: a review cap never climbs there, but a worker cap does.
 UNREAD_READS = 4                      # landed ladder reads per branch: rungs 1 to 3 and the closing rung
-NO_TOOLS_SEAT = "bedrock:"            # bedrock_review.py sends text and gets text: it cannot open the code
+NO_TOOLS_SEAT = "bedrock:"            # bedrock_review.py sends text and gets text, unless it says:
+RAN_COMMANDS = re.compile(r"bedrock_review: \S+ ran [1-9]\d* commands$")   # its line one since PR #1622
+
+
+def had_tools(rec: dict) -> bool:
+    """Could this record's reviewer open the code?"""
+    if not str(rec.get("reviewed_by") or "").startswith(NO_TOOLS_SEAT):
+        return True
+    try:
+        with open(str(rec.get("review") or "")) as fh:
+            return bool(RAN_COMMANDS.match(fh.readline().rstrip()))
+    except (OSError, ValueError):
+        return False
 
 
 def _verdict_records(slug: str, number: str = "*", but: str = "") -> list:
@@ -4157,8 +4169,7 @@ def _verdict_records(slug: str, number: str = "*", but: str = "") -> list:
                 continue
             if rec.get("verdict_from") == "second-seat":
                 rec = dict(rec, verdict=rec.get("primary_verdict"), review=rec.get("primary_review"))
-            if (rec.get("verdict") and not str(rec.get("reviewed_by") or "").startswith(NO_TOOLS_SEAT)
-                    and not _disproved(slug, rec)):
+            if rec.get("verdict") and had_tools(rec) and not _disproved(slug, rec):
                 out.append(rec)
     return out
 
