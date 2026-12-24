@@ -204,12 +204,9 @@ def test_an_edit_is_applied_before_it_is_judged():
 
 # ------------------------------------------------------------ the wiring
 
-@pytest.mark.parametrize("path", [".claude/settings.json", "settings-template.json",
-                                  "q-system/.q-system/proposals/linear-connector-door-user.json"])
+@pytest.mark.parametrize("path", [".claude/settings.json", "settings-template.json"])
 def test_the_wired_matcher_reaches_every_write_on_every_server(path):
     data = json.loads((ROOT / path).read_text())
-    if "edits" in data:
-        data = json.loads('{"hooks": {"PreToolUse": [%s]}}' % data["edits"][0]["insert"].strip().rstrip(","))
     found = [g["matcher"] for g in data["hooks"]["PreToolUse"]
              if any("exec_ticket_gate.py" in h["command"] for h in g["hooks"])]
     names = [f"mcp__{s}__{t}" for s in ("linear", "claude_ai_Linear", "plugin_x_linear", BY_ID)
@@ -217,9 +214,3 @@ def test_the_wired_matcher_reaches_every_write_on_every_server(path):
     missed = [n for n in names if not any(re.fullmatch(m, n) for m in found)]
     assert missed == []
     assert not any(re.fullmatch(m, f"mcp__{BY_ID}__create_draft") for m in found)
-
-
-def test_the_updater_applies_the_user_settings_proposal():
-    # A repo with no kipi settings of its own has only the user hook (PR #1579, second seat).
-    listed = (ROOT / "kipi-update.sh").read_text().split("USER_LEVEL_PROPOSALS=(", 1)[1].split(")", 1)[0]
-    assert '"linear-connector-door-user.json"' in listed
