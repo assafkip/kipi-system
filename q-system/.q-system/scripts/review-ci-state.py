@@ -56,7 +56,13 @@ def state_of(checks, runs):
     """(state, names). PURE."""
     if not checks or not runs:
         return "not known", []
-    bad = sorted({c["name"] for c in checks if c.get("conclusion") in BAD})
+    # A run that fails before its first job makes no row among the checks, so the checks of another
+    # workflow alone said green (PR 1721, round 1). Only the newest run of a workflow counts: an
+    # edit of the pull request cancels the one before it.
+    newest = {}
+    for r in sorted(runs, key=lambda r: r["id"]):
+        newest[r["name"], r.get("event")] = r
+    bad = sorted({c["name"] for c in [*checks, *newest.values()] if c.get("conclusion") in BAD})
     if bad:
         return "red", bad
     # The runs count too: GitHub makes the row of the last job only when the jobs before it

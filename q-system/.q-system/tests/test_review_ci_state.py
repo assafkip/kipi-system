@@ -112,6 +112,20 @@ def test_a_failed_check_is_red_and_named(tmp_path, how):
     assert "validate" in out and f"{CHANGED[0]}: FAILED" in out
 
 
+def test_a_run_that_failed_before_its_first_job_is_red(tmp_path):
+    out, _ = ask(tmp_path, [check("verify")], [run(name="Verify"), {**run(8), "conclusion": "startup_failure"}])
+    assert state(out) == ["red"]
+    assert "Skeleton Validation" in out
+
+
+@pytest.mark.parametrize("cancelled, says", [(6, "green"), (9, "red")])
+def test_only_the_newest_run_of_a_workflow_counts(tmp_path, cancelled, says):
+    """An edit of the pull request cancels the run before it. GitHub gives the newest run first."""
+    rows = sorted([run(7), {**run(cancelled), "conclusion": "cancelled"}], key=lambda r: -r["id"])
+    out, _ = ask(tmp_path, [check("validate")], rows)
+    assert state(out) == [says]
+
+
 @pytest.mark.parametrize("missing", ["checks", "runs", "both", "empty"])
 def test_no_answer_is_not_known_and_never_green(tmp_path, missing):
     checks = None if missing in ("checks", "both") else [] if missing == "empty" else [check("validate")]
