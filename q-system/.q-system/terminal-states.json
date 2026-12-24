@@ -810,26 +810,6 @@
       }
     },
     {
-      "id": "dispatch-api-keys-paused",
-      "source": "kipi-dispatch",
-      "class": "transient",
-      "marker": "paused until the next budget day re-probes",
-      "sites": 1,
-      "what": "Every known API key's credit read as exhausted (fleet_api_key.py state `paused`). The tick starts nothing and pages api-keys-paused once (ASK-4311).",
-      "consumer": "com.kipi.dispatch -- the first run of the next budget day is fleet_api_key.py's one re-probe; probe reads the new day as unprobed and answers green, so the next tick dispatches",
-      "liveness_check": {
-        "kind": "launchd",
-        "label": "com.kipi.dispatch",
-        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
-        "max_age_s": 3600
-      },
-      "reentry": {
-        "path": "kipi-dispatch.sh",
-        "marker": "KEY_LINE=\"$(python3 \"$KEY_HELPER\" probe",
-        "why": "A pause is lifted by the budget day changing, never by a timer, and the probe reads the day on every tick."
-      }
-    },
-    {
       "id": "dispatch-api-helper-broken",
       "source": "kipi-dispatch",
       "class": "infra-failure",
