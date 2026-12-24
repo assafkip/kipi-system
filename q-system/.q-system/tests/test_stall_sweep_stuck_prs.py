@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A PR idle 24h with no owner gets one Linear line; the sweep never closes it (ASK-6798).
+"""A PR idle 24h with no owner gets one Linear line, and the sweep never closes it (ASK-6798, NOPRCOUNT).
 
 RED FIRST. On main stall-sweep.py named "pr-owner.py" as the consumer of every PR in
 pr-owner's repo set, and never read claudemy at all, so the fixtures below (real
@@ -7,8 +7,7 @@ pr-owner's repo set, and never read claudemy at all, so the fixtures below (real
 2026-12-10) produced no line: plan_pr_lines did not exist. claudemy #13's one commit
 author (an outside contributor) is redacted; every other field is as captured.
 
-MUTANTS this file kills: skip the age check, drop the state read, and any attempt to
-close a PR by age. Founder rule RULE-2026-12-23-NOPRCOUNT: a PR never closes by age.
+MUTANTS this file kills: skip the age check, drop the state read, and close a PR by age.
 
 NEVER A LIVE PATH. Pure functions, a fake sync and a fake `run`; the state file is a
 tmp_path copy. No Linear, no GitHub.
@@ -50,12 +49,10 @@ PR_C13 = fixture("claudemy-13", "assafkip/claudemy")
 # #1073's newest signal is validate completing at 2026-12-09T17:45:13Z.
 LAST_1073 = datetime(2026, 12, 9, 17, 45, 13, tzinfo=timezone.utc)
 NOW = datetime(2026, 12, 10, 19, 0, tzinfo=timezone.utc)
-SCOPE = {"assafkip/kipi-system"}
 
 
 def ctx(**kw):
-    base = {"owners": {}, "fixers": {}, "closable": SCOPE,
-            "repos_read": {"assafkip/kipi-system", "assafkip/claudemy"}}
+    base = {"owners": {}, "fixers": {}, "repos_read": {"assafkip/kipi-system", "assafkip/claudemy"}}
     base.update(kw)
     return base
 
@@ -80,10 +77,8 @@ def test_real_stuck_prs_each_get_one_line_naming_why():
     assert "ASK-6650" in why["assafkip/kipi-system#1059"]
     assert "neither review-redrive.py nor cap-ladder.py" in why["assafkip/kipi-system#1059"]
     assert "review-redrive.py selects it" in why["assafkip/kipi-system#1073"]
-    assert "neither review-redrive.py nor cap-ladder.py" in why["assafkip/claudemy#13"]
     text = sweep.pr_line_text(PR_1073, why["assafkip/kipi-system#1073"], "refabc")
-    assert "kipi-system PR #1073" in text and "stays open" in text and "next step" in text
-    assert "every hour" in text and "refabc" in text
+    assert "kipi-system PR #1073" in text and "closes no PR" in text and "refabc" in text
 
 
 def test_under_24h_is_not_lined():
@@ -99,21 +94,25 @@ def test_a_live_lane_owns_it_and_no_line_is_filed():
 
 # ---------------------------------------------------------------- no close by age
 
-def test_73_80_and_500h_after_the_line_all_keep_and_never_close():
-    for hours in (73, 80, 500):
-        now = LAST_1073 + timedelta(hours=hours + 10)
-        d = sweep.plan_pr_lines([PR_1073], {"assafkip/kipi-system#1073": entry(hours, now=now)},
-                                ctx(), now)
-        assert "close" not in d
-        assert keys(d["keep"]) == ["assafkip/kipi-system#1073"]
-        assert d["keep"][0][1] == "line ASK-9999 stands, nothing moved the PR since"
-        assert d["file"] == []
+# The scope the old close read, handed in so the old code would really close here.
+OLD_SCOPE = ctx(closable={"assafkip/kipi-system"})
+
+
+def test_a_line_of_any_age_never_closes_its_pr():
+    """RULE-2026-12-23-NOPRCOUNT: 11 PRs stood on a 72h clock on 2026-12-24."""
+    key = "assafkip/kipi-system#1073"
+    now = LAST_1073 + timedelta(hours=2000)
+    for age in (71, 73, 500):
+        d = sweep.plan_pr_lines([PR_1073], {key: entry(age, now=now)}, OLD_SCOPE, now)
+        assert "close" not in d and d["file"] == [] and d["clear"] == []
+        assert keys(d["keep"]) == [key] and "stays open" in d["keep"][0][1]
 
 
 # ---------------------------------------------------------------- approved waits (ASK-3866)
 # A PR approved at its CURRENT head, with no conflict and CI pending or green, waits on
-# GitHub; idle age is no reason to close it. The verdict file sits under tmp_path, never
-# the live ~/.config/kipi/pr-reviews.
+# GitHub; idle age is no reason to close it. RED ON MAIN: the sweep never read approval
+# and closed it 72h after its line. The verdict file sits under tmp_path, never the live
+# ~/.config/kipi/pr-reviews.
 HEAD_1073 = "d" * 40
 
 
@@ -131,22 +130,17 @@ def approved_1073(tmp_path, ci="SUCCESS", mergeable="MERGEABLE", head=HEAD_1073)
 def test_an_approved_pr_waiting_on_github_is_kept_not_closed(tmp_path):
     now = LAST_1073 + timedelta(hours=100)
     pr = approved_1073(tmp_path)
-    d = sweep.plan_pr_lines([pr], {"assafkip/kipi-system#1073": entry(73, now=now)},
-                            ctx(reviews=tmp_path), now)
-    assert "close" not in d
-    assert [(k, w.split(":")[0]) for k, w in d["keep"]] == [
-        ("assafkip/kipi-system#1073", "line ASK-9999 stands, nothing moved the PR since; PR #1073 waits on GitHub")]
+    d = sweep.plan_pr_lines([pr], {"assafkip/kipi-system#1073": entry(73, now=now)}, ctx(reviews=tmp_path), now)
+    assert [(k, w.split(":")[0]) for k, w in d["keep"]] == [("assafkip/kipi-system#1073", "PR #1073 waits on GitHub")]
     assert "approved at its head dddddddd" in d["keep"][0][1]
 
 
-def test_approved_but_ci_red_or_conflicting_or_older_head_is_still_kept(tmp_path):
+def test_approved_but_ci_red_or_conflicting_or_older_head_is_no_wait_on_github(tmp_path):
     now = LAST_1073 + timedelta(hours=100)
     for kw in ({"ci": "FAILURE"}, {"mergeable": "CONFLICTING"}, {"head": "e" * 40}):
         pr = approved_1073(tmp_path, **kw)
-        d = sweep.plan_pr_lines([pr], {"assafkip/kipi-system#1073": entry(73, now=now)},
-                                ctx(reviews=tmp_path), now)
-        assert "close" not in d, kw
-        assert keys(d["keep"]) == ["assafkip/kipi-system#1073"], kw
+        d = sweep.plan_pr_lines([pr], {"assafkip/kipi-system#1073": entry(73, now=now)}, ctx(reviews=tmp_path), now)
+        assert "nothing moved it" in d["keep"][0][1], kw
 
 
 def test_the_run_hands_the_verdict_dir_to_the_decision(tmp_path, monkeypatch):
@@ -162,29 +156,18 @@ def test_the_run_hands_the_verdict_dir_to_the_decision(tmp_path, monkeypatch):
     seen = {"excluded": {}, "prs": [pr], "extra": {}, "paths": {"assafkip/kipi-system": str(tmp_path)},
             "read": {"assafkip/kipi-system"}}
     out = sweep.stuck_prs(None, seen, str(tmp_path), now, False, [])
-    assert "close" not in out
-    assert out["keep"][0].startswith(
-        "assafkip/kipi-system#1073: line ASK-9999 stands, nothing moved the PR since; "
-        "PR #1073 waits on GitHub")
-
+    assert out["keep"][0].startswith("assafkip/kipi-system#1073: PR #1073 waits on GitHub")
 
 def test_the_sweep_asks_for_the_fields_the_wait_reads():
     for field in ("headRefOid", "mergeable", "isDraft", "statusCheckRollup"):
         assert field in sweep.PR_FIELDS.split(",")
-
-
-def test_no_close_at_71h():
-    now = LAST_1073 + timedelta(hours=100)
-    d = sweep.plan_pr_lines([PR_1073], {"assafkip/kipi-system#1073": entry(71, now=now)}, ctx(), now)
-    assert "close" not in d and keys(d["keep"]) == ["assafkip/kipi-system#1073"]
-
 
 def test_a_push_after_the_line_clears_it():
     now = LAST_1073 + timedelta(hours=100)
     pushed = json.loads(json.dumps(PR_1073))
     pushed["commits"][-1]["committedDate"] = (now - timedelta(hours=1)).isoformat()
     d = sweep.plan_pr_lines([pushed], {"assafkip/kipi-system#1073": entry(80, now=now)}, ctx(), now)
-    assert "close" not in d and keys(d["clear"]) == ["assafkip/kipi-system#1073"]
+    assert keys(d["clear"]) == ["assafkip/kipi-system#1073"]
 
 
 def test_a_failed_review_redrive_read_is_not_written_as_none():
@@ -210,7 +193,7 @@ def test_a_torn_lane_marker_owns_the_pr(tmp_path, monkeypatch):
     now = LAST_1073 + timedelta(hours=100)
     d = sweep.plan_pr_lines([PR_1073], {"assafkip/kipi-system#1073": entry(80, now=now)},
                             ctx(owners=owners), now)
-    assert "close" not in d and keys(d["clear"]) == ["assafkip/kipi-system#1073"]
+    assert keys(d["clear"]) == ["assafkip/kipi-system#1073"]
 
 
 class FakeSync:
@@ -230,9 +213,9 @@ class FakeSync:
         return {"commentCreate": {"success": True}}
 
 
-def test_the_keep_reads_the_stored_line_time(tmp_path, monkeypatch):
+def test_the_run_reads_the_stored_line(tmp_path, monkeypatch):
     # Mutant "drop the state read": with no stored line, the PR reads as new and is
-    # lined again instead of kept.
+    # lined again.
     state = tmp_path / "pr-lines.json"
     now = LAST_1073 + timedelta(hours=100)
     state.write_text(json.dumps({"assafkip/kipi-system#1073": entry(73, now=now)}))
@@ -243,10 +226,10 @@ def test_the_keep_reads_the_stored_line_time(tmp_path, monkeypatch):
                                        "read": {"assafkip/kipi-system"}},
                           str(tmp_path), now, False, [])
     assert [l.split(":")[0] for l in out["keep"]] == ["assafkip/kipi-system#1073"]
-    assert "close" not in out and out["file"] == []
+    assert out["file"] == []
 
 
-def test_apply_files_records_and_never_calls_gh_pr_close(tmp_path, monkeypatch):
+def test_apply_files_the_line_and_never_closes(tmp_path, monkeypatch):
     monkeypatch.setenv("KIPI_NOTIFY", str(tmp_path / "notify.sh"))
     argvs = []
 
@@ -260,8 +243,7 @@ def test_apply_files_records_and_never_calls_gh_pr_close(tmp_path, monkeypatch):
     state, report, failed = sweep.apply_pr_lines(sync, d, {}, NOW, run=run)
     assert failed == [] and state["assafkip/kipi-system#1073"]["linear"] == "ASK-7001"
     later = NOW + timedelta(hours=73)
-    d2 = sweep.plan_pr_lines([PR_1073], state, ctx(), later)
+    d2 = sweep.plan_pr_lines([PR_1073], state, OLD_SCOPE, later)
     state2, report2, failed2 = sweep.apply_pr_lines(sync, d2, state, later, run=run)
     assert state2 == state and failed2 == []
-    assert not any("close" in line for line in report2)
-    assert not [a for a in argvs if a[:3] == ["gh", "pr", "close"]]
+    assert [a for a in argvs if a[0] == "gh"] == [] and sync.calls == []

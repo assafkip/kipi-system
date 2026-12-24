@@ -734,12 +734,8 @@ def overdue(tickets, prs, starts, ctx, now) -> list:
     return [row for _age, row in rows]
 
 
-def _entry_verdict(pr: dict, entry: dict, owner: str, now: datetime, kept: str = "") -> tuple:
-    """("clear" | "keep", why) for a PR that already has its line.
-
-    Nothing here closes. An entry with no movement keeps its line whatever its age
-    (RULE-2026-12-23-NOPRCOUNT), and the line names the next step every hour.
-    """
+def _entry_verdict(pr: dict, entry: dict, owner: str, kept: str = "") -> tuple:
+    """("clear" | "keep", why) for a PR that already has its line."""
     line_at = _ts(entry.get("line_at"))
     if line_at is None:
         return "clear", "unreadable line time; the next idle run files it again"
@@ -748,13 +744,10 @@ def _entry_verdict(pr: dict, entry: dict, owner: str, now: datetime, kept: str =
     act = last_activity(pr)
     if act is not None and act > line_at:
         return "clear", "a commit, review or check run since its line"
-    # A line of any age stays: a PR never closes by age (RULE-2026-12-23-NOPRCOUNT).
-    why = f"line {entry.get('linear') or '?'} stands, nothing moved the PR since"
     if kept:
-        # Its line stays open on Sana's board: that line, and the worker's WIP backstop,
-        # are what end an approved PR GitHub never merges. CI red makes kept "" again.
-        why += f"; {kept}"
-    return "keep", why
+        return "keep", f"{kept}; its line {entry.get('linear') or '?'} stands"
+    # Never a close by age (RULE-2026-12-23-NOPRCOUNT): the first ones were due 2026-12-25.
+    return "keep", f"nothing moved it since its line {entry.get('linear') or '?'}, and it stays open"
 
 
 def plan_pr_lines(prs: list, state: dict, ctx: dict, now: datetime) -> dict:
@@ -780,8 +773,7 @@ def plan_pr_lines(prs: list, state: dict, ctx: dict, now: datetime) -> dict:
         key = pr_key(pr)
         owner = owners.get(pr_issue(pr) or "", "")
         if key in state:
-            verdict, why = _entry_verdict(pr, state[key], owner, now,
-                                          kept=waits_on_github(pr, ctx.get("reviews")))
+            verdict, why = _entry_verdict(pr, state[key], owner, kept=waits_on_github(pr, ctx.get("reviews")))
             out[verdict].append((key, why))
             continue
         hours = idle_hours(pr_last_activity(pr), now)
@@ -801,7 +793,7 @@ def pr_line_text(pr: dict, why: str, ref: str) -> str:
     return (f"stall-sweep: {pr.get('repo')} PR #{pr.get('number')} ({pr.get('url')}) is stuck: "
             f"{why}. Fix it, merge it or close it, and record why on the PR. Push to it, or run "
             f"lane-mark.py start {issue} --pr {pr.get('repo')}#{pr.get('number')}, to keep it. "
-            f"The PR stays open: stall-sweep.py (com.kipi.stall-sweep) names its next step "
+            f"The sweep closes no PR: stall-sweep.py (com.kipi.stall-sweep) names its next step "
             f"every hour (ASK-6798, RULE-2026-12-23-NOPRCOUNT). Dedup key {ref}.")
 
 
