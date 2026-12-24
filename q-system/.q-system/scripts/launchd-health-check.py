@@ -1372,6 +1372,8 @@ def harvest_runs(state, jobs):
             at, label, pid, how, ms = m.groups()
             newest = max(newest, at)
             state["last_exit"][label] = int(pid)
+            if state["ending"].pop(label, None) == int(pid) and not how.startswith("exit("):
+                state["ended"][label] = int(pid)  # an end that was cut short did reach it
             if how.startswith("exit("):
                 runs = state["runs"].setdefault(label, [])
                 runs.append(round(int(ms) / 1000, 1))
@@ -1472,8 +1474,10 @@ def end_job(label, pid):
 def ended_by_limit(label):
     """True while this job's newest finished run is one the limit ended. Such an exit
     is not a job failure, so neither detector files a ticket for it (the other reader
-    is fleet-health-daily.detect_failing_jobs)."""
+    is fleet-health-daily.detect_failing_jobs). It reads launchd's log itself and saves
+    nothing, so an end that was cut short is settled here and not only at the next pass."""
     state = load_run_state()
+    harvest_runs(state, {label})
     ended = state["ended"].get(label)
     return ended is not None and state["last_exit"].get(label, ended) == ended
 
@@ -1483,7 +1487,7 @@ def load_run_state():
         state = json.loads((RUN_DIR / "state.json").read_text())
     except (OSError, ValueError):
         state = {}
-    for key in ("runs", "last_exit", "ended", "watch", "told", "sat"):
+    for key in ("runs", "last_exit", "ending", "ended", "watch", "told", "sat"):
         if not isinstance(state.get(key), dict):
             state[key] = {}
     return state
@@ -1540,15 +1544,18 @@ def _one_pass(dry_run, now):
             os.replace(tmp, RUN_DIR / "state.json")
 
     def end(label, pid):
-        """On record before the end, not after: a pass cut in here by its own limit forgot
-        the run it had ended, and the next failed-job check would file a ticket for it."""
-        before = {key: dict(state[key]) for key in ("ended", "last_exit")}
-        state["ended"][label] = state["last_exit"][label] = pid
+        """The try is on record before the end: a pass cut in here by its own limit forgot the
+        run it had ended, and the next failed-job check would file a ticket for it. A try is
+        not an end: one that timed out before its signal hid that run's own later failure
+        (PR 1601 round 5). harvest_runs settles a try that stays open."""
+        state["ending"][label] = pid
         save()
-        if end_job(label, pid):
-            return "ended"
-        state.update(before)
-        return "could not end"
+        gone = end_job(label, pid)
+        del state["ending"][label]
+        if not gone:
+            return "could not end"
+        state["ended"][label] = state["last_exit"][label] = pid
+        return "ended"
 
     jobs, state = own_jobs(), load_run_state()
     harvest_runs(state, jobs)

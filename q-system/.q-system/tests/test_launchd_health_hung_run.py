@@ -109,20 +109,25 @@ def test_every_case():
     check("a run that could not be ended is not exempt", wd.ended_by_limit(JOB), False)
     wd.ENDED_LOG.unlink()
 
-    # the pass hits its own limit while it ends a job: the end is on record, or the next
-    # failed-job check would file a ticket for a run this check ended
+    # the pass hits its own limit while it ends a job, or the end times out: the try is on
+    # record, and launchd's own line says whether that run was ended or failed by itself
     class Cut(BaseException):
         pass
 
-    def cut(label, pid):
-        raise Cut
-    wd.end_job = cut
-    with contextlib.suppress(Cut):
-        wd.run_limits(False, T + 602)
-    check("a pass cut inside an end still has the end on record", wd.ended_by_limit(JOB), True)
-    state = json.loads((TMP / "state.json").read_text())
-    state["ended"], state["last_exit"] = {}, {}
-    (TMP / "state.json").write_text(json.dumps(state))
+    for fault in (Cut(), subprocess.TimeoutExpired(["launchctl", "list"], 30)):
+        def cut(label, pid):
+            raise fault
+        wd.end_job, name = cut, type(fault).__name__
+        with contextlib.suppress(Cut):
+            wd.run_limits(False, T + 602)
+        check(f"{name}: a try alone is no exemption", wd.ended_by_limit(JOB), False)
+        log_runs(("10:30:00.000001", 77, "exit(3)", 5000))
+        check(f"{name}: that run's own exit is a failure", wd.ended_by_limit(JOB), False)
+        log_runs(("10:30:00.000001", 77, "SIGTERM | sent by bash[3]", 5000))
+        check(f"{name}: a signal ended it, so no failure", wd.ended_by_limit(JOB), True)
+        log_runs(("10:30:00.000001", 78, "SIGTERM | sent by bash[3]", 5000))
+        check(f"{name}: a signal to another run says nothing", wd.ended_by_limit(JOB), False)
+        log_runs()
     wd.end_job = lambda label, pid: ended.append(pid) or True
 
     # allowed: ended, with one line
