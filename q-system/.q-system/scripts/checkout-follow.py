@@ -1449,10 +1449,10 @@ def follow(target: dict, live_labels) -> str:
         if behind > 0 and rewritten(path, ref):
             return outcome(target, "rewritten", f"{ref} was force-moved after this checkout took it; not merged")
     if behind > 0 and target.get("hold_unlanded"):
-        wait = unlanded(path, hs[0], ref)
-        if wait:
+        lacks = unlanded(path, hs[0], ref)
+        if lacks:
             return outcome(target, "unlanded", f"not merged: {ref} holds shared files that kipi-system's "
-                                               f"main never had: {', '.join(wait)}")
+                                               f"main never had: {', '.join(lacks)}")
     if behind == 0:
         stopped = put_back(target, path, hs[0], ref) if mode == "merge" else ""
         return stopped or outcome(target, "ok", f"0 behind {ref} (ahead only)")

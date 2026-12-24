@@ -965,8 +965,8 @@ def route_pending(apply_writes: bool = False) -> dict:
 def unlanded_work(apply_writes: bool = False) -> dict:
     """Shared-file work merged in a project's repo, sent to kipi-system (ASK-7405).
 
-    Called here for route_pending()'s reason: the 09:00 job already runs, so there is no second
-    job to install. It is also the named next step for a project the sync holds back for such work.
+    Called here for route_pending()'s reason: this job already runs (every 2 h), so there is no
+    second job to install. It is also the named next step for a project the sync holds back for such work.
     The script exits 1 when a project could not be read, and still prints what it did read."""
     script = os.path.join(HERE, "unlanded-work.py")
     if not os.path.isfile(script):
