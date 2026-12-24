@@ -1306,8 +1306,8 @@
       },
       "off-repo": {
         "exit": "wait",
-        "what": "The ticket is on another project, so this repo worker never picks it.",
-        "consumer": "pr-owner.py, hourly, at 48h old and 12h quiet. That project's worker owns the ticket."
+        "what": "The ticket is on another project. Since ASK-7974 an open PR is judged in the repo it lives in, so only a caller that asks without a PR reads this row.",
+        "consumer": "linear-worker.sh rework_hold offers the PR in its own repo; else pr-owner.py, hourly, at 48h old and 12h quiet."
       },
       "ticket-closed": {
         "exit": "close-comment",
