@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -189,3 +190,13 @@ def test_the_next_step_of_the_hook_still_gets_gits_lines(lane):
     new = lane.commit("app.py", "one\ntwo, repaired\n", "a repair")
     assert lane.push()[0]
     assert (lane.tmp / "second.stdin").read_text().split() == ["refs/heads/topic", new, "refs/heads/topic", lane.approved]
+
+
+def test_the_shipped_file_itself_refuses_and_lets_through(lane):
+    """The lane pushes through a copy. This runs the file at its own path, with git's own lines."""
+    new = lane.commit("app.py", "one\ntwo, reworded\n", "a minor")
+
+    def answer(head):
+        return subprocess.run([sys.executable, str(REPO / SCRIPTS / "prepush-approved-head.py")], cwd=lane.tree, env=lane.env,
+                              input=f"refs/heads/topic {head} refs/heads/topic {lane.approved}\n", capture_output=True, text=True).returncode
+    assert (answer(new), answer(lane.approved)) == (1, 0)

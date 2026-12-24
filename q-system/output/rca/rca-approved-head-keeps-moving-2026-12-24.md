@@ -67,7 +67,7 @@ Searched on origin/main cc3ed7697.
 - Ran the rule on the 20 pushes: 12 refused, 8 through. The 12 rounds took 335 minutes from the end of the approving read to the end of the next.
 - Ran it on the 9 cases of the class's own log: 2 refused, 7 through as the order's own records. So this PR ends one source, not the class.
 - Ran it on 15 open approved PRs with a made-up change and no push: 9 refused, 6 through (3 with a conflict, 2 with a red test, 1 refused by another reviewer).
-- Ran `pytest test_prepush_approved_head.py`, which makes real pushes through the real lefthook: 25 cases. Seven deliberate breaks, one per decision, each turned its test red.
+- Ran `pytest test_prepush_approved_head.py`, which makes real pushes through the real lefthook: 26 cases. Seven deliberate breaks, one per decision, each turned its test red.
 
 ## The price
 
