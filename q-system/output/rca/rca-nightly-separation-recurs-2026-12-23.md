@@ -41,6 +41,12 @@ A failing step in `gates.yml` stops the steps after it. The full test directory 
 
 type: implicit-contract
 
+### Root cause #4 (found after the merge)
+
+The first full nightly on the merged code, run 51510360180, was still red in this step: six `.pyc` files and no source file. The nightly runs pytest before the sweep. Some tests write the instance name in two halves, and Python joins the halves when it compiles. The sweep read the compiled copies. The check by hand read tracked files only, so it could not see them.
+
+type: implicit-contract
+
 ## Verification
 
 Before the fix, the Dec 23 nightly run failed both sweeps and named the five files above.
@@ -71,6 +77,7 @@ Both sweeps over all 4,440 tracked files, run by hand at f27f51479: 0 files with
 - `validate.yml` runs it before the capability gate, so a hit shows in seconds.
 - `full_suite_doors.py` and `test_ci_workflows.py` accept that one form and still refuse a phase number on a pull request.
 - The five files no longer carry the rejected text.
+- The sweep skips `__pycache__`. With the same six tests compiled by hand, it went from 8 hits to 0, and a plain source file is still a hit.
 
 ## Prior RCA
 
@@ -80,8 +87,9 @@ Both sweeps over all 4,440 tracked files, run by hand at f27f51479: 0 files with
 
 - [x] Run both sweeps on a pull request's own files, from the same definitions the nightly uses. Owner: this change.
 - [x] Redact the home path in the five files. No new allowlist entry. PR 374 already ruled that excluding a captured file publishes the path. Owner: this change.
-- [ ] After merge, start `gates.yml` by hand and confirm the separation step is green. Owner: this session.
-- [ ] Decide whether `gates.yml` steps continue after a failure, so one red step stops hiding the next. Owner: step 6 of the approved setup plan (validation speed).
+- [x] After merge, start `gates.yml` by hand. Run 51510360180: four checks green, separation red on six compiled files. Owner: this session.
+- [ ] Skip compiled copies in the sweep, then start `gates.yml` by hand again and confirm the step is green. Owner: this session.
+- [x] `gates.yml` steps continue after a failure, so one red step stops hiding the next. Shipped in PR 1560 (ASK-7886).
 
 ## Lessons
 

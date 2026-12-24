@@ -878,11 +878,11 @@ def _run_once(slot, argv, actor):
         sys.stderr.write("fleet_api_key: cannot run %r (%s)\n" % (argv[0], exc))
         return 127, "", 0.0, "", None
     _IN_FLIGHT["run"]["proc"] = proc
-    # ONE READER. communicate() reads proc.stderr too, so it and the pump raced for the
-    # child's lines, and a line it won never reached `keep`: a credit refusal on stderr was
-    # lost in 3 of 300 runs, with no failover (2026-12-23, ASK-7804).
-    err, proc.stderr = proc.stderr, None
-    pump = threading.Thread(target=_pump_stderr, args=(err, keep))
+    # ONE READER PER PIPE. communicate() reads every pipe the Popen object still names, so it
+    # raced the pump for stderr and threw its part away: a credit refusal there was lost, with
+    # no failover and no line in the log (ASK-7854, GitHub run 51596268732).
+    err_pipe, proc.stderr = proc.stderr, None
+    pump = threading.Thread(target=_pump_stderr, args=(err_pipe, keep))
     pump.daemon = True
     pump.start()
     stdout, _ = proc.communicate()

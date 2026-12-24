@@ -170,21 +170,32 @@ RESTACK_EVERY_S = 24 * 3600
 # A push the remote refused twice is not asked a third time on a new head: the refusal
 # is about the branch (a hook, a protection), not about the merge (ASK-7759 wave 4).
 RESTACK_MAX_REFUSED = 2
+# The outcomes that give the same answer again until the PR head or main moves.
+RESTACK_FINISHED = ("ran", "conflicted", "refused")
 # How often com.kipi.pr-owner runs (StartInterval in its plist template), so the line
 # can say when this job looks again instead of "every hour" (ASK-7759 wave 4, finding d).
 PR_OWNER_INTERVAL_S = 3600
 
 
-def restack_next(now: int) -> str:
+def restack_next(now: int, pr: dict | None = None) -> str:
     """Who takes a PR whose restack did not land, with a time or a trigger, not a cadence.
 
-    linear-worker.sh gives an approved, conflicting PR a rebase round when com.kipi.dispatch
-    picks its ticket (MAX_CONFLICT_ROUNDS 2); cap-ladder.py takes it at that cap. pr-owner
-    itself looks again at its next run and restacks only if a head moved.
+    linear-worker.sh gives an approved, conflicting worker PR a rebase round when
+    com.kipi.dispatch picks its ticket (MAX_CONFLICT_ROUNDS 2); cap-ladder.py takes it at
+    that cap. A lessons PR has neither owner, so its exit is the one lessons-daily.sh
+    already reads: the 48h age gate closes it and the sources distill again from main.
+    pr-owner itself looks again at its next run and restacks only if a head moved.
     """
     at = datetime.fromtimestamp(now + PR_OWNER_INTERVAL_S, ZoneInfo("America/Los_Angeles"))
-    return (f"next: pr-owner looks again at {at.strftime('%Y-%m-%d %H:%M')} PT (com.kipi.pr-owner) and "
-            f"restacks only if the PR head or main moved; the trigger for the PR itself is "
+    when = f"next: pr-owner looks again at {at.strftime('%Y-%m-%d %H:%M')} PT (com.kipi.pr-owner)"
+    if pr is not None and is_sync_pr(pr):
+        return (f"{when} and restacks a moved PR head or main; the next kipi-update.sh run rebuilds "
+                f"this carry on current main")
+    if pr is not None and (pr.get("branch") or "").startswith(LESSONS_PREFIX):
+        return (f"{when} and restacks a moved PR head or main; the same two heads go to the 48h "
+                f"age gate, which closes the PR, and lessons-daily.sh distills its sources again "
+                f"from main (ASK-7491)")
+    return (f"{when} and restacks only if the PR head or main moved; the trigger for the PR itself is "
             f"linear-worker.sh's rebase round, run when com.kipi.dispatch picks its ticket, at most 2 "
             f"rounds, then cap-ladder.py (com.kipi.cap-ladder) takes the cap")
 QUIET_S = 12 * 3600
@@ -218,9 +229,23 @@ def now_s() -> int:
     return int(os.environ.get("KIPI_PR_OWNER_NOW") or datetime.now(timezone.utc).timestamp())
 
 
+def live_state() -> Path:
+    """The job's record. Another script may read it by this name (wait-has-consumer.py)."""
+    return Path.home() / ".local" / "state" / "kipi" / "pr-owner" / "state.json"
+
+
 def state_path() -> Path:
-    return Path(os.environ.get("KIPI_PR_OWNER_STATE")
-                or Path.home() / ".local" / "state" / "kipi" / "pr-owner" / "state.json")
+    """Where this run reads and writes its record.
+
+    THE LIVE RECORD IS ONLY FOR THE JOB'S OWN RUN. On 2026-12-24 a hand-made stand-in loaded
+    this file, called act() with a record of its own, and that replaced the live one: every
+    strike was gone and three rework notes went out twice. A loaded copy has to name a file.
+    """
+    named = os.environ.get("KIPI_PR_OWNER_STATE")
+    if not named and __name__ != "__main__":
+        raise SystemExit("REFUSED: pr-owner.py was loaded by another program, so it does not touch the live "
+                         "record; set KIPI_PR_OWNER_STATE to a file of your own")
+    return Path(named) if named else live_state()
 
 
 def worker_state_dir() -> Path:
@@ -476,6 +501,10 @@ def fleet_repos(root: Path = ROOT):
 
 
 SYNC_PREFIX = "kipi-sync/"
+# lessons-daily.sh opens auto/lessons-<date>-<sha>, arms auto-merge and asks for a
+# review. It is the fleet's own branch too, so an approved conflicting one is
+# restacked like the worker's and the updater's, not closed at the age gate.
+LESSONS_PREFIX = "auto/lessons-"
 
 
 def is_sync_pr(pr: dict) -> bool:
@@ -560,7 +589,7 @@ def archived(path: str, label: str) -> bool:
 
 # ---------------------------------------------------------------- reading a PR
 
-PR_FIELDS = ("number,title,url,headRefName,headRefOid,baseRefName,createdAt,isDraft,"
+PR_FIELDS = ("number,title,url,headRefName,headRefOid,baseRefName,baseRefOid,createdAt,isDraft,"
              "isCrossRepository,mergeable,mergeStateStatus,statusCheckRollup,autoMergeRequest")
 # Read per aged PR, never in the list. Measured 2026-11-08, first live dry run:
 # `commits` in a 200-PR list traverses the authors connection and GitHub refuses the
@@ -752,7 +781,7 @@ def normalize(slug: str, name: str, path: str, raw: dict) -> dict:
         "slug": slug, "repo": name, "path": path,
         "number": int(raw["number"]), "title": raw.get("title") or "", "url": raw.get("url") or "",
         "branch": raw.get("headRefName") or "", "head": raw.get("headRefOid") or "",
-        "base": raw.get("baseRefName") or "",
+        "base": raw.get("baseRefName") or "", "base_tip": raw.get("baseRefOid") or "",
         "created": iso_s(raw.get("createdAt")),
         # The head commit's committer date. A rebase or amend rewrites it, so it is
         # the last push for every way the fleet pushes; an old commit pushed as-is
@@ -1039,6 +1068,34 @@ def held_alert(pr: dict, d: dict, what: str, write: str, state: dict, now: int) 
 
 # ---------------------------------------------------------------- the decision
 
+def restack_done(pr: dict, state: dict) -> bool:
+    """This PR's restack already gave its answer: the red table and the age gate have it now.
+
+    The restack gate in decide() stands before both, and act() does not repeat a finished
+    restack, so without this an approved conflicting PR printed "NOT DONE, not run again"
+    every hour for ever. #1531 found it for the lessons branches (nothing distilled while
+    their PR was open, ASK-7491); the worker's and the updater's had the same hole.
+    A moved base tip or PR head is a different merge and is tried, except after
+    RESTACK_MAX_REFUSED refused pushes: act() tries no head after those.
+
+    "Base tip" is pr["base_now"], the live origin tip _run reads with remote_tip,
+    the same reader act() records into state["restacks"][key]["main"]. gh's
+    baseRefOid is a snapshot on the PR record and can lag the real base by hours
+    (measured on PR #1424), so comparing it with act()'s live record made this
+    False on every run and left the nightly restack loop in place.
+    """
+    prior = (state.get("restacks") or {}).get(f"{pr['slug']}#{pr['number']}") or {}
+    outcome = prior.get("outcome")
+    if outcome == "refused" and int(prior.get("refusals") or 0) >= RESTACK_MAX_REFUSED:
+        return True
+    if outcome not in RESTACK_FINISHED or prior.get("head") != pr.get("head"):
+        return False
+    was, now_tip = prior.get("main") or "", pr.get("base_now") or ""
+    if not was:
+        return False
+    return not now_tip or was == now_tip
+
+
 def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=()) -> dict:
     """What to do with one open PR. Pure apart from load_ticket, which a test fakes.
 
@@ -1073,12 +1130,15 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     # the 48h "whatever opened it still owns it" gate, so without it a same-repo human
     # branch (assaf/site-copy, 3h old, a fleet APPROVE at its head, armed) got a merge
     # pushed onto it inside its owner's 48 hours. Ownership is the branch name, the
-    # worker's own rule (OWN_PREFIX, linear-worker.sh) and the updater's (SYNC_PREFIX):
+    # worker's own rule (OWN_PREFIX, linear-worker.sh), the updater's (SYNC_PREFIX)
+    # and the lessons publisher's (LESSONS_PREFIX, lessons-daily.sh):
     # the head ref is set by whoever pushed the branch, while a title or a ticket id in
-    # it can be typed onto any PR by anyone who can edit it.
+    # it can be typed onto any PR by anyone who can edit it. A PR whose restack already
+    # gave its answer falls through (restack_done).
     if (pr.get("armed") and pr["mergeable"] == "CONFLICTING" and not pr["draft"]
             and not pr.get("ladder") and pr.get("provenance") == ci_redrive().SAME_REPO
-            and (pr.get("branch") or "").startswith((OWN_PREFIX, SYNC_PREFIX))
+            and (pr.get("branch") or "").startswith((OWN_PREFIX, SYNC_PREFIX, LESSONS_PREFIX))
+            and not restack_done(pr, state)
             and approved_waits().approved_at(
                 approved_waits().record(worker_state_dir() / "pr-reviews", pr["slug"], pr["number"]), pr["head"])):
         return {"action": "restack",
@@ -1462,6 +1522,7 @@ def merge(pr: dict) -> tuple[bool, str]:
 
 def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
     """Apply one decision. (ok, what happened, the write that did not take or "")."""
+    state_path()        # refuses a loaded copy here, before a comment or a requeue, not at the first save
     slug, n, head, branch = pr["slug"], str(pr["number"]), pr["head"], pr["branch"]
     key = f"{slug}#{n}"
     short = head[:8]
@@ -1500,9 +1561,9 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         prior = (state.get("restacks") or {}).get(key) or {}
         base = pr["base"] or "main"
         tip = remote_tip(pr["path"], base)
-        nxt = restack_next(now)
+        nxt = restack_next(now, pr)
         outcome = prior.get("outcome") or ""
-        if (outcome in ("ran", "conflicted", "refused") and prior.get("head") == head
+        if (outcome in RESTACK_FINISHED and prior.get("head") == head
                 and tip and prior.get("main") == tip):
             state.setdefault("restacks", {})[key] = {**prior, "at": now}
             save_state(state_path(), state)
@@ -1825,6 +1886,15 @@ def _run(argv=None) -> int:
                     n_unreadable += 1
                     print(f"hold {tag}: could not read it ({exc})")
                     continue
+            # BASE TIP IS READ LIVE, LIKE act() RECORDS IT (PR #1531 round 3, major). gh's
+            # baseRefOid is a snapshot on the PR record, not the base branch's live
+            # tip, so comparing it with state["restacks"][key]["main"] (written by
+            # act() from remote_tip) made the lessons terminal check False on every
+            # run. A finished restack at this head is the one case that reaches that check,
+            # at a cost of one ls-remote per such PR per run.
+            prior = (state.get("restacks") or {}).get(f"{slug}#{pr['number']}") or {}
+            if prior.get("outcome") in RESTACK_FINISHED and prior.get("head") == pr.get("head"):
+                pr["base_now"] = remote_tip(pr["path"], pr["base"] or "main")
             d = decide(pr, now, state, read_ticket, review_left, set(args.skip))
             counts[d["action"]] += 1
             if d["action"] == "hold":

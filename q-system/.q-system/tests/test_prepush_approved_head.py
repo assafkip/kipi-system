@@ -1,0 +1,213 @@
+"""A push of minors onto an approved commit is refused; every other push goes through (ASK-7973).
+
+Real pushes: a bare repo is the remote, the hook is this repo's own `pre-push` section of
+lefthook.yml run by the real lefthook, and the script is the one the hook names. Only GitHub is
+stood in for, by a `gh` on PATH that prints one JSON file. Records, ledger and HOME are temporary.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+SCRIPTS = "q-system/.q-system/scripts"
+NEEDED = ("prepush-approved-head.py", "approved_waits.py", "ci-redrive.py")
+SLUG = "acme/widget"
+
+
+class Lane:
+    """A clone with an approved PR head on its remote, ready for one more push."""
+
+    def __init__(self, tmp: Path):
+        self.tmp, self.tree = tmp, tmp / "tree"
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "KIPI_", "LEFTHOOK"))}
+        self.env.update(HOME=str(tmp / "home"), PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
+                        GIT_CONFIG_GLOBAL=str(tmp / "gitconfig"), GIT_CONFIG_SYSTEM="/dev/null")
+        # The script reads the GitHub name from the remote's address; git itself is sent to the bare repo.
+        (tmp / "gitconfig").write_text(
+            f'[user]\n\tname = t\n\temail = t@t\n[url "{tmp / "remote.git"}"]\n\tinsteadOf = https://github.com/{SLUG}.git\n')
+        self.reviews = tmp / "home/.config/kipi/pr-reviews"
+        self.reviews.mkdir(parents=True)
+        (tmp / "bin").mkdir()
+        gh = tmp / "bin/gh"
+        gh.write_text(f'#!/bin/sh\necho "$@" >> "{tmp}/gh.calls"\n[ -f "{tmp}/gh.json" ] || exit 1\ncat "{tmp}/gh.json"\n')
+        gh.chmod(0o755)
+        subprocess.run(["git", "init", "-q", "--bare", str(tmp / "remote.git")], check=True, env=self.env)
+        self.tree.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.git("remote", "add", "origin", f"https://github.com/{SLUG}.git")
+        for name in NEEDED:
+            dst = self.tree / SCRIPTS / name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO / SCRIPTS / name, dst)
+        # This repo's own step, cut from its lefthook.yml. The capability gate has its own suite; a step
+        # that reads the same input stands in its place, so two steps must both get git's lines.
+        step = re.search(r"(?m)^    approved-head:\n(?:      .*\n)+", (REPO / "lefthook.yml").read_text())[0]
+        (self.tree / "lefthook.yml").write_text(
+            f"pre-push:\n  commands:\n{step}    zz-second:\n      run: cat > '{tmp}/second.stdin'\n      use_stdin: true\n")
+        self.commit("app.py", "one\n", "main")
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "-b", "topic")
+        self.approved = self.commit("app.py", "one\ntwo\n", "the change")
+        self.git("push", "-q", "origin", "topic")
+        self.git("fetch", "-q", "origin")
+        subprocess.run(["lefthook", "install"], cwd=self.tree, env=self.env, check=True, capture_output=True)
+        self.record()
+        self.github()
+
+    def git(self, *a):
+        return subprocess.run(["git", *a], cwd=self.tree, env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, rel, text, message):
+        p = self.tree / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def record(self, **over):
+        d = dict(pr=7, verdict="APPROVE WITH NITS", usable=True, head_sha=self.approved) | over
+        (self.reviews / f"{SLUG.replace('/', '_')}__pr-7.verdict.json").write_text(json.dumps(d))
+
+    def github(self, test="SUCCESS", gate="SUCCESS", **over):
+        d = dict(state="OPEN", headRefName="topic", headRefOid=self.approved, mergeable="MERGEABLE", statusCheckRollup=[
+            {"__typename": "CheckRun", "name": "validate", "status": "COMPLETED", "conclusion": test},
+            {"__typename": "StatusContext", "context": "kipi/reviewer-approved", "state": gate}]) | over
+        (self.tmp / "gh.json").write_text(json.dumps(d))
+
+    def push(self):
+        """(went through, what the hook said). Read from the remote, not from the exit code alone."""
+        p = subprocess.run(["git", "push", "origin", "topic"], cwd=self.tree, env=self.env, capture_output=True, text=True)
+        there = subprocess.run(["git", "--git-dir", str(self.tmp / "remote.git"), "rev-parse", "topic"],
+                               capture_output=True, text=True, env=self.env).stdout.strip()
+        assert (p.returncode == 0) == (there == self.git("rev-parse", "HEAD")), p.stderr
+        return p.returncode == 0, p.stdout + p.stderr
+
+    def main_moves(self, rel, text):
+        """main gets a commit, and the topic branch takes it in."""
+        self.git("checkout", "-q", "main")
+        self.commit(rel, text, "main moves")
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "topic")
+        self.git("fetch", "-q", "origin")
+
+
+@pytest.fixture
+def lane(tmp_path):
+    if not shutil.which("lefthook"):
+        pytest.skip("lefthook is not installed here")
+    return Lane(tmp_path)
+
+
+def test_a_minor_after_the_approval_is_refused(lane):
+    lane.commit("app.py", "one\ntwo, reworded\n", "a minor")
+    ok, said = lane.push()
+    assert not ok
+    assert f"approved at {lane.approved[:12]}; minors go into the next change or a follow-up on the same ticket" in said
+
+
+def test_running_tests_are_not_a_reason_to_push(lane):
+    lane.github(statusCheckRollup=[{"__typename": "CheckRun", "name": "validate", "status": "IN_PROGRESS", "conclusion": ""}])
+    lane.commit("app.py", "one\ntwo, reworded\n", "a minor")
+    assert not lane.push()[0]
+
+
+@pytest.mark.parametrize("facts", [
+    dict(test="FAILURE"), dict(gate="FAILURE"), dict(mergeable="CONFLICTING"),
+    dict(mergeable="UNKNOWN"), dict(mergeable=None), dict(state="CLOSED"),
+    dict(headRefName="another-branch"),
+    dict(statusCheckRollup=[{"__typename": "StatusContext", "context": "kipi/codex-approved", "state": "FAILURE"}]),
+], ids=["a test is red", "the gate is refused", "conflict", "conflict not computed", "no word on a conflict", "closed", "other branch", "another reviewer refused"])
+def test_a_push_that_is_needed_goes_through(lane, facts):
+    lane.github(**facts)
+    lane.commit("app.py", "one\ntwo, repaired\n", "a repair")
+    assert lane.push()[0]
+
+
+@pytest.mark.parametrize("record", [dict(verdict="REQUEST CHANGES"), dict(usable=False), dict(head_sha="a" * 40)],
+                         ids=["refused", "unusable", "older commit"])
+def test_no_approval_of_this_commit_asks_github_nothing(lane, record):
+    lane.record(**record)
+    lane.commit("app.py", "one\ntwo, repaired\n", "a repair")
+    ok, said = lane.push()
+    assert ok and "approved head:" not in said
+    assert not (lane.tmp / "gh.calls").exists()
+
+
+def test_no_answer_from_github_is_said_and_lets_the_push_through(lane):
+    (lane.tmp / "gh.json").unlink()
+    lane.commit("app.py", "one\ntwo, reworded\n", "a minor")
+    ok, said = lane.push()
+    assert ok and "not checked" in said
+
+
+def test_settling_a_conflict_with_main_goes_through_while_github_still_says_mergeable(lane):
+    lane.main_moves("app.py", "one\nthree, on main\n")
+    subprocess.run(["git", "merge", "-q", "origin/main"], cwd=lane.tree, env=lane.env, capture_output=True)
+    lane.commit("app.py", "one\ntwo and three\n", "settle the conflict")
+    ok, said = lane.push()
+    assert ok and "settles a conflict with main" in said
+
+
+# app.py: main adds a line above the PR's own, in the file the PR changes (PR 1669, round 1).
+@pytest.mark.parametrize("rel,text", [("other.py", "new on main\n"), ("app.py", "zero\none\n")], ids=["other file", "same file"])
+def test_a_clean_merge_of_main_goes_through_and_a_minor_beside_it_does_not(lane, rel, text):
+    lane.main_moves(rel, text)
+    lane.git("merge", "-q", "--no-edit", "origin/main")
+    merged = lane.git("rev-parse", "HEAD")
+    lane.commit("app.py", "one\ntwo, reworded\n", "a minor")
+    assert not lane.push()[0]
+    lane.git("checkout", "-q", "-B", "topic", merged)
+    ok, said = lane.push()
+    assert ok and "own change stays the same" in said
+
+
+@pytest.mark.parametrize("rel,through", [
+    (".prd-os/issues/ASK-1.md", True), (".prd-os/receipts.d/20261224T000000000000Z-receipt-0123456789abcdef.jsonl", True),
+    ("plugins/kipi-core/.claude-plugin/plugin.json", True), (".prd-os/prds/plan.md", False), ("plugins/kipi-core/x.json", False),
+])
+def test_the_orders_own_records_and_a_version_go_through_a_plan_does_not(lane, rel, through):
+    lane.commit(rel, "{}\n", "records")
+    assert lane.push()[0] is through
+
+
+def test_records_beside_code_are_refused(lane):
+    lane.commit(".prd-os/issues/ASK-1.md", "status: closed\n", "close")
+    lane.commit("app.py", "one\ntwo, reworded\n", "a minor")
+    assert not lane.push()[0]
+
+
+@pytest.mark.parametrize("row,through", [
+    (dict(severity="major", status="open"), True), (dict(severity="blocker", status="open"), True),
+    (dict(severity="minor", status="open"), False), (dict(severity="major", status="resolved"), False), (None, False),
+], ids=["major", "blocker", "minor", "resolved major", "unknown id"])
+def test_a_commit_that_names_a_grave_open_finding_goes_through(lane, row, through):
+    ledger = lane.tree / ".prd-os/spillover.jsonl"
+    ledger.parent.mkdir(exist_ok=True)
+    ledger.write_text("" if row is None else json.dumps({"id": "sp-0123abcd"} | row) + "\n")
+    (lane.tree / ".git/info/exclude").write_text(".prd-os/spillover.jsonl\n")
+    lane.commit("app.py", "one\ntwo, repaired\n", "a repair\n\nFinding: sp-0123abcd")
+    assert lane.push()[0] is through
+
+
+def test_the_next_step_of_the_hook_still_gets_gits_lines(lane):
+    lane.record(verdict="REQUEST CHANGES")
+    new = lane.commit("app.py", "one\ntwo, repaired\n", "a repair")
+    assert lane.push()[0]
+    assert (lane.tmp / "second.stdin").read_text().split() == ["refs/heads/topic", new, "refs/heads/topic", lane.approved]
+
+
+def test_the_shipped_file_itself_refuses_and_lets_through(lane):
+    """The lane pushes through a copy. This runs the file at its own path, with git's own lines."""
+    new = lane.commit("app.py", "one\ntwo, reworded\n", "a minor")
+
+    def answer(head):
+        return subprocess.run([sys.executable, str(REPO / SCRIPTS / "prepush-approved-head.py")], cwd=lane.tree, env=lane.env,
+                              input=f"refs/heads/topic {head} refs/heads/topic {lane.approved}\n", capture_output=True, text=True).returncode
+    assert (answer(new), answer(lane.approved)) == (1, 0)

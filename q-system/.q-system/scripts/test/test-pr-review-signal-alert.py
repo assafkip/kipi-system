@@ -114,7 +114,7 @@ fn = TMP / "run_bounded.sh"
 extracted = subprocess.run(
     ["awk", r"/^run_bounded\(\) \{/{on=1} on{print} on && /^\}/{exit}", str(AGENT)],
     capture_output=True, text=True, timeout=10)
-fn.write_text(extracted.stdout)
+fn.write_text((SCRIPTS / "env-failure-lib.sh").read_text() + extracted.stdout)  # end_run lives there
 check("run_bounded was extracted from the shipping script", "run_bounded() {" in extracted.stdout, True)
 run = subprocess.run(
     ["bash", "-c", f'. "{fn}"; run_bounded 1 sleep 30; echo rc=$?'],
