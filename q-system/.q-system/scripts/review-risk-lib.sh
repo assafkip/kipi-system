@@ -40,7 +40,7 @@ _risk_paths() {
 }
 
 risk_hold() {
-  RISK_HOLD=""; RISK_NO_TOOLS=""
+  RISK_HOLD=""; RISK_NO_TOOLS=""; RISK_SEC_NO_TOOLS=""
   local sha="$1" tier="$SCRIPT_DIR/review-tier.py" paths out rc=0
   # A fixture that copies only some libs has no classifier. Production ships both
   # files in the same skeleton sync, so this branch is the test world only.
@@ -55,6 +55,11 @@ risk_hold() {
   rm -f "$paths"
   [ "$rc" = 0 ] && { echo "  risk: $out"; return 0; }
   RISK_HOLD="$(printf '%s' "$out" | tail -1 | cut -c1-90)"
+  # PR 1535, 2026-12-23: Opus approved with tools at 6:43 PM PT. At 7:09 PM Kimi, as the second
+  # seat and without tools, wrote "I could not run commands" and REQUEST CHANGES, and that took
+  # the approval away and the PR's last round with it. On code such an answer is no answer, in
+  # either direction: the approval stays, the hold stays, and a seat with tools is started.
+  case "$out" in *"the second seat read code without tools"*) RISK_SEC_NO_TOOLS=1 ;; esac
   if [ "$rc" = 12 ]; then
     RISK_NO_TOOLS=1
     RISK_HOLD="${out##*check: }; review-risk-lib.sh starts a read with tools (Codex, then Opus)"
@@ -120,7 +125,7 @@ risk_kick_second_seat() {
   [ -n "$first" ] && args=("$PR" --engine claude --full --post)
   [ -n "${ISSUE:-}" ] && args+=(--issue "$ISSUE")
   [ -n "${TARGET_REPO_ARG:-}" ] && args+=(--repo "$TARGET_REPO_ARG")
-  out="$(KIPI_ROUTE_SEAT="$seat" KIPI_RISK_FIRST="$first" KIPI_RISK_SELF="$$" python3 - "$stamp" "$sha" \
+  out="$(KIPI_ROUTE_SEAT="$seat" KIPI_RISK_FIRST="$first" KIPI_RISK_SELF="$$" KIPI_RISK_NO_ANSWER="${RISK_SEC_NO_TOOLS:-}" python3 - "$stamp" "$sha" \
            "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" \
            bash "$SCRIPT_DIR/pr-review-agent.sh" "${args[@]}" <<'PY'
 import fcntl, json, os, subprocess, sys, time
@@ -138,6 +143,8 @@ try:
     r = json.load(open(sec))
 except (OSError, ValueError):
     r = {}
+if os.environ.pop("KIPI_RISK_NO_ANSWER", ""):
+    r = {}          # read code without tools: not an answer
 # A seat that answered is not started again. Its answer is said, so the caller can make
 # a refusal stand on the gating record (PR 1428, see the case below).
 if isinstance(r, dict) and r.get("head_sha") == sha and r.get("verdict"):
@@ -205,7 +212,14 @@ print(f"started {p.pid} {starts + 1}")
 PY
 )" || { echo "  WARN: second seat launcher failed for ${sha:0:12}: $out" >&2; return 0; }
   case "$out" in
-    answered) echo "  second seat already answered ${sha:0:12}" ;;
+    # An approval by the gating reader's own model holds and never releases: a push during the
+    # first read plus a Codex login that came back gave both reads to one login, and every later
+    # run stopped here (PR 1568, adversarial read). Same exit as in risk_promote.
+    answered) echo "  second seat already answered ${sha:0:12}"
+              if _risk_seat_same_model "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" \
+                   "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" "$sha"; then
+                risk_demote "$sha" same-model
+              fi ;;
     # THE SEAT'S REFUSAL STANDS AT ITS HEAD (ASK-7787). PR 1428 at 2616012f: the seat's
     # REQUEST CHANGES (07:13Z) demoted the gating record; after the ladder's raise the
     # primary's round 4 wrote APPROVE over it at the same head (07:46Z), and this branch
@@ -369,6 +383,11 @@ risk_demote() {
   # Only a held approval is demoted. A receipt or a second approval that lifted
   # the hold means the PR is not held, and its approval stands.
   risk_hold "$sha" && return 0
+  if [ -n "${RISK_SEC_NO_TOOLS:-}" ]; then
+    # The launcher brings a reason (dead) once its two starts are spent; then nothing is left.
+    [ -n "$why" ] || { echo "  risk: the approval stands on ${sha:0:12}, the second seat had no tools; cap-ladder.py risk_sweep starts one that has"; return 0; }
+    sec=/dev/null
+  fi
   out="$(python3 - "$rec" "$sec" "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" <<'PY'
 import json, os, sys
 rec, sec, sha, ts = sys.argv[1:5]

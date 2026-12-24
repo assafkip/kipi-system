@@ -1,0 +1,8 @@
+{
+ "engine": "codex",
+ "head_sha": "bd220b69cb03579fea11224a5230070f4002fbe7",
+ "reviewed_by": "bedrock:us.moonshotai.kimi-k3.1",
+ "degraded": false,
+ "usable": true,
+ "verdict": "REQUEST CHANGES"
+}

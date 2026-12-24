@@ -23,6 +23,10 @@
 #   T2. that read is not started twice while it runs, and once more when it died
 #   T3. two dead starts -> the approval is withdrawn, and the stamp is spent for the sweep
 #   T4. the first read itself ran nothing -> withdrawn at once, no further start
+#   T6. PR 1535's two real records: an approval by Opus with tools, then REQUEST CHANGES by Kimi
+#       without tools at the same head -> the approval stays, the status is pending, and a
+#       seat with tools is started; the seat's own risk_demote takes nothing away either
+#   T5. the seat approved with the gating reader's own model -> withdrawn, not held for ever
 # No network, no real model: records, stamp and logs live under a temp dir.
 set -uo pipefail
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -172,5 +176,35 @@ rm -f "$SEC"
 bash -c 'printf "{\"gate_pid\": $$, \"gate_starts\": 1, \"starts\": 0}" > "$1"; exec bash "$2"' _ "$STAMP" "$WORK/gate.sh" > "$WORK/t4.out" 2>&1
 [ "$(field "$PRIM" verdict)" = "" ] && [ ! -f "$WORK/seat.calls" ] || fail "T4: a review that ran nothing was not withdrawn: $(cat "$WORK/t4.out")"
 ok "T4: a review with tools that ran no command -> withdrawn, no further start"
+
+reset
+python3 - "$PRIM" "$SEC" <<'PY'
+import json, sys
+for p in sys.argv[1:]:
+    d = json.load(open(p)); d.update(reviewed_by="codex:primary/gpt-5.6-sol", verdict="APPROVE", usable=True)
+    json.dump(d, open(p, "w"))
+PY
+bash "$WORK/gate.sh" > "$WORK/t5.out" 2>&1
+[ "$(field "$PRIM" verdict)" = "" ] && grep -q "state=pending" "$WORK/gh.calls" || fail "T5: one model twice is still held with no exit: $(cat "$WORK/t5.out")"
+[ ! -f "$WORK/seat.calls" ] || fail "T5: a seat was started: $(cat "$WORK/seat.calls")"
+ok "T5: the seat is the gating reader's own model -> withdrawn, cap-ladder.py has the PR"
+
+reset
+python3 - "$SRC_DIR/test/fixtures/ask7844-pr-1535" "$PRIM" "$SEC" "$SHA" <<'PY'
+import json, sys
+fx, prim, sec, sha = sys.argv[1:]
+for name, to in (("primary", prim), ("second", sec)):
+    d = json.load(open(f"{fx}.{name}.json")); d["head_sha"] = sha   # this suite's PR and path list
+    json.dump(d, open(to, "w"))
+PY
+bash "$WORK/gate.sh" > "$WORK/t6.out" 2>&1
+wait_calls 1 || fail "T6: no seat with tools was started: $(cat "$WORK/t6.out")"
+grep -q -- "1428 --engine codex --post" "$WORK/seat.calls" || fail "T6: started $(cat "$WORK/seat.calls")"
+[ "$(field "$PRIM" verdict)" = "APPROVE" ] || fail "T6: a read without tools took the approval away: $(cat "$WORK/t6.out")"
+grep -q "HOLD: .*the second seat read code without tools" "$WORK/t6.out" || fail "T6: it turned into a pass, or the reason is not said: $(cat "$WORK/t6.out")"
+sed 's/^risk_hold .*/risk_demote "'"$SHA"'"/' "$WORK/gate.sh" > "$WORK/demote.sh"
+bash "$WORK/demote.sh" > "$WORK/t6.out" 2>&1
+[ "$(field "$PRIM" verdict)" = "APPROVE" ] && grep -q "the approval stands" "$WORK/t6.out" || fail "T6: risk_demote: $(cat "$WORK/t6.out")"
+ok "T6: PR 1535 -> the refusal without tools takes nothing away, a seat with tools is started"
 
 echo "PASS: $PASS checks"

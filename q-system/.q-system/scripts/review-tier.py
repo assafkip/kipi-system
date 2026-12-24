@@ -233,6 +233,7 @@ REVERT_SUBJECT = re.compile(r"^\s*revert[:\s\"']", re.IGNORECASE)
 RISK_HIGH = "high"
 RISK_NORMAL = "normal"
 EXIT_RISK_HIGH = 11
+SECOND_NO_TOOLS = "the second seat read code without tools"
 EXIT_NO_TOOLS = 12   # the approval on record is of code and came from no run with tools
 RISK_CLASSES = {
     "billing": re.compile(
@@ -392,13 +393,20 @@ def risk_verdict(paths, sha="", primary_record=None, second_record=None,
     risk = RISK_HIGH if classes else RISK_NORMAL
     ok, why = (True, "normal risk: reviewer approval and green CI")
     prim = _load_json(primary_record) if primary_record else None
-    if isinstance(prim, dict) and not all(is_text_path(p) for p in paths):
+    code = not all(is_text_path(p) for p in paths)
+    if isinstance(prim, dict) and code:
         read, not_read = read_with_tools(prim)
         if not read:
             return {"risk": risk, "classes": classes, "allowed": False, "no_tools": True,
                     "signal": f"code approved without a check: {not_read}"}
     if classes:
         ok, why = second_signal(sha, primary_record, second_record, receipts, issue)
+        sec = _load_json(second_record) if second_record else None
+        if not ok and code and isinstance(sec, dict) and str(sec.get("head_sha", "")).lower() == (sha or "").lower():
+            # The word review-risk-lib.sh reads (SECOND_NO_TOOLS): this seat has not answered.
+            no_tools = read_with_tools(sec)[1]
+            if no_tools.endswith("has no tools"):
+                why = f"{SECOND_NO_TOOLS}: {no_tools}"
     return {"risk": risk, "classes": classes, "allowed": ok, "signal": why}
 
 
