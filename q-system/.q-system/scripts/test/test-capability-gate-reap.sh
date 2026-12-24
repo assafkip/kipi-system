@@ -114,7 +114,7 @@ ok "timeout kills the whole process group, grandchildren included"
 # ASK-5808: the call moved from run_tests into run_jobs so the pool can reach it.
 # Both halves are pinned, or a rename of either would leave this suite testing
 # a run_contained nothing calls.
-grep -q 'return run_contained(cmd, root, env, timeout)' "$GATE" \
+grep -q 'return run_contained(cmd, root, dict(env, PYTEST_DEBUG_TEMPROOT=temp), timeout)' "$GATE" \
   || fail "run_jobs no longer calls run_contained; this suite would be testing dead code"
 grep -q 'results = run_jobs(jobs, root, env, workers)' "$GATE" \
   || fail "run_tests no longer hands its jobs to run_jobs; run_contained is unreachable"
