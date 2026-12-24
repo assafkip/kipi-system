@@ -1542,6 +1542,9 @@ def page_held_content(paths, reason="the PR drain could not take them"):
     msg = (f"auto-commit could not drain {len(paths)} file(s) from the skeleton's "
            f"default branch in {os.path.abspath(PROJ_DIR)}: {shown}. {reason}. "
            f"They stay uncommitted in the shared checkout; tracked by {DRAIN_ISSUE}.")
+    # The fallback also reaches Linear (slack-notify.sh -> alert-to-linear.py),
+    # so it must not carry client names when the primary comment failed.
+    msg = _redact_for_linear(msg, shown)
     try:
         r = run_pager(notify, msg)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -1572,6 +1575,44 @@ def clear_ask_5583_marker():
     _clear_marker_dir(_refusal_marker_dir("auto-commit-skeleton-ask5583"))
 
 
+def reconcile_ask_5583_markers(current_paths):
+    """Forget a report when its paths are no longer all dirty.
+
+    A report is one event for the life of its path set. While any member is
+    still dirty the same event persists, even if other files come and go. Once
+    a member leaves the tree, the next appearance of that path is a new event,
+    even when another held file keeps the tree dirty. Before this, the marker
+    survived until the whole tree was clean, so remove/recreate of the same
+    path produced one comment forever (PR #1660 review, minor).
+
+    Legacy markers stored only [project, note] and cannot answer whether their
+    paths are still dirty. Drop them so they cannot suppress a new report; the
+    worst case is one repeated comment after this change ships.
+    """
+    current = set(current_paths)
+    directory = _refusal_marker_dir("auto-commit-skeleton-ask5583")
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for name in names:
+        marker = os.path.join(directory, name)
+        try:
+            with open(marker, encoding="utf-8") as fh:
+                key = json.loads(fh.read().strip())
+        except (OSError, ValueError):
+            continue
+        paths = None
+        if isinstance(key, list) and len(key) >= 3 and isinstance(key[2], list):
+            paths = {str(path) for path in key[2]}
+        if paths is not None and paths <= current:
+            continue
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
+
+
 def _redact_for_linear(text, shown):
     """The report with client/deal terms masked by the repo's own guard.
 
@@ -1600,8 +1641,8 @@ def _redact_for_linear(text, shown):
         return text.replace(shown, "[paths withheld: client-name guard unavailable]")
 
 
-def _post_ask_5583(note):
-    """Report unlanded files on the existing ASK-5583, once per note.
+def _post_ask_5583(note, paths):
+    """Report unlanded files on the existing ASK-5583, once per note and path set.
 
     The auto-commit path's consumer is the ticket that already owns landing these
     files. A fresh alert with no consumer is the ASK-7918 defect, so the primary
@@ -1613,7 +1654,7 @@ def _post_ask_5583(note):
         PROJ_DIR, "q-system", ".q-system", "scripts", "linear-sync.py")
     if not os.path.isfile(script):
         return False
-    key = json.dumps([os.path.abspath(PROJ_DIR), note])
+    key = json.dumps([os.path.abspath(PROJ_DIR), note, sorted(paths)])
     marker = _keyed_marker(_refusal_marker_dir("auto-commit-skeleton-ask5583"), key)
     if _marker_matches(marker, key):
         return True
@@ -1645,7 +1686,7 @@ def report_unlandable(paths, reason):
             f"default branch in {os.path.abspath(PROJ_DIR)}: {shown}. {reason}. "
             f"They stay dirty and uncommitted; tracked by {DRAIN_ISSUE}.")
     print("auto-commit: " + note)
-    if _post_ask_5583(_redact_for_linear(note, shown)):
+    if _post_ask_5583(_redact_for_linear(note, shown), paths):
         return True
     return page_held_content(paths, reason)
 
@@ -1814,13 +1855,73 @@ def _put_back(moved, full, scratch, tag):
     return False
 
 
+def _has_open_descriptor(path):
+    """True when a process holds `path` open, or when that cannot be known.
+
+    Cleanup calls this after moving the path out of the shared checkout. A
+    writer that opened it before the move still owns the inode, so unlinking
+    would strand that writer's next write. Linux is read through /proc; macOS
+    through lsof. A missing or failed census fails closed, leaving the file
+    dirty rather than risking the write (PR #1660 review, major).
+    """
+    try:
+        st = os.stat(path)
+    except OSError:
+        return True
+    if os.path.isdir("/proc/self/fd"):
+        wanted = (st.st_dev, st.st_ino)
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            names = []
+        checked = False
+        for name in names:
+            if not name.isdigit():
+                continue
+            fd_dir = os.path.join("/proc", name, "fd")
+            try:
+                fds = os.listdir(fd_dir)
+            except OSError:
+                continue
+            checked = True
+            for fd in fds:
+                try:
+                    other = os.stat(os.path.join(fd_dir, fd))
+                except OSError:
+                    continue
+                if (other.st_dev, other.st_ino) == wanted:
+                    return True
+        if checked:
+            return False
+    lsof = shutil.which("lsof")
+    if lsof is None:
+        for candidate in ("/usr/sbin/lsof", "/usr/bin/lsof"):
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                lsof = candidate
+                break
+    if lsof is None:
+        return True
+    try:
+        r = subprocess.run([lsof, "-n", "-P", "-F", "p", "--", path],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    if r.returncode == 1:
+        return False
+    if r.returncode != 0:
+        return True
+    return bool(r.stdout.strip())
+
+
 def _cleanup_landed(entries):
     """Remove the landed copies from the shared checkout, only if unchanged.
 
     entries are (path, tracked, expected working-tree blob hash). The path is
     moved aside first and the moved inode is re-hashed, so a write that lands
-    after the first check is carried by the rename and restored. The old
-    check-then-restore/remove sequence discarded it (PR #1660 review, major).
+    after the first check is carried by the rename and restored. A writer that
+    still holds the moved inode open makes the cleanup unsafe: the write may
+    land after the re-hash, and unlinking would strand it. That case is restored
+    too, not reported landed (PR #1660 review, major).
     """
     landed = []
     left = []
@@ -1853,7 +1954,9 @@ def _cleanup_landed(entries):
         except OSError:
             left.append(path)
             continue
-        if _path_hash(moved) != expected:
+        open_before = _has_open_descriptor(moved)
+        moved_hash = _path_hash(moved)
+        if open_before or moved_hash != expected or _has_open_descriptor(moved):
             if not _put_back(moved, full, scratch, index):
                 keep_scratch = True
             left.append(path)
@@ -2344,6 +2447,11 @@ def _commit_main():
         clear_ask_5583_marker()
         print("auto-commit: no changes")
         return
+
+    if on_skeleton_default_branch():
+        # A report ends when any of its paths leaves the tree, not only when
+        # the whole tree is clean (PR #1660 review, minor).
+        reconcile_ask_5583_markers(files)
 
     groups, unclassified = group_files(files)
     groups, sparse_held = hold_sparse_deletions(groups)

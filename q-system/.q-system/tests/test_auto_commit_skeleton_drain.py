@@ -207,6 +207,36 @@ def test_cleanup_preserves_a_write_that_lands_after_the_hash_check(
     assert rel not in landed
 
 
+@pytest.mark.parametrize("tracked", [True, False], ids=["tracked", "untracked"])
+def test_cleanup_preserves_an_open_descriptor_write_after_the_moved_hash(
+        tmp_path, monkeypatch, tracked):
+    repo = make_repo(tmp_path)
+    rel = "q-system/canonical/a.md" if tracked else "q-system/canonical/new.md"
+    write(repo, rel, "after\n")
+    monkeypatch.setattr(ac, "PROJ_DIR", str(repo))
+    expected = ac._path_hash(rel)
+    real_hash = ac._path_hash
+    fd = os.open(repo / rel, os.O_WRONLY | os.O_APPEND)
+    raced = {"done": False}
+
+    def racy_hash(path):
+        value = real_hash(path)
+        if path != rel and path.endswith(".src") and not raced["done"]:
+            raced["done"] = True
+            os.write(fd, b"human late write\n")
+        return value
+
+    try:
+        monkeypatch.setattr(ac, "_path_hash", racy_hash)
+        landed, left = ac._cleanup_landed([(rel, tracked, expected)])
+    finally:
+        os.close(fd)
+
+    assert (repo / rel).read_text() == "after\nhuman late write\n"
+    assert rel in left
+    assert rel not in landed
+
+
 def test_unclassified_only_tree_reports_ask_5583_once(tmp_path):
     repo = make_repo(tmp_path)
     write(repo, "src/human.txt", "human work\n")
@@ -220,6 +250,26 @@ def test_unclassified_only_tree_reports_ask_5583_once(tmp_path):
              if call[:2] == ["progress", "ASK-5583"]
              and "unclassified path" in call[2]]
     assert len(notes) == 1, reported
+
+
+def test_ask_5583_report_recurs_after_the_path_leaves_a_dirty_tree(tmp_path):
+    repo = make_repo(tmp_path)
+    write(repo, "q-system/memory/open-loops.json", '["live"]\n')
+    write(repo, "src/human.txt", "first\n")
+    run_hook(repo, tmp_path)
+
+    (repo / "src/human.txt").unlink()
+    run_hook(repo, tmp_path)
+
+    write(repo, "src/human.txt", "second\n")
+    run_hook(repo, tmp_path)
+
+    reported = [json.loads(line) for line in
+                (tmp_path / "linear.log").read_text().splitlines()]
+    notes = [call for call in reported
+             if call[:2] == ["progress", "ASK-5583"]
+             and "src/human.txt" in call[2]]
+    assert len(notes) == 2, reported
 
 
 def test_unclassified_names_are_client_redacted_before_linear(tmp_path):
@@ -240,6 +290,26 @@ def test_unclassified_names_are_client_redacted_before_linear(tmp_path):
     assert notes, reported
     assert all("privateclient" not in note for note in notes), notes
     assert any("[client]-roadmap.txt" in note for note in notes), notes
+
+
+def test_fallback_linear_alert_redacts_unclassified_names(tmp_path):
+    repo = make_repo(tmp_path)
+    write(repo, "src/privateclient-roadmap.txt", "human work\n")
+    home = tmp_path / "home"
+    tokens = home / ".config" / "kipi" / "client-tokens"
+    tokens.parent.mkdir(parents=True)
+    tokens.write_text("privateclient\n")
+
+    _, _, _, notify_log = run_hook(
+        repo, tmp_path,
+        {"HOME": str(home),
+         "KIPI_AUTOCOMMIT_CLIENT_GUARD": GUARD,
+         "KIPI_AUTOCOMMIT_LINEAR_SYNC": str(tmp_path / "no-linear-sync.py")})
+
+    alerts = notify_log.read_text().splitlines()
+    assert alerts
+    assert all("privateclient" not in alert for alert in alerts), alerts
+    assert any("[client]-roadmap.txt" in alert for alert in alerts), alerts
 
 
 def test_concurrent_drains_open_one_pr(tmp_path):
