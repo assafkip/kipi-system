@@ -4,6 +4,7 @@ ASK-4947. The close needs the approval, so it always lands after it. PR 1503 and
 review round for that commit. The commit under test is made by the real `issue_runner.py close`, and
 the question is asked the way the reviewer asks it: approval_carry_paths in pr-verdict-lib.sh.
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -344,6 +345,33 @@ def test_a_second_commit_after_the_close_is_read_again(at_close):
     _amend(repo, "README.md", lambda t: t + "later\n")
     git(repo, "commit", "-qam", "later")
     assert carry(repo, base, approved).startswith("no: ")
+
+
+RUNTIME = {
+    "the file the close names": ({}, ".prd-os/reviews/probe-1-runtime-receipt.json", "carry"),
+    "a file with other bytes": ({"sha256": "0" * 64}, ".prd-os/reviews/probe-1-runtime-receipt.json", "not the runtime receipt"),
+    "a file the close does not name": ({"path": ".prd-os/reviews/probe-1-other.json"}, ".prd-os/reviews/probe-1-runtime-receipt.json",
+                                       "not the runtime receipt"),
+    "a file of another order": ({}, ".prd-os/reviews/probe-2-runtime-receipt.json", "not part of a close"),
+    "a JSON file elsewhere": ({}, "probe-1-runtime-receipt.json", "not part of a close"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(RUNTIME))
+def test_a_runtime_receipt_comes_along_only_as_the_close_names_it(at_close, case):
+    """`close --runtime-receipt` asks for this file on every order whose title claims a cap, a gate or a limit."""
+    repo, base, approved = at_close
+    named, name, want = RUNTIME[case]
+    proof = repo / name
+    proof.parent.mkdir(exist_ok=True)
+    proof.write_text('{"command": "true"}\n')
+    ref = {"path": name, "sha256": hashlib.sha256(proof.read_bytes()).hexdigest(), **named}
+    row = repo / _receipt(repo)
+    row.write_text(json.dumps({**json.loads(row.read_text()), "runtime_receipt": ref}) + "\n")
+    git(repo, "add", "-f", ".prd-os", name)
+    git(repo, "commit", "-q", "--amend", "--no-edit")
+    out = carry(repo, base, approved)
+    assert out == want if want == "carry" else out.startswith("no: ") and want in out, out
 
 
 def _with_main(repo, base, approved, order, theirs, change):
