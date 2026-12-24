@@ -69,7 +69,9 @@ case "\$*" in
   *"pr view"*"baseRefName"*)      echo main ;;
   *"pr diff"*)                    "$REAL_GIT" -C "\$FX" diff origin/main...HEAD ;;
   # Real gh exits 8 while a check is pending and 1 when one fails (PR #1175 round 1).
-  *"pr checks"*)                  printf '%s\n' "\$CI"; case "\$CI" in *'"fail"'*) exit 1 ;; *'"pending"'*) exit 8 ;; esac ;;
+  # Real gh, a head with no check: this sentence on stderr, nothing on stdout, exit 1 (ASK-7945).
+  *"pr checks"*) case "\$CI" in NONE) echo "no checks reported on the 'x' branch" >&2; exit 1 ;; DOWN) echo "HTTP 502: Bad Gateway" >&2; exit 1 ;; esac
+                                  printf '%s\n' "\$CI"; case "\$CI" in *'"fail"'*) exit 1 ;; *'"pending"'*) exit 8 ;; esac ;;
   *"api"*"statuses"*)             echo '{}' ;;
   *"pr comment"*)                 echo "https://github.com/assafkip/x/pull/1#issuecomment-1" ;;
   *"api"*)                        echo '{}' ;;
@@ -212,6 +214,38 @@ if ! light_status "$T" >/dev/null && grep -q 'the last review said REQUEST CHANG
   ok "an exact carry with an open REQUEST CHANGES still gets the full review"
 else
   bad "the carry lane cleared an open REQUEST CHANGES: $(grep -E 'light|full review' "$T/run.out" | head -3)"
+fi
+
+# --- 8. a repo with no checks at all (ASK-7945) -------------------------------------
+# An instance's carry waited 30 minutes an hour, all night, for a check that could not come.
+carry cnone plugins/e/x.py same CARRY="kipi-sync/main false main" CI=NONE
+T="$W/cnone"
+if light_status "$T" | grep -q 'no checks in this repo' && [ ! -f "$T/model-ran" ] && [ "$(cat "$T/rc")" = 0 ]; then
+  ok "an exact carry in a repo with no checks: approved, and the status says so"
+else
+  bad "a carry in a repo with no checks: rc $(cat "$T/rc"), $(grep -E 'light|full review' "$T/run.out" | head -3)"
+fi
+mk_target snone app/small.py 3 >/dev/null
+run snone NONE
+T="$W/snone"
+if ! light_status "$T" >/dev/null && [ -f "$T/model-ran" ] && grep -q 'full review: not light (this repo has no checks' "$T/run.out"; then
+  ok "a small change in a repo with no checks: the model reads it"
+else
+  bad "a small change in a repo with no checks got no model: $(grep -E 'light|full review' "$T/run.out" | head -3)"
+fi
+carry cdown plugins/f/x.py same CARRY="kipi-sync/main false main" CI=DOWN
+T="$W/cdown"
+if ! light_status "$T" >/dev/null && [ "$(cat "$T/rc")" = 9 ]; then
+  ok "GitHub did not answer: no approval, exit 9"
+else
+  bad "a gh error was read as a repo with no checks: rc $(cat "$T/rc")"
+fi
+carry cwf .github/workflows/x.yml same CARRY="kipi-sync/main false main" CI=NONE
+T="$W/cwf"
+if ! light_status "$T" >/dev/null && [ "$(cat "$T/rc")" = 9 ]; then
+  ok "no check yet in a repo that has a workflow: still waits, exit 9"
+else
+  bad "a repo with a workflow was read as having no checks: rc $(cat "$T/rc")"
 fi
 
 echo "PASS: $PASS  FAIL: $FAILS"
