@@ -1,7 +1,7 @@
 ---
 id: ASK-7973-start-at-refusal
 title: The second reader's refusal starts the repair at once
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7973
 allowed_files:
