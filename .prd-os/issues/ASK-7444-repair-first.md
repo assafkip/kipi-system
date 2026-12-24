@@ -1,7 +1,7 @@
 ---
 id: ASK-7444-repair-first
 title: A waiting repair is asked for before a fresh ticket
-status: open
+status: in-progress
 priority: p1
 parent_prd: linear:ASK-7444
 allowed_files:
