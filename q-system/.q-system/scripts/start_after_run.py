@@ -9,8 +9,9 @@ dispatcher, which ran 247 of 416 minutes that day: most starts at a refusal were
 the log said "started".
 
 Returns at once. The waiting part has its own session, so it outlives a caller that launchd or
-a review's clean-up ends. If another run is going when the first one has ended, nothing is
-started: that run began after the request. Requests that meet the same run lead to one start.
+a review's clean-up ends. It waits as long as that run lasts: a pass of the cap ladder may take
+hours. If launchd counted another run since, nothing is started: that run began after the
+request. Requests that meet the same run lead to one start.
 KIPI_LAUNCHCTL replaces launchctl in a test; without it a HOME that is not the account's own
 starts nothing, so a fixture never reaches a live job.
 """
@@ -27,18 +28,17 @@ import sys
 import time
 from pathlib import Path
 
-LONGEST = 3600  # seconds; the longest dispatcher round of 2026-12-24 was 39 minutes
-
 
 def launchctl(*args):
     cmd = shlex.split(os.environ.get("KIPI_LAUNCHCTL", "launchctl"))
     return subprocess.run([*cmd, *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
 
-def running(service):
-    """The pid of the job's run, or "" when none is going."""
-    found = re.search(r"^\s*pid = (\d+)", launchctl("print", service).stdout, re.M)
-    return found[1] if found else ""
+def look(service):
+    """(is a run going, how many runs launchd has started so far)"""
+    text = launchctl("print", service).stdout
+    count = re.search(r"^\s*runs = (\d+)", text, re.M)
+    return bool(re.search(r"^\s*pid = \d+", text, re.M)), int(count[1]) if count else 0
 
 
 def say(state, text):
@@ -61,22 +61,21 @@ def wait(service, state, label, why, met):
         except BlockingIOError:
             say(state, f"a start of {label} waits for run {met} already: {why}")
             return 0
-        end = time.monotonic() + LONGEST
-        while (now := running(service)) == met and time.monotonic() < end:
+        while (now := look(service)) == (True, met):
             time.sleep(float(os.environ.get("KIPI_START_POLL", "5")))
         os.unlink(lock.name)
-        if not now:
-            return start(service, state, label, why)
-        say(state, f"run {met} of {label} did not end in an hour, nothing started: {why}" if now == met
-            else f"run {now} of {label} began after the request, nothing to start: {why}")
-        return 0
+        going, runs = now
+        if going or runs > met:
+            say(state, f"run {runs} of {label} began after the request, nothing to start: {why}")
+            return 0
+        return start(service, state, label, why)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("label")
     ap.add_argument("--why", default="no reason given")
-    ap.add_argument("--met", help=argparse.SUPPRESS)  # the waiting part: the run the request met
+    ap.add_argument("--met", type=int, help=argparse.SUPPRESS)  # the waiting part: the run the request met
     a = ap.parse_args()
     account = pwd.getpwuid(os.getuid()).pw_dir
     if not os.environ.get("KIPI_LAUNCHCTL"):
@@ -89,15 +88,15 @@ def main():
     service = f"gui/{os.getuid()}/{a.label}"
     state = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".local/state/kipi") / "start-after-run"
     state.mkdir(parents=True, exist_ok=True)
-    if a.met:
+    if a.met is not None:
         return wait(service, state, a.label, a.why, a.met)
-    met = running(service)
-    if not met:
+    going, met = look(service)
+    if not going:
         rc = start(service, state, a.label, a.why)
         print(f"  {a.label} started" if rc == 0 else f"  WARN: could not start {a.label}; its own clock takes it")
         return rc
     say(state, f"run {met} of {a.label} is going, the start waits for its end: {a.why}")
-    subprocess.Popen([sys.executable, os.path.abspath(__file__), a.label, "--why", a.why, "--met", met],
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), a.label, "--why", a.why, "--met", str(met)],
                      cwd="/", start_new_session=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print(f"  {a.label} is running; it starts again when that run has ended")

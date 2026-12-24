@@ -1,8 +1,10 @@
 """A start that meets a running job is not lost (ASK-7973).
 
 launchctl is a stand-in that behaves as launchd did when measured on 2026-12-24: a start while a
-run is going answers 0 and runs nothing. The script, its waiting part and its files are real.
+run is going answers 0 and runs nothing, and `runs` counts every run from its start. The script,
+its waiting part and its files are real.
 """
+import importlib.util
 import os
 import subprocess
 import sys
@@ -14,10 +16,11 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 SCRIPT = SCRIPTS / "start_after_run.py"
 STAND_IN = """#!/bin/bash
-now="$(cat "$PLAY/pid" 2>/dev/null)"
+read -r going count < "$PLAY/job"
 case "$1" in
-  print) [ -z "$now" ] || printf '\\tstate = running\\n\\tpid = %s\\n' "$now" ;;
-  kickstart) [ -n "$now" ] || echo "$2" >> "$PLAY/runs" ;;
+  print) [ "$going" = no ] || printf '\\tstate = running\\n\\tpid = 4711\\n'
+         printf '\\truns = %s\\n' "$count" ;;
+  kickstart) [ "$going" = yes ] || echo "$2" >> "$PLAY/started" ;;
 esac
 """
 
@@ -31,6 +34,7 @@ def job(tmp_path, monkeypatch):
     monkeypatch.setenv("KIPI_LAUNCHCTL", str(fake))
     monkeypatch.setenv("KIPI_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("KIPI_START_POLL", "0.05")
+    job_is(tmp_path, "no", 10)
     return tmp_path
 
 
@@ -40,14 +44,14 @@ def ask(why="refused"):
                           capture_output=True, text=True, timeout=20)
 
 
-def run_is(job, pid):
-    # replaced in one step: the stand-in never reads a half-written file as "no run"
-    (job / "new").write_text(pid)
-    os.replace(job / "new", job / "pid")
+def job_is(job, going, runs):
+    # replaced in one step: the stand-in never reads a half-written file
+    (job / "new").write_text(f"{going} {runs}\n")
+    os.replace(job / "new", job / "job")
 
 
-def runs(job):
-    return len((job / "runs").read_text().splitlines()) if (job / "runs").exists() else 0
+def started(job):
+    return len((job / "started").read_text().splitlines()) if (job / "started").exists() else 0
 
 
 def log_has(job, text, times=1):
@@ -61,38 +65,58 @@ def log_has(job, text, times=1):
 
 def test_an_idle_job_starts_now(job):
     assert ask().returncode == 0
-    assert runs(job) == 1
+    assert started(job) == 1
 
 
 def test_a_start_that_meets_a_run_waits_for_its_end(job):
-    run_is(job, "11")
+    job_is(job, "yes", 11)
     assert "starts again when that run has ended" in ask().stdout
     time.sleep(0.5)
-    assert runs(job) == 0
-    run_is(job, "")
+    assert started(job) == 0
+    job_is(job, "no", 11)
     assert log_has(job, "started com.x.job: refused")
-    assert runs(job) == 1
+    assert started(job) == 1
 
 
-def test_a_run_that_began_after_the_request_is_enough(job):
-    run_is(job, "11")
+# the second case: that later run was so short that no look saw it going
+@pytest.mark.parametrize("going", ["yes", "no"])
+def test_a_run_that_began_after_the_request_is_enough(job, going):
+    job_is(job, "yes", 11)
     ask()
-    run_is(job, "22")
-    assert log_has(job, "run 22 of com.x.job began after the request")
-    run_is(job, "")
-    time.sleep(0.5)
-    assert runs(job) == 0
+    job_is(job, going, 12)
+    assert log_has(job, "run 12 of com.x.job began after the request")
+    assert started(job) == 0
+
+
+def test_a_run_of_many_hours_does_not_end_the_wait(job, monkeypatch):
+    # the finding of 1702's first read: an hour limit dropped the start of a long ladder pass
+    spec = importlib.util.spec_from_file_location("start_after_run", SCRIPT)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    hours = iter(range(9))
+    clock = {"now": 0}
+
+    def an_hour(_seconds):
+        clock["now"] += 3600
+        if next(hours) == 7:
+            job_is(job, "no", 11)
+
+    monkeypatch.setattr(script.time, "sleep", an_hour)
+    monkeypatch.setattr(script.time, "monotonic", lambda: clock["now"])
+    job_is(job, "yes", 11)
+    assert script.wait("gui/1/com.x.job", job, "com.x.job", "refused", 11) == 0
+    assert started(job) == 1
 
 
 def test_several_requests_during_one_run_are_one_start(job):
-    run_is(job, "11")
+    job_is(job, "yes", 11)
     for n in range(3):
         ask(f"request {n}")
     assert log_has(job, "waits for run 11 already", times=2)
-    run_is(job, "")
+    job_is(job, "no", 11)
     assert log_has(job, "started com.x.job")
     time.sleep(0.5)
-    assert runs(job) == 1
+    assert started(job) == 1
 
 
 def test_a_fixture_never_reaches_a_live_job(job, monkeypatch):
@@ -101,7 +125,7 @@ def test_a_fixture_never_reaches_a_live_job(job, monkeypatch):
     monkeypatch.setenv("PATH", f"{job}:{os.environ['PATH']}")
     monkeypatch.setenv("HOME", str(job))
     assert "not started" in ask().stdout
-    assert runs(job) == 0
+    assert started(job) == 0
 
 
 def test_the_reviewer_starts_no_job_past_this_script():
