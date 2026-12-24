@@ -1691,19 +1691,20 @@ holds("P57", "the same shape on a human's branch (assaf/site-copy) -> never rest
       _dec(dict(_rs, branch="assaf/site-copy")) != "restack", True)
 holds("P57", "the lessons publisher's own branch (auto/lessons-<date>-<sha>) -> restack",
       _dec(dict(_rs, branch="auto/lessons-20261223-abc1234")), "restack")
-_l_tip = "b" * 40
+_l_tip = "e8258c81f6044a62ceaa5644cbb1e8f7bc0e4c03"
+_l_gh_base = "0c7768e800a201b0611e6dee5c5150fb33b24aa4"
 _l_cf = {"restacks": {"o/fx#1306": {"head": _rs_head, "main": _l_tip,
                                     "outcome": "conflicted", "at": NOW}}}
-_l_young = dict(_rs, branch="auto/lessons-20261223-abc1234", base_tip=_l_tip)
+_l_young = dict(_rs, branch="auto/lessons-20261223-abc1234", base_tip=_l_gh_base, base_now=_l_tip)
 _l_old = dict(_l_young, created=NOW - 72 * 3600, pushed=NOW - 24 * 3600)
-holds("P61", "young lessons PR, same conflicted heads -> the age gate, not another identical restack",
+holds("P61", "young lessons PR, gh's stale base snapshot but the same live heads -> the age gate",
       _dec(_l_young, _l_cf), "young")
 holds("P61", "old lessons PR, same conflicted heads -> close-comment, the exit lessons-daily.sh reads",
       _dec(_l_old, _l_cf), "close-comment")
-holds("P61", "lessons PR, the base moved since the conflict -> restack the new merge",
-      _dec(dict(_l_young, base_tip="c" * 40), _l_cf), "restack")
-holds("P61", "lessons PR, an unreadable base tip cannot prove a move -> the age gate owns it",
-      _dec(dict(_l_young, base_tip=""), _l_cf), "young")
+holds("P61", "lessons PR, the live base moved since the conflict (gh's snapshot did not) -> restack",
+      _dec(dict(_l_young, base_now="9afb04d7a2b9b9c87806f824ee5ff4d214032023"), _l_cf), "restack")
+holds("P61", "lessons PR, an unreadable live base tip cannot prove a move -> the age gate owns it",
+      _dec(dict(_l_young, base_now=""), _l_cf), "young")
 holds("P61", "lessons PR, the recorded attempt had no base tip -> no same-pair hold, restack",
       _dec(_l_young, {"restacks": {"o/fx#1306": {"head": _rs_head, "main": "",
                                                 "outcome": "conflicted", "at": NOW}}}), "restack")

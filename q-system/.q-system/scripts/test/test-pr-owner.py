@@ -309,20 +309,28 @@ check("an old lessons-daily PR -> restack, never the age gate's close-comment",
 # left lessons-daily.sh holding distilling and exiting 1 every night. Once the
 # conflict is recorded at this PR head and base tip, the red table owns it again:
 # young waits its 48h, old closes, and a moved base is a different merge, so retry.
-LESSONS_TIP = "b" * 40
+# PR #1531 review, major (second pass): gh's baseRefOid is a snapshot on the PR
+# record, not the base branch's live tip. These are the real values the reviewer
+# read at one instant: gh said 0c7768e8 while origin/main was e8258c8. Comparing
+# that snapshot with act()'s recorded live tip made the terminal check False on
+# every run, so the same conflicted restack never reached the age gate.
+LESSONS_TIP = "e8258c81f6044a62ceaa5644cbb1e8f7bc0e4c03"
+LESSONS_GH_BASE = "0c7768e800a201b0611e6dee5c5150fb33b24aa4"
 lessons_cf = verdict_file(pr(number=1322, branch="auto/lessons-20261223-abc1234",
-                             title="chore(lessons): auto-learn", base_tip=LESSONS_TIP, **RS_NOW))
+                             title="chore(lessons): auto-learn", base_tip=LESSONS_GH_BASE,
+                             base_now=LESSONS_TIP, **RS_NOW))
 lessons_cf_state = {"restacks": {"assafkip/kipi-system#1322": {
     "head": lessons_cf["head"], "main": LESSONS_TIP, "outcome": "conflicted", "at": NOW}}}
-check("young lessons PR, same conflicted heads -> young, not another identical restack",
+check("young lessons PR, gh's stale base snapshot but the same live heads -> young",
       act_of(lessons_cf, state=lessons_cf_state)["action"], "young")
 check("old lessons PR, same conflicted heads -> close-comment, the exit lessons-daily.sh reads",
       act_of(dict(lessons_cf, created=NOW - 72 * H, pushed=NOW - 24 * H),
              state=lessons_cf_state)["action"], "close-comment")
-check("lessons PR, the base moved since the conflict -> restack the new merge",
-      act_of(dict(lessons_cf, base_tip="c" * 40), state=lessons_cf_state)["action"], "restack")
-check("lessons PR, an unreadable base tip cannot prove a move -> the red table owns it",
-      act_of(dict(lessons_cf, base_tip=""), state=lessons_cf_state)["action"], "young")
+check("lessons PR, the live base moved since the conflict (gh's snapshot did not) -> restack",
+      act_of(dict(lessons_cf, base_now="9afb04d7a2b9b9c87806f824ee5ff4d214032023"),
+             state=lessons_cf_state)["action"], "restack")
+check("lessons PR, an unreadable live base tip cannot prove a move -> the red table owns it",
+      act_of(dict(lessons_cf, base_now=""), state=lessons_cf_state)["action"], "young")
 check("lessons PR, the recorded attempt had no base tip -> no same-pair hold, restack",
       act_of(lessons_cf, state={"restacks": {"assafkip/kipi-system#1322": {
           "head": lessons_cf["head"], "main": "", "outcome": "conflicted", "at": NOW}}})["action"],
@@ -1141,6 +1149,36 @@ else:
 check("the summary says restack-conflicted 1 and no restack",
       (re.search(r"open PR\(s\): .*restack-conflicted 1", out_rs) is not None,
        re.search(r"open PR\(s\): (.*, )?restack 1", out_rs) is None), (True, True))
+
+print("-- _run reads the live base tip for the lessons terminal check, not gh's snapshot")
+# At one instant gh reports baseRefOid 0c7768e8 while origin/main is e8258c8. The
+# conflict was recorded at e8258c8; a later run sees origin/main at 9afb04d7 while
+# the PR record still says 0c7768e8. That is a different merge, so it must restack.
+_now_env = os.environ.get("KIPI_PR_OWNER_NOW")
+os.environ["KIPI_PR_OWNER_NOW"] = str(NOW)
+PRS[:] = [raw(14, "auto/lessons-20261223-abc1234", title="chore(lessons): auto-learn",
+              createdAt=po.iso(NOW - 3 * H), mergeable="CONFLICTING", mergeStateStatus="DIRTY",
+              autoMergeRequest={"enabledAt": FRESH}, baseRefOid=LESSONS_GH_BASE)]
+verdict_file({"slug": SLUG, "number": 14, "head": SHA[14]})
+po.state_path().parent.mkdir(parents=True, exist_ok=True)
+po.state_path().write_text(json.dumps({"restacks": {f"{SLUG}#14": {
+    "head": SHA[14], "main": LESSONS_TIP, "outcome": "conflicted", "at": NOW - H}}}))
+_save_tip3 = po.remote_tip
+po.remote_tip = lambda path, branch: "9afb04d7a2b9b9c87806f824ee5ff4d214032023" if branch == "main" else ""
+with contextlib.redirect_stdout(io.StringIO()) as buf:
+    po.main([])
+po.remote_tip = _save_tip3
+out_live = buf.getvalue()
+PRS[:] = keep
+if _now_env is None:
+    os.environ.pop("KIPI_PR_OWNER_NOW", None)
+else:
+    os.environ.__setitem__("KIPI_PR_OWNER_NOW", _now_env)
+po.state_path().unlink()
+check("a moved live main restacks even though gh's baseRefOid is unchanged",
+      "[dry] would restack o/fx#14" in out_live, True)
+check("... and the stale gh snapshot does not send it to the age gate",
+      "young o/fx#14" not in out_live, True)
 po.state_path().write_text("{not json")
 try:
     rc_refused = po.main(["--apply"])

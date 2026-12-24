@@ -1059,13 +1059,19 @@ def lessons_restack_terminal(pr: dict, state: dict) -> bool:
     tip, decide() falls through to the age gate, which closes it; lessons-daily.sh then
     distills the sources again from main (ASK-7491). A moved base tip is a different
     merge and is retried, and a worker or carry branch keeps its own owner.
+
+    "Base tip" is pr["base_now"], the live origin tip _run reads with remote_tip,
+    the same reader act() records into state["restacks"][key]["main"]. gh's
+    baseRefOid is a snapshot on the PR record and can lag the real base by hours
+    (measured on PR #1424), so comparing it with act()'s live record made this
+    False on every run and left the nightly restack loop in place.
     """
     if not (pr.get("branch") or "").startswith(LESSONS_PREFIX):
         return False
     prior = (state.get("restacks") or {}).get(f"{pr['slug']}#{pr['number']}") or {}
     if prior.get("outcome") != "conflicted" or prior.get("head") != pr.get("head"):
         return False
-    was, now_tip = prior.get("main") or "", pr.get("base_tip") or ""
+    was, now_tip = prior.get("main") or "", pr.get("base_now") or ""
     if not was:
         return False
     return not now_tip or was == now_tip
@@ -1862,6 +1868,16 @@ def _run(argv=None) -> int:
                     n_unreadable += 1
                     print(f"hold {tag}: could not read it ({exc})")
                     continue
+            # BASE TIP IS READ LIVE, LIKE act() RECORDS IT (PR #1531 round 3, major). gh's
+            # baseRefOid is a snapshot on the PR record, not the base branch's live
+            # tip, so comparing it with state["restacks"][key]["main"] (written by
+            # act() from remote_tip) made the lessons terminal check False on every
+            # run. A recorded conflict is the one case that reaches that check, at a cost
+            # of one ls-remote per conflicted lessons PR per run.
+            if (pr.get("branch") or "").startswith(LESSONS_PREFIX):
+                prior = (state.get("restacks") or {}).get(f"{slug}#{pr['number']}") or {}
+                if prior.get("outcome") == "conflicted" and prior.get("head") == pr.get("head"):
+                    pr["base_now"] = remote_tip(pr["path"], pr["base"] or "main")
             d = decide(pr, now, state, read_ticket, review_left, set(args.skip))
             counts[d["action"]] += 1
             if d["action"] == "hold":
