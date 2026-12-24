@@ -49,6 +49,7 @@ in the process table and has no length limit.
 """
 
 import argparse
+import collections
 import hashlib
 # notify_channel_configured() loads linear-sync.py through importlib.util. It
 # was never imported, so the NameError was swallowed by that function's own
@@ -671,6 +672,70 @@ DECISION: exactly one line, SPLIT or CLOSE only:
 RCA_SOURCE_CHARS = 2500      # per collector, before the whole-packet cap
 RCA_PACKET_CHAR_CAP = 40000  # a cap packet is a diff, not a chat tail
 RCA_COLLECT_TIMEOUT = 25
+RCA_WORKER_STDERR_CHARS = 4000
+
+
+def _worker_log_path():
+    return (os.environ.get("CAP_WORKER_LOG")
+            or os.environ.get("CAP_LADDER_WORKER_LOG")
+            or os.environ.get("KIPI_WORKER_LOG")
+            or os.path.join(os.path.expanduser("~"), ".config", "kipi",
+                            "linear-worker.log"))
+
+
+def _stderr_tail(lines):
+    """The non-worker-log lines immediately before an rc=1 run marker.
+
+    The worker tees the runner's merged stdout+stderr into the shared log, so
+    the tail is the closest durable record of the failure's own text. Bounded
+    twice: a fixed line window here, then RCA_WORKER_STDERR_CHARS in the packet.
+    """
+    kept = []
+    for line in reversed(lines):
+        if (len(line) >= 21 and line[4:5] == "-" and line[10:11] == "T"
+                and line[19:20] == "Z" and line[20:21] == " "):
+            break
+        kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    while kept and not kept[0].strip():
+        kept.pop(0)
+    return "\n".join(reversed(kept)).strip()
+
+
+def _worker_failure_stderr(issue, row):
+    """(text, note) for the rc=1 worker run's stderr, or None when not that cap.
+
+    The ledger's `why` is the discriminator: a review cap has no failed runner
+    to explain. A failed run that cannot be read is still declared, with its
+    note, because a missing cause is evidence the RCA must name.
+    """
+    row = row or {}
+    if "rc=1" not in str(row.get("why") or ""):
+        return None
+    inline = row.get("stderr")
+    if isinstance(inline, str) and inline.strip():
+        return inline.strip(), None
+    path = _worker_log_path()
+    stamp = str(row.get("last") or "").strip()
+    marker = "run-duration %s " % issue
+    tail = collections.deque(maxlen=200)
+    found = ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.rstrip("\n")
+                if marker in line and "outcome=fail rc=1" in line:
+                    if not stamp or line.startswith(stamp + " "):
+                        candidate = _stderr_tail(tail)
+                        if candidate:
+                            found = candidate
+                tail.append(line)
+    except OSError as exc:
+        return "", "could not read %s: %s" % (path, exc)
+    if found:
+        return found[-RCA_WORKER_STDERR_CHARS:], None
+    return "", "no rc=1 run output for %s in %s" % (issue, path)
 
 
 def _run_capture(argv, timeout=RCA_COLLECT_TIMEOUT, cwd=None,
@@ -706,8 +771,9 @@ def collect_rca_sources(issue, pr, branch, repo_args=""):
     gh_args = [a for a in (repo_args or "").split() if a]
     sources = []
 
-    def add(label, text, note):
-        sources.append((label, (text or "")[:RCA_SOURCE_CHARS], note))
+    def add(label, text, note, limit=RCA_SOURCE_CHARS):
+        text = text or ""
+        sources.append((label, text if limit is None else text[:limit], note))
 
     if branch and branch != "-":
         text, note = _run_capture(
@@ -723,7 +789,7 @@ def collect_rca_sources(issue, pr, branch, repo_args=""):
         text, note = _run_capture(
             ["gh", "pr", "view", str(pr)] + gh_args
             + ["--json", "reviews,comments,title,mergeStateStatus"])
-        add("REVIEW THREADS ON PR #%s" % pr, text, note)
+        add("REVIEW THREADS ON PR #%s" % pr, text, note, limit=None)
         text, note = _run_capture(
             ["gh", "pr", "checks", str(pr)] + gh_args,
             exit_status_lines={
@@ -734,9 +800,11 @@ def collect_rca_sources(issue, pr, branch, repo_args=""):
     else:
         add("REVIEW THREADS", "", "no PR supplied, so no review thread was read")
 
-    ledger = os.environ.get("CAP_ATTEMPTS") or os.path.join(
-        os.path.expanduser("~"), ".config", "kipi",
-        "linear-worker-attempts.json")
+    ledger = (os.environ.get("CAP_ATTEMPTS")
+              or os.environ.get("CAP_LADDER_ATTEMPTS")
+              or os.path.join(os.path.expanduser("~"), ".config", "kipi",
+                              "linear-worker-attempts.json"))
+    row = None
     try:
         with open(ledger, encoding="utf-8") as fh:
             rows = json.load(fh)
@@ -747,6 +815,11 @@ def collect_rca_sources(issue, pr, branch, repo_args=""):
     except (OSError, ValueError) as exc:
         add("ATTEMPTS LEDGER ROW (%s)" % issue, "",
             "could not read %s: %s" % (ledger, exc))
+
+    worker_stderr = _worker_failure_stderr(issue, row)
+    if worker_stderr is not None:
+        text, note = worker_stderr
+        add("WORKER RUN STDERR (rc=1)", text, note)
 
     spec, note = _spec_for(issue)
     add("THE SPEC (%s Definition of Ready)" % issue, spec, note)
@@ -808,6 +881,10 @@ def build_rca_packet(issue, site, pr, branch, reason, sources, decide=""):
         block = "=== %s ===\n%s" % (
             label, text if text else "(UNREADABLE: %s)" % (note or "no reason recorded"))
         if len(block) + 2 > budget:
+            if label.startswith("REVIEW THREADS ON PR #"):
+                body.append(block)
+                budget = -1
+                continue
             body.append("=== %s ===\n(DROPPED: packet budget exhausted)" % label)
             continue
         budget -= len(block) + 2
