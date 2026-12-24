@@ -19,6 +19,8 @@ allowed_files:
   - q-system/.q-system/scripts/test/test-review-chain.sh
   - q-system/.q-system/scripts/test/test-review-redrive.sh
   - q-system/.q-system/scripts/test/test-review-redrive-absent.py
+  - q-system/.q-system/scripts/review_minutes.py
+  - q-system/.q-system/scripts/test/test_review_minutes.py
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/scripts/test/test_review_readers.py
@@ -27,10 +29,10 @@ required_checks:
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/scripts/test/test_review_readers.py"
 gate_lifecycle: regression
-depends_on: [road-08a-tools-fork, road-40a-review-minutes, road-40b-no-test-twice]
+depends_on: [road-08a-tools-fork, road-40a-review-minutes, road-40b-no-test-twice, road-40d-read-after-main]
 deliverables_count: 7
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-53 at=2026-12-24T08:04:50Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-53 at=2026-12-24T08:30:39Z -->
 
 # A review with tools ends in minutes and finds the same faults
 
@@ -79,7 +81,7 @@ The two levers are the first two points: fewer turns, and no test run that GitHu
 8. **Two seats start together.** When a change needs two seats, that is known from its file list before the first read. Both seats are named up front and start at the same time, and the gate reads both answers at the end. A seat whose model falls back never takes the model named for the other seat. One refusal is a refusal, and the builder gets both lists of findings in one round.
 9. **One read for one commit.** A second start on a commit that is being read is refused with the name of the live one, before any model is called. The lock holds the commit, the seat and the process start time, so a reused process number is not taken for a live one. PR 1552 had two starts 40 seconds apart, and both were recorded as round 2.
 10. **No read without tools before a read with tools.** When the file list says a seat with tools must read the change, a seat without tools is not started on it. That was 199 reads and 7.7 hours in 7 days.
-11. **A finding names its whole class.** Today a reader looks for other places only when the change set out to mend that failure. From now on each new major or blocker has one line `ALSO AT:` with every other place that has the same fault, or `none` and the search that was run. Script code reads that line. A missing one is marked "class not searched" in the record and in the text the builder gets, and it never changes the verdict. `review_minutes.py report` prints the rounds for each change, and the findings of a later round that were already there in the round before. Later rounds read only the new commits already, with the earlier findings as their list, so that part needs no change. Anthropic wrote that these two rules took its reviews from 2.08 to 1.32 for each change (https://claude.dev/blog/solving-code-review-at-anthropic/). That is its own claim.
+11. **A finding names its whole class.** Today a reader looks for other places only when the change set out to mend that failure. From now on each new major or blocker has one line `ALSO AT:` with every other place that has the same fault, or `none` and the search that was run. Script code reads that line. A missing one is marked "class not searched" in the record and in the text the builder gets, and it never changes the verdict. `review_minutes.py report` prints the rounds for each change, and the findings of a later round that were already there in the round before. Later rounds read only the new commits, with the earlier findings as their list. After a merge of main they do so once `road-40d-read-after-main` is built. Anthropic wrote that these two rules took its reviews from 2.08 to 1.32 for each change (https://claude.dev/blog/solving-code-review-at-anthropic/). That is its own claim.
 
 ### Starting both seats together, measured
 
@@ -103,7 +105,7 @@ The first required check is a new test file. Commit it red before the code.
 
 RUN step (the deployed path, output kept): from the pinned checkout, `review_minutes.py report --days 7`. It prints reviews, median, the share of each step, ended starts and refused second starts, by seat. Dry run: the same command on the records of the week before, and one review in replay mode.
 
-It waits for 1508, 1607, Kimi with tools, `road-40b-no-test-twice` and the approval check of 1590. All edit the same script. 1568, 1577 and 1587 have merged.
+It waits for 1508, 1607, Kimi with tools, `road-40b-no-test-twice`, `road-40d-read-after-main` and the approval check of 1590. All edit the same script. 1568, 1577 and 1587 have merged.
 
 Linear ticket: ASK-7973. Size: large.
 

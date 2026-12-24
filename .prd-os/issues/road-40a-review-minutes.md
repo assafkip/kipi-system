@@ -15,9 +15,9 @@ required_checks:
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/scripts/test/test_review_minutes.py"
 gate_lifecycle: regression
-deliverables_count: 5
+deliverables_count: 6
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-53 at=2026-12-24T08:04:50Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-53 at=2026-12-24T08:30:39Z -->
 
 # The minutes of a review are counted by one tool, and the replay set is fixed
 
@@ -42,8 +42,9 @@ Founder, voice, 2026-12-23 about 11:35 PM Pacific, verbatim: "the most recent bo
 1. `report --days N` reads the review files and the session records of the reviewer. For each seat (Opus with tools, Codex with tools, without tools) it prints the reads, the median, how many of 10 ended in under 12 minutes, and the reads with no verdict. For Opus with tools it prints the share of the minutes: before the model starts, model turns, tests, own probes, waiting, reading files, GitHub, after. Tool times that overlap are counted once. Session records are read from every home folder of the CLI, because the fleet and the bots each have their own.
 2. A review that still runs is not counted. A review whose session record is gone is counted as "no session record" and not as a fast one.
 3. `report` also prints the wait: from the moment `validate` and `verify` are both green on a commit to the start of the first read of that commit. A read that started before the tests were green is counted apart and is never a wait of 0. A change that is green and has no read yet is counted as still waiting. The record of a read does not hold its commit today, so the commit comes from the approval status that the read posted on GitHub. A read that cannot be matched is counted as "commit not known".
-4. `set --out FILE` writes the replay set from the re-review ledger, with rows of this repository only: each PR with a fault that was proven on main, with its faults, and 15 PRs approved with no major, picked by the hash of the PR number. The newest ledger row of a PR counts. It names the head commit and the base commit of each. It refuses to write over a set that exists.
-5. `score --set FILE --old DIR --new DIR --labels FILE` compares the two ways. The labels say which known fault each finding matches. A finding with no label stops the score. So does a change that one way has not read. It prints the known faults found by each way, each known blocker missed, the false majors on the 15 clean changes, the minutes, and PASS or FAIL by the bar in `road-40-fast-reviews`.
+4. `report` counts the later rounds that read the whole change again, with their minutes and the reason: main was merged in, no usable earlier read, the history was rewritten, or it was asked for. Main merged in is read from the history between the two commits.
+5. `set --out FILE` writes the replay set from the re-review ledger, with rows of this repository only: each PR with a fault that was proven on main, with its faults, and 15 PRs approved with no major, picked by the hash of the PR number. The newest ledger row of a PR counts. It names the head commit and the base commit of each. It refuses to write over a set that exists.
+6. `score --set FILE --old DIR --new DIR --labels FILE` compares the two ways. The labels say which known fault each finding matches. A finding with no label stops the score. So does a change that one way has not read. It prints the known faults found by each way, each known blocker missed, the false majors on the 15 clean changes, the minutes, and PASS or FAIL by the bar in `road-40-fast-reviews`.
 
 ### The wait, measured before the tool exists
 
@@ -55,7 +56,7 @@ The ledger holds 25 PRs of this repository with a fault that was proven on main,
 
 A limit of the set: Opus found these faults on the merged change. So the set leans to what Opus finds. Both ways are read on it anew, which keeps the comparison fair.
 
-One mutant for each decision point, and each must turn a named test red: (1) a running review is counted; (2) two tools at the same time count twice; (3) a missing session record counts as 0 minutes; (4) a fault that was not found on main gets into the set; (5) an old ledger row wins over a new one; (6) the set is written over; (7) a finding with no label is passed over; (8) a change that one way did not read is passed over; (9) fewer known faults found is a PASS; (10) a missed blocker is a PASS when the count is equal; (11) a ledger row of another repository gets into the set; (12) only one home folder of the CLI is read; (13) a read that started before green counts as a wait of 0; (14) the green of another commit is used; (15) a green change with no read is left out.
+One mutant for each decision point, and each must turn a named test red: (1) a running review is counted; (2) two tools at the same time count twice; (3) a missing session record counts as 0 minutes; (4) a fault that was not found on main gets into the set; (5) an old ledger row wins over a new one; (6) the set is written over; (7) a finding with no label is passed over; (8) a change that one way did not read is passed over; (9) fewer known faults found is a PASS; (10) a missed blocker is a PASS when the count is equal; (11) a ledger row of another repository gets into the set; (12) only one home folder of the CLI is read; (13) a read that started before green counts as a wait of 0; (14) the green of another commit is used; (15) a green change with no read is left out; (16) a whole read after a merge of main is counted under another reason.
 
 The first required check is a new test file. Commit it red before the code.
 
@@ -70,6 +71,7 @@ The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT wit
 <!-- Check each box when it ships; close refuses until checked count equals deliverables_count (locked at issue-start). -->
 - [ ] `report` prints the reads and the minutes of each seat, and the share of each step for Opus with tools
 - [ ] `report` prints the wait from green tests to the first read, and counts apart the reads that started before green and the changes that still wait
+- [ ] `report` counts the later rounds that read the whole change again, by reason and with their minutes
 - [ ] A review that runs, or that has no session record, is never counted as a fast one
 - [ ] The replay set is picked by code from proven faults, and is written one time
 - [ ] `score` says PASS or FAIL by the bar, and stops on a gap in place of guessing
