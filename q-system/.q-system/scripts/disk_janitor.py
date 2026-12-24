@@ -4497,6 +4497,30 @@ def take_released(home, state, args, rules):
     return rc
 
 
+def grown_scratch(seconds=20):
+    """The scratch folder whose files took the most disk in the last 30 minutes, or None.
+
+    worktree-disk-floor.py names it when it refuses (ASK-7562). It is measured here and only
+    read there: that hook has 5 seconds, and a hook that runs out lets the command through.
+    By change time, so a copy that kept its old dates counts. 2.3 s on the real folders."""
+    end, since, best = time.monotonic() + seconds, time.time() - 1800, None
+    for top in glob.glob(os.path.join(glob.escape(_claude_tmp()), "*", "*", "scratchpad", "*")):
+        grown = 0
+        for folder, dirs, files in os.walk(top):
+            if time.monotonic() > end:
+                break
+            for name in files:
+                try:
+                    st = os.lstat(os.path.join(folder, name))
+                except OSError:
+                    continue
+                if st.st_ctime >= since:
+                    grown += st.st_blocks * 512
+        if grown and (best is None or grown > best["bytes"]):
+            best = {"path": top, "bytes": grown, "session": top.split(os.sep)[-3], "at": time.time()}
+    return best
+
+
 def floor_check(args, rules):
     """The floor trigger. Cheap when there is room: one statvfs, a lock and a look for
     released folders (take_released), no census, no log line. Under low_disk_gb() it runs a
@@ -4513,6 +4537,8 @@ def floor_check(args, rules):
             return 0
         if free >= low_disk_gb(args.floor_gb):
             return take_released(home, state, args, rules)
+        state["grew"] = grown_scratch()
+        save_floor_state(home, state)
         last = float(state.get("last_floor_run") or 0)
         crossed = free < args.floor_gb <= float(state.get("last_floor_free_gb") or 0)
         if free >= HARD_FLOOR_GB and not crossed and _now() - last < FLOOR_COOLDOWN_S:
