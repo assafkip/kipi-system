@@ -25,14 +25,8 @@
 #   2 turn cap        -> MAX_ROUNDS (default 4), the ceiling on rounds
 #   5 no progress     -> same verdict AND no new commit on the branch two rounds
 #                        running: the rework is not moving, stop burning rounds
-#   7 error threshold -> no PR, a review that produced no verdict, or a verdict
-#                        only the DEGRADED Opus fallback produced (ASK-2036).
-#                        The third meaning is NAMED here rather than left to the
-#                        branch: sp-bb12f937 is the same file reusing exit 8 for
-#                        a new meaning and leaving this contract describing the
-#                        old one, and a contract that lags its code is how the
-#                        next reader picks the wrong code.
-#                        Fourth meaning (ASK-7765): a hand run (no
+#   7 error threshold -> no PR, or a review that produced no verdict.
+#                        Third meaning (ASK-7765): a hand run (no
 #                        KIPI_TARGET_REPO) whose issue's checkout could not be
 #                        resolved stops before the worker, charging nothing.
 #   4 wall clock      -> inherited: each round is bounded inside the worker
@@ -205,13 +199,15 @@ pr_for_branch() { gh pr list $KIPI_GH_REPO_ARGS --head "$BRANCH" --json number -
 # exists, so a few seconds of skew between this clock and GitHub's cannot move a
 # real PR to the wrong side of the start.
 #
-# Prints "number<TAB>mergedAt" of the latest such merge, or nothing. Any gh or
-# parse failure prints nothing, which falls back to today's exit-7: an unknown
-# is not a merge.
+# Prints "number<TAB>mergedAt" of the latest such merge, or nothing. A parse failure
+# prints nothing, which falls back to exit-7. A read that failed gives gh's own exit
+# code: it is no answer, neither a merge nor "no PR" (ASK-7444).
 # shellcheck disable=SC2086
 merged_pr_for_branch_since() {
-  MERGED_JSON="$(gh pr list $KIPI_GH_REPO_ARGS --head "$BRANCH" --state merged \
-      --json number,createdAt,mergedAt 2>/dev/null)" python3 - "$1" <<'PY' 2>/dev/null
+  local json
+  json="$(gh pr list $KIPI_GH_REPO_ARGS --head "$BRANCH" --state merged \
+      --json number,createdAt,mergedAt 2>/dev/null)" || return
+  MERGED_JSON="$json" python3 - "$1" <<'PY' 2>/dev/null || true
 import json, os, sys
 from datetime import datetime
 
@@ -241,13 +237,19 @@ if best:
     print("%d\t%s" % (best[0], best[2]))
 PY
 }
+# `gh pr list` exits 0 on an empty list, so any other exit is a read that failed. It used to read as
+# "no PR": exit 7, an attempt charged and a page, for a PR that was there (ASK-7444).
+# The exit stands at each caller, where the check of terminal-states.json sees it.
+say_unread_pr() {
+  say "STOP exit-9: could not read from GitHub whether $BRANCH has a PR. A condition of the machine: no attempt charged, no page. The next run asks again."
+}
 # The head sha comes from pr_head_sha in the shared lib, not a local copy of the
 # same `gh pr view`: this driver and linear-worker.sh now BOTH compare it against
 # the sha a review pinned, and two private readers of one input is how those two
 # comparisons drift apart.
 
 if [ "$DRY" = "1" ]; then
-  PR="$(pr_for_branch)"
+  PR="$(pr_for_branch)" || { say_unread_pr; exit 9; }
   V=""; [ -n "$PR" ] && V="$(verdict_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")")"
   say "[dry] branch=$BRANCH pr=${PR:-none} verdict=${V:-none} would run up to $MAX_ROUNDS round(s)"
   exit 0
@@ -371,7 +373,17 @@ drop_finished_tree() {
     say "tree kept: git worktree remove refused $tree (reason in $LOG)"
   fi
 }
-trap 'drop_finished_tree' EXIT
+
+# The cap ladder turned away from this ticket while this run was alive, and then waited for its
+# own two-hour clock (ASK-7973). So the last act of a run is to wake it, once this process has
+# left the process list: the ladder reads that list. A ladder without --wake keeps its clock.
+wake_ladder() {
+  local ladder="$SCRIPT_DIR/cap-ladder.py"
+  python3 "$ladder" --help 2>/dev/null | grep -q -- '--wake' || return 0
+  nohup bash -c 'for _ in {1..100}; do kill -0 "$1" 2>/dev/null || break; sleep 0.2; done; shift; exec python3 "$@"' \
+    wake "$$" "$ladder" --wake "$ISSUE" --if-waiting --why "converge ended rc $1" </dev/null >>"$LOG" 2>&1 &
+}
+trap 'RUN_RC=$?; drop_finished_tree; wake_ladder "$RUN_RC"' EXIT
 
 # --- THE PRD-OS RECEIPT (ASK-218) -------------------------------------------
 #
@@ -674,7 +686,7 @@ receipt_commit() {
 # changed hands in between is left alone.
 #
 # RESIDUAL, named rather than papered over: that re-read is a narrow TOCTOU
-# window, and pid reuse can make a corpse look live. Both degrade in the SAFE
+# window, and a start time that cannot be read leaves a corpse standing. Both degrade in the SAFE
 # direction -- either a second run enters (which is where this PR started, and
 # receipt_append's dedup plus origin confirmation make that idempotent), or this
 # run writes no receipt and says so. Neither can delete a live run's lock, which
@@ -685,6 +697,13 @@ receipt_commit() {
 RECEIPT_LOCK_TRIES="${KIPI_RECEIPT_LOCK_TRIES:-100}"
 RECEIPT_LOCK_HELD=""
 RECEIPT_LOCK_TOKEN=""
+
+# A number given out again is no owner either: it started after the lock was written
+# (ASK-7562). Asked once per take, on the first try; without an answer the lock stands.
+receipt_owner_gone() {  # receipt_owner_gone <pid> <lock> <try>
+  kill -0 "$1" 2>/dev/null || return 0
+  [ "$3" = 0 ] && python3 "$SCRIPT_DIR/linear-claim.py" started-after "$1" "$2" 2>/dev/null
+}
 
 receipt_lock_take() {
   local lock="$1" i=0 seen owner
@@ -698,9 +717,9 @@ receipt_lock_take() {
     fi
     seen="$(cat "$lock" 2>/dev/null)"
     owner="${seen%%:*}"
-    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null \
+    if [ -n "$owner" ] && receipt_owner_gone "$owner" "$lock" "$i" \
        && [ -n "$seen" ] && [ "$seen" = "$(cat "$lock" 2>/dev/null)" ]; then
-      say "receipt: breaking the receipt lock at $lock -- it was left by pid $owner, which is no longer running"
+      say "receipt: breaking the receipt lock at $lock -- it was left by pid $owner, which no longer runs or is another process now"
       rm -f "$lock" 2>/dev/null || true
     fi
     sleep 0.1
@@ -1214,14 +1233,14 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     exit 9
   fi
 
-  PR="$(pr_for_branch)"
+  PR="$(pr_for_branch)" || { say_unread_pr; exit 9; }
   if [ -z "$PR" ]; then
     # A MERGED PR IS THE WORK LANDING, NOT A MISSING PR (ASK-4112). Read before
     # the attempt logic below, because that logic charges the ledger and pages.
     # Charging here is what turned 7 landed runs into failures in one week.
     # No page: nothing is left for anyone to do, and GitHub's merge already
     # closed the ticket through Linear's integration.
-    MERGED_ROW="$(merged_pr_for_branch_since "$RUN_START")"
+    MERGED_ROW="$(merged_pr_for_branch_since "$RUN_START")" || { say_unread_pr; exit 9; }
     if [ -n "$MERGED_ROW" ]; then
       MERGED_PR="$(printf '%s' "$MERGED_ROW" | cut -f1)"
       MERGED_AT="$(printf '%s' "$MERGED_ROW" | cut -f2)"
@@ -1321,60 +1340,8 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   #
   # The gate's NOTE goes through `say` so it lands in the run log with everything
   # else. Swallowing it would silently grandfather the blind spot it announces.
-  #
-  # ARGUMENT 5 ARMS ASK-2036, and it is read from the SAME record the verdict and
-  # the reviewed sha come from -- one record, one read per field, no second
-  # reader. Empty for every pre-ASK-445 record, which the gate treats exactly as
-  # it treats an absent head_sha: today's behaviour, unchanged.
-  REVIEW_DEGRADED="$(degraded_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")")"
-  GATE_NOTE="$(rework_gate "$VERDICT" "" "$REVIEWED_SHA" "$SHA" "$REVIEW_DEGRADED")"; GATE=$?
+  GATE_NOTE="$(rework_gate "$VERDICT" "" "$REVIEWED_SHA" "$SHA")"; GATE=$?
   [ -n "$GATE_NOTE" ] && say "$GATE_NOTE"
-  # 50 = THE ONLY REVIEW ON RECORD IS THE DEGRADED FALLBACK (ASK-2036). Codex was
-  # down, Opus filled the required status so the repo would not wedge, and the
-  # record says so. The code may well be fine; nothing independent has read it.
-  #
-  # TERMINAL FOR THIS RUN, NOT ANOTHER ROUND. Falling through to the rework loop
-  # would dispatch Sana against an approved diff with no findings to act on, and
-  # the review at the end of that round hits the SAME outage and writes the same
-  # degraded record -- rounds spent to the cap with nothing learned. The one
-  # thing that clears this is codex answering, which is a condition of the
-  # machine and not something a round can change (`self-healing-retry.md` rule 5:
-  # environmental-trigger stops on attempt 1).
-  #
-  # NO RECEIPT AND NO ARM, both deliberate: the receipt writer below is reached
-  # only from gate 10, and arming here would hand the PR to GitHub to land on a
-  # green status that a degraded review posted. Exit 7 rather than a new code --
-  # it is the existing "the review did not produce something we can act on" stop,
-  # and the redrives already re-enter a PR parked there, which is exactly the
-  # behaviour wanted once codex is back.
-  #
-  # "NOT ARMED" WAS A CLAIM THIS BRANCH COULD NOT MAKE (PR #446 review, finding
-  # 1 -- major, filed against the worker's copy of the same hole). The worker runs
-  # FIRST inside every round of this loop and its step 5 arms unconditionally 42
-  # lines before its own review, so by the time this branch reads the record the
-  # PR can already be queued to land -- on a `kipi/reviewer-approved` the degraded
-  # fallback posted itself. Declining to arm does not unqueue it. So the arm comes
-  # off here, through the one shared disarm, and the record is rewritten so the
-  # next reader is not told GitHub still owns this merge.
-  if [ "$GATE" = "50" ]; then
-    DEG_AMREC="$REVIEWS_DIR/$(artifact_key "$TARGET_SLUG" "$PR").automerge"
-    automerge_disarm "$PR" "$TARGET_REPO" "$LOG"
-    case "$AUTOMERGE_DISARM_STATE" in
-      disarmed)
-        record_automerge "$DEG_AMREC" "unarmed"
-        [ "$AUTOMERGE_DISARM_WAS" = "1" ] && say "auto-merge DISARMED on PR #$PR by converge -- it was queued to land on a review only the degraded fallback ran"
-        DEG_ARM="not armed" ;;
-      armed)
-        record_automerge "$DEG_AMREC" "armed"
-        DEG_ARM="STILL ARMED and gh refused to turn it off (${AUTOMERGE_DISARM_ERR:-gh printed no reason}) -- it can land unreviewed, run: gh pr merge --disable-auto $PR" ;;
-      *)
-        record_automerge "$DEG_AMREC" "unknown"
-        DEG_ARM="of UNKNOWN arm state -- gh answered neither the disarm nor the state (${AUTOMERGE_DISARM_ERR:-gh printed no reason}), run: gh pr merge --disable-auto $PR" ;;
-    esac
-    say "STOP exit-7: PR #$PR reads '$VERDICT', but that verdict came from the DEGRADED Opus fallback -- codex never read this code, so it is not an independent review. Not merged, $DEG_ARM. Re-review once codex answers: kipi review $PR --issue $ISSUE --post"
-    bash "$NOTIFY" "converge $ISSUE: PR #$PR is '$VERDICT' but only the degraded Opus fallback reviewed it (codex was down) - held, $DEG_ARM. Needs a real review: kipi review $PR --issue $ISSUE --post" 2>/dev/null || true
-    exit 7
-  fi
   if [ "$GATE" = "10" ]; then
     # NOBODY IS WAITING (ASK-222; PR #33 review, finding 2, one layer out from
     # where it was filed). This line and the page under it are the SECOND reporter

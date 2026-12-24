@@ -573,12 +573,17 @@ pass_verdict_write() {
   # refused: the issue a capacity pass's parallel gate turned down, so the next
   # capacity pass offers a different one (ASK-7444). Written only when set, so
   # every other verdict keeps the exact line test-dispatch-fill-verdict.sh pins.
-  # ask_on=1: refused names EVERY ready ticket here that conflicts with a live one, so this repo's
-  # next pick is independent and the repo stays in the tick.
+  # ask_on=1: the repo stays in the tick, because refused names every ticket that cannot start: each
+  # ready one that conflicts with a live one, or the one ticket_not_started() was called for.
   printf 'entered=%s repos=%s dispatched=%s pid=%s%s\n' "$PASS_ENTERED" "$PASS_REPOS" "$PASS_DISPATCHED" "$PASS_PID" \
     "${PASS_REFUSED:+ refused=$PASS_REFUSED${PASS_ASK_ON:+ ask_on=1}}" \
     > "$KIPI_DISPATCH_PASS_FILE" 2>/dev/null || true
 }
+# ONE TICKET THAT DOES NOT START IS NOT THE REPO'S ANSWER (ASK-7444). 2026-12-24T15:32:06Z: a branch
+# refusal of ASK-7444 left the verdict at "entered" alone, which says that the repo has nothing. The
+# tick left kipi-system out with 10 lanes free and 120 ready tickets. So every exit below the pick
+# that concerns one ticket says this first; the pick with nothing ready is the one exit that does not.
+ticket_not_started() { PASS_REFUSED="$NEXT"; PASS_ASK_ON=1; }
 turn_lock() {
   local LOCK="${KIPI_DISPATCH_TURNLOCK:-$HOME/.config/kipi/dispatch-turn.lock}"
   # THE OWNER MARKER SITS BESIDE THE LOCK, NEVER INSIDE IT (ASK-3915, PR #635
@@ -2128,6 +2133,7 @@ fi
 PS_SNAPSHOT="$(ps -Ao args= 2>/dev/null || true)"
 if [[ "$PS_SNAPSHOT" =~ converge\.sh\ --issue\ ${NEXT}([[:space:]]|$) ]]; then
   say "skip $NEXT: a converge run for it is already live"
+  ticket_not_started
   exit 0
 fi
 
@@ -2305,6 +2311,7 @@ if ! branch_guard; then
   branch_refused_record "$NEXT" "${TARGET_PATH:-${REPO:-}}" \
     && say "branch refusal: $NEXT is set aside for a day, so the next tick picks other work; after that the guard re-tests it" \
     || say "branch refusal: could not record $NEXT in $BRANCH_REFUSED_FILE; the next tick may pick it again"
+  ticket_not_started
   exit 0
 fi
 
@@ -2318,6 +2325,7 @@ if [ -n "$REDRIVE_SIG" ] && [ "$NEXT" = "$REDRIVE_NEXT" ]; then
   if ! python3 "$REDRIVE" mark-dispatched --issue "$NEXT" \
        --signature "$REDRIVE_SIG" --head-sha "$REDRIVE_SHA" 2>>"$LOG"; then
     say "red-CI redrive: the attempt for $NEXT is already claimed -- not dispatching"
+    ticket_not_started
     exit 0
   fi
 fi
@@ -2333,6 +2341,7 @@ if [ -n "$REVIEW_ACTION" ] && [ "$NEXT" = "$REVIEW_NEXT" ]; then
   if ! python3 "$REVIEW_REDRIVE" mark-dispatched --issue "$NEXT" \
        --action "$REVIEW_ACTION" --pr "$REVIEW_PR" --head-sha "$REVIEW_SHA" 2>>"$LOG"; then
     say "reviewer redrive: the $REVIEW_ACTION attempt for $NEXT PR #$REVIEW_PR is already claimed -- not dispatching"
+    ticket_not_started
     exit 0
   fi
 fi

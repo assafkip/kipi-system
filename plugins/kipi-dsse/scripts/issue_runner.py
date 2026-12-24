@@ -39,14 +39,14 @@ Subcommands:
                            output, seals it to the issue, and writes `reviewed`
                            once EVERY kind has landed. Refuses without a slot,
                            without an artifact, or on an empty one.
-  mutant <name> [--revert-change]
-                           Record one run of the checks against broken code. With
-                           --revert-change the runner makes the break itself: it takes the
-                           change away, runs, and puts it back.
+  mutant <name> (--revert-change | --file F --anchor TEXT --replacement TEXT)
+                           Record one run of the checks against broken code. The runner makes
+                           the break itself, in a copy of the tree: it takes the change away,
+                           or replaces one text that is in the file exactly once.
   run-step --pr N --repo O/N --checkout PATH
                            Run the spec's `run_step` in the deployed checkout after the
-                           merge and write the `ran` receipt. close refuses without it when
-                           the spec declares one.
+                           merge and write the `ran` receipt. A close before the merge says
+                           `after_the_merge: pending` in its receipt instead.
   reopen <issue-id> --reason STR
                            Take a CLOSED issue back to in-progress on a new commit. Every
                            receipt starts empty.
@@ -84,10 +84,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from concurrency import ConcurrencyError, assert_no_active_prd  # noqa: E402
 import runtime_receipt  # noqa: E402
 import check_budget  # noqa: E402
+import ticket_passes  # noqa: E402
 import ledger_fragments  # noqa: E402
 import work_item_age  # noqa: E402
 import review_cap_grants  # noqa: E402
 import review_discipline  # noqa: E402
+import tree_copy  # noqa: E402
 import issue_findings  # noqa: E402
 
 
@@ -98,6 +100,9 @@ REVIEW_KINDS = ("standard", "adversarial")
 # BUILT was read as done. It is not in RECEIPT_FIELDS because the stop gate reads that list, and
 # a session cannot finish a step that waits for a merge.
 RAN_FIELD = "ran"
+# receipts-ledger-check.py's rule, word for word. The proof of a run holds its command, and that
+# gate refuses such a path in a public repo. test_run_receipt.py holds the two equal.
+ABS_PATH_RE = re.compile(r"(^|[\s='\"(:])[/~]")
 # The per-kind caps live in check_budget.DEPTH, keyed by the diff's ASK-1749 size class
 # (ASK-3827). They were one fixed {"standard": 2, "adversarial": 1} for every issue.
 #
@@ -459,11 +464,15 @@ def _verified_tree_drift(paths: Paths, state: dict) -> list[str] | None:
         return None
     if now == then:
         return []
+    return _allowed_drift(paths, then, now, list(state.get("allowed_files_snapshot") or []))
+
+
+def _allowed_drift(paths: Paths, then: str, now: str, allowed: list[str]) -> list[str] | None:
+    """Allowed paths that differ between two trees. None when git cannot compare them."""
     r = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", then, now],
                        cwd=str(paths.repo_root), capture_output=True, text=True)
     if r.returncode != 0:
         return None
-    allowed = list(state.get("allowed_files_snapshot") or [])
 
     def version_only(p: str) -> bool:
         # PR #1171 round 1, major: lefthook's plugin-version-bump --fix rewrites an allowed
@@ -709,6 +718,24 @@ def _run_step(fm: dict) -> str | None:
     return (_decode_bypass_check(raw).strip() or None) if isinstance(raw, str) else None
 
 
+def _run_step_problem(fm: dict, held: str | None = None) -> str | None:
+    """ASK-4947: ASK-7444 and ASK-7470 declared a step that reads ~/.config, and only the commit of
+    the proof, after the merge, refused it. So a new step is refused while the order can still change.
+
+    `held` is the step the order already runs under, and that one stays. The first version refused
+    it too, and `load` then failed on ASK-7822 and ASK-7844, both in progress (PR 1595 round 5)."""
+    step = _run_step(fm)
+    if step and step != held and ABS_PATH_RE.search(step):
+        return (f"run_step holds an absolute or home path ({step!r}). Its proof goes into a public "
+                "ledger that refuses one. Read the thing through a script of this repo, then "
+                "`issue_runner.py amend`")
+    return None
+
+
+def _spec_fields_problem(paths: Paths, fm: dict, held: str | None = None) -> str | None:
+    return _run_step_problem(fm, held) or _new_files_problem(paths, fm)
+
+
 def _new_files_problem(paths: Paths, fm: dict) -> str | None:
     """ASK-3829: a spec that marks its new files has every other allowed file checked for being
     real. One plan named 62 new files and nothing said so, so a typo in a path and a file to be
@@ -770,7 +797,8 @@ def cmd_load(paths: Paths, args: argparse.Namespace) -> int:
     except ValueError as exc:
         sys.stderr.write(f"cannot load {args.issue_id}: {exc}\n")
         return 2
-    files_err = _new_files_problem(paths, fm)
+    started = (fm.get("status") or "").strip() == "in-progress"
+    files_err = _spec_fields_problem(paths, fm, _run_step(fm) if started else None)
     if files_err is not None:
         sys.stderr.write(f"cannot load {args.issue_id}: {files_err}.\n")
         return 2
@@ -1278,7 +1306,7 @@ def _case_files(paths: Paths, command: str) -> list[str]:
 
 def _defined_vs_ran(paths: Paths, command: str, stdout: str, stderr: str,
                     shell_cases: bool = False) -> dict:
-    """`shell_cases` is contract 3. ci_reverify.py calls without it, so CI counts what it did."""
+    """`shell_cases` is contract 3. ci_reverify.py always counts this way."""
     toks = _check_tokens(command)
     files = _test_files(paths, toks)
     own_runner = _case_files(paths, command) if shell_cases else []
@@ -1332,8 +1360,8 @@ def _defined_vs_ran(paths: Paths, command: str, stdout: str, stderr: str,
 # code-modernization plugin (proof_pack.py check_canary, commit c1785e2e).
 #
 # THE RULE: where mutant runs live and how verify finds them.
-#   `issue_runner.py mutant <name>` is the only writer. With the mutant applied to the tracked
-#   file, it runs every check in the spec snapshot and stores the raw runner output at
+#   `issue_runner.py mutant <name>` is the only writer. It makes the break in a copy of the
+#   tree, runs every check in the spec snapshot there and stores the raw runner output at
 #   <state_dir>/mutants/<issue_id>/<name>.json. verify reads every *.json in that directory
 #   and nothing else. The state dir is gitignored, and it is outside allowed_files, so the
 #   scope hook refuses an Edit or Write there while the issue is loaded.
@@ -1513,7 +1541,7 @@ def _break_line(paths: Paths, state: dict, mutants: dict) -> tuple[str, str | No
     return "not made", (
         "the work order's deliberate break is not made: no recorded run shows a test failing on "
         f"broken code ({mutants['reason']}). Commit the change, then run `issue_runner.py mutant "
-        "without-the-change --revert-change`, or break one line by hand and run `mutant <name>`.")
+        "without-the-change --revert-change`, or `mutant <name> --file F --anchor TEXT --replacement TEXT`.")
 
 
 # Core pytest option, no plugin and no import (PR #621 review, major 1).
@@ -1613,7 +1641,76 @@ def _real_path(paths: Paths, allowed: list[str], seen_per_check: dict[str, set[s
             "not_observed": not_observed, "status": status}
 
 
-def _verify_v2(paths: Paths, state: dict, checks: list[str]) -> int:
+def _own_checks(paths: Paths, checks: list[str], allowed: list[str]) -> list[str]:
+    """The checks that run a test file this issue owns, else every check. A neighbour's test
+    proved itself on main, so one green is enough for it (contract 3)."""
+    return [c for c in checks
+            if any(_match(pat, f) for f in _test_files(paths, _check_tokens(c), (".py", ".sh"))
+                   for pat in allowed)] or list(checks)
+
+
+def _github_checks(paths: Paths, own: list[str]) -> list[str]:
+    """The ones GitHub can run: a test marked mac_only stays here (ASK-7719)."""
+    return [c for c in own if not ticket_passes.is_mac_only(
+        paths.repo_root, _test_files(paths, _check_tokens(c), (".py", ".sh")))]
+
+
+def _github_now(paths: Paths):
+    """HEAD as GitHub has it, or why GitHub cannot run the passes. Raises Red: a check that
+    failed on this code there is refused before anything runs, with or without --here."""
+    changed = _changed_paths(paths.repo_root, "HEAD")
+    dirty = (["(git could not list the changes)"] if changed is None else
+             sorted(p for p in changed if not _runner_owned(paths, p)))
+    try:
+        return ticket_passes.ready(paths.repo_root, dirty)
+    except (ticket_passes.NoAnswer, ticket_passes.NotThere) as exc:
+        return exc
+
+
+def _github_repeats(paths: Paths, own: list[str], counts: list[dict], n: int, why_here: str | None, at) -> tuple:
+    """(checks still to repeat here, GitHub's record or None, why not GitHub, refusal or None).
+
+    ASK-7719: the repeats run on GitHub, one machine per pass. The one local run before this
+    stays, because three answers come only from it: the real file ran at its own path (the
+    observer), a recorded break failed a test the clean run did not, and the count each pass
+    on GitHub has to reach."""
+    go = _github_checks(paths, own)
+    stay = [c for c in own if c not in go]
+    note = f"{ONLY_HERE} {', '.join(stay)}" if stay else ""
+    if not go or why_here:
+        return own, None, why_here or note, None
+    try:
+        if isinstance(at, Exception):
+            raise at
+        return stay, ticket_passes.prove(at, [r for r in counts if r["command"] in go], n), note, None
+    except ticket_passes.NoAnswer as exc:
+        return own, None, f"no answer from GitHub: {exc}", None
+    except ticket_passes.NotThere as exc:
+        return [], None, "", (f"{exc}, so GitHub cannot run the {n} passes. Commit, push the branch and "
+                              "verify again. If this code must not be pushed yet, "
+                              "`verify --here \"<reason>\"` repeats on this Mac.")
+    except ticket_passes.Red as exc:
+        return [], None, "", f"the passes on GitHub are not a proof: {exc}."
+
+
+ONLY_HERE = "only the Mac can run"
+
+
+def _log_long_repeats(issue_id: str, where: str, seconds: float, n: int, why: str) -> None:
+    """The line class C21 is counted from (problem-classes.json). Nothing printed the Mac's
+    repeats before, so eleven fixes to test time were never seen as one problem."""
+    base = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".local/state/kipi")
+    row = {"at": _now_iso(), "issue": issue_id, "where": where, "seconds": round(seconds), "n": n, "why": why}
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        with open(base / "ticket-repeats.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except OSError as exc:
+        sys.stderr.write(f"note: ticket-repeats.jsonl was not written ({exc})\n")
+
+
+def _verify_v2(paths: Paths, state: dict, checks: list[str], why_here: str | None = None) -> int:
+    import time
     from check_budget import full_suite_checks
     issue_id = state["issue_id"]
     v3 = _contract(state) >= 3
@@ -1646,6 +1743,11 @@ def _verify_v2(paths: Paths, state: dict, checks: list[str]) -> int:
     sized = check_budget.size_class(paths.repo_root)
     depth = check_budget.depth(sized["class"])
 
+    try:
+        at = _github_now(paths)
+    except ticket_passes.Red as exc:
+        sys.stderr.write(f"verify refused before running anything: {exc}.\n")
+        return 2
     evidence, seen, seconds, outputs = [], {}, {}, {}
     targets, _ = _real_path_targets(paths, list(state.get("allowed_files_snapshot") or []))
     for command in checks:
@@ -1690,15 +1792,19 @@ def _verify_v2(paths: Paths, state: dict, checks: list[str]) -> int:
         if not_made:
             refusals.append(not_made)
 
-    # Contract 3: a neighbour's test proved itself on main, so one green is enough. When no
-    # check names a test this issue owns, every check repeats, which is the old rule.
-    allowed = list(state.get("allowed_files_snapshot") or [])
-    own = [c for c in checks
-           if any(_match(pat, f) for f in _test_files(paths, _check_tokens(c), (".py", ".sh"))
-                  for pat in allowed)] if v3 else []
-    own = own or checks
+    own = _own_checks(paths, checks, list(state.get("allowed_files_snapshot") or [])) if v3 else checks
+    repeated, github, note = own, None, ""
+    long = (depth["repeat_min"] - 1) * sum(seconds[c] for c in own) > ticket_passes.local_repeats_s()
+    if long and refusals:
+        own = []      # refused already: a repeat would cost minutes and change nothing
+    elif long:
+        own, github, note, refused = _github_repeats(
+            paths, own, counts, depth["repeat_min"], why_here, at)
+        if refused:
+            refusals.append(refused)
     first = sum(seconds[c] for c in own)
-    n = min(depth["repeat_max"], int(budget // first)) if first > 0 else depth["repeat_max"]
+    n = depth["repeat_min"] if not own else (
+        min(depth["repeat_max"], int(budget // first)) if first > 0 else depth["repeat_max"])
     if n < depth["repeat_min"]:
         slowest = max(own, key=seconds.get)
         refusals.append(
@@ -1707,12 +1813,17 @@ def _verify_v2(paths: Paths, state: dict, checks: list[str]) -> int:
             f"(size class {sized['class']}: {sized['reasons'][0]}). Slowest: "
             f"{slowest!r} at {seconds[slowest]:.0f}s. Narrow it to the files this issue changes.")
         green = 0
+    elif not own:
+        green = n if github else 1
     else:
-        green = 1
+        green, t0 = 1, time.monotonic()
         for _ in range(n - 1):
             ok = all(subprocess.run(c, shell=True, cwd=paths.repo_root, capture_output=True,
                                     text=True).returncode == 0 for c in own)
             green += ok
+        if long:
+            _log_long_repeats(issue_id, "mac-only" if note.startswith(ONLY_HERE) else "mac",
+                              time.monotonic() - t0, n, note)
         if green < n:
             refusals.append(f"green {green} of {n} runs: a check that fails some of the time "
                             "is not a green.")
@@ -1721,10 +1832,22 @@ def _verify_v2(paths: Paths, state: dict, checks: list[str]) -> int:
         "defined_vs_ran": counts,
         "mutants": mutants,
         # The class is sealed with the count, so close can say which minimum it held n to.
-        "repeats": {"green": green, "n": n, "first_pass_seconds": round(first, 2),
+        "repeats": {"green": green, "n": n, "first_pass_seconds": round(sum(seconds[c] for c in repeated), 2),
                     "budget_seconds": budget, "size_class": sized["class"],
-                    "repeat_min": depth["repeat_min"], "repeated": own},
+                    "repeat_min": depth["repeat_min"], "repeated": repeated,
+                    "here": own, "note": note,
+                    # What close writes down for the pull request (ticket_passes.recheck).
+                    # The ledger is public and takes no free text, so `why` is one of four words.
+                    "proof": github or {
+                        "where": "mac", "n": n, "seconds": round(first),
+                        "why": ("short" if not long else "here" if why_here else
+                                "mac-only" if note.startswith(ONLY_HERE) else "no-answer")}},
     }
+    if github:
+        _log_long_repeats(issue_id, "github", 0, n, note)
+    elif long and not refusals and not isinstance(at, ticket_passes.NoWorkflow) and _github_checks(paths, own):
+        sys.stderr.write(f"note: these repeats ran on this Mac ({note}). The pull request asks GitHub for "
+                         f"them: after close and push, run `issue_runner.py repeats {issue_id}`.\n")
     if broke is not None:
         result_green["break"] = broke
     state["verified_green"] = result_green
@@ -1745,7 +1868,9 @@ def _verify_v2(paths: Paths, state: dict, checks: list[str]) -> int:
                                           if k in r} for r in counts],
                       "mutants": {k: mutants[k] for k in ("status", "reason", "rows")},
                       **({"break": broke} if broke is not None else {}),
-                      "repeats": f"{green} of {n}"}))
+                      "repeats": f"{green} of {n}",
+                      "repeats_ran": ticket_passes.run_url(at.repo, github["run_id"]) if github else "here" + (f": {note}" if note else ""),
+                      **({"repeats_here": own} if github and own else {})}))
     return 0
 
 
@@ -1930,7 +2055,7 @@ def cmd_verify(paths: Paths, args: argparse.Namespace) -> int:
                 "no required_checks in the spec snapshot; nothing to verify. "
                 "Add a check to the issue spec, or amend the spec if it is wrong.\n")
             return 2
-        return _verify_v2(paths, state, list(checks))
+        return _verify_v2(paths, state, list(checks), getattr(args, "here", None))
     evidence = []
     for command in checks:
         result = subprocess.run(command, shell=True, cwd=paths.repo_root,
@@ -1990,14 +2115,16 @@ def _put_tree(repo_root: Path, commit: str, files: list[str]) -> None:
 def cmd_mutant(paths: Paths, args: argparse.Namespace) -> int:
     """Record one mutant run. The ONLY writer of <state_dir>/mutants/<issue_id>/<name>.json.
 
-    Run it with the mutant applied to the tracked file; put the code back before verify,
-    which judges the record against its own clean run. This verb records, never judges, so
-    a count can only reach the receipt through verify (ASK-2768).
+    This verb records, never judges, so a count can only reach the receipt through verify, which
+    judges the record against its own clean run (ASK-2768).
+
+    THE RUNNER MAKES THE BREAK, IN A COPY OF THE TREE (ASK-7973). A break typed into the tree
+    reached two commits of PR 1648. A mark that refused the next commit was tried in PR 1684 and
+    went out with any other edit, so a break nobody types is the repair.
 
     --revert-change (ASK-3829): the runner makes the break itself, because an unattended run has
-    nobody to type one. It puts every changed file that is not a test back to the commit the
-    branch started from, runs, and restores HEAD. Committed files only, so a kill in the middle
-    loses nothing: `git restore .` brings them back."""
+    nobody to type one. In a copy of the tree it puts every changed file that is not a test back
+    to the commit the branch started from, and runs there. The tree itself never changes."""
     import tempfile
     state = _read_state(paths)
     issue_id = state.get("issue_id")
@@ -2010,6 +2137,23 @@ def cmd_mutant(paths: Paths, args: argparse.Namespace) -> int:
                          f"dashes only, so the record stays inside {_rel(paths, d)}.\n")
         return 2
     reverted: list[str] = []
+    line = (args.file, args.anchor, args.replacement)
+    if bool(args.revert_change) == any(v is not None for v in line) or (
+            not args.revert_change and None in line):
+        sys.stderr.write("refusing: say which break to make, --revert-change or --file F --anchor TEXT "
+                         "--replacement TEXT. The runner makes it in a copy; never type one into the "
+                         "tree, where a commit can take it along (ASK-7973).\n")
+        return 2
+    if not args.revert_change:
+        broken = (Path(paths.repo_root) / args.file).resolve()
+        if not broken.is_relative_to(Path(paths.repo_root).resolve()) or not broken.is_file():
+            sys.stderr.write(f"refusing --file {args.file!r}: not a file of this tree.\n")
+            return 2
+        found = broken.read_text(encoding="utf-8").count(args.anchor) if args.anchor else 0
+        if found != 1 or args.anchor == args.replacement:
+            sys.stderr.write(f"refusing the break: the anchor is in {args.file} {found} times, and it "
+                             "must be there once and differ from the replacement.\n")
+            return 2
     if args.revert_change:
         reverted = _change_to_break(paths, state) or []
         if not reverted:
@@ -2020,30 +2164,27 @@ def cmd_mutant(paths: Paths, args: argparse.Namespace) -> int:
         if dirty is None or dirty & set(reverted):
             sys.stderr.write("refusing --revert-change: uncommitted edits in "
                              f"{', '.join(sorted((dirty or set()) & set(reverted))) or 'this tree'}. "
-                             "Commit them first; HEAD is what puts the change back.\n")
+                             "Commit them first; the break is recorded against HEAD.\n")
             return 2
     runs = []
     # Bytecode goes to a folder of its own: a break and its repair can share a second and a
     # size, and Python then runs the broken version's .pyc against the good file.
     with tempfile.TemporaryDirectory(prefix="kipi-mutant-pyc-") as pyc:
         env = _count_env({**os.environ, "PYTHONPYCACHEPREFIX": pyc})
-        if reverted:
-            # A worker's timeout sends SIGTERM, which skips `finally`: the change would stay taken
-            # away in the tree the worker commits from next.
-            import signal
-            for sig in (signal.SIGTERM, signal.SIGHUP):
-                signal.signal(sig, lambda n, _f: sys.exit(128 + n))
-        try:
+        top = str(paths.repo_root)
+        with tree_copy.tree_copy(top) as tree:
             if reverted:
-                _put_tree(paths.repo_root, _change_base(paths, state), reverted)
+                _put_tree(Path(tree), _change_base(paths, state), reverted)
+            else:
+                b = Path(tree) / broken.relative_to(Path(paths.repo_root).resolve())
+                b.write_text(b.read_text(encoding="utf-8").replace(args.anchor, args.replacement), encoding="utf-8")
+            env = {k: tree_copy.moved(v, top, tree) for k, v in env.items()}
             for command in state.get("required_checks_snapshot") or []:
-                r = subprocess.run(command, shell=True, cwd=paths.repo_root, capture_output=True,
-                                   text=True, env=env)
+                r = subprocess.run(tree_copy.moved(command, top, tree), shell=True, cwd=tree,
+                                   capture_output=True, text=True, env=env)
                 runs.append({"command": command, "returncode": r.returncode,
-                             "stdout": r.stdout or "", "stderr": r.stderr or ""})
-        finally:
-            if reverted:
-                _put_tree(paths.repo_root, "HEAD", reverted)
+                             "stdout": tree_copy.moved(r.stdout or "", tree, top),
+                             "stderr": tree_copy.moved(r.stderr or "", tree, top)})
     d.mkdir(parents=True, exist_ok=True)
     path = d / f"{args.name}.json"
     path.write_text(json.dumps({"name": args.name, "issue_id": issue_id,
@@ -2052,8 +2193,8 @@ def cmd_mutant(paths: Paths, args: argparse.Namespace) -> int:
                                indent=2))
     print(json.dumps({"mutant": args.name, "recorded": _rel(paths, path),
                       "returncodes": [r["returncode"] for r in runs],
-                      **({"reverted": reverted, "next": "run `issue_runner.py verify`"} if reverted
-                         else {"next": "put the code back, then run `issue_runner.py verify`"})}))
+                      **({"reverted": reverted} if reverted else {"broke": args.file}),
+                      "next": "run `issue_runner.py verify`"}))
     return 0
 
 
@@ -2113,7 +2254,7 @@ def cmd_approve(paths: Paths, args: argparse.Namespace) -> int:
         # spec mutated to in-progress with a stale deliverables snapshot
         sys.stderr.write(f"cannot approve: {exc}\n")
         return 2
-    files_err = _new_files_problem(paths, fm)
+    files_err = _spec_fields_problem(paths, fm)
     if files_err is not None:
         sys.stderr.write(f"cannot approve {issue_id}: {files_err}.\n")
         return 2
@@ -2156,7 +2297,7 @@ def cmd_amend(paths: Paths, args: argparse.Namespace) -> int:
     except ValueError as exc:
         sys.stderr.write(f"cannot amend: {exc}\n")
         return 2
-    files_err = _new_files_problem(paths, fm)
+    files_err = _spec_fields_problem(paths, fm, state.get("run_step_snapshot"))
     if files_err is not None:
         sys.stderr.write(f"cannot amend {issue_id}: {files_err}.\n")
         return 2
@@ -2179,6 +2320,7 @@ def cmd_amend(paths: Paths, args: argparse.Namespace) -> int:
     receipts["verified"] = None
     receipts["reviewed"] = None
     cleared = ["verified", "reviewed"] + ([RAN_FIELD] if receipts.pop(RAN_FIELD, None) else [])
+    state.pop("run_failed_at", None)
     # The per-kind completions are WHY `reviewed` can be rewritten, so clearing
     # the receipt without clearing them is not a reset. Codex round 4, with a
     # repro: after an amend, `complete-review standard` alone saw adversarial
@@ -2287,7 +2429,10 @@ def cmd_run_step(paths: Paths, args: argparse.Namespace) -> int:
         tail = "\n".join((r.stdout or b"").decode("utf-8", "replace").strip().splitlines()[-20:])
         sys.stderr.write(f"the run step failed (exit {r.returncode}); no ran receipt written. "
                          f"Whole output: {out}\n{tail}\n")
+        state["run_failed_at"] = ran_at  # a red run is not "pending": see _ran_problem
+        _write_state(paths, state)
         return 2
+    state.pop("run_failed_at", None)
     evidence = {"command": command, "exit_code": r.returncode,
                 "output_sha256": hashlib.sha256(r.stdout or b"").hexdigest(),
                 "output_path": str(out), "checkout": str(checkout), "checkout_head": checkout_head,
@@ -2311,7 +2456,16 @@ def _ran_problem(paths: Paths, state: dict, fm: dict) -> str | None:
     if not declared:
         return None
     if not state["receipts"].get(RAN_FIELD):
-        return f"ran receipt missing. The spec declares run_step {declared!r}; {again}"
+        # The step runs in the deployed checkout, so it needs the merge, and spec-merge-gate.py
+        # refuses the merge of an open spec. Refusing here too closed the circle: six PRs merged
+        # round that gate on 2026-12-23 and PR 1550 stood still (ASK-4947). So the close stands
+        # for the build, and its row says that the run is still owed.
+        if state.get("run_failed_at"):
+            return (f"the run step failed at {state['run_failed_at']}, so it is not pending. Fix it, "
+                    f"then {again}")
+        return None
+    if _run_step_problem(fm):   # this close would write the command into the public ledger
+        return _run_step_problem(fm)
     ev = state.get("ran_evidence") or {}
     log = Path(ev.get("output_path") or os.devnull)
     if (state.get("ran_seal") != _ran_seal(state["issue_id"], ev) or not log.is_file()
@@ -2378,7 +2532,7 @@ def cmd_reopen(paths: Paths, args: argparse.Namespace) -> int:
         sys.stderr.write(f"cannot reopen {issue_id}: no new commit since it was sealed at "
                          f"{sealed[:12]} ({why}). Commit the repair first.\n")
         return 2
-    problem = _require_marker(text) or _new_files_problem(paths, fm)
+    problem = _require_marker(text) or _spec_fields_problem(paths, fm, _run_step(fm))
     try:
         count = _validate_deliverables_count(fm)
     except ValueError as exc:
@@ -2415,6 +2569,47 @@ def cmd_reopen(paths: Paths, args: argparse.Namespace) -> int:
     path.write_text(re.sub(r"(?m)^status:\s*.+$", "status: in-progress", text, count=1))
     _write_state(paths, state)
     print(json.dumps({"reopened": issue_id, "from": sealed, "changed": changed,
+                      "receipt": _rel(paths, landed)}))
+    return 0
+
+
+def cmd_repeats(paths: Paths, args: argparse.Namespace) -> int:
+    """Get a CLOSED issue's repeats from GitHub and write them beside its receipt (ASK-7719).
+
+    why: the pull request refuses a slow issue without them, and a closed issue could not add
+    them: GitHub was down at verify, `--here` was used, a rebase left the proven tree behind, or
+    it closed before this command existed. reopen needs a code change, so it was no way out."""
+    _path, fm, _text = _load_spec(paths, args.issue_id)
+    issue_id = fm.get("id", args.issue_id)
+    if (fm.get("status") or "").strip() != "closed":
+        sys.stderr.write(f"{issue_id} is not closed. `issue_runner.py verify` gets its passes.\n")
+        return 2
+    allowed = list(fm.get("allowed_files") or [])
+    go = _github_checks(paths, _own_checks(paths, list(fm.get("required_checks") or []), allowed))
+    if not go:
+        print(json.dumps({"repeats": issue_id, "needed": False, "why": f"{ONLY_HERE} its checks, or it has none"}))
+        return 0
+    n = check_budget.depth(check_budget.size_class(paths.repo_root)["class"])["repeat_min"]
+    try:
+        at = _github_now(paths)
+        if isinstance(at, Exception):
+            raise at
+        counts = []
+        for command in go:
+            r = subprocess.run(command, shell=True, cwd=paths.repo_root, capture_output=True, text=True,
+                               env=_count_env(dict(os.environ)))
+            row = _defined_vs_ran(paths, command, r.stdout, r.stderr, shell_cases=True)
+            if r.returncode or row["status"] == "refused":
+                sys.stderr.write(f"repeats refused: {command}: {row.get('reason') or f'exit {r.returncode}'}\n")
+                return 2
+            counts.append(row)
+        proof = ticket_passes.prove(at, counts, n)
+    except (ticket_passes.NoAnswer, ticket_passes.NotThere, ticket_passes.Red) as exc:
+        sys.stderr.write(f"repeats refused, nothing written: {exc}.\n")
+        return 2
+    landed = _append_receipt(paths.receipts_path, {"issue_id": issue_id, "repeats_at": _now_iso(), "repeats": proof})
+    _log_long_repeats(issue_id, "github", 0, n, "after close")
+    print(json.dumps({"repeats": issue_id, "passes": n, "url": ticket_passes.run_url(at.repo, proof["run_id"]),
                       "receipt": _rel(paths, landed)}))
     return 0
 
@@ -2660,9 +2855,15 @@ def cmd_close(paths: Paths, args: argparse.Namespace) -> int:
     finding_class = _closed_finding_class(paths, marker["prd_id"], marker["finding_id"])
     if finding_class is not None:
         receipt["finding_class"] = finding_class
+    proof = ((state.get("verified_green") or {}).get("repeats") or {}).get("proof")
+    if proof:
+        receipt["repeats"] = proof      # ci_reverify.py asks GitHub about it again on the PR
     if runtime_ref is not None:
         receipt["runtime_receipt"] = runtime_ref
     ran = state.get("ran_evidence") if state["receipts"].get(RAN_FIELD) else None
+    owed = bool(state.get("run_step_snapshot")) and not ran
+    if owed:
+        receipt["after_the_merge"] = "pending"
     if ran:
         receipt["ran_evidence"] = _public_ran(ran)
     if state.get("reopened_from"):
@@ -2683,6 +2884,7 @@ def cmd_close(paths: Paths, args: argparse.Namespace) -> int:
         "commit_sha": sha,
         "receipt": _rel(paths, landed),
         "run": (f"exit {ran['exit_code']} in {ran['checkout']} at {ran['checkout_head'][:12]}" if ran
+                else "after the merge: pending" if owed
                 else "not declared: this issue proves the build and says nothing about a run"),
     }))
     return 0
@@ -3629,12 +3831,21 @@ def main(argv: list[str] | None = None) -> int:
     p_mark.add_argument("receipt")
     p_mark.set_defaults(func=cmd_mark)
 
-    sub.add_parser("verify").set_defaults(func=cmd_verify)
+    p_verify = sub.add_parser("verify")
+    p_verify.add_argument("--here", metavar="REASON", default=None,
+                          help="repeat slow checks on this machine for now; a red run on GitHub still "
+                               "refuses, and the pull request still asks for GitHub's passes")
+    p_verify.set_defaults(func=cmd_verify)
+    p_repeats = sub.add_parser("repeats", help="get a closed issue's repeats from GitHub, for its pull request")
+    p_repeats.add_argument("issue_id")
+    p_repeats.set_defaults(func=cmd_repeats)
     p_mutant = sub.add_parser("mutant", help="record one mutant run for verify to judge")
     p_mutant.add_argument("name")
     p_mutant.add_argument("--revert-change", dest="revert_change", action="store_true",
-                          help="make the break by taking this issue's committed change away, then "
-                               "put it back")
+                          help="make the break by taking this issue's committed change away")
+    p_mutant.add_argument("--file", help="or: the file to break, from the top of the tree")
+    p_mutant.add_argument("--anchor", help="the text to replace; it must be in the file once")
+    p_mutant.add_argument("--replacement", help="what stands there during the run")
     p_mutant.set_defaults(func=cmd_mutant)
     sub.add_parser("triage").set_defaults(func=cmd_triage)
 

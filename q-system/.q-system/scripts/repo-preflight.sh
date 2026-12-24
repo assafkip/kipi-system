@@ -545,7 +545,15 @@ elif [ "$REPO_RC" != 75 ]; then
       # failure showed up as "bad substitution" the first time a fixture reached
       # this branch. The heredoc is quoted so nothing expands, and the payload
       # travels in the environment instead of through another layer of quotes.
-      PROT_GATES="$(PROT_JSON="$PROT_JSON" python3 - <<'PY' 2>/dev/null
+      #
+      # ANY CHECK IS NOT THE REVIEWER'S CHECK (ASK-7570). chief PR 703 merged one second after
+      # auto-merge was armed, with no verdict, because main required two other checks. A repo
+      # named here must require each of these; every other repo keeps the rule above.
+      MUST_REQUIRE=""
+      case "$SLUG" in
+        assafkip/chief) MUST_REQUIRE="validate p1-gate kipi/reviewer-approved" ;;
+      esac
+      PROT_GATES="$(PROT_JSON="$PROT_JSON" MUST_REQUIRE="$MUST_REQUIRE" python3 - <<'PY' 2>/dev/null
 import json, os
 raw = os.environ.get("PROT_JSON") or ""
 try:
@@ -589,7 +597,9 @@ if not g and "message" in d and not any(
 ):
     print("APIERROR:%s" % str(d.get("message", "")).replace("\n", " ")[:200])
     raise SystemExit(0)
-print(",".join(g))
+have = set(rsc.get("contexts") or []) | {c.get("context") for c in rsc.get("checks") or []}
+lacks = [c for c in os.environ.get("MUST_REQUIRE", "").split() if c not in have]
+print("LACKS:" + ", ".join(lacks) if g and lacks else ",".join(g))
 PY
 )"
       case "$PROT_GATES" in
@@ -601,6 +611,8 @@ PY
           # changes is that the reason is now GitHub's own words, so the reader
           # can tell an unset toggle from a plan that has no toggle to set.
           refuse "branch-protection" "GitHub refused the protection query for $SLUG@$DEFAULT_BRANCH: ${PROT_GATES#APIERROR:}" ;;
+        LACKS:*)
+          refuse "branch-protection" "$SLUG@$DEFAULT_BRANCH does not require ${PROT_GATES#LACKS:}; auto-merge would land code before that check answers" ;;
         "")
           refuse "branch-protection" "$SLUG@$DEFAULT_BRANCH is protected but requires NO review and NO status check; auto-merge would still land code with nothing in its way" ;;
       esac

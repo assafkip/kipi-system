@@ -948,6 +948,9 @@ def route_pending(apply_writes: bool = False) -> dict:
                 # route was refused. The router's stderr is captured and dropped.
                 "not_on_board": out.get("not_on_board_ids", []),
                 "not_on_board_lines": out.get("not_on_board_lines", []),
+                # ASK-7405. Tickets on shared files the router left where they are.
+                "waits_for_old_tree": out.get("waits_for_old_tree", []),
+                "split_between_repos": out.get("split_between_repos", []),
                 # Whether the board-name check ran at all, so a report-only run
                 # whose project read failed does not read as a clean board
                 # (PR #679 review r2, minor).
@@ -1139,6 +1142,12 @@ def breaches(m: dict) -> list:
     if refused:
         out.append(f"{len(refused)} route(s) name a project not on the board "
                    "(linear-route.py --json lists them in not_on_board_ids)")
+    # ASK-7405. The worker never removes a ticket's tree, so the ticket waits until the
+    # reader of this alert does. No ids in the line, for the reason above.
+    waits = m.get("route_waits_for_old_tree") or []
+    if waits:
+        out.append(f"{len(waits)} ticket(s) belong in kipi-system but have a worker tree of the "
+                   "old repo (linear-route.py --json lists them in waits_for_old_tree)")
     # ASK-1887. NOT a threshold on the pending count: the sweep beside it DRAINS
     # that count, so alerting on a number the same run is fixing is the cry-wolf
     # shape this file already refuses elsewhere. What earns a ticket is a write
@@ -1369,6 +1378,8 @@ def _run(args, holding_lock: bool) -> int:
     m["route_mark_unknown"] = sweep.get("mark_unknown", 0)
     m["route_not_on_board"] = sweep.get("not_on_board", [])
     m["route_not_on_board_lines"] = sweep.get("not_on_board_lines", [])
+    m["route_waits_for_old_tree"] = sweep.get("waits_for_old_tree", [])
+    m["route_split_between_repos"] = sweep.get("split_between_repos", [])
     m["route_board_check_ran"] = sweep.get("board_check_ran", False)
 
     # ASK-7755: the queue-depth numbers, from this same fetch. A partial walk
@@ -1409,6 +1420,10 @@ def _run(args, holding_lock: bool) -> int:
                   f"routed this run")
             for line in m["route_not_on_board_lines"]:
                 print(f"    {line}")
+            for what, ids in (("waits for its old worker tree", m["route_waits_for_old_tree"]),
+                              ("names files of two repos", m["route_split_between_repos"])):
+                if ids:
+                    print(f"    {what}: {', '.join(ids)}")
             if not m["route_board_check_ran"]:
                 print("    board-name check: NOT MEASURED (the project list could "
                       "not be read; 0 refused here is not a clean board)")
