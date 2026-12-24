@@ -1,7 +1,7 @@
 ---
 id: ASK-7405-setup-parts
 title: A daily list of the setup parts each project lacks, and kipi new with the setup
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7405
 allowed_files:
@@ -41,4 +41,4 @@ Live check: grep -A15 '^SETUP ' "$HOME/.local/state/kipi/kipi-system/logs/new-se
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] A daily list of the setup parts each project lacks, and kipi new with the setup
+- [x] A daily list of the setup parts each project lacks, and kipi new with the setup
