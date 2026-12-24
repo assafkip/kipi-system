@@ -87,6 +87,17 @@ SCOPED = {
         "RULE-2026-12-23-SCOPE-PATCHES",
         {"**/*.py", "**/*.sh", "**/*.json", "q-system/output/rca/**"},
     ),
+    # ASK-8001: was `**/*`, so always-on in fact. Its first layer is token-guard.py, which
+    # runs on every tool call and prints its own message whether or not the rule is loaded.
+    # What the text adds (echo the plan, two grep passes) is about changing code, so it
+    # loads on that surface, extensionless scripts and pipeline prompts included.
+    "token-discipline.md": (
+        "RULE-2026-12-24-SCOPE-TOKDISC",
+        {"plugins/**", ".claude/**", "**/*.py", "**/*.sh", "**/*.js", "**/*.ts",
+         "**/*.plist", "**/hooks.json", ".mcp.json", "**/canonical/**", "**/agent-pipeline/**",
+         "kipi", ".githooks/**",
+         "**/*.json", "**/*.yml", "**/*.yaml"},
+    ),
 }
 
 _FRONTMATTER = re.compile(r"\A---\n(.*?)\n---(?:\n|\Z)", re.S)
@@ -202,7 +213,7 @@ WITNESSES = REPO / "q-system" / ".q-system" / "rule-scope-witnesses.json"
 # this set is a deliberate change made here, never a silent widening.
 OUTPUT_READ = "q-system/output/plans/new-plan-2026-11-30.md"
 OUTPUT_READ_RULES = {"anti-misclassification.md", "content-output.md", "linear-first.md",
-                     "security.md", "token-discipline.md"}
+                     "security.md"}
 
 
 def _load(name, path):
