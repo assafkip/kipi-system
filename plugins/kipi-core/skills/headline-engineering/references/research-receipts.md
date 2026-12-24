@@ -95,7 +95,7 @@ LinkedIn and Medium ranges are softer than X and Reddit because there's less ver
 
 When this file gets stale (algorithm changes, new platforms, voice corrections):
 
-1. Re-pull top posts from the 6 source subreddits via Reddit MCP, time_filter=month.
+1. Re-pull the last month from the 6 source subreddits with the shared Arctic Shift tool (`plugins/kipi-core/reddit_arctic`, `transport.recent`) and sort by score.
 2. Re-run the character-count distribution and cluster analysis.
 3. Validate the 6 patterns still hold; add new patterns if observed.
 4. Update the headline-templates.md examples with current top performers.
