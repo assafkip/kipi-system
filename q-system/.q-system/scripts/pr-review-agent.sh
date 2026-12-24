@@ -1343,18 +1343,14 @@ def proven_dead(text):
     return started_after_lock(pid)
 
 def started_after_lock(pid):
-    # macOS gives a number out again. On 2026-12-23 a killed review's number belonged
-    # to an iCloud process, so every later review of that PR refused as "busy"
-    # (ASK-7562). The process that wrote the lock started before the lock was written.
-    # No answer proves nothing, so the lock stands.
+    # A number given out again is no holder (ASK-7562). No answer: the lock stands.
     try:
-        import calendar, importlib.util
+        import importlib.util
         spec = importlib.util.spec_from_file_location("linear_claim", sys.argv[4])
         claim = importlib.util.module_from_spec(spec)
         sys.modules["linear_claim"] = claim
         spec.loader.exec_module(claim)
-        started = time.strptime(claim._proc_snapshot(pid)[0], "%a %b %d %H:%M:%S %Y")
-        return calendar.timegm(started) > os.stat(lock).st_mtime
+        return claim.started_after(pid, lock)
     except Exception:
         return False
 
