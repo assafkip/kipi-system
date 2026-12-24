@@ -45,7 +45,7 @@ NOT_A_READ = re.compile(r"^(no reviewer verdict|carried|light lane)")
 FILE = re.compile(r"__pr-(\d+)-(\d{8}-\d{6})\.md(\.no-verdict)?$")
 KIMI = re.compile(r"bedrock_review: (\S+) ran ")
 LONGEST = 45 * 60   # a read is cut at 40 minutes, and asked for its verdict for 5 more
-CODEX = "Reading additional input from stdin"   # line 1 of what `codex exec` prints
+CODEX = "Reading additional input from stdin"   # line 1 of a review by Codex
 
 
 def gh(path, pages=False):
