@@ -81,6 +81,8 @@ def setup(td: str, prs: list, row: dict, cap_on: int | None = None, attempts: bo
     (t / "reviews/codex").mkdir(exist_ok=True)
     for name in ("pr-1356", "pr-1387"):
         (t / "reviews/codex" / f"{KEY}__{name}.verdict.json").write_text((FIX / f"codex-{name}.verdict.json").read_text())
+    # Which PR gets a round is the question here, never whether a head was read (ASK-7786).
+    T.mark_read(env, SLUG, E9, NEW, "e" * 40, D0012)
     if cap_on:
         (t / "reviews" / f".round-cap-{KEY}-pr-{cap_on}").write_text("")
     if attempts:

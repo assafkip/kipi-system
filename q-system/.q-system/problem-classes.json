@@ -1121,6 +1121,10 @@
     {
      "log": ".config/kipi/dispatch.log",
      "re": "hook parity with the skeleton is incomplete"
+    },
+    {
+     "log": ".config/kipi/dispatch.log",
+     "re": "FAIL branch-protection: could not read the default branch"
     }
    ],
    "target": 0,

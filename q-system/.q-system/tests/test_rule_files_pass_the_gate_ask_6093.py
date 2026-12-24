@@ -67,6 +67,50 @@ def test_every_rule_section_is_debt_or_has_a_wired_enforcer(gate):
     assert bad == [], "the rule gate will revert these in every main checkout after merge"
 
 
+def reused_ids(gate, old: dict, new: dict, tmp: Path) -> list:
+    """What the gate refuses in `new` while a second checkout still holds `old`."""
+    copies = []
+    for rel, text in old.items():
+        (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp / rel).write_text(text.replace(SELF, ""))
+        copies.append(str(tmp / rel))
+    owned = gate.id_index(copies)
+    return [f"{rel} | {why}" for rel, text in new.items()
+            for _, why in gate.failing(str(REPO / rel), text.replace(SELF, ""), {}, owned)
+            if "already belongs to" in why]
+
+
+def test_a_changed_rule_text_takes_a_new_id(gate, tmp_path):
+    """Scar 2026-12-24, PR #1620: the text changed and the id stayed. A session in
+    .claude/worktrees/<x> sees that tree's old copy AND the shared checkout's new one, two
+    texts under one id, so the gate removed the merged rule after every tool call and the
+    integrity tripwire put it back. Every other test here judges one checkout alone."""
+    def git(*a):
+        return subprocess.run(["git", *a], cwd=REPO, capture_output=True, text=True)
+    base = git("merge-base", "origin/main", "HEAD")
+    assert base.returncode == 0, "no origin/main to compare with: " + base.stderr
+    old, new = {}, {}
+    for f in rule_files(gate):
+        rel = str(f.relative_to(REPO))
+        was = git("show", f"{base.stdout.strip()}:{rel}")
+        if was.returncode == 0 and was.stdout != f.read_text():
+            old[rel], new[rel] = was.stdout, f.read_text()
+    assert reused_ids(gate, old, new, tmp_path) == [], (
+        "give the changed section a new Rule-ID and add it to its enforcers, next to the old "
+        "one, which copies that are not synced yet still name")
+
+
+def test_NEGATIVE_the_PR_1620_change_is_refused(gate, tmp_path):
+    rel = ".claude/rules/ticket-needs-consumer.md"
+    old = (REPO / rel).read_text()
+    changed = old.replace("never filed", "not filed")
+    assert changed != old
+    assert len(reused_ids(gate, {rel: old}, {rel: changed}, tmp_path)) == 1
+    assert reused_ids(gate, {rel: old}, {rel: old}, tmp_path) == [], "an equal copy is the same rule"
+    renamed = changed.replace("Rule-ID: RULE-", "Rule-ID: RULE-NEXT-")
+    assert reused_ids(gate, {rel: old}, {rel: renamed}, tmp_path) == []
+
+
 def test_the_debt_does_not_grow():
     assert len(json.loads(DEBT.read_text())["sections"]) <= DEBT_MAX
 

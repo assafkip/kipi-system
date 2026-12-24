@@ -108,7 +108,7 @@ route="$(no_pr_route "$real")"
 [ "${route%%$'\t'*}" = "closed-head" ] && ok "5b. converge routes the real reason as closed-head" \
   || bad "5b. the closed-head reason routes as closed-head" "'$real' -> '${route%%$'\t'*}'"
 # 6. A failed read is the machine's: env_halt is claimed and no attempt is charged.
-printf '%s\n' "$ACCT" | awk '/CLOSED_HEAD_FAULT" \]; then/ {on=1} on && /elif SHAPE_KEY/ {exit} on {print}' > "$WORK/fault-arm"
+awk '/CLOSED_HEAD_FAULT" \]; then/ {on=1} on && /elif SHAPE_KEY/ {exit} on {print}' <<<"$ACCT" > "$WORK/fault-arm"
 grep -q 'claim-flag "$ISSUE" env_halt' "$WORK/fault-arm" && ! grep -q 'bump_attempt' "$WORK/fault-arm" \
   && grep -qF 'case "$CLOSED_WHY" in *"already had head"*) ;; *) CLOSED_HEAD_FAULT=1 ;; esac' "$WORKER" \
   && ok "6. a failed closed-head read charges nothing and claims env_halt" \

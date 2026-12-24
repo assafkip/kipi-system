@@ -70,6 +70,7 @@ echo "codex:\$acct" >> "\$TEST_CALLS"
 case "\$m" in
   up) echo "codex work" > codex-did-this.txt; echo "Done."; exit 0 ;;
   crash) echo "thread 'main' panicked"; exit 101 ;;
+  slow) echo "half done" > half-done.txt; sleep 300 ;;
 esac
 cat "$WORK/codex-transcript.txt"; exit 1
 SH
@@ -116,6 +117,9 @@ scenario() {  # scenario <name> <primary> <secondary> <opus> [seed-ledger-json]
   : > "$WORK/comments.log"; : > "$WORK/calls-$name"; : > "$WORK/calls-$name.argv"; : > "$WORK/notify-$name.log"
   [ -z "${5:-}" ] || printf '%s\n' "$5" > "$st/linear-worker-attempts.json"
   mkrepo "$WORK/t-$name"
+  # slow: the wall clock ends the runner in the middle of its edits, and the hook refuses them.
+  [ "$2" != slow ] || { printf '#!/bin/sh\necho refused by the fixture hook\nexit 1\n' > "$WORK/t-$name/kipi-system/.git/hooks/pre-commit"
+    chmod +x "$WORK/t-$name/kipi-system/.git/hooks/pre-commit"; }
   pass "$name" --apply --limit 1 --issue ASK-811 > "$out"
   printf '%s calls=%s continued=%s parked=%s down=%s attempts=%s pages=%s\n' "$name" \
     "$(tr '\n' ',' < "$WORK/calls-$name" | sed 's/,$//')" \
@@ -139,6 +143,14 @@ scenario opus-refuses      down  down  refuse
 echo "refusal-names-opus: $(cnt 'Opus, standing in for Codex (unavailable):.. no kipi-system checkout' "$WORK/comments.log")"
 echo "refusal-next-picks: $(picks opus-refuses)"
 scenario opus-crash        down  down  crash
+
+# The wall clock ends the second runner and its commit is refused: the half-done tree is the
+# next attempt's start, so it stays in place and is not put into a stash nobody opens again.
+export KIPI_WORKER_TIMEOUT=25
+scenario codex-timeout     slow  up    up
+unset KIPI_WORKER_TIMEOUT
+SLOW="$WORK/t-codex-timeout/kipi-system"
+echo "codex-timeout-tree: stashed=$(git -C "$SLOW" rev-parse -q --verify refs/stash >/dev/null && echo 1 || echo 0) kept=$(git -C "$SLOW" worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r t; do [ ! -f "$t/half-done.txt" ] || echo 1; done | grep -c 1)"
 
 # The cap ladder's rung 2 runs the whole ticket on Codex: same chain, no charge.
 scenario ladder-codex-down down  down  up '{"ASK-811": {"ladder_runner_codex": true}}'

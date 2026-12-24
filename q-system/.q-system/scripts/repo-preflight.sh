@@ -489,8 +489,26 @@ elif ! gh auth status >/dev/null 2>&1; then
   refuse "credentials" "gh auth status failed; the token is missing or expired"
 elif [ -z "$SLUG" ]; then
   refuse "credentials" "could not derive an owner/repo slug from '$EXPECTED_REMOTE'"
-elif ! gh repo view "$SLUG" >/dev/null 2>&1; then
-  refuse "credentials" "the current gh token cannot see $SLUG"
+fi
+
+# GITHUB REFUSING TO ANSWER IS NOT A FACT ABOUT THE REPO (ASK-7444). On 2026-12-23 from 6:46 to
+# 6:47 PM PT the login's hourly GraphQL points were used up, `gh repo view` exited 1, and this
+# file said "the current gh token cannot see" three repos whose 35 to 53 tickets then waited. So
+# the repo is asked for once, over REST, which has its own hourly limit; and a read GitHub refuses
+# (gh_read.py exits 75) is its own check, could-not-read, which clears by itself at the reset.
+GH_READ="$(dirname "${BASH_SOURCE[0]}")/gh_read.py"
+gh_read() { if [ -f "$GH_READ" ]; then python3 "$GH_READ" "$@"; else gh "$@"; fi; }
+READ_ERR="$(mktemp "${TMPDIR:-/tmp}/preflight-gh.XXXXXX")"
+trap 'rm -f -- "$READ_ERR"' EXIT
+DEFAULT_BRANCH=""; REPO_RC=0
+if [ -n "$SLUG" ] && command -v gh >/dev/null 2>&1; then
+  DEFAULT_BRANCH="$(gh_read api "repos/$SLUG" --jq .default_branch 2>"$READ_ERR")"; REPO_RC=$?
+  DEFAULT_BRANCH="$(printf '%s' "$DEFAULT_BRANCH" | tr -d '[:space:]')"
+  if [ "$REPO_RC" = 75 ]; then
+    refuse "could-not-read" "$SLUG: $(cat "$READ_ERR")"
+  elif [ "$REPO_RC" != 0 ]; then
+    refuse "credentials" "the current gh token cannot see $SLUG"
+  fi
 fi
 
 # --- 7. branch-protection -------------------------------------------------
@@ -507,13 +525,14 @@ if [ -z "$SLUG" ]; then
   refuse "branch-protection" "no slug to query (see the remote check)"
 elif ! command -v gh >/dev/null 2>&1; then
   refuse "branch-protection" "gh is not on PATH, so protection cannot be confirmed"
-else
-  DEFAULT_BRANCH="$(gh api "repos/$SLUG" --jq .default_branch 2>/dev/null | tr -d '[:space:]')"
-  if [ -z "$DEFAULT_BRANCH" ]; then
+elif [ "$REPO_RC" != 75 ]; then
+  if [ "$REPO_RC" != 0 ] || [ -z "$DEFAULT_BRANCH" ]; then
     refuse "branch-protection" "could not read the default branch for $SLUG"
   else
-    PROT_JSON="$(gh api "repos/$SLUG/branches/$DEFAULT_BRANCH/protection" 2>/dev/null)"
-    if [ -z "$PROT_JSON" ]; then
+    PROT_JSON="$(gh_read api "repos/$SLUG/branches/$DEFAULT_BRANCH/protection" 2>"$READ_ERR")"; PROT_RC=$?
+    if [ "$PROT_RC" = 75 ]; then
+      refuse "could-not-read" "the branch protection of $SLUG: $(cat "$READ_ERR")"
+    elif [ -z "$PROT_JSON" ]; then
       refuse "branch-protection" "$SLUG@$DEFAULT_BRANCH reports no branch protection; auto-merge would land unreviewed code"
     else
       # PRESENCE OF PROTECTION IS NOT A REVIEW GATE. The first cut accepted any

@@ -741,7 +741,7 @@ $brief"
 # Sets SEAT_NAME (who answered), SEAT_DOWN ("" or every link's reason). Returns that
 # link's exit code; its output is in RUN_OUT_FILE.
 second_seat_run() {
-  local prompt="$1" label="$2" wip="${3:-}" link cmd settings before head moved why rc=1 falls=""
+  local prompt="$1" label="$2" wip="${3:-}" link cmd settings before head moved why rc=1 commit_rc=0 falls=""
   SEAT_NAME=""; SEAT_DOWN=""
   for link in $SECOND_RUNNER_CHAIN; do
     # Only a Claude seat takes --settings: the guard set of Sana's own run, read again for
@@ -760,8 +760,13 @@ second_seat_run() {
     # Only on a tree THIS link changed: leftovers are nobody's continuation (PR #912).
     if [ "$(tree_fingerprint "$TREE")" != "$before" ]; then
       moved=1
+      commit_rc=0
       { [ "${RUN_TIMED_OUT:-0}" = "1" ] && [ -n "$wip" ]; } \
-        || commit_runner_edits "$TREE" "$ISSUE" "$SEAT_NAME $label edits, committed by the worker" || true
+        || commit_runner_edits "$TREE" "$ISSUE" "$SEAT_NAME $label edits, committed by the worker" || commit_rc=$?
+      # rc 2 is a commit the hooks refused: what is left of it after the chain is cleared
+      # like a build's refused edits (ASK-7777). Not when the wall clock ended the runner:
+      # that half-done tree is where the next attempt starts, and nothing reopens a stash.
+      [ "$commit_rc" != "2" ] || [ "${RUN_TIMED_OUT:-0}" = "1" ] || COMMIT_REFUSED_FINAL=1
     fi
     [ "$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)" = "$head" ] || moved=1
     [ "${RUN_TIMED_OUT:-0}" != "1" ] || return "$rc"
@@ -4499,6 +4504,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
     return $prc
   }
   primary_run() {
+    SEAT_DOWN=""
     RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
     if [ "$(ladder_runner_for "$ISSUE")" != "codex" ] && [ "${WORK_MODEL#bedrock:}" != "$WORK_MODEL" ]; then
       # THE BUILD SEAT IS ERGO ON BEDROCK (RULE-2026-12-19-ROUTE, ASK-7393). Through
@@ -4565,7 +4571,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     fi
   }
   # Per issue: a refusal on the previous ticket must not name this one's stop.
-  COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""; COMMIT_REFUSED_FINAL=""; SEAT_DOWN=""
+  COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""; COMMIT_REFUSED_FINAL=""
   primary_run; PRIMARY_RC=$?
   # A refused commit is final only after the one rework pass above. A WIP commit
   # refused by the wall clock below is deliberately not cleaned: its edits are
