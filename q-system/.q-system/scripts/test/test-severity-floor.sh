@@ -572,6 +572,9 @@ cat > "$W2/notify.sh" <<EOF
 printf '%s\n' "\$*" >> "$W2/pages.txt"
 EOF
 chmod +x "$STUB/python3" "$STUB/claude" "$W2/notify.sh"
+# pr-review-agent.sh waits 3 s between its two reads of the PR head. The stubbed head cannot
+# move, so only that wait returns at once here; both reads still run (ASK-7719).
+printf '#!/bin/sh\n[ "$*" = 3 ] || exec /bin/sleep "$@"\n' > "$STUB/sleep"; chmod +x "$STUB/sleep"
 export PATH="$STUB:$PATH"
 [ "$(command -v git)" = "$REAL_GIT" ] || fail "git was shadowed by a stub"
 
