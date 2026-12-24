@@ -6,6 +6,7 @@ two Codex logins. This is how that link runs. fleet-run.sh is its only caller.
 
     bedrock_review.py review --model us.moonshotai.kimi-k3.1 --prompt-file F [--context-dir D]
     bedrock_review.py review --model ... --prompt-file F --context-dir D --tree T   (with a shell)
+    bedrock_review.py build  --model us.moonshotai.kimi-k3.1 --prompt-file F --tree T
     bedrock_review.py probe  --model us.amazon.ergo-1.0
 
 review prints the model's text on stdout, exit 0. The text is judged by the same
@@ -30,6 +31,7 @@ import argparse
 import ctypes
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -131,6 +133,16 @@ def _text(out: dict) -> str:
     return "".join(b.get("text", "") for b in blocks)
 
 
+# inputTokens leaves the cached part out: a build of 17 commands said "126 tokens in".
+USED = {"inputTokens": 0, "cacheReadInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 0}
+
+
+def _line_one(model: str, ran: int) -> str:
+    """Line 1 of every answer. review-rounds.py had_tools() reads the commands from it."""
+    return (f"bedrock_review: {model} ran {ran} commands, {sum(USED.values()) - USED['outputTokens']} tokens in "
+            f"({USED['cacheReadInputTokens']} from the cache), {USED['outputTokens']} out\n")
+
+
 def _turn(req: dict, timeout: int) -> dict:
     profile, region = _bedrock()
     aws = os.environ.get("KIPI_AWS_BIN", "aws")
@@ -153,13 +165,27 @@ def _turn(req: dict, timeout: int) -> dict:
     if r.returncode != 0:
         raise RuntimeError(f"converse exited {r.returncode}: {r.stderr.strip()[:300]}")
     out = json.loads(r.stdout)
+    for k in USED:   # the only count there is: this login may not read CloudWatch (2026-12-24)
+        USED[k] += (out.get("usage") or {}).get(k) or 0
     return out
+
+
+BUILD_NOTE = (
+    "\n\nYour one tool is bash. It runs in {tree}, the checkout for this ticket. Change the files there "
+    "directly. Do not commit, push or open a pull request: the worker does that after you. A change in "
+    ".claude/ or .git is thrown away. There is no network and no home folder; $TMPDIR is writable. Read the code first, "
+    "make the change, run the ticket's required check, then end with a short summary of what you changed "
+    "and the output of that check.")
+LAST_TURNS = ("Few turns are left. Write the complete review now, in the required format.",
+              "Few turns are left. Leave the files in a working state now and write the summary.")
+# 1500 s ends before the worker's 1800 s, so the worker still commits what is there.
+BUILD_TURNS, BUILD_SECONDS = 120, 1500
 
 
 class Box:
     """One closed folder for the commands of one review."""
 
-    def __init__(self, tree: str, context_dir: str, tmp: str):
+    def __init__(self, tree: str, context_dir: str, tmp: str, build: bool = False):
         self.tree, self.tmp = str(Path(tree).resolve()), str(Path(tmp).resolve())
         git = subprocess.run(["git", "-C", self.tree, "rev-parse", "--path-format=absolute", "--git-common-dir"],
                              capture_output=True, text=True).stdout.strip()
@@ -177,6 +203,7 @@ class Box:
   (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/dtracehelper") (subpath "/dev/fd"))
 (deny file-write-flags)
 (deny file-read-data (regex #"^/dev/(tty|pty|cu)"))
+{f'(allow file-write* (subpath "{self.tree}")) (deny file-write* (subpath "{self.tree}/.claude") (subpath "{self.tree}/.git"))' if build else ""}
 (deny mach-lookup)
 (allow mach-lookup (global-name "{self.mark}") (global-name "com.apple.system.opendirectoryd.libinfo")
   (global-name "com.apple.system.notification_center") (global-name "com.apple.system.logger"))
@@ -190,6 +217,15 @@ class Box:
         self.env = {"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": self.tmp, "TMPDIR": self.tmp,
                     "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "KIPI_LINEAR_API_URL": "http://127.0.0.1:9/",
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def carry(self, tree: str) -> None:
+        """What a build changed goes from its copy into the ticket's tree, once, by a box of its own.
+        The build never writes in the tree itself: a program that outlives it would change what the
+        worker commits, or the next try (PR #1650 round 1). .claude and .git stay as they were."""
+        rc, out = Box(tree, None, self.tmp, True).run(
+            f"rsync -a --checksum --delete --exclude=/.git --exclude=/.claude {shlex.quote(self.tree)}/ ./", 300)
+        if rc != 0:
+            raise RuntimeError(f"the build could not be put in the tree: {out.strip()[-200:]}")
 
     def left(self) -> list[int]:
         """The programs of this box that still run. One that calls setsid leaves its command's
@@ -252,11 +288,12 @@ class Box:
         return "" if self.run('echo x > "$TMPDIR/probe" && ls . > /dev/null', 20)[0] == 0 else "its own folder is closed"
 
 
-def review_with_tools(model: str, prompt: str, box: Box, seconds: int = REVIEW_SECONDS) -> tuple[str, int]:
+def review_with_tools(model: str, prompt: str, box: Box, seconds: int = REVIEW_SECONDS, note: str = TOOLS_NOTE,
+                      turns: int = MAX_TURNS) -> tuple[str, int]:
     """-> (the review text, commands run). The model runs commands until it stops asking."""
-    msgs = [{"role": "user", "content": [{"text": prompt + TOOLS_NOTE.format(tree=box.tree)}]}]
+    msgs = [{"role": "user", "content": [{"text": prompt + note.format(tree=box.tree)}]}]
     end, ran = time.time() + seconds, 0
-    for turn in range(MAX_TURNS):
+    for turn in range(turns):
         left = int(end - time.time())
         if left <= 0:
             raise RuntimeError(f"no review after {seconds} s and {ran} commands")
@@ -267,7 +304,7 @@ def review_with_tools(model: str, prompt: str, box: Box, seconds: int = REVIEW_S
         msgs.append(msg)
         if out.get("stopReason") != "tool_use":
             if not ran:   # PR 1569 merged on a reading of the diff alone
-                raise RuntimeError("the review ran no command")
+                raise RuntimeError("it ran no command")
             return _text(out), ran
         results = []
         for b in msg.get("content") or []:
@@ -278,10 +315,10 @@ def review_with_tools(model: str, prompt: str, box: Box, seconds: int = REVIEW_S
                                max(1, min(COMMAND_SECONDS, int(end - time.time()))))
             results.append({"toolResult": {"toolUseId": b["toolUse"]["toolUseId"],
                                            "content": [{"text": f"exit {rc}\n{text}"}]}})
-        if turn >= MAX_TURNS - 4:
-            results.append({"text": "Few turns are left. Write the complete review now, in the required format."})
+        if turn >= turns - 4:
+            results.append({"text": LAST_TURNS[note is BUILD_NOTE]})
         msgs.append({"role": "user", "content": results})
-    raise RuntimeError(f"no review after {MAX_TURNS} turns and {ran} commands")
+    raise RuntimeError(f"no end after {turns} turns and {ran} commands")
 
 
 def main(argv=None) -> int:
@@ -293,6 +330,12 @@ def main(argv=None) -> int:
     r.add_argument("--context-dir")
     r.add_argument("--tree", help="review with a shell, closed in this folder")
     r.add_argument("--timeout", type=int, default=1800)
+    b = sub.add_parser("build")
+    b.add_argument("--model", required=True)
+    b.add_argument("--prompt-file", required=True)
+    b.add_argument("--tree", required=True)
+    b.add_argument("--seconds", type=int, default=BUILD_SECONDS, help="what is left of the caller's clock")
+    b.set_defaults(context_dir=None)
     p = sub.add_parser("probe")
     p.add_argument("--model", required=True)
     p.add_argument("--timeout", type=int, default=60)
@@ -306,30 +349,58 @@ def main(argv=None) -> int:
             return 0
         if a.tree:
             # A stop from outside must still reach the finally below, or the folder stays (PR #1622).
-            signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-            box = Box(a.tree, a.context_dir, tempfile.mkdtemp(prefix="kimi-box."))
+            # Once: linear-worker.sh sends TERM to the group twice, a moment apart.
+            def deaf():   # not SIG_IGN, which the programs started after it would inherit
+                signal.signal(signal.SIGTERM, lambda *_: None)
+
+            def stop(*_):
+                deaf()
+                sys.exit(143)
+            signal.signal(signal.SIGTERM, stop)
+            box, build = Box(a.tree, a.context_dir, tempfile.mkdtemp(prefix="kimi-box.")), a.verb == "build"
             try:
                 wrong = box.holds()
                 if wrong:
-                    raise RuntimeError(f"no tools, so no review of code: {wrong}")
-                answer, ran = review_with_tools(a.model, Path(a.prompt_file).read_text(errors="replace"), box)
-                if box.left():
-                    print(f"bedrock_review: still running after the review, with nowhere to write: {box.left()}", file=sys.stderr)
+                    raise RuntimeError(f"no tools, so no {a.verb} of code: {wrong}")
+                prompt = Path(a.prompt_file).read_text(errors="replace")
+                if build:
+                    tree, copy = box.tree, os.path.join(box.tmp, "tree")
+                    # c: a clone on APFS, so a copy of this repo is 2 seconds and no disk. Linux has no such letter.
+                    subprocess.run(["cp", "-Rpc" if sys.platform == "darwin" else "-Rp", tree, copy],
+                                   check=True, capture_output=True, timeout=300)
+                    box = Box(copy, None, box.tmp)
+                    try:
+                        answer, ran = review_with_tools(a.model, prompt.replace(tree, copy).replace(a.tree, copy), box,
+                                                        min(BUILD_SECONDS, a.seconds), BUILD_NOTE, BUILD_TURNS)
+                    finally:
+                        # Time ran out: the worker commits what is there. Not after a TERM: KILL follows in
+                        # 5 s, the copy took longer (load 74, 2026-12-24), and rsync would outlive this and
+                        # write under the next run. fleet-run.sh gives a build an end before that clock.
+                        if not isinstance(sys.exc_info()[1], SystemExit):
+                            deaf()
+                            box.carry(tree)
+                    answer = answer.replace(copy, tree)
+                else:
+                    answer, ran = review_with_tools(a.model, prompt, box)
+                left = box.left()
+                if left:
+                    print(f"bedrock_review: still running after the {a.verb}, with nowhere to write: {left}", file=sys.stderr)
             finally:
                 box.remove()
             if answer.strip():
-                print(f"bedrock_review: {a.model} ran {ran} commands\n")   # for the person who reads the review
+                print(_line_one(a.model, ran))
                 print(answer)
                 return 0
             raise RuntimeError(f"no text after {ran} commands")
         text = build_prompt(Path(a.prompt_file).read_text(errors="replace"), a.context_dir)
         answer = converse(a.model, text, 16000, a.timeout)
-    except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"bedrock_review: {a.model} did not answer: {exc}", file=sys.stderr)
         return EXIT_UNREACHABLE
     if not answer.strip():
         print(f"bedrock_review: {a.model} answered with no text", file=sys.stderr)
         return EXIT_UNREACHABLE
+    print(_line_one(a.model, 0))
     print(answer)
     return 0
 
