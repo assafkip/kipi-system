@@ -99,6 +99,18 @@ class Door(Base):
         why = self.door(git_tree(self.tmp / "t", "Kimi build edits, committed by the worker (ASK-1)", "a later fix"))
         self.assertIn("built this change", why[0])
 
+    def test_text_that_kimi_built_it_does_not_review_either(self):
+        self.files.write_text("docs/a.md\n")
+        why = self.door(git_tree(self.tmp / "t", "Kimi build edits, committed by the worker (ASK-1)"))
+        self.assertIn("built this change", why[0])
+
+    def test_text_with_no_tree_is_read_as_before(self):
+        # The issue review passes no tree; the folder it runs in says nothing about the change.
+        self.files.write_text("docs/a.md\n")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.tmp)
+        self.assertEqual(self.door(""), ("", False))
+
     def test_code_with_no_tree_is_refused(self):
         self.assertIn("needs --root", self.door("")[0])
 
@@ -128,6 +140,31 @@ class OpenBox(Base):
         self.assertIn("no tools, so no review of code", r.stderr)
         self.assertEqual(r.stdout, "")
         self.assertFalse(calls.exists(), "the model was asked although the box is open")
+
+
+class Stopped(Base):
+    def test_a_stop_from_outside_leaves_no_folder(self):
+        asked, aws, box, tmp = self.tmp / "asked", self.tmp / "aws", self.tmp / "box", self.tmp / "tmp"
+        tmp.mkdir()
+        aws.write_text(f"#!/usr/bin/env bash\ntouch '{asked}'\nexec sleep 30\n")
+        box.write_text('#!/usr/bin/env bash\nshift; for c; do :; done\n'   # answers as a closed box does
+                       'case "$c" in "ls \\""*|"touch \\""*|"exec 3<>"*|"kill -0 "*) exit 1 ;; esac\nexec "$@"\n')
+        for f in (aws, box):
+            f.chmod(0o755)
+        prompt = self.tmp / "p"
+        prompt.write_text("review")
+        p = subprocess.Popen([sys.executable, str(QS / "scripts" / "bedrock_review.py"), "review", "--model", "m",
+                              "--prompt-file", str(prompt), "--tree", str(git_tree(self.tmp / "t"))],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             env={**os.environ, "TMPDIR": str(tmp), "KIPI_AWS_BIN": str(aws), "KIPI_SANDBOX_BIN": str(box)})
+        end = time.time() + 30
+        while not asked.exists() and p.poll() is None and time.time() < end:
+            time.sleep(0.05)
+        self.assertTrue(list(tmp.glob("kimi-box.*")), "the review never made its folder")
+        p.terminate()
+        out = p.communicate(timeout=30)[0]
+        self.assertEqual(p.returncode, 143, out)
+        self.assertEqual(list(tmp.glob("kimi-box.*")), [])
 
 
 class FakeBox:

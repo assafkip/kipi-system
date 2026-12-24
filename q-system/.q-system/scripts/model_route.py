@@ -341,14 +341,16 @@ def review_door(model: str, files_from, diffs, root: str = "") -> tuple:
     ask = "use codex:primary, codex:secondary or claude:seat"
     if not paths:
         return f"no file list: pass --files-from <file>, or {ask}", False
+    # Before the text-only exit (PR #1622 round 1): Kimi is the whole chain for text, so there
+    # its own work would have had no other reader at all.
+    if root and built_by(model, root):
+        return f"{model} built this change and may not review it: {ask}", False
     if not needs_tools(paths):
         return "", False
     if not seat_has_tools(model, load()):
         return f"{model} has no tools and this change has code: {ask}", False
     if not root:
         return f"{model} needs --root <the tree of the change> to run its tools: {ask}", False
-    if built_by(model, root):
-        return f"{model} built this change and may not review it: {ask}", False
     return "", True
 
 
