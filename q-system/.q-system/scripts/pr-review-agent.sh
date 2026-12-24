@@ -1847,6 +1847,7 @@ SCRATCH_BASE="${KIPI_REVIEW_SCRATCH_BASE:-$HOME/.config/kipi/review-scratch}"
 PR_CONTEXT_DIR="$(mkdir -p "$SCRATCH_BASE" && mktemp -d "$SCRATCH_BASE/ctx.XXXXXX")" || {
   echo "REFUSING: cannot create a PR context dir under $SCRATCH_BASE. No review ran; no verdict posted." >&2
   exit 4; }
+printf '%s\n' "$$" > "$PR_CONTEXT_DIR/.review-pid" 2>/dev/null || true
 # A delta round's pr.diff is the local `git diff <base> <head>`; both shas were
 # proven present and ordered above. The PR view is still fetched, so the PR's
 # title, body and state come from GitHub either way.
@@ -2529,6 +2530,17 @@ END FINDINGS"
 REVIEW_SCRATCH=""
 SCRATCH_BASE="${KIPI_REVIEW_SCRATCH_BASE:-$HOME/.config/kipi/review-scratch}"
 WT_BEFORE=""
+# A review's own tests can leave a mode-000 folder that rm cannot empty. Open it and
+# retry; cleanup never fails the review (ASK-7790 item 64). Folders only: a file in here
+# can be a hard link, and its mode would change outside this folder too.
+drop_scratch() {
+  command rm -rf -- "$1" 2>/dev/null || true
+  if [ -d "$1" ]; then
+    find "$1" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null || true
+    command rm -rf -- "$1" 2>/dev/null || true
+  fi
+  return 0
+}
 # Worktrees of the review repo as "<path> <sha> <detached>" lines.
 _wt_rows() {
   git -C "$REVIEW_REPO" worktree list --porcelain 2>/dev/null | awk '
@@ -2566,10 +2578,10 @@ review_scratch_cleanup() {
   own_p="$(cd "$own" 2>/dev/null && pwd -P)" || own_p="$own"
   base_p="$(cd "$SCRATCH_BASE" 2>/dev/null && pwd -P)" || base_p="$SCRATCH_BASE"
   case "$REVIEW_SCRATCH" in
-    "$SCRATCH_BASE"/run.*) command rm -rf -- "$REVIEW_SCRATCH" 2>/dev/null || true ;;
+    "$SCRATCH_BASE"/run.*) drop_scratch "$REVIEW_SCRATCH" ;;
   esac
   case "${PR_CONTEXT_DIR:-}" in
-    "$SCRATCH_BASE"/ctx.*) command rm -rf -- "$PR_CONTEXT_DIR" 2>/dev/null || true ;;
+    "$SCRATCH_BASE"/ctx.*) drop_scratch "$PR_CONTEXT_DIR" ;;
   esac
   REVIEW_SCRATCH=""
   # ONLY THIS RUN'S OWN DIR IS DELETED; everything else new is REPORTED.
@@ -2598,11 +2610,31 @@ review_scratch_cleanup() {
 # the scratch folder were never released (PR 1582 review).
 trap '[ -z "$RUN_PID" ] || { kill "$RUN_WATCH"; end_run "$RUN_PID" 2; } 2>/dev/null; end_strays; release_wt_lock; review_scratch_cleanup' EXIT
 
-# Reap scratch a SIGKILLed run left behind: the EXIT trap does not fire on
-# SIGKILL, and nothing else deletes under SCRATCH_BASE (PR #495 review).
+# Reap what a SIGKILLed run left: the EXIT trap does not fire on SIGKILL. The number in
+# .review-pid says whose folder it is, so a dead run's folder goes now and not after 12
+# hours, which was GBs (ASK-7790 item 64). A folder with no number keeps the 12 hours.
 for _old in "$SCRATCH_BASE"/run.* "$SCRATCH_BASE"/ctx.*; do
   [ -d "$_old" ] || continue
-  [ -n "$(find "$_old" -maxdepth 0 -mmin +720 2>/dev/null)" ] && command rm -rf -- "$_old"
+  _scratch_pid=""
+  if [ -f "$_old/.review-pid" ]; then
+    _scratch_pid="$(cat "$_old/.review-pid" 2>/dev/null)" || _scratch_pid=""
+  fi
+  case "$_scratch_pid" in
+    ''|*[!0-9]*) ;;
+    *)
+      if kill -0 "$_scratch_pid" 2>/dev/null; then
+        if python3 "$SCRIPT_DIR/linear-claim.py" started-after "$_scratch_pid" "$_old/.review-pid" 2>/dev/null; then
+          drop_scratch "$_old"
+        fi
+      else
+        drop_scratch "$_old"
+      fi
+      continue
+      ;;
+  esac
+  if [ -n "$(find "$_old" -maxdepth 0 -mmin +720 2>/dev/null)" ]; then
+    drop_scratch "$_old"
+  fi
 done
 
 # reap-merged-trees-begin
@@ -2828,6 +2860,7 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
     REVIEW_SCRATCH="$(mkdir -p "$SCRATCH_BASE" && mktemp -d "$SCRATCH_BASE/run.XXXXXX")" || {
       echo "REFUSING: cannot create a review scratch dir under $SCRATCH_BASE (disk full?). No review ran; no verdict posted." >&2
       exit 4; }
+    printf '%s\n' "$$" > "$REVIEW_SCRATCH/.review-pid" 2>/dev/null || true
   fi
   export TMPDIR="$REVIEW_SCRATCH"
   # The claude engine is told by its own CLI to use a session scratchpad under /private/tmp and
