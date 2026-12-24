@@ -2122,6 +2122,18 @@ def _no_save_reason(rel, no_save):
                  if part == "." or (rel + os.sep).startswith(part + os.sep)), None)
 
 
+def _marked(ctx, path):
+    """(path has its owner's release marker, the first entry newer than it or None)."""
+    marker = os.path.join(path, RELEASE_MARKER)
+    try:
+        st = os.lstat(marker)
+    except OSError:
+        return False, None
+    if not stat.S_ISREG(st.st_mode):
+        return False, None
+    return True, _written_after(ctx, path, marker, _ctime_ns(ctx, marker, st))
+
+
 def released_scratch_gate(ctx, path):
     """scratch-released: is this folder of a session's scratchpad finished?
 
@@ -2132,16 +2144,9 @@ def released_scratch_gate(ctx, path):
     held = kept_until(ctx, path)
     if held is not None:
         return held
-    marker = os.path.join(path, RELEASE_MARKER)
-    try:
-        st = os.lstat(marker)
-        released = stat.S_ISREG(st.st_mode)
-    except OSError:
-        released = False
-    if released:
-        late = _written_after(ctx, path, marker, _ctime_ns(ctx, marker, st))
-        if late is None:
-            return None
+    released, late = _marked(ctx, path)
+    if released and late is None:
+        return None
     idle = ctx.age_hours        # last_change, asked by consider()
     if idle < SCRATCH_IDLE_HOURS:
         if released:
@@ -3070,6 +3075,10 @@ def take_parts(ctx, rule, path):
             if before.get(full) != now:
                 return ("skip-changed", "%s was written during this run"
                         % os.path.relpath(full, above[0]))
+        # The owner's word is for the whole folder. Two marked folders waited 3 hours more for
+        # their parts, on a clock that this janitor's own deletes had started again (2026-12-23).
+        if own is released_scratch_gate and _marked(ctx, above[0]) == (True, None):
+            return kept_until(ctx, sub)
         asked = {released_scratch_gate: above + [sub], session_ended_gate: above[:1],
                  None: []}.get(own, [sub])
         return next((v for v in (own(ctx, folder) for folder in asked) if v is not None), None)

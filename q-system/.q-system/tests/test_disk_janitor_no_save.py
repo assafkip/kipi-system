@@ -116,10 +116,22 @@ class NoSave(LaneCase):
         self.big(d, "boxes", "a", "big.bin")
         self.write(os.path.join(d, "boxes", "b", ".env"), b"KEY=made-up\n")
         self.mark(d, "no-save: made by tests\n")
-        self.check(minutes=200)         # a part beside a secret file waits its own 3 hours
+        self.check()
         self.assertFalse(os.path.exists(os.path.join(d, "boxes", "a")))
         self.assertTrue(os.path.exists(os.path.join(d, "boxes", "b", ".env")))
         self.assertNotIn(b"made-up", b"".join(self.tars().values()))
+
+    def test_the_marker_is_for_the_parts_beside_a_secret_too(self):
+        d = self.lane("inv")
+        for name in ("done", "keep"):
+            self.write(os.path.join(d, "boxes", name, "a.txt"), name.encode())
+        self.write(os.path.join(d, "boxes", "keep", ".scratch-keep-until"), b"2999-01-01")
+        self.write(os.path.join(d, "boxes", "b", ".env"), b"KEY=made-up\n")
+        self.mark(d)
+        self.check()
+        self.assertFalse(os.path.exists(os.path.join(d, "boxes", "done")))
+        self.assertTrue(os.path.exists(os.path.join(d, "boxes", "keep", "a.txt")))
+        self.assertEqual(self.tars()["a.txt"], b"done")
 
     def test_a_made_up_repo_goes(self):
         d = self.lane("inv")
