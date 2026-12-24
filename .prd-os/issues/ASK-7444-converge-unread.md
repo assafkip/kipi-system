@@ -1,7 +1,7 @@
 ---
 id: ASK-7444-converge-unread
 title: converge.sh does not take a PR list it could not read for no PR
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7444
 allowed_files:
