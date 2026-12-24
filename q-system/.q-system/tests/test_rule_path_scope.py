@@ -81,6 +81,12 @@ SCOPED = {
         {"q-system/.q-system/scripts/voice-*.py", "q-system/.q-system/data/voice-*",
          "plugins/kipi-core/skills/founder-voice/**", "**/voice-scope*", "**/voice_scope*"},
     ),
+    # ASK-7953: scoped, not always-on, for the same budget reason. The subject: writing a
+    # patch (code or its config) and writing the root cause analysis that replaces patch 3.
+    "three-patches-then-rca.md": (
+        "RULE-2026-12-23-SCOPE-PATCHES",
+        {"**/*.py", "**/*.sh", "**/*.json", "q-system/output/rca/**"},
+    ),
 }
 
 _FRONTMATTER = re.compile(r"\A---\n(.*?)\n---(?:\n|\Z)", re.S)
