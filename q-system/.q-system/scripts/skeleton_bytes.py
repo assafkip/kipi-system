@@ -92,9 +92,10 @@ def unlanded(entries: dict[str, str], skeleton: str = SKELETON) -> list[str]:
 
     `entries` is path -> "mode blob", as blobs_at gives it. Two ways to lose work: a shared file
     the project changed is written over, and a file only the project has inside a shipped plugin
-    is deleted, because kipi-update.sh copies those folders with --delete. Elsewhere a file
-    kipi-system does not ship today survives, so it is not listed; from .claude/ the sync
-    copies the .md files of three folders and nothing else.
+    is deleted, because kipi-update.sh copies those folders with --delete. In q-system/ the sync
+    puts back a project's own file, but not one kipi-system once shipped and retired
+    (kipi-update-preserve-scan.py). From .claude/ it copies the .md files of three folders that
+    kipi-system ships today, and deletes nothing.
     One rule for the follower that waits for these files and for the carry that lands them."""
     src = os.path.join(SKELETON, "q-system", ".q-system", "scripts", "change-size.py")
     spec = importlib.util.spec_from_file_location("change_size_for_skeleton_bytes", src)
@@ -103,8 +104,9 @@ def unlanded(entries: dict[str, str], skeleton: str = SKELETON) -> list[str]:
     spec.loader.exec_module(mod)
     ever, today = shipped(skeleton), blobs_at(skeleton, main_ref(skeleton))
     return sorted(p for p, e in entries.items()
-                  if e not in ever.get(p, ()) and (mod.is_synced(p) or _CLAUDE_MD.fullmatch(p))
-                  and (p in today or p.startswith("plugins/")))
+                  if e not in ever.get(p, ())
+                  and (mod.is_synced(p) and (p in ever or p.startswith("plugins/"))
+                       or p in today and _CLAUDE_MD.fullmatch(p)))
 
 
 def is_skeletons(skeleton: str, path: str, entry: str) -> bool:

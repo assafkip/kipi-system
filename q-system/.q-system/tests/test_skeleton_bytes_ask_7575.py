@@ -120,12 +120,13 @@ def test_unlanded_names_what_the_next_sync_would_write_over_or_delete(tmp_path):
     subprocess.run(["git", "init", "-q", "-b", "main", str(sk)], env=ENV, check=True)
     shared, md = "q-system/.q-system/scripts/a.py", ".claude/rules/r.md"
     commit(sk, {shared: "v1\n", md: "r1\n", ".claude/settings.json": "{}\n", "plugins/kipi-core/p.py": "p1\n",
-                "q-system/.q-system/scripts/retired.py": "x\n"})
+                "q-system/.q-system/scripts/retired.py": "x\n", ".claude/rules/retired.md": "x\n"})
     old = sb.blobs_at(str(sk), "HEAD")
-    commit(sk, {shared: "v2\n", "q-system/.q-system/scripts/retired.py": None})
+    commit(sk, {shared: "v2\n", "q-system/.q-system/scripts/retired.py": None, ".claude/rules/retired.md": None})
     assert sb.unlanded(old, str(sk)) == []  # an older version of kipi-system is not the project's work
     mine = dict.fromkeys((shared, md, ".claude/settings.json", ".claude/rules/ours.md", "app/x.py",
                           "q-system/.q-system/scripts/ours.py", "q-system/memory/m.md",
-                          "q-system/.q-system/scripts/retired.py",
+                          "q-system/.q-system/scripts/retired.py", ".claude/rules/retired.md",
                           "plugins/kipi-core/ours.py", "plugins/our-own-plugin/x.py"), "100644 " + "0" * 40)
-    assert sb.unlanded(mine, str(sk)) == [md, "plugins/kipi-core/ours.py", shared]
+    assert sb.unlanded(mine, str(sk)) == [md, "plugins/kipi-core/ours.py", shared,
+                                             "q-system/.q-system/scripts/retired.py"]

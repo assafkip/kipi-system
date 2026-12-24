@@ -166,6 +166,7 @@ _AGAIN = " This job tries again every 5 minutes."
 NEXT_STEP = {
     "conflict": ". Next: a merge by hand under ASK-7405, both versions kept." + _AGAIN,
     "dirty-overlap": ". Next: the named path moves aside by hand under ASK-7405, with a copy." + _AGAIN,
+    "diverged": ". Next: a merge by hand under ASK-7405; this row only moves forward." + _AGAIN,
     "refused": ". Next: ASK-7405 reads why git refused." + _AGAIN,
     "rewritten": ". Next: ASK-7405 compares the two histories; nothing is dropped.",
     "unlanded": ". Next: the carry of the project's shared files (ASK-7405) lands them in kipi-system; "

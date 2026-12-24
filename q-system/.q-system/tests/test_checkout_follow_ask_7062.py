@@ -251,7 +251,7 @@ def test_an_unchanged_held_state_is_logged_once(world):
     git(world["run"], "commit", "-q", "--allow-empty", "-m", "local")  # ahead
     world["gain_commit"]("v2")  # and behind: diverged
     first, second = world["tick"](), world["tick"]()
-    assert "run: diverged" in first
+    assert "run: diverged" in first and "Next: a merge by hand" in first
     assert "run: diverged" not in second
     assert "tick: diverged 1" in second  # the tally still names it every tick
 
