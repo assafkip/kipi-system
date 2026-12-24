@@ -1,7 +1,7 @@
 ---
 id: ASK-7405-exact-copy
 title: An exact copy from kipi-system is not judged a second time
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7405
 allowed_files:
@@ -44,4 +44,4 @@ Live check: grep 'pytest:.*on GitHub (required check' "$HOME/projects/kipi-syste
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] An exact copy from kipi-system is not judged a second time
+- [x] An exact copy from kipi-system is not judged a second time
