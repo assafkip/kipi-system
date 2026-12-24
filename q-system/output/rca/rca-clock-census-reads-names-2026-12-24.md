@@ -38,7 +38,7 @@ type: process
 - Old and new finder over all scripts on main: 264 names before, 229 after, 35 dropped, none new. All 35 were read one by one, their value and their use: texts, lists, counts, git hashes and zero start values. All 35 rows said `holds: false`.
 - 27 real lines from open or just merged pull requests: all 12 limits, from eight of them, still need a row. Of the 15 others, 11 need none now, among them those of PR 1600 and PR 1508. Four still do (PRs 1649, 1548 twice, 1452), because they compute with a number or with the clock.
 - Review round 1 found that the first version also dropped three real durations: `secs="$1"` in two watchdogs and `INTERVAL`. A name that says a duration now stays a clock when its value cannot be read. Python inside a shell script is read as python.
-- The whole test file, 37 tests, runs in the checks of this pull request.
+- Ran the live check over the tree with the shorter table, got `problems: []`. The whole test file, 37 tests, runs in the checks of this pull request.
 - 23 deliberate breaks, one per decision in the new code, run in memory: each turned a new test red.
 
 ## Contributing factors
