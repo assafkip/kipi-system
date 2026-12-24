@@ -335,17 +335,81 @@ review_is_usable() {
 # A TOOL CALL AFTER THAT MARKER IS NOT THE FINAL ANSWER (ASK-7900). The `exec`
 # line starts output from the PR, which can carry an earlier round's complete
 # findings block. Stop there, so only the reviewer's own words decide usability.
+#
+# A `codex` LINE INSIDE THAT OUTPUT IS NOT A REVIEWER TURN EITHER (ASK-7900
+# review). A reviewer that stops while reading an earlier rendered Codex review
+# leaves a transcript whose last `codex` marker belongs to the earlier review,
+# so the text after it is the earlier review's answer. The marker is only a real
+# turn boundary when the answer after it is not already in the earlier-round
+# record the transcript read.
+_review_file_contains() {   # <file> <text>
+  local file="$1" text="$2" content
+  [ -n "$text" ] || return 1
+  [ -f "$file" ] && [ -r "$file" ] || return 1
+  content="$(cat "$file" 2>/dev/null)" || return 1
+  case "$content" in
+    *"$text"*) return 0 ;;
+  esac
+  return 1
+}
+_reviewer_answer_is_quoted() {   # <review-file> <answer> <marker-line>
+  local f="$1" answer="$2" upto="$3" base path cwd cmd
+  [ -n "$answer" ] || return 1
+  base="$(dirname "$f")"
+  # review_comment_body names the full review it rendered.
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    _review_file_contains "$path" "$answer" && return 0
+  done < <(sed -n "1,${upto}p" "$f" 2>/dev/null \
+             | sed -n 's/.*Full review on disk: `\([^`]*\)`.*/\1/p')
+  # The simple read commands the reviewer uses on the earlier-round record.
+  # Resolve relative names against the command's `in <dir>` and the review's
+  # own directory, because a half transcript can be read from another cwd.
+  while IFS= read -r cmd; do
+    [ -n "$cmd" ] || continue
+    cwd=""
+    case "$cmd" in
+      *" in "*) cwd="${cmd##* in }"; cmd="${cmd% in *}" ;;
+    esac
+    cmd="${cmd#/bin/zsh -lc }"
+    cmd="${cmd#\"}"; cmd="${cmd%\"}"
+    cmd="${cmd#\'}"; cmd="${cmd%\'}"
+    case "$cmd" in
+      cat\ *|head\ *|tail\ *|sed\ -n\ *|sed\ *) path="${cmd##* }" ;;
+      *) continue ;;
+    esac
+    path="${path#\"}"; path="${path%\"}"
+    path="${path#\'}"; path="${path%\'}"
+    [ -n "$path" ] || continue
+    case "$path" in
+      /*) _review_file_contains "$path" "$answer" && return 0 ;;
+      *)
+        [ -n "$cwd" ] && _review_file_contains "$cwd/$path" "$answer" && return 0
+        _review_file_contains "$base/$path" "$answer" && return 0
+        ;;
+    esac
+  done < <(awk -v upto="$upto" 'NR > upto { exit }
+             { plain = $0; gsub(/\033\[[0-9;]*[A-Za-z]/, "", plain) }
+             plain ~ /^exec[[:space:]]*$/ { if (getline > 0 && NR <= upto) print }' "$f" 2>/dev/null)
+  return 1
+}
 _reviewer_final_answer() {
-  awk '{ lines[NR] = $0
-         plain = $0
-         gsub(/\033\[[0-9;]*[A-Za-z]/, "", plain)
-         if (plain ~ /^codex[[:space:]]*$/) last = NR }
-       END { for (i = last + 1; i <= NR; i++) {
-               plain = lines[i]
-               gsub(/\033\[[0-9;]*[A-Za-z]/, "", plain)
-               if (plain ~ /^exec[[:space:]]*$/) break
-               print lines[i]
-             } }' "${1:-}" 2>/dev/null
+  local f="${1:-}" last answer
+  [ -s "$f" ] || return 0
+  last="$(awk '{ plain = $0
+                 gsub(/\033\[[0-9;]*[A-Za-z]/, "", plain)
+                 if (plain ~ /^codex[[:space:]]*$/) last = NR }
+               END { print last + 0 }' "$f" 2>/dev/null)"
+  answer="$(awk -v last="$last" '{ lines[NR] = $0 }
+             END { for (i = last + 1; i <= NR; i++) {
+                     plain = lines[i]
+                     gsub(/\033\[[0-9;]*[A-Za-z]/, "", plain)
+                     if (plain ~ /^exec[[:space:]]*$/) break
+                     print lines[i]
+                   } }' "$f" 2>/dev/null)"
+  [ -n "$answer" ] || return 0
+  _reviewer_answer_is_quoted "$f" "$answer" "$last" && return 0
+  printf '%s\n' "$answer"
 }
 review_could_not_read() {
   local f="${1:-}" final block upper verdict

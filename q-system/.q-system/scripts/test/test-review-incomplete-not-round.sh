@@ -83,5 +83,48 @@ else
   ok "the explicit REVIEW INCOMPLETE answer is not usable"
 fi
 
+# A reviewer that stops while reading an earlier rendered Codex review must not
+# inherit that review's verdict. The rendered body carries the earlier
+# transcript's own `codex` marker, which used to become the final-answer
+# boundary; the half file then derived APPROVE from an answer this reviewer
+# never wrote.
+EARLIER="$WORK/earlier-approve.md"
+printf 'codex\nRead the diff.\n\nVERDICT: APPROVE\n\nFINDINGS:\nEND FINDINGS\n' > "$EARLIER"
+review_comment_body "$EARLIER" APPROVE codex 0 > "$WORK/comments.txt"
+{
+  printf 'codex\nI will read the earlier-round record before answering.\nexec\nrg -n "Read the diff" comments.txt\n'
+  cat "$WORK/comments.txt"
+} > "$WORK/o_r__pr-7-20261224-080000.md"
+rm -f "$WORK/o_r__pr-7-20261224-080000.md.live"
+
+if review_is_usable "$WORK/o_r__pr-7-20261224-080000.md"; then
+  bad "a half transcript that read an earlier rendered APPROVE is usable"
+else
+  ok "a half transcript that read an earlier rendered APPROVE is not usable"
+fi
+
+if [ -n "$(_reviewer_final_answer "$WORK/o_r__pr-7-20261224-080000.md")" ]; then
+  bad "the earlier review's quoted answer is read as this reviewer's final answer"
+else
+  ok "the earlier review's quoted answer is not the reviewer's final answer"
+fi
+
+# The same half transcript after the rendered review's source file has moved.
+# comments.txt is now the only copy, so the read-command path must catch it.
+EARLIER_GONE="$WORK/earlier-gone.md"
+printf 'codex\nRead the diff.\n\nVERDICT: APPROVE\n\nFINDINGS:\nEND FINDINGS\n' > "$EARLIER_GONE"
+review_comment_body "$EARLIER_GONE" APPROVE codex 0 > "$WORK/comments-gone.txt"
+{
+  printf 'codex\nI will read the earlier-round record before answering.\nexec\ncat comments-gone.txt\n'
+  cat "$WORK/comments-gone.txt"
+} > "$WORK/o_r__pr-7-20261224-090000.md"
+mv "$EARLIER_GONE" "$WORK/earlier-gone-moved.md"
+
+if review_is_usable "$WORK/o_r__pr-7-20261224-090000.md"; then
+  bad "a half transcript is usable after the earlier review file moved away"
+else
+  ok "a half transcript is not usable after the earlier review file moved away"
+fi
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
