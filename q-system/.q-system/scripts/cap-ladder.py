@@ -2765,8 +2765,10 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     # ONLY A CAP THE LAST RUNG DID NOT ANSWER IS NEW. A capout whose clear failed
     # stays in sigs, and counting it again makes a reviewcap arriving beside it look
     # like a worker attempt and spends the next rung on an unchanged head (ASK-7774).
-    attempted = any(s.startswith("attempts:") for s in sigs)
+    # A stale attempts cap does the same through `attempted`, which would skip the wait
+    # outright, so both reads below count only caps the last rung did not record.
     last_sigs = set(last.get("sigs") or [])
+    attempted = any(s.startswith("attempts:") and s not in last_sigs for s in sigs)
     worker_attempt = any(s.startswith(("capout:", "attempts:", "conflict:")) and s not in last_sigs
                          for s in sigs)
     # Only a review cap on arrival is the round a rung bought; an attempts cap is the

@@ -77,6 +77,41 @@ def run_stale_capout_review_case(script: Path) -> tuple[bool, object]:
         return first and survived and waited, (first, survived, state(env).get("rung"), out[-500:])
 
 
+def run_stale_attempts_review_case(script: Path, with_capout: bool = False) -> tuple[bool, object]:
+    """An attempts cap whose clear failed is old; a reviewcap arriving beside it is no new attempt."""
+    with tempfile.TemporaryDirectory() as td:
+        env = T.make_world(Path(td))
+        env["CAP_TEST_NO_REWORK"] = "1"
+        why = "hit the 3-round cap still at 'REQUEST CHANGES' on PR #10"
+        if with_capout:
+            T.led(env, "record-capout", "ASK-1", why)
+        for _ in range(3):
+            T.led(env, "bump-attempt", "ASK-1", "no code change (converge exit-5)")
+        before = T.ledger_row(env, "ASK-1")
+        # Hold the attempts-ledger lock so the rung's clear fails, as it does when the
+        # ledger is unwritable. The attempts cap it answered survives into the next run.
+        lock_path = Path(env["CAP_LADDER_ATTEMPTS"] + ".lock")
+        with lock_path.open("a") as held:
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+            env["KIPI_ATTEMPTS_LOCK_TIMEOUT"] = "0.01"
+            env["KIPI_ATTEMPTS_LOCK_TRIES"] = "1"
+            T.ladder(env, "--apply", script=script)
+        env.pop("KIPI_ATTEMPTS_LOCK_TIMEOUT")
+        env.pop("KIPI_ATTEMPTS_LOCK_TRIES")
+        row = T.ledger_row(env, "ASK-1")
+        first = state(env).get("rung") == 1
+        survived = row.get("count") == 3 and row.get("last") == before.get("last")
+        if with_capout:
+            survived = (survived and row.get("capout") is True
+                        and row.get("capout_at") == before.get("capout_at"))
+        (Path(env["CAP_LADDER_REVIEWS"]) / ".round-cap-o_r-pr-10").write_text("")
+        T.at(env, 1)
+        out = T.ladder(env, "--apply", script=script)
+        waited = (state(env).get("rung") == 1 and "waiting on rework" in out
+                  and "no rung spent" in out)
+        return first and survived and waited, (with_capout, first, survived, state(env).get("rung"), out[-500:])
+
+
 def run_review_side_case(script: Path, kind: str) -> tuple[bool, object]:
     """A reviewer's new signature at the rung's unchanged head is not a worker attempt."""
     with tempfile.TemporaryDirectory() as td:
@@ -157,6 +192,9 @@ def main() -> int:
     T.check("new reviewcap and escalated signatures at the unchanged rung head wait", ok, detail)
     ok, detail = run_stale_capout_review_case(T.LADDER)
     T.check("an old capout whose clear failed is not a fresh worker attempt", ok, detail)
+    for with_capout in (False, True):
+        ok, detail = run_stale_attempts_review_case(T.LADDER, with_capout)
+        T.check(f"an old attempts cap is not a fresh worker attempt (capout={with_capout})", ok, detail)
     for kind in ("capout", "attempts", "conflict"):
         ok, detail = run_worker_cap_case(T.LADDER, kind)
         T.check(f"a new worker {kind} cap at the unchanged rung head climbs", ok, detail)
