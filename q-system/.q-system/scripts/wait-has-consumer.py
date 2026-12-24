@@ -420,7 +420,7 @@ def _consumer_for_pr(m, waiter: str = "") -> tuple:
                 pr["ladder"] = po.ladder_check(pr)
             except (RuntimeError, ValueError) as exc:
                 raise CannotLook(f"could not read {slug}#{number} for pr-owner.py's decide() ({str(exc)[:100]})")
-        d = po.decide(pr, now, po.load_state(po.state_path()), po.read_ticket, 1)
+        d = po.decide(pr, now, po.load_state(Path(os.environ.get("KIPI_PR_OWNER_STATE") or po.live_state())), po.read_ticket, 1)
         if d["action"] in PR_OWNER_ACTS:
             return True, f"pr-owner.py (hourly, com.kipi.pr-owner) owns open PR {slug}#{number} (its decide(): {d['action']})"
         lane = _lane_for_pr(po, pr)

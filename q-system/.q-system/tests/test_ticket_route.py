@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,7 +34,7 @@ import model_route  # noqa: E402
 from voiceloop import call_sites as cs  # noqa: E402
 
 ERGO = "bedrock:us.amazon.ergo-1.0"
-CHAIN = ["codex:primary", "codex:secondary", "claude:seat"]
+CHAIN = ["codex:primary", "codex:secondary", "bedrock:us.moonshotai.kimi-k3.1", "claude:seat"]
 DOOR = "fleet-run.sh"
 
 
@@ -177,6 +178,50 @@ class Door(unittest.TestCase):
         held = subprocess.run(["bash", "-c", f'. "{lib}"; is_environmental "$1"', "_", r.stdout])
         self.assertEqual(held.returncode, 0, "the worker would charge this outage to the ticket")
 
+    def scratch_door(self, tmpdir, root):
+        """The box fleet-run.sh asks Codex for, as Codex gets it."""
+        cx = self.tmp / "cx"
+        cx.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "{self.tmp}/cx.argv"\n')
+        cx.chmod(0o755)
+        home = self.tmp / "home" / ".codex"
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "auth.json").write_text("{}")   # a fake login in the temp HOME
+        r = self.door("review", "--model", "codex:primary", "--root", str(root), "--codex-model", "m",
+                      "--sandbox", "scratch", "--", "p", KIPI_CODEX_BIN=str(cx), TMPDIR=str(tmpdir))
+        argv = (self.tmp / "cx.argv").read_text().splitlines() if (self.tmp / "cx.argv").exists() else []
+        return r, argv
+
+    def test_the_scratch_box_opens_one_folder(self):
+        tree, scratch = self.tmp / "tree", self.tmp / "scratch"
+        tree.mkdir()
+        scratch.mkdir()
+        r, argv = self.scratch_door(scratch, tree)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([a for a in argv if "write" in a],
+                         [f'permissions.review.filesystem={{":root"="read","{scratch.resolve()}"="write"}}'])
+        self.assertIn("permissions.review.network={enabled=false}", argv)
+        self.assertIn('default_permissions="review"', argv)
+        if not shutil.which("codex") or sys.platform != "darwin":
+            self.skipTest("the box itself runs where codex is installed")
+        # The real box, no model asked: one pytest file runs, a write into the checkout does not.
+        (tree / "test_one.py").write_text("def test_one(tmp_path):\n    (tmp_path / 'f').write_text('x')\n")
+        conf = [x for a in argv if a.startswith("permissions.") for x in ("-c", a)]
+        box = subprocess.run(["codex", "sandbox", "-P", "review", *conf, "-C", str(tree), "bash", "-c",
+                              f"'{sys.executable}' -m pytest -q -p no:cacheprovider test_one.py; touch in-checkout; "
+                              "curl -sS -m 5 https://api.github.com >/dev/null 2>&1 && echo NETWORK"],
+                             capture_output=True, text=True, timeout=90,
+                             env=dict(os.environ, TMPDIR=str(scratch), PYTHONDONTWRITEBYTECODE="1"))
+        self.assertIn("1 passed", box.stdout, box.stdout + box.stderr)
+        self.assertFalse((tree / "in-checkout").exists(), "the box let a write into the checkout")
+        self.assertNotIn("NETWORK", box.stdout)
+
+    def test_a_temp_folder_that_holds_the_checkout_is_refused(self):
+        tree = self.tmp / "tree"
+        (tree / ".git").mkdir(parents=True)
+        for tmpdir in (self.tmp, tree, tree / ".git", "/", self.tmp / "not-there"):
+            r, argv = self.scratch_door(tmpdir, tree)
+            self.assertEqual((r.returncode, argv), (2, []), (tmpdir, r.stdout + r.stderr))
+
     def test_codex_sandbox_reaches_codex_and_only_s_modes_pass(self):
         # PR #1278 CI: the door hard-coded "-s read-only", so the reviewer's
         # CODEX_SANDBOX stopped reaching codex. It is passed through now, and only
@@ -231,6 +276,7 @@ class Door(unittest.TestCase):
 
     def test_the_door_refuses_a_code_review_to_a_seat_without_tools_before_any_call(self):
         # ASK-7844: 425 reviews of 2026-12-21/22 went to a seat that cannot run anything.
+        # Ergo's row has no tools. Kimi's own refusals are in test_kimi_box.py.
         calls = self.tmp / "aws.calls"
         aws = self.bin / "aws"
         aws.write_text(f"#!/usr/bin/env bash\necho call >> '{calls}'\nexit 1\n")
@@ -257,7 +303,7 @@ class Door(unittest.TestCase):
             ("a list that cannot be read", plain, ["--files-from", str(self.tmp / "gone")], "cannot read"),
         ):
             with self.subTest(name):
-                r = self.door("review", "--model", "bedrock:us.moonshotai.kimi-k3.1", "--prompt-file",
+                r = self.door("review", "--model", "bedrock:us.amazon.ergo-1.0", "--prompt-file",
                               str(prompt), *extra, KIPI_AWS_BIN=str(aws))
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertIn(said, r.stderr)
