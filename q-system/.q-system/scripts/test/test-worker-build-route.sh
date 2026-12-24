@@ -231,6 +231,55 @@ else
 fi
 echo "$MODE_WAS" > "$WORK/refuse-mode"
 
+# C. A COMMIT CHECK WITH NO VERDICT (ASK-7444): the lock was held too long, or the check was ended.
+# The worker commits again in the same tree. No rework build, no attempt charged, the edits stay.
+cat > "$WORK/collide-hook" <<SH
+#!/usr/bin/env bash
+echo x >> "$WORK/collide.calls"
+[ "\$(wc -l < "$WORK/collide.calls")" -gt "\$(cat "$WORK/collide-max")" ] && exit 0
+echo "verify.sh: COLLISION, not a failed check: ended verify.sh --staged" >&2
+echo "🥊 verify: verify.sh failed on the STAGED snapshot. (2700.00 seconds)" >&2
+[ ! -f "$WORK/collide-red" ] || echo "🥊 gitleaks: a secret in the diff (0.40 seconds)" >&2
+exit 1
+SH
+rm -f "$WORK/refuse-mode" "$WORK/collide.calls"; echo 1 > "$WORK/collide-max"
+SKEL_C1="$(run_worker c1 true "$WORK/collide-hook")"
+CALLS_C1="$(wc -l < "$WORK/opencode.calls" 2>/dev/null | tr -d ' ')"
+case "$CALLS_C1 $(git -C "$SKEL_C1" log --all --format=%s | grep -m1 'build edits')" in
+  "1 "*"Ergo build edits, committed by the worker"*) ok "C1: no verdict once -> the worker commits again, no rework build" ;;
+  *) bad "C1: commit again after a check with no verdict" "builds=$CALLS_C1; log: $(grep -a 'ASK-811' "$WORK/state-c1/linear-worker.log" 2>/dev/null | tail -5)" ;;
+esac
+rm -f "$WORK/collide.calls"; echo 9 > "$WORK/collide-max"
+SKEL_C2="$(run_worker c2 true "$WORK/collide-hook")"
+LOG_C2="$WORK/state-c2/linear-worker.log"
+CALLS_C2="$(wc -l < "$WORK/opencode.calls" 2>/dev/null | tr -d ' ')"
+TRIES_C2="$(wc -l < "$WORK/collide.calls" 2>/dev/null | tr -d ' ')"
+COUNT_C2="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('ASK-811',{}).get('count',0))" "$WORK/state-c2/linear-worker-attempts.json" 2>/dev/null || echo 0)"
+if [ "$CALLS_C2" = "1" ] && [ "$TRIES_C2" = "2" ]; then
+  ok "C2: no verdict twice -> two tries, one build"
+else
+  bad "C2: two tries, one build" "builds=$CALLS_C2 tries=$TRIES_C2; log: $(grep -a 'ASK-811' "$LOG_C2" 2>/dev/null | tail -5)"
+fi
+if [ "$COUNT_C2" = "0" ] && grep -aq "no attempt charged: the commit check got no verdict twice" "$LOG_C2"; then
+  ok "C3: no verdict twice -> no attempt charged"
+else
+  bad "C3: no attempt charged" "count=$COUNT_C2; log: $(grep -a 'ASK-811' "$LOG_C2" 2>/dev/null | tail -5)"
+fi
+if grep -aq "start ASK-811" "$LOG_C2" && [ -z "$(git -C "$SKEL_C2" for-each-ref refs/kipi/refused)" ]; then
+  ok "C4: no verdict twice -> the edits stay in the tree for the next dispatch"
+else
+  bad "C4: the edits stay in the tree" "refs: $(git -C "$SKEL_C2" for-each-ref refs/kipi/refused); log: $(grep -a 'ASK-811' "$LOG_C2" 2>/dev/null | tail -5)"
+fi
+rm -f "$WORK/collide.calls"; : > "$WORK/collide-red"
+run_worker c5 true "$WORK/collide-hook" > /dev/null; rm -f "$WORK/collide-red"
+if [ "$(wc -l < "$WORK/opencode.calls" 2>/dev/null | tr -d ' ')" = "2" ] \
+   && grep -aq "commit refused by gitleaks,verify; one rework pass" "$WORK/state-c5/linear-worker.log"; then
+  ok "C5: another check is red beside it -> a refusal, with its rework pass"
+else
+  bad "C5: a red check is never read as no verdict" "log: $(grep -a 'ASK-811' "$WORK/state-c5/linear-worker.log" 2>/dev/null | tail -5)"
+fi
+echo "$MODE_WAS" > "$WORK/refuse-mode"
+
 # H. THE SAME REFUSAL ON A THIRD TICKET IS THE MACHINE'S (ASK-7806). Two other
 # tickets were refused by verify inside the hour (seeded in the worker's own shape
 # log), so ASK-811's refusal, after its one rework pass, is held: no charge.
