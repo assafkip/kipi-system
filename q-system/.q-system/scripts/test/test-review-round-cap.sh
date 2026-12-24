@@ -312,8 +312,8 @@ run_reviewer "$WORK/r9.out" --post
 [ "$(calls)" = "$before" ] || fail "the raise was good for more than one round"
 ok "a ladder raise (file plus ladder-log row) allows exactly one more round; a bare file allows none"
 
-# ASK-7844: a no-tools seat's rounds do not spend the cap. The old rows have no
-# seat, so the failed-seat files beside each review are the only evidence.
+# A round is given back only by a dispute that struck its findings. What lies beside the
+# review (a failed Codex login) says nothing: 24 live keys lost real rounds to that guess.
 . "$SRC_DIR/repo-slug-lib.sh"
 seed_seat_rounds() {  # <pr> <issue> <branch> <with-codex-failed-files>
   local pr="$1" issue="$2" branch="$3" with_failed="$4" n f
@@ -339,28 +339,27 @@ REVIEW
 seed_seat_rounds 3 ASK-33 sana/ask-33-seat 1
 before="$(calls)"
 ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
-    bash "$AGENT" 3 --engine claude --full --post ) >"$WORK/seat3.out" 2>&1
-echo $? > "$WORK/seat3.out.rc"
-[ "$(cat "$WORK/seat3.out.rc")" = 0 ] || fail "PR 3 with four Kimi rounds did not run: $(tail -20 "$WORK/seat3.out")"
-[ "$(calls)" = "$((before + 1))" ] \
-  || fail "PR 3 with four Kimi rounds made $(( $(calls) - before )) model calls, expected 1"
-ok "PR 3: four no-tools rounds do not reach the cap, so the model runs once"
+    bash "$AGENT" 3 --engine claude --full --post ) >"$WORK/seat3.out" 2>&1; _rc=$?
+[ "$_rc" = 14 ] && [ "$(calls)" = "$before" ] \
+  || fail "PR 3: four rounds beside failed logins did not reach the cap (rc $_rc): $(tail -20 "$WORK/seat3.out")"
+ok "PR 3: four rounds with both failed-login files beside them reach the cap"
 
-_seat="$(python3 - "$PRD_DIR/.work-rounds.jsonl" <<'PY'
-import json, sys
-rows = []
-for line in open(sys.argv[1]):
-    try:
-        row = json.loads(line)
-    except ValueError:
-        continue
-    if isinstance(row, dict) and row.get("pr") == 3:
-        rows.append(row)
-print((rows[-1].get("seat") or "") if rows else "")
+python3 - "$SRC_DIR/review-rounds.py" "$PRD_DIR" "$SLUGKEY" "$SHA" <<'PY'
+import glob, importlib.util, os, sys
+mod, d, slug, sha = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("rr", mod)
+rr = importlib.util.module_from_spec(spec); spec.loader.exec_module(rr)
+for r in [r for r in rr._rows(d) if r.get("pr") == 3][:2]:
+    for line in rr._blocking_lines(d, r["review"]):
+        rr.strike(d, slug, "3", r["review"], sha, line, "synthetic")
 PY
-)"
-[ -n "$_seat" ] || fail "PR 3's new work-round row has no seat"
-ok "PR 3: the new work-round row carries its seat"
+rm -f "$PRD_DIR"/.round-cap-*-pr-3 "$PRD_DIR"/*__pr-3.refused.json
+before="$(calls)"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 3 --engine claude --full --post ) >"$WORK/seat3b.out" 2>&1; _rc=$?
+[ "$_rc" = 0 ] && [ "$(calls)" = "$((before + 1))" ] \
+  || fail "PR 3 with two of four rounds struck did not run once (rc $_rc, calls $(( $(calls) - before ))): $(tail -20 "$WORK/seat3b.out")"
+ok "PR 3: two struck rounds are given back in both counts, so the model runs once"
 
 seed_seat_rounds 4 ASK-44 sana/ask-44-seat 0
 before="$(calls)"

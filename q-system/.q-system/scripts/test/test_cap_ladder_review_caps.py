@@ -52,7 +52,7 @@ open(os.environ["W"] + "/reviewer.log", "a").write(json.dumps(
 '''
 
 # The judge cases drive this one reviewer through a mode file: an outage (exit 1),
-# a round from a seat with no tools, then a real tools-seat round. The round row
+# a run that ends well and records no round, then a real round. The round row
 # is the reviewer's own record, so the ladder must judge the round, not the rc.
 JUDGE_REVIEWER = r'''
 import re
@@ -60,7 +60,7 @@ from pathlib import Path
 mode = open(os.environ["W"] + "/judge-reviewer.mode").read().strip()
 if mode == "exit1":
     sys.exit(1)
-if mode in ("no-tools", "lands"):
+if mode in ("no-row", "lands"):
     reviews = Path(os.environ["CAP_LADDER_REVIEWS"])
     world = json.loads(open(os.environ["W"] + "/gh-world.json").read())
     number = int(sys.argv[1])
@@ -74,14 +74,9 @@ if mode in ("no-tools", "lands"):
     m = re.match(r"sana/(ask-\d+)", branch, re.I)
     row = {"slug": "o/r", "pr": number, "issue": m.group(1).upper() if m else "ASK-7789",
            "branch": branch, "review": name, "head": head}
-    if mode == "no-tools":
-        for failed in ("codex-primary", "codex-secondary"):
-            (reviews / (name + "." + failed + "-failed")).write_text("")
-    else:
-        row["seat"] = "claude-opus-4-6"
-        row["tools"] = True
-    with (reviews / ".work-rounds.jsonl").open("a") as fh:
-        fh.write(json.dumps(row, sort_keys=True) + "\n")
+    if mode == "lands":
+        with (reviews / ".work-rounds.jsonl").open("a") as fh:
+            fh.write(json.dumps(row, sort_keys=True) + "\n")
 sys.exit(0)
 '''
 
@@ -260,29 +255,6 @@ _p.write_text(json.dumps({"pr": 10, "verdict": "REQUEST CHANGES", "usable": True
         T.ladder(env, "--apply")
         T.check("delta: a review that never ran (rc 1) does not spend the one shot",
                 len(T.log(env, "reviewer")) == 2 and not closed(env, 10), T.log(env, "gh"))
-    for verdict in ("APPROVE", "REQUEST CHANGES"):
-        with tempfile.TemporaryDirectory() as td:
-            env = world(td)
-            # PR #1508, 2026-12-23: both Codex logins were out of credit, so a seat with
-            # no tools answered the delta review and spent it.
-            (Path(td) / "bin/reviewer").write_text(FAKE_REVIEWER + f"""
-from pathlib import Path
-_d = Path(os.environ["CAP_LADDER_REVIEWS"])
-(_d / "o_r__pr-10-9.md").write_text("no tools")
-with open(_d / ".work-rounds.jsonl", "a") as fh:
-    fh.write(json.dumps({{"slug": "o/r", "pr": 10, "issue": "ASK-1", "head": "a" * 40,
-                         "review": "o_r__pr-10-9.md", "seat": "bedrock:m", "tools": False}}) + "\\n")
-(_d / "o_r__pr-10.verdict.json").write_text(json.dumps(
-    {{"pr": 10, "verdict": {verdict!r}, "usable": True, "round": 4, "usable_round": 4,
-     "head_sha": "a" * 40, "review": str(_d / "o_r__pr-10-9.md")}}))
-""")
-            record(env, 10, 3, "APPROVE", "c" * 40)
-            out = T.ladder(env, "--apply")
-            row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get("ASK-1") or {}
-            merges = [c for c in T.log(env, "gh") if c[:2] == ["pr", "merge"]]
-            T.check(f"delta: {verdict} by a seat with no tools arms nothing and does not spend the one shot",
-                    len(T.log(env, "reviewer")) == 1 and "had no tools" in out and not merges
-                    and not row.get("delta_reviewed") and not closed(env, 10), (out, row, merges))
 
 
 def case_owns_title() -> None:
@@ -395,7 +367,7 @@ def case_kept_line_is_read() -> None:
 
 
 def case_seat_rounds() -> None:
-    """Only rounds a tools seat actually answered spend the cap."""
+    """Every usable round spends the cap, but one whose findings a dispute struck."""
     spec = importlib.util.spec_from_file_location(
         "review_rounds_seat_caps", str(T.SCRIPTS / "review-rounds.py"))
     rr = importlib.util.module_from_spec(spec)
@@ -439,11 +411,11 @@ def case_seat_rounds() -> None:
         write_ledger(d, [item["row"] for item in items])
         return items
 
-    def spends(d: Path, slug_: str, review: str, row: dict):
+    def spends(d: Path, slug_: str, review: str):
         if not callable(round_counts):
             return None
         try:
-            return bool(round_counts(str(d), slug_, str(review), row))
+            return bool(round_counts(str(d), slug_, str(review)))
         except Exception as exc:
             return exc
 
@@ -481,67 +453,18 @@ def case_seat_rounds() -> None:
 
     with tempfile.TemporaryDirectory() as td:
         d = Path(td)
+        # The shape of 24 live work keys on 2026-12-24: both Codex logins failed beside the
+        # review and Opus wrote it. The files beside a review do not say who read it.
         items = build(d)
         for history in histories:
             got = work_count(d, slug, history["issue"], history["branch"])
-            T.check(f"seat rounds: {history['issue']} Kimi history spends no capped rounds",
-                    got == 0, got)
+            T.check(f"rounds: every {history['issue']} round counts, whatever lies beside its review",
+                    got == len(history["heads"]), got)
         first = items[0]
-        T.check("seat rounds: the counts CLI prints 0 for a Kimi round with no seat row",
-                cli_counts(d, slug, first["review"]) == 0,
-                cli_counts(d, slug, first["review"]))
-
-        items = build(d, seat="claude-opus-5-6")
-        for history in histories:
-            want = 6 if history["issue"] == "ASK-7789" else 4
-            got = work_count(d, slug, history["issue"], history["branch"])
-            T.check(f"seat rounds: {history['issue']} Opus control counts {want} rounds",
-                    got == want, got)
-
-        unnamed = "unnamed-seat.md"
-        (d / unnamed).write_text(review_text(["major|FILE.txt|1|synthetic unnamed seat"]))
-        plain_row = {"slug": slug, "pr": 1, "review": unnamed}
-        T.check("seat rounds: a row with no seat and no failed files counts",
-                spends(d, slug, unnamed, plain_row) is True,
-                spends(d, slug, unnamed, plain_row))
-
-        claude_answered = "claude-answered.md"
-        (d / claude_answered).write_text(review_text(["major|FILE.txt|1|synthetic Claude answer"]))
-        for failed in ("codex-primary", "codex-secondary"):
-            (d / f"{claude_answered}.{failed}-failed").write_text("")
-        (d / f"{claude_answered}.bedrock-us.moonshotai.kimi-k3.1-failed").write_text("")
-        T.check("seat rounds: a bedrock failed file means the Claude seat answered, so it counts",
-                spends(d, slug, claude_answered, {"slug": slug, "pr": 2, "review": claude_answered}) is True,
-                spends(d, slug, claude_answered, {"slug": slug, "pr": 2, "review": claude_answered}))
-
-        one_failed = "one-failed-seat.md"
-        (d / one_failed).write_text(review_text(["major|FILE.txt|1|synthetic one failed seat"]))
-        (d / f"{one_failed}.codex-primary-failed").write_text("")
-        T.check("seat rounds: one failed seat file is not the two-file Kimi proof, so it counts",
-                spends(d, slug, one_failed, {"slug": slug, "pr": 3, "review": one_failed}) is True,
-                spends(d, slug, one_failed, {"slug": slug, "pr": 3, "review": one_failed}))
-
-        T.check("seat rounds: no review file at all leaves the unnamed seat counting",
-                spends(d, slug, "missing-review.md", {"slug": slug, "pr": 4,
-                                                      "review": "missing-review.md"}) is True,
-                spends(d, slug, "missing-review.md", {"slug": slug, "pr": 4,
-                                                      "review": "missing-review.md"}))
-        T.check("seat rounds: the counts CLI prints 1 for an unnamed seat",
-                cli_counts(d, slug, unnamed) == 1, cli_counts(d, slug, unnamed))
-
-        seat_checks = [
-            ("tools true", {"tools": True}, True),
-            ("tools false with a text-only job", {"tools": False, "needs_tools": False}, True),
-            ("tools false with no text-only declaration", {"tools": False}, False),
-            ("tools false with tools still needed", {"tools": False, "needs_tools": True}, False),
-            ("bedrock seat has no tools", {"seat": "bedrock:us.moonshotai.kimi-k3.1"}, False),
-            ("codex seat has tools", {"seat": "codex:primary"}, True),
-            ("a gpt seat has tools", {"seat": "gpt-5.2"}, True),
-        ]
-        for label, fields, want in seat_checks:
-            row = {"slug": slug, "pr": 5, "review": unnamed, **fields}
-            T.check(f"seat rounds: {label}", spends(d, slug, unnamed, row) is want,
-                    spends(d, slug, unnamed, row))
+        T.check("rounds: the counts CLI prints 1 for a review with both failed-login files",
+                cli_counts(d, slug, first["review"]) == 1, cli_counts(d, slug, first["review"]))
+        T.check("rounds: no review file at all still counts, so a lost file gives no free round",
+                spends(d, slug, "missing-review.md") is True, spends(d, slug, "missing-review.md"))
 
     with tempfile.TemporaryDirectory() as td:
         d = Path(td)
@@ -574,8 +497,8 @@ def case_seat_rounds() -> None:
                            r5["finding"], "synthetic evidence 1479 round 5")
         got = work_count(d, slug, "ASK-7789", "sana/ask-7789-one-decision")
         T.check("seat rounds: striking the only major of rounds 4 and 5 gives both rounds back",
-                ok5 and spends(d, slug, r4["review"], r4["row"]) is False
-                and spends(d, slug, r5["review"], r5["row"]) is False and got == 4,
+                ok5 and spends(d, slug, r4["review"]) is False
+                and spends(d, slug, r5["review"]) is False and got == 4,
                 got)
 
         with ledger.open("a") as fh:
@@ -592,13 +515,13 @@ def case_seat_rounds() -> None:
         ok6 = apply_strike(d, slug, r6["pr"], r6["review"], r6["head"],
                            r6["finding"], "synthetic evidence 1479 round 6 first major")
         T.check("seat rounds: a round with two majors and one struck still counts",
-                ok6 and spends(d, slug, r6["review"], r6["row"]) is True
+                ok6 and spends(d, slug, r6["review"]) is True
                 and work_count(d, slug, "ASK-7789", "sana/ask-7789-one-decision") == 4,
                 work_count(d, slug, "ASK-7789", "sana/ask-7789-one-decision"))
         ok6_second = apply_strike(d, slug, r6["pr"], r6["review"], r6["head"],
                                   second_major, "synthetic evidence 1479 round 6 second major")
         T.check("seat rounds: striking every blocker or major gives the round back",
-                ok6_second and spends(d, slug, r6["review"], r6["row"]) is False
+                ok6_second and spends(d, slug, r6["review"]) is False
                 and work_count(d, slug, "ASK-7789", "sana/ask-7789-one-decision") == 3,
                 work_count(d, slug, "ASK-7789", "sana/ask-7789-one-decision"))
 
@@ -618,12 +541,12 @@ def case_seat_rounds() -> None:
                    "review": review, "head": head, "seat": "claude-opus-5-6"}
             write_ledger(d, [row])
             before = work_count(d, slug_, issue, branch)
-            counts_before = spends(d, slug_, review, row)
+            counts_before = spends(d, slug_, review)
             ok = apply_strike(d, slug_, pr, review, head, finding,
                               f"synthetic evidence {label}")
             T.check(f"seat rounds: {label} gives the round back when its only major is struck",
                     before == 1 and counts_before is True and ok
-                    and spends(d, slug_, review, row) is False
+                    and spends(d, slug_, review) is False
                     and work_count(d, slug_, issue, branch) == 0,
                     (before, work_count(d, slug_, issue, branch)))
 
@@ -637,7 +560,7 @@ def case_seat_rounds() -> None:
         write_ledger(d, [row])
         ok = apply_strike(d, slug, 6, review, "6000001", finding, "synthetic minor evidence")
         T.check("seat rounds: striking a minor alone does not give a round back",
-                ok and spends(d, slug, review, row) is True
+                ok and spends(d, slug, review) is True
                 and work_count(d, slug, "ASK-6", "sana/ask-6-minor") == 1,
                 work_count(d, slug, "ASK-6", "sana/ask-6-minor"))
 
@@ -674,7 +597,7 @@ def report_rows(env: dict) -> list:
 
 
 def kimi_rounds(env: dict, issue: str, branch: str, pr: int, heads: list) -> None:
-    """Four reviews by a seat with no tools: both codex seats failed beside each."""
+    """Four counted reviews, both Codex logins failed beside each."""
     reviews = Path(env["CAP_LADDER_REVIEWS"])
     rows = []
     for n, short in enumerate(heads, 1):
@@ -736,8 +659,8 @@ def case_unread_head_before_any_rung() -> None:
             sigs = m.review_sigs("o/r", pr, reviews, head, branch=branch, issue=issue)
         except TypeError:
             sigs = m.review_sigs("o/r", pr, reviews, head)
-        T.check("unread head: review_sigs returns [] for a marker over four no-tools rounds",
-                sigs == [], sigs)
+        T.check("unread head: four rounds beside failed logins are still the cap, so a rung follows the read",
+                sigs == [f"reviewcap:o/r#{pr}"], sigs)
 
 
 def ci_world(td: str, unread: bool) -> dict:
@@ -885,9 +808,9 @@ def case_count_only_asks_matching_rows() -> None:
         original = rr.round_counts
         asked = []
 
-        def spy(d_, slug_, review, row=None):
+        def spy(d_, slug_, review):
             asked.append(Path(str(review)).name)
-            return original(d_, slug_, review, row)
+            return original(d_, slug_, review)
 
         rr.round_counts = spy
         try:
@@ -1337,7 +1260,7 @@ def case_dispute_without_a_test() -> None:
 
 
 def case_judge_waits_for_a_counted_round() -> None:
-    """A judge that leaves no counted tools-seat round has not landed."""
+    """A judge that leaves no counted round has not landed."""
     finding = "major|app.txt|1|synthetic evidence-only dispute"
     with tempfile.TemporaryDirectory() as td:
         env, repo, head, review = _dispute_world(td, [finding])
@@ -1354,17 +1277,17 @@ def case_judge_waits_for_a_counted_round() -> None:
                 any(r.get("issue") == "ASK-7789" and r.get("red") and r.get("decision") == "JUDGE"
                     for r in report_rows(env)), report_rows(env))
 
-        judge_mode(td, "no-tools")
+        judge_mode(td, "no-row")
         out2 = T.ladder(env, "--apply")
         row = state_row(env, "ASK-7789")
-        T.check("judge no-tools round: the next run starts the judge again, still no rung",
+        T.check("judge with no round recorded: the next run starts the judge again, still no rung",
                 len(T.log(env, "reviewer")) == 2 and flag in T.ledger_row(env, "ASK-7789")
                 and row.get("rung") == 0 and not row.get("history") and "no rung" in out2,
                 (out2, row, T.ledger_row(env, "ASK-7789")))
-        T.check("judge no-tools round: one raise only for the entry",
+        T.check("judge with no round recorded: one raise only for the entry",
                 T.raised_prs(env) == [1479], T.raised_prs(env))
         dry = T.ladder(env)
-        T.check("judge no-tools round: dry says it would retry the judge, no rung",
+        T.check("judge with no round recorded: dry says it would retry the judge, no rung",
                 "would retry the Opus judge" in dry and "no rung" in dry, dry)
 
         judge_mode(td, "lands")
@@ -1473,7 +1396,7 @@ def case_unsettled_claim_retries_only_the_judge() -> None:
                 runs.is_file() and len(runs.read_text().splitlines()) == 1,
                 runs.read_text() if runs.is_file() else "missing")
 
-        judge_mode(td, "no-tools")
+        judge_mode(td, "no-row")
         out2 = T.ladder(env, "--apply")
         row = state_row(env, "ASK-7789")
         T.check("unsettled claim: the retry is the judge only, no second settlement, no rung",

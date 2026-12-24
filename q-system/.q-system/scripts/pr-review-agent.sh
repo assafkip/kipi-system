@@ -826,8 +826,8 @@ for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
   [ -f "$_f" ] || continue
   review_is_usable "$_f" || continue
   # Both this per-PR count and review-rounds.py count ask round_counts, and the
-  # larger wins. Fixing only one count leaves the other one capping no-tools
-  # rounds, so both call the same verb. A failed python read prints no 0, so
+  # larger wins. Fixing only one count leaves the other one capping a round that a
+  # dispute gave back, so both call the same verb. A failed python read prints no 0, so
   # the round counts: unknown is not a free round.
   _counts="$(python3 "$SCRIPT_DIR/review-rounds.py" counts --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --review "$_f" 2>/dev/null)"
   [ "$_counts" = "0" ] || PRIOR_ROUNDS=$((PRIOR_ROUNDS + 1))
@@ -2097,6 +2097,9 @@ _ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude 
 [ -n "$_ROUTED" ] && CLAUDE_MODEL="$_ROUTED"
 # Read once and dropped, so a ladder or seat this run starts does not inherit it.
 REVIEW_SEAT="${KIPI_REVIEW_SEAT:-}"; unset KIPI_REVIEW_SEAT
+# This script still reads it below; a program the reader starts must not. A test run by the
+# second seat took itself for a second read and blocked PR #1508 on a red GitHub never had.
+export -n KIPI_RISK_SEAT_SHA 2>/dev/null || true
 cp "$PR_CONTEXT_DIR/pr.files" "$PR_CONTEXT_DIR/pr.fork"
 REVIEW_CHAIN="$(review_chain --files-from "$PR_CONTEXT_DIR/pr.fork" --diff-from "$PR_CONTEXT_DIR/pr.diff")"
 # --name-only prints the new name of a rename only, and a delta round's pr.diff holds just the
@@ -3392,7 +3395,6 @@ PY
 if [ "$REVIEW_USABLE" = 1 ] && [ -n "$WORK_BRANCH$WORK_ISSUE" ]; then
   python3 "$SCRIPT_DIR/review-rounds.py" record --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" \
     --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --review "$REVIEW" \
-    --seat "$REVIEWED_BY" \
     || echo "  WARN: could not record this round against its work (issue $WORK_ISSUE, branch $WORK_BRANCH)" >&2
 fi
 

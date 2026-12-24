@@ -34,6 +34,8 @@ allowed_files:
   - q-system/.q-system/scripts/test/test_cap_ladder_same_head_carry.py
   - q-system/.q-system/scripts/test/test-pr-owner.py
   - q-system/.q-system/tests/test_cap_states.py
+  - q-system/.q-system/tests/conftest.py
+  - q-system/.q-system/scripts/test/test_cap_ladder_unread_read.py
   - q-system/.q-system/scripts/test/test-converge.sh
   - q-system/.q-system/scripts/test/test-dispatch-branch-refusal-exit.sh
   - q-system/.q-system/scripts/test/test-review-reopen-refusal.sh
@@ -91,10 +93,8 @@ Rung 4 closed PR 1482 at 5:00 PM and PR 1489 at 5:13 PM Pacific on 2026-12-22. I
 
 ### Rounds
 
-- Only a round whose seat could do the job counts toward the cap: `tools: true`, or `needs_tools: false` on a text-only job.
-- `review-rounds.py` gets one function for it. The reviewer's own per-PR count (`PRIOR_ROUNDS` in `pr-review-agent.sh`) and the work-keyed count both call it. Today they are two counts and the larger wins, so fixing one fixes nothing.
-- This lands before `road-08a-tools-fork`, so records have no `tools` yet. A missing field is read from the seat: `codex:` and Claude have tools, `bedrock:` has none. A seat nobody can name counts, so a lost record cannot give endless rounds.
-- The old round rows have no seat. Read it from the failed-seat files beside the review. That rule agreed with the saved `reviewed_by` on 693 of 693 records. New rows carry the seat.
+- Every usable round counts toward the cap, whoever read it. The first version left out rounds by a seat with no tools. Since PR 1568 and PR 1622 code goes only to a reader with tools, so a round with none is a text change and must count. The old rule guessed the seat from failed-login files and dropped real Opus rounds on 24 live work keys (review of 2026-12-24, 3:49 AM Pacific). Whether a reviewer had tools is ASK-7844's `had_tools`, and the count does not ask it.
+- `review-rounds.py` gets one function for what counts. The reviewer's own per-PR count (`PRIOR_ROUNDS` in `pr-review-agent.sh`) and the work-keyed count both call it. Today they are two counts and the larger wins, so fixing one fixes nothing.
 - A struck finding gives its round back when nothing else in that round blocks.
 
 ### A false finding has an exit
@@ -141,13 +141,13 @@ Running it twice changes nothing the second time. A PR that will not reopen leav
 
 Red on main first. Add cases to `test_cap_ladder.py`, `test_cap_ladder_review_caps.py`, `test_cap_ladder_no_same_head.py` and `test-review-round-cap.sh`. Use these fields. Never copy review text.
 
-- ASK-7814: branch `sana/ask-7814-base-red`, PR 1482. Round heads `56c3879d5`, `9e5ff1a6e`, `90222fcc4`, `fce0a650e`, all by Kimi: 4 rounds on main, 0 after. Rung 1 was taken on PR 1447, rungs 2 and 3 on 1482. Head at the close `8ba53e5b3`, never read. Children ASK-7908, 7909, 7910.
-- ASK-7444: branch `sana/ask-7444-waits`, PR 1489. Round heads `518e1e549`, `0babdd8ff`, `02adce16b`, `27b6b1535`, all by Kimi: 4 on main, 0 after. Rungs 1 and 2 were taken on PRs 1390 and 1409. Head at the close `cfa086584`, never read, with `validate` still running. Children ASK-7911 to 7915.
-- ASK-7789: branch `sana/ask-7789-one-decision`, PR 1479. Six rounds by Kimi: 6 on main, 0 after. Head `caacee230`, not read. Rounds 4 and 5 were false and end as struck. Round 6 was true and stays open.
+- ASK-7814: branch `sana/ask-7814-base-red`, PR 1482. Round heads `56c3879d5`, `9e5ff1a6e`, `90222fcc4`, `fce0a650e`, all by Kimi: 4 rounds on main, 4 after, so its unread head is read before any rung. Rung 1 was taken on PR 1447, rungs 2 and 3 on 1482. Head at the close `8ba53e5b3`, never read. Children ASK-7908, 7909, 7910.
+- ASK-7444: branch `sana/ask-7444-waits`, PR 1489. Round heads `518e1e549`, `0babdd8ff`, `02adce16b`, `27b6b1535`, all by Kimi: 4 on main, 4 after. Rungs 1 and 2 were taken on PRs 1390 and 1409. Head at the close `cfa086584`, never read, with `validate` still running. Children ASK-7911 to 7915.
+- ASK-7789: branch `sana/ask-7789-one-decision`, PR 1479. Six rounds by Kimi: 6 on main, 4 after the two false ones are struck. Head `caacee230`, not read. Rounds 4 and 5 were false and end as struck. Round 6 was true and stays open.
 - Two more false findings must end as struck: chief PR 804 round 1, and PR 1429 round 3.
-- Control: the same three histories with the seat set to Opus still reach the cap at 3.
+- Control: the same three histories reach the cap at 3, also with both failed-login files beside each review.
 
-One mutant for each decision point, and each must turn a named test red: (1) a no-tools round counts; (2) an unnamed seat does not count; (3) only one of the two counts is fixed; (4) a test that stays green with its break strikes a finding; (5) the kept-PR skip comes back; (6) a rung runs while CI is running; (7) the rung count survives a merge; (8) the branch is built from the ticket; (9) the closing rung is taken with no name; (10) an unread head is closed without its read or its one pass; (11) refold cancels a started child; (12) refold drops a child's comments.
+One mutant for each decision point, and each must turn a named test red: (1) a struck round still counts; (2) a round beside failed-login files does not count; (3) only one of the two counts is fixed; (4) a test that stays green with its break strikes a finding; (5) the kept-PR skip comes back; (6) a rung runs while CI is running; (7) the rung count survives a merge; (8) the branch is built from the ticket; (9) the closing rung is taken with no name; (10) an unread head is closed without its read or its one pass; (11) refold cancels a started child; (12) refold drops a child's comments.
 
 ### Added on 2026-12-23, from the second read of merged PRs
 
@@ -196,7 +196,7 @@ This spec closes at BUILT, because the merge gate refuses an open spec and the R
 ## Deliverables
 
 <!-- Check each box when it ships; close refuses until checked count equals deliverables_count (locked at issue-start). -->
-- [x] Only a round by a seat that could do the job counts toward the cap, in both counts
+- [x] Every usable round counts toward the cap but one whose blockers and majors are all struck, in both counts
 - [x] A disputed finding is settled by a test on its own input. A false claim is struck and its round is given back
 - [x] An unread head gets one review before any rung
 - [x] No rung is taken while a required CI check is running
