@@ -52,6 +52,9 @@ RECHECK_TIMEOUT_S = 240  # inside the dispatcher's pick; the slowest real pair t
 NEW, KNOWN, NOT_BASE_RED = 10, 0, 1
 
 FAILED = re.compile(r"^\s*FAILED (\S+\.py)((?:::.*?)?)(?: - .*)?$")
+# A collection error has no FAILED node id to replay: the build may have broken
+# an import for the whole file, so it is never evidence of a red base.
+ERROR = re.compile(r"^\s*ERROR\s")
 # verify.sh's say() pads a short name to 28 columns. A suite may be one file, which
 # verify.sh runs from the repo root, and its name ends in .py.
 SUITE = re.compile(r"^  pytest:(\S+)(?: \([^)]*\))? +(ok|FAILED)\b")
@@ -61,7 +64,7 @@ CHECK = re.compile(r"^🥊 ([A-Za-z0-9_.-]{1,40})[: (]")
 # A pytest suite may be a directory or one file, with an optional parenthesized
 # note. Anything left after those names is a non-pytest check: not replayable.
 VERIFY_FAILED = re.compile(r"^verify\.sh FAILED \(\d+/\d+\): (.*?)(?:; then the clock ended the run)?$")
-PYTEST_SUITE_NAME = re.compile(r"pytest:\S+(?:\s+\([^)]*\))?")
+PYTEST_SUITE_NAME = re.compile(r"pytest:(\S+)(?:\s+\([^)]*\))?")
 # run_check prints a failed non-pytest check as "  <name> ... FAILED"; a pytest
 # suite line is the SUITE shape above and is excluded here.
 FAILED_CHECK = re.compile(r"^  (?!pytest:).*?\S\s+FAILED\s*$")
@@ -121,17 +124,24 @@ def parse_refusal(text: str) -> list | None:
     # summary scan below.
     if any(FAILED_CHECK.match(line) for line in lines):
         return None
+    # A collection ERROR has no FAILED node id to replay, so one failed test must
+    # not make another suite's build-caused error look like a red base.
+    if any(ERROR.match(line) for line in lines):
+        return None
     checks = {m.group(1) for m in map(CHECK.match, lines) if m}
     if not checks or not checks <= {"pytest", "verify"}:
         return None
+    failed_suites = []
     for line in lines:
         if line.startswith("verify.sh FAILED"):
             m = VERIFY_FAILED.match(line)
             if not m:
                 return None
             rest = m.group(1)
-            if not PYTEST_SUITE_NAME.search(rest) or PYTEST_SUITE_NAME.sub("", rest).strip():
+            named = [s.group(1) for s in PYTEST_SUITE_NAME.finditer(rest)]
+            if not named or PYTEST_SUITE_NAME.sub("", rest).strip():
                 return None
+            failed_suites += named
     groups, listed, cur = {}, [], None
     for line in text.splitlines():
         s, l, f = SUITE.match(line), LISTED.match(line), FAILED.match(line)
@@ -151,6 +161,14 @@ def parse_refusal(text: str) -> list | None:
             if node not in cur["failed"]:
                 cur["failed"].append(node)
     out = [g for g in groups.values() if g["failed"]]
+    # verify.sh's summary names every failed suite. A named suite with no FAILED
+    # line (a collection error, no tests ran) is this build's own, not base-red,
+    # even when another suite's failed test is red on main.
+    if failed_suites:
+        have = {g["suite"] for g in out}
+        missing = {"." if s.endswith(".py") else s for s in failed_suites} - have
+        if missing:
+            return None
     return out or None
 
 

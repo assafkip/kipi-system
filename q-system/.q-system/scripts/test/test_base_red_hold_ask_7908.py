@@ -297,6 +297,46 @@ def test_a_colon_free_non_pytest_check_is_not_replayed(rig: Rig) -> None:
     assert not rig.held(issue)
 
 
+def test_a_collection_error_in_another_suite_keeps_the_charge(rig: Rig) -> None:
+    issue = "ASK-T8154"
+    text = ("  pytest:tests                 FAILED\n"
+            "      FAILED test_red.py::test_red - assert False\n"
+            "  pytest:q-system/.q-system/tests (mac_only only) FAILED\n"
+            "      ERROR q-system/.q-system/tests/test_broken.py - ImportError: boom\n"
+            "      ---- tail of the run ----\n"
+            "      E   ImportError: boom\n"
+            "🥊 verify: refused (1.00 seconds)\n"
+            "verify.sh FAILED (2/3): pytest:tests pytest:q-system/.q-system/tests (mac_only only)\n")
+    p = rig.run(issue, refusal_text=text)
+    assert p.returncode == 7, p.stdout + p.stderr
+    assert "Reason [commit-refused]" in p.stdout, p.stdout
+    assert count(rig.attempts, issue) == 1
+    assert not rig.held(issue)
+
+
+def test_a_collection_error_in_the_same_root_run_keeps_the_charge(rig: Rig) -> None:
+    issue = "ASK-T8155"
+    text = ("FAILED tests/test_red.py::test_red - assert False\n"
+            "ERROR tests/test_broken.py - ImportError: boom\n"
+            "🥊 pytest: Tests red. (1.17 seconds)\n")
+    p = rig.run(issue, refusal_text=text)
+    assert p.returncode == 7, p.stdout + p.stderr
+    assert "Reason [commit-refused]" in p.stdout, p.stdout
+    assert count(rig.attempts, issue) == 1
+    assert not rig.held(issue)
+
+
+def test_a_failed_suite_with_no_replayable_failure_is_not_base_red() -> None:
+    mod = base_red_module()
+    text = ("  pytest:tests                 FAILED\n"
+            "      FAILED tests/test_red.py::test_red - assert False\n"
+            "  pytest:q-system/.q-system/tests (mac_only only) FAILED\n"
+            "      no tests ran\n"
+            "🥊 verify: refused (1.00 seconds)\n"
+            "verify.sh FAILED (2/3): pytest:tests pytest:q-system/.q-system/tests (mac_only only)\n")
+    assert mod.parse_refusal(text) is None
+
+
 def test_padded_suite_labels_and_selected_counts_are_read() -> None:
     mod = base_red_module()
     for suite_line in (
