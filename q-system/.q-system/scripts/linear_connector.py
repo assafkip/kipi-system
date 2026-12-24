@@ -29,6 +29,9 @@ UUID = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$", re.I)
 _READ = re.compile(
     r"^(?:(?:Aggregate|Check|Describe|Extract|Get|List|Query|Read|Retrieve|Search|Suggest|View)(?=[A-Z_]|$)"
     r"|(?:aggregate|check|describe|extract|get|list|query|read|retrieve|search|suggest|view|whoami)(?=[A-Z_]|$))")
+# create_issue, close_issues. Not create_kms_issuer or issue_cert: another connector's
+# tools, refused by mistake when this read "issue" anywhere (PR #1579 round 1).
+_AN_ISSUE = re.compile(r"_issues?(?:_|$)")
 _PASCAL = re.compile(r"^[A-Z][a-z]+(?:[A-Z][a-z]*)+$")
 
 # The tools that make, change or reopen a ticket, and the shape each one speaks.
@@ -58,7 +61,7 @@ DeleteProjectUpdateDraft DeleteProjectView DeletePullRequestComment DeleteReview
 DeleteTeamResource DeleteUserSkill DeleteWorkspaceResource EditComment EditPullRequestComment
 EnablePullRequestAutoMerge GenerateReleaseNoteContent MergeInitiativeLabels MergeIssueLabels
 MergeProjectLabels MergePullRequest PinDocument PostComment PrepareFileUpload PromptCodingSession
-RemoveTeamMember RerunPullRequestReview ResolveComment RestoreDocument RestoreInitiative
+RemoveTeamMember ReportMissingFeature RerunPullRequestReview ResolveComment RestoreDocument RestoreInitiative
 RestoreInitiativeLabel RestoreIssueLabel RestoreProject RestoreProjectLabel RetireInitiativeLabel
 RetireIssueLabel RetireProjectLabel RetryPullRequestCheck RunAutomation SaveReviewCriterion
 SetReminder ShareDocument StopCodingSession SubmitPullRequestReview SubmitToolFeedback
@@ -96,7 +99,7 @@ def linear_tool(tool_name):
     if "linear" in server.lower():
         return tool
     if UUID.match(server) and (
-            tool in WRITES or _PASCAL.match(tool) or "issue" in tool.lower()):
+            tool in WRITES or _PASCAL.match(tool) or _AN_ISSUE.search(tool)):
         return tool
     return ""
 

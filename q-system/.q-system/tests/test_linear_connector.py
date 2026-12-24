@@ -84,7 +84,7 @@ def test_the_known_list_is_what_the_connector_offers():
 
 
 def test_a_write_no_check_knows_is_refused_by_name(hook):
-    for tool in ("mcp__linear__IssueCreate", "mcp__linear__make_ticket", f"mcp__{BY_ID}__FileIssue"):
+    for tool in ("mcp__linear__IssueCreate", "mcp__linear__make_ticket", f"mcp__{BY_ID}__FileIssue", f"mcp__{BY_ID}__close_issues"):
         why = hook(tool, {"title": "x"})
         assert tool in why and "no check knows it" in why
 
@@ -94,7 +94,8 @@ def test_reading_tools_and_other_servers_are_free(hook):
     assert len(reads) > 50
     assert {lc.kind(f"mcp__{s}__{t}") for t in reads for s in ("linear", BY_ID)} == {"read"}
     assert hook("mcp__linear__ListNewThings", {}) == "" == hook("mcp__linear__list_issues", {})
-    for other in (f"mcp__{BY_ID}__create_draft", "mcp__github__CreateIssue", "Bash"):
+    for other in (f"mcp__{BY_ID}__create_draft", f"mcp__{BY_ID}__create_kms_issuer", f"mcp__{BY_ID}__issue_cert",
+                  "mcp__github__CreateIssue", "Bash"):
         assert lc.kind(other) == "" and hook(other, {"title": "x"}) == ""
 
 

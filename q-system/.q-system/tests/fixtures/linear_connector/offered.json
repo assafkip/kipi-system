@@ -1,5 +1,5 @@
 {
- "captured": "deferred tool lists of Claude Code sessions, 2026-12-22T21:01 to 2026-12-24T03:38 UTC",
+ "captured": "attachment.addedNames of every Claude Code session log, 2026-12-21T16:14 to 2026-12-24T06:11 UTC",
  "tools": [
   "AddTeamMember",
   "AggregateInitiatives",
@@ -117,6 +117,7 @@
   "ReadFile",
   "ReadSkillGuide",
   "RemoveTeamMember",
+  "ReportMissingFeature",
   "RerunPullRequestReview",
   "ResolveComment",
   "RestoreDocument",
