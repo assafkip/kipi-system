@@ -110,6 +110,7 @@ TEST BUDGET (fixed per issue; this overrides any broader test habit):
 - Run the required check from this ticket plus one mutant per new decision point, each against the one test file that should kill it.
 - Run only the test file(s) named in this ticket and the one test file you add. Use at most one neighbouring test file, named by path, and only when it calls the changed function by name and the change alters that function's contract.
 - No main suite, no sweeps, no bare pytest over a directory. CI runs the full suite once per PR.
+- To run a test against main: when `git diff --quiet origin/main` passes, your own tree is main, so run it there. Otherwise unpack only the folders that test needs (`git archive origin/main <folder>`), never the whole repo.
 
 EOF
   printf '%s' "$1"
@@ -265,6 +266,27 @@ print(json.dumps(cfg, separators=(",", ":")))
 PY
 }
 
+# A BUILD'S TEMP FOLDER ENDS WITH THE BUILD (ASK-7444). OpenCode's scratch is
+# $TMPDIR/opencode, one folder for all builds, and nothing emptied it for a day. On
+# 2026-12-23 one ticket's builds unpacked main there twice to run one test, 0.5 GB each,
+# and the disk went under its 5 GB floor. The worker's timeout sends TERM and then KILL,
+# and no trap outlives KILL, so each build also removes the folders whose build (the pid in
+# the name) is gone. They sit inside $TMPDIR/opencode, where disk_janitor.py's opencode-tmp
+# rule is the last net.
+own_build_tmp() {
+  local base="${TMPDIR:-/tmp}/opencode" d pid
+  mkdir -p "$base" || return 1
+  for d in "$base"/build-*.*; do
+    [ -d "$d" ] || continue
+    pid="${d##*/build-}"; pid="${pid%%.*}"
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    kill -0 "$pid" 2>/dev/null || rm -rf -- "$d"
+  done
+  build_tmp="$(mktemp -d "$base/build-$$.XXXXXX")" || return 1
+  trap 'rm -rf -- "$build_tmp"' EXIT  # bash runs it on TERM too
+  export TMPDIR="$build_tmp"
+}
+
 verb="${1:-}"; shift || true
 MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; FILES_FROM=""; CODEX_MODEL=""; SANDBOX="-s read-only"
 while [ $# -gt 0 ]; do
@@ -292,6 +314,7 @@ case "$verb:$MODEL" in
     [ -x "$timeout_shell" ] || die "shell timeout wrapper is not executable: $timeout_shell"
     export KIPI_FLEET_REAL_SHELL="${KIPI_FLEET_REAL_SHELL:-${SHELL:-/bin/zsh}}"
     base_config="${OPENCODE_CONFIG_CONTENT:-}"
+    own_build_tmp || die "no temp folder for the build"
     # A REFUSED BUILD MOVES DOWN THE CHAIN, NEVER CLOSED (founder 2026-12-21, ASK-7844):
     # --model first, then routes.jobs.worker.fallback's bedrock: links (Kimi). On
     # 2026-12-21 one bad Linear tool schema made Bedrock refuse every Ergo build and

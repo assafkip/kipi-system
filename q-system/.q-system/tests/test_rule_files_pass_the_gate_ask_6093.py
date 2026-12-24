@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parents[3]
 DEBT = REPO / "q-system" / ".q-system" / "rule-section-debt.json"
 # The debt only shrinks. Adding a hash is how this check would be switched off, so the
 # number is written twice. Lower it when a section gains an enforcer.
-DEBT_MAX = 207
+DEBT_MAX = 206
 # Enforcers are often written with the laptop path of this same repo.
 SELF = "~/projects/kipi-system/"
 
@@ -77,7 +77,7 @@ def test_NEGATIVE_the_PR_1036_change_is_refused(gate):
     text = "\n".join(l for l in gate.read_text(str(f)).splitlines()
                      if not l.startswith(("Rule-ID:", "Enforced by:")))
     bad = judge(gate, f, text, json.loads(DEBT.read_text())["sections"])
-    assert bad == [("## Commands", "no 'Rule-ID:' line")]
+    assert bad == [("## Project Structure", "no 'Rule-ID:' line"), ("## Commands", "no 'Rule-ID:' line")]
 
 
 def test_NEGATIVE_an_enforcer_that_does_not_exist_is_refused(gate):
