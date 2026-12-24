@@ -118,16 +118,37 @@ def load_runs(repo: str, since: datetime, runs_json: str | None, limit: int = 10
     else:
         if os.environ.get("PYTEST_CURRENT_TEST"):
             raise MS.SourceError("refused: live gh read under pytest (pass --runs-json)")
-        out = subprocess.run(["gh", "run", "list", "--repo", repo, "--branch", "main", "--event", event,
-                              "--created", f">={since.date().isoformat()}", "--limit", str(limit),
-                              "--json", RUN_FIELDS], capture_output=True, text=True, timeout=120)
-        if out.returncode != 0:
-            raise MS.SourceError(f"gh run list rc={out.returncode}: {out.stderr.strip()[:300]}")
-        rows = json.loads(out.stdout or "[]")
-        # A full page means older runs were cut off and the baseline is short.
-        if len(rows) >= limit:
-            raise MS.SourceError(f"gh run list returned {len(rows)} rows = --limit {limit}; window truncated")
+        rows = week_pages(since.date(), datetime.now(timezone.utc).date(),
+                          lambda created: _run_page(repo, event, created, limit))
     return [r for r in rows if r.get("event") == event and r.get("createdAt")]
+
+
+def week_pages(first, last, page) -> list[dict]:
+    """Every run from day `first` to day `last`, asked for one week at a time.
+
+    WHY (ASK-7886). GitHub returns at most 1000 runs for one filtered search. Main
+    passed 1000 push runs in this loop's 42-day window on 2026-12-22, so the loop
+    exited "nothing judged" each day and stopped counting red nightly runs."""
+    seen, day = {}, first
+    while day <= last:
+        end = min(day + timedelta(days=6), last)
+        for r in page(f"{day.isoformat()}..{end.isoformat()}"):
+            seen[r["databaseId"]] = r
+        day = end + timedelta(days=1)
+    return list(seen.values())
+
+
+def _run_page(repo: str, event: str, created: str, limit: int) -> list[dict]:
+    out = subprocess.run(["gh", "run", "list", "--repo", repo, "--branch", "main", "--event", event,
+                          "--created", created, "--limit", str(limit), "--json", RUN_FIELDS],
+                         capture_output=True, text=True, timeout=120)
+    if out.returncode != 0:
+        raise MS.SourceError(f"gh run list rc={out.returncode}: {out.stderr.strip()[:300]}")
+    rows = json.loads(out.stdout or "[]")
+    # A full page means older runs were cut off and the baseline is short.
+    if len(rows) >= limit:
+        raise MS.SourceError(f"gh run list returned {len(rows)} rows = --limit {limit} for {created}; window truncated")
+    return rows
 
 
 def load_commits_json(path: str) -> list[dict]:

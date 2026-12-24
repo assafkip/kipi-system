@@ -101,16 +101,10 @@ SH
   chmod +x "$FAKE_REPO/kipi"
 }
 
-# KIPI_DISPATCH_MAX IS PINNED HIGH ON PURPOSE (PR #39 review r3, finding 2).
-# The dispatcher's concurrency cap counts live converge runs from the GLOBAL
-# process table, so without this the suite is at the mercy of whatever else is
-# running on the box: two unrelated converge runs and the dispatcher skips
-# before it reaches anything under test, taking 8 of 16 cases red. That is the
-# flakiness previously blamed on one case; it was the cap all along.
 run_dispatch() {
   ( cd "$FAKE_REPO" && HOME="$ROOT/home" PATH="$ROOT/bin:$PATH" \
       KIPI_REPO="$FAKE_REPO" KIPI_NOTIFY="$ROOT/notify.sh" \
-      KIPI_DISPATCH_DAILY_MAX=9 KIPI_DISPATCH_MAX=999 \
+      KIPI_DISPATCH_DAILY_MAX=9 \
       bash "$DISPATCH" 2>&1 )
 }
 
@@ -296,11 +290,8 @@ else
 fi
 
 # --- 6. the duplicate guard actually fires, driven for real -----------------
-# The behavioural half of case 5, restored once BOTH causes of its earlier
-# flakiness were understood and fixed: the issue id is unique per run (so two
-# runs of this suite cannot see each other's decoy) and run_dispatch pins
-# KIPI_DISPATCH_MAX (so the concurrency cap cannot skip before the guard is
-# reached). Blaming the process table was wrong; it was the cap.
+# The behavioural half of case 5. The issue id is unique per run, so two
+# runs of this suite cannot see each other's decoy.
 #
 # THIS IS THE CASE THAT CATCHES THE SIGPIPE BUG. A structural grep cannot: the
 # `ps ... | grep -q` spelling looked correct and failed ~35% of the time because
@@ -331,6 +322,24 @@ check "6b no budget slot is spent while the issue is already live" \
   "$(cat "$ROOT/home/.config/kipi/dispatch-count-"* 2>/dev/null || echo 0)" "0"
 
 kill "$DECOY2" 2>/dev/null
+pkill -f "$ROOT/converge.sh" 2>/dev/null
+
+# --- 7. live runs alone never hold a start (RULE-2026-12-23-NORUNCAP) --------
+# Three runs of other issues are live and the fixture has one repo, so the old cap (the number
+# of repos) skipped here: "skip: 3 converge run(s) live, cap 1".
+reset_state
+make_kipi alive
+for n in 1 2 3; do
+  bash "$ROOT/converge.sh" --issue "$ISS-other$n" --max-rounds 3 >/dev/null 2>&1 &
+  disown "$!" 2>/dev/null || true
+done
+sleep 1
+run_dispatch >/dev/null
+if dlog | grep "dispatched $ISS (confirmed running)" >/dev/null; then
+  ok "7 with 3 other runs live and 1 repo, the ticket still starts"
+else
+  bad "7 the number of live runs held a start" "$(dlog | tail -3)"
+fi
 pkill -f "$ROOT/converge.sh" 2>/dev/null
 
 echo
