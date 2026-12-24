@@ -891,9 +891,13 @@ class SharedTemp(unittest.TestCase):
         self.assertTrue(self.gone(d, **at))
 
     def test_a_process_younger_than_the_lock_does_not_keep_a_pytest_run(self):
-        d, at = self.pytest_run("pytest-41", 1.1, os.getpid())
-        lock = os.path.join(d, ".lock")
-        os.utime(lock, (0, 0))
+        later = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(later.wait)
+        self.addCleanup(later.kill)
+        d, at = self.pytest_run("pytest-41", 1.1, later.pid)
+        self.assertFalse(self.gone(d, **at))
+        written = time.time() - 60
+        os.utime(os.path.join(d, ".lock"), (written, written))
         self.assertTrue(self.gone(d, **at))
 
     def test_a_pytest_lock_that_names_no_process_keeps_the_run(self):

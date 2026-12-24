@@ -116,6 +116,7 @@ or null for an unreadable process table), JANITOR_APPS (where installed apps liv
 """
 import argparse
 import base64
+import calendar
 import copy
 import ctypes
 import csv
@@ -3875,17 +3876,18 @@ def _wrote_the_lock(pid, written):
     if not _pid_alive(pid):
         return False
     try:
-        r = subprocess.run(["ps", "-p", str(pid), "-o", "stat=", "-o", "lstart=", "-o", "comm="],
+        # In UTC: local time has one hour a year twice, and an hour of slack for it let a
+        # number that was reused within that hour keep the run (PR 1713 review).
+        r = subprocess.run(["ps", "-p", str(pid), "-o", "stat=", "-o", "lstart="],
                            capture_output=True, text=True, timeout=60,
-                           env=dict(os.environ, LC_ALL="C", LANG="C"))
-    except (OSError, subprocess.TimeoutExpired):
+                           env=dict(os.environ, LC_ALL="C", LANG="C", TZ="UTC"))
+        state, _, born = r.stdout.strip().partition(" ")
+        if state.startswith("Z"):
+            return False
+        # ps counts whole seconds, and Linux derives them from the boot time.
+        return calendar.timegm(time.strptime(born.strip(), "%a %b %d %H:%M:%S %Y")) <= written + 2
+    except (OSError, subprocess.TimeoutExpired, ValueError):
         return True
-    state, _, rest = r.stdout.strip().partition(" ")
-    if state.startswith("Z"):
-        return False
-    born = parse_ps_lstart(rest)
-    # One hour of slack: ps prints local time, and one hour a year exists twice.
-    return not born or born[0][0] <= written + 3600
 
 
 def load_config(home):
