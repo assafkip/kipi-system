@@ -96,7 +96,19 @@ TMP=""
 LUAR_STATE="$(mktemp -d "${TMPDIR:-/tmp}/kipi-luar-env.XXXXXX" 2>/dev/null || true)"
 [ -n "$LUAR_STATE" ] && export KIPI_LUAR_ENV_STATE_DIR="$LUAR_STATE"
 
+# ENDED BY THE CLOCK IS NOT A FAILED CHECK (ASK-7444). verify-throttle.sh ends a run that has held
+# the machine lock for 45 minutes and first writes "<epoch> <pid> <parent pid>" of it. This script
+# is that run, or its parent when only one suite took the lock (suite_sh). The run then stops at the
+# check that died: what it starts after that is killed two minutes later, before it can say why. With
+# no red before it, nothing was checked. The time keeps an old line of a reused pid out.
+_began="$(date +%s)"
+ended_by_clock() {
+  awk -v t="$_began" -v p="$$" '$1 >= t && ($2 == p || $3 == p) { hit = 1 } END { exit !hit }' \
+    "${KIPI_VERIFY_LOCK_DIR:-$HOME/.local/state/kipi}/verify-ended.log" 2>/dev/null
+}
+
 cleanup() {
+  local rc=$?
   if [ -n "$LUAR_STATE" ] && [ -d "$LUAR_STATE" ]; then rm -rf "$LUAR_STATE"; fi
   if [ -n "$TMP" ] && [ -d "$TMP" ]; then rm -rf "$TMP"; fi
   # The staged worktree lived under $TMP, so removing $TMP orphans its
@@ -106,6 +118,11 @@ cleanup() {
   # fills with dead paths until an add starts failing.
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
       -u GIT_COMMON_DIR git worktree prune >/dev/null 2>&1 || true
+  if [ "$rc" -ne 0 ] && [ ${#FAILED[@]} -eq 0 ] && ended_by_clock; then
+    echo "verify.sh: COLLISION, not a failed check. The run was ended after 45 minutes with the machine lock." >&2
+    echo "  Nothing was checked. Commit again." >&2
+    exit 75
+  fi
   return 0
 }
 trap cleanup EXIT
@@ -133,9 +150,13 @@ snapshot_collision() {
 
 # Does this git error name a lock or a name clash on shared state? Used to
 # classify, never to decide whether to refuse -- a refusal happens either way.
+# The two worktrees/ texts name no lock: `worktree add` reads the other runs' half-made
+# folders, and a prune can take ours before it is locked. Each run having its own name does
+# not help (ASK-7854: 6 of 800 adds made at the same moment, git 2.54). Only these two: a
+# "Permission denied" there is a real fault and stays exit 1.
 is_collision_error() {
   grep -qiE \
-    'index\.lock|\.lock.: File exists|already (exists|registered|checked out)|Another git process|unable to create.*lock' <<<"$1"
+    'failed to read .*worktrees/[^/]+/commondir|could not open .*worktrees/[^/]+/locked.* for writing: No such file|index\.lock|\.lock.: File exists|already (exists|registered|checked out)|Another git process|unable to create.*lock' <<<"$1"
 }
 
 case "$MODE" in
@@ -496,6 +517,12 @@ run_check() {
   if "$@" >/tmp/verify-$$-out 2>&1; then
     say "$name" "ok"
   else
+    if ended_by_clock; then
+      say "$name" "ended by the clock"
+      [ ${#FAILED[@]} -eq 0 ] && exit 75
+      echo "verify.sh FAILED (${#FAILED[@]}/${#RAN[@]}): ${FAILED[*]}; then the clock ended the run" >&2
+      exit 1
+    fi
     FAILED+=("$name")
     say "$name" "FAILED"
     # EVERY failure line, THEN the tail for context.
@@ -515,7 +542,7 @@ run_check() {
     _sum="$(grep -E '^(FAILED|ERROR) ' /tmp/verify-$$-out || true)"
     if [ -n "$_sum" ]; then
       _n=$(printf '%s\n' "$_sum" | wc -l | tr -d ' ')
-      printf '%s\n' "$_sum" | head -200 | sed 's/^/      /'
+      head -200 <<<"$_sum" | sed 's/^/      /'
       # `if`, NOT `[ ... ] && echo`. Under `set -e` a bare test that evaluates
       # FALSE returns 1 and kills the script mid-check -- which is exactly what
       # the first version of this block did, silently, before `say` could even

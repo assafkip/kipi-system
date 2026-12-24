@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.normpath(os.path.join(HERE, "..", "scripts"))
@@ -1116,6 +1117,28 @@ class TestRefusalShapesTheProseMissed(Base):
         self.assertEqual(rc, 0)
         self.assertTrue(self._failed_over(),
                         "the sentence was on stderr, which the detector never read")
+
+    def test_a_refusal_on_stderr_is_seen_when_its_reader_starts_late(self):
+        """One reader per pipe. communicate() read stderr too and threw its part away, so on a
+        busy machine the refusal was lost: no failover, and nothing in the caller's log
+        (GitHub run 51596268732, the case above went red)."""
+        real = keymod._pump_stderr
+
+        def late(stream, keep):
+            time.sleep(0.5)
+            try:
+                real(stream, keep)
+            except ValueError:
+                pass   # the old code had closed the pipe by now
+
+        err = io.StringIO()
+        self._refuse_key_1("stderr-only")
+        with unittest.mock.patch.object(keymod, "_pump_stderr", late), \
+                unittest.mock.patch.object(sys, "stderr", err):
+            rc = self.run_exec()
+        self.assertEqual(rc, 0)
+        self.assertTrue(self._failed_over(), "the refusal on stderr was read by nobody")
+        self.assertIn("run out of credit", err.getvalue())
 
     def test_a_rate_limit_is_not_an_exhausted_credit(self):
         """The negative that keeps the fix honest: a 429 must NOT burn key 2."""

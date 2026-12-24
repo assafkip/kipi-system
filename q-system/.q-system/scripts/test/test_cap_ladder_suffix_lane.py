@@ -40,6 +40,7 @@ def load(path: Path, name: str):
 def suffix_world(c, td: str, prs: list, capout: bool = True, ahead: int = 2) -> dict:
     """The base world with `prs` as o/r's open PRs, a fake reviewer and a checkout path."""
     env = c.make_world(Path(td))
+    c.mark_read(env, "o/r", "a" * 40)       # the unread head has its own file (ASK-7786)
     w = json.loads((Path(td) / "gh-world.json").read_text())
     w["o/r"] = [{"number": n, "headRefName": b, "headRefOid": "a" * 40, "title": "hiring signal (ASK-1)",
                  "baseRefName": "main", "url": f"u/{n}", "state": "OPEN"} for n, b in prs]

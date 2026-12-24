@@ -3,6 +3,7 @@ id: review-third-party-code-through-your-own-fork
 kind: pattern
 title: Review third-party code through your own fork
 date: 2026-11-09
+prose_accepted: 2026-12-24 held in the consulting repo by q-system/.q-system/scripts/test/test_third_party_fork_guard.py, no check here
 ---
 
 When you need to review, explore, or experiment with a codebase you do not own, first fork it into an account or namespace you control, then clone and work only from that fork. This removes any chance of an accidental push, branch creation, tag, or other write landing on the original repository, even if your credentials technically allow it.

@@ -56,6 +56,7 @@ def world(td: str) -> dict:
     env["CAP_LADDER_REVIEWER"] = f"{sys.executable} {rv}"
     env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "kipi-system", "path": td}])
     (Path(td) / "reviews").mkdir(exist_ok=True)
+    T.mark_read(env, "o/r", "a" * 40)       # the unread head has its own file (ASK-7786)
     return env
 
 
