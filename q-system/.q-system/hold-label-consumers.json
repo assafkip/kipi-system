@@ -490,6 +490,16 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
+    "fleet-sync-retry.py:DAILY_HUNG_S": {
+      "holds": true,
+      "reason": "No project is copied beside the daily sync. Past 4 hours that job counts as hung and is handed over once, so the wait has an owner.",
+      "clears_on": "com.kipi.lessons-daily ends, or the ticket worker fixes the hang after the hand-over"
+    },
+    "fleet-sync-retry.py:QUIET_BEFORE_MIN": {
+      "holds": true,
+      "reason": "A copy that is still running at 08:00 holds the updater's run marker and would stop the daily sync.",
+      "clears_on": "the daily sync has started and ended"
+    },
     "fleet_api_key.py:PAUSE_ALERT_HOURS": {
       "holds": false,
       "reason": "When an API key pause is reported.",
@@ -514,6 +524,16 @@
       "holds": false,
       "reason": "Seconds between asking a run to stop and killing it.",
       "clears_on": "not a wait"
+    },
+    "fleet_sync_commit.py:PICK_LASTS_H": {
+      "holds": false,
+      "reason": "How long a pick is a reason to copy a tree that is not main's tip. It ends a permission, it holds nothing.",
+      "clears_on": "not a wait"
+    },
+    "fleet_sync_commit.py:POLL_S": {
+      "holds": false,
+      "reason": "The pause between two looks at main's running tests. The whole wait is lessons-daily.sh's --wait-min, 20 minutes.",
+      "clears_on": "the tests of a newer commit end, or the 20 minutes are over"
     },
     "gate_parts.py:PART_TARGET_S": {
       "holds": false,

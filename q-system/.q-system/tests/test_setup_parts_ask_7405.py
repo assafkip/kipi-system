@@ -36,8 +36,10 @@ def commit(repo: Path, msg: str = "c") -> None:
 
 
 @pytest.fixture
-def fleet(tmp_path):
+def fleet(tmp_path, monkeypatch):
     """A skeleton whose shared files moved on once, and a project still on the first version."""
+    monkeypatch.setenv("KIPI_FLEET_SYNC_COMMIT", str(tmp_path / "pick.json"))
+    monkeypatch.setattr(setup_parts.fleet_sync_commit, "HISTORY", tmp_path / "history.jsonl")
     skel, proj = tmp_path / "skel", tmp_path / "proj"
     for f in setup_parts.SHARED:
         put(skel / f, "# v1\n")
@@ -69,6 +71,19 @@ def test_missing_parts_are_named_with_the_repair_and_the_project_is_only_read(fl
     assert row["commit check"]["why"] == "no lefthook.yml"
     assert all(v["next"] for v in row.values() if v["ok"] is False)
     assert snapshot(proj) == before
+
+
+def test_shared_files_are_level_with_the_last_copy_although_main_moved_on(fleet):
+    home, skel, proj = fleet
+    v1 = git(proj, "rev-parse", "HEAD").strip()
+
+    def level():
+        return setup_parts.parts(proj, skel)["shared files here"][0]
+    assert level() is False
+    setup_parts.fleet_sync_commit.HISTORY.write_text(json.dumps({"mode": "real", "only": "", "skeleton_sha": v1}) + "\n")
+    assert level() is True
+    setup_parts.fleet_sync_commit.write(git(skel, "rev-parse", "HEAD").strip())
+    assert level() is False
 
 
 def test_the_first_missing_day_stays_until_the_part_is_there(fleet):
@@ -199,7 +214,8 @@ def test_kipi_new_makes_a_project_with_every_file_part_and_the_check_on(tmp_path
     home.mkdir()
     put(skel / "q-system/CLAUDE.md", "x\n")
     for f in (*setup_parts.SHARED, "q-system/.q-system/scripts/setup_parts.py",
-              "q-system/.q-system/scripts/skeleton_bytes.py", "kipi-new-instance.sh", "settings-template.json", ".gitignore"):
+              "q-system/.q-system/scripts/skeleton_bytes.py",
+              "q-system/.q-system/scripts/fleet_sync_commit.py", "kipi-new-instance.sh", "settings-template.json", ".gitignore"):
         (skel / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / f, skel / f)
     shutil.copytree(ROOT / "plugins/prd-os/scripts", skel / "plugins/prd-os/scripts", dirs_exist_ok=True)

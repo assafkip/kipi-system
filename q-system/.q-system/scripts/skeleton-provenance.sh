@@ -40,6 +40,15 @@ if [ -z "$LOCAL_SHA" ] || [ -z "$REMOTE_SHA" ]; then
   echo "ABORT: could not resolve HEAD or $REMOTE $BRANCH to a commit."
   exit 1
 fi
+# THE DAY'S PICK IS ALSO MAIN (ASK-7405). The daily copy ships the newest commit whose tests
+# passed, and main may have moved on since. Comparing with the tip refused the whole copy when
+# a commit landed in the seconds before this check. Still proven: the commit is on main.
+if [ "$LOCAL_SHA" != "$REMOTE_SHA" ] \
+   && python3 "$(dirname "$0")/fleet_sync_commit.py" is-picked "$LOCAL_SHA" 2>/dev/null \
+   && git -C "$DIR" merge-base --is-ancestor "$LOCAL_SHA" "$REMOTE_SHA" 2>/dev/null; then
+  echo "provenance: OK $LOCAL_SHA (the day's picked commit; main is at $REMOTE_SHA)"
+  exit 0
+fi
 if [ "$LOCAL_SHA" != "$REMOTE_SHA" ]; then
   DRIFT="$(git -C "$DIR" rev-list --left-right --count "HEAD...FETCH_HEAD" 2>/dev/null || printf '? ?')"
   echo ""

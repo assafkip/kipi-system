@@ -67,6 +67,7 @@ def fleet(tmp_path):
                 commit(tmp_path / name, "newer")
                 return "ok"
             p.update, p.daily_seconds = update, lambda: self.daily
+            p.todays_commit = lambda: fsr.git(src, "rev-list", "-1", f"--before={fsr.day_start(now).isoformat()}", "HEAD")
             p.unblock = lambda name: self.cleared.append(name) or self.unblock_says
             p.hand_over = lambda name, why: self.handed.append((name, why)) or self.delivered
             p.reset_streak = lambda: self.resets.append(1)

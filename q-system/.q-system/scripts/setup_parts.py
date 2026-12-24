@@ -32,6 +32,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fleet_sync_commit  # noqa: E402
 import skeleton_bytes  # noqa: E402
 
 ROOT = Path(skeleton_bytes.SKELETON)
@@ -147,9 +148,14 @@ def parts(repo: Path, skel: Path, own: bool = False) -> dict:
         return _git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
 
     def level(at: str):
-        want = skeleton_bytes.blobs_at(str(skel), skeleton_bytes.main_ref(str(skel)))
+        # Against what the last copy shipped: main's newest commit is ahead of every project
+        # from the first merge after the copy on, and then each one read as missing.
+        shipped = fleet_sync_commit.picked() or fleet_sync_commit.last_shipped(fleet_sync_commit.HISTORY)
+        if not fleet_sync_commit.on_main(skel, shipped, skeleton_bytes.main_ref(str(skel))):
+            shipped = skeleton_bytes.main_ref(str(skel))
+        want = skeleton_bytes.blobs_at(str(skel), shipped)
         why = _shared(skeleton_bytes.blobs_at(str(repo), at), want, skeleton_bytes.shipped(str(skel)))
-        return not why, why or "as on kipi-system main"
+        return not why, why or "as the last copy shipped them"
 
     def commit_check():
         f, hook = repo / "lefthook.yml", _hook(repo)

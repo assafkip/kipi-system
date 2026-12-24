@@ -17,8 +17,9 @@ the same bytes. PROBE spans both halves the updater writes, q-system/ and then p
 projects, and 79 off for the commit one day older. The thirteenth had 3 off, one of them a
 *.bak its own .gitignore keeps out for good, so a file a project ignores is not asked for.
 
-WHAT IT OWES A PROJECT. Main as it stood at 08:00 today, or newer. Main moves about 40
-times a day, and chasing each commit would open a carry PR per project per half hour.
+WHAT IT OWES A PROJECT. The commit fleet_sync_commit.py picked for today's copy, or newer. It
+never picks a newer one on the same day: main moves about 40 times a day, and chasing it would
+open a carry PR per project per half hour. No pick since 08:00 means no copy ran, so it picks.
 It looks at the projects and not at the 08:00 run, so a run that never started is
 found the same way as one that failed.
 
@@ -58,6 +59,9 @@ SOURCE = HERE.parents[2]
 _spec = importlib.util.spec_from_file_location("preserve_scan", SOURCE / "kipi-update-preserve-scan.py")
 scan = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(scan)
+sys.path.insert(0, str(HERE))
+import fleet_sync_commit as fsc  # noqa: E402
+import skeleton_bytes  # noqa: E402
 DAILY_JOB = "com.kipi.lessons-daily"
 DAILY_HOUR = 8
 QUIET_BEFORE_MIN = 60       # start no project this close to the daily run: longer than one may take, below
@@ -93,18 +97,32 @@ def read_registry(path):
             and not (r.get("absent") and not os.path.isdir(os.path.expanduser(r["path"])))]
 
 
-def wanted_versions(source, since):
-    """Main at `since` and every commit after it, as (sha of the first, distinct probe trees)."""
-    first = git(source, "rev-list", "-1", "--first-parent", f"--before={since.isoformat()}", "HEAD")
+def todays_commit(source, since, dry=False):
+    """The commit today's copy ships, with `source` standing on it. "" when there is none."""
+    sha = fsc.picked(since)
+    if dry:
+        return sha or fsc.picked()
+    try:
+        if not sha:
+            return fsc.pick(source)[1]
+        if sha != fsc.git(source, "rev-parse", "HEAD"):
+            fsc.git(source, "checkout", "-q", "--detach", sha)
+        return sha
+    except RuntimeError as e:
+        raise ValueError(f"no commit to copy: {e}") from e
+
+
+def wanted_versions(source, first):
+    """`first` and every commit on main after it, as distinct probe trees."""
     if not first:
-        return "", []
+        return []
     trees, seen = [], set()
-    for sha in [first, *git(source, "rev-list", "--first-parent", f"{first}..HEAD").split()]:
+    for sha in [first, *git(source, "rev-list", "--first-parent", f"{first}..{skeleton_bytes.main_ref(str(source))}").split()]:
         key = tuple(git(source, "rev-parse", f"{sha}:{p}") for p in scan.PROBE)
         if key not in seen:
             seen.add(key)
             trees.append(scan.blobs(source, sha))
-    return first, [t for t in trees if t]
+    return [t for t in trees if t]
 
 
 def holds(row, versions):
@@ -120,10 +138,10 @@ def daily_job_seconds():
         return 0
     t = subprocess.run(["ps", "-o", "etime=", "-p", m.group(1)], capture_output=True, text=True).stdout.strip()
     days, _, clock = t.rpartition("-")
-    secs = 0
+    total = 0
     for part in clock.split(":"):
-        secs = secs * 60 + int(part or 0)
-    return max(secs + int(days or 0) * 86400, 1) if t else 0
+        total = total * 60 + int(part or 0)
+    return max(total + int(days or 0) * 86400, 1) if t else 0
 
 
 def run_updater(source, registry, name):
@@ -218,6 +236,7 @@ class Pass:
         self.unblock = lambda name: clear_leftovers(self.source, self.registry, name)
         self.hand_over, self.daily_seconds = hand_over, daily_job_seconds
         self.reset_streak = lambda: reset_streak(self.primary)
+        self.todays_commit = lambda: todays_commit(self.source, day_start(self.now), self.dry)
         self.undelivered = False
         begun = time.monotonic()
         self.clock = lambda: now + dt.timedelta(seconds=time.monotonic() - begun)
@@ -301,9 +320,10 @@ class Pass:
                 else:
                     self.undelivered = True
             return f"waiting: the daily run is still working ({ran // 60} min)"
-        target, self.versions = wanted_versions(self.source, day_start(self.now))
+        target = self.todays_commit()
+        self.versions = wanted_versions(self.source, target)
         if not self.versions:
-            raise ValueError(f"no readable main in {self.source}")
+            raise ValueError(f"no commit to copy in {self.source}")
         rows = read_registry(self.registry)
         if not rows:
             raise ValueError(f"no projects in {self.registry}")

@@ -464,7 +464,23 @@ fi
 # several times a day, so the tree would be behind by the time the updater proves it. Same
 # rule as that wrapper: never over a tracked change, never forced. A refused advance leaves
 # the updater to abort, which is right: that tree is not main.
+#
+# TO THE DAY'S PICK, NOT TO THE TIP (ASK-7405). fleet_sync_commit.py says why and is the only
+# one that chooses. It waits up to 20 minutes for main's running tests, so the lessons this run
+# published go out in this run. 3 means nothing newer is green: the copy goes on with the last
+# pick, and a project that missed it still gets it.
 advance_pinned_tree() {
+  local out rc=0
+  if [ -f "$SKEL/q-system/.q-system/scripts/fleet_sync_commit.py" ]; then
+    out="$(python3 "$SKEL/q-system/.q-system/scripts/fleet_sync_commit.py" pick --repo "$SKEL" \
+      --wait-min "${KIPI_SYNC_WAIT_MIN:-20}" 2>&1)" || rc=$?
+    case "$rc" in
+      0) echo "$(TS) the copy ships $out" >> "$LOG" ;;
+      3) echo "$(TS) the copy ships $out; no newer commit on main has green tests" >> "$LOG" ;;
+      *) echo "$(TS) pinned tree $SKEL not advanced: $out" >> "$LOG" ;;
+    esac
+    return 0
+  fi
   local dirt
   git -C "$SKEL" fetch -q origin main >> "$LOG" 2>&1 \
     || { echo "$(TS) could not fetch origin/main before the fan-out" >> "$LOG"; return 0; }

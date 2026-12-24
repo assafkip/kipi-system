@@ -39,6 +39,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import fleet_sync_commit
+
 
 def git_out(repo: str, *args: str) -> str | None:
     try:
@@ -109,6 +111,8 @@ def verdict(repo: str, history: Path, max_age: float, registry: Path | None = No
     if not sha:
         return False, "origin main SHA unknown (no origin, or ls-remote failed)"
     head = git_out(repo, "rev-parse", "HEAD")
+    if head and head == fleet_sync_commit.picked():
+        sha = head      # what a copy ships today; the updater proves it is on main
     if head != sha:
         return False, f"skeleton HEAD {str(head)[:10]} is not origin/main {sha[:10]}"
     row, why = newest_full_real_row(history)
