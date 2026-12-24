@@ -432,15 +432,17 @@ def test_a_merge_of_a_branch_that_is_not_on_main_is_read_again(at_close, order):
     assert carry(repo, base, approved).startswith("no: ")
 
 
-def _hold(repo, tmp, base, seat):
-    """risk_hold on the head, for a HIGH change that claude-opus-5 approved. `seat`: the second reader's record."""
+def _hold(repo, tmp, base, seat, first="", then="risk_hold"):
+    """`then` on the head, for a HIGH change that claude-opus-5 approved, at `first` or at the second
+    reader's head. `seat`: the second reader's record."""
     (tmp / "codex").mkdir()
-    first = {"head_sha": seat["head_sha"], "usable": True, "verdict": "APPROVE", "reviewed_by": "claude-opus-5"}
+    first = {"head_sha": first or seat["head_sha"], "usable": True, "verdict": "APPROVE", "reviewed_by": "claude-opus-5"}
     for folder, row in ((tmp, first), (tmp / "codex", {"usable": True, "verdict": "APPROVE", **seat})):
         (folder / "o_r__pr-7.verdict.json").write_text(json.dumps(row))
     r = subprocess.run(
         ["bash", "-c", '. "$SCRIPT_DIR/repo-slug-lib.sh"; . "$SCRIPT_DIR/pr-verdict-lib.sh"; . "$SCRIPT_DIR/review-risk-lib.sh"\n'
-         '_risk_paths() { echo automation/x.plist; }\nREVIEW_SLUG=o/r PR=7; risk_hold "$HEAD"'],
+         '_risk_paths() { echo automation/x.plist; }\ngh() { echo refs/remotes/origin/main; }\nreviewer_status_run() { :; }\n'
+         'STATUS_REPO_PATH=o/r REVIEW_SLUG=o/r PR=7; ' + then + ' "$HEAD"'],
         capture_output=True, text=True,
         env={"PATH": os.environ["PATH"], "HOME": str(tmp), "KIPI_LIVE_RECEIPTS": "/dev/null", "SCRIPT_DIR": str(SCRIPTS),
              "OUT_DIR": str(tmp), "REVIEW_REPO": str(repo), "_cr_base_ref": base, "HEAD": git(repo, "rev-parse", "HEAD")})
@@ -456,6 +458,30 @@ def test_the_second_readers_approval_lifts_the_hold_after_a_merge_and_a_close(at
     _with_main(repo, base, approved, order, {"other.txt": "from main\n"}, "")
     rc, said = _hold(repo, tmp_path, "main-moved", {"head_sha": approved, "reviewed_by": KIMI})
     assert rc == 0 and f"second seat {KIMI} approved {approved[:8]}, carried to " in said, said
+
+
+def test_a_second_approval_that_comes_late_still_opens_the_gate(at_close, tmp_path):
+    """The first approval was carried, so its record names the head its model read. The second seat then
+    answers on the new head, in its own process, which never looked the base up."""
+    repo, base, approved = at_close
+    _with_main(repo, base, approved, "main, close", {"other.txt": "from main\n"}, "")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main-moved")
+    head = git(repo, "rev-parse", "HEAD")
+    rc, said = _hold(repo, tmp_path, "", {"head_sha": head, "reviewed_by": KIMI}, first=approved, then="risk_promote")
+    assert "kipi/reviewer-approved=success on " + head in said, said
+    (tmp_path / "again").mkdir()
+    rc, said = _hold(repo, tmp_path / "again", "", {"head_sha": head, "reviewed_by": KIMI}, first=base, then="risk_promote")
+    assert "success" not in said, said
+
+
+def test_a_push_of_the_receipt_alone_keeps_the_approval(at_close):
+    """PR 1676: converge pushed the order's receipt while the second reader still had to answer."""
+    repo, base, approved = at_close
+    receipt = _receipt(repo)
+    git(repo, "checkout", "-q", "-f", "-B", "case", approved)
+    git(repo, "checkout", "closed", "--", receipt)
+    git(repo, "commit", "-qm", "the receipt")
+    assert carry(repo, base, approved) == "carry"
 
 
 HELD = {

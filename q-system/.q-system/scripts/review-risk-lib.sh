@@ -45,11 +45,21 @@ _risk_paths() {
 # PR 1595 and PR 1667 each paid a second full read for a merge of main and one closed order.
 risk_seat_carried_from() {
   local sha="$1" head
-  command -v approval_carry_paths >/dev/null || return 0
   head="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("head_sha") or "")' \
             "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" 2>/dev/null)" || return 0
   [ -n "$head" ] && [ "$head" != "$sha" ] || return 0
-  [ "$(approval_carry_paths "${REVIEW_REPO:-}" "${_cr_base_ref:-}" "$head" "$sha")" != "carry" ] || printf '%s\n' "$head"
+  ! _risk_carries "$head" "$sha" || printf '%s\n' "$head"
+}
+
+# _risk_carries <approved-sha> <sha> -> 0 when an approval of the first holds on the second.
+_risk_carries() {
+  [ "$1" != "$2" ] || return 0
+  command -v approval_carry_paths >/dev/null || return 1
+  local base="${_cr_base_ref:-}"
+  # The reviewer looks the base up only when its own record is an approval of another head.
+  # shellcheck disable=SC2086  # KIPI_GH_REPO_ARGS is a word list by design
+  [ -n "$base" ] || base="$(gh pr view "$PR" ${KIPI_GH_REPO_ARGS:-} --json baseRefName -q '"refs/remotes/origin/" + .baseRefName' 2>/dev/null)"
+  [ "$(approval_carry_paths "${REVIEW_REPO:-}" "$base" "$1" "$2")" = "carry" ]
 }
 
 risk_hold() {
@@ -282,10 +292,13 @@ PY
 
 risk_promote() {
   [ "${REPLAY:-0}" = "1" ] && return 0
-  local sha="$1" rec v
+  local sha="$1" rec v from
   rec="$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")"
-  v="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("verdict","") if d.get("head_sha")==sys.argv[2] and d.get("usable") is True else "")' "$rec" "$sha" 2>/dev/null)"
+  IFS=$'\t' read -r from v <<<"$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("head_sha") or "", d.get("verdict","") if d.get("usable") is True else "", sep="\t")' "$rec" 2>/dev/null)"
   case "$v" in APPROVE|"APPROVE WITH NITS") ;; *) return 0 ;; esac
+  # A carried first approval keeps the head its model read in the record. Asking for this head there
+  # dropped the second answer without a word, and the PR stayed held (PR 1667, 2026-12-24).
+  _risk_carries "$from" "$sha" || return 0
   # A SEAT APPROVAL THAT IS NO SECOND SIGNAL HAS AN EXIT (ASK-7787, PR 1442 round 1, the seat's
   # major). When the seat's route ends on the primary's own model (Codex and Kimi out, an Opus
   # primary, the Opus stand-in for the seat), review-tier.py refuses it and nothing here moved:

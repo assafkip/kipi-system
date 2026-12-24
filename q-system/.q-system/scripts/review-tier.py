@@ -288,17 +288,8 @@ def _load_json(path):
         return None
 
 
-MAKERS = {"anthropic": ("claude", "opus", "anthropic"), "openai": ("codex", "gpt"), "moonshot": ("kimi", "moonshot")}
-
-
-def maker(reviewed_by):
-    """Who built the model behind a record's reviewed_by, "" when no name here fits."""
-    name = str(reviewed_by or "").lower()
-    return next((m for m, words in MAKERS.items() if any(w in name for w in words)), "")
-
-
 def second_signal(sha, primary_record=None, second_record=None,
-                  receipts=None, issue="", carried_from=""):
+                  receipts=None, issue=""):
     """-> (bool, reason). A second signal on THIS head, from someone other than
     the reviewer who approved it.
 
@@ -307,9 +298,6 @@ def second_signal(sha, primary_record=None, second_record=None,
     record's reviewed_by. The same seat approving twice is one opinion, not two:
     both engines walk the same chain, so without this check a codex-engine run
     would re-ask the primary seat and call it a second signal.
-    carried_from: an earlier head, given only when the caller proved that every push after it keeps
-    an approval (risk_seat_carried_from, ASK-4947). The seat's own approval of that head counts here
-    too, under its own name, and only when another maker's model gave the first approval.
     Receipt: a PASS row for the issue in the live-check receipts (ASK-7756)
     whose runtime is a prefix of this sha, i.e. the live check ran on this code.
     """
@@ -321,13 +309,10 @@ def second_signal(sha, primary_record=None, second_record=None,
     if sec:
         p_by = (prim or {}).get("reviewed_by") or ""
         s_by = sec.get("reviewed_by") or ""
-        read = str(sec.get("head_sha", "")).lower()
-        carried = (bool(carried_from) and read == carried_from.lower()
-                   and maker(s_by) and maker(p_by) and maker(s_by) != maker(p_by))
-        if ((read == sha or carried) and sec.get("usable") is True
+        if (str(sec.get("head_sha", "")).lower() == sha and sec.get("usable") is True
                 and str(sec.get("verdict", "")).startswith("APPROVE")
                 and s_by and s_by != "light-lane" and s_by != p_by):
-            return True, f"second seat {s_by} approved {read[:8]}" + ("" if read == sha else f", carried to {sha[:8]}")
+            return True, f"second seat {s_by} approved {sha[:8]}"
     if receipts and issue:
         try:
             lines = pathlib.Path(receipts).read_text().splitlines()
@@ -345,6 +330,26 @@ def second_signal(sha, primary_record=None, second_record=None,
     return False, "no second seat on this head and no live PASS receipt"
 
 
+MAKERS = {"anthropic": ("claude", "opus", "anthropic"), "openai": ("codex", "gpt"), "moonshot": ("kimi", "moonshot")}
+
+
+def maker(record):
+    """Who built the model that wrote this record, "" when no name here fits."""
+    name = str((_load_json(record) or {}).get("reviewed_by") or "").lower() if record else ""
+    return next((m for m, words in MAKERS.items() if any(w in name for w in words)), "")
+
+
+def carried_signal(head, primary_record, second_record):
+    """The second seat's approval of an earlier <head>, given only when the caller proved that every
+    push after it keeps an approval (risk_seat_carried_from, ASK-4947). It counts under its own name,
+    and only when another maker's model gave the first approval."""
+    first, second = maker(primary_record), maker(second_record)
+    if not first or not second or first == second:
+        return False, "no second seat of another maker"
+    ok, why = second_signal(head, primary_record, second_record)
+    return ok, why + ", carried to this head"
+
+
 def risk_verdict(paths, sha="", primary_record=None, second_record=None,
                  receipts=None, issue="", carried_from=""):
     """-> dict. allowed=True only for NORMAL, or HIGH with a second signal."""
@@ -352,7 +357,10 @@ def risk_verdict(paths, sha="", primary_record=None, second_record=None,
     risk = RISK_HIGH if classes else RISK_NORMAL
     ok, why = (True, "normal risk: reviewer approval and green CI")
     if classes:
-        ok, why = second_signal(sha, primary_record, second_record, receipts, issue, carried_from)
+        ok, why = second_signal(sha, primary_record, second_record, receipts, issue)
+        if not ok and carried_from:
+            carried = carried_signal(carried_from, primary_record, second_record)
+            ok, why = carried if carried[0] else (ok, why)
     return {"risk": risk, "classes": classes, "allowed": ok, "signal": why}
 
 
