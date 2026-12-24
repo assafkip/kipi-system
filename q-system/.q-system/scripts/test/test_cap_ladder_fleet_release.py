@@ -198,23 +198,28 @@ def case_release(c, script: Path) -> list:
 
 
 def case_unchanged_head(c, script: Path) -> list:
-    """Rung 1 keeps PR #10 (ASK-7787: no successor); a cap at the head it was taken on spends no rung 2."""
+    """Rung 1 keeps PR #10. The cap it answered waits; a new cap at that head takes rung 2."""
+    if script != c.LADDER:
+        c.write_ladder_copy(script, script.read_text(), full=True)
     bad = []
-    for same in (True, False):
+    for new_cap in (False, True):
         with tempfile.TemporaryDirectory() as td:
             env = c.make_world(Path(td))
+            env["CAP_TEST_NO_REWORK"] = "1"         # no commit after the rung: the head stays
+            reviews = Path(env["CAP_LADDER_REVIEWS"])
+            reviews.mkdir(parents=True, exist_ok=True)
+            (reviews / ".round-cap-o_r-pr-10").write_text("")
             c.led(env, "record-capout", "ASK-1", "hit the 3-round cap still at 'REQUEST CHANGES' on PR #10")
             c.ladder(env, "--apply", script=script)
-            if same:
-                env["CAP_TEST_NO_REWORK"] = "1"         # no commit after the rung: the head stays
-            c.led(env, "record-capout", "ASK-1", "hit the 3-round cap still at 'REQUEST CHANGES' on PR #10")
+            if new_cap:
+                c.led(env, "record-capout", "ASK-1", "hit the 3-round cap still at 'REQUEST CHANGES' on PR #10")
             c.at(env, 1)
             out = c.ladder(env, "--apply", script=script)
             rung = (state(env).get("ASK-1") or {}).get("rung")
-            if same and (rung != 1 or "ASK-1: waiting on rework: PR #10 is still at " not in out):
-                bad.append(("same head: no rung 2, one waiting-on-rework line", rung, out[-500:]))
-            if not same and rung != 2:
-                bad.append(("control: a new head on the successor climbs to rung 2", rung, out[-500:]))
+            if new_cap and rung != 2:
+                bad.append(("a new cap at the same head climbs to rung 2", rung, out[-500:]))
+            if not new_cap and (rung != 1 or "waiting on rework" not in out):
+                bad.append(("the cap the rung answered waits, with its line", rung, out[-500:]))
     return bad
 
 
@@ -260,6 +265,9 @@ def main() -> int:
         ("mutant 4: a climb that ignores the recorded head",
          "    if head and successor and last.get(\"head\") == head and not attempted:\n",
          "    if False:\n", case_unchanged_head),
+        ("mutant 9: a new cap at the same head is mistaken for the cap the rung answered",
+         "        if round_spent or not worker_attempt or set(sigs) <= set(last.get(\"sigs\") or []):\n",
+         "        if True:\n", case_unchanged_head),
         ("mutant 5: dead caps counted in the capped total",
          "    say(f\"run complete: {len(caps) - len(dead)} capped, {done} climbed, \"\n",
          "    say(f\"run complete: {len(caps)} capped, {done} climbed, \"\n", case_dead_caps),
@@ -274,9 +282,21 @@ def main() -> int:
         with tempfile.TemporaryDirectory() as td:
             mut = Path(td) / "cap-ladder.py"
             src = c.LADDER.read_text()
-            c.write_ladder_copy(mut, src.replace(old, new, 1))
+            c.write_ladder_copy(mut, src.replace(old, new, 1), full=name.startswith("mutant 9:"))
             c.check(f"{name}: the copy really differs", mut.read_text() != src)
             c.check(f"{name}: turns its case red", bool(fn(c, mut)))
+    with tempfile.TemporaryDirectory() as td:
+        control = Path(td) / "cap-ladder.py"
+        src = c.LADDER.read_text()
+        c.write_ladder_copy(control, src)
+        c.check("mutant 4 control: the unmutated fast copy passes the unchanged-head case",
+                not case_unchanged_head(c, control))
+    with tempfile.TemporaryDirectory() as td:
+        control = Path(td) / "cap-ladder.py"
+        src = c.LADDER.read_text()
+        c.write_ladder_copy(control, src, full=True)
+        c.check("mutant 9 control: the unmutated copy passes the unchanged-head case",
+                not case_unchanged_head(c, control))
     print(f"\n{'FAIL' if c.FAILS else 'PASS'}: {len(c.FAILS)} failed")
     return 1 if c.FAILS else 0
 

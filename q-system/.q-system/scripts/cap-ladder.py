@@ -2755,21 +2755,53 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                               or last.get("pr") == pr["number"])
     # The new-head round's own head waits like the rung's head (ASK-7787): the review
     # it bought already read this sha, so only a commit after it moves the work.
-    if head and pr and last.get("round_pr") == pr["number"] and last.get("round_head") == head:
+    round_spent = bool(head and pr and last.get("round_pr") == pr["number"]
+                       and last.get("round_head") == head)
+    if round_spent:
         successor, last = True, dict(last, head=head)
     # A worker attempts cap is an attempt that ran and failed, so it climbs (ASK-7787):
     # with no successor any more, the PR a rung kept is the one an attempt worked on.
-    attempted = any(s.startswith("attempts:") for s in sigs)
+    # ONLY A CAP THE LAST RUNG DID NOT ANSWER IS NEW. A capout whose clear failed
+    # stays in sigs, and counting it again makes a reviewcap arriving beside it look
+    # like a worker attempt and spends the next rung on an unchanged head (ASK-7774).
+    # A stale attempts cap does the same through `attempted`, which would skip the wait
+    # outright, so both reads below count only caps the last rung did not record.
+    last_sigs = set(last.get("sigs") or [])
+    attempted = any(s.startswith("attempts:") and s not in last_sigs for s in sigs)
+    worker_attempt = any(s.startswith(("capout:", "attempts:", "conflict:")) and s not in last_sigs
+                         for s in sigs)
+    stale_attempts = any(s.startswith("attempts:") and s in last_sigs for s in sigs)
     # Only a review cap on arrival is the round a rung bought; an attempts cap is the
     # worker's own stop on that new head, so it climbs (PR #1413 round 1, major).
     out = "" if attempted else new_head_round(issue, pr, slug, row, last, apply, tgts, report, state, sigs)
     if out:
         return out
     if head and successor and last.get("head") == head and not attempted:
-        report.append({"issue": issue, "rung": row.get("rung", 0),
-                       "waiting_on": f"rework on {head[:10]} (rung {last.get('rung')} was taken at this head)"})
-        return (f"{issue}: waiting on rework: PR #{pr['number']} is still at {head[:10]}, the head rung "
-                f"{last.get('rung')} was taken on; the requeued worker run or pr-owner.py moves it, {NO_RUNG}")
+        # A new-head round's own review already read this sha, so its cap waits whatever
+        # set it carries (ASK-7787). The subset test is for the rung-head wait only:
+        # there a NEW worker-side cap is an attempt that ran, while reviewcap and
+        # escalated are the reviewer's own caps and wait for rework (ASK-7774).
+        if round_spent or not worker_attempt or set(sigs) <= set(last.get("sigs") or []):
+            if round_spent:
+                report.append({"issue": issue, "rung": row.get("rung", 0),
+                               "waiting_on": f"rework on {head[:10]} (the new-head round after rung "
+                                             f"{last.get('rung')} already reviewed it)"})
+                return (f"{issue}: waiting on rework: PR #{pr['number']} is still at {head[:10]}, the head "
+                        f"the new-head round after rung {last.get('rung')} reviewed; the requeued worker "
+                        f"run or pr-owner.py moves it, {NO_RUNG}")
+            # A STALE ATTEMPTS CAP IS A FAILED CLEAR, NOT A FOREVER WAIT (ASK-7774).
+            # The rung answered it, so it does not make a new worker attempt; but the
+            # wait must not close the recovery route either. clear_caps() only runs on
+            # a taken rung, so retry it here or the worker stays capped with no mover.
+            recovered = ""
+            if apply and stale_attempts:
+                clear_caps(issue)
+                recovered = "; retried the failed clear of its attempts cap"
+            report.append({"issue": issue, "rung": row.get("rung", 0),
+                           "waiting_on": f"rework on {head[:10]} (rung {last.get('rung')} was taken at this head)"})
+            return (f"{issue}: waiting on rework: PR #{pr['number']} is still at {head[:10]}, the head rung "
+                    f"{last.get('rung')} was taken on; the requeued worker run or pr-owner.py moves it, "
+                    f"{NO_RUNG}{recovered}")
     if apply:
         prune_died(row)     # the normal rung is taken: a died delta key is not retried, so it must not void the hold
     r = int(row.get("rung", 0)) + 1

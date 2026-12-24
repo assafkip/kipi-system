@@ -36,7 +36,7 @@ LEDGER = SCRIPTS / "attempts-ledger.py"
 STEP0_GROUND = SCRIPTS.parent.parent.parent / "plugins/kipi-core/skills/improve/scripts/improve_ground.py"
 
 
-def write_ladder_copy(path: Path, text: str) -> None:
+def write_ladder_copy(path: Path, text: str, full: bool = False) -> None:
     # cap-ladder.py loads linear_registry.py from beside itself at import (ASK-458).
     # A copy written alone into a temp dir died on that import, so the mutant
     # and control cases judged a crash, not the mutation, and CI failed on #1040.
@@ -47,8 +47,13 @@ def write_ladder_copy(path: Path, text: str) -> None:
     # ASK-3866: and approved_waits.py (with the ci-redrive.py slot rule it imports), which
     # main() asks for every capped PR before a rung.
     # ASK-7844: and review-rounds.py, which says whether a head was read by a reviewer with tools.
-    for name in ("approved_waits.py", "ci-redrive.py", "review-rounds.py"):
+    for name in ("approved_waits.py", "ci-redrive.py", "job_effect.py", "review-rounds.py"):
         shutil.copy(SCRIPTS / name, path.parent / name)
+    # A guard case must reach its rung: lane_hold, the raise, step 0 and the cap
+    # clears load these beside the ladder too. Other cases keep the fast copy.
+    if full:
+        for name in ("linear-sync.py", "review-rounds.py", "ticket_step0.py", "attempts-ledger.py"):
+            shutil.copy(SCRIPTS / name, path.parent / name)
 FAILS: list = []
 
 
