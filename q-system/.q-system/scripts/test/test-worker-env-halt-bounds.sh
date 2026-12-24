@@ -9,8 +9,6 @@
 #
 #   comment-spam2   3 halted runs, 1 outage -> "Not attempted" Linear comments.
 #                   Was 3 (one per tick). Must be 1.
-#   codex-loop      a Codex outage over two ticks -> pages. Was 0 (silent, exit 0,
-#                   re-dispatched forever). Must be 1.
 #   codex-limit     a Codex outage with --limit 1 on a 3-issue board. Was: one run
 #                   walked ASK-811, 812 and 813. Must stop at ASK-811.
 #   converge-page   converge after the worker's env halt -> pages. Was 1 (an
@@ -29,14 +27,10 @@
 #   codex-fixture   every real worker handoff to Codex (44), replayed through the
 #                   worker's own decision. Was 0 of 17 outages read as one. Must
 #                   be 17 of 17, with 0 of 27 answered runs misread.
-#   codex-real-outage  a real Codex outage transcript through the real worker.
-#                   Was: parked blocked:capability, no page. Must not park, page
-#                   once; a 2-day-old claim must expire and page; a fresh claim
-#                   must still dedupe the page but not the per-issue note.
-#   codex-allcomments  paid Sana runs and "Worker run completed" notes over 5
-#                   ticks of one Codex outage. Was 5 and 5. Must be 1 and 1, the
-#                   held issue must carry the mark converge reads, and a sixth
-#                   tick after the claim is a day old must run it once more.
+#   second-runner-chain  which runner takes a ticket when Codex is down (ASK-3817,
+#                   RULE-2026-11-06-C). Until then a Codex outage held every noted ticket
+#                   for up to a day, and the cases that pinned the hold, its page and its
+#                   claim lived here. The rule says no ticket is held, so they are gone.
 set -uo pipefail
 # NOT A BILLING TEST (ASK-4311). This suite stubs `claude` on PATH and tests its
 # own subject, so its runs take the plan path: KIPI_FLEET_API_KEYS=0 makes the
@@ -68,15 +62,6 @@ else
   bad "one outage writes one comment and one page" "pages=${P:-?} comments=${N:-?}: $(printf '%s' "$OUT" | tail -4 | tr '\n' '|')"
 fi
 
-echo "== a Codex outage halts and pages once"
-OUT="$(run repro-codex-loop)"
-P="$(printf '%s\n' "$OUT" | sed -n 's/^  pages fired: *\([0-9]*\).*/\1/p' | tail -1)"
-if [ "${P:-x}" = "1" ]; then
-  ok "a Codex outage over two ticks pages exactly once"
-else
-  bad "a Codex outage pages once" "pages=${P:-?}: $(printf '%s' "$OUT" | tail -4 | tr '\n' '|')"
-fi
-
 echo "== converge stays quiet on a machine outage when the issue already has a PR"
 # PR #421 round 15, major: converge read env_halt only in its no-PR branch, so
 # a halted rework round on an open PR paged exit 7 ("review produced no
@@ -106,30 +91,6 @@ if [ "${P:-x}" = "0" ]; then
   ok "converge after an env halt files no exit-7 ticket"
 else
   bad "converge stays quiet on an env halt" "page count=${P:-?}"
-fi
-
-echo "== a Codex outage after an honest Codex refusal still pages"
-# PR #421 round 2: the claim was released only on a committing Codex run, so an
-# honest refusal left it held and the NEXT Codex outage paged nobody.
-OUT="$(run repro-codex-mute)"
-P1="$(printf '%s\n' "$OUT" | sed -n 's/^run1-codex-outage .*PAGES SENT=\([0-9]*\).*/\1/p')"
-P3="$(printf '%s\n' "$OUT" | sed -n 's/^run3-codex-outage-again .*PAGES SENT=\([0-9]*\).*/\1/p')"
-if [ "${P1:-x}" = "1" ] && [ "${P3:-x}" = "1" ]; then
-  ok "two Codex outages around an honest refusal page twice, once each"
-else
-  bad "every Codex outage pages once" "run1=${P1:-?} run3=${P3:-?}"
-fi
-
-echo "== one Codex outage, one 'Not parked' comment"
-# PR #421 round 4: the Codex branch deduped its page but posted its
-# "Not parked: the second runner was unavailable" note on every tick.
-OUT="$(run repro-codex-comment-spam)"
-N="$(printf '%s\n' "$OUT" | sed -n "s/.*commentCreate calls carrying 'Not parked: the second runner was unavailable': \([0-9]*\).*/\1/p" | tail -1)"
-P="$(printf '%s\n' "$OUT" | sed -n 's/.*pages fired across 3 ticks of ONE Codex outage (deduped): \([0-9]*\).*/\1/p' | tail -1)"
-if [ "${N:-x}" = "1" ] && [ "${P:-x}" = "1" ]; then
-  ok "3 ticks of one Codex outage: 1 page and 1 'Not parked' comment"
-else
-  bad "one Codex outage writes one comment" "pages=${P:-?} comments=${N:-?}"
 fi
 
 echo "== the CLI's hook-teardown lines never sink a real outage"
@@ -268,106 +229,30 @@ else
   ok "the same outage transcript with rc=0 is not an outage (every real one exited 1)"
 fi
 
-echo "== a real Codex outage through the real worker"
-OUT="$(run repro-codex-real-outage)"
-line() { printf '%s\n' "$OUT" | grep "^$1 "; }
-field() { line "$1" | sed -n "s/.* $2=\([0-9]*\).*/\1/p"; }
-if [ "$(field A-real-transcript parked)" = "0" ] && [ "$(field A-real-transcript unavailable)" = "1" ] \
-   && [ "$(field A-real-transcript pages)" = "1" ] && [ "$(field A-real-transcript not-parked-notes)" = "1" ]; then
-  ok "a real Codex outage transcript: not parked, 1 page, 1 'Not parked' note"
-else
-  bad "a real Codex outage is not parked" "$(line A-real-transcript)"
-fi
-# PR #421 round 13, major: without env_halt converge read refused_no_pr alone,
-# logged a label never applied and paged exit 7 per issue. converge's own
-# env_halt branch (exit 9, no page) is pinned by repro-converge-page above.
-if [ "$(printf '%s\n' "$OUT" | sed -n 's/^A-real-transcript env_halt=\(.*\)$/\1/p')" = "True" ]; then
-  ok "a Codex outage leaves env_halt, the mark converge reads to charge and page nothing"
-else
-  bad "a Codex outage marks the issue for converge" "$(printf '%s\n' "$OUT" | grep 'env_halt=' | tr '\n' ' ')"
-fi
-if [ "$(field B-claim-two-days-old pages)" = "1" ]; then
-  ok "a Codex claim two days old expires: the next outage pages"
-else
-  bad "an old Codex claim expires" "$(line B-claim-two-days-old)"
-fi
-if [ "$(field C-claim-fresh pages)" = "0" ] && [ "$(field C-claim-fresh not-parked-notes)" = "1" ]; then
-  ok "a fresh Codex claim still dedupes the page, and the issue still gets its own note"
-else
-  bad "a fresh claim dedupes the page but not the per-issue note" "$(line C-claim-fresh)"
-fi
-
-echo "== a Codex outage holds the issue instead of re-running Sana"
-# PR #421 round 9, major: every tick re-ran a paid Sana session on the same
-# unlabelled issue and posted another "Worker run completed".
-OUT="$(run repro-codex-allcomments)"
-num() { printf '%s\n' "$OUT" | sed -n "s/^=== $1: \([0-9A-Za-z]*\).*/\1/p" | head -1; }
-S5="$(num 'Sana runs across 5 ticks of ONE Codex outage')"
-C5="$(num "'Worker run completed' notes across those 5 ticks")"
-MK="$(num 'held issue carries the machine-outage mark converge reads')"
-S6="$(num 'Sana runs after the claim is a day old (tick 6)')"
-if [ "${S5:-x}" = "1" ] && [ "${C5:-x}" = "1" ]; then
-  ok "5 ticks of one Codex outage: 1 paid Sana run and 1 'Worker run completed'"
-else
-  bad "a Codex outage does not re-run Sana every tick" "sana-runs=${S5:-?} completed-notes=${C5:-?}"
-fi
-if [ "${MK:-x}" = "True" ]; then
-  ok "the held issue carries the env_halt mark, so converge charges and pages nothing"
-else
-  bad "a held issue is marked for converge" "env_halt=${MK:-none}"
-fi
-if [ "${S6:-x}" = "2" ]; then
-  ok "once the Codex claim is a day old, the held issue runs once more"
-else
-  bad "the hold lifts when the claim expires" "sana-runs after a day=${S6:-?} (1 = held for good)"
-fi
-
-echo "== a Codex claim with no epoch still ages out"
+echo "== a claim with no epoch still ages out"
 # PR #421 round 10, minor: a holder with no epoch (a failed write, a run killed
-# between the mkdir and the write) never expired, so no Codex outage could page
-# again and every held issue stayed held. Its age now falls back to the claim
+# between the mkdir and the write) never expired, so no outage could page
+# again. Its age now falls back to the claim
 # directory's mtime; a FRESH epochless claim (the racer's view of another run's
 # mkdir) must still dedupe.
 EPO="$(mktemp -d)"
 age_dir() { python3 -c 'import os,sys,time; t=time.time()-int(sys.argv[2]); os.utime(sys.argv[1],(t,t))' "$1" "$2"; }
 mkdir -p "$EPO/old/env-alert.claim" "$EPO/fresh/env-alert.claim"
 age_dir "$EPO/old/env-alert.claim" 172800
-OH=$( ( . "$LIB"; env_alert_held "$EPO/old" 86400 ) && echo yes || echo no)
 OP=$( ( . "$LIB"; env_alert_claim "$EPO/old" 86400 ) && echo yes || echo no)
-FH=$( ( . "$LIB"; env_alert_held "$EPO/fresh" 86400 ) && echo yes || echo no)
 FP=$( ( . "$LIB"; env_alert_claim "$EPO/fresh" 86400 ) && echo yes || echo no)
-if [ "$OH" = no ] && [ "$OP" = yes ]; then
-  ok "an epochless claim two days old is no longer held and may page again"
+if [ "$OP" = yes ]; then
+  ok "an epochless claim two days old may page again"
 else
-  bad "an epochless claim ages out" "held=$OH may-page=$OP (yes/no = held and muted for good)"
+  bad "an epochless claim ages out" "may-page=$OP (no = muted for good)"
 fi
-if [ "$FH" = yes ] && [ "$FP" = no ]; then
-  ok "a fresh epochless claim still holds and still dedupes the page"
+if [ "$FP" = no ]; then
+  ok "a fresh epochless claim still dedupes the page"
 else
-  bad "a fresh epochless claim is not taken over" "held=$FH may-page=$FP"
+  bad "a fresh epochless claim is not taken over" "may-page=$FP"
 fi
 
-echo "== round 11: a stale Codex note, a quoted 529, a takeover that nests"
-# Minor: a note from an outage that ended held the issue through a later,
-# unrelated Codex outage.
-OUT="$(run repro-stale-codex-note)"
-N="$(printf '%s\n' "$OUT" | sed -n 's/^=== Sana runs across a healthy tick and a tick during an unrelated Codex outage: \([0-9]*\).*/\1/p')"
-if [ "${N:-x}" = "2" ]; then
-  ok "a note from an ended Codex outage does not hold the issue through the next one"
-else
-  bad "a stale Codex note is dropped" "sana-runs=${N:-?} (1 = held by an old outage's note)"
-fi
-# PR #421 round 14, minor: the hold wrote the ledger above the dry-run gate.
-if grep -q '^=== dry run under a live claim wrote env_halt: no' <<<"$OUT" \
-   && grep -q '^=== dry run with no claim cleared the note: no' <<<"$OUT"; then
-  ok "a dry run neither records env_halt for a held issue nor clears a stale note"
-else
-  # Evidence on the FAIL line itself (ASK-6627): this went red once in validate on
-  # PR #1204 (2026-12-15) and passed on rerun, and capability-gate keeps only the
-  # FAIL line, so the detail line below was lost. The repro now prints the ledger
-  # and the worker's own tail after each dry run; both ride here.
-  bad "a dry run writes nothing to the ledger [$(printf '%s\n' "$OUT" | grep -E '^=== (dry run|ledger after|worker tail)' | cut -c1-300 | tr '\n' '|')]" "full output: $(printf '%s\n' "$OUT" | tr '\n' '|' | cut -c1-1500)"
-fi
+echo "== round 11: a quoted 529, a takeover that nests"
 # Minor: the 529 marker ended in `.*`. The real line is from the captured
 # fixture (limit-charges-2026-09-23.json, ASK-353/355); the prose variant keeps
 # its first sentence and replaces the CLI's tail with an agent's.
@@ -493,36 +378,33 @@ else
   bad "the trust warning is noise, not speech" "limit+warning=$( ( . "$LIB"; is_environmental "$(printf '%s\n%s' "$TW" "$LIMIT")" ) && echo outage || echo charged) warning-alone=$( ( . "$LIB"; is_environmental "$TW" ) && echo outage || echo issue)"
 fi
 
-echo "== Opus stands in when Codex is down"
-# Founder, 2026-09-23: "you dont need codex credits, you can use opus as a
-# fallback". A real Codex outage transcript (fixture run ASK-1126) through the
-# real worker, with the Opus stand-in stubbed in three modes.
-OUT="$(run repro-opus-fallback)"
-row() { printf '%s\n' "$OUT" | grep "^$1 "; }
-if [ "$(row commit)" = "commit opus-calls=1 continued=1 parked=0 held=0 note-names-opus=1" ]; then
-  ok "Codex down, Opus does the work: continued, and the Linear note names Opus, not Codex"
-else
-  bad "Opus continues the work when Codex is down" "$(row commit)"
-fi
-# PR #425 review, major: Opus runs in the same harness as Sana, so its refusal
-# says nothing about Codex. Only Codex's own refusal parks.
-if [ "$(row refuse)" = "refuse opus-calls=1 continued=0 parked=0 held=1 note-names-opus=0" ]; then
-  ok "Codex down, the Opus stand-in refuses too: held for Codex, never parked"
-else
-  bad "a stand-in refusal holds, it does not park" "$(row refuse)"
-fi
-if [ "$(row limit)" = "limit opus-calls=1 continued=0 parked=0 held=1 note-names-opus=0" ]; then
-  ok "Codex down and Opus out of quota too: only then is the issue held"
-else
-  bad "both runners down is the only hold" "$(row limit)"
-fi
-# PR #425 review, minor: the shipped default command had no coverage.
-if [ "$(row default)" = "default opus-calls=1 continued=1 parked=0 held=0 note-names-opus=1" ] \
-   && grep -q '^default-argv: -p --model claude-opus-5 ' <<<"$OUT"; then
-  ok "the default stand-in command is claude -p --model claude-opus-5, and it runs"
-else
-  bad "the default stand-in command runs" "$(row default) | $(printf '%s\n' "$OUT" | grep '^default-argv')"
-fi
+echo "== Codex down: the next runner takes the ticket in the same pass (RULE-2026-11-06-C)"
+# rule: RULE-2026-11-06-C. ASK-3817, founder 2026-12-23: "if codex is down, you switch to
+# opus. that is already in canon". calls= is every runner that was started, in order.
+OUT="$(run repro-second-runner-chain)"
+want() {  # want <exact line> <what it proves>
+  if grep -qxF -- "$1" <<<"$OUT"; then ok "$2"
+  else bad "$2" "want [$1] got [$(grep -- "^${1%%[ :]*}[ :]" <<<"$OUT" | head -1)]"; fi
+}
+want "codex-up calls=codex:primary continued=1 parked=0 down=0 attempts=1 pages=0" "Codex up: Codex takes it, nothing else starts"
+want "primary-down calls=codex:primary,codex:secondary continued=1 parked=0 down=0 attempts=1 pages=0" "the first Codex login is down: the other one takes it"
+want "primary-crash calls=codex:primary,codex:secondary continued=1 parked=0 down=0 attempts=1 pages=0" "a login that dies with no answer is walked past, not parked on"
+want "both-codex-down calls=codex:primary,codex:secondary,opus continued=1 parked=0 down=0 attempts=1 pages=0" "both Codex logins down: Opus does the work in the same pass, no page"
+if grep -q '^opus-argv: -p --model claude-opus-5 ' <<<"$OUT"; then ok "the last link is claude -p --model claude-opus-5"
+else bad "the last link is Opus" "$(grep '^opus-argv' <<<"$OUT")"; fi
+want "opus-note: 1" "the Linear note names Opus, not Codex"
+want "outage-log: 2" "each dead login is one line in fleet-run.log"
+want "opus-refuses calls=codex:primary,codex:secondary,opus continued=0 parked=1 down=0 attempts=0 pages=0" "an answer from Opus is an answer: the ticket is parked on it, never filed as an outage"
+want "refusal-names-opus: 1" "the park names Opus and its own reason"
+want "ladder-codex-down calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=0 attempts=1 pages=0" "cap-ladder rung 2 walks the same chain"
+want "ladder-all-down calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=1 attempts=0 pages=0" "rung 2 with every runner down charges the ticket nothing"
+want "all-down calls=codex:primary,codex:secondary,opus continued=0 parked=0 down=1 attempts=0 pages=0" "Opus down too: one log line, no park, no attempt, no page"
+want "all-down-comments: 0" "an outage writes no Linear comment"
+want "all-down-outage-log-after-2: 3" "a second pass the same day logs no link twice"
+want "all-down-env-halt: True" "the mark converge reads to charge and page nothing is set"
+want "all-down-next-picks: ASK-812 ASK-811 " "the next pass offers the other ticket first, and this one after it"
+want "all-down-picks-after-an-hour: ASK-811 ASK-812 " "an hour later the ticket is back in its ordinary place"
+want "noted-picks: ASK-811 ASK-812 " "an old outage note and a live claim on this Mac hold nothing"
 
 echo "== a dead run's per-pid files are swept"
 OUT="$(run repro-leak)"

@@ -6,7 +6,7 @@
 #   fleet-run.sh build  --model bedrock:<id> --dir <tree> -- <prompt>
 #   fleet-run.sh review --model bedrock:<id> --prompt-file <f> [--context-dir <d>]
 #   fleet-run.sh review --model codex:<primary|secondary> --root <dir> --codex-model <m> -- <prompt>
-#   fleet-run.sh codex-exec -- <codex exec args...>          (the worker's Codex runner)
+#   fleet-run.sh codex-exec [--model codex:<primary|secondary>] -- <codex exec args...>   (the worker's Codex runner)
 #
 # WHY ONE DOOR: the coverage test (tests/test_ticket_route.py) refuses a build or
 # review site that launches opencode, codex exec or Bedrock itself. Profile, region
@@ -254,6 +254,17 @@ print(json.dumps(cfg, separators=(",", ":")))
 PY
 }
 
+codex_login_home() {  # <primary|secondary> -> its CODEX_HOME; exit 76 when not logged in here
+  local home
+  home="$(python3 "$HERE/model_route.py" codex-home "$1")" || die "no routes.codex_homes.$1 row"
+  # A presence test, never a read: the login file is a credential.
+  if [ ! -f "$home/auth.json" ]; then
+    echo "fleet-run: codex $1 login not provisioned here ($home has no auth.json); skipping this link" >&2
+    exit 76
+  fi
+  printf '%s' "$home"
+}
+
 verb="${1:-}"; shift || true
 MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; CODEX_MODEL=""; SANDBOX="-s read-only"
 while [ $# -gt 0 ]; do
@@ -337,13 +348,7 @@ case "$verb:$MODEL" in
     exit "$rc"
     ;;
   review:codex:primary|review:codex:secondary)
-    acct="${MODEL#codex:}"
-    home="$(python3 "$HERE/model_route.py" codex-home "$acct")" || die "no routes.codex_homes.$acct row"
-    # A presence test, never a read: the login file is a credential.
-    if [ ! -f "$home/auth.json" ]; then
-      echo "fleet-run: codex $acct login not provisioned here ($home has no auth.json); skipping this link" >&2
-      exit 76
-    fi
+    home="$(codex_login_home "${MODEL#codex:}")" || exit $?
     [ -n "$ROOT" ] && [ -n "$CODEX_MODEL" ] && [ $# -ge 1 ] || die "codex review needs --root, --codex-model and a prompt"
     # The caller's sandbox reaches codex (pr-review-agent.sh CODEX_SANDBOX, pinned by
     # test-review-blocked-verdict.sh); only "-s <mode>" is accepted, so the flag cannot
@@ -351,6 +356,12 @@ case "$verb:$MODEL" in
     case "$SANDBOX" in "-s read-only"|"-s workspace-write") ;; *) die "--sandbox must be '-s read-only' or '-s workspace-write', got '$SANDBOX'" ;; esac
     # shellcheck disable=SC2086  # "-s <mode>" is two words on purpose
     CODEX_HOME="$home" exec "$CODEX" exec --ignore-user-config --skip-git-repo-check $SANDBOX --model "$CODEX_MODEL" -C "$ROOT" "$1"
+    ;;
+  # The worker's link names its login (ASK-3817). The bare form used whatever ~/.codex held,
+  # so a first login with no credits read as "Codex is down" while the second one answered.
+  codex-exec:codex:primary|codex-exec:codex:secondary)
+    home="$(codex_login_home "${MODEL#codex:}")" || exit $?
+    CODEX_HOME="$home" exec "$CODEX" exec "$@"
     ;;
   codex-exec:)
     exec "$CODEX" exec "$@"

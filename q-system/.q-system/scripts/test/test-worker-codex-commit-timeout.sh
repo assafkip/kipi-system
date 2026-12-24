@@ -36,7 +36,7 @@ LIB="$WORK/lib.sh"
   sed -n '/^RUNNER_DISPATCH_CLEARED=/,/^unset _s$/p' "$WORKER" | grep -q '^unset _s$' \
     || { echo "FATAL: could not lift the sentinel list block from $WORKER" >&2; exit 1; }
   sed -n '/^RUNNER_DISPATCH_CLEARED=/,/^unset _s$/p' "$WORKER"
-  for f in manual_issue_run_bills_plan run_bounded reap_group commit_runner_edits tree_fingerprint edits_in_last_10m codex_runner_note; do
+  for f in manual_issue_run_bills_plan run_bounded reap_group commit_runner_edits tree_fingerprint second_seat_run edits_in_last_10m codex_runner_note; do
     body="$(lift "$f")"
     [ -n "$body" ] || { echo "FATAL: could not lift $f() from $WORKER" >&2; exit 1; }
     printf '%s\n' "$body"
@@ -164,19 +164,27 @@ grep -q 'Do NOT run git add or git commit' <<<"$NOTE" && ok "the Codex note says
 grep -q 'DOR_MARKER for ASK-9' <<<"$NOTE" && ok "the note carries the issue the worker read" \
   || bad "the issue text is not in the note; stub said: $(python3 "$SYNC" comments ASK-9 --with-description 2>&1 | tr '\n' ' ') (python3=$(command -v python3), SYNC=$SYNC)"
 
-# 7. Call sites: both Codex launches are followed by the worker's commit, and the
-#    duration line is written.
-grep -c 'commit_runner_edits "\$TREE" "\$ISSUE" "Codex' "$WORKER" | grep -qx 2 \
-  && ok "both Codex launches (rung 2 and second runner) commit through the worker" \
-  || bad "expected 2 Codex commit sites, found $(grep -c 'commit_runner_edits "\$TREE" "\$ISSUE" "Codex' "$WORKER")"
+# 7. Both hand-overs (rung 2 and the second runner) go through second_seat_run, the one
+#    place that runs a second seat and commits its edits (ASK-3817). Rung 2 passes `wip`.
+[ "$(grep -c '^ *second_seat_run "' "$WORKER")" = "2" ] \
+  && grep -q '^ *second_seat_run ".*(cap-ladder rung 2)" wip; return' "$WORKER" \
+  && ok "both second-seat launches go through second_seat_run, rung 2 with wip" \
+  || bad "expected 2 second_seat_run call sites, rung 2 with wip: $(grep -n '^ *second_seat_run "' "$WORKER" | tr '\n' ' ')"
 grep -q 'say "run-duration \$ISSUE secs=' "$WORKER" && ok "every run logs a run-duration line" || bad "no run-duration line"
-grep -A1 '^      \[ "\${RUN_TIMED_OUT:-0}" = "1" \] \\$' "$WORKER" \
-  | grep -q '^        || commit_runner_edits "\$TREE" "\$ISSUE" "Codex (cap-ladder rung 2)' \
-  && ok "a rung-2 Codex run commits unless it timed out (then the WIP commit owns the tree)" \
-  || bad "the rung-2 Codex commit is not exactly 'skip on timeout, commit otherwise'"
-[ "$(grep -c 'if \[ "\$(tree_fingerprint "\$TREE")" != "\$PRE_SECOND_RUNNER_TREE" \]; then' "$WORKER")" = "2" ] \
-  && ok "both second-runner commits fire only on a tree the runner changed" \
-  || bad "a second-runner commit is not gated on the fingerprint"
+# The commit rule itself, with the run stubbed: $1 = edit the tree?, $2 = timed out?, $3 = wip
+seat_commits() {
+  ( TREE="$WORK/seat-$1$2${3:-}"; mkdir -p "$TREE"; git init -q "$TREE"; G -C "$TREE" commit -q --allow-empty -m s
+    ISSUE=ASK-9; LOG=/dev/null; RUN_OUT_FILE="$WORK/seat.out"; TIMEOUT_SECONDS=1; STATE_DIR="$WORK"; N=0
+    SECOND_RUNNER_CHAIN="codex:primary "; CODEX_CMD=true; say() { :; }; codex_env_reason() { return 1; }
+    run_bounded() { RUN_TIMED_OUT="$TO"; [ "$ED" = 1 ] && echo edit > "$TREE/e.txt"; return 0; }
+    commit_runner_edits() { N=$((N + 1)); }
+    ED="$1"; TO="$2"; second_seat_run p "(label)" "${3:-}"; printf '%s' "$N" )
+}
+[ "$(seat_commits 1 0 wip)" = "1" ] && [ "$(seat_commits 1 1 wip)" = "0" ] && [ "$(seat_commits 1 1)" = "1" ] \
+  && ok "a second-seat run commits unless rung 2 timed out (then the WIP commit owns the tree)" \
+  || bad "second-seat commit rule: edited=$(seat_commits 1 0 wip) timed-out-wip=$(seat_commits 1 1 wip) timed-out=$(seat_commits 1 1), want 1 0 1"
+[ "$(seat_commits 0 0)" = "0" ] && ok "no second-seat commit on a tree the runner did not change" \
+  || bad "a second-seat commit is not gated on the fingerprint"
 
 # 8. The fingerprint: still on an untouched tree, moves on a real edit, blind to
 #    sentinels. Leftovers nobody touched must not score as a continuation.

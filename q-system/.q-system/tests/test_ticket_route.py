@@ -74,7 +74,11 @@ def route_violations(root: Path, table: dict, sites: dict) -> list[str]:
 class Table(unittest.TestCase):
     def test_build_seats_are_ergo(self):
         self.assertEqual(cli("pick", "--job", "worker", "--issue", "ASK-1"), ERGO)
-        self.assertEqual(cli("pick", "--job", "second-runner"), ERGO)
+
+    def test_second_runner_is_codex_codex_opus(self):
+        # RULE-2026-11-06-C, founder 2026-12-23: "if codex is down, you switch to opus".
+        self.assertEqual(cli("pick", "--job", "second-runner").splitlines(),
+                         ["codex:primary", "codex:secondary", "claude:seat"])
 
     def test_review_prints_the_four_step_chain_in_order(self):
         self.assertEqual(cli("pick", "--job", "review").splitlines(), CHAIN)
