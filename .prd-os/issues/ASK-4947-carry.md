@@ -1,7 +1,7 @@
 ---
 id: ASK-4947-carry
 title: An approval stays over a merge of main and the close, in any order
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4947
 allowed_files:
