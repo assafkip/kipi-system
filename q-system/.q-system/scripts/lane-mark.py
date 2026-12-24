@@ -13,7 +13,8 @@ lane_marker).
     lane-mark.py touch ASK-4011            # push the expiry out again
     lane-mark.py end   ASK-4011            # the lane is done: the fleet may act
     lane-mark.py sync                      # re-derive lanes.state, touch no marker
-    lane-mark.py hold ASK-3834 --on ASK-4195   # the lane waits on ASK-4195 (RULE-2026-11-09-B)
+    lane-mark.py hold ASK-3834 --on ASK-4195 --next "take main in, then its read"
+                                           # the lane waits on ASK-4195 (RULE-2026-11-09-B)
 
 The marker is ~/.config/kipi/lanes/<ID>.json (KIPI_LANES_DIR overrides it):
 {"issue", "agent", "since", "until", "pr", "worktree", "owner"}. "owner" is the Claude
@@ -51,6 +52,10 @@ consumer for the blocker: an owned open PR, a ticket the worker would pick, or a
 ticket In Progress with a live marker or claim. The scar: ASK-3834's lane held on
 two spillover tickets the fleet-alert path files and the worker skips. A check that
 cannot run refuses too, because "could not look" is not "something will do it".
+--on also takes "owner/repo#N deployed" and "after 2026-12-24 14:00" (local time), and more
+than one hold means all of them. A HOLD IS READ (ASK-3962): lane_holds.py looks every 15
+minutes, wakes the session when all are done, and puts the ticket back in the queue when
+nobody takes it. A woken lane says it is back with `touch`, `start` or a new `hold`.
 """
 import argparse
 import fcntl
@@ -234,6 +239,61 @@ def write_mark(path: str, mark: dict, others: list) -> None:
     os.replace(tmp, path)
 
 
+def _change(issue: str, mark: dict, fields: dict, drop: tuple = ()) -> bool:
+    """Set and drop fields on one mark, found again under the lock. False when it ended meanwhile."""
+    path = os.path.join(lanes_dir(), issue + ".json")
+    same = lambda m: [m.get(k) for k in ("agent", "since", "owner", "ended")]  # noqa: E731
+    with open(lock_path(), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            every = owner_module().marks(read_file(path) or None)
+            cur = next((m for m in every if same(m) == same(mark)), None)
+            if cur is None:
+                return False
+            cur.update(fields)
+            for key in drop:
+                cur.pop(key, None)
+            write_mark(path, cur, [m for m in every if m is not cur])
+            return True
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def end_mark(issue: str, mark: dict) -> bool:
+    """End one mark for an agent that is gone: the same fields as `end`. The file stays."""
+    now = datetime.now(timezone.utc)
+    done = _change(issue, mark, {"until": stamp(now), "ended": stamp(now)})
+    if done:
+        write_state(now)
+    return done
+
+
+def renew(issue: str, mark: dict, until: datetime) -> bool:
+    """A paused mark does not run out while its blocker is open."""
+    return _change(issue, mark, {"until": stamp(until)})
+
+
+def set_woken(issue: str, mark: dict, now: datetime, why: str) -> bool:
+    """Its blockers are done. It keeps two hours, so it is still there when RETAKE_S has passed."""
+    until = max(parse_stamp(mark.get("until")) or now, now + timedelta(hours=2))
+    return _change(issue, mark, {"woken": stamp(now), "woken_why": why, "until": stamp(until)})
+
+
+def wake_dir(session: str) -> str:
+    return os.path.join(lanes_dir(), "wakes", session)
+
+
+def wake_file(session: str, issue: str, mark: dict, text: str) -> str:
+    """One file a wake, which the session's lane_wake.py hook takes. Written whole or not at all."""
+    os.makedirs(wake_dir(session), exist_ok=True)
+    agent = str((mark.get("owner") or {}).get("agent") or "main")
+    path = os.path.join(wake_dir(session), f"{issue}.{agent}.json")
+    with open(path + ".tmp", "w") as fh:
+        json.dump({"issue": issue, "agent": agent, "text": text}, fh)
+    os.replace(path + ".tmp", path)
+    return path
+
+
 def load_consumer_module():
     """wait-has-consumer.py, loaded from beside this file. One rule, one place."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wait-has-consumer.py")
@@ -245,6 +305,15 @@ def load_consumer_module():
 
 def check_blocker(blocker: str, waiter: str = ""):
     """(True, consumer) or (False, why). Raises ValueError for a bad ref, else when the check cannot look."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lane_holds.py")
+    spec = importlib.util.spec_from_file_location("lane_holds_for_mark", path)
+    holds = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(holds)
+    if holds.parse(blocker)[0] == "after":
+        return True, "the clock"
+    if holds.blocker(blocker, datetime.now(timezone.utc), {})[0] == "done":
+        return False, f"{blocker} is done already, so there is nothing to wait for"
+    blocker = blocker.removesuffix(" deployed")
     return load_consumer_module().consumer_for(blocker, waiter)
 
 
@@ -289,7 +358,12 @@ def hold(a, path: str, cur: dict, now: datetime) -> int:
                 print(f"lane-mark: hold on {a.on} refused: the {a.issue} marker ended, expired or vanished "
                       f"while the consumer was checked", file=sys.stderr)
                 return 1
-            holds = [h for h in mark.get("holds") or [] if isinstance(h, dict) and h.get("on") != a.on]
+            # A hold after a wake is a new pause: the old blockers are done.
+            old = [] if mark.pop("woken", None) else mark.get("holds") or []
+            mark.pop("woken_why", None)
+            if a.next:
+                mark["next"] = a.next
+            holds = [h for h in old if isinstance(h, dict) and h.get("on") != a.on]
             holds.append({"on": a.on, "consumer": text, "at": stamp(now)})
             mark["holds"] = holds
             write_mark(path, mark, [m for m in every if m is not mark])
@@ -304,6 +378,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("op", choices=("start", "touch", "end", "sync", "hold"))
     ap.add_argument("--on", default="", help="hold: the blocker (ASK-123 or owner/repo#N) the lane waits on")
+    ap.add_argument("--next", default="", help="hold: one line, the first thing to do when the wait is over")
     ap.add_argument("issue", nargs="?", default="")
     ap.add_argument("--agent", default=os.environ.get("KIPI_AGENT", ""))
     ap.add_argument("--hours", type=float, default=24.0)
@@ -369,6 +444,9 @@ def main(argv=None) -> int:
             else:
                 cur["until"] = stamp(now + timedelta(hours=a.hours))
                 cur.pop("ended", None)
+                if cur.pop("woken", None):      # it is back at work, so its old wait is over
+                    for key in ("holds", "next", "woken_why"):
+                        cur.pop(key, None)
             write_mark(path, cur, others)
             still = [m for m in others if is_live(m, now)]
         finally:

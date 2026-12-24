@@ -19,10 +19,16 @@ WHAT PROVES IT IS GONE. Claude Code's own records, read only:
             the agent's own last line. An agent resumed after such a notice has newer lines.
   gone      the session process is dead and the transcript has not moved for QUIET_S.
 
+A PAUSED MARK IS NOT OVER. A mark with an open hold (lane-mark.py hold) stays after its agent
+handed back: nobody else may start on work that waits. lane_holds.py wakes it when its blockers
+are done, and from RETAKE_S after that wake the rules above decide again.
+
 SILENCE IS NOT PROOF. An agent waiting on a long check writes nothing for an hour, so quiet
 alone never ends a mark. Any doubt (no owner recorded, a record that cannot be read, a field a
 later Claude Code renames) keeps the mark, and its "until" still ends it as before.
 """
+from __future__ import annotations   # /usr/bin/python3 is 3.9, and launchd jobs run on it
+
 import glob
 import json
 import os
@@ -31,6 +37,7 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 
 QUIET_S = 600          # a dead session's agent: this long with no new line
+RETAKE_S = 1800        # a woken lane has this long to be taken again
 LOOKBACK_S = 900       # one Bash call may run this long before it reaches lane-mark
 _STATUS_RX = re.compile(r"<status>\s*([a-z_]+)")
 OVER_STATUSES = ("killed", "failed", "stopped", "completed")
@@ -151,12 +158,35 @@ def marks(record) -> list:
     return [record] + [m for m in record.get("others") or [] if isinstance(m, dict)]
 
 
+def session_alive(record: dict) -> str:
+    """The session that made this mark while its process runs, else "". Unknown is alive: a wake
+    nobody reads costs RETAKE_S, a live lane taken away costs two writers on one branch."""
+    owner = record.get("owner") or {}
+    started = str(owner.get("pid_started") or "")
+    if not owner.get("session") or not started:
+        return ""
+    seen = pid_started(owner.get("pid"))
+    return str(owner["session"]) if seen == started or "unknown" in (started, seen) else ""
+
+
+def left_after_wake(record: dict, now: datetime) -> bool:
+    """Woken RETAKE_S ago or more, and no agent on it: gone, or never on record."""
+    woken = _ts(record.get("woken"))
+    if woken is None or (now - woken).total_seconds() < RETAKE_S:
+        return False
+    return not record.get("owner") or over(record, now) is not None
+
+
 def over(record: dict, now: datetime | None = None):
     """(why, when) once the agent behind this mark is gone, else None. Never raises."""
     owner = record.get("owner") if isinstance(record, dict) else None
     if not isinstance(owner, dict) or not owner.get("transcript"):
         return None
     now = now or datetime.now(timezone.utc)
+    if record.get("holds"):
+        woken = _ts(record.get("woken"))
+        if woken is None or (now - woken).total_seconds() < RETAKE_S:
+            return None
     transcript, agent = str(owner["transcript"]), str(owner.get("agent") or "")
     try:
         moved = _mtime(transcript)

@@ -416,10 +416,24 @@ def file_alert(row: dict) -> int:
                           env=env).returncode
 
 
+def lane_holds(apply: bool) -> int:
+    """Paused lanes first (ASK-3962): this job is the one that runs every 15 minutes."""
+    try:
+        return _load("lane_holds_for_stall", HERE / "lane_holds.py").run(apply)
+    except Exception as exc:  # noqa: BLE001 - never stop the stall check for it, never read it as clean
+        print(f"lane-holds: INCOMPLETE, it crashed: {type(exc).__name__}: {str(exc)[:200]}", file=sys.stderr)
+        return 9
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--apply", action="store_true", help="file one alert per stalled ticket")
     args = p.parse_args(argv)
+    held = lane_holds(args.apply)
+    return stall_check(args) or held
+
+
+def stall_check(args) -> int:
     now = now_utc()
     try:
         ids = critical_ids(gate_path())
