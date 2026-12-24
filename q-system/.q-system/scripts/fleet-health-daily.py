@@ -3539,6 +3539,56 @@ def detect_useless_lines(_ctx) -> list:
     return mod.findings()
 
 
+def _reddit_audit_module():
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location("reddit_transport_audit",
+                                        HERE / "reddit-transport-audit.py")
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def reddit_source_findings(projects, user_home=None) -> list:
+    """One finding per repo that reads Reddit from anywhere but Arctic Shift.
+
+    The audit ran only in this repo's pre-commit hook, so every other repo kept
+    its Reddit MCP server and its PullPush fallback for months with the check
+    green. The body names files, never counts or lines that move on their own, so
+    the hash holds still until the set of files changes: one issue per repo.
+    """
+    audit = _reddit_audit_module()
+    found, unreadable, repos = audit.fleet(Path(projects), user_home)
+    if not repos:
+        raise RuntimeError(f"reddit-source found no repo under {projects}")
+    by_repo: dict = {}
+    for v in found:
+        repo, bang, name = v["file"].partition("!")
+        if not bang:                            # a user-level file, read off the disk
+            repo, name = str(user_home), os.path.relpath(v["file"], str(user_home))
+        by_repo.setdefault(repo, set()).add(f"{name}: {v['reason']}")
+    findings = [{
+        "subject": f"reddit-source-{repo}",
+        "title": f"{Path(repo).name} reads Reddit from somewhere other than Arctic Shift",
+        "body": (f"In `{repo}`, on the default branch:\n\n"
+                 + "\n".join(f"- `{row}`" for row in sorted(rows))
+                 + "\n\n## Action\nPoint each one at the shared tool, "
+                 "`plugins/kipi-core/reddit_arctic`. It has no second source: when Arctic "
+                 "is down the read fails and says so."),
+    } for repo, rows in sorted(by_repo.items())]
+    findings += [{
+        "subject": f"reddit-source-unreadable-{line}",
+        "title": "Could not check one repo for its Reddit source",
+        "body": f"{line}, so it went unchecked.\n\n## Action\nRun `git fsck` there.",
+    } for line in unreadable]
+    return findings
+
+
+def detect_reddit_source(_ctx) -> list:
+    if _under_test():
+        return []  # reads every repo on this machine; its tests pass their own tree
+    return reddit_source_findings(Path.home() / "projects", Path.home() / ".claude")
+
+
 def _pytest_python(first: str = "") -> str:
     """An interpreter with pytest: launchd's own python3 may have none. `first` is a repo's own."""
     for c in (first, os.environ.get("KIPI_VERIFY_PYTHON"), sys.executable, "/opt/homebrew/bin/python3",
@@ -3845,6 +3895,13 @@ DETECTORS = [
         "detect": detect_useless_lines,
         "action": "file_issue",
         "lesson": "an-output-nobody-reads-is-the-same-as-no-output",
+    },
+    {
+        "id": "reddit-source",
+        "description": "a fleet repo reads Reddit, or tells an agent to, from anywhere but Arctic Shift (ASK-7149)",
+        "detect": detect_reddit_source,
+        "action": "file_issue",
+        "lesson": "enforce-invariant-rules-in-tools-not-instructions",
     },
     {
         "id": "linear-bypass-unaccounted",

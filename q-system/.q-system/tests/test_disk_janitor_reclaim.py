@@ -2020,9 +2020,11 @@ class LockedAndGitLeftovers(unittest.TestCase):
 
     def test_idle_pytest_runs_in_the_user_temp_folder_go(self):
         old = self.made("pytest-of-me/pytest-7", 30)
-        new = self.made("pytest-of-me/pytest-8", 2)
+        new = self.made("pytest-of-me/pytest-8", 30)
+        with open(os.path.join(new, ".lock"), "w") as fh:
+            fh.write(str(os.getpid()))
         other = self.made("pytest-of-me/notes", 30)
-        self.run_low(argv=("--apply",))
+        self.run_low(ahead_h=2, argv=("--apply",))
         self.assertEqual([os.path.exists(p) for p in (old, new, other)], [False, True, True])
 
     def test_opencode_git_work_is_saved_or_kept_and_named(self):

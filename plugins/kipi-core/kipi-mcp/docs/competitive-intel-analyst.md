@@ -7,8 +7,8 @@ pieces into one runnable workflow.
 
 - Strategy has the six-platform sourcing agent:
   `/Users/assafkipnis/projects/ktlyst-hub/strategy/q-system/.q-system/agent-pipeline/agents/05-lead-sourcing.md`
-- Strategy has deterministic Reddit collection:
-  `/Users/assafkipnis/projects/ktlyst-hub/strategy/q-ktlyst/.q-system/scripts/reddit-fetch.py`
+- Every Reddit read goes through the shared Arctic Shift tool,
+  `plugins/kipi-core/reddit_arctic`.
 - Strategy has market signal scoring examples:
   `/Users/assafkipnis/projects/ktlyst-hub/strategy/vc_signals_bot_prompt.md`
 - ASK has richer source strategy docs:
@@ -100,7 +100,7 @@ in `/Users/assafkipnis/projects/cole-gtm/gtm/scripts/podcast`:
 - `sources.json` provides the source strategy: HN, Reddit, RSS feeds, Hugging
   Face, maker release feeds, and AI lab feeds.
 - `fetch_sources.py` provides the important operational lessons: stdlib-friendly
-  fetches, one dead source skips, Reddit via `/.rss` plus a browser UA, and dated
+  fetches, one dead source skips, Reddit through `reddit_arctic`, and dated
   sources over undated GitHub trending HTML.
 - X is ported through the same Apify actor pattern from random-stuff:
   `apidojo/tweet-scraper`, named handles, retweet skip, and per-author caps.
