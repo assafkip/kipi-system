@@ -288,8 +288,17 @@ def _load_json(path):
         return None
 
 
+MAKERS = {"anthropic": ("claude", "opus", "anthropic"), "openai": ("codex", "gpt"), "moonshot": ("kimi", "moonshot")}
+
+
+def maker(reviewed_by):
+    """Who built the model behind a record's reviewed_by, "" when no name here fits."""
+    name = str(reviewed_by or "").lower()
+    return next((m for m, words in MAKERS.items() if any(w in name for w in words)), "")
+
+
 def second_signal(sha, primary_record=None, second_record=None,
-                  receipts=None, issue=""):
+                  receipts=None, issue="", carried_from=""):
     """-> (bool, reason). A second signal on THIS head, from someone other than
     the reviewer who approved it.
 
@@ -298,6 +307,9 @@ def second_signal(sha, primary_record=None, second_record=None,
     record's reviewed_by. The same seat approving twice is one opinion, not two:
     both engines walk the same chain, so without this check a codex-engine run
     would re-ask the primary seat and call it a second signal.
+    carried_from: an earlier head, given only when the caller proved that every push after it keeps
+    an approval (risk_seat_carried_from, ASK-4947). The seat's own approval of that head counts here
+    too, under its own name, and only when another maker's model gave the first approval.
     Receipt: a PASS row for the issue in the live-check receipts (ASK-7756)
     whose runtime is a prefix of this sha, i.e. the live check ran on this code.
     """
@@ -309,10 +321,13 @@ def second_signal(sha, primary_record=None, second_record=None,
     if sec:
         p_by = (prim or {}).get("reviewed_by") or ""
         s_by = sec.get("reviewed_by") or ""
-        if (str(sec.get("head_sha", "")).lower() == sha and sec.get("usable") is True
+        read = str(sec.get("head_sha", "")).lower()
+        carried = (bool(carried_from) and read == carried_from.lower()
+                   and maker(s_by) and maker(p_by) and maker(s_by) != maker(p_by))
+        if ((read == sha or carried) and sec.get("usable") is True
                 and str(sec.get("verdict", "")).startswith("APPROVE")
                 and s_by and s_by != "light-lane" and s_by != p_by):
-            return True, f"second seat {s_by} approved {sha[:8]}"
+            return True, f"second seat {s_by} approved {read[:8]}" + ("" if read == sha else f", carried to {sha[:8]}")
     if receipts and issue:
         try:
             lines = pathlib.Path(receipts).read_text().splitlines()
@@ -331,13 +346,13 @@ def second_signal(sha, primary_record=None, second_record=None,
 
 
 def risk_verdict(paths, sha="", primary_record=None, second_record=None,
-                 receipts=None, issue=""):
+                 receipts=None, issue="", carried_from=""):
     """-> dict. allowed=True only for NORMAL, or HIGH with a second signal."""
     classes = risk_classes(paths)
     risk = RISK_HIGH if classes else RISK_NORMAL
     ok, why = (True, "normal risk: reviewer approval and green CI")
     if classes:
-        ok, why = second_signal(sha, primary_record, second_record, receipts, issue)
+        ok, why = second_signal(sha, primary_record, second_record, receipts, issue, carried_from)
     return {"risk": risk, "classes": classes, "allowed": ok, "signal": why}
 
 
@@ -656,6 +671,7 @@ def main():
     ap.add_argument("--sha", default="", help="--risk: the head sha being approved")
     ap.add_argument("--primary-record", help="--risk: the gating engine's verdict record")
     ap.add_argument("--second-record", help="--risk: the advisory engine's verdict record")
+    ap.add_argument("--carried-from", default="", help="--risk: the second seat's head, when its approval carries to --sha")
     ap.add_argument("--receipts", help="--risk: live-check receipts.jsonl (ASK-7756)")
     ap.add_argument("--issue", default="", help="--risk: the ASK id the receipts are keyed on")
     ap.add_argument("--risk-report", action="store_true",
@@ -687,7 +703,7 @@ def main():
             if not paths:
                 raise DiffError("no changed paths")
             v = risk_verdict(paths, args.sha, args.primary_record, args.second_record,
-                             args.receipts, args.issue)
+                             args.receipts, args.issue, args.carried_from)
         except (DiffError, OSError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             print("ERROR unclassifiable input -- treat as HIGH risk", file=sys.stderr)

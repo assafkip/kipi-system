@@ -6,6 +6,7 @@ the question is asked the way the reviewer asks it: approval_carry_paths in pr-v
 """
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import time
@@ -401,6 +402,49 @@ def test_a_merge_of_a_branch_that_is_not_on_main_is_read_again(at_close, order):
     repo, base, approved = at_close
     assert _with_main(repo, base, approved, order, {"other.txt": "never landed\n"}, "") == 0
     assert carry(repo, base, approved).startswith("no: ")
+
+
+def _hold(repo, tmp, base, seat):
+    """risk_hold on the head, for a HIGH change that claude-opus-5 approved. `seat`: the second reader's record."""
+    (tmp / "codex").mkdir()
+    first = {"head_sha": seat["head_sha"], "usable": True, "verdict": "APPROVE", "reviewed_by": "claude-opus-5"}
+    for folder, row in ((tmp, first), (tmp / "codex", {"usable": True, "verdict": "APPROVE", **seat})):
+        (folder / "o_r__pr-7.verdict.json").write_text(json.dumps(row))
+    r = subprocess.run(
+        ["bash", "-c", '. "$SCRIPT_DIR/repo-slug-lib.sh"; . "$SCRIPT_DIR/pr-verdict-lib.sh"; . "$SCRIPT_DIR/review-risk-lib.sh"\n'
+         '_risk_paths() { echo automation/x.plist; }\nREVIEW_SLUG=o/r PR=7; risk_hold "$HEAD"'],
+        capture_output=True, text=True,
+        env={"PATH": os.environ["PATH"], "HOME": str(tmp), "KIPI_LIVE_RECEIPTS": "/dev/null", "SCRIPT_DIR": str(SCRIPTS),
+             "OUT_DIR": str(tmp), "REVIEW_REPO": str(repo), "_cr_base_ref": base, "HEAD": git(repo, "rev-parse", "HEAD")})
+    return r.returncode, r.stdout + r.stderr
+
+
+KIMI = "bedrock:us.moonshotai.kimi-k3.1"
+
+
+@pytest.mark.parametrize("order", ORDERS)
+def test_the_second_readers_approval_lifts_the_hold_after_a_merge_and_a_close(at_close, tmp_path, order):
+    repo, base, approved = at_close
+    _with_main(repo, base, approved, order, {"other.txt": "from main\n"}, "")
+    rc, said = _hold(repo, tmp_path, "main-moved", {"head_sha": approved, "reviewed_by": KIMI})
+    assert rc == 0 and f"second seat {KIMI} approved {approved[:8]}, carried to " in said, said
+
+
+HELD = {
+    "a reader of the same maker": ({"reviewed_by": "claude-opus-5-5"}, ""),
+    "a reader nobody knows": ({"reviewed_by": "local:other"}, ""),
+    "a reader who refused": ({"verdict": "REQUEST CHANGES"}, ""),
+    "a merge with one more line": ({}, "the change\nand one more\n"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(HELD))
+def test_the_hold_stays_without_a_second_approval_that_carries(at_close, tmp_path, case):
+    repo, base, approved = at_close
+    seat, change = HELD[case]
+    _with_main(repo, base, approved, "main, close", {"other.txt": "from main\n"}, change)
+    rc, said = _hold(repo, tmp_path, "main-moved", {"head_sha": approved, "reviewed_by": KIMI, **seat})
+    assert rc == 1 and "risk hold on" in said, said
 
 
 def test_the_receipt_name_is_the_carry_scripts_name():
