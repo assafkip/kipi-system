@@ -1,0 +1,34 @@
+name: Which git commands the always-run tests use (ASK-7719, branch only, never merged)
+on:
+  push:
+    branches: [ask-7719-measure]
+    paths: [".measure/gitreads.py"]
+permissions:
+  contents: read
+jobs:
+  gitreads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: tool
+      - uses: actions/checkout@v6
+        with:
+          ref: ask-7719-covers
+          path: repo
+          fetch-depth: 0
+      - run: git config --global user.name kipi-ci && git config --global user.email ci@kipi.invalid
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install pytest git-filter-repo lefthook==2.1.6 playwright pillow && python -m playwright install chromium
+      - run: pip install -e "repo/plugins/kipi-core/kipi-mcp[dev]" uv
+      - run: cd repo && python3 -u ../tool/.measure/gitreads.py . "$RUNNER_TEMP/gitreads.json"
+        env:
+          CI: true
+          DC_REQUIRE_REAL_PRODUCERS: "1"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gitreads
+          path: ${{ runner.temp }}/gitreads.json
