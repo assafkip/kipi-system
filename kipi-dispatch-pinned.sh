@@ -299,6 +299,9 @@ tick_goes_on() {  # reads and sets rc; reads the pass's verdict
 if [ -x "$PINNED/q-system/.q-system/scripts/ghbin/gh" ] && command -v gh >/dev/null 2>&1; then
   export PATH="$PINNED/q-system/.q-system/scripts/ghbin:$PATH"
   say "$(python3 "$PINNED/q-system/.q-system/scripts/gh_read.py" --report 2>&1 | tail -1)"
+  # A job GitHub did not start runs again from here once GitHub starts jobs again; no push would do it.
+  while IFS= read -r gh_line; do say "$gh_line"; done \
+    < <(python3 "$PINNED/q-system/.q-system/scripts/gh_read.py" --rerun 2>&1)
 fi
 pass=0; rc=0; started=0; started_pids=""
 # Repos the rotation entered this tick and found nothing to start in. The capacity

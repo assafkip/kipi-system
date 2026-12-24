@@ -142,6 +142,13 @@ if [ "${KIPI_JOB_READS_PRIMARY:-}" = 1 ]; then
   fi
 fi
 
+# cap-ladder.py reads GitHub through gh_read.py too, so a job GitHub never started is no red check
+# that costs an approved PR a rung (ASK-7444). Its own variable, not PATH: a job starts through a
+# login shell, which puts Homebrew's gh first again.
+if [ -x "$TREE/q-system/.q-system/scripts/ghbin/gh" ] && command -v gh >/dev/null 2>&1; then
+  export CAP_LADDER_GH="${CAP_LADDER_GH:-$TREE/q-system/.q-system/scripts/ghbin/gh}"
+fi
+
 cd "$TREE" || { say "cannot cd into $TREE"; exit 1; }
 # -e is deliberately off in this block: a failed fetch or a refused advance must
 # still run the job, on the head it has. exec does not return; if it cannot start the
