@@ -3,6 +3,7 @@
 import datetime as dt
 import importlib.util
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -54,7 +55,7 @@ def fleet(tmp_path):
                                              for n in names]}))
 
     class Fleet:
-        daily, delivered = 0, True
+        daily, delivered, unblock_says, clock = 0, True, "", None
 
         def look(self, now=NOON):
             p = fsr.Pass(src, reg, tmp_path, tmp_path / "state" / "state.json", now)
@@ -66,9 +67,10 @@ def fleet(tmp_path):
                 commit(tmp_path / name, "newer")
                 return "ok"
             p.update, p.daily_seconds = update, lambda: self.daily
-            p.unblock = self.cleared.append
+            p.unblock = lambda name: self.cleared.append(name) or self.unblock_says
             p.hand_over = lambda name, why: self.handed.append((name, why)) or self.delivered
             p.reset_streak = lambda: self.resets.append(1)
+            p.clock = self.clock or p.clock
             self.p = p
             return p.run()
     f = Fleet()
@@ -117,6 +119,70 @@ def test_a_file_the_project_ignores_is_not_asked_for(fleet):
         commit(fleet.root / name, "newest")
     fleet.look(NOON + dt.timedelta(days=400))
     assert fleet.calls == ["beta"]
+
+
+def test_a_reason_for_all_projects_is_handed_over_once_a_pass(fleet):
+    fleet.answers = {n: "ERROR: a file in the source is not on main\n" for n in ("alpha", "beta")}
+    fleet.delivered = False
+    for _ in range(4):
+        fleet.look()
+    assert len(fleet.handed) == 2, "one on the third pass, one on the fourth"
+
+
+def test_no_project_starts_when_the_daily_run_is_near(fleet):
+    commit(fleet.src, "newer", (NOON - dt.timedelta(days=1)).replace(hour=7, minute=30).isoformat())
+    seen = iter([NOON.replace(hour=6, minute=50), NOON.replace(hour=6, minute=55), NOON.replace(hour=7, minute=5)])
+    fleet.clock = lambda: next(seen)
+    assert "copied now: alpha" in fleet.look(NOON.replace(hour=6, minute=50))
+    assert fleet.calls == ["alpha"]
+    assert fsr.QUIET_BEFORE_MIN * 60 > fsr.UPDATE_TIMEOUT_S
+
+
+def test_a_clearing_that_did_not_run_is_said(fleet):
+    fleet.answers["alpha"] = failed("alpha", "BLOCKED by updater exhaust")
+    fleet.unblock_says = "unrecognized arguments: --registry"
+    for _ in range(3):
+        fleet.look()
+    assert "did not clear it: unrecognized arguments" in fleet.handed[0][1]
+
+
+FAKE_LINEAR = """
+class LinearAPIError(Exception): pass
+ISSUE_FOR_CLOSE_Q, ISSUE_UPDATE, said, moves = "q", "u", [], []
+def graphql(q, v):
+    if q == "q": return {"issue": {"id": "1", "state": {"type": "completed"}}}
+    moves.append(v); return {"issueUpdate": {"success": %s}}
+def _state_id(issue, kind, name): return "todo"
+def _comment(issue_id, body):
+    open(%r, "a").write("comment "); return True
+"""
+
+
+@pytest.mark.parametrize("moved,critical,comments", [(True, True, 1), (False, True, 0), (True, False, 0)])
+def test_a_hand_over_that_fails_half_way_leaves_no_comment(tmp_path, monkeypatch, moved, critical, comments):
+    log = tmp_path / "log"
+    (tmp_path / "linear-sync.py").write_text(FAKE_LINEAR % (moved, str(log)))
+    monkeypatch.setattr(fsr, "HERE", tmp_path)
+    monkeypatch.setattr(fsr, "mark_critical", lambda: critical)
+    assert fsr.hand_over("alpha", "why") is bool(comments)
+    assert (log.read_text().split() if log.exists() else []) == ["comment"] * comments
+
+
+def test_the_scripts_it_calls_take_the_flags_it_passes(monkeypatch):
+    """A replaced effect cannot see this: --registry was passed to two scripts that refused it."""
+    asked = []
+
+    class Ran:
+        returncode, stdout, stderr = 0, "", ""
+
+    monkeypatch.setattr(fsr.subprocess, "run", lambda cmd, **k: asked.append(cmd) or Ran())
+    fsr.clear_leftovers("/src", "/reg.json", "alpha")
+    root = SCRIPT.parents[3]
+    unblock, updater = (root / "fleet-unblock.py").read_text(), (root / "kipi-update.sh").read_text()
+    flags = [x for x in asked[0] if x.startswith("--")]
+    assert flags and all(f'"{x}"' in unblock for x in flags), flags
+    used = set(re.findall(r'"(--[a-z-]+)"', SCRIPT.read_text().split("def run_updater")[1].split("def ")[0]))
+    assert used == {"--only", "--registry"} and all(f"    {x})" in updater for x in used), used
 
 
 def test_one_that_fails_holds_no_other_and_is_tried_alone(fleet):
