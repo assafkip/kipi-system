@@ -3537,6 +3537,9 @@ def _junit_counts(xml: Path, rel: str) -> dict:
 
 def _board_project(name: str) -> str:
     """The Linear project whose checkout holds this repo: the worker builds a ticket there."""
+    named = RUN_TREES.get(name, ("", "", ""))[2]
+    if named:
+        return named
     spec = importlib.util.spec_from_file_location("linear_registry", HERE / "linear_registry.py")
     linear_registry = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(linear_registry)
@@ -3549,10 +3552,12 @@ def _board_project(name: str) -> str:
 # working checkout of consulting was 153 commits behind on 2026-12-23 and had none of the marks, so
 # its Mac-only tests would have run nowhere under a clean report (ASK-7719). Both trees below are moved
 # to main by their owners (consulting-run in checkout-follow.json; chief's own deploy) and hold or link
-# the live data. Chief is in no registry row, and its runtime venv has no pytest.
-RUN_TREES = {
-    "ASK_AI_consultant": ("~/projects/_runners/ask-content-engine", ""),
-    "chief": ("~/.local/state/chief/runtime/chief", "~/projects/chief/.venv/bin/python3"),
+# the live data. Chief's runtime venv has no pytest. Chief is in no registry row either, so its board
+# project is named here: without one its ticket sat on this repo's board, and the dispatcher would
+# have sent the worker to this checkout, where chief's tests are not (review of #1571).
+RUN_TREES = {  # name: (checkout, python, board project; "" = the registry row says)
+    "ASK_AI_consultant": ("~/projects/_runners/ask-content-engine", "", ""),
+    "chief": ("~/.local/state/chief/runtime/chief", "~/projects/chief/.venv/bin/python3", "Chief"),
 }
 
 
@@ -3563,7 +3568,7 @@ def _outside_state_trees() -> list:
     trees = {"kipi-system": REPO_ROOT}
     trees.update((r["name"], Path(r["path"])) for r in rows if (Path(r["path"]) / ".git").exists())
     # resolved once: consulting's path is a link that moves to a new build while tests run
-    trees.update((n, Path(p).expanduser().resolve()) for n, (p, _) in RUN_TREES.items())
+    trees.update((n, Path(p).expanduser().resolve()) for n, (p, _, _) in RUN_TREES.items())
     return list(trees.items())
 
 
@@ -3585,10 +3590,14 @@ def outside_state_findings(trees, timeout: int = OUTSIDE_STATE_FILE_LIMIT) -> li
             findings.append({
                 "subject": f"outside-state-{slug(name)}",
                 "title": f"{name}: its daily tests did not run, the checkout is gone",
-                "body": f"No git checkout at `{tree}`, so no Mac-only test of {name} ran. Put the checkout "
-                        "back, or name the new one in RUN_TREES of fleet-health-daily.py."})
+                # No project: the repair is in this repo, or a folder that has to come back.
+                "linear": {"priority": 2, "labels": ["owner:sana"]},
+                "body": f"No git checkout at `{tree}`, so no Mac-only test of {name} ran.\n\n"
+                        "## Definition of Ready\nPut the checkout back, or name the new one in RUN_TREES of "
+                        "`q-system/.q-system/scripts/fleet-health-daily.py`.\n\nDone when: the next daily run "
+                        f"prints how many tests of {name} ran."})
             continue
-        python = _pytest_python(os.path.expanduser(RUN_TREES.get(name, ("", ""))[1]))
+        python = _pytest_python(os.path.expanduser(RUN_TREES.get(name, ("", "", ""))[1]))
         rows = tree / ".tests-on-github"
         marks = {f[2] for f in (l.split("#", 1)[0].split() for l in rows.read_text(encoding="utf-8").splitlines())
                  if len(f) == 3} if rows.is_file() else set()

@@ -142,11 +142,22 @@ def test_a_repo_runs_where_main_is_and_a_missing_checkout_is_a_finding(tree, fhd
     reg = tmp_path / "registry.json"
     reg.write_text(json.dumps({"instances": [{"name": "repo", "path": str(old)}, {"name": "other", "path": str(old)}]}))
     monkeypatch.setenv("KIPI_INSTANCE_REGISTRY", str(reg))
-    monkeypatch.setattr(fhd, "RUN_TREES", {"repo": (str(tree), ""), "gone": (str(tmp_path / "gone"), "")})
+    monkeypatch.setattr(fhd, "RUN_TREES", {"repo": (str(tree), "", ""), "gone": (str(tmp_path / "gone"), "", "")})
     trees = dict(fhd._outside_state_trees())
     assert trees["repo"] == tree.resolve() and trees["other"] == old
     [f] = fhd.outside_state_findings([("gone", trees["gone"])])
     assert f["subject"] == "outside-state-gone" and "no Mac-only test of gone ran" in f["body"]
+    assert f["linear"] == {"priority": 2, "labels": ["owner:sana"]} and "## Definition of Ready" in f["body"]
+
+
+def test_a_repo_with_no_registry_row_gets_its_own_board_project(tree, fhd, tmp_path, monkeypatch):
+    """With none, chief's ticket sent the worker to this repo's checkout (review of #1571)."""
+    reg = tmp_path / "registry.json"
+    reg.write_text('{"instances": [{"name": "ASK_AI_consultant", "path": "/x", "linear_project": "Board"}]}')
+    monkeypatch.setenv("KIPI_INSTANCE_REGISTRY", str(reg))
+    [f] = fhd.outside_state_findings([("chief", tree)])
+    assert f["linear"]["project"] == "Chief"
+    assert all(fhd._board_project(name) for name in fhd.RUN_TREES), "a tree whose ticket has no board"
 
 
 def test_the_detector_is_registered(fhd):
