@@ -102,8 +102,8 @@ To keep a folder, put a file
 ASK-7562 (2026-12-23): the salvage store had no exit, so saves of removed worktrees
 stood forever. drop_saves groups the files a salvage.jsonl row links and drops a
 group only when origin provably holds every byte, or when it is an old temp save
-with no bundle and no git data. The first apply is by hand (--apply --saves); the
-daily run deletes only after salvage.jsonl carries a "dropped" row.
+with no bundle and no git data. The daily run (--apply) does it. It waited for a first run
+by hand until 2026-12-24, and nobody made one, so the exit never ran.
 
 Test env overrides (all optional): JANITOR_HOME, JANITOR_TMPBASE, JANITOR_NOW
 (epoch seconds), JANITOR_LOG, JANITOR_LIVE (JSON list of paths; replaces the
@@ -2628,27 +2628,6 @@ def _saves_summary(tally):
     return summary
 
 
-def _salvage_has_dropped(ctx):
-    """The daily gate: a save is deleted only after one run by hand wrote a
-    dropped row."""
-    try:
-        folder = save_dir(ctx, ctx.home)
-    except Exception:
-        return False
-    try:
-        with open(os.path.join(folder, SALVAGE_JSONL), encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(rec, dict) and "dropped" in rec:
-                    return True
-    except OSError:
-        return False
-    return False
-
-
 def _save_log(ctx, path, action, nbytes=0, reason="", **more):
     """A save's log line is best effort: one bad group never ends the run."""
     try:
@@ -4931,7 +4910,7 @@ def run_janitor(mode, rules, args, trigger="run"):
             compress_audit(ctx)
         if (ctx.mode == "apply" and ctx.trigger == "run"
                 and not (getattr(args, "rules", "") or "").strip()):
-            drop_saves(ctx, _salvage_has_dropped(ctx))
+            drop_saves(ctx, True)
             saves_ran = True
     after = free_gb(ctx.home)
 

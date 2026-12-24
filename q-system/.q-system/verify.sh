@@ -819,6 +819,10 @@ _verify_pick_python() {
 }
 VERIFY_PY="$(_verify_pick_python)"
 export VERIFY_PY
+# A passed test's temp folder goes at once. pytest keeps the last three runs, and leaves the
+# folder of a killed run for 3 days whatever the count: 911 MB in 45 folders on 2026-12-23
+# (ASK-7562). A failed test keeps its folder. Here once, for every pytest call below.
+export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }-o tmp_path_retention_policy=failed"
 
 MANIFEST="$TARGET/.verify-suites"
 if [ -f "$MANIFEST" ]; then

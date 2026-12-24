@@ -118,6 +118,9 @@ CONSUMER_LOG_NAME = "linear-worker.log"
 RUN_RESULT_RE = re.compile(
     r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) run-result \S+ "
     r"session=\S+ pr=(?P<pr>\S+)\s*$")
+# Only a tree the worker could not clean is a failure. The refusal WARN also
+# says "uncommitted edits await closeout" while the stash is still pending;
+# counting that line filed a CRITICAL on a healthy fleet (ASK-7777 rework).
 EDIT_LEFT_RE = re.compile(
     r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) (?P<body>.*edits left in .*)$")
 WARN_ISSUE_RE = re.compile(r"\bWARN: (\S+?):")
