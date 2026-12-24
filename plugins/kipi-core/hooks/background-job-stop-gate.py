@@ -6,9 +6,6 @@ A background Bash result carries the harness's own task id:
     toolUseResult.backgroundTaskId
     toolUseResult.backgroundOutputPath
 
-A subagent's own transcript has no toolUseResult (captured 2026-12-24). There the id and
-the path are only in the text of the result, so both are read from its first words.
-
 Its later <task-notification> says the job ended. Match the two by task id or
 tool-use-id. A transcript outlives the process that ran the job, so an unmatched
 id alone is not proof it is still running: a resumed or compacted session would
@@ -16,6 +13,8 @@ block forever on a dead job. The job's output file must still be held open by a
 live process. This reads no model prose and runs no shell. When lsof is
 silent, the harness's end mark on the output's last line is a second proof
 that the job finished.
+
+A subagent is judged another way, see own_tasks().
 
 Exit 0 = end the turn. Exit 2 = keep the turn open; stderr is the reason the
 harness feeds back to the agent.
@@ -29,8 +28,7 @@ import sys
 
 _NOTIFICATION_RE = re.compile(r"<task-notification\b[^>]*>(.*?)</task-notification>", re.I | re.S)
 _END_MARK_RE = re.compile(rb"\n\[(?:exited with code \d+|killed)\]\n\Z")
-_STARTED_RE = re.compile(r"\ACommand (?:running in|was moved to the) background\b[^\n]{0,20}?\bID: (\w+)")
-_OUTPUT_RE = re.compile(r"Output is being written to: (\S+\.output)\b")
+_CUT_RE = re.compile(r"(.*)\u2026 \[\+\d+ chars\]\Z", re.S)
 _TERMINAL = {"completed", "failed", "killed", "stopped", "cancelled", "canceled",
              "timed_out", "timeout", "error", "success", "succeeded"}
 
@@ -56,35 +54,6 @@ def _texts(record):
     return []
 
 
-def _started(record, content):
-    """(task id, output path) of the background job this result started, else ("", "")."""
-    result = record.get("toolUseResult")
-    if isinstance(result, dict):
-        return (str(result.get("backgroundTaskId") or result.get("background_task_id") or ""),
-                str(result.get("backgroundOutputPath") or result.get("background_output_path") or ""))
-    for block in content:
-        text = block.get("content") if isinstance(block, dict) and block.get("type") == "tool_result" else None
-        if isinstance(text, list):
-            text = "".join(str(b.get("text") or "") for b in text if isinstance(b, dict))
-        # Anchored at the first word: a command that prints another agent's log quotes the
-        # same sentence further down, and that is not a job of this agent.
-        start = _STARTED_RE.match(text) if isinstance(text, str) else None
-        if start:
-            path = _OUTPUT_RE.search(text)
-            return start.group(1), path.group(1) if path else ""
-    return "", ""
-
-
-def _own_transcript(payload):
-    """The transcript of the agent that stops.
-
-    For a SubagentStop `transcript_path` is the MAIN session's. Read here, it held every
-    agent for a job of the main session, and never saw the agent's own (ASK-7634).
-    """
-    key = "agent_transcript_path" if payload.get("hook_event_name") == "SubagentStop" else "transcript_path"
-    return str(payload.get(key) or "")
-
-
 def read_tasks(transcript_path):
     """task id -> {tool_use_id, output_path}, for jobs with no terminal notice."""
     tasks = {}
@@ -96,7 +65,8 @@ def read_tasks(transcript_path):
         return tasks
     with fh:
         for line in fh:
-            if "background" not in line and "<task-notification" not in line:
+            if ("backgroundTaskId" not in line and "background_task_id" not in line
+                    and "<task-notification" not in line):
                 continue
             try:
                 record = json.loads(line)
@@ -104,10 +74,12 @@ def read_tasks(transcript_path):
                 continue
             if record.get("type") != "user":
                 continue
+            result = record.get("toolUseResult")
             content = _message_content(record)
-            if isinstance(content, list):
-                task_id, output_path = _started(record, content)
+            if isinstance(result, dict) and isinstance(content, list):
+                task_id = result.get("backgroundTaskId") or result.get("background_task_id")
                 if task_id:
+                    task_id = str(task_id)
                     for block in content:
                         if not isinstance(block, dict) or block.get("type") != "tool_result":
                             continue
@@ -116,7 +88,8 @@ def read_tasks(transcript_path):
                             continue
                         tasks[task_id] = {
                             "tool_use_id": tool_id,
-                            "output_path": output_path,
+                            "output_path": str(result.get("backgroundOutputPath")
+                                               or result.get("background_output_path") or ""),
                         }
             for text in _texts(record):
                 for block in _NOTIFICATION_RE.findall(text):
@@ -233,6 +206,52 @@ def running_tasks(transcript_path):
     return running
 
 
+def _same_command(listed, typed):
+    """The event lists a long command as its first 1000 characters and a count of the rest."""
+    cut = _CUT_RE.match(listed)
+    return typed.startswith(cut.group(1)) if cut else typed == listed
+
+
+def own_tasks(payload):
+    """The running shell jobs the stopping subagent started itself.
+
+    In a SubagentStop `transcript_path` is the MAIN session's. Read here, it held every agent
+    for a job of the main session, and never saw the agent's own (ASK-7634). The event lists
+    what runs in the whole session, and the agent's own transcript says which of it is its own:
+    a result that names the job, from a call with that job's command. The text of the result
+    alone is no proof, because a command that prints a log can print the same sentence.
+    """
+    listed = {str(t.get("id")): str(t.get("command") or "") for t in payload.get("background_tasks") or []
+              if isinstance(t, dict) and t.get("type") == "shell" and t.get("status") == "running" and t.get("id")}
+    if not listed:
+        return []
+    calls, own = {}, {}
+    try:
+        fh = open(str(payload.get("agent_transcript_path") or ""), encoding="utf-8", errors="replace")
+    except OSError as exc:
+        print(f"background-job-stop-gate: not checked, the agent's transcript is unreadable: {exc!r}", file=sys.stderr)
+        return []
+    with fh:
+        for line in fh:
+            if '"tool_use"' not in line and not any(task_id in line for task_id in listed):
+                continue
+            try:
+                record = json.loads(line)
+            except (ValueError, TypeError):
+                continue
+            content = _message_content(record) if record.get("type") in ("assistant", "user") else None
+            for block in content if isinstance(content, list) else []:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_use" and isinstance(block.get("input"), dict):
+                    calls[block.get("id")] = str(block["input"].get("command") or "")
+                elif block.get("type") == "tool_result":
+                    typed, text = calls.get(block.get("tool_use_id")), json.dumps(block.get("content"))
+                    own.update((task_id, {}) for task_id, command in listed.items()
+                               if typed and task_id in text and _same_command(command, typed))
+    return list(own.items())
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -243,7 +262,10 @@ def main():
     event = payload.get("hook_event_name")
     if event not in (None, "Stop", "SubagentStop"):
         return 0
-    running = running_tasks(_own_transcript(payload))
+    if event == "SubagentStop":
+        running = own_tasks(payload)
+    else:
+        running = running_tasks(str(payload.get("transcript_path") or ""))
     if not running:
         return 0
     names = ", ".join(task_id for task_id, _task in running[:8])

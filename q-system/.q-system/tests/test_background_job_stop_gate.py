@@ -112,66 +112,81 @@ def test_the_harness_loop_guard_does_not_bypass_a_live_task(tmp_path):
 
 
 SUBAGENT = json.loads((FIXTURE.parent / "subagent-stop.json.fixture").read_text())
-MOVED = "Command was moved to the background (ID: bown00001) so that a message can reach you. "
+# The wording of a command the harness moved by itself, captured from a real subagent 2026-12-24.
+TIMED_OUT = "Command did not complete within its 4s timeout and was moved to the background (ID: bown00001). "
 
 
-def stop_subagent(tmp_path, agent_records, main_records=(), hold=(), **event):
-    """A captured SubagentStop event: the main session's transcript and the agent's own one."""
-    for name in ("live.output", "bown00001.output"):
-        (tmp_path / name).write_text("output\n")
+def stop_subagent(tmp_path, agent_records, **event):
+    """A captured SubagentStop event. The main session's transcript has an open job of its own."""
     paths = {"@MAIN@": tmp_path / "main.jsonl", "@AGENT@": tmp_path / "agent.jsonl", "@OUT@": tmp_path}
     text = json.dumps(dict(SUBAGENT["event"], **event))
     for mark, path in paths.items():
         text = text.replace(mark, str(path))
-    for path, recs in ((paths["@MAIN@"], main_records), (paths["@AGENT@"], agent_records)):
+    main = json.loads(json.dumps(LIVE))
+    main[-1]["toolUseResult"].pop("backgroundOutputPath", None)  # no path: the old reading holds for it
+    for path, recs in ((paths["@MAIN@"], main), (paths["@AGENT@"], agent_records)):
         path.write_text("".join(json.dumps(r) + "\n" for r in materialized(list(recs), tmp_path)))
-    holders = []
-    try:
-        for name in hold:
-            with open(tmp_path / name, "a") as fh:
-                holders.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdout=fh))
-        return subprocess.run([sys.executable, str(SCRIPT)], input=text, capture_output=True, text=True, timeout=20)
-    finally:
-        for holder in holders:
-            holder.kill()
-            holder.wait(timeout=5)
+    return subprocess.run([sys.executable, str(SCRIPT)], input=text, capture_output=True, text=True, timeout=20)
+
+
+def own_records(command=None, result=None):
+    call, answer = json.loads(json.dumps(SUBAGENT["agent_records"][:2]))
+    if command:
+        call["message"]["content"][0]["input"]["command"] = command
+    if result:
+        answer["message"]["content"][0]["content"] = result
+    return [call, answer]
+
+
+def tasks(own_command):
+    return [dict(t, command=own_command) if t["id"] == "bown00001" else t for t in SUBAGENT["event"]["background_tasks"]]
 
 
 def test_a_subagent_is_not_held_for_a_job_of_the_main_session(tmp_path):
-    p = stop_subagent(tmp_path, [], main_records=LIVE, hold=["live.output"])
+    p = stop_subagent(tmp_path, [])
     assert (p.returncode, p.stderr) == (0, "")
 
 
 def test_a_subagent_is_held_for_its_own_job_only(tmp_path):
-    p = stop_subagent(tmp_path, SUBAGENT["agent_records"][:2], main_records=LIVE,
-                      hold=["live.output", "bown00001.output"])
+    p = stop_subagent(tmp_path, own_records())
     assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
-    assert "bown00001" in p.stderr and "task_live" not in p.stderr
+    assert "bown00001" in p.stderr and "bmain0001" not in p.stderr
 
 
 def test_a_command_the_harness_moved_to_the_background_holds_its_agent(tmp_path):
-    recs = json.loads(json.dumps(SUBAGENT["agent_records"][:2]))
-    result = recs[1]["message"]["content"][0]
-    result["content"] = MOVED + result["content"].split(". ", 1)[1]
-    assert stop_subagent(tmp_path, recs, hold=["bown00001.output"]).returncode == 2
+    assert stop_subagent(tmp_path, own_records(result=TIMED_OUT)).returncode == 2
 
 
-def test_a_finished_job_of_the_subagent_does_not_hold_it(tmp_path):
-    own = SUBAGENT["agent_records"]
-    assert stop_subagent(tmp_path, own, hold=["bown00001.output"]).returncode == 0
-    assert stop_subagent(tmp_path, own[:2]).returncode == 0
+def test_a_long_command_the_event_shortens_still_holds_its_agent(tmp_path):
+    long = "sleep 45\n" + "echo a long command\n" * 100
+    cut = long[:1000] + "\u2026 [+%d chars]" % (len(long) - 1000)
+    assert stop_subagent(tmp_path, own_records(command=long), background_tasks=tasks(cut)).returncode == 2
+    assert stop_subagent(tmp_path, own_records(command="cat log"), background_tasks=tasks(cut)).returncode == 0
 
 
-def test_output_that_quotes_a_background_start_is_not_a_job(tmp_path):
-    recs = json.loads(json.dumps(SUBAGENT["agent_records"][:2]))
-    result = recs[1]["message"]["content"][0]
-    result["content"] = "a log of another agent:\n" + result["content"]
-    assert stop_subagent(tmp_path, recs, hold=["bown00001.output"]).returncode == 0
+def test_a_job_that_ended_does_not_hold_its_subagent(tmp_path):
+    ended = [t for t in SUBAGENT["event"]["background_tasks"] if t["id"] != "bown00001"]
+    assert stop_subagent(tmp_path, SUBAGENT["agent_records"], background_tasks=ended).returncode == 0
+
+
+def test_a_printed_start_message_of_another_job_is_not_a_job_of_this_agent(tmp_path):
+    """PR 1661 round 1: `jq` prints the exact sentence of a job that still runs elsewhere."""
+    said = "Command running in background with ID: bmain0001."
+    assert stop_subagent(tmp_path, own_records(command="jq -r .content log.jsonl", result=said)).returncode == 0
+
+
+def test_the_same_command_as_a_job_of_the_main_session_is_not_that_job(tmp_path):
+    event = SUBAGENT["event"]["background_tasks"]
+    mine_ended = [t for t in event if t["id"] != "bown00001"]
+    call, answer = own_records(command=event[0]["command"])
+    # One record with two results: the other one, of another call, prints the main session's id.
+    answer["message"]["content"].append({"type": "tool_result", "tool_use_id": "toolu_log", "content": "bmain0001"})
+    assert stop_subagent(tmp_path, [call, answer], background_tasks=mine_ended).returncode == 0
 
 
 def test_a_subagent_with_no_transcript_of_its_own_is_not_judged_by_the_main_one(tmp_path):
-    p = stop_subagent(tmp_path, [], main_records=LIVE, hold=["live.output"], agent_transcript_path="")
-    assert p.returncode == 0, p.stderr
+    p = stop_subagent(tmp_path, [], agent_transcript_path="")
+    assert p.returncode == 0 and "not checked" in p.stderr, (p.returncode, p.stderr)
 
 
 def test_a_completion_notification_releases_the_task(tmp_path):
