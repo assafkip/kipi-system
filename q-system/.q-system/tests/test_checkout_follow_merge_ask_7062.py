@@ -454,7 +454,7 @@ def test_shared_work_kipi_system_never_held_waits_until_it_is_there(default_worl
     w["push"](rel, "the project's own work\n")
     out = w["tick"]()
     assert w["behind"]() == 1 and not (w["live"] / rel).exists(), out
-    assert "live: unlanded: not merged: origin/main holds" in out and f"{rel}. Next: Sana lands" in out, out
+    assert "live: unlanded: not merged: origin/main holds" in out and f"{rel}. Next: unlanded-work.py" in out, out
     w["push"]("notes.md", "one more commit\n")
     assert "live: unlanded" not in w["tick"]()  # the same list is no news
     only_here = "plugins/kipi-core/tests/test_ours.py"

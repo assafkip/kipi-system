@@ -169,8 +169,8 @@ NEXT_STEP = {
     "diverged": ". Next: a merge by hand under ASK-7405; this row only moves forward." + _AGAIN,
     "refused": ". Next: ASK-7405 reads why git refused." + _AGAIN,
     "rewritten": ". Next: ASK-7405 compares the two histories; nothing is dropped.",
-    "unlanded": ". Next: Sana lands these files in kipi-system by a PR under ASK-7405; no job does that "
-                "yet. Then this job merges by itself.",
+    "unlanded": ". Next: unlanded-work.py (every 2 h, in linear-triage-health.py) reopens the ticket "
+                "behind each file, and the worker lands it in kipi-system. Then this job merges by itself.",
 }
 
 

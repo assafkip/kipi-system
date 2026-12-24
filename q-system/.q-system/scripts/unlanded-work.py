@@ -29,7 +29,9 @@ one until the next sync.
   unlanded-work.py [--json] [--apply] [--no-fetch]   report; --apply writes to Linear
   unlanded-work.py --show COMMIT                     the commit, from whichever project has it
   unlanded-work.py --released REPO PATH...           for the sync: COMMIT<TAB>PATH of each file it
-           may replace. A newer commit on the file was not judged, so the file is not printed.
+           may replace: decided, or git's own merge of versions kipi-system shipped (two follower
+           merges had made such files by 2026-12-24, and no ticket could ever have released them).
+           A newer commit on the file was not judged, so the file is not printed.
            Exit 1, nothing printed: Linear gave no answer.
 
 Exit 0, or 1 when a project could not be read or a write was refused.
@@ -257,21 +259,27 @@ def read_issue(sync, row: dict, ticket: str) -> dict:
     return (sync.graphql(READ, {"id": ticket, "key": key_of(row), "cancel": LADDER_CANCEL}) or {}).get("issue") or {}
 
 
-def released(repo: str, paths: list, sync) -> list:
-    """(commit, path) of each file the sync may replace, by the last commit on what is checked out."""
-    out = []
-    for path in paths:
-        commit, _, subject = skeleton_bytes.git(repo, "log", "-1", "--format=%H%x00%s", "HEAD", "--",
-                                                path).rstrip("\n").partition("\0")
-        ticket = TICKET.search(subject)
-        if not ticket:
-            continue
-        row = {"commit": commit[:12], "files": [path]}
-        issue = read_issue(sync, row, ticket[0])
-        if (issue.get("state") or {}).get("type") == "canceled" and key_of(row) in (issue.get("description") or "") \
-                and judged(issue, row):
-            out.append((commit, path))
-    return out
+def replaceable(repo: str, ref: str, path: str, skeleton: str, sync) -> str:
+    """The last commit on `path` at ref when nothing in it would be lost, else ""."""
+    commit, parents, subject = skeleton_bytes.git(repo, "log", "-1", "--format=%H%x00%P%x00%s", ref, "--",
+                                                  path).rstrip("\n").split("\0")
+    follow = _sibling("checkout-follow")
+    have = follow.entries(repo, ref, [path]).get(path)
+    if have in skeleton_bytes.shipped(skeleton).get(path, ()):
+        return commit
+    sides = parents.split()
+    if len(sides) == 2:
+        # The follower's own question: does git, merging again, settle this file the same way?
+        same = follow.same_as_git(repo, *sides, {path: have})
+        return commit if same and all(replaceable(repo, s, path, skeleton, sync) for s in sides) else ""
+    ticket = TICKET.search(subject)
+    if not ticket:
+        return ""
+    row = {"commit": commit[:12], "files": [path]}
+    issue = read_issue(sync, row, ticket[0])
+    ok = (issue.get("state") or {}).get("type") == "canceled" and key_of(row) in (issue.get("description") or "") \
+        and judged(issue, row)
+    return commit if ok else ""
 
 
 def settle(row: dict, sync, route, skeleton: str, apply: bool) -> dict:
@@ -332,12 +340,14 @@ def main(argv=None, sync=None, route=None) -> int:
     a = ap.parse_args(argv)
     if a.released:
         try:
-            found = released(a.released, a.paths, sync or _sibling("linear-sync"))
+            sync = sync or _sibling("linear-sync")
+            found = [(replaceable(a.released, "HEAD", p, a.skeleton, sync), p) for p in a.paths]
         except Exception as exc:  # noqa: BLE001 -- no answer releases nothing
             print(f"unlanded-work: no answer ({str(exc)[:200]})", file=sys.stderr)
             return 1
         for commit, path in found:
-            print(f"{commit}\t{path}")
+            if commit:
+                print(f"{commit}\t{path}")
         return 0
     if not a.registry:
         import linear_registry

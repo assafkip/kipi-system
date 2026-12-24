@@ -226,19 +226,59 @@ def test_a_cancel_without_the_ladder_goes_to_the_ladder(world, capsys, tmp_path,
 def released(world, capsys, linear, *paths):
     git(world.checkout, "pull", "-q")
     capsys.readouterr()
-    rc = uw.main(["--released", str(world.checkout), *paths], sync=linear, route=route)
+    rc = uw.main(["--skeleton", str(world.skeleton), "--released", str(world.checkout), *paths], sync=linear, route=route)
     return rc, capsys.readouterr().out.splitlines()
 
 
 def test_the_sync_may_replace_only_the_commit_that_was_judged(world, capsys, tmp_path):
     linear = _canceled_by_the_ladder(world, capsys, tmp_path, f"Not needed: {SHARED}")
     judged = git(world.project, "log", "-1", "--format=%H", "--", SHARED)
-    assert released(world, capsys, linear, SHARED, LESSON) == (0, [f"{judged}\t{SHARED}"])
+    assert released(world, capsys, linear, SHARED) == (0, [f"{judged}\t{SHARED}"])
     linear.tickets["ASK-9001"]["state"] = {"type": "backlog"}
     assert released(world, capsys, linear, SHARED) == (0, [])        # open again: no longer decided
     linear.tickets["ASK-9001"]["state"] = {"type": "canceled"}
     commit(world.project, {SHARED: "newer\n"}, "Newer (ASK-9001)")
     assert released(world, capsys, linear, SHARED) == (0, [])        # nobody judged this one
+
+
+def _merged(world, by_hand=""):
+    """The checkout merges two versions that kipi-system shipped one after the other. Another file
+    conflicts in the same merge, as in the first real one."""
+    old, top, end = "1\n2\n3\n4\n5\n", "A\n2\n3\n4\n5\n", "1\n2\n3\n4\nZ\n"
+    for body in (old, top, end):
+        commit(world.skeleton, {SHARED: body}, "ship")
+    commit(world.project, {SHARED: old}, "sync")
+    git(world.checkout, "pull", "-q")
+    commit(world.project, {SHARED: end, LESSON: "theirs\n"}, "sync")
+    commit(world.checkout, {SHARED: top, LESSON: "ours\n"}, "sync")
+    git(world.checkout, "fetch", "-q")
+    done = subprocess.run(["git", "-C", str(world.checkout), "merge", "--no-commit", "--no-ff", "origin/main"], env=ENV, capture_output=True)
+    assert done.returncode == 1
+    assert (world.checkout / SHARED).read_text() == "A\n2\n3\n4\nZ\n"     # kipi-system never had this
+    return commit(world.checkout, {SHARED: "A\n2\n3" + by_hand + "\n4\nZ\n", LESSON: "theirs\n"}, "Merge origin/main into main")
+
+
+def test_what_git_merged_out_of_two_shipped_versions_holds_no_work(world, capsys):
+    sha = _merged(world)
+    assert released(world, capsys, Linear(), SHARED) == (0, [f"{sha}\t{SHARED}"])
+
+
+def test_a_change_made_by_hand_inside_a_merge_is_work(world, capsys):
+    _merged(world, by_hand=" by hand")
+    assert released(world, capsys, Linear(), SHARED) == (0, [])
+
+
+def test_a_merge_of_work_nobody_judged_is_not_released(world, capsys):
+    first = "1\n2\n3\n4\n5\n"
+    commit(world.skeleton, {SHARED: first}, "ship")
+    commit(world.skeleton, {SHARED: first.replace("5", "Z")}, "ship")
+    commit(world.project, {SHARED: first}, "sync")
+    git(world.checkout, "pull", "-q")
+    commit(world.project, {SHARED: first.replace("1", "work")}, "Better (ASK-9001)")
+    commit(world.checkout, {SHARED: first.replace("5", "Z")}, "sync")
+    git(world.checkout, "fetch", "-q")
+    git(world.checkout, "merge", "-q", "--no-ff", "-m", "Merge origin/main into main", "origin/main")
+    assert released(world, capsys, Linear(**{"ASK-9001": ticket(9001)}), SHARED) == (0, [])
 
 
 def test_nothing_is_released_when_linear_gives_no_answer(world, capsys, tmp_path):
