@@ -166,6 +166,14 @@ commit-msg:
 
 pre-push:
   commands:
+    # An approved commit with no red test waits for its merge. A push of minors after the
+    # approval cancels it and buys a whole review round: 12 of 92 rounds in 3 days (ASK-7973).
+    # Session lanes and the fleet worker both push through here. No approval on record: no
+    # network call and no output. No answer from GitHub: it says so and lets the push through.
+    approved-head:
+      run: python3 q-system/.q-system/scripts/prepush-approved-head.py
+      use_stdin: true
+      fail_text: "This PR is approved and waits for its merge. The REFUSED line above says what may still be pushed."
     # The capability gate's structure checks on each pushed branch TIP (not
     # every commit under it, the same as CI), scoped to the branch
     # (--check-only --diff-base <merge-base>). On a PR branch `validate` grades it
