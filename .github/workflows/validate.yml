@@ -211,7 +211,12 @@ jobs:
       # DC_REQUIRE_REAL_PRODUCERS below turns a skip into a failure.
       - name: Install a browser for the design-chain producers
         if: matrix.part.os == 'ubuntu-latest'
-        run: pip install playwright pillow && python -m playwright install --with-deps chromium
+        # No --with-deps: it asks apt for fonts and libraries, and on 2026-12-24 that mirror cost
+        # 2 to 6 minutes in 4 of 25 runs (ASK-8014). GitHub's machine already has the libraries.
+        # The second line starts the browser, so a missing library fails here and says its name.
+        run: |
+          pip install playwright pillow && python -m playwright install chromium
+          python -c "from playwright.sync_api import sync_playwright as p; w = p().start(); print(w.chromium.launch().version); w.stop()"
 
       - uses: actions/download-artifact@v8
         with:
