@@ -448,7 +448,7 @@ def check_exact_retry(tool_name, tool_input, cache):
     return None
 
 
-# Founder, 2026-11-19 (case-057), verbatim: "Remove the 50 tool guard for [client]".
+# Founder, 2026-11-19, verbatim: "Remove the 50 tool guard for [client]".
 # The [client] instance holds that ruling in q-investigate/.guard-overrides.json, a
 # file the skeleton never ships, so only that instance reads "off". The helper first
 # lived only in the instance's q-system copy, which every sync overwrites (ASK-5487).

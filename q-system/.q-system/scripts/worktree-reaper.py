@@ -189,8 +189,8 @@ KEEP_EXITS = (
     ("changed while it was read", "next run reads it again"),
 )
 # A lock with no end: `git worktree lock` names no owner and no expiry. Measured
-# 2026-12-21: 4p-case-051-session locked since 2026-11-09 "for 2026-11-10 press
-# call ... Sana unlocks after", and nobody did. Past lock_stale_days, with no
+# 2026-12-21: one session tree locked since 2026-11-09 with the reason "... Sana
+# unlocks after", and nobody did. Past lock_stale_days, with no
 # process in the tree, the lock is released and the tree goes through salvage.
 JANITOR_EXIT = "disk_janitor.py rule reaper-orphans deletes it"
 ORPHAN = "orphaned"

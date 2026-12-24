@@ -1552,7 +1552,7 @@ def test_an_orphan_that_would_pass_the_floor_is_not_archived(salv, monkeypatch):
 
 def _locked_dirty(env, name, days_old):
     wt = _dirty(env, name)
-    git(env.primary, "worktree", "lock", "--reason", "press call; Sana unlocks after", str(wt))
+    git(env.primary, "worktree", "lock", "--reason", "one session; Sana unlocks after", str(wt))
     lock = os.path.join(git(wt, "rev-parse", "--absolute-git-dir"), "locked")
     t = time.time() - days_old * 86400
     os.utime(lock, (t, t))
