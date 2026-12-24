@@ -389,7 +389,10 @@ GH
     fail "an unreachable remote is not named in the carry handoff: $(grep -i 'carry' "$work/out5")"
   # A public repo, and one whose visibility gh cannot give, get no push and no PR (ASK-7405).
   # The project is updated and counted as ever. ssh is `false`, so a push would fail by name.
+  # A gate that passes: without one each run here ends in 1, and the exit code shows nothing.
   G -C "$inst" remote set-url origin git@github.com:o/r.git
+  echo 'raise SystemExit(0)' > "$sk/q-system/.q-system/scripts/capability-gate.py"
+  ( cd "$sk" && G add -A && G commit -qm skel-gate )
   local calls rc6=0 rc7=0
   calls="$(grep -c '^pr ' "$work/gh.log")"
   echo public > "$work/gh.vis"
@@ -401,7 +404,7 @@ GH
   GIT_SSH_COMMAND=false PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out7" 2>&1 || rc7=$?
   grep -q 'SYNC CARRY NOT OPENED.*testinst(visibility-unknown)' "$work/out7" || \
     fail "a repo of unknown visibility was not held: $(grep -i 'carry' "$work/out7")"
-  [ "$rc6 $rc7" = "$rc5 $rc5" ] || fail "a held carry changed the run's exit code: $rc5, then $rc6 and $rc7"
+  [ "$rc6 $rc7" = "0 0" ] || fail "a held carry made the run fail: exit $rc6 and $rc7: $(tail -n 5 "$work/out6")"
   [ "$(grep 'Updated:' "$work/out6")" = "$(grep 'Updated:' "$work/out5")" ] || fail "a held carry changed the count"
   [ "$(grep -c '^pr ' "$work/gh.log")" = "$calls" ] || fail "a held carry still asked for a PR"
   echo "PASS: the sync is carried to origin as one kipi-sync/main branch plus one PR, main untouched, founder, system-state and session commits left out, a moved skeleton fast-forwards the same PR"
