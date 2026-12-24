@@ -202,15 +202,27 @@ expect_aborted() {  # $1 name, $2 text the abort must carry
   fi
 }
 
+# With no name given, every case runs at once, each in its own process and scratch fleet. One
+# after the other they took 91 s of mostly waiting, and five repeats no longer fitted the 20
+# minutes issue_runner.py verify has for them.
 run_cases() {
-  build_seed; build_case
-  [ $# -gt 0 ] || set -- $(declare -F | sed -n 's/^declare -f case_//p')
-  local c
-  [ $# -gt 0 ] || bad "this file defines no case"
-  for c in "$@"; do
-    declare -F "case_$c" >/dev/null || { bad "there is no case '$c' in this file"; continue; }
-    "case_$c"
-  done
+  local c pids=()
+  if [ $# -gt 0 ]; then
+    build_seed; build_case
+    for c in "$@"; do
+      declare -F "case_$c" >/dev/null || { bad "there is no case '$c' in this file"; continue; }
+      "case_$c"
+    done
+  else
+    set -- $(declare -F | sed -n 's/^declare -f case_//p')
+    [ $# -gt 0 ] || { bad "this file defines no case"; return 1; }
+    for c in "$@"; do bash "$0" "$c" > "$WORK/out.$c" 2>&1 & pids+=("$!"); done
+    for c in "$@"; do
+      # Its exit status, not its text: a case that dies prints no FAIL line.
+      wait "${pids[0]}" || FAILS=$((FAILS+1)); pids=("${pids[@]:1}")
+      grep -v '^== ' "$WORK/out.$c"
+    done
+  fi
   echo "== $# case(s), $FAILS failed (code under test: $SRC)"
   [ "$FAILS" -eq 0 ]
 }
