@@ -1,0 +1,26 @@
+name: One break of the scan-root rule (ASK-7804, branch only, never merged)
+on:
+  push:
+    branches: [ask-7719-measure]
+    paths: [".github/workflows/mutant-7804.yml"]
+permissions:
+  contents: read
+jobs:
+  mutant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ask-7804-one-check
+          fetch-depth: 0
+      - run: git config --global user.name kipi-ci && git config --global user.email ci@kipi.invalid
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install pytest
+      - name: Killed, or this step is red
+        run: >
+          python3 plugins/prd-os/scripts/mutate.py --file q-system/.q-system/scripts/capability-gate.py
+          --anchor '(declared - set(manifest.get("derived_tests", [])))' --replacement 'declared'
+          -- python3 q-system/.q-system/scripts/test_capability_gate.py
