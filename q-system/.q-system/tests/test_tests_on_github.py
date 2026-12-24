@@ -250,7 +250,8 @@ def synced(repo, tmp_path):
         (kipi / RULE).write_text(f"{RULE} {v}\n")
         _git(kipi, "add", "-A")
         _git(kipi, "-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-q", "-m", v)
-    for f in ("kipi-update-shipped-blobs.py", QS + "scripts/skeleton_bytes.py", QS + "scripts/change-size.py"):
+    for f in ("kipi-update-shipped-blobs.py", QS + "scripts/skeleton_bytes.py", QS + "scripts/change-size.py",
+              QS + "scripts/capability_manifest.py"):
         (kipi / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / f, kipi / f)
     _git(repo, "checkout", "-q", "main")
