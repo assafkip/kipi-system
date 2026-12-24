@@ -328,5 +328,37 @@
    "HISTORY": 304,
    "ACTIVE-UNENFORCED": 650
   }
+ },
+ "batch_2026_12_24_open_rulings": {
+  "held": [
+   {
+    "note": "no-full-suite-on-commit.md",
+    "class": "ENFORCED-ELSEWHERE",
+    "enforcer": "q-system/.q-system/scripts/test_ask_7149_open_rulings.py",
+    "next_check": "check_budget.is_full_suite refuses bare pytest, verify.sh --full and kipi check; a targeted test path stays allowed."
+   },
+   {
+    "note": "feedback_repeated_narrow_fixes_mean_full_rca.md",
+    "class": "ENFORCED-ELSEWHERE",
+    "enforcer": "q-system/.q-system/scripts/test_ask_7149_open_rulings.py",
+    "next_check": "problem_classes.judge marks the second returned patch rca-required and stop_answer refuses the next patch."
+   },
+   {
+    "note": "arctic-shift-is-the-only-reddit-transport.md",
+    "class": "ENFORCED-ELSEWHERE",
+    "enforcer": "q-system/.q-system/scripts/test_ask_7149_open_rulings.py",
+    "next_check": "reddit-route-guard.verdict refuses Reddit MCP, WebFetch, pullpush and Firecrawl; Arctic Shift and non-Reddit reads pass."
+   }
+  ],
+  "triage": {
+   "rule_notes": 1261,
+   "scanned": 1413,
+   "HELD": 203,
+   "SUPERSEDED": 7,
+   "ENFORCED-ELSEWHERE": 68,
+   "DELIVERED": 32,
+   "HISTORY": 304,
+   "ACTIVE-UNENFORCED": 647
+  }
  }
 }
