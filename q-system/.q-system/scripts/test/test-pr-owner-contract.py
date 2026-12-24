@@ -238,12 +238,16 @@ promise("P61", "a fleet PR whose restack already answered at the same two heads,
         "restacks a moved PR head or main", "the same two heads go to the 48h",
         "which closes the PR, and lessons-daily.sh")
 
+promise("P63", "a sync PR in conflict is rebuilt by kipi-update.sh once per head; the same head again is an alert",
+        "REBUILT HERE, ONCE PER HEAD")
 promise("P62", "the live record is read and written only by the job's own run: a program that loads pr-owner.py is refused "
         "until it names a file in KIPI_PR_OWNER_STATE",
         "THE LIVE RECORD IS ONLY FOR THE JOB'S OWN RUN", "was loaded by another program, so it does not touch",
         "refuses a loaded copy here, before a comment or a requeue")
 
 EXEMPT = [
+    ('"--carry-only", pr["repo"]', "a CLI flag of kipi-update.sh, not a promise"),
+    ('tail.rfind("carry-only:")', "the prefix of kipi-update.sh's result line, not a promise"),
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
     ("select `sana` branches only", "history: what the 2026-11-08 audit found in other scripts"),
     ("counts only `sana/` heads", "history: the audit"),
@@ -1198,23 +1202,23 @@ st0["closed"].update({f"{PRN}#3": old(head_of(PRN, 3)), f"{PRN}#4000": {**old(),
                       f"{BIG}#9999": old(), **{f"{DOWN}#{n}": old() for n in range(1, 11)}})
 st0.update({"strikes": {f"{PRN}#5001": old()}, "reviews": {f"{PRN}#5002": old()},
             "outside": {f"{PRN}#5003": {**old(), "ticket": "ASK-1"}}, "updates": {f"{PRN}#5004": old()},
-            "held": {f"{PRN}#5005": {**old(), "ticket": "ASK-2"}}})
+            "held": {f"{PRN}#5005": {**old(), "ticket": "ASK-2"}}, "carries": {f"{PRN}#5006": old()}})
 sp.parent.mkdir(parents=True)
 sp.write_text(json.dumps(st0))
 before = sp.read_bytes()
 rc, _ = run_main("F2-dry", [], NOW)
 holds("P48", "a dry run leaves the state file byte for byte and says what it would prune",
-      (sp.read_bytes() == before, "would prune 1005 state entr" in OUT["F2-dry"]), (True, True))
+      (sp.read_bytes() == before, "would prune 1006 state entr" in OUT["F2-dry"]), (True, True))
 rc, F2 = run_main("F2", ["--apply"], NOW)
 st = json.loads(sp.read_text())
 holds("P48", "1,000 closed entries 40 days old for PRs gone from a listed repo are pruned; the rest stay",
       sorted(st.get("closed") or {}),
       sorted([f"{PRN}#3", f"{PRN}#4000", f"{BIG}#9999"] + [f"{DOWN}#{n}" for n in range(1, 11)]))
-holds("P48", "... and the same rule prunes strikes, reviews, fork alerts, updates and held alerts",
-      [st.get(m) or {} for m in ("strikes", "reviews", "outside", "updates", "held")], [{}, {}, {}, {}, {}])
+holds("P48", "... and the same rule prunes strikes, reviews, fork alerts, updates, held alerts and rebuilds",
+      [st.get(m) or {} for m in ("strikes", "reviews", "outside", "updates", "held", "carries")], [{}, {}, {}, {}, {}, {}])
 holds("P48", "#3, reopened at the head pr-owner closed it at 40 days ago, keeps its undo: no write",
       (writes_for(F2, PRN, 3), f"reopened {PRN}#3" in OUT["F2"]), ([], True))
-holds("P48", "the run says how many it pruned", "pruned 1005 state entr" in OUT["F2"], True)
+holds("P48", "the run says how many it pruned", "pruned 1006 state entr" in OUT["F2"], True)
 
 # F3: no check reported is not CI green.
 REPOS.clear()
@@ -1726,6 +1730,12 @@ except SystemExit as exc:
 os.environ["KIPI_PR_OWNER_STATE"] = _named
 holds("P62", "loaded by this test with no KIPI_PR_OWNER_STATE -> refused, and told what to set",
       ("REFUSED" in _got, "KIPI_PR_OWNER_STATE" in _got), (True, True))
+
+_sy_cf = dict(_rs, branch="kipi-sync/main", armed=False)
+_sy_past = {"carries": {"o/fx#1306": {"head": _rs_head, "at": NOW, "said": "still conflicts in: a.py"}}}
+holds("P63", "a sync PR in conflict -> rebuilt; the same head again -> the alert; a new head -> rebuilt",
+      [po.decide(p, NOW, st, lambda i: None, 1, set())["action"] for p, st in
+       ((_sy_cf, {}), (_sy_cf, _sy_past), (dict(_sy_cf, head="d" * 40), _sy_past))], ["recarry", "sync-red", "recarry"])
 
 print("-- a conflicted restack is not done and is not repeated on the same two heads (ASK-7759 wave 3)")
 _cf_runs: list = []

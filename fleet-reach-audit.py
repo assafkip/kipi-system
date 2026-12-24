@@ -367,6 +367,9 @@ def main():
                              "worktree (ASK-3621); a red gate is BLOCKED-GATE")
     parser.add_argument("--only", default="", help="audit only this instance name")
     parser.add_argument("--skeleton", default=str(SKELETON))
+    parser.add_argument("--registry", default="",
+                        help="the fleet to audit (default: <skeleton>/instance-registry.json); "
+                             "a pinned skeleton's own copy lacks the machine-local rows (ASK-7953)")
     parser.add_argument(
         "--after", action="store_true",
         help="model the SYSTEM_NEVER_COMMIT untrack migration: report reach "
@@ -375,7 +378,7 @@ def main():
 
     skeleton = pathlib.Path(args.skeleton).resolve()
     updater = skeleton / "kipi-update.sh"
-    registry = skeleton / "instance-registry.json"
+    registry = pathlib.Path(args.registry or skeleton / "instance-registry.json")
     owned = instance_owned_subtrees(updater)
     skel_blobs = SkeletonBlobs(skeleton)
 

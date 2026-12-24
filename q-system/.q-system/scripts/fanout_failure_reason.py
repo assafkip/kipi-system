@@ -84,15 +84,26 @@ def top_level_error(lines: list[str]) -> str:
     return ""
 
 
+def result_line(lines: list[str], name: str = "") -> str:
+    """The reason on a project's RESULT line, or with no name the first red gate's. A project found
+    without the version after the run has no error in its section, so the alert named it and gave
+    no reason (ASK-7405)."""
+    for line in lines:
+        m = re.match(r"^  RESULT (\S+): (?:failed|updated): (.+)$", line)
+        if m and name in ("", m.group(1)):
+            return m.group(2) if name else f"{m.group(1)}: {m.group(2)}"
+    return ""
+
+
 def failure_reason(text: str) -> str:
     lines = clean(text)
     names = not_updated_names(lines)
     if not names:
-        return top_level_error(lines)[:MAX_CHARS]
+        return (top_level_error(lines) or result_line(lines))[:MAX_CHARS]
     bodies = sections(lines)
     rows = []
     for name in names:
-        why = reason_for(bodies.get(name, []))
+        why = reason_for(bodies.get(name, [])) or result_line(lines, name)
         rows.append(f"{name} not updated ({why})" if why else f"{name} not updated")
     return " | ".join(rows)[:MAX_CHARS]
 

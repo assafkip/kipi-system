@@ -397,8 +397,7 @@ check("the same PR after 48h, its ticket done -> close-comment",
       act_of(dict(done_w, **OLD), {"ASK-7444": ticket("ASK-7444", "completed")}, state=came_back(done_w))["action"],
       "close-comment")
 d = act_of(done_s, state=came_back(done_s))
-check("an updater PR -> its own line names kipi-update.sh as the next step",
-      (d["action"], "kipi-update.sh" in d["reason"]), ("wait", True))
+check("an updater PR -> rebuilt on current main (ASK-7405)", d["action"], "recarry")
 check("control: main moved since -> restack", act_of(dict(done_w, base_now=MOVED), state=came_back(done_w))["action"], "restack")
 check("control: a crash is no answer -> restack, act() keeps its day rule",
       act_of(done_w, state=came_back(done_w, "crashed"))["action"], "restack")
@@ -406,7 +405,7 @@ twice = came_back(done_s, "refused", refusals=po.RESTACK_MAX_REFUSED)
 moved_s = dict(done_s, head="d" * 40)
 verdict_file(moved_s)
 check("a push refused twice is about the branch: a moved head does not bring it back into the gate",
-      act_of(moved_s, state=twice)["action"], "wait")
+      act_of(moved_s, state=twice)["action"], "recarry")
 check("control: refused once, then the head moved -> restack",
       act_of(moved_s, state=came_back(done_s, "refused", refusals=1))["action"], "restack")
 
@@ -1177,9 +1176,21 @@ check("the same carry when GitHub also says BEHIND -> still the alert, never the
       act_of(pr(merge_state="BEHIND", **old_sy))["action"], "sync-red")
 check("an approved, green carry that is only BEHIND -> update-branch",
       act_of(pr(reviewer=("approved", "APPROVE"), merge_state="BEHIND", **SY))["action"], "update")
-check("a conflict alone -> wait, and it names the next actor",
-      [(d["action"], "kipi-update.sh" in d["reason"]) for d in
-       [act_of(pr(reviewer=("unreviewed", FLOOR), mergeable="CONFLICTING", **old_sy))]], [("wait", True)])
+# ASK-7405: this said "wait", exit 0, for as long as the project's sync was refused.
+_cf, _cf_st, _cf_run, _cf_rl = pr(reviewer=("unreviewed", FLOOR), mergeable="CONFLICTING", **old_sy), {}, [], po.run_logged
+_cf_d = lambda: act_of(_cf, state=_cf_st)
+po.run_logged = lambda argv, log, timeout=2700, cwd=None: (
+    _cf_run.append(argv), (1, "x carry-only: fx still conflicts in: a/b.py"))[1]
+_cf_1 = _cf_d()
+_cf_a = po.act(_cf, _cf_1, _cf_st, NOW)
+po.run_logged = _cf_rl
+check("a conflict alone -> rebuilt now, through the updater, for this one project",
+      (_cf_1["action"], [a[2:] for a in _cf_run], _cf_run[0][1].endswith("/kipi-update.sh")),
+      ("recarry", [["--carry-only", _cf["repo"], _cf["path"]]], True))
+check("a rebuild that failed is not counted as done", (_cf_a[0], _cf_a[2]), (False, "recarry"))
+check("the same head still in conflict -> one alert with the files, never a second rebuild",
+      [(d["action"], "a/b.py" in d["reason"]) for d in [_cf_d()]], [("sync-red", True)])
+check("a new head gets its own rebuild", act_of({**_cf, "head": "b" * 40}, state=_cf_st)["action"], "recarry")
 _sy = pr(**old_sy)
 _sy_state, _sy_sent, _sy_run = {}, [], po.run
 

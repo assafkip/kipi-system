@@ -38,7 +38,9 @@ ones we own are rebuildable from a committed installer, so the layer survives a 
 
 Corrected 2026-09-28 (ASK-2193), from the source files rather than the 2026-06-30 list:
 - `com.kipi.lessons-daily` runs DAILY at 08:00 (founder, 2026-11-02). Until then its plist set
-  Weekday 1, Hour 6, which made it weekly (`q-system/.q-system/scripts/com.kipi.lessons-daily.plist:41` now holds the daily schedule).
+  Weekday 1, Hour 6, which made it weekly (`q-system/.q-system/scripts/com.kipi.lessons-daily.plist` now holds the daily schedule).
+  Since ASK-7953 it runs, and fans out, from its own checkout pinned to origin/main (`job-checkouts.json`),
+  so nothing left uncommitted in the shared checkout can stop the fleet's sync.
 - `com.kipi.fractional-cxo.opp-scan` and `com.kipi.fractional-cxo.bolt-on-discovery` are RETIRED,
   not running: `launchd-intent-verify.py` (comment at :277-285) records that the 2026-08-01 jobs
   audit retired both by renaming their plists. Their rows are removed above. Exact retirement date
@@ -94,6 +96,7 @@ list itself was not re-read from the routines API for this change.
 | `com.kipi.linear-triage-health` | 09:00 |
 | `com.kipi.fleet-full-suite-scan` | 08:20 (alerts on a state change only; RULE-2026-10-01-A) |
 | `com.kipi.fleet-model-gate-scan` | 08:25 (model call sites not behind the model gate; alerts on a state change only; ASK-2395) |
+| `com.kipi.fleet-sync-retry` | every 30 min (copies main to each project that lacks today's 08:00 version, one project at a time; the same reason three times goes on ASK-6137; ASK-7405) |
 | `com.kipi.linear-dor` | 03:00 |
 | `com.kipi.dispatch` (the Linear worker) | every 15 min, at most 3 tickets a day; back from the cloud 2026-10-20, the routine is disabled (RULE-2026-10-20-A) |
 | `com.kipi.disk-janitor` | 04:30 |

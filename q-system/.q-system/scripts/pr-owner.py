@@ -189,8 +189,8 @@ def restack_next(now: int, pr: dict | None = None) -> str:
     at = datetime.fromtimestamp(now + PR_OWNER_INTERVAL_S, ZoneInfo("America/Los_Angeles"))
     when = f"next: pr-owner looks again at {at.strftime('%Y-%m-%d %H:%M')} PT (com.kipi.pr-owner)"
     if pr is not None and is_sync_pr(pr):
-        return (f"{when} and restacks a moved PR head or main; the next kipi-update.sh run rebuilds "
-                f"this carry on current main")
+        return (f"{when} and restacks a moved PR head or main; the same two heads: it runs "
+                f"kipi-update.sh for this PR, which rebuilds the carry on current main")
     if pr is not None and (pr.get("branch") or "").startswith(LESSONS_PREFIX):
         return (f"{when} and restacks a moved PR head or main; the same two heads go to the 48h "
                 f"age gate, which closes the PR, and lessons-daily.sh distills its sources again "
@@ -204,7 +204,7 @@ QUIET_S = 12 * 3600
 KEEP_DAYS = 30
 KEEP_S = KEEP_DAYS * 86400
 LIST_LIMIT = 200
-PER_PR_MAPS = ("closed", "strikes", "reviews", "outside", "updates", "held")
+PER_PR_MAPS = ("closed", "strikes", "reviews", "outside", "updates", "held", "carries")
 # EXIT 9 IS THE MACHINE, NOT THE PR. pr-review-agent.sh exits 9 when no review ran
 # for a reason of the machine (disk floor, GitHub unreachable, the runner out of
 # usage) and says "the next run reviews it". Read as a crash, it was not asked
@@ -1103,7 +1103,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     of ours at this head that did not take; main() counts it failed and files its alert.
     "held_write" names that write by the name act() gives its failure, so a review that
     crashed and then gave no verdict is one alert, not two. Actions: skip, reopened, young, wait, outside,
-    outside-filed, ladder, hold, sync-red, restack, merge, update, review, close-superseded, rework,
+    outside-filed, ladder, hold, sync-red, recarry, restack, merge, update, review, close-superseded, rework,
     close-requeue, close-comment.
     """
     key = f"{pr['slug']}#{pr['number']}"
@@ -1287,7 +1287,14 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
         # Before the ticket table: it has no ticket, and "no ticket" there is a close.
         nxt = "the next kipi-update.sh run rebuilds the carry on current main"
         if red == ["conflicts with " + pr["base"]]:
-            return {"action": "wait", "reason": f"sync carry: {why}; {nxt}"}
+            # REBUILT HERE, ONCE PER HEAD (ASK-7405). This waited for the next sync, and a
+            # project whose sync is held has none: consulting #1086 sat in conflict and
+            # nobody was told. A rebuild that worked moved the head, so the same head here again
+            # means it did not, and that is one alert with what the updater said.
+            past = (state.get("carries") or {}).get(key) or {}
+            if past.get("head") != pr["head"]:
+                return {"action": "recarry", "reason": f"sync carry: {why}; rebuilt on the current {pr['base']} now"}
+            why += f", still there after the rebuild at {iso(past['at'])}: {past.get('said') or 'it did not finish'}"
         return {"action": "sync-red", "reason": f"sync carry: {why}; {nxt}, never closed here"}
 
     # A BEHIND PR READS ITS TICKET TOO (PR #693 round 1, minor, kept on purpose).
@@ -1543,6 +1550,16 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         filed = ((state.get("held") or {}).get(key) or {})
         ok = filed.get("head") == head and "sync-red/sync-red" in (filed.get("filed") or {})
         return ok, what, "" if ok else "alert"
+    if d["action"] == "recarry":
+        # Recorded before the run, as a restack is: one that crashes is not asked again hourly.
+        mark = state.setdefault("carries", {})[key] = {"head": head, "at": now}
+        save_state(state_path(), state)
+        log = state_path().parent / "carries" / f"{pr['slug'].replace('/', '_')}-pr-{pr['number']}.log"
+        rc, tail = run_logged(["bash", str(SCRIPTS.parents[2] / "kipi-update.sh"), "--carry-only", pr["repo"], pr["path"]],
+                              log, timeout=900)
+        mark["said"] = tail[max(tail.rfind("carry-only:"), 0):][:300] or "no output"
+        save_state(state_path(), state)
+        return rc == 0, mark["said"], "" if rc == 0 else "recarry"
     if d["action"] == "restack":
         # Recorded BEFORE the run, as a review is: a restack that crashes is not asked
         # again every hour. pr-restack.py works in a throwaway worktree of the PR's own
@@ -1747,7 +1764,7 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
 
 # ---------------------------------------------------------------- main
 
-WRITES = ("outside", "sync-red", "restack", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
+WRITES = ("outside", "sync-red", "recarry", "restack", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
 
 
 def main(argv=None) -> int:
