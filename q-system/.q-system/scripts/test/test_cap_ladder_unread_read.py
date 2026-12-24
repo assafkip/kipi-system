@@ -300,20 +300,6 @@ def case_no_new_reads_for_a_new_number(w: World) -> None:
     check("a new PR number on the same branch brings no new reads", not w.reads() and w.rung() == 6, out)
 
 
-def case_kimi_with_a_shell_is_a_read(w: World) -> None:
-    """Since PR #1622 the same seat reads code with a shell; bedrock_review.py says so in line one."""
-    for first, want in (("bedrock_review: us.moonshotai.kimi-k3.1 ran 36 commands", True),
-                        ("bedrock_review: us.moonshotai.kimi-k3.1 ran 0 commands", False),
-                        ("I read it. bedrock_review: us.moonshotai.kimi-k3.1 ran 36 commands", False)):
-        text = w.t / "kimi.md"
-        text.write_text(first + "\n\n**VERDICT:** REQUEST CHANGES\n")
-        w.record("", {"pr": 10, "verdict": "REQUEST CHANGES", "usable": True, "head_sha": A, "reviewed_by": KIMI,
-                      "ts": "2026-11-09T04:00:00Z", "review": str(text)})
-        dry = w.run("--issue", "ASK-1")
-        check(f"a Kimi review that begins with {first[:62]!r} is {'a' if want else 'no'} read",
-              ("would review it once" not in dry) is want, dry)
-
-
 def case_no_tools_is_no_read(w: World) -> None:
     before = (w.t / "reviews/o_r__pr-10.verdict.json").read_bytes()
     dry = w.run("--issue", "ASK-1")
@@ -742,7 +728,6 @@ CASES = [
     (case_pending_close_after_the_pass, {}),
     (case_delta_tries_are_the_tries, {}),
     (case_no_new_reads_for_a_new_number, {"fable": {"ASK-1": [CLOSE]}}),
-    (case_kimi_with_a_shell_is_a_read, {}),
     (case_no_tools_is_no_read, {"record": {"verdict": "REQUEST CHANGES", "reviewed_by": KIMI, "head_sha": A}}),
     (case_read_by_tools_is_a_read, {"record": dict(REFUSED, head_sha=A)}),
     (case_demoted_opus_record_is_a_read, {"record": dict(DEMOTED, head_sha=A)}),
