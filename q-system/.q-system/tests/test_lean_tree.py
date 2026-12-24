@@ -536,16 +536,16 @@ def test_failed_temp_write_is_not_an_empty_rule(repo, tmp_path):
 WORKER = {"DEFAULT_BRANCH": "main"}
 
 
-def _behind(repo, tree_text):
+def _behind(repo, tree_text, subject="other work (ASK-2) (#9)"):
     """A tree with its own commit, and a main that moved after it was cut."""
-    tree = repo.make_tree("tree", "topic")
+    tree = repo.make_tree("tree", "sana/ask-1")
     repo.write(tree, "feature.txt", tree_text)
     repo.git(tree, "add", "-A")
     repo.git(tree, "commit", "-qm", "feature")
     repo.write(repo.clone, "hook.txt", "new hook\n")
     repo.write(repo.clone, "feature.txt", "main\n")
     repo.git(repo.clone, "add", "-A")
-    repo.git(repo.clone, "commit", "-qm", "main moves")
+    repo.git(repo.clone, "commit", "-qm", subject)
     repo.git(repo.clone, "push", "-q", "origin", "HEAD:main")
     repo.git(tree, "fetch", "-q", "origin")
     return tree
@@ -576,12 +576,12 @@ def test_a_conflict_leaves_the_tree_as_it_was(repo):
     assert not repo.git(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).stdout
 
 
-@pytest.mark.parametrize("why", ["edited", "staged", "untracked", "detached", "another caller"])
+@pytest.mark.parametrize("why", ["edited", "staged", "untracked", "detached", "another caller", "merged before"])
 def test_a_tree_that_must_not_move_is_left_alone(repo, why):
-    tree = _behind(repo, "main\n")
+    tree = _behind(repo, "main\n", *(["the work (ASK-1) (#8)"] if why == "merged before" else []))
     if why == "detached":
         repo.git(tree, "checkout", "-q", "--detach")
-    elif why != "another caller":
+    elif why not in ("another caller", "merged before"):
         repo.write(tree, "new.txt" if why == "untracked" else "README.md", "half done\n")
         if why == "staged":
             repo.git(tree, "add", "-A")
