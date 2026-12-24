@@ -22,11 +22,18 @@ Exit 0 always (advisory; the updater decides what to do with the list).
 Usage:
   kipi-update-preserve-scan.py --skeleton-archive DIR --instance DIR \
       --prefix q-system --skeleton-git DIR
+
+  kipi-update-preserve-scan.py versions --skeleton-git DIR --rev SHA --registry FILE \
+      --notes FILE [--only NAME] [--dry-run]
+  Reads each project after a run: one row per registered project, name, state, reason
+  (ASK-7405). fleet-sync-retry.py reads the same functions, so the updater and its
+  retry cannot disagree about who has a version.
 """
 import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -155,7 +162,96 @@ def find_preserve_candidates(skeleton_archive, instance, prefix, skeleton_git):
     return sorted(candidates)
 
 
+# What stands for "this project has that version": the files the updater copies byte for byte,
+# from both halves it writes (q-system/ in one commit, plugins/ and .claude/ in the next), so a
+# project that got one half is not current. Measured 2026-12-23 against the commit last synced:
+# 906 of 906 and 680 of 680 files equal in 12 of 13 projects, and 79 off for the commit one day
+# older. The thirteenth had 3 off, one of them a *.bak its own .gitignore keeps out for good, so
+# a file a project ignores is not asked for.
+PROBE = ("q-system/.q-system/scripts", "q-system/.q-system/verify.sh", "q-system/hooks",
+         "plugins", ".claude/rules", ".claude/agents", ".claude/output-styles")
+
+
+def _in_project(path, prefix):
+    return re.sub(r"^q-system(?=/)", prefix, path)
+
+
+def blobs(repo, rev, prefix="q-system"):
+    """{path: blob} of the probe files at rev, with a project's own prefix read as q-system."""
+    r = subprocess.run(["git", "-C", str(repo), "-c", "core.quotepath=off", "ls-tree", "-r", rev, "--",
+                        *[_in_project(p, prefix) for p in PROBE]], capture_output=True, text=True)
+    rows = (line.split("\t", 1) for line in r.stdout.splitlines()) if r.returncode == 0 else ()
+    return {"q-system" + path[len(prefix):] if path.startswith(prefix + "/") else path: meta.split()[2]
+            for meta, path in rows}
+
+
+def ignored(repo, prefix, paths):
+    """Those of `paths` that the project's own .gitignore keeps out."""
+    names = {_in_project(p, prefix): p for p in paths}
+    r = subprocess.run(["git", "-C", str(repo), "check-ignore", "--no-index", "--stdin"], input="\n".join(names),
+                       capture_output=True, text=True)
+    return {names[line] for line in r.stdout.splitlines() if line in names}
+
+
+def files_off(row, tree, rev="HEAD"):
+    """The files of a skeleton version (from blobs) that this registry row's project does not hold."""
+    repo, prefix = os.path.expanduser(row["path"]), row.get("subtree_prefix") or "q-system"
+    mine = blobs(repo, rev, prefix)
+    off = [path for path, blob in tree.items() if mine.get(path) != blob]
+    missing = [path for path in off if path not in mine]
+    kept_out = ignored(repo, prefix, missing) if missing else ()
+    return [path for path in off if path not in kept_out]
+
+
+def outcome(row, tree, notes, dry):
+    """(state, reason) of one project. A step that says it worked is not asked: the files are."""
+    said = notes.get(row["name"], {})
+    if "failed" in said:
+        return "failed", said["failed"]
+    if str(row.get("status", "")).startswith("merged"):
+        return "skipped", str(row["status"])
+    if row.get("skeleton_managed") is False:
+        return "skipped", "declared not skeleton-managed (skeleton_managed is false)"
+    if not os.path.isdir(os.path.expanduser(row["path"])):
+        return "skipped", f"not on this Mac on purpose: {row.get('absent')}"
+    if "skipped" in said or dry:
+        return "skipped", said.get("skipped", "dry run, nothing was written")
+    off = files_off(row, tree)
+    if off:
+        return "failed", f"not on this version after the run: {len(off)} file(s) differ, first {off[0]}"
+    if "gate" in said:
+        return "gate", "has this version, but its capability gate is red"
+    return ("already level" if "before" in said and not files_off(row, tree, said["before"]) else "updated"), ""
+
+
+def versions(argv):
+    ap = argparse.ArgumentParser(prog="versions")
+    for flag in ("--skeleton-git", "--rev", "--registry", "--notes"):
+        ap.add_argument(flag, required=True)
+    ap.add_argument("--only", default="")
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args(argv)
+    notes = {}
+    with open(args.notes, encoding="utf-8") as handle:
+        for line in handle:
+            name, kind, text = line.rstrip("\n").split("\t", 2)
+            notes.setdefault(name, {}).setdefault(kind, text)   # the first reason is the cause
+    tree = blobs(args.skeleton_git, args.rev)
+    if not tree:
+        print(f"no files of {args.rev} could be read in {args.skeleton_git}", file=sys.stderr)
+        return 1
+    with open(args.registry, encoding="utf-8") as handle:
+        rows = json.load(handle)["instances"]
+    for row in rows:
+        if args.only in ("", row["name"]):
+            state, reason = outcome(row, tree, notes, args.dry_run)
+            print("\t".join((row["name"], row["path"], state, " ".join(reason.split()))))
+    return 0
+
+
 def main():
+    if sys.argv[1:2] == ["versions"]:
+        return versions(sys.argv[2:])
     ap = argparse.ArgumentParser()
     ap.add_argument("--skeleton-archive", required=True)
     ap.add_argument("--instance", required=True)

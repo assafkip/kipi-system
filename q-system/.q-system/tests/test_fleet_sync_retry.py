@@ -185,6 +185,22 @@ def test_the_scripts_it_calls_take_the_flags_it_passes(monkeypatch):
     assert used == {"--only", "--registry"} and all(f"    {x})" in updater for x in used), used
 
 
+def test_the_updaters_result_line_is_the_reason(fleet):
+    fleet.answers["alpha"] = "--- alpha (subtree) ---\n  OK\n  RESULT beta: failed: other\n  RESULT alpha: failed: 3 file(s) differ\n"
+    assert "alpha: failed, 1x 3 file(s) differ" in fleet.look()
+
+
+@pytest.mark.parametrize("marks,tried", [({"absent": "on the other Mac"}, False), ({}, True)])
+def test_a_path_that_is_gone_is_left_alone_only_with_a_mark(fleet, marks, tried):
+    reg = fleet.root / "instance-registry.json"
+    rows = json.loads(reg.read_text())
+    rows["instances"].append({"name": "gone", "path": str(fleet.root / "gone"), **marks})
+    reg.write_text(json.dumps(rows))
+    fleet.answers["gone"] = failed("gone", "path does not exist")
+    fleet.look()
+    assert ("gone" in fleet.calls) is tried
+
+
 def test_one_that_fails_holds_no_other_and_is_tried_alone(fleet):
     fleet.answers["alpha"] = failed("alpha", "its own check is red")
     fleet.look()

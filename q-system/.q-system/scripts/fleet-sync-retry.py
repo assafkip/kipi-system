@@ -54,8 +54,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parents[2]
-PROBE = ("q-system/.q-system/scripts", "q-system/.q-system/verify.sh", "q-system/hooks",
-         "plugins", ".claude/rules", ".claude/agents", ".claude/output-styles")
+# The updater reads its projects with this same file, so the two cannot disagree.
+_spec = importlib.util.spec_from_file_location("preserve_scan", SOURCE / "kipi-update-preserve-scan.py")
+scan = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(scan)
 DAILY_JOB = "com.kipi.lessons-daily"
 DAILY_HOUR = 8
 QUIET_BEFORE_MIN = 60       # start no project this close to the daily run: longer than one may take, below
@@ -84,19 +86,11 @@ def primary_checkout(source):
 
 
 def read_registry(path):
-    """The updater's population: same two exclusions as fleet-unblock.py's."""
+    """The projects the updater must bring to main: what it reports as skipped on purpose is left out."""
     rows = json.loads(Path(path).read_text(encoding="utf-8"))["instances"]
     return [r for r in rows if r.get("name") and r.get("path")
-            and not str(r.get("status", "")).startswith("merged") and r.get("skeleton_managed") is not False]
-
-
-def blobs(repo, rev, prefix="q-system"):
-    """{path: blob} of the probe files at rev, with a project's own prefix read as q-system."""
-    ask = [re.sub(r"^q-system(?=/)", prefix, p) for p in PROBE]
-    out = git(repo, "-c", "core.quotepath=off", "ls-tree", "-r", rev, "--", *ask)
-    rows = (line.split("\t", 1) for line in out.splitlines())
-    return {"q-system" + path[len(prefix):] if path.startswith(prefix + "/") else path: meta.split()[2]
-            for meta, path in rows}
+            and not str(r.get("status", "")).startswith("merged") and r.get("skeleton_managed") is not False
+            and not (r.get("absent") and not os.path.isdir(os.path.expanduser(r["path"])))]
 
 
 def wanted_versions(source, since):
@@ -106,29 +100,16 @@ def wanted_versions(source, since):
         return "", []
     trees, seen = [], set()
     for sha in [first, *git(source, "rev-list", "--first-parent", f"{first}..HEAD").split()]:
-        key = tuple(git(source, "rev-parse", f"{sha}:{p}") for p in PROBE)
+        key = tuple(git(source, "rev-parse", f"{sha}:{p}") for p in scan.PROBE)
         if key not in seen:
             seen.add(key)
-            trees.append(blobs(source, sha))
+            trees.append(scan.blobs(source, sha))
     return first, [t for t in trees if t]
 
 
-def ignored(repo, prefix, paths):
-    """True when the project's own .gitignore keeps every one of these out."""
-    names = [re.sub(r"^q-system(?=/)", prefix, p) for p in paths]
-    r = subprocess.run(["git", "-C", repo, "check-ignore", "--no-index", "--stdin"], input="\n".join(names),
-                       capture_output=True, text=True)
-    return r.returncode == 0 and len(r.stdout.splitlines()) == len(names)
-
-
 def holds(row, versions):
-    repo, prefix = os.path.expanduser(row["path"]), row.get("subtree_prefix") or "q-system"
-    mine = blobs(repo, "HEAD", prefix)
-    for tree in versions:
-        off = [path for path, blob in tree.items() if mine.get(path) != blob]
-        if not off or not any(path in mine for path in off) and ignored(repo, prefix, off):
-            return True
-    return False
+    """True when the project's own files are one of these versions."""
+    return any(not scan.files_off(row, tree) for tree in versions)
 
 
 def daily_job_seconds():
@@ -162,11 +143,13 @@ def run_updater(source, registry, name):
         return (out or "") + f"\nERROR: the updater ran past {UPDATE_TIMEOUT_S // 60} minutes and was ended\n"
 
 
-def reason_in(output):
+def reason_in(output, name=""):
+    """The updater's own result line for the project first, then the error lines of its section."""
+    line = re.search(rf"^  RESULT {re.escape(name)}: failed: (.+)$", output, re.M) if name else None
     r = subprocess.run([sys.executable, str(HERE / "fanout_failure_reason.py")], input=output,
                        capture_output=True, text=True)
     blocked = [x.strip() for x in output.splitlines() if "BLOCKED" in x][:1]
-    return "; ".join(dict.fromkeys([x for x in [r.stdout.strip(), *blocked] if x]))[:700] or "no reason in the updater's output"
+    return "; ".join(dict.fromkeys([x for x in [line.group(1) if line else "", r.stdout.strip(), *blocked] if x]))[:700] or "no reason in the updater's output"
 
 
 def same(reason):
@@ -270,7 +253,7 @@ class Pass:
         # Neither the project's section nor its name: the run ended before it got there,
         # and every other project would end the same way.
         whole = f"--- {name} (" not in out and f"{name}:" not in out
-        key, reason = (FLEET if whole else name), reason_in(out)
+        key, reason = (FLEET if whole else name), reason_in(out, name)
         old = held.get(key) or {}
         n = old.get("count", 0) + 1 if old.get("same") == same(reason) else 1
         held[key] = {"same": same(reason), "reason": reason, "count": n, "target": target,

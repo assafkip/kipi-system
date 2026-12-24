@@ -2074,6 +2074,8 @@ PY
 # increment itself in exactly one place.
 count_instance_failure() {
   FAIL=$((FAIL + 1))
+  note_result failed "${INSTANCE_FAIL_NOTE:-${POST_SYNC_FAILED_STEP:-${FAIL_SAID:-see its section above}}}"
+  FAIL_SAID=""
   # NAME the instance, do not just count it. The summary reported "Failed: 6"
   # with no names, so nobody could see WHICH instances were drifting -- they sat
   # 2-6 prd-os versions behind for weeks and each run skipped a different subset
@@ -2088,8 +2090,17 @@ count_instance_failure() {
 "
 }
 
+# What the loop knows about a project and its files cannot show (ASK-7405): why it failed or was
+# skipped, a red gate, and the commit it was on before. `versions` in the preserve scan turns
+# these and the files themselves into the one RESULT line per project at the end.
+RESULT_NOTES="$(mktemp)"
+note_result() {
+  printf '%s\t%s\t%s\n' "$name" "$1" "$(printf '%s' "$2" | tr '\t\n' '  ' | sed 's/^ *//')" >> "$RESULT_NOTES"
+}
+
 abandon_instance() {
   local message="${1:-}"
+  FAIL_SAID="$message"
   [ -n "$message" ] && echo "$message"
   restore_instance
   clear_run_marker
@@ -3203,11 +3214,20 @@ while IFS='|' read -r name path prefix itype declared; do
   fi
 
   if [ ! -d "$path" ]; then
-    echo "  SKIP: path $path does not exist"
-    SKIP=$((SKIP + 1))
+    # A SKIP that exits 0 hid this 104 times in the live log (ASK-7405). Only a mark in the
+    # registry makes it deliberate, the same rule as skeleton_managed below.
+    if [ "$declared" != "undeclared" ]; then
+      echo "  SKIP: path $path does not exist, and the registry says that is intended"
+      SKIP=$((SKIP + 1))
+    else
+      echo "  ERROR: path $path does not exist"
+      INSTANCE_FAIL_NOTE="path does not exist; if that is intended, add \"absent\": \"<why>\" to its registry entry"
+      count_instance_failure
+    fi
     echo ""
     continue
   fi
+  note_result before "$(git -C "$path" rev-parse HEAD 2>/dev/null || true)"
 
   # Standalone repos have no skeleton subtree; nothing to sync and the updater
   # must not auto-commit or rsync into them. (A null subtree_prefix used to
@@ -3492,6 +3512,7 @@ PY
     # updates", once per instance, with nothing in it about disk.
     if ! model_space_preflight "$path" "$DRY_MODEL_ROOT" "${MODEL_GIT_KB:-0}"; then
       echo "  SKIP: dry-run model refused: $MODEL_SPACE_REASON"
+      note_result skipped "dry-run model refused: $MODEL_SPACE_REASON"
       restore_instance
       clear_run_marker
       cleanup_dry_model
@@ -4257,6 +4278,7 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
           PASS=$((PASS + 1))
         else
           echo "  WARN: merge failed and was aborted; the next kipi update run retries it"
+          FAIL_SAID="merge with origin/$SKELETON_BRANCH failed and was aborted"
           git merge --abort 2>/dev/null || true
           # No abandon: fall through so the config sync still runs.
           count_instance_failure
@@ -4334,7 +4356,9 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
             | python3 "$SCRIPT_DIR/kipi-update-deletion-guard.py"; then
           abandon_instance "  ERROR: q-system sync would delete instance-owned data; refusing" && continue
         fi
-        if ! rsync -a --delete "$ARCHIVE_TMP/q-system/" "$path/$prefix/" \
+        # -c, here and in the plugin copy: by default rsync calls a file unchanged when size and
+        # time match, so "v1" stayed where "v2" was due and the step said OK (ASK-7405).
+        if ! rsync -a -c --delete "$ARCHIVE_TMP/q-system/" "$path/$prefix/" \
             $(rsync_owned_excludes) 2>/dev/null; then
           abandon_instance "  ERROR: q-system sync failed" && continue
         fi
@@ -4379,6 +4403,7 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
         rm -r -- "$ARCHIVE_TMP"
         ARCHIVE_TMP=""
         echo "  WARN: archive export failed"
+        FAIL_SAID="archive export failed"
         # No abandon: fall through so the config sync still runs.
         count_instance_failure
       fi
@@ -4549,7 +4574,7 @@ print("\n".join(mod.EXTRA_WATCHED))
         # (ASK-772). Word-splitting the generator output is intended -- every
         # pattern is a shell-safe token by construction.
         # shellcheck disable=SC2046
-        if ! rsync -a --delete --delete-excluded \
+        if ! rsync -a -c --delete --delete-excluded \
             $(plugin_copy_rsync_flags) \
             "$SKELETON_PLUGIN_ROOT/$plugin_name/" \
             "$path/plugins/$plugin_name/" 2>/dev/null; then
@@ -4671,6 +4696,7 @@ print("\n".join(mod.EXTRA_WATCHED))
         echo "  capability gate: RED"
         tail -8 "/tmp/kipi-gate-$$.log" | sed 's/^/    /'
         GATE_FAIL="$GATE_FAIL $name"
+        note_result gate red
       fi
       rm -f "/tmp/kipi-gate-$$.log"
     else
@@ -4678,6 +4704,7 @@ print("\n".join(mod.EXTRA_WATCHED))
       # the fix. Silent skip here would be the disease this gate treats.
       echo "  capability gate: MISSING after sync"
       GATE_FAIL="$GATE_FAIL $name(missing-gate)"
+      note_result gate missing
     fi
   fi
   if [ "$MODEL_RUN" = "1" ]; then
@@ -4712,7 +4739,7 @@ for i in d['instances']:
     # Only an explicit false counts as a declaration. A missing key is the
     # reddit-build-radar state -- registered, receiving nothing, nobody on the
     # record for it -- and must not read the same as a deliberate opt-out.
-    declared = 'declared' if i.get('skeleton_managed') is False else 'undeclared'
+    declared = 'declared' if i.get('skeleton_managed') is False else 'absent' if i.get('absent') else 'undeclared'
     print(i['name'] + '|' + i['path'] + '|' + prefix + '|' + t + '|' + declared)
 ")
 
@@ -4760,6 +4787,40 @@ arm_new_jobs() {
 timing_mark instance-loop-done
 echo "=== Launchd jobs ==="
 arm_new_jobs
+
+# ONE TRUE LINE PER REGISTERED PROJECT (ASK-7405). The counters say which steps ran, and a step
+# that ran is not a project that has the version: one whose own hook put the old commit back was
+# "Updated", and one that failed in its second half was counted as updated and as failed. So
+# every project is read here, before the history row, and the counts come from that reading.
+# fleet-sync-retry.py reads these lines.
+RESULT_LINES=""
+settle_results() {
+  local rows state reason dry=()
+  [ "$DRY_RUN" = "--dry-run" ] && dry=(--dry-run)
+  if ! rows="$(python3 "$SCRIPT_DIR/kipi-update-preserve-scan.py" versions --skeleton-git "$SCRIPT_DIR" --rev HEAD \
+      --registry "$REGISTRY" --notes "$RESULT_NOTES" --only "$ONLY" "${dry[@]+"${dry[@]}"}" 2>&1)"; then
+    echo "  ERROR: the projects could not be read after the run: $rows"
+    name="(every project)" path="$REGISTRY" INSTANCE_FAIL_NOTE="not read after the run, so nothing here is known to be updated"
+    count_instance_failure
+    return 0
+  fi
+  [ "$DRY_RUN" = "--dry-run" ] || { PASS=0; SKIP=0; }
+  while IFS=$'\t' read -r name path state reason; do
+    if [ "$state" = "failed" ]; then
+      if ! grep -qxF -- "$name" <<<"$FAILED_IDS"; then
+        INSTANCE_FAIL_NOTE="$reason"
+        count_instance_failure
+      fi
+    elif [ "$DRY_RUN" != "--dry-run" ]; then
+      if [ "$state" = "skipped" ]; then SKIP=$((SKIP + 1)); else PASS=$((PASS + 1)); fi
+    fi
+    [ "$state" = "gate" ] && state="failed"
+    RESULT_LINES="$RESULT_LINES
+  RESULT $name: $state${reason:+: $reason}"
+  done <<<"$rows"
+}
+settle_results
+rm -f -- "$RESULT_NOTES"
 
 # ASK-776. The summary below went to stdout and nothing else: no history, no
 # alert. On 2026-09-23 a read-only audit found 21 of 24 instances syncing and
@@ -4816,6 +4877,7 @@ if [ -z "$DRY_RUN" ] && [ -f "$CHARS_AUDIT" ]; then
 fi
 
 timing_mark summary
+echo "=== Result, one line per registered project (main at $(git -C "$SCRIPT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)) ===$RESULT_LINES"
 echo "=== Summary ==="
 [ -n "$CHARS_LINE" ] && echo "  Instruction excludes: $CHARS_LINE"
 echo "  Updated: $PASS"
