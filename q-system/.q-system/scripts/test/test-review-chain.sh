@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The review chain (RULE-2026-12-19-ROUTE, ASK-7393) and its fork (ASK-7844): a change with
-# code goes to Codex primary, Codex secondary, Opus; a text-only change goes to Kimi.
+# code goes to Codex primary, Codex secondary, Kimi with a shell, Opus; text only goes to Kimi.
 #
 # Founder, 2026-12-22: "If we need a model with tools, it should be Opus, and there should be
 # a fork saying, 'Does this need tools? Go to Opus. Does this not need tools? Go to Kimi or
@@ -15,6 +15,7 @@
 #   C2. text-only change            -> Kimi reviews through Converse, with the PR diff inlined
 #   C3. mixed or unread file list   -> a seat with tools
 #   C4. code renamed to text earlier -> a later round still goes to a seat with tools
+#   C5. code, Codex out, Kimi's test receipt there -> Kimi reviews with a shell, Opus reads second
 #   D. text-only, Kimi unreachable  -> the Claude seat reviews, record degraded=true
 #   E. no Codex login on the machine -> both skipped (exit 76), Opus reviews
 # No network, no real model, no live state: HOME and KIPI_STATE_DIR are temp dirs.
@@ -91,6 +92,9 @@ cat > "$STUB/aws" <<EOF
 for a in "\$@"; do case "\$a" in file://*) cp "\${a#file://}" "$WORK/converse.req" ;; esac; done
 echo call >> "$WORK/aws.calls"
 [ "\$(cat "$WORK/mode.kimi")" = "ok" ] || { echo "aws: [ERROR]: could not connect" >&2; exit 254; }
+if grep -q toolConfig "$WORK/converse.req" && ! grep -q toolResult "$WORK/converse.req"; then
+  echo '{"stopReason":"tool_use","output":{"message":{"role":"assistant","content":[{"toolUse":{"toolUseId":"t1","name":"bash","input":{"command":"cat FILE.txt"}}}]}}}'; exit 0
+fi
 python3 -c 'import json,sys; print(json.dumps({"output":{"message":{"content":[{"reasoningContent":{"reasoningText":{"text":"x"}}},{"text":sys.argv[1]}]}}}))' "$APPROVE"
 EOF
 cat > "$STUB/claude" <<EOF
@@ -195,6 +199,30 @@ grep -q "delta: reviewing only" "$WORK/out.c4" || fail "C4: round 2 was not a de
 $(tail -8 "$WORK/out.c4")"
 [ "$(calls aws)" = 0 ] && [ "$(field reviewed_by)" = "codex:primary/gpt-5.6-sol" ] || fail "C4: round 2 read by $(field reviewed_by), Bedrock calls=$(calls aws)"
 ok "C4: code renamed to text in an earlier round -> the later round still goes to a seat with tools"
+
+# C5. The same Kimi with its test receipt, the one switch (ASK-7844). The box is macOS only, so
+# elsewhere this pins the other half: no closed box, no review by Kimi, and Opus takes it.
+# Then a HIGH change Kimi read first: the second read is never Kimi again.
+echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+cp "$ROOT/q-system/.q-system/kimi-tools-test.json" "$SK/"
+git -C "$WORK/skel" update-ref refs/remotes/origin/main HEAD
+run_case credit credit ok
+if [ "$(uname)" = Darwin ]; then
+  [ "$(field reviewed_by)" = "bedrock:us.moonshotai.kimi-k3.1" ] || fail "C5: reviewed_by=$(field reviewed_by):
+$(tail -20 "$WORK/out.$n"; cat "$WORK/state/fleet-run.log" 2>/dev/null)"
+  grep -q "WORK_LINE $n" "$WORK/converse.req" || fail "C5: the command's output did not go back to Kimi"
+  [ "$(calls claude)" = 0 ] || fail "C5: Opus was called although Kimi answered"
+  : > "$WORK/aws.calls"
+  ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+      bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.c5" 2>&1
+  _r2="$(REC_AT="$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json" field reviewed_by)"
+  [ "$_r2" = "claude-opus-5" ] && [ "$(calls aws)" = 0 ] || fail "C5: second read by $_r2, Bedrock calls=$(calls aws)"
+  ok "C5: code, Codex out, receipt there -> Kimi reviews with a shell, and Opus gives the second read"
+else
+  [ "$(field reviewed_by)" = "claude-opus-5" ] && [ "$(calls aws)" = 0 ] || fail "C5: no box here, reviewed_by=$(field reviewed_by), Bedrock calls=$(calls aws)"
+  ok "C5: code, Codex out, receipt there, no closed box -> Kimi is not asked, Opus reviews"
+fi
+command rm -f "$SK/kimi-tools-test.json"
 
 echo "docs/FILE.md" > "$WORK/names"
 run_case ok ok fail

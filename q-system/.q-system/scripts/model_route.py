@@ -10,7 +10,7 @@ DoR-named files, ticket text) and returns the model the table gives that class.
     model_route.py pick --job second-runner
     model_route.py classify --files a.py b.sh [--repo SLUG] [--text "..."]
     model_route.py pick --job worker --seat claude ...   (the Claude class row, never a route)
-    model_route.py review-door --model bedrock:<id> [--files-from F] [--diff-from D]...
+    model_route.py review-door --model bedrock:<id> [--files-from F] [--diff-from D]... [--root T]
                                                          (exit 0 allowed, 2 refused with the reason)
     model_route.py bedrock                               (prints "<profile> <region>")
     model_route.py codex-home primary|secondary          (prints the expanded login dir)
@@ -44,6 +44,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -327,8 +328,9 @@ def built_by(model: str, root: str) -> bool:
     return bool(name) and any(l.lower().startswith(name + " build edits") for l in r.stdout.splitlines())
 
 
-def review_door(model: str, files_from, diffs, root: str = "") -> str:
-    """Why `model` may not take this review, or "" when it may (fleet-run.sh review:bedrock).
+def review_door(model: str, files_from, diffs, root: str = "") -> tuple:
+    """-> (why `model` may not take this review or "", does it get a shell). fleet-run.sh
+    review:bedrock. Text only is read without one, as before.
 
     Every list that is there is joined, so an argument that names a text file cannot hide the
     code in the prompt's own diff."""
@@ -338,16 +340,16 @@ def review_door(model: str, files_from, diffs, root: str = "") -> str:
             paths += diff_paths(Path(d).read_text(errors="replace"))
     ask = "use codex:primary, codex:secondary or claude:seat"
     if not paths:
-        return f"no file list: pass --files-from <file>, or {ask}"
+        return f"no file list: pass --files-from <file>, or {ask}", False
     if not needs_tools(paths):
-        return ""
+        return "", False
     if not seat_has_tools(model, load()):
-        return f"{model} has no tools and this change has code: {ask}"
+        return f"{model} has no tools and this change has code: {ask}", False
     if not root:
-        return f"{model} needs --root <the tree of the change> to run its tools: {ask}"
+        return f"{model} needs --root <the tree of the change> to run its tools: {ask}", False
     if built_by(model, root):
-        return f"{model} built this change and may not review it: {ask}"
-    return ""
+        return f"{model} built this change and may not review it: {ask}", False
+    return "", True
 
 
 def _issue(ident: str) -> dict:
@@ -404,8 +406,6 @@ def main(argv=None) -> int:
     d.add_argument("--files-from")
     d.add_argument("--diff-from", action="append", default=[])
     d.add_argument("--root", default="")
-    t = sub.add_parser("seat-tools", help="1 when the table gives this seat tools, else 0")
-    t.add_argument("link")
     sub.add_parser("bedrock")
     f = sub.add_parser("fallback", help="the links a refused build moves to, one per line")
     f.add_argument("--job", required=True)
@@ -421,11 +421,11 @@ def main(argv=None) -> int:
         return 0
     if a.verb == "review-door":
         try:
-            why = review_door(a.model, a.files_from, a.diff_from, a.root)
+            why, shell = review_door(a.model, a.files_from, a.diff_from, a.root)
         except Exception as exc:  # noqa: BLE001 -- a door that cannot read its input stays shut
-            why = f"cannot read the file list ({type(exc).__name__}: {exc})"
-        if why:
-            print(why)
+            why, shell = f"cannot read the file list ({type(exc).__name__}: {exc})", False
+        if why or shell:
+            print(why or "shell")
         return 2 if why else 0
     if a.verb == "fallback":
         # Founder 2026-12-21 (ASK-7844): Ergo, then Kimi, then Opus, so a build never

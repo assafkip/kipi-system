@@ -589,7 +589,7 @@ class ReviewFork(unittest.TestCase):
 
     def test_a_seat_without_tools_never_walks_a_code_review(self):
         t = json.loads((QS / "model-routing.json").read_text())
-        row = dict(t["routes"]["jobs"]["review"], chain=["bedrock:us.moonshotai.kimi-k3.1", "new:seat", "claude:seat"])
+        row = dict(t["routes"]["jobs"]["review"], chain=["bedrock:us.amazon.ergo-1.0", "new:seat", "claude:seat"])
         self.assertEqual(model_route.review_links(row, t, True), ["claude:seat"])
 
     def test_every_link_has_a_seat_row(self):

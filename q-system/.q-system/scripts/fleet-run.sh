@@ -85,6 +85,7 @@ review_door() {
   why="$(python3 "$HERE/model_route.py" review-door --model "$MODEL" ${FILES_FROM:+--files-from "$FILES_FROM"} \
            --diff-from "$PROMPT_FILE" ${CONTEXT_DIR:+--diff-from "$CONTEXT_DIR/pr.diff"} ${ROOT:+--root "$ROOT"} 2>/dev/null)" \
     || die "${why:-model_route.py review-door gave no answer}"
+  TREE=""; [ "$why" = shell ] && TREE="$ROOT"   # a shell for a change with code, never for text
 }
 
 bedrock_env() {  # sets AWS_PROFILE and AWS_REGION from the table, or exits 75
@@ -374,9 +375,7 @@ case "$verb:$MODEL" in
     review_door
     bedrock_env
     _log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"; mkdir -p "$(dirname "$_log")" 2>/dev/null || _log=/dev/null
-    # A shell only for a seat that passed its test (ASK-7844), and only with a tree to run in.
-    tree=""; [ "$(python3 "$HERE/model_route.py" seat-tools "$MODEL" 2>/dev/null)" = 1 ] && tree="$ROOT"
-    python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} ${tree:+--tree "$tree"} 2>>"$_log"
+    python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} ${TREE:+--tree "$TREE"} 2>>"$_log"
     rc=$?
     [ "$rc" = 75 ] && unreachable "$id gave no review (bedrock_review.py exit 75)"
     exit "$rc"

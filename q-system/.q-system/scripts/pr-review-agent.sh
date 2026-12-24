@@ -177,7 +177,8 @@ NOTIFY="${KIPI_NOTIFY:-$SCRIPT_DIR/slack-notify.sh}"
 CLAUDE_MODEL="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude 2>/dev/null)"
 CLAUDE_MODEL="${CLAUDE_MODEL:-opus}"
 # THE REVIEW CHAIN (RULE-2026-12-19-ROUTE, ASK-7393; the fork is ASK-7844). A change with
-# any code: Codex on the primary login, Codex on the second login, then the Claude seat above.
+# any code: Codex on the primary login, Codex on the second login, Kimi with a shell while its
+# test receipt passes the bar, then the Claude seat above.
 # A text-only change: the seat with no tools, then the Claude seat, stamped DEGRADED. Read
 # from the routing table, one link per line, once pr.files is known; a call with no files
 # gets the code chain. A reply with no `provider:` link (KIPI_ROUTE_SEAT=claude, or a table
@@ -2927,6 +2928,8 @@ if [ "$ENGINE" = "codex" ] && [ -n "${HEAD_SHA:-}" ]; then
     _other="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude --not-model "$_first_by" --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --tree "$REVIEW_REPO" 2>/dev/null)"
     [ -n "$_other" ] && CLAUDE_MODEL="$_other"
   fi
+  # Kimi gave the first read: it is not asked for the second one.
+  case "$_first_by" in bedrock:*) REVIEW_CHAIN="${REVIEW_CHAIN//$_first_by /}"; REVIEW_CHAIN="${REVIEW_CHAIN:-claude:seat}" ;; esac
 fi
 echo "$(TS) running the $ENGINE reviewer (bounded at ${TIMEOUT_SECONDS}s)..."
 # WALK THE CHAIN BEFORE THE CLAUDE SEAT (RULE-2026-12-19-ROUTE, ASK-7393). Founder,

@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -88,14 +89,18 @@ class Door(Base):
         return model_route.review_door(KIMI, str(self.files), [], str(root))
 
     def test_code_with_a_tree_is_let_in(self):
-        self.assertEqual(self.door(git_tree(self.tmp / "t", "Ergo build edits, committed by the worker")), "")
+        self.assertEqual(self.door(git_tree(self.tmp / "t", "Ergo build edits, committed by the worker")), ("", True))
+
+    def test_text_is_let_in_without_a_shell(self):
+        self.files.write_text("docs/a.md\n")
+        self.assertEqual(self.door(git_tree(self.tmp / "t")), ("", False))
 
     def test_what_kimi_built_it_does_not_review(self):
         why = self.door(git_tree(self.tmp / "t", "Kimi build edits, committed by the worker (ASK-1)", "a later fix"))
-        self.assertIn("built this change", why)
+        self.assertIn("built this change", why[0])
 
     def test_code_with_no_tree_is_refused(self):
-        self.assertIn("needs --root", self.door(""))
+        self.assertIn("needs --root", self.door("")[0])
 
     def test_a_tree_whose_log_cannot_be_read_is_refused(self):
         with self.assertRaises(RuntimeError):   # the review-door verb turns this into a refusal
@@ -108,7 +113,7 @@ class OpenBox(Base):
     def test_no_review_and_no_call(self):
         calls, aws, box = self.tmp / "calls", self.tmp / "aws", self.tmp / "open-box"
         aws.write_text(f"#!/usr/bin/env bash\necho call >> '{calls}'\nexit 1\n")
-        box.write_text('#!/usr/bin/env bash\nshift 2\nexec "$@"\n')   # drops the profile
+        box.write_text('#!/usr/bin/env bash\nshift\nexec "$@"\n')   # drops the profile
         for f in (aws, box):
             f.chmod(0o755)
         prompt = self.tmp / "p"
@@ -154,6 +159,7 @@ class Loop(Base):
         sent, box = self.play([ask("ls", "pytest"), end]), FakeBox()
         self.assertEqual(bedrock_review.review_with_tools("m", "review", box), ("VERDICT: APPROVE", 2))
         self.assertEqual(box.ran, ["ls", "pytest"])
+        self.assertNotIn("cachePoint", json.dumps(sent))   # Bedrock refuses it for Kimi
         back = sent[1]["messages"][-1]["content"]
         self.assertEqual([b["toolResult"]["toolUseId"] for b in back if "toolResult" in b], ["ls", "pytest"])
         self.assertIn("out of pytest", back[1]["toolResult"]["content"][0]["text"])
@@ -165,13 +171,10 @@ class Loop(Base):
             bedrock_review.review_with_tools("m", "review", box)
         self.assertEqual(len(box.ran), bedrock_review.MAX_TURNS)
 
-    def test_the_count_it_prints_is_the_count_the_gate_reads(self):
-        f = self.tmp / "r.md"
-        for n in (0, 31):
-            f.write_text(f"bedrock_review: us.moonshotai.kimi-k3.1 ran {n} commands\n\nreview\n")
-            r = subprocess.run([sys.executable, str(QS / "scripts" / "review-tier.py"), "--seat-commands", str(f)],
-                               capture_output=True, text=True)
-            self.assertEqual(r.stdout.strip(), str(n), r.stderr)
+    def test_a_verdict_with_no_command_is_no_review(self):
+        self.play([{"stopReason": "end_turn", "output": {"message": {"content": [{"text": "VERDICT: APPROVE"}]}}}])
+        with self.assertRaises(RuntimeError):
+            bedrock_review.review_with_tools("m", "review", FakeBox())
 
 
 @unittest.skipUnless(sys.platform == "darwin", "sandbox-exec is macOS only; OpenBox covers the refusal")
@@ -188,9 +191,30 @@ class RealBox(Base):
         self.assertEqual((rc, out.split()), (0, ["x", "base", "42"]))
         self.assertNotIn("AWS", box.run("env")[1])
 
+    def test_it_stops_no_process_outside_the_box(self):
+        # A name no other program has: if the box ever fails, only this one is hit.
+        name = f"kimi-box-target-{os.getpid()}"
+        mine = subprocess.Popen([name, "61"], executable="/bin/sleep")
+        self.addCleanup(mine.wait)
+        self.addCleanup(mine.kill)
+        box = self.box()
+        for cmd in (f"pkill -f {name}", f"killall {name}", f"kill {mine.pid}", f"/bin/kill -9 {mine.pid}",
+                    f"python3 -c 'import os; os.kill({mine.pid}, 9)'"):
+            self.assertNotEqual(box.run(cmd, 20)[0], 0, cmd)
+        for cmd in (f"pkill {name}", f"killall {name}"):   # refused by name, not only without effect
+            self.assertEqual(box.run(cmd, 20)[0], 126, cmd)
+        self.assertIsNone(mine.poll(), "a process of the Mac was stopped from inside the box")
+
     def test_a_command_ends_at_its_limit_and_leaves_no_child(self):
-        rc, out = self.box().run("sleep 60 & echo $!; sleep 60", seconds=2)
+        box = self.box()
+        rc, out = box.run("sleep 60 & echo $! > child; sleep 60", seconds=2)
         self.assertEqual(rc, 124, out)
+        child = int((self.tmp / "t" / "child").read_text())
+        for _ in range(50):   # a stopped child stays listed until launchd collects it
+            if subprocess.run(["ps", "-p", str(child)], capture_output=True).returncode:
+                return
+            time.sleep(0.1)
+        self.fail(f"the child {child} still runs after its command ended")
 
 
 if __name__ == "__main__":

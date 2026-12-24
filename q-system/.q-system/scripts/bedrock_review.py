@@ -172,13 +172,14 @@ class Box:
   (global-name "com.apple.system.notification_center") (global-name "com.apple.system.logger"))
 (deny signal)
 (allow signal (target same-sandbox))
+(deny process-exec (literal "/usr/bin/pkill") (literal "/usr/bin/killall"))
 """
         self.env = {"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": self.tmp, "TMPDIR": self.tmp,
                     "LANG": "en_US.UTF-8", "KIPI_LINEAR_API_URL": "http://127.0.0.1:9/",
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
 
     def run(self, cmd: str, seconds: int = COMMAND_SECONDS) -> tuple[int, str]:
-        p = subprocess.Popen([os.environ.get("KIPI_SANDBOX_BIN", "/usr/bin/sandbox-exec"), "-p", self.profile,
+        p = subprocess.Popen([os.environ.get("KIPI_SANDBOX_BIN", "/usr/bin/sandbox-exec"), "-p" + self.profile,
                               "/bin/bash", "-c", cmd], cwd=self.tree, env=self.env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                              start_new_session=True)
@@ -222,13 +223,14 @@ def review_with_tools(model: str, prompt: str, box: Box, seconds: int = REVIEW_S
         left = int(end - time.time())
         if left <= 0:
             raise RuntimeError(f"no review after {seconds} s and {ran} commands")
-        # The cache point moves with the last message, so each turn pays for its own text only.
-        sent = msgs[:-1] + [dict(msgs[-1], content=msgs[-1]["content"] + [{"cachePoint": {"type": "default"}}])]
-        out = _turn({"modelId": model, "messages": sent, "inferenceConfig": {"maxTokens": 16000},
+        # No cachePoint: Bedrock refuses it for Kimi K3.1 (ValidationException, 2026-12-23).
+        out = _turn({"modelId": model, "messages": msgs, "inferenceConfig": {"maxTokens": 16000},
                      "toolConfig": BASH_TOOL}, min(left, 600) + 5)
         msg = (out.get("output") or {}).get("message") or {}
         msgs.append(msg)
         if out.get("stopReason") != "tool_use":
+            if not ran:   # PR 1569 merged on a reading of the diff alone
+                raise RuntimeError("the review ran no command")
             return _text(out), ran
         results = []
         for b in msg.get("content") or []:
