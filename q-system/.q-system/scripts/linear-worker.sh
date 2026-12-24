@@ -4614,8 +4614,11 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       : > "$RUNNER_OK_FILE" 2>/dev/null || true
       python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
       say "ok $ISSUE"
-      python3 "$SYNC" progress "$ISSUE" "Worker run completed. See the branch/PR for the diff." \
-        --agent "$AGENT" >/dev/null 2>&1 || true
+      # Not on a capability refusal: it says so itself below, and with every second runner
+      # down this line was the only thing said, once per pass (PR #1550 second seat).
+      [ -f "$TREE/.sana-blocked-capability" ] \
+        || python3 "$SYNC" progress "$ISSUE" "Worker run completed. See the branch/PR for the diff." \
+             --agent "$AGENT" >/dev/null 2>&1 || true
     fi
   else
     rc=$PRIMARY_RC
@@ -4729,7 +4732,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   # bump and the budget spend), and this loop reuses every variable across
   # iterations -- a value that survived would make the issue AFTER a refusal
   # inherit its exemptions.
-  SENTINEL=""; REFUSE_LABEL=""; REFUSE_KIND=""; REFUSED=""
+  SENTINEL=""; REFUSE_LABEL=""; REFUSE_KIND=""; REFUSED=""; STANDIN_WHY=""
   # THE THIRD OUTCOME FILE: .sana-already-done (ASK-7448). Recon proved the
   # outcome already holds. Without it, ASK-7377 ran 5 times on 2026-12-19, each
   # "verified, no diff" run was a failed attempt, and run 5 invented an RCA doc
@@ -4820,7 +4823,7 @@ print(cbe.validate_recorded_probe(sys.stdin.read()))
     # RESET PER ISSUE, like $REFUSED above: this loop reuses every variable across
     # iterations, so a $CODEX_WHY that survived would attach the previous issue's
     # Codex refusal to the next issue's Linear comment.
-    CODEX_WHY=""; CODEX_CONTINUED=""; SEAT_DOWN=""
+    CODEX_WHY=""; CODEX_CONTINUED=""; SEAT_DOWN=""; STANDIN_WHY=""
     if [ "$REFUSE_KIND" = "capability" ]; then
       # A stale sentinel from a previous run would be read as this run's refusal,
       # which is the same defect the Sana sentinel already has a comment about.
@@ -4923,8 +4926,6 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
       # CHECKED FIRST: no runner answered, so there is no commit, no sentinel and no refusal
       # to read (ASK-873). REFUSE_LABEL empty is the fix: a label is permanent, an outage is
       # not. One unit of --limit is spent, so one pass does not walk the whole queue.
-      # A STAND-IN THAT ANSWERED NEVER LANDS HERE (ASK-3817). PR #425 filed its refusal as a
-      # Codex outage on purpose; that held other tickets for a runner nobody was waiting on.
       if [ -n "$SEAT_DOWN" ]; then
         second_seats_down "$ISSUE"
         REFUSE_LABEL=""
@@ -4936,6 +4937,16 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
         # offers the issue again, so a continuation that still parked would be a
         # continuation nobody could act on.
         REFUSE_LABEL=""
+      elif [ "$SECOND_RUNNER" != "Codex" ]; then
+        # OPUS SAID NO AND CODEX WAS ONLY DOWN (PR #1550 second seat, major). Opus has the
+        # guard set of a Claude seat, so a .claude/** refusal repeats there, and a label on
+        # it would hold the ticket because Codex is down. It is still an answer: this run is
+        # one charged attempt (REFUSED stays empty below), so repeats end at MAX_ATTEMPTS
+        # with cap-ladder.py. It touches no other ticket; those go first for an hour.
+        STANDIN_WHY="opened no PR: $SECOND_RUNNER did not finish it either: ${CODEX_WHY:-no commit (rc=$crc) and no reason}"
+        say "$ISSUE $STANDIN_WHY -- NOT parking it, one attempt charged, other tickets go first for an hour"
+        REFUSE_LABEL=""
+        mkdir -p "$STATE_DIR/second-runner-down" 2>/dev/null && touch "$STATE_DIR/second-runner-down/$ISSUE" 2>/dev/null || true
       elif [ -n "$CODEX_WHY" ]; then
         say "$ISSUE $SECOND_RUNNER is ALSO not equipped: $CODEX_WHY -- parking with both refusals recorded"
       else
@@ -4952,9 +4963,8 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
       fi
     fi
     if [ -z "$REFUSE_LABEL" ]; then
-      : # Either the second runner continued the work, or no runner answered.
-        # Both mean there is nothing to park and no label to apply; the say line
-        # in each branch above already recorded which of the two happened.
+      : # The second runner continued the work, no runner answered, or only the stand-in
+        # did and could not. No label in any of them; the say line above names which.
     elif python3 "$SYNC" label "$ISSUE" "$REFUSE_LABEL" >>"$LOG" 2>&1; then
       say "$ISSUE labelled $REFUSE_LABEL -- the picker will stop offering it"
     else
@@ -4979,6 +4989,15 @@ $SCOPE_WHY
 The second runner ($SECOND_RUNNER) was handed the same issue and committed on \`$BRANCH\` (HEAD now \`$CODEX_CONTINUED\`). A capability one runner lacks is not a capability the fleet lacks.
 
 **Next:** review the branch/PR as normal. No capability grant is needed and no founder decision is pending."
+    elif [ -n "$SEAT_DOWN" ]; then
+      REFUSE_NOTE=""
+    elif [ -n "$STANDIN_WHY" ]; then
+      REFUSE_NOTE="**Not parked: Codex was down and Opus could not finish it.** No label was applied. This run counts as one attempt.
+
+- **Sana:** $SCOPE_WHY
+- **$SECOND_RUNNER:** ${CODEX_WHY:-no commit and no reason}
+
+**Next:** the dispatcher offers it again after the other tickets. At $MAX_ATTEMPTS attempts cap-ladder.py takes it."
     elif [ "$REFUSE_KIND" = "capability" ]; then
       REFUSE_NOTE="**Blocked on a missing capability, not on scope.** Labelled \`blocked:capability\`; the picker will not offer it again until the capability exists.
 
@@ -5014,7 +5033,7 @@ $SCOPE_WHY
     fi
     # Nothing is posted when no runner answered: that is a fact about the machine, and it is
     # in the log. Every other refusal note is a decision about this issue.
-    [ -n "$SEAT_DOWN" ] || python3 "$SYNC" progress "$ISSUE" "$REFUSE_NOTE" --agent "$AGENT" >/dev/null 2>&1 || true
+    [ -z "$REFUSE_NOTE" ] || python3 "$SYNC" progress "$ISSUE" "$REFUSE_NOTE" --agent "$AGENT" >/dev/null 2>&1 || true
     # A REFUSAL DOES NOT SKIP THE REVIEW (ASK-275, 2026-08-01).
     #
     # This was `release` + `continue` -- jumping the whole of step 5. The
@@ -5063,7 +5082,8 @@ $SCOPE_WHY
     #     and does belong to the counter, whichever runner produced them.
     # The label was already cleared above; this is the same fact reaching the rest
     # of the loop instead of stopping at the label.
-    [ -n "$CODEX_CONTINUED" ] || REFUSED="$REFUSE_KIND"
+    # A stand-in's no is charged for the same reason a continuation is: a runner worked it.
+    [ -n "$CODEX_CONTINUED$STANDIN_WHY" ] || REFUSED="$REFUSE_KIND"
   fi
 
   # THE REFUSAL IS FINAL and the rework pass has had its one chance. Stash the
@@ -5400,7 +5420,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     else
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
-      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}"
+      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}}"
       N3="$(attempts_for "$ISSUE")"
       if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
         requeue_issue "$ISSUE" cap "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"

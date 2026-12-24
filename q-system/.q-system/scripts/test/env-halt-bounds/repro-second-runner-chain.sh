@@ -126,6 +126,7 @@ try: print(json.load(open(sys.argv[1])).get("ASK-811",{}).get("count",0))
 except OSError: print(0)' "$st/linear-worker-attempts.json")" \
     "$(cnt NOTIFY "$WORK/notify-$name.log")"
 }
+picks() { pass "$1" --limit 2 | sed -n 's/.*\[dry\] would work \(ASK-[0-9]*\).*/\1/p' | tr '\n' ' '; }
 
 scenario codex-up          up    up    up
 scenario primary-down      down  up    up
@@ -136,6 +137,7 @@ echo "opus-note: $(cnt 'second runner (Opus, standing in for Codex' "$WORK/comme
 echo "outage-log: $(cnt 'second runner outage' "$WORK/state-both-codex-down/fleet-run.log")"
 scenario opus-refuses      down  down  refuse
 echo "refusal-names-opus: $(cnt 'Opus, standing in for Codex (unavailable):.. no kipi-system checkout' "$WORK/comments.log")"
+echo "refusal-next-picks: $(picks opus-refuses)"
 scenario opus-crash        down  down  crash
 
 # The cap ladder's rung 2 runs the whole ticket on Codex: same chain, no charge.
@@ -149,7 +151,8 @@ scenario all-down          down  down  down
 echo "all-down-comments: $(cnt 'second runner was unavailable' "$WORK/comments.log")"
 pass all-down --apply --limit 1 --issue ASK-811 > /dev/null
 echo "all-down-outage-log-after-2: $(cnt 'second runner outage' "$WORK/state-all-down/fleet-run.log")"
-picks() { pass "$1" --limit 2 | sed -n 's/.*\[dry\] would work \(ASK-[0-9]*\).*/\1/p' | tr '\n' ' '; }
+echo "all-down-completed-notes: $(cnt 'Worker run completed' "$WORK/comments.log")"
+echo "all-down-parked-lines: $(cnt 'parked with' "$WORK/run-all-down.out")"
 echo "all-down-env-halt: $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ASK-811"].get("env_halt"))' "$WORK/state-all-down/linear-worker-attempts.json")"
 echo "all-down-next-picks: $(picks all-down)"
 python3 -c 'import os,sys,time; t=time.time()-3700; os.utime(sys.argv[1],(t,t))' "$WORK/state-all-down/second-runner-down/ASK-811" 2>/dev/null
