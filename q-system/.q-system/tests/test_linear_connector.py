@@ -204,13 +204,44 @@ def test_an_edit_is_applied_before_it_is_judged():
 
 # ------------------------------------------------------------ the wiring
 
-@pytest.mark.parametrize("path", [".claude/settings.json", "settings-template.json"])
+# The project settings reach the kipi projects. The plugin reaches the rest: a repo with
+# settings of its own (chief), and a session with no project folder.
+PLUGIN = "plugins/kipi-core/hooks/hooks.json"
+
+
+@pytest.mark.parametrize("path", [".claude/settings.json", "settings-template.json", PLUGIN])
 def test_the_wired_matcher_reaches_every_write_on_every_server(path):
     data = json.loads((ROOT / path).read_text())
     found = [g["matcher"] for g in data["hooks"]["PreToolUse"]
-             if any("exec_ticket_gate.py" in h["command"] for h in g["hooks"])]
+             if any("exec_ticket_gate.py" in h["command"] or "linear-connector-door.py" in h["command"]
+                    for h in g["hooks"])]
     names = [f"mcp__{s}__{t}" for s in ("linear", "claude_ai_Linear", "plugin_x_linear", BY_ID)
              for t in OFFERED if t in lc.WRITES] + [f"mcp__{BY_ID}__file_issue", "mcp__linear__anything_new"]
     missed = [n for n in names if not any(re.fullmatch(m, n) for m in found)]
     assert missed == []
     assert not any(re.fullmatch(m, f"mcp__{BY_ID}__create_draft") for m in found)
+
+
+def test_the_plugin_hook_judges_only_where_the_project_does_not(tmp_path):
+    payload = json.dumps({"tool_name": "mcp__linear__CreateIssue", "tool_input": REAL_CREATE})
+
+    def run(project):
+        env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "KIPI_EXEC_TICKET_LOG": str(tmp_path / "l"),
+               "CLAUDE_PROJECT_DIR": str(project)}
+        res = subprocess.run([sys.executable, str(ROOT / "plugins/kipi-core/hooks/linear-connector-door.py")],
+                             input=payload, capture_output=True, text=True, env=env, timeout=30)
+        assert (res.returncode, res.stderr) == (0, "")
+        return res.stdout
+    assert run(tmp_path) == "", "a machine without the checkout that follows main has no gate to run"
+    home = tmp_path / ".local/state/kipi/dispatch"
+    home.mkdir(parents=True)
+    (home / "kipi-system").symlink_to(ROOT)
+    assert "is not a fleet agent" in run(tmp_path), "no project settings"
+    assert run(ROOT) == "", "the project's own hook judges this call"
+    # A worktree from before the rename: its settings know the old tool name only.
+    old = json.loads((ROOT / ".claude/settings.json").read_text())
+    old["hooks"]["PreToolUse"] = [g for g in old["hooks"]["PreToolUse"] if g.get("matcher") == "mcp__linear__save_issue"]
+    assert len(old["hooks"]["PreToolUse"]) == 1
+    (tmp_path / "w/.claude").mkdir(parents=True)
+    (tmp_path / "w/.claude/settings.json").write_text(json.dumps(old))
+    assert "is not a fleet agent" in run(tmp_path / "w")
