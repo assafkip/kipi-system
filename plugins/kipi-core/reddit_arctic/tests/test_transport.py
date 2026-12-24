@@ -167,6 +167,65 @@ def test_normalize_emits_iso_created_and_carries_the_body():
     assert out["matched_term"] == "invoice"
 
 
+# The names Arctic's API page documents for `fields`, read 2026-12-24. `permalink`
+# is on neither list. What the API answers for a name outside them is not
+# documented, so the fake refuses one.
+_BOTH = {"author", "author_fullname", "author_flair_text", "created_utc", "distinguished",
+         "id", "retrieved_on", "subreddit", "subreddit_id", "score"}
+DOCUMENTED = {
+    "posts": _BOTH | {"crosspost_parent", "link_flair_text", "num_comments", "over_18",
+                      "post_hint", "selftext", "spoiler", "title", "url"},
+    "comments": _BOTH | {"body", "link_id", "parent_id"},
+}
+FULL = {
+    "posts": {"id": "p1", "created_utc": 1788136000, "author": "someone",
+              "subreddit": "taxpros", "score": 4, "title": "a link post", "selftext": "why",
+              "url": "https://example.com/elsewhere", "num_comments": 11},
+    "comments": {"id": "c1", "created_utc": 1788136001, "author": "someone",
+                 "subreddit": "taxpros", "score": 7, "body": "a reply", "link_id": "t3_p9",
+                 "parent_id": "t3_p9"},
+}
+
+
+def arctic_that_honours_fields(url):
+    """Full rows in, only the requested fields out. A fake that hands back whole
+    rows whatever was asked is what let the narrow list through."""
+    import urllib.parse as up
+    kind = url.split("/api/", 1)[1].split("/", 1)[0]
+    asked = dict(up.parse_qsl(url.split("?", 1)[1])).get("fields")
+    row = FULL[kind]
+    if asked is None:
+        return {"data": [dict(row)]}
+    unknown = set(asked.split(",")) - DOCUMENTED[kind]
+    if unknown:
+        raise OSError("HTTP 400: unknown fields %s" % sorted(unknown))
+    return {"data": [{k: row[k] for k in asked.split(",") if k in row}]}
+
+
+def test_an_author_row_keeps_its_author_its_link_and_its_score():
+    got = t.author_items("someone", _get=arctic_that_honours_fields)
+    post, reply = t.normalize(got["posts"][0]), t.normalize(got["comments"][0])
+    assert (post["author"], post["score"], post["num_comments"]) == ("someone", 4, 11)
+    assert (reply["author"], reply["score"], reply["body"]) == ("someone", 7, "a reply")
+    # where he POSTED, not the page his link post points at
+    assert post["url"] == "https://www.reddit.com/r/taxpros/comments/p1/"
+    assert reply["url"] == "https://www.reddit.com/r/taxpros/comments/p9/_/c1/"
+    assert t.link_id_from_permalink(reply["permalink"]) == "p9"
+
+
+def test_a_thread_comment_keeps_its_room_and_its_link():
+    row = t.normalize(t.comments("t3_p9", _get=arctic_that_honours_fields)[0])
+    assert (row["subreddit"], row["author"], row["score"]) == ("taxpros", "someone", 7)
+    assert row["url"] == "https://www.reddit.com/r/taxpros/comments/p9/_/c1/"
+
+
+def test_a_permalink_the_row_carries_is_never_rebuilt():
+    assert t.normalize(dict(FULL["comments"], permalink="/r/a/comments/p9/slug/c1/"))[
+        "permalink"] == "/r/a/comments/p9/slug/c1/"
+    # and a row with no ids to spell one from claims no link
+    assert t.normalize({"id": "x", "body": "b"})["url"] == ""
+
+
 def test_recent_tags_every_post_with_the_mirror_that_served_it():
     op = opener_for({"arctic-shift": {"data": [POST]}})
     posts = t.recent("r/taxpros", max_items=5, _opener=op)

@@ -257,10 +257,22 @@ def fetch_posts(subreddit: str, *, limit: int = DEFAULT_MAX_ITEMS,
                                 % (_clean_sub(subreddit), type(exc).__name__, exc))
 
 
+# The one list of fields any narrowed read asks for: what `normalize` reads, plus
+# `parent_id` for thread shape. Two hand-written lists stood here and both were
+# short: `author_url` left out the author, score and every link field, so a saved
+# user history had no author and an empty urls.tsv behind exit 0 (2026-12-24).
+#
+# Only names Arctic's API page documents. `permalink` is not one of them, for
+# either endpoint, so it is not requested; `normalize` builds it from the ids.
+_ROW_FIELDS = "id,created_utc,author,subreddit,score"
+FIELDS = {"posts": _ROW_FIELDS + ",title,selftext,url,num_comments",
+          "comments": _ROW_FIELDS + ",body,link_id,parent_id"}
+
+
 def comments_url(link_id: str, limit: int, after=None) -> str:
     q = {"link_id": str(link_id).removeprefix("t3_"), "limit": min(limit, MAX_LIMIT),
          "sort": "asc",
-         "fields": "id,created_utc,author,parent_id,body,score"}
+         "fields": FIELDS["comments"]}
     if after is not None:
         q["after"] = after
     return f"{ARCTIC_BASE}/api/comments/search?{urllib.parse.urlencode(q)}"
@@ -284,8 +296,7 @@ def author_url(kind: str, author: str, limit: int) -> str:
     if kind not in ("posts", "comments"):
         raise ValueError("kind must be posts or comments, got %r" % (kind,))
     q = {"author": author, "limit": min(limit, MAX_LIMIT), "sort": "desc",
-         "fields": ("id,created_utc,subreddit,title,selftext" if kind == "posts"
-                    else "id,created_utc,subreddit,body")}
+         "fields": FIELDS[kind]}
     return f"{ARCTIC_BASE}/api/{kind}/search?{urllib.parse.urlencode(q)}"
 
 
@@ -310,6 +321,22 @@ def author_items(author: str, *, limit: int = 25, timeout: int = DEFAULT_TIMEOUT
 # one shape for every consumer
 
 
+def _permalink(r: dict) -> str:
+    """The row's own permalink, or the one its ids spell. A row read through
+    `FIELDS` carries none, and without this a link post's only URL is the page it
+    links to, which is not where the author posted."""
+    if r.get("permalink"):
+        return r["permalink"]
+    rid = str(r.get("id") or "")
+    room = "/r/%s" % r["subreddit"] if r.get("subreddit") else ""
+    if rid and r.get("link_id"):
+        return "%s/comments/%s/_/%s/" % (
+            room, str(r["link_id"]).removeprefix("t3_"), rid.removeprefix("t1_"))
+    if rid and "title" in r and "created_utc" in r:      # an Arctic post
+        return "%s/comments/%s/" % (room, rid.removeprefix("t3_"))
+    return ""
+
+
 def normalize(r: dict, subreddit: str = "", term: str = "") -> dict:
     """One shape for every consumer, so scoring code never re-learns a source's
     field aliases. Bodies are ALWAYS carried: the tell lives in bodies, not
@@ -328,7 +355,7 @@ def normalize(r: dict, subreddit: str = "", term: str = "") -> dict:
     created = r.get("created_utc") or r.get("created")
     if isinstance(created, (int, float)):
         created = dt.datetime.fromtimestamp(created, dt.timezone.utc).isoformat()
-    permalink = r.get("permalink") or ""
+    permalink = _permalink(r)
     return {
         "subreddit": (r.get("subreddit") or r.get("communityName")
                       or r.get("parsedCommunityName") or _clean_sub(subreddit)),
