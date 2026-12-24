@@ -1485,11 +1485,13 @@ def _mutant_rows(paths: Paths, issue_id: str, clean: dict, shell_cases: bool = F
                                  f"output: {', '.join(r['name'] for r in rows)}. A run is shown only "
                                  "when a current check printed a count this can read; a break that "
                                  "stops the runner first (an import crash) shows no failing test. "
-                                 "Break a line the tests call, record it, put the code back, verify")
+                                 "Break a line the tests call with `mutant <name> --file F --anchor "
+                                 "TEXT --replacement TEXT`, then verify again")
     else:
         status, reason = "gap", ("no mutant run recorded, so the tests were never shown able to "
-                                 "fail. Record one: apply a one-line break, run `issue_runner.py "
-                                 "mutant <name>`, put the code back, verify again")
+                                 "fail. Record one with `issue_runner.py mutant <name> --file F "
+                                 "--anchor TEXT --replacement TEXT` or `--revert-change`, then "
+                                 "verify again")
     return {"dir": _rel(paths, d), "status": status, "reason": reason, "rows": rows}
 
 

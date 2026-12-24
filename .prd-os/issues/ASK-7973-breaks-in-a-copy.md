@@ -1,7 +1,7 @@
 ---
 id: ASK-7973-breaks-in-a-copy
 title: A deliberate break never sits in a tree somebody commits
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7973
 allowed_files:
@@ -57,3 +57,20 @@ Live check: the two tree_copy.py are the same file, and issue_runner.py mutant -
 
 <!-- Check each box when it ships. -->
 - [x] A deliberate break never sits in a tree somebody commits
+
+## Amendments
+
+### 2026-12-24T16:18:28Z
+Reason: The review found that the mark of a typed break can be disarmed; the runner now makes every break itself, in the copy.
+
+Before:
+- allowed_files: ['plugins/prd-os/scripts/mutate.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'lefthook.yml', 'plugins/kipi-dsse/commands/issue-verify.md', 'plugins/kipi-dsse/scripts/test_worker_ticket_road.py', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'plugins/prd-os/.claude-plugin/plugin.json', 'plugins/prd-os/scripts/tree_copy.py', 'plugins/kipi-dsse/scripts/tree_copy.py', 'plugins/prd-os/tests/test_tree_copy.py']
+- required_checks: ['python3 -m pytest -q plugins/prd-os/tests/test_tree_copy.py']
+- disallowed_files: []
+- run_step: python3 plugins/kipi-dsse/scripts/tree_copy.py && grep -A4 '^    break-in-tree:' lefthook.yml | grep -q tree_copy.py
+
+After:
+- allowed_files: ['plugins/prd-os/scripts/mutate.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/commands/issue-verify.md', 'plugins/kipi-dsse/scripts/test_worker_ticket_road.py', 'plugins/kipi-dsse/scripts/test_issue_runner_canary.py', 'plugins/kipi-dsse/scripts/test_issue_runner_verifiable_green.py', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'plugins/prd-os/.claude-plugin/plugin.json', 'plugins/prd-os/scripts/tree_copy.py', 'plugins/kipi-dsse/scripts/tree_copy.py', 'plugins/prd-os/tests/test_tree_copy.py']
+- required_checks: ['python3 -m pytest -q plugins/prd-os/tests/test_tree_copy.py']
+- disallowed_files: []
+- run_step: cmp plugins/prd-os/scripts/tree_copy.py plugins/kipi-dsse/scripts/tree_copy.py && python3 plugins/kipi-dsse/scripts/issue_runner.py mutant --help | grep -q -- '--anchor ANCHOR'

@@ -9,6 +9,10 @@ allowed_files:
   - q-system/.q-system/scripts/pr-review-agent.sh
   - q-system/.q-system/tests/test_start_after_run.py
   - .prd-os/issues/ASK-7973-start-at-refusal.md
+  - plugins/kipi-dsse/scripts/issue_runner.py
+  - plugins/kipi-dsse/.claude-plugin/plugin.json
+  - q-system/.q-system/scripts/converge.sh
+  - q-system/.q-system/scripts/linear-worker.sh
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_start_after_run.py

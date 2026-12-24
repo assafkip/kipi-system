@@ -3002,7 +3002,7 @@ review_unreviewed_pr() {
     # A machine refusal did not spend this head's start: release it, or no
     # review would ever start for this head once the runner is back (round 2).
     python3 "$LEDGER" "$ATTEMPTS" clear-flag "$issue" "$flag" >/dev/null 2>&1 || true
-    say "$issue: PR #$pr: the reviewer's runner is unavailable (rc=9), a condition of the machine; this head's start is released, so the next run after it answers starts the review"
+    say "$issue: PR #$pr: the reviewer could not run (rc=9: no runner answered, or another review holds the review tree); this head's start is released, so the next run starts the review"
   elif [ -n "$(verdict_from_record "$rec")" ]; then
     say "$issue: PR #$pr review recorded '$(verdict_from_record "$rec")'; the next run acts on it"
   else

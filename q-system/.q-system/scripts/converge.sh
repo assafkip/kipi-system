@@ -1230,7 +1230,7 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   # it was cleared just above, before the worker ran.
   ENV_HALT_MARK="$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" env_halt "" 2>/dev/null || echo "")"
   if [ -n "$ENV_HALT_MARK" ] && [ "$ENV_HALT_MARK" != "None" ]; then
-    say "$ISSUE was NOT ATTEMPTED: the runner itself was unavailable, which is a condition of the machine and not of this issue. No attempt is charged; it stays retryable and will be picked up once the runner is back."
+    say "$ISSUE was NOT ATTEMPTED: the runner itself was unavailable (none answered, or another review holds the review tree), which is a condition of the machine and not of this issue. No attempt is charged; it stays retryable and will be picked up once the runner is back."
     # NO PAGE FOR A MACHINE OUTAGE (PR #421 round 1, major). The worker already
     # paged once for the outage, under its shared claim; the exit-7 below filed
     # one "Sana could not open a PR" ticket per issue per tick for the same dead
