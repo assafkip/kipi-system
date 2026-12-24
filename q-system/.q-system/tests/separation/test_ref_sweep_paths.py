@@ -77,7 +77,10 @@ def test_a_compiled_copy_is_not_a_finding_but_its_source_is(tmp_path):
     scripts.mkdir()
     split = scripts / "split.py"
     split.write_text('X = "KT" + "LYST"\n')
-    compiled = Path(py_compile.compile(str(split)))
+    # Named by hand: PYTHONPYCACHEPREFIX would put it outside the swept tree, and the
+    # test would then pass with the fix taken away.
+    cache = scripts / "__pycache__" / "split.pyc"
+    compiled = Path(py_compile.compile(str(split), cfile=str(cache)))
     assert b"KTLYST" in compiled.read_bytes()  # the bait is real
     assert v.full_sweep(repo_root=str(tmp_path))[0] == []
     (scripts / "plain.py").write_text('X = "KT' + 'LYST"\n')
