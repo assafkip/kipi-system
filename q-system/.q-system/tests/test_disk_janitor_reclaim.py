@@ -969,6 +969,50 @@ class OpenCodeEventTrim(unittest.TestCase):
         out = self.run_janitor(live=[self.db + "-wal"])
         self.assertIn("stopped, a reader holds the WAL", out)
 
+    def test_a_held_wal_does_not_grow_with_each_run(self):
+        """Runs 2 and 3 once added 2.4 MB each and gave nothing back (PR 1728, first read)."""
+        import sqlite3
+        self.build(events=2500)
+        self.run_janitor()
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE session SET time_updated = 0")
+        con.commit()
+        con.close()
+        reader = sqlite3.connect(self.db, isolation_level=None)
+        self.addCleanup(reader.close)
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM session").fetchone()
+        sizes = []
+        for _ in range(3):
+            self.assertIn("stopped, a reader holds the WAL", self.run_janitor(live=[self.db + "-wal"]))
+            sizes.append(os.path.getsize(self.db + "-wal"))
+        self.assertGreater(sizes[0], 0)
+        self.assertEqual(sizes, sizes[:1] * 3)
+        reader.execute("COMMIT")
+        size = os.path.getsize(self.db)
+        self.assertNotIn("stopped", self.run_janitor(live=[self.db + "-wal"]))
+        self.assertLess(os.path.getsize(self.db), size)
+
+    def test_rows_a_killed_builder_left_in_the_wal_count_as_used(self):
+        """The file's length misses them, so a rewrite was allowed without room (PR 1728, first read)."""
+        import sqlite3
+        self.build()
+        subprocess.run([sys.executable, "-c", (
+            "import os, sqlite3, sys\n"
+            "c = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+            "c.execute('PRAGMA wal_autocheckpoint=0')\n"
+            "c.execute('BEGIN')\n"
+            "for i in range(6000):\n"
+            "    c.execute('INSERT INTO event VALUES (?, ?, ?, ?, ?)', ('k%d' % i, 'young', i, 't', 'x' * 2048))\n"
+            "c.execute('COMMIT')\n"
+            "os._exit(0)\n"), self.db], check=True)
+        main = os.path.getsize(self.db)
+        self.assertGreater(os.path.getsize(self.db + "-wal"), 2 * main)
+        out = self.run_janitor(free_gb="%.9f" % (5 + 3 * main / 1e9))     # room for the file, not for the rows
+        self.assertIn("no vacuum (it writes", out)
+        self.assertEqual(self.counts()[0], {"young": 6800})
+        self.assertIn("; vacuumed", self.run_janitor(free_gb="6"))
+
 
 def _load(name, path):
     import importlib.util

@@ -4685,13 +4685,22 @@ def _give_back_in_steps(con, page, pages=1000):
     """Return the db's empty pages to the disk, 1000 at a time, with a checkpoint after each.
 
     Works while a builder has the db open. It stops when a checkpoint is refused (a reader holds
-    the WAL, which would then grow by each step) or when another writer is busy."""
+    the WAL, which would then grow by each step) or when another writer is busy. The checkpoint is
+    asked BEFORE the first step too: without that each run, one every 5 minutes on a full disk,
+    added a step to a held WAL and gave nothing back (PR 1728, first read)."""
     start = left = con.execute("PRAGMA freelist_count").fetchone()[0]
     why = ""
+
+    def held():
+        return con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+
     while left:
         try:
+            if left == start and held():
+                why = "; stopped, a reader holds the WAL"
+                break
             con.execute("PRAGMA incremental_vacuum(%d)" % pages).fetchall()
-            busy = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+            busy = held()
         except sqlite3.OperationalError as e:
             why = "; stopped, %s" % e
             break
@@ -4762,7 +4771,8 @@ def opencode_event_trim(ctx):
         # A dry run deletes nothing, so it reports the freelist as it is now.
         freelist = con.execute("PRAGMA freelist_count").fetchone()[0] * page
         held = _opencode_db_open(ctx, db)
-        used = size0 - freelist
+        # Not the file's length: rows a killed builder left in the WAL are not in it yet.
+        used = con.execute("PRAGMA page_count").fetchone()[0] * page - freelist
         stop = floor_gb()
         steps = con.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
         if steps and freelist >= vac_min / 10:
