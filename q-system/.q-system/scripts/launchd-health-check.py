@@ -394,6 +394,17 @@ def verdict_reason(label, code, verdicts=None):
         return None
 
 
+def failing_problem(label, code):
+    """The row for a job whose last run exited `code`, or None when that exit is no failure.
+    One place, because discover_problems reads an exit too, for a job with no plist, and an
+    exemption added to one of the two was missed by the other (PR 1601 round 4)."""
+    if verdict_reason(label, code):
+        return None  # its declared verdict exit: the job ran and answered
+    if ended_by_limit(label):
+        return None  # the run limit ended it; ENDED_LOG holds the line (ASK-6847)
+    return (label, "failing", f"exit {code}")
+
+
 def status_problem(label, paused, paused_consumers=None):
     """The (label, kind, detail) for one job, or None when it is healthy.
 
@@ -404,11 +415,7 @@ def status_problem(label, paused, paused_consumers=None):
     """
     kind, code = job_status(label)
     if kind == "failing":
-        if verdict_reason(label, code):
-            return None  # its declared verdict exit: the job ran and answered
-        if ended_by_limit(label):
-            return None  # the run limit ended it; ENDED_LOG holds the line (ASK-6847)
-        return (label, "failing", f"exit {code}")
+        return failing_problem(label, code)
     if kind == "ok":
         return None
     if label in paused:
@@ -458,9 +465,9 @@ def discover_problems():
     for label in sorted(paused_consumers - checked):
         kind, code = job_status(label)
         if kind == "failing":
-            if verdict_reason(label, code):
-                continue
-            problems.append((label, "failing", f"exit {code}"))
+            problem = failing_problem(label, code)
+            if problem:
+                problems.append(problem)
         elif kind == "ok":
             continue
         else:

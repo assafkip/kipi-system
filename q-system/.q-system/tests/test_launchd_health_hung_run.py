@@ -114,6 +114,12 @@ def test_every_case():
     check("ended by the limit", wd.ended_by_limit(JOB), True)
     wd.job_status = lambda label: ("failing", 143)
     check("launchd-health files nothing", wd.status_problem(JOB, set()), None)
+    real = wd.LAUNCH_AGENTS, wd.load_paused_labels, wd.paused_route_consumer_labels, wd.stale_copy_problems
+    wd.LAUNCH_AGENTS = wd.RUN_DIR / "no-plists"
+    wd.load_paused_labels = wd.paused_route_consumer_labels = lambda *a: {JOB}
+    wd.stale_copy_problems = lambda: []
+    check("nor for a paused job that has no plist any more", wd.discover_problems(), [])
+    wd.LAUNCH_AGENTS, wd.load_paused_labels, wd.paused_route_consumer_labels, wd.stale_copy_problems = real
     fh = load("fleet-health-daily")
     fh._watchdog = lambda: wd
     fh.job_prefixes = lambda: ("com.kipi.",)
