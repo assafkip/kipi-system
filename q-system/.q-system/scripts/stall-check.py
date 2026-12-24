@@ -533,7 +533,9 @@ def slim_issue(i: dict) -> dict:
             "state": i.get("state") or {}, "labels": i.get("labels") or {"nodes": []},
             # --dump-raw writes this, so a fixture read back through slim_issue
             # must keep it: an already-slim issue has no comment to parse.
-            "capability_probe": _probe_kind(probe)}
+            "capability_probe": _probe_kind(probe),
+            "capability_parked_at": current_park_started_at(i)
+                                     or str(i.get("capability_parked_at") or "")}
 
 
 # ---------------------------------------------------------------------------
@@ -662,6 +664,17 @@ def current_park_started_at(issue: dict) -> str:
     stamps = [str((n or {}).get("createdAt") or "") for n in rows
               if wanted.intersection((n or {}).get("addedLabelIds") or [])]
     return max(stamps, default="")
+
+
+def capability_park_started_at(issue: dict) -> str:
+    """When the CURRENT blocked:capability label was added, or "".
+
+    A slim issue keeps only `capability_parked_at`; a raw one resolves it from
+    Linear history. Unknown is not zero: decide() falls back to the ticket age.
+    """
+    if "capability_parked_at" in issue:
+        return str(issue.get("capability_parked_at") or "")
+    return current_park_started_at(issue)
 
 
 def current_park_probe(issue: dict) -> str:
@@ -796,6 +809,17 @@ def decide(repos: dict, issues: list, actions: dict, now: datetime,
             started = (issue.get("state") or {}).get("type") == "started"
             since = issue.get("startedAt") if started and issue.get("startedAt") \
                 else issue["createdAt"]
+            # A CAPABILITY PARK HAS ITS OWN CLOCK (codex review, PR #1666).
+            # The 12h floor is how long the capability consumer may take from
+            # the park, not from a ticket that can be years old. A block parked
+            # minutes ago is not stalled because its ticket is.
+            if "blocked:capability" in labels_of(issue):
+                parked = capability_park_started_at(issue)
+                try:
+                    if parked and _ts(parked) > _ts(since):
+                        since = parked
+                except ValueError:
+                    pass
             age = (now - _ts(since)).total_seconds() / 3600
             consumer, floor = ticket_consumer(issue, table, _ts(since))
             bar = max(pooled_bar, floor)

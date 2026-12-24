@@ -245,6 +245,35 @@ def test_lost_repark_comment_does_not_reuse_an_old_parks_probe() -> None:
     assert len(_stall(sc, raw)) == 1
 
 
+def test_a_recent_park_is_not_stalled_on_an_old_ticket() -> None:
+    sc = _load("ask7912_stall", STALL_CHECK)
+    raw = _issue(None)
+    raw["history"]["nodes"] = [{"createdAt": "2026-12-11T11:55:00Z",
+                                "addedLabelIds": ["label-capability"]}]
+    # Five minutes into a 12h floor. The ticket is ten days old, but its
+    # capability consumer has not had one run yet. No probe is recorded, so
+    # the wait path cannot be what quiets this.
+    assert not sc.probe_waiting(raw)
+    assert _stall(sc, raw) == []
+    slim = sc.slim_issue(raw)
+    assert slim["capability_parked_at"] == "2026-12-11T11:55:00Z", slim
+    assert _stall(sc, slim) == []
+    # A --dump-raw fixture is read back through slim_issue again. It has no
+    # history left, so the park clock must survive the second slim.
+    assert sc.slim_issue(slim)["capability_parked_at"] == "2026-12-11T11:55:00Z"
+    assert _stall(sc, sc.slim_issue(slim)) == []
+
+
+def test_the_floor_reports_the_parks_age_not_the_tickets() -> None:
+    sc = _load("ask7912_stall", STALL_CHECK)
+    raw = _issue(None)
+    raw["history"]["nodes"] = [{"createdAt": "2026-12-10T23:00:00Z",
+                                "addedLabelIds": ["label-capability"]}]
+    stalled = _stall(sc, sc.slim_issue(raw))
+    assert len(stalled) == 1, stalled
+    assert stalled[0]["age_h"] == 13.0, stalled
+
+
 def test_rework_suite_is_declared_to_capability_gate() -> None:
     frag = (ROOT / "q-system/.q-system/capability/expected_tests"
             / "q-system__.q-system__scripts__test__test_ask7912_rework.py.json")
