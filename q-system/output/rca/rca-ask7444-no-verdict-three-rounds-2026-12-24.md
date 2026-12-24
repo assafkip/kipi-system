@@ -82,7 +82,19 @@ this tree:  1 pickup, 0 completed; then 1 and 1
 
 C12 passed on both: a charged run lets the next pickup note go out. It is there against the trap below, not against d34bf1087.
 
-Not run yet when this was written: C13 after a repair of its own counter, the whole of `test-worker-build-route.sh`, and one deliberate break for each of the five new decision points.
+C13 (held before any pickup note) passes after the repair of its own counter.
+
+One deliberate break for each decision point, C11 to C13 run on each:
+
+| Break | Red |
+|---|---|
+| "completed" is posted without a verdict | C11 |
+| the hold leaves the pickup mark out | C11 |
+| a charge keeps the old note | C12 |
+| marked before any note was posted | C12, C13 |
+| the one place does not hold | C11 |
+
+Whole files on the new worker, on the Mac: `test-worker-build-route.sh` 30 passed, `test-worker-closed-head.sh` 10, `test-worker-starts-review.sh` 16. `test-worker-env-halt.sh`, `test-worker-env-halt-bounds.sh` and `test-dispatch-disk-floor.sh` did not get a quiet Mac (load over 40 for 20 minutes); GitHub runs them on the pushed head.
 
 ## Contributing factors
 
