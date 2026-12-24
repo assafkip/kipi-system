@@ -21,6 +21,8 @@ def _row(*opened, rc=0, to=False):
 def test_covers_are_the_files_opened_and_a_folder_read_whole():
     globs, why = reads.verdict(_row("a/one.py", "b/x.json", "b/y.json", "b/z.json", "b", "not/tracked"), FILES, KINDS)
     assert (globs, why) == (["a/one.py", "b/*.json"], None)
+    # Read in part, a folder is named file by file: a glob would claim a file it never opened.
+    assert reads.verdict(_row("b/x.json", "b/y.json"), FILES, KINDS)[0] == ["b/x.json", "b/y.json"]
 
 
 def test_a_trace_that_proves_nothing_keeps_the_test_on_every_change(monkeypatch):
@@ -65,7 +67,8 @@ def test_covers_that_miss_an_opened_file_are_red_by_name(monkeypatch, capsys):
     monkeypatch.setattr(reads, "scanning", lambda cs: {"t.py": ["a/one.py"]})
     assert reads.check({"t.py": _row("a/one.py", ".git/index")}) == 1
     assert "through git" in capsys.readouterr().out
-    # A missing trace is not a pass.
+    # A missing trace is not a pass, nor is the trace of a red run.
+    assert reads.check({"t.py": _row("a/one.py", rc=1)}) == 1
     assert reads.check({}) == 1
     assert "NOT PROVEN" in capsys.readouterr().out
 
