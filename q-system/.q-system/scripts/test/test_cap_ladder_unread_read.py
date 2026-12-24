@@ -226,6 +226,8 @@ def case_demoted_unread_head(w: World) -> None:
     check("a second seat's refusal does not block the read after an Opus approval", w.reads() == [A], w.reads())
 
 
+RELEASED = "major|wrong|q-system/a.py:3\nmajor|rejected, dry-run only|q-system/z.py:9|nonblocking"
+DECORATED = "major|a|b claim has a pipe|`./q-system/a.py:3-9`"
 SAME = [{"f": "q-system/a.py", "p": "@@ -1 +1 @@\n ctx\n+fix", "s": "1"}]
 SHIFTED = [{"f": "q-system/a.py", "p": "@@ -9 +9 @@\n main moved\n+fix", "s": "2"}, {"f": "b.py", "p": "+x", "s": "3"}]
 
@@ -241,6 +243,22 @@ def case_open_major_is_not_closed_unread(w: World) -> None:
     out = w.run()
     check("the same at rung 4: no read, and the unread head is not closed", not w.reads() and not w.closed()
           and w.rung() == 4, out)
+
+
+def case_released_major_is_not_open(w: World) -> None:
+    """PR #1613 round 1: the mark of a released major was read as a file no push can fix."""
+    out = w.run()
+    check("a major marked nonblocking does not hold the read", w.reads() == [A], out)
+
+
+def case_decorated_location_fixed(w: World) -> None:
+    out = w.run()
+    check("a pipe in the claim and a decorated location still name the file", w.reads() == [A], out)
+
+
+def case_decorated_location_open(w: World) -> None:
+    out = w.run()
+    check("the same location with no fix holds the read", not w.reads() and "major on q-system/a.py has" in out, out)
 
 
 def case_fixed_major_gets_its_read(w: World) -> None:
@@ -325,6 +343,10 @@ CASES = [
     (case_open_major_gets_no_read, {"record": REFUSED, "own_diffs": {sha(1): SAME, A: SHIFTED}}),
     (case_open_major_is_not_closed_unread, {"record": REFUSED, "own_diffs": {sha(1): SAME, A: SHIFTED}, "rung": 3,
                                             "fable": {"ASK-1": [CLOSE]}}),
+    (case_released_major_is_not_open, {"record": REFUSED, "findings": RELEASED}),
+    (case_decorated_location_fixed, {"record": REFUSED, "findings": DECORATED}),
+    (case_decorated_location_open, {"record": REFUSED, "findings": DECORATED,
+                                    "own_diffs": {sha(1): SAME, A: SHIFTED}}),
     (case_fixed_major_gets_its_read, {"record": REFUSED}),
     (case_answered_major_gets_its_read, {"record": REFUSED, "own_diffs": {sha(1): SAME, A: SHIFTED},
                                          "comments": _said("a.py is right as it is, because ...")}),

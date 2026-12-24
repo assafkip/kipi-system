@@ -2591,6 +2591,23 @@ def own_diff(slug: str, sha: str) -> dict | None:
         return None
 
 
+# The gating rows' locations, one a line, read by the owners of the row format in
+# pr-verdict-lib.sh. The first version had its own pattern and took the `nonblocking` mark
+# of a released major for a file name, so nothing could ever clear it (PR #1613 round 1).
+GATING_LOCS = """. "$1" || exit 3
+block="$(findings_block "$2")"; [ -n "$block" ] || exit 4
+{ grep '^blocker|' <<<"$block"; _blocking_majors <<<"$block"; } | while IFS= read -r row; do
+  findings_row_parts "$row" | sed -n 3p; done; exit 0"""
+
+
+def gating_files(review: str) -> list | None:
+    """The files the review's blockers and unreleased majors name; None when it has no findings block."""
+    rc, out = run(["bash", "-c", GATING_LOCS, "gating-files", str(HERE / "pr-verdict-lib.sh"), review])
+    if rc != 0:
+        return None
+    return [ln.replace("`", "").strip().split(":")[0].removeprefix("./") or "(no file)" for ln in out.splitlines()]
+
+
 def open_major(slug: str, pr: dict) -> str | None:
     """The blocker or major of the last tool reviewer's refusal that has no fix and no answer.
 
@@ -2604,13 +2621,9 @@ def open_major(slug: str, pr: dict) -> str | None:
     last = max(recs, key=lambda r: str(r.get("ts") or ""), default={})
     if last.get("verdict") not in REFUSAL_VERDICTS:
         return ""
-    try:
-        blocks = re.findall(r"^FINDINGS:.*?^END FINDINGS", Path(str(last.get("review"))).read_text(), re.M | re.S)
-    except OSError:
-        blocks = []
-    if not blocks:
+    named = gating_files(str(last.get("review")))
+    if named is None:
         return "a finding that cannot be read"
-    named = re.findall(r"^(?:blocker|major)\|.*\|([^|\n]+?)(?::[\d,-]+)?\s*$", blocks[-1], re.M)
     if not named:
         return ""
     then, today = own_diff(slug, str(last.get("head_sha"))), own_diff(slug, pr["headRefOid"])
