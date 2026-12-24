@@ -4510,6 +4510,7 @@ def main() -> int:
     quiet = close_quiet(all_findings, per_detector, args.apply)
     print(f"  no longer found {'closed' if args.apply else '[dry] would close'}: "
           f"{quiet['closed']} (errors {quiet['errors']})")
+    outcome["errors"] = outcome.get("errors", 0) + quiet["errors"]
 
     STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(
@@ -4518,7 +4519,9 @@ def main() -> int:
     if not args.quiet and should_notify(outcome, per_detector, args.apply) and NOTIFY.exists():
         subprocess.run(["bash", str(NOTIFY), notify_text(outcome, per_detector)],
                        timeout=20, check=False)
-    return 0
+    # A standing ticket that could not be closed stays open with nothing behind it. Exit 0
+    # would read as a clean run, so the launchd watchdog has to see this one.
+    return 1 if quiet["errors"] else 0
 
 
 

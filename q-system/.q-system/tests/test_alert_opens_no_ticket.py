@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import sys
 
 import pytest
 
@@ -74,6 +75,34 @@ def test_cleanup_leaves_a_red_main_and_work_that_came_through_the_alert_door(lin
              "createdAt": "2026-12-22T00:00:00Z", "labels": {"nodes": []}, "state": {"type": "backlog"}}
     now = dt.datetime(2026, 12, 23, tzinfo=dt.timezone.utc)
     assert bool(ut.cleanup_plan([issue], set(), gate, now)["cancel"]) is canceled
+
+
+@pytest.mark.parametrize("seen,canceled", [(3, False), (2, True)])
+def test_cleanup_keeps_a_standing_ticket_opened_today_on_three_days_of_evidence(seen, canceled):
+    issue = {"identifier": "A-9", "title": "x.py keeps failing: its alerts came back on 3 or more days",
+             "description": f"{gate.standing_line(seen)}\n\n<!-- kipi-key: fleet-health/useless-lines/x.py -->",
+             "createdAt": "2026-12-23T00:00:00Z", "labels": {"nodes": []}, "state": {"type": "backlog"}}
+    now = dt.datetime(2026, 12, 23, 1, tzinfo=dt.timezone.utc)
+    assert bool(ut.cleanup_plan([issue], set(), gate, now)["cancel"]) is canceled
+
+
+@pytest.mark.parametrize("errors", [0, 1])
+def test_a_daily_run_that_could_not_close_a_ticket_is_not_a_clean_run(errors, monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "argv", ["fleet-health-daily.py", "--apply"])
+    monkeypatch.setattr(fh, "run_detectors", lambda: ([], {}))
+    monkeypatch.setattr(fh, "file_findings", lambda *_a: {"created": 0, "errors": 0})
+    for close in ("close_recovered_launchd", "close_recovered_sweep"):
+        monkeypatch.setattr(fh, close, lambda *_a: {"closed": 0, "errors": 0})
+    monkeypatch.setattr(fh, "close_quiet", lambda *_a: {"closed": 0, "errors": errors})
+    monkeypatch.setattr(fh, "outcome_line", lambda *_a: "")
+    monkeypatch.setattr(fh, "notify_text", lambda *_a: "line")
+    monkeypatch.setattr(fh, "STATE", tmp_path / "state.json")
+    monkeypatch.setattr(fh, "NOTIFY", tmp_path)
+    told = []
+    monkeypatch.setattr(fh.subprocess, "run", lambda cmd, **_k: told.append(cmd))
+    assert fh.main() == errors
+    assert len([c for c in told if str(tmp_path) in c]) == errors
+    assert json.loads((tmp_path / "state.json").read_text())["outcome"]["errors"] == errors
 
 
 @pytest.fixture(autouse=True)
@@ -163,7 +192,6 @@ def test_the_cloud_checks_one_ticket_for_a_silent_mac_stands():
 
 def test_the_calling_script_is_named_even_through_a_shell(files):
     import subprocess
-    import sys
     script = files / "nightly-thing.sh"
     script.write_text(f'#!/bin/bash\n"{sys.executable}" -c "import importlib.util as u;'
                       f's=u.spec_from_file_location(\'a\',\'{SCRIPTS}/alert-to-linear.py\');'

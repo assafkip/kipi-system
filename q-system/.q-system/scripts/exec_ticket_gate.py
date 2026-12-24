@@ -515,8 +515,8 @@ def is_alert_ticket(title: str, body: str, path=None) -> bool:
 def ticket_decision(title: str, body: str = "", days: int | None = None, path=None) -> dict:
     """{verdict: "file" | "log", class, cause} for one ALERT. The caller knows it is one.
 
-    `days` overrides the Standing line for a ticket that is already open, where the
-    age of the ticket is the evidence. A registry that cannot be read raises: the
+    `days` is the age of a ticket that is already open: evidence next to the Standing line
+    in its body, and the higher of the two counts. A registry that cannot be read raises: the
     callers' fail-closed paths say so, and nothing here guesses.
     """
     rule = _registry(path)["alert_rule"]
@@ -532,9 +532,10 @@ def ticket_decision(title: str, body: str = "", days: int | None = None, path=No
                     "cause": f"founder-only, logged ({ALERT_RULE_ID}): no builder can fix it. Its action: {f['action']}"}
     for s in rule["standing"]:
         if (key and s.get("key") and re.search(s["key"], key)) or (s.get("title") and re.search(s["title"], line)):
-            if days is None:
-                d = _STANDING.search(body or "")
-                days = int(d.group(1)) if d else 1
+            # The higher of the two: a ticket opened today on 3 days of evidence is 1 day old,
+            # and the hourly cleanup would cancel it on its age alone (PR 1548 round 1).
+            d = _STANDING.search(body or "")
+            days = max(days or 1, int(d.group(1)) if d else 1)
             if days >= s["days"]:
                 return {"verdict": "file", "class": "standing", "cause": ""}
             return {"verdict": "log", "class": "waiting",
