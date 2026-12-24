@@ -84,7 +84,7 @@ def _green_scenario():
     }
 
 
-def _run(tmp_path: Path, scenario: dict, command: str):
+def _run(tmp_path: Path, scenario: dict, command: str, gate: Path = GATE):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     gh = bin_dir / "gh"
@@ -96,10 +96,10 @@ def _run(tmp_path: Path, scenario: dict, command: str):
                FAKE_GH_SCENARIO=str(scen))
     payload = json.dumps({"tool_name": "Bash", "cwd": str(tmp_path),
                           "tool_input": {"command": command}})
-    proc = subprocess.run([sys.executable, str(GATE)], input=payload, env=env,
+    proc = subprocess.run([sys.executable, str(gate)], input=payload, env=env,
                           capture_output=True, text=True, timeout=60)
     out = proc.stdout.strip()
-    decision = json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else None
+    decision = json.loads(out)["hookSpecificOutput"].get("permissionDecision") if out else None
     calls_file = Path(str(scen) + ".calls")
     calls = calls_file.read_text().splitlines() if calls_file.exists() else []
     return decision, out, calls
@@ -275,14 +275,38 @@ def test_an_open_work_order_is_denied(tmp_path, command):
 
 def test_a_closed_work_order_is_allowed(tmp_path):
     decision, out, calls = _run(tmp_path, _order(tmp_path, "closed"), ARM)
-    assert decision is None, out
+    assert decision is None and not out, out
     assert any("ASK-9.md" in c for c in calls), calls
 
 
 def test_an_order_gate_that_cannot_tell_does_not_block_a_merge(tmp_path):
     s = _order(tmp_path, "in-progress")
     s["pr view 701 --json"] = {"__fail__": "HTTP 502"}
-    assert _run(tmp_path, s, ARM)[0] is None
+    decision, out, _ = _run(tmp_path, s, ARM)
+    assert decision is None
+    _one_note(out)
+
+
+def _one_note(out):
+    note = json.loads(out)["hookSpecificOutput"]
+    assert set(note) == {"hookEventName", "additionalContext"}, note
+    assert "was not checked, and the merge goes on" in note["additionalContext"], note
+    assert "\n" not in note["additionalContext"], note
+
+
+@pytest.mark.parametrize("body", [None, "raise RuntimeError('boom')\n", "import sys; sys.exit(2)\n"],
+                         ids=["not there", "crashes", "refuses with no reason"])
+def test_a_broken_order_gate_lets_the_merge_through_and_says_so(tmp_path, body):
+    """This hook stands in front of every merge, so a fault in the gate it asks may not stop one."""
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    gate = alone / GATE.name
+    gate.write_text(GATE.read_text())
+    if body is not None:
+        (alone / "spec-merge-gate.py").write_text(body)
+    decision, out, _ = _run(tmp_path, _order(tmp_path, "in-progress"), ARM, gate)
+    assert decision is None, out
+    _one_note(out)
 
 
 def test_another_repos_pr_is_not_judged_by_this_checkouts_orders(tmp_path):
@@ -294,5 +318,7 @@ def test_the_order_gate_stays_inside_the_hooks_five_seconds(tmp_path):
     s = _order(tmp_path, "in-progress")
     s["__sleep__"] = 3
     began = time.monotonic()
-    assert _run(tmp_path, s, ARM)[0] is None
+    decision, out, _ = _run(tmp_path, s, ARM)
+    assert decision is None
+    _one_note(out)
     assert time.monotonic() - began < 5

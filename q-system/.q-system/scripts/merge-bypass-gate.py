@@ -534,6 +534,10 @@ def _merge_verdict(seg: list[str], cwd: str, note: str | None = None) -> str | N
 _SHA40 = re.compile(r"^[0-9a-f]{40}$")
 
 
+# Said beside an allow, in main(). One line when the order gate could not answer.
+_notes: list[str] = []
+
+
 def _open_order(rest: list[str], cwd: str) -> str | None:
     """Why spec-merge-gate.py refuses this PR's work order, or None.
 
@@ -541,8 +545,10 @@ def _open_order(rest: list[str], cwd: str) -> str | None:
     `gh pr merge --auto --squash <n>` never did, and on 2026-12-23 six PRs merged that way with an
     order still in-progress, so nothing knew that their run step was owed.
 
-    Exit 2 is the only refusal. A gate that could not tell (exit 3, a timeout, GitHub slow) allows,
-    as this file does wherever it cannot prove its case: branch protection still holds the PR.
+    Exit 2 with a reason is the only refusal. A gate that is missing, crashes, runs out of time or
+    cannot tell (exit 3) allows, because branch protection still holds the PR and a fault here would
+    stop every merge. It says so in one line. A missing file is why the reason is asked for: python
+    exits 2 for that too, and prints nothing on stdout.
     """
     ref = next((t for t in rest if _PR_REF.match(t)), "")
     if not ref:
@@ -555,9 +561,17 @@ def _open_order(rest: list[str], cwd: str) -> str | None:
     try:
         p = subprocess.run([sys.executable, str(gate), ref, "--dir", _repo_root(cwd)], cwd=cwd, text=True,
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=_gh_timeout(_GH_BUDGET_S))
-    except Exception:  # noqa: BLE001
-        return None
-    return p.stdout.strip() if p.returncode == 2 and p.stdout.strip() else None
+        said = p.stdout.strip()
+        if p.returncode == 0:
+            return None
+        if p.returncode == 2 and said:
+            return said
+        why = (said or p.stderr.strip() or f"exit {p.returncode}").splitlines()[-1]
+    except Exception as exc:  # noqa: BLE001
+        why = type(exc).__name__
+    _notes.append(f"merge-bypass-gate: the work order of {ref} was not checked, and the merge goes on "
+                  f"({why[:160]})")
+    return None
 
 
 def _split_head_pin(rest: list[str]) -> tuple[list[str], str | None]:
@@ -1067,6 +1081,7 @@ def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
         import time
         _gh_deadline[0] = time.monotonic() + _GH_BUDGET_S
         _lookup_cache.clear()
+        _notes.clear()
     if _depth > 4:
         # A wrapper chain deep enough to hit this is not a command anyone types.
         return "deny", ("nested shell wrappers too deep to analyse.\n  " + _SAFE_SHAPE)
@@ -1233,6 +1248,10 @@ def main() -> int:
     except Exception:  # noqa: BLE001
         decision, reason = _crash_verdict(command)
     if decision == "allow":
+        if _notes:
+            # No permissionDecision: a note must not approve what the other gates still judge.
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                     "additionalContext": _notes[0]}}))
         return 0
 
     print(json.dumps({"hookSpecificOutput": {

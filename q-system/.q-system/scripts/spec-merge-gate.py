@@ -40,6 +40,7 @@ typed into the file is refused, and an in-progress spec is refused as before.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import re
@@ -167,25 +168,47 @@ def check(n: str, cwd: str) -> tuple[int, str]:
     # judged on the next repo that has one, since its new specs are added and open.
     if not os.path.isdir(os.path.join(cwd, SPEC_DIR)):
         return 0, ""
+    # SIDE BY SIDE (ASK-4947). One call after the other took 3.6 to 4.6 s at load 73 on 2026-12-23,
+    # and merge-bypass-gate.py has 4 s for everything: it let five real PRs with an open order
+    # through, each time because this gate had not answered yet.
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+    asked: dict = {}
+
+    def ask(*args: str):
+        if args not in asked:
+            asked[args] = pool.submit(gh, list(args), cwd)
+        return asked[args]
+
     try:
-        view = json.loads(gh(["pr", "view", n, "--json", "number,headRefOid,headRefName,title,body,baseRefName"],
-                             cwd) or "{}")
+        files_at = ask("api", "--paginate", f"repos/{{owner}}/{{repo}}/pulls/{n}/files",
+                       "--jq", ".[] | [.status, .filename] | @tsv")
+        view = json.loads(ask("pr", "view", n, "--json", "number,headRefOid,headRefName,title,body,baseRefName")
+                          .result() or "{}")
         head = view.get("headRefOid") or ""
         if not head:
             raise CannotTell(f"gh pr view {n} gave no head commit")
-        raw = gh(["api", "--paginate", f"repos/{{owner}}/{{repo}}/pulls/{n}/files",
-                  "--jq", ".[] | [.status, .filename] | @tsv"], cwd)
-        files = [tuple(line.split("\t", 1)) for line in raw.splitlines() if "\t" in line]
+        listing_at = ask("api", f"repos/{{owner}}/{{repo}}/contents/.prd-os/issues?ref={head}", "--jq", ".[].name")
+        files = [tuple(line.split("\t", 1)) for line in files_at.result().splitlines() if "\t" in line]
+
+        def text_at(path: str, ref: str):
+            return ask("api", "-H", "Accept: application/vnd.github.raw",
+                       f"repos/{{owner}}/{{repo}}/contents/{path}?ref={ref}")
+
+        # What the rules below read for a spec this PR changes. Asked now, read there.
+        for st, path in files:
+            if st != "removed" and SPEC_RE.match(path):
+                text_at(path, head)
+                text_at(path, view.get("baseRefName") or "main")
+            elif st == "added" and RECEIPT_RE.match(path):
+                text_at(path, head)
         try:
-            listing = gh(["api", f"repos/{{owner}}/{{repo}}/contents/.prd-os/issues?ref={head}",
-                          "--jq", ".[].name"], cwd)
+            listing = listing_at.result()
         except FileNotFoundError:
             listing = ""  # no spec dir at the head: nothing to implement
         spec_ids = {x[:-3] for x in listing.split() if x.endswith(".md")}
 
         def raw_at(path: str, ref: str) -> str:
-            return gh(["api", "-H", "Accept: application/vnd.github.raw",
-                       f"repos/{{owner}}/{{repo}}/contents/{path}?ref={ref}"], cwd)
+            return text_at(path, ref).result()
 
         def read_status(sid: str) -> str:
             try:
@@ -213,6 +236,8 @@ def check(n: str, cwd: str) -> tuple[int, str]:
         why = verdict(pr, files, spec_ids, read_status, run_unsaid)
     except (CannotTell, FileNotFoundError, ValueError) as exc:
         return 3, f"spec-merge-gate: COULD NOT TELL for PR #{n}, so no merge: {exc}"
+    finally:
+        pool.shutdown(cancel_futures=True)   # no call of this check outlives its answer
     return (2, why) if why else (0, "")
 
 

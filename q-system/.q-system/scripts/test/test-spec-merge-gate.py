@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -227,6 +228,35 @@ for label, args, want in (
         ("PR 1550's shape, in-progress with a pending receipt -> exit 2", ("in-progress", PEND), 2)):
     setup_run(*args)
     check(label, cli()[0], want)
+# ASK-4947: one call after the other outran the merge hook's 4 s, and five real PRs went through.
+# Each pair below must be in flight together: a call that waits alone says so.
+pairs = {"view": threading.Barrier(2), "text": threading.Barrier(2)}
+alone, seen, real_gh = [], [], g.gh
+
+
+def paired_gh(args, cwd):
+    seen.append(tuple(args))
+    joined = " ".join(args)
+    kind = "view" if args[1] == "view" or "/files" in joined else "text" if "contents/.prd-os/issues/" in joined else ""
+    if kind:
+        try:
+            pairs[kind].wait(timeout=10)
+        except threading.BrokenBarrierError:
+            alone.append(joined[:60])
+    p = subprocess.run([str(bindir / "gh")] + args, capture_output=True, text=True, env=env, cwd=cwd)
+    if p.returncode:
+        raise FileNotFoundError(p.stderr)
+    return p.stdout
+
+
+setup_run("in-progress", PEND)
+g.gh = paired_gh
+try:
+    rc, _ = g.check("395", str(repo))
+finally:
+    g.gh = real_gh
+check("the view and the files, then the order at both ends, are asked side by side and once",
+      (rc, alone, len(seen) - len(set(seen))), (2, [], 0))
 calls.write_text("")
 p = subprocess.run([sys.executable, str(GATE), "395", "--dir", str(nospec)], capture_output=True, text=True, env=env)
 check("a checkout with no .prd-os/issues is allowed with no gh call",
