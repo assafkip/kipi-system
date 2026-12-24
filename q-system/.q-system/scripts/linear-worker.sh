@@ -3553,7 +3553,7 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
           WIP_WORK_LEFT="${WIP_WORK_LEFT}${WIP_WORK_LEFT:+$'\n'}${w_ticket}"$'\t'"${w_pr}"
         fi
         WIP_PASSED="${WIP_PASSED:+$WIP_PASSED; }$w_label: ${w_why#*|}"
-        w_exit="$(printf '%s\n' "$WIP_EXITS" | awk -F'\t' -v kind="$w_kind" '$1 == kind { print $2; exit }')"
+        w_exit="$(awk -F'\t' -v kind="$w_kind" '$1 == kind { print $2; exit }' <<<"$WIP_EXITS")"
         if [ -z "$WIP_REL" ]; then
           case "$w_exit" in
             close-comment|reopen-ticket)
@@ -3576,7 +3576,7 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
     # release reads gh and Linear. test-worker-wip-liveness.sh L12 cuts this call.
     if [ -n "$WIP_REL" ]; then
       IFS=$'\t' read -r r_pr r_ticket r_kind r_branch r_why <<<"$WIP_REL"
-      r_exit="$(printf '%s\n' "$WIP_EXITS" | awk -F'\t' -v kind="$r_kind" '$1 == kind { print $2; exit }')"
+      r_exit="$(awk -F'\t' -v kind="$r_kind" '$1 == kind { print $2; exit }' <<<"$WIP_EXITS")"
       if [ "$r_exit" = "reopen-ticket" ]; then
         r_prs=()
         while IFS= read -r r_pr_num; do
