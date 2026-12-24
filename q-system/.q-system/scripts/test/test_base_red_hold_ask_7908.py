@@ -2,8 +2,9 @@
 
 Drives the real converge.sh with a fake worker and a fake gh, the way
 linear-worker.sh leaves a refused build: the refusal output in
-$STATE_DIR/refusals/<issue>.out, the edits in a stash, and the attempt already
-bumped. Everything runs in tmp_path; no live worker, GitHub, Linear or Slack.
+$STATE_DIR/refusals/<issue>.out, the edits on a parentless commit under
+refs/kipi/refused/<issue>/ (ASK-7872), and the attempt already bumped.
+Everything runs in tmp_path; no live worker, GitHub, Linear or Slack.
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -51,6 +53,12 @@ def count(path: Path, issue: str) -> int:
         return json.loads(path.read_text()).get(issue, {}).get("count", 0)
     except (OSError, ValueError):
         return 0
+
+
+def base_red_module():
+    sys.path.insert(0, str(SCRIPTS))
+    import base_red
+    return base_red
 
 
 class Rig:
@@ -96,7 +104,11 @@ case "${BR_EDIT:-other}" in
   *) echo x > "$BR_REPO/built.py" ;;
 esac
 git -C "$BR_REPO" add -A
-git -C "$BR_REPO" -c user.name=t -c user.email=t@t stash push -q -u -m "$ISSUE: pre-commit refusal"
+BASE="$(git -C "$BR_REPO" rev-parse HEAD)"
+SNAP="$(git -C "$BR_REPO" write-tree)"
+SNAP="$(git -C "$BR_REPO" -c user.name=t -c user.email=t@t commit-tree "$SNAP" -m "$ISSUE: edits of a refused commit, built on $BASE")"
+git -C "$BR_REPO" update-ref "refs/kipi/refused/$ISSUE/20261224T190000Z" "$SNAP"
+git -C "$BR_REPO" read-tree --reset -u HEAD
 WHY="$(commit_refused_why "$(cat "$BR_REFUSAL_FILE")")"
 python3 "$REAL_LEDGER" "$KIPI_STATE_DIR/linear-worker-attempts.json" bump-attempt "$ISSUE" "$WHY"
 """)
@@ -173,8 +185,16 @@ def test_red_on_clean_main_is_held_and_refunded(rig: Rig) -> None:
     assert len(rig.pages.read_text().splitlines()) == 1
     assert (rig.state / "refusals" / f"{issue}.out").is_file()
 
+    # The real producer shape (ASK-7872): a parentless commit on a ref, no stash.
+    ref = git(rig.repo, "for-each-ref", "--format=%(refname)", f"refs/kipi/refused/{issue}/")
+    assert ref == f"refs/kipi/refused/{issue}/20261224T190000Z", ref
+    assert git(rig.repo, "stash", "list") == ""
+    changed, kept = base_red_module().changed_files(rig.repo, issue)
+    assert changed == {"built.py"}, changed
+    assert kept == ref
+
     step = rig.step0(issue)
-    assert step.returncode == 3, step.stdout + step.stderr
+    assert step.returncode == 4, step.stdout + step.stderr
     assert json.loads(step.stdout)["decision"] == "hold"
 
 
@@ -201,6 +221,73 @@ def test_a_non_pytest_refusal_is_never_replayed(rig: Rig) -> None:
     assert p.returncode == 7, p.stdout + p.stderr
     assert "Reason [commit-refused]" in p.stdout, p.stdout
     assert count(rig.attempts, issue) == 1
+
+
+def test_padded_suite_labels_and_selected_counts_are_read() -> None:
+    mod = base_red_module()
+    for suite_line in (
+        "  pytest:tests                 FAILED",
+        "  pytest:tests (1 selected)        FAILED",
+    ):
+        text = (f"{suite_line}\n"
+                "FAILED tests/test_red.py::test_red - assert False\n"
+                "🥊 verify: refused (1.00 seconds)\n"
+                "verify.sh FAILED (1/1): pytest:tests (1 selected)\n")
+        groups = mod.parse_refusal(text)
+        assert groups and groups[0]["failed"] == ["tests/test_red.py::test_red"], (suite_line, groups)
+        assert groups[0]["suite"] == "tests", groups
+
+
+def test_file_valued_suite_replays_from_repo_root(rig: Rig, monkeypatch) -> None:
+    rig.move_main({"test_fleet_unblock.py": RED})
+    monkeypatch.setenv("KIPI_BASE_RED_LEDGER", str(rig.base_red))
+    monkeypatch.setenv("KIPI_VERIFY_PYTHON", sys.executable)
+    mod = base_red_module()
+    text = ("  pytest:test_fleet_unblock.py FAILED\n"
+            "FAILED test_fleet_unblock.py::test_red - assert False\n"
+            "🥊 verify: refused (1.00 seconds)\n"
+            "verify.sh FAILED (1/1): pytest:test_fleet_unblock.py\n")
+    groups = mod.parse_refusal(text)
+    assert groups and [g["suite"] for g in groups] == ["."], groups
+    ok, files = mod.red_on_main(rig.repo, groups[0])
+    assert ok and files == ["test_fleet_unblock.py"], (ok, files)
+
+    # A caller may have committed its build on the branch rather than a refused ref.
+    git(rig.repo, "switch", "-qc", "sana/ask-tfile")
+    (rig.repo / "built.py").write_text("x\n")
+    git(rig.repo, "add", "-A")
+    git(rig.repo, "commit", "-qm", "build")
+    rc, line = mod.refusal("ASK-TFILE", str(rig.repo), text)
+    assert rc == mod.NEW, line
+    assert "test_fleet_unblock.py::test_red" in line, line
+    assert "test_fleet_unblock.py/test_fleet_unblock.py" not in line, line
+
+
+def test_hold_uses_a_distinct_exit_and_worker_does_not_claim_a_label(rig: Rig, monkeypatch) -> None:
+    monkeypatch.setenv("KIPI_BASE_RED_LEDGER", str(rig.base_red))
+    mod = base_red_module()
+    head = git(rig.repo, "rev-parse", "origin/main")
+    key = "repo|tests|tests/test_red.py::test_red"
+    with mod.ledger() as d:
+        d["tests"][key] = {
+            "repo": str(rig.repo), "suite": "tests",
+            "failed": ["tests/test_red.py::test_red"], "files": ["tests/test_red.py"],
+            "head": head, "checked_at": time.time(),
+        }
+        d["held"]["ASK-HOLD"] = {"tests": [key], "at": time.time(), "kept": ""}
+
+    step = rig.step0("ASK-HOLD")
+    assert step.returncode == 4, step.stdout + step.stderr
+    assert json.loads(step.stdout)["decision"] == "hold"
+
+    worker = (SCRIPTS / "linear-worker.sh").read_text()
+    marker = 'if [ "$STEP0_RC" = "3" ] || [ "$STEP0_RC" = "4" ]; then'
+    assert marker in worker
+    block = worker.split(marker, 1)[1].split("continue", 1)[0]
+    hold = [line for line in block.splitlines() if "held at step 0" in line]
+    assert len(hold) == 1, block
+    assert "base_red.py" in hold[0] and "no label written" in hold[0], hold[0]
+    assert "already built" not in hold[0], hold[0]
 
 
 def test_a_known_red_test_pages_once(rig: Rig) -> None:

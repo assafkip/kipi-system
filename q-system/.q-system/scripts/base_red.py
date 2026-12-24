@@ -50,7 +50,9 @@ RECHECK_TIMEOUT_S = 240  # inside the dispatcher's pick; the slowest real pair t
 NEW, KNOWN, NOT_BASE_RED = 10, 0, 1
 
 FAILED = re.compile(r"^\s*FAILED (\S+\.py)((?:::.*?)?)(?: - .*)?$")
-SUITE = re.compile(r"^  pytest:(\S+)(?: \(\d+ selected\))? (ok|FAILED)\b")
+# verify.sh's say() pads a short name to 28 columns. A suite may be one file, which
+# verify.sh runs from the repo root, and its name ends in .py.
+SUITE = re.compile(r"^  pytest:(\S+)(?: \(\d+ selected\))? +(ok|FAILED)\b")
 LISTED = re.compile(r"^ {8}(\S*test_\S+\.py|\S+_test\.py)$")
 CHECK = re.compile(r"^🥊 ([A-Za-z0-9_.-]{1,40})[: (]")
 
@@ -115,7 +117,8 @@ def parse_refusal(text: str) -> list | None:
     for line in text.splitlines():
         s, l, f = SUITE.match(line), LISTED.match(line), FAILED.match(line)
         if s:
-            cur = groups.setdefault(s.group(1), {"suite": s.group(1), "failed": [], "listed": []}) \
+            name = s.group(1)  # a file suite runs from the repo root
+            cur = groups.setdefault(name, {"suite": "." if name.endswith(".py") else name, "failed": [], "listed": []}) \
                 if s.group(2) == "FAILED" else None
             if cur is not None:
                 cur["listed"] += [x for x in listed if x not in cur["listed"]]
@@ -133,16 +136,34 @@ def parse_refusal(text: str) -> list | None:
 
 
 def changed_files(repo, issue: str) -> tuple[set | None, str]:
-    """What the refused build changed (its branch plus its stash), and the stash's sha."""
-    branch, stash = f"sana/{issue.lower()}", ""
+    """What the refused build changed (its branch plus its saved edits), and where they are.
+
+    The worker no longer leaves refused edits in the shared stash (ASK-7872). It writes a
+    parentless commit under refs/kipi/refused/<issue>/ and records the HEAD it built on in
+    the message, so the diff is that commit against that HEAD, never the whole tree.
+    """
+    branch = f"sana/{issue.lower()}"
+    kept = ""
     files = set((git(repo, "diff", "--name-only", f"{main_ref(repo)}...{branch}") or "").split("\n"))
-    for row in (git(repo, "stash", "list", "--format=%H %gs") or "").split("\n"):
-        if f"{issue}: pre-commit refusal" in row:
-            stash = row.split()[0]
-            files |= set((git(repo, "stash", "show", "--include-untracked", "--name-only", stash) or "").split("\n"))
-            break
+    refs = (git(repo, "for-each-ref", "--sort=-refname", "--format=%(refname)",
+                f"refs/kipi/refused/{issue}/") or "").splitlines()
+    if refs:
+        kept = refs[0]
+        msg = git(repo, "show", "-s", "--format=%B", kept)
+        base = re.search(r"\bbuilt on ([0-9a-f]{7,64})\b", msg or "")
+        changed = git(repo, "diff", "--name-only", f"{base.group(1)}..{kept}") if base else None
+        if changed is None:
+            return None, kept
+        files |= set(changed.split("\n"))
+    else:
+        # Older workers left them in the shared stash; a stale one is still evidence.
+        for row in (git(repo, "stash", "list", "--format=%H %gs") or "").split("\n"):
+            if f"{issue}: pre-commit refusal" in row:
+                kept = row.split()[0]
+                files |= set((git(repo, "stash", "show", "--include-untracked", "--name-only", kept) or "").split("\n"))
+                break
     files.discard("")
-    return (files or None), stash
+    return (files or None), kept
 
 
 def _python(repo) -> str:
@@ -218,7 +239,7 @@ def refusal(issue: str, repo: str, text: str, now: float | None = None) -> tuple
     groups = parse_refusal(text)
     if not groups:
         return NOT_BASE_RED, f"{issue}: base check: the refusal names no failing test that can be replayed; charged as before"
-    changed, stash = changed_files(repo, issue)
+    changed, kept = changed_files(repo, issue)
     if changed is None:
         return NOT_BASE_RED, f"{issue}: base check: the refused build's changed files could not be read; charged as before"
     rows = {}
@@ -237,11 +258,11 @@ def refusal(issue: str, repo: str, text: str, now: float | None = None) -> tuple
         new = [k for k in rows if k not in d["tests"]]
         for k, v in rows.items():
             d["tests"][k] = dict(v, red_since=(d["tests"].get(k) or v).get("red_since", now))
-        d["held"][issue] = {"tests": sorted(rows), "at": now, "stash": stash}
+        d["held"][issue] = {"tests": sorted(rows), "at": now, "kept": kept}
     said = "; ".join(f"{Path(r['repo']).name} {os.path.normpath(os.path.join(r['suite'], r['failed'][0]))}" for r in rows.values())
     return (NEW if new else KNOWN), (
         f"base-red: {said} fails on clean main, twice. {issue} is held with no attempt charged until it is green; "
-        f"its build is in stash {stash[:12] or 'none'}")
+        f"its build is kept at {kept[:12] or 'none'}")
 
 
 def still_red(key: str, now: float) -> bool | None:
@@ -285,7 +306,7 @@ def held_line(issue: str, now: float | None = None) -> str:
     for key in (read()["held"].get(issue) or {}).get("tests", []):
         if still_red(key, now):
             repo, suite, node = key.split("|", 2)
-            return (f"step 0 {issue}: HELD, not built: {repo} {os.path.normpath(os.path.join(suite, node.split('|')[0]))} "
+            return (f"step 0 {issue}: HELD, not built: {repo} {os.path.normpath(os.path.join(suite, node.split('|')[0]))}"
                     "is red on clean main, so the commit check would refuse this build too (base_red.py; "
                     "it runs that test again when main moves and releases the ticket when it is green)")
     return ""
