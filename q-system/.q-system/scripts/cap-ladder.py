@@ -2544,7 +2544,6 @@ def new_head_round(issue: str, pr: dict | None, slug: str, row: dict, last: dict
 # limit here a branch with its reads used was rescoped for ever (PR #1613 round 2). An
 # approved head shares that pass: a review cap never climbs there, but a worker cap does.
 UNREAD_READS = 4                      # landed ladder reads per branch: one before each of rungs 1 to 4
-NO_TOOLS_SEAT = "bedrock:"            # bedrock_review.py sends text and gets text: it cannot open the code
 
 
 def _verdict_records(slug: str, number: str = "*") -> list:
@@ -2553,7 +2552,7 @@ def _verdict_records(slug: str, number: str = "*") -> list:
     A second seat that refuses rewrites the primary's record (verdict, review) and leaves
     reviewed_by alone, so the reviewer named there gave primary_verdict, not verdict.
     """
-    out = []
+    out, had_tools = [], _rounds_mod().had_tools
     for d in (REVIEWS, REVIEWS / "codex"):
         for p in d.glob(f"{slug.replace('/', '_')}__pr-{number}.verdict.json"):
             try:
@@ -2564,7 +2563,7 @@ def _verdict_records(slug: str, number: str = "*") -> list:
                 continue
             if rec.get("verdict_from") == "second-seat":
                 rec = dict(rec, verdict=rec.get("primary_verdict"), review=rec.get("primary_review"))
-            if rec.get("verdict") and not str(rec.get("reviewed_by") or "").startswith(NO_TOOLS_SEAT):
+            if rec.get("verdict") and had_tools(rec) is not False:
                 out.append(rec)
     return out
 

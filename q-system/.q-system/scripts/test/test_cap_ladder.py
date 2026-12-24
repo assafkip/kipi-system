@@ -46,7 +46,8 @@ def write_ladder_copy(path: Path, text: str, full: bool = False) -> None:
     shutil.copy(SCRIPTS / "merge-survival.py", path.parent / "merge-survival.py")
     # ASK-3866: and approved_waits.py (with the ci-redrive.py slot rule it imports), which
     # main() asks for every capped PR before a rung.
-    for name in ("approved_waits.py", "ci-redrive.py", "job_effect.py"):
+    # ASK-7844: and review-rounds.py, which says whether a head was read by a reviewer with tools.
+    for name in ("approved_waits.py", "ci-redrive.py", "job_effect.py", "review-rounds.py"):
         shutil.copy(SCRIPTS / name, path.parent / name)
     # A guard case must reach its rung: lane_hold, the raise, step 0 and the cap
     # clears load these beside the ladder too. Other cases keep the fast copy.
@@ -1765,14 +1766,32 @@ def case_step0(script: Path = LADDER) -> None:
                   not log(env, "sync") and not destroyed(env), (out[-300:], log(env, "sync")))
     with tempfile.TemporaryDirectory() as td:
         # PR #899 round 1, finding 1: with the REAL process table, --issue saw its
-        # own argv ("--issue ASK-1") and held itself on every tick.
-        env = make_world(Path(td))
+        # own argv ("--issue ASK-1") and held itself on every tick. The shell that
+        # starts it carries the same text, so it stays in the case.
+        # THE ID IS THIS RUN'S OWN (ASK-7854). The real table holds the neighbours too:
+        # GitHub runs test files side by side, the ladder tests all start
+        # `cap-ladder.py --issue ASK-1`, and main went red on 9359decc2 that way.
+        # `beside` is such a neighbour.
+        env, mine = make_world(Path(td)), f"ASK-9{os.getpid()}"
         env["CAP_LADDER_PS"] = "ps -Ao pid=,args="
-        edit_ticket(env, "ASK-1", title=built)
-        led(env, "record-capout", "ASK-1", "hit the 3-round cap on PR #10")
-        out = ladder(env, "--issue", "ASK-1", "--apply", script=script)
+        for name in ("linear.json", "gh-world.json"):
+            f = Path(td) / name
+            f.write_text(re.sub(r"\bask-1\b", lambda m: mine if m[0].isupper() else mine.lower(), f.read_text(), flags=re.I))
+        edit_ticket(env, mine, title=built)
+        led(env, "record-capout", mine, "hit the 3-round cap on PR #10")
+        fake = Path(td) / "beside/cap-ladder.py"
+        fake.parent.mkdir()
+        fake.write_text("import time\ntime.sleep(60)\n")
+        beside = subprocess.Popen([sys.executable, str(fake), "--issue", "ASK-1", "--apply"])
+        try:
+            p = subprocess.run(["/bin/sh", "-c", f"{sys.executable} {script} --issue {mine} --apply; exit $?"],
+                               env=env, capture_output=True, text=True, timeout=60)
+        finally:
+            beside.kill()
+            beside.wait()
+        out = p.stdout + p.stderr
         check("step0: --issue under the real ps is not held by its own command line",
-              label in log(env, "sync") and "a run is live" not in out, out[-300:])
+              ["label", mine, label[2]] in log(env, "sync") and "a run is live" not in out, out[-300:])
     # PR #903 round 1, Codex P1 x2. The stand-in ps prints $PPID, the ladder's
     # own PID, so "mine" is decided by PID; 999999 is an identical second writer.
     for name, rows, held in (
