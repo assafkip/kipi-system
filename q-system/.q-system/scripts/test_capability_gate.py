@@ -14,6 +14,7 @@ import argparse
 import json
 import pathlib
 import shutil
+import re
 import subprocess
 import sys
 import tempfile
@@ -1015,8 +1016,9 @@ def sec_pool():
         with tempfile.TemporaryDirectory() as tmp:
             root = mixed_repo(tmp)
             rc, out = run_gate(root, env=dict(os.environ, KIPI_CAPGATE_WORKERS=str(w)))
-            # the two runs use two tempdirs; the path is the only thing allowed to differ
-            outs[w] = (rc, out.replace(tmp, "TMP"))
+            # Two runs use two tempdirs and never the same tenth of a second: the path and
+            # the measured seconds are the only things allowed to differ.
+            outs[w] = (rc, re.sub(r"(?m)^(  ran \S+) [\d.]+s of", r"\1 _s of", out.replace(tmp, "TMP")))
     rc4, out4 = outs[4]
     check("pool: a failing and a timed-out entry are both reported at workers=4",
           rc4 == 1 and "test-failed rc=3" in out4 and "boom-detail-xyz" in out4
@@ -1027,6 +1029,23 @@ def sec_pool():
           "ran=3" in out4)
     check("pool: output is byte-identical to the serial path",
           outs[1] == outs[4])
+
+    # ASK-7854: real pytest runs, side by side. Each writes down the folder that pytest gave it.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(tmp)
+        rels = [add_test(root, f"q-system/.q-system/scripts/test_own{i}.py",
+                         'import os\ndef test_a(tmp_path):\n'
+                         '    open(os.path.join(os.environ["REC_DIR"], os.path.basename(__file__)), "w")'
+                         '.write(str(tmp_path.parents[2]))') for i in range(4)]
+        write_manifest(root, base_manifest(expected_tests=[entry(r, runner="pytest") for r in rels]))
+        rec = pathlib.Path(tmp) / "rec"
+        rec.mkdir()
+        rc, out = run_gate(root, env=dict(os.environ, REC_DIR=str(rec), KIPI_CAPGATE_WORKERS="4"))
+        temps = [f.read_text() for f in rec.iterdir()]
+        check("pool: four pytest runs side by side share no temp folder",
+              rc == 0 and len(temps) == 4 and len(set(temps)) == 4)
+        check("pool: a pytest run's own temp folder goes with it",
+              len(temps) == 4 and not any(os.path.exists(t) for t in temps))
 
     # Two tests that fight over one directory stand in for a test that writes a
     # shared repo path or a fixed /tmp name. `serial: true` is the answer the

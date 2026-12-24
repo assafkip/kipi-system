@@ -50,7 +50,20 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/prd_runner.py" review-round "<prd-id>" --
    - Exit 2: the cap is reached, or round 2 was refused because round 1 recorded no blocker or major (founder ruling 2026-11-14: a second round only for a blocker or major, delta only). Stop. Do not run the reviewer. Triage what is already recorded. Another round needs a grant from the decision run (`python3 q-system/.q-system/scripts/review-cap-decide.py --subject prd --id <id> --review-kind <kind> --why "..."`). It grants one round only when a blocker or major is still open or the content changed since the last round, and logs every grant and refusal. The refusal prints that exact command only when the run would grant it; otherwise it says why none can be earned. No env var raises the cap, and the asking agent never writes the grant.
    - The writer claims a round itself when you skip this step, so skipping it skips nothing, it only moves the refusal after the reviewer ran.
 
-2. Read the PRD body, `templates/review-rubric.md`, and `templates/gap-classes.md`. Run Codex against all three (the gap-classes catalog is what dimension 6 evaluates against), with the five reviewer rules above in the focus text. Codex may return prose, markdown, or malformed JSON. That is expected.
+2. Read the PRD body, `templates/review-rubric.md`, and `templates/gap-classes.md`.
+
+   **Who reviews: the first seat of this list that gives a complete review.** It is the list `pr-review-agent.sh` walks, from the same code:
+
+   ```bash
+   LIST="$(mktemp)"; echo "<path of the PRD>" > "$LIST"
+   python3 q-system/.q-system/scripts/model_route.py pick --job review --files-from "$LIST"
+   ```
+
+   - `codex:*`: Codex.
+   - `bedrock:*`: `bash q-system/.q-system/scripts/fleet-run.sh review --model <seat> --prompt-file <focus text and what to read> --files-from "$LIST" --root "$PWD"`. A change with code gets a closed shell, a text gets none.
+   - `claude:seat`: the Claude senior-staff-engineer subagent, on Opus.
+
+   Run the reviewer against all three (the gap-classes catalog is what dimension 6 evaluates against), with the five reviewer rules above in the focus text. Codex may return prose, markdown, or malformed JSON. That is expected.
 
 3. Translate Codex's findings into the writer's input shape: a JSON array where every element is EXACTLY `{"severity": "blocker|major|minor|nit", "body": "one concrete concern"}`. One concern per element. No extra keys beyond the optional `finding_class` and `cites`, no nesting. If Codex flagged the same concern twice, deduplicate. On a round after the first, add `"cites": "<prd-id>.md:LINE"` (a bare `LINE` also works) to every element: the writer keeps a later-round finding only when it cites a line of the PRD text that changed since the last reviewed version and does not reopen a closed finding. A blocker is never dropped. Dropped findings are printed and logged in `<findings_dir>/<prd-id>-review-rounds.jsonl`, not recorded.
 
@@ -77,9 +90,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/prd_runner.py" review-round "<prd-id>" --
    |---|---|---|
    | Codex | `codex-review` | `codex-adversarial` |
    | Claude senior-staff-engineer subagent | `claude-review` | `claude-adversarial` |
-   | Kimi on Bedrock (`fleet-run.sh review --model bedrock:<id from routes.review> --prompt-file <f>`) | `kimi-review` | `kimi-adversarial` |
+   | Kimi on Bedrock | `kimi-review` | `kimi-adversarial` |
 
-   Pick the row for the reviewer that ACTUALLY ran. Stamping `codex-*` for a pass Codex did not run puts a false provenance record in the findings ledger — worse than being blocked, in a repo whose whole thesis is receipts. If one reviewer is unavailable (no credits, missing auth), use another row and stamp what ran. Do NOT hardcode an outage into this file: a stale availability note outlives the outage and sends every later session to the wrong reviewer. `manual` and `plan` are the author's own words and the writer refuses them here by design.
+   Pick the row for the reviewer that ACTUALLY ran. Stamping `codex-*` for a pass Codex did not run puts a false provenance record in the findings ledger — worse than being blocked, in a repo whose whole thesis is receipts. If a seat is unavailable (no credits, missing auth), ask the next one of the list and stamp what ran. Do NOT hardcode an outage into this file: a stale availability note outlives the outage and sends every later session to the wrong reviewer. `manual` and `plan` are the author's own words and the writer refuses them here by design.
 
    Without the stamp, `/prd-approve` will refuse to advance the PRD — that is the intended behavior. Do not try to work around it.
 

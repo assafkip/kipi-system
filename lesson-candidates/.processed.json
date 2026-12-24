@@ -3196,5 +3196,413 @@
     "status": "published",
     "date": "2026-12-23",
     "lesson_id": "back-up-local-only-git-repositories-to-a-private-remote"
+  },
+  "hand-check-free-disk-space-before-each-test-run-and-commit": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-11-12",
+    "lesson_id": "check-free-disk-space-before-each-test-run-and-commit"
+  },
+  "hand-a-newly-set-api-key-needs-a-full-relaunch-not-just-reconnecting": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-11-02",
+    "lesson_id": "a-newly-set-api-key-needs-a-full-relaunch-not-just-reconnecting"
+  },
+  "hand-a-scheduled-job-must-find-the-program-it-calls": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-11-07",
+    "lesson_id": "a-scheduled-job-must-find-the-program-it-calls"
+  },
+  "hand-budget-a-rebase-and-re-review-after-every-merge-when-sibling-prs-share-files": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-11-12",
+    "lesson_id": "budget-a-rebase-and-re-review-after-every-merge-when-sibling-prs-share-files"
+  },
+  "hand-a-sparse-checkout-can-hide-tracked-files-from-an-unattended-commit": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-11-12",
+    "lesson_id": "a-sparse-checkout-can-hide-tracked-files-from-an-unattended-commit"
+  },
+  "d2409ffb703833ec": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "validate-routing-keys-at-creation-time-not-at-dispatch-time"
+  },
+  "e03a073150519edd": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "every-captured-lesson-needs-a-named-consumer"
+  },
+  "abc877c936c90390": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "pin-implicit-join-keys-with-a-writer-reader-agreement-test"
+  },
+  "e801805c0e2a228c": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "destructive-gates-must-fail-closed-when-their-evidence-sourc"
+  },
+  "4463eafaac783ceb": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "stale-branches-surface-hidden-test-order-coupling"
+  },
+  "804db24dc2f8eb5e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "shared-registries-carry-implicit-contracts-audit-every-reade"
+  },
+  "056efc6ee722b567": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "keep-wall-clock-budgets-and-unbounded-concurrency-out-of-com"
+  },
+  "4348b39925c9cc92": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "encode-invariants-as-properties-not-accumulated-special-case"
+  },
+  "979853f5aeafaa8d": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "close-the-input-alphabet-instead-of-deny-listing-spellings"
+  },
+  "325b9ed9b156dc54": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "don-t-discard-stdout-on-non-zero-exit-capture-both-streams-w"
+  },
+  "f00732ecf4d42eaf": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "avoid-shared-line-version-bumps-and-census-the-data-before-c"
+  },
+  "b661d0ba6703cf11": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "every-skip-path-in-a-work-advancing-loop-must-leave-a-record"
+  },
+  "bcd411737549ccf9": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "enforce-scoped-edit-invariants-in-code-not-in-prompts"
+  },
+  "b7bdcf76b8b39dcb": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "verify-first-person-claims-against-the-owner-s-full-corpus-a"
+  },
+  "272074e7641137f1": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "scoped-automated-commits-must-commit-only-their-own-write-se"
+  },
+  "00a904566a115916": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "don-t-carry-whole-artifact-verdicts-across-local-edits"
+  },
+  "2ee3557112e0b74d": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "distinguish-environmental-failure-from-content-rejection-in-"
+  },
+  "f7ccb462ac53ab70": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "tie-test-fakes-to-the-production-list-they-mirror"
+  },
+  "3fd209cba68932b6": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "validate-by-allow-list-on-resolved-properties-not-deny-lists"
+  },
+  "95446633dec43b71": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "prove-the-scheduled-path-not-a-replica-of-it"
+  },
+  "457a96bf54037ba7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "isolate-shared-quotas-preflight-expensive-runs-and-freeze-th"
+  },
+  "bf95d67aa32f42a8": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "define-the-unit-of-analysis-before-matching-text-patterns"
+  },
+  "dd40e1b5f7fcf67c": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "split-actionable-checks-from-advisory-checks-and-give-held-i"
+  },
+  "7e2d7bbd78ccd3a2": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "guard-shared-state-writes-with-one-re-read-invariant-and-put"
+  },
+  "e110b672bd86d162": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "test-parsers-against-the-real-file-s-full-population-of-shap"
+  },
+  "63d8de39e402ba7e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "scope-repairs-to-the-finding-not-the-whole-artifact"
+  },
+  "354d6bd320ae001b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "size-repair-step-timeouts-separately-and-treat-a-timeout-as-"
+  },
+  "fcb25f2df83fe408": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "parse-a-shared-record-format-once-in-one-place"
+  },
+  "3efed7f556a3f5c0": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "guarding-side-effects-placed-at-a-send-chokepoint"
+  },
+  "554b6fc5cd8692a4": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "carry-refusal-reasons-across-retries-and-normalize-their-sha"
+  },
+  "9d10bc52c25a31dd": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "late-stage-repairs-inherit-the-whole-pipeline-s-contract-kee"
+  },
+  "c52698f38437c8e6": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "close-the-invariant-don-t-patch-around-it-lessons-from-multi"
+  },
+  "ae5a9206ed4a2920": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "tests-that-pass-alone-but-fail-in-a-full-suite-run"
+  },
+  "5f2b4786a6beae59": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "treat-pre-execution-hook-timeouts-as-silent-refusals"
+  },
+  "175bddd7936c2ba6": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "pin-the-ask-and-guard-the-scope-before-automating-content-wo"
+  },
+  "3ef2604cdf158a0f": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "vendored-tests-carry-implicit-layout-contracts"
+  },
+  "6eea3670ffc8a646": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "gate-retry-and-continuation-logic-on-lifecycle-completion-no"
+  },
+  "2d783c951f11ab14": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "diagnose-scheduled-job-failures-from-integrity-pin-drift-bef"
+  },
+  "426e42c95b8e1675": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "diagnose-scheduled-job-failures-by-tracing-the-live-job-defi"
+  },
+  "ac1f242a5e5ca471": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "diagnose-scheduled-job-failures-from-integrity-guard-refusal"
+  },
+  "fbf32bcc4d36cf12": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "inventory-existing-builds-before-building-new-and-give-every"
+  },
+  "391ef172f0748878": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "capture-requests-at-intake-and-keep-them-linked-to-verified-"
+  },
+  "3f3e7972b7c0bb7e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "a-single-owned-pipeline-for-every-work-item"
+  },
+  "4b99145be4cadf9d": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "enforce-approval-binds-to-a-commit-at-the-writers-not-after-"
+  },
+  "2f0ae1d61562be60": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "fail-closed-on-every-non-success-signal-and-enforce-validity"
+  },
+  "3d4d42dd476149b4": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "ask-the-owner-don-t-sample-the-state"
+  },
+  "6a5777780e575a31": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "give-failed-writes-explicit-end-states-instead-of-silent-ret"
+  },
+  "451147eefc3ad70a": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "destructive-cleanup-must-prove-safety-not-fail-to-find-dange"
+  },
+  "f30e585d8f5425ba": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "scope-holds-narrowly-give-them-an-exit-and-make-detectors-se"
+  },
+  "3965278c10b3c92e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "layered-output-gates-must-share-the-same-policy-and-inspect-"
+  },
+  "2ef14fccfb08434a": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "cleanup-jobs-must-enumerate-from-the-source-of-truth-and-pro"
+  },
+  "5c18bb60b8a1ffae": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "validate-generated-query-syntax-not-just-substrings"
+  },
+  "9f9a55925c99d7ad": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "deduplicate-test-runs-across-independent-execution-entry-poi"
+  },
+  "cbaa7c8dc1ef1d9f": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "make-failed-reads-distinguishable-from-empty-results-and-met"
+  },
+  "893da7898f1a502c": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "share-one-liveness-check-across-all-cleanup-rules-and-keep-t"
+  },
+  "2cb96ad70cc200ae": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "fix-a-shared-defect-at-every-generator-not-just-the-repo-whe"
+  },
+  "030c7c293829a59a": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "why-a-recurring-red-build-survives-every-fix-watchers-masked"
+  },
+  "995d67cf723192d1": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "guard-the-entry-point-not-just-the-nightly-making-repo-wide-"
+  },
+  "e108505c008aab85": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "bound-total-backlog-depth-and-size-dispatch-by-capacity-not-"
+  },
+  "c6299946a9124bb6": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "every-path-that-starts-work-must-advance-the-fairness-turn"
+  },
+  "3df54d6f16b0d4e3": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "snapshots-of-sparse-working-trees-must-account-for-omitted-p"
+  },
+  "4929288693852c06": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-24",
+    "lesson_id": "cleanup-jobs-must-enumerate-from-the-source-of-truth-and-hol"
+  },
+  "hand-caption-apis-block-headless-calls-a-visible-browser-session-still-works": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-21",
+    "lesson_id": "caption-apis-block-headless-calls-a-visible-browser-session-still-works"
   }
 }

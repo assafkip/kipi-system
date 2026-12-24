@@ -40,10 +40,11 @@ refusing check. The worker itself and cap-ladder are not changed.
 
 EXIT
   0  nothing stalled, or (--apply) every stalled item was filed
-  1  at least one stalled item, without --apply (each printed with its consumer)
+  1  at least one stalled item, or an installed job that is not main's, without --apply
   2  usage
   9  incomplete: a read failed or a repo has fewer than 3 merged PRs. What was
      read is still printed and still filed, never "could not look" read as clean.
+     Also a job whose installed plist is not main's and could not be reinstalled.
 
 --apply files ONE slack-notify.sh line per consumer, listing every item id
 (alert-to-linear.py dedupes repeats into the open ticket), plus one critical line
@@ -102,8 +103,10 @@ ICEBOX_DAYS = 30            # linear-sync.py ICEBOX_DAYS, the floor when no due 
 # test pins it to the consumer's own constant.
 CAPABILITY_ROUTE_DAYS = 14
 # linear-owner-sweep: 1h since the founder ruling of 2026-12-21 (ASK-7444), StartInterval 3600.
-JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 24, "com.kipi.linear-owner-sweep": 1,
-                 "com.kipi.linear-dor": 24, "com.kipi.cap-ladder": 2,
+# linear-alert-triage and linear-dor run every 2h; the floor is two runs, so a ticket
+# filed just after one is not a stall.
+JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 4, "com.kipi.linear-owner-sweep": 1,
+                 "com.kipi.linear-dor": 4, "com.kipi.cap-ladder": 2,
                  "com.kipi.capability-expiry": 24 * (CAPABILITY_ROUTE_DAYS + 1),
                  "com.kipi.dispatch": 0.25}
 # com.kipi.stall-check StartInterval in hours; the test pins it to the plist. A
@@ -118,6 +121,25 @@ CONSUMER_LOG_NAME = "linear-worker.log"
 RUN_RESULT_RE = re.compile(
     r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) run-result \S+ "
     r"session=\S+ pr=(?P<pr>\S+)\s*$")
+# A run whose commit was refused for good, after its rework pass (ASK-7872). The
+# mark is the worker's own, read from the file the worker sources, so the writer
+# and this reader cannot drift apart again. A file without it stops this script:
+# counting 0 in silence is the fault this replaced.
+REFUSED_MARK_FILE = pathlib.Path(__file__).resolve().parent / "no-pr-reason-lib.sh"
+REFUSED_FINAL_MARK = re.search(
+    r'^REFUSED_FINAL_MARK="([^"]+)"$', REFUSED_MARK_FILE.read_text(), re.M).group(1)
+REFUSED_FINAL_RE = re.compile(
+    r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) (?:WARN: )?(?P<issue>[A-Z][A-Z0-9]*-\d+): "
+    + re.escape(REFUSED_FINAL_MARK) + r": (?P<why>.*)$")
+# "a pre-commit hook" is commit_refused_why's name for a hook that printed no
+# lefthook summary; without its own branch it was counted as a check named "a".
+REFUSED_BY_RE = re.compile(r"commit refused by (a pre-commit hook|[A-Za-z0-9_.,-]+)")
+# One ticket refused by a check is that build's fault; the same check on three
+# tickets in the window is the check's (the worker's own ENV_SHAPE_TICKETS).
+CONSUMER_MIN_REFUSED = 3
+# Only a tree the worker could not clean is a failure. The refusal WARN also
+# says "uncommitted edits await closeout" while the stash is still pending;
+# counting that line filed a CRITICAL on a healthy fleet (ASK-7777 rework).
 EDIT_LEFT_RE = re.compile(
     r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) (?P<body>.*edits left in .*)$")
 WARN_ISSUE_RE = re.compile(r"\bWARN: (\S+?):")
@@ -310,7 +332,7 @@ def read_worker_outcomes(path: pathlib.Path | None, now: datetime) -> dict:
         return out
     cutoff = now - timedelta(hours=CONSUMER_WINDOW_H)
     latest = now + timedelta(minutes=5)
-    pending, seen = "", {}
+    pending, seen, refused = "", {}, {}
     for line in lines:
         check = REFUSING_CHECK_RE.search(line)
         if check:
@@ -328,6 +350,17 @@ def read_worker_outcomes(path: pathlib.Path | None, now: datetime) -> dict:
                 if run.group("pr") == "none":
                     out["pr_none"] += 1
             continue
+        final = REFUSED_FINAL_RE.match(line)
+        if final:
+            try:
+                in_window = cutoff <= _ts(final.group("ts")) <= latest
+            except ValueError:
+                in_window = False
+            # The LAST check named refused the rework pass; tickets, not lines,
+            # because tee writes each line twice.
+            named = REFUSED_BY_RE.findall(final.group("why")) if in_window else []
+            for name in (named[-1].strip(",").split(",") if named else []):
+                refused.setdefault(name, set()).add(final.group("issue"))
         refusal = EDIT_LEFT_RE.match(line)
         if not refusal:
             continue
@@ -349,6 +382,8 @@ def read_worker_outcomes(path: pathlib.Path | None, now: datetime) -> dict:
             out["refusals"] += 1
             if name:
                 out["checks"][name] = out["checks"].get(name, 0) + 1
+    if refused:
+        out["refused"] = {name: len(tickets) for name, tickets in refused.items()}
     return out
 
 
@@ -368,6 +403,12 @@ def consumer_failure(outcome: dict) -> dict | None:
             top, top_n = name, counts[name]
     ratio_bad = runs >= CONSUMER_MIN_RUNS and outcome["pr_none"] * 2 > runs
     majority_bad = bool(top) and top_n * 2 > refusals
+    refused = outcome.get("refused", {})
+    by = max(sorted(refused), key=refused.get, default="")
+    if by and refused[by] >= CONSUMER_MIN_REFUSED and not majority_bad:
+        return {"reason": by, "reason_count": refused[by], "refused": refused[by],
+                "runs": runs, "pr_none": outcome["pr_none"],
+                "refusals": refusals, "refusal_count": top_n}
     if not (ratio_bad or majority_bad):
         return None
     reason, reason_count = (top, top_n) if majority_bad else ("pr=none", outcome["pr_none"])
@@ -379,6 +420,8 @@ def consumer_failure(outcome: dict) -> dict | None:
 def consumer_detail(failure: dict) -> str:
     if failure["reason"] == "pr=none":
         return f"{failure['pr_none']} of {failure['runs']} runs ended pr=none"
+    if failure.get("refused"):
+        return f"{failure['refused']} tickets had their commit refused for good by {failure['reason']}"
     return (f"{failure['refusal_count']} of {failure['refusals']} edits-left-in "
             f"lines name {failure['reason']}")
 
@@ -690,6 +733,50 @@ def notify_consumer(failure: dict) -> int:
     return 0
 
 
+def _fleet_health():
+    """fleet-health-daily.py on THIS checkout: it owns the plist compare and reinstall."""
+    spec = importlib.util.spec_from_file_location("fleet_health_for_stall_check",
+                                                  HERE / "fleet-health-daily.py")
+    mod = importlib.util.module_from_spec(spec)
+    primary = os.environ.pop("KIPI_SKELETON", None)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        if primary is not None:
+            os.environ["KIPI_SKELETON"] = primary
+    return mod
+
+
+def schedule_drift(apply: bool, fh=None, pinned: set | None = None) -> tuple:
+    """(lines to print, labels still wrong): every pinned job whose installed plist is not main's.
+
+    A MERGED SCHEDULE CHANGES NOTHING UNTIL IT IS INSTALLED. fleet-health compares
+    once a day against the shared primary checkout, which can lag main, so a plist
+    changed on main reads as "no drift". This job runs every 4h from its own pinned
+    checkout of main, so here the template is main's. Only pinned jobs: a job that
+    runs from the primary renders this checkout's path here, which is not a change.
+    """
+    if fh is None:
+        if apply and "pytest" in sys.modules:
+            raise RuntimeError("refused under pytest: it would reinstall live launchd jobs")
+        fh = _fleet_health()
+    if pinned is None:
+        pinned = set(json.loads((HERE.parent / "job-checkouts.json").read_text())["pinned"])
+    off = fh._disabled_labels()
+    found = [f for f in fh.plist_drift_findings()
+             if (label := f["subject"].removesuffix("--unrenderable")) in pinned and label not in off]
+    if not found:
+        return [], []
+    left, healed = fh.heal_plist_drift(found) if apply else (found, [])
+    lines = [f"REINSTALLED {label}: its installed plist was not main's (ASK-7914)"
+             for label in healed]
+    lines += [f"SCHEDULE-DRIFT {f['subject']}: {f['title']}"
+              + (f". {f['body'].split('## Not healed', 1)[1].strip()[:200]}"
+                 if "## Not healed" in f["body"] else "")
+              for f in left]
+    return lines, [f["subject"] for f in left]
+
+
 def cmd_run(args) -> int:
     fixture = pathlib.Path(args.fixture) if args.fixture else None
     if args.apply and (fixture or os.environ.get("PYTEST_CURRENT_TEST")):
@@ -733,13 +820,28 @@ def cmd_run(args) -> int:
         print(f"STALLED {row['kind']} {row['item']} age {row['age_h']}h > p85 "
               f"{row['bar_h']}h, no consumer action. consumer: {row['consumer']}"
               + (f" [{row['note']}]" if row["note"] else ""))
-    for line in incomplete:
-        print(f"INCOMPLETE {line}", file=sys.stderr)
-    print(f"stall-check: {len(stalled)} stalled, {len(incomplete)} incomplete read(s)")
+    drifted, lines = [], []
+    schedule_unread = False
+    if not fixture:
+        try:
+            lines, drifted = schedule_drift(args.apply)
+            # fleet-health marks a template it cannot compare as --unrenderable:
+            # that is a failed read, not a real difference, in dry-run too.
+            schedule_unread = any(str(d).endswith("--unrenderable") for d in drifted)
+        except Exception as exc:  # noqa: BLE001 - "could not compare" is never "the same"
+            lines, drifted = [f"SCHEDULE-DRIFT unread: {str(exc)[:160]}"], ["unread"]
+            schedule_unread = True
+    if schedule_unread or (args.apply and drifted):
+        incomplete.append("schedule")      # exit 9: launchd-health reads this job as failing
     if args.apply and failure and notify_consumer(failure):
         incomplete.append("notify")
     if args.apply and stalled and notify(stalled):
         incomplete.append("notify")
+    for line in incomplete:
+        print(f"INCOMPLETE {line}", file=sys.stderr)
+    print(f"stall-check: {len(stalled)} stalled, {len(incomplete)} incomplete read(s)")
+    for line in lines:
+        print(line)
     if incomplete:
         return EXIT_INCOMPLETE
     # Filed is handed. launchd-health-check and fleet-health-daily read a non-zero
@@ -747,7 +849,7 @@ def cmd_run(args) -> int:
     # items are this job's steady state, so exit 1 under --apply made a working job
     # look broken and hid a real crash in the noise (PR #1091 review r1, major 1).
     # stall-sweep.py exits the same way.
-    if (stalled or failure) and not args.apply:
+    if (stalled or failure or drifted) and not args.apply:
         return EXIT_RED
     return EXIT_OK
 

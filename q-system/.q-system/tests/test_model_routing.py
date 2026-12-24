@@ -16,6 +16,7 @@ which model and carries the evidence per row, and model_route.py is the only
 reader. This test fails when a governed call site names a model directly again.
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -542,6 +543,78 @@ class SmallDiffRow(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("class=docs-text", r.stderr)
             self.assertEqual(r.stdout.strip(), self.t["jobs"]["review"]["small_diff"]["model"])
+
+
+
+class ReviewFork(unittest.TestCase):
+    """ASK-7844, founder 2026-12-22: "Does this need tools? Go to Opus. Does this not need
+    tools? Go to Kimi or the other one." Decided from the changed files, in code."""
+
+    # Kimi stands before Opus only while its test receipt passes the bar in the table (ASK-7844).
+    KIMI = "bedrock:us.moonshotai.kimi-k3.1"
+    TOOLS = ["codex:primary", "codex:secondary",
+             *([KIMI] if model_route.seat_has_tools(KIMI, json.loads((QS / "model-routing.json").read_text())) else []),
+             "claude:seat"]
+    TEXT = ["bedrock:us.moonshotai.kimi-k3.1", "claude:seat"]
+
+    def chain(self, names, diff=None):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "files"
+            f.write_text("\n".join(names))
+            args = ["--files-from", str(f)]
+            if diff is not None:
+                (Path(d) / "diff").write_text(diff)
+                args += ["--diff-from", str(Path(d) / "diff")]
+            env = {k: v for k, v in os.environ.items() if k != "KIPI_ROUTE_SEAT"}
+            r = subprocess.run([sys.executable, str(QS / "scripts" / "model_route.py"), "pick", "--job", "review", *args],
+                               capture_output=True, text=True, env=env)
+        return r.stdout.split()
+
+    def test_the_real_file_lists(self):
+        # The kinds of files in PRs 1482, 1489 and 1535, all answered by Kimi on main.
+        prd = [".prd-os/prds/prd-one-road-2026-12-23.md", ".prd-os/issues/road-08a-tools-fork.md"]
+        self.assertEqual(self.chain(prd), self.TEXT)
+        self.assertEqual(self.chain(prd + ["q-system/.q-system/model-routing.json"]), self.TOOLS)
+        for path in ("a/run.py", "a/run.sh", "a/x.plist", "a/x.json", "Makefile", "a/x.zzz",
+                     "a/tests/note.txt", "a/fixtures/pr-1482.txt", "a/test/x.md"):
+            self.assertEqual(self.chain(prd + [path]), self.TOOLS, path)
+
+    def test_no_list_needs_tools(self):
+        self.assertEqual(self.chain([]), self.TOOLS)
+
+    def test_a_rename_counts_both_names(self):
+        self.assertEqual(self.chain(["new.md"], "diff --git a/old.py b/new.md\n"), self.TOOLS)
+        self.assertEqual(self.chain(["a b.md"], "diff --git a/a b.md b/a b.md\n"), self.TEXT)
+        self.assertEqual(self.chain(["n.md"], 'diff --git "a/\\303.md" "b/n.md"\n'), self.TOOLS)
+
+    def test_a_seat_without_tools_never_walks_a_code_review(self):
+        t = json.loads((QS / "model-routing.json").read_text())
+        row = dict(t["routes"]["jobs"]["review"], chain=["bedrock:us.amazon.ergo-1.0", "new:seat", "claude:seat"])
+        self.assertEqual(model_route.review_links(row, t, True), ["claude:seat"])
+
+    def test_every_link_has_a_seat_row(self):
+        t = json.loads((QS / "model-routing.json").read_text())
+        review, seats = t["routes"]["jobs"]["review"], t["routes"]["seats"]
+        for link in review["chain"] + review["text_chain"]:
+            if seats[link]["tools"] != "receipt":
+                self.assertIsInstance(seats[link]["tools"], bool, link)
+                continue
+            # A seat that has to pass a test: the bar is in the table, and no bar number may be missing.
+            self.assertEqual(set(seats[link]["bar"]), {"min_true_majors", "min_refused_for_a_true_reason",
+                                                       "min_usable", "max_false_majors"}, link)
+            self.assertTrue(seats[link]["receipt"].endswith(".json"), link)
+        self.assertIn(review["second_claude"], t["known_models"])
+        self.assertIn("opus", review["second_claude"])
+        self.assertNotEqual(review["second_claude"], t["default"])
+
+    def test_the_build_job_does_not_fork(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "files"
+            f.write_text("docs/x.md")
+            env = {k: v for k, v in os.environ.items() if k != "KIPI_ROUTE_SEAT"}
+            r = subprocess.run([sys.executable, str(QS / "scripts" / "model_route.py"), "pick", "--job", "worker",
+                                "--files-from", str(f)], capture_output=True, text=True, env=env)
+        self.assertEqual(r.stdout.strip(), "bedrock:us.amazon.ergo-1.0")
 
 
 if __name__ == "__main__":

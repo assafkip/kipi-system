@@ -271,11 +271,27 @@ class SavesExit(unittest.TestCase):
         self.assertEqual(self.run_saves(apply=True).returncode, 0)
         self.assertTrue(os.path.exists(young))
 
-        with_git = self.tar("scratch___private_tmp_case7-git.tar.gz",
-                            {".git/config": b"[core]", "f.txt": b"x"})
-        age(with_git, 15 * 24)
+        # Git data is an object, a pack or a bundle, wherever it lies. A test's empty repo has none.
+        oid = "objects/ab/" + "c" * 38
+        for n, name in enumerate((".git/" + oid, "r.git/" + oid, "x/" + oid, ".git/modules/s/" + oid,
+                                  ".git/objects/pack/p.pack", ".git/objects/tmp_obj_a1", "a/b.bundle",
+                                  ".git/lfs/objects/ab/cd/" + "e" * 64, "x/objects/ab/" + "c" * 62)):
+            with self.subTest(name=name):
+                with_git = self.tar("scratch___private_tmp_case7-git%d.tar.gz" % n, {name: b"g", "f.txt": b"x"})
+                age(with_git, 15 * 24)
+                self.assertEqual(self.run_saves(apply=True).returncode, 0)
+                self.assertTrue(os.path.exists(with_git))
+        no_object = self.tar("scratch___private_tmp_case7-empty.tar.gz",
+                             {".git/HEAD": b"ref: refs/heads/main", ".git/config": b"[core]",
+                              ".git/objects/info/alternates": b"/elsewhere", "o.git/HEAD": b"x",
+                              "o.git/objects/info/packs": b"", "f.txt": b"x"},
+                             dirs=(".git", ".git/objects", ".git/objects/info", ".git/objects/pack"))
+        age(no_object, 13 * 24)
         self.assertEqual(self.run_saves(apply=True).returncode, 0)
-        self.assertTrue(os.path.exists(with_git))
+        self.assertTrue(os.path.exists(no_object))
+        age(no_object, 15 * 24)
+        self.assertEqual(self.run_saves(apply=True).returncode, 0)
+        self.assertFalse(os.path.exists(no_object))
 
         wt = os.path.join(self.e.tmpbase, "T", "real-wt")
         os.makedirs(os.path.dirname(wt), exist_ok=True)
@@ -361,17 +377,14 @@ class SavesExit(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertTrue(os.path.exists(path))
 
-    def test_daily_run_needs_a_dropped_row_first(self):
+    def test_the_daily_run_is_the_exit(self):
+        """It waited for a first run by hand that nobody made, so no save ever went."""
         self.make_origin({"a.txt": b"hello"})
         path = self.tar("scratch___private_tmp_case11-abc.tar.gz", {"a.txt": b"hello"})
         r = self.run_daily()
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        self.assertTrue(os.path.exists(path))
-        self.assertEqual(self.dropped_rows(), [])
-        self.row(dropped=["earlier.tar.gz"], case="temp", bytes=1, ts="x", why="x")
-        r = self.run_daily()
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertFalse(os.path.exists(path))
+        self.assertEqual(self.dropped_rows()[0]["dropped"], [os.path.basename(path)])
 
     def test_a_save_that_holds_only_the_names_stays(self):
         self.make_origin({"a.txt": b"hello"})
@@ -392,10 +405,10 @@ class SavesExit(unittest.TestCase):
     def test_a_save_that_only_would_go_is_not_counted_as_gone(self):
         self.make_origin({"a.txt": b"hello"})
         self.tar("scratch___private_tmp_case13-abc.tar.gz", {"a.txt": b"hello"})
-        for r in (self.run_daily(), self.run_saves(apply=False)):
-            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-            summary = json.JSONDecoder().raw_decode(r.stdout.lstrip())[0]
-            self.assertEqual(list(summary["saves"]), ["would-drop elsewhere"])
+        r = self.run_saves(apply=False)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        summary = json.JSONDecoder().raw_decode(r.stdout.lstrip())[0]
+        self.assertEqual(list(summary["saves"]), ["would-drop elsewhere"])
         r = self.run_saves(apply=True)
         summary = json.JSONDecoder().raw_decode(r.stdout.lstrip())[0]
         self.assertEqual(list(summary["saves"]), ["elsewhere"])
@@ -437,7 +450,6 @@ class SavesExit(unittest.TestCase):
     def test_floor_run_does_not_touch_saves(self):
         self.make_origin({"a.txt": b"hello"})
         path = self.tar("scratch___private_tmp_case12-abc.tar.gz", {"a.txt": b"hello"})
-        self.row(dropped=["earlier.tar.gz"], case="temp", bytes=1, ts="x", why="x")
         env = self.env(JANITOR_FREE_GB="1")
         r = subprocess.run([sys.executable, SCRIPT, "--floor-check", "--json"],
                            capture_output=True, text=True, env=env, timeout=180)

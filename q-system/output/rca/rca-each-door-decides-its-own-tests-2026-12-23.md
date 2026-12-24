@@ -81,6 +81,16 @@ Not a recurrence of ASK-6627-review-cap-grants-round3: that one is about review 
 
 The proof on a real ticket from start to close is an action item below. It cannot exist before the workflow is on main.
 
+Commit and push, before and after the tests left them (2026-12-23, load 60 to 120 in both columns):
+
+| Repo | Commit before | Commit after | Push before | Push after |
+|---|---|---|---|---|
+| kipi-system | 4 min 34 s and 8 min | 11 s, 21 s, 24 s, 37 s | 3.5 to 5.5 min | 1 to 4 s |
+| chief | 68 to 72 min | 10 s, 15 s; 3 min for a file every test loads | not timed | 4 s |
+| consulting | 37 to 50 min; one notes file 12,500 s | 20 s, 24 s, 37 s; 102 s with Mac-only tests in the change | not timed | 6 s |
+
+The consulting notes file waited behind the one lock per machine. That commit runs no test now and does not take the lock: 37 s.
+
 ## Contributing factors
 
 - Five passes on one busy Mac are not five independent answers. Load was 90 to 107 that day, so a slow pass measured the machine.
@@ -90,12 +100,15 @@ The proof on a real ticket from start to close is an action item below. It canno
 ## Fixes shipped
 
 - Surface fix: the commit and the push leave their tests to a required GitHub check (588ec645d, PR 1541).
-- Structural fix, ticket door (this PR): `issue_runner.py verify` starts the passes on GitHub and reads the answer from GitHub. The number of passes per size does not change.
+- Structural fix, ticket door: `issue_runner.py verify` starts the passes on GitHub and reads the answer from GitHub. The number of passes per size does not change.
+  - Version 1 (PR 1569) merged 2026-12-23 7:15 PM PT and was taken out at 8:08 PM (PR 1578). A review with tools, run after the merge, found that the receipt supplied the rules it was judged by: left out, it was not checked, and a newer green run hid a red one. The two reviews before the merge had read the change without tools. Five runs had used it, all green on the first attempt.
+  - Version 2: the pull request works out every rule itself and takes only the run's number from the receipt. Any red run on the code refuses it. Each finding has a test that is red on version 1's code.
 - Structural fix, GitHub door (not this PR): PR 1557 split the run over four machines (71fc19b75). ASK-7804 replaces the text guess with one required declaration per test file, derived by a script.
 
 ## Action items
 
 - [ ] The ticket runner accepts GitHub passes, with every way to fake one refused by a test — owner: Sana (this lane) — code
+- [x] Version 1 undone and the five tickets that used it told (dc41b5388, PR 1578) — owner: Sana (this lane) — code
 - [ ] A long repeat on the Mac writes one line to `ticket-repeats.jsonl`, and class C21 reads it — owner: Sana (this lane) — code
 - [ ] One real ticket from start to close on the new path, minutes before and after — owner: Sana (this lane) — test
 - [ ] The road-08b and ASK-7854 readers go, after those tickets close — owner: Sana (this lane) — code

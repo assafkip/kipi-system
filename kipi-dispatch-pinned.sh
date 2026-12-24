@@ -292,6 +292,14 @@ tick_goes_on() {  # reads and sets rc; reads the pass's verdict
   return 0
 }
 # --- DEAD RUN:END ---
+# EVERY gh UNDER A TICK GOES THROUGH gh_read.py (ASK-7444), so a read GitHub refuses says so in
+# every script the tick starts, and each call is counted by its caller. One line a tick shows it.
+# Only with a real gh on PATH: without one, kipi-dispatch.sh looks for it and pages, and this
+# file under the name gh would hide that it is missing.
+if [ -x "$PINNED/q-system/.q-system/scripts/ghbin/gh" ] && command -v gh >/dev/null 2>&1; then
+  export PATH="$PINNED/q-system/.q-system/scripts/ghbin:$PATH"
+  say "$(python3 "$PINNED/q-system/.q-system/scripts/gh_read.py" --report 2>&1 | tail -1)"
+fi
 pass=0; rc=0; started=0; started_pids=""
 # Repos the rotation entered this tick and found nothing to start in. The capacity
 # passes skip them, so an idle repo costs one pass a tick, not two (ASK-7470).
@@ -300,6 +308,7 @@ ROT_SKIP=""
 # this tick, even once their run has ended (ASK-7472). Measured 2026-12-20: the
 # rotation started ASK-7413 at 07:08, its run ended, and a capacity pass started it
 # again at 07:12:48, two daily-budget slots for one ticket in one tick.
+# A ticket that a pass refused is in it too: the repo is asked again, for another one.
 ROT_DISPATCHED=""
 # Repos the rotation started a run in. The capacity passes ask the others first.
 ROT_STARTED=""
@@ -336,6 +345,8 @@ while :; do
       ROT_STARTED="${ROT_STARTED:+$ROT_STARTED }$entered"
       d="$(printf '%s' "$verdict" | sed -n 's/.*dispatched=\(ASK-[0-9]*\).*/\1/p')"
       [ -z "$d" ] || ROT_DISPATCHED="${ROT_DISPATCHED:+$ROT_DISPATCHED }$d" ;;
+    *" ask_on=1"*)  # one ticket did not start; the repo has others (ASK-7444)
+      ROT_DISPATCHED="${ROT_DISPATCHED:+$ROT_DISPATCHED }$(printf '%s' "$verdict" | sed -n 's/.*refused=\(ASK-[-,ASK0-9]*\).*/\1/p' | tr ',' ' ')" ;;
     *) [ -z "$entered" ] || ROT_SKIP="${ROT_SKIP:+$ROT_SKIP }$entered" ;;
   esac
   [ -n "$entered" ] || break
@@ -357,7 +368,7 @@ done
 #   refused=ASK-n     the parallel gate turned that ticket down: leave that repo out
 #                     for this tick and offer the next repo. The pass is free.
 #   refused=ASK-n,ASK-m ask_on=1  the same, but the list holds every ticket there that
-#                     conflicts with a live one: keep the repo, its next pick is independent.
+#                     cannot start now: keep the repo, its next pick is another one.
 #   entered=R only    R had nothing else to start; leave R out for this tick.
 #   no entered        no repo left to ask: a new round, or stop when no repo had a turn.
 #   no verdict        no capacity: stop.
@@ -418,7 +429,7 @@ capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started
       had_turn=""; rounds=$((rounds + 1)); lane=$((lane - 1))
       continue
     fi
-    # Every conflicting ticket is named, so the repo stays (ASK-7444). FILL_MAX bounds it; past
+    # Every ticket that cannot start is named, so the repo stays (ASK-7444). FILL_MAX bounds it; past
     # that the repo is left out as below.
     case "$verdict" in *" ask_on=1"*)
       if [ "$refusals" -lt "${FILL_MAX:-16}" ]; then
@@ -442,7 +453,7 @@ capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started
       fi
     fi
   done
-  say "capacity fill: $lane_started extra run(s) in $lane pass(es), $refusals parallel-gate refusal(s) not counted, $rounds new round(s) not counted"
+  say "capacity fill: $lane_started extra run(s) in $lane pass(es), $refusals refused ticket(s) not counted, $rounds new round(s) not counted"
 }
 # --- CAPACITY FILL:END ---
 # The markers are load-bearing: test-dispatch-capacity-lanes.sh cuts this block

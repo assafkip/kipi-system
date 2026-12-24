@@ -4,7 +4,7 @@
 # Claude; this is its sibling for Bedrock (Ergo, Kimi) and the two Codex logins.
 #
 #   fleet-run.sh build  --model bedrock:<id> --dir <tree> -- <prompt>
-#   fleet-run.sh review --model bedrock:<id> --prompt-file <f> [--context-dir <d>]
+#   fleet-run.sh review --model bedrock:<id> --prompt-file <f> [--context-dir <d>] [--files-from <f>] [--root <tree>]
 #   fleet-run.sh review --model codex:<primary|secondary> --root <dir> --codex-model <m> -- <prompt>
 #   fleet-run.sh codex-exec -- <codex exec args...>          (the worker's Codex runner)
 #
@@ -76,6 +76,18 @@ tree_print() {  # tree_print <dir> -> HEAD plus the CONTENT of every change, or 
     "$(cd "$1" && git ls-files -o --exclude-standard -z 2>/dev/null | LC_ALL=C sort -z | xargs -0 shasum 2>/dev/null | shasum | cut -c1-40)"
 }
 
+# A SEAT WITHOUT TOOLS NEVER GETS A CODE CHANGE (ASK-7844). Checked here because every
+# caller comes through here, a hand-run /issue-review included. The changed files come from
+# --files-from, the prompt's own diff and pr.diff in the context dir, joined; with none of
+# them there is nothing to judge, so it refuses. Before any call, exit 2.
+review_door() {
+  local why
+  why="$(python3 "$HERE/model_route.py" review-door --model "$MODEL" ${FILES_FROM:+--files-from "$FILES_FROM"} \
+           --diff-from "$PROMPT_FILE" ${CONTEXT_DIR:+--diff-from "$CONTEXT_DIR/pr.diff"} ${ROOT:+--root "$ROOT"} 2>/dev/null)" \
+    || die "${why:-model_route.py review-door gave no answer}"
+  TREE=""; [ "$why" = shell ] && TREE="$ROOT"   # a shell for a change with code, never for text
+}
+
 bedrock_env() {  # sets AWS_PROFILE and AWS_REGION from the table, or exits 75
   local pr
   pr="$(python3 "$HERE/model_route.py" bedrock 2>/dev/null)" || unreachable "no routes.bedrock row in model-routing.json"
@@ -99,6 +111,7 @@ TEST BUDGET (fixed per issue; this overrides any broader test habit):
 - Run the required check from this ticket plus one mutant per new decision point, each against the one test file that should kill it.
 - Run only the test file(s) named in this ticket and the one test file you add. Use at most one neighbouring test file, named by path, and only when it calls the changed function by name and the change alters that function's contract.
 - No main suite, no sweeps, no bare pytest over a directory. CI runs the full suite once per PR.
+- To run a test against main: when `git diff --quiet origin/main` passes, your own tree is main, so run it there. Otherwise unpack only the folders that test needs (`git archive origin/main <folder>`), never the whole repo.
 
 EOF
   printf '%s' "$1"
@@ -243,10 +256,7 @@ model = sys.argv[2]
 tools = cfg.get("tools") if isinstance(cfg.get("tools"), dict) else {}
 if model == "bedrock:us.amazon.ergo-1.0":
     tools["linear_*"] = False
-# Kimi, the fallback link, refuses miyo's read_file, edit_file and create_file
-# ("invalid_prompt", bisected 2026-12-21). A build never reads the founder's
-# notes. This is independent of the Ergo-only Linear workaround above.
-if model in ("bedrock:us.amazon.ergo-1.0", "bedrock:us.moonshotai.kimi-k3.1"):
+    # A build never reads the founder's notes. Kimi needs no line: it does not come here (ASK-7844).
     tools["miyo_*"] = False
 if tools:
     cfg["tools"] = tools
@@ -254,14 +264,43 @@ print(json.dumps(cfg, separators=(",", ":")))
 PY
 }
 
+# A BUILD'S TEMP FOLDER ENDS WITH THE BUILD (ASK-7444). OpenCode's scratch is
+# $TMPDIR/opencode, one folder for all builds, and nothing emptied it for a day. On
+# 2026-12-23 one ticket's builds unpacked main there twice to run one test, 0.5 GB each,
+# and the disk went under its 5 GB floor. The worker's timeout sends TERM and then KILL,
+# and no trap outlives KILL, so each build also removes the folders whose build (the pid in
+# the name) is gone. They sit inside $TMPDIR/opencode, where disk_janitor.py's opencode-tmp
+# rule is the last net.
+# drop_build_tmp opens the folders first: rm cannot empty a write-protected one, and the first
+# live build kept 48 KB because a test it ran had made some. Folders only: a file in here can
+# be a hard link into a real repo, and its mode would change there too.
+drop_build_tmp() {
+  find "$1" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; 2>/dev/null
+  rm -rf -- "$1"
+}
+own_build_tmp() {
+  local base="${TMPDIR:-/tmp}/opencode" d pid
+  mkdir -p "$base" || return 1
+  for d in "$base"/build-*.*; do
+    [ -d "$d" ] || continue
+    pid="${d##*/build-}"; pid="${pid%%.*}"
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    kill -0 "$pid" 2>/dev/null || drop_build_tmp "$d"
+  done
+  build_tmp="$(mktemp -d "$base/build-$$.XXXXXX")" || return 1
+  trap 'drop_build_tmp "$build_tmp"' EXIT  # bash runs it on TERM too
+  export TMPDIR="$build_tmp"
+}
+
 verb="${1:-}"; shift || true
-MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; CODEX_MODEL=""; SANDBOX="-s read-only"
+MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; FILES_FROM=""; CODEX_MODEL=""; SANDBOX="-s read-only"
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL="${2:-}"; shift 2 ;;
     --dir) DIR="${2:-}"; shift 2 ;;
     --prompt-file) PROMPT_FILE="${2:-}"; shift 2 ;;
     --context-dir) CONTEXT_DIR="${2:-}"; shift 2 ;;
+    --files-from) FILES_FROM="${2:-}"; shift 2 ;;
     --root) ROOT="${2:-}"; shift 2 ;;
     --codex-model) CODEX_MODEL="${2:-}"; shift 2 ;;
     --sandbox) SANDBOX="${2:-}"; shift 2 ;;
@@ -280,6 +319,7 @@ case "$verb:$MODEL" in
     [ -x "$timeout_shell" ] || die "shell timeout wrapper is not executable: $timeout_shell"
     export KIPI_FLEET_REAL_SHELL="${KIPI_FLEET_REAL_SHELL:-${SHELL:-/bin/zsh}}"
     base_config="${OPENCODE_CONFIG_CONTENT:-}"
+    own_build_tmp || die "no temp folder for the build"
     # A REFUSED BUILD MOVES DOWN THE CHAIN, NEVER CLOSED (founder 2026-12-21, ASK-7844):
     # --model first, then routes.jobs.worker.fallback's bedrock: links (Kimi). On
     # 2026-12-21 one bad Linear tool schema made Bedrock refuse every Ergo build and
@@ -306,9 +346,41 @@ case "$verb:$MODEL" in
       # --auto: headless, no permission prompts (proven 2026-12-19, opencode 1.19.5;
       # there is no --standalone flag). Plain text out, not --format json, so the
       # worker's log and its environmental classifier read the same bytes as before.
-      "$OPENCODE" run -m "amazon-bedrock/$lid" --auto --dir "$DIR" "$(ergo_build_prompt "$1")" > "$out" 2>&1
-      rc=$?
-      line="$(refusal_line "$out")"
+      # Kimi builds over Converse in the closed shell of bedrock_review.py (ASK-7844): through
+      # opencode, Bedrock refused every Kimi request ("The provided request is not valid").
+      case "$link" in
+        bedrock:*kimi*)
+          # The shell has no network, and the worker's prompt says to read the ticket in Linear.
+          # So the ticket travels in the prompt, as it does for Codex; without it, no build.
+          ticket=""
+          if [ -n "${KIPI_DISPATCHED_ISSUE:-}" ]; then
+            ticket="$(python3 "$HERE/linear-sync.py" comments "$KIPI_DISPATCHED_ISSUE" --with-description 2>/dev/null | head -c 16000)"
+            if [ -z "$ticket" ]; then
+              rm -f "$out"; why="${why:+$why; }$lid got no build: the text of $KIPI_DISPATCHED_ISSUE could not be read"
+              fall_log "$why; next link"
+              continue
+            fi
+          fi
+          pfile="$(mktemp "${TMPDIR:-/tmp}/fleet-run-prompt.XXXXXX")" || die "no temp file for the build prompt"
+          { ergo_build_prompt "$1"
+            [ -z "$ticket" ] || printf '\n\n=== %s, read from Linear for you: do not call Linear, gh or kipi ===\n%s\n' "$KIPI_DISPATCHED_ISSUE" "$ticket"
+          } > "$pfile"
+          # The build ends 90 s before the worker's clock, which this script shares (SECONDS counts
+          # from its start): Kimi's work goes into the tree at the end, and a TERM leaves no time for it.
+          python3 "$HERE/bedrock_review.py" build --model "$lid" --prompt-file "$pfile" --tree "$DIR" \
+            --seconds $(( ${KIPI_BUILD_SECONDS:-1800} - SECONDS - 90 )) > "$out" 2>&1
+          rc=$?; rm -f "$pfile"
+          line="$(refusal_line "$out")"
+          if [ "$rc" = 75 ]; then
+            line="${line:-$(tail -1 "$out")}"
+            # 75 is the hold: the worker commits nothing after it. Edits that are there are a failed build.
+            [ "$(tree_print "$DIR")" = "$before" ] || rc=1
+          fi ;;
+        *)
+          "$OPENCODE" run -m "amazon-bedrock/$lid" --auto --dir "$DIR" "$(ergo_build_prompt "$1")" > "$out" 2>&1
+          rc=$?
+          line="$(refusal_line "$out")" ;;
+      esac
       # A REFUSAL IS A NO-EDIT REFUSAL (PR #1411 second seat, major). A link that
       # edited the tree and then failed did work: the next link would build on edits
       # nothing recorded and commit them under its own name. Its output and exit go
@@ -329,11 +401,14 @@ case "$verb:$MODEL" in
   review:bedrock:*)
     id="${MODEL#bedrock:}"
     [ -n "$PROMPT_FILE" ] && [ -f "$PROMPT_FILE" ] || die "review needs --prompt-file <file>"
+    review_door
     bedrock_env
     _log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"; mkdir -p "$(dirname "$_log")" 2>/dev/null || _log=/dev/null
-    python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} 2>>"$_log"
-    rc=$?
-    [ "$rc" = 75 ] && unreachable "$id gave no review (bedrock_review.py exit 75)"
+    # The review goes to stdout, the seat's own words to the log. When it gave no review they go
+    # to the caller too: "exit 75" alone hid a refused request on 2026-12-24 (ASK-7844).
+    { _err="$(python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} ${TREE:+--tree "$TREE"} 2>&1 >&3)"; rc=$?; } 3>&1
+    [ -n "$_err" ] && printf '%s\n' "$_err" >> "$_log"
+    [ "$rc" = 75 ] && { printf '%s\n' "$_err" >&2; unreachable "$id gave no review (bedrock_review.py exit 75)"; }
     exit "$rc"
     ;;
   review:codex:primary|review:codex:secondary)
@@ -346,11 +421,22 @@ case "$verb:$MODEL" in
     fi
     [ -n "$ROOT" ] && [ -n "$CODEX_MODEL" ] && [ $# -ge 1 ] || die "codex review needs --root, --codex-model and a prompt"
     # The caller's sandbox reaches codex (pr-review-agent.sh CODEX_SANDBOX, pinned by
-    # test-review-blocked-verdict.sh); only "-s <mode>" is accepted, so the flag cannot
+    # test-review-blocked-verdict.sh); only these words are accepted, so the flag cannot
     # smuggle a network grant or another option in. CODEX_HOME picks the account.
-    case "$SANDBOX" in "-s read-only"|"-s workspace-write") ;; *) die "--sandbox must be '-s read-only' or '-s workspace-write', got '$SANDBOX'" ;; esac
-    # shellcheck disable=SC2086  # "-s <mode>" is two words on purpose
-    CODEX_HOME="$home" exec "$CODEX" exec --ignore-user-config --skip-git-repo-check $SANDBOX --model "$CODEX_MODEL" -C "$ROOT" "$1"
+    case "$SANDBOX" in
+      "-s read-only"|"-s workspace-write") read -r -a box <<<"$SANDBOX" ;;
+      scratch)   # reads as before, no network, writes in $TMPDIR and nowhere else
+        t="$(cd "${TMPDIR:-/nonexistent}" 2>/dev/null && pwd -P)"
+        # A temp folder that holds the checkout or the home folder would open them.
+        case "$t" in ""|/|*[\"\\]*) t="" ;; esac
+        case "$(cd "$ROOT" && pwd -P)/ $(cd "$HOME" && pwd -P)/" in *"$t/"*) t="" ;; esac
+        case "$t/" in "$(cd "$ROOT" && pwd -P)"/*) t="" ;; esac   # nor may it lie in the checkout
+        [ -n "$t" ] || die "--sandbox scratch needs a TMPDIR of its own, got '${TMPDIR:-}'"
+        box=(-c 'default_permissions="review"' -c "permissions.review.filesystem={\":root\"=\"read\",\"$t\"=\"write\"}"
+             -c 'permissions.review.network={enabled=false}') ;;
+      *) die "--sandbox must be 'scratch', '-s read-only' or '-s workspace-write', got '$SANDBOX'" ;;
+    esac
+    CODEX_HOME="$home" exec "$CODEX" exec --ignore-user-config --skip-git-repo-check "${box[@]}" --model "$CODEX_MODEL" -C "$ROOT" "$1"
     ;;
   codex-exec:)
     exec "$CODEX" exec "$@"

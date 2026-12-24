@@ -942,6 +942,10 @@ class ReaperOrphans(unittest.TestCase):
         gd = os.path.join(self.e.repo, ".git", "worktrees", name)
         if gitdir_exists:
             os.makedirs(gd)
+            # As git writes it: with no gitdir file, any `git worktree prune` (git gc runs
+            # one) removes the registration, and the tree is then a true orphan.
+            with open(os.path.join(gd, "gitdir"), "w") as fh:
+                fh.write(os.path.join(d, ".git") + "\n")
         with open(os.path.join(d, ".git"), "w") as fh:
             fh.write("gitdir: %s\n" % gd)
         with open(os.path.join(d, "work.txt"), "w") as fh:
@@ -1315,6 +1319,42 @@ class LowDiskRun(unittest.TestCase):
         self.assertTrue(os.path.exists(d))
         self.janitor("--apply", ahead_h=25)
         self.assertFalse(os.path.exists(d))
+
+    def test_every_folder_in_the_other_opencode_folder_goes_after_a_day(self):
+        # /private/tmp/opencode: 188 of 280 entries had no ticket in their name, and no rule.
+        # Our own documents lie there too (PR 1692's review), so what goes is saved first.
+        def other(name, text):
+            d = os.path.join(self.e.systmp, "opencode", name)
+            os.makedirs(d)
+            with open(os.path.join(d, "pricing.docx"), "w") as fh:
+                fh.write(text)
+            return d
+        plain, git_dir, ticket = other("capmut3.0o4COU", "a"), other("base", "b"), other("ASK-7914-mutant", "c")
+        git("init", "-q", cwd=git_dir)
+        git("add", "-A", cwd=git_dir)
+        git("commit", "-qm", "only here", cwd=git_dir)
+        busy = other("capmut4", "d")
+        live = [os.path.join(busy, "pricing.docx")]
+        loose = os.path.join(self.e.systmp, "opencode", "source review.pdf")
+        with open(loose, "w") as fh:
+            fh.write("e")
+        everything = (plain, git_dir, ticket, busy, loose)
+        age(plain, 24 * 30)      # copied here today with its old times
+        self.janitor("--apply", ahead_h=20, live=live)
+        self.assertEqual([d for d in everything if not os.path.exists(d)], [])
+        out = json.loads(self.janitor("--apply", "--json", ahead_h=25, live=live))
+        self.assertEqual(out["rules"]["systmp-opencode"].get("delete"), 3)
+        self.assertNotIn("skip-unreadable", out["rules"]["systmp-opencode"])
+        self.assertEqual([d for d in everything if os.path.exists(d)], [busy, loose])
+        store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
+        saved = {}
+        for n in os.listdir(store):
+            if n.endswith(".tar.gz"):
+                with tarfile.open(os.path.join(store, n)) as tf:
+                    for m in tf.getmembers():
+                        saved.setdefault(m.name, []).append(tf.extractfile(m).read() if m.isfile() else b"")
+        self.assertEqual(sorted(saved["pricing.docx"]), [b"a", b"b", b"c"])
+        self.assertTrue(any(n.startswith(".git/objects/") for n in saved), sorted(saved))
 
     # -- the plan
 
