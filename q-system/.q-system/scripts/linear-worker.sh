@@ -1471,6 +1471,14 @@ try:
 except Exception:
     CAP_BLOCKERS = {}
 
+# Founder 2026-12-24: a ticket 72 h after its first start goes before a fresh one.
+# It only reorders the pick. stall-sweep.py writes the map under --apply, and an
+# unreadable or missing file leaves the order exactly as it was.
+try:
+    OVERDUE = json.load(open(os.path.join(state_dir, "stall-overdue.json"))).get("overdue") or {}
+except Exception:
+    OVERDUE = {}
+
 # FRESH WORK RIDES WITH URGENT AND HIGH (ASK-4311). Founder ruling 2026-11-09,
 # on how a bounded API-credit budget should be spent: "the worker spends on
 # Urgent and High, plus tickets created in the last 2 days, before anything
@@ -1526,7 +1534,11 @@ def pick_tier(i):
 
 
 def pick_order_key(i):
-    return (0 if is_critical(i) else 1, pick_tier(i), PRIORITY_RANK.get(i.get("priority"), 4),
+    tier = pick_tier(i)
+    return (0 if is_critical(i) else 1,
+            1 if tier == 2 else 0,
+            0 if i["identifier"] in globals().get("OVERDUE", {}) else 1,
+            tier, PRIORITY_RANK.get(i.get("priority"), 4),
             -int(CAP_BLOCKERS.get(i["identifier"], 0) or 0),
             i.get("createdAt") or "9999", i["identifier"])
 
