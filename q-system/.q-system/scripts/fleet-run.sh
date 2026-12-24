@@ -365,7 +365,10 @@ case "$verb:$MODEL" in
           { ergo_build_prompt "$1"
             [ -z "$ticket" ] || printf '\n\n=== %s, read from Linear for you: do not call Linear, gh or kipi ===\n%s\n' "$KIPI_DISPATCHED_ISSUE" "$ticket"
           } > "$pfile"
-          python3 "$HERE/bedrock_review.py" build --model "$lid" --prompt-file "$pfile" --tree "$DIR" > "$out" 2>&1
+          # The build ends 90 s before the worker's clock, which this script shares (SECONDS counts
+          # from its start): Kimi's work goes into the tree at the end, and a TERM leaves no time for it.
+          python3 "$HERE/bedrock_review.py" build --model "$lid" --prompt-file "$pfile" --tree "$DIR" \
+            --seconds $(( ${KIPI_BUILD_SECONDS:-1800} - SECONDS - 90 )) > "$out" 2>&1
           rc=$?; rm -f "$pfile"
           line="$(refusal_line "$out")"
           if [ "$rc" = 75 ]; then

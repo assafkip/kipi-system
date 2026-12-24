@@ -503,6 +503,12 @@ class BuildFallbackChain(unittest.TestCase):
         self.assertFalse((self.tmp / "turns" / "asked.0").exists(), "Kimi was asked to build a ticket nobody could read")
         self.assertIn("ASK-9999 could not be read", self.falls()[1])
 
+    def test_kimi_does_not_start_in_the_last_seconds_of_the_workers_clock(self):
+        self.stub(ergo="refuse", kimi="build")
+        r = self.build(KIPI_BUILD_SECONDS="90")
+        self.assertEqual((r.returncode, r.stdout), (75, "bedrock is unreachable\n"), r.stderr)
+        self.assertIn("and 0 commands", self.falls()[1])
+
     def test_a_box_that_does_not_hold_is_the_hold(self):
         self.stub(ergo="refuse", kimi="build")
         r = self.build(KIPI_SANDBOX_BIN="/usr/bin/false")

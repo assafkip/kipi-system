@@ -334,6 +334,7 @@ def main(argv=None) -> int:
     b.add_argument("--model", required=True)
     b.add_argument("--prompt-file", required=True)
     b.add_argument("--tree", required=True)
+    b.add_argument("--seconds", type=int, default=BUILD_SECONDS, help="what is left of the caller's clock")
     b.set_defaults(context_dir=None)
     p = sub.add_parser("probe")
     p.add_argument("--model", required=True)
@@ -348,7 +349,14 @@ def main(argv=None) -> int:
             return 0
         if a.tree:
             # A stop from outside must still reach the finally below, or the folder stays (PR #1622).
-            signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+            # Once: linear-worker.sh sends TERM to the group twice, a moment apart.
+            def deaf():   # not SIG_IGN, which the programs started after it would inherit
+                signal.signal(signal.SIGTERM, lambda *_: None)
+
+            def stop(*_):
+                deaf()
+                sys.exit(143)
+            signal.signal(signal.SIGTERM, stop)
             box, build = Box(a.tree, a.context_dir, tempfile.mkdtemp(prefix="kimi-box.")), a.verb == "build"
             try:
                 wrong = box.holds()
@@ -363,9 +371,13 @@ def main(argv=None) -> int:
                     box = Box(copy, None, box.tmp)
                     try:
                         answer, ran = review_with_tools(a.model, prompt.replace(tree, copy).replace(a.tree, copy), box,
-                                                        BUILD_SECONDS, BUILD_NOTE, BUILD_TURNS)
+                                                        min(BUILD_SECONDS, a.seconds), BUILD_NOTE, BUILD_TURNS)
                     finally:
-                        if not isinstance(sys.exc_info()[1], SystemExit):   # time ran out: the worker commits what is there
+                        # Time ran out: the worker commits what is there. Not after a TERM: KILL follows in
+                        # 5 s, the copy took longer (load 74, 2026-12-24), and rsync would outlive this and
+                        # write under the next run. fleet-run.sh gives a build an end before that clock.
+                        if not isinstance(sys.exc_info()[1], SystemExit):
+                            deaf()
                             box.carry(tree)
                     answer = answer.replace(copy, tree)
                 else:

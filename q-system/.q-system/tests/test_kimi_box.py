@@ -169,31 +169,64 @@ class OpenBox(Base):
 
 
 class Stopped(Base):
-    def test_a_stop_from_outside_leaves_no_folder(self):
+    def stopped(self, verb, first=None, ends=False, seconds=None):
+        """The verb stopped by TERM while the model is asked. `first`: a command the model gives before that.
+        `ends`: the model then ends by itself, and the only TERM comes while the work goes into the tree.
+        `seconds`: the model does not end, the build's own clock does."""
+        alone = ends or seconds
         asked, aws, box, tmp = self.tmp / "asked", self.tmp / "aws", self.tmp / "box", self.tmp / "tmp"
         tmp.mkdir()
-        aws.write_text(f"#!/usr/bin/env bash\ntouch '{asked}'\nexec sleep 30\n")
+        answer = json.dumps({"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
+            {"toolUse": {"toolUseId": "a", "name": "bash", "input": {"command": first}}}]}}})
+        (self.tmp / "answer").write_text(answer)
+        (self.tmp / "end").write_text(json.dumps({"stopReason": "end_turn", "output": {"message": {
+            "role": "assistant", "content": [{"text": "SUMMARY"}]}}}))
+        once = f"[ -e '{self.tmp}/did' ] || {{ touch '{self.tmp}/did'; exec cat '{self.tmp}/answer'; }}\n" if first else ""
+        aws.write_text(f"#!/usr/bin/env bash\n{once}touch '{asked}'\n"
+                       + (f"exec cat '{self.tmp}/end'\n" if ends else "exec sleep 300\n"))
         box.write_text('#!/usr/bin/env bash\nshift; for c; do :; done; c="${c#*$\'\\n\'}"\n'   # answers as a closed box does
-                       'case "$c" in "ls \\""*|"touch \\""*|"exec 3<>"*|"kill -0 "*) exit 1 ;; esac\nexec "$@"\n')
+                       'case "$c" in "ls \\""*|"touch \\""*|"exec 3<>"*|"kill -0 "*) exit 1 ;;\n'
+                       '  "rsync "*) kill -TERM "$PPID"; sleep 0.5 ;; esac\nexec "$@"\n')   # the worker's second TERM
         for f in (aws, box):
             f.chmod(0o755)
         prompt = self.tmp / "p"
         prompt.write_text("review")
         # left() asks the kernel of a Mac; this test is about the folder, on Linux too.
-        run = ("import sys; sys.path.insert(0, sys.argv[1]); import bedrock_review as b; "
-               "b.Box.left = lambda self: []; sys.exit(b.main(sys.argv[2:]))")
-        p = subprocess.Popen([sys.executable, "-c", run, str(QS / "scripts"), "review", "--model", "m",
-                              "--prompt-file", str(prompt), "--tree", str(git_tree(self.tmp / "t"))],
+        # And a second TERM comes while the folder goes.
+        run = ("import os, sys; sys.path.insert(0, sys.argv[1]); import bedrock_review as b; gone = b.Box.remove; "
+               "b.Box.left = lambda self: []; b.Box.remove = lambda self: (os.kill(os.getpid(), 15), gone(self)); "
+               "sys.exit(b.main(sys.argv[2:]))")
+        tree = git_tree(self.tmp / "t")
+        p = subprocess.Popen([sys.executable, "-c", run, str(QS / "scripts"), verb, "--model", "m",
+                              "--prompt-file", str(prompt), "--tree", str(tree),
+                              *(["--seconds", str(seconds)] if seconds else [])],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              env={**os.environ, "TMPDIR": str(tmp), "KIPI_AWS_BIN": str(aws), "KIPI_SANDBOX_BIN": str(box)})
         end = time.time() + 30
-        while not asked.exists() and p.poll() is None and time.time() < end:
+        while not alone and not asked.exists() and p.poll() is None and time.time() < end:
             time.sleep(0.05)
-        self.assertTrue(list(tmp.glob("kimi-box.*")), "the review never made its folder")
-        p.terminate()
-        out = p.communicate(timeout=30)[0]
-        self.assertEqual(p.returncode, 143, out)
+        if not alone:
+            self.assertTrue(asked.exists() and list(tmp.glob("kimi-box.*")), f"the {verb} never got to the model")
+            p.terminate()
+        out = p.communicate(timeout=60)[0]
+        self.assertEqual(p.returncode, 0 if ends else 75 if seconds else 143, out)
         self.assertEqual(list(tmp.glob("kimi-box.*")), [])
+        return tree
+
+    def test_a_stop_from_outside_leaves_no_folder(self):
+        self.stopped("review")
+
+    def test_a_build_ends_by_its_own_clock_and_leaves_its_work(self):
+        tree = self.stopped("build", first="echo work > kimi.txt", seconds=8)
+        self.assertEqual((tree / "kimi.txt").read_text(), "work\n")
+
+    def test_a_stopped_build_writes_nothing(self):
+        # The copy would go on after the KILL and write under the worker's next run.
+        self.assertFalse((self.stopped("build", first="echo work > kimi.txt") / "kimi.txt").exists())
+
+    def test_a_clock_that_ends_while_the_work_goes_into_the_tree(self):
+        tree = self.stopped("build", first="echo work > kimi.txt", ends=True)
+        self.assertEqual((tree / "kimi.txt").read_text(), "work\n")
 
 
 class FakeBox:
