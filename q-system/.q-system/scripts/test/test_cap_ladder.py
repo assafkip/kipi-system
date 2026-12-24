@@ -1717,17 +1717,14 @@ def case_mutant() -> None:
               case_fleet_refusal(script=mut) is False)
 
 
-# Runtime bound (ASK-4264). The file spawns about 400 child pythons (171 of them
-# cap-ladder.py --apply, each with its own fake gh/sync/fable), one after the
-# other. It outgrew the gate's 60 s default (72 s serial on a laptop; CI timed
-# out), and #703 gave it timeout_s 180 in its manifest entry. Every case builds
-# its own temp world and shares nothing, so the cases now run in threads: 29 to
-# 44 s cold-to-warm on an idle 10-core laptop. Wall time now tracks the longest
-# single case, so this bound does NOT see suite growth; it only guards against
-# the threading being lost (serial is 72 s+). It sits at 120 s so normal CI
-# variance cannot trip it and it stays under the manifest's 180 s ceiling, which
-# is the real limit. CAP_LADDER_RUNTIME_BOUND_S shows the red side.
-RUNTIME_BOUND_S = float(os.environ.get("CAP_LADDER_RUNTIME_BOUND_S", "120"))
+# The cases run in threads (ASK-4264): the file spawns about 400 child pythons, every
+# case builds its own temp world, and one after the other they outgrew the gate's 60 s.
+# What is checked is that they still overlap, never the seconds. The 120 s bound that
+# stood here measured the load of the Mac: on 2026-12-24 it was red for this file AND for
+# main's at load 30 to 45, green on GitHub, and two readers of PR 1508 ran out of time on it
+# (ASK-3829). The limit in seconds is the manifest's timeout_s, which the gate enforces.
+# One after the other the cases' times add up to the wall time, at any load: overlap 1.
+MIN_OVERLAP = 2.0
 
 
 def case_founder_asks_reach_chief() -> None:
@@ -2168,10 +2165,16 @@ def main() -> int:
     # case_step0 runs from test_cap_ladder_step0.py, its own manifest entry: here it
     # was the longest case and pushed this file past its bound (PR #910 round 1).
     # list() re-raises any exception a case threw, so a crash still fails the file.
+    def timed(case) -> float:
+        start = time.monotonic()
+        case()
+        return time.monotonic() - start
+
     with ThreadPoolExecutor(max_workers=len(cases)) as pool:
-        list(pool.map(lambda f: f(), cases))
+        spent = list(pool.map(timed, cases))
     took = time.monotonic() - t0
-    check(f"runtime: whole file in {took:.0f}s, bound {RUNTIME_BOUND_S:.0f}s", took <= RUNTIME_BOUND_S)
+    check(f"the cases overlap: {sum(spent):.0f}s of cases in {took:.0f}s, at least {MIN_OVERLAP:.0f} times",
+          sum(spent) >= MIN_OVERLAP * took)
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failed")
     return 1 if FAILS else 0
 
