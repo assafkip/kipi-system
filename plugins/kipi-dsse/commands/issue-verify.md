@@ -39,6 +39,20 @@ Verify the active DSSE issue. Execute in order:
      repeats only the checks that run a test file of its own; a neighbour's test
      runs once. A shell test's PASS, ok and FAIL lines are counted, and a run
      that prints none is refused.
+     Repeats that would take over a minute run on GitHub, one machine per pass
+     (ASK-7719): commit and push first, then verify. verify starts the passes, or
+     takes green ones that ran on the same tree with the same checks, and reads
+     the result from GitHub. A check that failed there on this code refuses every
+     verify, `--here` too. The way out of a random red is to mend the test: a
+     commit that changes the code or a test starts a new count, asking again or
+     a commit of records only does not. A missing or cancelled pass is
+     refused; verify again for a new run. No answer from GitHub, or no pass that
+     got as far as the checks, repeats here. So does `--here "<reason>"`. A test
+     only the Mac can run carries `@pytest.mark.mac_only` (a shell test: a line
+     `# mac_only: <why>`), stays here and is named.
+     The pull request asks GitHub again and does not take the receipt's word: a
+     slow issue whose repeats ran here is refused there. After close and push,
+     `issue_runner.py repeats <issue>` gets the passes; commit its receipt.
    - `break` (a spec with a `work_order` line, ASK-3829): `made: <mutant>` when a
      recorded run shows a test failing on broken code, `none: ...` when the change
      holds no code, else verify refuses. `issue_runner.py mutant without-the-change
