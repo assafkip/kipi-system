@@ -120,6 +120,13 @@ BLOCK_LABEL = "blocked:capability"
 # the old one must not outvote it).
 PROBE_MARKER = re.compile(r"<!--\s*capability-probe:\s*(.*?)\s*-->")
 
+# A compensating label restore puts the block label back, which Linear records
+# as a NEW park. This marker, written by that restore, carries the park the
+# restore belongs to, so parked_at() can keep the original boundary: the merge
+# that belongs to this park stays in scope and the park's probe marker is not
+# stranded before the new label event (PR #1668 review, round 5 finding 1).
+PARK_RESTORE_MARKER = re.compile(r"<!--\s*capability-park-restored:\s*(.*?)\s*-->")
+
 # The literal a park writes when the runner recorded no probe. Distinct from a
 # MISSING marker on purpose: "this run considered it and had nothing to test" and
 # "this issue was parked before probes existed" are the same outcome here, but
@@ -905,7 +912,48 @@ def parked_at(ls, identifier: str, block_label_id: str) -> str | None:
         return None
     stamps = [n.get("createdAt") for n in (issue.get("history") or {}).get("nodes") or []
               if block_label_id in (n.get("addedLabelIds") or [])]
-    return max(stamps) if stamps else None
+    if not stamps:
+        return None
+    latest = max(stamps)
+    return _restored_park_start(ls, identifier, latest) or latest
+
+
+def _restored_park_start(ls, identifier: str, latest: str) -> str | None:
+    """The original park boundary a compensating restore recorded, or None.
+
+    The restore's label-add is the newest history event, so `latest` alone
+    makes the merge look pre-park and strands the park comment's probe marker.
+    The marker comment is read only when it belongs to this label event: it
+    must have been created at/after `latest`. An older restore marker belongs
+    to an earlier park and is ignored.
+    """
+    latest_dt = _iso_time(latest)
+    if latest_dt is None:
+        return None
+    nodes, after, seen_cursors = [], None, set()
+    while True:
+        conn = ((ls.graphql(PARK_COMMENTS, {"id": identifier, "s": latest, "a": after})
+                 or {}).get("issue") or {}).get("comments") or {}
+        nodes += conn.get("nodes") or []
+        info = conn.get("pageInfo") or {}
+        cursor = info.get("endCursor")
+        if not info.get("hasNextPage") or not cursor or cursor in seen_cursors:
+            break
+        seen_cursors.add(cursor)
+        after = cursor
+    found = None
+    for node in nodes:
+        created = _iso_time(node.get("createdAt"))
+        if created is None or created < latest_dt:
+            continue
+        for match in PARK_RESTORE_MARKER.findall(node.get("body") or ""):
+            since = match.strip()
+            parsed = _iso_time(since)
+            if parsed is None or parsed > latest_dt:
+                continue
+            if found is None or created >= found[0]:
+                found = (created, since)
+    return found[1] if found else None
 
 
 def recorded_probe(ls, identifier: str, since: str | None) -> str | None:
@@ -990,11 +1038,27 @@ FAILED_UNRESTORED = "failed_unrestored"
 CLAIM_LOST, CLAIM_FAILED = "claim_lost", "claim_failed"
 
 
+def _restore_marker_body(since: str, why: str) -> str | None:
+    """The comment a compensating restore writes, or None for an undated park.
+
+    Linear records the re-added label as a new park. This marker is how the
+    next sweep knows the restore belongs to the park that began at `since`.
+    """
+    if _iso_time(since) is None:
+        return None
+    return (
+        "**Block restored after an unfinished Done move.** "
+        f"`{BLOCK_LABEL}` is back so the next sweep retries. {why.rstrip('.')}.\n\n"
+        f"<!-- capability-park-restored: {since} -->"
+    )
+
+
 def unblock_then_post(identifier: str, posts: list, claim: str = "",
                       stop_on_failure: bool = False,
                       restore_on_failure: bool = False,
                       restore_when=None,
-                      verify_post=None) -> tuple[str, int, str]:
+                      verify_post=None,
+                      restore_park_since: str | None = None) -> tuple[str, int, str]:
     """Remove the block label, then post the notes, ONLY when this run is the one
     writer. The one function in this file that writes to Linear.
 
@@ -1024,7 +1088,14 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "",
 
     Returns (outcome, unblock rc, detail).
     """
-    rc, detail = _sync("unblock", identifier, BLOCK_LABEL)
+    try:
+        rc, detail = _sync("unblock", identifier, BLOCK_LABEL)
+    except subprocess.TimeoutExpired as exc:
+        # The caller kills linear-sync at 120s. A timeout here is a failed
+        # removal, not an exception that may abort the whole sweep: the
+        # per-ticket line and the JSON summary are what the unattended
+        # supervisor reads (PR #1668 review, round 5 finding 2).
+        rc, detail = 124, f"unblock timed out after {exc.timeout}s"
     if rc == ls_exit_noop():
         return NOOP, rc, detail
     if rc != 0:
@@ -1039,6 +1110,7 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "",
     rejected = []
     unconfirmed = []
     restore_reason = ""
+    timed_out = False
     for verb, *args in posts:
         try:
             prc, pdetail = _sync(verb, identifier, *args)
@@ -1049,6 +1121,7 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "",
             # and the summary still reports the run (PR #1668 review, round 2
             # finding 2).
             prc, pdetail = 124, f"{verb} timed out after {exc.timeout}s"
+            timed_out = True
         if prc != 0:
             verdict = None
             if verify_post is not None:
@@ -1069,8 +1142,9 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "",
             if stop_on_failure:
                 break
     if unconfirmed:
+        cause = "the write timed out" if timed_out else "the write failed"
         return FAILED_UNRESTORED, rc, (
-            f"{detail}; {'; '.join(unconfirmed + rejected)}; the write timed out and the "
+            f"{detail}; {'; '.join(unconfirmed + rejected)}; {cause} and the "
             "ticket's state could not be read afterward, so no hold was restored onto an "
             "unknown state; if it is still open, it is unblocked and no parked-only sweep "
             "will retry it")
@@ -1081,6 +1155,21 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "",
             rrc, rdetail = 124, f"label restore timed out after {exc.timeout}s"
         if rrc == 0:
             why = restore_reason or "a route post did not land"
+            if restore_park_since:
+                marker = _restore_marker_body(restore_park_since, why)
+                if marker is not None:
+                    try:
+                        mrc, mdetail = _sync(
+                            "progress", identifier, marker,
+                            "--agent", "capability-expiry",
+                            "--evidence", f"park boundary preserved: {restore_park_since}")
+                    except subprocess.TimeoutExpired as exc:
+                        mrc, mdetail = 124, f"restore marker timed out after {exc.timeout}s"
+                    if mrc != 0:
+                        return FAILED, rc, (
+                            f"{detail}; {'; '.join(rejected)}; {why}; block label restored, "
+                            f"but the park-boundary marker did NOT post (rc {mrc}): {mdetail}; "
+                            "the next sweep will treat the restore as a new park")
             return FAILED, rc, (f"{detail}; {'; '.join(rejected)}; {why}; "
                                 "block label restored so the next sweep retries")
         rejected.append(f"label restore REJECTED (rc {rrc}): {rdetail}")
@@ -1252,7 +1341,8 @@ def _merged_verify_post(ls, identifier: str, verb: str, _rc: int, _detail: str):
     return None
 
 
-def route_merged(identifier: str, url: str, apply: bool, ls=None) -> tuple[str, str]:
+def route_merged(identifier: str, url: str, apply: bool, ls=None,
+                 since: str | None = None) -> tuple[str, str]:
     """Clear one merged-PR block and move its ticket to Done. Writes only with apply.
 
     The Done receipt names the merged PR: the generic verified-no-op wording
@@ -1284,7 +1374,7 @@ def route_merged(identifier: str, url: str, apply: bool, ls=None) -> tuple[str, 
              "--claim", claim, "--dedupe-key", dedupe),
             ("progress", note, "--agent", "capability-expiry", "--evidence", f"merged PR: {url}"),
         ], stop_on_failure=True, restore_when=_merged_restore_reason,
-           verify_post=verify_post)
+           verify_post=verify_post, restore_park_since=since)
     finally:
         try:
             os.unlink(path)
@@ -1294,9 +1384,15 @@ def route_merged(identifier: str, url: str, apply: bool, ls=None) -> tuple[str, 
         return (f"merged PR {url}: a concurrent run removed the block first, so no Done move "
                 f"or note was made here", outcome)
     if outcome == FAILED_UNRESTORED:
+        if "could not be read" in detail:
+            return (f"merged PR {url}: the Done move's outcome is UNKNOWN and the block was "
+                    f"left off rather than restored onto an unknown state ({detail[:200]})", outcome)
         return (f"merged PR {url}: the Done move did NOT finish and the block could NOT be "
                 f"restored ({detail[:200]})", outcome)
     if outcome == FAILED:
+        if _rc != 0:
+            return (f"merged PR {url}: the block removal did NOT finish ({detail[:200]}); "
+                    "no Done move or restore was attempted", outcome)
         return (f"merged PR {url}: the Done move did NOT finish and the block was restored "
                 f"({detail[:200]})", outcome)
     if outcome == CLEARED_SILENT:
@@ -1394,7 +1490,7 @@ def _main(argv=None) -> int:
             print(f"capability-expiry: {ident} merged PR {url}, but the ticket is {state_type}; not routed")
             continue
         if url:
-            line, outcome = route_merged(ident, url, args.apply, ls)
+            line, outcome = route_merged(ident, url, args.apply, ls, since=since)
             print(f"capability-expiry: {ident} " + line)
             counts["merged"] += 1
             if not args.apply:
