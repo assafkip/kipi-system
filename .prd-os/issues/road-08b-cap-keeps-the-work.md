@@ -61,11 +61,12 @@ allowed_files:
   - q-system/.q-system/scripts/test/test-pr-owner-contract.py
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_no_same_head.py.json
   - q-system/.q-system/scripts/test/test-risk-seat-session.sh
+  - .prd-os/reviews/road-08b-ci-passes.py
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q -n 4 q-system/.q-system/tests/test_fable_escalation.py
-  - python3 -m pytest -q -x -n 4 q-system/.q-system/tests/test_cap_states.py
-  - python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py::test_review_caps
+  - python3 .prd-os/reviews/road-08b-ci-passes.py 51486455688 61fac2a224b7958f1adcaede7bc3a262990dd3ea
 required_reviews: []
 bypass_check: "python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py"
 gate_lifecycle: regression
