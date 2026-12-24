@@ -3356,7 +3356,9 @@ REVIEWED_BY="$CODEX_MODEL"
 # The record path comes from the ONE resolver (repo-slug-lib.sh), passed in as
 # argv 16 rather than rebuilt in python -- a second place that knows the naming
 # rule is a second writer, which is the defect class this repo keeps finding.
-KIPI_USABLE_ROUND="$((PRIOR_ROUNDS + 1))" python3 - "$PR" "$ISSUE" "$VERDICT" "$REVIEW" "$(TS)" "$STATED_VERDICT" "$DERIVED_VERDICT" "$ROUND" "$HEAD_SHA" "$VERDICT_DIR" "$ENGINE" "$INVOKER" "$REVIEW_USABLE" "$REVIEWED_BY" "$DEGRADED" "$(verdict_record_write_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "${REVIEW_BASE:-}" <<'PY'
+# Whether this reviewer could run the code, asked once, for the record and the round's row (ASK-7844).
+SEAT_TOOLS="$(python3 "${SCRIPT_DIR:-.}/review-rounds.py" tools --by "$REVIEWED_BY" --review "$REVIEW" 2>/dev/null || true)"
+KIPI_SEAT_TOOLS="$SEAT_TOOLS" KIPI_USABLE_ROUND="$((PRIOR_ROUNDS + 1))" python3 - "$PR" "$ISSUE" "$VERDICT" "$REVIEW" "$(TS)" "$STATED_VERDICT" "$DERIVED_VERDICT" "$ROUND" "$HEAD_SHA" "$VERDICT_DIR" "$ENGINE" "$INVOKER" "$REVIEW_USABLE" "$REVIEWED_BY" "$DEGRADED" "$(verdict_record_write_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "${REVIEW_BASE:-}" <<'PY'
 import json, os, sys
 (pr, issue, verdict, review, ts, stated, derived, rnd, head_sha, verdict_dir,
  engine, invoker, usable, reviewed_by, degraded) = sys.argv[1:16]
@@ -3393,6 +3395,8 @@ if review_base:
 # make a first real review "round 3".
 if usable == "1" and os.environ.get("KIPI_USABLE_ROUND", "").isdigit():
     record["usable_round"] = int(os.environ["KIPI_USABLE_ROUND"])
+if os.environ.get("KIPI_SEAT_TOOLS") in ("0", "1"):
+    record["tools"] = os.environ["KIPI_SEAT_TOOLS"] == "1"
 if os.environ.get("KIPI_SEATS_FAILED", "").strip():
     record["seats_failed"] = os.environ["KIPI_SEATS_FAILED"].strip().splitlines()
 json.dump(record, open(out, "w"), indent=2)
@@ -3409,7 +3413,7 @@ PY
 [ "$REVIEW_USABLE" = 1 ] && python3 "$SCRIPT_DIR/review-rounds.py" consume --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" 2>/dev/null
 if [ "$REVIEW_USABLE" = 1 ] && [ -n "$WORK_BRANCH$WORK_ISSUE" ]; then
   python3 "$SCRIPT_DIR/review-rounds.py" record --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" \
-    --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --review "$REVIEW" \
+    --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --review "$REVIEW" --tools "${SEAT_TOOLS:-}" \
     || echo "  WARN: could not record this round against its work (issue $WORK_ISSUE, branch $WORK_BRANCH)" >&2
 fi
 
