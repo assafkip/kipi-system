@@ -31,7 +31,7 @@ THE FOUR DECISIONS, MADE (ASK-295's Definition of Ready)
 2. WHERE THE CONSUMER RUNS: inside the existing registry-driven dispatcher
    (kipi-dispatch.sh), as a preferred pick ahead of a fresh issue -- NOT a new
    launchd job. Per-repo jobs die silently (the income-scanner scar: 6 days dark)
-   and the dispatcher already owns every cap this needs: MAX_CONCURRENT, the
+   and the dispatcher already owns every bound this needs: the lane count, the
    daily budget, the liveness assert, the notify sink. A second job would be a
    second copy of all four, drifting.
 
