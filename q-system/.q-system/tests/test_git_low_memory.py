@@ -1,6 +1,6 @@
 """git-low-memory.sh (ASK-7562): `git grep` gets byte patterns, every other git call is untouched.
 
-A stand-in git prints what reached it. Nothing here reads or writes the live ~/.local/bin.
+A stand-in git prints what reached it. Nothing here reads or writes the live shims folder.
 """
 import json
 import os
@@ -100,12 +100,51 @@ def test_the_installer_never_writes_over_another_git(tmp_path):
 def test_the_machine_copy_is_declared():
     row = [c for c in json.load(open(os.path.join(SCRIPTS, "..", "deployed-copies.json")))["copies"]
            if c["name"] == "git_low_memory"][0]
-    assert row["dst"] == ".local/bin/git" and row["dst_env"] == "KIPI_GIT_LOW_MEMORY_DST"
+    assert row["dst"] == ".local/state/kipi/shims/git" and row["dst_env"] == "KIPI_GIT_LOW_MEMORY_DST"
     assert row["src"].endswith("/git-low-memory.sh") and row["installer"].endswith("/install-git-low-memory.sh")
 
 
+HOOK = os.path.join(SCRIPTS, "..", "..", "..", "plugins", "kipi-core", "hooks", "git-low-memory-path.sh")
+
+
+def test_a_session_gets_the_wrapper_and_two_starts_add_one_line(world, tmp_path):
+    env_file = tmp_path / "env.sh"
+    env_file.write_text("export OTHER=1\n")
+    e = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "KIPI_SHIMS_DIR": world.shim, "CLAUDE_ENV_FILE": str(env_file)}
+    for _ in range(2):
+        assert subprocess.run(["/bin/sh", HOOK], env=e, timeout=20).returncode == 0
+    assert len(env_file.read_text().splitlines()) == 2
+
+    def which():
+        return subprocess.run(["/bin/bash", "-c", '. "$1"; . "$1"; command -v git; echo "$PATH"', "x", str(env_file)],
+                              env=e, capture_output=True, text=True, timeout=20).stdout.splitlines()
+    assert which() == [world.shim + "/git", world.shim + ":/usr/bin:/bin"]
+    os.remove(world.shim + "/git")
+    assert which() == ["/usr/bin/git", "/usr/bin:/bin"], "a wrapper taken away leaves the plain git"
+
+
+def test_the_hook_is_wired_and_a_start_without_an_env_file_is_quiet(tmp_path):
+    hooks = json.load(open(os.path.join(os.path.dirname(HOOK), "hooks.json")))["hooks"]["SessionStart"]
+    assert any("git-low-memory-path.sh" in h["command"] for g in hooks for h in g["hooks"])
+    r = subprocess.run(["/bin/sh", HOOK], env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}, capture_output=True, timeout=20)
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
+
+
+@pytest.mark.parametrize("script", ["linear-worker.sh", "pr-review-agent.sh", "fleet-run.sh"])
+def test_a_fleet_script_takes_the_wrapper_when_it_is_there(world, tmp_path, script):
+    lines = [l for l in open(os.path.join(SCRIPTS, script)) if "kipi/shims/git" in l]
+    assert len(lines) == 1
+
+    def path():
+        return subprocess.run(["/bin/bash", "-c", "set -uo pipefail\n" + lines[0] + 'echo "$PATH"'], capture_output=True, text=True,
+                              env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}, timeout=20).stdout.strip()
+    assert path() == "/usr/bin:/bin"
+    put(str(tmp_path / ".local/state/kipi/shims/git"), src=SHIM)
+    assert path() == str(tmp_path / ".local/state/kipi/shims") + ":/usr/bin:/bin"
+
+
 def test_the_reader_with_its_own_path_gets_it_too():
-    """bedrock_review.py gives its commands a fixed PATH without ~/.local/bin."""
+    """bedrock_review.py gives its commands a fixed PATH."""
     text = open(os.path.join(SCRIPTS, "bedrock_review.py")).read()
     assert '"LC_CTYPE": "C"' in text
 

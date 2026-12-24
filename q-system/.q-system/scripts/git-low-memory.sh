@@ -1,5 +1,6 @@
 #!/bin/sh
-# git, first on PATH as ~/.local/bin/git: `git grep` runs with byte patterns, everything else is untouched.
+# git for the fleet, first on PATH from ~/.local/state/kipi/shims: `git grep` runs with byte patterns,
+# everything else is untouched. Never in ~/.local/bin: the founder's own terminal keeps the plain git.
 #
 # WHY (ASK-7562, 2026-12-24). `git grep -E 'a|b|c'` reads pictures and PDFs as text, and macOS's
 # pattern library in a UTF-8 locale then takes memory for every word times every byte of a line. One
