@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -26,6 +27,7 @@ TOOL = HERE / "pr_verify.py"
 
 FAILURES: list[str] = []
 CHECKS = 0
+START = time.time()
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -172,7 +174,8 @@ def main() -> int:
         for f in FAILURES:
             print("  " + f + "\n")
         return 1
-    print("ok  %d/%d checks passed" % (CHECKS, CHECKS))
+    # ci_reverify.py reads this shape only; "18/18 checks passed" was "no count" there (PR #1677).
+    print("%d passed in %.2fs" % (CHECKS, time.time() - START))
     return 0
 
 

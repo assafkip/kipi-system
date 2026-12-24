@@ -7,9 +7,11 @@ parent_prd: linear:ASK-7444
 allowed_files:
   - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/scripts/test/test-worker-build-route.sh
+  - q-system/.q-system/scripts/test_pr_verify.py
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-worker-build-route.sh
+  - python3 q-system/.q-system/scripts/test_pr_verify.py
 required_reviews: []
 work_order: stated
 new_files: []
