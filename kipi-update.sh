@@ -107,28 +107,19 @@ unlanded_sync_scan() {
 SYNC_CARRY_HANDOFF=""
 SYNC_CARRY_OPENED=""
 #
-# A checkout on another branch gets TWO: one for that branch and one for the default
-# branch. Two projects work on a case branch, so no sync ever reached their main, and
-# every worktree and GitHub run there kept the old files (ASK-7405, 2026-12-24).
+# ONE PR per project, to its default branch, whatever branch the checkout is on. Two
+# projects work on a case branch: their sync PR went to that branch, so no sync ever
+# reached their main, and every worktree and GitHub run there kept the old files
+# (ASK-7405, 2026-12-24). A clone that does not know its default branch uses its own.
 carry_unlanded_sync() {
-  local cur remote main
-  carry_sync_to "$@" ""
-  cur="$(git -C "$1" symbolic-ref -q --short HEAD)" || return 0
-  remote="$(git -C "$1" config --get "branch.$cur.remote")" || return 0
-  main="$(git -C "$1" symbolic-ref -q --short "refs/remotes/$remote/HEAD")" || return 0
-  main="${main#"$remote"/}"
-  if [ "$(git -C "$1" config --get "branch.$cur.merge")" != "refs/heads/$main" ]; then
-    carry_sync_to "$@" "$main"
-  fi
-}
-carry_sync_to() {
   local path="$1" name="$2" mode="$3" prefix="$4" cur remote merge base up tmp tree branch n
   local skipped edits sha url tip tip_tree rurl named body
   local -a parents repo_arg
   cur="$(git -C "$path" symbolic-ref -q --short HEAD)" || return 0
   remote="$(git -C "$path" config --get "branch.$cur.remote")" || return 0
   merge="$(git -C "$path" config --get "branch.$cur.merge")" || return 0
-  base="${5:-${merge#refs/heads/}}"
+  base="$(git -C "$path" symbolic-ref -q --short "refs/remotes/$remote/HEAD")" || base="$remote/${merge#refs/heads/}"
+  base="${base#"$remote"/}"
   up="$(git -C "$path" rev-parse -q --verify "refs/remotes/$remote/$base^{commit}")" || return 0
   tmp="$(mktemp -d)"
   git -C "$path" log --no-merges --fixed-strings --grep='[no-issue: fleet updater skeleton sync]' \
