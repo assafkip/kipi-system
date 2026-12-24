@@ -379,10 +379,11 @@ def hand_to_fleet(row: dict, lanes: set) -> str:
 
 def open_alert(message: str, label: str) -> str:
     """The identifier of the OPEN ticket alert-to-linear already holds for this exact
-    message shape, or "". Read through alert-to-linear's own fingerprint() and state
-    file, so "the same finding" has one definition (its dedupe). slack-notify.sh
-    prefixes "[label] ", so the shape is computed on that. Any failed read returns "":
-    the caller then files as before, and a lost escalation never swallows a filing."""
+    message shape, or "". Read through alert-to-linear's own fingerprint(), state
+    file and ticket_is_open(), so "the same finding" and "still open" each have one
+    definition (its dedupe). slack-notify.sh prefixes "[label] ", so the shape is
+    computed on that. Any failed read returns "": the caller then files as before,
+    and a lost escalation never swallows a filing."""
     state_dir = os.environ.get("KIPI_ALERT_STATE_DIR", "")
     if not state_dir and (os.environ.get("PYTEST_CURRENT_TEST")
                           or os.environ.get("KIPI_LINEAR_API_URL")):
@@ -399,8 +400,7 @@ def open_alert(message: str, label: str) -> str:
         ls = _load("ls_for_open_alert", HERE / "linear-sync.py")
         issue = (ls.graphql(a2l.ISSUE_STATE_QUERY,
                             {"id": prior.get("issue_id") or ident}) or {}).get("issue") or {}
-        kind = ((issue.get("state") or {}).get("type") or "").lower()
-        if issue.get("id") and kind not in ("completed", "canceled"):
+        if a2l.ticket_is_open(issue):
             return issue.get("identifier") or ident
     except Exception:  # noqa: BLE001 - see docstring: fall through to filing
         return ""
