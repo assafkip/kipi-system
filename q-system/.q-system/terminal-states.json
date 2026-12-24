@@ -638,16 +638,6 @@
       }
     },
     {
-      "id": "converge-degraded-approval-held",
-      "source": "converge",
-      "class": "infra-failure",
-      "marker": "but that verdict came from the DEGRADED Opus fallback",
-      "sites": 1,
-      "what": "UNREACHABLE since ASK-3832. This was exit 7 on rework_gate returning 50 (a degraded approval). rework_gate no longer returns 50 for any input (test-degraded-approval-gate.sh case 5 sweeps all 525 combinations), so this branch cannot fire; a degraded approval now reaches converge-verdict-terminal like any approval.",
-      "terminal": true,
-      "rationale": "Registered only because the dead branch is still in converge.sh source, and the validator enumerates exits from source. RULE-2026-11-06-C ruled that a degraded (Opus) approval is an approval and removed gate 50; ASK-3832 removed it from the lib and the worker. converge.sh was outside that PR's file list, so its branch stays until a converge.sh change deletes it together with this row. terminal:true is honest here: a branch no input reaches strands nothing."
-    },
-    {
       "id": "converge-verdict-terminal",
       "source": "converge",
       "class": "done",
