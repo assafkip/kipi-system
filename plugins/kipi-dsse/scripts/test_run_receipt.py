@@ -228,10 +228,44 @@ def test_a_run_step_with_a_home_path_is_refused_before_the_merge(tmp_path):
     _declared(repo, step)
     r = _issue(repo, "amend", "--reason", "declare the run step")
     assert r.returncode == 2 and "absolute or home path" in r.stderr, r.stdout + r.stderr
-    # An order loaded before this rule already holds the step in its state.
+    # An order loaded before this rule already holds the step. With a run on record the close would
+    # write the command into the public ledger.
     _edit_state(repo, lambda st: st.update({"run_step_snapshot": step}))
+    _edit_state(repo, lambda st: st["receipts"].update({"ran": "2026-12-23T00:00:00Z"}))
     r = _issue(repo, "close")
     assert r.returncode == 2 and "absolute or home path" in r.stderr, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("step", [
+    # ASK-7844 and ASK-7822, in progress on 2026-12-24, word for word up to their first command.
+    "printf 'a/b.py\\n' > /tmp/road08a-code.txt && python3 tool.py",
+    "python3 q-system/.q-system/scripts/weekly-improve.py > /tmp/kipi-weekly-improve-check.txt; echo PASS",
+], ids=["ASK-7844", "ASK-7822"])
+def test_an_order_in_progress_keeps_its_step(tmp_path, step):
+    """PR 1595 round 5: `load` refused both, and neither lane could go on."""
+    repo, *_ = _world(tmp_path, step=None)
+    _declared(repo, step)
+    spec = repo / ".prd-os/issues/probe-1.md"
+    fresh = ("--state-dir", str(tmp_path / "fresh"), "load", "probe-1")
+    assert "status: in-progress" in spec.read_text()
+    r = _issue(repo, *fresh)
+    assert r.returncode == 0, r.stdout + r.stderr
+    text = spec.read_text()
+    spec.write_text(text.replace("status: in-progress", "status: open", 1))
+    r = _issue(repo, "--state-dir", str(tmp_path / "new"), "load", "probe-1")
+    assert r.returncode == 2 and "absolute or home path" in r.stderr, r.stdout + r.stderr
+    spec.write_text(text)
+    # Amended for another reason it stays. Changed to another such path it is a new step.
+    _edit_state(repo, lambda st: st.update({"run_step_snapshot": step}))
+    r = _issue(repo, "amend", "--reason", "another file")
+    assert r.returncode == 0, r.stdout + r.stderr
+    _declared(repo, step + " > ~/out")
+    r = _issue(repo, "amend", "--reason", "another step")
+    assert r.returncode == 2 and "absolute or home path" in r.stderr, r.stdout + r.stderr
+    _declared(repo, step)
+    _ready(repo)
+    r = _issue(repo, "close")
+    assert r.returncode == 0 and json.loads(r.stdout)["run"] == "after the merge: pending", r.stdout + r.stderr
 
 
 def test_the_home_path_rule_is_the_ledger_gates_rule():
