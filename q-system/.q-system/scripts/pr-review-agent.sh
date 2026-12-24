@@ -2330,6 +2330,12 @@ if [ "$EXCLUDED_COUNT" -gt 0 ]; then
   NOTE: $EXCLUDED_COUNT case-data paths under $CASE_DATA_PATHS are EXCLUDED from pr.diff; their names are in $REVIEW_EXCLUDED_LIST. Do NOT open, read, grep or cite any file under those paths, in the diff or in the tree: they are case data. The one exception is case code that pr.diff itself shows (.py or .sh inside a method/ or tests/ directory); review those files, and open no other file under those paths."
 fi
 
+# What GitHub already ran on this commit (ASK-7973): the read of PR 1576 spent 87 of 96 minutes
+# on tests that were green there. The script gives a State line in every case it can handle.
+CI_STATE_TEXT="$(python3 "$SCRIPT_DIR/review-ci-state.py" --repo "$REVIEW_SLUG" --sha "$HEAD_SHA" --files-from "$PR_CONTEXT_DIR/pr.files" --record-out "$PR_CONTEXT_DIR/ci-tests.txt" 2>>"$PR_CONTEXT_DIR/err")" || CI_STATE_TEXT=""
+[ -n "$CI_STATE_TEXT" ] || CI_STATE_TEXT="State: not known."
+echo "  tests on GitHub: ${CI_STATE_TEXT%%$'\n'*}"
+
 PROMPT="You are reviewing pull request #$PR in $REVIEW_ROOT. You have not seen this
 codebase before, so judge what the code does, not what its comments, commit
 messages or docs say it does.$ROUND_RULE$DELTA_RULE
@@ -2424,11 +2430,29 @@ review and fills the disk. Do not modify the repo, commit or push.
 
 ## Test runs
 
-Run only the test files the PR adds or changes, plus the files that import a
-changed module (find them with grep), passed by path. The whole suite runs in
-CI, not here: a reviewer that ran it repeatedly was killed at the 2400 s cap with
-no verdict (2026-11-10). Run each command once with its output saved under
-\$TMPDIR, then read that file as often as you like.
+What GitHub says about the tests of this commit, asked when this review started:
+
+$CI_STATE_TEXT
+
+$PR_CONTEXT_DIR/ci-tests.txt has one line with result and seconds for each test
+file GitHub ran on this commit. It is long: grep it by path.
+
+- A test file that passed there ran on this commit: do not run it again to see
+  that it passes. Read what it checks.
+- State green or still running: run a test only to prove a finding, by path. The
+  strongest proof is to break or take out the change in your copy of the tree
+  and run its own test: a test that stays green then is a finding. While GitHub
+  is still running, do not wait for it; the merge reads that result, not you.
+- State red: read whether this PR caused it, and report it if it did.
+- State not known: run the test files the PR adds or changes, plus the files
+  that import a changed module (find them with grep), passed by path.
+
+One command ends after 90 seconds, and it leaves nothing running behind it. If a
+proof needs longer, write in the finding what you would run and why, and go on.
+
+The whole suite runs in CI, not here: a reviewer that ran it repeatedly was
+killed at the 2400 s cap with no verdict (2026-11-10). Run each command once with
+its output saved under \$TMPDIR, then read that file as often as you like.
 If the review tree has no virtualenv, use the system python3; if the tests need
 packages it lacks, say so in one line and review by reading.
 

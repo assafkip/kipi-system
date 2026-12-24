@@ -40,6 +40,9 @@
 # rule gate's Stop scan, on purpose (ASK-4769 option b): a read-only reviewer writes no
 # rule file, and the scan's reach into every tree under ~/projects let one unrelated
 # tree's rule debt turn a review verdict UNSTATED.
+# THE 90 SECONDS (ASK-7973): in 7 days 962 of 2,708 command minutes of the reviews came after a
+# command's 90th second. The default alone does not hold it, a reader can ask for ten minutes, and a
+# background command has no limit. What a plain & leaves behind is reviewer-process-guard.py's.
 review_lean_args() {
   local sdir="$1"
   REVIEW_LEAN_ENV=""
@@ -49,7 +52,7 @@ review_lean_args() {
     # one a reviewer can end every other review again (ASK-7562).
     [ -f "$sdir/reviewer-process-guard.py" ] \
       || echo "pr-review-agent: WARN: $sdir/reviewer-process-guard.py is missing; this reviewer can end processes by name" >&2
-    REVIEW_LEAN_ENV="KIPI_REVIEW_SCRIPTS='$sdir' CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 "
+    REVIEW_LEAN_ENV="KIPI_REVIEW_SCRIPTS='$sdir' CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 BASH_DEFAULT_TIMEOUT_MS=90000 BASH_MAX_TIMEOUT_MS=90000 CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 "
     REVIEW_LEAN_FLAGS=" --setting-sources '' --settings '$sdir/../review-lean-settings.json' --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --tools Read,Grep,Glob,Bash --allowedTools Read,Grep,Glob,Bash --disable-slash-commands"
     echo "pr-review-agent: REVIEWER MODE LEAN (default; KIPI_REVIEW_LEAN=0 turns it off): no MCP, no CLAUDE.md or rules, Read/Grep/Glob/Bash only, guard hooks and the project deny list only" >&2
   fi
