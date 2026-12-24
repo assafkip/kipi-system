@@ -36,6 +36,11 @@ six PRs went round the gate by the plain merge command. Now the close happens be
 its receipt says `after_the_merge: pending`. A spec that this PR closes and that has a run step
 therefore needs a close receipt in this PR that says either that, or that the step ran. `closed`
 typed into the file is refused, and an in-progress spec is refused as before.
+
+ONE ORDER PER PR (ASK-4947). ASK-7444 had four open PRs on one order file. Once the first had closed
+it, the next took main in, touched no order, and merged under a scope that was never its own; #1513
+and #1558 did that. So a PR of a Linear ticket brings its own order: the ticket's file, reopened on
+the branch, or a second file such as ASK-7444-janitor.md, which leaves the first PR's file alone.
 """
 from __future__ import annotations
 
@@ -48,6 +53,7 @@ import subprocess
 import sys
 
 SPEC_DIR = ".prd-os/issues/"
+TICKET_RE = re.compile(r"^(ASK-\d+)(?:-[\w-]+)?$")
 SPEC_RE = re.compile(r"^\.prd-os/issues/([^/]+)\.md$")
 RECEIPT_RE = re.compile(r"^\.prd-os/receipts\.d/[^/]+-receipt-[^/]+\.jsonl$")
 
@@ -92,6 +98,12 @@ def run_said(rows: list[dict], spec_id: str) -> bool:
     return last.get("after_the_merge") == "pending" or isinstance(last.get("ran_evidence"), dict)
 
 
+def ticket_of(spec_id: str) -> str:
+    """ASK-7444 for ASK-7444.md and for ASK-7444-janitor.md, "" for an order of no Linear ticket."""
+    m = TICKET_RE.match(spec_id)
+    return m.group(1) if m else ""
+
+
 def names(text: str, spec_id: str) -> bool:
     """True when spec_id appears in text as a whole token (ids carry - and _).
 
@@ -118,6 +130,9 @@ def verdict(pr: dict, files: list[tuple[str, str]], spec_ids: set[str], read_sta
         if m and st != "removed":
             in_diff[m.group(1)] = st
     named = {s for s in spec_ids if names(pr.get("branch", ""), s) or names(pr.get("title", ""), s)}
+    # A second order of a named ticket is this PR's own, so it is named too: `open` does not pass.
+    own = {s for s in in_diff if ticket_of(s) and (ticket_of(s) in named or s in named)}
+    named = {s for s in named if s in in_diff or ticket_of(s) not in {ticket_of(o) for o in own}} | own
     in_body = {s for s in spec_ids if names(pr.get("body", ""), s)} - named - set(in_diff)
 
     bad = []
@@ -127,6 +142,10 @@ def verdict(pr: dict, files: list[tuple[str, str]], spec_ids: set[str], read_sta
             if sid in in_diff and run_unsaid(sid):
                 bad.append(f"{SPEC_DIR}{sid}.md reads closed, but it has a run_step and no close receipt "
                            "in this PR says `ran` or `after_the_merge: pending`")
+            elif sid in named and sid not in in_diff and ticket_of(sid) and not prd_only:
+                bad.append(f"{SPEC_DIR}{sid}.md reads closed, but another PR closed it, so nothing checked "
+                           f"this PR's scope. Reopen it here (issue_runner.py reopen {sid} --reason ...), or "
+                           f"give this PR its own order, {SPEC_DIR}{sid}-<word>.md")
             continue
         if sid in in_body and status == "open":
             continue

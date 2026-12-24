@@ -65,6 +65,28 @@ check("a split PR that adds open specs merges",
       g.verdict(pr(branch="plan/split-p", title="PRD p split into 2 issues"), split, {"a-one", "a-two"},
                 reader({"a-one": "open", "a-two": "open"})), "")
 
+print("-- verdict(), several PRs on one ticket (ASK-4947)")
+tick, two = pr("sana/ask-7444-janitor", "A janitor rule (ASK-7444)"), ("added", ".prd-os/issues/ASK-7444-janitor.md")
+ids = {"ASK-7444", "ASK-7444-janitor"}
+shut = {"ASK-7444": "closed"}
+said = g.verdict(tick, CODE, ids, reader(shut))
+check("an order that another PR closed does not cover this one", "another PR closed it" in said, True)
+check("... and the line names both ways out", ("reopen ASK-7444 " in said, "ASK-7444-<word>.md" in said), (True, True))
+check("the ticket's order closed in this PR merges",
+      g.verdict(tick, CODE + [("modified", ".prd-os/issues/ASK-7444.md")], ids, reader(shut)), "")
+check("a PR of notes only needs no order of its own",
+      g.verdict(tick, [("added", ".prd-os/reviews/ASK-7444/n.json")], {"ASK-7444"}, reader(shut)), "")
+check("a second order, closed here, merges while the first PR's order is still open",
+      g.verdict(tick, CODE + [two], ids, reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})), "")
+for state in ("open", "in-progress"):
+    check(f"a second order that reads {state} is refused",
+          f"ASK-7444-janitor.md reads status: {state}" in
+          g.verdict(tick, CODE + [two], ids, reader({**shut, "ASK-7444-janitor": state})), True)
+check("another ticket's order does not stand in for this one",
+      "ASK-7444.md reads status: in-progress" in
+      g.verdict(tick, CODE + [("added", ".prd-os/issues/ASK-74.md")], ids | {"ASK-74"},
+                reader({"ASK-7444": "in-progress", "ASK-74": "closed"})), True)
+
 print("-- verdict(), the edges")
 in_diff = CODE + [("modified", ".prd-os/issues/gs-x.md")]
 check("a spec in the diff that reads in-progress is refused, whatever the branch says",
