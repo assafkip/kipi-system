@@ -32,7 +32,10 @@ that incident:
               require a zero-open-files check of their own.
   SYMLINKS    never followed; a symlinked entry is skipped.
   DRY DEFAULT --dry prints the plan and deletes nothing; only --apply deletes.
-  LOG         one JSON line per action in ~/.config/kipi/disk-janitor.log.
+  LOG         one JSON line per action in ~/.config/kipi/disk-janitor.log. What
+              was only looked at (skip, would-delete) goes to
+              disk-janitor-last-<kind>.log next to it, replaced by the next run
+              of that kind: apply (daily), floor, released, saves or dry.
   ALERT       a delete error goes to slack-notify.sh (Sana's Linear triage,
               founder-notifications.md), once per PATH: a builder can fix it. The
               path is remembered until it is gone. Exit 1 means a delete failed and
@@ -96,6 +99,12 @@ HARD_FLOOR_GB. Every floor check (5 min) also takes a marked folder, whatever th
 To keep a folder, put a file
 .scratch-keep-until in it with one line, YYYY-MM-DD: it stays through that day.
 
+ASK-7562 (2026-12-23): the salvage store had no exit, so saves of removed worktrees
+stood forever. drop_saves groups the files a salvage.jsonl row links and drops a
+group only when origin provably holds every byte, or when it is an old temp save
+with no bundle and no git data. The daily run (--apply) does it. It waited for a first run
+by hand until 2026-12-24, and nobody made one, so the exit never ran.
+
 Test env overrides (all optional): JANITOR_HOME, JANITOR_TMPBASE, JANITOR_NOW
 (epoch seconds), JANITOR_LOG, JANITOR_LIVE (JSON list of paths; replaces the
 lsof census), JANITOR_NO_OPENFILES=1 (skip the per-rule lsof +D check),
@@ -106,12 +115,15 @@ OpenCode VACUUM), the OpenCode db is read under JANITOR_HOME (ASK-7844), JANITOR
 or null for an unreadable process table), JANITOR_APPS (where installed apps live). Tests: test_disk_janitor_reclaim.py. JANITOR_NO_UV=1 skips `uv cache prune` (tests set it).
 """
 import argparse
+import base64
 import copy
 import ctypes
+import csv
 import errno
 import fcntl
 import fnmatch
 import glob
+import gzip
 import hashlib
 import io
 import json
@@ -124,6 +136,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import uuid
 import zlib
@@ -163,6 +176,12 @@ CENSUS_FRESH_S = 60.0       # how long the list of open files may keep a folder
 # A lane writes the day it needs a folder through. A bad date keeps it too: the
 # marker says a person wants it, and it never gets to guess the date.
 KEEP_MARKER = ".scratch-keep-until"
+# The audit archive is written once a day by the rotation, so a file of 2 days is
+# finished.
+AUDIT_COMPRESS_DAYS = 2
+# ~/.claude/audit/rotate.sh deletes *.log at find's -mtime +90. A .log.gz is out of its
+# reach, so the janitor holds the same limit (PR 1552 round 1: they would stay for good).
+AUDIT_KEEP_DAYS = 90
 # OpenCode rereads a printed command's output at once; a big one is only worth
 # keeping for the rule's one hour, and a small one for LOW_DISK_IDLE_DAYS.
 TOOL_OUTPUT_HUGE = 100 * 1024 * 1024
@@ -170,6 +189,11 @@ SECRET_NAMES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*",
                 "id_ed25519*", "credentials*")
 SECRET_SAMPLES = (".example", ".sample", ".template")
 LISTING = ".kipi-names.tsv"
+# ASK-7562 (2026-12-23): a pack under 1 MB is saved like any file. A bigger one
+# is asked object by object, because a clone's pack holds what GitHub has too.
+PACK_ASK_BYTES = 1 << 20
+QUARANTINE_PART_RE = re.compile(r"^(?:tmp_objdir-)?incoming-[A-Za-z0-9]{6}$")
+TMP_PACK_RE = re.compile(r"^tmp_pack_[A-Za-z0-9]{6}$")
 
 
 def is_secret(path):
@@ -410,7 +434,12 @@ def finished_pr_gate(ctx, path):
     except OSError:
         holder = ""
     if holder.isdigit() and _pid_alive(int(holder)):
-        return ("skip-lock-held", "review lock held by live pid %s" % holder)
+        try:            # a number given out again is no holder (ASK-7562)
+            again = _fleet_floor()[1]._started_after(int(holder), path + ".lock")
+        except Exception:
+            again = False
+        if not again:
+            return ("skip-lock-held", "review lock held by live pid %s" % holder)
     slug = "%s/%s" % (m.group(1), m.group(2))
     state = ctx.pr_state(slug, m.group(3))
     if state in ("MERGED", "CLOSED"):
@@ -1323,6 +1352,66 @@ def _github_remotes(repo):
     return names
 
 
+def _rev_list_ids(repo, revisions):
+    """(object ids, None) from git rev-list --objects for revisions, or
+    (None, why) when git fails or times out. One proof for held_objects and for
+    the saves step's fresh view of origin."""
+    cmd = ["git", "--no-replace-objects", "-C", repo, "rev-list", "--objects",
+           "--no-object-names"] + list(revisions)
+    why = None
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        why = "git rev-list timed out after 120 s"
+    except OSError as e:
+        why = "cannot run git rev-list: %s" % e
+    if why is None and r.returncode != 0:
+        detail = (r.stderr or r.stdout).strip()
+        why = "git rev-list exited %d" % r.returncode
+        if detail:
+            why += ": " + detail
+    if why is not None:
+        return None, why
+    ids = set()
+    for line in r.stdout.splitlines():
+        line = line.strip()
+        if len(line) == 40:
+            try:
+                ids.add(bytes.fromhex(line))
+            except ValueError:
+                pass
+    return ids, None
+
+
+def _plain_git_env():
+    """The environment for a git question: no caller GIT_* setting can redirect it,
+    and a config elsewhere cannot add objects (ASK-7562, 2026-12-23)."""
+    env = dict((name, value) for name, value in os.environ.items()
+               if not name.startswith("GIT_"))
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def _held_ids(ctx, repos):
+    """The loop held_objects and held_for_packs share: ids reachable from a GitHub
+    remote ref of each repo, and a note when git cannot answer."""
+    held = set()
+    for repo in repos:
+        remotes = _github_remotes(repo)
+        if remotes is None:
+            ctx.log("held-objects", repo, "note", reason="%s: git cannot list its remotes" % repo)
+        if not remotes:
+            continue
+        revisions = ["--glob=refs/remotes/%s/*" % name for name in remotes]
+        ids, why = _rev_list_ids(repo, revisions)
+        if why is not None:
+            ctx.log("held-objects", repo, "note", reason=("%s: %s" % (repo, why))[:500])
+            continue
+        held |= ids
+    return held
+
+
 def held_objects(ctx):
     """Once per run: the ids reachable from refs/remotes/<name>/* of the GitHub remotes
     of every fleet repo.
@@ -1333,40 +1422,156 @@ def held_objects(ctx):
     """
     if ctx.held_ids is not None:
         return ctx.held_ids
-    held = set()
-    for repo in _fleet_repos(ctx):
-        why = None
-        remotes = _github_remotes(repo)
-        if remotes is None:
-            ctx.log("held-objects", repo, "note", reason="%s: git cannot list its remotes" % repo)
-        if not remotes:
-            continue
-        cmd = ["git", "--no-replace-objects", "-C", repo, "rev-list", "--objects",
-               "--no-object-names"]
-        cmd += ["--glob=refs/remotes/%s/*" % name for name in remotes]
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        except subprocess.TimeoutExpired:
-            why = "git rev-list timed out after 120 s"
-        except OSError as e:
-            why = "cannot run git rev-list: %s" % e
-        if why is None and r.returncode != 0:
-            detail = (r.stderr or r.stdout).strip()
-            why = "git rev-list exited %d" % r.returncode
-            if detail:
-                why += ": " + detail
-        if why is not None:
-            ctx.log("held-objects", repo, "note", reason=("%s: %s" % (repo, why))[:500])
-            continue
-        for line in r.stdout.splitlines():
-            line = line.strip()
-            if len(line) == 40:
-                try:
-                    held.add(bytes.fromhex(line))
-                except ValueError:
-                    pass
-    ctx.held_ids = held
+    ctx.held_ids = _held_ids(ctx, _fleet_repos(ctx))
+    return ctx.held_ids
+
+
+def _pack_repo_borrows(repo):
+    """True for a repo whose object store can hold borrowed objects, or whose
+    alternate list cannot be read: its remote refs must not vouch for a pack.
+
+    A real project that borrowed from the scratch folder once "held" what only
+    that folder had (ASK-7562, 2026-12-23). A missing info folder is not a borrow.
+    """
+    dotgit = os.path.join(repo, ".git")
+    objects = os.path.join(dotgit, "objects")
+    info = os.path.join(objects, "info")
+    for folder in (repo, dotgit, objects, info):
+        if os.path.lexists(folder) and not os.access(folder, os.R_OK | os.X_OK):
+            return True
+    return os.path.lexists(os.path.join(info, "alternates"))
+
+
+def held_for_packs(ctx):
+    """The ids that vouch for a pack: held_objects minus every repo that borrows.
+
+    When no repo borrows, this is exactly held_objects(ctx), computed once. The
+    answer is memoized on the context because each pack asks separately.
+    """
+    cached = getattr(ctx, "pack_held_ids", None)
+    if cached is not None:
+        return cached
+    repos = _fleet_repos(ctx)
+    borrowing = set(repo for repo in repos if _pack_repo_borrows(repo))
+    if not borrowing:
+        held = held_objects(ctx)
+    else:
+        held = _held_ids(ctx, [repo for repo in repos if repo not in borrowing])
+    ctx.pack_held_ids = held
     return held
+
+
+class _GitIndexError(Exception):
+    pass
+
+
+def _run_git(args, input_text=None, env=None):
+    """One git call for the pack proof. stdout is never kept; the answer is the exit."""
+    kwargs = dict(cwd="/", env=env or _plain_git_env(), stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL, timeout=900)
+    if input_text is None:
+        kwargs["stdin"] = subprocess.DEVNULL
+    else:
+        kwargs.update(input=input_text, text=True)
+    return subprocess.run(args, **kwargs)
+
+
+def _index_line_id(line):
+    """(lowercase hex, raw id) of one `git show-index` line, or raise _GitIndexError."""
+    parts = line.split()
+    if len(parts) < 2 or not parts[0].isdigit():
+        raise _GitIndexError()
+    try:
+        text = parts[1].decode("ascii")
+    except UnicodeDecodeError:
+        raise _GitIndexError()
+    if len(text) != 40:
+        raise _GitIndexError()
+    try:
+        raw = bytes.fromhex(text)
+    except ValueError:
+        raise _GitIndexError()
+    return text.lower(), raw
+
+
+def _show_index_ids(idx):
+    """Yield the ids `git show-index` reads from idx. The output is a temporary file,
+    so a large pack's index is never held whole in memory."""
+    try:
+        src = open(idx, "rb")
+    except OSError:
+        raise _GitIndexError()
+    try:
+        out = tempfile.TemporaryFile()
+    except OSError:
+        src.close()
+        raise _GitIndexError()
+    with src, out:
+        try:
+            done = subprocess.run(["git", "show-index"], cwd="/", env=_plain_git_env(),
+                                  stdin=src, stdout=out, stderr=subprocess.DEVNULL, timeout=900)
+        except (OSError, subprocess.SubprocessError):
+            raise _GitIndexError()
+        if done.returncode != 0:
+            raise _GitIndexError()
+        out.seek(0)
+        for line in out:
+            yield _index_line_id(line)
+
+
+def pack_only_here(ctx, path, st):
+    """Sorted 40-hex ids in the pack at path that held_for_packs lacks, or None.
+
+    Git re-hashes the pack through verify-pack first. Any git failure, a malformed
+    index, a changed pack, or more than 200000 missing objects is no answer.
+    """
+    if not path.endswith(".pack"):
+        return None
+    idx = path[:-len(".pack")] + ".idx"
+    try:
+        idx_st = os.lstat(idx)
+    except OSError:
+        return None
+    if not stat.S_ISREG(idx_st.st_mode):
+        return None
+    cache = getattr(ctx, "pack_asked", None)
+    if cache is None:
+        ctx.pack_asked = cache = {}
+    key = (st.st_ino, st.st_size, st.st_mtime_ns)
+    if path in cache and cache[path][:3] == key:
+        return cache[path][3]
+    try:
+        done = _run_git(["git", "verify-pack", idx])
+    except (OSError, subprocess.SubprocessError):
+        done = None
+    if done is None or done.returncode != 0:
+        cache[path] = key + (None,)
+        return None
+    try:
+        held = held_for_packs(ctx)
+    except (OSError, subprocess.SubprocessError):
+        cache[path] = key + (None,)
+        return None
+    missing = set()
+    try:
+        for _hex, raw in _show_index_ids(idx):
+            if raw not in held:
+                missing.add(raw)
+                if len(missing) > 200000:
+                    cache[path] = key + (None,)
+                    return None
+    except (_GitIndexError, OSError, subprocess.SubprocessError):
+        cache[path] = key + (None,)
+        return None
+    try:
+        now = os.lstat(path)
+    except OSError:
+        return None
+    if not _same_entry(st, now):
+        return None
+    ids = sorted(raw.hex() for raw in missing)
+    cache[path] = key + (ids,)
+    return ids
 
 
 def _open_for_owner(ctx, top):
@@ -1496,24 +1701,28 @@ def _compressed_size(top, seen, save, limit):
     return total + len(comp.flush())
 
 
-def check_save_pays(ctx, top, seen, save, nbytes):
+def check_save_pays(ctx, top, seen, save, nbytes, and_git=False):
     """Keep a folder whose save would not free space or would not fit.
 
     The only limits on a save (item 45): one over 1 MB takes at most half of what the
     delete gives back, and it leaves HARD_FLOOR_GB. Not the fleet's stop: the delete gives
     back more than the save took, and just above the stop a released folder stayed until the
-    disk was worse (ASK-7790)."""
-    if not save:
-        return
+    disk was worse (ASK-7790).
+
+    Returns what the objects of git packs may take beside this save (and_git), under the same
+    limit. Both count compressed: 30 MB of text once left a budget below zero, and one local
+    commit kept the folder in every run (PR 1619 review)."""
     mb = 1024.0 * 1024.0
+    if not save:
+        return max(mb, nbytes / 2.0)
     twins = _twins(seen, save)
     save = dict((rel, cid) for rel, cid in save.items() if rel not in twins)
     raw = sum(seen[rel].st_size for rel in save)
     need = raw
     limit = nbytes / 2.0
-    if raw > max(mb, limit):
-        need = _compressed_size(top, seen, save, limit)
-        if need > limit:
+    if and_git or raw > max(mb, limit):
+        need = min(raw, _compressed_size(top, seen, save, max(mb, limit)))
+        if raw > max(mb, limit) and need > limit:
             biggest = max(sorted(save), key=lambda rel: seen[rel].st_size)
             raise Kept("skip-save-too-big",
                        "deleting it frees %.1f MB, and a save of the %d files (%.1f MB) that only it has "
@@ -1524,6 +1733,7 @@ def check_save_pays(ctx, top, seen, save, nbytes):
         raise Kept("skip-no-room",
                    "%.2f GB free, and a save of %.2f GB must leave %.2f GB"
                    % (free, need / GB, HARD_FLOOR_GB))
+    return max(mb, limit) - need
 
 
 def rebuilt(rel, seen, top):
@@ -1555,6 +1765,95 @@ def rebuilt(rel, seen, top):
             and size == (st.st_size & 0xffffffff))
 
 
+def _read_record(path):
+    """{path in the package: {sha256 hex}} of one installed package's RECORD; {} if unreadable."""
+    found = {}
+    try:
+        with open(path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+            for row in csv.reader(fh):
+                if len(row) < 2 or not row[1].startswith("sha256="):
+                    continue
+                name, encoded = row[0], row[1][len("sha256="):]
+                if not encoded or name.startswith("/") or ".." in name:
+                    continue
+                digest = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).hex()
+                found.setdefault(name, set()).add(digest)
+    except (OSError, csv.Error, ValueError):
+        return {}
+    return found
+
+
+def _from_index(site):
+    """True when a uv cache links its public index entry to the package folder site.
+
+    uv keeps <cache>/wheels-v6/pypi/<name>/<version>-<tags> as a link to
+    <cache>/archive-v0/<id>. A wheel built here has its link in another folder than pypi."""
+    site = os.path.realpath(site)
+    store = os.path.dirname(site)
+    if not re.match(r"^archive-v[0-9]+$", os.path.basename(store)):
+        return False
+    cache = glob.escape(os.path.dirname(store))
+    for info in glob.glob(os.path.join(glob.escape(site), "*.dist-info")):
+        name = re.sub(r"[-_.]+", "-", os.path.basename(info).split("-", 1)[0].lower())
+        for link in glob.glob(os.path.join(cache, "wheels-v*", "pypi", glob.escape(name), "*")):
+            if os.path.islink(link) and os.path.realpath(link) == site:
+                return True
+    return False
+
+
+def _add_record(records, path):
+    site = os.path.dirname(os.path.dirname(path))
+    index = _from_index(site)
+    for name, digests in _read_record(path).items():
+        known = records.setdefault(name, {})
+        for digest in digests:
+            known[digest] = known.get(digest, False) or index
+
+
+def package_records(ctx, top, seen):
+    """[the Mac's own uv cache, the packages under top], each {path in the package:
+    {sha256 hex: True if the public index has it}}.
+
+    ASK-7562, 2026-12-23: certifi's public cacert.pem kept a 1.3 GB package cache on a full
+    disk, and every venv and every pip or uv cache holds that file. The Mac's own cache is
+    asked too: a run had taken certifi's record as a part of its own, and the file stayed.
+    A direct_url.json says the package came from a folder, a file or a repository."""
+    if getattr(ctx, "uv_records", None) is None:
+        ctx.uv_records = {}
+        for path in glob.glob(os.path.join(glob.escape(ctx.home), ".cache", "uv", "archive-v*",
+                                           "*", "*.dist-info", "RECORD")):
+            _add_record(ctx.uv_records, path)
+    own = {}
+    for rel, st in seen.items():
+        folder, name = os.path.split(rel)
+        if (name == "RECORD" and folder.endswith(".dist-info") and stat.S_ISREG(st.st_mode)
+                and os.path.join(folder, "direct_url.json") not in seen):
+            _add_record(own, os.path.join(top, rel))
+    return [ctx.uv_records, own]
+
+
+def from_package(top, rel, st, records):
+    """Is this a file of a published package, by content? "index": the public index has it.
+    "listed": a package's record names it with these bytes, so it is no secret of ours, but
+    nothing says it can be downloaded again. None: neither."""
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    parts = rel.split(os.sep)
+    tails = ["/".join(parts[i:]) for i in range(len(parts))]
+    known = [record[tail] for tail in tails for record in records if tail in record]
+    if not known:
+        return None
+    digest = hashlib.sha256()
+    try:
+        with open(os.path.join(top, rel), "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    found = [each[digest.hexdigest()] for each in known if digest.hexdigest() in each]
+    return None if not found else "index" if any(found) else "listed"
+
+
 def prove(ctx, top, own_tree=False):
     """(seen, save): every entry under top, and the entries no remote holds.
 
@@ -1568,17 +1867,40 @@ def prove(ctx, top, own_tree=False):
     return seen, save
 
 
-def prove_named(ctx, top, own_tree=False, archived=(), made=None, no_save=()):
+def _unfinished_push(top, rel):
+    """True for a file in the quarantine git keeps for a push until it completes.
+
+    The sender still has every object there, so this repo never had it to save
+    (ASK-7562, 2026-12-23, 1.2 GB in one unfinished push).
+    """
+    parts = rel.split(os.sep)
+    for i in range(1, len(parts) - 1):
+        if parts[i - 1] != "objects" or not QUARANTINE_PART_RE.match(parts[i]):
+            continue
+        git_dir = os.path.join(top, *parts[:i - 1])
+        if os.path.isfile(os.path.join(git_dir, "HEAD")) and os.path.isdir(os.path.join(git_dir, "refs")):
+            return True
+    return False
+
+
+def prove_named(ctx, top, own_tree=False, archived=(), made=None, no_save=(), git_packs=False):
     """(seen, save, names): every entry under top, what no remote or archive
     holds, and a name for every entry that is not in save.
 
     A rebuilt .pyc and a unix socket need no save. A secret file no remote holds is
-    never archived: it keeps the whole folder. made(rel folder) true (pytest_made) names
-    the entry "test-made" before it is read or hashed; such files are deleted with the
-    folder and never saved. names holds a 40 hex content id for a held or
-    archived entry, "rebuilt" for a .pyc, "socket" for a socket, "test-made", and "no-save"
-    for what the owner's marker says needs none (no_save_parts), never for a secret file.
-    A git pack is a file like any other, so it is saved: a rule that called one
+    never archived: it keeps the whole folder, unless its bytes are the ones its
+    package RECORD lists. made(rel folder) true (pytest_made) names the entry "test-made"
+    before it is read or hashed; such files are deleted with the folder and never saved.
+    names holds a 40 hex content id for a held or archived entry, "rebuilt" for a .pyc,
+    "socket" for a socket, "package" for a published package file, "test-made", and
+    "no-save" for what the owner's marker says needs none (no_save_parts), never for a
+    secret file. A file whose bytes match an installed package's RECORD is "package"
+    when the package can be downloaded again, so it needs no save. The same match for a
+    package that cannot be downloaded again only means a secret name does not keep the
+    folder: the file is still saved.
+    A git pack is a file like any other, so it is saved, unless git_packs is true and
+    pack_only_here() answered. Then only the objects GitHub lacks are saved, by
+    save_git_only(), before the delete. The caution is because a rule that called one
     "held" lost the only copy in two reviews
     (rca-janitor-held-elsewhere-2026-12-23).
 
@@ -1592,6 +1914,7 @@ def prove_named(ctx, top, own_tree=False, archived=(), made=None, no_save=()):
     archived = set(archived or ())
     save = {}
     names = {}
+    records = package_records(ctx, top, seen)
     for rel in sorted(seen):
         st = seen[rel]
         if made is not None and made(os.path.dirname(rel) or "."):
@@ -1607,12 +1930,27 @@ def prove_named(ctx, top, own_tree=False, archived=(), made=None, no_save=()):
                 stat.S_ISLNK(st.st_mode) or not is_secret(rel)):
             names[rel] = "no-save"
             continue
+        package = from_package(top, rel, st, records)
+        if package == "index":
+            names[rel] = "package"
+            continue
+        if (git_packs and stat.S_ISREG(st.st_mode) and st.st_size >= PACK_ASK_BYTES
+                and TMP_PACK_RE.match(os.path.basename(rel))
+                and _unfinished_push(top, rel)):
+            names[rel] = "unfinished-push"
+            continue
+        if (git_packs and stat.S_ISREG(st.st_mode) and st.st_size >= PACK_ASK_BYTES
+                and rel.endswith(".pack")
+                and os.path.basename(os.path.dirname(rel)) == "pack"
+                and pack_only_here(ctx, os.path.join(top, rel), st) is not None):
+            names[rel] = "git-pack"
+            continue
         # Every size is hashed: a save entry with no id could never be read back.
         cid = content_id(os.path.join(top, rel), st)
         if cid is not None and (cid in held or cid in archived):
             names[rel] = cid.hex()
             continue
-        if not stat.S_ISLNK(st.st_mode) and is_secret(rel):
+        if not stat.S_ISLNK(st.st_mode) and is_secret(rel) and package is None:
             raise Kept("skip-secret",
                        "%s is a secret file no remote holds; it is never archived" % rel)
         save[rel] = cid
@@ -1667,9 +2005,13 @@ def _tar_name(top, save, prefix="scratch"):
     return "%s__%s-%s.tar.gz" % (prefix, tail, digest.hexdigest()[:16])
 
 
-def _tar_readback(path):
+def _tar_readback(path, directories=None):
     """{member name: content id} read back from a salvage tar. A hard link has the id of
-    the earlier member it names (_twins). A directory is None: a save holds no folders."""
+    the earlier member it names (_twins). A directory is None: a save holds no folders.
+
+    When directories is a set, the names of directory members go in it: a None
+    id is allowed for those and for nothing else.
+    """
     out = {}
     with tarfile.open(path, "r:gz") as tf:
         for member in tf.getmembers():
@@ -1681,6 +2023,8 @@ def _tar_readback(path):
                 out[member.name] = out.get(member.linkname)
             else:
                 out[member.name] = None
+                if directories is not None and member.isdir():
+                    directories.add(member.name)
     return out
 
 
@@ -1744,9 +2088,10 @@ def save_store_mb(ctx):
 
     No limit on the total: a save is smaller than the folder it lets go, so a full
     store only stopped the deletes that free the disk (ASK-7790: at 200 MB every
-    rule on the proof would have stopped for good). Nothing removes a save: it may
-    be the only copy. Asked only after a save looked for the store, so a run that
-    saves nothing pays for no write probe."""
+    rule on the proof would have stopped for good). A save leaves only through
+    drop_saves, after proof that origin holds it or that it is old temp data. Asked
+    only after a save looked for the store, so a run that saves nothing pays for no
+    write probe."""
     if ctx.salvage_store is None and not os.environ.get("JANITOR_HOME"):
         return None
     try:
@@ -1755,6 +2100,664 @@ def save_store_mb(ctx):
                          if n.startswith("scratch__")) / (1024.0 * 1024.0), 1)
     except (Kept, OSError):
         return None
+
+
+SAVE_EXTENSIONS = (".tar.gz", ".tgz", ".bundle")
+SAVE_TEMP_DAYS = 14.0
+SAVE_TEMP_NAMES = ("scratch__", "orphan__")
+SALVAGE_JSONL = "salvage.jsonl"
+SALVAGE_REF_PREFIX = "refs/kipi-salvage/"
+SALVAGE_AUTHOR = "kipi-salvage@localhost"
+SAVE_TMP_VAR_RE = re.compile(r"^/private/var/folders/[^/]+/[^/]+/T(?:/|$)")
+
+
+def _is_save_name(name):
+    return name != SALVAGE_JSONL and name.endswith(SAVE_EXTENSIONS)
+
+
+def _saved_sources(ctx):
+    """file name -> the folder a janitor "saved" line says it came from."""
+    cached = getattr(ctx, "save_sources", None)
+    if cached is not None:
+        return cached
+    found = {}
+    path = getattr(ctx, "log_path", None)
+    if path:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(rec, dict) or rec.get("action") != "saved":
+                        continue
+                    top, why = rec.get("path"), rec.get("reason")
+                    if isinstance(top, str) and isinstance(why, str):
+                        name = os.path.basename(why)
+                        if _is_save_name(name):
+                            found.setdefault(name, top)
+        except OSError:
+            pass
+    ctx.save_sources = found
+    return found
+
+
+def _save_name_in_row(value, folder, names):
+    """The direct child of folder that a row value names, or None."""
+    if not isinstance(value, str) or not value:
+        return None
+    cleaned = value.rstrip("/")
+    name = os.path.basename(cleaned)
+    if name not in names:
+        return None
+    if cleaned in (name, "." + os.sep + name):
+        return name
+    if os.path.dirname(os.path.realpath(os.path.expanduser(cleaned))) != os.path.realpath(folder):
+        return None
+    return name
+
+
+def _row_link_names(rec, folder, names):
+    """Every value of a row that names a save file directly in folder."""
+    linked = []
+    for value in rec.values():
+        name = _save_name_in_row(value, folder, names)
+        if name is not None:
+            linked.append(name)
+    return sorted(set(linked))
+
+
+def _read_salvage_rows(folder):
+    """(rows, error). A row that cannot be read leaves every save unproven."""
+    path = os.path.join(folder, SALVAGE_JSONL)
+    rows = []
+    try:
+        fh = open(path, encoding="utf-8")
+    except FileNotFoundError:
+        return rows, ""
+    except OSError as e:
+        return None, "cannot read salvage.jsonl: %s" % e
+    try:
+        with fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError as e:
+                    return None, "cannot read salvage.jsonl: %s" % e
+                if not isinstance(rec, dict):
+                    return None, "cannot read salvage.jsonl: a row is not an object"
+                rows.append(rec)
+    except OSError as e:
+        return None, "cannot read salvage.jsonl: %s" % e
+    return rows, ""
+
+
+def _save_groups(folder, names):
+    """[(file names, rows)] of the saves in folder. Rows join the files they name."""
+    parent = dict((name, name) for name in names)
+
+    def find(name):
+        while parent[name] != name:
+            parent[name] = parent[parent[name]]
+            name = parent[name]
+        return name
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    rows, error = _read_salvage_rows(folder)
+    if rows is None:
+        return [([name], []) for name in sorted(names)], error
+    attached = dict((name, []) for name in names)
+    for rec in rows:
+        linked = _row_link_names(rec, folder, names)
+        if not linked:
+            continue
+        for name in linked[1:]:
+            union(linked[0], name)
+        for name in linked:
+            attached[name].append(rec)
+    grouped = {}
+    for name in sorted(names):
+        grouped.setdefault(find(name), []).append(name)
+    out = []
+    for members in grouped.values():
+        members = sorted(members)
+        recs = []
+        for name in members:
+            for rec in attached[name]:
+                if not any(rec is old for old in recs):
+                    recs.append(rec)
+        out.append((members, recs))
+    out.sort(key=lambda pair: pair[0][0])
+    return out, ""
+
+
+def _cat_file_types(repo, ids):
+    """{object id: type} for the ids git has, or None when git cannot answer."""
+    ids = sorted(set(ids))
+    if not ids:
+        return {}
+    data = "".join("%s\n" % oid for oid in ids)
+    cmd = ["git", "--no-replace-objects", "-C", repo, "cat-file",
+           "--batch-check=%(objectname) %(objecttype)"]
+    try:
+        r = subprocess.run(cmd, input=data, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    found = {}
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            found[parts[0]] = parts[1]
+    if any(oid not in found for oid in ids):
+        return None
+    return found
+
+
+def _origin_views(ctx):
+    """Once per run and repo: {repo: head ids from ls-remote}, None when the
+    fresh view failed. The ids on origin are cached beside it."""
+    cached = getattr(ctx, "save_origin_views", None)
+    if cached is not None:
+        return cached
+    views = {}
+    origin_ids = set()
+    for repo in _fleet_repos(ctx):
+        remotes = _github_remotes(repo)
+        if remotes is None:
+            views[repo] = None
+            continue
+        heads = set()
+        ok = True
+        for name in remotes:
+            _out, rc = _git_out(repo, "fetch", "--quiet", "--no-prune", name)
+            if rc != 0:
+                ok = False
+                break
+            out, rc = _git_out(repo, "ls-remote", "--heads", name)
+            if rc != 0:
+                ok = False
+                break
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) < 2 or not parts[1].startswith("refs/heads/"):
+                    continue
+                if len(parts[0]) != 40:
+                    ok = False
+                    break
+                try:
+                    bytes.fromhex(parts[0])
+                except ValueError:
+                    ok = False
+                    break
+                heads.add(parts[0].lower())
+            if not ok:
+                break
+        if not ok:
+            views[repo] = None
+            continue
+        types = _cat_file_types(repo, heads)
+        if types is None or any(types.get(head) != "commit" for head in heads):
+            views[repo] = None
+            continue
+        if heads:
+            ids, why = _rev_list_ids(repo, sorted(heads))
+            if why is not None:
+                views[repo] = None
+                continue
+            origin_ids |= ids
+        views[repo] = heads
+    ctx.save_origin_views = views
+    ctx.save_origin_ids = origin_ids
+    return views
+
+
+def _origin_ids(ctx):
+    _origin_views(ctx)
+    return ctx.save_origin_ids
+
+
+def _commit_author_email(repo, oid):
+    cmd = ["git", "--no-replace-objects", "-C", repo, "show", "-s", "--format=%ae", oid]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def _bundle_head_ids(path):
+    """The heads a bundle names, or None when git cannot list them."""
+    try:
+        r = subprocess.run(["git", "bundle", "list-heads", path],
+                           capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    heads = []
+    for line in r.stdout.splitlines():
+        if not line.strip() or line.startswith("-"):
+            continue
+        parts = line.split()
+        if len(parts) < 2 or len(parts[0]) != 40:
+            return None
+        try:
+            bytes.fromhex(parts[0])
+        except ValueError:
+            return None
+        heads.append(parts[0].lower())
+    return heads
+
+
+def _bundle_on_origin(ctx, heads):
+    """True when the bundle's heads and everything only they reach are on origin.
+
+    A reaper salvage commit is not on a remote by design, so its own commit is
+    allowed and its files are judged as blobs.
+    """
+    if not heads:
+        return False, "the bundle names no head"
+    repos = _fleet_repos(ctx)
+    if not repos:
+        return False, "no fleet repo has its head"
+    views = _origin_views(ctx)
+    origin_ids = ctx.save_origin_ids
+    saw_repo = False
+    last = "no fleet repo has its head"
+    for repo in repos:
+        types = _cat_file_types(repo, heads)
+        if types is None or any(types.get(head) != "commit" for head in heads):
+            continue
+        saw_repo = True
+        origin_heads = views.get(repo)
+        if origin_heads is None:
+            last = "%s: origin could not be read" % repo
+            continue
+        revisions = list(heads)
+        if origin_heads:
+            revisions += ["--not"] + sorted(origin_heads)
+        ids, why = _rev_list_ids(repo, revisions)
+        if why is not None:
+            last = "%s: %s" % (repo, why)
+            continue
+        hexids = sorted(oid.hex() for oid in ids)
+        types = _cat_file_types(repo, hexids)
+        if types is None:
+            last = "%s: git cannot type its objects" % repo
+            continue
+        unique = None
+        for oid in hexids:
+            kind = types.get(oid)
+            if kind == "tree":
+                continue
+            if kind == "blob":
+                if bytes.fromhex(oid) not in origin_ids:
+                    unique = "blob %s is not on origin" % oid
+                    break
+            elif kind == "commit":
+                if _commit_author_email(repo, oid) == SALVAGE_AUTHOR:
+                    continue
+                unique = "commit %s is not on origin" % oid
+                break
+            else:
+                unique = "%s object %s is not on origin" % (kind or "unknown", oid)
+                break
+        if unique is None:
+            return True, "every bundle head is on origin"
+        last = unique
+    if not saw_repo:
+        return False, "no fleet repo has its head"
+    return False, last
+
+
+def _read_save_group(folder, names):
+    facts = {"readable": True, "archives": {}, "bundles": {},
+             "has_bundle": False, "why": []}
+    for name in names:
+        path = os.path.join(folder, name)
+        if name.endswith(".bundle"):
+            facts["has_bundle"] = True
+            heads = _bundle_head_ids(path)
+            if heads is None:
+                facts["readable"] = False
+                facts["why"].append("%s: cannot read bundle heads" % name)
+            else:
+                facts["bundles"][name] = heads
+            continue
+        try:
+            directories = set()
+            members = _tar_readback(path, directories)
+        except Exception as e:
+            facts["readable"] = False
+            facts["why"].append("%s: cannot read archive: %s" % (name, str(e)[:200]))
+        else:
+            facts["archives"][name] = (members, directories)
+    return facts
+
+
+def _group_elsewhere(ctx, folder, names, facts):
+    if not facts["readable"]:
+        return False, "; ".join(facts["why"]) or "a save cannot be read"
+    origin_ids = None
+    for name in names:
+        if name in facts["bundles"]:
+            ok, why = _bundle_on_origin(ctx, facts["bundles"][name])
+            if not ok:
+                return False, "%s: %s" % (name, why)
+            continue
+        if origin_ids is None:
+            origin_ids = _origin_ids(ctx)
+        members, directories = facts["archives"][name]
+        for member, cid in members.items():
+            if _is_listing_member(member):
+                continue
+            if cid is None:
+                if member in directories:
+                    continue
+                return False, "%s: %s cannot be read" % (name, member)
+            if cid not in origin_ids:
+                return False, "%s: %s is not on origin" % (name, member)
+    return True, "every file is on origin"
+
+
+def _path_under(path, base):
+    if not base:
+        return False
+    p = os.path.realpath(path).casefold()
+    b = os.path.realpath(base).casefold()
+    return p == b or p.startswith(b + os.sep)
+
+
+def _save_origin_is_temp(ctx, source):
+    if not isinstance(source, str) or not source:
+        return False
+    path = os.path.realpath(source)
+    # First, so a save from the home folder stays wherever that home lies. A test's
+    # throwaway home sits in the machine's temp folder: /tmp on a GitHub runner, where
+    # the bases below called it temp and the save was deleted (PR 1552, verify).
+    if _path_under(path, getattr(ctx, "home", None)):
+        return False
+    bases = [getattr(ctx, "systmp", None), getattr(ctx, "claudetmp", None),
+             getattr(ctx, "tmp", None),
+             os.path.join(getattr(ctx, "tmp", "") or "", "T"),
+             "/tmp", "/private/tmp"]
+    if any(_path_under(path, base) for base in bases):
+        return True
+    return SAVE_TMP_VAR_RE.match(path) is not None
+
+
+def _row_source_for(folder, name, rows, names):
+    for rec in rows:
+        if name not in _row_link_names(rec, folder, names):
+            continue
+        tree = rec.get("tree")
+        if isinstance(tree, str) and tree:
+            return tree
+    return None
+
+
+def _save_source(ctx, folder, name, rows, names, saved):
+    if name in saved:
+        return saved[name]
+    source = _row_source_for(folder, name, rows, names)
+    if source is not None:
+        return source
+    # A scratch name carries the end of the original path, and only these two
+    # starts say which temp root it came from. The 120 character cut can hide
+    # the start, and then the source is unknown.
+    if name.startswith("scratch___private_tmp_"):
+        return "/private/tmp"
+    if name.startswith("scratch___private_var_folders_"):
+        rest = name[len("scratch___private_var_folders_"):]
+        parts = rest.split("_")
+        if len(parts) >= 3 and parts[2] == "T":
+            return "/private/var/folders/%s/%s/T" % (parts[0], parts[1])
+        return None
+    return None
+
+
+def _git_markers(members):
+    """Names in an archive that may hold a commit no remote has."""
+    found = []
+    names = list(members)
+    for name in names:
+        parts = [part for part in name.split("/") if part not in ("", ".")]
+        if any(part.lower() == ".git" for part in parts):
+            found.append(name)
+            continue
+        base = name.rstrip("/").rsplit("/", 1)[-1]
+        if base == "HEAD":
+            prefix = name[:-len("HEAD")]
+            if any(other.startswith(prefix + "objects/") or other == prefix + "objects"
+                   for other in names):
+                found.append(name)
+                continue
+        low = name.lower()
+        if low.endswith(".bundle") or low.endswith(".pack"):
+            found.append(name)
+    return found
+
+
+def _group_temp(ctx, folder, names, rows, stats, facts):
+    if facts["has_bundle"]:
+        return False, "the save holds a bundle"
+    if not facts["readable"]:
+        return False, "; ".join(facts["why"]) or "a save cannot be read"
+    saved = _saved_sources(ctx)
+    for name in names:
+        # Only what the sweeps of temp folders saved. tree__ is a work tree, and one
+        # under /private/tmp is still that: its save stays for good.
+        if not name.startswith(SAVE_TEMP_NAMES):
+            return False, "%s is no temp folder's save" % name
+        st = stats.get(name)
+        if st is None:
+            return False, "%s cannot be read" % name
+        # macOS deletes the originals after 3 untouched days; 14 days is the age
+        # this file already uses for an old lock.
+        now = getattr(ctx, "now", time.time())
+        if (now - st.st_mtime) / DAY <= SAVE_TEMP_DAYS:
+            return False, "%s is younger than %g days" % (name, SAVE_TEMP_DAYS)
+        source = _save_source(ctx, folder, name, rows, names, saved)
+        if source is None:
+            return False, "%s: the folder it came from is unknown" % name
+        if not _save_origin_is_temp(ctx, source):
+            return False, "%s came from %s, not a temp folder" % (name, source)
+    markers = []
+    for members, _directories in facts["archives"].values():
+        markers.extend(_git_markers(members))
+    if markers:
+        return False, "%s holds git data" % markers[0]
+    return True, "a temp folder's save, over 14 days old, with no git data"
+
+
+def _same_save_stat(before, after):
+    return (before.st_ino, before.st_size, before.st_mtime_ns) == (
+        after.st_ino, after.st_size, after.st_mtime_ns)
+
+
+def _append_drop_row(folder, names, case, nbytes, why):
+    """Append the drop row and fsync it. False means nothing may be unlinked."""
+    rec = {"dropped": list(names), "case": case, "bytes": nbytes,
+           "ts": time.strftime("%Y%m%dT%H%M%S"), "why": why}
+    path = os.path.join(folder, SALVAGE_JSONL)
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+    except (OSError, TypeError, ValueError) as e:
+        return False, "cannot write salvage.jsonl: %s" % e
+    return True, ""
+
+
+def _delete_bundle_refs(ctx, folder, names, rows):
+    """After an elsewhere delete, drop the reaper's ref only while it still
+    points at the commit its row names."""
+    bundles = set(name for name in names if name.endswith(".bundle"))
+    if not bundles:
+        return
+    names = set(names)
+    done = set()
+    for rec in rows:
+        linked = set(_row_link_names(rec, folder, names))
+        if not linked & bundles:
+            continue
+        ref, commit = rec.get("ref"), rec.get("commit")
+        if not isinstance(ref, str) or not ref.startswith(SALVAGE_REF_PREFIX):
+            continue
+        if not isinstance(commit, str) or len(commit) != 40 or ref in done:
+            continue
+        for repo in _fleet_repos(ctx):
+            out, rc = _git_out(repo, "rev-parse", "--verify", ref)
+            if rc == 0 and out.strip() == commit:
+                _git_out(repo, "update-ref", "-d", ref, commit)
+                done.add(ref)
+                break
+
+
+SAVE_CASES = ("elsewhere", "temp", "would-drop elsewhere", "would-drop temp", "kept")
+
+
+def _saves_summary(tally):
+    summary = {}
+    for case in SAVE_CASES:
+        if case not in tally:
+            continue
+        count, nbytes = tally[case]
+        summary[case] = {"saves": count,
+                         "mb": round(nbytes / (1024.0 * 1024.0), 1)}
+    return summary
+
+
+def _save_log(ctx, path, action, nbytes=0, reason="", **more):
+    """A save's log line is best effort: one bad group never ends the run."""
+    try:
+        ctx.log("saves", path, action, nbytes, reason=reason, **more)
+    except Exception:
+        pass
+
+
+def _save_verdict(ctx, folder, members, rows, stats, facts):
+    """(case, why) by the first matching case."""
+    for name, (found, directories) in facts["archives"].items():
+        # The record of a folder that went without a save (ASK-7790), or an empty tar.
+        # With no file to look up, "every file is on origin" was true of nothing.
+        if not any(m for m in found if m not in directories and not _is_listing_member(m)):
+            return "kept", "%s holds no file, only the record of what went" % name
+    elsewhere, why_elsewhere = _group_elsewhere(ctx, folder, members, facts)
+    if elsewhere:
+        return "elsewhere", why_elsewhere
+    temp, why_temp = _group_temp(ctx, folder, members, rows, stats, facts)
+    if temp:
+        return "temp", why_temp
+    return "kept", "not elsewhere: %s; not temp: %s" % (why_elsewhere, why_temp)
+
+
+def _delete_save(ctx, folder, members, rows, stats, case, nbytes, reason):
+    """(action, case, reason) after the row and the unlink. A change keeps it."""
+    for name in members:
+        try:
+            now_st = os.lstat(os.path.join(folder, name))
+        except OSError:
+            return "kept", "kept", "a save changed after it was read"
+        if not _same_save_stat(stats[name], now_st):
+            return "kept", "kept", "a save changed after it was read"
+    wrote, why_row = _append_drop_row(folder, members, case, nbytes, reason)
+    if not wrote:
+        return "kept", "kept", why_row
+    errors = []
+    for name in members:
+        try:
+            os.unlink(os.path.join(folder, name))
+        except OSError as e:
+            errors.append("%s: %s" % (name, e))
+    if errors:
+        return "kept", "kept", "cannot unlink: %s" % "; ".join(errors)
+    if case == "elsewhere":
+        _delete_bundle_refs(ctx, folder, members, rows)
+    return "drop", case, reason
+
+
+def drop_saves(ctx, apply):
+    """Give the salvage store an exit, one save (a group of files) at a time.
+
+    Elsewhere first, then temp, then kept. The salvage.jsonl row is written and
+    fsynced before any unlink; a failed row or a changed file keeps the group.
+    """
+    tally = {}
+    try:
+        folder = save_dir(ctx, ctx.home)
+    except Exception as e:
+        _save_log(ctx, "", "kept", reason="cannot find the save store: %s" % e,
+                  age_days=0)
+        ctx.saves = {}
+        return {}
+    try:
+        listing = os.listdir(folder)
+    except OSError as e:
+        _save_log(ctx, folder, "kept", reason="cannot list the save store: %s" % e,
+                  age_days=0)
+        ctx.saves = {}
+        return {}
+    names = {}
+    stats = {}
+    for name in listing:
+        if not _is_save_name(name):
+            continue
+        full = os.path.join(folder, name)
+        try:
+            st = os.lstat(full)
+        except OSError:
+            names[name] = full
+            stats[name] = None
+            continue
+        if stat.S_ISREG(st.st_mode):
+            names[name] = full
+            stats[name] = st
+    groups, rows_error = _save_groups(folder, set(names))
+    now = getattr(ctx, "now", time.time())
+    for members, rows in groups:
+        first = names[members[0]]
+        known = [stats[name] for name in members if stats.get(name) is not None]
+        nbytes = sum(st.st_size for st in known)
+        oldest = min([st.st_mtime for st in known] or [now])
+        age_days = round(max(0.0, (now - oldest) / DAY), 1)
+        action, case, reason = "kept", "kept", ""
+        try:
+            if rows_error:
+                reason = rows_error
+            elif any(stats.get(name) is None for name in members):
+                reason = "a save file cannot be read"
+            else:
+                facts = _read_save_group(folder, members)
+                case, reason = _save_verdict(ctx, folder, members, rows, stats, facts)
+                if case != "kept":
+                    if apply:
+                        action, case, reason = _delete_save(
+                            ctx, folder, members, rows, stats, case, nbytes, reason)
+                    else:
+                        action = "would-drop"
+        except Exception as e:
+            case, action = "kept", "kept"
+            reason = "error: %s" % str(e)[:300]
+        extra = {"age_days": age_days}
+        if case != "kept":
+            extra["case"] = case
+        _save_log(ctx, first, action, nbytes, reason=reason, **extra)
+        final_case = {"kept": "kept", "would-drop": "would-drop " + case}.get(action, case)
+        count, total = tally.get(final_case, (0, 0))
+        tally[final_case] = (count + 1, total + nbytes)
+    ctx.saves = _saves_summary(tally)
+    return ctx.saves
 
 
 def _write_new_tar(top, save, final, listing_name=None, listing_data=b"", twins=()):
@@ -1825,10 +2828,14 @@ def save_proven(ctx, top, seen, save, prefix="scratch", names=None):
     unsaved = "no-save" in (names or {}).values()
     if not save and not unsaved:
         return None
+    records = None
     for rel in save:
         if not os.path.islink(os.path.join(top, rel)) and is_secret(rel):
-            raise Kept("skip-secret",
-                       "%s is a secret file no remote holds; it is never archived" % rel)
+            if records is None:
+                records = package_records(ctx, top, seen)
+            if from_package(top, rel, seen[rel], records) is None:
+                raise Kept("skip-secret",
+                           "%s is a secret file no remote holds; it is never archived" % rel)
     dest = save_dir(ctx, top)
     # The names too: the next box at this path is another box.
     named = dict(save, **{LISTING: _blob_id(_listing_bytes(names))}) if unsaved else save
@@ -1851,6 +2858,146 @@ def save_proven(ctx, top, seen, save, prefix="scratch", names=None):
         _write_new_tar(top, save, final, _listing_name(seen), _listing_bytes(names),
                        twins=_twins(seen, save))
     return final
+
+
+def _index_is_exactly(idx, expected):
+    """True when show-index names exactly the expected raw ids, each once."""
+    found = set()
+    lines = _show_index_ids(idx)
+    close = getattr(lines, "close", None)
+    try:
+        for _hex, raw in lines:
+            if raw not in expected or raw in found:
+                return False
+            found.add(raw)
+    except (_GitIndexError, OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        if close is not None:
+            close()
+    return found == expected
+
+
+def save_git_only(ctx, top, seen, names, limit):
+    """Save, in a tar of their own, the pack objects GitHub does not hold.
+
+    Returns the tar path, or None when no pack has a missing object. Every doubt is
+    Kept: the pack is read back from the new pack alone before the caller deletes.
+    """
+    try:
+        packs = []
+        for rel in sorted(names or {}):
+            if names[rel] != "git-pack":
+                continue
+            full = os.path.join(top, rel)
+            if rel not in seen:
+                raise Kept("skip-changed", "%s can no longer be proven" % rel)
+            ids = pack_only_here(ctx, full, seen[rel])
+            if ids is None:
+                raise Kept("skip-changed", "%s can no longer be proven" % rel)
+            if ids:
+                packs.append((rel, full, ids))
+    except Kept:
+        raise
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Kept("skip-unsaved", "cannot save what only the git packs have: %s" % e)
+    if not packs:
+        return None
+    try:
+        work = tempfile.mkdtemp(prefix="kipi-git-only-")
+    except OSError as e:
+        raise Kept("skip-unsaved", "cannot make a work folder for git packs: %s" % e)
+    try:
+        made = []
+        total = 0
+        for n, (rel, full, ids) in enumerate(packs):
+            folder = os.path.join(work, "save", str(n))
+            os.makedirs(folder)
+            objects = os.path.dirname(os.path.dirname(full))
+            env = _plain_git_env()
+            env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = objects
+            repo = os.path.join(work, "repo%d" % n)
+            check = os.path.join(work, "check%d" % n)
+            for command in (["git", "init", "-q", "--bare", repo],
+                            ["git", "init", "-q", "--bare", check]):
+                if _run_git(command).returncode != 0:
+                    raise Kept("skip-unsaved", "cannot prepare a git repo to save %s" % rel)
+            done = _run_git(["git", "--git-dir", repo, "pack-objects", "-q",
+                             os.path.join(folder, "only-here")],
+                            input_text="\n".join(ids) + "\n", env=env)
+            if done.returncode != 0:
+                raise Kept("skip-unsaved", "cannot pack what only %s has" % rel)
+            found = []
+            for name in os.listdir(folder):
+                candidate = os.path.join(folder, name)
+                if (name.startswith("only-here-") and name.endswith(".pack")
+                        and stat.S_ISREG(os.lstat(candidate).st_mode)):
+                    found.append(candidate)
+            if len(found) != 1:
+                raise Kept("skip-unsaved", "the pack of what only %s has was not written" % rel)
+            pack_path = found[0]
+            if _run_git(["git", "--git-dir", check, "index-pack", pack_path]).returncode != 0:
+                raise Kept("skip-unsaved",
+                           "the pack of what only %s has does not read back" % rel)
+            idx = pack_path[:-len(".pack")] + ".idx"
+            if _run_git(["git", "verify-pack", idx]).returncode != 0:
+                raise Kept("skip-unsaved",
+                           "the pack of what only %s has does not read back" % rel)
+            if not _index_is_exactly(idx, set(bytes.fromhex(x) for x in ids)):
+                raise Kept("skip-unsaved",
+                           "the pack of what only %s has does not read back" % rel)
+            # The refs and logs that name these commits are small files, saved with the rest.
+            with open(os.path.join(folder, "README.txt"), "w",
+                      encoding="utf-8", errors="surrogateescape") as fh:
+                fh.write("The %d objects of %s that were not on GitHub.\n"
+                         "Restore: git init x; git -C x unpack-objects < only-here-*.pack\n"
+                         % (len(ids), full))
+            size = os.lstat(pack_path).st_size
+            made.append((rel, pack_path, size))
+            total += size
+        mb = 1024.0 * 1024.0
+        if total > limit:
+            biggest = max(made, key=lambda item: item[2])
+            raise Kept("skip-save-too-big",
+                       "what only its git packs have (%.1f MB) is more than the %.1f MB a save may take: "
+                       "half of what the delete frees, minus the other files; biggest: %s, %.1f MB"
+                       % (total / mb, max(limit, 0) / mb, biggest[0], biggest[2] / mb))
+        free = free_gb(top)
+        if free - total / GB < HARD_FLOOR_GB:
+            raise Kept("skip-no-room",
+                       "%.2f GB free, and a save of %.2f GB must leave %.2f GB"
+                       % (free, total / GB, HARD_FLOOR_GB))
+        save = {}
+        save_root = os.path.join(work, "save")
+        for root, dirs, files in os.walk(save_root, followlinks=False):
+            dirs.sort()
+            for name in sorted(files):
+                full_file = os.path.join(root, name)
+                st = os.lstat(full_file)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                rel_file = os.path.relpath(full_file, save_root)
+                save[rel_file] = content_id(full_file, st)
+        dest = save_dir(ctx, top)
+        final = os.path.join(dest, _tar_name(top, save))
+        if os.path.lexists(final):
+            try:
+                existing = _tar_readback(final)
+            except Exception as e:
+                raise Kept("skip-unsaved", "cannot read existing salvage tar %s: %s" % (final, e))
+            if existing == save:
+                return final
+            raise Kept("skip-unsaved",
+                       "existing salvage tar %s does not read back what was proven" % final)
+        _drop_stale_parts(dest)
+        _write_new_tar(save_root, save, final)
+        return final
+    except Kept:
+        raise
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Kept("skip-unsaved", "cannot save what only the git packs have: %s" % e)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def check_unchanged(ctx, top, seen, own_tree=False):
@@ -1921,9 +3068,14 @@ def _still_idle(ctx, rule, top):
         raise Kept("skip-changed", "something in it changed after this run first looked at it")
 
 
-def save_and_delete(ctx, rule, top, seen, save, names=None, own_tree=False):
+def save_and_delete(ctx, rule, top, seen, save, names=None, own_tree=False, git_limit=0):
     """The janitor's order: save, log, gate again, prove unchanged, delete."""
     _still_idle(ctx, rule, top)         # here too: a save for nothing takes room in the store
+    if "git-pack" in (names or {}).values():
+        git_final = save_git_only(ctx, top, seen, names, git_limit)
+        if git_final is not None:
+            ctx.log(rule.name, top, "saved", reason=git_final)
+            ctx.store_works = True
     final = save_proven(ctx, top, seen, save, names=names)
     if final is not None:
         ctx.log(rule.name, top, "saved", reason=final)
@@ -2348,6 +3500,21 @@ def _log_path(home):
     return os.environ.get("JANITOR_LOG") or os.path.join(_kipi_dir(home), "disk-janitor.log")
 
 
+def _looked_at_path(ctx):
+    """The last-run file next to ctx.log_path, named for this kind of run: the daily
+    list has to outlive the 5-minute check (trigger floor or released)."""
+    kind = ctx.mode
+    if kind == "apply" and ctx.trigger != "run":
+        kind = ctx.trigger
+    elif kind == "apply" and getattr(ctx, "saves_only", False):
+        kind = "saves"
+    name = os.path.basename(ctx.log_path)
+    if name.endswith(".log"):
+        name = name[:-len(".log")]
+    return os.path.join(os.path.dirname(ctx.log_path),
+                        "%s-last-%s.log" % (name, kind))
+
+
 def _path_key(path):
     """The one casefolded real path used for liveness comparisons on macOS."""
     return os.path.realpath(path).casefold()
@@ -2395,6 +3562,10 @@ class Proof(object):
         self.store_down = None      # why no save can be written in this run
         self.store_waiting = 0
         self.store_works = False    # a save was written in this run
+        self.save_origin_views = None
+        self.save_origin_ids = None
+        self.save_sources = None
+        self.saves = {}
         self.log = _noop_log if log is None else log
 
 
@@ -2418,6 +3589,7 @@ class Ctx(Proof):
         self.parent_roots = {self.systmp}
         self.log_path = _log_path(self.home)
         self.run_id = uuid.uuid4().hex[:8]
+        self._looked_at_written = False
         self.config, self.config_path = load_config(self.home)
         self._use_census(*_live_census())
         self.newest = 0.0       # the last change of the target, at the first look
@@ -2585,7 +3757,12 @@ class Ctx(Proof):
         if tag:
             rec["tag"] = tag
         rec.update(more)
-        _append_json(self.log_path, rec)
+        if action in ("skip", "would-delete", "kept", "would-drop"):
+            mode = "a" if self._looked_at_written else "w"
+            _append_json(_looked_at_path(self), rec, mode)
+            self._looked_at_written = True
+        else:
+            _append_json(self.log_path, rec)
 
 
 def parse_ps_lstart(text):
@@ -2671,12 +3848,21 @@ def _iso(t):
     return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(t))
 
 
-def _append_json(path, rec):
+def _open_log(path, mode):
     d = os.path.dirname(path)
     if d and not os.path.isdir(d):
         os.makedirs(d, exist_ok=True)
-    with open(path, "a") as fh:
+    return open(path, mode)
+
+
+def _append_json(path, rec, mode="a"):
+    with _open_log(path, mode) as fh:
         fh.write(json.dumps(rec, sort_keys=True) + "\n")
+
+
+def _reset_log(path):
+    with _open_log(path, "w"):
+        pass
 
 
 # ----------------------------------------------------------------------------
@@ -2914,8 +4100,13 @@ def consider(ctx, rule, parent, path):
             own_tree = ONE_DOWN if rule.wt_child else False
             made = None if getattr(rule, "archived", None) else pytest_made(path)
             no_save = no_save_parts(ctx, rule, path)
-            seen, save, names = prove_named(ctx, path, own_tree=own_tree, archived=archived or (),
-                                            made=made, no_save=no_save)
+            git_packs = (rule.name in ("scratch-released", "claude-session-scratch",
+                                       "systmp-ticket-scratch", "systmp-pytest")
+                         and getattr(rule, "archived", None) is None)
+            prove_kw = dict(own_tree=own_tree, archived=archived or (), made=made, no_save=no_save)
+            if git_packs:
+                prove_kw["git_packs"] = True
+            seen, save, names = prove_named(ctx, path, **prove_kw)
         except Kept as kept:
             _log_kept(ctx, rule, path, kept)
             # Not for the PROVEN_IF_GIT rules, which prove nothing in a part without git, nor
@@ -2928,11 +4119,15 @@ def consider(ctx, rule, parent, path):
     nbytes = freed_bytes(path, seen) if is_dir else tree_bytes(path)
     if prove_it:
         try:
-            check_save_pays(ctx, path, seen, save, nbytes)
+            git_limit = check_save_pays(ctx, path, seen, save, nbytes,
+                                        and_git="git-pack" in names.values())
         except Kept as kept:
             _log_kept(ctx, rule, path, kept)
             return "skip"
     made_count = sum(1 for value in names.values() if value == "test-made")
+    package_count = sum(1 for value in names.values() if value == "package")
+    git_pack_count = sum(1 for value in names.values() if value == "git-pack")
+    unfinished_push_count = sum(1 for value in names.values() if value == "unfinished-push")
     unsaved = sum(1 for value in names.values() if value == "no-save")
     no_save_note = "; %d files not saved, on the word of the owner's marker: %s" % (
         unsaved, "; ".join(sorted(set(why for _, why in no_save)))) if unsaved else ""
@@ -2966,6 +4161,12 @@ def consider(ctx, rule, parent, path):
                 len(save), save_bytes / (1024.0 * 1024.0))
         if made_count:
             reason += "; %d files in pytest run folders are not saved" % made_count
+        if package_count:
+            reason += "; %d files of published Python packages are not saved" % package_count
+        if git_pack_count:
+            reason += "; %d git packs are not saved whole, GitHub holds the rest" % git_pack_count
+        if unfinished_push_count:
+            reason += "; %d files of an unfinished git push are not saved" % unfinished_push_count
         ctx.log(rule.name, path, "would-delete", nbytes, reason=reason + no_save_note)
         return "would-delete"
     errors = []
@@ -2975,7 +4176,8 @@ def consider(ctx, rule, parent, path):
 
     if is_dir and prove_it:
         try:
-            save_and_delete(ctx, rule, path, seen, save, names, own_tree=own_tree)
+            save_and_delete(ctx, rule, path, seen, save, names, own_tree=own_tree,
+                            git_limit=git_limit)
         except Kept as kept:
             _log_kept(ctx, rule, path, kept)
             return "skip"
@@ -3005,6 +4207,12 @@ def consider(ctx, rule, parent, path):
         age_days, "; shares the app's blocks, %.2f GB du, ~0 freed" % (nbytes_du / GB) if shared else "")
     if made_count:
         reason += "; %d files in pytest run folders are not saved" % made_count
+    if package_count:
+        reason += "; %d files of published Python packages are not saved" % package_count
+    if git_pack_count:
+        reason += "; %d git packs are not saved whole, GitHub holds the rest" % git_pack_count
+    if unfinished_push_count:
+        reason += "; %d files of an unfinished git push are not saved" % unfinished_push_count
     ctx.log(rule.name, path, "delete", nbytes, reason=reason + no_save_note)
     if repo:
         ctx.prune_repos.add(repo)
@@ -3028,14 +4236,20 @@ def expand_parents(ctx, rule):
 
 def _files_under(path):
     """{file: (inode, size, mtime)}. No ctime: a delete of a file renews it on the hard
-    links that stay, and 27 files in one folder had their second name in another part."""
+    links that stay, and 27 files in one folder had their second name in another part.
+
+    A link counts as itself, wherever os.walk lists it: with the folders while its target
+    is there, with the files once it is gone. Our own delete of the target made a link look
+    new, and a uv cache of 1.3 GB stayed for it (2026-12-23)."""
     found = {}
-    for root, _, files in os.walk(path, followlinks=False):
-        for name in files:
+    for root, dirs, files in os.walk(path, followlinks=False):
+        for name in dirs + files:
             full = os.path.join(root, name)
             try:
                 st = os.lstat(full)
             except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
                 continue
             found[full] = (st.st_ino, st.st_size, st.st_mtime_ns)
     return found
@@ -3160,6 +4374,133 @@ def uv_prune(ctx):
                 reason=(r.stderr or r.stdout).strip()[-200:])
     except (OSError, subprocess.TimeoutExpired) as e:
         ctx.log("uv-prune", ctx.home, "skip", reason=str(e))
+
+
+def _gzip_copy(path, tmp, mode):
+    """Gzip path into tmp, returning (sha256 hex, plain length). The caller
+    removes tmp after an error below this function."""
+    h = hashlib.sha256()
+    size = 0
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+    try:
+        raw = os.fdopen(fd, "wb")
+    except Exception:
+        os.close(fd)
+        os.unlink(tmp)
+        raise
+    try:
+        with raw:
+            with gzip.GzipFile(fileobj=raw, mode="wb") as gz:
+                with open(path, "rb") as src:
+                    for chunk in iter(lambda: src.read(1 << 20), b""):
+                        gz.write(chunk)
+                        h.update(chunk)
+                        size += len(chunk)
+            raw.flush()
+            os.fsync(raw.fileno())
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return h.hexdigest(), size
+
+
+def _gzip_readback(path):
+    """(sha256 hex, length) of the plain bytes a gzip file gives back."""
+    h = hashlib.sha256()
+    size = 0
+    with gzip.open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+            size += len(chunk)
+    return h.hexdigest(), size
+
+
+def compress_audit(ctx):
+    """Compress finished audit archives, but only a .gz that reads back exactly.
+
+    The original is checked again after compression, so a file still being
+    written is never replaced. Errors leave the original and are not delete
+    errors: the run must not page for an archive it could not compress. A .gz past
+    AUDIT_KEEP_DAYS is deleted; the rename keeps the log's own time, so that is its age.
+    """
+    folder = os.path.join(ctx.home, ".claude", "audit", "archive")
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return
+    # Every apply run holds the lock, so a temp file here is a killed run's half copy.
+    # Its original is still in place: it goes only after the rename.
+    for name in names:
+        if re.search(r"\.log\.gz\.tmp-\d+$", name):
+            try:
+                os.unlink(os.path.join(folder, name))
+            except OSError as e:
+                ctx.log("audit-archive", os.path.join(folder, name), "error", reason=str(e)[:500])
+    for name in names:
+        if not name.endswith((".log", ".log.gz")):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            st = os.lstat(path)
+        except OSError as e:
+            ctx.bump("audit-archive", "error")
+            ctx.log("audit-archive", path, "error", reason=str(e)[:500])
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        if name.endswith(".gz"):
+            if int((ctx.now - st.st_mtime) / DAY) > AUDIT_KEEP_DAYS:    # find's rounding
+                try:
+                    os.unlink(path)
+                except OSError as e:
+                    ctx.bump("audit-archive", "error")
+                    ctx.log("audit-archive", path, "error", reason=str(e)[:500])
+                    continue
+                ctx.bump("audit-archive", "delete", st.st_size)
+                ctx.log("audit-archive", path, "delete", nbytes=st.st_size,
+                        reason="compressed audit log older than %d days" % AUDIT_KEEP_DAYS)
+            continue
+        if (ctx.now - st.st_mtime) / DAY <= AUDIT_COMPRESS_DAYS:
+            continue
+        gz = path + ".gz"
+        if os.path.lexists(gz):
+            ctx.bump("audit-archive", "skip")
+            ctx.log("audit-archive", path, "skip",
+                    reason="%s already exists; never overwritten" % gz)
+            continue
+        tmp = "%s.gz.tmp-%d" % (path, os.getpid())
+        made = False
+        try:
+            digest, size = _gzip_copy(path, tmp, st.st_mode & 0o777)
+            made = True
+            read_digest, read_size = _gzip_readback(tmp)
+            if (read_digest, read_size) != (digest, size):
+                raise ValueError("gzip read-back differs: sha256 %s/%s, %d/%d bytes"
+                                 % (read_digest, digest, read_size, size))
+            now_st = os.lstat(path)
+            if (now_st.st_ino, now_st.st_size, now_st.st_mtime_ns) != (
+                    st.st_ino, st.st_size, st.st_mtime_ns):
+                raise ValueError("the original changed while it was compressed")
+            gz_size = os.path.getsize(tmp)
+            os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+            os.rename(tmp, gz)
+            made = False
+            os.unlink(path)
+        except Exception as e:
+            if made:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+            ctx.bump("audit-archive", "error")
+            ctx.log("audit-archive", path, "error", reason=str(e)[:500])
+            continue
+        ctx.bump("audit-archive", "compress", st.st_size - gz_size)
+        ctx.log("audit-archive", path, "compress", nbytes=st.st_size - gz_size,
+                sha256=digest)
 
 
 # ----------------------------------------------------------------------------
@@ -3347,8 +4688,9 @@ def save_floor_state(home, state):
     os.replace(tmp, path)
 
 
-def hard_floor(ctx, free):
-    """Log, never page, under HARD_FLOOR_GB. Returns True when it logged.
+def hard_floor(ctx, free, listed="disk-janitor-last-apply.log"):
+    """Log, never page, under HARD_FLOOR_GB. Returns True when it logged. listed is the
+    name of this run's list of what is left.
     The page this replaced went through slack-notify.sh to alert-to-linear,
     whose disk-low route refuses it as "no consumer" (noise.log): it reached
     nobody, and the founder's 2026-12-21 ruling bars a ticket for a free-disk
@@ -3357,8 +4699,8 @@ def hard_floor(ctx, free):
         return False
     line = ("disk-janitor: HARD FLOOR internal disk at %.2f GB free after cleanup, under the %.0f GB "
             "hard floor; jobs that write to disk will fail. Junk rules are exhausted; see "
-            "~/.config/kipi/disk-janitor.log run %s for what is left; %s" % (
-                free, HARD_FLOOR_GB, ctx.run_id, memory_cause()))
+            "~/.config/kipi/%s run %s for what is left; %s" % (
+                free, HARD_FLOOR_GB, listed, ctx.run_id, memory_cause()))
     ctx.log("floor", "", "hard-floor", reason=line)
     print(line)
     return True
@@ -3431,9 +4773,13 @@ def main(argv=None):
     ap.add_argument("--list", action="store_true", help="print the rules and exit")
     ap.add_argument("--json", action="store_true", help="print the summary as JSON")
     ap.add_argument("--floor-gb", type=float, default=None, help="the fleet's stop (default: its config)")
+    ap.add_argument("--saves", action="store_true",
+                    help="only the salvage store: prove each save and drop it when it is elsewhere or temp")
     args = ap.parse_args(argv)
     if args.low_disk and (args.apply or args.floor_check):
         ap.error("--low-disk is a plan; it goes with --dry only")
+    if args.saves and args.floor_check:
+        ap.error("--saves runs alone; it does not go with --floor-check")
     if args.floor_gb is None:
         args.floor_gb = floor_gb()
 
@@ -3517,6 +4863,30 @@ def take_released(home, state, args, rules):
     return rc
 
 
+def grown_scratch(seconds=20):
+    """The scratch folder whose files took the most disk in the last 30 minutes, or None.
+
+    worktree-disk-floor.py names it when it refuses (ASK-7562). It is measured here and only
+    read there: that hook has 5 seconds, and a hook that runs out lets the command through.
+    By change time, so a copy that kept its old dates counts. 2.3 s on the real folders."""
+    end, since, best = time.monotonic() + seconds, time.time() - 1800, None
+    for top in glob.glob(os.path.join(glob.escape(_claude_tmp()), "*", "*", "scratchpad", "*")):
+        grown = 0
+        for folder, dirs, files in os.walk(top):
+            if time.monotonic() > end:
+                break
+            for name in files:
+                try:
+                    st = os.lstat(os.path.join(folder, name))
+                except OSError:
+                    continue
+                if st.st_ctime >= since:
+                    grown += st.st_blocks * 512
+        if grown >= 2 ** 20 and (best is None or grown > best["bytes"]):
+            best = {"path": top, "bytes": grown, "session": top.split(os.sep)[-3], "at": time.time()}
+    return best
+
+
 def floor_check(args, rules):
     """The floor trigger. Cheap when there is room: one statvfs, a lock and a look for
     released folders (take_released), no census, no log line. Under low_disk_gb() it runs a
@@ -3533,6 +4903,8 @@ def floor_check(args, rules):
             return 0
         if free >= low_disk_gb(args.floor_gb):
             return take_released(home, state, args, rules)
+        state["grew"] = grown_scratch()
+        save_floor_state(home, state)
         last = float(state.get("last_floor_run") or 0)
         crossed = free < args.floor_gb <= float(state.get("last_floor_free_gb") or 0)
         if free >= HARD_FLOOR_GB and not crossed and _now() - last < FLOOR_COOLDOWN_S:
@@ -3546,22 +4918,37 @@ def floor_check(args, rules):
         lock.close()
 
 
-def _summary_kept(label, entries):
+def _summary_kept(ctx, label, entries):
     more = len(entries) - 3
+    where = os.path.basename(_looked_at_path(ctx))
     return "; %s: %d (%s%s)" % (label, len(entries), "; ".join(entries[:3]),
-                                "; %d more in the log" % more if more > 0 else "")
+                                "; %d more in %s" % (more, where) if more > 0 else "")
 
 
 def run_janitor(mode, rules, args, trigger="run"):
     ctx = Ctx(mode, rules, trigger)
+    ctx.saves_only = saves_only = bool(getattr(args, "saves", False))
+    # A run that skips nothing must not leave the previous run's lines here.
+    _reset_log(_looked_at_path(ctx))
     before = free_gb(ctx.home)
-    # First: it waited over an hour behind the folder walks while the db grew (2026-12-23).
-    oc_line = opencode_event_trim(ctx) if getattr(args, "opencode", True) else ""
-    for rule in rules:
-        run_rule(ctx, rule)
-    if ctx.mode == "apply":
-        prune_worktrees(ctx)
-        uv_prune(ctx)
+    saves_ran = False
+    oc_line = ""
+    if saves_only:
+        drop_saves(ctx, ctx.mode == "apply")
+        saves_ran = True
+    else:
+        # First: it waited over an hour behind the folder walks while the db grew (2026-12-23).
+        oc_line = opencode_event_trim(ctx) if getattr(args, "opencode", True) else ""
+        for rule in rules:
+            run_rule(ctx, rule)
+        if ctx.mode == "apply":
+            prune_worktrees(ctx)
+            uv_prune(ctx)
+            compress_audit(ctx)
+        if (ctx.mode == "apply" and ctx.trigger == "run"
+                and not (getattr(args, "rules", "") or "").strip()):
+            drop_saves(ctx, True)
+            saves_ran = True
     after = free_gb(ctx.home)
 
     total_bytes = sum(ctx.bytes.values())
@@ -3575,7 +4962,8 @@ def run_janitor(mode, rules, args, trigger="run"):
                "save_store_waiting": ctx.store_waiting, "bytes": total_bytes, "errors": ctx.errors,
                "rules": ctx.counts,
                "report_only_targets": n_report, "report_only_bytes": ctx.report_bytes,
-               "shared_bytes_not_freed": ctx.shared_bytes, "opencode": oc_line}
+               "shared_bytes_not_freed": ctx.shared_bytes, "opencode": oc_line,
+               "saves": getattr(ctx, "saves", {})}
     cause = ""
     if ctx.trigger == "floor":
         # ASK-7790: a low disk opens no ticket, so this line is where its cause is read.
@@ -3585,16 +4973,16 @@ def run_janitor(mode, rules, args, trigger="run"):
     _append_json(ctx.log_path, {"ts": _iso(time.time()), "summary": summary})
     tail = "; " + cause if cause else ""
     if store_mb:
-        tail += "; saves hold %.1f MB, nothing trims them" % store_mb
+        tail += "; salvage store holds %.1f MB" % store_mb
     if ctx.errors:
         tail += "; %d delete errors" % ctx.errors
     if ctx.kept_git:
-        tail += _summary_kept("kept for git", ctx.kept_git)
+        tail += _summary_kept(ctx, "kept for git", ctx.kept_git)
     if ctx.store_down:
         tail += "; the save store cannot be written, so %d folders wait for a run that can: %s" % (
             ctx.store_waiting, ctx.store_down)
     if ctx.unsaved:
-        tail += _summary_kept("not saved, so kept", ctx.unsaved)
+        tail += _summary_kept(ctx, "not saved, so kept", ctx.unsaved)
 
     if args.json:
         print(json.dumps(summary, indent=2, sort_keys=True))
@@ -3611,6 +4999,15 @@ def run_janitor(mode, rules, args, trigger="run"):
                                             ctx.bytes.get(name, 0) / GB, extra))
         if oc_line:
             print("  " + oc_line)
+        if saves_ran:
+            shown = ("elsewhere", "temp", "kept") if saves_only and ctx.mode == "apply" else ()
+            cases = tuple(case for case in SAVE_CASES if case in ctx.saves or case in shown)
+            for case in cases:
+                line = ctx.saves.get(case, {"saves": 0, "mb": 0.0})
+                print("  saves %-20s %d saves, %.1f MB" % (
+                    case, line["saves"], line["mb"]))
+            if not cases:
+                print("  saves: none")
         if ctx.shared_bytes:
             print("  shared with an app (APFS clone, not counted as freed): %.2f GB du" % (
                 sum(ctx.shared_bytes.values()) / GB))
@@ -3622,10 +5019,12 @@ def run_janitor(mode, rules, args, trigger="run"):
                 print("  %8.2f GB  %-22s %s" % (nb / GB, rname, path))
 
     if ctx.mode == "apply":
-        hard = hard_floor(ctx, after)
+        # A run of the saves alone took no junk rule, so it cannot say they are exhausted.
+        hard = not saves_only and hard_floor(ctx, after, os.path.basename(_looked_at_path(ctx)))
         # Every apply run: a clean one is what forgets a path that has gone.
         told = alert_delete_errors(ctx)
-        if not ctx.errors and not hard and ctx.trigger == "run" and after >= 0 and after < args.floor_gb:
+        if (not ctx.errors and not hard and not saves_only and ctx.trigger == "run"
+                and 0 <= after < args.floor_gb):
             # The floor job runs hourly while under FLOOR_GB; this line stays the
             # daily run's, or it would repeat every hour. A log line, not a ticket
             # (ASK-7790 ruling): the 2026-12-21 low disk was swap, not junk.
