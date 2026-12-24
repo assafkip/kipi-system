@@ -30,7 +30,7 @@ rows = json.load(open(w + "/gh.json"))
 path = a[1].split("?")[0] if a[0] == "api" else " ".join(a[:2])
 if path == "pr checks":
     keys = a[a.index("--json") + 1].split(",")
-    print(json.dumps([{k: r[k] for k in keys} for r in rows[path]])); sys.exit(0)
+    print(json.dumps([{k: r[k] for k in keys} for r in rows[path]])); sys.exit(rows.get("checks exit", 0))
 if path not in rows:
     sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
 if rows[path] == "refused":
@@ -103,8 +103,9 @@ def test_an_unstarted_job_is_queued_and_a_failed_one_stays_failed(gh):
     assert len(log(home)) == asked + 1, "a finished job is asked about once"
 
 
-def test_the_checks_form_without_a_link_says_pending(gh):
-    gh()
+@pytest.mark.parametrize("code", [0, 1])   # gh 2.103 ends its JSON form with 0, its text form with 1
+def test_the_checks_form_without_a_link_says_pending(gh, code):
+    gh(rows={"checks exit": code})
     rows = json.loads(reader("pr", "checks", "922", "--json", "name,bucket").stdout)
     assert [r["bucket"] for r in rows] == ["pending", "pending"] and "link" not in rows[0]
 
@@ -121,7 +122,8 @@ def test_a_refused_job_read_is_no_answer(gh):
 
 
 def test_the_ladder_and_the_redrive_spend_nothing_on_it(gh, monkeypatch):
-    """The real launcher, cap-ladder's own open_prs and judgement, and the red-CI redrive's candidates."""
+    """The real launcher with a login shell whose profile puts another gh first, as Homebrew's does on
+    the Mac; then cap-ladder's own list and judgement, and the red-CI redrive's own check."""
     home = gh()
     tree = home / "jobs/com.kipi.cap-ladder/tree"
     dst = tree / "q-system/.q-system/scripts"
@@ -132,8 +134,9 @@ def test_the_ladder_and_the_redrive_spend_nothing_on_it(gh, monkeypatch):
     subprocess.run(["git", "init", "-q", str(tree)], check=True)
     for key, value in {"KIPI_NOTIFY": "none", "KIPI_JOB_PIN_LOG": home / "pin.log", "CAP_LADDER_STATE": home / "s.json"}.items():
         monkeypatch.setenv(key, str(value))
-    ask = """
-import importlib.util, sys
+    (home / ".bash_profile").write_text(f'export PATH="{home}/bin:$PATH"\n')
+    (home / "ask.py").write_text("""
+import importlib.util, os, sys
 def load(n):
     s = importlib.util.spec_from_file_location(n.replace("-", "_"), sys.argv[1] + "/" + n + ".py")
     m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
@@ -141,10 +144,12 @@ ladder, redrive = load("cap-ladder"), load("ci-redrive")
 prs = ladder.open_prs("o/r")
 print([(p["number"], ladder._approved_waits().ci_word(p["statusCheckRollup"])) for p in prs])
 print([p["number"] for p in prs if redrive.failing_checks(p)])
-"""
-    p = subprocess.run(["/bin/bash", str(dst / "kipi-job-pinned.sh"), sys.executable, "-c", ask, str(SCRIPTS)],
+print(os.environ.get("CAP_LADDER_GH"))   # set, it makes the ladder refuse to arm any PR
+""")
+    p = subprocess.run(["/bin/bash", str(dst / "kipi-job-pinned.sh"), "/bin/bash", "-lc",
+                        f"cd {tree} && {sys.executable} {home}/ask.py {SCRIPTS}"],
                        capture_output=True, text=True, timeout=60)
-    assert p.stdout.splitlines() == ["[(922, 'pending'), (913, 'red')]", "[913]"], p.stderr
+    assert p.stdout.splitlines() == ["[(922, 'pending'), (913, 'red')]", "[913]", "None"], p.stderr
 
 
 def tick(home):

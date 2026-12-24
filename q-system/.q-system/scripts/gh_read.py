@@ -300,7 +300,7 @@ def read(args: list) -> int:
             return COULD_NOT_READ
         err = b"" if rc == 0 else err
     note(gh, resource, "ok" if rc == 0 else f"rc{rc}")
-    if rc == 0 and resource == "graphql":
+    if resource == "graphql":   # whatever the exit code: `gh pr checks` has one for a failed check
         out = settle(gh, args, out)
     sys.stdout.buffer.write(out)
     sys.stdout.flush()
