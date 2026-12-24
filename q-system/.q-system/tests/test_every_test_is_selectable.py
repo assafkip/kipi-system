@@ -15,6 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = ROOT / "q-system" / ".q-system" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -61,6 +63,29 @@ def test_a_change_to_a_script_picks_the_undeclared_test_that_drives_it():
     got = _picked(["q-system/.q-system/scripts/disk_janitor.py"])
     for name in ("test_disk_janitor_reclaim.py", "test_memory_cause.py"):
         assert any(p.endswith("/" + name) for p in got), name
+
+
+def test_the_skeleton_alone_derives_and_a_git_that_fails_is_loud(tmp_path):
+    (tmp_path / "test_x.py").write_text("def test_a():\n    pass\n")
+    for cmd in (["init", "-q"], ["add", "test_x.py"]):
+        subprocess.run(["git", "-C", str(tmp_path), *cmd], check=True)
+    assert capability_manifest.undeclared_tests(tmp_path, set()) == []  # an instance: its overlay's to say
+    (tmp_path / "instance-registry.json").write_text("{}")
+    assert capability_manifest.undeclared_tests(tmp_path, set()) == [{"path": "test_x.py", "runner": "pytest"}]
+    (tmp_path / ".git" / "index").write_text("broken")
+    with pytest.raises(RuntimeError, match="git ls-files failed"):
+        capability_manifest.undeclared_tests(tmp_path, set())
+
+
+def test_the_declaration_of_a_test_in_a_dot_folder_is_read(tmp_path):
+    folder = tmp_path / capability_manifest.FRAGMENT_DIR / "expected_tests"
+    folder.mkdir(parents=True)
+    entry = {"path": ".d/test_x.py", "runner": "pytest"}
+    (folder / capability_manifest.fragment_name("expected_tests", entry)).write_text(json.dumps(entry))
+    (folder / ".DS_Store").write_text("x")
+    (folder.parent / capability_manifest.META_FILE).write_text('{"schema_version": 1}')
+    errors = []
+    assert capability_manifest.load(tmp_path, errors)["expected_tests"] == [entry], errors
 
 
 def test_the_runner_by_rule_is_the_runner_declared():
