@@ -1946,6 +1946,9 @@ rc, I7 = run_main("I7", ["--apply"], NOW)
 REVIEW_RC[0] = 0
 holds("P63", "exit 9 on the first review: the second PR is asked in the same run, and not a third",
       [a[3] for a in reviews(I7)], ["1", "2"])
+# Read from the file, not from memory: the next hourly run is a new process (PR #1535 round 5).
+holds("P63", "... and neither PR keeps a review record on disk, so the next run may ask both again",
+      json.loads(po.state_path().read_text()).get("reviews") or {}, {})
 
 # A held risk gate that says ERROR gives the same answer every time it is asked.
 REPOS.clear()

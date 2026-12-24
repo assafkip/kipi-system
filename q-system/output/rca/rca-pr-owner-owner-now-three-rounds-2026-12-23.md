@@ -128,7 +128,7 @@ No other file in the repo reads this record.
 - [ ] Record the break and verify through issue_runner.py, then one delta review; owner: the same agent; type: process
 - [ ] After the merge: kickstart com.kipi.pr-owner once and read an owner and a next step on every line; owner: the same agent; type: process
 
-- [ ] Take both ownership guards off `clocks`, guard `capped()` too, one row per guard on a red `sana/<id>` PR, one mutant per new decision point; owner: the fresh Sana agent on ASK-3962; type: code + test
+- [x] Take both ownership guards off `clocks`, guard `capped()` too, one row per guard on a red `sana/<id>` PR, one mutant per new decision point; owner: the fresh Sana agent on ASK-3962; type: code + test
 
 ## Lessons
 
