@@ -10,11 +10,14 @@ receipts) is written into a throwaway tempdir; no case reads a live data path.
             the same seat, another sha, or a non-approval does not
   receipt   a live PASS receipt for the issue on this head allows it
   exempt    a capability fragment named after a secret test is not a credential change
+  tools     an approval of code counts only from a read with tools that ran a command
+            (ASK-7844: PR 1569's real record and paths; exit 12)
   errors    no paths fails closed (exit 2, never 0)
   mutation  remove the launchd class from a copy of the script: the plist case
             must flip to exit 0, or this test proves nothing
 """
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -105,6 +108,48 @@ def main():
 
         rc, _ = run(tmp, [])
         check("errors: no paths fails closed (exit 2)", rc == 2, f"rc={rc}")
+
+        # PR 1569, merged 2026-12-23 on this record: Kimi without tools, a change of code.
+        # Its paths touch no risk class, so nothing but this rule stood in the way.
+        code = ["plugins/kipi-dsse/scripts/issue_runner.py", "plugins/kipi-dsse/commands/issue-verify.md"]
+        kimi = {"head_sha": SHA, "usable": True, "verdict": "APPROVE WITH NITS",
+                "reviewed_by": "bedrock:us.moonshotai.kimi-k3.1"}
+        rc, out = run(tmp, code, primary_record=record(tmp, "k.json", **kimi))
+        check("tools: PR 1569, code approved by a seat without tools", rc == 12
+              and "has no tools" in out.get("signal", ""), f"rc={rc} out={out}")
+        rc, _ = run(tmp, DOCS, primary_record=record(tmp, "k.json", **kimi))
+        check("tools: the same seat may approve a text-only change", rc == 0, f"rc={rc}")
+        rc, _ = run(tmp, ["tests/fixtures/input.md"], primary_record=record(tmp, "k.json", **kimi))
+        check("tools: test input is code, whatever its suffix", rc == 12, f"rc={rc}")
+        for name, extra, want in (
+                ("Kimi started with its tools and ran 30 commands", {"tools": True, "commands": 30}, 0),
+                ("a seat with tools that ran no command", {"tools": True, "commands": 0}, 12),
+                ("a count nothing could make", {"tools": True, "commands": None}, 0),
+                ("Opus, a record from before the fields", {"reviewed_by": "claude-opus-5"}, 0),
+                ("the light lane, admitted by its own rule", {"reviewed_by": "light-lane"}, 0)):
+            rc, out = run(tmp, code, primary_record=record(tmp, "k.json", **{**kimi, **extra}))
+            check(f"tools: {name}", rc == want, f"rc={rc} want {want} out={out}")
+        idle = record(tmp, "idle.json", head_sha=SHA, usable=True, verdict="APPROVE",
+                      reviewed_by="claude:opus", tools=True, commands=0)
+        rc, _ = run(tmp, PLIST, primary_record=prim, second_record=idle)
+        check("tools: a second seat that ran no command is no second signal", rc == 11, f"rc={rc}")
+
+        # The count itself: Codex prints its session, Claude's is read from its session file.
+        def count(text, mark="/ctx.abc", home=tmp):
+            (tmp / "review.md").write_text(text)
+            r = subprocess.run([sys.executable, str(TIER), "--seat-commands", str(tmp / "review.md"),
+                                "--prompt-mark", mark, "--review-root", "/x/trees/a_b__pr-1"],
+                               capture_output=True, text=True, timeout=60, env={**os.environ, "HOME": str(home)})
+            return r.stdout.strip()
+        check("count: no session store, no answer", count("prose") == "", count("prose"))
+        store = tmp / ".claude" / "projects" / "-x-trees-a-b--pr-1"
+        store.mkdir(parents=True)
+        (store / "s.jsonl").write_text('{"text":"read /ctx.abc/pr.diff"}\n' + '{"type":"tool_use","name":"Bash"}\n' * 3)
+        (store / "other.jsonl").write_text('{"text":"/ctx.zzz"}\n{"type":"tool_use","name":"Bash"}\n')
+        check("count: only this run's session", count("prose") == "3", count("prose"))
+        check("count: a review with no session of its own ran nothing", count("prose", "/ctx.none") == "0")
+        codex = "OpenAI Codex v0.153.4\nexec\nls\nexec\npytest\n"
+        check("count: Codex prints each command", count(codex) == "2", count(codex))
 
         # Negative self-test: the plist case must depend on the launchd class.
         mutant = tmp / "review-tier.py"

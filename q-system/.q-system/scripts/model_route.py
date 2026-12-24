@@ -228,14 +228,11 @@ def route_text(row: dict) -> str:
 # DOES THIS REVIEW NEED TOOLS (ASK-7844, founder 2026-12-22). Kimi and Ergo answer through
 # Bedrock Converse and cannot run or open anything, and 425 reviews of 2026-12-21/22 went to
 # one of them, code changes included. So the changed paths decide, in code, before any call.
-TEST_INPUT_DIRS = {"test", "tests", "fixtures"}
 
 
 def is_text_path(path: str) -> bool:
     """Prose by review-tier.py's own suffix list, and not test input. Anything else is code."""
-    p = Path(path)
-    return (p.suffix.lower() in _load_script("review_tier", "review-tier.py").DOC_SUFFIX
-            and not TEST_INPUT_DIRS & set(p.parts[:-1]))
+    return _load_script("review_tier", "review-tier.py").is_text_path(path)
 
 
 def needs_tools(paths) -> bool:
@@ -357,6 +354,8 @@ def main(argv=None) -> int:
     d.add_argument("--model", required=True)
     d.add_argument("--files-from")
     d.add_argument("--diff-from", action="append", default=[])
+    t = sub.add_parser("seat-tools", help="1 when the table gives this seat tools, else 0")
+    t.add_argument("link")
     sub.add_parser("bedrock")
     f = sub.add_parser("fallback", help="the links a refused build moves to, one per line")
     f.add_argument("--job", required=True)
@@ -384,7 +383,7 @@ def main(argv=None) -> int:
         links = (route(a.job) or {}).get("fallback") or []
         print("\n".join(l for l in links if isinstance(l, str) and l))
         return 0
-    if a.verb in ("bedrock", "codex-home"):
+    if a.verb in ("bedrock", "codex-home", "seat-tools"):
         # Exit 1 with nothing on stdout when the row is missing: the door then refuses
         # loudly. A guessed profile or login dir would bill an account nobody chose.
         try:
@@ -392,6 +391,9 @@ def main(argv=None) -> int:
         except (OSError, ValueError) as exc:
             _say(f"table unreadable ({exc}); no {a.verb} row")
             return 1
+        if a.verb == "seat-tools":
+            print(int(seat_has_tools(a.link, {"routes": r})))
+            return 0
         if a.verb == "bedrock":
             b = r.get("bedrock") or {}
             if not (b.get("profile") and b.get("region")):

@@ -165,6 +165,13 @@ TEST_PATH = re.compile(
     r"|(^|/)[^/]*[_-]test\.(py|sh|bash)$"
 )
 DOC_SUFFIX = {".md", ".markdown", ".txt", ".rst"}
+TEST_INPUT_DIRS = {"test", "tests", "fixtures"}
+
+
+def is_text_path(path) -> bool:
+    """Prose, and not test input. Anything else is code. model_route.py picks the seat by it."""
+    p = pathlib.PurePath(path)
+    return p.suffix.lower() in DOC_SUFFIX and not TEST_INPUT_DIRS & set(p.parts[:-1])
 
 # --- self-safe: config VALUE allowlist ----------------------------------------
 # DELIBERATELY EMPTY. The rule is "a config VALUE inside an explicit allowlist";
@@ -226,6 +233,7 @@ REVERT_SUBJECT = re.compile(r"^\s*revert[:\s\"']", re.IGNORECASE)
 RISK_HIGH = "high"
 RISK_NORMAL = "normal"
 EXIT_RISK_HIGH = 11
+EXIT_NO_TOOLS = 12   # the approval on record is of code and came from no run with tools
 RISK_CLASSES = {
     "billing": re.compile(
         r"(^|/)(fleet_door|fleet_api_key|fleet_api_spend|plan_usage_gate|budget_check"
@@ -288,6 +296,52 @@ def _load_json(path):
         return None
 
 
+def read_with_tools(rec):
+    """-> (bool, why not). Did this review come from a seat that can run a command, and did it?
+
+    PR 1569 (code) merged on 2026-12-23 on two approvals by Kimi without tools: it had read the
+    diff and nothing else, and the merge was undone (PR 1578). Founder, 2026-12-22: "Does this
+    need tools? Go to Opus." The record says it (`tools`, `commands`, written by
+    pr-review-agent.sh). A record from before those fields is judged by its seat: no Bedrock
+    seat had tools then. `commands` null is a count nothing could make (no session store on this
+    machine), said by the writer; 0 is a review that ran nothing.
+    The light lane is no model's read at all: its own rule (review-light.py) admits it.
+    """
+    by = str(rec.get("reviewed_by") or "")
+    if by == "light-lane":
+        return True, ""
+    tools = rec.get("tools")
+    if tools is None:
+        tools = not by.startswith("bedrock:")
+    if tools is not True:
+        return False, f"{by or 'an unnamed seat'} has no tools"
+    if rec.get("commands") == 0:
+        return False, f"{by} ran no command"
+    return True, ""
+
+
+def seat_commands(text, prompt_mark="", root="", home=None):
+    """-> how many commands the review ran, or None when nothing here can say.
+
+    Codex prints its session, one `exec` line per command. Claude prints only its last message,
+    so its session file is read: the one under the review tree's own folder whose prompt names
+    this run's context folder (a retry on another login writes a second one, counted too).
+    """
+    if "OpenAI Codex v" in text[:4000]:
+        return len(re.findall(r"^exec$", text, re.M))
+    home = pathlib.Path(home or os.path.expanduser("~"))
+    stores = [p for p in home.glob(".claude*/projects") if p.is_dir()]
+    if not (prompt_mark and root and stores):
+        return None
+    folder, n = re.sub(r"[^A-Za-z0-9]", "-", root), 0
+    for store in stores:
+        for f in (store / folder).glob("*.jsonl"):
+            body = f.read_text(errors="replace")
+            if prompt_mark in body:
+                n += len(re.findall(r'"type": ?"tool_use"', body))
+    return n
+
+
 def second_signal(sha, primary_record=None, second_record=None,
                   receipts=None, issue=""):
     """-> (bool, reason). A second signal on THIS head, from someone other than
@@ -311,7 +365,8 @@ def second_signal(sha, primary_record=None, second_record=None,
         s_by = sec.get("reviewed_by") or ""
         if (str(sec.get("head_sha", "")).lower() == sha and sec.get("usable") is True
                 and str(sec.get("verdict", "")).startswith("APPROVE")
-                and s_by and s_by != "light-lane" and s_by != p_by):
+                and s_by and s_by != "light-lane" and s_by != p_by
+                and read_with_tools(sec)[0]):
             return True, f"second seat {s_by} approved {sha[:8]}"
     if receipts and issue:
         try:
@@ -336,6 +391,12 @@ def risk_verdict(paths, sha="", primary_record=None, second_record=None,
     classes = risk_classes(paths)
     risk = RISK_HIGH if classes else RISK_NORMAL
     ok, why = (True, "normal risk: reviewer approval and green CI")
+    prim = _load_json(primary_record) if primary_record else None
+    if isinstance(prim, dict) and not all(is_text_path(p) for p in paths):
+        read, not_read = read_with_tools(prim)
+        if not read:
+            return {"risk": risk, "classes": classes, "allowed": False, "no_tools": True,
+                    "signal": f"code approved without a check: {not_read}"}
     if classes:
         ok, why = second_signal(sha, primary_record, second_record, receipts, issue)
     return {"risk": risk, "classes": classes, "allowed": ok, "signal": why}
@@ -653,6 +714,10 @@ def main():
     ap.add_argument("--risk", action="store_true",
                     help="answer 'is one reviewer approval enough' instead of the tier")
     ap.add_argument("--paths-file", help="--risk: changed paths, one per line")
+    ap.add_argument("--seat-commands", metavar="REVIEW",
+                    help="print how many commands this review ran (nothing when it cannot be counted)")
+    ap.add_argument("--prompt-mark", default="", help="--seat-commands: this run's context folder")
+    ap.add_argument("--review-root", default="", help="--seat-commands: the review tree")
     ap.add_argument("--sha", default="", help="--risk: the head sha being approved")
     ap.add_argument("--primary-record", help="--risk: the gating engine's verdict record")
     ap.add_argument("--second-record", help="--risk: the advisory engine's verdict record")
@@ -677,6 +742,12 @@ def main():
         print(json.dumps(rep, indent=2))
         return 0
 
+    if args.seat_commands:
+        n = seat_commands(pathlib.Path(args.seat_commands).read_text(errors="replace"),
+                          args.prompt_mark, args.review_root)
+        print("" if n is None else n)
+        return 0
+
     if args.risk:
         try:
             if args.paths_file:
@@ -696,6 +767,8 @@ def main():
             print(json.dumps(v, indent=2))
         else:
             print(f"{v['risk']} {','.join(sorted(v['classes'])) or '-'}: {v['signal']}")
+        if v.get("no_tools"):
+            return EXIT_NO_TOOLS
         return 0 if v["allowed"] else EXIT_RISK_HIGH
 
     try:

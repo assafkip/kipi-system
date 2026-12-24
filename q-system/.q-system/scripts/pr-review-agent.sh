@@ -1009,8 +1009,9 @@ fi
 # cap-ladder.py holds. risk_seat_cap_pass (review-risk-lib.sh) is the bound: only the
 # process risk_kick_second_seat started for this head, starts 1 or 2, no verdict yet.
 SEAT_PASS=""
-if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && [ -z "$REOPEN_OF" ] && [ "$ENGINE" = "codex" ] \
-   && [ "$STATUS_CONTEXT" != "kipi/reviewer-approved" ] && [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] \
+if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && [ -z "$REOPEN_OF" ] \
+   && { [ "$STATUS_CONTEXT" != "kipi/reviewer-approved" ] || [ -n "${KIPI_RISK_SEAT_SHA:-}" ]; } \
+   && [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] \
    && [ -n "${HEAD_SHA:-}" ] && command -v risk_seat_cap_pass >/dev/null; then
   if _sp_why="$(risk_seat_cap_pass "$HEAD_SHA" 2>&1)"; then
     SEAT_PASS=1
@@ -3149,6 +3150,14 @@ PYREPLAY
   echo "  replay: wrote $REVIEW and $REPLAY_OUT.json; no status, no record, no round spent"
   exit 0
 fi
+# WHAT THE SEAT COULD DO AND DID, ON THE RECORD (ASK-7844). review-tier.py read_with_tools lets
+# an approval of code turn the gate green only when both are there. Codex and Claude always
+# start with a shell here; a Bedrock seat has what its row in model-routing.json says.
+SEAT_TOOLS=1
+case "$CHAIN_BY" in bedrock:*) SEAT_TOOLS="$(python3 "$SCRIPT_DIR/model_route.py" seat-tools "$CHAIN_BY" 2>/dev/null || echo 0)" ;; esac
+SEAT_COMMANDS="$(python3 "$SCRIPT_DIR/review-tier.py" --seat-commands "$REVIEW" --prompt-mark "$PR_CONTEXT_DIR" --review-root "$REVIEW_ROOT" 2>/dev/null)"
+[ "$SEAT_TOOLS" = 1 ] && [ -z "$SEAT_COMMANDS" ] && echo "  WARN: cannot count the commands this review ran; the record says so (commands: null)" >&2
+export KIPI_SEAT_TOOLS="$SEAT_TOOLS" KIPI_SEAT_COMMANDS="$SEAT_COMMANDS"
 REVIEWED_BY="$CODEX_MODEL"
 [ "$ENGINE" = "claude" ] && REVIEWED_BY="$CLAUDE_MODEL"
 [ "$DEGRADED" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"
@@ -3203,6 +3212,10 @@ record = {"pr": int(pr), "issue": issue, "verdict": verdict,
 # covered, next to the status description that says the same out loud.
 if review_base:
     record["review_base"] = review_base
+if os.environ.get("KIPI_SEAT_TOOLS"):
+    record["tools"] = os.environ["KIPI_SEAT_TOOLS"] == "1"
+    n = os.environ.get("KIPI_SEAT_COMMANDS", "")
+    record["commands"] = int(n) if n.isdigit() else None
 # THE ROUND THE CAP COUNTS (ASK-5788, PR #913 round 1, finding 1). `round` is
 # review_round(), every .md on disk + 1, blips included; the cap counts usable
 # rounds only (PRIOR_ROUNDS). cap-ladder.py reads this one, so two blips never

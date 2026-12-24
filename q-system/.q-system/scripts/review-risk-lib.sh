@@ -40,7 +40,7 @@ _risk_paths() {
 }
 
 risk_hold() {
-  RISK_HOLD=""
+  RISK_HOLD=""; RISK_NO_TOOLS=""
   local sha="$1" tier="$SCRIPT_DIR/review-tier.py" paths out rc=0
   # A fixture that copies only some libs has no classifier. Production ships both
   # files in the same skeleton sync, so this branch is the test world only.
@@ -55,6 +55,10 @@ risk_hold() {
   rm -f "$paths"
   [ "$rc" = 0 ] && { echo "  risk: $out"; return 0; }
   RISK_HOLD="$(printf '%s' "$out" | tail -1 | cut -c1-90)"
+  if [ "$rc" = 12 ]; then
+    RISK_NO_TOOLS=1
+    RISK_HOLD="${out##*check: }; review-risk-lib.sh starts a read with tools (Codex, then Opus)"
+  fi
   echo "  risk hold on ${sha:0:12}: $out"
   return 1
 }
@@ -88,11 +92,20 @@ risk_kick_second_seat() {
   by="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("reviewed_by",""))' \
           "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" 2>/dev/null)"
   case "$by" in claude*|opus*|anthropic*) seat="route" ;; *) seat="claude" ;; esac
+  # A CODE CHANGE APPROVED WITHOUT TOOLS GETS ITS FIRST READ AGAIN (ASK-7844, PR 1569). The
+  # second seat cannot repair that: a HIGH change would then hold one real read and wait for a
+  # second that nothing starts. So the gating reviewer itself starts, with --full (no tool has
+  # looked at any of it, and --full neither carries nor reuses the approval it replaces), on the
+  # table's own chain for code. Its verdict goes through this same gate. Same launcher, same
+  # two-start rule, same stamp file under gate_ names, so cap-ladder.py's risk_sweep, which
+  # re-runs the gate every 2h for a held head with a stamp, restarts it when it died.
+  local first=""
+  [ -n "${RISK_NO_TOOLS:-}" ] && { first=1; seat="route"; }
   if [ -n "${KIPI_RISK_SECOND_SEAT_KICK:-}" ]; then
     # Test seam: a stub replaces the start and runs in the foreground, once per sha.
     [ -f "$stamp" ] && { echo "  second seat already started for ${sha:0:12}"; return 0; }
     mkdir -p "$(dirname "$stamp")" && : > "$stamp"
-    KIPI_ROUTE_SEAT="$seat" $KIPI_RISK_SECOND_SEAT_KICK "$PR" "$sha" >/dev/null 2>&1 || true
+    KIPI_ROUTE_SEAT="$seat" $KIPI_RISK_SECOND_SEAT_KICK "$PR" "$sha" ${first:+first-read} >/dev/null 2>&1 || true
     return 0
   fi
   # Never from a fixture world: a run whose HOME is not the account's home would
@@ -104,14 +117,17 @@ risk_kick_second_seat() {
   fi
   mkdir -p "$(dirname "$stamp")" || return 0
   local args=("$PR" --engine codex --post) out
+  [ -n "$first" ] && args=("$PR" --engine claude --full --post)
   [ -n "${ISSUE:-}" ] && args+=(--issue "$ISSUE")
   [ -n "${TARGET_REPO_ARG:-}" ] && args+=(--repo "$TARGET_REPO_ARG")
-  out="$(KIPI_ROUTE_SEAT="$seat" python3 - "$stamp" "$sha" \
+  out="$(KIPI_ROUTE_SEAT="$seat" KIPI_RISK_FIRST="$first" KIPI_RISK_SELF="$$" python3 - "$stamp" "$sha" \
            "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" \
            bash "$SCRIPT_DIR/pr-review-agent.sh" "${args[@]}" <<'PY'
 import fcntl, json, os, subprocess, sys, time
 stamp, sha, sec, argv = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 MAX_STARTS = 2
+first = "gate_" if os.environ.pop("KIPI_RISK_FIRST", "") else ""
+me = os.environ.pop("KIPI_RISK_SELF", "")
 lock = open(stamp + ".lock", "a")
 fcntl.flock(lock, fcntl.LOCK_EX)
 try:
@@ -126,7 +142,9 @@ except (OSError, ValueError):
 # a refusal stand on the gating record (PR 1428, see the case below).
 if isinstance(r, dict) and r.get("head_sha") == sha and r.get("verdict"):
     v = str(r.get("verdict"))
-    print("answered" if v.startswith("APPROVE") else "answered-refusal"); sys.exit(0)
+    # An approval by the second seat does not answer for a first read that is missing.
+    if not (first and v.startswith("APPROVE")):
+        print("answered" if v.startswith("APPROVE") else "answered-refusal"); sys.exit(0)
 def alive(pid):
     # A pid alone can be reused; it is the seat only if it still runs the agent.
     if not isinstance(pid, int) or pid <= 0:
@@ -140,15 +158,22 @@ def alive(pid):
 starts = 0
 if s is not None:
     s = s if isinstance(s, dict) else {}
-    if alive(s.get("pid")):
-        print(f"alive {s.get('pid')}"); sys.exit(0)
+    # The first read itself is asking: it answered, and ran nothing. A second one is no better.
+    if first and me and str(s.get("gate_pid")) == me:
+        s["gate_starts"] = MAX_STARTS
+    elif alive(s.get(first + "pid")):
+        print(f"alive {s.get(first + 'pid')}"); sys.exit(0)
     # A stamp the launcher did not write is spent, never a fresh count (ASK-7787): a
     # hand-written {"starts": -50} with a dead pid got 4 starts in 4 evaluations.
-    n = s.get("starts", 1)
+    n = s.get("gate_starts", 0) if first else s.get("starts", 1)
     starts = n if type(n) is int and 0 <= n <= MAX_STARTS else MAX_STARTS
 # Test seam: widens read-to-write so a test can prove the lock, not luck, serialises.
 time.sleep(float(os.environ.get("KIPI_RISK_SEAT_DECIDE_DELAY", "0") or 0))
 if starts >= MAX_STARTS:
+    if first:
+        # Spent for the sweep too, which reads starts: else it restores this approval every 2h.
+        s["starts"] = MAX_STARTS
+        json.dump(s, open(stamp + ".tmp", "w")); os.replace(stamp + ".tmp", stamp)
     print(f"dead {starts}"); sys.exit(0)
 log = open(stamp + ".log", "ab", buffering=0)
 log.write(f"\n===== seat start {starts + 1} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} =====\n".encode())
@@ -165,10 +190,16 @@ log.write(f"\n===== seat start {starts + 1} {time.strftime('%Y-%m-%dT%H:%M:%SZ',
 #   3 codex review round(s)" on the seat, so the HIGH gate had no exit at the cap).
 env = {k: v for k, v in os.environ.items() if k != "TMPDIR"}
 env["KIPI_RISK_SEAT_SHA"] = sha
+if first:
+    env.pop("KIPI_ROUTE_SEAT", None)
 p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, env=env)
 tmp = stamp + ".tmp"
-json.dump({"pid": p.pid, "starts": starts + 1,
-           "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, open(tmp, "w"))
+s = s if isinstance(s, dict) else {}
+if first:
+    s.setdefault("starts", 0)
+s.update({first + "pid": p.pid, first + "starts": starts + 1,
+          first + "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+json.dump(s, open(tmp, "w"))
 os.replace(tmp, stamp)
 print(f"started {p.pid} {starts + 1}")
 PY
@@ -188,8 +219,10 @@ PY
               risk_demote "$sha" ;;
     alive*)   echo "  second seat still running for ${sha:0:12} (pid ${out#alive })" ;;
     started*) set -- $out
+              [ -n "$first" ] && { echo "  first read with tools started for ${sha:0:12} by review-risk-lib.sh (engine claude, --full, pid $2, start $3 of 2, log $stamp.log)"; return 0; }
               echo "  second seat started for ${sha:0:12} (seat=$seat, engine codex, pid $2, start $3 of 2, log $stamp.log)" ;;
-    dead*)    echo "  second seat died ${out#dead } times on ${sha:0:12}; withdrawing the held approval"
+    dead*)    [ -n "$first" ] && { echo "  no read with tools at ${sha:0:12} after ${out#dead } starts; withdrawing the approval"; risk_demote "$sha" no-tools; return 0; }
+              echo "  second seat died ${out#dead } times on ${sha:0:12}; withdrawing the held approval"
               risk_demote "$sha" dead ;;
   esac
 }
@@ -209,12 +242,13 @@ PY
 # and the seat has no verdict at this head yet. So: one answered review per head, plus
 # the one restart of a seat that died, and never a second answer.
 risk_seat_cap_pass() {
-  local sha="$1" stamp
+  local sha="$1" stamp first=""
   [ -n "$sha" ] && [ "${KIPI_RISK_SEAT_SHA:-}" = "$sha" ] || return 1
+  [ "${ENGINE:-codex}" = "claude" ] && first="gate_"   # the first read, started again (ASK-7844)
   stamp="${KIPI_STATE_DIR:-$HOME/.local/state/kipi}/risk-second-seat/${REVIEW_SLUG:-repo}__pr-$PR.$sha"
-  python3 - "$stamp" "$$" "$sha" "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" <<'PY'
+  python3 - "$stamp" "$$" "$sha" "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" "$first" <<'PY'
 import json, os, sys, time
-stamp, me, sha, sec = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+stamp, me, sha, sec, first = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
 # The launcher writes the stamp right after the start returns: wait for it, bounded.
 end = time.time() + float(os.environ.get("KIPI_RISK_SEAT_PASS_WAIT", "15") or 15)
 s = {}
@@ -223,20 +257,21 @@ while True:
         s = json.load(open(stamp))
     except (OSError, ValueError):
         s = {}
-    if (isinstance(s, dict) and s.get("pid") == me) or time.time() >= end:
+    if (isinstance(s, dict) and s.get(first + "pid") == me) or time.time() >= end:
         break
     time.sleep(0.2)
-if not (isinstance(s, dict) and type(s.get("pid")) is int and s.get("pid") == me):
+if not (isinstance(s, dict) and type(s.get(first + "pid")) is int and s.get(first + "pid") == me):
     print("not the started seat"); sys.exit(1)
-if not (type(s.get("starts")) is int and 1 <= s["starts"] <= 2):
-    print(f"stamp starts {s.get('starts')!r} is outside 1..2"); sys.exit(1)
+n = s.get(first + "starts")
+if not (type(n) is int and 1 <= n <= 2):
+    print(f"stamp starts {n!r} is outside 1..2"); sys.exit(1)
 try:
     r = json.load(open(sec))
 except (OSError, ValueError):
     r = {}
-if isinstance(r, dict) and r.get("head_sha") == sha and r.get("verdict"):
+if not first and isinstance(r, dict) and r.get("head_sha") == sha and r.get("verdict"):
     print("already answered"); sys.exit(1)
-print(f"start {s['starts']} of 2")
+print(f"start {n} of 2")
 PY
 }
 
@@ -262,7 +297,9 @@ try:
     same = getattr(m, "same_model", same)
 except Exception:
     pass
-sys.exit(0 if same(s.get("reviewed_by"), p.get("reviewed_by")) else 1)
+# A seat that ran no command is no second signal either, and has the same exit (ASK-7844).
+ran = getattr(m, "read_with_tools", lambda _r: (True, "")) if "m" in globals() else (lambda _r: (True, ""))
+sys.exit(0 if same(s.get("reviewed_by"), p.get("reviewed_by")) or not ran(s)[0] else 1)
 PY
 }
 
@@ -281,6 +318,7 @@ risk_promote() {
   # the primary's own model. A hold that fails for any other reason (a receipt still to come,
   # an unusable or older seat record) is left as it was.
   if ! risk_hold "$sha"; then
+    [ -n "$RISK_NO_TOOLS" ] && { risk_kick_second_seat "$sha"; return 0; }
     if _risk_seat_same_model "$rec" "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" "$sha"; then
       risk_demote "$sha" same-model
     fi
@@ -367,6 +405,7 @@ PY
     state="pending"
     desc="risk hold: second seat gave no verdict at this head (refused or capped); cap-ladder.py takes this PR"
     [ "$why" = dead ] && desc="risk hold: second seat died twice at this head with no verdict; cap-ladder.py takes this PR"
+    [ "$why" = no-tools ] && desc="risk hold: no review of this code with tools at this head; cap-ladder.py takes this PR"
     [ "$why" = same-model ] && desc="risk hold: second seat approved as the primary's own model, no second signal; cap-ladder.py takes this PR"
   fi
   echo "  risk demote on ${sha:0:12}: gating record now '${out/none/}' (was an approval held for a second signal)"

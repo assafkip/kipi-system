@@ -18,6 +18,11 @@
 #   C3. a seat APPROVE at the head is still "answered": no demote, no start
 #   F1. stamps whose starts is negative, a string, a list, a bool or over 2, with a dead
 #       pid -> no seat is started; the hold demotes with reason dead
+#   T1. code approved by a seat without tools -> the gating reviewer is started again with
+#       --engine claude --full, although the second seat approved; the status is pending (ASK-7844)
+#   T2. that read is not started twice while it runs, and once more when it died
+#   T3. two dead starts -> the approval is withdrawn, and the stamp is spent for the sweep
+#   T4. the first read itself ran nothing -> withdrawn at once, no further start
 # No network, no real model: records, stamp and logs live under a temp dir.
 set -uo pipefail
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -115,5 +120,57 @@ for bad in -50 '"1"' '[1]' true 3; do
   grep -q "died .* times" "$WORK/f1.out" || fail "F1: stamp starts $bad did not demote dead: $(cat "$WORK/f1.out")"
 done
 ok "F1: stamp starts -50, a string, a list, a bool or 3 with a dead pid -> no start, demoted dead"
+
+# T. The gate with a first approval that came from no tools (PR 1569). This caller asks the
+# gate first, as post_reviewer_status does.
+sed 's/^risk_kick_second_seat .*/risk_hold "'"$SHA"'" || { echo "HOLD: $RISK_HOLD"; risk_kick_second_seat "'"$SHA"'"; }/' \
+  "$WORK/caller.sh" > "$WORK/gate.sh"
+cat > "$WORK/scripts/pr-review-agent.sh" <<EOF
+#!/usr/bin/env bash
+echo "\$* seat=\${KIPI_ROUTE_SEAT:-none} sha=\${KIPI_RISK_SEAT_SHA:-none}" >> "$WORK/seat.calls"
+[ -f "$WORK/stay" ] && sleep 30
+exit 0
+EOF
+wait_calls() { local i; for i in $(seq 50); do [ "$(grep -c . "$WORK/seat.calls" 2>/dev/null)" = "$1" ] && return 0; sleep 0.1; done; return 1; }
+reset
+python3 - "$SEC" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["verdict"] = "APPROVE"; json.dump(d, open(sys.argv[1], "w"))
+PY
+: > "$WORK/stay"
+bash "$WORK/gate.sh" > "$WORK/t1.out" 2>&1
+wait_calls 1 || fail "T1: no read was started: $(cat "$WORK/t1.out")"
+grep -q -- "1428 --engine claude --full --post seat=none sha=$SHA" "$WORK/seat.calls" || fail "T1: started $(cat "$WORK/seat.calls")"
+grep -q "HOLD: .*has no tools; review-risk-lib.sh starts a read with tools" "$WORK/t1.out" || fail "T1: the reason and the next step are not said: $(cat "$WORK/t1.out")"
+[ "$(field "$PRIM" verdict)" = "APPROVE" ] || fail "T1: the record changed before the read answered"
+ok "T1: code approved without tools -> the first read starts again, --full, next to an approving second seat"
+
+bash "$WORK/gate.sh" > "$WORK/t2.out" 2>&1
+grep -q "still running" "$WORK/t2.out" && [ "$(grep -c . "$WORK/seat.calls")" = 1 ] || fail "T2: a running read was started again: $(cat "$WORK/t2.out")"
+pid="$(field "$STAMP" gate_pid)"; pkill -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null
+for i in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+rm -f "$WORK/stay"
+bash "$WORK/gate.sh" > "$WORK/t2.out" 2>&1
+wait_calls 2 && [ "$(field "$STAMP" gate_starts)" = 2 ] || fail "T2: a dead read was not started once more: $(cat "$WORK/t2.out")"
+[ "$(field "$STAMP" starts)" = 0 ] || fail "T2: the second seat's own starts were spent: $(cat "$STAMP")"
+ok "T2: one read at a time, and a dead one is started once more"
+
+pid="$(field "$STAMP" gate_pid)"; for i in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+bash "$WORK/gate.sh" > "$WORK/t3.out" 2>&1
+[ "$(field "$PRIM" verdict)" = "" ] && [ "$(field "$PRIM" primary_verdict)" = "APPROVE" ] || fail "T3: the approval was not withdrawn: $(cat "$WORK/t3.out")"
+grep -q "state=pending" "$WORK/gh.calls" && grep -q "no review of this code with tools" "$WORK/gh.calls" || fail "T3: status: $(cat "$WORK/gh.calls")"
+[ "$(field "$STAMP" starts)" = 2 ] && [ "$(grep -c . "$WORK/seat.calls")" = 2 ] || fail "T3: stamp $(cat "$STAMP"), starts $(cat "$WORK/seat.calls")"
+ok "T3: two dead starts -> approval withdrawn, pending for cap-ladder, stamp spent"
+
+reset
+python3 - "$PRIM" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d.update(reviewed_by="claude-opus-5", tools=True, commands=0); json.dump(d, open(sys.argv[1], "w"))
+PY
+rm -f "$SEC"
+# exec keeps the pid, so the gate asks as the very process the stamp names.
+bash -c 'printf "{\"gate_pid\": $$, \"gate_starts\": 1, \"starts\": 0}" > "$1"; exec bash "$2"' _ "$STAMP" "$WORK/gate.sh" > "$WORK/t4.out" 2>&1
+[ "$(field "$PRIM" verdict)" = "" ] && [ ! -f "$WORK/seat.calls" ] || fail "T4: a review that ran nothing was not withdrawn: $(cat "$WORK/t4.out")"
+ok "T4: a review with tools that ran no command -> withdrawn, no further start"
 
 echo "PASS: $PASS checks"
