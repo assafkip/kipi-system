@@ -102,8 +102,8 @@ To keep a folder, put a file
 ASK-7562 (2026-12-23): the salvage store had no exit, so saves of removed worktrees
 stood forever. drop_saves groups the files a salvage.jsonl row links and drops a
 group only when origin provably holds every byte, or when it is an old temp save
-with no bundle and no git data. The first apply is by hand (--apply --saves); the
-daily run deletes only after salvage.jsonl carries a "dropped" row.
+with no bundle and no git data. The daily run (--apply) does it. It waited for a first run
+by hand until 2026-12-24, and nobody made one, so the exit never ran.
 
 Test env overrides (all optional): JANITOR_HOME, JANITOR_TMPBASE, JANITOR_NOW
 (epoch seconds), JANITOR_LOG, JANITOR_LIVE (JSON list of paths; replaces the
@@ -115,8 +115,10 @@ OpenCode VACUUM), the OpenCode db is read under JANITOR_HOME (ASK-7844), JANITOR
 or null for an unreadable process table), JANITOR_APPS (where installed apps live). Tests: test_disk_janitor_reclaim.py. JANITOR_NO_UV=1 skips `uv cache prune` (tests set it).
 """
 import argparse
+import base64
 import copy
 import ctypes
+import csv
 import errno
 import fcntl
 import fnmatch
@@ -1583,6 +1585,95 @@ def rebuilt(rel, seen, top):
             and size == (st.st_size & 0xffffffff))
 
 
+def _read_record(path):
+    """{path in the package: {sha256 hex}} of one installed package's RECORD; {} if unreadable."""
+    found = {}
+    try:
+        with open(path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+            for row in csv.reader(fh):
+                if len(row) < 2 or not row[1].startswith("sha256="):
+                    continue
+                name, encoded = row[0], row[1][len("sha256="):]
+                if not encoded or name.startswith("/") or ".." in name:
+                    continue
+                digest = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).hex()
+                found.setdefault(name, set()).add(digest)
+    except (OSError, csv.Error, ValueError):
+        return {}
+    return found
+
+
+def _from_index(site):
+    """True when a uv cache links its public index entry to the package folder site.
+
+    uv keeps <cache>/wheels-v6/pypi/<name>/<version>-<tags> as a link to
+    <cache>/archive-v0/<id>. A wheel built here has its link in another folder than pypi."""
+    site = os.path.realpath(site)
+    store = os.path.dirname(site)
+    if not re.match(r"^archive-v[0-9]+$", os.path.basename(store)):
+        return False
+    cache = glob.escape(os.path.dirname(store))
+    for info in glob.glob(os.path.join(glob.escape(site), "*.dist-info")):
+        name = re.sub(r"[-_.]+", "-", os.path.basename(info).split("-", 1)[0].lower())
+        for link in glob.glob(os.path.join(cache, "wheels-v*", "pypi", glob.escape(name), "*")):
+            if os.path.islink(link) and os.path.realpath(link) == site:
+                return True
+    return False
+
+
+def _add_record(records, path):
+    site = os.path.dirname(os.path.dirname(path))
+    index = _from_index(site)
+    for name, digests in _read_record(path).items():
+        known = records.setdefault(name, {})
+        for digest in digests:
+            known[digest] = known.get(digest, False) or index
+
+
+def package_records(ctx, top, seen):
+    """[the Mac's own uv cache, the packages under top], each {path in the package:
+    {sha256 hex: True if the public index has it}}.
+
+    ASK-7562, 2026-12-23: certifi's public cacert.pem kept a 1.3 GB package cache on a full
+    disk, and every venv and every pip or uv cache holds that file. The Mac's own cache is
+    asked too: a run had taken certifi's record as a part of its own, and the file stayed.
+    A direct_url.json says the package came from a folder, a file or a repository."""
+    if getattr(ctx, "uv_records", None) is None:
+        ctx.uv_records = {}
+        for path in glob.glob(os.path.join(glob.escape(ctx.home), ".cache", "uv", "archive-v*",
+                                           "*", "*.dist-info", "RECORD")):
+            _add_record(ctx.uv_records, path)
+    own = {}
+    for rel, st in seen.items():
+        folder, name = os.path.split(rel)
+        if (name == "RECORD" and folder.endswith(".dist-info") and stat.S_ISREG(st.st_mode)
+                and os.path.join(folder, "direct_url.json") not in seen):
+            _add_record(own, os.path.join(top, rel))
+    return [ctx.uv_records, own]
+
+
+def from_package(top, rel, st, records):
+    """Is this a file of a published package, by content? "index": the public index has it.
+    "listed": a package's record names it with these bytes, so it is no secret of ours, but
+    nothing says it can be downloaded again. None: neither."""
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    parts = rel.split(os.sep)
+    tails = ["/".join(parts[i:]) for i in range(len(parts))]
+    known = [record[tail] for tail in tails for record in records if tail in record]
+    if not known:
+        return None
+    digest = hashlib.sha256()
+    try:
+        with open(os.path.join(top, rel), "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    found = [each[digest.hexdigest()] for each in known if digest.hexdigest() in each]
+    return None if not found else "index" if any(found) else "listed"
+
+
 def prove(ctx, top, own_tree=False):
     """(seen, save): every entry under top, and the entries no remote holds.
 
@@ -1601,11 +1692,16 @@ def prove_named(ctx, top, own_tree=False, archived=(), made=None, no_save=()):
     holds, and a name for every entry that is not in save.
 
     A rebuilt .pyc and a unix socket need no save. A secret file no remote holds is
-    never archived: it keeps the whole folder. made(rel folder) true (pytest_made) names
-    the entry "test-made" before it is read or hashed; such files are deleted with the
-    folder and never saved. names holds a 40 hex content id for a held or
-    archived entry, "rebuilt" for a .pyc, "socket" for a socket, "test-made", and "no-save"
-    for what the owner's marker says needs none (no_save_parts), never for a secret file.
+    never archived: it keeps the whole folder, unless its bytes are the ones its
+    package RECORD lists. made(rel folder) true (pytest_made) names the entry "test-made"
+    before it is read or hashed; such files are deleted with the folder and never saved.
+    names holds a 40 hex content id for a held or archived entry, "rebuilt" for a .pyc,
+    "socket" for a socket, "package" for a published package file, "test-made", and
+    "no-save" for what the owner's marker says needs none (no_save_parts), never for a
+    secret file. A file whose bytes match an installed package's RECORD is "package"
+    when the package can be downloaded again, so it needs no save. The same match for a
+    package that cannot be downloaded again only means a secret name does not keep the
+    folder: the file is still saved.
     A git pack is a file like any other, so it is saved: a rule that called one
     "held" lost the only copy in two reviews
     (rca-janitor-held-elsewhere-2026-12-23).
@@ -1620,6 +1716,7 @@ def prove_named(ctx, top, own_tree=False, archived=(), made=None, no_save=()):
     archived = set(archived or ())
     save = {}
     names = {}
+    records = package_records(ctx, top, seen)
     for rel in sorted(seen):
         st = seen[rel]
         if made is not None and made(os.path.dirname(rel) or "."):
@@ -1635,12 +1732,16 @@ def prove_named(ctx, top, own_tree=False, archived=(), made=None, no_save=()):
                 stat.S_ISLNK(st.st_mode) or not is_secret(rel)):
             names[rel] = "no-save"
             continue
+        package = from_package(top, rel, st, records)
+        if package == "index":
+            names[rel] = "package"
+            continue
         # Every size is hashed: a save entry with no id could never be read back.
         cid = content_id(os.path.join(top, rel), st)
         if cid is not None and (cid in held or cid in archived):
             names[rel] = cid.hex()
             continue
-        if not stat.S_ISLNK(st.st_mode) and is_secret(rel):
+        if not stat.S_ISLNK(st.st_mode) and is_secret(rel) and package is None:
             raise Kept("skip-secret",
                        "%s is a secret file no remote holds; it is never archived" % rel)
         save[rel] = cid
@@ -2328,27 +2429,6 @@ def _saves_summary(tally):
     return summary
 
 
-def _salvage_has_dropped(ctx):
-    """The daily gate: a save is deleted only after one run by hand wrote a
-    dropped row."""
-    try:
-        folder = save_dir(ctx, ctx.home)
-    except Exception:
-        return False
-    try:
-        with open(os.path.join(folder, SALVAGE_JSONL), encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(rec, dict) and "dropped" in rec:
-                    return True
-    except OSError:
-        return False
-    return False
-
-
 def _save_log(ctx, path, action, nbytes=0, reason="", **more):
     """A save's log line is best effort: one bad group never ends the run."""
     try:
@@ -2539,10 +2619,14 @@ def save_proven(ctx, top, seen, save, prefix="scratch", names=None):
     unsaved = "no-save" in (names or {}).values()
     if not save and not unsaved:
         return None
+    records = None
     for rel in save:
         if not os.path.islink(os.path.join(top, rel)) and is_secret(rel):
-            raise Kept("skip-secret",
-                       "%s is a secret file no remote holds; it is never archived" % rel)
+            if records is None:
+                records = package_records(ctx, top, seen)
+            if from_package(top, rel, seen[rel], records) is None:
+                raise Kept("skip-secret",
+                           "%s is a secret file no remote holds; it is never archived" % rel)
     dest = save_dir(ctx, top)
     # The names too: the next box at this path is another box.
     named = dict(save, **{LISTING: _blob_id(_listing_bytes(names))}) if unsaved else save
@@ -3681,6 +3765,7 @@ def consider(ctx, rule, parent, path):
             _log_kept(ctx, rule, path, kept)
             return "skip"
     made_count = sum(1 for value in names.values() if value == "test-made")
+    package_count = sum(1 for value in names.values() if value == "package")
     unsaved = sum(1 for value in names.values() if value == "no-save")
     no_save_note = "; %d files not saved, on the word of the owner's marker: %s" % (
         unsaved, "; ".join(sorted(set(why for _, why in no_save)))) if unsaved else ""
@@ -3714,6 +3799,8 @@ def consider(ctx, rule, parent, path):
                 len(save), save_bytes / (1024.0 * 1024.0))
         if made_count:
             reason += "; %d files in pytest run folders are not saved" % made_count
+        if package_count:
+            reason += "; %d files of published Python packages are not saved" % package_count
         ctx.log(rule.name, path, "would-delete", nbytes, reason=reason + no_save_note)
         return "would-delete"
     errors = []
@@ -3753,6 +3840,8 @@ def consider(ctx, rule, parent, path):
         age_days, "; shares the app's blocks, %.2f GB du, ~0 freed" % (nbytes_du / GB) if shared else "")
     if made_count:
         reason += "; %d files in pytest run folders are not saved" % made_count
+    if package_count:
+        reason += "; %d files of published Python packages are not saved" % package_count
     ctx.log(rule.name, path, "delete", nbytes, reason=reason + no_save_note)
     if repo:
         ctx.prune_repos.add(repo)
@@ -4461,7 +4550,7 @@ def run_janitor(mode, rules, args, trigger="run"):
             compress_audit(ctx)
         if (ctx.mode == "apply" and ctx.trigger == "run"
                 and not (getattr(args, "rules", "") or "").strip()):
-            drop_saves(ctx, _salvage_has_dropped(ctx))
+            drop_saves(ctx, True)
             saves_ran = True
     after = free_gb(ctx.home)
 
