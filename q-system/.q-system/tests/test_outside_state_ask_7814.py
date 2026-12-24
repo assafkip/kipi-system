@@ -7,6 +7,7 @@ could not touch. Every tree here is a throwaway repo under tmp_path.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -115,6 +116,37 @@ def test_a_daily_run_that_cannot_finish_is_never_clean(tree, fhd):
     (tree / "suite" / "mod_a.py").write_text("raise ValueError('broken import')\n")
     [f] = fhd.outside_state_findings([("repo", tree)])
     assert "did not finish: `suite/test_mod_a.py exit 2" in f["body"]
+
+
+def test_a_tree_whose_tests_load_a_module_from_its_root_runs(tree, fhd):
+    """Chief's plugin is `tests.chief_isolation`: run from the suite folder, all 19 files died at start."""
+    (tree / "suite" / "plug.py").write_text("")
+    (tree / "suite" / "pytest.ini").write_text("[pytest]\naddopts = -p suite.plug\n")
+    (tree.parent / "other.txt").write_text("in step")
+    assert fhd.outside_state_findings([("repo", tree)]) == []
+
+
+def test_a_file_that_writes_no_report_does_not_end_the_run(tree, fhd):
+    (tree.parent / "other.txt").write_text("in step")
+    (tree / "suite" / "test_dies.py").write_text(
+        "import os\nimport pytest\n\n\n@pytest.mark.outside_state('x')\ndef test_dies():\n    os._exit(1)\n")
+    _git(tree, "add", "-A")
+    [f] = fhd.outside_state_findings([("repo", tree)])
+    assert "1 ran, 0 red" in f["body"] and "did not finish: `suite/test_dies.py exit 1" in f["body"]
+
+
+def test_a_repo_runs_where_main_is_and_a_missing_checkout_is_a_finding(tree, fhd, tmp_path, monkeypatch):
+    """Consulting's registered checkout was 153 commits behind and had no marks: 0 tests, clean report."""
+    old = tmp_path / "old"
+    (old / ".git").mkdir(parents=True)
+    reg = tmp_path / "registry.json"
+    reg.write_text(json.dumps({"instances": [{"name": "repo", "path": str(old)}, {"name": "other", "path": str(old)}]}))
+    monkeypatch.setenv("KIPI_INSTANCE_REGISTRY", str(reg))
+    monkeypatch.setattr(fhd, "RUN_TREES", {"repo": (str(tree), ""), "gone": (str(tmp_path / "gone"), "")})
+    trees = dict(fhd._outside_state_trees())
+    assert trees["repo"] == tree.resolve() and trees["other"] == old
+    [f] = fhd.outside_state_findings([("gone", trees["gone"])])
+    assert f["subject"] == "outside-state-gone" and "no Mac-only test of gone ran" in f["body"]
 
 
 def test_the_detector_is_registered(fhd):

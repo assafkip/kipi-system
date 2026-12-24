@@ -3467,9 +3467,9 @@ def detect_useless_lines(_ctx) -> list:
     return mod.findings()
 
 
-def _pytest_python() -> str:
-    """An interpreter with pytest: launchd's own python3 may have none."""
-    for c in (os.environ.get("KIPI_VERIFY_PYTHON"), sys.executable, "/opt/homebrew/bin/python3",
+def _pytest_python(first: str = "") -> str:
+    """An interpreter with pytest: launchd's own python3 may have none. `first` is a repo's own."""
+    for c in (first, os.environ.get("KIPI_VERIFY_PYTHON"), sys.executable, "/opt/homebrew/bin/python3",
               "/usr/local/bin/python3"):
         if c and os.access(c, os.X_OK) and subprocess.run(
                 [c, "-c", "import pytest"], capture_output=True, timeout=60).returncode == 0:
@@ -3506,12 +3506,26 @@ def _board_project(name: str) -> str:
     return next((linear_registry.linear_project(r) for r in rows if r.get("name") == name), "")
 
 
+# Where these tests run when a repo's registered checkout is not the one that follows main. The
+# working checkout of consulting was 153 commits behind on 2026-12-23 and had none of the marks, so
+# its Mac-only tests would have run nowhere under a clean report (ASK-7719). Both trees below are moved
+# to main by their owners (consulting-run in checkout-follow.json; chief's own deploy) and hold or link
+# the live data. Chief is in no registry row, and its runtime venv has no pytest.
+RUN_TREES = {
+    "ASK_AI_consultant": ("~/projects/_runners/ask-content-engine", ""),
+    "chief": ("~/.local/state/chief/runtime/chief", "~/projects/chief/.venv/bin/python3"),
+}
+
+
 def _outside_state_trees() -> list:
-    """(name, path) for this tree and every registered instance checked out here."""
+    """(name, path) for this tree, every registered instance checked out here, and RUN_TREES."""
     reg = Path(os.environ.get("KIPI_INSTANCE_REGISTRY") or STATE_ROOT / "instance-registry.json")
     rows = json.loads(reg.read_text(encoding="utf-8")).get("instances", [])
-    return [("kipi-system", REPO_ROOT)] + [
-        (r["name"], Path(r["path"])) for r in rows if (Path(r["path"]) / ".git").exists()]
+    trees = {"kipi-system": REPO_ROOT}
+    trees.update((r["name"], Path(r["path"])) for r in rows if (Path(r["path"]) / ".git").exists())
+    # resolved once: consulting's path is a link that moves to a new build while tests run
+    trees.update((n, Path(p).expanduser().resolve()) for n, (p, _) in RUN_TREES.items())
+    return list(trees.items())
 
 
 def outside_state_findings(trees, timeout: int = OUTSIDE_STATE_FILE_LIMIT) -> list:
@@ -3528,6 +3542,14 @@ def outside_state_findings(trees, timeout: int = OUTSIDE_STATE_FILE_LIMIT) -> li
     once hid it (review of #1571)."""
     findings = []
     for name, tree in trees:
+        if not (tree / ".git").exists():
+            findings.append({
+                "subject": f"outside-state-{slug(name)}",
+                "title": f"{name}: its daily tests did not run, the checkout is gone",
+                "body": f"No git checkout at `{tree}`, so no Mac-only test of {name} ran. Put the checkout "
+                        "back, or name the new one in RUN_TREES of fleet-health-daily.py."})
+            continue
+        python = _pytest_python(os.path.expanduser(RUN_TREES.get(name, ("", ""))[1]))
         rows = tree / ".tests-on-github"
         marks = {f[2] for f in (l.split("#", 1)[0].split() for l in rows.read_text(encoding="utf-8").splitlines())
                  if len(f) == 3} if rows.is_file() else set()
@@ -3547,14 +3569,20 @@ def outside_state_findings(trees, timeout: int = OUTSIDE_STATE_FILE_LIMIT) -> li
             with tempfile.TemporaryDirectory() as tmp:
                 xml = Path(tmp) / "report.xml"
                 try:
-                    r = subprocess.run([_pytest_python(), "-m", "pytest", "-q", "--no-header", "-p",
+                    r = subprocess.run([python, "-m", "pytest", "-q", "--no-header", "-p",
                                         "no:cacheprovider", f"--junitxml={xml}", "-m",
                                         " or ".join(["outside_state", *sorted(marks)]), str(tree / rel)],
-                                       cwd=tree / suite, capture_output=True, text=True, timeout=timeout)
+                                       cwd=tree / suite, capture_output=True, text=True, timeout=timeout,
+                                       # live bots run from these trees: no bytecode left in them
+                                       # chief loads its plugin as tests.chief_isolation, from the root
+                                       env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH":
+                                            os.pathsep.join(filter(None, [str(tree), os.environ.get("PYTHONPATH")]))})
                 except subprocess.TimeoutExpired:
                     unfinished.append(f"{rel} still ran after {timeout} s")
                     continue
-                if r.returncode not in (0, 1, 5):  # 5: the mark is quoted in a test's fixture text only
+                # 5: the mark is quoted in a test's fixture text only. No report: the first real run over
+                # chief (2026-12-23) had one file that exited without writing it, and lost every count.
+                if r.returncode not in (0, 1, 5) or not xml.is_file():
                     unfinished.append(f"{rel} exit {r.returncode}: {(r.stdout + r.stderr).strip()[-300:]}")
                     continue
                 one = _junit_counts(xml, rel)
