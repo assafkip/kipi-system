@@ -60,7 +60,7 @@ def env(tmp_path, monkeypatch):
 def run(env, *cmd, refusals=0, **extra):
     (env / "refusals").write_text(str(refusals))
     return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, cwd=env, timeout=120,
-                          env=dict(os.environ, **extra))
+                          env=dict(os.environ, **{k: str(v) for k, v in extra.items()}))
 
 
 def gh(env, *args, refusals=0):
@@ -144,7 +144,12 @@ def test_watcher_still_calls_a_dead_network_a_stall(env):
 
 
 def test_reviewer_says_could_not_read_and_claims_no_round(env):
-    p = run(env, "bash", SCRIPTS / "pr-review-agent.sh", "7", "--post", refusals=99, KIPI_REVIEW_REFUSED_WAIT_S="0")
+    # A registry of its own, as in test-severity-floor.sh: the reviewer's setup check reads the live
+    # one, refuses under this empty HOME, and skips on GitHub. So this was red on the Mac only.
+    (env / "skel").mkdir()
+    (env / "skel" / "instance-registry.json").write_text('{"instances": []}')
+    p = run(env, "bash", SCRIPTS / "pr-review-agent.sh", "7", "--post", refusals=99, KIPI_REVIEW_REFUSED_WAIT_S="0",
+            KIPI_SKELETON=env / "skel", KIPI_NEW_SETUP_HOME=env)
     assert p.returncode == 9, p.stderr
     assert "could not read GitHub" in p.stderr and "6:58:35 PM PT" in p.stderr and "no PR #7" not in p.stderr
     assert not list(env.rglob("*__pr-7*"))
