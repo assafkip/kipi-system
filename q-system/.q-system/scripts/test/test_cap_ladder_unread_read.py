@@ -25,6 +25,8 @@ T = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(T)
 LADDER = T.LADDER
 OPUS, KIMI = "claude-opus-5", "bedrock:us.moonshotai.kimi-k3.1"
+RAN = "bedrock_review: us.moonshotai.kimi-k3.1 ran %d commands\n\n"     # line 1 of the real review of PR 1508
+BY_KIMI = {"verdict": "REQUEST CHANGES", "reviewed_by": KIMI, "head_sha": "a" * 40}
 FAILS: list = []
 
 # The reviewer: pops the next answer, reads the head GitHub shows, writes the record the real
@@ -44,7 +46,7 @@ json.dump(w, open(W + "/gh-world.json", "w"))
 if a.get("none"):
     sys.exit(1)
 md = W + "/review-" + head[:8] + ".md"
-open(md, "w").write("FINDINGS:\nmajor|still wrong|q-system/a.py:3\nEND FINDINGS\n")
+open(md, "w").write(a.get("top", "") + "FINDINGS:\nmajor|still wrong|q-system/a.py:3\nEND FINDINGS\n")
 v = a.get("verdict", "REQUEST CHANGES")
 json.dump({"pr": 10, "verdict": v, "usable": True, "head_sha": head, "review": md, "ts": "2026-11-09T05:00:00Z",
            "reviewed_by": a.get("by", "claude-opus-5")}, open(W + "/reviews/o_r__pr-10.verdict.json", "w"))
@@ -66,7 +68,7 @@ class World:
     """PR 10 of ASK-1, capped, at an unread head, after `rung` rungs."""
 
     def __init__(self, td: str, rung: int = 0, answers: list | None = None, record: dict | None = None,
-                 findings: str = "major|wrong|q-system/a.py:3", **gh):
+                 findings: str = "major|wrong|q-system/a.py:3", top: str = "", **gh):
         self.t = Path(td)
         self.env = T.make_world(self.t)
         self.env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "kipi-system", "path": str(self.t / "repo")}])
@@ -79,7 +81,7 @@ class World:
         if rung:
             (self.t / "state/state.json").write_text(json.dumps({"ASK-1": {"rung": rung}}))
         if record:
-            (self.t / "old.md").write_text(f"FINDINGS:\n{findings}\nEND FINDINGS\n")
+            (self.t / "old.md").write_text(f"{top}FINDINGS:\n{findings}\nEND FINDINGS\n")
             self.record("", dict({"head_sha": sha(1), "usable": True, "ts": "2026-11-09T03:00:00Z",
                                   "review": str(self.t / "old.md")}, **record))
         self.cap()
@@ -241,6 +243,13 @@ def case_no_tools_is_no_read(w: World) -> None:
           and not w.row(), T.raised_prs(w.env))
     w.run()
     check("and the head gets its read", w.reads() == [A], w.reads())
+
+
+def case_kimi_read_lands(w: World) -> None:
+    out = w.run()
+    check("a read the ladder buys and Kimi does in a shell lands, and its approval arms",
+          w.reads() == [A] and w.rung() == 0 and "could not finish" not in out
+          and len(T.log(w.env, "armer")) == 1, out)
 
 
 def case_read_by_tools_is_a_read(w: World) -> None:
@@ -491,7 +500,12 @@ CASES = [
     (case_pending_close_after_the_pass, {}),
     (case_delta_tries_are_the_tries, {}),
     (case_no_new_reads_for_a_new_number, {"fable": {"ASK-1": [CLOSE]}}),
-    (case_no_tools_is_no_read, {"record": {"verdict": "REQUEST CHANGES", "reviewed_by": KIMI, "head_sha": A}}),
+    (case_no_tools_is_no_read, {"record": BY_KIMI}),
+    (case_no_tools_is_no_read, {"record": BY_KIMI, "top": RAN % 0}),
+    (case_no_tools_is_no_read, {"record": dict(BY_KIMI, tools=False), "top": RAN % 28}),
+    (case_read_by_tools_is_a_read, {"record": BY_KIMI, "top": RAN % 28}),
+    (case_read_by_tools_is_a_read, {"record": dict(BY_KIMI, tools=True)}),
+    (case_kimi_read_lands, {"answers": [{"verdict": "APPROVE", "by": KIMI, "top": RAN % 52}]}),
     (case_read_by_tools_is_a_read, {"record": dict(REFUSED, head_sha=A)}),
     (case_demoted_opus_record_is_a_read, {"record": dict(DEMOTED, head_sha=A)}),
     (case_demoted_unread_head, {"record": DEMOTED, "own_diffs": {sha(1): SAME, A: SHIFTED}}),

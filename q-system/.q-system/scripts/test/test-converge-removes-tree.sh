@@ -178,4 +178,47 @@ cut_tree
 git -C "$T2" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "real work"
 look "a tree with a commit of its own is not touched" "$(git -C "$T2" rev-parse HEAD)"
 
+# ASK-7973: the end of a run wakes the cap ladder once, with its own exit code, and only when the
+# run's process is gone. A ladder that has no --wake yet is asked for its help and no more.
+mkdir -p "$WORK/scripts"
+ln -s "$(dirname "$CONV")"/* "$WORK/scripts/"
+unlink "$WORK/scripts/cap-ladder.py"
+cat > "$WORK/scripts/cap-ladder.py" <<'EOF'
+import os, sys
+if "--help" in sys.argv:
+    print(os.environ["LADDER_HELP"])
+else:
+    with open(os.environ["LADDER_CALLS"], "a") as fh:
+        fh.write(" ".join(sys.argv[1:]) + "\n")
+EOF
+# The starter leaves the ended run uncollected for 3 seconds, so its process still exists: a call
+# that does not wait for the end lands before the "run gone" line.
+cat > "$WORK/scripts/start.py" <<'EOF'
+import os, subprocess, sys, time
+run = subprocess.Popen(["bash", *sys.argv[1:]])
+while not subprocess.run(["ps", "-o", "stat=", "-p", str(run.pid)], capture_output=True, text=True).stdout.startswith("Z"):
+    time.sleep(0.1)
+time.sleep(3)
+with open(os.environ["LADDER_CALLS"], "a") as fh:
+    fh.write("run gone\n")
+sys.exit(run.wait())
+EOF
+export LADDER_CALLS="$WORK/ladder.calls"
+wake_run() {  # wake_run <what --help prints>
+  : > "$LADDER_CALLS"
+  set +e
+  LADDER_HELP="$1" python3 "$WORK/scripts/start.py" "$WORK/scripts/converge.sh" --issue ASK-T7814 --max-rounds 1 >"$WORK/out" 2>&1
+  RC=$?
+  set -e
+  for _ in $(seq 1 50); do [ "$(grep -c . "$LADDER_CALLS")" = 2 ] && break; sleep 0.1; done
+}
+wake_run "usage: [--wake ISSUE] [--if-waiting]"
+[ "$(cat "$LADDER_CALLS")" = "run gone
+--wake ASK-T7814 --if-waiting --why converge ended rc $RC" ] \
+  || fail "the end of a run did not wake the ladder once: '$(cat "$LADDER_CALLS")' rc $RC: $(tail -3 "$WORK/out")"
+ok "the end of a run wakes the cap ladder once, with its exit code, after the run is gone"
+wake_run "usage: [--dry]"
+[ "$(cat "$LADDER_CALLS")" = "run gone" ] || fail "a ladder without --wake was called: $(cat "$LADDER_CALLS")"
+ok "a ladder without --wake is left alone"
+
 echo "PASS: $PASS/$PASS converge tree-removal checks"

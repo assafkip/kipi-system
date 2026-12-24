@@ -1,0 +1,14 @@
+{
+ "schema_version": 1,
+ "slug": "rule-scope-token-discipline-id",
+ "reason": "ASK-8001: the scope grew to the kipi CLI, .githooks/ and the pipeline prompts, so the section takes a new Rule-ID (test_rule_files_pass_the_gate_ask_6093.py). The enforcer names both ids.",
+ "edits": [
+  {
+   "file": ".claude/rules/token-discipline.md",
+   "op": "replace",
+   "anchor": "Rule-ID: RULE-2026-12-24-SCOPE-TOKDISC\nEnforced by:",
+   "insert": "Rule-ID: RULE-2026-12-24-SCOPE-TOKCODE\nEnforced by:",
+   "reason": "A changed ruled section takes a new id; an unsynced copy keeps the old one."
+  }
+ ]
+}
