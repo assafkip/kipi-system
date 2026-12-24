@@ -10,11 +10,13 @@ allowed_files:
   - q-system/.q-system/scripts/spec-merge-gate.py
   - q-system/.q-system/scripts/test/test-spec-merge-gate.py
   - q-system/.q-system/tests/test_merge_bypass_gate_github_green.py
+  - q-system/.q-system/tests/test_order_close_delta.py
 disallowed_files: []
 required_checks:
   - python3 q-system/.q-system/scripts/test/test-spec-merge-gate.py
   - python3 -m pytest -q -n 8 q-system/.q-system/tests/test_merge_bypass_gate_github_green.py
   - python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py
+  - python3 -m pytest -q -n 4 q-system/.q-system/tests/test_order_close_delta.py
 required_reviews: []
 work_order: stated
 new_files: []
