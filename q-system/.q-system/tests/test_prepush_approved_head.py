@@ -119,10 +119,11 @@ def test_running_tests_are_not_a_reason_to_push(lane):
 
 
 @pytest.mark.parametrize("facts", [
-    dict(test="FAILURE"), dict(gate="FAILURE"), dict(mergeable="CONFLICTING"), dict(state="CLOSED"),
+    dict(test="FAILURE"), dict(gate="FAILURE"), dict(mergeable="CONFLICTING"),
+    dict(mergeable="UNKNOWN"), dict(mergeable=None), dict(state="CLOSED"),
     dict(headRefName="another-branch"),
     dict(statusCheckRollup=[{"__typename": "StatusContext", "context": "kipi/codex-approved", "state": "FAILURE"}]),
-], ids=["a test is red", "the gate is refused", "conflict", "closed", "other branch", "another reviewer refused"])
+], ids=["a test is red", "the gate is refused", "conflict", "conflict not computed", "no word on a conflict", "closed", "other branch", "another reviewer refused"])
 def test_a_push_that_is_needed_goes_through(lane, facts):
     lane.github(**facts)
     lane.commit("app.py", "one\ntwo, repaired\n", "a repair")
@@ -146,8 +147,18 @@ def test_no_answer_from_github_is_said_and_lets_the_push_through(lane):
     assert ok and "not checked" in said
 
 
-def test_a_clean_merge_of_main_goes_through_and_a_minor_beside_it_does_not(lane):
-    lane.main_moves("other.py", "new on main\n")
+def test_settling_a_conflict_with_main_goes_through_while_github_still_says_mergeable(lane):
+    lane.main_moves("app.py", "one\nthree, on main\n")
+    subprocess.run(["git", "merge", "-q", "origin/main"], cwd=lane.tree, env=lane.env, capture_output=True)
+    lane.commit("app.py", "one\ntwo and three\n", "settle the conflict")
+    ok, said = lane.push()
+    assert ok and "settles a conflict with main" in said
+
+
+# app.py: main adds a line above the PR's own, in the file the PR changes (PR 1669, round 1).
+@pytest.mark.parametrize("rel,text", [("other.py", "new on main\n"), ("app.py", "zero\none\n")], ids=["other file", "same file"])
+def test_a_clean_merge_of_main_goes_through_and_a_minor_beside_it_does_not(lane, rel, text):
+    lane.main_moves(rel, text)
     lane.git("merge", "-q", "--no-edit", "origin/main")
     merged = lane.git("rev-parse", "HEAD")
     lane.commit("app.py", "one\ntwo, reworded\n", "a minor")

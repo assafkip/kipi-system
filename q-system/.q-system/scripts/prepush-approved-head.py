@@ -12,12 +12,13 @@ them: 335 minutes. "Do not push minors after an approval" was already written do
 it did not hold.
 
 REFUSED: the PR is open and approved at the commit the branch has on GitHub, no other reviewer
-refused that commit, no test on it is red, GitHub sees no conflict, and the push changes the PR.
+refused that commit, no test on it is red, GitHub says it merges cleanly, and the push changes the PR.
 
 ALLOWED, each because a new read is needed anyway or is not needed at all:
-  - the PR's own change stays the same (a clean merge of main; the approval is carried over it),
+  - the push adds nothing of its own (a clean merge of main, also in a file the PR changes),
   - only the work order's own records change (the close commit, receipts), or a plugin's version,
-  - GitHub reports a conflict, a test is red, or another reviewer refused the commit,
+  - the push settles a conflict with main, or GitHub reports one or has not said yet,
+  - a test is red, or another reviewer refused the commit,
   - a commit in the push names an open blocker, major or high finding: `Finding: sp-1234abcd`.
 
 A PUSH IS NEVER REFUSED ON A GUESS. No record, no answer from GitHub, a commit that is not here:
@@ -84,16 +85,20 @@ def approved_records(reviews: Path, slug: str, head: str, approves) -> list[int]
     return sorted(out)
 
 
-def own_change(root, base: str, head: str) -> dict:
-    """The PR's own change at one commit: path -> its diff text, against the merge base with main."""
-    mb = git(root, "merge-base", base, head).strip()
-    text = git(root, "diff", "--full-index", "--binary", "--no-renames", mb, head)
-    return {part.split("\n", 1)[0].rsplit(" b/", 1)[-1]: part for part in re.split(r"(?m)^diff --git ", text) if part}
+def changed_paths(root, base: str, approved: str, new: str) -> set | None:
+    """What the push adds to the approved commit and the main it took in, or None when those two conflict.
 
-
-def changed_paths(root, base: str, approved: str, new: str) -> set:
-    a, b = own_change(root, base, approved), own_change(root, base, new)
-    return {p for p in a.keys() | b.keys() if a.get(p) != b.get(p)}
+    git's own merge of the two is the reference, not the PR's diff text: main moving a line next to
+    the PR's own change alters that text while the push adds nothing (PR 1669, round 1).
+    """
+    taken_in = git(root, "merge-base", base, new).strip()
+    p = subprocess.run(["git", "-C", str(root), "merge-tree", "--write-tree", "--no-messages", approved, taken_in],
+                       capture_output=True, text=True, errors="replace")
+    if p.returncode == 1:
+        return None
+    if p.returncode != 0:
+        raise Unknown(f"git merge-tree failed: {p.stderr.strip()[:120]}")
+    return set(git(root, "diff", "--name-only", "--no-renames", p.stdout.split()[0], new).splitlines())
 
 
 def named_grave_finding(root, approved: str, new: str, base: str) -> str:
@@ -117,16 +122,19 @@ def named_grave_finding(root, approved: str, new: str, base: str) -> str:
     return next((i for i in ids if rows.get(i, {}).get("severity") in GRAVE and rows[i].get("status") != "resolved"), "")
 
 
-def decide(changed: set, conflict: bool, ci: str, refused_elsewhere: bool, finding: str) -> str:
+def decide(changed: set | None, mergeable: str, ci: str, refused_elsewhere: bool, finding: str) -> str:
     """"" refuses the push; anything else is the reason it goes through."""
+    if changed is None:
+        return "it settles a conflict with main"
     if not changed:
-        return "the PR's own change stays the same"
+        return "the PR's own change stays the same, it only takes main in"
     if all(ORDER_RE.match(p) for p in changed):
         return "only the work order's own records change"
     if all(VERSION_RE.match(p) for p in changed):
         return "only a plugin's version changes"
-    if conflict:
-        return "GitHub reports a conflict with main"
+    # GitHub answers UNKNOWN while it computes, each time main moves. That is not "no conflict".
+    if mergeable != "MERGEABLE":
+        return "GitHub reports a conflict with main, or has not said yet"
     if ci == "red":
         return "a test is red on the approved commit"
     if refused_elsewhere:
@@ -161,7 +169,7 @@ def judge(root, slug: str, reviews: Path, branch: str, new: str, old: str) -> tu
         refused = any(waits.is_reviewer_slot(c.get("context") or c.get("name") or "") and
                       (c.get("state") or c.get("conclusion") or "").upper() in ("FAILURE", "ERROR") for c in rollup)
         base = "origin/main"
-        why = decide(changed_paths(root, base, old, new), (pr.get("mergeable") or "").upper() == "CONFLICTING",
+        why = decide(changed_paths(root, base, old, new), (pr.get("mergeable") or "").upper(),
                      waits.ci_word(rollup), refused, named_grave_finding(root, old, new, base))
         if not why:
             return False, f"PR {number} is approved at {old[:12]}; minors go into the next change or a follow-up on the same ticket."
