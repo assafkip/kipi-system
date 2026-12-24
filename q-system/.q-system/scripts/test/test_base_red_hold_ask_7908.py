@@ -462,6 +462,53 @@ def test_a_flaky_test_must_be_red_twice(rig: Rig) -> None:
     assert count(rig.attempts, issue) == 1
 
 
+def test_a_file_suite_with_no_replayable_failure_keeps_the_charge(rig: Rig) -> None:
+    rig.move_main({"test_red.py": RED, "test_empty.py": RED})
+    issue = "ASK-T8156"
+    text = ("  pytest:test_red.py           FAILED\n"
+            "      FAILED test_red.py::test_red - assert False\n"
+            "      FAILED test_red.py::test_red - assert False\n"
+            "  pytest:test_empty.py         FAILED\n"
+            "      no tests ran in 0.00s\n"
+            "verify.sh FAILED (2/4): pytest:test_red.py pytest:test_empty.py\n"
+            "🥊 verify: refused (1.00 seconds)\n")
+    p = rig.run(issue, refusal_text=text)
+    assert p.returncode == 7, p.stdout + p.stderr
+    assert "Reason [commit-refused]" in p.stdout, p.stdout
+    assert count(rig.attempts, issue) == 1
+    assert not rig.held(issue)
+
+
+def test_an_application_error_line_does_not_disable_base_red(rig: Rig) -> None:
+    issue = "ASK-T8157"
+    text = ("  pytest:tests                 FAILED\n"
+            "      ERROR ordinary application diagnostic\n"
+            "      FAILED test_red.py::test_red - assert False\n"
+            "                  print(\"ERROR ordinary application diagnostic\")\n"
+            "      ERROR ordinary application diagnostic\n"
+            "      FAILED test_red.py::test_red - assert False\n"
+            "verify.sh FAILED (1/3): pytest:tests\n"
+            "🥊 verify: refused (1.00 seconds)\n")
+    p = rig.run(issue, refusal_text=text)
+    assert p.returncode == 7, p.stdout + p.stderr
+    assert "Reason [base-red]" in p.stdout, p.stdout
+    assert count(rig.attempts, issue) == 0
+    assert rig.held(issue)
+
+
+def test_root_pytest_fallback_is_held_and_refunded(rig: Rig) -> None:
+    issue = "ASK-T8158"
+    text = ("  pytest                       FAILED\n"
+            "      FAILED tests/test_red.py::test_red - assert False\n"
+            "verify.sh FAILED (1/3): pytest\n"
+            "🥊 verify: refused (1.00 seconds)\n")
+    p = rig.run(issue, refusal_text=text)
+    assert p.returncode == 7, p.stdout + p.stderr
+    assert "Reason [base-red]" in p.stdout, p.stdout
+    assert count(rig.attempts, issue) == 0
+    assert rig.held(issue)
+
+
 def test_refund_only_moves_down_and_an_empty_path_is_noop(rig: Rig) -> None:
     path = rig.tmp / "attempts.json"
     path.write_text(json.dumps({"ASK-R": {"count": 2}}))

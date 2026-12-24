@@ -52,22 +52,24 @@ RECHECK_TIMEOUT_S = 240  # inside the dispatcher's pick; the slowest real pair t
 NEW, KNOWN, NOT_BASE_RED = 10, 0, 1
 
 FAILED = re.compile(r"^\s*FAILED (\S+\.py)((?:::.*?)?)(?: - .*)?$")
-# A collection error has no FAILED node id to replay: the build may have broken
-# an import for the whole file, so it is never evidence of a red base.
-ERROR = re.compile(r"^\s*ERROR\s")
+# A collection/setup error names a .py file. An application log that merely
+# starts with ERROR (for example "ERROR ordinary application diagnostic") is
+# not a pytest error and must not disable a replayable FAILED node.
+ERROR = re.compile(r"^\s*ERROR\s+\S+\.py(?:::\S+)?(?:\s+-.*)?\s*$")
 # verify.sh's say() pads a short name to 28 columns. A suite may be one file, which
 # verify.sh runs from the repo root, and its name ends in .py.
 SUITE = re.compile(r"^  pytest:(\S+)(?: \([^)]*\))? +(ok|FAILED)\b")
 LISTED = re.compile(r"^ {8}(\S*test_\S+\.py|\S+_test\.py)$")
 CHECK = re.compile(r"^🥊 ([A-Za-z0-9_.-]{1,40})[: (]")
 # A verify.sh refusal lists every failed check after "verify.sh FAILED (n/m): ".
-# A pytest suite may be a directory or one file, with an optional parenthesized
-# note. Anything left after those names is a non-pytest check: not replayable.
+# A pytest suite may be a directory, one file, or bare "pytest" for the root
+# fallback, with an optional parenthesized note. Anything left after those
+# names is a non-pytest check: not replayable.
 VERIFY_FAILED = re.compile(r"^verify\.sh FAILED \(\d+/\d+\): (.*?)(?:; then the clock ended the run)?$")
-PYTEST_SUITE_NAME = re.compile(r"pytest:(\S+)(?:\s+\([^)]*\))?")
-# run_check prints a failed non-pytest check as "  <name> ... FAILED"; a pytest
-# suite line is the SUITE shape above and is excluded here.
-FAILED_CHECK = re.compile(r"^  (?!pytest:).*?\S\s+FAILED\s*$")
+PYTEST_SUITE_NAME = re.compile(r"\bpytest(?::(\S+))?(?:\s+\([^)]*\))?")
+# run_check prints a failed non-pytest check as "  <name> ... FAILED"; pytest
+# suite lines (including the root fallback's bare "pytest") are excluded here.
+FAILED_CHECK = re.compile(r"^  (?!pytest(?::|\s+)).*?\S\s+FAILED\s*$")
 
 
 def ledger_path() -> Path:
@@ -138,7 +140,7 @@ def parse_refusal(text: str) -> list | None:
             if not m:
                 return None
             rest = m.group(1)
-            named = [s.group(1) for s in PYTEST_SUITE_NAME.finditer(rest)]
+            named = [s.group(1) or "." for s in PYTEST_SUITE_NAME.finditer(rest)]
             if not named or PYTEST_SUITE_NAME.sub("", rest).strip():
                 return None
             failed_suites += named
@@ -146,7 +148,7 @@ def parse_refusal(text: str) -> list | None:
     for line in text.splitlines():
         s, l, f = SUITE.match(line), LISTED.match(line), FAILED.match(line)
         if s:
-            name = s.group(1)  # a file suite runs from the repo root
+            name = s.group(1) or "."  # a file suite runs from the repo root
             cur = groups.setdefault(name, {"suite": "." if name.endswith(".py") else name, "failed": [], "listed": []}) \
                 if s.group(2) == "FAILED" else None
             if cur is not None:
@@ -161,12 +163,13 @@ def parse_refusal(text: str) -> list | None:
             if node not in cur["failed"]:
                 cur["failed"].append(node)
     out = [g for g in groups.values() if g["failed"]]
-    # verify.sh's summary names every failed suite. A named suite with no FAILED
-    # line (a collection error, no tests ran) is this build's own, not base-red,
-    # even when another suite's failed test is red on main.
+    # verify.sh's summary names every failed suite. Match those names against
+    # the groups' suite names, not their replay directories: every file-valued
+    # suite runs from ".", so a set of replay directories would let one file's
+    # red test hide another file suite's "no tests ran".
     if failed_suites:
-        have = {g["suite"] for g in out}
-        missing = {"." if s.endswith(".py") else s for s in failed_suites} - have
+        have = {name for name, g in groups.items() if g["failed"]}
+        missing = set(failed_suites) - have
         if missing:
             return None
     return out or None
