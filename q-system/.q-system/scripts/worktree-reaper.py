@@ -495,8 +495,21 @@ def _lock_holder(lock: str) -> tuple[bool, str]:
     except (ProcessLookupError, OverflowError):
         return False, text
     except PermissionError:
-        return True, text
-    return True, text
+        pass
+    return not _started_after(pid, lock), text
+
+
+def _started_after(pid: int, lock: str) -> bool:
+    """linear-claim.py's answer, or False: without it the lock stands."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "linear_claim_for_reaper", os.path.join(HERE, "linear-claim.py"))
+        claim = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = claim
+        spec.loader.exec_module(claim)
+        return claim.started_after(pid, lock)
+    except Exception:
+        return False
 
 
 def _review_lock_held(wt: str) -> bool:

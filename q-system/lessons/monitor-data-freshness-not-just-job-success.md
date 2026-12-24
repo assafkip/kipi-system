@@ -3,6 +3,7 @@ id: monitor-data-freshness-not-just-job-success
 kind: pattern
 title: Monitor Data Freshness, Not Just Job Success
 date: 2026-11-03
+prose_accepted: 2026-12-24 held in the consulting repo by gtm/scripts/stale_data_check/tests/test_external_job_freshness_ask_7603.py, no check here
 ---
 
 When a scheduled job depends on data arriving from an external source, a successful run tells you only that your code executed — not that anything new arrived. Build health checks around evidence of data movement.

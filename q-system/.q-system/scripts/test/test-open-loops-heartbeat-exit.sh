@@ -112,6 +112,31 @@ else
 fi
 rm -rf "$TMPD"
 
+# --- the job must be able to find the program it calls ------------------------
+# The launchd PATH is not the shell's. A job that cannot find its program must
+# report a FAILED run, never a quiet successful skip: a skip that exits 0 is
+# indistinguishable from a night with no work, which is how a wrong path can
+# process zero items for days.
+run_without_claude() {
+  local tmp rc
+  tmp="$(build_fixture 0)"
+  rm -f "$tmp/bin/claude"
+  # The real launchd PATH from com.kipi.openloops-heartbeat.plist, minus the
+  # home directory this fixture controls. No claude can be found on it.
+  PATH="$tmp/bin:/usr/bin:/bin:/usr/sbin:/sbin" KIPI_REPO="$tmp/skel" \
+    bash "$tmp/skel/q-system/.q-system/scripts/open-loops-heartbeat.sh" >/dev/null 2>&1
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "PASS  a missing claude CLI fails the sweep instead of skipping it (exit $rc)"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL  a missing claude CLI reported a clean run with no work done"
+    FAIL=$((FAIL + 1))
+  fi
+  rm -rf "$tmp"
+}
+run_without_claude
+
 # --- ASK-869: one machine-wide condition is ONE alert, not one per instance ---
 # Measured 2026-08-15: the account hit its weekly limit, every `claude -p` in the
 # sweep died on it, and the heartbeat filed a ticket per instance -- 10, plus a
@@ -480,6 +505,15 @@ else
   FAIL=$((FAIL + 1))
 fi
 rm -rf "$(dirname "$MUT")"
+
+LESSON="$SCRIPTS/../../lessons/a-scheduled-job-must-find-the-program-it-calls.md"
+if [ -f "$LESSON" ] && grep -q "^held_by: q-system/.q-system/scripts/test/test-open-loops-heartbeat-exit.sh$" "$LESSON"; then
+  echo "PASS  the lesson names this test as its holder"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL  the lesson does not name this test as its holder"
+  FAIL=$((FAIL + 1))
+fi
 
 echo "---"
 echo "passed=$PASS failed=$FAIL"
