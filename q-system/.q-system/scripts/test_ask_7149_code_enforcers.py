@@ -85,6 +85,8 @@ def check_continuation_gate(root: Path) -> None:
             "Continuing with the migration is no longer planned; the requested fix is complete.",
             "The migration is starting now.",
             "Starting the migration now would be premature.",
+            "I will continue to be available if you want changes. The requested edit is complete.",
+            "We will be continuing to support the released version. No further work is planned.",
         ):
             p = run_hook(text)
             assert p.returncode == 0, (text, p.returncode, p.stderr)
@@ -153,7 +155,7 @@ MUTANTS = (
      'if not running and continuation_without_trigger(last_assistant_text(transcript)):',
      'if False:', "background-job-stop-gate.py"),
     ("continuation phrase ignored",
-     'return bool(_CONTINUATION_RE.search(tail))', 'return False',
+     'return bool(_CONTINUATION_RE.search(_final_statement(tail)))', 'return False',
      "background-job-stop-gate.py"),
     ("client tickets still refused by scoring",
      'if not admit_client and is_client(i):',

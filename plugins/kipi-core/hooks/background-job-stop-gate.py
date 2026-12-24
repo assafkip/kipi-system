@@ -102,12 +102,21 @@ def last_assistant_text(transcript_path):
     return last
 
 
+_FINAL_STATEMENT_SPLIT_RE = re.compile(r"(?:[.!?]+[\"')\]]*\s+|\n+)")
+
+
+def _final_statement(tail):
+    """The last sentence or line: an earlier offer of support is not next work."""
+    parts = _FINAL_STATEMENT_SPLIT_RE.split(tail)
+    return next((part.strip() for part in reversed(parts) if part.strip()), "")
+
+
 def continuation_without_trigger(text):
     """True when the turn ends by announcing more work with no pending trigger."""
     tail = (text or "").strip()[-600:]
     if not tail or tail.endswith("?"):
         return False
-    return bool(_CONTINUATION_RE.search(tail))
+    return bool(_CONTINUATION_RE.search(_final_statement(tail)))
 
 
 def read_tasks(transcript_path):

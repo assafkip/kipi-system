@@ -3,7 +3,8 @@
 
 PR #1561 review finding: a negated or descriptive "continuing" in a valid
 completed-work summary returned 2. These cases hold both sides of the narrowed
-match: announced continuations still block, completed summaries do not.
+match: announced continuations in the final statement still block, and
+completed summaries with earlier support or continuation language do not.
 
 Run: python3 test_ask_7149_continuation_gate.py [--mutants]
 """
@@ -50,11 +51,13 @@ NONBLOCKING = (
     "The migration is starting now.",
     "Starting the migration now would be premature.",
     "I am not continuing the refactor.",
+    "I will continue to be available if you want changes. The requested edit is complete.",
+    "We will be continuing to support the released version. No further work is planned.",
 )
 
 MUTANTS = (
     ("bare continuing blocks a completed summary",
-     "return bool(_CONTINUATION_RE.search(tail))",
+     "return bool(_CONTINUATION_RE.search(_final_statement(tail)))",
      "return bool(re.search(r'\\bcontinuing\\b', tail, re.I) "
      "or _CONTINUATION_RE.search(tail))",
      HOOK.name),
@@ -69,6 +72,10 @@ MUTANTS = (
     ("no longer planned is not ruled out",
      '(?:needed|required|necessary|planned)\\b',
      '(?:needed|required|necessary)\\b',
+     HOOK.name),
+    ("continuation matched outside the final statement",
+     "return bool(_CONTINUATION_RE.search(_final_statement(tail)))",
+     "return bool(_CONTINUATION_RE.search(tail))",
      HOOK.name),
 )
 
@@ -131,7 +138,7 @@ def run_mutant(name: str, old: str, new: str, filename: str) -> str:
 
 
 def check_mutant_harness_executes() -> None:
-    old = "return bool(_CONTINUATION_RE.search(tail))"
+    old = "return bool(_CONTINUATION_RE.search(_final_statement(tail)))"
     outcome = run_mutant("no-op control", old, old, HOOK.name)
     assert outcome == "survived", f"no-op control was {outcome}, not executed"
 
