@@ -955,7 +955,7 @@ def cmd_select(cands, show_all):
         return 0
 
     path = CI.attempts_path()
-    for c in cands:
+    for c in CI.offerable(cands, "review-redrive"):
         # THE CAP-OUT PARK, FIRST (ASK-871). converge.sh stopping this ISSUE at
         # its round cap is a refusal to touch it at all, so it outranks every
         # question below -- which action, is anything live, is the attempt spent.

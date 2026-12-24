@@ -2029,8 +2029,11 @@ fi
 # page is finding 1). Its stderr lands in this log, so the skip is visible here.
 REDRIVE="$REPO/q-system/.q-system/scripts/ci-redrive.py"
 REDRIVE_NEXT=""; REDRIVE_SIG=""; REDRIVE_SHA=""; REDRIVE_BRANCH=""; REDRIVE_PR=""
+# Both redrives leave out what this tick refused or started (ASK-7444, offerable()). Without the
+# one-day branch holds of PICK_EXCLUDE: a redrive leaves such a hold with its PR's next head.
+REDRIVE_EXCLUDE="$(capacity_pick_exclude "")"
 if [ -f "$REDRIVE" ]; then
-  REDRIVE_LINE="$(KIPI_NOTIFY="$NOTIFY" python3 "$REDRIVE" \
+  REDRIVE_LINE="$(KIPI_PICK_EXCLUDE="$REDRIVE_EXCLUDE" KIPI_NOTIFY="$NOTIFY" python3 "$REDRIVE" \
                     --repo-dir "$TARGET_PATH" redrive 2>>"$LOG")"
   REDRIVE_RC=$?
   if [ "$REDRIVE_RC" = "0" ] && [ -n "$REDRIVE_LINE" ]; then
@@ -2076,7 +2079,7 @@ fi
 REVIEW_REDRIVE="$REPO/q-system/.q-system/scripts/review-redrive.py"
 REVIEW_ACTION=""; REVIEW_NEXT=""; REVIEW_PR=""; REVIEW_SHA=""; REVIEW_BRANCH=""
 if [ -z "$REDRIVE_NEXT" ] && [ -f "$REVIEW_REDRIVE" ]; then
-  REVIEW_LINE="$(python3 "$REVIEW_REDRIVE" --repo-dir "$TARGET_PATH" select 2>>"$LOG")"
+  REVIEW_LINE="$(KIPI_PICK_EXCLUDE="$REDRIVE_EXCLUDE" python3 "$REVIEW_REDRIVE" --repo-dir "$TARGET_PATH" select 2>>"$LOG")"
   REVIEW_RC=$?
   if [ "$REVIEW_RC" = "0" ] && [ -n "$REVIEW_LINE" ]; then
     REVIEW_ACTION="$(printf '%s' "$REVIEW_LINE" | cut -f1)"

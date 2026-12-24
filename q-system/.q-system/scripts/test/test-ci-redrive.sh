@@ -694,6 +694,18 @@ check "14f a gh failure claims nothing" \
   "$([ -f "$D_LEDGER" ] && echo yes || echo no)" "no"
 pkill -f "$DROOT/converge.sh" 2>/dev/null
 
+# 14r. this tick already refused the red issue (ASK-7444): the fresh pick starts, and the red one
+# stays owed, attempt unspent. 2026-12-24T09:12Z: the same refused redrive ended four passes.
+d_reset
+printf '%s' "$RED_WORLD" > "$D_PRS"
+KIPI_DISPATCH_LANE_SKIP_ISSUES="$RED_ISS" run_dispatch
+check "14r a redrive refused earlier in the tick does not cost the fresh pick its slot" \
+  "$(dispatched)" "$FRESH_ISS"
+contains "14s the log says the redrive stays owed" "$(dlog)" "$RED_ISS PR #91 is left out of this pass"
+check "14t no attempt is spent on it" \
+  "$(grep -q ci_redrive "$D_LEDGER" 2>/dev/null && echo spent || echo unspent)" "unspent"
+pkill -f "$DROOT/converge.sh" 2>/dev/null
+
 # 14g. THE FINDING-2 CASE, driven for real. A converge for the red issue is
 # already live. Round 2 still offered it, NEXT was overwritten with it, and the
 # duplicate guard 40 lines later exited 0 -- so the ready issue that WAS
