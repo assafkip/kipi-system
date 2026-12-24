@@ -665,6 +665,41 @@
       "reason": "How often a job that keeps failing is reported again.",
       "clears_on": "not a wait"
     },
+    "launchd-health-check.py:FLOOR_S": {
+      "holds": false,
+      "reason": "No running job is judged before it is this old.",
+      "clears_on": "not a wait"
+    },
+    "launchd-health-check.py:HARD_S": {
+      "holds": false,
+      "reason": "A run that still works is past its far limit after the longer of this and four limits.",
+      "clears_on": "not a wait"
+    },
+    "launchd-health-check.py:IDLE_S": {
+      "holds": false,
+      "reason": "A run with no processor time for this long is sitting.",
+      "clears_on": "not a wait"
+    },
+    "launchd-health-check.py:KEEP_RUNS": {
+      "holds": false,
+      "reason": "How many finished run lengths are kept per job. A count, not a time.",
+      "clears_on": "not a wait"
+    },
+    "launchd-health-check.py:NO_HISTORY_S": {
+      "holds": false,
+      "reason": "The limit of a job with under five finished runs.",
+      "clears_on": "its fifth finished run gives it a limit of its own"
+    },
+    "launchd-health-check.py:PASS_LIMIT_S": {
+      "holds": false,
+      "reason": "One pass of the check ends itself after this.",
+      "clears_on": "the next pass, 5 minutes later"
+    },
+    "launchd-health-check.py:STALE_CHECK_S": {
+      "holds": false,
+      "reason": "A longer gap between two looks (the Mac slept) proves nothing.",
+      "clears_on": "not a wait"
+    },
     "launchd-intent-verify.py:REPEAT_EVERY_RUNS": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
