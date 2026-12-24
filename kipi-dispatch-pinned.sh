@@ -258,14 +258,20 @@ stale_readvance() {  # -> 0 when the pass just run said stale=1 and the checkout
 }
 # --- STALE READVANCE:END ---
 # One line per turn (ASK-7470). kipi-dispatch.sh moves the turn itself, under its lock;
-# this only says which repo had it, so an uneven order shows in the log.
+# this only says which repo had it. A third start in a row with no other repo asked is the
+# symptom line of problem class C23; "entered=" with no name means all were asked.
+TURN_REPO=""; TURN_ROW=0
 turn_log() {
   local v repo disp
   v="$(cat "$PASS_FILE" 2>/dev/null)"
   repo="$(printf '%s' "$v" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
-  [ -n "$repo" ] || return 0
+  if [ -z "$repo" ]; then case "$v" in entered=*) TURN_ROW=0 ;; esac; return 0; fi
+  [ "$repo" = "$TURN_REPO" ] || { TURN_REPO="$repo"; TURN_ROW=0; }
   disp="$(printf '%s' "$v" | sed -n 's/.*dispatched=\(ASK-[0-9]*\).*/\1/p')"
   say "turn: $repo started ${disp:-nothing}"
+  [ -n "$disp" ] || return 0
+  TURN_ROW=$((TURN_ROW + 1))
+  [ "$TURN_ROW" -lt 3 ] || say "turn: uneven: $repo started $TURN_ROW runs in a row and no other repo was asked"
 }
 pass=0; rc=0; started=0; started_pids=""
 # Repos the rotation entered this tick and found nothing to start in. The capacity
@@ -417,7 +423,7 @@ capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started
       fi
     fi
   done
-  say "capacity fill: $lane_started extra run(s) in $lane pass(es), $refusals parallel-gate refusal(s) not counted"
+  say "capacity fill: $lane_started extra run(s) in $lane pass(es), $refusals parallel-gate refusal(s) not counted, $rounds new round(s) not counted"
 }
 # --- CAPACITY FILL:END ---
 # The markers are load-bearing: test-dispatch-capacity-lanes.sh cuts this block
