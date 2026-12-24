@@ -530,7 +530,13 @@ run_bounded() {
   # </dev/null: bash gives a background job that by itself, but not under `set -m`, and codex
   # exec would then wait on whatever input our caller holds open.
   set -m; "$@" </dev/null & local job=$!; set +m; RUN_PID="$job"
-  local t0="$SECONDS"
+  local t0="$SECONDS" cl=""
+  # No single command of the run may eat the read: four reads on 2026-12-24 gave no verdict after
+  # 22 to 31 of their 40 minutes went into their own commands (ASK-7973).
+  if [ -f "${SCRIPT_DIR:-}/review-command-limit.py" ]; then
+    python3 "$SCRIPT_DIR/review-command-limit.py" "$job" --seconds "${KIPI_REVIEW_COMMAND_SECONDS:-180}" </dev/null >/dev/null &
+    cl=$!
+  fi
   ( _s=""
     trap '[ -n "$_s" ] && kill "$_s" 2>/dev/null; exit 0' TERM
     sleep "$secs" >/dev/null 2>&1 & _s=$!
@@ -545,6 +551,7 @@ run_bounded() {
   # At the limit the wrapper dies first and `wait` returns while end_run is still ending the rest.
   [ "$SECONDS" -lt "$((t0 + secs))" ] && kill "$w" 2>/dev/null
   wait "$w" 2>/dev/null
+  [ -n "$cl" ] && { kill "$cl"; wait "$cl"; } 2>/dev/null
   end_run "$job"; RUN_PID=""   # what is left in its group; end_strays has the rest
   return "$rc"
 }
@@ -2448,14 +2455,16 @@ if [ "$STATUS_CONTEXT" != "kipi/reviewer-approved" ]; then
   echo "  tests on GitHub: ${CI_STATE_TEXT%%$'\n'*}"
   if [ "${CI_STATE_TEXT#State: not known}" = "$CI_STATE_TEXT" ]; then
     DELTA_TESTS="Which tests to run is said under Test runs."
+    CI_RECORD_TEXT=""   # a repo whose checks print no table leaves the record empty
+    [ -s "$PR_CONTEXT_DIR/ci-tests.txt" ] && CI_RECORD_TEXT="$PR_CONTEXT_DIR/ci-tests.txt has one line with result and seconds for each test
+file GitHub ran on this commit, merged with main. It is long: grep it by path.
+
+"
     TEST_RULE="What GitHub said about the tests of this commit when this review started:
 
 $CI_STATE_TEXT
 
-$PR_CONTEXT_DIR/ci-tests.txt has one line with result and seconds for each test
-file GitHub ran on this commit, merged with main. It is long: grep it by path.
-
-- A test file that passed there: do not run it again to see that it passes. Read
+$CI_RECORD_TEXT- A test file that passed there: do not run it again to see that it passes. Read
   what it checks. A run here can take many times GitHub's seconds.
 - Judge a time limit, or a test that got slower, on GitHub's seconds only. Never
   time a test here: this machine is shared and its load changes all the time.
@@ -2619,6 +2628,8 @@ $TEST_RULE The whole suite runs in
 CI, not here: a reviewer that ran it repeatedly was killed at the 2400 s cap with
 no verdict (2026-11-10). Run each command once with its output saved under
 \$TMPDIR, then read that file as often as you like.
+A command that runs longer than ${KIPI_REVIEW_COMMAND_SECONDS:-180} seconds is ended. That is no finding:
+say which test you could not run.
 If the review tree has no virtualenv, use the system python3; if the tests need
 packages it lacks, say so in one line and review by reading.
 

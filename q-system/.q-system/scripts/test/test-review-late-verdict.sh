@@ -25,7 +25,8 @@ cat > "$W/claude" <<'EOF'
 printf '%s\n' "$*" | tr '\n' ' ' >> "$PLAY/calls"; echo >> "$PLAY/calls"
 case " $* " in
   *" --resume "*) [ -f "$PLAY/hang" ] && sleep 30; cat "$PLAY/late" ;;
-  *) [ -f "$PLAY/fails" ] && { echo "API Error"; exit 1; }; sleep 30 ;;
+  *) [ -f "$PLAY/tests" ] && { set -m; bash -c 'sleep 60; true' & wait $!; set +m; cat "$PLAY/late"; exit 0; }
+     [ -f "$PLAY/fails" ] && { echo "API Error"; exit 1; }; sleep 30 ;;
 esac
 EOF
 chmod +x "$W/claude"
@@ -36,7 +37,7 @@ run() {   # run <name>: one read with the limit at 2 s; its files are in $PLAY
     . "$1/fn.sh"; . "$2/pr-verdict-lib.sh"
     TS() { echo now; }
     SCRIPT_DIR="$2" REVIEW_ROOT="$PLAY" REVIEW_SCRATCH="$PLAY/scratch" FLEET_CLAUDE="$1/claude"
-    CLAUDE_MODEL=m PROMPT="read it" REVIEW_LEAN_ENV="" REVIEW_LEAN_FLAGS="" TIMEOUT_SECONDS=2 LATE_SECONDS="${LATE:-20}"
+    CLAUDE_MODEL=m PROMPT="read it" REVIEW_LEAN_ENV="" REVIEW_LEAN_FLAGS="" TIMEOUT_SECONDS="${LIMIT:-2}" LATE_SECONDS="${LATE:-20}"
     run_engine claude "$PLAY/review"; echo "rc=$?"' _ "$W" "$SCRIPTS" > "$PLAY/out" 2>&1
 }
 rc() { sed -n 's/^rc=//p' "$PLAY/out"; }
@@ -68,6 +69,12 @@ mkdir -p "$W/early"; : > "$W/early/fails"; run early < <(review APPROVE $'NOT RE
 
 mkdir -p "$W/stuck"; : > "$W/stuck/hang"; t0=$SECONDS; LATE=2 run stuck < <(review APPROVE $'NOT READ: none\n' "")
 [ "$(rc)" != 0 ] && [ $((SECONDS - t0)) -lt 25 ] && ok "a question without an answer ends at its own limit" || bad "it took $((SECONDS - t0)) s: $(cat "$PLAY/out")"
+
+# The read starts a test of 60 s. Only that command is ended; the read goes on to its own verdict.
+mkdir -p "$W/long"; : > "$W/long/tests"; t0=$SECONDS
+KIPI_REVIEW_COMMAND_SECONDS=1 LIMIT=40 run long < <(review APPROVE $'NOT READ: none\n' "")
+[ "$(rc)" = 0 ] && [ $((SECONDS - t0)) -lt 35 ] && grep -q 'VERDICT: APPROVE' "$PLAY/review" && grep -q 'ended a command of the reviewer' "$PLAY/out" \
+  && ok "a command over its limit is ended, and the read still gives its verdict" || bad "it took $((SECONDS - t0)) s: $(cat "$PLAY/out")"
 
 echo "PASS=$PASS FAIL=$FAILS"
 [ "$FAILS" = 0 ]
