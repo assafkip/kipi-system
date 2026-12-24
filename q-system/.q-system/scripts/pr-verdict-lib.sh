@@ -1135,10 +1135,7 @@ _approval_carry_step() {
   d_a="$(git -C "$repo" diff --full-index --binary --no-renames "$mb_a" "$approved" 2>/dev/null)" || { echo "no: cannot read the approved PR diff"; return 0; }
   d_h="$(git -C "$repo" diff --full-index --binary --no-renames "$mb_h" "$head" 2>/dev/null)" || { echo "no: cannot read the PR diff at ${head:0:12}"; return 0; }
   [ -n "$d_a" ] || { echo "no: the approved head has an empty PR diff"; return 0; }
-  # Receipts alone carry too: converge pushes them on the approved head and knows the same rule
-  # (receipt_paths_only). Its own copy of the approval wants a success, and a high-risk PR still
-  # waits for its second reader then (PR 1676, 2026-12-24).
-  if [ "$d_a" != "$d_h" ] && [ "$(bash "$_PV_LIB_DIR/receipt-carry-approval.sh" --delta-kind "$repo" "$approved" "$head" 2>/dev/null)" != "receipt-only" ]; then
+  if [ "$d_a" != "$d_h" ]; then
     close="$(python3 "$_PV_LIB_DIR/order-close-delta.py" "$repo" "$approved" "$head" 2>/dev/null)" || close=""
     case "$close" in
       "order-close "*) ;;
@@ -1190,9 +1187,7 @@ approval_confirm_paths() {
 # approval_carry_live <status-repo> <context> <approved-sha> <head-sha>
 # The GitHub half of the carry (ASK-6785): prints `carry` or `no: <reason>`. Any read that
 # fails is a `no`: an unknown state never carries an approval.
-#   - <context> on <approved-sha> is `success` LIVE on GitHub, not only in the local record, or
-#     it is the `pending` that post_reviewer_status writes for an approval that waits for its
-#     second reader. That one is posted again through risk_hold, so it opens nothing by itself.
+#   - <context> on <approved-sha> is `success` LIVE on GitHub, not only in the local record
 #   - <head-sha> has no REVIEWER verdict in <context> yet: a head a reviewer already judged
 #     is never overwritten, in either direction. The floor's red is not a verdict: CI's
 #     reviewer-floor.sh posts it on every new head within seconds of the push, so treating
@@ -1202,7 +1197,7 @@ approval_confirm_paths() {
 APPROVAL_CARRY_FLOOR_DESC="no reviewer verdict at this head (floor: absent is not approved)"
 approval_carry_live() {
   local repo="$1" ctx="$2" approved="$3" head="$4" a_state h_all h_states h_runs
-  a_state="$(gh api "repos/$repo/commits/$approved/status" --jq ".statuses[] | select(.context==\"$ctx\") | if .state==\"pending\" and ((.description // \"\") | startswith(\"risk hold (\")) then \"success\" else .state end" 2>/dev/null)" \
+  a_state="$(gh api "repos/$repo/commits/$approved/status" --jq ".statuses[] | select(.context==\"$ctx\") | .state" 2>/dev/null)" \
     || { echo "no: cannot read the status of ${approved:0:12}"; return 0; }
   [ "$(printf '%s\n' "$a_state" | head -1)" = "success" ] || { echo "no: $ctx on ${approved:0:12} is '${a_state:-absent}', not success"; return 0; }
   # EVERY status ever posted in the context, not the combined newest-per-context view

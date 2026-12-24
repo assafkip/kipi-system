@@ -140,13 +140,6 @@ clean; combined AAA "$(st "$C" failure "REQUEST CHANGES")"
 case "$(live)" in "no: $C on AAA is 'failure'"*) : ;; *) fail "a non-success approved head carried: $(live)" ;; esac
 clean; history "$(st "$C" success "APPROVE")"
 case "$(live)" in "no: HHH already has"*) : ;; *) fail "an already-judged head was overwritten: $(live)" ;; esac
-# PR 1676, 2026-12-24: the first approval was there and only waited for the second reader.
-clean; combined AAA "$(st "$C" pending "risk hold (high autonomous_loop: no second seat): APPROVE")"
-[ "$(live)" = "carry" ] || fail "an approval that waits for its second reader did not carry: $(live)"
-for d in "risk hold: second seat gave no verdict at this head (refused or capped)" "review cap reached (3)" ""; do
-  clean; combined AAA "$(st "$C" pending "$d")"
-  case "$(live)" in "no: $C on AAA is 'pending'"*) : ;; *) fail "a pending that is no approval carried ($d): $(live)" ;; esac
-done
 # PR #1082 review, major 2: a reviewer verdict buried under a later floor post.
 clean; history "$(st "$C" failure "$FLOOR")" "$(st "$C" failure "REQUEST CHANGES")"
 case "$(live)" in "no: HHH already has"*) : ;; *) fail "a reviewer verdict buried under the floor was overwritten: $(live)" ;; esac

@@ -4,7 +4,6 @@ ASK-4947. The close needs the approval, so it always lands after it. PR 1503 and
 review round for that commit. The commit under test is made by the real `issue_runner.py close`, and
 the question is asked the way the reviewer asks it: approval_carry_paths in pr-verdict-lib.sh.
 """
-import hashlib
 import importlib.util
 import json
 import os
@@ -347,33 +346,6 @@ def test_a_second_commit_after_the_close_is_read_again(at_close):
     assert carry(repo, base, approved).startswith("no: ")
 
 
-RUNTIME = {
-    "the file the close names": ({}, ".prd-os/reviews/probe-1-runtime-receipt.json", "carry"),
-    "a file with other bytes": ({"sha256": "0" * 64}, ".prd-os/reviews/probe-1-runtime-receipt.json", "not the runtime receipt"),
-    "a file the close does not name": ({"path": ".prd-os/reviews/probe-1-other.json"}, ".prd-os/reviews/probe-1-runtime-receipt.json",
-                                       "not the runtime receipt"),
-    "a file of another order": ({}, ".prd-os/reviews/probe-2-runtime-receipt.json", "not part of a close"),
-    "a JSON file elsewhere": ({}, "probe-1-runtime-receipt.json", "not part of a close"),
-}
-
-
-@pytest.mark.parametrize("case", sorted(RUNTIME))
-def test_a_runtime_receipt_comes_along_only_as_the_close_names_it(at_close, case):
-    """`close --runtime-receipt` asks for this file on every order whose title claims a cap, a gate or a limit."""
-    repo, base, approved = at_close
-    named, name, want = RUNTIME[case]
-    proof = repo / name
-    proof.parent.mkdir(exist_ok=True)
-    proof.write_text('{"command": "true"}\n')
-    ref = {"path": name, "sha256": hashlib.sha256(proof.read_bytes()).hexdigest(), **named}
-    row = repo / _receipt(repo)
-    row.write_text(json.dumps({**json.loads(row.read_text()), "runtime_receipt": ref}) + "\n")
-    git(repo, "add", "-f", ".prd-os", name)
-    git(repo, "commit", "-q", "--amend", "--no-edit")
-    out = carry(repo, base, approved)
-    assert out == want if want == "carry" else out.startswith("no: ") and want in out, out
-
-
 def _with_main(repo, base, approved, order, theirs, change):
     """A push with the close and a merge of main in it. `theirs` is main's own commit, `change` is what
     the merge commit holds on top of it, "" for nothing. Returns git's answer to the merge."""
@@ -432,20 +404,18 @@ def test_a_merge_of_a_branch_that_is_not_on_main_is_read_again(at_close, order):
     assert carry(repo, base, approved).startswith("no: ")
 
 
-def _hold(repo, tmp, base, seat, first="", then="risk_hold"):
-    """`then` on the head, for a HIGH change that claude-opus-5 approved, at `first` or at the second
-    reader's head. `seat`: the second reader's record."""
+def _hold(repo, tmp, base, seat, first="", then='risk_hold "$HEAD"', **env):
+    """`then` for a HIGH change that claude-opus-5 approved. `seat`: the second reader's record."""
     (tmp / "codex").mkdir()
     first = {"head_sha": first or seat["head_sha"], "usable": True, "verdict": "APPROVE", "reviewed_by": "claude-opus-5"}
     for folder, row in ((tmp, first), (tmp / "codex", {"usable": True, "verdict": "APPROVE", **seat})):
         (folder / "o_r__pr-7.verdict.json").write_text(json.dumps(row))
     r = subprocess.run(
         ["bash", "-c", '. "$SCRIPT_DIR/repo-slug-lib.sh"; . "$SCRIPT_DIR/pr-verdict-lib.sh"; . "$SCRIPT_DIR/review-risk-lib.sh"\n'
-         '_risk_paths() { echo automation/x.plist; }\ngh() { echo refs/remotes/origin/main; }\nreviewer_status_run() { :; }\n'
-         'STATUS_REPO_PATH=o/r REVIEW_SLUG=o/r PR=7; ' + then + ' "$HEAD"'],
+         '_risk_paths() { echo "${RISK_PATH:-automation/x.plist}"; }\nREVIEW_SLUG=o/r PR=7; ' + then],
         capture_output=True, text=True,
         env={"PATH": os.environ["PATH"], "HOME": str(tmp), "KIPI_LIVE_RECEIPTS": "/dev/null", "SCRIPT_DIR": str(SCRIPTS),
-             "OUT_DIR": str(tmp), "REVIEW_REPO": str(repo), "_cr_base_ref": base, "HEAD": git(repo, "rev-parse", "HEAD")})
+             "OUT_DIR": str(tmp), "REVIEW_REPO": str(repo), "_cr_base_ref": base, "HEAD": git(repo, "rev-parse", "HEAD"), **env})
     return r.returncode, r.stdout + r.stderr
 
 
@@ -458,30 +428,6 @@ def test_the_second_readers_approval_lifts_the_hold_after_a_merge_and_a_close(at
     _with_main(repo, base, approved, order, {"other.txt": "from main\n"}, "")
     rc, said = _hold(repo, tmp_path, "main-moved", {"head_sha": approved, "reviewed_by": KIMI})
     assert rc == 0 and f"second seat {KIMI} approved {approved[:8]}, carried to " in said, said
-
-
-def test_a_second_approval_that_comes_late_still_opens_the_gate(at_close, tmp_path):
-    """The first approval was carried, so its record names the head its model read. The second seat then
-    answers on the new head, in its own process, which never looked the base up."""
-    repo, base, approved = at_close
-    _with_main(repo, base, approved, "main, close", {"other.txt": "from main\n"}, "")
-    git(repo, "update-ref", "refs/remotes/origin/main", "main-moved")
-    head = git(repo, "rev-parse", "HEAD")
-    rc, said = _hold(repo, tmp_path, "", {"head_sha": head, "reviewed_by": KIMI}, first=approved, then="risk_promote")
-    assert "kipi/reviewer-approved=success on " + head in said, said
-    (tmp_path / "again").mkdir()
-    rc, said = _hold(repo, tmp_path / "again", "", {"head_sha": head, "reviewed_by": KIMI}, first=base, then="risk_promote")
-    assert "success" not in said, said
-
-
-def test_a_push_of_the_receipt_alone_keeps_the_approval(at_close):
-    """PR 1676: converge pushed the order's receipt while the second reader still had to answer."""
-    repo, base, approved = at_close
-    receipt = _receipt(repo)
-    git(repo, "checkout", "-q", "-f", "-B", "case", approved)
-    git(repo, "checkout", "closed", "--", receipt)
-    git(repo, "commit", "-qm", "the receipt")
-    assert carry(repo, base, approved) == "carry"
 
 
 HELD = {
@@ -499,6 +445,55 @@ def test_the_hold_stays_without_a_second_approval_that_carries(at_close, tmp_pat
     _with_main(repo, base, approved, "main, close", {"other.txt": "from main\n"}, change)
     rc, said = _hold(repo, tmp_path, "main-moved", {"head_sha": approved, "reviewed_by": KIMI, **seat})
     assert rc == 1 and "risk hold on" in said, said
+
+
+def _reviewer(repo, tmp, base, approved, seat, before="", **env):
+    """The carry block of pr-review-agent.sh itself, on a head whose old gate says success."""
+    agent = (SCRIPTS / "pr-review-agent.sh").read_text()
+    block = re.search(r'(?ms)^CARRY_FROM=""\n.*?^fi\n(?=# ONE DELTA READ PAST)', agent).group(0)
+    _with_main(repo, base, approved, "main, close", {"other.txt": "from main\n"}, "")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main-moved")
+    stubs = ('gh() { echo main; }\napproval_carry_live() { echo carry; }\npost_reviewer_status() { echo "carried to $1"; }\n'
+             'VERDICT_DIR=$OUT_DIR FULL=0 REVIEW_BASE_ARG= REOPEN_OF= HEAD_SHA=$HEAD POST=1 KIPI_GH_REPO_ARGS= STATUS_REPO_PATH=o/r\n')
+    return _hold(repo, tmp, "", {"head_sha": approved, "reviewed_by": KIMI, **seat}, approved, stubs + before + block + 'echo "a model reads"',
+                 **{"KIPI_REVIEW_LOCAL_DIFF_NO_FETCH": "1", "STATUS_CONTEXT": "kipi/reviewer-approved", **env})[1]
+
+
+# On a head that carries, no reader may still owe an answer: a late one finds a record of another head and is
+# dropped (PR 1686, rounds 1 and 2). So with anything but two approvals the new head is read like any other.
+NOT_BOTH = {
+    "no answer yet": {"head_sha": "", "usable": False, "verdict": ""},
+    "a refusal": {"verdict": "REQUEST CHANGES"},
+    "a dead seat": {"usable": False, "verdict": ""},
+}
+
+
+def test_a_high_risk_approval_moves_when_both_readers_approved(at_close, tmp_path):
+    repo, base, approved = at_close
+    said = _reviewer(repo, tmp_path, base, approved, {})
+    assert "carried to " + git(repo, "rev-parse", "HEAD") in said and KIMI in said and "a model reads" not in said, said
+
+
+@pytest.mark.parametrize("case", sorted(NOT_BOTH))
+def test_a_high_risk_approval_stays_when_one_answer_is_missing(at_close, tmp_path, case):
+    repo, base, approved = at_close
+    said = _reviewer(repo, tmp_path, base, approved, NOT_BOTH[case])
+    assert "a model reads" in said and "carried to " not in said, said
+
+
+def test_a_live_check_does_not_move_an_approval(at_close, tmp_path):
+    """The receipt lifts the hold, but the second reader may still run then."""
+    repo, base, approved = at_close
+    row = """printf '{"ticket": "ASK-1", "runtime": "%s", "verdict": "PASS"}' "$HEAD" > "$KIPI_LIVE_RECEIPTS"\n"""
+    live = {"KIPI_LIVE_RECEIPTS": str(tmp_path / "live.jsonl"), "ISSUE": "ASK-1"}
+    said = _reviewer(repo, tmp_path, base, approved, NOT_BOTH["no answer yet"], row + 'risk_hold "$HEAD"\n', **live)
+    assert "live PASS receipt for ASK-1" in said and "a model reads" in said and "carried to " not in said, said
+
+
+def test_a_low_risk_approval_moves_with_one_reader(at_close, tmp_path):
+    repo, base, approved = at_close
+    said = _reviewer(repo, tmp_path, base, approved, NOT_BOTH["no answer yet"], RISK_PATH="notes.txt")
+    assert "carried to " in said and "a model reads" not in said, said
 
 
 def test_the_receipt_name_is_the_carry_scripts_name():

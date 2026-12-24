@@ -15,9 +15,8 @@ WHAT IS PROVED, all of it from git:
   2. The paths that differ are one modified order file, its added receipts, added or changed notes
      of the same order under .prd-os/reviews/ (a second review writes over the first one's notes:
      the close of PR 1595), and the standing gate that close registers. A gate holds a command
-     that runs later, so its command must be the order's own `bypass_check`, word for word. The
-     runtime receipt comes along when the close row names that file and its sha256. Any other path is
-     something no reviewer read.
+     that runs later, so its command must be the order's own `bypass_check`, word for word. Any other
+     path is something no reviewer read.
   3. The order file differs only where the runner writes: `status: in-progress` became
      `status: closed`, boxes got their tick, and amendment records were added at the end. The scope,
      the checks and the run step are the ones the reviewer read.
@@ -29,7 +28,6 @@ WHAT IS PROVED, all of it from git:
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import subprocess
@@ -119,10 +117,7 @@ def close_of(repo: str, approved: str, head: str) -> str:
             others.append((status, path))
     if not order:
         raise No("no order file changed")
-    proofs = [p for s, p in others if s in ("A", "M") and re.match(rf"^\.prd-os/reviews/{re.escape(order)}-[^/]+\.json$", p)]
     for status, path in others:
-        if path in proofs:
-            continue
         if status not in ("A", "M") or not re.match(rf"^\.prd-os/reviews/{re.escape(order)}-[^/]+\.md$", path):
             raise No(f"{path} is not part of a close")
     rows = [row_at(repo, head, p) for p in receipts]
@@ -135,10 +130,6 @@ def close_of(repo: str, approved: str, head: str) -> str:
     row = closes[0]
     if any(str(r["reopened_at"]) >= str(row["closed_at"]) for r in reopens):
         raise No(f"{order} was reopened after that close")
-    ref = row.get("runtime_receipt") or {}
-    for path in proofs:
-        if ref.get("path") != path or ref.get("sha256") != hashlib.sha256(git(repo, "show", f"{head}:{path}").encode()).hexdigest():
-            raise No(f"{path} is not the runtime receipt that close names")
     path = f".prd-os/issues/{order}.md"
     read = git(repo, "show", f"{approved}:{path}")
     problem = order_problem(read, git(repo, "show", f"{head}:{path}"), bool(reopens))
