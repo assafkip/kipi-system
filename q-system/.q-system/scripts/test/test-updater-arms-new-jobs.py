@@ -511,8 +511,8 @@ MUTANTS = (
     # shipped with nothing that would notice it coming back. Folding JOBS_NOT_ARMED
     # back in is exactly the regression, and case 8/10 is what kills it.
     ("arming folded back into the exit code", "kipi-update.sh",
-     'if [ "$FAIL" -ne 0 ] || [ -n "${GATE_FAIL:-}" ]; then exit 1; fi',
-     'if [ "$FAIL" -ne 0 ] || [ -n "${GATE_FAIL:-}" ] || [ -n "${JOBS_NOT_ARMED:-}" ]; then exit 1; fi'),
+     'if [ "$FAIL" -ne 0 ] || [ -n "${GATE_FAIL:-}" ]; then RUN_OUTCOME=1',
+     'if [ "$FAIL" -ne 0 ] || [ -n "${GATE_FAIL:-}" ] || [ -n "${JOBS_NOT_ARMED:-}" ]; then RUN_OUTCOME=1'),
 )
 
 
