@@ -49,6 +49,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -57,7 +58,7 @@ PROBE = ("q-system/.q-system/scripts", "q-system/.q-system/verify.sh", "q-system
          "plugins", ".claude/rules", ".claude/agents", ".claude/output-styles")
 DAILY_JOB = "com.kipi.lessons-daily"
 DAILY_HOUR = 8
-QUIET_BEFORE_MIN = 30       # start nothing this close to the daily run
+QUIET_BEFORE_MIN = 60       # start no project this close to the daily run: longer than one may take, below
 DAILY_HUNG_S = 4 * 3600     # 2026-12-23: its lessons half alone took 2 h 50 min
 UPDATE_TIMEOUT_S = 45 * 60
 SAME_REASON_MAX = 3
@@ -184,7 +185,7 @@ def hand_over(name, reason):
                 f"Where: {name}\n\nReason: {reason}\n\n"
                 "Fix the reason. The retry sees a changed updater or project and copies again by itself; "
                 "done when the project's files match main.")
-        if not issue.get("id") or not ls._comment(issue["id"], body):
+        if not issue.get("id"):
             return False
         # A closed or shelved ticket is seen by nobody. One already in work stays there.
         if ((issue.get("state") or {}).get("type") or "") not in ("unstarted", "started"):
@@ -192,9 +193,17 @@ def hand_over(name, reason):
             done = ls.graphql(ls.ISSUE_UPDATE, {"id": issue["id"], "input": {"stateId": state}}) if state else {}
             if not ((done or {}).get("issueUpdate") or {}).get("success"):
                 return False
+        if not mark_critical():
+            return False
+        # Last, and only once the rest stands: a hand-over that fails half way is tried again
+        # every pass, and a comment cannot be taken back.
+        return bool(ls._comment(issue["id"], body))
     except ls.LinearAPIError as e:
         print(f"hand-over not delivered: {e}")
         return False
+
+
+def mark_critical():
     added = subprocess.run([sys.executable, os.path.expanduser("~/.config/kipi/focus-gate/focus_add.py"), "kipi-system",
                             HANDOFF_TICKET, "the fleet sync cannot finish by itself (fleet-sync-retry.py)"],
                            capture_output=True, text=True)
@@ -202,8 +211,10 @@ def hand_over(name, reason):
 
 
 def clear_leftovers(source, registry, name):
-    subprocess.run([sys.executable, str(Path(source) / "fleet-unblock.py"), "--apply", "--skeleton", str(source),
+    """"" when it ran, else why it did not."""
+    r = subprocess.run([sys.executable, str(Path(source) / "fleet-unblock.py"), "--apply", "--skeleton", str(source),
                     "--registry", str(registry), "--only", name], capture_output=True, text=True)
+    return "" if r.returncode == 0 else ((r.stderr or r.stdout).strip().splitlines() or [f"exit {r.returncode}"])[-1]
 
 
 def reset_streak(primary):
@@ -225,6 +236,8 @@ class Pass:
         self.hand_over, self.daily_seconds = hand_over, daily_job_seconds
         self.reset_streak = lambda: reset_streak(self.primary)
         self.undelivered = False
+        begun = time.monotonic()
+        self.clock = lambda: now + dt.timedelta(seconds=time.monotonic() - begun)
 
     def load(self):
         try:
@@ -272,10 +285,12 @@ class Pass:
             return
         if "exhaust" in h["reason"] and not h["cleared"] and row:
             h["cleared"] = True
-            self.unblock(row["name"])
+            broke = self.unblock(row["name"])
             if self.try_one(row, held, target) == "ok":
                 return
             h = held.get(key) or h
+            if broke:
+                h["reason"] += f"; fleet-unblock.py did not clear it: {broke}"
         if not h["handed"]:
             h["handed"] = bool(self.hand_over(key, h["reason"]))
             self.undelivered |= not h["handed"]
@@ -284,9 +299,12 @@ class Pass:
         """A held reason with nothing new under it. One not handed over yet is never left waiting."""
         return bool(h) and h["count"] >= SAME_REASON_MAX and h["target"] == target and h["ground"] == self.ground(row)
 
+    def daily_is_near(self):
+        now = self.clock()
+        return DAILY_HOUR * 60 - QUIET_BEFORE_MIN <= now.hour * 60 + now.minute < DAILY_HOUR * 60
+
     def run(self):
-        minutes = self.now.hour * 60 + self.now.minute
-        if DAILY_HOUR * 60 - QUIET_BEFORE_MIN <= minutes < DAILY_HOUR * 60:
+        if self.daily_is_near():
             return "waiting: the daily run is about to start"
         ran = self.daily_seconds()
         if ran:
@@ -312,15 +330,19 @@ class Pass:
         if self.dry:
             return f"{len(rows) - len(behind)} of {len(rows)} have {target[:9]} or newer; behind: {', '.join(r['name'] for r in behind) or 'none'}"
         done, words = [], {}
-        for row in behind:
+        if self.waits(held.get(FLEET), target, None):
+            self.settle(FLEET, None, held, target)      # hands over what was not delivered, once for all of them
+            words = {r["name"]: "held" for r in behind}
+            self.save({**state, "held": held, "behind": True})
+        for row in behind if not words else []:
             name = row["name"]
-            for key, r in ((FLEET, None), (name, row)):
-                if self.waits(held.get(key), target, r):
-                    self.settle(key, r, held, target)   # hands over what was not delivered
-                    words[name] = "held"
-                    break
-            if words.get(name) == "held":
+            if self.waits(held.get(name), target, row):
+                self.settle(name, row, held, target)
+                words[name] = "held"
                 continue
+            # Asked again for every project: a pass over the fleet takes longer than the quiet time.
+            if self.daily_is_near() or self.daily_seconds():
+                break
             words[name] = self.try_one(row, held, target)
             if words[name] == "ok":
                 done.append(name)
