@@ -5045,7 +5045,7 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
       if [ -n "$COMMIT_COLLIDED" ]; then
         SECOND_NO_VERDICT=1; REFUSE_LABEL=""; CODEX_ENV=""; DONE=$((DONE+1))
         say "$ISSUE: no attempt charged and not parked: the commit check got no verdict twice; the edits stay in the tree and the next dispatch goes on"
-        [ -z "$SECOND_RUNNER_REFUSED$KEPT_SECOND_HEAD" ] \
+        [ -z "$SECOND_RUNNER_REFUSED" ] \
           || python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" second_edits_kept >/dev/null 2>&1 || true
         python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
         python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
