@@ -82,7 +82,11 @@ _CONTINUATION_RE = re.compile(
 
 
 def last_assistant_text(transcript_path):
-    """The final assistant prose in the transcript, or ""."""
+    """The final assistant prose after the last user record, or "".
+
+    A tool result is a user record: once the announced tool call has run, the
+    prose before it is no longer the message ending the turn.
+    """
     last = ""
     try:
         fh = open(transcript_path, encoding="utf-8", errors="replace")
@@ -93,6 +97,9 @@ def last_assistant_text(transcript_path):
             try:
                 record = json.loads(line)
             except (ValueError, TypeError):
+                continue
+            if record.get("type") == "user":
+                last = ""
                 continue
             if record.get("type") != "assistant":
                 continue
@@ -283,7 +290,7 @@ def main():
         return 0
     transcript = str(payload.get("transcript_path") or "")
     running = running_tasks(transcript)
-    if not running and continuation_without_trigger(last_assistant_text(transcript)):
+    if not running and not payload.get("stop_hook_active") and continuation_without_trigger(last_assistant_text(transcript)):
         print("CONTINUATION GATE: the turn ends by announcing more work, but no "
               "background task is pending to re-invoke the session. Make the next "
               "tool call now, or end on a direct question for the founder.", file=sys.stderr)

@@ -54,11 +54,15 @@ def check_continuation_gate(root: Path) -> None:
         ]
         payload = {"hook_event_name": "Stop", "transcript_path": str(transcript)}
 
-        def run_hook(text):
-            rows[0]["message"]["content"][0]["text"] = text
-            transcript.write_text("".join(json.dumps(r) + "\n" for r in rows))
-            return subprocess.run([sys.executable, str(hook)], input=json.dumps(payload),
+        def run_rows(records, stop_hook_active=False):
+            transcript.write_text("".join(json.dumps(r) + "\n" for r in records))
+            body = dict(payload, stop_hook_active=stop_hook_active)
+            return subprocess.run([sys.executable, str(hook)], input=json.dumps(body),
                                   capture_output=True, text=True, timeout=20)
+
+        def run_hook(text, stop_hook_active=False):
+            rows[0]["message"]["content"][0]["text"] = text
+            return run_rows(rows, stop_hook_active)
 
         p = run_hook("The edit is done. Next I'll run the check.")
         assert p.returncode == 2, (p.returncode, p.stderr)
@@ -90,6 +94,26 @@ def check_continuation_gate(root: Path) -> None:
         ):
             p = run_hook(text)
             assert p.returncode == 0, (text, p.returncode, p.stderr)
+
+        announcement = {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Next I'll run the check."},
+                {"type": "tool_use", "id": "toolu_check", "name": "Bash",
+                 "input": {"command": "true"}},
+            ]},
+        }
+        tool_result = {
+            "type": "user",
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_check", "content": "ok"},
+            ]},
+        }
+        p = run_rows([announcement, tool_result])
+        assert p.returncode == 0, (p.returncode, p.stderr)
+
+        p = run_hook("The edit is done. Next I'll run the check.", stop_hook_active=True)
+        assert p.returncode == 0, (p.returncode, p.stderr)
 
 
 def check_jev_admits_client_tickets(root: Path) -> None:
@@ -127,6 +151,20 @@ def check_jev_admits_client_tickets(root: Path) -> None:
             assert jbr.cmd_rank(args) == 0
         assert seen == ["ASK-C1"], "client ticket was refused from Jev ranking"
 
+        def no_roots():
+            raise SystemExit("ROOTS_REQUIRED")
+
+        jbr.client_roots = no_roots
+        jbr.fetch_issues = lambda cache, refresh: [opened]
+        args = type("Args", (), {"refresh": False, "observations": None})()
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                jbr.cmd_score(args)
+        except SystemExit as exc:
+            assert "answer key has one class only" in str(exc), exc
+        else:
+            raise AssertionError("score did not reach its answer-key guard")
+
 
 def check_knowledge_refuses_skeleton(root: Path) -> None:
     ks = load("ks_ask7149", root / "knowledge_supply.py")
@@ -152,7 +190,7 @@ CASES = (check_continuation_gate, check_jev_admits_client_tickets,
 
 MUTANTS = (
     ("continuation gate absent",
-     'if not running and continuation_without_trigger(last_assistant_text(transcript)):',
+     'if not running and not payload.get("stop_hook_active") and continuation_without_trigger(last_assistant_text(transcript)):',
      'if False:', "background-job-stop-gate.py"),
     ("continuation phrase ignored",
      'return bool(_CONTINUATION_RE.search(_final_statement(tail)))', 'return False',
@@ -166,6 +204,10 @@ MUTANTS = (
     ("client tickets still refused by ranking",
      'for i in issues:\n        if (i.get("state") or {}).get("type") not in open_types:',
      'for i in issues:\n        if is_client(i) or (i.get("state") or {}).get("type") not in open_types:',
+     "jev_backlog_rank.py"),
+    ("score counts require the retired roots file",
+     '    decisions = load_decisions(args.observations)\n    cases = build_gold(issues, decisions)',
+     '    decisions = load_decisions(args.observations)\n    n_client = sum(1 for i in issues if is_client(i))\n    cases = build_gold(issues, decisions)',
      "jev_backlog_rank.py"),
     ("skeleton root not refused",
      'if is_kipi_skeleton(root):\n        return None',

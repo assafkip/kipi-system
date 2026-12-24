@@ -77,20 +77,38 @@ MUTANTS = (
      "return bool(_CONTINUATION_RE.search(_final_statement(tail)))",
      "return bool(_CONTINUATION_RE.search(tail))",
      HOOK.name),
+    ("tool result leaves the earlier announcement readable",
+     '            if record.get("type") == "user":\n                last = ""\n                continue\n',
+     "",
+     HOOK.name),
+    ("stop_hook_active does not bound continuation re-blocks",
+     'if not running and not payload.get("stop_hook_active") and continuation_without_trigger(',
+     'if not running and continuation_without_trigger(',
+     HOOK.name),
 )
 
 
-def run_hook(text: str) -> subprocess.CompletedProcess:
+def run_transcript(records: list[dict], stop_hook_active: bool = False) -> subprocess.CompletedProcess:
     with tempfile.TemporaryDirectory(prefix="ask7149-continuation-") as d:
         transcript = Path(d) / "transcript.jsonl"
-        transcript.write_text(json.dumps({
-            "type": "assistant",
-            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]},
-        }) + "\n")
+        transcript.write_text("".join(json.dumps(r) + "\n" for r in records))
         return subprocess.run(
             [sys.executable, str(HOOK)],
-            input=json.dumps({"hook_event_name": "Stop", "transcript_path": str(transcript)}),
+            input=json.dumps({"hook_event_name": "Stop",
+                              "transcript_path": str(transcript),
+                              "stop_hook_active": stop_hook_active}),
             capture_output=True, text=True, timeout=20)
+
+
+def run_hook(text: str) -> subprocess.CompletedProcess:
+    record = {
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{"type": "text", "text": text}],
+        },
+    }
+    return run_transcript([record])
 
 
 def check_blocking() -> None:
@@ -104,6 +122,28 @@ def check_nonblocking() -> None:
     for text in NONBLOCKING:
         p = run_hook(text)
         assert p.returncode == 0, (text, p.returncode, p.stderr)
+
+
+def check_tool_call_and_loop_guard() -> None:
+    announcement = {
+        "type": "assistant",
+        "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "Next I'll run the check."},
+            {"type": "tool_use", "id": "toolu_check", "name": "Bash",
+             "input": {"command": "true"}},
+        ]},
+    }
+    tool_result = {
+        "type": "user",
+        "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_check", "content": "ok"},
+        ]},
+    }
+    p = run_transcript([announcement, tool_result])
+    assert p.returncode == 0, (p.returncode, p.stderr)
+
+    p = run_transcript([announcement], stop_hook_active=True)
+    assert p.returncode == 0, (p.returncode, p.stderr)
 
 
 def stage_copy(tmp: Path) -> tuple[Path, Path]:
@@ -162,7 +202,7 @@ def run_mutants() -> list[str]:
 
 
 if __name__ == "__main__":
-    checks = [check_blocking, check_nonblocking]
+    checks = [check_blocking, check_nonblocking, check_tool_call_and_loop_guard]
     if not os.environ.get(CHILD_ENV):
         checks.append(check_mutant_harness_executes)
     bad = []

@@ -29,9 +29,10 @@ a vendor". That margin is therefore the documented floor for what does not count
 as a win.
 
 Founder, 2026-12-08: Jev may process consulting and client tickets. The old
-client-roots refusal was retired with that ruling; is_client() remains for the
-close path's safety check and for counts. Accuracy is still the gate: Jev only
-ranks when a scored run beats the free control.
+client-ticket refusal was retired for current score/rank runs; is_client() remains
+for pre-ruling score reproduction and the close path's safety check. ROOTS_FILE is
+required only by those historical/close paths, not by a current score or rank.
+Accuracy is still the gate: Jev only ranks when a scored run beats the free control.
 """
 from __future__ import annotations
 
@@ -712,16 +713,11 @@ def cmd_score(args):
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     issues = fetch_issues(cache=RUN_DIR / "issues.json", refresh=args.refresh)
     decisions = load_decisions(args.observations)
-    n_client = sum(1 for i in issues if is_client(i))
-    n_client_proj = sum(1 for i in issues
-                        if any(_norm((i.get("project") or {}).get("name", "")).startswith(r)
-                               for r in client_roots()))
     cases = build_gold(issues, decisions)
     labels = {c.ident: c.label for c in cases}
     srcs = collections.Counter(c.source for c in cases)
     print(f"ASK issues fetched: {len(issues)}")
-    print(f"client-excluded: {n_client} ({n_client_proj} by project, "
-          f"{n_client - n_client_proj} by the text guard)")
+    print("client tickets: admitted to current score/rank (founder, 2026-12-08)")
     print(f"answer key: {len(cases)} cases | by source {dict(srcs)} | "
           f"close={sum(labels.values())} keep={len(labels) - sum(labels.values())}")
     if len(set(labels.values())) < 2:
