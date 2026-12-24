@@ -411,6 +411,8 @@ env_alert_claim() {  # env_alert_claim <state-dir> [max-age-seconds] -> 0 when T
   [ -n "$state" ] || return 0
   mkdir -p "$state" 2>/dev/null || return 0
   claim="$state/$ENV_ALERT_CLAIM_NAME"
+  # Which ticket asked, won or lost: env_alert_held below holds that ticket and no other.
+  [ -z "${ISSUE:-}" ] || { mkdir -p "$state/asked-by" && : > "$state/asked-by/$ISSUE"; } 2>/dev/null || true
   if ! mkdir "$claim" 2>/dev/null; then
     [ -n "$max_age" ] || return 1
     _env_claim_older_than "$claim" "$max_age" || return 1
@@ -471,9 +473,19 @@ env_alert_claim() {  # env_alert_claim <state-dir> [max-age-seconds] -> 0 when T
 # Codex. The worker holds such an issue while this answers yes. Same epoch rule
 # as env_alert_claim: past the max age the claim no longer counts as held, so
 # the issue runs once more and the takeover there pages again.
+#
+# ONE TICKET'S FAILURE HOLDS THAT TICKET ONLY, FOR AN HOUR (ASK-3817). The claim is for the
+# machine, so one ticket's failed run held every ticket that carried an old outage note: on
+# 2026-12-23 one run at 4:08 PM PT put three critical tickets back on hold, twelve minutes
+# after a hand release. The hour keeps the failed ticket from being picked on every tick.
+# The ticket is the caller's: `issue` inside wip_move_why, ISSUE in the worker's loop. With
+# neither set there is no ticket to tell apart and the claim alone answers.
 env_alert_held() {  # env_alert_held <state-dir> [max-age-seconds] -> 0 while a live claim stands
   local claim="${1:-}/$ENV_ALERT_CLAIM_NAME" max_age="${2:-}"
   [ -n "${1:-}" ] && [ -d "$claim" ] || return 1
+  if [ -n "${issue:-${ISSUE:-}}" ]; then
+    [ -n "$(find "$1/asked-by/${issue:-$ISSUE}" -mmin -60 2>/dev/null)" ] || return 1
+  fi
   [ -n "$max_age" ] || return 0
   ! _env_claim_older_than "$claim" "$max_age"
 }

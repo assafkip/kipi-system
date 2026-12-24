@@ -91,7 +91,7 @@ His words on 2026-12-16 were "Your work is jamming the CPU for the machine", and
 | 15 minutes after, 12:09 PM, load 47 | 0.13 |
 | 35 minutes after, 12:21 PM, load 40 | 0.21 |
 | 60 minutes after, 12:56 PM, load 29 | 0.57 |
-| 180 minutes after | taken at 2:56 PM, on ASK-7444 |
+| 180 minutes after, 2:48 PM, load 50 | 0.10. The load was builds, commit checks and tests. The jobs in this RCA were short: disk-janitor-floor took 294 s at 2:31 PM (12,491 s before) and reddit-hourly 119 s at 2:10 PM (676 s before) |
 
 What the share follows is the load, before and after alike. At 12:09 and 12:21 PM no scheduled job was running: the use came from commands of Claude sessions. So no job goes on the exception list on these readings.
 
