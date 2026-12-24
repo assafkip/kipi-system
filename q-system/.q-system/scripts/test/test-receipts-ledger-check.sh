@@ -185,13 +185,13 @@ while IFS='|' read -r label py; do
   i=$((i + 1))
 done <<'CASES'
 free text in place of the object|r['repeats']='ran it, call acme'
-a place that is neither|e['where']='Acme office'
+a place that is neither|r['repeats']={'where':'Acme office','n':2,'seconds':9,'why':'here'}
 the command pasted in|e['checks']='python3 acme.py'
 no run|del e['run_id']
 a typed run|e['run_id']='acme'
 a typed commit|e['commit']='acme'
 a count that is text|e['counts']=[{'ran':'acme','skipped':0}]
-a count with a name in it|e['counts']=[{'ran':1,'skipped':0,'who':'acme'}]
+a count with a name in it|e['counts']=[{'ran':1,'skipped':0,'acme':3}]
 a typed reason|r['repeats']={'where':'mac','n':2,'seconds':9,'why':'waiting on acme'}
 CASES
 ok "$i repeats leak shapes all blocked"

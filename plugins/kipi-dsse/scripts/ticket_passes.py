@@ -100,7 +100,7 @@ def _git(root, *args: str) -> str:
 def slug(root) -> str:
     m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", _git(root, "remote", "get-url", "origin"))
     if not m:
-        raise NoAnswer("origin is not a GitHub repo")
+        raise NoWorkflow("origin is not a GitHub repo")
     return m.group(1)
 
 

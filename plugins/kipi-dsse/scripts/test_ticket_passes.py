@@ -140,6 +140,11 @@ def test_five_green_passes_of_the_same_tree_and_checks_are_a_proof():
     assert tp.problems(_facts(), *NAME, 5, "main") == []
 
 
+def test_the_workflow_names_a_run_the_way_the_reader_reads_it():
+    run = Hub().start({"tree": NAME[0], "code": NAME[1], "digest": NAME[2], "count": "2", "passes": "[1, 2]"})
+    assert tp.named(run) == (*NAME, 2)
+
+
 @pytest.mark.parametrize("fake,says", [
     (lambda f: f["run"].update(display_title=tp.title("0" * 40, *NAME[1:], 5)), "another tree or other checks"),
     (lambda f: f["run"].update(display_title=tp.title(*NAME[:2], "0" * 40, 5)), "another tree or other checks"),
@@ -403,7 +408,7 @@ class Closed(Ticket):
 
     def forge(self, checks, n=2):
         """A real green run on the receipt's own tree, of other checks, and a receipt that names it."""
-        text, tree = json.dumps(checks), self.receipt()[1][self.key]["tree"]
+        text, tree = json.dumps(checks, separators=(",", ":")), self.receipt()[1][self.key]["tree"]
         hub = self.hub
         run = hub.start({"tree": tree, "code": getattr(tp, "code_id", lambda *_: "")(self.repo, tree), "checks": text,
                          "digest": tp.digest(text), "count": str(n), "passes": json.dumps(list(range(1, n + 1)))})
@@ -649,11 +654,11 @@ def test_faulty_another_tickets_merged_receipt_is_not_judged_here(tmp_path):
 def test_faulty_a_receipt_that_looks_like_a_renamed_one_is_judged(tmp_path):
     t = Closed(tmp_path)
     path, row = t.receipt()
-    t.said(run_id="typed")
+    t.said(run_id=9999)     # the same length, or git does not see a rename
     head, twin = git(t.repo, "rev-parse", "HEAD"), path.parent / f"0{path.name[1:]}"
     git(t.repo, "checkout", "-q", "--detach", t.before)
     path.parent.mkdir(parents=True, exist_ok=True)
-    twin.write_text(json.dumps({**row, "issue_id": "older"}, sort_keys=True) + "\n")
+    twin.write_text(json.dumps({**row, "issue_id": "older-1"}, sort_keys=True) + "\n")
     t.commit("main holds a receipt that looks the same")
     start = git(t.repo, "rev-parse", "HEAD")
     git(t.repo, "rm", "-q", str(twin))

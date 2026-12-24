@@ -69,7 +69,8 @@ BREAKS = [
     (IR, "    if not go:\n        print(json", "    if False:\n        print(json"),
     (IR, '            if r.returncode or row["status"] == "refused":\n', "            if False:\n"),
     (LC, "    if set(rec) != REPEATS_KEYS[kind]:\n", "    if False:\n"),
-    (LC, "    if not isinstance(kind, str) or kind not in REPEATS_KEYS:\n", "    if not isinstance(kind, str):\n"),
+    (LC, "    if not isinstance(kind, str) or kind not in REPEATS_KEYS:\n",
+     "    kind = kind if kind in ('github', 'mac') else 'mac'\n    if not isinstance(rec, dict):\n"),
     (LC, "if k in rec and not number(rec[k])]", "if False]"),
     (LC, "FULL_SHA_RE.match(rec[k]))]", "True)]"),
     (LC, '    if kind == "mac" and rec["why"] not in REPEATS_WHY:\n', "    if False:\n"),
@@ -93,7 +94,8 @@ def broken(path, good, bad):
     try:
         if path.endswith(".py") and subprocess.run([sys.executable, "-m", "py_compile", path], capture_output=True).returncode:
             return "BAD BREAK: does not compile"
-        rc, out = tests()
+        # A garbled title is never found, and every test would wait its 20 minutes for it.
+        rc, out = tests(".", "-k", "names_a_run") if path == FLOW else tests()
         if rc == 0 and path == LC:
             r = subprocess.run(["bash", SH], capture_output=True, text=True)
             rc, out = r.returncode, r.stdout + r.stderr
@@ -124,12 +126,13 @@ if what == "old":           # the reproducers on PR #1569's own code: every one 
     lines = [x for x in out.splitlines() if x.startswith(("PASSED", "FAILED", "ERROR"))]
     print("\n".join(lines), out.splitlines()[-1])
     sys.exit(0 if lines and all(x.startswith("FAILED") for x in lines) else 1)
+AGAIN = {31, 32, 43, 57, 61, *range(0, 63, 4)}      # the rest was caught on 5e0139e6e
 k, of = map(int, sys.argv[2].split("/"))
 lost = 0
 if tests()[0] or subprocess.run(["bash", SH], capture_output=True).returncode:
     sys.exit("the unbroken code is not green, so no break would show anything")
 for i, (path, good, bad) in enumerate(BREAKS):
-    if i % of == k:
+    if i in AGAIN and i % of == k:
         got = broken(path, good, bad)
         lost += not got.startswith("caught")
         print(f"{i:2} {Path(path).name}: {bad.strip()[:70]!r}: {got}", flush=True)

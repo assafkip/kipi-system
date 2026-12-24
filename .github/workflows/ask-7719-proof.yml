@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [new, neighbours, old, "breaks 0/4", "breaks 1/4", "breaks 2/4", "breaks 3/4"]
+        what: [new, neighbours, old, "breaks 0/8", "breaks 1/8", "breaks 3/8", "breaks 4/8", "breaks 5/8", "breaks 7/8"]
     steps:
       - uses: actions/checkout@v6
         with: {fetch-depth: 0, persist-credentials: false}
