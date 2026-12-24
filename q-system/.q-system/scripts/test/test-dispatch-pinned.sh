@@ -506,6 +506,11 @@ turns_ends() {  # every run in a ends at once, so a is always the free repo
   turn_set "$r" 4 a:9:ends b:9:busy c:9:busy
   turn_tick "$r" "$1"; seq_of "$r" started; rm -rf "$r"
 }
+turns_uneven() {  # how many uneven lines the log has when every run in a ends at once
+  local r; r="$(build_turn_fixture)"
+  turn_set "$r" 4 a:9:ends b:9:busy c:9:busy
+  turn_tick "$r" "$1"; grep -cE "$UNEVEN_RE" "$r/log"; rm -rf "$r"
+}
 turns_state() {  # turns_state <wrapper> <missing|garbage|folder|unwritable>: first start and count
   local r TURN_CURSOR=""; r="$(build_turn_fixture)"
   turn_set "$r" 2 a:9:busy b:9:busy
@@ -526,6 +531,11 @@ got="$(turns_empty "$WRAPPER")"
 got="$(turns_ends "$WRAPPER")"
 [ "$got" = "$WANT_ENDS" ] && ok "T12c a repo whose runs end at once waits until the others had a turn: $got" \
   || bad "T12c a free repo does not take every turn" "started: [$got] want [$WANT_ENDS]"
+# T12e the symptom line of problem class C21, matched with the ledger's own pattern.
+UNEVEN_RE="$(python3 -c 'import json,sys
+print(next(c for c in json.load(open(sys.argv[1]))["classes"] if c["id"]=="C21")["symptom"][0]["re"])' "$ROOT/q-system/.q-system/problem-classes.json")"
+got="$(turns_uneven "$WRAPPER")"
+[ -n "$UNEVEN_RE" ] && [ "$got" = 0 ] && ok "T12e even turns print no uneven line" || bad "T12e even turns print no uneven line" "[$got]"
 for st in missing garbage folder unwritable; do
   got="$(turns_state "$WRAPPER" "$st")"
   [ "$got" = "a 4" ] && ok "T12d turn state $st: it starts from the first repo and fills every lane" \
@@ -558,6 +568,7 @@ turn_neg() {  # turn_neg <break> <case it must turn red> <what the fix gives> <w
 }
 turn_neg no-cursor T12a "$WANT_ALT" "$(TURN_FROM="$RF/dispatch-no-cursor.sh"; turns_alternate "$WRAPPER")"
 turn_neg no-wait T12c "$WANT_ENDS" "$(turns_ends "$RF/turn-no-wait.sh")"
+turn_neg no-wait T12e 0 "$(turns_uneven "$RF/turn-no-wait.sh")"
 turn_neg no-round T12a "$WANT_ALT" "$(turns_alternate "$RF/turn-no-round.sh")"
 turn_neg ask-again T12b "$WANT_EMPTY" "$(turns_empty "$RF/turn-ask-again.sh")"
 turn_neg write-stops "T12d unwritable" "a 4" "$(TURN_FROM="$RF/dispatch-write-stops.sh"; turns_state "$WRAPPER" unwritable)"

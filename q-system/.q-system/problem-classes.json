@@ -1647,6 +1647,53 @@
      "at": "2026-12-22T12:01:31Z"
     }
    ]
+  },
+  {
+   "id": "C21",
+   "name": "A repo with ready work is passed over",
+   "question": "Which repo has the next turn, and does every way to start a run move it?",
+   "symptom": [
+    {
+     "log": ".config/kipi/dispatch.log",
+     "re": "turn: uneven: \\S+ started \\d+ runs in a row"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "repos? take turns|turn order|the turn moves",
+     "fills every free (repo|lane)",
+     "enters? a free repo|ends a repo's turn",
+     "repo rotation|dispatch cursor"
+    ],
+    "files": [
+     "kipi-dispatch.sh",
+     "kipi-dispatch-pinned.sh"
+    ],
+    "tickets": [
+     "ASK-7470"
+    ],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#650",
+     "at": "2026-11-08T17:30:41Z"
+    },
+    {
+     "pr": "kipi-system#660",
+     "at": "2026-11-08T21:35:12Z"
+    },
+    {
+     "pr": "kipi-system#1298",
+     "at": "2026-12-20T07:00:44Z"
+    },
+    {
+     "pr": "kipi-system#1530",
+     "at": "2026-12-23T22:06:21Z"
+    }
+   ]
   }
  ]
 }
