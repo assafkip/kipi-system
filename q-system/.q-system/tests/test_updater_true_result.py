@@ -186,7 +186,7 @@ def test_a_direct_clone_is_read_against_the_origin_it_pulls(tmp_path):
     put(tmp_path / "origin" / SCRIPTS / "capability-gate.py", "raise SystemExit(0)\n")
     origin = repo(tmp_path / "origin", "its own\n")
     clone = f.add("clone", make=False, type="direct-clone")
-    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True)
+    subprocess.run(["git", "clone", "-q", "-c", "user.name=t", "-c", "user.email=t@t.t", str(origin), str(clone)], check=True)
     put(origin / RULE, "newer\n")
     git(origin, "commit", "-q", "-am", "newer")
     assert f.run().code == 0 and f.said["clone"] == "updated", f.out[-3000:]
