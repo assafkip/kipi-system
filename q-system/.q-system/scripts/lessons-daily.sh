@@ -44,10 +44,12 @@ DISTILL="$SKEL/q-system/.q-system/scripts/lessons-distill.py"
 # commit gates and post-sync commands run as its children and would inherit a live registry.
 STATE="$SKEL"
 PINNED=""
+PRIMARY_LOST=""
 if [ "$(basename "$(dirname "$SKEL")")" = com.kipi.lessons-daily ]; then
+  PRIMARY_LOST=1
   _common="$(git -C "$SKEL" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
   if [ -n "$_common" ] && [ "$_common" != "$SKEL/.git" ] && [ -d "${_common%/.git}" ]; then
-    PINNED=1; STATE="${_common%/.git}"
+    PINNED=1; PRIMARY_LOST=""; STATE="${_common%/.git}"
     export KIPI_STARVATION_LEDGER="${KIPI_STARVATION_LEDGER:-$STATE/q-system/output/loop-starvation.jsonl}"
   fi
 fi
@@ -77,17 +79,26 @@ notify() { if [ -n "${KIPI_NOTIFY_CMD:-}" ]; then bash -c "$KIPI_NOTIFY_CMD" "_"
 # function, a failure in it records the reason and returns, and the fan-out
 # after it always runs. The run still exits 1 and its one alert names both
 # halves. Pinned by test/test-lessons-daily-publish.sh case 13.
+
 # THE FLEET LIST, AND THE ONE WAY THE PRIMARY COULD STILL STOP A SYNC (ASK-7953). The
 # primary's instance-registry.json is an edited file like any other. Unreadable, it falls back
-# to main's copy, which reaches every instance but the machine-local ones, and the alert says
-# so: most of the fleet synced and one line sent beats an abort.
+# to main's copy, which reaches every instance but the machine-local ones. Most of the fleet
+# synced beats an abort, but it is not a synced fleet: the run ends PARTIAL, names what it
+# skipped and exits 1. It first exited 0 with "propagated to fleet" (PR #1554 review, round 1).
+# A job tree whose primary cannot be found is the same case: main's copy is all it has.
 REG_ARGS=()
 DISTILL_ARGS=()
 REGISTRY_BAD=""
-if [ -n "$PINNED" ]; then
+if [ -n "$PRIMARY_LOST" ]; then
+  REGISTRY_BAD="the primary checkout behind $SKEL was not found, so this run used main's instance-registry.json; skipped: the machine-local instances"
+  echo "$(TS) $REGISTRY_BAD" >> "$LOG"
+elif [ -n "$PINNED" ]; then
   _reg="$STATE/instance-registry.json"
   if ! python3 -c 'import json,sys; assert all(i["name"] and i["path"] for i in json.load(open(sys.argv[1]))["instances"] or [0])' "$_reg" 2>/dev/null; then
-    REGISTRY_BAD="the primary checkout's instance-registry.json is unreadable, so this run used main's copy and machine-local instances were not synced"
+    # The file does not parse, so its names are read as text: those main's copy lacks were skipped.
+    _names() { grep -oE '"name"[[:space:]]*:[[:space:]]*"[^"]+"' "$1" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/' | sort -u; }
+    _skipped="$(comm -23 <(_names "$_reg") <(_names "$SKEL/instance-registry.json") | paste -sd, - | sed 's/,/, /g')"
+    REGISTRY_BAD="the primary checkout's instance-registry.json is unreadable, so this run used main's copy; skipped: ${_skipped:-the machine-local instances (names unreadable)}"
     echo "$(TS) $REGISTRY_BAD" >> "$LOG"
     _reg="$SKEL/instance-registry.json"
   fi
@@ -116,11 +127,15 @@ export ANTHROPIC_MODEL="claude-opus-5"
 # why the skeleton check lives in the mode and not only in arm_new_jobs.
 # Non-fatal on purpose: a launchd problem does not stop lessons work.
 # From the primary (ASK-7953): --missing refuses a worktree, because a job it renders points
-# at the tree it was rendered from.
+# at the tree it was rendered from. That makes the step depend on the shared checkout, so on a
+# pinned run a failure is said in the alert and fails the run at the end. It stays out of PROP:
+# the fleet sync is a separate verdict (ASK-1130 round 3).
+ARM_FAIL=""
 if ARM_OUT="$(bash "$STATE/q-system/.q-system/scripts/install-plist.sh" --missing 2>&1)"; then
   echo "$(TS) jobs: $(printf '%s' "$ARM_OUT" | sed -n 's/^install-jobs: //p' | tail -1)" >> "$LOG"
 else
   echo "$(TS) jobs: arming FAILED (non-fatal)" >> "$LOG"
+  [ -n "$PINNED" ] && ARM_FAIL="arming newly committed jobs FAILED: $(printf '%s' "$ARM_OUT" | tail -1 | cut -c1-200)"
   printf '%s\n' "$ARM_OUT" >> "$LOG"
 fi
 
@@ -512,7 +527,7 @@ fleet_already_current() {
   local why rc
   why="$(python3 "$SKEL/q-system/.q-system/scripts/fleet_sweep_current.py" \
     --repo "${KIPI_FANOUT_REPO:-$SKEL}" --history "$hist" \
-    --max-age-hours "${KIPI_FANOUT_SKIP_MAX_AGE_HOURS:-20}" 2>>"$LOG")"; rc=$?
+    --max-age-hours "${KIPI_FANOUT_SKIP_MAX_AGE_HOURS:-20}" ${REG_ARGS[@]+"${REG_ARGS[@]}"} 2>>"$LOG")"; rc=$?
   # One line either way, so a rerun's log says why it did or did not fan out.
   if [ "$rc" -eq 0 ]; then echo "$(TS) fan-out skipped: $why" >> "$LOG"; return 0; fi
   echo "$(TS) fan-out runs: ${why:-fleet_sweep_current.py rc=$rc, no reason printed}" >> "$LOG"
@@ -571,6 +586,15 @@ elif [ "$PUB" -gt 0 ] || [ "$PUBLISH_MODE" = pr ]; then  # PR mode fans out main
   fi
 else
   PROP="no propagation (nothing published)"
+fi
+
+# PARTIAL IS ITS OWN STATE (PR #1554 review, round 1). Main's list went out and somebody was
+# left behind, so it is neither "propagated to fleet" nor "propagate FAILED": no success match
+# below takes it, the streak is not touched either way, and the run exits 1.
+if [ -n "$REGISTRY_BAD" ]; then
+  case "$PROP" in
+    "propagated to fleet"|"fleet already current") PROP="propagated PARTIALLY" ;;
+  esac
 fi
 
 # bump prints "<new>\t<previous>" from ONE locked operation; a separate read
@@ -636,10 +660,11 @@ case "$PROP" in "propagate FAILED"*)
 esac
 [ -n "${HOLD:-}" ] && MSG="$MSG · $HOLD"
 [ -n "$LESSONS_FAIL" ] && MSG="$MSG · lessons FAILED: $LESSONS_FAIL"
-[ -n "$REGISTRY_BAD" ] && MSG="$MSG · $REGISTRY_BAD"
+[ -n "$REGISTRY_BAD" ] && MSG="$MSG · PARTIAL: $REGISTRY_BAD"
+[ -n "$ARM_FAIL" ] && MSG="$MSG · $ARM_FAIL"
 # Silent when nothing new and the weekly update went out: the header contract.
 # A held run is never silent: nothing was distilled and someone has to act.
-if [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" = "fleet already current" ]; } && [ -z "${HOLD:-}" ] && [ -z "$REGISTRY_BAD" ]; then
+if [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" = "fleet already current" ]; } && [ -z "${HOLD:-}" ] && [ -z "$ARM_FAIL" ]; then
   echo "$(TS) quiet week: ${PROP_TXT}, nothing new, not slacked" >> "$LOG"
 else
   notify "$MSG"
@@ -653,6 +678,9 @@ fi
 case "$PROP" in
   "propagate FAILED"*) echo "$(TS) propagation failed -> exit 1" >> "$LOG"; exit 1 ;;
 esac
+# Not only when PROP is PARTIAL: a run that never reached the fan-out read the wrong list too.
+if [ -n "$REGISTRY_BAD" ]; then echo "$(TS) propagation partial -> exit 1" >> "$LOG"; exit 1; fi
+if [ -n "$ARM_FAIL" ]; then echo "$(TS) arming jobs failed -> exit 1" >> "$LOG"; exit 1; fi
 if [ "${PERSIST:-}" = "FAILED" ]; then echo "$(TS) lessons commit failed -> exit 1" >> "$LOG"; exit 1; fi
 if [ -n "${PUBLISH:-}" ]; then echo "$(TS) lessons publish failed -> exit 1" >> "$LOG"; exit 1; fi
 if [ -n "${HOLD:-}" ]; then echo "$(TS) distilling held by an unmerged lessons branch -> exit 1" >> "$LOG"; exit 1; fi

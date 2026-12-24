@@ -23,8 +23,9 @@
 #   c         3 commits behind main, held there by a local edit git will not overwrite
 #             (plain "behind" was already fast-forwarded by the job; this is how the log's
 #             "on main but not AT main" really happened, 2026-12-06 and 12-07)
-#   d         the shared checkout's registry is not JSON
+#   d         the shared checkout's registry is not JSON: what main lists syncs, the run fails
 #   e         main moves, and changes lessons-daily.sh itself, while the job is distilling
+#   f         new jobs cannot be armed from the shared checkout: the fleet syncs, the run fails
 #   negative  the job's OWN tree holds a tracked edit and is behind: still aborts
 #   negative2 the job's OWN tree is detached at a commit main never had: still aborts
 # Run some of them: test-lessons-daily-pinned-sync.sh a c
@@ -183,10 +184,29 @@ case_c() {
 }
 case_d() {
   new_case d || return; move_main 1; git -C "$C/shared" pull -q
-  echo '<<<<<<< not json' > "$C/shared/instance-registry.json"
-  run_job; expect_synced "d unreadable shared registry"
-  grep -q "registry" "$C/home/notes" 2>/dev/null \
-    && ok "d: the alert names the registry" || bad "d: nothing told anyone the registry was unreadable"
+  # A conflict marker in the file, and one instance that only this copy lists.
+  printf '<<<<<<< HEAD\n{"instances": [{"name": "local-only", "path": "/nowhere"}]}\n' > "$C/shared/instance-registry.json"
+  echo '{"streak": 2, "previous": 1}' > "$C/streak"
+  export KIPI_STREAK_FILE="$C/streak"; run_job; unset KIPI_STREAK_FILE
+  # What main lists still syncs, and the run is NOT a success (PR #1554 review, round 1): it
+  # exited 0 with "propagated to fleet" while an instance had been skipped.
+  local got; got="$(cat "$C/inst/q-system/marker.md" 2>/dev/null)"
+  [ "$got" = "$WANT" ] && ok "d unreadable shared registry: the instance main lists still synced" \
+    || { bad "d: instance has '$got', want '$WANT'"; why; }
+  [ "$RC" -ne 0 ] && ! grep -q "propagated to fleet\|fleet updated from main\|fleet already current" <<<"$LOGS" \
+    && ok "d: the partial run is not a success" || bad "d: the partial run reads as a success (rc $RC)"
+  grep "PARTIAL" "$C/home/notes" 2>/dev/null | grep -q "local-only" \
+    && ok "d: the alert says PARTIAL and names the skipped instance" || bad "d: the alert does not name what was skipped"
+  grep -q '"streak": 2' "$C/streak" \
+    && ok "d: the streak is neither reset nor bumped" || bad "d: the streak moved: $(cat "$C/streak")"
+}
+case_f() {
+  new_case f || return; move_main 1; git -C "$C/shared" pull -q
+  rm "$C/shared/q-system/.q-system/scripts/install-plist.sh"
+  run_job
+  [ "$(cat "$C/inst/q-system/marker.md" 2>/dev/null)" = "$WANT" ] && [ "$RC" -ne 0 ] && grep -q "arming" "$C/home/notes" 2>/dev/null \
+    && ok "f jobs could not be armed: the fleet synced, the run failed and the alert says so" \
+    || bad "f: arming never ran and the run ended rc $RC with alert '$(cat "$C/home/notes" 2>/dev/null)'"
 }
 case_e() {
   new_case e || return; move_main 1; git -C "$C/shared" pull -q
@@ -211,7 +231,7 @@ case_negative2() {
 }
 
 build_seed
-[ $# -gt 0 ] || set -- control a b c d e negative negative2
+[ $# -gt 0 ] || set -- control a b c d e f negative negative2
 for c in "$@"; do "case_$c"; done
 echo "== $FAILS failed (code under test: $SRC)"
 [ "$FAILS" -eq 0 ]
