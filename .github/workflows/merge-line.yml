@@ -1,0 +1,84 @@
+name: Merge Line
+
+# ASK-1873. One copy, in this repository. The other repositories call this
+# reusable workflow by the commit that carries it. It writes no status, comment
+# or branch that a rule reads, so it cannot hold a merge up.
+on:
+  push:
+    branches: [main]
+  workflow_call:
+    inputs:
+      merge_sha:
+        description: The merge commit to record. Defaults to the caller's github.sha.
+        required: false
+        type: string
+      repo:
+        description: The caller repository as owner/name. Defaults to github.repository.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: merge-line-${{ github.repository }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # The caller's tree: used to prove the revert on a copy.
+      - name: Check out the repository this merge landed in
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ inputs.merge_sha || github.sha }}
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The one copy of the script. In a reusable workflow job.workflow_* names
+      # the called workflow, so a caller runs the reviewed file at the commit
+      # it pinned, not a copy in its own tree.
+      - name: Check out the merge-line script
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || github.sha }}
+          path: merge-line-src
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Write this merge's line
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ inputs.repo || github.repository }}
+          MERGE_SHA: ${{ inputs.merge_sha || github.sha }}
+        run: |
+          python3 merge-line-src/q-system/.q-system/scripts/merge_line.py record \
+            --repo "$REPO" --repo-dir target --sha "$MERGE_SHA" \
+            --out "$RUNNER_TEMP/merge-line-record.jsonl" \
+            --probe-revert --rerun-red --wait-seconds 2400
+
+      - name: Keep the record in this run
+        uses: actions/upload-artifact@v7
+        with:
+          name: merge-line-record
+          path: ${{ runner.temp }}/merge-line-record.jsonl
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Show the record in the run summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/merge-line-record.jsonl" ]; then
+            cat "$RUNNER_TEMP/merge-line-record.jsonl" >> "$GITHUB_STEP_SUMMARY"
+          fi

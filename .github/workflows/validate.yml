@@ -62,14 +62,34 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     outputs:
-      parts: ${{ steps.gate.outputs.parts }}
+      parts: ${{ steps.gate.outputs.parts || '[]' }}
+      skip: ${{ steps.reuse.outputs.skip || 'false' }}
+      run_id: ${{ steps.reuse.outputs.run_id || '' }}
+      run_url: ${{ steps.reuse.outputs.run_url || '' }}
     steps:
       # The whole history: the step below resolves `before` and origin/<base>.
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
+      # ASK-1873. On a push to main, the PR that merged this exact tree has
+      # already run validate on these very bytes. Reuse its answer. A different
+      # tree, a red answer, an unreadable answer, or a green older than seven
+      # days all leave skip=false and the full check runs as before.
+      - name: A tree already green is not tested twice
+        id: reuse
+        if: github.event_name == 'push'
+        run: |
+          python3 q-system/.q-system/scripts/merge_line.py already-tested \
+            --repo "$GITHUB_REPOSITORY" --repo-dir . --sha "$GITHUB_SHA" \
+            --github-output "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+
       - name: Set up Python
+        if: steps.reuse.outputs.skip != 'true'
         uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -117,6 +137,7 @@ jobs:
       # resolve.
       - name: Capability gate (the declarations, the structure, and which tests this change earns)
         id: gate
+        if: steps.reuse.outputs.skip != 'true'
         run: |
           if [ "$EVENT" = "pull_request" ]; then
             base="origin/$BASE_REF"
@@ -150,6 +171,7 @@ jobs:
           PLAN_OUT: ${{ runner.temp }}/plan.json
 
       - uses: actions/upload-artifact@v7
+        if: steps.reuse.outputs.skip != 'true'
         with:
           name: gate-plan
           path: ${{ runner.temp }}/plan.json
@@ -158,6 +180,7 @@ jobs:
 
   tests:
     needs: plan
+    if: needs.plan.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -237,17 +260,31 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
+      # ASK-1873. A skipped push still gets a validate answer, and it names the
+      # green run that tested the same tree. Every other push takes the same
+      # full path as before.
+      - name: Name the green run that already tested this tree
+        if: needs.plan.outputs.skip == 'true'
+        run: |
+          echo "validate: tree already green in run $RUN_ID $RUN_URL; this push is not tested twice"
+        env:
+          RUN_ID: ${{ needs.plan.outputs.run_id }}
+          RUN_URL: ${{ needs.plan.outputs.run_url }}
+
       # The whole history: the version-bump guard below reads base.sha.
       - uses: actions/checkout@v6
+        if: needs.plan.outputs.skip != 'true'
         with:
           fetch-depth: 0
 
       - name: Configure git identity for the hook tests
+        if: needs.plan.outputs.skip != 'true'
         run: |
           git config --global user.name "kipi-ci"
           git config --global user.email "ci@kipi.invalid"
 
       - name: Set up Python
+        if: needs.plan.outputs.skip != 'true'
         uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -255,11 +292,13 @@ jobs:
       # A download that finds nothing must not end the job before the join says WHAT
       # is missing. The join is what turns an absent file red.
       - uses: actions/download-artifact@v8
+        if: needs.plan.outputs.skip != 'true'
         continue-on-error: true
         with:
           name: gate-plan
           path: ${{ runner.temp }}/plan
       - uses: actions/download-artifact@v8
+        if: needs.plan.outputs.skip != 'true'
         continue-on-error: true
         with:
           pattern: gate-part-*
@@ -267,6 +306,7 @@ jobs:
           merge-multiple: true
 
       - name: Every picked test ran once, and every part is green
+        if: needs.plan.outputs.skip != 'true'
         run: |
           python3 q-system/.q-system/scripts/gate_parts.py join \
             --plan "$RUNNER_TEMP/plan/plan.json" --results "$RUNNER_TEMP/results" \
@@ -277,13 +317,14 @@ jobs:
 
       # What ran, with its seconds, for whoever asks later (90 days).
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && needs.plan.outputs.skip != 'true'
         with:
           name: tests-ran
           path: ${{ runner.temp }}/tests-ran.json
           overwrite: true
 
       - name: Install pytest for the hook tests
+        if: needs.plan.outputs.skip != 'true'
         run: pip install pytest
 
       # NO UNSCOPED prd-os STEP (RULE-2026-10-01-A). One stood here and ran all of
@@ -297,6 +338,7 @@ jobs:
       # so "a test locks the property" was an unenforced claim. wiring-check.md is
       # explicit that a Python harness needs a caller.
       - name: Run skeleton hook tests
+        if: needs.plan.outputs.skip != 'true'
         # SCOPED TO THIS FILE deliberately. The sibling harnesses in that directory
         # were unrun for a reason: separation/ has 6 failures predating this branch,
         # and test_token_guard.py passes locally but fails 11 in CI (it depends on
@@ -368,3 +410,19 @@ jobs:
           fi
         env:
           GH_TOKEN: ${{ github.token }}
+
+      # ASK-1873. Keep the answer on every pull request, including a red one:
+      # the push skip reads this artifact and must never turn a red check green.
+      - name: Record the exact tree this validate run tested
+        if: always() && github.event_name == 'pull_request'
+        run: |
+          python3 q-system/.q-system/scripts/merge_line.py tested-tree \
+            --repo-dir . --sha "$GITHUB_SHA" --out "$RUNNER_TEMP/tested-tree.json" \
+            --conclusion "${{ job.status }}"
+      - uses: actions/upload-artifact@v7
+        if: always() && github.event_name == 'pull_request'
+        with:
+          name: merge-line-tested-tree
+          path: ${{ runner.temp }}/tested-tree.json
+          if-no-files-found: error
+          overwrite: true

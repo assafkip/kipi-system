@@ -113,3 +113,25 @@ The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT wit
 - [ ] A red that goes green on the same commit is listed as random and counts for neither road
 - [ ] The three known collisions are named in the replay
 - [ ] The report covers the three repositories from one copy, and it writes nothing that a rule reads
+
+## Dry run
+
+2026-12-24, from this worktree. `--dry-run` read the last seven days and wrote nothing.
+
+DRY RUN exit 0 python3 q-system/.q-system/scripts/merge_line.py report --days 7 --dry-run
+
+```text
+merge line report, last 7 days
+repos: none
+merges: 0
+breaks: 0
+breaks the line would have caught: 0
+minutes waited by the line: 0
+minutes of red main on the cheap road: 0
+changes hit by a broken main: 0
+random reds for ASK-7854: 0
+replay of the three known collisions:
+  collision-1: a size limit meets files that had grown -> line would have caught it: true
+  collision-2: a new rule test meets a rule text it did not know -> line would have caught it: true
+  collision-3: a test writes the checkout while another checks it is untouched -> line would have caught it: true
+```
