@@ -169,8 +169,8 @@ NEXT_STEP = {
     "diverged": ". Next: a merge by hand under ASK-7405; this row only moves forward." + _AGAIN,
     "refused": ". Next: ASK-7405 reads why git refused." + _AGAIN,
     "rewritten": ". Next: ASK-7405 compares the two histories; nothing is dropped.",
-    "unlanded": ". Next: the carry of the project's shared files (ASK-7405) lands them in kipi-system; "
-                "then this job merges by itself.",
+    "unlanded": ". Next: Sana lands these files in kipi-system by a PR under ASK-7405; no job does that "
+                "yet. Then this job merges by itself.",
 }
 
 
@@ -1048,7 +1048,7 @@ def unlanded(path: str, head: str, ref: str) -> list[str]:
     While such work is only on the project's GitHub branch, a sync of this checkout cannot
     touch it. So the merge waits until kipi-system's main has it, and then goes by itself.
     Measured 2026-12-23: one of 13 projects, three files. The rule is skeleton_bytes.unlanded,
-    the same one the carry of these files reads."""
+    and skeleton_bytes.py holds it for any other reader."""
     base = git(path, "merge-base", head, ref).stdout.strip()
     diff = git(path, "diff", "--name-only", "-z", "--no-renames", base, ref, timeout=300)
     if not base or diff.returncode != 0:
