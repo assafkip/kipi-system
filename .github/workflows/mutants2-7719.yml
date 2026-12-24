@@ -1,0 +1,30 @@
+name: One break per new decision, two branches (ASK-7719, branch only, never merged)
+on:
+  push:
+    branches: [ask-7719-measure]
+    paths: [".measure/mutants2.py"]
+permissions:
+  contents: read
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [ask-7719-switch-guard, ask-7719-machines]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: tool
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.branch }}
+          path: repo
+          fetch-depth: 0
+      - run: git config --global user.name kipi-ci && git config --global user.email ci@kipi.invalid
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install pytest
+      - run: cd repo && python3 -u ../tool/.measure/mutants2.py "${{ matrix.branch }}"
