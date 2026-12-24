@@ -28,9 +28,34 @@ export GIT_TERMINAL_PROMPT=0
 SKEL="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"   # scripts -> .q-system -> q-system -> repo root
 NOTIFY="$SKEL/q-system/.q-system/scripts/slack-notify.sh"
 DISTILL="$SKEL/q-system/.q-system/scripts/lessons-distill.py"
-LOG="${KIPI_LESSONS_LOG:-$SKEL/q-system/output/lessons-daily.log}"
-STREAK_FILE="${KIPI_STREAK_FILE:-$SKEL/q-system/output/lessons-propagation-streak.json}"
-ESCALATIONS="${KIPI_ESCALATIONS_FILE:-$SKEL/q-system/output/lessons-propagation-escalations.jsonl}"
+
+# CODE FROM main, STATE FROM THE PRIMARY (ASK-7953). This job is pinned: launchd runs it from
+# ~/.local/state/kipi/jobs/com.kipi.lessons-daily/kipi-system, a worktree kipi-job-pinned.sh
+# moves to origin/main at the start of the run. It used to run, and fan out, from the checkout
+# people edit, and one uncommitted file there stopped every instance's sync (2026-12-23, and
+# more aborts of the same family since October).
+#
+# STATE is where the machine-local files stay: the registry with the rows origin must not
+# carry, the streak and escalation ledgers lessons-drift.py reads, the held lessons. It is the
+# primary checkout, and nothing in it can stop the fan-out.
+#
+# PINNED IS READ FROM THE PATH AND GIT, NEVER FROM THE ENVIRONMENT. kipi-job-pinned.sh can
+# export the primary for a job that opts in; this one does not, because every instance's own
+# commit gates and post-sync commands run as its children and would inherit a live registry.
+STATE="$SKEL"
+PINNED=""
+PRIMARY_LOST=""
+if [ "$(basename "$(dirname "$SKEL")")" = com.kipi.lessons-daily ]; then
+  PRIMARY_LOST=1
+  _common="$(git -C "$SKEL" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  if [ -n "$_common" ] && [ "$_common" != "$SKEL/.git" ] && [ -d "${_common%/.git}" ]; then
+    PINNED=1; PRIMARY_LOST=""; STATE="${_common%/.git}"
+    export KIPI_STARVATION_LEDGER="${KIPI_STARVATION_LEDGER:-$STATE/q-system/output/loop-starvation.jsonl}"
+  fi
+fi
+LOG="${KIPI_LESSONS_LOG:-$STATE/q-system/output/lessons-daily.log}"
+STREAK_FILE="${KIPI_STREAK_FILE:-$STATE/q-system/output/lessons-propagation-streak.json}"
+ESCALATIONS="${KIPI_ESCALATIONS_FILE:-$STATE/q-system/output/lessons-propagation-escalations.jsonl}"
 STREAK_ESCALATE="${KIPI_STREAK_ESCALATE:-3}"
 TS() { date '+%Y-%m-%dT%H:%M:%S%z'; }
 mkdir -p "$(dirname "$LOG")"
@@ -54,6 +79,33 @@ notify() { if [ -n "${KIPI_NOTIFY_CMD:-}" ]; then bash -c "$KIPI_NOTIFY_CMD" "_"
 # function, a failure in it records the reason and returns, and the fan-out
 # after it always runs. The run still exits 1 and its one alert names both
 # halves. Pinned by test/test-lessons-daily-publish.sh case 13.
+
+# THE FLEET LIST, AND THE ONE WAY THE PRIMARY COULD STILL STOP A SYNC (ASK-7953). The
+# primary's instance-registry.json is an edited file like any other. Unreadable, it falls back
+# to main's copy, which reaches every instance but the machine-local ones. Most of the fleet
+# synced beats an abort, but it is not a synced fleet: the run ends PARTIAL, names what it
+# skipped and exits 1. It first exited 0 with "propagated to fleet" (PR #1554 review, round 1).
+# A job tree whose primary cannot be found is the same case: main's copy is all it has.
+REG_ARGS=()
+DISTILL_ARGS=()
+REGISTRY_BAD=""
+if [ -n "$PRIMARY_LOST" ]; then
+  REGISTRY_BAD="the primary checkout behind $SKEL was not found, so this run used main's instance-registry.json; skipped: the machine-local instances"
+  echo "$(TS) $REGISTRY_BAD" >> "$LOG"
+elif [ -n "$PINNED" ]; then
+  _reg="$STATE/instance-registry.json"
+  if ! python3 -c 'import json,sys; assert all(i["name"] and i["path"] for i in json.load(open(sys.argv[1]))["instances"] or [0])' "$_reg" 2>/dev/null; then
+    # The file does not parse, so its names are read as text: those main's copy lacks were skipped.
+    _names() { grep -oE '"name"[[:space:]]*:[[:space:]]*"[^"]+"' "$1" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/' | sort -u; }
+    _skipped="$(comm -23 <(_names "$_reg") <(_names "$SKEL/instance-registry.json") | paste -sd, - | sed 's/,/, /g')"
+    REGISTRY_BAD="the primary checkout's instance-registry.json is unreadable, so this run used main's copy; skipped: ${_skipped:-the machine-local instances (names unreadable)}"
+    echo "$(TS) $REGISTRY_BAD" >> "$LOG"
+    _reg="$SKEL/instance-registry.json"
+  fi
+  REG_ARGS=(--registry "$_reg")
+  DISTILL_ARGS=(--registry "$_reg" --held-dir "$STATE/lesson-candidates")
+fi
+
 LESSONS_FAIL=""
 lessons_fail() { LESSONS_FAIL="$*"; echo "$(TS) FAILURE: $*" >> "$LOG"; }
 
@@ -74,10 +126,16 @@ export ANTHROPIC_MODEL="claude-opus-5"
 # so this call can arm nothing the updater's own call would not have armed. That is
 # why the skeleton check lives in the mode and not only in arm_new_jobs.
 # Non-fatal on purpose: a launchd problem does not stop lessons work.
-if ARM_OUT="$(bash "$SKEL/q-system/.q-system/scripts/install-plist.sh" --missing 2>&1)"; then
+# From the primary (ASK-7953): --missing refuses a worktree, because a job it renders points
+# at the tree it was rendered from. That makes the step depend on the shared checkout, so on a
+# pinned run a failure is said in the alert and fails the run at the end. It stays out of PROP:
+# the fleet sync is a separate verdict (ASK-1130 round 3).
+ARM_FAIL=""
+if ARM_OUT="$(bash "$STATE/q-system/.q-system/scripts/install-plist.sh" --missing 2>&1)"; then
   echo "$(TS) jobs: $(printf '%s' "$ARM_OUT" | sed -n 's/^install-jobs: //p' | tail -1)" >> "$LOG"
 else
   echo "$(TS) jobs: arming FAILED (non-fatal)" >> "$LOG"
+  [ -n "$PINNED" ] && ARM_FAIL="arming newly committed jobs FAILED: $(printf '%s' "$ARM_OUT" | tail -1 | cut -c1-200)"
   printf '%s\n' "$ARM_OUT" >> "$LOG"
 fi
 
@@ -161,7 +219,7 @@ lessons_half() {
     # The lessons commit's [no-issue:] bypass row must land in the skeleton's
     # countable ledger, not in this worktree, which is deleted on a clean publish
     # (review of PR #551, round 3). linear-issue-ref-check.py reads this override.
-    export LINEAR_BYPASS_LEDGER="${LINEAR_BYPASS_LEDGER:-$SKEL/q-system/output/linear-bypass.jsonl}"
+    export LINEAR_BYPASS_LEDGER="${LINEAR_BYPASS_LEDGER:-$STATE/q-system/output/linear-bypass.jsonl}"
     # ONE LESSONS BRANCH IN FLIGHT. The ledger travels with the lessons, so a run
     # distilling from a main that lacks an earlier run's unmerged rows publishes
     # the same sources twice. An auto/lessons-* branch on origin counts when its PR
@@ -219,7 +277,7 @@ lessons_half() {
       || { lessons_fail "lessons-distill.py exited non-zero"; return 1; }
   else
     SUMMARY="$(cd "$SKEL" && python3 "$DISTILL" --lessons-dir "$LESSONS_DIR" \
-      --ledger "$LREPO/lesson-candidates/.processed.json" 2>>"$LOG")" \
+      --ledger "$LREPO/lesson-candidates/.processed.json" ${DISTILL_ARGS[@]+"${DISTILL_ARGS[@]}"} 2>>"$LOG")" \
       || { lessons_fail "lessons-distill.py exited non-zero"; return 1; }
   fi
   echo "$(TS) $SUMMARY" >> "$LOG"
@@ -271,6 +329,7 @@ lessons_half() {
     fi
   else
     echo "$(TS) lessons-validator.py missing: lessons not validated this run" >> "$LOG"
+    LESSON_REFUSED=missing
   fi
 
   # Persist new lessons + ledger in the skeleton, then fan to the fleet.
@@ -401,9 +460,25 @@ fi
 #   any other branch, or local commits -> left alone. Switching branches under
 #     whoever is working in this checkout is not this job's call; the run fails
 #     and the alert names the branch.
-# A detached worktree at origin/main is NOT an alternative: the updater refuses
-# a detached HEAD by the same check.
+# A PINNED RUN MOVES ITS OWN TREE AGAIN HERE (ASK-7953). kipi-job-pinned.sh advanced it when
+# the run started, but distilling and the reviewer can take over an hour and main moves
+# several times a day, so the tree would be behind by the time the updater proves it. Same
+# rule as that wrapper: never over a tracked change, never forced. A refused advance leaves
+# the updater to abort, which is right: that tree is not main.
+advance_pinned_tree() {
+  local dirt
+  git -C "$SKEL" fetch -q origin main >> "$LOG" 2>&1 \
+    || { echo "$(TS) could not fetch origin/main before the fan-out" >> "$LOG"; return 0; }
+  dirt="$(git -C "$SKEL" status --porcelain --untracked-files=no 2>&1)" || dirt="git status failed: $dirt"
+  if [ -n "$dirt" ]; then
+    echo "$(TS) pinned tree $SKEL not advanced; it holds tracked changes: $(printf '%s' "$dirt" | tr '\n' ';' | cut -c1-300)" >> "$LOG"
+    return 0
+  fi
+  git -C "$SKEL" checkout -q --detach origin/main >> "$LOG" 2>&1 \
+    || echo "$(TS) pinned tree $SKEL not advanced (see above)" >> "$LOG"
+}
 sync_skel_to_main() {
+  if [ -n "$PINNED" ]; then advance_pinned_tree; return 0; fi
   local br
   br="$(git -C "$SKEL" symbolic-ref --short -q HEAD 2>/dev/null || true)"
   if [ "$br" != main ]; then
@@ -453,7 +528,7 @@ fleet_already_current() {
   local why rc
   why="$(python3 "$SKEL/q-system/.q-system/scripts/fleet_sweep_current.py" \
     --repo "${KIPI_FANOUT_REPO:-$SKEL}" --history "$hist" \
-    --max-age-hours "${KIPI_FANOUT_SKIP_MAX_AGE_HOURS:-20}" 2>>"$LOG")"; rc=$?
+    --max-age-hours "${KIPI_FANOUT_SKIP_MAX_AGE_HOURS:-20}" ${REG_ARGS[@]+"${REG_ARGS[@]}"} 2>>"$LOG")"; rc=$?
   # One line either way, so a rerun's log says why it did or did not fan out.
   if [ "$rc" -eq 0 ]; then echo "$(TS) fan-out skipped: $why" >> "$LOG"; return 0; fi
   echo "$(TS) fan-out runs: ${why:-fleet_sweep_current.py rc=$rc, no reason printed}" >> "$LOG"
@@ -472,15 +547,17 @@ fleet_already_current() {
 # instance it finds. A test opts in with KIPI_UNBLOCK_SKELETON=<fixture skeleton>.
 unblock_exhaust() {
   local usk="${KIPI_UNBLOCK_SKELETON:-}"
+  local -a UNBLOCK_REG=()
   if [ -z "$usk" ]; then
     if [ -n "${KIPI_PROPAGATE_CMD:-}" ] || [ -n "${PYTEST_CURRENT_TEST:-}" ]; then return 0; fi
     usk="$SKEL"
+    UNBLOCK_REG=(${REG_ARGS[@]+"${REG_ARGS[@]}"})   # a test's own skeleton brings its own registry
   fi
   if [ ! -f "$usk/fleet-unblock.py" ]; then
     echo "$(TS) fleet-unblock skipped: fleet-unblock.py absent" >> "$LOG"; return 0
   fi
   local out rc
-  out="$(python3 "$usk/fleet-unblock.py" --apply --skeleton "$usk" 2>&1)"; rc=$?
+  out="$(python3 "$usk/fleet-unblock.py" --apply --skeleton "$usk" ${UNBLOCK_REG[@]+"${UNBLOCK_REG[@]}"} 2>&1)"; rc=$?
   printf '%s\n' "$out" >> "$LOG"
   echo "$(TS) fleet-unblock rc=$rc: $(printf '%s\n' "$out" | tail -1)" >> "$LOG"
   return 0
@@ -506,10 +583,19 @@ elif [ "$PUB" -gt 0 ] || [ "$PUBLISH_MODE" = pr ]; then  # PR mode fans out main
   elif unblock_exhaust && [ -n "${KIPI_PROPAGATE_CMD:-}" ]; then
     if bash -c "$KIPI_PROPAGATE_CMD" >> "$LOG" 2>&1; then PROP="propagated to fleet"; else PROP="propagate FAILED"; fi
   else
-    if ( cd "$SKEL" && bash kipi-update.sh >> "$LOG" 2>&1 ); then PROP="propagated to fleet"; else PROP="propagate FAILED"; fi
+    if ( cd "$SKEL" && bash kipi-update.sh ${REG_ARGS[@]+"${REG_ARGS[@]}"} >> "$LOG" 2>&1 ); then PROP="propagated to fleet"; else PROP="propagate FAILED"; fi
   fi
 else
   PROP="no propagation (nothing published)"
+fi
+
+# PARTIAL IS ITS OWN STATE (PR #1554 review, round 1). Main's list went out and somebody was
+# left behind, so it is neither "propagated to fleet" nor "propagate FAILED": no success match
+# below takes it, the streak is not touched either way, and the run exits 1.
+if [ -n "$REGISTRY_BAD" ]; then
+  case "$PROP" in
+    "propagated to fleet"|"fleet already current") PROP="propagated PARTIALLY" ;;
+  esac
 fi
 
 # bump prints "<new>\t<previous>" from ONE locked operation; a separate read
@@ -554,7 +640,11 @@ PROP_TXT="$PROP"
 MSG="Fleet learning ($(date +%Y-%m-%d)): ${PUB} new lesson(s), ${PROP_TXT}"
 [ "$PUB" -gt 0 ] && [ -n "${TITLES:-}" ] && MSG="$MSG — ${TITLES}"
 [ "$HELD" -gt 0 ] && MSG="$MSG · ${HELD} held for review (possible client data, see lesson-candidates/)"
-[ -n "${LESSON_REFUSED:-}" ] && [ "${LESSON_REFUSED:-0}" != "0" ] && MSG="$MSG · lessons-validator refused changed lesson(s), see log"
+case "${LESSON_REFUSED:-0}" in
+  0) ;;
+  missing) MSG="$MSG · lessons-validator.py is missing, lessons not checked" ;;
+  *) MSG="$MSG · lessons-validator refused changed lesson(s), see log" ;;
+esac
 # THE ALERT NAMES WHAT FAILED (ASK-7491). "propagation FAILED, see log" went out
 # 12-18 to 12-21 while one instance failed its own pre-commit each day; the triage
 # lane held it three times as "names no code path" and closed one copy. The
@@ -571,17 +661,24 @@ esac
 # The reason the alert never gave for six weeks (ASK-2736): name the branch.
 case "$PROP" in "propagate FAILED"*)
   SKEL_BRANCH="$(git -C "$SKEL" symbolic-ref --short -q HEAD 2>/dev/null || echo detached)"
-  [ "$SKEL_BRANCH" != "main" ] && MSG="$MSG · the skeleton checkout is on $SKEL_BRANCH, not main" ;;
+  [ -z "$PINNED" ] && [ "$SKEL_BRANCH" != "main" ] && MSG="$MSG · the skeleton checkout is on $SKEL_BRANCH, not main" ;;
 esac
 [ -n "${HOLD:-}" ] && MSG="$MSG · $HOLD"
 [ -n "$LESSONS_FAIL" ] && MSG="$MSG · lessons FAILED: $LESSONS_FAIL"
+[ -n "$REGISTRY_BAD" ] && MSG="$MSG · PARTIAL: $REGISTRY_BAD"
+[ -n "$ARM_FAIL" ] && MSG="$MSG · $ARM_FAIL"
 # Silent when nothing new and the weekly update went out: the header contract.
 # A held run is never silent: nothing was distilled and someone has to act.
-if [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" = "fleet already current" ]; } && [ -z "${HOLD:-}" ]; then
+if [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" = "fleet already current" ]; } && [ -z "${HOLD:-}" ] && [ -z "$ARM_FAIL" ]; then
   echo "$(TS) quiet week: ${PROP_TXT}, nothing new, not slacked" >> "$LOG"
-else
-  notify "$MSG"
+elif notify "$MSG"; then
   echo "$(TS) slacked: $MSG" >> "$LOG"
+else
+  ALERT_RC=$?
+  # The line above was written whatever the alert returned, so an alert that never left
+  # read as sent (ASK-7405). No exit 1 for it: alert-to-linear.py queues what Linear did not
+  # take, and an outage there must not turn a good sync red. A failed sync exits 1 below.
+  echo "$(TS) alert NOT sent (rc=$ALERT_RC): $MSG" >> "$LOG"
 fi
 
 # Lessons that published but never reached the fleet are a half-done run: the
@@ -591,6 +688,9 @@ fi
 case "$PROP" in
   "propagate FAILED"*) echo "$(TS) propagation failed -> exit 1" >> "$LOG"; exit 1 ;;
 esac
+# Not only when PROP is PARTIAL: a run that never reached the fan-out read the wrong list too.
+if [ -n "$REGISTRY_BAD" ]; then echo "$(TS) propagation partial -> exit 1" >> "$LOG"; exit 1; fi
+if [ -n "$ARM_FAIL" ]; then echo "$(TS) arming jobs failed -> exit 1" >> "$LOG"; exit 1; fi
 if [ "${PERSIST:-}" = "FAILED" ]; then echo "$(TS) lessons commit failed -> exit 1" >> "$LOG"; exit 1; fi
 if [ -n "${PUBLISH:-}" ]; then echo "$(TS) lessons publish failed -> exit 1" >> "$LOG"; exit 1; fi
 if [ -n "${HOLD:-}" ]; then echo "$(TS) distilling held by an unmerged lessons branch -> exit 1" >> "$LOG"; exit 1; fi
