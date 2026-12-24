@@ -35,10 +35,13 @@ skip this step on the grounds that the queue "looks fresh": a parallel session, 
 wiped ledger, or a re-run all produce a queue that looks fresh and a Linear that
 already has the object.
 
-- `mcp__linear__ListProjects` with `view: {type: "Team", teamId: "a75b9b87-bfdf-4fb7-bff3-a5a1a2a6946f"}`,
+- `mcp__linear__ListProjects` with `view: {type: "Team", teamId: "a75b9b87-bfdf-4fb7-bff3-a5a1a2a6946f"}`
+  and `archiveMode: "all"`,
   to see whether the project exists.
-- `mcp__linear__ListIssues` with `view: {type: "Project", projectId: "<project id>"}` and
-  `select: {identifier: true, title: true, description: true}` for the issues, then
+- `mcp__linear__ListIssues` with `view: {type: "Project", projectId: "<project id>"}`,
+  `archiveMode: "all"` (the default leaves archived ones out, and an archived issue still
+  counts as a duplicate) and
+  `select: {id: true, identifier: true, title: true, description: true}` for the issues, then
   parse each description for its `<!-- kipi-key: ... -->` marker. A page holds 50 at most:
   repeat with `skip` while `page.hasMore` is true.
 
