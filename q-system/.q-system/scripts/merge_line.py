@@ -477,6 +477,33 @@ def line_wait_minutes(check_minutes: Any, *, moved: bool, changes_together: int 
     return would_have_waited(check_minutes, moved=moved, changes_together=changes_together)
 
 
+def _cloned_default_branch(clone: Path, runner: Callable[..., subprocess.CompletedProcess]) -> Optional[str]:
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return runner(["git", *args], cwd=str(clone), capture_output=True, text=True)
+
+    proc = git("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+    if proc.returncode == 0:
+        remote_head = (proc.stdout or "").strip()
+        if remote_head.startswith("origin/"):
+            return remote_head[len("origin/"):]
+    proc = git("symbolic-ref", "--quiet", "--short", "HEAD")
+    current = (proc.stdout or "").strip() if proc.returncode == 0 else ""
+    proc = git("for-each-ref", "--format=%(refname:short)", "refs/remotes/origin")
+    if proc.returncode != 0:
+        return None
+    branches = []
+    for line in (proc.stdout or "").splitlines():
+        name = line.strip()
+        if name.startswith("origin/") and name != "origin/HEAD":
+            branches.append(name[len("origin/"):])
+    if current and current in branches:
+        return current
+    for candidate in ("main", "master"):
+        if candidate in branches:
+            return candidate
+    return branches[0] if len(branches) == 1 else None
+
+
 def probe_revert(repo_dir: Path, merge_sha: str, *,
                  runner: Optional[Callable[..., subprocess.CompletedProcess]] = None) -> bool:
     """Try the revert in a throwaway clone.  Never pushes, never touches repo_dir.
@@ -495,9 +522,13 @@ def probe_revert(repo_dir: Path, merge_sha: str, *,
                       cwd=str(clone), capture_output=True, text=True)
         if proc.returncode != 0:
             return False
-        # Stay on the clone's current main.  The question is whether this
-        # merge can be undone ON TOP OF main as it is now, not whether its own
-        # diff can be reversed in isolation.
+        branch = _cloned_default_branch(clone, runner)
+        if not branch:
+            return False
+        proc = runner(["git", "checkout", "--quiet", "-B", branch, f"origin/{branch}"],
+                      cwd=str(clone), capture_output=True, text=True)
+        if proc.returncode != 0:
+            return False
         proc = runner(["git", "revert", "--no-commit", "-m", "1", merge_sha],
                       cwd=str(clone), capture_output=True, text=True)
         return proc.returncode == 0
@@ -654,6 +685,38 @@ def _break_cost(records: Sequence[Mapping[str, Any]], broken: Mapping[str, Any],
     return round(minutes, 3), changes
 
 
+def _merged_break_costs(records: Sequence[Mapping[str, Any]],
+                        breaks: Sequence[Mapping[str, Any]],
+                        now: dt.datetime) -> Tuple[float, int]:
+    grouped: Dict[str, List[Tuple[dt.datetime, dt.datetime, int]]] = {}
+    red_minutes = 0.0
+    hit = 0
+    for broken in breaks:
+        minutes, changes = _break_cost(records, broken, now)
+        start = _merge_time(broken)
+        if start is None:
+            red_minutes += minutes
+            hit += changes
+            continue
+        repo = str(broken.get("repo") or "")
+        end = start + dt.timedelta(minutes=minutes)
+        grouped.setdefault(repo, []).append((start, end, changes))
+    for intervals in grouped.values():
+        intervals.sort(key=lambda item: item[0])
+        cluster_start, cluster_end, cluster_changes = intervals[0]
+        for start, end, changes in intervals[1:]:
+            if start <= cluster_end:
+                cluster_end = max(cluster_end, end)
+                cluster_changes = max(cluster_changes, changes)
+                continue
+            red_minutes += (cluster_end - cluster_start).total_seconds() / 60.0
+            hit += cluster_changes
+            cluster_start, cluster_end, cluster_changes = start, end, changes
+        red_minutes += (cluster_end - cluster_start).total_seconds() / 60.0
+        hit += cluster_changes
+    return round(red_minutes, 3), hit
+
+
 def summarize(records: Iterable[Mapping[str, Any]], *, days: int = 7,
               now: Optional[dt.datetime] = None) -> Dict[str, Any]:
     now = now or _utcnow()
@@ -664,9 +727,7 @@ def summarize(records: Iterable[Mapping[str, Any]], *, days: int = 7,
     line_caught = [r for r in breaks if (r.get("line") or {}).get("would_catch")]
     waited = sum(_number((r.get("line") or {}).get("wait_minutes")) or 0.0
                  for r in kept if not r.get("random_red"))
-    costs = [_break_cost(kept, broken, now) for broken in breaks]
-    red_minutes = sum(minutes for minutes, _ in costs)
-    hit = sum(changes for _, changes in costs)
+    red_minutes, hit = _merged_break_costs(kept, breaks, now)
     repos = sorted({str(r.get("repo")) for r in kept if r.get("repo")})
     return {
         "days": days,
