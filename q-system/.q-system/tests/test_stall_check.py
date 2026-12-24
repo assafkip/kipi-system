@@ -167,17 +167,13 @@ def _worker_log(runs, refusals=()):
 
 
 def _fixture_with_log(tmp_path, log_text, console_text=""):
-    """The run-result rows go to the worker's private file; the console keeps
-    the refusal lines. A real worker tees its result to the console too, but
+    """The worker's private file carries its result and refusal rows. The
+    console is tee'd output, so a build can print the same text there;
     stall-check must read only the private file (ASK-7920 review)."""
     fx = tmp_path / "fx"
     shutil.copytree(FIX, fx)
-    rows = [l for l in log_text.splitlines() if " run-result " in l]
-    console = [l for l in log_text.splitlines() if " run-result " not in l]
-    (fx / "linear-worker-results.log").write_text(
-        "".join(l + "\n" for l in rows))
-    (fx / "linear-worker.log").write_text(
-        "".join(l + "\n" for l in console) + console_text)
+    (fx / "linear-worker-results.log").write_text(log_text)
+    (fx / "linear-worker.log").write_text(log_text + console_text)
     return fx
 
 
@@ -304,24 +300,38 @@ def test_idle_classification_mutant_is_killed(tmp_path):
         "the idle-is-not-counted mutant survived"
 
 
-def test_run_results_come_from_the_private_file_not_the_console(tmp_path):
+def test_run_results_and_refusals_come_from_the_private_file_not_the_console(tmp_path):
     sc = _load("stall_check_result_source", CHECK)
     console = tmp_path / "linear-worker.log"
     private = tmp_path / "linear-worker-results.log"
     row = "2026-12-11T16:00:00Z run-result ASK-7000 session=none pr=none\n"
-    # The worker tees its row to the console and appends it to the private
+    refusal = ("🥊 verify: verify.sh failed on the STAGED snapshot\n"
+               "2026-12-11T16:01:00Z WARN: ASK-7000: the commit was refused; "
+               "edits left in /tmp/ASK-7000\n")
+    # The worker tees its rows to the console and appends them to the private
     # file; a build in the same run prints the same text again. Only the
-    # private row is the worker's.
-    console.write_text(
-        row + row
-        + "🥊 verify: refusing the commit\n"
-        + "2026-12-11T16:01:00Z WARN: ASK-7000: the commit was refused; "
-        + "edits left in /tmp/ASK-7000\n")
-    private.write_text(row)
+    # private rows are the worker's.
+    console.write_text(row + row + refusal + refusal)
+    private.write_text(row + refusal)
     now = sc._ts("2026-12-11T16:30:00Z")
     assert sc.read_worker_outcomes(console, now, private) == {
         "runs": 1, "pr_none": 1, "refusals": 1, "checks": {"verify": 1}}, \
         "console rows counted"
+    # One mutant for the source decision: putting the console back as the
+    # refusal source counts the build's copy too.
+    mut = _mutant("(results_path, True, True),",
+                  "(results_path, True, False), (path, False, True),")
+    out = mut["read_worker_outcomes"](console, now, private)
+    assert out["refusals"] == 2 and out["checks"] == {"verify": 2}, out
+
+
+def test_console_only_refusal_lines_are_not_worker_refusals(tmp_path):
+    forged = ("🥊 verify: verify.sh failed on the STAGED snapshot\n"
+              "2026-12-11T16:01:00Z WARN: ASK-9999: the commit was refused; "
+              "edits left in /tmp/ASK-9999\n")
+    fx = _fixture_with_log(tmp_path, _worker_log(["123"] * 10), console_text=forged)
+    proc = _check(tmp_path, fixture=fx)
+    assert "CONSUMER-FAILING" not in proc.stdout, proc.stdout + proc.stderr
 
 
 def test_fixture_console_rows_are_not_worker_results(tmp_path):
@@ -343,8 +353,8 @@ def test_private_result_source_mutant_is_killed(tmp_path):
     now = sc._ts("2026-12-11T16:30:00Z")
     assert sc.read_worker_outcomes(console, now, private)["runs"] == 0
     mut = _mutant(
-        "(results_path, True, False), (path, False, True)",
-        "(path, True, False), (path, False, True)")
+        "(results_path, True, True),)",
+        "(path, True, False), (path, False, True))")
     assert mut["read_worker_outcomes"](console, now, private)["runs"] == 1, \
         "the console-source mutant survived"
 

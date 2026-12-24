@@ -579,6 +579,20 @@ emit_run_result() {
     >>"$RUN_RESULTS"
 }
 
+emit_private_refusal() {
+  local line="$1"
+  printf '%s\n' "${COMMIT_REFUSED_OUT:-}" \
+    | sed -n '/^🥊 [A-Za-z0-9_.-]\{1,40\}[: (]/p' >>"$RUN_RESULTS"
+  printf '%s\n' "$line" >>"$RUN_RESULTS"
+}
+
+emit_edit_left_result() {
+  local issue="$1" reason="$2" tree="$3" line
+  line="$(printf '%s WARN: %s: could not stash uncommitted edits after %s; edits left in %s' \
+    "$(TS)" "$issue" "$reason" "$tree")"
+  emit_private_refusal "$line"
+}
+
 # The no-eligible-ticket result (ASK-7920). A dispatch that finds nothing to
 # work is a legitimate idle run, not a picked ticket that failed to ship.
 emit_idle_result() {
@@ -711,6 +725,7 @@ clear_refused_edits() {
     return 0
   fi
   say "WARN: $issue: could not stash uncommitted edits after $reason; edits left in $tree"
+  emit_edit_left_result "$issue" "$reason" "$tree"
   return 1
 }
 
@@ -4559,7 +4574,12 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     commit_runner_edits "$TREE" "$ISSUE" "WIP: the worker's ${TIMEOUT_SECONDS}s wall clock ended this run; partial tree saved so the next attempt resumes"
     case $? in
       0) RUN_WIP=1; RUN_OUTCOME="timeout, WIP committed" ;;
-      2) RUN_OUTCOME="timeout, WIP commit refused, edits left in the tree" ;;
+      2)
+        RUN_OUTCOME="timeout, WIP commit refused, edits left in the tree"
+        emit_private_refusal "$(printf '%s run-duration %s secs=%s limit=%s edits_last_10m=%s session=%s outcome=%s' \
+          "$(TS)" "$ISSUE" "${RUN_ELAPSED:-?}" "${TIMEOUT_SECONDS}s" "${EDITS10:-?}" \
+          "${RUN_SID:-none}" "$RUN_OUTCOME")"
+        ;;
       *) RUN_OUTCOME="timeout, nothing uncommitted to save" ;;
     esac
   fi

@@ -95,5 +95,32 @@ grep -q 'RUN_RESULT="refused-$REFUSED"' "$WORKER" \
   && ok "the worker can report a scope or capability refusal" \
   || bad "the worker never reports its refusal kind"
 
+EDIT_LEFT_FN="$(lift emit_edit_left_result)"
+if [ -z "$EDIT_LEFT_FN" ]; then
+  bad "emit_edit_left_result() is missing from the worker"
+else
+  eval "$(lift emit_private_refusal)"
+  eval "$EDIT_LEFT_FN"
+  : > "$LOG"; : > "$RUN_RESULTS"
+  COMMIT_REFUSED_OUT='🥊 verify: verify.sh failed on the STAGED snapshot
+not a check
+🥊 pytest: tests failed'
+  emit_edit_left_result "ASK-2" "commit refused by verify,pytest" "/tmp/ASK-2"
+  [ "$(grep -c '^🥊 verify:' "$RUN_RESULTS")" -eq 1 ] \
+    && [ "$(grep -c '^🥊 pytest:' "$RUN_RESULTS")" -eq 1 ] \
+    && ! grep -q '^not a check$' "$RUN_RESULTS" \
+    && ok "the private refusal keeps the refused checks" \
+    || bad "the private refusal lost its refusing checks" "$(cat "$RUN_RESULTS")"
+  [ "$(grep -c 'edits left in /tmp/ASK-2' "$RUN_RESULTS")" -eq 1 ] \
+    && ok "the private refusal carries the edits-left row" \
+    || bad "the private refusal has no edits-left row" "$(cat "$RUN_RESULTS")"
+  grep -q 'edits left in /tmp/ASK-2' "$LOG" \
+    && bad "the private refusal was written to the console" "$(cat "$LOG")" \
+    || ok "the private refusal stays out of the console"
+fi
+grep -q 'emit_edit_left_result "\$issue" "\$reason" "\$tree"' "$WORKER" \
+  && ok "the final stash failure writes the private refusal" \
+  || bad "the failed stash does not write the private refusal"
+
 echo "test-worker-run-result: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

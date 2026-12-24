@@ -308,12 +308,12 @@ def worker_log_for(fixture: pathlib.Path | None) -> pathlib.Path | None:
 
 
 def worker_results_for(fixture: pathlib.Path | None) -> pathlib.Path | None:
-    """The worker's own run-result file (ASK-7920 review).
+    """The worker's own run-result and refusal telemetry file (ASK-7920 review).
 
     linear-worker.log is console output, so a build can print a line that looks
-    like a worker result. The worker appends its real result rows here, and
-    stall-check reads them only from here. A fixture reads its own copy or
-    nothing, never the founder's live file.
+    like a worker result or an edits-left-in refusal. The worker appends its
+    real rows here, and stall-check reads them only from here. A fixture reads
+    its own copy or nothing, never the founder's live file.
     """
     if fixture:
         return fixture / CONSUMER_RESULTS_NAME
@@ -339,10 +339,11 @@ def read_worker_outcomes(path: pathlib.Path | None, now: datetime,
                          results_path: pathlib.Path | None = None) -> dict:
     """run-result and commit-refusal rows in the last CONSUMER_WINDOW_H hours.
 
-    With results_path, run-result rows are read ONLY from that private file,
-    never from the console log in path, and path supplies only the refusal
-    lines. Without it, one file holds both, the shape the direct readers and
-    older callers use. `idle` rows are runs of the worker but not picked-ticket
+    With results_path, BOTH are read only from the worker's private file, never
+    from the tee'd console log in path: a build can print a line that looks like
+    a worker result or an edits-left-in refusal (ASK-7920 review). Without it,
+    one file holds both, the shape the direct readers and older callers use.
+    `idle` rows are runs of the worker but not picked-ticket
     runs: they never count toward `pr_none`, and consumer_failure keeps them out
     of both the activity floor and the ratio's denominator (ASK-7920 review).
     A run-result's pr value is a PR number or an outcome: `already-done`,
@@ -358,7 +359,7 @@ def read_worker_outcomes(path: pathlib.Path | None, now: datetime,
     latest = now + timedelta(minutes=5)
     pending, seen = "", {}
     sources = ((path, True, True),) if results_path is None else (
-        (results_path, True, False), (path, False, True))
+        (results_path, True, True),)
     for source, scan_results, scan_refusals in sources:
         if source is None:
             continue
