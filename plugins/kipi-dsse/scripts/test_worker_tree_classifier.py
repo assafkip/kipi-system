@@ -47,6 +47,7 @@ def _fleet(tmp_path: Path, change: dict):
     skel = tmp_path / "skel"
     (skel / REL).parent.mkdir(parents=True)
     shutil.copy(CLASSIFIER, skel / REL)
+    shutil.copy(Path(CLASSIFIER).with_name("capability_manifest.py"), (skel / REL).parent)  # it imports this
     origin = tmp_path / "origin.git"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     inst = tmp_path / "inst"
@@ -183,6 +184,7 @@ def test_the_worker_exports_the_pinned_skeleton_classifier(tmp_path):
     skel = tmp_path / "skel"
     (skel / REL).parent.mkdir(parents=True)
     shutil.copy(CLASSIFIER, skel / REL)
+    shutil.copy(Path(CLASSIFIER).with_name("capability_manifest.py"), (skel / REL).parent)  # it imports this
     assert _run_block(skel) == str(skel / REL)
 
 
