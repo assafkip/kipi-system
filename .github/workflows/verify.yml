@@ -181,6 +181,4 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-          # A receipt that names GitHub passes is read again from the API (ASK-7719).
-          GH_TOKEN: ${{ github.token }}
         run: python3 plugins/kipi-dsse/scripts/ci_reverify.py --base "$BASE"
