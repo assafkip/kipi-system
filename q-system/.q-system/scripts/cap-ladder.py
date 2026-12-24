@@ -3911,7 +3911,7 @@ def _judge_entry(issue: str, pr: dict, slug: str, row: dict, apply: bool,
             return (f"{issue}: PR #{n} at {head[:10]}: the evidence-only dispute was judged once "
                     f"by Opus with tools: {judged}; {NO_RUNG}")
         return f"{settled_line}; Opus with tools judges the unsettled claim once: {judged}"
-    note = (f"judge did not land: no counted round by a seat with tools at {head[:10]} "
+    note = (f"judge did not land: no counted round at {head[:10]} "
             f"at or after {started}")
     entry["judge"]["review"] = f"{judged}; {note}"
     if tries >= DELTA_TRIES:
@@ -4110,7 +4110,6 @@ def _target_path(slug: str, tgts: list) -> str:
 # limit here a branch with its reads used was rescoped for ever (PR #1613 round 2). An
 # approved head shares that pass: a review cap never climbs there, but a worker cap does.
 UNREAD_READS = 4                      # landed ladder reads per branch: rungs 1 to 3 and the closing rung
-NO_TOOLS_SEAT = "bedrock:"            # bedrock_review.py sends text and gets text: it cannot open the code
 
 
 def _verdict_records(slug: str, number: str = "*") -> list:
@@ -4119,7 +4118,7 @@ def _verdict_records(slug: str, number: str = "*") -> list:
     A second seat that refuses rewrites the primary's record (verdict, review) and leaves
     reviewed_by alone, so the reviewer named there gave primary_verdict, not verdict.
     """
-    out = []
+    out, had_tools = [], _rounds_mod().had_tools
     for d in (REVIEWS, REVIEWS / "codex"):
         for p in d.glob(f"{slug.replace('/', '_')}__pr-{number}.verdict.json"):
             try:
@@ -4130,8 +4129,7 @@ def _verdict_records(slug: str, number: str = "*") -> list:
                 continue
             if rec.get("verdict_from") == "second-seat":
                 rec = dict(rec, verdict=rec.get("primary_verdict"), review=rec.get("primary_review"))
-            if (rec.get("verdict") and not str(rec.get("reviewed_by") or "").startswith(NO_TOOLS_SEAT)
-                    and not _disproved(slug, rec)):
+            if rec.get("verdict") and had_tools(rec) is not False and not _disproved(slug, rec):
                 out.append(rec)
     return out
 

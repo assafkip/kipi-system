@@ -25,6 +25,8 @@ T = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(T)
 LADDER = T.LADDER
 OPUS, KIMI = "claude-opus-5", "bedrock:us.moonshotai.kimi-k3.1"
+RAN = "bedrock_review: us.moonshotai.kimi-k3.1 ran %d commands\n\n"     # line 1 of the real review of PR 1508
+BY_KIMI = {"verdict": "REQUEST CHANGES", "reviewed_by": KIMI, "head_sha": "a" * 40}
 FAILS: list = []
 
 
@@ -54,7 +56,7 @@ json.dump(w, open(W + "/gh-world.json", "w"))
 if a.get("none"):
     sys.exit(1)
 md = W + "/review-" + head[:8] + ".md"
-open(md, "w").write("FINDINGS:\nmajor|still wrong|q-system/a.py:3\nEND FINDINGS\n")
+open(md, "w").write(a.get("top", "") + "FINDINGS:\nmajor|still wrong|q-system/a.py:3\nEND FINDINGS\n")
 v = a.get("verdict", "REQUEST CHANGES")
 json.dump({"pr": 10, "verdict": v, "usable": True, "head_sha": head, "review": md, "ts": "2026-11-09T05:00:00Z",
            "reviewed_by": a.get("by", "claude-opus-5")}, open(W + "/reviews/o_r__pr-10.verdict.json", "w"))
@@ -79,7 +81,7 @@ class World:
     """PR 10 of ASK-1, capped, at an unread head, after `rung` rungs."""
 
     def __init__(self, td: str, rung: int = 0, answers: list | None = None, record: dict | None = None,
-                 findings: str = "major|wrong|q-system/a.py:3", finish: bool = True, **gh):
+                 findings: str = "major|wrong|q-system/a.py:3", top: str = "", finish: bool = True, **gh):
         self.t = Path(td)
         self.env = T.make_world(self.t)
         self.env["CAP_TEST_UNREAD"] = "1"       # the harness marks open heads read; this file owns the unread ones
@@ -95,7 +97,7 @@ class World:
         if rung:
             (self.t / "state/state.json").write_text(json.dumps({"ASK-1": {"rung": rung}}))
         if record:
-            (self.t / "old.md").write_text(f"FINDINGS:\n{findings}\nEND FINDINGS\n")
+            (self.t / "old.md").write_text(f"{top}FINDINGS:\n{findings}\nEND FINDINGS\n")
             self.record("", dict({"head_sha": sha(1), "usable": True, "ts": "2026-11-09T03:00:00Z",
                                   "review": str(self.t / "old.md")}, **record))
         self.cap()
@@ -297,6 +299,13 @@ def case_no_tools_is_no_read(w: World) -> None:
     check("and the head gets its read", w.reads() == [A], w.reads())
 
 
+def case_kimi_read_lands(w: World) -> None:
+    out = w.run()
+    check("a read the ladder buys and Kimi does in a shell lands, and its approval arms",
+          w.reads() == [A] and w.rung() == 0 and "could not finish" not in out
+          and len(T.log(w.env, "armer")) == 1, out)
+
+
 def case_read_by_tools_is_a_read(w: World) -> None:
     out = w.run()
     check("a head a tool reviewer refused is read: rung 1 with no new review", not w.reads() and w.rung() == 1, out)
@@ -438,8 +447,8 @@ HEADS = ("unread", "refused", "approved", "demoted")
 MOVES = [dict(review=v, major=m, moved=d) for d in (False, True) for v, m in (
     ("refuse", ""), ("refuse+push", ""), ("approve", ""), ("approve+push", ""), ("demote", ""), ("none", ""), ("refuse", "a.py"),
     ("refuse", None))]
-RAN = "ran"
-FINISH = (RAN, 0, 1, 2, 3)
+FINISH_DONE = "ran"
+FINISH = (FINISH_DONE, 0, 1, 2, 3)
 ROUTES = [(landed, head, rung, spared, finish) for landed in range(5) for head in HEADS for rung in range(CLOSES + 1)
           for spared in (False, True) for finish in FINISH]
 ROUTES = ([(*r, "") for r in ROUTES]
@@ -451,7 +460,7 @@ def _climb_once(m, start: tuple, move: dict) -> dict:
     rung, landed, fails, spared, head, finish, pending = start
     seen = {"landed": landed, "fails": fails, **({"spared": True} if spared else {})}
     row = {"rung": rung, "unread_reads": {"o/r:sana/ask-1": seen}}
-    if finish != RAN:
+    if finish != FINISH_DONE:
         row["finish_asks"] = {"o/r:sana/ask-1": finish}
     if pending:
         row.update(pending_close={"kind": "CLOSE", "rca": "p", "text": CLOSE},
@@ -488,7 +497,7 @@ def _climb_once(m, start: tuple, move: dict) -> dict:
     for name, fn in {"_verdict_records": records, "open_major": lambda *_a: move["major"],
                      "live_head": lambda *_a: w["live"], "run_logged": review, "review_record": record,
                      "decide": decide, "apply_decision": close, "late_lane": lambda *_a, **_k: "",
-                     "rung_zero": lambda *_a: None, "finish_taken": lambda *_a: finish == RAN,
+                     "rung_zero": lambda *_a: None, "finish_taken": lambda *_a: finish == FINISH_DONE,
                      "raise_one_round": lambda *_a: None, "rca": lambda *_a: ("p", ""), "gate_note": lambda *_a: "",
                      "ledger": lambda *_a: (0, ""), "run": lambda *_a, **_k: (0, ""), "clear_caps": lambda *_a: None,
                      "write_state": lambda *_a: None, "say": lambda *_a: None,
@@ -503,7 +512,7 @@ def _climb_once(m, start: tuple, move: dict) -> dict:
     asks = (now.get("finish_asks") or {}).get("o/r:sana/ask-1", 0)
     # A new commit, or none: the cap comes back at the head as it is now. A finish that was
     # asked for in this run ran, or it did not.
-    after = [RAN] if finish == RAN else [asks, RAN] if asks > finish else [asks]
+    after = [FINISH_DONE] if finish == FINISH_DONE else [asks, FINISH_DONE] if asks > finish else [asks]
     here = w["read"].get(w["live"], "unread")
     left = "" if not now.get("pending_close") else "this head" if now.get("pending_close_head") == w["live"] else "older head"
     return {"next": [(now["rung"], s["landed"], s["fails"], bool(s.get("spared")), h, f, left if h == here else left and "older head")
@@ -529,7 +538,7 @@ def case_every_way_through(w: World) -> None:
                     bad.append((f"closed at an {got['closed']} head with the pass unused", s, move))
                 if got["closed"] and s[0] < CLOSES - (2 if s[5] == m.FINISH_TRIES else 1):
                     bad.append(("closed before the closing rung", s, move))
-                if got["closed"] and s[5] != RAN and s[5] < m.FINISH_TRIES:
+                if got["closed"] and s[5] != FINISH_DONE and s[5] < m.FINISH_TRIES:
                     bad.append(("closed with no finish run and asks left", s, move))
                 for a, b in [(0, 0)] if got["closed"] else [walk(n, path + (s,)) for n in got["next"]]:
                     runs, reads = max(runs, a + 1), max(reads, b + (got["reads"] and move["review"] != "none"))
@@ -608,7 +617,12 @@ CASES = [
     (case_pending_close_after_the_pass, {}),
     (case_delta_tries_are_the_tries, {}),
     (case_no_new_reads_for_a_new_number, {"fable": {"ASK-1": [CLOSE]}}),
-    (case_no_tools_is_no_read, {"record": {"verdict": "REQUEST CHANGES", "reviewed_by": KIMI, "head_sha": A}}),
+    (case_no_tools_is_no_read, {"record": BY_KIMI}),
+    (case_no_tools_is_no_read, {"record": BY_KIMI, "top": RAN % 0}),
+    (case_no_tools_is_no_read, {"record": dict(BY_KIMI, tools=False), "top": RAN % 28}),
+    (case_read_by_tools_is_a_read, {"record": BY_KIMI, "top": RAN % 28}),
+    (case_read_by_tools_is_a_read, {"record": dict(BY_KIMI, tools=True)}),
+    (case_kimi_read_lands, {"answers": [{"verdict": "APPROVE", "by": KIMI, "top": RAN % 52}]}),
     (case_read_by_tools_is_a_read, {"record": dict(REFUSED, head_sha=A)}),
     (case_demoted_opus_record_is_a_read, {"record": dict(DEMOTED, head_sha=A)}),
     (case_demoted_approval_gets_the_pass, {"record": dict(DEMOTED, head_sha=A), "fable": {"ASK-1": [T.RCA]}}),

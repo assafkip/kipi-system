@@ -1757,6 +1757,16 @@ grep -q ' unset$' "$WORK/leak" && ! grep -q ' 1111' "$WORK/leak" || fail "the re
 '''
 
 
+RR_KIMI_ROUND_CASE = r'''
+# Kimi's round is a round: its record says the first one is 1, not 0 (PR #1508, 2026-12-24).
+unset KIPI_ROUTE_SEAT KIPI_REVIEW_SEAT
+echo "docs/FILE.md" > "$WORK/names"
+run_case ok ok ok
+case "$(field reviewed_by)" in bedrock:*) ;; *) fail "control: Kimi did not review: $(field reviewed_by)" ;; esac
+[ "$(field usable_round)" = 1 ] || fail "Kimi's round is not counted in its own record: $(field usable_round)"
+'''
+
+
 def rr_chain_case(case, tmp_path):
     # The harness setup only, through run_case(), so this case cannot inherit a
     # record or a background seat from an earlier scenario.
@@ -1780,6 +1790,10 @@ def test_rereview_agent_route_seat_claude_uses_claude_arm(tmp_path):
 
 def test_a_reader_is_not_handed_the_second_seats_variable(tmp_path):
     rr_chain_case(RR_REVIEW_LEAK_CASE, tmp_path)
+
+
+def test_a_round_by_kimi_is_counted_in_its_own_record(tmp_path):
+    rr_chain_case(RR_KIMI_ROUND_CASE, tmp_path)
 
 
 def test_a_test_does_not_see_who_is_reading():

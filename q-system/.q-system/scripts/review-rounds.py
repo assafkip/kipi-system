@@ -48,6 +48,30 @@ DEFAULT_MAX = 3
 LEDGER = ".work-rounds.jsonl"
 
 
+def had_tools(rec: dict):
+    """Could the reviewer behind this record open and run the code? True, False, or None when
+    nothing names him. THE ONE ANSWER, for a verdict record and for a row of the round ledger.
+
+    `tools` says it: pr-review-agent.sh writes it with every review since 2026-12-24. A record
+    from before has no such field. A bedrock seat reads a text-only change with no tools and a
+    change with code in a shell, under one name. Line 1 of its review, written by
+    bedrock_review.py and not by the model, says how many commands it ran.
+    Scar: cap-ladder.py went by the name, so Kimi's reads of PRs 1508 and 1595 were "could not
+    finish", and each would have been bought again.
+    """
+    if isinstance(rec.get("tools"), bool):
+        return rec["tools"]
+    by = str(rec.get("reviewed_by") or "")
+    if not by.startswith("bedrock:"):
+        return True if by else None
+    try:
+        with open(str(rec.get("review") or ""), encoding="utf-8", errors="replace") as fh:
+            ran = re.match(r"bedrock_review: \S+ ran ([0-9]+) commands", fh.readline())
+    except OSError:
+        return False
+    return bool(ran) and int(ran.group(1)) > 0
+
+
 def _key(slug: str) -> str:
     return slug.replace("/", "_")
 
@@ -291,9 +315,12 @@ def count(d: str, slug: str, issue: str, branch: str, head: str = "", repo: str 
     return len(seen)
 
 
-def record(d: str, slug: str, pr: str, issue: str, branch: str, review: str, head: str = "") -> None:
+def record(d: str, slug: str, pr: str, issue: str, branch: str, review: str, head: str = "",
+           tools: str = "") -> None:
     row = {"slug": slug, "pr": int(pr), "issue": issue, "branch": branch,
            "review": os.path.basename(review), "head": head}
+    if tools in ("0", "1"):
+        row["tools"] = tools == "1"
     _append_row(d, row)
 
 
@@ -515,6 +542,9 @@ def read_refusal(d: str, slug: str, pr: str, head: str) -> dict | None:
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("tools")      # 1, 0, or an empty line for not known
+    p.add_argument("--by", required=True)
+    p.add_argument("--review", required=True)
     for name in ("count", "counts", "record", "allow", "raise", "consume",
                  "raise-covers", "refuse", "refused"):
         p = sub.add_parser(name)
@@ -531,6 +561,8 @@ def main(argv: list) -> int:
             p.add_argument("--base", default="")
         if name in ("record", "counts"):
             p.add_argument("--review", required=True)
+        if name == "record":
+            p.add_argument("--tools", default="")
         if name == "allow":
             p.add_argument("--prior", type=int, required=True)
             p.add_argument("--ladder-log", required=True)
@@ -547,12 +579,14 @@ def main(argv: list) -> int:
             p.add_argument("--next-actor", required=True)
             p.add_argument("--at", default="")
     a = ap.parse_args(argv)
-    if a.cmd == "count":
+    if a.cmd == "tools":
+        print({True: "1", False: "0"}.get(had_tools({"reviewed_by": a.by, "review": a.review}), ""))
+    elif a.cmd == "count":
         print(count(a.dir, a.slug, a.issue, a.branch, a.head, a.repo, a.base))
     elif a.cmd == "counts":
         print(1 if round_counts(a.dir, a.slug, a.review) else 0)
     elif a.cmd == "record":
-        record(a.dir, a.slug, a.pr, a.issue, a.branch, a.review, a.head)
+        record(a.dir, a.slug, a.pr, a.issue, a.branch, a.review, a.head, a.tools)
     elif a.cmd == "consume":
         consume(a.dir, a.slug, a.pr)
     elif a.cmd == "allow":

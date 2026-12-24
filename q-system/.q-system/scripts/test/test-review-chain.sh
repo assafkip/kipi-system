@@ -47,7 +47,9 @@ cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slu
 # The real table, so the chain under test is the one production reads.
 cp "$ROOT/q-system/.q-system/model-routing.json" "$SK/"
 # STUB_ROUNDS / STUB_ALLOW put one run past its review cap (G5); unset, no cap ever.
+# Only the counts are made up: `tools` and `record` go to the real script.
 printf '%s\n' '#!/usr/bin/env python3' 'import os, sys' \
+  "if sys.argv[1] in ('tools', 'record'): os.execv(sys.executable, [sys.executable, '$SRC_DIR/review-rounds.py'] + sys.argv[1:])" \
   'print({"allow": os.environ.get("STUB_ALLOW", "99"), "count": os.environ.get("STUB_ROUNDS", "0")}.get(sys.argv[1], ""))' > "$SK/scripts/review-rounds.py"
 G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "control code"
 git -C "$WORK/skel" update-ref refs/remotes/origin/main HEAD   # every review tree has it; built_by reads from there
@@ -149,6 +151,7 @@ $(grep -i 'chain\|review written' "$WORK/out.$n")"
 [ "$(field degraded)" = "False" ] || fail "A: degraded=$(field degraded)"
 [ "$(calls claude)" = 0 ] || fail "A: claude was called although Codex primary answered"
 [ "$(field seats_failed)" = None ] && [ ! -e "$WORK/state/review-seats-health.log" ] || fail "A: a failed seat is named although none failed"
+[ "$(field tools)" = True ] && grep -q '"tools": true' "$REVIEWS/.work-rounds.jsonl" || fail "A: the record or the round's row does not say that Codex had tools: $(field tools)"
 ok "A: Codex primary reviews; no Claude call"
 
 run_case credit ok fail
@@ -172,6 +175,7 @@ ok "C: code change, both Codex logins out, Kimi up -> Opus reviews, not degraded
 # C2. The text side of the fork: nothing to run, so the seat with no tools gives the verdict.
 echo "docs/FILE.md" > "$WORK/names"
 run_case ok ok ok
+[ "$(field tools)" = False ] || fail "C2: Kimi read text with no tools, the record says $(field tools)"
 [ "$(field reviewed_by)" = "bedrock:us.moonshotai.kimi-k3.1" ] || fail "C2: reviewed_by=$(field reviewed_by):
 $(grep -i 'chain\|bedrock' "$WORK/out.$n")"
 grep -q "WORK_LINE_UNIQUE_7393" "$WORK/converse.req" || fail "C2: the PR diff was not inlined into the Converse request"
@@ -220,6 +224,7 @@ echo "automation/com.kipi.example-job.plist" > "$WORK/names"
 cp "$ROOT/q-system/.q-system/kimi-tools-test.json" "$SK/"
 run_case credit credit ok
 if [ "$(uname)" = Darwin ]; then
+  [ "$(field tools)" = True ] || fail "C5: Kimi read in a shell, the record says tools=$(field tools)"
   [ "$(field reviewed_by)" = "bedrock:us.moonshotai.kimi-k3.1" ] || fail "C5: reviewed_by=$(field reviewed_by):
 $(tail -20 "$WORK/out.$n"; cat "$WORK/state/fleet-run.log" 2>/dev/null)"
   grep -q "WORK_LINE $n" "$WORK/converse.req" || fail "C5: the command's output did not go back to Kimi"
