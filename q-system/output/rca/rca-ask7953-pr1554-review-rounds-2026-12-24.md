@@ -69,6 +69,15 @@ A log line stays on the machine. An alert becomes a permanent ticket. Both were 
 
 ## Verification
 
+The class in production, read from the live log of the nightly job (not rerun):
+
+| Run | Updated | Failed | Skipped | What the job said | Under the new rule |
+|---|---|---|---|---|---|
+| 2026-12-22 | 13 | 0 | 1, its path did not exist | "fleet updated from main", and the failure streak was reset | 13 of 14: exit 3, PARTIAL, streak untouched |
+| 2026-12-24 | 12 | 1, refused because it is ahead of the skeleton | 0 | "propagate FAILED", exit 1 | the same: exit 1. A failure outranks a partial run |
+
+The first row is the defect: one instance got nothing, and the run cleared the alarm. The same missing path was skipped on 12-20 and 12-21, when another instance's failure hid it. The last column is worked out from the logged counts. The new failure-reason code did run on the 12-24 log text: it gave the refusal's reason and no private name.
+
 Before the fix, the feed's behaviour in isolation (a list whose second row crashes the reader). I ran it and got:
 
 ```text
