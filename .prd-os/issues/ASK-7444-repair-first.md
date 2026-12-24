@@ -13,6 +13,7 @@ allowed_files:
   - q-system/.q-system/scripts/test/test-dispatch-pinned.sh
   - q-system/.q-system/scripts/test/test-review-chain.sh
   - q-system/.q-system/scripts/test/test-worker-ready-json.sh
+  - q-system/.q-system/tests/test_redrive_leaves_out_refused.py
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-ci-redrive.sh
@@ -20,6 +21,7 @@ required_checks:
   - bash q-system/.q-system/scripts/test/test-dispatch-pinned.sh
   - bash q-system/.q-system/scripts/test/test-review-chain.sh G4b
   - bash q-system/.q-system/scripts/test/test-worker-ready-json.sh
+  - python3 -m pytest -q q-system/.q-system/tests/test_redrive_leaves_out_refused.py
 required_reviews: []
 work_order: stated
 new_files: []

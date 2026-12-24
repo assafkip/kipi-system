@@ -30,7 +30,7 @@ BLOCKS = "\n".join((
     cut("capacity_pick_exclude() {", "# --- CAPACITY-LANE:END ---"),
     cut("# --- PARALLEL-LANE GATE:BEGIN", "# --- PARALLEL-LANE GATE:END ---"),
 ))
-REDRIVES = cut("# --- RED-CI REDRIVE (ASK-295) ---", '\nif [ -z "$NEXT" ]; then')
+REDRIVES = cut("# --- REPAIR FIRST (ASK-7444)", "# --- END REPAIR FIRST ---")
 
 
 def pr(number, ticket, kind):
@@ -74,8 +74,9 @@ say() {{ echo "$*" >> "$LOG"; }}
 live_issues_in() {{ echo '{live}'; }}
 {BLOCKS}
 PICK_EXCLUDE="$(capacity_pick_exclude "$BRANCH_EXCLUDE")"
-NEXT=ASK-7570; echo ASK-7570 > "$READY_IDS_FILE"
+echo ASK-7570 > "$READY_IDS_FILE"
 {REDRIVES}
+[ -n "$NEXT" ] || NEXT=ASK-7570   # the board's pick, read only when no repair waits
 if parallel_lane_gate; then echo "$NEXT|"; else echo "|$PASS_REFUSED"; fi
 """)
         out = subprocess.run(["bash", str(tmp_path / "pass.sh")], capture_output=True, text=True, timeout=120, env={

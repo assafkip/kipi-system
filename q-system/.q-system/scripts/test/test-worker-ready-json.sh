@@ -211,7 +211,9 @@ ok "--apply still pages and exits 9 on a failed fetch"
 # ===========================================================================
 # PART C -- --may-start, the short question a repair asks (ASK-7444)
 # ===========================================================================
-run_worker state3 "$WORK/breaker-pause.sh" --may-start; RC=$?
+# KIPI_FLEET_API_KEYS=0 as in part B: a run that bills the API key has no plan brake, and that is the
+# default on a machine without the plan-billing date file, such as the CI runner.
+KIPI_FLEET_API_KEYS=0 run_worker state3 "$WORK/breaker-pause.sh" --may-start; RC=$?
 [ "$RC" = "3" ] || fail "--may-start went past a holding usage brake (rc=$RC)"
 grep -q -- '--dry' "$WORK/breaker-calls.txt" || fail "--may-start spent the brake's trial run"
 run_worker state4 true --may-start; RC=$?
