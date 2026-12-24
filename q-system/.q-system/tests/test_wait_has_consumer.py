@@ -6,9 +6,10 @@ Founder, 2026-11-09: "No agent can be waiting on things that are never gonna get
 done... It should be fixed in code."
 
 SCAR. ASK-3834's lane held V8 on ASK-4195 and V6 on ASK-4277. Both are spillover
-tickets filed through the fleet-alert path, which linear-worker.sh is_fleet_alert()
-skips. The lane waited on work nothing would ever do. test_no_handoff_to_nobody.py
-checks the WORDING of a message and never a real wait; this checks the wait.
+tickets filed through the fleet-alert path, which linear-worker.sh
+is_fleet_alert() skips. The lane waited on work nothing would ever do.
+test_no_handoff_to_nobody.py checks the WORDING of a message and never a real
+wait; this checks the wait.
 
 EVERY CASE USES FIXTURES. Linear, GitHub, the fleet set and the lane dir are all
 replaced, so no case reads or writes a live path. The control cases (a ticket the
@@ -338,13 +339,12 @@ def test_hold_does_not_erase_an_end_that_lands_during_the_check(lm, monkeypatch)
     assert cur.get("ended") and "holds" not in cur
 
 
-def test_hold_on_an_expired_marker_refuses(lm, monkeypatch):
+def test_hold_on_an_expired_marker_refuses(lm):
     start(lm)
     p = lm.tmp / "lanes" / "ASK-3834.json"
     cur = json.load(open(p))
-    cur["until"] = stamp(NOW - timedelta(hours=1))
+    cur["until"] = stamp(NOW - timedelta(minutes=1))
     p.write_text(json.dumps(cur))
-    monkeypatch.setattr(lm, "check_blocker", lambda b, w="": (True, "x"))
     assert lm.main(["hold", "ASK-3834", "--on", "ASK-5001"]) == 1
 
 
@@ -367,6 +367,57 @@ def test_a_ticket_inside_the_drafters_cap_has_a_consumer(wc, monkeypatch, ident,
 def test_the_whole_day_cap_is_the_per_run_limit_times_the_two_hour_cadence(wc):
     assert wc._plist_capacity("com.kipi.linear-dor.plist") == 8 * 12
     assert wc._plist_capacity("com.kipi.linear-alert-triage.plist") == 60 * 12
+
+
+def _queued_issue(ident, title):
+    return {"identifier": ident, "title": title, "description": "needs a spec",
+            "state": {"type": "backlog"},
+            "project": {"name": "kipi-system"},
+            "labels": {"nodes": [{"name": "owner:sana"}]}}
+
+
+def _real_dor_queue(wc, monkeypatch, issues):
+    """The drafter's own prioritise() over fake issues, with only Linear replaced."""
+    dd = wc._load("dd", "linear-dor-drafter.py", "linear_dor_drafter_for_wait")
+    monkeypatch.setattr(dd, "fetch_draftable", lambda ls, tid: list(issues))
+    ls = wc.linear_sync()
+    board_graphql = ls.graphql
+
+    def fake_graphql(query, variables):
+        if "teams(" in query:
+            return {"teams": {"nodes": [{"id": "team"}]}}
+        return board_graphql(query, variables)
+
+    monkeypatch.setattr(ls, "graphql", fake_graphql)
+    real = load("wait-has-consumer.py", "wait_has_consumer_real_queue")
+    monkeypatch.setattr(real, "_load", wc._load)
+    monkeypatch.setattr(real, "linear_sync", wc.linear_sync)
+    monkeypatch.setattr(wc, "_dor_queue", real._dor_queue)
+    return dd
+
+
+def test_plan_shaped_tickets_ahead_consume_every_run_so_the_target_is_nobody(wc, monkeypatch):
+    # ASK-7914 review round 3: the drafter selects a plan-shaped ticket and writes
+    # nothing (exec_shape_reason), so it stays at the front of every two-hour run.
+    # The real ASK-5396 fixture is the scar; eight of them starve position 9 forever.
+    fixture = json.loads((pathlib.Path(__file__).parent / "fixtures" / "exec_ticket"
+                          / "ASK-5396.json").read_text())
+    dd = _real_dor_queue(wc, monkeypatch, [
+        _queued_issue(f"ASK-{n}", fixture["title"]) for n in range(100, 108)
+    ] + [_queued_issue("ASK-7001", "Fix the queue consumer")])
+    assert dd.exec_shape_reason(fixture["title"], "").startswith("draft not written")
+    ok, text = wc.consumer_for("ASK-7001")
+    assert not ok, text
+    assert "plan-shaped" in text
+
+
+def test_a_plan_shaped_target_is_never_written_a_dor(wc, monkeypatch):
+    fixture = json.loads((pathlib.Path(__file__).parent / "fixtures" / "exec_ticket"
+                          / "ASK-5396.json").read_text())
+    _real_dor_queue(wc, monkeypatch, [_queued_issue("ASK-7001", fixture["title"])])
+    ok, text = wc.consumer_for("ASK-7001")
+    assert not ok, text
+    assert "plan-shaped" in text
 
 
 def test_a_ticket_inside_the_next_two_hour_runs_has_a_consumer(wc, monkeypatch):

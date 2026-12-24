@@ -32,9 +32,10 @@ FOUR CONSUMERS (a scheduled queue counts only while the ticket is within its who
   * A ticket In Progress with a live lane-mark.py marker or a live worker claim:
     linear-sync.py lane_marker() and live_claim(), the same two the worker reads.
   * A scheduled queue: linear-dor-drafter.py (no-DoR, needs-scope) and linear-alert-triage.py
-    (alert tickets), only while the ticket's place in the job's own queue is under the
-    capacity its plist implies: the per-run --limit times its runs in 24h. Beyond the
-    cap: "queued behind N", a wait on nobody.
+    (alert tickets), only while the job's own stable batches can reach the ticket
+    inside 24h: the per-run --limit times the runs its plist implies, minus the
+    slots plan-shaped tickets consume in every run without ever being written.
+    Beyond that: "queued behind N", a wait on nobody.
 A started ticket with neither is judged by ready() too, because started_open
 releases a ticket abandoned past the lane window back to the worker.
 """
@@ -231,15 +232,27 @@ def _plist_capacity(name: str) -> int:
 
 
 def _dor_queue() -> list:
-    """[(mode, identifier)] in the order linear-dor-drafter.py would take them in
-    its next pass (its own fetch_draftable + prioritise, the same two calls its
-    main() makes). The mode is kept because a "terminal" pass uses a cap slot and
-    writes no Definition of Ready (PR #715 review, round 1 major)."""
+    """[(mode, identifier, persistent)] in the order linear-dor-drafter.py would
+    take them in its next pass (its own fetch_draftable + prioritise, the same two
+    calls its main() makes). The mode is kept because a "terminal" pass uses a cap
+    slot and writes no Definition of Ready (PR #715 review, round 1 major).
+
+    persistent marks a ticket the drafter SELECTS and then refuses: a plan-shaped
+    title. main() calls exec_shape_reason before any write for draft/redraft, so
+    such a ticket consumes a slot in every run and never leaves the queue. A
+    terminal entry is not persistent: its one write removes it from the next
+    fetch (ASK-7914 review, round 3).
+    """
     dd = _load("dd", "linear-dor-drafter.py", "linear_dor_drafter_for_wait")
     ls = linear_sync()
     try:
         tid = ls.graphql('query{teams(filter:{key:{eq:"%s"}}){nodes{id}}}' % dd.TEAM_KEY, {})["teams"]["nodes"][0]["id"]
-        return [(mode, i["identifier"]) for mode, i in dd.prioritise(dd.fetch_draftable(ls, tid))]
+        rows = []
+        for mode, i in dd.prioritise(dd.fetch_draftable(ls, tid)):
+            persistent = mode in ("draft", "redraft") and bool(
+                dd.exec_shape_reason(i.get("title") or "", ""))
+            rows.append((mode, i["identifier"], persistent))
+        return rows
     except Exception as exc:
         raise CannotLook(f"the DoR drafter's queue could not be read ({str(exc)[:100]})")
 
@@ -253,6 +266,43 @@ def _triage_queue() -> list:
         return [i["identifier"] for i in eligible]
     except Exception as exc:
         raise CannotLook(f"the alert triage queue could not be read ({str(exc)[:100]})")
+
+
+def _queue_row(raw) -> tuple:
+    """(mode, identifier, persistent) from one queue row.
+
+    The triage queue carries bare identifiers. A two-tuple DoR row is a fixture
+    with no title to judge, so it is not known to be refused and drains like
+    ordinary work; the real _dor_queue returns the third element.
+    """
+    if not isinstance(raw, tuple):
+        return None, raw, False
+    return raw[0], raw[1], bool(raw[2]) if len(raw) > 2 else False
+
+
+def _selected_within(rows: list, ident: str, limit: int, runs: int) -> bool:
+    """Does a stable queue reach ident inside `runs` batches of `limit`?
+
+    Each run takes the first `limit` rows. A selected ordinary row is written and
+    leaves the queue; a persistent row is selected and refused, so it stays and
+    consumes a slot in every later run. If a whole run removes nothing, the queue
+    is stuck and more runs cannot reach the target.
+    """
+    pending = list(rows)
+    for _ in range(max(0, runs)):
+        batch = pending[:limit]
+        if any(row[1] == ident for row in batch):
+            return True
+        kept, removed = [], False
+        for n, row in enumerate(pending):
+            if n < limit and not row[2]:
+                removed = True
+                continue
+            kept.append(row)
+        if not removed:
+            return False
+        pending = kept
+    return False
 
 
 def _queue_consumer(ident: str, issue: dict, labels: set, projects: set) -> tuple:
@@ -274,19 +324,27 @@ def _queue_consumer(ident: str, issue: dict, labels: set, projects: set) -> tupl
             "com.kipi.linear-dor.plist", "write its Definition of Ready"
     else:
         return None, ""
-    raw = queue()
-    # The DoR queue carries (mode, id); the triage queue carries bare ids.
-    order = [x[1] if isinstance(x, tuple) else x for x in raw]
-    modes = {x[1]: x[0] for x in raw if isinstance(x, tuple)}
+    rows = [_queue_row(x) for x in queue()]
+    order = [r[1] for r in rows]
     if ident not in order:
         return None, ""
-    cap = _plist_capacity(plist)
     behind = order.index(ident)
-    if queue is _dor_queue and modes.get(ident) not in ("draft", "redraft"):
-        return None, f"; {job.split()[0]} would only mark {ident} {modes.get(ident) or 'unknown'}, which writes no Definition of Ready"
-    if behind < cap:
+    cap = _plist_capacity(plist)
+    limit = _plist_limit(plist)
+    runs = _plist_runs(plist)
+    mode, _, persistent = rows[behind]
+    if queue is _dor_queue and mode not in ("draft", "redraft"):
+        return None, f"; {job.split()[0]} would only mark {ident} {mode or 'unknown'}, which writes no Definition of Ready"
+    if persistent:
+        return None, f"; {job.split()[0]} refuses {ident} as plan-shaped and writes no Definition of Ready"
+    stuck = sum(1 for r in rows[:behind] if r[2])
+    if _selected_within(rows, ident, limit, runs):
+        note = f", {stuck} earlier plan-shaped ticket(s) stay queued after every run" if stuck else ""
         return (f"{job} will {what} for {ident} inside {WITHIN_HOURS}h "
-                f"(position {behind + 1} of {len(order)}, cap {cap} per {WITHIN_HOURS}h)"), ""
+                f"(position {behind + 1} of {len(order)}, cap {cap} per {WITHIN_HOURS}h{note})"), ""
+    if stuck:
+        return None, (f"; {ident} is queued behind {stuck} plan-shaped ticket(s) in {job.split()[0]} "
+                      f"that stay queued after every run, so no run selects it inside {WITHIN_HOURS}h")
     return None, f"; queued behind {behind} in {job.split()[0]}, which takes {cap} per {WITHIN_HOURS}h, so not inside {WITHIN_HOURS}h"
 
 
