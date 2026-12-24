@@ -524,14 +524,40 @@ def _merge_verdict(seg: list[str], cwd: str, note: str | None = None) -> str | N
         # (ASK-5997). See _github_reports_required_green for why this is not a
         # bypass.
         if _github_reports_required_green(rest, cwd, pin):
-            return None
+            return _open_order(rest, cwd)
         reason = _receipt_missing(rest, cwd)
         if reason:
             return reason + "\n  " + _SAFE_SHAPE
-    return None
+    return _open_order(rest, cwd)
 
 
 _SHA40 = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _open_order(rest: list[str], cwd: str) -> str | None:
+    """Why spec-merge-gate.py refuses this PR's work order, or None.
+
+    WHY (ASK-4947). The worker and the redrives ask that gate before they merge. A session's plain
+    `gh pr merge --auto --squash <n>` never did, and on 2026-12-23 six PRs merged that way with an
+    order still in-progress, so nothing knew that their run step was owed.
+
+    Exit 2 is the only refusal. A gate that could not tell (exit 3, a timeout, GitHub slow) allows,
+    as this file does wherever it cannot prove its case: branch protection still holds the PR.
+    """
+    ref = next((t for t in rest if _PR_REF.match(t)), "")
+    if not ref:
+        return None
+    if ref.startswith("https://"):
+        ours = re.search(r"github\.com[:/]+(.+?)(?:\.git)?/?$", _remote_url(cwd, "origin") or "")
+        if not ours or f"github.com/{ours.group(1)}/pull/".lower() not in ref.lower():
+            return None  # another repo's PR: this checkout holds no order for it
+    gate = Path(__file__).resolve().parent / "spec-merge-gate.py"
+    try:
+        p = subprocess.run([sys.executable, str(gate), ref, "--dir", _repo_root(cwd)], cwd=cwd, text=True,
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=_gh_timeout(_GH_BUDGET_S))
+    except Exception:  # noqa: BLE001
+        return None
+    return p.stdout.strip() if p.returncode == 2 and p.stdout.strip() else None
 
 
 def _split_head_pin(rest: list[str]) -> tuple[list[str], str | None]:

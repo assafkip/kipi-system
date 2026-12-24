@@ -27,7 +27,10 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+import pytest
 
 HERE = Path(__file__).resolve().parent
 GATE = Path(os.environ.get("KIPI_MBG_GATE")
@@ -50,7 +53,7 @@ for prefix, body in scen.items():
         if isinstance(body, dict) and "__fail__" in body:
             sys.stderr.write(body["__fail__"])
             sys.exit(1)
-        print(json.dumps(body))
+        print(body if isinstance(body, str) else json.dumps(body))
         sys.exit(0)
 sys.stderr.write("fake gh: no answer for " + key + "\n")
 sys.exit(1)
@@ -241,3 +244,55 @@ def test_the_allow_path_survives_a_slow_github(tmp_path):
     s["__sleep__"] = 0.9
     decision, out, _ = _run(tmp_path, s, PLAIN)
     assert decision is None, out
+
+
+# --- ASK-4947: the plain merge asks the work-order gate too ---------------------------------
+
+ARM = "gh pr merge --auto --squash 701"
+
+
+def _order(tmp_path, status, url="https://github.com/o/r.git"):
+    """A checkout with work orders, and PR 701 that changes one of them."""
+    (tmp_path / ".prd-os/issues").mkdir(parents=True)
+    (tmp_path / ".prd-os/issues/ASK-9.md").write_text("x\n")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", url], check=True)
+    s = _green_scenario()
+    s["pr view 701 --json"].update(number=701, headRefName="b", title="t", body="")
+    s["api --paginate repos/{owner}/{repo}/pulls/701/files"] = "modified\t.prd-os/issues/ASK-9.md"
+    s["api repos/{owner}/{repo}/contents/.prd-os/issues?ref="] = "ASK-9.md"
+    s["api -H Accept: application/vnd.github.raw repos/{owner}/{repo}/contents/.prd-os/issues/ASK-9.md"] = (
+        f"---\nid: ASK-9\nstatus: {status}\n---\n")
+    return s
+
+
+@pytest.mark.parametrize("command", [ARM, PLAIN, "gh pr merge --auto --squash https://github.com/o/r/pull/701"])
+def test_an_open_work_order_is_denied(tmp_path, command):
+    """Six PRs merged like this on 2026-12-23."""
+    decision, out, _ = _run(tmp_path, _order(tmp_path, "in-progress"), command)
+    assert decision == "deny" and "ASK-9.md" in out and "in-progress" in out, out
+
+
+def test_a_closed_work_order_is_allowed(tmp_path):
+    decision, out, calls = _run(tmp_path, _order(tmp_path, "closed"), ARM)
+    assert decision is None, out
+    assert any("ASK-9.md" in c for c in calls), calls
+
+
+def test_an_order_gate_that_cannot_tell_does_not_block_a_merge(tmp_path):
+    s = _order(tmp_path, "in-progress")
+    s["pr view 701 --json"] = {"__fail__": "HTTP 502"}
+    assert _run(tmp_path, s, ARM)[0] is None
+
+
+def test_another_repos_pr_is_not_judged_by_this_checkouts_orders(tmp_path):
+    s = _order(tmp_path, "in-progress", url="git@github.com:o/other.git")
+    assert _run(tmp_path, s, "gh pr merge --auto --squash https://github.com/o/r/pull/701")[0] is None
+
+
+def test_the_order_gate_stays_inside_the_hooks_five_seconds(tmp_path):
+    s = _order(tmp_path, "in-progress")
+    s["__sleep__"] = 3
+    began = time.monotonic()
+    assert _run(tmp_path, s, ARM)[0] is None
+    assert time.monotonic() - began < 5
