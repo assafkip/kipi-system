@@ -8,7 +8,14 @@
 
 case_control() {
   new_case; move_main 1; git -C "$C/shared" pull -q
-  run_job; expect_synced "control clean shared checkout"
+  : > "$C/registry-reads"; run_job; expect_synced "control clean shared checkout"
+  # The job tree's registry is origin's, without the machine-local rows. Five scripts were found
+  # reading it one at a time (PR #1554, fourth review), so this names any reader, not those five.
+  grep -q " $C/shared/instance-registry.json" "$C/registry-reads" \
+    && ok "control: the reads of the fleet list are recorded" || bad "control: no read of the fleet list was recorded"
+  local wrong; wrong="$(grep " $JOBTREE/" "$C/registry-reads" | cut -d' ' -f1 | sort -u | paste -sd, -)"
+  [ -z "$wrong" ] && ok "control: no script reads the job tree's own fleet list" \
+    || bad "control: these read the job tree's fleet list, which lacks the machine-local instances: $wrong"
 }
 case_a() {
   new_case; move_main 1; git -C "$C/shared" pull -q
