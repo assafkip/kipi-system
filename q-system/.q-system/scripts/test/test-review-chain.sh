@@ -325,6 +325,54 @@ ok "F4: the head moved while Codex read -> the second seat is still Opus"
 moved_head F5 credit "" claude-opus-5-5
 ok "F5: the head moved while Opus read, Codex out -> the second seat is the other Opus"
 
+# H. A second run on a head that has its verdict (ASK-7844) takes that verdict over: whoever of
+# the chain wrote it, no model is asked and the record keeps his name.
+rerun() {  # rerun <label> <expected seat calls: codex claude aws, one digit each> <record edit or "">
+  : > "$WORK/codex.calls"; : > "$WORK/claude.calls"; : > "$WORK/aws.calls"; : > "$WORK/api.calls"
+  [ -z "$3" ] || python3 -c 'import json,sys; p,e=sys.argv[1:]; d=json.load(open(p)); d.update(json.loads(e)); json.dump(d,open(p,"w"))' "$REC" "$3"
+  sleep 1
+  ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+      bash "$AGENT" 1 --engine claude --post ) > "$WORK/out.h" 2>&1
+  [ "$(calls codex)$(calls claude)$(calls aws)" = "$2" ] || fail "$1: codex, claude, aws calls $(calls codex)$(calls claude)$(calls aws), want $2:
+$(grep -i 'delta\|chain' "$WORK/out.h")"
+}
+echo "src/app.py" > "$WORK/names"
+run_case ok ok fail
+rerun H1 000 ""
+[ "$(field reviewed_by)" = "codex:primary/gpt-5.6-sol" ] && [ "$(grep -c "context=kipi/reviewer-approved.*state=success\|state=success.*context=kipi/reviewer-approved" "$WORK/api.calls")" = 1 ] \
+  || fail "H1: by=$(field reviewed_by), statuses: $(cat "$WORK/api.calls")"
+rerun H1b 100 '{"reviewed_by": "codex:primary/gpt-0-old"}'
+ok "H1: Codex's verdict on this head is taken over and posted; one by another Codex model is not"
+
+# Kimi's verdict on code counts when the first line of his review says he ran commands.
+cp "$ROOT/q-system/.q-system/kimi-tools-test.json" "$SK/"
+for _ran in 12 0; do
+  run_case ok ok fail
+  printf 'bedrock_review: us.moonshotai.kimi-k3.1 ran %s commands\n\n%s\n' "$_ran" "$APPROVE" > "$WORK/kimi.md"
+  _edit="{\"reviewed_by\": \"bedrock:us.moonshotai.kimi-k3.1\", \"review\": \"$WORK/kimi.md\"}"
+  if [ "$_ran" = 12 ]; then rerun H2 000 "$_edit"; else rerun H2b 100 "$_edit"; fi
+done
+command rm -f "$SK/kimi-tools-test.json"
+# Without his test receipt Kimi is no seat of the chain, so his verdict is not this run's answer.
+sed -i.bak 's/ran 0 commands/ran 12 commands/' "$WORK/kimi.md"
+rerun H2c 100 "$_edit"
+ok "H2: Kimi's verdict on code is taken over when he ran commands, and read again when he ran none or is no seat here"
+
+echo "docs/FILE.md" > "$WORK/names"
+run_case ok ok ok
+[ "$(field reviewed_by)" = "bedrock:us.moonshotai.kimi-k3.1" ] || fail "H3: setup: $(field reviewed_by)"
+rerun H3 000 ""
+ok "H3: Kimi's verdict on a text-only change is taken over too"
+
+# The second seat asks for itself: a record in its own slot by a link of the chain is not enough.
+echo "src/app.py" > "$WORK/names"
+CASE_ENGINE=codex run_case ok ok fail
+: > "$WORK/codex.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.h4" 2>&1
+[ "$(calls codex)" = 1 ] || fail "H4: the second seat took over a verdict: $(grep -i 'delta\|chain' "$WORK/out.h4")"
+ok "H4: the second seat reads for itself"
+
 # G. Approval by risk (ASK-7787). A change touching a launchd plist gets the reviewer's
 # APPROVE, but kipi/reviewer-approved is posted PENDING with "risk hold" and the second
 # seat is kicked on a different seat (the approver was Codex, so the Claude seat).

@@ -2156,22 +2156,42 @@ esac
 # counter both key on those). --post re-posts through post_reviewer_status, the
 # one writer of the gate, with the record's own provenance, as the cap block's
 # ASK-5605 reuse does.
+# WHO MAY HAVE WRITTEN IT (ASK-7844). The first seat of a review is a chain, so the verdict of
+# any link this run would ask is this run's answer: Codex on one of its logins, or Kimi. Only
+# $CLAUDE_MODEL's was taken before, so with Codex out each rerun bought Kimi's read again (10
+# reads on 7 heads from 2026-12-21 to 24, 8 to 35 minutes each). The record keeps its
+# reviewed_by, so a second reader is still compared with the one who really read. The second
+# seat (--engine codex) is not widened: it exists to be somebody else.
+same_head_author_ok() {  # same_head_author_ok <reviewed_by> <record's review file>
+  local link="${1%%/*}"
+  [ "$1" = "$_want_model" ] && return 0
+  [ "$ENGINE" = "claude" ] || return 1
+  case " $REVIEW_CHAIN " in *" $link "*) ;; *) return 1 ;; esac
+  case "$link" in
+    codex:*)   [ "$1" = "$link/$CODEX_MODEL" ] ;;
+    # A chain that starts with a bedrock seat is the text-only one: nothing there to run.
+    bedrock:*) [ "${REVIEW_CHAIN%%:*}" = "bedrock" ] || \
+               [ "$(python3 "$SCRIPT_DIR/review-rounds.py" tools --by "$1" --review "$2" 2>/dev/null)" = 1 ] ;;
+    *)         return 1 ;;
+  esac
+}
 if [ -n "$SAME_HEAD_REC" ] && [ "$REPLAY" != "1" ]; then
   _want_model="$CLAUDE_MODEL"; [ "$ENGINE" = "claude" ] || _want_model="$CODEX_MODEL"
   _same_fields="$(python3 -c 'import json,sys
 try:
     d=json.load(open(sys.argv[1]))
-    print("\t".join(["1" if d.get("usable") is True else "0", "1" if d.get("degraded") is True else "0", d.get("verdict","") or "-", d.get("head_sha","") or "-", d.get("reviewed_by","") or "-", d.get("review_base","") or "-"]))
+    print("\t".join(["1" if d.get("usable") is True else "0", "1" if d.get("degraded") is True else "0", d.get("verdict","") or "-", d.get("head_sha","") or "-", d.get("reviewed_by","") or "-", d.get("review_base","") or "-", d.get("review","") or "-"]))
 except Exception: print("0")' "$SAME_HEAD_REC" 2>/dev/null || echo 0)"
-  IFS=$'\t' read -r _same_usable _same_degraded _same_verdict _same_head _same_by _same_base <<<"$_same_fields"
+  IFS=$'\t' read -r _same_usable _same_degraded _same_verdict _same_head _same_by _same_base _same_review <<<"$_same_fields"
   _same_why=""
-  # A record is reused only when it was written by the model THIS run routed. On an unmoved head
+  # A record is reused only when a seat THIS run would ask wrote it. On an unmoved head
   # REVIEW_BASE is cleared above, so pr.diff is the WHOLE PR and the wanted model is the routing
   # of the whole PR. A record from a cheaper delta round is re-read, never reused: the safe
   # direction (PR #1055 rounds 1 and 2 asked for symmetric acceptance, which would reuse a cheap
   # verdict where Opus is routed). The cost, one re-read, exists only once the small-diff row
   # names a non-Opus model, and that needs a receipt that does not exist (RULE-2026-11-13-B).
-  [ "${_same_by:--}" = "$_want_model" ] || _same_why="it was written by ${_same_by:-an unnamed model} and this run uses $_want_model"
+  same_head_author_ok "${_same_by:--}" "${_same_review:--}" \
+    || _same_why="it was written by ${_same_by:-an unnamed model} and this run uses $_want_model"
   [ "${_same_degraded:-1}" = "0" ] || _same_why="it is a degraded (fallback-model) review"
   [ "${_same_verdict:--}" != "-" ] || _same_why="it names no verdict"
   [ "${_same_head:--}" = "$HEAD_SHA" ] || _same_why="its head_sha is no longer ${HEAD_SHA:0:12}"
