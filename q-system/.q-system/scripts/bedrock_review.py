@@ -58,7 +58,8 @@ EXIT_UNREACHABLE = 75
 # from nothing, so no key or login reaches a command. fleet-run.sh passes --tree only when the
 # seat's test receipt says so (model_route.py seat_has_tools); a box that does not hold is an
 # exit 75 (Box.holds, run before every review; tests/test_kimi_box.py), and the chain goes on to Opus.
-MAX_TURNS, REVIEW_SECONDS, COMMAND_SECONDS, OUTPUT_CAP = 70, 2400, 180, 14_000
+# 2100 s ends before the 2400 s bound of pr-review-agent.sh: it says itself that time ran out.
+MAX_TURNS, REVIEW_SECONDS, COMMAND_SECONDS, OUTPUT_CAP = 70, 2100, 180, 14_000
 BASH_TOOL = {"tools": [{"toolSpec": {
     "name": "bash", "description": "Run one bash command in the review tree; returns exit code and output.",
     "inputSchema": {"json": {"type": "object", "properties": {"command": {"type": "string"}},
@@ -287,6 +288,8 @@ def main(argv=None) -> int:
             converse(a.model, "Reply with the single word OK.", 512, a.timeout)
             return 0
         if a.tree:
+            # A stop from outside must still reach the finally below, or the folder stays (PR #1622).
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
             tmp = tempfile.mkdtemp(prefix="kimi-box.")
             try:
                 build = a.verb == "build"
@@ -300,7 +303,7 @@ def main(argv=None) -> int:
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
             if answer.strip():
-                print(f"bedrock_review: {a.model} ran {ran} commands\n")   # review-tier.py seat_commands
+                print(f"bedrock_review: {a.model} ran {ran} commands\n")   # for the person who reads the review
                 print(answer)
                 return 0
             raise RuntimeError(f"no text after {ran} commands")

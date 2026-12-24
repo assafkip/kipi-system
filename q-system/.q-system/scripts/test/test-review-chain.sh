@@ -15,6 +15,7 @@
 #   C2. text-only change            -> Kimi reviews through Converse, with the PR diff inlined
 #   C3. mixed or unread file list   -> a seat with tools
 #   C4. code renamed to text earlier -> a later round still goes to a seat with tools
+#   C2b. text that Kimi built     -> Opus, never Kimi on its own work
 #   C5. code, Codex out, Kimi's test receipt there -> Kimi reviews with a shell, Opus reads second
 #   D. text-only, Kimi unreachable  -> the Claude seat reviews, record degraded=true
 #   E. no Codex login on the machine -> both skipped (exit 76), Opus reviews
@@ -49,6 +50,7 @@ cp "$ROOT/q-system/.q-system/model-routing.json" "$SK/"
 printf '%s\n' '#!/usr/bin/env python3' 'import os, sys' \
   'print({"allow": os.environ.get("STUB_ALLOW", "99"), "count": os.environ.get("STUB_ROUNDS", "0")}.get(sys.argv[1], ""))' > "$SK/scripts/review-rounds.py"
 G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "control code"
+git -C "$WORK/skel" update-ref refs/remotes/origin/main HEAD   # every review tree has it; built_by reads from there
 git -C "$WORK/skel" branch -M main
 git -C "$WORK/skel" remote add origin "https://github.com/example-owner/example-repo.git"
 git -C "$WORK/skel" checkout -q -b pr-branch
@@ -179,6 +181,14 @@ grep -q '"us.moonshotai.kimi-k3.1"' "$WORK/converse.req" || fail "C2: Converse a
 [ "$(calls claude)$(calls codex)" = 00 ] || fail "C2: claude=$(calls claude) codex=$(calls codex) calls on a text-only change"
 ok "C2: text-only change -> Kimi reviews through Converse with the diff inlined"
 
+# C2b. The same text, built by Kimi: it has no other reader in that chain, so Opus steps in.
+G -C "$WORK/skel" commit -q --allow-empty -m "Kimi build edits, committed by the worker (ASK-1)"
+run_case ok ok ok
+[ ! -e "$WORK/converse.req" ] && [ "$(field reviewed_by)" = "claude-opus-5" ] || fail "C2b: Kimi's own text was read by $(field reviewed_by)"
+case "$(field seats_failed)" in *"built this change"*) ;; *) fail "C2b: the record does not say why Kimi was passed over: $(field seats_failed)" ;; esac
+git -C "$WORK/skel" update-ref refs/remotes/origin/main HEAD
+ok "C2b: text that Kimi built -> Opus reviews, and the record says why"
+
 # C3. One code file among the text files, and a list that could not be read: both need tools.
 printf 'docs/FILE.md\nautomation/new.conf\n' > "$WORK/names"
 run_case credit credit ok
@@ -208,7 +218,6 @@ ok "C4: code renamed to text in an earlier round -> the later round still goes t
 # Then a HIGH change Kimi read first: the second read is never Kimi again.
 echo "automation/com.kipi.example-job.plist" > "$WORK/names"
 cp "$ROOT/q-system/.q-system/kimi-tools-test.json" "$SK/"
-git -C "$WORK/skel" update-ref refs/remotes/origin/main HEAD
 run_case credit credit ok
 if [ "$(uname)" = Darwin ]; then
   [ "$(field reviewed_by)" = "bedrock:us.moonshotai.kimi-k3.1" ] || fail "C5: reviewed_by=$(field reviewed_by):
