@@ -220,7 +220,7 @@ def check() -> int:
         return 2
     floor, note = floor_of(cfg, reaper)
     under = free < floor
-    print(f"disk-floor: {free:.1f} GB free, floor {floor:g} GB -> {'UNDER' if under else 'OK'}{note}{grew() if under else ''}")
+    print(f"disk-floor: {free:.1f} GB free, floor {floor:g} GB -> {'UNDER' if under else 'OK'}{note}")
     return 1 if under else 0
 
 

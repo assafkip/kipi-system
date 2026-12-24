@@ -51,9 +51,11 @@ def test_the_refusal_names_the_folder_its_size_and_its_session(mac):
     home, pad, env = mac
     look(env)
     check, tree, test, commit = answers(env)
-    for text in (check, tree, test):
+    for text in (tree, test):
         assert "%s, 6 MB, session %s." % (pad / "new", SESSION) in text and "to your lead" in text, text
-    assert "UNDER" in check and '"deny"' in tree and '"deny"' in test
+    # The worker and the dispatcher put more words behind this line, and their tests read it whole.
+    assert check.rstrip().endswith("-> UNDER"), check
+    assert '"deny"' in tree and '"deny"' in test
     assert "scratch folder" not in commit      # a commit is not refused
 
 
@@ -70,9 +72,9 @@ def test_an_old_look_names_nothing_and_the_refusal_stands(mac):
         assert "UNDER" in check and '"deny"' in tree
 
 
-def test_nothing_that_grew_is_no_name(mac):
+def test_less_than_a_megabyte_is_no_name(mac):
     home, pad, env = mac
     for name in ("small", "new"):
-        (pad / name / "deep" / "f").unlink()
+        (pad / name / "deep" / "f").write_bytes(b"a log line\n")
     look(env)
     assert json.loads((home / ".config" / "kipi" / "disk-janitor-floor.json").read_text())["grew"] is None

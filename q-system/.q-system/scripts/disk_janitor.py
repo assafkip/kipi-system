@@ -4516,7 +4516,7 @@ def grown_scratch(seconds=20):
                     continue
                 if st.st_ctime >= since:
                     grown += st.st_blocks * 512
-        if grown and (best is None or grown > best["bytes"]):
+        if grown >= 2 ** 20 and (best is None or grown > best["bytes"]):
             best = {"path": top, "bytes": grown, "session": top.split(os.sep)[-3], "at": time.time()}
     return best
 
