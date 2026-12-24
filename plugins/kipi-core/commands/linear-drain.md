@@ -1,6 +1,6 @@
 ---
 description: Create the queued Linear projects and issues that shell scripts captured offline.
-allowed-tools: Bash, Read, mcp__linear__list_projects, mcp__linear__list_issues, mcp__linear__save_project, mcp__linear__save_issue
+allowed-tools: Bash, Read, mcp__linear__ListProjects, mcp__linear__ListIssues, mcp__linear__CreateProject, mcp__linear__CreateIssue
 ---
 
 Drain the local Linear queue into real Linear objects.
@@ -14,7 +14,7 @@ that has credentials. Capture is deterministic and offline; you do the network.
 
 ## Before you create anything, read this
 
-`mcp__linear__*delete*` and archive are blocked by
+`mcp__linear__Delete*` and archive are blocked by
 `~/.claude/hooks/destructive-op-deny.sh`, and you cannot set `ALLOW_DESTRUCTIVE=1`
 for yourself. **Every object you create is permanent.** Duplicates cannot be
 cleaned up, only marked `Duplicate`. So the dedup check below is not optional and
@@ -35,10 +35,12 @@ skip this step on the grounds that the queue "looks fresh": a parallel session, 
 wiped ledger, or a re-run all produce a queue that looks fresh and a Linear that
 already has the object.
 
-- `mcp__linear__list_projects` with `team: a75b9b87-bfdf-4fb7-bff3-a5a1a2a6946f`,
+- `mcp__linear__ListProjects` with `view: {type: "Team", teamId: "a75b9b87-bfdf-4fb7-bff3-a5a1a2a6946f"}`,
   to see whether the project exists.
-- `mcp__linear__list_issues` with `project: <project id>` for the issues, then
-  parse each description for its `<!-- kipi-key: ... -->` marker.
+- `mcp__linear__ListIssues` with `view: {type: "Project", projectId: "<project id>"}` and
+  `select: {identifier: true, title: true, description: true}` for the issues, then
+  parse each description for its `<!-- kipi-key: ... -->` marker. A page holds 50 at most:
+  repeat with `skip` while `page.hasMore` is true.
 
 Write the result to a snapshot file shaped like
 `{"project": {...} | null, "issues": [{"id", "identifier", "title", "description"}]}`.
@@ -60,11 +62,12 @@ snapshot markers or in the ledger.
 
 ## Step 4 — create
 
-Projects: `mcp__linear__save_project` with `name`, `summary`, `description`, and
-`addTeams: ["a75b9b87-bfdf-4fb7-bff3-a5a1a2a6946f"]`.
+Projects: `mcp__linear__CreateProject` with `name`, `description` (the summary, 255
+characters at most), `content` (the full text), and `teams: [{id: "a75b9b87-bfdf-4fb7-bff3-a5a1a2a6946f"}]`.
 
-Issues: `mcp__linear__save_issue` with `team`, `project`, `title`, `description`,
-`state`, `labels`. **The description must keep the `<!-- kipi-key: ... -->` marker
+Issues: `mcp__linear__CreateIssue` with `team: {id}`, `project: {id}`, `title`, `description`,
+`state: {name}`, `labels: [{name}]`. The ticket check refuses one whose description has no
+`Consumer:` and `Action:` line. **The description must keep the `<!-- kipi-key: ... -->` marker
 line verbatim** — it is what makes the next run idempotent. Dropping it is how a
 future run creates a duplicate it cannot delete.
 
