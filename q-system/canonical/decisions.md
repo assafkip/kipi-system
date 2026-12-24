@@ -834,7 +834,7 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Decision:**
   - The fleet stays held (`.kipi-no-dispatch`, FOUNDER HOLD) until one real ticket has been built on Ergo and reviewed through the Codex, Codex, Kimi chain, end to end, with the run log as proof.
   - After that, every open owner:sana ticket is worked through RULE-2026-12-19-ROUTE until the queue is empty.
-  - Tickets run in concurrent lanes, each in its own worktree. The lane count is set by measured machine limits (free disk against the 5 GB worktree floor, and the dispatcher's memory gate; load per core was removed by RULE-2026-12-23-NOLOADSTOP), never by a fixed number and never by usage.
+  - Tickets run in concurrent lanes, each in its own worktree. The lane count is set by measured machine limits (free disk against the 5 GB worktree floor, with memory that may swap counted as disk; load per core was removed by RULE-2026-12-23-NOLOADSTOP), never by a fixed number and never by usage.
 - **Measured 2026-12-19:** 210 open (Backlog 173, Todo 29, In Progress 8). Dispatch today runs one issue per 900 s tick (`LIMIT=1`, launchd never overlaps a run), a ceiling of 4 per hour. Chief on Ergo: 1.14 PRs/h over 68.5 h, median 31 min from open to merge. Disk 6 GB free against a 5 GB floor at about 0.4 GB per worktree, so disk binds first: 2 lanes now.
 - **Date:** 2026-12-19
 - **Held by:** pending, ASK-7417 (the lane launcher and its guard test). Until it lands, nothing runs more than one lane per repo.
@@ -862,7 +862,7 @@ secret has no row, or an authority row has no tagged decision here that names it
 
 ### RULE-2026-12-23-NOLOADSTOP: Processor load never stops a ticket lane
 - **Origin:** [USER-DIRECTED] (founder, voice, 2026-12-23 about 12:23 PM Pacific, speech-recognized, verbatim: "I don't want to keep the load low. So you can make that go away. And I don't think it needs a new ticket.")
-- **Decision:** `linear-lanes.sh` counts lanes without reading the load average, and no other processor number takes its place. Its second line, 2 GB of free memory, was set by an agent with no measurement and went too: the dispatcher's memory gate, from the swap event of 2026-11-08, reads the system's own number before every run. The 5 GB disk floor, the dispatcher's memory gate and cap and the shared-files check still bound the number.
+- **Decision:** `linear-lanes.sh` counts lanes without reading the load average, and no other processor number takes its place. Its second line, 2 GB of free memory, was set by an agent with no measurement and went too. Memory is counted as disk since RULE-2026-12-23-MEMISDISK. The 5 GB disk floor, memory counted as disk and the shared-files check still bound the number.
 - **Why:** the count was 0 at a load per core of 1.5. One commit check starts a test worker per core, so the fleet's own work closed the gate it waited behind. On 2026-12-23 at 12:13 PM the dispatcher logged no lane free while the disk had room.
 - **Supersedes:** the words "load per core" in RULE-2026-12-19-DRAIN.
 - **Date:** 2026-12-23
@@ -879,3 +879,12 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Enforcement:** CODE
 - **Held by:** the open-PR block and `wip_release` in `linear-worker.sh`, the table `wip_release.kinds` in `terminal-states.json`; tested by `scripts/test/test-worker-wip-ceiling.sh` and `scripts/test/test-worker-wip-liveness.sh`.
 - **Revisit:** Only on his word.
+
+### RULE-2026-12-23-MEMISDISK: Memory stops a run only when it could take the disk under 5 GB
+- **Origin:** [SYSTEM-INFERRED] from his rule of no invented limits (founder, voice, 2026-12-23, on the limit of five open PRs: "We said that that was not what I meant, and you were about to work on it. Did you not work on it?"). The 5 GB of free disk is his.
+- **Decision:** the dispatcher's memory gate (free memory under 20 percent, or 14 claude processes) is removed. A run starts when free disk stays at 5 GB or more after 0.4 GB for its tree and the memory that new runs may push into swap: 1.1 GB a run, less the memory that is free now. A run this tick started is charged for the memory its own processes have not taken yet. `linear-lanes.sh --capacity` is the one place that counts it, and every dispatcher pass asks it.
+- **Why:** an agent set 20 and 14 after the swap event of 2026-11-08 (PR #660). In 52 of the 53 holds from 2026-12-20 to 12-23 the real reading was 29 to 55 percent free. The gate took 5 points for every run of the tick, also for finished ones. The percentage does not show the disk: at 32 to 44 percent free, swap was 8 to 14 GB. Swap and free disk move together: 4.6 GB free with 14.3 GB of swap on the morning of 12-23, 12 GB free with 5.1 GB of swap in the afternoon.
+- **Measured:** 1.1 GB is the mean of the highest memory of 13 builds, read every 20 seconds on 2026-12-23 (0.68 to 2.06 GB).
+- **Date:** 2026-12-23
+- **Enforcement:** CODE
+- **Held by:** `lane_capacity` in `q-system/.q-system/scripts/linear-lanes.sh` and `capacity_lane_gate` in `kipi-dispatch.sh`; tested by `scripts/test/test-linear-lanes.sh` (case 6), `scripts/test/test-dispatch-capacity-lanes.sh` (case 16) and `scripts/test/test-dispatch-fill-verdict.sh`.

@@ -783,6 +783,10 @@
     {
      "log": ".config/kipi/job-pinned.log",
      "re": "could not advance"
+    },
+    {
+     "log": ".local/state/kipi/kipi-system/logs/checkout-follow.out.log",
+     "re": " tick: (?!(?:(?:ok|busy|delegated|fetch-failed|missing|no-upstream|diverged) \\d+(?:, )?)+$)"
     }
    ],
    "target": 0,
@@ -1340,8 +1344,8 @@
     "not_tickets": {}
    },
    "rca": {
-     "file": "rca-cleanup-misses-trees-2026-12-22.md",
-     "whole_fix": "The cleanup jobs take what they consider from the record that already knows: git's own worktree list for trees, the session id for scratch folders, git's stored bytes for documents. What they leave out is a written list, and what they could not read is counted."
+    "file": "rca-cleanup-misses-trees-2026-12-22.md",
+    "whole_fix": "The cleanup jobs take what they consider from the record that already knows: git's own worktree list for trees, the session id for scratch folders, git's stored bytes for documents. What they leave out is a written list, and what they could not read is counted."
    },
    "fixes": [
     {
@@ -1648,6 +1652,88 @@
     {
      "pr": "kipi-system#1453",
      "at": "2026-12-22T12:01:31Z"
+    }
+   ]
+  },
+  {
+   "id": "C21",
+   "name": "Each door decides alone which tests run and where",
+   "question": "Has GitHub already run this test on this code, and if so, why does this door run it again?",
+   "symptom": [
+    {
+     "log": ".local/state/kipi/ticket-repeats.jsonl",
+     "re": "\"where\": \"mac\""
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "(runs?|only) (only )?the (owning )?tests (its|a|the) (diff|change)|runs only the owning tests",
+     "(whole|full)[- ]suite (run|fits)|runs its naming tests, not the suite",
+     "tested once, on GitHub|GitHub passes|passes (from|on) GitHub",
+     "always[- ]run(ning)? (set|tests?)|instead of always running",
+     "runs its (declared )?tests (on|in) (up to|a bounded)|one run per machine",
+     "repeats? (its|the|a) (checks?|tests?) .{0,30}on the Mac"
+    ],
+    "files": [
+     "plugins/kipi-dsse/scripts/issue_runner.py",
+     "plugins/kipi-dsse/scripts/ticket_passes.py",
+     "q-system/.q-system/scripts/change-size.py",
+     "q-system/.q-system/scripts/capability-gate.py",
+     "q-system/.q-system/verify.sh",
+     ".github/workflows/validate.yml"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": {
+    "file": "rca-each-door-decides-its-own-tests-2026-12-23.md",
+    "whole_fix": "A test run is proven once, by GitHub, and every door reads that proof: the commit, the ticket runner, and GitHub's own pick by a derived declaration (ASK-7804)."
+   },
+   "fixes": [
+    {
+     "pr": "ASK_AI_consultant#139",
+     "at": "2026-09-20T01:03:32Z"
+    },
+    {
+     "pr": "kipi-system#377",
+     "at": "2026-09-20T05:20:08Z"
+    },
+    {
+     "pr": "kipi-system#385",
+     "at": "2026-09-20T06:24:12Z"
+    },
+    {
+     "pr": "kipi-system#490",
+     "at": "2026-10-01T05:32:42Z"
+    },
+    {
+     "pr": "kipi-system#491",
+     "at": "2026-10-01T06:30:03Z"
+    },
+    {
+     "pr": "kipi-system#500",
+     "at": "2026-10-02T05:08:22Z"
+    },
+    {
+     "pr": "kipi-system#900",
+     "at": "2026-11-27T12:18:29Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#866",
+     "at": "2026-12-11T20:10:49Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#946",
+     "at": "2026-12-15T05:33:17Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#1013",
+     "at": "2026-12-17T14:52:58Z"
+    },
+    {
+     "pr": "kipi-system#1541",
+     "at": "2026-12-24T00:58:44Z"
     }
    ]
   }

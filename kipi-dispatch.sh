@@ -76,7 +76,7 @@ LOG="$HOME/.config/kipi/dispatch.log"
 # that matters, and the selection loop enforces it (a repo with a live run is
 # skipped). So the default is the number of rotation candidates, computed below
 # once fleet_candidates is defined; KIPI_DISPATCH_MAX still overrides it.
-# Memory, not this number, bounds how many run at once: see MEMORY GATE.
+# Disk and memory, not this number, bound how many run at once: see CAPACITY-LANE.
 MAX_CONCURRENT="${KIPI_DISPATCH_MAX:-}"
 MAX_ROUNDS="${KIPI_DISPATCH_ROUNDS:-3}"
 NOTIFY="${KIPI_NOTIFY:-$REPO/q-system/.q-system/scripts/slack-notify.sh}"
@@ -574,7 +574,7 @@ PASS_ENTERED=""; PASS_DISPATCHED=""; PASS_REPOS=0; PASS_PID=""; PASS_REFUSED="";
 pass_verdict_write() {
   [ -n "${KIPI_DISPATCH_PASS_FILE:-}" ] || return 0
   # pid: the converge this pass started, so the next pass of the tick can tell
-  # whether ps already sees its claude (MEMORY GATE, ASK-4042 item 1).
+  # whether its worktree is on the disk yet (capacity_lanes_free).
   # refused: the issue a capacity pass's parallel gate turned down, so the next
   # capacity pass offers a different one (ASK-7444). Written only when set, so
   # every other verdict keeps the exact line test-dispatch-fill-verdict.sh pins.
@@ -1299,113 +1299,19 @@ if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ] && [ -f "$KEY_HELPER" ]; then
   esac
 fi
 
-# The cause, when it is memory (ASK-7790; the memory gate and the disk floor both print it): on 2026-12-21 the floor was swap, not
+# The cause, when it is memory (ASK-7790; the memory stop and the disk floor both print it): on 2026-12-21 the floor was swap, not
 # worktrees. memory_cause.py is the one wording the reaper and janitor share.
 MEMORY_CAUSE_PY="$REPO/q-system/.q-system/scripts/memory_cause.py"
 memory_cause() { python3 "$MEMORY_CAUSE_PY" </dev/null 2>/dev/null || echo "swap: could not read"; }
-# --- MEMORY GATE (ASK-4008) --------------------------------------------------
-# FILLING EVERY FREE REPO NEEDS A MEMORY BOUND. On 2026-11-08 about 16 parallel
-# claude processes (300 to 500 MB each) pushed swap to about 10 GB and the disk to
-# 0 bytes free, and every job on the Mac failed. A pass that would add one more
-# converge (a worker claude plus a reviewer claude) therefore starts only while
-# the machine has room: the system's own memory-free percentage is at or above a
-# floor, and the claude processes already running are under a ceiling. Past
-# either, the tick stops filling, says why, and pages once; the next tick reads
-# again, so it clears by itself. KIPI_DISPATCH_MEM_READING ("free=N procs=M")
-# replaces the reading in tests only.
-MEM_FREE_MIN="${KIPI_DISPATCH_MEM_FREE_MIN:-20}"
-CLAUDE_PROCS_MAX="${KIPI_DISPATCH_CLAUDE_PROCS_MAX:-14}"
-mem_reading() {
-  if [ -n "${KIPI_DISPATCH_MEM_READING:-}" ]; then printf '%s' "$KIPI_DISPATCH_MEM_READING"; return; fi
-  local free procs
-  free="$(memory_pressure -Q 2>/dev/null | sed -n 's/.*free percentage: *\([0-9][0-9]*\)%.*/\1/p' | head -1)"
-  procs="$(ps -ax -o comm= 2>/dev/null | grep -c -E '(^|/)claude$')"
-  printf 'free=%s procs=%s' "${free:-}" "${procs:-0}"
-}
-MEM_NOW="$(mem_reading)"
-MEM_FREE="$(printf '%s' "$MEM_NOW" | sed -n 's/.*free=\([0-9]*\).*/\1/p')"
-MEM_PROCS="$(printf '%s' "$MEM_NOW" | sed -n 's/.*procs=\([0-9]*\).*/\1/p')"
-# A RESERVATION FOR THE RUNS THIS TICK STARTED (PR #660 round 1, major). A converge
-# started by an earlier pass of the same tick is seconds old: its claude processes
-# may not exist yet and its memory is not spent yet, so the process table and the
-# free percentage both under-count it, and every free repo would be filled at once.
-# Each such run is counted as 2 claude processes (worker plus reviewer) and 5 points
-# of memory (about 800 MB of 16 GB).
-#
-# THE PROCESS RESERVATION ENDS WHEN ps SEES THE RUN (ASK-4042 item 1). Reserved on
-# top of the ps count, a run that ps already shows counted twice, and the gate held
-# at about half its ceiling. kipi-dispatch-pinned.sh passes the converge pids this
-# tick started; a pid with a claude anywhere under it is already in the process
-# count, a pid that is gone is in neither, and only the rest are reserved as
-# processes. Runs with no known pid (RESERVED_RUNS above the pid count) stay
-# reserved: the safe side.
-# THE MEMORY RESERVATION DOES NOT (PR #672 round 1, major). A claude that ps shows is
-# seconds old and has not spent its memory yet, so the free percentage still
-# under-counts it; releasing the 5 points on visibility let a fill burst pass the
-# floor. Every run this tick started keeps its memory reservation for the tick.
-# KIPI_DISPATCH_PS_TABLE is a PATH to a file of "pid ppid comm" lines that replaces
-# ps, in tests only.
+# The runs this tick already started, from kipi-dispatch-pinned.sh. capacity_lanes_free
+# below subtracts the ones the disk reading cannot show yet, and only those.
+# THE MEMORY GATE THAT STOOD HERE IS GONE (RULE-2026-12-23-MEMISDISK, ASK-7444). It held at
+# "free memory under 20 percent" or 14 claude processes. An agent set both after the swap
+# event of 2026-11-08. It took 5 points for every run of the tick, also the finished ones:
+# in 52 of 53 holds since 2026-12-20 the real reading was 29 to 55 percent. Memory is still
+# a stop: linear-lanes.sh counts what new runs may push into swap as disk.
 RESERVED_RUNS="${KIPI_DISPATCH_RESERVED_RUNS:-0}"
 case "$RESERVED_RUNS" in ''|*[!0-9]*) RESERVED_RUNS=0 ;; esac
-reserved_unseen() {
-  python3 - "$RESERVED_RUNS" "${KIPI_DISPATCH_RESERVED_PIDS:-}" "${KIPI_DISPATCH_PS_TABLE:-}" <<'PY' 2>/dev/null
-import subprocess, sys
-runs, pids, table = int(sys.argv[1] or 0), sys.argv[2].split(), sys.argv[3]
-if table:
-    text = open(table).read()
-else:
-    text = subprocess.run(["ps", "-ax", "-o", "pid=,ppid=,comm="], capture_output=True, text=True, timeout=10).stdout
-kids, comm = {}, {}
-for line in text.splitlines():
-    parts = line.split(None, 2)
-    if len(parts) < 3 or not parts[0].isdigit() or not parts[1].isdigit():
-        continue
-    pid, ppid = int(parts[0]), int(parts[1])
-    comm[pid] = parts[2].strip()
-    kids.setdefault(ppid, []).append(pid)
-
-
-def claude_under(root):
-    todo = list(kids.get(root, []))
-    while todo:
-        p = todo.pop()
-        if comm.get(p, "").rsplit("/", 1)[-1] == "claude":
-            return True
-        todo.extend(kids.get(p, []))
-    return False
-
-
-known = [int(p) for p in pids if p.isdigit()]
-unseen = sum(1 for p in known if p in comm and not claude_under(p))
-print(unseen + max(0, runs - len(known)), end="")
-PY
-}
-UNSEEN_RUNS=0
-if [ "$RESERVED_RUNS" != "0" ] || [ -n "${KIPI_DISPATCH_RESERVED_PIDS:-}" ]; then
-  UNSEEN_RUNS="$(reserved_unseen)" || UNSEEN_RUNS=""
-  case "$UNSEEN_RUNS" in
-    ''|*[!0-9]*)
-      # Said, not silent (PR #672 round 1, minor): the fallback is the old count.
-      say "memory gate: could not read the process table, so all $RESERVED_RUNS run(s) this tick started are reserved as processes"
-      UNSEEN_RUNS="$RESERVED_RUNS" ;;
-  esac
-fi
-if [ -n "$MEM_PROCS" ]; then MEM_PROCS=$((MEM_PROCS + 2 * UNSEEN_RUNS)); fi
-if [ -n "$MEM_FREE" ]; then MEM_FREE=$((MEM_FREE - 5 * RESERVED_RUNS)); fi
-if { [ -n "$MEM_FREE" ] && [ "$MEM_FREE" -lt "$MEM_FREE_MIN" ]; } \
-   || { [ -n "$MEM_PROCS" ] && [ "$MEM_PROCS" -ge "$CLAUDE_PROCS_MAX" ]; }; then
-  # The adjusted values are what decided (ASK-4042 item 2): the raw reading alone
-  # can sit under both floors and read as a gate that should have filled.
-  say "memory gate: not filling a slot this tick (reading $MEM_NOW; adjusted free=${MEM_FREE:-?} procs=${MEM_PROCS:-?} for $UNSEEN_RUNS unseen run(s) of the $RESERVED_RUNS this tick started (memory reserved for all $RESERVED_RUNS); floors: free >= ${MEM_FREE_MIN}%, claude processes < $CLAUDE_PROCS_MAX); the next tick reads again"
-  # NO TICKET AND NO PAGE (founder ruling 2026-12-21, RULE-2026-12-21-NOUNBUILDABLE:
-  # "I don't want any tickets. Created that can't work. Uh, that no builder can
-  # fix."). Short memory is a machine condition: no builder changes a fleet file
-  # to free it, and this gate already holds and reads again next tick. This line,
-  # with the cause, is the record; it used to be page_once memory-gate.
-  say "memory gate: holding new runs, the Mac is short of memory; $(memory_cause). No ticket and no page; the next tick reads again."
-  exit 0
-fi
-# --- END MEMORY GATE ---
 
 # gh is what every downstream step needs; failing here with a clear page beats
 # dispatching an agent that dies opening its PR.
@@ -1455,7 +1361,6 @@ fi
 # tick with nothing that clears it.
 DISK_FLOOR_PY="$REPO/q-system/.q-system/scripts/worktree-disk-floor.py"
 WORKTREE_REAPER="${KIPI_WORKTREE_REAPER:-$REPO/q-system/.q-system/scripts/worktree-reaper.py}"
-# memory_cause() is defined above the memory gate, which runs first.
 disk_floor_check() {
   [ -f "$DISK_FLOOR_PY" ] || { echo "disk-floor: $DISK_FLOOR_PY missing"; return 2; }
   python3 "$DISK_FLOOR_PY" --check </dev/null 2>>"$LOG"
@@ -1486,36 +1391,46 @@ fi
 # has a lane left.
 #
 # THE LANE COUNT COMES FROM linear-lanes.sh --capacity, never a copy of its
-# formula (disk floor + 0.4 GB a lane). A live run's worktree is already in the
+# formula (disk floor, 0.4 GB a lane, and memory that may swap). A live run's worktree is already in the
 # disk it reads, so subtracting $LIVE counted every run twice. The same goes for a
 # run this tick started once its worktree is there (PR #1530 round 1, major: 3 such
 # runs turned 1 free lane into -2). Only a run with no worktree yet is subtracted
-# (never more than are live: one that ended at once holds nothing).
+# (never more than are live: one that ended at once holds nothing). One with a worktree goes to
+# linear-lanes.sh by pid, which charges the memory it has not taken yet.
 # An unreadable answer is 0. Why fail closed: a wrong 0 waits one tick, a wrong
 # large number stacks runs on a machine already struggling (2026-11-08: about 16
 # claude processes pushed swap to 10 GB and filled the disk).
 #
-# Everything else still holds on a capacity pass: the memory gate and daily cap
-# above, the turn lock, preflight and .kipi-no-dispatch in pick_list, the
+# Everything else still holds on a capacity pass: the turn lock, preflight and .kipi-no-dispatch in pick_list, the
 # parallel-lane gate (disjoint DoR Files) and the one-run-per-issue guards below.
 LANES_SH="${KIPI_DISPATCH_LANES_SH:-$REPO/q-system/.q-system/scripts/linear-lanes.sh}"
 CAPACITY_LANE="${KIPI_DISPATCH_CAPACITY_LANE:-0}"
 capacity_lanes_free() {
-  local cap pid issue
+  local cap pid issue seen=""
   local starting="${RESERVED_RUNS:-0}"
   for pid in ${KIPI_DISPATCH_RESERVED_PIDS:-}; do
     issue="$(awk -F'\t' -v p="$pid" '$1 == p {print tolower($2); exit}' "${LIVE_LEDGER:-/dev/null}" 2>/dev/null)"
-    [ -n "$issue" ] && [ -e "${KIPI_DISPATCH_TREES:-$HOME/.config/kipi/worktrees}/$issue/.git" ] && starting=$((starting - 1))
+    [ -n "$issue" ] && [ -e "${KIPI_DISPATCH_TREES:-$HOME/.config/kipi/worktrees}/$issue/.git" ] && starting=$((starting - 1)) && seen="$seen $pid"
   done
   [ "$starting" -ge 0 ] || starting=0
   [ "$starting" -le "${LIVE:-0}" ] || starting="${LIVE:-0}"
-  cap="$(bash "$LANES_SH" --capacity </dev/null 2>/dev/null | tail -1)"
+  cap="$(KIPI_LANE_STARTED_PIDS="$seen" bash "$LANES_SH" --capacity </dev/null 2>/dev/null | tail -1)"
   case "$cap" in ''|*[!0-9]*) cap=0 ;; esac
   printf '%s' "$((cap - starting))"
 }
-# 0 = this pass may go on. A pass that is not a capacity pass is never stopped here.
+# 0 = this pass may go on. A rotation pass asks the same count: it is the memory stop
+# (RULE-2026-12-23-MEMISDISK). It goes on when the disk could not be read (FLOOR_RC 2), as
+# the DISK FLOOR block does: a hold there would have nothing that clears it.
+# NO TICKET AND NO PAGE (RULE-2026-12-21-NOUNBUILDABLE): no builder frees memory. The line
+# with its cause is the record, and the next tick reads again.
 capacity_lane_gate() {
-  [ "${CAPACITY_LANE:-0}" = "1" ] || return 0
+  if [ "${CAPACITY_LANE:-0}" != "1" ]; then
+    [ "${FLOOR_RC:-0}" != "2" ] || return 0
+    LANES_FREE="$(capacity_lanes_free)"
+    [ "$LANES_FREE" -gt 0 ] && return 0
+    say "memory gate: not filling a slot this tick (linear-lanes.sh --capacity minus the runs this tick started = $LANES_FREE: one more run could take the disk under its floor); $(memory_cause). No ticket and no page; the next tick reads again."
+    return 1
+  fi
   LANES_FREE="$(capacity_lanes_free)"
   if [ "$LANES_FREE" -gt 0 ]; then
     say "capacity lane: $LANES_FREE lane(s) free ($LIVE live), looking for a repo with another ready ticket"
@@ -1954,9 +1869,9 @@ fi
 # and had nothing ready must still hand the next turn on, or an idle home repo
 # pins the rotation and the fleet starves exactly as it does today.
 # The urgent slot is extra to the rotation, so it hands no turn on (ASK-3996).
-# A parallel lane does not take a rotation turn: that repo was already busy.
-# A capacity pass takes no rotation turn either: the rotation already ran this tick.
-[ "$SLOT_TAKEN" = "1" ] || [ "$SHARED_LANE" = "1" ] || [ "${CAPACITY_LANE:-0}" = "1" ] || cursor_set "$TARGET_NAME"
+# A parallel lane and a capacity pass take a turn too (ASK-7470): when they did not, one
+# busy repo was asked on every pass and got all 4 starts, 2026-12-23 3:58 to 4:20 PM PT.
+[ "$SLOT_TAKEN" = "1" ] || cursor_set "$TARGET_NAME"
 PASS_ENTERED="$TARGET_NAME"
 PASS_REPOS="$(printf '%s\n' "$PICKS" | grep -c .)"
 
