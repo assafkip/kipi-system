@@ -108,7 +108,7 @@ SYNC_CARRY_HANDOFF=""
 SYNC_CARRY_OPENED=""
 carry_unlanded_sync() {
   local path="$1" name="$2" mode="$3" prefix="$4" cur remote merge base up tmp tree branch n
-  local skipped edits sha url tip tip_tree rurl
+  local skipped edits sha url tip tip_tree rurl may=0
   local -a parents repo_arg
   cur="$(git -C "$path" symbolic-ref -q --short HEAD)" || return 0
   remote="$(git -C "$path" config --get "branch.$cur.remote")" || return 0
@@ -178,6 +178,19 @@ for meta, p in zip(f[0::2], f[1::2]):
   fi
   n="$(git -C "$path" diff --name-only "$up" "$tree" | wc -l | tr -d ' ')" || n="?"
   branch="kipi-sync/$base"
+  # A PUBLIC REPO GETS NO CARRY (ASK-7405), and one whose visibility cannot be read gets none
+  # either. This is the only push in this script. The project itself is updated and counted as
+  # before, so the run's result does not change. The next run asks again.
+  python3 "$SCRIPT_DIR/q-system/.q-system/scripts/instance-mirror-push.py" --may-carry "$path" "$remote" \
+    >/dev/null 2>&1 || may=$?
+  if [ "$may" = "3" ]; then
+    echo "  sync carry: held, $remote is a public repo; nothing pushed"
+    return 0
+  elif [ "$may" != "0" ]; then
+    echo "  WARN: sync carry: held, could not read whether $remote is public; nothing pushed, the next kipi-update.sh run retries"
+    SYNC_CARRY_HANDOFF="$SYNC_CARRY_HANDOFF $name(visibility-unknown)"
+    return 0
+  fi
   if [ "$mode" = "model" ]; then
     echo "  sync carry: would push $n synced file(s) to $remote $branch and open or update a PR to $base"
     return 0

@@ -269,3 +269,53 @@ def test_registry_filter_skips_merged_and_unmanaged(tmp_path, instance):
     reg.write_text('{"instances": [{"path": "%s"}, {"path": "%s", "status": "merged-2026"},'
                    ' {"path": "%s", "skeleton_managed": false}]}' % (repo, repo, tmp_path))
     assert mirror.fleet_repos(reg) == [repo]
+
+
+@pytest.mark.parametrize("urls, words, want, rc", [
+    (["git@github.com:o/a.git"], ["public"], "public", 3),
+    (["https://github.com/o/a"], ["private"], "private", 0),
+    (["https://github.com/o/a"], ["internal"], "unknown", 4),
+    (["https://github.com/o/a"], [""], "unknown", 4),
+    (["https://example.invalid/o/a"], [], "unknown", 4),
+    # github.com that is not the host: o/a on GitHub is private, and that says nothing about these
+    (["https://notgithub.com/o/a"], ["private"], "unknown", 4),
+    (["https://example.invalid/github.com/o/a"], ["private"], "unknown", 4),
+    (["https://example.invalid?x@github.com/o/a"], ["private"], "unknown", 4),
+    (["git@example.invalid:github.com/o/a"], ["private"], "unknown", 4),
+    (["ssh://git@github.com:22/o/a.git"], ["private"], "private", 0),
+    (["/srv/a.git"], [], "private", 0),
+    (["git@github.com:o/a.git", "git@github.com:o/b.git"], ["private", "public"], "public", 3),
+    (["/srv/a.git", "https://example.invalid/o/a"], [], "unknown", 4),
+])
+def test_who_can_read_a_remote(tmp_path, monkeypatch, capsys, urls, words, want, rc):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=ENV)
+    for i, url in enumerate(urls):
+        args = ["remote", "add", "origin", url] if i == 0 else ["remote", "set-url", "--add", "--push", "origin", url]
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, env=ENV)
+        if i == 0 and len(urls) > 1:    # the first --push address replaces the plain one
+            subprocess.run(["git", "-C", str(tmp_path), "remote", "set-url", "--push", "origin", url], check=True, env=ENV)
+    said = dict(zip(("o/a", "o/b"), words))
+    monkeypatch.setattr(mirror, "_gh_visibility_once", lambda slug: said[slug])
+    monkeypatch.setattr(mirror.time, "sleep", lambda s: None)
+    assert mirror.main(["--may-carry", str(tmp_path), "origin"]) == rc
+    assert capsys.readouterr().out.strip() == want
+
+
+@pytest.mark.parametrize("second, status", [
+    ("public", "skipped: a push address of acme/inst is public"),
+    ("unknown", "failed: visibility of a push address of acme/inst unknown; pushed nothing"),
+])
+def test_the_mirror_counts_every_push_address(instance, monkeypatch, second, status):
+    """origin's own repo is private and its second push address is not: neither one gets a push."""
+    repo, bare, _tip = instance
+    sh(repo, "remote", "set-url", "--add", "--push", "origin", str(bare))
+    sh(repo, "remote", "set-url", "--add", "--push", "origin", "https://github.com/o/second")
+    monkeypatch.setattr(mirror, "mirror_branch", lambda *a: pytest.fail("pushed"))
+    row = mirror.run([repo], visibility_of={"acme/inst": "private", "o/second": second}.get)[0]
+    assert (row["status"], row["branches"]) == (status, {})
+
+
+def test_a_remote_that_does_not_exist_is_unknown(tmp_path, capsys):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=ENV)
+    assert mirror.main(["--may-carry", str(tmp_path), "origin"]) == 4
+    assert capsys.readouterr().out.strip() == "unknown"
