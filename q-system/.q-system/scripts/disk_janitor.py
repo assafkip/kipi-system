@@ -587,6 +587,137 @@ def mktemp_shell_gate(ctx, path):
     return None
 
 
+# tmp-test-repos: what the shell tests leave in a `mktemp -d` folder, by the names at its top:
+# those that must be there, and the others it may hold. One more name means it is not a test's.
+TEST_REPO_SHAPES = (
+    # test-kipi-update-*.sh, test-apply-claude-changes.sh
+    (("inst", "skel"), r"out[0-9]*|outside|hook-ran|bin|gh\.(?:log|pr)|origin\.git|fork\.git|other|orphan"),
+    (("inst-a", "inst-b", "skel"), r"out[0-9]*"),
+    (("instance", "skeleton"), r"bin"),
+    (("host", "skel", "wt"), r"out[0-9]*"),
+    (("a", "b", "skel"), r"out[0-9]*"),
+    # test-dispatch-pinned.sh
+    (("log", "main", "pinned"), r"upstream|t|paged\.txt|pinned-paged-create-failed|dispatch-[a-z.-]+"
+                                r"|notify(?:-broken)?\.sh|(?:cap5|silent|no-readvance|(?:one-pass-|forcing-)?wrapper"
+                                r"(?:-nopage|-r2)?)\.sh"),
+    (("origin.git", "repo"), r"$^"),
+)
+
+
+def is_test_repo_shape(names):
+    names = set(names)
+    return any(names >= set(must) and all(re.fullmatch(may, n) for n in names - set(must))
+               for must, may in TEST_REPO_SHAPES)
+
+
+def _real_first_commits(ctx):
+    """The first commits of our real repos, read once per run. None: one could not be read,
+    so nothing can be shown to be no copy of a real repo."""
+    if not hasattr(ctx, "real_first_commits"):
+        import glob
+        repos = set(_fleet_repos(ctx))
+        # _worktrees/, _archive/ and repos beside a project's own (consulting/x).
+        repos.update(r for r in glob.glob(os.path.join(ctx.home, "projects", "*", "*"))
+                     if os.path.isdir(os.path.join(r, ".git")))
+        found = set()
+        for repo in sorted(repos):
+            out = _git_out(repo, "rev-list", "--max-parents=0", "--all")
+            if out[1] != 0:
+                found = None
+                break
+            found.update(out[0].split())
+        ctx.real_first_commits = found
+    return ctx.real_first_commits
+
+
+def _outside(top, repo, url):
+    """Is this remote anything but a path inside `top`? repo: what a relative path starts from."""
+    if url.startswith("file://"):
+        url = url[len("file://"):]
+    elif "://" in url or ":" in url.split("/", 1)[0]:
+        return True         # a URL, or host:path
+    return not _is_inside(top, os.path.join(repo, url))
+
+
+def _is_inside(top, path):
+    return os.path.realpath(path).startswith(os.path.realpath(top) + os.sep)
+
+
+def newest_written(ctx, path):
+    """newest_mtime without the two dates that a plain `git status` changes: the index and
+    the git folder that holds it. On 2026-12-24 this janitor's own looks had made 1,692
+    finished test folders (1.6 GB) young again. A commit, a fetch or an add writes more
+    than those two, so it still counts."""
+    newest = 0.0
+    for root, dirs, files in os.walk(path, followlinks=False):
+        looked_at = {"index"} if "HEAD" in files and "index" in files else set()
+        for full in [os.path.join(root, f) for f in files if f not in looked_at] + ([] if looked_at else [root]):
+            try:
+                newest = max(newest, os.lstat(full).st_mtime)
+            except OSError:
+                return ctx.now      # cannot tell its age: young
+    return newest
+
+
+def test_repos_gate(ctx, path):
+    """tmp-test-repos: pass a folder of a known test shape whose repos are all made up.
+
+    WHY (ASK-7444). On 2026-12-24 1,989 idle folders of shell tests held git, and the rules
+    beside this one keep each repo they cannot prove to be pushed. These never will be. The
+    coordinator's proof, both halves: every remote is a path inside the same folder, or there is
+    none, and no first commit in it is the first commit of a real repo of ours, so it is no clone
+    with work in it. What cannot be read keeps the folder. The age and the live census ran before."""
+    def shut(err):
+        raise err
+
+    places = []
+    try:
+        if not is_test_repo_shape(os.listdir(path)):
+            return ("skip-other-shape", "its names are not those of a known shell test")
+        for root, dirs, files in os.walk(path, followlinks=False, onerror=shut):
+            for name in files:
+                if is_secret(name):
+                    return ("skip-secret", "holds %s" % os.path.join(root, name))
+            for name in (n for n in dirs + files if n.lower() == ".git"):
+                places.append((root, os.path.join(root, name)))
+            if "HEAD" in files and "objects" in dirs and "refs" in dirs:
+                if os.path.basename(root).lower() != ".git":
+                    places.append((root, root))
+        if not places:
+            return ("skip-no-git", "holds no git; tmp-mktemp-shell decides it")
+        real = _real_first_commits(ctx)
+        if real is None:
+            return ("skip-git-error", "the first commits of our own repos could not be read")
+        for repo, gitdir in places:
+            if os.path.isfile(gitdir):      # a linked worktree or a submodule
+                with open(gitdir, encoding="utf-8") as fh:
+                    gitdir = os.path.join(repo, fh.read().split("gitdir:", 1)[1].strip())
+            if os.path.islink(gitdir) or not _is_inside(path, gitdir):
+                return ("skip-git-outside", "%s belongs to a repo outside this folder" % repo)
+            linked = os.path.join(gitdir, "worktrees")
+            for name in os.listdir(linked) if os.path.isdir(linked) else []:
+                with open(os.path.join(linked, name, "gitdir"), encoding="utf-8") as fh:
+                    tree = fh.read().strip()
+                if os.path.lexists(tree) and not _is_inside(path, tree):
+                    return ("skip-git-outside", "%s has a worktree outside this folder: %s" % (repo, tree))
+            # The folder is named, so git never answers from a repo further up.
+            git = "--git-dir=" + gitdir
+            urls = _git_out(repo, git, "config", "--get-regexp", r"^remote\..*\.(push)?url$")
+            if urls[1] not in (0, 1):       # 1: there is none
+                return ("skip-git-error", "%s: git could not read the remotes" % repo)
+            for line in urls[0].splitlines():
+                if _outside(path, repo, line.split(" ", 1)[-1]):
+                    return ("skip-remote", "%s has a remote outside this folder" % repo)
+            first = _git_out(repo, git, "rev-list", "--max-parents=0", "--all", "--reflog")
+            if first[1] != 0:
+                return ("skip-git-error", "%s: git could not read the first commits" % repo)
+            if real & set(first[0].split()):
+                return ("skip-real-repo", "%s starts from the first commit of a real repo of ours" % repo)
+    except (OSError, ValueError, IndexError) as err:
+        return ("skip-unreadable", "cannot read all of it: %s" % err)
+    return None
+
+
 def _git_out(path, *args):
     """(stdout, returncode) of `git -C path args`; -1 when git cannot run, -2 on any
     stderr (git did not see everything)."""
@@ -1006,6 +1137,7 @@ TEST_TEMP_PREFIXES = (
     ("mre-mut-", "q-system/.q-system/scripts/test_memory_rule_enforcement.py"),
     ("fleet-door-test-", "q-system/.q-system/scripts/fleet_door.py"),
     ("pr-restack-", "q-system/.q-system/scripts/pr-restack.py"),
+    ("pytest-of-gate-", "q-system/.q-system/scripts/capability-gate.py"),
 )
 TEST_TEMP_RE = r"^(?:%s)" % "|".join(re.escape(p) for p, _ in TEST_TEMP_PREFIXES)
 # model_gate.py names its folder after the pytest process that owns it.
@@ -2525,26 +2657,20 @@ def _save_source(ctx, folder, name, rows, names, saved):
     return None
 
 
-def _git_markers(members):
-    """Names in an archive that may hold a commit no remote has."""
-    found = []
-    names = list(members)
-    for name in names:
-        parts = [part for part in name.split("/") if part not in ("", ".")]
-        if any(part.lower() == ".git" for part in parts):
-            found.append(name)
-            continue
-        base = name.rstrip("/").rsplit("/", 1)[-1]
-        if base == "HEAD":
-            prefix = name[:-len("HEAD")]
-            if any(other.startswith(prefix + "objects/") or other == prefix + "objects"
-                   for other in names):
-                found.append(name)
-                continue
-        low = name.lower()
-        if low.endswith(".bundle") or low.endswith(".pack"):
-            found.append(name)
-    return found
+# An object, a pack, a bundle, or anything else in a git folder's object store. HEAD, config
+# and refs hold no commit: 53 saves (142 MB) of tests' empty repos counted as git data, so
+# none of them would ever have left (ASK-7562, 2026-12-24). A loose object counts wherever
+# it lies: a save has no HEAD beside it when a remote holds that file, and 23 saves were
+# read as free of git data for that.
+GIT_DATA_RE = re.compile(
+    r"(?i)\.(?:bundle|pack)$"
+    r"|(?:^|/)objects/[0-9a-f]{2}/(?:[0-9a-f]{38}|[0-9a-f]{62})$"
+    r"|(?:^|/)\.git/(?:.*/)?(?:objects/(?!info/)|lfs/).")
+
+
+def _git_markers(files):
+    """The files of an archive that may hold a commit no remote has."""
+    return [name for name in files if GIT_DATA_RE.search(name)]
 
 
 def _group_temp(ctx, folder, names, rows, stats, facts):
@@ -2572,8 +2698,8 @@ def _group_temp(ctx, folder, names, rows, stats, facts):
         if not _save_origin_is_temp(ctx, source):
             return False, "%s came from %s, not a temp folder" % (name, source)
     markers = []
-    for members, _directories in facts["archives"].values():
-        markers.extend(_git_markers(members))
+    for members, directories in facts["archives"].values():
+        markers.extend(_git_markers(m for m in members if m not in directories))
     if markers:
         return False, "%s holds git data" % markers[0]
     return True, "a temp folder's save, over 14 days old, with no git data"
@@ -3366,6 +3492,10 @@ RULES = [
     Rule("tmp-mkdtemp", ["{TMP}/T"], match=r"^tmp[a-z0-9_]{6,}$", min_age_days=1,
          floor_min_age_days=2.0 / 24, unlock=UNLOCK_NO_GIT, proven=PROVEN_IF_GIT,
          note="python tempfile.mkdtemp leak; 2026-09-10 burst: 8,776 dirs, 16.7 GB"),
+    # Before tmp-mktemp-shell, which sees the same folders and keeps every repo in them.
+    Rule("tmp-test-repos", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$", min_age_days=1,
+         floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=test_repos_gate, unlock=True,
+         clock=newest_written, note="ASK-7444: made-up repos of shell tests; TEST_REPO_SHAPES names them"),
     Rule("tmp-pymp", ["{TMP}/T"], match=r"^pymp-", min_age_days=1,
          note="multiprocessing temp dirs left by killed workers"),
     # ASK-7790: a day in the daily run. It was a day under low disk too, because a
@@ -3390,12 +3520,19 @@ RULES = [
     # ASK-7790 (2026-12-22): /private/tmp held 5.8 GB of idle ticket folders and
     # 0.8 GB of pytest runs that no rule looked at. These rules delete only what
     # the proof found recoverable; unreadable stays unreadable.
-    Rule("systmp-ticket-scratch", ["{SYSTMP}", "{SYSTMP}/opencode"], kind="dir",
+    Rule("systmp-ticket-scratch", ["{SYSTMP}"], kind="dir",
          match=TICKET_SCRATCH_RE, min_age_days=OPENCODE_TMP_DAYS,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=new_copy_gate,
          proven=True,
          note="ASK-7790: idle ticket-named scratch; proof saves what no remote holds"),
-    Rule("systmp-pytest", ["{SYSTMP}/pytest-of-*", "{TMP}/T/pytest-of-*"], kind="dir",
+    # The builders' second folder, on the ticket rule's terms whatever the name: 188 of its 280
+    # entries had no ticket in theirs. Documents of our own lie there too, so all is proven and
+    # saved. Folders only: a file has no proof, and 225 of them were 4 MB (ASK-7562, PR 1692).
+    Rule("systmp-opencode", ["{SYSTMP}/opencode"], kind="dir", min_age_days=OPENCODE_TMP_DAYS,
+         floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=new_copy_gate, proven=True,
+         note="ASK-7562: idle folders of builds; proof saves what no remote holds"),
+    Rule("systmp-pytest", ["{SYSTMP}/pytest-of-*", "{TMP}/T/pytest-of-*",
+                           "{TMP}/T/pytest-of-gate-*/pytest-of-*"], kind="dir",
          match=r"^pytest-[0-9]+$", min_age_days=1,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, proven=True,
          note="ASK-7790: idle pytest runs under /private/tmp and the user temp folder"),
@@ -3927,7 +4064,9 @@ def git_state(path, ignored=False):
     # lexists, finding 2: a dangling .git symlink is not "no repo"; git then errors.
     if not os.path.lexists(os.path.join(path, ".git")):
         return "not-a-repo"
-    cmd = ["git", "-C", path, "status", "--porcelain", "--untracked-files=normal"]
+    # Without the option git writes the index back, and .git gets a new date. Each run then made
+    # every folder it had only looked at young again: 2,532 of 2,937 on 2026-12-24 (ASK-7444).
+    cmd = ["git", "--no-optional-locks", "-C", path, "status", "--porcelain", "--untracked-files=normal"]
     if ignored:
         cmd.append("--ignored=matching")
     try:
@@ -4101,7 +4240,7 @@ def consider(ctx, rule, parent, path):
             made = None if getattr(rule, "archived", None) else pytest_made(path)
             no_save = no_save_parts(ctx, rule, path)
             git_packs = (rule.name in ("scratch-released", "claude-session-scratch",
-                                       "systmp-ticket-scratch", "systmp-pytest")
+                                       "systmp-ticket-scratch", "systmp-opencode", "systmp-pytest")
                          and getattr(rule, "archived", None) is None)
             prove_kw = dict(own_tree=own_tree, archived=archived or (), made=made, no_save=no_save)
             if git_packs:

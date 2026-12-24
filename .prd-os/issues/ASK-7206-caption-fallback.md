@@ -1,7 +1,7 @@
 ---
 id: ASK-7206-caption-fallback
 title: An empty caption answer falls back to the visible browser session
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7206
 allowed_files:

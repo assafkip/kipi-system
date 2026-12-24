@@ -8,7 +8,7 @@
 # one and its own `git clean -fd` deleted it mid-run, which produced two
 # phantom failures that had nothing to do with verify.sh. A test harness that
 # perturbs its own subject is measuring itself.
-VERIFY_SRC="${1:?usage: adversarial.sh /path/to/verify.sh}"
+VERIFY_SRC="${1:-$(cd "$(dirname "$0")" && pwd)/verify.sh}"
 # The selector ships beside verify.sh and --staged reads it from the graded tree,
 # so every fixture repo carries it exactly as a real instance does (ASK-1795).
 SELECT_SRC="$(dirname "$VERIFY_SRC")/verify_select.py"
