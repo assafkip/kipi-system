@@ -14,6 +14,7 @@ job installed some other way or edited in place. This detector is what notices.
 Run: python3 test-plist-drift.py   (exit 0 = pass)
 """
 
+import os
 import importlib.util
 import plistlib
 import shutil
@@ -169,20 +170,39 @@ _clamp = _drift({"com.kipi.dispatch": _old})
 check("an installed job without ProcessType is reported, and the key is named",
       [("ProcessType" in f["body"], f["subject"]) for f in _clamp], [(True, "com.kipi.dispatch")])
 
-# A job with no template is outside that compare; both disk-janitor jobs were.
-_t, _a = _dirs({"com.kipi.dispatch": _old, "com.kipi.handmade": _old,
-                "com.kipi.typed": dict(_old, ProcessType="Background"), "com.google.updater": _old})
-(_a / "com.kipi.broken.plist").write_bytes(b"\xff\xfe not a plist")
-_found = fh.clamped_job_findings(launch_agents=_a, templates=_t.glob("*.plist"))
-check("template-less jobs are ONE finding", [f["subject"] for f in _found], ["jobs-without-process-type"])
+# The live type is read from launchd, for every loaded job in the home folder, any repo.
+# The two outputs below have the shape `launchctl list` and `launchctl print` gave on 2026-12-23.
+_bin = Path(tempfile.mkdtemp(prefix="ask7444-bin-", dir=WORK))
+_jobs = {  # label: (plist path, live type)
+    "com.chief.example": (f"{Path.home()}/Library/LaunchAgents/com.chief.example.plist", "daemon (3)"),
+    "io.example.engine": (f"{Path.home()}/Library/LaunchAgents/io.example.engine.plist", "background (5)"),
+    "com.kipi.good": (f"{Path.home()}/Library/LaunchAgents/com.kipi.good.plist", "interactive (4)"),
+    "com.kipi.typeless": (f"{Path.home()}/Library/LaunchAgents/com.kipi.typeless.plist", None),
+    "com.google.GoogleUpdater.wake": (f"{Path.home()}/Library/LaunchAgents/g.plist", "daemon (3)"),
+    "com.vendor.helper": ("/Library/LaunchAgents/com.vendor.helper.plist", "daemon (3)"),
+}
+(_bin / "list").write_text("PID\tStatus\tLabel\n" + "".join(f"-\t0\t{l}\n" for l in [*_jobs, "com.apple.x"]))
+for _l, (_p, _k) in _jobs.items():
+    (_bin / _l).write_text(f"gui/501/{_l} = {{\n\tpath = {_p}\n\tstate = not running\n"
+                           + (f"\tspawn type = {_k}\n" if _k else "") + "}\n")
+(_bin / "launchctl").write_text(f'#!/bin/bash\n[ "$1" = list ] && exec cat "{_bin}/list"\nexec cat "{_bin}/${{2##*/}}"\n')
+(_bin / "launchctl").chmod(0o755)
+_path_saved = os.environ["PATH"]
+os.environ["PATH"] = f"{_bin}:{_path_saved}"
+try:
+    _found = fh.clamped_job_findings()
+    (_bin / "launchctl").write_text("#!/bin/bash\nexit 1\n")
+    _blind = fh.clamped_job_findings()
+finally:
+    os.environ["PATH"] = _path_saved
 _names = [l for l in _found[0]["body"].splitlines() if l.startswith("- ")] if _found else []
-check("it names the hand-made job and the unreadable one, not the templated, typed or foreign ones",
-      _names, ["- `com.kipi.broken (plist unreadable, so not checked)`", "- `com.kipi.handmade`"])
-check("no throttled job, no finding", fh.clamped_job_findings(
-    launch_agents=_dirs({"com.kipi.dispatch": BASE})[1], templates=[Path("com.kipi.x.plist")]), [])
-_blind = fh.clamped_job_findings(launch_agents=_a, templates=[])
-check("no template list is UNKNOWN, not every job named",
-      (len(_blind), _blind[0]["title"][:7], "com.kipi.handmade" in _blind[0]["body"]), (1, "UNKNOWN", False))
+check("every throttled job of ours is named with its live type, in ONE finding, whatever repo owns it",
+      (len(_found), _names), (1, ["- `com.chief.example (daemon (3))`",
+                                  "- `com.kipi.typeless (launchd gave no type, so not checked)`",
+                                  "- `io.example.engine (background (5))`"]))
+check("all interactive, no finding", fh.clamped_job_findings({"com.kipi.good": "interactive (4)"}), [])
+check("launchd that cannot be asked is UNKNOWN, not clean",
+      [f["title"].startswith("UNKNOWN") for f in _blind], [True])
 
 # === A JOB WITH NO INSTALLED COPY IS NOT DRIFT =============================
 # `detect_dark_jobs` already owns "a job that should be running is not". A
