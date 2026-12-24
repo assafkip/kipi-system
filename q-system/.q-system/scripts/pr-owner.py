@@ -93,7 +93,9 @@ a requeue that failed while its note landed (TWO WRITES, TWO RESULTS, at
 ticket_note()), and the note after a close, since a closed PR leaves the open
 list; that alert names the ticket and carries the resume line.
 A close never deletes the branch. Reopening the PR undoes it: a PR open at the
-head pr-owner closed it at is left alone until a new push (state["closed"]).
+head pr-owner closed it at gets no close, rework comment or ticket move until a new push
+(state["closed"], undone()). It is still merged or reviewed, and a red one is
+linear-worker.sh's own rework offer, which needs no word from this job.
 The close comment says "Reopen this PR within 30 days to undo", and the ticket
 note says "reopen the PR within 30 days to undo": after that the record is pruned
 (THE STATE FILE STAYS BOUNDED, at prune_state()).
@@ -126,11 +128,13 @@ sat in that ring. When the ladder's own record says it is done with this head
 worker's queue (capped()). Where the worker cannot take it (a suffix branch, a closed
 ticket) the PR has no owner, and its line and its alert say that.
 
-A LIVE LANE IS NEVER CLOSED. A ticket started inside linear-sync.py's
-STARTED_STALE_HOURS window, or with a live worker claim, holds its PR. Same rule
-as linear-worker.sh lane_hold, same race (ASK-3826 trap 1): the orchestrator moves
-a lane's ticket to In Progress by hand, and a lane reworking an old PR can go hours
-before its first push.
+A LIVE LANE IS NEVER CLOSED OR REWORKED. A lane marker or a live worker claim holds its
+PR (lane_on()). So does a ticket somebody moved to In Progress by hand inside
+linear-sync.py's STARTED_STALE_HOURS window, with no marker: the orchestrator does that,
+and a lane reworking an old PR can go hours before its first push (ASK-3826 trap 1).
+That start owns the PR until the window ends, and the line prints when
+(hand_start_until()). The fleet's own start is not a hand start: its claim is the record,
+and a run that ended leaves the PR to this job.
 
 ONE WRITER. The state file ~/.local/state/kipi/pr-owner/state.json (strikes,
 review attempts, closes, fork alerts, updates and held alerts, per PR and head) is written only here, under a lock, as a temp
@@ -822,12 +826,38 @@ def read_ticket(ident: str):
     if not node.get("id"):
         return None
     st = node.get("state") or {}
-    claim = ""
+    claim, answered = "", False
     if st.get("type") == "started":
-        claim = ls.live_claim(str(worker_state_dir() / "worktrees"), node.get("identifier") or ident)
+        name, where = node.get("identifier") or ident, str(worker_state_dir())
+        claim = ls.live_claim(os.path.join(where, "worktrees"), name)
+        began, at = ls._parse_stamp(node.get("startedAt")), datetime.fromtimestamp(now_s(), timezone.utc)
+        answered = bool(ls.fleet_started(where, name, began) or ls.lane_ended(name, began, at))
     return {"id": node.get("identifier") or ident, "state_type": st.get("type") or "",
             "state_name": st.get("name") or "", "started": iso_s((node.get("startedAt") or "")[:19] + "Z"),
-            "claim": claim, "lane_hours": ls.STARTED_STALE_HOURS}
+            "claim": claim, "lane_hours": ls.STARTED_STALE_HOURS, "start_answered": answered}
+
+
+def hand_start_until(ticket: dict | None) -> int:
+    """When a hand start stops owning the ticket's PR; 0 when the start is not a hand's.
+
+    OWNERSHIP, NOT AGE (PR #1535, second seat on round 3). This window sat on the flag that
+    turns the age clocks off, so a rework requeued a ticket a person had started 2h ago.
+    "start_answered" is linear-sync.py's own evidence that the start was the fleet's, or that
+    the lane behind it ended. Without it the window holds: a wait is cheaper than two writers."""
+    if not ticket or ticket["state_type"] != "started" or not ticket.get("started") or ticket.get("start_answered"):
+        return 0
+    return ticket["started"] + ticket["lane_hours"] * 3600
+
+
+def hand_started(ticket: dict, why: str, now: int) -> dict | None:
+    """The wait a hand start puts on every write to its PR, with who holds it and until when."""
+    until = hand_start_until(ticket)
+    if until <= now:
+        return None
+    return {"action": "wait", "ticket": ticket, "owner": f"whoever moved {ticket['id']} to In Progress",
+            "next": f"it is theirs until {by_pt(until)}, then pr-owner decides the PR again at its next run, by {by_pt(until + PR_OWNER_INTERVAL_S)}",
+            "reason": f"{why}, but {ticket['id']} started {hours(now - ticket['started'])} ago with no lane mark, "
+                      f"inside the {ticket['lane_hours']}h lane window"}
 
 
 def resolve_ticket(pr: dict, load):
@@ -1241,6 +1271,27 @@ def close_due(pr: dict, ticket: dict | None, now: int) -> int:
     return at
 
 
+def undone(pr: dict, state: dict) -> bool:
+    """True when this PR is open at the head pr-owner closed it at: somebody reopened it."""
+    shut = (state.get("closed") or {}).get(f"{pr['slug']}#{pr['number']}") or {}
+    return bool(shut.get("head")) and shut["head"] == pr["head"]
+
+
+def reopened(pr: dict, d: dict) -> dict:
+    """Who takes a reopened PR whose move here would be a rework or a close. Neither is written.
+
+    A REOPEN IS THE UNDO (PR #659 round 6, major): the hourly run closed a reopened PR again
+    at the same head. OWNERSHIP, NOT AGE (PR #1535, second seat on round 3): the guard sat on
+    the flag that turns the age clocks off, so a red one got a rework comment and a requeue.
+    THE WORKER IS ITS OWNER, WITH NO WORD FROM US: it offers a rework of an open sana/<id> PR
+    whose ticket is queued, or is started with nothing live (linear-worker.sh, held_only_by).
+    A capped one it leaves to the ladder, and it has no way onto any other branch."""
+    why = f"{d['reason']}; it was closed at this head and reopened, so pr-owner does not close it again and writes nothing until a new push"
+    if d["action"] == "rework" and not d.get("capped"):
+        return {"action": "queued", "ticket": d.get("ticket"), "reason": why}
+    return {"action": "no-owner" if pr.get("lane") is not None else "reopened", "ticket": d.get("ticket"), "reason": why}
+
+
 def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=()) -> dict:
     """decide_pr(), with ownership read as evidence once somebody looked (main() sets pr["lane"]).
 
@@ -1249,23 +1300,24 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     so no close comes sooner than it did. A close that is not due leaves nobody to move the
     PR, which is the one state the founder ruled out, so it is said and alerted, not waited
     on. pr["lane"] None means nobody looked, and then every clock stands as before.
+    A guard that says WHOSE the PR is never sits on that flag: undone() here, and
+    hand_started() and the claim in the table, stand in front of a rework as of a close.
     """
-    if pr.get("lane") is None:
-        return decide_pr(pr, now, state, load_ticket, review_left, skip)
-    d = decide_pr(pr, now, state, load_ticket, review_left, skip, clocks=False)
-    if d["action"] not in CLOSES:
+    looked = pr.get("lane") is not None
+    d = decide_pr(pr, now, state, load_ticket, review_left, skip, clocks=not looked)
+    if undone(pr, state) and d["action"] in CLOSES + ("rework",):
+        return reopened(pr, d)
+    if not looked or d["action"] not in CLOSES:
         return d
     if decide_pr(pr, now, state, load_ticket, review_left, skip)["action"] in CLOSES:
         return d
-    undone = ((state.get("closed") or {}).get(f"{pr['slug']}#{pr['number']}") or {}).get("head") == pr["head"]
-    end = ("it was closed at this head and reopened, so pr-owner does not close it again" if undone
-           else f"pr-owner closes it, branch kept, from {by_pt(close_due(pr, d.get('ticket'), now))} if no commit comes")
-    if d["action"] == "close-superseded" and not undone:
+    end = f"pr-owner closes it, branch kept, from {by_pt(close_due(pr, d.get('ticket'), now))} if no commit comes"
+    if d["action"] == "close-superseded":
         return {"action": "wait", "reason": d["reason"], "next": end}
     return {"action": "no-owner", "reason": f"{d['reason']}; {end}", "ticket": d.get("ticket")}
 
 
-def capped(pr: dict, state: dict, load_ticket) -> dict:
+def capped(pr: dict, state: dict, load_ticket, now: int) -> dict:
     """A capped PR the ladder is done with at this head: its ticket goes back to the worker. Never a close.
 
     Where the worker cannot take it, it has no owner. Naming the ladder there named a job that
@@ -1285,6 +1337,9 @@ def capped(pr: dict, state: dict, load_ticket) -> dict:
             return {"action": "queued", "ticket": ticket, "reason": f"{why}; {ident} is {ticket['state_name']}, in the worker's queue"}
         return {"action": "no-owner", "ticket": ticket,
                 "reason": f"{why}; {ident} is {ticket['state_name']}, which linear-worker.sh does not pick"}
+    held = hand_started(ticket, why, now)
+    if held:
+        return held
     past = (state.get("capped") or {}).get(f"{pr['slug']}#{pr['number']}") or {}
     if past.get("head") == pr["head"] and past.get("asks", 0) >= MAX_REQUEUES:
         return {"action": "no-owner", "ticket": ticket,
@@ -1298,24 +1353,16 @@ def decide_pr(pr: dict, now: int, state: dict, load_ticket, review_left: int, sk
     Returns {"action", "reason", "ticket"?, "held"?, "held_write"?}. "held" names a write
     of ours at this head that did not take; main() counts it failed and files its alert.
     "held_write" names that write by the name act() gives its failure, so a review that
-    crashed and then gave no verdict is one alert, not two. Actions: skip, reopened, young, wait, outside,
+    crashed and then gave no verdict is one alert, not two. Actions: skip, young, wait, outside,
     outside-filed, ladder, lane, queued, no-owner, hold, sync-red, restack, merge, update, review, close-superseded, rework,
-    close-requeue, close-comment.
+    close-requeue, close-comment; decide() adds reopened.
+
+    `clocks` MEANS AGE: with it off, no age holds the PR and a wait on nobody is said as
+    no-owner. A guard that says somebody has the PR does not read it (the RCA of PR #1535).
     """
     key = f"{pr['slug']}#{pr['number']}"
     if key in skip or f"{pr['slug'].split('/')[-1]}#{pr['number']}" in skip:
         return {"action": "skip", "reason": "named by --skip"}
-    # A REOPEN IS THE UNDO (PR #659 round 6, major). The close comment says
-    # "Reopen this PR to undo", and state["closed"] was written and never read,
-    # so the next hourly run closed a reopened PR again at the same head. A PR
-    # open at the head pr-owner closed it at was reopened on purpose, by whoever
-    # reopened it; it is theirs until a new push, then it is decided again.
-    # With no clock (decide()) it is still moved forward; only the close stays refused.
-    shut = (state.get("closed") or {}).get(key) or {}
-    if clocks and shut.get("head") and shut["head"] == pr["head"]:
-        return {"action": "reopened",
-                "reason": f"pr-owner closed it at {pr['head'][:8]} at {iso(shut['at'])} and it was reopened; "
-                          f"a reopen is the undo, so pr-owner leaves it until a new push"}
     if pr.get("lane"):
         return lane_said()
     # APPROVED, ARMED AND CONFLICTING GETS RESTACKED, YOUNG OR NOT (ASK-7759). Such a PR
@@ -1379,7 +1426,7 @@ def decide_pr(pr: dict, now: int, state: dict, load_ticket, review_left: int, sk
         return {"action": "outside",
                 "reason": f"head provenance is {pr.get('provenance') or 'unstated'}: its branch and title are its author's, so it binds no ticket and pr-owner does not act on it"}
     if pr.get("ladder") and pr.get("ladder_waits") and not clocks:
-        return capped(pr, state, load_ticket)
+        return capped(pr, state, load_ticket, now)
     if pr.get("ladder"):
         return {"action": "ladder", "reason": pr["ladder"] + "; cap-ladder.py takes it, pr-owner writes nothing"}
     rv, rv_desc = pr.get("reviewer", ("unreviewed", ""))
@@ -1515,13 +1562,16 @@ def decide_pr(pr: dict, now: int, state: dict, load_ticket, review_left: int, sk
         return {"action": "hold", "reason": err}
     open_ticket = bool(ticket) and ticket["state_type"] not in ("completed", "canceled")
     if open_ticket and ticket["state_type"] == "started":
-        lane_s = ticket["lane_hours"] * 3600
-        # The window guesses at a lane that wrote no marker; decide() asked for the lane.
-        if clocks and ticket.get("started") and now - ticket["started"] < lane_s:
-            return {"action": "wait", "ticket": ticket,
-                    "reason": f"{word} ({why}), but {ticket['id']} started {hours(now - ticket['started'])} ago, inside the {ticket['lane_hours']}h lane window"}
         if ticket.get("claim"):
             return {"action": "wait", "ticket": ticket, "reason": f"{word} ({why}), but {ticket['id']} has {ticket['claim']}"}
+        held_by_hand = hand_started(ticket, f"{word} ({why})", now)
+        if held_by_hand:
+            return held_by_hand
+        # Past this line the start was the fleet's or its lane ended. A close still waits the
+        # whole window, as before: this one is age.
+        if clocks and ticket.get("started") and now - ticket["started"] < ticket["lane_hours"] * 3600:
+            return {"action": "wait", "ticket": ticket,
+                    "reason": f"{word} ({why}), but {ticket['id']} started {hours(now - ticket['started'])} ago, inside the {ticket['lane_hours']}h window"}
     if behind:
         more = held or why_more
         return {"action": "update", "ticket": ticket, "held": held, "held_write": "update-branch",

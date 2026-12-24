@@ -125,8 +125,8 @@ promise("P17", "checks running, or mergeability not computed: wait",
 promise("P18", "no write ever deletes a branch", "A close never deletes the branch", "the only copy of the work",
         "pr-owner never deletes a branch", "Nothing was deleted")
 promise("P19", "a reopen is the undo: no close, comment or Linear write until a new push",
-        "Reopening the PR undoes it", "A REOPEN IS THE UNDO", "was written and never read", "undone", "only the close stays refused",
-        "a reopen is the undo, so pr-owner leaves it until a new push", "reopen the PR within 30 days to undo",
+        "Reopening the PR undoes it", "A REOPEN IS THE UNDO", "undone", "gets no close, rework comment or ticket move until a new push",
+        "does not close it again and writes nothing until a new push", "reopen the PR within 30 days to undo",
         "reopen the PR within {KEEP_DAYS} days to undo")
 promise("P20", "a fork is never acted on: no Linear read, no ladder read, no comment, no close",
         "A FORK IS NEVER ACTED ON", "pr-owner never acts on it")
@@ -143,7 +143,8 @@ promise("P26", "a PR cap-ladder.py owns gets no write and no Linear read",
 promise("P27", "once cap-ladder.py is in the tree, ladder_owns() answers and the fallback is unused",
         "Once cap-ladder.py is in the pinned tree this path is")
 promise("P28", "a cap-ladder.py that cannot answer holds the PR", '"could not ask" is not "the ladder does not own it"')
-promise("P29", "a live lane is never closed or reworked", "A LIVE LANE IS NEVER CLOSED")
+promise("P29", "a live lane is never closed or reworked, and a hand start is one until its window ends",
+        "A LIVE LANE IS NEVER CLOSED OR REWORKED")
 promise("P30", "one writer: the state file is written under a lock, as a temp file plus rename",
         "is written only here, under a lock", "another pr-owner run holds the lock")
 promise("P31", "Linear writes go through linear-sync.py requeue and progress, and the fork alert's sink",
@@ -548,6 +549,12 @@ def tk(ident, type_, name=None, started_h=None):
 
 
 WT = TMP / "worker" / "worktrees"
+
+
+def dispatched(ident, at):
+    """The dispatcher's own line for a run it started. A fresh start without one is a person's."""
+    with open(TMP / "worker" / "dispatch.log", "a") as fh:
+        fh.write(f"{po.iso(at)} dispatched {ident} (confirmed running)\n")
 
 
 def claim(ident, pid):
@@ -1790,6 +1797,7 @@ add(CP, 1516, "sana/ask-7556-second", verdict=CHANGES, createdAt=FRESH, pushed=F
 for n in (1514, 1516):
     (REVIEWS_DIR / f".round-cap-o_capped-pr-{n}").write_text("")
 TICKETS.update({i: tk(i, "started", "In Progress", 6) for i in ("ASK-7555", "ASK-7556")})
+dispatched("ASK-7555", NOW - 6 * H)
 row = lambda n: {"handled": [f"reviewcap:{CP}#{n}"], "handled_head": head_of(CP, n), "rung": 1,  # noqa: E731
                  "history": [{"pr": 1507, "head": "9" * 40, "round_head": head_of(CP, n), "round_pr": n, "rung": 1}]}
 ladder_state = Path(os.environ["CAP_LADDER_STATE"])
@@ -1809,6 +1817,7 @@ tries = []
 for h in range(1, 6):
     tries.append(run_main(f"I{h}", ["--apply"], NOW + h * H))
     TICKETS["ASK-7555"] = tk("ASK-7555", "backlog") if h == 1 else tk("ASK-7555", "started", "In Progress", 0)
+    dispatched("ASK-7555", NOW)
 tries.append(run_main("I200", ["--apply"], NOW + 200 * H))
 holds("P62", "the ladder is done at this head: requeued now; in the queue it waits for the worker; started again with no "
              "commit it is requeued twice more, then it has no owner; never a comment or a close, 200 hours later too",
@@ -1829,7 +1838,70 @@ for what, node in (("completed", tk("ASK-7555", "completed", "Done")), ("cancele
     holds("P62", f"a capped PR the ladder is done with, its ticket {what}: no owner, one alert in two runs, both runs exit 4, never a close",
           ([len(sink_calls(run, 1514)) for _rc, run in tries], [w for _rc, run in tries for w in gh_writes(run, CP, 1514)],
            [r for r, _run in tries], f"NO-OWNER {CP}#1514" in OUT[f"I1-{what}-2"]), ([1, 0], [], [4, 4], True))
+
+# WHOSE THE PR IS IS NOT AN AGE (PR #1535, second seat on round 3). Both guards sat on the flag
+# that turns the age clocks off. Every row is a red PR on the worker's own sana/<id> branch:
+# the older rows ended in a close, or held the lane with a marker, and could not see it.
+fresh_state("I1-hand")
+TICKETS["ASK-7555"] = tk("ASK-7555", "started", "In Progress", 2)
+(TMP / "worker" / "dispatch.log").unlink()
+tries = [run_main(f"I1-hand-{h}", ["--apply"], NOW + h * H) for h in (0, 23)]
+holds("P29", "capped, the ladder done, its ticket started by hand 2h ago: no write inside the 24h, requeued after it",
+      [[a[2] for a in gh_writes(run, CP, 1514) + ls_calls(run, ident="ASK-7555") + sink_calls(run, 1514)] for _rc, run in tries],
+      [[], ["requeue"]])
+sp = fresh_state("I1-reopened")
+sp.parent.mkdir(parents=True)
+sp.write_text(json.dumps({"closed": {f"{CP}#1514": {"head": head_of(CP, 1514), "at": NOW - H, "action": "close-requeue"}}}))
+TICKETS["ASK-7555"] = tk("ASK-7555", "started", "In Progress", 400)
+rc, I1r = run_main("I1-reopened", ["--apply"], NOW)
+holds("P19", "capped, the ladder done, reopened at its closed head: no requeue, and no owner, since the worker leaves a cap to the ladder",
+      (gh_writes(I1r, CP, 1514) + ls_calls(I1r, ident="ASK-7555"), f"NO-OWNER {CP}#1514" in OUT["I1-reopened"], len(sink_calls(I1r, 1514))),
+      ([], True, 1))
 ladder_state.unlink()
+
+REPOS.clear()
+fresh_state("I10")
+HS = repo("o/hand", "hand")
+add(HS, 1, "sana/ask-7570", verdict=CHANGES, statusCheckRollup=RED)    # started by hand 2h ago, no marker
+add(HS, 2, "sana/ask-7571", verdict=CHANGES, statusCheckRollup=RED)    # the same, started by the fleet
+add(HS, 3, "sana/ask-7572", verdict=CHANGES, statusCheckRollup=RED)    # the same, by a lane whose marker ended
+add(HS, 4, "sana/ask-7573", verdict=APPROVE, mergeStateStatus="BEHIND")  # by hand, and the move is a push
+TICKETS.update({i: tk(i, "started", "In Progress", 2) for i in ("ASK-7570", "ASK-7571", "ASK-7572", "ASK-7573")})
+dispatched("ASK-7571", NOW - 2 * H)
+lane("ASK-7572", until=po.iso(NOW - H))
+tries = [run_main(f"I10-{h}", ["--apply"], NOW + h * H) for h in (0, 21, 23)]
+verbs = lambda run, n, i: [a[2] for a in gh_writes(run, HS, n) + ls_calls(run, ident=i)]  # noqa: E731
+line = lambda tag, n, S=HS: next(ln for ln in OUT[tag].splitlines() if f" {S}#{n} " in ln)  # noqa: E731
+holds("P29", "red, its ticket moved to In Progress by hand 2h ago with no marker: no write at hour 0 or 21, reworked at hour 23",
+      [verbs(run, 1, "ASK-7570") for _rc, run in tries], [[], [], ["comment", "requeue"]])
+holds("P29", "... its line names who holds it, the end of the 24h, and pr-owner's run after it",
+      [t in line("I10-0", 1) for t in ("owner: whoever moved ASK-7570 to In Progress", f"until {po.by_pt(NOW + 22 * H)}",
+                                       f"by {po.by_pt(NOW + 23 * H)}")], [True, True, True])
+holds("P29", "a start by the fleet, or by a lane whose marker ended, holds nothing: reworked at hour 0 (so the check can fail)",
+      [verbs(tries[0][1], 2, "ASK-7571"), verbs(tries[0][1], 3, "ASK-7572")], [["comment", "requeue"]] * 2)
+holds("P29", "approved and BEHIND under a hand start: no update-branch onto that lane's branch until the window ends",
+      [[a[2] for a in gh_writes(run, HS, 4)] for _rc, run in tries], [[], [], ["update-branch"]])
+
+REPOS.clear()
+sp = fresh_state("I11")
+RO = repo("o/reop", "reop")
+for n, ident, state, started in ((1, "ASK-7580", "backlog", None), (2, "ASK-7581", "started", 400), (3, "ASK-7582", "triage", None)):
+    add(RO, n, f"sana/{ident.lower()}", verdict=CHANGES, statusCheckRollup=RED)
+    TICKETS[ident] = tk(ident, state, None, started)
+sp.parent.mkdir(parents=True)
+sp.write_text(json.dumps({"closed": {f"{RO}#{n}": {"head": head_of(RO, n), "at": NOW - H, "action": "close-requeue"} for n in (1, 2, 3)}}))
+tries = [run_main(f"I11-{h}", ["--apply"], NOW + h * H) for h in (0, 1, 60)]
+holds("P19", "red sana/<id> PRs reopened at the head pr-owner closed them at: no comment, close or Linear write in 60 hours",
+      [w for _rc, run in tries for w in gh_writes(run, RO) + ls_calls(run)], [])
+holds("P19", "... the worker is named for a queued or started ticket, with its time; NOBODY and one alert where it picks nothing",
+      ([[f"owner: linear-worker.sh; next: its next pick with a free slot, first try by {po.by_pt(NOW + h * H + po.DISPATCH_INTERVAL_S)}"
+         in line(f"I11-{h}", n, RO) for n in (1, 2)] for h in (0, 60)],
+       "owner: NOBODY" in line("I11-60", 3, RO), [sum(len(sink_calls(run, n)) for _rc, run in tries) for n in (1, 2, 3)]),
+      ([[True, True], [True, True]], True, [0, 0, 1]))
+REPOS[RO]["prs"][1]["headRefOid"] = head_of(RO, 1, gen=1)
+rc, I11p = run_main("I11-push", ["--apply"], NOW + 61 * H)
+holds("P19", "after a new push the reopened red PR is reworked like any other (so the check can fail)",
+      [a[2] for a in gh_writes(I11p, RO, 1)], ["comment"])
 
 # A rework asked in the first hour does not bring its close forward: 48h of age, then one age.
 REPOS.clear()
@@ -1837,6 +1909,7 @@ fresh_state("I6")
 EY = repo("o/early", "early")
 add(EY, 1, "sana/ask-7560", verdict=CHANGES, statusCheckRollup=RED, createdAt=FRESH, pushed=FRESH)
 TICKETS["ASK-7560"] = tk("ASK-7560", "started", "In Progress", 1)
+dispatched("ASK-7560", NOW - H)
 tries = []
 for h in (0, 49, 94, 96):
     tries.append(run_main(f"I6-{h}", ["--apply"], NOW + h * H))
@@ -1855,6 +1928,7 @@ tries = []
 for h in (0, 1, 2, 3, 4, 49):
     tries.append(run_main(f"I9-{h}", ["--apply"], NOW + h * H))
     TICKETS["ASK-7561"] = tk("ASK-7561", "started", "In Progress", -h - 0.1)
+    dispatched("ASK-7561", NOW + h * H)
 holds("P07", "a reworked ticket started again with nothing live on it: requeued at most 3 times at one head, one "
              "comment, closed at hour 49 as before",
       ([len(ls_calls(run, "requeue", "ASK-7561")) for _rc, run in tries[:5]],

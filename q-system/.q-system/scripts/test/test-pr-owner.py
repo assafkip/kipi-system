@@ -218,6 +218,11 @@ check("approved but BEHIND -> update-branch, not a merge and not a close (PR #65
       "update")
 check("Linear cannot answer -> hold, never 'no ticket'",
       act_of(pr(), {"ASK-2540": RuntimeError("HTTP 500")})["action"], "hold")
+fleet_3h = {"ASK-2540": dict(ticket("ASK-2540", "started", started_h=3), start_answered=True)}
+check("on another branch, started 3h ago by the fleet: not closed inside the 24h, as before (age), but nobody has it",
+      (act_of(pr(), fleet_3h)["action"], act_of(pr(lane=""), fleet_3h)["action"]), ("wait", "no-owner"))
+check("... and closed once the 24h are up",
+      act_of(pr(lane=""), {"ASK-2540": dict(ticket("ASK-2540", "started", started_h=25), start_answered=True)})["action"], "close-requeue")
 check("started long ago but a live claim -> wait",
       act_of(brag, {"ASK-3036": ticket("ASK-3036", "started", started_h=400, claim="a live claim by w1")})["action"], "wait")
 lane = pr(branch="sana/ask-901-slug", title="lane")

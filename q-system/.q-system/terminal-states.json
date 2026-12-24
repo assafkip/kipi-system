@@ -1182,8 +1182,9 @@
       "Every worker pass offers the oldest own PR a round can move, and closes one PR",
       "whose ticket is done or canceled. Their number decides nothing: the limit of 5",
       "is gone (RULE-2026-12-23-NOPRCOUNT, ASK-7444). Every other PR waits on the mover",
-      "named here. pr-owner.py (com.kipi.pr-owner, hourly) takes any open PR at 48h old",
-      "and 12h quiet, so no row is without one.",
+      "named here. pr-owner.py (com.kipi.pr-owner, hourly) takes any open PR nothing",
+      "is live on, at any age, so no row is without one. It closes one only at 48h old",
+      "and 12h quiet.",
       "",
       "A kind is the machine key the picker (hold(...) in linear-worker.sh) or",
       "wip_move_why (printf '<kind>|...') emits. Exits:",
@@ -1217,27 +1218,27 @@
       "lane": {
         "exit": "wait",
         "what": "A lane branch sana/<id>-<slug> the worker cannot rework, and nothing shows anyone on it.",
-        "consumer": "pr-owner.py, hourly, at 48h old and 12h quiet; before that, whoever pushed the lane."
+        "consumer": "pr-owner.py, hourly, at any age when nothing is live on it; it closes one only at 48h old and 12h quiet."
       },
       "alert": {
         "exit": "wait",
         "what": "The ticket is a fleet alert (ASK-839), not dispatch work.",
-        "consumer": "pr-owner.py, hourly, at 48h old and 12h quiet. The ticket itself belongs to linear-alert-triage.py."
+        "consumer": "pr-owner.py, hourly, at any age when nothing is live on it; it closes one only at 48h old and 12h quiet. The ticket itself belongs to linear-alert-triage.py."
       },
       "refused-label": {
         "exit": "wait",
         "what": "The ticket carries owner:assaf, needs-scope or blocked:capability, or lacks owner:sana.",
-        "consumer": "pr-owner.py, hourly, at 48h old and 12h quiet. The label has its own consumer: linear-dor-drafter.py for needs-scope, the capability grant for blocked:capability."
+        "consumer": "pr-owner.py, hourly, at any age when nothing is live on it; it closes one only at 48h old and 12h quiet. The label has its own consumer: linear-dor-drafter.py for needs-scope, the capability grant for blocked:capability."
       },
       "no-dor": {
         "exit": "wait",
         "what": "The ticket has no Definition of Ready.",
-        "consumer": "linear-dor-drafter.py drafts the DoR and the next pass offers the PR; else pr-owner.py, hourly, at 48h old and 12h quiet."
+        "consumer": "linear-dor-drafter.py drafts the DoR and the next pass offers the PR; else pr-owner.py, hourly, at any age when nothing is live on it; it closes one only at 48h old and 12h quiet."
       },
       "off-repo": {
         "exit": "wait",
         "what": "The ticket is on another project, so this repo worker never picks it.",
-        "consumer": "pr-owner.py, hourly, at 48h old and 12h quiet. That project's worker owns the ticket."
+        "consumer": "pr-owner.py, hourly, at any age when nothing is live on it; it closes one only at 48h old and 12h quiet. That project's worker owns the ticket."
       },
       "ticket-closed": {
         "exit": "close-comment",
@@ -1247,7 +1248,7 @@
       "not-on-board": {
         "exit": "wait",
         "what": "The branch names a ticket that is not on the board.",
-        "consumer": "pr-owner.py, hourly, at 48h old and 12h quiet."
+        "consumer": "pr-owner.py, hourly, at any age when nothing is live on it; it closes one only at 48h old and 12h quiet."
       },
       "approved": {
         "exit": "wait",
@@ -1267,17 +1268,17 @@
       "ticket-held": {
         "exit": "wait",
         "what": "A started ticket held by the ASK-3825 rule for a reason other than a live run.",
-        "consumer": "linear-sync.py started_hold_reason releases it when its hold ends; else pr-owner.py, hourly, at 48h old and 12h quiet."
+        "consumer": "linear-sync.py started_hold_reason releases it when its hold ends; else pr-owner.py, hourly, at any age when nothing is live on it; it closes one only at 48h old and 12h quiet."
       },
       "lane-live": {
         "exit": "wait",
         "what": "A lane branch on a started ticket whose start stamp cannot be read. A PR whose ticket has live evidence (a start inside the lane window, a lane-mark.py marker, a live worker claim) never gets a kind.",
-        "consumer": "pr-owner.py, hourly, at 48h old and 12h quiet, unless a lane-mark.py marker holds it."
+        "consumer": "pr-owner.py, hourly, at any age when nothing is live on it; it closes one only at 48h old and 12h quiet. A lane-mark.py marker holds it."
       },
       "ticket-state": {
         "exit": "wait",
         "what": "The ticket is in a state the picker does not take (for example Triage).",
-        "consumer": "Linear triage moves the ticket; else pr-owner.py, hourly, at 48h old and 12h quiet."
+        "consumer": "Linear triage moves the ticket; else pr-owner.py, hourly, at any age when nothing is live on it; it closes one only at 48h old and 12h quiet."
       },
       "set-aside": {
         "exit": "wait",
