@@ -96,8 +96,8 @@ jobs:
       #     engines, the manifest): a finding $base already has is printed as a
       #     note, never failed. A finding the change adds still fails it, which is
       #     why PR #600's own undeclared test stays red here.
-      # The unscoped versions, plus validate-separation phase 1 (a whole-skeleton
-      # sweep with no diff mode), run nightly in gates.yml on main. A red there
+      # The unscoped versions, plus validate-separation phase 1 (the whole-skeleton
+      # sweep; --changed below is its diff mode), run nightly in gates.yml on main. A red there
       # files one issue against the commit that broke it (gates-red-filer.py).
       # test_ci_workflows.py fails if a tree-wide gate comes back to this job.
       #

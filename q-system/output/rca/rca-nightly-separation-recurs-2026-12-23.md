@@ -58,7 +58,7 @@ test-pr-review-signal-alert.py: 0 failures
 test-lessons-daily-exit.sh 12/12, test-worker-capped-pick.sh 6/6, test-worker-closed-head.sh 10/10
 ```
 
-`test_the_real_tree_is_clean` holds both sweeps at zero files on the real tree. Not yet observed: a green nightly run. That comes from the action item below.
+Both sweeps over all 4,440 tracked files, run by hand at f27f51479: 0 files with a hit. No pull request test holds the whole tree at zero, on purpose (review round 3): one hit on main would then turn every other pull request red. The nightly step holds it. Not yet observed: a green nightly run. That comes from the action item below.
 
 ## Contributing factors
 
