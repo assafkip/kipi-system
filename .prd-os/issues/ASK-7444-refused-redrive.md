@@ -1,7 +1,7 @@
 ---
 id: ASK-7444-refused-redrive
 title: A redrive refused in this tick is not picked again in it
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7444
 allowed_files:
