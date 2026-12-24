@@ -4482,7 +4482,11 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   # here; the ONE alert is fired after the loop, where the number of unattempted
   # issues is finally knowable.
   if [ -n "$ENV_FAIL" ]; then
-    say "$ISSUE: NOT ATTEMPTED -- the runner itself is unavailable ($ENV_FAIL). No attempt charged; halting the run."
+    case "$ENV_FAIL" in
+      "linear-identity:"*|"linear-identity commit refusal:"*) ENV_FAIL_WHAT="the worker's commit identity is the founder, not Sana" ;;
+      *) ENV_FAIL_WHAT="the runner itself is unavailable" ;;
+    esac
+    say "$ISSUE: NOT ATTEMPTED -- $ENV_FAIL_WHAT ($ENV_FAIL). No attempt charged; halting the run."
     # A DURABLE MARKER, read by converge.sh, for the same reason refused_no_pr is
     # one: converge runs the worker and then charges its OWN attempt at exit-7
     # when the counter did not move. It cannot tell this halt from an interrupted
@@ -4943,6 +4947,14 @@ $SCOPE_WHY
 The second runner ($SECOND_RUNNER) was handed the same issue and committed on \`$BRANCH\` (HEAD now \`$CODEX_CONTINUED\`). A capability one runner lacks is not a capability the fleet lacks.
 
 **Next:** review the branch/PR as normal. No capability grant is needed and no founder decision is pending."
+    elif [ -n "$SECOND_RUNNER_COMMIT_ENV" ]; then
+      REFUSE_NOTE="**Not parked: the worker's own commit was refused by the machine's Linear identity.** No label was applied, so this issue stays in the pool.
+
+Sana stopped here:
+
+$SCOPE_WHY
+
+The second runner's commit was refused by the same hook. No attempt was charged and the dispatcher halted. Restore the worker's KIPI_LINEAR_API_KEY; this does not resolve on its own."
     elif [ -n "$CODEX_ENV" ]; then
       REFUSE_NOTE="**Not parked: the second runner was unavailable.** No label was applied, so this issue stays in the pool and the loop picks it up again.
 

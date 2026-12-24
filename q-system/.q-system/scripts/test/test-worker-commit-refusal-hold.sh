@@ -86,7 +86,7 @@ PY
 
 write_board() {  # write_board <ident>
   printf '[{"id":"%s","identifier":"%s","title":"fixture %s",' "$1" "$1" "$1" > "$BOARD_FILE"
-  printf '"description":"## Definition of Ready\\nOutcome: x",' >> "$BOARD_FILE"
+  printf '"description":"## Definition of Ready - Outcome: x",' >> "$BOARD_FILE"
   printf '"state":{"name":"backlog","type":"backlog"},' >> "$BOARD_FILE"
   printf '"project":{"name":"kipi-system"},' >> "$BOARD_FILE"
   printf '"labels":{"nodes":[{"name":"owner:sana"}]}}]' >> "$BOARD_FILE"
@@ -220,6 +220,12 @@ else
   bad "the page names the commit-identity condition, not a dead runner" \
       "notify: $(tr '\n' '|' <<<"$NOTIFY1_TXT" | cut -c1-600)"
 fi
+if grep -Eq 'parked with (NO )?probe' <<<"$OUT1$LOG1"; then
+  bad "the identity hold logs no park that never happened" \
+      "log: $(grep -E 'parked with (NO )?probe' <<<"$OUT1$LOG1" | head -1)"
+else
+  ok "the identity hold logs no park that never happened"
+fi
 
 # --- case 2: a failed runner exit carrying the commit refusal has its own words ---
 write_board ASK-821
@@ -239,6 +245,18 @@ if grep -q 'linear-identity commit refusal:' <<<"$NOTIFY2_TXT" \
 else
   bad "the failed-exit page names the commit-identity condition, not a dead runner" \
       "notify: $(tr '\n' '|' <<<"$NOTIFY2_TXT" | cut -c1-600)"
+fi
+if grep -q "NOT ATTEMPTED -- the worker's commit identity is the founder, not Sana (linear-identity commit refusal:" <<<"$OUT2"; then
+  ok "the failed-exit hold names the commit-identity condition, not a dead runner"
+else
+  bad "the failed-exit hold names the commit-identity condition, not a dead runner" \
+      "output: $(grep 'NOT ATTEMPTED' <<<"$OUT2" | head -2)"
+fi
+if grep -q 'NOT ATTEMPTED -- the runner itself is unavailable' <<<"$OUT2"; then
+  bad "the failed-exit hold never calls the commit-identity condition a dead runner" \
+      "output: $(grep 'NOT ATTEMPTED' <<<"$OUT2" | head -2)"
+else
+  ok "the failed-exit hold never calls the commit-identity condition a dead runner"
 fi
 if [ "$RC2" = 9 ]; then
   ok "the failed-exit hold exits 9 (infra), not 0"
