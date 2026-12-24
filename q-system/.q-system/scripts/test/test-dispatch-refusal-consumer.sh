@@ -109,10 +109,18 @@ seed_control_code "$PLAIN"
 STUB="$WORK/bin"; mkdir -p "$STUB"
 cat > "$STUB/gh" <<'GHEOF'
 #!/usr/bin/env bash
+# GITHUB_LIMIT names a file: "graphql" or "all" in it is which hourly limit is used up. The two
+# answers are the ones gh printed on 2026-12-23.
+case "$(cat "${GITHUB_LIMIT:-/dev/null}" 2>/dev/null)/$1" in
+  graphql/repo|graphql/pr|all/repo|all/pr) echo "GraphQL: API rate limit already exceeded for user ID 1." >&2; exit 1 ;;
+  all/api) [ "${GH_DEBUG:-}" != api ] || echo "< X-Ratelimit-Reset: 1798081115" >&2
+           echo '{"message":"API rate limit exceeded for user ID 1.","status":"403"}'
+           echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2; exit 1 ;;
+esac
 case "$*" in
   "auth status"*)            exit 0 ;;
   "repo view"*)              echo "ok"; exit 0 ;;
-  *"/branches/"*"/protection") echo '{"required_pull_request_reviews":{},"required_status_checks":{"contexts":["kipi/reviewer-approved"]}}'; exit 0 ;;
+  *"/branches/"*"/protection"*) echo '{"required_pull_request_reviews":{},"required_status_checks":{"contexts":["kipi/reviewer-approved"]}}'; exit 0 ;;
   "api repos/"*)             echo "main"; exit 0 ;;
 esac
 exit 0
@@ -228,6 +236,41 @@ grep -q "on check 'kill-switch'" "$NOTES" && { ctx; fail "a kill-switch refusal 
 grep -q "kill-switch" "$STATE" 2>/dev/null && { ctx; fail "a kill-switch refusal started a clock in $STATE"; }
 ok "a kill-switched repo refused for 38h files nothing and starts no clock"
 rm -f "$PLAIN/.kipi-no-dispatch"
+
+# --- 7. GITHUB'S LIMIT IS NOT BAD CREDENTIALS (ASK-7444) ----------------------
+# 2026-12-23, 6:46 PM PT: the GraphQL limit was used up and three repos were refused on
+# "credentials", so 35 to 53 tickets waited on a login that was fine.
+cp "$ROOT/q-system/.q-system/scripts/gh_read.py" "$HOMEREPO/q-system/.q-system/scripts/"
+export GITHUB_LIMIT="$WORK/github-limit" KIPI_GH_READS_DIR="$WORK/github-reads"
+BEFORE="$(wc -l < "$DLOG")"
+echo graphql > "$GITHUB_LIMIT"
+for h in 60 61; do run_dispatch "$((T0 + h * 3600))"; done
+tail -n +"$((BEFORE + 1))" "$DLOG" | grep -q "entering plainrepo" \
+  || { ctx; fail "with only the GraphQL limit used up the repo was not entered"; }
+ok "GraphQL limit used up: the repo is still entered"
+
+BEFORE="$(wc -l < "$DLOG")"
+echo all > "$GITHUB_LIMIT"
+for h in 62 63 75 76; do run_dispatch "$((T0 + h * 3600))"; done
+NEW="$(tail -n +"$((BEFORE + 1))" "$DLOG")"
+grep -q "FAIL could-not-read: .*could not read GitHub.*limit resets at 6:58:35 PM PT" <<<"$NEW" \
+  || { ctx; fail "a pass with every read refused did not say could not read, with the reset time"; }
+grep -qE "FAIL (credentials|branch-protection)" <<<"$NEW" && { ctx; fail "a refused read was reported as a fault of the repo"; }
+grep -q "could-not-read" "$NOTES" "$STATE" 2>/dev/null && { ctx; fail "GitHub's limit filed an alert or started a clock"; }
+rm -f -- "$GITHUB_LIMIT"
+ok "every read refused: the pass says could not read and files nothing"
+
+# The worker could not list the open PRs: that is not an empty queue.
+cp "$HOMEREPO/kipi" "$WORK/kipi.keep"
+printf '#!/usr/bin/env bash\necho "worker: 90 ready issue(s)"\necho "open PRs: could not list the open own PRs in o/r (gh). GitHub does not answer, so nothing starts this run."\n' > "$HOMEREPO/kipi"
+BEFORE="$(wc -l < "$DLOG")"
+run_dispatch "$((T0 + 80 * 3600))"
+NEW="$(tail -n +"$((BEFORE + 1))" "$DLOG")"
+grep -q "could not read GitHub, so nothing started here (90 ready issue)" <<<"$NEW" \
+  || { ctx; fail "a worker that could not read GitHub was not reported as could not read"; }
+grep -q "nothing ready" <<<"$NEW" && { ctx; fail "a pass that could not read GitHub still said nothing ready"; }
+cp "$WORK/kipi.keep" "$HOMEREPO/kipi"
+ok "the worker could not read GitHub: the pass says so, not nothing ready"
 
 printf '{"instances":[]}\n' > "$WORK/registry-empty.json"
 cat > "$HOMEREPO/q-system/.q-system/scripts/review-redrive.py" <<'PY'
