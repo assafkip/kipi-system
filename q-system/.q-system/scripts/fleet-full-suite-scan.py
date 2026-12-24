@@ -169,16 +169,30 @@ def runs_suite(text: str) -> bool:
     return bool(_RUNNER.search(re.sub(r"(?m)\s#.*$", "", fsd.code_lines(text))))
 
 
+def never_started(owner: str, repo: str, run: dict) -> bool:
+    """GitHub ends a run it refuses to start as a failure in which no job has a step. It tested nothing,
+    so it is no red main: the payment stop of 2026-12-24 left one in each private repo (ASK-7444).
+    gh_read.py --rerun runs it again. Without a job to look at, the run counts as it says."""
+    if run.get("conclusion") != "failure":
+        return False
+    jobs = (gh_json_or_404("api", f"repos/{owner}/{repo}/actions/runs/{run['id']}/jobs") or {}).get("jobs")
+    return bool(jobs) and not any(j.get("steps") for j in jobs)
+
+
 def red_nightly(owner: str, repo: str, path: str, wid, green: list | None = None,
                 suite: bool = True) -> list[dict]:
     """The nightly is the ONE place the full suite runs, so its result needs a
     reader (cole-gtm PR #16 review: nothing read it). The last completed
     scheduled run, if it did not succeed, is reported here; a green one goes to
     `green`, which is what closes that nightly's ticket (ASK-7789)."""
-    runs = gh_json_or_404("api", f"repos/{owner}/{repo}/actions/workflows/{wid}/runs"
-                          "?event=schedule&status=completed&per_page=1") or {}
-    out = []
-    for run in runs.get("workflow_runs", [])[:1]:
+    def last(n):
+        return (gh_json_or_404("api", f"repos/{owner}/{repo}/actions/workflows/{wid}/runs"
+                               f"?event=schedule&status=completed&per_page={n}") or {}).get("workflow_runs", [])
+
+    out, runs = [], last(1)
+    if runs and never_started(owner, repo, runs[0]):
+        runs = [r for r in last(5)[1:] if not never_started(owner, repo, r)]
+    for run in runs[:1]:
         if run.get("conclusion") not in ("success", "skipped"):
             out.append({"repo": repo, "door": path, "run": run["id"],
                         "conclusion": run.get("conclusion"), "suite": suite,

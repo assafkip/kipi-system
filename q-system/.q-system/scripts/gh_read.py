@@ -3,7 +3,8 @@
 
     gh_read.py <gh arguments...>    same output and exit code as gh, except on a refusal
     gh_read.py --report             one line: points left and the biggest callers of the last hour
-    gh_read.py --rerun              runs again what GitHub did not start, once it starts jobs again
+    gh_read.py --rerun              asks once an hour whether GitHub starts jobs again, then runs again
+                                    what it did not start
 
 GitHub gives one login 5,000 GraphQL points an hour. On 2026-12-23 the fleet used them up, gh
 exited 1 like it does for "no such PR", and callers wrote "no PR", "nothing ready" and "bad
@@ -49,6 +50,7 @@ REFUSED = re.compile(r"API rate limit (already )?exceeded|secondary rate limit|\
 READS = {"pr": {"view", "list", "checks", "diff", "status"}, "run": {"list", "view"},
          "issue": {"view", "list", "status"}, "repo": {"view", "list"}, "search": None}
 KEEP_HOURS = 48
+ASK_AGAIN_S = 3600
 JOB_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/actions/runs/(\d+)/job/(\d+)")
 NOT_STARTED = re.compile(r"job was not started because", re.I)
 
@@ -180,6 +182,18 @@ def save_wait(f: Path, row: dict) -> None:
     tmp.replace(f)
 
 
+def refusal(gh: str, repo: str, job: dict) -> str:
+    """GitHub's words on a job it did not start: a failure without a step, and the reason in its notes."""
+    if job.get("conclusion") != "failure" or job.get("steps"):
+        return ""
+    notes = ask(gh, "api", f"repos/{repo}/check-runs/{job['id']}/annotations") or []
+    return next((n["message"] for n in notes if NOT_STARTED.search(n.get("message") or "")), "")
+
+
+def jobs_of(gh: str, repo: str, run) -> list:
+    return (ask(gh, "api", f"repos/{repo}/actions/runs/{run}/jobs") or {}).get("jobs") or []
+
+
 def not_started(gh: str, url: str) -> str:
     """GitHub's own words when it never started this failed job, else "". A finished job's answer
     never changes, so it is asked once and kept."""
@@ -193,9 +207,7 @@ def not_started(gh: str, url: str) -> str:
     row, why = ask(gh, "api", f"repos/{repo}/actions/jobs/{job}"), ""
     if not isinstance(row, dict):
         return ""
-    if row.get("conclusion") == "failure" and not row.get("steps"):
-        notes = ask(gh, "api", f"repos/{repo}/check-runs/{job}/annotations") or []
-        why = next((n["message"] for n in notes if NOT_STARTED.search(n.get("message") or "")), "")
+    why = refusal(gh, repo, {**row, "id": job})
     if keeps(gh):
         saved.parent.mkdir(parents=True, exist_ok=True)
         # One record an attempt: a rerun that GitHub does not start either waits again. Which run and
@@ -253,6 +265,55 @@ def say_once(repo: str, about: str, line: str) -> None:
         print(line)
 
 
+def ask_again(gh: str, owner: str, rows: list) -> str:
+    """When GitHub started a job of this owner again, or "". It asks by running one waiting run, once an hour.
+
+    A stop used to end for the fleet only when somebody pushed. On 2026-12-24 nobody did: the two repos
+    were paused by hand, and a session asked GitHub and lifted the pause. A refused job costs no minutes.
+    Once an hour and not each tick, because GitHub mails the owner about every run that fails.
+    """
+    f = STATE / "not-started" / f"asked-{owner}"
+    try:
+        last = json.loads(f.read_text())
+        jobs = jobs_of(gh, last["repo"], last["run"])
+        started = [j["started_at"] for j in jobs if j.get("steps")]
+        if started:
+            return max(started)
+        for i, (record, r) in enumerate(rows):
+            if (r["repo"], r["run"]) == (last["repo"], last["run"]) and jobs and jobs[0]["run_attempt"] > r["attempt"] \
+                    and all(refusal(gh, r["repo"], j) for j in jobs):
+                # Refused again. This attempt is the one that waits now; under the old name its wait
+                # would end as "somebody ran it again".
+                r.update(attempt=jobs[0]["run_attempt"], at=max(j["completed_at"] for j in jobs))
+                rows[i] = (f.with_name(f"{r['run']}-{r['attempt']}.json"), r)
+                save_wait(rows[i][0], {k: v for k, v in r.items() if k not in ("run", "attempt")})
+                record.unlink()
+    except (OSError, ValueError, LookupError, TypeError):
+        pass   # not asked yet, or a note that cannot be read: the hour below starts a new one
+    waits = sorted((r for _, r in rows), key=lambda r: r["at"], reverse=True)
+    asked = f.stat().st_mtime if f.exists() else min(record.stat().st_mtime for record, _ in rows)
+    if time.time() - asked >= ASK_AGAIN_S:
+        for r in waits[:3]:   # GitHub takes no rerun of a run that is too old
+            save_wait(f, {"repo": r["repo"], "run": r["run"]})
+            if call(gh, ["run", "rerun", r["run"], "-R", r["repo"]])[0] == 0:
+                break
+    return ""
+
+
+def missed_nightly(gh: str, repo: str, workflow: int, started: str) -> None:
+    """Run the last scheduled run of this workflow again when GitHub never started it. No PR shows it, so
+    nothing waits for it, and main is judged by it until the next night."""
+    runs = (ask(gh, "api", f"repos/{repo}/actions/workflows/{workflow}/runs?event=schedule&per_page=1") or {}).get("workflow_runs")
+    if not runs:
+        return
+    run = str(runs[0]["id"])
+    jobs = jobs_of(gh, repo, run)
+    if jobs and all(j["completed_at"] < started and refusal(gh, repo, j) for j in jobs):
+        rc, _, err = call(gh, ["run", "rerun", run, "-R", repo])
+        print(f"github: starts jobs again; rerun of the missed nightly {run} in {repo}" if rc == 0 else
+              f"github: did not take the rerun of the missed nightly {run} in {repo}: {err.decode('utf-8', 'replace').strip()[:200]}")
+
+
 def rerun() -> int:
     """Run again what GitHub did not start, after it started a newer job of that owner.
 
@@ -280,17 +341,25 @@ def rerun() -> int:
         since = min(r["at"] for _, r in rows if r["repo"] == repo)
         runs = (ask(gh, "api", f"repos/{repo}/actions/runs?per_page=30&created=%3E{since}") or {}).get("workflow_runs") or []
         for run in [r for r in runs if r.get("status") == "completed"][:5]:
-            jobs = (ask(gh, "api", f"repos/{repo}/actions/runs/{run['id']}/jobs") or {}).get("jobs") or []
-            if any(j.get("steps") for j in jobs):
+            if any(j.get("steps") for j in jobs_of(gh, repo, run["id"])):
                 owner = repo.split("/")[0]
                 evidence[owner] = max(evidence.get(owner, ""), run["created_at"])
                 break
+    owners, nightlies = {}, set()
     for f, r in rows:
+        owners.setdefault(r["repo"].split("/")[0], []).append((f, r))
+    for owner, waits in owners.items():
+        if evidence.get(owner, "") <= max(r["at"] for _, r in waits):
+            evidence[owner] = max(evidence.get(owner, ""), ask_again(gh, owner, waits))
+    for f, r in [row for waits in owners.values() for row in waits]:
         repo, branch = r["repo"], r["branch"]
         if not evidence.get(repo.split("/")[0], "") > r["at"]:
             waiting[repo] += 1
             continue
-        attempt = (ask(gh, "api", f"repos/{repo}/actions/runs/{r['run']}") or {}).get("run_attempt")
+        run = ask(gh, "api", f"repos/{repo}/actions/runs/{r['run']}") or {}
+        attempt = run.get("run_attempt")
+        if run.get("workflow_id"):
+            nightlies.add((repo, run["workflow_id"]))
         head = (ask(gh, "api", f"repos/{repo}/commits/{quote(branch)}") or {}).get("sha")
         if (attempt and attempt > r["attempt"]) or (head and head != r["head"]):
             f.unlink()
@@ -307,6 +376,8 @@ def rerun() -> int:
                      f"{err.decode('utf-8', 'replace').strip()[:200]}; tried again three ticks in a row, then every hour")
         else:
             print(f"github: starts jobs again; rerun of {repo} run {r['run']} on {branch}")
+    for repo, workflow in sorted(nightlies):
+        missed_nightly(gh, repo, workflow, evidence[repo.split("/")[0]])
     for repo, n in waiting.items():
         say_once(repo, "said", f"github: did not start the jobs of {n} runs in {repo}; their checks read as not run yet, "
                  "nothing is spent on them, and they run again when GitHub starts jobs there")

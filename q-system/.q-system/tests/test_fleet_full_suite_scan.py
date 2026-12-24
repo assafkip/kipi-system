@@ -178,6 +178,32 @@ def test_a_red_nightly_is_reported(tmp_path):
         "when the next scheduled run is green."]
 
 
+def _missed_night(before, steps=()):
+    """GitHub's answer on 2026-12-24: the payment stop, a run without a step, in front of a real nightly."""
+    t = _table(["app"])
+    runs = f"api repos/{OWNER}/app/actions/workflows/3/runs?event=schedule&status=completed&per_page="
+    missed = {"id": 34, "conclusion": "failure"}
+    t[runs + "1"] = [0, json.dumps({"workflow_runs": [missed]})]
+    t[runs + "5"] = [0, json.dumps({"workflow_runs": [missed, {"id": 33, "conclusion": before}]})]
+    t[f"api repos/{OWNER}/app/actions/runs/34/jobs"] = [0, json.dumps({"jobs": [{"conclusion": "failure", "steps": list(steps)}]})]
+    return t
+
+
+def test_a_nightly_github_never_started_is_no_red_main(tmp_path):
+    p, alerts = _run(tmp_path, _missed_night("success"), "--no-local")
+    assert json.loads(p.stdout)["red_nightlies"] == [] and _reds(alerts) == []
+
+
+def test_a_missed_night_does_not_hide_the_red_one_before_it(tmp_path):
+    p, _ = _run(tmp_path, _missed_night("failure"), "--no-local")
+    assert [r["run"] for r in json.loads(p.stdout)["red_nightlies"]] == [33]
+
+
+def test_a_nightly_that_took_a_step_counts(tmp_path):
+    p, _ = _run(tmp_path, _missed_night("success", [{"name": "Set up job"}]), "--no-local")
+    assert [r["run"] for r in json.loads(p.stdout)["red_nightlies"]] == [34]
+
+
 def test_a_persistently_red_nightly_alerts_once(tmp_path):
     t = _table(["app"])
     key = f"api repos/{OWNER}/app/actions/workflows/3/runs?event=schedule&status=completed&per_page=1"
