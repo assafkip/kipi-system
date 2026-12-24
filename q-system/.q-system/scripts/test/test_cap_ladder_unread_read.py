@@ -28,6 +28,16 @@ LADDER = T.LADDER
 OPUS, KIMI = "claude-opus-5", "bedrock:us.moonshotai.kimi-k3.1"
 FAILS: list = []
 
+
+def ladder_module():
+    lspec = importlib.util.spec_from_file_location("ladder_every_way", LADDER)
+    m = importlib.util.module_from_spec(lspec)
+    lspec.loader.exec_module(m)
+    return m
+
+
+CLOSES = ladder_module().CLOSE_RUNG     # the first rung that can close: taken from the ladder, never written here
+
 # The reviewer: pops the next answer, reads the head GitHub shows, writes the record the real
 # one writes. "push" moves the head after the read; "none" is a review that did not finish.
 REVIEWER = r'''
@@ -63,20 +73,26 @@ def sha(i: int) -> str:
     return format(i, "x").rjust(40, "d")
 
 
+A = "a" * 40
+
+
 class World:
     """PR 10 of ASK-1, capped, at an unread head, after `rung` rungs."""
 
     def __init__(self, td: str, rung: int = 0, answers: list | None = None, record: dict | None = None,
-                 findings: str = "major|wrong|q-system/a.py:3", **gh):
+                 findings: str = "major|wrong|q-system/a.py:3", finish: bool = True, **gh):
         self.t = Path(td)
         self.env = T.make_world(self.t)
+        self.env["CAP_TEST_UNREAD"] = "1"       # the harness marks open heads read; this file owns the unread ones
+        if finish:                              # no close before finish ran (road-08b)
+            T.finish_ran(self.env, "ASK-1", 10, "sana/ask-1", A)
         self.env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "kipi-system", "path": str(self.t / "repo")}])
         self.env["CAP_LADDER_REVIEWER"] = f"{sys.executable} {self.t}/bin/reviewer"
         (self.t / "repo").mkdir()
         (self.t / "reviews/codex").mkdir()
         (self.t / "bin/reviewer").write_text(REVIEWER)
         T.world(self.env, answers=answers or [], **gh)
-        (self.t / "state").mkdir()
+        (self.t / "state").mkdir(exist_ok=True)
         if rung:
             (self.t / "state/state.json").write_text(json.dumps({"ASK-1": {"rung": rung}}))
         if record:
@@ -129,8 +145,7 @@ class World:
         return any(c[:2] == ["pr", "close"] for c in T.log(self.env, "gh"))
 
 
-CLOSE = T.RCA + "DECISION: CLOSE\n"
-A = "a" * 40
+CLOSE = T.CLOSE_ANSWER
 
 
 def case_one_read_then_the_step(w: World) -> None:
@@ -148,7 +163,7 @@ def case_approved_takes_no_step(w: World) -> None:
 
 
 def case_keeps_pushing_ends_at_the_ladder(w: World) -> None:
-    """Refuse, push, refuse, push: each refused read costs a rung, and rung 4 closes the PR."""
+    """Refuse, push, refuse, push: each refused read costs a rung, and the closing rung closes the PR."""
     seen = []
     for i in range(6):
         if i:
@@ -158,8 +173,9 @@ def case_keeps_pushing_ends_at_the_ladder(w: World) -> None:
         seen.append((w.rung(), len(w.reads())))
         if w.closed():
             break
-    check("a PR that keeps pushing: rungs 1, 2, 3, then closed at rung 4 after its 4th read",
-          seen == [(1, 1), (2, 2), (3, 3), (4, 4)] and w.closed(), seen)
+    want = [(n, min(n, 3)) for n in range(1, CLOSES)] + [(CLOSES, 4)]
+    check("a PR that keeps pushing: every rung once, then closed at the closing rung after its 4th read",
+          seen == want and w.closed(), (seen, want))
 
 
 def case_second_push_in_one_rung(w: World) -> None:
@@ -168,21 +184,21 @@ def case_second_push_in_one_rung(w: World) -> None:
     check("a push during the read gets no second read: rung 1 is taken", w.reads() == [A] and w.rung() == 1, out)
 
 
-def case_last_read_is_kept_for_rung_4(w: World) -> None:
-    """3 reads gone before rung 3 (one approved, then moved): rung 3 gets none, rung 4 closes a read head."""
-    st = {"ASK-1": {"rung": 2, "unread_reads": {"o/r:sana/ask-1": {"landed": 3, "fails": 0}}}}
+def case_last_read_is_kept_for_the_closing_rung(w: World) -> None:
+    """3 reads gone before the rung below it (one approved, then moved): that rung gets none."""
+    st = {"ASK-1": {"rung": CLOSES - 2, "unread_reads": {"o/r:sana/ask-1": {"landed": 3, "fails": 0}}}}
     (w.t / "state/state.json").write_text(json.dumps(st))
     w.run()
-    check("rung 3 does not spend the last read", not w.reads() and w.rung() == 3, w.row())
+    check("the rung below the closing one does not spend the last read", not w.reads() and w.rung() == CLOSES - 1, w.row())
     w.push(sha(3))
     T.at(w.env, 1)
     out = w.run()
-    check("rung 4 closes a head that got the last read", w.reads() == [sha(3)] and w.closed(), out)
+    check("the closing rung closes a head that got the last read", w.reads() == [sha(3)] and w.closed(), out)
 
 
 def case_keeps_pushing_with_no_reads_left(w: World) -> None:
-    """PR #1613 round 2: with the reads used, rungs 4, 5, 6, 7 and 8 were all rescoped."""
-    st = {"ASK-1": {"rung": 3, "unread_reads": {"o/r:sana/ask-1": {"landed": 4, "fails": 0}}}}
+    """PR #1613 round 2: with the reads used, every closing rung was rescoped."""
+    st = {"ASK-1": {"rung": CLOSES - 1, "unread_reads": {"o/r:sana/ask-1": {"landed": 4, "fails": 0}}}}
     (w.t / "state/state.json").write_text(json.dumps(st))
     seen = []
     for i in range(5):
@@ -192,7 +208,8 @@ def case_keeps_pushing_with_no_reads_left(w: World) -> None:
         seen.append((w.rung(), w.closed()))
         if w.closed():
             break
-    check("no reads left: spared once at rung 4, closed at rung 5", seen == [(4, False), (5, True)] and not w.reads(), seen)
+    check("no reads left: spared once at the closing rung, closed at the next",
+          seen == [(CLOSES, False), (CLOSES + 1, True)] and not w.reads(), seen)
 
 
 def case_reads_run_out(w: World) -> None:
@@ -206,20 +223,46 @@ def case_reads_run_out(w: World) -> None:
 
 def case_pending_close_at_another_head(w: World) -> None:
     """A CLOSE decided at an older head is not finished on a head nobody read."""
-    st = {"ASK-1": {"rung": 3, "pending_close": {"kind": "CLOSE", "rca": "x", "text": CLOSE},
-                    "unread_reads": {"o/r:sana/ask-1": {"landed": 4, "fails": 0}}}}
+    st = {"ASK-1": {"rung": CLOSES - 1, "pending_close": {"kind": "CLOSE", "rca": "x", "text": CLOSE},
+                    "pending_close_head": sha(1), "unread_reads": {"o/r:sana/ask-1": {"landed": 4, "fails": 0}}}}
     (w.t / "state/state.json").write_text(json.dumps(st))
     out = w.run()
     check("a pending close is dropped at an unread head", not w.closed() and "pending_close" not in w.row()
-          and w.rung() == 4, out)
+          and w.rung() == CLOSES, out)
 
 
 def case_pending_close_after_the_pass(w: World) -> None:
-    st = {"ASK-1": {"rung": 3, "pending_close": {"kind": "CLOSE", "rca": "x", "text": CLOSE},
-                    "unread_reads": {"o/r:sana/ask-1": {"landed": 4, "fails": 0, "spared": True}}}}
+    st = {"ASK-1": {"rung": CLOSES - 1, "pending_close": {"kind": "CLOSE", "rca": "x", "text": CLOSE},
+                    "pending_close_head": A, "unread_reads": {"o/r:sana/ask-1": {"landed": 4, "fails": 0, "spared": True}}}}
     (w.t / "state/state.json").write_text(json.dumps(st))
     out = w.run()
     check("after the pass a pending close is finished as decided", w.closed() and not T.log(w.env, "fable"), out)
+
+
+def case_pending_close_at_an_approved_head(w: World) -> None:
+    """A CLOSE decided before the approval never cancels approved work: the pass comes first."""
+    pending = {"rung": CLOSES - 1, "pending_close": {"kind": "CLOSE", "rca": "x", "text": CLOSE}}
+    ready = {"statusCheckRollup": [{"__typename": "CheckRun", "name": "validate", "status": "COMPLETED",
+                                    "conclusion": "SUCCESS"}],
+             "mergeable": "MERGEABLE", "isDraft": False, "autoMergeRequest": {"mergeMethod": "SQUASH"}}
+    red = dict(ready, autoMergeRequest=None, statusCheckRollup=[dict(ready["statusCheckRollup"][0], conclusion="FAILURE")])
+    w.env["CAP_TEST_NO_REWORK"] = "1"
+    for label, at, fields in (("same head, ready to merge", A, ready), ("same head, a red check", A, red),
+                              ("older head, a red check", sha(1), red)):
+        (w.t / "state/state.json").write_text(json.dumps({"ASK-1": dict(pending, pending_close_head=at)}))
+        g = json.loads((w.t / "gh-world.json").read_text())
+        g["o/r"][0].update(fields)
+        (w.t / "gh-world.json").write_text(json.dumps(g))
+        T.led(w.env, "record-capout", "ASK-1", "capped")      # an approved head has no round cap
+        out = w.run()
+        canceled = any(x.get("op") == "state" for x in T.writes(w.env))
+        ok = not w.closed() and not canceled
+        if fields is ready:       # GitHub merges it: no rung at all
+            ok = ok and w.rung() == CLOSES - 1 and "waits on GitHub" in out
+        else:
+            ok = (ok and any(v.get("spared") for v in (w.row().get("unread_reads") or {}).values())
+                  and "pending_close" not in w.row())
+        check(f"an approved head with a pending close, {label}: not closed, not canceled", ok, (out, w.row()))
 
 
 def case_delta_tries_are_the_tries(w: World) -> None:
@@ -240,6 +283,7 @@ def case_no_new_reads_for_a_new_number(w: World) -> None:
     (w.t / "state/state.json").write_text(json.dumps(st))
     g = json.loads((w.t / "gh-world.json").read_text())
     g["o/r"][0]["number"] = 11
+    T.finish_ran(w.env, "ASK-1", 11, "sana/ask-1", A)
     (w.t / "gh-world.json").write_text(json.dumps(g))
     (w.t / "reviews/.round-cap-o_r-pr-11").write_text("")
     out = w.run()
@@ -289,12 +333,12 @@ def case_open_major_gets_no_read(w: World) -> None:
 
 def case_open_major_is_not_closed_unread(w: World) -> None:
     out = w.run()
-    check("the same at rung 4: no read, and the unread head is not closed", not w.reads() and not w.closed()
-          and w.rung() == 4, out)
+    check("the same at the closing rung: no read, and the unread head is not closed", not w.reads() and not w.closed()
+          and w.rung() == CLOSES, out)
     w.push(sha(2))
     T.at(w.env, 1)
     out = w.run()
-    check("pushed again with the same open major: closed at rung 5", not w.reads() and w.closed(), out)
+    check("pushed again with the same open major: closed at the next rung", not w.reads() and w.closed(), out)
 
 
 def case_released_major_is_not_open(w: World) -> None:
@@ -352,6 +396,19 @@ def case_review_that_does_not_land(w: World) -> None:
     check("and the next rung's head can be read again", rungs[4] == (4, 2), rungs)
 
 
+def case_no_checkout_is_a_failed_try(w: World) -> None:
+    """A repo with no checkout here: the step was taken at once, on a head nobody had read."""
+    w.env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "kipi-system"}])
+    rungs, outs = [], []
+    for _ in range(4):
+        w.cap()
+        w.answered()
+        outs.append(w.run())
+        rungs.append(w.rung())
+    check("no checkout: red, and no step until 3 tries failed", rungs == [0, 0, 0, 1] and not w.reads(), rungs)
+    check("and the line says what is missing", all("no checkout" in o for o in outs[:3]), outs[0][-300:])
+
+
 # Every reviewer with tools is out. The code of PR #1613 used the pass at the 3rd failed read
 # and closed the PR at the 6th, with a push in between.
 SEATS_OUT = {
@@ -393,7 +450,8 @@ def case_outage_counts_nothing(w: World, seat: str) -> None:
 
 
 def case_whose_verdict_ends_an_outage(w: World) -> None:
-    m, since = _ladder_module(w), "2026-11-09T04:40:00Z"
+    m, since = ladder_module(), "2026-11-09T04:40:00Z"
+    m.REVIEWS = w.t / "reviews"
     w.record("", {"pr": 10, "verdict": "REQUEST CHANGES", "usable": True, "head_sha": sha(3),
                   "ts": "2026-11-09T04:50:00Z", "reviewed_by": OPUS})
     got = [m.seats_answered("o/r", 10, since)]
@@ -407,28 +465,12 @@ def case_whose_verdict_ends_an_outage(w: World) -> None:
           got == [False, False, False, True], got)
 
 
-def case_cap_rate_route_keeps_the_pass(w: World) -> None:
-    """The rescope for a low cap rate leaves the pass alone, and rung 6 ends it."""
-    m = _ladder_module(w)
-    low = dict(MOVES[0], low=True)
-
-    def climb(rung: int, spared: bool = False) -> dict:
-        return _climb_once(m, (rung, 4, 0, spared, "unread"), low)
-
-    got = [climb(3)["next"][0][3], climb(4)["next"][0][3]]
-    check("rescoped for a low cap rate at rungs 4 and 5: the pass is unused", got == [False, False], got)
-    got = climb(5)
-    check("rung 6 is a closing step whatever the rate says; the unread head gets its pass there",
-          not got["closed"] and got["next"][0][3] is True, got)
-    check("and the next one closes", bool(climb(6, spared=True)["closed"]))
-    check("the note promises another rescope only while there is one",
-          "to rescope again" in m.next_step_line(4, routed=True)
-          and "to rescope again" not in m.next_step_line(5, routed=True))
-
-
 def case_close_names_approved_work(w: World) -> None:
-    m, said = _ladder_module(w), []
+    m, said = ladder_module(), []
+    m.REVIEWS = w.t / "reviews"
     m.run = lambda cmd, *_a, **_k: (said.append(cmd[-1]), (0, ""))[1]
+    m.close_facts_now = lambda *_a: {"live_head": A, "remote_head": A, "gate_ok": True}
+    m.may_close, m.head_read = lambda *_a: True, lambda *_a: True
     pr = {"number": 10, "headRefOid": A}
     for rec in ({"verdict": "APPROVE WITH NITS", "head_sha": A}, {"verdict": "REQUEST CHANGES", "head_sha": A},
                 {"verdict": "APPROVE", "head_sha": sha(1)}):
@@ -462,7 +504,7 @@ def case_push_during_the_decision(w: World) -> None:
         "w['o/r'][0]['headRefOid'] = '%s'\njson.dump(w, open(W + '/gh-world.json', 'w'))\n"
         "print(json.dumps({\"rca_path\": p}))" % sha(9))))
     out = w.run()
-    check("a push during the decision: not closed, no rung, red", not w.closed() and w.rung() == 3 and "is not at" in out, out)
+    check("a push during the decision: not closed, no rung, red", not w.closed() and w.rung() == CLOSES - 1 and "is not at" in out, out)
     check("that was the branch's one pass", w.row().get("unread_reads", {}).get("o/r:sana/ask-1", {}).get("spared") is True, w.row())
     w.push(A)                                   # a read head; the decision run pushes again
     out = w.run()
@@ -473,34 +515,46 @@ def case_gh_fault_before_the_close(w: World) -> None:
     """GitHub cannot say where the PR is: nothing is closed and the pass is not spent."""
     out = w.run()
     check("a fault before the close: not closed, no rung, no pass spent",
-          not w.closed() and w.rung() == 3 and "is not at" in out and not w.row().get("unread_reads"), (out, w.row()))
+          not w.closed() and w.rung() == CLOSES - 1 and "could not be read" in out and not w.row().get("unread_reads"), (out, w.row()))
 
 
 # EVERY WAY A BRANCH GOES THROUGH THE LADDER. Both majors of PR #1613 were a state nobody had
 # listed. So this lists them: reads used 0 to 4, the head unread, refused or approved, the next
-# rung 1 to 5, the pass used or not. From each one the real climb() is driven through every move
+# rung 1 to one past the closing one, the pass used or not, and the finish: ran, or asked for
+# 0 to 3 times and never ran (road-08b: no close before finish ran, or its asks are used). From the
+# finish rung on also a CLOSE decided earlier and not finished yet, at this head or at an older one.
+# After each finish rung both ways are followed: it ran, and it did not. From each one the real climb() is driven through every move
 # below, with a new commit or none after each run, until the PR is closed. The stubs answer for GitHub,
 # the reviewer and Fable; the cases above run those for real.
-# A move is also made under a low cap rate, and a failed read also in an outage.
-# Left out, because no move of the branch ends them: a lane marker, and GitHub giving no head
-# right before a close. An outage has no end here either: it must change nothing, checked per state.
+# A failed read is also made in an outage. An outage has no end here: it must change nothing,
+# and that is checked at every state.
+# How long the ladder waits for a finish that never comes is case_a_finish_that_never_runs_ends.
+# Left out, because no move of the branch ends them: a lane marker, and GitHub giving no head right before a close.
 HEADS = ("unread", "refused", "approved")
 MOVES = [dict(review=v, major=m, moved=d) for d in (False, True) for v, m in (
     ("refuse", ""), ("refuse+push", ""), ("approve", ""), ("approve+push", ""), ("none", ""), ("refuse", "a.py"),
     ("refuse", None))]
-MOVES += [dict(m, low=True) for m in MOVES]
 OUTAGE = [dict(review="none", major=m, moved=False, outage=True) for m in ("", None)]
-ROUTES = [(landed, head, rung, spared) for landed in range(5) for head in HEADS for rung in range(5)
-          for spared in (False, True)]
+RAN = "ran"
+FINISH = (RAN, 0, 1, 2, 3)
+ROUTES = [(landed, head, rung, spared, finish) for landed in range(5) for head in HEADS for rung in range(CLOSES + 1)
+          for spared in (False, True) for finish in FINISH]
+ROUTES = ([(*r, "") for r in ROUTES]
+          + [(*r, at) for r in ROUTES if r[2] >= CLOSES - 1 for at in ("this head", "older head")])
 
 
 def _climb_once(m, start: tuple, move: dict) -> dict:
     """One run of climb() from `start` under one move. The next row state, what was read and closed."""
-    rung, landed, fails, spared, head = start
+    rung, landed, fails, spared, head, finish, pending = start
     # `fails` counts the last try too, which is still to be judged ("try_at").
     seen = {"landed": landed, "fails": max(fails - 1, 0), **({"spared": True} if spared else {}),
             **({"try_at": "t"} if fails else {})}
     row = {"rung": rung, "unread_reads": {"o/r:sana/ask-1": seen}}
+    if finish != RAN:
+        row["finish_asks"] = {"o/r:sana/ask-1": finish}
+    if pending:
+        row.update(pending_close={"kind": "CLOSE", "rca": "p", "text": CLOSE},
+                   pending_close_head=A if pending == "this head" else sha(7))
     pr = {"number": 10, "headRefName": "sana/ask-1", "headRefOid": A}
     w = {"live": A, "read": {A: head} if head != "unread" else {}, "reads": 0, "closed": ""}
 
@@ -529,7 +583,7 @@ def _climb_once(m, start: tuple, move: dict) -> dict:
     for name, fn in {"head_read": lambda _s, h: h in w["read"], "open_major": lambda *_a: move["major"],
                      "live_head": lambda *_a: w["live"], "run_logged": review, "review_record": record,
                      "decide": decide, "apply_decision": close, "late_lane": lambda *_a, **_k: "",
-                     "rung_zero": lambda *_a: None, "split_gate": lambda *_a: (0.02 if move.get("low") else None, "n/a"),
+                     "rung_zero": lambda *_a: None, "finish_taken": lambda *_a: finish == RAN,
                      "seats_answered": lambda *_a: not move.get("outage"),
                      "raise_one_round": lambda *_a: None, "rca": lambda *_a: ("p", ""), "gate_note": lambda *_a: "",
                      "ledger": lambda *_a: (0, ""), "run": lambda *_a, **_k: (0, ""), "clear_caps": lambda *_a: None,
@@ -542,22 +596,20 @@ def _climb_once(m, start: tuple, move: dict) -> dict:
             [{"slug": "o/r", "path": "/nowhere"}], [])
     now = state["ASK-1"]
     s = now["unread_reads"]["o/r:sana/ask-1"]
-    # A new commit, or none: the cap comes back at the head as it is now.
-    return {"next": [(now["rung"], s["landed"], s["fails"] + bool(s.get("try_at")), bool(s.get("spared")), h)
-                     for h in sorted({"unread", w["read"].get(w["live"], "unread")})],
+    asks = (now.get("finish_asks") or {}).get("o/r:sana/ask-1", 0)
+    # A new commit, or none: the cap comes back at the head as it is now. A finish that was
+    # asked for in this run ran, or it did not.
+    after = [RAN] if finish == RAN else [asks, RAN] if asks > finish else [asks]
+    here = w["read"].get(w["live"], "unread")
+    left = "" if not now.get("pending_close") else "this head" if now.get("pending_close_head") == w["live"] else "older head"
+    return {"next": [(now["rung"], s["landed"], s["fails"] + bool(s.get("try_at")), bool(s.get("spared")), h, f, left if h == here else left and "older head")
+                     for h in sorted({"unread", here}) for f in after],
             "reads": w["reads"], "closed": w["closed"]}
 
 
-def _ladder_module(w: World):
-    os.environ.update({k: v for k, v in w.env.items() if k.startswith("CAP_LADDER_")})
-    lspec = importlib.util.spec_from_file_location("ladder_every_way", LADDER)
-    m = importlib.util.module_from_spec(lspec)
-    lspec.loader.exec_module(m)
-    return m
-
-
 def case_every_way_through(w: World) -> None:
-    m = _ladder_module(w)
+    os.environ.update({k: v for k, v in w.env.items() if k.startswith("CAP_LADDER_")})
+    m = ladder_module()
     done: dict = {}       # state -> (most runs to the end, most reads to the end)
     bad: list = []
 
@@ -574,26 +626,62 @@ def case_every_way_through(w: World) -> None:
                 if tried and ((n[0], n[1], n[3]) != (s[0], s[1], s[3]) or n[2] > max(s[2], 1) or got["closed"]):
                     bad.append(("an outage changed something", s, move, got))
             for move in MOVES:
-                if move.get("low") and s[0] < 3:
-                    continue                  # the rate is read from rung 4 on
                 got = _climb_once(m, s, move)
-                if move.get("low") and s[0] < 5 and (got["closed"] or got["next"][0][3] != s[3]):
-                    bad.append(("a low cap rate closed it or used the pass", s, move))
                 if got["closed"] in ("unread", "approved") and not s[3]:
                     bad.append((f"closed at an {got['closed']} head with the pass unused", s, move))
-                if got["closed"] and s[0] < 3:
-                    bad.append(("closed before rung 4", s, move))
+                if got["closed"] and s[0] < CLOSES - (2 if s[5] == m.FINISH_TRIES else 1):
+                    bad.append(("closed before the closing rung", s, move))
+                if got["closed"] and s[5] != RAN and s[5] < m.FINISH_TRIES:
+                    bad.append(("closed with no finish run and asks left", s, move))
                 for a, b in [(0, 0)] if got["closed"] else [walk(n, path + (s,)) for n in got["next"]]:
                     runs, reads = max(runs, a + 1), max(reads, b + (got["reads"] and move["review"] != "none"))
             done[s] = (runs, reads)
         return done[s]
 
-    for landed, head, rung, used in ROUTES:
-        runs, reads = walk((rung, landed, 0, used, head), ())
+    for landed, head, rung, used, finish, pending in ROUTES:
+        runs, reads = walk((rung, landed, 0, used, head, finish, pending), ())
         if reads > 4 - landed:
-            bad.append(("more than 4 reads", landed, head, rung, used, reads))
+            bad.append(("more than 4 reads", landed, head, rung, used, finish, reads))
     check(f"all {len(ROUTES)} states end, under every move, with at most 4 reads and no unread or approved head "
           f"closed before the pass (longest: {max(r for r, _ in done.values())} runs)", not bad, bad[:4])
+
+
+def case_a_finish_that_never_runs_ends(w: World) -> None:
+    """Run after run on one row that is kept: the finish has no record, fails, or cannot start."""
+    os.environ.update({k: v for k, v in w.env.items() if k.startswith("CAP_LADDER_")})
+    got, bad = {}, []
+    for finish in ("no record", "failed", "cannot start"):
+        for pushes in (False, True):
+            for head in ("refused", "unread"):
+                m = ladder_module()
+                live, closed = [A], []
+                pr = {"number": 10, "headRefName": "sana/ask-1"}
+                for name, fn in {"head_read": lambda *_a: head == "refused", "live_head": lambda *_a: live[0],
+                                 "review_record": lambda *_a, **_k: {}, "late_lane": lambda *_a, **_k: "",
+                                 "rung_zero": lambda *_a: None, "last_merge": lambda *_a: "",
+                                 "decide": lambda *_a, **_k: {"kind": "CLOSE", "rca": "p", "text": CLOSE},
+                                 "apply_decision": lambda *_a, **_k: closed.append(1) or "closed",
+                                 "open_from_branch": lambda *_a: (False, ""), "raise_one_round": lambda *_a: None,
+                                 "rca": lambda *_a: ("p", ""), "gate_note": lambda *_a: "", "ledger": lambda *_a: (0, ""),
+                                 "run": lambda *_a, **_k: (0, ""), "clear_caps": lambda *_a: None,
+                                 "write_state": lambda *_a: None, "say": lambda *_a: None}.items():
+                    assert hasattr(m, name), name
+                    setattr(m, name, fn)
+                m.cap_states.run_ended = lambda *_a, **_k: finish == "failed"
+                state = {"ASK-1": {"rung": CLOSES - 2, "unread_reads": {"o/r:sana/ask-1": {"landed": 4, "fails": 0}}}}
+                runs = 0
+                while not closed and runs < 80:
+                    runs += 1
+                    if pushes:
+                        live[0] = sha(runs)
+                    one = None if finish == "cannot start" else dict(pr, headRefOid=live[0])
+                    m.climb("ASK-1", ["reviewcap:o/r#10"], {"title": "t"}, one, "o/r", state, True, [], [])
+                asks = max((state["ASK-1"].get("finish_asks") or {"": 0}).values())
+                got[(finish, "pushes" if pushes else "stands", head)] = runs
+                if not closed or asks != m.FINISH_TRIES:
+                    bad.append((finish, pushes, head, runs, asks, len(closed)))
+    check(f"a finish with no record, that fails or cannot start is asked for 3 times, then decide follows: runs {got}",
+          not bad, bad)
 
 
 REFUSED = {"verdict": "REQUEST CHANGES", "reviewed_by": OPUS}
@@ -610,12 +698,15 @@ def _said(body: str, at: str = "2026-11-09T04:00:00Z") -> list:
 FIXED = [{"f": "q-system/a.py", "p": "@@ -1 +1 @@\n+another fix", "s": "4"}]
 OUTAGE_WORLD = {"record": REFUSED, "own_diffs": {sha(1): SAME, A: FIXED, sha(5): FIXED}, "fable": {"ASK-1": [CLOSE] * 9}}
 CASES = [
+    (case_pending_close_at_an_approved_head, {"record": {"verdict": "APPROVE", "reviewed_by": OPUS, "head_sha": A},
+                                              "fable": {"ASK-1": [T.RCA] * 4 + [CLOSE]}}),
     (case_every_way_through, {}),
+    (case_a_finish_that_never_runs_ends, {"finish": False}),
     (case_one_read_then_the_step, {}),
     (case_approved_takes_no_step, {"answers": [{"verdict": "APPROVE WITH NITS"}]}),
-    (case_keeps_pushing_ends_at_the_ladder, {"fable": {"ASK-1": [T.RCA, T.RCA, T.RCA, CLOSE]}}),
+    (case_keeps_pushing_ends_at_the_ladder, {"fable": {"ASK-1": [T.RCA] * (CLOSES - 1) + [CLOSE]}}),
     (case_second_push_in_one_rung, {"answers": [{"push": sha(2)}]}),
-    (case_last_read_is_kept_for_rung_4, {"fable": {"ASK-1": [T.RCA, CLOSE]}}),
+    (case_last_read_is_kept_for_the_closing_rung, {"fable": {"ASK-1": [T.RCA, CLOSE]}}),
     (case_keeps_pushing_with_no_reads_left, {"fable": {"ASK-1": [T.RCA] + [CLOSE] * 4}}),
     (case_reads_run_out, {"fable": {"ASK-1": [CLOSE]}}),
     (case_pending_close_at_another_head, {}),
@@ -627,7 +718,7 @@ CASES = [
     (case_demoted_opus_record_is_a_read, {"record": dict(DEMOTED, head_sha=A)}),
     (case_demoted_unread_head, {"record": DEMOTED, "own_diffs": {sha(1): SAME, A: SHIFTED}}),
     (case_open_major_gets_no_read, {"record": REFUSED, "own_diffs": {sha(1): SAME, A: SHIFTED}}),
-    (case_open_major_is_not_closed_unread, {"record": REFUSED, "own_diffs": {sha(1): SAME, A: SHIFTED, sha(2): SAME}, "rung": 3,
+    (case_open_major_is_not_closed_unread, {"record": REFUSED, "own_diffs": {sha(1): SAME, A: SHIFTED, sha(2): SAME}, "rung": CLOSES - 1,
                                             "fable": {"ASK-1": [T.RCA, CLOSE]}}),
     (case_released_major_is_not_open, {"record": REFUSED, "findings": RELEASED}),
     (case_decorated_location_fixed, {"record": REFUSED, "findings": DECORATED}),
@@ -644,11 +735,11 @@ CASES = [
     *[(functools.partial(case_outage_counts_nothing, seat=seat), dict(OUTAGE_WORLD, rung=rung))
       for seat in SEATS_OUT for rung in (3, 4)],
     (case_whose_verdict_ends_an_outage, {}),
-    (case_cap_rate_route_keeps_the_pass, {}),
     (case_close_names_approved_work, {}),
+    (case_no_checkout_is_a_failed_try, {}),
     (case_killed_run_is_a_try, {}),
-    (case_push_during_the_decision, {"rung": 3, "record": dict(REFUSED, head_sha=A), "fable": {"ASK-1": [CLOSE, CLOSE]}}),
-    (case_gh_fault_before_the_close, {"rung": 3, "record": dict(REFUSED, head_sha=A), "fable": {"ASK-1": [CLOSE]},
+    (case_push_during_the_decision, {"rung": CLOSES - 1, "record": dict(REFUSED, head_sha=A), "fable": {"ASK-1": [CLOSE, CLOSE]}}),
+    (case_gh_fault_before_the_close, {"rung": CLOSES - 1, "record": dict(REFUSED, head_sha=A), "fable": {"ASK-1": [CLOSE]},
                                       "head_fault": True}),
 ]
 

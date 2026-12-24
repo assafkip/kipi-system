@@ -92,7 +92,7 @@ risk_kick_second_seat() {
     # Test seam: a stub replaces the start and runs in the foreground, once per sha.
     [ -f "$stamp" ] && { echo "  second seat already started for ${sha:0:12}"; return 0; }
     mkdir -p "$(dirname "$stamp")" && : > "$stamp"
-    KIPI_ROUTE_SEAT="$seat" $KIPI_RISK_SECOND_SEAT_KICK "$PR" "$sha" >/dev/null 2>&1 || true
+    KIPI_ROUTE_SEAT="$seat" KIPI_REVIEW_SEAT="$seat" $KIPI_RISK_SECOND_SEAT_KICK "$PR" "$sha" >/dev/null 2>&1 || true
     return 0
   fi
   # Never from a fixture world: a run whose HOME is not the account's home would
@@ -106,7 +106,7 @@ risk_kick_second_seat() {
   local args=("$PR" --engine codex --post) out
   [ -n "${ISSUE:-}" ] && args+=(--issue "$ISSUE")
   [ -n "${TARGET_REPO_ARG:-}" ] && args+=(--repo "$TARGET_REPO_ARG")
-  out="$(KIPI_ROUTE_SEAT="$seat" python3 - "$stamp" "$sha" \
+  out="$(KIPI_ROUTE_SEAT="$seat" KIPI_REVIEW_SEAT="$seat" python3 - "$stamp" "$sha" \
            "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" \
            bash "$SCRIPT_DIR/pr-review-agent.sh" "${args[@]}" <<'PY'
 import fcntl, json, os, subprocess, sys, time
@@ -255,13 +255,14 @@ def load(p):
 p, s = load(prim), load(sec)
 if not (s.get("head_sha") == sha and s.get("usable") is True and str(s.get("verdict", "")).startswith("APPROVE")):
     sys.exit(1)
-same = lambda a, b: str(a or "").strip() == str(b or "").strip()
 try:
     spec = importlib.util.spec_from_file_location("review_tier_seat", tier)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-    same = getattr(m, "same_model", same)
+    same = m.same_model
 except Exception:
-    pass
+    # No classifier: treat the seat as the same model. A second opinion is the
+    # thing that must be proven, and a failed read proves nothing.
+    sys.exit(0)
 sys.exit(0 if same(s.get("reviewed_by"), p.get("reviewed_by")) else 1)
 PY
 }

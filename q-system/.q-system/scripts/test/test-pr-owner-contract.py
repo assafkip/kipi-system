@@ -236,6 +236,9 @@ promise("P61", "a lessons PR whose restack conflicted at the same two heads retu
         "Once the conflict is recorded at this PR head and base",
         "restacks a moved PR head or main", "the same two heads go to the 48h",
         "which closes the PR, and lessons-daily.sh")
+promise("P62", "the reviewer's exit 14 is a refusal (cap or reopen), not a failed review: no alert, not asked again at that "
+        "head; cap-ladder.py owns the next step",
+        "REVIEW_REFUSED_RC", "the reviewer refused this head (cap or reopen)")
 
 EXEMPT = [
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
@@ -1484,6 +1487,21 @@ holds("P12", "the reviewer's exit 9 (no review ran, a machine condition): exit 2
 holds("P12", "... and 9 is the code pr-review-agent.sh itself names as the machine's, not the PR's",
       (po.REVIEW_ENV_RC, "A condition of the machine (exit 9), not of the PR" in (SCRIPTS / "pr-review-agent.sh").read_text()),
       (9, True))
+
+REPOS.clear()
+sp = fresh_state("G6r")
+GRF = repo("o/grefused", "grefused")
+add(GRF, 1, "feat/a")
+REVIEW_RC[0] = 14
+rc0, G6c = run_main("G6c", ["--apply"], NOW)
+rec14 = (json.loads(sp.read_text()).get("reviews") or {}).get(f"{GRF}#1")
+rc1, G6d = run_main("G6d", ["--apply"], NOW + H)
+REVIEW_RC[0] = 0
+holds("P62", "the reviewer's exit 14: recorded as asked, no alert, exit 0, and not asked again an hour later",
+      ([a[3] for a in reviews(G6c)], rc0, bool(rec14), len(sink_calls(G6c, 1)), [a[3] for a in reviews(G6d)], rc1),
+      (["1"], 0, True, 0, [], 0))
+holds("P62", "... and 14 is the code pr-review-agent.sh itself exits with on a refusal",
+      (po.REVIEW_REFUSED_RC, "REVIEW_REFUSED=14" in (SCRIPTS / "pr-review-agent.sh").read_text()), (14, True))
 
 REPOS.clear()
 fresh_state("G7")

@@ -1616,6 +1616,70 @@ def test_claude_is_found_off_a_launchd_path(monkeypatch, tmp_path):
     assert mod.claude_binary() is None
 
 
+def test_rca_call_uses_opus_with_tools_and_a_read_only_allowlist(monkeypatch, tmp_path):
+    """The cap RCA reads the finding and CI with tools, on the routed Opus model.
+
+    It is not the triage call: the token-guard escalation keeps `--tools ""`,
+    pinned above. This one gets Read, Grep, Glob and read-only Bash only.
+    """
+    mod = _escalate_module()
+    seen = {}
+
+    def fake_call(packet, timeout, model=None, tools=None, extra_args=None):
+        seen.update({"timeout": timeout, "model": model, "tools": tools,
+                     "extra_args": list(extra_args or [])})
+        return "SURFACE: s\nSTRUCTURAL: t\nSTOP: u\nNEXT: n\nREFUTE: r", None
+
+    monkeypatch.setattr(mod, "rca_model", lambda: "claude-opus-5")
+    monkeypatch.setattr(mod, "collect_rca_sources", lambda *a, **k: [])
+    monkeypatch.setattr(mod, "call_fable", fake_call)
+    monkeypatch.setattr(mod, "_write_rca", lambda *a, **k: str(tmp_path / "rca.md"))
+    monkeypatch.setattr(mod, "_post_rca", lambda *a, **k: True)
+    monkeypatch.setattr(mod, "log_row", lambda row: None)
+    monkeypatch.delenv("KIPI_FABLE_RCA_TIMEOUT", raising=False)
+    out = mod.rca_escalate("ASK-1", "rca", "10", "sana/ask-1", "capped")
+    assert out["escalated"] is True
+    assert seen["model"] == "claude-opus-5"
+    assert seen["tools"] == "Read,Grep,Glob,Bash"
+    assert seen["timeout"] == 540
+    joined = " ".join(seen["extra_args"])
+    for allowed in ("Read", "Grep", "Glob", "gh pr view", "gh pr diff",
+                    "gh pr checks", "gh run view", "git log", "git show", "git diff"):
+        assert allowed in joined, (allowed, joined)
+    assert "--add-dir" in seen["extra_args"]
+    assert "--allowedTools" in seen["extra_args"]
+
+
+def test_rca_model_falls_back_to_opus(monkeypatch):
+    mod = _escalate_module()
+    def broken(*a, **k):
+        raise OSError("no model_route")
+    monkeypatch.setattr(mod.subprocess, "run", broken)
+    assert mod.rca_model() == "claude-opus-5"
+
+
+def test_rca_ask_and_writeup_name_the_runner(monkeypatch, tmp_path):
+    from pathlib import Path
+    mod = _escalate_module()
+    assert "Check the finding and the CI result with your tools" in mod.RCA_ASK
+    monkeypatch.setenv("CAP_RCA_DIR", str(tmp_path))
+    path = mod._write_rca("ASK-1", "rca", "SURFACE: s", "why", "claude-opus-5")
+    assert path
+    assert Path(path).parent == tmp_path
+    assert "claude-opus-5" in Path(path).read_text()
+
+
+def test_decide_ask_has_no_split():
+    """SPLIT and split-close are gone from every decision ask."""
+    mod = _escalate_module()
+    assert set(mod.DECIDE_ASK) == {"any"}
+    for text in mod.DECIDE_ASK.values():
+        assert "split" not in text.lower(), text
+        assert "EVIDENCE:" in text
+        assert "DECISION: CLOSE" in text
+        assert "BLOCKED-ON" in text
+
+
 def test_rule_names_the_model_the_door_calls():
     """RULE-2026-11-30-FABLEMODEL: .claude/rules/fable-escalation.md names the model
     fable-escalate.py actually calls. Scar (2026-11-30, PR #958): the constant moved to

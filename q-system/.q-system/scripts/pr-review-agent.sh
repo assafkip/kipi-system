@@ -143,6 +143,34 @@ if [ -z "$_SKEL_TOPLEVEL" ] || [ "$_SKEL_TOPLEVEL" != "$_SKEL_PHYS" ]; then
   exit 2
 fi
 unset _SKEL_TOPLEVEL _SKEL_PHYS
+
+# AN OLD LANE COPY HANDS OVER TO THE DEPLOYED REVIEWER (ASK-7444). A fix to this script reached a
+# hand-started review only when the lane took main: on 2026-12-23, half an hour after the fix for
+# 100 needless GitHub reads per review was deployed, a review from a lane still made them, and 33
+# lane copies were old. Kept on its own copy: a lane that changes the reviewer (its test drives
+# must run what it wrote), a copy that is not behind the deployed one, and any checkout of another
+# git store, which is what every fixture and every instance is.
+hand_over_to_deployed() {
+  local dep base d="q-system/.q-system/scripts"
+  dep="${KIPI_REVIEW_DEPLOYED:-$HOME/.local/state/kipi/dispatch/kipi-system}"
+  [ -z "${KIPI_REVIEW_HANDED_OVER:-}" ] && [ -f "$dep/$d/pr-review-agent.sh" ] || return 0
+  [ "$(git -C "$SKEL" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = \
+    "$(git -C "$dep" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ] || return 0
+  dep="$(cd "$dep" && pwd -P)"
+  base="$(git -C "$SKEL" merge-base HEAD "$(git -C "$dep" rev-parse HEAD 2>/dev/null)" 2>/dev/null)" || return 0
+  set -- "$dep" "$base" "$d/pr-review-agent.sh" "$d/*-lib.sh" "$d/fleet-run.sh" "$d/model_route.py"
+  shift 2
+  git -C "$dep" diff --quiet "$base" HEAD -- "$@" && return 0   # the deployed copy has nothing newer
+  git -C "$SKEL" diff --quiet "$base" -- "$@" || return 0       # this lane changes the reviewer
+  HAND_OVER_TO="$dep/$d/pr-review-agent.sh"
+}
+HAND_OVER_TO=""; hand_over_to_deployed
+if [ -n "$HAND_OVER_TO" ]; then
+  echo "pr-review-agent: this copy is older than the deployed reviewer, so the deployed one runs: $HAND_OVER_TO" >&2
+  # The PR stays the same one: --repo goes along, and without it both copies resolve to this repo.
+  export KIPI_REVIEW_HANDED_OVER=1
+  exec bash "$HAND_OVER_TO" "$@"
+fi
 SYNC="$SCRIPT_DIR/linear-sync.py"
 OUT_DIR="$HOME/.config/kipi/pr-reviews"
 # KIPI_REVIEW_TIMEOUT overrides the cap for one run (ASK-4511). It was hardcoded,
@@ -528,8 +556,28 @@ command -v gh >/dev/null 2>&1 || { echo "gh CLI required" >&2; exit 1; }
 # the other way (a push between here and the reviewer's own `gh pr diff`) pins
 # the OLDER sha, which reads as drift and routes to a re-review. Safe direction.
 # The sha is first in the tuple so a tab inside a PR title cannot displace it.
-PR_META="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefOid,title -q '.headRefOid + "\t" + .title' 2>/dev/null)" \
-  || { echo "no PR #$PR" >&2; exit 1; }
+#
+# A READ GITHUB REFUSED IS NOT "NO PR" (ASK-7444). On 2026-12-23 this printed "no PR #1552" three
+# times while GitHub's hourly limit was used up. gh_read.py exits 75 for that and says when the
+# limit resets; the review waits for the reset once and asks again. Nothing has been claimed yet,
+# so no round and no failure is counted. Exit 9 is the code every caller already reads as the
+# machine's condition: the worker releases the start and spends no attempt on it.
+GH_READ=(gh); [ -f "$SCRIPT_DIR/gh_read.py" ] && GH_READ=(python3 "$SCRIPT_DIR/gh_read.py")
+_meta_err="$(mktemp "${TMPDIR:-/tmp}/review-meta.XXXXXX")"
+read_meta() { "${GH_READ[@]}" pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefOid,title -q '.headRefOid + "\t" + .title' 2>"$_meta_err"; }
+PR_META="$(read_meta)"; _meta_rc=$?
+if [ "$_meta_rc" = 75 ]; then
+  _wait="$(sed -n 's/.*(in \([0-9]*\)s).*/\1/p' "$_meta_err")"
+  echo "PR #$PR: $(cat "$_meta_err"). No round and no failure is counted; asking again in ${_wait:=60}s." >&2
+  sleep "${KIPI_REVIEW_REFUSED_WAIT_S:-$_wait}"
+  PR_META="$(read_meta)"; _meta_rc=$?
+fi
+if [ "$_meta_rc" != 0 ]; then
+  if [ "$_meta_rc" = 75 ]; then echo "PR #$PR: $(cat "$_meta_err"). No review ran, no round and no failure is counted (a condition of the machine, exit 9)." >&2; _meta_rc=9
+  else echo "no PR #$PR: $(head -c 200 "$_meta_err" | tr '\n' ' ')" >&2; _meta_rc=1; fi
+  rm -f -- "$_meta_err"; exit "$_meta_rc"
+fi
+rm -f -- "$_meta_err"
 HEAD_SHA="${PR_META%%$'\t'*}"
 PR_TITLE="${PR_META#*$'\t'}"
 # --issue MUST BE THIS PR'S ISSUE (ASK-6916). The 2026-12-11 run above posted a
@@ -768,13 +816,21 @@ post_reviewer_status() {
 # that review-rounds.py `allow` honours only when the ladder's own raises.jsonl holds the
 # same row. Extra rounds for a PRD or an issue go through review-cap-decide.py.
 MAX_ROUNDS=3
+REVIEW_REFUSED=14
 # Count only USABLE rounds. A provider blip or auth failure still leaves a
 # review .md on disk, and counting those would cap a PR nobody ever reviewed
 # (PR review round 1, major). review_is_usable is the same predicate that
 # decides whether a round may set the gate, so "a round" means one thing.
 PRIOR_ROUNDS=0
 for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
-  [ -f "$_f" ] && review_is_usable "$_f" && PRIOR_ROUNDS=$((PRIOR_ROUNDS + 1))
+  [ -f "$_f" ] || continue
+  review_is_usable "$_f" || continue
+  # Both this per-PR count and review-rounds.py count ask round_counts, and the
+  # larger wins. Fixing only one count leaves the other one capping no-tools
+  # rounds, so both call the same verb. A failed python read prints no 0, so
+  # the round counts: unknown is not a free round.
+  _counts="$(python3 "$SCRIPT_DIR/review-rounds.py" counts --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --review "$_f" 2>/dev/null)"
+  [ "$_counts" = "0" ] || PRIOR_ROUNDS=$((PRIOR_ROUNDS + 1))
 done
 # THE COUNT IS KEYED BY THE WORK, NOT THE PR (ASK-6627). A successor PR for the same issue
 # or branch reset the per-PR count above to 0, and a renamed `.round-cap-*` marker hid the
@@ -935,6 +991,13 @@ for r in rows:
       # The legacy form must name THIS capped PR: a number-blind glob let "Resumes #11."
       # excuse a reopen of #1.
       case "$_bline" in "Ladder-successor: opened by cap-ladder.py"*|"Resumes #$_n"|"Resumes #$_n"[!0-9]*) continue ;; esac
+      # THE LADDER'S OWN UNSPENT RAISE IS NOT A REOPEN (ASK-3829). It is
+      # one-shot and tied to this PR by review-rounds.py, the rule `allow` reads too.
+      if python3 "$SCRIPT_DIR/review-rounds.py" raise-covers \
+           --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" \
+           --ladder-log "$HOME/.local/state/kipi/cap-ladder/raises.jsonl" 2>/dev/null; then
+        continue
+      fi
       REOPEN_OF="$_n"; break
     fi
   done 3<<EOF_CAPPED
@@ -1098,6 +1161,18 @@ except Exception: print("0")' "$_cap_rec" 2>/dev/null || echo 0)"
       exit 0
     fi
   fi
+  # ONE WRITER, BOTH REFUSALS (ASK-3829): the cap and the reopen. The next
+  # actor is the ladder; a failed write is said but the refusal still exits 14.
+  if [ -n "$REOPEN_OF" ]; then
+    REFUSAL_REASON="reopen of #$REOPEN_OF"
+  else
+    REFUSAL_REASON="review cap reached ($MAX_ROUNDS)"
+  fi
+  if ! python3 "$SCRIPT_DIR/review-rounds.py" refuse --dir "$VERDICT_DIR" \
+       --slug "$REVIEW_SLUG" --pr "$PR" --head "${HEAD_SHA:-}" \
+       --reason "$REFUSAL_REASON" --next-actor cap-ladder.py; then
+    echo "  WARN: could not write the refusal record for PR #$PR; still refused" >&2
+  fi
   echo "  REFUSING: PR #$PR already has $PRIOR_ROUNDS $ENGINE review round(s). $CAP_NOTE. No model call made."
   if [ "$POST" = "1" ]; then
     # One comment per PR, not one per refused call: the loop may keep calling.
@@ -1137,7 +1212,7 @@ except Exception: print("0")' "$_cap_rec" 2>/dev/null || echo 0)"
       risk_demote "$HEAD_SHA"
     fi
   fi
-  exit 0
+  exit "$REVIEW_REFUSED"
 fi
 
 # THE TREE MUST ACTUALLY CONTAIN THE PR (sp-a72a9567). $SKEL comes from this
@@ -2020,6 +2095,8 @@ else
 fi
 _ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --diff-from "$PR_CONTEXT_DIR/pr.diff" --tree "$REVIEW_REPO" 2>>"$PR_CONTEXT_DIR/err")"
 [ -n "$_ROUTED" ] && CLAUDE_MODEL="$_ROUTED"
+# Read once and dropped, so a ladder or seat this run starts does not inherit it.
+REVIEW_SEAT="${KIPI_REVIEW_SEAT:-}"; unset KIPI_REVIEW_SEAT
 cp "$PR_CONTEXT_DIR/pr.files" "$PR_CONTEXT_DIR/pr.fork"
 REVIEW_CHAIN="$(review_chain --files-from "$PR_CONTEXT_DIR/pr.fork" --diff-from "$PR_CONTEXT_DIR/pr.diff")"
 # --name-only prints the new name of a rename only, and a delta round's pr.diff holds just the
@@ -2046,7 +2123,7 @@ esac
 # one writer of the gate, with the record's own provenance, as the cap block's
 # ASK-5605 reuse does.
 if [ -n "$SAME_HEAD_REC" ] && [ "$REPLAY" != "1" ]; then
-  _want_model="$CLAUDE_MODEL"; [ "$ENGINE" = "claude" ] || _want_model="$CODEX_MODEL"
+  _want_model="$CLAUDE_MODEL"; [ "$ENGINE" = "claude" ] || [ "$REVIEW_SEAT" = "claude" ] || _want_model="$CODEX_MODEL"
   _same_fields="$(python3 -c 'import json,sys
 try:
     d=json.load(open(sys.argv[1]))
@@ -2974,7 +3051,10 @@ done
 if [ -n "$CHAIN_BY" ]; then
   note_degraded_transition 0
   echo "$(TS) review written by $CHAIN_BY: $REVIEW"
-elif [ "$ENGINE" != "codex" ] || [ "$CLAUDE_LINK" = "1" ]; then
+elif [ "$ENGINE" != "codex" ] || [ "$CLAUDE_LINK" = "1" ] || [ "$REVIEW_SEAT" = "claude" ]; then
+  # KIPI_REVIEW_SEAT=claude asks for the Claude arm even on --engine codex. Not
+  # KIPI_ROUTE_SEAT: that one means "no chain, the single Codex login", and reading
+  # it here skipped a healthy Codex (CI run 51437003638).
   if [ "$CLAUDE_LINK" = "1" ]; then
     echo "$(TS) review chain: claude:seat ($CLAUDE_MODEL) takes the review; the links before it are named above" >&2
   elif [ "$CHAIN_TRIED" = "1" ]; then
@@ -3233,9 +3313,16 @@ fi
 REVIEWED_BY="$CODEX_MODEL"
 [ "$ENGINE" = "claude" ] && REVIEWED_BY="$CLAUDE_MODEL"
 [ "$DEGRADED" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"
+# The route-seat Claude arm on an --engine codex run wrote this, not the
+# primary's own Codex login.
+[ "${REVIEW_SEAT:-}" = "claude" ] && [ -z "$CHAIN_BY" ] && REVIEWED_BY="$CLAUDE_MODEL"
 [ "${CLAUDE_LINK:-0}" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"
 # A chain link that reviewed is named as itself (ASK-7393), never as the Claude seat.
 [ -n "$CHAIN_BY" ] && REVIEWED_BY="$CHAIN_BY"
+# A bedrock seat could not use tools, so its round spends no cap round. Keep
+# this plain bash inside the block test-review-degraded-provenance.sh extracts.
+THIS_ROUND_COUNTS=1
+case "$REVIEWED_BY" in bedrock:*) THIS_ROUND_COUNTS=0 ;; esac
 # `set -e` IS OFF IN THIS SCRIPT (line 64 is `set -uo pipefail`) and these two
 # lines depend on that. Under `set -e` a false `[ ... ] && assign` is an AND-list
 # whose final status is 1, which exits the shell -- so turning on -e here would
@@ -3253,7 +3340,7 @@ REVIEWED_BY="$CODEX_MODEL"
 # The record path comes from the ONE resolver (repo-slug-lib.sh), passed in as
 # argv 16 rather than rebuilt in python -- a second place that knows the naming
 # rule is a second writer, which is the defect class this repo keeps finding.
-KIPI_USABLE_ROUND="$((PRIOR_ROUNDS + 1))" python3 - "$PR" "$ISSUE" "$VERDICT" "$REVIEW" "$(TS)" "$STATED_VERDICT" "$DERIVED_VERDICT" "$ROUND" "$HEAD_SHA" "$VERDICT_DIR" "$ENGINE" "$INVOKER" "$REVIEW_USABLE" "$REVIEWED_BY" "$DEGRADED" "$(verdict_record_write_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "${REVIEW_BASE:-}" <<'PY'
+KIPI_USABLE_ROUND="$(( ${PRIOR_ROUNDS:-0} + THIS_ROUND_COUNTS ))" python3 - "$PR" "$ISSUE" "$VERDICT" "$REVIEW" "$(TS)" "$STATED_VERDICT" "$DERIVED_VERDICT" "$ROUND" "$HEAD_SHA" "$VERDICT_DIR" "$ENGINE" "$INVOKER" "$REVIEW_USABLE" "$REVIEWED_BY" "$DEGRADED" "$(verdict_record_write_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "${REVIEW_BASE:-}" <<'PY'
 import json, os, sys
 (pr, issue, verdict, review, ts, stated, derived, rnd, head_sha, verdict_dir,
  engine, invoker, usable, reviewed_by, degraded) = sys.argv[1:16]
@@ -3305,6 +3392,7 @@ PY
 if [ "$REVIEW_USABLE" = 1 ] && [ -n "$WORK_BRANCH$WORK_ISSUE" ]; then
   python3 "$SCRIPT_DIR/review-rounds.py" record --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" \
     --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --review "$REVIEW" \
+    --seat "$REVIEWED_BY" \
     || echo "  WARN: could not record this round against its work (issue $WORK_ISSUE, branch $WORK_BRANCH)" >&2
 fi
 
@@ -3555,7 +3643,7 @@ if [ "$POST" = "1" ]; then
   # THE LAST ROUND ENDED WITHOUT AN APPROVAL: that is the cap (ASK-5788).
   # cap-ladder.py reads it from the verdict record; this only wakes it now.
   case "$VERDICT" in "APPROVE"|"APPROVE WITH NITS") ;; *)
-    [ "$REVIEW_USABLE" = "1" ] && [ $((PRIOR_ROUNDS + 1)) -ge "$MAX_ROUNDS" ] && kick_cap_ladder ;;
+    [ "$REVIEW_USABLE" = "1" ] && [ $((PRIOR_ROUNDS + THIS_ROUND_COUNTS)) -ge "$MAX_ROUNDS" ] && kick_cap_ladder ;;
   esac
   if [ -n "$ISSUE" ]; then
     # THE REVIEWER'S HALF OF THE CONVERSATION (ASK-221, founder directive

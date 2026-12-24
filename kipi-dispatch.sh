@@ -2090,7 +2090,11 @@ if [ -z "$REDRIVE_NEXT" ] && [ -f "$REVIEW_REDRIVE" ]; then
 fi
 
 if [ -z "$NEXT" ]; then
-  say "nothing ready ($(printf '%s' "$WORK_OUT" | grep -oE '[0-9]+ ready issue' | head -1))"
+  # "nothing ready (90 ready issue)" on 2026-12-23: the worker had said GitHub did not answer.
+  case "$WORK_OUT" in
+    *"GitHub does not answer"*) say "could not read GitHub, so nothing started here ($(printf '%s' "$WORK_OUT" | grep -oE '[0-9]+ ready issue' | head -1)); the next pass asks again" ;;
+    *) say "nothing ready ($(printf '%s' "$WORK_OUT" | grep -oE '[0-9]+ ready issue' | head -1))" ;;
+  esac
   # Only when the worker answered (rc 0) and printed a count: an infra failure or a
   # changed line is no evidence the repo is empty, so it is asked again next pass.
   READY_N="$(printf '%s' "$WORK_OUT" | grep -oE 'worker: [0-9]+ ready issue' | head -1 | grep -oE '[0-9]+')"
@@ -2195,12 +2199,57 @@ fi
 # return sites each owning three obligations is how the log-only refusal survived
 # round 1 in the first place.
 branch_guard() {
-  local expect actual rc key msg
+  local expect actual rc key msg finish frc slug cap_states
   # The producer's rule, mirrored. Drift here is silent, so the anti-drift check
   # is the test asserting converge.sh still builds the branch this same way.
-  expect="sana/$(printf '%s' "$NEXT" | tr 'A-Z' 'a-z')"
-  key="branch-guard-$NEXT"
+  # THE FINISH LANE (ASK-3829): cap_states.py is the one reader of the ladder's
+  # finish branch. No REPO means a harness that only lifted the guard: there is
+  # no ladder to ask, so the ordinary lane rule stands.
+  BRANCH_GUARD_READ_FAILED=0
   msg=""
+  finish=""; frc=4; slug=""; cap_states=""
+  if [ -n "${REPO:-}" ]; then
+    cap_states="$REPO/q-system/.q-system/scripts/cap_states.py"
+    if [ -f "$cap_states" ]; then
+      if [ -f "$REPO/q-system/.q-system/scripts/repo-slug-lib.sh" ]; then
+        . "$REPO/q-system/.q-system/scripts/repo-slug-lib.sh"
+        slug="$(slug_for_repo "${TARGET_PATH:-$REPO}" "${KIPI_SLUG_REGISTRY:-$REPO/instance-registry.json}" 2>/dev/null)"
+      fi
+      finish="$(python3 "$cap_states" finish-branch --issue "$NEXT" --slug "$slug" 2>>"${LOG:-/dev/null}")"; frc=$?
+      if [ "$frc" = 0 ] && [ -z "$finish" ]; then frc=3; fi
+    fi
+  fi
+  expect="sana/$(printf '%s' "$NEXT" | tr 'A-Z' 'a-z')"
+  if [ "$frc" = 0 ]; then
+    expect="$finish"
+  fi
+  if [ -n "$cap_states" ] && [ -f "$cap_states" ]; then
+    # A finish read that never recovers must not hold one pick forever. The
+    # count lives beside the paged- marks; a good read clears it.
+    fails="$(dirname "${LOG:-${HOME:-/tmp}/kipi-dispatch.log}")/paged-branch-guard-$NEXT.read-failures"
+    if [ "$frc" = 0 ] || [ "$frc" = 4 ]; then
+      rm -f "$fails" 2>/dev/null || true
+    else
+      fail_n=0
+      [ -f "$fails" ] && fail_n="$(sed -n '1p' "$fails" 2>/dev/null)"
+      case "$fail_n" in ''|*[!0-9]*) fail_n=0 ;; esac
+      fail_n=$((fail_n + 1))
+      printf '%s\n' "$fail_n" > "$fails" 2>/dev/null || true
+      if [ "$fail_n" -ge 3 ]; then
+        rm -f "$fails" 2>/dev/null || true
+        BRANCH_GUARD_READ_FAILED=0
+        msg="skip $NEXT: the finish branch could not be read 3 times in a row; it is set aside for a day so other work starts"
+      else
+        BRANCH_GUARD_READ_FAILED=1
+        msg="skip $NEXT: could not read the finish branch from the ladder state; this tick is refused and nothing is set aside for a day"
+      fi
+    fi
+  elif [ "$frc" != 0 ] && [ "$frc" != 4 ]; then
+    BRANCH_GUARD_READ_FAILED=1
+    msg="skip $NEXT: could not read the finish branch from the ladder state; this tick is refused and nothing is set aside for a day"
+  fi
+  key="branch-guard-$NEXT"
+  if [ -z "$msg" ]; then
   if [ -n "$REDRIVE_NEXT" ] && [ "$NEXT" = "$REDRIVE_NEXT" ]; then
     # THE RED-CI LANE READS ITS OWN OBSERVATION TOO (PR #211 round 3, MAJOR 2).
     # Round 2 carried the branch for the reviewer redrive only. The red-CI
@@ -2232,11 +2281,15 @@ branch_guard() {
       *) ;;
     esac
   fi
+  fi
   if [ -z "$msg" ]; then
     page_clear "$key"
     return 0
   fi
   say "$msg"
+  if [ "${BRANCH_GUARD_READ_FAILED:-0}" = "1" ]; then
+    return 1
+  fi
   page_once "$key" "kipi dispatch: $msg"
   return 1
 }
@@ -2289,6 +2342,10 @@ parallel_lane_gate() {
 parallel_lane_gate || exit 0
 
 if ! branch_guard; then
+  if [ "${BRANCH_GUARD_READ_FAILED:-0}" = "1" ]; then
+    say "branch refusal: $NEXT was not set aside because the ladder finish branch could not be read; the next tick retries"
+    exit 0
+  fi
   if [ -n "$REDRIVE_NEXT" ] && [ "$NEXT" = "$REDRIVE_NEXT" ] && [ -n "$REDRIVE_SIG" ]; then
     python3 "$REDRIVE" mark-dispatched --issue "$NEXT" --signature "$REDRIVE_SIG" \
       --head-sha "$REDRIVE_SHA" 2>>"$LOG" \

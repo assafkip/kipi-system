@@ -195,31 +195,18 @@ def run_prompt(mod, label):
 
 
 def run_cap_ladder():
-    """THE DRAFTER IS NOT THE ONLY FILER (PR #1226 review r1, minor).
-
-    cap-ladder.py files sub-tickets on a SPLIT, and its Files line read "start from
-    branch sana/ask-NNNN and the RCA's NEXT section". dor_files() mined
-    `sana/ask-NNNN` from that as a declared path: it overlaps no real file, so the
-    ticket read as declared-and-disjoint and went parallel against everything --
-    the false parallel, not the sequential, which is the expensive direction. The
-    backfill cannot repair it either; it reads as already readable and is skipped.
-    """
-    print("== cap-ladder.py's SPLIT DoR")
-    pe = load("pe_for_cap_ladder", os.path.join(SCRIPTS, "parallel_eligibility.py"))
+    """cap-ladder.py files no ticket at all, so it has no SPLIT DoR to check."""
+    print("== cap-ladder.py files no ticket")
     ladder = load("cap_ladder_under_test", os.path.join(SCRIPTS, "cap-ladder.py"))
-    dor = ladder.split_dor("ASK-1234", "finish the half the parent dropped",
-                           "the parent RCA REFUTE line", "none",
-                           "sana/ask-1234", 2)
-    files, why = pe.dor_files(dor)
-    if files is None and "unknown" in why:
-        ok(f"a SPLIT DoR reads as unknown, so the pick stays sequential ({why})")
+    if not hasattr(ladder, "split_dor"):
+        ok("cap-ladder.py has no split_dor")
     else:
-        bad("a SPLIT DoR does not declare the lane branch as a path",
-            f"the gate read {files} out of it")
-    if "sana/ask-1234" in dor:
-        ok("the branch is still in the line for the worker's recon")
+        bad("cap-ladder.py has no split_dor", "the SPLIT DoR builder is still present")
+    src = open(os.path.join(SCRIPTS, "cap-ladder.py"), encoding="utf-8").read()
+    if "issueCreate" not in src:
+        ok("cap-ladder.py builds no Linear issue create")
     else:
-        bad("the branch survives in the line", "the split loses its only pointer")
+        bad("cap-ladder.py builds no Linear issue create", "an issueCreate mutation is still built")
 
 
 drafter = load("dor_drafter_under_test", DRAFTER)

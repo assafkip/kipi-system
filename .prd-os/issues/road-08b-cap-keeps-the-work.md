@@ -1,7 +1,7 @@
 ---
 id: road-08b-cap-keeps-the-work
 title: The review cap never closes a branch that holds work, and a false finding has an exit
-status: open
+status: in-progress
 priority: p1
 parent_prd: prd-one-road-2026-12-23
 allowed_files:
@@ -12,6 +12,31 @@ allowed_files:
   - q-system/.q-system/scripts/pr-review-agent.sh
   - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/terminal-states.json
+  - kipi-dispatch.sh
+  - q-system/.q-system/scripts/converge.sh
+  - q-system/.q-system/scripts/review-redrive.py
+  - q-system/.q-system/cap-states.json
+  - q-system/.q-system/scripts/cap_states.py
+  - q-system/.q-system/scripts/test/test-worker-wip-liveness.sh
+  - q-system/.q-system/scripts/test/test-worker-next-actor.sh
+  - q-system/.q-system/scripts/test/test-review-chain.sh
+  - q-system/.q-system/scripts/test/fixtures/worker-next-actor/cases.json
+  - q-system/.q-system/scripts/lessons-daily.sh
+  - q-system/.q-system/scripts/test/test-review-reopen-refused.sh
+  - q-system/.q-system/scripts/test/test-review-redrive.sh
+  - q-system/.q-system/scripts/pr-owner.py
+  - q-system/.q-system/scripts/review-tier.py
+  - q-system/.q-system/scripts/review-risk-lib.sh
+  - q-system/.q-system/scripts/ci-redrive.py
+  - q-system/.q-system/scripts/test/test_cap_ladder_closed_ticket_pr.py
+  - q-system/.q-system/scripts/test/test_cap_ladder_killed_step.py
+  - q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py
+  - q-system/.q-system/scripts/test/test_cap_ladder_same_head_carry.py
+  - q-system/.q-system/scripts/test/test-pr-owner.py
+  - q-system/.q-system/tests/test_cap_states.py
+  - q-system/.q-system/scripts/test/test-converge.sh
+  - q-system/.q-system/scripts/test/test-dispatch-branch-refusal-exit.sh
+  - q-system/.q-system/scripts/test/test-review-reopen-refusal.sh
   - q-system/.q-system/ticket-producers.json
   - q-system/.q-system/scripts/test/test_cap_ladder.py
   - q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py
@@ -23,22 +48,28 @@ allowed_files:
   - q-system/.q-system/scripts/test/test-dor-files-line.py
   - q-system/.q-system/scripts/test/test-worker-dispute.sh
   - q-system/.q-system/tests/test_fable_escalation.py
+  - q-system/.q-system/tests/test_exec_ticket_gate.py
+  - q-system/.q-system/tests/test_cap_keeps_the_work.py
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json
+  - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-review-reopen-refusal.sh.json
+  - .gitignore
+  - q-system/.q-system/scripts/linear-alert-triage.py
+  - q-system/.q-system/scripts/test/test-worker-wip-ceiling.sh
+  - q-system/.q-system/scripts/test/test_cap_ladder_fleet_release.py
+  - q-system/.q-system/scripts/test/test-pr-owner-contract.py
+  - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_no_same_head.py.json
+  - q-system/.q-system/scripts/test/test-risk-seat-session.sh
 disallowed_files: []
 required_checks:
-  - python3 q-system/.q-system/scripts/test/test_cap_ladder.py
-  - python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py
-  - python3 q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py
-  - python3 q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py
-  - bash q-system/.q-system/scripts/test/test-review-round-cap.sh
-  - python3 q-system/.q-system/scripts/test/test-dor-files-line.py
-  - python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py
+  - python3 -m pytest -q -n 4 q-system/.q-system/tests/test_fable_escalation.py
+  - python3 -m pytest -q -x -n 4 q-system/.q-system/tests/test_cap_states.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py
 required_reviews: []
 bypass_check: "python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py"
 gate_lifecycle: regression
-deliverables_count: 8
+deliverables_count: 11
 ---
 <!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T02:04:20Z -->
 
@@ -50,7 +81,7 @@ Parent PRD: `.prd-os/prds/prd-one-road-2026-12-23.md`
 
 ## Acceptance
 
-Done when: the 21 recorded splits replay with 0 tickets filed and 0 PRs closed on an unread head, and the two rung 4 commands of 2026-12-22 replay with 2 of 2 refused. Then `--refold` puts 2 of 2 split parents back on their own PRs (1482 and 1489) with 8 of 8 child tickets folded back.
+Done when: the 21 recorded splits replay with 0 tickets filed and 0 PRs closed at an unread head that was not spared first, and the two rung 4 commands of 2026-12-22 replay with 0 of 2 closed. Then `--refold` puts 2 of 2 split parents back on their own PRs (1482 and 1489) with 8 of 8 child tickets folded back.
 
 The merges of 1482, 1479 and 1489 are not this issue's number. They belong to `road-01`, `road-02` and `road-07`. If they were counted here, this issue would wait for issues that wait for it.
 
@@ -76,7 +107,9 @@ Rung 4 closed PR 1482 at 5:00 PM and PR 1489 at 5:13 PM Pacific on 2026-12-22. I
 
 ### Before any rung
 
-- A head that no counted review has read gets one review first. Remove the skip for a kept PR in `new_head_round`. Start that review with `KIPI_ROUTE_SEAT=claude`, so it is Opus until `road-08a-tools-fork` lands.
+- A head that no reviewer with tools has read gets one review first. The rule is ASK-7786's (PR 1613, on main): up to 4 reads per branch, the 4th kept for the closing rung. Start that review with `KIPI_ROUTE_SEAT=claude` and `--full`, so it is Opus until `road-08a-tools-fork` lands.
+- A closing rung at a head nobody read passes it over once per branch, then closes. The close comment says that the head was not read, gives the commit and names the branch, which keeps its commits.
+- Finish is asked for 3 times on a branch. If it never ran by then, decide follows, so no state waits for ever.
 - No rung while a required CI check on the head is running. The next 2-hour run asks again.
 - The rung count is kept per branch and restarts when a PR for the ticket merges.
 
@@ -90,7 +123,7 @@ Rung 4 closed PR 1482 at 5:00 PM and PR 1489 at 5:13 PM Pacific on 2026-12-22. I
 
 ### No surprise close
 
-`--apply` prints the next rung and whether it can close the PR. If it can, it stops with exit 5 unless the caller passes `--rung <name>` with that rung's name. An unread head is refused even with the name. The check runs before any write. A dry run makes the same check and prints the same refusal. The scheduled job follows it too: it takes a closing rung only through the same function, after the finish rung ran on that PR.
+`--apply` prints the next rung and whether it can close the PR. If it can, it stops with exit 5 unless the caller passes `--rung <name>` with that rung's name. An unread head is read first even with the name, and nothing is closed in that run. The check runs before any write. A dry run makes the same check and prints the same refusal. The scheduled job follows it too: it takes a closing rung only through the same function, after the finish rung ran on that PR.
 
 ### `--refold`, used one time
 
@@ -114,7 +147,24 @@ Red on main first. Add cases to `test_cap_ladder.py`, `test_cap_ladder_review_ca
 - Two more false findings must end as struck: chief PR 804 round 1, and PR 1429 round 3.
 - Control: the same three histories with the seat set to Opus still reach the cap at 3.
 
-One mutant for each decision point, and each must turn a named test red: (1) a no-tools round counts; (2) an unnamed seat does not count; (3) only one of the two counts is fixed; (4) a test that stays green with its break strikes a finding; (5) the kept-PR skip comes back; (6) a rung runs while CI is running; (7) the rung count survives a merge; (8) the branch is built from the ticket; (9) the closing rung is taken with no name; (10) an unread head is closed when the rung is named; (11) refold cancels a started child; (12) refold drops a child's comments.
+One mutant for each decision point, and each must turn a named test red: (1) a no-tools round counts; (2) an unnamed seat does not count; (3) only one of the two counts is fixed; (4) a test that stays green with its break strikes a finding; (5) the kept-PR skip comes back; (6) a rung runs while CI is running; (7) the rung count survives a merge; (8) the branch is built from the ticket; (9) the closing rung is taken with no name; (10) an unread head is closed without its read or its one pass; (11) refold cancels a started child; (12) refold drops a child's comments.
+
+### Added on 2026-12-23, from the second read of merged PRs
+
+Four confirmed problems have their rows in this issue's table, so they are fixed here. The scope closes with them.
+
+- Both sweeps run after the ladder's lock, and with `--issue` they touch only that ticket's PRs.
+- Two records are two opinions only when their models differ. `review-tier.py` has the one comparison.
+- A capped PR on a branch the worker does not serve stays with the ladder. Once a rung was taken at its head, the next step is finish, because `pr-owner.py` can only close it.
+- The worker no longer closes a capped PR. `cap-ladder.py` is the only close door for it.
+
+The third local review added two more rules. A reviewer refusal that names `cap-ladder.py` is the ladder's turn, not a wait. A patch in main's history is proof only while main still holds it.
+
+The required checks name only the suites this issue owns. `test_cap_ladder.py`, `test_cap_ladder_dry_run.py`, `test-worker-next-actor.sh` and the other neighbour suites are left to the CI run.
+
+There is no 20 hour wait. The worker writes a run record for each run on an open PR. A wait for rework ends on a new head, or on a run record at the same head.
+
+`--refold` writes the finish row before the parent goes to Backlog, and the worker's pick asks for the finish branch first. Without that the pick answers "a first build" next to the reopened PR.
 
 ### Order
 
@@ -128,7 +178,7 @@ It shares `linear-worker.sh` with open change 1432, in a different part of the f
 
 After the merge, and once `git -C ~/.local/state/kipi/dispatch/kipi-system log -1` shows it:
 
-1. `python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/cap-ladder.py --issue ASK-7789 --rung decide`. No `--apply`, so it writes nothing. It prints the refusal for an unread head and exits 5. If that head has been read by then, use the next capped PR with an unread head.
+1. `python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/cap-ladder.py --issue ASK-7789 --rung decide`. No `--apply`, so it writes nothing. It prints the next rung, whether it can close the PR, and, when nobody with tools has read the head, that it is read or spared first. It closes nothing.
 2. `python3 ~/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/cap-ladder.py --refold ASK-7814 ASK-7444`, read the plan, then the same command with `--apply`.
 3. `gh pr view 1482 -R assafkip/kipi-system --json state,headRefName`, and the same for 1489. Both say OPEN on their own branches.
 4. `launchctl kickstart gui/501/com.kipi.cap-ladder`, then read `~/.config/kipi/cap-ladder.out`. No new line says SPLIT. A capped PR gets one review or "finish" on the same PR number.
@@ -139,16 +189,140 @@ Study, in the main checkout and not committed: `~/projects/kipi-system/q-system/
 
 Linear ticket: ASK-7844. Size: large.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. BUILT is not VERIFIED.
+
+This spec closes at BUILT, because the merge gate refuses an open spec and the RUN step needs the merge. That close says the code, its tests and the dry run are done, and nothing more. The ticket carries the rest: ASK-3829 stays open until the live refold has run and its output is on the ticket.
 
 ## Deliverables
 
 <!-- Check each box when it ships; close refuses until checked count equals deliverables_count (locked at issue-start). -->
-- [ ] Only a round by a seat that could do the job counts toward the cap, in both counts
-- [ ] A disputed finding is settled by a test on its own input. A false claim is struck and its round is given back
-- [ ] An unread head gets one review before any rung
-- [ ] No rung is taken while a required CI check is running
-- [ ] The rung count belongs to one line of work, and it restarts after a merge for the ticket
-- [ ] SPLIT is gone. Rung 4 finishes the same work where it is, and the ladder files no ticket
-- [ ] A rung that can close the work is refused unless the caller names it, and an unread head is refused even then
-- [ ] One refold reopens ASK-7814 and ASK-7444 where they were and folds the 8 child tickets back, with their comments
+- [x] Only a round by a seat that could do the job counts toward the cap, in both counts
+- [x] A disputed finding is settled by a test on its own input. A false claim is struck and its round is given back
+- [x] An unread head gets one review before any rung
+- [x] No rung is taken while a required CI check is running
+- [x] The rung count belongs to one line of work, and it restarts after a merge for the ticket
+- [x] SPLIT is gone. Rung 4 finishes the same work where it is, and the ladder files no ticket
+- [x] A hand run is refused a rung that can close the work unless it names it. The scheduled run takes it only after finish ran on that PR, or was asked for 3 times and never ran. An unread head is read or passed over once first, in both
+- [x] The refold code, its tests, and its dry run on the real tickets ("2 parents, 8 children folded back, 0 left"). The live refold is a RUN step after the merge. BUILT is not VERIFIED: ASK-3829 stays open until it has run
+- [x] Every state a capped PR can be in is a row in `cap-states.json`: the evidence, one actor, an exit, a limit. One test runs every row. A read that fails closes nothing, and a close needs the closing check, the head it was decided on, and a finish run record
+- [x] The dispatcher and converge ask the ladder for the finish branch before they assume `sana/<id>`
+- [x] The reviewer's reopen refusal has its own exit code and a record, accepts the ladder's unspent raise, and spends no round. converge, the worker and review-redrive read that record
+
+## Amendments
+
+### 2026-12-23T04:10:48Z
+Reason: Removing SPLIT removes cap-ladder.py from the ticket create paths. test_exec_ticket_gate.py pins at least 8 registered create paths and 7 are left, so its floor moves from 8 to 7.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_cap_ladder.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'bash q-system/.q-system/scripts/test/test-review-round-cap.sh', 'python3 q-system/.q-system/scripts/test/test-dor-files-line.py', 'python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py']
+- disallowed_files: []
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_cap_ladder.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'bash q-system/.q-system/scripts/test/test-review-round-cap.sh', 'python3 q-system/.q-system/scripts/test/test-dor-files-line.py', 'python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py']
+- disallowed_files: []
+
+### 2026-12-23T05:23:16Z
+Reason: verify reads a failing test by name only from pytest or unittest, and three required checks were plain scripts, so every mutant they caught read as silent. The same three scripts now run at their tracked paths under one pytest file, plus test_cap_ladder_cap_rate.py, which holds the closing rung mutant. No check was dropped.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_cap_ladder.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'bash q-system/.q-system/scripts/test/test-review-round-cap.sh', 'python3 q-system/.q-system/scripts/test/test-dor-files-line.py', 'python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py']
+- disallowed_files: []
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_cap_keeps_the_work.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_cap_ladder.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'python3 q-system/.q-system/scripts/test/test-dor-files-line.py', 'python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py', 'python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py']
+- disallowed_files: []
+
+### 2026-12-23T07:14:33Z
+Reason: Acceptance line on the closing rung said it always needs a name. The spec body lets the scheduled run take it after finish ran on that PR. The line now says both halves; behaviour unchanged.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_cap_keeps_the_work.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_cap_ladder.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'python3 q-system/.q-system/scripts/test/test-dor-files-line.py', 'python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py', 'python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py']
+- disallowed_files: []
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_cap_keeps_the_work.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_cap_ladder.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'python3 q-system/.q-system/scripts/test/test-dor-files-line.py', 'python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py', 'python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py']
+- disallowed_files: []
+
+### 2026-12-23T08:29:48Z
+Reason: verify counts tests only from pytest or unittest output, so it refused three plain scripts. The same three scripts now run under test_cap_keeps_the_work.py. No check was dropped.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_cap_keeps_the_work.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_cap_ladder.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'python3 q-system/.q-system/scripts/test/test-dor-files-line.py', 'python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py', 'python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py']
+- disallowed_files: []
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_cap_keeps_the_work.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py', 'python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py']
+- disallowed_files: []
+
+### 2026-12-23T09:38:18Z
+Reason: The refold deliverable needed the merge, and the merge gate needs this spec closed. The deliverable is now the refold code, its tests and the dry run on the real tickets. The live refold is a RUN step after the merge; ASK-3829 stays open until it has run. BUILT is not VERIFIED.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_cap_keeps_the_work.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py', 'python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py']
+- disallowed_files: []
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_cap_keeps_the_work.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py', 'python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py']
+- disallowed_files: []
+
+### 2026-12-23T10:40:48Z
+Reason: Both issue reviews refused. Scope: the dispatcher, converge and review-redrive join (the fleet could not start a finish on a suffix branch), plus a state table with one test that runs every row, and the four reopen parts, which are rows of that table. Ruled by the coordinating session 2026-12-23.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_cap_keeps_the_work.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py', 'python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py']
+- disallowed_files: []
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'kipi-dispatch.sh', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/review-redrive.py', 'q-system/.q-system/cap-states.json', 'q-system/.q-system/scripts/cap_states.py', 'q-system/.q-system/tests/test_cap_states.py', 'q-system/.q-system/scripts/test/test-converge.sh', 'q-system/.q-system/scripts/test/test-dispatch-branch-refusal-exit.sh', 'q-system/.q-system/scripts/test/test-review-reopen-refusal.sh', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_cap_keeps_the_work.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py', 'python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py']
+- disallowed_files: []
+
+### 2026-12-23T12:28:57Z
+Reason: Second read of merged PRs confirmed four problems whose rows this table owns: writes before the lock, one model counted twice, a capped PR with no mover, a worker close outside the ladder. The clock rows are replaced by a run record. Files those fixes touch join the scope.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'kipi-dispatch.sh', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/review-redrive.py', 'q-system/.q-system/cap-states.json', 'q-system/.q-system/scripts/cap_states.py', 'q-system/.q-system/tests/test_cap_states.py', 'q-system/.q-system/scripts/test/test-converge.sh', 'q-system/.q-system/scripts/test/test-dispatch-branch-refusal-exit.sh', 'q-system/.q-system/scripts/test/test-review-reopen-refusal.sh', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_cap_keeps_the_work.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py', 'python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py']
+- disallowed_files: []
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'kipi-dispatch.sh', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/review-redrive.py', 'q-system/.q-system/cap-states.json', 'q-system/.q-system/scripts/cap_states.py', 'q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/review-tier.py', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/ci-redrive.py', 'q-system/.q-system/scripts/test/test_cap_ladder_closed_ticket_pr.py', 'q-system/.q-system/scripts/test/test_cap_ladder_killed_step.py', 'q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py', 'q-system/.q-system/scripts/test/test_cap_ladder_same_head_carry.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/tests/test_cap_states.py', 'q-system/.q-system/scripts/test/test-converge.sh', 'q-system/.q-system/scripts/test/test-dispatch-branch-refusal-exit.sh', 'q-system/.q-system/scripts/test/test-review-reopen-refusal.sh', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_cap_keeps_the_work.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py', 'python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py']
+- disallowed_files: []
+
+### 2026-12-23T19:26:02Z
+Reason: Second part after two local reviews: the state table, the close conditions, refusal records, the finish branch lookup in the dispatcher, converge and the worker pick, four confirmed re-review problems, and the state table test as a required check. Scope ruled by the coordinator on 2026-12-23.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'kipi-dispatch.sh', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/review-redrive.py', 'q-system/.q-system/cap-states.json', 'q-system/.q-system/scripts/cap_states.py', 'q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/review-tier.py', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/ci-redrive.py', 'q-system/.q-system/scripts/test/test_cap_ladder_closed_ticket_pr.py', 'q-system/.q-system/scripts/test/test_cap_ladder_killed_step.py', 'q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py', 'q-system/.q-system/scripts/test/test_cap_ladder_same_head_carry.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/tests/test_cap_states.py', 'q-system/.q-system/scripts/test/test-converge.sh', 'q-system/.q-system/scripts/test/test-dispatch-branch-refusal-exit.sh', 'q-system/.q-system/scripts/test/test-review-reopen-refusal.sh', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_cap_keeps_the_work.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py', 'python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py']
+- disallowed_files: []
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'kipi-dispatch.sh', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/review-redrive.py', 'q-system/.q-system/cap-states.json', 'q-system/.q-system/scripts/cap_states.py', 'q-system/.q-system/scripts/test/test-worker-wip-liveness.sh', 'q-system/.q-system/scripts/test/test-worker-next-actor.sh', 'q-system/.q-system/scripts/test/test-review-chain.sh', 'q-system/.q-system/scripts/test/fixtures/worker-next-actor/cases.json', 'q-system/.q-system/scripts/lessons-daily.sh', 'q-system/.q-system/scripts/test/test-review-reopen-refused.sh', 'q-system/.q-system/scripts/test/test-review-redrive.sh', 'q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/review-tier.py', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/ci-redrive.py', 'q-system/.q-system/scripts/test/test_cap_ladder_closed_ticket_pr.py', 'q-system/.q-system/scripts/test/test_cap_ladder_killed_step.py', 'q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py', 'q-system/.q-system/scripts/test/test_cap_ladder_same_head_carry.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/tests/test_cap_states.py', 'q-system/.q-system/scripts/test/test-converge.sh', 'q-system/.q-system/scripts/test/test-dispatch-branch-refusal-exit.sh', 'q-system/.q-system/scripts/test/test-review-reopen-refusal.sh', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_cap_keeps_the_work.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py', 'python3 -m pytest -q -x -n 4 q-system/.q-system/tests/test_cap_states.py', 'python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py']
+- disallowed_files: []
+
+### 2026-12-23T19:45:52Z
+Reason: Third local review: a refusal naming the ladder is its turn, a suffix PR goes to finish, a reverted patch is not on main; required checks name only the suites this issue owns
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'kipi-dispatch.sh', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/review-redrive.py', 'q-system/.q-system/cap-states.json', 'q-system/.q-system/scripts/cap_states.py', 'q-system/.q-system/scripts/test/test-worker-wip-liveness.sh', 'q-system/.q-system/scripts/test/test-worker-next-actor.sh', 'q-system/.q-system/scripts/test/test-review-chain.sh', 'q-system/.q-system/scripts/test/fixtures/worker-next-actor/cases.json', 'q-system/.q-system/scripts/lessons-daily.sh', 'q-system/.q-system/scripts/test/test-review-reopen-refused.sh', 'q-system/.q-system/scripts/test/test-review-redrive.sh', 'q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/review-tier.py', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/ci-redrive.py', 'q-system/.q-system/scripts/test/test_cap_ladder_closed_ticket_pr.py', 'q-system/.q-system/scripts/test/test_cap_ladder_killed_step.py', 'q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py', 'q-system/.q-system/scripts/test/test_cap_ladder_same_head_carry.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/tests/test_cap_states.py', 'q-system/.q-system/scripts/test/test-converge.sh', 'q-system/.q-system/scripts/test/test-dispatch-branch-refusal-exit.sh', 'q-system/.q-system/scripts/test/test-review-reopen-refusal.sh', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_cap_keeps_the_work.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py', 'python3 -m pytest -q -x -n 4 q-system/.q-system/tests/test_cap_states.py', 'python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py']
+- disallowed_files: []
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review_dispute.py', 'q-system/.q-system/scripts/fable-escalate.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'kipi-dispatch.sh', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/review-redrive.py', 'q-system/.q-system/cap-states.json', 'q-system/.q-system/scripts/cap_states.py', 'q-system/.q-system/scripts/test/test-worker-wip-liveness.sh', 'q-system/.q-system/scripts/test/test-worker-next-actor.sh', 'q-system/.q-system/scripts/test/test-review-chain.sh', 'q-system/.q-system/scripts/test/fixtures/worker-next-actor/cases.json', 'q-system/.q-system/scripts/lessons-daily.sh', 'q-system/.q-system/scripts/test/test-review-reopen-refused.sh', 'q-system/.q-system/scripts/test/test-review-redrive.sh', 'q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/review-tier.py', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/ci-redrive.py', 'q-system/.q-system/scripts/test/test_cap_ladder_closed_ticket_pr.py', 'q-system/.q-system/scripts/test/test_cap_ladder_killed_step.py', 'q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py', 'q-system/.q-system/scripts/test/test_cap_ladder_same_head_carry.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/tests/test_cap_states.py', 'q-system/.q-system/scripts/test/test-converge.sh', 'q-system/.q-system/scripts/test/test-dispatch-branch-refusal-exit.sh', 'q-system/.q-system/scripts/test/test-review-reopen-refusal.sh', 'q-system/.q-system/ticket-producers.json', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py', 'q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py', 'q-system/.q-system/scripts/test/test_cap_ladder_dry_run.py', 'q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh', 'q-system/.q-system/scripts/test/test-dor-files-line.py', 'q-system/.q-system/scripts/test/test-worker-dispute.sh', 'q-system/.q-system/tests/test_fable_escalation.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_cap_keeps_the_work.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_cap_rate.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py', 'python3 -m pytest -q -x -n 4 q-system/.q-system/tests/test_cap_states.py', 'python3 -m pytest -q q-system/.q-system/tests/test_cap_keeps_the_work.py']
+- disallowed_files: []

@@ -151,6 +151,9 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 SCRIPTS = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("bounded_run", SCRIPTS / "bounded_run.py")
+bounded_run = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(bounded_run)
 # scripts/ -> .q-system/ -> q-system/ -> repo root. KIPI_REPO is the dispatcher's
 # own name for the home checkout, so a test points both at one fixture.
 ROOT = Path(os.environ.get("KIPI_REPO") or SCRIPTS.parents[2])
@@ -205,6 +208,7 @@ PER_PR_MAPS = ("closed", "strikes", "reviews", "outside", "updates", "held")
 # usage) and says "the next run reviews it". Read as a crash, it was not asked
 # again at that head, and 48h later the PR closed as "no verdict landed".
 REVIEW_ENV_RC = 9
+REVIEW_REFUSED_RC = 14
 
 REVIEWER_CONTEXT = "kipi/reviewer-approved"
 LEDGER = "lesson-candidates/.processed.json"
@@ -256,8 +260,8 @@ def hours(sec: int) -> str:
 
 def run(argv, timeout=120, env=None, cwd=None):
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
-                           env=env, cwd=cwd, stdin=subprocess.DEVNULL)
+        p = bounded_run.run(argv, capture_output=True, text=True, timeout=timeout,
+                            env=env, cwd=cwd, stdin=subprocess.DEVNULL)
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
         return 124, "", f"timed out after {timeout}s"
@@ -323,8 +327,8 @@ def run_logged(argv, log: Path, timeout=2700, cwd=None):
     try:
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "w") as fh:
-            rc = subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, timeout=timeout, cwd=cwd).returncode
+            rc = bounded_run.run(argv, stdout=fh, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL, timeout=timeout, cwd=cwd).returncode
     except subprocess.TimeoutExpired:
         rc = 124
     except OSError as exc:
@@ -1644,6 +1648,12 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
             detail = f": {tail}" if tail else ""
             return False, (f"the reviewer exited {rc}, its code for a machine condition (no review ran, no status "
                            f"posted); not recorded as asked, so the next run asks again (log {log}){detail}"), "review"
+        if rc == REVIEW_REFUSED_RC:
+            # A cap or reopen refusal is a decision, not a failed review. The
+            # record is written and cap-ladder.py owns the next move, so this
+            # PR is not asked again at the same head and nothing is alerted.
+            detail = f": {tail}" if tail else ""
+            return True, f"the reviewer refused this head (cap or reopen); cap-ladder.py owns it (log {log}){detail}", ""
         if rc == 0:
             return True, "review posted", ""
         if rc >= 128 or rc < 0:
