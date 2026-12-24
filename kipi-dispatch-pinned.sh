@@ -274,6 +274,7 @@ while :; do
   # by pid, so a run ps already sees counts once: ASK-4042).
   env KIPI_REPO="$PINNED" KIPI_DISPATCH_PASS_FILE="$PASS_FILE" KIPI_DISPATCH_PASS="$pass" \
       KIPI_DISPATCH_RESERVED_RUNS="$started" KIPI_DISPATCH_RESERVED_PIDS="$started_pids" \
+      KIPI_DISPATCH_LANE_SKIP_ISSUES="$ROT_DISPATCHED" \
       KIPI_DISPATCH_STALE_RETRY="$(stale_retry_left)" \
     bash "$PINNED/kipi-dispatch.sh" "$@"
   rc=$?

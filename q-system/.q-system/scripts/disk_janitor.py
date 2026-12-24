@@ -87,13 +87,15 @@ age bound; systmp-pytest has no gate of its own. A remote ref is our last fetch
 of it, so bytes only a branch deleted on the remote held are counted as held. A
 folder with nothing to save leaves no listing. To restore, `tar -xzf <tar>` and
 take the files the listing names from any fleet repo with `git cat-file -p <id>`.
-Extended attributes and empty folders are not kept; a git folder restored from a
+Equal files are in the tar once, the others as hard links to it: after a restore, `cp -R`
+the folder to part them. Extended attributes and empty folders are not kept; a git folder restored from a
 tar may need `mkdir -p .git/refs`.
 
 ASK-7790 part three (2026-12-23): scratch-released also takes a folder of an open
 session that is idle for 3 hours, with no marker. Only pytest's own run folders go
-without a save. A save is refused when it would not free space or would cross the disk
-floor. To keep a folder, put a file
+without a save. A save is refused when it would not free space or would leave under
+HARD_FLOOR_GB. Every floor check (5 min) also takes a marked folder, whatever the free space.
+To keep a folder, put a file
 .scratch-keep-until in it with one line, YYYY-MM-DD: it stays through that day.
 
 ASK-7562 (2026-12-23): the salvage store had no exit, so saves of removed worktrees
@@ -113,9 +115,11 @@ or null for an unreadable process table), JANITOR_APPS (where installed apps liv
 """
 import argparse
 import copy
+import ctypes
 import errno
 import fcntl
 import fnmatch
+import glob
 import gzip
 import hashlib
 import io
@@ -125,6 +129,7 @@ import re
 import shutil
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -162,6 +167,8 @@ LOW_DISK_IDLE_DAYS = 6.0 / 24
 # 4 of 478 scratch folders were used again after 2 hours and 2 after 3, only to read
 # a result (ASK-7790). Files that matter to us are saved, so the rest can go at 3 h.
 SCRATCH_IDLE_HOURS = 3.0
+RELEASE_MARKER = ".scratch-released"
+CENSUS_FRESH_S = 60.0       # how long the list of open files may keep a folder
 # A lane writes the day it needs a folder through. A bad date keeps it too: the
 # marker says a person wants it, and it never gets to guess the date.
 KEEP_MARKER = ".scratch-keep-until"
@@ -1423,6 +1430,78 @@ def pytest_made(top):
     return lambda rel: PYTEST_RUN_RE.search(os.path.normpath(os.path.join(top, rel))) is not None
 
 
+def _twins(seen, save):
+    """{rel: the first file in save with the same bytes and mode}, for every later one.
+
+    A review folder of 2026-12-23 held one pack 8 times, so its save was planned at 9.89 GB
+    to free 3.7 GB (ASK-7790). A twin goes into the tar as a hard link to the first."""
+    first, twins = {}, {}
+    for rel in sorted(save):
+        st = seen[rel]
+        if stat.S_ISREG(st.st_mode):
+            same = first.setdefault((save[rel], stat.S_IMODE(st.st_mode)), rel)
+            if same != rel:
+                twins[rel] = same
+    return twins
+
+
+_ATTR_PRIVATE_CLONE = struct.pack("HHIIIII", 5, 0, 0, 0, 0, 0, 0x8 | 0x100 | 0x1000)
+
+
+def _clone_facts(path):
+    """(bytes only this file holds, clone id, files with that id) on APFS, else None.
+    getattrlist(2): ATTR_CMNEXT_PRIVATESIZE, _CLONEID and _CLONE_REFCNT."""
+    global _LIBC
+    try:
+        if _LIBC is None:
+            _LIBC = ctypes.CDLL(None, use_errno=True)
+        buf = ctypes.create_string_buffer(64)
+        # 0x21: FSOPT_ATTR_CMN_EXTENDED, and a link is not followed.
+        if _LIBC.getattrlist(os.fsencode(path), _ATTR_PRIVATE_CLONE, buf,
+                             ctypes.c_size_t(64), ctypes.c_uint(0x21)) != 0:
+            return None
+    except (AttributeError, OSError):       # not a Mac
+        return None
+    return struct.unpack_from("=qQI", buf.raw, 4)
+
+
+_LIBC = None
+
+
+def freed_bytes(top, seen=None):
+    """What deleting the folder top gives back; seen is what entries() found in it, if known. tree_bytes counts a clone in full each time: the folder of
+    2026-12-23 was 20.4 GB there and 3.7 GB on the disk (ASK-7790).
+
+    Clones count once when every one of them is in seen. When one is somewhere else, only the
+    bytes that no other file shares count. A file with a name outside seen frees nothing."""
+    if seen is None:
+        seen = {}
+        for root, _, files in os.walk(top, followlinks=False):
+            for name in files:
+                full = os.path.join(root, name)
+                try:
+                    seen[os.path.relpath(full, top)] = os.lstat(full)
+                except OSError:
+                    pass
+    inodes, clones, total = {}, {}, 0
+    for rel, st in seen.items():
+        inodes.setdefault((st.st_dev, st.st_ino), [st.st_nlink, st, rel])[0] -= 1
+    for names_outside, st, rel in inodes.values():
+        if names_outside > 0:
+            continue
+        once = st.st_blocks * 512
+        facts = _clone_facts(os.path.join(top, rel)) if stat.S_ISREG(st.st_mode) else None
+        if facts is None:
+            total += once
+        elif facts[2] < 2:
+            total += facts[0]
+        else:
+            group = clones.setdefault(facts[1], [facts[2], 0, once])
+            group[0] -= 1
+            group[1] += facts[0]
+    return total + sum(alone if outside > 0 else once for outside, alone, once in clones.values())
+
+
 def _compressed_size(top, seen, save, limit):
     """Bytes the regular files of save compress to; counting stops over limit."""
     comp, total = zlib.compressobj(1), 0
@@ -1442,15 +1521,17 @@ def _compressed_size(top, seen, save, limit):
 
 
 def check_save_pays(ctx, top, seen, save, nbytes):
-    """Keep a folder whose save would not free space or would cross the floor.
+    """Keep a folder whose save would not free space or would not fit.
 
     The only limits on a save (item 45): one over 1 MB takes at most half of what the
-    folder holds, and the disk keeps the fleet's stop. Under the stop the save has to
-    leave HARD_FLOOR_GB: the folder frees more than its save takes, and refusing it
-    there would refuse it exactly when the disk needs it."""
+    delete gives back, and it leaves HARD_FLOOR_GB. Not the fleet's stop: the delete gives
+    back more than the save took, and just above the stop a released folder stayed until the
+    disk was worse (ASK-7790)."""
     if not save:
         return
     mb = 1024.0 * 1024.0
+    twins = _twins(seen, save)
+    save = dict((rel, cid) for rel, cid in save.items() if rel not in twins)
     raw = sum(seen[rel].st_size for rel in save)
     need = raw
     limit = nbytes / 2.0
@@ -1459,15 +1540,14 @@ def check_save_pays(ctx, top, seen, save, nbytes):
         if need > limit:
             biggest = max(sorted(save), key=lambda rel: seen[rel].st_size)
             raise Kept("skip-save-too-big",
-                       "the folder holds %.1f MB, and a save of the %d files (%.1f MB) that only it has "
+                       "deleting it frees %.1f MB, and a save of the %d files (%.1f MB) that only it has "
                        "would take over half of that; biggest: %s, %.1f MB"
                        % (nbytes / mb, len(save), raw / mb, biggest, seen[biggest].st_size / mb))
     free = free_gb(top)
-    floor = ctx.floor_gb if free >= ctx.floor_gb else HARD_FLOOR_GB
-    if free - need / GB < floor:
+    if free - need / GB < HARD_FLOOR_GB:
         raise Kept("skip-no-room",
                    "%.2f GB free, and a save of %.2f GB must leave %.2f GB"
-                   % (free, need / GB, floor))
+                   % (free, need / GB, HARD_FLOOR_GB))
 
 
 def rebuilt(rel, seen, top):
@@ -1607,8 +1687,8 @@ def _tar_name(top, save, prefix="scratch"):
 
 
 def _tar_readback(path, directories=None):
-    """{member name: content id} read back from a salvage tar. A hard link or a
-    directory is None: a save holds each entry's own content and no folders.
+    """{member name: content id} read back from a salvage tar. A hard link has the id of
+    the earlier member it names (_twins). A directory is None: a save holds no folders.
 
     When directories is a set, the names of directory members go in it: a None
     id is allowed for those and for nothing else.
@@ -1620,6 +1700,8 @@ def _tar_readback(path, directories=None):
                 out[member.name] = _stream_id(tf.extractfile(member), member.size)
             elif member.issym():
                 out[member.name] = _blob_id(os.fsencode(member.linkname))
+            elif member.islnk():
+                out[member.name] = out.get(member.linkname)
             else:
                 out[member.name] = None
                 if directories is not None and member.isdir():
@@ -2372,7 +2454,7 @@ def drop_saves(ctx, apply):
     return ctx.saves
 
 
-def _write_new_tar(top, save, final, listing_name=None, listing_data=b""):
+def _write_new_tar(top, save, final, listing_name=None, listing_data=b"", twins=()):
     part = "%s.%d-%s.part" % (final, os.getpid(), uuid.uuid4().hex[:8])
     try:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -2391,9 +2473,14 @@ def _write_new_tar(top, save, final, listing_name=None, listing_data=b""):
                     info.mtime = 0
                     tf.addfile(info, io.BytesIO(listing_data))
                 for rel in sorted(save):
-                    tf.add(os.path.join(top, rel), arcname=rel, recursive=False)
-                    # Two names of one inode are two saves, so either one can
-                    # be restored alone.
+                    if rel in twins:
+                        info = tf.gettarinfo(os.path.join(top, rel), arcname=rel)
+                        info.type, info.linkname, info.size = tarfile.LNKTYPE, twins[rel], 0
+                        tf.addfile(info)
+                    else:
+                        tf.add(os.path.join(top, rel), arcname=rel, recursive=False)
+                    # Only _twins decides what is a link: tarfile would link two names of
+                    # one inode, and those can have been proven apart.
                     tf.inodes.clear()
             raw.flush()
             os.fsync(raw.fileno())
@@ -2452,9 +2539,10 @@ def save_proven(ctx, top, seen, save, prefix="scratch", names=None):
     if prefix == "scratch":
         _drop_stale_parts(dest)
     if names is None:
-        _write_new_tar(top, save, final)
+        _write_new_tar(top, save, final, twins=_twins(seen, save))
     else:
-        _write_new_tar(top, save, final, _listing_name(seen), _listing_bytes(names))
+        _write_new_tar(top, save, final, _listing_name(seen), _listing_bytes(names),
+                       twins=_twins(seen, save))
     return final
 
 
@@ -2621,7 +2709,7 @@ def released_scratch_gate(ctx, path):
     held = kept_until(ctx, path)
     if held is not None:
         return held
-    marker = os.path.join(path, ".scratch-released")
+    marker = os.path.join(path, RELEASE_MARKER)
     try:
         st = os.lstat(marker)
         released = stat.S_ISREG(st.st_mode)
@@ -2820,6 +2908,10 @@ def _home():
     return os.path.realpath(os.environ.get("JANITOR_HOME") or os.path.expanduser("~"))
 
 
+def _claude_tmp():
+    return os.path.realpath(os.environ.get("JANITOR_CLAUDETMP") or "/tmp/claude-%d" % os.getuid())
+
+
 def _kipi_dir(home):
     return os.path.join(home, ".config", "kipi")
 
@@ -2898,11 +2990,9 @@ class Ctx(Proof):
         self.trigger = trigger                              # "run" | "floor"
         self.now = _now()
         self.began_ns = time.time_ns()      # the disk's own clock, never JANITOR_NOW
-        self.floor_gb = FLOOR_GB
         super(Ctx, self).__init__(_home(), log=self.log)
         self.tmp = os.path.realpath(os.environ.get("JANITOR_TMPBASE") or _darwin_tmp_base())
-        self.claudetmp = os.path.realpath(os.environ.get("JANITOR_CLAUDETMP")
-                                          or "/tmp/claude-%d" % os.getuid())
+        self.claudetmp = _claude_tmp()
         # ASK-7790: /private/tmp. reaper-orphans deletes only a folder the reaper
         # has archived and recorded; the two systmp rules carry their own gates.
         self.systmp = os.path.realpath(os.environ.get("JANITOR_SYSTMP") or "/private/tmp")
@@ -2915,16 +3005,7 @@ class Ctx(Proof):
         self.run_id = uuid.uuid4().hex[:8]
         self._looked_at_written = False
         self.config, self.config_path = load_config(self.home)
-        self.live, self.live_ok = _live_census()
-        # One set lookup per candidate instead of a scan of the census: the
-        # MCP-log rule alone has ~43k candidates and the census ~16k paths.
-        self.live_set = set(_path_key(p) for p in self.live)
-        self.live_ancestors = set()
-        for held in self.live:
-            d = os.path.dirname(_path_key(held))
-            while d and d not in self.live_ancestors and d != os.path.dirname(d):
-                self.live_ancestors.add(d)
-                d = os.path.dirname(d)
+        self._use_census(*_live_census())
         self.newest = 0.0       # the last change of the target, at the first look
         self.opened = {}        # file this run made readable -> (its ctime after, before), ns
         self._sessions = False  # not computed yet; None = unknown
@@ -2954,6 +3035,36 @@ class Ctx(Proof):
     def fail(self, rule, path, reason):
         self.errors += 1
         self.failed[path] = "%s: %s" % (rule, reason)
+
+    def _use_census(self, live, ok):
+        self.live, self.live_ok = live, ok
+        self.census_at = time.monotonic()
+        # One set lookup per candidate instead of a scan of the census: the
+        # MCP-log rule alone has ~43k candidates and the census ~16k paths.
+        self.live_set = set(_path_key(p) for p in self.live)
+        self.live_ancestors = set()
+        for held in self.live:
+            d = os.path.dirname(_path_key(held))
+            while d and d not in self.live_ancestors and d != os.path.dirname(d):
+                self.live_ancestors.add(d)
+                d = os.path.dirname(d)
+
+    def live_holder(self, real):
+        """The path in real that a process has open or works in, or None.
+
+        A census says "in use" for CENSUS_FRESH_S; after that it is taken again before it
+        keeps a folder. The run of 4:15 PM on 2026-12-23 kept 20 GB at 4:22 for a process
+        that had gone (ASK-7790). One that fails keeps the folder."""
+        if not self.is_live(real):
+            return None
+        if time.monotonic() - self.census_at >= CENSUS_FRESH_S:
+            live, ok = _live_census()
+            if ok:
+                self._use_census(live, ok)
+                if not self.is_live(real):
+                    return None
+        key = _path_key(real)
+        return next((p for p in self.live if (p.casefold() + os.sep).startswith(key + os.sep)), real)
 
     def is_live(self, real):
         """The census rule from before ASK-4228, as set lookups: held == real, or
@@ -3343,9 +3454,10 @@ def consider(ctx, rule, parent, path):
                     % (age_days * 24, min_age * 24))
         return "skip"
     real = os.path.realpath(path)
-    if ctx.is_live(real):
+    holder = ctx.live_holder(real)
+    if holder is not None:
         ctx.bump(rule.name, "skip-live")
-        ctx.log(rule.name, path, "skip", reason="held by a live process")
+        ctx.log(rule.name, path, "skip", reason="held by a live process: %s" % holder)
         return "skip"
     if rule.git_gate and is_dir:
         state = git_state(path, ignored=rule.ignored_dirty)
@@ -3411,7 +3523,8 @@ def consider(ctx, rule, parent, path):
                 take_parts(ctx, rule, path)
             return "skip"
         save_bytes = sum(seen[rel].st_size for rel in save)
-    nbytes = tree_bytes(path)
+    # Real disk, never du: every number the janitor gives is one that df can confirm.
+    nbytes = freed_bytes(path, seen) if is_dir else tree_bytes(path)
     if prove_it:
         try:
             check_save_pays(ctx, path, seen, save, nbytes)
@@ -3424,8 +3537,9 @@ def consider(ctx, rule, parent, path):
     # its du bytes go to a separate "shared" bucket and count 0 toward freed.
     shared = bool(rule.shared_probe and is_dir and rule.shared_probe(ctx, path))
     if shared:
-        ctx.shared_bytes[rule.name] = ctx.shared_bytes.get(rule.name, 0) + nbytes
-        nbytes_du, nbytes = nbytes, 0
+        nbytes_du = tree_bytes(path)
+        ctx.shared_bytes[rule.name] = ctx.shared_bytes.get(rule.name, 0) + nbytes_du
+        nbytes = 0
     repo = parent_repo_of_worktree(path) if is_dir and not prove_it else None
     if is_dir and rule.wt_child:
         repo = parent_repo_of_worktree(os.path.join(path, rule.wt_child))
@@ -4071,10 +4185,52 @@ def _locked(home):
     print("disk-janitor: another run holds the lock; nothing done")
 
 
+def take_released(home, state, args, rules):
+    """What a floor check does when no low-disk run is due: take the folders whose owner said
+    they are done. 20 GB marked at 4:15 PM on 2026-12-23 waited for the disk to run short.
+
+    One glob when there is no marker. A folder the gate or the proof kept is asked again after
+    FLOOR_COOLDOWN_S, or at once when it is marked again: the proof of that folder read for 12
+    minutes. One a process holds never reached the gate, so the next check asks again."""
+    rule = next((r for r in rules if r.name == "scratch-released"), None)
+    if rule is None:
+        return 0
+    waiting = {}
+    for marker in glob.glob(os.path.join(_claude_tmp(), "*", "*", "scratchpad", "*", RELEASE_MARKER)):
+        folder = os.path.dirname(marker)
+        try:
+            if not os.path.islink(folder):      # the rule never takes one, so it would ask for ever
+                waiting[folder] = os.lstat(marker).st_ctime_ns
+        except OSError:
+            pass
+    asked = state.get("released_asked")
+    asked = dict((p, v) for p, v in (asked if isinstance(asked, dict) else {}).items()
+                 if waiting.get(p) == v[0] and _now() - v[1] < FLOOR_COOLDOWN_S)
+    due = set(waiting) - set(asked)
+    if not due:
+        return 0
+    only, reached = copy.copy(rule), set()
+    only.listed = lambda ctx: set(os.path.realpath(p) for p in due)
+    only.own_gate = rule.gate       # take_parts asks which gate this is
+
+    def gate(ctx, path):
+        reached.add(path)
+        return rule.gate(ctx, path)
+
+    only.gate = gate
+    args.opencode = False
+    rc = run_janitor("apply", [only], args, trigger="released")
+    state = load_floor_state(home)      # the run writes its alerts there
+    asked.update((p, [waiting[p], _now()]) for p in due if p in reached and os.path.lexists(p))
+    state["released_asked"] = asked
+    save_floor_state(home, state)
+    return rc
+
+
 def floor_check(args, rules):
-    """The floor trigger. Cheap when there is room: one statvfs and a lock, no
-    census, no log line. Under low_disk_gb() it runs a full --apply at most once per
-    FLOOR_COOLDOWN_S; under HARD_FLOOR_GB it runs on every check. A run that started
+    """The floor trigger. Cheap when there is room: one statvfs, a lock and a look for
+    released folders (take_released), no census, no log line. Under low_disk_gb() it runs a
+    full --apply at most once per FLOOR_COOLDOWN_S; under HARD_FLOOR_GB it runs on every check. A run that started
     above the fleet's stop does not hold back the first one under it (ASK-7790)."""
     home = _home()
     lock = take_lock(home)
@@ -4086,11 +4242,11 @@ def floor_check(args, rules):
         if free < 0:
             return 0
         if free >= low_disk_gb(args.floor_gb):
-            return 0
+            return take_released(home, state, args, rules)
         last = float(state.get("last_floor_run") or 0)
         crossed = free < args.floor_gb <= float(state.get("last_floor_free_gb") or 0)
         if free >= HARD_FLOOR_GB and not crossed and _now() - last < FLOOR_COOLDOWN_S:
-            return 0
+            return take_released(home, state, args, rules)
         state["last_floor_run"] = _now()
         state["last_floor_free_gb"] = round(free, 2)
         state["memory_cause"] = memory_cause()   # ASK-7790: a field, never a ticket
@@ -4111,8 +4267,6 @@ def run_janitor(mode, rules, args, trigger="run"):
     ctx = Ctx(mode, rules, trigger)
     # A run that skips nothing must not leave the previous run's lines here.
     _reset_log(_looked_at_path(ctx))
-    if getattr(args, "floor_gb", None) is not None:
-        ctx.floor_gb = args.floor_gb
     before = free_gb(ctx.home)
     saves_ran = False
     saves_only = bool(getattr(args, "saves", False))
@@ -4172,7 +4326,7 @@ def run_janitor(mode, rules, args, trigger="run"):
         print(json.dumps(summary, indent=2, sort_keys=True))
     else:
         verb = "deleted" if ctx.mode == "apply" else "would delete"
-        print("disk-janitor %s run %s (%s): %s %d targets, %.2f GB (du-measured); free %.1f -> %.1f GB%s" % (
+        print("disk-janitor %s run %s (%s): %s %d targets, %.2f GB of real disk; free %.1f -> %.1f GB%s" % (
             ctx.mode, ctx.run_id, ctx.trigger, verb, n_delete, total_bytes / GB, before, after, tail))
         for name in sorted(ctx.counts):
             c = ctx.counts[name]
@@ -4207,7 +4361,7 @@ def run_janitor(mode, rules, args, trigger="run"):
         hard = hard_floor(ctx, after)
         # Every apply run: a clean one is what forgets a path that has gone.
         told = alert_delete_errors(ctx)
-        if not ctx.errors and not hard and ctx.trigger != "floor" and after >= 0 and after < args.floor_gb:
+        if not ctx.errors and not hard and ctx.trigger == "run" and after >= 0 and after < args.floor_gb:
             # The floor job runs hourly while under FLOOR_GB; this line stays the
             # daily run's, or it would repeat every hour. A log line, not a ticket
             # (ASK-7790 ruling): the 2026-12-21 low disk was swap, not junk.
