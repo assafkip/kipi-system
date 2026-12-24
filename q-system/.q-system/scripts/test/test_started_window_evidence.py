@@ -215,26 +215,25 @@ marker("ASK-7444", ENDED_7444_MARKER)
 got = CI.lane_live("ASK-7444", ledger, now=NOW)
 check(got == "", "PR #1409's ticket: an ended lane is not a live lane", got)
 marker("ASK-7444", dict(ENDED_7444_MARKER, until=iso(ago(8.5)), ended=iso(ago(8.5))))
-
-
-def lane_ticket(hours, updated=None):
-    with open(tickets, "w") as fh:
-        json.dump({"ASK-7444": {"state": "started", "startedAt": iso(ago(hours)),
-                                **({"updatedAt": iso(ago(updated))} if updated is not None else {})}}, fh)
-
-
-lane_ticket(4.9)
 got = CI.lane_live("ASK-7444", ledger, now=NOW)
-check("inside the 6h lane window" in got, "a marker that ended before the start leaves the redrive window on", got)
+check("inside the 24h lane window" in got, "a marker that ended before the start leaves the redrive window on", got)
 marker("ASK-7444", None)
 got = CI.lane_live("ASK-7444", ledger, now=NOW)
-check("inside the 6h lane window" in got, "no marker: the redrive window holds as before", got)
-lane_ticket(7.9, updated=7.9)
-got = CI.lane_live("ASK-7444", ledger, now=NOW)
-check(got == "", "no marker, 7.9h old and quiet: the redrive is not held to 24h", got)
-lane_ticket(7.9, updated=1)
-got = CI.lane_live("ASK-7444", ledger, now=NOW)
-check("updated 1.0h ago" in got, "no marker, touched an hour ago: no second writer", got)
+check("inside the 24h lane window" in got, "no marker: the redrive window holds as before", got)
+
+print("== mutant: the quiet clock behind the lane window")
+src = open(os.path.join(SCRIPTS, "linear-sync.py")).read()
+a = "    if never_ran or (fleet is None and not lane_ended(ident, started, now)):"
+mut_dir = tempfile.mkdtemp(dir=ROOT)
+mut_path = os.path.join(mut_dir, "linear-sync.py")
+with open(mut_path, "w") as fh:
+    fh.write(src.replace(a, "    if never_ran:", 1))
+ML = load("ls_window_mutant", mut_path)
+ML.graphql = no_prs
+sd = state({"ASK-7444": ROW_7444}, [])
+got = ML.started_hold_reason(dict(ticket("ASK-7444", 9.9), updatedAt=iso(ago(1))), NOW, sd)
+check(src.count(a) == 1 and "updated 1.0h ago" not in got,
+      "mutant: an unmarked start on a ticket the fleet once ran ignores a recent update", got)
 
 print(f"\n{'PASS' if not FAILS else 'FAIL'}: {len(FAILS)} failed")
 sys.exit(1 if FAILS else 0)

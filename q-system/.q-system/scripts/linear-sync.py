@@ -698,8 +698,8 @@ query($id: String!) {
 
 # How long a start with no other evidence keeps a PR from being CLOSED: linear-worker.sh's
 # WIP release and pr-owner.py read this. PR #666 was closed as capped 6.5h after its start
-# while its lane was coming (ASK-4111), so a close keeps the full day. It never holds a pick
-# or a redrive; those read UNMARKED_START_HOURS.
+# while its lane was coming (ASK-4111), so a close keeps the full day. It never holds a pick;
+# those read UNMARKED_START_HOURS. ci-redrive.py keeps this 24h until ASK-7913 moves it.
 STARTED_STALE_HOURS = 24
 
 # How long a ticket nobody marked is held from a PICK or a redrive: the case left over when

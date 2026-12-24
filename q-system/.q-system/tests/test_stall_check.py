@@ -498,18 +498,13 @@ def test_blocked_capability_resolves_to_the_installed_nightly_consumer():
     name, floor = sc.ticket_consumer(
         _issue("G", ["owner:sana", "blocked:capability"]), table, since)
     assert name == "capability_block_expiry.py (com.kipi.capability-expiry)"
-    # PR #1330 r1 major: a block with no probe waits ROUTE_AFTER_DAYS by design, so
-    # the floor is that wait plus one nightly run, read from the consumer itself.
-    expiry = _load("capability_expiry_route_days", CHECK.parent / "capability_block_expiry.py")
-    assert floor == 24 * (expiry.ROUTE_AFTER_DAYS + 1)
+    # No 14-day wait since ASK-7912: the floor is two runs of the 6h job.
+    assert floor == sc.JOB_CADENCE_H["com.kipi.capability-expiry"] == 12
 
     repos = {"o/r": (_merged([1, 1, 2]), [])}
     blocked = [_issue("ASK-1", ["owner:sana", "blocked:capability"])]
-    # Day 10.5: inside the designed wait, the healthy consumer is not a stall.
+    # Nothing moved it past two runs, so the consumer is stalled.
     stalled, _ = sc.decide(repos, blocked, {}, sc._ts("2026-12-11T12:00:00Z"), table)
-    assert stalled == []
-    # Day 16.5: past the route and its nightly run, nothing moved it.
-    stalled, _ = sc.decide(repos, blocked, {}, sc._ts("2026-12-17T12:00:00Z"), table)
     assert len(stalled) == 1
     assert stalled[0]["consumer"] == name
 
@@ -522,9 +517,9 @@ def test_an_open_founder_ask_is_the_consumer_not_a_stalled_job(tmp_path, monkeyp
     table = sc.load_hold_table()
     repos = {"o/r": (_merged([1, 1, 2]), [])}
     blocked = [_issue("ASK-1", ["owner:sana", "blocked:capability"])]
-    # Past the 15-day capability floor this tree still keeps, so the ask is the only
-    # thing that can make the row quiet. (ASK-7912 keeps the 14-day route.)
-    now = sc._ts("2026-12-17T12:00:00Z")
+    # Past the 12h capability floor, so the open ask is the only thing that
+    # can make the row quiet.
+    now = sc._ts("2026-12-11T12:00:00Z")
 
     def stalled(resolved, issue="ASK-1"):
         status.write_text(json.dumps({"id": "a", "issue": issue, "resolved": resolved}) + "\n")
