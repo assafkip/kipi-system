@@ -1,0 +1,8 @@
+{
+ "engine": "claude",
+ "head_sha": "5eea5c2832bce47cb1cb374443fb7665a3ce7c53",
+ "reviewed_by": "claude-opus-5",
+ "degraded": false,
+ "usable": true,
+ "verdict": "APPROVE WITH NITS"
+}

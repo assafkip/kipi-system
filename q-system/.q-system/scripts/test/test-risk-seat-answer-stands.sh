@@ -23,7 +23,7 @@
 #   T2. that read is not started twice while it runs, and once more when it died
 #   T3. two dead starts -> the approval is withdrawn, and the stamp is spent for the sweep
 #   T4. the first read itself ran nothing -> withdrawn at once, no further start
-#   T6. PR 1535's two real records: an approval by Opus with tools, then REQUEST CHANGES by Kimi
+#   T6. the real records of PRs 1535 and 1580: an approval by Opus with tools, then REQUEST CHANGES by Kimi
 #       without tools at the same head -> the approval stays, the status is pending, and a
 #       seat with tools is started; the seat's own risk_demote takes nothing away either
 #   T5. the seat approved with the gating reader's own model -> withdrawn, not held for ever
@@ -189,22 +189,25 @@ bash "$WORK/gate.sh" > "$WORK/t5.out" 2>&1
 [ ! -f "$WORK/seat.calls" ] || fail "T5: a seat was started: $(cat "$WORK/seat.calls")"
 ok "T5: the seat is the gating reader's own model -> withdrawn, cap-ladder.py has the PR"
 
+for t6 in 1535 1580; do
 reset
-python3 - "$SRC_DIR/test/fixtures/ask7844-pr-1535" "$PRIM" "$SEC" "$SHA" <<'PY'
+python3 - "$SRC_DIR/test/fixtures/ask7844-pr-$t6" "$PRIM" "$SEC" "$SHA" <<'PY'
 import json, sys
 fx, prim, sec, sha = sys.argv[1:]
 for name, to in (("primary", prim), ("second", sec)):
     d = json.load(open(f"{fx}.{name}.json")); d["head_sha"] = sha   # this suite's PR and path list
     json.dump(d, open(to, "w"))
 PY
+said="$(field "$PRIM" verdict)"; case "$said" in APPROVE*) ;; *) fail "T6 $t6: the fixture is not an approval: $said" ;; esac
 bash "$WORK/gate.sh" > "$WORK/t6.out" 2>&1
-wait_calls 1 || fail "T6: no seat with tools was started: $(cat "$WORK/t6.out")"
-grep -q -- "1428 --engine codex --post" "$WORK/seat.calls" || fail "T6: started $(cat "$WORK/seat.calls")"
-[ "$(field "$PRIM" verdict)" = "APPROVE" ] || fail "T6: a read without tools took the approval away: $(cat "$WORK/t6.out")"
-grep -q "HOLD: .*the second seat read code without tools" "$WORK/t6.out" || fail "T6: it turned into a pass, or the reason is not said: $(cat "$WORK/t6.out")"
+wait_calls 1 || fail "T6 $t6: no seat with tools was started: $(cat "$WORK/t6.out")"
+grep -q -- "1428 --engine codex --post" "$WORK/seat.calls" || fail "T6 $t6: started $(cat "$WORK/seat.calls")"
+[ "$(field "$PRIM" verdict)" = "$said" ] || fail "T6 $t6: a read without tools took the approval away: $(cat "$WORK/t6.out")"
+grep -q "HOLD: .*the second seat read code without tools" "$WORK/t6.out" || fail "T6 $t6: it turned into a pass, or the reason is not said: $(cat "$WORK/t6.out")"
 sed 's/^risk_hold .*/risk_demote "'"$SHA"'"/' "$WORK/gate.sh" > "$WORK/demote.sh"
 bash "$WORK/demote.sh" > "$WORK/t6.out" 2>&1
-[ "$(field "$PRIM" verdict)" = "APPROVE" ] && grep -q "the approval stands" "$WORK/t6.out" || fail "T6: risk_demote: $(cat "$WORK/t6.out")"
-ok "T6: PR 1535 -> the refusal without tools takes nothing away, a seat with tools is started"
+[ "$(field "$PRIM" verdict)" = "$said" ] && grep -q "the approval stands" "$WORK/t6.out" || fail "T6 $t6: risk_demote: $(cat "$WORK/t6.out")"
+ok "T6: PR $t6 -> the refusal without tools takes nothing away, a seat with tools is started"
+done
 
 echo "PASS: $PASS checks"
