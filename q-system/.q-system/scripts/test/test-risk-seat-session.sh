@@ -75,7 +75,9 @@ except ProcessLookupError:
 PY
 }
 stamp_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$STAMP" "$1" 2>/dev/null; }
-wait_record() { local i; for i in $(seq 1 40); do [ -f "$REC" ] && return 0; sleep 0.25; done; return 1; }
+# Its last line, not the record: the record is there before the seat has written it whole, and
+# before the line that case A reads (ASK-7854).
+wait_record() { local i; for i in $(seq 1 240); do grep -qs "wrote record" "$STAMP.log" && [ -s "$REC" ] && return 0; sleep 0.25; done; return 1; }
 reset() { rm -f "$REC" "$STAMP" "$STAMP.log" "$WORK/demote.calls"; }
 dead_pid() { bash -c 'exit 0' & local p=$!; wait "$p"; echo "$p"; }
 

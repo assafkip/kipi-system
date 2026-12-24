@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The review chain (RULE-2026-12-19-ROUTE, ASK-7393) and its fork (ASK-7844): a change with
-# code goes to Codex primary, Codex secondary, Opus; a text-only change goes to Kimi.
+# code goes to Codex primary, Codex secondary, Kimi with a shell, Opus; text only goes to Kimi.
 #
 # Founder, 2026-12-22: "If we need a model with tools, it should be Opus, and there should be
 # a fork saying, 'Does this need tools? Go to Opus. Does this not need tools? Go to Kimi or
@@ -15,6 +15,8 @@
 #   C2. text-only change            -> Kimi reviews through Converse, with the PR diff inlined
 #   C3. mixed or unread file list   -> a seat with tools
 #   C4. code renamed to text earlier -> a later round still goes to a seat with tools
+#   C2b. text that Kimi built     -> Opus, never Kimi on its own work
+#   C5. code, Codex out, Kimi's test receipt there -> Kimi reviews with a shell, Opus reads second
 #   D. text-only, Kimi unreachable  -> the Claude seat reviews, record degraded=true
 #   E. no Codex login on the machine -> both skipped (exit 76), Opus reviews
 # No network, no real model, no live state: HOME and KIPI_STATE_DIR are temp dirs.
@@ -45,9 +47,12 @@ cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slu
 # The real table, so the chain under test is the one production reads.
 cp "$ROOT/q-system/.q-system/model-routing.json" "$SK/"
 # STUB_ROUNDS / STUB_ALLOW put one run past its review cap (G5); unset, no cap ever.
+# Only the counts are made up: `tools` and `record` go to the real script.
 printf '%s\n' '#!/usr/bin/env python3' 'import os, sys' \
+  "if sys.argv[1] in ('tools', 'record'): os.execv(sys.executable, [sys.executable, '$SRC_DIR/review-rounds.py'] + sys.argv[1:])" \
   'print({"allow": os.environ.get("STUB_ALLOW", "99"), "count": os.environ.get("STUB_ROUNDS", "0")}.get(sys.argv[1], ""))' > "$SK/scripts/review-rounds.py"
 G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "control code"
+git -C "$WORK/skel" update-ref refs/remotes/origin/main HEAD   # every review tree has it; built_by reads from there
 git -C "$WORK/skel" branch -M main
 git -C "$WORK/skel" remote add origin "https://github.com/example-owner/example-repo.git"
 git -C "$WORK/skel" checkout -q -b pr-branch
@@ -81,7 +86,7 @@ echo "\$acct" >> "$WORK/codex.calls"
 case "\$(cat "$WORK/mode.\$acct" 2>/dev/null)" in
   ok)     printf '%s\n' "$APPROVE" ;;
   reject) printf '%s\n' "$REJECT" ;;
-  credit) echo "error: your workspace is out of credits" ;;
+  credit) echo "ERROR worker quit: another login failed"; echo "error: your workspace is out of credits" ;;
   *)      echo "codex crashed"; exit 1 ;;
 esac
 EOF
@@ -91,6 +96,9 @@ cat > "$STUB/aws" <<EOF
 for a in "\$@"; do case "\$a" in file://*) cp "\${a#file://}" "$WORK/converse.req" ;; esac; done
 echo call >> "$WORK/aws.calls"
 [ "\$(cat "$WORK/mode.kimi")" = "ok" ] || { echo "aws: [ERROR]: could not connect" >&2; exit 254; }
+if grep -q toolConfig "$WORK/converse.req" && ! grep -q toolResult "$WORK/converse.req"; then
+  echo '{"stopReason":"tool_use","output":{"message":{"role":"assistant","content":[{"toolUse":{"toolUseId":"t1","name":"bash","input":{"command":"cat FILE.txt"}}}]}}}'; exit 0
+fi
 python3 -c 'import json,sys; print(json.dumps({"output":{"message":{"content":[{"reasoningContent":{"reasoningText":{"text":"x"}}},{"text":sys.argv[1]}]}}}))' "$APPROVE"
 EOF
 cat > "$STUB/claude" <<EOF
@@ -142,6 +150,8 @@ $(tail -20 "$WORK/out.$n")"
 $(grep -i 'chain\|review written' "$WORK/out.$n")"
 [ "$(field degraded)" = "False" ] || fail "A: degraded=$(field degraded)"
 [ "$(calls claude)" = 0 ] || fail "A: claude was called although Codex primary answered"
+[ "$(field seats_failed)" = None ] && [ ! -e "$WORK/state/review-seats-health.log" ] || fail "A: a failed seat is named although none failed"
+[ "$(field tools)" = True ] && grep -q '"tools": true' "$REVIEWS/.work-rounds.jsonl" || fail "A: the record or the round's row does not say that Codex had tools: $(field tools)"
 ok "A: Codex primary reviews; no Claude call"
 
 run_case credit ok fail
@@ -149,7 +159,9 @@ run_case credit ok fail
 $(grep -i 'chain' "$WORK/out.$n")"
 [ "$(cat "$WORK/codex.calls" | tr '\n' ' ')" = ".codex .codex-alt " ] || fail "B: logins tried: $(cat "$WORK/codex.calls")"
 [ "$(calls claude)" = 0 ] || fail "B: claude was called"
-ok "B: primary out of credit -> Codex secondary reviews"
+case "$(field seats_failed)" in *"codex:primary rc="*"out of credits"*) ;; *) fail "B: the record does not name the failed seat and its error: $(field seats_failed)" ;; esac
+[ "$(grep -c "codex:primary rc=.*out of credits" "$WORK/state/review-seats-health.log")" = 1 ] || fail "B: no health line for the failed seat"
+ok "B: primary out of credit -> Codex secondary reviews; record and health log name the seat and the error"
 
 run_case credit credit ok
 [ "$(field reviewed_by)" = "claude-opus-5" ] || fail "C: reviewed_by=$(field reviewed_by):
@@ -163,6 +175,7 @@ ok "C: code change, both Codex logins out, Kimi up -> Opus reviews, not degraded
 # C2. The text side of the fork: nothing to run, so the seat with no tools gives the verdict.
 echo "docs/FILE.md" > "$WORK/names"
 run_case ok ok ok
+[ "$(field tools)" = False ] || fail "C2: Kimi read text with no tools, the record says $(field tools)"
 [ "$(field reviewed_by)" = "bedrock:us.moonshotai.kimi-k3.1" ] || fail "C2: reviewed_by=$(field reviewed_by):
 $(grep -i 'chain\|bedrock' "$WORK/out.$n")"
 grep -q "WORK_LINE_UNIQUE_7393" "$WORK/converse.req" || fail "C2: the PR diff was not inlined into the Converse request"
@@ -171,6 +184,14 @@ grep -q '"us.moonshotai.kimi-k3.1"' "$WORK/converse.req" || fail "C2: Converse a
 [ "$(field degraded)" = "False" ] || fail "C2: a Kimi review was stamped degraded"
 [ "$(calls claude)$(calls codex)" = 00 ] || fail "C2: claude=$(calls claude) codex=$(calls codex) calls on a text-only change"
 ok "C2: text-only change -> Kimi reviews through Converse with the diff inlined"
+
+# C2b. The same text, built by Kimi: it has no other reader in that chain, so Opus steps in.
+G -C "$WORK/skel" commit -q --allow-empty -m "Kimi build edits, committed by the worker (ASK-1)"
+run_case ok ok ok
+[ ! -e "$WORK/converse.req" ] && [ "$(field reviewed_by)" = "claude-opus-5" ] || fail "C2b: Kimi's own text was read by $(field reviewed_by)"
+case "$(field seats_failed)" in *"built this change"*) ;; *) fail "C2b: the record does not say why Kimi was passed over: $(field seats_failed)" ;; esac
+git -C "$WORK/skel" update-ref refs/remotes/origin/main HEAD
+ok "C2b: text that Kimi built -> Opus reviews, and the record says why"
 
 # C3. One code file among the text files, and a list that could not be read: both need tools.
 printf 'docs/FILE.md\nautomation/new.conf\n' > "$WORK/names"
@@ -196,12 +217,37 @@ $(tail -8 "$WORK/out.c4")"
 [ "$(calls aws)" = 0 ] && [ "$(field reviewed_by)" = "codex:primary/gpt-5.6-sol" ] || fail "C4: round 2 read by $(field reviewed_by), Bedrock calls=$(calls aws)"
 ok "C4: code renamed to text in an earlier round -> the later round still goes to a seat with tools"
 
+# C5. The same Kimi with its test receipt, the one switch (ASK-7844). The box is macOS only, so
+# elsewhere this pins the other half: no closed box, no review by Kimi, and Opus takes it.
+# Then a HIGH change Kimi read first: the second read is never Kimi again.
+echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+cp "$ROOT/q-system/.q-system/kimi-tools-test.json" "$SK/"
+run_case credit credit ok
+if [ "$(uname)" = Darwin ]; then
+  [ "$(field tools)" = True ] || fail "C5: Kimi read in a shell, the record says tools=$(field tools)"
+  [ "$(field reviewed_by)" = "bedrock:us.moonshotai.kimi-k3.1" ] || fail "C5: reviewed_by=$(field reviewed_by):
+$(tail -20 "$WORK/out.$n"; cat "$WORK/state/fleet-run.log" 2>/dev/null)"
+  grep -q "WORK_LINE $n" "$WORK/converse.req" || fail "C5: the command's output did not go back to Kimi"
+  [ "$(calls claude)" = 0 ] || fail "C5: Opus was called although Kimi answered"
+  : > "$WORK/aws.calls"
+  ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+      bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.c5" 2>&1
+  _r2="$(REC_AT="$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json" field reviewed_by)"
+  [ "$_r2" = "claude-opus-5" ] && [ "$(calls aws)" = 0 ] || fail "C5: second read by $_r2, Bedrock calls=$(calls aws)"
+  ok "C5: code, Codex out, receipt there -> Kimi reviews with a shell, and Opus gives the second read"
+else
+  [ "$(field reviewed_by)" = "claude-opus-5" ] && [ "$(calls aws)" = 0 ] || fail "C5: no box here, reviewed_by=$(field reviewed_by), Bedrock calls=$(calls aws)"
+  ok "C5: code, Codex out, receipt there, no closed box -> Kimi is not asked, Opus reviews"
+fi
+command rm -f "$SK/kimi-tools-test.json"
+
 echo "docs/FILE.md" > "$WORK/names"
 run_case ok ok fail
 [ "$(field degraded)" = "True" ] || fail "D: degraded=$(field degraded):
 $(tail -20 "$WORK/out.$n")"
 [ "$(calls claude)" = 1 ] || fail "D: claude calls=$(calls claude)"
 [ "$(calls aws)" -ge 1 ] || fail "D: Kimi was never tried before the Claude seat"
+case "$(field seats_failed)" in *"bedrock:us.moonshotai.kimi-k3.1 rc=75: "*"could not connect"*) ;; *) fail "D: the record does not say what stopped Kimi: $(field seats_failed)" ;; esac
 ok "D: text-only change, Kimi down -> the Claude seat reviews, stamped DEGRADED"
 
 echo "src/app.py" > "$WORK/names"
@@ -236,6 +282,7 @@ SEAT_REC="$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json"
 [ "$(REC_AT="$SEAT_REC" field reviewed_by)" = "claude-opus-5-5" ] || fail "F2: second read by $(REC_AT="$SEAT_REC" field reviewed_by):
 $(tail -8 "$WORK/out.f2")"
 [ "$(calls aws)" = 0 ] || fail "F2: Bedrock was called on a code change"
+[ "$(grep -c "codex:primary rc=" "$WORK/state/review-seats-health.log")$(grep -c "codex:secondary rc=" "$WORK/state/review-seats-health.log")" = 11 ] || fail "F2: not one health line a day for each seat: $(cat "$WORK/state/review-seats-health.log")"
 grep "context=kipi/reviewer-approved" "$WORK/api.calls" | tail -1 | grep -q "state=success" || fail "F2: two reads did not release the hold:
 $(grep -i 'risk\|status' "$WORK/out.f2")"
 ok "F2: HIGH change, both Codex out -> claude-opus-5 then claude-opus-5-5, hold released"
