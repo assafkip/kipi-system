@@ -1059,12 +1059,16 @@ def _switch_verdict(seg: list[str], cwd: str, lost: bool = False) -> str | None:
         return None
     where, i = cwd, 1
     while i < len(seg) and seg[i].startswith("-"):
-        if seg[i] == "-C" and i + 1 < len(seg):
-            # `git -C ""` stays in the current folder. An unknown folder is not judged.
-            where = _resolve_dir(seg[i + 1], where) if seg[i + 1] else where
+        opt, eq, value = seg[i].partition("=")
+        apart = not eq and opt in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env")
+        value = seg[i + 1] if apart and i + 1 < len(seg) else value
+        if opt in ("-C", "--git-dir", "--work-tree") and value:   # `git -C ""` stays where it is
+            where = _resolve_dir(value, where)
             if where is None:
-                return None
-        i += 2 if seg[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+                return None     # An unknown folder is not judged.
+            if opt == "--git-dir" and Path(where).name == ".git":
+                where = str(Path(where).parent)
+        i += 2 if apart else 1
     if i >= len(seg) or seg[i] not in (CHANGES_A_CHECKOUT if lost else ("switch", "checkout")):
         return None
     verb, args = seg[i], seg[i + 1:]
@@ -1091,11 +1095,11 @@ def _switch_verdict(seg: list[str], cwd: str, lost: bool = False) -> str | None:
                 for a in args if a != "--")
     if not moves:
         names = [a for a in args if a == "-" or not a.startswith("-")]
-        if not names or names[0] in PROTECTED_BRANCHES:
+        if not names or names[0] == "main":
             return None         # `git checkout -- file`, or back to main
         if verb == "checkout" and (len(names) > 1 or "--" in args or (
                 names[0] != "-" and git("rev-parse", "--verify", "-q", names[0] + "^{commit}") is None
-                and git("rev-parse", "--verify", "-q", f"origin/{names[0]}^{{commit}}") is None)):
+                and git("-C", where, "ls-files", "--", names[0]))):
             return None         # files, not a branch
     return (f"{SWITCH_SAYS}: {top}. Jobs and other sessions read that folder.\n"
             "  Work in a worktree and name it to git, so a folder that is gone is an error:\n"
@@ -1104,7 +1108,7 @@ def _switch_verdict(seg: list[str], cwd: str, lost: bool = False) -> str | None:
             "  `git switch main` and a fast-forward of main stay allowed here.")
 
 
-def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
+def classify(command: str, cwd: str, _depth: int = 0, _cd: str = "") -> tuple[str, str]:
     """THE decision. One constructor, so the property has one place to be wrong.
 
     Lesson `a-safety-property-enforced-at-n-sites-is-not-a-chokepoint`: a rule
@@ -1133,8 +1137,9 @@ def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
 
     cur_dir = cwd
     # What the last cd did: "" its folder is there, "unknown" a variable, "gone" no such folder.
-    # `held`: only && and | since then, so a cd that fails also skips this command.
-    cd, held = "", False
+    # "left": a failed cd ends the command. `held`: only && and | since then, so a cd that
+    # fails also skips this command.
+    cd, held = _cd, False
     for op, raw_seg in segments:
         held = held and op in ("&&", "|", "|&")
         seg = _strip_env_prefix(raw_seg)
@@ -1165,12 +1170,14 @@ def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
         # `bash -c 'gh pr merge 155 --admin'` was ALLOW.
         payload = _dash_c_payload(seg)
         if payload is not None:
-            decision, reason = classify(payload, cur_dir, _depth + 1)
+            decision, reason = classify(payload, cur_dir, _depth + 1, "left" if held else cd)
             if decision == "deny":
                 return "deny", reason
             continue
 
         if Path(seg[0]).name == "cd" and len(seg) > 1:
+            if held:
+                continue        # the cd before it failed, so the shell skips this one
             resolved = _resolve_dir(seg[1], cur_dir)
             cur_dir = resolved if resolved else cur_dir
             cd = "" if resolved else "unknown" if re.search(r"^-|[$`*?]", seg[1]) else "gone"

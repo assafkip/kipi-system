@@ -99,7 +99,7 @@ def _crashing_copy(tmp_path: Path) -> Path:
     the guard for every command while the test ran.
     """
     src = GATE.read_text(encoding="utf-8")
-    anchor = "def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:"
+    anchor = 'def classify(command: str, cwd: str, _depth: int = 0, _cd: str = "") -> tuple[str, str]:'
     assert src.count(anchor) == 1, "classify signature moved; this injection is stale"
     mutated = src.replace(
         anchor, anchor + '\n    raise RuntimeError("injected classifier crash")')

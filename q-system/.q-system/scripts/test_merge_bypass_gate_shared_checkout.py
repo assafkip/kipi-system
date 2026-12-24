@@ -36,6 +36,8 @@ def shared(tmp_path, monkeypatch):
         git(r, "add", "-A")
         git(r, "commit", "-q", "-m", "one")
         git(r, "branch", "topic")
+        git(r, "branch", "master")
+        git(r, "update-ref", "refs/remotes/upstream/far", "main")
     (tmp_path / "shared/sub").mkdir()
     git(tmp_path / "shared", "worktree", "add", "-q", "-b", "lane", str(tmp_path / "lane"))
     monkeypatch.setenv("KIPI_SHARED_CHECKOUTS", str(tmp_path / "shared"))
@@ -58,6 +60,11 @@ def _says(shared, command, cwd="shared"):
     ("cd ROOT/shared && git checkout topic", "other"),
     ("git -C ROOT/shared switch topic", "lane"),
     ("bash -c 'git switch topic'", "shared"),
+    ("git checkout master", "shared"),
+    ("git checkout far", "shared"),                             # git makes it from upstream/far
+    ("git --git-dir ROOT/shared/.git --work-tree ROOT/shared switch topic", "other"),
+    ("git --git-dir=ROOT/shared/.git switch topic", "other"),
+    ("git --config-env user.name=USER switch topic", "shared"),
 ])
 def test_a_shared_checkout_is_not_taken_off_main(shared, command, cwd):
     decision, reason = _says(shared, command, cwd)
@@ -72,6 +79,8 @@ def test_a_shared_checkout_is_not_taken_off_main(shared, command, cwd):
     "cd ROOT/gone; git stash",
     "cd ROOT/gone && git fetch; git merge origin/main",
     "cd ROOT/gone || git commit -qm x",
+    "cd ROOT/gone && cd ROOT/lane; git commit -qm x",           # the second cd is skipped too
+    "cd ROOT/gone; bash -c 'git commit -qm x'",
 ])
 def test_a_cd_that_fails_lets_no_change_through(shared, command):
     decision, reason = _says(shared, command)
@@ -81,6 +90,7 @@ def test_a_cd_that_fails_lets_no_change_through(shared, command):
 
 @pytest.mark.parametrize("command, cwd", [
     ("cd ROOT/gone && git commit -qm x", "shared"),             # skipped when the cd fails
+    ("cd ROOT/gone && bash -c 'git commit -qm x; git switch topic'", "shared"),
     ("git worktree add -b n ROOT/new main && cd ROOT/new && git switch -c n2", "shared"),
     ("cd ROOT/gone && git log | head -3 && git merge topic", "shared"),
     ("cd ROOT/gone || exit 1; git commit -qm x; git switch topic", "shared"),
