@@ -28,6 +28,7 @@ def commit(repo, text, when=""):
     f = repo / "q-system" / ".q-system" / "scripts" / "tool.py"
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(text)
+    (f.parent / "same.py").write_text("equal in every version\n")   # one equal file is not a version
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "--allow-empty", "-m", text, when=when)
 
