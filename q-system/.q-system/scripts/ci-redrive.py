@@ -841,11 +841,27 @@ def claim_unless_capped(path, issue, flag, who, pr=""):
     return False
 
 
+def offerable(cands, who):
+    """The candidates without the tickets in KIPI_PICK_EXCLUDE, the worker's own list of ids.
+
+    ONE RULE FOR BOTH REDRIVES (ASK-7444). 2026-12-24T09:12Z to 09:15Z: the parallel gate refused
+    ASK-7562 beside a live run, the reviewer redrive offered it again on the next three passes, and
+    the repo started nothing with 10 lanes free. A left-out ticket keeps its attempt and its page.
+    """
+    left_out = set(os.environ.get("KIPI_PICK_EXCLUDE", "").split())
+    for cand in cands:
+        if cand["issue"] in left_out:
+            sys.stderr.write("%s: %s PR #%s is left out of this pass (refused, started or live this "
+                             "tick); it stays owed\n" % (who, cand["issue"], cand["pr"]))
+            continue
+        yield cand
+
+
 def cmd_redrive(cands):
     """READ-ONLY. Offers one pick; the dispatcher spends it via mark-dispatched."""
     path = attempts_path()
     chosen = None
-    for cand in cands:
+    for cand in offerable(cands, "ci-redrive"):
         # A LIVE LANE FIRST (ASK-4095): an interactive agent's PR is its own, and
         # handing it "back to its agent" here put a second writer on #666.
         lane = lane_live(cand["issue"], path)
