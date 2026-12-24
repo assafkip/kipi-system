@@ -14,6 +14,8 @@ linear-sync.py against the loopback Linear in test_capability_route.py:
    unblock a possibly merged ticket without Done;
 5. the Done receipt for a merged PR must name the PR, not claim there is none.
 
+Round 2's three findings are pinned in test_capability_review_1668_round2.py.
+
 RED ON THE PR #1668 HEAD: all five fail there.
 """
 from __future__ import annotations
@@ -235,7 +237,10 @@ def test_unreadable_attachments_leave_the_block_parked():
             with contextlib.redirect_stdout(buf):
                 rc = mod.main(["--repo-project", "kipi-system", "--apply"])
             out = buf.getvalue()
-            assert rc == 0, out
+            summary = _summary(out)
+            assert rc != 0, out
+            assert summary.get("unreadable") == 1, out
+            assert summary["still_blocked"] == 1, out
             assert loop.removals.get(ident, 0) == 0, out
             assert loop.issues[ident]["state"] == "started", out
             assert BLOCK in loop.issues[ident]["labels"], out
