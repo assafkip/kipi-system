@@ -5,12 +5,9 @@
 #   e         main moves, and changes lessons-daily.sh itself, while the job is distilling
 #   f         new jobs cannot be armed from the shared checkout: the fleet syncs, the run fails
 #   g   RED   a listed instance's folder is gone: everyone else syncs, the run is PARTIAL
-#   h         control: the only skip is one the registry declares, so the run is a quiet success
 # d and g hold one private instance name each, which must be in the log and not in the alert.
+# The control for g, a planned skip that stays quiet, is the control of -sync.sh.
 . "$(dirname "${BASH_SOURCE[0]}")/pinned_sync_fixture.sh"
-
-SECRET=Quartz_Heron   # invented; stands for a row only this machine's registry has
-notes() { cat "$C/home/notes" 2>/dev/null; }
 
 # $1 case. The instance main lists has main's commit, and the run says it did not reach everyone.
 expect_partial() {
@@ -29,14 +26,6 @@ expect_partial() {
 run_job_with_streak() {
   echo '{"streak": 2, "previous": 1}' > "$C/streak"
   export KIPI_STREAK_FILE="$C/streak"; run_job; unset KIPI_STREAK_FILE
-}
-# $1: a second row for the shared checkout's registry, an edit main does not have.
-add_row() {
-  python3 - "$C/shared/instance-registry.json" "$1" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1])); d["instances"].append(json.loads(sys.argv[2]))
-json.dump(d, open(sys.argv[1], "w"))
-PY
 }
 
 case_d() {
@@ -69,15 +58,6 @@ case_g() {
   add_row '{"name": "'"$SECRET"'", "path": "'"$C"'/gone", "type": "subtree", "subtree_prefix": "q-system"}'
   run_job_with_streak
   expect_partial "g a listed folder is gone" "1 of 2 instance(s)"
-}
-case_h() {
-  new_case; move_main 1; git -C "$C/shared" pull -q
-  mkdir "$C/unmanaged"
-  add_row '{"name": "'"$SECRET"'", "path": "'"$C"'/unmanaged", "type": "standalone", "skeleton_managed": false}'
-  run_job
-  grep -q "SKIP: declared not skeleton-managed" <<<"$LOGS" || bad "h: nothing was skipped, so this control proves nothing"
-  expect_synced "h only a planned skip"
-  [ -z "$(notes)" ] && ok "h: and nobody is alerted" || bad "h: a planned skip raised an alert: '$(notes)'"
 }
 
 run_cases "$@"

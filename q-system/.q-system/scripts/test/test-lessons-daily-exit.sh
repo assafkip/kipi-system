@@ -161,15 +161,25 @@ msg_case "a failure with no reason in the log keeps see log" "" "propagation FAI
 # Same real output, and now main does not list the instance that failed: neither its name nor
 # its error lines may leave the machine.
 msg_case "a failing private instance is counted" "$REAL_FAIL" "1 instance(s) not updated that main's list does not name" someone_else "ASK_AI_consultant"
-msg_case "a failing private instance keeps its error lines" "$REAL_FAIL" "lessons-daily.log" someone_else "test_whatsapp_alert"
-# A listed instance whose error lines hold a private row's folder: that line stays in the log.
-NESTED="$(mktemp)"
-sed 's|^  ERROR: could not commit q-system sync|  ERROR: could not commit projects/slate-kite|' "$REAL_FAIL" > "$NESTED"
-msg_case "a line holding a private folder stays in the log" "$NESTED" "ASK_AI_consultant not updated" ASK_AI_consultant "slate-kite"
+# The other lines that must stay in the log, asked of the script itself (a job run costs 3 s).
+reason_case() {  # $1 name, $2 the instance main lists, $3 sed edit of the real output, $4 want, $5 never
+  local out dir; dir="$(mktemp -d)"
+  printf '{"instances": [{"name": "%s"}]}' "$2" > "$dir/public.json"
+  printf '{"instances": [{"name": "%s"}, {"name": "Quartz_Heron", "path": "/nowhere/slate-kite"}]}' "$2" > "$dir/fleet.json"
+  sed "$3" "$REAL_FAIL" > "$dir/log"
+  out="$(python3 "$SCRIPTS/fanout_failure_reason.py" --public "$dir/public.json" --fleet "$dir/fleet.json" < "$dir/log")"
+  if grep -qF -- "$5" "$dir/log" && ! grep -qF -- "$5" <<<"$out" && grep -qF -- "$4" <<<"$out"; then
+    echo "PASS  $1"; PASS=$((PASS + 1))
+  else
+    echo "FAIL  $1 (want '$4' and never '$5' in: $out)"; FAIL=$((FAIL + 1))
+  fi
+  rm -f "$dir/public.json" "$dir/fleet.json" "$dir/log"; rmdir "$dir"
+}
+reason_case "a private instance's error lines stay in the log" someone_else "" "1 instance(s) not updated" "test_whatsapp_alert"
+reason_case "a listed instance's line that holds a private folder stays in the log" ASK_AI_consultant \
+  's|could not commit q-system sync|could not commit projects/slate-kite|' "ASK_AI_consultant not updated" "slate-kite"
 # A run that died before its summary names nobody, so its instance lines cannot be judged.
-sed '/=== Summary ===/,$d' "$REAL_FAIL" > "$NESTED"
-msg_case "a run with no summary gives no instance's error line" "$NESTED" "propagation FAILED, see log" someone_else "could not commit"
-rm -f "$NESTED"
+reason_case "a run with no summary gives no instance's error line" someone_else '/=== Summary ===/,$d' "" "could not commit"
 
 echo "---"
 echo "passed=$PASS failed=$FAIL"

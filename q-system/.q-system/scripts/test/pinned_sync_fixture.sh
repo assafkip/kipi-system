@@ -171,6 +171,17 @@ PY
 
 why() { printf '%s\n' "$LOGS" | grep -E '^ABORT|ERROR|FAILED|refused' | head -5 | sed 's/^/      /'; }
 
+SECRET=Quartz_Heron   # invented; stands for a row only this machine's registry has
+notes() { cat "$C/home/notes" 2>/dev/null; }
+# $1: a second row for the shared checkout's registry, an edit main does not have.
+add_row() {
+  python3 - "$C/shared/instance-registry.json" "$1" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["instances"].append(json.loads(sys.argv[2]))
+json.dump(d, open(sys.argv[1], "w"))
+PY
+}
+
 expect_synced() {
   local got; got="$(cat "$C/inst/q-system/marker.md" 2>/dev/null)"
   if [ "$got" = "$WANT" ] && grep -q "propagated to fleet\|fleet updated from main" <<<"$LOGS" && [ "$RC" -eq 0 ]; then

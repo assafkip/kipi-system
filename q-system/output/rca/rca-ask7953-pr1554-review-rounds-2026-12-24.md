@@ -2,8 +2,8 @@
 
 **Date:** 2026-12-24
 **Trigger:** the third review round (head b89033a89) blocked the PR again, with the same class of finding as round 1
-**Surface-fix commit:** pending
-**Structural-fix commit:** pending
+**Surface-fix commit:** c9e0a55f2 (the fifth reader of the list)
+**Structural-fix commit:** 3ce5df5ee
 
 ## What happened
 
@@ -75,12 +75,31 @@ Before the fix, the feed's behaviour in isolation (a list whose second row crash
 rows=1 rc=0
 ```
 
-After the fix: pending, filled in before the last commit.
+After the fix, both reproducers of round 3 and the control are cases of the pinned-sync tests, on a scratch fleet:
+
+```text
+PASS: d unreadable shared registry: the private name is in the log and not in the alert
+PASS: d: no lesson is written without the full list of names
+PASS: g a listed folder is gone: the partial run is not a success
+PASS: g a listed folder is gone: one alert, with the count and the log's path
+PASS: a fleet list that breaks half-way ends the run PARTIAL
+PASS: control: a planned skip alerts nobody
+```
+
+13 mutants, one per new decision, ran on a scratch clone and the tests caught all 13. Not verified: a run against the live fleet.
 
 ## Fixes shipped
 
-- Surface fix: pending
-- Structural fix: pending
+- Surface fix: c9e0a55f2, `--registry` for the exclude writer, and a check that names any reader of the job tree's own list.
+- Structural fix: 3ce5df5ee. The updater compares the list with who was reached, exit 3 is PARTIAL, and the alert is built from counts, the log's path and names that main's list already publishes.
+
+The three skips of the updater:
+
+| Skip | Decision | Why |
+|---|---|---|
+| Declared not managed | Planned, quiet, exit 0 | The registry says it receives nothing. A missing folder changes nothing for such a row |
+| Registered path does not exist | Not planned, exit 3 | It should have received the copy |
+| Dry-run model refused for disk space | Not planned, exit 3 | The dry run did not check that instance. Only a dry run gets here, and no job reads a dry run's exit code, so it alerts nobody |
 
 Decision on the size of this PR: it is not split.
 
@@ -92,11 +111,13 @@ Decision on the size of this PR: it is not split.
 
 ## Action items
 
-- [ ] The updater compares the fleet list with who received the copy and exits 3 when they differ, whatever the reason — owner: Sana — type: code
-- [ ] `lessons-daily.sh` maps exit 3 to PARTIAL: one alert, exit 1, streak untouched — owner: Sana — type: code
-- [ ] The alert carries counts and the log's path; an instance is named only if main's public list names it — owner: Sana — type: code
-- [ ] With an unreadable registry nothing is distilled, because the privacy check lacks names — owner: Sana — type: code
-- [ ] Both reproducers of round 3 are tests, with a quiet control that holds only a planned skip — owner: Sana — type: test
+- [x] The updater compares the fleet list with who received the copy and exits 3 when they differ, whatever the reason — owner: Sana — type: code
+- [x] `lessons-daily.sh` maps exit 3 to PARTIAL: one alert, exit 1, streak untouched — owner: Sana — type: code
+- [x] The alert carries counts and the log's path; an instance is named only if main's public list names it — owner: Sana — type: code
+- [x] With an unreadable registry nothing is distilled, because the privacy check lacks names — owner: Sana — type: code
+- [x] Both reproducers of round 3 are tests, with a quiet control that holds only a planned skip — owner: Sana — type: test
+
+- [ ] `fleet-health-daily.py` puts the names of failing instances, private ones too, into its own tickets. Not this PR's job or file — owner: Sana — type: code
 
 ## Lessons
 
