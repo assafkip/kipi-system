@@ -563,6 +563,29 @@ class BuildFallbackChain(unittest.TestCase):
         self.assertEqual(self.models(), ["x"])
 
 
+class ReviewCommands(unittest.TestCase):
+    """/issue-review and /prd-review name their reader by the code the PR reviewer uses."""
+
+    def test_the_commands_walk_the_list_of_the_pr_reviewer(self):
+        env = {k: v for k, v in os.environ.items() if k != "KIPI_ROUTE_SEAT"}
+        agent = (SCRIPTS / "pr-review-agent.sh").read_text()
+        walk = agent[agent.index("\nreview_chain() {"):]
+        walk = f"SCRIPT_DIR='{SCRIPTS}'\n" + walk[:walk.index("\n}\n") + 3]
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("kipi-dsse/commands/issue-review.md", "prd-os/commands/prd-review.md"):
+                text = (SCRIPTS.parents[2] / "plugins" / name).read_text()
+                line = next(l.strip() for l in text.splitlines() if l.strip().startswith("python3 ") and " pick " in l)
+                lists = {}
+                for path in ("q-system/a.py", ".prd-os/prds/a.md"):
+                    (Path(tmp) / "list").write_text(path + "\n")
+                    e = dict(env, LIST=f"{tmp}/list")
+                    said = subprocess.run(["bash", "-c", line], cwd=SCRIPTS.parents[2], env=e, capture_output=True, text=True)
+                    want = subprocess.run(["bash", "-c", walk + 'review_chain --files-from "$LIST"'], env=e, capture_output=True, text=True)
+                    lists[path] = said.stdout.split()
+                    self.assertEqual(lists[path], want.stdout.split(), (name, path, said.stderr))
+                self.assertNotEqual(*lists.values(), name)
+
+
 class ErgoBuildBudget(unittest.TestCase):
     """ASK-7422: the build door carries the fixed test budget and a hard
     per-command shell timeout. No live model: opencode is a stub.
