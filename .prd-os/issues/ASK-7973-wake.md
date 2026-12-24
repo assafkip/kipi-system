@@ -10,6 +10,7 @@ allowed_files:
   - q-system/.q-system/scripts/pr-review-agent.sh
   - q-system/.q-system/scripts/test/test-converge-removes-tree.sh
   - q-system/.q-system/scripts/test/test-disk-floor-followups.sh
+  - q-system/.q-system/scripts/test/test-review-chain.sh
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-converge-removes-tree.sh
