@@ -1,0 +1,275 @@
+"""ASK-7405: work on shared files merged in a project goes back to kipi-system as its own ticket.
+Throwaway repos and a fake Linear only."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+ENV.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+SHARED = "q-system/.q-system/scripts/a.py"
+LESSON = "q-system/lessons/l.md"
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_") + "_ut", SCRIPTS / (name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+uw, route = _load("unlanded-work"), _load("linear-route")
+
+
+def git(repo, *a):
+    return subprocess.run(["git", "-C", str(repo), *a], env=ENV, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def commit(repo, files, subject):
+    for f, body in files.items():
+        p = repo / f
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", subject)
+    return git(repo, "rev-parse", "HEAD")
+
+
+class Linear:
+    """linear-sync.py's surface this script uses. Tickets are what Linear would hold."""
+    ISSUE_UPDATE = "issueUpdate"
+
+    def __init__(self, **tickets):
+        self.tickets, self.writes = tickets, []
+
+    def reopen_state_id(self, team):
+        return "backlog-id"
+
+    def _comment(self, issue_id, body):
+        self.writes.append(("comment", issue_id, body))
+        self.tickets[issue_id.upper().replace("ID-", "ASK-")]["comments"]["nodes"].append({"id": "c", "body": body})
+        return True
+
+    def graphql(self, query, v):
+        if "states(filter" in query:
+            return {"team": {"states": {"nodes": [{"id": "review", "position": 9}, {"id": "progress", "position": 2}]}}}
+        if "projects(filter" in query:
+            return {"team": {"projects": {"nodes": [{"id": "kipi-id"}]}}, "issueLabels": {"nodes": [{"id": "l-owner:sana"}]}}
+        if query == self.ISSUE_UPDATE:
+            self.writes.append(("update", v["id"], v["input"]))
+            t = self.tickets[v["id"].replace("id-", "ASK-")]
+            if "projectId" in v["input"]:
+                t.update(description=v["input"]["description"], project={"name": "kipi-system"})
+            t["state"] = {"type": "started" if v["input"]["stateId"] == "progress" else "backlog"}
+            return {"issueUpdate": {"success": True}}
+        t = self.tickets.get(v["id"])
+        return {"issue": t and dict(t, comments={"nodes": [c for c in t["comments"]["nodes"] if v["key"] in c["body"]]})}
+
+
+def ticket(n, state="completed", project="Some Project", description="What broke.\n\nRepo: some-project\n",
+           labels=(), repeats=None):
+    return {"id": f"id-{n}", "identifier": f"ASK-{n}", "state": {"type": state}, "team": {"id": "team"},
+            "project": {"name": project}, "description": description, "comments": {"nodes": []},
+            "labels": {"nodes": [{"id": "l-" + n, "name": n} for n in labels]},
+            "relations": {"nodes": [{"type": "duplicate", "relatedIssue": {"identifier": repeats}}] if repeats else []}}
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIPI_STATE_DIR", str(tmp_path / "state"))   # never the live worker trees
+    sk, remote, inst = tmp_path / "sk", tmp_path / "remote", tmp_path / "inst"
+    for r in (sk, remote):
+        r.mkdir()
+        git(r, "init", "-q", "-b", "main")
+        commit(r, {SHARED: "one\n", LESSON: "one\n"}, "start")
+    (sk / "kipi-update-shipped-blobs.py").write_text("")
+    subprocess.run(["git", "clone", "-q", str(remote), str(inst)], env=ENV, check=True)
+    reg = tmp_path / "registry.json"
+    reg.write_text(json.dumps({"instances": [{"name": "kipi-system", "path": str(sk)}, {"name": "inst", "path": str(inst)}]}))
+
+    class W:
+        skeleton, project, checkout = sk, remote, inst
+
+        def run(self, linear, *args):
+            return uw.main(["--registry", str(reg), "--skeleton", str(sk), "--json", *args], sync=linear, route=route)
+
+    return W()
+
+
+def rows(capsys):
+    return json.loads(capsys.readouterr().out)
+
+
+def test_merged_work_reopens_its_ticket_in_kipi_system_once(world, capsys):
+    sha = commit(world.project, {SHARED: "better\n"}, "A better check (ASK-9001) (#12)")
+    linear = Linear(**{"ASK-9001": ticket(9001)})
+    assert world.run(linear) == 0
+    assert [(r["what"], r["files"]) for r in rows(capsys)["rows"]] == [("reopen", [SHARED])]
+    assert linear.writes == []                                  # a report writes nothing
+    assert world.run(linear, "--apply") == 0
+    (_, _, change), = linear.writes
+    assert (change["projectId"], change["stateId"]) == ("kipi-id", "backlog-id")
+    assert f"--show {sha[:12]}" in change["description"] and SHARED in change["description"]
+    assert "live check" not in change["description"]             # this ticket had none open
+    assert "Repo: kipi-system" in change["description"] and "Repo: some-project" not in change["description"]
+    rows(capsys)
+    world.run(linear, "--apply")
+    assert len(linear.writes) == 1 and rows(capsys)["rows"][0]["what"] == "waits"
+
+
+@pytest.mark.parametrize("subject, left", [
+    ("Carry it, a little different (ASK-9001) (#77)", 0),
+    ("Something else on that file (ASK-90012) (#78)", 1),        # a longer number is another ticket
+])
+def test_a_corrected_carry_counts_as_landed(world, capsys, subject, left):
+    """The project keeps its own bytes until the next sync, so bytes would say "lost" for good."""
+    commit(world.project, {SHARED: "better\n"}, "A better check (ASK-9001) (#12)")
+    commit(world.skeleton, {SHARED: "better, for every project\n"}, subject)
+    world.run(Linear(**{"ASK-9001": ticket(9001)}))
+    assert len(rows(capsys)["rows"]) == left
+
+
+@pytest.mark.parametrize("state, project, what", [
+    ("started", "Some Project", "waits"),
+    ("backlog", "kipi-system", "waits"),
+    ("backlog", "Some Project", "waits"),       # linear-route.py moves it, or it is the project's own
+    ("canceled", "kipi-system", "reopen"),
+])
+def test_who_has_the_ticket_now_decides(world, capsys, state, project, what):
+    commit(world.project, {SHARED: "better\n"}, "x (ASK-9001)")
+    world.run(Linear(**{"ASK-9001": ticket(9001, state, project)}))
+    assert rows(capsys)["rows"][0]["what"] == what
+
+
+def _sent_and_closed(world, capsys, state):
+    commit(world.project, {SHARED: "better\n"}, "x (ASK-9001)")
+    linear = Linear(**{"ASK-9001": ticket(9001)})
+    world.run(linear, "--apply")
+    linear.tickets["ASK-9001"]["state"] = {"type": state}
+    capsys.readouterr()
+    return linear
+
+
+def test_closed_again_without_landing_goes_to_the_ladder_not_the_queue(world, capsys, tmp_path):
+    linear = _sent_and_closed(world, capsys, "completed")
+    ledger = tmp_path / "state" / "linear-worker-attempts.json"
+    world.run(linear)
+    assert rows(capsys)["rows"][0]["what"] == "rca" and len(linear.writes) == 1 and not ledger.exists()
+    world.run(linear, "--apply")
+    assert rows(capsys)["rows"][0]["what"] == "sent to rca"
+    assert linear.writes[1:] == [("update", "id-9001", {"stateId": "progress"})]     # never Backlog
+    ladder = _load("cap-ladder")
+    entry = json.loads(ledger.read_text())["ASK-9001"]
+    assert entry["capout_why"].startswith("sent once, closed without landing")
+    assert [sig.split(":")[0] for sig in ladder.cap_sigs(entry)] == ["capout"]       # taken, and no attempt invented
+    assert "count" not in entry
+    world.run(linear, "--apply")
+    assert rows(capsys)["rows"][0]["what"] == "waits" and len(linear.writes) == 2
+
+
+def test_no_state_change_when_the_cap_could_not_be_recorded(world, capsys, tmp_path):
+    linear = _sent_and_closed(world, capsys, "completed")
+    (tmp_path / "state" / "linear-worker-attempts.json").mkdir(parents=True)
+    assert world.run(linear, "--apply") == 1
+    assert rows(capsys)["rows"][0]["what"] == "refused" and len(linear.writes) == 1
+
+
+def test_canceled_after_it_was_sent_is_a_decision(world, capsys, tmp_path):
+    linear = _sent_and_closed(world, capsys, "canceled")
+    world.run(linear, "--apply")
+    assert rows(capsys)["rows"][0]["what"] == "decided" and len(linear.writes) == 1
+
+
+def test_an_old_worker_tree_goes_first_then_the_ticket_moves(world, capsys, tmp_path):
+    commit(world.project, {SHARED: "better\n"}, "x (ASK-9001)")
+    tree = tmp_path / "state" / "worktrees" / "ask-9001"
+    tree.mkdir(parents=True)
+    linear = Linear(**{"ASK-9001": ticket(9001)})
+    world.run(linear, "--apply")
+    row, = rows(capsys)["rows"]
+    assert row["what"] == "waits" and "worktree-reaper.py" in row["why"] and linear.writes == []
+    tree.rmdir()
+    world.run(linear, "--apply")
+    assert rows(capsys)["rows"][0]["what"] == "reopened"
+
+
+def test_the_worker_can_take_what_is_reopened(world, capsys):
+    """Its ready(): owner:sana, a Definition of Ready, and none of the labels it skips."""
+    commit(world.project, {SHARED: "better\n"}, "x (ASK-9001)")
+    skipped = ("step0:already-built", "needs-live-check", "needs-scope", "blocked:capability", "owner:assaf")
+    linear = Linear(**{"ASK-9001": ticket(9001, labels=("bug",) + skipped)})
+    world.run(linear, "--apply")
+    (_, _, change), = linear.writes
+    assert change["labelIds"] == ["l-bug", "l-owner:sana"]
+    for line in ("## Definition of Ready", "\nConsumer: ", "\nAction: ", "What broke.",
+                 "* **Also done only when:** the live check of the first build has its proof."):
+        assert line in change["description"]
+    worker = (SCRIPTS / "linear-worker.sh").read_text()
+    ready = worker[worker.index("def ready(i):"):worker.index('return "## Definition of Ready" in d')]
+    assert all(f'"{label}" in labels' in ready for label in skipped)
+
+
+def test_a_paused_project_is_named_and_left_alone(world, capsys, tmp_path):
+    commit(world.project, {SHARED: "better\n"}, "x (ASK-9001)")
+    reg = tmp_path / "registry.json"
+    data = json.loads(reg.read_text())
+    data["instances"][1]["paused"] = True
+    reg.write_text(json.dumps(data))
+    linear = Linear(**{"ASK-9001": ticket(9001)})
+    world.run(linear, "--apply")
+    row, = rows(capsys)["rows"]
+    assert row["what"] == "paused" and linear.writes == []
+
+
+def test_a_duplicate_stands_for_the_ticket_it_repeats(world, capsys):
+    commit(world.project, {SHARED: "better\n", LESSON: "better\n"}, "x (ASK-9001)")
+    linear = Linear(**{"ASK-9001": ticket(9001, "duplicate", repeats="ASK-9000"),
+                       "ASK-9000": ticket(9000, "backlog", "kipi-system")})
+    world.run(linear)
+    row, = rows(capsys)["rows"]
+    assert (row["ticket"], row["what"]) == ("ASK-9000", "waits")
+    commit(world.skeleton, {SHARED: "better\n\n"}, "carried (ASK-9000)")
+    world.run(linear)
+    assert rows(capsys)["rows"][0]["files"] == [LESSON]
+    commit(world.skeleton, {LESSON: "better\n\n"}, "carried (ASK-9000)")
+    world.run(linear)
+    assert rows(capsys)["rows"][0]["what"] == "landed"
+
+
+def test_a_commit_without_a_ticket_is_told_once_on_the_class_ticket(world, capsys):
+    commit(world.project, {SHARED: "better\n"}, "a hand edit")
+    linear = Linear(**{"ASK-7405": ticket(7405, "started", "kipi-system")})
+    world.run(linear, "--apply")
+    assert rows(capsys)["rows"][0]["what"] == "told"
+    world.run(linear, "--apply")
+    assert rows(capsys)["rows"][0]["what"] == "waits" and len(linear.writes) == 1
+
+
+def test_a_project_that_cannot_be_read_is_named_and_red(world, capsys):
+    git(world.checkout, "remote", "set-url", "origin", str(world.project) + "-gone")
+    assert world.run(Linear()) == 1
+    out = rows(capsys)
+    assert out["rows"] == [] and out["unread"][0]["repo"] == "inst"
+
+
+def test_the_projects_own_files_and_the_voice_engine_are_not_reported(world, capsys):
+    commit(world.project, {"q-system/output/x.md": "o\n", "q-system/.q-system/scripts/own.py": "o\n",
+                           "plugins/kipi-core/voiceloop/engine.py": "v\n"}, "own work (ASK-9001)")
+    assert world.run(Linear()) == 0
+    assert rows(capsys)["rows"] == []
+
+
+def test_show_prints_the_commit_from_the_project_that_has_it(world, capsys):
+    sha = commit(world.project, {SHARED: "better\n"}, "x (ASK-9001)")
+    git(world.checkout, "fetch", "-q")
+    assert world.run(None, "--show", sha[:12]) == 0
+    assert "+better" in capsys.readouterr().out
+    assert world.run(None, "--show", "0" * 12) == 1

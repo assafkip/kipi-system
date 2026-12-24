@@ -8,6 +8,7 @@
     {
       "name": "ktlyst",
       "path": "/Users/assafkipnis/projects/ktlyst-saas/projects/product",
+      "paused": true,
       "subtree_prefix": "q-system",
       "instance_q_dir": null,
       "type": "subtree",

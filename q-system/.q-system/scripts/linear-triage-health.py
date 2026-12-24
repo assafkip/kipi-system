@@ -962,6 +962,26 @@ def route_pending(apply_writes: bool = False) -> dict:
         return {"ran": False}
 
 
+def unlanded_work(apply_writes: bool = False) -> dict:
+    """Shared-file work merged in a project's repo, sent to kipi-system (ASK-7405).
+
+    Called here for route_pending()'s reason: the 09:00 job already runs, so there is no second
+    job to install. It is also the named next step for a project the sync holds back for such work.
+    The script exits 1 when a project could not be read, and still prints what it did read."""
+    script = os.path.join(HERE, "unlanded-work.py")
+    if not os.path.isfile(script):
+        return {"ran": False}
+    try:
+        res = subprocess.run([sys.executable, script, "--json"] + (["--apply"] if apply_writes else []),
+                             capture_output=True, text=True, timeout=900)
+        out = json.loads(res.stdout)
+        return {"ran": True, "unread": len(out["unread"]),
+                "rows": [{k: row[k] for k in ("what", "ticket", "commit", "why")} for row in out["rows"]]}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+        print(f"WARN: unlanded work was not read ({exc})", file=sys.stderr)
+        return {"ran": False}
+
+
 def depth_file_path() -> str:
     """Where the depth file lives: the override, else the live path, but the live
     path ONLY for a script that sits in a checkout's q-system/.q-system/scripts.
@@ -1160,6 +1180,11 @@ def breaches(m: dict) -> list:
     if m.get("route_write_failures", 0) > 0:
         kinds = ", ".join(m.get("route_failure_kinds") or ["cause not recorded"])
         out.append(f"{m['route_write_failures']} routing write(s) failed ({kinds})")
+    # Only what no script moves on: every other row of unlanded-work.py names its next step.
+    refused = sum(1 for row in m.get("unlanded_rows") or [] if row["what"] == "refused")
+    if refused or m.get("unlanded_unread", 0) > 0:
+        out.append(f"{refused} write(s) refused and {m.get('unlanded_unread', 0)} project(s) not read "
+                   "while looking for unlanded shared-file work (unlanded-work.py lists them)")
     if m["needs_triage"] >= TRIAGE_ALERT_AT:
         out.append(f"{m['needs_triage']} awaiting triage")
     if m["oldest_triage_days"] >= OLDEST_ALERT_DAYS:
@@ -1382,6 +1407,11 @@ def _run(args, holding_lock: bool) -> int:
     m["route_split_between_repos"] = sweep.get("split_between_repos", [])
     m["route_board_check_ran"] = sweep.get("board_check_ran", False)
 
+    unlanded = unlanded_work(apply_writes=args.apply)
+    m["unlanded_ran"] = unlanded["ran"]
+    m["unlanded_rows"] = unlanded.get("rows", [])
+    m["unlanded_unread"] = unlanded.get("unread", 0)
+
     # ASK-7755: the queue-depth numbers, from this same fetch. A partial walk
     # undercounts every one of them, so it adds no depth rule and writes no file:
     # readers treat a file older than 6h as "not over the line" and say so.
@@ -1430,6 +1460,13 @@ def _run(args, holding_lock: bool) -> int:
         else:
             print("  DoR tickets nothing can pick up: NOT MEASURED "
                   "(router did not run or the registry was unreadable)")
+        if m["unlanded_ran"]:
+            print(f"  shared-file work only in a project: {len(m['unlanded_rows'])} commit(s), "
+                  f"{m['unlanded_unread']} project(s) not read")
+            for row in m["unlanded_rows"]:
+                print(f"    {row['ticket'] or 'no ticket'} {row['commit']}: {row['what']} ({row['why']})")
+        else:
+            print("  shared-file work only in a project: NOT MEASURED")
 
     # Declared out here, not inside `if dormant:`, because the exit code below
     # reads it. A per-issue result that only the display loop can see is exactly
