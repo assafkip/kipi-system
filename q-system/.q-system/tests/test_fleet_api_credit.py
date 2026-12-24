@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.normpath(os.path.join(HERE, "..", "scripts"))
@@ -1116,6 +1117,22 @@ class TestRefusalShapesTheProseMissed(Base):
         self.assertEqual(rc, 0)
         self.assertTrue(self._failed_over(),
                         "the sentence was on stderr, which the detector never read")
+
+    def test_the_pump_is_the_only_reader_of_stderr(self):
+        """A pump that starts late still gets every line, because nothing else reads them."""
+        real = keymod._pump_stderr
+
+        def late(stream, keep):
+            # Until communicate() is done: a fixed sleep lost to a slow child start.
+            proc, end = keymod._IN_FLIGHT["run"]["proc"], time.monotonic() + 60
+            while proc.returncode is None and time.monotonic() < end:
+                time.sleep(0.01)
+            real(stream, keep)
+        self._refuse_key_1("stderr-only")
+        with unittest.mock.patch.object(keymod, "_pump_stderr", late):
+            rc = self.run_exec()
+        self.assertEqual(rc, 0)
+        self.assertTrue(self._failed_over(), "another reader took the refusal off stderr")
 
     def test_a_rate_limit_is_not_an_exhausted_credit(self):
         """The negative that keeps the fix honest: a 429 must NOT burn key 2."""
