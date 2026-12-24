@@ -1232,10 +1232,17 @@ def _merged_restore_reason(verb: str, _rc: int, _detail: str) -> str:
     return "the Done move did not land" if verb == "done" else ""
 
 
-def _merged_verify_post(ls, identifier: str, verb: str, rc: int, _detail: str):
-    """True when a timed-out Done actually committed, False when its state is
-    unreadable, None for an ordinary failure the restore path should handle."""
-    if verb != "done" or rc != 124:
+def _merged_verify_post(ls, identifier: str, verb: str, _rc: int, _detail: str):
+    """True when a failed Done actually committed, False when its state is
+    unreadable, None for an ordinary failure the restore path should handle.
+
+    A nonzero Done is ambiguous, not proof the mutation missed. linear-sync's
+    own 30s GraphQL timeout is caught as a LinearAPIError and returns rc 1
+    after the mutation may have committed; 124 only names this caller's killed
+    subprocess. So every failed Done is verified, not just 124 (PR #1668
+    review, round 4).
+    """
+    if verb != "done":
         return None
     state = _issue_state_type(ls, identifier)
     if state == "completed":
@@ -1263,7 +1270,7 @@ def route_merged(identifier: str, url: str, apply: bool, ls=None) -> tuple[str, 
     dedupe = f"capability-expiry-merged:{identifier}:{url}"
 
     def verify_post(verb, prc, pdetail):
-        if verb != "done" or prc != 124:
+        if verb != "done":
             return None
         reader = ls if ls is not None else _load_linear_sync()
         return _merged_verify_post(reader, identifier, verb, prc, pdetail)

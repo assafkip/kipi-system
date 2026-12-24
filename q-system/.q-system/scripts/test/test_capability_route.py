@@ -881,7 +881,15 @@ def test_a_failed_done_restores_the_block():
             return 0, "ok"
 
         mod._sync = sync
-        line, outcome = mod.route_merged("ASK-F", "https://github.com/o/r/pull/3", True)
+
+        class Started:
+            def graphql(self, query, variables):
+                if "state" in query:
+                    return {"issue": {"state": {"type": "started"}}}
+                return {}
+
+        line, outcome = mod.route_merged("ASK-F", "https://github.com/o/r/pull/3", True,
+                                         ls=Started())
         assert outcome == "failed", (line, outcome)
         assert "restored" in line, line
         assert [c[0] for c in calls] == ["unblock", "done", "label"], calls
