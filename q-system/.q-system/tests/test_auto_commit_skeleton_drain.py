@@ -376,3 +376,112 @@ def test_drain_pr_names_the_ticket_pr_owner_reads(tmp_path):
     pr_owner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pr_owner)
     assert pr_owner.ticket_candidates(branch, title) == ["ASK-5583"]
+
+
+def _transient_lsof(tmp_path):
+    """Fake lsof: reports an open descriptor once, then never again."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    state = tmp_path / "lsof-open-once"
+    state.write_text("open\n")
+    lsof = bin_dir / "lsof"
+    lsof.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        f"state = {str(state)!r}\n"
+        "if os.path.exists(state):\n"
+        "    os.unlink(state)\n"
+        "    print('p123')\n"
+        "    sys.exit(0)\n"
+        "sys.exit(1)\n")
+    lsof.chmod(lsof.stat().st_mode | stat.S_IEXEC)
+
+
+def test_transient_open_descriptor_retries_cleanup_without_a_second_pr(tmp_path):
+    repo = make_repo(tmp_path)
+    rel = "q-system/canonical/a.md"
+    write(repo, rel, "after\n")
+    _transient_lsof(tmp_path)
+
+    first, gh_log, _, _ = run_hook(repo, tmp_path)
+    assert "opened https://example.invalid/pr/1" in first.stdout
+    assert (repo / rel).read_text() == "after\n"
+
+    second, _, _, _ = run_hook(repo, tmp_path)
+
+    calls = [json.loads(line) for line in gh_log.read_text().splitlines()]
+    prs = [call for call in calls if call[:2] == ["pr", "create"]]
+    branches = [b for b in git(
+        repo, "branch", "--list", "sana/auto-commit-drain-*").stdout.splitlines()
+        if b.strip()]
+    assert len(prs) == 1, (first.stdout, second.stdout, calls)
+    assert len(branches) == 1, (first.stdout, second.stdout, branches)
+    assert rel not in git(repo, "status", "--porcelain", "-uall").stdout
+
+
+def test_fallback_alert_is_deduped_when_linear_is_unavailable(tmp_path):
+    repo = make_repo(tmp_path)
+    write(repo, "src/human.txt", "human work\n")
+    missing = str(tmp_path / "no-linear-sync.py")
+
+    run_hook(repo, tmp_path, {"KIPI_AUTOCOMMIT_LINEAR_SYNC": missing})
+    run_hook(repo, tmp_path, {"KIPI_AUTOCOMMIT_LINEAR_SYNC": missing})
+
+    alerts = (tmp_path / "notify.log").read_text().splitlines()
+    assert len(alerts) == 1, alerts
+
+
+def test_a_landed_path_reappearing_is_a_new_drain_event(tmp_path):
+    repo = make_repo(tmp_path)
+    rel = "q-system/canonical/a.md"
+    write(repo, rel, "after\n")
+    run_hook(repo, tmp_path)
+    write(repo, rel, "after again\n")
+
+    run_hook(repo, tmp_path)
+
+    calls = [json.loads(line) for line in
+             (tmp_path / "gh.log").read_text().splitlines()]
+    prs = [call for call in calls if call[:2] == ["pr", "create"]]
+    assert len(prs) == 2, calls
+
+
+def test_an_open_descriptor_that_persists_does_not_republish(tmp_path):
+    repo = make_repo(tmp_path)
+    rel = "q-system/canonical/a.md"
+    write(repo, rel, "after\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    lsof = bin_dir / "lsof"
+    lsof.write_text("#!/usr/bin/env python3\nprint('p123')\n")
+    lsof.chmod(lsof.stat().st_mode | stat.S_IEXEC)
+
+    run_hook(repo, tmp_path)
+    run_hook(repo, tmp_path)
+
+    calls = [json.loads(line) for line in
+             (tmp_path / "gh.log").read_text().splitlines()]
+    prs = [call for call in calls if call[:2] == ["pr", "create"]]
+    branches = [b for b in git(
+        repo, "branch", "--list", "sana/auto-commit-drain-*").stdout.splitlines()
+        if b.strip()]
+    assert len(prs) == 1, calls
+    assert len(branches) == 1, branches
+    assert (repo / rel).read_text() == "after\n"
+
+
+def test_fallback_alert_returns_after_the_path_leaves_a_dirty_tree(tmp_path):
+    repo = make_repo(tmp_path)
+    write(repo, "q-system/memory/open-loops.json", '["live"]\n')
+    write(repo, "src/human.txt", "first\n")
+    missing = str(tmp_path / "no-linear-sync.py")
+    run_hook(repo, tmp_path, {"KIPI_AUTOCOMMIT_LINEAR_SYNC": missing})
+
+    (repo / "src/human.txt").unlink()
+    run_hook(repo, tmp_path, {"KIPI_AUTOCOMMIT_LINEAR_SYNC": missing})
+
+    write(repo, "src/human.txt", "second\n")
+    run_hook(repo, tmp_path, {"KIPI_AUTOCOMMIT_LINEAR_SYNC": missing})
+
+    alerts = (tmp_path / "notify.log").read_text().splitlines()
+    assert len(alerts) == 2, alerts

@@ -1559,15 +1559,19 @@ def page_held_content(paths, reason="the PR drain could not take them"):
 
 
 def clear_held_content_marker():
-    """Clear the hold/pager event markers, never the ASK-5583 dedupe marker.
+    """Clear the legacy hold marker only.
 
-    This runs on a Stop that finds only memory or unclassified work. Clearing
-    the ASK-5583 marker here made a persistent unclassified tree post the same
-    comment on every Stop (PR #1660 review, major).
+    The fallback pager dedupe markers live in _unlandable_marker_dir. Clearing
+    them on a Stop that finds only unclassified files re-sent the same alert on
+    every Stop (PR #1660 review, major); they are reconciled against the dirty
+    paths instead, and cleared when the tree is clean.
     """
-    for directory in (_refusal_marker_dir("auto-commit-skeleton-held"),
-                      _unlandable_marker_dir()):
-        _clear_marker_dir(directory)
+    _clear_marker_dir(_refusal_marker_dir("auto-commit-skeleton-held"))
+
+
+def clear_unlandable_markers():
+    """A clean tree ends the fallback pager event."""
+    _clear_marker_dir(_unlandable_marker_dir())
 
 
 def clear_ask_5583_marker():
@@ -1605,6 +1609,39 @@ def reconcile_ask_5583_markers(current_paths):
         paths = None
         if isinstance(key, list) and len(key) >= 3 and isinstance(key[2], list):
             paths = {str(path) for path in key[2]}
+        if paths is not None and paths <= current:
+            continue
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
+
+
+def reconcile_unlandable_markers(current_paths):
+    """Forget a fallback pager report when its paths are no longer all dirty.
+
+    The primary ASK-5583 marker has the same rule. Clearing fallback markers on
+    a Stop with only unclassified work made an unchanged tree page on every
+    Stop; leaving them until the tree is wholly clean missed a path removed
+    and recreated while another held file kept the tree dirty (PR #1660 review,
+    major and minor).
+    """
+    current = set(current_paths)
+    directory = _unlandable_marker_dir()
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for name in names:
+        marker = os.path.join(directory, name)
+        try:
+            with open(marker, encoding="utf-8") as fh:
+                key = json.loads(fh.read().strip())
+        except (OSError, ValueError):
+            continue
+        paths = None
+        if isinstance(key, list) and len(key) >= 2 and isinstance(key[1], list):
+            paths = {str(path) for path in key[1]}
         if paths is not None and paths <= current:
             continue
         try:
@@ -2043,6 +2080,124 @@ def _release_drain_lock(fh):
         pass
 
 
+def _drain_publication_file():
+    """Where a successful drain records its PR for cleanup-only retries."""
+    return os.path.join(
+        _refusal_marker_dir("auto-commit-drain-publications"),
+        "publications.json")
+
+
+def _read_drain_publications():
+    """Valid publication records; a corrupt file is treated as none."""
+    try:
+        with open(_drain_publication_file(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    publications = data.get("publications") if isinstance(data, dict) else None
+    if not isinstance(publications, list):
+        return []
+    valid = []
+    for pub in publications:
+        if not isinstance(pub, dict) or not isinstance(pub.get("entries"), list):
+            continue
+        entries = []
+        for entry in pub["entries"]:
+            if (isinstance(entry, dict)
+                    and isinstance(entry.get("path"), str)
+                    and isinstance(entry.get("tracked"), bool)
+                    and isinstance(entry.get("hash"), str)):
+                entries.append({"path": entry["path"],
+                                "tracked": entry["tracked"],
+                                "hash": entry["hash"]})
+        if entries:
+            valid.append({"branch": str(pub.get("branch") or ""),
+                          "url": str(pub.get("url") or ""),
+                          "entries": entries})
+    return valid
+
+
+def _write_drain_publications(publications):
+    path = _drain_publication_file()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"publications": publications}, fh)
+        os.replace(tmp, path)
+        return True
+    except OSError as e:
+        print(f"auto-commit: could not record the drain publication ({e})")
+        return False
+
+
+def _record_drain_publication(branch, url, entries):
+    """Record a pushed PR before cleanup, so a later Stop retries cleanup only."""
+    publications = _read_drain_publications()
+    publications.append({
+        "branch": branch,
+        "url": url,
+        "entries": [{"path": path, "tracked": tracked, "hash": expected}
+                    for path, tracked, expected in entries],
+    })
+    return _write_drain_publications(publications)
+
+
+def _set_drain_publication_entries(branch, entries):
+    """Keep only the still-unlanded entries of a publication, or remove it."""
+    publications = _read_drain_publications()
+    kept = []
+    for pub in publications:
+        if pub["branch"] != branch:
+            kept.append(pub)
+            continue
+        remaining = [{"path": path, "tracked": tracked, "hash": expected}
+                     for path, tracked, expected in entries]
+        if remaining:
+            pub["entries"] = remaining
+            kept.append(pub)
+    _write_drain_publications(kept)
+
+
+def _retry_published_cleanups(paths):
+    """Retry the cleanup half of PRs this checkout already published.
+
+    Returns (landed, left, covered). `covered` paths must not be published
+    again while their PR exists. Publication and cleanup used to be one
+    transaction: a transient open descriptor left the file dirty after the PR
+    was created, and the next Stop opened a second PR for identical content
+    (PR #1660 review, major).
+    """
+    dirty = set(paths)
+    landed = []
+    left = []
+    covered = set()
+    remaining = []
+    changed = False
+    for pub in _read_drain_publications():
+        entries = [(entry["path"], entry["tracked"], entry["hash"])
+                   for entry in pub["entries"]]
+        retry = [entry for entry in entries if entry[0] in dirty]
+        if not retry:
+            changed = True
+            continue
+        covered.update(entry[0] for entry in retry)
+        done, still = _cleanup_landed(retry)
+        landed.extend(done)
+        left.extend(still)
+        still_set = set(still)
+        keep = [entry for entry in entries if entry[0] in still_set]
+        if keep:
+            pub["entries"] = [{"path": path, "tracked": tracked, "hash": expected}
+                              for path, tracked, expected in keep]
+            remaining.append(pub)
+        if len(keep) != len(entries):
+            changed = True
+    if changed:
+        _write_drain_publications(remaining)
+    return sorted(set(landed)), sorted(set(left)), covered
+
+
 def _drain_skeleton_content_locked(paths):
     """Land auto-commit-owned content through a worktree branch and a PR.
 
@@ -2056,17 +2211,29 @@ def _drain_skeleton_content_locked(paths):
     default = skeleton_default_branch()
     if default is None:
         return [], paths
+
+    retry_landed, retry_left, covered = _retry_published_cleanups(paths)
+    landed = list(retry_landed)
+    unlanded = list(retry_left)
+
+    def result(extra_landed=(), extra_unlanded=()):
+        all_landed = set(landed) | set(extra_landed)
+        all_unlanded = (set(unlanded) | set(extra_unlanded)) - all_landed
+        return sorted(all_landed), sorted(all_unlanded)
+
     candidates, blocked, tracked = _drain_candidates(paths)
+    candidates = [p for p in candidates if p not in covered]
     for path in blocked:
         print(f"auto-commit: not drained {path} (staged, absent, or a held "
               ".claude loss); it stays uncommitted")
+    unlanded.extend(p for p in blocked if p not in unlanded)
     at_origin, base = _origin_head(default)
     if not at_origin:
         print(f"auto-commit: the skeleton's {default} is not at origin/{default}; "
               "nothing drained")
-        return [], paths
+        return result(extra_unlanded=paths)
     if not candidates:
-        return [], sorted(set(blocked))
+        return result()
     digest = hashlib.sha256("\0".join(candidates).encode()).hexdigest()[:10]
     branch = (f"{DRAIN_BRANCH_PREFIX}{DRAIN_ISSUE}-"
               f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{digest}")
@@ -2078,10 +2245,9 @@ def _drain_skeleton_content_locked(paths):
         print(f"auto-commit: could not open a drain worktree at origin/{default}: "
               f"{(r.stderr or r.stdout).strip()[-300:]}")
         _drop_worktree(root)
-        return [], paths
+        return result(extra_unlanded=paths)
     applied = []
     entries = []
-    unlanded = list(blocked)
     for path in candidates:
         expected = _apply_to_worktree(path, wt, path in tracked)
         if expected is not None:
@@ -2092,7 +2258,7 @@ def _drain_skeleton_content_locked(paths):
     if not applied:
         print("auto-commit: no held file could be applied to the drain worktree")
         _drop_worktree(root)
-        return [], sorted(set(unlanded))
+        return result()
     header = (f"chore: land {len(applied)} auto-commit content file(s) from "
               "skeleton main")
     body = [f"- {p}" for p in applied[:20]]
@@ -2108,13 +2274,13 @@ def _drain_skeleton_content_locked(paths):
     if not committed:
         print("auto-commit: the drain worktree commit failed; the held files stay "
               f"uncommitted. Worktree: {wt}")
-        return [], sorted(set(unlanded + applied))
+        return result(extra_unlanded=applied)
     pushed = _git_in(wt, ["push", "-q", "origin",
                           f"HEAD:refs/heads/{branch}"], timeout=180)
     if pushed.returncode != 0:
         print(f"auto-commit: pushing {branch} failed; the held files stay "
               f"uncommitted. Worktree: {wt}")
-        return [], sorted(set(unlanded + applied))
+        return result(extra_unlanded=applied)
     title = f"chore({DRAIN_ISSUE}): land auto-commit content held on skeleton {default}"
     pr_body = (f"Automated drain of {len(applied)} file(s) the auto-commit path "
                f"owns on the skeleton's {default}. Local {default} takes no "
@@ -2133,13 +2299,16 @@ def _drain_skeleton_content_locked(paths):
                   f"{(pr.stderr or pr.stdout).strip()[-300:]}; branch {branch} "
                   "is pushed")
         _drop_worktree(root)
-        return [], sorted(set(unlanded + applied))
+        return result(extra_unlanded=applied)
     url = pr.stdout.strip().splitlines()[-1] if pr.stdout.strip() else branch
     print(f"auto-commit: opened {url} for {len(applied)} file(s) from the "
           f"skeleton's {default} ({branch})")
+    _record_drain_publication(branch, url, entries)
     _drop_worktree(root)
-    landed, left = _cleanup_landed(entries)
-    return sorted(landed), sorted(set(unlanded + left))
+    new_landed, left = _cleanup_landed(entries)
+    _set_drain_publication_entries(
+        branch, [entry for entry in entries if entry[0] in set(left)])
+    return result(extra_landed=new_landed, extra_unlanded=left)
 
 
 def drain_skeleton_content(paths):
@@ -2195,8 +2364,6 @@ def hold_skeleton_default_branch(groups):
             report_unlandable(unlanded, "the PR drain could not take them")
         else:
             clear_held_content_marker()
-    else:
-        clear_held_content_marker()
     return {}
 
 # Every fleet issue branch is "sana/<issue>" (linear-worker.sh, converge.sh, pr-owner.py
@@ -2441,6 +2608,7 @@ def _commit_main():
         # The held set is gone (landed and held aside, or cleaned): the next hold of
         # the same paths is a new event and pages again (PR #879 review round 2, major).
         clear_held_content_marker()
+        clear_unlandable_markers()
         # The tree is clean, so the ASK-5583 report event has ended too. A tree
         # that stays dirty with unclassified files never reaches this path, which
         # is what keeps its comment from repeating on every Stop.
@@ -2452,6 +2620,7 @@ def _commit_main():
         # A report ends when any of its paths leaves the tree, not only when
         # the whole tree is clean (PR #1660 review, minor).
         reconcile_ask_5583_markers(files)
+        reconcile_unlandable_markers(files)
 
     groups, unclassified = group_files(files)
     groups, sparse_held = hold_sparse_deletions(groups)
