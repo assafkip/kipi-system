@@ -618,6 +618,10 @@ def counted_rounds(slug: str, pr_number, reviews: Path, branch: str = "", issue:
     round in each folder has one round, not two (finding-11). No review file
     and no ledger row for this work means None: a lost record must not take the
     cap away.
+
+    An upper bound: with no head and no base branch it also counts a merged PR's rounds,
+    which the reviewer leaves out (#1607). It is asked only when the reviewer itself left a
+    cap marker or a last round, so the surplus can keep that cap and never make one.
     """
     reviews = Path(reviews)
     try:
@@ -3751,8 +3755,8 @@ def _judge_landed(slug: str, pr_number, head: str, started, reviews: Path = REVI
                   epoch=None) -> bool:
     """True when a counted round for this PR and head is new enough.
 
-    The round is read through review-rounds.py. Its time is the row's own `at` when it has one, else the review file's
-    mtime against the judge start. The epoch is the real clock, because the
+    The round is read through review-rounds.py. Its time is the row's own
+    `at` when it has one, else the review file's mtime against the judge start. The epoch is the real clock, because the
     ladder's CAP_LADDER_NOW is a test clock and file mtimes are not.
     """
     start = _at_time(started)

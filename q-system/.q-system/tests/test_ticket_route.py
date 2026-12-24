@@ -33,7 +33,7 @@ import model_route  # noqa: E402
 from voiceloop import call_sites as cs  # noqa: E402
 
 ERGO = "bedrock:us.amazon.ergo-1.0"
-CHAIN = ["codex:primary", "codex:secondary", "claude:seat"]
+CHAIN = ["codex:primary", "codex:secondary", "bedrock:us.moonshotai.kimi-k3.1", "claude:seat"]
 DOOR = "fleet-run.sh"
 
 
@@ -231,6 +231,7 @@ class Door(unittest.TestCase):
 
     def test_the_door_refuses_a_code_review_to_a_seat_without_tools_before_any_call(self):
         # ASK-7844: 425 reviews of 2026-12-21/22 went to a seat that cannot run anything.
+        # Ergo's row has no tools. Kimi's own refusals are in test_kimi_box.py.
         calls = self.tmp / "aws.calls"
         aws = self.bin / "aws"
         aws.write_text(f"#!/usr/bin/env bash\necho call >> '{calls}'\nexit 1\n")
@@ -257,7 +258,7 @@ class Door(unittest.TestCase):
             ("a list that cannot be read", plain, ["--files-from", str(self.tmp / "gone")], "cannot read"),
         ):
             with self.subTest(name):
-                r = self.door("review", "--model", "bedrock:us.moonshotai.kimi-k3.1", "--prompt-file",
+                r = self.door("review", "--model", "bedrock:us.amazon.ergo-1.0", "--prompt-file",
                               str(prompt), *extra, KIPI_AWS_BIN=str(aws))
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertIn(said, r.stderr)
