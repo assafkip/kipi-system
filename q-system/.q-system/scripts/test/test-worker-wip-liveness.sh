@@ -42,6 +42,7 @@ ok()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; }
 
 WORK="$(mktemp -d)"
+printf 'echo 9\n' > "$WORK/lanes.sh"   # room for 9 more runs: never the reason here
 # attempts-ledger.py files an alert when it refuses a corrupt ledger (ASK-4143),
 # so every direct ledger call below needs a notifier stub too. Calls that set
 # their own KIPI_NOTIFY still override this.
@@ -589,7 +590,7 @@ run_dispatch() {  # run_dispatch <dispatch-script>
   ( cd "$DREPO" && HOME="$DROOT/home" PATH="$DROOT/bin:$PATH" \
       KIPI_REPO="$DREPO" KIPI_NOTIFY="$DROOT/notify.sh" \
       KIPI_DISPATCH_DAILY_MAX=9 KIPI_DISPATCH_MAX=999 \
-      KIPI_DISPATCH_MEM_READING="free=90 procs=0" \
+      KIPI_DISPATCH_LANES_SH="$WORK/lanes.sh" \
       bash "$1" >/dev/null 2>&1 )
 }
 make_kipi release; run_dispatch "$DISPATCH"

@@ -102,7 +102,7 @@ def read_salvage(home):
             for index, member in enumerate(tf.getmembers()):
                 if index == 0 and is_listing_member(member.name):
                     continue
-                if member.isfile():
+                if member.isfile() or member.islnk():     # a twin, read as tar restores it
                     fh = tf.extractfile(member)
                     out[member.name] = fh.read() if fh is not None else b""
                 elif member.issym():
@@ -153,6 +153,15 @@ def read_saved_listing(home):
 def log_text(home):
     try:
         with open(os.path.join(home, ".config", "kipi", "disk-janitor.log")) as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def looked_text(home, mode="apply"):
+    try:
+        with open(os.path.join(home, ".config", "kipi",
+                               "disk-janitor-last-%s.log" % mode)) as fh:
             return fh.read()
     except OSError:
         return ""
@@ -440,7 +449,7 @@ class OrphansByRecord(unittest.TestCase):
         r = self.e.run("reaper-orphans")
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertTrue(os.path.isdir(d))
-        self.assertIn("skip-worktree", log_text(self.e.home))
+        self.assertIn("holds a worktree whose git dir is outside", looked_text(self.e.home))
 
     def test_a_record_outside_home_and_temp_is_refused(self):
         d = self.orphan(os.path.join(os.path.dirname(self.e.home), "other-volume"), "t")
@@ -661,7 +670,7 @@ class OrphansByRecord(unittest.TestCase):
         self.assertTrue(os.path.isdir(d))
         self.assertTrue(os.path.exists(os.path.join(d, "work.txt")))
         self.assertIn("the reaper's archive no longer reads back: .git",
-                      log_text(self.e.home))
+                      looked_text(self.e.home))
 
     def test_a_recorded_tar_is_read_once_per_run(self):
         projects = os.path.join(self.e.home, "projects")
@@ -783,8 +792,8 @@ class SharedTemp(unittest.TestCase):
         self.assertTrue(os.path.exists(locked_file))
         store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
         self.assertEqual(glob.glob(os.path.join(store, "scratch__*.tar.gz")), [])
-        self.assertIn("skip-unreadable", log_text(self.e.home))
-        self.assertIn("is locked against deletion", log_text(self.e.home))
+        self.assertIn("skip-unreadable", looked_text(self.e.home))
+        self.assertIn("is locked against deletion", looked_text(self.e.home))
 
     @pytest.mark.mac_only  # skips on a GitHub runner, so the commit runs it (ASK-7719)
     @unittest.skipUnless(hasattr(os, "chflags") and getattr(stat, "UF_IMMUTABLE", 0),
@@ -941,7 +950,7 @@ class SharedTemp(unittest.TestCase):
         self.assertEqual(store["u.bin"], b"unreachable bytes")
         self.assertEqual(store["l.bin"], b"local branch bytes")
 
-    def test_two_names_for_one_inode_are_each_saved(self):
+    def test_two_names_for_one_inode_both_come_back(self):
         d = os.path.join(self.e.systmp, "ask7790-links")
         os.makedirs(d)
         with open(os.path.join(d, "a"), "wb") as fh:
@@ -954,8 +963,14 @@ class SharedTemp(unittest.TestCase):
         tar = glob.glob(os.path.join(self.e.home, ".local", "state", "kipi",
                                      "worktree-salvage", "*.tar.gz"))[0]
         with tarfile.open(tar, "r:gz") as tf:
-            self.assertFalse(tf.getmember("a").islnk())
-            self.assertFalse(tf.getmember("b").islnk())
+            # One copy since part five: 8 equal packs made a save of 9.89 GB.
+            self.assertEqual([tf.getmember(n).islnk() for n in "ab"], [False, True])
+        back = os.path.join(self.e.home, "back")
+        os.makedirs(back)
+        subprocess.run(["tar", "-xzf", tar, "-C", back], check=True)
+        for name in "ab":
+            with open(os.path.join(back, name), "rb") as fh:
+                self.assertEqual(fh.read(), b"same bytes")
 
     def test_a_pyc_with_its_source_is_rebuilt_and_one_without_is_saved(self):
         d = os.path.join(self.e.systmp, "ask7790-pyc")
@@ -1079,7 +1094,7 @@ class SharedTemp(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertTrue(os.path.exists(d))
         self.assertEqual(os.stat(inner).st_mode & 0o777, 0)
-        self.assertIn("skip-unreadable", log_text(self.e.home))
+        self.assertIn("skip-unreadable", looked_text(self.e.home))
 
     def test_the_saved_tar_is_private(self):
         d = self.folder("ask7790-mode", name="token.txt", text="secret")
@@ -1415,7 +1430,7 @@ class ProofRuns(unittest.TestCase):
         self.assertTrue(os.path.exists(d))
         summary = json.loads(out)
         self.assertEqual(summary["rules"]["systmp-ticket-scratch"], {"skip-save-too-big": 1})
-        self.assertIn("big.bin", log_text(self.e.home))
+        self.assertIn("big.bin", looked_text(self.e.home))
         store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
         self.assertEqual(glob.glob(os.path.join(store, "*.tar.gz")), [])
 
@@ -1470,7 +1485,7 @@ class ProofRuns(unittest.TestCase):
         self.assertTrue(os.path.exists(d))
         store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
         self.assertEqual(glob.glob(os.path.join(store, "*.part")), [])
-        self.assertIn("skip-unsaved", log_text(self.e.home))
+        self.assertIn("skip-unsaved", looked_text(self.e.home))
 
     def test_a_change_between_proof_and_delete_is_kept(self):
         for kind in ("overwritten", "mtime-restored", "new-file"):
@@ -1835,7 +1850,7 @@ class ProofRuns(unittest.TestCase):
                 rc, out = self.main(module)
                 self.assertEqual(rc, 0, out)
                 self.assertTrue(os.path.exists(d))
-                self.assertIn("locked against deletion", log_text(self.e.home))
+                self.assertIn("locked against deletion", looked_text(self.e.home))
                 store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
                 self.assertEqual(glob.glob(os.path.join(store, "scratch__*.tar.gz")), [])
 
@@ -1887,7 +1902,7 @@ class ProofRuns(unittest.TestCase):
             self.assertEqual(rc, 0, out.getvalue())
             printed = out.getvalue()
             self.assertIn("; not saved, so kept: 4 (", printed)
-            self.assertIn("; 1 more in the log)", printed)
+            self.assertIn("; 1 more in disk-janitor-last-apply.log)", printed)
             for path in sorted(folders)[:3]:
                 self.assertIn(path, printed)
             self.assertNotIn(sorted(folders)[3], printed)
@@ -2193,7 +2208,7 @@ class SecretAndCaseProofs(unittest.TestCase):
         self.assertTrue(os.path.isdir(d))
         store = os.path.join(self.e.home, ".local", "state", "kipi", "worktree-salvage")
         self.assertEqual(glob.glob(os.path.join(store, "*.tar.gz")), [])
-        records = [json.loads(line) for line in log_text(self.e.home).splitlines() if line]
+        records = [json.loads(line) for line in looked_text(self.e.home).splitlines() if line]
         kept = [rec for rec in records if rec.get("tag") == "skip-secret"]
         self.assertEqual(len(kept), 1)
         self.assertEqual(
@@ -2513,7 +2528,7 @@ class IdleLanes(LaneCase):
         rc, out = self.run_rule(self.module("youngline"), ahead_h=-0.5)
         self.assertEqual(rc, 0, out)
         self.assertTrue(os.path.isdir(lane))
-        lines = [json.loads(line) for line in log_text(self.e.home).splitlines()]
+        lines = [json.loads(line) for line in looked_text(self.e.home).splitlines()]
         mine = [r for r in lines if r.get("path") == lane]
         self.assertEqual([r["tag"] for r in mine], ["skip-young"])
         self.assertIn("last change -0.5h before this run began", mine[0]["reason"])
@@ -2560,7 +2575,7 @@ class IdleLanes(LaneCase):
         self.assertTrue(os.path.isdir(lane))
         self.assertEqual(json.loads(out)["rules"]["scratch-released"],
                          {"skip-in-use": 1})
-        self.assertIn("a running command names it", log_text(self.e.home))
+        self.assertIn("a running command names it", looked_text(self.e.home))
 
     # The four cases in which "a test made this repo" threw our work away (2026-12-23).
     def saved_from(self, lane, label, **kw):
@@ -2686,7 +2701,7 @@ class IdleLanes(LaneCase):
         self.assertFalse(os.path.exists(pytest_lane))
         self.assertTrue(os.path.isdir(secret_lane))
         self.assertEqual(read_salvage(self.e.home), {})
-        self.assertIn("skip-secret", log_text(self.e.home))
+        self.assertIn("skip-secret", looked_text(self.e.home))
 
     def test_what_is_shut_is_opened_saved_and_does_not_void_the_marker(self):
         for ahead_h in (0.01, 4):       # by its marker, then by its idle hours
@@ -2733,12 +2748,12 @@ class IdleLanes(LaneCase):
             self.assertEqual(module.orphan_archived_gate(ctx, tree)[0], "skip-kept-until")
             self.assertEqual(module.orphan_archived_gate(ctx, lane)[0], "skip-kept-until")
 
-    def test_save_room_uses_the_fleet_stop_and_the_hard_floor(self):
+    def test_a_save_leaves_the_hard_floor(self):
         module = self.module("room")
-        ctx = SimpleNamespace(floor_gb=5.0)
-        seen = {"f": SimpleNamespace(st_size=1024 * 1024)}
+        ctx = SimpleNamespace()
+        seen = {"f": SimpleNamespace(st_size=1024 * 1024, st_mode=stat.S_IFREG | 0o644)}
         save = {"f": b"cid"}
-        for free, tag in ((5.0, "skip-no-room"), (4.0, None), (2.0, "skip-no-room")):
+        for free, tag in ((5.0, None), (4.0, None), (2.0, "skip-no-room")):
             with self.subTest(free=free):
                 with mock.patch.object(module, "free_gb", return_value=free):
                     if tag is None:
@@ -2772,7 +2787,7 @@ class IdleLanes(LaneCase):
         self.assertTrue(os.path.isdir(os.path.join(self.pad, "tomorrow")))
         self.assertFalse(os.path.exists(os.path.join(self.pad, "yesterday")))
         self.assertTrue(os.path.isdir(os.path.join(self.pad, "soon")))
-        self.assertIn("is not a YYYY-MM-DD date", log_text(self.e.home))
+        self.assertIn("is not a YYYY-MM-DD date", looked_text(self.e.home))
 
         other_pad = os.path.join(self.e.claude, "s", self.OTHER_SHORT, "scratchpad")
         marked = self.lane("marked", pad=other_pad)
@@ -2914,7 +2929,7 @@ class PartsBesideASecret(LaneCase):
                 left = [n for n in "abc" if os.path.isdir(os.path.join(lane, n))]
                 self.assertEqual(left, ["a", "b", "c"] if name == "take_parts" else ["b", "c"],
                                  log_text(self.e.home))
-                self.assertIn("notes.txt was written during this run", log_text(self.e.home))
+                self.assertIn("notes.txt was written during this run", looked_text(self.e.home))
 
     def test_our_own_delete_of_a_linked_twin_is_not_work(self):
         lane = self.lane("twins")
@@ -2926,6 +2941,41 @@ class PartsBesideASecret(LaneCase):
         rc, out = self.run_rule(self.module("twins"))
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.left(lane), [".env", "c.txt"], log_text(self.e.home))
+
+    def lane_with_a_link_to_a_part(self, slug):
+        """A uv cache: wheels-v6 holds absolute links to folders in archive-v0."""
+        lane = self.lane(slug)
+        for rel in (".env", "a/pkg/f.txt", "b/g.txt", "c/h.txt"):
+            self.write(os.path.join(lane, rel), b"x")
+        os.symlink(os.path.join(lane, "a", "pkg"), os.path.join(lane, "b", "link"))
+        return lane
+
+    def test_a_link_whose_target_this_run_took_is_not_work(self):
+        """1.3 GB stayed for it (2026-12-23): a link to a folder counts as a file for os.walk
+        from the moment its target is gone, so it looked new."""
+        lane = self.lane_with_a_link_to_a_part("links")
+        rc, out = self.run_rule(self.module("links"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.left(lane), [".env"], log_text(self.e.home))
+        self.assertEqual([n for n in "abc" if os.path.lexists(os.path.join(lane, n))], [])
+
+    def test_a_link_the_owner_points_elsewhere_during_the_run_is_work(self):
+        lane = self.lane_with_a_link_to_a_part("relink")
+        module = self.module("relink")
+        real, link = module.delete_proven, os.path.join(lane, "b", "link")
+
+        def then_relink(*args, **kwargs):
+            done = real(*args, **kwargs)
+            if os.path.lexists(link):
+                os.unlink(link)
+                os.symlink(os.path.join(lane, "c"), link)
+            return done
+        with mock.patch.object(module, "delete_proven", then_relink):
+            rc, out = self.run_rule(module)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([n for n in "abc" if os.path.isdir(os.path.join(lane, n))], ["b", "c"],
+                         log_text(self.e.home))
+        self.assertIn("b/link was written during this run", looked_text(self.e.home))
 
     def test_every_part_of_a_ticket_folder_goes_in_one_run(self):
         """A delete renews the ctime of the folder above. The clock stands one second past
@@ -2954,7 +3004,7 @@ class PartsBesideASecret(LaneCase):
         rc, out = self.run_rule(self.module("ifgit"), rule="tmp-mkdtemp", ahead_h=72)
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.left(top), before)
-        self.assertIn("skip-secret", log_text(self.e.home))
+        self.assertIn("skip-secret", looked_text(self.e.home))
 
 
 class NamesOutside(LaneCase):

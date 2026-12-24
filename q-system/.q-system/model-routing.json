@@ -265,14 +265,40 @@
     "evidence": "Same seat as the worker: the stand-in when Codex cannot take the second run. OpenCode has no Claude Code sensitive-path guard, which is the capability the second runner exists for."
    },
    "review": {
+    "needs_tools": "from-diff",
     "chain": [
      "codex:primary",
      "codex:secondary",
-     "bedrock:us.moonshotai.kimi-k3.1",
      "claude:seat"
     ],
-    "degraded_from": "claude:seat",
-    "evidence": "Kimi through opencode returned 'The provided request is not valid' (2026-12-19); Converse direct answered, so bedrock_review.py calls Converse. Opus is the last link and is stamped degraded."
+    "text_chain": [
+     "bedrock:us.moonshotai.kimi-k3.1"
+    ],
+    "second_claude": "claude-opus-5-5",
+    "founder": "2026-12-22, verbatim (voice): \"If we need a model with tools, it should be Opus, and there should be a fork saying, 'Does this need tools? Go to Opus. Does this not need tools? Go to Kimi or the other one.'\" / 2026-12-23, verbatim (typed): \"if codex is down, you switch to opus. that is already in canon\".",
+    "evidence": "On 2026-12-23 both Codex logins were out, Kimi reviewed PR 1535 with no tools, wrote \"Reproducer not run\" and blocked it on a major that is false. model_route.py needs_tools reads the changed files and picks `chain` or `text_chain`; fleet-run.sh refuses a bedrock: review of a code change. second_claude is the second read of a HIGH change when the first approval came from the Claude seat (ASK-7844)."
+   }
+  },
+  "seats": {
+   "codex:primary": {
+    "tools": true,
+    "family": "openai"
+   },
+   "codex:secondary": {
+    "tools": true,
+    "family": "openai"
+   },
+   "claude:seat": {
+    "tools": true,
+    "family": "anthropic"
+   },
+   "bedrock:us.moonshotai.kimi-k3.1": {
+    "tools": false,
+    "family": "moonshot"
+   },
+   "bedrock:us.amazon.ergo-1.0": {
+    "tools": false,
+    "family": "amazon"
    }
   }
  }

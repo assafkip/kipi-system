@@ -427,6 +427,11 @@ def test_a_lane_cannot_hold_on_the_pr_it_drives(wc, monkeypatch):
     # controls: another waiter, and another PR number, both still pass
     assert wc.consumer_for("assafkip/kipi-system#9", waiter="ASK-3835")[0]
     assert wc.consumer_for("assafkip/kipi-system#10", waiter="ASK-3834")[0]
+    # a second agent on the ticket: the PR on either mark is still a lane's own
+    path.write_text(json.dumps(dict(data, pr="10", others=[data])))
+    assert not wc.consumer_for("assafkip/kipi-system#9", waiter="ASK-3834")[0]
+    path.write_text(json.dumps(dict(data, pr="10", others=[dict(data, ended=stamp(NOW))])))
+    assert wc.consumer_for("assafkip/kipi-system#9", waiter="ASK-3834")[0]
 
 
 # --- wait-guard.sh: the first caller of the check (PR #712 review, round 3, finding 3) ---

@@ -234,7 +234,13 @@ promise("P60", "a same-repo kipi-sync/ carry waits for no 48h and no 12h, and a 
         "no 48h age and no 12h quiet", "Red files one alert per head", "IS NEVER CLOSED HERE",
         "plus one alert per head when", "Same repo only: a fork can name", "never closed here", "so the wait was a wait on nobody")
 
-promise("P61", "a lane record of any of the four kinds is somebody, and one that cannot be read is somebody",
+promise("P61", "a lessons PR whose restack conflicted at the same two heads returns to the age gate's close; "
+        "a moved base is a different merge and is restacked; its not-done line names lessons-daily.sh, not the worker or ladder",
+        "holds distilling while its PR is open", "repeating an identical merge",
+        "Once the conflict is recorded at this PR head and base",
+        "restacks a moved PR head or main", "the same two heads go to the 48h",
+        "which closes the PR, and lessons-daily.sh")
+promise("P66", "a lane record of any of the four kinds is somebody, and one that cannot be read is somebody",
         "so a lane on it is visible only here", "A bare number is read only", "is somebody, never nobody",
         "one PR's bad record never ends the run", "with ownership read as evidence once somebody looked")
 promise("P62", "a capped PR the ladder is done with goes back to the worker's queue, at most MAX_REQUEUES times at one head; "
@@ -1764,6 +1770,10 @@ TK = dict(LV, number=1514, branch="sana/ask-7555")
 who = {"nobody": po.lane_on(LV) + po.lane_on(TK)}
 lane("ASK-6909", pr="1522")   # the real marker of #1522: a bare number, and the branch names no ticket
 who["marker by PR number"] = po.lane_on(LV)
+_two = Path(os.environ["KIPI_LANES_DIR"], "ASK-6909.json")
+_rec = json.loads(_two.read_text())
+_two.write_text(json.dumps(dict(_rec, pr="1600", others=[_rec])))   # lane-mark.py's shape for two agents
+who["the second mark on a ticket"] = po.lane_on(LV)
 who["the same number, on a PR that names a ticket"] = po.lane_on(dict(TK, number=1522))
 Path(os.environ["KIPI_LANES_DIR"], "ASK-6909.json").unlink()
 lane("ASK-7555")
@@ -1782,10 +1792,11 @@ _lm = po.linear_sync().lane_marker
 po.linear_sync().lane_marker = lambda ident: 1 / 0
 who["a reader that crashes"] = po.lane_on(TK)
 po.linear_sync().lane_marker = _lm
-holds("P61", "marker, marker by PR number, converge, review, torn marker, crashed reader: somebody; nobody, ended "
+holds("P66", "marker, marker by PR number, converge, review, torn marker, crashed reader: somebody; nobody, ended "
              "marker and another repo's number: nobody",
       sorted(k for k, v in who.items() if v),
-      ["a reader that crashes", "converge", "marker", "marker by PR number", "review", "torn marker"])
+      ["a reader that crashes", "converge", "marker", "marker by PR number", "review",
+       "the second mark on a ticket", "torn marker"])
 
 # The ring of 2026-12-23: capped, the ladder done at this head, the ticket held In Progress.
 # The marker file and the ladder row are the shapes of the real #1514 and ASK-7555.
@@ -2102,6 +2113,27 @@ holds("P59", "restacked 1h ago by a run that kept no outcome -> restacked now, n
 holds("P57", "the same shape from a fork -> never restack", _dec(dict(_rs, provenance="fork")) != "restack", True)
 holds("P57", "the same shape on a human's branch (assaf/site-copy) -> never restack",
       _dec(dict(_rs, branch="assaf/site-copy")) != "restack", True)
+holds("P57", "the lessons publisher's own branch (auto/lessons-<date>-<sha>) -> restack",
+      _dec(dict(_rs, branch="auto/lessons-20261223-abc1234")), "restack")
+_l_tip = "e8258c81f6044a62ceaa5644cbb1e8f7bc0e4c03"
+_l_gh_base = "0c7768e800a201b0611e6dee5c5150fb33b24aa4"
+_l_cf = {"restacks": {"o/fx#1306": {"head": _rs_head, "main": _l_tip,
+                                    "outcome": "conflicted", "at": NOW}}}
+_l_young = dict(_rs, branch="auto/lessons-20261223-abc1234", base_tip=_l_gh_base, base_now=_l_tip)
+_l_old = dict(_l_young, created=NOW - 72 * 3600, pushed=NOW - 24 * 3600)
+holds("P61", "young lessons PR, gh's stale base snapshot but the same live heads -> the age gate",
+      _dec(_l_young, _l_cf), "young")
+holds("P61", "old lessons PR, same conflicted heads -> close-comment, the exit lessons-daily.sh reads",
+      _dec(_l_old, _l_cf), "close-comment")
+holds("P61", "lessons PR, the live base moved since the conflict (gh's snapshot did not) -> restack",
+      _dec(dict(_l_young, base_now="9afb04d7a2b9b9c87806f824ee5ff4d214032023"), _l_cf), "restack")
+holds("P61", "lessons PR, an unreadable live base tip cannot prove a move -> the age gate owns it",
+      _dec(dict(_l_young, base_now=""), _l_cf), "young")
+holds("P61", "lessons PR, the recorded attempt had no base tip -> no same-pair hold, restack",
+      _dec(_l_young, {"restacks": {"o/fx#1306": {"head": _rs_head, "main": "",
+                                                "outcome": "conflicted", "at": NOW}}}), "restack")
+holds("P61", "control: a worker branch keeps its rebase owner after the same conflict",
+      _dec(_rs, _l_cf), "restack")
 
 print("-- a conflicted restack is not done and is not repeated on the same two heads (ASK-7759 wave 3)")
 _cf_runs: list = []

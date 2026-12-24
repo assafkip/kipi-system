@@ -336,13 +336,17 @@ def _consumer_for_ticket(ident: str, waiter: str = "") -> tuple:
     return False, NO_ONE + f"{ident}: " + _why_not(issue, ns, projects, note)
 
 
-def _lane_pr(waiter: str) -> str:
-    """The `pr` the waiting lane's own marker says it drives ('' when none or unreadable)."""
+def _lane_prs(waiter: str) -> list:
+    """Every `pr` a lane on the waiting ticket drives ([] when none or unreadable).
+
+    Two agents can hold one ticket, each with its own PR, and pr-owner.py defers to both."""
     d = os.environ.get("KIPI_LANES_DIR") or os.path.expanduser("~/.config/kipi/lanes")
     try:
-        return str(json.load(open(os.path.join(d, waiter + ".json"))).get("pr") or "")
+        with open(os.path.join(d, waiter + ".json"), encoding="utf-8") as fh:
+            marks = linear_sync()._lane_marks(json.load(fh))
+        return [str(m.get("pr") or "") for m in marks if m is marks[0] or not m.get("ended")]
     except (OSError, ValueError, AttributeError):
-        return ""
+        return []
 
 
 # pr-owner.decide() actions that are an act within WITHIN_HOURS. Everything else
@@ -368,8 +372,7 @@ def _lane_for_pr(po, pr: dict) -> str:
 
 
 def _consumer_for_pr(m, waiter: str = "") -> tuple:
-    mine = _lane_pr(waiter) if waiter else ""
-    if mine and mine != "-":
+    for mine in _lane_prs(waiter) if waiter else []:
         mm = PR_RX.match(mine) or re.match(r"^(?P<n>\d+)$", mine)
         # A bare number carries no repo, so it is read against any repo: refusing a
         # wait on a different repo's same-numbered PR is the safe side (pr-owner.py
