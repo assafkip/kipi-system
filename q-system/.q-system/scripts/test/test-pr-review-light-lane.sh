@@ -196,6 +196,28 @@ if light_status "$T" >/dev/null && [ ! -f "$T/model-ran" ] && grep -q 'light lan
 else
   bad "an exact carry did not take the carry lane: $(grep -E 'light|full review' "$T/run.out" | head -3)"
 fi
+# cap-ladder.py's sweep: --gate-only, from a checkout that never saw this PR's head (PR #1634 round 2).
+git -C "$T" push -q origin HEAD:refs/pull/1/head
+git clone -q --no-local "$W/origin-cexact.git" "$W/sweep"
+git -C "$W/sweep" config "url.$W/origin-.insteadOf" "https://github.com/assafkip/"
+git -C "$W/sweep" remote set-url origin https://github.com/assafkip/cexact.git
+sweep() {  # sweep -> the state posted on the recorded head
+  : > "$T/gh.log"
+  ( cd "$W/sweep" && env FX="$T" CI="$GREEN" CARRY="kipi-sync/main false main" HOME="$W/home-cexact" \
+      KIPI_STATE_DIR="$W/state-cexact" KIPI_NOTIFY=/usr/bin/true \
+      bash "$AGENT" 1 --issue ASK-1 --post --gate-only --repo "$W/sweep" ) > "$W/sweep.out" 2>&1
+  grep -o "statuses/$(git -C "$T" rev-parse HEAD).*state=[a-z]*" "$T/gh.log" | grep -o '[a-z]*$' | tail -1
+}
+if [ "$(sweep)" = success ]; then
+  ok "the sweep's --gate-only passes the same carry"
+else
+  bad "--gate-only held an exact carry: $(grep -iE 'risk|gate|error' "$W/sweep.out" | head -4)"
+fi
+# The PR moved between: the recorded head's files still arrive, as the new head's parent.
+git -C "$T" push -q origin "$(G -C "$T" commit-tree -p HEAD -m moved 'HEAD^{tree}'):refs/pull/1/head"
+got="$(sweep)"
+[ "$got" = pending ] && grep -q 'risk hold' "$W/sweep.out" && ok "a PR that moved after its head was read stays held" \
+  || bad "a moved PR was answered '$got': $(grep -iE 'risk|gate|error' "$W/sweep.out" | head -4)"
 # The real risk_hold, GitHub listing no files: only the proof for this very head lets it pass.
 risk_says() {  # risk_says <carry_lane_why's answer> <sha asked about>
   ( . "$SRC/repo-slug-lib.sh"; . "$SRC/review-risk-lib.sh"

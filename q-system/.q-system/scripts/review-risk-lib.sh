@@ -39,6 +39,39 @@ _risk_paths() {
   gh pr diff "$PR" $KIPI_GH_REPO_ARGS --name-only 2>/dev/null
 }
 
+# THE CARRY LANE (ASK-7575). A kipi-sync/ PR copies files kipi-update.sh took from
+# kipi-system's main, where each one was already reviewed. A second review in the instance
+# cannot end well: consulting #1086 was 673 files, all identical to one kipi-system commit,
+# and the review asked for a change to skeleton code that a carry PR may not edit.
+# So the question for a carry is whether the bytes are the skeleton's, and skeleton_bytes.py
+# answers it from git: every changed file equal to ONE commit of kipi-system's origin/main,
+# and none of them put over an instance's own edit. Anything else gets the model review.
+# Same repo only, CI green, and an open REQUEST CHANGES still needs a review.
+# HERE, AND WITH ITS OWN FETCH: risk_hold also runs for --gate-only, a carried approval and
+# the cap, before the reviewer has a review tree or the PR's head. The proof was missing
+# there, so cap-ladder.py's sweep went on holding every exact carry (PR #1634 round 2).
+carry_lane_why() {   # prints LIGHT:<note> when the carry is exact, else the reason
+  local meta base out root="${REVIEW_ROOT:-$REVIEW_REPO}"
+  meta="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,isCrossRepository,baseRefName \
+          -q '.headRefName + " " + (.isCrossRepository|tostring) + " " + .baseRefName' 2>/dev/null || true)"
+  case "$meta" in kipi-sync/*" false "*) ;; *) echo "not a carry"; return ;; esac
+  if [ -z "${REVIEW_ROOT:-}" ] && [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" != 1 ]; then
+    # The PR's head first: rev-parse FETCH_HEAD reads the first line. A PR that moved after
+    # this run read its head is another PR, though the old head's files are here too.
+    git -C "$root" fetch -q origin "refs/pull/$PR/head" "${meta##* }" 2>/dev/null \
+      || { echo "a carry, but its head and origin/${meta##* } could not be fetched"; return; }
+    [ "$(git -C "$root" rev-parse FETCH_HEAD 2>/dev/null)" = "$HEAD_SHA" ] \
+      || { echo "a carry, but its head moved on from ${HEAD_SHA:0:12}"; return; }
+  fi
+  base="$(git -C "$root" rev-parse --verify --quiet "refs/remotes/origin/${meta##* }^{commit}" 2>/dev/null || true)"
+  [ -n "$base" ] || { echo "a carry, but no origin/${meta##* } in the review tree"; return; }
+  if out="$(python3 "$SCRIPT_DIR/skeleton_bytes.py" carry-ok --repo "$root" --base "$base" --head "$HEAD_SHA" 2>&1)"; then
+    echo "LIGHT:sync carry, $out"
+  else
+    echo "a carry, but ${out:-skeleton_bytes.py gave no answer}"
+  fi
+}
+
 risk_hold() {
   RISK_HOLD=""
   local sha="$1" tier="$SCRIPT_DIR/review-tier.py" paths out rc=0
@@ -49,7 +82,7 @@ risk_hold() {
   # the project: that code passed this check there. Without this a sync PR never landed: it
   # has over 300 files, GitHub refuses to list them (HTTP 406), and no list reads as HIGH
   # (ASK-7405, 2026-12-23: 11 sync PRs open).
-  if command -v carry_lane_why >/dev/null && [ "$sha" = "${HEAD_SHA:-}" ]; then
+  if [ "$sha" = "${HEAD_SHA:-}" ]; then
     out="$(carry_lane_why)"
     case "$out" in LIGHT:*) echo "  risk: normal, ${out#LIGHT:}"; return 0 ;; esac
   fi
