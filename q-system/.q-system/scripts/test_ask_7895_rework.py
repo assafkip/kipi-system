@@ -467,10 +467,17 @@ _retire_fake = _AlertLinear()
 _saved_alert = (atl._state_dir, atl._load_linear)
 _saved_retire_run = (wd.discover_problems, wd.load_state, wd.write_state,
                      wd.send_ping, wd.file_linear_findings,
-                     wd.run_intent_check, wd.close_recovered_tickets,
-                     wd._alert_to_linear)
+                     wd.run_intent_check, wd.publish_heartbeat_pauses,
+                     wd.close_recovered_tickets, wd._alert_to_linear)
 _saved_label = os.environ.get("KIPI_NOTIFY_LABEL")
+_saved_heartbeat_gh = os.environ.get("KIPI_HEARTBEAT_GH")
+_heartbeat_marker = Path(_retire_tmp) / "heartbeat-published"
+_fake_gh = Path(_retire_tmp) / "gh"
+_fake_gh.write_text(
+    f"#!/bin/sh\ntouch '{_heartbeat_marker}'\nexit 0\n")
+_fake_gh.chmod(0o755)
 os.environ["KIPI_NOTIFY_LABEL"] = "kipi-system"
+os.environ["KIPI_HEARTBEAT_GH"] = str(_fake_gh)
 atl._state_dir = lambda: _retire_tmp
 atl._load_linear = lambda: _retire_fake
 wd._alert_to_linear = lambda: atl
@@ -484,6 +491,7 @@ wd.file_linear_findings = lambda *_a, **_k: {
     "reopened": 0, "relisted": 0, "errors": 0, "owed": 1,
     "per_job": {"com.kipi.prefixed": "created"}}
 wd.run_intent_check = lambda *_a, **_k: None
+wd.publish_heartbeat_pauses = lambda *_a, **_k: None
 wd.close_recovered_tickets = lambda *_a, **_k: None
 try:
     _prefixed_legacy = atl.fingerprint(
@@ -499,16 +507,22 @@ try:
           [u["id"] for u in _retire_fake.updates], ["old-prefixed"])
     check("the prefixed aggregate is closed once",
           len(_retire_fake.comments), 1)
+    check("the prefixed-alert regression never invokes the real heartbeat publisher",
+          _heartbeat_marker.exists(), False)
 finally:
     atl._state_dir, atl._load_linear = _saved_alert
     (wd.discover_problems, wd.load_state, wd.write_state,
      wd.send_ping, wd.file_linear_findings,
-     wd.run_intent_check, wd.close_recovered_tickets,
-     wd._alert_to_linear) = _saved_retire_run
+     wd.run_intent_check, wd.publish_heartbeat_pauses,
+     wd.close_recovered_tickets, wd._alert_to_linear) = _saved_retire_run
     if _saved_label is None:
         os.environ.pop("KIPI_NOTIFY_LABEL", None)
     else:
         os.environ["KIPI_NOTIFY_LABEL"] = _saved_label
+    if _saved_heartbeat_gh is None:
+        os.environ.pop("KIPI_HEARTBEAT_GH", None)
+    else:
+        os.environ["KIPI_HEARTBEAT_GH"] = _saved_heartbeat_gh
 
 
 _recovery_tmp = Path(tempfile.mkdtemp())
