@@ -548,6 +548,55 @@ run_bounded() {
   return "$rc"
 }
 
+# scratch-sweep-begin
+SCRATCH_BASE="${KIPI_REVIEW_SCRATCH_BASE:-$HOME/.config/kipi/review-scratch}"
+# A review's own tests can leave a mode-000 folder that rm cannot empty. Open it and
+# retry; cleanup never fails the review (ASK-7790 item 64). Folders only: a file in here
+# can be a hard link, and its mode would change outside this folder too.
+drop_scratch() {
+  command rm -rf -- "$1" 2>/dev/null || true
+  if [ -d "$1" ]; then
+    find "$1" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null || true
+    command rm -rf -- "$1" 2>/dev/null || true
+  fi
+  return 0
+}
+# Reap what a SIGKILLed run left: the EXIT trap does not fire on SIGKILL. The number in
+# .review-pid says whose folder it is, so a dead run's folder goes now and not after 12
+# hours, which was GBs (ASK-7790 item 64). A folder with no number keeps the 12 hours.
+# Before every exit below: it stood after the model run was set up, so a head whose verdict was
+# already on record, a capped PR and a light-lane change never reached it (PR 1664 review).
+scratch_owner_lives() {
+  kill -0 "$1" 2>/dev/null || return 1
+  # A killed run its parent has not collected still answers kill -0, and it writes nothing more.
+  case "$(ps -o stat= -p "$1" 2>/dev/null)" in *Z*) return 1 ;; esac
+  return 0
+}
+for _old in "$SCRATCH_BASE"/run.* "$SCRATCH_BASE"/ctx.*; do
+  [ -d "$_old" ] || continue
+  _scratch_pid=""
+  if [ -f "$_old/.review-pid" ]; then
+    _scratch_pid="$(cat "$_old/.review-pid" 2>/dev/null)" || _scratch_pid=""
+  fi
+  case "$_scratch_pid" in
+    ''|*[!0-9]*) ;;
+    *)
+      if scratch_owner_lives "$_scratch_pid"; then
+        if python3 "$SCRIPT_DIR/linear-claim.py" started-after "$_scratch_pid" "$_old/.review-pid" 2>/dev/null; then
+          drop_scratch "$_old"
+        fi
+      else
+        drop_scratch "$_old"
+      fi
+      continue
+      ;;
+  esac
+  if [ -n "$(find "$_old" -maxdepth 0 -mmin +720 2>/dev/null)" ]; then
+    drop_scratch "$_old"
+  fi
+done
+# scratch-sweep-end
+
 command -v gh >/dev/null 2>&1 || { echo "gh CLI required" >&2; exit 1; }
 # ONE read of the PR's state, and the head sha comes out of it (ASK-216).
 # Capturing it here -- before the reviewer is dispatched, in the same API read
@@ -1844,10 +1893,10 @@ fi
 # on purpose (CODEX_SANDBOX), so the script reads GitHub at review start and the
 # prompt points at these files. A failed fetch is the machine's failure, not a
 # review: exit 9, no status posted (absent is not approved).
-SCRATCH_BASE="${KIPI_REVIEW_SCRATCH_BASE:-$HOME/.config/kipi/review-scratch}"
 PR_CONTEXT_DIR="$(mkdir -p "$SCRATCH_BASE" && mktemp -d "$SCRATCH_BASE/ctx.XXXXXX")" || {
   echo "REFUSING: cannot create a PR context dir under $SCRATCH_BASE. No review ran; no verdict posted." >&2
   exit 4; }
+printf '%s\n' "$$" > "$PR_CONTEXT_DIR/.review-pid" 2>/dev/null || true
 # A delta round's pr.diff is the local `git diff <base> <head>`; both shas were
 # proven present and ordered above. The PR view is still fetched, so the PR's
 # title, body and state come from GitHub either way.
@@ -2502,7 +2551,8 @@ a level or drop it.
 Each finding comes with a reproducer you ran and its real output. If you cannot
 make it fail, drop it; that is a correct outcome. Write reproducers under
 \$TMPDIR. For a copy of the tree to change, run git worktree add --detach
-\"\$TMPDIR/copy\" HEAD from the tree you are in. Do not clone and do not write
+\"\$TMPDIR/copy\" HEAD from the tree you are in; if that is refused, run
+git archive -o \"\$TMPDIR/copy.tar\" HEAD and unpack it there. Do not clone and do not write
 outside \$TMPDIR: it is deleted when you finish, and a copy elsewhere outlives the
 review and fills the disk. Do not modify the repo, commit or push.
 
@@ -2563,7 +2613,6 @@ END FINDINGS"
 # script owns and deletes, any worktree the model cut from the review tree is
 # pruned with it, and the claude engine cannot run `git clone` at all.
 REVIEW_SCRATCH=""
-SCRATCH_BASE="${KIPI_REVIEW_SCRATCH_BASE:-$HOME/.config/kipi/review-scratch}"
 WT_BEFORE=""
 # Worktrees of the review repo as "<path> <sha> <detached>" lines.
 _wt_rows() {
@@ -2602,10 +2651,10 @@ review_scratch_cleanup() {
   own_p="$(cd "$own" 2>/dev/null && pwd -P)" || own_p="$own"
   base_p="$(cd "$SCRATCH_BASE" 2>/dev/null && pwd -P)" || base_p="$SCRATCH_BASE"
   case "$REVIEW_SCRATCH" in
-    "$SCRATCH_BASE"/run.*) command rm -rf -- "$REVIEW_SCRATCH" 2>/dev/null || true ;;
+    "$SCRATCH_BASE"/run.*) drop_scratch "$REVIEW_SCRATCH" ;;
   esac
   case "${PR_CONTEXT_DIR:-}" in
-    "$SCRATCH_BASE"/ctx.*) command rm -rf -- "$PR_CONTEXT_DIR" 2>/dev/null || true ;;
+    "$SCRATCH_BASE"/ctx.*) drop_scratch "$PR_CONTEXT_DIR" ;;
   esac
   REVIEW_SCRATCH=""
   # ONLY THIS RUN'S OWN DIR IS DELETED; everything else new is REPORTED.
@@ -2633,13 +2682,6 @@ review_scratch_cleanup() {
 # 2s, not 5: our own caller sends KILL 5s after its TERM, and a longer wait here meant the lock and
 # the scratch folder were never released (PR 1582 review).
 trap '[ -z "$RUN_PID" ] || { kill "$RUN_WATCH"; end_run "$RUN_PID" 2; } 2>/dev/null; end_strays; release_wt_lock; review_scratch_cleanup' EXIT
-
-# Reap scratch a SIGKILLed run left behind: the EXIT trap does not fire on
-# SIGKILL, and nothing else deletes under SCRATCH_BASE (PR #495 review).
-for _old in "$SCRATCH_BASE"/run.* "$SCRATCH_BASE"/ctx.*; do
-  [ -d "$_old" ] || continue
-  [ -n "$(find "$_old" -maxdepth 0 -mmin +720 2>/dev/null)" ] && command rm -rf -- "$_old"
-done
 
 # reap-merged-trees-begin
 # REVIEW TREES OF MERGED OR CLOSED PRs ARE REMOVED AT THE START OF EVERY RUN (ASK-3506).
@@ -2854,6 +2896,11 @@ reap_finished_review_trees
 # inside the PR's worktree so it loads that PR's own .claude/settings.json.
 # Follow-up ASK-2648: no gh token in the claude engine's environment, or no Bash.
 CODEX_SANDBOX="-s read-only"
+# The chain's Codex may also write in this run's own temp folder, and nowhere else (ASK-7844):
+# read-only, it could not run one test (PR #1622 round 2: "Runtime tests could not start").
+# None of the reasons above moves: still no network, no gh, no write into a checkout or the
+# review records. fleet-run.sh turns the word into the box.
+CODEX_CHAIN_SANDBOX="scratch"
 # codex-sandbox-end
 run_engine() {   # run_engine <claude|codex> <destination-file>
   local _live="$2.live" _rc
@@ -2864,6 +2911,7 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
     REVIEW_SCRATCH="$(mkdir -p "$SCRATCH_BASE" && mktemp -d "$SCRATCH_BASE/run.XXXXXX")" || {
       echo "REFUSING: cannot create a review scratch dir under $SCRATCH_BASE (disk full?). No review ran; no verdict posted." >&2
       exit 4; }
+    printf '%s\n' "$$" > "$REVIEW_SCRATCH/.review-pid" 2>/dev/null || true
   fi
   export TMPDIR="$REVIEW_SCRATCH"
   # The claude engine is told by its own CLI to use a session scratchpad under /private/tmp and
@@ -2907,7 +2955,7 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
                 "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --prompt-file '$REVIEW_SCRATCH/chain-prompt.txt' --context-dir '$PR_CONTEXT_DIR' --files-from '$PR_CONTEXT_DIR/pr.fork' --root '$REVIEW_ROOT' </dev/null > '$2' 2>&1"
             else
               run_bounded "$TIMEOUT_SECONDS" bash -c \
-                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --root '$REVIEW_ROOT' --codex-model '$CODEX_MODEL' --sandbox '$CODEX_SANDBOX' -- \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT"
+                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --root '$REVIEW_ROOT' --codex-model '$CODEX_MODEL' --sandbox '$CODEX_CHAIN_SANDBOX' -- \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT"
             fi ;;
   esac
   _rc=$?
