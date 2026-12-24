@@ -60,6 +60,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/cap-lanes.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 export KIPI_NOTIFY=/usr/bin/true
 export KIPI_LANE_LOG_DIR="$WORK/lanes-log"
+export KIPI_LANE_RAM_GB=64   # plenty: CI has no memory_pressure, and only case 19 is about memory
 
 cut_block() {  # cut_block <file> <begin regex> <end regex> <out>
   sed -n "/$2/,/$3/p" "$1" > "$4"
@@ -573,6 +574,7 @@ STUB
   [ -s "$dir/loop.sh" ] || { echo "FATAL: the rotation loop moved in $1"; exit 1; }
   (
     export ROT_WORK="$dir"
+    printf 'echo 9\n' > "$dir/lanes.sh"; export KIPI_DISPATCH_LANES_SH="$dir/lanes.sh"  # room is not what case 16 is about
     PINNED="$dir"; PASS_FILE="$dir/pass.verdict"; LOG="$dir/dispatch.log"
     FILL_MAX=16; ADVANCE_OK=0
     unset KIPI_DISPATCH_CAPACITY_LANE KIPI_DISPATCH_LANE_SKIP_ISSUES
@@ -613,6 +615,50 @@ else
     && ok "N13 an exclusion that ignores the skip list off a capacity pass re-starts ASK-1 ($out), so case 16 is load-bearing" \
     || bad "N13 the rotation-exclusion mutant behaves like the fix" "started: [$out]"
 fi
+
+# 18. A rotation pass holds on the same count (RULE-2026-12-23-MEMISDISK). When the disk
+# cannot be read it goes on, because nothing would clear a hold there.
+printf 'echo 0\n' > "$WORK/none.sh"
+rotation_gate() {  # rotation_gate <FLOOR_RC>
+  cut_block "$DISPATCH" '^# --- CAPACITY-LANE:BEGIN' '^# --- CAPACITY-LANE:END ---$' "$WORK/cap.sh"
+  ( REPO="$ROOT"; LIVE=0; RESERVED_RUNS=0; KIPI_DISPATCH_LANES_SH="$WORK/none.sh"; KIPI_DISPATCH_CAPACITY_LANE=0; FLOOR_RC="$1"
+    say() { :; }; memory_cause() { :; }
+    # shellcheck disable=SC1091
+    . "$WORK/cap.sh"; capacity_lane_gate && echo "went on" )
+}
+out="$(rotation_gate 0)/$(rotation_gate 2)"
+[ "$out" = "/went on" ] && ok "18 a rotation pass with no lane free stops; with an unreadable disk it goes on" || bad "18 the rotation pass asks the lane count" "[$out]"
+
+# 19. PR #1547 round 1, major: one tick, 12 GB of disk, 5 GB of memory free. Every start puts its
+# 0.4 GB tree on the disk at once and takes 0.1 GB of memory so far, so the memory reading stands still.
+burst() {  # burst <dispatch file> -> runs started in one tick
+  cut_block "$1" '^# --- CAPACITY-LANE:BEGIN' '^# --- CAPACITY-LANE:END ---$' "$WORK/cap.sh"
+  (
+    export KIPI_LANE_FLOOR_GB=5 KIPI_LANE_RAM_GB=5 KIPI_LANE_PS_TABLE="$WORK/burst.ps"
+    REPO="$ROOT"; KIPI_DISPATCH_CAPACITY_LANE=1; KIPI_DISPATCH_TREES="$WORK/burst"; LIVE_LEDGER="$WORK/burst.tsv"
+    say() { :; }; memory_cause() { :; }
+    # shellcheck disable=SC1091
+    . "$WORK/cap.sh"
+    LANES_SH="$LANES"; : > "$LIVE_LEDGER"; : > "$KIPI_LANE_PS_TABLE"
+    n=0; KIPI_DISPATCH_RESERVED_PIDS=""
+    while [ "$n" -lt 40 ]; do
+      LIVE=$n; RESERVED_RUNS=$n
+      KIPI_LANE_FREE_GB="$(awk -v n="$n" 'BEGIN { print 12 - 0.4 * n }')"; export KIPI_LANE_FREE_GB
+      capacity_lane_gate || break
+      n=$((n + 1)); pid=$((500 + n))
+      mkdir -p "$KIPI_DISPATCH_TREES/ask-$pid/.git"
+      printf '%s\tASK-%s\t/r\n' "$pid" "$pid" >> "$LIVE_LEDGER"
+      printf '%s 1 97656\n' "$pid" >> "$KIPI_LANE_PS_TABLE"
+      KIPI_DISPATCH_RESERVED_PIDS="$KIPI_DISPATCH_RESERVED_PIDS $pid"
+    done
+    echo "$n"
+  )
+}
+out="$(burst "$DISPATCH")"
+[ "$out" = "8" ] && ok "19 one tick starts the 8 runs its first count allowed" || bad "19 a tick starts what its first count allowed" "[$out]"
+sed 's/KIPI_LANE_STARTED_PIDS="$seen" //' "$DISPATCH" > "$WORK/mut-owed.sh"
+out="$(burst "$WORK/mut-owed.sh")"
+[ "$out" = "17" ] && ok "N20 a count that forgets the memory of started runs starts $out, so case 19 is load-bearing" || bad "N20 the burst behaves like the fix" "[$out]"
 
 echo "== $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
