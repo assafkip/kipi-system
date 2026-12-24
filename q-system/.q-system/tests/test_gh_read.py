@@ -107,6 +107,13 @@ def test_a_write_goes_straight_to_gh(env):
     assert log(env) == ["pr merge 7"]
 
 
+def test_a_refused_write_is_sent_once(env):
+    """A refused read is asked again. A comment asked again could be posted twice."""
+    p = gh(env, "pr", "comment", "7", "--body", "x", refusals=1)
+    assert p.returncode == 1 and "rate limit" in p.stderr
+    assert log(env) == ["pr comment 7 --body x"]
+
+
 def test_report_removes_saved_answers_after_two_days(env):
     etag = env / "state" / "etag"
     etag.mkdir(parents=True)
@@ -126,6 +133,13 @@ def test_report_names_the_biggest_caller(env):
     assert "3 counted calls, 1 refused; biggest: asker.sh 2" in p.stdout
 
 
+def test_a_stand_in_gh_leaves_no_trace_in_the_live_counts(env, monkeypatch):
+    monkeypatch.delenv("KIPI_GH_READS_DIR")
+    assert gh(env, "api", "repos/o/r", "--jq", ".default_branch").stdout.endswith("main\n")
+    assert gh(env, "pr", "view", "7", "--json", "state").returncode == 0
+    assert not list(env.rglob("github-reads"))
+
+
 # --- the callers: each one took a refused read for an answer on 2026-12-23 ---
 
 
@@ -134,6 +148,8 @@ def test_watcher_does_not_call_a_refused_hour_a_stall(env):
     p = run(env, "bash", SCRIPTS / "pr-progress-watch.sh", "7", "--stall-min", "2", refusals=10,
             PR_WATCH_POLL_SEC="1", PR_WATCH_MIN_SEC="1")
     assert (p.returncode, p.stdout) == (0, "PR7 MERGED abc\n")
+    assert {row.split("\t")[2] for f in (env / "state").glob("calls-*") for row in f.read_text().splitlines()} \
+        == {"pr-progress-watch.sh"}
 
 
 def test_watcher_still_calls_a_dead_network_a_stall(env):

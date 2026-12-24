@@ -135,8 +135,8 @@ while :; do
     refused_at=""
   elif [ "$rc" -eq 75 ] && grep -q "resets at" "$ERRF"; then
     last_why="$(head -c 160 "$ERRF" | tr '\n' ' ')"
-    last_change=$((last_change + $(date +%s) - ${refused_at:-$now}))
-    refused_at=$(date +%s)
+    # One reading of the clock for both: two lost up to a second a pass, which added up to a stall.
+    t=$(date +%s); last_change=$((last_change + t - ${refused_at:-$now})); refused_at=$t
   elif [ "$rc" -eq 124 ]; then
     # timed out = no change, so the stall clock and the deadline keep running (ASK-5842 round 2)
     last_why="gh read timed out after ${budget}s"

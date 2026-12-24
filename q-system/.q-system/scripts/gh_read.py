@@ -53,6 +53,16 @@ def real_gh() -> str:
     raise SystemExit(127)
 
 
+def keeps(gh: str) -> bool:
+    """Whether this call is counted and its answer saved. A test's stand-in for gh is a script and
+    GitHub's gh is a program: on 2026-12-23 other suites, which put a stand-in on PATH and keep the
+    real HOME, wrote 153 calls that never reached GitHub into the live counts."""
+    if os.environ.get("KIPI_GH_READS_DIR"):
+        return True
+    with open(gh, "rb") as fh:
+        return fh.read(2) != b"#!"
+
+
 def kind(args: list) -> str:
     """'graphql', 'core' (REST) or 'other' (a write, or a command this file does not know)."""
     if not args or "--watch" in args:   # a watch prints as it goes; read() would hold it all back
@@ -72,14 +82,15 @@ def kind(args: list) -> str:
 def caller() -> str:
     """The script that asked: the nearest parent whose command names a .sh or .py file."""
     pid = os.getppid()
-    for _ in range(4):
+    for _ in range(5):
         try:
             out = subprocess.run(["ps", "-o", "ppid=,command=", "-p", str(pid)], capture_output=True,
                                  text=True, timeout=5).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             break
         m = re.search(r"([\w.-]+\.(?:sh|py))(?:\s|$)", out)
-        if m and not m.group(1).startswith("snapshot-"):
+        # A caller's own time limit (perl ... python3 gh_read.py) names this file, not the caller.
+        if m and not m.group(1).startswith("snapshot-") and m.group(1) != Path(__file__).name:
             return m.group(1)
         if not out or int(out.split()[0]) <= 1:
             break
@@ -87,8 +98,10 @@ def caller() -> str:
     return "typed"
 
 
-def note(resource: str, result: str) -> None:
+def note(gh: str, resource: str, result: str) -> None:
     """One line a call, one file an hour. Counting must never stop a read."""
+    if not keeps(gh):
+        return
     try:
         STATE.mkdir(parents=True, exist_ok=True)
         with open(STATE / time.strftime("calls-%Y%m%d%H.tsv", time.gmtime()), "a") as fh:
@@ -137,10 +150,10 @@ def cached_api(gh: str, args: list):
 def read(args: list) -> int:
     gh, resource = real_gh(), kind(args)
     if resource == "other":
-        note(resource, "sent")
+        note(gh, resource, "sent")
         os.execv(gh, [gh, *args])
     plain = args[0] == "api" and resource == "core" and not {"-i", "--include", "--paginate"} & set(args)
-    rc, out, err = cached_api(gh, args) if plain else call(gh, args)
+    rc, out, err = cached_api(gh, args) if plain and keeps(gh) else call(gh, args)
     if refused(rc, err):
         # Ask once more with headers on: it may be served from the counter with room, and if it is
         # refused too, that answer carries the reset time. gh hides the token in this output, and
@@ -155,11 +168,11 @@ def read(args: list) -> int:
             if m and "API rate limit" in said:
                 clock = datetime.fromtimestamp(int(m[-1]), ZoneInfo("America/Los_Angeles"))
                 when = f"; the hourly limit resets at {clock:%-I:%M:%S %p PT} (in {max(0, int(m[-1]) - int(time.time())) + 5}s)"
-            note(resource, "refused")
+            note(gh, resource, "refused")
             sys.stderr.write(f"could not read GitHub: {said}{when}\n")
             return COULD_NOT_READ
         err = b"" if rc == 0 else err
-    note(resource, "ok" if rc == 0 else f"rc{rc}")
+    note(gh, resource, "ok" if rc == 0 else f"rc{rc}")
     sys.stdout.buffer.write(out)
     sys.stdout.flush()
     sys.stderr.buffer.write(err)
