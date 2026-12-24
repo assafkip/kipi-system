@@ -881,7 +881,8 @@ if [ -f "$MANIFEST" ]; then
       fi
       # The suite's files with a test GitHub cannot run (a Mac-only API, a model on this
       # disk). No required check covers those tests, so they stay: this commit runs the
-      # ones it selects, and only them.
+      # ones it selects, and only them. A change that selects the whole suite (a conftest)
+      # runs none here: all of them run once a day, in fleet-health-daily.py's outside-state.
       _here=""
       if github_runs "$suite"; then
         _here="$(git -C "$TARGET" grep -lF "pytest.mark.$GH_MARK" -- "$suite/*test_*.py" "$suite/*_test.py" || true)"
@@ -964,7 +965,7 @@ if [ -f "$MANIFEST" ]; then
         if [ -n "$_here" ]; then
           _pick=()
           while IFS= read -r _f; do
-            if [ "$_sel_mode" != "select" ] || grep -qxF "${_f#"$suite"/}" <<<"$_sel_out"; then
+            if [ "$_sel_mode" = "select" ] && grep -qxF "${_f#"$suite"/}" <<<"$_sel_out"; then
               _pick+=("${_f#"$suite"/}")
             fi
           done <<<"$_here"
