@@ -126,8 +126,8 @@ RUN_RESULT_RE = re.compile(
 # Results that mean the worker did its job without a PR (ASK-7920). The
 # non-idle ones stay in `runs` but never enter `pr_none`, so a verified no-op
 # is not reported as a consumer failure. `idle` is a run of the worker with no
-# picked ticket: consumer_failure keeps it out of the ratio's denominator
-# (ASK-7920 review). An unknown result counts as a failure.
+# picked ticket: consumer_failure keeps it out of the activity floor and the
+# ratio's denominator (ASK-7920 review). An unknown result counts as a failure.
 NON_FAILURE_RESULTS = frozenset({
     "idle", "already-done", "refused-capability", "refused-scope", "env-halt",
 })
@@ -343,9 +343,8 @@ def read_worker_outcomes(path: pathlib.Path | None, now: datetime,
     never from the console log in path, and path supplies only the refusal
     lines. Without it, one file holds both, the shape the direct readers and
     older callers use. `idle` rows are runs of the worker but not picked-ticket
-    runs: they count toward the activity floor and never toward `pr_none`, and
-    consumer_failure removes them from the ratio's denominator (ASK-7920
-    review).
+    runs: they never count toward `pr_none`, and consumer_failure keeps them out
+    of both the activity floor and the ratio's denominator (ASK-7920 review).
     A run-result's pr value is a PR number or an outcome: `already-done`,
     `refused-*` and `env-halt` are legitimate no-PR outcomes, every other
     non-numeric value is a failure. An unknown value fails closed. A refusal
@@ -384,11 +383,11 @@ def read_worker_outcomes(path: pathlib.Path | None, now: datetime,
                         result = run.group("pr")
                         out["runs"] += 1
                         if result == "idle":
-                            # The worker ran, so the run counts toward the
-                            # activity floor, but it picked no ticket, so
-                            # consumer_failure keeps it out of the ratio's
-                            # denominator. Absent at zero, so the original
-                            # exact-shape reader needs no idle field.
+                            # The worker ran, but it picked no ticket, so
+                            # consumer_failure keeps it out of the activity
+                            # floor and the ratio's denominator. Absent at
+                            # zero, so the original exact-shape reader needs
+                            # no idle field.
                             out["idle"] = out.get("idle", 0) + 1
                             continue
                         if not result.isdigit() and result not in NON_FAILURE_RESULTS:
@@ -427,9 +426,9 @@ def consumer_failure(outcome: dict) -> dict | None:
     refusing check accounts for most "edits left in" lines. The refusal majority
     names the reason when it fired; otherwise the reason is pr=none itself.
 
-    `runs` includes idle rows, because a worker that ran is the activity floor.
-    The failed share is over picked-ticket runs only, so an idle queue cannot
-    hide a worker failing every ticket it picks (ASK-7920 review).
+    Idle rows count toward `runs`, but the activity floor and the failed share
+    are both over picked-ticket runs, so idle dispatch ticks can neither trigger
+    an alert nor hide a worker failing every ticket it picks (ASK-7920 review).
     """
     runs = outcome["runs"]
     refusals = outcome["refusals"]
@@ -439,19 +438,22 @@ def consumer_failure(outcome: dict) -> dict | None:
         if counts[name] > top_n:
             top, top_n = name, counts[name]
     ticket_runs = runs - outcome.get("idle", 0)
-    ratio_bad = runs >= CONSUMER_MIN_RUNS and outcome["pr_none"] * 2 > ticket_runs
+    ratio_bad = (ticket_runs >= CONSUMER_MIN_RUNS
+                 and outcome["pr_none"] * 2 > ticket_runs)
     majority_bad = bool(top) and top_n * 2 > refusals
     if not (ratio_bad or majority_bad):
         return None
     reason, reason_count = (top, top_n) if majority_bad else ("pr=none", outcome["pr_none"])
     return {"reason": reason, "reason_count": reason_count,
-            "runs": runs, "pr_none": outcome["pr_none"],
+            "runs": runs, "ticket_runs": ticket_runs,
+            "pr_none": outcome["pr_none"],
             "refusals": refusals, "refusal_count": top_n}
 
 
 def consumer_detail(failure: dict) -> str:
     if failure["reason"] == "pr=none":
-        return f"{failure['pr_none']} of {failure['runs']} runs ended pr=none"
+        return (f"{failure['pr_none']} of {failure['ticket_runs']} runs "
+                f"ended pr=none")
     return (f"{failure['refusal_count']} of {failure['refusals']} edits-left-in "
             f"lines name {failure['reason']}")
 
@@ -466,10 +468,11 @@ def consumer_message(failure: dict) -> str:
     """The stable alert shape: counts vary, the reason does not, and
     alert-to-linear drops digits from the fingerprint.
 
-    `runs` is every result row, idle included, so the count is the raw row
-    count. The failed-share denominator is the picked-ticket runs (see
+    `runs` is every result row, idle included, so the trailing row count is
+    raw. The ratio in consumer_detail is over picked-ticket runs (see
     consumer_failure). The wording is frozen because it feeds the alert
-    fingerprint, which ASK-7920 forbids changing.
+    fingerprint, which ASK-7920 forbids changing; alert-to-linear drops the
+    digits, so the corrected denominator keeps the fingerprint.
     """
     return (f"CRITICAL stall-check (ASK-7556): consumer {CONSUMER_STARTED} is failing. "
             f"reason={failure['reason']} count={failure['reason_count']} in the last "

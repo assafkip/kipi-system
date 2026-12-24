@@ -257,16 +257,37 @@ def test_idle_rows_do_not_enter_the_failure_ratio(tmp_path):
     log.write_text(
         "".join(f"2026-12-11T16:{n:02d}:00Z run-result none session=none pr=idle\n"
                 for n in range(8))
-        + "".join(f"2026-12-11T16:{n + 8:02d}:00Z run-result ASK-{n} session=none pr=none\n"
-                 for n in range(2)))
+        + "".join(f"2026-12-11T16:{n + 8:02d}:00Z run-result ASK-{n} session=none "
+                  f"pr={'none' if n < 7 else 100 + n}\n"
+                  for n in range(12)))
     out = sc.read_worker_outcomes(log, sc._ts("2026-12-11T16:30:00Z"), log)
-    assert out["runs"] == 10 and out["idle"] == 8 and out["pr_none"] == 2, out
+    assert out["runs"] == 20 and out["idle"] == 8 and out["pr_none"] == 7, out
     failure = sc.consumer_failure(out)
-    assert failure["reason"] == "pr=none" and failure["reason_count"] == 2, failure
+    assert failure["reason"] == "pr=none" and failure["reason_count"] == 7, failure
+    assert failure["ticket_runs"] == 12, failure
     # One mutant for the denominator decision: putting idle back into the
-    # failed share hides a worker that failed both tickets it picked.
+    # failed share hides a worker that failed most tickets it picked.
     mut = _mutant('ticket_runs = runs - outcome.get("idle", 0)', "ticket_runs = runs")
     assert mut["consumer_failure"](out) is None, "the idle-denominator mutant survived"
+
+
+def test_idle_rows_do_not_satisfy_the_activity_floor(tmp_path):
+    sc = _load("stall_check_idle_floor", CHECK)
+    log = tmp_path / "worker.log"
+    # Nine dispatch ticks found no eligible ticket, then one picked ticket timed
+    # out. One tolerated failure must not page on a window the idle ticks made
+    # look busy (ASK-7920 review round 2).
+    log.write_text(
+        "2026-12-11T16:00:00Z run-result ASK-7000 session=none pr=timeout\n"
+        + "".join(f"2026-12-11T16:{n + 1:02d}:00Z run-result none session=none pr=idle\n"
+                  for n in range(9)))
+    out = sc.read_worker_outcomes(log, sc._ts("2026-12-11T16:30:00Z"), log)
+    assert out["runs"] == 10 and out["idle"] == 9 and out["pr_none"] == 1, out
+    assert sc.consumer_failure(out) is None
+    # One mutant for the floor decision: the idle rows satisfy the floor again.
+    mut = _mutant("ticket_runs >= CONSUMER_MIN_RUNS", "runs >= CONSUMER_MIN_RUNS")
+    assert mut["consumer_failure"](out)["reason"] == "pr=none", \
+        "the idle-floor mutant survived"
 
 
 def test_idle_classification_mutant_is_killed(tmp_path):
@@ -420,6 +441,21 @@ def test_pr_none_only_failure_is_not_attributed_to_a_minority_check():
     mut = _mutant("if majority_bad else", "if top else")
     assert mut["consumer_failure"](outcome)["reason"] == "verify", \
         "the minority-check attribution mutant survived"
+
+
+def test_consumer_alert_ratio_is_over_picked_ticket_runs():
+    # Review round 2 minor: the alert prints the population the >50% decision
+    # used, not the raw run-result rows with idle ticks mixed in.
+    sc = _load("stall_check_consumer_alert_population", CHECK)
+    outcome = {"runs": 30, "pr_none": 6, "idle": 20, "refusals": 0, "checks": {}}
+    failure = sc.consumer_failure(outcome)
+    assert sc.consumer_detail(failure) == "6 of 10 runs ended pr=none"
+    assert failure["ticket_runs"] == 10, failure
+    assert "6 of 30 runs" not in sc.consumer_message(failure)
+    # One mutant for the reported denominator.
+    mut = _mutant("failure['ticket_runs']", "failure['runs']")
+    assert mut["consumer_detail"](failure) == "6 of 30 runs ended pr=none", \
+        "the raw-runs denominator mutant survived"
 
 
 def test_consumer_alert_dedupes_on_the_refusing_check(monkeypatch):
