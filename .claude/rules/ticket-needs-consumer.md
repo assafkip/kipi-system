@@ -10,7 +10,7 @@ paths:
 
 ### A ticket needs a consumer and an action (ENFORCED)
 
-Rule-ID: RULE-2026-12-13-CONSUMER
+Rule-ID: RULE-2026-12-24-CONSUMER
 Enforced by: ~/projects/kipi-system/q-system/.q-system/scripts/exec_ticket_gate.py, ~/projects/kipi-system/q-system/.q-system/tests/test_ticket_consumer_gate.py
 
 Founder, 2026-12-13: "if you can provide a reason to why a ticket should be created and then if that reason shows that there isn't an agent that will work on it or there isn't anything that they would actually do ... the ticket should not have been created at all."
