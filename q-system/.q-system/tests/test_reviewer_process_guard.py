@@ -76,3 +76,13 @@ def test_what_cannot_be_read_is_refused():
     r = subprocess.run(["python3", str(HOME / "scripts" / "reviewer-process-guard.py")],
                        input="not json", capture_output=True, text=True, timeout=30)
     assert r.returncode == 2
+
+
+def test_a_missing_guard_is_said_when_the_review_starts(tmp_path):
+    lib = HOME / "scripts" / "review-lean-lib.sh"
+    for folder, warned in ((HOME / "scripts", False), (tmp_path, True)):
+        r = subprocess.run(["bash", "-c", '. "$0"; review_lean_args "$1"', str(lib), str(folder)],
+                           capture_output=True, text=True, timeout=30,
+                           env={k: v for k, v in os.environ.items() if k != "KIPI_REVIEW_LEAN"})
+        assert r.returncode == 0
+        assert ("reviewer-process-guard.py is missing" in r.stderr) is warned
