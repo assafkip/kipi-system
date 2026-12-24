@@ -33,7 +33,7 @@ STUB="$W/bin"; mkdir -p "$STUB"
 # The home repo carries the control code; the target is the repo under review.
 mkdir -p "$W/skel/q-system/.q-system/scripts"
 for f in pr-review-agent.sh pr-verdict-lib.sh repo-slug-lib.sh env-failure-lib.sh \
-         reviewer-token-lib.sh review-lean-lib.sh change-size.py review-tier.py skeleton_bytes.py; do
+         reviewer-token-lib.sh review-lean-lib.sh change-size.py capability_manifest.py review-tier.py skeleton_bytes.py; do
   cp "$SRC/$f" "$W/skel/q-system/.q-system/scripts/" || { echo "FAIL: missing $f"; exit 1; }
 done
 cp "$ROOT/kipi-update-shipped-blobs.py" "$W/skel/"

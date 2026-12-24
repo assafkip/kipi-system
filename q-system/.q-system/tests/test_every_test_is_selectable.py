@@ -56,8 +56,11 @@ def test_a_change_to_a_script_picks_the_undeclared_test_that_drives_it():
     # The One Road acceptance line, and the janitor of PR #1555.
     assert "q-system/.q-system/tests/test_lean_call.py" in _picked(
         ["q-system/.q-system/scripts/linear-dor-drafter.py"])
-    assert "q-system/.q-system/tests/test_disk_janitor_reclaim.py" in _picked(
-        ["q-system/.q-system/scripts/disk_janitor.py"])
+    # test_memory_cause.py loads the janitor by path, so only its NAME in the text ties them;
+    # PR #1552 turned it red with both checks green.
+    got = _picked(["q-system/.q-system/scripts/disk_janitor.py"])
+    for name in ("test_disk_janitor_reclaim.py", "test_memory_cause.py"):
+        assert any(p.endswith("/" + name) for p in got), name
 
 
 def test_the_runner_by_rule_is_the_runner_declared():

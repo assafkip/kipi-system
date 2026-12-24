@@ -38,7 +38,7 @@ KA="$HOME/.claude/bin/kipi-approve"
 if SRC_DIR="$SCRIPTS" bash "$SCRIPTS/install-capability-token.sh" >/dev/null 2>&1; then ok "install ran"; else bad "install failed"; fi
 [ -x "$CT" ] && ok "capability-token.sh installed executable" || bad "lib not installed"
 [ -x "$KA" ] && ok "kipi-approve installed executable" || bad "kipi-approve not installed"
-perm="$(stat -f '%Lp' "$HOME/.claude/approvals" 2>/dev/null || stat -c '%a' "$HOME/.claude/approvals" 2>/dev/null)"  # portability-lint-skip: BSD form, then GNU form
+perm="$(stat -c '%a' "$HOME/.claude/approvals" 2>/dev/null || stat -f '%Lp' "$HOME/.claude/approvals" 2>/dev/null)"  # portability-lint-skip: GNU form first; GNU `stat -f` prints the filesystem and fails
 [ "$perm" = "700" ] && ok "approvals dir is 0700" || bad "approvals dir perm=$perm (want 700)"
 
 # Idempotent: a second install must not double-patch emit_deny.

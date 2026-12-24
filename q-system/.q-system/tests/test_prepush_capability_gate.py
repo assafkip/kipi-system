@@ -143,15 +143,16 @@ def test_a_delete_and_a_tag_push_judge_nothing(clone_red_then_green):
 
 
 def test_another_red_class_gets_no_declared_inert_hint(clone_red_then_green):
-    """An undeclared test is refused too, but the declared_inert hint does not
+    """A declared test with no file is refused too, but the declared_inert hint does not
     fit it, so the refusal must not print that hint (PR #800 review, minor 3)."""
     clone, _, _ = clone_red_then_green
-    rel = "q-system/.q-system/scripts/test_prepush_probe_undeclared.py"
-    tip = _commit(clone, rel, "def test_x():\n    assert True\n")
+    rel = "q-system/.q-system/scripts/test_prepush_probe_gone.py"
+    tip = _commit(clone, "q-system/.q-system/capability/expected_tests/" + rel.replace("/", "__") + ".json",
+                  '{"path": "%s", "runner": "pytest"}\n' % rel)
     run = _prepush(clone, _branch_line(tip))
     out = run.stdout + run.stderr
     assert run.returncode == 1, out
-    assert f"present-but-undeclared: {rel}" in out, out
+    assert f"declared-but-missing: {rel}" in out, out
     assert "citing a spillover id that is not resolved" not in out, out
 
 
