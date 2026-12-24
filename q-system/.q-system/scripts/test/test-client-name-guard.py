@@ -477,6 +477,57 @@ def main(guard):
         record("merging a ref NOT on origin/main keeps the strict HEAD diff (BLOCKS)",
                rc != 0, f"rc={rc}")
 
+    # --- ASK-7012, 2026-12-24: escapes, stored passages, agent-file texts -------
+    # Every text here is made up. The passage list sits under the case's own HOME.
+    PASSAGE = "the blue ladder stands behind nine quiet green doors"
+
+    def with_passages(tmp, **kw):
+        home, repo = make_repo(tmp, guard, **kw)
+        d = home / "projects/consulting/q-consult/private-store/kipi-system"
+        d.mkdir(parents=True)
+        (d / "passages.txt").write_text(f"# made up\n{PASSAGE}\n")
+        return home, repo
+
+    def case(name, files, blocks, message="ordinary message", setup=with_passages, says=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, repo = setup(tmp)
+            rc, out = commit(repo, home, message, files)
+            record(name, (rc != 0) is blocks and says in out, f"rc={rc} {out.strip()[-160:]}")
+
+    esc = "\\u%04x" % ord(CLIENT[0]) + CLIENT[1:]
+    case("a name whose first letter is a JSON escape BLOCKS", {"a.json": f'{{"x": "{esc}"}}\n'}, True)
+    case("a name right after a \\n escape BLOCKS", {"a.json": f'{{"x": "one\\n{CLIENT}"}}\n'}, True)
+    case("a name after a path backslash still BLOCKS", {"a.md": f"dir\\{CLIENT}\n"}, True)
+    case("an escape that spells no name passes", {"a.json": '{"x": "\\u0041pple\\npie"}\n'}, False)
+
+    case("a stored passage BLOCKS", {"a.md": f"so {PASSAGE}.\n"}, True, says="1 passage(s)")
+    case("a stored passage wrapped over two lines BLOCKS",
+         {"a.py": "# the blue ladder stands behind\n# nine quiet, green doors\n"}, True)
+    case("a stored passage in the message BLOCKS", {"a.md": "x\n"}, True, message=f"why: {PASSAGE}")
+    case("most of a stored passage passes", {"a.md": "the blue ladder stands behind nine doors\n"}, False)
+    case("the refusal does not repeat the passage", {"a.md": PASSAGE + "\n"}, True, says="stay there")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = with_passages(tmp)
+        _, out = commit(repo, home, "m", {"a.md": PASSAGE + "\n"})
+        record("...measured: no word run of it is printed", "blue ladder" not in out, out.strip()[-160:])
+    case("no passage list passes, and says so", {"a.md": PASSAGE + "\n"}, False, setup=lambda t: make_repo(t, guard),
+         says="passages not checked")
+
+    def proposal(agent, insert):
+        return {"p.json": json.dumps({"edits": [{"file": f".claude/agents/{agent}.md", "op": "insert_before",
+                                                 "anchor": "## X", "insert": insert}]}, indent=1)}
+    prose = "word " * 40
+    case("a rule text for a business agent BLOCKS", proposal("sal", prose), True, says="p.json")
+    case("an amount for a business agent BLOCKS", proposal("cole", "Ask $123."), True)
+    case("a tool line for a business agent passes", proposal("amber", "tools: Read, Grep"), False)
+    case("a rule text for an engineering agent passes", proposal("sana", prose), False)
+    case("a business agent's file BLOCKS",
+         {"tests/fixtures/x.md": "---\nname: saul\ndescription: d\n---\nshort\n"}, True)
+    case("an engineering agent's file passes", {"x.md": "---\nname: sana\n---\n" + prose + "\n"}, False)
+    case("a page that only talks of an agent passes", {"x.md": "We asked.\n\nname: sal\n"}, False)
+    case("the trailer still lets a decided text through", proposal("sal", prose), False,
+         message=f"m\n\n{SKIP_TOKEN}: decided")
+
     failed = [n for n, ok in results if not ok]
 
     print()
