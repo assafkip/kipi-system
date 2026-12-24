@@ -47,7 +47,55 @@ def run_case(script: Path) -> tuple[bool, object]:
         return first and waited and climbed, (first, waited, climbed, stale[-300:], fresh[-300:])
 
 
-def run_new_head_round_case(script: Path) -> tuple[bool, object]:
+def run_review_side_case(script: Path, kind: str) -> tuple[bool, object]:
+    """A reviewer's new signature at the rung's unchanged head is not a worker attempt."""
+    with tempfile.TemporaryDirectory() as td:
+        env = T.make_world(Path(td))
+        env["CAP_TEST_NO_REWORK"] = "1"
+        T.led(env, "record-capout", "ASK-1", "hit the 3-round cap still at 'REQUEST CHANGES' on PR #10")
+        T.ladder(env, "--apply", script=script)
+        first = state(env).get("rung") == 1
+        if kind == "reviewcap":
+            (Path(env["CAP_LADDER_REVIEWS"]) / ".round-cap-o_r-pr-10").write_text("")
+        else:
+            T.led(env, "claim-flag", "ASK-1", "review_escalated_rework_pr10_" + "a" * 40)
+        T.at(env, 1)
+        out = T.ladder(env, "--apply", script=script)
+        waited = (state(env).get("rung") == 1 and "waiting on rework" in out
+                  and "no rung spent" in out)
+        return first and waited, (kind, first, state(env).get("rung"), out[-500:])
+
+
+def run_review_side_cases(script: Path) -> tuple[bool, object]:
+    results = []
+    for kind in ("reviewcap", "escalated"):
+        ok, detail = run_review_side_case(script, kind)
+        results.append((kind, ok, detail))
+    return all(ok for _, ok, _ in results), results
+
+
+def run_worker_cap_case(script: Path, kind: str) -> tuple[bool, object]:
+    """A new worker-side cap at the same head is an attempt that ran, so it climbs."""
+    with tempfile.TemporaryDirectory() as td:
+        env = T.make_world(Path(td))
+        env["CAP_TEST_NO_REWORK"] = "1"
+        T.led(env, "record-capout", "ASK-1", "hit the 3-round cap still at 'REQUEST CHANGES' on PR #10")
+        T.ladder(env, "--apply", script=script)
+        first = state(env).get("rung") == 1
+        T.at(env, 1)
+        if kind == "capout":
+            T.led(env, "record-capout", "ASK-1", "hit the 3-round cap still at 'REQUEST CHANGES' on PR #10")
+        elif kind == "attempts":
+            for _ in range(3):
+                T.led(env, "bump-attempt", "ASK-1", "no code change (converge exit-5)")
+        else:
+            T.led(env, "claim-flag", "ASK-1", "conflict_paged")
+        out = T.ladder(env, "--apply", script=script)
+        climbed = state(env).get("rung") == 2 and "waiting on rework" not in out
+        return first and climbed, (kind, first, state(env).get("rung"), out[-500:])
+
+
+def run_new_head_round_case(script: Path, worker_cap: str = "") -> tuple[bool, object]:
     """The round a rung bought already read this sha: a cap at it waits, whatever sigs it carries."""
     n = no_same_head()
     with tempfile.TemporaryDirectory() as td:
@@ -58,27 +106,56 @@ def run_new_head_round_case(script: Path) -> tuple[bool, object]:
         opened = n.state(td).get("rung") == 2 and n.raised(env) == [1420]
         n.T.reset(env)
         n.T.at(env, 1)
+        if worker_cap == "capout":
+            n.T.led(env, "record-capout", "ASK-7323", "worker capped again at the new-head round's sha")
+        elif worker_cap == "conflict":
+            n.T.led(env, "claim-flag", "ASK-7323", "conflict_paged")
         out = n.ladder(env, script)
         waited = (n.state(td).get("rung") == 2 and "waiting on rework" in out
                   and "the new-head round after rung 2 reviewed" in out)
-        return opened and waited, (opened, waited, first[-200:], out[-400:])
+        return opened and waited, (worker_cap, opened, waited, first[-200:], out[-400:])
 
 
 def main() -> int:
     ok, detail = run_case(T.LADDER)
     T.check("same cap waits; a new cap at the same head takes the next rung", ok, detail)
-    ok, detail = run_new_head_round_case(T.LADDER)
-    T.check("a cap at the head a new-head round reviewed waits, no second rung", ok, detail)
+    for worker_cap in ("", "capout", "conflict"):
+        ok, detail = run_new_head_round_case(T.LADDER, worker_cap)
+        T.check(f"a {worker_cap or 'review'} cap at the head a new-head round reviewed waits, no second rung",
+                ok, detail)
+    ok, detail = run_review_side_cases(T.LADDER)
+    T.check("new reviewcap and escalated signatures at the unchanged rung head wait", ok, detail)
+    for kind in ("capout", "attempts", "conflict"):
+        ok, detail = run_worker_cap_case(T.LADDER, kind)
+        T.check(f"a new worker {kind} cap at the unchanged rung head climbs", ok, detail)
 
-    old = '        if round_spent or set(sigs) <= set(last.get("sigs") or []):\n'
-    new = '        if set(sigs) <= set(last.get("sigs") or []):\n'
+    old = '        if round_spent or not worker_attempt or set(sigs) <= set(last.get("sigs") or []):\n'
     src = T.LADDER.read_text()
     with tempfile.TemporaryDirectory() as td:
+        control = Path(td) / "control" / "cap-ladder.py"
+        control.parent.mkdir()
+        T.write_ladder_copy(control, src, full=True)
+        ok, detail = run_new_head_round_case(control, "capout")
+        T.check("control: the unmutated copy reaches the new-head wait", ok, detail)
+        ok, detail = run_review_side_cases(control)
+        T.check("control: the unmutated copy reaches the review-side wait", ok, detail)
+
         mut = Path(td) / "cap-ladder.py"
-        T.write_ladder_copy(mut, src.replace(old, new, 1))
-        T.check("mutant: the subset-only new-head wait really differs", mut.read_text() != src)
-        ok, detail = run_new_head_round_case(mut)
-        T.check("mutant: the subset-only new-head wait turns its case red", not ok, detail)
+        T.write_ladder_copy(mut, src.replace(old, '        if False:\n', 1), full=True)
+        T.check("mutant: dropping both wait disjuncts really differs", mut.read_text() != src)
+        ok, detail = run_new_head_round_case(mut, "capout")
+        T.check("mutant: dropping the new-head wait turns its case red", not ok, detail)
+        ok, detail = run_review_side_cases(mut)
+        T.check("mutant: dropping the review-side wait turns its cases red", not ok, detail)
+
+        mut2 = Path(td) / "mut2" / "cap-ladder.py"
+        mut2.parent.mkdir()
+        T.write_ladder_copy(mut2, src.replace(
+            old, '        if round_spent or set(sigs) <= set(last.get("sigs") or []):\n', 1), full=True)
+        T.check("mutant: dropping the worker-attempt exception really differs", mut2.read_text() != src)
+        ok, detail = run_review_side_cases(mut2)
+        T.check("mutant: dropping the worker-attempt exception turns the review-side cases red",
+                not ok, detail)
     print(f"\n{'FAIL' if T.FAILS else 'PASS'}: {len(T.FAILS)} failed")
     return 1 if T.FAILS else 0
 

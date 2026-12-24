@@ -264,7 +264,7 @@ def main() -> int:
          "    if head and successor and last.get(\"head\") == head and not attempted:\n",
          "    if False:\n", case_unchanged_head),
         ("mutant 9: a new cap at the same head is mistaken for the cap the rung answered",
-         "        if round_spent or set(sigs) <= set(last.get(\"sigs\") or []):\n",
+         "        if round_spent or not worker_attempt or set(sigs) <= set(last.get(\"sigs\") or []):\n",
          "        if True:\n", case_unchanged_head),
         ("mutant 5: dead caps counted in the capped total",
          "    say(f\"run complete: {len(caps) - len(dead)} capped, {done} climbed, \"\n",
@@ -280,9 +280,15 @@ def main() -> int:
         with tempfile.TemporaryDirectory() as td:
             mut = Path(td) / "cap-ladder.py"
             src = c.LADDER.read_text()
-            c.write_ladder_copy(mut, src.replace(old, new, 1))
+            c.write_ladder_copy(mut, src.replace(old, new, 1), full=name.startswith("mutant 9:"))
             c.check(f"{name}: the copy really differs", mut.read_text() != src)
             c.check(f"{name}: turns its case red", bool(fn(c, mut)))
+    with tempfile.TemporaryDirectory() as td:
+        control = Path(td) / "cap-ladder.py"
+        src = c.LADDER.read_text()
+        c.write_ladder_copy(control, src, full=True)
+        c.check("mutant 9 control: the unmutated copy passes the unchanged-head case",
+                not case_unchanged_head(c, control))
     print(f"\n{'FAIL' if c.FAILS else 'PASS'}: {len(c.FAILS)} failed")
     return 1 if c.FAILS else 0
 

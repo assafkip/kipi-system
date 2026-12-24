@@ -2763,6 +2763,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     # A worker attempts cap is an attempt that ran and failed, so it climbs (ASK-7787):
     # with no successor any more, the PR a rung kept is the one an attempt worked on.
     attempted = any(s.startswith("attempts:") for s in sigs)
+    worker_attempt = any(s.startswith(("capout:", "attempts:", "conflict:")) for s in sigs)
     # Only a review cap on arrival is the round a rung bought; an attempts cap is the
     # worker's own stop on that new head, so it climbs (PR #1413 round 1, major).
     out = "" if attempted else new_head_round(issue, pr, slug, row, last, apply, tgts, report, state, sigs)
@@ -2770,10 +2771,10 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         return out
     if head and successor and last.get("head") == head and not attempted:
         # A new-head round's own review already read this sha, so its cap waits whatever
-        # set it carries (ASK-7787). The subset test is for the rung-head wait only: there
-        # a NEW cap is a worker attempt that ran, and waiting for it parked a capped
-        # ticket forever (ASK-7774 re-review, PR #1381).
-        if round_spent or set(sigs) <= set(last.get("sigs") or []):
+        # set it carries (ASK-7787). The subset test is for the rung-head wait only:
+        # there a NEW worker-side cap is an attempt that ran, while reviewcap and
+        # escalated are the reviewer's own caps and wait for rework (ASK-7774).
+        if round_spent or not worker_attempt or set(sigs) <= set(last.get("sigs") or []):
             if round_spent:
                 report.append({"issue": issue, "rung": row.get("rung", 0),
                                "waiting_on": f"rework on {head[:10]} (the new-head round after rung "
