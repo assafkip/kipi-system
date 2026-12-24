@@ -65,8 +65,11 @@ _RULED_OUT = (
 _RULING_SCOPE = (r"(?:(?!\b(?:because|since|but|although|though|while|when|if|unless|so)\b)"
                  r"[^.!?\n;])*")
 _CONTINUATION_RE = re.compile(
-    r"\bnext\s+i(?:'ll| will)\s+(?!(?:not|no\s+longer|never)\b)"
-    r"|\bi(?:'ll| will)\s+continue\b"
+    r"\bnext\b[\s,;:.\-–—]*i(?:['’]ll| will)\s+"
+    r"(?!(?:not|no\s+longer|never)\b)"
+    r"|\bi(?:['’]ll| will)\s+continue\b"
+    r"(?!\s+to\s+be\s+(?:available|here|around)\b"
+    r"(?:\s+(?:if|for)\b[^.!?\n]*)?[.!?]?\s*$)"
     r"|\b(?:i(?:'ll| will)|we(?:'ll| will))\s+be\s+continuing\b"
     r"|\b(?:i(?:'m| am)|we(?:'re| are))\s+"
     r"(?!(?:not|no\s+longer|never)\s+)(?:still\s+)?continuing\b"

@@ -25,6 +25,8 @@ CHILD_ENV = "ASK7149_CONTINUATION_MUTANT_CHILD"
 
 BLOCKING = (
     "The edit is done. Next I'll run the check.",
+    "Next, I'll run the check.",
+    "Next I’ll run the check.",
     "Continuing with the next batch.",
     "Continuing work on the next batch.",
     "Continuing the refactor is not done.",
@@ -52,6 +54,7 @@ NONBLOCKING = (
     "Starting the migration now would be premature.",
     "I am not continuing the refactor.",
     "I will continue to be available if you want changes. The requested edit is complete.",
+    "The requested edit is complete. I will continue to be available if you want changes.",
     "We will be continuing to support the released version. No further work is planned.",
 )
 
