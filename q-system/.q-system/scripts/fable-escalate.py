@@ -772,6 +772,14 @@ def _worker_failure_stderr(issue, row):
     an unframed region, or overlapping frames, is named as withheld instead.
     An empty latest rc=1 run clears an earlier run's output instead of
     inheriting it.
+
+    A frame is proof of ownership only while it is open. A crashed second
+    runner can leave one open forever, so frames expire on the same 24h clock
+    as active runs, and are forgotten when their owner starts again. A raw
+    line that arrives while two frames are open belongs to neither: it is
+    dropped and marked withheld. Captured text before or after that overlap
+    is still evidence, so the packet keeps it and carries the warning instead
+    of presenting the partial transcript as complete.
     """
     row = row or {}
     if "rc=1" not in str(row.get("why") or ""):
@@ -790,39 +798,57 @@ def _worker_failure_stderr(issue, row):
     target = None
     found = False
     found_state = None
+
+    def fresh_state(started_at, framed=False):
+        return {
+            "lines": collections.deque(maxlen=200),
+            "concurrent": False,
+            "started_at": started_at,
+            "framed": framed,
+            "unframed": False,
+            "withheld": False,
+            "frame_overlap": False,
+        }
+
+    def expire(now):
+        nonlocal target
+        if now is None:
+            return
+        stale_active = [
+            owner for owner, state in active.items()
+            if state["started_at"] is not None
+            and now - state["started_at"]
+            > datetime.timedelta(seconds=RCA_WORKER_RUN_STALE_SECS)
+        ]
+        for owner in stale_active:
+            state = active.pop(owner)
+            if target is state:
+                target = None
+        stale_frames = [
+            owner for owner, frame in frames.items()
+            if frame["started_at"] is not None
+            and now - frame["started_at"]
+            > datetime.timedelta(seconds=RCA_WORKER_RUN_STALE_SECS)
+        ]
+        for owner in stale_frames:
+            frame = frames.pop(owner)
+            if last_run.get(owner) is frame["state"]:
+                last_run.pop(owner, None)
+
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             for raw in fh:
                 line = raw.rstrip("\n")
                 line_time = _worker_log_time(line)
-                if line_time is not None:
-                    stale = [
-                        owner for owner, state in active.items()
-                        if state["started_at"] is not None
-                        and line_time - state["started_at"]
-                        > datetime.timedelta(seconds=RCA_WORKER_RUN_STALE_SECS)
-                    ]
-                    for owner in stale:
-                        state = active.pop(owner)
-                        if frames.get(owner) is state:
-                            frames.pop(owner, None)
-                        if target is state:
-                            target = None
+                expire(line_time)
                 event = _worker_run_event(line)
                 if event:
                     action, owner = event
                     if action == "start":
-                        state = {
-                            "lines": collections.deque(maxlen=200),
-                            "concurrent": bool(active),
-                            "started_at": line_time,
-                            "framed": False,
-                            "unframed": False,
-                            "frame_overlap": False,
-                        }
+                        frames.pop(owner, None)
+                        state = fresh_state(line_time)
                         active[owner] = state
                         last_run[owner] = state
-                        frames.pop(owner, None)
                         if owner == issue:
                             target = state
                         elif target is not None:
@@ -830,14 +856,9 @@ def _worker_failure_stderr(issue, row):
                         continue
                     state = active.pop(owner, None)
                     if state is None:
-                        state = {
-                            "lines": collections.deque(maxlen=200),
-                            "concurrent": False,
-                            "started_at": line_time,
-                            "framed": False,
-                            "unframed": False,
-                            "frame_overlap": False,
-                        }
+                        state = last_run.get(owner)
+                    if state is None:
+                        state = fresh_state(line_time)
                         last_run[owner] = state
                     if owner == issue:
                         if marker in line and "outcome=fail rc=1" in line:
@@ -851,34 +872,34 @@ def _worker_failure_stderr(issue, row):
                     if action == "frame_end":
                         frames.pop(owner, None)
                         continue
-                    state = active.get(owner) or last_run.get(owner)
+                    state = active.get(owner)
                     if state is None:
-                        state = {
-                            "lines": collections.deque(maxlen=200),
-                            "concurrent": False,
-                            "started_at": line_time,
-                            "framed": True,
-                            "unframed": False,
-                            "frame_overlap": False,
-                        }
+                        state = last_run.get(owner)
+                        if state is not None and line_time is not None:
+                            started_at = state.get("started_at")
+                            if started_at is not None and line_time - started_at > datetime.timedelta(
+                                    seconds=RCA_WORKER_RUN_STALE_SECS):
+                                state = None
+                    if state is None:
+                        state = fresh_state(line_time, framed=True)
                         last_run[owner] = state
                     state["framed"] = True
-                    if frames:
-                        state["frame_overlap"] = True
-                        for open_state in frames.values():
-                            open_state["frame_overlap"] = True
-                    frames[owner] = state
+                    frames[owner] = {"state": state, "started_at": line_time}
                     continue
                 if _is_worker_log_line(line):
                     continue
                 if frames:
-                    if len(frames) == 1:
-                        state = next(iter(frames.values()))
-                        state["lines"].append(line)
-                        state["framed"] = True
+                    if len(frames) > 1:
+                        for frame in frames.values():
+                            frame["state"]["withheld"] = True
+                            frame["state"]["frame_overlap"] = True
                     else:
-                        for state in frames.values():
-                            state["frame_overlap"] = True
+                        frame_owner, frame = next(iter(frames.items()))
+                        if any(owner != frame_owner for owner in active):
+                            frame["state"]["withheld"] = True
+                        else:
+                            frame["state"]["lines"].append(line)
+                            frame["state"]["framed"] = True
                     continue
                 if target is not None:
                     target["unframed"] = True
@@ -886,11 +907,20 @@ def _worker_failure_stderr(issue, row):
         return "", "could not read %s: %s" % (path, exc)
     if found:
         text = _worker_output_text(found_state) if found_state is not None else ""
+        note = None
+        if found_state is not None and found_state.get("withheld"):
+            if found_state.get("frame_overlap"):
+                note = ("rc=1 run output for %s was withheld: concurrent "
+                        "run-output frames shared %s; captured text may be "
+                        "incomplete" % (issue, path))
+            else:
+                note = ("some rc=1 run output for %s was withheld: concurrent "
+                        "worker output in %s could not be attributed"
+                        % (issue, path))
         if text:
-            return text[-RCA_WORKER_STDERR_CHARS:], None
-        if found_state is not None and found_state.get("frame_overlap"):
-            return "", ("rc=1 run output for %s was withheld: concurrent "
-                        "run-output frames shared %s" % (issue, path))
+            return text[-RCA_WORKER_STDERR_CHARS:], note
+        if note:
+            return "", note
         if found_state is not None and found_state.get("unframed"):
             return "", ("rc=1 run output for %s was withheld: raw lines in "
                         "%s carry no run-output frame" % (issue, path))
@@ -1045,8 +1075,17 @@ def build_rca_packet(issue, site, pr, branch, reason, sources, decide=""):
     budget = RCA_PACKET_CHAR_CAP - len("\n".join(header)) - len(RCA_ASK) - len(DECIDE_ASK.get(decide, "")) - 32
     body = []
     for label, text, note in sources:
-        block = "=== %s ===\n%s" % (
-            label, text if text else "(UNREADABLE: %s)" % (note or "no reason recorded"))
+        if text:
+            block = "=== %s ===\n%s" % (label, text)
+            if note:
+                # Partial evidence must not read as complete. The worker
+                # stderr source keeps the lines it could attribute and says
+                # which lines were dropped instead of hiding the warning
+                # behind non-empty text.
+                block += "\n(NOTE: %s)" % note
+        else:
+            block = "=== %s ===\n(UNREADABLE: %s)" % (
+                label, note or "no reason recorded")
         if label.startswith("REVIEW THREADS ON PR #"):
             body.append(block)
             # The review is kept whole. A large-but-under-cap review used to

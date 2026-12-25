@@ -657,7 +657,14 @@ commit_runner_edits() {
   # as "run exited 0 but opened no PR (no output)", which names no check.
   local commit_out commit_rc=0
   commit_out="$(git -C "$tree" commit -q -m "$subject ($issue)" 2>&1)" || commit_rc=$?
-  [ -z "$commit_out" ] || printf '%s\n' "$commit_out" >>"$LOG"
+  if [ -n "$commit_out" ]; then
+    # A commit hook's output is this worker's raw text too. Frame it like a
+    # runner transcript so a concurrent worker's open frame cannot claim it
+    # as its own stderr (ASK-7979).
+    printf '\n%s run-output-start %s\n' "$(TS)" "$issue" >>"$LOG"
+    printf '%s\n' "$commit_out" >>"$LOG"
+    printf '\n%s run-output-end %s\n' "$(TS)" "$issue" >>"$LOG"
+  fi
   if [ "$commit_rc" -eq 0 ]; then
     say "$issue: the worker committed the runner's edits: $subject"
     return 0
