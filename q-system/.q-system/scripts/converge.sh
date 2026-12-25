@@ -988,11 +988,19 @@ PY
       say "order close: $ORDER_CLOSE_ERR"
       return 0
     fi
-    local remote_head=""
+    local remote_head="" fetch_failed=0
     if git -C "$tree" fetch -q origin "$BRANCH" 2>>"$LOG"; then
       remote_head="$(git -C "$tree" rev-parse FETCH_HEAD 2>/dev/null)" || remote_head=""
     else
-      remote_head="$(git -C "$tree" rev-parse --verify "refs/remotes/origin/$BRANCH" 2>/dev/null)" || remote_head=""
+      # A cached remote-tracking ref is not the current remote. After a failed fetch the
+      # close is unconfirmed; never let the cached ref certify delivery (PR #1750 review).
+      fetch_failed=1
+    fi
+    if [ "$fetch_failed" = "1" ]; then
+      ORDER_CLOSE_HELD=1
+      ORDER_CLOSE_ERR="$ISSUE's close is committed locally but origin/$BRANCH could not be fetched, so the close is not confirmed on origin and the PR stays unarmed"
+      say "order close: $ORDER_CLOSE_ERR"
+      return 0
     fi
     if [ -n "$remote_head" ] && git -C "$tree" merge-base --is-ancestor "$head" "$remote_head" 2>/dev/null; then
       say "order close: $ISSUE's close is already on origin/$BRANCH; nothing to push"
@@ -1051,11 +1059,19 @@ PY
         # otherwise survive over an origin that still reads in-progress (PR #1750 review,
         # finding 1, latest round).
         git -C "$tree" reset -q HEAD -- .prd-os 2>>"$LOG" || :
-        local remote_head="" remote_status=""
+        local remote_head="" remote_status="" fetch_failed=0
         if git -C "$tree" fetch -q origin "$BRANCH" 2>>"$LOG"; then
           remote_head="$(git -C "$tree" rev-parse FETCH_HEAD 2>/dev/null)" || remote_head=""
         else
-          remote_head="$(git -C "$tree" rev-parse --verify "refs/remotes/origin/$BRANCH" 2>/dev/null)" || remote_head=""
+          # A cached remote-tracking ref is not the current remote. After a failed fetch the
+          # close is unconfirmed; never let the cached ref certify delivery (PR #1750 review).
+          fetch_failed=1
+        fi
+        if [ "$fetch_failed" = "1" ]; then
+          ORDER_CLOSE_HELD=1
+          ORDER_CLOSE_ERR="$ISSUE is closed at local $(printf '%.12s' "$head") but origin/$BRANCH could not be fetched, so the close is not confirmed on origin and the PR stays unarmed"
+          say "order close: $ORDER_CLOSE_ERR"
+          return 0
         fi
         if [ -n "$remote_head" ]; then
           remote_status="$(order_status_at "$tree" "$remote_head" ".prd-os/issues/$ISSUE.md")"

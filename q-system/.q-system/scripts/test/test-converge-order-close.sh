@@ -168,6 +168,25 @@ run_converge() {  # run_converge <repo> <pr> <out>
 }
 set -e
 
+# stale_origin_closed <commit-subject>
+# The local branch holds a close and the tracking ref still points at it, but origin was
+# force-pushed back to its in-progress parent and the remote is now unreachable. A failed
+# fetch must not let the cached tracking ref certify delivery.
+stale_origin_closed() {
+  local subject="$1" closed_sha
+  echo closed > "$FAKE_ORDER_STATUS_FILE"
+  replace "$CASE/tree/.prd-os/issues/ASK-999.md" 's/^status: in-progress$/status: closed/'
+  git -C "$CASE/tree" add -- .prd-os/issues/ASK-999.md
+  git -C "$CASE/tree" commit -qm "$subject"
+  git -C "$CASE/tree" push -q origin sana/ask-999
+  closed_sha="$(git -C "$CASE/tree" rev-parse HEAD)"
+  git -C "$CASE/tree" reset -q --hard "$closed_sha^"
+  git -C "$CASE/tree" push -q -f origin sana/ask-999
+  git -C "$CASE/tree" update-ref refs/remotes/origin/sana/ask-999 "$closed_sha"
+  git -C "$CASE/tree" reset -q --hard "$closed_sha"
+  git -C "$CASE/tree" remote set-url origin "$CASE/unreachable-origin.git"
+}
+
 # 1. A pre-staged unrelated path must not enter the close commit or the push.
 new_case staged
 make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
@@ -415,6 +434,47 @@ grep -q 'approved and auto-merge armed' "$FAKE_PAGES" \
 grep -q 'never pushed' "$FAKE_PAGES" \
   || fail "unpushed-close: the page does not say the local close was never pushed: $(cat "$FAKE_PAGES")"
 if [ "$FAILS" = "0" ]; then ok "an unpushed worker close is held and disarmed, never reported as delivered"; fi
+
+# 9. A failed fetch must not let a stale remote-tracking ref certify an ordinary worker close
+# as delivered: the cached ref says closed while origin was force-pushed back to in-progress.
+new_case stale_fetch_worker
+make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
+printf 'armed\n' > "$(am_record "$CASE/repo" 212)"
+echo true > "$FAKE_ARMED_FILE"
+stale_origin_closed "ordinary worker closeout"
+run_converge "$CASE/repo" 212 "$CASE/out"
+[ "$RC" = "1" ] || fail "stale-fetch-worker: converge rc=$RC, expected 1: $(cat "$CASE/out")"
+[ "$(cat "$FAKE_ARMED_FILE")" = "false" ] \
+  || fail "stale-fetch-worker: auto-merge stayed armed over an unconfirmed close"
+[ "$(cat "$(am_record "$CASE/repo" 212)")" = "unarmed" ] \
+  || fail "stale-fetch-worker: the record does not say unarmed: $(cat "$(am_record "$CASE/repo" 212)")"
+grep -q -- '--disable-auto' "$FAKE_GHLOG" \
+  || fail "stale-fetch-worker: converge never disarmed the stale arm"
+grep -q 'approved and auto-merge armed' "$FAKE_PAGES" \
+  && fail "stale-fetch-worker: the page reports a cached close as delivered: $(cat "$FAKE_PAGES")"
+grep -q 'not confirmed on origin' "$FAKE_PAGES" \
+  || fail "stale-fetch-worker: the page does not say delivery is unconfirmed: $(cat "$FAKE_PAGES")"
+if [ "$FAILS" = "0" ]; then ok "a failed fetch cannot certify an ordinary worker close from a stale ref"; fi
+
+# 10. The same stale ref must not satisfy the close-retry delivery path either.
+new_case stale_fetch_retry
+make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
+printf 'armed\n' > "$(am_record "$CASE/repo" 213)"
+echo true > "$FAKE_ARMED_FILE"
+stale_origin_closed "chore(close): ASK-999 is closed by its approved PR"
+run_converge "$CASE/repo" 213 "$CASE/out"
+[ "$RC" = "1" ] || fail "stale-fetch-retry: converge rc=$RC, expected 1: $(cat "$CASE/out")"
+[ "$(cat "$FAKE_ARMED_FILE")" = "false" ] \
+  || fail "stale-fetch-retry: auto-merge stayed armed over an unconfirmed close"
+[ "$(cat "$(am_record "$CASE/repo" 213)")" = "unarmed" ] \
+  || fail "stale-fetch-retry: the record does not say unarmed: $(cat "$(am_record "$CASE/repo" 213)")"
+grep -q -- '--disable-auto' "$FAKE_GHLOG" \
+  || fail "stale-fetch-retry: converge never disarmed the stale arm"
+grep -q 'approved and auto-merge armed' "$FAKE_PAGES" \
+  && fail "stale-fetch-retry: the page reports a cached close as delivered: $(cat "$FAKE_PAGES")"
+grep -q 'not confirmed on origin' "$FAKE_PAGES" \
+  || fail "stale-fetch-retry: the page does not say delivery is unconfirmed: $(cat "$FAKE_PAGES")"
+if [ "$FAILS" = "0" ]; then ok "a failed fetch cannot certify a close-retry from a stale ref"; fi
 
 if [ "$FAILS" -ne 0 ]; then
   echo "FAIL: $FAILS order-close assertion(s)"
