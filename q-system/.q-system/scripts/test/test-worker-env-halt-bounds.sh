@@ -109,6 +109,11 @@ for row in reset checkout rebase amend; do
     bad "the builder's git $row moved the branch" "$(grep "^$row " <<<"$DOOR_OUT")"
   fi
 done
+if grep -qxF "non-git-build rc=0 edit=1" <<<"$DOOR_OUT"; then
+  ok "a build tree that is not a git worktree still reaches the probe and builds"
+else
+  bad "a non-git build tree is refused before the probe" "$(grep '^non-git-build' <<<"$DOOR_OUT")"
+fi
 NESTED_OUT="$(run repro-nested-build-git)"
 if grep -qxF "nested git_status=1" <<<"$NESTED_OUT"; then
   ok "a nested fleet build reaches real git instead of recursing between the two guard wrappers"

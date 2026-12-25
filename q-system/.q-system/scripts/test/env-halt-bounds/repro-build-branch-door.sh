@@ -71,7 +71,16 @@ run_case() {  # run_case <name> <git command the builder tries>
 run_case reset 'git reset --mixed origin/main'
 run_case checkout 'git checkout other'
 run_case rebase 'git rebase origin/main'
-run_case amend 'git commit --amend --no-edit --allow-empty'
+run_case amend 'git commit --amend -m "builder amend" --allow-empty'
+
+plain="$WORK/plain"
+mkdir -p "$plain"
+HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state-non-git" KIPI_OPENCODE_BIN="$WORK/stub/opencode" \
+  KIPI_BEDROCK_PROBE=true TEST_GIT_CMD=true GIT_EDITOR=true \
+  bash "$FLEET" build --model bedrock:us.amazon.ergo-1.0 --dir "$plain" -- "build" > "$WORK/non-git.out" 2>&1
+non_git_rc=$?
+non_git_edit=0; [ -f "$plain/builder-edit.txt" ] && non_git_edit=1
+printf 'non-git-build rc=%s edit=%s\n' "$non_git_rc" "$non_git_edit"
 
 # The guard's reference-transaction hook belongs to the build tree only. A
 # builder's own temp repo must keep its repo-local pre-commit hook; before the
