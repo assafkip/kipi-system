@@ -1156,12 +1156,42 @@ def _restore_marker_body(since: str, why: str) -> str | None:
     )
 
 
+def _unblock_committed_anyway(reader, identifier: str) -> bool:
+    """True only when the block label is READABLY gone after a nonzero unblock.
+
+    A nonzero unblock is AMBIGUOUS, not proof the label is still on (PR #1668
+    review, round 7 finding 1). linear-sync's own 30s GraphQL timeout is caught
+    as a LinearAPIError and returns rc 1 AFTER the labelIds update may have
+    committed, and _sync kills the child at 120s with the same uncertainty.
+    Treating both as a failed removal left an OPEN ticket unblocked with no
+    Done move, no restore and no parked-only retry, while the summary counted
+    it still_blocked -- the one state nothing downstream reconsiders. This is
+    the same instrument the failed Done already uses (_merged_verify_post):
+    read the state back instead of inferring it from an exit code.
+
+    FAILS CLOSED on an unreadable read-back and when no reader was given: the
+    label may still be on, and posting Done against a still-parked ticket is
+    exactly the permanent comment PR #77 took out of unblock_then_post.
+
+    Known cost, accepted: when the timeout raced a CONCURRENT sweep that
+    removed the label, this run cannot tell its own commit from the racer's and
+    will post too. The Done comment is deduped by `--dedupe-key`, so the
+    duplicate is the progress note, against a ticket that is genuinely cleared
+    and moved. The state it replaces -- open, unblocked, never retried -- is
+    worse than a second note.
+    """
+    if reader is None:
+        return False
+    return _block_label_present(reader, identifier) is False
+
+
 def unblock_then_post(identifier: str, posts: list, claim: str = "",
                       stop_on_failure: bool = False,
                       restore_on_failure: bool = False,
                       restore_when=None,
                       verify_post=None,
-                      restore_park_since: str | None = None) -> tuple[str, int, str]:
+                      restore_park_since: str | None = None,
+                      reader=None) -> tuple[str, int, str]:
     """Remove the block label, then post the notes, ONLY when this run is the one
     writer. The one function in this file that writes to Linear.
 
@@ -1201,6 +1231,10 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "",
         rc, detail = 124, f"unblock timed out after {exc.timeout}s"
     if rc == ls_exit_noop():
         return NOOP, rc, detail
+    if rc != 0 and _unblock_committed_anyway(reader, identifier):
+        detail = (f"{detail}; the block label is gone on read-back, so the removal "
+                  "committed before this client gave up")
+        rc = 0
     if rc != 0:
         return FAILED, rc, detail
     if claim:
@@ -1269,10 +1303,28 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "",
                     except subprocess.TimeoutExpired as exc:
                         mrc, mdetail = 124, f"restore marker timed out after {exc.timeout}s"
                     if mrc != 0:
+                        # The marker comment is the first of TWO records of this
+                        # boundary; the local ledger is the second, and it is
+                        # written exactly here, when the first one failed (PR
+                        # #1668 review, round 7 finding 3). Without it the
+                        # restore's own label-add is the newest history event,
+                        # so the next sweep dates the park at the restore,
+                        # reads merged_pr=0 against that boundary and exits 0
+                        # with the merged ticket still open and still parked.
+                        # Keyed to the restore's label event so a LATER genuine
+                        # re-park cannot inherit this boundary.
+                        try:
+                            _remember_restored_park(
+                                identifier, restore_park_since,
+                                _block_label_event(reader, identifier) if reader is not None else None)
+                            saved = "the park boundary is held locally so the next sweep still retries"
+                        except OSError as exc:
+                            saved = (f"and the local park-boundary record also failed ({exc}); "
+                                     "the next sweep will treat the restore as a new park")
                         return FAILED, rc, (
                             f"{detail}; {'; '.join(rejected)}; {why}; block label restored, "
                             f"but the park-boundary marker did NOT post (rc {mrc}): {mdetail}; "
-                            "the next sweep will treat the restore as a new park")
+                            f"{saved}")
             return FAILED, rc, (f"{detail}; {'; '.join(rejected)}; {why}; "
                                 "block label restored so the next sweep retries")
         rejected.append(f"label restore REJECTED (rc {rrc}): {rdetail}")
@@ -1477,7 +1529,8 @@ def route_merged(identifier: str, url: str, apply: bool, ls=None,
              "--claim", claim, "--dedupe-key", dedupe),
             ("progress", note, "--agent", "capability-expiry", "--evidence", f"merged PR: {url}"),
         ], stop_on_failure=True, restore_when=_merged_restore_reason,
-           verify_post=verify_post, restore_park_since=since)
+           verify_post=verify_post, restore_park_since=since,
+           reader=ls if ls is not None else _load_linear_sync())
     finally:
         try:
             os.unlink(path)
@@ -1568,7 +1621,14 @@ def _main(argv=None) -> int:
             since = parked_at(ls, ident, block_label_id)
         except ls.LinearAPIError as exc:
             print(f"capability-expiry: {ident} park history unreadable ({exc}) -- left parked")
-            counts["fail"] += 1
+            # SAME CLASS AS THE ATTACHMENT READ BELOW, not a probe failure (PR
+            # #1668 review, round 7 finding 2). `since` is the boundary both
+            # readers need, so losing it skips the merged check AND the probe:
+            # this run made no check at all. The `fail` bucket is excluded from
+            # EXIT_PARTIAL on purpose ("still blocked" is this job working), so
+            # counting a skipped sweep there exited 0 and told the unattended
+            # supervisor the run was healthy.
+            counts["unreadable"] += 1
             continue
         try:
             url = merged_pr(ls, ident, since)
