@@ -416,7 +416,14 @@ class TestRepos(unittest.TestCase):
     def test_a_commit_in_it_keeps_it(self):
         d = self.leftover(hours=8)
         git("commit", "-q", "--allow-empty", "-m", "new work", cwd=os.path.join(d, "inst"))
-        self.freshen(d, 8)
+        # Only what the commit wrote moves with the clock. Freshening every file kept the
+        # folder young without any commit (PR 1745 review).
+        now = time.time()
+        for root, _dirs, files in os.walk(os.path.join(d, "inst", ".git")):
+            for name in files:
+                full = os.path.join(root, name)
+                if os.stat(full).st_mtime > now - 60:
+                    os.utime(full, (now + 8 * 3600 - 60,) * 2)
         self.assertIn("skip-young", self.janitor(ahead_h=8))
         self.assertTrue(os.path.isdir(d))
 

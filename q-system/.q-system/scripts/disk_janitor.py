@@ -690,33 +690,24 @@ def is_no_git_shape(names):
                for must, may in NO_GIT_SHAPES)
 
 
-# ASK-7562: every made-up address our test scripts commit with, exactly. No rule for
-# ".local": this Mac's own identity can end that way. t@t.co is left out on purpose:
-# it is a real identity on this Mac, not a made-up one. The domain rules below cover the
-# documentation namespaces; the exact list keeps a new test address visible.
+# ASK-7562: every made-up address our test scripts commit with, exactly, and no rule for a
+# domain. The first version took all of .invalid and .test, and this Mac's GLOBAL git
+# identity is ci@kipi.invalid: any scratch repo with real, unpushed work read as a test
+# (second reader of PR 1745; 117 of 929 folders held such commits). t@t.co and *.local
+# are real identities here too. A test address missing here only keeps a folder.
 TEST_ADDRESSES = frozenset((
     "a@b", "containment@example.invalid", "dev@acme-corp.com", "fixture@example.test",
     "guard@test", "sweep@test.local", "t@e", "t@e.com", "t@example.com",
     "t@example.invalid", "t@example.test", "t@t", "t@t.invalid", "t@t.local",
     "t@t.t", "t@t.test", "test@example.com", "test@example.invalid",
 ))
-TEST_ADDRESS_DOMAINS = frozenset(("example.com", "example.org", "example.net", "test", "invalid"))
-TEST_ADDRESS_SUFFIXES = (".example", ".test", ".invalid")
-
 
 def is_test_address(address):
     """ASK-7562 (2026-12-24): the made-up addresses the shell tests commit with.
 
-    A list of folder names never catches up; the commits themselves do. Exact
-    addresses, or a domain of a documentation/test namespace, lower case.
+    A list of folder names never catches up; the commits themselves do.
     """
-    address = address.strip().lower()
-    if address in TEST_ADDRESSES:
-        return True
-    if "@" not in address:
-        return False
-    domain = address.rsplit("@", 1)[1]
-    return domain in TEST_ADDRESS_DOMAINS or domain.endswith(TEST_ADDRESS_SUFFIXES)
+    return address.strip().lower() in TEST_ADDRESSES
 
 
 def _real_first_commits(ctx):

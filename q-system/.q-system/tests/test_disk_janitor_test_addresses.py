@@ -69,3 +69,11 @@ def test_local_is_not_a_blanket_test_domain():
     assert janitor.is_test_address("t@t.local")
     assert not janitor.is_test_address("someone@Some-Mac.local")
     assert not janitor.is_test_address("t@t.co")
+
+
+def test_the_global_identity_of_this_mac_is_no_test_address():
+    """PR 1745, second reader: a rule for all of .invalid took ci@kipi.invalid with it, and
+    every repo without its own identity commits as that."""
+    janitor = _janitor()
+    for real in ("ci@kipi.invalid", "CI@kipi.invalid", "someone@new.test", "me@example.com"):
+        assert not janitor.is_test_address(real), real
