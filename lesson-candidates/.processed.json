@@ -3604,5 +3604,89 @@
     "status": "hand-authored",
     "date": "2026-12-21",
     "lesson_id": "caption-apis-block-headless-calls-a-visible-browser-session-still-works"
+  },
+  "161e33fc967cb2dd": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-25",
+    "lesson_id": "trace-every-new-outcome-to-all-of-its-downstream-readers"
+  },
+  "c07139083304b0db": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-25",
+    "lesson_id": "stop-repeat-review-rejections-by-fixing-the-contract-not-the"
+  },
+  "0fd80fac2dfbc5a2": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-25",
+    "lesson_id": "decide-outcomes-from-positive-evidence-not-from-a-missing-re"
+  },
+  "c057e93273ed3fd3": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-25",
+    "lesson_id": "enumerate-every-reader-of-a-component-s-outputs-before-speci"
+  },
+  "7ad747cbec4f515a": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-25",
+    "lesson_id": "give-failed-writes-their-own-end-state-and-fix-the-class-of-"
+  },
+  "4853cbd5bac4eef6": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-25",
+    "lesson_id": "question-the-evidence-and-prefer-exact-lists-for-destructive"
+  },
+  "6cc686ffaa31aea6": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-25",
+    "lesson_id": "decide-success-by-positive-reconciliation-not-by-absence-of-"
+  },
+  "f84204d80a0bb204": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-25",
+    "lesson_id": "identify-processes-by-explicit-markers-and-enumerate-the-cas"
+  },
+  "18309214ef6fa9a5": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-25",
+    "lesson_id": "diagnosing-fallback-paths-that-misreport-failures-as-outages"
+  },
+  "aae95e239df1e7e5": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-25",
+    "lesson_id": "validate-resource-headroom-gauges-against-the-system-s-own-c"
+  },
+  "9776ea1e09878ff0": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-25",
+    "lesson_id": "bound-intake-by-backlog-depth-and-size-work-dispatch-by-idle"
+  },
+  "cbd27deac859cdf2": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-25",
+    "lesson_id": "enforce-time-budgets-for-agent-tool-calls-in-code-and-verify"
+  },
+  "12c867ee98e47c85": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-25",
+    "lesson_id": "make-cleanup-jobs-pressure-aware-and-judge-reclaimability-by"
+  },
+  "3147d78976805933": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-25",
+    "lesson_id": "cleanup-gates-should-check-facts-not-lists-of-known-names"
   }
 }
