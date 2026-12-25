@@ -339,9 +339,34 @@ def case_read_first_blockers() -> None:
         check_worked(env, out, 10, "h) refusal names the founder")
 
 
+def case_read_first_asks_its_own_branch() -> None:
+    """PR #1746 round 1: the closing rung's fourth read, and another lane's rung at the same sha."""
+    with tempfile.TemporaryDirectory() as td:
+        env = make_three_pr_world(td)
+        edit_three_pr(env, 22, statusCheckRollup=rollup("SUCCESS"))
+        write_ladder_state(env, {"rung": 4, "history": [{
+            "rung": 4, "pr": 22, "branch": "sana/ask-1-c", "head": "d" * 40,
+            "at": "2026-11-08T00:00:00+00:00"}], "unread_reads": {
+            "assafkip/chief:sana/ask-1-c": {"landed": 3, "fails": 0}}})
+        Path(env["CAP_LADDER_FINISH_RUNS"]).write_text(json.dumps({
+            "slug": "assafkip/chief", "pr": 22, "outcome": "ran", "run_id": "r1"}) + "\n")
+        out = T.ladder(env, "--apply")
+        check_worked(env, out, 22, "i) the closing rung still has a read")
+
+    with tempfile.TemporaryDirectory() as td:
+        env = make_three_pr_world(td)
+        edit_three_pr(env, 22, statusCheckRollup=rollup("SUCCESS"))
+        write_ladder_state(env, {"rung": 1, "history": [{
+            "rung": 1, "pr": 10, "branch": "sana/ask-1-a", "head": "c" * 40,
+            "at": "2026-11-08T00:00:00+00:00"}]})
+        out = T.ladder(env, "--apply")
+        check_worked(env, out, 22, "i) another branch took a rung at this sha")
+
+
 CASES = [case_room_for_three, case_no_room, case_busy_machine, case_first_repo_first,
          case_limit_counts_running_steps, case_one_reviewer_fails, case_green_unread_read_first,
-         case_no_read_first, case_read_first_blockers]
+         case_no_read_first, case_read_first_blockers,
+         case_read_first_asks_its_own_branch]
 
 
 def main() -> int:

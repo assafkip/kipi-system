@@ -4383,9 +4383,14 @@ def read_first(row: dict, slug: str, pr: dict) -> bool:
     head = pr["headRefOid"]
     if head_read(slug, head):
         return False
-    if not reads_left(row, slug, pr, 1):
+    branch = pr.get("headRefName") or ""
+    # The rung climb() would take: the closing rung has one read more (PR #1746 round 1).
+    merged_at = last_merge(slug, issue_of_branch(branch)) if row.get("history") else ""
+    if merged_at is None or not reads_left(row, slug, pr, next_rung(row, pr, merged_at, slug)):
         return False
-    if any(isinstance(h, dict) and h.get("head") == head for h in row.get("history") or []):
+    # Only a rung of its own branch waits for its rework; another lane may stand at the same sha.
+    if any(isinstance(h, dict) and h.get("head") == head and h.get("branch", branch) == branch
+           for h in row.get("history") or []):
         return False
     refusal = review_refusal(REVIEWS, slug, pr)
     return not (refusal and str(refusal.get("next_actor") or "").strip() != "cap-ladder.py")
