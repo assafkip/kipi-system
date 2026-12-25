@@ -831,16 +831,13 @@ def _claim_module():
     return _CLAIM_MODULE
 
 
-def live_claim(worktrees_dir: str, identifier: str) -> str:
-    """Why this issue's worker tree is claimed by a live run, or "" when it is not.
+def live_claim_file(path: str) -> str:
+    """Why one .linear-claims.json is a live or unreadable claim, or "" (ASK-7562).
 
-    The worker takes its claim with linear-claim.py inside
-    <worktrees>/<id-lowercase>, the tree it will work in, with --holder-pid set
-    to its own pid. That lock is the live claim: it exists for exactly as long
-    as a run holds the tree, and a killed run leaves a holder that reads dead.
-    FAIL CLOSED on anything unreadable: a claim nobody can read is respected.
+    The rule is linear-claim.py's holder_death_reason, loaded once by
+    _claim_module. FAIL CLOSED on anything unreadable: a claim nobody can read
+    is respected. A claim whose holder is dead reads "".
     """
-    path = os.path.join(worktrees_dir, (identifier or "").lower(), ".linear-claims.json")
     if not os.path.isfile(path):
         return ""
     try:
@@ -863,6 +860,19 @@ def live_claim(worktrees_dir: str, identifier: str) -> str:
     if gone is not None:
         return ""
     return f"a live claim by {record.get('agent')} (session {record.get('session')})"
+
+
+def live_claim(worktrees_dir: str, identifier: str) -> str:
+    """Why this issue's worker tree is claimed by a live run, or "" when it is not.
+
+    The worker takes its claim with linear-claim.py inside
+    <worktrees>/<id-lowercase>, the tree it will work in, with --holder-pid set
+    to its own pid. That lock is the live claim: it exists for exactly as long
+    as a run holds the tree, and a killed run leaves a holder that reads dead.
+    FAIL CLOSED on anything unreadable: a claim nobody can read is respected.
+    """
+    path = os.path.join(worktrees_dir, (identifier or "").lower(), ".linear-claims.json")
+    return live_claim_file(path)
 
 
 def open_prs(issue_id: str) -> list:

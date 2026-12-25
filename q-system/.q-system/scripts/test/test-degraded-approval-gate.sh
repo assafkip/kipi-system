@@ -15,7 +15,7 @@
 #     the worker names a degraded approval in its log, so the reader is live.
 #   - the 1-to-4-argument forms are byte-identical to the pre-ASK-2036 lib
 #     (case 3). Removing a branch must not move any other exit code.
-#   - automerge_disarm still behaves (case 8). converge.sh calls it.
+#   - automerge_disarm still behaves (case 8). automerge_arm calls it.
 #
 # WHAT IS NEW: no input reaches 50 (case 5, exhaustive), the worker carries no
 # gate-50 branch (case 7), and the real `kipi work` arms a degraded approval
@@ -123,7 +123,7 @@ echo "== 0. the reader exists and is three-valued =="
 if ( . "$LIB" >/dev/null 2>&1; declare -F degraded_from_record >/dev/null ); then
   ok "degraded_from_record is defined in pr-verdict-lib.sh"
 else
-  bad "pr-verdict-lib.sh defines no degraded_from_record -- converge.sh calls it"
+  bad "pr-verdict-lib.sh defines no degraded_from_record -- linear-worker.sh calls it"
 fi
 R_TRUE="$(reader_says "$LIB" "$RECS/degraded-true.json")"
 R_FALSE="$(reader_says "$LIB" "$RECS/degraded-false.json")"
@@ -236,10 +236,8 @@ echo "== 4. every other branch is where it was =="
 
 echo
 echo "== 5. NO INPUT REACHES 50 =="
-# converge.sh still carries a `[ "$GATE" = "50" ]` branch (not in this PR's
-# files). This sweep is what proves that branch cannot fire: rework_gate is the
-# only producer of the code, and no verdict, merge state, sha pair or flag
-# value makes it return 50.
+# rework_gate is the only producer of the code, and no verdict, merge state, sha
+# pair or flag value makes it return 50. converge.sh lost its branch in ASK-7844.
 # One subshell sources the lib once; 525 sources would cost seconds for nothing.
 SWEEP="$( . "$LIB" >/dev/null 2>&1
   declare -F rework_gate >/dev/null || { printf '|0'; exit 0; }
@@ -320,6 +318,11 @@ if grep -qE '(GATE|FINAL_GATE)" = "50"' "$W"; then
 else
   ok "linear-worker.sh has no gate-50 branch"
 fi
+if grep -qE 'GATE" = "50"' "$SCRIPTS/converge.sh"; then
+  bad "converge.sh branches on gate 50 again, which no input reaches"
+else
+  ok "converge.sh has no gate-50 branch"
+fi
 # A STATEMENT, not the word: anchored to start of line so a `#` comment that
 # explains the history can never satisfy it (the PR #446 scar on this file).
 CALL_RE='^[[:space:]]*(disarm_automerge|automerge_disarm)[[:space:]]+"'
@@ -330,7 +333,7 @@ else
 fi
 
 echo
-echo "== 8. automerge_disarm still behaves (converge.sh calls it) =="
+echo "== 8. automerge_disarm still behaves (the arm calls it) =="
 # A FAKE gh, because the real one needs a real PR and a network. The stub also
 # LOGS every call, which is how the no-op case proves it never wrote.
 GHBIN="$WORK/bin"; mkdir -p "$GHBIN"
@@ -372,7 +375,7 @@ disarm_says() {   # disarm_says <probe-answers...> -- <merge-rc>
 }
 
 if ! ( . "$LIB" >/dev/null 2>&1; declare -F automerge_disarm >/dev/null ); then
-  bad "pr-verdict-lib.sh defines no automerge_disarm -- converge.sh calls it"
+  bad "pr-verdict-lib.sh defines no automerge_disarm -- the arm calls it"
 else
   ok "automerge_disarm is defined in pr-verdict-lib.sh"
   D="$(disarm_says true false -- 0)"

@@ -39,7 +39,7 @@ SHA=aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee
 # The stub seat: sleeps, then writes the advisory record the real agent would.
 cat > "$WORK/scripts/pr-review-agent.sh" <<'EOF'
 #!/usr/bin/env bash
-echo "stub seat $$ args: $*"
+echo "stub seat $$ args: $* review_seat=${KIPI_REVIEW_SEAT:-}"
 sleep "${STUB_SLEEP:-2}"
 python3 -c 'import json,sys; json.dump({"head_sha": sys.argv[2], "verdict": "APPROVE", "usable": True, "reviewed_by": "kimi"}, open(sys.argv[1], "w"))' \
   "$STUB_RECORD" "$STUB_SHA"
@@ -75,7 +75,9 @@ except ProcessLookupError:
 PY
 }
 stamp_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$STAMP" "$1" 2>/dev/null; }
-wait_record() { local i; for i in $(seq 1 40); do [ -f "$REC" ] && return 0; sleep 0.25; done; return 1; }
+# Its last line, not the record: the record is there before the seat has written it whole, and
+# before the line that case A reads (ASK-7854).
+wait_record() { local i; for i in $(seq 1 240); do grep -qs "wrote record" "$STAMP.log" && [ -s "$REC" ] && return 0; sleep 0.25; done; return 1; }
 reset() { rm -f "$REC" "$STAMP" "$STAMP.log" "$WORK/demote.calls"; }
 dead_pid() { bash -c 'exit 0' & local p=$!; wait "$p"; echo "$p"; }
 
@@ -87,6 +89,7 @@ wait_record || fail "A: the seat died with its job's process group and wrote no 
 [ "$(stamp_field starts)" = 1 ] || fail "A: stamp starts is $(stamp_field starts), want 1"
 [ -n "$(stamp_field pid)" ] && [ "$(stamp_field pid)" != None ] || fail "A: stamp has no pid"
 grep -q "wrote record" "$STAMP.log" || fail "A: the seat's output is not in the log beside the stamp"
+grep -q "review_seat=claude" "$STAMP.log" || fail "A: the seat was not asked for the Claude arm: $(cat "$STAMP.log")"
 ok "A: job exits and its process group is killed -> seat finishes, record written, stamp {pid, starts 1}, log beside it"
 
 # B. Dead pid, no record: started once more.

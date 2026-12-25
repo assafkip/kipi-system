@@ -22,7 +22,7 @@
 
 ### Opening (2-3 sentences)
 - Personal hook. What happened this week that made you think.
-- First person. Direct address ("you" to the subscriber).
+- Direct address ("you" to the subscriber).
 - No throat-clearing. Start with the insight, not the setup.
 
 ### Body (400-800 words)
@@ -63,10 +63,8 @@ See `04-post-visuals.md` for full decision matrix.
 ## Rules
 
 - More personal than Medium. This is a letter, not an article.
-- First person throughout
 - Show thinking-in-progress, not finished arguments
 - No product pitch unless it's a company announcement
-- No banned AI words
 - Mark vision claims `{{UNVALIDATED}}` if unbuilt
 
 ## Output Format

@@ -277,7 +277,8 @@
      "claude:seat"
     ],
     "text_chain": [
-     "bedrock:us.moonshotai.kimi-k3.1"
+     "bedrock:us.moonshotai.kimi-k3.1",
+     "claude:seat"
     ],
     "second_claude": "claude-opus-5-5",
     "founder": "2026-12-22, verbatim (voice): \"If we need a model with tools, it should be Opus, and there should be a fork saying, 'Does this need tools? Go to Opus. Does this not need tools? Go to Kimi or the other one.'\" / 2026-12-23, verbatim (typed): \"if codex is down, you switch to opus. that is already in canon\" / 2026-12-23, verbatim (typed): \"great. we should have kimi work as it should and replace opus when its supposed to\".",

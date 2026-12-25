@@ -69,7 +69,7 @@ def test_drain_only_never_runs_the_voice_lint():
     this path there is no turn to re-draft, so blocking would strand the session
     with no way forward.
     """
-    bad = "here's the post for linkedin\n\n```\n" + ("lowercase opener. " * 40) + "\n```\n"
+    bad = "here's the post for linkedin\n\n```\n" + ("The queue stopped \u2014 then it ran. " * 20) + "\n```\n"
     fd, path = tempfile.mkstemp(suffix=".jsonl")
     with os.fdopen(fd, "w") as fh:
         fh.write(json.dumps({"message": {"role": "user", "content": [
@@ -89,7 +89,7 @@ def test_drain_only_never_runs_the_voice_lint():
 def test_the_stop_path_still_reaches_the_lint():
     """The paired half. Without it the test above passes on a file that stopped
     linting entirely, and the Stop gate is the thing protecting his drafts."""
-    bad = "here's the post for linkedin\n\n```\n" + ("lowercase opener. " * 40) + "\n```\n"
+    bad = "here's the post for linkedin\n\n```\n" + ("The queue stopped \u2014 then it ran. " * 20) + "\n```\n"
     fd, path = tempfile.mkstemp(suffix=".jsonl")
     with os.fdopen(fd, "w") as fh:
         fh.write(json.dumps({"message": {"role": "user", "content": [

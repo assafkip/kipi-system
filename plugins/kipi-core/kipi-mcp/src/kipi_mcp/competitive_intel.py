@@ -60,7 +60,6 @@ USER_AGENT = "kipi-competitive-intel/1.0 (+https://ktlystlabs.com)"
 _REDDIT = _load_reddit_transport()
 _SOURCES = _load_reddit_sources()
 ARCTIC_BASE = _REDDIT.ARCTIC_BASE
-PULLPUSH_BASE = _REDDIT.PULLPUSH_BASE
 RedditFetchFailed = _REDDIT.RedditFetchFailed
 BROWSER_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -973,7 +972,7 @@ def _collect_reddit_rss(source: dict[str, Any], limit: int, fetch_json: Any) -> 
 
 
 def _reddit_archive_posts(subreddit: str, after: str, limit: int, fetch_json: Any) -> list[dict[str, Any]]:
-    """Arctic first, PullPush second, RAISE if both refuse.
+    """Arctic Shift only. RAISE when it refuses.
 
     The raise is the behaviour change. This function used to return [] there,
     which made a dead mirror and a quiet subreddit the same value forever after.
@@ -996,10 +995,6 @@ def _archive_items(payload: Any) -> list[dict[str, Any]]:
 
 def _arctic_posts_url(subreddit: str, after: str, limit: int) -> str:
     return _REDDIT.arctic_url(subreddit, limit, after=after)
-
-
-def _pullpush_posts_url(subreddit: str, limit: int) -> str:
-    return _REDDIT.pullpush_url(subreddit, limit)
 
 
 def _reddit_archive_post(data: dict[str, Any]) -> dict[str, Any] | None:

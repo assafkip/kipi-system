@@ -18,7 +18,7 @@ S, R = repair_scope.SURGICAL, repair_scope.REWRITE
 
 
 @pytest.mark.parametrize("rule", [
-    "emdash", "double-dash", "capitalization", "slash-command", "banned-word",
+    "emdash", "double-dash", "slash-command",
     "banned-phrase", "stats-citation", "figure-unsourced", "substance-number",
     "substance-mechanism", "marketer-ending", "voice-opener-echo", "opener-not-followable",
     "voice-retired-phrase", "unfilled-placeholder", "third-party-name", "false-biography",
@@ -54,7 +54,7 @@ def test_every_rule_the_reviser_has_guidance_for_was_decided_on_purpose():
 def test_a_redraft_is_allowed_only_for_a_rewrite_event():
     for event in ("post-contract", "day-repeat", "over-length"):
         assert repair_scope.redraft_allowed(event)
-    for event in ("emdash", "capitalization", "banned-word", "double-dash"):
+    for event in ("emdash", "banned-phrase", "double-dash"):
         assert not repair_scope.redraft_allowed(event)
 
 
@@ -71,7 +71,7 @@ def _check(original, revised, violations):
 
 
 def test_a_change_inside_the_flagged_sentence_passes_and_outside_it_refuses():
-    v = [{"rule": "banned-word", "line": 1, "detail": "banned word: 'leverage'"}]
+    v = [{"rule": "banned-phrase", "line": 1, "detail": "banned phrase: 'leverage'"}]
     post = "We leverage the queue. The job retries on failure. Nothing else moves."
     _check(post, "We use the queue. The job retries on failure. Nothing else moves.", v)
     with pytest.raises(repair_scope.PreservationRefused) as caught:
@@ -80,7 +80,7 @@ def test_a_change_inside_the_flagged_sentence_passes_and_outside_it_refuses():
 
 
 def test_the_negative_self_test_the_check_can_fail_on_a_one_character_change():
-    v = [{"rule": "banned-word", "detail": "banned word: 'leverage'"}]
+    v = [{"rule": "banned-phrase", "detail": "banned phrase: 'leverage'"}]
     post = "We leverage the queue. The job retries on failure."
     with pytest.raises(repair_scope.PreservationRefused):
         _check(post, "We use the queue. The job retries on failure!", v)
@@ -101,24 +101,9 @@ def test_an_inserted_sentence_needs_an_additive_rule():
     post = "The queue stalled. Nobody noticed."
     added = "The queue stalled. The lock never released. Nobody noticed."
     with pytest.raises(repair_scope.PreservationRefused):
-        _check(post, added, [{"rule": "banned-word", "detail": "banned word: 'queue'"}])
+        _check(post, added, [{"rule": "banned-phrase", "detail": "banned phrase: 'queue'"}])
     _check(post, added, [{"rule": "substance-mechanism",
                           "detail": "no sentence says why it happened"}])
-
-
-def test_a_capitalization_fix_may_touch_only_the_lowercase_starts():
-    v = [{"rule": "capitalization", "line": 1,
-          "detail": "sentence starts lowercase: 'it' (published content uses real caps)"}]
-    _check("Fine here. it breaks. Fine again.", "Fine here. It breaks. Fine again.", v)
-    with pytest.raises(repair_scope.PreservationRefused):
-        _check("Fine here. it breaks. Fine again.", "Fine there. It breaks. Fine again.", v)
-
-
-def test_a_bare_i_flags_only_the_sentences_that_carry_it():
-    v = [{"rule": "capitalization", "line": 1, "detail": "bare 'i' (use 'I')"}]
-    _check("Fine here. then i left. Fine again.", "Fine here. then I left. Fine again.", v)
-    with pytest.raises(repair_scope.PreservationRefused):
-        _check("Fine here. then i left. Fine again.", "Fine here. then I left. Fine now.", v)
 
 
 def test_the_ending_rule_names_the_final_sentence_only():
@@ -208,10 +193,3 @@ def test_a_two_sentence_span_in_single_quotes_flags_both_sentences():
         _check(post, "Measure the queue depth on every run. It failed.", v)
 
 
-def test_a_miscased_proper_noun_flags_its_own_sentence_not_a_lowercase_start():
-    v = [{"rule": "capitalization", "line": 1,
-          "detail": "proper noun miscased: 'railway' should be 'Railway'"}]
-    post = "the queue stalled last night. The order form runs on railway. It came back."
-    _check(post, "the queue stalled last night. The order form runs on Railway. It came back.", v)
-    with pytest.raises(repair_scope.PreservationRefused):
-        _check(post, "The queue stalled last night. The order form runs on Railway. It came back.", v)

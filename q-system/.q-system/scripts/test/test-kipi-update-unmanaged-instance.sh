@@ -133,8 +133,29 @@ assert_missing_path_is_not_the_same_flag() {
   if grep -q "UNDECLARED NON-PROPAGATING" <<<"$RUN_OUT"; then
     fail "a missing path was misreported as an undeclared non-propagating instance: $RUN_OUT"
   fi
+  # Nor a success (ASK-7953): it exited 0, and the daily job reported a synced fleet.
+  [ "$RUN_RC" -eq 3 ] && grep -q "PARTIAL: 0 of 1 instance" <<<"$RUN_OUT" || \
+    fail "a missing path did not end PARTIAL with exit 3 (rc=$RUN_RC): $RUN_OUT"
 
-  echo "PASS: a missing instance path keeps its own message and is not the non-propagation flag"
+  run_with_registry "$sk" '{"instances":[{"name":"gone","path":"'"$work"'/does-not-exist","subtree_prefix":null,"type":"standalone","skeleton_managed":false}]}'
+  [ "$RUN_RC" -eq 0 ] || \
+    fail "a declared row with no folder failed the run, though it gets nothing either way (rc=$RUN_RC): $RUN_OUT"
+
+  echo "PASS: a missing instance path keeps its own message, ends the run PARTIAL, and is quiet only when declared"
+}
+
+# The list itself breaks after its first row. The loop never sees the rest, so no counter in it
+# can move: only the count taken from the registry can tell (ASK-7953).
+assert_a_list_that_breaks_half_way_is_not_a_success() {
+  local work sk
+  work="$(mktemp -d)"; sk="$work/skel"
+  build_skeleton "$sk"
+  mkdir -p "$work/declared"
+  run_with_registry "$sk" '{"instances":[{"name":"declared","path":"'"$work"'/declared","subtree_prefix":null,"type":"standalone","skeleton_managed":false},{"name":"nopath","type":"standalone"},{"name":"after","path":"'"$work"'/after","subtree_prefix":"q-system"}]}'
+  grep -q "^--- after" <<<"$RUN_OUT" && fail "the list did not break, so this case proves nothing: $RUN_OUT"
+  [ "$RUN_RC" -ne 0 ] || fail "two rows were never visited and the run exited 0: $RUN_OUT"
+  grep -q "PARTIAL: 1 of 3 instance" <<<"$RUN_OUT" || fail "the run does not say how many were reached: $RUN_OUT"
+  echo "PASS: a fleet list that breaks half-way ends the run PARTIAL"
 }
 
 # --------------------------------------------------------------- property 3
@@ -190,6 +211,7 @@ PY
 assert_declared_is_quiet_and_named
 assert_undeclared_is_flagged_and_fails
 assert_missing_path_is_not_the_same_flag
+assert_a_list_that_breaks_half_way_is_not_a_success
 assert_real_registry_declares_every_non_propagating_instance
 assert_reddit_build_radar_is_recorded
 echo "PASS: a registered instance that receives nothing either declares it or fails the run"

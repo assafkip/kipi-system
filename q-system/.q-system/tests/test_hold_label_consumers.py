@@ -30,11 +30,14 @@ what happens at the cap.
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.util
 import json
 import pathlib
 import re
 import subprocess
+import textwrap
+from datetime import timedelta
 
 import pytest
 
@@ -567,3 +570,373 @@ def test_the_suite_is_declared_to_run_on_every_pr():
     assert d["path"] == "q-system/.q-system/tests/test_hold_label_consumers.py"
     assert d["runner"] == "pytest" and "covers" not in d
     assert _change_size().scans_the_tree(pathlib.Path(__file__).read_text())
+
+
+# --- the clocks ---------------------------------------------------------------
+# A LABEL NEEDED A CONSUMER, A CLOCK NEEDED NOTHING (rca-waits-with-no-reason-2026-12-22).
+# A hold written as `HOURS = 24` passed this file for six weeks: 45 tickets sat in one such
+# line on 2026-12-22 with nobody on them. The census is read from the source, like the labels'.
+# WHICH FILES, DECIDED BY CODE. A script holds or moves work through Linear, a pull request
+# or the alert path, so every script whose text names one of those is read, comments included.
+MOVES_WORK_RE = re.compile(r"linear|\bgh\b|pull request|slack-notify", re.I)
+CLOCK_ASSIGN_RE = re.compile(
+    r"^[ \t]*(?:(?:local|export|readonly|declare|typeset)\s+(?:-\w+\s+)*)?"
+    r"([A-Za-z_]\w*)(?:[ \t]*:[^=\n]+)?[ \t]*=(?!=)([^\n]*)", re.M)
+CLOCK_TUPLE_ASSIGN_RE = re.compile(
+    r"^[ \t]*(?:(?:local|export|readonly|declare|typeset)\s+(?:-\w+\s+)*)?"
+    r"([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)+)[ \t]*=(?!=)([^\n]*)", re.M)
+NOT_A_HOLD_RE = re.compile("TIMEOUT", re.I)      # bounds one call, never a ticket
+INLINE_RE = re.compile(r"timedelta\((?:hours|days|minutes|seconds)=\d+\)")
+NO_INLINE = ("linear-sync.py", "ci-redrive.py", "review-redrive.py", "pr-owner.py",
+             "pr-restack.py", "capability_block_expiry.py", "linear-dor-drafter.py",
+             "linear-alert-triage.py", "stall-sweep.py", "linear-owner-sweep.py",
+             "lane-mark.py", "spillover-linear-check.py", "linear-worker.sh")
+# cap-ladder.py still has one 20h inline comparison. It is a real wait with a row,
+# not a licence to add an unnamed one anywhere else.
+REGISTERED_INLINE = ("cap-ladder.py",)
+CLOCK_SUFFIXES = ("_hours", "_hrs", "_hr", "_h", "_days", "_d", "_minutes", "_mins",
+                  "_min", "_m", "_seconds", "_secs", "_sec", "_s", "_ttl", "_age",
+                  "_weeks", "_week", "_nights", "_night")
+CLOCK_TOKENS = frozenset("""
+    hours hrs days minutes mins seconds secs ttl age window grace delay hold wait stale expiry
+    expires retention lookback deadline backoff quiet elapsed interval intervals cooldown within
+    every period duration fresh freshness lifespan lifetime horizon span gap lag keep since after
+    before recent baseline
+""".split())
+CLOCK_BARE = CLOCK_TOKENS | frozenset({"hour", "day", "minute", "second", "night", "week"})
+RAW_TIME_NAMES = frozenset("""
+    now time datetime date today timestamp ts epoch start started begin end elapsed age last
+    since at expires expired deadline ctime mtime created updated
+""".split())
+
+
+def _clock_name(name: str) -> bool:
+    low = name.lower().lstrip("_")
+    if not low or NOT_A_HOLD_RE.search(low):
+        return False
+    if low in CLOCK_BARE:
+        return True
+    if any(token in CLOCK_TOKENS for token in low.split("_")):
+        return True
+    return any(low.endswith(suffix) for suffix in CLOCK_SUFFIXES)
+
+
+def clocks_in(text: str) -> set:
+    out = set()
+    for match in CLOCK_ASSIGN_RE.finditer(text):
+        name, rhs = match.group(1), match.group(2)
+        if "timedelta(" in rhs.replace(" ", "") or (_clock_name(name) and re.search(r"\d", rhs)):
+            out.add(name)
+    for match in CLOCK_TUPLE_ASSIGN_RE.finditer(text):
+        names = [n.strip() for n in match.group(1).split(",")]
+        values = [v.strip() for v in match.group(2).split(",")]
+        pairs = zip(names, values) if len(names) == len(values) else (
+            (name, match.group(2)) for name in names)
+        for name, rhs in pairs:
+            if _clock_name(name) and re.search(r"\d", rhs):
+                out.add(name)
+    return out
+
+
+def _seconds(node):
+    """The numeric seconds of a literal duration expression, or None."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) \
+            and not isinstance(node.value, bool):
+        return float(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        value = _seconds(node.operand)
+        return -value if value is not None else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Add, ast.Sub, ast.Div, ast.FloorDiv)):
+        left, right = _seconds(node.left), _seconds(node.right)
+        if left is None or right is None:
+            return None
+        if isinstance(node.op, ast.Mult):
+            return left * right
+        if isinstance(node.op, ast.Add):
+            return left + right
+        if isinstance(node.op, ast.Sub):
+            return left - right
+        return left / right if isinstance(node.op, ast.Div) else left // right
+    if not isinstance(node, ast.Call):
+        return None
+    is_delta = (isinstance(node.func, ast.Name) and node.func.id == "timedelta") or (
+        isinstance(node.func, ast.Attribute) and node.func.attr == "timedelta")
+    if not is_delta:
+        return None
+    units = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400, "weeks": 604800}
+    total = 0.0
+    for i, arg in enumerate(node.args[:7]):
+        value = _seconds(arg)
+        if value is None:
+            return None
+        if i == 0:
+            total += value * 86400
+        elif i == 1:
+            total += value
+        elif i == 2:
+            total += value / 1000000
+        elif i == 3:
+            total += value / 1000
+        elif i == 4:
+            total += value * 60
+        elif i == 5:
+            total += value * 3600
+        else:
+            total += value * 604800
+    for kw in node.keywords:
+        value = _seconds(kw.value)
+        if kw.arg not in units or value is None:
+            return None
+        total += value * units[kw.arg]
+    return total
+
+
+def _clock_expression(node) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id.lower() in RAW_TIME_NAMES or _clock_name(node.id)
+    if isinstance(node, ast.Attribute):
+        return (node.attr.lower() in RAW_TIME_NAMES or _clock_name(node.attr)
+                or _clock_expression(node.value))
+    if isinstance(node, ast.Subscript):
+        if _clock_expression(node.value):
+            return True
+        sl = node.slice
+        if isinstance(sl, ast.Constant) and isinstance(sl.value, str):
+            return sl.value.lower() in RAW_TIME_NAMES or _clock_name(sl.value)
+        return False
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Name):
+            return node.func.id in {"time", "monotonic", "now", "today", "utcnow", "timedelta"}
+        if isinstance(node.func, ast.Attribute):
+            return node.func.attr in {"time", "monotonic", "total_seconds", "timestamp",
+                                      "now", "today", "utcnow", "timedelta"}
+        return False
+    if isinstance(node, (ast.BinOp, ast.UnaryOp)):
+        return any(_clock_expression(child) for child in ast.iter_child_nodes(node))
+    return False
+
+
+def _raw_clock_comparisons(src: str) -> set:
+    """A comparison against a literal number of seconds, named or built inline."""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        try:
+            tree = ast.parse(textwrap.dedent(src).rstrip() + "\n    pass\n")
+        except SyntaxError:
+            return set()
+    out = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Compare):
+            continue
+        for op, right in zip(node.ops, node.comparators):
+            if not isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
+                continue
+            for clock_side, number_side in ((node.left, right), (right, node.left)):
+                seconds = _seconds(number_side)
+                if seconds is None or seconds < 30 or not _clock_expression(clock_side):
+                    continue
+                expression = " ".join(ast.unparse(node).split())
+                if NOT_A_HOLD_RE.search(expression):
+                    continue
+                digest = hashlib.sha1(expression.encode()).hexdigest()[:10]
+                out.add(f"raw-{digest}")
+    return out
+
+
+def _python_blocks(rel: str, text: str) -> list:
+    if rel.endswith(".py"):
+        return [text]
+    return re.findall(r"<<'PY'\n(.*?)\nPY\n", text, flags=re.S)
+
+
+def clock_observations(rel: str, text: str) -> set:
+    name = pathlib.PurePosixPath(rel).name
+    found = {f"{name}:{clock}" for clock in clocks_in(text)}
+    for block in _python_blocks(rel, text):
+        found.update(f"{name}:{raw}" for raw in _raw_clock_comparisons(block))
+    return found
+
+
+def clock_problems(sources: dict, table: dict) -> list:
+    seen = set()
+    for rel, text in sources.items():
+        if MOVES_WORK_RE.search(text):
+            seen.update(clock_observations(rel, text))
+    out = [f"{k}: a wait with no row in `clocks`; name its reason and what ends it, or remove it"
+           for k in sorted(seen - set(table))]
+    out += [f"{k}: a `clocks` row whose constant is gone; delete the row"
+            for k in sorted(set(table) - seen)]
+    for k, row in sorted(table.items()):
+        if not isinstance(row.get("holds"), bool) or not (row.get("reason") or "").strip() \
+                or not (row.get("clears_on") or "").strip():
+            out.append(f"{k}: a row needs holds, reason and clears_on")
+    return out
+
+
+def _clock_sources() -> dict:
+    """Every script but the tests, unfiltered: clock_problems() decides which hold work."""
+    scripts = QDIR / "scripts"
+    out = {"kipi-dispatch.sh": (REPO / "kipi-dispatch.sh").read_text(encoding="utf-8")}
+    for p in sorted(scripts.rglob("*")):
+        inner = p.relative_to(scripts).parts[:-1]
+        if p.suffix in (".py", ".sh") and not {"test", "tests", "fixtures"} & set(inner) \
+                and not re.match(r"test[-_]", p.name):
+            out[p.relative_to(REPO).as_posix()] = p.read_text(encoding="utf-8", errors="replace")
+    return out
+
+
+def event_hold_problems(rows: list) -> list:
+    """A hold that waits on an event has no constant, so its own line is the proof it exists."""
+    out = []
+    for i, r in enumerate(rows):
+        f = QDIR / "scripts" / str(r.get("file"))
+        if not f.is_file() or not r.get("says") or r["says"] not in f.read_text(encoding="utf-8"):
+            out.append(f"event_holds[{i}]: {r.get('file')} no longer prints {r.get('says')!r}; delete or fix the row")
+        if not (r.get("reason") or "").strip() or not (r.get("clears_on") or "").strip():
+            out.append(f"event_holds[{i}]: a row needs reason and clears_on")
+    return out
+
+
+def test_every_event_hold_names_its_reason_and_what_ends_it():
+    rows = json.loads(REGISTRY.read_text())["event_holds"]
+    assert rows and event_hold_problems(rows) == []
+    assert event_hold_problems([dict(rows[0], says="a line no script prints")])
+    assert event_hold_problems([dict(rows[0], clears_on=" ")])
+
+
+def test_every_clock_names_its_reason_and_what_ends_it():
+    assert clock_problems(_clock_sources(), json.loads(REGISTRY.read_text())["clocks"]) == []
+
+
+def test_a_new_clock_with_no_row_goes_red():
+    table = json.loads(REGISTRY.read_text())["clocks"]
+    src = _clock_sources()
+    src["q-system/.q-system/scripts/cap-ladder.py"] += "\nHANDLED_HOURS = 20\n"
+    assert any("cap-ladder.py:HANDLED_HOURS" in p for p in clock_problems(src, table))
+    for name in ("GRACE_SECONDS", "LANE_GRACE_MINUTES", "ABANDON_AFTER_S", "RETRY_H"):
+        lane = "q-system/.q-system/scripts/lane-mark.py"
+        more = dict(src, **{lane: src[lane] + f"\n{name} = 86400\n"})
+        assert any(f"lane-mark.py:{name}:" in p for p in clock_problems(more, table)), name
+    row = dict(table, **{"cap-ladder.py:HANDLED_HOURS": {"holds": True, "reason": "", "clears_on": "20h"}})
+    assert any("needs holds, reason" in p for p in clock_problems(src, row))
+
+
+def test_a_clock_is_found_without_an_uppercase_unit_name():
+    table = json.loads(REGISTRY.read_text())["clocks"]
+    rel = "q-system/.q-system/scripts/a-script-written-tomorrow.py"
+    planted = (
+        "hold_hours = 20",
+        "GRACE = 86400",
+        "grace = 20 * 3600",
+        "HOLD_SECONDS = timedelta(seconds=72000)",
+        "hold_window = timedelta(seconds=72000)",
+        "GRACE = timedelta(seconds=72000)",
+        "CAP_RATE_WEEKS = 4",
+        "START_UNREACHABLE_REPING_NIGHTS = 7",
+        "MAX_TURNS, REVIEW_SECONDS, COMMAND_SECONDS, OUTPUT_CAP = 70, 2100, 180, 14000",
+        "if age_seconds > 72000:",
+        "if time.time() - last_run > 86400:",
+        "if now - datetime.fromisoformat(row['last_at']) < timedelta(seconds=72000):",
+    )
+    for line in planted:
+        src = {rel: "# a Linear ticket\n" + line + "\n"}
+        assert any("a wait with no row" in p for p in clock_problems(src, {})), line
+
+
+def test_week_night_and_tuple_clocks_accept_their_truthful_rows():
+    rel = "q-system/.q-system/scripts/a-script-written-tomorrow.py"
+    text = ("# a Linear ticket\n"
+            "CAP_RATE_WEEKS = 4\n"
+            "START_UNREACHABLE_REPING_NIGHTS = 7\n"
+            "MAX_TURNS, REVIEW_SECONDS, COMMAND_SECONDS, OUTPUT_CAP = 70, 2100, 180, 14000\n")
+    found = clock_observations(rel, text)
+    expected = {f"a-script-written-tomorrow.py:{name}" for name in
+                ("CAP_RATE_WEEKS", "START_UNREACHABLE_REPING_NIGHTS",
+                 "REVIEW_SECONDS", "COMMAND_SECONDS")}
+    assert expected <= found
+    assert "a-script-written-tomorrow.py:MAX_TURNS" not in found
+    table = {key: {"holds": False, "reason": "x", "clears_on": "y"} for key in found}
+    assert clock_problems({rel: text}, table) == []
+
+
+def test_two_hour_jobs_keep_their_consumers_on_the_two_hour_cadence():
+    spec = importlib.util.spec_from_file_location(
+        "heartbeat_cadence", QDIR / "scripts" / "heartbeat.py")
+    hb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hb)
+    jobs = json.loads((QDIR / "heartbeat-jobs.json").read_text())["jobs"]
+    now = hb._parse_time("2026-12-24T05:00:00Z")
+    row = {"at": "2026-12-24T00:00:00Z", "in": 1, "done": 1, "queue": 0,
+           "starved_streak": 0}
+    for name in ("linear-dor", "linear-alert-triage"):
+        assert jobs[name]["period_hours"] == 2
+        assert [v["kind"] for v in hb.evaluate(
+            {name: row}, {"jobs": {name: jobs[name]}}, now)] == ["missing"]
+
+    spec = importlib.util.spec_from_file_location(
+        "job_effect_cadence", QDIR / "scripts" / "job_effect.py")
+    je = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(je)
+    job = je.load_config()["jobs"]["com.kipi.linear-dor"]
+    assert job["interval_s"] == 7200
+    receipt = {"planned": 8, "done": 8, "_ts": now - timedelta(hours=7)}
+    assert je.evaluate("com.kipi.linear-dor", job, [receipt], now)[0] == "RED"
+
+
+def test_an_hour_constant_in_a_file_nobody_listed_goes_red():
+    """Red on the first cut: it read 16 files by name, at column 0 only."""
+    table, src = json.loads(REGISTRY.read_text())["clocks"], _clock_sources()
+    rel = "q-system/.q-system/scripts/%s"
+    for line in ("PLANTED_HOLD_HOURS = 20", "    PLANTED_HOLD_HOURS = 20",
+                 "PLANTED_HOLD_HOURS: int = 20", "  local PLANTED_HOLD_HOURS=20",
+                 "PLANTED_HOLD_HOURS = timedelta(hours=20)"):
+        for name in ("review-outcome-watch.py", "a-script-written-tomorrow.py"):
+            more = dict(src)
+            more[rel % name] = more.get(rel % name, "# comments on a Linear ticket\n") + f"\n{line}\n"
+            assert any(f"{name}:PLANTED_HOLD_HOURS" in p
+                       for p in clock_problems(more, table)), (name, line)
+    grace = dict(src, **{rel % "tomorrow.py": "# gh pr\nGRACE = timedelta(hours=20)\n"})
+    assert any("tomorrow.py:GRACE" in p for p in clock_problems(grace, table))
+    quiet = dict(src, **{rel % "tomorrow.py": "PLANTED_HOLD_HOURS = 20\n"})
+    assert clock_problems(quiet, table) == []
+
+
+def test_no_mover_holds_on_an_inline_clock():
+    """The 20h memory was inline, so a census of names alone misses its return."""
+    for name in NO_INLINE:
+        assert INLINE_RE.findall((QDIR / "scripts" / name).read_text(encoding="utf-8")) == [], name
+    table = json.loads(REGISTRY.read_text())["clocks"]
+    for name in REGISTERED_INLINE:
+        rel = f"q-system/.q-system/scripts/{name}"
+        assert clock_observations(rel, (REPO / rel).read_text(encoding="utf-8")) <= set(table), name
+
+
+def test_the_changed_schedules_run_every_2h():
+    for name in ("com.kipi.linear-dor.plist", "com.kipi.linear-alert-triage.plist",
+                 "com.kipi.owner-assaf-route.plist"):
+        text = (QDIR / "scripts" / name).read_text(encoding="utf-8")
+        assert "<key>StartInterval</key><integer>7200</integer>" in text, name
+        assert "<key>StartCalendarInterval</key>" not in text, name
+
+
+def test_a_changed_pinned_schedule_is_reinstalled_by_the_stall_check():
+    spec = importlib.util.spec_from_file_location(
+        "stall_check_from_hold_census", QDIR / "scripts" / "stall-check.py")
+    sc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sc)
+
+    class Health:
+        def _disabled_labels(self):
+            return set()
+
+        def plist_drift_findings(self):
+            return [{"subject": "com.kipi.linear-dor", "title": "installed job drifted",
+                     "body": "x"}]
+
+        def heal_plist_drift(self, found):
+            return [], [f["subject"] for f in found]
+
+    lines, left = sc.schedule_drift(True, Health(), {"com.kipi.linear-dor"})
+    assert left == [] and lines == [
+        "REINSTALLED com.kipi.linear-dor: its installed plist was not main's (ASK-7914)"]

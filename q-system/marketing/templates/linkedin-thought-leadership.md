@@ -18,13 +18,11 @@
 **Hook (1-2 sentences):**
 - Scar or sharp observation from real experience
 - Pattern-interrupt: something unexpected or contrarian
-- NOT: "I'm excited to share..." or "In today's landscape..."
 
-**Body (3-5 short paragraphs):**
+**Body (3-5 paragraphs):**
 - Develop the point with specifics
 - Sharp contrast where the material earns it -- stated directly, not the "X isn't Y. It's Z." reveal scaffold (real but sparse in his writing; 2+ reveals in a short post reads as AI -- density is the tell, not presence)
 - Include at least one real example or named experience
-- Short paragraphs (1-3 sentences each)
 
 **Close:**
 - Question-as-dagger (exposes an uncomfortable truth) OR
@@ -48,8 +46,6 @@ See `04-post-visuals.md` for full decision matrix.
 
 - Sounds like the founder, not a content marketer
 - At least one scar/real experience reference
-- Zero banned AI words
-- Sentence length varies
 - Under 250 words
 - No product pitch (unless specifically requested)
 

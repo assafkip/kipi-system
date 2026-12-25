@@ -755,14 +755,14 @@ class SharedTemp(unittest.TestCase):
         age(d, hours)
         return d
 
-    def run_now(self, rule="systmp-ticket-scratch", live=()):
+    def run_now(self, rule="systmp-ticket-scratch", live=(), ahead_h=30):
         # ctime cannot be set, so the clock moves forward instead of the files back.
-        os.environ["JANITOR_NOW"] = str(time.time() + 30 * 3600)
+        os.environ["JANITOR_NOW"] = str(time.time() + ahead_h * 3600)
         self.addCleanup(os.environ.pop, "JANITOR_NOW", None)
         return self.e.run(rule, live=live)
 
-    def gone(self, d, rule="systmp-ticket-scratch", live=()):
-        r = self.run_now(rule, live=live)
+    def gone(self, d, rule="systmp-ticket-scratch", live=(), ahead_h=30):
+        r = self.run_now(rule, live=live, ahead_h=ahead_h)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         return not os.path.exists(d)
 
@@ -811,7 +811,8 @@ class SharedTemp(unittest.TestCase):
         self.assertTrue(self.gone(self.folder("ask7392-home4-nAPWtR")))
 
     def test_idle_ticket_scratch_under_the_shared_opencode_folder_goes(self):
-        self.assertTrue(self.gone(self.folder("opencode", "red-ask7587-full.2Jjo1L")))
+        d = self.folder("opencode", "red-ask7587-full.2Jjo1L")
+        self.assertTrue(self.gone(d, rule="systmp-opencode"))
         self.assertTrue(os.path.isdir(os.path.join(self.e.systmp, "opencode")))
 
     def test_a_folder_with_no_ticket_in_its_name_stays(self):
@@ -856,6 +857,85 @@ class SharedTemp(unittest.TestCase):
         d = self.folder("pytest-of-me", "pytest-41")
         self.assertTrue(self.gone(d, rule="systmp-pytest"))
         self.assertTrue(os.path.isdir(os.path.dirname(d)))
+
+    def pytest_run(self, name, hours, pid=None):
+        """A run folder, last changed hours ago, with the lock pytest writes for pid."""
+        d = self.folder("pytest-of-me", name)
+        if pid is not None:
+            with open(os.path.join(d, ".lock"), "w") as fh:
+                fh.write(str(pid))
+        return d, {"ahead_h": hours, "rule": "systmp-pytest"}      # ctime: the clock moves
+
+    def test_a_killed_pytest_run_goes_after_an_hour(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        d, at = self.pytest_run("pytest-41", 0.9, dead.pid)
+        self.assertFalse(self.gone(d, **at))
+        self.assertTrue(self.gone(d, **dict(at, ahead_h=1.1)))
+
+    def test_a_pytest_run_whose_process_lives_stays(self):
+        d, at = self.pytest_run("pytest-41", 50, os.getpid())
+        self.assertFalse(self.gone(d, **at))
+
+    def test_a_dead_child_nobody_collected_does_not_keep_a_pytest_run(self):
+        child = subprocess.Popen(["true"])
+        self.addCleanup(child.wait)
+        for _ in range(100):
+            state = subprocess.run(["ps", "-p", str(child.pid), "-o", "stat="],
+                                   capture_output=True, text=True).stdout.strip()
+            if state.startswith("Z"):
+                break
+            time.sleep(0.1)
+        self.assertTrue(state.startswith("Z"), state)
+        d, at = self.pytest_run("pytest-41", 1.1, child.pid)
+        self.assertTrue(self.gone(d, **at))
+
+    def test_a_process_younger_than_the_lock_does_not_keep_a_pytest_run(self):
+        later = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(later.wait)
+        self.addCleanup(later.kill)
+        d, at = self.pytest_run("pytest-41", 1.1, later.pid)
+        self.assertFalse(self.gone(d, **at))
+        written = time.time() - 60
+        os.utime(os.path.join(d, ".lock"), (written, written))
+        self.assertTrue(self.gone(d, **at))
+
+    def test_a_pytest_lock_that_names_no_process_keeps_the_run(self):
+        d, at = self.pytest_run("pytest-41", 50, "")
+        self.assertFalse(self.gone(d, **at))
+
+    def test_a_file_dated_ahead_does_not_keep_a_pytest_run(self):
+        d, at = self.pytest_run("pytest-41", 1.1)
+        future = time.time() + 86400 * 365 * 100
+        os.utime(os.path.join(d, "f.txt"), (future, future))
+        self.assertTrue(self.gone(d, **at))
+
+    def test_an_older_entry_does_not_hide_a_fresh_one_in_a_pytest_run(self):
+        # The walk may stop at the first entry that is young, and only at the rule's own bound.
+        d, at = self.pytest_run("pytest-41", 0)
+        os.makedirs(os.path.join(d, "a"))
+        time.sleep(2)
+        fresh = os.path.join(d, "f.txt")
+        with open(fresh, "a") as fh:
+            fh.write("y")
+        at["ahead_h"] = (os.stat(fresh).st_ctime + 3599 - time.time()) / 3600
+        self.assertFalse(self.gone(d, **at))
+        self.assertTrue(self.gone(d, **dict(at, ahead_h=at["ahead_h"] + 0.1)))
+
+    def test_a_killed_gate_run_leaves_nothing_for_good(self):
+        # capability-gate.py removes its folder itself, unless it is killed (PR 1685). A test's
+        # repo in it made the rule for the empty folder keep the whole of it.
+        gate = os.path.join(self.e.tmpbase, "T", "pytest-of-gate-ab12")
+        run = os.path.join(gate, "pytest-of-me", "pytest-0")
+        repo = os.path.join(run, "test_x0")
+        os.makedirs(repo)
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        age(gate, 30)
+        self.gone(run, rule="tmp-test-prefixes")
+        self.assertTrue(os.path.isdir(run))
+        self.assertTrue(self.gone(run, rule="systmp-pytest"))
+        age(gate, 30)
+        self.assertTrue(self.gone(gate, rule="tmp-test-prefixes"))
 
     def test_every_document_suffix_and_an_invoice_folder_are_saved(self):
         d = os.path.join(self.e.systmp, "ASK-2026-invoices")

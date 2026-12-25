@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Worktree reaper and disk-floor alarm, every 2 hours (ASK-2882, ASK-7156).
+<!-- Worktree reaper and disk-floor alarm, every 30 minutes (ASK-2882, ASK-7156,
+     ASK-7562).
      TEMPLATE, not a loadable plist: __KIPI_REPO__ and __HOME__ are materialized by
      install-plist.sh. kipi update arms it (ASK-1130).
      Install by hand: bash q-system/.q-system/scripts/install-plist.sh com.kipi.worktree-reaper
@@ -11,11 +12,15 @@
      free space is still under the floor in worktree-reaper.json. It files no
      ticket (founder ruling 2026-12-21, ASK-7790).
 
-     Every 2 hours (ASK-7156, founder 2026-12-16), because five build lanes filled
-     the disk faster than a daily pass could clear it. Runs now overlap working
-     hours, so the "a process is in it", lock and open-PR checks are what keep a
-     live tree. A clean tree is removed after min_idle_hours idle. A dirty tree is
-     removed after salvage_idle_hours idle, with its tracked and untracked work
+     Every 30 minutes (ASK-7562, 2026-12-24). When free space is at or above
+     short_wait_below_gb, the job skips a pass unless the last full run started at
+     least 2 hours ago, so a roomy disk keeps the old cadence. Below that figure
+     every pass is full and a merged PR waits 0 instead of min_idle_hours. Runs
+     overlap working hours, so the "a process is in it", lock, lane-marker and
+     open-PR checks keep a live tree. A clean merged or already-on-main tree is
+     removed after min_idle_hours idle; an open PR's tree after open_pr_idle_hours
+     idle when it is on origin and its ticket has no live lane marker. A dirty tree
+     is removed after salvage_idle_hours idle, with its tracked and untracked work
      saved to a ref and bundle first; its git-ignored files are not saved. -->
 <plist version="1.0">
 <dict>
@@ -28,7 +33,7 @@
     <string>--apply</string>
   </array>
   <key>StartInterval</key>
-  <integer>7200</integer>
+  <integer>1800</integer>
   <key>RunAtLoad</key>
   <false/>
   <key>EnvironmentVariables</key>

@@ -10,12 +10,15 @@ The scar: chief PR #395 merged with .prd-os/issues/gs-runtime-checkout.md in-pro
 """
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -28,10 +31,13 @@ g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 
 FAILS: list[str] = []
+PASSED: list[str] = []
+BEGAN = time.perf_counter()
 
 
 def check(name, got, want):
     if got == want:
+        PASSED.append(name)
         print(f"  ok   {name}")
     else:
         print(f"  FAIL {name}: got {got!r}, want {want!r}")
@@ -59,6 +65,42 @@ split = [("added", ".prd-os/issues/a-one.md"), ("added", ".prd-os/issues/a-two.m
 check("a split PR that adds open specs merges",
       g.verdict(pr(branch="plan/split-p", title="PRD p split into 2 issues"), split, {"a-one", "a-two"},
                 reader({"a-one": "open", "a-two": "open"})), "")
+
+print("-- verdict(), several PRs on one ticket (ASK-4947)")
+tick, two = pr("sana/ask-7444-janitor", "A janitor rule (ASK-7444)"), ("added", ".prd-os/issues/ASK-7444-janitor.md")
+ids = {"ASK-7444", "ASK-7444-janitor"}
+shut = {"ASK-7444": "closed"}
+asked = functools.partial(g.verdict, own_order=True)
+said = asked(tick, CODE, ids, reader(shut))
+check("an order that another PR closed does not cover this one", "another PR closed it" in said, True)
+check("... and the line names both ways out", ("reopen ASK-7444 " in said, "ASK-7444-<word>.md" in said), (True, True))
+check("... and an unattended road, which can bring no order, is not held for it",
+      g.verdict(tick, CODE, {"ASK-7444"}, reader(shut)), "")
+check("the ticket's order closed in this PR merges",
+      asked(tick, CODE + [("modified", ".prd-os/issues/ASK-7444.md")], {"ASK-7444"}, reader(shut)), "")
+check("a PR of notes only needs no order of its own",
+      asked(tick, [("added", ".prd-os/reviews/ASK-7444/n.json")], {"ASK-7444"}, reader(shut)), "")
+check("a second order, closed here, merges while the first PR's order is still open",
+      asked(tick, CODE + [two], ids, reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})), "")
+check("... also when the body refers to the ticket, as PR #1644 does",
+      asked({**tick, "body": "Refs ASK-7444"}, CODE + [two], ids,
+                reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})), "")
+for state in ("open", "in-progress"):
+    check(f"a second order that reads {state} is refused",
+          f"ASK-7444-janitor.md reads status: {state}" in
+          asked(tick, CODE + [two], ids, reader({**shut, "ASK-7444-janitor": state})), True)
+check("another ticket's order does not stand in for this one",
+      "ASK-7444.md reads status: in-progress" in
+      asked(tick, CODE + [("added", ".prd-os/issues/ASK-74.md")], ids | {"ASK-74"},
+                reader({"ASK-7444": "in-progress", "ASK-74": "closed"})), True)
+
+half = CODE + [two], ids, reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})
+check("... and an unattended road still refuses while the ticket's order is in progress (PR 1688, second reader)",
+      "ASK-7444.md reads status: in-progress" in g.verdict(tick, *half), True)
+sub = pr("sana/ask-7444", "The janitor (ASK-7444-janitor)"), CODE + [("modified", ".prd-os/issues/ASK-7444.md")], ids, \
+    reader({**shut, "ASK-7444-janitor": "open"})
+check("a second order that the title names is judged, whoever asks, when the PR brings only the first",
+      ["ASK-7444-janitor.md reads status: open" in v(*sub) for v in (asked, g.verdict)], [True, True])
 
 print("-- verdict(), the edges")
 in_diff = CODE + [("modified", ".prd-os/issues/gs-x.md")]
@@ -98,6 +140,38 @@ check("spec_status reads frontmatter only",
       (g.spec_status("---\nid: x\nstatus: closed\n---\nstatus: open\n"), g.spec_status("status: closed\n"),
        g.spec_status("---\nid: x\n---\nstatus: closed\n")), ("closed", "", ""))
 
+print("-- the run step (ASK-4947, reopened)")
+closes = CODE + [("modified", ".prd-os/issues/gs-x.md")]
+closed_x = reader({"gs-x": "closed", "gs-y": "closed"})
+check("a closed spec whose run nobody named is refused",
+      "gs-x.md reads closed, but it has a run_step" in g.verdict(pr(branch="feat/y", title="y"), closes, {"gs-x"},
+                                                                 closed_x, lambda sid: True), True)
+check("a closed spec whose receipt names the run merges",
+      g.verdict(pr(branch="feat/y", title="y"), closes, {"gs-x"}, closed_x, lambda sid: False), "")
+check("an in-progress spec is refused, whatever its receipt says",
+      "reads status: in-progress" in g.verdict(pr(branch="feat/y", title="y"), closes, {"gs-x"},
+                                               reader({"gs-x": "in-progress"}), lambda sid: False), True)
+check("a closed spec the title names and this PR does not touch is not asked",
+      g.verdict(pr(branch="feat/y", title="gs-y again"), CODE, {"gs-y"}, closed_x, lambda sid: True), "")
+row = {"issue_id": "gs-x", "closed_at": "2026-12-24T04:00:00Z"}
+later = {**row, "closed_at": "2026-12-24T05:00:00Z"}
+back = {"issue_id": "gs-x", "reopened_at": "2026-12-24T04:30:00Z", "reopened_from": "a" * 40}
+pend = {**row, "after_the_merge": "pending"}
+check("a reopen takes the close before it back, and a newer close stands again",
+      [g.run_said(r, "gs-x") for r in ([pend, back], [back, pend], [pend, {**back, "reopened_at": row["closed_at"]}],
+                                       [back], [pend, back, {**later, "after_the_merge": "pending"}],
+                                       [pend, {**back, "issue_id": "gs-y"}])],
+      [False, False, False, False, True, True])
+check("run_said reads the newest close row of that spec only",
+      [g.run_said(r, "gs-x") for r in (
+          [], [row], [{**row, "after_the_merge": "pending"}], [{**row, "ran_evidence": {"exit_code": 0}}],
+          [{**row, "after_the_merge": "done"}], [{**row, "issue_id": "gs-y", "after_the_merge": "pending"}],
+          [{**row, "after_the_merge": "pending"}, later], [{**later, "after_the_merge": "pending"}, row])],
+      [False, False, True, True, False, False, False, True])
+check("has_run_step reads frontmatter only",
+      [g.has_run_step(t) for t in ("---\nrun_step: \"x\"\n---\n", "---\nid: x\n---\nrun_step: x\n",
+                                   "---\nrun_step: \"\"\n---\n", "")], [True, False, False, False])
+
 # ---------------------------------------------------------------- fake gh
 tmp = Path(tempfile.mkdtemp(prefix="spec-gate-test-"))
 bindir = tmp / "bin"
@@ -128,9 +202,14 @@ if args[0] == "api" and "contents/.prd-os/issues?" in joined:
     sys.exit(0)
 if args[0] == "api" and "contents/.prd-os/issues/" in joined:
     sid = joined.split("contents/.prd-os/issues/")[1].split(".md")[0]
+    if "?ref=main" in joined and "base" in st:
+        print("---\\nid: " + sid + "\\nstatus: " + st["base"] + "\\n---"); sys.exit(0)
     if sid not in st["specs"]:
         print("HTTP 404: Not Found", file=sys.stderr); sys.exit(1)
-    print("---\\nid: " + sid + "\\nstatus: " + st["specs"][sid] + "\\n---\\n"); sys.exit(0)
+    step = "run_step: " + json.dumps(st["run_step"]) + "\\n" if st.get("run_step") else ""
+    print("---\\nid: " + sid + "\\nstatus: " + st["specs"][sid] + "\\n" + step + "---\\n"); sys.exit(0)
+if args[0] == "api" and "contents/.prd-os/receipts.d/" in joined:
+    print(json.dumps(st["receipts"][joined.split("/contents/")[1].split("?")[0]])); sys.exit(0)
 print("fake gh: unhandled " + joined, file=sys.stderr); sys.exit(1)
 """)
 (bindir / "gh").chmod(0o755)
@@ -149,8 +228,18 @@ def setup(spec_status, armed=False, reads502=False):
     calls.write_text("")
 
 
-def cli(n="395"):
-    p = subprocess.run([sys.executable, str(GATE), n, "--dir", str(repo)], capture_output=True, text=True, env=env)
+def setup_run(status, receipt=None, base="in-progress"):
+    """A PR that changes a spec with a run step and adds one close receipt, or none."""
+    path = ".prd-os/receipts.d/20261224T040000000000Z-receipt-0123456789abcdef.jsonl"
+    setup(status)
+    st = json.loads(state.read_text())
+    st.update(run_step="gh run list --limit 1", base=base, receipts={path: receipt} if receipt else {})
+    st["files"] = CODE + [["modified", ".prd-os/issues/gs-runtime-checkout.md"]] + [["added", p] for p in st["receipts"]]
+    state.write_text(json.dumps(st))
+
+
+def cli(n="395", *more):
+    p = subprocess.run([sys.executable, str(GATE), n, "--dir", str(repo), *more], capture_output=True, text=True, env=env)
     return p.returncode, p.stdout.strip()
 
 
@@ -162,6 +251,58 @@ check("in-progress spec -> exit 2 with the refusal line", (rc, "gs-runtime-check
 setup("closed")
 check("closed spec -> exit 0, silent", cli(), (0, ""))
 check("a PR URL is accepted (lessons-daily.sh holds one)", cli("https://github.com/o/r/pull/395"), (0, ""))
+CLOSE = {"issue_id": "gs-runtime-checkout", "closed_at": "2026-12-24T04:00:00Z"}
+PEND = {**CLOSE, "after_the_merge": "pending"}
+for label, args, want in (
+        ("a closed spec with a run step and a pending receipt -> exit 0", ("closed", PEND), 0),
+        ("... with a receipt that says it ran -> exit 0", ("closed", {**CLOSE, "ran_evidence": {"exit_code": 0}}), 0),
+        ("... with a receipt silent on the run -> exit 2", ("closed", CLOSE), 2),
+        ("... with `closed` typed in and no receipt -> exit 2", ("closed", None), 2),
+        ("... already closed on the base, only edited here -> exit 0", ("closed", None, "closed"), 0),
+        ("... closed again here with a silent receipt -> exit 2", ("closed", CLOSE, "closed"), 2),
+        ("... reopened here and closed by hand -> exit 2",
+         ("closed", {"issue_id": "gs-runtime-checkout", "reopened_at": "2026-12-24T04:00:00Z"}, "closed"), 2),
+        ("PR 1550's shape, in-progress with a pending receipt -> exit 2", ("in-progress", PEND), 2)):
+    setup_run(*args)
+    check(label, cli()[0], want)
+print("-- the verify job: red only when auto-merge is on and the order is open")
+for label, spec_now, armed, down, want, words in (
+        ("armed and open", "in-progress", "true", False, 1, ("NOT A TEST FAILURE", "#395", "gs-runtime-checkout", "push")),
+        ("armed and closed", "closed", "true", False, 0, ("no open work order",)),
+        ("not armed and open", "in-progress", "false", False, 0, ("auto-merge is off", "gs-runtime-checkout")),
+        ("GitHub not readable", "in-progress", "true", True, 0, ("not checked", "COULD NOT TELL"))):
+    setup(spec_now, reads502=down)
+    rc, out = cli("395", "--ci-armed", armed)
+    check(f"{label} -> exit {want}", (rc, [w for w in words if w not in out]), (want, []))
+# ASK-4947: one call after the other outran the merge hook's 4 s, and five real PRs went through.
+# Each pair below must be in flight together: a call that waits alone says so.
+pairs = {"view": threading.Barrier(2), "text": threading.Barrier(2)}
+alone, seen, real_gh = [], [], g.gh
+
+
+def paired_gh(args, cwd, until=None):
+    seen.append(tuple(args))
+    joined = " ".join(args)
+    kind = "view" if args[1] == "view" or "/files" in joined else "text" if "contents/.prd-os/issues/" in joined else ""
+    if kind:
+        try:
+            pairs[kind].wait(timeout=10)
+        except threading.BrokenBarrierError:
+            alone.append(joined[:60])
+    p = subprocess.run([str(bindir / "gh")] + args, capture_output=True, text=True, env=env, cwd=cwd)
+    if p.returncode:
+        raise FileNotFoundError(p.stderr)
+    return p.stdout
+
+
+setup_run("in-progress", PEND)
+g.gh = paired_gh
+try:
+    rc, _ = g.check("395", str(repo))
+finally:
+    g.gh = real_gh
+check("the view and the files, then the order at both ends, are asked side by side and once",
+      (rc, alone, len(seen) - len(set(seen))), (2, [], 0))
 calls.write_text("")
 p = subprocess.run([sys.executable, str(GATE), "395", "--dir", str(nospec)], capture_output=True, text=True, env=env)
 check("a checkout with no .prd-os/issues is allowed with no gh call",
@@ -258,3 +399,5 @@ if FAILS:
     print(f"FAIL: {len(FAILS)} check(s): " + "; ".join(FAILS))
     sys.exit(1)
 print("all spec-merge-gate checks passed")
+# CI's re-verify of a closed order reads this shape and refuses a test that prints no count.
+print(f"{len(PASSED)} passed in {time.perf_counter() - BEGAN:.2f}s")

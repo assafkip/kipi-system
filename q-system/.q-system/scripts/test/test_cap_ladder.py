@@ -45,9 +45,11 @@ def write_ladder_copy(path: Path, text: str) -> None:
     # ASK-7786: and merge-survival.py, the cap-rate counter it loads the same way.
     shutil.copy(SCRIPTS / "merge-survival.py", path.parent / "merge-survival.py")
     # ASK-3866: and approved_waits.py (with the ci-redrive.py slot rule it imports), which
-    # main() asks for every capped PR before a rung.
-    for name in ("approved_waits.py", "ci-redrive.py"):
+    # main() asks for every capped PR before a rung. road-08b: review-rounds.py, which
+    # the counted-round and unread-head reads load from beside the ladder.
+    for name in ("approved_waits.py", "ci-redrive.py", "review-rounds.py", "cap_states.py"):
         shutil.copy(SCRIPTS / name, path.parent / name)
+    shutil.copy(SCRIPTS.parent / "cap-states.json", path.parent / "cap-states.json")
 FAILS: list = []
 
 
@@ -64,6 +66,10 @@ open(os.environ["W"] + "/gh.log", "a").write(json.dumps(sys.argv[1:]) + "\n")
 w = json.load(open(world))
 a = sys.argv[1:]
 slug = a[a.index("-R") + 1] if "-R" in a else ""
+if not slug and a[:1] == ["api"]:
+    parts = a[1].split("/")
+    if len(parts) >= 3 and parts[0] == "repos":
+        slug = parts[1] + "/" + parts[2]
 def save(): json.dump(w, open(world, "w"))
 if a[:2] == ["pr", "list"] and "merged" in a:
     rows = w.get("merged", {}).get(slug, [])                 # ASK-7786 cap-rate denominator
@@ -86,14 +92,37 @@ elif a[:2] == ["pr", "list"]:
     print(json.dumps([p for p in w.get(slug, []) if p["state"] == "OPEN"]))
 elif a[:2] == ["pr", "view"]:
     p = [p for p in w.get(slug, []) if str(p["number"]) == a[2]]
-    if "headRefOid" in a:                                  # ASK-7786: the live head
-        if w.get("head_fault"):
-            sys.exit(1)
-        print(p[0]["headRefOid"] if p else "")
-    elif "comments" in a:
-        print(json.dumps({"comments": w.get("comments", [])}))
+    if "--json" in a:
+        fields = a[a.index("--json") + 1].split(",")
+        if fields == ["headRefOid"]:
+            if w.get("head_view_fails") or w.get("head_fault"):
+                sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+            row = p[0] if p else {}
+            head = w.get("live_heads", {}).get(str(a[2]), row.get("headRefOid") or "")
+            if w.get("head_view_empty"):
+                head = ""
+            print(json.dumps({"headRefOid": head}) if "--jq" not in a else head)
+        elif fields == ["comments"]:
+            print(json.dumps({"comments": w.get("comments", [])}))
+        elif set(fields) == {"number", "state", "headRefName", "headRefOid"}:
+            row = p[0] if p else {}
+            print(json.dumps({k: row.get(k) for k in fields}))
+        else:
+            print(p[0]["state"] if p else "CLOSED")
     else:
         print(p[0]["state"] if p else "CLOSED")
+    if w.get("drop_linear_at_head_read"):
+        try:
+            os.remove(os.environ["CAP_LADDER_LINEAR_FIXTURE"])
+        except OSError:
+            pass
+elif a[:2] == ["pr", "reopen"]:
+    if w.get("reopen_fails"):
+        sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+    for p in w.get(slug, []):
+        if str(p["number"]) == a[2]:
+            p["state"] = "OPEN"
+    save()
 elif a[:2] == ["pr", "close"]:
     if w.get("close_fails"):
         sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
@@ -105,9 +134,26 @@ elif a[:1] == ["api"]:
     path, jq = a[1], a[-1]
     if path.endswith("/commits/main"):
         print(w.get("main_sha", "m1"))
+    elif "/git/ref/heads/" in path:                           # the branch at close time
+        if w.get("ref_read_fails"):
+            sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+        branch = path.split("/git/ref/heads/", 1)[1]
+        if branch in w.get("branch_heads", {}):
+            print(w["branch_heads"][branch])
+        else:
+            row = next((p for p in w.get(slug, []) if p.get("headRefName") == branch
+                        and p.get("state") == "OPEN"), None)
+            head = (w.get("live_heads", {}).get(str((row or {}).get("number")),
+                    (row or {}).get("headRefOid") or "") if row else "")
+            if head:
+                print(head)
+            else:
+                sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
     elif "/git/matching-refs/heads/" in path:                 # a ticket's lane branches (ASK-7814)
         if w.get("refs_fail"):
             sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+        if not jq.startswith(".[]"):                          # the real answer is a list (road-08b dry run)
+            sys.stderr.write("expected an object but got: array ([])\n"); sys.exit(1)
         pre = path.split("/git/matching-refs/heads/", 1)[1]
         names = set(w.get("branch_heads", {})) | set(w.get("branches", {})) | set(w.get("lane_refs", []))
         print("\n".join("refs/heads/" + n for n in sorted(names) if n.startswith(pre)))
@@ -130,9 +176,17 @@ elif a[:1] == ["api"]:
             print(json.dumps(d)); sys.exit(0)
         if w.get("compare_fails"):
             sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
-        if b not in w.get("branches", {}):
-            sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
-        print(w["branches"][b] if jq == ".ahead_by" else json.dumps(w.get("branch_files", [])))
+        branches = w.get("branches", {})
+        if b in branches:
+            ahead = branches[b]
+        else:
+            row = next((p for p in w.get(slug, []) if b in (p.get("headRefOid"),
+                        w.get("live_heads", {}).get(str(p.get("number"))))), None)
+            if row is not None:
+                ahead = branches.get(row.get("headRefName"), 0)
+            else:
+                sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
+        print(ahead if jq == ".ahead_by" else json.dumps(w.get("branch_files", [])))
     elif "/compare/" in path:
         print(json.dumps(w.get("changed", [])))
 elif a[:2] == ["pr", "create"]:
@@ -185,6 +239,10 @@ print("alert-to-linear: filed ASK-9000 https://linear.app/ask-consulting/issue/A
 '''
 
 RCA = "SURFACE: s\nSTRUCTURAL: t\nSTOP: u\nNEXT: do the thing in q-system/x.py\nREFUTE: run y\n"
+EVIDENCE = "EVIDENCE: gh pr checks 10; every required check passed\n"
+CLOSE_ANSWER = RCA + "DECISION: CLOSE\n" + EVIDENCE
+SPLIT_ANSWER = (RCA + "DECISION: SPLIT\nSUBTICKET: part one :: one works\n"
+                "SUBTICKET: part two :: two works\n")
 
 
 def make_world(tmp: Path) -> dict:
@@ -231,6 +289,8 @@ def make_world(tmp: Path) -> dict:
     return {
         "W": str(tmp), "PATH": os.environ.get("PATH", ""), "HOME": str(tmp),
         "CAP_LADDER_STATE": str(tmp / "state/state.json"),
+        "CAP_LADDER_FINISH_RUNS": str(tmp / "state/finish-runs.jsonl"),
+        "CAP_LADDER_RUNS": str(tmp / "state/runs.jsonl"),
         "CAP_LADDER_REPORT": str(tmp / "state/report.json"),
         "CAP_LADDER_BLOCKERS": str(tmp / "kipi/cap-ladder-blockers.json"),
         "CAP_LADDER_STATUS": str(tmp / "state/morning-status.jsonl"),
@@ -258,9 +318,40 @@ def make_world(tmp: Path) -> dict:
     }
 
 
+def mark_open_heads_read(env: dict) -> None:
+    """Mark every open PR head read, unless CAP_TEST_UNREAD asks for a new head.
+
+    Most worlds hold no review files, so without this every head is unread and the
+    unread-head review answers before the rung under test.
+    """
+    if env.get("CAP_TEST_UNREAD") or not env.get("CAP_LADDER_REVIEWS"):
+        return
+    try:
+        w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+    except (OSError, ValueError, KeyError):
+        return
+    Path(env["CAP_LADDER_REVIEWS"]).mkdir(parents=True, exist_ok=True)
+    for slug, prs in w.items():
+        for pr in prs if isinstance(prs, list) else []:
+            if isinstance(pr, dict) and pr.get("state") == "OPEN" and pr.get("headRefOid"):
+                mark_read(env, slug, w.get("live_heads", {}).get(str(pr.get("number"))) or pr["headRefOid"])
+
+
+def ladder_result(env: dict, *args, script: Path = LADDER) -> subprocess.CompletedProcess:
+    mark_open_heads_read(env)
+    # The marker is the harness's switch, never a setting of the run under test.
+    run_env = {k: v for k, v in env.items() if k != "CAP_TEST_UNREAD"}
+    return subprocess.run([sys.executable, str(script), *args], env=run_env, capture_output=True, text=True, timeout=60)
+
+
 def ladder(env: dict, *args, script: Path = LADDER) -> str:
-    p = subprocess.run([sys.executable, str(script), *args], env=env, capture_output=True, text=True, timeout=60)
+    p = ladder_result(env, *args, script=script)
     return p.stdout + p.stderr
+
+
+def ladder_rc(env: dict, *args, script: Path = LADDER) -> tuple[int, str]:
+    p = ladder_result(env, *args, script=script)
+    return p.returncode, p.stdout + p.stderr
 
 
 def mark_read(env: dict, slug: str, *heads: str) -> None:
@@ -294,7 +385,7 @@ def led(env: dict, *op) -> None:
                     w["_rework"] = int(w.get("_rework", 0)) + 1
                     pr["headRefOid"] = format(w["_rework"], "x").rjust(40, "c")
         p.write_text(json.dumps(w))
-    if op and op[0] == "record-capout":
+    if op and op[0] == "record-capout" and not env.get("CAP_TEST_UNREAD"):
         for slug, prs in json.loads((Path(env["W"]) / "gh-world.json").read_text()).items():
             if "/" in slug and isinstance(prs, list):
                 mark_read(env, slug, *[pr["headRefOid"] for pr in prs if pr.get("headRefOid")])
@@ -313,6 +404,15 @@ def raised_prs(env: dict) -> list:
 
 def ledger_row(env: dict, issue: str) -> dict:
     return json.loads(Path(env["CAP_LADDER_ATTEMPTS"]).read_text()).get(issue) or {}
+
+
+def finish_ran(env: dict, issue: str, pr, branch: str = "sana/ask-1", head: str = "") -> None:
+    """The finish-runs.jsonl evidence the close rule needs, through the real verb."""
+    subprocess.run([sys.executable, str(LADDER), "finish-record", "--issue", issue,
+                    "--slug", "o/r", "--pr", str(pr), "--branch", branch,
+                    "--run-id", f"test-finish-{issue}-{pr}", "--outcome", "ran",
+                    "--head", head or "a" * 40], env=env, capture_output=True, text=True,
+                   check=True)
 
 
 def log(env: dict, name: str) -> list:
@@ -399,43 +499,102 @@ def case_rungs(script: Path = LADDER) -> bool:
         check("rung 3: needs-scope goes on and the drafter rewrites this one issue",
               ["label", "ASK-1", "needs-scope"] in log(env, "sync")
               and any("--issue" in c and "ASK-1" in c for c in log(env, "drafter")), log(env, "sync"))
-        check("rung 3: the comment says the next step is a decision, never a timed retry",
-              any(c[0] == "progress" and "never a timed retry" in c[2] for c in log(env, "sync")))
+        check("rung 3: the comment names rung 4 (finish), never a timed retry",
+              any(c[0] == "progress" and "rung 4 (finish)" in c[2] for c in log(env, "sync")))
         return a_clear
 
 
 def decision_world(answers: list):
+    """Rungs 1 to 3, then rung 4 (finish). The next cap is rung 5 (decide)."""
     td = tempfile.TemporaryDirectory()
     env = make_world(Path(td.name))
     three_rungs(env)
-    reset(env)
-    world(env, fable={"ASK-1": answers})
     at(env, 3)
     led(env, "record-capout", "ASK-1", "fourth cap")
+    ladder(env, "--apply")
+    finish_ran(env, "ASK-1", 10)
+    reset(env)
+    world(env, fable={"ASK-1": answers})
+    at(env, 4)
+    led(env, "record-capout", "ASK-1", "fifth cap")
     return td, env
 
 
+def finish_then_decide(env: dict, day: int, issue: str, why: str) -> str:
+    """A hold no longer closes the PR, so re-entry keeps the rung and decides on it.
+
+    decision_world already recorded a real finish run for the PR the release
+    reuses, so the next cap after the release goes straight to decide.
+    """
+    at(env, day)
+    led(env, "record-capout", issue, why)
+    return ladder(env, "--apply")
+
+
+def _pr_state(env: dict, number: int = 10) -> str:
+    w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+    return next((p.get("state") for p in w.get("o/r", []) if p.get("number") == number), "")
+
+
+def _report(env: dict) -> list:
+    p = Path(env["CAP_LADDER_REPORT"])
+    return (json.loads(p.read_text()).get("rows") or []) if p.exists() else []
+
+
 def case_decisions() -> None:
-    td, env = decision_world([RCA + "DECISION: SPLIT\nSUBTICKET: part one :: one works\nSUBTICKET: part two :: two works\n"])
+    # A SPLIT answer is refused: the ladder files no ticket, leaves the PR open,
+    # and the decide rung ends with a red row after two unusable answers.
+    td, env = decision_world([SPLIT_ANSWER, SPLIT_ANSWER])
     out = ladder(env, "--apply")
     w = writes(env)
-    check("SPLIT: two sub-tickets filed, each with a DoR, and the parent closes Done",
-          sum(1 for x in w if x["op"] == "create" and "Definition of Ready" in x["description"]) == 2
-          and {"op": "state", "issue": "ASK-1", "type": "completed"} in w
-          and any(c[0] == "progress" and "Split into" in c[2] for c in log(env, "sync")), (w, out))
+    red = [r for r in _report(env) if r.get("issue") == "ASK-1" and r.get("red")]
+    check("SPLIT is refused: 0 tickets, the PR stays open, the decide row is red",
+          not any(x["op"] == "create" for x in w)
+          and not any(x["op"] == "state" and x.get("type") == "completed" for x in w)
+          and _pr_state(env) == "OPEN" and red
+          and "SPLIT is not an option any more" in out, (w, out, red))
+    fable = log(env, "fable")
+    second_reason = fable[-1][fable[-1].index("--reason") + 1]
+    check("both decision asks use --decide any, and the second reason keeps why and adds the refusal",
+          sum(1 for c in fable if c[:2] == ["--kind", "rca"]) == 2
+          and all(c[c.index("--decide") + 1] == "any" for c in fable)
+          and second_reason.startswith("capout cap (capout); ")
+          and "SPLIT is not an option any more" in second_reason,
+          fable)
     td.cleanup()
 
-    td, env = decision_world([RCA + "DECISION: CLOSE\n"])
+    td, env = decision_world([CLOSE_ANSWER])
     ladder(env, "--apply")
-    check("CLOSE: Canceled, one comment that carries the RCA path",
-          {"op": "state", "issue": "ASK-1", "type": "canceled"} in writes(env)
-          and any(c[0] == "progress" and "rca-ASK-1" in c[2] for c in log(env, "sync")), writes(env))
+    w = writes(env)
+    st = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
+    check("CLOSE with evidence: Canceled, the evidence is on the cancel comment and the PR comment",
+          {"op": "state", "issue": "ASK-1", "type": "canceled"} in w
+          and any(c[0] == "progress" and "rca-ASK-1" in c[2] and "every required check passed" in c[2]
+                  for c in log(env, "sync"))
+          and any(c[:2] == ["pr", "close"] and "every required check passed" in " ".join(c)
+                  for c in log(env, "gh")), (w, log(env, "sync"), log(env, "gh")))
+    check("a decide that was applied adds history rung 5 and the PR's own branch",
+          (st.get("ASK-1", {}).get("history") or [{}])[-1].get("rung") == 5
+          and (st["ASK-1"]["history"][-1].get("branch") == "sana/ask-1"), st)
+    check("the canceled head was saved before the cancel",
+          bool(st["ASK-1"].get("canceled_head"))
+          and st["ASK-1"].get("canceled_head") == (st["ASK-1"].get("decision") or {}).get("decided_head"),
+          st)
+    td.cleanup()
+
+    no_evidence = RCA + "DECISION: CLOSE\n"
+    td, env = decision_world([no_evidence, no_evidence])
+    out = ladder(env, "--apply")
+    check("CLOSE without an EVIDENCE line is refused: nothing canceled, the PR stays open, red",
+          not any(x["op"] == "state" and x.get("type") == "canceled" for x in writes(env))
+          and _pr_state(env) == "OPEN" and "EVIDENCE" in out
+          and any(r.get("issue") == "ASK-1" and r.get("red") for r in _report(env)),
+          (writes(env), out))
     td.cleanup()
 
     # PR #903 round 1, Codex P2: a CLOSE whose cancel failed is retried AS
-    # DECIDED. The second answer would be a SPLIT, so a fresh decide() shows.
-    td, env = decision_world([RCA + "DECISION: CLOSE\n",
-                              RCA + "DECISION: SPLIT\nSUBTICKET: a :: a works\nSUBTICKET: b :: b works\n"])
+    # DECIDED. The second answer is another valid CLOSE, so a fresh decide() shows.
+    td, env = decision_world([CLOSE_ANSWER, CLOSE_ANSWER])
     env["CAP_LADDER_LINEAR_FAIL"] = "state"
     ladder(env, "--apply")
     env.pop("CAP_LADDER_LINEAR_FAIL")
@@ -484,17 +643,19 @@ def case_decisions() -> None:
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON waiting for the vendor to answer\n",
                               RCA + "DECISION: SPLIT\nSUBTICKET: a :: b\n"])
     out = ladder(env, "--apply")
-    check("a free-text BLOCKED-ON is refused and the agent is asked again for SPLIT or CLOSE only",
-          "free text" in out and any("split-close" in c for c in log(env, "fable"))
-          and any(x["op"] == "create" for x in writes(env)), out)
+    check("a free-text BLOCKED-ON and then SPLIT are both refused: no ticket, PR open, red",
+          "free text" in out and "SPLIT is not an option any more" in out
+          and not any(x["op"] == "create" for x in writes(env)) and _pr_state(env) == "OPEN"
+          and any(r.get("issue") == "ASK-1" and r.get("red") for r in _report(env)),
+          (out, writes(env)))
     td.cleanup()
 
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON ASK-51\n", RCA + "no decision here\n"])
     out = ladder(env, "--apply")
     w = writes(env)
-    made = [x for x in w if x["op"] == "create"]
-    check("a blocker with no owner is refused; two invalid answers default to SPLIT on the RCA's findings",
-          "no owner" in out and len(made) == 1 and "do the thing" in made[0]["description"], (out, w))
+    check("a blocker with no owner is refused; two unusable answers leave no ticket and a red row",
+          "no owner" in out and not any(x["op"] == "create" for x in w)
+          and any(r.get("issue") == "ASK-1" and r.get("red") for r in _report(env)), (out, w))
     td.cleanup()
 
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: spend: approve the vendor plan\n"])
@@ -508,15 +669,14 @@ def case_decisions() -> None:
 
     td, env = decision_world([""])
     ladder(env, "--apply")
-    rep = json.loads(Path(env["CAP_LADDER_REPORT"]).read_text())["rows"]
+    rep = _report(env)
     check("a capped ticket with no decision record is RED in the report, never silent",
           any(r["issue"] == "ASK-1" and r.get("red") and r.get("decision") is None for r in rep)
           and ledger_row(env, "ASK-1").get("capout") is True, rep)
     td.cleanup()
 
     # ASK-6025: markdown is handled in ONE place, normalize_answer(), applied in
-    # decide() before every parser. A miss is two refusals and the SPLIT default,
-    # or (round 2) a parsed SPLIT that drops its named sub-tickets.
+    # decide() before every parser.
     spec = importlib.util.spec_from_file_location("cap_ladder_norm", LADDER)
     cl = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cl)
@@ -554,34 +714,104 @@ def case_decisions() -> None:
           and not any(x["op"] == "create" for x in writes(env)), writes(env))
     td.cleanup()
 
-    # The recorded 5-2 ASK-5322 answer, bolded the way 5-2 bolds its triage labels
-    # (**DIAGNOSIS:**), plus a bulleted bold sub-ticket. Every named title survives.
+    # The recorded 5-2 ASK-5322 answer, bolded the way 5-2 bolds its triage labels.
     rec = (Path(__file__).resolve().parent / "fixtures/fable-rung4/ask-5322-fable-5-2.md").read_text()
-    names = [t for t, _o in cl.SUB_RE.findall(rec)]
     bold = re.sub(r"^(SURFACE|STRUCTURAL|STOP|NEXT|REFUTE|DECISION):", r"**\1:**", rec, flags=re.M)
     bold = re.sub(r"^SUBTICKET: (.+?) :: ", r"- **SUBTICKET:** **\1** :: ", bold, flags=re.M)
-    td, env = decision_world([bold])
-    ladder(env, "--apply")
-    made = [x["title"] for x in writes(env) if x["op"] == "create"]
-    check("a bold 5-2 SPLIT with 4 bulleted bold sub-tickets files those 4 by name and completes the parent",
-          len(names) == 4 and made == names
-          and {"op": "state", "issue": "ASK-1", "type": "completed"} in writes(env), (names, made))
-    td.cleanup()
+    check("the recorded and bolded answers still parse as SPLIT, so the refusal is of a real decision",
+          cl.last_decision(cl.normalize_answer(rec)).group(1) == "SPLIT"
+          and cl.last_decision(cl.normalize_answer(bold)).group(1) == "SPLIT")
+    for label, answer in (("bolded", bold), ("recorded", rec)):
+        td, env = decision_world([answer, answer])
+        out = ladder(env, "--apply")
+        w = writes(env)
+        check(f"{label} claude-fable-5-2 SPLIT answer is refused: 0 tickets, PR open, red row",
+              not any(x["op"] == "create" for x in w)
+              and not any(x["op"] == "state" and x.get("type") == "completed" for x in w)
+              and _pr_state(env) == "OPEN"
+              and any(r.get("issue") == "ASK-1" and r.get("red") for r in _report(env))
+              and "SPLIT is not an option any more" in out, (w, out))
+        td.cleanup()
 
-    # ASK-6025: every fixture above is a hand-written bare line. This one is what
-    # claude-fable-5-2 really answered on a rebuilt ASK-5322 rung-4 packet. 5-2
-    # bolds its triage labels, and a bolded DECISION defaults to SPLIT after two
-    # refusals, so a model bump must prove its answer parses, not defaults.
-    real = (Path(__file__).resolve().parent / "fixtures/fable-rung4/ask-5322-fable-5-2.md").read_text()
-    td, env = decision_world([real])
-    ladder(env, "--apply")
-    w = writes(env)
-    check("a recorded claude-fable-5-2 rung-4 answer parses as SPLIT with its 4 sub-tickets, not defaulted",
-          sum(1 for x in w if x["op"] == "create") == 4
-          and {"op": "state", "issue": "ASK-1", "type": "completed"} in w
-          and not any("Defaulted to SPLIT" in str(c) for c in log(env, "sync"))
-          and sum(1 for c in log(env, "fable") if c[:2] == ["--kind", "rca"]) == 1, (w, log(env, "sync")))
-    td.cleanup()
+
+def _merged_read_world(td: str, fault: bool) -> dict:
+    env = make_world(Path(td))
+    env["CAP_TEST_NO_REWORK"] = "1"
+    issue, pr, branch = "ASK-1", 10, "sana/ask-1"
+    old_head, head = "a" * 40, "c" * 40
+    names = {1: "rca", 2: "runner", 3: "rescope", 4: "finish"}
+    history = [{"rung": r, "name": names[r],
+                "at": f"2026-11-0{3 + r}T00:00:00+00:00", "sigs": [], "rca": "x",
+                "new_pr": "", "head": old_head, "pr": pr, "branch": branch}
+               for r in range(1, 5)]
+    world(env, **{"o/r": [{"number": pr, "headRefName": branch, "headRefOid": head,
+                           "title": "fix (ASK-1)", "baseRefName": "main", "url": "u/10",
+                           "state": "OPEN"}],
+                   "branches": {branch: 2}, "branch_heads": {branch: head},
+                   "merged": {"o/r": [{"number": 9, "title": "x (ASK-1)",
+                                       "headRefName": "sana/ask-1-b",
+                                       "mergedAt": "2026-11-08T12:00:00Z"}]},
+                   "fable": {issue: [CLOSE_ANSWER]}})
+    Path(env["CAP_LADDER_STATE"]).parent.mkdir(parents=True, exist_ok=True)
+    Path(env["CAP_LADDER_STATE"]).write_text(json.dumps({issue: {
+        "rung": 4, "history": history, "handled_head": old_head,
+        "last_at": "2026-11-07T00:00:00+00:00"}}))
+    led(env, "record-capout", issue, "capped")
+    if fault:
+        gh = Path(env["W"]) / "bin/gh"
+        text = gh.read_text()
+        old = 'if a[:2] == ["pr", "list"] and "merged" in a:\n'
+        new = old + '    sys.stderr.write("HTTP 403: API rate limit exceeded\\n"); sys.exit(1)\n'
+        assert old in text
+        gh.write_text(text.replace(old, new, 1))
+    return env
+
+
+def case_merged_read_fault() -> None:
+    """A failed merged-PR read waits; it is not an empty merge history."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _merged_read_world(td, fault=True)
+        rc, out = ladder_rc(env, "--apply")
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get("ASK-1") or {}
+        rows = _report(env)
+        wait = "the merged PRs for ASK-1 could not be read"
+        check("merged read fault: the PR stays open, no rung and no model call",
+              rc == 0 and _pr_state(env) == "OPEN" and len(row.get("history") or []) == 4
+              and not log(env, "fable")
+              and not any(c[:2] == ["pr", "close"] for c in log(env, "gh")), (rc, out, row))
+        check("merged read fault: the report row names the unread merged list",
+              wait in out and any(r.get("waiting_on") == wait for r in rows), (out, rows))
+        with tempfile.TemporaryDirectory() as dry_td:
+            env = _merged_read_world(dry_td, fault=True)
+            dry = ladder(env)
+            check("merged read fault: a dry run prints the same wait",
+                  wait in dry, dry)
+    with tempfile.TemporaryDirectory() as td:
+        env = _merged_read_world(td, fault=False)
+        rc, out = ladder_rc(env, "--apply")
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get("ASK-1") or {}
+        wait = "the merged PRs for ASK-1 could not be read"
+        check("merged read ok: the merge still resets the branch count to rung 1",
+              rc == 0 and (row.get("history") or [{}])[-1].get("rung") == 1
+              and _pr_state(env) == "OPEN" and wait not in out, (rc, out, row))
+
+    spec = importlib.util.spec_from_file_location("cap_ladder_last_merge", LADDER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    original = mod.run
+    try:
+        for label, rc, out in (("gh failure", 1, ""), ("empty body", 0, ""),
+                               ("bad json", 0, "not json"),
+                               ("not a list", 0, '{"number": 1}'),
+                               ("non-object rows", 0, "[1]")):
+            mod.run = lambda argv, rc=rc, out=out: (rc, out)
+            check(f"last_merge: {label} is unreadable, not an empty merge history",
+                  mod.last_merge("o/r", "ASK-1") is None, (rc, out))
+        mod.run = lambda argv: (0, "[]")
+        check("last_merge: an empty list still means nothing merged",
+              mod.last_merge("o/r", "ASK-1") == "", "[]")
+    finally:
+        mod.run = original
 
 
 def case_events() -> None:
@@ -724,12 +954,12 @@ def case_review_fixes() -> None:
         check("review: a gh fault on the branch compare keeps the cap and retries, never clears it",
               ledger_row(env, "ASK-2").get("count") == 3 and "retries" in out
               and not any(c[:2] == ["requeue", "ASK-2"] for c in log(env, "sync")), out)
-    # nonblocking major: unattended sub-tickets are marked needs-triage.
-    td, env = decision_world([RCA + "DECISION: SPLIT\nSUBTICKET: a :: b\n"])
-    ladder(env, "--apply")
-    made = [x for x in writes(env) if x["op"] == "create"]
-    check("review: a SPLIT sub-ticket carries owner:sana and needs-triage",
-          made and set(made[0].get("labels") or []) >= {"owner:sana", "needs-triage"}, made)
+    # A SPLIT files nothing and carries no labels: the ladder has no create.
+    td, env = decision_world([SPLIT_ANSWER, SPLIT_ANSWER])
+    out = ladder(env, "--apply")
+    check("review: a SPLIT answer files no ticket and leaves the PR open",
+          not any(x["op"] == "create" for x in writes(env)) and _pr_state(env) == "OPEN"
+          and "SPLIT is not an option any more" in out, (writes(env), out))
     td.cleanup()
     # major 3: the founder ask has a reader, a resolve command, and resolving releases the hold.
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: access: grant the repo token\n"])
@@ -757,16 +987,15 @@ def case_review_fixes() -> None:
 def case_review_round2() -> None:
     """PR #662 review round 2, each finding pinned."""
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: access: grant token A\n",
+                              RCA,
                               RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: spend: approve plan B\n"])
     ladder(env, "--apply")                                  # hold 1, ask A
     ladder(env, "--resolve", "ASK-1")                       # A resolved
     at(env, 4)
-    ladder(env, "--apply")                                  # re-enters on A
-    at(env, 5)
-    led(env, "record-capout", "ASK-1", "fifth cap")
-    ladder(env, "--apply")                                  # hold 2, ask B
+    ladder(env, "--apply")                                  # re-enters on A, on a new PR
+    finish_then_decide(env, 5, "ASK-1", "fifth cap")        # finish that PR, then hold 2, ask B
     reset(env)
-    at(env, 6)
+    at(env, 7)
     out = ladder(env, "--apply")
     check("round 2 major: a resolved earlier ask does NOT release a later founder hold on the same issue",
           ledger_row(env, "ASK-1").get("ladder_hold") is True and not log(env, "sync"), out)
@@ -818,6 +1047,8 @@ def case_ask_lifecycle() -> None:
     A = "access: grant the repo token"
     td, env = decision_world([RCA + f"DECISION: BLOCKED-ON FOUNDER-DECISION: {A}\n",
                               RCA + f"DECISION: BLOCKED-ON FOUNDER-DECISION: {A}\n",
+                              RCA + f"DECISION: BLOCKED-ON FOUNDER-DECISION: {A}\n",
+                              RCA,
                               RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: spend: approve plan B\n"])
     status = Path(env["CAP_LADDER_STATUS"])
 
@@ -848,29 +1079,29 @@ def case_ask_lifecycle() -> None:
         world(env, changed=[])
         check("lifecycle 3: event (b) releases the hold while the ask is still open",
               "re-entered" in out and not hold_flag() and held_on()[0] is False, out)
-        at(env, 5)                                                # 4. re-cap, same ask
-        led(env, "record-capout", "ASK-1", "fifth cap")
-        ladder(env, "--apply")
+        # 4. re-cap. The release opened a new PR, so rung 4 finishes that PR first;
+        # the next cap asks the same decision again on it.
+        finish_then_decide(env, 5, "ASK-1", "fifth cap")
         held, x2 = held_on()
         check("lifecycle 4: re-capped on the same ask, the hold waits on the SAME open id (round 3 major)",
               held is True and hold_flag() and x2 == x and len(rows()) == 1, (held, x, x2, rows()))
-        at(env, 6)                                                # 5. resolve by id
+        at(env, 7)                                                # 5. resolve by id
         out = ladder(env, "--resolve", x, "--note", "token granted")
         check("lifecycle 5: --resolve <id> resolves exactly that ask and says so",
               "1 ask" in out and [r["resolved"] for r in rows()] == [True], (out, rows()))
         reset(env)
-        at(env, 7)
+        at(env, 8)
         out = ladder(env, "--apply")
         check("lifecycle 5: the next run releases the hold that waited on it",
               "founder decision is resolved" in out and not hold_flag() and held_on()[0] is False, out)
-        at(env, 8)                                                # 6. a second, distinct ask
-        led(env, "record-capout", "ASK-1", "sixth cap")
-        ladder(env, "--apply")
+        # 6. a second, distinct ask. Again the release opened a new PR, so finish
+        # runs on it before the decision that names a different ask.
+        finish_then_decide(env, 8, "ASK-1", "sixth cap")
         held, y = held_on()
         ladder(env, "--founder-ask", "ASK-1", "founder-decision", "outside: a third thing")
         out = ladder(env, "--resolve", "ASK-1")                   # by issue: the newest open, not y
         reset(env)
-        at(env, 9)
+        at(env, 10)
         ladder(env, "--apply")
         check("lifecycle 6: a distinct ask gets its own id, and --resolve ISSUE resolves the newest, "
               "so the hold on the other ask stays",
@@ -940,7 +1171,7 @@ def case_review_687() -> None:
           and "already listed" in out and len(_status_rows(env)) == 1, (rows, rendered, out))
     td.cleanup()
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: legal: sign the NDA\n",
-                              RCA + "DECISION: SPLIT\nSUBTICKET: a :: b\n"])
+                              RCA + "no decision here\n"])
     out = ladder(env, "--apply")
     check("687 major 1: a FOUNDER-DECISION of the wrong kind is refused by name, not as free text",
           "spend, access or outside" in out and "free text" not in out, out)
@@ -988,32 +1219,31 @@ def case_review_687() -> None:
     td.cleanup()
     # Round 3 major, and the class behind rounds 1 to 3 (RCA
     # rca-founder-ask-outlives-ticket-three-rounds-2026-11-09.md): a released row
-    # re-caps, rung 5 answers SPLIT, the ladder closes the ticket itself, and the
-    # new decision row carries no ask_id. And an ask the ladder never made
-    # (--founder-ask, as #668 and #670 file them) whose ticket is canceled.
+    # re-caps, rung 5 answers CLOSE with evidence, the ladder closes the ticket
+    # itself, and the new decision row carries no ask_id. And an ask the ladder
+    # never made (--founder-ask, as #668 and #670 file them) whose ticket is canceled.
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: spend: approve the 900 dollar seat\n",
-                              RCA + "DECISION: SPLIT\nSUBTICKET: part one :: it works\n"])
+                              RCA,
+                              CLOSE_ANSWER])
     ladder(env, "--apply")
     at(env, 4)
     world(env, main_sha="m2", changed=["q-system/a.py"])
     ladder(env, "--apply")
     world(env, changed=[])
-    at(env, 5)
-    led(env, "record-capout", "ASK-1", "fifth cap")
-    split = "SPLIT into" in ladder(env, "--apply")
+    closed = "CLOSE (Canceled" in finish_then_decide(env, 5, "ASK-1", "fifth cap")
     edit_ticket(env, "ASK-1", state_type="completed")
     ladder(env, "--founder-ask", "ASK-2", "founder-decision", "access: grant the vendor seat")
     edit_ticket(env, "ASK-2", state_type="canceled")
-    at(env, 6)
+    at(env, 7)
     ladder(env, "--apply")
     rows = _status_rows(env)
     rendered = fa.collect(None, {}, status=Path(env["CAP_LADDER_STATUS"]))
-    check("687 round 3 major: an ask dies with its ticket on every path: SPLIT after a release, "
+    check("687 round 3 major: an ask dies with its ticket on every path: a decide CLOSE after a release, "
           "and an ask the ladder never made",
-          split and len(rows) == 2 and all(r["resolved"] for r in rows)
+          closed and len(rows) == 2 and all(r["resolved"] for r in rows)
           and {r["issue"]: r.get("note", "") for r in rows} == {"ASK-1": "moot: ASK-1 is completed in Linear",
                                                                  "ASK-2": "moot: ASK-2 is canceled in Linear"}
-          and rendered is None, (split, rows, rendered))
+          and rendered is None, (closed, rows, rendered))
     td.cleanup()
 
     # Round 4 (approved with nits), each pinned.
@@ -1039,15 +1269,15 @@ def case_review_687() -> None:
 
     # Round 2 minor: a FOUNDER-DECISION that names its kind but no ask says THAT.
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: spend:\n",
-                              RCA + "DECISION: SPLIT\nSUBTICKET: a :: b\n"])
+                              RCA + "no decision here\n"])
     out = ladder(env, "--apply")
     td.cleanup()
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: spend approve the seat\n",
-                              RCA + "DECISION: SPLIT\nSUBTICKET: a :: b\n"])
+                              RCA + "no decision here\n"])
     out2 = ladder(env, "--apply")
     td.cleanup()
     td, env = decision_world([RCA + "DECISION: BLOCKED-ON FOUNDER-DECISION: outside reach: email the vendor\n",
-                              RCA + "DECISION: SPLIT\nSUBTICKET: a :: b\n"])
+                              RCA + "no decision here\n"])
     out3 = ladder(env, "--apply")
     td.cleanup()
     check("687 rounds 2 and 3 minor: an allowed kind in the wrong form is refused for its form, "
@@ -1232,7 +1462,7 @@ def case_lane_marker() -> None:
         rep = json.loads(Path(env["CAP_LADDER_REPORT"]).read_text())["rows"]
         check("lane, marker lands mid-RCA: the report names the lane as what the issue waits on (PR #732 round 2)",
               any(r["issue"] == "ASK-1" and "sana-late" in (r.get("waiting_on") or "") for r in rep), rep)
-    td, env = decision_world([RCA + "DECISION: SPLIT\nSUBTICKET: a :: b\n"])
+    td, env = decision_world([CLOSE_ANSWER])
     try:
         env["KIPI_LANES_DIR"] = str(Path(td.name) / "lanes")
         Path(env["KIPI_LANES_DIR"]).mkdir()
@@ -1240,9 +1470,9 @@ def case_lane_marker() -> None:
             "issue": "ASK-1", "agent": "sana-late", "until": "2026-11-14T04:40:00Z"}})
         out = ladder(env, "--apply")
         st = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
-        check("lane, marker lands mid-decision (rung 4): no sub-tickets, no state change, rung unspent",
+        check("lane, marker lands mid-decision (rung 5): no close, no state change, rung unspent",
               log(env, "fable") and not writes(env) and not log(env, "sync")
-              and (st.get("ASK-1") or {}).get("rung") == 3 and "sana-late" in out, (out, writes(env)))
+              and (st.get("ASK-1") or {}).get("rung") == 4 and "sana-late" in out, (out, writes(env)))
     finally:
         td.cleanup()
 
@@ -1298,7 +1528,7 @@ RETRY_PATHS = {
 
 
 def retry_stamps(script: Path = LADDER, only: str = "") -> dict:
-    """{path: (stamped, quiet_within_20h, retried_after_20h)} for each retry return."""
+    """{path: (stamped, retried_next_run)} for each retry return."""
     out = {}
     for name, faults in RETRY_PATHS.items():
         if only and name != only:
@@ -1320,12 +1550,8 @@ def retry_stamps(script: Path = LADDER, only: str = "") -> dict:
             reset(env)
             env["CAP_LADDER_NOW"] = "2026-11-09T06:40:00+00:00"     # the next 2 h run
             ladder(env, "--apply", script=script)
-            quiet = not log(env, "fable") and not log(env, "sync") and not writes(env)
-            reset(env)
-            env["CAP_LADDER_NOW"] = "2026-11-10T01:00:00+00:00"     # 20 h 20 m later
-            ladder(env, "--apply", script=script)
             retried = any(c[:2] == ["--kind", "rca"] for c in log(env, "fable"))
-            out[name] = (stamped, quiet, retried)
+            out[name] = (stamped, retried)
     return out
 
 
@@ -1333,10 +1559,9 @@ def case_retry_stamp() -> None:
     res = retry_stamps()
     for name in RETRY_PATHS:
         check(f"retry ({name}): the run's report carries a red RETRY row", res.pop(name + " report", False))
-    for name, (stamped, quiet, retried) in res.items():
+    for name, (stamped, retried) in res.items():
         check(f"retry ({name}): the run stamps last_at and handled, rung unspent", stamped)
-        check(f"retry ({name}): a run 2 h later spends no RCA and writes nothing", quiet)
-        check(f"retry ({name}): past 20 h the cap is retried, not skipped forever", retried)
+        check(f"retry ({name}): the next run retries with no clock in the way", retried)
     # One mutant per retry return: drop that path's stamp and its case must go red.
     anchors = {"no PR, open fails": "rung {r} could not open a PR from"}
     src = LADDER.read_text()
@@ -1355,14 +1580,14 @@ def case_retry_stamp() -> None:
             return retry_stamps(d / "cap-ladder.py", only=name)[name]
 
     control = copy_run(src, "no PR, open fails")
-    check("mutant control: an unmutated copy is green on the same setup", control[:2] == (True, True), control)
+    check("mutant control: an unmutated copy is green on the same setup", control == (True, True), control)
     for name, anchor in anchors.items():
         i = src.index(anchor)
-        j = src.rindex(stamp, 0, i)
+        j = src.index(stamp, i)          # the stamp follows the row's enter() now
         mut = src[:j] + "pass\n" + src[j + len(stamp):]
-        stamped, quiet, _ = copy_run(mut, name)
+        stamped, retried = copy_run(mut, name)
         check(f"mutant ({name}): dropping that one stamp turns its case red",
-              i - j < 200 and not stamped and not quiet, (i - j, stamped, quiet))
+              j - i < 900 and not stamped and retried, (j - i, stamped, retried))
 
 
 def fleet_refusal_world(tmp: Path, pairs: list) -> dict:
@@ -1412,7 +1637,7 @@ def case_fleet_refusal(script: Path = LADDER) -> bool:
         pin("fleet refusal: all 3 tickets are held BLOCKED-ON that one ticket",
             held == {"ASK-1": "ASK-9000", "ASK-2": "ASK-9000", "ASK-3": "ASK-9000"}
             and all(ledger_row(env, i).get("ladder_hold") is True for i in held), (held, out[-400:]))
-        pin("fleet refusal: no rung, no RCA, no SPLIT, parent not completed",
+        pin("fleet refusal: no rung, no RCA, no ticket created, parent not completed",
             "rung 0 (fleet-refusal)" in out and not log(env, "fable")
             and not any(w["op"] == "create" for w in writes(env))
             and not any(w["op"] == "state" for w in writes(env)), (out[-400:], writes(env)))
@@ -1492,17 +1717,14 @@ def case_mutant() -> None:
               case_fleet_refusal(script=mut) is False)
 
 
-# Runtime bound (ASK-4264). The file spawns about 400 child pythons (171 of them
-# cap-ladder.py --apply, each with its own fake gh/sync/fable), one after the
-# other. It outgrew the gate's 60 s default (72 s serial on a laptop; CI timed
-# out), and #703 gave it timeout_s 180 in its manifest entry. Every case builds
-# its own temp world and shares nothing, so the cases now run in threads: 29 to
-# 44 s cold-to-warm on an idle 10-core laptop. Wall time now tracks the longest
-# single case, so this bound does NOT see suite growth; it only guards against
-# the threading being lost (serial is 72 s+). It sits at 120 s so normal CI
-# variance cannot trip it and it stays under the manifest's 180 s ceiling, which
-# is the real limit. CAP_LADDER_RUNTIME_BOUND_S shows the red side.
-RUNTIME_BOUND_S = float(os.environ.get("CAP_LADDER_RUNTIME_BOUND_S", "120"))
+# The cases run in threads (ASK-4264): the file spawns about 400 child pythons, every
+# case builds its own temp world, and one after the other they outgrew the gate's 60 s.
+# What is checked is that they still overlap, never the seconds. The 120 s bound that
+# stood here measured the load of the Mac: on 2026-12-24 it was red for this file AND for
+# main's at load 30 to 45, green on GitHub, and two readers of PR 1508 ran out of time on it
+# (ASK-3829). The limit in seconds is the manifest's timeout_s, which the gate enforces.
+# One after the other the cases' times add up to the wall time, at any load: overlap 1.
+MIN_OVERLAP = 2.0
 
 
 def case_founder_asks_reach_chief() -> None:
@@ -1760,14 +1982,32 @@ def case_step0(script: Path = LADDER) -> None:
                   not log(env, "sync") and not destroyed(env), (out[-300:], log(env, "sync")))
     with tempfile.TemporaryDirectory() as td:
         # PR #899 round 1, finding 1: with the REAL process table, --issue saw its
-        # own argv ("--issue ASK-1") and held itself on every tick.
-        env = make_world(Path(td))
+        # own argv ("--issue ASK-1") and held itself on every tick. The shell that
+        # starts it carries the same text, so it stays in the case.
+        # THE ID IS THIS RUN'S OWN (ASK-7854). The real table holds the neighbours too:
+        # GitHub runs test files side by side, the ladder tests all start
+        # `cap-ladder.py --issue ASK-1`, and main went red on 9359decc2 that way.
+        # `beside` is such a neighbour.
+        env, mine = make_world(Path(td)), f"ASK-9{os.getpid()}"
         env["CAP_LADDER_PS"] = "ps -Ao pid=,args="
-        edit_ticket(env, "ASK-1", title=built)
-        led(env, "record-capout", "ASK-1", "hit the 3-round cap on PR #10")
-        out = ladder(env, "--issue", "ASK-1", "--apply", script=script)
+        for name in ("linear.json", "gh-world.json"):
+            f = Path(td) / name
+            f.write_text(re.sub(r"\bask-1\b", lambda m: mine if m[0].isupper() else mine.lower(), f.read_text(), flags=re.I))
+        edit_ticket(env, mine, title=built)
+        led(env, "record-capout", mine, "hit the 3-round cap on PR #10")
+        fake = Path(td) / "beside/cap-ladder.py"
+        fake.parent.mkdir()
+        fake.write_text("import time\ntime.sleep(60)\n")
+        beside = subprocess.Popen([sys.executable, str(fake), "--issue", "ASK-1", "--apply"])
+        try:
+            p = subprocess.run(["/bin/sh", "-c", f"{sys.executable} {script} --issue {mine} --apply; exit $?"],
+                               env=env, capture_output=True, text=True, timeout=60)
+        finally:
+            beside.kill()
+            beside.wait()
+        out = p.stdout + p.stderr
         check("step0: --issue under the real ps is not held by its own command line",
-              label in log(env, "sync") and "a run is live" not in out, out[-300:])
+              ["label", mine, label[2]] in log(env, "sync") and "a run is live" not in out, out[-300:])
     # PR #903 round 1, Codex P1 x2. The stand-in ps prints $PPID, the ladder's
     # own PID, so "mine" is decided by PID; 999999 is an identical second writer.
     for name, rows, held in (
@@ -1855,6 +2095,62 @@ def case_step0(script: Path = LADDER) -> None:
               and ledger_row(env, "ASK-61").get("step0_labelled"), (out[-400:], log(env, "sync")))
 
 
+def _cap_effect_receipts(tmp: Path, exhausted: bool) -> Path:
+    world_dir = tmp / ("exhausted-world" if exhausted else "healthy-world")
+    world_dir.mkdir()
+    env = make_world(world_dir)
+    env["KIPI_JOB_EFFECT_DIR"] = str(tmp / ("exhausted-effects" if exhausted else "healthy-effects"))
+    if exhausted:
+        fx = Path(env["CAP_LADDER_LINEAR_FIXTURE"])
+        rows = json.loads(fx.read_text())
+        rows.pop("ASK-1")
+        fx.write_text(json.dumps(rows))
+        st = Path(env["CAP_LADDER_STATE"])
+        st.parent.mkdir(parents=True, exist_ok=True)
+        st.write_text(json.dumps({"ASK-1": {"states": {
+            f"o/r#10@{'a' * 40}:facts_unreadable": 3}}}))
+        led(env, "record-capout", "ASK-1", "capped")
+    for _ in range(2):
+        ladder(env, "--apply")
+    return Path(env["KIPI_JOB_EFFECT_DIR"])
+
+
+def _fleet_health_output(tmp: Path, receipts: Path) -> tuple[int, str]:
+    home = tmp / "health-home"
+    home.mkdir(exist_ok=True)
+    bin_dir = tmp / "health-bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name in ("gh", "git", "launchctl", "osascript", "security"):
+        p = bin_dir / name
+        p.write_text("#!/bin/sh\nexit 1\n")
+        p.chmod(0o755)
+    (bin_dir / "crontab").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "crontab").chmod(0o755)
+    env = {"HOME": str(home), "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+           "KIPI_JOB_EFFECT_DIR": str(receipts), "KIPI_TEST": "1",
+           "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C", "LC_ALL": "C"}
+    proc = subprocess.run([sys.executable, str(SCRIPTS / "fleet-health-daily.py")],
+                          env=env, cwd=tmp, capture_output=True, text=True, timeout=180)
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def case_fleet_health_receipts() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        receipts = _cap_effect_receipts(tmp, exhausted=True)
+        rc, out = _fleet_health_output(tmp, receipts)
+        red = [line for line in out.splitlines()
+               if "RED" in line and "com.kipi.cap-ladder" in line]
+        check("fleet health: two exhausted cap-ladder receipts print a RED line naming the job",
+              rc == 0 and bool(red), (rc, out[-2000:]))
+        healthy = _cap_effect_receipts(tmp, exhausted=False)
+        rc, control = _fleet_health_output(tmp, healthy)
+        bad = [line for line in control.splitlines()
+               if "RED" in line and "com.kipi.cap-ladder" in line]
+        check("fleet health: healthy control receipts print no RED line for cap-ladder",
+              rc == 0 and not bad, (rc, control[-2000:]))
+
+
 def main() -> int:
     t0 = time.monotonic()
     print("test_cap_ladder.py")
@@ -1862,16 +2158,23 @@ def main() -> int:
     if not LADDER.exists():
         check("cap-ladder.py exists", False, f"no {LADDER}: every cap still ends in a page and a park")
     else:
-        cases = [case_rungs, case_decisions, case_events, case_edges, case_owns, case_review_fixes,
-                 case_review_round2, case_ask_lifecycle, case_pytest_refusal, case_review_687,
-                 case_mutant, case_lane_marker, case_founder_asks_reach_chief] + cases
+        cases = [case_rungs, case_decisions, case_merged_read_fault, case_events, case_edges,
+                 case_owns, case_review_fixes, case_review_round2, case_ask_lifecycle,
+                 case_pytest_refusal, case_review_687, case_mutant, case_lane_marker,
+                 case_founder_asks_reach_chief, case_fleet_health_receipts] + cases
     # case_step0 runs from test_cap_ladder_step0.py, its own manifest entry: here it
     # was the longest case and pushed this file past its bound (PR #910 round 1).
     # list() re-raises any exception a case threw, so a crash still fails the file.
+    def timed(case) -> float:
+        start = time.monotonic()
+        case()
+        return time.monotonic() - start
+
     with ThreadPoolExecutor(max_workers=len(cases)) as pool:
-        list(pool.map(lambda f: f(), cases))
+        spent = list(pool.map(timed, cases))
     took = time.monotonic() - t0
-    check(f"runtime: whole file in {took:.0f}s, bound {RUNTIME_BOUND_S:.0f}s", took <= RUNTIME_BOUND_S)
+    check(f"the cases overlap: {sum(spent):.0f}s of cases in {took:.0f}s, at least {MIN_OVERLAP:.0f} times",
+          sum(spent) >= MIN_OVERLAP * took)
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failed")
     return 1 if FAILS else 0
 

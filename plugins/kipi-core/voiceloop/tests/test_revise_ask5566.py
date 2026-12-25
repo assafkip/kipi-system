@@ -70,7 +70,7 @@ def test_banned_phrase_repair_refuses_a_deleted_figure():
 
 
 def test_a_strict_rule_still_counts_a_restated_figure_as_added():
-    word = [{"rule": "banned-word", "detail": "banned word 'leverage'"}]
+    word = [{"rule": "banned-phrase", "detail": "banned phrase 'leverage'"}]
     text = "We leverage 3 hours a week."
     bad = "We use 3 hours a week. Those 3 hours matter."
     with pytest.raises(revise.MeaningRefused):

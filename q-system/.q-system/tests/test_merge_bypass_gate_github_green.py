@@ -23,11 +23,16 @@ REF HATCH: point KIPI_MBG_GATE at an older gate. Measured 2026-11-30:
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 HERE = Path(__file__).resolve().parent
 GATE = Path(os.environ.get("KIPI_MBG_GATE")
@@ -45,12 +50,14 @@ with open(os.environ["FAKE_GH_SCENARIO"] + ".calls", "a") as fh:
 if scen.get("__sleep__"):
     import time
     time.sleep(scen["__sleep__"])
+    with open(os.environ["FAKE_GH_SCENARIO"] + ".calls", "a") as fh:
+        fh.write("done " + key + "\n")
 for prefix, body in scen.items():
     if key.startswith(prefix):
         if isinstance(body, dict) and "__fail__" in body:
             sys.stderr.write(body["__fail__"])
             sys.exit(1)
-        print(json.dumps(body))
+        print(body if isinstance(body, str) else json.dumps(body))
         sys.exit(0)
 sys.stderr.write("fake gh: no answer for " + key + "\n")
 sys.exit(1)
@@ -81,7 +88,24 @@ def _green_scenario():
     }
 
 
-def _run(tmp_path: Path, scenario: dict, command: str):
+def _with_clock(folder: Path, budget: float | None, answer: float) -> Path:
+    """The hook beside its two helpers, with other limits. The shipped numbers are held by the
+    settings test. On them every case here also asked how busy the Mac is: the file went red once
+    in five runs at load 88, with nothing broken (PR #1688)."""
+    folder.mkdir(exist_ok=True)
+    for name in ("spec-merge-gate.py", "hook_fail_closed.py"):
+        shutil.copy(GATE.parent / name, folder / name)
+    text = GATE.read_text()
+    for name, value in (("_GH_BUDGET_S", budget), ("_GREEN_LOOKUP_BUDGET_S", budget), ("_ANSWER_TIMEOUT_S", answer)):
+        if value is not None:
+            text, n = re.subn(rf"^{name} = [\d.]+", f"{name} = {value}", text, flags=re.M)
+            assert n == 1, name
+    (folder / GATE.name).write_text(text)
+    return folder / GATE.name
+
+
+def _run(tmp_path: Path, scenario: dict, command: str, gate: Path | None = None):
+    gate = gate or _with_clock(tmp_path / "patient", 50, 55)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     gh = bin_dir / "gh"
@@ -93,10 +117,10 @@ def _run(tmp_path: Path, scenario: dict, command: str):
                FAKE_GH_SCENARIO=str(scen))
     payload = json.dumps({"tool_name": "Bash", "cwd": str(tmp_path),
                           "tool_input": {"command": command}})
-    proc = subprocess.run([sys.executable, str(GATE)], input=payload, env=env,
+    proc = subprocess.run([sys.executable, str(gate)], input=payload, env=env,
                           capture_output=True, text=True, timeout=60)
     out = proc.stdout.strip()
-    decision = json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else None
+    decision = json.loads(out)["hookSpecificOutput"].get("permissionDecision") if out else None
     calls_file = Path(str(scen) + ".calls")
     calls = calls_file.read_text().splitlines() if calls_file.exists() else []
     return decision, out, calls
@@ -181,17 +205,19 @@ def test_match_head_commit_on_the_head_is_allowed_and_elsewhere_denied(tmp_path)
 
 
 def test_the_receipt_path_is_not_starved_by_the_green_lookup(tmp_path):
-    """Unprotected base + a green receipt for the head, every gh call 1.0s.
-    The pre-PR gate allowed this; round 2 denied it on a spent budget."""
+    """Unprotected base + a green receipt for the head. Round 2 asked GitHub twice for the
+    protection and the head, and denied this on a spent budget. The answer to the required checks
+    has to go: with it the merge passes as green and the receipt is never read (PR #1688)."""
     s = _green_scenario()
+    del s["api repos/{owner}/{repo}/branches/main/protection/required_status_checks"]
     s["api repos/{owner}/{repo}/branches/main/protection"] = {
         "__fail__": "gh: Branch not protected (HTTP 404)"}
-    s["__sleep__"] = 1.0
     rec = tmp_path / ".prd-os" / "pr-receipts"
     rec.mkdir(parents=True)
     (rec / "pr-701.json").write_text(json.dumps({"result": "green", "sha": HEAD}))
-    decision, out, _ = _run(tmp_path, s, PLAIN)
+    decision, out, calls = _run(tmp_path, s, PLAIN)
     assert decision is None, out
+    assert len(calls) == 4, calls   # the PR, then its three checks, and nothing after them
 
 
 def test_merge_commit_and_rebase_stay_denied_even_when_green(tmp_path):
@@ -201,17 +227,47 @@ def test_merge_commit_and_rebase_stay_denied_even_when_green(tmp_path):
         assert decision == "deny", (cmd, out)
 
 
-def test_a_slow_github_still_ends_in_a_deny_inside_the_hook_timeout(tmp_path):
-    """Every gh call sleeps 1.9s: the round-1 build was killed at 5s here and
-    emitted nothing, taking a chained push to main with it (PR #974 r1)."""
-    import time
+# Longer than any limit here, and then the call answers. So only the hook's own clock can end a case
+# that uses it. The bound itself is held by the settings test below, not by a stopwatch: this one
+# took 4.82 s against 4.8 on a busy Mac, with nothing broken (PR #1688).
+HANGS = 20
+
+
+def test_a_slow_github_still_ends_in_a_deny(tmp_path):
+    """The round-1 build was killed at 5s here and emitted nothing, taking a
+    chained push to main with it (PR #974 r1)."""
     s = _green_scenario()
-    s["__sleep__"] = 1.9
-    t0 = time.monotonic()
-    decision, out, _ = _run(tmp_path, s, PLAIN + " && git push origin main")
-    elapsed = time.monotonic() - t0
+    s["__sleep__"] = HANGS
+    decision, out, _ = _run(tmp_path, s, PLAIN + " && git push origin main", GATE)
     assert decision == "deny", out
-    assert elapsed < 4.8, f"hook took {elapsed:.2f}s against a 5s timeout"
+
+
+def test_the_hook_answers_well_before_the_runner_ends_it():
+    """A hook that is ended says nothing, and the command goes through. The room is for what the
+    hook's clock cannot see: the shell and python's start took 0.61 s at most in 310 starts."""
+    repo = HERE.parents[2]
+    spec = importlib.util.spec_from_file_location("mbg_limits", GATE)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    files = [p for p in (repo / ".claude/settings.json", repo / "settings-template.json") if p.is_file()]
+    limits = [hook["timeout"] for p in files
+              for group in json.loads(p.read_text())["hooks"]["PreToolUse"] for hook in group["hooks"]
+              if GATE.name in hook.get("command", "")]
+    assert files and len(limits) == len(files), (files, limits)
+    assert gate._GH_BUDGET_S < gate._ANSWER_TIMEOUT_S <= min(limits) - 1.5
+
+
+@pytest.mark.parametrize("command, want", [("git push origin x", "deny"), ("ls -la", None)])
+def test_a_decision_that_hangs_is_answered_at_the_deadline(tmp_path, command, want):
+    """Whatever hangs: git has its own 3 s a call, and the budget for GitHub does not see it."""
+    text = GATE.read_text()
+    start = "    if not command or not command.strip():\n"
+    assert text.count(start) == 1
+    slow = tmp_path / GATE.name
+    slow.write_text(text.replace(start, f"    time.sleep({HANGS})\n    return 'deny', 'too late'\n" + start))
+    decision, out, _ = _run(tmp_path, {}, command, slow)
+    assert decision == want and "too late" not in out, out
+    assert ("the time for this check is up" in out) == (want == "deny"), out
 
 
 def test_lookup_error_is_denied(tmp_path):
@@ -234,10 +290,148 @@ def test_env_prefix_is_denied_even_when_github_is_green(tmp_path):
     assert decision == "deny", out
 
 
-def test_the_allow_path_survives_a_slow_github(tmp_path):
-    """0.9s per gh call. Round 2's serial four-call lookup (2.5s budget) denied
-    a green PR here, re-wedging the exact case ASK-5997 fixes (PR #974 r2)."""
+def test_the_allow_path_asks_for_the_three_checks_at_once(tmp_path):
+    """Round 2's serial four-call lookup denied a green PR on a slow GitHub,
+    re-wedging the exact case ASK-5997 fixes (PR #974 r2)."""
     s = _green_scenario()
-    s["__sleep__"] = 0.9
-    decision, out, _ = _run(tmp_path, s, PLAIN)
+    s["__sleep__"] = 2
+    decision, out, calls = _run(tmp_path, s, PLAIN)
     assert decision is None, out
+    assert [c.startswith("done ") for c in calls] == [False, True] + [False] * 3 + [True] * 3, calls
+
+
+# --- ASK-4947: the plain merge asks the work-order gate too ---------------------------------
+
+ARM = "gh pr merge --auto --squash 701"
+
+
+def _order(tmp_path, status, url="https://github.com/o/r.git"):
+    """A checkout with work orders, and PR 701 that changes one of them."""
+    (tmp_path / ".prd-os/issues").mkdir(parents=True)
+    (tmp_path / ".prd-os/issues/ASK-9.md").write_text("x\n")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", url], check=True)
+    s = _green_scenario()
+    s["pr view 701 --json"].update(number=701, headRefName="b", title="t", body="")
+    s["api --paginate repos/{owner}/{repo}/pulls/701/files"] = "modified\t.prd-os/issues/ASK-9.md"
+    s["api repos/{owner}/{repo}/contents/.prd-os/issues?ref="] = "ASK-9.md"
+    s["api -H Accept: application/vnd.github.raw repos/{owner}/{repo}/contents/.prd-os/issues/ASK-9.md"] = (
+        f"---\nid: ASK-9\nstatus: {status}\n---\n")
+    return s
+
+
+@pytest.mark.parametrize("command", [ARM, PLAIN, "gh pr merge --auto --squash https://github.com/o/r/pull/701"])
+def test_an_open_work_order_is_denied(tmp_path, command):
+    """Six PRs merged like this on 2026-12-23."""
+    decision, out, _ = _run(tmp_path, _order(tmp_path, "in-progress"), command)
+    assert decision == "deny" and "ASK-9.md" in out and "in-progress" in out, out
+    assert "gh pr merge" not in out, "it tells the reader to give the refused command again"
+
+
+def test_an_open_order_is_denied_after_a_cd_into_the_checkout(tmp_path):
+    """PR 1704 merged like this on 2026-12-24, while main's hook did not ask for the order."""
+    lane = tmp_path / "lane"
+    decision, out, _ = _run(tmp_path, _order(lane, "in-progress"), f"cd {lane} && {PLAIN}")
+    assert decision == "deny" and "ASK-9.md" in out, out
+
+
+def test_a_closed_work_order_is_allowed(tmp_path):
+    decision, out, calls = _run(tmp_path, _order(tmp_path, "closed"), ARM)
+    assert decision is None and not out, out
+    assert any("ASK-9.md" in c for c in calls), calls
+
+
+def test_an_order_that_another_pr_closed_does_not_cover_this_one(tmp_path):
+    """PRs 1513 and 1558 merged like this. Only a session is asked, so the hook has to say it is one."""
+    s = _order(tmp_path, "closed")
+    s["pr view 701 --json"].update(title="Something else (ASK-9)")
+    s["api --paginate repos/{owner}/{repo}/pulls/701/files"] = "modified\tq-system/x.py"
+    decision, out, _ = _run(tmp_path, s, ARM)
+    assert decision == "deny" and "another PR closed it" in out, out
+
+
+def test_a_merge_that_names_no_pr_is_asked_for_the_branchs_own(tmp_path):
+    """`gh pr merge --auto --squash` takes the current branch's PR. PR #1688 round 1: it went unasked."""
+    s = _order(tmp_path, "in-progress")
+    s["pr view --json number"] = {"number": 701}
+    decision, out, _ = _run(tmp_path, s, "gh pr merge --auto --squash")
+    assert decision == "deny" and "ASK-9.md" in out, out
+
+
+def test_a_branch_whose_pr_github_does_not_name_goes_on_with_a_note(tmp_path):
+    decision, out, _ = _run(tmp_path, _order(tmp_path, "in-progress"), "gh pr merge --auto --squash")
+    assert decision is None
+    _one_note(out)
+
+
+@pytest.mark.parametrize("status, slow", [("closed", 0), ("in-progress", 0), ("closed", 3)],
+                         ids=["another PR closed the order", "open order", "slow GitHub"])
+def test_pr_owner_gets_no_word_from_the_hook_about_an_order(tmp_path, monkeypatch, status, slow):
+    """It asks the order gate itself, and it takes any word on an allow for no allow. The real call."""
+    spec = importlib.util.spec_from_file_location("pr_owner", GATE.parent / "pr-owner.py")
+    po = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(po)
+    s = _order(tmp_path, status)
+    s["pr view 701 --json"].update(title="Something else (ASK-9)")
+    s["api --paginate repos/{owner}/{repo}/pulls/701/files"] = "modified\tq-system/x.py"
+    s["__sleep__"] = slow
+    _run(tmp_path, s, "true")   # writes the fake gh and its scenario
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_GH_SCENARIO", str(tmp_path / "scenario.json"))
+    monkeypatch.setattr(po, "MERGE_GATE", GATE)
+    monkeypatch.setattr(po, "gh_env", lambda: dict(os.environ))
+    assert po.merge_gate_verdict(ARM.split()[1:], str(tmp_path)) == ""
+
+
+def test_an_order_gate_that_cannot_tell_does_not_block_a_merge(tmp_path):
+    s = _order(tmp_path, "in-progress")
+    s["pr view 701 --json"] = {"__fail__": "HTTP 502"}
+    decision, out, _ = _run(tmp_path, s, ARM)
+    assert decision is None
+    _one_note(out)
+
+
+def _one_note(out):
+    note = json.loads(out)["hookSpecificOutput"]
+    assert set(note) == {"hookEventName", "additionalContext"}, note
+    assert "was not checked, and the merge goes on" in note["additionalContext"], note
+    assert "\n" not in note["additionalContext"], note
+
+
+@pytest.mark.parametrize("body", [None, "raise RuntimeError('boom')\n", "import sys; sys.exit(2)\n"],
+                         ids=["not there", "crashes", "refuses with no reason"])
+def test_a_broken_order_gate_lets_the_merge_through_and_says_so(tmp_path, body):
+    """This hook stands in front of every merge, so a fault in the gate it asks may not stop one."""
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    gate = alone / GATE.name
+    gate.write_text(_with_clock(tmp_path / "patient", 50, 55).read_text())
+    if body is not None:
+        (alone / "spec-merge-gate.py").write_text(body)
+    decision, out, _ = _run(tmp_path, _order(tmp_path, "in-progress"), ARM, gate)
+    assert decision is None, out
+    _one_note(out)
+
+
+def test_another_repos_pr_is_not_judged_by_this_checkouts_orders(tmp_path):
+    s = _order(tmp_path, "in-progress", url="git@github.com:o/other.git")
+    assert _run(tmp_path, s, "gh pr merge --auto --squash https://github.com/o/r/pull/701")[0] is None
+
+
+def test_a_plain_merge_reads_the_order_beside_the_checks(tmp_path):
+    """One after the other, 3 of 10 plain merges of a green PR ran out of time on 2026-12-24."""
+    s = _order(tmp_path, "closed")
+    s["__sleep__"] = 2
+    _, _, calls = _run(tmp_path, s, PLAIN)
+    first = {word: next(i for i, c in enumerate(calls) if word in c) for word in ("/files", "/check-runs")}
+    assert first["/files"] < first["/check-runs"], calls
+
+
+def test_an_order_that_github_is_too_slow_to_show_is_refused(tmp_path):
+    """Silence and a note both let the merge go on unasked. The text may not send the reader round."""
+    s = _order(tmp_path, "in-progress")
+    s["__sleep__"] = HANGS
+    # The shipped budget. The watch is held back: on a busy Mac it may speak first, in its own words.
+    decision, out, _ = _run(tmp_path, s, ARM, _with_clock(tmp_path / "budget", None, 55))
+    assert decision == "deny" and "the work order of 701 was not read" in out, out
+    assert "gh pr merge" not in out, out

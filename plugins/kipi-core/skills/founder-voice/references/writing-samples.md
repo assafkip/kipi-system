@@ -230,7 +230,7 @@ These are the earliest and most authentic samples. The voice here is: investigat
 - "Four teams fought the same threat actor at Google. None of them knew."
 - "I wanted to see if I can..."
 - "At scale, you see..."
-- **ANTI-PATTERN:** Never template this as "At [Company], I watched/saw..." or "I watched this play out at [Company]." Vary the entry. Drop into the scene. Let the company name land naturally inside the action, not as a credential prefix.
+- **ANTI-PATTERN:** Never template this as "At [Company], I watched/saw..." or "I watched this play out at [Company]." Let the company name land naturally inside the action, not as a credential prefix.
 
 ### The blunt closer
 - "Most organizations never get there."
@@ -240,28 +240,9 @@ These are the earliest and most authentic samples. The voice here is: investigat
 
 ---
 
-## Anti-Patterns: Things Assaf Would NEVER Write
+## Not a sample
 
-### From his OWN writing (the ASK Integrity launch post, Jun 2023):
-
-> "I am thrilled to share the exciting news of my new venture"
-> "honed my ability to connect cross-functional teams"
-> "implementing cutting-edge mechanisms"
-> "leveraging advanced techniques"
-> "navigating the ever-evolving landscape"
-> "fostering a foundation for future communication"
-> "Lets join forces to create a safer digital world"
-
-This post uses every banned word and every empty phrase. Assaf himself would recognize this is NOT his voice - it reads like an AI-written announcement. The analytical posts from the same period (Pig Butchering, Whac-a-Mole) are the real voice.
-
-### Generic AI voice (never write like this):
-- "In today's rapidly evolving threat landscape, organizations must..."
-- "We're proud to announce our innovative new platform..."
-- "As a passionate cybersecurity leader, I believe that..."
-- "Excited to connect with fellow security professionals at..."
-- "Just checking in to see if you had a chance to review..."
-- "Hope this finds you well!"
-- "Thoughts? Let me know in the comments!"
+The ASK Integrity launch post (Jun 2023) reads like an announcement and gives no real event. The analytical posts from the same period (Pig Butchering, Whac-a-Mole) are the real voice.
 
 ---
 
