@@ -246,6 +246,10 @@ promise("P62", "the live record is read and written only by the job's own run: a
         "THE LIVE RECORD IS ONLY FOR THE JOB'S OWN RUN", "was loaded by another program, so it does not touch",
         "refuses a loaded copy here, before a comment or a requeue")
 
+promise("P64", "a handoff that writes nothing is reported once per PR head, so a handoff that never moves "
+        "ages out of stall-check's ledger and can be flagged again",
+        "recorded once per PR head", "handoff that never moves")
+
 EXEMPT = [
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
     ("select `sana` branches only", "history: what the 2026-11-08 audit found in other scripts"),
@@ -1779,6 +1783,35 @@ holds("P59", "a refused push is recorded failed, tried on a new head, then held 
       ("refused", "refused", 4, "refused", True))
 holds("P59", "the next-step line gives pr-owner's next run as a PT time",
       re.search(r"looks again at \d{4}-\d\d-\d\d \d\d:\d\d PT", _r1[1]) is not None, True)
+
+print("-- a handoff with no write is recorded once per PR head (ASK-8116)")
+_h_pr = {"slug": "o/handoff", "number": 64, "head": "a" * 40,
+         "branch": "sana/ask-64", "base": "main"}
+_h_calls = []
+_save_record, _save_state = po.record_stall_action, po.save_state
+po.save_state = lambda path, state: None
+
+
+def _h_record(pr, action):
+    _h_calls.append((pr["head"], action))
+    return 0, "recorded", ""
+
+
+po.record_stall_action = _h_record
+for _action in ("ladder", "outside-filed"):
+    _h_calls.clear()
+    _h_pr["head"] = "a" * 40
+    _h_state = {}
+    for _at in (NOW, NOW + H):
+        _h_ok, _h_what, _h_write = po.act(_h_pr, {"action": _action, "reason": "handoff"}, _h_state, _at)
+        assert _h_ok, _h_what
+    _h_pr["head"] = "b" * 40
+    po.act(_h_pr, {"action": _action, "reason": "handoff"}, _h_state, NOW + 2 * H)
+    holds("P64", f"{_action}: two hourly passes at one head record once; a moved head records once more",
+          ([action for _head, action in _h_calls], [head for head, _action in _h_calls],
+           (_h_state.get("stall_handoffs") or {}).get("o/handoff#64", {}).get("mark")),
+          ([_action, _action], ["a" * 40, "b" * 40], f"{_action}:{'b' * 40}"))
+po.record_stall_action, po.save_state = _save_record, _save_state
 
 # ================================================================ coverage
 print("-- coverage: every promise-shaped line of pr-owner.py has a row")
