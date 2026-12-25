@@ -13,6 +13,7 @@ disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-dispatch-branch-refusal-exit.sh
   - python3 -m pytest -v q-system/.q-system/tests/test_cap_states.py
+  - bash q-system/.q-system/scripts/test/test-terminal-states.sh
 required_reviews: []
 work_order: stated
 run_step: "python3 q-system/.q-system/scripts/cap_states.py finish-times | grep -c ASK-"

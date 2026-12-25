@@ -1521,7 +1521,7 @@ say "dispatch: ${FLEET_OPTED:-0} of ${FLEET_TOTAL:-0} registered repo(s) opted i
 BRANCH_REFUSED_FILE="$HOME/.config/kipi/dispatch-branch-refused.tsv"
 BRANCH_REFUSED_TTL_S=86400
 branch_refused_active() {  # the held issues whose refusal still stands
-  local now held prs rc active repo issues kept finishes frc cap_states tmp drop_rc
+  local now held prs rc active repo issues kept finishes frc cap_states tmp
   now="$(date +%s)"
   held="$(awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" \
     'NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl { print $1 "\t" $3 }' \
@@ -1540,7 +1540,7 @@ branch_refused_active() {  # the held issues whose refusal still stands
       cap_states=""
     fi
   fi
-  if [ -n "$held" ] && [ -n "$cap_states" ] && [ "$frc" -eq 0 ]; then
+  if [ -n "$held" ] && [ -n "$finishes" ] && [ "$frc" -eq 0 ]; then
     tmp="$BRANCH_REFUSED_FILE.tmp.$$"
     FINISHES="$finishes" awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" '
       BEGIN {
@@ -1553,13 +1553,11 @@ branch_refused_active() {  # the held issues whose refusal still stands
       }
       {
         live = NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl
-        if (live && ($1 in finish) && finish[$1] > $2 + 0) { dropped = 1; next }
+        if (live && ($1 in finish) && finish[$1] > $2 + 0) next
         if (live) print
       }
-      END { exit dropped ? 10 : 0 }
     ' "$BRANCH_REFUSED_FILE" > "$tmp" 2>/dev/null
-    drop_rc=$?
-    if [ "$drop_rc" -eq 10 ] && mv -f "$tmp" "$BRANCH_REFUSED_FILE" 2>/dev/null; then
+    if [ $? -eq 0 ] && mv -f "$tmp" "$BRANCH_REFUSED_FILE" 2>/dev/null; then
       held="$(awk -F'\t' '{ print $1 "\t" $3 }' "$BRANCH_REFUSED_FILE" 2>/dev/null | sort -u)"
     else
       rm -f "$tmp" 2>/dev/null || true
