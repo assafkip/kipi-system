@@ -129,6 +129,8 @@ HOLD_REPO="$WORK/hold-repo"; mkdir -p "$HOLD_REPO"
 active() {
   ( HOME="$WORK/uhome"; export HOME
     PATH="$GHBIN:$PATH"; export PATH
+    REPO="${CAP_REPO_UNDER_TEST:-$ROOT}"; export REPO
+    CAP_LADDER_STATE="$WORK/ladder-state.json"; export CAP_LADDER_STATE
     say() { :; }
     cd "$HOME_REPO" || exit 1
     before="$(cat "$REFUSED")"
@@ -137,7 +139,7 @@ active() {
     : > "$WORK/gh.calls"
     branch_refused_active )
 }
-reset_active() { reset_u; : > "$WORK/gh.calls"; }
+reset_active() { reset_u; rm -f "$WORK/ladder-state.json"; : > "$WORK/gh.calls"; }
 REFUSED="$WORK/uhome/.config/kipi/dispatch-branch-refused.tsv"
 
 reset_active
@@ -300,6 +302,124 @@ OUT="$(active)"
   && ok "U5n: a hold written with its repo clears on that repo's board" \
   || bad "U5n: the writer records the repo the next tick queries" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')]"
 
+# --- U5o-q. a finish taken after a refusal ends that set-aside (ASK-7973) ----
+write_finish() {  # write_finish <issue> <epoch>
+  python3 - "$WORK/ladder-state.json" "$1" "$2" <<'PY'
+import json, sys
+from datetime import datetime, timezone
+path, issue, epoch = sys.argv[1], sys.argv[2], int(sys.argv[3])
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump({
+        issue: {"finish": {
+            "branch": "sana/" + issue.lower() + "-finish",
+            "at": datetime.fromtimestamp(epoch, timezone.utc).isoformat(),
+        }},
+        "ASK-OTHER": {"finish": {
+            "branch": "sana/other",
+            "at": datetime.fromtimestamp(epoch + 1, timezone.utc).isoformat(),
+        }},
+    }, fh)
+PY
+}
+MISMATCH_BOTH='[{"number":1272,"headRefName":"sana/ask-7-stall","title":"Stall (ASK-7)","isCrossRepository":false},{"number":1273,"headRefName":"sana/ask-8-stall","title":"Stall (ASK-8)","isCrossRepository":false}]'
+
+reset_active
+T="$NOW"
+write_finish ASK-7 "$((T + 100))"
+printf 'ASK-7\t%s\t%s\nASK-8\t%s\t%s\n' "$T" "$HOLD_REPO" "$T" "$HOLD_REPO" > "$REFUSED"
+printf '%s\n' "$MISMATCH_BOTH" > "$WORK/prs.json"; gh_stub "$WORK/prs.json" 0
+OUT="$(active)"
+[ "$OUT" = "ASK-8" ] && [ "$(ledger | cut -f1)" = "ASK-8" ] \
+  && ok "U5o: a finish later than its refusal drops that hold from the output and the ledger" \
+  || bad "U5o: the later finish drops the hold" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')]"
+
+reset_active
+T="$NOW"
+write_finish ASK-7 "$((T - 100))"
+printf 'ASK-7\t%s\t%s\nASK-8\t%s\t%s\n' "$T" "$HOLD_REPO" "$T" "$OTHER_REPO" > "$REFUSED"
+printf '%s\n' "$MISMATCH_BOTH" > "$WORK/prs.json"; gh_stub "$WORK/prs.json" 0
+OUT="$(active)"
+[ "$OUT" = "ASK-7 ASK-8" ] && [ "$(ledger | cut -f1 | tr '\n' ' ')" = "ASK-7 ASK-8 " ] \
+  && ok "U5p: a refusal newer than the finish keeps the issue set aside" \
+  || bad "U5p: the newer refusal keeps the hold" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')]"
+
+reset_active
+printf 'this is not json\n' > "$WORK/ladder-state.json"
+printf 'ASK-7\t%s\t%s\nASK-8\t%s\t%s\n' "$NOW" "$HOLD_REPO" "$NOW" "$OTHER_REPO" > "$REFUSED"
+printf '%s\n' "$MISMATCH_BOTH" > "$WORK/prs.json"; gh_stub "$WORK/prs.json" 0
+OUT="$(active)"
+[ "$OUT" = "ASK-7 ASK-8" ] && [ "$(ledger | cut -f1 | tr '\n' ' ')" = "ASK-7 ASK-8 " ] \
+  && ok "U5q: a broken ladder state drops no hold" \
+  || bad "U5q: a broken state keeps both holds" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')]"
+
+reset_active
+T="$NOW"
+write_finish ASK-7 "$((T + 100))"
+printf 'ASK-7\t%s\t%s\n' "$T" "$HOLD_REPO" > "$REFUSED"
+printf '[]\n' > "$WORK/prs.json"; gh_stub "$WORK/prs.json" 0
+OUT="$(active)"
+[ -z "$OUT" ] && [ ! -s "$REFUSED" ] && [ ! -s "$WORK/gh.calls" ] \
+  && ok "U5r: dropping the last hold empties the ledger, and asks GitHub nothing" \
+  || bad "U5r: the last dropped hold leaves the ledger" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')] gh: [$(cat "$WORK/gh.calls")]"
+
+reset_active
+printf 'ASK-7\t%s\t%s\nASK-8\t%s\t%s\nASK-9\t%s\t%s\n' "$NOW" "$HOLD_REPO" "$NOW" "$HOLD_REPO" "$NOW" "$HOLD_REPO" > "$REFUSED"
+printf '%s\n' "$MISMATCH_BOTH" > "$WORK/prs.json"; gh_stub "$WORK/prs.json" 0
+OUT="$(active)"
+[ "$OUT" = "ASK-7 ASK-8" ] && [ "$(ledger | cut -f1 | tr '\n' ' ')" = "ASK-7 ASK-8 " ] \
+  && ok "U5w: of three holds in one repo the cleared one leaves the ledger, the other two stay" \
+  || bad "U5w: the prune keeps exactly the standing holds" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')]"
+
+# Two repos make a keep list of two lines, the value macOS awk refuses in -v.
+reset_active
+printf 'ASK-7\t%s\t%s\nASK-8\t%s\t%s\nASK-9\t%s\t%s\n' "$NOW" "$HOLD_REPO" "$NOW" "$OTHER_REPO" "$NOW" "$HOLD_REPO" > "$REFUSED"
+OUT="$(active)"
+[ "$OUT" = "ASK-7 ASK-8" ] && [ "$(ledger | cut -f1 | tr '\n' ' ')" = "ASK-7 ASK-8 " ] \
+  && ok "U5x: holds of two repos are pruned as well" \
+  || bad "U5x: the prune with two repos" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')]"
+
+# The verb's own contract: the exit code is what makes a broken state fail closed.
+printf '%s\n' '{"ASK-1":{"finish":{"branch":"sana/a","at":"2025-12-31T16:00:00-08:00"}},"ASK-2":{"finish":{"branch":"","at":"2026-01-01T00:00:00Z"}},"ASK-3":{"finish":{"branch":"b","at":"not-a-time"}},"ASK-4":{"finish":{"branch":"b","at":"2026-01-01T00:00:00"}}}' > "$WORK/ladder-state.json"
+RC=0
+OUT="$(TZ=America/Los_Angeles CAP_LADDER_STATE="$WORK/ladder-state.json" python3 "$ROOT/q-system/.q-system/scripts/cap_states.py" finish-times)" || RC=$?
+[ "$RC" = 0 ] && [ "$OUT" = "$(printf 'ASK-1\t1767225600\nASK-4\t1767225600')" ] \
+  && ok "U5s: finish-times reads offsets, treats a missing offset as UTC, and skips bad rows" \
+  || bad "U5s: finish-times row selection" "rc=$RC out: [$OUT]"
+printf 'not json\n' > "$WORK/ladder-state.json"
+RC=0
+OUT="$(CAP_LADDER_STATE="$WORK/ladder-state.json" python3 "$ROOT/q-system/.q-system/scripts/cap_states.py" finish-times 2>/dev/null)" || RC=$?
+[ "$RC" = 3 ] && [ -z "$OUT" ] \
+  && ok "U5t: a broken state exits 3 with no stdout" \
+  || bad "U5t: a broken state is not a no-finish answer" "rc=$RC out: [$OUT]"
+rm -- "$WORK/ladder-state.json"
+RC=0
+OUT="$(CAP_LADDER_STATE="$WORK/ladder-state.json" python3 "$ROOT/q-system/.q-system/scripts/cap_states.py" finish-times 2>/dev/null)" || RC=$?
+[ "$RC" = 0 ] && [ -z "$OUT" ] \
+  && ok "U5u: a missing state exits 0 with no stdout" \
+  || bad "U5u: a missing state is no finish" "rc=$RC out: [$OUT]"
+
+FAKE_CAP_REPO="$WORK/fake-cap-repo"; mkdir -p "$FAKE_CAP_REPO/q-system/.q-system/scripts"
+cat > "$FAKE_CAP_REPO/q-system/.q-system/scripts/cap_states.py" <<'PY'
+import os, sys
+with open(os.environ["CAP_CALLS"], "a") as fh:
+    fh.write("call\n")
+print("ASK-7\t9999999999")
+print("ASK-8\t9999999999")
+sys.exit(3)
+PY
+: > "$WORK/cap.calls"
+reset_active
+printf 'ASK-7\t%s\t%s\nASK-8\t%s\t%s\n' "$NOW" "$HOLD_REPO" "$NOW" "$HOLD_REPO" > "$REFUSED"
+printf '[]\n' > "$WORK/prs.json"; gh_stub "$WORK/prs.json" 1
+CAP_REPO_UNDER_TEST="$FAKE_CAP_REPO"; CAP_CALLS="$WORK/cap.calls"
+export CAP_REPO_UNDER_TEST CAP_CALLS
+OUT="$(active)"
+unset CAP_REPO_UNDER_TEST CAP_CALLS
+[ "$OUT" = "ASK-7 ASK-8" ] && [ "$(ledger | cut -f1 | tr '\n' ' ')" = "ASK-7 ASK-8 " ] \
+  && [ "$(wc -l < "$WORK/cap.calls" | tr -d ' ')" = 2 ] \
+  && ok "U5v: a failed finish-times read drops nothing, and is asked once per call" \
+  || bad "U5v: a failed read must keep both holds" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')] calls: $(cat "$WORK/cap.calls")"
+
 # --- M. the skip message must not advise a rename (ASK-2794) -----------------
 # Renaming a PR's head branch closes the PR on GitHub (it happened to PR #507), so
 # advice to "rename the branch" is advice to destroy the PR. branch_guard is cut
@@ -312,6 +432,8 @@ guard_msg() {  # guard_msg <redrive|review|branchfor>
   : > "$WORK/m.say"
   ( LOG="$WORK/m.log"; NEXT="ASK-7"; REDRIVE_NEXT=""; REDRIVE_BRANCH=""; REDRIVE_PR=""
     REVIEW_ACTION=""; REVIEW_NEXT=""; REVIEW_BRANCH=""; REVIEW_PR=""; REVIEW_REDRIVE="/nonexistent"
+    REPO="$ROOT"; HOME="$WORK/home"; CAP_LADDER_STATE="$WORK/ladder-state.json"
+    printf '{}\n' > "$CAP_LADDER_STATE"
     TARGET_PATH="$WORK"
     say() { printf '%s' "$*" > "$WORK/m.say"; }; page_once() { :; }; page_clear() { :; }
     case "$1" in
@@ -331,6 +453,66 @@ for p in redrive review branchfor; do
     *) bad "M-$p: no usable skip message" "$MSG" ;;
   esac
 done
+
+# --- M2. the finish lane is the branch the guard expects (ASK-3829) ----------
+FIN_REPO="$WORK/fin-repo"; mkdir -p "$FIN_REPO"
+git init -q "$FIN_REPO"
+git -C "$FIN_REPO" remote remove origin 2>/dev/null || true
+git -C "$FIN_REPO" remote add origin "https://github.com/o/r.git"
+FIN_BIN="$WORK/fin-bin"; mkdir -p "$FIN_BIN"
+cat > "$FIN_BIN/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$WORK/fin-gh.calls"
+case "${GH_MODE:-open}" in
+  fail) exit 1 ;;
+  *) printf '9\n' ;;
+esac
+GH
+chmod +x "$FIN_BIN/gh"
+finish_guard() {  # finish_guard <state-json> <gh-mode>: the real guard and refusal
+  printf '%s\n' "$1" > "$WORK/fin-state.json"
+  reset_u
+  : > "$WORK/u.say"; : > "$WORK/fin-gh.calls"
+  ( HOME="$WORK/uhome"; LOG="$WORK/u.log"; PATH="$FIN_BIN:$PATH"
+    REPO="$ROOT"; NEXT="ASK-7"; CAP_LADDER_STATE="$WORK/fin-state.json"
+    TARGET_PATH="$FIN_REPO"; KIPI_GH_REPO_ARGS="-R o/r"
+    REDRIVE="$WORK/ci-redrive.py"; REVIEW_REDRIVE="$WORK/review-redrive.py"
+    export HOME WORK CAP_LADDER_STATE KIPI_GH_REPO_ARGS
+    REDRIVE_NEXT="ASK-7"; REDRIVE_BRANCH="sana/ask-7-waits"; REDRIVE_PR=9; REDRIVE_SIG="sig-1"; REDRIVE_SHA="cafe01"
+    REVIEW_ACTION=""; REVIEW_NEXT=""; REVIEW_BRANCH=""; REVIEW_PR=""; REVIEW_SHA=""
+    GH_MODE="$2"; export GH_MODE
+    say() { printf 'SAY %s\n' "$*" >> "$WORK/u.say"; }
+    page_once() { :; }; page_clear() { :; }
+    . "$HELPERS"; . "$BG"; . "$REFUSAL" )
+}
+FINISH='{"ASK-7":{"finish":{"branch":"sana/ask-7-waits","pr":9}}}'
+finish_guard "$FINISH" open
+[ ! -s "$WORK/u.say" ] && [ ! -s "$WORK/uhome/.config/kipi/dispatch-branch-refused.tsv" ] \
+  && ok "M2a: an open PR on the finish row's branch is entered, not refused" \
+  || bad "M2a: the finish branch is entered" "say: $(cat "$WORK/u.say") ledger: $(ledger | tr '\n' '|')"
+grep -q -- '--head sana/ask-7-waits' "$WORK/fin-gh.calls" \
+  && ok "M2b: the guard asks GitHub about the finish branch" \
+  || bad "M2b: the open-PR read is for the finish branch" "$(cat "$WORK/fin-gh.calls")"
+
+finish_guard '{}' open
+grep -q 'converge would commit onto sana/ask-7 ' "$WORK/u.say" \
+  && [ "$(ledger | cut -f1)" = "ASK-7" ] \
+  && ok "M2c: without a finish row the guard still refuses the suffix PR on the lane" \
+  || bad "M2c: no finish row keeps today's refusal" "say: $(cat "$WORK/u.say") ledger: $(ledger | tr '\n' '|')"
+
+finish_guard "$FINISH" fail
+[ ! -s "$WORK/uhome/.config/kipi/dispatch-branch-refused.tsv" ] \
+  && grep -q 'could not read the finish' "$WORK/u.say" \
+  && ok "M2d: a failed finish-branch read refuses the tick and records no day refusal" \
+  || bad "M2d: a failed read is not set aside" "say: $(cat "$WORK/u.say") ledger: $(ledger | tr '\n' '|')"
+
+# A crash of the reader exits 1, as every Python crash does. It is not "no finish".
+export CAP_LADDER_GH='"'
+finish_guard "$FINISH" open
+unset CAP_LADDER_GH
+grep -q 'could not read the finish' "$WORK/u.say" \
+  && ok "M2e: a crash of the finish-branch reader is a failed read" \
+  || bad "M2e: a crash was read as no finish" "say: $(cat "$WORK/u.say")"
 
 # --- F. through the real dispatcher -----------------------------------------
 # The client-refusal fixture, reduced to the home repo: the fixture `kipi` records

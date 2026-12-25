@@ -1521,11 +1521,48 @@ say "dispatch: ${FLEET_OPTED:-0} of ${FLEET_TOTAL:-0} registered repo(s) opted i
 BRANCH_REFUSED_FILE="$HOME/.config/kipi/dispatch-branch-refused.tsv"
 BRANCH_REFUSED_TTL_S=86400
 branch_refused_active() {  # the held issues whose refusal still stands
-  local now held prs rc active repo issues kept
+  local now held prs rc active repo issues kept finishes frc cap_states tmp
   now="$(date +%s)"
   held="$(awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" \
     'NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl { print $1 "\t" $3 }' \
     "$BRANCH_REFUSED_FILE" 2>/dev/null | sort -u)"
+
+  # A FINISH TAKEN AFTER A REFUSAL ENDS THAT SET-ASIDE (ASK-7973). cap_states
+  # records finish's own at in the ladder state. ASK-7226 was refused at 17:31,
+  # took rung 4 finish at 17:57, and stayed unpickable for the rest of the day
+  # because the old refusal was never revisited. One finish-times read per call.
+  finishes=""; frc=0; cap_states=""
+  if [ -n "${REPO:-}" ]; then
+    cap_states="$REPO/q-system/.q-system/scripts/cap_states.py"
+    if [ -f "$cap_states" ]; then
+      finishes="$(python3 "$cap_states" finish-times 2>>"${LOG:-/dev/null}")"; frc=$?
+    else
+      cap_states=""
+    fi
+  fi
+  if [ -n "$held" ] && [ -n "$finishes" ] && [ "$frc" -eq 0 ]; then
+    tmp="$BRANCH_REFUSED_FILE.tmp.$$"
+    FINISHES="$finishes" awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" '
+      BEGIN {
+        times = ENVIRON["FINISHES"]
+        n = split(times, rows, "\n")
+        for (i = 1; i <= n; i++) {
+          if (split(rows[i], f, "\t") < 2 || f[2] !~ /^[0-9]+$/) continue
+          finish[f[1]] = f[2] + 0
+        }
+      }
+      {
+        live = NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl
+        if (live && ($1 in finish) && finish[$1] > $2 + 0) next
+        if (live) print
+      }
+    ' "$BRANCH_REFUSED_FILE" > "$tmp" 2>/dev/null
+    if [ $? -eq 0 ] && mv -f "$tmp" "$BRANCH_REFUSED_FILE" 2>/dev/null; then
+      held="$(awk -F'\t' '{ print $1 "\t" $3 }' "$BRANCH_REFUSED_FILE" 2>/dev/null | sort -u)"
+    else
+      rm -f "$tmp" 2>/dev/null || true
+    fi
+  fi
   [ -n "$held" ] || return 0
 
   # A hold names the repo whose open PRs can end it. The dispatcher cd's to the
@@ -1578,8 +1615,10 @@ $kept"
   done < <(printf '%s\n' "$held" | awk -F'\t' 'NF >= 2 && $2 != "" { print $2 }' | sort -u)
 
   active="$(printf '%s\n' "$active" | awk 'NF' | sort -u)"
-  awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" -v keep="$active" \
-    'BEGIN { n = split(keep, k, "\n"); for (i = 1; i <= n; i++) if (k[i] != "") keep_set[k[i]] = 1 }
+  # Through the environment, split on blanks too: macOS awk refuses a newline in
+  # -v, so with two holds this never pruned, and one repo's holds share a line.
+  KEEP="$active" awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" \
+    'BEGIN { n = split(ENVIRON["KEEP"], k, /[ \n]+/); for (i = 1; i <= n; i++) if (k[i] != "") keep_set[k[i]] = 1 }
      NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl && ($1 in keep_set) { print }' \
     "$BRANCH_REFUSED_FILE" > "$BRANCH_REFUSED_FILE.tmp.$$" 2>/dev/null \
     && mv -f "$BRANCH_REFUSED_FILE.tmp.$$" "$BRANCH_REFUSED_FILE"
@@ -2205,12 +2244,57 @@ fi
 # return sites each owning three obligations is how the log-only refusal survived
 # round 1 in the first place.
 branch_guard() {
-  local expect actual rc key msg
+  local expect actual rc key msg finish frc slug cap_states
   # The producer's rule, mirrored. Drift here is silent, so the anti-drift check
   # is the test asserting converge.sh still builds the branch this same way.
-  expect="sana/$(printf '%s' "$NEXT" | tr 'A-Z' 'a-z')"
-  key="branch-guard-$NEXT"
+  # THE FINISH LANE (ASK-3829): cap_states.py is the one reader of the ladder's
+  # finish branch. No REPO means a harness that only lifted the guard: there is
+  # no ladder to ask, so the ordinary lane rule stands.
+  BRANCH_GUARD_READ_FAILED=0
   msg=""
+  finish=""; frc=4; slug=""; cap_states=""
+  if [ -n "${REPO:-}" ]; then
+    cap_states="$REPO/q-system/.q-system/scripts/cap_states.py"
+    if [ -f "$cap_states" ]; then
+      if [ -f "$REPO/q-system/.q-system/scripts/repo-slug-lib.sh" ]; then
+        . "$REPO/q-system/.q-system/scripts/repo-slug-lib.sh"
+        slug="$(slug_for_repo "${TARGET_PATH:-$REPO}" "${KIPI_SLUG_REGISTRY:-$REPO/instance-registry.json}" 2>/dev/null)"
+      fi
+      finish="$(python3 "$cap_states" finish-branch --issue "$NEXT" --slug "$slug" 2>>"${LOG:-/dev/null}")"; frc=$?
+      if [ "$frc" = 0 ] && [ -z "$finish" ]; then frc=3; fi
+    fi
+  fi
+  expect="sana/$(printf '%s' "$NEXT" | tr 'A-Z' 'a-z')"
+  if [ "$frc" = 0 ]; then
+    expect="$finish"
+  fi
+  if [ -n "$cap_states" ] && [ -f "$cap_states" ]; then
+    # A finish read that never recovers must not hold one pick forever. The
+    # count lives beside the paged- marks; a good read clears it.
+    fails="$(dirname "${LOG:-${HOME:-/tmp}/kipi-dispatch.log}")/paged-branch-guard-$NEXT.read-failures"
+    if [ "$frc" = 0 ] || [ "$frc" = 4 ]; then
+      rm -f "$fails" 2>/dev/null || true
+    else
+      fail_n=0
+      [ -f "$fails" ] && fail_n="$(sed -n '1p' "$fails" 2>/dev/null)"
+      case "$fail_n" in ''|*[!0-9]*) fail_n=0 ;; esac
+      fail_n=$((fail_n + 1))
+      printf '%s\n' "$fail_n" > "$fails" 2>/dev/null || true
+      if [ "$fail_n" -ge 3 ]; then
+        rm -f "$fails" 2>/dev/null || true
+        BRANCH_GUARD_READ_FAILED=0
+        msg="skip $NEXT: the finish branch could not be read 3 times in a row; it is set aside for a day so other work starts"
+      else
+        BRANCH_GUARD_READ_FAILED=1
+        msg="skip $NEXT: could not read the finish branch from the ladder state; this tick is refused and nothing is set aside for a day"
+      fi
+    fi
+  elif [ "$frc" != 0 ] && [ "$frc" != 4 ]; then
+    BRANCH_GUARD_READ_FAILED=1
+    msg="skip $NEXT: could not read the finish branch from the ladder state; this tick is refused and nothing is set aside for a day"
+  fi
+  key="branch-guard-$NEXT"
+  if [ -z "$msg" ]; then
   if [ -n "$REDRIVE_NEXT" ] && [ "$NEXT" = "$REDRIVE_NEXT" ]; then
     # THE RED-CI LANE READS ITS OWN OBSERVATION TOO (PR #211 round 3, MAJOR 2).
     # Round 2 carried the branch for the reviewer redrive only. The red-CI
@@ -2242,11 +2326,15 @@ branch_guard() {
       *) ;;
     esac
   fi
+  fi
   if [ -z "$msg" ]; then
     page_clear "$key"
     return 0
   fi
   say "$msg"
+  if [ "${BRANCH_GUARD_READ_FAILED:-0}" = "1" ]; then
+    return 1
+  fi
   page_once "$key" "kipi dispatch: $msg"
   return 1
 }
@@ -2299,6 +2387,10 @@ parallel_lane_gate() {
 parallel_lane_gate || exit 0
 
 if ! branch_guard; then
+  if [ "${BRANCH_GUARD_READ_FAILED:-0}" = "1" ]; then
+    say "branch refusal: $NEXT was not set aside because the ladder finish branch could not be read; the next tick retries"
+    exit 0
+  fi
   if [ -n "$REDRIVE_NEXT" ] && [ "$NEXT" = "$REDRIVE_NEXT" ] && [ -n "$REDRIVE_SIG" ]; then
     python3 "$REDRIVE" mark-dispatched --issue "$NEXT" --signature "$REDRIVE_SIG" \
       --head-sha "$REDRIVE_SHA" 2>>"$LOG" \

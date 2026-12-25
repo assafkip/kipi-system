@@ -68,7 +68,7 @@ Principles belong in sections like:
 - **"When NOT to invoke this"** - the inverse principle, scoping the skill's reach
 
 Rules belong in sections like:
-- **"Banned words"** - deterministic checks the linter enforces
+- **"The four phrases he never says"** - deterministic checks the linter enforces
 - **"Required sections"** - structural checklist items
 
 Both have a place. The mistake is putting a rule where a principle belongs (creates brittle behavior) or putting a principle where a rule belongs (creates non-enforceable wishes).

@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -27,6 +28,19 @@ SLUGS = {"o/r": "repo-main", "assafkip/chief": "repo-chief"}
 PR_BY_ISSUE = {"ASK-1": ("o/r", 10), "ASK-2": ("o/r", 11), "ASK-3": ("o/r", 12),
                "ASK-4": ("o/r", 13), "ASK-5": ("assafkip/chief", 20)}
 HEAD_BY_ISSUE = {issue: str(i) * 40 for i, issue in enumerate(ISSUES, 1)}
+
+# ASK-7973: one ticket, three lane PRs with caps of their own.
+THREE_PRS = (
+    ("o/r", 10, "sana/ask-1-a", "a" * 40),
+    ("assafkip/chief", 21, "sana/ask-1-b", "b" * 40),
+    ("assafkip/chief", 22, "sana/ask-1-c", "c" * 40),
+)
+PR_SLUG = {number: slug for slug, number, _branch, _head in THREE_PRS}
+
+
+def rollup(conclusion: str) -> list:
+    return [{"__typename": "CheckRun", "name": "validate", "status": "COMPLETED",
+             "conclusion": conclusion}]
 
 REVIEWER = r'''
 import json, os, sys, time
@@ -93,6 +107,7 @@ def make_world(td: str, room: int) -> dict:
     env["CAP_LADDER_REVIEWER"] = f"{sys.executable} {tmp}/bin/reviewer"
     env["REVIEW_SLUGS"] = json.dumps({path: slug for slug, path in paths.items()})
     env["REVIEW_LOG"] = str(tmp / "reads.log")
+    env["CAP_TEST_UNREAD"] = "1"       # the harness marks open heads read; these are the unread ones
     env["CAP_LADDER_READ_LOAD"] = "100000"
     env["CAP_LADDER_READ_DISK_GB"] = "0"
     env["CAP_LADDER_ROOM"] = f"bash {tmp}/bin/room"
@@ -120,6 +135,76 @@ def make_world(td: str, room: int) -> dict:
         slug, number = PR_BY_ISSUE[issue]
         (reviews / f".round-cap-{slug.replace('/', '_')}-pr-{number}").write_text("")
     return env
+
+
+def make_three_pr_world(td: str, room: int = 9) -> dict:
+    env = make_world(td, room)
+    tmp = Path(td)
+    world = json.loads((tmp / "gh-world.json").read_text())
+    for slug in SLUGS:
+        world.pop(slug, None)
+    for slug, number, branch, head in THREE_PRS:
+        world.setdefault(slug, []).append({
+            "number": number, "headRefName": branch, "headRefOid": head,
+            "title": "fix (ASK-1)", "baseRefName": "main",
+            "url": f"https://github.com/{slug}/pull/{number}", "state": "OPEN",
+            "isDraft": False, "statusCheckRollup": rollup("FAILURE")})
+        world.setdefault("branches", {})[branch] = 2
+    (tmp / "gh-world.json").write_text(json.dumps(world))
+
+    tickets = json.loads((tmp / "linear.json").read_text())
+    (tmp / "linear.json").write_text(json.dumps({"ASK-1": tickets["ASK-1"]}))
+
+    reviews = Path(env["CAP_LADDER_REVIEWS"])
+    for marker in reviews.glob(".round-cap-*"):
+        marker.unlink()
+    for slug, number, _branch, _head in THREE_PRS:
+        (reviews / f".round-cap-{slug.replace('/', '_')}-pr-{number}").write_text("")
+    return env
+
+
+def edit_three_pr(env: dict, number: int, **fields) -> None:
+    p = Path(env["W"]) / "gh-world.json"
+    world = json.loads(p.read_text())
+    for prs in world.values():
+        for pr in prs if isinstance(prs, list) else []:
+            if isinstance(pr, dict) and pr.get("number") == number:
+                pr.update(fields)
+                p.write_text(json.dumps(world))
+                return
+    raise AssertionError(f"PR {number} is not in the world")
+
+
+def write_ladder_state(env: dict, row: dict) -> None:
+    p = Path(env["CAP_LADDER_STATE"])
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"ASK-1": row}))
+
+
+def mark_pr_head_read(env: dict, slug: str, number: int, head: str) -> None:
+    reviews = Path(env["CAP_LADDER_REVIEWS"])
+    review = reviews / f"review-{slug.replace('/', '_')}-{number}.md"
+    review.write_text("FINDINGS:\nmajor|wrong|q-system/a.py:3\nEND FINDINGS\n")
+    (reviews / f"{slug.replace('/', '_')}__pr-{number}.verdict.json").write_text(json.dumps({
+        "pr": number, "verdict": "REQUEST CHANGES", "usable": True, "tools": True,
+        "head_sha": head, "review": str(review), "ts": "2026-11-09T05:00:00Z",
+        "reviewed_by": "claude-opus-5"}))
+
+
+def refuse_pr(env: dict, slug: str, number: int, head: str) -> None:
+    subprocess.run([sys.executable, str(LADDER.parent / "review-rounds.py"), "refuse",
+                    "--dir", env["CAP_LADDER_REVIEWS"], "--slug", slug, "--pr", str(number),
+                    "--head", head, "--reason", "the founder owns this head",
+                    "--next-actor", "the founder", "--at", "2026-11-09T04:00:00Z"],
+                   env=env, check=True, capture_output=True, text=True)
+
+
+def check_worked(env: dict, out: str, number: int, label: str) -> None:
+    line = next((line for line in out.splitlines() if "this run works PR" in line), "")
+    got = [event[2] for event in starts(env)]
+    check(f"{label}: PR {number} is the one worked",
+          f"this run works PR {PR_SLUG[number]}#{number}" in line and got == [str(number)],
+          (line, starts(env), out[-700:]))
 
 
 def climbed(env: dict) -> set:
@@ -200,8 +285,88 @@ def case_one_reviewer_fails() -> None:
               (climbed(env), events(env), out[-700:]))
 
 
+def case_green_unread_read_first() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        env = make_three_pr_world(td)
+        edit_three_pr(env, 22, statusCheckRollup=rollup("SUCCESS"))
+        out = T.ladder(env, "--apply")
+        check_worked(env, out, 22, "f) green unread")
+        line = next((line for line in out.splitlines() if "further capped PRs wait" in line), "")
+        check("f) the waiting line names the PRs left out",
+              "this run works PR assafkip/chief#22" in line
+              and "further capped PRs wait for their turn: o/r#10, assafkip/chief#21" in line,
+              line or out[-900:])
+
+
+def case_no_read_first() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        env = make_three_pr_world(td)
+        edit_three_pr(env, 22, statusCheckRollup=rollup("SUCCESS"), isDraft=True)
+        out = T.ladder(env, "--apply")
+        check_worked(env, out, 10, "g) green draft")
+
+    with tempfile.TemporaryDirectory() as td:
+        env = make_three_pr_world(td)
+        edit_three_pr(env, 22, statusCheckRollup=rollup("SUCCESS"))
+        mark_pr_head_read(env, "assafkip/chief", 22, "c" * 40)
+        out = T.ladder(env, "--apply")
+        check_worked(env, out, 10, "g) green head already read")
+
+
+def case_read_first_blockers() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        env = make_three_pr_world(td)
+        edit_three_pr(env, 22, statusCheckRollup=rollup("SUCCESS"))
+        write_ladder_state(env, {"rung": 1, "history": [{
+            "rung": 1, "pr": 22, "branch": "sana/ask-1-c", "head": "c" * 40,
+            "at": "2026-11-08T00:00:00+00:00"}]})
+        out = T.ladder(env, "--apply")
+        check_worked(env, out, 10, "h) a rung already used this head")
+
+    with tempfile.TemporaryDirectory() as td:
+        env = make_three_pr_world(td)
+        edit_three_pr(env, 22, statusCheckRollup=rollup("SUCCESS"))
+        write_ladder_state(env, {"rung": 1, "unread_reads": {
+            "assafkip/chief:sana/ask-1-c": {"landed": 3, "fails": 0}}})
+        out = T.ladder(env, "--apply")
+        check_worked(env, out, 10, "h) unread reads used")
+
+    with tempfile.TemporaryDirectory() as td:
+        env = make_three_pr_world(td)
+        edit_three_pr(env, 22, statusCheckRollup=rollup("SUCCESS"))
+        refuse_pr(env, "assafkip/chief", 22, "c" * 40)
+        out = T.ladder(env, "--apply")
+        check_worked(env, out, 10, "h) refusal names the founder")
+
+
+def case_read_first_asks_its_own_branch() -> None:
+    """PR #1746 round 1: the closing rung's fourth read, and another lane's rung at the same sha."""
+    with tempfile.TemporaryDirectory() as td:
+        env = make_three_pr_world(td)
+        edit_three_pr(env, 22, statusCheckRollup=rollup("SUCCESS"))
+        write_ladder_state(env, {"rung": 4, "history": [{
+            "rung": 4, "pr": 22, "branch": "sana/ask-1-c", "head": "d" * 40,
+            "at": "2026-11-08T00:00:00+00:00"}], "unread_reads": {
+            "assafkip/chief:sana/ask-1-c": {"landed": 3, "fails": 0}}})
+        Path(env["CAP_LADDER_FINISH_RUNS"]).write_text(json.dumps({
+            "slug": "assafkip/chief", "pr": 22, "outcome": "ran", "run_id": "r1"}) + "\n")
+        out = T.ladder(env, "--apply")
+        check_worked(env, out, 22, "i) the closing rung still has a read")
+
+    with tempfile.TemporaryDirectory() as td:
+        env = make_three_pr_world(td)
+        edit_three_pr(env, 22, statusCheckRollup=rollup("SUCCESS"))
+        write_ladder_state(env, {"rung": 1, "history": [{
+            "rung": 1, "pr": 10, "branch": "sana/ask-1-a", "head": "c" * 40,
+            "at": "2026-11-08T00:00:00+00:00"}]})
+        out = T.ladder(env, "--apply")
+        check_worked(env, out, 22, "i) another branch took a rung at this sha")
+
+
 CASES = [case_room_for_three, case_no_room, case_busy_machine, case_first_repo_first,
-         case_limit_counts_running_steps, case_one_reviewer_fails]
+         case_limit_counts_running_steps, case_one_reviewer_fails, case_green_unread_read_first,
+         case_no_read_first, case_read_first_blockers,
+         case_read_first_asks_its_own_branch]
 
 
 def main() -> int:

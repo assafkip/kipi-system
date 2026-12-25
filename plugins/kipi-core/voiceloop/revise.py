@@ -25,8 +25,7 @@ why this is ENGINE code (2026-09-06, VoiceLoop package extraction, slice 6b). Th
 repair ladder is the method and the rung is the same for every operator: hand the
 model the NAMED failures, forbid invention, re-gate what comes back. `RULE_GUIDANCE`
 is keyed by rule name, and every entry is an instruction about the DEFECT rather than
-about ASK -- "restate the percentage as its underlying count", "capitalize sentence
-starts". None of it is one practice's positioning.
+about ASK -- "restate the percentage as its underlying count". None of it is one practice's positioning.
 
 why it is an ALIAS in the deployment and not an adapter, which is the whole scar of
 this slice. `reviser()` returns a closure that calls the bare name `revise(...)`, and
@@ -109,9 +108,6 @@ RULE_GUIDANCE = {
         "attach the figure's named source inline if the draft names one, or restate the "
         "percentage as its underlying count ('80%' -> '4 of 5', '60%' -> '3 of 5'). "
         "NEVER invent a source or a study."),
-    "banned-word": (
-        "replace the banned word with a plain everyday word that keeps the sentence's "
-        "meaning. Do not rewrite the sentence around it."),
     "banned-phrase": (
         "delete the banned phrase or say the same thing in plain words."),
     "substance-number": (
@@ -196,9 +192,6 @@ RULE_GUIDANCE = {
         "replace each ' -- ' with a comma, a period, or recast the sentence so the "
         "pause is not needed. Change nothing else. Posts carry neither the emdash "
         "nor the double dash."),
-    "capitalization": (
-        "capitalize sentence starts and the word 'I'. A tool name whose correct "
-        "spelling is lowercase goes in backticks instead of being recapitalized."),
     "slash-command": "name the command in prose without the leading slash.",
 }
 
@@ -218,8 +211,7 @@ RULE_GUIDANCE = {
 #: word drift inside a revision that carries a lenient rule is not caught here; the downstream gates
 #: re-judge the result. A literal set, so a renamed RULE_GUIDANCE key fails
 #: `test_every_strict_rule_name_...` (a set derived from the keys could not fail).
-STRICT_RULES = frozenset({"banned-word", "banned-phrase", "emdash", "double-dash",
-                          "capitalization", "slash-command"})
+STRICT_RULES = frozenset({"banned-phrase", "emdash", "double-dash", "slash-command"})
 
 #: post_repair's fail-closed sentinel (a lint that crashed). It is not a rewrite request,
 #: so it must not switch the meaning check off for the whole revision (PR #854 review).
@@ -294,7 +286,7 @@ RULES:
 {preserve}
 - Never invent facts, numbers, sources or names. If a fix needs information the draft
   does not contain and the guidance offers no restatement, output NOTHING at all.
-- No emdashes. Real capitalization. Contractions for negations.
+- No emdashes.
 - Output ONLY the corrected post text. No preamble, no explanation.
 
 FAILED CHECKS (fix each, change nothing else):

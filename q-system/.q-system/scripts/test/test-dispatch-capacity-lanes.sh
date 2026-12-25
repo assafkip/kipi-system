@@ -637,10 +637,10 @@ out="$(rotation_gate 0)/$(rotation_gate 2)"
 
 # 19. PR #1547 round 1, major: one tick, 12 GB of disk, 5 GB of memory free. Every start puts its
 # 0.4 GB tree on the disk at once and takes 0.1 GB of memory so far, so the memory reading stands still.
-burst() {  # burst <dispatch file> -> runs started in one tick
+burst() {  # burst <dispatch file> [free GB] [memory GB, empty = read it] -> runs started in one tick
   cut_block "$1" '^# --- CAPACITY-LANE:BEGIN' '^# --- CAPACITY-LANE:END ---$' "$WORK/cap.sh"
   (
-    export KIPI_LANE_FLOOR_GB=5 KIPI_LANE_RAM_GB=5 KIPI_LANE_PS_TABLE="$WORK/burst.ps"
+    export KIPI_LANE_FLOOR_GB=5 KIPI_LANE_RAM_GB="${3-5}" KIPI_LANE_PS_TABLE="$WORK/burst.ps"
     REPO="$ROOT"; KIPI_DISPATCH_CAPACITY_LANE=1; KIPI_DISPATCH_TREES="$WORK/burst"; LIVE_LEDGER="$WORK/burst.tsv"
     say() { :; }; memory_cause() { :; }
     # shellcheck disable=SC1091
@@ -649,7 +649,7 @@ burst() {  # burst <dispatch file> -> runs started in one tick
     n=0; KIPI_DISPATCH_RESERVED_PIDS=""
     while [ "$n" -lt 40 ]; do
       LIVE=$n; RESERVED_RUNS=$n
-      KIPI_LANE_FREE_GB="$(awk -v n="$n" 'BEGIN { print 12 - 0.4 * n }')"; export KIPI_LANE_FREE_GB
+      KIPI_LANE_FREE_GB="$(awk -v n="$n" -v f="${2:-12}" 'BEGIN { print f - 0.4 * n }')"; export KIPI_LANE_FREE_GB
       capacity_lane_gate || break
       n=$((n + 1)); pid=$((500 + n))
       mkdir -p "$KIPI_DISPATCH_TREES/ask-$pid/.git"
@@ -665,6 +665,15 @@ out="$(burst "$DISPATCH")"
 sed 's/KIPI_LANE_STARTED_PIDS="$seen" //' "$DISPATCH" > "$WORK/mut-owed.sh"
 out="$(burst "$WORK/mut-owed.sh")"
 [ "$out" = "17" ] && ok "N20 a count that forgets the memory of started runs starts $out, so case 19 is load-bearing" || bad "N20 the burst behaves like the fix" "[$out]"
+
+# 19b. ASK-7562, the reading of 2026-12-24 12:15:57 PT: 6.45 GB of disk, 0.51 GB of memory really free,
+# 4.95 GB of disk eight minutes later. memory_pressure said 44%, and a tick on that number starts 3.
+mkdir -p "$WORK/mem"
+printf '#!/bin/sh\necho "System-wide memory free percentage: 44%%"\n' > "$WORK/mem/memory_pressure"
+printf '#!/bin/sh\ncase "$*" in *filecache_min*) printf "16384\\n31041\\n128\\n142276\\n164352\\n" ;; *) echo 17179869184 ;; esac\n' > "$WORK/mem/sysctl"
+chmod +x "$WORK/mem/memory_pressure" "$WORK/mem/sysctl"
+out="$(PATH="$WORK/mem:$PATH" burst "$DISPATCH" 6.45 "")/$(burst "$DISPATCH" 6.45 7.56)"
+[ "$out" = "1/3" ] && ok "19b a tick on the recorded dip starts 1 run; memory_pressure's 7.56 GB starts 3" || bad "19b the recorded dip" "[$out], want 1/3"
 
 # 20 to 22. A run that dies at launch (ASK-7759, 2026-12-23) ended the tick with lanes free.
 make_blocks "$DISPATCH" "$PINNED_SH"
