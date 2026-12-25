@@ -884,11 +884,6 @@
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
     },
-    "linear-worker.sh:CODEX_OUTAGE_MAX_AGE": {
-      "holds": true,
-      "reason": "A run would reach the same dead second runner. The bound is not true today: each day a new refusal takes the claim again (ASK-7570 and ASK-7743 held 34.5h). The change is written on ASK-7701, whose PR holds this file.",
-      "clears_on": "a Codex run that answers; the 24h restarts"
-    },
     "linear-worker.sh:ENV_OUTAGE_MAX_AGE": {
       "holds": false,
       "reason": "How long one outage page mutes the next one. The run halts on the outage itself and the next tick asks the runner again.",
@@ -903,6 +898,11 @@
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
+    },
+    "linear-worker.sh:raw-412f1ff682": {
+      "holds": false,
+      "reason": "Order only: for an hour after no second runner answered a ticket, the other tickets are picked first (_all_seats_down, ASK-3817). The ticket is offered the whole time.",
+      "clears_on": "not a wait; after an hour it has its ordinary place"
     },
     "linear-worker.sh:KIPI_BUILD_SECONDS": {
       "holds": false,
