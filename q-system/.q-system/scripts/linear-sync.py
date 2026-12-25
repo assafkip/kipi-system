@@ -831,16 +831,13 @@ def _claim_module():
     return _CLAIM_MODULE
 
 
-def live_claim(worktrees_dir: str, identifier: str) -> str:
-    """Why this issue's worker tree is claimed by a live run, or "" when it is not.
+def live_claim_file(path: str) -> str:
+    """Why one .linear-claims.json is a live or unreadable claim, or "" (ASK-7562).
 
-    The worker takes its claim with linear-claim.py inside
-    <worktrees>/<id-lowercase>, the tree it will work in, with --holder-pid set
-    to its own pid. That lock is the live claim: it exists for exactly as long
-    as a run holds the tree, and a killed run leaves a holder that reads dead.
-    FAIL CLOSED on anything unreadable: a claim nobody can read is respected.
+    The rule is linear-claim.py's holder_death_reason, loaded once by
+    _claim_module. FAIL CLOSED on anything unreadable: a claim nobody can read
+    is respected. A claim whose holder is dead reads "".
     """
-    path = os.path.join(worktrees_dir, (identifier or "").lower(), ".linear-claims.json")
     if not os.path.isfile(path):
         return ""
     try:
@@ -863,6 +860,19 @@ def live_claim(worktrees_dir: str, identifier: str) -> str:
     if gone is not None:
         return ""
     return f"a live claim by {record.get('agent')} (session {record.get('session')})"
+
+
+def live_claim(worktrees_dir: str, identifier: str) -> str:
+    """Why this issue's worker tree is claimed by a live run, or "" when it is not.
+
+    The worker takes its claim with linear-claim.py inside
+    <worktrees>/<id-lowercase>, the tree it will work in, with --holder-pid set
+    to its own pid. That lock is the live claim: it exists for exactly as long
+    as a run holds the tree, and a killed run leaves a holder that reads dead.
+    FAIL CLOSED on anything unreadable: a claim nobody can read is respected.
+    """
+    path = os.path.join(worktrees_dir, (identifier or "").lower(), ".linear-claims.json")
+    return live_claim_file(path)
 
 
 def open_prs(issue_id: str) -> list:
@@ -1173,7 +1183,8 @@ LESSON_ENDINGS = (
     "test, and the PR body shows a one-line break of the behaviour that makes the test fail, with "
     "the failing output; (3) refused: it must not be built, so the lesson file gains "
     "prose_accepted: <date> <reason naming the ruling it conflicts with, or why no check can hold it>. "
-    "The lesson file is in q-system/lessons/ of this ticket's repo, titled with the ticket's first line"
+    "The lesson file is in q-system/lessons/ of kipi-system, or docs/lessons/ of any other repo, titled with "
+    "the ticket's first line"
 )
 
 

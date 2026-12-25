@@ -285,6 +285,39 @@
    "ledger": {},
    "want": "unknown",
    "armed": true
+  },
+  {
+   "row": "ASK-7814 refolded: PR #1482 is on its finish branch at an unread head",
+   "issue": "ASK-7814",
+   "pr": "1482",
+   "pr_branch": "sana/ask-7814-base-red",
+   "finish": {
+    "pr": 1482,
+    "branch": "sana/ask-7814-base-red",
+    "head": "8ba53e5b3a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    "at": "2026-12-23T00:00:00+00:00"
+   },
+   "verdict": "",
+   "reviewed": "",
+   "head": "8ba53e5b3a1b2c3d4e5f60718293a4b5c6d7e8f9",
+   "merge": "DIRTY",
+   "rounds": 0,
+   "ledger": {},
+   "want": "reviewer",
+   "red_on_main": true
+  },
+  {
+   "row": "ASK-7814 refolded but its finish row cannot be read: unknown, not a first build",
+   "issue": "ASK-7814",
+   "pr": "1482",
+   "pr_branch": "sana/ask-7814-base-red",
+   "bad_finish_state": true,
+   "head": "8ba53e5b3a1b2c3d4e5f60718293a4b5c6d7e8f9",
+   "merge": "DIRTY",
+   "rounds": 0,
+   "ledger": {},
+   "want": "unknown",
+   "red_on_main": true
   }
  ]
 }

@@ -560,6 +560,17 @@ def op_bump(d, issue, counter, ts_key, ts, why=None):
     return True
 
 
+def op_refund(d, issue, before):
+    e = d.get(issue)
+    if not e or not isinstance(e.get("count"), int) or e["count"] <= before:
+        return False
+    if before > 0:
+        e["count"] = before
+    else:
+        e.pop("count")
+    return True
+
+
 def op_clear(d, issue, keys):
     e = d.get(issue)
     # Nothing to clear is NOT a write. Rewriting the file for a no-op would touch
@@ -817,6 +828,16 @@ def _run(path, op, rest, ts):
     if op == "clear-drift":               # clear-drift <issue>
         (issue,) = _args(op, rest, 1)
         _mutate(path, lambda d: op_clear(d, issue, ("drift_rounds", "drift_paged", "last_drift")))
+        return 0
+    if op == "refund-attempt":            # refund-attempt <issue> <count-before-the-round>
+        # A commit refused by a test that is red on clean main is not the ticket's failure
+        # (ASK-7814). Down only: a caller can give a charge back, never add one here.
+        issue, before = _args(op, rest, 2)
+        # A directory is the empty-ledger fixture (ASK-7908): there is no file to read
+        # or refund, and no write is possible. A real caller always names a file.
+        if os.path.isdir(path):
+            return 0
+        _mutate(path, lambda d: op_refund(d, issue, int(before)))
         return 0
     if op == "clear-flag":                # clear-flag <issue> <flag>
         # THE UNDO FOR A FLAG CLAIMED BY MISTAKE, and it exists because one was

@@ -222,7 +222,7 @@ def test_consumer_only_dry_run_exit_mutant(tmp_path, monkeypatch):
         monkeypatch.setenv(key, str(tmp_path / key))
     monkeypatch.setenv("KIPI_STALL_CHECK_NOW", CAPTURED_AT)
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    mut = _mutant("(stalled or failure) and not args.apply",
+    mut = _mutant("(stalled or failure or drifted) and not args.apply",
                   "stalled and not args.apply")
     args = types.SimpleNamespace(fixture=str(fx), apply=False, repo=None, dump_raw=None)
     assert mut["cmd_run"](args) == 0, "the consumer-only exit mutant survived"
@@ -414,9 +414,8 @@ def test_refusal_majority_is_independent_and_needs_most_lines():
 
 def test_recovered_refusal_is_not_an_edits_left_in_line(tmp_path):
     # ASK-7777 rework: the worker logs "uncommitted edits await closeout" when
-    # the commit is refused, then stashes and logs "tree is clean". A recovered
-    # refusal is a healthy run; counting it filed a CRITICAL consumer alert on
-    # one refusal in a 4h window.
+    # the commit is refused. A refusal that the rework pass repaired is a healthy
+    # run; counting it filed a CRITICAL consumer alert on one refusal in 4h.
     sc = _load("stall_check_recovered_refusal", CHECK)
     log = tmp_path / "worker.log"
     now = sc._ts("2026-12-11T16:30:00Z")
@@ -426,8 +425,8 @@ def test_recovered_refusal_is_not_an_edits_left_in_line(tmp_path):
         "2026-12-11T16:00:01Z WARN: ASK-811: the commit of the runner's edits was "
         "refused (commit refused by verify; see /tmp/linear-worker.log); "
         "uncommitted edits await closeout in /tmp/ASK-811\n"
-        "2026-12-11T16:00:02Z ASK-811: commit refused by verify; "
-        "uncommitted edits stashed, tree is clean\n")
+        "2026-12-11T16:00:02Z ASK-811: the worker committed the runner's edits: "
+        "Ergo build edits, committed by the worker after one rework pass\n")
     out = sc.read_worker_outcomes(log, now, log)
     assert out["refusals"] == 0 and out["checks"] == {}, out
     assert sc.consumer_failure(out) is None
@@ -439,6 +438,49 @@ def test_recovered_refusal_is_not_an_edits_left_in_line(tmp_path):
     out = sc.read_worker_outcomes(log, now, log)
     assert out["refusals"] == 1 and out["checks"] == {"verify": 1}, out
     assert sc.consumer_failure(out)["reason"] == "verify"
+
+
+def _refused_for_good(sc, ident, why, minute=5):
+    """The worker's own line, built from the mark it sources; tee writes it twice."""
+    line = (f"2026-12-11T16:{minute:02d}:00Z {ident}: {sc.REFUSED_FINAL_MARK}: {why}; uncommitted "
+            f"edits kept on refs/kipi/refused/{ident}/20261211T160500Z, tree is clean\n")
+    return line + line
+
+
+def test_final_refusals_are_counted_per_check_and_ticket(tmp_path):
+    # ASK-7872: 34 builds were refused for good in 2 days and this reader saw 0,
+    # because the worker wrote one phrase and the reader looked for another.
+    sc = _load("stall_check_final_refusal", CHECK)
+    now = sc._ts("2026-12-11T16:30:00Z")
+    log = tmp_path / "linear-worker.log"
+    twice = "commit refused by verify, then after one rework pass commit refused by pytest"
+
+    log.write_text(_refused_for_good(sc, "ASK-1", twice) + _refused_for_good(sc, "ASK-1", twice, 6)
+                   + _refused_for_good(sc, "ASK-2", "commit refused by pytest,verify"))
+    out = sc.read_worker_outcomes(log, now)
+    assert out["refused"] == {"pytest": 2, "verify": 1}, out
+    assert sc.consumer_failure(out) is None, "two tickets are below the floor"
+
+    with log.open("a") as fh:
+        fh.write(_refused_for_good(sc, "ASK-3", "commit refused by pytest"))
+    failure = sc.consumer_failure(sc.read_worker_outcomes(log, now))
+    assert failure["reason"] == "pytest" and failure["reason_count"] == 3, failure
+    assert "3 tickets had their commit refused for good by pytest" in sc.consumer_message(failure)
+
+    log.write_text(_refused_for_good(
+        sc, "ASK-4", "commit refused by a pre-commit hook (no lefthook summary)"))
+    assert sc.read_worker_outcomes(log, now)["refused"] == {"a pre-commit hook": 1}
+
+    later = sc._ts("2026-12-11T23:30:00Z")
+    assert "refused" not in sc.read_worker_outcomes(log, later), "outside the window"
+
+
+def test_the_refusal_mark_is_the_one_the_worker_writes():
+    sc = _load("stall_check_mark", CHECK)
+    worker = (CHECK.parent / "linear-worker.sh").read_text()
+    assert '. "$SCRIPT_DIR/no-pr-reason-lib.sh"' in worker
+    assert worker.count("$issue: $REFUSED_FINAL_MARK: $reason; ") == 2
+    assert sc.REFUSED_FINAL_MARK not in worker, "a second hand-typed copy of the mark"
 
 
 def test_pr_none_only_failure_is_not_attributed_to_a_minority_check():
@@ -512,7 +554,7 @@ def test_decide_commit_floor_and_branch_rules():
          "startedAt": "2026-12-05T00:00:00Z", "state": {"type": "started"}},
         {"identifier": "ASK-78", "createdAt": "2026-12-01T00:00:00Z",
          "startedAt": "2026-12-05T00:00:00Z", "state": {"type": "started"}},
-        {"identifier": "ASK-80", "createdAt": "2026-12-11T00:00:00Z", "description": alert,
+        {"identifier": "ASK-80", "createdAt": "2026-12-11T09:00:00Z", "description": alert,
          "state": {"type": "backlog"}, "labels": {"nodes": [{"name": "needs-triage"}]}},
         {"identifier": "ASK-81", "createdAt": "2026-12-09T00:00:00Z", "description": alert,
          "state": {"type": "backlog"}, "labels": {"nodes": [{"name": "needs-triage"}]}},
@@ -524,9 +566,9 @@ def test_decide_commit_floor_and_branch_rules():
     assert "o/r#2" in got                # no commit in 12h is not
     assert "ASK-77" not in got           # its PR branch moved inside the bar
     assert "ASK-78" in got and got["ASK-78"]["consumer"] == sc.CONSUMER_STARTED
-    assert "ASK-80" not in got           # 12h old alert, under the nightly floor
+    assert "ASK-80" not in got           # 3h old alert, under two triage runs
     assert "ASK-81" in got and got["ASK-81"]["consumer"] == sc.CONSUMER_ALERT
-    assert got["ASK-81"]["bar_h"] == 24
+    assert got["ASK-81"]["bar_h"] == 4
 
 
 def test_notify_one_line_per_consumer_with_ids(monkeypatch):
@@ -581,7 +623,7 @@ def test_one_consumer_is_one_ticket_at_any_size(monkeypatch):
     assert work != young
 
 
-def _apply_run(monkeypatch, tmp_path, notify_failures):
+def _apply_run(monkeypatch, tmp_path, notify_failures, drift=([], [])):
     sc = _load(f"stall_check_apply_{notify_failures}", CHECK)
     monkeypatch.setenv("KIPI_STALL_CHECK_STATE", str(tmp_path / "state"))
     monkeypatch.setenv("KIPI_STALL_CHECK_NOW", CAPTURED_AT)
@@ -591,6 +633,7 @@ def _apply_run(monkeypatch, tmp_path, notify_failures):
     monkeypatch.setattr(sc, "read_issues", lambda fx: json.loads(
         (FIX / "linear.issues.json").read_text()))
     monkeypatch.setattr(sc, "notify", lambda rows: notify_failures)
+    monkeypatch.setattr(sc, "schedule_drift", lambda apply: drift)
     return sc.main(["run", "--apply"])
 
 
@@ -607,6 +650,105 @@ def test_apply_exits_0_when_every_line_is_filed(monkeypatch, tmp_path):
 
 def test_apply_exits_9_when_a_line_could_not_be_filed(monkeypatch, tmp_path):
     assert _apply_run(monkeypatch, tmp_path, notify_failures=1) == 9
+
+
+class _Health:
+    """fleet-health's plist seams: one pinned, one shared and one disabled job all drifted."""
+
+    def __init__(self, heals=True):
+        self.heals, self.asked = heals, None
+
+    def _disabled_labels(self):
+        return {"com.kipi.off"}
+
+    def plist_drift_findings(self):
+        return [{"subject": s, "title": f"installed job drifted: {s}", "body": "x"}
+                for s in ("com.kipi.pinned", "com.kipi.shared", "com.kipi.off")]
+
+    def heal_plist_drift(self, found):
+        self.asked = [f["subject"] for f in found]
+        if self.heals:
+            return [], self.asked
+        return [dict(f, body="x\n\n## Not healed\nit was running") for f in found], []
+
+
+def test_a_merged_schedule_nobody_installed_is_reinstalled_or_red():
+    """ASK-7914: three plists changed on main while launchd kept the nightly ones."""
+    sc, pins = _load("stall_check_schedule", CHECK), {"com.kipi.pinned", "com.kipi.off"}
+    fh = _Health()
+    lines, left = sc.schedule_drift(True, fh, pins)
+    assert fh.asked == ["com.kipi.pinned"] and left == [] and "REINSTALLED com.kipi.pinned" in lines[0]
+    fh = _Health()
+    lines, left = sc.schedule_drift(False, fh, pins)
+    assert fh.asked is None and left == ["com.kipi.pinned"], "a dry run reinstalls nothing"
+    lines, left = sc.schedule_drift(True, _Health(heals=False), pins)
+    assert left == ["com.kipi.pinned"] and "it was running" in lines[0]
+    with pytest.raises(RuntimeError, match="refused under pytest"):
+        sc.schedule_drift(True)
+
+
+def test_a_schedule_that_stays_wrong_fails_the_run(monkeypatch, tmp_path):
+    assert _apply_run(monkeypatch, tmp_path, 0, drift=(["SCHEDULE-DRIFT x"], ["x"])) == 9
+
+
+def test_a_dry_run_schedule_read_failure_is_incomplete(monkeypatch, tmp_path, capsys):
+    sc = _load("stall_check_schedule_unread", CHECK)
+    monkeypatch.setenv("KIPI_STALL_CHECK_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("KIPI_STALL_CHECK_NOW", CAPTURED_AT)
+    monkeypatch.setenv("KIPI_STALL_CHECK_WORKER_LOG", str(tmp_path / "worker.log"))
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(sc, "read_repo", lambda repo, fixture: ([], []))
+    monkeypatch.setattr(sc, "read_issues", lambda fixture: [])
+    monkeypatch.setattr(sc, "load_hold_table", lambda: {})
+    monkeypatch.setattr(sc, "lane_holder", lambda: None)
+    monkeypatch.setattr(sc, "decide", lambda *a, **k: ([], {"o/r": 1.0}))
+    monkeypatch.setattr(sc, "worker_log_for", lambda fixture: None)
+    monkeypatch.setattr(sc, "read_worker_outcomes", lambda *a: {})
+    monkeypatch.setattr(sc, "consumer_failure", lambda _: None)
+
+    def unread(apply):
+        raise OSError("simulated plist read failure")
+
+    monkeypatch.setattr(sc, "schedule_drift", unread)
+    args = types.SimpleNamespace(fixture=None, apply=False, repo=["o/r"], dump_raw=None)
+    assert sc.cmd_run(args) == sc.EXIT_INCOMPLETE
+    assert "stall-check: 0 stalled, 1 incomplete read(s)" in capsys.readouterr().out
+
+
+def test_a_dry_run_unrenderable_schedule_is_incomplete(monkeypatch, tmp_path, capsys):
+    sc = _load("stall_check_schedule_unrenderable", CHECK)
+    monkeypatch.setenv("KIPI_STALL_CHECK_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("KIPI_STALL_CHECK_NOW", CAPTURED_AT)
+    monkeypatch.setenv("KIPI_STALL_CHECK_WORKER_LOG", str(tmp_path / "worker.log"))
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(sc, "read_repo", lambda repo, fixture: ([], []))
+    monkeypatch.setattr(sc, "read_issues", lambda fixture: [])
+    monkeypatch.setattr(sc, "load_hold_table", lambda: {})
+    monkeypatch.setattr(sc, "lane_holder", lambda: None)
+    monkeypatch.setattr(sc, "decide", lambda *a, **k: ([], {"o/r": 1.0}))
+    monkeypatch.setattr(sc, "worker_log_for", lambda fixture: None)
+    monkeypatch.setattr(sc, "read_worker_outcomes", lambda *a: {})
+    monkeypatch.setattr(sc, "consumer_failure", lambda _: None)
+    finding = sc._fleet_health()._unrenderable("com.kipi.pinned", "simulated render failure")
+
+    class Health:
+        def _disabled_labels(self):
+            return set()
+
+        def plist_drift_findings(self):
+            return [finding]
+
+        def heal_plist_drift(self, found):
+            return found, []
+
+    real_drift = sc.schedule_drift
+    monkeypatch.setattr(sc, "schedule_drift",
+                        lambda apply: real_drift(apply, Health(), {"com.kipi.pinned"}))
+    args = types.SimpleNamespace(fixture=None, apply=False, repo=["o/r"], dump_raw=None)
+    assert sc.cmd_run(args) == sc.EXIT_INCOMPLETE
+    out = capsys.readouterr().out
+    assert "stall-check: 0 stalled, 1 incomplete read(s)" in out
+    assert "SCHEDULE-DRIFT com.kipi.pinned--unrenderable" in out
 
 
 def test_recorded_action_survives_the_next_scheduled_run(tmp_path):
@@ -654,9 +796,9 @@ def test_consumers_resolve_through_the_hold_table_in_reader_order():
     def who(issue):
         return sc.ticket_consumer(issue, table, since)
 
-    # An In Progress alert is the alert lane's, with its 24h floor.
+    # An In Progress alert is the alert lane's, with its two-run floor.
     assert who(_issue("A", ["owner:sana"], alert=True, state="started")) == \
-        (sc.CONSUMER_ALERT, 24)
+        (sc.CONSUMER_ALERT, 4)
     assert who(_issue("B", ["owner:sana", "needs-scope"]))[0] == \
         "linear-dor-drafter.py (com.kipi.linear-dor)"
     assert who(_issue("C", ["owner:assaf"]))[0].startswith("none: owner:assaf")

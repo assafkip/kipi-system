@@ -34,13 +34,14 @@ INLINE = ("Here's the LinkedIn post: The audit found the gate green and the test
 
 
 def test_a_reply_to_the_founder_lints_nothing_but_a_set_off_draft_still_does():
-    assert gate.extract_publishable(ANALYSIS) and gate.extract_lintable(ANALYSIS) == ""
+    assert gate.extract_publishable(ANALYSIS) == ""
+    assert gate.extract_lintable(ANALYSIS) == ""
     assert "audit found the gate green" in gate.extract_lintable(FENCED)
 
 
-def test_extract_publishable_is_not_narrowed():
-    # the gtm chat gates and the route path import it (consulting PR #724 review)
-    assert "audit found the gate green" in gate.extract_publishable(INLINE)
+def test_extract_publishable_drops_an_inline_draft_without_a_set_off_block():
+    # ASK-6173: publish words alone do not turn an ordinary chat reply into a post.
+    assert gate.extract_publishable(INLINE) == ""
     assert gate.extract_lintable(INLINE) == ""
 
 
@@ -138,11 +139,13 @@ def _main(monkeypatch, tmp_path, reply, active, calls):
     return exit_info.value.code
 
 
-def test_main_lints_an_inline_draft_where_the_registry_is_absent_and_not_where_it_exists(monkeypatch, tmp_path):
+def test_main_lints_a_set_off_draft_but_not_an_inline_one(monkeypatch, tmp_path):
     calls = []
-    assert _main(monkeypatch, tmp_path, INLINE, False, calls) == 2 and calls   # the skeleton default: held
+    assert _main(monkeypatch, tmp_path, FENCED, False, calls) == 2 and calls
     calls = []
-    assert _main(monkeypatch, tmp_path, INLINE, True, calls) == 0 and not calls  # this machine: exit gates apply
+    assert _main(monkeypatch, tmp_path, INLINE, False, calls) == 0 and not calls
+    calls = []
+    assert _main(monkeypatch, tmp_path, INLINE, True, calls) == 0 and not calls
 
 
 def test_main_never_lints_an_analysis_reply_where_the_registry_exists(monkeypatch, tmp_path):

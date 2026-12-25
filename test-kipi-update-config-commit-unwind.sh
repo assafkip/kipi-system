@@ -43,6 +43,8 @@ build_fixture() {
      "$sk/q-system/.q-system/scripts/propagation-leak-gate.py"
   cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
      "$sk/q-system/.q-system/scripts/containment-targets.py"
+  cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+     "$sk/q-system/.q-system/scripts/fleet-replica-divergence.py"
   cp "$ROOT/validate-separation.py" "$sk/validate-separation.py"
   cat > "$sk/q-system/.q-system/state/propagation-leak-baseline.json" <<'BJ'
 {"schema_version":1,"blocking_classes":["case_proof_gap","client_identity","dated_interaction","pricing","relationship","source_identity","sourced_interaction"],"classifier_sha256":null,"entries":[]}

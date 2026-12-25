@@ -113,6 +113,9 @@ cat > "$BIN/claude" <<'EOS'
 #!/usr/bin/env bash
 cat "$REVIEW_FIXTURE"
 EOS
+# pr-review-agent.sh waits 3 s between its two reads of the PR head. The stubbed head cannot
+# move, so only that wait returns at once here; both reads still run (ASK-7719).
+printf '#!/bin/sh\n[ "$*" = 3 ] || exec /bin/sleep "$@"\n' > "$BIN/sleep"; chmod +x "$BIN/sleep"
 chmod +x "$BIN"/*
 
 # --- the two fixtures, both taken from real captured payloads ----------------

@@ -58,7 +58,6 @@ ALLOWED_TOP_KEYS = {
     "skeleton_only", "declared_inert", "uncovered_known", "scope_exempt",
 }
 OVERLAY_ALLOWED_KEYS = {"expected_tests", "required_data"}
-TEST_PATTERNS = ("test_*.py", "test-*.py", "test-*.sh")
 # Both contracted roots: scripts/ recursive, plus top-level .q-system test
 # files (finding-9/adversarial: token-guard-adjacent tests may land there).
 SCAN_ROOTS = ("q-system/.q-system/scripts", "q-system/.q-system")
@@ -185,6 +184,10 @@ def load_manifest(root, errors):
     if data is None:
         return None
     validate_manifest(data, errors)
+    tests = data.setdefault("expected_tests", [])
+    derived = capability_manifest.undeclared_tests(root, {e.get("path") for e in tests})
+    tests += derived
+    data["derived_tests"] = [e["path"] for e in derived]
     return data
 
 
@@ -199,69 +202,13 @@ def unsafe_path(p):
     return ".." in p.split("/")
 
 
-def validate_scope_exempt(data, errors):
-    """Read `scope_exempt` and return the path prefixes it declares.
-
-    This is the ONLY way a declaration may sit outside SCAN_ROOTS, and it exists
-    because the alternative shapes both fail (ASK-972, measured 2026-08-22 on
-    this repo): refusing every unscanned path outright is RED on 15 entries the
-    day it ships, and widening discovery to the repo root surfaces 123
-    undeclared test-pattern files. A gate red on its own population gets
-    switched off, and a gate that is off protects nothing.
-
-    So the boundary is not removed, it is made LEGIBLE: every escape is named
-    with a reason in one reviewable place, counted in the summary of every run,
-    and still subject to the existence check. What it buys is that a NEW escape
-    can no longer happen in silence, which is the whole defect.
-
-    What this deliberately does NOT do is close the undeclared-artifact
-    direction inside an exempt tree; that population and its design call are
-    captured as sp-c3d0f4d3 rather than left as a comment. # spillover-skip
-    """
-    prefixes = []
-    for item in data.get("scope_exempt", []):
-        if not isinstance(item, dict) or not item.get("prefix") or not item.get("reason"):
-            errors.append(f"scope_exempt entry needs prefix+reason: {item!r}")
-            continue
-        if unsafe_path(item["prefix"]):
-            errors.append(f"unsafe or non-relative prefix in scope_exempt: {item['prefix']!r}")
-            continue
-        prefixes.append(item["prefix"])
-    return prefixes
-
-
-def declaration_scope_error(path, exempt_prefixes):
-    """The message for a declaration that neither scan root covers.
-
-    Named separately so the refusal text is written once and both the canonical
-    manifest and the instance overlay refuse with the identical wording.
-    """
-    if any(path.startswith(pref) for pref in exempt_prefixes):
-        return None
-    return (f"declared outside the scan roots and not exempt: {path} — "
-            f"expected_tests paths live under {SCAN_ROOTS[0]}/ or directly in "
-            f"{SCAN_ROOTS[1]}/, because the undeclared-artifact direction of the "
-            "diff can only see what those roots discover. Move it, or add a "
-            "scope_exempt {prefix, reason} entry saying why this tree is not "
-            "scanned.")
-
-
-def validate_test_entry(entry, seen, errors, exempt_prefixes=()):
+def validate_test_entry(entry, seen, errors):
     """One validator for canonical AND overlay entries (finding: overlay
     entries were appended after validation and never validated themselves)."""
     p = entry.get("path", "")
     if unsafe_path(p):
         errors.append(f"unsafe or non-relative path in expected_tests: {p!r}")
         return
-    if not in_scan_scope(p):
-        # ASK-972: this was the silent escape. `in_scan_scope` was consulted only
-        # by the diff, which then had nothing to compare an unscanned path
-        # against, so such a path skipped the undeclared-artifact direction
-        # entirely and nothing said so. Refusing at DECLARATION time is the
-        # earliest point the two scopes can be held equal.
-        msg = declaration_scope_error(p, exempt_prefixes)
-        if msg:
-            errors.append(msg)
     if entry.get("runner") not in RUNNERS:
         errors.append(
             f"expected_tests entry needs runner {'|'.join(RUNNERS)}: {p}")
@@ -278,6 +225,10 @@ def validate_test_entry(entry, seen, errors, exempt_prefixes=()):
         reason = entry.get("serial_reason")
         if entry["serial"] is not True or not (isinstance(reason, str) and reason.strip()):
             errors.append(f"serial must be true and come with a non-empty serial_reason: {p}")
+    # ASK-7804: a test whose subject is macOS itself. It gets a macOS machine in
+    # `validate`; it is never skipped, so the only value is the one a machine exists for.
+    if "os" in entry and (entry["os"] != "mac" or not str(entry.get("os_reason") or "").strip()):
+        errors.append(f"os must be \"mac\" and come with a non-empty os_reason: {p}")
 
 
 # A declared test's runner has to be the one that actually EXECUTES it.
@@ -352,10 +303,9 @@ def validate_manifest(data, errors):
     unknown = set(data) - ALLOWED_TOP_KEYS
     if unknown:
         errors.append(f"manifest unknown top-level keys: {sorted(unknown)}")
-    exempt = validate_scope_exempt(data, errors)
     seen = set()
     for entry in data.get("expected_tests", []):
-        validate_test_entry(entry, seen, errors, exempt)
+        validate_test_entry(entry, seen, errors)
     for set_name in ("required_data", "skeleton_only", "declared_inert"):
         items = data.get(set_name, [])
         paths = [i if isinstance(i, str) else (i or {}).get("path", "") for i in items]
@@ -530,12 +480,6 @@ def load_overlay(root, manifest, errors):
     if unknown:
         errors.append(f"overlay may only ADD {sorted(OVERLAY_ALLOWED_KEYS)}; found: {sorted(unknown)}")
     canonical = {e.get("path") for e in manifest.get("expected_tests", [])}
-    # The overlay reads the CANONICAL exemptions and cannot declare its own:
-    # `scope_exempt` is absent from OVERLAY_ALLOWED_KEYS on purpose. An overlay
-    # that could mint its own exemption would be a per-instance hatch out of the
-    # scan roots, which is the bypass surface load_overlay exists to refuse.
-    exempt = [i["prefix"] for i in manifest.get("scope_exempt", [])
-              if isinstance(i, dict) and i.get("prefix")]
     seen = set(canonical)
     for entry in data.get("expected_tests", []):
         if entry.get("path") in canonical:
@@ -543,7 +487,12 @@ def load_overlay(root, manifest, errors):
         elif entry.get("quarantine"):
             errors.append(f"overlay may not quarantine: {entry.get('path')}")
         else:
-            validate_test_entry(entry, seen, errors, exempt)
+            validate_test_entry(entry, seen, errors)
+            if not in_scan_scope(entry.get("path", "")):
+                # ASK-972. The skeleton's own test files are found over the whole repo
+                # (undeclared_tests); an instance's are found under the scan roots only.
+                errors.append(f"declared outside the scan roots: {entry.get('path')} — an overlay "
+                              f"test lives under {SCAN_ROOTS[0]}/ or directly in {SCAN_ROOTS[1]}/")
             manifest.setdefault("expected_tests", []).append(entry)
     canonical_data = {e.get("path") for e in manifest.get("required_data", [])}
     for entry in data.get("required_data", []):
@@ -558,17 +507,13 @@ def load_overlay(root, manifest, errors):
 
 
 def discover_tests(root):
-    found = set()
-    scripts_root = root / SCAN_ROOTS[0]
-    for pattern in TEST_PATTERNS:
-        for p in scripts_root.rglob(pattern):
-            if p.is_file():
-                found.add(str(p.relative_to(root)))
-        # top-level .q-system: non-recursive, or scripts/ would double-scan
-        for p in (root / SCAN_ROOTS[1]).glob(pattern):
-            if p.is_file():
-                found.add(str(p.relative_to(root)))
-    return found
+    # What a test file is called is said once, in capability_manifest.TEST_FILE. This gate had
+    # a list of its own without test_*.sh, so three shipped tests ran in no instance and
+    # nothing was red (PR #1576, round 1).
+    # top-level .q-system: non-recursive, or scripts/ would double-scan
+    found = [*(root / SCAN_ROOTS[0]).rglob("test[-_]*"), *(root / SCAN_ROOTS[1]).glob("test[-_]*")]
+    return {str(p.relative_to(root)) for p in found
+            if capability_manifest.TEST_FILE.search(p.name) and p.is_file()}
 
 
 def in_scan_scope(path):
@@ -583,9 +528,12 @@ def diff_declared_vs_actual(root, manifest, errors, mode="skeleton"):
     declared = {e["path"] for e in manifest.get("expected_tests", []) if e.get("path")}
     discovered = discover_tests(root)
     in_scope_declared = {p for p in declared if in_scan_scope(p)}
-    for missing in sorted(in_scope_declared - discovered):
+    for missing in sorted(p for p in in_scope_declared - discovered if not (root / p).is_file()):
         errors.append(f"declared-but-missing: {missing}")
-    for extra in sorted(discovered - declared):
+    # The scan roots ship to every instance, whose gate reads fragments and derives nothing.
+    # So here a derived check is not enough: with no fragment, each instance goes red on the
+    # file the sync brings it (test-updater-arms-new-jobs.py showed it, ASK-7804).
+    for extra in sorted(discovered - (declared - set(manifest.get("derived_tests", [])))):
         # Name the exact file to create. The old message said "add to
         # expected_tests" and every author then appended to the same array,
         # which is what made this manifest the conflict in 37 of 41
@@ -877,7 +825,16 @@ def run_jobs(jobs, root, env, workers):
 
     def one(i):
         _path, cmd, timeout, _serial = jobs[i]
-        return run_contained(cmd, root, env, timeout)
+        # ONE PYTEST FOLDER PER TEST. Since #1605 a passed run deletes its folder, so the link
+        # pytest-current in the shared pytest-of-<user> is often dead, and every ending run
+        # clears dead links. Two at once: the second one's unlink failed, and pytest 9.2 made
+        # that exit 1 of a green test (ASK-7854, GitHub run 51605040478). The name starts with
+        # pytest-of- so that the janitor's rule also takes the folder of a killed gate.
+        temp = tempfile.mkdtemp(prefix="pytest-of-gate-")
+        try:
+            return run_contained(cmd, root, dict(env, PYTEST_DEBUG_TEMPROOT=temp), timeout)
+        finally:
+            shutil.rmtree(temp, ignore_errors=True)
 
     pooled = [i for i, j in enumerate(jobs) if not j[3]]
     alone = [i for i, j in enumerate(jobs) if j[3]]
@@ -935,6 +892,12 @@ def run_tests(root, manifest, mode, errors, notes, only=None):
             rows.append({"path": path, "state": "quarantined"})
             slots.append(("note", f"QUARANTINED (until {q['expires']}, {q['spillover_id']}): "
                                   f"{path} — {q['reason']}"))
+            continue
+        if entry.get("os") == "mac" and sys.platform != "darwin":
+            # Not in gate_parts.ACCOUNTED: a plan that sends it to a Linux machine is
+            # red at the join. The nightly has no parts, so there it is said by name.
+            rows.append({"path": path, "state": "needs-mac"})
+            notes.append(f"NOT RUN, needs macOS: {path} ({entry['os_reason']})")
             continue
         full = root / path
         if not full.is_file():
@@ -1370,16 +1333,9 @@ def main():
     notes.append(f"declared: {len(expected)} tests ({q_count} quarantined), "
                  f"{len(manifest.get('skeleton_only', []))} skeleton-only, "
                  f"{len(manifest.get('declared_inert', []))} declared-inert")
-    # ASK-972: say the coverage boundary out loud on EVERY run. The escape used
-    # to be a property of the source you had to go read; a GREEN that silently
-    # meant "some of these were only half-checked" is the same silent-absence
-    # class the whole gate exists to make loud.
-    n_exempt = sum(1 for e in expected
-                   if isinstance(e, dict) and e.get("path")
-                   and not in_scan_scope(e["path"]))
-    notes.append(f"scan scope: {len(expected) - n_exempt} declared entries inside "
-                 f"the scan roots (checked BOTH directions), {n_exempt} exempt "
-                 "from undeclared-artifact detection (existence-checked only)")
+    derived = sum(1 for e in expected if isinstance(e, dict) and set(e) == {"path", "runner"})
+    notes.append(f"one check per test file: {len(expected)} files, all this gate's; "
+                 f"{derived} carry no detail beyond their path and runner")
     # Measured before anything is failed, so a manifest-level finding main
     # already carries is demoted too. Under --diff-base only.
     on_base = (base_structure_findings(root, args.diff_base, mode, notes)

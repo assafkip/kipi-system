@@ -33,7 +33,7 @@ STUB="$W/bin"; mkdir -p "$STUB"
 # The home repo carries the control code; the target is the repo under review.
 mkdir -p "$W/skel/q-system/.q-system/scripts"
 for f in pr-review-agent.sh pr-verdict-lib.sh repo-slug-lib.sh env-failure-lib.sh \
-         reviewer-token-lib.sh review-lean-lib.sh change-size.py review-tier.py skeleton_bytes.py; do
+         reviewer-token-lib.sh review-lean-lib.sh change-size.py capability_manifest.py review-tier.py skeleton_bytes.py review-risk-lib.sh; do
   cp "$SRC/$f" "$W/skel/q-system/.q-system/scripts/" || { echo "FAIL: missing $f"; exit 1; }
 done
 cp "$ROOT/kipi-update-shipped-blobs.py" "$W/skel/"
@@ -67,9 +67,14 @@ case "\$*" in
   *"pr view"*"isCrossRepository,baseRefName"*) printf '%s\n' "\${CARRY:-sana/ask-1 false main}" ;;
   *"pr view"*"headRefOid"*)       printf '%s\t%s\n' "\$("$REAL_GIT" -C "\$FX" rev-parse HEAD)" "the change (ASK-1)" ;;
   *"pr view"*"baseRefName"*)      echo main ;;
+  # GitHub lists no files for a PR of over 300: HTTP 406, which is what a sync carry gets.
+  *"pr diff"*"--name-only"*)      case "\${CARRY:-}" in kipi-sync/*) echo "HTTP 406" >&2; exit 1 ;; esac
+                                  "$REAL_GIT" -C "\$FX" diff --name-only origin/main...HEAD ;;
   *"pr diff"*)                    "$REAL_GIT" -C "\$FX" diff origin/main...HEAD ;;
   # Real gh exits 8 while a check is pending and 1 when one fails (PR #1175 round 1).
-  *"pr checks"*)                  printf '%s\n' "\$CI"; case "\$CI" in *'"fail"'*) exit 1 ;; *'"pending"'*) exit 8 ;; esac ;;
+  # Real gh, a head with no check: this sentence on stderr, nothing on stdout, exit 1 (ASK-7945).
+  *"pr checks"*) case "\$CI" in NONE) echo "no checks reported on the 'x' branch" >&2; exit 1 ;; DOWN) echo "HTTP 502: Bad Gateway" >&2; exit 1 ;; esac
+                                  printf '%s\n' "\$CI"; case "\$CI" in *'"fail"'*) exit 1 ;; *'"pending"'*) exit 8 ;; esac ;;
   *"api"*"statuses"*)             echo '{}' ;;
   *"pr comment"*)                 echo "https://github.com/assafkip/x/pull/1#issuecomment-1" ;;
   *"api"*)                        echo '{}' ;;
@@ -186,9 +191,41 @@ carry cexact plugins/a/x.py same CARRY="kipi-sync/main false main"
 T="$W/cexact"
 if light_status "$T" >/dev/null && [ ! -f "$T/model-ran" ] && grep -q 'light lane: sync carry, 1 file(s) identical to kipi-system main' "$T/run.out"; then
   ok "a carry of the skeleton's own bytes: approved without a model"
+  grep -q 'risk: normal, sync carry, 1 file(s) identical' "$T/run.out" && ok "and it passes the risk check, though GitHub lists no files" \
+    || bad "the risk check did not take the carry's proof: $(grep risk "$T/run.out" | head -3)"
 else
   bad "an exact carry did not take the carry lane: $(grep -E 'light|full review' "$T/run.out" | head -3)"
 fi
+# cap-ladder.py's sweep: --gate-only, from a checkout that never saw this PR's head (PR #1634 round 2).
+git -C "$T" push -q origin HEAD:refs/pull/1/head
+git clone -q --no-local "$W/origin-cexact.git" "$W/sweep"
+git -C "$W/sweep" config "url.$W/origin-.insteadOf" "https://github.com/assafkip/"
+git -C "$W/sweep" remote set-url origin https://github.com/assafkip/cexact.git
+sweep() {  # sweep -> the state posted on the recorded head; started in the skeleton, as cap-ladder.py is
+  : > "$T/gh.log"
+  ( cd "$W/skel" && env FX="$T" CI="$GREEN" CARRY="kipi-sync/main false main" HOME="$W/home-cexact" \
+      KIPI_STATE_DIR="$W/state-cexact" KIPI_NOTIFY=/usr/bin/true \
+      bash "$AGENT" 1 --issue ASK-1 --post --gate-only --repo "$W/sweep" ) > "$W/sweep.out" 2>&1
+  grep -o "statuses/$(git -C "$T" rev-parse HEAD).*state=[a-z]*" "$T/gh.log" | grep -o '[a-z]*$' | tail -1
+}
+if [ "$(sweep)" = success ]; then
+  ok "the sweep's --gate-only passes the same carry"
+else
+  bad "--gate-only held an exact carry: $(grep -iE 'risk|gate|error' "$W/sweep.out" | head -4)"
+fi
+# The PR moved between: the recorded head's files still arrive, as the new head's parent.
+git -C "$T" push -q origin "$(G -C "$T" commit-tree -p HEAD -m moved 'HEAD^{tree}'):refs/pull/1/head"
+got="$(sweep)"
+[ "$got" = pending ] && grep -q 'risk hold' "$W/sweep.out" && ok "a PR that moved after its head was read stays held" \
+  || bad "a moved PR was answered '$got': $(grep -iE 'risk|gate|error' "$W/sweep.out" | head -4)"
+# The real risk_hold, GitHub listing no files: only the proof for this very head lets it pass.
+risk_says() {  # risk_says <carry_lane_why's answer> <sha asked about>
+  ( . "$SRC/repo-slug-lib.sh"; . "$SRC/review-risk-lib.sh"
+    SCRIPT_DIR="$SRC" OUT_DIR="$W/no-records" REVIEW_SLUG=assafkip/x PR=1 HEAD_SHA=aaaa KIPI_GH_REPO_ARGS=""
+    why="$1"; carry_lane_why() { echo "$why"; }
+    export FX="$T" CARRY="kipi-sync/main false main"
+    risk_hold "$2" >/dev/null 2>&1 && echo pass || echo hold )
+}
 carry cforeign plugins/b/x.py none CARRY="kipi-sync/main false main"
 T="$W/cforeign"
 if ! light_status "$T" >/dev/null && grep -q 'full review: not light (a carry, but' "$T/run.out"; then
@@ -196,6 +233,8 @@ if ! light_status "$T" >/dev/null && grep -q 'full review: not light (a carry, b
 else
   bad "a carry of unknown bytes was approved without a model: $(grep -E 'light|full review' "$T/run.out" | head -3)"
 fi
+got="$(risk_says "LIGHT:sync carry, 1 file(s)" aaaa) $(risk_says "a carry, but 1 file is not the skeleton's" aaaa) $(risk_says "LIGHT:sync carry, 1 file(s)" bbbb)"
+[ "$got" = "pass hold hold" ] && ok "the risk check holds unknown bytes, and a proof for another head" || bad "the risk check answered: $got"
 carry cfork plugins/c/x.py same CARRY="kipi-sync/main true main"
 T="$W/cfork"
 if ! light_status "$T" >/dev/null && grep -q 'full review: not light (size tier' "$T/run.out"; then
@@ -208,10 +247,52 @@ printf '{"verdict":"REQUEST CHANGES","pr":1,"usable":true}\n' \
   > "$W/home-cprior/.config/kipi/pr-reviews/assafkip_cprior__pr-1.verdict.json"
 carry cprior plugins/d/x.py same CARRY="kipi-sync/main false main"
 T="$W/cprior"
-if ! light_status "$T" >/dev/null && grep -q 'the last review said REQUEST CHANGES' "$T/run.out"; then
-  ok "an exact carry with an open REQUEST CHANGES still gets the full review"
+if light_status "$T" >/dev/null && [ ! -f "$T/model-ran" ] && grep -q 'light lane: sync carry, over an earlier REQUEST CHANGES, 1 file' "$T/run.out"; then
+  ok "an exact carry goes light over an old refusal, and says so"
 else
-  bad "the carry lane cleared an open REQUEST CHANGES: $(grep -E 'light|full review' "$T/run.out" | head -3)"
+  bad "an old refusal sent an exact carry to a full review: $(grep -E 'light|full review' "$T/run.out" | head -3)"
+fi
+mkdir -p "$W/home-cblock/.config/kipi/pr-reviews"
+printf '{"verdict":"BLOCK","pr":1,"usable":true}\n' \
+  > "$W/home-cblock/.config/kipi/pr-reviews/assafkip_cblock__pr-1.verdict.json"
+carry cblock plugins/g/x.py same CARRY="kipi-sync/main false main"
+T="$W/cblock"
+if ! light_status "$T" >/dev/null && grep -q 'the last review said BLOCK' "$T/run.out"; then
+  ok "an exact carry with an open BLOCK still gets the full review"
+else
+  bad "the carry lane cleared an open BLOCK: $(grep -E 'light|full review' "$T/run.out" | head -3)"
+fi
+
+# --- 8. a repo with no checks at all (ASK-7945) -------------------------------------
+# An instance's carry waited 30 minutes an hour, all night, for a check that could not come.
+carry cnone plugins/e/x.py same CARRY="kipi-sync/main false main" CI=NONE
+T="$W/cnone"
+if light_status "$T" | grep -q 'no checks in this repo' && [ ! -f "$T/model-ran" ] && [ "$(cat "$T/rc")" = 0 ]; then
+  ok "an exact carry in a repo with no checks: approved, and the status says so"
+else
+  bad "a carry in a repo with no checks: rc $(cat "$T/rc"), $(grep -E 'light|full review' "$T/run.out" | head -3)"
+fi
+mk_target snone app/small.py 3 >/dev/null
+run snone NONE
+T="$W/snone"
+if ! light_status "$T" >/dev/null && grep -q 'full review: not light (this repo has no checks' "$T/run.out"; then
+  ok "a small change in a repo with no checks: full review"
+else
+  bad "a small change in a repo with no checks got no full review: $(grep -E 'light|full review' "$T/run.out" | head -3)"
+fi
+carry cdown plugins/f/x.py same CARRY="kipi-sync/main false main" CI=DOWN
+T="$W/cdown"
+if ! light_status "$T" >/dev/null && [ "$(cat "$T/rc")" = 9 ]; then
+  ok "GitHub did not answer: no approval, exit 9"
+else
+  bad "a gh error was read as a repo with no checks: rc $(cat "$T/rc")"
+fi
+carry cwf .github/workflows/x.yml same CARRY="kipi-sync/main false main" CI=NONE
+T="$W/cwf"
+if ! light_status "$T" >/dev/null && [ "$(cat "$T/rc")" = 9 ]; then
+  ok "no check yet in a repo that has a workflow: still waits, exit 9"
+else
+  bad "a repo with a workflow was read as having no checks: rc $(cat "$T/rc")"
 fi
 
 echo "PASS: $PASS  FAIL: $FAILS"

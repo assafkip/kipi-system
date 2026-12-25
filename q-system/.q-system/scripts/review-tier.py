@@ -48,6 +48,40 @@ EXIT_SELF = 0
 EXIT_ESCALATE = 10
 EXIT_ERROR = 2
 
+# One model, however its login names it: the model is the text after the last
+# slash. Claude names are a family, because the same seat can be named by its
+# CLI, model or vendor. An empty model is never a second opinion.
+CLAUDE_FAMILY = ("claude", "opus", "anthropic", "seat")
+# An id with its version (claude-opus-5, claude-opus-5-5) is one model, and two such ids are
+# two: with both Codex logins out the second read of a HIGH change is the other Opus
+# (RULE-2026-12-23-TOOLSFORK), and as one family that pair held for ever. A name without a
+# version (claude:seat, opus) can be either of them, so it is no second opinion next to any.
+# A date after the version is the same model.
+CLAUDE_ID = re.compile(r"claude-[a-z]+-\d+(?:-\d{1,2}(?!\d))?")
+
+
+def model_name(value) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    exact = CLAUDE_ID.search(text)
+    if exact:
+        return exact.group(0)
+    if any(word in text for word in CLAUDE_FAMILY):
+        return "claude"
+    return text.rsplit("/", 1)[-1].strip()
+
+
+def same_model(a, b) -> bool:
+    left, right = model_name(a), model_name(b)
+    if "claude" in (left, right) and left.startswith("claude") and right.startswith("claude"):
+        return True
+    return bool(left and right and left == right)
+
+
+def different_model(a, b) -> bool:
+    return bool(model_name(a) and model_name(b)) and not same_model(a, b)
+
 # --- escalate: scripts the autonomous loop executes ---------------------------
 # Founder-named, 2026-08-01. These run unattended: a defect here is not caught by
 # a human noticing odd output, because no human is watching when they run.
@@ -311,7 +345,7 @@ def second_signal(sha, primary_record=None, second_record=None,
         s_by = sec.get("reviewed_by") or ""
         if (str(sec.get("head_sha", "")).lower() == sha and sec.get("usable") is True
                 and str(sec.get("verdict", "")).startswith("APPROVE")
-                and s_by and s_by != "light-lane" and s_by != p_by):
+                and s_by and s_by != "light-lane" and different_model(p_by, s_by)):
             return True, f"second seat {s_by} approved {sha[:8]}"
     if receipts and issue:
         try:
@@ -330,14 +364,37 @@ def second_signal(sha, primary_record=None, second_record=None,
     return False, "no second seat on this head and no live PASS receipt"
 
 
+MAKERS = {"anthropic": ("claude", "opus", "anthropic"), "openai": ("codex", "gpt"), "moonshot": ("kimi", "moonshot")}
+
+
+def maker(record):
+    """Who built the model that wrote this record, "" when no name here fits."""
+    name = str((_load_json(record) or {}).get("reviewed_by") or "").lower() if record else ""
+    return next((m for m, words in MAKERS.items() if any(w in name for w in words)), "")
+
+
+def carried_signal(head, primary_record, second_record):
+    """The second seat's approval of an earlier <head>, given only when the caller proved that every
+    push after it keeps an approval (risk_seat_carried_from, ASK-4947). It counts under its own name,
+    and only when another maker's model gave the first approval."""
+    first, second = maker(primary_record), maker(second_record)
+    if not first or not second or first == second:
+        return False, "no second seat of another maker"
+    ok, why = second_signal(head, primary_record, second_record)
+    return ok, why + ", carried to this head"
+
+
 def risk_verdict(paths, sha="", primary_record=None, second_record=None,
-                 receipts=None, issue=""):
+                 receipts=None, issue="", carried_from=""):
     """-> dict. allowed=True only for NORMAL, or HIGH with a second signal."""
     classes = risk_classes(paths)
     risk = RISK_HIGH if classes else RISK_NORMAL
     ok, why = (True, "normal risk: reviewer approval and green CI")
     if classes:
         ok, why = second_signal(sha, primary_record, second_record, receipts, issue)
+        if not ok and carried_from:
+            carried = carried_signal(carried_from, primary_record, second_record)
+            ok, why = carried if carried[0] else (ok, why)
     return {"risk": risk, "classes": classes, "allowed": ok, "signal": why}
 
 
@@ -656,6 +713,7 @@ def main():
     ap.add_argument("--sha", default="", help="--risk: the head sha being approved")
     ap.add_argument("--primary-record", help="--risk: the gating engine's verdict record")
     ap.add_argument("--second-record", help="--risk: the advisory engine's verdict record")
+    ap.add_argument("--carried-from", default="", help="--risk: the second seat's head, when its approval carries to --sha")
     ap.add_argument("--receipts", help="--risk: live-check receipts.jsonl (ASK-7756)")
     ap.add_argument("--issue", default="", help="--risk: the ASK id the receipts are keyed on")
     ap.add_argument("--risk-report", action="store_true",
@@ -687,7 +745,7 @@ def main():
             if not paths:
                 raise DiffError("no changed paths")
             v = risk_verdict(paths, args.sha, args.primary_record, args.second_record,
-                             args.receipts, args.issue)
+                             args.receipts, args.issue, args.carried_from)
         except (DiffError, OSError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             print("ERROR unclassifiable input -- treat as HIGH risk", file=sys.stderr)

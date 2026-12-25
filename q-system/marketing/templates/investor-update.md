@@ -53,7 +53,6 @@ Thanks for following along.
 - Under 300 words. VCs scan, they don't read.
 - Plain text email. No HTML, no fancy formatting.
 - Lead with the strongest proof point, not vision.
-- No "we're excited to announce" or "thrilled to share" - just state the fact.
 - Numbers over adjectives. "3 design partners" not "growing traction."
 - The ASK must be specific and low-effort. "Would you intro me to [Name] at [Company]?" not "Let me know if you know anyone."
 - Personalize the ASK per VC based on their portfolio/network (batch of 3-4 variants max).

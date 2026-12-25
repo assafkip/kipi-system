@@ -108,7 +108,7 @@ SYNC_CARRY_HANDOFF=""
 SYNC_CARRY_OPENED=""
 carry_unlanded_sync() {
   local path="$1" name="$2" mode="$3" prefix="$4" cur remote merge base up tmp tree branch n
-  local skipped edits sha url tip tip_tree rurl
+  local skipped edits sha url tip tip_tree rurl may=0
   local -a parents repo_arg
   cur="$(git -C "$path" symbolic-ref -q --short HEAD)" || return 0
   remote="$(git -C "$path" config --get "branch.$cur.remote")" || return 0
@@ -178,6 +178,19 @@ for meta, p in zip(f[0::2], f[1::2]):
   fi
   n="$(git -C "$path" diff --name-only "$up" "$tree" | wc -l | tr -d ' ')" || n="?"
   branch="kipi-sync/$base"
+  # A PUBLIC REPO GETS NO CARRY (ASK-7405), and one whose visibility cannot be read gets none
+  # either. This is the only push in this script. The project itself is updated and counted as
+  # before, so the run's result does not change. The next run asks again.
+  python3 "$SCRIPT_DIR/q-system/.q-system/scripts/instance-mirror-push.py" --may-carry "$path" "$remote" \
+    >/dev/null 2>&1 || may=$?
+  if [ "$may" = "3" ]; then
+    echo "  sync carry: held, $remote is a public repo; nothing pushed"
+    return 0
+  elif [ "$may" != "0" ]; then
+    echo "  WARN: sync carry: held, could not read whether $remote is public; nothing pushed, the next kipi-update.sh run retries"
+    SYNC_CARRY_HANDOFF="$SYNC_CARRY_HANDOFF $name(visibility-unknown)"
+    return 0
+  fi
   if [ "$mode" = "model" ]; then
     echo "  sync carry: would push $n synced file(s) to $remote $branch and open or update a PR to $base"
     return 0
@@ -267,6 +280,18 @@ while [ $# -gt 0 ]; do
     --refuse-instance-ahead) REFUSE_INSTANCE_AHEAD=1; shift ;;
     --refuse-unlanded-sync) REFUSE_UNLANDED_SYNC=1; shift ;;
     --skip-reach-preflight) SKIP_REACH_PREFLIGHT=1; shift ;;
+    # WHICH FLEET, SAID OUT LOUD (ASK-7953). A pinned source tree holds origin's registry,
+    # which lacks the machine-local rows (ASK-7012), so lessons-daily.sh names the primary's.
+    # A FLAG, NOT KIPI_INSTANCE_REGISTRY: a pinned job that opts in exports that to every child, so a test
+    # fixture running this script would have inherited it and synced into the live fleet.
+    --registry)
+      if [ -z "${2:-}" ] || [ "${2#-}" != "$2" ]; then
+        echo "ERROR: --registry needs a path" >&2
+        exit 1
+      fi
+      REGISTRY="$2"
+      shift 2
+      ;;
     --only)
       ONLY="${2:-}"
       # A dash value is a flag eaten as a name (ASK-6894): `--only --dry-run` made
@@ -279,7 +304,7 @@ while [ $# -gt 0 ]; do
       ;;
     *)
       echo "ERROR: unknown argument: $1" >&2
-      echo "Usage: kipi-update.sh [--dry-run] [--only <instance-name>] [--refuse-instance-ahead] [--refuse-unlanded-sync] [--skip-reach-preflight]" >&2
+      echo "Usage: kipi-update.sh [--dry-run] [--only <instance-name>] [--refuse-instance-ahead] [--refuse-unlanded-sync] [--skip-reach-preflight] [--registry <path>]" >&2
       exit 1
       ;;
   esac
@@ -771,6 +796,39 @@ apply_user_level_proposals() {
       echo "WARNING: user-level proposal $name did not apply (exit $_rc, line above)." >&2
     fi
   done
+}
+
+# LAND THE REVIEWED BACKGROUND WAIT GUARD (ASK-7634).
+#
+# ~/.claude/settings.json runs it from ~/.config/kipi, and until 2026-12-24 that copy was
+# the only one, so a change to it was read by no reviewer. The source is now in gates/.
+# Only a machine that already runs the guard gets it: this step wires nothing. The guard's
+# own tests decide first, because a broken one could hold or free every agent here. The
+# file it replaces stays beside it as .previous.
+#
+# Never fatal, and not in the exit code either: that is the propagation verdict (see
+# JOBS_NOT_ARMED). A warning alone has no reader in the daily run (PR #1680 round 1), so
+# an install that did not land goes to Sana's triage through slack-notify.sh, one ticket
+# for all repeats, and to the summary. The next install that lands closes the ticket.
+WAIT_GUARD_NOT_INSTALLED=""
+install_wait_guard() {
+  local notify="${KIPI_NOTIFY:-$SCRIPT_DIR/q-system/.q-system/scripts/slack-notify.sh}"
+  local alert="kipi-update: the reviewed background wait guard is not installed, this machine still runs the previous one"
+  local dir="$SCRIPT_DIR/gates/subagent-bg-wait-guard" name="subagent_bg_wait_guard.py"
+  local dst="$HOME/.config/kipi/subagent-bg-wait-guard/hooks/$name"
+  [ -f "$dir/$name" ] && [ -f "$dst" ] || return 0
+  if cmp -s "$dir/$name" "$dst"; then echo "==> background wait guard: installed copy is the reviewed one"; return 0; fi
+  if ! python3 "$dir/test_$name" Guard >/dev/null 2>&1; then
+    WAIT_GUARD_NOT_INSTALLED="its tests fail here: python3 $dir/test_$name Guard"
+  elif cp -p "$dst" "$dst.previous" && cp "$dir/$name" "$dst.new" && mv -f "$dst.new" "$dst" && cmp -s "$dir/$name" "$dst"; then
+    echo "==> background wait guard: installed the reviewed copy"
+    bash "$notify" --recovered "$alert" "installed by kipi-update.sh" >/dev/null 2>&1 || true
+    return 0
+  else
+    WAIT_GUARD_NOT_INSTALLED="the copy did not land: compare $dir/$name with $dst"
+  fi
+  echo "WARNING: background wait guard NOT installed, $WAIT_GUARD_NOT_INSTALLED" >&2
+  bash "$notify" "$alert" >/dev/null 2>&1 || echo "WARNING: the alert for it was not filed either" >&2
 }
 
 plugin_copy_rsync_flags() {
@@ -1455,14 +1513,15 @@ fi
 # printed DISARMED and fanned an unproven HEAD to every instance.
 if [ -n "${KIPI_SKELETON_REMOTE:-}" ] || git -C "$SCRIPT_DIR" remote get-url origin >/dev/null 2>&1; then
   SKELETON_HEAD_BRANCH="$(git -C "$SCRIPT_DIR" symbolic-ref --short -q HEAD || true)"
-  if [ "$SKELETON_HEAD_BRANCH" != "$SKELETON_BRANCH" ]; then
+  # A DETACHED HEAD GOES TO THE PROOF, NOT TO A REFUSAL (ASK-7953). A checkout pinned to
+  # origin/main is detached by construction, and refusing its shape is what kept this job in
+  # the checkout people edit: 19 aborts in its log, the last over a single untracked file. A
+  # detached HEAD has no branch name to be wrong about. What matters is the commit, and
+  # skeleton-provenance.sh below refuses any commit that is not the tip of the branch.
+  if [ -n "$SKELETON_HEAD_BRANCH" ] && [ "$SKELETON_HEAD_BRANCH" != "$SKELETON_BRANCH" ]; then
     echo ""
     echo "ABORT: the skeleton is not on $SKELETON_BRANCH."
-    if [ -z "$SKELETON_HEAD_BRANCH" ]; then
-      echo "  HEAD is detached."
-    else
-      echo "  HEAD is on $SKELETON_HEAD_BRANCH."
-    fi
+    echo "  HEAD is on $SKELETON_HEAD_BRANCH."
     echo ".claude/ and plugins/ rsync from this working tree, so a feature"
     echo "branch fans its unmerged -- or merely older -- copy to every instance."
     echo "Check out $SKELETON_BRANCH and pull before propagating."
@@ -1497,6 +1556,7 @@ if [ -n "${KIPI_SKELETON_REMOTE:-}" ] || git -C "$SCRIPT_DIR" remote get-url ori
     exit 1
   fi
   if ! bash "$PROVENANCE" "$SCRIPT_DIR" "$SKELETON_REMOTE" "$SKELETON_BRANCH"; then
+    [ -n "$SKELETON_HEAD_BRANCH" ] || echo "  HEAD is detached."
     exit 1
   fi
   PROVENANCE_OK=1     # fleet_ship_ref ships HEAD from here on: it is the proven ref
@@ -1557,7 +1617,7 @@ fi
 # fleet against a tree it was not going to copy from -- reproduced against a
 # 137-commit unmerged branch. One reader of "which tree is the source", and it is
 # the script doing the copying.
-if REPLICA_OUT="$(python3 "$REPLICA_GATE" --registry "$SCRIPT_DIR/instance-registry.json" --skeleton "$SCRIPT_DIR" "${REPLICA_SCOPE[@]+"${REPLICA_SCOPE[@]}"}" 2>&1)"; then
+if REPLICA_OUT="$(python3 "$REPLICA_GATE" --registry "$REGISTRY" --skeleton "$SCRIPT_DIR" "${REPLICA_SCOPE[@]+"${REPLICA_SCOPE[@]}"}" 2>&1)"; then
   REPLICA_RC=0
 else
   REPLICA_RC=$?
@@ -1591,7 +1651,7 @@ if [ "$REPLICA_RC" -ne 0 ]; then
     # (PR #460 review, minor).
     echo "ABORT: the divergence gate resolved NO instance roots (named above)."
     echo "Nothing was compared, so this is not a drift report. Fix"
-    echo "$SCRIPT_DIR/instance-registry.json; a gate with an empty population"
+    echo "$REGISTRY; a gate with an empty population"
     echo "cannot report on a fleet it never read."
   else
     echo "ABORT: a replica has drifted ahead of the skeleton (named above)."
@@ -1605,6 +1665,7 @@ fi
 PASS=0
 FAIL=0
 SKIP=0
+PLANNED_SKIP=0   # the skips the registry declares; any other skip makes the run PARTIAL
 GATE_FAIL=""
 UNDECLARED=""
 MODEL_RUN=0
@@ -1626,6 +1687,7 @@ DRY_TMP=""
 if [ "$DRY_RUN" != "--dry-run" ]; then
   install_vendored_hooks
   apply_user_level_proposals
+  install_wait_guard
   echo ""
 fi
 
@@ -3015,7 +3077,7 @@ reach_preflight() {
   # --gates: run each target's own pre-commit gates in a scratch worktree BEFORE
   # any write (ASK-3621). Scoped to --only so a red gate in one instance cannot
   # stop a run aimed at another. A dry run probes too: the probe is read-only.
-  local audit_args=(--json --gates)
+  local audit_args=(--json --gates --registry "$REGISTRY")
   [ -n "${ONLY:-}" ] && audit_args+=(--only "$ONLY")
   out="$(python3 "$audit" "${audit_args[@]}")" && rc=0 || rc=$?
   if [ -z "$out" ] || [ "$rc" -ne 0 ]; then
@@ -3138,7 +3200,7 @@ PYEOF
     echo "pathspec. It does NOT cover a stale skeleton or a dangling symlink;"
     echo "those are separate gates, above and inside the loop."
     echo ""
-    echo "  clear what is attributable:  python3 $SCRIPT_DIR/fleet-unblock.py --apply"
+    echo "  clear what is attributable:  python3 $SCRIPT_DIR/fleet-unblock.py --apply --registry $REGISTRY"
     echo "  re-measure:                  python3 $audit"
     echo "  proceed anyway:              $0 $UPDATE_ARGV --skip-reach-preflight"
     echo ""
@@ -3191,6 +3253,8 @@ while IFS='|' read -r name path prefix itype declared; do
   if [ ! -d "$path" ]; then
     echo "  SKIP: path $path does not exist"
     SKIP=$((SKIP + 1))
+    # A row declared not managed gets nothing either way, so its missing folder is no news.
+    [ "$declared" != "declared" ] || PLANNED_SKIP=$((PLANNED_SKIP + 1))
     echo ""
     continue
   fi
@@ -3210,6 +3274,7 @@ while IFS='|' read -r name path prefix itype declared; do
     if [ "$declared" = "declared" ]; then
       echo "  SKIP: declared not skeleton-managed (skeleton_managed=false)"
       SKIP=$((SKIP + 1))
+      PLANNED_SKIP=$((PLANNED_SKIP + 1))
     else
       echo "  UNDECLARED NON-PROPAGATING: registered as an instance but receives"
       echo "    no skeleton propagation, and nothing on record says that is intended."
@@ -4747,6 +4812,26 @@ timing_mark instance-loop-done
 echo "=== Launchd jobs ==="
 arm_new_jobs
 
+# WHO SHOULD HAVE GOT IT, AGAINST WHO DID (ASK-7953, rca-ask7953-pr1554-review-rounds). The
+# one place a run's outcome is decided. Exit 0 used to mean "no failure was counted", so each
+# way of missing an instance needed its own flag, and one without a flag was a success: a
+# registered path that was gone, a list that broke half-way. EXPECTED is read from the registry
+# and not counted in the loop, which cannot count a row it never reached. An unreadable list is
+# "unknown", which equals no number.
+#   0 everyone   1 something failed   3 nothing failed, and still not everyone
+# 3 is its own code because lessons-daily.sh counts a 1 as a failed propagation.
+# Decided before the history row is written, and the row carries it: a half run whose row said
+# nothing read as a full one, so the next daily run skipped the sync (PR #1554 review).
+EXPECTED="$(python3 -c '
+import json, sys
+print(sum(1 for i in json.load(open(sys.argv[1], encoding="utf-8"))["instances"]
+          if not str(i.get("status", "")).startswith("merged") and sys.argv[2] in ("", i.get("name"))))
+' "$REGISTRY" "${ONLY:-}" 2>/dev/null || echo unknown)"
+REACHED=$((PASS + PLANNED_SKIP))
+RUN_OUTCOME=0
+if [ "$FAIL" -ne 0 ] || [ -n "${GATE_FAIL:-}" ]; then RUN_OUTCOME=1
+elif [ "$REACHED" != "$EXPECTED" ]; then RUN_OUTCOME=3; fi
+
 # ASK-776. The summary below went to stdout and nothing else: no history, no
 # alert. On 2026-09-23 a read-only audit found 21 of 24 instances syncing and
 # nothing had ever said so. One row per run, appended; this function is the only
@@ -4767,15 +4852,19 @@ record_sweep_history() {
   fi
   [ "$DRY_RUN" = "--dry-run" ] && mode="dry"
   sha="$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
-  python3 - "$hist" "$mode" "$sha" "$PASS" "$FAIL" "$SKIP" "${ONLY:-}" "$FAILED_IDS" "${GATE_FAIL:-}" <<'PYEOF' ||
+  python3 - "$hist" "$mode" "$sha" "$PASS" "$FAIL" "$SKIP" "${ONLY:-}" "$FAILED_IDS" "${GATE_FAIL:-}" "$REGISTRY" "$RUN_OUTCOME" <<'PYEOF' ||
 import json, os, sys
 from datetime import datetime, timezone
-hist, mode, sha, updated, failed, skipped, only, ids, gates = sys.argv[1:10]
+hist, mode, sha, updated, failed, skipped, only, ids, gates, registry, outcome = sys.argv[1:12]
+# Who this run covered (ASK-7953): with --registry, two runs at one SHA can cover different
+# fleets, and fleet_sweep_current.py must not read the smaller one as "every instance".
+with open(registry, encoding="utf-8") as handle:
+    population = sorted(i["name"] for i in json.load(handle)["instances"])
 row = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": mode,
        "skeleton_sha": sha, "updated": int(updated), "failed": int(failed),
        "skipped": int(skipped), "only": only,
        "failed_names": [n for n in ids.splitlines() if n],
-       "gate_failed": gates.split()}
+       "gate_failed": gates.split(), "population": population, "outcome": int(outcome)}
 os.makedirs(os.path.dirname(hist) or ".", exist_ok=True)
 with open(hist, "a", encoding="utf-8") as handle:
     handle.write(json.dumps(row) + "\n")
@@ -4794,7 +4883,7 @@ record_sweep_history
 CHARS_AUDIT="$SCRIPT_DIR/q-system/.q-system/scripts/instruction-chars-audit.py"
 CHARS_LINE=""
 if [ -z "$DRY_RUN" ] && [ -f "$CHARS_AUDIT" ]; then
-  CHARS_LINE="$(python3 "$CHARS_AUDIT" --apply 2>&1 | tail -1)" || true
+  CHARS_LINE="$(python3 "$CHARS_AUDIT" --apply --registry "$REGISTRY" 2>&1 | tail -1)" || true
 fi
 
 timing_mark summary
@@ -4844,5 +4933,11 @@ fi
 if [ -n "$JOBS_NOT_ARMED" ]; then
   echo "  LAUNCHD JOBS NOT ARMED:$JOBS_NOT_ARMED"
 fi
+if [ -n "$WAIT_GUARD_NOT_INSTALLED" ]; then
+  echo "  BACKGROUND WAIT GUARD NOT INSTALLED: $WAIT_GUARD_NOT_INSTALLED"
+fi
 
-[ "$FAIL" -eq 0 ] && [ -z "${GATE_FAIL:-}" ] && exit 0 || exit 1
+if [ "$RUN_OUTCOME" = 3 ]; then
+  echo "  PARTIAL: $REACHED of $EXPECTED instance(s) on the fleet list are accounted for; see the SKIP lines above"
+fi
+exit "$RUN_OUTCOME"

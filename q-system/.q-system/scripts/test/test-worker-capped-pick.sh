@@ -69,7 +69,7 @@ cat > "$STUBS/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
   *"pr list"*)              echo 1418 ;;
-  *headRefName,headRefOid*) printf 'sana/ask-7701\t%s\n' "$(cat "$CAP_HEAD_FILE")" ;;
+  *headRefName,headRefOid*) printf 'sana/ask-7701\t%s\tmain\n' "$(cat "$CAP_HEAD_FILE")" ;;
   *headRefOid*)             cat "$CAP_HEAD_FILE" ;;
   *mergeStateStatus*)       echo CLEAN ;;
 esac
@@ -135,6 +135,27 @@ else
   echo "  skip 5. review-rounds.py allow does not read this raise row shape (gave '${raised:-}'); case 5 is pinned by the cap-ladder suites"
 fi
 rm -f "$HOME/.local/state/kipi/cap-ladder/raises.jsonl"
+
+# 7. A PR built on another one that was squash-merged: the reviewer gives it its own rounds
+# (PR 1590 on 1568, 2026-12-23), so the worker has to count the same.
+STACK="$WORK/stack"; export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+git init -q -b main "$STACK"; git -C "$STACK" commit -q --allow-empty -m base
+git -C "$STACK" switch -q -c first; git -C "$STACK" commit -q --allow-empty -m "work of 1400"; first="$(git -C "$STACK" rev-parse HEAD)"
+git -C "$STACK" commit -q --allow-empty -m "work of 1418"; second="$(git -C "$STACK" rev-parse HEAD)"
+git -C "$STACK" switch -q main; git -C "$STACK" commit -q --allow-empty -m "The first part (#1400)"
+git -C "$STACK" update-ref refs/remotes/origin/sana/ask-7701 "$second"
+kept_repo="$TARGET_REPO"; TARGET_REPO="$STACK"
+world 0 "$second"
+for i in 1 2 3 4; do
+  python3 "$SCRIPTS/review-rounds.py" record --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr 1400 --issue ASK-7701 \
+    --branch first --head "$first" --review "r$i.md"
+done
+why="$(next_actor ASK-7701)"
+[ "${why%%|*}" = cap-ladder ] && ok "7. the first PR is not known as merged: its rounds count" || bad "7. rounds of an unmerged PR" "$why"
+git -C "$STACK" update-ref refs/remotes/origin/main main
+why="$(next_actor ASK-7701)"
+[ "${why%%|*}" = worker ] && ok "7. the first PR is merged: its rounds are not this PR's" || bad "7. rounds of a merged PR still count" "$why"
+TARGET_REPO="$kept_repo"
 
 # 6. The call site is pinned by test-worker-next-actor.sh (before the dry line,
 # only worker and reviewer pass).
