@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# ASK-4947 review round 1: the order close converges, but only through one
+# serialized, allowlisted, retryable transaction, and a failed disarm is reported.
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+CONV="$ROOT/q-system/.q-system/scripts/converge.sh"
+[ -f "$CONV" ] || { echo "converge.sh missing at $CONV"; exit 2; }
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+FAILS=0
+fail() { echo "  FAIL: $1" >&2; FAILS=$((FAILS + 1)); }
+ok()   { echo "  ok: $1"; }
+
+mkdir -p "$WORK/bin"
+export PATH="$WORK/bin:$PATH"
+cat > "$WORK/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_GHLOG"
+case "$*" in
+  "pr list"*) cat "$FAKE_PR_FILE" 2>/dev/null ;;
+  "pr view "*"--json autoMergeRequest"*) cat "$FAKE_ARMED_FILE" 2>/dev/null ;;
+  "pr view "*"--json number,headRefOid,headRefName,title,body"*)
+    echo '{"number": 999, "headRefOid": "feedface", "headRefName": "sana/ask-999", "title": "t", "body": ""}' ;;
+  "api --paginate "*"/files"*)
+    [ -n "${FAKE_ORDER_FILE:-}" ] && printf 'modified\t%s\n' "$FAKE_ORDER_FILE" ; : ;;
+  "api repos/"*"/contents/.prd-os/issues?"*)
+    [ -n "${FAKE_ORDER_FILE:-}" ] && basename "$FAKE_ORDER_FILE" ; : ;;
+  "api -H "*"contents/.prd-os/issues/"*)
+    if [ -n "${FAKE_ORDER_FILE:-}" ]; then
+      name="${FAKE_ORDER_FILE##*/}"
+      case "$*" in
+        *"contents/.prd-os/issues/$name"*)
+          printf -- '---\nid: %s\nstatus: %s\n---\n' "${name%.md}" "$(cat "$FAKE_ORDER_STATUS_FILE")" ;;
+      esac
+    fi ;;
+  "pr view"*) cat "$FAKE_SHA_FILE" 2>/dev/null ;;
+  "pr merge"*)
+    RC="$(cat "$FAKE_MERGE_RC_FILE" 2>/dev/null || echo 0)"
+    if [ "$RC" = "0" ]; then echo true > "$FAKE_ARMED_FILE"; exit 0; fi
+    echo "STUB-REFUSAL: simulated network refusal" >&2
+    exit "$RC" ;;
+esac
+exit 0
+EOF
+chmod +x "$WORK/bin/gh"
+cat > "$WORK/bin/pagesink" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_PAGES"
+EOF
+chmod +x "$WORK/bin/pagesink"
+cat > "$WORK/bin/fake-order-runner" <<'PY'
+#!/usr/bin/env python3
+import hashlib, json, os, sys, time
+from datetime import datetime, timezone
+from pathlib import Path
+
+args = sys.argv[1:]
+cmd = ""
+i = 0
+while i < len(args):
+    if args[i] == "--repo-root":
+        i += 2
+        continue
+    cmd = args[i]
+    break
+with open(os.environ["FAKE_ORDER_RUNNER_LOG"], "a") as fh:
+    fh.write(cmd + "\n")
+if cmd in ("load", "import-review", "triage"):
+    sys.exit(0)
+if cmd == "verify":
+    if os.environ.get("FAKE_ORDER_REQUIRED_RED") == "1":
+        print("check FAILED (rc=1): fake required check", file=sys.stderr)
+        sys.exit(2)
+    sys.exit(0)
+if cmd == "close":
+    barrier = os.environ.get("FAKE_ORDER_BARRIER_DIR")
+    if barrier:
+        d = Path(barrier)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / ("arrived-%d" % os.getpid())).write_text("x")
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if (d / "release").exists() or len(list(d.glob("arrived-*"))) >= 2:
+                break
+            time.sleep(0.05)
+    tree = Path(os.environ["FAKE_ORDER_TREE"])
+    spec = tree / ".prd-os/issues/ASK-999.md"
+    spec.write_text(spec.read_text().replace("status: in-progress", "status: closed", 1))
+    Path(os.environ["FAKE_ORDER_STATUS_FILE"]).write_text("closed")
+    head = os.popen("git -C '%s' rev-parse HEAD" % tree).read().strip()
+    stamp = hashlib.sha256(("%d-%d" % (os.getpid(), time.time_ns())).encode()).hexdigest()[:16]
+    frag = tree / (".prd-os/receipts.d/20261225T000000000000Z-receipt-%s.jsonl" % stamp)
+    frag.parent.mkdir(parents=True, exist_ok=True)
+    frag.write_text(json.dumps({"issue_id": "ASK-999", "closed_at": datetime.now(timezone.utc).isoformat(),
+                                "commit_sha": head}) + "\n")
+    sys.exit(0)
+sys.exit(2)
+PY
+chmod +x "$WORK/bin/fake-order-runner"
+
+make_repo() {  # make_repo <dir> <origin> <tree>
+  git init --bare -q "$2"
+  git init -q -b main "$1"
+  git -C "$1" config user.email t@t.co
+  git -C "$1" config user.name t
+  mkdir -p "$1/.prd-os/issues"
+  printf '%s\n' '---' 'id: ASK-999' 'status: in-progress' 'title: Order left open' \
+    'allowed_files:' '  - README.md' 'required_checks:' '  - "true"' \
+    'disallowed_files: []' 'work_order: stated' '---' '- [ ] close it' > "$1/.prd-os/issues/ASK-999.md"
+  echo hi > "$1/README.md"
+  echo 'print("reviewed")' > "$1/source.py"
+  git -C "$1" add -A
+  git -C "$1" commit -qm init
+  git -C "$1" remote add origin "$2"
+  git -C "$1" push -q -u origin main
+  git -C "$1" worktree add -q -b sana/ask-999 "$3"
+  git -C "$3" push -q -u origin sana/ask-999
+}
+
+new_case() {  # new_case <name>
+  CASE="$WORK/$1"
+  mkdir -p "$CASE/state/pr-reviews"
+  export KIPI_STATE_DIR="$CASE/state"
+  export FAKE_PR_FILE="$CASE/pr" FAKE_SHA_FILE="$CASE/sha" FAKE_GHLOG="$CASE/gh.log"
+  export FAKE_ARMED_FILE="$CASE/armed" FAKE_MERGE_RC_FILE="$CASE/merge-rc" FAKE_PAGES="$CASE/pages"
+  export FAKE_ORDER_TREE="$CASE/tree" FAKE_ORDER_RUNNER_LOG="$CASE/runner.log"
+  export FAKE_ORDER_STATUS_FILE="$CASE/order-status" FAKE_ORDER_FILE=".prd-os/issues/ASK-999.md"
+  export FAKE_ORDER_REQUIRED_RED=0
+  unset FAKE_ORDER_BARRIER_DIR
+  : > "$FAKE_GHLOG"; : > "$FAKE_PAGES"; : > "$FAKE_ORDER_RUNNER_LOG"
+  echo false > "$FAKE_ARMED_FILE"; echo 0 > "$FAKE_MERGE_RC_FILE"
+}
+
+set_pr() {  # set_pr <pr>
+  echo "$1" > "$FAKE_PR_FILE"
+  echo "sha-$1" > "$FAKE_SHA_FILE"
+  printf '{"pr":%s,"issue":"ASK-999","verdict":"APPROVE WITH NITS","head_sha":"sha-%s","ts":"2026-12-25T00:00:00Z"}\n' \
+    "$1" "$1" > "$KIPI_STATE_DIR/pr-reviews/pr-$1.verdict.json"
+}
+
+am_record() {
+  local repo="$1" pr="$2" slug key
+  slug="$(bash -c '. "$1/q-system/.q-system/scripts/repo-slug-lib.sh"; slug_for_repo "$2" "$1/instance-registry.json"' _ "$ROOT" "$repo" 2>/dev/null)"
+  key="$(bash -c '. "$1/q-system/.q-system/scripts/repo-slug-lib.sh"; artifact_key "$2" "$3"' _ "$ROOT" "$slug" "$pr" 2>/dev/null)"
+  printf '%s/pr-reviews/%s.automerge' "$KIPI_STATE_DIR" "$key"
+}
+
+run_converge() {  # run_converge <repo> <pr> <out>
+  set_pr "$2"
+  set +e
+  KIPI_TARGET_REPO="$1" KIPI_CONVERGE_WORKER=/usr/bin/true KIPI_NOTIFY="$WORK/bin/pagesink" \
+  KIPI_CONVERGE_ORDER_RUNNER="$WORK/bin/fake-order-runner" \
+    bash "$CONV" --issue ASK-999 --max-rounds 1 > "$3" 2>&1
+  RC=$?
+  set -e
+}
+set -e
+
+# 1. A pre-staged unrelated path must not enter the close commit or the push.
+new_case staged
+make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
+echo in-progress > "$FAKE_ORDER_STATUS_FILE"
+printf 'print("UNREVIEWED STAGED EDIT")\n' > "$CASE/tree/source.py"
+git -C "$CASE/tree" add -- source.py
+run_converge "$CASE/repo" 203 "$CASE/out"
+[ "$RC" = "1" ] || fail "staged: converge rc=$RC, expected 1: $(cat "$CASE/out")"
+close_paths="$(git -C "$CASE/tree" diff --name-only HEAD~1 HEAD)"
+case "$close_paths" in
+  *source.py*) fail "staged: the close commit holds an unrelated pre-staged path: $close_paths" ;;
+esac
+origin_source="$(git --git-dir="$CASE/origin.git" show sana/ask-999:source.py)"
+[ "$origin_source" = 'print("reviewed")' ] || fail "staged: origin gained the unreviewed edit: $origin_source"
+staged_left="$(git -C "$CASE/tree" diff --cached --name-only)"
+case "$staged_left" in
+  *source.py*) fail "staged: the unrelated path is still staged after the close: $staged_left" ;;
+esac
+if [ "$FAILS" = "0" ]; then ok "pre-staged unrelated work stays out of the close"; fi
+
+# 2. Two converges at once must produce one close, not a two-receipt commit.
+new_case race
+make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
+echo in-progress > "$FAKE_ORDER_STATUS_FILE"
+printf 'armed\n' > "$(am_record "$CASE/repo" 204)"
+export FAKE_ORDER_BARRIER_DIR="$CASE/barrier"
+mkdir -p "$FAKE_ORDER_BARRIER_DIR"
+set_pr 204
+KIPI_TARGET_REPO="$CASE/repo" KIPI_CONVERGE_WORKER=/usr/bin/true KIPI_NOTIFY="$WORK/bin/pagesink" \
+KIPI_CONVERGE_ORDER_RUNNER="$WORK/bin/fake-order-runner" \
+  bash "$CONV" --issue ASK-999 --max-rounds 1 > "$CASE/a.out" 2>&1 &
+PID_A=$!
+for _ in $(seq 1 100); do
+  [ "$(find "$FAKE_ORDER_BARRIER_DIR" -name 'arrived-*' 2>/dev/null | wc -l | tr -d ' ')" -ge 1 ] && break
+  sleep 0.05
+done
+KIPI_TARGET_REPO="$CASE/repo" KIPI_CONVERGE_WORKER=/usr/bin/true KIPI_NOTIFY="$WORK/bin/pagesink" \
+KIPI_CONVERGE_ORDER_RUNNER="$WORK/bin/fake-order-runner" \
+  bash "$CONV" --issue ASK-999 --max-rounds 1 > "$CASE/b.out" 2>&1 &
+PID_B=$!
+for _ in $(seq 1 100); do
+  [ "$(find "$FAKE_ORDER_BARRIER_DIR" -name 'arrived-*' 2>/dev/null | wc -l | tr -d ' ')" -ge 2 ] && break
+  sleep 0.05
+done
+touch "$FAKE_ORDER_BARRIER_DIR/release"
+set +e
+wait "$PID_A"; RC_A=$?
+wait "$PID_B"; RC_B=$?
+set -e
+unset FAKE_ORDER_BARRIER_DIR
+close_calls="$(grep -c '^close$' "$FAKE_ORDER_RUNNER_LOG" || true)"
+[ "$close_calls" = "1" ] || fail "race: the runner closed the order $close_calls times, expected once"
+git -C "$CASE/tree" fetch -q origin sana/ask-999 2>/dev/null || true
+receipts="$(git -C "$CASE/tree" ls-tree -r --name-only FETCH_HEAD -- .prd-os/receipts.d 2>/dev/null | wc -l | tr -d ' ')"
+[ "$receipts" = "1" ] || fail "race: origin carries $receipts close receipts, expected 1"
+delta="$(python3 "$ROOT/q-system/.q-system/scripts/order-close-delta.py" "$CASE/tree" \
+  "$(git -C "$CASE/tree" rev-parse FETCH_HEAD~1)" "$(git -C "$CASE/tree" rev-parse FETCH_HEAD)")"
+[ "$delta" = "order-close ASK-999" ] || fail "race: the close commit is not one approval can cross: $delta"
+if [ "$FAILS" = "0" ]; then ok "two concurrent converges serialize into one close"; fi
+
+# 3. A push that fails once must be retried on the next run, not skipped because
+# the local order already reads closed.
+new_case retry
+make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
+echo in-progress > "$FAKE_ORDER_STATUS_FILE"
+printf 'armed\n' > "$(am_record "$CASE/repo" 205)"
+cat > "$CASE/origin.git/hooks/pre-receive" <<'EOF'
+#!/bin/sh
+while read -r old new ref; do
+  case "$ref" in
+    refs/heads/sana/ask-999)
+      if [ ! -f "$FAKE_PUSH_FAIL_MARKER" ]; then
+        : > "$FAKE_PUSH_FAIL_MARKER"
+        echo "simulated offline push" >&2
+        exit 1
+      fi ;;
+  esac
+done
+exit 0
+EOF
+chmod +x "$CASE/origin.git/hooks/pre-receive"
+export FAKE_PUSH_FAIL_MARKER="$CASE/push-failed"
+run_converge "$CASE/repo" 205 "$CASE/first.out"
+[ "$RC" = "1" ] || fail "retry: first converge rc=$RC, expected 1"
+first_close_calls="$(grep -c '^close$' "$FAKE_ORDER_RUNNER_LOG" || true)"
+[ "$first_close_calls" = "1" ] || fail "retry: first run closed $first_close_calls times"
+git --git-dir="$CASE/origin.git" show sana/ask-999:.prd-os/issues/ASK-999.md | grep -q '^status: closed$' \
+  && fail "retry: the first push unexpectedly reached origin"
+run_converge "$CASE/repo" 205 "$CASE/second.out"
+[ "$RC" = "1" ] || fail "retry: second converge rc=$RC, expected 1"
+git --git-dir="$CASE/origin.git" show sana/ask-999:.prd-os/issues/ASK-999.md | grep -q '^status: closed$' \
+  || fail "retry: the second run did not deliver the local close to origin"
+second_close_calls="$(grep -c '^close$' "$FAKE_ORDER_RUNNER_LOG" || true)"
+[ "$second_close_calls" = "1" ] || fail "retry: the second run re-ran the close instead of delivering it"
+unset FAKE_PUSH_FAIL_MARKER
+if [ "$FAILS" = "0" ]; then ok "a failed close push is delivered on the next run"; fi
+
+# 4. A failed disarm must not be overwritten with "auto-merge was not armed".
+new_case disarm
+make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
+echo in-progress > "$FAKE_ORDER_STATUS_FILE"
+printf 'armed\n' > "$(am_record "$CASE/repo" 206)"
+echo 1 > "$FAKE_MERGE_RC_FILE"
+echo true > "$FAKE_ARMED_FILE"
+export FAKE_ORDER_REQUIRED_RED=1
+run_converge "$CASE/repo" 206 "$CASE/out"
+export FAKE_ORDER_REQUIRED_RED=0
+[ "$RC" = "1" ] || fail "disarm: converge rc=$RC, expected 1"
+grep -q 'STUB-REFUSAL' "$FAKE_PAGES" || fail "disarm: the page lost the failed disarm's own error: $(cat "$FAKE_PAGES")"
+grep -q 'auto-merge was not armed' "$FAKE_PAGES" \
+  && fail "disarm: GitHub is still armed but the page says it was not: $(cat "$FAKE_PAGES")"
+grep -Eq 'STILL ARMED|could not be confirmed off' "$FAKE_PAGES" \
+  || fail "disarm: the page does not say the arm state is unconfirmed: $(cat "$FAKE_PAGES")"
+if [ "$FAILS" = "0" ]; then ok "a failed disarm is reported, never overwritten"; fi
+
+if [ "$FAILS" -ne 0 ]; then
+  echo "FAIL: $FAILS order-close assertion(s)"
+  exit 1
+fi
+echo "PASS: order close is allowlisted, serialized, retryable and honest about the arm"
