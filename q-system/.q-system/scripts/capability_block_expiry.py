@@ -214,6 +214,12 @@ LADDER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cap-la
 # cap-ladder.py's status file already use. Then temp file and rename.
 SEEN_FILE = os.environ.get("CAPABILITY_EXPIRY_SEEN") or os.path.expanduser(
     "~/.local/state/kipi/capability-expiry/first-seen.json")
+# The boundary a compensating restore belongs to, keyed by the label event it
+# created. The Linear marker comment is the durable copy; this file is the
+# recovery path when that one permanent comment is rejected. It lives beside
+# SEEN_FILE so fixture runs already redirect it into their temp directory.
+RESTORE_FILE = os.environ.get("CAPABILITY_EXPIRY_RESTORES") or os.path.join(
+    os.path.dirname(os.path.abspath(SEEN_FILE)), "restored-parks.json")
 EPOCH = "1970-01-01T00:00:00Z"
 
 
@@ -918,6 +924,100 @@ def parked_at(ls, identifier: str, block_label_id: str) -> str | None:
     return _restored_park_start(ls, identifier, latest) or latest
 
 
+BLOCK_LABELS = 'query($id:String!){issue(id:$id){labels(first:100){nodes{id name}}}}'
+BLOCK_LABEL_EVENT = """query($id:String!){issue(id:$id){
+ labels(first:100){nodes{id name}}
+ history(first:100){nodes{createdAt addedLabelIds}}}}"""
+
+
+def _block_label_present(ls, identifier: str):
+    """True/False when the label list is readable, None when it is not."""
+    try:
+        issue = (ls.graphql(BLOCK_LABELS, {"id": identifier}) or {}).get("issue")
+    except Exception:  # noqa: BLE001
+        return None
+    nodes = (issue or {}).get("labels", {}).get("nodes")
+    if not isinstance(nodes, list):
+        return None
+    return any(isinstance(n, dict) and n.get("name") == BLOCK_LABEL for n in nodes)
+
+
+def _block_label_event(ls, identifier: str):
+    """The newest history event that added BLOCK_LABEL, or None."""
+    try:
+        issue = (ls.graphql(BLOCK_LABEL_EVENT, {"id": identifier}) or {}).get("issue")
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(issue, dict):
+        return None
+    labels = (issue.get("labels") or {}).get("nodes")
+    history = (issue.get("history") or {}).get("nodes")
+    if not isinstance(labels, list) or not isinstance(history, list):
+        return None
+    ids = {n.get("id") for n in labels
+           if isinstance(n, dict) and n.get("name") == BLOCK_LABEL and n.get("id")}
+    stamps = [n.get("createdAt") for n in history
+              if isinstance(n, dict) and n.get("createdAt")
+              and ids.intersection(n.get("addedLabelIds") or [])]
+    return max(stamps) if stamps else None
+
+
+def _restore_records() -> dict:
+    try:
+        with open(RESTORE_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _remember_restored_park(identifier: str, since: str,
+                            label_event: str | None = None) -> None:
+    """Record the original boundary of a restored park under its label event."""
+    from datetime import datetime, timezone
+    os.makedirs(os.path.dirname(RESTORE_FILE), exist_ok=True)
+    with open(f"{RESTORE_FILE}.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        records = _restore_records()
+        record = records.get(identifier)
+        if not isinstance(record, dict):
+            record = {}
+        record["since"] = since
+        record.setdefault("recorded_at", datetime.now(timezone.utc).isoformat())
+        if label_event:
+            record["label_event"] = label_event
+        records[identifier] = record
+        tmp = f"{RESTORE_FILE}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(records, fh, indent=1, sort_keys=True)
+        os.replace(tmp, RESTORE_FILE)
+
+
+def _restored_park_from_disk(identifier: str, latest: str) -> str | None:
+    """The boundary saved when the marker comment failed, if it is this park's."""
+    latest_dt = _iso_time(latest)
+    record = _restore_records().get(identifier)
+    if latest_dt is None or not isinstance(record, dict):
+        return None
+    since = record.get("since")
+    since_dt = _iso_time(since)
+    if since_dt is None or since_dt > latest_dt:
+        return None
+    event = _iso_time(record.get("label_event"))
+    if event is not None:
+        return since if event == latest_dt else None
+    recorded = _iso_time(record.get("recorded_at"))
+    if recorded is None or latest_dt < recorded:
+        return None
+    # The restore was recorded without its server event. Pin it now so a later
+    # genuine re-park cannot reuse this boundary.
+    try:
+        _remember_restored_park(identifier, since, latest)
+    except OSError:
+        pass
+    return since
+
+
 def _restored_park_start(ls, identifier: str, latest: str) -> str | None:
     """The original park boundary a compensating restore recorded, or None.
 
@@ -926,6 +1026,9 @@ def _restored_park_start(ls, identifier: str, latest: str) -> str | None:
     The marker comment is read only when it belongs to this label event: it
     must have been created at/after `latest`. An older restore marker belongs
     to an earlier park and is ignored.
+
+    If that one comment could not be written, the restore's local record is
+    keyed to the same label event and supplies the boundary instead.
     """
     latest_dt = _iso_time(latest)
     if latest_dt is None:
@@ -953,7 +1056,7 @@ def _restored_park_start(ls, identifier: str, latest: str) -> str | None:
                 continue
             if found is None or created >= found[0]:
                 found = (created, since)
-    return found[1] if found else None
+    return found[1] if found else _restored_park_from_disk(identifier, latest)
 
 
 def recorded_probe(ls, identifier: str, since: str | None) -> str | None:
