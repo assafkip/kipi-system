@@ -10,12 +10,14 @@ The scar: chief PR #395 merged with .prd-os/issues/gs-runtime-checkout.md in-pro
 """
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -63,6 +65,42 @@ split = [("added", ".prd-os/issues/a-one.md"), ("added", ".prd-os/issues/a-two.m
 check("a split PR that adds open specs merges",
       g.verdict(pr(branch="plan/split-p", title="PRD p split into 2 issues"), split, {"a-one", "a-two"},
                 reader({"a-one": "open", "a-two": "open"})), "")
+
+print("-- verdict(), several PRs on one ticket (ASK-4947)")
+tick, two = pr("sana/ask-7444-janitor", "A janitor rule (ASK-7444)"), ("added", ".prd-os/issues/ASK-7444-janitor.md")
+ids = {"ASK-7444", "ASK-7444-janitor"}
+shut = {"ASK-7444": "closed"}
+asked = functools.partial(g.verdict, own_order=True)
+said = asked(tick, CODE, ids, reader(shut))
+check("an order that another PR closed does not cover this one", "another PR closed it" in said, True)
+check("... and the line names both ways out", ("reopen ASK-7444 " in said, "ASK-7444-<word>.md" in said), (True, True))
+check("... and an unattended road, which can bring no order, is not held for it",
+      g.verdict(tick, CODE, {"ASK-7444"}, reader(shut)), "")
+check("the ticket's order closed in this PR merges",
+      asked(tick, CODE + [("modified", ".prd-os/issues/ASK-7444.md")], {"ASK-7444"}, reader(shut)), "")
+check("a PR of notes only needs no order of its own",
+      asked(tick, [("added", ".prd-os/reviews/ASK-7444/n.json")], {"ASK-7444"}, reader(shut)), "")
+check("a second order, closed here, merges while the first PR's order is still open",
+      asked(tick, CODE + [two], ids, reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})), "")
+check("... also when the body refers to the ticket, as PR #1644 does",
+      asked({**tick, "body": "Refs ASK-7444"}, CODE + [two], ids,
+                reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})), "")
+for state in ("open", "in-progress"):
+    check(f"a second order that reads {state} is refused",
+          f"ASK-7444-janitor.md reads status: {state}" in
+          asked(tick, CODE + [two], ids, reader({**shut, "ASK-7444-janitor": state})), True)
+check("another ticket's order does not stand in for this one",
+      "ASK-7444.md reads status: in-progress" in
+      asked(tick, CODE + [("added", ".prd-os/issues/ASK-74.md")], ids | {"ASK-74"},
+                reader({"ASK-7444": "in-progress", "ASK-74": "closed"})), True)
+
+half = CODE + [two], ids, reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})
+check("... and an unattended road still refuses while the ticket's order is in progress (PR 1688, second reader)",
+      "ASK-7444.md reads status: in-progress" in g.verdict(tick, *half), True)
+sub = pr("sana/ask-7444", "The janitor (ASK-7444-janitor)"), CODE + [("modified", ".prd-os/issues/ASK-7444.md")], ids, \
+    reader({**shut, "ASK-7444-janitor": "open"})
+check("a second order that the title names is judged, whoever asks, when the PR brings only the first",
+      ["ASK-7444-janitor.md reads status: open" in v(*sub) for v in (asked, g.verdict)], [True, True])
 
 print("-- verdict(), the edges")
 in_diff = CODE + [("modified", ".prd-os/issues/gs-x.md")]
@@ -236,6 +274,35 @@ for label, spec_now, armed, down, want, words in (
     setup(spec_now, reads502=down)
     rc, out = cli("395", "--ci-armed", armed)
     check(f"{label} -> exit {want}", (rc, [w for w in words if w not in out]), (want, []))
+# ASK-4947: one call after the other outran the merge hook's 4 s, and five real PRs went through.
+# Each pair below must be in flight together: a call that waits alone says so.
+pairs = {"view": threading.Barrier(2), "text": threading.Barrier(2)}
+alone, seen, real_gh = [], [], g.gh
+
+
+def paired_gh(args, cwd, until=None):
+    seen.append(tuple(args))
+    joined = " ".join(args)
+    kind = "view" if args[1] == "view" or "/files" in joined else "text" if "contents/.prd-os/issues/" in joined else ""
+    if kind:
+        try:
+            pairs[kind].wait(timeout=10)
+        except threading.BrokenBarrierError:
+            alone.append(joined[:60])
+    p = subprocess.run([str(bindir / "gh")] + args, capture_output=True, text=True, env=env, cwd=cwd)
+    if p.returncode:
+        raise FileNotFoundError(p.stderr)
+    return p.stdout
+
+
+setup_run("in-progress", PEND)
+g.gh = paired_gh
+try:
+    rc, _ = g.check("395", str(repo))
+finally:
+    g.gh = real_gh
+check("the view and the files, then the order at both ends, are asked side by side and once",
+      (rc, alone, len(seen) - len(set(seen))), (2, [], 0))
 calls.write_text("")
 p = subprocess.run([sys.executable, str(GATE), "395", "--dir", str(nospec)], capture_output=True, text=True, env=env)
 check("a checkout with no .prd-os/issues is allowed with no gh call",

@@ -36,17 +36,27 @@ six PRs went round the gate by the plain merge command. Now the close happens be
 its receipt says `after_the_merge: pending`. A spec that this PR closes and that has a run step
 therefore needs a close receipt in this PR that says either that, or that the step ran. `closed`
 typed into the file is refused, and an in-progress spec is refused as before.
+
+ONE ORDER PER PR (ASK-4947). ASK-7444 had four open PRs on one order file. Once the first had closed
+it, the next took main in, touched no order, and merged under a scope that was never its own; #1513
+and #1558 did that. So a PR of a Linear ticket brings its own order: the ticket's file, reopened on
+the branch, or a second file such as ASK-7444-janitor.md, which leaves the first PR's file alone.
+Asked with --own-order only, and merge-bypass-gate.py is who asks: a session can bring an order. An
+unattended build writes none, so the worker and pr-owner.py would hold its PR with nobody to act.
 """
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 
 SPEC_DIR = ".prd-os/issues/"
+TICKET_RE = re.compile(r"^(ASK-\d+)(?:-[\w-]+)?$")
 SPEC_RE = re.compile(r"^\.prd-os/issues/([^/]+)\.md$")
 RECEIPT_RE = re.compile(r"^\.prd-os/receipts\.d/[^/]+-receipt-[^/]+\.jsonl$")
 
@@ -91,6 +101,12 @@ def run_said(rows: list[dict], spec_id: str) -> bool:
     return last.get("after_the_merge") == "pending" or isinstance(last.get("ran_evidence"), dict)
 
 
+def ticket_of(spec_id: str) -> str:
+    """ASK-7444 for ASK-7444.md and for ASK-7444-janitor.md, "" for an order of no Linear ticket."""
+    m = TICKET_RE.match(spec_id)
+    return m.group(1) if m else ""
+
+
 def names(text: str, spec_id: str) -> bool:
     """True when spec_id appears in text as a whole token (ids carry - and _).
 
@@ -102,9 +118,10 @@ def names(text: str, spec_id: str) -> bool:
 
 
 def verdict(pr: dict, files: list[tuple[str, str]], spec_ids: set[str], read_status,
-            run_unsaid=lambda sid: False) -> str:
+            run_unsaid=lambda sid: False, own_order: bool = False) -> str:
     """"" when the PR may merge, else the refusal line. Pure: read_status(id) -> status str.
     run_unsaid(id) -> True when this PR closes a spec with a run step and no receipt names the run.
+    own_order: refuse a PR of a ticket whose order another PR closed (see ONE ORDER PER PR).
 
     pr: {"number", "head", "branch", "title", "body"}. files: (status, path) from the
     PR's file list, status as GitHub names it (added, modified, removed, renamed).
@@ -117,7 +134,13 @@ def verdict(pr: dict, files: list[tuple[str, str]], spec_ids: set[str], read_sta
         if m and st != "removed":
             in_diff[m.group(1)] = st
     named = {s for s in spec_ids if names(pr.get("branch", ""), s) or names(pr.get("title", ""), s)}
-    in_body = {s for s in spec_ids if names(pr.get("body", ""), s)} - named - set(in_diff)
+    # A second order of a named ticket is this PR's own, so it is named too: `open` does not pass.
+    # It stands in for the ticket's first order, and for no other order that the title names. For a
+    # session only: unasked, the worker's arm let a PR go while the ticket's order was in progress.
+    own = {s for s in in_diff if own_order and ticket_of(s) and (ticket_of(s) in named or s in named)}
+    covered = {ticket_of(s) for s in own} - set(in_diff)
+    named = (named - covered) | own
+    in_body = {s for s in spec_ids if names(pr.get("body", ""), s)} - named - set(in_diff) - covered
 
     bad = []
     for sid in sorted(set(in_diff) | named | in_body):
@@ -126,6 +149,10 @@ def verdict(pr: dict, files: list[tuple[str, str]], spec_ids: set[str], read_sta
             if sid in in_diff and run_unsaid(sid):
                 bad.append(f"{SPEC_DIR}{sid}.md reads closed, but it has a run_step and no close receipt "
                            "in this PR says `ran` or `after_the_merge: pending`")
+            elif own_order and sid in named and sid not in in_diff and ticket_of(sid) and not prd_only:
+                bad.append(f"{SPEC_DIR}{sid}.md reads closed, but another PR closed it, so nothing checked "
+                           f"this PR's scope. Reopen it here (issue_runner.py reopen {sid} --reason ...), or "
+                           f"give this PR its own order, {SPEC_DIR}{sid}-<word>.md")
             continue
         if sid in in_body and status == "open":
             continue
@@ -145,9 +172,10 @@ class CannotTell(Exception):
     pass
 
 
-def gh(args: list[str], cwd: str) -> str:
+def gh(args: list[str], cwd: str, until: float | None = None) -> str:
+    timeout = 60 if until is None else max(0.05, until - time.monotonic())
     try:
-        p = subprocess.run(["gh"] + args, capture_output=True, text=True, timeout=60, cwd=cwd,
+        p = subprocess.run(["gh"] + args, capture_output=True, text=True, timeout=timeout, cwd=cwd,
                            stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise CannotTell(f"gh {' '.join(args[:2])} could not run ({exc})")
@@ -159,7 +187,9 @@ def gh(args: list[str], cwd: str) -> str:
     return p.stdout
 
 
-def check(n: str, cwd: str) -> tuple[int, str]:
+def check(n: str, cwd: str, own_order: bool = False, until: float | None = None) -> tuple[int, str]:
+    """(exit code, line). `until` is a time.monotonic() at which every call to GitHub ends, for
+    merge-bypass-gate.py, which has five seconds for everything."""
     # A REPO WITH NO SPEC DIR HAS NO SPEC TO HOLD. Asked of the checkout, with no
     # gh call: most fleet repos and every fake-gh test repo have no .prd-os/issues,
     # and a gh round trip there could only fail closed on a question with no
@@ -167,25 +197,47 @@ def check(n: str, cwd: str) -> tuple[int, str]:
     # judged on the next repo that has one, since its new specs are added and open.
     if not os.path.isdir(os.path.join(cwd, SPEC_DIR)):
         return 0, ""
+    # SIDE BY SIDE (ASK-4947). One call after the other took 3.6 to 4.6 s at load 73 on 2026-12-23,
+    # and merge-bypass-gate.py had 4 s for everything: it let five real PRs with an open order
+    # through, each time because this gate had not answered yet.
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+    asked: dict = {}
+
+    def ask(*args: str):
+        if args not in asked:
+            asked[args] = pool.submit(gh, list(args), cwd, until)
+        return asked[args]
+
     try:
-        view = json.loads(gh(["pr", "view", n, "--json", "number,headRefOid,headRefName,title,body,baseRefName"],
-                             cwd) or "{}")
+        files_at = ask("api", "--paginate", f"repos/{{owner}}/{{repo}}/pulls/{n}/files",
+                       "--jq", ".[] | [.status, .filename] | @tsv")
+        view = json.loads(ask("pr", "view", n, "--json", "number,headRefOid,headRefName,title,body,baseRefName")
+                          .result() or "{}")
         head = view.get("headRefOid") or ""
         if not head:
             raise CannotTell(f"gh pr view {n} gave no head commit")
-        raw = gh(["api", "--paginate", f"repos/{{owner}}/{{repo}}/pulls/{n}/files",
-                  "--jq", ".[] | [.status, .filename] | @tsv"], cwd)
-        files = [tuple(line.split("\t", 1)) for line in raw.splitlines() if "\t" in line]
+        listing_at = ask("api", f"repos/{{owner}}/{{repo}}/contents/.prd-os/issues?ref={head}", "--jq", ".[].name")
+        files = [tuple(line.split("\t", 1)) for line in files_at.result().splitlines() if "\t" in line]
+
+        def text_at(path: str, ref: str):
+            return ask("api", "-H", "Accept: application/vnd.github.raw",
+                       f"repos/{{owner}}/{{repo}}/contents/{path}?ref={ref}")
+
+        # What the rules below read for a spec this PR changes. Asked now, read there.
+        for st, path in files:
+            if st != "removed" and SPEC_RE.match(path):
+                text_at(path, head)
+                text_at(path, view.get("baseRefName") or "main")
+            elif st == "added" and RECEIPT_RE.match(path):
+                text_at(path, head)
         try:
-            listing = gh(["api", f"repos/{{owner}}/{{repo}}/contents/.prd-os/issues?ref={head}",
-                          "--jq", ".[].name"], cwd)
+            listing = listing_at.result()
         except FileNotFoundError:
             listing = ""  # no spec dir at the head: nothing to implement
         spec_ids = {x[:-3] for x in listing.split() if x.endswith(".md")}
 
         def raw_at(path: str, ref: str) -> str:
-            return gh(["api", "-H", "Accept: application/vnd.github.raw",
-                       f"repos/{{owner}}/{{repo}}/contents/{path}?ref={ref}"], cwd)
+            return text_at(path, ref).result()
 
         def read_status(sid: str) -> str:
             try:
@@ -210,9 +262,11 @@ def check(n: str, cwd: str) -> tuple[int, str]:
 
         pr = {"number": n, "head": head, "branch": view.get("headRefName") or "",
               "title": view.get("title") or "", "body": view.get("body") or ""}
-        why = verdict(pr, files, spec_ids, read_status, run_unsaid)
+        why = verdict(pr, files, spec_ids, read_status, run_unsaid, own_order)
     except (CannotTell, FileNotFoundError, ValueError) as exc:
         return 3, f"spec-merge-gate: COULD NOT TELL for PR #{n}, so no merge: {exc}"
+    finally:
+        pool.shutdown(cancel_futures=True)   # no call of this check outlives its answer
     return (2, why) if why else (0, "")
 
 
@@ -239,6 +293,8 @@ def main(argv=None) -> int:
     ap.add_argument("--dir", default=".")
     ap.add_argument("--ci-armed", choices=("true", "false"),
                     help="in the verify job: is auto-merge on for this PR, as the event says")
+    ap.add_argument("--own-order", action="store_true",
+                    help="a session asks: an order that another PR closed does not count")
     a = ap.parse_args(argv)
     # lessons-daily.sh holds the PR as the URL gh pr create printed.
     m = re.fullmatch(r"https://github\.com/[^/]+/[^/]+/pull/(\d+)/?", a.pr)
@@ -247,7 +303,7 @@ def main(argv=None) -> int:
     if not a.pr.isdigit():
         print(f"spec-merge-gate: '{a.pr}' is not a PR number, so no merge")
         return 3
-    rc, line = check(a.pr, a.dir)
+    rc, line = check(a.pr, a.dir, a.own_order)
     if a.ci_armed:
         rc, line = in_ci(a.pr, rc, line, a.ci_armed == "true")
     if line:

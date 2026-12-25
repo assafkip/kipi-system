@@ -389,7 +389,7 @@ def _shape(repo, approved, close):
 
 def _fake_gh(repo, base, head):
     """The gate's five reads, answered from the scratch repo."""
-    def gh(args, _cwd):
+    def gh(args, _cwd, _until=None):
         if args[:2] == ["pr", "view"]:
             return json.dumps({"number": 7, "headRefOid": head, "headRefName": "x", "title": "probe-1",
                                "body": "", "baseRefName": base})
