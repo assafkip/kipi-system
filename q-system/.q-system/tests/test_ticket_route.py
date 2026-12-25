@@ -78,10 +78,12 @@ class Table(unittest.TestCase):
     def test_build_seats_are_ergo(self):
         self.assertEqual(cli("pick", "--job", "worker", "--issue", "ASK-1"), ERGO)
 
-    def test_second_runner_is_codex_codex_opus(self):
-        # RULE-2026-11-06-C, founder 2026-12-23: "if codex is down, you switch to opus".
+    def test_second_runner_is_codex_ergo_kimi_opus(self):
+        # RULE-2026-11-06-C, founder 2026-12-24: every ticket works with Kimi and
+        # Ergo, and Opus stays last.
         self.assertEqual(cli("pick", "--job", "second-runner").splitlines(),
-                         ["codex:primary", "codex:secondary", "claude:seat"])
+                         ["codex:primary", "codex:secondary", "bedrock:us.amazon.ergo-1.0",
+                          "bedrock:us.moonshotai.kimi-k3.1", "claude:seat"])
 
     def test_review_prints_the_chain_with_tools_in_order(self):
         self.assertEqual(cli("pick", "--job", "review").splitlines(), CHAIN)

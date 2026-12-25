@@ -263,10 +263,12 @@
     "chain": [
      "codex:primary",
      "codex:secondary",
+     "bedrock:us.amazon.ergo-1.0",
+     "bedrock:us.moonshotai.kimi-k3.1",
      "claude:seat"
     ],
-    "founder": "2026-12-23, verbatim (typed): \"if codex is down, you switch to opus. that is already in canon\". The canon is RULE-2026-11-06-C. Supersedes the Ergo stand-in of ASK-7393 for this row only: the worker's build seat stays Ergo.",
-    "evidence": "2026-12-19..23: Ergo stood in 54 times for a build Ergo had already stopped on, and 33 of those answers were filed as a Codex outage that held 22 tickets (rca-codex-down-holds-tickets-2026-12-23). Opus has tools the build seat lacks, which is what a capability refusal asks for. Walked by second_seat_run in linear-worker.sh (ASK-3817)."
+    "founder": "2026-12-24, verbatim (typed): \"every single ticket should work with kimi and ergo and we are not waiting\". Supersedes for this row the 2026-12-23 order Codex, Codex, Opus. Opus stays the last link.",
+    "evidence": "2026-12-19..23: Ergo stood in 54 times for a build Ergo had already stopped on, and 33 of those answers were filed as a Codex outage that held 22 tickets (rca-codex-down-holds-tickets-2026-12-23). So a bedrock link this pass already asked is skipped. Opus, last, has tools the build seat lacks. Walked by second_seat_run in linear-worker.sh (ASK-3817)."
    },
    "review": {
     "needs_tools": "from-diff",

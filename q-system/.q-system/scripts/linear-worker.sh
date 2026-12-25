@@ -193,18 +193,20 @@ else
   fi
 fi
 # THE SECOND RUNNER IS A CHAIN, READ FROM THE ROUTING TABLE (RULE-2026-11-06-C, ASK-3817).
-# Founder, 2026-12-23: "if codex is down, you switch to opus. that is already in canon".
-# It was one Codex login, then a stand-in that ASK-7393 had pointed at Ergo, the runner
-# that had already stopped on the ticket. second_seat_run walks these links in order.
+# Founder, 2026-12-24: "every single ticket should work with kimi and ergo and we are not waiting".
+# Both Codex logins get the first look, then Ergo, then Kimi, then Opus. It was one
+# Codex login, then a stand-in that ASK-7393 had pointed at Ergo, the runner that had
+# already stopped on the ticket. second_seat_run walks these links in order.
 # An unreadable table still gives the rule's own chain: a broken read never holds a ticket.
-SECOND_RUNNER_CHAIN="$(python3 "$SCRIPT_DIR/model_route.py" pick --job second-runner --seat route 2>/dev/null | grep -E '^(codex|claude):' | tr '\n' ' ')"
-[ -n "$SECOND_RUNNER_CHAIN" ] || SECOND_RUNNER_CHAIN="codex:primary codex:secondary claude:seat"
+SECOND_RUNNER_CHAIN="$(python3 "$SCRIPT_DIR/model_route.py" pick --job second-runner --seat route 2>/dev/null | grep -E '^(codex|claude|bedrock):' | tr '\n' ' ')"
+[ -n "$SECOND_RUNNER_CHAIN" ] || SECOND_RUNNER_CHAIN="codex:primary codex:secondary bedrock:us.amazon.ergo-1.0 bedrock:us.moonshotai.kimi-k3.1 claude:seat"
 SECOND_RUNNER_MODEL="$(python3 "$SCRIPT_DIR/model_route.py" pick --job second-runner --seat claude 2>/dev/null)"
 SECOND_RUNNER_FALLBACK="${KIPI_SECOND_RUNNER_FALLBACK-$FLEET_CLAUDE -p${SECOND_RUNNER_MODEL:+ --model $SECOND_RUNNER_MODEL}}"
 # Test seams: an injected Codex is one runner, not two logins, and an EMPTY fallback
-# takes the Claude link off the chain. Production sets neither.
-[ -z "${KIPI_CODEX_RUNNER:-}" ] || SECOND_RUNNER_CHAIN="${SECOND_RUNNER_CHAIN/codex:secondary/}"
-[ -n "$SECOND_RUNNER_FALLBACK" ] || SECOND_RUNNER_CHAIN="${SECOND_RUNNER_CHAIN/claude:seat/}"
+# takes the Claude link off the chain. Either one also takes both bedrock links off,
+# so a test never starts a real Bedrock build. Production sets neither.
+[ -z "${KIPI_CODEX_RUNNER:-}" ] || SECOND_RUNNER_CHAIN="$(printf '%s\n' $SECOND_RUNNER_CHAIN | grep -Ev '^(codex:secondary|bedrock:)' | tr '\n' ' ')"
+[ -n "$SECOND_RUNNER_FALLBACK" ] || SECOND_RUNNER_CHAIN="$(printf '%s\n' $SECOND_RUNNER_CHAIN | grep -Ev '^(claude:seat|bedrock:)' | tr '\n' ' ')"
 # And the main outage claim (PR #421 round 12). Since round 5 it is released only
 # by a run that hears the runner answer, and a queue that stays empty after an
 # outage never reaches the runner: the claim outlived its outage and the next
@@ -767,21 +769,44 @@ $brief"
 # Sets SEAT_NAME (who answered), SEAT_DOWN ("" or every link's reason). Returns that
 # link's exit code; its output is in RUN_OUT_FILE.
 second_seat_run() {
-  local prompt="$1" label="$2" wip="${3:-}" link cmd settings before head moved why rc=1 commit_rc=0 falls=""
+  local prompt="$1" label="$2" wip="${3:-}" link cmd settings run_prompt before head moved why rc=1 commit_rc=0 falls=""
   SEAT_NAME=""; SEAT_DOWN=""
   for link in $SECOND_RUNNER_CHAIN; do
-    # Only a Claude seat takes --settings: the guard set of Sana's own run, read again for
-    # this moment (ASK-3529). A Codex argv has no such flag.
-    if [ "${link#codex:}" != "$link" ]; then
-      cmd="${CODEX_CMD//@LINK@/$link}"; settings=""; SEAT_NAME="Codex"
+    # A Bedrock link this pass already asked is not asked again. The door already
+    # walked the rest when it exited 75, so that also skips every later one.
+    if [ "${link#bedrock:}" != "$link" ]; then
+      if [ "${BEDROCK_ASKED:-}" = "all" ] || [ "${BEDROCK_ASKED:-}" = "$link" ]; then
+        continue
+      fi
+      cmd="KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model '$link' --dir '$TREE' --"
+      settings=""; run_prompt="$prompt$(door_build_note)"
+    elif [ "${link#codex:}" != "$link" ]; then
+      # Only a Claude seat takes --settings: the guard set of Sana's own run, read again for
+      # this moment (ASK-3529). A Codex argv has no such flag.
+      cmd="${CODEX_CMD//@LINK@/$link}"; settings=""; SEAT_NAME="Codex"; run_prompt="$prompt"
     else
       cmd="$SECOND_RUNNER_FALLBACK"; settings="$(guard_settings_now)"
-      SEAT_NAME="Opus, standing in for Codex (unavailable)"
+      SEAT_NAME="Opus, standing in for Codex (unavailable)"; run_prompt="$prompt"
     fi
     before="$(tree_fingerprint "$TREE")"; head="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"; moved=""
     : > "$RUN_OUT_FILE" 2>/dev/null || true
-    run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $cmd \"\$1\" \${2:+--settings \"\$2\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$prompt" "$settings"
+    run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $cmd \"\$1\" \${2:+--settings \"\$2\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$run_prompt" "$settings"
     rc=$?
+    if [ "${link#bedrock:}" != "$link" ]; then
+      # fleet-run.sh names the link when the build fell, so a Kimi build is not
+      # committed under Ergo's name. This must be set before commit_runner_edits.
+      case "$link" in *kimi*) SEAT_NAME="Kimi, standing in for Codex (unavailable)" ;;
+        *)
+          if grep '^fleet-run: built on ' "$RUN_OUT_FILE" 2>/dev/null | grep -q kimi; then
+            SEAT_NAME="Kimi, standing in for Codex (unavailable)"
+          else
+            SEAT_NAME="Ergo, standing in for Codex (unavailable)"
+          fi
+          ;;
+      esac
+      # The door already tried every bedrock link before it exits 75.
+      [ "$rc" != "75" ] || BEDROCK_ASKED="all"
+    fi
     # The runner edits, the worker commits, before anything is scored on HEAD moving.
     # Only on a tree THIS link changed: leftovers are nobody's continuation (PR #912).
     if [ "$(tree_fingerprint "$TREE")" != "$before" ]; then
@@ -796,7 +821,9 @@ second_seat_run() {
     fi
     [ "$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)" = "$head" ] || moved=1
     [ "${RUN_TIMED_OUT:-0}" != "1" ] || return "$rc"
-    if [ "$rc" = "76" ]; then
+    if [ "${link#bedrock:}" != "$link" ] && [ "$rc" = "75" ]; then
+      why="bedrock is unreachable"
+    elif [ "$rc" = "76" ]; then
       why="no login on this machine"
     elif why="$(codex_env_reason "$(cat "$RUN_OUT_FILE" 2>/dev/null)" "$rc")"; then
       why="${why:-a machine refusal}"
@@ -4799,6 +4826,7 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
     return $prc
   }
   primary_run() {
+    BEDROCK_ASKED=""
     SEAT_DOWN=""
     RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
     # A finish runs on the Claude seat with tools. This guard is before both the
@@ -4820,6 +4848,10 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
       # fleet-run.sh names the link when the build fell (its first line), so a Kimi
       # build is not recorded in git as Ergo's.
       grep -m1 '^fleet-run: built on ' "$RUN_OUT_FILE" 2>/dev/null | grep -q kimi && built="Kimi"
+      # The second runner must not ask a link this build already asked: Ergo stood in
+      # 54 times for a build Ergo had just stopped on (ASK-3817).
+      BEDROCK_ASKED="$WORK_MODEL"
+      if [ "$brc" = "75" ] || [ "$built" = "Kimi" ]; then BEDROCK_ASKED="all"; fi
       [ "${RUN_TIMED_OUT:-0}" = "1" ] || [ "$brc" = "75" ] \
         || commit_runner_edits "$TREE" "$ISSUE" "$built build edits, committed by the worker" || commit_rc=$?
       # ONE REWORK PASS ON A REFUSED COMMIT (ASK-7806). The pre-commit checks run
@@ -5259,7 +5291,7 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
         # continuation nobody could act on.
         REFUSE_LABEL=""
       elif [ "$SECOND_RUNNER" != "Codex" ]; then
-        # OPUS SAID NO AND CODEX WAS ONLY DOWN (PR #1550 second seat, major). Opus has the
+        # THE STAND-IN SAID NO (PR #1550 second seat, major). The stand-in may have the
         # guard set of a Claude seat, so a .claude/** refusal repeats there, and a label on
         # it would hold the ticket because Codex is down. It is still an answer: this run is
         # one charged attempt (REFUSED stays empty below), so repeats end at MAX_ATTEMPTS
@@ -5318,7 +5350,7 @@ The second runner ($SECOND_RUNNER) was handed the same issue and committed on \`
     elif [ -n "$SEAT_DOWN" ]; then
       REFUSE_NOTE=""
     elif [ -n "$STANDIN_WHY" ]; then
-      REFUSE_NOTE="**Not parked: Codex was down and Opus could not finish it.** No label was applied. This run counts as one attempt if it opened no PR.
+      REFUSE_NOTE="**Not parked: Codex was down and the stand-in could not finish it.** No label was applied. This run counts as one attempt if it opened no PR.
 
 - **Sana:** $SCOPE_WHY
 - **$SECOND_RUNNER:** ${CODEX_WHY:-no commit and no reason}
@@ -5796,6 +5828,9 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
   RECORD_ENV_FAIL="${ENV_FAIL:-}"
   [ -z "${SHAPE_HALT:-}" ] || RECORD_ENV_FAIL="${RECORD_ENV_FAIL:-shared fault halt}"
   [ -z "${CLOSED_HEAD_FAULT:-}" ] || RECORD_ENV_FAIL="${RECORD_ENV_FAIL:-closed head read failed}"
+  # Sana's rc is 0 on a refusal. With every second runner down nobody finished the work, and
+  # `ran` would let cap-ladder.py close out a finish that never happened (ASK-3817).
+  [ -z "${SEAT_DOWN:-}" ] || RECORD_ENV_FAIL="${RECORD_ENV_FAIL:-every second runner is down}"
   write_run_records
 
   # 6. RELEASE at PR-open, not at close, so a reviewer can pick the tree up.

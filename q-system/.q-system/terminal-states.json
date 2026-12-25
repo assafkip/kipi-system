@@ -177,7 +177,7 @@
       "class": "infra-retry",
       "marker": "second_seats_down \"$ISSUE\"",
       "sites": 1,
-      "what": "The second runner was asked for (after a missing-capability refusal, or by cap-ladder rung 2) and no runner on the chain answered: Codex on both logins, then Opus. No attempt is charged and nothing is filed. Other tickets go first for an hour; this one stays in the pool (ASK-3817).",
+      "what": "The second runner was asked for (after a missing-capability refusal, or by cap-ladder rung 2) and no runner on the chain answered: Codex on both logins, then Ergo, Kimi and Opus. No attempt is charged and nothing is filed. Other tickets go first for an hour; this one stays in the pool (ASK-3817).",
       "consumer": "com.kipi.dispatch -- the next run offers the ticket again, behind the others for the first hour",
       "liveness_check": {
         "kind": "launchd",
