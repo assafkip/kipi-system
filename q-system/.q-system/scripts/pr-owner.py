@@ -210,6 +210,7 @@ PER_PR_MAPS = ("closed", "strikes", "reviews", "outside", "updates", "held")
 # usage) and says "the next run reviews it". Read as a crash, it was not asked
 # again at that head, and 48h later the PR closed as "no verdict landed".
 REVIEW_ENV_RC = 9
+REVIEW_REFUSED_RC = 14
 
 REVIEWER_CONTEXT = "kipi/reviewer-approved"
 LEDGER = "lesson-candidates/.processed.json"
@@ -1664,6 +1665,12 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
             detail = f": {tail}" if tail else ""
             return False, (f"the reviewer exited {rc}, its code for a machine condition (no review ran, no status "
                            f"posted); not recorded as asked, so the next run asks again (log {log}){detail}"), "review"
+        if rc == REVIEW_REFUSED_RC:
+            # A cap or reopen refusal is a decision, not a failed review. The
+            # record is written and cap-ladder.py owns the next move, so this
+            # PR is not asked again at the same head and nothing is alerted.
+            detail = f": {tail}" if tail else ""
+            return True, f"the reviewer refused this head (cap or reopen); cap-ladder.py owns it (log {log}){detail}", ""
         if rc == 0:
             return True, "review posted", ""
         if rc >= 128 or rc < 0:

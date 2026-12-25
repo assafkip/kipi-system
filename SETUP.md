@@ -30,7 +30,7 @@ cd q-founder-os
 The system uses environment variable references for secrets. Set these in your shell profile:
 
 ```bash
-# Optional (for X/Twitter scraping only - LinkedIn uses Chrome, Reddit uses Reddit MCP, Medium uses RSS)
+# Optional (for X/Twitter scraping only - LinkedIn uses Chrome, Reddit uses the shared Arctic Shift tool, Medium uses RSS)
 export APIFY_TOKEN="your-apify-token"
 ```
 

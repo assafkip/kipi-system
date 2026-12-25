@@ -33,7 +33,7 @@ STUB="$W/bin"; mkdir -p "$STUB"
 # The home repo carries the control code; the target is the repo under review.
 mkdir -p "$W/skel/q-system/.q-system/scripts"
 for f in pr-review-agent.sh pr-verdict-lib.sh repo-slug-lib.sh env-failure-lib.sh \
-         reviewer-token-lib.sh review-lean-lib.sh change-size.py review-tier.py skeleton_bytes.py review-risk-lib.sh; do
+         reviewer-token-lib.sh review-lean-lib.sh change-size.py capability_manifest.py review-tier.py skeleton_bytes.py review-risk-lib.sh; do
   cp "$SRC/$f" "$W/skel/q-system/.q-system/scripts/" || { echo "FAIL: missing $f"; exit 1; }
 done
 cp "$ROOT/kipi-update-shipped-blobs.py" "$W/skel/"
@@ -247,10 +247,20 @@ printf '{"verdict":"REQUEST CHANGES","pr":1,"usable":true}\n' \
   > "$W/home-cprior/.config/kipi/pr-reviews/assafkip_cprior__pr-1.verdict.json"
 carry cprior plugins/d/x.py same CARRY="kipi-sync/main false main"
 T="$W/cprior"
-if ! light_status "$T" >/dev/null && grep -q 'the last review said REQUEST CHANGES' "$T/run.out"; then
-  ok "an exact carry with an open REQUEST CHANGES still gets the full review"
+if light_status "$T" >/dev/null && [ ! -f "$T/model-ran" ] && grep -q 'light lane: sync carry, over an earlier REQUEST CHANGES, 1 file' "$T/run.out"; then
+  ok "an exact carry goes light over an old refusal, and says so"
 else
-  bad "the carry lane cleared an open REQUEST CHANGES: $(grep -E 'light|full review' "$T/run.out" | head -3)"
+  bad "an old refusal sent an exact carry to a full review: $(grep -E 'light|full review' "$T/run.out" | head -3)"
+fi
+mkdir -p "$W/home-cblock/.config/kipi/pr-reviews"
+printf '{"verdict":"BLOCK","pr":1,"usable":true}\n' \
+  > "$W/home-cblock/.config/kipi/pr-reviews/assafkip_cblock__pr-1.verdict.json"
+carry cblock plugins/g/x.py same CARRY="kipi-sync/main false main"
+T="$W/cblock"
+if ! light_status "$T" >/dev/null && grep -q 'the last review said BLOCK' "$T/run.out"; then
+  ok "an exact carry with an open BLOCK still gets the full review"
+else
+  bad "the carry lane cleared an open BLOCK: $(grep -E 'light|full review' "$T/run.out" | head -3)"
 fi
 
 # --- 8. a repo with no checks at all (ASK-7945) -------------------------------------

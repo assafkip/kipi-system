@@ -144,6 +144,11 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
+    "attempts-ledger.py:before": {
+      "holds": false,
+      "reason": "Not a duration: `before` is the attempt COUNT read at the top of a round, and refund-attempt rolls the counter back to it. The detector matches the word, not a unit.",
+      "clears_on": "not a wait"
+    },
     "bedrock_review.py:BUILD_SECONDS": {
       "holds": false,
       "reason": "Bounds one build in the closed shell. It ends before the worker's 1800 s, so the worker still commits what is there.",
@@ -159,6 +164,11 @@
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
     },
+    "bedrock_review.py:LAST_SECONDS": {
+      "holds": false,
+      "reason": "The last minutes of a Kimi read, in which he writes the verdict and no command runs. Nothing waits for it.",
+      "clears_on": "The verdict of that read"
+    },
     "bedrock_review.py:REVIEW_SECONDS": {
       "holds": false,
       "reason": "Bounds one full review, not a ticket wait.",
@@ -168,11 +178,6 @@
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
-    },
-    "cap-ladder.py:CAP_RATE_WEEKS": {
-      "holds": false,
-      "reason": "Lookback for the capped-PR rate that decides whether rung 4 may split.",
-      "clears_on": "the next run recomputes the rate from its window"
     },
     "cap-ladder.py:FLEET_WINDOW_HOURS": {
       "holds": true,
@@ -194,16 +199,20 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
-    "cap-ladder.py:raw-0d93e3fc6b": {
-      "holds": true,
-      "reason": "The handled-cap memory: the same cap at the same head is skipped for 20h. It is still a clock in this file; the row records the expression until its owner replaces it with evidence.",
-      "clears_on": "the cap signature changes, the PR head moves, or 20h passes",
-      "expression": "now() - datetime.fromisoformat(row['last_at']) < timedelta(hours=20)"
-    },
-    "cap-ladder.py:start": {
+    "cap-ladder.py:wait": {
       "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
+      "reason": "Text, not a duration: the sentence that says what the rung is held on. The hold itself is a row in the state table of cap_states.py.",
+      "clears_on": "not a wait"
+    },
+    "cap_states.py:before": {
+      "holds": false,
+      "reason": "A count of the tries already spent on this state at this head, not a time.",
+      "clears_on": "not a wait"
+    },
+    "cap_states.py:own_before": {
+      "holds": false,
+      "reason": "A count of the tries that the caller has spent itself, not a time.",
+      "clears_on": "not a wait"
     },
     "capability-claim-lint.py:EXPIRES_RE": {
       "holds": false,
@@ -370,6 +379,36 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
+    "disk_dips.py:EVERY_S": {
+      "holds": false,
+      "reason": "How often the sampler reads free disk. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
+    "disk_dips.py:KEEP_DAYS": {
+      "holds": false,
+      "reason": "How long the sampler's own record is kept. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
+    "disk_dips.py:MAX_GAP_S": {
+      "holds": false,
+      "reason": "The longest blind spot a minute may have and still count as watched. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
+    "disk_dips.py:TRIM_EVERY_S": {
+      "holds": false,
+      "reason": "How often the sampler drops its own old rows. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
+    "disk_dips.py:WINDOW_S": {
+      "holds": false,
+      "reason": "The seconds kept before and after a dip. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
+    "disk_dips.py:minute": {
+      "holds": false,
+      "reason": "The lowest reading of the running minute, not a wait.",
+      "clears_on": "not a wait"
+    },
     "disk_janitor.py:AUDIT_COMPRESS_DAYS": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
@@ -413,6 +452,11 @@
     "disk_janitor.py:OPENCODE_TMP_DAYS": {
       "holds": false,
       "reason": "Idle age before build scratch is deleted.",
+      "clears_on": "not a wait"
+    },
+    "disk_janitor.py:PYTEST_IDLE_HOURS": {
+      "holds": false,
+      "reason": "Idle age before the folder of an ended test run is deleted.",
       "clears_on": "not a wait"
     },
     "disk_janitor.py:SAVE_TEMP_DAYS": {
@@ -602,8 +646,8 @@
     },
     "kipi-dispatch.sh:BRANCH_REFUSED_TTL_S": {
       "holds": true,
-      "reason": "branch_refused_active drops the hold when the refusing PR ends; the day covers only a gh outage.",
-      "clears_on": "the refusing PR merges, closes or is renamed"
+      "reason": "branch_refused_active drops the hold when the refusing PR ends or the ladder takes finish after it; the day covers only a gh outage.",
+      "clears_on": "the refusing PR merges, closes or is renamed, or the ladder takes finish on it"
     },
     "kipi-dispatch.sh:EMPTY_REPO_TTL_S": {
       "holds": true,
@@ -1025,6 +1069,11 @@
       "reason": "Seconds between reads while GitHub still computes mergeable.",
       "clears_on": "GitHub answers"
     },
+    "pr-review-agent.sh:LATE_SECONDS": {
+      "holds": false,
+      "reason": "Bounds the one question for a verdict after a read ran into its time limit. Without an answer the review ends as before.",
+      "clears_on": "the session answers, or this limit ends the question"
+    },
     "pr-review-agent.sh:WT_BEFORE": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
@@ -1180,6 +1229,11 @@
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
     },
+    "review-ci-state.py:ASK_SECONDS": {
+      "holds": false,
+      "reason": "Bounds one question to GitHub before a second read. Without an answer the reader gets today's order.",
+      "clears_on": "GitHub answers, or this limit ends the question and the review goes on"
+    },
     "review-outcome-watch.py:BASELINE": {
       "holds": false,
       "reason": "What it is compared with.",
@@ -1315,11 +1369,6 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
-    "stall-sweep.py:CLOSE_AFTER_LINE_HOURS": {
-      "holds": true,
-      "reason": "Before closing a PR its line named. ASK-7789's lane holds this file.",
-      "clears_on": "any movement on the PR, or 72h"
-    },
     "stall-sweep.py:IDLE_HOURS": {
       "holds": true,
       "reason": "How long an item sits before its line is filed. ASK-7789's lane holds this file and owns the verdict: CHANGE.",
@@ -1344,6 +1393,11 @@
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
+    },
+    "ticket_step0.py:HOLD_EXIT": {
+      "holds": false,
+      "reason": "Not a duration: HOLD_EXIT is the process EXIT CODE (4) step 0 answers with when a ticket is held, so a caller can tell a hold from a failure. The detector matches `HOLD`, not a unit.",
+      "clears_on": "not a wait"
     },
     "triage-liveness.py:STALE_H": {
       "holds": false,
@@ -1411,6 +1465,16 @@
       "reason": "An empty lock younger than this is one being made.",
       "clears_on": "not a wait"
     },
+    "worktree-reaper.py:FULL_RUN_EVERY_S": {
+      "holds": false,
+      "reason": "At or above short_wait_below_gb, full runs are at most 2 hours apart. Under it, every 30-minute start is a full run. It spaces the job, not a ticket.",
+      "clears_on": "the last-run stamp is 2h old, free disk is under short_wait_below_gb, or the stamp cannot be read"
+    },
+    "worktree-reaper.py:OLD_MIN_IDLE_HOURS": {
+      "holds": true,
+      "reason": "A closed, unmerged PR keeps the old 6h floor, and so do salvage and review-tree waits, after min_idle_hours became 1h.",
+      "clears_on": "the tree is untouched for 6h, unless a closed ticket's shorter wait ends it first"
+    },
     "worktree-reaper.py:REVIEW_MUTEX_WAIT_S": {
       "holds": false,
       "reason": "Seconds one lock is waited for.",
@@ -1425,6 +1489,11 @@
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
+    },
+    "worktree-reaper.py:wait": {
+      "holds": false,
+      "reason": "The idle wait chosen for one tree: open PR 2h, merged or already on main 1h, closed PR and salvage 6h, a merged PR 0 under low disk. A local result, not a clock.",
+      "clears_on": "the chosen wait passes with no write; then Proof decides whether the tree goes"
     }
   },
   "event_holds": [

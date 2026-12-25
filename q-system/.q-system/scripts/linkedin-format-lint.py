@@ -4,7 +4,7 @@ linkedin-format-lint.py — Deterministic LinkedIn format enforcer.
 
 Pairs with the linkedin-brand skill. Catches deterministic violations the skill
 relies on Claude remembering: CR 300-char limit, hashtag count, URL-in-body for
-posts (links go in first comment), "I" opener for DMs/emails.
+posts (links go in first comment). His opener rule: DM/email starts with "I", never "Name, ..."; a DM never greets, an email may.
 
 Usage:
     python3 linkedin-format-lint.py <file_path>
@@ -43,11 +43,10 @@ POST_MAX_HASHTAGS = 1
 # Precision tiers. Rules listed here are heuristic/probabilistic (real
 # false-positive rate): they warn to stderr but do NOT block (exit 0). Every
 # other rule this linter emits is implicitly BLOCK (deterministic, ~0 FP) and
-# exits 2. This linter currently emits only deterministic rules — hard char
-# caps (cr-length), hashtag caps (hashtag-in-non-post, hashtag-overuse),
-# body-link ban (url-in-post-body), opener requirement (dm-greeting-opener,
-# dm-name-opener), and read-error — so WARN_RULES is empty. It exists so that
-# any future prose-cadence/heuristic rule can be downgraded by name.
+# exits 2. This linter currently emits only deterministic rules, including the
+# opener rules: he starts with "I", never a name, and never a greeting in a DM
+# (an email may greet). WARN_RULES is empty. It exists so that any
+# future prose-cadence/heuristic rule can be downgraded by name.
 WARN_RULES = frozenset()
 
 
@@ -161,7 +160,7 @@ def check_url_in_post_body(body, fields):
 
 
 def check_dm_email_opener(body, fields):
-    """DMs and emails must open with 'I' as the subject. No 'Name, ...' openers."""
+    """His opener rules: no name in a DM or email, no greeting in a DM (RULE-2026-09-10-A)."""
     if fields.get("kind") not in {"dm", "email"}:
         return []
     opener = first_meaningful_line(body)
@@ -175,7 +174,9 @@ def check_dm_email_opener(body, fields):
     word = first_word.group(1)
     if word == "I":
         return []
-    if word == "Hi" or word == "Hello" or word == "Hey":
+    if word in {"Hi", "Hello", "Hey", "Greetings", "Dear"}:
+        if fields.get("kind") == "email":
+            return []  # returns here: "Hi," would read as a name below
         return [{
             "rule": "dm-greeting-opener",
             "line": 1,

@@ -16,7 +16,7 @@ import pytest  # noqa: E402
 
 from voiceloop import meaning_check, revise  # noqa: E402
 
-VIOLATIONS = [{"rule": "banned-word", "detail": "banned word 'leverage'"}]
+VIOLATIONS = [{"rule": "banned-phrase", "detail": "banned phrase 'leverage'"}]
 
 BAD = {
     "modal may->must": ("The cache may expire after a deploy.",
@@ -50,7 +50,7 @@ def _flag(rule, original):
 
 def _revise(original, revised, violations=None):
     if violations is None:
-        violations = [_flag("banned-word", original)]
+        violations = [_flag("banned-phrase", original)]
     return revise.revise(original, violations, runner=lambda prompt: revised)
 
 
@@ -196,12 +196,12 @@ def test_a_rule_outside_the_strict_set_is_never_refused_for_a_removal(rule, orig
 
 def test_a_strict_rule_still_refuses_a_dropped_modal():
     with pytest.raises(revise.MeaningRefused):
-        _revise("It might fail.", "It fails.", [{"rule": "banned-word", "detail": "x"}])
+        _revise("It might fail.", "It fails.", [{"rule": "banned-phrase", "detail": "x"}])
 
 
 def test_mixed_strict_and_lenient_rules_are_lenient():
     out = _revise("It might fail.", "It fails.",
-                  [{"rule": "banned-word", "detail": "x"},
+                  [{"rule": "banned-phrase", "detail": "x"},
                    {"rule": "voice-style-hedge_count", "detail": "x"}])
     assert out == "It fails."
 

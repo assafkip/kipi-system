@@ -351,7 +351,7 @@ class _Boom:
         return _fh.launchd_finding(detector, label, detail)
 
     @staticmethod
-    def file_findings(findings, apply, filer=None):
+    def file_findings(findings, apply, filer=None, bundle=True, recovery_check=None):
         raise RuntimeError("linear unreachable")
 
 
@@ -363,6 +363,35 @@ finally:
     wd._FLEET_HEALTH = _saved_fh
 check("a filing error is swallowed, not raised", _broken["created"], 0)
 check("a filing error is counted", _broken["skipped_no_key"], 1)
+
+
+class _OldFiler:
+    """A pre-recovery-evidence filer: the mixed-version compatibility case."""
+
+    @staticmethod
+    def finding_key(detector, subject):
+        return _fh.finding_key(detector, subject)
+
+    @staticmethod
+    def launchd_finding(detector, label, detail=""):
+        return _fh.launchd_finding(detector, label, detail)
+
+    @staticmethod
+    def file_findings(findings, apply, filer=None, bundle=True):
+        return {"created": len(findings), "existing": 0, "skipped_no_key": 0,
+                "by_key": {f["key"]: "created" for f in findings}}
+
+
+wd._FLEET_HEALTH = _OldFiler
+try:
+    _old_filer = wd.file_linear_findings(
+        [("com.kipi.alpha", "failing", "exit 127")])
+finally:
+    wd._FLEET_HEALTH = _saved_fh
+check("an older filer still receives the findings",
+      _old_filer["created"], 1)
+check("an older filer's outcome still carries the denominator",
+      _old_filer["owed"], 1)
 
 # Nothing to file must not reach the network at all.
 wd._FLEET_HEALTH = _Boom
@@ -402,9 +431,10 @@ def _fh_stub(created=0, existing=0, unfiled=0, record=None):
             return _fh.launchd_finding(detector, label, detail)
 
         @staticmethod
-        def file_findings(findings, apply, filer=None):
+        def file_findings(findings, apply, filer=None, bundle=True, recovery_check=None):
             if record is not None:
-                record.append({"n": len(findings), "apply": apply, "filer": filer})
+                record.append({"n": len(findings), "apply": apply, "filer": filer,
+                            "bundle": bundle})
             n = len(findings)
             return {
                 "created": n if created == "all" else created,
@@ -442,13 +472,14 @@ def run_capture(problems, fleet_health, dry=False, state=None):
     """
     saved = (wd.discover_problems, wd.load_state, wd.write_state,
              wd.send_ping, wd._FLEET_HEALTH, wd.run_intent_check,
-             wd.publish_heartbeat_pauses)
+             wd.publish_heartbeat_pauses, wd.retire_legacy_alerts)
     pings, writes = [], []
     # Stubbed like run_intent_check: live, it runs `gh variable set` on the repo.
     wd.publish_heartbeat_pauses = lambda dry_run: _intent_calls.append(f"pauses:{dry_run}")
     # Live, it closes real Linear tickets (PR #1201: an unstubbed call closed 3).
     _saved_close = wd.close_recovered_tickets
     wd.close_recovered_tickets = lambda dry_run: None
+    wd.retire_legacy_alerts = lambda alerts: []
     _intent_calls.clear()
     wd.discover_problems = lambda: (_intent_calls.append("discover"), problems)[1]
     wd.load_state = lambda: dict(state or {})
@@ -466,7 +497,7 @@ def run_capture(problems, fleet_health, dry=False, state=None):
         wd.close_recovered_tickets = _saved_close
         (wd.discover_problems, wd.load_state, wd.write_state,
          wd.send_ping, wd._FLEET_HEALTH, wd.run_intent_check,
-         wd.publish_heartbeat_pauses) = saved
+         wd.publish_heartbeat_pauses, wd.retire_legacy_alerts) = saved
     return out.getvalue(), err.getvalue(), pings, writes
 
 
@@ -486,13 +517,14 @@ check("a clean run reports nothing unfiled", "unfiled=0" in _empty_out, True)
 check("an all-already-tracked run still reports nothing unfiled",
       "unfiled=0" in _tracked_out, True)
 
-# The layer above the counter: the Slack ping is the only channel the founder
-# actually reads. Fixing the stdout line alone would leave the ping saying "here
-# are 2 problems" while the issues meant to hold them never reached the board.
-# No NEW ping is created -- the ping that already fires carries the truth.
+# The layer above the counter: Slack is the only channel the founder actually
+# reads. Fixing the stdout line alone would leave each job's alert saying "here
+# is the problem" while the issue meant to hold it never reached the board.
+# No aggregate alert is created -- each job's own alert carries the truth.
 _dead_pings = run_capture(_TWO_REAL, _fh_stub(unfiled="all"))[2]
 _ok_pings = run_capture(_TWO_REAL, _fh_stub(created="all"))[2]
-check("a dead filer adds no extra ping", len(_dead_pings), 1)
+check("a dead filer adds no aggregate ping: one alert per job",
+      len(_dead_pings), 2)
 check("the ping says the findings did not reach Linear",
       any("NOT filed to Linear: 2" in p for p in _dead_pings), True)
 check("a healthy filer leaves the ping text alone",
@@ -529,9 +561,10 @@ def _fh_stub_shape(record=None, **buckets):
             return _fh.launchd_finding(detector, label, detail)
 
         @staticmethod
-        def file_findings(findings, apply, filer=None):
+        def file_findings(findings, apply, filer=None, bundle=True, recovery_check=None):
             if record is not None:
-                record.append({"n": len(findings), "apply": apply, "filer": filer})
+                record.append({"n": len(findings), "apply": apply, "filer": filer,
+                            "bundle": bundle})
             outcome = {"created": 0, "existing": 0, "skipped_no_key": 0, "updated": 0,
                        "reopened": 0, "relisted": 0, "errors": 0}
             outcome.update(buckets)
@@ -559,7 +592,8 @@ check("a clean run still reports nothing unfiled", "unfiled=0" in _clean_line, T
 _rejected_pings = run_capture(_TWO_REAL, _fh_stub_shape(created=1, errors=1))[2]
 check("the ping says the board does NOT have the refused finding",
       any("NOT filed to Linear: 1" in p for p in _rejected_pings), True)
-check("a refused write adds no extra ping", len(_rejected_pings), 1)
+check("a refused write adds one alert per job, no aggregate",
+      len(_rejected_pings), 2)
 check("a clean run leaves the ping text alone",
       any("NOT filed" in p for p in run_capture(_TWO_REAL, _fh_stub_shape(created=2))[2]),
       False)
@@ -1121,9 +1155,10 @@ def _run_with_verdict(delivered, state=None):
     """run() live, send_ping scripted to `delivered`. Returns the state written."""
     saved = (wd.discover_problems, wd.load_state, wd.write_state,
              wd.send_ping, wd.run_intent_check, wd.file_linear_findings,
-             wd.close_recovered_tickets)
+             wd.close_recovered_tickets, wd.retire_legacy_alerts)
     writes = []
     wd.close_recovered_tickets = lambda dry_run: None
+    wd.retire_legacy_alerts = lambda alerts: []
     wd.discover_problems = lambda: [_ONE_DEAD_JOB]
     wd.load_state = lambda: dict(state or {})
     wd.write_state = writes.append
@@ -1139,7 +1174,7 @@ def _run_with_verdict(delivered, state=None):
     finally:
         (wd.discover_problems, wd.load_state, wd.write_state,
          wd.send_ping, wd.run_intent_check, wd.file_linear_findings,
-         wd.close_recovered_tickets) = saved
+         wd.close_recovered_tickets, wd.retire_legacy_alerts) = saved
     return writes[-1] if writes else {}, err.getvalue()
 
 
@@ -1286,7 +1321,7 @@ def _cov_fh_stub(filed, outcomes):
             return f"fleet-health/{detector}/{subject}"
 
         @staticmethod
-        def file_findings(findings, apply, filer=None):
+        def file_findings(findings, apply, filer=None, bundle=True, recovery_check=None):
             detectors = {f["detector"] for f in findings}
             assert len(detectors) == 1, f"one call mixed detectors: {detectors}"
             filed.extend(f["key"] for f in findings)
@@ -1466,6 +1501,98 @@ check("and is still printed for a healthy undeclared job",
 run_capture(_TWO_REAL, _fh_stub(created="all"))
 check("run() passes the broken labels to the intent check",
       _intent_broken_labels[-1], frozenset(l for l, _, _ in _TWO_REAL))
+
+
+# --- ASK-7895: one alert and one ticket per job ------------------------------
+# The watchdog used to render every due job into ONE message, which
+# alert-to-linear.py's rollup rule fingerprinted as one condition: 21 jobs shared
+# ticket 49750818b030b0c5. Each job's label now leads its own alert.
+_per_job_pings = run_capture(_TWO_REAL, _fh_stub(created="all"))[2]
+check("one alert per due job", len(_per_job_pings), 2)
+check("no aggregate alert", any("job issue(s) --" in p for p in _per_job_pings), False)
+check("the job label leads each alert",
+      sorted(p.split("launchd watchdog: ", 1)[1].split(" (", 1)[0]
+             for p in _per_job_pings),
+      ["com.claudedaddy.pinterest", "com.kipi.opp-scan"])
+check("the not_loaded wording is preserved per job",
+      any("com.kipi.opp-scan (installed but NOT running)" in p
+          for p in _per_job_pings), True)
+
+_calls = []
+run_capture(_TWO_REAL, _fh_stub(existing="all", record=_calls))
+check("the watchdog files per job, not as a bundle",
+      [c.get("bundle") for c in _calls], [False])
+
+# The fingerprint must keep the exact label. _VOLATILE strips digits and
+# punctuation, so `job-1`/`job-2` and `daily_books`/`daily-books` would collide
+# without an explicit label term.
+_atl_spec = importlib.util.spec_from_file_location(
+    "atl", Path(__file__).resolve().parent / "alert-to-linear.py")
+_atl = importlib.util.module_from_spec(_atl_spec)
+_atl_spec.loader.exec_module(_atl)
+_job_a = "[kipi-system] launchd watchdog: com.kipi.job-1 (exit 1)"
+_job_b = "[kipi-system] launchd watchdog: com.kipi.job-2 (exit 1)"
+_job_c = "[kipi-system] launchd watchdog: com.accountant.daily_books (exit 1)"
+_job_d = "[kipi-system] launchd watchdog: com.accountant.daily-books (exit 1)"
+check("distinct labels get distinct fingerprints",
+      len({_atl.fingerprint(m) for m in (_job_a, _job_b, _job_c, _job_d)}), 4)
+check("the same job keeps its fingerprint when the exit changes",
+      _atl.fingerprint(_job_a),
+      _atl.fingerprint("[kipi-system] launchd watchdog: com.kipi.job-1 (exit 2)"))
+check("a per-job watchdog alert is budget exempt",
+      _atl.budget_class(_job_a), "exempt-watchdog")
+check("the legacy aggregate remains budgeted",
+      _atl.budget_class("[kipi-system] launchd watchdog: 23 job issue(s) -- "
+                        "com.kipi.job-1 (exit 1)"), "budgeted")
+check("a non-job watchdog line keeps its normal budget class",
+      _atl.budget_class(
+          "[kipi-system] launchd watchdog: com.kipi.job-a is down"),
+      "budgeted")
+
+# One watchdog run is one incident against the global intake budget. Charging
+# per job would digest the rest of the day's alerts from other detectors.
+_budget_tally = {}
+for _i in range(21):
+    _msg = f"[kipi-system] launchd watchdog: com.kipi.budget-{_i} (exit 1)"
+    _budget_tally = _atl.budget_charge(
+        _budget_tally, _atl.alert_detector(_msg), _atl.budget_class(_msg))
+check("a 21-job watchdog run spends one global intake slot",
+      _budget_tally.get("global"), 1)
+check("per-job watchdog alerts are never budget-refused",
+      _atl.budget_admits({"global": 99}, _atl.alert_detector(_job_a),
+                         _atl.budget_class(_job_a))[0], True)
+_other_admits = []
+for _name in ("auto-commit", "follow-main", "disk-janitor",
+              "converge", "queue-drain", "pr-review"):
+    _msg = f"[kipi-system] {_name}: something broke"
+    _admit, _ = _atl.budget_admits(
+        _budget_tally, _atl.alert_detector(_msg), _atl.budget_class(_msg))
+    _other_admits.append(_admit)
+    if _admit:
+        _budget_tally = _atl.budget_charge(
+            _budget_tally, _atl.alert_detector(_msg), _atl.budget_class(_msg))
+check("the watchdog run leaves the rest of the day's budget intact",
+      all(_other_admits), True)
+check("six ordinary alerts spend six slots on top of the one watchdog slot",
+      _budget_tally.get("global"), 7)
+_budget_tally = _atl.budget_charge(
+    _budget_tally, _atl.alert_detector(_job_a), _atl.budget_class(_job_a))
+check("an interleaved ordinary alert does not reset the watchdog slot",
+      _budget_tally.get("global"), 7)
+
+# The four families named by the ticket resolve to a list, so a re-run reports
+# zero families as neither watched nor denylisted.
+_FAMILY_LABELS = ["com.accountant.daily_books", "com.leads.daily",
+                  "com.learned.collect", "homebrew.mxcl.postgresql@15"]
+_family_problems, _family_asked = _fake_machine(_FAMILY_LABELS, {})
+check("no ASK-7895 family is unwatched",
+      [p for p in _family_problems if p[1] == "unwatched_family"], [])
+check("the owned families are status-checked",
+      sorted(l for l in _family_asked
+             if l.startswith(("com.accountant.", "com.leads.", "com.learned."))),
+      ["com.accountant.daily_books", "com.leads.daily", "com.learned.collect"])
+check("the homebrew family is denylisted, never status-checked",
+      [l for l in _family_asked if l.startswith("homebrew.mxcl.")], [])
 
 
 def _report() -> int:
