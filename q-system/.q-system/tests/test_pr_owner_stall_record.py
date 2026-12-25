@@ -4,14 +4,19 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
 
 TESTS = Path(__file__).resolve().parent
 SCRIPTS = TESTS.parent / "scripts"
 SUBJECT = Path(os.environ.get("KIPI_PR_OWNER_PATH") or SCRIPTS / "pr-owner.py")
 ITEM = "assafkip/kipi-system#1514"
+HEAD = "a" * 40
+BASE_TIP = "b" * 40
 
 
 def _load(name, path):
@@ -87,3 +92,151 @@ def test_aged_pr_action_is_recorded_and_clears_stall_check(tmp_path, monkeypatch
     ok_wait, _what, _write = po.act(pr, {"action": "wait", "reason": "no write"}, {}, now)
     assert ok_wait
     assert recorded == [], recorded
+
+
+def _clock(tmp_path, monkeypatch, now):
+    monkeypatch.setenv("KIPI_PR_OWNER_STATE", str(tmp_path / "pr-owner-state.json"))
+    monkeypatch.setenv("KIPI_STALL_CHECK_STATE", str(tmp_path / "stall-state"))
+    monkeypatch.setenv("KIPI_PR_OWNER_NOW", str(now))
+    monkeypatch.setenv("KIPI_STALL_CHECK_NOW", _iso(now))
+
+
+def _sync_pr(tmp_path):
+    return {
+        "slug": "assafkip/kipi-system", "repo": "kipi-system",
+        "path": str(tmp_path), "number": 1514, "title": "red skeleton carry",
+        "url": "https://github.com/assafkip/kipi-system/pull/1514",
+        "branch": "kipi-sync/main", "head": HEAD, "base": "main",
+    }
+
+
+def test_deduped_sync_red_does_not_refresh_stall_ledger(tmp_path, monkeypatch):
+    now = int(datetime.fromisoformat("2026-12-25T00:00:00+00:00").timestamp())
+    _clock(tmp_path, monkeypatch, now)
+    po = _load("pr_owner_for_sync_noop", SUBJECT)
+    real_run = po.run
+    alerts = []
+
+    def fake_run(argv, timeout=120, env=None, cwd=None):
+        argv = [str(a) for a in argv]
+        if len(argv) > 2 and argv[1].endswith("stall-check.py") and argv[2] == "record":
+            return real_run(argv, timeout=timeout, env=env, cwd=cwd)
+        if len(argv) > 1 and argv[1].endswith("slack-notify.sh"):
+            alerts.append(argv)
+            return 0, "alert-to-linear: filed ASK-9001", ""
+        return 1, "", "unexpected subprocess: " + " ".join(argv)
+
+    monkeypatch.setattr(po, "run", fake_run)
+    pr = _sync_pr(tmp_path)
+    state = {}
+    decision = {"action": "sync-red", "reason": "the carried skeleton is red"}
+    for hour in range(11):
+        monkeypatch.setenv("KIPI_STALL_CHECK_NOW", _iso(now + hour * 3600))
+        ok, what, _write = po.act(pr, decision, state, now + hour * 3600)
+        assert ok, what
+
+    sc = _load("stall_check_for_sync_noop", SCRIPTS / "stall-check.py")
+    rows = (sc.state_dir() / "actions.jsonl").read_text().splitlines()
+    assert len(rows) == 1, rows
+    assert json.loads(rows[0])["at"] == _iso(now), rows
+    assert len(alerts) == 1, alerts
+
+    monkeypatch.setenv("KIPI_STALL_CHECK_NOW", _iso(now + 10 * 3600))
+    merged = [{"createdAt": _iso(now - 10 * 3600),
+               "mergedAt": _iso(now - 9 * 3600)} for _ in range(3)]
+    opened = [{"number": 1514, "createdAt": _iso(now - 49 * 3600),
+               "headRefName": "kipi-sync/main", "mergeable": "MERGEABLE", "isDraft": False,
+               "commits": [{"committedDate": _iso(now - 49 * 3600)}]}]
+    stalled, bars = sc.decide({"assafkip/kipi-system": (merged, opened)},
+                              [], sc.read_actions(), sc._now(), {})
+    assert bars["assafkip/kipi-system"] == 1.0, bars
+    assert ITEM in {r["item"] for r in stalled}, stalled
+
+
+def test_not_rerun_restack_does_not_refresh_stall_ledger(tmp_path, monkeypatch):
+    now = int(datetime.fromisoformat("2026-12-25T00:00:00+00:00").timestamp())
+    _clock(tmp_path, monkeypatch, now)
+    po = _load("pr_owner_for_restack_repeat", SUBJECT)
+    real_run = po.run
+    recorded = []
+
+    def fake_run(argv, timeout=120, env=None, cwd=None):
+        argv = [str(a) for a in argv]
+        if len(argv) > 2 and argv[1].endswith("stall-check.py") and argv[2] == "record":
+            recorded.append(argv)
+            return real_run(argv, timeout=timeout, env=env, cwd=cwd)
+        return 1, "", "unexpected subprocess: " + " ".join(argv)
+
+    runs = []
+
+    def fake_restack(argv, log, timeout=900, cwd=None):
+        runs.append(argv)
+        return 0, ("examined 1 of 1 open PR(s): restacked 1 (0 needed the capability fix, "
+                   "0 a plugin version, 0 a union ledger), current 0, conflicted 0, failed 0")
+
+    monkeypatch.setattr(po, "run", fake_run)
+    monkeypatch.setattr(po, "remote_tip", lambda path, branch: BASE_TIP)
+    monkeypatch.setattr(po, "run_logged", fake_restack)
+    pr = _sync_pr(tmp_path)
+    state = {}
+
+    ok, what, _write = po.act(pr, {"action": "restack", "reason": "conflicting"}, state, now)
+    assert ok, what
+    assert len(recorded) == 1, recorded
+    assert len(runs) == 1, runs
+
+    monkeypatch.setenv("KIPI_STALL_CHECK_NOW", _iso(now + 3600))
+    ok, what, _write = po.act(pr, {"action": "restack", "reason": "conflicting"}, state, now + 3600)
+    assert ok, what
+    assert "not run again" in what, what
+    assert len(runs) == 1, runs
+    assert len(recorded) == 1, recorded
+
+    sc = _load("stall_check_for_restack_repeat", SCRIPTS / "stall-check.py")
+    rows = (sc.state_dir() / "actions.jsonl").read_text().splitlines()
+    assert len(rows) == 1, rows
+    assert json.loads(rows[0])["at"] == _iso(now), rows
+
+
+@pytest.mark.parametrize("prior,tip,want", [
+    ({"head": HEAD, "main": BASE_TIP, "at": 0, "outcome": "ran"}, BASE_TIP, "not run again"),
+    ({"head": "c" * 40, "main": BASE_TIP, "at": 0, "outcome": "refused",
+      "refusals": 2, "why": "protected branch"}, BASE_TIP, "not run again"),
+    ({"head": HEAD, "main": BASE_TIP, "at": 0, "outcome": "crashed"}, BASE_TIP, "not run"),
+])
+def test_not_run_restack_paths_do_not_refresh_stall_ledger(tmp_path, monkeypatch, prior, tip, want):
+    now = int(datetime.fromisoformat("2026-12-25T00:00:00+00:00").timestamp())
+    prior = {**prior, "at": now - 3600}
+    _clock(tmp_path, monkeypatch, now)
+    po = _load("pr_owner_for_restack_noop", SUBJECT)
+    pr = _sync_pr(tmp_path)
+
+    monkeypatch.setenv("KIPI_STALL_CHECK_NOW", _iso(now - 7200))
+    po.record_stall_action(pr, "restack")
+    recorded = []
+
+    def fake_run(argv, timeout=120, env=None, cwd=None):
+        argv = [str(a) for a in argv]
+        if len(argv) > 2 and argv[1].endswith("stall-check.py") and argv[2] == "record":
+            recorded.append(argv)
+            return 0, "recorded", ""
+        return 1, "", "unexpected subprocess: " + " ".join(argv)
+
+    monkeypatch.setattr(po, "run", fake_run)
+    monkeypatch.setattr(po, "remote_tip", lambda path, branch: tip)
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("a not-run restack invoked pr-restack.py")
+
+    monkeypatch.setattr(po, "run_logged", must_not_run)
+    monkeypatch.setenv("KIPI_STALL_CHECK_NOW", _iso(now))
+    ok, what, _write = po.act(pr, {"action": "restack", "reason": "conflicting"},
+                              {"restacks": {ITEM: prior}}, now)
+    assert ok, what
+    assert want in what, what
+    assert recorded == [], recorded
+
+    sc = _load("stall_check_for_restack_noop", SCRIPTS / "stall-check.py")
+    rows = (sc.state_dir() / "actions.jsonl").read_text().splitlines()
+    assert len(rows) == 1, rows
+    assert json.loads(rows[0])["at"] == _iso(now - 7200), rows

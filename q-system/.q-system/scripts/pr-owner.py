@@ -1532,8 +1532,13 @@ def record_stall_action(pr: dict, action: str):
                 "--item", item, "--consumer", STALL_CONSUMER, "--action", action])
 
 
-def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
-    """Apply one decision. (ok, what happened, the write that did not take or "")."""
+def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool]:
+    """Apply one decision. (ok, what happened, the write that did not take or "", fresh action).
+
+    The fourth value is the stall-check gate: an ok result can be a deduplicated
+    alert or a restack the same-heads rule did not run, and neither is a consumer
+    action (ASK-8115 review).
+    """
     state_path()        # refuses a loaded copy here, before a comment or a requeue, not at the first save
     slug, n, head, branch = pr["slug"], str(pr["number"]), pr["head"], pr["branch"]
     key = f"{slug}#{n}"
@@ -1542,19 +1547,22 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         notify = os.environ.get("KIPI_NOTIFY") or str(SCRIPTS / "slack-notify.sh")
         rc, out, err = run(["bash", notify, outside_alert(pr, d["reason"])])
         if rc != 0:
-            return False, f"alert did not file: {' '.join((err or out).split())[-160:]}", "alert"
+            return False, f"alert did not file: {' '.join((err or out).split())[-160:]}", "alert", False
         ident = filed_ticket(out)
         if not ident:
             return False, (f"the alert sink exited 0 but named no ticket "
-                           f"({' '.join((out or err).split())[-160:]}); not recorded, the next hourly run asks again"), "alert"
+                           f"({' '.join((out or err).split())[-160:]}); not recorded, the next hourly run asks again"), "alert", False
         state.setdefault("outside", {})[key] = {"head": head, "at": now, "ticket": ident}
         save_state(state_path(), state)
-        return True, f"alert filed on {ident} (once per PR)", ""
+        return True, f"alert filed on {ident} (once per PR)", "", True
     if d["action"] == "sync-red":
+        tag = "sync-red/sync-red"
+        prior = (state.get("held") or {}).get(key) or {}
+        already = prior.get("head") == head and tag in (prior.get("filed") or {})
         what = held_alert(pr, d, d["reason"], "sync-red", state, now)
         filed = ((state.get("held") or {}).get(key) or {})
-        ok = filed.get("head") == head and "sync-red/sync-red" in (filed.get("filed") or {})
-        return ok, what, "" if ok else "alert"
+        ok = filed.get("head") == head and tag in (filed.get("filed") or {})
+        return ok, what, "" if ok else "alert", ok and not already
     if d["action"] == "restack":
         # Recorded BEFORE the run, as a review is: a restack that crashes is not asked
         # again every hour. pr-restack.py works in a throwaway worktree of the PR's own
@@ -1583,12 +1591,12 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
                     "ran": "ran and left it CONFLICTING"}.get(outcome, outcome)
             return True, (f"NOT DONE, not run again: the restack at {iso(prior.get('at') or now)} {said} and "
                           f"neither head moved (PR {short}, {base} {tip[:8]}); {nxt}"), \
-                "conflicted" if outcome == "conflicted" else "refused" if outcome == "refused" else "skipped"
+                "conflicted" if outcome == "conflicted" else "refused" if outcome == "refused" else "skipped", False
         # A REFUSED PUSH IS ABOUT THE BRANCH (finding a). Tried again when a head moves,
         # up to RESTACK_MAX_REFUSED refusals; then the worker's round and the ladder own it.
         if outcome == "refused" and int(prior.get("refusals") or 0) >= RESTACK_MAX_REFUSED:
             return True, (f"NOT DONE, not run again: the push was refused {prior.get('refusals')} times, last "
-                          f"at {iso(prior.get('at') or now)} ({prior.get('why') or 'no reason printed'}); {nxt}"), "refused"
+                          f"at {iso(prior.get('at') or now)} ({prior.get('why') or 'no reason printed'}); {nxt}"), "refused", False
         # Where the day rule is left, the part of #1373's reason the heads cannot answer:
         # main's tip could not be read (a moved head cannot be proved), or pr-restack.py
         # crashed ("a restack that crashes is not asked again every hour"). Same PR head
@@ -1598,7 +1606,7 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
             why = "pr-restack.py crashed on this head" if outcome == "crashed" else \
                 f"origin's {base} tip could not be read, so a moved head cannot be proved"
             return True, (f"not run: {why}; then a PR head is restacked once per {hours(RESTACK_EVERY_S)}, "
-                          f"next from {iso(int(prior.get('at') or 0) + RESTACK_EVERY_S)}"), "skipped"
+                          f"next from {iso(int(prior.get('at') or 0) + RESTACK_EVERY_S)}"), "skipped", False
         refusals = int(prior.get("refusals") or 0) if outcome == "refused" else 0
         state.setdefault("restacks", {})[key] = {"head": head, "at": now, "main": tip, "refusals": refusals}
         save_state(state_path(), state)
@@ -1609,7 +1617,7 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         if rc != 0:
             state["restacks"][key]["outcome"] = "crashed"
             save_state(state_path(), state)
-            return False, f"pr-restack.py exited {rc} (log {log}): {summary}", "restack"
+            return False, f"pr-restack.py exited {rc} (log {log}): {summary}", "restack", False
         got = {k: int(m.group(1)) for k in ("restacked", "conflicted", "failed")
                for m in [re.search(rf"{k} (\d+)", summary)] if m}
         if got.get("restacked", 0) == 0 and got.get("failed", 0) > 0:
@@ -1619,17 +1627,17 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
             state["restacks"][key].update(outcome="refused", why=why, refusals=refusals + 1)
             save_state(state_path(), state)
             return True, (f"NOT DONE, recorded as failed: the push was refused ({why}; log {log}), refusal "
-                          f"{refusals + 1} of {RESTACK_MAX_REFUSED}; {nxt}"), "refused"
+                          f"{refusals + 1} of {RESTACK_MAX_REFUSED}; {nxt}"), "refused", True
         if got.get("conflicted", 0) > 0 and got.get("restacked", 0) == 0:
             state["restacks"][key]["outcome"] = "conflicted"
             save_state(state_path(), state)
-            return True, f"NOT DONE, conflicted (log {log}): {summary}; {nxt}", "conflicted"
+            return True, f"NOT DONE, conflicted (log {log}): {summary}; {nxt}", "conflicted", True
         state["restacks"][key]["outcome"] = "ran"
         save_state(state_path(), state)
-        return True, f"pr-restack.py ran: {summary}", ""
+        return True, f"pr-restack.py ran: {summary}", "", True
     if d["action"] == "merge":
         ok, what = merge(pr)
-        return ok, what, "" if ok else "merge"
+        return ok, what, "" if ok else "merge", ok
     if d["action"] == "update":
         # A FAILED CALL IS NOT A FAILED REBASE (PR #693 round 1, major). The record
         # was written before the call, as a review's is, so a 502 read next hour as
@@ -1654,9 +1662,9 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         save_state(state_path(), state)
         if rc != 0:
             return False, (f"update-branch failed {fails} time(s) at this head: {msg}; held, not closed: "
-                           f"the next run asks again until GitHub moves the head"), "update-branch"
+                           f"the next run asks again until GitHub moves the head"), "update-branch", False
         return True, (f"update-branch asked; GitHub writes a new head, and pr-owner decides it again after "
-                      f"{hours(QUIET_S)} of quiet (a new head needs its own review)"), ""
+                      f"{hours(QUIET_S)} of quiet (a new head needs its own review)"), "", True
     if d["action"] == "review":
         argv = ["bash", str(ROOT / "kipi"), "review", n, "--repo", pr["path"], "--post"]
         ticket, _ = resolve_ticket(pr, read_ticket)
@@ -1673,15 +1681,15 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
             save_state(state_path(), state)
             detail = f": {tail}" if tail else ""
             return False, (f"the reviewer exited {rc}, its code for a machine condition (no review ran, no status "
-                           f"posted); not recorded as asked, so the next run asks again (log {log}){detail}"), "review"
+                           f"posted); not recorded as asked, so the next run asks again (log {log}){detail}"), "review", False
         if rc == REVIEW_REFUSED_RC:
             # A cap or reopen refusal is a decision, not a failed review. The
             # record is written and cap-ladder.py owns the next move, so this
             # PR is not asked again at the same head and nothing is alerted.
             detail = f": {tail}" if tail else ""
-            return True, f"the reviewer refused this head (cap or reopen); cap-ladder.py owns it (log {log}){detail}", ""
+            return True, f"the reviewer refused this head (cap or reopen); cap-ladder.py owns it (log {log}){detail}", "", True
         if rc == 0:
-            return True, "review posted", ""
+            return True, "review posted", "", True
         if rc >= 128 or rc < 0:
             sig = rc - 128 if rc >= 128 else -rc
             try:
@@ -1689,9 +1697,9 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
             except ValueError:
                 name = ""
             detail = f": {tail}" if tail else ""
-            return False, f"review process terminated by signal {sig}{name} (log {log}){detail}", "review-signal"
+            return False, f"review process terminated by signal {sig}{name} (log {log}){detail}", "review-signal", False
         detail = f": {tail}" if tail else ""
-        return False, f"review exited {rc} (log {log}){detail}", "review"
+        return False, f"review exited {rc} (log {log}){detail}", "review", False
     if d["action"] == "rework":
         ticket = d["ticket"]
         line = (f"Resume from branch {branch} at {short}. pr-owner (ASK-3962): PR #{n} is red ({d['reason']}). "
@@ -1709,7 +1717,7 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
                     f"If the head is still {short} after {hours(AGE_S)}, this PR closes with the branch kept.")
             rc, out, err = gh_write(["pr", "comment", n, "-R", slug, "--body", body])
             if rc != 0:
-                return False, f"comment failed: {' '.join(err.split())[:160]}; no strike, the next run asks again", "comment"
+                return False, f"comment failed: {' '.join(err.split())[:160]}; no strike, the next run asks again", "comment", False
             # Saved before the note, so a run that dies here asks the note, not a second comment.
             strike = {"head": head, "at": now, "why": d["reason"][:200], "noted": False}
             state.setdefault("strikes", {})[key] = strike
@@ -1720,16 +1728,16 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
             strike.update({"at": now, "noted": True})
             save_state(state_path(), state)
         if not write:
-            return True, f"rework asked; {what}", ""
+            return True, f"rework asked; {what}", "", True
         if noted:
             # The note landed, so the 48h start here. A requeue asked again would post
             # the note again each hour (round 4, major), so its one alert is the exit:
             # it names the ticket that is still started. A sink that cannot file it
             # queues it, and alert-to-linear.py's next filing retries it (_queue_for_retry).
             return False, (f"rework asked; {what}; the note landed, so the 48h start now. The requeue is not "
-                           f"asked again, since each ask would post the note again"), write
+                           f"asked again, since each ask would post the note again"), write, False
         return False, (f"rework asked; {what}; the 48h start when the note lands, "
-                       f"so the next run asks the note again"), write
+                       f"so the next run asks the note again"), write, False
     if d["action"] in ("close-superseded", "close-requeue", "close-comment"):
         ticket = d.get("ticket")
         findings = latest_findings(slug, pr["number"])
@@ -1742,7 +1750,7 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
             body += "\n\nLast review findings:\n```\n" + findings + "\n```"
         rc, out, err = gh_write(["pr", "close", n, "-R", slug, "--comment", body])
         if rc != 0:
-            return False, f"close failed: {' '.join(err.split())[:160]}", "close"
+            return False, f"close failed: {' '.join(err.split())[:160]}", "close", False
         (state.setdefault("strikes", {})).pop(key, None)
         state.setdefault("closed", {})[key] = {"head": head, "at": now, "action": d["action"]}
         save_state(state_path(), state)
@@ -1759,8 +1767,8 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
                 # is the record: held_text() names the ticket and the resume line, and a
                 # sink that cannot file it queues it for alert-to-linear.py's next filing.
                 what += "; not asked again, the PR is closed: its alert carries the resume line"
-        return not write, what, write
-    return True, "nothing to do", ""
+        return not write, what, write, not write
+    return True, "nothing to do", "", False
 
 
 # ---------------------------------------------------------------- main
@@ -1769,9 +1777,9 @@ WRITES = ("outside", "sync-red", "restack", "merge", "update", "review", "rework
 
 
 def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
-    """Apply one decision, then report it to stall-check."""
-    ok, what, write = _act(pr, d, state, now)
-    if ok and d["action"] in WRITES:
+    """Apply one decision, then report fresh work to stall-check."""
+    ok, what, write, fresh = _act(pr, d, state, now)
+    if ok and fresh and d["action"] in WRITES:
         rc, out, err = record_stall_action(pr, d["action"])
         if rc != 0:
             detail = " ".join((err or out).split())[-160:]
