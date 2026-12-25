@@ -298,7 +298,9 @@ class TestRepos(unittest.TestCase):
         self.assertTrue(os.path.isdir(d), out)
         self.assertIn("skip-unreadable", out)
 
-    def test_a_package_pem_under_site_packages_is_no_secret(self):
+    def test_a_package_pem_keeps_the_folder(self):
+        """A name under site-packages proves nothing: a key can be added to that file.
+        test_disk_janitor_packages.py holds the check by content for the saves."""
         d = self.shape1("tmp.SitePkg123")
         pkg = os.path.join(d, "chrome", "lib", "python3.11", "site-packages", "certifi")
         os.makedirs(pkg)
@@ -306,7 +308,8 @@ class TestRepos(unittest.TestCase):
             fh.write("public")
         age(d, 7)
         out = self.janitor(rule=NO_GIT)
-        self.assertFalse(os.path.exists(d), out)
+        self.assertTrue(os.path.isdir(d), out)
+        self.assertIn("skip-secret", out)
 
     def test_an_env_under_site_packages_is_still_a_secret(self):
         d = self.shape1("tmp.SitePkg234")

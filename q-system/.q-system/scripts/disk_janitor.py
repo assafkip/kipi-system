@@ -112,8 +112,7 @@ NO_GIT_SHAPES. No commit names the maker of a no-git folder, so a document, mail
 media, export or unknown name stays. tmp-test-repos no longer needs a name in
 TEST_REPO_SHAPES: an unknown
 name passes when every commit of every repo in it, author and committer, has a test
-address. A .pem or credentials* file under site-packages is a public package file,
-not a secret; .env, id_rsa*, *.key and *.p12 stay secret there.
+address. A file with a secret name keeps the folder, also one of an installed package.
 
 Test env overrides (all optional): JANITOR_HOME, JANITOR_TMPBASE, JANITOR_NOW
 (epoch seconds), JANITOR_LOG, JANITOR_LIVE (JSON list of paths; replaces the
@@ -179,9 +178,6 @@ LOW_DISK_ABOVE_STOP_GB = 5.0
 # The idle bound of the low-disk run for test and build scratch. The longest writer is
 # an OpenCode build, bounded at 30 minutes; what a process holds is kept at any age.
 LOW_DISK_IDLE_DAYS = 6.0 / 24
-# ASK-7562 (2026-12-24): 71 tmp.X folders without git held 1.09 GB and waited 6 h
-# under low disk, though no repo in them can hold work. They go at 3 h there.
-NO_GIT_FLOOR_IDLE_DAYS = 3.0 / 24
 # 4 of 478 scratch folders were used again after 2 hours and 2 after 3, only to read
 # a result (ASK-7790). Files that matter to us are saved, so the rest can go at 3 h.
 SCRATCH_IDLE_HOURS = 3.0
@@ -201,11 +197,6 @@ AUDIT_KEEP_DAYS = 90
 TOOL_OUTPUT_HUGE = 100 * 1024 * 1024
 SECRET_NAMES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*",
                 "id_ed25519*", "credentials*")
-# ASK-7562 (2026-12-24): certifi's cacert.pem and google/auth/credentials.py are
-# public files of an installed package, but a .env or a private key is a secret
-# wherever it sits. Only the first two names stop being secrets in site-packages.
-SECRET_PACKAGE_PUBLIC = ("*.pem", "credentials*")
-SECRET_ALWAYS = tuple(p for p in SECRET_NAMES if p not in SECRET_PACKAGE_PUBLIC)
 SECRET_SAMPLES = (".example", ".sample", ".template")
 LISTING = ".kipi-names.tsv"
 # ASK-7562 (2026-12-23): a pack under 1 MB is saved like any file. A bigger one
@@ -216,26 +207,11 @@ TMP_PACK_RE = re.compile(r"^tmp_pack_[A-Za-z0-9]{6}$")
 
 
 def is_secret(path):
-    """True for a file name that must never be copied into a salvage tar.
-
-    ASK-7562 (2026-12-24): the answer needs the path. A .pem or credentials* below
-    a site-packages folder is a file of an installed package, not a secret; every
-    other secret name stays secret there. A caller that passes only a name gets
-    the old answer, because no site-packages folder is in it.
-    """
+    """True for a file name that must never be copied into a salvage tar."""
     name = os.path.basename(path).lower()
     if name.endswith(SECRET_SAMPLES):
         return False
-
-    def hit(patterns):
-        return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
-
-    if not hit(SECRET_NAMES):
-        return False
-    if hit(SECRET_ALWAYS):
-        return True
-    below = "site-packages" in [part.lower() for part in os.path.dirname(path).split(os.sep)]
-    return not below
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_NAMES)
 
 
 def low_disk_gb(stop_gb):
@@ -3735,7 +3711,7 @@ RULES = [
     # folder or a measured NO_GIT_SHAPES layout passes; no commit speaks for the
     # rest, so they stay for tmp-mktemp-shell, unchanged.
     Rule("tmp-no-git", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$",
-         min_age_days=LOW_DISK_IDLE_DAYS, floor_min_age_days=NO_GIT_FLOOR_IDLE_DAYS,
+         min_age_days=LOW_DISK_IDLE_DAYS, floor_min_age_days=SCRATCH_IDLE_HOURS / 24,
          gate=no_git_gate, clock=newest_written,
          note="ASK-7562: empty or a NO_GIT_SHAPES tmp.X with no git or secret; 6 h daily, 3 h under low disk"),
     # ASK-5443: gate + wt_child. The gate keeps a parked checkout git cannot vouch for;
