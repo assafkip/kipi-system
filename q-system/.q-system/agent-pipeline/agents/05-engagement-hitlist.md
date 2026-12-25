@@ -61,8 +61,6 @@ Tag each action with the service line from the lead's `service_line` field. If n
 - No "circling back," "just checking in," "following up on my last message"
 - No resume name-dropping (no listing company names or years of experience)
 - Use "man" or "dude" sparingly if it fits the tone. Never "bro."
-- No AI words: no "leverage," "delve," "innovative," "cutting-edge"
-- No hedging: write like you know what you're talking about
 - Comments: max 3-4 sentences. Add a real insight, not a compliment. Respect per-prospect weekly cap from cadence config. Platform-specific rules:
   - **LinkedIn/Reddit/Medium:** 3-4 sentences, can include links or references
   - **Instagram:** 2-3 sentences. Can include 1-2 relevant niche hashtags. Conversational tone. No links.

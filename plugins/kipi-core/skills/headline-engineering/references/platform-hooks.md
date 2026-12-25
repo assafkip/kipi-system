@@ -1,6 +1,6 @@
 # Platform Hooks Reference
 
-The 6 viral patterns + platform-specific char counts + the first-7-words rule.
+The 6 viral patterns that earn clicks.
 
 ## The 6 patterns that earn clicks
 
@@ -73,49 +73,6 @@ Examples:
 
 Why it works: reader knows there's a payoff. Title is the setup; image/post is the punchline.
 
-## Platform length ranges
-
-### X (Twitter) 2026
-- Tweet limit: 280 chars free, 25K premium
-- Optimal engagement: **under 110 chars**
-- Sweet spot: **71-100 chars**
-- First **5-7 words** decide everything (hook in first line)
-- Specific numbers boost CTR 300%
-- Replies weighted 27x more than likes — title must provoke, not just inform
-- For threads: hook tweet works standalone OR no one reads tweet 2
-
-### Reddit text headlines
-- Range: 30-300 chars technical
-- Top-performer cluster: **30-66 chars**
-- Sweet spot: 30-50 chars for confession/reversal, 45-66 for specific-number patterns
-- Subreddit norms matter — r/LocalLLaMA tolerates longer technical specificity; r/ChatGPT rewards punchier emotional shapes
-
-### LinkedIn long-form titles
-- Optimal: 60-100 chars
-- Hook in first 7 words (same as X)
-- Personal story arc baked in works best — "I [time] doing X. Here's what changed."
-- Avoid hashtags in title; put them in body
-
-### Medium / Substack titles
-- Range: 50-90 chars
-- "The X that Y" pattern (declarative + concrete object)
-- "Why X" pattern works on Medium specifically (less on Reddit)
-- Subtitles are allowed and help — but the main title still has to earn the click
-
-## The first 5-7 words rule
-
-This rule overrides almost everything else.
-
-The first 5-7 words decide:
-- Whether anyone reads word 8
-- Whether the algorithm shows it to more people (X scores first-line scroll-stop)
-- Whether the link gets clicked when shared
-
-Bad: "I spent a year on prompt engineering. A 21-byte file fixed it." (the punch is in word 12)
-Good: "1 year of prompts. A 21-byte file fixed it." (year + confession in word 4)
-
-When reviewing a title, cover everything after word 7. Does the hook still work? If not, restructure.
-
 ## What's NOT winning
 
 These shapes do not appear in top-performing AI content in 2026:
@@ -132,6 +89,6 @@ These get clicks ONLY when paired with a strong specific number ("47 things I te
 
 ## Cross-references
 
-- [[assaf-voice]] — voice DNA, sentence structure, banned words
+- [[assaf-voice]] — voice DNA, sentence structure
 - [[linkedin-brand]] — LinkedIn-specific brand and audience rules
 - [[founder-voice]] — voice skill propagating across instances
