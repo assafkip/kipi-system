@@ -79,13 +79,15 @@ want "ladder-codex-down calls=codex:primary,codex:secondary,ergo,kimi,opus conti
 want "ladder-all-down calls=codex:primary,codex:secondary,ergo,kimi,opus continued=0 parked=0 down=1 attempts=0 pages=0" "rung 2 with every runner down charges the ticket nothing"
 want "opus-crash calls=codex:primary,codex:secondary,ergo,kimi,opus continued=0 parked=0 down=1 attempts=0 pages=0" "a last runner that dies with no answer has not answered: no park, no attempt"
 want "ladder-opus-crash calls=codex:primary,codex:secondary,ergo,kimi,opus continued=0 parked=0 down=1 attempts=0 pages=0" "the same on rung 2"
+want "ladder-opus-refuse-sana calls=codex:primary,codex:secondary,ergo,kimi,opus continued=0 parked=0 down=0 attempts=1 pages=0" "rung 2's last link answered: the hand-over has no unasked links, but that is an answer, not an outage"
 want "ergo-down-kimi-up calls=codex:primary,codex:secondary,ergo,kimi continued=1 parked=0 down=0 attempts=1 pages=0" "Ergo is down: the door's Kimi build does the work in the same pass"
 want "ergo-refuses calls=codex:primary,codex:secondary,ergo continued=0 parked=0 down=0 attempts=1 pages=0" "a stand-in's own capability refusal is an answer, not a Codex outage"
 want "ergo-built-first calls=ergo,codex:primary,codex:secondary,kimi continued=1 parked=0 down=0 attempts=1 pages=0" "the main build already used Ergo: the second runner skips it and reaches Kimi"
 want "ladder-credits-ergo calls=codex:primary,codex:secondary,ergo continued=0 parked=0 down=0 attempts=1 pages=0" "both Codex logins are out of credits: Ergo takes cap-ladder rung 2"
 want "ladder-credits-ergo-build: commits=1 halted=0" "rung 2 gives a build by Ergo, committed under its name, and the run is not halted"
 want "ergo-down-kimi-up-build: ergo=0 kimi=1" "a Kimi build is committed under Kimi's name"
-want "ladder-credits-ergo-no calls=codex:primary,codex:secondary,ergo continued=0 parked=0 down=0 attempts=1 pages=0" "Ergo's refusal on rung 2 is one answer, not an outage"
+want "ladder-credits-ergo-no calls=codex:primary,codex:secondary,ergo,kimi,opus continued=1 parked=0 down=0 attempts=1 pages=0" "Ergo's refusal on rung 2 is one answer: no runner is asked twice in the pass"
+want "ladder-ergo-fall-kimi-no calls=codex:primary,codex:secondary,ergo,kimi,opus continued=1 parked=0 down=0 attempts=1 pages=0" "an internal Ergo-to-Kimi fall counts Kimi as asked: the hand-over does not run it twice"
 want "all-down calls=codex:primary,codex:secondary,ergo,kimi,opus continued=0 parked=0 down=1 attempts=0 pages=0" "Opus down too: one log line, no park, no attempt, no page"
 want "all-down-comments: 0" "an outage writes no Linear comment"
 want "all-down-completed-notes: 0" "two passes of an outage post no 'Worker run completed'"
@@ -97,6 +99,32 @@ want "all-down-env-halt: True" "the mark converge reads to charge and page nothi
 want "all-down-next-picks: ASK-812 ASK-811 " "the next pass offers the other ticket first, and this one after it"
 want "all-down-picks-after-an-hour: ASK-811 ASK-812 " "an hour later the ticket is back in its ordinary place"
 want "noted-picks: ASK-811 ASK-812 " "an old outage note and a live claim on this Mac hold nothing"
+
+# A BUILDER BEHIND fleet-run.sh CANNOT MOVE THE BRANCH IT BUILDS ON (ASK-3817).
+DOOR_OUT="$(run repro-build-branch-door)"
+for row in reset checkout rebase amend; do
+  if grep -qxF "$row start_kept=1 edit_on_branch=1" <<<"$DOOR_OUT"; then
+    ok "the builder's git $row is refused: the start commit and the edit stay on the build branch"
+  else
+    bad "the builder's git $row moved the branch" "$(grep "^$row " <<<"$DOOR_OUT")"
+  fi
+done
+if grep -qxF "non-git-build rc=0 edit=1" <<<"$DOOR_OUT"; then
+  ok "a build tree that is not a git worktree still reaches the probe and builds"
+else
+  bad "a non-git build tree is refused before the probe" "$(grep '^non-git-build' <<<"$DOOR_OUT")"
+fi
+NESTED_OUT="$(run repro-nested-build-git)"
+if grep -qxF "nested git_status=1" <<<"$NESTED_OUT"; then
+  ok "a nested fleet build reaches real git instead of recursing between the two guard wrappers"
+else
+  bad "a nested fleet build recursed between the inner and outer git wrappers" "$(grep '^nested ' <<<"$NESTED_OUT")"
+fi
+if grep -qxF "hook-scope repo_hook=1" <<<"$DOOR_OUT"; then
+  ok "the build guard's hooks path is scoped to the build tree: a temp repo's own pre-commit hook still runs"
+else
+  bad "the build guard replaced repo-local hooks outside the build tree" "$(grep '^hook-scope ' <<<"$DOOR_OUT")"
+fi
 
 # `codex-down`: this part alone. It is ASK-3817's own proof, repeated by the order's verify;
 # GitHub runs the whole suite.

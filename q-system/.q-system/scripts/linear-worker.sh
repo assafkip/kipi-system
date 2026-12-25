@@ -807,10 +807,43 @@ $brief"
 #
 # Sets SEAT_NAME (who answered), SEAT_DOWN ("" or every link's reason). Returns that
 # link's exit code; its output is in RUN_OUT_FILE.
+bedrock_answer_link() {  # <run output> -> the link fleet-run.sh reports it built on
+  sed -n 's/^fleet-run: built on \([^ ]*\).*/\1/p' "$1" 2>/dev/null | head -1
+}
+mark_runner_asked() {  # <link>: one ask per runner per pass (ASK-3817)
+  case " ${SECOND_RUNNER_ASKED:-} " in
+    *" $1 "*) ;;
+    *) SECOND_RUNNER_ASKED="${SECOND_RUNNER_ASKED:+$SECOND_RUNNER_ASKED }$1" ;;
+  esac
+}
+record_bedrock_run() {  # <requested link> <run output> <rc> -> sets BUILT_NAME
+  local requested="$1" out="$2" rc="$3" actual
+  actual="$(bedrock_answer_link "$out")"
+  [ -n "$actual" ] || actual="$requested"
+  # fleet-run.sh can answer with Kimi while the caller asked for Ergo. Both links
+  # were asked, and the hand-over must not ask either one again.
+  mark_runner_asked "$requested"
+  mark_runner_asked "$actual"
+  case "$actual" in *kimi*) BUILT_NAME="Kimi" ;; *) BUILT_NAME="Ergo" ;; esac
+  if [ "$rc" = "75" ] || [ "${BEDROCK_ASKED:-}" = "all" ]; then
+    BEDROCK_ASKED="all"
+  else
+    case "$requested" in
+      *kimi*) BEDROCK_ASKED="all" ;;
+      *) if [ "$actual" != "$requested" ]; then BEDROCK_ASKED="all"; else BEDROCK_ASKED="$requested"; fi ;;
+    esac
+  fi
+}
 second_seat_run() {
-  local prompt="$1" label="$2" wip="${3:-}" link cmd settings run_prompt tree_was head moved why rc=1 commit_rc=0 falls=""
+  local prompt="$1" label="$2" wip="${3:-}" link cmd settings run_prompt tree_was head moved why rc=1 commit_rc=0 falls="" BUILT_NAME="" attempted=""
   SEAT_NAME=""; SEAT_DOWN=""
   for link in $SECOND_RUNNER_CHAIN; do
+    # ONE PASS ASKS EACH RUNNER ONCE (ASK-3817). Rung 2 and the capability
+    # hand-over can both walk this chain in one pass; a link already asked is
+    # not asked again, whether it answered or was down.
+    case " ${SECOND_RUNNER_ASKED:-} " in *" $link "*) continue ;; esac
+    attempted=1
+    mark_runner_asked "$link"
     # A Bedrock link this pass already asked is not asked again. The door already
     # walked the rest when it exited 75, so that also skips every later one.
     if [ "${link#bedrock:}" != "$link" ]; then
@@ -832,19 +865,10 @@ second_seat_run() {
     run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $cmd \"\$1\" \${2:+--settings \"\$2\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$run_prompt" "$settings"
     rc=$?
     if [ "${link#bedrock:}" != "$link" ]; then
-      # fleet-run.sh names the link when the build fell, so a Kimi build is not
-      # committed under Ergo's name. This must be set before commit_runner_edits.
-      case "$link" in *kimi*) SEAT_NAME="Kimi, standing in for Codex (unavailable)" ;;
-        *)
-          if grep '^fleet-run: built on ' "$RUN_OUT_FILE" 2>/dev/null | grep -q kimi; then
-            SEAT_NAME="Kimi, standing in for Codex (unavailable)"
-          else
-            SEAT_NAME="Ergo, standing in for Codex (unavailable)"
-          fi
-          ;;
-      esac
-      # The door already tried every bedrock link before it exits 75.
-      [ "$rc" != "75" ] || BEDROCK_ASKED="all"
+      # fleet-run.sh names the link that actually ran, so a Kimi answer is not
+      # booked as Ergo and the hand-over does not ask Kimi a second time.
+      record_bedrock_run "$link" "$RUN_OUT_FILE" "$rc"
+      SEAT_NAME="$BUILT_NAME, standing in for Codex (unavailable)"
     fi
     # The runner edits, the worker commits, before anything is scored on HEAD moving.
     # Only on a tree THIS link changed: leftovers are nobody's continuation (PR #912).
@@ -870,12 +894,23 @@ second_seat_run() {
          && [ ! -f "$TREE/.sana-blocked-capability" ]; then
       why="exited $rc with no answer"
     else
+      # An ANSWER, including a refusal. The later hand-over finds every link
+      # already asked; it must read this answer, not an empty walk as an outage.
+      SECOND_RUNNER_LAST_ANSWER="$SEAT_NAME"
+      SECOND_RUNNER_LAST_RC="$rc"
       return "$rc"
     fi
     falls="${falls:+$falls; }$link: $why"
     second_runner_outage_log "$link" "$why"
     say "$ISSUE $link is unavailable ($why)"
   done
+  if [ -z "$attempted" ] && [ -n "${SECOND_RUNNER_LAST_ANSWER:-}" ]; then
+    # Rung 2 already asked the whole chain and its last link answered. This
+    # hand-over has nothing left to launch; it is still that runner's answer.
+    SEAT_NAME="$SECOND_RUNNER_LAST_ANSWER"
+    SEAT_DOWN=""
+    return "${SECOND_RUNNER_LAST_RC:-0}"
+  fi
   SEAT_DOWN="${falls:-no runner on the chain}"
   return "$rc"
 }
@@ -4868,6 +4903,8 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
   }
   primary_run() {
     BEDROCK_ASKED=""
+    SECOND_RUNNER_ASKED=""
+    SECOND_RUNNER_LAST_ANSWER=""; SECOND_RUNNER_LAST_RC=0
     SEAT_DOWN=""
     RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
     # A finish runs on the Claude seat with tools. This guard is before both the
@@ -4885,14 +4922,11 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
       # hold below: no attempt charged. The Opus link at the end of this arm is said in the log.
       say "$ISSUE: building on $WORK_MODEL through fleet-run.sh"
       run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)" "$WORK_MODEL"
-      local brc=$? commit_rc=0 built="Ergo"
-      # fleet-run.sh names the link when the build fell (its first line), so a Kimi
-      # build is not recorded in git as Ergo's.
-      grep -m1 '^fleet-run: built on ' "$RUN_OUT_FILE" 2>/dev/null | grep -q kimi && built="Kimi"
-      # The second runner must not ask a link this build already asked: Ergo stood in
-      # 54 times for a build Ergo had just stopped on (ASK-3817).
-      BEDROCK_ASKED="$WORK_MODEL"
-      if [ "$brc" = "75" ] || [ "$built" = "Kimi" ]; then BEDROCK_ASKED="all"; fi
+      local brc=$? commit_rc=0 built="Ergo" BUILT_NAME=""
+      # fleet-run.sh names the link that actually ran, so a Kimi build is not
+      # recorded in git as Ergo's, and the second runner does not ask it again.
+      record_bedrock_run "$WORK_MODEL" "$RUN_OUT_FILE" "$brc"
+      built="$BUILT_NAME"
       [ "${RUN_TIMED_OUT:-0}" = "1" ] || [ "$brc" = "75" ] \
         || commit_runner_edits "$TREE" "$ISSUE" "$built build edits, committed by the worker" || commit_rc=$?
       # ONE REWORK PASS ON A REFUSED COMMIT (ASK-7806). The pre-commit checks run
@@ -4908,7 +4942,8 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
 
 $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
         brc=$?
-        built="Ergo"; grep -m1 '^fleet-run: built on ' "$RUN_OUT_FILE" 2>/dev/null | grep -q kimi && built="Kimi"
+        record_bedrock_run "$WORK_MODEL" "$RUN_OUT_FILE" "$brc"
+        built="$BUILT_NAME"
         COMMIT_REFUSED_WHY=""
         if [ "${RUN_TIMED_OUT:-0}" != "1" ] && [ "$brc" != "75" ]; then
           commit_runner_edits "$TREE" "$ISSUE" "$built build edits after one rework pass on a refused commit, committed by the worker" || true
@@ -5590,10 +5625,13 @@ $SCOPE_WHY
     LOCAL_TIP="$(cd "$TREE" && git rev-parse HEAD 2>/dev/null || true)"
     REMOTE_TIP="$(cd "$TREE" && git rev-parse "origin/$BRANCH" 2>/dev/null || true)"
     if [ "$LOCAL_TIP" != "$REMOTE_TIP" ]; then
-      if (cd "$TREE" && git push -u origin "$BRANCH" >/dev/null 2>&1); then
+      if push_out="$(cd "$TREE" && git push -u origin "$BRANCH" 2>&1)"; then
         say "$ISSUE: pushed $BRANCH to origin ($LOCAL_TIP) -- the reviewer reads the remote, not the worktree"
       else
-        say "WARN: $ISSUE could not push $BRANCH; any review below reads the remote's older head"
+        # NAME THE REASON IN ONE LOG LINE (ASK-3817). The commits stay on
+        # $BRANCH, so no cleanup can take them; the next run pushes again.
+        push_why="$(printf '%s' "$push_out" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-240)"
+        say "WARN: $ISSUE could not push $BRANCH: ${push_why:-git gave no reason}; commits stay on $BRANCH"
       fi
     fi
   fi

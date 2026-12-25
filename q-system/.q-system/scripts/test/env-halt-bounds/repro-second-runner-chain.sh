@@ -99,7 +99,13 @@ case " $* " in
 esac
 case "$mode" in
   up) echo "$name work" > "$name-did-this.txt"; echo "Done."; exit 0 ;;
-  refuse) printf '%s' "no kipi-system checkout here" > .codex-blocked-capability; exit 0 ;;
+  # Rung 2 runs the worker's own prompt, which tells the runner to refuse in
+  # .sana-blocked-capability; the hand-over's prompt is the SECOND runner's.
+  refuse) case " $* " in
+            *"the SECOND runner"*) printf '%s' "no kipi-system checkout here" > .codex-blocked-capability ;;
+            *) printf '%s' "no kipi-system checkout here" > .sana-blocked-capability ;;
+          esac
+          exit 0 ;;
   down) echo "Error: The provided request is not valid" >&2; exit 1 ;;
 esac
 SH
@@ -111,6 +117,7 @@ case " $* " in
     case "$TEST_OPUS" in
       up) echo "opus work" > opus-did-this.txt; echo "Done." ;;
       refuse) printf '%s' "${TEST_REFUSAL:-no kipi-system checkout here}" > .codex-blocked-capability; echo "Not equipped either." ;;
+      refuse-sana) printf '%s' "${TEST_REFUSAL:-no kipi-system checkout here}" > .sana-blocked-capability; echo "Not equipped either." ;;
       crash) exit 1 ;;
       down) echo "You've hit your weekly limit · resets Sep 29 at 2pm (America/Los_Angeles)" ;;
     esac
@@ -128,18 +135,26 @@ chmod +x "$STUB"/* "$WORK/notify.sh"
 KIMI="$WORK/kimi"; mkdir -p "$KIMI/py"
 cat > "$KIMI/aws" <<'SH'
 #!/usr/bin/env bash
-state="${TEST_KIMI_STATE:-${TMPDIR:-/tmp}/kipi-kimi-state}"
-mkdir -p "$state"
-n="$(cat "$state/n" 2>/dev/null || echo 0)"
-echo $((n + 1)) > "$state/n"
-[ "$n" != 0 ] || printf 'kimi\n' >> "$TEST_CALLS"
+req=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --cli-input-json) req="${2#file://}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+follow=0
+if [ -n "$req" ] && grep -q '"toolResult"' "$req" 2>/dev/null; then follow=1; fi
 mode="${TEST_KIMI:-down}"
 if [ "$mode" = down ]; then
+  [ "$follow" = 1 ] || printf 'kimi\n' >> "$TEST_CALLS"
   echo "bedrock_review: kimi did not answer: fixture down" >&2
   exit 1
 fi
-if [ "$n" = 0 ]; then
-  if [ "$mode" = refuse ]; then
+if [ "$follow" = 0 ]; then
+  printf 'kimi\n' >> "$TEST_CALLS"
+  if [ "$mode" = refuse-sana ]; then
+    cmd="printf '%s' 'no kipi-system checkout here' > .sana-blocked-capability"
+  elif [ "$mode" = refuse ]; then
     cmd="printf '%s' 'no kipi-system checkout here' > .codex-blocked-capability"
   else
     cmd="printf '%s' 'kimi work' > kimi-did-this.txt"
@@ -231,8 +246,10 @@ start scenario opus-crash        down  down  crash
 start scenario ladder-codex-down down  down  up '{"ASK-811": {"ladder_runner_codex": true}}'
 start scenario ladder-all-down   down  down  down '{"ASK-811": {"ladder_runner_codex": true}}'
 start scenario ladder-opus-crash down  down  crash '{"ASK-811": {"ladder_runner_codex": true}}'
+start bedrock_scenario ladder-opus-refuse-sana down down refuse-sana down down claude '{"ASK-811": {"ladder_runner_codex": true}}'
 start bedrock_scenario ladder-credits-ergo credits credits up up down claude '{"ASK-811": {"ladder_runner_codex": true}}'
 start bedrock_scenario ladder-credits-ergo-no credits credits up refuse down claude '{"ASK-811": {"ladder_runner_codex": true}}'
+start bedrock_scenario ladder-ergo-fall-kimi-no credits credits up down refuse-sana claude '{"ASK-811": {"ladder_runner_codex": true}}'
 start bedrock_scenario ergo-down-kimi-up down down up down up
 start bedrock_scenario ergo-refuses down down up refuse down
 start bedrock_scenario ergo-built-first down down up up up ""
