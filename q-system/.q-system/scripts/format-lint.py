@@ -4,7 +4,7 @@ format-lint.py — Generic DM and email format enforcer.
 
 Pairs broadly with assaf-voice. Catches:
   - Emails without a subject line (frontmatter or "Subject:" line)
-  - DM/email "Name, ..." openers, DM/cold-email greetings: he starts with "I"; warm email may greet
+  - DM/email "Name, ..." openers, and a greeting in a DM. An email may greet
 
 Distinct from linkedin-format-lint which handles LinkedIn-specific rules
 (CR 300-char limit, hashtag count, URL in post body).
@@ -95,9 +95,9 @@ def check_email_subject(text, fields, body):
     }]
 
 
-# His rule: a name opener is out for DM/email, and a cold one never greets. An email
-# counts as cold unless its frontmatter says "warm: true" (someone he knows): no
-# writer marks a cold email, so a "cold" field would never fire.
+# His rules: no "Name, ..." opener in a DM or email, no greeting in a DM. A greeting in
+# an email passes, to someone he knows and to a stranger (RULE-2026-09-10-A), so this
+# never asks whether an email is cold.
 def check_dm_email_opener(fields, body):
     kind = fields.get("kind", "")
     if kind not in {"email", "dm"}:
@@ -117,12 +117,11 @@ def check_dm_email_opener(fields, body):
     if first == "I":
         return []
     if (first in {"Hi", "Hello", "Hey", "Greetings", "Dear"}
-            and (kind == "dm" or (kind == "email" and fields.get("warm") != "true"))):
+            and kind == "dm"):
         return [{
             "rule": "greeting-opener",
             "line": 1,
-            "detail": f"{kind} opens with greeting '{first}'. Start with 'I' as the subject instead."
-                      + (" To someone he knows: add 'warm: true' to the frontmatter." if kind == "email" else ""),
+            "detail": f"{kind} opens with greeting '{first}'. Start with 'I' as the subject instead.",
         }]
     if re.match(r"[A-Z][a-z]+,", opener):
         return [{

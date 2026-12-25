@@ -4,7 +4,7 @@ linkedin-format-lint.py — Deterministic LinkedIn format enforcer.
 
 Pairs with the linkedin-brand skill. Catches deterministic violations the skill
 relies on Claude remembering: CR 300-char limit, hashtag count, URL-in-body for
-posts (links go in first comment). His opener rule: DM/email starts with "I", never "Name, ..."; a DM or cold email never greets.
+posts (links go in first comment). His opener rule: DM/email starts with "I", never "Name, ..."; a DM never greets, an email may.
 
 Usage:
     python3 linkedin-format-lint.py <file_path>
@@ -44,8 +44,8 @@ POST_MAX_HASHTAGS = 1
 # false-positive rate): they warn to stderr but do NOT block (exit 0). Every
 # other rule this linter emits is implicitly BLOCK (deterministic, ~0 FP) and
 # exits 2. This linter currently emits only deterministic rules, including the
-# opener rules: he starts with "I", never a name, and never a greeting in a DM or
-# cold email (a warm email may greet). WARN_RULES is empty. It exists so that any
+# opener rules: he starts with "I", never a name, and never a greeting in a DM
+# (an email may greet). WARN_RULES is empty. It exists so that any
 # future prose-cadence/heuristic rule can be downgraded by name.
 WARN_RULES = frozenset()
 
@@ -160,7 +160,7 @@ def check_url_in_post_body(body, fields):
 
 
 def check_dm_email_opener(body, fields):
-    """His opener rule: no name; greetings are refused for DMs and cold email."""
+    """His opener rules: no name in a DM or email, no greeting in a DM (RULE-2026-09-10-A)."""
     if fields.get("kind") not in {"dm", "email"}:
         return []
     opener = first_meaningful_line(body)
@@ -175,14 +175,11 @@ def check_dm_email_opener(body, fields):
     if word == "I":
         return []
     if (word in {"Hi", "Hello", "Hey"}
-            and (fields.get("kind") == "dm"
-                 or (fields.get("kind") == "email" and fields.get("warm") != "true"))):
+            and fields.get("kind") == "dm"):
         return [{
             "rule": "dm-greeting-opener",
             "line": 1,
-            "detail": f"{fields.get('kind')} opens with greeting '{word}'. Start with 'I' as the subject instead."
-                      + (" To someone he knows: add 'warm: true' to the frontmatter."
-                         if fields.get("kind") == "email" else ""),
+            "detail": f"{fields.get('kind')} opens with greeting '{word}'. Start with 'I' as the subject instead.",
         }]
     if re.match(r"[A-Z][a-z]+,", opener):
         return [{

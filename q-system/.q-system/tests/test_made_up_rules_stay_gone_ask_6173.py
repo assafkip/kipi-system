@@ -126,10 +126,8 @@ def test_slop_shapes_has_no_aphorism_close():
     ).read_text(encoding="utf-8")
 
 
-def _lint_with_both_formats(tmp_path, body, kind, warm=False):
+def _lint_with_both_formats(tmp_path, body, kind):
     frontmatter = f"---\nkind: {kind}\nsubject: queue\n"
-    if warm:
-        frontmatter += "warm: true\n"
     frontmatter += "---\n"
     path = tmp_path / f"{kind}-draft.md"
     path.write_text(frontmatter + body + "\n", encoding="utf-8")
@@ -169,16 +167,18 @@ def test_dm_greeting_is_refused_by_both_lints(tmp_path):
     assert "dm-greeting-opener" in results[1].stdout
 
 
-def test_warm_email_may_greet_but_cold_email_may_not(tmp_path):
-    text = "Hey Sarah, your queue post matched the pattern."
-    warm = _lint_with_both_formats(tmp_path, text, "email", warm=True)
-    assert [r.returncode for r in warm] == [0, 0], [r.stdout for r in warm]
+@pytest.mark.parametrize("greeting", ["Hey", "Hi"])
+def test_an_email_may_greet_with_no_field_at_all(tmp_path, greeting):
+    # His own habit with clients, and his ruling for a cold email (RULE-2026-09-10-A).
+    results = _lint_with_both_formats(
+        tmp_path, f"{greeting} Sarah,\n\nyour queue post matched the pattern.", "email")
+    assert [r.returncode for r in results] == [0, 0], [r.stdout for r in results]
 
-    # No writer marks a cold email, so an email with no mark is a cold one.
-    cold = _lint_with_both_formats(tmp_path, text, "email")
-    assert [r.returncode for r in cold] == [2, 2], [r.stdout for r in cold]
-    assert "greeting-opener" in cold[0].stdout
-    assert "dm-greeting-opener" in cold[1].stdout
+
+@pytest.mark.parametrize("body", ["Sarah,\n\nyour queue post matched.", "Sarah, your queue post matched."])
+def test_an_email_never_opens_with_only_the_name(tmp_path, body):
+    results = _lint_with_both_formats(tmp_path, body, "email")
+    assert [r.returncode for r in results] == [2, 2], [r.stdout for r in results]
 
 
 def test_extract_publishable_takes_only_a_set_off_draft():
