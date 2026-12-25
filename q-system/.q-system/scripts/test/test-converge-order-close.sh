@@ -35,6 +35,11 @@ case "$*" in
       esac
     fi ;;
   "pr view"*) cat "$FAKE_SHA_FILE" 2>/dev/null ;;
+  "pr merge --disable-auto"*)
+    RC="$(cat "$FAKE_MERGE_RC_FILE" 2>/dev/null || echo 0)"
+    if [ "$RC" = "0" ]; then echo false > "$FAKE_ARMED_FILE"; exit 0; fi
+    echo "STUB-REFUSAL: simulated network refusal" >&2
+    exit "$RC" ;;
   "pr merge"*)
     RC="$(cat "$FAKE_MERGE_RC_FILE" 2>/dev/null || echo 0)"
     if [ "$RC" = "0" ]; then echo true > "$FAKE_ARMED_FILE"; exit 0; fi
@@ -298,6 +303,62 @@ grep -q 'auto-merge was not armed' "$FAKE_PAGES" \
 grep -Eq 'STILL ARMED|could not be confirmed off' "$FAKE_PAGES" \
   || fail "disarm: the page does not say the arm state is unconfirmed: $(cat "$FAKE_PAGES")"
 if [ "$FAILS" = "0" ]; then ok "a failed disarm is reported, never overwritten"; fi
+
+# 5. A refused close commit must not turn the next run into a false success. The first run's
+# hook refusal leaves the runner's closed outputs uncommitted; a retry must hold the PR, not
+# arm it over an order that origin still reads as in-progress.
+new_case refused_retry
+make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
+echo in-progress > "$FAKE_ORDER_STATUS_FILE"
+cat > "$CASE/repo/.git/hooks/pre-commit" <<EOF
+#!/bin/sh
+if [ ! -f "$CASE/hook-fired" ]; then
+  : > "$CASE/hook-fired"
+  echo "refusing the first close commit" >&2
+  exit 1
+fi
+exit 0
+EOF
+chmod +x "$CASE/repo/.git/hooks/pre-commit"
+run_converge "$CASE/repo" 208 "$CASE/first.out"
+[ "$RC" = "1" ] || fail "refused-retry: first converge rc=$RC, expected 1: $(cat "$CASE/first.out")"
+[ "$(git -C "$CASE/tree" log -1 --pretty=%s)" = "init" ] \
+  || fail "refused-retry: the refused close still committed: $(git -C "$CASE/tree" log -1 --pretty=%s)"
+: > "$FAKE_PAGES"
+run_converge "$CASE/repo" 208 "$CASE/second.out"
+[ "$RC" = "1" ] || fail "refused-retry: second converge rc=$RC, expected 1: $(cat "$CASE/second.out")"
+[ "$(git -C "$CASE/tree" log -1 --pretty=%s)" = "init" ] \
+  || fail "refused-retry: the retry committed the refused close instead of holding it"
+git --git-dir="$CASE/origin.git" show sana/ask-999:.prd-os/issues/ASK-999.md | grep -q '^status: in-progress$' \
+  || fail "refused-retry: origin gained a close that was never committed"
+[ "$(cat "$FAKE_ARMED_FILE")" = "false" ] \
+  || fail "refused-retry: the retry armed over an undelivered close"
+grep -q 'approved and auto-merge armed' "$FAKE_PAGES" \
+  && fail "refused-retry: the retry armed over an undelivered close: $(cat "$FAKE_PAGES")"
+grep -Eq 'close commit was refused|previous close commit was refused' "$FAKE_PAGES" \
+  || fail "refused-retry: the page does not say why the close is held: $(cat "$FAKE_PAGES")"
+if [ "$FAILS" = "0" ]; then ok "a refused close is held, never armed as a false success"; fi
+
+# 6. Pre-staged content in the same file the runner rewrites must stay out of the close. The
+# path is allowlisted, so only a blob-level separation of the runner's change can keep it out.
+new_case same_file
+make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
+echo in-progress > "$FAKE_ORDER_STATUS_FILE"
+sed -i '' 's/^title: Order left open$/title: PRE-STAGED UNREVIEWED/' "$CASE/tree/.prd-os/issues/ASK-999.md"
+git -C "$CASE/tree" add -- .prd-os/issues/ASK-999.md
+run_converge "$CASE/repo" 209 "$CASE/out"
+[ "$RC" = "1" ] || fail "same-file: converge rc=$RC, expected 1: $(cat "$CASE/out")"
+close_title="$(git -C "$CASE/tree" show HEAD:.prd-os/issues/ASK-999.md)"
+printf '%s' "$close_title" | grep -q '^title: Order left open$' \
+  || fail "same-file: the close did not keep the reviewed title: $close_title"
+printf '%s' "$close_title" | grep -q 'PRE-STAGED' \
+  && fail "same-file: the close committed pre-staged content: $close_title"
+origin_title="$(git --git-dir="$CASE/origin.git" show sana/ask-999:.prd-os/issues/ASK-999.md)"
+printf '%s' "$origin_title" | grep -q 'PRE-STAGED' \
+  && fail "same-file: origin gained pre-staged content: $origin_title"
+printf '%s' "$close_title" | grep -q '^status: closed$' \
+  || fail "same-file: the close lost the runner's own status change: $close_title"
+if [ "$FAILS" = "0" ]; then ok "pre-staged content in a runner-written file stays out of the close"; fi
 
 if [ "$FAILS" -ne 0 ]; then
   echo "FAIL: $FAILS order-close assertion(s)"

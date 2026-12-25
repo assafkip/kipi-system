@@ -651,23 +651,166 @@ receipt_commit() {
     git -C "$tree" commit -q -m "$msg" -- .prd-os/receipts.jsonl 2>>"$LOG"
 }
 
-# close_commit <tree> <message> <path>...
-# Same identity rule as receipt_commit, for the commit that holds an order's close. The close
-# writes the order and its receipt fragment, so it is committed with an explicit allowlist of
-# paths. A bare `git commit` would also take anything a worker left staged, and that is how an
-# unreviewed edit reached a PR branch inside a close (PR #1750 review, finding 1).
+# close_commit <tree> <private-index> <message>
+# Same identity rule as receipt_commit, for the commit that holds an order's close. It commits
+# the prepared private index, never the shared one, so a worker's staged work cannot ride along
+# and a pre-staged edit in a file the runner also writes cannot be attributed to this close
+# (PR #1750 review, findings 1 and 2). The private index still runs pre-commit hooks.
 close_commit() {
-  local tree="$1" msg="$2"
-  shift 2
-  [ "$#" -gt 0 ] || return 2
+  local tree="$1" idx="$2" msg="$3"
   if git -C "$tree" var GIT_COMMITTER_IDENT >/dev/null 2>&1; then
-    git -C "$tree" commit -q -m "$msg" -- "$@" 2>>"$LOG"
+    GIT_INDEX_FILE="$idx" git -C "$tree" commit -q -m "$msg" 2>>"$LOG"
     return $?
   fi
   say "order close: git resolves no committer identity in $tree, so the close is authored as $RECEIPT_IDENT_NAME <$RECEIPT_IDENT_EMAIL>"
+  GIT_INDEX_FILE="$idx" \
   GIT_AUTHOR_NAME="$RECEIPT_IDENT_NAME" GIT_AUTHOR_EMAIL="$RECEIPT_IDENT_EMAIL" \
   GIT_COMMITTER_NAME="$RECEIPT_IDENT_NAME" GIT_COMMITTER_EMAIL="$RECEIPT_IDENT_EMAIL" \
-    git -C "$tree" commit -q -m "$msg" -- "$@" 2>>"$LOG"
+    git -C "$tree" commit -q -m "$msg" 2>>"$LOG"
+}
+
+# order_close_merge3 <ours> <base> <theirs>
+# A line-oriented three-way merge for one close output. `ours` is the reviewed HEAD version,
+# `base` is the pre-close working tree (which may hold a worker's pre-staged edit) and `theirs`
+# is the runner's output. Only changes the runner made relative to `base` are applied to `ours`.
+# Unlike git merge-file, changes on adjacent lines from the two sides stay independent, so a
+# pre-staged title next to the status line the runner rewrites is not a conflict. Overlapping
+# edits that cannot be separated are a conflict: exit 1 and write nothing.
+order_close_merge3() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import sys
+from difflib import SequenceMatcher
+
+def read(path):
+    with open(path, "rb") as fh:
+        return fh.read().decode("utf-8", "surrogateescape").splitlines(keepends=True)
+
+ours, base, theirs = (read(p) for p in sys.argv[1:4])
+
+def hunks(after):
+    out = []
+    sm = SequenceMatcher(a=base, b=after, autojunk=False)
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag != "equal":
+            out.append((i1, i2, after[j1:j2]))
+    return out
+
+events = ([(s, e, r, 0) for s, e, r in hunks(ours)]
+          + [(s, e, r, 1) for s, e, r in hunks(theirs)])
+
+def overlaps(a, b):
+    if a[0] == a[1] and b[0] == b[1]:
+        return a[0] == b[0]
+    if a[0] == a[1]:
+        return b[0] < a[0] < b[1]
+    if b[0] == b[1]:
+        return a[0] < b[0] < a[1]
+    return max(a[0], b[0]) < min(a[1], b[1])
+
+parent = list(range(len(events)))
+def find(i):
+    while parent[i] != i:
+        parent[i] = parent[parent[i]]
+        i = parent[i]
+    return i
+
+def union(i, j):
+    ri, rj = find(i), find(j)
+    if ri != rj:
+        parent[rj] = ri
+
+for i in range(len(events)):
+    for j in range(i + 1, len(events)):
+        if events[i][3] != events[j][3] and overlaps(events[i], events[j]):
+            union(i, j)
+
+groups = {}
+for i, (s, e, repl, side) in enumerate(events):
+    g = groups.setdefault(find(i), {"start": s, "end": e, "sides": {0: [], 1: []}})
+    g["start"] = min(g["start"], s)
+    g["end"] = max(g["end"], e)
+    g["sides"][side].append((s, e, repl))
+
+def region(side_hunks, start, end):
+    out, cur = [], start
+    for s, e, repl in sorted(side_hunks):
+        out.extend(base[cur:s])
+        out.extend(repl)
+        cur = e
+    out.extend(base[cur:end])
+    return out
+
+merged, pos = [], 0
+for g in sorted(groups.values(), key=lambda g: (g["start"], 0 if g["start"] == g["end"] else 1)):
+    start, end = g["start"], g["end"]
+    merged.extend(base[pos:start])
+    ours_part = region(g["sides"][0], start, end)
+    theirs_part = region(g["sides"][1], start, end)
+    if g["sides"][0] and g["sides"][1]:
+        if ours_part != theirs_part:
+            raise SystemExit(1)
+        merged.extend(ours_part)
+    elif g["sides"][0]:
+        merged.extend(ours_part)
+    else:
+        merged.extend(theirs_part)
+    pos = end
+merged.extend(base[pos:])
+sys.stdout.buffer.write("".join(merged).encode("utf-8", "surrogateescape"))
+PY
+}
+
+# order_close_build_index <tree> <head> <pre-tree> <private-index>
+# Builds the close commit's tree from HEAD, adding only what the runner changed. For a path the
+# runner touched, a pre-staged change in the same file is separated with order_close_merge3;
+# pre-staged content the close did not write is left out. Returns 2 when the two changes overlap
+# and cannot be separated, which holds the close rather than shipping unreviewed content.
+order_close_build_index() {
+  local tree="$1" head="$2" pre_tree="$3" idx="$4"
+  local path base ours theirs result o b t m
+  GIT_INDEX_FILE="$idx" git -C "$tree" read-tree "$head" 2>>"$LOG" || return 1
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    order_close_path_allowed "$path" || continue
+    base="$(git -C "$tree" rev-parse --verify --quiet "$pre_tree:$path" 2>/dev/null)" || base=""
+    ours="$(git -C "$tree" rev-parse --verify --quiet "$head:$path" 2>/dev/null)" || ours=""
+    if [ -f "$tree/$path" ]; then
+      theirs="$(git -C "$tree" hash-object -w -- "$path" 2>>"$LOG")" || return 1
+    else
+      theirs=""
+    fi
+    [ "$theirs" = "$base" ] && continue
+    [ "$theirs" = "$ours" ] && continue
+    if [ "$ours" = "$base" ]; then
+      result="$theirs"
+    elif [ -z "$ours" ] || [ -z "$base" ] || [ -z "$theirs" ]; then
+      ORDER_CLOSE_ERR="the close's change to $path overlaps a pre-existing add or delete, so it cannot be separated"
+      return 2
+    else
+      o="$(mktemp "${TMPDIR:-/tmp}/kipi-close-ours.XXXXXX")" || return 1
+      b="$(mktemp "${TMPDIR:-/tmp}/kipi-close-base.XXXXXX")" || { rm -f -- "$o"; return 1; }
+      t="$(mktemp "${TMPDIR:-/tmp}/kipi-close-theirs.XXXXXX")" || { rm -f -- "$o" "$b"; return 1; }
+      m="$(mktemp "${TMPDIR:-/tmp}/kipi-close-merged.XXXXXX")" || { rm -f -- "$o" "$b" "$t"; return 1; }
+      git -C "$tree" cat-file blob "$ours" > "$o" 2>>"$LOG" || { rm -f -- "$o" "$b" "$t" "$m"; return 1; }
+      git -C "$tree" cat-file blob "$base" > "$b" 2>>"$LOG" || { rm -f -- "$o" "$b" "$t" "$m"; return 1; }
+      git -C "$tree" cat-file blob "$theirs" > "$t" 2>>"$LOG" || { rm -f -- "$o" "$b" "$t" "$m"; return 1; }
+      if ! order_close_merge3 "$o" "$b" "$t" > "$m"; then
+        rm -f -- "$o" "$b" "$t" "$m"
+        ORDER_CLOSE_ERR="the close's change to $path overlaps pre-staged content that this close did not write"
+        return 2
+      fi
+      result="$(git -C "$tree" hash-object -w --stdin < "$m")" || { rm -f -- "$o" "$b" "$t" "$m"; return 1; }
+      rm -f -- "$o" "$b" "$t" "$m"
+    fi
+    if [ -n "$result" ]; then
+      GIT_INDEX_FILE="$idx" git -C "$tree" update-index --add --cacheinfo "100644,$result,$path" 2>>"$LOG" || return 1
+    else
+      GIT_INDEX_FILE="$idx" git -C "$tree" update-index --force-remove -- "$path" 2>>"$LOG" || return 1
+    fi
+  done < <({ git -C "$tree" ls-tree -r --name-only "$pre_tree" 2>/dev/null
+             git -C "$tree" ls-files --cached --others --exclude-standard -- .prd-os 2>/dev/null
+           } | sort -u)
+  return 0
 }
 
 # THE ORDER LEFT OPEN BY AN EARLIER PR (ASK-4947). The worker's PR is approved, but its ticket's
@@ -695,9 +838,9 @@ order_close_path_allowed() {
 }
 
 # order_close_snapshot_tree <tree> <temp-index>
-# The working tree as it stands BEFORE this close runs, including untracked files. Staging the
-# allowlist alone cannot tell a receipt this close wrote from one that was already staged, so
-# the close commits only paths whose staged content differs from this snapshot.
+# The working tree as it stands BEFORE this close runs, including untracked files. The close uses
+# it as the base of a three-way merge, so a change a worker staged before the transaction is not
+# attributed to this close.
 order_close_snapshot_tree() {
   local tree="$1" idx="$2"
   GIT_INDEX_FILE="$idx" git -C "$tree" read-tree --empty 2>>"$LOG" || return 1
@@ -732,9 +875,8 @@ order_close_for_issue() {
 }
 
 _order_close_transaction() {
-  local pr="$1" tree="$2" spec status runner step out rc head head_before close_msg ran=0
-  local pre_tree="" pre_index=""
-  local -a close_paths=()
+  local pr="$1" tree="$2" spec status runner step out rc head base_sha close_msg ran=0
+  local pre_tree="" pre_index="" close_index="" close_tree="" head_tree="" brc=0
   spec="$tree/.prd-os/issues/$ISSUE.md"
   [ -f "$spec" ] || return 0
   order_status() {
@@ -761,9 +903,9 @@ PY
     *) return 0 ;;
   esac
 
-  # Snapshot before the runner touches anything, so the staging loop below can tell a file
-  # this close produced from one a worker had already staged. The allowlist is a necessary
-  # path check, not proof of authorship (PR #1750 review, finding 1).
+  # Snapshot before the runner touches anything: it is the base of the three-way merge below,
+  # so a pre-staged edit in a file the runner also writes can be told from the runner's own
+  # change (PR #1750 review, finding 2).
   pre_index="$(mktemp "${TMPDIR:-/tmp}/kipi-order-close-index.XXXXXX" 2>/dev/null)" || pre_index=""
   if [ -z "$pre_index" ] || ! pre_tree="$(order_close_snapshot_tree "$tree" "$pre_index")"; then
     [ -n "$pre_index" ] && rm -f -- "$pre_index"
@@ -825,8 +967,8 @@ PY
     # A previous run closed the order and committed, but its push failed. The local status
     # alone is not delivery: finish that exact commit, and never push over a branch that moved
     # (PR #1750 review, finding 3).
-    head_before="$(git -C "$tree" rev-parse 'HEAD^' 2>/dev/null)" || head_before=""
-    if [ -z "$head_before" ]; then
+    base_sha="$(git -C "$tree" rev-parse 'HEAD^' 2>/dev/null)" || base_sha=""
+    if [ -z "$base_sha" ]; then
       ORDER_CLOSE_HELD=1
       ORDER_CLOSE_ERR="could not read the parent of $ISSUE's local close commit in $tree"
       say "order close: $ORDER_CLOSE_ERR"
@@ -842,65 +984,81 @@ PY
       say "order close: $ISSUE's close is already on origin/$BRANCH; nothing to push"
       return 0
     fi
-    if [ "$remote_head" != "$head_before" ]; then
+    if [ "$remote_head" != "$base_sha" ]; then
       ORDER_CLOSE_HELD=1
-      ORDER_CLOSE_ERR="the local close for $ISSUE stands on $(printf '%.12s' "$head_before") but origin/$BRANCH is at ${remote_head:-nothing}; refusing to push over a branch that moved"
+      ORDER_CLOSE_ERR="the local close for $ISSUE stands on $(printf '%.12s' "$base_sha") but origin/$BRANCH is at ${remote_head:-nothing}; refusing to push over a branch that moved"
       say "order close: $ORDER_CLOSE_ERR"
       return 0
     fi
     say "order close: $ISSUE is closed locally but its close was not on origin/$BRANCH; delivering it"
   else
-    head_before="$head"
-    # Stage only what a close may hold: its order, its receipts, its review notes, its findings
-    # and any standing gate. order-close-delta.py is the reader that decides whether the approval
-    # may cross this commit, so an unexpected path must not ride along. Unstage anything else
-    # first: a pre-staged path is not part of this close, and leaving it in the index lets the
-    # next ordinary commit pick it up (PR #1750 review, finding 1).
+    base_sha="$head"
+    # A pre-staged path outside the close's allowlist is not part of this close and must not
+    # ride along in the next ordinary commit. The close itself is built in a private index
+    # below, so the shared index is never consulted for authorship (PR #1750 review, finding 1).
     while IFS= read -r path; do
       if ! order_close_path_allowed "$path"; then
         git -C "$tree" reset -q -- "$path" 2>>"$LOG"
       fi
     done < <(git -C "$tree" diff --cached --name-only 2>/dev/null)
-    {
-      git -C "$tree" diff --name-only 2>/dev/null
-      git -C "$tree" diff --cached --name-only 2>/dev/null
-      git -C "$tree" ls-files --others --exclude-standard 2>/dev/null
-    } | sort -u | while IFS= read -r path; do
-      if order_close_path_allowed "$path"; then
-        git -C "$tree" add -A -- "$path" 2>>"$LOG"
-      fi
-    done
-    while IFS= read -r path; do
-      if order_close_path_allowed "$path"; then
-        if git -C "$tree" diff --cached --quiet "$pre_tree" -- "$path" 2>/dev/null; then
-          # The path is allowed, but this close did not change it: a worker staged it before
-          # the transaction. Leaving it staged lets the next ordinary commit pick it up.
-          git -C "$tree" reset -q -- "$path" 2>>"$LOG"
-        else
-          close_paths+=("$path")
-        fi
-      fi
-    done < <(git -C "$tree" diff --cached --name-only 2>/dev/null)
-    if [ "${#close_paths[@]}" -eq 0 ]; then
-      if [ "$status" = "closed" ]; then
-        return 0
-      fi
+
+    close_index="$(mktemp "${TMPDIR:-/tmp}/kipi-order-close-commit-index.XXXXXX" 2>/dev/null)" || close_index=""
+    if [ -z "$close_index" ]; then
       ORDER_CLOSE_HELD=1
-      ORDER_CLOSE_ERR="issue_runner.py closed $ISSUE but wrote no committable order or receipt"
+      ORDER_CLOSE_ERR="could not create a private index for $ISSUE's close in $tree"
       say "order close: $ORDER_CLOSE_ERR"
       return 0
     fi
-    if ! close_commit "$tree" "$close_msg" "${close_paths[@]}"; then
+    order_close_build_index "$tree" "$head" "$pre_tree" "$close_index"; brc=$?
+    if [ "$brc" -ne 0 ]; then
+      rm -f -- "$close_index"
+      ORDER_CLOSE_HELD=1
+      [ -n "$ORDER_CLOSE_ERR" ] || ORDER_CLOSE_ERR="could not prepare $ISSUE's close commit in $tree; see $LOG"
+      say "order close: $ORDER_CLOSE_ERR"
+      git -C "$tree" reset -q HEAD -- .prd-os 2>>"$LOG" || :
+      return 0
+    fi
+    close_tree="$(GIT_INDEX_FILE="$close_index" git -C "$tree" write-tree 2>>"$LOG")" || close_tree=""
+    head_tree="$(git -C "$tree" rev-parse "$head^{tree}" 2>/dev/null)" || head_tree=""
+    if [ -z "$close_tree" ] || [ -z "$head_tree" ]; then
+      rm -f -- "$close_index"
+      ORDER_CLOSE_HELD=1
+      ORDER_CLOSE_ERR="could not write the private close tree for $ISSUE in $tree"
+      say "order close: $ORDER_CLOSE_ERR"
+      return 0
+    fi
+    if [ "$close_tree" = "$head_tree" ]; then
+      # A retry after a refused close commit. The runner's closed outputs were already in the
+      # pre-close snapshot, so there is nothing this run can prove it authored. Arming here
+      # would publish success while origin still reads in-progress (PR #1750 review, finding 1).
+      rm -f -- "$close_index"
+      ORDER_CLOSE_HELD=1
+      if [ "$ran" = "1" ]; then
+        ORDER_CLOSE_ERR="issue_runner.py closed $ISSUE but wrote no committable order or receipt"
+      else
+        ORDER_CLOSE_ERR="$ISSUE is closed in $tree but its close commit was not made; a previous close commit was refused, so the close is held instead of arming over an undelivered order"
+      fi
+      say "order close: $ORDER_CLOSE_ERR"
+      git -C "$tree" reset -q HEAD -- .prd-os 2>>"$LOG" || :
+      return 0
+    fi
+    if ! close_commit "$tree" "$close_index" "$close_msg"; then
+      rm -f -- "$close_index"
       ORDER_CLOSE_HELD=1
       ORDER_CLOSE_ERR="the close commit was refused in $tree; see $LOG"
       say "order close: $ORDER_CLOSE_ERR"
+      git -C "$tree" reset -q HEAD -- .prd-os 2>>"$LOG" || :
       return 0
     fi
+    rm -f -- "$close_index"
+    # Keep the shared index aligned for the close paths: a pre-staged file this close did not
+    # author must not remain staged for the next ordinary commit.
+    git -C "$tree" reset -q HEAD -- .prd-os 2>>"$LOG" || :
   fi
 
   # The approval sits on the head the close stands on. Carry it over the close alone; the
   # order-close delta is what proves to the status API that no unreviewed code is in it.
-  approval_carry "$tree" "$head_before"
+  approval_carry "$tree" "$base_sha"
   if git -C "$tree" push -q origin "HEAD:refs/heads/$BRANCH" 2>>"$LOG"; then
     say "order close: pushed $ISSUE's close onto $BRANCH; its approval is carried over the close"
   else
