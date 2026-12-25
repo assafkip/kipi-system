@@ -22,6 +22,7 @@ import pytest
 SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
 REAPER = os.path.join(SCRIPTS, "worktree-reaper.py")
 GUARD = os.path.join(SCRIPTS, "worktree-disk-floor.py")
+LINEAR_CLAIM = os.path.join(SCRIPTS, "linear-claim.py")
 SLUG_URL = "git@github.com:acme/widget.git"
 LATER = time.time() + 86400   # every tree reads as idle for a day
 
@@ -56,6 +57,7 @@ def env(tmp_path, monkeypatch, base_repos):
                  "KIPI_ALERT_CAPTURE": str(tmp_path / "alerts.txt"),
                  "KIPI_LANES_DIR": str(tmp_path / "lane-marks")}.items():
         monkeypatch.setenv(k, v)
+    monkeypatch.delenv("KIPI_LINEAR_CLAIMS", raising=False)
     (tmp_path / "lane-marks").mkdir()
     seed = tmp_path / "seed"
     origin = tmp_path / "origin.git"
@@ -1420,8 +1422,7 @@ def _merged_pr_tree(env, name, state="MERGED", number=70):
     return wt
 
 
-def _claim(wt, pid):
-    """A worker claim in the tree itself, gitignored like the worker's."""
+def _ignore_claims(wt):
     common = git(wt, "rev-parse", "--git-common-dir")
     if not os.path.isabs(common):
         common = os.path.join(str(wt), common)
@@ -1429,8 +1430,25 @@ def _claim(wt, pid):
     os.makedirs(info, exist_ok=True)
     with open(os.path.join(info, "exclude"), "a") as fh:
         fh.write(".linear-claims.json\n")
+
+
+def _claim(wt, pid):
+    """A worker claim in the tree itself, gitignored like the worker's."""
+    _ignore_claims(wt)
     (wt / ".linear-claims.json").write_text(json.dumps(
         {"agent": "test", "session": "s1", "holder_pid": pid}))
+
+
+def _real_claim(wt, session, issue="ASK-9000", holder_pid=None):
+    """The real linear-claim.py claim, in the tree, with no env override."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("KIPI_LINEAR_CLAIMS", "KIPI_SESSION_ID", "CLAUDE_SESSION_ID")}
+    cmd = [sys.executable, LINEAR_CLAIM, "claim", issue,
+           "--agent", "race", "--session", session]
+    if holder_pid is not None:
+        cmd += ["--holder-pid", str(holder_pid)]
+    return subprocess.run(cmd, cwd=str(wt), env=env, capture_output=True,
+                          text=True, timeout=30)
 
 
 def _main_cfg(env, name, **kw):
@@ -1549,6 +1567,131 @@ def test_an_open_pr_tree_with_a_live_claim_is_kept_and_a_dead_claim_goes(salv):
     _claim(wt, dead.pid)
     out = mod.run(salv.cfg, apply=True, now=LATER)
     assert out["removed"] == [os.path.realpath(wt)] and not wt.exists()
+
+
+def test_a_claim_taken_after_run_first_read_keeps_the_tree(salv, monkeypatch):
+    wt = salv.make("ask-7701", merged=True)
+    _ignore_claims(wt)
+    real = mod.claim_file_live
+    calls = []
+
+    def first_read_then_claim(path):
+        answer = real(path)
+        calls.append(path)
+        if len(calls) == 1:
+            r = _real_claim(wt, "late", holder_pid=os.getpid())
+            assert r.returncode == 0, r.stderr
+            assert "claimed ASK-9000" in r.stdout
+        return answer
+
+    monkeypatch.setattr(mod, "claim_file_live", first_read_then_claim)
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert len(calls) >= 2
+    why = out["kept"][os.path.realpath(wt)]
+    assert "a live claim by race" in why and wt.exists()
+
+
+def test_a_claim_cannot_be_taken_while_the_reaper_holds_the_tree_lock(env, monkeypatch):
+    wt = env.make("done", merged=True)
+    real_held = mod.held_dirs
+    calls = {"n": 0, "claim": None}
+
+    def census():
+        calls["n"] += 1
+        if calls["n"] == 2:
+            calls["claim"] = _real_claim(wt, "intruder", holder_pid=os.getpid())
+        return real_held()
+
+    monkeypatch.setattr(mod, "held_dirs", census)
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    r = calls["claim"]
+    assert r is not None and r.returncode != 0
+    assert "claimed" not in r.stdout
+    assert "claim lock" in r.stderr
+    assert out["removed"] == [os.path.realpath(wt)] and not wt.exists()
+
+
+def test_a_folder_lock_held_by_another_process_keeps_the_tree(env):
+    wt = env.make("done", merged=True)
+    code = ("import fcntl, os, sys, time\n"
+            "fd = os.open(sys.argv[1], os.O_RDONLY)\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+            "print('locked', flush=True)\n"
+            "time.sleep(60)\n")
+    proc = subprocess.Popen([sys.executable, "-c", code, str(wt)],
+                            stdout=subprocess.PIPE, text=True, cwd=str(env.tmp),
+                            start_new_session=True)
+    try:
+        assert proc.stdout.readline().strip() == "locked"
+        out = mod.run(env.cfg, apply=True, now=LATER)
+        why = out["kept"][os.path.realpath(wt)]
+        assert "folder lock is busy" in why and wt.exists()
+    finally:
+        proc.kill()
+        proc.wait()
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    assert out["removed"] == [os.path.realpath(wt)] and not wt.exists()
+
+
+def test_a_guard_file_of_a_live_process_keeps_the_tree(env, monkeypatch):
+    wt = env.make("done", merged=True)
+    proc = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    real_save = mod._save
+
+    def save_then_guard(*args, **kwargs):
+        rec = real_save(*args, **kwargs)
+        (wt / ".linear-claims.json.guard").write_text(f"{proc.pid}:{time.time()}")
+        return rec
+
+    monkeypatch.setattr(mod, "_save", save_then_guard)
+    try:
+        out = mod.run(env.cfg, apply=True, now=LATER)
+    finally:
+        proc.kill()
+        proc.wait()
+    why = out["kept"][os.path.realpath(wt)]
+    assert "a worker claim is being taken" in why
+    assert ".linear-claims.json.guard" in why and wt.exists()
+
+
+def test_a_guard_file_of_a_dead_process_does_not_keep_the_tree(salv):
+    """No next claim comes to a finished tree, so its debris would hold it for good."""
+    wt = salv.make("done", merged=True)
+    with open(os.path.join(git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+                           "info", "exclude"), "a") as fh:
+        fh.write(".linear-claims.json.guard\n")
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    guard = wt / ".linear-claims.json.guard"
+    guard.write_text(f"{gone.pid}:{time.time()}")
+    assert not mod._guard_held(str(guard))
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert not wt.exists(), out["kept"]
+
+
+def test_a_guard_file_without_a_number_is_a_hold(tmp_path):
+    guard = tmp_path / ".linear-claims.json.guard"
+    assert not mod._guard_held(str(guard))
+    guard.write_text("")
+    assert mod._guard_held(str(guard))
+
+
+def test_a_live_claim_keep_has_an_exit_and_an_unreadable_claim_is_reported(env, capsys):
+    live = env.make("ask-7710", merged=True)
+    _claim(live, os.getpid())
+    bad = env.make("ask-7711", merged=True)
+    _claim(bad, os.getpid())
+    (bad / ".linear-claims.json").write_text("{not json")
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    printed = capsys.readouterr().out
+    live_why = out["kept"][os.path.realpath(live)]
+    bad_why = out["kept"][os.path.realpath(bad)]
+    assert "a live claim by test" in live_why
+    assert mod.keep_exit(live_why) == "its holder exits"
+    assert "not valid JSON" in bad_why
+    assert mod.keep_exit(bad_why) is None
+    assert f"{mod.NO_EXIT}: {os.path.realpath(bad)}" in printed
+    assert f"{mod.NO_EXIT}: {os.path.realpath(live)}" not in printed
 
 
 def test_worker_recut_of_an_open_pr_holds_the_prs_commit(env):
@@ -1779,6 +1922,9 @@ BOUNDED = [
     "touched 1.0h ago", "PR #9 is open", "PR #9 is open, open 5.0d", mod.LOCK_HELD,
     "a process is working in it", mod.LOOKUP_FAILED, mod.COMMIT_LOOKUP_FAILED,
     "process census failed", "check failed (boom)", "launchd plists could not be read",
+    "a live claim by test (session s1)", f"{mod.CLAIM_BUSY} (.linear-claims.json.guard is there)",
+    f"{mod.CLAIM_BUSY} (the folder lock is busy)",
+    "lane marker: test holds ASK-7611 until 2026-01-01T00:00:00Z",
     f"PR #9 merged; {mod.TOUCHED}1.0h ago, waits 2h", f"{mod.DIRTY}; salvage; {mod.NOWHERE}: /s",
     f"PR #9 merged; {mod.CHANGED}",
     f"{mod.DIRTY}; work touched 1.0h ago, salvage waits 2h",
@@ -1795,6 +1941,8 @@ UNBOUNDED = [
     f"{mod.ORPHAN}: its git dir /x is gone; not archived: bundle not verified (x)",
     f"{mod.DIRTY}; salvage excluded by config", mod.DIRTY, mod.NO_PR,
     mod.NOT_LISTED, mod.ODD_PATH,
+    "its worker tree claim is not valid JSON",
+    "worker tree claim could not be read (RuntimeError)",
     "not salvaged: bundle not verified (x)", "remove failed: git refused",
     f"PR #9 merged; {mod.INNER_REPO}: a/.git", f"PR #9 merged; {mod.UNFINISHED}: rebase-merge",
     f"{mod.MOVED} (orphaned: its git dir /x is gone)",

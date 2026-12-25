@@ -90,6 +90,7 @@ import sys
 import tempfile
 import time
 import types
+from contextlib import contextmanager
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CONFIG = os.path.join(HERE, "..", "worktree-reaper.json")
@@ -186,9 +187,16 @@ ODD_PATH = "its path has a character lsof does not print as it is, so nobody can
 # reason fails toward reported, never toward silent.
 # Held by test_worktree_reaper.py::test_every_keep_reason_has_an_exit_or_is_reported.
 PR_CLOSER = "pr-owner.py / cap-ladder.py finish the PR"
+# A guard is the claim's critical section before the claim file exists. A lock
+# or guard being taken ends on the next run. An unreadable claim file is not
+# listed here on purpose: it stays NO EXIT, because somebody has to look at it.
+CLAIM_BUSY = "a worker claim is being taken"
 KEEP_EXITS = (
     (TOUCHED, "idle wait ends"),
     ("a PR for it is open", PR_CLOSER),
+    ("a live claim by ", "its holder exits"),
+    (CLAIM_BUSY, "next run retries"),
+    ("lane marker:", "the marker expires, or its lane ends it"),
     ("locked or in use", "the process ends"),
     ("a process is working in it", "the process ends"),
     (LOCK_HELD, "the review run ends"),
@@ -421,15 +429,26 @@ def pinned_why(wt: str, cfg: dict, plists: str) -> str | None:
 
 
 def held_dirs() -> frozenset | None:
-    """The identity of every folder a process works in or holds a file open under.
+    """The identity of every folder another process works in or holds open.
     None when the census fails. It used to read working directories only, so a tree
-    whose log a process elsewhere was still writing read as free."""
+    whose log a process elsewhere was still writing read as free. This process is
+    left out: save_and_remove holds the tree's own folder lock, and the reaper's
+    own descriptor is not a worker in the tree."""
     try:
-        out = subprocess.run(["lsof", "-n", "-P", "-w", "-Fn"], capture_output=True,
+        out = subprocess.run(["lsof", "-n", "-P", "-w", "-Fpn"], capture_output=True,
                              encoding="utf-8", errors="replace", timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    paths = {line[1:] for line in out.stdout.splitlines() if line.startswith("n/")}
+    me = os.getpid()
+    paths, pid = set(), None
+    for line in out.stdout.splitlines():
+        if line.startswith("p"):
+            try:
+                pid = int(line[1:])
+            except ValueError:
+                pid = None
+        elif line.startswith("n/") and pid != me:
+            paths.add(line[1:])
     if out.returncode not in (0, 1) or not paths:
         return None
     return _folder_ids(paths)
@@ -1025,6 +1044,68 @@ def lane_marker(identifier: str) -> str:
 def claim_file_live(path: str) -> str:
     """linear-sync.py's live_claim_file(): the one worker-claim liveness rule."""
     return _linear_sync().live_claim_file(path)
+
+
+_CLAIM_MODULE = None
+
+
+def _claims():
+    """linear-claim.py, loaded once: its claims_path() and folder lock are the
+    ones a worker uses in a tree, not the reaper's own working directory."""
+    global _CLAIM_MODULE
+    if _CLAIM_MODULE is None:
+        spec = importlib.util.spec_from_file_location(
+            "linear_claim_for_reaper_lock", os.path.join(HERE, "linear-claim.py"))
+        claim = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = claim
+        spec.loader.exec_module(claim)
+        _CLAIM_MODULE = claim
+    return _CLAIM_MODULE
+
+
+def _tree_claim_path(wt: str) -> str:
+    """The claim file for this tree, after checking its folder is the tree root."""
+    path = _claims().claims_path(wt)
+    folder = os.path.dirname(path) or "."
+    if os.path.realpath(folder) != os.path.realpath(wt):
+        raise Keep("worker claim file is not at the tree's root")
+    return path
+
+
+def _guard_held(guard: str) -> bool:
+    """True while somebody may be inside the claim's critical section. A guard whose
+    writer is dead is debris, by linear-claim.py's own rule: kept as a hold it would
+    keep a finished tree for good, because no next claim comes to clear it."""
+    if not os.path.lexists(guard):
+        return False
+    try:
+        with open(guard, encoding="utf-8") as fh:
+            holder = int(fh.read().split(":")[0])
+    except (OSError, ValueError):
+        return True     # half written or unreadable: somebody may be writing it
+    claims = _claims()
+    return claims._pid_alive(holder) and not claims.started_after(holder, guard)
+
+
+@contextmanager
+def _tree_claim_lock(wt: str):
+    """The worker claim's own folder flock, held over the last checks and remove.
+
+    This is linear-claim.py's _CriticalSection lock (folder_lock), taken without
+    waiting: a busy lock or one that cannot be opened keeps the tree.
+    """
+    claim = _tree_claim_path(wt)
+    lock = _claims().folder_lock(os.path.dirname(claim) or ".")
+    try:
+        lock.__enter__()
+    except BlockingIOError:
+        raise Keep(f"{CLAIM_BUSY} (the folder lock is busy)") from None
+    except OSError as exc:
+        raise Keep(f"{CLAIM_BUSY} (the folder lock could not be taken: {exc})") from exc
+    try:
+        yield claim
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def _lane_marks(wt: str) -> tuple[list[str], list[str]]:
@@ -1687,15 +1768,26 @@ def save_and_remove(wt: str, repo: Repo, cfg: dict, proof: Proof,
     at the end, so after a failed remove the save can be the only copy left."""
     try:
         rec = _save(wt, repo, cfg, proof)
-        live = held_dirs()
-        if live is None:
-            raise Keep("process census failed")
-        if _in_use(wt, live):
-            raise Keep("a process is working in it")
-        proof.still_true(wt)     # last, so a write during the census is seen
-        if unlock:
-            _unlock(wt)
-        done, err = remove(wt, force=proof.dirty)
+        # A worker claim is taken under this tree's folder lock, so the second
+        # look, the census and the remove happen with the claim section closed.
+        with _tree_claim_lock(wt) as claim_path:
+            if _guard_held(claim_path + ".guard"):
+                raise Keep(f"{CLAIM_BUSY} ({os.path.basename(claim_path)}.guard is there)")
+            try:
+                claim = claim_file_live(claim_path)
+            except Exception as exc:
+                claim = f"worker tree claim could not be read ({type(exc).__name__})"
+            if claim:
+                raise Keep(claim)
+            live = held_dirs()
+            if live is None:
+                raise Keep("process census failed")
+            if _in_use(wt, live):
+                raise Keep("a process is working in it")
+            proof.still_true(wt)     # last, so a write during the census is seen
+            if unlock:
+                _unlock(wt)
+            done, err = remove(wt, force=proof.dirty)
     except Keep as exc:
         return "kept", str(exc)
     notes = [] if done else [err]

@@ -32,7 +32,7 @@ The reaper never asked whether the tree was clean, pushed, idle and free of a li
 
 ## Verification
 
-`python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_worktree_reaper.py` finished with `217 passed in 117.64s`. The tests cover each open-PR keep condition, a live and a dead worker claim for open and merged trees, the merged low-disk wait, the already-on-main wait and live/unreadable lane marks, receipt salvage, and the early return.
+`python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_worktree_reaper.py` finished with `230 passed in 124.98s`. The tests cover each open-PR keep condition, a live and a dead worker claim for open and merged trees, a claim taken after the first read, the folder lock held through the last census and remove, a live guard file, the NO EXIT line for a live and an unreadable claim, the merged low-disk wait, the already-on-main wait and live/unreadable lane marks, receipt salvage, and the early return.
 
 ## Contributing factors
 
