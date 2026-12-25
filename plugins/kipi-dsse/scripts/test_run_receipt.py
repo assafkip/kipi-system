@@ -283,6 +283,18 @@ def test_a_failing_step_writes_no_receipt_and_keeps_its_output(tmp_path):
     assert not _state(repo)["receipts"].get("ran")
 
 
+def test_a_step_that_prints_fail_and_exits_zero_writes_no_receipt(tmp_path):
+    """ASK-4947: three run steps printed FAIL and exited 0, and the `ran` receipt was written
+    for a step that had failed. The exit code is not the verdict."""
+    repo, deployed, _, env = _world(
+        tmp_path, step="python3 -c \"print('FAIL: 3 of 9'); raise SystemExit(0)\"")
+    r = _step(repo, deployed, env)
+    assert r.returncode == 2 and "printed FAIL" in r.stderr, r.stdout + r.stderr
+    assert "FAIL: 3 of 9" in r.stderr
+    assert not _state(repo)["receipts"].get("ran")
+    assert _state(repo).get("run_failed_at")
+
+
 def test_the_deployed_path_is_proved_not_named(tmp_path):
     repo, deployed, fixture, env = _world(tmp_path)
     good = json.loads(fixture.read_text())
@@ -383,3 +395,36 @@ def test_a_spec_without_the_key_keeps_todays_scope_rule(tmp_path):
     spec = repo / ".prd-os/issues/probe-1.md"
     spec.write_text(spec.read_text().replace("  - README.md\n", "  - README.md\n  - not/there.py\n", 1))
     assert _issue(repo, "amend", "--reason", "x").returncode == 0
+
+
+# --- ASK-4947 point 3: code outside allowed_files is still code to break -------------------
+
+
+def test_a_break_outside_allowed_files_is_not_no_code_to_break(tmp_path):
+    repo, *_ = _world(tmp_path, step=None)
+    _edit_state(repo, lambda st: st.update({"allowed_files_snapshot": ["README.md"]}))
+    # _world's change is README only, so put a real code file in the branch's diff.
+    (repo / "scripts").mkdir(exist_ok=True)
+    (repo / "scripts/other.py").write_text("def other():\n    return 1\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "code the order does not name")
+    line, refusal = ir._break_line(ir.Paths(repo), _state(repo), {"rows": [], "reason": "no mutant run"})
+    assert line == "not made"
+    assert "scripts/other.py" in refusal
+    assert "no code to break" not in refusal
+
+
+def test_verify_refuses_code_only_outside_the_orders_file_list(tmp_path):
+    repo = _repo(tmp_path, {"README.md": "# t\n"}, ["README.md"], "true")
+    # Code that is already changed at approve is not the scope check's stray. It is still code
+    # that no deliberate break ever exercises.
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (repo / "scripts").mkdir(exist_ok=True)
+    (repo / "scripts/other.py").write_text("def other():\n    return 1\n")
+    assert _issue(repo, "load", "probe-1").returncode == 0
+    assert _issue(repo, "approve").returncode == 0
+    _edit_state(repo, lambda st: st.update({"work_order": "stated"}))
+    r = _issue(repo, "verify")
+    assert r.returncode == 2
+    assert "scripts/other.py" in r.stderr
+    assert "no code to break" not in r.stderr
