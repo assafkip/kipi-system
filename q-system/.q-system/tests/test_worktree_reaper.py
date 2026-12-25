@@ -53,8 +53,10 @@ def env(tmp_path, monkeypatch, base_repos):
     for k, v in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                  "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
                  "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-                 "KIPI_ALERT_CAPTURE": str(tmp_path / "alerts.txt")}.items():
+                 "KIPI_ALERT_CAPTURE": str(tmp_path / "alerts.txt"),
+                 "KIPI_LANES_DIR": str(tmp_path / "lanes")}.items():
         monkeypatch.setenv(k, v)
+    (tmp_path / "lanes").mkdir()
     seed = tmp_path / "seed"
     origin = tmp_path / "origin.git"
     primary = tmp_path / "primary"
@@ -103,11 +105,12 @@ def env(tmp_path, monkeypatch, base_repos):
     # the live report. The default is pointed at tmp here, for every test.
     monkeypatch.setitem(mod.DEFAULTS, "kept_report", str(tmp_path / "kept-default.txt"))
     monkeypatch.setitem(mod.DEFAULTS, "orphan_manifest", str(tmp_path / "orphans.jsonl"))
+    monkeypatch.setitem(mod.DEFAULTS, "last_run_stamp", str(tmp_path / "last-run"))
     # One home for repos and lost folders, all under tmp; no live plist is read.
     cfg = {"repo_homes": [str(tmp_path)], "lost_homes": [str(tmp_path)], "pinned": [],
            "launch_agents": str(tmp_path / "LaunchAgents"), "min_idle_hours": 6, "alarm_below_gb": 0,
            "refuse_worktree_below_gb": 0, "orphan_manifest": str(tmp_path / "orphans.jsonl"),
-           "lock_stale_days": 14}
+           "lock_stale_days": 14, "short_wait_below_gb": 0}
 
     class E:
         pass
@@ -174,7 +177,7 @@ def test_an_open_pr_keeps_the_tree_even_beside_a_merged_one(env):
         {"number": 7, "state": "MERGED", "headRefName": "feat", "headRefOid": "x"},
         {"number": 9, "state": "OPEN", "headRefName": "feat", "headRefOid": "y"}]))
     out = mod.run(env.cfg, apply=True, now=LATER)
-    assert out["kept"][os.path.realpath(wt)] == "PR #9 is open"
+    assert out["kept"][os.path.realpath(wt)].startswith("PR #9 is open")
 
 
 def test_recently_touched_unmerged_tree_is_kept(env):
@@ -761,13 +764,13 @@ def _rows(folder):
 
 
 def test_a_merged_tree_waits_the_shorter_clock(salv):
-    # 2026-12-21: merged trees held 6h each stopped dispatch at its disk floor.
-    salv.cfg.update(salvage_idle_hours=2, min_idle_hours=6)
+    # ASK-7562: a merged tree waits min_idle_hours, not salvage_idle_hours.
+    salv.cfg.update(salvage_idle_hours=2, min_idle_hours=1)
     wt = salv.make("done")
     salv.prs.write_text(json.dumps([{**_pr(7, "MERGED"), "headRefName": "done"}]))
     now = time.time()
-    assert mod.TOUCHED in mod.run(salv.cfg, apply=True, now=now + 3600)["kept"][os.path.realpath(wt)]
-    assert mod.run(salv.cfg, apply=True, now=now + 3 * 3600)["removed"] == [os.path.realpath(wt)]
+    assert mod.TOUCHED in mod.run(salv.cfg, apply=True, now=now + 1800)["kept"][os.path.realpath(wt)]
+    assert mod.run(salv.cfg, apply=True, now=now + 5400)["removed"] == [os.path.realpath(wt)]
 
 
 def _files(row):
@@ -1393,7 +1396,316 @@ def test_an_open_pr_keep_shows_how_long_it_has_been_open(env):
     env.prs.write_text(json.dumps([{"number": 9, "state": "OPEN", "headRefName": "feat",
                                     "headRefOid": "x", "createdAt": made}]))
     out = mod.run(env.cfg, apply=True, now=LATER)
-    assert out["kept"][os.path.realpath(wt)] == "PR #9 is open, open 5.0d"
+    assert out["kept"][os.path.realpath(wt)].startswith("PR #9 is open, open 5.0d")
+
+
+# ---- ASK-7562: open PRs finish, waits follow free space -------------------------
+
+def _open_pr_tree(env, name, number=77, push=True):
+    wt = env.make(name)
+    if push:
+        git(wt, "push", "-q", "origin", f"HEAD:{name}")
+    head = git(wt, "rev-parse", "HEAD")
+    env.prs.write_text(json.dumps([{"number": number, "state": "OPEN",
+                                    "headRefName": name, "headRefOid": head}]))
+    return wt, head
+
+
+def _merged_pr_tree(env, name, state="MERGED", number=70):
+    wt = env.make(name)
+    git(wt, "push", "-q", "origin", f"HEAD:{name}")
+    head = git(wt, "rev-parse", "HEAD")
+    env.prs.write_text(json.dumps([{"number": number, "state": state,
+                                    "headRefName": name, "headRefOid": head}]))
+    return wt
+
+
+def _main_cfg(env, name, **kw):
+    cfg = dict(env.cfg)
+    cfg.update(kw)
+    path = env.tmp / name
+    path.write_text(json.dumps(cfg))
+    return path
+
+
+def _main_with_stubs(env, monkeypatch, argv, free):
+    """main() with everything outside the skip decision stubbed."""
+    calls = []
+    monkeypatch.setattr(mod, "free_gb", free if callable(free) else lambda *_: free)
+
+    def done(*_a, **_k):
+        calls.append("run")
+        return {"removed": [], "failed": [], "unread": [], "blind": False, "planned": 0}
+
+    monkeypatch.setattr(mod, "run", done)
+    for name in ("refresh_deployed_copies", "reap_hogs", "prune_plugin_rows"):
+        monkeypatch.setattr(mod, name, lambda *a, _n=name: calls.append(_n) or 0)
+    return mod.main(argv), calls
+
+
+def test_open_pr_tree_needs_open_pr_idle_hours(env):
+    wt, _ = _open_pr_tree(env, "ask-7601")
+    now = time.time()
+    assert mod.TOUCHED in mod.run(env.cfg, apply=True, now=now)["kept"][os.path.realpath(wt)]
+    assert mod.run(env.cfg, apply=True, now=now + 3 * 3600)["removed"] == [os.path.realpath(wt)]
+
+
+def test_open_pr_tree_must_be_on_a_remote_tracking_branch(env):
+    wt, _ = _open_pr_tree(env, "ask-7602", push=False)
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    why = out["kept"][os.path.realpath(wt)]
+    assert why.startswith("PR #77 is open") and "not pushed" in why and wt.exists()
+
+
+def test_open_pr_tree_that_is_dirty_is_kept(env):
+    wt, _ = _open_pr_tree(env, "ask-7602b")
+    (wt / "notes.md").write_text("work in progress\n")
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    assert out["kept"][os.path.realpath(wt)] == mod.DIRTY and wt.exists()
+
+
+def test_open_pr_tree_with_a_lock_is_kept(env):
+    wt, _ = _open_pr_tree(env, "ask-7602c")
+    git(env.primary, "worktree", "lock", str(wt))
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    assert out["kept"][os.path.realpath(wt)] == "locked" and wt.exists()
+
+
+def test_open_pr_tree_with_a_process_in_it_is_kept(env):
+    wt, _ = _open_pr_tree(env, "ask-7602d")
+    proc = subprocess.Popen(["sleep", "30"], cwd=str(wt))
+    try:
+        out = mod.run(env.cfg, apply=True, now=LATER)
+    finally:
+        proc.kill()
+        proc.wait()
+    assert out["kept"][os.path.realpath(wt)] == "a process is working in it" and wt.exists()
+
+
+def test_open_pr_tree_with_a_live_lane_mark_is_kept(env):
+    wt, _ = _open_pr_tree(env, "ask-7603")
+    until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
+    (env.tmp / "lanes" / "ASK-7603.json").write_text(json.dumps(
+        {"issue": "ASK-7603", "agent": "test", "until": until}))
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    why = out["kept"][os.path.realpath(wt)]
+    assert why.startswith("PR #77 is open") and "lane marker" in why and wt.exists()
+
+
+def test_open_pr_tree_with_a_lane_mark_reader_error_is_kept(env, monkeypatch):
+    wt, _ = _open_pr_tree(env, "ask-7603b")
+
+    def no_reader(_identifier):
+        raise RuntimeError("lane reader failed")
+
+    monkeypatch.setattr(mod, "lane_marker", no_reader)
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    why = out["kept"][os.path.realpath(wt)]
+    assert why.startswith("PR #77 is open") and "lane mark" in why and wt.exists()
+
+
+def test_open_pr_tree_without_a_ticket_id_is_kept(env):
+    wt, _ = _open_pr_tree(env, "feature")
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    why = out["kept"][os.path.realpath(wt)]
+    assert why.startswith("PR #77 is open") and "no ticket id" in why and wt.exists()
+
+
+def test_open_pr_tree_still_needs_the_proof(env):
+    wt, _ = _open_pr_tree(env, "ask-7606")
+    _gh_commit_api(env, "echo 'TLS handshake timeout' >&2\nexit 1")
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    assert "commit lookup failed" in out["kept"][os.path.realpath(wt)] and wt.exists()
+
+
+def test_open_pr_tree_with_all_conditions_is_removed_and_branch_survives(env):
+    wt, _ = _open_pr_tree(env, "ask-7605")
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    assert out["removed"] == [os.path.realpath(wt)] and not wt.exists()
+    assert git(env.primary, "branch", "--list", "ask-7605")
+    assert git(env.primary, "branch", "-r", "--list", "origin/ask-7605")
+
+
+def test_worker_recut_of_an_open_pr_holds_the_prs_commit(env):
+    wt, head = _open_pr_tree(env, "ask-7607")
+    assert mod.run(env.cfg, apply=True, now=LATER)["removed"] == [os.path.realpath(wt)]
+    again = env.roots / "again"
+    git(env.primary, "worktree", "add", "-q", "-B", "ask-7607", str(again),
+        "origin/ask-7607")
+    assert git(again, "rev-parse", "HEAD") == head
+
+
+def test_merged_pr_waits_min_idle_hours(env, monkeypatch):
+    env.cfg.update(min_idle_hours=1, salvage_idle_hours=2, short_wait_below_gb=8)
+    monkeypatch.setattr(mod, "free_gb", lambda *_: 100.0)
+    wt = _merged_pr_tree(env, "merged-7608")
+    now = time.time()
+    assert mod.TOUCHED in mod.run(env.cfg, apply=True,
+                                  now=now + 1800)["kept"][os.path.realpath(wt)]
+    assert mod.run(env.cfg, apply=True,
+                   now=now + 5400)["removed"] == [os.path.realpath(wt)]
+
+
+def test_merged_pr_waits_zero_under_short_wait_below_gb(env, monkeypatch):
+    env.cfg.update(min_idle_hours=1, salvage_idle_hours=2, short_wait_below_gb=8)
+    monkeypatch.setattr(mod, "free_gb", lambda *_: 5.0)
+    wt = _merged_pr_tree(env, "merged-7609")
+    assert mod.run(env.cfg, apply=True, now=time.time())["removed"] == [os.path.realpath(wt)]
+
+
+def test_a_merged_pr_on_main_gets_the_low_disk_short_wait(env, monkeypatch):
+    env.cfg.update(min_idle_hours=1, salvage_idle_hours=2, short_wait_below_gb=8)
+    monkeypatch.setattr(mod, "free_gb", lambda *_: 5.0)
+    wt = env.make("done", merged=True)
+    head = git(wt, "rev-parse", "HEAD")
+    env.prs.write_text(json.dumps([{"number": 72, "state": "MERGED",
+                                    "headRefName": "done", "headRefOid": head}]))
+    assert mod.run(env.cfg, apply=True, now=time.time())["removed"] == [os.path.realpath(wt)]
+
+
+def test_already_on_main_keeps_one_hour_under_short_wait_below_gb(env, monkeypatch):
+    env.cfg.update(min_idle_hours=1, salvage_idle_hours=2, short_wait_below_gb=8)
+    monkeypatch.setattr(mod, "free_gb", lambda *_: 5.0)
+    wt = env.make("done", merged=True)
+    now = time.time()
+    assert mod.TOUCHED in mod.run(env.cfg, apply=True,
+                                  now=now + 1800)["kept"][os.path.realpath(wt)]
+    assert mod.run(env.cfg, apply=True,
+                   now=now + 5400)["removed"] == [os.path.realpath(wt)]
+
+
+def test_already_on_main_with_a_live_lane_mark_is_kept(env, monkeypatch):
+    env.cfg.update(min_idle_hours=1, salvage_idle_hours=2, short_wait_below_gb=8)
+    monkeypatch.setattr(mod, "free_gb", lambda *_: 100.0)
+    wt = env.make("ask-7611", merged=True)
+    until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
+    (env.tmp / "lanes" / "ASK-7611.json").write_text(json.dumps(
+        {"issue": "ASK-7611", "agent": "test", "until": until}))
+    now = time.time()
+    out = mod.run(env.cfg, apply=True, now=now + 3 * 3600)
+    why = out["kept"][os.path.realpath(wt)]
+    assert why.startswith("already on ") and "; lane marker:" in why and wt.exists()
+
+
+def test_already_on_main_with_an_unreadable_lane_mark_is_kept(env, monkeypatch):
+    env.cfg.update(min_idle_hours=1, salvage_idle_hours=2, short_wait_below_gb=8)
+    monkeypatch.setattr(mod, "free_gb", lambda *_: 100.0)
+    wt = env.make("ask-7614", merged=True)
+    (env.tmp / "lanes" / "ASK-7614.json").write_text("{not json")
+    now = time.time()
+    out = mod.run(env.cfg, apply=True, now=now + 3 * 3600)
+    why = out["kept"][os.path.realpath(wt)]
+    assert why.startswith("already on ") and "lane marker" in why
+    assert "unreadable" in why and wt.exists()
+
+
+def test_already_on_main_without_a_lane_mark_is_removed_after_one_hour(env, monkeypatch):
+    env.cfg.update(min_idle_hours=1, salvage_idle_hours=2, short_wait_below_gb=8)
+    monkeypatch.setattr(mod, "free_gb", lambda *_: 100.0)
+    wt = env.make("ask-7612", merged=True)
+    now = time.time()
+    out = mod.run(env.cfg, apply=True, now=now + 3 * 3600)
+    assert out["removed"] == [os.path.realpath(wt)] and not wt.exists()
+
+
+def test_already_on_main_with_a_lane_mark_and_a_closed_ticket_is_removed(env, monkeypatch):
+    env.cfg.update(min_idle_hours=1, salvage_idle_hours=2, short_wait_below_gb=8,
+                   ticket_team="ASK")
+    monkeypatch.setattr(mod, "free_gb", lambda *_: 100.0)
+    wt = env.make("ask-7613", merged=True)
+    until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
+    (env.tmp / "lanes" / "ASK-7613.json").write_text(json.dumps(
+        {"issue": "ASK-7613", "agent": "test", "until": until}))
+    _tickets(monkeypatch, {7613: True})
+    now = time.time()
+    out = mod.run(env.cfg, apply=True, now=now + 3 * 3600)
+    assert out["removed"] == [os.path.realpath(wt)] and not wt.exists()
+
+
+def test_closed_pr_keeps_todays_wait_even_under_short_wait_below_gb(env, monkeypatch):
+    env.cfg.update(min_idle_hours=1, salvage_idle_hours=2, short_wait_below_gb=8)
+    monkeypatch.setattr(mod, "free_gb", lambda *_: 5.0)
+    wt = _merged_pr_tree(env, "closed-7610", state="CLOSED", number=71)
+    now = time.time()
+    assert mod.TOUCHED in mod.run(env.cfg, apply=True,
+                                  now=now + 5400)["kept"][os.path.realpath(wt)]
+    assert mod.run(env.cfg, apply=True,
+                   now=now + 9000)["removed"] == [os.path.realpath(wt)]
+
+
+def test_receipts_and_gate_records_are_saved_before_the_tree_goes(salv):
+    wt = salv.make("done", merged=True)
+    receipt = wt / ".prd-os" / "receipts.d" / "r.jsonl"
+    gate = wt / ".prd-os" / "gates.d" / "g.jsonl"
+    receipt.parent.mkdir(parents=True)
+    gate.parent.mkdir(parents=True)
+    receipt.write_text('{"receipt": 1}\n')
+    gate.write_text('{"gate": 1}\n')
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert out["removed"] == [os.path.realpath(wt)], out["kept"]
+    saved = _files(_rows(salv.dest)[-1])
+    assert saved[".prd-os/receipts.d/r.jsonl"] == '{"receipt": 1}\n'
+    assert saved[".prd-os/gates.d/g.jsonl"] == '{"gate": 1}\n'
+
+
+def test_apply_skips_a_full_run_when_there_is_room_and_a_recent_stamp(env, monkeypatch,
+                                                                    capsys):
+    stamp = env.tmp / "last-run"
+    stamp.write_text(str(time.time()))
+    cfg = _main_cfg(env, "reaper-early.json", last_run_stamp=str(stamp),
+                    short_wait_below_gb=8)
+    rc, calls = _main_with_stubs(env, monkeypatch,
+                                 ["--apply", "--config", str(cfg)], 9.0)
+    assert rc == 0 and calls == []
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 1 and "last full run" in lines[0]
+
+
+@pytest.mark.parametrize("body", [None, "not-a-time"])
+def test_missing_or_unreadable_stamp_means_a_full_run(env, monkeypatch, body):
+    stamp = env.tmp / "last-run"
+    if body is not None:
+        stamp.write_text(body)
+    cfg = _main_cfg(env, "reaper-stamp.json", last_run_stamp=str(stamp),
+                    short_wait_below_gb=8)
+    rc, calls = _main_with_stubs(env, monkeypatch,
+                                 ["--apply", "--config", str(cfg)], 9.0)
+    assert rc == 0 and "run" in calls and stamp.exists()
+
+
+def test_unreadable_free_disk_means_a_full_run(env, monkeypatch):
+    stamp = env.tmp / "last-run"
+    stamp.write_text(str(time.time()))
+    cfg = _main_cfg(env, "reaper-free.json", last_run_stamp=str(stamp),
+                    short_wait_below_gb=8)
+
+    def no_disk(*_a):
+        raise OSError("disk unreadable")
+
+    rc, calls = _main_with_stubs(env, monkeypatch,
+                                 ["--apply", "--config", str(cfg)], no_disk)
+    assert rc == 0 and "run" in calls
+
+
+def test_a_full_run_under_short_wait_below_gb_runs_and_writes_the_stamp(env, monkeypatch):
+    stamp = env.tmp / "last-run"
+    old = time.time() - 100
+    stamp.write_text(str(old))
+    cfg = _main_cfg(env, "reaper-low.json", last_run_stamp=str(stamp),
+                    short_wait_below_gb=8)
+    rc, calls = _main_with_stubs(env, monkeypatch,
+                                 ["--apply", "--config", str(cfg)], 5.0)
+    assert rc == 0 and "run" in calls
+    assert float(stamp.read_text()) > old
+
+
+def test_a_manual_run_without_apply_always_runs_and_leaves_no_stamp(env, monkeypatch):
+    stamp = env.tmp / "last-run"
+    cfg = _main_cfg(env, "reaper-dry.json", last_run_stamp=str(stamp),
+                    short_wait_below_gb=8)
+    rc, calls = _main_with_stubs(env, monkeypatch, ["--config", str(cfg)], 9.0)
+    assert rc == 0 and "run" in calls
+    assert not stamp.exists()
 
 
 # Every keep reason the job can return, as built by the code. Each must name what
