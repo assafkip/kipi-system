@@ -1150,6 +1150,24 @@ receipt_transaction() {
   return 0
 }
 
+# IS THE TEST THAT REFUSED THIS COMMIT RED ON CLEAN MAIN (ASK-7908)? A finished build is
+# refused by a test its change could not touch, charged, and built again. base_red.py runs
+# that test on a clean tree and holds the ticket until it is green. The refusal file is this
+# round's: it is removed before the worker runs. Sets BASE_RED to the line of a yes, ""
+# otherwise. One page per red test, not one per ticket it refuses. Its words "red on main"
+# are alert-to-linear.py's budget exemption: over the queue line any other wording is
+# digested and nobody reads it.
+base_red_check() {
+  BASE_RED=""
+  [ -s "$STATE_DIR/refusals/$ISSUE.out" ] || return 0
+  local rc=0 line
+  line="$(python3 "$SCRIPT_DIR/base_red.py" refusal --issue "$ISSUE" --repo "$TARGET_REPO" \
+    --refusal "$STATE_DIR/refusals/$ISSUE.out" 2>>"$LOG")" || rc=$?
+  say "${line:-$ISSUE: base check: base_red.py exited $rc with no line; charged as before}"
+  case "$rc" in 0|10) BASE_RED="$line" ;; esac
+  [ "$rc" != "10" ] || bash "$NOTIFY" "red on main, every commit that runs it is refused: ${line#base-red: }" 2>/dev/null || true
+}
+
 # A KEPT TREE WITH NO COMMIT OF ITS OWN STARTS FROM TODAY'S MAIN (ASK-7814). The worker cuts
 # a tree once and reuses it. 2026-12-22: a refused chief ticket was built again in a tree 6
 # commits behind, after main got the fix for the very test that had refused it. Only when
@@ -1194,6 +1212,7 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   # unwritable ledger is caught there with exit 8 rather than twice.
   python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" refused_no_pr >>"$LOG" 2>&1 \
     || say "note: could not clear the stale refusal marker for $ISSUE; see $LOG"
+  rm -f "$STATE_DIR/refusals/$ISSUE.out" 2>/dev/null || true
   # SAME CLEAR FOR THE ENVIRONMENTAL HALT (ASK-873), and for the same reason: a
   # marker left by an earlier round would suppress a REAL failure's attempt
   # forever, which is the retry-forever bug this file closes, inverted.
@@ -1241,6 +1260,9 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   # it was cleared just above, before the worker ran.
   ENV_HALT_MARK="$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" env_halt "" 2>/dev/null || echo "")"
   if [ -n "$ENV_HALT_MARK" ] && [ "$ENV_HALT_MARK" != "None" ]; then
+    # The third ticket one refusal hits inside an hour lands here (ASK-7806). If main is
+    # what is red, the ticket is held too, or it is the next pick once the halt ends.
+    base_red_check
     say "$ISSUE was NOT ATTEMPTED: the runner itself was unavailable (none answered, or another review holds the review tree), which is a condition of the machine and not of this issue. No attempt is charged; it stays retryable and will be picked up once the runner is back."
     # NO PAGE FOR A MACHINE OUTAGE (PR #421 round 1, major). The worker already
     # paged once for the outage, under its shared claim; the exit-7 below filed
@@ -1280,6 +1302,15 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
       say "DONE exit-0: $ISSUE verified already done by the worker (no diff, no PR); it moved the issue to Done with the evidence. No attempt charged and no page."
       exit 0
     fi
+    # A BASE-RED HOLD IS NOT A FAILED ATTEMPT, EVEN ON A LATER DISPATCH (ASK-7908).
+    # Step 0 skips a held ticket before the worker can write this round's refusal file,
+    # so the no-PR branch below would see no reason and charge the hold as a worker
+    # defect. base_red.py's ledger is the one place that still names the hold. Read it
+    # only when this round left no refusal: a fresh refusal is judged by base_red_check.
+    HELD_MARK=""
+    if [ ! -s "$STATE_DIR/refusals/$ISSUE.out" ]; then
+      HELD_MARK="$(python3 "$SCRIPT_DIR/base_red.py" held --issue "$ISSUE" 2>>"$LOG")" || HELD_MARK=""
+    fi
     # A REFUSAL IS A CORRECT TERMINAL OUTCOME, NOT A FAILED ATTEMPT (PR #192
     # review round 2, major). An unchanged counter cannot on its own tell "the
     # worker refused this spec" from "the worker was interrupted": both leave no
@@ -1288,7 +1319,9 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # routing ASK-275 removed, re-entering from the driver instead of the worker.
     # The worker now records the refusal in the shared ledger; this reads it.
     REFUSED_MARK="$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" refused_no_pr "" 2>/dev/null || echo "")"
-    if [ -n "$REFUSED_MARK" ] && [ "$REFUSED_MARK" != "None" ]; then
+    if [ -n "$HELD_MARK" ]; then
+      say "$ISSUE is HELD by base_red.py from an earlier refusal, so step 0 skipped the worker this round: no attempt is charged and nobody is paged. The ticket stays held until its red test is green."
+    elif [ -n "$REFUSED_MARK" ] && [ "$REFUSED_MARK" != "None" ]; then
       say "$ISSUE was REFUSED by the worker and left no PR. A refusal is a correct terminal outcome, so it costs no attempt; the issue is held at its refusal label, not marked stuck."
     elif [ "$ATT_AFTER" = "$ATT_BEFORE" ]; then
       # A FAILED BUMP IS NOT A DETAIL TO SWALLOW (PR #192 review, major).
@@ -1321,20 +1354,29 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # when the counter moved, otherwise converge's own bump above wrote it.
     NO_PR_WHY="$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" why "" 2>/dev/null || echo "")"
     [ "$NO_PR_WHY" = "None" ] && NO_PR_WHY=""
-    if [ -n "$REFUSED_MARK" ] && [ "$REFUSED_MARK" != "None" ]; then
+    if [ -n "$HELD_MARK" ]; then
+      NO_PR_WHY="$HELD_MARK"
+    elif [ -n "$REFUSED_MARK" ] && [ "$REFUSED_MARK" != "None" ]; then
       # A refusal charges nothing, so the ledger why is an older round's.
       NO_PR_WHY="refused by the worker: the spec is not executable as written"
     else
       # converge's own bump above says the worker recorded nothing this round.
       case "$NO_PR_WHY" in *"recorded nothing itself"*) NO_PR_WHY="" ;; esac
     fi
+    base_red_check
+    if [ -n "$BASE_RED" ] || [ -n "$HELD_MARK" ]; then
+      NO_PR_WHY="${BASE_RED:-$HELD_MARK}"
+      python3 "$LEDGER" "$ATTEMPTS" refund-attempt "$ISSUE" "$ATT_BEFORE" >>"$LOG" 2>&1 \
+        || say "WARN: $ISSUE: could not give the attempt back; see $LOG"
+    fi
     NO_PR_ROUTE="$(no_pr_route "$NO_PR_WHY")"
     NO_PR_CLASS="${NO_PR_ROUTE%%$'\t'*}"
     say "STOP exit-7: no PR on $BRANCH after round $ROUND (worker rc=$WRC). Reason [$NO_PR_CLASS]: ${NO_PR_WHY:-none recorded}. Next: ${NO_PR_ROUTE#*$'\t'}; see $LOG"
     # The old prefix stays: linear-alert-triage.py closes this page by its shape
     # once the subject ends, and terminal-states.json keys this exit on it
-    # (PR #1340 CI). The class and reason ride after it.
-    bash "$NOTIFY" "converge $ISSUE: stopped, no PR after round $ROUND [$NO_PR_CLASS] ${NO_PR_WHY:-none recorded}" 2>/dev/null || true
+    # (PR #1340 CI). The class and reason ride after it. Not for base-red:
+    # base_red_check paged once, naming the test; the ticket is not stuck.
+    [ "$NO_PR_CLASS" = "base-red" ] || bash "$NOTIFY" "converge $ISSUE: stopped, no PR after round $ROUND [$NO_PR_CLASS] ${NO_PR_WHY:-none recorded}" 2>/dev/null || true
     exit 7
   fi
 
