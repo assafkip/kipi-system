@@ -290,7 +290,7 @@ assert_codex_symlink_not_read() {  # assert_codex_symlink_not_read <issue> <stat
   else
     ok "codex-capability: symlink target is not published"
   fi
-  if grep -q 'handing to the Codex runner' <<<"$out"; then
+  if grep -q 'handing to the second runner' <<<"$out"; then
     ok "codex-capability: the Codex handoff really ran"
   else
     bad "codex-capability: the Codex handoff really ran" "Output: $(tr '\n' '|' <<<"$out" | cut -c1-600)"
