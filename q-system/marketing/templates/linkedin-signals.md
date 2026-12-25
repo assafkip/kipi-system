@@ -44,7 +44,6 @@ See `04-post-visuals.md` for full decision matrix.
 - Breaking news tone, not thought leadership
 - Write like a practitioner sharing news, not a vendor framing narratives
 - No product pitch or positioning angle
-- No banned words from brand-voice.md
 - Always link to {{YOUR_SIGNALS_URL}}
 - Include numbers when available
 - 3-5 hashtags relevant to your industry
