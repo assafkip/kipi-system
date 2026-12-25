@@ -550,7 +550,7 @@ def route_unprobeable(ls, identifier: str, since: str | None, apply: bool, now_i
                  "again, cap-ladder.py takes it.", "--agent", "sana"),
                 ("requeue", "--exit", "capability-route", "--why",
                  ".claude/ write routed through apply-claude-changes.sh", "--agent", "sana"),
-            ], claim=flag)
+            ], claim=flag, reader=ls)
             if outcome == FAILED:
                 return (f"unprobeable claude-write; the unblock did NOT land (rc {urc}: {detail[:120]}); "
                         "no flag, no note, the next run retries")
@@ -583,7 +583,7 @@ def route_unprobeable(ls, identifier: str, since: str | None, apply: bool, now_i
                  "answer. If it parks again, the 14 days start over and a new ask is filed.", "--agent", "sana"),
                 ("requeue", "--exit", "capability-route", "--why",
                  f"credential ask {done.get('id')} answered by the founder", "--agent", "sana"),
-            ])
+            ], reader=ls)
             if outcome == FAILED:
                 return (f"unprobeable credential; answered, but the unblock did NOT land (rc {urc}: "
                         f"{detail[:120]}); the next run retries")
@@ -615,7 +615,7 @@ def route_unprobeable(ls, identifier: str, since: str | None, apply: bool, now_i
         return "unprobeable, kind unknown; the capout did NOT record, so it stays parked and the next run retries"
     # No note, so a lost race costs nothing here; it still goes through the one
     # helper, so the census can say every Linear write in this file is in one place.
-    outcome, urc, detail = unblock_then_post(identifier, [])
+    outcome, urc, detail = unblock_then_post(identifier, [], reader=ls)
     if outcome == FAILED:
         return (f"unprobeable, kind unknown; capout recorded, but the unblock did NOT land (rc {urc}: "
                 f"{detail[:120]}); the next run retries the unblock")
@@ -971,10 +971,13 @@ def _restore_records() -> dict:
         return {}
 
 
-def _remember_restored_park(identifier: str, since: str,
-                            label_event: str | None = None) -> None:
-    """Record the original boundary of a restored park under its label event."""
-    from datetime import datetime, timezone
+def _write_restore_record(identifier: str, mutate) -> None:
+    """THE ONE WRITER of RESTORE_FILE: lock, read, mutate this ticket's record, replace.
+
+    Two things live in a ticket's record now -- the restored park boundary and
+    the merged route's per-PR attempt count -- and a second read-modify-write
+    beside this one would lose whichever wrote first.
+    """
     os.makedirs(os.path.dirname(RESTORE_FILE), exist_ok=True)
     with open(f"{RESTORE_FILE}.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -982,6 +985,20 @@ def _remember_restored_park(identifier: str, since: str,
         record = records.get(identifier)
         if not isinstance(record, dict):
             record = {}
+        mutate(record)
+        records[identifier] = record
+        tmp = f"{RESTORE_FILE}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(records, fh, indent=1, sort_keys=True)
+        os.replace(tmp, RESTORE_FILE)
+
+
+def _remember_restored_park(identifier: str, since: str,
+                            label_event: str | None = None) -> None:
+    """Record the original boundary of a restored park under its label event."""
+    from datetime import datetime, timezone
+
+    def mutate(record):
         record["since"] = since
         # REFRESHED, never kept from an earlier restore (PR #1668 review, round
         # 8 finding 2). `recorded_at` is the only thing dating an UNKEYED record
@@ -991,11 +1008,29 @@ def _remember_restored_park(identifier: str, since: str,
         record["recorded_at"] = datetime.now(timezone.utc).isoformat()
         if label_event:
             record["label_event"] = label_event
-        records[identifier] = record
-        tmp = f"{RESTORE_FILE}.tmp.{os.getpid()}"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(records, fh, indent=1, sort_keys=True)
-        os.replace(tmp, RESTORE_FILE)
+
+    _write_restore_record(identifier, mutate)
+
+
+def _merged_route_attempts(identifier: str, url: str) -> int:
+    """How many sweeps have run the merged route for this PR and not finished Done."""
+    record = _restore_records().get(identifier)
+    tried = record.get("merged_route_attempts") if isinstance(record, dict) else None
+    count = tried.get(url) if isinstance(tried, dict) else None
+    return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0
+
+
+def _note_merged_route_attempt(identifier: str, url: str) -> None:
+    """Count one merged route that ran and whose Done move did not finish."""
+    def mutate(record):
+        tried = record.get("merged_route_attempts")
+        if not isinstance(tried, dict):
+            tried = {}
+        current = tried.get(url)
+        tried[url] = (current if isinstance(current, int) and not isinstance(current, bool) else 0) + 1
+        record["merged_route_attempts"] = tried
+
+    _write_restore_record(identifier, mutate)
 
 
 def _restored_park_from_disk(identifier: str, latest: str) -> str | None:
@@ -1374,7 +1409,7 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "",
 
 
 def clear_block(identifier: str, probe: str, evidence: str,
-                verified: bool = True) -> tuple[str, str]:
+                verified: bool = True, reader=None) -> tuple[str, str]:
     """Remove the block label and, ONLY on a real removal, say why it came back.
 
     TWO SWEEPS CAN BE IN FLIGHT (codex, PR #77 round 3). The worker runs this
@@ -1428,9 +1463,18 @@ def clear_block(identifier: str, probe: str, evidence: str,
     # comment), so the missing evidence gets its own word, CLEARED_SILENT, which
     # travels into the run line and the summary. The order (remove, then post)
     # and the read of every exit code live in unblock_then_post.
+    #
+    # `reader` IS WHAT MAKES THE READ-BACK REACH THIS SITE (PR #1668 review,
+    # round 9 finding 1). The round-7 rescue for an unblock that committed
+    # before its client gave up was wired only to route_merged, so a timed-out
+    # removal here was still called a failure: the summary said "still parked"
+    # about a ticket whose label was already off, and the recovery comment the
+    # operator reads was never posted. Every caller of this helper passes a
+    # reader now, and the one that cannot (no linear-sync module) still fails
+    # closed inside _unblock_committed_anyway.
     outcome, _rc, detail = unblock_then_post(identifier, [
         ("progress", note, "--agent", "capability-expiry", "--evidence", f"{probe} -> {evidence}"),
-    ])
+    ], reader=reader)
     return outcome, detail
 
 
@@ -1439,6 +1483,10 @@ def clear_block(identifier: str, probe: str, evidence: str,
 # The label is cleared and the ticket is moved to Done on the next sweep, not
 # after the 14-day unprobeable route. Closed tickets are left alone.
 CLOSED_TYPES = ("completed", "canceled", "duplicate")
+# How many sweeps may run this route for one PR without finishing the Done move.
+# Two, because a TRANSIENT Done failure has earned its one retry and a third
+# attempt buys nothing but a third undeletable comment.
+MERGED_ROUTE_MAX_ATTEMPTS = 2
 MERGED_PR_Q = """query($id:String!){issue(id:$id){
  attachments(first:50){nodes{url createdAt metadata}}}}"""
 
@@ -1543,6 +1591,23 @@ def route_merged(identifier: str, url: str, apply: bool, ls=None,
     state-update rejection reuses the comment that already landed instead of
     appending another identical permanent one (finding 3).
     """
+    # A DETERMINISTIC DONE FAILURE MUST NOT RE-RUN FOREVER (PR #1668 review,
+    # round 9 finding 2). linear-sync's cmd_done REFUSES a learned-lesson ticket
+    # for EVERY caller -- is_lesson_issue() reads Linear's own title and labels,
+    # not the caller's row -- so a parked lesson ticket whose PR merged fails its
+    # Done move on every sweep. Each sweep then removed the label, failed Done,
+    # restored the label and posted ONE MORE permanent restore-marker comment.
+    # That comment is the damage: Linear cannot delete a comment, so a daily job
+    # writes one a day forever on a ticket nothing in this file can finish.
+    # The cap is per PR, not per ticket, because the route is per PR.
+    tried = _merged_route_attempts(identifier, url)
+    if tried >= MERGED_ROUTE_MAX_ATTEMPTS:
+        line = (f"merged PR {url}: the Done move did not finish on {tried} earlier sweep(s), the cap, so "
+                f"this route is NOT retried and NOTHING was written: the block stays on and the ticket "
+                f"stays open. A Done that fails every time is deterministic (linear-sync refuses Done for a "
+                f"learned-lesson ticket, for every caller), and each retry wrote another permanent "
+                f"restore-marker comment. Sana's triage gets it from this run's nonzero exit")
+        return (line, "dry" if not apply else FAILED)
     if not apply:
         return (f"merged PR {url}: WOULD clear {BLOCK_LABEL} and move the ticket to Done", "dry")
     note = (f"**The linked PR merged. Block cleared and moved to Done.** `{BLOCK_LABEL}` removed; "
@@ -1571,6 +1636,17 @@ def route_merged(identifier: str, url: str, apply: bool, ls=None,
     finally:
         try:
             os.unlink(path)
+        except OSError:
+            pass
+    if outcome in (FAILED, FAILED_UNRESTORED) and _rc == 0:
+        # The removal landed and a post did not, which on this route means the
+        # Done move: stop_on_failure plus _merged_restore_reason send a failed
+        # `done` down the restore path and nothing else. Counted here so the
+        # cap above can see a refusal that will never clear (round 9 finding 2).
+        # A route that CLEARS leaves no counter to reset: the ticket is Done and
+        # un-parked, so no later sweep offers it.
+        try:
+            _note_merged_route_attempt(identifier, url)
         except OSError:
             pass
     if outcome == NOOP:
@@ -1723,8 +1799,15 @@ def _main(argv=None) -> int:
             # One unreadable thread does not stop the sweep: the other blocks
             # are still worth re-testing, and a whole run lost to one bad read
             # is a loop that stops recovering for a reason nobody sees.
-            print(f"capability-expiry: {ident} comments unreadable ({exc}) -- left parked")
-            counts["fail"] += 1
+            print(f"capability-expiry: {ident} comments unreadable ({exc}) -- left parked, "
+                  "probe skipped")
+            # THE SAME CLASS AS THE OTHER TWO READ FAILURES (PR #1668 review,
+            # round 9, minor). This is the read that fetches the recorded probe,
+            # so losing it means the probe never ran -- a check this sweep did
+            # not make, not a probe that ran and said "still blocked". The
+            # `fail` bucket is excluded from EXIT_PARTIAL on purpose, so
+            # counting a skipped check there exited 0 and reported a healthy run.
+            counts["unreadable"] += 1
             continue
         status, evidence = run_probe(probe if probe is not None else PROBE_NONE)
         counts[status] = counts.get(status, 0) + 1
@@ -1750,7 +1833,7 @@ def _main(argv=None) -> int:
             print(f"capability-expiry: {ident} WOULD BE CLEARED "
                   f"(probe `{probe}` {verdict}: {evidence}) -- dry, use --apply")
             continue
-        outcome, detail = clear_block(ident, probe, evidence, verified=verified)
+        outcome, detail = clear_block(ident, probe, evidence, verified=verified, reader=ls)
         if outcome in (CLEARED, CLEARED_SILENT):
             # Both removed the label, so both are recoveries. The one that lost
             # its comment is ALSO counted apart, because "this issue came back"
@@ -1816,9 +1899,10 @@ def _main(argv=None) -> int:
         # The worst recovery state: the label is gone, Done did not happen,
         # and no parked-only sweep will retry the ticket (finding 2).
         "restore_failed": counts["restore_failed"],
-        # A SUBSET of still_blocked: the ticket's merged-PR read failed, so
-        # neither the merged check nor the probe ran. It is not a probe
-        # failure; it is a check this run never got to make.
+        # A SUBSET of still_blocked: one of this ticket's three reads failed --
+        # the park boundary, the merged attachments, or the recorded probe --
+        # so a check this sweep owed did not run. It is not a probe failure; it
+        # is a check this run never got to make.
         "unreadable": counts["unreadable"],
         "unprobeable": counts["unprobeable"],
         "unrunnable_probe": counts["unknown"],

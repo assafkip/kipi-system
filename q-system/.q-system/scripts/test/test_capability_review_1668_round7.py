@@ -37,7 +37,9 @@ sys.path.insert(0, str(HERE))
 from test_capability_review_1668 import (  # noqa: E402
     SweepLinear, _board, _live, _summary, _times, load,
 )
-from test_capability_route import BLOCK, LoopLinear  # noqa: E402
+from test_capability_route import (  # noqa: E402
+    BLOCK, NOW, OLD, FakeLinear, LoopLinear, park_comment,
+)
 
 
 class Round7Linear(SweepLinear):
@@ -306,6 +308,157 @@ def test_a_unkeyed_restore_record_still_dates_the_park_next_sweep():
             assert rc2 == 0, out2
             assert loop.issues[ident]["state"] == "completed", out2
             assert BLOCK not in loop.issues[ident]["labels"], out2
+        finally:
+            loop.srv.shutdown()
+
+
+class ProbeReadLinear(Round7Linear):
+    """Comments readable for the park-boundary read, unreadable at the probe read.
+
+    `comments_error` on Round7Linear fails EVERY comments query, which breaks
+    parked_at first and never reaches the probe. Round 9's minor is the probe
+    read specifically, so only reads after the first one fail here.
+    """
+
+    def __init__(self, *args, **kwargs):
+        self.comments_reads = 0
+        super().__init__(*args, **kwargs)
+
+    def graphql(self, query, variables):
+        if "comments(" in query:
+            self.comments_reads += 1
+            if self.comments_reads > 1:
+                raise self.LinearAPIError("transient probe comments read failure")
+        return super().graphql(query, variables)
+
+
+class LabelAwareLinear(FakeLinear):
+    """FakeLinear plus a readable block-label list, for the round-9 read-back."""
+
+    def __init__(self, bodies, labels=None):
+        super().__init__(bodies)
+        self.labels = labels or {}
+
+    def graphql(self, query, variables):
+        if "labels(first:" in query:
+            return {"issue": {"labels": {"nodes": [
+                {"id": "l-b" if n == BLOCK else "l-" + n, "name": n}
+                for n in sorted(self.labels.get(variables["id"], set()))]}}}
+        return super().graphql(query, variables)
+
+
+def test_a_committed_unblock_is_read_back_outside_route_merged_too():
+    """Round 9 finding 1: the round-7 read-back was wired only to route_merged.
+
+    The claude-write route's unblock times out AFTER the removal committed. With
+    no reader, unblock_then_post calls that a failed removal and returns before
+    the claim, the note and the requeue -- so the ticket is un-parked (the label
+    really is off), carries no note saying why, is never requeued, and the line
+    claims the next run retries it. The next run cannot: blocked_issues only
+    lists tickets that still carry the label.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        td = Path(tmp)
+        mod, calls = load(td)
+        ident = "ASK-R9W"
+        ls = LabelAwareLinear(
+            {ident: [park_comment("the Write tool refuses .claude/rules/x.md", "same")]},
+            labels={ident: set()})          # the removal committed: the label is gone
+        real_sync = mod._sync
+
+        def sync(verb, ident_arg, *args):
+            out = real_sync(verb, ident_arg, *args)
+            if verb == "unblock":
+                raise subprocess.TimeoutExpired(
+                    cmd=["linear-sync.py", "unblock"], timeout=120)
+            return out
+
+        mod._sync = sync
+        line = mod.route_unprobeable(ls, ident, OLD, True, NOW)
+        assert "did NOT land" not in line, line
+        assert "unblocked" in line, line
+        assert any(c[0] == "progress" and "apply-claude-changes.sh" in c[2]
+                   for c in calls), (line, calls)
+        assert any(c[:2] == ["requeue", ident] for c in calls), (line, calls)
+
+
+def test_a_merged_route_whose_done_always_fails_stops_rewriting_the_ticket():
+    """Round 9 finding 2: a DETERMINISTIC Done failure re-ran every sweep.
+
+    linear-sync refuses Done for a learned-lesson ticket for every caller, so
+    this route can never finish. Each sweep removed the label, failed Done,
+    restored the label and posted one more permanent restore-marker comment --
+    a comment Linear cannot delete, once per sweep, forever.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        td = Path(tmp)
+        mod, calls = load(td)
+        ident, url = "ASK-R9L", "https://github.com/o/r/pull/91"
+        since = "2026-12-01T00:00:00Z"
+        real_sync = mod._sync
+
+        def sync(verb, ident_arg, *args):
+            real_sync(verb, ident_arg, *args)
+            if verb == "done":
+                return 1, ("a learned-lesson ticket never closes on a run's own evidence; "
+                           "its one ending is a reviewed PR")
+            return 0, "ok"
+
+        mod._sync = sync
+
+        class StillParked:
+            class LinearAPIError(Exception):
+                pass
+
+            def graphql(self, query, _variables):
+                if "state" in query:
+                    return {"issue": {"state": {"type": "started"}}}
+                if "labels(first:" in query:
+                    return {"issue": {"labels": {"nodes": [{"id": "l-b", "name": BLOCK}]}}}
+                return {}
+
+        ls = StillParked()
+        sweeps = []
+        for _ in range(4):
+            calls.clear()
+            line, outcome = mod.route_merged(ident, url, True, ls=ls, since=since)
+            sweeps.append((line, outcome, [c[0] for c in calls]))
+
+        verbs = [s[2] for s in sweeps]
+        markers = sum(1 for s in sweeps for v in s[2] if v == "progress")
+        assert verbs[0] and verbs[1], sweeps          # the cap allows one retry
+        assert verbs[2] == [] and verbs[3] == [], sweeps
+        assert markers <= mod.MERGED_ROUTE_MAX_ATTEMPTS, sweeps
+        assert all(s[1] != "cleared" for s in sweeps), sweeps
+        assert "NOT retried" in sweeps[2][0], sweeps[2][0]
+        dry_line, dry_outcome = mod.route_merged(ident, url, False, ls=ls, since=since)
+        assert dry_outcome == "dry" and "WOULD clear" not in dry_line, dry_line
+
+
+def test_a_probe_comments_read_failure_fails_the_run():
+    """Round 9 minor: the probe read's own failure was counted in `fail`.
+
+    `fail` is excluded from EXIT_PARTIAL by design ("still blocked" is this job
+    working), so a sweep that never ran the probe exited 0 and reported a
+    healthy run -- the same shape round 7 fixed for the park-history read.
+    """
+    t = _times()
+    with tempfile.TemporaryDirectory() as tmp:
+        td = Path(tmp)
+        load(td)
+        loop = LoopLinear()
+        try:
+            ident = "ASK-R9P"
+            loop.issues[ident] = {"labels": {"owner:sana", BLOCK}, "state": "started"}
+            ls = ProbeReadLinear({ident: []}, t["parked"], labels={ident: {BLOCK}})
+            mod = _live(td, "cbe_review_probe_unreadable", loop, ls, _board([ident]))
+            rc, out = _run_main(mod)
+            summary = _summary(out)
+            assert rc != 0, out
+            assert summary["unreadable"] == 1, out
+            assert summary["still_blocked"] == 1, out
+            assert loop.removals.get(ident, 0) == 0, out
+            assert BLOCK in loop.issues[ident]["labels"], out
         finally:
             loop.srv.shutdown()
 
