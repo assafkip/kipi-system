@@ -765,6 +765,18 @@ def _worker_failure_stderr(issue, row):
         with open(path, encoding="utf-8", errors="replace") as fh:
             for raw in fh:
                 line = raw.rstrip("\n")
+                line_time = _worker_log_time(line)
+                if line_time is not None:
+                    stale = [
+                        owner for owner, state in active.items()
+                        if state["started_at"] is not None
+                        and line_time - state["started_at"]
+                        > datetime.timedelta(seconds=RCA_WORKER_RUN_STALE_SECS)
+                    ]
+                    for owner in stale:
+                        state = active.pop(owner)
+                        if target is state:
+                            target = None
                 event = _worker_run_event(line)
                 if event:
                     action, owner = event
@@ -772,6 +784,7 @@ def _worker_failure_stderr(issue, row):
                         state = {
                             "lines": collections.deque(maxlen=200),
                             "concurrent": bool(active),
+                            "started_at": line_time,
                         }
                         active[owner] = state
                         if owner == issue:
