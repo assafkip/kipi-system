@@ -144,10 +144,10 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
-    "bedrock_review.py:LAST_SECONDS": {
+    "attempts-ledger.py:before": {
       "holds": false,
-      "reason": "The last minutes of a Kimi read, in which he writes the verdict and no command runs. Nothing waits for it.",
-      "clears_on": "The verdict of that read"
+      "reason": "Not a duration: `before` is the attempt COUNT read at the top of a round, and refund-attempt rolls the counter back to it. The detector matches the word, not a unit.",
+      "clears_on": "not a wait"
     },
     "bedrock_review.py:BUILD_SECONDS": {
       "holds": false,
@@ -163,6 +163,11 @@
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
+    },
+    "bedrock_review.py:LAST_SECONDS": {
+      "holds": false,
+      "reason": "The last minutes of a Kimi read, in which he writes the verdict and no command runs. Nothing waits for it.",
+      "clears_on": "The verdict of that read"
     },
     "bedrock_review.py:REVIEW_SECONDS": {
       "holds": false,
@@ -373,6 +378,36 @@
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
+    },
+    "disk_dips.py:EVERY_S": {
+      "holds": false,
+      "reason": "How often the sampler reads free disk. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
+    "disk_dips.py:KEEP_DAYS": {
+      "holds": false,
+      "reason": "How long the sampler's own record is kept. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
+    "disk_dips.py:MAX_GAP_S": {
+      "holds": false,
+      "reason": "The longest blind spot a minute may have and still count as watched. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
+    "disk_dips.py:TRIM_EVERY_S": {
+      "holds": false,
+      "reason": "How often the sampler drops its own old rows. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
+    "disk_dips.py:WINDOW_S": {
+      "holds": false,
+      "reason": "The seconds kept before and after a dip. It holds no ticket.",
+      "clears_on": "not a wait"
+    },
+    "disk_dips.py:minute": {
+      "holds": false,
+      "reason": "The lowest reading of the running minute, not a wait.",
+      "clears_on": "not a wait"
     },
     "disk_janitor.py:AUDIT_COMPRESS_DAYS": {
       "holds": false,
@@ -1279,36 +1314,6 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
-    "disk_dips.py:EVERY_S": {
-      "holds": false,
-      "reason": "How often the sampler reads free disk. It holds no ticket.",
-      "clears_on": "not a wait"
-    },
-    "disk_dips.py:KEEP_DAYS": {
-      "holds": false,
-      "reason": "How long the sampler's own record is kept. It holds no ticket.",
-      "clears_on": "not a wait"
-    },
-    "disk_dips.py:MAX_GAP_S": {
-      "holds": false,
-      "reason": "The longest blind spot a minute may have and still count as watched. It holds no ticket.",
-      "clears_on": "not a wait"
-    },
-    "disk_dips.py:TRIM_EVERY_S": {
-      "holds": false,
-      "reason": "How often the sampler drops its own old rows. It holds no ticket.",
-      "clears_on": "not a wait"
-    },
-    "disk_dips.py:WINDOW_S": {
-      "holds": false,
-      "reason": "The seconds kept before and after a dip. It holds no ticket.",
-      "clears_on": "not a wait"
-    },
-    "disk_dips.py:minute": {
-      "holds": false,
-      "reason": "The lowest reading of the running minute, not a wait.",
-      "clears_on": "not a wait"
-    },
     "spillover-linear-check.py:HOLD_MAX_DAYS": {
       "holds": true,
       "reason": "A finding from a PR still in flight is not a ticket yet: a merge files it, a cap puts it on the source ticket. Seven days is the backstop for a source parked for good. Measured 2026-12-22: 7 open rows held in kipi-system, 0 past 7 days.",
@@ -1388,6 +1393,11 @@
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
+    },
+    "ticket_step0.py:HOLD_EXIT": {
+      "holds": false,
+      "reason": "Not a duration: HOLD_EXIT is the process EXIT CODE (4) step 0 answers with when a ticket is held, so a caller can tell a hold from a failure. The detector matches `HOLD`, not a unit.",
+      "clears_on": "not a wait"
     },
     "triage-liveness.py:STALE_H": {
       "holds": false,
@@ -1475,15 +1485,15 @@
       "reason": "Age before a leftover snapshot is deleted.",
       "clears_on": "not a wait"
     },
-    "worktree-reaper.py:wait": {
-      "holds": false,
-      "reason": "The idle wait chosen for one tree: open PR 2h, merged or already on main 1h, closed PR and salvage 6h, a merged PR 0 under low disk. A local result, not a clock.",
-      "clears_on": "the chosen wait passes with no write; then Proof decides whether the tree goes"
-    },
     "worktree-reaper.py:age": {
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
+    },
+    "worktree-reaper.py:wait": {
+      "holds": false,
+      "reason": "The idle wait chosen for one tree: open PR 2h, merged or already on main 1h, closed PR and salvage 6h, a merged PR 0 under low disk. A local result, not a clock.",
+      "clears_on": "the chosen wait passes with no write; then Proof decides whether the tree goes"
     }
   },
   "event_holds": [
