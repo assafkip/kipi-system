@@ -896,6 +896,20 @@ else:
     print("")
 PY
   }
+  order_status_at() {
+    local tree="$1" rev="$2" path="$3" tmp
+    tmp="$(mktemp "${TMPDIR:-/tmp}/kipi-order-status.XXXXXX" 2>/dev/null)" || tmp=""
+    if [ -z "$tmp" ]; then
+      printf '\n'
+      return 0
+    fi
+    if git -C "$tree" show "$rev:$path" > "$tmp" 2>/dev/null; then
+      order_status "$tmp"
+    else
+      printf '\n'
+    fi
+    rm -f -- "$tmp"
+  }
   status="$(order_status "$spec")"
   case "$status" in
     in-progress) ran=1 ;;
@@ -1028,10 +1042,17 @@ PY
       return 0
     fi
     if [ "$close_tree" = "$head_tree" ]; then
+      rm -f -- "$close_index"
+      if [ "$ran" = "0" ] && [ "$(order_status_at "$tree" "$head" ".prd-os/issues/$ISSUE.md")" = "closed" ]; then
+        # The ordinary worker flow already committed this order closed. The runner did not run,
+        # so there are no pending close outputs: this is not the refused-close retry below
+        # (PR #1750 review, finding 1).
+        say "order close: $ISSUE is already closed at $(printf '%.12s' "$head"); nothing to commit"
+        return 0
+      fi
       # A retry after a refused close commit. The runner's closed outputs were already in the
       # pre-close snapshot, so there is nothing this run can prove it authored. Arming here
       # would publish success while origin still reads in-progress (PR #1750 review, finding 1).
-      rm -f -- "$close_index"
       ORDER_CLOSE_HELD=1
       if [ "$ran" = "1" ]; then
         ORDER_CLOSE_ERR="issue_runner.py closed $ISSUE but wrote no committable order or receipt"

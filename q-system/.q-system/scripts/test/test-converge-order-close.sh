@@ -360,6 +360,28 @@ printf '%s' "$close_title" | grep -q '^status: closed$' \
   || fail "same-file: the close lost the runner's own status change: $close_title"
 if [ "$FAILS" = "0" ]; then ok "pre-staged content in a runner-written file stays out of the close"; fi
 
+# 7. An order the ordinary worker flow already closed and pushed must not be mistaken for a
+# refused close: the runner did not run, so there are no pending outputs to prove authorship of.
+new_case already_closed
+make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
+echo closed > "$FAKE_ORDER_STATUS_FILE"
+sed -i '' 's/^status: in-progress$/status: closed/' "$CASE/tree/.prd-os/issues/ASK-999.md"
+git -C "$CASE/tree" add -- .prd-os/issues/ASK-999.md
+git -C "$CASE/tree" commit -qm "ordinary worker closeout"
+git -C "$CASE/tree" push -q origin sana/ask-999
+run_converge "$CASE/repo" 210 "$CASE/out"
+runner_calls="$(grep -c '^close$' "$FAKE_ORDER_RUNNER_LOG" || true)"
+[ "$runner_calls" = "0" ] || fail "already-closed: the runner ran $runner_calls time(s), expected 0"
+[ "$(cat "$FAKE_ARMED_FILE")" = "true" ] \
+  || fail "already-closed: converge did not leave auto-merge armed: $(cat "$FAKE_ARMED_FILE")"
+grep -q -- '--disable-auto' "$FAKE_GHLOG" \
+  && fail "already-closed: converge disarmed a normally closed order: $(cat "$FAKE_GHLOG")"
+grep -q 'approved and auto-merge armed' "$FAKE_PAGES" \
+  || fail "already-closed: the page does not say the PR is armed: $(cat "$FAKE_PAGES")"
+grep -q 'still open' "$FAKE_PAGES" \
+  && fail "already-closed: the page falsely says the order is still open: $(cat "$FAKE_PAGES")"
+if [ "$FAILS" = "0" ]; then ok "an already-closed order committed by the worker is not held as a refused close"; fi
+
 if [ "$FAILS" -ne 0 ]; then
   echo "FAIL: $FAILS order-close assertion(s)"
   exit 1
