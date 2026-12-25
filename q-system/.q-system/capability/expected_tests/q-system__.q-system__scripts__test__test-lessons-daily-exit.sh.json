@@ -1,4 +1,5 @@
 {
  "path": "q-system/.q-system/scripts/test/test-lessons-daily-exit.sh",
- "runner": "bash"
+ "runner": "bash",
+ "timeout_s": 200
 }

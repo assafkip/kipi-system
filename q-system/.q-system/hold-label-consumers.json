@@ -174,11 +174,6 @@
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
     },
-    "cap-ladder.py:CAP_RATE_WEEKS": {
-      "holds": false,
-      "reason": "Lookback for the capped-PR rate that decides whether rung 4 may split.",
-      "clears_on": "the next run recomputes the rate from its window"
-    },
     "cap-ladder.py:FLEET_WINDOW_HOURS": {
       "holds": true,
       "reason": "Rung 0 holds a ticket while 3 or more were refused by one check in this window; running it again would meet the same refusal. 3 holds in the ladder log to 2026-12-22, 0 live. The window is the worst case, when the fix leaves no other trace.",
@@ -199,16 +194,20 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
-    "cap-ladder.py:raw-0d93e3fc6b": {
-      "holds": true,
-      "reason": "The handled-cap memory: the same cap at the same head is skipped for 20h. It is still a clock in this file; the row records the expression until its owner replaces it with evidence.",
-      "clears_on": "the cap signature changes, the PR head moves, or 20h passes",
-      "expression": "now() - datetime.fromisoformat(row['last_at']) < timedelta(hours=20)"
-    },
-    "cap-ladder.py:start": {
+    "cap-ladder.py:wait": {
       "holds": false,
-      "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
-      "clears_on": "not a wait; the named clock's row holds it"
+      "reason": "Text, not a duration: the sentence that says what the rung is held on. The hold itself is a row in the state table of cap_states.py.",
+      "clears_on": "not a wait"
+    },
+    "cap_states.py:before": {
+      "holds": false,
+      "reason": "A count of the tries already spent on this state at this head, not a time.",
+      "clears_on": "not a wait"
+    },
+    "cap_states.py:own_before": {
+      "holds": false,
+      "reason": "A count of the tries that the caller has spent itself, not a time.",
+      "clears_on": "not a wait"
     },
     "capability-claim-lint.py:EXPIRES_RE": {
       "holds": false,
@@ -1456,6 +1455,16 @@
       "reason": "An empty lock younger than this is one being made.",
       "clears_on": "not a wait"
     },
+    "worktree-reaper.py:FULL_RUN_EVERY_S": {
+      "holds": false,
+      "reason": "At or above short_wait_below_gb, full runs are at most 2 hours apart. Under it, every 30-minute start is a full run. It spaces the job, not a ticket.",
+      "clears_on": "the last-run stamp is 2h old, free disk is under short_wait_below_gb, or the stamp cannot be read"
+    },
+    "worktree-reaper.py:OLD_MIN_IDLE_HOURS": {
+      "holds": true,
+      "reason": "A closed, unmerged PR keeps the old 6h floor, and so do salvage and review-tree waits, after min_idle_hours became 1h.",
+      "clears_on": "the tree is untouched for 6h, unless a closed ticket's shorter wait ends it first"
+    },
     "worktree-reaper.py:REVIEW_MUTEX_WAIT_S": {
       "holds": false,
       "reason": "Seconds one lock is waited for.",
@@ -1465,6 +1474,11 @@
       "holds": false,
       "reason": "Age before a leftover snapshot is deleted.",
       "clears_on": "not a wait"
+    },
+    "worktree-reaper.py:wait": {
+      "holds": false,
+      "reason": "The idle wait chosen for one tree: open PR 2h, merged or already on main 1h, closed PR and salvage 6h, a merged PR 0 under low disk. A local result, not a clock.",
+      "clears_on": "the chosen wait passes with no write; then Proof decides whether the tree goes"
     },
     "worktree-reaper.py:age": {
       "holds": false,

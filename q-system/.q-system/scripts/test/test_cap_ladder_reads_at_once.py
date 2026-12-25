@@ -93,6 +93,7 @@ def make_world(td: str, room: int) -> dict:
     env["CAP_LADDER_REVIEWER"] = f"{sys.executable} {tmp}/bin/reviewer"
     env["REVIEW_SLUGS"] = json.dumps({path: slug for slug, path in paths.items()})
     env["REVIEW_LOG"] = str(tmp / "reads.log")
+    env["CAP_TEST_UNREAD"] = "1"       # the harness marks open heads read; these are the unread ones
     env["CAP_LADDER_READ_LOAD"] = "100000"
     env["CAP_LADDER_READ_DISK_GB"] = "0"
     env["CAP_LADDER_ROOM"] = f"bash {tmp}/bin/room"

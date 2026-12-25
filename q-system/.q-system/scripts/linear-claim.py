@@ -77,6 +77,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 EXIT_OK = 0
@@ -170,16 +171,18 @@ def working_tree_root() -> str:
     return result.stdout.strip()
 
 
-def claims_path() -> str:
+def claims_path(tree: str | None = None) -> str:
     """Single source for the lock location.
 
     KIPI_LINEAR_CLAIMS exists so the suite never touches the live lock -- the
     same override discipline as KIPI_LINEAR_LEDGER and KIPI_LINEAR_QUEUE.
+    `tree` names another working tree for a caller that holds its lock; the
+    default is the caller's own tree.
     """
     override = os.environ.get("KIPI_LINEAR_CLAIMS")
     if override:
         return override
-    return os.path.join(working_tree_root(), ".linear-claims.json")
+    return os.path.join(tree or working_tree_root(), ".linear-claims.json")
 
 
 def session_token(explicit: str | None) -> str | None:
@@ -378,6 +381,31 @@ def sweep_tmp_files() -> None:
 # Critical section
 
 
+@contextmanager
+def folder_lock(folder: str, timeout: float = 0.0):
+    """The one kernel lock for a claim: an exclusive flock on its FOLDER.
+
+    `timeout` 0 takes it once without waiting and raises BlockingIOError when
+    another process holds it. A positive timeout retries until then. The kernel
+    drops the lock when this process ends, so there is no stale holder to judge.
+    Closing the descriptor releases it on every path.
+    """
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
 class _CriticalSection:
     """O_EXCL guard so two concurrent claims cannot both read "free" and win.
 
@@ -400,36 +428,34 @@ class _CriticalSection:
     reviews). The kernel lock ends with its process, so it has no old holder to judge. It is
     on the folder because a lock file would stay in every tree as an untracked file. The
     guard itself stays for the copies of this script in older trees, which know nothing of
-    the kernel lock.
+    the kernel lock. folder_lock() is that one lock, shared with worktree-reaper.py.
     """
 
     def __init__(self, timeout: float = GUARD_TIMEOUT_SECONDS) -> None:
         self.guard = f"{claims_path()}.guard"
         self.timeout = timeout
         self.token = f"{os.getpid()}:{time.time()}"
-        self.lock_fd: int | None = None
+        self.lock = None
 
     def _take_kernel_lock(self, deadline: float) -> None:
         folder = os.path.dirname(self.guard) or "."
-        fd = os.open(folder, os.O_RDONLY)
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.lock_fd = fd
-                return
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    os.close(fd)
-                    raise CorruptLock(
-                        f"another live process has held the claim lock on {folder} for more "
-                        f"than {self.timeout}s; refusing rather than barging into the critical section"
-                    ) from None
-                time.sleep(0.05)
+        self.lock = folder_lock(folder, timeout=max(0.0, deadline - time.monotonic()))
+        try:
+            self.lock.__enter__()
+        except BlockingIOError:
+            self.lock = None
+            raise CorruptLock(
+                f"another live process has held the claim lock on {folder} for more "
+                f"than {self.timeout}s; refusing rather than barging into the critical section"
+            ) from None
+        except BaseException:
+            self.lock = None
+            raise
 
     def _free_kernel_lock(self) -> None:
-        if self.lock_fd is not None:
-            os.close(self.lock_fd)
-            self.lock_fd = None
+        if self.lock is not None:
+            self.lock.__exit__(None, None, None)
+            self.lock = None
 
     def _read_guard(self) -> str:
         try:

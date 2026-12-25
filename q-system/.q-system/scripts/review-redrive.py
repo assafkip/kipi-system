@@ -588,6 +588,27 @@ def red_ci_refusal(records_dir, slug, pr, head, pr_obj=None):
         return None
 
 
+def review_refusal(records_dir, slug, pr, head):
+    """The reviewer's live refusal line for this PR at this head, or None.
+
+    review-rounds.py owns the record and the rule that a newer verdict at the
+    same head retires it. This is a read: it never spends the ladder's raise.
+    """
+    if not head or not slug:
+        return None
+    try:
+        proc = subprocess.run(
+            [sys.executable, os.path.join(HERE, "review-rounds.py"), "refused",
+             "--dir", str(records_dir), "--slug", slug, "--pr", str(pr),
+             "--head", head],
+            capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return (proc.stdout or "").strip() or "refused"
+
+
 def candidates(repo_dir, records_dir):
     slug = slug_for_repo(repo_dir)
     out = []
@@ -648,6 +669,12 @@ def candidates(repo_dir, records_dir):
             sys.stderr.write("review-redrive: PR #%s was refused for red CI at %s -- "
                              "not offered; CI is ci-redrive's.\n"
                              % (pr, (pr_obj.get("headRefOid") or "?")[:8]))
+            continue
+        refusal = review_refusal(records_dir, slug, pr, pr_obj.get("headRefOid") or "")
+        if refusal:
+            sys.stderr.write("%s\n" % refusal)
+            sys.stderr.write("review-redrive: PR #%s %s -- not offered; "
+                             "cap-ladder.py is the next actor.\n" % (pr, refusal))
             continue
         record = read_record(records_dir, pr, slug)
         if not slots:

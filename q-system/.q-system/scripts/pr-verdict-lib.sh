@@ -1212,14 +1212,24 @@ later_round_drop_apply() {
 # range main's own files looked like part of the close, and PR 1667 paid a round (2026-12-24).
 # Every merge and every stretch between two merges must carry by itself, by the rules above, so
 # a conflict resolved by hand or one more line in a merge commit is still read.
+# TWO ORDERS CLOSE ONE AFTER THE OTHER: PR 1702 held two, each close carried from the commit before
+# it, and both together were "not part of a close" (2026-12-24). So, last, commit by commit.
 approval_carry_paths() {
-  local repo="$1" base="$2" at="$3" head="$4" why step
+  local repo="$1" base="$2" at="$3" head="$4" why step first
   why="$(_approval_carry_step "$@")"
   if [ "$why" != "carry" ]; then
     # Each merge as two steps: up to its first parent, then the merge itself.
     for step in $(git -C "$repo" rev-list --first-parent --merges --reverse --parents "$at..$head" 2>/dev/null | awk '{print $2; print $1}') "$head"; do
       why="$(_approval_carry_step "$repo" "$base" "$at" "$step")"
       [ "$why" = "carry" ] || break
+      at="$step"
+    done
+  fi
+  if [ "$why" != "carry" ]; then
+    first="$why"; at="$3"
+    for step in $(git -C "$repo" rev-list --first-parent --reverse "$at..$head" 2>/dev/null); do
+      why="$(_approval_carry_step "$repo" "$base" "$at" "$step")"
+      [ "$why" = "carry" ] || { why="$first"; break; }
       at="$step"
     done
   fi
