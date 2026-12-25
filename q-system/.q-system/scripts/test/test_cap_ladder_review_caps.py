@@ -1143,6 +1143,31 @@ def case_dispute_exit_code_contract() -> None:
                 _only_worktree(repo), _worktrees(repo))
 
 
+def case_dispute_read_is_charged_before_it_starts() -> None:
+    """PR 1508: the fresh read gives its turn away; the next ticket must see it in --limit."""
+    finding = "major|app.txt|1|synthetic false finding"
+    with tempfile.TemporaryDirectory() as td:
+        env, _repo, head, review = _dispute_world(td, [finding])
+        add_issue(env, "ASK-7790")
+        gh = Path(env["W"]) / "gh-world.json"
+        prs = json.loads(gh.read_text())
+        prs["o/r"].append({**prs["o/r"][0], "number": 1480, "headRefName": "sana/ask-7790-beside",
+                           "headRefOid": "7" * 40, "title": "ASK-7790 beside"})
+        gh.write_text(json.dumps(prs))
+        T.led(env, "record-capout", "ASK-7790", "beside the dispute")
+        slow = Path(td) / "slow-reviewer.sh"
+        slow.write_text(f'sleep 3\nexec {env["CAP_LADDER_REVIEWER"]} "$@"\n')
+        env.update({"CAP_TEST_UNREAD": "1", "CAP_LADDER_REVIEWER": f"bash {slow}", "CAP_LADDER_ROOM": "echo 9",
+                    "CAP_LADDER_READ_LOAD": "100000", "CAP_LADDER_READ_DISK_GB": "0"})
+        _write_dispute(Path(env["CAP_LADDER_REVIEWS"]), "o/r", 1479, head, "ASK-7789", review,
+                       [_claim(finding, "sh test_dispute.sh",
+                               test_files={"test_dispute.sh": "#!/bin/sh\ngrep -q '^good$' app.txt\n"})])
+        out = T.ladder(env, "--apply", "--limit", "1")
+        read = [r["argv"][0] for r in T.log(env, "reviewer")]
+        T.check("dispute false, --limit 1: the ticket beside its fresh read waits for the next run",
+                read == ["1479"] and "ASK-7790: over the limit of 1" in out, (read, out[-900:]))
+
+
 def case_dispute_fresh_worktree_per_claim() -> None:
     """One claim's break and test files never sit in the next claim's tree."""
     first = "major|app.txt|1|synthetic first finding"
@@ -1810,6 +1835,7 @@ def main() -> int:
                   case_no_rung_while_ci_runs, case_rung_is_per_branch_and_restarts_after_merge,
                   case_unread_head_never_lands, case_count_only_asks_matching_rows,
                   case_dispute_settlement, case_dispute_exit_code_contract,
+                  case_dispute_read_is_charged_before_it_starts,
                   case_dispute_fresh_worktree_per_claim,
                   case_dispute_break_must_change_code, case_dispute_without_a_test,
                   case_judge_waits_for_a_counted_round,

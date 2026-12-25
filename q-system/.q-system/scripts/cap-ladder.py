@@ -5433,9 +5433,10 @@ def main(argv=None) -> int:
                     enter(report, row, "over_limit", issue, pr, slug,
                           "the next run (limit)", wait=True)
                     continue
+                # Charged before the read: it gives the turn away, and the next ticket asks for the limit.
+                review_starts += 1 if args.apply else 0
                 read = unread_head_review(issue, pr, slug, row, state, int(row.get("rung", 0) or 0) + 1,
                                           sigs, args.apply, tgts, report)
-                review_starts += 1 if args.apply else 0
                 out = read or dispute + f"; the head was read again or its reads are used, {NO_RUNG}"
                 if read:
                     enter(report, row, "unread_head", issue, pr, slug, out, own_used=0, decision="READ",
