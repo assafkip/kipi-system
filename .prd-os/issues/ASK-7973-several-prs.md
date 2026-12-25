@@ -1,7 +1,7 @@
 ---
 id: ASK-7973-several-prs
 title: The PR that can be read now is not hidden behind another PR of its ticket
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7973
 allowed_files:
