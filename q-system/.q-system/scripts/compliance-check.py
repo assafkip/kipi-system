@@ -159,6 +159,18 @@ def check_content(source_file, item_id, text, is_not_list, works_today):
             "suggested_fix": "Replace emdashes with commas, periods, or dashes",
         })
 
+    # His rule is the exact "Name, ..." opener only, not any capitalised first word.
+    if item_id and ("dm" in item_id.lower() or "email" in item_id.lower()):
+        if re.match(r"[A-Z][a-z]+,", text.strip()):
+            violations.append({
+                "source_file": source_file,
+                "item_id": item_id,
+                "severity": "warn",
+                "rule": "voice_dm_starts_with_name",
+                "description": "opens with 'Name, ...'",
+                "suggested_fix": "start with \"I\", not with the person's name",
+            })
+
     return violations
 
 

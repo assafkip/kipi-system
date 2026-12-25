@@ -54,7 +54,7 @@ Apply in order:
 
 Always. Voice handles tone and sentence DNA. This skill handles the hook shape and length. Both fire for any published content.
 
-For DM / email / internal note → voice skill only, skip this one.
+For DM / email / internal note → voice skill only, skip this one. DMs and emails start with "I", never with the recipient's name.
 For LinkedIn post / Medium article / X thread / Reddit post / Substack → both fire.
 
 ## Quality check before output

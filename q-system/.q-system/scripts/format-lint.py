@@ -4,7 +4,7 @@ format-lint.py — Generic DM and email format enforcer.
 
 Pairs broadly with assaf-voice. Catches:
   - Emails without a subject line (frontmatter or "Subject:" line)
-  - DMs and emails opening with "Name, ..." or "Hi/Hello/Hey" instead of "I"
+  - DM/email "Name, ..." openers, DM/cold-email greetings: he starts with "I"; warm email may greet
 
 Distinct from linkedin-format-lint which handles LinkedIn-specific rules
 (CR 300-char limit, hashtag count, URL in post body).
@@ -95,6 +95,7 @@ def check_email_subject(text, fields, body):
     }]
 
 
+# His rule: a name opener is out for DM/email; a warm email may still greet.
 def check_dm_email_opener(fields, body):
     kind = fields.get("kind", "")
     if kind not in {"email", "dm"}:
@@ -113,7 +114,8 @@ def check_dm_email_opener(fields, body):
     first = first_word_match.group(1)
     if first == "I":
         return []
-    if first in {"Hi", "Hello", "Hey", "Greetings", "Dear"}:
+    if (first in {"Hi", "Hello", "Hey", "Greetings", "Dear"}
+            and (kind == "dm" or (kind == "email" and fields.get("cold") == "true"))):
         return [{
             "rule": "greeting-opener",
             "line": 1,

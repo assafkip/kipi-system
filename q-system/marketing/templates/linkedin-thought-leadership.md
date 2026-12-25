@@ -18,7 +18,6 @@
 **Hook (1-2 sentences):**
 - Scar or sharp observation from real experience
 - Pattern-interrupt: something unexpected or contrarian
-- NOT: "I'm excited to share..." or "In today's landscape..."
 
 **Body (3-5 paragraphs):**
 - Develop the point with specifics

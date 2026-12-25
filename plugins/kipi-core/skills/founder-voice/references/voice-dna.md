@@ -14,6 +14,8 @@ The voice DNA is constant. The domain shifted from Trust & Safety to cybersecuri
 
 ## The 5 Voice Archetypes
 
+A description of his published pieces. No draft has to use one, and nothing checks it.
+
 ### 1. The Witness
 Assaf writes as someone who was IN the room. Not observing from outside. Not reading about it. Present.
 
@@ -24,7 +26,7 @@ Assaf writes as someone who was IN the room. Not observing from outside. Not rea
 
 The witness voice creates authority. It says: I'm not theorizing. I was there.
 
-**ANTI-PATTERN:** Never default to "At [Company], I watched..." or "I watched this play out at [Company]" or "I spent time at [Company] and saw..." as a template. These become an AI tell when repeated. Drop into the scene directly. Let the company name appear inside the action, not as a credential prefix opener.
+**ANTI-PATTERN:** Never default to "At [Company], I watched..." or "I watched this play out at [Company]" or "I spent time at [Company] and saw..." as a template. These become an AI tell when repeated. Let the company name appear inside the action, not as a credential prefix opener.
 
 ### 2. The Namer
 Assaf gives names to things that bother him. This is how he processes frustration - by labeling the dysfunction so others can see it too.

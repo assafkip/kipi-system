@@ -54,7 +54,6 @@ See `04-post-visuals.md` for full decision matrix.
 - Cite sources
 - Subheadings every 200-300 words
 - No "{{YOUR_PRODUCT}} solves this" framing
-- First person where it adds credibility
 - End with a question or forward-looking statement, not a pitch
 - Mark vision claims {{UNVALIDATED}} if unbuilt
 

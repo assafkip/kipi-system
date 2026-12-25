@@ -21,7 +21,7 @@ framing in the assistant's own message ("here's the post/reply/DM/email…",
 "draft for LinkedIn", "ready to send"). No such framing means conversational,
 which is skipped. When framing IS present, it lints the set-off draft (fenced
 prose blocks + blockquotes) rather than the whole message, so surrounding chat
-and any code fences are not themselves linted. Exits 2 only on a real draft
+and machine-tagged code fences are not themselves linted. Exits 2 only on a real draft
 violation; Claude must then re-draft before the turn can complete.
 
 Pairs with voice-lint.py only; voice-substance-lint.py holds no rule (ASK-6173).
@@ -36,7 +36,6 @@ Exit codes:
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -343,187 +342,42 @@ _PUBLISH_MARKER_RE = re.compile(
     r"|\b" + _PLAT + r"\s+" + _NOUN + r"\b"       # "LinkedIn post", "X reply"
     r")"
 )
-# Fenced blocks: lint the body only for PROSE fences (no language, or a prose tag). A
-# code fence (```python / ```bash) is not a draft and must not be voice-linted.
+# Fenced blocks: lint the body only for a DRAFT fence (no language, a prose tag, or a
+# tag this file does not know). A machine-tagged fence is not a draft.
 _FENCE_RE = re.compile(r"```([^\n]*)\n(.*?)```", re.DOTALL)
 _PROSE_FENCE_LANGS = {"", "text", "txt", "md", "markdown", "quote", "draft"}
 _QUOTE_RE = re.compile(r"(?m)^>\s?(.*)$")
 
-#: A prose fence can hold machine text rather than a draft: a JSON payload, a shell
-#: command, or a crash/log line. Linting that as a post held ordinary engineering
-#: replies, so the machine fence is skipped (ASK-6173).
-_MACHINE_COMMANDS = frozenset((
-    "sudo", "cd", "git", "gh", "bash", "sh", "python", "python3", "npm", "npx",
-    "node", "curl", "cp", "mv", "ls", "cat", "grep", "rg", "find", "sed", "awk",
-    "echo", "export", "launchctl", "kipi", "pytest", "brew", "ssh", "docker",
-    "make",
-))
-_CONTINUATION_END = ("\\", "|", "&&", "||")
-_CONTINUATION_START = ("|", "&&", "||")
-_PLAIN_WORDS = frozenset(
-    "is are was were be been the a an and or but that this these those it its "
-    "you your we our they their he she his her my i not of with where when what "
-    "why how who because so then than if as at for from to in on by into will "
-    "can does do did has have had every never always about".split()
-)
-_SUBCOMMANDS = frozenset(
-    "status add commit push pull fetch merge log diff checkout switch branch "
-    "clone install run build test update start stop restart list ps exec up down"
-    .split()
-)
-_TRACEBACK_PREFIX = "Traceback (most recent call last)"
-_LOG_PREFIXES = (
-    _TRACEBACK_PREFIX, "ABORT:", "FAILED ", "ERROR:", "ERROR ", "fatal:",
-    "error:",
-)
-_LOG_ERROR_RE = re.compile(r"^[A-Za-z_.]*(Error|Exception)\b")
-_LOG_SENTENCE_RE = re.compile(r"[A-Za-z]+[.!?][ \t]+[A-Z]")
-_COMMAND_SENTENCE_RE = re.compile(r"[A-Za-z]+[.!?,:](?:[ \t]|$)")
-_WHOLE_QUOTE_RE = re.compile(r"(?<![A-Za-z])(?:'[^']*'|\"[^\"]*\")(?![A-Za-z])")
-_DOT_NAME_RE = re.compile(r"[^\s.]\.[^\s.]")
-_LOG_EVIDENCE_RE = re.compile(r"\d|/|[^\s.]\.[^\s.]|[][(){}<>]")
+# Recognising commands by their words let real drafts through four times in PR #1734,
+# so an untagged command fence is checked on purpose; tag it.
+_MACHINE_FENCE_LANGS = frozenset({
+    "bash", "sh", "zsh", "shell", "console", "terminal", "python", "py",
+    "python3", "json", "jsonl", "yaml", "yml", "toml", "ini", "diff",
+    "patch", "sql", "js", "javascript", "ts", "typescript", "jsx", "tsx",
+    "html", "css", "xml", "go", "rust", "ruby", "java", "c", "cpp", "log",
+    "traceback", "dockerfile", "makefile", "mermaid", "csv",
+})
 
 
-def _joined_machine_lines(body):
-    """Physical lines joined at shell continuations."""
-    joined = []
-    current = ""
-    continuing = False
-    for line in body.splitlines():
-        if not current:
-            current = line
-        elif continuing or line.lstrip().startswith(_CONTINUATION_START):
-            current = current.rstrip()
-            if current.endswith("\\"):
-                current = current[:-1]
-            current = current.rstrip() + " " + line.lstrip()
-        else:
-            joined.append(current)
-            current = line
-        continuing = current.rstrip().endswith(_CONTINUATION_END)
-    if current or not joined:
-        joined.append(current)
-    return joined
-
-
-def _unquoted(text):
-    """The text with quoted parts removed, and whether any quote was present."""
-    out = []
-    quote = None
-    escaped = False
-    had_quote = False
-    for char in text:
-        if quote is None:
-            if char in ("'", '"'):
-                quote = char
-                had_quote = True
-                out.append(" ")
-            else:
-                out.append(char)
-            continue
-        if quote == '"' and char == "\\" and not escaped:
-            escaped = True
-            continue
-        if char == quote and not escaped:
-            quote = None
-            out.append(" ")
-        else:
-            escaped = False
-    return "".join(out), had_quote
-
-
-def _is_proven_command(line):
-    text = line.lstrip()
-    if text.startswith("$ "):
-        text = text[2:]
-    try:
-        tokens = shlex.split(text, posix=True)
-    except (TypeError, ValueError):
-        return False
-    if not tokens or tokens[0] not in _MACHINE_COMMANDS:
-        return False
-    # A quote right after a letter is an apostrophe: "find what's next, the team's way" would
-    # hide the words between the two apostrophes as one quoted part.
-    if re.search(r"[A-Za-z]['\"][A-Za-z]", _WHOLE_QUOTE_RE.sub(" ", text)):
-        return False
-    unquoted, had_quote = _unquoted(text)
-    try:
-        bare_tokens = shlex.split(unquoted, posix=True)
-    except (TypeError, ValueError):
-        bare_tokens = unquoted.split()
-    for token in bare_tokens:
-        if token.lower() in _PLAIN_WORDS:
-            return False
-    if _COMMAND_SENTENCE_RE.search(unquoted):
-        return False
-    if any(op in unquoted for op in ("&&", "||", "|", ";", ">", "<", "$(")):
+def _is_draft_fence(info):
+    """The one fence test for the publishable, lintable and set-off paths."""
+    words = info.strip().lower().split()
+    tag = words[0] if words else ""
+    if tag.startswith(("{", ".")):
+        tag = tag[1:]
+    if tag.endswith("}"):
+        tag = tag[:-1]
+    if tag in _PROSE_FENCE_LANGS:
         return True
-    if any(token.startswith("-") for token in tokens):
-        return True
-    if any("/" in token for token in tokens):
-        return True
-    if any(_DOT_NAME_RE.search(token) for token in tokens):
-        return True
-    if had_quote:
-        return True
-    return len(tokens) > 1 and tokens[1] in _SUBCOMMANDS
-
-
-def _is_proven_log_line(line, traceback_seen):
-    if _LOG_SENTENCE_RE.search(line):
-        return False
-    if line.startswith(("ERROR ", "FAILED ")):
-        rest = line.split(" ", 1)[1]
-        if not _LOG_EVIDENCE_RE.search(rest):
-            return False
-    if line.startswith(_TRACEBACK_PREFIX):
-        return True
-    if line.startswith(_LOG_PREFIXES):
-        # In doubt it is a draft: a checked log line costs nothing, a skipped draft does.
-        return not any(word.strip(".,:;!?").lower() in _PLAIN_WORDS for word in line.split())
-    if traceback_seen and line.startswith(("  ", "\t")):
-        return True
-    return bool(traceback_seen and _LOG_ERROR_RE.match(line))
-
-
-def _is_machine_text(body):
-    """True only when every non-empty joined line is proven machine text.
-
-    ASK-6173: the old check read the first word and any flag or path anywhere.
-    A draft such as "git is where work disappears. ./bin/rebuild hides it."
-    read as a command, so the voice check skipped it. Now each joined line must
-    prove itself as a command or a log line. One doubtful line makes the whole
-    body a draft.
-    """
-    stripped = body.strip()
-    if not stripped:
-        return False
-    try:
-        parsed = json.loads(stripped)
-    except Exception:
-        parsed = None
-    if isinstance(parsed, (dict, list)):
-        return True
-    traceback_seen = False
-    for line in _joined_machine_lines(body):
-        if not line.strip():
-            continue
-        if _is_proven_log_line(line, traceback_seen):
-            if line.startswith(_TRACEBACK_PREFIX):
-                traceback_seen = True
-            continue
-        if _is_proven_command(line):
-            continue
-        return False
-    return True
+    return tag not in _MACHINE_FENCE_LANGS
 
 
 def extract_publishable(text):
     """The set-off draft to lint, or '' when there is no set-off draft.
 
     A "=== DRAFT ===" section is a draft wherever it appears. Otherwise explicit
-    publish framing is required, and the result is the set-off prose fences
-    (minus machine text) and blockquotes. Ordinary chat that merely says
+    publish framing is required, and the result is the set-off draft fences
+    and blockquotes. Ordinary chat that merely says
     "ready to post" is not a draft and returns '' (ASK-6173). There is no
     whole-message fallback.
     """
@@ -532,8 +386,7 @@ def extract_publishable(text):
     if not _PUBLISH_MARKER_RE.search(text):
         return "\n\n".join(s for s in sections if s)
     segments = [body for info, body in _FENCE_RE.findall(text)
-                if info.strip().lower() in _PROSE_FENCE_LANGS
-                and not _is_machine_text(body)]
+                if _is_draft_fence(info)]
     segments += _QUOTE_RE.findall(text)
     segments += sections
     draft = "\n\n".join(s.strip() for s in segments if s.strip())
@@ -584,11 +437,11 @@ def extract_lintable(text):
     unfenced = _FENCE_RE.sub("", text)
     segments = [m.strip() for m in _DRAFT_SECTION_RE.findall(unfenced)]
     if _PUBLISH_MARKER_RE.search(text):
-        segments.append(extract_setoff_draft(text, skip_machine=True))
+        segments.append(extract_setoff_draft(text))
     return "\n\n".join(s.strip() for s in segments if s.strip())
 
 
-def extract_setoff_draft(text, skip_machine=False):
+def extract_setoff_draft(text):
     """The set-off draft ONLY -- prose fences and blockquotes, never the
     whole-message fallback.
 
@@ -602,13 +455,9 @@ def extract_setoff_draft(text, skip_machine=False):
     The lint's false positive costs one stdlib subprocess; this one costs a 319MB
     torch load, so this path takes the strict reading and accepts missing the
     inline case.
-
-    `skip_machine` is for the voice lint: a shell command in a fence is not a draft. The
-    narrowed lint read it as one while the default lint did not (PR #1734 review, round 2).
     """
     segments = [body for info, body in _FENCE_RE.findall(text)
-                if info.strip().lower() in _PROSE_FENCE_LANGS
-                and not (skip_machine and _is_machine_text(body))]
+                if _is_draft_fence(info)]
     segments += _QUOTE_RE.findall(text)
     return "\n\n".join(s.strip() for s in segments if s.strip())
 

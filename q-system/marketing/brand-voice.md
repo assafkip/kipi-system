@@ -3,7 +3,7 @@
 > Channel-specific adaptations of the founder's voice.
 
 ## LinkedIn
-- **Register:** Published (proper caps, punctuation, but still direct)
+- **Register:** Published (direct)
 - **Length:** 150-250 words for posts
 - **Structure:** Hook (1-2 sentences) -> Body (3-5 paragraphs) -> Close
 - **Hashtags:** 3-5 at end
@@ -19,11 +19,9 @@
 - **Register:** Published but conversational
 - **Length:** 800-1500 words
 - **Structure:** 4-6 sections with headers every 200-300 words
-- **Open with:** A scar or scene-setting from real experience
 - **Close with:** A reflective question, not a pitch
 
 ## Email / DMs
-- **Register:** Conversational (lowercase ok, short bursts)
+- **Register:** Conversational
 - **First line:** Reference something specific about the recipient
-- **Never:** "Hope you're well" or "Hope this finds you"
 - **Sign-off:** First name only (no Best/Cheers/Regards)

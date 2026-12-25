@@ -18,6 +18,10 @@ SCRIPTS = REPO / "q-system" / ".q-system" / "scripts"
 HEADLINE = SCRIPTS / "headline-lint.py"
 SUBSTANCE = SCRIPTS / "voice-substance-lint.py"
 STOP_GATE = SCRIPTS / "voice-stop-gate.py"
+VOICE_LINT = SCRIPTS / "voice-lint.py"
+COMPLIANCE = SCRIPTS / "compliance-check.py"
+FORMAT_LINT = SCRIPTS / "format-lint.py"
+LINKEDIN_FORMAT_LINT = SCRIPTS / "linkedin-format-lint.py"
 VOICELOOP = REPO / "plugins" / "kipi-core"
 
 
@@ -104,11 +108,6 @@ def test_validate_cold_email_is_deleted():
     assert not hasattr(Linter, "validate_cold_email")
 
 
-def test_compliance_check_has_no_dm_name_rule():
-    source = (SCRIPTS / "compliance-check.py").read_text(encoding="utf-8")
-    assert "voice_dm_starts_with_name" not in source
-
-
 def test_headline_lint_still_exits_2_on_an_em_dash(tmp_path):
     path = _headline_file(tmp_path, "The queue — broke")
     result = _run(HEADLINE, path)
@@ -125,6 +124,60 @@ def test_slop_shapes_has_no_aphorism_close():
     assert "slop-aphorism-close" not in (
         VOICELOOP / "voiceloop" / "slop_shapes.py"
     ).read_text(encoding="utf-8")
+
+
+def _lint_with_both_formats(tmp_path, body, kind, cold=False):
+    frontmatter = f"---\nkind: {kind}\nsubject: queue\n"
+    if cold:
+        frontmatter += "cold: true\n"
+    frontmatter += "---\n"
+    path = tmp_path / f"{kind}-draft.md"
+    path.write_text(frontmatter + body + "\n", encoding="utf-8")
+    return [_run(script, path) for script in (FORMAT_LINT, LINKEDIN_FORMAT_LINT)]
+
+
+def _compliance_rules(text, item_id):
+    module = _load(COMPLIANCE, "compliance_check_ask_6173")
+    return {v["rule"] for v in
+            module.check_content("signals.json", item_id, text, [], [])}
+
+
+def test_dm_name_opener_is_flagged_by_compliance_and_both_lints(tmp_path):
+    text = "Sarah, your queue post matched the pattern I wrote about."
+    assert "voice_dm_starts_with_name" in _compliance_rules(text, "dm_text")
+    results = _lint_with_both_formats(tmp_path, text, "dm")
+    assert [r.returncode for r in results] == [2, 2], [r.stdout for r in results]
+    assert "name-opener" in results[0].stdout
+    assert "dm-name-opener" in results[1].stdout
+
+
+@pytest.mark.parametrize("text", [
+    "I read your queue post and the pattern is familiar.",
+    "Saw your post and the queue pattern is familiar.",
+])
+def test_non_name_openers_are_not_flagged(tmp_path, text):
+    assert "voice_dm_starts_with_name" not in _compliance_rules(text, "dm_text")
+    results = _lint_with_both_formats(tmp_path, text, "dm")
+    assert [r.returncode for r in results] == [0, 0], [r.stdout for r in results]
+
+
+def test_dm_greeting_is_refused_by_both_lints(tmp_path):
+    results = _lint_with_both_formats(
+        tmp_path, "Hi Sarah, your queue post matched the pattern.", "dm")
+    assert [r.returncode for r in results] == [2, 2], [r.stdout for r in results]
+    assert "greeting-opener" in results[0].stdout
+    assert "dm-greeting-opener" in results[1].stdout
+
+
+def test_warm_email_may_greet_but_cold_email_may_not(tmp_path):
+    text = "Hey Sarah, your queue post matched the pattern."
+    warm = _lint_with_both_formats(tmp_path, text, "email")
+    assert [r.returncode for r in warm] == [0, 0], [r.stdout for r in warm]
+
+    cold = _lint_with_both_formats(tmp_path, text, "email", cold=True)
+    assert [r.returncode for r in cold] == [2, 2], [r.stdout for r in cold]
+    assert "greeting-opener" in cold[0].stdout
+    assert "dm-greeting-opener" in cold[1].stdout
 
 
 def test_extract_publishable_takes_only_a_set_off_draft():
@@ -164,103 +217,57 @@ def test_extract_publishable_takes_only_a_set_off_draft():
             "The audit found the gate green and the test never ran."
         )
 
-    for body in (
-        '{"surface": "x", "status": "ok"}',
-        '["a", "b"]',
-        "cd ~/repo && python3 script.py",
-        "git commit -m fix",
-        "cat log.txt | grep error",
-        "echo $(date)",
-        "Traceback (most recent call last):\n  File \"x.py\", line 1",
-        "error: build failed",
+
+@pytest.mark.parametrize("info", [
+    "", "text", "markdown", "md", "draft", "linkedin", "post",
+])
+def test_an_untagged_or_prose_tagged_fence_is_a_draft(info):
+    gate = _load(STOP_GATE, "stop_gate_draft_fence")
+    assert gate._is_draft_fence(info) is True
+
+
+@pytest.mark.parametrize("info", [
+    "bash", "sh title=x", "console", "python", "json", "Bash",
+])
+def test_a_machine_tagged_fence_is_not_a_draft(info):
+    gate = _load(STOP_GATE, "stop_gate_machine_fence")
+    assert gate._is_draft_fence(info) is False
+
+
+def test_publishable_lintable_and_setoff_use_the_same_fence_rule():
+    gate = _load(STOP_GATE, "stop_gate_one_fence_rule")
+    body = "The audit found the gate green and the test never ran."
+    for info in ("", "text", "draft", "linkedin"):
+        message = f"Here's the LinkedIn post:\n\n```{info}\n{body}\n```\n"
+        assert gate.extract_publishable(message) == body
+        assert gate.extract_lintable(message) == body
+        assert gate.extract_setoff_draft(message) == body
+    for info in ("bash", "json", "Bash"):
+        message = f"Here's the LinkedIn post:\n\n```{info}\n{body}\n```\n"
+        assert gate.extract_publishable(message) == ""
+        assert gate.extract_lintable(message) == ""
+        assert gate.extract_setoff_draft(message) == ""
+
+
+def test_command_text_proof_helpers_are_deleted():
+    source = STOP_GATE.read_text(encoding="utf-8")
+    for name in (
+        "_is_machine_text", "_MACHINE_COMMANDS", "_PLAIN_WORDS", "_SUBCOMMANDS",
+        "_joined_machine_lines", "_unquoted", "_is_proven_command",
+        "_is_proven_log_line", "_CONTINUATION_END", "_CONTINUATION_START",
+        "_TRACEBACK_PREFIX", "_LOG_PREFIXES", "_LOG_ERROR_RE", "_LOG_SENTENCE_RE",
+        "_COMMAND_SENTENCE_RE", "_WHOLE_QUOTE_RE", "_DOT_NAME_RE",
+        "_LOG_EVIDENCE_RE", "skip_machine",
     ):
-        machine = f"Here's the LinkedIn post:\n\n```\n{body}\n```\n"
-        assert gate.extract_publishable(machine) == "", body
-
-    prose = (
-        "Here's the LinkedIn post:\n\n```\n"
-        "the git history shows sudo access in the log\n"
-        "```\n"
-    )
-    assert gate.extract_publishable(prose) == (
-        "the git history shows sudo access in the log"
-    )
-
-
-def test_the_narrowed_lint_skips_a_shell_command_and_still_reads_a_draft():
-    gate = _load(STOP_GATE, "stop_gate_narrow")
-    frame = "Here's the LinkedIn post:\n\n```\n%s\n```\n"
-    command = frame % "git commit -m 'the real unlock' && git push origin main"
-    assert gate.extract_lintable(command) == ""
-    assert gate.extract_lintable(frame % "the real unlock is the queue") == "the real unlock is the queue"
-    # the authorship reporter reads the fence as before
-    assert "git commit" in gate.extract_setoff_draft(command)
-
-
-MACHINE_DRAFTS = (
-    "git is where work disappears. ./bin/rebuild hides it.",
-    "make it boring && ship it.",
-    "find your own voice -- then use ./tools",
-    "git status\nThe real unlock is the queue.",
-    "cat log.txt | grep error\n\nWe never read the log.",
-    "error: we hid it. The real unlock is the queue.",
-    "ERROR is a word nobody reads",
-    "echo 'open quote",
-    "curl culture rewards /speed over care, always",
-    "notacommand status",
-    "git commit -m x. Now",
-    "git foo",
-    "find what's broken. The real unlock is the team's queue.",
-    "find what's next -- the team's way",
-    "error: the real unlock is the queue",
-    "git And I disagree -- often",
-)
-
-PROVEN_MACHINE_TEXT = (
-    '{"surface": "x", "status": "ok"}',
-    '["a", "b"]',
-    "cd ~/repo && python3 script.py",
-    "git commit -m fix",
-    "cat log.txt | grep error",
-    "echo $(date)",
-    "Traceback (most recent call last):\n  File \"x.py\", line 1",
-    "error: build failed",
-    "git commit -m 'the real unlock' && git push origin main",
-    "git add . \\\n  && git commit -m \"x\"",
-    "$ npm run build",
-    "cat a.txt |\n  grep b",
-    "Traceback (most recent call last):\n  File \"x.py\", line 1\nValueError: bad",
-    "git status",
-    "ls /tmp",
-    "cat log.txt",
-    "echo -n hi",
-    "echo 'hello world'",
-    "git commit -m \"what's new in the team's log\"",
-)
-
-
-def test_a_draft_is_not_machine_text():
-    gate = _load(STOP_GATE, "stop_gate_machine_drafts")
-    for body in MACHINE_DRAFTS:
-        assert gate._is_machine_text(body) is False, body
-
-
-def test_proven_machine_text_is_machine_text():
-    gate = _load(STOP_GATE, "stop_gate_machine_proven")
-    for body in PROVEN_MACHINE_TEXT:
-        assert gate._is_machine_text(body) is True, body
+        assert name not in source, name
+    assert "import shlex" not in source
 
 
 def _run_real_stop_hook(tmp_path, message, narrow):
     scripts = tmp_path / "q-system" / ".q-system" / "scripts"
     scripts.mkdir(parents=True, exist_ok=True)
     (scripts / "voice-stop-gate.py").write_bytes(STOP_GATE.read_bytes())
-    (scripts / "voice-lint.py").write_text(
-        "import sys\n"
-        "body = open(sys.argv[1], encoding='utf-8').read()\n"
-        "sys.exit(2 if 'the real unlock' in body.lower() else 0)\n",
-        encoding="utf-8",
-    )
+    (scripts / "voice-lint.py").write_bytes(VOICE_LINT.read_bytes())
     (scripts / "voice-substance-lint.py").write_text(
         "import sys\nsys.exit(0)\n", encoding="utf-8")
     data = scripts.parent / "data"
@@ -285,23 +292,51 @@ def _run_real_stop_hook(tmp_path, message, narrow):
     )
 
 
+COMMAND_DRAFT = (
+    "git push failed \u2014 retry tomorrow after another broken deploy "
+    "left main behind again"
+)
+
+
 @pytest.mark.parametrize("narrow", (True, False))
-def test_real_stop_event_holds_a_fence_that_only_looks_like_a_command(tmp_path, narrow):
-    message = ("Here's the LinkedIn post:\n\n```\n"
-               "git is where work disappears. ./bin/rebuild hides it. "
-               "The real unlock is the queue.\n```\n")
+def test_real_stop_event_holds_an_untagged_command_fence(tmp_path, narrow):
+    assert len(COMMAND_DRAFT.encode("utf-8")) > 80
+    message = f"Here's the LinkedIn post:\n\n```\n{COMMAND_DRAFT}\n```\n"
     result = _run_real_stop_hook(tmp_path, message, narrow)
     assert result.returncode == 2, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("narrow", (True, False))
-def test_real_stop_event_skips_a_proven_command_fence(tmp_path, narrow):
-    message = ("Here's the LinkedIn post:\n\n```\n"
-               # over the gate's 80-byte floor, or the hook passes it unread
-               "git commit -m 'the real unlock' && git push origin main "
-               "&& git log --oneline -5 && git status --short\n```\n")
+def test_real_stop_event_skips_the_same_text_in_a_bash_fence(tmp_path, narrow):
+    message = f"Here's the LinkedIn post:\n\n```bash\n{COMMAND_DRAFT}\n```\n"
     result = _run_real_stop_hook(tmp_path, message, narrow)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("narrow", (True, False))
+def test_real_stop_event_passes_a_clean_untagged_draft(tmp_path, narrow):
+    body = (
+        "The deploy failed again this morning, and I am checking the logs "
+        "before I send anything else to anyone."
+    )
+    assert len(body.encode("utf-8")) > 80
+    message = f"Here's the LinkedIn post:\n\n```\n{body}\n```\n"
+    result = _run_real_stop_hook(tmp_path, message, narrow)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("narrow", (True, False))
+def test_real_stop_event_holds_an_untagged_git_command_that_used_to_skip(
+        tmp_path, narrow):
+    # Accepted on purpose: only a language tag skips a fence now.
+    body = (
+        "git commit -m 'the real unlock' && git push origin main "
+        "&& git log --oneline -5 && git status --short"
+    )
+    assert len(body.encode("utf-8")) > 80
+    message = f"Here's the LinkedIn post:\n\n```\n{body}\n```\n"
+    result = _run_real_stop_hook(tmp_path, message, narrow)
+    assert result.returncode == 2, result.stdout + result.stderr
 
 
 PROMPT_ROOTS = (
@@ -311,45 +346,152 @@ PROMPT_ROOTS = (
     "q-system/.q-system/agent-pipeline",
 )
 
+#: The deleted list: the BANNED_WORDS and BANNED_PHRASES that origin/main carried,
+#: without his four phrases, plus the stock openers "excited to announce",
+#: "thrilled to" and "in today's".
+DELETED_WORDS = (
+    'a few things to flag', 'additionally', 'at a high level', 'bolster',
+    'comprehensive', 'consistently', 'cornerstone', 'crucial',
+    'cutting-edge', 'delve', 'effectively', 'efficiently',
+    'embark', 'empower', 'enduring', 'excited to announce',
+    'excited to share', 'furthermore', 'game changer', 'game-changer',
+    'garner', 'generally speaking', 'great question', 'groundbreaking',
+    'here is where each one stands', "here's where each one stands", 'hope this helps', 'humbled',
+    'in conclusion', "in today's", 'innovative', 'intricate',
+    'it is worth mentioning', 'it is worth noting', "it's crucial to note", "it's important to note",
+    "it's worth mentioning", "it's worth noting", "let's dive in", "let's explore",
+    "let's face it", "let's unpack", 'leverage', 'linchpin',
+    'meticulous', 'meticulously', 'moreover', 'net net',
+    'net-net', 'nuanced', 'one flag', 'one thing you should know',
+    'optimize', 'paradigm', 'pivotal', 'proud to say',
+    'quick flag', 'revolutionize', 'seamlessly', 'showcase',
+    'spearhead', 'strategically', 'streamline', 'synergy',
+    'tapestry', 'testament', 'that said', 'this is where',
+    'thrilled', 'thrilled to', 'to sum up', 'transformative',
+    'underscore', 'unlock', 'unparalleled', 'unwavering',
+    'utilize', 'vibrant', 'vital', 'wanted to flag',
+    'with that in mind', 'worth highlighting',
+)
+
+#: A quote is a straight single quote around a phrase, not an apostrophe inside a
+#: word. The single-quoted shape therefore allows "let's" inside its own text.
+_SINGLE_QUOTED = (
+    r"(?<![A-Za-z])'(?:[^'\n]|(?<=[A-Za-z])'(?=[A-Za-z]))*'(?![A-Za-z])"
+)
+_QUOTED = (
+    rf'(?:"[^"\n]*"|{_SINGLE_QUOTED}|\u201c[^\u201d\n]*\u201d|'
+    rf'\u2018[^\u2019\n]*\u2019)'
+)
+_NEGATION = (
+    r"(?:\bno\b|\bnot\b|\bnever\b|\bavoid\b|don['\u2019]t\b|\bdo\s+not\b|"
+    r"\bban(?:ned)?\b|\bwithout\b|\bNOT:)"
+)
+
+
+def _deleted_word_mention_source():
+    entries = "|".join(
+        re.escape(word) for word in sorted(DELETED_WORDS, key=len, reverse=True))
+    entry = rf"(?<![\w])(?:{entries})(?![\w])"
+    double = rf'"[^"\n]*{entry}[^"\n]*"'
+    single = (
+        rf"(?<![A-Za-z])'(?:[^'\n]|(?<=[A-Za-z])'(?=[A-Za-z]))*?"
+        rf"{entry}(?:[^'\n]|(?<=[A-Za-z])'(?=[A-Za-z]))*'(?![A-Za-z])"
+    )
+    curly_double = rf"\u201c[^\u201d\n]*{entry}[^\u201d\n]*\u201d"
+    curly_single = rf"\u2018[^\u2019\n]*{entry}[^\u2019\n]*\u2019"
+    return (
+        rf"^(?=[^\n]*{_NEGATION})(?=[^\n]*(?:{double}|{single}|"
+        rf"{curly_double}|{curly_single}))"
+    )
+
+
 #: A limit on a whole comment, email or message (for example "Max 3 sentences")
 #: is the size of a format, not a deleted rule, so none of these patterns matches it.
 DELETED_RULES = {
     "word bans": re.compile(
-        r'banned (?:ai )?words?|no ai words|ai filler|words to avoid|'
-        r'"leverage,"|"delve,"|'
-        r"(?:avoid|never use|don't use|do not use)[^.]{0,40}\b"
-        r"(?:leverage|delve|utilize|robust|seamless|comprehensive|crucial)\b",
+        r'banned (?:ai )?words?|no ai words|ai filler|words to avoid|' +
+        r'"leverage,"|"delve,"|' +
+        r"(?:avoid|never use|don't use|do not use)[^.]{0,40}\b" +
+        r"(?:leverage|delve|utilize|robust|seamless|comprehensive|crucial)\b|" +
+        _deleted_word_mention_source(),
+        re.I,
+    ),
+    "say this, not that": re.compile(
+        rf"{_QUOTED}[^.\n]{{0,80}}?\b(?:not|instead of)\b[^.\n]{{0,80}}?{_QUOTED}"
+        rf"|\bsignature\s+(?:words?|phrases?)\b",
+        re.I,
+    ),
+    "fillers, passive voice, adverbs": re.compile(
+        r"\bfiller\s+(?:words?|phrases?|language)\b|\bpassive voice\b|"
+        r"\bactive voice\b|\badverbs?\b",
         re.I,
     ),
     "hedges": re.compile(
-        r'no hedging|uses hedging|'
-        r"(?:avoid|never|cut|remove|zero|don't|do not)[^.]{0,25}hedg",
+        r'no hedging|uses hedging|' +
+        r"(?:avoid|never|cut|remove|zero|don't|do not)[^.]{0,25}hedg|" +
+        r"hedg|careful words?",
         re.I,
     ),
     "capitals": re.compile(
-        r'capitali[sz]|(?:normal|proper|correct|real) capitals|'
-        r'sentence[- ]case|published and client-facing writing uses correct',
+        r'capitals?|capitali[sz]|' +
+        r'(?:proper|normal|correct|real|standard) (?:caps|casing|case)|' +
+        r'upper-?case|lower-?case|title case|sentence[- ]case|' +
+        r'published and client-facing writing uses correct',
         re.I,
     ),
     "contractions": re.compile(r'contractions?', re.I),
+    "openers": re.compile(
+        r'\bfurthermore\b|\bmoreover\b|'
+        r'\btransition(?:al)?\s+(?:words?|openers?)\b',
+        re.I,
+    ),
     "sentence length": re.compile(
-        r'short(?:er)? sentences?|words average|average \d+-\d+ words|'
-        r'one idea per sentence|sentence length|vary[^.]{0,20}sentence',
+        r'short(?:er)? sentences?|words average|average \d+-\d+ words|' +
+        r'one idea per sentence|sentence length|vary[^.]{0,20}sentence|' +
+        r'uniform length|same length|sentence (?:variety|rhythm)|' +
+        r'short lines?|short bursts?|staccato',
         re.I,
     ),
     "paragraph length": re.compile(
-        r'short(?:er)? paragraphs?|paragraphs?:? ?\(?\d-\d sentences|'
-        r'\d-\d sentences each|white ?space is|walls? of text|'
-        r'(?:single|one)-sentence paragraph',
+        r'short(?:er)? paragraphs?|paragraphs?:? ?\(?\d-\d sentences|' +
+        r'\d-\d sentences each|white ?space is|walls? of text|' +
+        r'(?:single|one)-sentence paragraph|one-line paragraphs?',
         re.I,
     ),
     "groups of three": re.compile(
-        r'(?:zero|no|never|avoid|write|ban\w*)[^.]{0,30}'
-        r'(?:rule[- ]of[- ]three|groups? of three|triplets?|lists? of three)',
+        r'rule[- ]of[- ]three|groups? of three|triplets?|lists? of three|'
+        r'three things in a row',
+        re.I,
+    ),
+    "fragments": re.compile(r'\bfragments?\b', re.I),
+    "bold and emphasis": re.compile(
+        r'bold (?:text|restate\w*|repeat\w*|summary)|emphasis opener|'
+        r'opens? with emphasis',
+        re.I,
+    ),
+    "rhetorical questions": re.compile(
+        r'rhetorical|question that is answered|answers? its own question',
+        re.I,
+    ),
+    "sentence shapes as a ban": re.compile(
+        r'(?:no|never|avoid|ban)[^.]{0,40}(?:is where|exactly where|'
+        r'the one that|the real question|hyphenated|aphoris\w*|sayings?\b)',
+        re.I,
+    ),
+    "problem and fix list": re.compile(
+        r'substance[- ]anchor|problem word|'
+        r'(?:names?|state) a problem and a fix',
+        re.I,
+    ),
+    "model questions": re.compile(
+        r'first person|\bscene\b|scene-setting|big vendors?|'
+        r'voice (?:moves?|archetypes?)|the (?:witness|namer|tester)\b|'
+        r'attacker-aware defender|who is exposed|costs? the reader|'
+        r'strongest[^.]{0,40}first (?:200|210)|'
+        r'paragraph[^.]{0,40}stands? alone',
         re.I,
     ),
 }
-
 ALLOWED = {
     ("plugins/kipi-core/skills/founder-voice/SKILL.md",
      "There is no list of banned words"):
@@ -396,6 +538,162 @@ ALLOWED = {
 }
 
 
+ALLOWED.update({
+    ("plugins/kipi-core/commands/rca-check.md",
+     "for f in $(find . -type f"):
+        "a shell command, not a prose substitution rule",
+    ("plugins/kipi-core/skills/audhd-executive-function/SKILL.md",
+     '"Carried forward from yesterday" not "this is overdue"'):
+        "a gentler framing example, not a deleted rule",
+    ("plugins/kipi-core/skills/audhd-executive-function/SKILL.md",
+     '"You could..." not "you need to..."'):
+        "a gentler phrasing example, not a deleted rule",
+    ("plugins/kipi-core/skills/audhd-executive-function/SKILL.md",
+     '"sharing expertise" not "asking for something"'):
+        "an outreach framing example, not a deleted rule",
+    ("plugins/kipi-core/skills/audhd-executive-function/references/research.md",
+     'Progress as "3 of 7 done" not "incomplete."'):
+        "a progress wording example, not a deleted rule",
+    ("plugins/kipi-core/skills/deck-ai/SKILL.md",
+     "Use the underlying physical scene instead."):
+        "visual prompt guidance, not a voice model question",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "## The 5 Voice Archetypes"):
+        "describes his old published pieces; no draft must use one",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "### 1. The Witness"):
+        "an archetype description, not a question a draft must answer",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "The witness voice creates authority."):
+        "describes an old piece; it is not a model requirement",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "### 2. The Namer"):
+        "an archetype description, not a question a draft must answer",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "The namer voice makes vague frustration concrete."):
+        "describes an old piece; it is not a model requirement",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "### 4. The Attacker-Aware Defender"):
+        "an archetype description, not a question a draft must answer",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "### 5. The Tester"):
+        "an archetype description, not a question a draft must answer",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "### Coined vocabulary (extends The Namer)"):
+        "describes an old piece; it is not a model requirement",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     '("see to be" instead of "seems to be")'):
+        "describes his ESL texture; it is not a phrase rule",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     '"I argue" and "I suggest" are position markers, not hedges.'):
+        "denies a hedge rule",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     '"This is broken" instead of "there may be opportunities for improvement."'):
+        "describes blunt delivery; it is not a phrase rule",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "drafted entirely in lowercase"):
+        "the scar of a register error, not a capital rule",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "uneven capitals are his voice and stay"):
+        "denies a capital rule",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "> capitals."):
+        "denies a code check for capitals",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "**Short bursts.** Brief, direct messages"):
+        "describes conversational messages; it is not a length rule",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     '"provide me with X" not "Hey, could you maybe help me with X?"'):
+        "describes direct conversational style; it is not a phrase rule",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "native English speakers often hedge away from."):
+        "describes ESL directness; it is not a hedge rule",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "Instinct is to strip out filler language"):
+        "describes his anti-corporate instinct; it is not a filler rule",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "Multiple short lines building momentum"):
+        "describes a rhythm in real writing; it is not a length rule",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     '"We\'re excited to announce our new platform"'):
+        "an anti-example describing his own writing, not an order",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "- More descriptive, more scene-setting"):
+        "describes personal storytelling mode; it is not an order",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "clipped fragments"):
+        "describes a deadpan sample; it is not a fragment rule",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "Confident but hedged:"):
+        "a measured speech fingerprint; it is not a hedge rule",
+    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
+     "Fillers [SPOKEN-ONLY]:"):
+        "a measured speech fingerprint; it is not a filler rule",
+    ("plugins/kipi-core/skills/founder-voice/references/writing-samples.md",
+     'lowercase "unfortunately"'):
+        "describes a real sample; it is not a capital rule",
+    ("plugins/kipi-core/skills/founder-voice/references/writing-samples.md",
+     '("see to be" instead of "seems to be")'):
+        "a comment on a real sample; it is not a phrase rule",
+    ("plugins/kipi-core/skills/founder-voice/references/writing-samples.md",
+     "More adjectives, more scene-setting."):
+        "a comment on a real sample; it is not a model requirement",
+    ("plugins/kipi-core/skills/founder-voice/references/writing-samples.md",
+     '"I have been in too many rooms" - the witness.'):
+        "a comment on a real sample; it is not a model requirement",
+    ("plugins/kipi-core/skills/founder-voice/references/writing-samples.md",
+     "### The witness line"):
+        "a real-sample section, not a voice model requirement",
+    ("plugins/kipi-core/skills/founder-voice/references/writing-samples.md",
+     "Ultra-short lines."):
+        "a comment on a real sample; it is not a length rule",
+    ("plugins/kipi-core/skills/founder-voice/references/writing-samples.md",
+     "Distilled, declarative, short lines"):
+        "describes a real sample; it is not a length rule",
+    ("plugins/kipi-core/skills/headline-engineering/references/headline-templates.md",
+     "The witness moment"):
+        "a title shape measured on real posts; not a voice model question",
+    ("plugins/kipi-core/skills/learn-from-correction/references/principle-vs-rule.md",
+     "a short reply that hedges across three"):
+        "an example of a principle, not a hedge rule",
+    ("plugins/kipi-core/skills/learn-from-correction/references/principle-vs-rule.md",
+     "named filler phrases that are always forbidden"):
+        "an example of a deterministic rule, not a filler-language ban",
+    ("plugins/kipi-core/skills/linkedin-brand/references/playbook.md",
+     "Three things in a row is a note, not a stop."):
+        "describes a note-only check; it does not ban groups of three",
+    ("plugins/kipi-core/skills/linkedin-brand/references/summary-frameworks.md",
+     "- First person. Never third person."):
+        "the format of a LinkedIn profile text, not a model rule",
+    ("plugins/kipi-core/skills/rca/references/rca-template.md",
+     'The "what broke", not the "why it was allowed".'):
+        "an RCA question, not a writing rule",
+    ("q-system/.q-system/agent-pipeline/agents/01-crm-pull.md",
+     'Filter: Stage NOT "Passed" and NOT "Closed Lost"'):
+        "a CRM filter, not a prose rule",
+    ("q-system/.q-system/agent-pipeline/agents/01-notion-pull.md",
+     'Filter: Stage NOT "Passed" and NOT "Closed Lost"'):
+        "a CRM filter, not a prose rule",
+    ("q-system/.q-system/agent-pipeline/agents/01-vc-pipeline-pull.md",
+     "Filter to entries where"):
+        "a CRM filter, not a prose rule",
+    ("q-system/.q-system/agent-pipeline/agents/06-client-deliverables.md",
+     '"This is coming up" not "This is overdue and you dropped it"'):
+        "a client-tone example, not a deleted rule",
+    ("q-system/.q-system/agent-pipeline/agents/06-sycophancy-audit.md",
+     '"the system might be doing X" not "you are doing X."'):
+        "an audit tone example, not a deleted rule",
+    ("q-system/.q-system/agent-pipeline/agents/07-synthesize.md",
+     '"the system might be filtering" not "you\'re rubber-stamping."'):
+        "a synthesis tone example, not a deleted rule",
+    ("q-system/marketing/templates/investor-update.md",
+     '"3 design partners" not "growing traction."'):
+        "a concrete wording example, not a deleted phrase rule",
+    ("q-system/marketing/templates/investor-update.md",
+     '"Would you intro me to [Name] at [Company]?" not "Let me know if you know anyone."'):
+        "a specific-ask example, not a deleted rule",
+})
+
 def _prompt_files():
     return sorted(path for root in PROMPT_ROOTS
                   for path in (REPO / root).rglob("*.md"))
@@ -438,20 +736,34 @@ def test_no_prompt_teaches_a_deleted_rule():
 def test_the_scan_finds_one_planted_sentence_per_deleted_rule(tmp_path):
     planted = tmp_path / "planted"
     planted.mkdir()
-    sentences = {
-        "word bans": "Never use leverage in a post.",
-        "hedges": "No hedging in this draft.",
-        "capitals": "Use proper capitals here.",
-        "contractions": "Avoid contractions in client copy.",
-        "sentence length": "Keep short sentences in the draft.",
-        "paragraph length": "Write short paragraphs for the feed.",
-        "groups of three": "Never use the rule-of-three in a list.",
-    }
-    (planted / "planted.md").write_text(
-        "\n".join(sentences.values()) + "\n", encoding="utf-8")
-    found = {rule for _path, _lineno, rule, _line
-             in _scan_deleted_rules(sorted(planted.rglob("*.md")))}
-    assert found == set(DELETED_RULES)
+    sentences = [
+        ("word bans", "Never use leverage in a post."),
+        ("word bans", 'Never write "delve" in a post.'),
+        ("say this, not that", 'Use "the queue" not "the dashboard".'),
+        ("fillers, passive voice, adverbs", "Avoid passive voice in this draft."),
+        ("hedges", "No hedging in this draft."),
+        ("capitals", "Use proper capitals here."),
+        ("capitals", "Use proper caps here."),
+        ("contractions", "Avoid contractions in client copy."),
+        ("openers", "Furthermore is a banned opener."),
+        ("openers", "Avoid transition words in this draft."),
+        ("sentence length", "Keep short sentences in the draft."),
+        ("paragraph length", "Write short paragraphs for the feed."),
+        ("groups of three", "Never use the rule-of-three in a list."),
+        ("fragments", "No fragments in this draft."),
+        ("bold and emphasis", "No bold text in this draft."),
+        ("rhetorical questions", "No rhetorical questions in this draft."),
+        ("sentence shapes as a ban",
+         "Never write the shape that says this is where it ends."),
+        ("problem and fix list", "State a problem and a fix in this draft."),
+        ("model questions", "Do not require first person in this draft."),
+    ]
+    assert {rule for rule, _sentence in sentences} == set(DELETED_RULES)
+    for rule, sentence in sentences:
+        path = planted / "planted.md"
+        path.write_text(sentence + "\n", encoding="utf-8")
+        found = {hit[2] for hit in _scan_deleted_rules([path])}
+        assert rule in found, (rule, sentence, found)
 
 
 def test_the_real_scan_reads_every_prompt_markdown_file():

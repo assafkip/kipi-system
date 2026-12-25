@@ -230,7 +230,7 @@ These are the earliest and most authentic samples. The voice here is: investigat
 - "Four teams fought the same threat actor at Google. None of them knew."
 - "I wanted to see if I can..."
 - "At scale, you see..."
-- **ANTI-PATTERN:** Never template this as "At [Company], I watched/saw..." or "I watched this play out at [Company]." Vary the entry. Drop into the scene. Let the company name land naturally inside the action, not as a credential prefix.
+- **ANTI-PATTERN:** Never template this as "At [Company], I watched/saw..." or "I watched this play out at [Company]." Let the company name land naturally inside the action, not as a credential prefix.
 
 ### The blunt closer
 - "Most organizations never get there."
