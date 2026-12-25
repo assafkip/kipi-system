@@ -1521,11 +1521,50 @@ say "dispatch: ${FLEET_OPTED:-0} of ${FLEET_TOTAL:-0} registered repo(s) opted i
 BRANCH_REFUSED_FILE="$HOME/.config/kipi/dispatch-branch-refused.tsv"
 BRANCH_REFUSED_TTL_S=86400
 branch_refused_active() {  # the held issues whose refusal still stands
-  local now held prs rc active repo issues kept
+  local now held prs rc active repo issues kept finishes frc cap_states tmp drop_rc
   now="$(date +%s)"
   held="$(awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" \
     'NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl { print $1 "\t" $3 }' \
     "$BRANCH_REFUSED_FILE" 2>/dev/null | sort -u)"
+
+  # A FINISH TAKEN AFTER A REFUSAL ENDS THAT SET-ASIDE (ASK-7973). cap_states
+  # records finish's own at in the ladder state. ASK-7226 was refused at 17:31,
+  # took rung 4 finish at 17:57, and stayed unpickable for the rest of the day
+  # because the old refusal was never revisited. One finish-times read per call.
+  finishes=""; frc=0; cap_states=""
+  if [ -n "${REPO:-}" ]; then
+    cap_states="$REPO/q-system/.q-system/scripts/cap_states.py"
+    if [ -f "$cap_states" ]; then
+      finishes="$(python3 "$cap_states" finish-times 2>>"${LOG:-/dev/null}")"; frc=$?
+    else
+      cap_states=""
+    fi
+  fi
+  if [ -n "$held" ] && [ -n "$cap_states" ] && [ "$frc" -eq 0 ]; then
+    tmp="$BRANCH_REFUSED_FILE.tmp.$$"
+    FINISHES="$finishes" awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" '
+      BEGIN {
+        times = ENVIRON["FINISHES"]
+        n = split(times, rows, "\n")
+        for (i = 1; i <= n; i++) {
+          if (split(rows[i], f, "\t") < 2 || f[2] !~ /^[0-9]+$/) continue
+          finish[f[1]] = f[2] + 0
+        }
+      }
+      {
+        live = NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl
+        if (live && ($1 in finish) && finish[$1] > $2 + 0) { dropped = 1; next }
+        if (live) print
+      }
+      END { exit dropped ? 10 : 0 }
+    ' "$BRANCH_REFUSED_FILE" > "$tmp" 2>/dev/null
+    drop_rc=$?
+    if [ "$drop_rc" -eq 10 ] && mv -f "$tmp" "$BRANCH_REFUSED_FILE" 2>/dev/null; then
+      held="$(awk -F'\t' '{ print $1 "\t" $3 }' "$BRANCH_REFUSED_FILE" 2>/dev/null | sort -u)"
+    else
+      rm -f "$tmp" 2>/dev/null || true
+    fi
+  fi
   [ -n "$held" ] || return 0
 
   # A hold names the repo whose open PRs can end it. The dispatcher cd's to the

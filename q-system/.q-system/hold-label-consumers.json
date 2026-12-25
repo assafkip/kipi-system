@@ -611,8 +611,8 @@
     },
     "kipi-dispatch.sh:BRANCH_REFUSED_TTL_S": {
       "holds": true,
-      "reason": "branch_refused_active drops the hold when the refusing PR ends; the day covers only a gh outage.",
-      "clears_on": "the refusing PR merges, closes or is renamed"
+      "reason": "branch_refused_active drops the hold when the refusing PR ends or the ladder takes finish after it; the day covers only a gh outage.",
+      "clears_on": "the refusing PR merges, closes or is renamed, or the ladder takes finish on it"
     },
     "kipi-dispatch.sh:EMPTY_REPO_TTL_S": {
       "holds": true,
