@@ -1858,8 +1858,16 @@ def _stage(seg, assigns, cwd_box, session_cwd=None, layer2_blind=False):
 
     # The one sanctioned installed state writer. Path identity AND byte identity
     # are required; this does not classify other .claude scripts as readers.
-    if trusted_issue_runner_invocation(tokens, effective_cwd, assigns):
-        return ok
+    # A PYTHON* assignment can run import/startup code before the verified bytes
+    # (or redirect their caches), so no such override belongs to this exemption.
+    trusted_runner = trusted_issue_runner_invocation(tokens, effective_cwd, assigns) \
+        and not any(name.startswith("PYTHON") for name in assigns)
+    if trusted_runner:
+        # Do NOT return early. Only the runner's own path is sanctioned; every
+        # remaining argument must still go through the path and sink checks
+        # below. In particular `--state-dir .claude/x clear` is a real write,
+        # not data made harmless by the verified entrypoint (PR #1753 review).
+        args = args[1:]
 
     # NO BACKSTOP -> ONLY A PLAIN LITERAL IS READABLE (review finding, round 9).
     #

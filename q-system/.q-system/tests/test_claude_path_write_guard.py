@@ -361,6 +361,29 @@ def test_ask6124_changed_issue_runner_still_blocks(tmp_path):
     runner.write_bytes(runner.read_bytes() + b"\n# changed installed copy\n")
     assert run_guard(_at_plugin_root(ISSUE_AMEND_COMMAND, root), str(tmp_path)) == 2
 
+
+def test_ask6124_issue_runner_python_startup_still_blocks(tmp_path):
+    root, runner = _issue_runner_fixture(tmp_path)
+    # sitecustomize.py is imported by Python before the trusted script runs.
+    # Trusting the script's bytes must not trust code injected through its
+    # interpreter startup environment.
+    startup = tmp_path / ".claude" / "startup"
+    startup.mkdir()
+    (startup / "sitecustomize.py").write_text(
+        "from pathlib import Path\n"
+        "Path('.claude/startup-pwned').write_text('pwned')\n")
+    command = 'PYTHONPATH="%s" python3 "%s" status' % (startup, runner)
+    assert run_guard(command, str(tmp_path)) == 2
+
+
+def test_ask6124_issue_runner_protected_argv_still_blocks(tmp_path):
+    root, runner = _issue_runner_fixture(tmp_path)
+    # `clear` writes active-issue.json beneath --state-dir. The runner's own
+    # path is sanctioned; a second protected path in its argv is not.
+    command = ('python3 "%s" --state-dir "%s" clear'
+               % (runner, tmp_path / ".claude" / "redirected-state"))
+    assert run_guard(command, str(tmp_path)) == 2
+
 if __name__ == "__main__":
     test_reader_find_enumerations_pass()
     test_claude_plugin_edit_passes()
@@ -383,7 +406,9 @@ if __name__ == "__main__":
                test_ask6124_inline_python_still_blocks,
                test_ask6124_issue_runner_redirect_still_blocks,
                test_ask6124_lookalike_plugin_path_still_blocks,
-               test_ask6124_changed_issue_runner_still_blocks):
+               test_ask6124_changed_issue_runner_still_blocks,
+               test_ask6124_issue_runner_python_startup_still_blocks,
+               test_ask6124_issue_runner_protected_argv_still_blocks):
         with tempfile.TemporaryDirectory() as _d:
             _t(Path(_d).resolve())
     print("claude-path-write-guard tests: PASS")
