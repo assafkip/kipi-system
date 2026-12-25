@@ -177,6 +177,33 @@ case "$staged_left" in
 esac
 if [ "$FAILS" = "0" ]; then ok "pre-staged unrelated work stays out of the close"; fi
 
+# 1b. A pre-staged receipt fragment this close did not write is also unrelated work. The
+# allowlist says what a close MAY hold; it does not prove this close produced the file.
+new_case staged_receipt
+make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
+echo in-progress > "$FAKE_ORDER_STATUS_FILE"
+mkdir -p "$CASE/tree/.prd-os/receipts.d"
+printf '%s\n' '{"issue_id":"ASK-OTHER","closed_at":"2026-12-25T00:00:00+00:00","commit_sha":"deadbeef"}' \
+  > "$CASE/tree/.prd-os/receipts.d/20261225T000000000000Z-receipt-staged.jsonl"
+git -C "$CASE/tree" add -- .prd-os/receipts.d/20261225T000000000000Z-receipt-staged.jsonl
+run_converge "$CASE/repo" 207 "$CASE/out"
+[ "$RC" = "1" ] || fail "staged-receipt: converge rc=$RC, expected 1: $(cat "$CASE/out")"
+close_paths="$(git -C "$CASE/tree" diff --name-only HEAD~1 HEAD)"
+case "$close_paths" in
+  *receipt-staged*) fail "staged-receipt: the close commit holds an unrelated pre-staged receipt: $close_paths" ;;
+esac
+case "$close_paths" in
+  *.prd-os/receipts.d/*) ;;
+  *) fail "staged-receipt: the close's own receipt is missing from the commit: $close_paths" ;;
+esac
+git --git-dir="$CASE/origin.git" show sana/ask-999:.prd-os/receipts.d/20261225T000000000000Z-receipt-staged.jsonl >/dev/null 2>&1 \
+  && fail "staged-receipt: origin gained the unrelated pre-staged receipt"
+staged_left="$(git -C "$CASE/tree" diff --cached --name-only)"
+case "$staged_left" in
+  *receipt-staged*) fail "staged-receipt: the unrelated receipt is still staged after the close: $staged_left" ;;
+esac
+if [ "$FAILS" = "0" ]; then ok "a pre-staged receipt the close did not write stays out of it"; fi
+
 # 2. Two converges at once must produce one close, not a two-receipt commit.
 new_case race
 make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"

@@ -688,11 +688,21 @@ ORDER_CLOSE_LOCK_TRIES="${KIPI_ORDER_CLOSE_LOCK_TRIES:-600}"
 
 order_close_path_allowed() {
   case "$1" in
-    ".prd-os/issues/$ISSUE.md"|".prd-os/receipts.jsonl"|".prd-os/receipts.d/"*|".prd-os/gates.d/"*|\
-    ".prd-os/reviews/$ISSUE-"*.md|".prd-os/findings/issue/$ISSUE-findings.jsonl")
+    ".prd-os/issues/$ISSUE.md"|".prd-os/receipts.jsonl"|".prd-os/receipts.d/"*|".prd-os/gates.d/"*|".prd-os/reviews/$ISSUE-"*.md|".prd-os/findings/issue/$ISSUE-findings.jsonl")
       return 0 ;;
   esac
   return 1
+}
+
+# order_close_snapshot_tree <tree> <temp-index>
+# The working tree as it stands BEFORE this close runs, including untracked files. Staging the
+# allowlist alone cannot tell a receipt this close wrote from one that was already staged, so
+# the close commits only paths whose staged content differs from this snapshot.
+order_close_snapshot_tree() {
+  local tree="$1" idx="$2"
+  GIT_INDEX_FILE="$idx" git -C "$tree" read-tree --empty 2>>"$LOG" || return 1
+  GIT_INDEX_FILE="$idx" git -C "$tree" add -A -- .prd-os 2>>"$LOG" || return 1
+  GIT_INDEX_FILE="$idx" git -C "$tree" write-tree 2>>"$LOG"
 }
 
 # The whole close is ONE transaction under its own lock, including the runner. Without this,
@@ -723,6 +733,7 @@ order_close_for_issue() {
 
 _order_close_transaction() {
   local pr="$1" tree="$2" spec status runner step out rc head head_before close_msg ran=0
+  local pre_tree="" pre_index=""
   local -a close_paths=()
   spec="$tree/.prd-os/issues/$ISSUE.md"
   [ -f "$spec" ] || return 0
@@ -749,6 +760,19 @@ PY
     closed) ;;
     *) return 0 ;;
   esac
+
+  # Snapshot before the runner touches anything, so the staging loop below can tell a file
+  # this close produced from one a worker had already staged. The allowlist is a necessary
+  # path check, not proof of authorship (PR #1750 review, finding 1).
+  pre_index="$(mktemp "${TMPDIR:-/tmp}/kipi-order-close-index.XXXXXX" 2>/dev/null)" || pre_index=""
+  if [ -z "$pre_index" ] || ! pre_tree="$(order_close_snapshot_tree "$tree" "$pre_index")"; then
+    [ -n "$pre_index" ] && rm -f -- "$pre_index"
+    ORDER_CLOSE_HELD=1
+    ORDER_CLOSE_ERR="could not snapshot $tree/.prd-os before closing $ISSUE, so the close cannot tell its own writes from pre-staged work"
+    say "order close: $ORDER_CLOSE_ERR"
+    return 0
+  fi
+  rm -f -- "$pre_index"
 
   if [ "$ran" = "1" ]; then
     if [ -n "${KIPI_CONVERGE_ORDER_RUNNER:-}" ]; then
@@ -847,7 +871,15 @@ PY
       fi
     done
     while IFS= read -r path; do
-      if order_close_path_allowed "$path"; then close_paths+=("$path"); fi
+      if order_close_path_allowed "$path"; then
+        if git -C "$tree" diff --cached --quiet "$pre_tree" -- "$path" 2>/dev/null; then
+          # The path is allowed, but this close did not change it: a worker staged it before
+          # the transaction. Leaving it staged lets the next ordinary commit pick it up.
+          git -C "$tree" reset -q -- "$path" 2>>"$LOG"
+        else
+          close_paths+=("$path")
+        fi
+      fi
     done < <(git -C "$tree" diff --cached --name-only 2>/dev/null)
     if [ "${#close_paths[@]}" -eq 0 ]; then
       if [ "$status" = "closed" ]; then
