@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -672,6 +673,27 @@ class CodexMarketplaceWork(unittest.TestCase):
                                    lsof_out=stdout, lsof_err=stderr)
                 self.assertTrue(os.path.isdir(d), out)
                 self.assertIn("skip-open-files", out)
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.getuid(), "macOS's lsof, as a plain user")
+    def test_the_real_lsof_that_cannot_look_inside_is_no_answer(self):
+        """PR 1745 review: -w hid the warning, and a held file read as nothing open."""
+        spec = importlib.util.spec_from_file_location("janitor_for_lsof", SCRIPT)
+        dj = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dj)
+        top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, top, True)
+        shut = os.path.join(top, "sub")
+        os.mkdir(shut)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("JANITOR_NO_OPENFILES", None)
+            self.assertIsNone(dj.open_files_problem(top))
+            with open(os.path.join(shut, "f"), "w"):
+                os.chmod(shut, 0)
+                self.addCleanup(lambda: os.path.isdir(shut) and os.chmod(shut, 0o700))
+                try:
+                    self.assertIsNotNone(dj.open_files_problem(top))
+                finally:
+                    os.chmod(shut, 0o700)
 
     def test_codex_marketplace_work_goes_when_lsof_finds_nothing(self):
         d = self.work("backup", "None01")

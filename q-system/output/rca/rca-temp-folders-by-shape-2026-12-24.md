@@ -61,7 +61,7 @@ No commit names the maker of a no-git folder. Its safe allowlist is therefore de
 - Structural fix: `tmp-test-repos` passes an unknown shape when every commit in every repo has a test address for both author and committer. A repo with no commit passes only with no remote. An exception for package files by their path was taken out again: a key can be added to such a file, and `test_disk_janitor_packages.py` caught it.
 - Codex work folders: `codex-marketplace-work` takes only `marketplace-upgrade-XXXXXX` in `.staging` and `marketplace-backup-XXXXXX` beside it after 6 hours daily or 3 hours under low disk, aged by the newest write inside and guarded by the open-files check.
 - Review fault 1: the three new rules aged by `newest_written` alone, so a rename with old file times looked old at once. Their clock is now the later of `newest_written` and the folder's own ctime, and the tests move `JANITOR_NOW` instead of trying to set ctime.
-- Review fault 2: `lsof +D` failures and warnings read as no open files. Only exit 0 or 1 with empty stderr is an answer; anything else keeps the folder with the lsof reason, and `-w` drops harmless warnings.
+- Review fault 2: `lsof +D` failures and warnings read as no open files. Only exit 0 or 1 with empty stderr is an answer; anything else keeps the folder with the lsof reason. `-w` was tried and taken out: it hid that lsof could not open a folder (second review).
 - Review fault 3: the test-address list missed addresses the shell tests commit with. The exact list now covers the made-up addresses found in q-system, plugins and automation, with `t@t.co` excluded on purpose, and a source scan fails on a new one.
 
 ## Action items

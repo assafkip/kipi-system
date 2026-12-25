@@ -4385,13 +4385,14 @@ def open_files_problem(path):
 
     lsof +D exits 0 when it finds a holder and 1 when it finds none. Either is
     an answer only with empty stderr. Any other exit, a warning, or a timeout
-    cannot prove the folder free, so it stays. -w drops lsof's harmless warnings,
-    which would otherwise keep a folder for good now that stderr is read.
+    cannot prove the folder free, so it stays. No -w: it hides "can't opendir", and a
+    folder lsof could not look into read as free (PR 1745 review). On this Mac lsof said
+    nothing on stderr for eight real folders, so plain warnings hold nothing for good.
     """
     if os.environ.get("JANITOR_NO_OPENFILES") == "1":
         return None
     try:
-        r = subprocess.run(["lsof", "-w", "+D", path], capture_output=True, text=True, timeout=120)
+        r = subprocess.run(["lsof", "+D", path], capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as err:
         return "lsof +D could not answer: %s" % err
     if r.returncode not in (0, 1) or r.stderr.strip():
