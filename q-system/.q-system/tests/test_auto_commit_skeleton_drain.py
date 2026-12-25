@@ -530,6 +530,48 @@ def test_a_landed_path_reappearing_is_a_new_drain_event(tmp_path):
     assert len(prs) == 2, calls
 
 
+def test_two_drains_of_one_path_set_in_one_second_get_different_branches(
+        monkeypatch):
+    """ASK-7918 cap RCA: the branch name is the drain's only de-dup key.
+
+    With a second-granularity stamp, two Stop hooks draining the same path set
+    inside one wall-clock second computed the SAME name, `git worktree add -b`
+    failed with "already exists", and the second (real) drain event became a
+    silent no-op. CI runs this file in 6.6s, so both stops land in one second
+    there and only 1 PR of 2 was created.
+    """
+    frozen = time.gmtime(1_766_000_000)
+    monkeypatch.setattr(ac.time, "gmtime", lambda *a: frozen)
+    candidates = ["q-system/canonical/a.md"]
+
+    first = ac._drain_branch_name(candidates)
+    second = ac._drain_branch_name(candidates)
+
+    assert first != second, first
+    assert first.startswith(ac.DRAIN_BRANCH_PREFIX), first
+    assert second.startswith(ac.DRAIN_BRANCH_PREFIX), second
+
+
+def test_a_colliding_drain_branch_name_still_opens_a_worktree(
+        tmp_path, monkeypatch):
+    """A name collision must cost a retry, never a skipped drain event."""
+    repo = make_repo(tmp_path)
+    taken = f"{ac.DRAIN_BRANCH_PREFIX}collision"
+    git(repo, "branch", taken, "origin/main")
+    names = iter([taken, f"{taken}-1"])
+    monkeypatch.setattr(ac, "PROJ_DIR", str(repo))
+    monkeypatch.setattr(ac, "_drain_branch_name",
+                        lambda candidates, attempt=0: next(names))
+    wt = str(tmp_path / "drain-wt")
+
+    branch, r = ac._open_drain_worktree(["q-system/canonical/a.md"], wt,
+                                        "origin/main")
+
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert branch == f"{taken}-1", branch
+    assert os.path.isdir(os.path.join(wt, "q-system")), os.listdir(wt)
+
+
 def test_an_open_descriptor_that_persists_does_not_republish(tmp_path):
     repo = make_repo(tmp_path)
     rel = "q-system/canonical/a.md"

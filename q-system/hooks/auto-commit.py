@@ -1455,6 +1455,7 @@ SKELETON_MEMORY_PREFIXES = ("q-system/memory/", ".prd-os/")
 # files are then removed from the shared checkout's working tree so the same alert
 # does not refire on every turn (ASK-7918).
 DRAIN_BRANCH_PREFIX = "sana/auto-commit-drain-"
+DRAIN_NAME_ATTEMPTS = 3
 DRAIN_ISSUE = "ASK-5583"
 HELD_CONTENT_MARKER = "held-content.json"
 
@@ -1871,6 +1872,49 @@ def _apply_to_worktree(path, wt, tracked):
 def _drop_worktree(root):
     shutil.rmtree(root, ignore_errors=True)
     _git_in(PROJ_DIR, ["worktree", "prune"], timeout=60)
+
+
+def _drain_branch_name(candidates, attempt=0):
+    """The branch name for one drain event. Unique per event, not per second.
+
+    Scar (ASK-7918 cap RCA, 2026-12-24): the name was a one-second-granularity
+    UTC stamp plus a digest of the path set, and the name is the drain's ONLY
+    de-duplication key. Two Stop hooks draining the same path set inside one
+    wall-clock second computed the same name, `git worktree add -b` exited 255
+    with "a branch named ... already exists", and a NEW drain event silently
+    became a no-op that exited 0. Invisible on a slow box, red on CI, which runs
+    the file in 6.6s. Nanoseconds + pid is the convention this module already
+    uses for recovery refs (preserve_paused_turn) and temp roots.
+    """
+    digest = hashlib.sha256("\0".join(candidates).encode()).hexdigest()[:10]
+    now_ns = time.time_ns()
+    stamp = (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now_ns // 10**9))
+             + f"{now_ns % 10**9:09d}")
+    tail = f"-{attempt}" if attempt else ""
+    return (f"{DRAIN_BRANCH_PREFIX}{DRAIN_ISSUE}-{stamp}-{os.getpid()}-"
+            f"{digest}{tail}")
+
+
+def _open_drain_worktree(candidates, wt, base, attempts=DRAIN_NAME_ATTEMPTS):
+    """Open a drain worktree on a fresh branch, retrying a name collision.
+
+    Nanoseconds make a collision vanishingly unlikely; this makes it survivable
+    rather than probabilistic, because a collision used to turn a drain event
+    into a silent no-op (see _drain_branch_name). Returns (branch, result) with
+    the LAST git result, so the caller reports the real git error either way.
+    """
+    r = None
+    for attempt in range(attempts):
+        branch = _drain_branch_name(candidates, attempt)
+        r = _git_in(PROJ_DIR, ["worktree", "add", "-b", branch, wt, base],
+                    timeout=120)
+        if r.returncode == 0:
+            return branch, r
+        if "already exists" not in (r.stderr or "") + (r.stdout or ""):
+            return branch, r
+        print(f"auto-commit: drain branch {branch} already exists; retrying "
+              "with a fresh name")
+    return branch, r
 
 
 def _delete_remote_branch(branch):
@@ -2512,13 +2556,9 @@ def _drain_skeleton_content_locked(paths):
         return result(extra_unlanded=paths)
     if not candidates:
         return result()
-    digest = hashlib.sha256("\0".join(candidates).encode()).hexdigest()[:10]
-    branch = (f"{DRAIN_BRANCH_PREFIX}{DRAIN_ISSUE}-"
-              f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{digest}")
     root = tempfile.mkdtemp(prefix="kipi-auto-commit-drain-")
     wt = os.path.join(root, "wt")
-    r = _git_in(PROJ_DIR, ["worktree", "add", "-b", branch, wt, base],
-                timeout=120)
+    branch, r = _open_drain_worktree(candidates, wt, base)
     if r.returncode != 0:
         print(f"auto-commit: could not open a drain worktree at origin/{default}: "
               f"{(r.stderr or r.stdout).strip()[-300:]}")
