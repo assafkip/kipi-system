@@ -1873,6 +1873,17 @@ def _drop_worktree(root):
     _git_in(PROJ_DIR, ["worktree", "prune"], timeout=60)
 
 
+def _delete_remote_branch(branch):
+    """Best-effort delete of a drain branch whose content moved on."""
+    if not branch or not branch.startswith(DRAIN_BRANCH_PREFIX):
+        return
+    r = _git_in(PROJ_DIR, ["push", "-q", "origin", "--delete", branch],
+                timeout=60)
+    if r.returncode != 0:
+        print(f"auto-commit: could not delete stale drain branch {branch}: "
+              f"{(r.stderr or r.stdout).strip()[-200:]}")
+
+
 def _cleanup_scratch_dir():
     """A same-filesystem scratch dir inside .git, so os.replace is atomic."""
     r = run(["git", "rev-parse", "--absolute-git-dir"])
@@ -2360,6 +2371,28 @@ def _set_drain_publication_entries(branch, entries):
     _write_drain_publications(kept)
 
 
+def _create_drain_pr(branch, default, count):
+    """Open the drain PR. Returns its URL, or None on any gh failure."""
+    title = f"chore({DRAIN_ISSUE}): land auto-commit content held on skeleton {default}"
+    body = (f"Automated drain of {count} file(s) the auto-commit path "
+            f"owns on the skeleton's {default}. Local {default} takes no "
+            f"unattended commit.\n\nRefs: {DRAIN_ISSUE}")
+    try:
+        pr = subprocess.run(
+            ["gh", "pr", "create", "--base", default, "--head", branch,
+             "--title", title, "--body", body],
+            cwd=PROJ_DIR, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"auto-commit: gh pr create failed ({e}); branch {branch} is pushed")
+        return None
+    if pr.returncode != 0:
+        print(f"auto-commit: gh pr create failed rc={pr.returncode}: "
+              f"{(pr.stderr or pr.stdout).strip()[-300:]}; branch {branch} "
+              "is pushed")
+        return None
+    return pr.stdout.strip().splitlines()[-1] if pr.stdout.strip() else branch
+
+
 def _retry_published_cleanups(paths):
     """Retry the cleanup half of PRs this checkout already published.
 
@@ -2378,6 +2411,35 @@ def _retry_published_cleanups(paths):
     for pub in _read_drain_publications():
         entries = [(entry["path"], entry["tracked"], entry["hash"])
                    for entry in pub["entries"]]
+        if not pub["url"]:
+            # The branch is pushed but its PR was never created. Retry that one
+            # branch instead of pushing an identical new branch on every Stop
+            # (PR #1660 review, major). A changed path or hash means the branch
+            # no longer matches the tree: delete it and drain the new bytes.
+            current = []
+            stale = False
+            for entry in entries:
+                path, _tracked, expected = entry
+                if path not in dirty or _path_hash(path) != expected:
+                    stale = True
+                    break
+                current.append(entry)
+            if stale:
+                _delete_remote_branch(pub["branch"])
+                changed = True
+                continue
+            url = _create_drain_pr(
+                pub["branch"], skeleton_default_branch() or "main", len(current))
+            if url is None:
+                covered.update(entry[0] for entry in current)
+                left.extend(entry[0] for entry in current)
+                remaining.append(pub)
+                continue
+            pub["url"] = url
+            changed = True
+            entries = current
+            print(f"auto-commit: opened {url} for {len(entries)} file(s) "
+                  f"({pub['branch']})")
         current = []
         for entry in entries:
             path, _tracked, expected = entry
@@ -2432,6 +2494,11 @@ def _drain_skeleton_content_locked(paths):
         all_unlanded = (set(unlanded) | set(extra_unlanded)) - all_landed
         return sorted(all_landed), sorted(all_unlanded)
 
+    if any(not pub["url"] for pub in _read_drain_publications()):
+        # A pushed branch still has no PR, so gh is failing. Do not push another
+        # branch for any content until that PR exists (PR #1660 review, major).
+        return result(extra_unlanded=paths)
+
     candidates, blocked, tracked = _drain_candidates(paths)
     candidates = [p for p in candidates if p not in covered]
     for path in blocked:
@@ -2484,34 +2551,24 @@ def _drain_skeleton_content_locked(paths):
                          timeout=1800).returncode == 0)
     if not committed:
         print("auto-commit: the drain worktree commit failed; the held files stay "
-              f"uncommitted. Worktree: {wt}")
+              "uncommitted")
+        _drop_worktree(root)
         return result(extra_unlanded=applied)
     pushed = _git_in(wt, ["push", "-q", "origin",
                           f"HEAD:refs/heads/{branch}"], timeout=180)
     if pushed.returncode != 0:
         print(f"auto-commit: pushing {branch} failed; the held files stay "
-              f"uncommitted. Worktree: {wt}")
-        return result(extra_unlanded=applied)
-    title = f"chore({DRAIN_ISSUE}): land auto-commit content held on skeleton {default}"
-    pr_body = (f"Automated drain of {len(applied)} file(s) the auto-commit path "
-               f"owns on the skeleton's {default}. Local {default} takes no "
-               f"unattended commit.\n\nRefs: {DRAIN_ISSUE}")
-    try:
-        pr = subprocess.run(
-            ["gh", "pr", "create", "--base", default, "--head", branch,
-             "--title", title, "--body", pr_body],
-            cwd=wt, capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        pr = None
-        print(f"auto-commit: gh pr create failed ({e}); branch {branch} is pushed")
-    if pr is None or pr.returncode != 0:
-        if pr is not None:
-            print(f"auto-commit: gh pr create failed rc={pr.returncode}: "
-                  f"{(pr.stderr or pr.stdout).strip()[-300:]}; branch {branch} "
-                  "is pushed")
+              "uncommitted")
         _drop_worktree(root)
         return result(extra_unlanded=applied)
-    url = pr.stdout.strip().splitlines()[-1] if pr.stdout.strip() else branch
+    url = _create_drain_pr(branch, default, len(applied))
+    if url is None:
+        # The branch is already pushed. Keep it as a pending publication so the
+        # next Stop retries this same PR instead of pushing another identical
+        # branch (PR #1660 review, major).
+        _record_drain_publication(branch, "", entries)
+        _drop_worktree(root)
+        return result(extra_unlanded=applied)
     print(f"auto-commit: opened {url} for {len(applied)} file(s) from the "
           f"skeleton's {default} ({branch})")
     _record_drain_publication(branch, url, entries)
