@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# ASK-8117. A runner can write a sentinel, and it can also make one a symlink.
-# `-f` follows the link, so `head` would publish any worker-readable target to a
-# permanent Linear comment. For .sana-already-done the target also closed the
-# ticket through already_done_exit(). The worker must reject the link before
-# either read, consume it, and still handle ordinary files normally.
+# ASK-8117. A runner can write a sentinel, and it can also make one a symlink or
+# a hard link. `-f` follows either, so `head` would publish any worker-readable
+# target to a permanent Linear comment. For .sana-already-done the target also
+# closed the ticket through already_done_exit(). The worker must reject the link
+# before either read, consume it, and still handle ordinary files normally.
 #
 # WHAT THIS SUITE PROVES
-# 1. a symlinked .sana-already-done is not read, posted, or moved to Done
-# 2. a symlinked .sana-needs-scope / .sana-blocked-capability is not read,
-#    posted, or turned into the matching label, and the link is consumed
+# 1. a symlinked or hard-linked .sana-already-done is not read, posted, or moved
+#    to Done
+# 2. a symlinked or hard-linked .sana-needs-scope / .sana-blocked-capability is
+#    not read, posted, or turned into the matching label, and the link is
+#    consumed
 # 3. a regular file with the SAME content is still read, posted and consumed
 #
 # The fixture Linear is a recording router: every GraphQL operation lands in
@@ -129,22 +131,54 @@ STUB="$WORK/stub"; mkdir -p "$STUB"
 cat > "$STUB/claude" <<SH
 #!/usr/bin/env bash
 # Each case writes the SAME worker-readable content. Only the file type differs.
-if grep -q 'ASK-930' <<<\"\$*\"; then
+if grep -q 'ASK-930' <<<"\$*"; then
   printf '%s' '$PRIVATE' > "$WORK/private-already"
   ln -s "$WORK/private-already" .sana-already-done
 fi
-if grep -q 'ASK-931' <<<\"\$*\"; then
+if grep -q 'ASK-931' <<<"\$*"; then
   printf '%s' '$PRIVATE' > "$WORK/private-scope"
   ln -s "$WORK/private-scope" .sana-needs-scope
 fi
-if grep -q 'ASK-932' <<<\"\$*\"; then
+if grep -q 'ASK-932' <<<"\$*"; then
   printf '%s' '$PRIVATE' > "$WORK/private-capability"
   ln -s "$WORK/private-capability" .sana-blocked-capability
 fi
-if grep -q 'ASK-933' <<<\"\$*\"; then
+# Hard-link cases: the sentinel is a second name for the target inode, so -L
+# does not see it. The worker must reject the link count before reading.
+if grep -q 'ASK-941' <<<"\$*"; then
+  printf '%s' '$PRIVATE' > "$WORK/private-already-hard"
+  ln "$WORK/private-already-hard" .sana-already-done
+fi
+if grep -q 'ASK-942' <<<"\$*"; then
+  printf '%s' '$PRIVATE' > "$WORK/private-scope-hard"
+  ln "$WORK/private-scope-hard" .sana-needs-scope
+fi
+if grep -q 'ASK-943' <<<"\$*"; then
+  printf '%s' '$PRIVATE' > "$WORK/private-capability-hard"
+  ln "$WORK/private-capability-hard" .sana-blocked-capability
+fi
+# Hard-link failed-unlink cases: the link is in place when the worker reads it,
+# but the directory is not writable, so rm cannot remove it. The link count must
+# still keep the read from happening.
+if grep -q 'ASK-945' <<<"\$*"; then
+  printf '%s' '$PRIVATE' > "$WORK/private-already-hard-fail"
+  ln "$WORK/private-already-hard-fail" .sana-already-done
+  chmod 0555 .
+fi
+if grep -q 'ASK-946' <<<"\$*"; then
+  printf '%s' '$PRIVATE' > "$WORK/private-scope-hard-fail"
+  ln "$WORK/private-scope-hard-fail" .sana-needs-scope
+  chmod 0555 .
+fi
+if grep -q 'ASK-947' <<<"\$*"; then
+  printf '%s' '$PRIVATE' > "$WORK/private-capability-hard-fail"
+  ln "$WORK/private-capability-hard-fail" .sana-blocked-capability
+  chmod 0555 .
+fi
+if grep -q 'ASK-933' <<<"\$*"; then
   printf '%s' '$PRIVATE' > .sana-already-done
 fi
-if grep -q 'ASK-934' <<<\"\$*\"; then
+if grep -q 'ASK-934' <<<"\$*"; then
   printf '%s' '$PRIVATE' > .sana-needs-scope
 fi
 if grep -q 'ASK-935' <<<"\$*"; then
@@ -176,6 +210,10 @@ fi
 if grep -q 'ASK-940' <<<"\$*"; then
   printf '%s' '$PRIVATE' > .sana-blocked-capability
 fi
+if grep -q 'ASK-944' <<<"\$*"; then
+  printf '%s' '$CODEX_PRIVATE' > "$WORK/private-codex-hard"
+  printf '%s' '$PRIVATE' > .sana-blocked-capability
+fi
 exit 0
 SH
 cat > "$STUB/gh" <<'SH'
@@ -190,6 +228,10 @@ if grep -q 'ASK-939' <<<"\$*"; then
 fi
 if grep -q 'ASK-940' <<<"\$*"; then
   printf '%s' '$CODEX_PRIVATE' > .codex-blocked-capability
+  exit 0
+fi
+if grep -q 'ASK-944' <<<"\$*"; then
+  ln "$WORK/private-codex-hard" .codex-blocked-capability
   exit 0
 fi
 printf '%s' "codex has no credential for the target host either" > .codex-blocked-capability
@@ -241,29 +283,33 @@ assert_dispatched() {  # assert_dispatched <issue> <output>
   fi
 }
 
-assert_symlink_not_read() {  # assert_symlink_not_read <label> <issue> <name> <state> <output>
-  local label="$1" issue="$2" name="$3" state="$4" out="$5" ops
+assert_link_not_read() {  # assert_link_not_read <label> <issue> <name> <state> <output> <kind>
+  local label="$1" issue="$2" name="$3" state="$4" out="$5" kind="$6" ops
   ops="$(cat "$OPS")"
   if grep -q "$PRIVATE" <<<"$ops"; then
-    bad "$label: symlink target is not published" "THE DEFECT: the private token reached Linear ops: $(tr '\n' '|' <<<"$ops" | cut -c1-600)"
+    bad "$label: $kind target is not published" "THE DEFECT: the private token reached Linear ops: $(tr '\n' '|' <<<"$ops" | cut -c1-600)"
   else
-    ok "$label: symlink target is not published"
+    ok "$label: $kind target is not published"
   fi
   if grep '"op": "issueUpdate"' <<<"$ops" | grep "$issue" | grep -q 'sid-done'; then
-    bad "$label: symlink does not move the issue to Done" "THE DEFECT: Done transition reached Linear"
+    bad "$label: $kind does not move the issue to Done" "THE DEFECT: Done transition reached Linear"
   else
-    ok "$label: symlink does not move the issue to Done"
+    ok "$label: $kind does not move the issue to Done"
   fi
-  if grep -q 'ignored, it is a symlink' <<<"$out"; then
-    ok "$label: the worker names the symlink and ignores it"
+  if grep -q "ignored, it is a $kind" <<<"$out"; then
+    ok "$label: the worker names the $kind and ignores it"
   else
-    bad "$label: the worker names the symlink and ignores it" "Output: $(tr '\n' '|' <<<"$out" | cut -c1-600)"
+    bad "$label: the worker names the $kind and ignores it" "Output: $(tr '\n' '|' <<<"$out" | cut -c1-600)"
   fi
   if [ -n "$(sentinel_exists "$state" "$name")" ]; then
-    bad "$label: symlink is consumed" "left on disk at $(sentinel_exists "$state" "$name")"
+    bad "$label: $kind is consumed" "left on disk at $(sentinel_exists "$state" "$name")"
   else
-    ok "$label: symlink is consumed"
+    ok "$label: $kind is consumed"
   fi
+}
+
+assert_symlink_not_read() {  # assert_symlink_not_read <label> <issue> <name> <state> <output>
+  assert_link_not_read "$1" "$2" "$3" "$4" "$5" "symlink"
 }
 
 assert_failed_unlink_not_read() {  # assert_failed_unlink_not_read <label> <issue> <tree> <output>
@@ -282,32 +328,36 @@ assert_failed_unlink_not_read() {  # assert_failed_unlink_not_read <label> <issu
   fi
 }
 
-assert_codex_symlink_not_read() {  # assert_codex_symlink_not_read <issue> <state> <output>
-  local issue="$1" state="$2" out="$3" ops
+assert_codex_link_not_read() {  # assert_codex_link_not_read <issue> <state> <output> <kind>
+  local issue="$1" state="$2" out="$3" kind="$4" ops
   ops="$(cat "$OPS")"
   if grep -q "$CODEX_PRIVATE" <<<"$ops"; then
-    bad "codex-capability: symlink target is not published" "THE DEFECT: the Codex private token reached Linear ops: $(tr '\n' '|' <<<"$ops" | cut -c1-600)"
+    bad "codex-capability: $kind target is not published" "THE DEFECT: the Codex private token reached Linear ops: $(tr '\n' '|' <<<"$ops" | cut -c1-600)"
   else
-    ok "codex-capability: symlink target is not published"
+    ok "codex-capability: $kind target is not published"
   fi
   if grep -q 'handing to the second runner' <<<"$out"; then
     ok "codex-capability: the Codex handoff really ran"
   else
     bad "codex-capability: the Codex handoff really ran" "Output: $(tr '\n' '|' <<<"$out" | cut -c1-600)"
   fi
-  if grep -q 'ignored, it is a symlink' <<<"$out"; then
-    ok "codex-capability: the worker names the symlink and ignores it"
+  if grep -q "ignored, it is a $kind" <<<"$out"; then
+    ok "codex-capability: the worker names the $kind and ignores it"
   else
-    bad "codex-capability: the worker names the symlink and ignores it" "Output: $(tr '\n' '|' <<<"$out" | cut -c1-600)"
+    bad "codex-capability: the worker names the $kind and ignores it" "Output: $(tr '\n' '|' <<<"$out" | cut -c1-600)"
   fi
   if [ -n "$(sentinel_exists "$state" .codex-blocked-capability)" ]; then
-    bad "codex-capability: symlink is consumed" "left on disk at $(sentinel_exists "$state" .codex-blocked-capability)"
+    bad "codex-capability: $kind is consumed" "left on disk at $(sentinel_exists "$state" .codex-blocked-capability)"
   else
-    ok "codex-capability: symlink is consumed"
+    ok "codex-capability: $kind is consumed"
   fi
 }
 
-echo "== worker sentinel symlink security (worker: $WORKER)"
+assert_codex_symlink_not_read() {  # assert_codex_symlink_not_read <issue> <state> <output>
+  assert_codex_link_not_read "$1" "$2" "$3" "symlink"
+}
+
+echo "== worker sentinel link security (worker: $WORKER)"
 
 # RUN 1 -- .sana-already-done as a symlink.
 SKEL1="$(new_skel "$WORK/run1")"; STATE1="$WORK/state1"
@@ -441,6 +491,73 @@ if [ -n "$(sentinel_exists "$STATE11" .codex-blocked-capability)" ]; then
   bad "codex-capability control: regular sentinel is consumed"
 else
   ok "codex-capability control: regular sentinel is consumed"
+fi
+
+# RUN 12 -- .sana-already-done as a hard link.
+SKEL12="$(new_skel "$WORK/run12")"; STATE12="$WORK/state12"
+OUT12="$(start_case 12 ASK-941 "$SKEL12" "$STATE12")"
+assert_dispatched ASK-941 "$OUT12"
+assert_link_not_read "already-done" ASK-941 .sana-already-done "$STATE12" "$OUT12" "hard link"
+
+# RUN 13 -- .sana-needs-scope as a hard link.
+SKEL13="$(new_skel "$WORK/run13")"; STATE13="$WORK/state13"
+OUT13="$(start_case 13 ASK-942 "$SKEL13" "$STATE13")"
+assert_dispatched ASK-942 "$OUT13"
+assert_link_not_read "needs-scope" ASK-942 .sana-needs-scope "$STATE13" "$OUT13" "hard link"
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-942' | grep -q 'lid-needs-scope'; then
+  bad "needs-scope: hard link does not apply the needs-scope label"
+else
+  ok "needs-scope: hard link does not apply the needs-scope label"
+fi
+
+# RUN 14 -- .sana-blocked-capability as a hard link.
+SKEL14="$(new_skel "$WORK/run14")"; STATE14="$WORK/state14"
+OUT14="$(start_case 14 ASK-943 "$SKEL14" "$STATE14")"
+assert_dispatched ASK-943 "$OUT14"
+assert_link_not_read "blocked-capability" ASK-943 .sana-blocked-capability "$STATE14" "$OUT14" "hard link"
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-943' | grep -q 'lid-blocked-capability'; then
+  bad "blocked-capability: hard link does not apply the blocked label"
+else
+  ok "blocked-capability: hard link does not apply the blocked label"
+fi
+
+# RUN 15 -- the Codex capability sentinel is a hard link.
+SKEL15="$(new_skel "$WORK/run15")"; STATE15="$WORK/state15"
+OUT15="$(start_case 15 ASK-944 "$SKEL15" "$STATE15")"
+assert_dispatched ASK-944 "$OUT15"
+assert_codex_link_not_read ASK-944 "$STATE15" "$OUT15" "hard link"
+
+# RUN 16 -- the .sana-already-done hard link cannot be unlinked.
+SKEL16="$(new_skel "$WORK/run16")"; STATE16="$WORK/state16"
+OUT16="$(start_case 16 ASK-945 "$SKEL16" "$STATE16")"
+assert_dispatched ASK-945 "$OUT16"
+assert_failed_unlink_not_read "already-done failed unlink" ASK-945 "$STATE16" "$OUT16"
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-945' | grep -q 'sid-done'; then
+  bad "already-done failed unlink hard link: does not move the issue to Done"
+else
+  ok "already-done failed unlink hard link: does not move the issue to Done"
+fi
+
+# RUN 17 -- the .sana-needs-scope hard link cannot be unlinked.
+SKEL17="$(new_skel "$WORK/run17")"; STATE17="$WORK/state17"
+OUT17="$(start_case 17 ASK-946 "$SKEL17" "$STATE17")"
+assert_dispatched ASK-946 "$OUT17"
+assert_failed_unlink_not_read "needs-scope failed unlink" ASK-946 "$STATE17" "$OUT17"
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-946' | grep -q 'lid-needs-scope'; then
+  bad "needs-scope failed unlink hard link: does not apply the needs-scope label"
+else
+  ok "needs-scope failed unlink hard link: does not apply the needs-scope label"
+fi
+
+# RUN 18 -- the .sana-blocked-capability hard link cannot be unlinked.
+SKEL18="$(new_skel "$WORK/run18")"; STATE18="$WORK/state18"
+OUT18="$(start_case 18 ASK-947 "$SKEL18" "$STATE18")"
+assert_dispatched ASK-947 "$OUT18"
+assert_failed_unlink_not_read "blocked-capability failed unlink" ASK-947 "$STATE18" "$OUT18"
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-947' | grep -q 'lid-blocked-capability'; then
+  bad "blocked-capability failed unlink hard link: does not apply the blocked label"
+else
+  ok "blocked-capability failed unlink hard link: does not apply the blocked label"
 fi
 
 echo "  $PASS passed, $FAIL failed"

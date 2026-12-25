@@ -5134,28 +5134,42 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   # It is only a claim at this point: the no-PR branch at step 5 acts on it, and
   # only when the run left no diff. A refusal file beats it: a run that says both
   # "blocked" and "done" is not done.
-  # A RUNNER-SENTINEL IS A REGULAR FILE, NEVER A LINK (ASK-8117). `-f` follows
-  # a symlink and `head` follows it too, so a runner could point any sentinel at
-  # a worker-readable file and have its contents posted to a permanent Linear
-  # comment; .sana-already-done would also move the ticket to Done. Remove the
-  # link before either read below. `-f` still rejects directories, FIFOs and
-  # devices, and the target itself is never opened.
+  # A RUNNER-SENTINEL IS A REGULAR FILE WITH ONE LINK, NEVER A LINK (ASK-8117).
+  # `-f` follows a symlink and `head` follows it too, so a runner could point any
+  # sentinel at a worker-readable file and have its contents posted to a
+  # permanent Linear comment; .sana-already-done would also move the ticket to
+  # Done. A hard link is the same read through a second name: `ln secret
+  # .sana-already-done` has no `-L` to catch, and link(2) needs no read
+  # permission on the target. Remove either link before the read below, and
+  # require st_nlink == 1 for the read itself. `-f` still rejects directories,
+  # FIFOs and devices, and the target itself is never opened.
   #
   # FAIL CLOSED (review round 2): an unlink can fail. The old code ignored its
   # status and then read the surviving link. The read conditions below therefore
-  # also require a non-link, so a sentinel that could not be removed is not read.
-  sentinel_is_plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
+  # also require a single-link regular file, so a sentinel that could not be
+  # removed is not read.
+  sentinel_link_kind() { # <path> -> prints "symlink" or "hard link", rc 0 only for a link
+    if [ -L "$1" ]; then printf 'symlink'; return 0; fi
+    if [ -f "$1" ] && [ -n "$(find "$1" -links +1 -print 2>/dev/null)" ]; then
+      printf 'hard link'; return 0
+    fi
+    return 1
+  }
+  sentinel_is_plain() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    [ -n "$(find "$1" -links 1 -print 2>/dev/null)" ]
+  }
   for _sentinel in .sana-already-done .sana-needs-scope .sana-blocked-capability; do
-    if [ -L "$TREE/$_sentinel" ]; then
+    if _kind="$(sentinel_link_kind "$TREE/$_sentinel")"; then
       if rm -f "$TREE/$_sentinel" 2>/dev/null \
          && [ ! -e "$TREE/$_sentinel" ] && [ ! -L "$TREE/$_sentinel" ]; then
-        say "$ISSUE: $_sentinel ignored, it is a symlink; consumed without reading"
+        say "$ISSUE: $_sentinel ignored, it is a $_kind; consumed without reading"
       else
-        say "$ISSUE: $_sentinel ignored, it is a symlink that could not be removed; not read"
+        say "$ISSUE: $_sentinel ignored, it is a $_kind that could not be removed; not read"
       fi
     fi
   done
-  unset _sentinel
+  unset _sentinel _kind
   ALREADY_DONE_WHY=""
   if sentinel_is_plain "$TREE/.sana-already-done"; then
     # Whitespace-only counts as empty. NO PLACEHOLDER: a claim with no evidence is
@@ -5179,8 +5193,8 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   else
     DISPUTED=""
   fi
-  # A symlink that survived the unlink above is not a refusal. Reading it would
-  # follow the link, so only a plain file selects the refusal path.
+  # A link that survived the unlink above is not a refusal. Reading it would
+  # follow it, so only a single-link regular file selects the refusal path.
   if sentinel_is_plain "$TREE/.sana-blocked-capability"; then
     SENTINEL="$TREE/.sana-blocked-capability"; REFUSE_LABEL="blocked:capability"; REFUSE_KIND="capability"
   elif sentinel_is_plain "$TREE/.sana-needs-scope"; then
@@ -5319,15 +5333,15 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
         CAP_PROBE="$(read_capability_probe "$TREE/.codex-blocked-capability.probe")"
       fi
       rm -f "$TREE/.codex-blocked-capability.probe"
-      # Same rule as Sana's sentinels: Codex can leave a symlink too, and the
-      # old -f/head pair followed it into a permanent Linear comment. Remove it
+      # Same rule as Sana's sentinels: Codex can leave a link too, and the old
+      # -f/head pair followed it into a permanent Linear comment. Remove it
       # before the read; if the unlink fails, the read below must not happen.
-      if [ -L "$TREE/.codex-blocked-capability" ]; then
+      if _kind="$(sentinel_link_kind "$TREE/.codex-blocked-capability")"; then
         if rm -f "$TREE/.codex-blocked-capability" 2>/dev/null \
            && [ ! -e "$TREE/.codex-blocked-capability" ] && [ ! -L "$TREE/.codex-blocked-capability" ]; then
-          say "$ISSUE: .codex-blocked-capability ignored, it is a symlink; consumed without reading"
+          say "$ISSUE: .codex-blocked-capability ignored, it is a $_kind; consumed without reading"
         else
-          say "$ISSUE: .codex-blocked-capability ignored, it is a symlink that could not be removed; not read"
+          say "$ISSUE: .codex-blocked-capability ignored, it is a $_kind that could not be removed; not read"
         fi
       fi
       if sentinel_is_plain "$TREE/.codex-blocked-capability"; then
