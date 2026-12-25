@@ -116,8 +116,9 @@ def check_dm_email_opener(fields, body):
     first = first_word_match.group(1)
     if first == "I":
         return []
-    if (first in {"Hi", "Hello", "Hey", "Greetings", "Dear"}
-            and kind == "dm"):
+    if first in {"Hi", "Hello", "Hey", "Greetings", "Dear"}:
+        if kind == "email":
+            return []  # returns here: "Hi," would read as a name below
         return [{
             "rule": "greeting-opener",
             "line": 1,

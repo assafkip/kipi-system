@@ -167,11 +167,11 @@ def test_dm_greeting_is_refused_by_both_lints(tmp_path):
     assert "dm-greeting-opener" in results[1].stdout
 
 
-@pytest.mark.parametrize("greeting", ["Hey", "Hi"])
+@pytest.mark.parametrize("greeting", ["Hey", "Hi", "Hello", "Hey,", "Hi,", "Hello,", "Dear"])
 def test_an_email_may_greet_with_no_field_at_all(tmp_path, greeting):
     # His own habit with clients, and his ruling for a cold email (RULE-2026-09-10-A).
     results = _lint_with_both_formats(
-        tmp_path, f"{greeting} Sarah,\n\nyour queue post matched the pattern.", "email")
+        tmp_path, f"{greeting}{'' if greeting.endswith(',') else ' Sarah,'}\n\nyour queue post matched.", "email")
     assert [r.returncode for r in results] == [0, 0], [r.stdout for r in results]
 
 
