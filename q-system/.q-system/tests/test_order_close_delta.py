@@ -626,3 +626,116 @@ def test_the_receipt_name_is_the_carry_scripts_name():
     shell = (SCRIPTS / "receipt-carry-approval.sh").read_text()
     theirs = re.search(r"(?m)^RECEIPT_FRAGMENT_RE='(.*)'$", shell).group(1)
     assert theirs == delta.FRAGMENT_RE.pattern
+
+
+# A LEGACY LEDGER CAN BE THE CLOSE'S ONE RECEIPT (PR #1750, codex). In a repo whose .gitignore
+# ignores fragments, ledger_fragments.append_line writes the close row to the tracked
+# .prd-os/receipts.jsonl instead. The carry must take that append, and only that append.
+@pytest.fixture(scope="module")
+def legacy_closed(tmp_path_factory):
+    repo, *_ = run._world(tmp_path_factory.mktemp("legacy-close"), merged=False)
+    base = git(repo, "rev-list", "--max-parents=0", "HEAD")
+    (repo / "README.md").write_text("the change\n")
+    git(repo, "commit", "-qam", "the change")
+    (repo / ".gitignore").write_text("*.jsonl\n!.prd-os/receipts.jsonl\n")
+    ledger = repo / ".prd-os/receipts.jsonl"
+    ledger.write_text(json.dumps({"issue_id": "old", "closed_at": "2026-01-01T00:00:00Z",
+                                  "commit_sha": "0" * 40}) + "\n")
+    git(repo, "add", ".gitignore")
+    git(repo, "add", "-f", ".prd-os/receipts.jsonl")
+    git(repo, "commit", "-qm", "track the legacy receipt ledger")
+    approved = git(repo, "rev-parse", "HEAD")
+    run._ready(repo)
+    r = run._issue(repo, "close")
+    assert r.returncode == 0, r.stdout + r.stderr
+    receipt = json.loads(r.stdout)["receipt"]
+    assert receipt == ".prd-os/receipts.jsonl", receipt
+    git(repo, "add", "-f", ORDER, receipt, ".prd-os/gates.d")
+    git(repo, "commit", "-qm", "close the order")
+    return repo, base, approved, git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def at_legacy(legacy_closed):
+    repo, base, approved, close = legacy_closed
+    git(repo, "checkout", "-q", "-f", "-B", "legacy-case", close)
+    return repo, base, approved, close
+
+
+def test_a_close_row_appended_to_the_legacy_ledger_keeps_the_approval(at_legacy):
+    repo, base, approved, close = at_legacy
+    changed = git(repo, "diff", "--name-status", "--no-renames", approved, close).splitlines()
+    assert "M\t.prd-os/receipts.jsonl" in changed, changed
+    assert carry(repo, base, approved, close) == "carry"
+
+
+def test_an_empty_tracked_ledger_takes_the_first_close_row(tmp_path):
+    repo = tmp_path / "empty-ledger"
+    repo.mkdir()
+    (repo / ".prd-os").mkdir()
+    ledger = repo / ".prd-os/receipts.jsonl"
+    ledger.write_text("")
+    git(repo, "init", "-q")
+    git(repo, "add", "-f", ".prd-os/receipts.jsonl")
+    git(repo, "commit", "-qm", "an empty legacy ledger")
+    approved = git(repo, "rev-parse", "HEAD")
+    row = {"issue_id": "probe-1", "closed_at": "2026-01-02T00:00:00Z", "commit_sha": approved}
+    ledger.write_text(json.dumps(row) + "\n")
+    git(repo, "add", "-f", ".prd-os/receipts.jsonl")
+    git(repo, "commit", "-qm", "the first close row")
+    head = git(repo, "rev-parse", "HEAD")
+    assert delta.legacy_rows(repo, approved, head, ".prd-os/receipts.jsonl") == [row]
+
+
+def test_a_new_legacy_ledger_is_not_a_close_receipt(at_close):
+    """The fallback writer only appends to a ledger git already tracks, so an added one is not
+    the close's receipt."""
+    repo, base, approved = at_close
+    frag = repo / _receipt(repo)
+    row = json.loads(frag.read_text())
+    frag.unlink()
+    (repo / ".prd-os/receipts.jsonl").write_text(json.dumps(row) + "\n")
+    git(repo, "add", "-A", "-f", ".prd-os")
+    git(repo, "commit", "-q", "--amend", "--no-edit")
+    out = carry(repo, base, approved)
+    assert out.startswith("no: ") and ".prd-os/receipts.jsonl is not part of a close" in out, out
+
+
+def _legacy_refusal(repo, base, approved, change, why):
+    ledger = repo / ".prd-os/receipts.jsonl"
+    ledger.write_text(change(ledger.read_text()))
+    git(repo, "add", "-f", ".prd-os/receipts.jsonl")
+    git(repo, "commit", "-q", "--amend", "--no-edit")
+    out = carry(repo, base, approved)
+    assert out.startswith("no: ") and why in out, out
+
+
+LEGACY_REFUSALS = {
+    "an old row changed": (
+        lambda t: t.replace('"issue_id": "old"', '"issue_id": "other"', 1),
+        "changed a receipt that was there"),
+    "an old row removed": (lambda t: "".join(t.splitlines(True)[1:]), "changed a receipt that was there"),
+    "a row put in front": (
+        lambda t: json.dumps({"issue_id": "old", "closed_at": "2026-01-02T00:00:00Z"}) + "\n" + t,
+        "changed a receipt that was there"),
+    "an extra row for another order": (
+        lambda t: t + json.dumps({"issue_id": "probe-2", "closed_at": "2026-01-02T00:00:00Z",
+                                  "commit_sha": "1" * 40}) + "\n",
+        "does not close probe-1"),
+    "a second close row": (
+        lambda t: t + json.dumps({"issue_id": "probe-1", "closed_at": "2026-01-02T00:00:00Z",
+                                  "commit_sha": "1" * 40}) + "\n",
+        "not one close and its reopens"),
+    "an appended line is no JSON": (lambda t: t + "import os\n", "no receipt"),
+    "a row with no newline at the end": (
+        lambda t: t + json.dumps({"issue_id": "probe-1", "closed_at": "2026-01-02T00:00:00Z",
+                                  "commit_sha": "1" * 40}),
+        "has a line that is no receipt"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LEGACY_REFUSALS))
+def test_only_the_close_row_may_be_appended_to_the_legacy_ledger(at_legacy, case):
+    repo, base, approved, _close = at_legacy
+    change, why = LEGACY_REFUSALS[case]
+    _legacy_refusal(repo, base, approved, change, why)

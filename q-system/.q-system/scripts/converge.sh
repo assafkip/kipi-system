@@ -807,7 +807,7 @@ order_close_build_index() {
     else
       GIT_INDEX_FILE="$idx" git -C "$tree" update-index --force-remove -- "$path" 2>>"$LOG" || return 1
     fi
-  done < <({ git -C "$tree" ls-tree -r --name-only "$pre_tree" 2>/dev/null
+  done < <({ git -C "$tree" ls-tree -r --name-only "$pre_tree" -- .prd-os 2>/dev/null
              git -C "$tree" ls-files --cached --others --exclude-standard -- .prd-os 2>/dev/null
            } | sort -u)
   return 0
@@ -838,12 +838,15 @@ order_close_path_allowed() {
 }
 
 # order_close_snapshot_tree <tree> <temp-index>
-# The working tree as it stands BEFORE this close runs, including untracked files. The close uses
-# it as the base of a three-way merge, so a change a worker staged before the transaction is not
-# attributed to this close.
+# The working tree as it stands BEFORE this close runs, including untracked files and tracked
+# files the repo's .gitignore now ignores. Seeding the private index from HEAD is what keeps an
+# ignored-but-tracked legacy receipt ledger in the snapshot: an empty index plus `git add` treats
+# it as an ignored untracked file, drops it, and the runner's append then reads as a pre-existing
+# add (PR #1750 review, codex). The close uses this tree as the base of a three-way merge, so a
+# change a worker staged before the transaction is not attributed to this close.
 order_close_snapshot_tree() {
   local tree="$1" idx="$2"
-  GIT_INDEX_FILE="$idx" git -C "$tree" read-tree --empty 2>>"$LOG" || return 1
+  GIT_INDEX_FILE="$idx" git -C "$tree" read-tree HEAD 2>>"$LOG" || return 1
   GIT_INDEX_FILE="$idx" git -C "$tree" add -A -- .prd-os 2>>"$LOG" || return 1
   GIT_INDEX_FILE="$idx" git -C "$tree" write-tree 2>>"$LOG"
 }

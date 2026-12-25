@@ -100,11 +100,20 @@ if cmd == "close":
     spec.write_text(spec.read_text().replace("status: in-progress", "status: closed", 1))
     Path(os.environ["FAKE_ORDER_STATUS_FILE"]).write_text("closed")
     head = os.popen("git -C '%s' rev-parse HEAD" % tree).read().strip()
-    stamp = hashlib.sha256(("%d-%d" % (os.getpid(), time.time_ns())).encode()).hexdigest()[:16]
-    frag = tree / (".prd-os/receipts.d/20261225T000000000000Z-receipt-%s.jsonl" % stamp)
-    frag.parent.mkdir(parents=True, exist_ok=True)
-    frag.write_text(json.dumps({"issue_id": "ASK-999", "closed_at": datetime.now(timezone.utc).isoformat(),
-                                "commit_sha": head}) + "\n")
+    row = json.dumps({"issue_id": "ASK-999", "closed_at": datetime.now(timezone.utc).isoformat(),
+                      "commit_sha": head})
+    if os.environ.get("FAKE_ORDER_LEGACY_LEDGER") == "1":
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "ledger_fragments", os.environ["FAKE_LEDGER_FRAGMENTS"])
+        ledger_fragments = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ledger_fragments)
+        ledger_fragments.append_line(tree / ".prd-os/receipts.jsonl", row, kind="receipt")
+    else:
+        stamp = hashlib.sha256(("%d-%d" % (os.getpid(), time.time_ns())).encode()).hexdigest()[:16]
+        frag = tree / (".prd-os/receipts.d/20261225T000000000000Z-receipt-%s.jsonl" % stamp)
+        frag.parent.mkdir(parents=True, exist_ok=True)
+        frag.write_text(row + "\n")
     sys.exit(0)
 sys.exit(2)
 PY
@@ -129,6 +138,52 @@ make_repo() {  # make_repo <dir> <origin> <tree>
   git -C "$3" push -q -u origin sana/ask-999
 }
 
+seed_legacy_ledger() {  # seed_legacy_ledger <ignored|unignored>
+  local dir="$CASE/tree" mode="$1"
+  if [ "$mode" = unignored ]; then
+    printf '*.jsonl\n!.prd-os/receipts.jsonl\n' > "$dir/.gitignore"
+  else
+    printf '*.jsonl\n' > "$dir/.gitignore"
+  fi
+  mkdir -p "$dir/.prd-os"
+  printf '%s\n' '{"issue_id":"ASK-001","closed_at":"2026-01-01T00:00:00+00:00","commit_sha":"deadbeef"}' \
+    > "$dir/.prd-os/receipts.jsonl"
+  git -C "$dir" add -- .gitignore
+  git -C "$dir" add -f -- .prd-os/receipts.jsonl
+  git -C "$dir" commit -qm "track the legacy receipt ledger"
+  git -C "$dir" push -q origin sana/ask-999
+}
+
+check_legacy_delivery() {  # check_legacy_delivery <case-name> <pr>
+  local name="$1" pr="$2" origin_order origin_receipts close_paths delta
+  origin_order="$(git --git-dir="$CASE/origin.git" show sana/ask-999:.prd-os/issues/ASK-999.md)"
+  case "$origin_order" in
+    *"status: closed"*) ;;
+    *) fail "$name: origin does not read closed: $origin_order" ;;
+  esac
+  origin_receipts="$(git --git-dir="$CASE/origin.git" show sana/ask-999:.prd-os/receipts.jsonl)"
+  case "$origin_receipts" in
+    *'"issue_id": "ASK-999"'*) ;;
+    *) fail "$name: the delivered legacy ledger holds no close row: $origin_receipts" ;;
+  esac
+  case "$origin_receipts" in
+    *'"issue_id":"ASK-001"'*) ;;
+    *) fail "$name: the delivered legacy ledger lost its old rows: $origin_receipts" ;;
+  esac
+  close_paths="$(git -C "$CASE/tree" diff --name-only HEAD~1 HEAD)"
+  case "$close_paths" in
+    *.prd-os/receipts.jsonl*) ;;
+    *) fail "$name: the close commit does not hold the legacy ledger: $close_paths" ;;
+  esac
+  case "$close_paths" in
+    *.prd-os/receipts.d/*) fail "$name: the fallback close also wrote a fragment: $close_paths" ;;
+  esac
+  delta="$(python3 "$ROOT/q-system/.q-system/scripts/order-close-delta.py" "$CASE/tree" \
+    "$(git -C "$CASE/tree" rev-parse HEAD~1)" "$(git -C "$CASE/tree" rev-parse HEAD)")"
+  [ "$delta" = "order-close ASK-999" ] \
+    || fail "$name: the delivered legacy close cannot carry its approval: $delta"
+}
+
 new_case() {  # new_case <name>
   CASE="$WORK/$1"
   mkdir -p "$CASE/state/pr-reviews"
@@ -138,6 +193,7 @@ new_case() {  # new_case <name>
   export FAKE_ORDER_TREE="$CASE/tree" FAKE_ORDER_RUNNER_LOG="$CASE/runner.log"
   export FAKE_ORDER_STATUS_FILE="$CASE/order-status" FAKE_ORDER_FILE=".prd-os/issues/ASK-999.md"
   export FAKE_ORDER_REQUIRED_RED=0
+  export FAKE_ORDER_LEGACY_LEDGER=0 FAKE_LEDGER_FRAGMENTS="$ROOT/plugins/kipi-dsse/scripts/ledger_fragments.py"
   unset FAKE_ORDER_BARRIER_DIR
   : > "$FAKE_GHLOG"; : > "$FAKE_PAGES"; : > "$FAKE_ORDER_RUNNER_LOG"
   echo false > "$FAKE_ARMED_FILE"; echo 0 > "$FAKE_MERGE_RC_FILE"
@@ -475,6 +531,31 @@ grep -q 'approved and auto-merge armed' "$FAKE_PAGES" \
 grep -q 'not confirmed on origin' "$FAKE_PAGES" \
   || fail "stale-fetch-retry: the page does not say delivery is unconfirmed: $(cat "$FAKE_PAGES")"
 if [ "$FAILS" = "0" ]; then ok "a failed fetch cannot certify a close-retry from a stale ref"; fi
+
+# 11. The fallback writer appends the close row to a tracked .prd-os/receipts.jsonl when
+# .gitignore ignores the fragment directory. The pre-close snapshot must see that ignored but
+# tracked ledger, or the runner's own append is mistaken for a pre-existing add.
+new_case legacy_fallback
+make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
+echo in-progress > "$FAKE_ORDER_STATUS_FILE"
+seed_legacy_ledger ignored
+export FAKE_ORDER_LEGACY_LEDGER=1
+run_converge "$CASE/repo" 214 "$CASE/out"
+export FAKE_ORDER_LEGACY_LEDGER=0
+check_legacy_delivery legacy-fallback 214
+if [ "$FAILS" = "0" ]; then ok "an ignored but tracked legacy ledger is delivered and carries"; fi
+
+# 12. The same fallback with the legacy ledger unignored. The close carries the ledger append,
+# and order-close-delta must accept that append rather than demand a receipt fragment.
+new_case legacy_carry
+make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
+echo in-progress > "$FAKE_ORDER_STATUS_FILE"
+seed_legacy_ledger unignored
+export FAKE_ORDER_LEGACY_LEDGER=1
+run_converge "$CASE/repo" 215 "$CASE/out"
+export FAKE_ORDER_LEGACY_LEDGER=0
+check_legacy_delivery legacy-carry 215
+if [ "$FAILS" = "0" ]; then ok "an unignored legacy ledger append carries its approval"; fi
 
 if [ "$FAILS" -ne 0 ]; then
   echo "FAIL: $FAILS order-close assertion(s)"
