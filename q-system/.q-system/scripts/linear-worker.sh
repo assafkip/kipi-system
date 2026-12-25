@@ -260,6 +260,11 @@ ENV_HALT_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-env-halt.$$"
 # real outage into ordinary output and the issue is charged for it. Same defect
 # as the marker, pointed at the ledger instead of the alert.
 RUN_OUT_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-runout.$$"
+# A RUN WHOSE STOP-AND-REPORT COMMENT WAS REJECTED IS NOT A COMPLETE RUN.
+# The reason is that exit's whole product; if Linear refused it, the direct
+# caller must not read the closing "run complete" + exit 0 as success. A file
+# because the loop is a pipe subshell, like the two markers above.
+STOP_POST_FAILED_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-stop-post-failed.$$"
 # PROOF THIS RUN HEARD THE RUNNER ANSWER, the only thing that may re-arm the
 # once-per-outage page (PR #421 round 5, major). The release after the loop used
 # to be unconditional, so a tick that SKIPPED every ready issue (attempt cap,
@@ -615,7 +620,7 @@ run_bounded() {  # run_bounded <seconds> <cmd...>
 #   - A run killed at the wall clock threw its tree away and the retry started
 #     from scratch; a WIP commit lets the next attempt in this reused tree resume.
 # THE SENTINELS NEVER RIDE ALONG, and .gitignore alone does not keep them out
-# (PR #912 review round 1): it lists the three sentinels but not their .probe
+# (PR #912 review round 1): it lists the runner sentinels but not their .probe
 # files. A committed probe reaches a public branch, and when the worker later
 # consumes it the deleted tracked file reads dirty, so position_tree_on_pr_head
 # refuses every later round. Every runner-to-worker file is excluded by pathspec.
@@ -626,7 +631,7 @@ run_bounded() {  # run_bounded <seconds> <cmd...>
 # .sana-blocked-capability on main, the clear deleted it before every dispatch,
 # already_done_exit did not filter it, and every no-change Chief answer read
 # "the diff wins" and was charged (ASK-7669 escaped only by assume-unchanged).
-RUNNER_DISPATCH_CLEARED=(.sana-needs-scope .sana-blocked-capability .sana-already-done .sana-dispute.json)
+RUNNER_DISPATCH_CLEARED=(.sana-needs-scope .sana-blocked-capability .sana-already-done .sana-stop-report .sana-dispute.json)
 RUNNER_SENTINEL_EXCLUDES=()
 for _s in "${RUNNER_DISPATCH_CLEARED[@]}" .codex-blocked-capability .linear-claims.json; do
   RUNNER_SENTINEL_EXCLUDES+=(":(exclude)$_s*")
@@ -3078,12 +3083,12 @@ DONE=0
 # Now that the path carries `$$` this clears only OUR OWN file, which is what
 # makes it safe to run while another worker is mid-loop. The unsuffixed name is
 # swept too: it is what pre-upgrade runs wrote, and nothing reads it any more.
-rm -f "$ENV_HALT_FILE" "$RUN_OUT_FILE" "$RUNNER_OK_FILE" "$STATE_DIR/linear-worker-env-halt" 2>/dev/null || true
+rm -f "$ENV_HALT_FILE" "$RUN_OUT_FILE" "$RUNNER_OK_FILE" "$STOP_POST_FAILED_FILE" "$STATE_DIR/linear-worker-env-halt" 2>/dev/null || true
 # AND ANY PAIR WHOSE PID IS DEAD (PR #421 round 1, minor). A run killed
 # mid-loop (launchd reap, SIGKILL, reboot) never reaches its own clear, and
 # nothing else ever removed its files. A live worker's pair is left alone:
 # `kill -0` answers for the pid, and a pid cannot be reused while its owner runs.
-for _stale in "$STATE_DIR"/linear-worker-env-halt.* "$STATE_DIR"/linear-worker-runout.* "$STATE_DIR"/linear-worker-runner-ok.*; do
+for _stale in "$STATE_DIR"/linear-worker-env-halt.* "$STATE_DIR"/linear-worker-runout.* "$STATE_DIR"/linear-worker-runner-ok.* "$STATE_DIR"/linear-worker-stop-post-failed.*; do
   [ -e "$_stale" ] || continue
   _pid="${_stale##*.}"
   case "$_pid" in ''|*[!0-9]*) continue ;; esac
@@ -4669,9 +4674,8 @@ that will outlast the time left. Time spent waiting on background work after you
    OPEN IT BEFORE YOUR TURN ENDS. Never finish on \"I'll open the PR once X finishes\" -- your turn
    ends there and the PR never exists, so the review never runs and the work is stranded (observed
    on ASK-184). If a check is still running, open the PR FIRST and post the result as a comment.
-7. If you cannot finish, REFUSE IN A FILE, not only in prose. TWO different files, and
-   picking the right one decides who acts next, so do not guess (and a third, c, when
-   the right answer is not a repo change at all):
+7. If you cannot finish, WRITE THE REASON IN A FILE, not only in prose. FOUR different
+   files, and picking the right one decides who acts next, so do not guess:
 
    a) THE SPEC IS WRONG (unbounded, contradictory, names files that do not exist,
       no achievable outcome). The environment is fine; the issue is not workable as written:
@@ -4719,6 +4723,13 @@ that will outlast the time left. Time spent waiting on background work after you
       Ending with no diff and NO file is the one wrong ending: the worker cannot tell
       it from giving up, so it charges an attempt and dispatches the issue again
       (31 runs in 7 days to 2026-12-21, ASK-7373 and ASK-7668 among them).
+
+   d) THE DOR'S OWN STOP CLAUSE FIRED. The spec is fine and the runner is equipped;
+      the Check you ran says the diagnosis is wrong, the work belongs elsewhere, or
+      there is nothing to build. This is not a refusal:
+        printf '%s' \"<what the check showed, and where the fault actually sits>\" > $TREE/.sana-stop-report
+      The worker posts that reason on the ticket and records this run as a
+      stop-and-report attempt, not as a silent no-output one.
 
    Choosing (a) when it is really (b) is the costly mistake: it throws away a good
    spec and hides the real constraint. Ask yourself: would a perfectly written DoR
@@ -5000,6 +5011,50 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       requeue_issue "$ISSUE" fail "claude run failed rc=$rc, attempt $N2 of $MAX_ATTEMPTS"
     fi
     fi
+  fi
+
+  # 4a-2. A STOP-AND-REPORT IS A RESULT, NOT SILENCE (ASK-7495).
+  #
+  # A DoR can carry a stop clause: "run this check; if it shows the diagnosis is
+  # wrong, stop." The builder then exits 0 with no diff, which step 5 used to
+  # read as "run exited 0 but opened no PR (no output)" -- the same shape as a
+  # crash, and the reason in the final message died with the session.
+  #
+  # A FILE, not a grep of the run log, for the same reason the refusal sentinels
+  # are files: parsing prose would make the loop depend on the model phrasing its
+  # stop a particular way. This only CAPTURES and CONSUMES the reason; step 5's
+  # no-PR branch decides whether it is used, so a run that left a diff keeps the
+  # diff and a run that also refused keeps the refusal.
+  # RESET PER ISSUE. The loop reuses every variable across iterations.
+  STOP_WHY=""
+  STOP_FILE="$TREE/.sana-stop-report"
+  # -f FOLLOWS A SYMLINK, and head follows it too (ASK-7495 review round 1,
+  # major): a runner could point the sentinel at any worker-readable file and
+  # have the worker publish it to a permanent Linear comment. -L rejects the
+  # link before either read; -f still rejects directories, FIFOs and devices.
+  # A HARD LINK is the same move past those tests (ASK-7495 review round 4,
+  # major): `ln <worker-readable secret> .sana-stop-report` is an ordinary file
+  # to -f and -L, so the link count is the only thing left to check. A sentinel
+  # the builder wrote has one name; a second name means another file.
+  STOP_UNSAFE=""
+  if [ "${PRIMARY_RC:-1}" = "0" ] && [ -L "$STOP_FILE" ]; then
+    say "$ISSUE: .sana-stop-report ignored, it is a symlink; counted as a normal no-PR run"
+    STOP_UNSAFE=symlink
+  fi
+  if [ "${PRIMARY_RC:-1}" = "0" ] && [ -f "$STOP_FILE" ] && [ ! -L "$STOP_FILE" ]; then
+    if [ -n "$(find "$STOP_FILE" -links +1 -print -quit 2>/dev/null)" ]; then
+      say "$ISSUE: .sana-stop-report ignored, it has multiple hard links; counted as a normal no-PR run"
+      STOP_UNSAFE=hardlink
+    fi
+  fi
+  if [ "${PRIMARY_RC:-1}" = "0" ] && [ -f "$STOP_FILE" ] && [ ! -L "$STOP_FILE" ] \
+     && [ -z "$STOP_UNSAFE" ]; then
+    STOP_WHY="$(head -c 6000 "$STOP_FILE" 2>/dev/null)"
+  fi
+  rm -f "$STOP_FILE"
+  if [ -n "$STOP_WHY" ] && [ -z "$(printf '%s' "$STOP_WHY" | tr -d '[:space:]')" ]; then
+    say "$ISSUE: .sana-stop-report ignored, it holds no reason; counted as a normal no-PR run"
+    STOP_WHY=""
   fi
 
   # 4a. HALT, DO NOT MARCH ON (ASK-873). Every issue after this one would meet
@@ -5802,6 +5857,47 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
       printf '%s|%s|%s' "$ISSUE" "$DONE" "the same no-PR fault ($SHAPE_KEY) on $ENV_SHAPE_TICKETS different tickets inside an hour" > "$ENV_HALT_FILE" 2>/dev/null || true
       SHAPE_HALT=1
+    elif [ -n "$STOP_WHY" ]; then
+      # A STOP IS AN ATTEMPT WITH A REASON, NOT A SILENT NO-OUTPUT. The builder
+      # ran the DoR's own check and stopped, which is a result, so it is recorded
+      # as this run's attempt -- a ticket that keeps stopping reaches the cap and
+      # cap-ladder.py takes it instead of an empty exit. The ledger's `why` names
+      # the stop instead of "(no output)", and the reason is on the ticket for a
+      # human at the cap: the RCA packet has no Linear comment reader.
+      STOP_NOTE="**Stop-and-report on this issue's DoR stop clause.** The builder ran the Check and stopped as instructed; it left no PR.
+
+$STOP_WHY
+
+This run is recorded in the attempts ledger with that stop reason, not as a silent no-output exit. If the same stop repeats, the attempts cap routes it to cap-ladder; the reason stays on this ticket for a human at the cap."
+      if python3 "$SYNC" progress "$ISSUE" "$STOP_NOTE" --agent "$AGENT" >/dev/null 2>&1; then
+        say "$ISSUE: stopped on its DoR stop clause; the reason is posted to the ticket and the ledger records a stop-and-report"
+        # THE LEDGER REASON IS A CLOSED VOCABULARY, NOT THE AGENT'S TEXT
+        # (ASK-7495 review round 1, major). converge.sh forwards this value into
+        # the NOTIFY page and alert-to-linear.py can file that as its own
+        # permanent ticket, so arbitrary check output here escapes the intended
+        # issue. The detailed reason stays above, on this issue; the ledger
+        # carries a fixed phrase that names the stop and where the reason lives.
+        bump_attempt "$ISSUE" "stop-and-report: the DoR stop clause fired; the reason is on the ticket for a human at the cap"
+        N3="$(attempts_for "$ISSUE")"
+        if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
+          requeue_issue "$ISSUE" cap "stopped on DoR stop clause, attempt $N3 of $MAX_ATTEMPTS"
+        else
+          requeue_issue "$ISSUE" stop "stopped on DoR stop clause, attempt $N3 of $MAX_ATTEMPTS"
+        fi
+      else
+        # THE REASON IS THIS EXIT'S PRODUCT. A rejected mutation means it did
+        # not reach the ticket, so do not claim it did and do not charge the
+        # stop. env_halt is the infrastructure path: converge exits 9 with
+        # nothing charged and no exit-7 page, and the next run re-runs the
+        # Check and tries the comment again. The reason itself is kept in this
+        # run's log rather than posted as a fabricated success.
+        say "$ISSUE: STOP-AND-REPORT NOT POSTED -- the Linear comment write failed; no stop attempt charged (env_halt)"
+        printf '%s\n' "$STOP_WHY" >> "$LOG"
+        ENV_FAIL="the stop-and-report comment was not posted (Linear write failed)"
+        printf '%s' "$ISSUE" > "$STOP_POST_FAILED_FILE" 2>/dev/null || true
+        python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+        python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
+      fi
     else
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
@@ -5963,6 +6059,16 @@ if [ -f "$RUNNER_OK_FILE" ]; then
   env_alert_release "$STATE_DIR"
 fi
 rm -f "$RUNNER_OK_FILE" 2>/dev/null || true
+# A STOP-AND-REPORT WHOSE COMMENT LINEAR REJECTED IS NOT A COMPLETE RUN
+# (ASK-7495 review round 2, major). The branch above already set env_halt and
+# charged nothing; without this, a direct worker caller still saw the closing
+# success line and exit 0 after the reason failed to reach the ticket.
+if [ -f "$STOP_POST_FAILED_FILE" ]; then
+  STOP_POST_FAILED_ISSUE="$(cat "$STOP_POST_FAILED_FILE" 2>/dev/null)"
+  rm -f "$STOP_POST_FAILED_FILE" 2>/dev/null || true
+  say "worker: NOT COMPLETE -- the stop-and-report reason for ${STOP_POST_FAILED_ISSUE:-an issue} was not posted to Linear; no attempt was charged (env_halt), and the next run tries again."
+  exit 9
+fi
 say "worker: run complete"
 # The `exit 0` below is the last statement INSIDE the ASK-351 brace, and it has to
 # stay last and stay unconditional: it is what stops bash from ever reading this

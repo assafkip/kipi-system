@@ -79,6 +79,8 @@ no_pr_route() {
   case "${1:-}" in
     "refused by the worker:"*)
       printf 'refused-spec\tthe worker refused the spec; the ticket is held at its refusal label and linear-dor-drafter.py re-scopes needs-scope tickets' ;;
+    "stop-and-report:"*)
+      printf 'stop-and-report\tthe builder stopped on the DoR stop clause; cap-ladder.py takes the ticket at the attempts cap, and the reason is on the ticket for a human at the cap' ;;
     "base-red:"*)
       printf 'base-red\tthe same test is red on clean main; no attempt is charged, ticket_step0.py holds the ticket and base_red.py releases it when the test is green, and slack-notify names the test once' ;;
     *"commit refused by"*)

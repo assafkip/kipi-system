@@ -221,6 +221,7 @@ q-system/output/.update-check-*
 .sana-needs-scope
 .sana-blocked-capability
 .sana-already-done
+.sana-stop-report
 .sana-dispute.json
 .codex-blocked-capability
 
