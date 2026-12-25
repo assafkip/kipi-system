@@ -117,6 +117,7 @@ case " $* " in
     case "$TEST_OPUS" in
       up) echo "opus work" > opus-did-this.txt; echo "Done." ;;
       refuse) printf '%s' "${TEST_REFUSAL:-no kipi-system checkout here}" > .codex-blocked-capability; echo "Not equipped either." ;;
+      refuse-sana) printf '%s' "${TEST_REFUSAL:-no kipi-system checkout here}" > .sana-blocked-capability; echo "Not equipped either." ;;
       crash) exit 1 ;;
       down) echo "You've hit your weekly limit · resets Sep 29 at 2pm (America/Los_Angeles)" ;;
     esac
@@ -245,6 +246,7 @@ start scenario opus-crash        down  down  crash
 start scenario ladder-codex-down down  down  up '{"ASK-811": {"ladder_runner_codex": true}}'
 start scenario ladder-all-down   down  down  down '{"ASK-811": {"ladder_runner_codex": true}}'
 start scenario ladder-opus-crash down  down  crash '{"ASK-811": {"ladder_runner_codex": true}}'
+start bedrock_scenario ladder-opus-refuse-sana down down refuse-sana down down claude '{"ASK-811": {"ladder_runner_codex": true}}'
 start bedrock_scenario ladder-credits-ergo credits credits up up down claude '{"ASK-811": {"ladder_runner_codex": true}}'
 start bedrock_scenario ladder-credits-ergo-no credits credits up refuse down claude '{"ASK-811": {"ladder_runner_codex": true}}'
 start bedrock_scenario ladder-ergo-fall-kimi-no credits credits up down refuse-sana claude '{"ASK-811": {"ladder_runner_codex": true}}'

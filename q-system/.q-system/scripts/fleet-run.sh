@@ -318,7 +318,7 @@ own_build_tmp() {
 # repos keep working. The worker commits after this returns.
 BUILD_GIT_ENV=()
 build_git_guard_start() {  # build_git_guard_start <tmp> <tree>
-  local tmp="$1" tree="$2" bindir="$1/git-guard-bin" hooks="$1/git-hooks" n guards parent
+  local tmp="$1" tree="$2" bindir="$1/git-guard-bin" hooks="$1/git-hooks" n guards parent gitdir include target_conf
   mkdir -p "$bindir" "$hooks" 2>/dev/null || return 1
   cat > "$bindir/git" <<'SH'
 #!/usr/bin/env bash
@@ -409,9 +409,20 @@ SH
     case ":$guards:" in *":$parent:"*) ;; *) guards="${guards:+$guards:}$parent" ;; esac
   fi
   case ":$guards:" in *":$bindir:"*) ;; *) guards="${guards:+$guards:}$bindir" ;; esac
+  # Scope the guard's hooks to THIS repo, not every repo the builder touches.
+  # A plain core.hooksPath here replaced the hooks of every temp/fixture repo a
+  # build tests. The conditional include is loaded by every child git, but it
+  # names only the build tree's git dir, so an absolute git still meets the
+  # reference-transaction backstop there while other repos keep their hooks.
+  gitdir="$(git -C "$tree" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
+  [ -n "$gitdir" ] || return 1
+  include="$tmp/git-guard-include.conf"
+  target_conf="$tmp/git-guard-target.conf"
+  git config -f "$target_conf" core.hooksPath "$hooks" 2>/dev/null || return 1
+  git config -f "$include" "includeIf.gitdir:$gitdir.path" "$target_conf" 2>/dev/null || return 1
   BUILD_GIT_ENV=(env "PATH=$bindir:$PATH" "KIPI_BUILD_TREE=$tree" "KIPI_FLEET_GIT_GUARD_DIR=$bindir"
     "KIPI_FLEET_GIT_GUARD_DIRS=$guards"
-    "GIT_CONFIG_COUNT=$((n+1))" "GIT_CONFIG_KEY_$n=core.hooksPath" "GIT_CONFIG_VALUE_$n=$hooks")
+    "GIT_CONFIG_COUNT=$((n+1))" "GIT_CONFIG_KEY_$n=include.path" "GIT_CONFIG_VALUE_$n=$include")
 }
 
 # If a build moved its branch anyway (a git the wrapper and hook could not see),

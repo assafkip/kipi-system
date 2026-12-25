@@ -835,13 +835,14 @@ record_bedrock_run() {  # <requested link> <run output> <rc> -> sets BUILT_NAME
   fi
 }
 second_seat_run() {
-  local prompt="$1" label="$2" wip="${3:-}" link cmd settings run_prompt tree_was head moved why rc=1 commit_rc=0 falls="" BUILT_NAME=""
+  local prompt="$1" label="$2" wip="${3:-}" link cmd settings run_prompt tree_was head moved why rc=1 commit_rc=0 falls="" BUILT_NAME="" attempted=""
   SEAT_NAME=""; SEAT_DOWN=""
   for link in $SECOND_RUNNER_CHAIN; do
     # ONE PASS ASKS EACH RUNNER ONCE (ASK-3817). Rung 2 and the capability
     # hand-over can both walk this chain in one pass; a link already asked is
     # not asked again, whether it answered or was down.
     case " ${SECOND_RUNNER_ASKED:-} " in *" $link "*) continue ;; esac
+    attempted=1
     mark_runner_asked "$link"
     # A Bedrock link this pass already asked is not asked again. The door already
     # walked the rest when it exited 75, so that also skips every later one.
@@ -893,12 +894,23 @@ second_seat_run() {
          && [ ! -f "$TREE/.sana-blocked-capability" ]; then
       why="exited $rc with no answer"
     else
+      # An ANSWER, including a refusal. The later hand-over finds every link
+      # already asked; it must read this answer, not an empty walk as an outage.
+      SECOND_RUNNER_LAST_ANSWER="$SEAT_NAME"
+      SECOND_RUNNER_LAST_RC="$rc"
       return "$rc"
     fi
     falls="${falls:+$falls; }$link: $why"
     second_runner_outage_log "$link" "$why"
     say "$ISSUE $link is unavailable ($why)"
   done
+  if [ -z "$attempted" ] && [ -n "${SECOND_RUNNER_LAST_ANSWER:-}" ]; then
+    # Rung 2 already asked the whole chain and its last link answered. This
+    # hand-over has nothing left to launch; it is still that runner's answer.
+    SEAT_NAME="$SECOND_RUNNER_LAST_ANSWER"
+    SEAT_DOWN=""
+    return "${SECOND_RUNNER_LAST_RC:-0}"
+  fi
   SEAT_DOWN="${falls:-no runner on the chain}"
   return "$rc"
 }
@@ -4892,6 +4904,7 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
   primary_run() {
     BEDROCK_ASKED=""
     SECOND_RUNNER_ASKED=""
+    SECOND_RUNNER_LAST_ANSWER=""; SECOND_RUNNER_LAST_RC=0
     SEAT_DOWN=""
     RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
     # A finish runs on the Claude seat with tools. This guard is before both the

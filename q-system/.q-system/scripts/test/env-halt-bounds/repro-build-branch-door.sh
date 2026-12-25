@@ -72,3 +72,30 @@ run_case reset 'git reset --mixed origin/main'
 run_case checkout 'git checkout other'
 run_case rebase 'git rebase origin/main'
 run_case amend 'git commit --amend --no-edit --allow-empty'
+
+# The guard's reference-transaction hook belongs to the build tree only. A
+# builder's own temp repo must keep its repo-local pre-commit hook; before the
+# fix, the exported GIT_CONFIG_* core.hooksPath replaced it in every repo.
+tree="$(mkcase hook-scope)"
+HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state-hook-scope" KIPI_OPENCODE_BIN="$WORK/stub/opencode" \
+  KIPI_BEDROCK_PROBE=true TEST_HOOK_MARKER="$WORK/hook-scope.marker" \
+  TEST_ABS_GIT_MARKER="$WORK/hook-scope-abs.rc" GIT_EDITOR=true \
+  TEST_GIT_CMD='tmp="$(mktemp -d)"
+git init --quiet "$tmp/r"
+git -C "$tmp/r" config user.email t@t
+git -C "$tmp/r" config user.name t
+git -C "$tmp/r" config core.hooksPath "$tmp/r/.git/hooks"
+printf "#!/bin/sh\ntouch \"$TEST_HOOK_MARKER\"\n" > "$tmp/r/.git/hooks/pre-commit"
+chmod +x "$tmp/r/.git/hooks/pre-commit"
+echo x > "$tmp/r/f"
+git -C "$tmp/r" add f
+git -C "$tmp/r" commit --quiet -m "fixture [no-issue: test]"
+/usr/bin/git update-ref refs/heads/build-door-probe HEAD >/dev/null 2>&1
+echo $? > "$TEST_ABS_GIT_MARKER"
+' \
+  bash "$FLEET" build --model bedrock:us.amazon.ergo-1.0 --dir "$tree" -- "build" > "$WORK/hook-scope.out" 2>&1
+abs_rc="$(cat "$WORK/hook-scope-abs.rc" 2>/dev/null || echo missing)"
+repo_hook="$([ -f "$WORK/hook-scope.marker" ] && echo 1 || echo 0)"
+[ "$abs_rc" != 0 ] && [ "$abs_rc" != missing ] || repo_hook=0
+printf 'hook-scope repo_hook=%s\n' "$repo_hook"
+printf 'hook-scope-absolute-git rc=%s\n' "$abs_rc"
