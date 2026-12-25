@@ -318,7 +318,7 @@ own_build_tmp() {
 # repos keep working. The worker commits after this returns.
 BUILD_GIT_ENV=()
 build_git_guard_start() {  # build_git_guard_start <tmp> <tree>
-  local tmp="$1" tree="$2" bindir="$1/git-guard-bin" hooks="$1/git-hooks" n
+  local tmp="$1" tree="$2" bindir="$1/git-guard-bin" hooks="$1/git-hooks" n guards parent
   mkdir -p "$bindir" "$hooks" 2>/dev/null || return 1
   cat > "$bindir/git" <<'SH'
 #!/usr/bin/env bash
@@ -366,8 +366,12 @@ if [ -n "$target" ]; then
   esac
 fi
 old=${IFS-}; IFS=:
+guards="${KIPI_FLEET_GIT_GUARD_DIRS:-}"
 for d in $PATH; do
   [ -n "$d" ] && [ -f "$d/git" ] && [ -x "$d/git" ] || continue
+  if [ -n "$guards" ]; then
+    case ":$guards:" in *":$d:"*) continue ;; esac
+  fi
   [ "$d/git" -ef "$self" ] && continue
   IFS=$old
   exec "$d/git" "$@"
@@ -397,7 +401,16 @@ exit 0
 SH
   chmod +x "$hooks/reference-transaction" 2>/dev/null || return 1
   n="${GIT_CONFIG_COUNT:-0}"; case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  # A nested build has both guards on PATH. Carry every guard directory down so
+  # the inner and outer wrappers skip each other instead of execing back and forth.
+  guards="${KIPI_FLEET_GIT_GUARD_DIRS:-}"
+  parent="${KIPI_FLEET_GIT_GUARD_DIR:-}"
+  if [ -n "$parent" ]; then
+    case ":$guards:" in *":$parent:"*) ;; *) guards="${guards:+$guards:}$parent" ;; esac
+  fi
+  case ":$guards:" in *":$bindir:"*) ;; *) guards="${guards:+$guards:}$bindir" ;; esac
   BUILD_GIT_ENV=(env "PATH=$bindir:$PATH" "KIPI_BUILD_TREE=$tree" "KIPI_FLEET_GIT_GUARD_DIR=$bindir"
+    "KIPI_FLEET_GIT_GUARD_DIRS=$guards"
     "GIT_CONFIG_COUNT=$((n+1))" "GIT_CONFIG_KEY_$n=core.hooksPath" "GIT_CONFIG_VALUE_$n=$hooks")
 }
 

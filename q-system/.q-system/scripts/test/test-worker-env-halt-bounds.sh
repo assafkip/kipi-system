@@ -86,6 +86,7 @@ want "ladder-credits-ergo calls=codex:primary,codex:secondary,ergo continued=0 p
 want "ladder-credits-ergo-build: commits=1 halted=0" "rung 2 gives a build by Ergo, committed under its name, and the run is not halted"
 want "ergo-down-kimi-up-build: ergo=0 kimi=1" "a Kimi build is committed under Kimi's name"
 want "ladder-credits-ergo-no calls=codex:primary,codex:secondary,ergo,kimi,opus continued=1 parked=0 down=0 attempts=1 pages=0" "Ergo's refusal on rung 2 is one answer: no runner is asked twice in the pass"
+want "ladder-ergo-fall-kimi-no calls=codex:primary,codex:secondary,ergo,kimi,opus continued=1 parked=0 down=0 attempts=1 pages=0" "an internal Ergo-to-Kimi fall counts Kimi as asked: the hand-over does not run it twice"
 want "all-down calls=codex:primary,codex:secondary,ergo,kimi,opus continued=0 parked=0 down=1 attempts=0 pages=0" "Opus down too: one log line, no park, no attempt, no page"
 want "all-down-comments: 0" "an outage writes no Linear comment"
 want "all-down-completed-notes: 0" "two passes of an outage post no 'Worker run completed'"
@@ -107,6 +108,12 @@ for row in reset checkout rebase amend; do
     bad "the builder's git $row moved the branch" "$(grep "^$row " <<<"$DOOR_OUT")"
   fi
 done
+NESTED_OUT="$(run repro-nested-build-git)"
+if grep -qxF "nested git_status=1" <<<"$NESTED_OUT"; then
+  ok "a nested fleet build reaches real git instead of recursing between the two guard wrappers"
+else
+  bad "a nested fleet build recursed between the inner and outer git wrappers" "$(grep '^nested ' <<<"$NESTED_OUT")"
+fi
 
 # `codex-down`: this part alone. It is ASK-3817's own proof, repeated by the order's verify;
 # GitHub runs the whole suite.
