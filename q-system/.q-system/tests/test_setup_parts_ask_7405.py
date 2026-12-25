@@ -132,6 +132,14 @@ def test_no_answer_from_github_is_not_a_missing_part(fleet, tmp_path, monkeypatc
         assert state(home)["proj"]["review required"]["ok"] is ok, says
 
 
+def test_a_part_nobody_could_read_never_counts_as_complete(fleet, monkeypatch):
+    home, skel, proj = fleet
+    for ok, whole in ((True, 1), (None, 0)):
+        monkeypatch.setattr(setup_parts, "parts", lambda *_, **__: {"a": (True, "", ""), "b": (ok, "why", "")})
+        lines = setup_parts.report(home, skel, [("proj", proj)])
+        assert lines[0].startswith(f"SETUP {whole} of 1 projects")
+
+
 def test_seed_and_install_leave_what_the_project_has(tmp_path, monkeypatch):
     git(tmp_path, "init", "-q", str(tmp_path / "p"))
     p = tmp_path / "p"

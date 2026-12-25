@@ -128,6 +128,12 @@ git -C "$ROOT" push --quiet -u origin HEAD:main 2>/dev/null
 
 board() { python3 "$WORK/boards.py" "$1" "$WORK/board.json"; }
 
+# STEP 0 ANSWERS AT ONCE HERE (ASK-7719). This suite walks 215 tickets, and searching the
+# lessons for each took half of its 154 s. What step 0 decides is not the subject: that is
+# test-worker-step0.sh and test_ticket_step0.py. Here it still runs, once per ticket.
+printf '%s\n' 'print("""{"verdict": "adopt", "cites": []}""")' > "$WORK/ground.py"
+export KIPI_STEP0_GROUND="$WORK/ground.py"
+
 # KIPI_NOTIFY=/usr/bin/true: a suite that can reach slack-notify.sh pages the founder.
 run_worker() {  # run_worker <worker> <limit>   (dry: no --apply, ever, in this suite)
   local w="$1"; shift
@@ -256,8 +262,8 @@ fi
 # The dispatcher runs the --icebox-only pass when the worker prints its cap line.
 # The line still prints while iceboxed tickets remain ("N back from icebox").
 DISPATCH="$(git -C "$REPO_SCRIPTS" rev-parse --show-toplevel 2>/dev/null)/kipi-dispatch.sh"
-board real
-DRYOUT="$(run_worker "$WORKER" 999)"
+# The dry run of case 2: same board, same worker, and a dry run changes neither.
+DRYOUT="$OUT2"
 PAT="$(grep -o "grep -q 'worker: ready cap: '" "$DISPATCH" | sed "s/grep -q '//;s/'$//")"
 # No pipe into grep -q: it exits at the first match, printf dies on the closed pipe, and
 # pipefail reads that as "no match" on a busy runner (validate run 51189308760).

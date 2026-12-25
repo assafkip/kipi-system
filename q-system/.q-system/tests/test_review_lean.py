@@ -18,8 +18,10 @@ AGENT = SCRIPTS / "pr-review-agent.sh"
 
 # The line pr-review-agent.sh ran before this change, with the shell variables
 # filled. The OFF test compares against this literal, not against the lib.
+# --session-id came with ASK-7973, in both modes: a read cut at its limit is asked for its verdict.
 OLD = ("cd '{root}' && KIPI_AGENT=pr-reviewer {fleet} -p --model '{model}' \"$1\" "
-       "--disallowedTools 'Bash(git clone:*)' 'Bash(gh:*)' 'Bash(curl:*)' </dev/null > '{dest}' 2>&1")
+       "--disallowedTools 'Bash(git clone:*)' 'Bash(gh:*)' 'Bash(curl:*)' --session-id 'the-session' "
+       "</dev/null > '{dest}' 2>&1")
 
 STUB = textwrap.dedent("""\
     #!/usr/bin/env bash
@@ -60,7 +62,7 @@ def build(lib, lean, tmp, mode):
     # a lib-printed copy hid the call from every consumer that reads the reviewer).
     cmd = subprocess.run(
         ["bash", "-c", f'. "{lib}"; review_lean_args "{SCRIPTS}"; REVIEW_ROOT="{root}"; CLAUDE_MODEL=claude-test; '
-                       f'FLEET_CLAUDE="$F"; set -- claude "{tmp}/out"; eval "cmd=$TPL"; printf "%s" "$cmd"'],
+                       f'FLEET_CLAUDE="$F"; REVIEW_SESSION=the-session; set -- claude "{tmp}/out"; eval "cmd=$TPL"; printf "%s" "$cmd"'],
         env={**env, "F": fleet, "TPL": template()}, capture_output=True, text=True, check=True).stdout
     subprocess.run(["bash", "-c", cmd, "_", "PROMPT"], env=env, check=True,
                    capture_output=True, text=True)
@@ -181,8 +183,13 @@ def test_script_is_wired_through_the_lib():
     text = AGENT.read_text()
     assert '. "$SCRIPT_DIR/review-lean-lib.sh"' in text
     assert 'review_lean_args "$SCRIPT_DIR"' in text
-    # ONE claude line, and it carries both lean inserts: a second copy would bypass the switch.
-    assert text.count("$FLEET_CLAUDE -p") == 1, "a second claude line would bypass the switch"
+    # TWO claude lines, the review and the one question after its limit (ASK-7973). Each carries
+    # both lean inserts: a copy without them would bypass the switch.
+    calls = [ln for ln in text.splitlines() if "$FLEET_CLAUDE -p" in ln]
+    assert len(calls) == 2, "a new claude line: does it carry the switch?"
+    for ln in calls:
+        assert "${REVIEW_LEAN_ENV}KIPI_AGENT=pr-reviewer $FLEET_CLAUDE -p --model '$CLAUDE_MODEL'" in ln
+        assert "${REVIEW_LEAN_FLAGS} </dev/null" in ln
     tpl = template()
     assert "${REVIEW_LEAN_ENV}KIPI_AGENT=pr-reviewer $FLEET_CLAUDE -p --model '$CLAUDE_MODEL'" in tpl
     assert "${REVIEW_LEAN_FLAGS} </dev/null" in tpl
