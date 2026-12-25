@@ -790,8 +790,13 @@ second_seat_run() {
     fi
     tree_was="$(tree_fingerprint "$TREE")"; head="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"; moved=""
     : > "$RUN_OUT_FILE" 2>/dev/null || true
+    # The frame names the owner of this transcript in the shared log.
+    # A second runner runs after this worker's run-duration marker, so an
+    # active-run window cannot attribute its output (ASK-7979).
+    printf '\n%s run-output-start %s\n' "$(TS)" "$ISSUE" >>"$LOG"
     run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $cmd \"\$1\" \${2:+--settings \"\$2\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$run_prompt" "$settings"
     rc=$?
+    printf '\n%s run-output-end %s\n' "$(TS)" "$ISSUE" >>"$LOG"
     if [ "${link#bedrock:}" != "$link" ]; then
       # fleet-run.sh names the link when the build fell, so a Kimi build is not
       # committed under Ergo's name. This must be set before commit_runner_edits.
@@ -4819,8 +4824,13 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
     # KIPI_DISPATCHED_ISSUE (ASK-5967): focus_gate.py refused every worker's own `gh pr create`,
     # because fleet tickets are on no critical list. With it plus KIPI_AGENT the gate passes this
     # one ticket only. Pinned by tests/test_worker_dispatched_issue_env.py.
+    # The frame names the owner of this transcript in the shared log.
+    # A second runner runs after this worker's run-duration marker, so an
+    # active-run window cannot attribute its output (ASK-7979).
+    printf '\n%s run-output-start %s\n' "$(TS)" "$ISSUE" >>"$LOG"
     run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' $FLEET_CLAUDE -p \"\$1\" \${4:+--session-id \"\$4\"} \${3:+--model \"\$3\"} \${2:+--settings \"\$2\"} \${5:+--strict-mcp-config --mcp-config \"\$5\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT" "$(lean_settings_now)" "$WORK_MODEL" "$RUN_SID" "$(lean_mcp_config_now)"
     local prc=$?
+    printf '\n%s run-output-end %s\n' "$(TS)" "$ISSUE" >>"$LOG"
     RUN_TOKENS_SID="$RUN_SID"
     record_startup "$RUN_SID" "$ISSUE"
     return $prc
@@ -4843,8 +4853,13 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
       # prints `bedrock is unreachable` (exit 75), which is_environmental reads as a
       # hold below: no attempt charged. The Opus link at the end of this arm is said in the log.
       say "$ISSUE: building on $WORK_MODEL through fleet-run.sh"
+      # The frame names the owner of this transcript in the shared log.
+      # A second runner runs after this worker's run-duration marker, so an
+      # active-run window cannot attribute its output (ASK-7979).
+      printf '\n%s run-output-start %s\n' "$(TS)" "$ISSUE" >>"$LOG"
       run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)" "$WORK_MODEL"
       local brc=$? commit_rc=0 built="Ergo"
+      printf '\n%s run-output-end %s\n' "$(TS)" "$ISSUE" >>"$LOG"
       # fleet-run.sh names the link when the build fell (its first line), so a Kimi
       # build is not recorded in git as Ergo's.
       grep -m1 '^fleet-run: built on ' "$RUN_OUT_FILE" 2>/dev/null | grep -q kimi && built="Kimi"
@@ -4863,10 +4878,15 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
       if [ "$commit_rc" = "2" ] && [ "$brc" = "0" ]; then
         local first_why="$COMMIT_REFUSED_WHY"
         say "$ISSUE: $first_why; one rework pass with the refusal output, same tree (ASK-7806)"
+        # The frame names the owner of this transcript in the shared log.
+        # A second runner runs after this worker's run-duration marker, so an
+        # active-run window cannot attribute its output (ASK-7979).
+        printf '\n%s run-output-start %s\n' "$(TS)" "$ISSUE" >>"$LOG"
         run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)
 
 $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
         brc=$?
+        printf '\n%s run-output-end %s\n' "$(TS)" "$ISSUE" >>"$LOG"
         built="Ergo"; grep -m1 '^fleet-run: built on ' "$RUN_OUT_FILE" 2>/dev/null | grep -q kimi && built="Kimi"
         COMMIT_REFUSED_WHY=""
         if [ "${RUN_TIMED_OUT:-0}" != "1" ] && [ "$brc" != "75" ]; then

@@ -499,6 +499,11 @@
       "reason": "The same fault on 3 tickets is the machine failing, so no ticket is charged for it.",
       "clears_on": "the next run past the last such fault, at most 1h"
     },
+    "fable-escalate.py:RCA_WORKER_RUN_STALE_SECS": {
+      "holds": false,
+      "reason": "A crashed worker's unmatched start stops hiding later runs' output. The next timestamped line more than a day later expires it.",
+      "clears_on": "the next timestamped worker-log line more than 24h after the stale start"
+    },
     "fable-escalate.py:TRANSCRIPT_WINDOW": {
       "holds": false,
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",

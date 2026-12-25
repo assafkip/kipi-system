@@ -66,9 +66,14 @@ def _packet(mod, tmp_path, monkeypatch, review_body):
         "ASK-7979", "escalated", "1561", "-", "fixture cap", sources)
 
 
+def _frame(marker_ts, issue, *output):
+    return [f"{marker_ts} run-output-start {issue}", *output,
+            f"{marker_ts} run-output-end {issue}"]
+
+
 def _failed_run(marker_ts, *output, issue="ASK-7979"):
     lines = [f"2026-12-24T06:25:42Z start {issue} on sana/ask-7979"]
-    lines.extend(output)
+    lines.extend(_frame(marker_ts, issue, *output))
     lines.append(
         f"{marker_ts} run-duration {issue} secs=8 limit=1800s "
         "outcome=fail rc=1")
@@ -167,13 +172,16 @@ def test_attempts_below_the_cap_do_not_attach_a_failure(packet_env, monkeypatch)
 def test_concurrent_worker_output_is_not_attached_to_this_issue(packet_env, monkeypatch):
     """ASK-7979 rework finding 2: the shared log has no per-line owner."""
     mod = _load()
-    (packet_env / "linear-worker.log").write_text(
-        "2026-12-24T06:25:40Z start ASK-7979 on sana/ask-7979\n"
-        "TARGET: useful failure context\n"
-        "2026-12-24T06:25:45Z start ASK-1234 on sana/ask-1234\n"
-        "ERROR: foreign worker failure\n"
+    lines = ["2026-12-24T06:25:40Z start ASK-7979 on sana/ask-7979"]
+    lines += _frame("2026-12-24T06:25:42Z", "ASK-7979",
+                    "TARGET: useful failure context")
+    lines += ["2026-12-24T06:25:45Z start ASK-1234 on sana/ask-1234"]
+    lines += _frame("2026-12-24T06:25:46Z", "ASK-1234",
+                    "ERROR: foreign worker failure")
+    lines += [
         "2026-12-24T06:25:50Z run-duration ASK-7979 secs=10 limit=1800s "
-        "outcome=fail rc=1\n")
+        "outcome=fail rc=1"]
+    (packet_env / "linear-worker.log").write_text("\n".join(lines) + "\n")
     (packet_env / "attempts.json").write_text(
         json.dumps(_rc1_row("2026-12-24T06:25:50Z")))
     packet = _packet(mod, packet_env, monkeypatch, "short review")
@@ -212,12 +220,15 @@ def test_other_worker_started_first_does_not_attach_its_interleaved_output(
         packet_env, monkeypatch):
     """Round 2 finding 1: the other run began before this issue's boundary."""
     mod = _load()
-    (packet_env / "linear-worker.log").write_text(
-        "2026-12-24T06:25:40Z start ASK-1234 on sana/ask-1234\n"
-        "2026-12-24T06:25:42Z start ASK-7979 on sana/ask-7979\n"
-        "ERROR: foreign worker failure\n"
+    lines = [
+        "2026-12-24T06:25:40Z start ASK-1234 on sana/ask-1234",
+        "2026-12-24T06:25:42Z start ASK-7979 on sana/ask-7979"]
+    lines += _frame("2026-12-24T06:25:43Z", "ASK-1234",
+                    "ERROR: foreign worker failure")
+    lines += [
         "2026-12-24T06:25:50Z run-duration ASK-7979 secs=8 limit=1800s "
-        "outcome=fail rc=1\n")
+        "outcome=fail rc=1"]
+    (packet_env / "linear-worker.log").write_text("\n".join(lines) + "\n")
     (packet_env / "attempts.json").write_text(
         json.dumps(_rc1_row("2026-12-24T06:25:50Z")))
     packet = _packet(mod, packet_env, monkeypatch, "short review")
@@ -230,15 +241,20 @@ def test_output_after_a_concurrent_worker_ends_is_still_attached(
         packet_env, monkeypatch):
     """Suppress only the ambiguous overlap, not this issue's whole run."""
     mod = _load()
-    (packet_env / "linear-worker.log").write_text(
-        "2026-12-24T06:25:40Z start ASK-1234 on sana/ask-1234\n"
-        "2026-12-24T06:25:42Z start ASK-7979 on sana/ask-7979\n"
-        "ERROR: foreign output during the overlap\n"
+    lines = [
+        "2026-12-24T06:25:40Z start ASK-1234 on sana/ask-1234",
+        "2026-12-24T06:25:42Z start ASK-7979 on sana/ask-7979"]
+    lines += _frame("2026-12-24T06:25:43Z", "ASK-1234",
+                    "ERROR: foreign output during the overlap")
+    lines += [
         "2026-12-24T06:25:44Z run-duration ASK-1234 secs=4 limit=1800s "
-        "outcome=ok\n"
-        "ERROR: target failure after the other worker ended\n"
+        "outcome=ok"]
+    lines += _frame("2026-12-24T06:25:45Z", "ASK-7979",
+                    "ERROR: target failure after the other worker ended")
+    lines += [
         "2026-12-24T06:25:50Z run-duration ASK-7979 secs=8 limit=1800s "
-        "outcome=fail rc=1\n")
+        "outcome=fail rc=1"]
+    (packet_env / "linear-worker.log").write_text("\n".join(lines) + "\n")
     (packet_env / "attempts.json").write_text(
         json.dumps(_rc1_row("2026-12-24T06:25:50Z")))
     packet = _packet(mod, packet_env, monkeypatch, "short review")
@@ -281,16 +297,135 @@ def test_a_worker_in_its_second_bounded_rework_is_not_swept_as_stale(
         packet_env, monkeypatch):
     """One start covers the primary run and an in-process rework pass."""
     mod = _load()
-    (packet_env / "linear-worker.log").write_text(
+    lines = [
         "2026-12-24T06:25:40Z start ASK-1234 on sana/ask-1234 in "
-        "/tmp/ASK-1234 (attempt 1/3)\n"
-        "2026-12-24T07:00:40Z start ASK-7979 on sana/ask-7979\n"
-        "ERROR: foreign output from ASK-1234s still-live rework\n"
+        "/tmp/ASK-1234 (attempt 1/3)",
+        "2026-12-24T07:00:40Z start ASK-7979 on sana/ask-7979"]
+    lines += _frame("2026-12-24T07:00:41Z", "ASK-1234",
+                    "ERROR: foreign output from ASK-1234s still-live rework")
+    lines += [
         "2026-12-24T07:00:50Z run-duration ASK-7979 secs=10 limit=1800s "
-        "outcome=fail rc=1\n")
+        "outcome=fail rc=1"]
+    (packet_env / "linear-worker.log").write_text("\n".join(lines) + "\n")
     (packet_env / "attempts.json").write_text(
         json.dumps(_rc1_row("2026-12-24T07:00:50Z")))
     packet = _packet(mod, packet_env, monkeypatch, "short review")
     block = _worker_block(packet)
     assert "ERROR: foreign output from ASK-1234s still-live rework" not in block
     assert "withheld" in block
+
+
+def test_under_cap_review_keeps_worker_stderr_and_the_spec(
+        packet_env, monkeypatch):
+    """Round 5 minor: a 34k review starved the sources after it."""
+    mod = _load()
+    (packet_env / "linear-worker.log").write_text(
+        _failed_run("2026-12-24T06:25:50Z",
+                    "e" * 3900,
+                    "ERROR: final failure after the large review"))
+    (packet_env / "attempts.json").write_text(
+        json.dumps(_rc1_row("2026-12-24T06:25:50Z")))
+    body = "FINDING-START " + ("d" * 30000) + " FINDING-END"
+    spec = "SPEC-START " + ("s" * 2400) + " SPEC-END"
+    review_json = json.dumps({
+        "reviews": [{"state": "CHANGES_REQUESTED", "body": body}],
+        "comments": [{"body": "COMMENT-START " + ("z" * 4000) + " COMMENT-END"}],
+        "title": "fixture PR",
+        "mergeStateStatus": "BLOCKED",
+    })
+    _gh_stub(packet_env, review_json)
+    monkeypatch.setenv(
+        "PATH", str(packet_env) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setattr(mod, "_spec_for", lambda _issue: (spec, None))
+    sources = mod.collect_rca_sources("ASK-7979", "1561", "-")
+    packet = mod.build_rca_packet(
+        "ASK-7979", "escalated", "1561", "-", "fixture cap", sources)
+    assert "FINDING-END" in packet
+    assert "ERROR: final failure after the large review" in _worker_block(packet)
+    assert "SPEC-END" in packet
+
+
+def test_unframed_second_runner_output_after_its_end_is_withheld(
+        packet_env, monkeypatch):
+    """Round 5 major: the producer writes the second runner after run-duration."""
+    mod = _load()
+    (packet_env / "linear-worker.log").write_text(
+        "2026-12-24T06:00:00Z start ASK-1111 on sana/ask-1111 in "
+        "/tmp/ASK-1111 (attempt 3/3)\n"
+        "2026-12-24T06:30:00Z run-duration ASK-1111 secs=1800 limit=1800s "
+        "edits_last_10m=0 session=none outcome=fail rc=1\n"
+        "ASK-1111 SECOND RUNNER: reading the Definition of Ready\n"
+        "2026-12-24T06:35:00Z start ASK-7979 on sana/ask-7979 in "
+        "/tmp/ASK-7979 (attempt 3/3)\n"
+        "ASK-1111 SECOND RUNNER: ERROR: bedrock is unreachable, giving up\n"
+        "2026-12-24T07:05:00Z run-duration ASK-7979 secs=1800 limit=1800s "
+        "edits_last_10m=0 session=none outcome=fail rc=1\n")
+    (packet_env / "attempts.json").write_text(
+        json.dumps(_rc1_row("2026-12-24T07:05:01Z")))
+    packet = _packet(mod, packet_env, monkeypatch, "short review")
+    block = _worker_block(packet)
+    assert "ASK-1111" not in block
+    assert "bedrock is unreachable" not in block
+    assert "withheld" in block
+    assert "no run-output frame" in block
+
+
+def test_second_runner_frame_after_the_end_marker_is_attached(
+        packet_env, monkeypatch):
+    """Framing must not make the packet quieter about the second runner."""
+    mod = _load()
+    lines = [
+        "2026-12-24T06:00:00Z start ASK-7979 on sana/ask-7979 in "
+        "/tmp/ASK-7979 (attempt 3/3)",
+        "2026-12-24T06:30:00Z run-duration ASK-7979 secs=1800 limit=1800s "
+        "edits_last_10m=0 session=none outcome=fail rc=1",
+    ]
+    lines += _frame("2026-12-24T06:31:00Z", "ASK-7979",
+                    "SECOND RUNNER: ERROR: bedrock is unreachable, giving up")
+    (packet_env / "linear-worker.log").write_text("\n".join(lines) + "\n")
+    (packet_env / "attempts.json").write_text(
+        json.dumps(_rc1_row("2026-12-24T06:30:01Z")))
+    packet = _packet(mod, packet_env, monkeypatch, "short review")
+    block = _worker_block(packet)
+    assert "SECOND RUNNER: ERROR: bedrock is unreachable, giving up" in block
+    assert "withheld" not in block
+
+
+def test_overlapping_run_output_frames_are_withheld(packet_env, monkeypatch):
+    """Two open frames make a raw line ambiguous, even with owners named."""
+    mod = _load()
+    lines = [
+        "2026-12-24T06:25:40Z start ASK-7979 on sana/ask-7979",
+        "2026-12-24T06:25:41Z start ASK-1234 on sana/ask-1234",
+        "2026-12-24T06:25:42Z run-output-start ASK-7979",
+        "2026-12-24T06:25:43Z run-output-start ASK-1234",
+        "ERROR: a line written while both frames were open",
+        "2026-12-24T06:25:44Z run-output-end ASK-7979",
+        "2026-12-24T06:25:45Z run-output-end ASK-1234",
+        "2026-12-24T06:25:50Z run-duration ASK-7979 secs=8 limit=1800s "
+        "outcome=fail rc=1",
+    ]
+    (packet_env / "linear-worker.log").write_text("\n".join(lines) + "\n")
+    (packet_env / "attempts.json").write_text(
+        json.dumps(_rc1_row("2026-12-24T06:25:50Z")))
+    packet = _packet(mod, packet_env, monkeypatch, "short review")
+    block = _worker_block(packet)
+    assert "a line written while both frames were open" not in block
+    assert "withheld" in block
+
+
+def test_every_runner_transcript_is_framed_in_the_worker_log():
+    """The producer half of round 5: a frame must name the runner's issue."""
+    worker = SCRIPTS / "linear-worker.sh"
+    lines = worker.read_text().splitlines()
+    launches = [
+        i for i, line in enumerate(lines)
+        if 'run_bounded "$TIMEOUT_SECONDS"' in line
+        and "tee -a '$LOG' > '$RUN_OUT_FILE'" in line
+    ]
+    assert len(launches) == 4
+    for i in launches:
+        before = "\n".join(lines[max(0, i - 5):i])
+        after = "\n".join(lines[i + 1:i + 5])
+        assert 'run-output-start %s' in before
+        assert 'run-output-end %s' in after

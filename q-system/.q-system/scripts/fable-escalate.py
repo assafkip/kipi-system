@@ -715,6 +715,25 @@ def _worker_run_event(line):
     return None
 
 
+def _worker_output_event(line):
+    """(action, issue) for a run-output frame line, else None.
+
+    The worker brackets every runner transcript it tees into the shared log
+    with these markers. A raw line inside one frame has an owner; a raw line
+    outside every frame does not, because another worker may have written it.
+    """
+    if not _is_worker_log_line(line):
+        return None
+    body = line[21:]
+    for action, prefix in (("frame_start", "run-output-start "),
+                           ("frame_end", "run-output-end ")):
+        if body.startswith(prefix):
+            fields = body[len(prefix):].split()
+            if fields:
+                return action, fields[0]
+    return None
+
+
 def _worker_log_time(line):
     """The UTC timestamp on a worker log line, or None when it is not one."""
     if not _is_worker_log_line(line):
@@ -745,11 +764,14 @@ def _worker_failure_stderr(issue, row):
     timestamp match drop the real stderr.
 
     The worker tees runner output into a log shared by concurrent workers, so
-    raw lines carry no owner. Only lines written while this issue's run is the
-    sole active run are attributed to it. A start or run-duration line from
-    another issue opens an overlap; overlapping raw lines are dropped, and
-    collection resumes when that worker ends. An empty latest rc=1 run clears
-    an earlier run's output instead of inheriting it.
+    every transcript is bracketed by run-output-start/end markers carrying its
+    issue. Raw lines are attributed only while exactly one frame is open, to
+    that frame's owner. A worker's second-runner transcript is written after
+    its own run-duration marker, so the frame, not the active run window, is
+    what proves ownership. Raw lines outside every frame are never guessed at:
+    an unframed region, or overlapping frames, is named as withheld instead.
+    An empty latest rc=1 run clears an earlier run's output instead of
+    inheriting it.
     """
     row = row or {}
     if "rc=1" not in str(row.get("why") or ""):
@@ -763,8 +785,10 @@ def _worker_failure_stderr(issue, row):
     path = _worker_log_path()
     marker = "run-duration %s " % issue
     active = {}
+    frames = {}
+    last_run = {}
     target = None
-    found = None
+    found = False
     found_state = None
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
@@ -780,6 +804,8 @@ def _worker_failure_stderr(issue, row):
                     ]
                     for owner in stale:
                         state = active.pop(owner)
+                        if frames.get(owner) is state:
+                            frames.pop(owner, None)
                         if target is state:
                             target = None
                 event = _worker_run_event(line)
@@ -790,32 +816,88 @@ def _worker_failure_stderr(issue, row):
                             "lines": collections.deque(maxlen=200),
                             "concurrent": bool(active),
                             "started_at": line_time,
+                            "framed": False,
+                            "unframed": False,
+                            "frame_overlap": False,
                         }
                         active[owner] = state
+                        last_run[owner] = state
+                        frames.pop(owner, None)
                         if owner == issue:
                             target = state
                         elif target is not None:
                             target["concurrent"] = True
                         continue
                     state = active.pop(owner, None)
+                    if state is None:
+                        state = {
+                            "lines": collections.deque(maxlen=200),
+                            "concurrent": False,
+                            "started_at": line_time,
+                            "framed": False,
+                            "unframed": False,
+                            "frame_overlap": False,
+                        }
+                        last_run[owner] = state
                     if owner == issue:
                         if marker in line and "outcome=fail rc=1" in line:
-                            found = _worker_output_text(state) if state else ""
+                            found = True
                             found_state = state
                         target = None
                     continue
+                output = _worker_output_event(line)
+                if output:
+                    action, owner = output
+                    if action == "frame_end":
+                        frames.pop(owner, None)
+                        continue
+                    state = active.get(owner) or last_run.get(owner)
+                    if state is None:
+                        state = {
+                            "lines": collections.deque(maxlen=200),
+                            "concurrent": False,
+                            "started_at": line_time,
+                            "framed": True,
+                            "unframed": False,
+                            "frame_overlap": False,
+                        }
+                        last_run[owner] = state
+                    state["framed"] = True
+                    if frames:
+                        state["frame_overlap"] = True
+                        for open_state in frames.values():
+                            open_state["frame_overlap"] = True
+                    frames[owner] = state
+                    continue
                 if _is_worker_log_line(line):
                     continue
-                if target is not None and len(active) == 1:
-                    target["lines"].append(line)
+                if frames:
+                    if len(frames) == 1:
+                        state = next(iter(frames.values()))
+                        state["lines"].append(line)
+                        state["framed"] = True
+                    else:
+                        for state in frames.values():
+                            state["frame_overlap"] = True
+                    continue
+                if target is not None:
+                    target["unframed"] = True
     except OSError as exc:
         return "", "could not read %s: %s" % (path, exc)
     if found:
-        return found[-RCA_WORKER_STDERR_CHARS:], None
-    if found_state is not None and found_state.get("concurrent"):
-        return "", ("rc=1 run output for %s was withheld: a concurrent "
-                    "worker shared %s" % (issue, path))
-    if found == "":
+        text = _worker_output_text(found_state) if found_state is not None else ""
+        if text:
+            return text[-RCA_WORKER_STDERR_CHARS:], None
+        if found_state is not None and found_state.get("frame_overlap"):
+            return "", ("rc=1 run output for %s was withheld: concurrent "
+                        "run-output frames shared %s" % (issue, path))
+        if found_state is not None and found_state.get("unframed"):
+            return "", ("rc=1 run output for %s was withheld: raw lines in "
+                        "%s carry no run-output frame" % (issue, path))
+        if found_state is None or not found_state.get("framed"):
+            return "", ("rc=1 run output for %s was withheld: no "
+                        "run-output frame for the run exists in %s"
+                        % (issue, path))
         return "", "the latest rc=1 run for %s captured no output in %s" % (
             issue, path)
     return "", "no rc=1 run output for %s in %s" % (issue, path)
@@ -965,13 +1047,15 @@ def build_rca_packet(issue, site, pr, branch, reason, sources, decide=""):
     for label, text, note in sources:
         block = "=== %s ===\n%s" % (
             label, text if text else "(UNREADABLE: %s)" % (note or "no reason recorded"))
+        if label.startswith("REVIEW THREADS ON PR #"):
+            body.append(block)
+            # The review is kept whole. A large-but-under-cap review used to
+            # consume the rest of the budget and drop the sources after it,
+            # including worker stderr and the Definition of Ready. Keeping
+            # those is worth more than the cap; the packet says so by size.
+            budget = float("inf")
+            continue
         if len(block) + 2 > budget:
-            if label.startswith("REVIEW THREADS ON PR #"):
-                body.append(block)
-                # The review is kept whole even over the cap. Dropping later
-                # sources now cannot restore the cap; it only loses evidence.
-                budget = float("inf")
-                continue
             body.append("=== %s ===\n(DROPPED: packet budget exhausted)" % label)
             continue
         budget -= len(block) + 2
