@@ -13,8 +13,10 @@ THE SIGNAL IS THE UPDATER'S OWN LEDGER, not a new tracker. kipi-update.sh append
 one row per run to fleet-sweep-history.jsonl (record_sweep_history, ASK-776).
 There is no per-instance SHA stamp anywhere: an instance's sync commit names a
 date, not a SHA. A full real run with no failure, no skip and no red gate at SHA
-X proves every registry instance received X. The registry itself is a tracked
-file in the skeleton, so a registry change is a new SHA and fails the match.
+X proves every instance in the row's `population` received X. That is not always
+the fleet: the registry carries machine-local rows no SHA names, and a run whose
+primary registry was unreadable covered main's rows only (ASK-7953). So the
+caller passes --registry, and a row that did not cover all of it is not current.
 
 Every unknown reads as NOT current, so the failure direction is the old
 behaviour (the fan-out runs), never a skipped sync:
@@ -26,7 +28,8 @@ behaviour (the fan-out runs), never a skipped sync:
     Only a same-day rerun skips;
   - a row with no gate_failed field. A red capability gate makes the updater
     exit 1 with failed=0 (GATE_FAIL is not an instance failure), so rows
-    written before that field existed cannot prove a green fleet.
+    written before that field existed cannot prove a green fleet;
+  - a row whose `outcome` is not 0, or that has none.
 """
 from __future__ import annotations
 
@@ -86,13 +89,27 @@ def row_problem(row: dict, sha: str, max_age: float) -> str:
                 f"skipped={row.get('skipped')} {row.get('failed_names') or ''}").rstrip()
     if row.get("gate_failed") != []:
         return f"last full sweep at {sha[:10]} has gate_failed={row.get('gate_failed')!r}"
+    # The updater's own verdict on who was reached. A row without it is from before the field
+    # and cannot prove a whole run: a half run wrote failed=0 and skipped=0 too.
+    if row.get("outcome") != 0:
+        return f"last full sweep at {sha[:10]} does not say it reached everyone (outcome={row.get('outcome')})"
     age = row_age_hours(row)
     if age is None or age < 0 or age > max_age:
         return f"last full sweep at {sha[:10]} is not within {max_age:g}h (ts {row.get('ts')})"
     return ""
 
 
-def verdict(repo: str, history: Path, max_age: float) -> tuple[bool, str]:
+def missed(row: dict, registry: Path) -> str:
+    """Why this row does not prove the registry's whole fleet, or ""."""
+    try:
+        names = {i["name"] for i in json.loads(registry.read_text(encoding="utf-8"))["instances"]}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return f"registry unreadable ({exc.__class__.__name__}: {registry})"
+    left = sorted(names - set(row.get("population") or []))
+    return f"last full sweep did not cover {', '.join(left)}" if left else ""
+
+
+def verdict(repo: str, history: Path, max_age: float, registry: Path | None = None) -> tuple[bool, str]:
     sha = origin_main_sha(repo)
     if not sha:
         return False, "origin main SHA unknown (no origin, or ls-remote failed)"
@@ -102,7 +119,7 @@ def verdict(repo: str, history: Path, max_age: float) -> tuple[bool, str]:
     row, why = newest_full_real_row(history)
     if row is None:
         return False, why
-    problem = row_problem(row, sha, max_age)
+    problem = row_problem(row, sha, max_age) or (missed(row, registry) if registry else "")
     if problem:
         return False, problem
     return True, (f"every instance synced to origin/main {sha[:10]} by the full sweep "
@@ -114,8 +131,9 @@ def main() -> int:
     ap.add_argument("--repo", required=True, help="the skeleton checkout kipi-update.sh ships from")
     ap.add_argument("--history", required=True, type=Path, help="fleet-sweep-history.jsonl")
     ap.add_argument("--max-age-hours", type=float, default=20.0)
+    ap.add_argument("--registry", type=Path, help="the fleet the row must have covered")
     args = ap.parse_args()
-    current, why = verdict(args.repo, args.history, args.max_age_hours)
+    current, why = verdict(args.repo, args.history, args.max_age_hours, args.registry)
     print(why)
     return 0 if current else 1
 
