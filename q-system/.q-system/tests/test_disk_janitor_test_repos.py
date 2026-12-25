@@ -4,6 +4,8 @@ that could hold work (ASK-7444). Every case runs the real script on a temp HOME 
 import importlib.util
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -97,16 +99,29 @@ class TestRepos(unittest.TestCase):
         self.repo(os.path.join(d, "repo"), "made up")
         return d
 
-    def janitor(self, low_disk=True, live=(), apply=True, rule=RULE):
+    def janitor(self, low_disk=True, live=(), apply=True, rule=RULE, ahead_h=7):
+        # ctime cannot be set back, so the janitor's clock moves instead: an
+        # age(d, hours) fixture has that many hours of ctime age too.
         env = dict(os.environ, JANITOR_HOME=self.e.home, JANITOR_TMPBASE=self.e.tmpbase,
                    JANITOR_SYSTMP=self.e.systmp, JANITOR_CLAUDETMP=self.e.claude, JANITOR_NO_NOTIFY="1",
                    JANITOR_LIVE=json.dumps(list(live)), JANITOR_FREE_GB="1" if low_disk else "100",
+                   JANITOR_NOW=str(time.time() + ahead_h * 3600),
                    JANITOR_NO_OPENFILES="1", JANITOR_NO_UV="1")
         mode = ["--floor-check", "--floor-gb", "5"] if low_disk and apply else ["--apply" if apply else "--dry"]
         r = subprocess.run([sys.executable, SCRIPT] + mode + ["--rules", rule, "--json"], capture_output=True,
                            text=True, env=env, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         return r.stdout
+
+    def freshen(self, path, ahead_h):
+        """Give the files a write just before the moved clock, after age() made them old."""
+        at = time.time() + ahead_h * 3600 - 60
+        for root, _dirs, files in os.walk(path):
+            for name in files:
+                try:
+                    os.utime(os.path.join(root, name), (at, at), follow_symlinks=False)
+                except OSError:
+                    pass
 
     def kept(self, d, tag):
         age(d, 7)
@@ -121,15 +136,18 @@ class TestRepos(unittest.TestCase):
 
     def test_it_stays_until_it_is_three_hours_old(self):
         d = self.leftover(hours=2.5)
-        self.assertIn("skip-young", self.janitor())
+        self.assertIn("skip-young", self.janitor(ahead_h=2.5))
         self.assertTrue(os.path.isdir(d))
 
     def test_the_daily_run_waits_six_hours(self):
-        young = self.leftover(hours=5)
-        self.assertIn("skip-young", self.janitor(low_disk=False))
+        young = self.leftover("tmp.Young1234", hours=5)
+        self.assertIn("skip-young", self.janitor(low_disk=False, ahead_h=5))
         self.assertTrue(os.path.isdir(young))
+        # The next run is at seven hours, so move the five-hour folder out of
+        # the rule's way; its ctime is now and would read as seven hours old.
+        os.rename(young, os.path.join(self.e.td.name, "young-kept"))
         old = self.leftover("tmp.Leftover34", hours=7)
-        out = self.janitor(low_disk=False)
+        out = self.janitor(low_disk=False, ahead_h=7)
         self.assertFalse(os.path.exists(old), out)
 
     def test_an_unknown_shape_with_test_addresses_goes(self):
@@ -137,6 +155,20 @@ class TestRepos(unittest.TestCase):
         age(d, 7)
         out = self.janitor()
         self.assertFalse(os.path.exists(d), out)
+
+    def test_an_unknown_shape_with_sweep_test_local_goes(self):
+        d = self.unknown()
+        git_as("sweep@test.local", "sweep@test.local", "commit", "-q", "--allow-empty",
+               "-m", "shell test", cwd=os.path.join(d, "repo"))
+        age(d, 7)
+        out = self.janitor()
+        self.assertFalse(os.path.exists(d), out)
+
+    def test_an_unknown_shape_with_the_machines_local_identity_stays(self):
+        d = self.unknown()
+        git_as("someone@Some-Mac.local", "someone@Some-Mac.local", "commit", "-q",
+               "--allow-empty", "-m", "real work", cwd=os.path.join(d, "repo"))
+        self.kept(d, "skip-other-shape")
 
     def test_an_unknown_shape_with_a_real_author_stays(self):
         d = self.unknown()
@@ -185,28 +217,61 @@ class TestRepos(unittest.TestCase):
     def test_a_no_git_folder_goes_at_three_and_a_half_hours_under_low_disk(self):
         d = self.shape1("tmp.NoGit12345")
         age(d, 3.5)
-        out = self.janitor(rule=NO_GIT)
+        out = self.janitor(rule=NO_GIT, ahead_h=3.5)
         self.assertFalse(os.path.exists(d), out)
 
     def test_a_no_git_folder_stays_at_two_and_a_half_hours_under_low_disk(self):
         d = self.shape1("tmp.NoGit23456")
         age(d, 2.5)
-        out = self.janitor(rule=NO_GIT)
+        out = self.janitor(rule=NO_GIT, ahead_h=2.5)
         self.assertTrue(os.path.isdir(d), out)
         self.assertIn("skip-young", out)
 
     def test_the_daily_run_takes_a_no_git_folder_at_seven_hours(self):
         d = self.shape1("tmp.NoGit34567")
         age(d, 7)
-        out = self.janitor(low_disk=False, rule=NO_GIT)
+        out = self.janitor(low_disk=False, rule=NO_GIT, ahead_h=7)
         self.assertFalse(os.path.exists(d), out)
 
     def test_the_daily_run_keeps_a_no_git_folder_at_five_hours(self):
         d = self.shape1("tmp.NoGit45678")
         age(d, 5)
-        out = self.janitor(low_disk=False, rule=NO_GIT)
+        out = self.janitor(low_disk=False, rule=NO_GIT, ahead_h=5)
         self.assertTrue(os.path.isdir(d), out)
         self.assertIn("skip-young", out)
+
+    def test_a_no_git_folder_moved_or_copied_in_with_old_times_waits_for_the_clock(self):
+        for how in ("move", "copy"):
+            with self.subTest(how=how):
+                src = self.shape1("tmp.Source" + how)
+                age(src, 7)
+                d = os.path.join(self.e.T, "tmp.NoGitMoved" if how == "move" else "tmp.NoGitCopied")
+                if how == "move":
+                    os.rename(src, d)
+                else:
+                    shutil.copytree(src, d, copy_function=shutil.copy2)
+                out = self.janitor(rule=NO_GIT, ahead_h=0)
+                self.assertTrue(os.path.isdir(d), out)
+                self.assertIn("skip-young", out)
+                out = self.janitor(rule=NO_GIT, ahead_h=7)
+                self.assertFalse(os.path.exists(d), out)
+
+    def test_an_unknown_repo_moved_or_copied_in_with_old_times_waits_for_the_clock(self):
+        for how in ("move", "copy"):
+            with self.subTest(how=how):
+                src = os.path.join(self.e.td.name, "unknown-" + how)
+                self.repo(os.path.join(src, "repo"), "made up")
+                age(src, 7)
+                d = os.path.join(self.e.T, "tmp.MovedRepo" if how == "move" else "tmp.CopiedRepo")
+                if how == "move":
+                    os.rename(src, d)
+                else:
+                    shutil.copytree(src, d, copy_function=shutil.copy2)
+                out = self.janitor(ahead_h=0)
+                self.assertTrue(os.path.isdir(d), out)
+                self.assertIn("skip-young", out)
+                out = self.janitor(ahead_h=7)
+                self.assertFalse(os.path.exists(d), out)
 
     def test_shape_one_with_all_allowed_names_goes(self):
         d = self.shape1("tmp.ShapeFull1", full=True)
@@ -350,7 +415,8 @@ class TestRepos(unittest.TestCase):
     def test_a_commit_in_it_keeps_it(self):
         d = self.leftover(hours=8)
         git("commit", "-q", "--allow-empty", "-m", "new work", cwd=os.path.join(d, "inst"))
-        self.assertIn("skip-young", self.janitor())
+        self.freshen(d, 8)
+        self.assertIn("skip-young", self.janitor(ahead_h=8))
         self.assertTrue(os.path.isdir(d))
 
     def test_a_file_that_goes_during_the_look_makes_it_young(self):
@@ -469,17 +535,25 @@ class CodexMarketplaceWork(unittest.TestCase):
                 fh.write("new")
         return d
 
-    def janitor(self, low_disk=False, open_files=False):
+    def janitor(self, low_disk=False, open_files=False, ahead_h=7, lsof_exit=0,
+                lsof_out="held", lsof_err=""):
         bindir = os.path.join(self.e.td.name, "bin")
         os.makedirs(bindir, exist_ok=True)
         lsof = os.path.join(bindir, "lsof")
+        script = "#!/bin/sh\n"
+        if lsof_out:
+            script += "printf '%%s\\n' %s\n" % shlex.quote(lsof_out)
+        if lsof_err:
+            script += "printf '%%s\\n' %s >&2\n" % shlex.quote(lsof_err)
+        script += "exit %d\n" % lsof_exit
         with open(lsof, "w") as fh:
-            fh.write("#!/bin/sh\necho held\n")
+            fh.write(script)
         os.chmod(lsof, 0o755)
         env = dict(os.environ, JANITOR_HOME=self.e.home, JANITOR_TMPBASE=self.e.tmpbase,
                    JANITOR_SYSTMP=self.e.systmp, JANITOR_CLAUDETMP=self.e.claude,
                    JANITOR_NO_NOTIFY="1", JANITOR_FREE_GB="1" if low_disk else "100",
                    JANITOR_LIVE="[]", JANITOR_NO_OPENFILES="0" if open_files else "1",
+                   JANITOR_NOW=str(time.time() + ahead_h * 3600),
                    JANITOR_NO_UV="1")
         if open_files:
             env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
@@ -499,19 +573,36 @@ class CodexMarketplaceWork(unittest.TestCase):
     def test_codex_marketplace_work_of_both_kinds_stays_at_five_hours(self):
         upgrade = self.work("upgrade", "Five01", hours=5)
         backup = self.work("backup", "Five02", hours=5)
-        self.janitor()
+        self.janitor(ahead_h=5)
         self.assertTrue(os.path.isdir(upgrade))
         self.assertTrue(os.path.isdir(backup))
 
     def test_codex_marketplace_work_of_both_kinds_goes_at_four_hours_under_low_disk(self):
         upgrade = self.work("upgrade", "Four01", hours=4)
         backup = self.work("backup", "Four02", hours=4)
-        self.janitor(low_disk=True)
+        self.janitor(low_disk=True, ahead_h=4)
         self.assertFalse(os.path.exists(upgrade))
         self.assertFalse(os.path.exists(backup))
 
+    def test_a_backup_renamed_into_place_with_old_contents_waits_for_the_clock(self):
+        live = os.path.join(self.market, "live-marketplace")
+        deep = os.path.join(live, "plugins", "old")
+        os.makedirs(deep)
+        with open(os.path.join(deep, "old.txt"), "w") as fh:
+            fh.write("old")
+        age(live, 7)
+        backup = os.path.join(self.market, "marketplace-backup-New123")
+        os.rename(live, backup)
+        out = self.janitor(ahead_h=0)
+        self.assertTrue(os.path.isdir(backup), out)
+        self.assertIn("skip-young", out)
+        out = self.janitor(ahead_h=6.1)
+        self.assertFalse(os.path.exists(backup), out)
+
     def test_a_fresh_file_deep_inside_keeps_codex_marketplace_work(self):
         d = self.work("upgrade", "Fresh1", fresh=True)
+        at = time.time() + 7 * 3600 - 60
+        os.utime(os.path.join(d, "a", "b", "new.txt"), (at, at))
         out = self.janitor()
         self.assertTrue(os.path.isdir(d), out)
         self.assertIn("skip-young", out)
@@ -569,6 +660,23 @@ class CodexMarketplaceWork(unittest.TestCase):
         out = self.janitor(open_files=True)
         self.assertTrue(os.path.isdir(d), out)
         self.assertIn("skip-open-files", out)
+
+    def test_codex_marketplace_work_stays_when_lsof_fails_or_warns(self):
+        cases = (("Exit02", 2, "", "lsof: status error"),
+                 ("Exit02Quiet", 2, "", ""),
+                 ("Warn01", 0, "", "lsof: a warning"))
+        for suffix, code, stdout, stderr in cases:
+            with self.subTest(code=code, stderr=stderr):
+                d = self.work("backup", suffix)
+                out = self.janitor(open_files=True, lsof_exit=code,
+                                   lsof_out=stdout, lsof_err=stderr)
+                self.assertTrue(os.path.isdir(d), out)
+                self.assertIn("skip-open-files", out)
+
+    def test_codex_marketplace_work_goes_when_lsof_finds_nothing(self):
+        d = self.work("backup", "None01")
+        out = self.janitor(open_files=True, lsof_exit=1, lsof_out="", lsof_err="")
+        self.assertFalse(os.path.exists(d), out)
 
 
 if __name__ == "__main__":

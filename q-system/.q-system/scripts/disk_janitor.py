@@ -109,7 +109,10 @@ ASK-7562 (2026-12-24): 1,248 folders named tmp.XXXXXX held 3.9 GB. tmp-no-git ta
 one with no git at any depth and no secret file, after 6 h in the daily run and 3 h
 under low disk, only when it is empty or its top-level names fit a measured shape in
 NO_GIT_SHAPES. No commit names the maker of a no-git folder, so a document, mail,
-media, export or unknown name stays. tmp-test-repos no longer needs a name in
+media, export or unknown name stays. tmp-mktemp-shell also keeps a no-git folder
+that holds one of those file types at any depth (skip-documents), listed as
+kept_documents; a folder with git is unchanged. .png and .jpg are not protected:
+test pages make them by the hundred. tmp-test-repos no longer needs a name in
 TEST_REPO_SHAPES: an unknown
 name passes when every commit of every repo in it, author and committer, has a test
 address. A file with a secret name keeps the folder, also one of an installed package.
@@ -197,6 +200,17 @@ AUDIT_KEEP_DAYS = 90
 TOOL_OUTPUT_HUGE = 100 * 1024 * 1024
 SECRET_NAMES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*",
                 "id_ed25519*", "credentials*")
+# ASK-7562 (2026-12-24): documents, mail, media and exports a no-git temp folder
+# may hold for a person. .png and .jpg are left out on purpose: test pages make
+# them by the hundred.
+DOCUMENT_ENDINGS = (
+    ".pdf", ".doc", ".docx", ".odt", ".rtf", ".pages", ".ppt", ".pptx", ".key",
+    ".xls", ".xlsx", ".numbers",
+    ".eml", ".emlx", ".msg", ".mbox", ".pst",
+    ".mp4", ".mov", ".m4v", ".mkv", ".webm", ".mp3", ".m4a", ".wav", ".aiff",
+    ".heic",
+    ".csv", ".tsv", ".zip", ".ics", ".vcf",
+)
 SECRET_SAMPLES = (".example", ".sample", ".template")
 LISTING = ".kipi-names.tsv"
 # ASK-7562 (2026-12-23): a pack under 1 MB is saved like any file. A bigger one
@@ -490,7 +504,7 @@ UNLOCK_FOR_PROOF = "for-proof"
 PROVEN_IF_GIT = "if-git"
 
 
-def unlock_unless_git(ctx, path, min_age_days):
+def unlock_unless_git(ctx, path, min_age_days, after_open=None):
     """Open the folders in `path` that rmtree could not enter. None: go ahead. A
     (count-tag, reason) pair: keep it, with every mode put back as it was.
 
@@ -498,7 +512,8 @@ def unlock_unless_git(ctx, path, min_age_days):
     at mode 000, and each low-disk run failed on it and paged. PR 841 rounds 3 and 4 are
     why this is not _unlock_tree: a gate cannot see into a locked folder, so "no .git"
     was only true of what it could read. So nothing is opened beside a .git, and what an
-    opened folder shows is held to the same two gates, git and age, before it goes."""
+    opened folder shows is held to the same two gates, git and age, before it goes.
+    after_open, when given, sees the opened tree before the age decision."""
     opened = []
 
     def shut(d, unlock):
@@ -536,13 +551,38 @@ def unlock_unless_git(ctx, path, min_age_days):
     _, git = scan(True)
     if git is not None:
         verdict = ("skip-git", "an unreadable folder in it holds a .git at %s" % git)
-    elif (ctx.now - newest_mtime(path)) / DAY < min_age_days:
-        verdict = ("skip-young", "an unreadable folder in it holds a newer file")
     else:
-        return None
+        verdict = after_open(path) if after_open is not None else None
+        if verdict is None:
+            if (ctx.now - newest_mtime(path)) / DAY < min_age_days:
+                verdict = ("skip-young", "an unreadable folder in it holds a newer file")
+            else:
+                return None     # rmtree needs what was opened left open
     for d, mode in reversed(opened):
         os.chmod(d, mode)
     return verdict
+
+
+def no_git_documents_gate(path):
+    """Why a no-git folder holds a person's document, mail, media or export, or None.
+
+    The file may be at any depth. A .git anywhere leaves the decision to the
+    existing git path. A folder that cannot be read keeps it, as elsewhere.
+    """
+    found = None
+    unreadable = []
+    for root, dirs, files in os.walk(path, followlinks=False, onerror=unreadable.append):
+        dirs.sort()
+        if is_git_here(dirs, files):
+            return None
+        for name in sorted(files):
+            if found is None and name.lower().endswith(DOCUMENT_ENDINGS):
+                found = os.path.join(root, name)
+    if found is not None:
+        return ("skip-documents", "holds %s" % found)
+    if unreadable:
+        return ("skip-unreadable", "cannot read all of it: %s" % unreadable[0])
+    return None
 
 
 def mktemp_shell_gate(ctx, path):
@@ -550,7 +590,9 @@ def mktemp_shell_gate(ctx, path):
     cannot vouch for. ASK-5443: this rule had no git gate, so the parked worktrees
     tmp-verify-staged keeps (skip-not-snapshot) fell through to it at day 7 and were
     rmtree'd with their uncommitted work. Checked: the target itself and each
-    top-level child (wt/ is the shape agents use) whose .git lexists."""
+    top-level child (wt/ is the shape agents use) whose .git lexists. ASK-7562
+    (2026-12-24): without git, a document, mail, media or export at any depth keeps
+    the folder as skip-documents; for a folder with git nothing changes."""
     candidates = [path]
     try:
         names = sorted(os.listdir(path))
@@ -558,9 +600,11 @@ def mktemp_shell_gate(ctx, path):
         return ("skip-unreadable", "target is not readable; cannot look for a checkout")
     candidates += [os.path.join(path, n) for n in names
                    if not os.path.islink(os.path.join(path, n)) and os.path.isdir(os.path.join(path, n))]
+    saw_git = False
     for c in candidates:
         if not os.path.lexists(os.path.join(c, ".git")):
             continue
+        saw_git = True
         # ignored=True: an agent's .env or build output is work too; only byte-code
         # caches are exempt (git_state's IGNORED_REGENERABLE).
         state = git_state(c, ignored=True)
@@ -594,7 +638,12 @@ def mktemp_shell_gate(ctx, path):
                        "refs/heads", "refs/tags", "refs/remotes")
         if out[1] != 0 or not out[0].strip():
             return ("skip-unreachable", "%s HEAD is detached on no ref" % c)
-    return None
+    if saw_git:
+        return None
+    verdict = no_git_documents_gate(path)
+    if verdict is not None and verdict[0] == "skip-unreadable" and ctx.mode == "apply":
+        return None
+    return verdict
 
 
 # tmp-test-repos: what the shell tests leave in a `mktemp -d` folder, by the names at its top:
@@ -641,7 +690,16 @@ def is_no_git_shape(names):
                for must, may in NO_GIT_SHAPES)
 
 
-TEST_ADDRESSES = frozenset(("t@t", "t@t.t", "t@e.com"))
+# ASK-7562: every made-up address our test scripts commit with, exactly. No rule for
+# ".local": this Mac's own identity can end that way. t@t.co is left out on purpose:
+# it is a real identity on this Mac, not a made-up one. The domain rules below cover the
+# documentation namespaces; the exact list keeps a new test address visible.
+TEST_ADDRESSES = frozenset((
+    "a@b", "containment@example.invalid", "dev@acme-corp.com", "fixture@example.test",
+    "guard@test", "sweep@test.local", "t@e", "t@e.com", "t@example.com",
+    "t@example.invalid", "t@example.test", "t@t", "t@t.invalid", "t@t.local",
+    "t@t.t", "t@t.test", "test@example.com", "test@example.invalid",
+))
 TEST_ADDRESS_DOMAINS = frozenset(("example.com", "example.org", "example.net", "test", "invalid"))
 TEST_ADDRESS_SUFFIXES = (".example", ".test", ".invalid")
 
@@ -708,6 +766,20 @@ def newest_written(ctx, path):
             except OSError:
                 return ctx.now      # cannot tell its age: young
     return newest
+
+
+def newest_written_or_ctime(ctx, path):
+    """The later of the last write inside and the folder's own ctime.
+
+    A rename keeps the files' mtimes but moves the folder's ctime; a copy made
+    with old times has a new one. ctime cannot be set, so it is the honest
+    "put here" clock. An unreadable one reads as now: young, and kept.
+    """
+    newest = newest_written(ctx, path)
+    try:
+        return max(newest, os.lstat(path).st_ctime)
+    except OSError:
+        return ctx.now
 
 
 def codex_marketplace_work_gate(ctx, path):
@@ -3650,7 +3722,7 @@ RULES = [
     # TEST_REPO_SHAPES. The gate now asks the commits, not only the names.
     Rule("tmp-test-repos", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$",
          min_age_days=LOW_DISK_IDLE_DAYS, floor_min_age_days=SCRATCH_IDLE_HOURS / 24,
-         gate=test_repos_gate, unlock=True, clock=newest_written,
+         gate=test_repos_gate, unlock=True, clock=newest_written_or_ctime,
          note="ASK-7444/ASK-7562: made-up repos of shell tests; known shape or test-address commits"),
     Rule("tmp-pymp", ["{TMP}/T"], match=r"^pymp-", min_age_days=1,
          note="multiprocessing temp dirs left by killed workers"),
@@ -3712,7 +3784,7 @@ RULES = [
     # rest, so they stay for tmp-mktemp-shell, unchanged.
     Rule("tmp-no-git", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$",
          min_age_days=LOW_DISK_IDLE_DAYS, floor_min_age_days=SCRATCH_IDLE_HOURS / 24,
-         gate=no_git_gate, clock=newest_written,
+         gate=no_git_gate, clock=newest_written_or_ctime,
          note="ASK-7562: empty or a NO_GIT_SHAPES tmp.X with no git or secret; 6 h daily, 3 h under low disk"),
     # ASK-5443: gate + wt_child. The gate keeps a parked checkout git cannot vouch for;
     # wt_child prunes the .git/worktrees entry of a clean wt/ it does delete.
@@ -3758,7 +3830,7 @@ RULES = [
          ["{HOME}/.codex/.tmp/marketplaces/.staging", "{HOME}/.codex/.tmp/marketplaces"],
          kind="dir", match=r"^(?:marketplace-upgrade|marketplace-backup)-[A-Za-z0-9]{6}$",
          min_age_days=6.0 / 24, floor_min_age_days=3.0 / 24,
-         clock=newest_written, open_files_gate=True, gate=codex_marketplace_work_gate,
+         clock=newest_written_or_ctime, open_files_gate=True, gate=codex_marketplace_work_gate,
          note="ASK-7562: Codex update work folders; 6 h daily, 3 h under low disk"),
     # Age 0 (ASK-4228): the 7-day gate kept 1.5 GB of downloads the founder then
     # deleted by hand at 100% disk. An app re-downloads its update; a cache an
@@ -3871,6 +3943,7 @@ class Proof(object):
         self.held_ids = None
         self.salvage_store = salvage_store
         self.kept_git = []
+        self.kept_documents = []
         self.unsaved = []
         self.store_down = None      # why no save can be written in this run
         self.store_waiting = 0
@@ -4307,14 +4380,29 @@ def parent_repo_of_worktree(path):
     return gitdir[:idx]
 
 
-def has_open_files(path):
+def open_files_problem(path):
+    """Why this folder must stay, or None when lsof clearly finds it free.
+
+    lsof +D exits 0 when it finds a holder and 1 when it finds none. Either is
+    an answer only with empty stderr. Any other exit, a warning, or a timeout
+    cannot prove the folder free, so it stays. -w drops lsof's harmless warnings,
+    which would otherwise keep a folder for good now that stderr is read.
+    """
     if os.environ.get("JANITOR_NO_OPENFILES") == "1":
-        return False
+        return None
     try:
-        r = subprocess.run(["lsof", "+D", path], capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.TimeoutExpired):
-        return True   # cannot tell -> treat as live
-    return bool(r.stdout.strip())
+        r = subprocess.run(["lsof", "-w", "+D", path], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return "lsof +D could not answer: %s" % err
+    if r.returncode not in (0, 1) or r.stderr.strip():
+        return "lsof +D could not answer (exit %d): %s" % (
+            r.returncode, r.stderr.strip() or "no error text")
+    return "open files" if r.stdout.strip() else None
+
+
+def has_open_files(path):
+    """True when the folder is open, or lsof cannot clearly say it is free."""
+    return open_files_problem(path) is not None
 
 
 # ----------------------------------------------------------------------------
@@ -4406,21 +4494,28 @@ def consider(ctx, rule, parent, path):
             ctx.bump(rule.name, "skip-unreadable")
             ctx.log(rule.name, path, "skip", reason="target is not readable; the git gate cannot see inside")
             return "skip"
-    if rule.open_files_gate and has_open_files(path):
-        ctx.bump(rule.name, "skip-open-files")
-        ctx.log(rule.name, path, "skip", reason="open files")
-        return "skip"
+    if rule.open_files_gate:
+        problem = open_files_problem(path)
+        if problem is not None:
+            ctx.bump(rule.name, "skip-open-files")
+            ctx.log(rule.name, path, "skip", reason=problem)
+            return "skip"
     for gate in (rule.gate, rule.floor_gate if ctx.trigger == "floor" else None):
         verdict = gate(ctx, path) if gate is not None else None
         if verdict is not None:
+            if verdict[0] == "skip-documents":
+                ctx.kept_documents.append("%s: %s" % (path, verdict[1]))
             ctx.bump(rule.name, verdict[0])
             ctx.log(rule.name, path, "skip", reason=verdict[1])
             return "skip"
     if is_dir and rule.unlock == UNLOCK_NO_GIT:
-        verdict = unlock_unless_git(ctx, path, min_age)
+        after_open = no_git_documents_gate if rule.gate is mktemp_shell_gate else None
+        verdict = unlock_unless_git(ctx, path, min_age, after_open=after_open)
         if verdict is not None:
             if verdict[0] == "skip-git":
                 ctx.kept_git.append("%s: %s" % (path, verdict[1]))
+            if verdict[0] == "skip-documents":
+                ctx.kept_documents.append("%s: %s" % (path, verdict[1]))
             ctx.bump(rule.name, verdict[0])
             ctx.log(rule.name, path, "skip", reason=verdict[1])
             return "skip"
@@ -5339,6 +5434,7 @@ def run_janitor(mode, rules, args, trigger="run"):
     summary = {"run": ctx.run_id, "mode": ctx.mode, "trigger": ctx.trigger,
                "free_gb_before": round(before, 2),
                "free_gb_after": round(after, 2), "targets": n_delete, "kept_git": ctx.kept_git,
+               "kept_documents": ctx.kept_documents,
                "unsaved": ctx.unsaved, "save_store_mb": store_mb, "save_store_down": ctx.store_down,
                "save_store_waiting": ctx.store_waiting, "bytes": total_bytes, "errors": ctx.errors,
                "rules": ctx.counts,
@@ -5359,6 +5455,8 @@ def run_janitor(mode, rules, args, trigger="run"):
         tail += "; %d delete errors" % ctx.errors
     if ctx.kept_git:
         tail += _summary_kept(ctx, "kept for git", ctx.kept_git)
+    if ctx.kept_documents:
+        tail += _summary_kept(ctx, "kept for documents", ctx.kept_documents)
     if ctx.store_down:
         tail += "; the save store cannot be written, so %d folders wait for a run that can: %s" % (
             ctx.store_waiting, ctx.store_down)
