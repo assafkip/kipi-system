@@ -835,10 +835,10 @@ OUT_E="$(cat "$WORK/run-e.out" 2>/dev/null)
 $(cat "$STATE_E/linear-worker.log" 2>/dev/null)"
 ATT_E="$STATE_E/linear-worker-attempts.json"
 
-if grep -q "handing to the Codex runner" <<<"$OUT_E"; then
-  ok "positive self-test: run E reached the Codex fallback"
+if grep -q "handing to the second runner" <<<"$OUT_E"; then
+  ok "positive self-test: run E reached the second runner"
 else
-  bad "positive self-test: run E reached the Codex fallback" \
+  bad "positive self-test: run E reached the second runner" \
       "the capability sentinel path never ran, so every assertion below is vacuous: $(tr '\n' '|' <<<"$OUT_E" | cut -c1-500)"
 fi
 
@@ -876,7 +876,7 @@ else
 fi
 
 # ============================================================================
-# RUN E2 -- WHAT A CODEX OUTAGE FILES IS THE MARKER, NOT CODEX'S LINE (ASK-3988)
+# RUN E2 -- A CODEX OUTAGE FILES NOTHING, AND ITS LINE STAYS IN THE LOG (ASK-3988, ASK-3817)
 # ============================================================================
 # sp-762d494b: after #644 every filing consumer sends the refusal marker only,
 # but the Codex branch still put its whole line on the page and the ticket note.
@@ -953,10 +953,12 @@ if grep -qi 'second runner is unavailable' "$WORK/run-e2-real.out"; then
 else
   bad "positive self-test: run E2 reached the Codex outage branch" "$(grep -i codex "$WORK/run-e2-real.out" | tr '\n' '|' | cut -c1-400)"
 fi
-if grep -qi 'out of credits' "$WORK/notify-e2-real.log" && ! grep -q 'XYZ123' "$WORK/notify-e2-real.log"; then
-  ok "the Codex outage page carries the marker and not the text after it"
+# No page at all since ASK-3817 (RULE-2026-11-06-C: an outage opens no ticket), so there is
+# no text left to leak on that path. Linear writes about the run still happen, below.
+if [ ! -s "$WORK/notify-e2-real.log" ]; then
+  ok "a Codex outage sends no page and files no ticket"
 else
-  bad "the Codex outage page carries the marker only" "$(cat "$WORK/notify-e2-real.log" | cut -c1-300)"
+  bad "a Codex outage sends no page" "$(cut -c1-300 "$WORK/notify-e2-real.log")"
 fi
 if [ -s "$WORK/linear-posts-e2-real.log" ] && ! grep -q 'XYZ123' "$WORK/linear-posts-e2-real.log"; then
   ok "no Linear write carries the text after the marker"
@@ -966,29 +968,6 @@ fi
 grep -q 'XYZ123' "$WORK/run-e2-real.out" \
   && ok "the whole line still reaches the worker log" \
   || bad "the whole line reaches the worker log" "no XYZ123 in the log"
-# The mutant needs the whole repo shape: an --apply run builds its guard set from
-# the repo root above its scripts dir (skeleton-guard-settings.py ROOT), and a bare
-# scripts copy refused to start any agent, which read as a killed mutant. So: the
-# committed tree, with this working tree's scripts laid over it.
-MUTROOT="$WORK/mut-e2"; mkdir -p "$MUTROOT"
-# Through a file: under pipefail a complete `git archive | tar` can read as failed (ASK-7854).
-git -C "$REPO_SCRIPTS/../../.." archive -o "$MUTROOT.tar" HEAD
-tar -x -f "$MUTROOT.tar" -C "$MUTROOT"
-rm -- "$MUTROOT.tar"
-cp -R "$REPO_SCRIPTS/." "$MUTROOT/q-system/.q-system/scripts/"
-cp "$REPO_SCRIPTS/../terminal-states.json" "$MUTROOT/q-system/.q-system/terminal-states.json"
-MUT_E2="$MUTROOT/q-system/.q-system/scripts"
-sed 's/CODEX_ENV_FILED="$(codex_env_marker "$CODEX_OUT" "$crc")"/CODEX_ENV_FILED="$(codex_env_reason "$CODEX_OUT" "$crc")"/' \
-  "$WORKER" > "$MUT_E2/linear-worker.sh"
-if cmp -s "$WORKER" "$MUT_E2/linear-worker.sh"; then
-  bad "mutant E2: anchor" "the filing site no longer calls codex_env_marker"
-else
-  run_e2 "$MUT_E2/linear-worker.sh" mut
-  grep -qi 'second runner is unavailable' "$WORK/run-e2-mut.out" && grep -q 'XYZ123' "$WORK/notify-e2-mut.log" \
-    && ok "mutant killed: filing codex_env_reason puts XYZ123 on the page, so E2 can go red" \
-    || bad "mutant E2 survived" "notify: $(cut -c1-200 "$WORK/notify-e2-mut.log") | out: $(grep -iE 'codex|second runner|INFRA' "$WORK/run-e2-mut.out" | head -c 500 | tr '\n' '|')"
-fi
-
 # ============================================================================
 # RUN F -- NEGATIVE FIXTURE for run E: an honest Codex refusal STILL parks
 # ============================================================================

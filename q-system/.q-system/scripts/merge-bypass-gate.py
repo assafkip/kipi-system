@@ -94,12 +94,19 @@ Self-test: python3 test_merge_bypass_gate.py
 
 from __future__ import annotations
 
+import time
+
+_FIRST_LINE = time.monotonic()  # before the other imports: the runner's clock runs already
+
+import concurrent.futures
+import importlib.util
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+import threading
 import traceback
 from pathlib import Path
 
@@ -523,15 +530,91 @@ def _merge_verdict(seg: list[str], cwd: str, note: str | None = None) -> str | N
         # GitHub's own answer comes first, and only it can open this path
         # (ASK-5997). See _github_reports_required_green for why this is not a
         # bypass.
-        if _github_reports_required_green(rest, cwd, pin):
-            return None
-        reason = _receipt_missing(rest, cwd)
-        if reason:
-            return reason + "\n  " + _SAFE_SHAPE
-    return None
+        #
+        # The order is read BESIDE it (ASK-4947). One after the other, 3 of 10 plain merges of a
+        # green PR ran out of time on 2026-12-24, with GitHub at its usual 0.5 s a call.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as beside:
+            order = beside.submit(_open_order, rest, cwd)
+            if _github_reports_required_green(rest, cwd, pin):
+                return order.result()
+            reason = _receipt_missing(rest, cwd)
+            return reason + "\n  " + _SAFE_SHAPE if reason else order.result()
+    return _open_order(rest, cwd)
 
 
 _SHA40 = re.compile(r"^[0-9a-f]{40}$")
+
+
+# Said beside an allow, in main(). One line when the order gate could not answer.
+_notes: list[str] = []
+# False when the payload says that its sender asks spec-merge-gate.py itself. main() sets it.
+_ask_order: list[bool] = [True]
+
+
+def _open_order(rest: list[str], cwd: str) -> str | None:
+    """Why spec-merge-gate.py refuses this PR's work order, or None.
+
+    WHY (ASK-4947). The worker and the redrives ask that gate before they merge. A session's plain
+    `gh pr merge --auto --squash <n>` never did, and on 2026-12-23 six PRs merged that way with an
+    order still in-progress, so nothing knew that their run step was owed.
+
+    It refuses on the gate's own 2 with a reason, and when the time is up (_not_checked). A gate that
+    is missing, crashes or cannot tell (3) allows, because branch protection still holds the PR and a
+    fault here would stop every merge. It says so in one line.
+
+    LOADED, NOT STARTED. A second python took a start and an end out of the same five seconds, and
+    its GitHub calls outlived it when it was killed (PR #1688, second reader).
+
+    pr-owner.py sends its merges through this hook too, asks the order gate next, and reads any
+    word on an allow as no allow (PR #1688 round 1). So its payload says so and nothing is asked here.
+    """
+    if not _ask_order[0]:
+        return None
+    ref = next((t for t in rest if _PR_REF.match(t)), "")
+    if not ref:   # gh takes the PR of the current branch, so this asks for the same one
+        mine = _gh_json(["pr", "view", "--json", "number"], cwd, _gh_deadline[0])
+        ref = str(mine.get("number") or "") if isinstance(mine, dict) else ""
+    if not ref:
+        return _not_checked("this branch's PR", "GitHub did not say which PR that is")
+    if ref.startswith("https://"):
+        ours = re.search(r"github\.com[:/]+(.+?)(?:\.git)?/?$", _remote_url(cwd, "origin") or "")
+        if not ours or f"github.com/{ours.group(1)}/pull/".lower() not in ref.lower():
+            return None  # another repo's PR: this checkout holds no order for it
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "spec_merge_gate", Path(__file__).resolve().parent / "spec-merge-gate.py")
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        rc, said = gate.check(ref.rsplit("/", 1)[-1], _repo_root(cwd), own_order=True, until=_gh_deadline[0])
+        if rc == 0:
+            return None
+        if rc == 2 and said:
+            return _OwnStep(said)
+        why = (said or f"exit {rc}").splitlines()[-1]
+    except (Exception, SystemExit) as exc:  # noqa: BLE001
+        why = type(exc).__name__
+    return _not_checked(ref, why)
+
+
+class _OwnStep(str):
+    """A refusal that names its own next step, so REMEDY does not follow it.
+
+    REMEDY tells the reader which merge command to give. After a refusal of exactly that command it
+    sent an unattended agent round in a circle (PR #1688, second reader).
+    """
+
+
+_TIME_IS_UP = ("the time for this check is up and it has no answer, so it refuses. The other way is no better: "
+               "a hook that the runner ends says nothing, and the command goes through unasked. Nothing is "
+               "known to be wrong. Wait a minute, then send the same command again.")
+
+
+def _not_checked(what: str, why: str) -> str | None:
+    if time.monotonic() >= _gh_deadline[0] - 0.05:
+        return _OwnStep(f"the work order of {what} was not read: {_TIME_IS_UP}")
+    _notes.append(f"merge-bypass-gate: the work order of {what} was not checked, and the merge goes on "
+                  f"({why[:160]})")
+    return None
 
 
 def _split_head_pin(rest: list[str]) -> tuple[list[str], str | None]:
@@ -573,9 +656,19 @@ def _split_head_pin(rest: list[str]) -> tuple[list[str], str | None]:
 # The green lookup is TWO round-trips, not four: `pr view`, then protection,
 # status and check-runs in PARALLEL (PR #974 r2 measured the serial version
 # flipping to deny at ~0.55s/call, inside the 0.4-0.6s range seen live).
-_GH_BUDGET_S = 4.0
+#
+# COUNTED FROM THE PROCESS'S FIRST LINE, WITH ROOM FOR THE START (ASK-4947). It was 4.0 from the
+# start of the decision. With a slow GitHub the whole hook then took 4.3 to 4.7 s at load 75 and
+# 6.5 s once, past the 5 s at which the runner ends it. On 2026-12-24 at load 85 to 105 the slowest
+# of 310 python starts took 0.61 s to its first line, and a real refusal took 2.7 s at most. A test
+# reads the runner's limit from the settings and holds these two numbers under it.
+_ANSWER_TIMEOUT_S = 3.5  # _answer_in_time() refuses here, whatever still hangs
+_GH_BUDGET_S = 3.2       # the last call to GitHub ends here, so a refusal can still say what it waited for
 _GREEN_LOOKUP_BUDGET_S = 3.0
 _gh_deadline = [0.0]
+# The process's first line, when this file runs as the hook. None when a test imports it: the clock
+# would be old by then, and the end in _answer_in_time() would take the test process with it.
+_hook_began: list[float | None] = [None]
 # What the green lookup already learned, so the receipt path after it does not
 # pay for the same answers again (PR #974 r2: it starved on the shared budget).
 # Reset per classify(). Keys: ("head", cwd, pr) -> sha;
@@ -586,7 +679,6 @@ _lookup_cache: dict[tuple, object] = {}
 def _gh_timeout(cap: float) -> float:
     """Seconds left for one gh call, capped. Raises when spent, so each caller's
     existing except-branch turns it into its own fail-closed answer."""
-    import time
     left = _gh_deadline[0] - time.monotonic()
     if left <= 0.05:
         raise TimeoutError("gh budget spent")
@@ -596,7 +688,6 @@ def _gh_timeout(cap: float) -> float:
 def _gh_parallel(calls: list[list[str]], cwd: str, deadline: float) -> list:
     """Run gh calls concurrently. Each result is (rc, stdout, stderr) or None on
     any failure or a spent budget. Every child is killed on the way out."""
-    import time
     procs: list = []
     results: list = [None] * len(calls)
     try:
@@ -670,7 +761,6 @@ def _github_reports_required_green(rest: list[str], cwd: str,
     for a context with no app pin. That is equally true for `--auto`, so this
     opens nothing new; the server-side fix is a pinned app_id on the check.
     """
-    import time
     prs = [t for t in rest if t.isdigit()]
     # URL refs can name another repo than `cwd`; only a bare number is looked up
     # in the same repo the merge will act on.
@@ -1038,9 +1128,9 @@ def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
     if not command or not command.strip():
         return "allow", ""
     if _depth == 0:
-        import time
-        _gh_deadline[0] = time.monotonic() + _GH_BUDGET_S
+        _gh_deadline[0] = (_hook_began[0] or time.monotonic()) + _GH_BUDGET_S
         _lookup_cache.clear()
+        _notes.clear()
     if _depth > 4:
         # A wrapper chain deep enough to hit this is not a command anyone types.
         return "deny", ("nested shell wrappers too deep to analyse.\n  " + _SAFE_SHAPE)
@@ -1192,6 +1282,31 @@ def _crash_jurisdiction(payload: dict) -> bool:
     return _in_jurisdiction(str((payload.get("tool_input") or {}).get("command") or ""))
 
 
+_answered = threading.Lock()  # held by whoever gives the answer, so there is only one
+
+
+def _deny(reason: str) -> None:
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": f"merge-bypass-gate: {reason}"
+                                    + ("" if isinstance(reason, _OwnStep) else f"\n{REMEDY}"),
+    }}), flush=True)
+
+
+def _answer_in_time(command: str) -> None:
+    """Answer for a decision that is still out at the deadline, and end the process.
+
+    One clock over everything, because the budgets inside do not add up: git has 3 s a call, a killed
+    child a second more. A command this gate does not govern passes, as after a crash.
+    """
+    if not _answered.acquire(blocking=False):
+        return
+    if _in_jurisdiction(command):
+        _deny(_OwnStep(_TIME_IS_UP))
+    os._exit(0)  # the main thread may sit in the call that hangs
+
+
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
@@ -1201,23 +1316,32 @@ def main() -> int:
         return 0
     command = (payload.get("tool_input") or {}).get("command") or ""
     cwd = payload.get("cwd") or os.getcwd()
+    _ask_order[0] = payload.get("sender_asks_order_gate") is not True
 
+    if _hook_began[0]:
+        left = _hook_began[0] + _ANSWER_TIMEOUT_S - time.monotonic()
+        watch = threading.Timer(max(0.0, left), _answer_in_time, [str(command)])
+        watch.daemon = True
+        watch.start()
     try:
         decision, reason = classify(command, cwd)
     except Exception:  # noqa: BLE001
         decision, reason = _crash_verdict(command)
+    if _hook_began[0]:
+        _answered.acquire()
     if decision == "allow":
+        if _notes:
+            # No permissionDecision: a note must not approve what the other gates still judge.
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                     "additionalContext": _notes[0]}}))
         return 0
 
-    print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
-        "permissionDecisionReason": f"merge-bypass-gate: {reason}\n{REMEDY}",
-    }}))
+    _deny(reason)
     return 0
 
 
 if __name__ == "__main__":
+    _hook_began[0] = _FIRST_LINE
     try:
         from hook_fail_closed import run as _fail_closed
     except Exception:  # noqa: BLE001

@@ -133,20 +133,9 @@ REVIEWER_CMD="${KIPI_PR_REVIEWER:-bash $SCRIPT_DIR/pr-review-agent.sh}"
 # the branch stays untested, which is how the single-runner assumption shipped.
 # Through fleet-run.sh (RULE-2026-12-19-ROUTE, ASK-7393): a build site launches no
 # model binary itself, so the coverage test can hold every path. Same codex argv.
-CODEX_CMD="${KIPI_CODEX_RUNNER:-bash $SCRIPT_DIR/fleet-run.sh codex-exec -- --skip-git-repo-check -s workspace-write}"
-# How long one Codex outage announcement stands (PR #421 rounds 8 and 9). Nothing
-# but a capability refusal ever reaches Codex, so nothing else would end it: past
-# this the claim may be taken over (one page a day at most) and an issue held
-# for the outage runs once more to find out whether Codex is back.
-CODEX_OUTAGE_MAX_AGE=86400
-# OPUS STANDS IN WHEN CODEX IS DOWN (founder, 2026-09-23: "you dont need codex
-# credits, you can use opus as a fallback - that has been recorded"). The
-# reviewer has done this since July (pr-review-agent.sh, marked DEGRADED); the
-# worker's second runner never did, so a Codex outage parked the issue (17 real
-# cases, 2026-08-30 to 2026-09-18) and, after PR #421, held it. The fallback
-# runs the SAME second-runner prompt, so the outcome logic below judges it
-# exactly as it judges Codex. Set KIPI_SECOND_RUNNER_FALLBACK to an empty string
-# to disable it (tests that pin the both-down hold do).
+# @LINK@ is the chain link (codex:primary, codex:secondary), so the login is chosen by
+# second_seat_run and not by whatever ~/.codex holds (ASK-3817).
+CODEX_CMD="${KIPI_CODEX_RUNNER:-bash $SCRIPT_DIR/fleet-run.sh codex-exec --model @LINK@ -- --skip-git-repo-check -s workspace-write}"
 # THE WORKER NOW BILLS THE API CREDIT, NOT THE PLAN (ASK-4311). This file used
 # `env -u ANTHROPIC_API_KEY` at every call, deliberately, so the run went to the
 # founder's subscription and never to a billed API key (ASK-2176). The founder's
@@ -203,21 +192,21 @@ else
     FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"
   fi
 fi
-# The stand-in's model is the routing table's second-runner row (ASK-4013). If the
-# read fails the string carries no --model and the run inherits ANTHROPIC_MODEL.
-SECOND_RUNNER_MODEL="$(python3 "$SCRIPT_DIR/model_route.py" pick --job second-runner 2>/dev/null)"
-# A bedrock: route (RULE-2026-12-19-ROUTE, ASK-7393) stands in through fleet-run.sh:
-# Ergo builds, never Opus. The call below appends `--settings <json>` after the
-# prompt; the door reads only the prompt, so that Claude-only flag is dropped there.
-# The Claude shape remains for a table with no route (an instance not yet updated).
-if [ "${SECOND_RUNNER_MODEL#bedrock:}" != "$SECOND_RUNNER_MODEL" ]; then
-  _sr_default="bash $SCRIPT_DIR/fleet-run.sh build --model $SECOND_RUNNER_MODEL --dir . --"
-  SECOND_RUNNER_STANDIN="Ergo on Bedrock"
-else
-  _sr_default="$FLEET_CLAUDE -p${SECOND_RUNNER_MODEL:+ --model $SECOND_RUNNER_MODEL}"
-  SECOND_RUNNER_STANDIN="Opus"
-fi
-SECOND_RUNNER_FALLBACK="${KIPI_SECOND_RUNNER_FALLBACK-$_sr_default}"
+# THE SECOND RUNNER IS A CHAIN, READ FROM THE ROUTING TABLE (RULE-2026-11-06-C, ASK-3817).
+# Founder, 2026-12-24: "every single ticket should work with kimi and ergo and we are not waiting".
+# Both Codex logins get the first look, then Ergo, then Kimi, then Opus. It was one
+# Codex login, then a stand-in that ASK-7393 had pointed at Ergo, the runner that had
+# already stopped on the ticket. second_seat_run walks these links in order.
+# An unreadable table still gives the rule's own chain: a broken read never holds a ticket.
+SECOND_RUNNER_CHAIN="$(python3 "$SCRIPT_DIR/model_route.py" pick --job second-runner --seat route 2>/dev/null | grep -E '^(codex|claude|bedrock):' | tr '\n' ' ')"
+[ -n "$SECOND_RUNNER_CHAIN" ] || SECOND_RUNNER_CHAIN="codex:primary codex:secondary bedrock:us.amazon.ergo-1.0 bedrock:us.moonshotai.kimi-k3.1 claude:seat"
+SECOND_RUNNER_MODEL="$(python3 "$SCRIPT_DIR/model_route.py" pick --job second-runner --seat claude 2>/dev/null)"
+SECOND_RUNNER_FALLBACK="${KIPI_SECOND_RUNNER_FALLBACK-$FLEET_CLAUDE -p${SECOND_RUNNER_MODEL:+ --model $SECOND_RUNNER_MODEL}}"
+# Test seams: an injected Codex is one runner, not two logins, and an EMPTY fallback
+# takes the Claude link off the chain. Either one also takes both bedrock links off,
+# so a test never starts a real Bedrock build. Production sets neither.
+[ -z "${KIPI_CODEX_RUNNER:-}" ] || SECOND_RUNNER_CHAIN="$(printf '%s\n' $SECOND_RUNNER_CHAIN | grep -Ev '^(codex:secondary|bedrock:)' | tr '\n' ' ')"
+[ -n "$SECOND_RUNNER_FALLBACK" ] || SECOND_RUNNER_CHAIN="$(printf '%s\n' $SECOND_RUNNER_CHAIN | grep -Ev '^(claude:seat|bedrock:)' | tr '\n' ' ')"
 # And the main outage claim (PR #421 round 12). Since round 5 it is released only
 # by a run that hears the runner answer, and a queue that stays empty after an
 # outage never reaches the runner: the claim outlived its outage and the next
@@ -742,7 +731,7 @@ edits_in_last_10m() {
   find "$1" -path "$1/.git" -prune -o -type f -mmin -10 -print 2>/dev/null | grep -c . || true
 }
 
-# codex_runner_note <issue>: what every Codex prompt carries (ASK-5847). Codex
+# codex_runner_note <issue>: what every second-seat prompt carries (ASK-5847). Codex
 # cannot commit (read-only .git, see commit_runner_edits) and its Linear connector
 # needed reauth on 2026-11-27, so the issue's DoR and comments travel in the
 # prompt and the prompt says not to call Linear or git commit.
@@ -755,13 +744,126 @@ codex_runner_note() {
   brief="$(python3 "$SYNC" comments "$1" --with-description 2>/dev/null | head -c 16000)"
   [ -n "$brief" ] || brief="(the worker could not read $1 from Linear this run; work from the branch and its PR)"
   printf '%s' "
-RUNNER RULES FOR CODEX (they override any step above that says otherwise):
+RUNNER RULES FOR THE SECOND RUNNER (they override any step above that says otherwise):
 - Do NOT call Linear (no MCP, no linear-sync.py, no kipi linear). The issue is below.
-- Do NOT run git add or git commit: your sandbox keeps .git read-only. Edit files
+- Do NOT run git add or git commit (a Codex sandbox keeps .git read-only). Edit files
   only. The worker commits what you leave in the tree when you exit.
 
 === $1, read by the worker from Linear ===
 $brief"
+}
+
+# second_seat_run <prompt> <commit label> [wip]: the prompt on the first link of
+# SECOND_RUNNER_CHAIN that ANSWERS, in this pass (RULE-2026-11-06-C, ASK-3817).
+#
+# THE ONE WALKER. Both places that hand a ticket to another runner call it: the hand-over
+# after a capability refusal, and cap-ladder rung 2. Each used to launch Codex itself, so
+# each had its own idea of "Codex is down": one held every noted ticket for a day (959
+# skips on 22 tickets, 2026-12-19 to 23), the other charged the ticket (52 of 88 runs).
+#
+# DOWN MEANS THE LINK DID NOT ANSWER: no login here (exit 76), a machine refusal
+# codex_env_reason knows, or a failed exit that left no edit, no commit and no refusal
+# file, the last link included (PR #1550 round 1: a crashed Opus parked the ticket).
+# Everything else is an ANSWER, a refusal included, and
+# belongs to the runner that gave it. The stand-in's answers used to be filed as a Codex
+# outage: 33 of 33 in those four days, and that is what kept the hold alive.
+#
+# A timeout is not "down": a run that worked for the whole wall clock is not repeated on
+# the next link. `wip` leaves a timed-out tree to the caller's own WIP commit.
+#
+# Sets SEAT_NAME (who answered), SEAT_DOWN ("" or every link's reason). Returns that
+# link's exit code; its output is in RUN_OUT_FILE.
+second_seat_run() {
+  local prompt="$1" label="$2" wip="${3:-}" link cmd settings run_prompt tree_was head moved why rc=1 commit_rc=0 falls=""
+  SEAT_NAME=""; SEAT_DOWN=""
+  for link in $SECOND_RUNNER_CHAIN; do
+    # A Bedrock link this pass already asked is not asked again. The door already
+    # walked the rest when it exited 75, so that also skips every later one.
+    if [ "${link#bedrock:}" != "$link" ]; then
+      if [ "${BEDROCK_ASKED:-}" = "all" ] || [ "${BEDROCK_ASKED:-}" = "$link" ]; then
+        continue
+      fi
+      cmd="KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model '$link' --dir '$TREE' --"
+      settings=""; run_prompt="$prompt$(door_build_note)"
+    elif [ "${link#codex:}" != "$link" ]; then
+      # Only a Claude seat takes --settings: the guard set of Sana's own run, read again for
+      # this moment (ASK-3529). A Codex argv has no such flag.
+      cmd="${CODEX_CMD//@LINK@/$link}"; settings=""; SEAT_NAME="Codex"; run_prompt="$prompt"
+    else
+      cmd="$SECOND_RUNNER_FALLBACK"; settings="$(guard_settings_now)"
+      SEAT_NAME="Opus, standing in for Codex (unavailable)"; run_prompt="$prompt"
+    fi
+    tree_was="$(tree_fingerprint "$TREE")"; head="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"; moved=""
+    : > "$RUN_OUT_FILE" 2>/dev/null || true
+    run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $cmd \"\$1\" \${2:+--settings \"\$2\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$run_prompt" "$settings"
+    rc=$?
+    if [ "${link#bedrock:}" != "$link" ]; then
+      # fleet-run.sh names the link when the build fell, so a Kimi build is not
+      # committed under Ergo's name. This must be set before commit_runner_edits.
+      case "$link" in *kimi*) SEAT_NAME="Kimi, standing in for Codex (unavailable)" ;;
+        *)
+          if grep '^fleet-run: built on ' "$RUN_OUT_FILE" 2>/dev/null | grep -q kimi; then
+            SEAT_NAME="Kimi, standing in for Codex (unavailable)"
+          else
+            SEAT_NAME="Ergo, standing in for Codex (unavailable)"
+          fi
+          ;;
+      esac
+      # The door already tried every bedrock link before it exits 75.
+      [ "$rc" != "75" ] || BEDROCK_ASKED="all"
+    fi
+    # The runner edits, the worker commits, before anything is scored on HEAD moving.
+    # Only on a tree THIS link changed: leftovers are nobody's continuation (PR #912).
+    if [ "$(tree_fingerprint "$TREE")" != "$tree_was" ]; then
+      moved=1
+      commit_rc=0
+      { [ "${RUN_TIMED_OUT:-0}" = "1" ] && [ -n "$wip" ]; } \
+        || commit_runner_edits "$TREE" "$ISSUE" "$SEAT_NAME $label edits, committed by the worker" || commit_rc=$?
+      # rc 2 is a commit the hooks refused: what is left of it after the chain is cleared
+      # like a build's refused edits (ASK-7777). Not when the wall clock ended the runner:
+      # that half-done tree is where the next attempt starts, and nothing reopens a stash.
+      [ "$commit_rc" != "2" ] || [ "${RUN_TIMED_OUT:-0}" = "1" ] || COMMIT_REFUSED_FINAL=1
+    fi
+    [ "$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)" = "$head" ] || moved=1
+    [ "${RUN_TIMED_OUT:-0}" != "1" ] || return "$rc"
+    if [ "${link#bedrock:}" != "$link" ] && [ "$rc" = "75" ]; then
+      why="bedrock is unreachable"
+    elif [ "$rc" = "76" ]; then
+      why="no login on this machine"
+    elif why="$(codex_env_reason "$(cat "$RUN_OUT_FILE" 2>/dev/null)" "$rc")"; then
+      why="${why:-a machine refusal}"
+    elif [ "$rc" != "0" ] && [ -z "$moved" ] && [ ! -f "$TREE/.codex-blocked-capability" ] \
+         && [ ! -f "$TREE/.sana-blocked-capability" ]; then
+      why="exited $rc with no answer"
+    else
+      return "$rc"
+    fi
+    falls="${falls:+$falls; }$link: $why"
+    second_runner_outage_log "$link" "$why"
+    say "$ISSUE $link is unavailable ($why)"
+  done
+  SEAT_DOWN="${falls:-no runner on the chain}"
+  return "$rc"
+}
+
+# One line per link per day in fleet-run.log, and nothing else: the outage opens no
+# ticket, pages nobody and writes no state another ticket reads (RULE-2026-11-06-C).
+second_runner_outage_log() {  # <link> <why>
+  local log="$STATE_DIR/fleet-run.log" day; day="$(date -u +%F)"
+  grep "^$day" "$log" 2>/dev/null | grep -qF "second runner outage: $1:" && return 0
+  printf '%s second runner outage: %s: %s\n' "$(TS)" "$1" "$2" >> "$log" 2>/dev/null || true
+}
+
+# EVERY LINK IS DOWN, OPUS INCLUDED: say it once, charge nothing, go on to the next
+# ticket. env_halt is what converge.sh reads to charge and page nothing for a run no
+# runner answered; halted_pickup_noted keeps one pickup note per outage. The touched
+# file only ORDERS the pick (pick_order_key): for an hour every other ticket goes first,
+# then this one is ordinary again. It is offered the whole time, so it is not a hold.
+second_seats_down() {  # <issue>
+  say "$1 the second runner is unavailable: every second runner is down ($SEAT_DOWN) -- a condition of the machine, not of this issue. NOT parking it, no attempt charged, other tickets go first for an hour."
+  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$1" halted_pickup_noted >/dev/null 2>&1 || true
+  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$1" env_halt >/dev/null 2>&1 || true
+  mkdir -p "$STATE_DIR/second-runner-down" 2>/dev/null && touch "$STATE_DIR/second-runner-down/$1" 2>/dev/null || true
 }
 
 # reap_group <pgid>: return only when that process group is empty.
@@ -1536,8 +1638,20 @@ def pick_tier(i):
     return 0 if is_fresh(i) else 1
 
 
+# A ticket every second runner was down for goes behind the others for an hour, critical
+# ones included (ASK-3817). Without it the next dispatcher tick picks the same ticket and
+# meets the same dead runners. Order only: it stays in the pool and is offered.
+def _all_seats_down(i):
+    import time
+    try:
+        return time.time() - os.path.getmtime(os.path.join(state_dir, "second-runner-down", i["identifier"])) < 3600
+    except OSError:
+        return False
+
+
 def pick_order_key(i):
-    return (0 if is_critical(i) else 1, pick_tier(i), PRIORITY_RANK.get(i.get("priority"), 4),
+    return (1 if _all_seats_down(i) else 0, 0 if is_critical(i) else 1, pick_tier(i),
+            PRIORITY_RANK.get(i.get("priority"), 4),
             -int(CAP_BLOCKERS.get(i["identifier"], 0) or 0),
             i.get("createdAt") or "9999", i["identifier"])
 
@@ -2988,7 +3102,6 @@ done
 # an existing PR, asked through the same functions, so the pick never lands on
 # a PR the loop would then skip on every tick:
 #   attempts    attempts_for >= MAX_ATTEMPTS, the loop's first skip
-#   codex hold  codex_outage_noted under a live outage claim, its second skip
 #   round cap   the reviewer's OWN count (pr-review-agent.sh, PRIOR_ROUNDS):
 #               usable rounds at --engine claude, the engine this worker always
 #               reviews with (its reviewer call passes it), against
@@ -3226,10 +3339,6 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   n="$(attempts_for "$issue")"
   if [ "$n" -ge "$MAX_ATTEMPTS" ]; then
     printf 'attempts|%s/%s attempts spent, terminal' "$n" "$MAX_ATTEMPTS"; return 0
-  fi
-  if [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" codex_outage_noted "" 2>/dev/null)" = "True" ] \
-     && env_alert_held "$STATE_DIR/codex-outage" "$CODEX_OUTAGE_MAX_AGE"; then
-    printf 'codex|held while the second runner (Codex) is unavailable'; return 0
   fi
   # find -name, the quote-safe form review_round uses; the reviewer counts the
   # same <key>-*.md set with the same review_is_usable predicate. -H because the
@@ -3832,31 +3941,6 @@ while IFS= read -r ISSUE; do
   if [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" ladder_hold "" 2>/dev/null)" = "True" ]; then
     say "skip $ISSUE: held by cap-ladder.py on a recorded BLOCKED-ON decision; it re-enters on an event, not a clock (ASK-3824)"
     continue
-  fi
-
-  # HELD, NOT RE-RUN, WHILE CODEX IS DOWN (PR #421 round 9, major). An issue
-  # Sana refused on capability goes back to the pool unlabelled during a Codex
-  # outage, so every tick re-ran a paid Sana session on it only to reach the
-  # same dead Codex and post another "Worker run completed". While this issue's
-  # outage note stands and the outage claim is live, it is held instead: no
-  # run, no comment. It runs again when Codex answers for any issue (the claim
-  # is released) or the claim passes CODEX_OUTAGE_MAX_AGE. The env_halt mark is
-  # what converge.sh reads to charge nothing and page nothing for a run that
-  # was never attempted, the same mark the Sana halt leaves.
-  if [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" codex_outage_noted "" 2>/dev/null)" = "True" ]; then
-    if env_alert_held "$STATE_DIR/codex-outage" "$CODEX_OUTAGE_MAX_AGE"; then
-      say "skip $ISSUE: held while the second runner (Codex) is unavailable. No Sana run is spent on it until Codex answers or the outage claim is older than a day."
-      # Only a real run writes the ledger (PR #421 round 14, minor): this sits
-      # above the dry-run gate below, and --dry must change nothing.
-      [ "$APPLY" = "1" ] && { python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true; }
-      continue
-    fi
-    # THE OUTAGE THAT NOTED IT IS OVER (PR #421 round 11, minor). The mark was
-    # cleared only when Codex answered for THIS issue, so an issue Sana later
-    # ran normally kept it, and any unrelated Codex outage afterwards held it
-    # for up to a day. No live claim means the note is stale: drop it here, and
-    # a later outage that reaches this issue notes it afresh.
-    [ "$APPLY" = "1" ] && { python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" codex_outage_noted >/dev/null 2>&1 || true; }
   fi
 
   # STEP 0: SHOULD THIS TICKET EXIST (ASK-5802). Founder, 2026-11-26: "chekcing
@@ -4753,6 +4837,8 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
     return $prc
   }
   primary_run() {
+    BEDROCK_ASKED=""
+    SEAT_DOWN=""
     RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
     # A finish runs on the Claude seat with tools. This guard is before both the
     # Ergo and Codex arms, so no later line can re-pick another runner for it.
@@ -4773,6 +4859,10 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
       # fleet-run.sh names the link when the build fell (its first line), so a Kimi
       # build is not recorded in git as Ergo's.
       grep -m1 '^fleet-run: built on ' "$RUN_OUT_FILE" 2>/dev/null | grep -q kimi && built="Kimi"
+      # The second runner must not ask a link this build already asked: Ergo stood in
+      # 54 times for a build Ergo had just stopped on (ASK-3817).
+      BEDROCK_ASKED="$WORK_MODEL"
+      if [ "$brc" = "75" ] || [ "$built" = "Kimi" ]; then BEDROCK_ASKED="all"; fi
       [ "${RUN_TIMED_OUT:-0}" = "1" ] || [ "$brc" = "75" ] \
         || commit_runner_edits "$TREE" "$ISSUE" "$built build edits, committed by the worker" || commit_rc=$?
       # ONE REWORK PASS ON A REFUSED COMMIT (ASK-7806). The pre-commit checks run
@@ -4815,14 +4905,10 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       fi
       return $brc
     elif [ "$(ladder_runner_for "$ISSUE")" = "codex" ]; then
-      say "$ISSUE: cap-ladder rung 2 asked for a different runner, so Codex ($CODEX_CMD) works this attempt"
-      run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $CODEX_CMD \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(codex_runner_note "$ISSUE")"
-      local crc_primary=$?
-      # Not on a timeout: the WIP commit after primary_run owns that tree, so the
-      # run is counted as a timeout and gets no PR (PR #912 review round 1).
-      [ "${RUN_TIMED_OUT:-0}" = "1" ] \
-        || commit_runner_edits "$TREE" "$ISSUE" "Codex (cap-ladder rung 2) edits, committed by the worker" || true
-      return $crc_primary
+      say "$ISSUE: cap-ladder rung 2 asked for a different runner, so the second runner works this attempt (${SECOND_RUNNER_CHAIN% })"
+      # `wip`: not committed on a timeout, because the WIP commit after primary_run owns
+      # that tree, so the run is counted as a timeout and gets no PR (PR #912 round 1).
+      second_seat_run "$PROMPT$(codex_runner_note "$ISSUE")" "(cap-ladder rung 2)" wip; return $?
     else
       claude_seat_run; return $?
     fi
@@ -4853,6 +4939,14 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     esac
   fi
   say "run-duration $ISSUE secs=${RUN_ELAPSED:-?} limit=${TIMEOUT_SECONDS}s edits_last_10m=${EDITS10:-?} session=${RUN_SID:-none} outcome=$RUN_OUTCOME"
+  # Rung 2 found no runner that answers. Before the failure path below, which charged 52
+  # such runs to their tickets, and before 4a, which would halt the whole queue for a
+  # chain only this ticket asked for (ASK-3817).
+  if [ -n "$SEAT_DOWN" ]; then
+    second_seats_down "$ISSUE"
+    ( cd "$TREE" && python3 "$CLAIM" release "$ISSUE" --agent "$AGENT" --session "$SESSION" ) >/dev/null 2>&1 || true
+    DONE=$((DONE+1)); flush_run_tokens ""; continue
+  fi
   if [ "$PRIMARY_RC" = "0" ]; then
     AGENT_OUT="$(cat "$RUN_OUT_FILE" 2>/dev/null)"
     # THE OBSERVED SHAPE EXITS 0 (ASK-873). On 2026-08-15 every `claude -p` on
@@ -4872,8 +4966,11 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       : > "$RUNNER_OK_FILE" 2>/dev/null || true
       python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
       say "ok $ISSUE"
-      python3 "$SYNC" progress "$ISSUE" "Worker run completed. See the branch/PR for the diff." \
-        --agent "$AGENT" >/dev/null 2>&1 || true
+      # Not on a capability refusal: it says so itself below, and with every second runner
+      # down this line was the only thing said, once per pass (PR #1550 second seat).
+      [ -f "$TREE/.sana-blocked-capability" ] \
+        || python3 "$SYNC" progress "$ISSUE" "Worker run completed. See the branch/PR for the diff." \
+             --agent "$AGENT" >/dev/null 2>&1 || true
     fi
   else
     rc=$PRIMARY_RC
@@ -5036,7 +5133,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   # bump and the budget spend), and this loop reuses every variable across
   # iterations -- a value that survived would make the issue AFTER a refusal
   # inherit its exemptions.
-  SENTINEL=""; REFUSE_LABEL=""; REFUSE_KIND=""; REFUSED=""
+  SENTINEL=""; REFUSE_LABEL=""; REFUSE_KIND=""; REFUSED=""; STANDIN_WHY=""
   # THE THIRD OUTCOME FILE: .sana-already-done (ASK-7448). Recon proved the
   # outcome already holds. Without it, ASK-7377 ran 5 times on 2026-12-19, each
   # "verified, no diff" run was a failed attempt, and run 5 invented an RCA doc
@@ -5134,19 +5231,16 @@ print(cbe.validate_recorded_probe(sys.stdin.read()))
     # RESET PER ISSUE, like $REFUSED above: this loop reuses every variable across
     # iterations, so a $CODEX_WHY that survived would attach the previous issue's
     # Codex refusal to the next issue's Linear comment.
-    CODEX_WHY=""; CODEX_CONTINUED=""; CODEX_ENV=""; CODEX_ENV_FILED=""; CODEX_OUTAGE_NEW=""
-    SECOND_RUNNER_REFUSED=""
+    CODEX_WHY=""; CODEX_CONTINUED=""; SEAT_DOWN=""; STANDIN_WHY=""
     if [ "$REFUSE_KIND" = "capability" ]; then
       # A stale sentinel from a previous run would be read as this run's refusal,
       # which is the same defect the Sana sentinel already has a comment about.
       rm -f "$TREE/.codex-blocked-capability"
       # NOT committed here: a commit of Sana's leftovers raised AHEAD on a plain
-      # refusal and opened a PR on abandoned half-work (PR #912 round 2). The
-      # fingerprint lets the commit below fire only on a tree Codex changed.
-      PRE_SECOND_RUNNER_TREE="$(tree_fingerprint "$TREE")"
+      # refusal and opened a PR on abandoned half-work (PR #912 round 2).
       CODEX_HEAD_BEFORE="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"
-      say "$ISSUE handing to the Codex runner before parking (ONE attempt, never a loop)"
-      CODEX_PROMPT="You are Codex, the SECOND runner on Linear issue $ISSUE.
+      say "$ISSUE handing to the second runner before parking (${SECOND_RUNNER_CHAIN% }; one pass, never a loop)"
+      CODEX_PROMPT="You are the SECOND runner on Linear issue $ISSUE.
 
 Sana (Claude Code) already worked this issue in the git worktree $TREE, on branch
 $BRANCH, and stopped. She did NOT judge the spec unworkable -- she judged her own
@@ -5154,9 +5248,10 @@ runner unequipped, and wrote this:
 
   $SCOPE_WHY
 
-You are a different binary with a different harness. Claude Code's sensitive-path
-guard over \`.claude/**\` is not yours. So the question is only: can YOU finish
-what she could not?
+You are a different runner, and what stopped her may not stop you: a Codex harness has
+no Claude Code sensitive-path guard over \`.claude/**\`, and a Claude seat has tools the
+build runner lacks.
+So the question is only: can YOU finish what she could not?
 
 1. Read the issue's Definition of Ready (Outcome, Files, Check, Blast radius, Not
    doing) and read what is already committed on $BRANCH. Sana's work stands --
@@ -5188,85 +5283,10 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
       # Appended on its own line, so the builder above stays a plain string that
       # test-worker-rework-prompt.sh can render without the worker's functions.
       CODEX_PROMPT="$CODEX_PROMPT$(codex_runner_note "$ISSUE")"
-      # run_bounded, not a bare call: an unbounded second runner at 3am is the
-      # failure mode loop-exits.md exit 7 exists for. ONE invocation, no retry --
-      # a dead Codex must cost one timeout, not a spend loop. With the Opus
-      # stand-in below, the worst case is TWO bounded runs (Codex, then Opus),
-      # each capped by TIMEOUT_SECONDS; never more, and never a loop.
-      # Captured privately and classified, exactly like Sana's run above. Until
-      # Codex round 3 this output went straight into the shared log and was never
-      # read: an exhausted Codex account printed its limit line, left no commit
-      # and no sentinel, and the issue was parked `blocked:capability` FOREVER
-      # for a condition of the machine. That is ASK-873's own defect one runner
-      # deeper, and strictly worse than the original -- an attempt count decays
-      # and gets retried; a park pulls the issue out of the picker until a human
-      # takes it back.
-      : > "$RUN_OUT_FILE" 2>/dev/null || true
-      if run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $CODEX_CMD \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$CODEX_PROMPT"; then
-        crc=0
-      else
-        crc=$?
-      fi
-      # Before the outcome is scored on HEAD moving: Codex edits, the worker commits.
-      if [ "$(tree_fingerprint "$TREE")" != "$PRE_SECOND_RUNNER_TREE" ]; then
-        second_rc=0
-        commit_runner_edits "$TREE" "$ISSUE" "Codex (second runner) edits, committed by the worker" || second_rc=$?
-        [ "$second_rc" != "2" ] || SECOND_RUNNER_REFUSED=1
-      fi
-      CODEX_OUT="$(cat "$RUN_OUT_FILE" 2>/dev/null)"
-      SECOND_RUNNER="Codex"; CODEX_STOOD_IN=""; CODEX_DOWN_WHY=""; CODEX_DOWN_MARK=""
-      # CODEX DOWN IS NOT A BLOCKER: run the same prompt on Opus. Only if Opus
-      # is refused too (a Claude limit) does the outage path below apply.
-      if [ -n "$SECOND_RUNNER_FALLBACK" ] && CODEX_DOWN_WHY="$(codex_env_reason "$CODEX_OUT" "$crc")"; then
-        CODEX_DOWN_MARK="$(codex_env_marker "$CODEX_OUT" "$crc")"
-        CODEX_STOOD_IN=1
-        SECOND_RUNNER="$SECOND_RUNNER_STANDIN, standing in for Codex (unavailable)"
-        say "$ISSUE Codex is unavailable (${CODEX_DOWN_WHY:-a machine refusal}); the second runner falls back to $SECOND_RUNNER_STANDIN"
-        : > "$RUN_OUT_FILE" 2>/dev/null || true
-        # The stand-in is a second agent session in the same tree, so it gets
-        # the same guard set as Sana's run, read again for this moment (ASK-3529).
-        if run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $SECOND_RUNNER_FALLBACK \"\$1\" \${2:+--settings \"\$2\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$CODEX_PROMPT" "$(guard_settings_now)"; then
-          crc=0
-        else
-          crc=$?
-        fi
-        CODEX_OUT="$(cat "$RUN_OUT_FILE" 2>/dev/null)"
-        # Same prompt, so the stand-in was also told to leave its edits to the worker.
-        if [ "$(tree_fingerprint "$TREE")" != "$PRE_SECOND_RUNNER_TREE" ]; then
-          second_rc=0
-          commit_runner_edits "$TREE" "$ISSUE" "$SECOND_RUNNER_STANDIN stand-in (second runner) edits, committed by the worker" || second_rc=$?
-          [ "$second_rc" != "2" ] || SECOND_RUNNER_REFUSED=1
-        fi
-      fi
-      # Only the second runner's own refused commit is final here. A timed-out
-      # run's refused WIP commit is not: its partial tree is the next attempt's
-      # starting point, and the run-duration row above says the edits stayed.
-      [ -z "$SECOND_RUNNER_REFUSED" ] || COMMIT_REFUSED_FINAL=1
-      CODEX_ENV=""
-      # codex_env_reason, not is_environmental: Codex prints a transcript, and
-      # the every-line rule never matched a real Codex outage (PR #421 round 8).
-      if CODEX_ENV="$(codex_env_reason "$CODEX_OUT" "$crc")"; then
-        [ -n "$CODEX_ENV" ] || CODEX_ENV="the second runner refused for a machine reason"
-        # WHAT IS FILED IS THE MARKER (ASK-3988, sp-762d494b): CODEX_ENV is the
-        # whole line Codex printed, for the log; the page and the ticket note
-        # carry CODEX_ENV_FILED, the closed vocabulary only.
-        CODEX_ENV_FILED="$(codex_env_marker "$CODEX_OUT" "$crc")"
-        [ -n "$CODEX_ENV_FILED" ] || CODEX_ENV_FILED="the second runner refused for a machine reason"
-      else
-        CODEX_ENV=""
-        # Only CODEX answering ends a Codex outage. When Opus stood in, Codex
-        # is still down: the claim and this issue's note stay (PR #425 review).
-        if [ -z "$CODEX_STOOD_IN" ]; then
-        # This issue's outage note, if it had one, is spent: the next outage
-        # that reaches it says so again.
-        python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" codex_outage_noted >/dev/null 2>&1 || true
-        # CODEX ANSWERED, whatever it said: the outage (if one was announced)
-        # is over, so the NEXT one pages again. Releasing only on a committing
-        # run (the round-1 version) left the claim held after an honest refusal
-        # and muted every later Codex outage (PR #421 round 2, major).
-        env_alert_release "$STATE_DIR/codex-outage" 2>/dev/null || true
-        fi
-      fi
+      # Each link is one bounded run and the walk never repeats a link, so the worst case is
+      # one short refusal per dead login and one full run (loop-exits.md exit 7).
+      second_seat_run "$CODEX_PROMPT" "(second runner)"; crc=$?
+      SECOND_RUNNER="$SEAT_NAME"
       # READ CODEX'S PROBE **AFTER** CODEX RAN (codex, PR #77). The first cut
       # read both runners' probe files in one loop up above -- before the
       # handoff -- so the file Codex is told to write, four paragraphs earlier
@@ -5285,7 +5305,7 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
       rm -f "$TREE/.codex-blocked-capability.probe"
       if [ -f "$TREE/.codex-blocked-capability" ]; then
         CODEX_WHY="$(head -c 1500 "$TREE/.codex-blocked-capability" 2>/dev/null)"
-        [ -n "$CODEX_WHY" ] || CODEX_WHY="the Codex run refused but recorded no reason"
+        [ -n "$CODEX_WHY" ] || CODEX_WHY="the $SECOND_RUNNER run refused but recorded no reason"
         # Consumed for the same reason Sana's is: it is untracked, and the
         # position guard refuses to reposition a dirty tree.
         rm -f "$TREE/.codex-blocked-capability"
@@ -5311,70 +5331,13 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
          && [ "$CODEX_HEAD_AFTER" != "$CODEX_HEAD_BEFORE" ]; then
         CODEX_CHANGED_FILES="$(git -C "$TREE" diff --name-only "$CODEX_HEAD_BEFORE" "$CODEX_HEAD_AFTER" 2>/dev/null || true)"
       fi
-      # A STAND-IN'S REFUSAL IS NOT CODEX'S (PR #425 review, major). Opus runs in
-      # the same Claude Code harness as Sana, so a refusal that came from that
-      # harness (a .claude/** path, a guard) repeats verbatim, and parking on it
-      # would pull the issue out of the picker for good when the one runner that
-      # could do it, Codex, only needs to be back. Only Codex's own refusal
-      # parks; a stand-in that did not finish the work is the outage hold.
-      if [ -n "$CODEX_STOOD_IN" ] && [ -z "$CODEX_ENV" ] \
-         && ! { [ "$crc" -eq 0 ] && [ -z "$CODEX_WHY" ] && [ -n "$CODEX_CHANGED_FILES" ]; }; then
-        CODEX_ENV="Codex unavailable (${CODEX_DOWN_WHY:-a machine refusal}); the Opus stand-in did not finish it either${CODEX_WHY:+: $(printf '%s' "$CODEX_WHY" | head -c 200)}"
-        CODEX_ENV_FILED="Codex unavailable (${CODEX_DOWN_MARK:-a machine refusal}); the Opus stand-in did not finish it either"
-        CODEX_WHY=""
-      fi
-      # CHECKED FIRST, before any of the outcomes below. A runner that could not
-      # answer produced none of them: no commit, no sentinel, no refusal. Reading
-      # its silence as "Codex is also not equipped" is the category error this
-      # whole issue is about, so the machine's condition gets its own branch
-      # rather than falling into the park.
-      #
-      # IT DOES NOT HALT THE DISPATCHER, and that asymmetry is deliberate. Sana
-      # is THE runner: her outage makes every later dispatch in the queue waste
-      # ~31 minutes to learn a fact already known, so stopping is the cheap move.
-      # Codex is reached only on a capability refusal, which is rare, so halting
-      # the whole queue for it would trade one rare park for a fleet-wide stop --
-      # the false-halt cost env-failure-lib.sh spent two review rounds refusing.
-      # The issue simply is not parked: it keeps no label, returns to the pool,
-      # and the next run retries both runners once the account can answer again.
-      if [ -n "$CODEX_ENV" ]; then
-        say "$ISSUE the second runner is unavailable ($CODEX_ENV) -- a condition of the machine, not of this issue. NOT parking it."
-        # The label is the permanent damage; withholding it is the entire fix.
+      # CHECKED FIRST: no runner answered, so there is no commit, no sentinel and no refusal
+      # to read (ASK-873). REFUSE_LABEL empty is the fix: a label is permanent, an outage is
+      # not. One unit of --limit is spent, so one pass does not walk the whole queue.
+      if [ -n "$SEAT_DOWN" ]; then
+        second_seats_down "$ISSUE"
         REFUSE_LABEL=""
-        # BOUNDED AND ANNOUNCED, NOT A HALT (PR #421 round 1, major). The
-        # queue keeps moving on purpose: Codex is only the second runner, so
-        # issues Claude can do still run (ASK-873's own test pins that). What
-        # was missing: a refusal did not advance DONE, so one run walked the
-        # whole ready queue past --limit, and nothing ever said Codex was down.
-        # Now the issue spends one unit of --limit budget, and ONE page goes
-        # out per Codex outage under its own claim, released below the first
-        # time a Codex run works again.
         DONE=$((DONE+1))
-        # The issue returns to the pool uncharged, so the next tick picks it up
-        # at the same attempt number: mark its pickup note as standing, exactly
-        # as the Sana halt does (PR #421 round 7, major). Without this, Sana's
-        # healthy run cleared the mark every tick and each tick of one Codex
-        # outage posted another "Attempt 1 of 3".
-        python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
-        # THE MARK CONVERGE READS FIRST (PR #421 round 13, major). This branch
-        # also records refused_no_pr, and converge.sh read that alone: it logged
-        # the issue as held at a label that was never applied and paged exit 7
-        # once per issue for a machine condition the worker had already paged.
-        # env_halt is what makes converge exit 9 with no charge and no page, the
-        # same mark the Sana halt and the hold leave.
-        python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
-        mkdir -p "$STATE_DIR/codex-outage" 2>/dev/null || true
-        # The note is PER ISSUE and the page is per machine (PR #421 round 8):
-        # tying the note to the machine-wide claim left an issue that a later
-        # outage reached with no note at all while the claim was still held.
-        if python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" codex_outage_noted >/dev/null 2>&1; then
-          CODEX_OUTAGE_NEW=1
-        fi
-        # A day: nothing but a capability refusal ever reaches Codex, so nothing
-        # else would release this claim (see env_alert_claim's max age).
-        if env_alert_claim "$STATE_DIR/codex-outage" "$CODEX_OUTAGE_MAX_AGE"; then
-          bash "$NOTIFY" "kipi worker: the second runner (Codex) is unavailable ($CODEX_ENV_FILED). Issues Sana could not do are held, not parked and not charged, until it answers again." 2>/dev/null || true
-        fi
       elif [ "$crc" -eq 0 ] && [ -z "$CODEX_WHY" ] && [ -n "$CODEX_CHANGED_FILES" ]; then
         CODEX_CONTINUED="$CODEX_HEAD_AFTER"
         say "$ISSUE $SECOND_RUNNER CONTINUED the work Sana was not equipped for (HEAD $CODEX_HEAD_BEFORE -> $CODEX_HEAD_AFTER) -- not parking it"
@@ -5382,25 +5345,39 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
         # offers the issue again, so a continuation that still parked would be a
         # continuation nobody could act on.
         REFUSE_LABEL=""
+      elif [ "$SECOND_RUNNER" != "Codex" ]; then
+        # THE STAND-IN SAID NO (PR #1550 second seat, major). The stand-in may have the
+        # guard set of a Claude seat, so a .claude/** refusal repeats there, and a label on
+        # it would hold the ticket because Codex is down. It is still an answer: this run is
+        # one charged attempt (REFUSED stays empty below), so repeats end at MAX_ATTEMPTS
+        # with cap-ladder.py. It touches no other ticket; those go first for an hour.
+        #
+        # FIXED WORDS, NEVER THE RUNNER'S (PR #1550 round 3, major). This is the ledger `why`
+        # (no-pr-reason-lib.sh, closed vocabulary): converge.sh puts it on its stop page and
+        # the page's words are the ticket key, so runner text here is a ticket per wording.
+        # The full text stays in the line below and in the note on the ticket.
+        STANDIN_WHY="opened no PR: the second runner did not finish it either"
+        say "$ISSUE $SECOND_RUNNER did not finish it either: ${CODEX_WHY:-no commit (rc=$crc) and no reason} -- NOT parking it, one attempt charged if no PR opens, other tickets go first for an hour"
+        REFUSE_LABEL=""
+        mkdir -p "$STATE_DIR/second-runner-down" 2>/dev/null && touch "$STATE_DIR/second-runner-down/$ISSUE" 2>/dev/null || true
       elif [ -n "$CODEX_WHY" ]; then
-        say "$ISSUE Codex is ALSO not equipped: $CODEX_WHY -- parking with both refusals recorded"
+        say "$ISSUE $SECOND_RUNNER is ALSO not equipped: $CODEX_WHY -- parking with both refusals recorded"
       else
         # Named precisely, because "no commit" and "a commit that changed nothing"
         # send a reader to different places: the first says Codex never got that
         # far, the second says it committed and the branch is unchanged anyway.
         if [ -n "$CODEX_HEAD_AFTER" ] && [ "$CODEX_HEAD_AFTER" != "$CODEX_HEAD_BEFORE" ]; then
-          CODEX_WHY="the Codex run committed but changed no files (rc=$crc) and left no reason"
-          say "$ISSUE Codex committed but changed no files (rc=$crc) -- parking"
+          CODEX_WHY="the $SECOND_RUNNER run committed but changed no files (rc=$crc) and left no reason"
+          say "$ISSUE $SECOND_RUNNER committed but changed no files (rc=$crc) -- parking"
         else
-          CODEX_WHY="the Codex run produced no commit (rc=$crc) and left no reason"
-          say "$ISSUE Codex left no commit (rc=$crc) -- parking"
+          CODEX_WHY="the $SECOND_RUNNER run produced no commit (rc=$crc) and left no reason"
+          say "$ISSUE $SECOND_RUNNER left no commit (rc=$crc) -- parking"
         fi
       fi
     fi
     if [ -z "$REFUSE_LABEL" ]; then
-      : # Either Codex continued the work, or Codex itself was unavailable.
-        # Both mean there is nothing to park and no label to apply; the say line
-        # in each branch above already recorded which of the two happened.
+      : # The second runner continued the work, no runner answered, or only the stand-in
+        # did and could not. No label in any of them; the say line above names which.
     elif python3 "$SYNC" label "$ISSUE" "$REFUSE_LABEL" >>"$LOG" 2>&1; then
       say "$ISSUE labelled $REFUSE_LABEL -- the picker will stop offering it"
     else
@@ -5425,23 +5402,22 @@ $SCOPE_WHY
 The second runner ($SECOND_RUNNER) was handed the same issue and committed on \`$BRANCH\` (HEAD now \`$CODEX_CONTINUED\`). A capability one runner lacks is not a capability the fleet lacks.
 
 **Next:** review the branch/PR as normal. No capability grant is needed and no founder decision is pending."
-    elif [ -n "$CODEX_ENV" ]; then
-      REFUSE_NOTE="**Not parked: the second runner was unavailable.** No label was applied, so this issue stays in the pool and the loop picks it up again.
+    elif [ -n "$SEAT_DOWN" ]; then
+      REFUSE_NOTE=""
+    elif [ -n "$STANDIN_WHY" ]; then
+      REFUSE_NOTE="**Not parked: Codex was down and the stand-in could not finish it.** No label was applied. This run counts as one attempt if it opened no PR.
 
-Sana stopped here:
+- **Sana:** $SCOPE_WHY
+- **$SECOND_RUNNER:** ${CODEX_WHY:-no commit and no reason}
 
-$SCOPE_WHY
-
-The Codex runner is handed the issue before parking, and it could not answer: \`$CODEX_ENV_FILED\`. That is a condition of the MACHINE, identical for every issue, so it says nothing about whether Codex is equipped for THIS one. Parking on it would pull the issue out of the picker permanently for a state that clears itself.
-
-**Next:** nothing per issue, and no founder decision. The next run tries both runners again; if Codex is genuinely not equipped either, it parks then with both refusals named."
+**Next:** the dispatcher offers it again after the other tickets. At $MAX_ATTEMPTS attempts cap-ladder.py takes it."
     elif [ "$REFUSE_KIND" = "capability" ]; then
       REFUSE_NOTE="**Blocked on a missing capability, not on scope.** Labelled \`blocked:capability\`; the picker will not offer it again until the capability exists.
 
 BOTH runners were tried. Neither is equipped:
 
 - **Sana (Claude Code):** $SCOPE_WHY
-- **Codex:** $CODEX_WHY
+- **$SECOND_RUNNER:** $CODEX_WHY
 
 **The Definition of Ready is sound.** Do NOT re-scope this: the spec is achievable, neither runner is equipped. Rewriting it would burn a drafter pass and return the same blocked issue.
 
@@ -5468,14 +5444,9 @@ $SCOPE_WHY
 
 **Next:** linear-dor-drafter.py re-scopes this into a Definition of Ready that is achievable from a non-interactive session, or it is closed. This is engineering work, not a founder decision -- no action is needed from the founder."
     fi
-    # A Codex OUTAGE note goes out once per issue per outage (PR #421 round 4,
-    # major; per issue since round 8): posted every tick it wrote one "Not
-    # parked" comment per tick on the same issue. CODEX_OUTAGE_NEW is set by
-    # this issue's own claim above. Every other refusal note is a decision
-    # about this issue and still posts each time.
-    if [ -z "$CODEX_ENV" ] || [ -n "$CODEX_OUTAGE_NEW" ]; then
-      python3 "$SYNC" progress "$ISSUE" "$REFUSE_NOTE" --agent "$AGENT" >/dev/null 2>&1 || true
-    fi
+    # Nothing is posted when no runner answered: that is a fact about the machine, and it is
+    # in the log. Every other refusal note is a decision about this issue.
+    [ -z "$REFUSE_NOTE" ] || python3 "$SYNC" progress "$ISSUE" "$REFUSE_NOTE" --agent "$AGENT" >/dev/null 2>&1 || true
     # A REFUSAL DOES NOT SKIP THE REVIEW (ASK-275, 2026-08-01).
     #
     # This was `release` + `continue` -- jumping the whole of step 5. The
@@ -5524,7 +5495,8 @@ $SCOPE_WHY
     #     and does belong to the counter, whichever runner produced them.
     # The label was already cleared above; this is the same fact reaching the rest
     # of the loop instead of stopping at the label.
-    [ -n "$CODEX_CONTINUED" ] || REFUSED="$REFUSE_KIND"
+    # A stand-in's no is charged for the same reason a continuation is: a runner worked it.
+    [ -n "$CODEX_CONTINUED$STANDIN_WHY" ] || REFUSED="$REFUSE_KIND"
   fi
 
   # THE REFUSAL IS FINAL and the rework pass has had its one chance. Keep the
@@ -5929,7 +5901,7 @@ This run is recorded in the attempts ledger with that stop reason, not as a sile
     else
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
-      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}"
+      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}}"
       N3="$(attempts_for "$ISSUE")"
       if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
         requeue_issue "$ISSUE" cap "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"
@@ -5952,6 +5924,9 @@ This run is recorded in the attempts ledger with that stop reason, not as a sile
   RECORD_ENV_FAIL="${ENV_FAIL:-}"
   [ -z "${SHAPE_HALT:-}" ] || RECORD_ENV_FAIL="${RECORD_ENV_FAIL:-shared fault halt}"
   [ -z "${CLOSED_HEAD_FAULT:-}" ] || RECORD_ENV_FAIL="${RECORD_ENV_FAIL:-closed head read failed}"
+  # Sana's rc is 0 on a refusal. With every second runner down nobody finished the work, and
+  # `ran` would let cap-ladder.py close out a finish that never happened (ASK-3817).
+  [ -z "${SEAT_DOWN:-}" ] || RECORD_ENV_FAIL="${RECORD_ENV_FAIL:-every second runner is down}"
   write_run_records
 
   # 6. RELEASE at PR-open, not at close, so a reviewer can pick the tree up.
@@ -5969,7 +5944,7 @@ This run is recorded in the attempts ledger with that stop reason, not as a sile
   if [ -n "$REFUSED" ] && [ -n "$REFUSE_LABEL" ]; then
     say "$ISSUE is NOT done: held at $REFUSE_LABEL. Any PR above carries only the half that shipped before the block, and the verdict on it is a verdict on that half."
   elif [ -n "$REFUSED" ]; then
-    # A refusal that was NOT parked: Codex was unavailable, so no label was
+    # A refusal that was NOT parked: no second runner answered, so no label was
     # applied. Saying "held at " with nothing after it reads as a bug in the
     # line rather than the fact it is reporting.
     say "$ISSUE is NOT done and is NOT held: no label was applied, so it returns to the pool. Any PR above carries only the half that shipped before the block."

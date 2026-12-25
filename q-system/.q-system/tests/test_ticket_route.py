@@ -25,6 +25,8 @@ import time
 import unittest
 from pathlib import Path
 
+import pytest
+
 QS = Path(__file__).resolve().parents[1]
 ROOT = QS.parents[1]
 SCRIPTS = QS / "scripts"
@@ -77,7 +79,13 @@ def route_violations(root: Path, table: dict, sites: dict) -> list[str]:
 class Table(unittest.TestCase):
     def test_build_seats_are_ergo(self):
         self.assertEqual(cli("pick", "--job", "worker", "--issue", "ASK-1"), ERGO)
-        self.assertEqual(cli("pick", "--job", "second-runner"), ERGO)
+
+    def test_second_runner_is_codex_ergo_kimi_opus(self):
+        # RULE-2026-11-06-C, founder 2026-12-24: every ticket works with Kimi and
+        # Ergo, and Opus stays last.
+        self.assertEqual(cli("pick", "--job", "second-runner").splitlines(),
+                         ["codex:primary", "codex:secondary", "bedrock:us.amazon.ergo-1.0",
+                          "bedrock:us.moonshotai.kimi-k3.1", "claude:seat"])
 
     def test_review_prints_the_chain_with_tools_in_order(self):
         self.assertEqual(cli("pick", "--job", "review").splitlines(), CHAIN)
@@ -193,6 +201,8 @@ class Door(unittest.TestCase):
         argv = (self.tmp / "cx.argv").read_text().splitlines() if (self.tmp / "cx.argv").exists() else []
         return r, argv
 
+    # Its second half skips on Linux, so GitHub counts one test fewer than this Mac.
+    @pytest.mark.mac_only
     def test_the_scratch_box_opens_one_folder(self):
         tree, scratch = self.tmp / "tree", self.tmp / "scratch"
         tree.mkdir()
