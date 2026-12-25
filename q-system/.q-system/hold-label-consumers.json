@@ -1374,6 +1374,11 @@
       "reason": "How long an item sits before its line is filed. ASK-7789's lane holds this file and owns the verdict: CHANGE.",
       "clears_on": "any movement, or 24h"
     },
+    "stall-sweep.py:OVERDUE_HOURS": {
+      "holds": false,
+      "reason": "Names the next script for a ticket this long after its first start and puts it first. It holds and closes nothing.",
+      "clears_on": "not a wait; the ticket closes"
+    },
     "stall-sweep.py:STUB_MIN_AGE_HOURS": {
       "holds": false,
       "reason": "A stub younger than this may still be in the middle of its run.",
@@ -1383,6 +1388,11 @@
       "holds": false,
       "reason": "How far back stubs are read.",
       "clears_on": "not a wait"
+    },
+    "stall-sweep.py:age": {
+      "holds": false,
+      "reason": "Hours since the first start of a ticket or PR, compared with OVERDUE_HOURS. It names a next script and holds nothing.",
+      "clears_on": "not a wait; the ticket closes"
     },
     "stall-sweep.py:age_h": {
       "holds": false,

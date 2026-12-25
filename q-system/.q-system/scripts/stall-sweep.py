@@ -10,14 +10,14 @@ next one. This job does not move anything. It lists what has not moved in 24 hou
 and asks one question of each item: which code moves it next? An item with no
 answer is a gap, and a gap gets exactly one owner:sana ticket.
 
-STUCK PRs, THE ONE THING IT MOVES (ASK-6798). A PR in a registry repo, or in any
+STUCK PRs (ASK-6798). A PR in a registry repo, or in any
 repo under the fleet's GitHub owners, idle 24h with no live lane marker or worker
 claim on its ticket, gets ONE Linear line through slack-notify.sh, naming the PR and
 the fixer that selected it but did not run it. The line time is kept in
 ~/.local/state/kipi/stall-sweep/pr-lines.json; a push, review, check run or lane
-clears it. The PR stays open however old the line gets: a PR closes only for its own
-reason, never by age (RULE-2026-12-23-NOPRCOUNT). Until 2026-12-24 this sweep closed it
-72h after its line. Excluded: a no-dispatch registry repo and the archived engagement.
+clears it. RULE-2026-12-23-NOPRCOUNT: a PR never closes by age, and this sweep never
+closes one at all. The line stands, and every hourly run names the PR's next step.
+Excluded: a no-dispatch registry repo and the archived engagement.
 
 THE POPULATION
   * tickets: team ASK, state Todo or In Progress (state types unstarted, started),
@@ -33,7 +33,7 @@ THE POPULATION
   * PRs: open PRs in every fleet repo, assafkip/chief included (ASK-7321), with no
     commit, review or check run in 24h. Ownership with pr-owner.py is the split every
     repo already has: pr-owner moves a PR by age (review, merge, close); this sweep
-    only lines a PR nobody moved in 24h, and closes none.
+    never closes one. It lines a PR nobody moved in 24h and names its next step.
   * worker attempts that started and never ended: a started ticket. The worker log
     has no machine-readable end record, so the end state that can be read is the
     ticket's (state, attempts-ledger row, tree claim, open PR), which is what
@@ -112,6 +112,7 @@ EXIT_REFUSED_FIXTURE = 4
 EXIT_INCOMPLETE = 9
 
 IDLE_HOURS = 24
+OVERDUE_HOURS = 72
 # Per run. A first run on a board that has never been swept must not mint a wall.
 MAX_NEW_TICKETS = 3
 MAX_COMMENT_WRITES = 12
@@ -346,6 +347,43 @@ def idle_hours(stamps, now: datetime):
     if not seen:
         return None
     return (now - max(seen)).total_seconds() / 3600.0
+
+
+def first_starts(log_path, saved: dict, tickets, prs) -> dict:
+    """{ASK-N: first start, ISO UTC} from the earliest source that names one.
+
+    The worker log is the only file read here. Its later starts never replace an
+    earlier one, so a restart cannot make a stuck ticket young again. A ticket
+    with no saved value, log line, startedAt or PR createdAt is absent.
+    """
+    found = {}
+    id_re = re.compile(r"ASK-\d+$", re.I)
+
+    def offer(ident, stamp):
+        ident = str(ident or "").upper()
+        when = _ts(stamp)
+        if when is None or not id_re.fullmatch(ident):
+            return
+        if ident not in found or when < found[ident][0]:
+            found[ident] = (when, str(stamp))
+
+    for ident, stamp in (saved or {}).items():
+        offer(ident, stamp)
+    try:
+        log = open(log_path, "rb")
+    except FileNotFoundError:
+        log = None
+    if log is not None:
+        with log:
+            for line in log:
+                m = re.match(rb"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) start (ASK-\d+) on ", line)
+                if m:
+                    offer(m.group(2).decode(), m.group(1).decode())
+    for ticket in tickets or []:
+        offer(ticket.get("identifier"), ticket.get("startedAt"))
+    for pr in prs or []:
+        offer(pr_issue(pr), pr.get("createdAt"))
+    return {ident: stamp for ident, (_when, stamp) in found.items()}
 
 
 def label_names(issue: dict) -> set:
@@ -604,8 +642,9 @@ def waits_on_github(pr: dict, reviews) -> str:
     """"PR #N waits on GitHub: ..." when it is approved at its current head (ASK-3866), or "".
 
     The sweep read no approval at all: a PR approved at its head whose merge GitHub holds
-    (a required check that never reports) went idle, got its line, and closed 72h later
-    as "stuck". `reviews` comes from ctx, so a test that names no verdict dir reads none.
+    (a required check that never reports) went idle and got its line. The line names
+    that wait instead of calling the PR stuck on a script. `reviews` comes from ctx,
+    so a test that names no verdict dir reads none.
     """
     if not reviews:
         return ""
@@ -620,6 +659,79 @@ def waits_on_github(pr: dict, reviews) -> str:
                        draft=bool(pr.get("isDraft")), rollup=pr.get("statusCheckRollup") or [],
                        auto_merge=pr.get("autoMergeRequest"))
     return f"PR #{pr.get('number')} {aw.kept_word(line)}: {line}" if line else ""
+
+
+def next_step(issue, ticket_or_None, issue_prs, ctx, now) -> tuple:
+    """(kind, text) naming the one script or person that moves an overdue ticket.
+
+    Pure. `ctx` supplies owners, fixers, reviews and pr_owned; issue_prs are this
+    ticket's open PRs. The first answer wins, in the order a human would ask.
+    """
+    ticket = ticket_or_None
+    if ticket is not None and FOUNDER_LABEL in label_names(ticket):
+        return "founder-held", "owner:assaf: left alone"
+    owner = (ctx.get("owners") or {}).get(issue)
+    if owner:
+        return "in-hand", owner
+    prs = sorted(issue_prs or [],
+                 key=lambda p: _ts(p.get("createdAt")) or datetime.min.replace(tzinfo=timezone.utc),
+                 reverse=True)
+    for pr in prs:
+        line = waits_on_github(pr, ctx.get("reviews"))
+        if line:
+            return "merge", "pr-owner.py merges or names the wait: " + line
+        fixer = (ctx.get("fixers") or {}).get(pr_key(pr))
+        if fixer:
+            return "repair", fixer
+        if (pr.get("repo") or "").lower() in (ctx.get("pr_owned") or ()):
+            return "pr-owner", "pr-owner.py (com.kipi.pr-owner, hourly)"
+    if prs:
+        return "no-script", f"no script takes PR {pr_key(prs[0])}"
+    kind, val = classify_ticket(ticket or {}, ctx)
+    if kind == "consumer":
+        return "ticket", val
+    if kind == "skip":
+        return "outside", val
+    return "no-script", val["reason"]
+
+
+def overdue(tickets, prs, starts, ctx, now) -> list:
+    """Rows for every open ticket or PR ticket id whose first start is over 72h old.
+
+    A ticket is read from `tickets` whole, not only when it is idle: a ticket can
+    start, stop and start again while updatedAt stays fresh. PRs with no ticket id
+    count by their own createdAt, one row each, under issue "".
+    """
+    tickets = list(tickets or [])
+    prs = list(prs or [])
+    by_id = {t.get("identifier"): t for t in tickets if t.get("identifier")}
+    pr_ids = {pr_issue(pr) for pr in prs if pr_issue(pr)}
+    rows = []
+    for issue in set(by_id) | pr_ids:
+        start = _ts((starts or {}).get(issue))
+        if start is None:
+            continue
+        age = (now - start).total_seconds() / 3600.0
+        if age <= OVERDUE_HOURS:
+            continue
+        issue_prs = [pr for pr in prs if pr_issue(pr) == issue]
+        kind, text = next_step(issue, by_id.get(issue), issue_prs, ctx, now)
+        rows.append((age, {"issue": issue, "hours": int(age), "prs": [pr_key(pr) for pr in issue_prs],
+                           "kind": kind, "next": text}))
+    for pr in prs:
+        if pr_issue(pr):
+            continue
+        start = _ts(pr.get("createdAt"))
+        if start is None:
+            continue
+        age = (now - start).total_seconds() / 3600.0
+        if age <= OVERDUE_HOURS:
+            continue
+        kind, text = next_step("", None, [pr], ctx, now)
+        rows.append((age, {"issue": "", "hours": int(age), "prs": [pr_key(pr)],
+                           "kind": kind, "next": text}))
+    rows.sort(key=lambda row: (-row[0], row[1]["issue"], row[1]["prs"]))
+    return [row for _age, row in rows]
 
 
 def _entry_verdict(pr: dict, entry: dict, owner: str, kept: str = "") -> tuple:
@@ -642,8 +754,8 @@ def plan_pr_lines(prs: list, state: dict, ctx: dict, now: datetime) -> dict:
     """The stuck-PR decision for one run. Pure.
 
     ctx keys: owners {ASK-N: text} (live lanes and claims), fixers {key: text},
-    repos_read (slugs whose PRs were read).
-    An entry is cleared only when its repo was read: an unread repo is not "closed".
+    repos_read (slugs whose PRs were read). An entry is cleared only when its repo
+    was read: an unread repo is not "no longer open". No verdict closes a PR.
     """
     out = {"file": [], "clear": [], "keep": [], "owned": [], "fresh": 0}
     owners = ctx.get("owners") or {}
@@ -680,8 +792,9 @@ def pr_line_text(pr: dict, why: str, ref: str) -> str:
     issue = pr_issue(pr) or "its ticket"
     return (f"stall-sweep: {pr.get('repo')} PR #{pr.get('number')} ({pr.get('url')}) is stuck: "
             f"{why}. Fix it, merge it or close it, and record why on the PR. Push to it, or run "
-            f"lane-mark.py start {issue} --pr {pr.get('repo')}#{pr.get('number')}, if a lane has it. "
-            f"The sweep closes no PR; this line stands until something moves it (ASK-6798). Dedup key {ref}.")
+            f"lane-mark.py start {issue} --pr {pr.get('repo')}#{pr.get('number')}, to keep it. "
+            f"The sweep closes no PR: stall-sweep.py (com.kipi.stall-sweep) names its next step "
+            f"every hour (ASK-6798, RULE-2026-12-23-NOPRCOUNT). Dedup key {ref}.")
 
 
 def set_digest(refs: list) -> str:
@@ -1200,7 +1313,8 @@ def pr_owners(sync, issues, state_dir: str) -> dict:
     """{ASK-N: text} for a lane marker or a live worker claim: the only owners.
 
     An unreadable lane marker owns too (PR #1085 review, major 1): lane_marker fails
-    closed on it, and read as "no owner" one torn marker file closed a held PR."""
+    closed on it, and read as "no owner" one torn marker file hid a held PR from
+    its owner."""
     out = {ident: f"lane: {text}" for ident, (_cls, text) in lane_classes(sync, issues).items()}
     for ident in issues:
         if ident not in out:
@@ -1447,7 +1561,8 @@ def outside_repos(slugs: list, paths: dict, incomplete: list) -> tuple:
     return extra, excluded
 
 
-def stuck_prs(sync, seen: dict, state_dir: str, now: datetime, apply: bool, incomplete: list) -> dict:
+def stuck_prs(sync, seen: dict, state_dir: str, now: datetime, apply: bool, incomplete: list,
+              movers: dict = None) -> dict:
     """Read the stuck-PR state, decide, and under --apply act and write it back.
 
     seen: prs (registry repos), extra {slug: prs}, excluded {slug: why}, paths
@@ -1464,14 +1579,18 @@ def stuck_prs(sync, seen: dict, state_dir: str, now: datetime, apply: bool, inco
     try:
         owners = pr_owners(sync, issues, state_dir)
     except Exception as exc:
-        # Unread owners are not "no owner": nothing is filed or closed on a guess.
+        # Unread owners are not "no owner": nothing is filed on a guess.
         incomplete.append(f"stuck PRs: owners unread ({str(exc)[:140]})")
         return {"file": [], "clear": [], "report": [], "failed": [],
                 "excluded": excluded, "state": str(state_path)}
     unread = set()
+    fixer_prs = sorted({pr_key(pr) for pr in idle})
     ctx = {"owners": owners, "repos_read": seen["read"], "reviews": REVIEWS_DIR,
            "excluded": excluded, "fixers_unread": unread,
            "fixers": pr_fixers(idle, seen["paths"], state_dir, incomplete, unread=unread)}
+    if movers is not None:
+        movers.update({"owners": owners, "owner_issues": issues,
+                       "fixers": ctx["fixers"], "fixer_prs": fixer_prs})
     d = plan_pr_lines(population, state, ctx, now)
     report, failed = [], []
     if apply:
@@ -1485,8 +1604,8 @@ def stuck_prs(sync, seen: dict, state_dir: str, now: datetime, apply: bool, inco
 
 
 def print_stuck(stuck: dict) -> None:
-    print(f"  STUCK PRs: {len(stuck['file'])} to line, "
-          f"{len(stuck['clear'])} cleared, {len(stuck.get('keep') or [])} waiting; state {stuck['state']}")
+    print(f"  STUCK PRs: {len(stuck['file'])} to line, {len(stuck['clear'])} cleared, "
+          f"{len(stuck.get('keep') or [])} waiting; state {stuck['state']}")
     for kind in ("file", "clear", "keep", "owned"):
         for line in stuck.get(kind) or []:
             print(f"    {kind.upper()} {line[:300]}")
@@ -1494,6 +1613,17 @@ def print_stuck(stuck: dict) -> None:
         print(f"    EXCLUDED {slug}: {why}")
     for line in stuck["report"]:
         print(f"    DID {line[:300]}")
+
+
+def print_overdue(rows: list) -> None:
+    counts = {}
+    for row in rows:
+        counts[row["kind"]] = counts.get(row["kind"], 0) + 1
+    summary = " ".join(f"{kind}={counts[kind]}" for kind in sorted(counts))
+    print(f"  OVER 72H: {len(rows)} tickets; {summary}".rstrip())
+    for row in rows:
+        line = f"    {row['issue'] or '-'} {row['hours']}h [{row['kind']}] {row['next']} | {', '.join(row['prs'])}"
+        print(line[:300])
 
 
 def main(argv: list) -> int:
@@ -1546,16 +1676,6 @@ def main(argv: list) -> int:
     idle = [t for t in tickets if (_ts(t.get("updatedAt")) or now) <= cutoff]
     state_dir = os.environ.get("KIPI_STATE_DIR") or str(pathlib.Path.home() / ".config" / "kipi")
     try:
-        started = started_classes(sync, idle, state_dir)
-    except Exception as exc:
-        incomplete.append(f"started tickets: {str(exc)[:160]}")
-        started = {}
-    unread_started = sorted(k for k, (cls, _) in started.items() if cls == "unread")
-    if unread_started:
-        incomplete.append(f"started tickets not read ({len(unread_started)}), skipped: "
-                          + ", ".join(unread_started[:20]))
-    lanes = lane_classes(sync, [t.get("identifier") or "" for t in idle])
-    try:
         alert_refusal = _load_alert_triage().promotion_refusal
     except Exception as exc:
         incomplete.append(f"linear-alert-triage.py: {str(exc)[:160]}")
@@ -1590,17 +1710,90 @@ def main(argv: list) -> int:
         except Exception as exc:
             incomplete.append(f"PRs {slug}: {str(exc)[:160]}")
 
+    all_prs = prs + [pr for rows in extra.values() for pr in rows]
+    starts_path = pathlib.Path(state_dir) / "first-starts.json"
+    worker_log = pathlib.Path(state_dir) / "linear-worker.log"
+    saved_starts = load_json(starts_path)
+    try:
+        starts = first_starts(worker_log, saved_starts, tickets, all_prs)
+    except Exception as exc:
+        # Keep the sources that do not need the log; an unreadable log is not a
+        # reason to forget a saved first start (or to write an empty one back).
+        incomplete.append(f"first starts: {str(exc)[:160]}")
+        try:
+            starts = first_starts(os.devnull, saved_starts, tickets, all_prs)
+        except Exception:
+            starts = saved_starts
+
+    def past_first_start(stamp):
+        start = _ts(stamp)
+        return start is not None and (now - start).total_seconds() > OVERDUE_HOURS * 3600
+
+    overdue_ids = {ident for ident, stamp in starts.items() if past_first_start(stamp)}
+    watch = {t.get("identifier"): t for t in idle}
+    for ticket in tickets:
+        ident = ticket.get("identifier")
+        if ident in overdue_ids:
+            watch[ident] = ticket
+    watch = list(watch.values())
+    try:
+        started = started_classes(sync, watch, state_dir)
+    except Exception as exc:
+        incomplete.append(f"started tickets: {str(exc)[:160]}")
+        started = {}
+    unread_started = sorted(k for k, (cls, _) in started.items() if cls == "unread")
+    if unread_started:
+        incomplete.append(f"started tickets not read ({len(unread_started)}), skipped: "
+                          + ", ".join(unread_started[:20]))
+    try:
+        lanes = lane_classes(sync, [t.get("identifier") or "" for t in watch])
+    except Exception as exc:
+        incomplete.append(f"lane markers: {str(exc)[:160]}")
+        lanes = {}
+
     ctx = {"rows": hold, "fleet": fleet, "home": facts["skeleton_project"] or HOME_PROJECT,
            "refusal": refusal, "refused_hours": refused_hours, "started": started,
            "lanes": lanes, "alert_refusal": alert_refusal, "archived": arch, "pr_owned": owned}
     p = plan(tickets, prs, ctx, now)
+    movers = {}
     try:
         stuck = stuck_prs(sync, {"prs": prs, "extra": extra, "excluded": excluded, "paths": paths,
-                                 "read": read}, state_dir, now, args.apply, incomplete)
+                                 "read": read}, state_dir, now, args.apply, incomplete, movers)
     except Exception as exc:  # PR #1085 review, minor 6: the ticket half still runs
         incomplete.append(f"stuck PRs: {type(exc).__name__}: {str(exc)[:140]}")
         stuck = {"file": [], "clear": [], "report": [], "failed": [],
                  "excluded": excluded, "state": "unread"}
+
+    pr_ids = {pr_issue(pr) for pr in all_prs if pr_issue(pr)}
+    ticket_ids = {t.get("identifier") for t in tickets if t.get("identifier")}
+    overdue_ticket_ids = (ticket_ids | pr_ids) & overdue_ids
+    overdue_prs = [pr for pr in all_prs if pr_issue(pr) in overdue_ticket_ids]
+    overdue_prs += [pr for pr in all_prs
+                    if not pr_issue(pr) and past_first_start(pr.get("createdAt"))]
+    owners = dict(movers.get("owners") or {})
+    missing_owners = overdue_ticket_ids - set(movers.get("owner_issues") or ())
+    if missing_owners:
+        try:
+            owners.update(pr_owners(sync, sorted(missing_owners), state_dir))
+        except Exception as exc:
+            incomplete.append(f"overdue owners: {str(exc)[:160]}")
+    unread = set()
+    known_fixer_prs = set(movers.get("fixer_prs") or ())
+    missing_prs = [pr for pr in overdue_prs if pr_key(pr) not in known_fixer_prs]
+    fixers = dict(movers.get("fixers") or {})
+    if missing_prs:
+        try:
+            fixers.update(pr_fixers(missing_prs, paths, state_dir, incomplete, unread=unread))
+        except Exception as exc:
+            incomplete.append(f"overdue fixers: {str(exc)[:160]}")
+    overdue_ctx = dict(ctx)
+    overdue_ctx.update({"owners": owners, "fixers": fixers, "reviews": REVIEWS_DIR,
+                        "fixers_unread": unread, "pr_owned": owned})
+    try:
+        overdue_rows = overdue(tickets, all_prs, starts, overdue_ctx, now)
+    except Exception as exc:
+        incomplete.append(f"overdue: {type(exc).__name__}: {str(exc)[:140]}")
+        overdue_rows = []
 
     stubs = killed_review_stubs([REVIEWS_DIR, REVIEWS_DIR / "codex"], now)
     stub_report, stub_failed = ([], [])
@@ -1616,11 +1809,17 @@ def main(argv: list) -> int:
               "fresh": p["fresh"], "skipped": p["skipped"], "named": p["named"],
               "gaps": p["gaps"], "handed": handed, "unhanded": unhanded, "declined": declined,
               "repos_unlisted": unlisted, "refusals": refusal_state, "incomplete": incomplete,
-              "stuck_prs": stuck,
+              "stuck_prs": stuck, "overdue": overdue_rows,
               "review_stubs": {"found": [str(f) for f in stubs], "report": stub_report,
                                "failed": stub_failed}}
     if args.apply:
-        for path, payload in ((REFUSALS_PATH, refusal_state), (EVIDENCE_PATH, result)):
+        overdue_state = {"ts": now.isoformat(timespec="seconds"),
+                         "overdue": {row["issue"]: row["hours"] for row in overdue_rows
+                                     if row["kind"] not in ("founder-held", "outside")}}
+        writes = ((REFUSALS_PATH, refusal_state), (EVIDENCE_PATH, result),
+                  (pathlib.Path(state_dir) / "first-starts.json", starts),
+                  (pathlib.Path(state_dir) / "stall-overdue.json", overdue_state))
+        for path, payload in writes:
             try:
                 write_json(path, payload)
             except OSError as exc:
@@ -1637,6 +1836,7 @@ def main(argv: list) -> int:
                 f"builder {g['builder']}" if g["builder"] else "no ticket yet (report only)")
             print(f"  GAP {reason}: {len(g['items'])} -> {where}")
         print_stuck(stuck)
+        print_overdue(overdue_rows)
         for f in stubs:
             print(f"  REVIEW-STUB {f.name}: killed review, no verdict"
                   f"{'' if args.apply else ' (dry run: not filed, not renamed)'}")
