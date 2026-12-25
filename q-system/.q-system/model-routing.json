@@ -260,9 +260,15 @@
     "evidence": "chief 2026-12-17..19: 75 Ergo-built PRs, 72 merged, $157 of Bedrock credits; Claude usage per merged PR fell from about $18 to about $0.36. Held for P1 escapes by chief p1-gate (ASK-7390)."
    },
    "second-runner": {
-    "build": "bedrock:us.amazon.ergo-1.0",
-    "on_unreachable": "hold",
-    "evidence": "Same seat as the worker: the stand-in when Codex cannot take the second run. OpenCode has no Claude Code sensitive-path guard, which is the capability the second runner exists for."
+    "chain": [
+     "codex:primary",
+     "codex:secondary",
+     "bedrock:us.amazon.ergo-1.0",
+     "bedrock:us.moonshotai.kimi-k3.1",
+     "claude:seat"
+    ],
+    "founder": "2026-12-24, verbatim (typed): \"every single ticket should work with kimi and ergo and we are not waiting\". Supersedes for this row the 2026-12-23 order Codex, Codex, Opus. Opus stays the last link.",
+    "evidence": "2026-12-19..23: Ergo stood in 54 times for a build Ergo had already stopped on, and 33 of those answers were filed as a Codex outage that held 22 tickets (rca-codex-down-holds-tickets-2026-12-23). So a bedrock link this pass already asked is skipped. Opus, last, has tools the build seat lacks. Walked by second_seat_run in linear-worker.sh (ASK-3817)."
    },
    "review": {
     "needs_tools": "from-diff",
