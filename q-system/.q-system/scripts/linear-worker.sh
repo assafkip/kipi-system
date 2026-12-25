@@ -4990,6 +4990,19 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   # It is only a claim at this point: the no-PR branch at step 5 acts on it, and
   # only when the run left no diff. A refusal file beats it: a run that says both
   # "blocked" and "done" is not done.
+  # A RUNNER-SENTINEL IS A REGULAR FILE, NEVER A LINK (ASK-8117). `-f` follows
+  # a symlink and `head` follows it too, so a runner could point any sentinel at
+  # a worker-readable file and have its contents posted to a permanent Linear
+  # comment; .sana-already-done would also move the ticket to Done. Remove the
+  # link before either read below. `-f` still rejects directories, FIFOs and
+  # devices, and the target itself is never opened.
+  for _sentinel in .sana-already-done .sana-needs-scope .sana-blocked-capability; do
+    if [ -L "$TREE/$_sentinel" ]; then
+      say "$ISSUE: $_sentinel ignored, it is a symlink; consumed without reading"
+      rm -f "$TREE/$_sentinel"
+    fi
+  done
+  unset _sentinel
   ALREADY_DONE_WHY=""
   if [ -f "$TREE/.sana-already-done" ]; then
     # Whitespace-only counts as empty. NO PLACEHOLDER: a claim with no evidence is
