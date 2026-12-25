@@ -54,9 +54,9 @@ def env(tmp_path, monkeypatch, base_repos):
                  "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
                  "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
                  "KIPI_ALERT_CAPTURE": str(tmp_path / "alerts.txt"),
-                 "KIPI_LANES_DIR": str(tmp_path / "lanes")}.items():
+                 "KIPI_LANES_DIR": str(tmp_path / "lane-marks")}.items():
         monkeypatch.setenv(k, v)
-    (tmp_path / "lanes").mkdir()
+    (tmp_path / "lane-marks").mkdir()
     seed = tmp_path / "seed"
     origin = tmp_path / "origin.git"
     primary = tmp_path / "primary"
@@ -1420,6 +1420,19 @@ def _merged_pr_tree(env, name, state="MERGED", number=70):
     return wt
 
 
+def _claim(wt, pid):
+    """A worker claim in the tree itself, gitignored like the worker's."""
+    common = git(wt, "rev-parse", "--git-common-dir")
+    if not os.path.isabs(common):
+        common = os.path.join(str(wt), common)
+    info = os.path.join(common, "info")
+    os.makedirs(info, exist_ok=True)
+    with open(os.path.join(info, "exclude"), "a") as fh:
+        fh.write(".linear-claims.json\n")
+    (wt / ".linear-claims.json").write_text(json.dumps(
+        {"agent": "test", "session": "s1", "holder_pid": pid}))
+
+
 def _main_cfg(env, name, **kw):
     cfg = dict(env.cfg)
     cfg.update(kw)
@@ -1485,7 +1498,7 @@ def test_open_pr_tree_with_a_process_in_it_is_kept(env):
 def test_open_pr_tree_with_a_live_lane_mark_is_kept(env):
     wt, _ = _open_pr_tree(env, "ask-7603")
     until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
-    (env.tmp / "lanes" / "ASK-7603.json").write_text(json.dumps(
+    (env.tmp / "lane-marks" / "ASK-7603.json").write_text(json.dumps(
         {"issue": "ASK-7603", "agent": "test", "until": until}))
     out = mod.run(env.cfg, apply=True, now=LATER)
     why = out["kept"][os.path.realpath(wt)]
@@ -1526,6 +1539,18 @@ def test_open_pr_tree_with_all_conditions_is_removed_and_branch_survives(env):
     assert git(env.primary, "branch", "-r", "--list", "origin/ask-7605")
 
 
+def test_an_open_pr_tree_with_a_live_claim_is_kept_and_a_dead_claim_goes(salv):
+    wt, _ = _open_pr_tree(salv, "ask-7616")
+    _claim(wt, os.getpid())
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "a live claim by test" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    _claim(wt, dead.pid)
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert out["removed"] == [os.path.realpath(wt)] and not wt.exists()
+
+
 def test_worker_recut_of_an_open_pr_holds_the_prs_commit(env):
     wt, head = _open_pr_tree(env, "ask-7607")
     assert mod.run(env.cfg, apply=True, now=LATER)["removed"] == [os.path.realpath(wt)]
@@ -1553,14 +1578,45 @@ def test_merged_pr_waits_zero_under_short_wait_below_gb(env, monkeypatch):
     assert mod.run(env.cfg, apply=True, now=time.time())["removed"] == [os.path.realpath(wt)]
 
 
-def test_a_merged_pr_on_main_gets_the_low_disk_short_wait(env, monkeypatch):
+def test_a_merged_tree_under_low_disk_with_a_live_claim_is_kept(env, monkeypatch):
+    env.cfg.update(min_idle_hours=1, salvage_idle_hours=2, short_wait_below_gb=8)
+    monkeypatch.setattr(mod, "free_gb", lambda *_: 5.0)
+    wt = _merged_pr_tree(env, "merged-7617")
+    _claim(wt, os.getpid())
+    out = mod.run(env.cfg, apply=True, now=time.time())
+    assert "a live claim by test" in out["kept"][os.path.realpath(wt)] and wt.exists()
+
+
+def test_a_merged_pr_on_main_waits_one_hour_under_short_wait_below_gb(env, monkeypatch):
     env.cfg.update(min_idle_hours=1, salvage_idle_hours=2, short_wait_below_gb=8)
     monkeypatch.setattr(mod, "free_gb", lambda *_: 5.0)
     wt = env.make("done", merged=True)
     head = git(wt, "rev-parse", "HEAD")
     env.prs.write_text(json.dumps([{"number": 72, "state": "MERGED",
                                     "headRefName": "done", "headRefOid": head}]))
-    assert mod.run(env.cfg, apply=True, now=time.time())["removed"] == [os.path.realpath(wt)]
+    now = time.time()
+    assert mod.TOUCHED in mod.run(env.cfg, apply=True,
+                                  now=now + 1800)["kept"][os.path.realpath(wt)]
+    assert mod.run(env.cfg, apply=True,
+                   now=now + 5400)["removed"] == [os.path.realpath(wt)]
+
+
+def test_a_new_lane_on_main_with_a_merged_pr_and_a_live_lane_mark_is_kept_under_low_disk(
+        env, monkeypatch):
+    env.cfg.update(min_idle_hours=1, salvage_idle_hours=2, short_wait_below_gb=8)
+    monkeypatch.setattr(mod, "free_gb", lambda *_: 5.0)
+    wt = env.make("ask-7618", merged=True)
+    head = git(wt, "rev-parse", "HEAD")
+    env.prs.write_text(json.dumps([{"number": 72, "state": "MERGED",
+                                    "headRefName": "ask-7618", "headRefOid": head}]))
+    until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
+    (env.tmp / "lane-marks" / "ASK-7618.json").write_text(json.dumps(
+        {"issue": "ASK-7618", "agent": "test", "until": until}))
+    now = time.time()
+    out = mod.run(env.cfg, apply=True, now=now + 3 * 3600)
+    why = out["kept"][os.path.realpath(wt)]
+    assert why.startswith("PR #72 merged; already on ") and "; lane marker:" in why
+    assert wt.exists()
 
 
 def test_already_on_main_keeps_one_hour_under_short_wait_below_gb(env, monkeypatch):
@@ -1579,7 +1635,7 @@ def test_already_on_main_with_a_live_lane_mark_is_kept(env, monkeypatch):
     monkeypatch.setattr(mod, "free_gb", lambda *_: 100.0)
     wt = env.make("ask-7611", merged=True)
     until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
-    (env.tmp / "lanes" / "ASK-7611.json").write_text(json.dumps(
+    (env.tmp / "lane-marks" / "ASK-7611.json").write_text(json.dumps(
         {"issue": "ASK-7611", "agent": "test", "until": until}))
     now = time.time()
     out = mod.run(env.cfg, apply=True, now=now + 3 * 3600)
@@ -1591,7 +1647,7 @@ def test_already_on_main_with_an_unreadable_lane_mark_is_kept(env, monkeypatch):
     env.cfg.update(min_idle_hours=1, salvage_idle_hours=2, short_wait_below_gb=8)
     monkeypatch.setattr(mod, "free_gb", lambda *_: 100.0)
     wt = env.make("ask-7614", merged=True)
-    (env.tmp / "lanes" / "ASK-7614.json").write_text("{not json")
+    (env.tmp / "lane-marks" / "ASK-7614.json").write_text("{not json")
     now = time.time()
     out = mod.run(env.cfg, apply=True, now=now + 3 * 3600)
     why = out["kept"][os.path.realpath(wt)]
@@ -1614,7 +1670,7 @@ def test_already_on_main_with_a_lane_mark_and_a_closed_ticket_is_removed(env, mo
     monkeypatch.setattr(mod, "free_gb", lambda *_: 100.0)
     wt = env.make("ask-7613", merged=True)
     until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
-    (env.tmp / "lanes" / "ASK-7613.json").write_text(json.dumps(
+    (env.tmp / "lane-marks" / "ASK-7613.json").write_text(json.dumps(
         {"issue": "ASK-7613", "agent": "test", "until": until}))
     _tickets(monkeypatch, {7613: True})
     now = time.time()
@@ -1685,6 +1741,15 @@ def test_unreadable_free_disk_means_a_full_run(env, monkeypatch):
     rc, calls = _main_with_stubs(env, monkeypatch,
                                  ["--apply", "--config", str(cfg)], no_disk)
     assert rc == 0 and "run" in calls
+
+
+def test_a_failed_free_disk_read_fails_the_run(env, monkeypatch):
+    def no_disk(*_a, **_k):
+        raise OSError("disk unreadable")
+
+    monkeypatch.setattr(mod, "free_gb", no_disk)
+    with pytest.raises(OSError, match="disk unreadable"):
+        mod.run(env.cfg, apply=False, now=LATER)
 
 
 def test_a_full_run_under_short_wait_below_gb_runs_and_writes_the_stamp(env, monkeypatch):

@@ -1426,6 +1426,16 @@
       "reason": "An empty lock younger than this is one being made.",
       "clears_on": "not a wait"
     },
+    "worktree-reaper.py:FULL_RUN_EVERY_S": {
+      "holds": false,
+      "reason": "At or above short_wait_below_gb, full runs are at most 2 hours apart. Under it, every 30-minute start is a full run. It spaces the job, not a ticket.",
+      "clears_on": "the last-run stamp is 2h old, free disk is under short_wait_below_gb, or the stamp cannot be read"
+    },
+    "worktree-reaper.py:OLD_MIN_IDLE_HOURS": {
+      "holds": true,
+      "reason": "A closed, unmerged PR keeps the old 6h floor, and so do salvage and review-tree waits, after min_idle_hours became 1h.",
+      "clears_on": "the tree is untouched for 6h, unless a closed ticket's shorter wait ends it first"
+    },
     "worktree-reaper.py:REVIEW_MUTEX_WAIT_S": {
       "holds": false,
       "reason": "Seconds one lock is waited for.",
@@ -1435,6 +1445,11 @@
       "holds": false,
       "reason": "Age before a leftover snapshot is deleted.",
       "clears_on": "not a wait"
+    },
+    "worktree-reaper.py:wait": {
+      "holds": false,
+      "reason": "The idle wait chosen for one tree: open PR 2h, merged or already on main 1h, closed PR and salvage 6h, a merged PR 0 under low disk. A local result, not a clock.",
+      "clears_on": "the chosen wait passes with no write; then Proof decides whether the tree goes"
     },
     "worktree-reaper.py:age": {
       "holds": false,

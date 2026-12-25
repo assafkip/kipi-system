@@ -32,7 +32,7 @@ The reaper never asked whether the tree was clean, pushed, idle and free of a li
 
 ## Verification
 
-`python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_worktree_reaper.py` finished with `213 passed in 83.35s`. The tests cover each open-PR keep condition, the merged low-disk wait, the already-on-main wait and live/unreadable lane marks, receipt salvage, and the early return.
+`python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_worktree_reaper.py` finished with `217 passed in 117.64s`. The tests cover each open-PR keep condition, a live and a dead worker claim for open and merged trees, the merged low-disk wait, the already-on-main wait and live/unreadable lane marks, receipt salvage, and the early return.
 
 ## Contributing factors
 
@@ -59,4 +59,5 @@ The reaper never asked whether the tree was clean, pushed, idle and free of a li
 
 - A wait constant is a bet about disk headroom. Read free space before choosing it.
 - A PR state is not a liveness signal. Ask whether the tree is clean, pushed and lane-free.
+- A worker claim lives in the tree it holds, gitignored. Ask it before every removal, whatever the PR state.
 - A keep reason needs an exit that can happen without waiting for a person.

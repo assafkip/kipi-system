@@ -1008,13 +1008,23 @@ def ticket_ids(wt: str) -> list[str]:
     return found
 
 
-def lane_marker(identifier: str) -> str:
-    """linear-sync.py's lane_marker(), loaded here so the fleet has one reader."""
+def _linear_sync():
+    """linear-sync.py, loaded here so the fleet has one lane and claim reader."""
     spec = importlib.util.spec_from_file_location(
-        "kipi_linear_sync_reaper_lanes", os.path.join(HERE, "linear-sync.py"))
+        "kipi_linear_sync_reaper", os.path.join(HERE, "linear-sync.py"))
     ls = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ls)
-    return ls.lane_marker(identifier)
+    return ls
+
+
+def lane_marker(identifier: str) -> str:
+    """linear-sync.py's lane_marker(), loaded here so the fleet has one reader."""
+    return _linear_sync().lane_marker(identifier)
+
+
+def claim_file_live(path: str) -> str:
+    """linear-sync.py's live_claim_file(): the one worker-claim liveness rule."""
+    return _linear_sync().live_claim_file(path)
 
 
 def _lane_marks(wt: str) -> tuple[list[str], list[str]]:
@@ -1987,16 +1997,28 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 ok, why = False, f"{why}; salvage check failed ({exc})"
             salvaging = ok
-        if ok and why.startswith("already on ") and not closed.get(wt):
-            # A lane cut and waiting its turn has no commit yet, so it looks like a
-            # finished tree on main. Its live or unreadable marker is the lane.
+        if ok:
+            # ASK-7562. ONE liveness question for every tree about to go, whatever
+            # the reason: the worker claim is a gitignored file in the tree itself,
+            # so a clean tree can still be held by a live run outside it.
+            holds = []
             try:
-                _ids, marks = _lane_marks(wt)
+                claim = claim_file_live(os.path.join(wt, ".linear-claims.json"))
             except Exception as exc:
-                marks = [f"lane mark could not be read ({type(exc).__name__})"]
-            if marks:
+                claim = f"worker tree claim could not be read ({type(exc).__name__})"
+            if claim:
+                holds.append(claim)
+            if "already on " in why and not closed.get(wt):
+                # A lane cut and waiting its turn has no commit yet, so it looks like a
+                # finished tree on main. Its live or unreadable marker is the lane.
+                try:
+                    _ids, marks = _lane_marks(wt)
+                except Exception as exc:
+                    marks = [f"lane mark could not be read ({type(exc).__name__})"]
+                holds.extend(marks)
+            if holds:
                 ok = False
-                why = f"{why}; {'; '.join(marks)}"
+                why = f"{why}; {'; '.join(holds)}"
         if ok:
             # THE chokepoint: nothing below runs without a Proof, and a dry run makes
             # the same one, so it names the same trees --apply would remove.
@@ -2004,10 +2026,11 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
                 why += f"; ticket {closed[wt]} is closed"
             # ASK-7562. The proof guards the files; this wait is only for an agent
             # that is still working in the tree.
-            if why.startswith("already on "):
+            if "already on " in why:
                 # A lane with no commit yet sits on main as well, and an agent that reads
                 # or waits writes nothing. Losing the folder breaks its lane. It never
-                # gets the low-disk shortcut.
+                # gets the low-disk shortcut, even when the reason also names a merged
+                # PR (ASK-7562).
                 wait = cfg["min_idle_hours"]
             elif _open_pr_reason(why) and "its review tree is made again" not in why:
                 wait = cfg.get("open_pr_idle_hours", 2)
@@ -2088,10 +2111,7 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
         print(f"gone: {wt} ({MISSING if wt in missing else GONE})")
     for wt, why in pinned:
         print(f"pinned: {wt} ({why})")
-    try:
-        free = free_gb()
-    except (OSError, ValueError):
-        free = free_now if free_now is not None else float("inf")
+    free = free_gb()
     lookup_failed = sum(1 for _, why in kept if why == LOOKUP_FAILED)
     # Two ways to do nothing that used to exit 0: GitHub answered nothing, and a tree was
     # ready to go with nowhere to put its save.
