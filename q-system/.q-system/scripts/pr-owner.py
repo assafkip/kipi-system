@@ -49,8 +49,8 @@ an agent pushed it and held its review on purpose. So it gates every write. Then
     three states gh merges at once (gh 2.103.2, isImmediatelyMergeable). UNSTABLE is allowed ONLY because our read of CI
     must be green first: round 1 of PR #659 caught a merge on UNSTABLE with CI red,
     and round 2 caught the over-fix, where dropping UNSTABLE sent an approved PR
-    whose only non-green status was the advisory kipi/codex-approved to rework
-    and then close. The CI read is the guard; GitHub's merge state is not.
+    whose only non-green status was the advisory kipi/codex-approved to rework.
+    The CI read is the guard; GitHub's merge state is not.
   * approved, CI green and conflict-free, but BEHIND its base: `gh pr
     update-branch`, asked again each run until GitHub moves the head (BEHIND IS
     UPDATED, NOT CLOSED, in decide()).
@@ -58,15 +58,17 @@ an agent pushed it and held its review on purpose. So it gates every write. Then
     per run, at most one per head per 48 hours.
   * red (CI failure, conflict, REQUEST CHANGES or BLOCK or no verdict, review cap,
     draft, approved but not mergeable, no check at a head whose base has workflows):
-      - open ticket whose worker branch sana/<id> this is, in a state the worker
-        picks: rework. A PR comment, the ticket back to Backlog with "resume
-        from branch X at sha Y", the PR left
-        open once. Still red at the same head one age (48h) after its ticket
-        note lands: close.
-      - the same, in a state linear-worker.sh does not pick (Triage): close with
-        the resume note, as below. A rework round would wait 48h on nobody.
-      - open ticket on any other branch: close, then the same resume note.
-      - no ticket, or a closed one: close with a comment.
+      - open ticket: the PR stays open and its ticket gets the resume note,
+        "resume from branch X at sha Y". The worker branch is reworked at once;
+        a lane branch's comment says the worker starts its own sana/<id> from
+        it, because the worker commits only there. A state the worker does not
+        pick (Triage) is named on the ticket, with no rework round promised.
+        Still red at the same head one age (48h) after the note lands: the
+        rework is asked again. Age never closes a PR (RULE-2026-12-23-NOPRCOUNT).
+      - no ticket: the PR stays open and stall-sweep.py keeps its line. The one
+        exception is lessons-daily's auto/lessons-* PR, whose close-comment exit
+        lessons-daily.sh reads.
+      - a ticket completed or canceled: close with a comment.
   * checks still running, or GitHub has not computed mergeability: wait.
   * a kipi-sync/ carry PR in the same repo: no 48h age and no 12h quiet, and never
     closed or reworked. Red files one alert per head (is_sync_pr()).
@@ -81,13 +83,11 @@ run exits 2, one alert per PR, head and failed write goes to slack-notify.sh
 Asked again on a later run: a gh write, an update-branch, a review (after 48h),
 and a rework's note until it lands. Not asked again, so its alert is the record:
 a requeue that failed while its note landed (TWO WRITES, TWO RESULTS, at
-ticket_note()), and the note after a close, since a closed PR leaves the open
-list; that alert names the ticket and carries the resume line.
+ticket_note()).
 A close never deletes the branch. Reopening the PR undoes it: a PR open at the
 head pr-owner closed it at is left alone until a new push (state["closed"]).
-The close comment says "Reopen this PR within 30 days to undo", and the ticket
-note says "reopen the PR within 30 days to undo": after that the record is pruned
-(THE STATE FILE STAYS BOUNDED, at prune_state()).
+The close comment says "Reopen this PR within 30 days to undo": after that the
+record is pruned (THE STATE FILE STAYS BOUNDED, at prune_state()).
 
 A FORK IS NEVER ACTED ON (PR #659 round 1, major). On a public repo the branch
 name and the title are strings the PR's author chose, and both bind a PR to a
@@ -208,7 +208,7 @@ PER_PR_MAPS = ("closed", "strikes", "reviews", "outside", "updates", "held")
 # EXIT 9 IS THE MACHINE, NOT THE PR. pr-review-agent.sh exits 9 when no review ran
 # for a reason of the machine (disk floor, GitHub unreachable, the runner out of
 # usage) and says "the next run reviews it". Read as a crash, it was not asked
-# again at that head, and 48h later the PR closed as "no verdict landed".
+# again at that head, and 48h later the PR went red as "no verdict landed".
 REVIEW_ENV_RC = 9
 REVIEW_REFUSED_RC = 14
 
@@ -1009,8 +1009,8 @@ def filed_ticket(out: str) -> str:
 
 
 def held_text(pr: dict, d: dict, what: str, write: str) -> str:
-    # The resume line rides in the alert because the note after a close is not
-    # asked again (a closed PR leaves the open list): this is where it survives.
+    # The resume line rides in the alert so a failed Linear write still leaves
+    # the next actor the branch and head to resume from.
     key = f"{pr['slug']}#{pr['number']}"
     t = d.get("ticket")
     if write == "sync-red":
@@ -1107,7 +1107,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     "held_write" names that write by the name act() gives its failure, so a review that
     crashed and then gave no verdict is one alert, not two. Actions: skip, reopened, young, wait, outside,
     outside-filed, ladder, hold, sync-red, restack, merge, update, review, close-superseded, rework,
-    close-requeue, close-comment.
+    close-comment.
     """
     key = f"{pr['slug']}#{pr['number']}"
     if key in skip or f"{pr['slug'].split('/')[-1]}#{pr['number']}" in skip:
@@ -1190,8 +1190,8 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     rv, rv_desc = pr.get("reviewer", ("unreviewed", ""))
     # APPROVED AT ITS HEAD WAITS ON GITHUB (ASK-3866). The verdict record, not the status:
     # #1304 carried a delta APPROVE for its head while kipi/reviewer-approved still said
-    # "cap", and a cap read as red is a close. `kept` takes the close exits away and does
-    # not merge. Head moved, conflict or CI red is not kept, so those keep theirs.
+    # "cap", and a cap read as red is a wrong red. `kept` takes the close exits away
+    # and does not merge. Head moved, conflict or CI red is not kept, so those keep theirs.
     aw = approved_waits()
     rec = aw.record(worker_state_dir() / "pr-reviews", pr["slug"], pr["number"])
     ci_now = "green" if pr["ci"] == "green" or (pr["ci"] == "none" and pr.get("no_ci") is True) else pr["ci"]
@@ -1246,7 +1246,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
         if gate != 30:
             return {"action": "hold", "reason": f"pr-verdict-lib.sh rework_gate could not answer (rc {gate}) for merge state {pr['merge_state']}"}
         # BEHIND IS UPDATED, NOT CLOSED (PR #659 round 7, minor). rework_gate's 30
-        # is a rebase round, and with no open ticket the red table closed an
+        # is a rebase round, and with no open ticket the red table used to close an
         # approved, green, conflict-free PR whose one defect was its base moving,
         # with a close comment naming no rebase actor. GitHub can do that rebase
         # itself: `gh pr update-branch`, asked until GitHub moves the head.
@@ -1273,7 +1273,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
             if now - past.get("at", now) < AGE_S:
                 return {"action": "wait", "reason": f"a review was asked at this head at {iso(past['at'])}; waiting for its verdict"}
             # A review that crashed or did not land is a write of ours (HELD IS
-            # NOT RED). It went to the red table, and a green PR closed 48h later.
+            # NOT RED). It went to the red table, and a green PR was asked for rework 48h later.
             held = f"a review was asked at this head at {iso(past['at'])} and no verdict landed; asked again"
         if review_left <= 0:
             return {"action": "wait", "reason": (f"{held}, but " if held else "")
@@ -1287,7 +1287,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     why = "; ".join(red) if red else f"approved, {ci_said}, conflict-free, BEHIND {pr['base']}"
     word = "behind" if behind else "red"
     if sync and red:  # red and `behind` cannot both hold: see where behind is set
-        # Before the ticket table: it has no ticket, and "no ticket" there is a close.
+        # Before the ticket table: it has no ticket, and "no ticket" there is a wait.
         nxt = "the next kipi-update.sh run rebuilds the carry on current main"
         if red == ["conflicts with " + pr["base"]]:
             return {"action": "wait", "reason": f"sync carry: {why}; {nxt}"}
@@ -1314,42 +1314,52 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
         return {"action": "update", "ticket": ticket, "held": held, "held_write": "update-branch",
                 "reason": f"{why}; {more}" if more else why}
     if open_ticket:
-        if worker_branch_issue(pr["branch"]) == ticket["id"]:
-            # A REWORK IS PROMISED ONLY TO A TICKET THE WORKER PICKS (ASK-4099). The
-            # rework comment says "so the worker reworks it", and for a Triage
-            # ticket nothing did: linear-worker.sh ready() returns False for it, and
-            # linear-sync.py requeue leaves every state but started alone. Waiting a rework
-            # round there is 48 hours on nobody, so it closes now with the resume
-            # note, the route a lane branch takes for the same reason.
+        worker_branch = worker_branch_issue(pr["branch"]) == ticket["id"]
+        queue = ()
+        if worker_branch:
+            # A REWORK ROUND IS PROMISED ONLY TO A STATE THE WORKER PICKS (ASK-4099).
+            # Triage is not picked: linear-worker.sh ready() is False for it and
+            # linear-sync.py requeue leaves it alone. The note names the state and
+            # the queue, so no worker round is promised there.
             queue = worker_queue_states()
             if not queue:
                 return {"action": "hold", "ticket": ticket,
                         "reason": f"{why}; no QUEUE_STATES in linear-worker.sh, so pr-owner cannot tell "
                                   f"whether the worker picks {ticket['id']}"}
+        # THE STRIKE RULES BELONG TO EVERY OPEN TICKET, WORKER OR LANE BRANCH. The
+        # 48h starts when the note lands; a strike at this head is then a wait,
+        # and at one age the rework is asked again, never closed.
+        strike = (state.get("strikes") or {}).get(key) or {}
+        if strike.get("head") == pr["head"]:
+            if strike.get("noted") is False:
+                # The PR comment is up already; only the note is asked again.
+                return {"action": "rework", "ticket": ticket,
+                        "reason": f"{why}; the rework comment went up at {iso(strike['at'])}, but "
+                                  f"{ticket['id']}'s ticket note did not land, so the note is asked again"}
+            if now - strike.get("at", now) < AGE_S:
+                return {"action": "wait", "ticket": ticket,
+                        "reason": f"rework asked at {iso(strike['at'])}; waiting one age for a push"}
+            return {"action": "rework", "ticket": ticket,
+                    "reason": f"{why}; rework asked at {iso(strike['at'])} and still red at the same head, "
+                              f"asked again"}
+        if worker_branch:
             if ticket["state_type"] not in queue and not (ticket["state_type"] == "started" and "backlog" in queue):
-                return {"action": "close-requeue", "ticket": ticket,
+                return {"action": "rework", "ticket": ticket,
                         "reason": f"{why}; {ticket['id']} is {ticket['state_name'] or ticket['state_type']}, "
                                   f"which linear-worker.sh does not pick (it picks {', '.join(queue)}), "
                                   f"so no rework round is asked"}
-            strike = (state.get("strikes") or {}).get(key) or {}
-            if strike.get("head") == pr["head"]:
-                if strike.get("noted") is False:
-                    # THE 48 HOURS START WHEN THE NOTE LANDS (PR #693 round 4). The
-                    # rework round is the worker's, and a note Linear did not take told no
-                    # worker, so the 48h ran on nobody and ended in a close. The PR
-                    # comment is up already; only the note is asked again.
-                    return {"action": "rework", "ticket": ticket,
-                            "reason": f"{why}; the rework comment went up at {iso(strike['at'])}, but "
-                                      f"{ticket['id']}'s ticket note did not land, so the note is asked again"}
-                if now - strike.get("at", now) < AGE_S:
-                    return {"action": "wait", "ticket": ticket,
-                            "reason": f"rework asked at {iso(strike['at'])}; waiting one age for a push"}
-                return {"action": "close-requeue", "ticket": ticket,
-                        "reason": f"{why}; rework asked at {iso(strike['at'])} and still red at the same head"}
             return {"action": "rework", "ticket": ticket, "reason": why}
-        return {"action": "close-requeue", "ticket": ticket, "reason": f"{why}; {ticket['id']} is open, on another branch"}
-    tail = f"{ticket['id']} is {ticket['state_name'] or ticket['state_type']}" if ticket else "no ticket named in the branch or title"
-    return {"action": "close-comment", "ticket": ticket, "reason": f"{why}; {tail}"}
+        return {"action": "rework", "ticket": ticket, "reason": f"{why}; {ticket['id']} is open, on another branch"}
+    if ticket:
+        # Completed or canceled: the only ticket state that closes a red PR.
+        tail = f"{ticket['id']} is {ticket['state_name'] or ticket['state_type']}"
+        return {"action": "close-comment", "ticket": ticket, "reason": f"{why}; {tail}"}
+    if (pr.get("branch") or "").startswith(LESSONS_PREFIX):
+        # lessons-daily.sh reads this exit for its auto/lessons-* PR.
+        return {"action": "close-comment", "ticket": None,
+                "reason": f"{why}; no ticket named in the branch or title"}
+    return {"action": "wait", "ticket": None,
+            "reason": f"{why}; no ticket named in the branch or title, so stall-sweep.py keeps its line"}
 
 
 # ---------------------------------------------------------------- state
@@ -1431,15 +1441,15 @@ def ticket_note(ticket: dict, line: str) -> tuple[bool | None, bool, str]:
     both halves. Its one reader was the run's exit code, until round 4 also stored
     it as the strike's "noted": a requeue that failed while its note posted then
     read as "the note did not land", the note was posted again every hour, and the
-    48h had no start, so the PR could not close. act() starts the 48h on noted and
-    counts a failure on requeued.
+    48h had no start, so the next ask came with no worker told. act() starts the
+    48h on noted and counts a failure on requeued.
 
     A FAILED REQUEUE IS NOT OK (PR #659 round 4, minor). It fell back to a
     progress note and act() still said "rework asked": the ticket stayed In
     Progress, so no worker picked it up, while the PR comment said it went back to
-    Backlog, and 48h later the PR closed as "still red". The note is still posted
-    so the resume line lands, and the run counts a failure and exits 2, which
-    launchd-health-check.py reads.
+    Backlog, and 48h later the rework was asked again as "still red" with no
+    worker told. The note is still posted so the resume line lands, and the run
+    counts a failure and exits 2, which launchd-health-check.py reads.
     """
     sync = str(SCRIPTS / "linear-sync.py")
     requeued, lost = None, ""
@@ -1625,10 +1635,10 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         # A FAILED CALL IS NOT A FAILED REBASE (PR #693 round 1, major). The record
         # was written before the call, as a review's is, so a 502 read next hour as
         # "the head did not move" and sent an approved, green PR down the rework
-        # ladder to a close. Now the call's outcome is recorded after the call: a
-        # failure as a count, an accepted call as "accepted".
-        # A FAILURE IS HELD, NOT COUNTED TO A CLOSE (PR #693 rounds 2 to 4). Round 2
-        # left a failure unrecorded, round 3 counted 3 and closed. A failure is a
+        # ladder. Now the call's outcome is recorded after the call: a failure as
+        # a count, an accepted call as "accepted".
+        # A FAILURE IS HELD, NOT COUNTED AGAINST THE PR (PR #693 rounds 2 to 4). Round 2
+        # left a failure unrecorded, round 3 counted 3 failures as red. A failure is a
         # write of ours (HELD IS NOT RED): it is recorded with its count and error,
         # the run exits 2, and main() files the PR's one alert. "accepted" is when
         # GitHub last took the call, which decide() reads to tell a call that did
@@ -1685,19 +1695,37 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         return False, f"review exited {rc} (log {log}){detail}", "review"
     if d["action"] == "rework":
         ticket = d["ticket"]
+        worker_branch = worker_branch_issue(branch) == ticket["id"]
+        sana_branch = f"{OWN_PREFIX}{ticket['id'].lower()}"
+        strike = (state.get("strikes") or {}).get(key) or {}
+        again = (strike.get("head") == head and strike.get("noted") is not False
+                 and now - int(strike.get("at") or now) >= AGE_S)
+        stays = "It stays open."
+        if again:
+            stays += f" Still red at {short} after {hours(AGE_S)}, the rework is asked again."
+        if not worker_branch:
+            stays += (f" The worker starts its own branch {sana_branch} from {branch} at {short}, "
+                      f"because it commits only there.")
         line = (f"Resume from branch {branch} at {short}. pr-owner (ASK-3962): PR #{n} is red ({d['reason']}). "
-                f"It stays open once; still red at {short} after {hours(AGE_S)}, it closes with the branch kept.")
+                + stays)
         # THE COMMENT SAYS WHAT ticket_note() DOES (PR #659 contract test). Only a
         # started ticket is requeued. A Backlog or Todo one is already in the
         # worker's queue and gets the resume note; "goes back to Backlog" on a Todo
         # ticket was a sentence nothing made true.
-        strike = (state.get("strikes") or {}).get(key) or {}
         if not (strike.get("head") == head and strike.get("noted") is False):
             where = (f"{ticket['id']} goes back to Backlog" if ticket["state_type"] == "started"
                      else f"{ticket['id']} stays {ticket['state_name'] or ticket['state_type']} and gets a resume note")
-            body = (f"pr-owner (ASK-3962): this PR is red and nothing has pushed for {hours(now - (pr['pushed'] or now))}.\n\n"
-                    f"Why: {d['reason']}\n\n{where} so the worker reworks it on {branch}. "
-                    f"If the head is still {short} after {hours(AGE_S)}, this PR closes with the branch kept.")
+            if worker_branch:
+                # A state no worker picks (Triage) gets no promise of one.
+                picked = ticket["state_type"] == "started" or ticket["state_type"] in worker_queue_states()
+                ask = f" so the worker reworks it on {branch}." if picked else "."
+                body = (f"pr-owner (ASK-3962): this PR is red and nothing has pushed for "
+                        f"{hours(now - (pr['pushed'] or now))}.\n\n"
+                        f"Why: {d['reason']}\n\n{where}{ask} {stays}")
+            else:
+                body = (f"pr-owner (ASK-3962): this PR is red and nothing has pushed for "
+                        f"{hours(now - (pr['pushed'] or now))}.\n\n"
+                        f"Why: {d['reason']}\n\n{where}. {stays}")
             rc, out, err = gh_write(["pr", "comment", n, "-R", slug, "--body", body])
             if rc != 0:
                 return False, f"comment failed: {' '.join(err.split())[:160]}; no strike, the next run asks again", "comment"
@@ -1721,14 +1749,12 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
                            f"asked again, since each ask would post the note again"), write
         return False, (f"rework asked; {what}; the 48h start when the note lands, "
                        f"so the next run asks the note again"), write
-    if d["action"] in ("close-superseded", "close-requeue", "close-comment"):
+    if d["action"] in ("close-superseded", "close-comment"):
         ticket = d.get("ticket")
         findings = latest_findings(slug, pr["number"])
         body = (f"Closed by pr-owner (ASK-3962), the hourly owner of every open fleet PR.\n\n"
                 f"Why: {d['reason']}.\n\n"
                 f"Branch {branch} is kept at {short}. Nothing was deleted. Reopen this PR within {KEEP_DAYS} days to undo.")
-        if d["action"] == "close-requeue":
-            body += f"\n\n{ticket['id']} gets a resume note: resume from branch {branch} at {short}."
         if findings:
             body += "\n\nLast review findings:\n```\n" + findings + "\n```"
         rc, out, err = gh_write(["pr", "close", n, "-R", slug, "--comment", body])
@@ -1737,26 +1763,13 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         (state.setdefault("strikes", {})).pop(key, None)
         state.setdefault("closed", {})[key] = {"head": head, "at": now, "action": d["action"]}
         save_state(state_path(), state)
-        what, write = "closed, branch kept", ""
-        if ticket and d["action"] == "close-requeue":
-            line = (f"Resume from branch {branch} at {short}. pr-owner (ASK-3962) closed PR #{n} ({d['reason']}). "
-                    f"Branch kept; reopen the PR within {KEEP_DAYS} days to undo.")
-            requeued, noted, note = ticket_note(ticket, line)
-            write = note_write(requeued, noted)
-            what += "; " + note
-            if write:
-                # A closed PR leaves the open list, so no later run decides it and this is
-                # not asked again (round 4, minor: the docstring said it was). Its alert
-                # is the record: held_text() names the ticket and the resume line, and a
-                # sink that cannot file it queues it for alert-to-linear.py's next filing.
-                what += "; not asked again, the PR is closed: its alert carries the resume line"
-        return not write, what, write
+        return True, "closed, branch kept", ""
     return True, "nothing to do", ""
 
 
 # ---------------------------------------------------------------- main
 
-WRITES = ("outside", "sync-red", "restack", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
+WRITES = ("outside", "sync-red", "restack", "merge", "update", "review", "rework", "close-superseded", "close-comment")
 
 
 def main(argv=None) -> int:
