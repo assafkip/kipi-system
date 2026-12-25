@@ -1851,6 +1851,22 @@ def _stage(seg, assigns, cwd_box, session_cwd=None, layer2_blind=False):
     if prog in ("[", "[["):
         prog = "test"  # the same builtin; `[` is how loops spell it
 
+    # `export PYTHONPATH=...; python3 RUNNER` keeps the assignment off the
+    # Python stage's leading tokens, but sitecustomize still runs before the
+    # verified script. Carry Python-affecting variables from the shell's
+    # variable/export builtins into the same per-command state as ordinary
+    # assignments. A bare `export PYTHONPATH` is also an override: its inherited
+    # value is unknown. Only names that already disable the exemption are
+    # recorded, leaving every unrelated shell variable's resolution unchanged.
+    if prog in ("export", "declare", "typeset", "readonly"):
+        for arg in args:
+            m = ASSIGN.match(arg)
+            name = m.group(1) if m else arg
+            if not name.startswith("PYTHON") or not re.fullmatch(
+                    r"[A-Za-z_][A-Za-z0-9_]*", name):
+                continue
+            assigns[name] = m.group(2) if m else ""
+
     # A python program that provably cannot write takes its argv as DATA
     # (ASK-6124). Redirects were judged above, so `> .claude/x` still refuses.
     if python_reader_invocation(tokens, effective_cwd, assigns, session_cwd):

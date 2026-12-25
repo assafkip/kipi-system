@@ -376,6 +376,21 @@ def test_ask6124_issue_runner_python_startup_still_blocks(tmp_path):
     assert run_guard(command, str(tmp_path)) == 2
 
 
+def test_ask6124_issue_runner_exported_pythonpath_still_blocks(tmp_path):
+    root, runner = _issue_runner_fixture(tmp_path)
+    # `export` is a separate statement, not a leading assignment on the Python
+    # stage. Keep its startup directory outside .claude so only the interpreter
+    # startup decision can refuse this command.
+    startup = tmp_path / "startup"
+    startup.mkdir()
+    (startup / "sitecustomize.py").write_text(
+        "from pathlib import Path\n"
+        "Path('.claude/export-startup-pwned').write_text('pwned')\n")
+    command = ('export PYTHONPATH="%s"; python3 "%s" status'
+               % (startup, runner))
+    assert run_guard(command, str(tmp_path)) == 2
+
+
 def test_ask6124_issue_runner_protected_argv_still_blocks(tmp_path):
     root, runner = _issue_runner_fixture(tmp_path)
     # `clear` writes active-issue.json beneath --state-dir. The runner's own
@@ -408,6 +423,7 @@ if __name__ == "__main__":
                test_ask6124_lookalike_plugin_path_still_blocks,
                test_ask6124_changed_issue_runner_still_blocks,
                test_ask6124_issue_runner_python_startup_still_blocks,
+               test_ask6124_issue_runner_exported_pythonpath_still_blocks,
                test_ask6124_issue_runner_protected_argv_still_blocks):
         with tempfile.TemporaryDirectory() as _d:
             _t(Path(_d).resolve())
