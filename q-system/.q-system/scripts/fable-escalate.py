@@ -681,7 +681,12 @@ RCA_PACKET_CHAR_CAP = 40000  # a cap packet is a diff, not a chat tail
 RCA_COLLECT_TIMEOUT = 25
 RCA_WORKER_STDERR_CHARS = 4000
 RCA_ATTEMPTS_CAP = 3  # cap-ladder.py MAX_ATTEMPTS: below it there is no attempts cap
-RCA_WORKER_RUN_STALE_SECS = 1800  # linear-worker.sh wall clock: no run outlives it
+# One `start` covers every bounded run in the worker iteration: the primary
+# run, an in-process rework after a refused commit, and the second-runner path.
+# KIPI_WORKER_TIMEOUT can also exceed the 1800s default. Expiring on one agent
+# timeout forgets a live worker and attributes its output to another issue, so
+# only a start older than a day is treated as a crashed run.
+RCA_WORKER_RUN_STALE_SECS = 24 * 60 * 60
 
 
 def _worker_log_path():

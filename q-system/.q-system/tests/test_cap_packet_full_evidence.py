@@ -275,3 +275,22 @@ def test_a_stale_worker_start_does_not_hide_this_runs_output(
         json.dumps(_rc1_row("2026-12-24T06:25:50Z")))
     packet = _packet(mod, packet_env, monkeypatch, "short review")
     assert "ERROR: target failure after a stale start" in _worker_block(packet)
+
+
+def test_a_worker_in_its_second_bounded_rework_is_not_swept_as_stale(
+        packet_env, monkeypatch):
+    """One start covers the primary run and an in-process rework pass."""
+    mod = _load()
+    (packet_env / "linear-worker.log").write_text(
+        "2026-12-24T06:25:40Z start ASK-1234 on sana/ask-1234 in "
+        "/tmp/ASK-1234 (attempt 1/3)\n"
+        "2026-12-24T07:00:40Z start ASK-7979 on sana/ask-7979\n"
+        "ERROR: foreign output from ASK-1234s still-live rework\n"
+        "2026-12-24T07:00:50Z run-duration ASK-7979 secs=10 limit=1800s "
+        "outcome=fail rc=1\n")
+    (packet_env / "attempts.json").write_text(
+        json.dumps(_rc1_row("2026-12-24T07:00:50Z")))
+    packet = _packet(mod, packet_env, monkeypatch, "short review")
+    block = _worker_block(packet)
+    assert "ERROR: foreign output from ASK-1234s still-live rework" not in block
+    assert "withheld" in block
