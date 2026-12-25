@@ -651,6 +651,140 @@ receipt_commit() {
     git -C "$tree" commit -q -m "$msg" -- .prd-os/receipts.jsonl 2>>"$LOG"
 }
 
+# close_commit <tree> <message>
+# Same identity rule as receipt_commit, for the commit that holds an order's close. The close
+# writes the order and its receipt fragment, so it is committed with what is staged, not with a
+# pathspec that only knows the legacy ledger.
+close_commit() {
+  local tree="$1" msg="$2"
+  if git -C "$tree" var GIT_COMMITTER_IDENT >/dev/null 2>&1; then
+    git -C "$tree" commit -q -m "$msg" 2>>"$LOG"
+    return $?
+  fi
+  say "order close: git resolves no committer identity in $tree, so the close is authored as $RECEIPT_IDENT_NAME <$RECEIPT_IDENT_EMAIL>"
+  GIT_AUTHOR_NAME="$RECEIPT_IDENT_NAME" GIT_AUTHOR_EMAIL="$RECEIPT_IDENT_EMAIL" \
+  GIT_COMMITTER_NAME="$RECEIPT_IDENT_NAME" GIT_COMMITTER_EMAIL="$RECEIPT_IDENT_EMAIL" \
+    git -C "$tree" commit -q -m "$msg" 2>>"$LOG"
+}
+
+# THE ORDER LEFT OPEN BY AN EARLIER PR (ASK-4947). The worker's PR is approved, but its ticket's
+# order file still reads in-progress because no worker step closes one. converge is the first
+# place that has both the approval and the branch, so it runs the same issue_runner steps a
+# closeout runs, then pushes the close and carries the approval over that one commit.
+#
+# Only the order named after the branch's ticket is considered, and only when it is in-progress.
+# A split PR's open order, another ticket's order and a closed order are left alone. Any refusal
+# is paged in issue_runner's own words and leaves the PR unarmed: guessing past a red check,
+# a missing review or a runtime receipt is exactly what the close gates exist to prevent.
+ORDER_CLOSE_HELD=0
+ORDER_CLOSE_ERR=""
+order_close_for_issue() {
+  local pr="$1" tree="$2" spec status runner step out rc head_before
+  ORDER_CLOSE_HELD=0
+  ORDER_CLOSE_ERR=""
+  [ -n "$tree" ] || return 0
+  spec="$tree/.prd-os/issues/$ISSUE.md"
+  [ -f "$spec" ] || return 0
+  order_status() {
+    python3 - "$1" <<'PY'
+import re, sys
+try:
+    text = open(sys.argv[1], encoding="utf-8").read()
+except OSError:
+    print("")
+    raise SystemExit(0)
+m = re.match(r"^---\s*\n(.*?)\n---\s*\n", text, re.S)
+for line in (m.group(1).splitlines() if m else []):
+    if line.startswith("status:"):
+        print(line.split(":", 1)[1].strip().strip("'\"").lower())
+        break
+else:
+    print("")
+PY
+  }
+  status="$(order_status "$spec")"
+  [ "$status" = "in-progress" ] || return 0
+  if [ -n "${KIPI_CONVERGE_ORDER_RUNNER:-}" ]; then
+    # Test seam, same posture as KIPI_CONVERGE_WORKER: the suite drives the close steps without
+    # re-running a real issue's checks inside converge's own test.
+    runner="$KIPI_CONVERGE_ORDER_RUNNER"
+  else
+    runner="$SKEL/plugins/kipi-dsse/scripts/issue_runner.py"
+    [ -f "$runner" ] || runner="$tree/plugins/kipi-dsse/scripts/issue_runner.py"
+  fi
+  if [ ! -f "$runner" ]; then
+    ORDER_CLOSE_HELD=1
+    ORDER_CLOSE_ERR="issue_runner.py is missing from $SKEL and from $tree, so $ISSUE cannot be closed here"
+    say "order close: $ORDER_CLOSE_ERR"
+    return 0
+  fi
+  say "order close: $ISSUE reads in-progress on $BRANCH; running load, import-review, verify, triage, close"
+  for step in load import-review verify triage close; do
+    case "$step" in
+      load)          out="$(cd "$tree" && python3 "$runner" --repo-root "$tree" load "$ISSUE" 2>&1)"; rc=$? ;;
+      import-review) out="$(cd "$tree" && python3 "$runner" --repo-root "$tree" import-review --pr "$pr" --repo "$TARGET_SLUG" 2>&1)"; rc=$? ;;
+      *)             out="$(cd "$tree" && python3 "$runner" --repo-root "$tree" "$step" 2>&1)"; rc=$? ;;
+    esac
+    printf '%s\n' "$out" >>"$LOG"
+    if [ "$rc" -ne 0 ]; then
+      ORDER_CLOSE_HELD=1
+      ORDER_CLOSE_ERR="$step refused: $(printf '%s' "$out" | tail -c 1800)"
+      say "order close: $ISSUE stays open and PR #$pr stays unarmed: $ORDER_CLOSE_ERR"
+      return 0
+    fi
+  done
+  if [ "$(order_status "$spec")" != "closed" ]; then
+    ORDER_CLOSE_HELD=1
+    ORDER_CLOSE_ERR="issue_runner.py close exited 0 but $spec does not read status: closed"
+    say "order close: $ORDER_CLOSE_ERR"
+    return 0
+  fi
+  head_before="$(git -C "$tree" rev-parse HEAD 2>/dev/null)" || head_before=""
+  if [ -z "$head_before" ]; then
+    ORDER_CLOSE_HELD=1
+    ORDER_CLOSE_ERR="could not read the head the close stands on in $tree"
+    say "order close: $ORDER_CLOSE_ERR"
+    return 0
+  fi
+  # Stage only what a close may hold: its order, its receipts, its review notes, its findings
+  # and any standing gate. order-close-delta.py is the reader that decides whether the approval
+  # may cross this commit, so an unexpected path must not ride along.
+  {
+    git -C "$tree" diff --name-only 2>/dev/null
+    git -C "$tree" diff --cached --name-only 2>/dev/null
+    git -C "$tree" ls-files --others --exclude-standard 2>/dev/null
+  } | sort -u | while IFS= read -r path; do
+    case "$path" in
+      ".prd-os/issues/$ISSUE.md"|".prd-os/receipts.jsonl"|".prd-os/receipts.d/"*|".prd-os/gates.d/"*|\
+      ".prd-os/reviews/$ISSUE-"*.md|".prd-os/findings/issue/$ISSUE-findings.jsonl")
+        git -C "$tree" add -A -- "$path" 2>>"$LOG" ;;
+    esac
+  done
+  if git -C "$tree" diff --cached --quiet 2>/dev/null; then
+    ORDER_CLOSE_HELD=1
+    ORDER_CLOSE_ERR="issue_runner.py closed $ISSUE but wrote no committable order or receipt"
+    say "order close: $ORDER_CLOSE_ERR"
+    return 0
+  fi
+  if ! close_commit "$tree" "chore(close): $ISSUE is closed by its approved PR"; then
+    ORDER_CLOSE_HELD=1
+    ORDER_CLOSE_ERR="the close commit was refused in $tree; see $LOG"
+    say "order close: $ORDER_CLOSE_ERR"
+    return 0
+  fi
+  # The approval sits on the head the close stands on. Carry it over the close alone; the
+  # order-close delta is what proves to the status API that no unreviewed code is in it.
+  approval_carry "$tree" "$head_before"
+  if git -C "$tree" push -q origin "HEAD:refs/heads/$BRANCH" 2>>"$LOG"; then
+    say "order close: pushed $ISSUE's close onto $BRANCH; its approval is carried over the close"
+  else
+    ORDER_CLOSE_HELD=1
+    ORDER_CLOSE_ERR="the close was committed in $tree but the push to $BRANCH failed; see $LOG"
+    say "order close: $ORDER_CLOSE_ERR"
+  fi
+  return 0
+}
+
 # --- the guard, and the only thing that counts as delivery -------------------
 #
 # TWO RUNS MUST NOT INTERLEAVE INSIDE THE TRANSACTION (round 2, finding 2 --
@@ -1436,6 +1570,14 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # receipt.
     receipt_ensure "$SHA" "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")" "$REVIEWED_SHA" "$PR"
 
+    # ASK-4947: an approved PR can carry an order that an earlier PR left in-progress. Close it
+    # here, between the review receipt and the arm, because this is the one caller that has both
+    # the approval and the branch. A refusal leaves the order open and the PR unarmed.
+    ORDER_CLOSE_HELD=0
+    ORDER_CLOSE_ERR=""
+    ORDER_TREE="$(receipt_tree "$BRANCH")"
+    order_close_for_issue "$PR" "$ORDER_TREE"
+
     AMREC="$REVIEWS_DIR/$(artifact_key "$TARGET_SLUG" "$PR").automerge"
     AUTOMERGE="$(automerge_from_record "$AMREC")"
     # APPROVED AND NOT RECORDED ARMED: ARM IT, DO NOT PAGE THE COMMAND (ASK-310).
@@ -1453,11 +1595,20 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # absent, reaches gh, and the result is written back through the same
     # record_automerge so the next reader sees what this run did.
     ARM_ERR=""
-    if [ "$AUTOMERGE" != "armed" ]; then
+    if [ "$AUTOMERGE" != "armed" ] || [ "$ORDER_CLOSE_HELD" = "1" ]; then
       automerge_arm "$PR" "$TARGET_REPO" "$LOG"
       AUTOMERGE="$AUTOMERGE_ARM_STATE"; ARM_ERR="$AUTOMERGE_ARM_ERR"
       record_automerge "$AMREC" "$AUTOMERGE"
       [ "$AUTOMERGE_ARM_NEW" = "1" ] && say "auto-merge armed on PR #$PR by converge (the worker's record did not say armed)"
+    fi
+    # A CLOSE THAT DID NOT LAND MUST NOT LEAVE AN ARM BEHIND. The gate may have seen the
+    # closed file in the local tree even when the push failed, so take the arm off explicitly.
+    if [ "$ORDER_CLOSE_HELD" = "1" ]; then
+      if [ "$AUTOMERGE" = "armed" ]; then
+        automerge_disarm "$PR" "$TARGET_REPO" "$LOG"
+      fi
+      AUTOMERGE="held-order-close"
+      ARM_ERR="$ORDER_CLOSE_ERR"
     fi
     # A SPEC HOLD IS NOT A gh REFUSAL (PR #816 review, finding 5): gh never ran,
     # spec-merge-gate.py did. Saying "refused by gh" sends a reader to gh.
@@ -1469,6 +1620,9 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
       [ "${AUTOMERGE_ARM_DRAFT:-}" = "1" ] && AUTOMERGE="held-draft"
     fi
     case "$AUTOMERGE" in
+      held-order-close)
+        MERGE_LOG="The order close did not land, so the PR is not armed: $ARM_ERR"
+        MERGE_PAGE="PR #$PR approved but its ticket's order is still open, so auto-merge was not armed: $ARM_ERR" ;;
       held-draft)
         MERGE_LOG="Not armed because the PR is a draft: $ARM_ERR GitHub does not auto-merge a draft; marking it ready for review arms it, and pr-owner.py's hourly pass does that arming once it is ready."
         MERGE_PAGE="PR #$PR approved but it is still a draft, so auto-merge was not armed. Mark it ready for review and pr-owner.py's hourly pass arms it" ;;

@@ -190,7 +190,7 @@ if args[:2] == ["pr", "view"] and "autoMergeRequest" in joined:
     print("true" if st.get("armed") else "false"); sys.exit(0)
 if args[:2] == ["pr", "view"]:
     print(json.dumps({{"number": 395, "headRefOid": "a75249aa0000", "headRefName": st["branch"],
-                      "title": "t", "body": ""}})); sys.exit(0)
+                      "title": st.get("title", "t"), "body": st.get("body", "")}})); sys.exit(0)
 if args[:2] == ["pr", "merge"]:
     st["armed"] = "--disable-auto" not in args
     json.dump(st, open({str(state)!r}, "w")); sys.exit(0)
@@ -303,6 +303,37 @@ finally:
     g.gh = real_gh
 check("the view and the files, then the order at both ends, are asked side by side and once",
       (rc, alone, len(seen) - len(set(seen))), (2, [], 0))
+
+# ASK-4947 point 4: title/body can name orders that are not in the diff. Their reads must join the
+# pool too, not run one after another inside the merge hook's deadline.
+state.write_text(json.dumps({
+    "branch": "feat/x", "armed": False, "files": CODE,
+    "title": "Close ASK-1, ASK-2 and ASK-3", "body": "Also ASK-4",
+    "specs": {"ASK-1": "closed", "ASK-2": "closed", "ASK-3": "closed", "ASK-4": "closed"},
+}))
+four = threading.Barrier(4)
+waited_alone = []
+orig_gh = g.gh
+
+
+def named_gh(args, cwd, until=None):
+    if "contents/.prd-os/issues/" in " ".join(args):
+        try:
+            four.wait(timeout=2)
+        except threading.BrokenBarrierError:
+            waited_alone.append(" ".join(args))
+    p = subprocess.run([str(bindir / "gh")] + args, capture_output=True, text=True, env=env, cwd=cwd)
+    if p.returncode:
+        raise FileNotFoundError(p.stderr)
+    return p.stdout
+
+
+g.gh = named_gh
+try:
+    rc, out = g.check("395", str(repo))
+finally:
+    g.gh = orig_gh
+check("orders named only in the title and body are read side by side", (rc, out, waited_alone), (0, "", []))
 calls.write_text("")
 p = subprocess.run([sys.executable, str(GATE), "395", "--dir", str(nospec)], capture_output=True, text=True, env=env)
 check("a checkout with no .prd-os/issues is allowed with no gh call",

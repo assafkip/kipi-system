@@ -1515,18 +1515,34 @@ def _change_base(paths: Paths, state: dict) -> str | None:
     return (state.get("scope_base") or {}).get("sha")
 
 
-def _change_to_break(paths: Paths, state: dict) -> list[str] | None:
-    """The issue's changed files that are not its tests: what a deliberate break breaks. None
-    when git cannot say. A test is left out because taking the test away always fails it."""
+def _changed_break_paths(paths: Paths, state: dict) -> list[str] | None:
+    """Every changed file a deliberate break may take away, in or out of allowed_files."""
     base = _change_base(paths, state)
     changed = _changed_paths(paths.repo_root, base) if base else None
     if changed is None:
         return None
-    allowed = list(state.get("allowed_files_snapshot") or [])
     return [p for p in sorted(changed)
-            if any(_match(pat, p) for pat in allowed) and not _runner_owned(paths, p)
+            if not _runner_owned(paths, p)
             and not _is_test_path(p) and not p.endswith(("_test.py", "_test.sh", "-test.sh", ".md"))
             and not _PLUGIN_MANIFEST.match(p)]
+
+
+def _changed_code(paths: Paths, state: dict) -> list[str] | None:
+    """The changed code a break could target, including code outside allowed_files."""
+    changed = _changed_break_paths(paths, state)
+    if changed is None:
+        return None
+    return [p for p in changed if _is_code(p)]
+
+
+def _change_to_break(paths: Paths, state: dict) -> list[str] | None:
+    """The issue's changed files that are not its tests: what a deliberate break breaks. None
+    when git cannot say. A test is left out because taking the test away always fails it."""
+    changed = _changed_break_paths(paths, state)
+    if changed is None:
+        return None
+    allowed = list(state.get("allowed_files_snapshot") or [])
+    return [p for p in changed if any(_match(pat, p) for pat in allowed)]
 
 
 def _break_line(paths: Paths, state: dict, mutants: dict) -> tuple[str, str | None]:
@@ -1539,6 +1555,16 @@ def _break_line(paths: Paths, state: dict, mutants: dict) -> tuple[str, str | No
         return f"made: {', '.join(caught)}", None
     change = _change_to_break(paths, state)
     if change is not None and not any(_is_code(p) for p in change):
+        # ASK-4947: code outside allowed_files is not code this order may break, but it is still
+        # code. Saying "no code to break" let an order close with a feature that was never broken.
+        outside = [p for p in (_changed_code(paths, state) or []) if p not in change]
+        if outside:
+            return "not made", (
+                "the work order's deliberate break is not made: the change holds code outside "
+                f"allowed_files ({', '.join(outside)}), so there is no in-scope code to break. "
+                "Break the feature's own code with `issue_runner.py mutant <name> --file F "
+                "--anchor TEXT --replacement TEXT` after widening allowed_files, or revert the "
+                "out-of-scope code.")
         return f"none: the change holds no code to break ({', '.join(change) or 'tests or text only'})", None
     return "not made", (
         "the work order's deliberate break is not made: no recorded run shows a test failing on "
@@ -2427,10 +2453,19 @@ def cmd_run_step(paths: Paths, args: argparse.Namespace) -> int:
     out = paths.state_path.parent / "runs" / issue_id / f"{re.sub(r'[^0-9TZ]', '', ran_at)}.log"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(r.stdout or b"")
-    if r.returncode != 0:
-        tail = "\n".join((r.stdout or b"").decode("utf-8", "replace").strip().splitlines()[-20:])
-        sys.stderr.write(f"the run step failed (exit {r.returncode}); no ran receipt written. "
-                         f"Whole output: {out}\n{tail}\n")
+    text = (r.stdout or b"").decode("utf-8", "replace")
+    failed_lines = sorted(_shell_cases(text, "")[1])
+    if r.returncode != 0 or failed_lines:
+        tail = "\n".join(text.strip().splitlines()[-20:])
+        if r.returncode == 0:
+            # ASK-4947: exit 0 is not enough. Three fleet run steps printed FAIL and exited 0,
+            # and this verb wrote a `ran` receipt for a step that had failed.
+            shown = ", ".join(line[:200] for line in failed_lines[:5])
+            sys.stderr.write(f"the run step printed FAIL ({shown}); no ran receipt written. "
+                             f"Whole output: {out}\n{tail}\n")
+        else:
+            sys.stderr.write(f"the run step failed (exit {r.returncode}); no ran receipt written. "
+                             f"Whole output: {out}\n{tail}\n")
         state["run_failed_at"] = ran_at  # a red run is not "pending": see _ran_problem
         _write_state(paths, state)
         return 2

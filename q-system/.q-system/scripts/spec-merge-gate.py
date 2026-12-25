@@ -262,6 +262,12 @@ def check(n: str, cwd: str, own_order: bool = False, until: float | None = None)
 
         pr = {"number": n, "head": head, "branch": view.get("headRefName") or "",
               "title": view.get("title") or "", "body": view.get("body") or ""}
+        # ASK-4947 point 4: title/body can name orders that are not in the diff. Submit those
+        # reads now too, so verdict's read_status calls wait on an already-running pool instead
+        # of doing one gh round trip after another inside the hook's deadline.
+        for sid in spec_ids:
+            if any(names(pr[k], sid) for k in ("branch", "title", "body")):
+                text_at(f"{SPEC_DIR}{sid}.md", head)
         why = verdict(pr, files, spec_ids, read_status, run_unsaid, own_order)
     except (CannotTell, FileNotFoundError, ValueError) as exc:
         return 3, f"spec-merge-gate: COULD NOT TELL for PR #{n}, so no merge: {exc}"
