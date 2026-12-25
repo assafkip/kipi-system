@@ -3888,8 +3888,12 @@ print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) i
   STEP0_LINE="$(printf '%s' "$STEP0_OUT" | python3 -c 'import json,sys;print(json.load(sys.stdin)["line"])' 2>/dev/null)"
   say "${STEP0_LINE:-step 0 $ISSUE: NOT CHECKED (ticket_step0.py exited $STEP0_RC with no line); the ticket proceeds unchecked}"
   fi
-  if [ "$STEP0_RC" = "3" ]; then
-    say "skip $ISSUE: stopped at step 0, already built; labelled step0:already-built with the file named (its line above says whether the label landed), nothing canceled"
+  if [ "$STEP0_RC" = "3" ] || [ "$STEP0_RC" = "4" ]; then
+    if [ "$STEP0_RC" = "4" ]; then
+      say "skip $ISSUE: held at step 0 by base_red.py, not built; no attempt charged and no label written (its line above names the red test), nothing canceled"
+    else
+      say "skip $ISSUE: stopped at step 0, already built; labelled step0:already-built with the file named (its line above says whether the label landed), nothing canceled"
+    fi
     continue
   fi
 

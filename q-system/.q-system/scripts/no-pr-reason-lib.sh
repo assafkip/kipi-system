@@ -34,8 +34,15 @@ refusing_checks() {
 }
 
 # commit_refused_why <commit-output> -> the ledger reason for a refused commit
+#
+# It also keeps the whole output in $STATE_DIR/refusals/<issue>.out (ASK-7814): both are
+# linear-worker.sh's own globals. converge.sh reads it to ask whether the same test is red
+# on clean main; the worker log holds several runs at once and cannot say whose line is whose.
 commit_refused_why() {
   local checks
+  if [ -n "${STATE_DIR:-}" ] && [ -n "${ISSUE:-}" ]; then
+    { mkdir -p "$STATE_DIR/refusals" && printf '%s\n' "${1:-}" > "$STATE_DIR/refusals/$ISSUE.out"; } 2>/dev/null || true
+  fi
   checks="$(refusing_checks "${1:-}")"
   if [ -n "$checks" ]; then
     printf 'commit refused by %s' "$checks"
@@ -74,6 +81,8 @@ no_pr_route() {
       printf 'refused-spec\tthe worker refused the spec; the ticket is held at its refusal label and linear-dor-drafter.py re-scopes needs-scope tickets' ;;
     "stop-and-report:"*)
       printf 'stop-and-report\tthe builder stopped on the DoR stop clause; cap-ladder.py takes the ticket at the attempts cap, and the reason is on the ticket for a human at the cap' ;;
+    "base-red:"*)
+      printf 'base-red\tthe same test is red on clean main; no attempt is charged, ticket_step0.py holds the ticket and base_red.py releases it when the test is green, and slack-notify names the test once' ;;
     *"commit refused by"*)
       printf 'commit-refused\tthe commit hook refused the runner edits; they wait in the tree, the next attempt reruns on them, and slack-notify files one Sana ticket per refusing check (fix the runner or the check)' ;;
     "claude run failed rc="*)
