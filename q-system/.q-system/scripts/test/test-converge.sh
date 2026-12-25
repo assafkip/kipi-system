@@ -232,21 +232,11 @@ case "$*" in
     echo '{"number": 2, "headRefOid": "feedface", "headRefName": "sana/ask-143", "title": "t", "body": ""}' ;;
   # FAKE_SPEC_HELD set: the PR edits held-spec.md and it reads in-progress (exit 2).
   "api --paginate "*"/files"*)
-    [ -n "${FAKE_ORDER_FILE:-}" ] && printf 'modified\t%s\n' "$FAKE_ORDER_FILE"
     [ -n "${FAKE_SPEC_HELD:-}" ] && printf 'modified\t.prd-os/issues/held-spec.md\n' ; : ;;
-  "api repos/"*"/contents/.prd-os/issues?"*)
-    [ -n "${FAKE_ORDER_FILE:-}" ] && basename "$FAKE_ORDER_FILE"
+  "api repos/"*"contents/.prd-os/issues?"*)
     [ -n "${FAKE_SPEC_HELD:-}" ] && echo held-spec.md ; : ;;
-  "api -H "*"contents/.prd-os/issues/"*)
-    if [ -n "${FAKE_ORDER_FILE:-}" ]; then
-      name="${FAKE_ORDER_FILE##*/}"
-      case "$*" in
-        *"contents/.prd-os/issues/$name"*)
-          printf -- '---\nid: %s\nstatus: %s\n---\n' "${name%.md}" "$(cat "$FAKE_ORDER_STATUS_FILE")" ;;
-      esac
-    else
-      printf -- '---\nid: held-spec\nstatus: in-progress\n---\n'
-    fi ;;
+  "api -H "*"contents/.prd-os/issues/held-spec.md"*)
+    printf -- '---\nid: held-spec\nstatus: in-progress\n---\n' ;;
   "pr view"*) cat "$FAKE_SHA_FILE" 2>/dev/null ;;
   "pr merge"*)
     RC="$(cat "$FAKE_MERGE_RC_FILE" 2>/dev/null || echo 0)"
@@ -359,109 +349,6 @@ case "${GOT#*|}" in *no-such-dir*) ;; *) fail "PR #429 nit: a missing dir's erro
 [ ! -s "$FAKE_GHLOG" ] || fail "PR #429 nit: gh was called for a dir that does not exist: $(cat "$FAKE_GHLOG")"
 ok "automerge_arm: a missing dir is named in the error, and gh never runs"
 : > "$FAKE_MERGE_RC_FILE"
-
-# --- ASK-4947: an approved PR whose ticket's order is still open closes it, then arms --------
-# The order is a real git worktree on sana/ask-999. The runner is a stand-in for issue_runner's
-# five steps, so this case judges converge's ordering (close, commit, push, then arm) without
-# re-running a real issue's required checks. The spec gate is the real one, against the fake gh.
-cat > "$WORK/bin/fake-order-runner" <<'PY'
-#!/usr/bin/env python3
-import json, os, subprocess, sys
-from datetime import datetime, timezone
-from pathlib import Path
-
-args = sys.argv[1:]
-cmd = ""
-i = 0
-while i < len(args):
-    if args[i] == "--repo-root":
-        i += 2
-        continue
-    cmd = args[i]
-    break
-with open(os.environ["FAKE_ORDER_RUNNER_LOG"], "a") as fh:
-    fh.write(cmd + "\n")
-if cmd in ("load", "import-review", "triage"):
-    sys.exit(0)
-if cmd == "verify":
-    if os.environ.get("FAKE_ORDER_REQUIRED_RED") == "1":
-        print("check FAILED (rc=1): fake required check", file=sys.stderr)
-        sys.exit(2)
-    sys.exit(0)
-if cmd == "close":
-    tree = Path(os.environ["FAKE_ORDER_TREE"])
-    spec = tree / ".prd-os/issues/ASK-999.md"
-    spec.write_text(spec.read_text().replace("status: in-progress", "status: closed", 1))
-    Path(os.environ["FAKE_ORDER_STATUS_FILE"]).write_text("closed")
-    head = subprocess.check_output(["git", "-C", str(tree), "rev-parse", "HEAD"], text=True).strip()
-    frag = tree / ".prd-os/receipts.d/20261225T000000000000Z-receipt-0123456789abcdef.jsonl"
-    frag.parent.mkdir(parents=True, exist_ok=True)
-    frag.write_text(json.dumps({"issue_id": "ASK-999", "closed_at": datetime.now(timezone.utc).isoformat(),
-                                "commit_sha": head}) + "\n")
-    sys.exit(0)
-sys.exit(2)
-PY
-make_order_repo() {  # make_order_repo <repo> <origin> <tree>
-  git init --bare -q "$2"
-  git init -q -b main "$1"
-  git -C "$1" config user.email t@t.co
-  git -C "$1" config user.name t
-  mkdir -p "$1/.prd-os/issues"
-  printf '%s\n' '---' 'id: ASK-999' 'status: in-progress' 'title: Order left open' \
-    'allowed_files:' '  - README.md' 'required_checks:' '  - "true"' \
-    'disallowed_files: []' 'work_order: stated' '---' '- [ ] close it' > "$1/.prd-os/issues/ASK-999.md"
-  echo hi > "$1/README.md"
-  git -C "$1" add -A
-  git -C "$1" commit -qm init
-  git -C "$1" remote add origin "$2"
-  git -C "$1" push -q -u origin main
-  git -C "$1" worktree add -q -b sana/ask-999 "$3"
-  git -C "$3" push -q -u origin sana/ask-999
-}
-order_case() {  # order_case <pr> <red:0|1>
-  local repo="$WORK/order-repo-$1" origin="$WORK/order-origin-$1.git" tree="$WORK/order-tree-$1"
-  make_order_repo "$repo" "$origin" "$tree"
-  echo in-progress > "$WORK/order-status-$1"
-  : > "$WORK/order-runner-$1.log"
-  : > "$FAKE_GHLOG"; : > "$FAKE_PAGES"; echo false > "$FAKE_ARMED_FILE"; echo 0 > "$FAKE_MERGE_RC_FILE"
-  KIPI_TARGET_REPO="$repo" KIPI_CONVERGE_ORDER_RUNNER="$WORK/bin/fake-order-runner" \
-  FAKE_ORDER_TREE="$tree" FAKE_ORDER_RUNNER_LOG="$WORK/order-runner-$1.log" \
-  FAKE_ORDER_STATUS_FILE="$WORK/order-status-$1" FAKE_ORDER_FILE=".prd-os/issues/ASK-999.md" \
-  FAKE_ORDER_REQUIRED_RED="$2" KIPI_NOTIFY="$WORK/bin/pagesink" \
-    run_case "order-$1" "$1" "APPROVE WITH NITS;sha-$1" 1
-}
-order_case 201 0
-[ "$RC" = "1" ] || fail "ASK-4947: an approved PR with an open order must converge, got rc=$RC: $(cat "$WORK/out")"
-grep -q '^status: closed$' "$WORK/order-tree-201/.prd-os/issues/ASK-999.md" \
-  || fail "ASK-4947: converge did not close the order on its branch: $(cat "$WORK/order-tree-201/.prd-os/issues/ASK-999.md")"
-[ "$(cat "$WORK/order-status-201")" = "closed" ] || fail "ASK-4947: the runner's close was not observed"
-[ "$(arm_calls 201)" = "1" ] || fail "ASK-4947: a closed order must be armed exactly once, got $(arm_calls 201): $(cat "$FAKE_GHLOG")"
-close_delta="$(python3 "$ROOT/q-system/.q-system/scripts/order-close-delta.py" \
-  "$WORK/order-tree-201" "$(git -C "$WORK/order-tree-201" rev-parse HEAD~1)" \
-  "$(git -C "$WORK/order-tree-201" rev-parse HEAD)")"
-[ "$close_delta" = "order-close ASK-999" ] \
-  || fail "ASK-4947: the close commit is not one the approval can cross: $close_delta"
-for step in load import-review verify triage close; do
-  grep -qx "$step" "$WORK/order-runner-201.log" || fail "ASK-4947: the close did not run issue_runner $step"
-done
-ok "ASK-4947: approved PR + in-progress order -> order closed, close pushed, auto-merge armed"
-
-order_case 202 1
-[ "$RC" = "1" ] || fail "ASK-4947: a red required check must leave converge at its normal approved exit, got rc=$RC: $(cat "$WORK/out")"
-grep -q '^status: in-progress$' "$WORK/order-tree-202/.prd-os/issues/ASK-999.md" \
-  || fail "ASK-4947: a red required check closed the order"
-[ "$(arm_calls 202)" = "0" ] || fail "ASK-4947: a red required check armed the PR $(arm_calls 202) time(s)"
-grep -q 'fake required check' "$FAKE_PAGES" \
-  || fail "ASK-4947: the page does not carry the refused check's own words: $(cat "$FAKE_PAGES")"
-grep -q 'order is still open' "$FAKE_PAGES" \
-  || fail "ASK-4947: the page does not say the order is still open: $(cat "$FAKE_PAGES")"
-grep -qx 'close' "$WORK/order-runner-202.log" \
-  && fail "ASK-4947: a red verify must stop before triage and close: $(cat "$WORK/order-runner-202.log")"
-ok "ASK-4947: approved PR + red required check -> order stays open, nothing armed, page carries the refusal"
-
-export KIPI_NOTIFY="/usr/bin/true"
-unset KIPI_TARGET_REPO KIPI_CONVERGE_ORDER_RUNNER FAKE_ORDER_TREE FAKE_ORDER_RUNNER_LOG \
-       FAKE_ORDER_STATUS_FILE FAKE_ORDER_FILE FAKE_ORDER_REQUIRED_RED
 cp "$WORK/bin/gh.orig" "$WORK/bin/gh"
 
 # --- dry mode + arg handling -------------------------------------------------

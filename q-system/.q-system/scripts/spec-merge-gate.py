@@ -59,7 +59,6 @@ SPEC_DIR = ".prd-os/issues/"
 TICKET_RE = re.compile(r"^(ASK-\d+)(?:-[\w-]+)?$")
 SPEC_RE = re.compile(r"^\.prd-os/issues/([^/]+)\.md$")
 RECEIPT_RE = re.compile(r"^\.prd-os/receipts\.d/[^/]+-receipt-[^/]+\.jsonl$")
-LEGACY_RECEIPTS = ".prd-os/receipts.jsonl"
 
 
 def spec_status(text: str) -> str:
@@ -100,24 +99,6 @@ def run_said(rows: list[dict], spec_id: str) -> bool:
     """Does the last move of this spec close it, and say that its step ran or waits for the merge?"""
     last = last_move(rows, spec_id) or {}
     return last.get("after_the_merge") == "pending" or isinstance(last.get("ran_evidence"), dict)
-
-
-def legacy_appended(old: str, new: str) -> list[dict]:
-    """Rows this PR appended to a legacy ledger; the base bytes are an exact prefix, never rewritten."""
-    if (old and not old.endswith("\n")) or not new.startswith(old):
-        raise ValueError("the legacy receipt ledger does not extend its base")
-    added = new[len(old):]
-    if not added:
-        return []
-    if not added.endswith("\n"):
-        raise ValueError("the legacy receipt ledger has a partial line")
-    rows = []
-    for line in added.splitlines():
-        row = json.loads(line)
-        if not isinstance(row, dict):
-            raise ValueError("the legacy receipt ledger has a line that is no receipt")
-        rows.append(row)
-    return rows
 
 
 def ticket_of(spec_id: str) -> str:
@@ -249,9 +230,6 @@ def check(n: str, cwd: str, own_order: bool = False, until: float | None = None)
                 text_at(path, view.get("baseRefName") or "main")
             elif st == "added" and RECEIPT_RE.match(path):
                 text_at(path, head)
-            elif st == "modified" and path == LEGACY_RECEIPTS:
-                text_at(path, head)
-                text_at(path, view.get("baseRefName") or "main")
         try:
             listing = listing_at.result()
         except FileNotFoundError:
@@ -274,9 +252,6 @@ def check(n: str, cwd: str, own_order: bool = False, until: float | None = None)
             for st, path in files:
                 if st == "added" and RECEIPT_RE.match(path):
                     rows += [json.loads(line) for line in raw_at(path, head).splitlines() if line.strip()]
-                elif st == "modified" and path == LEGACY_RECEIPTS:
-                    rows += legacy_appended(raw_at(path, view.get("baseRefName") or "main"),
-                                            raw_at(path, head))
             if last_move(rows, sid):
                 return not run_said(rows, sid)
             # No row here. An edit of a spec the base already holds as closed closes nothing.
@@ -287,12 +262,6 @@ def check(n: str, cwd: str, own_order: bool = False, until: float | None = None)
 
         pr = {"number": n, "head": head, "branch": view.get("headRefName") or "",
               "title": view.get("title") or "", "body": view.get("body") or ""}
-        # ASK-4947 point 4: title/body can name orders that are not in the diff. Submit those
-        # reads now too, so verdict's read_status calls wait on an already-running pool instead
-        # of doing one gh round trip after another inside the hook's deadline.
-        for sid in spec_ids:
-            if any(names(pr[k], sid) for k in ("branch", "title", "body")):
-                text_at(f"{SPEC_DIR}{sid}.md", head)
         why = verdict(pr, files, spec_ids, read_status, run_unsaid, own_order)
     except (CannotTell, FileNotFoundError, ValueError) as exc:
         return 3, f"spec-merge-gate: COULD NOT TELL for PR #{n}, so no merge: {exc}"

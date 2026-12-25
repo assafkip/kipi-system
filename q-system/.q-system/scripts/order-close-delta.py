@@ -3,9 +3,8 @@
 
     order-close-delta.py <repo> <approved-sha> <head-sha>
 
-Prints `order-close <id>` or `no: <reason>`. Always exits 0. Its callers are
-approval_carry_paths in pr-verdict-lib.sh and receipt-carry-approval.sh's --order-close mode,
-and both treat anything but `order-close` as a no.
+Prints `order-close <id>` or `no: <reason>`. Always exits 0; the one caller is
+approval_carry_paths in pr-verdict-lib.sh, and there anything but `order-close` is a no.
 
 WHY (ASK-4947). `issue_runner.py close` needs the review, and it writes `status: closed` in the
 order file. So the close always lands after the approval, and the changed file cancelled it. PR 1503
@@ -18,10 +17,8 @@ WHAT IS PROVED, all of it from git:
      the close of PR 1595), and the standing gate that close registers. A gate holds a command
      that runs later, so its command must be the order's own `bypass_check`, word for word. The
      findings file of the same order may also differ, with rows only added at the end; chief tracks
-     it, so on 2026-12-24 its PRs 918 and 942 each paid a second read for a close. When the repo's
-     .gitignore makes ledger_fragments write the tracked legacy .prd-os/receipts.jsonl instead of
-     a fragment, that file may also differ, with rows only appended. Any other path is something
-     no reviewer read.
+     it, so on 2026-12-24 its PRs 918 and 942 each paid a second read for a close. Any other path is
+     something no reviewer read.
   3. The order file differs only where the runner writes: `status: in-progress` became
      `status: closed`, boxes got their tick, and amendment records were added at the end. The scope,
      the checks and the run step are the ones the reviewer read.
@@ -44,9 +41,6 @@ ORDER_RE = re.compile(r"^\.prd-os/issues/([^/]+)\.md$")
 # test_order_close_delta.py pins the two equal.
 FRAGMENT_RE = re.compile(r"^\.prd-os/receipts\.d/[0-9]{8}T[0-9]{12}Z-receipt-[0-9a-f]{16}\.jsonl$")
 GATE_RE = re.compile(r"^\.prd-os/gates\.d/[0-9]{8}T[0-9]{12}Z-gate-[0-9a-f]{16}\.jsonl$")
-# ledger_fragments writes here when the repo ignores the fragment directory beside a tracked
-# legacy ledger. That writer can only append, so the carry takes an append and nothing else.
-LEGACY_RECEIPTS = ".prd-os/receipts.jsonl"
 AMENDMENT_RE = re.compile(r"^(## Amendments|### \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$")
 
 
@@ -109,29 +103,6 @@ def row_at(repo: str, head: str, path: str) -> dict:
     return row
 
 
-def legacy_rows(repo: str, approved: str, head: str, path: str) -> list:
-    """The rows a legacy-ledger close appended. The old file is a prefix, byte for byte."""
-    old = git(repo, "show", f"{approved}:{path}")
-    new = git(repo, "show", f"{head}:{path}")
-    if (old and not old.endswith("\n")) or not new.startswith(old):
-        raise No(f"{path} changed a receipt that was there")
-    added = new[len(old):]
-    if not added:
-        return []
-    if not added.endswith("\n"):
-        raise No(f"{path} has a line that is no receipt")
-    rows = []
-    for line in added.splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            row = None
-        if not isinstance(row, dict):
-            raise No(f"{path} has a line that is no receipt")
-        rows.append(row)
-    return rows
-
-
 def is_finding(row: dict) -> bool:
     """The writer's own rule, asked where the writer lives. No writer, no carry (PR 1742 review)."""
     where = str(Path(__file__).resolve().parents[3] / "plugins/kipi-dsse/scripts")
@@ -170,7 +141,6 @@ def close_of(repo: str, approved: str, head: str) -> str:
     git(repo, "merge-base", "--is-ancestor", approved, head)
     approved = git(repo, "rev-parse", f"{approved}^{{commit}}").strip()
     order, receipts, gates, others = "", [], [], []
-    legacy = ""
     for line in git(repo, "diff", "--name-status", "--no-renames", approved, head).splitlines():
         status, _, path = line.partition("\t")
         m = ORDER_RE.match(path)
@@ -180,8 +150,6 @@ def close_of(repo: str, approved: str, head: str) -> str:
             receipts.append(path)
         elif status == "A" and GATE_RE.match(path):
             gates.append(path)
-        elif status == "M" and path == LEGACY_RECEIPTS and not legacy:
-            legacy = path
         else:
             others.append((status, path))
     if not order:
@@ -192,8 +160,6 @@ def close_of(repo: str, approved: str, head: str) -> str:
         if status not in ("A", "M") or not re.match(rf"^\.prd-os/reviews/{re.escape(order)}-[^/]+\.md$", path):
             raise No(f"{path} is not part of a close")
     rows = [row_at(repo, head, p) for p in receipts]
-    if legacy:
-        rows += legacy_rows(repo, approved, head, legacy)
     if any(r.get("issue_id") != order for r in rows):
         raise No(f"a receipt does not close {order}")
     closes = [r for r in rows if r.get("closed_at")]

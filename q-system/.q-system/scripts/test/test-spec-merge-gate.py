@@ -190,7 +190,7 @@ if args[:2] == ["pr", "view"] and "autoMergeRequest" in joined:
     print("true" if st.get("armed") else "false"); sys.exit(0)
 if args[:2] == ["pr", "view"]:
     print(json.dumps({{"number": 395, "headRefOid": "a75249aa0000", "headRefName": st["branch"],
-                      "title": st.get("title", "t"), "body": st.get("body", "")}})); sys.exit(0)
+                      "title": "t", "body": ""}})); sys.exit(0)
 if args[:2] == ["pr", "merge"]:
     st["armed"] = "--disable-auto" not in args
     json.dump(st, open({str(state)!r}, "w")); sys.exit(0)
@@ -208,10 +208,6 @@ if args[0] == "api" and "contents/.prd-os/issues/" in joined:
         print("HTTP 404: Not Found", file=sys.stderr); sys.exit(1)
     step = "run_step: " + json.dumps(st["run_step"]) + "\\n" if st.get("run_step") else ""
     print("---\\nid: " + sid + "\\nstatus: " + st["specs"][sid] + "\\n" + step + "---\\n"); sys.exit(0)
-if args[0] == "api" and "contents/.prd-os/receipts.jsonl" in joined:
-    entry = st["receipts"][joined.split("/contents/")[1].split("?")[0]]
-    sys.stdout.write(entry["base" if "?ref=main" in joined else "head"])
-    sys.exit(0)
 if args[0] == "api" and "contents/.prd-os/receipts.d/" in joined:
     print(json.dumps(st["receipts"][joined.split("/contents/")[1].split("?")[0]])); sys.exit(0)
 print("fake gh: unhandled " + joined, file=sys.stderr); sys.exit(1)
@@ -242,19 +238,6 @@ def setup_run(status, receipt=None, base="in-progress"):
     state.write_text(json.dumps(st))
 
 
-def setup_legacy(base_rows, appended_rows):
-    """A PR that closes in the legacy ledger. Only rows appended on this branch are new evidence."""
-    path = ".prd-os/receipts.jsonl"
-    base_text = "".join(json.dumps(row) + "\n" for row in base_rows)
-    setup("closed")
-    st = json.loads(state.read_text())
-    st.update(run_step="gh run list --limit 1", base="in-progress",
-              receipts={path: {"base": base_text,
-                               "head": base_text + "".join(json.dumps(row) + "\n" for row in appended_rows)}})
-    st["files"] = CODE + [["modified", ".prd-os/issues/gs-runtime-checkout.md"], ["modified", path]]
-    state.write_text(json.dumps(st))
-
-
 def cli(n="395", *more):
     p = subprocess.run([sys.executable, str(GATE), n, "--dir", str(repo), *more], capture_output=True, text=True, env=env)
     return p.returncode, p.stdout.strip()
@@ -282,12 +265,6 @@ for label, args, want in (
         ("PR 1550's shape, in-progress with a pending receipt -> exit 2", ("in-progress", PEND), 2)):
     setup_run(*args)
     check(label, cli()[0], want)
-
-
-setup_legacy([CLOSE], [PEND])
-check("a pending close row appended to the legacy ledger -> exit 0", cli()[0], 0)
-setup_legacy([PEND], [{"issue_id": "another-order", "closed_at": "2026-12-24T05:00:00Z"}])
-check("... an old pending row and an unrelated append is no close here -> exit 2", cli()[0], 2)
 print("-- the verify job: red only when auto-merge is on and the order is open")
 for label, spec_now, armed, down, want, words in (
         ("armed and open", "in-progress", "true", False, 1, ("NOT A TEST FAILURE", "#395", "gs-runtime-checkout", "push")),
@@ -326,37 +303,6 @@ finally:
     g.gh = real_gh
 check("the view and the files, then the order at both ends, are asked side by side and once",
       (rc, alone, len(seen) - len(set(seen))), (2, [], 0))
-
-# ASK-4947 point 4: title/body can name orders that are not in the diff. Their reads must join the
-# pool too, not run one after another inside the merge hook's deadline.
-state.write_text(json.dumps({
-    "branch": "feat/x", "armed": False, "files": CODE,
-    "title": "Close ASK-1, ASK-2 and ASK-3", "body": "Also ASK-4",
-    "specs": {"ASK-1": "closed", "ASK-2": "closed", "ASK-3": "closed", "ASK-4": "closed"},
-}))
-four = threading.Barrier(4)
-waited_alone = []
-orig_gh = g.gh
-
-
-def named_gh(args, cwd, until=None):
-    if "contents/.prd-os/issues/" in " ".join(args):
-        try:
-            four.wait(timeout=2)
-        except threading.BrokenBarrierError:
-            waited_alone.append(" ".join(args))
-    p = subprocess.run([str(bindir / "gh")] + args, capture_output=True, text=True, env=env, cwd=cwd)
-    if p.returncode:
-        raise FileNotFoundError(p.stderr)
-    return p.stdout
-
-
-g.gh = named_gh
-try:
-    rc, out = g.check("395", str(repo))
-finally:
-    g.gh = orig_gh
-check("orders named only in the title and body are read side by side", (rc, out, waited_alone), (0, "", []))
 calls.write_text("")
 p = subprocess.run([sys.executable, str(GATE), "395", "--dir", str(nospec)], capture_output=True, text=True, env=env)
 check("a checkout with no .prd-os/issues is allowed with no gh call",

@@ -16,13 +16,11 @@
 #   1. the live reviewer verdict at <reviewed-sha> is `success`, read from GitHub,
 #      never from the local verdict record. This script cannot approve anything
 #      the reviewer did not; it has no verdict of its own to give.
-#   2. In the ordinary receipt mode, <head-sha> descends from <reviewed-sha> and every
-#      path that differs is a receipt: .prd-os/receipts.jsonl, or a receipt fragment ADDED
-#      under .prd-os/receipts.d/ (see receipt_paths_only). converge's receipt_only_ahead
-#      asks this file rather than keeping its own copy of the rule. Any other path is code
-#      no reviewer read, and stays red. The two explicit modes below replace only this path
-#      test: --reattest-version takes a version-only merge, --order-close takes the one
-#      order-changing commit order-close-delta.py proves.
+#   2. <head-sha> descends from <reviewed-sha> and every path that differs is a
+#      receipt: .prd-os/receipts.jsonl, or a receipt fragment ADDED under
+#      .prd-os/receipts.d/ (see receipt_paths_only). converge's receipt_only_ahead
+#      asks this file rather than keeping its own copy of the rule. Any other path
+#      is code no reviewer read, and stays red.
 #   3. no real verdict exists at <head-sha> yet. A head the reviewer already
 #      judged is never overwritten, in either direction.
 #
@@ -57,8 +55,6 @@
 #
 # `--head-state <owner/repo> <sha>` is a READ-ONLY mode; see head_state.
 # `--delta-kind <tree> <reviewed-sha> <head-sha>` is another; see delta_kind.
-# `--order-close <tree> <reviewed-sha> <head-sha> <owner/repo>` carries over the one
-# order-changing commit order-close-delta.py accepts; see order_close_delta_kind.
 #
 # EXIT: 0 carried, 10 declined (a guard said no), 1 could not read or post,
 # 2 usage. The caller tells "did nothing, by design" from "tried and failed".
@@ -138,19 +134,6 @@ delta_kind() {
   git -C "$tree" merge-base --is-ancestor "$reviewed" "$head" 2>/dev/null || { echo other; return 0; }
   changes="$(git -C "$tree" diff --name-status --no-renames "$reviewed" "$head" 2>/dev/null)" || { echo other; return 0; }
   if printf '%s\n' "$changes" | receipt_paths_only; then echo receipt-only; else echo other; fi
-}
-
-# order_close_delta_kind <tree> <reviewed-sha> <head-sha>  ->  order-close | other
-# The close is the one diff that may change the order file. order-close-delta.py is the proof
-# approval_carry_paths already uses, so the carry and the reviewer admit exactly the same close.
-order_close_delta_kind() {
-  local tree="$1" reviewed="$2" head="$3" answer
-  answer="$(python3 "$(dirname "${BASH_SOURCE[0]}")/order-close-delta.py" "$tree" "$reviewed" "$head" 2>/dev/null)" \
-    || { echo other; return 0; }
-  case "$answer" in
-    "order-close "*) echo order-close ;;
-    *) echo other ;;
-  esac
 }
 
 read_statuses() {  # read_statuses <repo-path> <sha>
@@ -302,9 +285,8 @@ main() {
     [ -n "${2:-}" ] && [ -n "${3:-}" ] && [ -n "${4:-}" ] || { echo "usage: receipt-carry-approval.sh --delta-kind <tree> <reviewed-sha> <head-sha>" >&2; exit 2; }
     delta_kind "$2" "$3" "$4"; exit 0
   fi
-  local reattest=0 order_close=0 mainref="origin/main"
+  local reattest=0 mainref="origin/main"
   if [ "${1:-}" = "--reattest-version" ]; then reattest=1; mainref="${6:-origin/main}"; shift; fi
-  if [ "${1:-}" = "--order-close" ]; then order_close=1; shift; fi
   local tree="${1:-}" reviewed="${2:-}" head="${3:-}" repo="${4:-}"
   if [ -z "$tree" ] || [ -z "$reviewed" ] || [ -z "$head" ] || [ -z "$repo" ]; then
     echo "usage: receipt-carry-approval.sh <tree> <reviewed-sha> <head-sha> <owner/repo>" >&2
@@ -316,9 +298,6 @@ main() {
   if [ "$reattest" = 1 ]; then
     kind="$(reattest_kind "$tree" "$reviewed" "$head" "$mainref")"
     want="version-reattest"; label="version-only re-attest"
-  elif [ "$order_close" = 1 ]; then
-    kind="$(order_close_delta_kind "$tree" "$reviewed" "$head")"
-    want="order-close"; label="order-close delta"
   else
     kind="$(delta_kind "$tree" "$reviewed" "$head")"
   fi
