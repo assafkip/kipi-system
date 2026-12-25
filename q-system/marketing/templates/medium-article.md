@@ -56,7 +56,6 @@ See `04-post-visuals.md` for full decision matrix.
 - No "{{YOUR_PRODUCT}} solves this" framing
 - First person where it adds credibility
 - End with a question or forward-looking statement, not a pitch
-- No banned words
 - Mark vision claims {{UNVALIDATED}} if unbuilt
 
 ## Output Format

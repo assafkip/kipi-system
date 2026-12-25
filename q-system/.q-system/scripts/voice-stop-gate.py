@@ -462,11 +462,11 @@ def extract_lintable(text):
     unfenced = _FENCE_RE.sub("", text)
     segments = [m.strip() for m in _DRAFT_SECTION_RE.findall(unfenced)]
     if _PUBLISH_MARKER_RE.search(text):
-        segments.append(extract_setoff_draft(text))
+        segments.append(extract_setoff_draft(text, skip_machine=True))
     return "\n\n".join(s.strip() for s in segments if s.strip())
 
 
-def extract_setoff_draft(text):
+def extract_setoff_draft(text, skip_machine=False):
     """The set-off draft ONLY -- prose fences and blockquotes, never the
     whole-message fallback.
 
@@ -480,9 +480,13 @@ def extract_setoff_draft(text):
     The lint's false positive costs one stdlib subprocess; this one costs a 319MB
     torch load, so this path takes the strict reading and accepts missing the
     inline case.
+
+    `skip_machine` is for the voice lint: a shell command in a fence is not a draft. The
+    narrowed lint read it as one while the default lint did not (PR #1734 review, round 2).
     """
     segments = [body for info, body in _FENCE_RE.findall(text)
-                if info.strip().lower() in _PROSE_FENCE_LANGS]
+                if info.strip().lower() in _PROSE_FENCE_LANGS
+                and not (skip_machine and _is_machine_text(body))]
     segments += _QUOTE_RE.findall(text)
     return "\n\n".join(s.strip() for s in segments if s.strip())
 

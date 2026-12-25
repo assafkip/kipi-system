@@ -190,17 +190,35 @@ def test_extract_publishable_takes_only_a_set_off_draft():
     )
 
 
+def test_the_narrowed_lint_skips_a_shell_command_and_still_reads_a_draft():
+    gate = _load(STOP_GATE, "stop_gate_narrow")
+    frame = "Here's the LinkedIn post:\n\n```\n%s\n```\n"
+    command = frame % "git commit -m 'the real unlock' && git push origin main"
+    assert gate.extract_lintable(command) == ""
+    assert gate.extract_lintable(frame % "the real unlock is the queue") == "the real unlock is the queue"
+    # the authorship reporter reads the fence as before
+    assert "git commit" in gate.extract_setoff_draft(command)
+
+
 #: Prompt files a writer agent reads. The word and hedge bans were copied into each one, so
 #: deleting the linter rule alone left agents rewriting text the linter accepts (PR #1734).
 PROMPT_FILES = sorted(
     list((REPO / "q-system" / ".q-system" / "agent-pipeline" / "agents").glob("*.md"))
     + list((REPO / "plugins" / "kipi-core" / "skills" / "headline-engineering").rglob("*.md"))
-    + list((REPO / "plugins" / "kipi-core" / "skills" / "linkedin-brand").rglob("*.md")))
-DELETED_BAN_LINES = ('"leverage,"', '"delve,"', "no ai words", "no hedging", "uses hedging")
+    + list((REPO / "plugins" / "kipi-core" / "skills" / "linkedin-brand").rglob("*.md"))
+    + list((REPO / "plugins" / "kipi-core" / "skills" / "founder-voice").rglob("*.md"))
+    + list((REPO / "q-system" / "marketing").rglob("*.md")))
+#: The samples file comments on his old posts; a comment on a sample is not an instruction.
+PROMPT_FILES = [p for p in PROMPT_FILES if p.name != "writing-samples.md"]
+DELETED_BAN_LINES = ('"leverage,"', '"delve,"', "no ai words", "no hedging", "uses hedging",
+                     "no banned words", "banned ai words", "sentence length varies",
+                     "uniform sentence length", "ai filler", "gets real capitalization",
+                     "published and client-facing writing uses correct")
 
 
 def test_no_writer_prompt_teaches_a_deleted_word_or_hedge_ban():
-    assert len(PROMPT_FILES) > 10
+    names = {p.name for p in PROMPT_FILES}
+    assert {"voice-dna.md", "content-guardrails.md", "SKILL.md"} <= names and len(names) > 10
     found = [(p.name, ban) for p in PROMPT_FILES for ban in DELETED_BAN_LINES
              if ban in p.read_text(encoding="utf-8").lower()]
     assert found == []

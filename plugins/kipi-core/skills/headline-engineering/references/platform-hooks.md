@@ -89,6 +89,6 @@ These get clicks ONLY when paired with a strong specific number ("47 things I te
 
 ## Cross-references
 
-- [[assaf-voice]] — voice DNA, sentence structure, banned words
+- [[assaf-voice]] — voice DNA, sentence structure
 - [[linkedin-brand]] — LinkedIn-specific brand and audience rules
 - [[founder-voice]] — voice skill propagating across instances

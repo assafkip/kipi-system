@@ -48,8 +48,6 @@ See `04-post-visuals.md` for full decision matrix.
 
 - Sounds like the founder, not a content marketer
 - At least one scar/real experience reference
-- Zero banned AI words
-- Sentence length varies
 - Under 250 words
 - No product pitch (unless specifically requested)
 

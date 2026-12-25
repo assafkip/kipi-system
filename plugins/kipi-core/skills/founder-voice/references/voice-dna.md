@@ -118,17 +118,15 @@ This section captures how Assaf writes when he's NOT in "article mode" - the raw
 > **Register boundary (corrected 2026-07-28, founder-directed).** Everything in
 > this Conversational section describes how Assaf types in REAL TIME: Slack, chat,
 > instructions to the system, quick DMs. It is NOT how he writes anything that
-> goes out to another person. Published and client-facing writing uses correct
-> capitalization: sentence-initial caps, proper nouns, capital `I`. The DNA below
-> (short sentences, no hedging, no filler, ESL directness) carries across both
-> registers. Only the casing changes.
+> goes out to another person. An email to a client uses normal capitals. The DNA
+> below (short sentences, ESL directness) carries across both registers.
 >
 > Scar: a client email was drafted entirely in lowercase because the line below
 > read as a global style rule. The founder caught it on read. For posts, his later
 > ruling (2026-08-23) holds: uneven capitals are his voice and stay. No code checks
 > capitals.
 
-- **Lowercase-default IN CHAT ONLY.** In real-time messages he rarely capitalizes unless it's a proper noun or emphasis. Sentence-initial caps are optional there and only there. Anything sent to another human gets real capitalization.
+- **Lowercase-default IN CHAT ONLY.** In real-time messages he rarely capitalizes unless it's a proper noun or emphasis. Sentence-initial caps are optional there. An email to a client gets normal capitals; in posts his uneven capitals stay.
 - **Typos stay.** Speed over polish. The thought matters more than the spelling. Does not go back to fix.
 - **Minimal punctuation.** Periods are rare in conversational messages. Questions sometimes skip the question mark. Context does the work.
 - **Short bursts.** Brief, direct messages rather than multi-paragraph instructions. When he does go long, it's a context dump (transcript, debrief, raw material).

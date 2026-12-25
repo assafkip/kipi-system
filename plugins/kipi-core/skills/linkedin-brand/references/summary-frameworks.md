@@ -12,7 +12,7 @@ The About section is what ChatGPT, Claude, Gemini, and Perplexity pull when some
 - 250 words maximum. Anything longer gets cut off in the preview and ignored by the reader.
 - First word is "I."
 - Keyword-rich but natural. LLMs pull phrases, not just keywords.
-- Zero em-dashes. Zero rule-of-three lists. Zero AI filler.
+- Zero em-dashes. Zero rule-of-three lists.
 - NO CTA at the end. Founder-directed 2026-08-06: "most critically - I dont want to
   end with a CTA." Per the operator-vs-marketer rule the `ending_gate` enforces, an
   operator ends "in nothing, or ONE SPECIFIC THING". A marketer "ends in a CTA to a
@@ -106,12 +106,11 @@ Sub-patterns that work:
 2. First word is "I"?
 3. At least one specific scar with company + what broke?
 4. Zero em-dashes, zero rule-of-three lists?
-5. Zero AI filler phrases?
-6. Zero CTAs? (ends on nothing, or one specific thing, never an ask)
-7. Anti-misclassification line present?
-8. 3+ keyword targets worked in naturally?
-9. Readable aloud without sounding like a press release?
-10. Matches positioning in the founder's strategy canonical?
+5. Zero CTAs? (ends on nothing, or one specific thing, never an ask)
+6. Anti-misclassification line present?
+7. 3+ keyword targets worked in naturally?
+8. Readable aloud without sounding like a press release?
+9. Matches positioning in the founder's strategy canonical?
 
 ## Revision cadence
 

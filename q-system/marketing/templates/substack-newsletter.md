@@ -66,7 +66,6 @@ See `04-post-visuals.md` for full decision matrix.
 - First person throughout
 - Show thinking-in-progress, not finished arguments
 - No product pitch unless it's a company announcement
-- No banned AI words
 - Mark vision claims `{{UNVALIDATED}}` if unbuilt
 
 ## Output Format
