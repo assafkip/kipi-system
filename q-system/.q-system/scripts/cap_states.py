@@ -2,8 +2,10 @@
 
 The table is the contract. This module only loads it, counts a row's tries, and
 answers the close rule. The finish-branch verb is the one GitHub read: the
-ladder's finish row counts only while the PR on that branch is still open. It
-makes no Linear or model call.
+ladder's finish row counts only while the PR on that branch is still open. The
+finish-times verb reads only the ladder's state file: it prints each finish row's
+issue and epoch second, with no GitHub call and no write. The module makes no
+Linear or model call.
 """
 from __future__ import annotations
 
@@ -265,6 +267,68 @@ def finish_branch(issue: str, slug: str) -> tuple[int, str]:
     return 0, branch
 
 
+def _iso_epoch(value):
+    """Epoch seconds for an ISO time, or None. A time without an offset is UTC."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    try:
+        return int(parsed.astimezone(timezone.utc).timestamp())
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def finish_times() -> tuple[int, str]:
+    """Issue and epoch second for each ladder row whose finish is usable.
+
+    0 and the lines: only rows with a non-empty finish.branch and an ISO
+    finish.at are listed. A missing state file is no rows. 3 and nothing: the
+    state cannot be read, so the caller must not treat it as "no finishes".
+    """
+    path = _ladder_state_path()
+    try:
+        with path.open(encoding="utf-8") as fh:
+            state = json.load(fh)
+    except FileNotFoundError:
+        return 0, ""
+    except (OSError, ValueError):
+        return 3, ""
+    if not isinstance(state, dict):
+        return 3, ""
+    lines = []
+    for issue, row in state.items():
+        if not isinstance(row, dict):
+            continue
+        finish = row.get("finish")
+        if not isinstance(finish, dict):
+            continue
+        branch = finish.get("branch")
+        if not isinstance(branch, str) or not branch:
+            continue
+        at = _iso_epoch(finish.get("at"))
+        if at is None:
+            continue
+        lines.append(f"{issue}\t{at}")
+    return 0, "".join(line + "\n" for line in lines)
+
+
+def finish_times_verb(argv: list) -> int:
+    ap = argparse.ArgumentParser(prog="cap_states.py finish-times")
+    ap.parse_args(argv)
+    rc, out = finish_times()
+    if rc == 0:
+        sys.stdout.write(out)
+    return rc
+
+
 def finish_branch_verb(argv: list) -> int:
     ap = argparse.ArgumentParser(prog="cap_states.py finish-branch")
     ap.add_argument("--issue", required=True)
@@ -282,7 +346,10 @@ def main(argv: list | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw[:1] == ["finish-branch"]:
         return finish_branch_verb(raw[1:])
-    print("usage: cap_states.py finish-branch --issue ASK-1 --slug o/r", file=sys.stderr)
+    if raw[:1] == ["finish-times"]:
+        return finish_times_verb(raw[1:])
+    print("usage: cap_states.py finish-branch --issue ASK-1 --slug o/r\n"
+          "       cap_states.py finish-times", file=sys.stderr)
     return 2
 
 
