@@ -309,6 +309,35 @@ def test_cleanup_recovery_does_not_clobber_a_newer_working_tree_edit(
     assert "late after cleanup\n" in open(blob).read()
 
 
+def test_a_clean_stop_restores_a_late_descriptor_write_from_recovery(
+        tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, origin=False)
+    rel = "q-system/canonical/a.md"
+    write(repo, rel, "after\n")
+    monkeypatch.setattr(ac, "PROJ_DIR", str(repo))
+    expected = ac._path_hash(rel)
+    fd = os.open(repo / rel, os.O_WRONLY | os.O_APPEND)
+    monkeypatch.setattr(ac, "_has_open_descriptor", lambda path: False)
+    try:
+        landed, left = ac._cleanup_landed([(rel, True, expected)])
+        assert landed == [rel]
+        assert left == []
+        os.write(fd, b"late after cleanup\n")
+    finally:
+        os.close(fd)
+    assert (repo / rel).read_text() == "before\n"
+    directory = ac._cleanup_recovery_dir(create=False)
+    assert any(name.endswith(".blob") for name in os.listdir(directory))
+
+    r, _, _, _ = run_hook(repo, tmp_path)
+
+    assert (repo / rel).read_text() == "after\nlate after cleanup\n", (
+        r.stdout, r.stderr)
+    assert "auto-commit: no changes" not in r.stdout
+    assert not [name for name in os.listdir(directory)
+                if name.endswith((".blob", ".json"))]
+
+
 def test_unclassified_only_tree_reports_ask_5583_once(tmp_path):
     repo = make_repo(tmp_path)
     write(repo, "src/human.txt", "human work\n")

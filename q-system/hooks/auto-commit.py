@@ -2270,6 +2270,17 @@ def _release_drain_lock(fh):
         pass
 
 
+def _reap_cleanup_recoveries_single_flight():
+    """Reap recovery inodes on a clean Stop, never during another drain."""
+    lock = _acquire_drain_lock()
+    if lock is False:
+        return
+    try:
+        _reap_cleanup_recoveries()
+    finally:
+        _release_drain_lock(lock)
+
+
 def _drain_publication_file():
     """Where a successful drain records its PR for cleanup-only retries."""
     return os.path.join(
@@ -2806,6 +2817,13 @@ def _commit_main():
         return
 
     files = get_changed_files()
+    if not files:
+        # A drain can leave a late descriptor write in a recovery inode while
+        # the shared tree is clean at HEAD. Reap before declaring "no changes"
+        # so the bytes come back, then read the tree again (PR #1660 review,
+        # major). Single-flight: a concurrent drain owns its own recoveries.
+        _reap_cleanup_recoveries_single_flight()
+        files = get_changed_files()
     if not files:
         clear_refusal_markers()
         clear_commit_refusal_marker()
