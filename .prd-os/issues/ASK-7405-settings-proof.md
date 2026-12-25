@@ -1,7 +1,7 @@
 ---
 id: ASK-7405-settings-proof
 title: The proof of an exact copy covers .claude/settings.json, and an old request for changes gives way to it
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7405
 allowed_files:
@@ -43,4 +43,21 @@ Live check: python3 q-system/.q-system/scripts/skeleton_bytes.py approved
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] The proof of an exact copy covers .claude/settings.json, and an old request for changes gives way to it
+- [x] The proof of an exact copy covers .claude/settings.json, and an old request for changes gives way to it
+
+## Amendments
+
+### 2026-12-24T23:55:58Z
+Reason: First read: true and 1 were equal in the comparison, and the status was cut before it named the old refusal
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/skeleton_bytes.py', 'q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'q-system/.q-system/tests/test_skeleton_bytes_ask_7575.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_skeleton_bytes_ask_7575.py', 'bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh']
+- disallowed_files: []
+- run_step: python3 q-system/.q-system/scripts/skeleton_bytes.py approved
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/skeleton_bytes.py', 'q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'q-system/.q-system/tests/test_skeleton_bytes_ask_7575.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_skeleton_bytes_ask_7575.py', 'bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh']
+- disallowed_files: []
+- run_step: python3 q-system/.q-system/scripts/skeleton_bytes.py approved
