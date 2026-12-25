@@ -1885,6 +1885,118 @@ def _cleanup_scratch_dir():
         return None
 
 
+def _cleanup_recovery_dir(create=True):
+    """Where a landed inode stays linked until the next run proves it quiet."""
+    r = run(["git", "rev-parse", "--absolute-git-dir"])
+    base = r.stdout.strip() if r.returncode == 0 else ""
+    if not base or not os.path.isdir(base):
+        base = os.path.join(PROJ_DIR, ".git")
+    directory = os.path.join(base, "kipi-cleanup-recovery")
+    if not create:
+        return directory
+    try:
+        os.makedirs(directory, exist_ok=True)
+    except OSError:
+        return None
+    return directory
+
+
+def _discard_cleanup_recovery(blob, meta):
+    for path in (blob, meta):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def _restore_cleanup_recovery(record, blob, meta):
+    """Put a changed recovery inode back when the working tree is as left."""
+    path = record.get("path")
+    if not isinstance(path, str):
+        return False
+    full = os.path.join(PROJ_DIR, path)
+    if record.get("left_exists"):
+        if not os.path.lexists(full) or _path_hash(full) != record.get("left_hash"):
+            return False
+    elif os.path.lexists(full):
+        return False
+    try:
+        os.replace(blob, full)
+    except OSError:
+        return False
+    try:
+        os.remove(meta)
+    except OSError:
+        pass
+    print(f"auto-commit: a write that landed during cleanup is back at {full}")
+    return True
+
+
+def _reap_cleanup_recoveries():
+    """Drop quiet recovery inodes; restore any inode a late writer changed.
+
+    Cleanup unlinks the scratch name but keeps a hard link, so a writer that
+    raced the final descriptor census cannot strand its bytes in an unlinked
+    inode. On a later run an unchanged inode with no open descriptor can go.
+    A changed one goes back to the working tree when that path is still exactly
+    as cleanup left it; otherwise it stays linked and is reported.
+    """
+    directory = _cleanup_recovery_dir(create=False)
+    if not os.path.isdir(directory):
+        return
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        meta = os.path.join(directory, name)
+        blob = meta[:-5] + ".blob"
+        try:
+            with open(meta, encoding="utf-8") as fh:
+                record = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict) or not isinstance(record.get("path"), str):
+            continue
+        if not os.path.lexists(blob):
+            try:
+                os.remove(meta)
+            except OSError:
+                pass
+            continue
+        if _path_hash(blob) != record.get("hash") or _has_open_descriptor(blob):
+            if _restore_cleanup_recovery(record, blob, meta):
+                continue
+            print(f"auto-commit: a write that raced cleanup is preserved at {blob}")
+            continue
+        _discard_cleanup_recovery(blob, meta)
+
+
+def _link_cleanup_recovery(moved, path, tracked, expected, left_exists,
+                           left_hash, index):
+    directory = _cleanup_recovery_dir()
+    if directory is None:
+        return None
+    ident = f"{time.time_ns()}-{os.getpid()}-{index}"
+    blob = os.path.join(directory, ident + ".blob")
+    meta = os.path.join(directory, ident + ".json")
+    try:
+        os.link(moved, blob)
+    except OSError:
+        return None
+    try:
+        with open(meta, "w", encoding="utf-8") as fh:
+            json.dump({"path": path, "tracked": bool(tracked),
+                       "hash": expected, "left_exists": bool(left_exists),
+                       "left_hash": left_hash}, fh)
+    except OSError:
+        _discard_cleanup_recovery(blob, meta)
+        return None
+    return blob, meta
+
+
 def _index_mode(path):
     r = run(["git", "ls-files", "-s", "-z", "--", path])
     if r.returncode == 0 and r.stdout:
@@ -1997,7 +2109,14 @@ def _cleanup_landed(entries):
     still holds the moved inode open makes the cleanup unsafe: the write may
     land after the re-hash, and unlinking would strand it. That case is restored
     too, not reported landed (PR #1660 review, major).
+
+    The last descriptor census cannot be atomic with the unlink. A hard link to
+    the moved inode therefore stays in the git dir: a write that lands before,
+    during, or after the unlink remains reachable, and a later run either drops
+    the quiet link or puts the changed inode back. Nothing is reported landed
+    until the post-unlink inode is known unchanged with no writer.
     """
+    _reap_cleanup_recoveries()
     landed = []
     left = []
     scratch = None
@@ -2036,13 +2155,25 @@ def _cleanup_landed(entries):
                 keep_scratch = True
             left.append(path)
             continue
+        recovery = _link_cleanup_recovery(moved, path, tracked, expected,
+                                          False, None, index)
+        if recovery is None:
+            if not _put_back(moved, full, scratch, index):
+                keep_scratch = True
+            left.append(path)
+            continue
+        blob, meta = recovery
+        left_exists = False
+        left_hash = None
         if tracked:
             head_file = _head_file(path, scratch, f"{index}.head")
             if head_file is None:
+                _discard_cleanup_recovery(blob, meta)
                 if not _put_back(moved, full, scratch, index):
                     keep_scratch = True
                 left.append(path)
                 continue
+            left_hash = _path_hash(head_file)
             linked = False
             try:
                 os.link(head_file, full)
@@ -2050,6 +2181,7 @@ def _cleanup_landed(entries):
             except FileExistsError:
                 pass
             except OSError:
+                _discard_cleanup_recovery(blob, meta)
                 if not _put_back(moved, full, scratch, index):
                     keep_scratch = True
                 left.append(path)
@@ -2060,6 +2192,7 @@ def _cleanup_landed(entries):
                 except OSError:
                     pass
             if not linked:
+                _discard_cleanup_recovery(blob, meta)
                 if os.path.lexists(full):
                     try:
                         os.remove(moved)
@@ -2069,10 +2202,29 @@ def _cleanup_landed(entries):
                     keep_scratch = True
                 left.append(path)
                 continue
+            left_exists = True
+        try:
+            with open(meta, "w", encoding="utf-8") as fh:
+                json.dump({"path": path, "tracked": bool(tracked),
+                           "hash": expected, "left_exists": left_exists,
+                           "left_hash": left_hash}, fh)
+        except OSError:
+            pass
         try:
             os.remove(moved)
         except OSError:
+            _discard_cleanup_recovery(blob, meta)
             keep_scratch = True
+            left.append(path)
+            continue
+        open_after = _has_open_descriptor(blob)
+        if open_after or _path_hash(blob) != expected:
+            record = {"path": path, "tracked": bool(tracked),
+                      "hash": expected, "left_exists": left_exists,
+                      "left_hash": left_hash}
+            if not _restore_cleanup_recovery(record, blob, meta):
+                print(f"auto-commit: a write that raced cleanup is preserved "
+                      f"at {blob}")
             left.append(path)
             continue
         landed.append(path)

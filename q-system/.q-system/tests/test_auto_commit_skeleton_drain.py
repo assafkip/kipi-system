@@ -237,6 +237,78 @@ def test_cleanup_preserves_an_open_descriptor_write_after_the_moved_hash(
     assert rel not in landed
 
 
+@pytest.mark.parametrize("tracked", [True, False], ids=["tracked", "untracked"])
+def test_cleanup_preserves_an_append_after_the_last_descriptor_census(
+        tmp_path, monkeypatch, tracked):
+    repo = make_repo(tmp_path)
+    rel = "q-system/canonical/a.md" if tracked else "q-system/canonical/new.md"
+    write(repo, rel, "after\n")
+    monkeypatch.setattr(ac, "PROJ_DIR", str(repo))
+    expected = ac._path_hash(rel)
+    real_remove = ac.os.remove
+    late = "human append after final descriptor census\n"
+    raced = {"done": False}
+
+    def remove_with_late_append(path):
+        if str(path).endswith(".src") and not raced["done"]:
+            raced["done"] = True
+            with open(path, "a") as writer:
+                writer.write(late)
+        return real_remove(path)
+
+    monkeypatch.setattr(ac.os, "remove", remove_with_late_append)
+    landed, left = ac._cleanup_landed([(rel, tracked, expected)])
+
+    assert late in (repo / rel).read_text()
+    assert rel in left
+    assert rel not in landed
+
+
+def test_cleanup_recovery_restores_a_late_descriptor_write(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    rel = "q-system/canonical/a.md"
+    write(repo, rel, "after\n")
+    monkeypatch.setattr(ac, "PROJ_DIR", str(repo))
+    expected = ac._path_hash(rel)
+    fd = os.open(repo / rel, os.O_WRONLY | os.O_APPEND)
+    real_has_open = ac._has_open_descriptor
+    monkeypatch.setattr(ac, "_has_open_descriptor", lambda path: False)
+    try:
+        landed, left = ac._cleanup_landed([(rel, True, expected)])
+        assert landed == [rel]
+        os.write(fd, b"late after cleanup\n")
+    finally:
+        os.close(fd)
+        monkeypatch.setattr(ac, "_has_open_descriptor", real_has_open)
+
+    ac._reap_cleanup_recoveries()
+
+    assert (repo / rel).read_text() == "after\nlate after cleanup\n"
+
+
+def test_cleanup_recovery_does_not_clobber_a_newer_working_tree_edit(
+        tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    rel = "q-system/canonical/a.md"
+    write(repo, rel, "after\n")
+    monkeypatch.setattr(ac, "PROJ_DIR", str(repo))
+    expected = ac._path_hash(rel)
+    landed, _ = ac._cleanup_landed([(rel, True, expected)])
+    assert landed == [rel]
+    directory = ac._cleanup_recovery_dir(create=False)
+    blob = next(os.path.join(directory, name) for name in os.listdir(directory)
+                if name.endswith(".blob"))
+    with open(blob, "a") as fh:
+        fh.write("late after cleanup\n")
+    write(repo, rel, "newer human edit\n")
+
+    ac._reap_cleanup_recoveries()
+
+    assert (repo / rel).read_text() == "newer human edit\n"
+    assert os.path.exists(blob)
+    assert "late after cleanup\n" in open(blob).read()
+
+
 def test_unclassified_only_tree_reports_ask_5583_once(tmp_path):
     repo = make_repo(tmp_path)
     write(repo, "src/human.txt", "human work\n")
@@ -378,34 +450,17 @@ def test_drain_pr_names_the_ticket_pr_owner_reads(tmp_path):
     assert pr_owner.ticket_candidates(branch, title) == ["ASK-5583"]
 
 
-def _transient_lsof(tmp_path):
-    """Fake lsof: reports an open descriptor once, then never again."""
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir(exist_ok=True)
-    state = tmp_path / "lsof-open-once"
-    state.write_text("open\n")
-    lsof = bin_dir / "lsof"
-    lsof.write_text(
-        "#!/usr/bin/env python3\n"
-        "import os, sys\n"
-        f"state = {str(state)!r}\n"
-        "if os.path.exists(state):\n"
-        "    os.unlink(state)\n"
-        "    print('p123')\n"
-        "    sys.exit(0)\n"
-        "sys.exit(1)\n")
-    lsof.chmod(lsof.stat().st_mode | stat.S_IEXEC)
-
-
 def test_transient_open_descriptor_retries_cleanup_without_a_second_pr(tmp_path):
     repo = make_repo(tmp_path)
     rel = "q-system/canonical/a.md"
     write(repo, rel, "after\n")
-    _transient_lsof(tmp_path)
-
-    first, gh_log, _, _ = run_hook(repo, tmp_path)
-    assert "opened https://example.invalid/pr/1" in first.stdout
-    assert (repo / rel).read_text() == "after\n"
+    fd = os.open(repo / rel, os.O_WRONLY | os.O_APPEND)
+    try:
+        first, gh_log, _, _ = run_hook(repo, tmp_path)
+        assert "opened https://example.invalid/pr/1" in first.stdout
+        assert (repo / rel).read_text() == "after\n"
+    finally:
+        os.close(fd)
 
     second, _, _, _ = run_hook(repo, tmp_path)
 
@@ -450,14 +505,12 @@ def test_an_open_descriptor_that_persists_does_not_republish(tmp_path):
     repo = make_repo(tmp_path)
     rel = "q-system/canonical/a.md"
     write(repo, rel, "after\n")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir(exist_ok=True)
-    lsof = bin_dir / "lsof"
-    lsof.write_text("#!/usr/bin/env python3\nprint('p123')\n")
-    lsof.chmod(lsof.stat().st_mode | stat.S_IEXEC)
-
-    run_hook(repo, tmp_path)
-    run_hook(repo, tmp_path)
+    fd = os.open(repo / rel, os.O_WRONLY | os.O_APPEND)
+    try:
+        run_hook(repo, tmp_path)
+        run_hook(repo, tmp_path)
+    finally:
+        os.close(fd)
 
     calls = [json.loads(line) for line in
              (tmp_path / "gh.log").read_text().splitlines()]
@@ -491,15 +544,18 @@ def test_an_edit_after_a_deferred_cleanup_is_not_covered_by_the_old_pr(tmp_path)
     repo = make_repo(tmp_path)
     rel = "q-system/canonical/a.md"
     write(repo, rel, "after\n")
-    _transient_lsof(tmp_path)
-
-    first, gh_log, _, _ = run_hook(repo, tmp_path)
-    assert "opened https://example.invalid/pr/1" in first.stdout
-    assert (repo / rel).read_text() == "after\n"
+    fd = os.open(repo / rel, os.O_WRONLY | os.O_APPEND)
+    try:
+        first, gh_log, _, _ = run_hook(repo, tmp_path)
+        assert "opened https://example.invalid/pr/1" in first.stdout
+        assert (repo / rel).read_text() == "after\n"
+    finally:
+        os.close(fd)
     first_branch = next(line.strip() for line in git(
         repo, "branch", "--list", "sana/auto-commit-drain-*").stdout.splitlines()
         if line.strip())
 
+    time.sleep(1.01)
     write(repo, rel, "new human bytes\n")
     second, _, _, _ = run_hook(repo, tmp_path)
 
