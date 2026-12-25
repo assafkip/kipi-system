@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """disk_janitor.py: delete regenerable junk on the Mac mini, on a schedule.
 
-Pairs with the launchd job com.kipi.disk-janitor (daily 04:30, --apply). Runs
-under /usr/bin/python3 (3.9), so no 3.10+ syntax here.
+Pairs with the launchd job com.kipi.disk-janitor (every 2 hours at minute 30,
+--apply). Runs under /usr/bin/python3 (3.9), so no 3.10+ syntax here.
 
 Founder-directed 2026-09-11, after the internal disk hit 1.3 GB free of 228 GB.
 Measured that day: 8,776 leaked python mkdtemp dirs in the per-user temp folder
@@ -72,7 +72,7 @@ of an age gate:
 ASK-4229 (2026-11-09): a killed proof script left a 5.4 GB tmp-mkdtemp dir that the
 1-day gate protected while the disk sat at 190 MiB free. Rule tmp-mkdtemp now
 carries floor_min_age_days = 2h, used only when trigger == "floor" (the same idle
-rule as ~/.local/bin/disk-clean-tmp). The 04:30 --apply keeps 1 day; the live,
+rule as ~/.local/bin/disk-clean-tmp). The scheduled --apply keeps 1 day; the live,
 symlink and newest-mtime gates are unchanged.
 
 ASK-7790 (2026-12-22): /private/tmp held 5.8 GB of idle folders named after
@@ -104,6 +104,16 @@ stood forever. drop_saves groups the files a salvage.jsonl row links and drops a
 group only when origin provably holds every byte, or when it is an old temp save
 with no bundle and no git data. The daily run (--apply) does it. It waited for a first run
 by hand until 2026-12-24, and nobody made one, so the exit never ran.
+
+ASK-7562 (2026-12-24): 1,248 folders named tmp.XXXXXX held 3.9 GB. tmp-no-git takes
+one with no git at any depth and no secret file, after 6 h in the daily run and 3 h
+under low disk, only when it is empty or its top-level names fit a measured shape in
+NO_GIT_SHAPES. No commit names the maker of a no-git folder, so a document, mail,
+media, export or unknown name stays. tmp-test-repos no longer needs a name in
+TEST_REPO_SHAPES: an unknown
+name passes when every commit of every repo in it, author and committer, has a test
+address. A .pem or credentials* file under site-packages is a public package file,
+not a secret; .env, id_rsa*, *.key and *.p12 stay secret there.
 
 Test env overrides (all optional): JANITOR_HOME, JANITOR_TMPBASE, JANITOR_NOW
 (epoch seconds), JANITOR_LOG, JANITOR_LIVE (JSON list of paths; replaces the
@@ -169,6 +179,9 @@ LOW_DISK_ABOVE_STOP_GB = 5.0
 # The idle bound of the low-disk run for test and build scratch. The longest writer is
 # an OpenCode build, bounded at 30 minutes; what a process holds is kept at any age.
 LOW_DISK_IDLE_DAYS = 6.0 / 24
+# ASK-7562 (2026-12-24): 71 tmp.X folders without git held 1.09 GB and waited 6 h
+# under low disk, though no repo in them can hold work. They go at 3 h there.
+NO_GIT_FLOOR_IDLE_DAYS = 3.0 / 24
 # 4 of 478 scratch folders were used again after 2 hours and 2 after 3, only to read
 # a result (ASK-7790). Files that matter to us are saved, so the rest can go at 3 h.
 SCRATCH_IDLE_HOURS = 3.0
@@ -188,6 +201,11 @@ AUDIT_KEEP_DAYS = 90
 TOOL_OUTPUT_HUGE = 100 * 1024 * 1024
 SECRET_NAMES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*",
                 "id_ed25519*", "credentials*")
+# ASK-7562 (2026-12-24): certifi's cacert.pem and google/auth/credentials.py are
+# public files of an installed package, but a .env or a private key is a secret
+# wherever it sits. Only the first two names stop being secrets in site-packages.
+SECRET_PACKAGE_PUBLIC = ("*.pem", "credentials*")
+SECRET_ALWAYS = tuple(p for p in SECRET_NAMES if p not in SECRET_PACKAGE_PUBLIC)
 SECRET_SAMPLES = (".example", ".sample", ".template")
 LISTING = ".kipi-names.tsv"
 # ASK-7562 (2026-12-23): a pack under 1 MB is saved like any file. A bigger one
@@ -198,11 +216,26 @@ TMP_PACK_RE = re.compile(r"^tmp_pack_[A-Za-z0-9]{6}$")
 
 
 def is_secret(path):
-    """True for a file name that must never be copied into a salvage tar."""
+    """True for a file name that must never be copied into a salvage tar.
+
+    ASK-7562 (2026-12-24): the answer needs the path. A .pem or credentials* below
+    a site-packages folder is a file of an installed package, not a secret; every
+    other secret name stays secret there. A caller that passes only a name gets
+    the old answer, because no site-packages folder is in it.
+    """
     name = os.path.basename(path).lower()
     if name.endswith(SECRET_SAMPLES):
         return False
-    return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_NAMES)
+
+    def hit(patterns):
+        return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+
+    if not hit(SECRET_NAMES):
+        return False
+    if hit(SECRET_ALWAYS):
+        return True
+    below = "site-packages" in [part.lower() for part in os.path.dirname(path).split(os.sep)]
+    return not below
 
 
 def low_disk_gb(stop_gb):
@@ -611,6 +644,47 @@ def is_test_repo_shape(names):
                for must, may in TEST_REPO_SHAPES)
 
 
+# ASK-7562 (2026-12-24): no commit speaks for a folder without git, so tmp-no-git
+# takes only the layouts measured that day, or an empty folder. The list is on
+# purpose: a document, mail, media, export or an unknown name stays.
+NO_GIT_SHAPES = (
+    # Made-up slide decks: 10 folders, 66 to 69 MB each, copies of a repo's decks folder.
+    (("base", "mine", "check.py", "make.py", "made-up.pdf", "base.txt", "mine.txt"),
+     r"build\.py|chrome|lesson\.pptx|none|note\.md|office|page\.html|p2\.html|words"),
+    # The video checker's 137 MB fixture. Each optional output may have .main/.mine.
+    (("main", "mine", "frames", "good", "poster", "poster.main", "poster.mine",
+      "no-sound", "no-sound.main", "no-sound.mine"),
+     r"(?:dash|no-label|no-source|nothing|scene-gap|too-loud|too-quiet)(?:\.main|\.mine)?"
+     r"|home|page|rest"),
+)
+
+
+def is_no_git_shape(names):
+    names = set(names)
+    return any(names >= set(must) and all(re.fullmatch(may, n) for n in names - set(must))
+               for must, may in NO_GIT_SHAPES)
+
+
+TEST_ADDRESSES = frozenset(("t@t", "t@t.t", "t@e.com"))
+TEST_ADDRESS_DOMAINS = frozenset(("example.com", "example.org", "example.net", "test", "invalid"))
+TEST_ADDRESS_SUFFIXES = (".example", ".test", ".invalid")
+
+
+def is_test_address(address):
+    """ASK-7562 (2026-12-24): the made-up addresses the shell tests commit with.
+
+    A list of folder names never catches up; the commits themselves do. Exact
+    addresses, or a domain of a documentation/test namespace, lower case.
+    """
+    address = address.strip().lower()
+    if address in TEST_ADDRESSES:
+        return True
+    if "@" not in address:
+        return False
+    domain = address.rsplit("@", 1)[1]
+    return domain in TEST_ADDRESS_DOMAINS or domain.endswith(TEST_ADDRESS_SUFFIXES)
+
+
 def _real_first_commits(ctx):
     """The first commits of our real repos, read once per run. None: one could not be read,
     so nothing can be shown to be no copy of a real repo."""
@@ -660,32 +734,57 @@ def newest_written(ctx, path):
     return newest
 
 
-def test_repos_gate(ctx, path):
-    """tmp-test-repos: pass a folder of a known test shape whose repos are all made up.
+def codex_marketplace_work_gate(ctx, path):
+    """An update work folder belongs to the one parent its name was measured in.
 
-    WHY (ASK-7444). On 2026-12-24 1,989 idle folders of shell tests held git, and the rules
+    ASK-7562 (2026-12-24): upgrades live in marketplaces/.staging and backups
+    beside the live marketplaces. A matching name in the other parent is not one
+    of the measured work folders, so it stays.
+    """
+    name = os.path.basename(path)
+    parent = os.path.basename(os.path.dirname(path))
+    pairs = (("marketplace-upgrade-", ".staging"),
+             ("marketplace-backup-", "marketplaces"))
+    if any(name.startswith(prefix) and parent == folder for prefix, folder in pairs):
+        return None
+    return ("skip-other-parent", "%s is not an update work folder in %s" % (name, parent))
+
+
+def test_repos_gate(ctx, path):
+    """tmp-test-repos: pass a folder whose repos are all made up.
+
+    WHY (ASK-7444, ASK-7562). On 2026-12-24 1,989 idle folders of shell tests held git, and the rules
     beside this one keep each repo they cannot prove to be pushed. These never will be. The
     coordinator's proof, both halves: every remote is a path inside the same folder, or there is
     none, and no first commit in it is the first commit of a real repo of ours, so it is no clone
-    with work in it. What cannot be read keeps the folder. The age and the live census ran before."""
+    with work in it. What cannot be read keeps the folder. The age and the live census ran before.
+
+    ASK-7562 (2026-12-24): the names alone kept 596 folders (1.64 GB) whose names
+    were not in TEST_REPO_SHAPES. A known shape still passes on its names. Any
+    other name passes on the facts: every commit of every repo, author and
+    committer, has a test address. A repo with no commit passes this check only
+    when it has no remote. All the other checks still run for every folder.
+    """
     def shut(err):
         raise err
 
     places = []
     try:
-        if not is_test_repo_shape(os.listdir(path)):
-            return ("skip-other-shape", "its names are not those of a known shell test")
+        known_shape = is_test_repo_shape(os.listdir(path))
         for root, dirs, files in os.walk(path, followlinks=False, onerror=shut):
             for name in files:
-                if is_secret(name):
-                    return ("skip-secret", "holds %s" % os.path.join(root, name))
+                full = os.path.join(root, name)
+                if is_secret(full):
+                    return ("skip-secret", "holds %s" % full)
             for name in (n for n in dirs + files if n.lower() == ".git"):
                 places.append((root, os.path.join(root, name)))
             if "HEAD" in files and "objects" in dirs and "refs" in dirs:
                 if os.path.basename(root).lower() != ".git":
                     places.append((root, root))
         if not places:
-            return ("skip-no-git", "holds no git; tmp-mktemp-shell decides it")
+            if known_shape:
+                return ("skip-no-git", "holds no git; tmp-no-git decides it")
+            return ("skip-other-shape", "its names are not those of a known shell test")
         real = _real_first_commits(ctx)
         if real is None:
             return ("skip-git-error", "the first commits of our own repos could not be read")
@@ -714,6 +813,21 @@ def test_repos_gate(ctx, path):
                 return ("skip-git-error", "%s: git could not read the first commits" % repo)
             if real & set(first[0].split()):
                 return ("skip-real-repo", "%s starts from the first commit of a real repo of ours" % repo)
+            if not known_shape:
+                has_remote = bool(urls[0].strip())
+                commits = _git_out(repo, git, "log", "--all", "--reflog", "--format=%ae%x09%ce")
+                if commits[1] != 0:
+                    return ("skip-git-error", "%s: git could not read the commits" % repo)
+                rows = commits[0].splitlines()
+                if not rows:
+                    if has_remote:
+                        return ("skip-other-shape", "%s has no commit but a remote" % repo)
+                    continue
+                for row in rows:
+                    addresses = row.split("\t")
+                    if len(addresses) != 2 or not all(is_test_address(a) for a in addresses):
+                        return ("skip-other-shape", "%s has a commit by %s"
+                                % (repo, row.replace("\t", " / ")))
     except (OSError, ValueError, IndexError) as err:
         return ("skip-unreadable", "cannot read all of it: %s" % err)
     return None
@@ -1177,6 +1291,38 @@ def holds_git_gate(ctx, path):
     """Keep a target that holds git at any depth."""
     at = git_place(path)
     return None if at is None else ("skip-git", "holds a .git or a bare repo at %s" % at)
+
+
+def no_git_gate(ctx, path):
+    """tmp-no-git: pass an empty or known-shape folder with no git and no secret.
+
+    ASK-7562 (2026-12-24): 71 of the tmp.XXXXXX folders had no git, 1.09 GB, and
+    waited 6 h under low disk and 7 days in the daily run. Nothing in them can be a
+    repo's only copy. But no commit speaks for a folder without git, so only an
+    empty folder or a measured NO_GIT_SHAPES layout passes; a document, mail, media,
+    export or unknown name stays for tmp-mktemp-shell, unchanged. What cannot be
+    read keeps the folder: a .git out of reach is not proof of no git.
+    """
+    verdict = holds_git_gate(ctx, path)
+    if verdict is not None:
+        return verdict
+    secret, shut = None, []
+    for root, dirs, files in os.walk(path, followlinks=False, onerror=shut.append):
+        for name in files:
+            full = os.path.join(root, name)
+            if is_secret(full):
+                secret = secret or full
+    if shut:
+        return ("skip-unreadable", "cannot read all of it: %s" % shut[0])
+    if secret is not None:
+        return ("skip-secret", "holds %s" % secret)
+    try:
+        names = os.listdir(path)
+    except OSError as err:
+        return ("skip-unreadable", "cannot read all of it: %s" % err)
+    if names and not is_no_git_shape(names):
+        return ("skip-other-shape", "its names are not an empty folder or a NO_GIT_SHAPES shape")
+    return None
 
 
 OPENCODE_TMP_DAYS = 1.0     # the daily run's age for an entry of T/opencode
@@ -3524,9 +3670,12 @@ RULES = [
          floor_min_age_days=2.0 / 24, unlock=UNLOCK_NO_GIT, proven=PROVEN_IF_GIT,
          note="python tempfile.mkdtemp leak; 2026-09-10 burst: 8,776 dirs, 16.7 GB"),
     # Before tmp-mktemp-shell, which sees the same folders and keeps every repo in them.
-    Rule("tmp-test-repos", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$", min_age_days=1,
-         floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=test_repos_gate, unlock=True,
-         clock=newest_written, note="ASK-7444: made-up repos of shell tests; TEST_REPO_SHAPES names them"),
+    # ASK-7562 (2026-12-24): 596 folders (1.64 GB) had git but no name in
+    # TEST_REPO_SHAPES. The gate now asks the commits, not only the names.
+    Rule("tmp-test-repos", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$",
+         min_age_days=LOW_DISK_IDLE_DAYS, floor_min_age_days=SCRATCH_IDLE_HOURS / 24,
+         gate=test_repos_gate, unlock=True, clock=newest_written,
+         note="ASK-7444/ASK-7562: made-up repos of shell tests; known shape or test-address commits"),
     Rule("tmp-pymp", ["{TMP}/T"], match=r"^pymp-", min_age_days=1,
          note="multiprocessing temp dirs left by killed workers"),
     # ASK-7790: a day in the daily run. It was a day under low disk too, because a
@@ -3581,6 +3730,14 @@ RULES = [
     # script's review_scratch_cleanup). Hand-made dirs (sana*, pr334*) do not match.
     Rule("review-scratch-runs", ["{HOME}/.config/kipi/review-scratch"], match=r"^(run|ctx)\.[A-Za-z0-9]+$",
          min_age_days=1, unlock=True, note="ASK-4234: orphaned review run and PR-context dirs"),
+    # ASK-7562 (2026-12-24): no git at any depth means no commit to lose, and a
+    # secret file still keeps it. 6 h daily, 3 h under low disk. Only an empty
+    # folder or a measured NO_GIT_SHAPES layout passes; no commit speaks for the
+    # rest, so they stay for tmp-mktemp-shell, unchanged.
+    Rule("tmp-no-git", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$",
+         min_age_days=LOW_DISK_IDLE_DAYS, floor_min_age_days=NO_GIT_FLOOR_IDLE_DAYS,
+         gate=no_git_gate, clock=newest_written,
+         note="ASK-7562: empty or a NO_GIT_SHAPES tmp.X with no git or secret; 6 h daily, 3 h under low disk"),
     # ASK-5443: gate + wt_child. The gate keeps a parked checkout git cannot vouch for;
     # wt_child prunes the .git/worktrees entry of a clean wt/ it does delete.
     Rule("tmp-mktemp-shell", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$", min_age_days=7,
@@ -3616,6 +3773,17 @@ RULES = [
     Rule("projects-wt", ["{HOME}/projects/_wt"], min_age_days=21, git_gate=True, ignored_dirty=True),
     Rule("sana-work", ["{HOME}/.cache/sana-work"], min_age_days=14, git_gate=True, ignored_dirty=True),
     Rule("codex-sessions", ["{HOME}/.codex/sessions"], kind="file", recursive=True, min_age_days=30),
+    # ASK-7562 (measured 2026-12-24 4:42 PM): Codex marketplace updates left 66
+    # .staging/marketplace-upgrade-XXXXXX folders (1.86 GB, up to 206 h old) and 10
+    # marketplace-backup-XXXXXX folders (0.85 GB); 70 folders, 2.16 GB, were over 6 h.
+    # Only these names directly in these two parents. The live marketplaces, locks,
+    # plugins and auth/config files keep their names and their place.
+    Rule("codex-marketplace-work",
+         ["{HOME}/.codex/.tmp/marketplaces/.staging", "{HOME}/.codex/.tmp/marketplaces"],
+         kind="dir", match=r"^(?:marketplace-upgrade|marketplace-backup)-[A-Za-z0-9]{6}$",
+         min_age_days=6.0 / 24, floor_min_age_days=3.0 / 24,
+         clock=newest_written, open_files_gate=True, gate=codex_marketplace_work_gate,
+         note="ASK-7562: Codex update work folders; 6 h daily, 3 h under low disk"),
     # Age 0 (ASK-4228): the 7-day gate kept 1.5 GB of downloads the founder then
     # deleted by hand at 100% disk. An app re-downloads its update; a cache an
     # updater has open is still caught by the live gate.
@@ -4709,7 +4877,7 @@ def compress_audit(ctx):
 # event rows went, because the chat is read from `message` and `part`. That proof
 # only covers a store with no sync, so each guard below refuses the cases it does
 # not cover. A refusal is a logged skip, never a janitor error: a busy or odd db
-# must not turn the 04:30 run red. Only `event` rows are ever deleted.
+# must not turn a scheduled run red. Only `event` rows are ever deleted.
 
 OPENCODE_EVENTS = "opencode-events"
 OPENCODE_IDLE_HOURS = 6.0
@@ -4884,7 +5052,7 @@ def free_gb(path):
 
 
 def take_lock(home):
-    """ONE WRITER. The floor job (every 5 min) and the 04:30 job can start
+    """ONE WRITER. The floor job (every 5 min) and the full cleanup job can start
     together; two rmtree walks over one tree turn every second delete into an
     error and an alert. The kernel drops an flock when its holder dies, so a
     killed run never wedges the next one. Returns the open handle, or None."""

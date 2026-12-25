@@ -15,6 +15,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_disk_janitor_reclaim import SCRIPT, Env, age, git  # noqa: E402
 
 RULE = "tmp-test-repos"
+NO_GIT = "tmp-no-git"
+CODEX = "codex-marketplace-work"
+
+
+def git_as(author, committer, *args, cwd=None):
+    """A git command with its own author and committer, to make a real address."""
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL=author,
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL=committer)
+    return subprocess.run(["git", "-c", "maintenance.auto=false"] + list(args), cwd=cwd,
+                          check=True, capture_output=True, text=True, env=env).stdout.strip()
 
 
 class TestRepos(unittest.TestCase):
@@ -46,6 +56,47 @@ class TestRepos(unittest.TestCase):
         age(d, hours)
         return d
 
+    def shape1(self, name="tmp.Shape1234", full=False):
+        """The made-up slide decks named in NO_GIT_SHAPES."""
+        d = os.path.join(self.e.T, name)
+        os.makedirs(d)
+        for entry in ("base", "mine"):
+            os.makedirs(os.path.join(d, entry))
+        for entry in ("check.py", "make.py", "made-up.pdf", "base.txt", "mine.txt"):
+            with open(os.path.join(d, entry), "w") as fh:
+                fh.write("x")
+        if full:
+            for entry in ("build.py", "lesson.pptx", "note.md", "page.html", "p2.html"):
+                with open(os.path.join(d, entry), "w") as fh:
+                    fh.write("x")
+            for entry in ("chrome", "none", "office", "words"):
+                os.makedirs(os.path.join(d, entry))
+        return d
+
+    def shape2(self, name="tmp.Video12345"):
+        """The video checker's fixture, with every optional name it may carry."""
+        d = os.path.join(self.e.T, name)
+        os.makedirs(d)
+        os.makedirs(os.path.join(d, "frames"))
+        for entry in ("main", "mine", "good", "poster", "poster.main", "poster.mine",
+                      "no-sound", "no-sound.main", "no-sound.mine"):
+            with open(os.path.join(d, entry), "w") as fh:
+                fh.write("x")
+        for stem in ("dash", "no-label", "no-source", "nothing", "scene-gap",
+                     "too-loud", "too-quiet"):
+            for suffix in ("", ".main", ".mine"):
+                with open(os.path.join(d, stem + suffix), "w") as fh:
+                    fh.write("x")
+        for entry in ("home", "page", "rest"):
+            os.makedirs(os.path.join(d, entry))
+        return d
+
+    def unknown(self, name="tmp.Unknown123"):
+        """A folder whose top-level names are no TEST_REPO_SHAPES entry."""
+        d = os.path.join(self.e.T, name)
+        self.repo(os.path.join(d, "repo"), "made up")
+        return d
+
     def janitor(self, low_disk=True, live=(), apply=True, rule=RULE):
         env = dict(os.environ, JANITOR_HOME=self.e.home, JANITOR_TMPBASE=self.e.tmpbase,
                    JANITOR_SYSTMP=self.e.systmp, JANITOR_CLAUDETMP=self.e.claude, JANITOR_NO_NOTIFY="1",
@@ -68,10 +119,216 @@ class TestRepos(unittest.TestCase):
         out = self.janitor()
         self.assertFalse(os.path.exists(d), out)
 
-    def test_it_stays_until_it_is_six_hours_old(self):
-        d = self.leftover(hours=5)
+    def test_it_stays_until_it_is_three_hours_old(self):
+        d = self.leftover(hours=2.5)
         self.assertIn("skip-young", self.janitor())
         self.assertTrue(os.path.isdir(d))
+
+    def test_the_daily_run_waits_six_hours(self):
+        young = self.leftover(hours=5)
+        self.assertIn("skip-young", self.janitor(low_disk=False))
+        self.assertTrue(os.path.isdir(young))
+        old = self.leftover("tmp.Leftover34", hours=7)
+        out = self.janitor(low_disk=False)
+        self.assertFalse(os.path.exists(old), out)
+
+    def test_an_unknown_shape_with_test_addresses_goes(self):
+        d = self.unknown()
+        age(d, 7)
+        out = self.janitor()
+        self.assertFalse(os.path.exists(d), out)
+
+    def test_an_unknown_shape_with_a_real_author_stays(self):
+        d = self.unknown()
+        git_as("t@t.co", "t@t", "commit", "-q", "--allow-empty", "-m", "real author",
+               cwd=os.path.join(d, "repo"))
+        self.kept(d, "skip-other-shape")
+
+    def test_an_unknown_shape_with_only_a_real_committer_stays(self):
+        d = self.unknown()
+        git_as("t@t", "t@t.co", "commit", "-q", "--allow-empty", "-m", "real committer",
+               cwd=os.path.join(d, "repo"))
+        self.kept(d, "skip-other-shape")
+
+    def test_a_real_address_only_in_the_reflog_stays(self):
+        d = self.unknown()
+        repo = os.path.join(d, "repo")
+        git_as("t@t.co", "t@t.co", "commit", "-q", "--allow-empty", "-m", "reflog only", cwd=repo)
+        git("reset", "-q", "--hard", "HEAD~1", cwd=repo)
+        self.kept(d, "skip-other-shape")
+
+    def test_an_empty_repo_with_no_remote_goes(self):
+        d = os.path.join(self.e.T, "tmp.EmptyRepo12")
+        repo = os.path.join(d, "repo")
+        os.makedirs(repo)
+        git("init", "-q", "-b", "main", cwd=repo)
+        age(d, 7)
+        out = self.janitor()
+        self.assertFalse(os.path.exists(d), out)
+
+    def test_an_empty_repo_with_a_remote_inside_stays(self):
+        d = os.path.join(self.e.T, "tmp.EmptyRepo34")
+        repo = os.path.join(d, "repo")
+        os.makedirs(repo)
+        git("init", "-q", "-b", "main", cwd=repo)
+        git("remote", "add", "origin", os.path.join(d, "origin.git"), cwd=repo)
+        age(d, 7)
+        out = self.janitor()
+        self.assertTrue(os.path.isdir(d), out)
+        self.assertIn("skip-other-shape", out)
+
+    def test_an_unknown_shape_with_a_remote_outside_stays(self):
+        d = self.unknown()
+        git("remote", "add", "origin", self.real, cwd=os.path.join(d, "repo"))
+        self.kept(d, "skip-remote")
+
+    def test_a_no_git_folder_goes_at_three_and_a_half_hours_under_low_disk(self):
+        d = self.shape1("tmp.NoGit12345")
+        age(d, 3.5)
+        out = self.janitor(rule=NO_GIT)
+        self.assertFalse(os.path.exists(d), out)
+
+    def test_a_no_git_folder_stays_at_two_and_a_half_hours_under_low_disk(self):
+        d = self.shape1("tmp.NoGit23456")
+        age(d, 2.5)
+        out = self.janitor(rule=NO_GIT)
+        self.assertTrue(os.path.isdir(d), out)
+        self.assertIn("skip-young", out)
+
+    def test_the_daily_run_takes_a_no_git_folder_at_seven_hours(self):
+        d = self.shape1("tmp.NoGit34567")
+        age(d, 7)
+        out = self.janitor(low_disk=False, rule=NO_GIT)
+        self.assertFalse(os.path.exists(d), out)
+
+    def test_the_daily_run_keeps_a_no_git_folder_at_five_hours(self):
+        d = self.shape1("tmp.NoGit45678")
+        age(d, 5)
+        out = self.janitor(low_disk=False, rule=NO_GIT)
+        self.assertTrue(os.path.isdir(d), out)
+        self.assertIn("skip-young", out)
+
+    def test_shape_one_with_all_allowed_names_goes(self):
+        d = self.shape1("tmp.ShapeFull1", full=True)
+        age(d, 7)
+        out = self.janitor(low_disk=False, rule=NO_GIT)
+        self.assertFalse(os.path.exists(d), out)
+
+    def test_the_video_shape_goes(self):
+        d = self.shape2()
+        age(d, 7)
+        out = self.janitor(low_disk=False, rule=NO_GIT)
+        self.assertFalse(os.path.exists(d), out)
+
+    def test_an_empty_folder_goes(self):
+        d = os.path.join(self.e.T, "tmp.Empty12345")
+        os.makedirs(d)
+        age(d, 7)
+        out = self.janitor(low_disk=False, rule=NO_GIT)
+        self.assertFalse(os.path.exists(d), out)
+
+    def test_shape_one_missing_a_required_name_stays(self):
+        d = self.shape1("tmp.Missing123")
+        os.rmdir(os.path.join(d, "base"))
+        age(d, 7)
+        out = self.janitor(low_disk=False, rule=NO_GIT)
+        self.assertTrue(os.path.isdir(d), out)
+        self.assertIn("skip-other-shape", out)
+
+    def test_shape_one_plus_an_unknown_name_stays(self):
+        d = self.shape1("tmp.Contract123")
+        with open(os.path.join(d, "contract.pdf"), "w") as fh:
+            fh.write("work")
+        age(d, 7)
+        out = self.janitor(low_disk=False, rule=NO_GIT)
+        self.assertTrue(os.path.isdir(d), out)
+        self.assertIn("skip-other-shape", out)
+
+    def test_documents_mail_media_and_unknown_scripts_stay_in_the_daily_run(self):
+        cases = (
+            ("tmp.Notes12345", ("notes.docx",)),
+            ("tmp.Mail123456", ("mail.eml",)),
+            ("tmp.Movie12345", ("clip.mp4",)),
+            ("tmp.Scripts123", ("run.sh", "helper.py")),
+        )
+        for name, filenames in cases:
+            with self.subTest(filenames=filenames):
+                d = os.path.join(self.e.T, name)
+                os.makedirs(d)
+                for filename in filenames:
+                    with open(os.path.join(d, filename), "w") as fh:
+                        fh.write("work")
+                age(d, 7)
+                out = self.janitor(low_disk=False, rule=NO_GIT)
+                self.assertTrue(os.path.isdir(d), out)
+                self.assertIn("skip-other-shape", out)
+
+    def test_a_secret_inside_a_no_git_folder_keeps_it(self):
+        d = self.shape1("tmp.NoGit56789")
+        with open(os.path.join(d, ".env"), "w") as fh:
+            fh.write("TOKEN=local")
+        age(d, 7)
+        out = self.janitor(rule=NO_GIT)
+        self.assertTrue(os.path.isdir(d), out)
+        self.assertIn("skip-secret", out)
+
+    def test_a_git_three_levels_down_keeps_a_no_git_folder(self):
+        d = self.shape1("tmp.NoGit67890")
+        os.makedirs(os.path.join(d, "base", "b", "c", ".git"))
+        age(d, 7)
+        out = self.janitor(rule=NO_GIT)
+        self.assertTrue(os.path.isdir(d), out)
+        self.assertIn("skip-git", out)
+
+    def test_a_no_git_folder_stays_while_a_process_has_it_open(self):
+        d = self.shape1("tmp.NoGit78901")
+        age(d, 7)
+        out = self.janitor(rule=NO_GIT, live=[os.path.join(d, "base.txt")])
+        self.assertTrue(os.path.isdir(d), out)
+        self.assertIn("skip-live", out)
+
+    def test_a_no_git_folder_that_cannot_be_read_stays(self):
+        d = self.shape1("tmp.NoGit89012")
+        shut = os.path.join(d, "chrome", "locked")
+        os.makedirs(shut)
+        age(d, 7)
+        os.chmod(shut, 0)
+        self.addCleanup(lambda: os.path.isdir(shut) and os.chmod(shut, 0o700))
+        out = self.janitor(rule=NO_GIT)
+        self.assertTrue(os.path.isdir(d), out)
+        self.assertIn("skip-unreadable", out)
+
+    def test_a_package_pem_under_site_packages_is_no_secret(self):
+        d = self.shape1("tmp.SitePkg123")
+        pkg = os.path.join(d, "chrome", "lib", "python3.11", "site-packages", "certifi")
+        os.makedirs(pkg)
+        with open(os.path.join(pkg, "cacert.pem"), "w") as fh:
+            fh.write("public")
+        age(d, 7)
+        out = self.janitor(rule=NO_GIT)
+        self.assertFalse(os.path.exists(d), out)
+
+    def test_an_env_under_site_packages_is_still_a_secret(self):
+        d = self.shape1("tmp.SitePkg234")
+        pkg = os.path.join(d, "chrome", "lib", "python3.11", "site-packages", "certifi")
+        os.makedirs(pkg)
+        with open(os.path.join(pkg, ".env"), "w") as fh:
+            fh.write("TOKEN=local")
+        age(d, 7)
+        out = self.janitor(rule=NO_GIT)
+        self.assertTrue(os.path.isdir(d), out)
+        self.assertIn("skip-secret", out)
+
+    def test_a_pem_outside_site_packages_is_still_a_secret(self):
+        d = self.shape1("tmp.SitePkg345")
+        pkg = os.path.join(d, "office", "certifi")
+        os.makedirs(pkg)
+        with open(os.path.join(pkg, "cacert.pem"), "w") as fh:
+            fh.write("private")
+        age(d, 7)
+        out = self.janitor(rule=NO_GIT)
+        self.assertTrue(os.path.isdir(d), out)
+        self.assertIn("skip-secret", out)
 
     def look(self, d):
         """What the janitor before this one did at each run: `git status`, which writes the index."""
@@ -134,11 +391,13 @@ class TestRepos(unittest.TestCase):
         git("worktree", "add", "-q", "--detach", os.path.join(self.e.home, "wt"), cwd=os.path.join(d, "skel"))
         self.kept(d, "skip-git-outside")
 
-    def test_another_name_at_the_top_keeps_it(self):
+    def test_an_extra_name_does_not_keep_a_folder_of_test_commits(self):
         d = self.leftover()
         with open(os.path.join(d, "my-notes.md"), "w") as fh:
             fh.write("work")
-        self.kept(d, "skip-other-shape")
+        age(d, 7)
+        out = self.janitor()
+        self.assertFalse(os.path.exists(d), out)
 
     def test_a_secret_keeps_it(self):
         d = self.leftover()
@@ -184,6 +443,129 @@ class TestRepos(unittest.TestCase):
         before = os.stat(os.path.join(repo, ".git")).st_mtime
         self.assertIn("skip-unpushed", self.janitor(rule="tmp-mktemp-shell", low_disk=False))
         self.assertEqual(os.stat(os.path.join(repo, ".git")).st_mtime, before)
+
+
+class CodexMarketplaceWork(unittest.TestCase):
+    def setUp(self):
+        self.e = Env()
+        self.addCleanup(self.e.td.cleanup)
+        self.market = os.path.join(self.e.home, ".codex", ".tmp", "marketplaces")
+        self.staging = os.path.join(self.market, ".staging")
+        os.makedirs(self.staging)
+
+    def work(self, kind, suffix, hours=7, fresh=False):
+        parent = self.staging if kind == "upgrade" else self.market
+        d = os.path.join(parent, "marketplace-%s-%s" % (kind, suffix))
+        deep = os.path.join(d, "a", "b")
+        os.makedirs(deep)
+        with open(os.path.join(deep, "old.txt"), "w") as fh:
+            fh.write("old")
+        age(d, hours)
+        if fresh:
+            with open(os.path.join(deep, "new.txt"), "w") as fh:
+                fh.write("new")
+        return d
+
+    def janitor(self, low_disk=False, open_files=False):
+        bindir = os.path.join(self.e.td.name, "bin")
+        os.makedirs(bindir, exist_ok=True)
+        lsof = os.path.join(bindir, "lsof")
+        with open(lsof, "w") as fh:
+            fh.write("#!/bin/sh\necho held\n")
+        os.chmod(lsof, 0o755)
+        env = dict(os.environ, JANITOR_HOME=self.e.home, JANITOR_TMPBASE=self.e.tmpbase,
+                   JANITOR_SYSTMP=self.e.systmp, JANITOR_CLAUDETMP=self.e.claude,
+                   JANITOR_NO_NOTIFY="1", JANITOR_FREE_GB="1" if low_disk else "100",
+                   JANITOR_LIVE="[]", JANITOR_NO_OPENFILES="0" if open_files else "1",
+                   JANITOR_NO_UV="1")
+        if open_files:
+            env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
+        mode = ["--floor-check", "--floor-gb", "5"] if low_disk else ["--apply"]
+        r = subprocess.run([sys.executable, SCRIPT] + mode + ["--rules", CODEX, "--json"],
+                           capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        return r.stdout
+
+    def test_codex_marketplace_work_of_both_kinds_goes_at_seven_hours(self):
+        upgrade = self.work("upgrade", "Old001")
+        backup = self.work("backup", "Old002")
+        self.janitor()
+        self.assertFalse(os.path.exists(upgrade))
+        self.assertFalse(os.path.exists(backup))
+
+    def test_codex_marketplace_work_of_both_kinds_stays_at_five_hours(self):
+        upgrade = self.work("upgrade", "Five01", hours=5)
+        backup = self.work("backup", "Five02", hours=5)
+        self.janitor()
+        self.assertTrue(os.path.isdir(upgrade))
+        self.assertTrue(os.path.isdir(backup))
+
+    def test_codex_marketplace_work_of_both_kinds_goes_at_four_hours_under_low_disk(self):
+        upgrade = self.work("upgrade", "Four01", hours=4)
+        backup = self.work("backup", "Four02", hours=4)
+        self.janitor(low_disk=True)
+        self.assertFalse(os.path.exists(upgrade))
+        self.assertFalse(os.path.exists(backup))
+
+    def test_a_fresh_file_deep_inside_keeps_codex_marketplace_work(self):
+        d = self.work("upgrade", "Fresh1", fresh=True)
+        out = self.janitor()
+        self.assertTrue(os.path.isdir(d), out)
+        self.assertIn("skip-young", out)
+
+    def test_codex_leaves_live_marketplaces_staging_locks_and_config_alone(self):
+        upgrade = self.work("upgrade", "Gone01")
+        backup = self.work("backup", "Gone02")
+        survivors = [os.path.join(self.staging, "other-old-folder"),
+                     os.path.join(self.staging, "marketplace-backup-Wrong1"),
+                     os.path.join(self.market, "marketplace-upgrade-Wrong2"),
+                     os.path.join(self.staging, "marketplace-upgrade-Lock01.lock"),
+                     os.path.join(self.market, "marketplace-backup-Lock02.lock"),
+                     os.path.join(self.market, "config.toml")]
+        survivors += [os.path.join(self.market, name) for name in
+                      ("kipi", "openai-codex", "claude-plugins-official", "knowledge-work-plugins")]
+        survivors += [os.path.join(self.e.home, ".codex", ".tmp", "plugins", "plugin"),
+                      os.path.join(self.e.home, ".codex", ".tmp", "git-abc123", "repo"),
+                      os.path.join(self.e.home, ".codex", "auth.json"),
+                      os.path.join(self.e.home, ".codex", "config.toml")]
+        for path in survivors:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if os.path.splitext(path)[1] or os.path.basename(path).startswith(("auth", "config")):
+                with open(path, "w") as fh:
+                    fh.write("keep")
+            else:
+                os.makedirs(path, exist_ok=True)
+                with open(os.path.join(path, "f.txt"), "w") as fh:
+                    fh.write("keep")
+        age(self.market, 7)
+        age(os.path.join(self.e.home, ".codex", ".tmp", "plugins"), 7)
+        age(os.path.join(self.e.home, ".codex", ".tmp", "git-abc123"), 7)
+        self.janitor()
+        self.assertFalse(os.path.exists(upgrade))
+        self.assertFalse(os.path.exists(backup))
+        self.assertTrue(os.path.isdir(self.staging))
+        for path in survivors:
+            self.assertTrue(os.path.lexists(path), path)
+
+    def test_a_codex_work_symlink_stays_with_its_target(self):
+        target = os.path.join(self.e.home, "codex-symlink-target")
+        os.makedirs(target)
+        with open(os.path.join(target, "work.txt"), "w") as fh:
+            fh.write("keep")
+        age(target, 7)
+        link = os.path.join(self.staging, "marketplace-upgrade-Link12")
+        os.symlink(target, link)
+        age(link, 7)
+        self.janitor()
+        self.assertTrue(os.path.islink(link))
+        self.assertTrue(os.path.isdir(target))
+        self.assertTrue(os.path.exists(os.path.join(target, "work.txt")))
+
+    def test_codex_marketplace_work_stays_when_lsof_sees_an_open_file(self):
+        d = self.work("backup", "Open01")
+        out = self.janitor(open_files=True)
+        self.assertTrue(os.path.isdir(d), out)
+        self.assertIn("skip-open-files", out)
 
 
 if __name__ == "__main__":
