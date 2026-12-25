@@ -1048,6 +1048,7 @@ PY
         # so there are no pending close outputs: this is not the refused-close retry below
         # (PR #1750 review, finding 1).
         say "order close: $ISSUE is already closed at $(printf '%.12s' "$head"); nothing to commit"
+        git -C "$tree" reset -q HEAD -- .prd-os 2>>"$LOG" || :
         return 0
       fi
       # A retry after a refused close commit. The runner's closed outputs were already in the
