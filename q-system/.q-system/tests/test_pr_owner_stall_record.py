@@ -110,7 +110,7 @@ def _sync_pr(tmp_path):
     }
 
 
-def test_deduped_sync_red_does_not_refresh_stall_ledger(tmp_path, monkeypatch):
+def test_deduped_sync_red_keeps_stall_ledger_fresh(tmp_path, monkeypatch):
     now = int(datetime.fromisoformat("2026-12-25T00:00:00+00:00").timestamp())
     _clock(tmp_path, monkeypatch, now)
     po = _load("pr_owner_for_sync_noop", SUBJECT)
@@ -137,8 +137,8 @@ def test_deduped_sync_red_does_not_refresh_stall_ledger(tmp_path, monkeypatch):
 
     sc = _load("stall_check_for_sync_noop", SCRIPTS / "stall-check.py")
     rows = (sc.state_dir() / "actions.jsonl").read_text().splitlines()
-    assert len(rows) == 1, rows
-    assert json.loads(rows[0])["at"] == _iso(now), rows
+    assert len(rows) == 11, rows
+    assert [json.loads(r)["at"] for r in rows] == [_iso(now + h * 3600) for h in range(11)], rows
     assert len(alerts) == 1, alerts
 
     monkeypatch.setenv("KIPI_STALL_CHECK_NOW", _iso(now + 10 * 3600))
@@ -150,7 +150,7 @@ def test_deduped_sync_red_does_not_refresh_stall_ledger(tmp_path, monkeypatch):
     stalled, bars = sc.decide({"assafkip/kipi-system": (merged, opened)},
                               [], sc.read_actions(), sc._now(), {})
     assert bars["assafkip/kipi-system"] == 1.0, bars
-    assert ITEM in {r["item"] for r in stalled}, stalled
+    assert ITEM not in {r["item"] for r in stalled}, stalled
 
 
 def test_not_rerun_restack_does_not_refresh_stall_ledger(tmp_path, monkeypatch):
@@ -240,3 +240,85 @@ def test_not_run_restack_paths_do_not_refresh_stall_ledger(tmp_path, monkeypatch
     rows = (sc.state_dir() / "actions.jsonl").read_text().splitlines()
     assert len(rows) == 1, rows
     assert json.loads(rows[0])["at"] == _iso(now - 7200), rows
+
+
+def _aged_pr(tmp_path, **kw):
+    pr = {
+        "slug": "assafkip/kipi-system", "repo": "kipi-system",
+        "path": str(tmp_path), "number": 1432, "title": "Ergo build edits (ASK-7701)",
+        "url": "https://github.com/assafkip/kipi-system/pull/1432",
+        "branch": "sana/ask-7701", "head": HEAD, "base": "main",
+        "created": 1, "pushed": 1, "draft": False, "mergeable": "CONFLICTING",
+        "merge_state": "DIRTY", "ci": "red", "ci_names": ["validate"],
+        "touches_ledger": False, "provenance": "same-repo",
+        "reviewer": ("rejected", "REQUEST CHANGES"), "ladder": "",
+    }
+    pr.update(kw)
+    return pr
+
+
+def _run_one_pr(tmp_path, monkeypatch, pr, state, now):
+    monkeypatch.setenv("KIPI_PR_OWNER_STATE", str(tmp_path / "pr-owner-state.json"))
+    monkeypatch.setenv("KIPI_STALL_CHECK_STATE", str(tmp_path / "stall-state"))
+    monkeypatch.setenv("KIPI_STATE_DIR", str(tmp_path / "worker"))
+    monkeypatch.setenv("KIPI_PR_OWNER_NOW", str(now))
+    monkeypatch.setenv("KIPI_STALL_CHECK_NOW", _iso(now))
+    guard = tmp_path / "ps-archive-deny.sh"
+    guard.write_text("")
+    po = _load("pr_owner_handoff_run", SUBJECT)
+    monkeypatch.setattr(po, "archive_guard", lambda: guard)
+    monkeypatch.setattr(po, "floor_desc", lambda: "APPROVE")
+    monkeypatch.setattr(po, "archived", lambda *a: False)
+    monkeypatch.setattr(po, "fleet_repos", lambda root=None: ([("fx", str(tmp_path), "")], ""))
+    monkeypatch.setattr(po, "sync_repos", lambda *a: [])
+    monkeypatch.setattr(po, "slug_for", lambda *a: pr["slug"])
+    monkeypatch.setattr(po, "ladder_check", lambda p: p.get("ladder") or "")
+    monkeypatch.setattr(po, "read_ticket", lambda ident: {
+        "id": ident, "state_type": "backlog", "state_name": "Backlog"})
+    monkeypatch.setattr(po, "normalize", lambda *a, **k: dict(pr))
+    monkeypatch.setattr(po, "gh_json", lambda argv: [{"number": pr["number"]}]
+                        if argv[:2] == ["pr", "list"] else {})
+    real_run = po.run
+
+    def fake_run(argv, timeout=120, env=None, cwd=None):
+        argv = [str(a) for a in argv]
+        if len(argv) > 2 and argv[1].endswith("stall-check.py") and argv[2] == "record":
+            return real_run(argv, timeout=timeout, env=env, cwd=cwd)
+        return 1, "", "unexpected subprocess: " + " ".join(argv)
+
+    monkeypatch.setattr(po, "run", fake_run)
+    po.state_path().write_text(json.dumps(state))
+    assert po._run(["--apply"]) == 0
+    return po
+
+
+def test_ladder_owned_pr_is_recorded_on_every_pass(tmp_path, monkeypatch):
+    now = int(datetime.fromisoformat("2026-12-25T12:00:00+00:00").timestamp())
+    pr = _aged_pr(tmp_path, ladder="cap-ladder owns it: ASK-7701 holds reviewcap")
+    po = _run_one_pr(tmp_path, monkeypatch, pr, {}, now)
+    sc = _load("stall_check_for_ladder", SCRIPTS / "stall-check.py")
+    row = sc.read_actions().get("assafkip/kipi-system#1432")
+    assert row and row["action"] == "ladder", row
+    assert row["consumer"] == sc.CONSUMER_PR, row
+
+    monkeypatch.setenv("KIPI_STALL_CHECK_NOW", _iso(now + 5 * 3600))
+    po2 = _load("pr_owner_handoff_run_second", SUBJECT)
+    monkeypatch.setattr(po2, "run", po.run)
+    ok, what, _write = po2.act(pr, {"action": "ladder", "reason": pr["ladder"]}, {}, now + 5 * 3600)
+    assert ok, what
+    rows = (sc.state_dir() / "actions.jsonl").read_text().splitlines()
+    assert len(rows) == 2, rows
+    assert json.loads(rows[-1])["at"] == _iso(now + 5 * 3600), rows
+
+
+def test_outside_filed_pr_is_recorded_on_every_pass(tmp_path, monkeypatch):
+    now = int(datetime.fromisoformat("2026-12-25T12:00:00+00:00").timestamp())
+    pr = _aged_pr(tmp_path, number=1090, branch="add-floo-integration",
+                  title="Add Floo as an optional MCP server", provenance="fork")
+    key = "assafkip/kipi-system#1090"
+    state = {"outside": {key: {"head": HEAD, "at": now - 3600, "ticket": "ASK-7162"}}}
+    _run_one_pr(tmp_path, monkeypatch, pr, state, now)
+    sc = _load("stall_check_for_outside", SCRIPTS / "stall-check.py")
+    row = sc.read_actions().get(key)
+    assert row and row["action"] == "outside-filed", row
+    assert row["consumer"] == sc.CONSUMER_PR, row

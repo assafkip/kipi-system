@@ -1774,12 +1774,14 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
 # ---------------------------------------------------------------- main
 
 WRITES = ("outside", "sync-red", "restack", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
+STALL_HANDOFFS = ("outside-filed", "ladder", "sync-red")
+RUNS = WRITES + STALL_HANDOFFS
 
 
 def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
     """Apply one decision, then report fresh work to stall-check."""
     ok, what, write, fresh = _act(pr, d, state, now)
-    if ok and fresh and d["action"] in WRITES:
+    if ok and (d["action"] in STALL_HANDOFFS or (fresh and d["action"] in WRITES)):
         rc, out, err = record_stall_action(pr, d["action"])
         if rc != 0:
             detail = " ".join((err or out).split())[-160:]
@@ -1942,7 +1944,7 @@ def _run(argv=None) -> int:
                 n_unreadable += 1
             if d["action"] == "review":
                 review_left -= 1
-            if d["action"] not in WRITES:
+            if d["action"] not in RUNS:
                 print(f"{d['action']} {tag}: {d['reason']}")
                 continue
             if mode == "dry":
