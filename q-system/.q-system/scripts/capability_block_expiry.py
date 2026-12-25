@@ -983,7 +983,12 @@ def _remember_restored_park(identifier: str, since: str,
         if not isinstance(record, dict):
             record = {}
         record["since"] = since
-        record.setdefault("recorded_at", datetime.now(timezone.utc).isoformat())
+        # REFRESHED, never kept from an earlier restore (PR #1668 review, round
+        # 8 finding 2). `recorded_at` is the only thing dating an UNKEYED record
+        # against a label event, so a second restore on the same ticket that
+        # inherited the first one's timestamp would be dated before its own
+        # event and thrown away by _restored_park_from_disk.
+        record["recorded_at"] = datetime.now(timezone.utc).isoformat()
         if label_event:
             record["label_event"] = label_event
         records[identifier] = record
@@ -1007,7 +1012,12 @@ def _restored_park_from_disk(identifier: str, latest: str) -> str | None:
     if event is not None:
         return since if event == latest_dt else None
     recorded = _iso_time(record.get("recorded_at"))
-    if recorded is None or latest_dt < recorded:
+    # THE RECORD IS WRITTEN AFTER THE RESTORE IT DESCRIBES, so its own event is
+    # at or before `recorded_at`; a label event NEWER than the record is a
+    # different, later park and must not inherit this boundary (PR #1668 review,
+    # round 8 finding 2 -- the comparison used to run the other way and rejected
+    # every unkeyed record, the exact case this file writes one for).
+    if recorded is None or latest_dt > recorded:
         return None
     # The restore was recorded without its server event. Pin it now so a later
     # genuine re-park cannot reuse this boundary.
@@ -1179,6 +1189,13 @@ def _unblock_committed_anyway(reader, identifier: str) -> bool:
     duplicate is the progress note, against a ticket that is genuinely cleared
     and moved. The state it replaces -- open, unblocked, never retried -- is
     worse than a second note.
+
+    THE RACER THAT RESTORES IS NOT THAT CASE (round 8 finding 1). A sweep whose
+    own route post failed puts the block BACK, so the ticket is not "genuinely
+    cleared and moved", it is Done and parked. The absence read here cannot see
+    that -- it happens before the posts -- so unblock_then_post reads the label
+    once more AFTER them and reports a failed removal rather than `cleared`.
+    Neither read makes the race impossible; together they stop it being silent.
     """
     if reader is None:
         return False
@@ -1231,10 +1248,12 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "",
         rc, detail = 124, f"unblock timed out after {exc.timeout}s"
     if rc == ls_exit_noop():
         return NOOP, rc, detail
+    committed_anyway = False
     if rc != 0 and _unblock_committed_anyway(reader, identifier):
         detail = (f"{detail}; the block label is gone on read-back, so the removal "
                   "committed before this client gave up")
         rc = 0
+        committed_anyway = True
     if rc != 0:
         return FAILED, rc, detail
     if claim:
@@ -1333,6 +1352,24 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "",
             f"{detail}; {'; '.join(rejected)}; {why}; the block label could NOT be "
             "restored, so the ticket is open, unblocked, and no parked-only sweep "
             "will retry it")
+    if committed_anyway:
+        # THE READ-BACK PROVED THE LABEL WAS OFF, NEVER WHOSE REMOVAL DID IT
+        # (PR #1668 review, round 8 finding 1). The ambiguous case is a
+        # concurrent sweep that removed the label, failed its own route post and
+        # restored the block -- onto a ticket this run has by now moved to Done.
+        # Only the rescued path pays for this second read, because an rc 0
+        # unblock is already attributable to this run by linear-sync's host lock.
+        # Reporting `cleared` on a ticket whose block is BACK is the one state
+        # nothing downstream reconsiders, so it is reported as a failed removal:
+        # unblock_failed counts it, still_blocked carries it, the run exits
+        # EXIT_PARTIAL and Sana's triage gets the line. An unreadable second read
+        # changes nothing -- it is not evidence the label came back.
+        if _block_label_present(reader, identifier) is True:
+            notes = "; ".join(rejected + [
+                "the block label is BACK on read-back after the posts, so the removal this "
+                "client could not confirm was a concurrent sweep's and that sweep restored "
+                "it; the Done move and the note were already written here"])
+            return FAILED, rc, f"{detail}; {notes}"
     return (CLEARED_SILENT, rc, f"{detail}; " + "; ".join(rejected)) if rejected else (CLEARED, rc, detail)
 
 
@@ -1549,6 +1586,13 @@ def route_merged(identifier: str, url: str, apply: bool, ls=None,
         if _rc != 0:
             return (f"merged PR {url}: the block removal did NOT finish ({detail[:200]}); "
                     "no Done move or restore was attempted", outcome)
+        if "BACK on read-back" in detail:
+            # The Done move DID finish here, so neither line above is true of it
+            # (PR #1668 review, round 8 finding 1 -- a fix that leaves the report
+            # claiming the Done move failed trades one false line for another).
+            return (f"merged PR {url}: the ticket was moved to Done, but the block label is "
+                    f"back on and this run's removal was a concurrent sweep's ({detail[:200]})",
+                    outcome)
         return (f"merged PR {url}: the Done move did NOT finish and the block was restored "
                 f"({detail[:200]})", outcome)
     if outcome == CLEARED_SILENT:
