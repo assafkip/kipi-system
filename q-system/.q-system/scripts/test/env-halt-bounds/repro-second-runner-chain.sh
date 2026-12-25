@@ -123,6 +123,8 @@ SH
 chmod +x "$STUB"/* "$WORK/notify.sh"
 # Kimi builds through bedrock_review.py, not opencode. Give it a local Converse
 # endpoint and the closed-box helpers, so no scenario reaches real Bedrock.
+# LAST on PYTHONPATH: the order's verify puts its own sitecustomize first and runs the next one
+# after it. In front, this one hid it, and verify saw no real script run (2026-12-25).
 KIMI="$WORK/kimi"; mkdir -p "$KIMI/py"
 cat > "$KIMI/aws" <<'SH'
 #!/usr/bin/env bash
@@ -181,7 +183,7 @@ in_fixture() {  # in_fixture <name> <command...>: run it on this scenario's repo
     KIPI_PR_REVIEWER="bash $WORK/fake-reviewer.sh" KIPI_FLEET_CLAUDE="$WORK/stub/claude" KIPI_FLEET_API_KEYS="${FIXTURE_API_KEYS:-1}" \
     KIPI_OPENCODE_BIN="$WORK/stub/opencode" KIPI_BEDROCK_PROBE=true KIPI_ROUTE_SEAT="${FIXTURE_ROUTE_SEAT-claude}" \
     KIPI_AWS_BIN="$WORK/kimi/aws" KIPI_SANDBOX_BIN="$WORK/kimi/sandbox" \
-    PYTHONPATH="$WORK/kimi/py${PYTHONPATH:+:$PYTHONPATH}" TEST_KIMI_STATE="$kstate" \
+    PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$WORK/kimi/py" TEST_KIMI_STATE="$kstate" \
     TEST_CALLS="$WORK/calls-$name" KIPI_NOTIFY="$WORK/notify.sh" TEST_NOTIFY_LOG="$WORK/notify-$name.log" \
     KIPI_CONVERGE_WORKER="bash $WORKER" "$@" 2>&1
 }
