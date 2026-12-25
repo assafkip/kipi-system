@@ -25,6 +25,8 @@ import time
 import unittest
 from pathlib import Path
 
+import pytest
+
 QS = Path(__file__).resolve().parents[1]
 ROOT = QS.parents[1]
 SCRIPTS = QS / "scripts"
@@ -199,6 +201,8 @@ class Door(unittest.TestCase):
         argv = (self.tmp / "cx.argv").read_text().splitlines() if (self.tmp / "cx.argv").exists() else []
         return r, argv
 
+    # Its second half skips on Linux, so GitHub counts one test fewer than this Mac.
+    @pytest.mark.mac_only
     def test_the_scratch_box_opens_one_folder(self):
         tree, scratch = self.tmp / "tree", self.tmp / "scratch"
         tree.mkdir()
