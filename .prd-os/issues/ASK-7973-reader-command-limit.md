@@ -1,7 +1,7 @@
 ---
 id: ASK-7973-reader-command-limit
 title: No command of a reviewer eats the read
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7973
 allowed_files:
@@ -53,3 +53,50 @@ Live check: grep -rhE --include='*.log' 'review-command-limit: ended a command o
 
 <!-- Check each box when it ships. -->
 - [x] No command of a reviewer eats the read
+
+## Amendments
+
+### 2026-12-24T22:47:02Z
+Reason: First read: a lone command replaces its shell and was missed; the selector counts it now
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/review-command-limit.py', 'q-system/.q-system/tests/test_review_command_limit.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'q-system/.q-system/tests/test_review_ci_state.py', 'q-system/.q-system/tests/test_review_lean.py', 'q-system/.q-system/hold-label-consumers.json', 'q-system/output/rca/rca-reader-time-goes-into-own-commands-2026-12-24.md']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_review_command_limit.py', 'bash q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'python3 -m pytest -q q-system/.q-system/tests/test_review_ci_state.py']
+- disallowed_files: []
+- run_step: grep -rhE --include='*.log' 'review-command-limit: ended a command of the reviewer after' "$HOME/.local/state/kipi" | tail -3 | grep .
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/review-command-limit.py', 'q-system/.q-system/tests/test_review_command_limit.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'q-system/.q-system/tests/test_review_ci_state.py', 'q-system/.q-system/tests/test_review_lean.py', 'q-system/.q-system/hold-label-consumers.json', 'q-system/output/rca/rca-reader-time-goes-into-own-commands-2026-12-24.md']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_review_command_limit.py', 'bash q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'python3 -m pytest -q q-system/.q-system/tests/test_review_ci_state.py']
+- disallowed_files: []
+- run_step: grep -rhE --include='*.log' 'review-command-limit: ended a command of the reviewer after' "$HOME/.local/state/kipi" | tail -3 | grep .
+
+### 2026-12-24T23:33:08Z
+Reason: Second read: a lone command in the first minute was missed; the selector takes every leader below the reader now
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/review-command-limit.py', 'q-system/.q-system/tests/test_review_command_limit.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'q-system/.q-system/tests/test_review_ci_state.py', 'q-system/.q-system/tests/test_review_lean.py', 'q-system/.q-system/hold-label-consumers.json', 'q-system/output/rca/rca-reader-time-goes-into-own-commands-2026-12-24.md']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_review_command_limit.py', 'bash q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'python3 -m pytest -q q-system/.q-system/tests/test_review_ci_state.py']
+- disallowed_files: []
+- run_step: grep -rhE --include='*.log' 'review-command-limit: ended a command of the reviewer after' "$HOME/.local/state/kipi" | tail -3 | grep .
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/review-command-limit.py', 'q-system/.q-system/tests/test_review_command_limit.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'q-system/.q-system/tests/test_review_ci_state.py', 'q-system/.q-system/tests/test_review_lean.py', 'q-system/.q-system/hold-label-consumers.json', 'q-system/output/rca/rca-reader-time-goes-into-own-commands-2026-12-24.md']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_review_command_limit.py', 'bash q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'python3 -m pytest -q q-system/.q-system/tests/test_review_ci_state.py']
+- disallowed_files: []
+- run_step: grep -rhE --include='*.log' 'review-command-limit: ended a command of the reviewer after' "$HOME/.local/state/kipi" | tail -3 | grep .
+
+### 2026-12-24T23:54:16Z
+Reason: the RCA of the three refusals is part of the change
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/review-command-limit.py', 'q-system/.q-system/tests/test_review_command_limit.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'q-system/.q-system/tests/test_review_ci_state.py', 'q-system/.q-system/tests/test_review_lean.py', 'q-system/.q-system/hold-label-consumers.json', 'q-system/output/rca/rca-reader-time-goes-into-own-commands-2026-12-24.md']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_review_command_limit.py', 'bash q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'python3 -m pytest -q q-system/.q-system/tests/test_review_ci_state.py']
+- disallowed_files: []
+- run_step: grep -rhE --include='*.log' 'review-command-limit: ended a command of the reviewer after' "$HOME/.local/state/kipi" | tail -3 | grep .
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/review-command-limit.py', 'q-system/.q-system/tests/test_review_command_limit.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'q-system/.q-system/tests/test_review_ci_state.py', 'q-system/.q-system/tests/test_review_lean.py', 'q-system/.q-system/hold-label-consumers.json', 'q-system/output/rca/rca-reader-time-goes-into-own-commands-2026-12-24.md', 'q-system/output/rca/rca-ask7973-pr1735-three-rounds-2026-12-24.md']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_review_command_limit.py', 'bash q-system/.q-system/scripts/test/test-review-late-verdict.sh', 'python3 -m pytest -q q-system/.q-system/tests/test_review_ci_state.py']
+- disallowed_files: []
+- run_step: grep -rhE --include='*.log' 'review-command-limit: ended a command of the reviewer after' "$HOME/.local/state/kipi" | tail -3 | grep .
