@@ -4996,15 +4996,24 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   # comment; .sana-already-done would also move the ticket to Done. Remove the
   # link before either read below. `-f` still rejects directories, FIFOs and
   # devices, and the target itself is never opened.
+  #
+  # FAIL CLOSED (review round 2): an unlink can fail. The old code ignored its
+  # status and then read the surviving link. The read conditions below therefore
+  # also require a non-link, so a sentinel that could not be removed is not read.
+  sentinel_is_plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
   for _sentinel in .sana-already-done .sana-needs-scope .sana-blocked-capability; do
     if [ -L "$TREE/$_sentinel" ]; then
-      say "$ISSUE: $_sentinel ignored, it is a symlink; consumed without reading"
-      rm -f "$TREE/$_sentinel"
+      if rm -f "$TREE/$_sentinel" 2>/dev/null \
+         && [ ! -e "$TREE/$_sentinel" ] && [ ! -L "$TREE/$_sentinel" ]; then
+        say "$ISSUE: $_sentinel ignored, it is a symlink; consumed without reading"
+      else
+        say "$ISSUE: $_sentinel ignored, it is a symlink that could not be removed; not read"
+      fi
     fi
   done
   unset _sentinel
   ALREADY_DONE_WHY=""
-  if [ -f "$TREE/.sana-already-done" ]; then
+  if sentinel_is_plain "$TREE/.sana-already-done"; then
     # Whitespace-only counts as empty. NO PLACEHOLDER: a claim with no evidence is
     # not a verification, so it is consumed, said, and the run takes the ordinary
     # no-PR path (PR #1293 review r1: a placeholder string closed an issue on nothing).
@@ -5014,7 +5023,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       say "$ISSUE: .sana-already-done ignored, it holds no evidence; counted as a normal no-PR run"
       ALREADY_DONE_WHY=""
     fi
-    if [ -f "$TREE/.sana-blocked-capability" ] || [ -f "$TREE/.sana-needs-scope" ]; then
+    if sentinel_is_plain "$TREE/.sana-blocked-capability" || sentinel_is_plain "$TREE/.sana-needs-scope"; then
       say "$ISSUE: .sana-already-done ignored, the run also wrote a refusal file and the refusal wins"
       ALREADY_DONE_WHY=""
     fi
@@ -5026,9 +5035,11 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   else
     DISPUTED=""
   fi
-  if [ -f "$TREE/.sana-blocked-capability" ]; then
+  # A symlink that survived the unlink above is not a refusal. Reading it would
+  # follow the link, so only a plain file selects the refusal path.
+  if sentinel_is_plain "$TREE/.sana-blocked-capability"; then
     SENTINEL="$TREE/.sana-blocked-capability"; REFUSE_LABEL="blocked:capability"; REFUSE_KIND="capability"
-  elif [ -f "$TREE/.sana-needs-scope" ]; then
+  elif sentinel_is_plain "$TREE/.sana-needs-scope"; then
     SENTINEL="$TREE/.sana-needs-scope"; REFUSE_LABEL="needs-scope"; REFUSE_KIND="scope"
   fi
   # Capability is checked FIRST: a run that wrote both is telling us the spec is
@@ -5241,7 +5252,18 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
         CAP_PROBE="$(read_capability_probe "$TREE/.codex-blocked-capability.probe")"
       fi
       rm -f "$TREE/.codex-blocked-capability.probe"
-      if [ -f "$TREE/.codex-blocked-capability" ]; then
+      # Same rule as Sana's sentinels: Codex can leave a symlink too, and the
+      # old -f/head pair followed it into a permanent Linear comment. Remove it
+      # before the read; if the unlink fails, the read below must not happen.
+      if [ -L "$TREE/.codex-blocked-capability" ]; then
+        if rm -f "$TREE/.codex-blocked-capability" 2>/dev/null \
+           && [ ! -e "$TREE/.codex-blocked-capability" ] && [ ! -L "$TREE/.codex-blocked-capability" ]; then
+          say "$ISSUE: .codex-blocked-capability ignored, it is a symlink; consumed without reading"
+        else
+          say "$ISSUE: .codex-blocked-capability ignored, it is a symlink that could not be removed; not read"
+        fi
+      fi
+      if sentinel_is_plain "$TREE/.codex-blocked-capability"; then
         CODEX_WHY="$(head -c 1500 "$TREE/.codex-blocked-capability" 2>/dev/null)"
         [ -n "$CODEX_WHY" ] || CODEX_WHY="the Codex run refused but recorded no reason"
         # Consumed for the same reason Sana's is: it is untracked, and the

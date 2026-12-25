@@ -34,6 +34,7 @@ OPS="$WORK/ops.jsonl"
 : > "$OPS"
 BOARD_FILE="$WORK/board.json"
 PRIVATE='lin_api_PRIVATE_DO_NOT_PUBLISH'
+CODEX_PRIVATE='lin_api_CODEX_PRIVATE_DO_NOT_PUBLISH'
 
 cat > "$WORK/fixture-server.py" <<'PY'
 import json, os
@@ -146,7 +147,33 @@ fi
 if grep -q 'ASK-934' <<<\"\$*\"; then
   printf '%s' '$PRIVATE' > .sana-needs-scope
 fi
-if grep -q 'ASK-935' <<<\"\$*\"; then
+if grep -q 'ASK-935' <<<"\$*"; then
+  printf '%s' '$PRIVATE' > .sana-blocked-capability
+fi
+# Failed-unlink cases: the link is in place when the worker reads it, but the
+# directory is not writable, so the worker's rm -f cannot remove it. The target
+# must still not be read.
+if grep -q 'ASK-936' <<<"\$*"; then
+  printf '%s' '$PRIVATE' > "$WORK/private-already-fail"
+  ln -s "$WORK/private-already-fail" .sana-already-done
+  chmod 0555 .
+fi
+if grep -q 'ASK-937' <<<"\$*"; then
+  printf '%s' '$PRIVATE' > "$WORK/private-scope-fail"
+  ln -s "$WORK/private-scope-fail" .sana-needs-scope
+  chmod 0555 .
+fi
+if grep -q 'ASK-938' <<<"\$*"; then
+  printf '%s' '$PRIVATE' > "$WORK/private-capability-fail"
+  ln -s "$WORK/private-capability-fail" .sana-blocked-capability
+  chmod 0555 .
+fi
+# Codex handoff cases: Sana's regular capability sentinel triggers the handoff.
+if grep -q 'ASK-939' <<<"\$*"; then
+  printf '%s' '$CODEX_PRIVATE' > "$WORK/private-codex"
+  printf '%s' '$PRIVATE' > .sana-blocked-capability
+fi
+if grep -q 'ASK-940' <<<"\$*"; then
   printf '%s' '$PRIVATE' > .sana-blocked-capability
 fi
 exit 0
@@ -155,8 +182,16 @@ cat > "$STUB/gh" <<'SH'
 #!/usr/bin/env bash
 exit 0
 SH
-cat > "$WORK/fake-codex.sh" <<'SH'
+cat > "$WORK/fake-codex.sh" <<SH
 #!/usr/bin/env bash
+if grep -q 'ASK-939' <<<"\$*"; then
+  ln -s "$WORK/private-codex" .codex-blocked-capability
+  exit 0
+fi
+if grep -q 'ASK-940' <<<"\$*"; then
+  printf '%s' '$CODEX_PRIVATE' > .codex-blocked-capability
+  exit 0
+fi
 printf '%s' "codex has no credential for the target host either" > .codex-blocked-capability
 exit 0
 SH
@@ -228,6 +263,47 @@ assert_symlink_not_read() {  # assert_symlink_not_read <label> <issue> <name> <s
     bad "$label: symlink is consumed" "left on disk at $(sentinel_exists "$state" "$name")"
   else
     ok "$label: symlink is consumed"
+  fi
+}
+
+assert_failed_unlink_not_read() {  # assert_failed_unlink_not_read <label> <issue> <tree> <output>
+  local label="$1" issue="$2" tree="$3" out="$4" ops
+  chmod -R u+w "$tree" 2>/dev/null || true
+  ops="$(cat "$OPS")"
+  if grep -q "$PRIVATE" <<<"$ops"; then
+    bad "$label: failed unlink target is not published" "THE DEFECT: the private token reached Linear ops: $(tr '\n' '|' <<<"$ops" | cut -c1-600)"
+  else
+    ok "$label: failed unlink target is not published"
+  fi
+  if grep -q 'could not be removed; not read' <<<"$out"; then
+    ok "$label: the worker says the surviving symlink was not read"
+  else
+    bad "$label: the worker says the surviving symlink was not read" "Output: $(tr '\n' '|' <<<"$out" | cut -c1-600)"
+  fi
+}
+
+assert_codex_symlink_not_read() {  # assert_codex_symlink_not_read <issue> <state> <output>
+  local issue="$1" state="$2" out="$3" ops
+  ops="$(cat "$OPS")"
+  if grep -q "$CODEX_PRIVATE" <<<"$ops"; then
+    bad "codex-capability: symlink target is not published" "THE DEFECT: the Codex private token reached Linear ops: $(tr '\n' '|' <<<"$ops" | cut -c1-600)"
+  else
+    ok "codex-capability: symlink target is not published"
+  fi
+  if grep -q 'handing to the Codex runner' <<<"$out"; then
+    ok "codex-capability: the Codex handoff really ran"
+  else
+    bad "codex-capability: the Codex handoff really ran" "Output: $(tr '\n' '|' <<<"$out" | cut -c1-600)"
+  fi
+  if grep -q 'ignored, it is a symlink' <<<"$out"; then
+    ok "codex-capability: the worker names the symlink and ignores it"
+  else
+    bad "codex-capability: the worker names the symlink and ignores it" "Output: $(tr '\n' '|' <<<"$out" | cut -c1-600)"
+  fi
+  if [ -n "$(sentinel_exists "$state" .codex-blocked-capability)" ]; then
+    bad "codex-capability: symlink is consumed" "left on disk at $(sentinel_exists "$state" .codex-blocked-capability)"
+  else
+    ok "codex-capability: symlink is consumed"
   fi
 }
 
@@ -310,6 +386,61 @@ if [ -n "$(sentinel_exists "$STATE6" .sana-blocked-capability)" ]; then
   bad "blocked-capability control: regular sentinel is consumed"
 else
   ok "blocked-capability control: regular sentinel is consumed"
+fi
+
+# RUN 7 -- the .sana-already-done symlink cannot be unlinked.
+SKEL7="$(new_skel "$WORK/run7")"; STATE7="$WORK/state7"
+OUT7="$(start_case 7 ASK-936 "$SKEL7" "$STATE7")"
+assert_dispatched ASK-936 "$OUT7"
+assert_failed_unlink_not_read "already-done failed unlink" ASK-936 "$STATE7" "$OUT7"
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-936' | grep -q 'sid-done'; then
+  bad "already-done failed unlink: does not move the issue to Done"
+else
+  ok "already-done failed unlink: does not move the issue to Done"
+fi
+
+# RUN 8 -- the .sana-needs-scope symlink cannot be unlinked.
+SKEL8="$(new_skel "$WORK/run8")"; STATE8="$WORK/state8"
+OUT8="$(start_case 8 ASK-937 "$SKEL8" "$STATE8")"
+assert_dispatched ASK-937 "$OUT8"
+assert_failed_unlink_not_read "needs-scope failed unlink" ASK-937 "$STATE8" "$OUT8"
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-937' | grep -q 'lid-needs-scope'; then
+  bad "needs-scope failed unlink: does not apply the needs-scope label"
+else
+  ok "needs-scope failed unlink: does not apply the needs-scope label"
+fi
+
+# RUN 9 -- the .sana-blocked-capability symlink cannot be unlinked.
+SKEL9="$(new_skel "$WORK/run9")"; STATE9="$WORK/state9"
+OUT9="$(start_case 9 ASK-938 "$SKEL9" "$STATE9")"
+assert_dispatched ASK-938 "$OUT9"
+assert_failed_unlink_not_read "blocked-capability failed unlink" ASK-938 "$STATE9" "$OUT9"
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-938' | grep -q 'lid-blocked-capability'; then
+  bad "blocked-capability failed unlink: does not apply the blocked label"
+else
+  ok "blocked-capability failed unlink: does not apply the blocked label"
+fi
+
+# RUN 10 -- the Codex capability sentinel is a symlink.
+SKEL10="$(new_skel "$WORK/run10")"; STATE10="$WORK/state10"
+OUT10="$(start_case 10 ASK-939 "$SKEL10" "$STATE10")"
+assert_dispatched ASK-939 "$OUT10"
+assert_codex_symlink_not_read ASK-939 "$STATE10" "$OUT10"
+
+# RUN 11 -- control: a regular Codex capability sentinel with the same content.
+SKEL11="$(new_skel "$WORK/run11")"; STATE11="$WORK/state11"
+OUT11="$(start_case 11 ASK-940 "$SKEL11" "$STATE11")"
+assert_dispatched ASK-940 "$OUT11"
+if grep '"op": "commentCreate"' "$OPS" | grep 'ASK-940' | grep -q "$CODEX_PRIVATE"; then
+  ok "codex-capability control: regular content is still posted"
+else
+  bad "codex-capability control: regular content is still posted" \
+      "Ops: $(tr '\n' '|' < "$OPS" | cut -c1-700); output: $(tr '\n' '|' <<<"$OUT11" | cut -c1-400)"
+fi
+if [ -n "$(sentinel_exists "$STATE11" .codex-blocked-capability)" ]; then
+  bad "codex-capability control: regular sentinel is consumed"
+else
+  ok "codex-capability control: regular sentinel is consumed"
 fi
 
 echo "  $PASS passed, $FAIL failed"
