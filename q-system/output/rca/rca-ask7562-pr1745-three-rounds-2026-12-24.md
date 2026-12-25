@@ -36,7 +36,7 @@ A wrong entry that is missing keeps a folder. A wrong entry that is present dele
 
 - `python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_disk_janitor_test_repos.py q-system/.q-system/tests/test_disk_janitor_test_addresses.py`: `60 passed` in 83.69 s.
 - The hollow test that the second reader named goes red now when its commit is taken out: `1 failed, 56 deselected`.
-- A dry run on the real folders at 7:34 PM lists no folder of unknown shape with a real identity. 21 listed folders hold commits by `ci@kipi.invalid`; all have the known shape of the updater test (`inst`, `out`, `skel`), a rule that main already has.
+- A full dry run on the real folders at 7:42 PM (exit 0) lists no folder of unknown shape with a real identity. 21 listed folders hold commits by `ci@kipi.invalid`; all have the known shape of the updater test (`inst`, `out`, `skel`), a rule that main already has.
 
 ## Contributing factors
 
