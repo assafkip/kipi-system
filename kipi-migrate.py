@@ -30,7 +30,10 @@ from pathlib import Path
 # --- Constants ---
 
 SKELETON_DIR = os.path.dirname(os.path.abspath(__file__))
-SKELETON_REMOTE = "https://github.com/assafkip/kipi-system.git"
+# No SKELETON_REMOTE constant here: the subtree add at add_subtree() pulls from SKELETON_DIR
+# (the local checkout), not a remote URL, on purpose -- the leak gate scans the local tree, so
+# pulling from GitHub changed the verdict (see the comment at add_subtree). A KIPI_SKELETON_REMOTE
+# read here was a dead write (GitHub issue #2 PR A, review round 2).
 
 REQUIRED_CLAUDE_DIRS = [
     ".claude/agents",
@@ -51,6 +54,10 @@ RULES_FRONTMATTER_PATTERN = re.compile(
 
 # Files that must never be in .claude/skills/ (old location)
 OLD_SKILLS_INDICATOR = ".claude/skills"
+# The one skill that lives there on purpose (ASK-7958, RULE-2026-12-23-VERIFYHOME): a
+# cloud session loads a repo's own .claude/skills and no marketplace plugin, so the
+# repo's verify skill is reachable nowhere else. Removing the folder whole deleted it.
+REPO_OWNED_SKILLS = {"verify"}
 
 # Coding standards checks
 BASH_SHEBANG = "#!/bin/bash"
@@ -66,6 +73,30 @@ def log(msg, verbose=False, level="INFO"):
     prefix = colors.get(level, "") + f"[{level}]" + reset
     if level in ("PASS", "FAIL", "WARN", "FIX") or verbose:
         print(f"  {prefix} {msg}")
+
+
+def reached_through_link(skills_dir):
+    """True when .claude/skills, or .claude itself, is a link: its files are not ours."""
+    return os.path.islink(skills_dir) or os.path.islink(os.path.dirname(skills_dir))
+
+
+def old_skill_entries(skills_dir):
+    """What the old skills location still holds, minus the repo's own skills."""
+    if not os.path.isdir(skills_dir) or reached_through_link(skills_dir):
+        return []
+    return sorted(n for n in os.listdir(skills_dir) if n not in REPO_OWNED_SKILLS)
+
+
+def remove_old_skills(skills_dir):
+    """Remove only the old copies. A link is unlinked, never followed."""
+    for name in old_skill_entries(skills_dir):
+        full = os.path.join(skills_dir, name)
+        if os.path.isdir(full) and not os.path.islink(full):
+            shutil.rmtree(full)
+        else:
+            os.remove(full)
+    if not os.listdir(skills_dir):
+        os.rmdir(skills_dir)
 
 
 class MigrationContext:
@@ -137,8 +168,10 @@ def phase_audit(ctx):
             ctx.warn(f"{d}/ missing")
 
     # Old .claude/skills/ (should be plugins now)
-    if ctx.is_dir(OLD_SKILLS_INDICATOR):
-        ctx.warn(".claude/skills/ exists (old location, should be marketplace plugins)")
+    old_skills = old_skill_entries(ctx.p(OLD_SKILLS_INDICATOR))
+    if old_skills:
+        ctx.warn(".claude/skills/ holds old copies (should be marketplace plugins): "
+                 + ", ".join(old_skills))
 
     # settings.json
     if ctx.exists(".claude", "settings.json"):
@@ -250,9 +283,11 @@ def phase_struct(ctx):
 
     # Remove old .claude/skills/ if present
     old_skills = ctx.p(OLD_SKILLS_INDICATOR)
-    if os.path.isdir(old_skills):
-        ctx.fix("Removing .claude/skills/ (replaced by marketplace plugins)",
-                lambda: shutil.rmtree(old_skills))
+    if reached_through_link(old_skills):
+        ctx.warn(".claude/skills/ is reached through a link; left as it is")
+    if old_skill_entries(old_skills):
+        ctx.fix("Removing old copies from .claude/skills/ (replaced by marketplace plugins)",
+                lambda: remove_old_skills(old_skills))
 
     # Create .githooks/
     hooks_dir = ctx.p(".githooks")
@@ -387,7 +422,7 @@ def phase_claude_md(ctx):
 
     claude_path = ctx.p("CLAUDE.md")
     if not os.path.exists(claude_path):
-        ctx.warn("No CLAUDE.md - cannot fix imports. Create one manually.")
+        ctx.warn("No CLAUDE.md - cannot fix imports. Skipped; the next kipi migrate run retries this step once a CLAUDE.md exists.")
         return
 
     with open(claude_path) as f:

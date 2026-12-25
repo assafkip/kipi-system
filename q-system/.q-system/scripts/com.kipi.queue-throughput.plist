@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Every 2 hours: measure worker PRs merged and each repo's refused-since, and file ONE
+     critical line for Sana per state change when the queue stops shipping (ASK-7755).
+     TEMPLATE, not a loadable plist: install-plist.sh renders __KIPI_REPO__ and __HOME__.
+     Install: install-plist.sh com.kipi.queue-throughput (pinned by job-checkouts.json).
+
+     WHY A JOB. 11-15..12-20 the fleet was paused on credit 18 of 34 days and chief was
+     refused on hook parity for 3 weeks. Every item detector stayed quiet or counted
+     repeats; the founder noticed each stall first (RCA rca-chief-and-queue-circling,
+     Part 0 step 1).
+
+     PINNED (job-checkouts.json): it reads dispatch.log and gh, and writes only
+     ~/.local/state/kipi/queue-throughput/, never a checkout.
+
+     EVERY 2 HOURS, against a 6h window: a stall is RED 6 to 8 hours after the last
+     merge. One run measured 6.5s on 2026-12-20 (one gh call per repo). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kipi.queue-throughput</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string><string>-lc</string>
+    <string>python3 __KIPI_REPO__/q-system/.q-system/scripts/queue-throughput-watch.py run --apply</string>
+  </array>
+  <key>StartInterval</key><integer>7200</integer>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). It calls no model. -->
+    <key>KIPI_FLEET_API_KEYS</key><string>0</string>
+    <key>HOME</key><string>__HOME__</string>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>StandardOutPath</key><string>__HOME__/.config/kipi/logs/queue-throughput.out.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/logs/queue-throughput.err.log</string>
+</dict>
+</plist>

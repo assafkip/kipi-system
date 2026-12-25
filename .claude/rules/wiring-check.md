@@ -1,3 +1,26 @@
+---
+description: Done means wired end to end, with load-path proof
+paths:
+  - "plugins/**"
+  - ".claude/**"
+  - "**/*.py"
+  - "**/*.sh"
+  - "**/*.js"
+  - "**/*.ts"
+  - "**/*.plist"
+  - "**/hooks.json"
+  - ".mcp.json"
+  - "**/canonical/**"
+  - "agent-pipeline/**"
+  - "**/*.json"
+  - "**/*.yml"
+  - "**/*.yaml"
+---
+
+Rule-ID: RULE-2026-11-17-SCOPE-WIRING
+Enforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_rule_path_scope.py
+That is the skeleton's own test, `q-system/.q-system/tests/test_rule_path_scope.py`, named by absolute path so an instance whose q-system lags its rules still finds it.
+
 # Definition of Done: Fully Wired (ENFORCED)
 
 No implementation task is "done" until every change is connected end-to-end.

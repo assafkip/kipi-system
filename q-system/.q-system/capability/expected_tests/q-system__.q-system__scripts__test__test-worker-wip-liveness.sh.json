@@ -1,0 +1,8 @@
+{
+ "path": "q-system/.q-system/scripts/test/test-worker-wip-liveness.sh",
+ "runner": "bash",
+ "serial": true,
+ "serial_reason": "hit its 60s timeout when pooled 4 wide on the 4-core CI runner (ASK-5808 PR #900, validate run 45985209285); it passed in the serial gate on main",
+ "timeout_s": 180,
+ "timeout_reason": "measured 105s locally on 2026-12-21 under load 10 after L18 (ASK-3866) added 7 worker runs to a suite that measured 93s before; test-worker-wip-ceiling.sh, same shape, timed out at 60s serial on run 50876640616"
+}

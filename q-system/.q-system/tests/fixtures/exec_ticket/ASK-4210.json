@@ -1,0 +1,16 @@
+{
+  "identifier": "ASK-4210",
+  "title": "spillover defer-prd-voicegate-skeleton-2026-11-09-finding-18 (major) from prd-voicegate-skeleton-2026-11-09: d...",
+  "description": "Filed automatically by the fleet alert path. The founder is not paged for these.\n\n```\nspillover defer-prd-voicegate-skeleton-2026-11-09-finding-18 (major) from prd-voicegate-skeleton-2026-11-09: deferred finding finding-18: K6 ('each other proof writer gets its own issue') has no list, no files and no done condition, and Open questions puts o | owner sana | resolve with prd_runner spillover resolve defer-prd-voicegate-skeleton-2026-11-09-finding-18 | key lnunpoogksqi\n```\n\nRepeats of this same alert will be counted on THIS ticket rather than opening new ones. If it recurs after you close it, that is a fresh ticket and a real recurrence.\n\n<!-- kipi-alert-fingerprint: d1391b763261de91 -->",
+  "updatedAt": "2026-12-11T17:47:55.244Z",
+  "url": "https://linear.app/ask-consulting/issue/ASK-4210/spillover-defer-prd-voicegate-skeleton-2026-11-09-finding-18-major",
+  "state": {
+    "type": "completed"
+  },
+  "captured_from": "linear-graphql",
+  "merged_pr_files": {
+    "https://github.com/assafkip/kipi-system/pull/753": [
+      ".prd-os/prds/prd-voicegate-skeleton-2026-11-09.md"
+    ]
+  }
+}

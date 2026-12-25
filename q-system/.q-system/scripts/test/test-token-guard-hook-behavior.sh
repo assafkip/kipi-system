@@ -9,12 +9,16 @@
 #   3rd successful Edit to one file falsely blocked. This test pins the LEG's
 #   behavior; the wiring test pins the settings wiring.
 set -euo pipefail
+# The volume ceiling is off by default (founder 2026-11-21); this suite pins the mechanism, so it turns it on.
+export KIPI_TOKEN_GUARD_VOLUME_CEILING=1
 
 REPO_ROOT="$(cd "$(dirname "$0")/../../../.." && pwd)"
 GUARD="$REPO_ROOT/q-system/.q-system/token-guard.py"
 SESSION="tg-behavior-test-$$"
 CACHE="/tmp/claude-guard-$SESSION.json"
 FIXTURE="$(mktemp -d)"
+# The guard logs a refusal into the checkout unless told; no test leaves a file there (ASK-7854).
+export KIPI_FABLE_LEDGER_DIR="$FIXTURE/escalations"
 trap 'rm -f "$CACHE"; python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$FIXTURE"' EXIT
 
 run_guard() { # $1 = event JSON on stdin; guard runs with fixture as project dir
@@ -98,7 +102,7 @@ EOF
 echo "ok: PostToolUse failed Edit keeps the spiral counter"
 
 # --- 4) A guard-BLOCKED attempt must not escalate into a false exact-retry ---
-# Scar 3 (2026-07-02, Pure_spectrum_Q/qep_agent): at the 50-call volume ceiling,
+# Scar 3 (2026-07-02, client_b): at the 50-call volume ceiling,
 # each blocked Edit still incremented repeat_map; the 3rd blocked retry was
 # reported as "attempted this exact call 3 times" for a call that executed
 # ZERO times (exact-retry outranks volume in check order). Blocked attempts
@@ -132,7 +136,7 @@ for attempt in 1 2 3; do
   set -e
   [ "$CODE" -eq 2 ] || { echo "FAIL: ceiling attempt $attempt exited $CODE, want 2"; exit 1; }
   case "$ERR" in
-    *"attempted this exact call"*)
+    *"This exact call was already let through"*)
       echo "FAIL: attempt $attempt escalated to false exact-retry: $ERR"; exit 1;;
     *"tool calls"*) ;;
     *) echo "FAIL: attempt $attempt lost the volume message: $ERR"; exit 1;;
@@ -176,7 +180,7 @@ CODE=$?
 set -e
 [ "$CODE" -eq 2 ] || { echo "FAIL: 3rd executed identical call exited $CODE, want 2"; exit 1; }
 case "$ERR" in
-  *"attempted this exact call"*) echo "ok: exact-retry still fires for executed identical calls";;
+  *"This exact call was already let through"*) echo "ok: exact-retry still fires for executed identical calls";;
   *) echo "FAIL: 3rd executed identical call blocked with wrong reason: $ERR"; exit 1;;
 esac
 

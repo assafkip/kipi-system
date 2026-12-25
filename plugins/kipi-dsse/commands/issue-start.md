@@ -8,6 +8,10 @@ You are starting a DSSE issue. The issue id is: $ARGUMENTS
 Execute the following, in order:
 
 1. Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/issue_runner.py" load $ARGUMENTS`. The output is JSON describing the loaded spec. If the command exits non-zero, stop and report the error. Do not invent an issue spec.
+   An exit 2 with an aging list (ASK-3826) means the PRD's oldest work comes first: report the list, then rework the started issue it names instead, or promote each named spillover row to a Linear issue (`spillover-promote.py <id>`). Pass `--age-override REASON` only for an item that is obsolete; every use is logged to `.prd-os/gate-bypasses.jsonl`.
+
+   A closed issue whose code changed after its receipt does not load. Run `issue_runner.py reopen $ARGUMENTS --reason "<why>"` on the new commit instead: every receipt starts empty and the sealed commit is on the record.
+   A refusal that names `new_files` means an allowed file is not on disk and is not marked new: fix the path, or list it under `new_files`.
 
 2. Read the full spec file at the `spec_path` returned by step 1.
 

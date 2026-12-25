@@ -1,0 +1,12 @@
+{
+  "identifier": "ASK-3359",
+  "title": "decide.py:752 comment inaccurate: vouched draft does not \"skip ECHO judgment entirely\"",
+  "description": "Found during independent review of PR #393.\n\nThe comment at `q-consult/pipeline/decide.py:752` says a vouched draft \"skips ECHO judgment entirely\". In fact only prompt-echo (candidate_carried=\\[\\]) and the retired set (retired=\\[\\]) are skipped; opener_echo still runs on a vouched draft.\n\nCorrect the comment to match the implementation. Pre-existing; [decide.py](<http://decide.py>) was outside PR #393's scope, so left untouched there.",
+  "updatedAt": "2026-12-05T19:12:11.728Z",
+  "url": "https://linear.app/ask-consulting/issue/ASK-3359/decidepy752-comment-inaccurate-vouched-draft-does-not-skip-echo",
+  "state": {
+    "type": "backlog"
+  },
+  "captured_from": "linear-graphql",
+  "merged_pr_files": {}
+}

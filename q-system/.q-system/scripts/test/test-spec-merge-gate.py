@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""spec-merge-gate.py: a PR whose dsse spec is not closed at its head does not merge (ASK-4947).
+
+Three layers, all in a temp dir with a fake gh on PATH; nothing reaches GitHub.
+1. verdict(), pure: the brief's three cases plus the edges that decide them.
+2. The CLI end to end against the fake gh: exit 2 names the spec, exit 0 is silent.
+3. pr-verdict-lib.sh automerge_arm (linear-worker.sh, converge.sh): a refused spec
+   never sends `gh pr merge --auto`, and a closed one does.
+The scar: chief PR #395 merged with .prd-os/issues/gs-runtime-checkout.md in-progress.
+"""
+from __future__ import annotations
+
+import functools
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SCRIPTS = HERE.parent
+GATE = SCRIPTS / "spec-merge-gate.py"
+LIB = SCRIPTS / "pr-verdict-lib.sh"
+
+spec = importlib.util.spec_from_file_location("spec_merge_gate", GATE)
+g = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+
+FAILS: list[str] = []
+PASSED: list[str] = []
+BEGAN = time.perf_counter()
+
+
+def check(name, got, want):
+    if got == want:
+        PASSED.append(name)
+        print(f"  ok   {name}")
+    else:
+        print(f"  FAIL {name}: got {got!r}, want {want!r}")
+        FAILS.append(name)
+
+
+def pr(branch="gs/gs-runtime-checkout", title="Pinned runtime checkout", body=""):
+    return {"number": "395", "head": "a75249aa0000", "branch": branch, "title": title, "body": body}
+
+
+def reader(statuses):
+    return lambda sid: statuses.get(sid, "missing")
+
+
+CODE = [("modified", "scripts/runtime_checkout.py"), ("modified", "tests/test_gs.py")]
+
+print("-- verdict(), the brief's three cases")
+why = g.verdict(pr(), CODE, {"gs-runtime-checkout", "gs-other"}, reader({"gs-runtime-checkout": "in-progress"}))
+check("PR whose branch names an in-progress spec is refused", why.startswith("spec-merge-gate: REFUSED PR #395"), True)
+check("... and the refusal names the spec and its status",
+      ".prd-os/issues/gs-runtime-checkout.md reads status: in-progress" in why, True)
+check("the same PR with the spec closed merges",
+      g.verdict(pr(), CODE, {"gs-runtime-checkout"}, reader({"gs-runtime-checkout": "closed"})), "")
+split = [("added", ".prd-os/issues/a-one.md"), ("added", ".prd-os/issues/a-two.md"), ("added", ".prd-os/prds/p.md")]
+check("a split PR that adds open specs merges",
+      g.verdict(pr(branch="plan/split-p", title="PRD p split into 2 issues"), split, {"a-one", "a-two"},
+                reader({"a-one": "open", "a-two": "open"})), "")
+
+print("-- verdict(), several PRs on one ticket (ASK-4947)")
+tick, two = pr("sana/ask-7444-janitor", "A janitor rule (ASK-7444)"), ("added", ".prd-os/issues/ASK-7444-janitor.md")
+ids = {"ASK-7444", "ASK-7444-janitor"}
+shut = {"ASK-7444": "closed"}
+asked = functools.partial(g.verdict, own_order=True)
+said = asked(tick, CODE, ids, reader(shut))
+check("an order that another PR closed does not cover this one", "another PR closed it" in said, True)
+check("... and the line names both ways out", ("reopen ASK-7444 " in said, "ASK-7444-<word>.md" in said), (True, True))
+check("... and an unattended road, which can bring no order, is not held for it",
+      g.verdict(tick, CODE, {"ASK-7444"}, reader(shut)), "")
+check("the ticket's order closed in this PR merges",
+      asked(tick, CODE + [("modified", ".prd-os/issues/ASK-7444.md")], {"ASK-7444"}, reader(shut)), "")
+check("a PR of notes only needs no order of its own",
+      asked(tick, [("added", ".prd-os/reviews/ASK-7444/n.json")], {"ASK-7444"}, reader(shut)), "")
+check("a second order, closed here, merges while the first PR's order is still open",
+      asked(tick, CODE + [two], ids, reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})), "")
+check("... also when the body refers to the ticket, as PR #1644 does",
+      asked({**tick, "body": "Refs ASK-7444"}, CODE + [two], ids,
+                reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})), "")
+for state in ("open", "in-progress"):
+    check(f"a second order that reads {state} is refused",
+          f"ASK-7444-janitor.md reads status: {state}" in
+          asked(tick, CODE + [two], ids, reader({**shut, "ASK-7444-janitor": state})), True)
+check("another ticket's order does not stand in for this one",
+      "ASK-7444.md reads status: in-progress" in
+      asked(tick, CODE + [("added", ".prd-os/issues/ASK-74.md")], ids | {"ASK-74"},
+                reader({"ASK-7444": "in-progress", "ASK-74": "closed"})), True)
+
+half = CODE + [two], ids, reader({"ASK-7444": "in-progress", "ASK-7444-janitor": "closed"})
+check("... and an unattended road still refuses while the ticket's order is in progress (PR 1688, second reader)",
+      "ASK-7444.md reads status: in-progress" in g.verdict(tick, *half), True)
+sub = pr("sana/ask-7444", "The janitor (ASK-7444-janitor)"), CODE + [("modified", ".prd-os/issues/ASK-7444.md")], ids, \
+    reader({**shut, "ASK-7444-janitor": "open"})
+check("a second order that the title names is judged, whoever asks, when the PR brings only the first",
+      ["ASK-7444-janitor.md reads status: open" in v(*sub) for v in (asked, g.verdict)], [True, True])
+
+print("-- verdict(), the edges")
+in_diff = CODE + [("modified", ".prd-os/issues/gs-x.md")]
+check("a spec in the diff that reads in-progress is refused, whatever the branch says",
+      "gs-x.md reads status: in-progress" in g.verdict(pr(branch="feat/y", title="y"), in_diff, {"gs-x"},
+                                                      reader({"gs-x": "in-progress"})), True)
+check("a code PR editing an existing open spec is refused (it is not a split)",
+      "gs-x.md reads status: open" in g.verdict(pr(branch="feat/y", title="y"), in_diff, {"gs-x"},
+                                                reader({"gs-x": "open"})), True)
+filed = CODE + [("added", ".prd-os/issues/gs-followup.md")]
+check("a code PR that files a new open follow-up spec merges",
+      g.verdict(pr(branch="feat/y", title="y"), filed, {"gs-followup"}, reader({"gs-followup": "open"})), "")
+check("an open spec the branch names is refused even when this PR adds it",
+      "gs-followup.md reads status: open" in g.verdict(pr(branch="gs/gs-followup", title="y"), filed, {"gs-followup"},
+                                                      reader({"gs-followup": "open"})), True)
+amend = [("modified", ".prd-os/issues/gs-x.md")]
+check("a .prd-os-only PR amending an open spec merges",
+      g.verdict(pr(branch="docs/amend", title="amend"), amend, {"gs-x"}, reader({"gs-x": "open"})), "")
+check("a removed spec is not judged",
+      g.verdict(pr(branch="feat/y", title="y"), [("removed", ".prd-os/issues/gs-x.md")], {"gs-x"},
+                reader({"gs-x": "in-progress"})), "")
+body395 = "H5 `gs-runtime-checkout` of prd-gs-health (track H). Depends on gs-done. Follow-up: gs-later."
+st = {"gs-runtime-checkout": "in-progress", "gs-done": "closed", "gs-later": "open"}
+why = g.verdict(pr(branch="feat/y", title="y", body=body395), CODE, set(st), reader(st))
+check("a body naming an in-progress spec is refused (the #395 body)", "gs-runtime-checkout.md" in why, True)
+check("... while the closed dependency and the open follow-up it cites are not",
+      ("gs-done" in why, "gs-later" in why), (False, False))
+check("an id is matched as a whole token, never inside a longer id",
+      g.verdict(pr(branch="gs/gs-runtime-checkout-closeout", title="y"), CODE, {"gs-runtime-checkout"},
+                reader({"gs-runtime-checkout": "in-progress"})), "")
+check("the worker's lowercased branch names an uppercase spec id (linear-worker.sh BRANCH=sana/<lowercased>)",
+      "ASK-1810.md reads status: in-progress" in g.verdict(pr(branch="sana/ask-1810", title="worker run: the thing"),
+                                                           CODE, {"ASK-1810"}, reader({"ASK-1810": "in-progress"})), True)
+check("a PR naming no spec merges",
+      g.verdict(pr(branch="feat/y", title="y"), CODE, {"gs-x"}, reader({"gs-x": "in-progress"})), "")
+check("spec_status reads frontmatter only",
+      (g.spec_status("---\nid: x\nstatus: closed\n---\nstatus: open\n"), g.spec_status("status: closed\n"),
+       g.spec_status("---\nid: x\n---\nstatus: closed\n")), ("closed", "", ""))
+
+print("-- the run step (ASK-4947, reopened)")
+closes = CODE + [("modified", ".prd-os/issues/gs-x.md")]
+closed_x = reader({"gs-x": "closed", "gs-y": "closed"})
+check("a closed spec whose run nobody named is refused",
+      "gs-x.md reads closed, but it has a run_step" in g.verdict(pr(branch="feat/y", title="y"), closes, {"gs-x"},
+                                                                 closed_x, lambda sid: True), True)
+check("a closed spec whose receipt names the run merges",
+      g.verdict(pr(branch="feat/y", title="y"), closes, {"gs-x"}, closed_x, lambda sid: False), "")
+check("an in-progress spec is refused, whatever its receipt says",
+      "reads status: in-progress" in g.verdict(pr(branch="feat/y", title="y"), closes, {"gs-x"},
+                                               reader({"gs-x": "in-progress"}), lambda sid: False), True)
+check("a closed spec the title names and this PR does not touch is not asked",
+      g.verdict(pr(branch="feat/y", title="gs-y again"), CODE, {"gs-y"}, closed_x, lambda sid: True), "")
+row = {"issue_id": "gs-x", "closed_at": "2026-12-24T04:00:00Z"}
+later = {**row, "closed_at": "2026-12-24T05:00:00Z"}
+back = {"issue_id": "gs-x", "reopened_at": "2026-12-24T04:30:00Z", "reopened_from": "a" * 40}
+pend = {**row, "after_the_merge": "pending"}
+check("a reopen takes the close before it back, and a newer close stands again",
+      [g.run_said(r, "gs-x") for r in ([pend, back], [back, pend], [pend, {**back, "reopened_at": row["closed_at"]}],
+                                       [back], [pend, back, {**later, "after_the_merge": "pending"}],
+                                       [pend, {**back, "issue_id": "gs-y"}])],
+      [False, False, False, False, True, True])
+check("run_said reads the newest close row of that spec only",
+      [g.run_said(r, "gs-x") for r in (
+          [], [row], [{**row, "after_the_merge": "pending"}], [{**row, "ran_evidence": {"exit_code": 0}}],
+          [{**row, "after_the_merge": "done"}], [{**row, "issue_id": "gs-y", "after_the_merge": "pending"}],
+          [{**row, "after_the_merge": "pending"}, later], [{**later, "after_the_merge": "pending"}, row])],
+      [False, False, True, True, False, False, False, True])
+check("has_run_step reads frontmatter only",
+      [g.has_run_step(t) for t in ("---\nrun_step: \"x\"\n---\n", "---\nid: x\n---\nrun_step: x\n",
+                                   "---\nrun_step: \"\"\n---\n", "")], [True, False, False, False])
+
+# ---------------------------------------------------------------- fake gh
+tmp = Path(tempfile.mkdtemp(prefix="spec-gate-test-"))
+bindir = tmp / "bin"
+bindir.mkdir()
+state = tmp / "state.json"
+calls = tmp / "gh.calls"
+(bindir / "gh").write_text(f"""#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+open({str(calls)!r}, "a").write(" ".join(args) + "\\n")
+st = json.load(open({str(state)!r}))
+joined = " ".join(args)
+if st.get("reads502") and args[:2] != ["pr", "merge"] and "autoMergeRequest" not in joined:
+    print("gh: Something went wrong (HTTP 502)", file=sys.stderr); sys.exit(1)
+if args[:2] == ["pr", "view"] and "autoMergeRequest" in joined:
+    print("true" if st.get("armed") else "false"); sys.exit(0)
+if args[:2] == ["pr", "view"]:
+    print(json.dumps({{"number": 395, "headRefOid": "a75249aa0000", "headRefName": st["branch"],
+                      "title": "t", "body": ""}})); sys.exit(0)
+if args[:2] == ["pr", "merge"]:
+    st["armed"] = "--disable-auto" not in args
+    json.dump(st, open({str(state)!r}, "w")); sys.exit(0)
+if args[0] == "api" and "/files" in joined:
+    for s, f in st["files"]: print(s + "\\t" + f)
+    sys.exit(0)
+if args[0] == "api" and "contents/.prd-os/issues?" in joined:
+    for k in st["specs"]: print(k + ".md")
+    sys.exit(0)
+if args[0] == "api" and "contents/.prd-os/issues/" in joined:
+    sid = joined.split("contents/.prd-os/issues/")[1].split(".md")[0]
+    if "?ref=main" in joined and "base" in st:
+        print("---\\nid: " + sid + "\\nstatus: " + st["base"] + "\\n---"); sys.exit(0)
+    if sid not in st["specs"]:
+        print("HTTP 404: Not Found", file=sys.stderr); sys.exit(1)
+    step = "run_step: " + json.dumps(st["run_step"]) + "\\n" if st.get("run_step") else ""
+    print("---\\nid: " + sid + "\\nstatus: " + st["specs"][sid] + "\\n" + step + "---\\n"); sys.exit(0)
+if args[0] == "api" and "contents/.prd-os/receipts.d/" in joined:
+    print(json.dumps(st["receipts"][joined.split("/contents/")[1].split("?")[0]])); sys.exit(0)
+print("fake gh: unhandled " + joined, file=sys.stderr); sys.exit(1)
+""")
+(bindir / "gh").chmod(0o755)
+env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}")
+for k in ("GH_REPO", "GH_HOST", "GH_TOKEN"):
+    env.pop(k, None)
+repo = tmp / "repo"
+(repo / ".prd-os" / "issues").mkdir(parents=True)
+nospec = tmp / "nospec"
+nospec.mkdir()
+
+
+def setup(spec_status, armed=False, reads502=False):
+    state.write_text(json.dumps({"branch": "gs/gs-runtime-checkout", "armed": armed, "files": CODE,
+                                 "specs": {"gs-runtime-checkout": spec_status}, "reads502": reads502}))
+    calls.write_text("")
+
+
+def setup_run(status, receipt=None, base="in-progress"):
+    """A PR that changes a spec with a run step and adds one close receipt, or none."""
+    path = ".prd-os/receipts.d/20261224T040000000000Z-receipt-0123456789abcdef.jsonl"
+    setup(status)
+    st = json.loads(state.read_text())
+    st.update(run_step="gh run list --limit 1", base=base, receipts={path: receipt} if receipt else {})
+    st["files"] = CODE + [["modified", ".prd-os/issues/gs-runtime-checkout.md"]] + [["added", p] for p in st["receipts"]]
+    state.write_text(json.dumps(st))
+
+
+def cli(n="395", *more):
+    p = subprocess.run([sys.executable, str(GATE), n, "--dir", str(repo), *more], capture_output=True, text=True, env=env)
+    return p.returncode, p.stdout.strip()
+
+
+print("-- the CLI against a fake gh")
+setup("in-progress")
+rc, out = cli()
+check("in-progress spec -> exit 2 with the refusal line", (rc, "gs-runtime-checkout.md reads status: in-progress" in out),
+      (2, True))
+setup("closed")
+check("closed spec -> exit 0, silent", cli(), (0, ""))
+check("a PR URL is accepted (lessons-daily.sh holds one)", cli("https://github.com/o/r/pull/395"), (0, ""))
+CLOSE = {"issue_id": "gs-runtime-checkout", "closed_at": "2026-12-24T04:00:00Z"}
+PEND = {**CLOSE, "after_the_merge": "pending"}
+for label, args, want in (
+        ("a closed spec with a run step and a pending receipt -> exit 0", ("closed", PEND), 0),
+        ("... with a receipt that says it ran -> exit 0", ("closed", {**CLOSE, "ran_evidence": {"exit_code": 0}}), 0),
+        ("... with a receipt silent on the run -> exit 2", ("closed", CLOSE), 2),
+        ("... with `closed` typed in and no receipt -> exit 2", ("closed", None), 2),
+        ("... already closed on the base, only edited here -> exit 0", ("closed", None, "closed"), 0),
+        ("... closed again here with a silent receipt -> exit 2", ("closed", CLOSE, "closed"), 2),
+        ("... reopened here and closed by hand -> exit 2",
+         ("closed", {"issue_id": "gs-runtime-checkout", "reopened_at": "2026-12-24T04:00:00Z"}, "closed"), 2),
+        ("PR 1550's shape, in-progress with a pending receipt -> exit 2", ("in-progress", PEND), 2)):
+    setup_run(*args)
+    check(label, cli()[0], want)
+print("-- the verify job: red only when auto-merge is on and the order is open")
+for label, spec_now, armed, down, want, words in (
+        ("armed and open", "in-progress", "true", False, 1, ("NOT A TEST FAILURE", "#395", "gs-runtime-checkout", "push")),
+        ("armed and closed", "closed", "true", False, 0, ("no open work order",)),
+        ("not armed and open", "in-progress", "false", False, 0, ("auto-merge is off", "gs-runtime-checkout")),
+        ("GitHub not readable", "in-progress", "true", True, 0, ("not checked", "COULD NOT TELL"))):
+    setup(spec_now, reads502=down)
+    rc, out = cli("395", "--ci-armed", armed)
+    check(f"{label} -> exit {want}", (rc, [w for w in words if w not in out]), (want, []))
+# ASK-4947: one call after the other outran the merge hook's 4 s, and five real PRs went through.
+# Each pair below must be in flight together: a call that waits alone says so.
+pairs = {"view": threading.Barrier(2), "text": threading.Barrier(2)}
+alone, seen, real_gh = [], [], g.gh
+
+
+def paired_gh(args, cwd, until=None):
+    seen.append(tuple(args))
+    joined = " ".join(args)
+    kind = "view" if args[1] == "view" or "/files" in joined else "text" if "contents/.prd-os/issues/" in joined else ""
+    if kind:
+        try:
+            pairs[kind].wait(timeout=10)
+        except threading.BrokenBarrierError:
+            alone.append(joined[:60])
+    p = subprocess.run([str(bindir / "gh")] + args, capture_output=True, text=True, env=env, cwd=cwd)
+    if p.returncode:
+        raise FileNotFoundError(p.stderr)
+    return p.stdout
+
+
+setup_run("in-progress", PEND)
+g.gh = paired_gh
+try:
+    rc, _ = g.check("395", str(repo))
+finally:
+    g.gh = real_gh
+check("the view and the files, then the order at both ends, are asked side by side and once",
+      (rc, alone, len(seen) - len(set(seen))), (2, [], 0))
+calls.write_text("")
+p = subprocess.run([sys.executable, str(GATE), "395", "--dir", str(nospec)], capture_output=True, text=True, env=env)
+check("a checkout with no .prd-os/issues is allowed with no gh call",
+      (p.returncode, calls.read_text()), (0, ""))
+state.write_text(json.dumps({"broken": True}))
+rc, out = cli()
+check("a gh read that fails is exit 3, never an allow", (rc, "COULD NOT TELL" in out), (3, True))
+
+
+def arm():
+    script = f'. "{LIB}"; automerge_arm 395 "{repo}"; echo "$AUTOMERGE_ARM_STATE|${{AUTOMERGE_ARM_HELD:-}}|$AUTOMERGE_ARM_ERR"'
+    p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+    return p.stdout.strip().splitlines()[-1] if p.stdout.strip() else p.stderr
+
+
+def arms():
+    return calls.read_text().count("pr merge --auto --squash 395")
+
+
+print("-- automerge_arm (linear-worker.sh, converge.sh) asks the gate first")
+setup("in-progress")
+state_out = arm()
+check("in-progress spec -> unarmed, with the gate's line as the error",
+      (state_out.split("|")[0], "gs-runtime-checkout.md reads status: in-progress" in state_out), ("unarmed", True))
+check("... and gh pr merge --auto was never sent", arms(), 0)
+setup("in-progress", armed=True)
+state_out = arm()
+check("an arm set by someone else is taken back off", (state_out.split("|")[0], "--disable-auto" in calls.read_text()),
+      ("unarmed", True))
+setup("closed")
+check("closed spec -> armed by this call", (arm().split("|")[0], arms()), ("armed", 1))
+setup("in-progress")
+check("a refusal is marked HELD, so callers can tell it from a gh refusal", arm().split("|")[1], "1")
+# PR #816 review finding 1: exit 3 (a gh read failed) took a correct arm back off.
+setup("closed", armed=True, reads502=True)
+out = arm()
+check("a gh read failure (exit 3) never removes an arm: no --disable-auto, state not unarmed, not HELD",
+      ("--disable-auto" in calls.read_text(), out.split("|")[0] == "unarmed", out.split("|")[1]), (False, False, ""))
+check("... and it never arms either", arms(), 0)
+
+# PR #816 review round 2: python3 exits 2 for a gate it cannot open, and that read
+# as a quiet hold. A gate that cannot run is "could not tell", never HELD.
+setup("closed")
+lib_copy = tmp / "libcopy"
+lib_copy.mkdir()
+(lib_copy / "pr-verdict-lib.sh").write_text(LIB.read_text())
+for f in ("repo-slug-lib.sh",):
+    if (SCRIPTS / f).exists():
+        (lib_copy / f).write_text((SCRIPTS / f).read_text())
+p2 = subprocess.run(["bash", "-c", f'. "{lib_copy}/pr-verdict-lib.sh"; automerge_arm 395 "{repo}"; '
+                     f'echo "$AUTOMERGE_ARM_STATE|${{AUTOMERGE_ARM_HELD:-}}|$AUTOMERGE_ARM_ERR"'],
+                    capture_output=True, text=True, env=env)
+out = (p2.stdout.strip().splitlines() or [""])[-1]
+check("a gate that cannot run (python exit 2, no REFUSED line) is never HELD and never disarms",
+      (out.split("|")[1] if "|" in out else out, "--disable-auto" in calls.read_text()), ("", False))
+
+# ---------------------------------------------------------------- the worker's words
+# PR #816 review finding 2: linear-worker.sh's arm_automerge paged a spec hold as
+# "sits there forever. Needs a human: gh pr merge --auto --squash N", which is false
+# (pr-owner.py re-asks hourly) and names the merge the gate just refused.
+WORKER = SCRIPTS / "linear-worker.sh"
+src = WORKER.read_text().splitlines()
+start = next(i for i, l in enumerate(src) if l.startswith("arm_automerge() {"))
+end = next(i for i in range(start, len(src)) if src[i] == "}")
+fn = tmp / "arm_automerge.sh"
+fn.write_text("\n".join(src[start:end + 1]) + "\n")
+pages = tmp / "pages"
+notify = tmp / "notify.sh"
+notify.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{pages}"\n')
+notify.chmod(0o755)
+
+
+def worker_arm():
+    pages.write_text("")
+    script = (f'. "{LIB}"; say() {{ printf "LOG: %s\\n" "$*"; }}; page_once() {{ return 0; }}; '
+              f'clear_automerge_pages() {{ :; }}; record_automerge() {{ :; }}; artifact_key() {{ echo k; }}; '
+              f'NOTIFY="{notify}"; LOG=/dev/null; ISSUE=ASK-9999; REVIEWS_DIR="{tmp}"; TARGET_SLUG=s; '
+              f'. "{fn}"; arm_automerge 395 "{repo}"; echo "STATE=$AUTOMERGE"')
+    p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+    return p.stdout + p.stderr, pages.read_text()
+
+
+print("-- linear-worker.sh arm_automerge reports a spec hold as a hold")
+setup("in-progress")
+log, paged = worker_arm()
+check("the worker extracted and ran (sanity)", "STATE=unarmed" in log, True)
+check("a spec hold names the spec in the log", "gs-runtime-checkout.md reads status: in-progress" in log, True)
+check("... never tells anyone to run the merge the gate refused", "gh pr merge --auto" in log + paged, False)
+check("... never says it sits forever", "forever" in log + paged, False)
+check("... and pages nobody: closeout is the expected next step", paged, "")
+
+print()
+if FAILS:
+    print(f"FAIL: {len(FAILS)} check(s): " + "; ".join(FAILS))
+    sys.exit(1)
+print("all spec-merge-gate checks passed")
+# CI's re-verify of a closed order reads this shape and refuses a test that prints no count.
+print(f"{len(PASSED)} passed in {time.perf_counter() - BEGAN:.2f}s")

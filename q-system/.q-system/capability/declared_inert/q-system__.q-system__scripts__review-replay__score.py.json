@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/scripts/review-replay/score.py",
+ "reason": "hand-run scorer for the ASK-6627 reviewer-prompt replay (ASK-6757); run by a person or the replay program after run.sh, never on a schedule. Its test is test_review_replay_score.py. Wire or retire when the next replay program runs it after ASK-6756 merges",
+ "spillover_id": "sp-9945ff46"
+}

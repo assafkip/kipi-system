@@ -1,6 +1,6 @@
 ---
 name: research-mode
-description: Anti-hallucination research mode. Toggle on to enforce citation requirements, source grounding, and "I don't know" behavior. Toggle off for creative work.
+description: Anti-hallucination research mode. Use when the user asks to research something, look into a question, find sources or evidence, go deeper, or types /q-research. Enforces citations, source grounding, and "I don't know" behavior. Not for creative work.
 ---
 
 # Research Mode
@@ -35,15 +35,18 @@ Check sources in this order. Stop at the first level that answers the question.
 **Level 1 -- Local files (zero cost):**
 Use Grep and Read to search the current project. Canonical files, docs, code, and config are the cheapest, most reliable sources. If the claim is about this project, local files ARE the citation.
 
-**Level 2 -- Perplexity (low cost, preferred for all web research):**
-Call `mcp__perplexity__perplexity_ask` with a focused question. Perplexity returns a grounded answer with inline citations in a single call. Cite the Perplexity response and its source URLs verbatim. Do NOT paraphrase without attribution.
+**Level 2 -- Firecrawl search (preferred for all web research):**
+Call `mcp__claude_ai_Firecrawl__firecrawl_search` with a focused query. It returns result URLs with titles and snippets, and can return each page's markdown in the same call. Cite the result URLs verbatim. Do NOT paraphrase without attribution. To read one known page in full, use `mcp__claude_ai_Firecrawl__firecrawl_scrape`.
 
-- Use `sonar` for general questions, `sonar-pro` for technical depth or multi-source synthesis.
-- Ask one question per call. Do not stuff multiple topics into one prompt.
-- If Perplexity returns "I don't know" or no citations, treat it as no answer. Escalate to Level 3 only if the founder explicitly asks for direct source text.
+- One question per query. Do not stuff multiple topics into one call.
+- Keep the result limit small (5) and read only the pages the answer rests on.
+- If the Firecrawl connector is not attached to this session (no `mcp__claude_ai_Firecrawl__*` tool in the tool list), use the built-in `WebSearch` for this level instead. Say which one ran.
+- If search returns nothing relevant, treat it as no answer. Do not fill the gap from memory.
+
+(Perplexity was Level 2 until 2026-11-30. It is disabled in this repo's MCP settings, so the step could not run. ASK-6000.)
 
 **Level 3a -- Jina Reader (cheap default for page reads):**
-When Perplexity's summary is insufficient and you need word-for-word text from a specific page, default to Jina Reader BEFORE WebFetch. Returns clean markdown of any public URL with near-zero cost.
+When the search results are insufficient and you need word-for-word text from a specific page, default to Jina Reader BEFORE WebFetch. Returns clean markdown of any public URL with near-zero cost.
 
 Usage:
 ```
@@ -67,13 +70,13 @@ For pages that need browser rendering (heavy JS, hydration, single-page apps), u
 For academic papers or research findings, use Scholar Gateway MCP if available. Structured results, no page scraping.
 
 **Level 5 -- Firecrawl scrape-to-FILE (persist full source; for large or long-lived research projects):**
-When you need the FULL text of many pages SAVED for later search and citation (not summarized into context), run `q-system/.q-system/scripts/firecrawl-scrape.py <url> <output-dir>`. It writes the page's full markdown (`onlyMainContent`) to a file, so the cascade can grep + cite thousands of sources without hitting context limits. Requires `FIRECRAWL_API_KEY` (env var ONLY; no committed secret). Fail-closed on an empty body (persists nothing). Use only when persistence beats a one-shot Perplexity/WebFetch answer.
+When you need the FULL text of many pages SAVED for later search and citation (not summarized into context), run `q-system/.q-system/scripts/firecrawl-scrape.py <url> <output-dir>`. It writes the page's full markdown (`onlyMainContent`) to a file, so the cascade can grep + cite thousands of sources without hitting context limits. Requires `FIRECRAWL_API_KEY` (env var ONLY; no committed secret). Fail-closed on an empty body (persists nothing). Use only when persistence beats a one-shot Firecrawl/WebFetch answer.
 
 ### Token budget
-- Maximum 3 Perplexity calls per research question
+- Maximum 3 Firecrawl (or WebSearch fallback) searches per research question
 - Maximum 10 Jina Reader calls per research question (cheap, parallelize)
 - Maximum 2 WebFetch calls per research question (only if Jina failed)
-- WebSearch is deprecated in this skill. Use Perplexity for breadth, Jina for depth.
+- Firecrawl search for breadth, Jina or Firecrawl scrape for depth.
 - If you hit the limit: summarize what you found, list what remains unverified, and ask the user if they want to go deeper
 - Parallel calls are fine. Serial retry loops are not.
 
@@ -82,7 +85,7 @@ If the source is a public marketing/blog/docs/news page, default to Jina (3a). O
 
 ### What counts as "cited"
 - Local file path + line number = cited
-- Perplexity answer + source URLs it returned = cited
+- Firecrawl or WebSearch result + the source URL it returned = cited
 - Named paper/author + year = cited (mark `{{VERIFY_URL}}` if no link)
 - "I recall from training data" = NOT cited. Say "I believe X but cannot cite a specific source."
 

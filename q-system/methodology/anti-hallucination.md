@@ -57,6 +57,7 @@ Order, most rigorous first:
 - `batch-uniformity-lint` catches pattern repetition
 - `decision-origin-tag-lint` enforces origin tags on decisions
 - `memory-freshness-check` flags stale handoffs at session start
+- `knowledge-inject` (UserPromptSubmit hook) supplies the instance's own facts about what the prompt names: verbatim excerpts from `graph.jsonl`, `relationships.md`, canonical, decisions, commitments, meetings, open loops and the handoff, each with path:line and a KNOWN / STALE / CONFLICTING / UNVALIDATED label, under a first line that says FULL or PARTIAL and names any declared source that was absent. It proves the facts entered context, never that they were used; the receipt is `memory/.knowledge-supply-receipts.jsonl`
 - `token-guard` prevents runaway loops
 - `sycophancy-harness` checks debriefs for rubber-stamping
 - `auto-commit` logs every change
@@ -77,7 +78,7 @@ Order, most rigorous first:
 
 ## Worked example: catching a contradiction
 
-From the Pure Spectrum instance dashboard, 2026-05-11:
+From the client-b instance dashboard, 2026-05-11:
 
 > "Canonical corrections logged: JA3 send-status — `progress.md` was falsely claiming 'memo sent 2026-05-05' when `graph.jsonl` correctly held 'on hold pending send decision'; corrected today."
 
@@ -100,7 +101,7 @@ No live hook performs automated cross-file consistency detection. Catches curren
 - Hook scripts: `q-system/.q-system/scripts/`
 - Verifier: `q-system/.q-system/sycophancy-harness.py`
 - Canonical: `q-system/canonical/`
-- Memory: instance-specific (e.g. `q-pure/memory/`, `q-investigate/memory/`)
+- Memory: instance-specific (e.g. `q-client_b/memory/`, `q-investigate/memory/`)
 - Settings: `.claude/settings.json`
 
 ## See also

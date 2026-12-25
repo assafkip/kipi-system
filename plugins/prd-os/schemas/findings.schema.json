@@ -29,6 +29,8 @@
         "codex-adversarial",
         "claude-review",
         "claude-adversarial",
+        "kimi-review",
+        "kimi-adversarial",
         "manual",
         "plan"
       ],
@@ -53,6 +55,19 @@
       ],
       "description": "`pending` is the initial state. A PRD cannot advance to `approved` while any finding is still `pending`."
     },
+    "finding_class": {
+      "type": "string",
+      "enum": [
+        "correctness",
+        "security",
+        "wiring",
+        "test-gap",
+        "data-integrity",
+        "docs",
+        "other"
+      ],
+      "description": "Optional. What kind of problem this is. Copied onto the receipt at close, so it is a closed list: the receipts ledger is public."
+    },
     "rationale": {
       "type": "string",
       "description": "Required when disposition is `rejected` or `deferred`. Explains why the finding is not being fixed now."
@@ -72,6 +87,14 @@
       ],
       "format": "date-time",
       "description": "Set when disposition leaves `pending`."
+    },
+    "cites": {
+      "type": "string",
+      "description": "Optional. The PRD line this finding cites, e.g. `<prd-id>.md:42`. A later review round keeps a finding only when it cites a line of the delta since the last reviewed version (review_discipline.drop_rows)."
+    },
+    "review_round": {
+      "type": "integer",
+      "description": "Optional. The review round that raised this finding (review_rounds.py)."
     }
   },
   "additionalProperties": false

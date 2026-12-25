@@ -1,0 +1,20 @@
+{
+  "identifier": "ASK-6059",
+  "title": "Token D2: the claude.ai Docs connector stops loading in headless fleet runs",
+  "description": "Founder-approved cut, RULE-2026-11-30-A (runs in the token-program session, not the fleet).\n\nThe [claude.ai](<http://claude.ai>) Docs connector loads in chief-bot and other headless runs. Interactive sessions keep it.\n\n## Definition of Ready\n\n* Find the per-run switch: check whether ENABLE_CLAUDEAI_MCP_SERVERS or --strict-mcp-config covers [claude.ai](<http://claude.ai>) connectors. Verify with a real claude -p run, not docs alone.\n* Apply it at the shared headless launch chokepoint.\n* Guard: a chief-bot dry run gives the same output, and the connector's schema is gone from the first request.\n* Before and after: first-request tokens of that run.\n* Dollars per model next to every token number.\n* Done: PR merged, this ticket closed with the proof.",
+  "updatedAt": "2026-12-01T02:11:48.995Z",
+  "url": "https://linear.app/ask-consulting/issue/ASK-6059/token-d2-the-claudeai-docs-connector-stops-loading-in-headless-fleet",
+  "state": {
+    "type": "completed"
+  },
+  "captured_from": "linear-graphql",
+  "merged_pr_files": {
+    "https://github.com/assafkip/kipi-system/pull/959": [
+      "q-system/.q-system/scripts/fleet-claude.sh",
+      "q-system/.q-system/scripts/fleet_door.py",
+      "q-system/.q-system/scripts/linear-worker.sh",
+      "q-system/.q-system/scripts/pr-review-agent.sh",
+      "q-system/.q-system/tests/test_headless_connectors.py"
+    ]
+  }
+}

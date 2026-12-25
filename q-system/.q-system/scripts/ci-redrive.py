@@ -31,7 +31,7 @@ THE FOUR DECISIONS, MADE (ASK-295's Definition of Ready)
 2. WHERE THE CONSUMER RUNS: inside the existing registry-driven dispatcher
    (kipi-dispatch.sh), as a preferred pick ahead of a fresh issue -- NOT a new
    launchd job. Per-repo jobs die silently (the income-scanner scar: 6 days dark)
-   and the dispatcher already owns every cap this needs: MAX_CONCURRENT, the
+   and the dispatcher already owns every bound this needs: the lane count, the
    daily budget, the liveness assert, the notify sink. A second job would be a
    second copy of all four, drifting.
 
@@ -176,6 +176,7 @@ and it is why a gh failure is exit 2 with no ledger write rather than exit 1.
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -370,6 +371,142 @@ def process_table():
     except OSError:
         return None
     return proc.stdout if proc.returncode == 0 else None
+
+
+def _linear_sync():
+    spec = importlib.util.spec_from_file_location("ls_for_lane", os.path.join(HERE, "linear-sync.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def fleet_ran(path, issue):
+    """True when the attempts ledger shows the FLEET worker ran this issue: a row
+    with `count` or `rounds`. A row holding only redrive flags is not a run (ASK-4011
+    had exactly that the night a redrive put a second writer on its lane PR)."""
+    try:
+        data = json.load(open(path))
+    except (OSError, ValueError):
+        return False
+    row = data.get(issue) if isinstance(data, dict) else None
+    return isinstance(row, dict) and bool(row.get("count") or row.get("rounds"))
+
+
+# A FLEET RUN THAT SUCCEEDED LEAVES NO `count` (ASK-7115). The worker bumps the
+# attempts ledger only on a FAILED run, and `rounds` only appears once converge
+# reviews. A run that opened its PR and ended wrote neither, so fleet_ran() read
+# "never ran" and both redrives held the worker's own red PR as a human lane for
+# 24h: 144 distinct PRs logged "no fleet run on record" by 2026-12-21, #1322 and
+# #1330 among them. The dispatcher's "dispatched <id> (confirmed running)" line in
+# dispatch.log is the record that the fleet started it.
+DISPATCHED_RE = re.compile(
+    r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) dispatched (?P<issue>ASK-\d+) "
+    r"\(confirmed running\)")
+# About 1 MB a day measured 2026-12-21 (13 MB, 75k lines), so 4 MB covers the 24h
+# lane window. A dispatch older than the tail reads as absent: the old skip.
+DISPATCH_LOG_TAIL = 4 * 1024 * 1024
+# The worker marks the ticket started 148s to 2843s after the dispatcher confirms
+# the run (39 dispatches, 2026-12-21). The first cut, 600s, missed 12 of 32 and
+# left ASK-7323's own PR (669s) held as a hand lane. An hour covers the measured max.
+DISPATCH_START_SLACK_S = 3600
+
+
+def dispatch_log_path():
+    """The dispatcher's log, or None. KIPI_DISPATCH_LOG names it; under the
+    KIPI_LANE_TICKETS test fixture an unnamed log is none, never the live one."""
+    named = os.environ.get("KIPI_DISPATCH_LOG")
+    if named:
+        return named
+    if os.environ.get("KIPI_LANE_TICKETS"):
+        return None
+    return os.path.join(
+        os.environ.get("KIPI_STATE_DIR", os.path.expanduser("~/.config/kipi")),
+        "dispatch.log")
+
+
+def last_dispatch(issue, path=None):
+    """The newest time the dispatcher confirmed a fleet run of `issue`, or None."""
+    path = path or dispatch_log_path()
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - DISPATCH_LOG_TAIL))
+            tail = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    from datetime import datetime, timezone
+    newest = None
+    for line in tail.splitlines():
+        m = DISPATCHED_RE.match(line)
+        if not m or m.group("issue") != issue:
+            continue
+        at = datetime.strptime(m.group("ts"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        if newest is None or at > newest:
+            newest = at
+    return newest
+
+
+LANE_TICKET_QUERY = """
+query($id: String!) { issue(id: $id) { identifier state { type } startedAt } }
+"""
+
+
+def lane_live(issue, path=None, now=None):
+    """Why an interactive lane may be on this issue now, or "" (ASK-4095).
+
+    ONE RULE FOR BOTH REDRIVES. 2026-11-08 23:25:01Z: this script handed ASK-4011
+    back to "its agent" and the dispatcher started a converge on #666 while the
+    rules-to-code agent was working it by hand: two writers on one branch. A lane
+    is live when (a) it says so, with an unexpired lane-mark.py marker, or (b) the
+    fleet never ran the issue and its ticket is In Progress, started inside the
+    24h window linear-sync gives a lane (STARTED_STALE_HOURS). A non-fleet ticket
+    that cannot be read is live: fail closed, a skipped tick is recoverable and a
+    second writer is not. KIPI_LANE_TICKETS (a JSON file, id -> {state,
+    startedAt}, or the string "UNREADABLE") replaces the Linear read in tests.
+    """
+    from datetime import datetime, timezone
+    try:
+        ls = _linear_sync()
+    except Exception as exc:  # noqa: BLE001 - no lane rule, no hand-back
+        return f"the lane rule could not load linear-sync.py ({str(exc)[:80]})"
+    marker = ls.lane_marker(issue, now=now)
+    if marker:
+        return marker
+    if fleet_ran(path or attempts_path(), issue):
+        return ""
+    fixture = os.environ.get("KIPI_LANE_TICKETS")
+    try:
+        if fixture:
+            tickets = json.load(open(fixture))
+            if tickets == "UNREADABLE" or tickets.get(issue) == "UNREADABLE":
+                raise RuntimeError("fixture: unreadable")
+            node = tickets.get(issue) or {}
+            state = node.get("state")
+        else:
+            node = ls.graphql(LANE_TICKET_QUERY, {"id": issue}).get("issue") or {}
+            state = (node.get("state") or {}).get("type")
+    except Exception as exc:  # noqa: BLE001 - fail closed on any read failure
+        return f"no fleet run on record and its ticket could not be read ({str(exc)[:80]})"
+    if state != "started":
+        return ""
+    began = ls._parse_stamp(node.get("startedAt"))
+    if began is None:
+        return "no fleet run on record and its start time is unknown"
+    hours = ((now or datetime.now(timezone.utc)) - began).total_seconds() / 3600.0
+    # The fleet started this run, so the start is the fleet's, not a person's. A
+    # dispatch from BEFORE the ticket was started does not count: someone started
+    # it after the fleet's run, and without a marker that may be a hand lane.
+    dispatched = last_dispatch(issue)
+    if dispatched is not None and (began - dispatched).total_seconds() <= DISPATCH_START_SLACK_S:
+        return ""
+    # An ended marker ends the guess (ASK-7444): the lane that started it said it is
+    # done. ASK-7444's own PR #1409 was refused here 8h in, its marker ended 05:13Z.
+    if hours < ls.STARTED_STALE_HOURS and not ls.lane_ended(issue, began, now):
+        return (f"no fleet run on record, started {hours:.1f}h ago, inside the "
+                f"{ls.STARTED_STALE_HOURS}h lane window")
+    return ""
 
 
 def converge_live(issue):
@@ -625,10 +762,40 @@ def capout_skip(path, issue, who, pr):
     why = capout(path, issue)
     if not why:
         return False
+    # ONCE PER CAP EVENT, not once per heartbeat (ASK-1172): 132 identical lines a
+    # day on 2026-08-30. The skip itself is unconditional -- only the line goes
+    # quiet -- and every park stays listed by `list-capouts`.
+    if not capout_notice_due(path, issue):
+        return True
     sys.stderr.write(
-        "%s: %s PR #%s -- converge already gave up on this issue (%s). Not "
-        "re-entering it until a human clears the cap-out: %s\n"
-        % (who, issue, pr, why, CAPOUT_CLEAR % (path, issue)))
+        "%s: %s PR #%s -- converge capped this issue (%s). Not re-entering it: "
+        "cap-ladder.py (every 2h, ASK-3824) takes the cap-out, writes an "
+        "RCA, moves the work to a new PR and clears the record  (said once per "
+        "cap-out; every capped issue: %s)\n"
+        % (who, issue, pr, why, CAPOUT_LIST % path))
+    return True
+
+
+CAPOUT_LIST = ("python3 q-system/.q-system/scripts/attempts-ledger.py "
+               "%s list-capouts")
+
+
+def capout_notice_due(path, issue):
+    """True when this cap event has not been announced yet, or cannot be recorded.
+
+    FAILS LOUD: rc 2/3 means the ledger wrote nothing, so the line stays on. A
+    notice nobody recorded must not buy silence, or an unwritable disk would
+    mute every park it holds.
+    """
+    proc = subprocess.run(
+        [sys.executable, LEDGER_SCRIPT, path, "claim-capout-notice", issue],
+        capture_output=True, text=True)
+    if proc.returncode == 1:
+        return False
+    if proc.returncode != 0:
+        sys.stderr.write("ci-redrive: could not record the cap-out notice for %s "
+                         "(rc %s), announcing anyway: %s\n"
+                         % (issue, proc.returncode, (proc.stderr or "").strip()[:200]))
     return True
 
 
@@ -661,7 +828,8 @@ def claim_unless_capped(path, issue, flag, who, pr=""):
         # clearing command because a park with no exit is the worse outage.
         sys.stderr.write(
             "%s: %s%s -- converge already gave up on this issue (%s). NOT "
-            "dispatching, and the attempt is NOT spent. Clear it with: %s\n"
+            "dispatching, and the attempt is NOT spent. cap-ladder.py clears it at "
+            "a later run (every 2h, when its evidence changes) (the same clear by hand: %s)\n"
             % (who, issue, (" PR #%s" % pr) if pr else "",
                capout(path, issue) or "no reason recorded",
                CAPOUT_CLEAR % (path, issue)))
@@ -678,6 +846,14 @@ def cmd_redrive(cands):
     path = attempts_path()
     chosen = None
     for cand in cands:
+        # A LIVE LANE FIRST (ASK-4095): an interactive agent's PR is its own, and
+        # handing it "back to its agent" here put a second writer on #666.
+        lane = lane_live(cand["issue"], path)
+        if lane:
+            sys.stderr.write(
+                "ci-redrive: %s PR #%s is red but a lane is on it (%s) -- not offering "
+                "it and not escalating it\n" % (cand["issue"], cand["pr"], lane))
+            continue
         # BEFORE both the offer and the escalation, because a live converge
         # invalidates both: the dispatcher would discard its fresh pick for a
         # candidate it cannot launch, and the founder would be paged that a

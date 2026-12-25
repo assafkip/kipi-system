@@ -1,0 +1,41 @@
+{
+  "_doc": "Read by q-system/.q-system/scripts/job_effect.py (the one verdict) for fleet-health-daily.py's job-effect-red detector (ASK-7791). One entry per launchd label. receipt.kind jsonl = the job calls job_effect.record(); log_line = read a planned/done line the job already prints. interval_s is the job's launchd interval (a daily calendar job is 86400). wired_at starts the no-receipt grace.",
+  "jobs": {
+    "com.kipi.worktree-reaper": {
+      "interval_s": 7200,
+      "wired_at": "2026-12-21T12:00:00Z",
+      "receipt": {
+        "kind": "log_line",
+        "path": "~/.config/kipi/worktree-reaper.out",
+        "pattern": "^worktree-reaper: planned=(?P<planned>\\d+) done=(?P<done>\\d+)$"
+      },
+      "red_when_done_zero_and_planned_gt": 0,
+      "red_when_done_below_fraction": 0.5,
+      "planned_means": "salvage + remove candidates this run (worktree-reaper.py prints the line, PR #1327)"
+    },
+    "com.kipi.spillover-linear-check": {
+      "interval_s": 86400,
+      "wired_at": "2026-12-21T12:00:00Z",
+      "receipt": {"kind": "jsonl"},
+      "red_when_done_zero_and_planned_gt": 0,
+      "red_when_done_below_fraction": 0.5,
+      "planned_means": "rows that spent filing budget plus closes tried; refused_no_consumer and close_failed count as failed"
+    },
+    "com.kipi.cap-ladder": {
+      "interval_s": 7200,
+      "wired_at": "2026-12-21T12:00:00Z",
+      "receipt": {"kind": "jsonl"},
+      "red_when_done_zero_and_planned_gt": 0,
+      "red_when_done_below_fraction": 0.5,
+      "planned_means": "caps that passed every hold (handled-20h, dead, routing, lane, live, fleet hold, limit) and reached climb(); 0 climbed while all are held is planned 0, GREEN"
+    },
+    "com.kipi.linear-dor": {
+      "interval_s": 7200,
+      "wired_at": "2026-12-21T12:00:00Z",
+      "receipt": {"kind": "jsonl"},
+      "red_when_done_zero_and_planned_gt": 0,
+      "red_when_done_below_fraction": 0.5,
+      "planned_means": "the --limit batch minus issues another writer finished and plan-shaped titles the drafter refuses by rule"
+    }
+  }
+}

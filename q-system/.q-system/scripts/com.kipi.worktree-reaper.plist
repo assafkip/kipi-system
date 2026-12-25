@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Worktree reaper and disk-floor alarm, every 30 minutes (ASK-2882, ASK-7156,
+     ASK-7562).
+     TEMPLATE, not a loadable plist: __KIPI_REPO__ and __HOME__ are materialized by
+     install-plist.sh. kipi update arms it (ASK-1130).
+     Install by hand: bash q-system/.q-system/scripts/install-plist.sh com.kipi.worktree-reaper
+
+     WHY. 2026-10-22 the disk reached 0 bytes free under 14 GB of finished agent
+     worktrees that nothing ever removed. This removes the clean, idle, merged
+     ones with `git worktree remove` (never rm), then logs one ALARM line when
+     free space is still under the floor in worktree-reaper.json. It files no
+     ticket (founder ruling 2026-12-21, ASK-7790).
+
+     Every 30 minutes (ASK-7562, 2026-12-24). When free space is at or above
+     short_wait_below_gb, the job skips a pass unless the last full run started at
+     least 2 hours ago, so a roomy disk keeps the old cadence. Below that figure
+     every pass is full and a merged PR waits 0 instead of min_idle_hours. Runs
+     overlap working hours, so the "a process is in it", lock, lane-marker and
+     open-PR checks keep a live tree. A clean merged or already-on-main tree is
+     removed after min_idle_hours idle; an open PR's tree after open_pr_idle_hours
+     idle when it is on origin and its ticket has no live lane marker. A dirty tree
+     is removed after salvage_idle_hours idle, with its tracked and untracked work
+     saved to a ref and bundle first; its git-ignored files are not saved. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.kipi.worktree-reaper</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>__KIPI_REPO__/q-system/.q-system/scripts/worktree-reaper.py</string>
+    <string>--apply</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>1800</integer>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). -->
+    <key>KIPI_FLEET_API_KEYS</key><string>0</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>__HOME__/.config/kipi/worktree-reaper.out</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.config/kipi/worktree-reaper.err</string>
+  <key>WorkingDirectory</key>
+  <string>__KIPI_REPO__</string>
+</dict>
+</plist>

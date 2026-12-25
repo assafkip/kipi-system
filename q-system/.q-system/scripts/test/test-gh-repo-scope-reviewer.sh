@@ -61,9 +61,11 @@ mkrepo() {  # mkrepo <dir> <name> <marker-file>
 mkdir -p "$WORK/skel/q-system/.q-system/scripts"
 mkrepo "$WORK/skel"   homerepo   HOME_REPO_CODE
 mkrepo "$WORK/target" targetrepo TARGET_REPO_CODE
-cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/pr-verdict-lib.sh" "$WORK/skel/q-system/.q-system/scripts/"
+cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/fleet-run.sh" "$SRC_DIR/pr-verdict-lib.sh" "$WORK/skel/q-system/.q-system/scripts/"
 # The new shared derivation, if it exists yet, must travel with the copy.
 [ -f "$SRC_DIR/repo-slug-lib.sh" ] && cp "$SRC_DIR/repo-slug-lib.sh" "$WORK/skel/q-system/.q-system/scripts/"
+cp "$SRC_DIR/env-failure-lib.sh" "$WORK/skel/q-system/.q-system/scripts/"
+cp "$SRC_DIR/reviewer-token-lib.sh" "$SRC_DIR/review-lean-lib.sh" "$WORK/skel/q-system/.q-system/scripts/"
 G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "control code"
 git -C "$WORK/skel" push -q origin main
 AGENT="$WORK/skel/q-system/.q-system/scripts/pr-review-agent.sh"
@@ -148,7 +150,7 @@ VIEW_SLUGS="$(awk -F'\t' '$2 ~ /pr view/ {print $1}' "$GH_LOG" | sort -u)"
   || fail "the reviewer made NO 'gh pr view' call (rc=$RC). It never reached the metadata read. Output:
 $(tail -20 "$WORK/run.out")"
 
-if printf '%s\n' "$VIEW_SLUGS" | grep -qx "$HOME_SLUG"; then
+if grep -qx "$HOME_SLUG" <<<"$VIEW_SLUGS"; then
   fail "WRONG-REPO REVIEW at pr-review-agent.sh -- the PR metadata read resolved to the HOME repo ($HOME_SLUG) while the work is in $TARGET_SLUG.
       PR #42 exists in BOTH. The reviewer is about to read home's code and stamp a verdict on it as if it were the target's PR.
       gh calls:
@@ -219,7 +221,7 @@ FLAG_SLUGS="$(awk -F'\t' '$2 ~ /pr view/ {print $1}' "$GH_LOG" | sort -u)"
 [ -n "$FLAG_SLUGS" ] \
   || fail "the --repo run made no 'gh pr view' call (rc=$RC2):
 $(tail -20 "$WORK/run-flag.out")"
-if printf '%s\n' "$FLAG_SLUGS" | grep -qx "$HOME_SLUG"; then
+if grep -qx "$HOME_SLUG" <<<"$FLAG_SLUGS"; then
   fail "DEAD FLAG: --repo $WORK/target was accepted and IGNORED -- the run resolved to the HOME repo ($HOME_SLUG).
       The resolution reads TARGET_REPO_ARG before the argument loop assigns it.
       gh calls:

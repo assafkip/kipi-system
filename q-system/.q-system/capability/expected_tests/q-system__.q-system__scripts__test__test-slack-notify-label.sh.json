@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/scripts/test/test-slack-notify-label.sh",
+ "runner": "bash"
+}

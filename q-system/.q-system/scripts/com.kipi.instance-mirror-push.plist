@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Instance mirror push (ASK-2928, ASK-6508): copies every instance's unpushed local
+     commits to refs/kipi-mirror/<branch> on its PRIVATE origin, so the updater's and
+     auto-commit's local-only commits stop living on one disk.
+     Every 6 hours: fleet-health-daily.py files a commit as stranded after 12h, so two
+     runs fit inside that grace.
+     TEMPLATE, not a loadable plist: __KIPI_REPO__ and __HOME__ are materialized by
+     install-plist.sh.
+     Install: bash q-system/.q-system/scripts/install-plist.sh com.kipi.instance-mirror-push -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.kipi.instance-mirror-push</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>__KIPI_REPO__/q-system/.q-system/scripts/instance-mirror-push.py</string>
+  </array>
+
+  <!-- why PATH: launchd's default PATH has no /opt/homebrew/bin, so `gh` (visibility
+       check, and git's github.com credential helper) would be missing and every repo
+       would read "unknown". Same block as com.kipi.browser-session-health. -->
+  <!-- KIPI_JOB_READS_PRIMARY (ASK-7062): the code runs from this job's pinned tree, and
+       kipi-job-pinned.sh points the registry read at the primary checkout, whose copy
+       holds machine-local rows the public origin never carries. -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). -->
+    <key>KIPI_FLEET_API_KEYS</key><string>0</string>
+    <key>KIPI_JOB_READS_PRIMARY</key><string>1</string>
+    <key>HOME</key><string>__HOME__</string>
+    <key>USER</key><string>__USER__</string>
+    <key>LOGNAME</key><string>__USER__</string>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+
+  <key>StartInterval</key>
+  <integer>21600</integer>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/.local/state/kipi/kipi-system/logs/instance-mirror-push.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.local/state/kipi/kipi-system/logs/instance-mirror-push.err.log</string>
+
+  <key>WorkingDirectory</key>
+  <string>__KIPI_REPO__</string>
+</dict>
+</plist>

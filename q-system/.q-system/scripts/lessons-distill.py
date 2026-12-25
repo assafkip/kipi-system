@@ -13,9 +13,10 @@ Per new learning:
   2. GATE (fail-closed, lessons_scrub): find client-data signals; scrub them; a lesson PUBLISHES only
      if the scrubbed text is deterministically clean AND an LLM semantic pass confirms no residual
      real entity. Anything the gate can't clear is HELD (written to the held dir), never published.
-  3. PUBLISH clean lessons to q-system/lessons/<id>.md (frontmatter {id,kind,title,date}); the rail
+  3. PUBLISH clean lessons to q-system/lessons/<id>.md (frontmatter {id,kind,title,date,prose_accepted}); the rail
      fans them read-only to every instance on the next `kipi update`.
-  4. LEDGER every source so each learning is processed once (idempotent daily runs).
+  4. LEDGER every source so each learning is processed once (idempotent daily runs); a published
+     row also names the lesson_id it became, so each lesson traces to its source.
 
 Emits a JSON summary (published / held / scanned) for the daily heartbeat to Slack.
 
@@ -25,11 +26,18 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+# Background `claude -p` goes through the lean-call contract (empty cwd, no
+# settings, no tools unless declared). RCA 2026-10-06 root cause #3.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lean_call  # noqa: E402
+import fleet_door  # noqa: E402  (ASK-4311: billed to a fleet API key)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = Path(__file__).resolve().parent
@@ -37,10 +45,38 @@ _spec = importlib.util.spec_from_file_location("lessons_scrub", SCRIPTS / "lesso
 scrub_mod = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(scrub_mod)
 
 
-def load_instances(registry_path):
+def load_intake(registry_path):
+    """(live (name, path) pairs, count of dead paths skipped).
+
+    THE INTAKE LIST (ASK-3403). It read only `instances[]`, so the skeleton's own RCAs and
+    learnings (the `skeleton` key) and any repo outside the registry (chief) were never
+    distilled, and 8 of 20 registered paths did not exist and vanished without a count.
+    Sources: `instances[]`, the `skeleton` entry, and `learning_sources[]` for live repos
+    that are not instances. A path that is not a directory is skipped and counted.
+    """
     data = json.loads(Path(registry_path).read_text())
-    return [(e["name"], e["path"]) for e in data.get("instances", [])
-            if not str(e.get("status", "")).startswith("merged")]
+    entries = [e for e in data.get("instances", [])
+               if not str(e.get("status", "")).startswith("merged")]
+    if isinstance(data.get("skeleton"), dict):
+        entries.append({"name": "skeleton", **data["skeleton"]})
+    entries += data.get("learning_sources", [])
+    live, dead, seen = [], 0, set()
+    for e in entries:
+        path = str(e.get("path", ""))
+        if path in seen:
+            continue
+        seen.add(path)
+        if Path(path).is_dir():
+            live.append((e.get("name") or Path(path).name, path))
+        else:
+            dead += 1
+    if dead:
+        print(f"lessons-distill: skipped {dead} dead intake path(s)", file=sys.stderr)
+    return live, dead
+
+
+def load_instances(registry_path):
+    return load_intake(registry_path)[0]
 
 
 def new_rcas(instances, ledger):
@@ -79,6 +115,41 @@ def new_learnings(instances, ledger):
                 yield name, str(note), h, text
 
 
+def public_instance_label(name):
+    """The instance as a ledger row may name it: one constant, for every instance.
+
+    THE LEDGER SHIPS IN A PUBLIC REPO (ASK-2736, ASK-2058). Its rows used to carry
+    the raw instance name, and instance names include client engagements; the
+    ASK-2058 scrub relabelled 119 rows by hand and this writer would have put a
+    real name back in every new row.
+
+    Not a hash (codex, PR #551 round 2): an unsalted sha1 prefix of a name is
+    reversed by hashing a candidate list, and a stable per-instance label lets
+    rows be grouped by client. Nothing reads the field, so a constant costs
+    nothing. `name` stays in the signature so the call site keeps saying which
+    value is being withheld.
+    """
+    return "redacted"
+
+
+def count_candidates(instances):
+    """How many source notes (RCAs + learnings) exist at intake, ledgered or not.
+
+    ASK-3516. `scanned` counts only NEW un-ledgered sources, which is zero on a
+    normal quiet night, so it cannot feed the starvation alarm (PR #572 review).
+    This counts what the distiller COULD read, so it is zero only when the intake
+    itself is empty or its dirs are gone. File names only, no reads: it runs on
+    every nightly pass and the same two globs as new_rcas/new_learnings.
+    """
+    n = 0
+    for _name, path in instances:
+        for sub in ("rca", "learnings"):
+            d = Path(path) / "q-system" / "output" / sub
+            if d.is_dir():
+                n += sum(1 for f in d.glob("*.md") if f.name.lower() != "readme.md")
+    return n
+
+
 def new_sources(instances, ledger):
     """Every un-ledgered learning: documented failures (RCAs) + non-failure notes."""
     yield from new_rcas(instances, ledger)
@@ -95,6 +166,13 @@ def rca_title(text):
     return m.group(1).strip() if m else "untitled"
 
 
+#: Unattended fleet work (com.kipi.lessons-daily runs lessons-daily.sh, which
+#: runs this), so both calls bill a fleet API key through the one metered door
+#: (ASK-4311). With no key the door exits 4: the distill returns None and the
+#: verify fails closed, the same as any failed call, never a plan fallback.
+DOOR_ACTOR = "lessons-distill"
+
+
 def distill_with_claude(title, cause):
     """Return {title, body, kind} HOW-only, or None on failure."""
     prompt = (
@@ -105,7 +183,9 @@ def distill_with_claude(title, cause):
         f"Learning: {title}\nDetail:\n{cause[:1800]}"
     )
     try:
-        r = subprocess.run(["claude", "-p", prompt], capture_output=True, text=True, timeout=120)
+        r = lean_call.run(["claude", "-p", prompt], capture_output=True, text=True, timeout=120,
+                          runner=fleet_door.runner(DOOR_ACTOR),
+                          job="lesson-distill")  # the routing table's row (ASK-4013)
         m = re.search(r"\{.*\}", r.stdout, re.S)
         obj = json.loads(m.group(0)) if m else None
     except Exception:
@@ -124,7 +204,9 @@ def llm_verify_clean(text, mode):
     prompt = ("Does the text contain ANY specific real client, product, person, company, matter, or "
               "identifying number/codename? Reply exactly CLEAN or HELD.\n\n" + text[:2000])
     try:
-        r = subprocess.run(["claude", "-p", prompt], capture_output=True, text=True, timeout=90)
+        r = lean_call.run(["claude", "-p", prompt], capture_output=True, text=True, timeout=90,
+                          runner=fleet_door.runner(DOOR_ACTOR),
+                          job="lesson-verify")  # the routing table's row (ASK-4013)
         return r.stdout.strip().upper().startswith("CLEAN")
     except Exception:
         return False  # fail-closed: cannot verify -> hold
@@ -146,7 +228,7 @@ def gate(title, body, roster, verify_mode):
     return scrubbed, None
 
 
-def held_source_link(path):
+def held_source_link(path, fleet_root=None):
     """Provenance for a held lesson, as a fleet-relative markdown link.
 
     Was a bare absolute path (`source: /Users/<name>/projects/cole-gtm/...`),
@@ -160,7 +242,9 @@ def held_source_link(path):
     checkout layout rather than only the author's.
     """
     source = Path(path).resolve()
-    fleet_root = Path(__file__).resolve().parents[4]
+    # The caller's root wins (ASK-7953): run from a pinned job tree, this file sits under
+    # ~/.local/state, so its own fourth parent is not where the instances live.
+    fleet_root = Path(fleet_root) if fleet_root else Path(__file__).resolve().parents[4]
     try:
         relative = source.relative_to(fleet_root)
     except ValueError:
@@ -170,16 +254,63 @@ def held_source_link(path):
     return f"[{relative.name}](../{relative.as_posix()})"
 
 
-def write_lesson(lessons_dir, distilled, published_text, stamp, used_ids):
+class LessonRefused(Exception):
+    """lessons-validator.py would refuse the lesson this run was about to publish."""
+
+
+def _validator():
+    # Load the hook's own module so the writer and the hook share ONE judge (K5, ASK-4339).
+    # A second copy of the rules here would drift from the hook the first time one changes.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("lessons_validator", Path(__file__).with_name("lessons-validator.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# Fixed strings, never text from the source: prose_accepted fans to every instance in a
+# frontmatter line, and a source note can name a client. The scrub gate cleans the body;
+# nothing would scrub this field, so it carries no source text at all.
+ACCEPT_REASON = {
+    "rca": "auto-distilled from a documented failure, scrub gate cleared, no code holder yet",
+    "learnings": "auto-distilled from a learning note, scrub gate cleared, no code holder yet",
+}
+
+
+def write_lesson(lessons_dir, distilled, published_text, stamp, used_ids, source_kind="rca"):
     title = published_text.split("\n", 1)[0].strip() or distilled["title"]
     body = published_text.split("\n", 1)[1].strip() if "\n" in published_text else ""
     base = slugify(title); lid = base; n = 2
     while lid in used_ids or (lessons_dir / f"{lid}.md").exists():
         lid = f"{base}-{n}"; n += 1
     used_ids.add(lid)
-    doc = (f"---\nid: {lid}\nkind: {distilled['kind']}\ntitle: {title}\ndate: {stamp}\n---\n\n{body}\n")
+    reason = ACCEPT_REASON.get(source_kind, ACCEPT_REASON["rca"])
+    doc = (f"---\nid: {lid}\nkind: {distilled['kind']}\ntitle: {title}\ndate: {stamp}\n"
+           f"prose_accepted: {stamp} {reason}\n---\n\n{body}\n")
+    errs = _validator().check_text(doc, f"{lid}.md", str(lessons_dir.resolve().parent.parent))
+    if errs:
+        raise LessonRefused("; ".join(errs))
     (lessons_dir / f"{lid}.md").write_text(doc)
     return lid, title
+
+
+def flush_ledger(ledger_path, ledger):
+    """Write the ledger durably, and atomically, after every processed source.
+
+    Was written once after the loop. Each lesson file is written to disk inside the
+    loop, so a run killed mid-loop left published lessons with NO row: they traced to
+    nothing forever, and the next night re-distilled the same un-ledgered sources and
+    shipped `-2` duplicates of them (ASK-539, codex PR #370 round 3). Flushing per
+    source bounds the window to one source instead of a whole run.
+
+    tmp + os.replace, not write_text: a truncating write killed halfway leaves a
+    corrupt ledger, which is worse than the gap it was closing -- the next run reads
+    nothing and re-distills EVERY source.
+    """
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ledger_path.with_suffix(ledger_path.suffix + ".tmp")
+    tmp.write_text(json.dumps(ledger, indent=2))
+    os.replace(tmp, ledger_path)
 
 
 def main():
@@ -206,7 +337,8 @@ def main():
     used_ids = set()
     published, held, scanned = [], [], 0
 
-    for name, path, h, text in new_sources(load_instances(args.registry), ledger):
+    intake, skipped_dead = load_intake(args.registry)
+    for name, path, h, text in new_sources(intake, ledger):
         if args.limit and scanned >= args.limit:
             break
         scanned += 1
@@ -220,22 +352,40 @@ def main():
             continue
         if published_text:
             lessons_dir.mkdir(parents=True, exist_ok=True)
-            lid, title = write_lesson(lessons_dir, distilled, published_text, stamp, used_ids)
+            try:
+                lid, title = write_lesson(lessons_dir, distilled, published_text, stamp, used_ids,
+                                          Path(path).parent.name)
+            except LessonRefused as e:
+                # Held, not published, and the run goes on: one lesson the validator refuses
+                # must not stop the other sources from being distilled tonight.
+                published_text, held_reason = None, "lessons-validator refused: " + str(e)
+        if published_text:
             published.append(title)
         else:
             held_dir.mkdir(parents=True, exist_ok=True)
             (held_dir / f"held-{h}.md").write_text(
                 f"# HELD lesson (not published)\n\nreason: {held_reason}\n"
-                f"source: {held_source_link(path)}\n\n"
+                f"source: {held_source_link(path, Path(args.registry).resolve().parent.parent)}\n\n"
                 f"proposed title: {distilled['title']}\n\n{distilled['body']}\n")
             held.append(distilled["title"])
-        ledger[h] = {"instance": name, "status": "published" if published_text else "held", "date": stamp}
+        row = {"instance": public_instance_label(name),
+               "status": "published" if published_text else "held", "date": stamp}
+        if published_text:
+            # Provenance: which lesson this source became. Without it the ledger said a source
+            # was published but no published lesson traced back to anything (ASK-539).
+            row["lesson_id"] = lid
+        ledger[h] = row
+        # Durable NOW, not after the loop: the lesson file above is already on disk.
+        flush_ledger(ledger_path, ledger)
 
-    if not args.dry:
-        ledger_path.parent.mkdir(parents=True, exist_ok=True)
-        ledger_path.write_text(json.dumps(ledger, indent=2))
+    if not args.dry and not ledger_path.exists():
+        # Nothing was processed (no new sources): still materialize the ledger so a
+        # first run on a fresh checkout leaves the file the daily job commits.
+        flush_ledger(ledger_path, ledger)
 
-    print(json.dumps({"scanned": scanned, "published": published, "held": held}, indent=2))
+    print(json.dumps({"scanned": scanned, "published": published, "held": held,
+                      "skipped_dead": skipped_dead,
+                      "candidates": count_candidates(intake)}, indent=2))
     return 0
 
 

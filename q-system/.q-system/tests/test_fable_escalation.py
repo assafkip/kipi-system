@@ -23,6 +23,7 @@ What each group holds:
   cap         — escalations stop at the cap and the cap fires slack-notify once.
   recursion   — the child is marked so a nested guard cannot escalate again.
 """
+# Holds memory note stop-the-agent-when-it-circles (ASK-7149): a stuck block stops the retry and hands a fresh model the diagnosis.
 
 import hashlib
 import json
@@ -34,6 +35,9 @@ import time
 import uuid
 
 import pytest
+
+# The volume ceiling is off by default (founder 2026-11-21); this suite pins the mechanism, so it turns it on.
+os.environ["KIPI_TOKEN_GUARD_VOLUME_CEILING"] = "1"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GUARD = os.path.join(HERE, "..", "token-guard.py")
@@ -404,8 +408,12 @@ def _plain_block(actor, extra_env=None):
 # cap notice unconditionally) survived the same-as-baseline assertion alone and
 # died against this one.
 PLAIN_EDIT_SPIRAL = (
-    "3 edit attempts on spiral-target.py. The approach isn't working. "
-    "Read the file again, find the exact string, or tell the founder what's wrong.")
+    "2 earlier edit attempts on spiral-target.py were not recorded as applied, so "
+    "this Edit is blocked. Read the file again and match its exact current text. "
+    "If nothing gets past it: in a worker run, write the reason to "
+    "`.sana-blocked-capability` (the runner lacks something) or `.sana-needs-scope` "
+    "(the spec is wrong), since a refusal only in prose is invisible to the loop; "
+    "in a session, say it in your reply.")
 
 
 def test_disabled_escalation_is_todays_behavior(actor):
@@ -586,10 +594,45 @@ def test_child_gets_no_session_continuation(actor, env, tmp_path):
     joined = " ".join(argv)
     for forbidden in ("--resume", "--continue", "-c", "--session-id", actor):
         assert forbidden not in argv, f"{forbidden} leaked into the child argv"
-    assert "--model" in argv and "claude-fable-5" in argv
+    # Pinned to the literal, not FABLE_MODEL: a revert to claude-fable-5 must go red (ASK-6025).
+    assert argv[argv.index("--model") + 1] == "claude-fable-5-2"
     assert payload["transcript_path"] not in joined, (
         "the transcript PATH must never be handed to the child: a path is a "
         "capability, and a child that can open it is not a fresh session")
+
+
+def test_child_carries_no_mcp_servers(actor, env, tmp_path):
+    """The triage call loads ZERO MCP servers: --strict-mcp-config plus an empty
+    server map. Scar (ASK-6017, measured 2026-11-30 over 7 days): 109 escalation
+    and cap-RCA runs each opened with 34.3k chars of deferred MCP tool names and
+    MCP instructions, and made zero tool calls. The packet is the whole input;
+    nothing the child could call is reachable from it."""
+    seed(actor, edit_targets={"/tmp/spiral-target.py": EDIT_FAIL_LIMIT - 1})
+    payload = edit_payload(actor)
+    payload["transcript_path"] = _transcript(tmp_path, "CANARY-HEAD", "TAIL-MARK")
+    run_guard(payload, guard_env(env))
+
+    argv = settled_calls(env["_dump"])[0]["argv"]
+    assert "--strict-mcp-config" in argv
+    assert "--mcp-config" in argv
+    cfg = argv[argv.index("--mcp-config") + 1]
+    assert json.loads(cfg) == {"mcpServers": {}}
+
+
+def test_child_carries_no_builtin_tools(actor, env, tmp_path):
+    """The triage call sends ZERO built-in tool schemas: `--tools ""`. Scar
+    (ASK-6018, measured 2026-11-30): after ASK-6017 the first request was still
+    49.3k tokens, about 58k chars of it built-in tool schemas, and the call made
+    zero tool calls in every run. The packet is the whole input; a tool the child
+    cannot use is schema paid for on every request."""
+    seed(actor, edit_targets={"/tmp/spiral-target.py": EDIT_FAIL_LIMIT - 1})
+    payload = edit_payload(actor)
+    payload["transcript_path"] = _transcript(tmp_path, "CANARY-HEAD", "TAIL-MARK")
+    run_guard(payload, guard_env(env))
+
+    argv = settled_calls(env["_dump"])[0]["argv"]
+    assert "--tools" in argv
+    assert argv[argv.index("--tools") + 1] == ""
 
 
 def test_child_sees_exactly_the_logged_packet(actor, env, tmp_path):
@@ -601,7 +644,13 @@ def test_child_sees_exactly_the_logged_packet(actor, env, tmp_path):
     run_guard(payload, guard_env(env))
 
     c = settled_calls(env["_dump"])[0]
-    seen = "".join(a for a in c["argv"] if a not in ("-p", "--model", "claude-fable-5")) + c["stdin"]
+    # The fixed flags are the call's shape, not packet content (ASK-6017 added the MCP pair).
+    # The model VALUE is dropped by position, not by literal: a literal here made a
+    # model bump fail this test as "packet tampered" (PR #958 review, minor 3).
+    flags = ("-p", "--model", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools")
+    argv = list(c["argv"])
+    del argv[argv.index("--model") + 1]
+    seen = "".join(a for a in argv if a not in flags) + c["stdin"]
     # settled_rows, NOT ledger_rows: the stub records its call BEFORE
     # fable-escalate writes the row (the row is written after call_fable
     # returns), so a call record on disk does not imply a ledger row yet.
@@ -610,6 +659,19 @@ def test_child_sees_exactly_the_logged_packet(actor, env, tmp_path):
     row = settled_rows(env)[0]
     assert hashlib.sha256(seen.encode()).hexdigest() == row["packet_sha256"], (
         "the child received something other than the logged packet")
+
+
+def test_banner_names_the_model_that_ran():
+    """FABLE_BANNER tells the receiving agent which model wrote the triage. It is a
+    literal in token-guard.py, so nothing tied it to FABLE_MODEL (PR #958 review,
+    minor 2): a banner-only drift named a model that never ran and stayed green."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("fable_escalate_for_banner", ESCALATE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    guard_src = open(GUARD, encoding="utf-8").read()
+    assert "(fresh session, %s)" % mod.FABLE_MODEL in guard_src, (
+        "token-guard.py FABLE_BANNER does not name FABLE_MODEL %r" % mod.FABLE_MODEL)
 
 
 def test_canary_outside_the_window_never_reaches_the_child(actor, env, tmp_path):
@@ -801,8 +863,8 @@ def test_escalations_stop_at_the_cap_and_page_once(actor, env):
 def test_cap_row_does_not_claim_a_page_that_was_never_sent(actor, env, tmp_path):
     """FINDING-2 REPRODUCER (PR #75 round 1, Codex major).
 
-    slack-notify.sh resolves its webhook from $KIPI_SLACK_WEBHOOK then
-    ~/.config/kipi/slack-webhook, and its own header says: "No webhook
+    slack-notify.sh used to resolve a retired Slack webhook (env var, then a
+    state file), and its own header says: "No webhook
     configured -> silent no-op (exit 0), so callers never break." The cap path
     took that exit 0 as proof of delivery, wrote `notified: true` into the
     ledger, and set fable_capped_notified so no later attempt would ever be
@@ -826,6 +888,10 @@ def test_cap_row_does_not_claim_a_page_that_was_never_sent(actor, env, tmp_path)
     # from the caller's environment -- so an operator running the suite with a
     # capture set turned this red while the code was fine. Measured 2026-08-14.
     e["KIPI_ALERT_CAPTURE"] = ""
+    # And the Linear key (ASK-4033). This case passed on keyed machines only
+    # because notify_channel_configured() could never answer True; with that
+    # fixed, an operator's exported key would turn it red while the code is fine.
+    e["KIPI_LINEAR_API_KEY"] = ""
     e["KIPI_FABLE_CAP"] = "1"
     os.makedirs(e["HOME"], exist_ok=True)
 
@@ -1502,3 +1568,183 @@ def test_the_main_actor_still_sends_its_session_transcript(actor, env, tmp_path)
     run_guard(payload, guard_env(env))
     call = settled_calls(env["_dump"])[0]
     assert ORCHESTRATOR_MARK in " ".join(call["argv"]) + call["stdin"]
+
+
+def _channel_answer(monkeypatch, tmp_path, key):
+    """notify_channel_configured() with every input pinned: no override, no
+    capture, HOME redirected, and the Linear key either set or absent."""
+    monkeypatch.delenv("KIPI_FABLE_NOTIFY_CMD", raising=False)
+    monkeypatch.setenv("KIPI_ALERT_CAPTURE", "")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    if key:
+        monkeypatch.setenv("KIPI_LINEAR_API_KEY", key)
+    else:
+        monkeypatch.delenv("KIPI_LINEAR_API_KEY", raising=False)
+    return _escalate_module().notify_channel_configured()
+
+
+def test_a_configured_channel_answers_true(monkeypatch, tmp_path):
+    """ASK-4033 REPRODUCER. The function used importlib without importing it, so
+    the NameError was swallowed by its own except and it answered False on every
+    machine since 2026-08-13 (#145). launchd-health-check.py send_ping() returns
+    before the notifier whenever this is False, so the watchdog never pinged.
+    Red on main: a configured key still reads as no channel."""
+    assert _channel_answer(monkeypatch, tmp_path, "lin_api_test_fixture") is True
+
+
+def test_no_key_still_answers_false(monkeypatch, tmp_path):
+    """The paired negative: the fix must not turn every machine into a channel."""
+    assert _channel_answer(monkeypatch, tmp_path, "") is False
+
+
+def test_claude_is_found_off_a_launchd_path(monkeypatch, tmp_path):
+    """ASK-5788 REPRODUCER. Under launchd PATH has no ~/.local/bin, so
+    shutil.which found nothing and every cap RCA on ASK-4431 failed with
+    "claude binary not found". Red before the fix: call_fable used
+    shutil.which alone."""
+    home = tmp_path / "home"
+    (home / ".local/bin").mkdir(parents=True)
+    exe = home / ".local/bin/claude"
+    exe.write_text("#!/bin/sh\nexit 0\n")
+    exe.chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    mod = _escalate_module()
+    monkeypatch.setattr(mod, "CLAUDE_CANDIDATES", ("~/.local/bin/claude",))
+    assert mod.claude_binary() == str(exe)
+    exe.unlink()
+    assert mod.claude_binary() is None
+
+
+def test_rca_call_uses_opus_with_tools_and_a_read_only_allowlist(monkeypatch, tmp_path):
+    """The cap RCA reads the finding and CI with tools, on the routed Opus model.
+
+    It is not the triage call: the token-guard escalation keeps `--tools ""`,
+    pinned above. This one gets Read, Grep, Glob and read-only Bash only.
+    """
+    mod = _escalate_module()
+    seen = {}
+
+    def fake_call(packet, timeout, model=None, tools=None, extra_args=None):
+        seen.update({"timeout": timeout, "model": model, "tools": tools,
+                     "extra_args": list(extra_args or [])})
+        return "SURFACE: s\nSTRUCTURAL: t\nSTOP: u\nNEXT: n\nREFUTE: r", None
+
+    monkeypatch.setattr(mod, "rca_model", lambda: "claude-opus-5")
+    monkeypatch.setattr(mod, "collect_rca_sources", lambda *a, **k: [])
+    monkeypatch.setattr(mod, "call_fable", fake_call)
+    monkeypatch.setattr(mod, "_write_rca", lambda *a, **k: str(tmp_path / "rca.md"))
+    monkeypatch.setattr(mod, "_post_rca", lambda *a, **k: True)
+    monkeypatch.setattr(mod, "log_row", lambda row: None)
+    monkeypatch.delenv("KIPI_FABLE_RCA_TIMEOUT", raising=False)
+    out = mod.rca_escalate("ASK-1", "rca", "10", "sana/ask-1", "capped")
+    assert out["escalated"] is True
+    assert seen["model"] == "claude-opus-5"
+    assert seen["tools"] == "Read,Grep,Glob,Bash"
+    assert seen["timeout"] == 540
+    joined = " ".join(seen["extra_args"])
+    for allowed in ("Read", "Grep", "Glob", "gh pr view", "gh pr diff",
+                    "gh pr checks", "gh run view", "git log", "git show", "git diff"):
+        assert allowed in joined, (allowed, joined)
+    assert "--add-dir" in seen["extra_args"]
+    assert "--allowedTools" in seen["extra_args"]
+
+
+def test_rca_model_falls_back_to_opus(monkeypatch):
+    mod = _escalate_module()
+    def broken(*a, **k):
+        raise OSError("no model_route")
+    monkeypatch.setattr(mod.subprocess, "run", broken)
+    assert mod.rca_model() == "claude-opus-5"
+
+
+def test_rca_ask_and_writeup_name_the_runner(monkeypatch, tmp_path):
+    from pathlib import Path
+    mod = _escalate_module()
+    assert "Check the finding and the CI result with your tools" in mod.RCA_ASK
+    monkeypatch.setenv("CAP_RCA_DIR", str(tmp_path))
+    path = mod._write_rca("ASK-1", "rca", "SURFACE: s", "why", "claude-opus-5")
+    assert path
+    assert Path(path).parent == tmp_path
+    assert "claude-opus-5" in Path(path).read_text()
+
+
+def test_decide_ask_has_no_split():
+    """SPLIT and split-close are gone from every decision ask."""
+    mod = _escalate_module()
+    assert set(mod.DECIDE_ASK) == {"any"}
+    for text in mod.DECIDE_ASK.values():
+        assert "split" not in text.lower(), text
+        assert "EVIDENCE:" in text
+        assert "DECISION: CLOSE" in text
+        assert "BLOCKED-ON" in text
+
+
+def _cap_rca_ci_block(monkeypatch, tmp_path, exit_code, check_list):
+    """Build the real cap packet with only gh's CI result controlled."""
+    mod = _escalate_module()
+    gh = _stub(tmp_path, "gh", f"""#!/usr/bin/env python3
+import sys
+if sys.argv[1:3] == ["pr", "checks"]:
+    sys.stdout.write({check_list!r})
+    raise SystemExit({exit_code})
+sys.stdout.write('{{"title": "fixture PR"}}')
+""")
+    monkeypatch.setenv(
+        "PATH", os.path.dirname(gh) + os.pathsep + os.environ.get("PATH", ""))
+    attempts = tmp_path / "attempts.json"
+    attempts.write_text("{}")
+    monkeypatch.setenv("CAP_ATTEMPTS", str(attempts))
+    monkeypatch.setattr(mod, "_spec_for", lambda _issue: ("fixture spec", None))
+
+    sources = mod.collect_rca_sources("ASK-7970", "1590", "-")
+    packet = mod.build_rca_packet(
+        "ASK-7970", "ci", "1590", "-", "fixture cap", sources)
+    marker = "=== CI CHECKS ON PR #1590 ===\n"
+    assert marker in packet
+    return packet.split(marker, 1)[1].split("\n=== ", 1)[0]
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "status_line"),
+    [
+        (8, "CI STATUS: checks pending (gh pr checks exit 8)"),
+        (1, "CI STATUS: a check failed (gh pr checks exit 1)"),
+    ],
+    ids=["pending", "failed"],
+)
+def test_cap_rca_preserves_gh_checks_output(
+        monkeypatch, tmp_path, exit_code, status_line):
+    """ASK-7970: pending and failed are CI states, not unreadable CI."""
+    check_list = (
+        "pass\tbuild\thttps://example.test/build\n"
+        "pending\ttests\thttps://example.test/tests")
+    block = _cap_rca_ci_block(monkeypatch, tmp_path, exit_code, check_list)
+
+    assert block.splitlines()[0] == status_line
+    assert check_list in block
+    assert "UNREADABLE" not in block
+
+
+def test_cap_rca_empty_gh_checks_output_stays_unreadable(monkeypatch, tmp_path):
+    """The preservation must not manufacture evidence from a bare exit 1."""
+    block = _cap_rca_ci_block(monkeypatch, tmp_path, 1, "")
+
+    assert block.startswith("(UNREADABLE: gh exit 1")
+    assert "CI STATUS:" not in block
+
+
+def test_rule_names_the_model_the_door_calls():
+    """RULE-2026-11-30-FABLEMODEL: .claude/rules/fable-escalation.md names the model
+    fable-escalate.py actually calls. Scar (2026-11-30, PR #958): the constant moved to
+    claude-fable-5-2 and the rule's prose moved with it, but the changed section carried no
+    Rule-ID, so the rule gate reverted it and the integrity tripwire put it back on every
+    tool call in the shared checkout. The prose now has an owner: this test."""
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[3]
+    script = (root / "q-system/.q-system/scripts/fable-escalate.py").read_text()
+    model = re.search(r'^FABLE_MODEL\s*=\s*"([^"]+)"', script, re.M).group(1)
+    rule = (root / ".claude/rules/fable-escalation.md").read_text()
+    assert "RULE-2026-11-30-FABLEMODEL" in rule
+    assert f"`claude -p --model {model}`" in rule

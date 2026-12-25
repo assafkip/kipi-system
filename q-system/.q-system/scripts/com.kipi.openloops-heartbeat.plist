@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- kipi-retired: 2026-12-22 ASK-7778. the founder closed its ticket on 2026-12-14 as not needed (ASK-914).
+     On 12-22 only the installed copy was renamed, so the fleet kept asking to
+     install it (ASK-7949). install-plist.sh, fleet-health-daily.py and
+     heartbeat.py read this line. To run it again: install-plist.sh com.kipi.openloops-heartbeat -->
 <!-- Autonomous open-loops heartbeat. Fires twice daily; wakes a headless agent only
      when there is open [needs you] work, to advance/close it. Replaces the ping.
      Disable: launchctl unload ~/Library/LaunchAgents/com.kipi.openloops-heartbeat.plist -->
@@ -14,6 +18,8 @@
   </array>
   <key>EnvironmentVariables</key>
   <dict>
+    <!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). -->
+    <key>KIPI_FLEET_API_KEYS</key><string>0</string>
     <key>PATH</key>
     <string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>KIPI_REPO</key>

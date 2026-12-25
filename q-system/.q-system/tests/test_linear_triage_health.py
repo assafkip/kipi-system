@@ -11,7 +11,9 @@ my assumption; this one at least tests the query's own shape.
 """
 import argparse
 import importlib.util
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -204,14 +206,129 @@ def test_each_threshold_can_fire_on_its_own():
     assert health.breaches(dict(base, needs_triage=health.TRIAGE_ALERT_AT - 1)) == []
 
 
+def test_a_local_write_failure_is_not_reported_as_linear_refusing(monkeypatch):
+    """PR #461 review, minor: the only operator-visible line named the wrong cause.
+
+    `no-such-project` is a lookup miss inside this machine's own registry-to-board
+    mapping. It never reached the network, so "refused by Linear" sends whoever
+    reads the ticket to check Linear's API for a fault that is not there.
+    """
+    base = {"unrouted": 0, "needs_triage": 0, "oldest_triage_days": 0.0,
+            "oldest_triage_id": ""}
+    m = dict(base, route_write_failures=2,
+             route_failure_kinds=["no-such-project"])
+    line = health.breaches(m)[0]
+    assert "refused by Linear" not in line
+    assert "no-such-project" in line
+
+
+def test_the_failure_kinds_survive_the_subprocess(monkeypatch):
+    """A count with its cause discarded can only be described by guessing."""
+    payload = json.dumps({"registry_ok": True, "pending": 4, "unroutable": 1,
+                          "written": 0, "write_failures": 1,
+                          "write_failure_kinds": ["no-such-label"]})
+
+    class Res:
+        stdout = payload
+
+    monkeypatch.setattr(health.subprocess, "run", lambda *a, **k: Res())
+    out = health.route_pending()
+    assert out["write_failures"] == 1
+    assert out["failure_kinds"] == ["no-such-label"]
+
+
+def test_the_off_board_refusals_survive_the_subprocess(monkeypatch):
+    """ASK-4089: the router names the ticket and the project; the log must too."""
+    refused = [{"id": "ASK-40", "project": "cole-GTM"}]
+    payload = json.dumps({"registry_ok": True, "pending": 4, "unroutable": 1,
+                          "written": 0, "write_failures": 0,
+                          "not_on_board": 1, "not_on_board_ids": refused})
+
+    class Res:
+        stdout = payload
+
+    monkeypatch.setattr(health.subprocess, "run", lambda *a, **k: Res())
+    out = health.route_pending()
+    assert out["not_on_board"] == refused
+    assert out["write_failures"] == 0
+
+
+def test_what_the_router_left_where_it_is_reaches_the_daily_run(monkeypatch):
+    """PR #1629, second reader: both lists stopped here, so a ticket held back for good read
+    as 0 with work. One that waits is a breach. One that names files of two repos is not:
+    the project's half is real work, so an alert would come back every day."""
+    payload = json.dumps({"registry_ok": True, "pending": 0, "unroutable": 0, "written": 0,
+                          "write_failures": 0, "waits_for_old_tree": ["ASK-60"],
+                          "split_between_repos": ["ASK-61"]})
+
+    class Res:
+        stdout = payload
+
+    monkeypatch.setattr(health.subprocess, "run", lambda *a, **k: Res())
+    out = health.route_pending()
+    assert (out["waits_for_old_tree"], out["split_between_repos"]) == (["ASK-60"], ["ASK-61"])
+    base = {"unrouted": 0, "needs_triage": 0, "oldest_triage_days": 0.0, "oldest_triage_id": ""}
+    assert health.breaches(dict(base, route_split_between_repos=["ASK-61"])) == []
+    line, = health.breaches(dict(base, route_waits_for_old_tree=["ASK-60"]))
+    assert line.startswith("1 ticket(s) belong in kipi-system") and "ASK-60" not in line
+
+
+def test_a_route_to_a_project_not_on_the_board_raises_a_named_breach():
+    """PR #679 review, major: the refusal removed the no-such-project write failure
+    that used to raise this. Without a breach the only consumer was a log line."""
+    base = {"unrouted": 0, "needs_triage": 0, "oldest_triage_days": 0.0,
+            "oldest_triage_id": ""}
+    assert health.breaches(dict(base, route_not_on_board=[])) == []
+    refused = [{"id": "ASK-40", "project": "cole-GTM"},
+               {"id": "ASK-41", "project": "cole-GTM"},
+               {"id": "ASK-50", "project": "openwitness"}]
+    line = health.breaches(dict(base, route_not_on_board=refused))[0]
+    assert line.startswith("3 route(s) name a project not on the board")
+    assert "linear-route.py --json" in line
+
+
+def test_the_off_board_breach_is_one_ticket_whatever_the_names(monkeypatch):
+    """PR #679 review r2, major: the line goes through alert-to-linear's REAL
+    fingerprint. Three name subsets of one condition must be one ticket."""
+    a2l = _load("alert-to-linear.py", "alert_to_linear_for_fingerprint")
+    base = {"unrouted": 0, "needs_triage": 0, "oldest_triage_days": 0.0,
+            "oldest_triage_id": ""}
+    subsets = ([{"id": "ASK-1", "project": "cole-GTM"}, {"id": "ASK-2", "project": "openwitness"}],
+               [{"id": "ASK-2", "project": "openwitness"}],
+               [{"id": "ASK-1", "project": "cole-GTM"}])
+    prints = {a2l.fingerprint("[kipi-system] linear-triage-health: "
+                              + "; ".join(health.breaches(dict(base, route_not_on_board=s))))
+              for s in subsets}
+    assert len(prints) == 1, prints
+
+
+def test_the_board_check_flag_survives_the_subprocess(monkeypatch):
+    """PR #679 review r2, minor: a check that did not run is not a clean board."""
+    for ran in (True, False):
+        payload = json.dumps({"registry_ok": True, "pending": 0, "unroutable": 0,
+                              "written": 0, "write_failures": 0, "board_check_ran": ran})
+
+        class Res:
+            stdout = payload
+
+        monkeypatch.setattr(health.subprocess, "run", lambda *a, **k: Res())
+        assert health.route_pending()["board_check_ran"] is ran
+
+
 def test_dormancy_default_can_actually_fire_on_this_board():
     """A threshold the population can never reach reads as protection and is not.
 
     The board was created 2026-07-25. A 90-day default could not fire until late
     October; 75 is inside the researched 60-90 band and reachable.
+
+    ASK-3825 (RULE-2026-11-06-B) moved the DORMANT line to 7 days, because at 75
+    a ticket left In Progress was invisible to every drain for 75 days. The
+    human-facing FLAG keeps the researched band: at 7 days it would land on 1544
+    Backlog tickets (measured 2026-11-06), the stale-bot failure.
     """
-    assert health.DEFAULT_DORMANT_DAYS == 75
-    assert 60 <= health.DEFAULT_DORMANT_DAYS <= 90
+    assert health.DEFAULT_DORMANT_DAYS == 7
+    assert health.DORMANT_FLAG_DAYS == 75
+    assert 60 <= health.DORMANT_FLAG_DAYS <= 90
 
 
 # --- the fixture guard -------------------------------------------------------
@@ -521,6 +638,11 @@ _SUITE_LOCK_DIR = tempfile.mkdtemp(prefix="kipi-triage-health-suite-")
 def _health_env(**extra):
     env = dict(os.environ)
     env.pop("PYTEST_CURRENT_TEST", None)
+    # Belt to depth_file_path()'s braces: a mutant run that disabled that guard sent
+    # this suite's fixture numbers into the live ~/.config/kipi/queue-depth.json
+    # (ASK-7755, 2026-12-21). A fresh file per run also keeps breach memory per test.
+    env["KIPI_QUEUE_DEPTH_FILE"] = os.path.join(
+        tempfile.mkdtemp(dir=_SUITE_LOCK_DIR), "queue-depth.json")
     env.setdefault("KIPI_TRIAGE_HEALTH_LOCK",
                    os.path.join(_SUITE_LOCK_DIR, "apply.lock"))
     env.update({k: str(v) for k, v in extra.items()})
@@ -1023,6 +1145,10 @@ def _file_one_alert(monkeypatch, ln):
     monkeypatch.setattr(alerts, "_load_linear", lambda: ln)
     monkeypatch.setattr(alerts, "_read_state", lambda fp: {})
     monkeypatch.setattr(alerts, "_write_state", lambda *a: None)
+    # This suite tests the label-failure line, not RULE-2026-12-21-NOUNBUILDABLE: its synthetic lines
+    # name no file, so the builder-target gate is held open here. The real gate
+    # runs in test_no_unbuildable_tickets.py.
+    monkeypatch.setattr(alerts, "no_builder_target", lambda *a, **k: "")
     return alerts.file_alert("[kipi-system] detector fired", now=1)
 
 
@@ -1381,3 +1507,543 @@ def test_the_module_promises_only_the_mutation_it_makes():
     assert "gets ONE COMMENT" in src
     # the label is still READ, and that asymmetry is deliberate, not a leftover
     assert health.DORMANT_LABEL in src
+
+
+# --- PR #449 review: the route-reachability key the alert fires on ------------
+
+def test_json_output_carries_the_route_keys_it_alerts_on(tmp_path):
+    """PR #449 review, minor. `m` was serialized BEFORE the two route keys were
+    assigned, so --json omitted both while breaches() fired on one of them: the
+    human report carried the number, the machine report did not.
+
+    No in-repo consumer parses this JSON today, which is why the finding was a
+    minor. It is still a report that disagrees with the alert it feeds, and the
+    fix is an ordering, so this test pins the ordering rather than the values.
+
+    The staged copy has no `linear-route-reachability-check.py` beside it, so the
+    check genuinely cannot run here: route_check_ran is False, and that is the
+    stricter half of the pair -- a serialization that happened to include a
+    truthy count could pass an existence check while still dropping `ran`.
+
+    raw_decode is kept deliberately, and it is no longer a workaround: ASK-2172
+    moved the dormancy block and the alert line off stdout, so `json.loads` now
+    succeeds here too (pinned by the ASK-2172 tests at the end of this file). This
+    test is about the ORDERING of the serialization, and reading only the leading
+    object keeps it able to fail for its own reason rather than going red on a
+    trailing-output regression another test already owns.
+    """
+    res = _run_health_copy(tmp_path, notify_exit=0, args=("--json",))
+    m, _end = json.JSONDecoder().raw_decode(res.stdout.lstrip())
+    assert "route_unreachable" in m, f"key missing from --json: {sorted(m)}"
+    assert "route_check_ran" in m, f"key missing from --json: {sorted(m)}"
+    assert m["route_check_ran"] is False, "no check script was staged beside the copy"
+    assert m["route_unreachable"] == 0
+
+
+def test_human_output_says_not_measured_rather_than_zero(tmp_path):
+    """The control for the assertion above, on the other output.
+
+    0 and "could not run" are different claims, and the same staged copy produces
+    the second one. If the caller ever collapses them again, this goes red while
+    the JSON test above stays green -- which is the pair that made the original
+    defect visible in one report and invisible in the other.
+    """
+    res = _run_health_copy(tmp_path, notify_exit=0)
+    assert "on a dead project" in res.stdout
+    assert "NOT MEASURED (check did not run)" in res.stdout, res.stdout
+
+
+# --- ASK-2172: --json stdout is ONE json document and nothing else -----------
+#
+# The deferral recorded in test_json_output_carries_the_route_keys_it_alerted_on
+# above is what this section closes. Two separate prose sources leaked past the
+# closing brace and each needs its own fixture to reach:
+#
+#   * the dormancy display block  -> FAKE_SYNC_ROUTED_DORMANT (3 dormant)
+#   * the alert status line       -> FAKE_LINEAR_SYNC (60 unrouted, breaches)
+#
+# A test using only one of them would go green against a fix that silenced only
+# that one, which is why both run here.
+
+def _run_dormant(tmp_path, *args):
+    script = _stage_health_copy(tmp_path, FAKE_SYNC_ROUTED_DORMANT)
+    return subprocess.run(
+        [sys.executable, str(script), "--no-notify", "--dormant-days", "30",
+         *args],
+        capture_output=True, text=True, timeout=120, env=_health_env())
+
+
+def test_json_stdout_is_a_single_document_with_dormant_work(tmp_path):
+    """ASK-2172. `--json` printed the JSON and THEN the dormancy block, so
+    `json.loads(stdout)` raised `Extra data: line 21 column 1`.
+
+    Observed RED on the pre-fix code: JSONDecodeError, both here and against the
+    live board (`--no-notify --json | json.load` exited 1).
+    """
+    res = _run_dormant(tmp_path, "--json")
+    m = json.loads(res.stdout)          # the whole assertion; Extra data = RED
+    assert m["dormant"] == 3, res.stdout
+    # Not merely suppressed: the identifiers are not in the JSON, so a run that
+    # dropped them would report less than the human one. They move to stderr.
+    assert "DORMANT (report only, writes nothing):" in res.stderr, res.stderr
+    assert "ASK-0" in res.stderr, res.stderr
+
+
+def test_json_stdout_is_a_single_document_when_a_threshold_breaches(tmp_path):
+    """The second prose source: the `would alert (suppressed by --no-notify)`
+    line. The dormant fixture breaches nothing, so it cannot reach this branch.
+    """
+    res = _run_health_copy(tmp_path, notify_exit=0, args=("--no-notify", "--json"))
+    m = json.loads(res.stdout)
+    assert m["unrouted"] == 60, res.stdout
+    assert "would alert (suppressed by --no-notify)" in res.stderr, res.stderr
+
+
+def test_json_stdout_is_a_single_document_when_nothing_breaches(tmp_path):
+    """And the quiet branch of the same three-way, which prints its own line.
+
+    Without this, silencing only the two noisy branches would read as done while
+    `no threshold breached; staying quiet` kept stdout unparseable on every
+    healthy run -- the common case.
+    """
+    res = _run_dormant(tmp_path, "--json")
+    json.loads(res.stdout)
+    assert "no threshold breached; staying quiet" in res.stderr, res.stderr
+
+
+# The human report is the thing that must NOT move. AGE counts are normalized
+# because the fixture's createdAt is fixed and "271d" grows by one every day --
+# a literal there is a test that goes red on a calendar, not on a defect. The
+# THRESHOLD is not an age and stays literal: `>=30d` is the argument this run was
+# given, so normalizing it would stop the test seeing --dormant-days ignored.
+HUMAN_REPORT = [
+    "team ASK: 3 open (3 fetched, 0 closed/self)",
+    "  unrouted (no project) : 0",
+    "  needs-triage          : 0",
+    "  oldest untriaged      : <N>d ",
+    "  dormant (>=30d)      : 3",
+    "  DoR tickets nothing can pick up: NOT MEASURED "
+    "(router did not run or the registry was unreadable)",
+    "",
+    "DORMANT (report only, writes nothing):",
+    "  ASK-0         <N>d  work 0",
+    "  ASK-1         <N>d  work 1",
+    "  ASK-2         <N>d  work 2",
+    "  on a dead project        : NOT MEASURED (check did not run)",
+    # ASK-7755: the queue-depth line, read off the same fetch.
+    "  queue depth           : 3 open non-held (line 150), 0 held, 3 buildable; "
+    "24h created 0 / Done 0 / canceled 0; growing 0 read(s)",
+    "",
+    "no threshold breached; staying quiet",
+    "",
+]
+
+
+def test_the_human_report_is_unchanged_line_for_line(tmp_path):
+    """The control for the three above. Routing the leaked lines to stderr under
+    --json must not move one byte of the report a person reads, and "still
+    prints the important bits" is not a check that can fail on a dropped line.
+
+    This is the assertion that would catch the lazy fix: wrapping every print in
+    `if not args.json` is indistinguishable from correct on the JSON tests, and
+    so is deleting the human report outright.
+    """
+    res = _run_dormant(tmp_path)
+    got = [re.sub(r"(?<!>=)\b\d+d\b", "<N>d", ln) for ln in res.stdout.split("\n")]
+    assert got == HUMAN_REPORT, "\n".join(got)
+    assert res.stderr == "", res.stderr
+
+
+# --- ASK-3825: a dormant In Progress ticket is ROUTED back to Backlog ----------
+#
+# RULE-2026-11-06-B: "A ticket the worker picks up returns to Backlog when its
+# run fails, caps or parks." This job is the backstop for the ones no run sent
+# back: an owner:sana ticket left In Progress with no activity for 7 days. It
+# runs the REAL linear-sync.py (started_hold_reason, requeue_issue) against a
+# fixture Linear server, so the hold rule and the writer under test are the
+# ones the worker uses, not a fake that agrees with this file.
+
+def _started(ident, *, days_quiet, labels=("owner:sana",), state_type="started",
+             project="kipi-system", now=NOW):
+    """`now` is the suite's fixed NOW for the pure functions, and the REAL clock
+    for the subprocess runs, which read the time themselves."""
+    node = issue(ident, project=project, labels=labels, days_old=0,
+                 state="In Progress" if state_type == "started" else "Backlog",
+                 state_type=state_type)
+    stamp = (now - timedelta(days=days_quiet)).isoformat().replace("+00:00", "Z")
+    node["createdAt"] = node["updatedAt"] = node["startedAt"] = stamp
+    return node
+
+
+def test_find_dormant_started_is_owner_sana_and_started_only():
+    issues = [
+        _started("ASK-1", days_quiet=30),                         # in
+        _started("ASK-2", days_quiet=30, project=None),           # in: unrouted still counts
+        _started("ASK-3", days_quiet=3),                          # under the line
+        _started("ASK-4", days_quiet=30, labels=("owner:other",)),  # not ours to move
+        _started("ASK-5", days_quiet=30, labels=("owner:sana", "dormant")),  # human override
+        _started("ASK-6", days_quiet=30, state_type="backlog"),   # already in the queue
+        _started("ASK-7", days_quiet=60),                         # oldest sorts first
+    ]
+    got = [i["identifier"] for i, _ in health.find_dormant_started(issues, NOW, 7)]
+    assert got == ["ASK-7", "ASK-1", "ASK-2"], got
+
+
+class _FixtureLinear:
+    """A tiny stateful Linear for the routing run. Every mutation is recorded."""
+
+    def __init__(self, board, attachments=None):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        self.board = {i["identifier"]: i for i in board}
+        self.attachments = attachments or {}
+        self.writes = []
+        fixture = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                out = json.dumps(fixture.answer(req.get("query", ""),
+                                                req.get("variables") or {})).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+        self.srv = HTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_port}/graphql"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def find(self, ref):
+        for i in self.board.values():
+            if ref in (i["id"], i["identifier"]):
+                return i
+        return None
+
+    def answer(self, q, v):
+        if q.lstrip().startswith("mutation"):
+            inp = v.get("input") or {}
+            if "issueUpdate" in q:
+                i = self.find(v.get("id"))
+                to = {"st-backlog": "backlog", "st-todo": "unstarted"}[inp["stateId"]]
+                i["state"] = {"name": "Backlog", "type": to}
+                self.writes.append(("state", i["identifier"], to))
+                return {"data": {"issueUpdate": {"success": True,
+                                                 "issue": {"id": "x", "identifier": "x"}}}}
+            if "commentCreate" in q:
+                i = self.find(inp["issueId"])
+                self.writes.append(("comment", i["identifier"], inp["body"]))
+                return {"data": {"commentCreate": {"success": True, "comment": {"id": "c"}}}}
+            return {"errors": [{"message": "unknown mutation"}]}
+        if "teams(" in q:
+            return {"data": {"teams": {"nodes": [{"id": "team-1", "key": "ASK"}]}}}
+        if "attachments(" in q:
+            return {"data": {"issue": {"attachments": {
+                "nodes": self.attachments.get(v.get("id"), [])}}}}
+        if "issues(filter" in q:
+            return {"data": {"issues": {"nodes": list(self.board.values()),
+                                        "pageInfo": {"hasNextPage": False}}}}
+        if "states(first" in q:
+            return {"data": {"team": {"states": {"nodes": [
+                {"id": "st-todo", "name": "Todo", "type": "unstarted", "position": 1},
+                {"id": "st-backlog", "name": "Backlog", "type": "backlog", "position": 0}]}}}}
+        if "comments(first" in q:
+            return {"data": {"issue": {"comments": {"nodes": [],
+                                                    "pageInfo": {"hasNextPage": False}}}}}
+        if "issue(id" in q:
+            i = self.find(v.get("id"))
+            return {"data": {"issue": dict(i, team={"id": "team-1"})}}
+        return {"errors": [{"message": "unknown query"}]}
+
+    def close(self):
+        self.srv.shutdown()
+
+
+def _routing_board():
+    now = datetime.now(timezone.utc)
+    return [
+        _started("ASK-30", days_quiet=30, now=now),   # abandoned: routed
+        _started("ASK-31", days_quiet=30, now=now),   # a lane PR is open on it: held
+        _started("ASK-32", days_quiet=1, now=now),    # active: not dormant
+        _started("ASK-33", days_quiet=30, labels=("owner:other",), now=now),  # not ours
+        _started("ASK-34", days_quiet=30, state_type="backlog", now=now),     # queued, under the flag line
+        # PR #611 review, finding 1: a lane ticket the orchestrator moved by
+        # hand, 10 days quiet, no claim, no PR, and no row in the ledger.
+        _started("ASK-35", days_quiet=10, now=now),
+    ]
+
+
+_LANE_PR = {"uuid-ASK-31": [{"url": "https://github.com/x/kipi-system/pull/31",
+                             "metadata": {"status": "open", "branch": "sana/ask-31-lane"}}]}
+
+
+def _stage_routing_copy(tmp_path, mutate=None):
+    """The script beside the REAL linear-sync.py and linear-claim.py."""
+    for name in ("linear-triage-health.py", "linear-sync.py", "linear-claim.py"):
+        shutil.copy(os.path.join(SCRIPTS, name), tmp_path / name)
+    if mutate:
+        p = tmp_path / "linear-triage-health.py"
+        src = p.read_text()
+        old, new = mutate
+        assert old in src, "mutation anchor missing"
+        p.write_text(src.replace(old, new))
+    notify = tmp_path / "slack-notify.sh"
+    notify.write_text(FAKE_NOTIFY)
+    notify.chmod(0o755)
+    (tmp_path / "state" / "worktrees").mkdir(parents=True)
+    # The fleet ran ASK-30 and ASK-31; nobody in the fleet ever ran ASK-35.
+    (tmp_path / "state" / "linear-worker-attempts.json").write_text(
+        json.dumps({"ASK-30": {"rounds": 1}, "ASK-31": {"rounds": 1}}))
+    return tmp_path / "linear-triage-health.py"
+
+
+def _run_routing(tmp_path, fixture, *args, mutate=None):
+    script = _stage_routing_copy(tmp_path, mutate)
+    return subprocess.run(
+        [sys.executable, str(script), "--no-notify", "--json", *args],
+        capture_output=True, text=True, timeout=120,
+        env=_health_env(KIPI_LINEAR_API_URL=fixture.url,
+                        KIPI_LINEAR_API_KEY="fixture-key-not-a-secret",
+                        KIPI_STATE_DIR=str(tmp_path / "state")))
+
+
+def test_apply_routes_a_dormant_in_progress_ticket_back_to_backlog(tmp_path):
+    """THE ROUTE. One state write, one one-line comment naming the exit, and the
+    held, active, foreign and queued tickets untouched."""
+    fx = _FixtureLinear(_routing_board(), _LANE_PR)
+    try:
+        res = _run_routing(tmp_path, fx, "--apply")
+    finally:
+        fx.close()
+    assert res.returncode == health.EXIT_OK, res.stdout + res.stderr
+    m = json.loads(res.stdout)
+    assert m["dormant_threshold_days"] == 7
+    assert m["dormant_started"] == ["ASK-30", "ASK-31", "ASK-35"], m
+    # ASK-5845: ASK-35 has no marker, claim, PR or update for 6h, so it is routed.
+    assert m["dormant_routed"] == ["ASK-30", "ASK-35"], m
+    assert "ASK-35" not in m["dormant_route_held"], m
+    assert "ASK-31" in m["dormant_route_held"], m
+    assert "sana/ask-31-lane" in m["dormant_route_held"]["ASK-31"], m
+    assert m["started_owner_sana"] and "ASK-32" in m["started_owner_sana"], m
+    states = [w for w in fx.writes if w[0] == "state"]
+    assert states == [("state", "ASK-30", "backlog"), ("state", "ASK-35", "backlog")], fx.writes
+    comments = [w for w in fx.writes if w[0] == "comment"]
+    assert [c[1] for c in comments] == ["ASK-30", "ASK-35"], fx.writes
+    body = comments[0][2]
+    assert "\n" not in body, body
+    assert "Back to Backlog from In Progress. Exit: dormant (no activity in 30 days" in body, body
+
+
+def test_report_only_routes_nothing_and_says_what_it_would(tmp_path):
+    fx = _FixtureLinear(_routing_board(), _LANE_PR)
+    try:
+        res = _run_routing(tmp_path, fx)
+    finally:
+        fx.close()
+    assert res.returncode == health.EXIT_OK, res.stdout + res.stderr
+    m = json.loads(res.stdout)
+    assert m["dormant_would_route"] == ["ASK-30", "ASK-35"], m
+    assert m["dormant_routed"] == [], m
+    assert fx.writes == [], fx.writes
+
+
+def test_a_routed_ticket_is_not_routed_twice(tmp_path):
+    """The second sweep finds it in Backlog: requeue is a no-op, no comment."""
+    fx = _FixtureLinear(_routing_board(), _LANE_PR)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    try:
+        first = _run_routing(tmp_path / "a", fx, "--apply")
+        before = len(fx.writes)
+        second = _run_routing(tmp_path / "b", fx, "--apply")
+    finally:
+        fx.close()
+    assert first.returncode == health.EXIT_OK and second.returncode == health.EXIT_OK
+    assert before == 4 and len(fx.writes) == 4, fx.writes
+    assert json.loads(second.stdout)["dormant_started"] == ["ASK-31"]
+
+
+def test_mutant_that_skips_the_hold_rule_is_caught(tmp_path):
+    """NEGATIVE SELF-TEST. Drop the hold check and the lane ticket ASK-31 is moved
+    out from under its open PR. The route test above must be able to see that."""
+    fx = _FixtureLinear(_routing_board(), _LANE_PR)
+    try:
+        res = _run_routing(tmp_path, fx, "--apply", mutate=(
+            "why = ln.started_hold_reason(issue, now, where)", 'why = ""'))
+    finally:
+        fx.close()
+    states = [w for w in fx.writes if w[0] == "state"]
+    assert ("state", "ASK-31", "backlog") in states, (
+        "the mutant did not move ASK-31, so the hold assertion proves nothing: "
+        f"{fx.writes} {res.stderr}")
+
+
+# --- queue depth (ASK-7755 reopen) --------------------------------------------
+# 2026-12-21: this job printed "no threshold breached; staying quiet" at 563 open,
+# up from 251 the day before. breaches() had no rule on the count or its growth,
+# so the founder was the only growth detector.
+
+def _depth_base():
+    return {"unrouted": 0, "needs_triage": 0, "oldest_triage_days": 0.0,
+            "oldest_triage_id": ""}
+
+
+def test_563_open_non_held_breaches_the_line():
+    m = dict(_depth_base(), open_non_held=563, growing_reads=0)
+    hits = health.breaches(m)
+    assert any("over the line" in h for h in hits), hits
+
+
+def test_at_the_line_is_quiet_and_one_over_breaches():
+    line = health.QUEUE_DEPTH_LINE
+    assert health.breaches(dict(_depth_base(), open_non_held=line, growing_reads=0)) == []
+    assert len(health.breaches(dict(_depth_base(), open_non_held=line + 1, growing_reads=0))) == 1
+
+
+def test_three_growing_reads_in_a_row_breach_and_two_do_not():
+    assert health.breaches(dict(_depth_base(), open_non_held=10, growing_reads=2)) == []
+    hits = health.breaches(dict(_depth_base(), open_non_held=10, growing_reads=3))
+    assert len(hits) == 1 and "consecutive" in hits[0]
+
+
+def _dated(ident, *, created_h=500, completed_h=None, canceled_h=None, state_type="backlog",
+           labels=()):
+    def at(h):
+        return (NOW - timedelta(hours=h)).isoformat().replace("+00:00", "Z") if h is not None else None
+    i = issue(ident, project="kipi-system", labels=labels, state_type=state_type)
+    i["createdAt"] = at(created_h)
+    i["completedAt"] = at(completed_h)
+    i["canceledAt"] = at(canceled_h)
+    return i
+
+
+def test_depth_counts_read_the_whole_team_fetch():
+    raw = [
+        _dated("ASK-1", created_h=2),                                   # new, open, buildable
+        _dated("ASK-2", created_h=3, labels=("triage:held",)),          # new, held
+        _dated("ASK-3", labels=("icebox",)),                            # open, not buildable
+        _dated("ASK-4", labels=("needs-live-check", "icebox")),         # open, counted once
+        _dated("ASK-5", completed_h=5, state_type="completed"),         # Done in 24h
+        _dated("ASK-6", completed_h=30, state_type="completed"),        # Done, too old
+        _dated("ASK-7", created_h=1, canceled_h=1, state_type="canceled"),  # new and canceled
+        _dated("ASK-8"),                                                # open, buildable
+    ]
+    d = health.depth_counts(raw, NOW)
+    assert d == {"open_non_held": 4, "held": 1, "created_24h": 3, "done_24h": 1,
+                 "canceled_24h": 1, "buildable": 2}
+
+
+def test_growing_reads_count_up_only_while_inflow_wins():
+    assert health.next_growing_reads(2, created=10, done=3, canceled=2) == 3
+    assert health.next_growing_reads(2, created=5, done=3, canceled=2) == 0
+    assert health.next_growing_reads(0, created=1, done=0, canceled=0) == 1
+
+
+def test_the_depth_file_carries_the_contract_keys(tmp_path):
+    path = str(tmp_path / "queue-depth.json")
+    counts = {"open_non_held": 563, "held": 47, "created_24h": 106, "done_24h": 37,
+              "canceled_24h": 2, "buildable": 300}
+    health.write_depth(path, counts, growing_reads=3,
+                       breach_reasons=["563 open non-held over the line of 150"],
+                       breach_keys={"k": "2026-08-16T12:00:00Z"}, now=NOW)
+    d = json.loads(open(path).read())
+    for k in ("ts", "open_non_held", "held", "created_24h", "done_24h", "canceled_24h",
+              "buildable", "line", "over_line", "growing_reads", "watch", "watch_reason"):
+        assert k in d, k
+    assert d["over_line"] is True and d["line"] == health.QUEUE_DEPTH_LINE
+    assert d["watch"] == "RED" and "over the line" in d["watch_reason"]
+    assert d["ts"] == "2026-08-16T12:00:00Z"
+
+
+def test_a_quiet_board_writes_green(tmp_path):
+    path = str(tmp_path / "queue-depth.json")
+    counts = {"open_non_held": 20, "held": 0, "created_24h": 1, "done_24h": 4,
+              "canceled_24h": 0, "buildable": 15}
+    health.write_depth(path, counts, growing_reads=0, breach_reasons=[], breach_keys={}, now=NOW)
+    d = json.loads(open(path).read())
+    assert d["over_line"] is False and d["watch"] == "GREEN" and d["watch_reason"] == ""
+
+
+def test_the_alert_fires_once_per_state_change():
+    first = health.breach_keys(["563 open non-held over the line of 150"])
+    again = health.breach_keys(["570 open non-held over the line of 150"])
+    assert first == again                                   # digits are not a new state
+    just = {k: "2026-08-16T10:00:00Z" for k in first}         # alerted 2h before NOW
+    assert health.new_breach_keys(first, {}, NOW) == first
+    assert health.new_breach_keys(again, just, NOW) == []
+    grown = health.breach_keys(["570 open non-held over the line of 150",
+                                "created minus closed positive on 3 consecutive reads"])
+    assert len(health.new_breach_keys(grown, just, NOW)) == 1
+
+
+def test_a_breach_still_true_a_day_later_alerts_again():
+    # PR #1359 r2 major: with no expiry it alerted once ever, and a closed ticket
+    # was never re-filed while the breach stayed true.
+    keys = health.breach_keys(["563 open non-held over the line of 150"])
+    day_old = {k: "2026-08-15T12:00:00Z" for k in keys}
+    nearly = {k: "2026-08-15T12:00:01Z" for k in keys}
+    assert health.new_breach_keys(keys, day_old, NOW) == keys
+    assert health.new_breach_keys(keys, nearly, NOW) == []
+
+
+def test_breach_memory_stamps_only_a_landed_alert_and_drops_cleared_states():
+    a, b = "a #", "b #"
+    prev = {a: "2026-08-16T08:00:00Z", "gone #": "2026-08-16T08:00:00Z"}
+    assert health.next_breach_memory([a, b], [b], prev, NOW, True) == {
+        a: "2026-08-16T08:00:00Z", b: "2026-08-16T12:00:00Z"}
+    assert health.next_breach_memory([a, b], [b], prev, NOW, False) == {
+        a: "2026-08-16T08:00:00Z"}
+
+
+def test_a_copy_outside_a_checkout_never_reaches_the_live_depth_file(tmp_path, monkeypatch):
+    """2026-12-21, while building this: the suite's staged --apply copies wrote fixture
+    numbers (6 open) into the live ~/.config/kipi/queue-depth.json that the intake and
+    dispatcher lanes read. A copy that is not in a checkout writes beside itself."""
+    monkeypatch.delenv("KIPI_QUEUE_DEPTH_FILE", raising=False)
+    script = _stage_health_copy(tmp_path)
+    copy = _load_path(str(script), "health_staged_copy")
+    assert copy.depth_file_path() == str(tmp_path / "queue-depth.json")
+    assert health.depth_file_path() == health.QUEUE_DEPTH_FILE
+
+
+def _load_path(path, modname):
+    spec = importlib.util.spec_from_file_location(modname, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_a_depth_write_that_fails_is_reported_not_swallowed(tmp_path):
+    # PR #1359 r1 major: the scheduled run exited 0 with a stale file behind it.
+    blocker = tmp_path / "a-file"
+    blocker.write_text("")
+    counts = {"open_non_held": 1, "held": 0, "created_24h": 0, "done_24h": 0,
+              "canceled_24h": 0, "buildable": 1}
+    assert health.publish_depth(str(blocker / "queue-depth.json"), counts, growing_reads=0,
+                                breach_reasons=[], breach_keys={}, now=NOW) is None
+    ok = health.publish_depth(str(tmp_path / "queue-depth.json"), counts, growing_reads=0,
+                              breach_reasons=[], breach_keys={}, now=NOW)
+    assert ok is not None and ok["watch"] == "GREEN"
+
+
+def test_an_apply_run_whose_depth_write_failed_exits_nonzero(tmp_path):
+    """The run-level half of the r1 major: launchd must see the failed write."""
+    blocker = tmp_path / "a-file"
+    blocker.write_text("")
+    script = _stage_health_copy(tmp_path, FAKE_SYNC_ROUTED_DORMANT)
+    good = subprocess.run(
+        [sys.executable, str(script), "--apply", "--no-notify", "--dormant-days", "30"],
+        capture_output=True, text=True, timeout=120,
+        env=_health_env(FAKE_COMMENT_SUCCESS=1))
+    assert good.returncode == health.EXIT_OK, good.stderr
+    res = subprocess.run(
+        [sys.executable, str(script), "--apply", "--no-notify", "--dormant-days", "30"],
+        capture_output=True, text=True, timeout=120,
+        env=_health_env(FAKE_COMMENT_SUCCESS=1,
+                        KIPI_QUEUE_DEPTH_FILE=str(blocker / "queue-depth.json")))
+    assert res.returncode == health.EXIT_WRITE_FAILED, res.stderr
+    assert "queue depth file" in res.stderr

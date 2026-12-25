@@ -30,6 +30,16 @@
 # Point it at an older copy to watch it fail:
 #   KIPI_TEST_REVIEWER_REF=de2a9c3 bash test-review-tree-guard.sh
 set -uo pipefail
+# This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
+# without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
+# the run to fleet-run.sh and Bedrock. model_route.py reads this.
+export KIPI_ROUTE_SEAT=claude
+# NOT A BILLING TEST (ASK-4311). This suite stubs `claude` on PATH and tests its
+# own subject, so its runs take the plan path: KIPI_FLEET_API_KEYS=0 makes the
+# worker, the reviewer and the dispatcher call `env -u ANTHROPIC_API_KEY claude`
+# exactly as before the fleet door. The door has its own suites
+# (test_fleet_api_credit.py, test-dispatch-api-key-gate.sh, test-worker-usage-brake.sh).
+export KIPI_FLEET_API_KEYS=0
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_SCRIPTS="$SCRIPT_DIR/.."
@@ -52,12 +62,14 @@ mkdir -p "$S/test" "$W/bin" "$W/home"
 # The two scripts under test, from the working tree or from a ref. Both come from
 # the SAME source: the reviewer sources the lib, and mixing an old reviewer with a
 # new lib would test a combination that never shipped.
-for f in pr-review-agent.sh pr-verdict-lib.sh repo-slug-lib.sh; do
+for f in pr-review-agent.sh pr-verdict-lib.sh repo-slug-lib.sh review-lean-lib.sh; do
   if [ -n "$REF" ]; then
     # repo-slug-lib.sh did not exist before ASK-738, so a ref older than it has
     # nothing to show. Fall back to the working-tree copy rather than failing:
     # the hatch exists to run an OLD reviewer, and an old reviewer never sources
-    # this file, so the extra copy is inert there.
+    # this file, so the extra copy is inert there. review-lean-lib.sh (ASK-4743)
+    # is the same case: it sets the lean half of the claude line, and without it the
+    # engine ran an empty command (PR #786 validate, "PRIMARY engine never ran").
     git -C "$ROOT" show "$REF:q-system/.q-system/scripts/$f" > "$S/$f" 2>/dev/null \
       || cp "$SRC_SCRIPTS/$f" "$S/$f" \
       || fail "cannot read $f at ref $REF or from the working tree"
@@ -66,6 +78,9 @@ for f in pr-review-agent.sh pr-verdict-lib.sh repo-slug-lib.sh; do
   fi
 done
 REVIEWER="$S/pr-review-agent.sh"
+PRIMARY_MARKER="$(sed -n 's/.*KIPI_REVIEW_ENGINE:-\([a-z][a-z]*\)}.*/\1/p' "$REVIEWER" | head -1)"
+[ -n "$PRIMARY_MARKER" ] || { echo "cannot read KIPI_REVIEW_ENGINE's default out of $REVIEWER; refusing to guess which engine this suite should expect" >&2; exit 1; }
+PRIMARY_MARKER="$PRIMARY_MARKER-ran"
 echo "reviewer under test: ${REF:-working tree} ($(wc -l < "$REVIEWER" | tr -d ' ') lines)"
 
 # A sandbox git repo, so the guard has a real history to reason about and the
@@ -111,6 +126,15 @@ FINDINGS:
 END FINDINGS
 EOF
 
+# WHICH MARKER MEANS "THE REVIEWER ACTUALLY RAN" IS DERIVED, NOT HARD-CODED.
+# This suite asks an engine-AGNOSTIC question -- does the reviewer materialise the
+# right tree and review THAT -- so pinning the engine by name made it go red on the
+# 2026-09-06 codex->claude flip for a reason that has nothing to do with what it
+# tests. It is read from pr-review-agent.sh's OWN KIPI_REVIEW_ENGINE default so the
+# two cannot drift. Empty (the line moved or was reshaped) is a hard stop rather
+# than a default, because a marker nothing ever touches makes every `[ -f ]` below
+# fail with a message about the reviewer -- a wrong diagnosis is worse than a stop.
+
 # $1 = the sha `gh pr view` reports. The codex stub TOUCHES A MARKER: "did the
 # reviewer dispatch?" has to be answered by a side effect, not by stdout prose --
 # the live symptom was `codex_ran=yes` printed next to a bogus verdict, so prose
@@ -122,7 +146,8 @@ run_case() {
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$d/gh-calls.log"
 case "\$1 \$2" in
-  "pr view") printf '$oid\ttree guard case $name\n' ;;
+  # ASK-6916: --issue must be named in the PR; the branch read answers it.
+  "pr view") case "\$*" in *headRefName,body*) printf 'sana/ask-901\n\n' ;; *) printf '$oid\ttree guard case $name\n' ;; esac ;;
   "pr diff") printf 'diff --git a/marker.txt b/marker.txt\n' ;;
 esac
 exit 0
@@ -174,9 +199,9 @@ grep -q 'review-trees' "$CASE_DIR/out.txt" \
   || fail "the tree is not under review-trees/, so it may be a checkout someone else is using"
 ok "the tree is a dedicated review tree, not a live checkout"
 
-[ -f "$CASE_DIR/codex-ran" ] \
-  || fail "codex never ran on a PR whose head is materialisable, so the PR goes unreviewed"
-ok "codex IS dispatched once the tree is isolated"
+[ -f "$CASE_DIR/$PRIMARY_MARKER" ] \
+  || fail "the PRIMARY engine never ran on a PR whose head is materialisable, so the PR goes unreviewed"
+ok "the PRIMARY engine IS dispatched once the tree is isolated"
 
 # case 1b removed: it asserted a refusal on a MISSING object that this suite's own
 # case 3 correctly forbids (a stale clone cannot prove ancestry either way, and
@@ -185,8 +210,8 @@ ok "codex IS dispatched once the tree is isolated"
 
 # --- case 2: the negative self-test. The guard must let a real head through. ---
 run_case allow "$REAL_HEAD"
-[ -f "$CASE_DIR/codex-ran" ] \
-  || fail "THE GUARD REFUSES EVERYTHING. Its own tree's HEAD ($REAL_HEAD) did not reach codex, so
+[ -f "$CASE_DIR/$PRIMARY_MARKER" ] \
+  || fail "THE GUARD REFUSES EVERYTHING. Its own tree's HEAD ($REAL_HEAD) did not reach the reviewer, so
       case 1 proves nothing -- a check that cannot pass is not a check. stderr was:
 $(sed 's/^/        /' "$CASE_DIR/err.txt")"
 ok "the tree's own HEAD reaches codex (the guard can pass, so case 1 is meaningful)"
@@ -211,10 +236,10 @@ grep -q 'REFUSING' "$CASE_DIR/err.txt" \
   && fail "a sha that is merely ABSENT from the object store was treated as a mismatch. That wedges
       the whole loop on a stale clone, and it breaks every reviewer case in test-severity-floor.sh,
       all of which report a fabricated sha."
-grep -q 'WARN' "$CASE_DIR/err.txt" \
+grep -q 'WARN: .*the tree/PR match cannot be proven' "$CASE_DIR/err.txt" \
   || fail "an unprovable tree/PR match proceeded SILENTLY. stderr was:
 $(sed 's/^/        /' "$CASE_DIR/err.txt")"
-[ -f "$CASE_DIR/codex-ran" ] || fail "the unknown-object case did not reach codex"
+[ -f "$CASE_DIR/$PRIMARY_MARKER" ] || fail "the unknown-object case did not reach the reviewer"
 ok "an absent object warns out loud and proceeds (tier 1, not a refusal)"
 
 
@@ -257,7 +282,7 @@ grep -q 'REFUSING' "$CASE_DIR/err.txt" \
 $(sed 's/^/        /' "$CASE_DIR/err.txt")"
 ok "a PR head held by a linked worktree is not refused"
 
-[ -f "$CASE_DIR/codex-ran" ] \
+[ -f "$CASE_DIR/$PRIMARY_MARKER" ] \
   || fail "the reviewer did not refuse, but codex was never dispatched either, so the autonomous
       path still produces no review. stdout was:
 $(sed 's/^/        /' "$CASE_DIR/out.txt")"
@@ -353,8 +378,10 @@ CALLS="$({ grep -c . "$SYNC_LOG" 2>/dev/null || echo 0; } | head -1)"
 $(sed 's/\x1f/ /g; s/^/        /' "$SYNC_LOG" 2>/dev/null)"
 ok "the success path posts to the issue exactly once"
 
-grep -q 'codex-reviewer' "$SYNC_LOG" \
-  || fail "the single call did not carry --agent codex-reviewer, so the issue thread cannot tell
+# The AGENT LABEL follows the engine for the same reason the marker above does:
+# the property is "the thread can tell WHICH engine spoke", not "codex spoke".
+grep -q "${PRIMARY_MARKER%-ran}-reviewer" "$SYNC_LOG" \
+  || fail "the single call did not carry --agent ${PRIMARY_MARKER%-ran}-reviewer, so the issue thread cannot tell
       WHICH engine spoke -- the one fact the engine flip exists to convey. Call was:
 $(sed 's/\x1f/ /g; s/^/        /' "$SYNC_LOG")"
 ok "the call is attributed to the engine, not the default agent"

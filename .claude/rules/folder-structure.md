@@ -4,11 +4,27 @@ paths:
   - "CLAUDE.md"
   - ".claude/**/*"
   - "plugins/**/*"
-  - "q-system/**/*"
+  - "q-system/*.md"
+  - "q-system/.obsidian-starter/**"
+  - "q-system/.q-system/**"
+  - "q-system/canonical/**"
+  - "q-system/hooks/**"
+  - "q-system/lessons/**"
+  - "q-system/lib/**"
+  - "q-system/marketing/**"
+  - "q-system/memory/**"
+  - "q-system/methodology/**"
+  - "q-system/my-project/**"
+  - "q-system/research/**"
+  - "q-system/sources/**"
+  - "q-system/output/prd-*"
   - "kipi"
   - "*.sh"
   - "*.py"
 ---
+
+Rule-ID: RULE-2026-11-30-SCOPE-FOLDER
+Enforced by: q-system/.q-system/tests/test_rule_path_scope.py
 
 # Folder Structure (ENFORCED)
 
@@ -272,3 +288,11 @@ Scripts at different depths must resolve QROOT differently:
 - Never put secrets in committed files (use `${VAR}` references)
 - Never create output files in `q-system/` root (use `output/`)
 - Never modify `canonical/` files without council check (see auto-detection rules)
+
+## The verify skill's home
+
+Rule-ID: RULE-2026-12-23-VERIFYHOME
+Enforced by: q-system/.q-system/tests/test_verify_skill_home.py
+
+- Each repo keeps its own verify skill at `.claude/skills/verify/SKILL.md`. A cloud session loads skills from there and loads no marketplace plugin.
+- `verify` is the only folder allowed under `.claude/skills/`. Every other skill goes in `plugins/<group>/skills/`.

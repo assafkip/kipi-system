@@ -20,7 +20,7 @@ Why this lives in Python (not in a command prompt):
 Subcommands:
 
   add <prd-id> --source <codex-review|codex-adversarial|claude-review|
-                         claude-adversarial|manual|plan>
+                         claude-adversarial|kimi-review|kimi-adversarial|manual|plan>
       Reads a JSON array on stdin. Each item must be an object with
       {severity, body}. Appends one validated JSONL record per item.
       IDs increment from the current max id in the file (finding-1,
@@ -62,14 +62,32 @@ from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config import Config, ConfigError, load as load_config  # noqa: E402
+import review_rounds  # noqa: E402
 
 
 SEVERITIES = ("blocker", "major", "minor", "nit")
+# ASK-1968: what KIND of problem a finding is. Optional, and a closed list
+# because issue_runner copies it onto the receipt at close, and the receipts
+# ledger is committed to a PUBLIC repo where free text is what leaks. A receipt
+# read alone abstained 81 of 100 on "what did this fix"; severity says how bad,
+# never what kind. receipts-ledger-check.py holds the same list (it cannot
+# import this file at commit time); test_receipt_finding_class.py pins the two.
+FINDING_CLASSES = (
+    "correctness",
+    "security",
+    "wiring",
+    "test-gap",
+    "data-integrity",
+    "docs",
+    "other",
+)
 SOURCES = (
     "codex-review",
     "codex-adversarial",
     "claude-review",
     "claude-adversarial",
+    "kimi-review",
+    "kimi-adversarial",
     "manual",
     "plan",
 )
@@ -87,13 +105,16 @@ SOURCES = (
 # `codex-adversarial` and write a provenance record that is false, or skip the
 # stamp and never be able to approve. In a repo whose whole thesis is receipts,
 # faking the stamp is strictly worse than the blocker, so the honest sources
-# exist instead. `manual` and `plan` stay OUT: they are the author's own words,
+# exist instead. kimi-* joined 2026-12-22 (ASK-3829): Kimi on Bedrock is on the
+# fleet review route and had no honest name here. `manual` and `plan` stay OUT: they are the author's own words,
 # not an independent pass.
 REVIEWER_SOURCES = (
     "codex-review",
     "codex-adversarial",
     "claude-review",
     "claude-adversarial",
+    "kimi-review",
+    "kimi-adversarial",
 )
 DISPOSITIONS = ("pending", "accepted", "rejected", "deferred")
 REQUIRES_RATIONALE = ("rejected", "deferred")
@@ -248,6 +269,11 @@ def _validate_record(rec: dict, where: str) -> None:
         )
     if not isinstance(rec["body"], str) or not rec["body"].strip():
         raise ValueError(f"{where}: body must be a non-empty string")
+    if "finding_class" in rec and rec["finding_class"] not in FINDING_CLASSES:
+        raise ValueError(
+            f"{where}: finding_class must be one of {FINDING_CLASSES}; "
+            f"got {rec['finding_class']!r}"
+        )
     if rec["disposition"] in REQUIRES_RATIONALE:
         rationale = rec.get("rationale")
         if not isinstance(rationale, str) or not rationale.strip():
@@ -306,11 +332,12 @@ def cmd_add(cfg: Config, args: argparse.Namespace) -> int:
         body = item.get("body")
         # Only accept the narrow input shape. Reject unknown keys so drifted
         # Codex output that happens to parse as JSON can't sneak fields in.
-        unknown = set(item) - {"severity", "body"}
+        unknown = set(item) - {"severity", "body", "finding_class", "cites"}
         if unknown:
             sys.stderr.write(
                 f"input #{i}: unexpected keys {sorted(unknown)}; "
-                "writer input must be exactly {severity, body}\n"
+                "writer input must be {severity, body} plus an optional "
+                "finding_class and cites\n"
             )
             return 2
         if severity not in SEVERITIES:
@@ -330,6 +357,16 @@ def cmd_add(cfg: Config, args: argparse.Namespace) -> int:
             "body": body.strip(),
             "created_at": _now_iso(),
         }
+        if "finding_class" in item:
+            rec["finding_class"] = item["finding_class"]
+        if "cites" in item:
+            cites = item["cites"]
+            if not isinstance(cites, str) or not cites.strip():
+                sys.stderr.write(f"input #{i}: cites must be a non-empty string\n")
+                return 2
+            cites = cites.strip()
+            # A bare line number names this PRD's own file.
+            rec["cites"] = (f"{args.prd_id}.md:{cites}" if re.fullmatch(r"\d+(-\d+)?", cites) else cites)
         try:
             _validate_record(rec, f"input #{i}")
         except ValueError as exc:
@@ -337,6 +374,31 @@ def cmd_add(cfg: Config, args: argparse.Namespace) -> int:
             return 2
         new_records.append(rec)
         next_num += 1
+    # ROUNDS ARE COUNTED AND SCOPED HERE, IN CODE (ASK-6627). A reviewer-sourced add is one
+    # review round: refused past the cap, and a later round keeps only findings that cite a
+    # line of the delta and do not reopen a closed one. Placed after input validation so a
+    # malformed call burns no round, and before any write so a refusal burns nothing else.
+    rnd = None
+    dropped: list = []
+    if args.source in REVIEWER_SOURCES:
+        try:
+            rnd = review_rounds.begin(cfg, args.prd_id, review_rounds.kind_of(args.source))
+        except (review_rounds.RoundRefused, ValueError) as exc:
+            sys.stderr.write(f"refusing review round: {exc}\n")
+            return 2
+        by_id = {id(r): r for r in new_records}
+        items = [{"severity": r["severity"], "body": r["body"], "cites": r.get("cites", "")}
+                 for r in new_records]
+        kept_items, dropped = review_rounds.apply_filter(rnd, items)
+        keep_ids = {id(r) for r, it in zip(new_records, items) if any(it is k for k in kept_items)}
+        new_records = [r for r in new_records if id(r) in keep_ids]
+        for r in new_records:
+            r["review_round"] = rnd.number
+        for n, r in enumerate(new_records, start=_next_id_number(existing)):
+            r["id"] = f"finding-{n}"
+        for item, why in dropped:
+            sys.stderr.write(
+                f"  dropped (round {rnd.number}, {why}): {item['severity']}|{item['body'][:100]}\n")
     # Pre-validate the stamp path BEFORE writing findings. Computing the new
     # spec content is pure — if the spec is missing or the frontmatter is
     # malformed we refuse before any file changes. This is what keeps the
@@ -364,7 +426,8 @@ def cmd_add(cfg: Config, args: argparse.Namespace) -> int:
     # changed between read and write, etc).
     pre_findings_bytes: bytes | None = path.read_bytes() if path.is_file() else None
     try:
-        _write_all(path, existing + new_records)
+        if new_records:
+            _write_all(path, existing + new_records)
     except OSError as exc:
         sys.stderr.write(f"failed to write findings: {exc}\n")
         return 2
@@ -394,11 +457,17 @@ def cmd_add(cfg: Config, args: argparse.Namespace) -> int:
             )
             return 2
 
+    if rnd is not None:
+        kept_items = [{"severity": r["severity"], "body": r["body"], "cites": r.get("cites", "")}
+                      for r in new_records]
+        review_rounds.complete(cfg, args.prd_id, rnd, kept_items, dropped)
     print(
         json.dumps(
             {
                 "prd_id": args.prd_id,
                 "added": [r["id"] for r in new_records],
+                "dropped": len(dropped),
+                "round": rnd.number if rnd is not None else None,
                 "path": str(path),
                 "codex_reviewed_stamped": stamped,
             },
@@ -422,11 +491,19 @@ def cmd_record_review(cfg: Config, args: argparse.Namespace) -> int:
             "`manual` and `plan` are the author's own words, not a review.\n"
         )
         return 2
+    # A clean pass is still a round (ASK-6627): counted, capped, and its snapshot is what
+    # the next round's delta is measured from.
+    try:
+        rnd = review_rounds.begin(cfg, args.prd_id, review_rounds.kind_of(args.source))
+    except (review_rounds.RoundRefused, ValueError) as exc:
+        sys.stderr.write(f"refusing review round: {exc}\n")
+        return 2
     try:
         _stamp_prd_reviewed(cfg, args.prd_id, args.source)
     except (FileNotFoundError, ValueError) as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
+    review_rounds.complete(cfg, args.prd_id, rnd, [], [])
     print(
         json.dumps(
             {
@@ -459,19 +536,40 @@ def _sync_spillover_for_finding(cfg: Config, prd_id: str, finding: dict) -> None
     issue; moving the finding off `deferred` clears the item. Reuses
     prd_runner's ledger helpers so there is one definition of the format.
     Scar: `deferred` used to be a silent drop -- a rationale and then gone."""
-    from prd_runner import _read_spillover, _spillover_append  # sibling script
+    from prd_runner import (SEVERITY_SOURCE_EXPLICIT,  # sibling script
+                            _read_spillover, _spillover_append,
+                            _spillover_file_and_link)
 
     sid = f"defer-{prd_id}-{finding['id']}"
     existing = _read_spillover(cfg).get(sid)
     if finding.get("disposition") == "deferred":
         if existing and existing.get("status") == "open":
             return  # idempotent: already tracked open
-        _spillover_append(cfg, {
+        record = {
             "id": sid, "source": prd_id, "finding_id": finding["id"],
             "description": f"deferred finding {finding['id']}: {str(finding.get('body', ''))[:120]}",
             "severity": finding.get("severity", "minor"),
+            # EXPLICIT: this severity came from a REVIEWER. Without the stamp the
+            # row read `unknown`, the bucket that means "predates the field", so
+            # the most-assessed rows in the ledger counted as the least-examined.
+            # Measured the day ASK-430 shipped: 2 assessed / 0 untriaged / 598
+            # unknown, and every reviewer deferral from then on would have joined
+            # the 598, so the instrument degraded from its first use (ASK-465).
+            #
+            # IMPORTED, not restated. The value derives from prd_runner, which
+            # owns this ledger and its vocabulary. A literal "explicit" here
+            # would pass every test except the derivation one and drift the first
+            # time the vocabulary changes -- the exact trap
+            # FINDING_TO_LEDGER_SEVERITY's placement comment describes. The
+            # direction is one-way: a consumer imports from the owner, and prd-os
+            # never reaches back into kipi-dsse for a severity vocabulary.
+            "severity_source": SEVERITY_SOURCE_EXPLICIT,
             "status": "open", "created_at": _now_iso(),
-        })
+        }
+        _spillover_append(cfg, record)
+        # ASK-1552: the row first, then its Linear issue. A filer failure is
+        # recorded on the row for spillover-linear-check.py to retry.
+        _spillover_file_and_link(cfg, record)
     elif existing and existing.get("status") == "open":
         new = dict(existing)
         new.update(status="resolved",
@@ -550,6 +648,16 @@ def cmd_set_disposition(cfg: Config, args: argparse.Namespace) -> int:  # noqa: 
                 break
         if target is None:
             sys.stderr.write(f"finding not found: {args.finding_id}\n")
+            return 2
+        # Founder 2026-09-12: "New minor findings: fix or reject, never queue."
+        # Refused BEFORE the findings file changes; a missing severity is the
+        # `minor` default the spillover mirror would have stamped.
+        from prd_runner import MINOR_REFUSAL, SPILLOVER_REFUSED_SEVERITIES
+        if (args.disposition == "deferred"
+                and str(target.get("severity") or "minor").strip().lower()
+                in SPILLOVER_REFUSED_SEVERITIES):
+            sys.stderr.write(f"refused: {MINOR_REFUSAL}. Accept and fix it, or "
+                             "reject it with --rationale.\n")
             return 2
         target["disposition"] = args.disposition
         if getattr(args, "covered_by", "") and args.covered_by.strip():

@@ -42,7 +42,7 @@ mcp = FastMCP(
         "log_* (morning routine step logging), "
         "loop_* (follow-up loop tracking), "
         "kipi_build_schedule / kipi_create_template (content). "
-        "kipi_voice_lint / kipi_copy_edit_lint / kipi_validate_* (deterministic text validation). "
+        "kipi_voice_lint / kipi_validate_* (deterministic text validation). "
         "kipi_score_lead / kipi_ab_test_calc / kipi_churn_health_score / kipi_cancel_flow_offer / kipi_crack_detect (scoring). "
         "kipi_generate_schema (JSON-LD structured data). "
         "kipi_backup / kipi_export / kipi_import (data portability). "
@@ -201,7 +201,6 @@ def resource_loops_stats() -> str:
     return json.dumps(loop_tracker.stats())
 
 
-
 # ============================================================
 # Instance Management (2 tools)
 # ============================================================
@@ -266,8 +265,6 @@ def _get_existing_instance_names() -> set[str]:
             if child.is_dir():
                 names.add(child.name)
     return names
-
-
 
 
 # ============================================================
@@ -522,7 +519,6 @@ def loop_prune(days: int = 30) -> str:
 # ============================================================
 
 
-
 @mcp.tool()
 def kipi_create_template(template_name: str, output_name: str) -> str:
     """Create a new output directory from a template.
@@ -701,11 +697,7 @@ def kipi_bus_to_log(date: str = "") -> str:
 
 @mcp.tool()
 def kipi_scan_draft(json_file: str) -> str:
-    """Scan a bus JSON file for banned AI words and phrases.
-
-    Deterministic anti-AI scanner that greps copy fields for banned words,
-    phrases, emdashes, and hedging density. LLMs miss their own banned
-    words — this script does not.
+    """Scan the copy fields of a bus JSON file for his banned phrases and em dashes.
 
     Args:
         json_file: Path to the bus JSON file to scan.
@@ -907,7 +899,6 @@ def kipi_monthly_learnings(days: int = 30) -> str:
         raise ToolError(str(e))
 
 
-
 # ============================================================
 # Linter Tools (9 tools — deterministic text validation + LinkedIn cadence)
 # ============================================================
@@ -915,9 +906,8 @@ def kipi_monthly_learnings(days: int = 30) -> str:
 
 @mcp.tool()
 def kipi_voice_lint(text: str) -> str:
-    """Lint text for AI writing patterns, banned words, and voice violations.
+    """Check text for his banned phrases and em dashes. It holds no rule the system made up.
 
-    Deterministic check — catches banned words LLMs miss in their own output.
     Run on all draft copy before publishing.
 
     Args:
@@ -998,40 +988,6 @@ def kipi_seo_check(
 
 
 @mcp.tool()
-def kipi_validate_cold_email(subject: str, body: str) -> str:
-    """Validate a cold email for deliverability and response rate best practices.
-
-    Checks subject line length/words, body length, reading level, AI patterns,
-    and CTA count.
-
-    Args:
-        subject: Email subject line.
-        body: Email body text.
-    """
-    try:
-        return json.dumps(linter.validate_cold_email(subject, body))
-    except Exception as e:
-        logger.error("kipi_validate_cold_email failed", exc_info=True)
-        raise ToolError(str(e))
-
-
-@mcp.tool()
-def kipi_copy_edit_lint(text: str) -> str:
-    """Lint text for plain English: complex words, filler, passive voice.
-
-    Returns suggested replacements and flagged patterns.
-
-    Args:
-        text: The text to lint.
-    """
-    try:
-        return json.dumps(linter.copy_edit_lint(text))
-    except Exception as e:
-        logger.error("kipi_copy_edit_lint failed", exc_info=True)
-        raise ToolError(str(e))
-
-
-@mcp.tool()
 def kipi_linkedin_gate(
     draft: str,
     kind: str = "post",
@@ -1040,7 +996,7 @@ def kipi_linkedin_gate(
 ) -> str:
     """Run the full LinkedIn pre-publish gate on a draft.
 
-    Wraps kipi_voice_lint + kipi_copy_edit_lint plus LinkedIn-specific checks.
+    Wraps kipi_voice_lint plus LinkedIn-specific checks.
     Voice, copy, and hashtag rules apply to every kind. Body-link and
     day-of-week rules apply only when kind="post" (reach-sensitive).
 
@@ -1682,6 +1638,59 @@ def kipi_deliverables_check(date: str = "") -> str:
         return json.dumps(deliverables_check(paths, date, harvest_store=harvest_store))
     except Exception as e:
         logger.error("kipi_deliverables_check failed", exc_info=True)
+        raise ToolError(str(e))
+
+
+@mcp.tool()
+def kipi_browser_fetch(profile: str, url: str) -> str:
+    """Load ONE url in the headful research browser and return its HTML. Read only.
+
+    USE THIS ONLY FOR SURFACES THAT DEFEAT AN HTTP CLIENT. That category is
+    narrow and measured, not a default. NodeSeek is the proven member: it 403s
+    plain curl AND headless Chrome, and loads only in a real headful browser.
+
+    DO NOT USE THIS FOR REDDIT. Reddit is read through the Arctic Shift
+    transport in plugins/kipi-core/reddit_arctic, which is free and needs no
+    browser. Reaching for Chrome here burns a browser launch on work an HTTP
+    GET does in a fraction of the time.
+
+    Returns a status, never a stack trace:
+      ok     html was fetched, with its byte count
+      held   another Chrome holds this profile, almost always the founder's own
+             sign-in window. A persistent context allows one holder. This is
+             expected and transient; close the window and retry. Nothing here
+             will force the profile open.
+      error  the browser could not start. Environmental.
+
+    Args:
+        profile: a DECLARED profile name from browser_profiles.json, never a
+            directory path.
+        url: the page to load.
+    """
+    try:
+        from kipi_mcp.web_read import browser_fetch
+        return json.dumps(browser_fetch(profile, url))
+    except Exception as e:
+        logger.error("kipi_browser_fetch failed", exc_info=True)
+        raise ToolError(str(e))
+
+
+@mcp.tool()
+def kipi_browser_probe(profile: str) -> str:
+    """Liveness of every declared surface on one research browser profile.
+
+    Read only. Says whether each surface is still signed in, and reports
+    `unverified` for a marker that has never once been observed true, so an
+    unproven probe cannot masquerade as a healthy one.
+
+    Args:
+        profile: a DECLARED profile name from browser_profiles.json.
+    """
+    try:
+        from kipi_mcp.web_read import browser_probe
+        return json.dumps(browser_probe(profile))
+    except Exception as e:
+        logger.error("kipi_browser_probe failed", exc_info=True)
         raise ToolError(str(e))
 
 

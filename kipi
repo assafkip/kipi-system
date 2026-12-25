@@ -3,6 +3,16 @@ set -euo pipefail
 
 KIPI_HOME="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")")" && pwd)"
 
+# SANA LINEAR IDENTITY FOR EVERY SUBCOMMAND (ASK-7748). ASK-7533 sourced this existing
+# helper in linear-worker.sh only, but kipi-dispatch.sh launches `./kipi converge` directly
+# and converge.sh authors the receipt commit itself. Under launchd's bare env that commit
+# ran with KIPI_LINEAR_API_KEY empty and consulting's lefthook `linear-identity` refused it
+# (converge[ASK-7494], 2026-12-21T03:57:14Z; 29-43 refusals/hour after #1312). Every runner
+# path (work, converge, review) enters here, so this is the one chokepoint. `|| true`: a
+# missing token is the helper's quiet no-op and must not kill kipi under set -e.
+# shellcheck source=q-system/.q-system/scripts/linear-identity-env.sh
+. "$KIPI_HOME/q-system/.q-system/scripts/linear-identity-env.sh" || true
+
 usage() {
   echo "kipi - manage your entrepreneur OS instances"
   echo ""
@@ -46,11 +56,17 @@ usage() {
   echo "  kipi jobs [--apply]  File/refresh one migration issue per scheduled job"
   echo "  kipi work [--apply]  Autonomous worker: take a ready issue, branch, PR (never merges/closes)"
   echo "  kipi converge --issue <ASK-n> [--max-rounds N]  Drive one issue to an APPROVED PR (work+review+rework, capped)"
+  echo "  kipi lane start <ASK-n> --agent <name> [--pr N] [--worktree <path>]  A supervised lane says it is on a ticket"
+  echo "  kipi lane touch|end <ASK-n>   Push the lane's expiry out, or hand the ticket back to the fleet"
+  echo "  kipi lane sync       Re-derive the watchdog state file from the live lane markers"
+  echo "  kipi lane watch [--once] [--stall-min 20]  Arm the lane watchdog: it EXITS (3) the moment a lane goes quiet"
   echo "  kipi dor [--apply]   Draft a Definition of Ready onto issues that lack one (bounded)"
-  echo "  kipi alert-triage <list|promote|close> [--apply]  Triage the fleet-alert bucket"
+  echo "  kipi alert-triage <list|promote|close|run|count> [--apply]  Triage the fleet-alert bucket (run = nightly pass, count = open per project)"
   echo "  kipi health          Fleet health check: dark/failing jobs, double schedules, open spillover"
   echo "  kipi health --apply  ...and file each finding as a deduped Linear issue"
+  echo "  kipi useless-tickets [--days N] [--json]  Which scripts raise alerts no builder can fix, most first"
   echo "  kipi lessons-run     Run the daily auto-learn heartbeat once (distill->publish->propagate->slack)"
+  echo "  kipi promote <path>  Promote ONE general capability from this instance up to the skeleton (contained; scrub + receipt slices follow)"
   echo "  kipi home            Print the skeleton path"
   echo ""
 }
@@ -58,11 +74,18 @@ usage() {
 case "${1:-help}" in
   update)
     shift || true
-    if [ "${1:-}" = "--dry" ]; then
-      bash "$KIPI_HOME/kipi-update.sh" --dry-run
-    else
-      bash "$KIPI_HOME/kipi-update.sh"
-    fi
+    # ASK-6894: this used to honour only a FIRST arg of exactly --dry and drop
+    # everything else, so `kipi update --dry-run` (the spelling the destructive-op
+    # hook exempts) ran a real, unapproved fleet sync on 2026-12-11. Every arg now
+    # reaches kipi-update.sh, which refuses any flag it does not know.
+    args=()
+    for a in "$@"; do
+      case "$a" in
+        --dry|--dry-run) args+=(--dry-run) ;;
+        *) args+=("$a") ;;
+      esac
+    done
+    bash "$KIPI_HOME/kipi-update.sh" ${args[@]+"${args[@]}"}
     ;;
   rollback)
     shift || true
@@ -84,6 +107,12 @@ case "${1:-help}" in
     ;;
   push)
     bash "$KIPI_HOME/kipi-push-upstream.sh"
+    ;;
+  promote)
+    # The up-rail (prd-lessons-rail-and-up-rail). Runs from an INSTANCE checkout;
+    # KIPI_HOME is exported so the script can read the skeleton's registry.
+    shift
+    KIPI_HOME="$KIPI_HOME" bash "$KIPI_HOME/kipi-promote.sh" "$@"
     ;;
   review)
     # THE review agent for every PR: Netflix senior-staff persona, fresh eyes,
@@ -129,6 +158,50 @@ case "${1:-help}" in
     shift || true
     ANTHROPIC_MODEL="${ANTHROPIC_MODEL:-claude-opus-5}" \
       python3 "$KIPI_HOME/q-system/.q-system/scripts/linear-dor-drafter.py" "$@"
+    dor_rc=$?
+    # SAME JOB, SAME BOARD, RIGHT AFTER THE DRAFTER (ASK-7125). The drafter now
+    # refuses to WRITE a DoR whose Files line parallel_eligibility.dor_files()
+    # cannot read, which fixes inflow. This sweep fixes the tickets a HUMAN filed:
+    # 24 of the 81 open owner:sana issues on 2026-12-15 named their paths under a
+    # label prd_split's parser does not map to `files` (`**Allowed files**`,
+    # `**Files.**`, an unbolded `* Files:`), so the dispatcher read no declaration
+    # and every pick came out sequential.
+    #
+    # It copies paths out of the ticket's own text, never invents one, verifies
+    # each rewrite by running it back through parallel_eligibility itself, and
+    # refuses a ticket outright rather than writing a line narrower than the
+    # ticket's own list. Idempotent: with nothing to
+    # recover it writes nothing (measured right after the first apply: "0 would
+    # gain a readable Files line").
+    #
+    # Its exit never masks the drafter's: the drafter is the job, this is a
+    # sweep, and a sweep that cannot reach Linear must not report the night as
+    # the drafter's failure.
+    #
+    # IT READS EVERY ARGUMENT, NOT THE FIRST TWO (PR #1226 review r1, major 1).
+    # com.kipi.linear-dor.plist runs `./kipi dor --limit 8 --apply --heartbeat`, so
+    # --apply is the THIRD word: a `$1`/`$2` test never saw it, the nightly sweep
+    # ran dry forever and still exited 0 -- a scheduled job reporting success for
+    # work it did not do. --limit rides along for the same reason the drafter is
+    # bounded: an unbounded unattended sweep over the whole board is not the job
+    # the plist asks for.
+    dor_backfill_args=()
+    dor_limit_next=0
+    for dor_arg in "$@"; do
+      if [ "$dor_limit_next" = 1 ]; then
+        dor_backfill_args+=(--limit "$dor_arg")
+        dor_limit_next=0
+        continue
+      fi
+      case "$dor_arg" in
+        --apply) dor_backfill_args+=(--apply) ;;
+        --limit=*) dor_backfill_args+=(--limit "${dor_arg#*=}") ;;
+        --limit) dor_limit_next=1 ;;
+      esac
+    done
+    python3 "$KIPI_HOME/q-system/.q-system/scripts/dor-files-backfill.py" \
+      ${dor_backfill_args[@]+"${dor_backfill_args[@]}"} || true
+    exit "$dor_rc"
     ;;
   alert-triage)
     # Triage the fleet-alert bucket. alert-to-linear.py files
@@ -136,13 +209,46 @@ case "${1:-help}" in
     # design (ASK-839); nothing moved them out of that bucket, so 151 sat inert
     # over a red main and a full disk (ASK-1127). Promote-or-hold only: this lane
     # never closes an issue silently: a close records its reason first and
-    # refuses if that comment did not land. Verbs: list, promote, close.
-    # The UNATTENDED nightly lane is deliberately not here yet; it is split out
-    # to its own issue after nine review rounds put seven of eight majors inside
-    # it. Model pinned anyway, so a future subcommand cannot inherit the default.
+    # refuses if that comment did not land. Verbs: list, promote, close, run.
+    # `run` is the UNATTENDED nightly lane (ASK-1133), scheduled by
+    # com.kipi.linear-alert-triage.plist: promote-or-hold, never close. Its model
+    # pin lives in the script (TRIAGE_MODEL) and overrides this default.
     shift || true
     ANTHROPIC_MODEL="${ANTHROPIC_MODEL:-claude-opus-5}" \
       python3 "$KIPI_HOME/q-system/.q-system/scripts/linear-alert-triage.py" "$@"
+    ;;
+  lane)
+    # Supervised lanes (ASK-4095 for the marker, ASK-3932 for the watchdog).
+    # `start` is the orchestrator's launch step: lane-mark.py writes the lane's
+    # marker AND rewrites the watchdog state file from every live marker, so
+    # `watch` needs no arguments to find the lanes. `watch` runs in the
+    # background and its EXIT is the notification -- exit 3 means a lane has
+    # gone quiet. 2026-11-06: the session-local version of this died with the
+    # session and a red CI run sat unread for 11.5 hours.
+    shift || true
+    LANE_MARK="$KIPI_HOME/q-system/.q-system/scripts/lane-mark.py"
+    LANE_WATCHDOG="$KIPI_HOME/q-system/.q-system/scripts/lane-watchdog.py"
+    LANES_DIR="${KIPI_LANES_DIR:-$HOME/.config/kipi/lanes}"
+    sub="${1:-}"
+    shift || true
+    case "$sub" in
+      start|touch|end|sync)
+        python3 "$LANE_MARK" "$sub" "$@"
+        ;;
+      watch)
+        python3 "$LANE_WATCHDOG" --state "$LANES_DIR/lanes.state" "$@"
+        ;;
+      *)
+        echo "usage: kipi lane <start|touch|end> <ASK-n> [...]   |   kipi lane sync   |   kipi lane watch [--once]" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  useless-tickets)
+    # Refused lines and tickets canceled as unbuildable, counted per producer
+    # (ASK-7789). Reads noise.log into the ledger first; files nothing.
+    shift || true
+    python3 "$KIPI_HOME/q-system/.q-system/scripts/useless_tickets.py" "$@"
     ;;
   health)
     # Daily fleet health. Every detector must DETECT, ACT (file a deduped Linear
@@ -290,6 +396,15 @@ PY
       cd "$KIPI_HOME"
       python3 validate-separation.py "${1:-5}"
     fi
+    # The fleet-sync guard has to run INSIDE kipi update, not only exist
+    # (ASK-3821). A grep for its call site proves the text is there, which is how
+    # a wired-looking checklist sat inert for weeks. This replays plugin-sync
+    # 1d2568c5 through THIS home's kipi-update.sh in a throwaway fixture and says
+    # WIRED only when that updater refused to delete the f00ee9d7 work. Blocking.
+    # Dry, about 2s; it copies this home's updater files and writes only inside
+    # its own temp dir.
+    python3 "$KIPI_HOME/q-system/.q-system/scripts/update-preservation-manifest.py" \
+      probe --kipi-home "$KIPI_HOME" || exit 1
     # ADVISORY, and deliberately after the gate: a test named for a script it
     # never runs is usually re-implementing it, which proves the algorithm and
     # can never see the wiring or the interpreter (ASK-607 shipped green that
@@ -297,6 +412,10 @@ PY
     # the real script and still assert nothing that could fail -- so this reports
     # and does not block. `|| true` keeps a finding from failing `kipi check`.
     python3 "$KIPI_HOME/reimplementing-test-lint.py" || true
+    # ASK-3818 (RCA 698): every hook in ~/.claude/hooks as deny, advisory or
+    # retired, and the count of hook entries that cannot block (`test -f &&` or
+    # `|| true`). A census, so it reports and never fails the check.
+    python3 "$KIPI_HOME/q-system/.q-system/scripts/capability-claim-lint.py" --hook-census --root "$CALLER_DIR" || true
     # ADVISORY, and PINNED at the measured backlog (ASK-627, sp-ebe6a2b5). The
     # notifier has a real exit contract and 44 call sites still ignore it, so a
     # caller can record a delivery that never happened. Pinning the count means

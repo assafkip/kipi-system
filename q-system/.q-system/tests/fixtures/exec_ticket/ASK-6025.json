@@ -1,0 +1,27 @@
+{
+  "identifier": "ASK-6025",
+  "title": "Decide FABLE_MODEL: claude-fable-5 ($10 in, $50 out) vs claude-fable-5-2 ($8 in, $40 out)",
+  "description": "GOAL: decide whether the escalation and cap-RCA door should run on claude-fable-5-2, 20% cheaper on input and output, and record the decision with its evidence.\n\nRaised on [ASK-6017](https://linear.app/ask-consulting/issue/ASK-6017/token-part-c-headless-jobs-run-with-an-empty-or-minimal-mcp-config). `FABLE_MODEL = \"claude-fable-5\"` in `q-system/.q-system/scripts/fable-escalate.py` is the only model pin for the one door (`call_fable`) behind 109 runs in 7 days.\n\n## Definition of Ready\n\n* Baseline: 109 runs per 7 days, first request about 49k tokens after [ASK-6017](https://linear.app/ask-consulting/issue/ASK-6017/token-part-c-headless-jobs-run-with-an-empty-or-minimal-mcp-config) (was 72k to 88k), $24.7/day before that change, all on claude-fable-5 ($10/M in, $50/M out).\n* Price check first: confirm the claude-fable-5-2 prices ($8 in, $40 out) from the pricing source the fleet already uses (`claude-api` skill reference or the ledger's price table), not from this ticket.\n* Quality guard: take 5 real escalation packets (ledger rows in `q-system/output/fable-escalations/` plus transcripts) and run each through both models. Each reply must carry DIAGNOSIS, STOP, NEXT and REFUTE. Judge the diagnosis against the same packet's known outcome; record the result per packet.\n* Change: one constant plus the pinned-model test (`test_fable_escalation.py` asserts `claude-fable-5` in argv). Check every other reader of the model id with grep (ledger rows, price tables, cost reports) so the new id has a price entry.\n* Target: same four-section quality at the lower price, or a written reason to stay on claude-fable-5.\n* Founder ruling on spend: this is a price cut, not a cap. Quality comes before price (founder 2026-11-13).",
+  "updatedAt": "2026-12-01T00:44:17.449Z",
+  "url": "https://linear.app/ask-consulting/issue/ASK-6025/decide-fable-model-claude-fable-5-dollar10-in-dollar50-out-vs-claude",
+  "state": {
+    "type": "completed"
+  },
+  "captured_from": "linear-graphql",
+  "merged_pr_files": {
+    "https://github.com/assafkip/kipi-system/pull/970": [
+      ".claude/rules/fable-escalation.md",
+      "q-system/.q-system/proposals/fable-rule-model-id.json",
+      "q-system/.q-system/tests/test_fable_escalation.py"
+    ],
+    "https://github.com/assafkip/kipi-system/pull/958": [
+      ".claude/rules/fable-escalation.md",
+      "q-system/.q-system/scripts/cap-ladder.py",
+      "q-system/.q-system/scripts/fable-escalate.py",
+      "q-system/.q-system/scripts/test/fixtures/fable-rung4/ask-5322-fable-5-2.md",
+      "q-system/.q-system/scripts/test/test_cap_ladder.py",
+      "q-system/.q-system/tests/test_fable_escalation.py",
+      "q-system/.q-system/token-guard.py"
+    ]
+  }
+}

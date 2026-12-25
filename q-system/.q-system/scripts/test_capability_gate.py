@@ -4,7 +4,7 @@
 Every section builds a THROWAWAY sandbox repo in a tempdir and runs the real
 gate against it via subprocess — never against the live repo (fable-discipline
 test isolation). Sections map to the PRD's binding contracts and are
-selectable: --only schema|overlay|quarantine|wiring|runner|mode|negative-proof.
+selectable: --only schema|overlay|quarantine|wiring|runner|mode|negative-proof|pool.
 
 The negative-proof section is the F-matrix (finding-7): F1 undeclared-caught,
 F3 skeleton-only skip + undeclared-fails-in-instance, F2 unwired-caught,
@@ -14,6 +14,7 @@ import argparse
 import json
 import pathlib
 import shutil
+import re
 import subprocess
 import sys
 import tempfile
@@ -95,9 +96,9 @@ def entry(rel, **kw):
     return e
 
 
-def run_gate(root, *args):
+def run_gate(root, *args, env=None):
     r = subprocess.run([sys.executable, str(GATE), "--repo-root", str(root), *args],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=120, env=env)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -240,6 +241,88 @@ def sec_replay():
         rc, out = add_from(root, base, head)
         check("replay: a REMOVED declaration is refused, never silently dropped",
               rc == 1 and "REMOVED" in out)
+
+    # EDIT, the case that was refused as a removal until sp-6b25c567. Byte-keyed
+    # diffing put the old serialization in `base - head` and the new one in
+    # `head - base`, so changing one field of a declaration looked like deleting
+    # someone else's and adding your own. PR #207 is exactly this shape.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(tmp)
+        rel = add_test(root, "q-system/.q-system/scripts/test_new.py")
+        old = entry(rel)
+        new = dict(old, runner="bash")
+        base = base_manifest(expected_tests=[old])
+        head = base_manifest(expected_tests=[new])
+        # main still holds the base version, so the edit is a safe fast-forward.
+        sdir = root / capability_manifest.FRAGMENT_DIR / "expected_tests"
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / capability_manifest.fragment_name("expected_tests", old)).write_text(
+            json.dumps(old, indent=1, sort_keys=True) + "\n")
+        rc, out = add_from(root, base, head)
+        check("replay: an EDITED declaration replays, not refused as a removal",
+              rc == 0 and "REMOVED" not in out)
+        landed = json.loads(
+            (sdir / capability_manifest.fragment_name("expected_tests", new)).read_text())
+        check("replay: the edit actually landed on disk",
+              landed.get("runner") == "bash")
+
+    # The same edit, but main changed that declaration too. Taking the branch's
+    # version would drop main's, which is the deletion class this tool refuses.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(tmp)
+        rel = add_test(root, "q-system/.q-system/scripts/test_new.py")
+        old = entry(rel)
+        theirs = dict(old, runner="sh")
+        ours = dict(old, runner="bash")
+        base = base_manifest(expected_tests=[old])
+        head = base_manifest(expected_tests=[ours])
+        sdir = root / capability_manifest.FRAGMENT_DIR / "expected_tests"
+        sdir.mkdir(parents=True, exist_ok=True)
+        frag = sdir / capability_manifest.fragment_name("expected_tests", old)
+        frag.write_text(json.dumps(theirs, indent=1, sort_keys=True) + "\n")
+        rc, out = add_from(root, base, head)
+        check("replay: an edit that collides with main is refused",
+              rc == 1 and "EDITED" in out)
+        check("replay: main's version survives the refusal",
+              json.loads(frag.read_text()).get("runner") == "sh")
+
+    # The edit whose fragment is GONE. Main removed that declaration on purpose;
+    # replaying the branch's edit would write it back and resurrect a gate main
+    # retired. Codex major, PR #285 round 1: _read_fragment returns None for both
+    # "missing" and "unreadable", and the old check only refused a non-None value
+    # that differed, so a deletion read as a safe edit and the tool reported
+    # success. Same loss class as a silent removal, pointing the other way.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(tmp)
+        rel = add_test(root, "q-system/.q-system/scripts/test_new.py")
+        old = entry(rel)
+        base = base_manifest(expected_tests=[old])
+        head = base_manifest(expected_tests=[dict(old, runner="bash")])
+        sdir = root / capability_manifest.FRAGMENT_DIR / "expected_tests"
+        rc, out = add_from(root, base, head)
+        check("replay: an edit whose fragment main REMOVED is refused",
+              rc == 1 and "EDITED" in out and "removed" in out)
+        check("replay: the removed declaration is not resurrected",
+              not (sdir / capability_manifest.fragment_name(
+                  "expected_tests", old)).exists())
+
+    # The edit whose fragment is unreadable. This cannot tell a concurrent edit
+    # from a removal, so it must refuse rather than pick one.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(tmp)
+        rel = add_test(root, "q-system/.q-system/scripts/test_new.py")
+        old = entry(rel)
+        base = base_manifest(expected_tests=[old])
+        head = base_manifest(expected_tests=[dict(old, runner="bash")])
+        sdir = root / capability_manifest.FRAGMENT_DIR / "expected_tests"
+        sdir.mkdir(parents=True, exist_ok=True)
+        frag = sdir / capability_manifest.fragment_name("expected_tests", old)
+        frag.write_text("{ this is not json")
+        rc, out = add_from(root, base, head)
+        check("replay: an unreadable fragment is refused, never overwritten",
+              rc == 1 and "unreadable" in out)
+        check("replay: the unreadable fragment is left alone",
+              frag.read_text() == "{ this is not json")
 
 
 def sec_overlay():
@@ -442,6 +525,37 @@ def sec_wiring():
         (root / ".claude/settings.json").write_text('{"hooks": "hooked-engine.py"}')
         rc, out = run_gate(root, "--check-only")
         check("wiring: settings.json reference is wired", rc == 0)
+    # ASK-1170: verify.sh is what .github/workflows/verify.yml runs on every
+    # push, so a script called only from there executes in CI. PR #279 was RED on
+    # `inert-engine: mcp-denylist-namespace-check.py` while CI ran it. The line
+    # below is the shape that PR wrote into verify.sh, not an invented one.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(tmp)
+        engine(root, "q-system/.q-system/scripts/ci-only-engine.py")
+        (root / "q-system/.q-system/verify.sh").write_text(
+            '#!/bin/bash\n'
+            '_ci_check="$TARGET/q-system/.q-system/scripts/ci-only-engine.py"\n'
+            'run_check "ci-only" python3 "$_ci_check"\n')
+        rc, out = run_gate(root, "--check-only")
+        check("ASK-1170: engine wired ONLY in verify.sh is NOT inert",
+              rc == 0 and "ci-only-engine.py" not in out)
+    with tempfile.TemporaryDirectory() as tmp:
+        # PRECISION half. ASK-1170 originally asserted the opposite of this: it
+        # named verify.sh by path, so a SIBLING .sh beside it wired nothing. That
+        # control went RED when ASK-1795 widened the surface to the whole glob
+        # `q-system/.q-system/*.sh` on purpose (verify.sh IS the repo floor, and
+        # so is every script it sits next to). The boundary that still holds is
+        # the glob's depth: Path.glob's `*` never crosses a separator, so a .sh
+        # one directory deeper than .q-system is not a wiring surface.
+        root = make_repo(tmp)
+        engine(root, "q-system/.q-system/scripts/deep-only.py")
+        deep = root / "q-system/.q-system/onboarding/scratch.sh"
+        deep.parent.mkdir(parents=True, exist_ok=True)
+        deep.write_text(
+            '#!/bin/bash\npython3 "$TARGET/q-system/.q-system/scripts/deep-only.py"\n')
+        rc, out = run_gate(root, "--check-only")
+        check("ASK-1170/1795: a .sh one level below .q-system is NOT wiring, still RED",
+              rc == 1 and "deep-only.py" in out)
     with tempfile.TemporaryDirectory() as tmp:
         root = make_repo(tmp)
         main_guard = 'if __name__ == "__main__":\n    pass\n'
@@ -533,6 +647,49 @@ def sec_runner():
         rc, out = run_gate(root)
         check("runner: exactly last-20-line tail (line30 in, line5 out)",
               rc == 1 and "line30" in out and "line5\n" not in out and "line10\n" not in out)
+    # ASK-3797: the stale-checkout test went red as "69 passed, 1 failed" with
+    # its FAIL line 50 lines above the tail, so the cause was never in the log.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(tmp)
+        body = ['print("  PASS: early-pass-xyz")', 'print("  FAIL: buried-cause-xyz")']
+        body += [f'print("  PASS: filler{i}")' for i in range(1, 31)]
+        rel = add_test(root, "q-system/.q-system/scripts/test_buried.py",
+                       "\n".join(body) + "\nimport sys; sys.exit(1)")
+        m = base_manifest(expected_tests=[entry(rel)])
+        write_manifest(root, m)
+        rc, out = run_gate(root)
+        check("runner: a FAIL line above the 20-line tail is still printed",
+              rc == 1 and "FAIL: buried-cause-xyz" in out and "filler30" in out)
+        check("runner: only FAIL lines are lifted, not the PASS lines around them",
+              "early-pass-xyz" not in out and "filler5\n" not in out)
+    # ASK-7844: the evidence a bash suite prints on the indented line UNDER its
+    # FAIL line comes along; a line at the FAIL line's own indent does not.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(tmp)
+        body = ['print("  FAIL names-the-drops")', 'print("     why-detail-xyz")',
+                'print("  ok   sibling-at-same-indent-xyz")']
+        body += [f'print("  ok   filler{i}")' for i in range(1, 31)]
+        rel = add_test(root, "q-system/.q-system/scripts/test_detail.py",
+                       "\n".join(body) + "\nimport sys; sys.exit(1)")
+        m = base_manifest(expected_tests=[entry(rel)])
+        write_manifest(root, m)
+        rc, out = run_gate(root)
+        check("runner: the indented detail under a lifted FAIL line is printed too",
+              rc == 1 and "FAIL names-the-drops" in out and "why-detail-xyz" in out)
+        check("runner: a same-indent line after a FAIL line is not lifted",
+              "sibling-at-same-indent-xyz" not in out)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(tmp)
+        body = [f'print("  FAIL: flood{i}")' for i in range(1, 101)]
+        body += [f'print("  PASS: after{i}")' for i in range(1, 21)]
+        rel = add_test(root, "q-system/.q-system/scripts/test_flood.py",
+                       "\n".join(body) + "\nimport sys; sys.exit(1)")
+        m = base_manifest(expected_tests=[entry(rel)])
+        write_manifest(root, m)
+        rc, out = run_gate(root)
+        check("runner: lifted FAIL lines are capped at 40 and the rest counted",
+              rc == 1 and "flood40\n" in out and "flood41\n" not in out
+              and "60 more FAIL lines not shown" in out)
 
 
 def sec_mode():
@@ -573,6 +730,15 @@ def sec_negative_proof():
         add_test(root, "q-system/.q-system/scripts/test_sneaky.py")
         rc, out = run_gate(root, "--check-only")
         check("F1: present-but-undeclared RED", rc == 1 and "present-but-undeclared" in out)
+    # F1b: in an instance too, under every name the skeleton calls a test (PR #1576, round 1:
+    # test_*.sh was one there and not here).
+    for name in ("test_a.sh", "test-a.sh", "test_a.py", "test-a.py"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp, skeleton=False)
+            rel = add_test(root, "q-system/.q-system/" + name)
+            rc, out = run_gate(root, "--check-only")
+            check(f"F1b: {name} undeclared RED in an instance",
+                  rc == 1 and f"present-but-undeclared: {rel}" in out)
     # F3a: declared skeleton_only is SKIPPED in an instance (no crash) — and
     # the skip must be visible via the SKIP path, not an unrelated no-run
     # (codex, sag-negative-proof-matrix)
@@ -663,91 +829,243 @@ def sec_skeleton_only_absent():
               rc == 1 and "declared-but-missing (outside scan root)" in out)
 
 
+def _git(root, *a):
+    env = {"PATH": __import__("os").environ["PATH"], "HOME": str(root.parent), "LC_ALL": "C"}
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", *a],
+                          cwd=root, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
 def sec_scan_scope():
-    """ASK-972: a declaration outside SCAN_ROOTS escaped BOTH directions silently.
+    """ASK-7804: every tracked test file has its check; none is exempt and none is asked for.
 
-    The F3 direction (an artifact appearing with no declaration) only ever sees
-    what `discover_tests` walks, so anything declared elsewhere sat in a scope
-    nothing measured -- and nothing SAID so. These cases pin the two halves of
-    the fix: an unannounced escape is refused, an announced one is counted out
-    loud and still has to exist.
-    """
-    stray = "test-stray-probe.sh"
-    # 1. THE REPRODUCER. Declaring a repo-root path is out of both scan roots.
-    #    Before the fix this was accepted in silence and the gate went GREEN.
+    ASK-972 refused a declaration outside the scan roots unless a scope_exempt entry named
+    it. Five entries then exempted 284 files on the word that another check ran them."""
+    stray = "plugins/x/tests/test-stray-probe.sh"
+    # 1. THE REPRODUCER. A red test outside the scan roots, declared nowhere: the gate runs it.
     with tempfile.TemporaryDirectory() as tmp:
-        root = make_repo(tmp)
-        add_test(root, stray)
-        m = base_manifest(expected_tests=[entry(stray)])
-        write_manifest(root, m)
-        rc, out = run_gate(root, "--check-only")
-        check("scan-scope: undeclared-exemption escape is RED",
-              rc == 1 and "outside the scan roots" in out)
-        check("scan-scope: the refusal NAMES the scan roots",
-              "q-system/.q-system/scripts" in out)
-
-    # 2. CONTROL. The same artifact inside a scan root is still reported by the
-    #    F3 direction exactly as before -- the fix must not trade one blindness
-    #    for another.
+        root = make_repo(pathlib.Path(tmp) / "r")
+        add_test(root, stray, body="echo FAIL stray; exit 1\n")
+        rc, out = run_gate(root)
+        check("one-check CONTROL: outside a git checkout the stray is not seen",
+              "test-stray-probe.sh" not in out)
+        _git(root, "init", "-q", "-b", "main")
+        _git(root, "add", "-A")
+        rc, out = run_gate(root)
+        check("one-check: a tracked test nobody declared RUNS and its red is the gate's",
+              rc == 1 and f"test-failed rc=1: {stray}" in out)
+    # 2. A scope_exempt entry buys nothing any more.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(pathlib.Path(tmp) / "r")
+        add_test(root, stray, body="echo FAIL stray; exit 1\n")
+        write_manifest(root, base_manifest(scope_exempt=[{"prefix": "plugins/", "reason": "x"}]))
+        _git(root, "init", "-q", "-b", "main")
+        _git(root, "add", "-A")
+        rc, out = run_gate(root)
+        check("one-check: an exemption does not silence it",
+              rc == 1 and f"test-failed rc=1: {stray}" in out)
+    # 3. A scan root ships to every instance, so there a tracked file needs its fragment too.
     with tempfile.TemporaryDirectory() as tmp:
         root = make_repo(tmp)
         add_test(root, "q-system/.q-system/scripts/test-stray-probe.sh")
+        _git(root, "init", "-q", "-b", "main")
+        _git(root, "add", "-A")
         rc, out = run_gate(root, "--check-only")
-        check("scan-scope CONTROL: in-scope undeclared still RED",
+        check("one-check: a tracked test in a scan root with no fragment is RED",
               rc == 1 and "present-but-undeclared" in out)
-
-    # 3. An ANNOUNCED escape is accepted -- and the run says how many entries
-    #    are riding it, so the boundary is legible on every run instead of
-    #    being a property you have to go read the source to discover.
-    exempt = [{"prefix": "test-", "reason": "repo-root automation tests"}]
+    # 4. A declaration outside the scan roots still has to exist.
     with tempfile.TemporaryDirectory() as tmp:
         root = make_repo(tmp)
-        add_test(root, stray)
-        m = base_manifest(expected_tests=[entry(stray)], scope_exempt=exempt)
-        write_manifest(root, m)
+        write_manifest(root, base_manifest(expected_tests=[entry(stray)]))
         rc, out = run_gate(root, "--check-only")
-        check("scan-scope: declared exemption is accepted", rc == 0)
-        check("scan-scope: the run REPORTS the F3-blind count",
-              "1 exempt from undeclared-artifact detection" in out)
-
-    # 4. An exemption waives the SCOPE check, never the EXISTENCE check. If it
-    #    waived both, `scope_exempt` would be a delete-anything hatch.
-    with tempfile.TemporaryDirectory() as tmp:
-        root = make_repo(tmp)
-        m = base_manifest(expected_tests=[entry(stray)], scope_exempt=exempt)
-        write_manifest(root, m)
-        rc, out = run_gate(root, "--check-only")
-        check("scan-scope: exempt-but-vanished is still RED",
+        check("one-check: declared-but-vanished is RED",
               rc == 1 and "declared-but-missing (outside scan root)" in out)
-
-    # 5. The instance-local overlay runs through the same validator, so it
-    #    cannot be used to smuggle in an escape the canonical manifest refuses.
+    # 5. An instance's overlay may not name a test its own discovery cannot see.
     with tempfile.TemporaryDirectory() as tmp:
         root = make_repo(tmp, skeleton=False)
         add_test(root, stray)
         (root / "capability-manifest.local.json").write_text(
             json.dumps({"expected_tests": [entry(stray)]}))
         rc, out = run_gate(root, "--check-only")
-        check("scan-scope: overlay cannot smuggle an escape",
+        check("one-check: an overlay test outside the scan roots is RED",
               rc == 1 and "outside the scan roots" in out)
 
-    # 6. The exemption list is itself validated: a reasonless or unsafe prefix
-    #    is a silent hole in the one place that is allowed to make holes.
-    #    The expected message is asserted EXACTLY, and the unknown-top-level-key
-    #    error is asserted ABSENT -- before scope_exempt was a known key these
-    #    same cases went red on "unknown top-level keys", which is a pass for
-    #    entirely the wrong reason.
-    for bad, want, why in (
-        (({"prefix": "test-"},), "scope_exempt entry needs prefix+reason", "reasonless"),
-        (({"prefix": "/etc/", "reason": "x"},),
-         "unsafe or non-relative prefix in scope_exempt", "absolute"),
-        (("test-",), "scope_exempt entry needs prefix+reason", "bare string"),
-    ):
+
+def sec_diff_scope():
+    """ASK-3828: --diff-base fails only what the change introduced; --only runs
+    one declared test (the nightly filer's probe); a failing test's tail sits
+    behind a `|` gutter so a nested gate's RED line is never read as ours."""
+    # Skeleton mode, so the inert-engine check (the cross-file one) is in play.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(pathlib.Path(tmp) / "r")
+        engine(root, "q-system/.q-system/scripts/old-dead-engine.py")
+        _git(root, "init", "-q", "-b", "main")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", "base carries an inert engine")
+        base = _git(root, "rev-parse", "HEAD")
+        (root / "notes.txt").write_text("unrelated\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", "unrelated change")
+        rc, out = run_gate(root, "--check-only", "--diff-base", base)
+        check("diff-scope: a finding the base has is a note, not red",
+              rc == 0 and "ON THE BASE ALREADY" in out and "old-dead-engine.py" in out)
+        rc, full = run_gate(root, "--check-only")
+        check("diff-scope: without --diff-base the same tree is red", rc == 1 and "inert-engine" in full)
+        engine(root, "q-system/.q-system/scripts/new-dead-engine.py")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", "the change adds one")
+        rc, out = run_gate(root, "--check-only", "--diff-base", base)
+        check("diff-scope: a finding the change adds is red, and only that one",
+              rc == 1 and "RED: inert-engine: q-system/.q-system/scripts/new-dead-engine.py" in out
+              and "RED: inert-engine: q-system/.q-system/scripts/old-dead-engine.py" not in out)
+        rc, out = run_gate(root, "--check-only", "--diff-base", "no-such-ref")
+        check("diff-scope: an unreadable base demotes nothing (fail closed)",
+              rc == 1 and "old-dead-engine.py" in out and "counts as this change's" in out)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(tmp, skeleton=False)
+        ok = add_test(root, "q-system/.q-system/scripts/test_ok.py")
+        bad = add_test(root, "q-system/.q-system/scripts/test_bad.py",
+                       'print("  RED: present-but-undeclared: nested"); raise SystemExit(1)')
+        write_manifest(root, base_manifest(expected_tests=[entry(ok), entry(bad)]))
+        rc, out = run_gate(root, "--only", ok)
+        check("only: runs just the named test", rc == 0 and "ran=1" in out)
+        rc, out = run_gate(root, "--only", bad)
+        red = [l for l in out.splitlines() if l.startswith("  RED: ")]
+        check("only: the named failure is red", rc == 1 and red == [f"  RED: test-failed rc=1: {bad}"])
+        check("gutter: a nested RED line in a tail is behind the gutter",
+              "      |   RED: present-but-undeclared: nested" in out)
+        rc, out = run_gate(root, "--only", ok, "--diff-base", "HEAD")
+        check("only: refuses --diff-base alongside", rc == 2 and "pass one" in out)
+
+
+def sec_pool():
+    """ASK-5808: the declared tests run in a bounded pool, and nothing a reader
+    of the serial output relied on moves. Each case pins one decision point; the
+    barrier case is the one a pool of one cannot pass, so forcing the size to 1
+    (the mutant) turns it red and not merely slower."""
+    import os
+    barrier = (
+        'import os, sys, time\n'
+        'd = os.environ["BARRIER_DIR"]\n'
+        'open(os.path.join(d, os.path.basename(__file__)), "w").close()\n'
+        # 5 s, not 20: the workers=1 mutant case waits this out once per test, and
+        # the file's own timeout_s is 180 (PR #900 review, minor 1).
+        'end = time.time() + 5\n'
+        'while time.time() < end:\n'
+        '    if len(os.listdir(d)) >= 4:\n'
+        '        sys.exit(0)\n'
+        '    time.sleep(0.1)\n'
+        'print("barrier-never-met-xyz"); sys.exit(1)')
+
+    def barrier_repo(tmp, workers):
+        root = make_repo(tmp)
+        rels = [add_test(root, f"q-system/.q-system/scripts/test_bar{i}.py", barrier)
+                for i in range(4)]
+        write_manifest(root, base_manifest(expected_tests=[entry(r) for r in rels]))
+        bdir = pathlib.Path(tmp) / "barrier"
+        bdir.mkdir()
+        env = dict(os.environ, BARRIER_DIR=str(bdir), KIPI_CAPGATE_WORKERS=str(workers))
+        return root, env
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root, env = barrier_repo(tmp, 4)
+        rc, out = run_gate(root, env=env)
+        check("pool: 4 tests that need each other all pass at workers=4", rc == 0)
+    with tempfile.TemporaryDirectory() as tmp:
+        root, env = barrier_repo(tmp, 1)
+        rc, out = run_gate(root, env=env)
+        check("pool: MUTANT workers=1 turns the concurrency pin RED",
+              rc == 1 and "barrier-never-met-xyz" in out)
+
+    def mixed_repo(tmp):
+        root = make_repo(tmp)
+        ok1 = add_test(root, "q-system/.q-system/scripts/test_ok1.py")
+        bad = add_test(root, "q-system/.q-system/scripts/test_bad.py",
+                       'print("boom-detail-xyz"); import sys; sys.exit(3)')
+        hang = add_test(root, "q-system/.q-system/scripts/test_hang.py",
+                        'print("hanging-on-xyz", flush=True)\nimport time; time.sleep(30)')
+        ok2 = add_test(root, "q-system/.q-system/scripts/test_ok2.py")
+        write_manifest(root, base_manifest(expected_tests=[
+            entry(ok1), entry(bad), entry(hang, timeout_s=5), entry(ok2)]))
+        return root
+
+    outs = {}
+    for w in (1, 4):
         with tempfile.TemporaryDirectory() as tmp:
-            root = make_repo(tmp, manifest=base_manifest(scope_exempt=list(bad)))
+            root = mixed_repo(tmp)
+            rc, out = run_gate(root, env=dict(os.environ, KIPI_CAPGATE_WORKERS=str(w)))
+            # Two runs use two tempdirs and never the same tenth of a second: the path and
+            # the measured seconds are the only things allowed to differ.
+            outs[w] = (rc, re.sub(r"(?m)^(  ran \S+) [\d.]+s of", r"\1 _s of", out.replace(tmp, "TMP")))
+    rc4, out4 = outs[4]
+    check("pool: a failing and a timed-out entry are both reported at workers=4",
+          rc4 == 1 and "test-failed rc=3" in out4 and "boom-detail-xyz" in out4
+          and "test-timeout (5s)" in out4 and "hanging-on-xyz" in out4)
+    check("pool: errors keep manifest order (failed before timed-out)",
+          out4.index("test_bad.py") < out4.index("test_hang.py"))
+    check("pool: ran= counts only completed tests (2 ok + 1 failed, timeout excluded)",
+          "ran=3" in out4)
+    check("pool: output is byte-identical to the serial path",
+          outs[1] == outs[4])
+
+    # ASK-7854: real pytest runs, side by side. Each writes down the folder that pytest gave it.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(tmp)
+        rels = [add_test(root, f"q-system/.q-system/scripts/test_own{i}.py",
+                         'import os\ndef test_a(tmp_path):\n'
+                         '    open(os.path.join(os.environ["REC_DIR"], os.path.basename(__file__)), "w")'
+                         '.write(str(tmp_path.parents[2]))') for i in range(4)]
+        write_manifest(root, base_manifest(expected_tests=[entry(r, runner="pytest") for r in rels]))
+        rec = pathlib.Path(tmp) / "rec"
+        rec.mkdir()
+        rc, out = run_gate(root, env=dict(os.environ, REC_DIR=str(rec), KIPI_CAPGATE_WORKERS="4"))
+        temps = [f.read_text() for f in rec.iterdir()]
+        check("pool: four pytest runs side by side share no temp folder",
+              rc == 0 and len(temps) == 4 and len(set(temps)) == 4)
+        check("pool: a pytest run's own temp folder goes with it",
+              len(temps) == 4 and not any(os.path.exists(t) for t in temps))
+
+    # Two tests that fight over one directory stand in for a test that writes a
+    # shared repo path or a fixed /tmp name. `serial: true` is the answer the
+    # ticket asks for, not a skip, and it has to actually separate them.
+    excl = ('import os, sys, time\n'
+            'lock = os.environ["LOCK_DIR"]\n'
+            'try:\n    os.mkdir(lock)\nexcept FileExistsError:\n'
+            '    print("shared-path-clash-xyz"); sys.exit(1)\n'
+            'time.sleep(1.5)\nos.rmdir(lock)')
+    for serial, expect_rc in ((False, 1), (True, 0)):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp)
+            a = add_test(root, "q-system/.q-system/scripts/test_ex1.py", excl)
+            b = add_test(root, "q-system/.q-system/scripts/test_ex2.py", excl)
+            kw = ({"serial": True, "serial_reason": "both mkdir one shared lock dir"}
+                  if serial else {})
+            write_manifest(root, base_manifest(expected_tests=[entry(a, **kw), entry(b, **kw)]))
+            env = dict(os.environ, LOCK_DIR=str(pathlib.Path(tmp) / "lock"),
+                       KIPI_CAPGATE_WORKERS="4")
+            rc, out = run_gate(root, env=env)
+            check(f"pool: two clashing tests {'with' if serial else 'without'} "
+                  f"serial: true -> rc {expect_rc}", rc == expect_rc)
+    for kw, expect in (({"serial": True}, 1), ({"serial": True, "serial_reason": "  "}, 1),
+                       ({"serial": "yes", "serial_reason": "x"}, 1),
+                       ({"serial": True, "serial_reason": "writes a fixed path"}, 0)):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp)
+            t = add_test(root, "q-system/.q-system/scripts/test_ok.py")
+            write_manifest(root, base_manifest(expected_tests=[entry(t, **kw)]))
             rc, out = run_gate(root, "--check-only")
-            check(f"scan-scope: {why} scope_exempt entry RED",
-                  rc == 1 and want in out and "unknown top-level keys" not in out)
+            check(f"pool: serial entry {sorted(kw)} validates rc {expect}"
+                  + (" (reason named)" if expect == 1 else ""),
+                  rc == expect and (expect == 0 or "serial_reason" in out))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(tmp)
+        t = add_test(root, "q-system/.q-system/scripts/test_ok.py")
+        write_manifest(root, base_manifest(expected_tests=[entry(t)]))
+        rc, out = run_gate(root, env=dict(os.environ, KIPI_CAPGATE_WORKERS="banana"))
+        check("pool: a bad KIPI_CAPGATE_WORKERS falls back with a note, not a crash",
+              rc == 0 and "KIPI_CAPGATE_WORKERS='banana'" in out)
+        rc, out = run_gate(root, env=dict(os.environ, KIPI_CAPGATE_WORKERS="4000"))
+        check("pool: KIPI_CAPGATE_WORKERS=4000 is clamped to 16 with a note",
+              rc == 0 and "above the cap, using 16" in out)
 
 
 SECTIONS = {
@@ -756,6 +1074,8 @@ SECTIONS = {
     "negative-proof": sec_negative_proof,
     "skeleton_only_absent": sec_skeleton_only_absent,
     "scan-scope": sec_scan_scope,
+    "diff-scope": sec_diff_scope,
+    "pool": sec_pool,
 }
 
 

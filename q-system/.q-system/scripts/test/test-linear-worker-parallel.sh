@@ -25,6 +25,16 @@
 #   PATH stubs for python3/gh/claude keep Linear, GitHub and the model out of it;
 #   `git` stays REAL, because real linked worktrees are the fix's mechanism.
 set -uo pipefail
+# This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
+# without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
+# the run to fleet-run.sh and Bedrock. model_route.py reads this.
+export KIPI_ROUTE_SEAT=claude
+# NOT A BILLING TEST (ASK-4311). This suite stubs `claude` on PATH and tests its
+# own subject, so its runs take the plan path: KIPI_FLEET_API_KEYS=0 makes the
+# worker, the reviewer and the dispatcher call `env -u ANTHROPIC_API_KEY claude`
+# exactly as before the fleet door. The door has its own suites
+# (test_fleet_api_credit.py, test-dispatch-api-key-gate.sh, test-worker-usage-brake.sh).
+export KIPI_FLEET_API_KEYS=0
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 WORKER="$ROOT/q-system/.q-system/scripts/linear-worker.sh"
@@ -38,13 +48,16 @@ REAL_PY="$(command -v python3)" || fail "python3 not on PATH"
 REAL_GIT="$(command -v git)"    || fail "git not on PATH"
 
 WORK="$(mktemp -d)"
+# The free disk of this Mac decides nothing here (ASK-7562): the worker reads a floor of 0.
+printf '{"refuse_worktree_below_gb": 0}' > "$WORK/reaper.json"
+export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
 trap 'rm -rf "$WORK"' EXIT
 
 # Never let the surrounding agent's session id or a claims override leak in.
 unset KIPI_LINEAR_CLAIMS KIPI_SESSION_ID CLAUDE_SESSION_ID 2>/dev/null || true
 
 # --- a throwaway skeleton with a real origin/main ---------------------------
-git init -q --bare "$WORK/origin"
+git init -q --bare "$WORK/origin" && git -C "$WORK/origin" symbolic-ref HEAD refs/heads/main
 git init -q "$WORK/skel"
 git -C "$WORK/skel" -c user.email=t@t.t -c user.name=t commit -q --allow-empty -m init
 git -C "$WORK/skel" branch -M main
@@ -65,7 +78,7 @@ STUB="$WORK/bin"; mkdir -p "$STUB"
 # the call fell through to /opt/homebrew/bin/codex: real spend, real `gh --post`
 # attempts against a PR number that does not exist, and codex running
 # workspace-write inside the founder's live checkout. Caught live 2026-07-30 by
-# finding `pr-review-agent.sh 807 --issue ASK-AAA --post --engine codex` in ps.
+# finding `pr-review-agent.sh 807 --issue ASK-AAA --post --engine claude` in ps.
 #
 # KIPI_PR_REVIEWER is the override linear-worker.sh:72 already exposes, so one
 # export closes the whole path -- strictly better than adding a `codex` stub,

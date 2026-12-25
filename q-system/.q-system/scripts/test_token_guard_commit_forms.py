@@ -45,11 +45,16 @@ import sys
 import tempfile
 import uuid
 
+# The volume ceiling is off by default (founder 2026-11-21); this suite pins the mechanism, so it turns it on.
+os.environ["KIPI_TOKEN_GUARD_VOLUME_CEILING"] = "1"
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 WORKTREE_GUARD = REPO_ROOT / "q-system/.q-system/token-guard.py"
 
 failures = []
 _tmpdir = tempfile.TemporaryDirectory(prefix="tg-commit-forms-")
+# The guard logs a refusal into the checkout unless told; no test leaves a file there (ASK-7854).
+os.environ["KIPI_FABLE_LEDGER_DIR"] = os.path.join(_tmpdir.name, "escalations")
 SANDBOX = pathlib.Path(_tmpdir.name)
 
 # A directory that is deliberately NOT a git repo: _head_commit_epoch() returns

@@ -1,0 +1,8 @@
+{
+ "path": "q-system/.q-system/tests/test_install_claude_hooks.py",
+ "runner": "python3",
+ "serial": true,
+ "serial_reason": "hit its 60s timeout when pooled 4 wide on the 4-core CI runner (ASK-5808 PR #900, validate run 45985209285); it passed in the serial gate on main",
+ "timeout_s": 180,
+ "_why_timeout": "takes 49 to 58s alone on a GitHub runner (20 machines, run 51479860236), so the 60s default failed main on a slower one (ASK-7854, validate run 51446461253)"
+}

@@ -381,7 +381,8 @@ def promote_locked(args, root: Path, ledger: Path, rec: dict) -> int:
             f"{rec['id']} already has issue {ident}; a previous run created it "
             "and did not record it.\nRecording it now, creating nothing.\n")
     else:
-        ident = create_issue(ls, args, root, build_body(rec, args._dor, root.name))
+        ident = create_issue(ls, args, root, build_body(rec, args._dor, root.name),
+                             adopt=capture_ticket(rec))
         if not isinstance(ident, str):
             return ident      # a refusal/failure code from the create path
 
@@ -485,8 +486,37 @@ def registry_project(root: Path) -> str:
     return ""
 
 
-def create_issue(ls, args, root: Path, body: str):
-    """The issue, or an int exit code when a required name does not resolve."""
+ISSUE_ADOPT = ('mutation($id:String!,$input:IssueUpdateInput!){issueUpdate(id:$id,'
+               'input:$input){success issue{identifier}}}')
+
+
+def capture_ticket(rec: dict):
+    """The Linear issue filed for this row at capture (ASK-1552), or None."""
+    link = rec.get("linear")
+    if isinstance(link, dict) and link.get("state") == "filed" and link.get("identifier"):
+        return str(link["identifier"])
+    return None
+
+
+def _mask(text: str) -> str:
+    """spillover-linear-check.mask(): the one client-name mask for Linear text."""
+    spec = importlib.util.spec_from_file_location(
+        "spillover_linear_check_promote", HERE.parent / "spillover-linear-check.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.mask(text)
+
+
+def create_issue(ls, args, root: Path, body: str, adopt=None):
+    """The issue, or an int exit code when a required name does not resolve.
+
+    ADOPT (review F1, PR #344): a row captured since ASK-1552 already has a Linear
+    issue, filed at capture for visibility. Creating another here made two
+    permanent issues for one finding, and the marker search in existing_issue()
+    could not see the first because its body never carried the marker. So the
+    capture ticket is promoted IN PLACE: same routing and body as a create,
+    written onto the existing issue, whose body then opens with the marker.
+    """
     tid = ls.graphql('query{teams(filter:{key:{eq:"%s"}}){nodes{id}}}' % TEAM_KEY,
                      {})["teams"]["nodes"][0]["id"]
     # Resolved BEFORE the create, so a bad name costs nothing. Resolving after
@@ -526,8 +556,29 @@ def create_issue(ls, args, root: Path, body: str):
             "set KIPI_LINEAR_PROJECT.\n")
         return 2
 
+    # A promoted row is worker-ready work, so the code path is demanded strictly
+    # (ASK-6861). The check is the DoR's acceptance criteria, which validate_dor
+    # has already refused to go without, so it is passed as the caller's check.
+    try:
+        body = _exec_ticket_gate().ensure(
+            args.title, body, check_hint="the acceptance criteria in the Definition of Ready pass.")
+    except ValueError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+    # Masked last, after the exec-ticket gate, so nothing added later skips it
+    # (ASK-7013). Same mask as the capture ticket: spillover-linear-check.mask().
+    title, body = _mask(args.title), _mask(body)
+    if adopt:
+        res = ls.graphql(ISSUE_ADOPT, {"id": adopt, "input": {
+            "title": title, "description": body, "priority": args.priority,
+            "labelIds": label_ids, "projectId": pid}})
+        upd = (res or {}).get("issueUpdate") or {}
+        if not upd.get("success"):
+            sys.stderr.write(f"Linear adopt of {adopt} failed: {json.dumps(res)[:300]}\n")
+            return 1
+        return (upd.get("issue") or {}).get("identifier") or adopt
     res = ls.graphql(ls.ISSUE_CREATE, {"input": {
-        "teamId": tid, "title": args.title, "description": body,
+        "teamId": tid, "title": title, "description": body,
         "priority": args.priority,
         "labelIds": label_ids, "projectId": pid}})
     # linear-filer: human-in-the-loop -- one confirmed finding per invocation,
@@ -539,6 +590,21 @@ def create_issue(ls, args, root: Path, body: str):
         sys.stderr.write(f"Linear create failed: {json.dumps(res)[:300]}\n")
         return 1
     return ident
+
+
+
+def _exec_ticket_gate():
+    """exec_ticket_gate.py beside this file: the one owner of RULE-2026-12-11-EXECTICKET
+    (ASK-6861). Every Linear create path runs it; test_exec_ticket_gate.py fails CI
+    on a create path that does not."""
+    import importlib.util as _ilu
+    import os as _os
+    spec = _ilu.spec_from_file_location(
+        "exec_ticket_gate", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                                          "exec_ticket_gate.py"))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 if __name__ == "__main__":

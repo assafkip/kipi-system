@@ -2,6 +2,146 @@
 
 All notable changes to the `prd-os` plugin are recorded here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow semantic versioning; see `README.md` for the bump policy and the distinction between plugin version and config schema version.
 
+## [0.34.3] - 2026-12-15
+
+### Fixed - a grant needs the decision row that made it (ASK-6627)
+
+`review_cap_grants.read_grant` and `existing_grants` now refuse a grants-ledger row with no
+matching row in the decisions log (same grant id, subject, kind and digest, and the sha256 of
+the same reason text). A row written by hand passed every field check before. Byte-identical
+twin in `kipi-dsse` (0.19.5). `review-cap-decide.py` writes the decision row first, with
+`digest` and `reason_sha256`.
+
+## [0.34.0] - 2026-12-15
+
+### Changed - the reviewer rules are enforced in code, at parity (ASK-6627)
+
+Founder, 2026-12-15: "this can't be only enforced in prose. Must be code". The five
+reviewer rules were prompt text in `/prd-review` and `/issue-review`; only
+`pr-review-agent.sh` enforced two of them in code (ASK-6756). Now all three do, from one
+implementation.
+
+- `scripts/review_discipline.py` (new; byte-identical twin in kipi-dsse 0.19.0): the later-round
+  filter lifted out of `pr-verdict-lib.sh`. A later-round finding that cites no line of the delta
+  since the last reviewed version, or reopens a closed finding, is dropped and logged. A blocker is
+  never dropped. `pr-verdict-lib.sh` now runs this file; its test copy keeps the layout.
+- `scripts/review_rounds.py` + `prd_runner.py review-round` (new): PRD review rounds are counted
+  and capped in code. Fixed cap, not sized: a PRD has no diff to size. Standard 2, adversarial 1,
+  and a second standard round only when the first recorded a blocker or major (founder ruling
+  2026-11-14). `findings_writer.py add` and `record-review` begin a round themselves, so skipping
+  the claim skips no count. The writer takes an optional `cites` per finding; later rounds keep only
+  findings that cite a delta line. Ledger: `<findings_dir>/<prd-id>-review-rounds.jsonl`.
+- An extra round past a cap needs a grant from a separate decision run
+  (`q-system/.q-system/scripts/review-cap-decide.py`), read by `review_cap_grants.read_grant`.
+  The grant is bound to the PRD id and the spec sha256, is one round, and is refused unless a
+  blocker or major is still open or the spec changed since the last round. The reader refuses a
+  grant that is missing, for another id or digest, already used (the claim event records the grant
+  id), or decided by the actor that requested it. No env var and no founder command raises a cap.
+  `prd_runner.py cap-evidence` is the read-only evidence the decision run reads.
+- Pinned by `tests/test_review_discipline.py`, `tests/test_review_rounds.py` and
+  `tests/test_review_cap_decision.py`.
+
+## [0.33.7] - 2026-12-13
+
+### Fixed - spillover add refuses a self-chain (ASK-6966)
+
+`spillover add` refuses a finding that targets the spillover tool (spillover-promote.py,
+or prd_runner.py with the word spillover) when the source ticket's own change is to that
+tool: a commit naming the ticket touches spillover-promote.py, or a prd_runner.py line in a
+spillover-named function or using a spillover identifier; or the ticket's own ledger row is about it.
+Fix it in the same PR, or void it with a reason. Scar: ASK-6998 -> 7005 -> 7009.
+Pinned by `tests/test_spillover_self_chain.py`.
+
+## [0.33.0] - 2026-12-10
+
+### Changed - reviewers get five rules (ASK-6627)
+
+`/prd-review`, `/issue-review` (kipi-dsse 0.18.0), the prd-os skill, the gap-classes
+catalog and the Skeptic persona carry the same five reviewer rules as kipi-system's
+`pr-review-agent.sh`: report only what would hurt, a pattern is one finding, later
+rounds review only the delta, a closed finding stays closed, zero findings approves.
+No booster words. Pinned by `tests/test_reviewer_five_rules.py`.
+
+## [0.32.4] - 2026-11-30
+
+### Fixed - the judge loads no MCP schema and no skill listing (ASK-6022)
+
+`--tools ""` removes built-in tools and also ToolSearch, so every claude.ai
+connector schema went to the model in full. Measured with `startup_census`: the
+judge's first request was 763,955 tokens (Era Context 722k chars, Notion 249k,
+Resend 329k, linear 120k). `_judge_argv` now adds `--strict-mcp-config
+--mcp-config '{"mcpServers":{}}' --disable-slash-commands`: 40,942 tokens, same
+disposition on the same input (2 of 2 runs each, old and new argv).
+
+## [0.32.3] - 2026-11-30
+
+### Changed - the judge fails over to the other Claude login on a limit (ASK-6053)
+
+`run_judge` now spawns through `q-system/.q-system/scripts/claude_failover.py`, loaded
+by path from the repo it runs in. A usage, session or weekly limit on one login is run
+once more on the other (RULE-2026-11-30-S). A tree with no q-system runs the bare spawn
+and says so on stderr.
+
+## [0.32.0] - 2026-11-06
+
+### Changed - receipts and gates are one file per row, so parallel closes merge clean (ASK-3829)
+
+Every close appended a line to `.prd-os/receipts.jsonl` and `.prd-os/gates.jsonl`.
+GitHub ignores the `merge=union` driver, so two PRs that each closed an issue were
+CONFLICTING. October 2026: 19 of 20 approved kipi-system PRs on receipts.jsonl.
+chief since 2026-09-15: 96 merged PRs touched receipts.jsonl and 93 touched gates.jsonl.
+
+- New `scripts/ledger_fragments.py`, the one write path and the one reader. A row
+  lands in `<ledger>.d/<UTC microseconds>Z-<kind>-<sha256[:16]>.jsonl`. The fold
+  reads the legacy file first, in file order, then every fragment in name order.
+- Writers keep their bytes: `gate_register` here, `_append_receipt` in kipi-dsse.
+- Readers fold: `_load_receipt_issue_ids`, `_load_receipts_for_prd`,
+  `_depends_on_gate`, `gate_register`'s dedup, `gates list/run` (an error names the
+  fragment file), and judgment_compiler's remediation rows and receipt refs.
+- Legacy files are never rewritten, moved or deleted. No migration ships.
+- One fallback: when git tracks the legacy file and the repo's .gitignore would
+  ignore a fragment, the row goes to the legacy file and stderr says how to switch.
+
+kipi-dsse 0.16.0 ships the same module, byte-identical (a test pins the copies),
+and two close fixes:
+
+- `close` finds prd-os beside itself in the source, marketplace-clone and
+  install-cache layouts, not only under `<repo>/plugins/` (sp-93f41220, chief).
+- `verify` and mutant runs put `--verbosity=0` first in `PYTEST_ADDOPTS`. pytest
+  applies it after the repo's addopts and before the check's own flags, so a `-q`
+  check under `addopts = -q` prints its count (sp-dae00232). A core option, no
+  plugin import, so a check that sets its own PYTHONPATH still runs.
+
+## [0.31.0] - 2026-11-06
+
+### Fixed - `gates run` exited 0 when registered gates existed and none ran (ASK-3822)
+
+ASK-1038 added a WARN line for an empty executed set and kept exit 0. No caller
+reads a line, so the run still read as green. Measured 2026-11-06: kipi-system's
+registry held 112 rows and 0 of them `regression`, so `gates run` there executed
+nothing and exited 0.
+
+The exit contract of `gates run` is now:
+
+- `0`: every executed gate green and no blocking spillover, or the registry is
+  empty. A fresh repo promised nothing, and the line says "0 gates registered"
+  instead of "all 0 regression gates green".
+- `1`: a gate or the spillover verdict is RED. Red outranks not-run.
+- `2`: gates are registered and 0 executed (every row historical-receipt,
+  retired or external, or every regression row skipped as self-referential).
+  The `[NOT RUN]` line names the count, the lifecycle mix and the
+  `migrate_gate_lifecycle.py` command that marks the gates that still protect
+  something.
+
+Repo action on upgrade: a repo whose registry has no `regression` row now gets
+exit 2 from `gates run` until its live gates are classified. Minor bump, not
+patch, for that reason (pre-1.0, so the minor carries the contract change).
+
+### Gap in this file
+
+Releases 0.22.1 through 0.30.23 were not recorded here. Their history is
+`git log -- plugins/prd-os`.
+
 ## [0.22.0] - 2026-08-05
 
 ### Fixed - archive was scoped to the whole fleet's backlog, so it was unreachable

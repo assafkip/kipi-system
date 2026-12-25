@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "slug": "vscope-rule-2026-12-02",
+  "reason": "ASK-6173 step 7: the definition of what needs the founder's voice, as a new path-scoped rule. Scoped, not always-on: the always-on budget is already over its baseline, and the founder-voice skill description carries the definition every session. Nothing existing is removed or shortened.",
+  "edits": [
+    {
+      "file": ".claude/rules/voice-scope.md",
+      "op": "create_file",
+      "reason": "Additive: a new rule file with its own Rule-ID, Enforced by and paths scope.",
+      "insert": "---\ndescription: What needs the founder's voice and what never does, one definition the voice gates read\npaths:\n  - \"q-system/.q-system/scripts/voice-*.py\"\n  - \"q-system/.q-system/data/voice-*\"\n  - \"plugins/kipi-core/skills/founder-voice/**\"\n  - \"**/voice-scope*\"\n  - \"**/voice_scope*\"\n---\n\nRule-ID: RULE-2026-12-01-VSCOPE\nEnforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_voice_scope_skeleton.py\nScope pinned by `test_rule_path_scope.py`: this rule is path-scoped, not always-on.\n\n**What needs the founder's voice: one definition (2026-12-01)**\n\nFounder ruling, 2026-12-01, verbatim: \"Writing search terms on websites does not need to go in my voice in any way.\"\n\n- Words need the founder's voice when they leave this machine to a person who will read them as written by the founder. The founder-voice skill description carries the same sentence, and so does the `definition` field of any instance voice-scope registry.\n- Never in scope: lookup (search boxes, filters, logins, navigation) and internal text (notes, private pages, case files, evidence, archives, replies to the founder).\n- The Stop gate narrows to set-off drafts (`=== DRAFT ===` sections, and fences or quotes under publish framing) only in an instance that carries `q-system/.q-system/data/voice-scope-lint.json` with `{\"narrow\": true}`. No file, or any other content, keeps the whole-message lint. The skeleton ships no such file. The file is the declaration; nothing infers it from settings or paths (`voice_scope_active` in `voice-stop-gate.py`).\n- The voice loader reads writing intent, not single words (`voice-dna-loader.py`).\n"
+    }
+  ]
+}

@@ -13,10 +13,27 @@
 set -uo pipefail
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SUT="$SCRIPTS/open-loops-heartbeat.sh"
+SUT="${KIPI_HEARTBEAT_UNDER_TEST:-$SCRIPTS/open-loops-heartbeat.sh}"
+# The heartbeat sources the worker's classifier (PR #421 round 16), so every
+# fixture tree needs it beside the script. Resolved once, here: the fixture
+# builders cd elsewhere, and a path relative to BASH_SOURCE breaks there.
+ENV_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/env-failure-lib.sh"
 AUDIT="$SCRIPTS/run-step-audit.py"
 PASS=0
 FAIL=0
+
+# THE KEY DOOR'S STAND-IN (ASK-4311). The sweep now runs each agent through
+# fleet-claude.sh, beside the script. The real one would ask the real Keychain
+# from inside a test, so every fixture gets this instead: it records each use
+# (who the run was billed as), then runs the shimmed `claude` on PATH.
+door_stub() {  # door_stub <skel> <tmp>
+  cat > "$1/q-system/.q-system/scripts/fleet-claude.sh" <<EOF
+#!/bin/bash
+echo "\${KIPI_AGENT:-unknown}" >> "$2/door-calls"
+exec claude "\$@"
+EOF
+  chmod +x "$1/q-system/.q-system/scripts/fleet-claude.sh"
+}
 
 # build_fixture <claude-exit-code> -> echoes the temp root
 build_fixture() {
@@ -29,6 +46,7 @@ build_fixture() {
   mkdir -p "$inst/q-system/.q-system/scripts" "$tmp/bin"
 
   cp "$SUT" "$skel/q-system/.q-system/scripts/open-loops-heartbeat.sh"
+  cp "$ENV_LIB" "$skel/q-system/.q-system/scripts/env-failure-lib.sh"
   cp "$AUDIT" "$skel/q-system/.q-system/scripts/run-step-audit.py"
   # Stub the ONE notification channel so a test can never reach the founder.
   printf '#!/bin/bash\nexit 0\n' > "$skel/q-system/.q-system/scripts/slack-notify.sh"
@@ -42,8 +60,9 @@ build_fixture() {
   printf '{"instances":[{"name":"fake","path":"%s"}]}\n' "$inst" \
     > "$skel/instance-registry.json"
 
-  printf '#!/bin/bash\nexit %s\n' "$claude_rc" > "$tmp/bin/claude"
+  printf '#!/bin/bash\necho "$*" > "%s/claude-args"\nexit %s\n' "$tmp" "$claude_rc" > "$tmp/bin/claude"
   chmod +x "$tmp/bin/claude"
+  door_stub "$skel" "$tmp"
 
   printf '%s' "$tmp"
 }
@@ -79,6 +98,64 @@ run_case "failed agent run exits non-zero" 7 nonzero
 # The guard against a fix that just always fails: a clean sweep stays exit 0.
 run_case "clean sweep exits zero" 0 zero
 
+# --- ASK-4311: every agent run goes through the fleet key door ---------------
+TMPD="$(build_fixture 0)"
+PATH="$TMPD/bin:$PATH" KIPI_REPO="$TMPD/skel" \
+  bash "$TMPD/skel/q-system/.q-system/scripts/open-loops-heartbeat.sh" >/dev/null 2>&1
+DOOR_CALLS="$(sort -u "$TMPD/door-calls" 2>/dev/null | tr '\n' ' ')"
+if [ "$DOOR_CALLS" = "openloops-heartbeat " ]; then
+  echo "PASS  the agent run goes through the fleet key door, billed as openloops-heartbeat"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL  the agent run did not go through the key door (door calls: ${DOOR_CALLS:-none})"
+  FAIL=$((FAIL + 1))
+fi
+rm -rf "$TMPD"
+
+# --- ASK-7964: the agent launch states its own permission mode ----------------
+# The heartbeat's claude seat used to inherit permissions.defaultMode from each
+# project's .claude/settings.json, so changing that file for the founder's own
+# sessions also changed this unattended run. The launch itself must state the
+# mode it has always had, and nothing wider.
+TMPM="$(build_fixture 0)"
+PATH="$TMPM/bin:$PATH" KIPI_REPO="$TMPM/skel" \
+  bash "$TMPM/skel/q-system/.q-system/scripts/open-loops-heartbeat.sh" >/dev/null 2>&1
+MODE_ARGS="$(cat "$TMPM/claude-args" 2>/dev/null)"
+MODE_FLAGS="$(grep -o -- '--permission-mode[ =][^ ]*' <<<"$MODE_ARGS" | tr '\n' ' ')"
+if [ "$MODE_FLAGS" = "--permission-mode acceptEdits " ]; then
+  echo "PASS  the heartbeat launch states --permission-mode acceptEdits, and nothing wider"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL  the heartbeat launch permission mode is ${MODE_FLAGS:-unset}, want --permission-mode acceptEdits"
+  FAIL=$((FAIL + 1))
+fi
+rm -rf "$TMPM"
+
+# --- the job must be able to find the program it calls ------------------------
+# The launchd PATH is not the shell's. A job that cannot find its program must
+# report a FAILED run, never a quiet successful skip: a skip that exits 0 is
+# indistinguishable from a night with no work, which is how a wrong path can
+# process zero items for days.
+run_without_claude() {
+  local tmp rc
+  tmp="$(build_fixture 0)"
+  rm -f "$tmp/bin/claude"
+  # The real launchd PATH from com.kipi.openloops-heartbeat.plist, minus the
+  # home directory this fixture controls. No claude can be found on it.
+  PATH="$tmp/bin:/usr/bin:/bin:/usr/sbin:/sbin" KIPI_REPO="$tmp/skel" \
+    bash "$tmp/skel/q-system/.q-system/scripts/open-loops-heartbeat.sh" >/dev/null 2>&1
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "PASS  a missing claude CLI fails the sweep instead of skipping it (exit $rc)"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL  a missing claude CLI reported a clean run with no work done"
+    FAIL=$((FAIL + 1))
+  fi
+  rm -rf "$tmp"
+}
+run_without_claude
+
 # --- ASK-869: one machine-wide condition is ONE alert, not one per instance ---
 # Measured 2026-08-15: the account hit its weekly limit, every `claude -p` in the
 # sweep died on it, and the heartbeat filed a ticket per instance -- 10, plus a
@@ -95,6 +172,7 @@ build_env_fixture() {
   skel="$tmp/skel"
   mkdir -p "$skel/q-system/output" "$skel/q-system/.q-system/scripts" "$tmp/bin"
   cp "$SUT"   "$skel/q-system/.q-system/scripts/open-loops-heartbeat.sh"
+  cp "$ENV_LIB" "$skel/q-system/.q-system/scripts/env-failure-lib.sh"
   cp "$AUDIT" "$skel/q-system/.q-system/scripts/run-step-audit.py"
 
   # The notify stub COUNTS instead of exiting silently: the whole assertion is
@@ -116,13 +194,19 @@ build_env_fixture() {
 
   # The exact string the live log carried, once per failing instance. Records
   # every invocation so the test can prove the later instances were never tried.
+  # A variable, not a ${:-default}: bash matches quotes inside ${...} even within
+  # double quotes, so the apostrophe in "You've" there is an unterminated string.
+  local limit_default="You've hit your weekly limit · resets Aug 18 at 2pm (America/Los_Angeles)"
+  printf '%s\n' "${HB_LIMIT_LINE:-$limit_default}" > "$tmp/limit-line"
+  printf '%s' "${HB_CLAUDE_RC:-1}" > "$tmp/rc"
   cat > "$tmp/bin/claude" <<EOF
 #!/bin/bash
 echo "\$PWD" >> "$tmp/claude-calls"
-echo "You've hit your weekly limit · resets Aug 18 at 2pm (America/Los_Angeles)"
-exit 1
+cat "$tmp/limit-line"
+exit "\$(cat "$tmp/rc")"
 EOF
   chmod +x "$tmp/bin/claude"
+  door_stub "$skel" "$tmp"
   printf '%s' "$tmp"
 }
 
@@ -148,6 +232,68 @@ if [ "${N_CALLS:-0}" = "1" ]; then
   PASS=$((PASS + 1))
 else
   echo "FAIL  sweep kept waking agents after the environment refused: $N_CALLS invocation(s)"
+  FAIL=$((FAIL + 1))
+fi
+
+# A REAL 529 IS AN OUTAGE HERE TOO (PR #421 round 16, minor). This file kept its
+# own copy of the classifier, without the 529 marker the worker's lib learned
+# from the 2026-08-18 log, so a real overload filed one ticket per instance and
+# kept waking agents. The line is the captured one (limit-charges-2026-09-23.json).
+R529="API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment. If it persists, check https://status.claude.com."
+TMP529="$(HB_LIMIT_LINE="$R529" build_env_fixture)"
+PATH="$TMP529/bin:$PATH" KIPI_REPO="$TMP529/skel" \
+  bash "$TMP529/skel/q-system/.q-system/scripts/open-loops-heartbeat.sh" >/dev/null 2>&1
+N529_NOTIFY="$(wc -l < "$TMP529/notifies" 2>/dev/null | tr -d ' ')"
+N529_CALLS="$(wc -l < "$TMP529/claude-calls" 2>/dev/null | tr -d ' ')"
+if [ "${N529_NOTIFY:-0}" = "1" ] && [ "${N529_CALLS:-0}" = "1" ]; then
+  echo "PASS  a real 529 halts the sweep with ONE alert (notifies=$N529_NOTIFY calls=$N529_CALLS)"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL  a real 529 did not halt as one outage: notifies=${N529_NOTIFY:-0} calls=${N529_CALLS:-0}, want 1 and 1"
+  FAIL=$((FAIL + 1))
+fi
+
+# A REFUSED KEY DOOR (ASK-4311: no key, paused, credit spent) is one machine-wide
+# fact: the sweep halts with ONE alert, exits 0, and never falls back to the plan.
+# Without door_refused() the refusal line matches no env-lib marker, so it filed
+# one failure per instance and woke every agent (calls=3).
+TMPR="$(HB_CLAUDE_RC=4 HB_LIMIT_LINE="fleet_api_key: no key for slot 1; refusing to fall back to the plan login" build_env_fixture)"
+PATH="$TMPR/bin:$PATH" KIPI_REPO="$TMPR/skel" \
+  bash "$TMPR/skel/q-system/.q-system/scripts/open-loops-heartbeat.sh" >/dev/null 2>&1
+R_RC=$?
+R_NOTIFY="$(wc -l < "$TMPR/notifies" 2>/dev/null | tr -d ' ')"
+R_CALLS="$(wc -l < "$TMPR/claude-calls" 2>/dev/null | tr -d ' ')"
+if [ "${R_NOTIFY:-0}" = "1" ] && [ "${R_CALLS:-0}" = "1" ] && [ "$R_RC" -eq 0 ]; then
+  echo "PASS  a refused key door halts the sweep with ONE alert (notifies=$R_NOTIFY calls=$R_CALLS exit=$R_RC)"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL  a refused key door was not one halt: notifies=${R_NOTIFY:-0} calls=${R_CALLS:-0} exit=$R_RC, want 1, 1, 0"
+  FAIL=$((FAIL + 1))
+fi
+rm -rf "$TMPR"
+
+# ONLY THE MARKER LEAVES THE MAC (ASK-3981, guarded by ASK-3989). A run killed at
+# its timeout exits non-zero with whatever the agent printed, so the tail of a
+# limit-shaped line is not proof of the CLI. The page carries the marker; the
+# sweep's own log keeps the whole line.
+TMPX="$(HB_LIMIT_LINE="You have hit your weekly limit - resets 6am. TOKEN=XYZ123 copied out of the issue body" build_env_fixture)"
+PATH="$TMPX/bin:$PATH" KIPI_REPO="$TMPX/skel" \
+  bash "$TMPX/skel/q-system/.q-system/scripts/open-loops-heartbeat.sh" >/dev/null 2>&1
+NOTX="$(cat "$TMPX/notifies" 2>/dev/null)"
+if grep -qi 'weekly limit' <<<"$NOTX" && ! grep -q 'XYZ123' <<<"$NOTX"; then
+  echo "PASS  a failed exit pages the marker only, never the line's tail"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL  the page carried the line's tail or no marker: ${NOTX:-<empty>}"
+  FAIL=$((FAIL + 1))
+fi
+# The sweep's OWN halt line, not the agent output it tees into the same log: the
+# tee alone would pass this with that line deleted (PR #646 round 1).
+if grep -q 'environmental failure (.*XYZ123.*) -- halting the sweep' "$TMPX/skel/q-system/output/open-loops-heartbeat.log" 2>/dev/null; then
+  echo "PASS  ...and the sweep's own log keeps the whole line"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL  the sweep's own log lost the whole line"
   FAIL=$((FAIL + 1))
 fi
 
@@ -310,6 +456,7 @@ leak_case() {  # leak_case <script-path> <case-name> <expect: clean|leaks>
   mkdir -p "$skel/q-system/output" "$skel/q-system/.q-system/scripts" \
            "$inst/q-system/.q-system/scripts" "$tmp/bin"
   cp "$sut"   "$skel/q-system/.q-system/scripts/open-loops-heartbeat.sh"
+  cp "$ENV_LIB" "$skel/q-system/.q-system/scripts/env-failure-lib.sh"
   cp "$AUDIT" "$skel/q-system/.q-system/scripts/run-step-audit.py"
   printf '#!/bin/bash\nexit 0\n' > "$skel/q-system/.q-system/scripts/slack-notify.sh"
   printf 'print("- [ ] fixture loop [needs you] -> do the thing")\n' \
@@ -324,6 +471,7 @@ leak_case() {  # leak_case <script-path> <case-name> <expect: clean|leaks>
   # against the unfixed script.
   printf '#!/bin/bash\necho "%s"\nexit 0\n' "$marker" > "$tmp/bin/claude"
   chmod +x "$tmp/bin/claude"
+  door_stub "$skel" "$tmp"
 
   systmp="$(dirname "$(mktemp -u)")"
   ls -A "$systmp" 2>/dev/null | sort > "$tmp/before.txt"
@@ -376,6 +524,15 @@ else
   FAIL=$((FAIL + 1))
 fi
 rm -rf "$(dirname "$MUT")"
+
+LESSON="$SCRIPTS/../../lessons/a-scheduled-job-must-find-the-program-it-calls.md"
+if [ -f "$LESSON" ] && grep -q "^held_by: q-system/.q-system/scripts/test/test-open-loops-heartbeat-exit.sh$" "$LESSON"; then
+  echo "PASS  the lesson names this test as its holder"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL  the lesson does not name this test as its holder"
+  FAIL=$((FAIL + 1))
+fi
 
 echo "---"
 echo "passed=$PASS failed=$FAIL"

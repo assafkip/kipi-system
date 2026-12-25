@@ -8,6 +8,14 @@ Close the active DSSE issue. Execute in order:
 
 1. Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/issue_runner.py" status`. Confirm `receipts.verified` and `receipts.reviewed` are both set. If either is null, stop and tell the founder which step is missing. Do not relaunch `/issue-review` on your own initiative; that command has its own iteration cap.
 
+   If the work was reviewed on its PR by the fleet reviewer (`pr-review-agent.sh`) instead of `/issue-review`, take that verdict as the standard review. Do not copy the comment by hand:
+
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/issue_runner.py" import-review --pr <N> --repo <owner/name>
+   ```
+
+   It refuses unless the newest `kipi/reviewer-approved` status on the PR's current head is a success, its linked comment opens with an approving verdict (the `## Verdict:` heading or the public-repo floor line `Verdict: APPROVE.`), and this tree is at that head. A required kind that already holds an approving completion is skipped and kept as it is; any other kind whose slot is at its cap refuses the import, claiming nothing. Before it claims a slot, it writes the findings of every verdict round the reviewer posted on the PR (up to the approving one) into the issue findings ledger through `issue_findings.py add`, so steps 2 and 3 have real rows. A public-repo round that states findings but posts counts only reads its rows from the reviewer's local record under `~/.config/kipi/pr-reviews/`, and refuses when there is none. The status description (`delta <base>..<sha>`, DEGRADED) is sealed with the import. It writes the comment byte for byte to `.prd-os/reviews/<issue>-<kind>-rN.md` and seals a verdict marked "imported from pr-review-agent.sh". A refused import claims no review slot. One imported approve fills every kind the size class requires, standard and adversarial (founder ruling 2026-11-14: one review per issue through pr-review-agent.sh, which records as `claude-adversarial`).
+
 2. Pull the snapshotted scope and the pending findings:
 
    ```bash
@@ -50,7 +58,9 @@ Close the active DSSE issue. Execute in order:
 
    Must print `0`. If non-zero, the gate will block close. Re-triage the remaining findings.
 
-5. Record triage, then close. Run these as two separate steps and STOP if the
+5. Commit the patches applied above first: `close` re-reads the size class
+   from committed HEAD, and uncommitted code counts as L. Record triage, then
+   close. Run these as two separate steps and STOP if the
    first one exits non-zero -- there is no `set -e` here, so a failed `triage`
    would otherwise fall through into `close` and produce a confusing second
    failure at the receipt gate:
@@ -67,6 +77,26 @@ Close the active DSSE issue. Execute in order:
    disagree. If `triage` exits 2 it names what is still pending -- go back to
    step 3 and disposition those findings.
 
+   If the issue title claims a gate, cap, meter, budget, ledger, guard, limit, rate or
+   quota fix, `close` refuses without `--runtime-receipt <file>`: a receipt of one REAL
+   call through the real caller, made with `scripts/runtime_receipt.py capture --out <file>
+   -- <cmd>`. A grep or read of the source is refused as the only proof (RCA 2026-10-02).
+   The receipt must belong to this issue: its command names one of the issue's
+   `allowed_files`, it ran after the issue was loaded, and no other issue's close row
+   already holds it. A missing `exit_code` does not skip the crash check.
+
+   If the spec has a `run_step`, close before the merge as usual (ASK-4947). The step needs the
+   deployed checkout, so it can only run later: the receipt says `after_the_merge: pending`, and
+   `spec-merge-gate.py` takes that receipt. Commit the order file, the receipt, and the gate file
+   and review note if there are any, in one commit with nothing else in it: the approval then stays.
+   The Linear ticket stays open until the step is green. A `run_step` with an absolute or home path
+   is refused, because its proof goes into a public ledger.
+
+   `issue_runner.py run-step --pr <n> --repo <owner/name> --checkout <path>` runs the declared
+   command in the deployed checkout (ASK-3829). It refuses unless the PR merged this issue's commit
+   and the checkout holds that merge with nothing edited on top. A step that ran red is not pending:
+   `close` refuses until it is fixed and run again.
+
    `close` re-runs the gate as a final check (receipts present + zero in-scope pending findings + no invalid dispositions), flips `status: closed` in the spec, and clears the state file. Do not edit the spec or state file manually to bypass it.
 
 6. Produce a final report for the founder:
@@ -80,4 +110,4 @@ Close the active DSSE issue. Execute in order:
 
 If `close` exits non-zero, the runner names what is missing (receipt or pending finding id). Re-run `status` and `issue_findings.py list --only-pending` and report. Do not edit the spec or state file manually to bypass the gate.
 
-The closeout command never re-runs Codex on its own. If the founder wants another review pass after patches, they explicitly invoke `/issue-review` (which will block at the iteration cap unless `ISSUE_ALLOW_REVIEW_REPEAT=1` is set).
+The closeout command never re-runs Codex on its own. If the founder wants another review pass after patches, they explicitly invoke `/issue-review` (which will block at the iteration cap unless a grant from the decision run, `review-cap-decide.py`, covers a round).

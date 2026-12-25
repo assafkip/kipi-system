@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/scripts/test/test-pr-review-agent-run-bounded.sh",
+ "runner": "bash"
+}

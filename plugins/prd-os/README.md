@@ -124,7 +124,9 @@ Acceptance is a negative invariant, machine-enforced:
   proving no bypass remains) or an explicit `bypass_exempt: <reason>`;
   optional `invariant` (the statement) and `deletes` (regex list the issue
   must remove from tracked source). Approval refuses entries with neither.
-- **Gate registry** — `.prd-os/gates.jsonl` (committed). Issue closeout
+- **Gate registry** — `.prd-os/gates.jsonl` plus one file per gate under
+  `.prd-os/gates.d/` (ASK-3829; receipts likewise under `.prd-os/receipts.d/`).
+  `scripts/ledger_fragments.py` is the one writer and the one reader. Issue closeout
   auto-registers `bypass_check` BEFORE flipping status; a registration
   failure aborts the close. `prd_runner.py gates list|run` — run executes
   every registered gate from the repo root, red exits non-zero. The registry
@@ -139,6 +141,6 @@ Acceptance is a negative invariant, machine-enforced:
 - **Plan findings** — `findings_writer.py add --source plan` records the
   author's decomposition for manifest traceability WITHOUT stamping
   the review proof (which still requires a real independent reviewer pass:
-  `codex-review`, `codex-adversarial`, `claude-review`, or
-  `claude-adversarial`). The stamp records `reviewed_by: <source>` so the
+  `codex-review`, `codex-adversarial`, `claude-review`,
+  `claude-adversarial`, `kimi-review`, or `kimi-adversarial`). The stamp records `reviewed_by: <source>` so the
   ledger names the reviewer that actually ran.

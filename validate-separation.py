@@ -152,12 +152,151 @@ def grep_count_multi(patterns, path):
 
 
 def file_contains(filepath, pattern):
-    """Check if a file contains a pattern."""
+    """Check if a file contains a pattern. An unreadable byte is replaced, not a reason to
+    skip the file: one bad byte in a log hid every reference in it (ASK-7832)."""
     try:
-        with open(filepath) as f:
+        with open(filepath, encoding="utf-8", errors="replace") as f:
             return bool(re.search(pattern, f.read()))
-    except (FileNotFoundError, Exception):
+    except OSError:
         return False
+
+
+# Exact repo-relative paths the two phase-1 KTLYST sweeps skip, each with its reason.
+# Why exact paths and a stated reason: the older exclusions are filename SUBSTRINGS
+# with no reason beside them ("decisions" skips any file whose name holds that word),
+# and an ASK-6627 round gamed the gate by splitting the token with string
+# concatenation instead. An entry here names one file and says why that file must
+# carry the instance name. Gate red on main since before ASK-7808 (run 50762067318).
+SEPARATION_ALLOWLIST = {
+    "q-system/.q-system/checkout-follow.json":
+        "fleet routing data: one row per instance checkout, keyed by the instance name "
+        "(same class as instance-registry.json)",
+    "q-system/.q-system/model-routing.json":
+        "the Bedrock AWS profile is named ktlyst outside this repo; renaming the value "
+        "breaks routing",
+    "q-system/.q-system/tests/test_ticket_route.py":
+        "pins the live Bedrock profile value read from model-routing.json",
+    "q-system/.q-system/tests/test_checkout_follow_ask_7062.py":
+        "pins the live checkout-follow.json instance rows by name",
+    "q-system/.q-system/tests/fixtures/exec_ticket/ASK-834.json":
+        "captured verbatim from a real Linear ticket; editing it falsifies the producer fixture",
+    "q-system/.q-system/tests/fixtures/exec_ticket/ASK-6477.json":
+        "captured verbatim from a real Linear ticket; editing it falsifies the producer fixture",
+    "q-system/.q-system/tests/separation/test_ref_sweep_paths.py":
+        "this sweep's own test: the planted tokens are its input, as with lessons-validator",
+}
+
+
+def ref_sweep(root_dir, pattern, name_excludes=(), dir_excludes=(), suffixes=None,
+              allowlist=None, repo_root=SCRIPT_DIR, only=None):
+    """Return (hits, allowed): sorted repo-relative paths under root_dir whose text
+    matches pattern. allowed holds the allowlisted paths that matched. Paths, not a
+    count, so a red names its files (ASK-7808: the gate printed 9 and 15 and nothing
+    else). only, a set of repo-relative paths, limits the sweep to those files."""
+    allowlist = SEPARATION_ALLOWLIST if allowlist is None else allowlist
+    hits, allowed = [], []
+    for root, dirs, files in os.walk(root_dir):
+        # Compiled copies are not swept: git ignores them and their source is read here.
+        # The nightly runs pytest first, and Python joins a test's split "KT" + "LYST"
+        # when it compiles, so run 51510360180 was red on 6 .pyc files and no source.
+        dirs[:] = [d for d in dirs if d not in dir_excludes and d != "__pycache__"]
+        for f in files:
+            if any(ex in f for ex in name_excludes):
+                continue
+            if suffixes and not f.endswith(tuple(suffixes)):
+                continue
+            filepath = os.path.join(root, f)
+            rel = os.path.relpath(filepath, repo_root)
+            if only is not None and rel not in only:
+                continue
+            if not file_contains(filepath, pattern):
+                continue
+            (allowed if rel in allowlist else hits).append(rel)
+    return sorted(hits), sorted(allowed)
+
+
+# The two phase-1 sweeps, defined once: the nightly full run and the PR run
+# (--changed) must reject the same text or a PR goes green on what the night reds.
+# canonical/ files that reference the fleet by name on purpose. canonical/ is
+# NOT propagated by kipi update -- kipi-update.sh rsync excludes /canonical/,
+# /my-project/, /memory/, /output/ -- so these refs are instance-local and
+# never ship to another instance (same rationale as lessons-validator/
+# instance-registry): ai-index-2026-comparison (fleet analysis), fleet-map
+# (fleet inventory), decisions (decision log).
+FULL_SWEEP_NAME_EXCLUDES = {"PHASE-0-AUDIT", "EXECUTION-PLAN", "validate-separation", "instance-registry", "lessons-validator", "lessons_scrub", "lessons-scrub", "ai-index-2026-comparison", "fleet-map", "decisions",
+                             "tripwire-terms"}  # the push tripwire's roster holds the terms it blocks, by design (kipi-push-upstream.sh, PRD B)
+# impeccable-receipt.json was excluded here for one round, on the argument that the capture
+# contract forbids editing a frozen fixture. That was the wrong trade: the exclusion shipped an
+# absolute home path to a PUBLIC repo and to every instance via kipi update (PR #374 review
+# round 6). dc_fixtures now carries an explicit redaction instead -- the fixture records what
+# was changed and the pre-redaction sha, so the sweep stays armed over it.
+FULL_SWEEP_DIR_EXCLUDES = {"output", ".obsidian", "memory"}
+FULL_SWEEP_PATTERN = r"KTLYST|ktlyst|q-ktlyst|/Users/assafkip"
+SCRIPTS_SWEEP_NAME_EXCLUDES = ("lessons-validator", "lessons_scrub", "lessons-scrub")
+SCRIPTS_SWEEP_PATTERN = r"KTLYST|ktlyst|q-ktlyst"
+
+
+def scripts_sweep(repo_root=SCRIPT_DIR, only=None):
+    return ref_sweep(os.path.join(repo_root, "q-system", ".q-system"), SCRIPTS_SWEEP_PATTERN,
+                     name_excludes=SCRIPTS_SWEEP_NAME_EXCLUDES, suffixes=(".py", ".sh"),
+                     repo_root=repo_root, only=only)
+
+
+def full_sweep(repo_root=SCRIPT_DIR, only=None):
+    return ref_sweep(os.path.join(repo_root, "q-system"), FULL_SWEEP_PATTERN,
+                     name_excludes=FULL_SWEEP_NAME_EXCLUDES, dir_excludes=FULL_SWEEP_DIR_EXCLUDES,
+                     repo_root=repo_root, only=only)
+
+
+def _git(repo_root, *args):
+    return subprocess.run(["git", "-C", repo_root, *args], capture_output=True)
+
+
+def adds_reference(repo_root, base, rel, pattern):
+    """True when rel holds more of any one rejected token than it did on base. Counted
+    per token, not per file: a file main already carries a hit in could otherwise take
+    a second one unseen (review of PR 1542, round 1)."""
+    shown = _git(repo_root, "show", f"{base}:{rel}")
+    before = shown.stdout.decode("utf-8", "replace") if shown.returncode == 0 else ""
+    with open(os.path.join(repo_root, rel), encoding="utf-8", errors="replace") as f:
+        now = f.read()
+    count = collections.Counter
+    return bool(count(re.findall(pattern, now)) - count(re.findall(pattern, before)))
+
+
+def sweep_changed(base, repo_root=SCRIPT_DIR):
+    """Exit code for the PR run: 1 when a file changed since base ADDS a reference the
+    nightly sweeps reject. One main already carries is printed, never failed (ASK-3828).
+
+    Why (ASK-7832): the sweeps ran only at night, so a PR that broke them merged green.
+    Main was red 13 of 14 nights, and the 5 files left after ASK-7808 cleaned it on
+    2026-12-21 came from 5 different PRs. A diff git cannot read is a failure, not a pass."""
+    diff = _git(repo_root, "diff", "--name-only", "-z", "--diff-filter=d", base)
+    if diff.returncode != 0:
+        print(f"separation sweep: cannot diff against {base}: {diff.stderr.decode().strip()}")
+        return 1
+    changed = {p for p in diff.stdout.decode("utf-8", "surrogateescape").split("\0") if p}
+    added = set()
+    for sweep, pattern in ((scripts_sweep, SCRIPTS_SWEEP_PATTERN), (full_sweep, FULL_SWEEP_PATTERN)):
+        for rel in sweep(repo_root, only=changed)[0]:
+            if not adds_reference(repo_root, base, rel, pattern):
+                print(f"  note: {rel} already matched on {base}")
+                continue
+            added.add(rel)
+    for rel in sorted(added):
+        print(f"  hit {rel}: names KTLYST or this machine's home path. Use a neutral name, or "
+              "/Users/example in a captured log, or add it to SEPARATION_ALLOWLIST with the reason.")
+    print(f"separation sweep: {len(changed)} changed file(s), {len(added)} new reference(s)")
+    return 1 if added else 0
+
+
+def report_sweep(title, hits, allowed):
+    check(f"{title} ({len(hits)} files)", not hits)
+    for rel in hits:
+        print(f"      {RED}hit{NC} {rel}")
+    if globals().get("verbose"):
+        for rel in allowed:
+            print(f"      allowlisted {rel}: {SEPARATION_ALLOWLIST.get(rel, '?')}")
 
 
 def python_parses(filepath):
@@ -527,6 +666,82 @@ def semantic_leakage_findings(text, source_path=None):
     return findings
 
 
+def memory_corpus_dir():
+    """The auto-memory corpus memory-lint will sweep, asked of memory-lint.
+
+    Restating the `~/.claude/projects/<slug>/memory` derivation here would make
+    a second owner for one path, which memory-lint's own `default_memory_dir`
+    docstring names as the way a sweep and a hook read different corpora and
+    both report clean. So the owner is imported and asked, and the answer is
+    handed to BOTH the subprocess and the classifier below.
+
+    Returns None when memory-lint cannot be loaded; the caller treats an unknown
+    corpus as "cannot tell", never as "healthy".
+    """
+    memory_lint = os.path.join(SCRIPT_DIR, "q-system", ".q-system", "scripts", "memory-lint.py")
+    if not file_exists(memory_lint):
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("kipi_memory_lint", memory_lint)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        prior = os.environ.get("CLAUDE_PROJECT_DIR")
+        os.environ["CLAUDE_PROJECT_DIR"] = SCRIPT_DIR
+        try:
+            return str(module.default_memory_dir())
+        finally:
+            if prior is None:
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+            else:
+                os.environ["CLAUDE_PROJECT_DIR"] = prior
+    except Exception:
+        return None
+
+
+# memory-lint's own words for "the corpus is not there". Matched rather than
+# restated in full: the line also carries the path and a trailing parenthetical,
+# and pinning those would make this a second owner of the producer's wording.
+MEMORY_LINT_ABSENCE = "no memory directory at"
+
+
+def classify_memory_lint(corpus_dir, returncode, stdout):
+    """What Gate 1.2b should report from one memory-lint run.
+
+    Returns (kind, message) with kind in "skip" | "clean" | "findings" | "broken".
+
+    SCAR (ASK-1903, sp-21755bd0): the gate used "no `structural:` line" as the
+    only signal for a broken linter. memory-lint exits 0 and prints
+    "no memory directory at <path> (nothing to sweep)" with no summary whenever
+    the corpus is absent -- the ordinary state of a fresh clone or a git
+    worktree -- so every healthy run of those checkouts was reported as a broken
+    linter. Absence of the corpus is now read from the corpus path itself, not
+    inferred from the shape of stdout.
+    """
+    summary = next((l for l in stdout.splitlines() if l.startswith("structural:")), None)
+    if summary is None:
+        if returncode == 0 and corpus_dir and not os.path.isdir(corpus_dir):
+            # ROUND 3 (PR #458 review, minor): absence used to be read off
+            # `isdir` alone, so a memory-lint that crashed before printing
+            # anything and still exited 0 reported PASS. This is the branch
+            # every corpus-less checkout takes, so the gate's crash detection
+            # was off in exactly the population the skip branch targets. The
+            # producer now has to SAY it found nothing, about the same path the
+            # gate handed it -- an absence line naming some other directory
+            # means the subprocess swept a corpus this gate is not reporting on.
+            if any(MEMORY_LINT_ABSENCE in line and corpus_dir in line
+                   for line in stdout.splitlines()):
+                return ("skip", f"memory hygiene sweep skipped: no auto-memory directory at {corpus_dir}")
+            return ("broken", f"memory-lint produced neither a summary nor its "
+                              f"absence line for {corpus_dir} (exit {returncode})")
+        return ("broken", f"memory-lint produced no summary (exit {returncode})")
+    if summary.split()[1] != "0":
+        return ("findings", f"memory hygiene -- {summary}. Run: "
+                            f"python3 q-system/.q-system/scripts/memory-lint.py")
+    return ("clean", f"memory hygiene sweep clean ({summary})")
+
+
 def _load_containment_targets():
     script_path = os.path.join(
         SCRIPT_DIR,
@@ -796,17 +1011,14 @@ def phase_1():
         warn("Gate 1.2b: memory-lint.py missing")
     else:
         lint_env = dict(os.environ, CLAUDE_PROJECT_DIR=SCRIPT_DIR)
-        lint_run = subprocess.run([sys.executable, memory_lint],
-                                  capture_output=True, text=True, env=lint_env)
-        summary = next((l for l in lint_run.stdout.splitlines()
-                        if l.startswith("structural:")), None)
-        if summary is None:
-            warn(f"Gate 1.2b: memory-lint produced no summary (exit {lint_run.returncode})")
-        elif summary.split()[1] != "0":
-            warn(f"Gate 1.2b: memory hygiene -- {summary}. Run: "
-                 f"python3 q-system/.q-system/scripts/memory-lint.py")
+        corpus = memory_corpus_dir()
+        argv = [sys.executable, memory_lint] + ([corpus] if corpus else [])
+        lint_run = subprocess.run(argv, capture_output=True, text=True, env=lint_env)
+        kind, message = classify_memory_lint(corpus, lint_run.returncode, lint_run.stdout)
+        if kind in ("skip", "clean"):
+            check(message, True)
         else:
-            check(f"memory hygiene sweep clean ({summary})", True)
+            warn(f"Gate 1.2b: {message}")
 
     for script in ["audit-morning.py", "verify-schedule.py", "token-guard.py"]:
         check(f"{script} exists", file_exists(os.path.join(scripts_dir, script)))
@@ -825,17 +1037,8 @@ def phase_1():
     # (the leak-detector and its test): a denylist must name the tokens it
     # blocks, so it legitimately contains them. Same self-reference exemption
     # this validator grants itself in the full sweep below.
-    script_exclude = ("lessons-validator", "lessons_scrub", "lessons-scrub")
-    script_hits = 0
-    for root, dirs, files in os.walk(scripts_dir):
-        for f in files:
-            if any(ex in f for ex in script_exclude):
-                continue
-            if f.endswith(".py") or f.endswith(".sh"):
-                filepath = os.path.join(root, f)
-                if file_contains(filepath, r"KTLYST|ktlyst|q-ktlyst"):
-                    script_hits += 1
-    check(f"No KTLYST references in scripts ({script_hits} files)", script_hits == 0)
+    hits, allowed = scripts_sweep()
+    report_sweep("No KTLYST references in scripts", hits, allowed)
 
     # --- GATE 1.3: Canonical templates ---
     print()
@@ -985,25 +1188,8 @@ def phase_1():
     print()
     print("  --- Full skeleton sweep ---")
 
-    q_system_dir = os.path.join(SCRIPT_DIR, "q-system")
-    full_sweep = 0
-    # canonical/ files that reference the fleet by name on purpose. canonical/ is
-    # NOT propagated by kipi update -- kipi-update.sh rsync excludes /canonical/,
-    # /my-project/, /memory/, /output/ -- so these refs are instance-local and
-    # never ship to another instance (same rationale as lessons-validator/
-    # instance-registry): ai-index-2026-comparison (fleet analysis), fleet-map
-    # (fleet inventory), decisions (decision log).
-    exclude_files = {"PHASE-0-AUDIT", "EXECUTION-PLAN", "validate-separation", "instance-registry", "lessons-validator", "lessons_scrub", "lessons-scrub", "ai-index-2026-comparison", "fleet-map", "decisions"}
-    exclude_dirs = {"output", ".obsidian", "memory"}
-    for root, dirs, files in os.walk(q_system_dir):
-        dirs[:] = [d for d in dirs if d not in exclude_dirs]
-        for f in files:
-            if any(ex in f for ex in exclude_files):
-                continue
-            filepath = os.path.join(root, f)
-            if file_contains(filepath, r"KTLYST|ktlyst|q-ktlyst|/Users/assafkip"):
-                full_sweep += 1
-    check(f"Full skeleton sweep: zero KTLYST/hardcoded refs ({full_sweep} files)", full_sweep == 0)
+    hits, allowed = full_sweep()
+    report_sweep("Full skeleton sweep: zero KTLYST/hardcoded refs", hits, allowed)
 
     # Skill -> hook orphan audit (skill-hook-pairing rule). Runs the plugin-bundled,
     # manifest-gated standalone audit against the skeleton: a lint/gate script authored but
@@ -1055,6 +1241,24 @@ def phase_1():
             # The remaining baselined debt, surfaced on green runs too. Debt that
             # stops being mentioned stops being debt and becomes furniture.
             print(f"  {claim_out.splitlines()[-1]}")
+
+    # ASK-3818: the mechanism-claim half. A missing lint is a failure, for the
+    # same reason as above: this pass exists for rule files no hook mediated.
+    mech_lint = os.path.join(SCRIPT_DIR, "q-system", ".q-system", "scripts",
+                             "capability-claim-lint.py")
+    if not file_exists(mech_lint):
+        check("Enforcement-claim audit: capability-claim-lint.py present", False)
+        errors.append("q-system/.q-system/scripts/capability-claim-lint.py is missing, "
+                      "so no mechanism claim in .claude/rules was checked.")
+    else:
+        result = subprocess.run([sys.executable, mech_lint, "--all", "--root", SCRIPT_DIR],
+                                capture_output=True, text=True)
+        mech_out = (result.stdout + result.stderr).strip()
+        check("Enforcement-claim audit: every mechanism claim is held", result.returncode == 0)
+        if result.returncode != 0 and mech_out:
+            errors.append(mech_out)
+        elif mech_out:
+            print(f"  {mech_out.splitlines()[-1]}")
 
 
 def phase_2():
@@ -1248,6 +1452,12 @@ def phase_5():
 
 def main():
     global verbose
+
+    if sys.argv[1:2] == ["--changed"]:
+        if len(sys.argv) != 3:
+            print("usage: validate-separation.py --changed <base-commit>")
+            sys.exit(2)
+        sys.exit(sweep_changed(sys.argv[2]))
 
     phase = int(sys.argv[1]) if len(sys.argv) > 1 else 0
     verbose = "--verbose" in sys.argv

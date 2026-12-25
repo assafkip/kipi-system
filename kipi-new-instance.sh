@@ -23,7 +23,7 @@ else
   LEAK_RC=$?
 fi
 printf '%s\n' "$LEAK_OUT"
-if ! printf '%s' "$LEAK_OUT" | grep -q "^propagation leak gate: "; then
+if ! grep -q "^propagation leak gate: " <<<"$LEAK_OUT"; then
   echo "ABORT: the propagation leak gate did not report a verdict"
   exit 1
 fi
@@ -40,7 +40,10 @@ if ! git -C "$SCRIPT_DIR" diff --cached --quiet HEAD -- q-system/ 2>/dev/null; t
   echo "The gate scanned the index and the seed copies HEAD; they must agree."
   exit 1
 fi
-SKELETON_REMOTE="https://github.com/assafkip/kipi-system.git"
+# No SKELETON_REMOTE here: this creator SEEDS from the local checkout ($SCRIPT_DIR) via
+# `git archive HEAD -- q-system/`, it never fetches or pushes a skeleton remote. A
+# KIPI_SKELETON_REMOTE read here was a dead write that made the override test claim five
+# honoured sites when only three consume it (GitHub issue #2 PR A, review round 2).
 SKELETON_BRANCH="main"
 PREFIX="q-system"
 
@@ -84,7 +87,8 @@ fi
 #
 # Opting out is deliberate and self-documenting:
 #   KIPI_LOCAL_ONLY=1 KIPI_LOCAL_ONLY_REASON="..." kipi new <path> <name>
-# The reason is written to remote-coverage-allow.json AT CREATION TIME, so a
+# The reason is written to the private ~/.config/kipi/remote-coverage-allow.json
+# (never the public tracked copy, ASK-2058) AT CREATION TIME, so a
 # local-only instance is a recorded decision on day one rather than an audit
 # finding a year later. Some instances genuinely must stay local (family
 # health data), which is exactly why the escape hatch exists and is loud.
@@ -141,13 +145,16 @@ fi
 # a new instance should start with its OWN canonical, not the skeleton's.
 echo "  Seeding $PREFIX/ from skeleton q-system/ (git archive)..."
 mkdir -p "$PREFIX"
-git -C "$SCRIPT_DIR" archive --format=tar HEAD -- q-system/ \
-  | tar -x --strip-components=1 -C "$PREFIX" \
+# Through a file: under pipefail a complete `git archive | tar` can read as failed (ASK-7854).
+SEED_TAR="$(mktemp)"
+git -C "$SCRIPT_DIR" archive --format=tar -o "$SEED_TAR" HEAD -- q-system/
+tar -x -f "$SEED_TAR" --strip-components=1 -C "$PREFIX" \
       --exclude='q-system/my-project/*' \
       --exclude='q-system/canonical/*' \
       --exclude='q-system/memory/*' \
       --exclude='q-system/output/*' \
       --exclude='q-system/.q-system/agent-pipeline/bus/*'
+rm -- "$SEED_TAR"
 echo "  Skeleton q-system content seeded"
 
 # Create instance CLAUDE.md
@@ -165,7 +172,8 @@ if [ ! -f CLAUDE.md ]; then
 - Never produce fluff - every sentence must carry information or enable action
 - Mark unvalidated claims with `{{UNVALIDATED}}` or `{{NEEDS_PROOF}}`
 CLAUDE_EOF
-  sed -i '' "s/{{INSTANCE_NAME}}/$INST_NAME/g" CLAUDE.md 2>/dev/null || true
+  # no sed -i: its in-place flag differs between BSD and GNU sed (GitHub issue #1)
+  sed "s/{{INSTANCE_NAME}}/$INST_NAME/g" CLAUDE.md > CLAUDE.md.tmp && mv CLAUDE.md.tmp CLAUDE.md
   echo "  Created template CLAUDE.md"
 fi
 
@@ -210,9 +218,19 @@ cp "$SCRIPT_DIR/.gitignore" .gitignore 2>/dev/null || true
 
 echo "  .claude/ configured with rules, agents, and plugins"
 
+# The ticket setup kipi-system works with: the commit check, the test list, PRD OS (ASK-7405).
+# A project made without them worked tickets the old way until a person noticed.
+SETUP_PARTS="$SCRIPT_DIR/q-system/.q-system/scripts/setup_parts.py"
+python3 "$SETUP_PARTS" seed . || echo "  WARNING: the ticket setup is not complete; the daily new-setup-check names the part." >&2
+
 # Commit only instance files (never skeleton root files like validate-separation.py, instance-registry.json, kipi-*.sh)
-git add "$PREFIX/" .claude/ plugins/ .gitignore CLAUDE.md .mcp.json 2>/dev/null || true
+for f in "$PREFIX/" .claude/ plugins/ .gitignore CLAUDE.md .mcp.json lefthook.yml .verify-suites .prd-os/config.json; do
+  if [ -e "$f" ]; then git add "$f"; fi
+done
 git commit -m "Seed kipi-system q-system content with .claude config"
+# After the seed commit, which holds only files kipi-system has already checked.
+python3 "$SETUP_PARTS" install . && echo "  Commit check is on (lefthook)" \
+  || echo "  WARNING: the commit check is not on. Turn it on with: python3 $SETUP_PARTS install $INST_PATH" >&2
 
 # Register in instance-registry.json
 echo "  Registering in instance-registry.json..."

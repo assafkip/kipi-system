@@ -37,6 +37,14 @@ IT FLAGS, IT NEVER CLOSES. GitHub's stale-bot pattern is the reference and the
 warning: a bot that silently closes real work teaches people the tracker lies.
 A dormant issue gets ONE COMMENT. Closing stays a judgment call.
 
+A DORMANT STARTED TICKET IS ROUTED (ASK-3825, RULE-2026-11-06-B). An owner:sana
+ticket left In Progress with no activity for 7 days goes back to Backlog through
+linear-sync.py requeue, unless something says someone is on it: no row in the
+worker's attempts ledger (a lane or a person started it), a live worker claim,
+or an open PR. Backlog is the column the worker picker, the DoR
+drafter and linear-route.py read, so the ticket is visible to a consumer again.
+That is a state move, not a close: Done and Canceled are never touched.
+
 The comment is the ONLY mutation this script makes -- it writes no label. This
 line used to promise "a comment and a label" while no label mutation existed
 anywhere in the file (Codex minor round 2, PR #204). The promise was corrected
@@ -91,9 +99,11 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+import tempfile
+from datetime import datetime, timedelta, timezone
 
 EXIT_OK = 0
 EXIT_USAGE = 1
@@ -110,12 +120,29 @@ TEAM_KEY = os.environ.get("KIPI_LINEAR_TEAM", "ASK")
 TRIAGE_LABEL = "needs-triage"
 DORMANT_LABEL = "dormant"
 
-# Default dormancy threshold. 75 days sits inside the 60-90 band the stale-bot
-# research describes, and is deliberately NOT 90: the board itself is 22 days old
-# as of 2026-08-16, so a 90-day threshold could not fire at all for another two
-# months and would read as protection while doing nothing. A guard that cannot
-# fire on the population it runs against is decoration.
-DEFAULT_DORMANT_DAYS = 75
+# Default dormancy threshold: 7 days (ASK-3825, RULE-2026-11-06-B). It was 75,
+# and at 75 a ticket that went In Progress and then failed sat invisible to every
+# drain for two and a half months before this job even counted it. Measured
+# 2026-11-06: 15 owner:sana tickets In Progress, the oldest 43 days, every one
+# under the old line.
+DEFAULT_DORMANT_DAYS = 7
+
+# THE HUMAN-FACING FLAG KEEPS ITS OWN HORIZON. The flag is a comment asking for a
+# decision, and at 7 days it would land on 1544 Backlog and Todo tickets
+# (measured 2026-11-06, 1550 dormant at 7d, 6 of them started): the stale-bot
+# failure this docstring warns about, a comment stack nobody reads. A Backlog
+# ticket is already in the column every drain reads, so 7 days changes what is
+# ROUTED (started tickets, below) and the flag still waits the researched 75.
+DORMANT_FLAG_DAYS = 75
+
+# Dormant STARTED tickets are ROUTED, not counted (ASK-3825): sent back to
+# Backlog through linear-sync.py requeue, the one state writer, so the worker
+# picker, the DoR drafter, linear-route.py and the alert promoter can see them
+# again. Only owner:sana tickets: this fleet moves its own work and never a
+# person's In Progress ticket. Ten a run, oldest first, the same bound
+# linear-route.py holds per sweep.
+ROUTE_OWNER_LABEL = "owner:sana"
+DORMANT_ROUTE_LIMIT = 10
 
 # Thresholds that make the run worth an alert. Below these the run says nothing:
 # "still fine" every day is how a channel stops being read, which is the exact
@@ -123,6 +150,26 @@ DEFAULT_DORMANT_DAYS = 75
 UNROUTED_ALERT_AT = 50
 TRIAGE_ALERT_AT = 40
 OLDEST_ALERT_DAYS = 30
+
+# QUEUE DEPTH (ASK-7755 reopen, 2026-12-21). This job printed "no threshold breached"
+# at 563 open, up from 251 the day before: nothing had a rule on the count or on its
+# growth, so the founder was the only growth detector. The line is the one number the
+# intake and dispatcher lanes read from the depth file; 150 is the measured point
+# where the drain still kept up (findings 2026-12-21). Change it here and nowhere else.
+QUEUE_DEPTH_LINE = 150
+# Inflow beating outflow on one read is noise (a bulk filing, a quiet morning). Three
+# reads in a row at the 2-hour cadence is six hours of a queue that only grows.
+GROWING_READS_ALERT_AT = 3
+# A breach that only repeats re-alerts at most once a day (see new_breach_keys).
+REALERT_H = 24
+DEPTH_WINDOW_H = 24
+QUEUE_DEPTH_FILE = os.path.expanduser("~/.config/kipi/queue-depth.json")
+# The alert-triage lane's label for an alert it judged not executable
+# (linear-alert-triage.py HELD_LABEL). Read by name, not imported: that module loads
+# fleet_door and the whole lane for one string. Its count_open() leaves the same
+# tickets out of the number the founder reads.
+HELD_LABEL = "triage:held"
+NOT_BUILDABLE_LABELS = ("needs-live-check", "icebox")
 
 # Every alert line this script emits opens with this. It is how the script
 # recognises and excludes its OWN tickets from its OWN counts -- see the module
@@ -139,7 +186,7 @@ OPEN_ISSUES_QUERY = """
 query($teamId: ID!, $after: String) {
   issues(filter: {team: {id: {eq: $teamId}}}, first: 250, after: $after) {
     nodes {
-      id identifier title createdAt updatedAt
+      id identifier title createdAt updatedAt startedAt completedAt canceledAt
       state { name type }
       project { id name }
       labels { nodes { name } }
@@ -335,6 +382,78 @@ def find_dormant(issues: list, now: datetime, threshold_days: int) -> list:
         if days is not None and days >= threshold_days:
             out.append((issue, round(days, 1)))
     out.sort(key=lambda pair: pair[1], reverse=True)
+    return out
+
+
+def find_dormant_started(issues: list, now: datetime, threshold_days: int) -> list:
+    """owner:sana tickets in a STARTED state with no activity past the threshold.
+
+    Not filtered on project, unlike find_dormant: an unrouted ticket left In
+    Progress is still a ticket left In Progress, and Backlog is where
+    linear-route.py can route it. The human `dormant` label is still honoured as
+    an override. Oldest first, so a capped run spends its writes on the worst.
+    """
+    out = []
+    for issue in issues:
+        if ((issue.get("state") or {}).get("type") or "") != "started":
+            continue
+        labels = label_names(issue)
+        if ROUTE_OWNER_LABEL not in labels or DORMANT_LABEL in labels:
+            continue
+        days = age_days(issue.get("updatedAt") or "", now)
+        if days is not None and days >= threshold_days:
+            out.append((issue, round(days, 1)))
+    out.sort(key=lambda pair: pair[1], reverse=True)
+    return out
+
+
+def worker_state_dir() -> str:
+    """The worker's state dir (claims, attempts ledger), through the same KIPI_STATE_DIR seam."""
+    return os.environ.get("KIPI_STATE_DIR") or os.path.expanduser("~/.config/kipi")
+
+
+def route_dormant(ln, started: list, now: datetime, apply_writes: bool,
+                  limit: int = DORMANT_ROUTE_LIMIT) -> dict:
+    """Route each dormant started ticket back to Backlog, or say why it is held.
+
+    The hold rule is linear-sync.py started_hold_reason, the SAME one the worker
+    picker and the DoR drafter ask: no row in the worker attempts ledger (the
+    fleet never ran it, so a lane or a person started it), a live claim on its
+    worker tree, or an open PR means someone, or the PR pipeline, is on it. The write is
+    linear-sync.py requeue_issue, the one state writer, which moves only a
+    started ticket and posts one line naming the exit. Report-only runs read and
+    write nothing beyond the hold check, and say what they WOULD route.
+    """
+    out = {"started": [i["identifier"] for i, _ in started], "routed": [],
+           "would_route": [], "held": {}, "failed": {}, "over_limit": []}
+    budget = limit
+    where = worker_state_dir()
+    for issue, days in started:
+        ident = issue["identifier"]
+        why = ln.started_hold_reason(issue, now, where)
+        if why:
+            out["held"][ident] = why
+            continue
+        if not apply_writes:
+            out["would_route"].append(ident)
+            continue
+        if budget <= 0:
+            out["over_limit"].append(ident)
+            continue
+        budget -= 1
+        try:
+            outcome, message = ln.requeue_issue(
+                issue.get("id") or ident, "dormant",
+                f"no activity in {days:.0f} days, no live claim, "
+                f"no open PR", "sana")
+        except Exception as exc:  # a transport failure is a failed write, said
+            outcome, message = "failed", str(exc)[:200]
+        if outcome == "moved":
+            out["routed"].append(ident)
+        elif outcome == "unchanged":
+            out["held"][ident] = message   # it left started since the walk
+        else:
+            out["failed"][ident] = message
     return out
 
 
@@ -715,17 +834,360 @@ def select_to_flag(dormant: list, limit: int) -> list:
     return dormant[:limit] if limit else list(dormant)
 
 
+def route_unreachable_report(argv_extra: list = ()) -> dict:
+    """Run the reachability check once and return its count, ok, and rows.
+
+    WHY THIS JOB IS THE CALLER (ASK-1951). The check meters issues sitting on a
+    Linear project no checkout backs -- routed-looking, unreachable in fact. A
+    check nobody executes stops nothing, and this 09:00 job is already the board
+    meter with a wired plist, so it is the one caller that needs no new launchd
+    label and no re-install: the installed plist runs this file by path, so the
+    call goes live on the next tick.
+
+    A SUBPROCESS, NOT AN IMPORT. The check owns its own paginated walk because it
+    needs labels, description and state type; fetch_open_issues() here selects a
+    different field set for a different question. Reaching into its result would
+    couple two queries whose shapes are allowed to diverge, and one extra walk a
+    day is cheaper than that coupling.
+
+    ANY THRESHOLD IS ONE. Unlike the counts beside it, the right number here is
+    zero: a single unacknowledged unreachable issue is one piece of work nobody
+    will ever pick up. There is no noise floor to set.
+
+    `ran` IS THE CHECK'S OWN registry_ok, NEVER "the subprocess parsed". The check
+    exits 0 with an EMPTY unreachable list when it could not read the registry,
+    because calling every project unreachable there is a false alarm on the whole
+    board at once. Reading only the list therefore made "board is clean" and
+    "classified nothing at all" the same two bytes -- and `kipi update` rsyncs
+    this file into 25 instance checkouts, none of which carries
+    instance-registry.json, so the meter was permanently green on this axis
+    everywhere but the skeleton (PR #449 review, major). A missing registry_ok
+    key raises KeyError into the handler below and lands on ran=False, which is
+    the safe side.
+
+    THE ROWS RIDE WITH THE COUNT (ASK-7111). The alert used to say "24 on a
+    project no checkout backs" and name neither the project nor the issues, so
+    the first triage had nothing to act on and held. The rows are what make a
+    recurrence actionable on first read; the message builder strips them from
+    the fingerprint so one condition stays one ticket.
+    """
+    script = os.path.join(HERE, "linear-route-reachability-check.py")
+    if not os.path.isfile(script):
+        return {"count": 0, "ran": False, "unreachable": []}
+    try:
+        res = subprocess.run([sys.executable, script, "--json", *argv_extra],
+                             capture_output=True, text=True, timeout=300)
+        out = json.loads(res.stdout)
+        rows = [r for r in out["unreachable"] if isinstance(r, dict)]
+        return {"count": len(rows), "ran": bool(out["registry_ok"]),
+                "unreachable": rows}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+        # Never raises: a meter that crashes on a sibling meter reports nothing
+        # at all, which is strictly worse than reporting one number short.
+        print(f"WARN: route-reachability check did not run ({exc})", file=sys.stderr)
+        return {"count": 0, "ran": False, "unreachable": []}
+
+
+def route_unreachable(argv_extra: list = ()) -> tuple:
+    """The (count, ran) contract callers and tests have always used."""
+    report = route_unreachable_report(argv_extra)
+    return report["count"], report["ran"]
+
+
+# The dispatcher's daily budget is 10 issues on this machine, so one routing run
+# can never make more than that newly eligible. ASK-1887's blast-radius line is
+# what sets this number: routing a ticket to a project makes it eligible for an
+# autonomous run in that repo, and a 90-issue backfill in one night would hand
+# the dispatcher nine days of work it never agreed to take.
+ROUTE_WRITE_LIMIT = 10
+
+
+def route_pending(apply_writes: bool = False) -> dict:
+    """Run the router and return its measurement. `{"ran": False}` means it could not.
+
+    WHY THIS JOB IS THE CALLER, same argument as route_unreachable() above: the
+    09:00 plist already runs this file by path, so the action goes live on the
+    next tick with no new launchd label and no re-install. ASK-1887 asked for a
+    detector to be paired with an action; adding a second scheduled job to carry
+    the action would leave two things to install and one of them silently absent.
+
+    THE WRITE ONLY HAPPENS WHEN THIS RUN IS ALREADY WRITING. A report-only health
+    run must stay report-only end to end, or `--no-apply` stops meaning what it
+    says one subprocess deep.
+
+    A SUBPROCESS, NOT AN IMPORT, for the reason the sibling gives: the router
+    needs description, labels and state type on the whole team, and
+    fetch_open_issues() here selects a different field set for a different
+    question. One extra walk a day is cheaper than coupling two queries that are
+    allowed to diverge.
+    """
+    script = os.path.join(HERE, "linear-route.py")
+    if not os.path.isfile(script):
+        return {"ran": False}
+    argv = [sys.executable, script, "--json"]
+    if apply_writes:
+        argv += ["--apply", "--limit", str(ROUTE_WRITE_LIMIT)]
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True, timeout=600)
+        out = json.loads(res.stdout)
+        # registry_ok is the router's own UNKNOWN flag. An unreadable registry
+        # classifies nothing and still exits 0, so reading only the counts would
+        # make "board is clean" and "nothing was classified" the same two bytes --
+        # the defect PR #449 found in route_unreachable one function up.
+        return {"ran": bool(out["registry_ok"]), "pending": out["pending"],
+                "unroutable": out["unroutable"], "written": out["written"],
+                "write_failures": out["write_failures"],
+                # The CAUSE rides with the count. Reading only the number left
+                # breaches() with nothing to describe it but a guess, and the
+                # guess it shipped was "refused by Linear" for failures that
+                # never reached Linear (PR #461 review, minor).
+                "failure_kinds": out.get("write_failure_kinds", []),
+                "mark_unknown": out.get("mark_unknown", 0),
+                # ASK-4089. The ticket AND the name ride up, so the nightly log
+                # says which registry row has no board project, not only that one
+                # route was refused. The router's stderr is captured and dropped.
+                "not_on_board": out.get("not_on_board_ids", []),
+                "not_on_board_lines": out.get("not_on_board_lines", []),
+                # ASK-7405. Tickets on shared files the router left where they are.
+                "waits_for_old_tree": out.get("waits_for_old_tree", []),
+                "split_between_repos": out.get("split_between_repos", []),
+                # Whether the board-name check ran at all, so a report-only run
+                # whose project read failed does not read as a clean board
+                # (PR #679 review r2, minor).
+                "board_check_ran": out.get("board_check_ran", False)}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+        # Never raises: a meter that crashes on a sibling meter reports nothing at
+        # all, which is strictly worse than reporting one number short.
+        print(f"WARN: route sweep did not run ({exc})", file=sys.stderr)
+        return {"ran": False}
+
+
+def depth_file_path() -> str:
+    """Where the depth file lives: the override, else the live path, but the live
+    path ONLY for a script that sits in a checkout's q-system/.q-system/scripts.
+
+    Scar, 2026-12-21: this suite stages copies of the script in a tmp dir and runs
+    them with --apply against a fake board, and the first build of this writer sent
+    those fixture numbers into the live file the intake and dispatcher lanes read.
+    A copy outside a checkout now writes beside itself, so no test can reach it."""
+    override = os.environ.get("KIPI_QUEUE_DEPTH_FILE")
+    if override:
+        return override
+    if HERE.endswith(os.path.join("q-system", ".q-system", "scripts")):
+        return QUEUE_DEPTH_FILE
+    return os.path.join(HERE, "queue-depth.json")
+
+
+def depth_counts(raw: list, now: datetime) -> dict:
+    """The depth-file numbers, from the SAME whole-team fetch the rest of the job reads.
+
+    Pure. `raw` is every issue the walk returned, closed ones included: Done and
+    canceled in the window can only be counted from closed issues. Self tickets are
+    NOT left out here, unlike measure(): this is the count the founder reads
+    (linear-alert-triage.py count_open), and a reader comparing the two must see one
+    number."""
+    lo = now - timedelta(hours=DEPTH_WINDOW_H)
+
+    def recent(stamp):
+        when = _parse_iso(stamp or "")
+        return when is not None and lo < when <= now
+
+    open_issues = [i for i in raw if is_open(i)]
+    held = [i for i in open_issues if HELD_LABEL in label_names(i)]
+    non_held = [i for i in open_issues if HELD_LABEL not in label_names(i)]
+    buildable = [i for i in non_held
+                 if not (label_names(i) & set(NOT_BUILDABLE_LABELS))]
+    return {
+        "open_non_held": len(non_held),
+        "held": len(held),
+        "created_24h": sum(1 for i in raw if recent(i.get("createdAt"))),
+        "done_24h": sum(1 for i in raw if recent(i.get("completedAt"))),
+        "canceled_24h": sum(1 for i in raw if recent(i.get("canceledAt"))),
+        "buildable": len(buildable),
+    }
+
+
+def is_over_line(open_non_held: int) -> bool:
+    """The one comparison: the breach rule and the file's over_line cannot disagree."""
+    return open_non_held > QUEUE_DEPTH_LINE
+
+
+def next_growing_reads(prev: int, *, created: int, done: int, canceled: int) -> int:
+    """Consecutive reads where created beat closed. One flat or shrinking read resets it."""
+    return prev + 1 if created - done - canceled > 0 else 0
+
+
+def read_depth(path: str) -> dict:
+    """The last depth file, or {} when it is missing or unreadable (a first run)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def breach_keys(hits: list) -> list:
+    """A breach's state, with its numbers stripped: 563 and 570 open is one state."""
+    return sorted({re.sub(r"\d+", "#", h) for h in hits})
+
+
+def new_breach_keys(keys: list, prev: dict, now: datetime) -> list:
+    """Breach states due an alert: new since the last read, or last alerted more than
+    REALERT_H ago. `prev` maps a state to when it last alerted.
+
+    The expiry is PR #1359 r2 major: with no expiry a breach that stayed true was
+    announced once ever, so after its ticket closed nothing re-filed it, and
+    alert-to-linear's refile-after-close never ran. Once a day is the cadence this
+    job alerted at before it ran every 2 hours."""
+    out = []
+    for k in keys:
+        when = _parse_iso((prev or {}).get(k) or "")
+        if when is None or now - when >= timedelta(hours=REALERT_H):
+            out.append(k)
+    return out
+
+
+def next_breach_memory(keys: list, fresh: list, prev: dict, now: datetime,
+                       landed: bool) -> dict:
+    """The breach memory to write: a fresh state stamps now only once its alert
+    landed; a state that cleared drops out, so its return alerts at once."""
+    stamp = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out = {}
+    for k in keys:
+        if k in fresh:
+            if landed:
+                out[k] = stamp
+            elif (prev or {}).get(k):
+                out[k] = prev[k]
+        else:
+            out[k] = prev[k]
+    return out
+
+
+def update_depth(path: str, fields: dict) -> dict:
+    """THE ONE WRITER of the depth file. Both this job and queue-throughput-watch.py
+    call it, each with its own keys; it merges under a lock and recomputes `watch`.
+
+    One function and a lock, not two writers: two jobs that each rewrite the whole
+    file drop each other's keys on a race, and a RED lost that way is the 3-hour
+    GREEN this file exists to end. os.replace keeps a reader from seeing half a file."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = read_depth(path)
+        data.update(fields)
+        reasons = list(data.get("breach_reasons") or [])
+        if data.get("throughput_watch") == "RED" and data.get("throughput_reason"):
+            reasons.append(data["throughput_reason"])
+        data["watch"] = "RED" if reasons else "GREEN"
+        data["watch_reason"] = "; ".join(reasons)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".",
+                                   prefix=".queue-depth.")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=1, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, path)
+    return data
+
+
+def write_depth(path: str, counts: dict, *, growing_reads: int, breach_reasons: list,
+                breach_keys: dict, now: datetime) -> dict:
+    """This job's slice of the depth file (the contract keys)."""
+    fields = dict(counts)
+    fields.update({
+        "ts": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "line": QUEUE_DEPTH_LINE,
+        "over_line": is_over_line(counts["open_non_held"]),
+        "growing_reads": growing_reads,
+        "breach_reasons": list(breach_reasons),
+        "breach_keys": dict(breach_keys),
+    })
+    return update_depth(path, fields)
+
+
+def publish_depth(path: str, counts: dict, **kw) -> dict | None:
+    """write_depth, or None when the file could not be written (the caller fails the run)."""
+    try:
+        return write_depth(path, counts, **kw)
+    except OSError as exc:
+        print(f"queue depth file not written ({exc})", file=sys.stderr)
+        return None
+
+
 def breaches(m: dict) -> list:
     """Which thresholds this measurement crosses. Empty means stay quiet."""
     out = []
+    # ASK-7755: the two queue-depth rules. .get, because measurements built before
+    # these keys existed (and the older tests) carry neither.
+    if is_over_line(m.get("open_non_held", 0)):
+        out.append(f"{m['open_non_held']} open non-held over the line of {QUEUE_DEPTH_LINE}")
+    if m.get("growing_reads", 0) >= GROWING_READS_ALERT_AT:
+        out.append(f"created minus closed positive on {m['growing_reads']} consecutive reads")
     if m["unrouted"] >= UNROUTED_ALERT_AT:
         out.append(f"{m['unrouted']} unrouted (no project)")
+    # .get, not [], because this key arrived after the callers did (ASK-1951).
+    if m.get("route_unreachable", 0) > 0:
+        out.append(f"{m['route_unreachable']} on a project no checkout backs")
+    # ASK-4089, the mirror of the line above: a registry row whose project is not
+    # on the board. The router refuses those routes before they take a write slot,
+    # which removed the no-such-project write failure that used to raise this. The
+    # alert ticket is now the consumer: create the project or fix the row.
+    # NO PROJECT NAMES IN THIS LINE (PR #679 review r2, major). alert-to-linear
+    # fingerprints the line with only digits and paths stripped, so a name set
+    # that changes run to run opened a new permanent ticket per subset. The line
+    # names the command that lists them instead; `linear-route.py` is stripped
+    # by the fingerprint as a file name, so the shape stays one ticket.
+    refused = m.get("route_not_on_board") or []
+    if refused:
+        out.append(f"{len(refused)} route(s) name a project not on the board "
+                   "(linear-route.py --json lists them in not_on_board_ids)")
+    # ASK-7405. The worker never removes a ticket's tree, so the ticket waits until the
+    # reader of this alert does. No ids in the line, for the reason above.
+    waits = m.get("route_waits_for_old_tree") or []
+    if waits:
+        out.append(f"{len(waits)} ticket(s) belong in kipi-system but have a worker tree of the "
+                   "old repo (linear-route.py --json lists them in waits_for_old_tree)")
+    # ASK-1887. NOT a threshold on the pending count: the sweep beside it DRAINS
+    # that count, so alerting on a number the same run is fixing is the cry-wolf
+    # shape this file already refuses elsewhere. What earns a ticket is a write
+    # the router tried and Linear refused -- work the loop believes it routed and
+    # the picker will keep refusing.
+    # The cause is NAMED from the router's closed kind vocabulary, never asserted:
+    # `no-such-project` / `no-such-label` are lookup misses on this machine that
+    # never reached the network, and telling Sana that Linear refused them sends
+    # her to check an API that is fine (PR #461 review, minor).
+    if m.get("route_write_failures", 0) > 0:
+        kinds = ", ".join(m.get("route_failure_kinds") or ["cause not recorded"])
+        out.append(f"{m['route_write_failures']} routing write(s) failed ({kinds})")
     if m["needs_triage"] >= TRIAGE_ALERT_AT:
         out.append(f"{m['needs_triage']} awaiting triage")
     if m["oldest_triage_days"] >= OLDEST_ALERT_DAYS:
         out.append(f"oldest untriaged {m['oldest_triage_id']} "
                    f"at {m['oldest_triage_days']:.0f}d")
     return out
+
+
+def build_alert_line(m: dict, hits: list, dormant: list, threshold_days: int) -> str:
+    """The one alert line, with the details the first triage could not act without.
+
+    The counts stay first and keep their old wording: alert-to-linear.py strips
+    the detail tail before fingerprinting, so this line's fingerprint is the
+    pre-ASK-7111 shape and a recurrence still lands on the existing ticket.
+    """
+    line = (f"{SELF_MARKER} " + "; ".join(hits) +
+            f". {m['dormant']} dormant >={threshold_days}d. "
+            f"Drain is owner:sana -> kipi-dispatch.sh.")
+    details = []
+    projects = m.get("route_unreachable_projects") or []
+    ids = [i.get("identifier") for i, _ in dormant if i.get("identifier")]
+    if projects:
+        details.append("projects: " + ", ".join(projects))
+    if ids:
+        details.append("dormant issues: " + " ".join(ids))
+    if details:
+        line += " " + "; ".join(details) + "."
+    return line
 
 
 def notify(line: str) -> int:
@@ -757,7 +1219,8 @@ def main(argv: list) -> int:
     ap.add_argument("--dormant-days", type=int, default=DEFAULT_DORMANT_DAYS,
                     help=f"dormancy threshold in days (default {DEFAULT_DORMANT_DAYS})")
     ap.add_argument("--apply", action="store_true",
-                    help="write dormancy comments (default: report only)")
+                    help="write dormancy comments and route dormant In Progress "
+                         "tickets back to Backlog (default: report only)")
     ap.add_argument("--no-notify", action="store_true",
                     help="never call the alert path")
     ap.add_argument("--json", action="store_true", help="print the measurement as JSON")
@@ -800,6 +1263,29 @@ def main(argv: list) -> int:
             lock.close()  # the kernel drops the flock with the last fd
 
 
+def human_writer(as_json: bool):
+    """Return the ONE writer for human-report lines.
+
+    Under --json, stdout belongs to the JSON document and to nothing else, so a
+    caller can `json.loads(stdout)`. It could not: the dormancy display block and
+    the alert status line printed past the closing brace, and stdout came back
+    `Extra data: line 21 column 1` (ASK-2172, promoted from the PR #204 review).
+
+    The lines go to STDERR rather than being dropped, because they are not in the
+    JSON -- the dormant identifiers and each write's outcome exist nowhere else,
+    so suppressing them would make the machine report carry strictly less than
+    the human one.
+
+    One chokepoint rather than an `if not args.json` beside each print: the
+    scattered form is correct only until the next print is added, which is
+    exactly how these two arrived. The measurement summary above is the one block
+    that stays suppressed under --json, because it is a re-render of the JSON's
+    own keys and has no content of its own.
+    """
+    stream = sys.stderr if as_json else sys.stdout
+    return lambda line: print(line, file=stream)
+
+
 def _run(args, holding_lock: bool) -> int:
     """The measurement and the writes, inside the lock when --apply is set."""
     # Fail closed. The lock is acquired by the caller, so this function could be
@@ -838,6 +1324,80 @@ def _run(args, holding_lock: bool) -> int:
     m["dormant_threshold_days"] = args.dormant_days
     m["complete"] = complete
 
+    # ASK-3825: dormant STARTED tickets are ROUTED back to Backlog, not counted.
+    # Assigned here, before both outputs, for the reason the route keys below
+    # are: the machine report never carries less than the human one. The
+    # started population is in the JSON so the ticket's Done ("the 15 are
+    # re-picked or closed within a week") is read off this job, not by hand.
+    route = route_dormant(ln, find_dormant_started(issues, now, args.dormant_days),
+                          now, apply_writes=args.apply)
+    m["dormant_started"] = route["started"]
+    m["dormant_routed"] = route["routed"]
+    m["dormant_would_route"] = route["would_route"]
+    m["dormant_route_held"] = route["held"]
+    m["dormant_route_failed"] = route["failed"]
+    m["dormant_route_over_limit"] = route["over_limit"]
+    started_now = sorted(
+        (i for i in issues if ((i.get("state") or {}).get("type") or "") == "started"
+         and ROUTE_OWNER_LABEL in label_names(i)),
+        key=lambda i: i.get("startedAt") or i.get("updatedAt") or "")
+    m["started_owner_sana"] = [i["identifier"] for i in started_now]
+    oldest_started = started_now[0] if started_now else None
+    m["started_owner_sana_oldest_days"] = (
+        round(age_days(oldest_started.get("startedAt") or "", now) or 0.0, 1)
+        if oldest_started else 0.0)
+
+    # ASK-1951, measured HERE -- before BOTH outputs and before breaches() reads
+    # it. `ran` is carried separately from the count for the same reason
+    # registry_ok is carried in the resolver: a check that could not run reports
+    # 0, and 0 is also what a healthy board reports. Saying which one it was is
+    # the difference between a pass and silence.
+    #
+    # The assignment used to sit after the serialization below, so --json omitted
+    # both keys while breaches() fired on one of them: the human report carried
+    # the number and the machine report did not (PR #449 review, minor). Every
+    # other key is assigned before the print; this one is now too, which is the
+    # ordering that makes the omission unavailable rather than remembered.
+    unreachable = route_unreachable_report()
+    m["route_unreachable"] = unreachable["count"]
+    m["route_check_ran"] = unreachable["ran"]
+    m["route_unreachable_projects"] = sorted({
+        r.get("project") for r in unreachable["unreachable"] if r.get("project")})
+    m["route_unreachable_ids"] = [
+        r.get("id") for r in unreachable["unreachable"] if r.get("id")]
+
+    # ASK-1887, assigned in the same place and for the same reason: before BOTH
+    # outputs, so the machine report can never carry fewer keys than the human one.
+    sweep = route_pending(apply_writes=args.apply)
+    m["route_sweep_ran"] = sweep["ran"]
+    m["route_pending"] = sweep.get("pending", 0)
+    m["route_unroutable"] = sweep.get("unroutable", 0)
+    m["route_written"] = sweep.get("written", 0)
+    m["route_write_failures"] = sweep.get("write_failures", 0)
+    m["route_failure_kinds"] = sweep.get("failure_kinds", [])
+    m["route_mark_unknown"] = sweep.get("mark_unknown", 0)
+    m["route_not_on_board"] = sweep.get("not_on_board", [])
+    m["route_not_on_board_lines"] = sweep.get("not_on_board_lines", [])
+    m["route_waits_for_old_tree"] = sweep.get("waits_for_old_tree", [])
+    m["route_split_between_repos"] = sweep.get("split_between_repos", [])
+    m["route_board_check_ran"] = sweep.get("board_check_ran", False)
+
+    # ASK-7755: the queue-depth numbers, from this same fetch. A partial walk
+    # undercounts every one of them, so it adds no depth rule and writes no file:
+    # readers treat a file older than 6h as "not over the line" and say so.
+    depth_path = depth_file_path()
+    prev_depth = read_depth(depth_path)
+    depth = None
+    if complete:
+        depth = depth_counts(raw, now)
+        m.update(depth)
+        m["growing_reads"] = next_growing_reads(
+            int(prev_depth.get("growing_reads") or 0), created=depth["created_24h"],
+            done=depth["done_24h"], canceled=depth["canceled_24h"])
+        m["queue_depth_line"] = QUEUE_DEPTH_LINE
+
+    say = human_writer(args.json)
+
     if args.json:
         print(json.dumps(m, indent=2))
     else:
@@ -848,12 +1408,40 @@ def _run(args, holding_lock: bool) -> int:
         print(f"  oldest untriaged      : {m['oldest_triage_days']:.0f}d "
               f"{m['oldest_triage_id']}")
         print(f"  dormant (>={args.dormant_days}d)      : {m['dormant']}")
+        if m["dormant_started"]:
+            verb = "routed to Backlog" if args.apply else "would route to Backlog"
+            moved = m["dormant_routed"] if args.apply else m["dormant_would_route"]
+            print(f"  dormant In Progress   : {len(m['dormant_started'])} owner:sana, "
+                  f"{len(moved)} {verb}, {len(m['dormant_route_held'])} held, "
+                  f"{len(m['dormant_route_failed'])} failed")
+        if m["route_sweep_ran"]:
+            print(f"  DoR tickets nothing can pick up: {m['route_pending']} "
+                  f"({m['route_unroutable']} unroutable), {m['route_written']} "
+                  f"routed this run")
+            for line in m["route_not_on_board_lines"]:
+                print(f"    {line}")
+            for what, ids in (("waits for its old worker tree", m["route_waits_for_old_tree"]),
+                              ("names files of two repos", m["route_split_between_repos"])):
+                if ids:
+                    print(f"    {what}: {', '.join(ids)}")
+            if not m["route_board_check_ran"]:
+                print("    board-name check: NOT MEASURED (the project list could "
+                      "not be read; 0 refused here is not a clean board)")
+        else:
+            print("  DoR tickets nothing can pick up: NOT MEASURED "
+                  "(router did not run or the registry was unreadable)")
 
     # Declared out here, not inside `if dormant:`, because the exit code below
     # reads it. A per-issue result that only the display loop can see is exactly
     # how a refused write reached the operator as a printed line and reached
     # launchd as success.
     outcomes = {}
+    # The flag keeps its own horizon (DORMANT_FLAG_DAYS), and a ticket this run
+    # already routed is not flagged as well: one write says what happened.
+    flag_days = max(args.dormant_days, DORMANT_FLAG_DAYS)
+    routed_now = set(m["dormant_routed"])
+    flaggable = [(i, d) for i, d in dormant
+                 if d >= flag_days and i["identifier"] not in routed_now]
 
     if dormant:
         # The WRITE loop is separate from the DISPLAY loop on purpose, and this
@@ -863,43 +1451,73 @@ def _run(args, holding_lock: bool) -> int:
         # -- a line about DISPLAY that read as a line about work done. Measured
         # 2026-08-16: 193 dormant at a 7-day threshold, so 173 would have been
         # silently skipped. A display bound must never decide what gets written.
-        to_flag = select_to_flag(dormant, args.limit)
+        to_flag = select_to_flag(flaggable, args.limit)
         if args.apply:
             for issue, days in to_flag:
                 outcomes[issue["identifier"]] = flag_dormant(
-                    ln, issue, days, args.dormant_days)
+                    ln, issue, days, flag_days)
 
         if args.apply:
             capped = f", capped at {args.limit}" if args.limit else ""
             header = f"APPLY: wrote to {len(to_flag)} of {len(dormant)}{capped}"
         else:
             header = "report only, writes nothing"
-        print(f"\nDORMANT ({header}):")
+        say(f"\nDORMANT ({header}):")
 
         for issue, days in dormant[:20]:
             line = f"  {issue['identifier']:<10} {days:6.0f}d  {issue['title'][:58]}"
             outcome = outcomes.get(issue["identifier"])
             if args.apply:
                 # "not-attempted" is said out loud rather than left blank: a blank
-                # next to a listed issue is what made the old cap invisible.
+                # next to a listed issue is what made the old cap invisible. A
+                # ticket under the flag horizon says that instead, so the line
+                # never blames a --limit that did not apply to it.
+                if not outcome and issue["identifier"] in routed_now:
+                    outcome = "routed to Backlog"
+                elif not outcome and days < flag_days:
+                    outcome = f"in the queue; the flag waits {flag_days}d"
                 line += "  [" + (outcome or "not-attempted (over --limit)") + "]"
-            print(line)
+            say(line)
         if len(dormant) > 20:
-            print(f"  ... and {len(dormant) - 20} more (display cap, not a write cap)")
+            say(f"  ... and {len(dormant) - 20} more (display cap, not a write cap)")
 
         if args.apply:
             wrote = sum(1 for v in outcomes.values() if v == "flagged")
-            print(f"  flagged={wrote} already-flagged="
+            say(f"  flagged={wrote} already-flagged="
                   f"{sum(1 for v in outcomes.values() if v == 'already-flagged')} "
                   f"failed={sum(1 for v in outcomes.values() if v.startswith('FAILED'))} "
-                  f"not-attempted={len(dormant) - len(to_flag)}")
+                  f"not-attempted={len(flaggable) - len(to_flag)}")
+
+    # Printed here, measured above with every other key. NOT MEASURED is said out
+    # loud rather than shown as 0, because those are different claims.
+    if not args.json:
+        print(f"  on a dead project        : "
+              + (str(m["route_unreachable"]) if m["route_check_ran"]
+                 else "NOT MEASURED (check did not run)")
+              + (f" ({', '.join(m['route_unreachable_projects'])})"
+                 if m.get("route_unreachable_projects") else ""))
+
+    if depth is not None and not args.json:
+        print(f"  queue depth           : {depth['open_non_held']} open non-held "
+              f"(line {QUEUE_DEPTH_LINE}), {depth['held']} held, {depth['buildable']} "
+              f"buildable; 24h created {depth['created_24h']} / Done "
+              f"{depth['done_24h']} / canceled {depth['canceled_24h']}; "
+              f"growing {m['growing_reads']} read(s)")
 
     hits = breaches(m)
+    keys = breach_keys(hits)
+    prev_keys = prev_depth.get("breach_keys")
+    prev_keys = prev_keys if isinstance(prev_keys, dict) else {}
+    # ONE ALERT PER STATE CHANGE (ASK-7755). The job now runs every 2 hours, and the
+    # alert path files a ticket into the very queue this measures, so a breach that
+    # only repeats writes the depth file and files nothing until it is a day old.
+    fresh = new_breach_keys(keys, prev_keys, now)
     alert_failed = False
-    if hits and not args.no_notify:
-        line = (f"{SELF_MARKER} " + "; ".join(hits) +
-                f". {m['dormant']} dormant >={args.dormant_days}d. "
-                f"Drain is owner:sana -> kipi-dispatch.sh.")
+    if hits and not fresh:
+        say("\nbreach unchanged since the last read; not re-alerting: "
+            + "; ".join(hits))
+    elif hits and not args.no_notify:
+        line = build_alert_line(m, hits, dormant, args.dormant_days)
         rc = notify(line)
         # A NONZERO HERE IS A DELIVERY FAILURE AND MUST REACH THE EXIT CODE.
         # This printed `alerted (exit 1)` and then returned 0, so a 3am launchd
@@ -909,11 +1527,31 @@ def _run(args, holding_lock: bool) -> int:
         # value is the only signal there is.
         alert_failed = rc != 0
         verb = "alert FAILED" if alert_failed else "alerted"
-        print(f"\n{verb} (exit {rc}): {line}")
+        say(f"\n{verb} (exit {rc}): {line}")
     elif hits:
-        print(f"\nwould alert (suppressed by --no-notify): {'; '.join(hits)}")
+        line = build_alert_line(m, hits, dormant, args.dormant_days)
+        say(f"\nwould alert (suppressed by --no-notify): {line}")
     else:
-        print("\nno threshold breached; staying quiet")
+        say("\nno threshold breached; staying quiet")
+
+    # Written by the scheduled --apply run only: a hand-run report must not count as
+    # one of the consecutive reads. The breach memory moves only once its alert
+    # landed (or none was due), so a failed alert is retried next read.
+    depth_failed = False
+    if args.apply and depth is not None:
+        landed = not fresh or (not args.no_notify and not alert_failed)
+        # A write that did not land FAILS the run (PR #1359 r1 major): the readers
+        # treat a stale file as "not over the line", so a silent miss is a false GREEN.
+        d = publish_depth(depth_path, depth, growing_reads=m["growing_reads"],
+                          breach_reasons=hits,
+                          breach_keys=next_breach_memory(keys, fresh, prev_keys, now,
+                                                         landed), now=now)
+        depth_failed = d is None
+        if d is not None:
+            say(f"queue depth written: {depth_path} watch={d['watch']} "
+                f"over_line={d['over_line']}")
+    elif args.apply:
+        say("queue depth NOT written: the issue walk was incomplete")
 
     # A REFUSED WRITE IS A FAILED RUN, and the per-issue result is the only
     # place that fact exists. `flag_dormant()` was fixed to stop reporting a
@@ -924,6 +1562,11 @@ def _run(args, holding_lock: bool) -> int:
     # major round 2, PR #204). The same shape as the alert bug beside it, one
     # layer down, which is why both now terminate in a code and not a print.
     failed_writes = sorted(k for k, v in outcomes.items() if v.startswith("FAILED"))
+    # A route that did not land is a failed write too (ASK-3825), and its reason
+    # is printed here because the JSON keeps it but the human report does not.
+    for ident, why in sorted(m["dormant_route_failed"].items()):
+        failed_writes.append(ident)
+        print(f"ROUTE FAILED: {ident}: {why}", file=sys.stderr)
 
     # Precedence is worst-measurement-first: a partial walk means the dormancy
     # set itself is untrustworthy, so it outranks what happened to the writes.
@@ -935,8 +1578,14 @@ def _run(args, holding_lock: bool) -> int:
         print("ALERT FAILED: a threshold was breached and the alert did not send.",
               file=sys.stderr)
         return EXIT_ALERT_FAILED
+    if depth_failed:
+        print(f"WRITE FAILED: the queue depth file {depth_path} was not written",
+              file=sys.stderr)
+        return EXIT_WRITE_FAILED
     if failed_writes:
-        print(f"WRITE FAILED: {len(failed_writes)} of {len(outcomes)} dormancy "
+        attempted = (len(outcomes) + len(m["dormant_routed"])
+                     + len(m["dormant_route_failed"]))
+        print(f"WRITE FAILED: {len(failed_writes)} of {attempted} dormancy "
               f"write(s) did not land: {', '.join(failed_writes)}", file=sys.stderr)
         return EXIT_WRITE_FAILED
     return EXIT_OK

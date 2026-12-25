@@ -1,3 +1,15 @@
+---
+description: Which tier owns which agent work; the IDs live in a validator script
+paths:
+  - ".claude/agents/**"
+  - "**/agents/*.md"
+  - "validate-separation.py"
+---
+
+Rule-ID: RULE-2026-11-17-SCOPE-MODEL
+Enforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_rule_path_scope.py (pytest)
+That is the skeleton's own test, `q-system/.q-system/tests/test_rule_path_scope.py`, named by absolute path so an instance whose q-system lags its rules still finds it.
+
 # Model Allocation Policy (ENFORCED by validator script)
 
 The deterministic validator is `validate-separation.py` Gate 1.1b — a script run

@@ -1,0 +1,1793 @@
+{
+ "_doc": [
+  "Problem classes: one row per PROBLEM, not per ticket or PR (ASK-7785). Read by scripts/problem_classes.py, which holds the rules.",
+  "symptom: the line as a log prints it (paths are under the home folder; carry = the line has no stamp of its own, take the one above).",
+  "question: the one question no earlier fix asked. match.words: this class's words in a title or body. match.not_tickets: {ticket: why it is not this class}.",
+  "fixes: fixes known when the class was added. Later ones are found by `problem_classes.py refresh`, never typed here.",
+  "rca: set only for an RCA written before the `Problem-class:` line existed. A new RCA names its class itself.",
+  "symptom [] = no log line is printed only when the problem happens (C13, C14, C18), so the class has no live reader and stops nothing.",
+  "State is computed, never stored here. A class closes when its symptom stops printing, never on a merge. PUBLIC repo: no client names.",
+  "Seeded 2026-12-22 from the census of repeated fixes, with its critic's corrections (C07 split into C07 and C20, C17's claim, C18 and C19 added)."
+ ],
+ "classes": [
+  {
+   "id": "C01",
+   "name": "Nobody owns a pull request's review state",
+   "question": "What has already been reviewed in this piece of work, and what exactly changed since?",
+   "symptom": [
+    {
+     "log": ".config/kipi/linear-worker.log",
+     "re": "the code at the head was never revi|no PR opened: closed PR #\\d+ already had head"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "approv\\w+ (carr|at (its|the) head|is never closed|PR|for a)|post-approval|approved head|carr(y|ies) .{0,30}(approval|review state)",
+     "review state",
+     "reopen(ed)? (guard|a capped)|reopened capped",
+     "closed PR already had",
+     "unmoved head|recorded (verdict|approval)",
+     "no-verdict|no recorded verdict",
+     "successor (PR|at|carries)"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/pr-review-agent.sh",
+     "q-system/.q-system/scripts/receipt-carry-approval.sh",
+     "q-system/.q-system/scripts/approved_waits.py"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#866",
+     "at": "2026-11-22T18:05:43Z"
+    },
+    {
+     "pr": "kipi-system#876",
+     "at": "2026-11-24T21:31:19Z"
+    },
+    {
+     "pr": "kipi-system#917",
+     "at": "2026-11-28T11:45:15Z"
+    },
+    {
+     "pr": "kipi-system#912",
+     "at": "2026-11-28T12:28:42Z"
+    },
+    {
+     "pr": "kipi-system#971",
+     "at": "2026-12-01T01:16:32Z"
+    },
+    {
+     "pr": "kipi-system#1082",
+     "at": "2026-12-10T18:38:51Z"
+    },
+    {
+     "pr": "kipi-system#1087",
+     "at": "2026-12-10T21:42:56Z"
+    },
+    {
+     "pr": "kipi-system#1104",
+     "at": "2026-12-12T02:00:08Z"
+    },
+    {
+     "pr": "kipi-system#1232",
+     "at": "2026-12-16T10:21:31Z"
+    },
+    {
+     "pr": "kipi-system#1239",
+     "at": "2026-12-16T16:59:27Z"
+    },
+    {
+     "pr": "kipi-system#1325",
+     "at": "2026-12-21T08:04:23Z"
+    },
+    {
+     "pr": "kipi-system#1357",
+     "at": "2026-12-21T21:12:35Z"
+    },
+    {
+     "pr": "kipi-system#1358",
+     "at": "2026-12-21T22:09:36Z"
+    },
+    {
+     "pr": "kipi-system#1396",
+     "at": "2026-12-22T01:23:47Z"
+    },
+    {
+     "pr": "kipi-system#1404",
+     "at": "2026-12-22T02:50:23Z"
+    },
+    {
+     "pr": "kipi-system#1413",
+     "at": "2026-12-22T04:45:22Z"
+    },
+    {
+     "pr": "kipi-system#1420",
+     "at": "2026-12-22T04:54:11Z"
+    },
+    {
+     "pr": "kipi-system#1422",
+     "at": "2026-12-22T05:50:36Z"
+    },
+    {
+     "pr": "kipi-system#1430",
+     "at": "2026-12-22T07:33:40Z"
+    },
+    {
+     "pr": "kipi-system#1440",
+     "at": "2026-12-22T09:59:54Z"
+    },
+    {
+     "pr": "kipi-system#1463",
+     "at": "2026-12-22T17:35:52Z"
+    }
+   ]
+  },
+  {
+   "id": "C02",
+   "name": "A finished build is refused by a check that was already red",
+   "question": "Is this test red without the change?",
+   "symptom": [
+    {
+     "log": ".config/kipi/linear-worker.log",
+     "re": "commit of the runner's edits was refused|commit refused for good|uncommitted edits stashed"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "refused commit|commit (is |was |of .{0,30})?refused",
+     "rework pass",
+     "red on (a )?clean main|clean main",
+     "same no-PR fault",
+     "stops? the worker committing",
+     "commit floor"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/env-failure-lib.sh",
+     "q-system/.q-system/scripts/base_red.py",
+     "q-system/.q-system/scripts/linear-worker.sh"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": {
+    "file": "rca-paid-builds-on-a-red-base-2026-12-22.md",
+    "whole_fix": "Ask at the refusal whether the check is red without the change; hold and restore the build when it is (ASK-7814)."
+   },
+   "fixes": [
+    {
+     "pr": "kipi-system#1312",
+     "at": "2026-12-21T00:40:56Z"
+    },
+    {
+     "pr": "kipi-system#1318",
+     "at": "2026-12-21T04:31:38Z"
+    },
+    {
+     "pr": "kipi-system#1366",
+     "at": "2026-12-21T23:27:24Z"
+    },
+    {
+     "pr": "kipi-system#1378",
+     "at": "2026-12-21T23:36:49Z"
+    },
+    {
+     "pr": "kipi-system#1381",
+     "at": "2026-12-21T23:53:29Z"
+    },
+    {
+     "pr": "kipi-system#1382",
+     "at": "2026-12-22T00:30:39Z"
+    },
+    {
+     "pr": "chief#806",
+     "at": "2026-12-22T10:04:29Z"
+    },
+    {
+     "pr": "kipi-system#1450",
+     "at": "2026-12-22T11:22:53Z"
+    },
+    {
+     "pr": "kipi-system#1470",
+     "at": "2026-12-22T18:13:20Z"
+    },
+    {
+     "pr": "chief#829",
+     "at": "2026-12-22T21:30:37Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#1098",
+     "at": "2026-12-22T21:46:57Z"
+    }
+   ]
+  },
+  {
+   "id": "C03",
+   "name": "The fleet learns what a ticket needs only by paying for a run",
+   "question": "Before we pay, does main already hold this, and can the spec be carried out as written?",
+   "symptom": [
+    {
+     "log": ".config/kipi/linear-worker.log",
+     "re": "refused \\(scope\\) and left no PR|Reason \\[no-diff\\]"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "already[- ]done",
+     "no-diff|no-op\\b",
+     "no-PR worker run",
+     "info(rmation)?-only tickets",
+     "cannot be executed|not executable",
+     "adds nothing"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/ticket_step0.py",
+     "q-system/.q-system/scripts/no-pr-reason-lib.sh"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#1204",
+     "at": "2026-12-15T19:28:40Z"
+    },
+    {
+     "pr": "kipi-system#1285",
+     "at": "2026-12-19T22:45:52Z"
+    },
+    {
+     "pr": "kipi-system#1293",
+     "at": "2026-12-20T04:20:53Z"
+    },
+    {
+     "pr": "kipi-system#1340",
+     "at": "2026-12-21T19:09:09Z"
+    },
+    {
+     "pr": "kipi-system#1386",
+     "at": "2026-12-22T00:17:22Z"
+    },
+    {
+     "pr": "kipi-system#1404",
+     "at": "2026-12-22T02:50:23Z"
+    },
+    {
+     "pr": "kipi-system#1435",
+     "at": "2026-12-22T08:56:42Z"
+    },
+    {
+     "pr": "kipi-system#1454",
+     "at": "2026-12-22T11:55:22Z"
+    },
+    {
+     "pr": "kipi-system#1477",
+     "at": "2026-12-22T20:20:15Z"
+    }
+   ]
+  },
+  {
+   "id": "C04",
+   "name": "Each caller decides alone whether a model or login can answer",
+   "question": "Which runner can answer right now, asked in one place by every caller?",
+   "symptom": [
+    {
+     "log": ".config/kipi/linear-worker.log",
+     "re": "held while the second runner|gave no usable review"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "backup[- ]login",
+     "login failover|claude_failover",
+     "usage refused|out of usage",
+     "falls? (back )?to (Kimi|Ergo|routines|the Claude)",
+     "Bedrock (link|accepts|refus)",
+     "builds on the Claude seat",
+     "(account|login) plan",
+     "allow-account-switch|account module",
+     "Route ticket builds"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/fleet-run.sh",
+     "q-system/.q-system/scripts/claude_failover.py",
+     "chief/agent.py"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": {
+    "file": "rca-codex-down-holds-tickets-2026-12-23.md",
+    "whole_fix": "One chain row, walked by one function that both worker call sites use; the hold, its claim and its flag are deleted (ASK-3817)."
+   },
+   "fixes": [
+    {
+     "pr": "chief#187",
+     "at": "2026-10-20T21:04:42Z"
+    },
+    {
+     "pr": "chief#456",
+     "at": "2026-11-15T19:26:40Z"
+    },
+    {
+     "pr": "kipi-system#963",
+     "at": "2026-11-30T23:57:02Z"
+    },
+    {
+     "pr": "kipi-system#1282",
+     "at": "2026-12-19T21:43:08Z"
+    },
+    {
+     "pr": "chief#698",
+     "at": "2026-12-20T23:55:38Z"
+    },
+    {
+     "pr": "chief#701",
+     "at": "2026-12-21T00:21:17Z"
+    },
+    {
+     "pr": "chief#702",
+     "at": "2026-12-21T00:45:42Z"
+    },
+    {
+     "pr": "chief#703",
+     "at": "2026-12-21T00:52:40Z"
+    },
+    {
+     "pr": "kipi-system#1349",
+     "at": "2026-12-21T19:34:18Z"
+    },
+    {
+     "pr": "chief#770",
+     "at": "2026-12-22T00:07:15Z"
+    },
+    {
+     "pr": "kipi-system#1382",
+     "at": "2026-12-22T00:30:39Z"
+    },
+    {
+     "pr": "kipi-system#1457",
+     "at": "2026-12-22T11:43:05Z"
+    },
+    {
+     "pr": "kipi-system#1370",
+     "at": "2026-12-22T17:53:45Z"
+    },
+    {
+     "pr": "kipi-system#1473",
+     "at": "2026-12-22T18:42:31Z"
+    },
+    {
+     "pr": "chief#794",
+     "at": "2026-12-22T21:48:28Z"
+    }
+   ]
+  },
+  {
+   "id": "C05",
+   "name": "A pull request or ticket waits, and nobody checks that its next actor will act",
+   "question": "When will the named actor next run, and will it accept this item?",
+   "symptom": [
+    {
+     "log": ".config/kipi/linear-worker.log",
+     "re": "none of the \\d+ can be moved by a worker round"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "\\bWIP\\b",
+     "worker pick|the pick (skips|asks)|re-dispatch",
+     "started window|started ticket",
+     "re-?stack",
+     "auto-?merge[_ ]arm|arms auto-merge",
+     "next step",
+     "redrives?",
+     "without an exit|waits for, read"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/pr-owner.py",
+     "q-system/.q-system/scripts/automerge_arm.py",
+     "q-system/.q-system/scripts/review-redrive.py"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#906",
+     "at": "2026-11-27T23:14:48Z"
+    },
+    {
+     "pr": "kipi-system#1237",
+     "at": "2026-12-16T13:56:56Z"
+    },
+    {
+     "pr": "kipi-system#1297",
+     "at": "2026-12-20T06:46:35Z"
+    },
+    {
+     "pr": "kipi-system#1302",
+     "at": "2026-12-20T08:16:05Z"
+    },
+    {
+     "pr": "kipi-system#1307",
+     "at": "2026-12-20T21:33:41Z"
+    },
+    {
+     "pr": "kipi-system#1341",
+     "at": "2026-12-21T17:55:14Z"
+    },
+    {
+     "pr": "kipi-system#1343",
+     "at": "2026-12-21T18:21:35Z"
+    },
+    {
+     "pr": "kipi-system#1373",
+     "at": "2026-12-21T23:32:06Z"
+    },
+    {
+     "pr": "kipi-system#1384",
+     "at": "2026-12-22T00:53:45Z"
+    },
+    {
+     "pr": "kipi-system#1402",
+     "at": "2026-12-22T02:06:34Z"
+    },
+    {
+     "pr": "kipi-system#1437",
+     "at": "2026-12-22T09:14:08Z"
+    },
+    {
+     "pr": "kipi-system#1438",
+     "at": "2026-12-22T09:56:56Z"
+    },
+    {
+     "pr": "kipi-system#1455",
+     "at": "2026-12-22T11:31:35Z"
+    },
+    {
+     "pr": "kipi-system#1460",
+     "at": "2026-12-22T18:54:09Z"
+    }
+   ]
+  },
+  {
+   "id": "C06",
+   "name": "Review rounds do not converge",
+   "question": "What list must the first push carry so that round 1 can find everything?",
+   "symptom": [
+    {
+     "log": ".config/kipi/linear-worker.log",
+     "re": "^\\S+ release PR #\\d+ \\(cap\\)"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "later-round|delta rounds",
+     "cap rate",
+     "review-limit|reviewer rules",
+     "fix-in-PR|in-PR findings|fix-now gate",
+     "approved-past major",
+     "review-cap state"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/pr-review-agent.sh",
+     "q-system/.q-system/scripts/review-rounds.py"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#955",
+     "at": "2026-12-01T00:12:15Z"
+    },
+    {
+     "pr": "kipi-system#1041",
+     "at": "2026-12-08T20:36:34Z"
+    },
+    {
+     "pr": "kipi-system#1079",
+     "at": "2026-12-10T17:36:16Z"
+    },
+    {
+     "pr": "kipi-system#1097",
+     "at": "2026-12-11T21:25:40Z"
+    },
+    {
+     "pr": "kipi-system#1134",
+     "at": "2026-12-13T05:44:03Z"
+    },
+    {
+     "pr": "kipi-system#1202",
+     "at": "2026-12-15T19:39:25Z"
+    },
+    {
+     "pr": "kipi-system#1225",
+     "at": "2026-12-16T09:04:18Z"
+    },
+    {
+     "pr": "kipi-system#1324",
+     "at": "2026-12-21T07:11:17Z"
+    }
+   ]
+  },
+  {
+   "id": "C07",
+   "name": "Chief's live gate waits on a proof nothing produces",
+   "question": "For every item this gate will hold today, what produces the proof, and when?",
+   "symptom": [
+    {
+     "log": ".config/chief/logs/livegate.out.log",
+     "re": "^producers: [1-9]\\d* held with no producer",
+     "carry": true
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "live ?gate",
+     "LIVE(\\.py| check)|live[- ](receipt|proof|check)",
+     "canary",
+     "keyed PASS|PASS receipt"
+    ],
+    "files": [
+     "build/checks/LIVE.py",
+     "scripts/live_close_gate.py",
+     "scripts/passive_canary.py"
+    ],
+    "tickets": [],
+    "not_tickets": {
+     "ASK-3829": "The PRD OS issue runner and the One Road plan in kipi-system. 'live check' there is a field of a work order; nothing in it touches Chief's live gate, its receipts or its canary.",
+     "ASK-7470": "The turn order between repos in the fleet dispatcher. 'live check' there is the run_step field of its PRD OS spec, a grep of dispatch.log; nothing in it touches Chief."
+    }
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "chief#683",
+     "at": "2026-12-20T05:23:10Z"
+    },
+    {
+     "pr": "chief#686",
+     "at": "2026-12-20T05:40:57Z"
+    },
+    {
+     "pr": "chief#688",
+     "at": "2026-12-20T06:07:30Z"
+    },
+    {
+     "pr": "chief#706",
+     "at": "2026-12-21T01:33:33Z"
+    },
+    {
+     "pr": "chief#731",
+     "at": "2026-12-21T04:48:32Z"
+    },
+    {
+     "pr": "chief#756",
+     "at": "2026-12-21T17:55:22Z"
+    },
+    {
+     "pr": "chief#757",
+     "at": "2026-12-21T18:05:18Z"
+    },
+    {
+     "pr": "chief#761",
+     "at": "2026-12-21T22:19:22Z"
+    },
+    {
+     "pr": "chief#767",
+     "at": "2026-12-21T23:58:19Z"
+    },
+    {
+     "pr": "chief#769",
+     "at": "2026-12-21T23:58:57Z"
+    },
+    {
+     "pr": "chief#771",
+     "at": "2026-12-22T00:08:11Z"
+    },
+    {
+     "pr": "chief#772",
+     "at": "2026-12-22T00:23:00Z"
+    },
+    {
+     "pr": "chief#773",
+     "at": "2026-12-22T00:25:29Z"
+    },
+    {
+     "pr": "chief#783",
+     "at": "2026-12-22T01:35:33Z"
+    },
+    {
+     "pr": "chief#791",
+     "at": "2026-12-22T02:33:46Z"
+    },
+    {
+     "pr": "chief#798",
+     "at": "2026-12-22T04:05:39Z"
+    },
+    {
+     "pr": "chief#800",
+     "at": "2026-12-22T05:42:15Z"
+    },
+    {
+     "pr": "chief#804",
+     "at": "2026-12-22T08:51:52Z"
+    },
+    {
+     "pr": "chief#809",
+     "at": "2026-12-22T10:27:06Z"
+    },
+    {
+     "pr": "chief#811",
+     "at": "2026-12-22T10:38:14Z"
+    },
+    {
+     "pr": "chief#812",
+     "at": "2026-12-22T10:45:44Z"
+    }
+   ]
+  },
+  {
+   "id": "C08",
+   "name": "Tickets are created that no builder can fix",
+   "question": "What code change would make this line stop?",
+   "symptom": [
+    {
+     "log": ".local/state/kipi/useless-tickets.jsonl",
+     "re": "\"action\": \"canceled\""
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "no builder|builder can fix",
+     "ticket gate|ticket door",
+     "files (no|one|new) tickets?\\b|caps new tickets|one ticket per",
+     "digest(ed)?\\b.{0,30}alert|alert.{0,30}digest",
+     "intake (cap|budget)",
+     "precision floor",
+     "plan tickets",
+     "no ticket for"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/alert-to-linear.py",
+     "q-system/.q-system/scripts/exec_ticket_gate.py",
+     "chief/linear.py",
+     "chief/ticket_rule.py"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": {
+    "file": "rca-ask7789-ticket-rule-three-rounds-2026-12-22.md",
+    "whole_fix": "One shared decision that a producer states the defect and the code it is in, asked at every door (ASK-7789)."
+   },
+   "fixes": [
+    {
+     "pr": "kipi-system#934",
+     "at": "2026-12-01T02:49:02Z"
+    },
+    {
+     "pr": "kipi-system#1093",
+     "at": "2026-12-11T19:16:44Z"
+    },
+    {
+     "pr": "kipi-system#1109",
+     "at": "2026-12-12T19:55:20Z"
+    },
+    {
+     "pr": "kipi-system#1177",
+     "at": "2026-12-14T03:18:58Z"
+    },
+    {
+     "pr": "chief#535",
+     "at": "2026-12-16T00:52:27Z"
+    },
+    {
+     "pr": "chief#537",
+     "at": "2026-12-16T02:22:09Z"
+    },
+    {
+     "pr": "chief#539",
+     "at": "2026-12-16T05:01:33Z"
+    },
+    {
+     "pr": "chief#540",
+     "at": "2026-12-16T05:15:53Z"
+    },
+    {
+     "pr": "chief#542",
+     "at": "2026-12-16T07:30:00Z"
+    },
+    {
+     "pr": "kipi-system#1323",
+     "at": "2026-12-21T07:03:06Z"
+    },
+    {
+     "pr": "kipi-system#1328",
+     "at": "2026-12-21T07:37:03Z"
+    },
+    {
+     "pr": "kipi-system#1329",
+     "at": "2026-12-21T08:17:01Z"
+    },
+    {
+     "pr": "kipi-system#1364",
+     "at": "2026-12-21T22:41:55Z"
+    },
+    {
+     "pr": "kipi-system#1374",
+     "at": "2026-12-21T23:26:38Z"
+    },
+    {
+     "pr": "kipi-system#1378",
+     "at": "2026-12-21T23:36:49Z"
+    },
+    {
+     "pr": "kipi-system#1383",
+     "at": "2026-12-22T00:34:28Z"
+    },
+    {
+     "pr": "kipi-system#1389",
+     "at": "2026-12-22T00:46:18Z"
+    },
+    {
+     "pr": "kipi-system#1407",
+     "at": "2026-12-22T02:35:09Z"
+    },
+    {
+     "pr": "kipi-system#1416",
+     "at": "2026-12-22T07:22:29Z"
+    },
+    {
+     "pr": "kipi-system#1445",
+     "at": "2026-12-22T10:12:03Z"
+    },
+    {
+     "pr": "kipi-system#1448",
+     "at": "2026-12-22T10:27:42Z"
+    },
+    {
+     "pr": "kipi-system#1472",
+     "at": "2026-12-22T17:47:36Z"
+    },
+    {
+     "pr": "chief#823",
+     "at": "2026-12-22T19:12:16Z"
+    },
+    {
+     "pr": "kipi-system#1475",
+     "at": "2026-12-22T20:06:21Z"
+    }
+   ]
+  },
+  {
+   "id": "C09",
+   "name": "One checkout is edited by people, written by jobs and run as production",
+   "question": "Who else writes in this folder, and why does anything still run from it?",
+   "symptom": [
+    {
+     "log": ".config/kipi/job-pinned.log",
+     "re": "could not advance"
+    },
+    {
+     "log": ".local/state/kipi/kipi-system/logs/checkout-follow.out.log",
+     "re": " tick: (?!(?:(?:ok|busy|delegated|fetch-failed|missing|no-upstream|diverged|unlanded) \\d+(?:, )?)+$)"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "checkout-follow|follow_main",
+     "(running|human|behind|pinned|shared|diverged) checkout",
+     "pinned (kipi-system copy|trees?|session tree)",
+     "deployed runtime",
+     "(updater|sync) commits",
+     "deploy (runs|moves|installs)",
+     "behind origin"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/checkout-follow.py",
+     "q-system/.q-system/scripts/kipi-job-pinned.sh",
+     "q-system/.q-system/job-checkouts.json"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": {
+    "file": "rca-consulting-main-checkout-stale-2026-12-22.md",
+    "whole_fix": "Nothing runs from, or writes state into, a checkout people edit; callers use the deployed copy (ASK-7575)."
+   },
+   "fixes": [
+    {
+     "pr": "ASK_AI_consultant#727",
+     "at": "2026-12-02T05:53:44Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#829",
+     "at": "2026-12-09T01:54:29Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#830",
+     "at": "2026-12-09T01:54:35Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#837",
+     "at": "2026-12-09T23:32:50Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#842",
+     "at": "2026-12-10T04:25:21Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#854",
+     "at": "2026-12-11T01:34:31Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#871",
+     "at": "2026-12-12T00:07:48Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#927",
+     "at": "2026-12-14T18:50:58Z"
+    },
+    {
+     "pr": "kipi-system#1174",
+     "at": "2026-12-15T00:03:39Z"
+    },
+    {
+     "pr": "kipi-system#1191",
+     "at": "2026-12-15T02:34:31Z"
+    },
+    {
+     "pr": "kipi-system#1192",
+     "at": "2026-12-15T03:18:19Z"
+    },
+    {
+     "pr": "kipi-system#1193",
+     "at": "2026-12-15T03:32:37Z"
+    },
+    {
+     "pr": "kipi-system#1194",
+     "at": "2026-12-15T03:51:16Z"
+    },
+    {
+     "pr": "kipi-system#1195",
+     "at": "2026-12-15T05:48:49Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#949",
+     "at": "2026-12-15T06:06:17Z"
+    },
+    {
+     "pr": "kipi-system#1259",
+     "at": "2026-12-16T19:42:57Z"
+    },
+    {
+     "pr": "kipi-system#1236",
+     "at": "2026-12-18T12:31:26Z"
+    },
+    {
+     "pr": "chief#699",
+     "at": "2026-12-20T23:57:48Z"
+    },
+    {
+     "pr": "kipi-system#1337",
+     "at": "2026-12-21T08:52:02Z"
+    },
+    {
+     "pr": "kipi-system#1419",
+     "at": "2026-12-22T05:23:19Z"
+    },
+    {
+     "pr": "kipi-system#1444",
+     "at": "2026-12-22T10:00:52Z"
+    },
+    {
+     "pr": "kipi-system#1461",
+     "at": "2026-12-22T11:53:25Z"
+    },
+    {
+     "pr": "kipi-system#1462",
+     "at": "2026-12-22T12:00:22Z"
+    },
+    {
+     "pr": "chief#830",
+     "at": "2026-12-22T21:36:05Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#1097",
+     "at": "2026-12-22T21:46:16Z"
+    },
+    {
+     "pr": "kipi-system#1480",
+     "at": "2026-12-22T21:55:57Z"
+    }
+   ]
+  },
+  {
+   "id": "C10",
+   "name": "A red test reaches main, and nobody who can act sees it",
+   "question": "Which merge made this red, and why did its own check not run that test?",
+   "symptom": [
+    {
+     "log": ".local/state/kipi/review-outcome-watch.jsonl",
+     "re": "\"nightly_red\": \\[\\{"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "tests that own|owning tests",
+     "nightly",
+     "main (is )?red|main green|red suite",
+     "verify_select|selection over|CI pick",
+     "declare test_"
+    ],
+    "files": [
+     "q-system/.q-system/verify_select.py",
+     ".github/workflows/*"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "ASK_AI_consultant#714",
+     "at": "2026-12-01T19:58:56Z"
+    },
+    {
+     "pr": "kipi-system#1084",
+     "at": "2026-12-10T18:55:00Z"
+    },
+    {
+     "pr": "kipi-system#1086",
+     "at": "2026-12-10T20:03:37Z"
+    },
+    {
+     "pr": "kipi-system#1088",
+     "at": "2026-12-10T22:11:07Z"
+    },
+    {
+     "pr": "kipi-system#1094",
+     "at": "2026-12-11T19:08:24Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#897",
+     "at": "2026-12-13T02:59:43Z"
+    },
+    {
+     "pr": "chief#534",
+     "at": "2026-12-15T23:39:42Z"
+    },
+    {
+     "pr": "chief#582",
+     "at": "2026-12-16T19:09:21Z"
+    },
+    {
+     "pr": "chief#589",
+     "at": "2026-12-16T20:14:24Z"
+    },
+    {
+     "pr": "kipi-system#1336",
+     "at": "2026-12-21T08:38:52Z"
+    },
+    {
+     "pr": "kipi-system#1339",
+     "at": "2026-12-21T18:52:34Z"
+    },
+    {
+     "pr": "kipi-system#1450",
+     "at": "2026-12-22T11:22:53Z"
+    },
+    {
+     "pr": "chief#820",
+     "at": "2026-12-22T17:49:25Z"
+    },
+    {
+     "pr": "kipi-system#1470",
+     "at": "2026-12-22T18:13:20Z"
+    },
+    {
+     "pr": "kipi-system#1474",
+     "at": "2026-12-22T18:45:16Z"
+    }
+   ]
+  },
+  {
+   "id": "C11",
+   "name": "Tests measure the machine and not the change",
+   "question": "What stops the next test from reaching the clock, the network or a live file?",
+   "symptom": [
+    {
+     "log": ".local/state/kipi/review-outcome-watch.jsonl",
+     "re": "\"class\": \"flaky\""
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "wall clock|real clock|date bomb|suite clock|pinned test ticks",
+     "flaky",
+     "tests? .{0,40}(overshoots|under load)|load-aware",
+     "one run per machine",
+     "no test writes the real|tests cannot start a real",
+     "test\\'s tmp|reloaded bot|module per test"
+    ],
+    "files": [
+     "tests/conftest.py",
+     "conftest.py"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "ASK_AI_consultant#697",
+     "at": "2026-11-30T23:54:52Z"
+    },
+    {
+     "pr": "chief#487",
+     "at": "2026-12-03T00:58:30Z"
+    },
+    {
+     "pr": "kipi-system#983",
+     "at": "2026-12-04T20:13:39Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#793",
+     "at": "2026-12-05T20:08:32Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#863",
+     "at": "2026-12-11T19:00:47Z"
+    },
+    {
+     "pr": "kipi-system#1225",
+     "at": "2026-12-16T09:04:18Z"
+    },
+    {
+     "pr": "chief#545",
+     "at": "2026-12-16T19:34:41Z"
+    },
+    {
+     "pr": "chief#592",
+     "at": "2026-12-16T20:50:50Z"
+    },
+    {
+     "pr": "kipi-system#1262",
+     "at": "2026-12-17T00:33:10Z"
+    },
+    {
+     "pr": "chief#685",
+     "at": "2026-12-20T05:32:41Z"
+    },
+    {
+     "pr": "kipi-system#1353",
+     "at": "2026-12-21T20:17:57Z"
+    },
+    {
+     "pr": "chief#806",
+     "at": "2026-12-22T10:04:29Z"
+    },
+    {
+     "pr": "chief#813",
+     "at": "2026-12-22T12:11:47Z"
+    },
+    {
+     "pr": "chief#816",
+     "at": "2026-12-22T17:30:32Z"
+    },
+    {
+     "pr": "chief#819",
+     "at": "2026-12-22T17:45:16Z"
+    },
+    {
+     "pr": "chief#824",
+     "at": "2026-12-22T18:59:20Z"
+    },
+    {
+     "pr": "chief#823",
+     "at": "2026-12-22T19:12:16Z"
+    },
+    {
+     "pr": "chief#829",
+     "at": "2026-12-22T21:30:37Z"
+    }
+   ]
+  },
+  {
+   "id": "C12",
+   "name": "A safety check refuses, and cannot tell bad from not measured",
+   "question": "If this check cannot measure, what keeps running, and what repairs it?",
+   "symptom": [
+    {
+     "log": ".config/kipi/dispatch.log",
+     "re": "hook parity with the skeleton is incomplete"
+    },
+    {
+     "log": ".config/kipi/dispatch.log",
+     "re": "FAIL branch-protection: could not read the default branch"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "re-?prob(e|es)\\b|\\bprobe",
+     "hook[- ]parity",
+     "rule[_-]gate",
+     "tripwire",
+     "preflight"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/repo-preflight.sh",
+     "chief/skills.py"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "chief#484",
+     "at": "2026-11-26T00:31:42Z"
+    },
+    {
+     "pr": "chief#494",
+     "at": "2026-12-08T20:48:24Z"
+    },
+    {
+     "pr": "kipi-system#1105",
+     "at": "2026-12-12T03:26:30Z"
+    },
+    {
+     "pr": "kipi-system#1172",
+     "at": "2026-12-14T01:50:16Z"
+    },
+    {
+     "pr": "kipi-system#1247",
+     "at": "2026-12-16T18:29:56Z"
+    },
+    {
+     "pr": "chief#593",
+     "at": "2026-12-16T21:16:44Z"
+    },
+    {
+     "pr": "kipi-system#1260",
+     "at": "2026-12-16T23:18:44Z"
+    },
+    {
+     "pr": "chief#694",
+     "at": "2026-12-20T18:43:15Z"
+    },
+    {
+     "pr": "chief#698",
+     "at": "2026-12-20T23:55:38Z"
+    },
+    {
+     "pr": "chief#729",
+     "at": "2026-12-21T04:24:16Z"
+    },
+    {
+     "pr": "chief#736",
+     "at": "2026-12-21T04:45:10Z"
+    },
+    {
+     "pr": "kipi-system#1367",
+     "at": "2026-12-21T23:02:26Z"
+    },
+    {
+     "pr": "chief#770",
+     "at": "2026-12-22T00:07:15Z"
+    },
+    {
+     "pr": "chief#774",
+     "at": "2026-12-22T00:28:39Z"
+    },
+    {
+     "pr": "kipi-system#1401",
+     "at": "2026-12-22T02:02:12Z"
+    }
+   ]
+  },
+  {
+   "id": "C13",
+   "name": "Watchers measure activity and end in a message",
+   "question": "What changes, by itself, in the hour after this turns red?",
+   "symptom": [],
+   "target": 0,
+   "match": {
+    "words": [
+     "stall-(sweep|check)",
+     "throughput watch",
+     "critical-stall|idle one raises",
+     "detectors? ",
+     "did nothing go RED",
+     "not a sweep pass|failed sweep\\'s reason"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/stall-check.py",
+     "q-system/.q-system/scripts/stall-sweep.py",
+     "q-system/.q-system/scripts/queue-throughput-watch.py",
+     "q-system/.q-system/scripts/critical-stall.py"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#1085",
+     "at": "2026-12-10T20:19:25Z"
+    },
+    {
+     "pr": "kipi-system#1091",
+     "at": "2026-12-11T19:31:50Z"
+    },
+    {
+     "pr": "kipi-system#1296",
+     "at": "2026-12-20T07:02:41Z"
+    },
+    {
+     "pr": "kipi-system#1319",
+     "at": "2026-12-21T04:56:08Z"
+    },
+    {
+     "pr": "kipi-system#1320",
+     "at": "2026-12-21T05:00:57Z"
+    },
+    {
+     "pr": "kipi-system#1331",
+     "at": "2026-12-21T08:18:49Z"
+    },
+    {
+     "pr": "kipi-system#1338",
+     "at": "2026-12-21T17:36:58Z"
+    },
+    {
+     "pr": "kipi-system#1359",
+     "at": "2026-12-21T22:08:22Z"
+    },
+    {
+     "pr": "kipi-system#1449",
+     "at": "2026-12-22T10:36:52Z"
+    },
+    {
+     "pr": "kipi-system#1451",
+     "at": "2026-12-22T11:00:19Z"
+    },
+    {
+     "pr": "kipi-system#1450",
+     "at": "2026-12-22T11:22:53Z"
+    }
+   ]
+  },
+  {
+   "id": "C14",
+   "name": "A merge marks the ticket Done, whatever is left",
+   "question": "Does this merge finish the ticket, and is the merged thing loaded where it runs?",
+   "symptom": [],
+   "target": 0,
+   "match": {
+    "words": [
+     "done ticket",
+     "Done on a plan merge",
+     "goes back to (Backlog|In Review)",
+     "refuses .{0,40}\\bdone\\b"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/linear-not-done-reopen.py"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#661",
+     "at": "2026-11-08T23:21:33Z"
+    },
+    {
+     "pr": "kipi-system#1093",
+     "at": "2026-12-11T19:16:44Z"
+    },
+    {
+     "pr": "chief#683",
+     "at": "2026-12-20T05:23:10Z"
+    },
+    {
+     "pr": "chief#731",
+     "at": "2026-12-21T04:48:32Z"
+    },
+    {
+     "pr": "kipi-system#1454",
+     "at": "2026-12-22T11:55:22Z"
+    }
+   ]
+  },
+  {
+   "id": "C15",
+   "name": "The disk fills with folders nobody owns",
+   "question": "What may one run leave behind, and what fails when it leaves more?",
+   "symptom": [
+    {
+     "log": ".config/kipi/dispatch.log",
+     "re": "DISK FLOOR:"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "reaper",
+     "janitor",
+     "disk (floor|stops|alarms|low)|low-disk",
+     "temp folders?",
+     "removes the worker tree|orphaned trees"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/worktree-reaper.py",
+     "q-system/.q-system/scripts/disk_janitor.py"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": {
+    "file": "rca-cleanup-misses-trees-2026-12-22.md",
+    "whole_fix": "The cleanup jobs take what they consider from the record that already knows: git's own worktree list for trees, the session id for scratch folders, git's stored bytes for documents. What they leave out is a written list, and what they could not read is counted."
+   },
+   "fixes": [
+    {
+     "pr": "kipi-system#556",
+     "at": "2026-10-23T16:37:54Z"
+    },
+    {
+     "pr": "kipi-system#983",
+     "at": "2026-12-04T20:13:39Z"
+    },
+    {
+     "pr": "kipi-system#992",
+     "at": "2026-12-05T00:48:31Z"
+    },
+    {
+     "pr": "kipi-system#997",
+     "at": "2026-12-05T01:45:42Z"
+    },
+    {
+     "pr": "kipi-system#1220",
+     "at": "2026-12-16T03:49:37Z"
+    },
+    {
+     "pr": "kipi-system#1251",
+     "at": "2026-12-16T17:46:25Z"
+    },
+    {
+     "pr": "kipi-system#1283",
+     "at": "2026-12-19T22:27:31Z"
+    },
+    {
+     "pr": "kipi-system#1327",
+     "at": "2026-12-21T07:23:14Z"
+    },
+    {
+     "pr": "kipi-system#1342",
+     "at": "2026-12-21T18:17:21Z"
+    },
+    {
+     "pr": "kipi-system#1348",
+     "at": "2026-12-21T19:13:14Z"
+    },
+    {
+     "pr": "kipi-system#1354",
+     "at": "2026-12-21T20:36:23Z"
+    },
+    {
+     "pr": "kipi-system#1352",
+     "at": "2026-12-21T20:46:27Z"
+    },
+    {
+     "pr": "kipi-system#1360",
+     "at": "2026-12-21T21:39:19Z"
+    },
+    {
+     "pr": "kipi-system#1403",
+     "at": "2026-12-22T02:16:37Z"
+    },
+    {
+     "pr": "kipi-system#1465",
+     "at": "2026-12-22T12:16:58Z"
+    },
+    {
+     "pr": "kipi-system#1464",
+     "at": "2026-12-22T16:49:08Z"
+    },
+    {
+     "pr": "kipi-system#1476",
+     "at": "2026-12-22T19:28:50Z"
+    },
+    {
+     "pr": "kipi-system#1478",
+     "at": "2026-12-22T20:35:07Z"
+    }
+   ]
+  },
+  {
+   "id": "C16",
+   "name": "A limit is lifted in one place and lives on in another",
+   "question": "Where else does this limit live, and what brings it back?",
+   "symptom": [
+    {
+     "log": ".config/kipi/usage-pacer.out",
+     "re": "PAUSE account at .*weekly cap \\d\\d%"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "daily[- ](cap|API-credit)",
+     "ready cap|at most \\d+ ready",
+     "caps? the founder ruled",
+     "bills the plan",
+     "capacity passes"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/kipi-dispatch.sh",
+     "q-system/.q-system/scripts/usage-pacer.py"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#1014",
+     "at": "2026-12-05T18:41:33Z"
+    },
+    {
+     "pr": "kipi-system#1018",
+     "at": "2026-12-05T21:44:57Z"
+    },
+    {
+     "pr": "kipi-system#1213",
+     "at": "2026-12-15T23:54:52Z"
+    },
+    {
+     "pr": "kipi-system#1295",
+     "at": "2026-12-20T06:28:01Z"
+    },
+    {
+     "pr": "kipi-system#1298",
+     "at": "2026-12-20T07:00:44Z"
+    },
+    {
+     "pr": "kipi-system#1311",
+     "at": "2026-12-21T00:43:44Z"
+    },
+    {
+     "pr": "kipi-system#1391",
+     "at": "2026-12-22T01:20:35Z"
+    },
+    {
+     "pr": "kipi-system#1441",
+     "at": "2026-12-22T09:22:55Z"
+    }
+   ]
+  },
+  {
+   "id": "C17",
+   "name": "Scripts pass the check and do not parse on this Mac",
+   "question": "Does every fleet shell script parse under /bin/bash here? verify.sh already checks every tracked .sh, with Homebrew bash 5 instead of /bin/bash 3.2.",
+   "symptom": [
+    {
+     "log": ".config/kipi/linear-worker.log",
+     "re": "^/\\S+\\.sh: line \\d+: syntax error near",
+     "carry": true
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "bash 3\\.2|parses? under (macOS )?/bin/bash"
+    ],
+    "files": [
+     "q-system/.q-system/verify.sh"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#1380",
+     "at": "2026-12-21T23:55:15Z"
+    },
+    {
+     "pr": "kipi-system#1395",
+     "at": "2026-12-22T00:58:38Z"
+    },
+    {
+     "pr": "kipi-system#1458",
+     "at": "2026-12-22T11:45:27Z"
+    }
+   ]
+  },
+  {
+   "id": "C18",
+   "name": "Session lane marks hold fleet tickets",
+   "question": "Is the session that holds this mark still working on it right now?",
+   "symptom": [],
+   "target": 0,
+   "match": {
+    "words": [
+     "lane[- ]mark(er)?",
+     "ended lane",
+     "hand lane"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/lane-mark.py"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#1103",
+     "at": "2026-12-12T00:34:40Z"
+    },
+    {
+     "pr": "kipi-system#1341",
+     "at": "2026-12-21T17:55:14Z"
+    },
+    {
+     "pr": "kipi-system#1437",
+     "at": "2026-12-22T09:14:08Z"
+    },
+    {
+     "pr": "kipi-system#1455",
+     "at": "2026-12-22T11:31:35Z"
+    }
+   ]
+  },
+  {
+   "id": "C19",
+   "name": "Hold labels with nothing that clears them",
+   "question": "What produces the thing this hold waits for, and when?",
+   "symptom": [
+    {
+     "log": ".config/kipi/linear-worker.log",
+     "re": "issue\\(s\\) held at blocked:capability"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "blocked:capability",
+     "capability re-?test",
+     "hold label"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/capability-expiry.py"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#1393",
+     "at": "2026-12-22T00:49:48Z"
+    }
+   ]
+  },
+  {
+   "id": "C20",
+   "name": "The second review seat never answers",
+   "question": "Which second seat can answer this head now, and what releases the hold when none can?",
+   "symptom": [
+    {
+     "log": ".config/kipi/cap-ladder.out",
+     "re": "no second-seat verdict"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "second[- ]seat",
+     "risk hold",
+     "second signal|approval by risk"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/review-risk-lib.sh",
+     "q-system/.q-system/scripts/review-tier.py"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#1333",
+     "at": "2026-12-21T08:24:59Z"
+    },
+    {
+     "pr": "kipi-system#1372",
+     "at": "2026-12-21T23:13:03Z"
+    },
+    {
+     "pr": "kipi-system#1396",
+     "at": "2026-12-22T01:23:47Z"
+    },
+    {
+     "pr": "kipi-system#1400",
+     "at": "2026-12-22T01:57:42Z"
+    },
+    {
+     "pr": "kipi-system#1426",
+     "at": "2026-12-22T06:54:56Z"
+    },
+    {
+     "pr": "kipi-system#1443",
+     "at": "2026-12-22T10:02:47Z"
+    },
+    {
+     "pr": "kipi-system#1442",
+     "at": "2026-12-22T10:59:34Z"
+    },
+    {
+     "pr": "kipi-system#1458",
+     "at": "2026-12-22T11:45:27Z"
+    },
+    {
+     "pr": "kipi-system#1453",
+     "at": "2026-12-22T12:01:31Z"
+    }
+   ]
+  },
+  {
+   "id": "C21",
+   "name": "Each door decides alone which tests run and where",
+   "question": "Has GitHub already run this test on this code, and if so, why does this door run it again?",
+   "symptom": [
+    {
+     "log": ".local/state/kipi/ticket-repeats.jsonl",
+     "re": "\"where\": \"mac\""
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "(runs?|only) (only )?the (owning )?tests (its|a|the) (diff|change)|runs only the owning tests",
+     "(whole|full)[- ]suite (run|fits)|runs its naming tests, not the suite",
+     "tested once, on GitHub|GitHub passes|passes (from|on) GitHub",
+     "always[- ]run(ning)? (set|tests?)|instead of always running",
+     "runs its (declared )?tests (on|in) (up to|a bounded)|one run per machine",
+     "repeats? (its|the|a) (checks?|tests?) .{0,30}on the Mac"
+    ],
+    "files": [
+     "plugins/kipi-dsse/scripts/issue_runner.py",
+     "plugins/kipi-dsse/scripts/ticket_passes.py",
+     "q-system/.q-system/scripts/change-size.py",
+     "q-system/.q-system/scripts/capability-gate.py",
+     "q-system/.q-system/verify.sh",
+     ".github/workflows/validate.yml"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": {
+    "file": "rca-each-door-decides-its-own-tests-2026-12-23.md",
+    "whole_fix": "A test run is proven once, by GitHub, and every door reads that proof: the commit, the ticket runner, and GitHub's own pick by a derived declaration (ASK-7804)."
+   },
+   "fixes": [
+    {
+     "pr": "ASK_AI_consultant#139",
+     "at": "2026-09-20T01:03:32Z"
+    },
+    {
+     "pr": "kipi-system#377",
+     "at": "2026-09-20T05:20:08Z"
+    },
+    {
+     "pr": "kipi-system#385",
+     "at": "2026-09-20T06:24:12Z"
+    },
+    {
+     "pr": "kipi-system#490",
+     "at": "2026-10-01T05:32:42Z"
+    },
+    {
+     "pr": "kipi-system#491",
+     "at": "2026-10-01T06:30:03Z"
+    },
+    {
+     "pr": "kipi-system#500",
+     "at": "2026-10-02T05:08:22Z"
+    },
+    {
+     "pr": "kipi-system#900",
+     "at": "2026-11-27T12:18:29Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#866",
+     "at": "2026-12-11T20:10:49Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#946",
+     "at": "2026-12-15T05:33:17Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#1013",
+     "at": "2026-12-17T14:52:58Z"
+    },
+    {
+     "pr": "kipi-system#1541",
+     "at": "2026-12-24T00:58:44Z"
+    }
+   ]
+  },
+  {
+   "id": "C23",
+   "name": "A repo with ready work is passed over",
+   "question": "Which repo has the next turn, and does every way to start a run move it?",
+   "symptom": [
+    {
+     "log": ".config/kipi/dispatch.log",
+     "re": "turn: uneven: \\S+ started \\d+ runs in a row"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "repos? take turns|turn order|the turn moves",
+     "fills every free (repo|lane)",
+     "enters? a free repo|ends a repo's turn",
+     "repo rotation|dispatch cursor"
+    ],
+    "files": [
+     "kipi-dispatch.sh",
+     "kipi-dispatch-pinned.sh"
+    ],
+    "tickets": [
+     "ASK-7470"
+    ],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#650",
+     "at": "2026-11-08T17:30:41Z"
+    },
+    {
+     "pr": "kipi-system#660",
+     "at": "2026-11-08T21:35:12Z"
+    },
+    {
+     "pr": "kipi-system#1298",
+     "at": "2026-12-20T07:00:44Z"
+    },
+    {
+     "pr": "kipi-system#1530",
+     "at": "2026-12-23T22:06:21Z"
+    }
+   ]
+  }
+ ]
+}

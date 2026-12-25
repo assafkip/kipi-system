@@ -86,7 +86,14 @@ export KIPI_DISPATCH_LIVE_PATTERN="FIXTURETAG converge"
 # per spawn, which is what the first run of this file did. Detaching the fds is
 # what makes the pid readable immediately.
 spawn_fake_converge() {
-  bash -c 'exec -a "FIXTURETAG converge.sh --issue '"$1"' --max-rounds 3" sleep 60' >/dev/null 2>&1 &
+  # NOT `converge.sh` IN THE ARGV (PR #1216, validate run on 0076c49c). The
+  # capability gate runs suites concurrently, and every OTHER dispatch suite counts
+  # with the default pattern `converge\.sh --issue` over the global process table.
+  # A fake named converge.sh here read there as a live run: disk-floor case 4 and
+  # fill-verdict case 2 hit "skip: 1 converge run(s) live" and went red. This name
+  # still matches this suite's own FIXTURETAG pattern and the `--issue N` identity
+  # check, and matches nobody else's.
+  bash -c 'exec -a "FIXTURETAG converge-fixture --issue '"$1"' --max-rounds 3" sleep 60' >/dev/null 2>&1 &
   echo $! >> "$WORK/pids"
   echo $!
 }
@@ -111,10 +118,10 @@ echo "== 1. a live run in one repo does not hide the others =="
 PID_A="$(spawn_fake_converge ASK-100)"
 record_live_run "$PID_A" "ASK-100" "/repos/alpha"
 OUT="$(live_repos)"
-printf '%s\n' "$OUT" | grep -qxF -- "/repos/alpha" \
+grep -qxF -- "/repos/alpha" <<<"$OUT" \
   && ok "the repo holding a live run is reported" \
   || bad "a live run was not attributed to its repo (got: $OUT)"
-printf '%s\n' "$OUT" | grep -qxF -- "/repos/beta" \
+grep -qxF -- "/repos/beta" <<<"$OUT" \
   && bad "a repo with NO live run was reported as busy" \
   || ok "a repo with no live run is absent"
 
@@ -125,7 +132,7 @@ sed -n '/^LIVE_REPOS="\$(live_repos)"$/,/^# --- END REPO SELECTION ---$/p' "$DIS
 # Ending the cut at PICKEOF stopped one line short of the fallback, so the suite
 # tested a loop that could never fall back and blamed the code. Assert both
 # halves are present -- the skip AND the fallback.
-for sym in 'one run per repo' 'no free repo this cycle'; do
+for sym in 'a free repo goes first' 'no free repo this cycle'; do
   grep -q "$sym" "$LOOPF" \
     || { echo "FATAL: '$sym' missing from the selection-loop extract of $DISPATCH" >&2; exit 1; }
 done
@@ -138,29 +145,38 @@ run_selection() {
     . "'"$HELPERS"'"
     TARGET_NAME=""
     . "'"$LOOPF"'"
-    echo "PICKED=$TARGET_NAME"
+    echo "PICKED=$TARGET_NAME SHARED=$SHARED_NAME"
   '
 }
 SEL="$(run_selection "$(printf 'alpha\t/repos/alpha\nbeta\t/repos/beta\n')")"
-echo "$SEL" | grep -q 'PICKED=beta' \
+grep -q 'PICKED=beta' <<<"$SEL" \
   && ok "alpha is busy, so beta is dispatched -- the fleet does not stall" \
   || bad "the busy repo was not skipped to the next one (got: $SEL)"
-echo "$SEL" | grep -q 'one run per repo' \
+grep -q 'a free repo goes first' <<<"$SEL" \
   && ok "the skip states WHY, so the log explains the decision" \
   || bad "the skip was silent"
 
-echo "== 3. a LONE busy repo is NOT taken -- one run per repo is absolute =="
-# Founder decision 2026-08-15 (ASK-811): asked whether two agents may work one
-# repo at once, the answer was "no, only one per repo". The fallback that used to
-# take a busy repo when it was the only candidate is GONE. A cycle that finds
-# every repo busy enters nothing and retries on the next tick.
+echo "== 3. a LONE busy repo is never a free pick, only a parallel-lane CANDIDATE =="
+# ASK-811 (2026-08-15) held one run per repo because dispatch could not see files.
+# RULE-2026-12-15-PARALLEL (ASK-7123) supersedes it in part: the busy repo is
+# remembered as SHARED_NAME, and a second run starts there only after
+# parallel_eligibility.py rules the pick independent (that gate is tested in
+# q-system/.q-system/tests/test_parallel_eligibility.py). The loop itself must
+# still never hand the busy repo out as an ordinary TARGET.
 SEL_ONE="$(run_selection "$(printf 'alpha\t/repos/alpha\n')")"
-echo "$SEL_ONE" | grep -q 'PICKED=alpha' \
-  && bad "a second run was allowed in the SAME repo" "the founder's rule is one per repo (got: $SEL_ONE)" \
-  || ok "alpha alone and busy yields no pick -- no second agent in one repo"
-echo "$SEL_ONE" | grep -q 'no free repo this cycle' \
+grep -q 'PICKED=alpha' <<<"$SEL_ONE" \
+  && bad "the busy repo came out as an ordinary pick, bypassing the parallel gate (got: $SEL_ONE)" \
+  || ok "alpha alone and busy yields no ordinary pick"
+grep -q 'SHARED=alpha' <<<"$SEL_ONE" \
+  && ok "alpha is offered as a parallel-lane candidate, so the gate gets asked" \
+  || bad "the busy repo was not offered for a parallel lane (got: $SEL_ONE)"
+grep -q 'no free repo this cycle' <<<"$SEL_ONE" \
   && ok "the idle cycle says WHY, so it is a deferral and not a silent stall" \
   || bad "the idle cycle was silent" "an operator cannot tell it from a hang (got: $SEL_ONE)"
+SEL_FREE="$(run_selection "$(printf 'alpha\t/repos/alpha\nbeta\t/repos/beta\n')")"
+grep -q 'PICKED=beta SHARED=alpha' <<<"$SEL_FREE" \
+  && ok "a free repo still wins over a parallel lane in a busy one" \
+  || bad "the free repo did not win (got: $SEL_FREE)"
 
 echo "== 4. MUTATION: break the skip and case 2 must go RED =="
 MUT="$WORK/loop-mutant.sh"
@@ -174,7 +190,7 @@ MUT_OUT="$(PICKS="$(printf 'alpha\t/repos/alpha\nbeta\t/repos/beta\n')" bash -c 
   . "'"$MUT"'"
   echo "PICKED=$TARGET_NAME"
 ')"
-echo "$MUT_OUT" | grep -q 'PICKED=alpha' \
+grep -q 'PICKED=alpha' <<<"$MUT_OUT" \
   && ok "with the skip removed the busy repo IS picked -- case 2 is load-bearing" \
   || bad "the mutant behaved identically, so case 2 proves nothing (got: $MUT_OUT)"
 
@@ -198,7 +214,7 @@ echo "== 7. path matching is EXACT, not substring =="
 PID_D="$(spawn_fake_converge ASK-200)"
 record_live_run "$PID_D" "ASK-200" "/repos/foo"
 SEL2="$(run_selection "$(printf 'foobar\t/repos/foo-bar\n')")"
-echo "$SEL2" | grep -q 'PICKED=foobar' \
+grep -q 'PICKED=foobar' <<<"$SEL2" \
   && ok "/repos/foo being busy does not suppress /repos/foo-bar" \
   || bad "a prefix match starved an unrelated repo (got: $SEL2)"
 kill "$PID_D" 2>/dev/null; wait "$PID_D" 2>/dev/null
@@ -224,7 +240,7 @@ echo "== 9. an UNATTRIBUTED live run does NOT stall the fleet =="
 # Unattributed simply means "not known-busy".
 PID_H="$(spawn_fake_converge ASK-500)"       # live, deliberately NOT recorded
 SEL_U="$(run_selection "$(printf 'beta\t/repos/beta\n')")"
-echo "$SEL_U" | grep -q 'PICKED=beta' \
+grep -q 'PICKED=beta' <<<"$SEL_U" \
   && ok "a run this script never launched does not stop an unrelated repo" \
   || bad "an unattributed run stalled the fleet (got: $SEL_U)"
 kill "$PID_H" 2>/dev/null; wait "$PID_H" 2>/dev/null
@@ -261,6 +277,19 @@ MINE="$(live_converges)"; MINE="${MINE:-0}"
   || bad "a dispatch-launched re-review escaped the cap" "it spends a claude -p pair unbounded"
 kill "$PID_X" 2>/dev/null; wait "$PID_X" 2>/dev/null
 
+echo "== 10b. one converge run counts once, whatever subshells it has open =="
+# The real shape: bash forks for a $(...), and each fork shows the same command line.
+mkdir -p "$WORK/fx"
+printf '#!/bin/bash\nx="$( (sleep 20; echo a) | cat; echo done)"\n' > "$WORK/fx/converge.sh"
+count_fx() { ( . "$HELPERS"; LIVE_PATTERN="^bash $WORK/fx/converge[.]sh --issue"; LIVE_LEDGER=/dev/null; live_converges ); }
+bash "$WORK/fx/converge.sh" --issue ASK-901 & FX1=$!
+bash "$WORK/fx/converge.sh" --issue ASK-902 & FX2=$!
+sleep 1
+ONCE="$(count_fx)"; FORKS="$(pgrep -f "$WORK/fx/converge[.]sh --issue" | grep -c .)"
+[ "$ONCE" = "2" ] && ok "two runs count as 2" || bad "two runs count as 2" "got $ONCE"
+[ "$FORKS" -gt 2 ] && ok "a count of every match says $FORKS, so the case is load-bearing" || bad "the fixture opens no subshell" "got $FORKS"
+pkill -f "$WORK/fx/converge[.]sh" 2>/dev/null; wait "$FX1" "$FX2" 2>/dev/null
+
 echo "== 11. a FAILED ledger write is loud, not silently successful =="
 # An unwritten row silently disables per-repo exclusion for that repo. Point the
 # ledger at an unwritable path and require a non-zero return plus a said reason.
@@ -275,7 +304,7 @@ RC_OUT="$(
     record_live_run 1234 ASK-700 /repos/delta && echo "RETURNED_OK" || echo "RETURNED_FAIL"
   '
 )"
-echo "$RC_OUT" | grep -q RETURNED_FAIL \
+grep -q RETURNED_FAIL <<<"$RC_OUT" \
   && ok "an unwritable ledger returns failure instead of a silent success" \
   || bad "a failed ledger write reported success" "per-repo exclusion would be off with nothing saying so"
 grep -q 'LEDGER WRITE FAILED' "$SAID" 2>/dev/null \
@@ -301,6 +330,23 @@ live_repos | grep -qxF -- "/repos/exact" \
   && ok "T12-neg the exact id still matches (the guard did not go blind)" \
   || bad "T12-neg the assertion CAN fail" "bounding the match broke legitimate identity"
 kill "$PID_P" 2>/dev/null; wait "$PID_P" 2>/dev/null
+
+echo "== 13. live_issues_in names every LIVE issue in ONE repo (RULE-2026-12-15-PARALLEL) =="
+# The parallel-lane gate compares the pick against this list. A missing issue
+# reads as "nothing to conflict with", so the list must be complete for the repo
+# and must not borrow issues from another repo or a dead row.
+PID_Q="$(spawn_fake_converge ASK-300)"; PID_R="$(spawn_fake_converge ASK-301)"
+PID_S="$(spawn_fake_converge ASK-302)"; PID_T="$(spawn_fake_converge ASK-303)"
+record_live_run "$PID_Q" "ASK-300" "/repos/lane"
+record_live_run "$PID_R" "ASK-301" "/repos/lane"
+record_live_run "$PID_S" "ASK-302" "/repos/other"
+record_live_run "$PID_T" "ASK-303" "/repos/lane"
+kill "$PID_T" 2>/dev/null; wait "$PID_T" 2>/dev/null
+GOT="$(live_issues_in /repos/lane)"
+[ "$GOT" = "ASK-300,ASK-301" ] \
+  && ok "both live issues in /repos/lane, none from /repos/other, not the dead ASK-303" \
+  || bad "live_issues_in /repos/lane gave '$GOT', want 'ASK-300,ASK-301'"
+kill "$PID_Q" "$PID_R" "$PID_S" 2>/dev/null; wait "$PID_Q" "$PID_R" "$PID_S" 2>/dev/null
 
 echo
 echo "-------- $PASS passed, $FAIL failed --------"

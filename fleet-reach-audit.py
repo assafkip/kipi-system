@@ -18,14 +18,23 @@ hand-transcribed copy is how the audit and the guard would come to disagree
 about what is blocking.
 
 Writes nothing anywhere. Every git call is a read.
+
+THE ONE EXCEPTION, and it is opt-in: `--gates` (ASK-3621). It runs each
+target's OWN pre-commit gates (lefthook.yml) in a scratch worktree of its HEAD
+and reports a red gate by NAME as verdict BLOCKED-GATE, so the updater can
+refuse the target before it writes a byte. The scratch worktree is created under
+the system temp dir and removed in a `finally`; nothing in the target's working
+tree or index is touched.
 """
 
 import argparse
 import json
+import os
 import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 
 SKELETON = pathlib.Path(__file__).resolve().parent
 
@@ -176,7 +185,45 @@ def blob_sha(repo, path, source):
     return git(repo, "hash-object", "--", str(full)).strip()
 
 
-def classify(repo, path, staged, skel_blobs):
+def stanza_tracked(repo, skeleton, spec):
+    """Tracked paths the skeleton's never-commit stanza ignores (ASK-605).
+
+    kipi-update.sh untracks exactly these before its dirty-tree guard runs, and
+    it reads the list from `kipi-update-gitignore-block.py --print-stanza`. The
+    audit asks the SAME script, so the two cannot disagree about what is
+    exhaust. Before this, tracked hook state under .claude/state/ read as
+    "founder" here while the updater cleared it, and the reach report named
+    three instances as needing a person (measured 2026-09-23).
+
+    A stanza that cannot be read returns an empty set: the rows then classify
+    as before, which is the conservative answer (founder), never a silent pass.
+    """
+    # The updater skips the untrack whenever the index holds ANY staged work (its
+    # commit takes no pathspec). Promise only what it will do: with staged work
+    # these paths classify as before (PR #430 review, finding 3).
+    if git(repo, "diff", "--cached", "--name-only").strip():
+        return set()
+    writer = pathlib.Path(skeleton) / "kipi-update-gitignore-block.py"
+    if not writer.is_file():
+        return set()
+    proc = subprocess.run(
+        [sys.executable, str(writer), "--skeleton", str(skeleton), "--print-stanza"],
+        capture_output=True, text=True,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return set()
+    with tempfile.NamedTemporaryFile("w", suffix=".stanza", delete=False) as handle:
+        handle.write(proc.stdout)
+        stanza_file = handle.name
+    try:
+        out = git(repo, "ls-files", "-c", "-i", f"--exclude-from={stanza_file}",
+                  "--", *spec)
+    finally:
+        os.remove(stanza_file)
+    return {line for line in out.splitlines() if line}
+
+
+def classify(repo, path, staged, skel_blobs, never_commit=frozenset()):
     """Why this path is blocking, and whether a fix may touch it.
 
     Three answers, and the distinction is the point of the audit:
@@ -186,9 +233,13 @@ def classify(repo, path, staged, skel_blobs):
     staged-only     staged, and the worktree agrees with the index. Unstaging
                     restores the HEAD index entry and leaves the file on disk
                     byte-for-byte, so it cannot lose work.
+    never-commit    tracked, but the shipped never-commit stanza ignores it.
+                    kipi-update.sh untracks it before the guard (ASK-605).
     founder         everything else. Not ours to clear, and named in the report
                     so a refusal over it is legible rather than mysterious.
     """
+    if path in never_commit:
+        return "never-commit"
     index_sha = blob_sha(repo, path, "index")
     work_sha = blob_sha(repo, path, "worktree")
     if skel_blobs.wrote(path, index_sha) or skel_blobs.wrote(path, work_sha):
@@ -198,7 +249,69 @@ def classify(repo, path, staged, skel_blobs):
     return "founder"
 
 
-def audit_instance(entry, owned, skel_blobs, cleared=()):
+# A failing gate prints "<boxing glove> name: fail_text" or, with no fail_text,
+# "<boxing glove> name (0.1 seconds)". The banner "<glove> lefthook v2..." is not a gate.
+GATE_LINE = re.compile(r"^\U0001F94A\s+([\w.-]+)(?::|\s+\()")
+
+
+def gate_probe(path, prefix=""):
+    """Run the target's pre-commit gates in a scratch worktree; return red gate names.
+
+    WHY: 2026-10-31 the consulting root refused a full sync on its
+    `linear-identity` pre-commit gate (red under launchd's empty env). The
+    updater had already written files, the commit was refused, and the unwind
+    ran. Every earlier consulting failure (voice-loop-mirror, caller-classifier,
+    capability manifest) had the same shape: a gate only this checkout runs,
+    found AFTER the write. Asking first costs ~0.3s per target (measured).
+
+    NOT `--force`. Measured 2026-10-31: --force ran ktlyst's `advisory-promote`
+    gate (7 overdue kinds, red on HEAD) that its glob keeps out of every updater
+    commit, so the probe refused a target the real sync lands in, a gate red on
+    its own population. The probe instead STAGES a marker under each path class
+    the updater commits (<prefix>/, .claude/, plugins/) and runs the hook as a
+    commit would, so a gate fires exactly when its globs match that payload.
+    Returns (names, note). note is "" when the probe ran, else why it did not.
+    A probe that cannot run is a note, never a pass printed as green.
+    """
+    import shutil
+    if not (pathlib.Path(path) / "lefthook.yml").exists():
+        return [], "no lefthook.yml"
+    if shutil.which("lefthook") is None:
+        return [], "lefthook not installed: gates NOT probed"
+    scratch = pathlib.Path(tempfile.mkdtemp(prefix="kipi-gate-probe-")) / "wt"
+    added = False
+    try:
+        r = subprocess.run(["git", "-C", str(path), "worktree", "add", "-q", "--detach",
+                            str(scratch), "HEAD"], capture_output=True, text=True)
+        if r.returncode != 0:
+            return [], f"scratch worktree failed: {r.stderr.strip()[:120]}"
+        added = True
+        for rel in [f"{prefix}/.kipi-gate-probe" if prefix else ".kipi-gate-probe",
+                    ".claude/.kipi-gate-probe", "plugins/.kipi-gate-probe"]:
+            (scratch / rel).parent.mkdir(parents=True, exist_ok=True)
+            (scratch / rel).write_text("probe\n")
+            subprocess.run(["git", "-C", str(scratch), "add", "-f", rel], capture_output=True)
+        out = subprocess.run(["lefthook", "run", "pre-commit"], cwd=scratch,
+                             capture_output=True, text=True, timeout=300)
+        text = out.stdout + out.stderr
+        names = []
+        for line in text.splitlines():
+            m = GATE_LINE.match(line)
+            if m and m.group(1) not in names:
+                names.append(m.group(1))
+        if out.returncode != 0 and not names:
+            return ["(unnamed gate, lefthook exit %d)" % out.returncode], ""
+        return names, ""
+    except subprocess.TimeoutExpired:
+        return ["(gate probe timed out)"], ""
+    finally:
+        if added:
+            subprocess.run(["git", "-C", str(path), "worktree", "remove", "--force",
+                            str(scratch)], capture_output=True)
+        shutil.rmtree(scratch.parent, ignore_errors=True)
+
+
+def audit_instance(entry, owned, skel_blobs, cleared=(), skeleton=SKELETON, gates=False):
     path = pathlib.Path(entry["path"])
     prefix = entry.get("subtree_prefix") or ""
     result = {
@@ -215,6 +328,14 @@ def audit_instance(entry, owned, skel_blobs, cleared=()):
         result["verdict"] = "NOT-A-REPO"
         return result
 
+    if gates:
+        red, note = gate_probe(path, prefix)
+        result["gate_note"] = note
+        if red:
+            result["gates_red"] = red
+            result["verdict"] = "BLOCKED-GATE"
+            return result
+
     spec = guard_pathspec(prefix, owned, cleared)
     rows = ([(s, p, True) for s, p in name_status(path, spec, cached=True)] +
             [(s, p, False) for s, p in name_status(path, spec, cached=False)])
@@ -222,9 +343,10 @@ def audit_instance(entry, owned, skel_blobs, cleared=()):
         result["verdict"] = "WOULD-SYNC"
         return result
 
+    never_commit = stanza_tracked(path, skeleton, spec)
     seen = {}
     for status, rel, staged in rows:
-        kind = classify(path, rel, staged, skel_blobs)
+        kind = classify(path, rel, staged, skel_blobs, never_commit)
         # A path dirty in BOTH index and worktree keeps the stricter answer:
         # a founder edit riding on top of fleet-written bytes is founder work.
         if seen.get(rel) != "founder":
@@ -240,7 +362,14 @@ def audit_instance(entry, owned, skel_blobs, cleared=()):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="machine-readable")
+    parser.add_argument("--gates", action="store_true",
+                        help="also run each target's own pre-commit gates in a scratch "
+                             "worktree (ASK-3621); a red gate is BLOCKED-GATE")
+    parser.add_argument("--only", default="", help="audit only this instance name")
     parser.add_argument("--skeleton", default=str(SKELETON))
+    parser.add_argument("--registry", default="",
+                        help="the fleet to audit (default: <skeleton>/instance-registry.json); "
+                             "a pinned skeleton's own copy lacks the machine-local rows (ASK-7953)")
     parser.add_argument(
         "--after", action="store_true",
         help="model the SYSTEM_NEVER_COMMIT untrack migration: report reach "
@@ -249,7 +378,7 @@ def main():
 
     skeleton = pathlib.Path(args.skeleton).resolve()
     updater = skeleton / "kipi-update.sh"
-    registry = skeleton / "instance-registry.json"
+    registry = pathlib.Path(args.registry or skeleton / "instance-registry.json")
     owned = instance_owned_subtrees(updater)
     skel_blobs = SkeletonBlobs(skeleton)
 
@@ -258,19 +387,21 @@ def main():
         if not str(i.get("status", "")).startswith("merged")
         and i.get("skeleton_managed") is not False
     ]
+    if args.only:
+        entries = [e for e in entries if e["name"] == args.only]
     cleared = never_commit_paths(updater) if args.after else ()
     if cleared:
         print("MODE: --after, modelling the untrack migration for:")
         for path in cleared:
             print(f"  {path}")
         print()
-    results = [audit_instance(e, owned, skel_blobs, cleared) for e in entries]
+    results = [audit_instance(e, owned, skel_blobs, cleared, skeleton, args.gates) for e in entries]
 
     if args.json:
         print(json.dumps(results, indent=2))
         return 0
 
-    order = {"WOULD-SYNC": 0, "BLOCKED-FLEET": 1, "BLOCKED-FOUNDER": 2}
+    order = {"WOULD-SYNC": 0, "BLOCKED-FLEET": 1, "BLOCKED-FOUNDER": 2, "BLOCKED-GATE": 3}
     counts = {}
     for row in results:
         counts[row["verdict"]] = counts.get(row["verdict"], 0) + 1
@@ -286,6 +417,8 @@ def main():
         if row["verdict"] == "WOULD-SYNC":
             continue
         print(f"{row['name']}  [{row['verdict']}]")
+        for g in row.get("gates_red", []):
+            print(f"    gate red: {g}")
         for item in row["blocked_by"]:
             where = "index " if item["staged"] else "wtree "
             print(f"    {item['status']:2s} {where} {item['kind']:14s} {item['path']}")

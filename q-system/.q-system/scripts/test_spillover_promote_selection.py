@@ -109,7 +109,14 @@ def worker_predicates(repo_project: str):
     if missing:
         raise AssertionError(f"linear-worker.sh no longer defines {missing}")
 
-    ns = {"os": os, "repo_project": repo_project}
+    # route_of (ASK-5296) reads the shared registry reader and its alias map,
+    # both assigned from Calls this cut rightly skips. No aliases here: the
+    # promoted fixtures carry no Repo: line, so routing is the board project.
+    spec = importlib.util.spec_from_file_location("linear_registry_for_promote_test",
+                                                  WORKER.parent / "linear_registry.py")
+    lr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lr)
+    ns = {"os": os, "repo_project": repo_project, "lr": lr, "REPO_ROUTES": {}}
     exec(compile(ast.Module(body=keep, type_ignores=[]), str(WORKER), "exec"), ns)
     return ns
 
@@ -179,13 +186,14 @@ DOR = (
     "[ ] a failure shows as the worker reporting 0 ready while the issue exists.\n")
 
 
-def run_promote(tmp, repo_project=None, extra_env=None):
+def run_promote(tmp, repo_project=None, extra_env=None,
+                desc="the conveyor is dead", title="conveyor test"):
     """Run the real main() against a real ledger; return (rc, stub)."""
     root = Path(tmp)
     (root / ".prd-os").mkdir(parents=True, exist_ok=True)
     (root / ".prd-os" / "spillover.jsonl").write_text(json.dumps({
         "id": "sp-test01", "status": "open", "severity": "major",
-        "source": "ASK-451", "description": "the conveyor is dead"}) + "\n")
+        "source": "ASK-451", "description": desc}) + "\n")
 
     mod = load_promote()
     stub = RecordingLinear()
@@ -194,7 +202,7 @@ def run_promote(tmp, repo_project=None, extra_env=None):
     dor = root / "dor.md"
     dor.write_text(DOR)
 
-    argv = ["spillover-promote.py", "sp-test01", "--title", "conveyor test",
+    argv = ["spillover-promote.py", "sp-test01", "--title", title,
             "--dor-file", str(dor), "--repo-root", str(root)]
     old_argv, old_env = sys.argv, dict(os.environ)
     sys.argv = argv
@@ -429,6 +437,29 @@ class TestPromotedIssueIsSelectable(unittest.TestCase):
                     (root / ".prd-os" / "spillover.jsonl").read_text().splitlines() if l.strip()]
             self.assertEqual(rows[-1]["status"], "promoted")
             self.assertEqual(rows[-1]["linear_ref"], "ASK-999")
+
+
+class TestPromotedIssueIsMasked(unittest.TestCase):
+    """ASK-7013: a promoted issue's title and body carry no client name.
+
+    Synthetic token in a tmp HOME, read by the real client-name-guard.py through
+    spillover-linear-check.mask(). Red on origin/main's promote (it sent both as
+    written)."""
+
+    def test_title_and_body_are_masked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            (home / ".config" / "kipi").mkdir(parents=True)
+            (home / ".config" / "kipi" / "client-tokens").write_text("Zorptech\n")
+            rc, stub, _ = run_promote(
+                Path(tmp) / "repo", repo_project="kipi-system",
+                extra_env={"HOME": str(home)},
+                desc="the Zorptech conveyor is dead", title="fix Zorptech conveyor")
+            self.assertEqual(rc, 0)
+            sent = json.dumps(stub.created).lower()
+            self.assertNotIn("zorptech", sent)
+            self.assertIn("[client]", stub.created["title"])
+            self.assertIn("[client] conveyor is dead", stub.created["description"])
 
 
 class InterruptedPromotionTest(unittest.TestCase):

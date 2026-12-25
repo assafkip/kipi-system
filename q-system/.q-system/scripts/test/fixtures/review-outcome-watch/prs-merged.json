@@ -1,0 +1,3602 @@
+[
+{
+"headRefName": "sana/ask-3834-archive-kipi-prd",
+"mergeCommit": {
+"oid": "e7310feea204e6ab062de7249667c634c2c11bc7"
+},
+"mergedAt": "2026-11-12T02:08:05Z",
+"number": 754,
+"title": "Archive prd-voicegate-skeleton-2026-11-09 (ASK-3834)"
+},
+{
+"headRefName": "sana/ask-4608-banned-phrase-whole-word",
+"mergeCommit": {
+"oid": "615eed8ecec7e6575958c5be53c685aea0bcbd38"
+},
+"mergedAt": "2026-11-12T04:33:52Z",
+"number": 756,
+"title": "voice-lint: banned phrases match whole words only (ASK-4608)"
+},
+{
+"headRefName": "sana/ASK-4651-ioc-defang-placeholder",
+"mergeCommit": {
+"oid": "8a73d3993deaeaac2c69f3909d04323767e7f3f1"
+},
+"mergedAt": "2026-11-12T17:21:50Z",
+"number": 763,
+"title": "voiceloop placeholder_gate: an IOC defang inside an indicator is text, not a blank (ASK-4651)"
+},
+{
+"headRefName": "sana/ask-4648-base-ref",
+"mergeCommit": {
+"oid": "94656357dd33cff13d1cfbda5832b8be4910fde6"
+},
+"mergedAt": "2026-11-12T17:29:54Z",
+"number": 762,
+"title": "check_budget: resolve the diff base per repo (ASK-4648)"
+},
+{
+"headRefName": "sana/ask-4647",
+"mergeCommit": {
+"oid": "c5263ff5fc5f539afab5a66f175cdf5830b05aff"
+},
+"mergedAt": "2026-11-12T17:37:23Z",
+"number": 760,
+"title": "auto-commit: skeleton main holds .prd-os ledgers so propagation is not blocked (ASK-4647)"
+},
+{
+"headRefName": "sana/ask-4648-skeleton-paths",
+"mergeCommit": {
+"oid": "f98aeb5b0b1041d3f3ad5a28284c497d222aff67"
+},
+"mergedAt": "2026-11-12T17:51:16Z",
+"number": 761,
+"title": "change-size: sync-owned paths do not count in an instance (ASK-4648)"
+},
+{
+"headRefName": "sana/ask-4649-output-trim",
+"mergeCommit": {
+"oid": "9477e21c1d616b47790d6a425458feb375fc87bc"
+},
+"mergedAt": "2026-11-12T18:53:09Z",
+"number": 768,
+"title": "tool-output-trim: Bash output trim hook (ASK-4649)"
+},
+{
+"headRefName": "sana/ask-4657",
+"mergeCommit": {
+"oid": "d1bc68a1da509deaaf8d7b6424f145d4aa67a062"
+},
+"mergedAt": "2026-11-12T19:03:32Z",
+"number": 766,
+"title": "change-size: exact plugin ownership (ASK-4657)"
+},
+{
+"headRefName": "sana/ask-4649-run-tokens",
+"mergeCommit": {
+"oid": "fec154aace373be74c52a20e88ff17954853c75c"
+},
+"mergedAt": "2026-11-12T19:21:32Z",
+"number": 765,
+"title": "run_tokens + budget_check: tokens per run (ASK-4649)"
+},
+{
+"headRefName": "sana/ask-4650-registry",
+"mergeCommit": {
+"oid": "4705eaeea9d844503dec2f67ff9979632522d7da"
+},
+"mergedAt": "2026-11-12T19:47:03Z",
+"number": 770,
+"title": "registry: move 7 rows for deleted directories to eliminated (ASK-4650)"
+},
+{
+"headRefName": "sana/ask-4649-caps-clean",
+"mergeCommit": {
+"oid": "d0bc9880ad19e825c638b0e81cc1d8c5d45182cf"
+},
+"mergedAt": "2026-11-12T19:49:33Z",
+"number": 772,
+"title": "agent brief: warn on an over-long brief (ASK-4649)"
+},
+{
+"headRefName": "sana/ask-4648-speed",
+"mergeCommit": {
+"oid": "f4df16c353c652fac9330c99ec9fa77e773ba000"
+},
+"mergedAt": "2026-11-12T20:59:03Z",
+"number": 771,
+"title": "change-size: classify a large repo in seconds, same verdicts (ASK-4648)"
+},
+{
+"headRefName": "sana/ask-4650-cleanup",
+"mergeCommit": {
+"oid": "9d94c237944c4a6d5485aa9cb4113f1e178125cd"
+},
+"mergedAt": "2026-11-12T21:24:38Z",
+"number": 774,
+"title": "cleanup-merged-refs.sh branches only, plus reaper roots (ASK-4650)"
+},
+{
+"headRefName": "sana/ask-4714",
+"mergeCommit": {
+"oid": "c462c42b94d9ece4d2832be73c7c270b6a8fa304"
+},
+"mergedAt": "2026-11-12T22:11:56Z",
+"number": 775,
+"title": "dispatch: dated plan-billing override for a paused fleet (ASK-4714)"
+},
+{
+"headRefName": "sana/ask-4706-placeholder-citation-forms",
+"mergeCommit": {
+"oid": "809dce3013f39b7057914b4f4ae05e41c47cec2d"
+},
+"mergedAt": "2026-11-12T22:32:42Z",
+"number": 776,
+"title": "voiceloop placeholder_gate: report citation forms are text (ASK-4658)"
+},
+{
+"headRefName": "sana/ask-4658-citations-test-mirror-wording",
+"mergeCommit": {
+"oid": "ac9aa57bfddca677178e92a3f35abdbb88a1fba6"
+},
+"mergedAt": "2026-11-12T22:55:50Z",
+"number": 777,
+"title": "citations test docstring: mirror-safe wording (ASK-4658)"
+},
+{
+"headRefName": "sana/ask-4612",
+"mergeCommit": {
+"oid": "231747b5aa5a7a8f6961ca29b09e015339189e2f"
+},
+"mergedAt": "2026-11-12T23:16:23Z",
+"number": 779,
+"title": "worker: size issue trees with the pinned skeleton classifier (ASK-4612)"
+},
+{
+"headRefName": "sana/ask-4658-citation-exemption-holes",
+"mergeCommit": {
+"oid": "3b30af211d5a0273bd0822d08c8b617ef96e90bf"
+},
+"mergedAt": "2026-11-12T23:33:51Z",
+"number": 781,
+"title": "placeholder_gate: reference link needs its definition (ASK-4658)"
+},
+{
+"headRefName": "sana/ask-4728",
+"mergeCommit": {
+"oid": "5432f6cc7cc132eb943be06b9773ac4e1cea79e7"
+},
+"mergedAt": "2026-11-13T00:38:29Z",
+"number": 782,
+"title": "cap-ladder: founder asks reach him through chief's phone gate; one recorder, one sender (ASK-4728)"
+},
+{
+"headRefName": "sana/ask-4726-b",
+"mergeCommit": {
+"oid": "c0f945623beb2a235ddf4be8d49dabdfc29030d9"
+},
+"mergedAt": "2026-11-13T01:11:49Z",
+"number": 785,
+"title": "kipi-update: instance post-sync step, no policing (ASK-4726)"
+},
+{
+"headRefName": "sana/anchor-rulings-2026-11-13",
+"mergeCommit": {
+"oid": "b3c00b6b1c3b9e7c99f676d9f1c1cdb049a79d4d"
+},
+"mergedAt": "2026-11-13T01:57:22Z",
+"number": 788,
+"title": "rulings: anchor R1-R4 and D1-D2 in code; no-cap scan, Opus receipt rule, load allowlist (ASK-4760)"
+},
+{
+"headRefName": "sana/ask-4747",
+"mergeCommit": {
+"oid": "24bf24e3faead748698ba4905cd06a561b034440"
+},
+"mergedAt": "2026-11-13T02:46:16Z",
+"number": 789,
+"title": "run_tokens: record context_first, the earliest request's context (ASK-4747)"
+},
+{
+"headRefName": "sana/ask-4726",
+"mergeCommit": {
+"oid": "c395d6aaa28fed5f3d22c0368e322a2c158c235a"
+},
+"mergedAt": "2026-11-13T03:05:00Z",
+"number": 787,
+"title": "kipi-update: bound the instance post-sync step so one step cannot stop the sweep (ASK-4726)"
+},
+{
+"headRefName": "sana/ask-4747-lean",
+"mergeCommit": {
+"oid": "bf99b92bb0c40654ec6d770c625100162d8fada9"
+},
+"mergedAt": "2026-11-13T03:20:29Z",
+"number": 792,
+"title": "worker: lean launch from the fleet load allowlist, start-up ratchet (ASK-4747) (ASK-4756)"
+},
+{
+"headRefName": "sana/ask-4747-lean-r4",
+"mergeCommit": {
+"oid": "cff590ad4f3dd788fd6b383fe26e72c6426772ce"
+},
+"mergedAt": "2026-11-13T03:57:38Z",
+"number": 796,
+"title": "fleet_load: an unread count no longer latches a real breach (ASK-4747) (ASK-4756)"
+},
+{
+"headRefName": "sana/ask-4681",
+"mergeCommit": {
+"oid": "23756876dafd257dee244bff2aa48116aee8f879"
+},
+"mergedAt": "2026-11-13T04:22:31Z",
+"number": 793,
+"title": "rule_gate: judge only the session's own tree, wherever it sits (ASK-4681)"
+},
+{
+"headRefName": "sana/ask-4747-minors",
+"mergeCommit": {
+"oid": "4e08b541cafae6776d3bcad6d49fed9431d904fc"
+},
+"mergedAt": "2026-11-13T04:41:36Z",
+"number": 797,
+"title": "fleet_load: unread alert says unread, docstring, MCP count can be unread (ASK-4747)"
+},
+{
+"headRefName": "sana/ask-4743",
+"mergeCommit": {
+"oid": "79397e539841af9d078294b5c1c04473fd851256"
+},
+"mergedAt": "2026-11-13T04:42:19Z",
+"number": 795,
+"title": "pr-review-agent: KIPI_REVIEW_LEAN=1 starts the reviewer lean, default off (ASK-4743) (ASK-4796)"
+},
+{
+"headRefName": "sana/ask-4747-s3",
+"mergeCommit": {
+"oid": "d0f7420496c9506f21941572a06986d5a8a05929"
+},
+"mergedAt": "2026-11-13T05:04:05Z",
+"number": 794,
+"title": "sana start-up: deny the MCP servers no build called; startup census (ASK-4747) (ASK-4756)"
+},
+{
+"headRefName": "sana/ask-4743-lean-on",
+"mergeCommit": {
+"oid": "b5a02b2f7f022937fc73346a3d06981496ac19e8"
+},
+"mergedAt": "2026-11-13T05:34:01Z",
+"number": 798,
+"title": "pr-review-agent: lean reviewer on by default, project deny list re-attached (ASK-4743) (ASK-4796) (ASK-4769) (ASK-4756)"
+},
+{
+"headRefName": "sana/ask-4743-lean-wording",
+"mergeCommit": {
+"oid": "05f2fb3f04c2de48e499c2c2e9e210bdf53fbf48"
+},
+"mergedAt": "2026-11-13T06:10:43Z",
+"number": 799,
+"title": "review lean: three wording fixes from #798 round 2 (ASK-4743) (ASK-4815)"
+},
+{
+"headRefName": "sana/ask-4814-prepush",
+"mergeCommit": {
+"oid": "d751d94a317c87d9d9e542548ad531f2f05af1e9"
+},
+"mergedAt": "2026-11-13T07:08:22Z",
+"number": 800,
+"title": "capability pre-push: lefthook runs the gate on each pushed commit, about 17 s (ASK-4814)"
+},
+{
+"headRefName": "sana/ask-4817-memory-index",
+"mergeCommit": {
+"oid": "2dd73ef554814103501992dbe329630c981b7b75"
+},
+"mergedAt": "2026-11-13T07:27:27Z",
+"number": 803,
+"title": "memory validator: an agent memory index over 16 KB exits 2 at the write that crosses it (ASK-4817)"
+},
+{
+"headRefName": "sana/ask-4814-review-minors",
+"mergeCommit": {
+"oid": "d55f9586e968dcb549c6cc08185cfc2ab98b8e1d"
+},
+"mergedAt": "2026-11-13T07:33:19Z",
+"number": 804,
+"title": "capability pre-push: #800 review minors, honest wording and per-ref skip lines (ASK-4814)"
+},
+{
+"headRefName": "sana/ask-4817-minors",
+"mergeCommit": {
+"oid": "003a476836d511bfdb0cc062b009d14d5ba12a4e"
+},
+"mergedAt": "2026-11-13T07:54:24Z",
+"number": 805,
+"title": "memory validator: pin the 16 KB ceiling, honest refusal wording (ASK-4817)"
+},
+{
+"headRefName": "sana/ask-4814-ledger-demote-main",
+"mergeCommit": {
+"oid": "e5dc18aaa43471672082cf3dd1b98ce6dc9e5ccf"
+},
+"mergedAt": "2026-11-13T08:30:21Z",
+"number": 806,
+"title": "capability gate: demote a base finding that names the ledger under pre-push (ASK-4814) (ASK-4830)"
+},
+{
+"headRefName": "sana/ask-4852",
+"mergeCommit": {
+"oid": "c81515895fee544f3c9196bf5e8e07c860a42e1e"
+},
+"mergedAt": "2026-11-13T16:55:35Z",
+"number": 808,
+"title": "settings merge keeps an instance's claudeMdExcludes (ASK-4852)"
+},
+{
+"headRefName": "sana/ask-4909-need-from-you",
+"mergeCommit": {
+"oid": "ca4a50d779b5fde579833a85bb20409319d90dfa"
+},
+"mergedAt": "2026-11-14T19:29:10Z",
+"number": 812,
+"title": "assistant_gate: hand-back row reads a hand-back, not the phrase (ASK-4909)"
+},
+{
+"headRefName": "sana/ask-4900-placeholder-code-quotes",
+"mergeCommit": {
+"oid": "6c370f14c2d55f0884e4e2b9524eaed36b215497"
+},
+"mergedAt": "2026-11-14T19:44:41Z",
+"number": 813,
+"title": "placeholder row skips fenced code, inline code and quoted examples (ASK-4900)"
+},
+{
+"headRefName": "sana/ask-4925-hand-back-object",
+"mergeCommit": {
+"oid": "5b2c189460162b4470dbea62e0aeb119fcc5ff2a"
+},
+"mergedAt": "2026-11-14T20:04:42Z",
+"number": 814,
+"title": "assistant_gate: a named object after \"need from you\" is a hand-back again (ASK-4925)"
+},
+{
+"headRefName": "sana/ask-4948",
+"mergeCommit": {
+"oid": "b11066532f195283559d339d0d21aa195cb58961"
+},
+"mergedAt": "2026-11-14T21:26:17Z",
+"number": 817,
+"title": "Bash output trim reaches every repo, trimmed once per tool call (ASK-4948)"
+},
+{
+"headRefName": "sana/ask-4945-checkboxes",
+"mergeCommit": {
+"oid": "0caf5a1cf401dc40bab5f588a12042ffa185e396"
+},
+"mergedAt": "2026-11-14T21:27:59Z",
+"number": 818,
+"title": "placeholder_gate: task boxes are not blanks, a stray backtick exempts nothing (ASK-4945, ASK-4922)"
+},
+{
+"headRefName": "sana/ask-4949",
+"mergeCommit": {
+"oid": "324e07dc6dac46127d40d099818d8f723dbbd319"
+},
+"mergedAt": "2026-11-14T22:12:16Z",
+"number": 815,
+"title": "kipi-dsse: skeleton classifier fallback, and import-review takes the fleet reviewer's verdict (ASK-4949)"
+},
+{
+"headRefName": "sana/ask-5005",
+"mergeCommit": {
+"oid": "dfd31f6e2b78c0ec0d6a981f1f4afe158f560789"
+},
+"mergedAt": "2026-11-14T23:44:30Z",
+"number": 819,
+"title": "kipi-dsse 0.17.1: import-review carries every round's findings into the issue ledger (ASK-5005)"
+},
+{
+"headRefName": "sana/ASK-4947",
+"mergeCommit": {
+"oid": "fdf476b19a5edb86ca19a727faa5fda55c1fd99a"
+},
+"mergedAt": "2026-11-15T00:03:01Z",
+"number": 816,
+"title": "Fleet merge sites refuse a PR whose dsse spec is not closed at its head (ASK-4947)"
+},
+{
+"headRefName": "sana/ask-5093-review-delta-default",
+"mergeCommit": {
+"oid": "9952901608d6529cb042ac1159f234bbbcecfc69"
+},
+"mergedAt": "2026-11-15T05:15:53Z",
+"number": 821,
+"title": "pr-review-agent.sh: delta rounds by default, --full forces a whole read (ASK-5093)"
+},
+{
+"headRefName": "sana/ask-5187-settings-merge-keep-instance-hook",
+"mergeCommit": {
+"oid": "6540ae957d5d2f7a2f7ef0cb7f6c65263a0f8582"
+},
+"mergedAt": "2026-11-15T17:20:43Z",
+"number": 822,
+"title": "Settings merge keeps an instance's own hooks for its own scripts (ASK-5187)"
+},
+{
+"headRefName": "sana/ask-5198-image-marker-on-main",
+"mergeCommit": {
+"oid": "4b86deb4d3fa099fc045db1140877009e8bc0258"
+},
+"mergedAt": "2026-11-15T18:38:55Z",
+"number": 825,
+"title": "placeholder_gate: Gmail's [image: name] marker is not a blank (ASK-5198)"
+},
+{
+"headRefName": "sancho-agent",
+"mergeCommit": {
+"oid": "4f3298f7897576889c2f282e99ce7e759c4efcc2"
+},
+"mergedAt": "2026-11-15T19:04:56Z",
+"number": 820,
+"title": "Add sancho, a fleet-wide malware QC agent (ASK-5049)"
+},
+{
+"headRefName": "sancho-opus",
+"mergeCommit": {
+"oid": "883953da6fe333cc9cd6a7173366655085600097"
+},
+"mergedAt": "2026-11-15T21:10:48Z",
+"number": 827,
+"title": "sancho runs on Opus: Sonnet measured worse (ASK-5049)"
+},
+{
+"headRefName": "rules-path-scope",
+"mergeCommit": {
+"oid": "98134fe084394b6d70cb168aec80754c7a965243"
+},
+"mergedAt": "2026-11-17T22:00:12Z",
+"number": 834,
+"title": "Path-scope five rules; trim MCP from sancho and ryan (ASK-5377)"
+},
+{
+"headRefName": "rules-abs-enforcer",
+"mergeCommit": {
+"oid": "467fcb3cb7eb9f2351c0b71d6fc62c4180b0456e"
+},
+"mergedAt": "2026-11-17T22:32:10Z",
+"number": 835,
+"title": "Five scoped rules name their enforcer by absolute path (ASK-5377)"
+},
+{
+"headRefName": "sana/ask-2901-engine-parity",
+"mergeCommit": {
+"oid": "ff31e30542d03643d9f5f56127a20a3b8b96c8ef"
+},
+"mergedAt": "2026-11-18T20:03:32Z",
+"number": 836,
+"title": "Engine parity: ahead voiceloop refuses the sync, parity test (ASK-2901)"
+},
+{
+"headRefName": "sana/ask-5358-windowed-scorer",
+"mergeCommit": {
+"oid": "55aa8aafca01078b592b13f3d279f74dec2ca68d"
+},
+"mergedAt": "2026-11-18T21:09:38Z",
+"number": 837,
+"title": "voiceloop: authorship over the whole text, in 512-token windows (ASK-5358 part 1)"
+},
+{
+"headRefName": "sana/ask-5408-worker-overlay-default",
+"mergeCommit": {
+"oid": "f6691e7fe0dd1a952f0289095e65ad184f92dcc3"
+},
+"mergedAt": "2026-11-18T21:16:43Z",
+"number": 838,
+"title": "Worker defaults the dispatch overlay like the dispatcher (ASK-5408)"
+},
+{
+"headRefName": "sana/ask-5411-critic-fail-closed",
+"mergeCommit": {
+"oid": "9e3aca42456eca9626e78a360d897eae9f839d43"
+},
+"mergedAt": "2026-11-18T21:40:33Z",
+"number": 840,
+"title": "Critic judges every row on a quality FAIL (ASK-5411)"
+},
+{
+"headRefName": "sana/ask-5427-claude-habits",
+"mergeCommit": {
+"oid": "c7fdf61004624c485f758b1c3cd9f81d2e51352b"
+},
+"mergedAt": "2026-11-18T22:16:55Z",
+"number": 842,
+"title": "Voice loop blocks seven measured Claude habits (ASK-5427)"
+},
+{
+"headRefName": "sana/ask-5428-meaning-check",
+"mergeCommit": {
+"oid": "bc8c38a382063f659f80bc135fbdfaecee88ee98"
+},
+"mergedAt": "2026-11-18T22:18:00Z",
+"number": 843,
+"title": "Refuse a voice-loop revision that changed a number, negation, modal or condition (ASK-5428)"
+},
+{
+"headRefName": "sana/pr839-rca",
+"mergeCommit": {
+"oid": "0c8e91a8da175491454130e5e8c6dfefa6969ca9"
+},
+"mergedAt": "2026-11-18T23:05:21Z",
+"number": 844,
+"title": "RCA: PR #839 review cap after a main merge (ASK-4969)"
+},
+{
+"headRefName": "sana/luar-scorer-comment-v2",
+"mergeCommit": {
+"oid": "70d5ccdf973284c2e0e5dfc042822a2b754ebfbf"
+},
+"mergedAt": "2026-11-18T23:23:07Z",
+"number": 850,
+"title": "luar_scorer: docstring names the windowed read (ASK-5358)"
+},
+{
+"headRefName": "sana/receipt-carry-reattest-version",
+"mergeCommit": {
+"oid": "5f1488c748113f6a02ddf95ac6f5817e6b99db8e"
+},
+"mergedAt": "2026-11-18T23:32:59Z",
+"number": 846,
+"title": "receipt-carry-approval: version-only re-attest mode (ASK-4969)"
+},
+{
+"headRefName": "sana/ask-4234-reclaim-r2",
+"mergeCommit": {
+"oid": "f2bc482b85022f25e76ceaa155d6f65f5e1da300"
+},
+"mergedAt": "2026-11-18T23:45:05Z",
+"number": 849,
+"title": "disk-janitor: version it, reclaim leaks, git gate fix, per-clone Chrome rule (ASK-4234, ASK-3976)"
+},
+{
+"headRefName": "sana/ask-4969-entry-point-v2",
+"mergeCommit": {
+"oid": "368ee2f13026aac30b16ffa989d35574d08e603c"
+},
+"mergedAt": "2026-11-19T00:03:22Z",
+"number": 851,
+"title": "Fleet voice entry point: full check, a part that ran 0 refuses (ASK-4969, ASK-4327)"
+},
+{
+"headRefName": "sana/ask-5448-rule-id-shared-copies",
+"mergeCommit": {
+"oid": "5e50729656dcdcfb8e3f1dbb9d962a1e824a4de4"
+},
+"mergedAt": "2026-11-19T00:08:19Z",
+"number": 852,
+"title": "rule_gate: identical synced rule copies are one rule (ASK-5448)"
+},
+{
+"headRefName": "fix/ask-5443-janitor-git-gate",
+"mergeCommit": {
+"oid": "28c82db5c084ccd54518c60b3a3049c106d689d7"
+},
+"mergedAt": "2026-11-19T00:37:05Z",
+"number": 853,
+"title": "fix(disk-janitor): git gate on tmp-mktemp-shell (ASK-5443)"
+},
+{
+"headRefName": "sana/ask-5452-narrow-fundamentally",
+"mergeCommit": {
+"oid": "fb56718a42ec217c1bfc0f148135678a381da2a1"
+},
+"mergedAt": "2026-11-19T01:13:50Z",
+"number": 855,
+"title": "Narrow slop-fundamentally: his own correction uses the word (ASK-5452)"
+},
+{
+"headRefName": "sana/a5b-windowed-reference",
+"mergeCommit": {
+"oid": "f325680ee142d532d505ab5bc64b4d0f0551b4e5"
+},
+"mergedAt": "2026-11-19T01:25:27Z",
+"number": 857,
+"title": "voiceloop: authorship reference in the windowed shape (ASK-5457)"
+},
+{
+"headRefName": "sana/ask-5428-rca",
+"mergeCommit": {
+"oid": "4a9c6aec7238c408f4ff26654beb7af877d99a07"
+},
+"mergedAt": "2026-11-19T01:49:53Z",
+"number": 854,
+"title": "Meaning check: strict set replaces exempt lists; catch MeaningRefused by type (ASK-5428)"
+},
+{
+"headRefName": "sana/ask-4969-rest",
+"mergeCommit": {
+"oid": "47f9cea8439c5422cb7fe318950e05fbfac88b71"
+},
+"mergedAt": "2026-11-19T01:59:47Z",
+"number": 859,
+"title": "Voice hooks: pinned interpreter, fail closed, send-time check, advisory naming (ASK-4969, ASK-5398)"
+},
+{
+"headRefName": "sana/ask-5359-entry-points",
+"mergeCommit": {
+"oid": "e45cd81299ba12cb7e0928a9be1b7c523122c768"
+},
+"mergedAt": "2026-11-19T02:15:26Z",
+"number": 858,
+"title": "Voice loop entry points: rename voice-loop to voice-review, skills and agents call the writer lane (ASK-5359)"
+},
+{
+"headRefName": "sana/fleet-reserve-20",
+"mergeCommit": {
+"oid": "15a3f76435455624630194aaa9955e6e7ab1989d"
+},
+"mergedAt": "2026-11-19T17:28:14Z",
+"number": 863,
+"title": "Fleet API key is exhausted at the $20 reserve_usd floor, not at $0 (ASK-5473)"
+},
+{
+"headRefName": "ask-5470-merge-time-bump",
+"mergeCommit": {
+"oid": "601476d3774333a5324041af5b969ca4ec4b82af"
+},
+"mergedAt": "2026-11-21T21:40:49Z",
+"number": 865,
+"title": "Merge-time plugin version bump (ASK-5470)"
+},
+{
+"headRefName": "ask-5466-send-check-report-mode",
+"mergeCommit": {
+"oid": "277eb44dd2ba135d837b679de79fe7aa7a5c43ab"
+},
+"mergedAt": "2026-11-21T22:11:05Z",
+"number": 864,
+"title": "Send-time voice check: report mode by default (ASK-5466)"
+},
+{
+"headRefName": "worktree-agent-a4a40ca2bd4d24664",
+"mergeCommit": {
+"oid": "5c79bd8fb91a46b8b46181c4c869661a805426ce"
+},
+"mergedAt": "2026-11-22T18:05:43Z",
+"number": 866,
+"title": "Refuse a reopened capped PR (ASK-5485)"
+},
+{
+"headRefName": "fix/token-guard-no-volume-ceiling",
+"mergeCommit": {
+"oid": "60d387d9a831d6793499259b89d2ef369163d091"
+},
+"mergedAt": "2026-11-22T18:16:42Z",
+"number": 867,
+"title": "token-guard: turn off the 50-call volume ceiling (founder directive)"
+},
+{
+"headRefName": "sana/ask-5543",
+"mergeCommit": {
+"oid": "9f9adf9baeef04befdc4e824b00b58b95c42d472"
+},
+"mergedAt": "2026-11-22T23:32:01Z",
+"number": 868,
+"title": "token-guard: exempt Poll from the exact-retry block (ASK-5543)"
+},
+{
+"headRefName": "sana/ask-5540-encode-windowed-many",
+"mergeCommit": {
+"oid": "8a792ff5c5ab59246ccf52085047c031119f0a6d"
+},
+"mergedAt": "2026-11-23T00:15:23Z",
+"number": 869,
+"title": "voiceloop: encode_windowed_many on the real LUAR backends (ASK-5540)"
+},
+{
+"headRefName": "sana/ask-5566-meaning-overrefuse",
+"mergeCommit": {
+"oid": "ca9ad33d46aabd623c5d9d37aef70833f2108ae3"
+},
+"mergedAt": "2026-11-23T18:51:30Z",
+"number": 871,
+"title": "ASK-5566: meaning check stops over-refusing restated figures and banned-phrase deletion"
+},
+{
+"headRefName": "sana/ask-5577-luar-floor",
+"mergeCommit": {
+"oid": "712dfbf521dae18081250646b1263d3a451a36b1"
+},
+"mergedAt": "2026-11-23T21:54:56Z",
+"number": 872,
+"title": "fix(luar): reuse a built LUAR env under the disk floor (ASK-5577)"
+},
+{
+"headRefName": "sana/ask-5577-pin-proof",
+"mergeCommit": {
+"oid": "91510465da1a75d0ee82eb29490fcc0dceaebd4d"
+},
+"mergedAt": "2026-11-23T22:46:36Z",
+"number": 873,
+"title": "fix(luar): reuse needs an env holding every pin (ASK-5577)"
+},
+{
+"headRefName": "sana/ask-5586-hand-door-job",
+"mergeCommit": {
+"oid": "d69b7f65163a6c9d5acc1c03d496ffd26b64c7de"
+},
+"mergedAt": "2026-11-24T04:15:44Z",
+"number": 874,
+"title": "ASK-5586: the founder's own requests are never refused by the model gate's daily pool"
+},
+{
+"headRefName": "sana/ask-5586-critical-plan",
+"mergeCommit": {
+"oid": "b9c144ee8ffc322d60854b40803f14c0e3cc265d"
+},
+"mergedAt": "2026-11-24T05:22:20Z",
+"number": 875,
+"title": "ASK-5586: a focus-gate critical ticket runs on the plan; the gate path is explicit"
+},
+{
+"headRefName": "sana/ask-5605-cap-posts-recorded-verdict",
+"mergeCommit": {
+"oid": "17ef610c9b4d2619f3b5925da32a1a79594ca7e5"
+},
+"mergedAt": "2026-11-24T21:31:19Z",
+"number": 876,
+"title": "ASK-5605: the review cap posts a usable recorded approval of the current head"
+},
+{
+"headRefName": "sana/fleetsk-writer-entry-tools",
+"mergeCommit": {
+"oid": "921e1705754991178b31e1a118c9c4dd19b10686"
+},
+"mergedAt": "2026-11-25T09:18:31Z",
+"number": 878,
+"title": "Writer-lane entry: pinned enforcer, explicit agent tools, loader advisory (ASK-5359)"
+},
+{
+"headRefName": "sana/ask-5669",
+"mergeCommit": {
+"oid": "307672a8a3f1b8afa67092540da7d27989ce7ef7"
+},
+"mergedAt": "2026-11-25T12:08:36Z",
+"number": 880,
+"title": "ASK-5669: voice-dna-loader names the writer lane; tools proposal passes rule_gate"
+},
+{
+"headRefName": "sana/ask-5583",
+"mergeCommit": {
+"oid": "18b577ba2812d8e9ee4e7ad462fa49d2f9374365"
+},
+"mergedAt": "2026-11-25T13:00:36Z",
+"number": 879,
+"title": "ASK-5583: the skeleton's default branch takes no unattended commit; land 3 stranded content commits"
+},
+{
+"headRefName": "ask-4969-dry-model-tracked-symlink",
+"mergeCommit": {
+"oid": "ad9ba27f0a78cb1f8980b80f9c6c3ac8c3e6280d"
+},
+"mergedAt": "2026-11-25T17:27:31Z",
+"number": 882,
+"title": "kipi update --dry: model a tracked escaping symlink with a stand-in instead of refusing the instance (ASK-5705)"
+},
+{
+"headRefName": "sana/ask-3818-claim-lint",
+"mergeCommit": {
+"oid": "f44e820c5d9facd9e030f7a0db0965253740d036"
+},
+"mergedAt": "2026-11-25T20:35:23Z",
+"number": 884,
+"title": "Enforcement-claim lint: a mechanism claim names its holder, must/never lines are counted (ASK-3818)"
+},
+{
+"headRefName": "sana/ask-5782",
+"mergeCommit": {
+"oid": "e184a0e173752eb8edd7336f0f074df6a21fc2a7"
+},
+"mergedAt": "2026-11-27T01:41:06Z",
+"number": 887,
+"title": "Fleet bills the Claude plan, stops at 45% weekly (ASK-5782)"
+},
+{
+"headRefName": "sana/ask-5791",
+"mergeCommit": {
+"oid": "d05e56966103b5a1205812b762fa730770ac8dfc"
+},
+"mergedAt": "2026-11-27T02:53:50Z",
+"number": 888,
+"title": "Pin that KIPI_FLEET_API_KEYS=0 still meets the 45% plan stop (ASK-5791)"
+},
+{
+"headRefName": "sana/ask-5783",
+"mergeCommit": {
+"oid": "3b8b73bc10064ffb4e34450cb484c2db56b97c3b"
+},
+"mergedAt": "2026-11-27T06:55:50Z",
+"number": 890,
+"title": "ASK-5783: give two voice-loop-anywhere sections their own Rule-ID"
+},
+{
+"headRefName": "sana/revert-plan45",
+"mergeCommit": {
+"oid": "fa2c31278b983ae7d39d91d5c7bafd4f103f4427"
+},
+"mergedAt": "2026-11-27T08:12:44Z",
+"number": 889,
+"title": "Revert the new 45% plan gate; the fleet uses the existing plan-billing file and usage-pacer (ASK-5797)"
+},
+{
+"headRefName": "sana/ask-5804",
+"mergeCommit": {
+"oid": "ad22d2839ea67aa3e806993844940ff3bec3daad"
+},
+"mergedAt": "2026-11-27T10:03:21Z",
+"number": 892,
+"title": "improve-ground-gate: run improve_ground before a new script or gate file is created (ASK-5804)"
+},
+{
+"headRefName": "sana/ask-4616",
+"mergeCommit": {
+"oid": "33992935e89ac3ea285486510385ded149d9fefa"
+},
+"mergedAt": "2026-11-27T11:15:41Z",
+"number": 894,
+"title": "voice-lint: prefix phrases keep a tail match so 'let's dive in' fires on 'let's dive into' (ASK-4616)"
+},
+{
+"headRefName": "sana/ask-5808-capgate-pool",
+"mergeCommit": {
+"oid": "0a7a2990f40aff9d4d55488b4dcb7019da12709c"
+},
+"mergedAt": "2026-11-27T12:18:29Z",
+"number": 900,
+"title": "ASK-5808: capability gate runs its declared tests in a bounded pool"
+},
+{
+"headRefName": "sana/ask-5795-skip-blocked-instance",
+"mergeCommit": {
+"oid": "ff118869658f0e7dcd0008f1442ec67f5b8d59e7"
+},
+"mergedAt": "2026-11-27T13:15:33Z",
+"number": 901,
+"title": "fix(update): a blocked instance is skipped and reported, never aborts the fleet run (ASK-5795)"
+},
+{
+"headRefName": "sana/ask-5487",
+"mergeCommit": {
+"oid": "2e8b291279633481ec0005deb3267ba9da78f856"
+},
+"mergedAt": "2026-11-27T21:37:04Z",
+"number": 898,
+"title": "token-guard: a client instance override of the volume ceiling survives a sync (ASK-5487)"
+},
+{
+"headRefName": "sana/ask-5845",
+"mergeCommit": {
+"oid": "a2c1f2d3d5ac3c93a74d44de9b119fcf8cfa8814"
+},
+"mergedAt": "2026-11-27T23:14:48Z",
+"number": 906,
+"title": "ASK-5845: release abandoned started tickets after 6 quiet hours; cap-ladder every 2h"
+},
+{
+"headRefName": "sana/ask-5842",
+"mergeCommit": {
+"oid": "58ab4f7986f67559768ceb575a20ede451f4e20a"
+},
+"mergedAt": "2026-11-27T23:59:17Z",
+"number": 907,
+"title": "ASK-5842: PR watcher wakes on a stall; guard refuses merge-only sleep loops"
+},
+{
+"headRefName": "sana/ask-5851",
+"mergeCommit": {
+"oid": "098fbdd2f5666ced3236d6c398ab8377f3605466"
+},
+"mergedAt": "2026-11-28T02:15:21Z",
+"number": 908,
+"title": "ASK-5851: kipi-update.sh shipped-blob lookup in one git pass"
+},
+{
+"headRefName": "sana/ask-5802",
+"mergeCommit": {
+"oid": "f08129ed41d49f53b1eb4097c07e526aa84b7145"
+},
+"mergedAt": "2026-11-28T05:50:12Z",
+"number": 910,
+"title": "Step 0: improve_ground checks a ticket should exist before the worker and cap-ladder build it (ASK-5802)"
+},
+{
+"headRefName": "sana/ask-5855",
+"mergeCommit": {
+"oid": "ae6d8f7673fccead66ad954d1ffc2ac00f5d747a"
+},
+"mergedAt": "2026-11-28T07:37:46Z",
+"number": 911,
+"title": "ASK-5855: kipi-update instance-ahead scan in one batch, not three calls per file"
+},
+{
+"headRefName": "sana/ask-5788-cap-ladder-triggers",
+"mergeCommit": {
+"oid": "782d5991cacb54f87e0bd6e8b7d368b04dba6441"
+},
+"mergedAt": "2026-11-28T09:25:40Z",
+"number": 913,
+"title": "cap-ladder: title-mapped PRs, last-round cap, delta rung, kick on cap (ASK-5788)"
+},
+{
+"headRefName": "ask-5844-cap-owner",
+"mergeCommit": {
+"oid": "da29ea6da5ba8476aa99c8b9f91665b6aef0065e"
+},
+"mergedAt": "2026-11-28T10:46:47Z",
+"number": 918,
+"title": "ASK-5844 (worker half): capped PR names cap-ladder; an inherited cap status no longer hides a first review"
+},
+{
+"headRefName": "sana/ask-5805-improve-ground-keys",
+"mergeCommit": {
+"oid": "85597a5be5eec21d3479d0db2c1668bd0430fe19"
+},
+"mergedAt": "2026-11-28T10:54:53Z",
+"number": 916,
+"title": "improve_ground: whole-word keys, every hit in text order, the billing and cap switches (ASK-5805)"
+},
+{
+"headRefName": "ask-5846-worker-starts-review",
+"mergeCommit": {
+"oid": "a2013c2eaae50a047a65a6fa409b8cc671cbc6c4"
+},
+"mergedAt": "2026-11-28T11:45:15Z",
+"number": 917,
+"title": "ASK-5846: the worker starts the review for a PR with no recorded verdict"
+},
+{
+"headRefName": "ask-5847-codex-commit-timeout",
+"mergeCommit": {
+"oid": "8f4f2c247990cb5f8514aff746b97b99e240a911"
+},
+"mergedAt": "2026-11-28T12:28:42Z",
+"number": 912,
+"title": "ASK-5847: worker commits for Codex, no-verdict reviews spend no round, hand runs bill the plan, timeouts save a WIP"
+},
+{
+"headRefName": "sana/ask-5856",
+"mergeCommit": {
+"oid": "bac2f065441fa110de3c1dde85c9e8a9daa2483d"
+},
+"mergedAt": "2026-11-28T22:44:09Z",
+"number": 926,
+"title": "kipi-settings-merge: deterministic hook event order (ASK-5856)"
+},
+{
+"headRefName": "sana/ask-5848",
+"mergeCommit": {
+"oid": "5511fcb6514cdaf56e613c3e3e525d493f0092da"
+},
+"mergedAt": "2026-11-28T23:01:33Z",
+"number": 927,
+"title": "founder_notify: chief's child runs on chief's venv (ASK-5848)"
+},
+{
+"headRefName": "sana/ask-5858",
+"mergeCommit": {
+"oid": "28be6d80af918b89e0a83e2e41ee565974cb49c5"
+},
+"mergedAt": "2026-11-28T23:26:52Z",
+"number": 930,
+"title": "worktree-reaper: kill orphaned busy loops (ASK-5858)"
+},
+{
+"headRefName": "sana/ask-5849",
+"mergeCommit": {
+"oid": "d491fe8668ccf389a74788893b368ee64d9fe627"
+},
+"mergedAt": "2026-11-28T23:33:33Z",
+"number": 928,
+"title": "cap-ladder: retry returns stamp the 20h handled memory (ASK-5849)"
+},
+{
+"headRefName": "sana/ask-4386",
+"mergeCommit": {
+"oid": "b439ac45a27ba851bc9704ec5da3ac6a3c507633"
+},
+"mergedAt": "2026-11-29T00:05:03Z",
+"number": 921,
+"title": "auto-commit hook commits rule-file deletions onto agent branches and bypasses the commit-msg gate"
+},
+{
+"headRefName": "sana/ask-5861",
+"mergeCommit": {
+"oid": "c39770d85df2dfcf260e512568da4d54cfb57c58"
+},
+"mergedAt": "2026-11-29T00:45:41Z",
+"number": 932,
+"title": "Step 0: create-title tail, docstring and terminal-states agree (ASK-5861)"
+},
+{
+"headRefName": "sana/ask-3949",
+"mergeCommit": {
+"oid": "8c5e7b5eeacceb08c4c1d668b5f7174a01724c81"
+},
+"mergedAt": "2026-11-29T02:30:46Z",
+"number": 933,
+"title": "ASK-3949: one spillover ticket per merged PR, zero for a capped or released PR"
+},
+{
+"headRefName": "sana/ask-5898",
+"mergeCommit": {
+"oid": "c378aa1ad1ac18a7d2e67c1ad0ed56a7455df2c0"
+},
+"mergedAt": "2026-11-29T02:47:51Z",
+"number": 931,
+"title": "kipi-update --dry-run: clone large files into the model, refuse before filling the disk (ASK-5898)"
+},
+{
+"headRefName": "sana/ask-3949-wt",
+"mergeCommit": {
+"oid": "8cfe2efff6654919a976eb104ffb9221762ba61f"
+},
+"mergedAt": "2026-11-29T02:53:35Z",
+"number": 937,
+"title": "ASK-3949: spillover bundle lookup reads the shared ledger from a worktree"
+},
+{
+"headRefName": "sana/ask-340",
+"mergeCommit": {
+"oid": "24dd332e077a8f4874446aa851fb3f7b3e4ca162"
+},
+"mergedAt": "2026-11-29T23:52:54Z",
+"number": 942,
+"title": "capability gate: one chokepoint owns the inert-engine mode decision (ASK-340)"
+},
+{
+"headRefName": "sana/ask-343",
+"mergeCommit": {
+"oid": "e57e6f487f2c7c595cea1b87496704a2fac385c0"
+},
+"mergedAt": "2026-11-30T11:26:01Z",
+"number": 947,
+"title": "revert the second separation gate; test the one that already runs (ASK-343)"
+},
+{
+"headRefName": "sana/ask-6056",
+"mergeCommit": {
+"oid": "9dfce27402144d1d620cd9d382707e6a13486d5c"
+},
+"mergedAt": "2026-11-30T21:57:56Z",
+"number": 956,
+"title": "sana subagent starts without the CLAUDE.md files: omitClaudeMd (ASK-6056)"
+},
+{
+"headRefName": "sana/ask-6015",
+"mergeCommit": {
+"oid": "158202f7677edc9faa2d4899a03cfc08e268526e"
+},
+"mergedAt": "2026-11-30T22:00:30Z",
+"number": 951,
+"title": "run_type_baseline.py: token baseline per run type (ASK-6015)"
+},
+{
+"headRefName": "sana/ask-6017",
+"mergeCommit": {
+"oid": "b5dda900ae7eed46f9d2a85510f92e64498d9c50"
+},
+"mergedAt": "2026-11-30T22:01:42Z",
+"number": 949,
+"title": "fable-escalate: the triage call loads no MCP servers (ASK-6017)"
+},
+{
+"headRefName": "sana/ask-6059",
+"mergeCommit": {
+"oid": "40ce8d4236237a7a9a6261c21d25d7f320e0cb74"
+},
+"mergedAt": "2026-11-30T22:02:22Z",
+"number": 959,
+"title": "Headless fleet runs load no claude.ai connector, interactive keeps them (ASK-6059)"
+},
+{
+"headRefName": "sana/ask-6026",
+"mergeCommit": {
+"oid": "97eedec067e061aefefbe1dba99044ec06adf2cd"
+},
+"mergedAt": "2026-11-30T22:15:10Z",
+"number": 957,
+"title": "auto-commit: commit nothing in an agent's issue tree (ASK-6026)"
+},
+{
+"headRefName": "sana/ask-6015-utf8",
+"mergeCommit": {
+"oid": "cf48a21602c8dfb1e9e8fb25bc380839209575d5"
+},
+"mergedAt": "2026-11-30T22:16:01Z",
+"number": 962,
+"title": "run_type_baseline: a torn UTF-8 tail skips one line, not the whole walk (ASK-6015)"
+},
+{
+"headRefName": "sana/g13-agent-sections",
+"mergeCommit": {
+"oid": "86f28c739f67b79eb56b66fdd97ab99e7c945489"
+},
+"mergedAt": "2026-11-30T22:16:16Z",
+"number": 961,
+"title": "G13: investigations sections for cole, amber, josh, sal, ryan agents (ASK-5994)"
+},
+{
+"headRefName": "sana/ask-6018",
+"mergeCommit": {
+"oid": "d81b01c98b47e0ab0085a4d5d5941997abe24260"
+},
+"mergedAt": "2026-11-30T22:22:48Z",
+"number": 952,
+"title": "fable-escalate: the triage call carries no built-in tools (ASK-6018)"
+},
+{
+"headRefName": "sana/ask-6019",
+"mergeCommit": {
+"oid": "8a7a0ce998c3646cbebe7f0b461654d2678859e0"
+},
+"mergedAt": "2026-11-30T22:38:09Z",
+"number": 950,
+"title": "worker launch drops 6 rule files it never acts on, via claudeMdExcludes (ASK-6019)"
+},
+{
+"headRefName": "sana/ask-6034",
+"mergeCommit": {
+"oid": "90e178245cb8bdf9633550122e41dee534c62560"
+},
+"mergedAt": "2026-11-30T22:45:59Z",
+"number": 964,
+"title": "sana subagent tool allowlist from its 7-day tool calls (ASK-6034)"
+},
+{
+"headRefName": "sana/ask-6057",
+"mergeCommit": {
+"oid": "385df7d98a975bdbc8a4103ac13b9889d84b1b3e"
+},
+"mergedAt": "2026-11-30T23:04:59Z",
+"number": 960,
+"title": "Narrow over-wide rule scopes through a witnessed rescope op (ASK-6057)"
+},
+{
+"headRefName": "sana/ask-6055",
+"mergeCommit": {
+"oid": "d54ccc4aa35e0e087c149d75101bb79a5bad7def"
+},
+"mergedAt": "2026-11-30T23:26:15Z",
+"number": 965,
+"title": "worker launch drops the user-level CLAUDE.md, 9,674 chars a run (ASK-6055)"
+},
+{
+"headRefName": "sana/ask-6025",
+"mergeCommit": {
+"oid": "825529dbc3e6e2cda482151209ed76b43aabef6c"
+},
+"mergedAt": "2026-11-30T23:43:43Z",
+"number": 958,
+"title": "fable-escalate: triage model claude-fable-5 to claude-fable-5-2 (ASK-6025)"
+},
+{
+"headRefName": "sana/ask-6053-claude-failover",
+"mergeCommit": {
+"oid": "d83517dad30a8a175075af750898c84fb1fd0c54"
+},
+"mergedAt": "2026-11-30T23:57:02Z",
+"number": 963,
+"title": "Claude login failover for every plan-billed claude caller (ASK-6053)"
+},
+{
+"headRefName": "sana/ask-6020",
+"mergeCommit": {
+"oid": "3a859d8995ef699787398c137dc1c76543258ae0"
+},
+"mergedAt": "2026-12-01T00:08:56Z",
+"number": 967,
+"title": "hooks: fleet jobs get no voice, lessons, knowledge or open-loops injection (ASK-6020)"
+},
+{
+"headRefName": "sana/ask-6021",
+"mergeCommit": {
+"oid": "24fc847245c86bda3b9d6c45cc77e65e177a9a27"
+},
+"mergedAt": "2026-12-01T00:12:15Z",
+"number": 955,
+"title": "review delta rounds: scoped job + medium effort, round 2+ under half of round 1 (ASK-6021)"
+},
+{
+"headRefName": "sana/ask-6069",
+"mergeCommit": {
+"oid": "c63c9af33fe0a7fcdc6fa84b91184d3943f0aabf"
+},
+"mergedAt": "2026-12-01T00:38:06Z",
+"number": 969,
+"title": "worker launch: auto-memory off, user-scope exclude follows CLAUDE_CONFIG_DIR (ASK-6069)"
+},
+{
+"headRefName": "sana/ask-6025-rule-id",
+"mergeCommit": {
+"oid": "3c2b92a70e860f8f3fd72af38e404d53590e2af1"
+},
+"mergedAt": "2026-12-01T00:44:22Z",
+"number": 970,
+"title": "fable-escalation rule: the model-naming section gets a Rule-ID and an enforcer (ASK-6025)"
+},
+{
+"headRefName": "sana/ask-6022",
+"mergeCommit": {
+"oid": "a02134685ad42fa959daee5960b0a946f1f7d692"
+},
+"mergedAt": "2026-12-01T00:48:50Z",
+"number": 954,
+"title": "prd-os judge: no MCP schema, no skill listing; 764k to 41k first request (ASK-6022)"
+},
+{
+"headRefName": "sana/ask-6072",
+"mergeCommit": {
+"oid": "131cf33c73155922eea8fb7e3690e99ab1c77d13"
+},
+"mergedAt": "2026-12-01T01:12:19Z",
+"number": 968,
+"title": "fix(failover): fail closed on an unreadable login; add the login hook-parity enforcer (ASK-6072)"
+},
+{
+"headRefName": "sana/ask-6052",
+"mergeCommit": {
+"oid": "89fbf213033da8dfff33b4baef3abb97407cf827"
+},
+"mergedAt": "2026-12-01T01:16:32Z",
+"number": 971,
+"title": "Reviewer: an unmoved head reuses the recorded verdict, no model call (ASK-6052)"
+},
+{
+"headRefName": "sana/ask-5997",
+"mergeCommit": {
+"oid": "0d5a4523e8084f4c7797aaf81c740d068b3247d8"
+},
+"mergedAt": "2026-12-01T02:28:57Z",
+"number": 974,
+"title": "Merge gate: plain squash merge allowed only on GitHub-reported green head (ASK-5997)"
+},
+{
+"headRefName": "sana/ask-3948",
+"mergeCommit": {
+"oid": "c607f76d231377ed8e4e2fed12608d574b46e482"
+},
+"mergedAt": "2026-12-01T02:49:02Z",
+"number": 934,
+"title": "ASK-3948: alert intake budget, 25 a day and 2 per detector, digest for overflow, exempt classes"
+},
+{
+"headRefName": "sana/ask-5866",
+"mergeCommit": {
+"oid": "73fae2e2b9ba88cd90f9ee720bbea609696e0d96"
+},
+"mergedAt": "2026-12-01T03:49:35Z",
+"number": 938,
+"title": "worktree_digest: leave run exhaust out so two dry runs give one digest (ASK-5866)"
+},
+{
+"headRefName": "ask-6173-skeleton-sync",
+"mergeCommit": {
+"oid": "3686a5a3f1d00489cb220e4f5302087ca331649c"
+},
+"mergedAt": "2026-12-02T06:40:17Z",
+"number": 976,
+"title": "ASK-6173 step 8: skeleton gets the voice-scope changes"
+},
+{
+"headRefName": "sana/ask-6173-skeleton-followup",
+"mergeCommit": {
+"oid": "72de5e57385f7fc1f500049c38cb30db8d2f269d"
+},
+"mergedAt": "2026-12-02T06:58:03Z",
+"number": 977,
+"title": "ASK-6173: skeleton follow-up, opt-in under data/ and the loader minors from #976"
+},
+{
+"headRefName": "sana/ask-6173-vscope-rule",
+"mergeCommit": {
+"oid": "c16acaa2f76456cc41508895b2d831480d5de2fc"
+},
+"mergedAt": "2026-12-02T18:16:39Z",
+"number": 979,
+"title": "feat(voice): RULE-2026-12-01-VSCOPE rule and founder-voice description in the skeleton (ASK-6173)"
+},
+{
+"headRefName": "sana/ask-6192",
+"mergeCommit": {
+"oid": "efddd18945e24b691dce032ee3ac3fcd1f45e0fe"
+},
+"mergedAt": "2026-12-02T19:26:30Z",
+"number": 978,
+"title": "fix(kipi-update): force-stage only skeleton-tracked files an instance ignores (ASK-6192)"
+},
+{
+"headRefName": "fix/ask-6000-research-firecrawl",
+"mergeCommit": {
+"oid": "f7ccff681dbd7d6f55bfed0e4480a81023d6a19f"
+},
+"mergedAt": "2026-12-02T20:43:30Z",
+"number": 948,
+"title": "research-mode: point web research at Firecrawl, not the disabled Perplexity (ASK-6000)"
+},
+{
+"headRefName": "sana/ask-6192-exclude-fixtures",
+"mergeCommit": {
+"oid": "f05857e5f9deeea47c2e6f1813d58b72cf587318"
+},
+"mergedAt": "2026-12-02T21:29:25Z",
+"number": 980,
+"title": "fix(kipi-update): ship the run_type_baseline fixtures as .jsonl.fixture (ASK-6192 round 2)"
+},
+{
+"headRefName": "sana/ask-6270",
+"mergeCommit": {
+"oid": "7a568479e550459754f2e0dd08bf834cb6f5e22a"
+},
+"mergedAt": "2026-12-03T23:57:18Z",
+"number": 981,
+"title": "sal.md states RULE-2026-12-03-A, the reversed no-hourly lines struck in place (ASK-6270)"
+},
+{
+"headRefName": "sana/ask-6341",
+"mergeCommit": {
+"oid": "7b18cb798eee129b33b382aa256f7e7491a6718a"
+},
+"mergedAt": "2026-12-04T14:20:21Z",
+"number": 982,
+"title": "cap-ladder rung 1 takes a suffixed lane branch as the lane (ASK-6341)"
+},
+{
+"headRefName": "sana/ask-6365-no-fleet-cap",
+"mergeCommit": {
+"oid": "9bbf2ad13cab26cf8a9b79e3c0f5653ef1b26996"
+},
+"mergedAt": "2026-12-04T19:46:29Z",
+"number": 985,
+"title": "fix(model-gate): no fleet-wide model-call cap by default (ASK-6365)"
+},
+{
+"headRefName": "fix/test-date-bomb-and-reaper-root",
+"mergeCommit": {
+"oid": "83d5ae4dfd764316d89a026d2f37f4cc56cc2e30"
+},
+"mergedAt": "2026-12-04T20:13:39Z",
+"number": 983,
+"title": "Credit tests run on the suite clock; reaper covers ~/.local/state/kipi/wt (ASK-6364)"
+},
+{
+"headRefName": "sana/ask-6373",
+"mergeCommit": {
+"oid": "aa050ee2e62bee4963f9b8beb26f0ba11e2dc8bc"
+},
+"mergedAt": "2026-12-04T20:13:46Z",
+"number": 986,
+"title": "test(updater): copy the skeleton .gitignore into the preserve fixture (ASK-6373)"
+},
+{
+"headRefName": "sana/ask-6372",
+"mergeCommit": {
+"oid": "1016842b9a836752f131a549468011c43d2edba7"
+},
+"mergedAt": "2026-12-04T20:31:08Z",
+"number": 987,
+"title": "subscription-only guard reads an injected runner and a module-bound helper (ASK-6372)"
+},
+{
+"headRefName": "sana/ask-6375",
+"mergeCommit": {
+"oid": "a333677a0a470e16067e08b7465d771cc6c96a02"
+},
+"mergedAt": "2026-12-04T21:45:55Z",
+"number": 984,
+"title": "Alerts carry the explicit label again; auto-commit passes label and cwd (ASK-6375)"
+},
+{
+"headRefName": "sana/ask-6171",
+"mergeCommit": {
+"oid": "4a87975a113912e27eaf1f647f9802f1add3b554"
+},
+"mergedAt": "2026-12-04T22:54:34Z",
+"number": 990,
+"title": "storage-move.py: archive cases to Storage + Drive, PR #975 majors fixed (ASK-6171)"
+},
+{
+"headRefName": "sana/ask-6416-worker-time-limit",
+"mergeCommit": {
+"oid": "f57cf70a849c51887ebaed11cd81816aef670e67"
+},
+"mergedAt": "2026-12-05T00:27:21Z",
+"number": 994,
+"title": "Worker prompt states its wall clock and what the kill saves (ASK-6416)"
+},
+{
+"headRefName": "sana/ask-6415-run-instrumentation",
+"mergeCommit": {
+"oid": "2ac7cf51a86b7027848cd4045e14c85d44887933"
+},
+"mergedAt": "2026-12-05T00:27:40Z",
+"number": 993,
+"title": "Worker token rows carry the PR; timeout classification (ASK-6415)"
+},
+{
+"headRefName": "sana/ask-6174",
+"mergeCommit": {
+"oid": "f48be93f57ff0a8dc1a76527511f9dea9a3290f1"
+},
+"mergedAt": "2026-12-05T00:48:31Z",
+"number": 992,
+"title": "worktree-reaper salvages dirty and unpushed trees, then removes them (ASK-6174)"
+},
+{
+"headRefName": "sana/ask-6415-rca-three-rounds",
+"mergeCommit": {
+"oid": "f9f6718d7338f26637aaa4d80664a16dc19ace8b"
+},
+"mergedAt": "2026-12-05T00:53:19Z",
+"number": 995,
+"title": "RCA: PR #993 and #994 used all 3 review rounds (ASK-6415)"
+},
+{
+"headRefName": "sana/ask-6421",
+"mergeCommit": {
+"oid": "989942b915ecdc8d84e439062f7e48fa021aa56c"
+},
+"mergedAt": "2026-12-05T01:29:31Z",
+"number": 998,
+"title": "storage-move.py: #991 carried over; archive path keeps git's bytes so Linux CI passes (ASK-6421)"
+},
+{
+"headRefName": "sana/ask-6433",
+"mergeCommit": {
+"oid": "519521b70ad88524a227aab0edcc13ac1e0dccf5"
+},
+"mergedAt": "2026-12-05T01:45:42Z",
+"number": 997,
+"title": "worktree-reaper: probe Storage, fall back to an internal 500 MB dir (ASK-6433)"
+},
+{
+"headRefName": "sana/ask-6443-plan-fallback-on-spent-day",
+"mergeCommit": {
+"oid": "9e4851d6dd477dae32d5dc9f1414737df5b08284"
+},
+"mergedAt": "2026-12-05T07:10:21Z",
+"number": 999,
+"title": "kipi-dispatch: a spent API day falls through to the plan (ASK-6443)"
+},
+{
+"headRefName": "sana/ask-445",
+"mergeCommit": {
+"oid": "e970c7c36835e4a6d7b40c1f71a1c525ea2732d9"
+},
+"mergedAt": "2026-12-05T13:49:40Z",
+"number": 1008,
+"title": "Restore degraded-batch review assertions and provenance checks (ASK-445)"
+},
+{
+"headRefName": "sana/ask-446",
+"mergeCommit": {
+"oid": "48c19b2917b7b713060d895722722661a00ad2be"
+},
+"mergedAt": "2026-12-05T16:32:14Z",
+"number": 1010,
+"title": "The inflow gate reached two kipi-dsse fixtures too (ASK-446)"
+},
+{
+"headRefName": "sana/ask-465",
+"mergeCommit": {
+"oid": "610601071ea6215877eef3ad4b6f40552850889d"
+},
+"mergedAt": "2026-12-05T17:36:50Z",
+"number": 1012,
+"title": "Both deferral writers stamp severity provenance; the triage lens shows it (ASK-465)"
+},
+{
+"headRefName": "sana/ask-5212",
+"mergeCommit": {
+"oid": "ac9c87a7864cbb3fd0c5be31f67092c564764df8"
+},
+"mergedAt": "2026-12-05T18:21:15Z",
+"number": 989,
+"title": "preflight check 3: judge a tree with settings on its hooks plus the worker overlay (ASK-5212)"
+},
+{
+"headRefName": "sana/ask-4761",
+"mergeCommit": {
+"oid": "0a9eae216536424595b67e0c9c1b4ee8fb5ddfe9"
+},
+"mergedAt": "2026-12-05T18:41:33Z",
+"number": 1014,
+"title": "dispatch: drop the daily API-credit allowance; API credit runs before the plan (ASK-4761)"
+},
+{
+"headRefName": "sana/ask-6431",
+"mergeCommit": {
+"oid": "4fe9b64f04941fc8383ceaaaf581ce9a70d43566"
+},
+"mergedAt": "2026-12-05T18:42:19Z",
+"number": 1013,
+"title": "linear-triage: foreign verdict comment no longer aborts --apply; no founder bucket (ASK-6431)"
+},
+{
+"headRefName": "sana/ask-6423-guard-messages",
+"mergeCommit": {
+"oid": "0dcfdac1b1240679cf0f7c7fb2c9e6969e8979d4"
+},
+"mergedAt": "2026-12-05T18:49:12Z",
+"number": 1015,
+"title": "token-guard: block text states the calls that ran and names no founder (ASK-6423)"
+},
+{
+"headRefName": "sana/ask-6425-rule-text",
+"mergeCommit": {
+"oid": "847bb7cfe337b511a89e58d761c62fa135dc35c4"
+},
+"mergedAt": "2026-12-05T18:53:47Z",
+"number": 1016,
+"title": "token-discipline and loop-exits rules match token-guard.py, no founder asks (ASK-6425)"
+},
+{
+"headRefName": "sana/ask-339",
+"mergeCommit": {
+"oid": "f036d4d61fff5c4d3feac923d0d4ce1a647f0140"
+},
+"mergedAt": "2026-12-05T18:55:25Z",
+"number": 940,
+"title": "wire stat-verify.py as a lint: degrade when it cannot verify, classify ingested content by key (ASK-339)"
+},
+{
+"headRefName": "sana/ask-5863",
+"mergeCommit": {
+"oid": "4490bc86d4c912d5f83a74200735c51be04b03f2"
+},
+"mergedAt": "2026-12-05T21:04:20Z",
+"number": 1019,
+"title": "kipi-update: dry-run model survives 4-byte UTF-8 names; model phase measured (ASK-5863)"
+},
+{
+"headRefName": "sana/ask-3950",
+"mergeCommit": {
+"oid": "257c5298386a705f6b8fb7a98ece85b9e60a7f76"
+},
+"mergedAt": "2026-12-05T21:44:57Z",
+"number": 1018,
+"title": "The picker sees at most 35 ready tickets; overflow waits in icebox (ASK-3950)"
+},
+{
+"headRefName": "sana/ask-6292b",
+"mergeCommit": {
+"oid": "f89195cba831f22e58812382ed713d0fc689439e"
+},
+"mergedAt": "2026-12-06T00:42:21Z",
+"number": 1021,
+"title": "pr-review-agent.sh: review a PR over 300 files from a local diff (ASK-6292)"
+},
+{
+"headRefName": "sana/ask-777",
+"mergeCommit": {
+"oid": "3ba291fcde3a1c92e23388d04d51f4cc9d8db965"
+},
+"mergedAt": "2026-12-07T04:14:56Z",
+"number": 1022,
+"title": "token-guard: a subagent's budget resets on its session's user turn (ASK-777)"
+},
+{
+"headRefName": "sana/ask-6603-registry-decisions",
+"mergeCommit": {
+"oid": "a4f46eaf662a2cce4338e640bdabd72bfceb58cc"
+},
+"mergedAt": "2026-12-07T20:17:33Z",
+"number": 1027,
+"title": "Retire the client-advisory instance from the fleet; record four founder decisions (ASK-6603)"
+},
+{
+"headRefName": "sana/ask-6621-defang-tld",
+"mergeCommit": {
+"oid": "0f8e5f170ad3152f5ec199bbf2a1ece0c4ce17f9"
+},
+"mergedAt": "2026-12-08T03:30:55Z",
+"number": 1030,
+"title": "fix(placeholder-gate): a defanged TLD shorthand is not a template token (ASK-6621)"
+},
+{
+"headRefName": "sana/ask-6627-fewer",
+"mergeCommit": {
+"oid": "962a65ddb6dcdce1eee7d650e2407421c956d05c"
+},
+"mergedAt": "2026-12-08T07:14:08Z",
+"number": 1033,
+"title": "Fewer tickets: measured process changes and existing-ticket plan (ASK-6627)"
+},
+{
+"headRefName": "sana/ask-6627-close",
+"mergeCommit": {
+"oid": "3a3fb4f0b8f9e2d508b0877219ca63bfdcf6fdf9"
+},
+"mergedAt": "2026-12-08T18:15:55Z",
+"number": 1032,
+"title": "linear-sync.py close / reopen: the reversible verdict close (ASK-6627)"
+},
+{
+"headRefName": "sana/ask-1925-pointer",
+"mergeCommit": {
+"oid": "a589dcfe209434181bfbe09799520be825bc25bb"
+},
+"mergedAt": "2026-12-08T19:27:06Z",
+"number": 1036,
+"title": "docs: /q-debrief pointer names what is live; listed commands must resolve (ASK-1925)"
+},
+{
+"headRefName": "sana/ask-1805",
+"mergeCommit": {
+"oid": "b61516e71df1a135e37dcf6222a1f56d7235debc"
+},
+"mergedAt": "2026-12-08T19:27:30Z",
+"number": 1034,
+"title": "kipi-dsse 0.17.4: a worktree deferral lands in the shared spillover ledger (ASK-1805)"
+},
+{
+"headRefName": "sana/ask-2131",
+"mergeCommit": {
+"oid": "d0dd259cab4c8076bfa5119d0da35fb277e809cb"
+},
+"mergedAt": "2026-12-08T19:40:44Z",
+"number": 1035,
+"title": "Anchor test: fixture tracks the repo hook source, git-clean preview allowed (ASK-2131)"
+},
+{
+"headRefName": "sana/ask-6627-slc",
+"mergeCommit": {
+"oid": "b8cc29e45a1316de2b75376eeff2af8c03e21267"
+},
+"mergedAt": "2026-12-08T20:23:56Z",
+"number": 1042,
+"title": "Three small findings: close record past the comment page, mutate lock test TMPDIR, untrack .review-scratch (ASK-6627)"
+},
+{
+"headRefName": "sana/ask-6627-fix-in-pr",
+"mergeCommit": {
+"oid": "0d6e2b1096cc2f0590070a73b0a26a0453966057"
+},
+"mergedAt": "2026-12-08T20:36:34Z",
+"number": 1041,
+"title": "pr-review-agent: fix-in-PR routing for nonblocking majors (ASK-6627)"
+},
+{
+"headRefName": "sana/ask-743",
+"mergeCommit": {
+"oid": "348d5d1bd49c7ccdf4238670f534f8f6e6dd5857"
+},
+"mergedAt": "2026-12-08T20:50:58Z",
+"number": 1039,
+"title": "slack-notify: refuse when a test process is an ancestor (ASK-743)"
+},
+{
+"headRefName": "sana/ask-2131-bypass",
+"mergeCommit": {
+"oid": "2800e9f00f995ad0494cb0eccebd2fe762ebe567"
+},
+"mergedAt": "2026-12-08T21:00:51Z",
+"number": 1044,
+"title": "destructive-op-deny: a git clean -n exemption is read the way git reads it (ASK-2131)"
+},
+{
+"headRefName": "sana/ask-2131-probe-assert",
+"mergeCommit": {
+"oid": "dba71951b26409f67fafeacc9284578f02875fbd"
+},
+"mergedAt": "2026-12-08T21:16:19Z",
+"number": 1054,
+"title": "interpreter-bound suite asserts it measured the repo source hook (ASK-2131)"
+},
+{
+"headRefName": "sana/ask-6627-sha",
+"mergeCommit": {
+"oid": "d3658fc6da9a03f4d88f612c42839202b979c5b3"
+},
+"mergedAt": "2026-12-08T21:22:58Z",
+"number": 1051,
+"title": "spillover add records the reviewed head sha (ASK-6627)"
+},
+{
+"headRefName": "sana/ask-6627-size",
+"mergeCommit": {
+"oid": "26a710e1ed75310db85c1a1ef42b7c1179b6c380"
+},
+"mergedAt": "2026-12-08T21:49:27Z",
+"number": 1055,
+"title": "Review model: a small diff that adds no logic takes a small-diff row (ASK-6627)"
+},
+{
+"headRefName": "sana/ask-3569",
+"mergeCommit": {
+"oid": "92b4df000371c918a1a329f85a48f4e9e1e16f9e"
+},
+"mergedAt": "2026-12-08T22:08:09Z",
+"number": 1056,
+"title": "claude-path-write-guard: refuse Write/Edit into .claude/ (ASK-3569)"
+},
+{
+"headRefName": "sana/ask-4346",
+"mergeCommit": {
+"oid": "ee1ce6b6e7c93f44dfb4094a2fa348bcdf7a2c00"
+},
+"mergedAt": "2026-12-08T22:18:38Z",
+"number": 1057,
+"title": "Capability installer keeps MCP grants scoped to tool and input (ASK-4346)"
+},
+{
+"headRefName": "sana/ask-3669",
+"mergeCommit": {
+"oid": "31ea5fc4e9b7416e672ef90467c0a68ae5b887ea"
+},
+"mergedAt": "2026-12-08T23:01:42Z",
+"number": 1060,
+"title": "destructive-op-deny: read the verb through launchctl asuser/bsexec (ASK-3669)"
+},
+{
+"headRefName": "sana/ask-5803",
+"mergeCommit": {
+"oid": "5d4617a9cac1447cd302c07120c812a2569ff4dd"
+},
+"mergedAt": "2026-12-08T23:38:45Z",
+"number": 1064,
+"title": "kipi-dispatch: the home repo honours .kipi-no-dispatch (ASK-5803)"
+},
+{
+"headRefName": "sana/ask-6627-skel-remote",
+"mergeCommit": {
+"oid": "82f4c33d0935b316612aaa56ff24e132ce2c1f07"
+},
+"mergedAt": "2026-12-09T16:54:40Z",
+"number": 1072,
+"title": "Worker reach report: the skeleton row's pinned remote reaches repo-preflight (ASK-6627)"
+},
+{
+"headRefName": "sana/ask-6730",
+"mergeCommit": {
+"oid": "891a08031bfbb4fd7ba11c2be0a0ae79caf938a8"
+},
+"mergedAt": "2026-12-09T17:48:04Z",
+"number": 1075,
+"title": "voiceloop: refuse the reveal shape \"they saw X, it was actually Y\" (ASK-6730)"
+},
+{
+"headRefName": "sana/ask-6730-followup",
+"mergeCommit": {
+"oid": "cb11fc340d98bc2cf2ad200ce28c01b2addf9f81"
+},
+"mergedAt": "2026-12-09T18:27:33Z",
+"number": 1076,
+"title": "voiceloop: reveal-twist reports once; really gated in every arm (ASK-6730)"
+},
+{
+"headRefName": "sana/ask-4213",
+"mergeCommit": {
+"oid": "1f12e03cb4a2b3047fabe2003268bf114e00caad"
+},
+"mergedAt": "2026-12-09T21:17:18Z",
+"number": 1067,
+"title": "rearm sweep: a crashing archive guard fails closed (ASK-4213)"
+},
+{
+"headRefName": "sana/ask-2794",
+"mergeCommit": {
+"oid": "ffe84fc38cd76db2b459b752fd71f18d6860fa65"
+},
+"mergedAt": "2026-12-09T21:17:22Z",
+"number": 1068,
+"title": "kipi-dispatch: skip message must not advise renaming a PR branch (ASK-2794)"
+},
+{
+"headRefName": "sana/ask-4361",
+"mergeCommit": {
+"oid": "0f7681d2144366eca24c2931b3431c9690488fdb"
+},
+"mergedAt": "2026-12-09T22:53:08Z",
+"number": 1069,
+"title": "auto-commit: keep the turn on a recovery ref during a paused merge (ASK-4361)"
+},
+{
+"headRefName": "sana/ask-6730-widen",
+"mergeCommit": {
+"oid": "61440a9cfc44d76d3051d809c958206dc93726c3"
+},
+"mergedAt": "2026-12-10T16:59:21Z",
+"number": 1081,
+"title": "voiceloop: reveal-twist catches the ordinary forms; skeleton hitlist keeps the writer-lane section (ASK-6730)"
+},
+{
+"headRefName": "sana/ask-6757",
+"mergeCommit": {
+"oid": "a62133c436548cd3b4a022307cb98876466a373b"
+},
+"mergedAt": "2026-12-10T17:17:30Z",
+"number": 1080,
+"title": "review-replay: style from a labelled set, 3 samples per round, majority scoring (ASK-6757)"
+},
+{
+"headRefName": "sana/ask-6756",
+"mergeCommit": {
+"oid": "2ea016c1a1e8af174a5e769d7c39c6a2ba58fa5d"
+},
+"mergedAt": "2026-12-10T17:36:16Z",
+"number": 1079,
+"title": "pr-review-agent: drop later-round findings that cite no delta line or reopen a closed finding (ASK-6756)"
+},
+{
+"headRefName": "sana/ask-6793",
+"mergeCommit": {
+"oid": "8a480d9a65ad2e4865bf7e60fbcd3008cbfa70a5"
+},
+"mergedAt": "2026-12-10T18:32:56Z",
+"number": 1083,
+"title": "voiceloop: reveal-twist catches contracted and present-tense forms (ASK-6793, ASK-6795)"
+},
+{
+"headRefName": "sana/ask-6785",
+"mergeCommit": {
+"oid": "1b707e0f8145fde17d9b0a2776c2abf2263caad6"
+},
+"mergedAt": "2026-12-10T18:38:51Z",
+"number": 1082,
+"title": "pr-review-agent: an approval carries to a new head when the push stays inside the approved files (ASK-6785)"
+},
+{
+"headRefName": "sana/ask-6797",
+"mergeCommit": {
+"oid": "6501d46f52268a75942634344cfb07555daf7fb3"
+},
+"mergedAt": "2026-12-10T18:55:00Z",
+"number": 1084,
+"title": "capability: declare test_reveal_twist.py so slop_shapes.py runs its test (ASK-6797)"
+},
+{
+"headRefName": "sana/ask-6627-separation",
+"mergeCommit": {
+"oid": "b0f919ff39a0b78db8610dcdd0d71d53e9dccad1"
+},
+"mergedAt": "2026-12-10T19:01:21Z",
+"number": 1074,
+"title": "Skeleton sweep: neutral fixture names, example home paths (ASK-6627)"
+},
+{
+"headRefName": "sana/ask-458-one-derivation",
+"mergeCommit": {
+"oid": "c15a61acf45b24849449033035dcba1ac64ea3e3"
+},
+"mergedAt": "2026-12-10T19:25:26Z",
+"number": 1040,
+"title": "One derivation of a registry row's board name (ASK-458)"
+},
+{
+"headRefName": "sana/ask-6627-pin",
+"mergeCommit": {
+"oid": "3116f9707f7cbbe755188c8c16c14d34f659216f"
+},
+"mergedAt": "2026-12-10T19:41:27Z",
+"number": 1046,
+"title": "spillover-linear-check runs from the pinned job worktree (ASK-6627)"
+},
+{
+"headRefName": "sana/ask-6798-main-red",
+"mergeCommit": {
+"oid": "5580f37eaeb10b3d582d041bb3242ba63c8ce600"
+},
+"mergedAt": "2026-12-10T20:03:37Z",
+"number": 1086,
+"title": "main red: morning-brief import path and stale model-call-sites sections (ASK-6798)"
+},
+{
+"headRefName": "sana/ask-6627-inert",
+"mergeCommit": {
+"oid": "3cfff049f6d32beef5cc3c44735441d2db51f1c5"
+},
+"mergedAt": "2026-12-10T20:19:09Z",
+"number": 1073,
+"title": "capability: settle the 13 declared_inert scripts after the spillover void (ASK-6627)"
+},
+{
+"headRefName": "sana/ask-6798",
+"mergeCommit": {
+"oid": "ee4bc8c130ae1b18ee095e2e7fd5534a9cfe2fd8"
+},
+"mergedAt": "2026-12-10T20:19:25Z",
+"number": 1085,
+"title": "stall-sweep: a stuck PR gets one Linear line at 24h and closes 72h after it (ASK-6798)"
+},
+{
+"headRefName": "sana/ask-6802",
+"mergeCommit": {
+"oid": "0a15afb125d92724cdf32d5ec0ccc5c8021ebf56"
+},
+"mergedAt": "2026-12-10T21:42:56Z",
+"number": 1087,
+"title": "cap-ladder: a delta review that approves the current head arms auto-merge (ASK-6802)"
+},
+{
+"headRefName": "sana/ask-6811",
+"mergeCommit": {
+"oid": "d20fe864b7afa8714dd8d70af714303045f508e0"
+},
+"mergedAt": "2026-12-10T22:11:07Z",
+"number": 1088,
+"title": "gates: the nightly runs the whole q-system tests directory, before the sweep (ASK-6811)"
+},
+{
+"headRefName": "sana/ask-6627-rollout",
+"mergeCommit": {
+"oid": "fbd7d932f66916fac219612d3069d3833b8cb864"
+},
+"mergedAt": "2026-12-10T23:52:12Z",
+"number": 1089,
+"title": "ASK-6627 rollout: pass 3 reviewer prompt, five rules in prd-os and kipi-dsse, 7-day outcome watch"
+},
+{
+"headRefName": "sana/ask-6862",
+"mergeCommit": {
+"oid": "6e71ea0be4581adbe57009aabcc5089702f0e01d"
+},
+"mergedAt": "2026-12-11T18:15:04Z",
+"number": 1092,
+"title": "lessons-daily: skip the kipi-update fan-out when the fleet is already at origin/main (ASK-6862)"
+},
+{
+"headRefName": "sana/ask-6876",
+"mergeCommit": {
+"oid": "dfb73d5f9a6796d8b51832bb0762a2b71dd42a11"
+},
+"mergedAt": "2026-12-11T19:08:24Z",
+"number": 1094,
+"title": "verify_select: declared data readers (ASK-6876)"
+},
+{
+"headRefName": "sana/ASK-6878-land-lessons-20261205",
+"mergeCommit": {
+"oid": "43a00b715ac51f9dd147290cf5bd30d8a7e2bc36"
+},
+"mergedAt": "2026-12-11T19:15:49Z",
+"number": 1095,
+"title": "lessons: land the 2026-12-05 batch (121) and raise the payload ceiling to 40000 (ASK-6878)"
+},
+{
+"headRefName": "sana/ask-6861",
+"mergeCommit": {
+"oid": "715f3b7621619d7e47ef4a70b2ae4185f212b1e2"
+},
+"mergedAt": "2026-12-11T19:16:44Z",
+"number": 1093,
+"title": "exec-ticket gate: refuse plan tickets at create and Done on a plan merge (ASK-6861)"
+},
+{
+"headRefName": "sana/ask-3816",
+"mergeCommit": {
+"oid": "a43abaddc5b22fee33ff1ad0d2702c2ac46b38b1"
+},
+"mergedAt": "2026-12-11T19:31:50Z",
+"number": 1091,
+"title": "stall-check: p85 consumer-action check + alert-triage liveness, pinned launchd (ASK-3816)"
+},
+{
+"headRefName": "sana/ask-3816-rca",
+"mergeCommit": {
+"oid": "fe84a44ec1707dd2e5bb28080ab162487d157c90"
+},
+"mergedAt": "2026-12-11T20:15:41Z",
+"number": 1096,
+"title": "docs(rca): PR #1091 three rounds and a plist comment red on validate (ASK-3816)"
+},
+{
+"headRefName": "sana/ask-6892",
+"mergeCommit": {
+"oid": "2a12622e78dcec98845ace7b9188e50031ce211d"
+},
+"mergedAt": "2026-12-11T21:25:40Z",
+"number": 1097,
+"title": "Fix-now gate: main merge grades only the branch diff; in-PR findings are fixed, never filed (ASK-6892)"
+},
+{
+"headRefName": "sana/ask-6894",
+"mergeCommit": {
+"oid": "4334d943b2aeacfb82743ee7f4b6b84a5de80add"
+},
+"mergedAt": "2026-12-11T23:08:18Z",
+"number": 1100,
+"title": "A dry flag the command does not honour never grants the preview exemption (ASK-6894)"
+},
+{
+"headRefName": "sana/ask-6893",
+"mergeCommit": {
+"oid": "b3c87ccb52bbaa63665ed8e75d3d6ea67ee09f33"
+},
+"mergedAt": "2026-12-11T23:16:43Z",
+"number": 1099,
+"title": "New-setup check and its refusals: Agent hook, verify.sh, reviewer, worker (ASK-6893)"
+},
+{
+"headRefName": "sana/ask-6870",
+"mergeCommit": {
+"oid": "ce1ac71a4ad886b7b62a8d930df3f143d24c2864"
+},
+"mergedAt": "2026-12-12T00:09:43Z",
+"number": 1101,
+"title": "fix(fleet-key): API refusal reads $0, keeps pause start, files one >24h line (ASK-6870)"
+},
+{
+"headRefName": "sana/ask-6889",
+"mergeCommit": {
+"oid": "7209e7be446951b3fb15d3b27d73da4627cb8e25"
+},
+"mergedAt": "2026-12-12T00:34:40Z",
+"number": 1103,
+"title": "fix(stall-check): a live lane marker counts as a consumer action (ASK-6889)"
+},
+{
+"headRefName": "sana/ask-6896",
+"mergeCommit": {
+"oid": "afa3ee6c63f00ac39dcfaa692ef6468c9fa60924"
+},
+"mergedAt": "2026-12-12T00:43:24Z",
+"number": 1102,
+"title": "Name the founder repin for a pinned hook install and in TAMPER (ASK-6896)"
+},
+{
+"headRefName": "sana/ask-6902",
+"mergeCommit": {
+"oid": "0a0596c6d25079f5743582a6ec9fbd55c2908cc4"
+},
+"mergedAt": "2026-12-12T02:00:08Z",
+"number": 1104,
+"title": "pr-review-agent: an approval carries only when the PR's own diff is unchanged (ASK-6902)"
+},
+{
+"headRefName": "sana/ask-6923",
+"mergeCommit": {
+"oid": "1a0d90a4f824b4eca1154328e84267f1e7898518"
+},
+"mergedAt": "2026-12-12T03:26:30Z",
+"number": 1105,
+"title": "fix(tripwire): judge .claude/ reviewed-ness by blob against the remote default tip (ASK-6923)"
+},
+{
+"headRefName": "sana/ask-6833-d5",
+"mergeCommit": {
+"oid": "40945d01a373b3d1477ce2532fc2a102d190d768"
+},
+"mergedAt": "2026-12-12T03:28:46Z",
+"number": 1106,
+"title": "amber.md press carve-out and 057 launch; sal.md strikes $350,000 (ASK-6833)"
+},
+{
+"headRefName": "sana/ask-6972",
+"mergeCommit": {
+"oid": "3aafa4c97790e86e08ebc31edd31d8265f8d92f3"
+},
+"mergedAt": "2026-12-12T19:55:20Z",
+"number": 1109,
+"title": "fix(alerts): rollup job lists no longer split one alert into a ticket per run (ASK-6972)"
+},
+{
+"headRefName": "sana/ask-6960",
+"mergeCommit": {
+"oid": "004e3a9e5bf8f7d1cfbf5cf903a74a27c9dfa2fd"
+},
+"mergedAt": "2026-12-12T20:22:17Z",
+"number": 1111,
+"title": "destructive-op-deny: deny destructive SQL in execute_sql MCP payloads (ASK-6960)"
+},
+{
+"headRefName": "sana/ask-6952",
+"mergeCommit": {
+"oid": "fd1de075150fd043a5b06d29fd5c353f5f63d022"
+},
+"mergedAt": "2026-12-12T20:23:01Z",
+"number": 1112,
+"title": "Guards parse --git-dir push and branch delete+force (ASK-6952)"
+},
+{
+"headRefName": "sana/ask-6956",
+"mergeCommit": {
+"oid": "3c05e0d8b8bf0286357f045b0edd1fcf7a04f185"
+},
+"mergedAt": "2026-12-12T20:24:05Z",
+"number": 1110,
+"title": "destructive-op-deny: fleet sync and rsync delete behind a prefix (ASK-6956)"
+},
+{
+"headRefName": "sana/ask-6962",
+"mergeCommit": {
+"oid": "7df38480ebca3d1f1d0b3a62e113b85d0b2b18de"
+},
+"mergedAt": "2026-12-12T20:56:01Z",
+"number": 1113,
+"title": "destructive-op-deny: deny rm and git push with an unquoted dollar operand (ASK-6962)"
+},
+{
+"headRefName": "sana/ask-6989",
+"mergeCommit": {
+"oid": "7181b95c78cf511378400d841408162fdba24877"
+},
+"mergedAt": "2026-12-12T21:57:15Z",
+"number": 1119,
+"title": "merge-bypass-gate: a push run from inside a .git dir keeps the fleet deny (ASK-6989)"
+},
+{
+"headRefName": "sana/ask-6957",
+"mergeCommit": {
+"oid": "6f04e50311cf21d441611bf13abec81db6f0eaa4"
+},
+"mergedAt": "2026-12-12T21:58:08Z",
+"number": 1118,
+"title": "Tests can no longer drain a live alert, write the live board or file Linear (ASK-6957)"
+},
+{
+"headRefName": "sana/ask-6264",
+"mergeCommit": {
+"oid": "7e7d452b5594291ac266bc1317c94e0a5ad5f6f9"
+},
+"mergedAt": "2026-12-12T22:02:40Z",
+"number": 1115,
+"title": "Remove a never-public client name from main; add the history rewrite plan (ASK-6264)"
+},
+{
+"headRefName": "sana/ask-6962b",
+"mergeCommit": {
+"oid": "82fadab8dd9c2a0453712bb12c6df800d4be9696"
+},
+"mergedAt": "2026-12-12T22:12:57Z",
+"number": 1116,
+"title": "destructive-op-deny: runtime-built flags denied in every git arm (ASK-6962)"
+},
+{
+"headRefName": "sana/ask-323-draft-check",
+"mergeCommit": {
+"oid": "3adcbf9167f21a7743aa86e0554c5f75d5fee5e1"
+},
+"mergedAt": "2026-12-12T22:22:38Z",
+"number": 1120,
+"title": "voice send check: also check Gmail draft writes (ASK-323)"
+},
+{
+"headRefName": "sana/ask-6951",
+"mergeCommit": {
+"oid": "e06d9c258b1ff4e483cd29840815af4b5e8ce8da"
+},
+"mergedAt": "2026-12-12T22:28:13Z",
+"number": 1117,
+"title": "kipi-update.sh: never delete a live git lock or abort a live rebase (ASK-6951, ASK-6906)"
+},
+{
+"headRefName": "sana/ask-6986",
+"mergeCommit": {
+"oid": "f92de6e1bcb77453ab89975b78184fc75003685a"
+},
+"mergedAt": "2026-12-12T22:46:41Z",
+"number": 1121,
+"title": "destructive-op-deny: one-pass SQL lexer replaces the strip chain (ASK-6986)"
+},
+{
+"headRefName": "sana/ask-4883",
+"mergeCommit": {
+"oid": "d7fad5b72aba976706a575a47932f8eebade2e51"
+},
+"mergedAt": "2026-12-12T23:02:08Z",
+"number": 1126,
+"title": "auto-commit: guard RCA deletions; a reverted .claude/ deletion names its route (ASK-4883)"
+},
+{
+"headRefName": "sana/ask-1846",
+"mergeCommit": {
+"oid": "b21340ba9db9c2c7217bf6122201170552a3f016"
+},
+"mergedAt": "2026-12-12T23:04:57Z",
+"number": 1123,
+"title": "automerge_arm keeps a merge parent that is outside the base (ASK-1846)"
+},
+{
+"headRefName": "sana/ask-1930",
+"mergeCommit": {
+"oid": "a483046e74b7e8618232aae8d7bf5a3384e8cc87"
+},
+"mergedAt": "2026-12-12T23:24:59Z",
+"number": 1124,
+"title": "commands.md: /q-morning is morning-brief.py, not the retired pipeline (ASK-1930)"
+},
+{
+"headRefName": "sana/ask-2130-b",
+"mergeCommit": {
+"oid": "48a994af5e6d73348b92708043674e13217fcd60"
+},
+"mergedAt": "2026-12-13T01:08:37Z",
+"number": 1128,
+"title": "DSSE verify compares the issue's diff to allowed_files, one rule for main's paths (ASK-2130)"
+},
+{
+"headRefName": "sana/ask-7002",
+"mergeCommit": {
+"oid": "589bb7ef272ab683f3534cffe529814182692da3"
+},
+"mergedAt": "2026-12-13T03:20:35Z",
+"number": 1129,
+"title": "client-name-guard: deal slugs, masked private review posts (ASK-7002)"
+},
+{
+"headRefName": "sana/ask-6997",
+"mergeCommit": {
+"oid": "757fbf2454e8f975e97c3a9b949a2ffb81675b45"
+},
+"mergedAt": "2026-12-13T03:47:00Z",
+"number": 1130,
+"title": "spillover resolve refuses a row that is already resolved (ASK-6997)"
+},
+{
+"headRefName": "sana/ask-6961-gates-d",
+"mergeCommit": {
+"oid": "5522a39940eb92af574dc32bd5b9331e38411367"
+},
+"mergedAt": "2026-12-13T03:52:25Z",
+"number": 1131,
+"title": "Track .prd-os/gates.d so the PR carries a worktree's gate (ASK-6961)"
+},
+{
+"headRefName": "sana/ask-6996-spillover-move",
+"mergeCommit": {
+"oid": "466b5e50d9a580023797d3ac0351f7238e6fa771"
+},
+"mergedAt": "2026-12-13T05:01:56Z",
+"number": 1132,
+"title": "spillover move re-homes a row into the fix repo's ledger (ASK-6996)"
+},
+{
+"headRefName": "sana/ask-7010",
+"mergeCommit": {
+"oid": "2e866f28fd57e84198a31304c2d7d06bc5eb5aa1"
+},
+"mergedAt": "2026-12-13T05:08:07Z",
+"number": 1133,
+"title": "new-setup gate: refresh a patch-only plugin lag once before refusing (ASK-7010)"
+},
+{
+"headRefName": "sana/ask-7011",
+"mergeCommit": {
+"oid": "71c8ee04e61993adb4c375028d53d16090f0967c"
+},
+"mergedAt": "2026-12-13T05:37:30Z",
+"number": 1135,
+"title": "new-setup-check: fetch origin main before grading; name the scope that loads (ASK-7011)"
+},
+{
+"headRefName": "sana/ask-6966",
+"mergeCommit": {
+"oid": "61f58d46d3623a67a836f84e852ee44899c00743"
+},
+"mergedAt": "2026-12-13T05:44:03Z",
+"number": 1134,
+"title": "Reviewer files no ticket for an approved-past major; spillover add refuses a self-chain (ASK-6966)"
+},
+{
+"headRefName": "sana/ask-6993",
+"mergeCommit": {
+"oid": "1d23891ebc871904ab6bed52a24a87e0f695af72"
+},
+"mergedAt": "2026-12-13T06:15:29Z",
+"number": 1139,
+"title": "commands.md: audit every retired /q-morning step duty (ASK-6993)"
+},
+{
+"headRefName": "sana/ask-7013",
+"mergeCommit": {
+"oid": "17d2f7801007ef9330a157fbf46338518aaa080a"
+},
+"mergedAt": "2026-12-13T06:25:10Z",
+"number": 1137,
+"title": "spillover: mask client names before a row reaches Linear (ASK-7013)"
+},
+{
+"headRefName": "sana/ask-7012",
+"mergeCommit": {
+"oid": "b7eda616240c369c56ddef563f228f32672bc114"
+},
+"mergedAt": "2026-12-13T06:29:28Z",
+"number": 1136,
+"title": "Public tree: redact client references, guard scans tracked files (ASK-7012)"
+},
+{
+"headRefName": "sana/ask-7020",
+"mergeCommit": {
+"oid": "95694b04a4ead253a651681a9cc433e1735bee50"
+},
+"mergedAt": "2026-12-13T07:05:43Z",
+"number": 1146,
+"title": "receipts-ledger check admits runtime_receipt, shape-checked (ASK-7020)"
+},
+{
+"headRefName": "sana/ask-1819",
+"mergeCommit": {
+"oid": "bb15fdda52726df4245cccecdd49151d943cdb68"
+},
+"mergedAt": "2026-12-13T07:15:48Z",
+"number": 1141,
+"title": "CI re-runs verify contract 2 for every issue a PR closes (ASK-1819)"
+},
+{
+"headRefName": "sana/ask-1250-v3",
+"mergeCommit": {
+"oid": "5c1f39c50438ceb96fe427aeaa2ab10a463c3b08"
+},
+"mergedAt": "2026-12-13T07:19:05Z",
+"number": 1143,
+"title": "fix(guards): daily new-setup-check fails on a missing or non-executable PreToolUse hook (ASK-1250)"
+},
+{
+"headRefName": "sana/ask-1251",
+"mergeCommit": {
+"oid": "899e8dff353b3f00edd6e16361597f7e03d766c3"
+},
+"mergedAt": "2026-12-13T07:38:53Z",
+"number": 1144,
+"title": "Inventory what a session can reach, not only what it was granted (ASK-1251)"
+},
+{
+"headRefName": "sana/ask-2177",
+"mergeCommit": {
+"oid": "87a17ab70f9261546dcbf9b1dab86c3dea541a56"
+},
+"mergedAt": "2026-12-13T08:11:34Z",
+"number": 1145,
+"title": "client-name-guard: union jev-client-roots into the token set (ASK-2177)"
+},
+{
+"headRefName": "sana/ask-6124-read-only",
+"mergeCommit": {
+"oid": "00e014e65fa6f5c0a802074bda37f51b8cf33736"
+},
+"mergedAt": "2026-12-13T18:25:20Z",
+"number": 1150,
+"title": "claude-path-write-guard: read-only commands over .claude pass, case handling removed (ASK-6124)"
+},
+{
+"headRefName": "sana/ask-148-spillover-detector",
+"mergeCommit": {
+"oid": "fe7cc2644455ab6c9fe678633979fb242b1ec785"
+},
+"mergedAt": "2026-12-13T21:54:54Z",
+"number": 1151,
+"title": "fleet-health: open-spillover fires only on open blocker rows"
+},
+{
+"headRefName": "sana/ask-7034-census-secret-reach",
+"mergeCommit": {
+"oid": "d68f4cf0f5d6b7bd62c603954be7990224773f16"
+},
+"mergedAt": "2026-12-13T21:57:53Z",
+"number": 1153,
+"title": "fix(census): exempt the secret reach inventory from the no-Slack census (ASK-7034)"
+},
+{
+"headRefName": "sana/ask-6537-arctic-retry",
+"mergeCommit": {
+"oid": "98bcc5d8902e1dbc775372905c3ffb63f2f2a233"
+},
+"mergedAt": "2026-12-13T22:02:15Z",
+"number": 1152,
+"title": "fix(reddit_arctic): bounded retry on Arctic throttles (ASK-6537)"
+},
+{
+"headRefName": "sana/ask-6630-verify-python",
+"mergeCommit": {
+"oid": "93d14544c425405b3cbe68e7025acd7e48455d27"
+},
+"mergedAt": "2026-12-13T22:28:13Z",
+"number": 1155,
+"title": "verify.sh: pick the pytest interpreter instead of inheriting PATH python3"
+},
+{
+"headRefName": "sana/ask-6916-repo-issue-guard",
+"mergeCommit": {
+"oid": "e4197dc86711480d30ee4e10b07d273db2fb00e3"
+},
+"mergedAt": "2026-12-13T22:39:08Z",
+"number": 1154,
+"title": "pr-review-agent.sh refuses a mismatched --issue and reviews the cwd's repo (ASK-6916)"
+},
+{
+"headRefName": "sana/ask-7042-session-continuity",
+"mergeCommit": {
+"oid": "0022ca6ec4b0c75d0ee3aba70a1124be62fe43e3"
+},
+"mergedAt": "2026-12-13T23:03:55Z",
+"number": 1156,
+"title": "fix(rules): move Session Continuity out of q-system/CLAUDE.md (ASK-7042)"
+},
+{
+"headRefName": "sana/ask-2854-voice-budget",
+"mergeCommit": {
+"oid": "cf44d53f7a854e7bfc0ad466dcce3d04f14d9fa4"
+},
+"mergedAt": "2026-12-13T23:26:52Z",
+"number": 1160,
+"title": "fix(voiceloop): assembly headroom alarm 24000 -> 28000 (ASK-2854)"
+},
+{
+"headRefName": "sana/ask-5298-legacy-verdict-scope",
+"mergeCommit": {
+"oid": "c415898b18944de62df22f0347c87b4f0e1a52e4"
+},
+"mergedAt": "2026-12-13T23:32:04Z",
+"number": 1158,
+"title": "verdict_record_path: legacy fallback is the home repo's only (ASK-5298)"
+},
+{
+"headRefName": "sana/ask-6707-redate-exceptions",
+"mergeCommit": {
+"oid": "a35dbb1742799e94b4bf6407f5f94c5f304b398f"
+},
+"mergedAt": "2026-12-13T23:46:05Z",
+"number": 1159,
+"title": "fix(jobs): re-date the 15 expired shared-checkout exceptions (ASK-6707)"
+},
+{
+"headRefName": "sana/ask-6304-retired-rule-sweep",
+"mergeCommit": {
+"oid": "44d53c9d229efb9992d7b3ac6f2e648e56391802"
+},
+"mergedAt": "2026-12-13T23:55:46Z",
+"number": 1162,
+"title": "fix(agents): G13 pricing cites RULE-2026-12-03-A; sweep every agent file (ASK-6304)"
+},
+{
+"headRefName": "sana/ask-2928-instance-mirror",
+"mergeCommit": {
+"oid": "814f91b14c57c698b9dfde1c1b2e6a49638cd645"
+},
+"mergedAt": "2026-12-13T23:57:38Z",
+"number": 1157,
+"title": "feat(fleet): mirror instances' unpushed commits to their private origin (ASK-2928)"
+},
+{
+"headRefName": "sana/ask-5296-route-by-repo-line",
+"mergeCommit": {
+"oid": "f4d984623d067b6913527d4d1d43b01193f07355"
+},
+"mergedAt": "2026-12-14T00:03:26Z",
+"number": 1161,
+"title": "fix(dispatch): route by the DoR Repo line before a worktree is cut"
+},
+{
+"headRefName": "sana/ask-3417-findings-path-line",
+"mergeCommit": {
+"oid": "0ee098a397e2d7d855c1bc5eb3f5c99c1b3c3267"
+},
+"mergedAt": "2026-12-14T00:04:07Z",
+"number": 1164,
+"title": "issue_findings add: match a path:line finding by its path (ASK-3417)"
+},
+{
+"headRefName": "sana/ask-6627-bundle-by-source",
+"mergeCommit": {
+"oid": "2596e250b64cb2a79b45edf6df59924186fe9c33"
+},
+"mergedAt": "2026-12-14T00:11:47Z",
+"number": 1163,
+"title": "fix(spillover): bundle capture tickets by source when a row names no PR (ASK-6627)"
+},
+{
+"headRefName": "sana/ask-6259-blocked-paths-ci",
+"mergeCommit": {
+"oid": "e10e0a0021d3cc365c835edd1d209bab15fcd3e4"
+},
+"mergedAt": "2026-12-14T00:27:14Z",
+"number": 1165,
+"title": "fix(ci): run the blocked-paths check on every PR diff (ASK-6259)"
+},
+{
+"headRefName": "sana/ask-3695-run-bounded-watchdog",
+"mergeCommit": {
+"oid": "43aae5626cbb58360a6b948ec4243f1c8af71b9f"
+},
+"mergedAt": "2026-12-14T00:37:35Z",
+"number": 1167,
+"title": "run_bounded: the watchdog dies with the job and never holds the pipe (ASK-3695)"
+},
+{
+"headRefName": "sana/ask-7012-scrub-client-comments",
+"mergeCommit": {
+"oid": "4d25bb5c1704f11edbb68902a98da216780bc1d1"
+},
+"mergedAt": "2026-12-14T01:04:15Z",
+"number": 1168,
+"title": "fix(privacy): replace client/deal terms in public comments with [client] (ASK-7012)"
+},
+{
+"headRefName": "sana/ask-5146-verify-tree-at-close",
+"mergeCommit": {
+"oid": "f41aa93ddbc0cdb8940d3555e03edb452f3a34b4"
+},
+"mergedAt": "2026-12-14T01:32:03Z",
+"number": 1171,
+"title": "kipi-dsse close refuses a verified receipt older than the code (ASK-5146)"
+},
+{
+"headRefName": "sana/ask-5453-one-disk-floor",
+"mergeCommit": {
+"oid": "9e5392a0c0fd18c5bc025fc5097e448a6ab7acf0"
+},
+"mergedAt": "2026-12-14T01:49:21Z",
+"number": 1169,
+"title": "disk-janitor: one disk floor, and an exhausted alert that names its biggest dirs"
+},
+{
+"headRefName": "sana/ask-6949-tripwire-provenance",
+"mergeCommit": {
+"oid": "137488e16baacfa630a5c1d75800d60942007b0e"
+},
+"mergedAt": "2026-12-14T01:50:16Z",
+"number": 1172,
+"title": "fix(tripwire): pin review to the canonical remote, catch a lost exec bit, no branch-switch alarm (ASK-6949)"
+},
+{
+"headRefName": "sana/ask-6625-merge-survival",
+"mergeCommit": {
+"oid": "3ae13195477c311a302d8e769ab847ea47269938"
+},
+"mergedAt": "2026-12-14T01:58:51Z",
+"number": 1173,
+"title": "Weekly merge-survival report for fleet PRs (ASK-6625)"
+},
+{
+"headRefName": "sana/ask-6245-light-review-lane",
+"mergeCommit": {
+"oid": "c3983f9b2aff986d122f315600abd1e5bba126ff"
+},
+"mergedAt": "2026-12-14T02:27:46Z",
+"number": 1175,
+"title": "pr-review-agent.sh: a light lane for tiny changes (ASK-6245)"
+},
+{
+"headRefName": "sana/ask-7053-mirror-held",
+"mergeCommit": {
+"oid": "d106ac8152803f2b70faf3355310a16032a6930a"
+},
+"mergedAt": "2026-12-14T02:56:47Z",
+"number": 1176,
+"title": "fix(mirror): pre-push hook refusal is held, not failed"
+},
+{
+"headRefName": "sana/ask-7043-consumer-gate",
+"mergeCommit": {
+"oid": "daf92521931bbce2c12bcf10b3495698427f8a91"
+},
+"mergedAt": "2026-12-14T03:18:58Z",
+"number": 1177,
+"title": "Ticket created only with a named consumer and action (ASK-7043)"
+},
+{
+"headRefName": "fix/consumer-rule-heading",
+"mergeCommit": {
+"oid": "8228397257da61a05b96f899e6c029464ac13e05"
+},
+"mergedAt": "2026-12-14T18:42:27Z",
+"number": 1178,
+"title": "proposal: one-section heading for ticket-needs-consumer (ASK-7043)"
+},
+{
+"headRefName": "sana/ask-7062-plist-xml",
+"mergeCommit": {
+"oid": "41ee1c9dc9d66857606e6ecf4c514499c479c468"
+},
+"mergedAt": "2026-12-14T20:06:09Z",
+"number": 1179,
+"title": "fix: strict-XML plist templates, no -- in comments"
+},
+{
+"headRefName": "sana/ask-6332-stall-respected",
+"mergeCommit": {
+"oid": "5a5e240be485afe7d073831d07a8003ea3f9c3ec"
+},
+"mergedAt": "2026-12-14T21:54:50Z",
+"number": 1181,
+"title": "stall-sweep: a respected Canceled gap ticket no longer turns every run red"
+},
+{
+"headRefName": "sana/ask-7013",
+"mergeCommit": {
+"oid": "b929ec5422048b1cc7ea3e828c5785ae3ab7a753"
+},
+"mergedAt": "2026-12-14T21:59:38Z",
+"number": 1180,
+"title": "spillover-linear-check: a broken guard fails the row, never ends the loop (ASK-7013)"
+},
+{
+"headRefName": "sana/ask-6917-review-case-code",
+"mergeCommit": {
+"oid": "92cb1c42397765c4c9cab3d8e2fc0c62437e22c5"
+},
+"mergedAt": "2026-12-14T22:03:28Z",
+"number": 1184,
+"title": "pr-review-agent.sh: review case code under a case path, keep case data out"
+},
+{
+"headRefName": "sana/ask-5967-dispatched-issue",
+"mergeCommit": {
+"oid": "cb0df686acdc7807576f15eefe65312c56c88805"
+},
+"mergedAt": "2026-12-14T22:15:34Z",
+"number": 1182,
+"title": "Worker session carries its dispatched issue so focus_gate passes its own PR (ASK-5967)"
+},
+{
+"headRefName": "sana/ask-6125-login-mirror",
+"mergeCommit": {
+"oid": "0c48e474647a9bc5db2505e44b397312f1355cfb"
+},
+"mergedAt": "2026-12-14T22:41:16Z",
+"number": 1183,
+"title": "apply_claude_changes: --mirror-logins for the backup Claude logins (ASK-6125)"
+},
+{
+"headRefName": "sana/ask-5260",
+"mergeCommit": {
+"oid": "2814fb5b931a54c75cb2b15e2083c88cdbc72841"
+},
+"mergedAt": "2026-12-14T22:51:05Z",
+"number": 1186,
+"title": "Sancho: malware toolkit with when-to-use triggers, effort in runs not hours (ASK-5260)"
+},
+{
+"headRefName": "sana/ask-7014-parse-free",
+"mergeCommit": {
+"oid": "242e19b5ef0c46a2615b9175d0332e713b6b6d15"
+},
+"mergedAt": "2026-12-14T23:01:50Z",
+"number": 1185,
+"title": "client-name-pretool: refuse gh pr text naming a client, parse-free (successor to 1140)"
+},
+{
+"headRefName": "sana/ask-6846-plugin-tests",
+"mergeCommit": {
+"oid": "4548b1f2659e0e72fc65be03382537a9132e63fb"
+},
+"mergedAt": "2026-12-14T23:06:00Z",
+"number": 1188,
+"title": "capability: declare 27 green plugin test files, name the 8 red, fix the plugins/ exemption text"
+},
+{
+"headRefName": "sana/ask-592-paused-detectors",
+"mergeCommit": {
+"oid": "eb741d8f2888d602ea088b73aeb5b5ba6d45d802"
+},
+"mergedAt": "2026-12-14T23:33:42Z",
+"number": 1189,
+"title": "Detectors honor a recorded pause: no file, reopen or mirror for a paused job (ASK-592)"
+},
+{
+"headRefName": "sana/ask-4382-r3",
+"mergeCommit": {
+"oid": "964981032d08b94d772a757bf3be1f693643e8c6"
+},
+"mergedAt": "2026-12-14T23:43:09Z",
+"number": 1187,
+"title": "rule_gate: every founder ruling names the code that enforces it (ASK-4382)"
+},
+{
+"headRefName": "sana/ask-7016-linear-comment",
+"mergeCommit": {
+"oid": "3c00699bc4e03b0c5618a33795d6e4f046dc19a0"
+},
+"mergedAt": "2026-12-14T23:44:35Z",
+"number": 1190,
+"title": "client-name-pretool: refuse an agent Linear comment naming a client; nested substitutions"
+},
+{
+"headRefName": "sana/ask-6783-sync-carry-pr",
+"mergeCommit": {
+"oid": "592ffaa5eadde9f69836a58f351b399f68cf1457"
+},
+"mergedAt": "2026-12-15T00:03:39Z",
+"number": 1174,
+"title": "fix(kipi-update): carry skeleton sync commits to origin through a PR (ASK-6783)"
+},
+{
+"headRefName": "sana/ask-7062-run-checkout",
+"mergeCommit": {
+"oid": "f3b8839469768908662121a59c4e18f22f5e11a7"
+},
+"mergedAt": "2026-12-15T02:34:31Z",
+"number": 1191,
+"title": "Git plan step 3: seven kipi-system jobs run from pinned trees, logs to the state dir (ASK-7062)"
+},
+{
+"headRefName": "sana/ask-7062-step5",
+"mergeCommit": {
+"oid": "9c1305be8ef567cd7ee79ec5d62ebb1d366c0d8a"
+},
+"mergedAt": "2026-12-15T03:18:19Z",
+"number": 1192,
+"title": "Git plan step 5: five-minute ff-only trigger over the registry"
+},
+{
+"headRefName": "sana/ask-7062-step5-minors",
+"mergeCommit": {
+"oid": "23b29c57cd57918292f0fc85708451abdfd40dec"
+},
+"mergedAt": "2026-12-15T03:32:37Z",
+"number": 1193,
+"title": "checkout-follow: review minors from the step 5 PR"
+},
+{
+"headRefName": "sana/ask-7062-step5-log",
+"mergeCommit": {
+"oid": "c90bf55ff5b8406792a5dbed22e59967893a7c62"
+},
+"mergedAt": "2026-12-15T03:51:16Z",
+"number": 1194,
+"title": "checkout-follow: log a held state once"
+},
+{
+"headRefName": "sana/ask-7071",
+"mergeCommit": {
+"oid": "aa0e3fc6ead759a61aa86b3969ec488a1509b0c8"
+},
+"mergedAt": "2026-12-15T05:24:32Z",
+"number": 1196,
+"title": "Lessons drift: push 8 hub lessons up, mark 2 hub scripts instance-local"
+},
+{
+"headRefName": "sana/ask-7062-step6-merge",
+"mergeCommit": {
+"oid": "bb95488ff9716377423040869e463251ce5b8e32"
+},
+"mergedAt": "2026-12-15T05:48:49Z",
+"number": 1195,
+"title": "checkout-follow: merge mode for the 4 ahead checkouts, replacing follow_main.sh"
+},
+{
+"headRefName": "sana/ask-2551-verdict-parse",
+"mergeCommit": {
+"oid": "db7afc69c6202be41c7b5c0cf62dce82411a66c9"
+},
+"mergedAt": "2026-12-15T06:44:59Z",
+"number": 1197,
+"title": "extract_verdict reads mixed-case and bold verdict lines; REQUEST_CHANGES never reads as APPROVE"
+},
+{
+"headRefName": "sana/sp-373ec4cd",
+"mergeCommit": {
+"oid": "b24f0706a1e9c5d63a0ae7169e7d88b818e61441"
+},
+"mergedAt": "2026-12-15T07:15:58Z",
+"number": 1198,
+"title": "test-severity-floor: new-setup gate grades a fixture registry, not the live one"
+},
+{
+"headRefName": "sana/ask-6125-plugin-hooks",
+"mergeCommit": {
+"oid": "2cd6ab44bd59ad3b1254d6153a0c1e7efc39a204"
+},
+"mergedAt": "2026-12-15T15:22:30Z",
+"number": 1199,
+"title": "claude_failover: count enabled-plugin hooks in login parity"
+},
+{
+"headRefName": "sana/ask-6125-mirror-plugins",
+"mergeCommit": {
+"oid": "64ff3c8f4532e94b6483cf0a4250dc0517bbba92"
+},
+"mergedAt": "2026-12-15T15:51:29Z",
+"number": 1200,
+"title": "mirror-logins carries the default login's enabled plugins"
+},
+{
+"headRefName": "sana/ask-6247",
+"mergeCommit": {
+"oid": "c3cfe896cbafa72be8822c7005e66f01e7c283dd"
+},
+"mergedAt": "2026-12-15T18:37:42Z",
+"number": 1203,
+"title": "Memory rule notes must be held by wired code (ASK-6247)"
+},
+{
+"headRefName": "sana/ask-6247-founder-route",
+"mergeCommit": {
+"oid": "069610cef5e5fb0809503b044896493a11938014"
+},
+"mergedAt": "2026-12-15T18:58:38Z",
+"number": 1205,
+"title": "Block turns and tickets that route an agent's action to the founder"
+},
+{
+"headRefName": "sana/ask-6247-agentmem",
+"mergeCommit": {
+"oid": "35a29eab70c8eb0261e3e183ee9d36e4b8157a8d"
+},
+"mergedAt": "2026-12-15T19:11:02Z",
+"number": 1206,
+"title": "Agent-memory notes that state a rule must be held by wired code (ASK-6247)"
+},
+{
+"headRefName": "sana/ask-2551-alert-action",
+"mergeCommit": {
+"oid": "f1a475d6c8da234b2a22163dcf06bc65c0ba48cd"
+},
+"mergedAt": "2026-12-15T19:28:40Z",
+"number": 1204,
+"title": "Refuse info-only tickets at the one gate; launchd closes its own recovered tickets (ASK-2551)"
+},
+{
+"headRefName": "sana/ask-6627-code-parity",
+"mergeCommit": {
+"oid": "d3386f6f0ea317dba51e08df370f2bbcc698ffb8"
+},
+"mergedAt": "2026-12-15T19:39:25Z",
+"number": 1202,
+"title": "Reviewer rules enforced in code at parity: PRD rounds, shared later-round filter, issue second-round rule, founder-owned cap record"
+},
+{
+"headRefName": "sana/ask-7106",
+"mergeCommit": {
+"oid": "c232eda19c1a238bf310dd9bf84232a9baa04fef"
+},
+"mergedAt": "2026-12-15T20:07:51Z",
+"number": 1207,
+"title": "Port voiceloop surgical-vs-rewrite classifier to the skeleton"
+},
+{
+"headRefName": "sana/ask-6627-flaky",
+"mergeCommit": {
+"oid": "2c7a73cf2a973136e4f91ef78c3a35c62f2e0831"
+},
+"mergedAt": "2026-12-15T20:41:46Z",
+"number": 1209,
+"title": "Two flaky validate tests carry their evidence on the FAIL line (ASK-6627)"
+},
+{
+"headRefName": "sana/ask-6627-statewalk",
+"mergeCommit": {
+"oid": "fc0aa525272cec68dbf1d32c4fbdcae33a17a581"
+},
+"mergedAt": "2026-12-15T21:11:06Z",
+"number": 1208,
+"title": "Review-cap state walk and remedy-versus-refusal tests; fixes the live defects they found"
+},
+{
+"headRefName": "sana/ask-7106-lessons-unblock",
+"mergeCommit": {
+"oid": "7d8c71b9b8f6d4ab0ca0153ae57a06b8125db3ac"
+},
+"mergedAt": "2026-12-15T22:32:39Z",
+"number": 1212,
+"title": "fix(lessons-daily): run fleet-unblock before the fan-out"
+},
+{
+"headRefName": "sana/ask-7106-luar-orphan",
+"mergeCommit": {
+"oid": "87e854c81d78aebd3d8a8dbe6547ec2c223fb84e"
+},
+"mergedAt": "2026-12-15T22:38:02Z",
+"number": 1211,
+"title": "voiceloop: LUAR worker dies with its spawner; tests cannot start a real worker"
+},
+{
+"headRefName": "sana/ask-6247-cap-handled",
+"mergeCommit": {
+"oid": "96558d4e006cd08c810a49044422abc293d13919"
+},
+"mergedAt": "2026-12-15T23:52:50Z",
+"number": 1215,
+"title": "cap-ladder: mark a cap handled only after its step finished"
+},
+{
+"headRefName": "sana/ask-7120",
+"mergeCommit": {
+"oid": "3eea832eb72c77326701463dd4a78813bb123ab6"
+},
+"mergedAt": "2026-12-15T23:54:52Z",
+"number": 1213,
+"title": "dispatch plist bills the plan: KIPI_FLEET_API_KEYS=0 in the template; RULE-2026-12-15 (ASK-7120)"
+},
+{
+"headRefName": "sana/ask-6247-shape-rule-names",
+"mergeCommit": {
+"oid": "1c29bf047607f1ae61c76cfb59abc3ec7fbed8cf"
+},
+"mergedAt": "2026-12-16T00:11:44Z",
+"number": 1210,
+"title": "repair_scope: classify the consulting shape-gate rule names"
+},
+{
+"headRefName": "sana/ask-7123",
+"mergeCommit": {
+"oid": "90be09007ad0a495df8b7ac1a1642c3a4db46cff"
+},
+"mergedAt": "2026-12-16T00:47:07Z",
+"number": 1216,
+"title": "dispatch: parallel lane in a busy repo when the pick is independent (RULE-2026-12-15-PARALLEL)"
+},
+{
+"headRefName": "sana/ask-2335",
+"mergeCommit": {
+"oid": "142339a400c49582b5ea27913d71806b3e12e6c1"
+},
+"mergedAt": "2026-12-16T00:53:53Z",
+"number": 1217,
+"title": "ticket-producers: chief/linear.py runs the ticket gate at create (ASK-2335)"
+},
+{
+"headRefName": "sana/ask-7106-update-lock",
+"mergeCommit": {
+"oid": "0e5720d3ca8a073eda0a66096e9b2355e5db4664"
+},
+"mergedAt": "2026-12-16T01:17:07Z",
+"number": 1219,
+"title": "kipi-update holds a skeleton run marker; checkout-follow stays off it (ASK-7106)"
+},
+{
+"headRefName": "sana/ask-6247-repeat-row",
+"mergeCommit": {
+"oid": "c423ba7f3726bd1cb35dfd1be71a6e8b95bfcbd8"
+},
+"mergedAt": "2026-12-16T01:44:52Z",
+"number": 1218,
+"title": "repair_scope: shape-repeat row, SURGICAL (step 5)"
+},
+{
+"headRefName": "sana/ask-7128",
+"mergeCommit": {
+"oid": "3d73ed121879e5e14f1aa2c86bb88fb98fb79396"
+},
+"mergedAt": "2026-12-16T03:49:37Z",
+"number": 1220,
+"title": "worktree-reaper: finished runs leave a removable tree; run litter is not work (ASK-7128)"
+},
+{
+"headRefName": "sana/ask-6247-gaps",
+"mergeCommit": {
+"oid": "cb2e46c5450fd1dd9a2e96302ef73a4c61df9b1f"
+},
+"mergedAt": "2026-12-16T04:11:09Z",
+"number": 1221,
+"title": "repair_scope: stock-phrase, colon-reveal, same-length-run rows, SURGICAL"
+},
+{
+"headRefName": "sana/ask-7106-pinned-hooks",
+"mergeCommit": {
+"oid": "cdbb2a893f4be1d8f5f1a33ca05825af6a9f6fa4"
+},
+"mergedAt": "2026-12-16T06:36:05Z",
+"number": 1224,
+"title": "Run skeleton gates from the pinned kipi-system copy; installed plugins follow main"
+},
+{
+"headRefName": "sana/ask-7125",
+"mergeCommit": {
+"oid": "a30b154922b909e67c3def97141943f7dd47db79"
+},
+"mergedAt": "2026-12-16T07:08:42Z",
+"number": 1226,
+"title": "DoR inflow writes a Files line the parallel lane gate can read (ASK-7125)"
+},
+{
+"headRefName": "sana/ask-7106-failover-parity",
+"mergeCommit": {
+"oid": "162a26c868380a2e7017ad6f14be8c7de4df7b7f"
+},
+"mergedAt": "2026-12-16T07:13:42Z",
+"number": 1227,
+"title": "claude_failover: count a pinned hook as the same gate as its instance form"
+},
+{
+"headRefName": "ask-memory-triage",
+"mergeCommit": {
+"oid": "8e60844b414cf633fe3170d647e13a50dc16a4f4"
+},
+"mergedAt": "2026-12-16T08:24:07Z",
+"number": 1228,
+"title": "Memory-note triage and a Stop hook that lands founder rulings in code"
+},
+{
+"headRefName": "sana/ask-570",
+"mergeCommit": {
+"oid": "c99d53dfc45e3731f76c7fd3c4ed2653cdc58033"
+},
+"mergedAt": "2026-12-16T08:46:51Z",
+"number": 1229,
+"title": "Prune the plugin rows of deleted worktrees so runtime-plugin-freshness can go green (ASK-570)"
+},
+{
+"headRefName": "sana/ask-6627-caps",
+"mergeCommit": {
+"oid": "fd3787ffec13a70b6affb04748da56282f2e95bf"
+},
+"mergedAt": "2026-12-16T09:04:18Z",
+"number": 1225,
+"title": "Close three review-limit bypasses: env cap override, per-PR count, grants ledger (ASK-6627)"
+},
+{
+"headRefName": "sana/ask-7106-open-capped-pr",
+"mergeCommit": {
+"oid": "8e9eca9b3429c4941f5023d6ccba0edb4816e904"
+},
+"mergedAt": "2026-12-16T10:00:07Z",
+"number": 1230,
+"title": "cap-ladder: climb or close an open capped PR whose ticket is closed"
+},
+{
+"headRefName": "sana/ask-3678",
+"mergeCommit": {
+"oid": "be07c2bfe6c91411ced3350d4ec465468ea7e332"
+},
+"mergedAt": "2026-12-16T10:21:05Z",
+"number": 1233,
+"title": "fleet-health: a correct update refusal is not a sweep regression (ASK-3678)"
+},
+{
+"headRefName": "sana/ask-7106-reopen-guard",
+"mergeCommit": {
+"oid": "9e60d8d8e8e34525178afcedcc595084be68955e"
+},
+"mergedAt": "2026-12-16T10:21:31Z",
+"number": 1232,
+"title": "Reopen guard follows review-rounds rule: new work on a ticket is reviewable (ASK-7106)"
+},
+{
+"headRefName": "sana/ask-2551-recovered",
+"mergeCommit": {
+"oid": "596816ad4b7b6989b64dee729f60c2d0acab1af1"
+},
+"mergedAt": "2026-12-16T10:36:13Z",
+"number": 1231,
+"title": "Alert recovery: --recovered closes the open ticket for an alert's fingerprint (ASK-2551)"
+},
+{
+"headRefName": "sana/ask-7137",
+"mergeCommit": {
+"oid": "26bd2ebc1af292fa23828ab5d4a3d987a629d873"
+},
+"mergedAt": "2026-12-16T13:56:56Z",
+"number": 1237,
+"title": "automerge_arm holds a draft PR instead of letting GitHub refuse the arm (ASK-7137)"
+},
+{
+"headRefName": "ask-7149-inventory",
+"mergeCommit": {
+"oid": "539d61d081b9b93de78d0f5d879e36696346939d"
+},
+"mergedAt": "2026-12-16T15:18:28Z",
+"number": 1238,
+"title": "memory_ruling_select: founder-ruling memory notes as one command, counted daily"
+},
+{
+"headRefName": "sana/ask-5258-dev-prefix",
+"mergeCommit": {
+"oid": "350c471d465cb0867aa5ab472007357084ce5fdb"
+},
+"mergedAt": "2026-12-16T15:34:33Z",
+"number": 1240,
+"title": "pr-owner: pin a chief dev/ head to review and merge (ASK-5258)"
+},
+{
+"headRefName": "ask-7149-retired",
+"mergeCommit": {
+"oid": "4e438baa5edbc97e5ea788e797c2052fc927c44e"
+},
+"mergedAt": "2026-12-16T15:38:14Z",
+"number": 1241,
+"title": "memory_ruling_select: a retired memory note is a checked claim"
+},
+{
+"headRefName": "sana/ask-7149-f2-b1",
+"mergeCommit": {
+"oid": "f1ee81786c523efd3519003d9da13a2e18448d35"
+},
+"mergedAt": "2026-12-16T15:44:33Z",
+"number": 1242,
+"title": "reddit-route-guard: every Reddit read goes through Arctic Shift (memory program)"
+},
+{
+"headRefName": "ask-7149-f1-lessons",
+"mergeCommit": {
+"oid": "2111829979d0afc8d92a4a2aab8163dede81667c"
+},
+"mergedAt": "2026-12-16T15:54:12Z",
+"number": 1243,
+"title": "Hold 22 agent memory notes with lessons the injector delivers (F1)"
+},
+{
+"headRefName": "ask-7149-retired-2",
+"mergeCommit": {
+"oid": "da58229f1fdbcc0eece90e0056e5642bbc3b6c50"
+},
+"mergedAt": "2026-12-16T16:05:48Z",
+"number": 1246,
+"title": "memory triage: in-note RETIRED counts only with a real successor"
+},
+{
+"headRefName": "sana/ask-7149-c1-memory-holders",
+"mergeCommit": {
+"oid": "9862a513b8cf6845208f0b89ce40b49737b44973"
+},
+"mergedAt": "2026-12-16T16:28:49Z",
+"number": 1248,
+"title": "test: memory-note rulings named by their holders, plus a daily-cap reset case"
+},
+{
+"headRefName": "ask-7149-f1-b3",
+"mergeCommit": {
+"oid": "a5ee5fa28ab5fd2d6bf73aba7c6fd56cb8dc02fe"
+},
+"mergedAt": "2026-12-16T16:41:43Z",
+"number": 1249,
+"title": "F1 batch 3: five more lesson-held notes, Saul no-CPA section"
+},
+{
+"headRefName": "sana/ask-7148",
+"mergeCommit": {
+"oid": "9220f6042b69c1da420ce2cd3320cbf37375d924"
+},
+"mergedAt": "2026-12-16T16:59:27Z",
+"number": 1239,
+"title": "Reopen guard: a stale base tip is fetched, an unfetchable one is unknown (ASK-7148)"
+},
+{
+"headRefName": "ask-7149-c2-ks",
+"mergeCommit": {
+"oid": "da3961572b79052761526845f56e03cacc8bb756"
+},
+"mergedAt": "2026-12-16T17:00:06Z",
+"number": 1250,
+"title": "founder-route-gate refuses a merge ask and a needs-a-person label; holder tests name their notes"
+},
+{
+"headRefName": "sana/ask-7149-f2-b2",
+"mergeCommit": {
+"oid": "e21dca906b7160825daef5b181212b9a9a925279"
+},
+"mergedAt": "2026-12-16T17:28:55Z",
+"number": 1244,
+"title": "session-habit-guards: two memory rulings become hook checks"
+},
+{
+"headRefName": "ask-7149-backrefs",
+"mergeCommit": {
+"oid": "25e51b83a7107031acf4d7e3105505cfa931cde6"
+},
+"mergedAt": "2026-12-16T17:33:56Z",
+"number": 1254,
+"title": "Tests name the memory notes they already hold (disk routine, critical ticket on the plan)"
+},
+{
+"headRefName": "sana/reaper-every-2h",
+"mergeCommit": {
+"oid": "6dc452a52f0812a171737fa090f5c69dbb0700c3"
+},
+"mergedAt": "2026-12-16T17:46:25Z",
+"number": 1251,
+"title": "reaper: run every 2 hours and salvage a tree idle 2 hours (ASK-7156)"
+},
+{
+"headRefName": "ask-7149-g-lessons",
+"mergeCommit": {
+"oid": "42baf407032cad88cac8864d0ca5366a845f7d8c"
+},
+"mergedAt": "2026-12-16T17:52:34Z",
+"number": 1252,
+"title": "Hold 12 retired-instance memory notes whose rulings still bind (lane G)"
+},
+{
+"headRefName": "sana/ask-7149-f2-b4",
+"mergeCommit": {
+"oid": "c82075972b49cb22c3bb96bb84c7967876cd8bcf"
+},
+"mergedAt": "2026-12-16T18:20:43Z",
+"number": 1257,
+"title": "F2 memory holders: detector-triad test, 37 lesson-held rulings, ledger rows"
+},
+{
+"headRefName": "fix/ask-7150-founder-token-sweep",
+"mergeCommit": {
+"oid": "46166c79f210fffa1ac73cb0c4547670839286cd"
+},
+"mergedAt": "2026-12-16T18:29:56Z",
+"number": 1247,
+"title": "rule_gate keeps a grant minted in the founder's own terminal (ASK-7150)"
+},
+{
+"headRefName": "sana/ask-7149-retired-projects",
+"mergeCommit": {
+"oid": "ac92c990fdd216c8f441305a9340c7d6cd07b5bb"
+},
+"mergedAt": "2026-12-16T18:31:40Z",
+"number": 1258,
+"title": "Memory triage: retired-project notes are HISTORY, private list (ASK-7149)"
+},
+{
+"headRefName": "sana/ask-7157",
+"mergeCommit": {
+"oid": "69d333d2ec45d89cc58d3a742663c4da1b967535"
+},
+"mergedAt": "2026-12-16T19:42:57Z",
+"number": 1259,
+"title": "checkout-follow: detach mode so client-repo main runners follow origin (ASK-7157)"
+},
+{
+"headRefName": "sana/ask-7196-rule-gate-wired",
+"mergeCommit": {
+"oid": "4cc1fd005d676d67eeb60e92b7c403be834b6b0d"
+},
+"mergedAt": "2026-12-16T23:18:44Z",
+"number": 1260,
+"title": "rule_gate: wired() reads only a pathspec miss as untracked (ASK-7196)"
+},
+{
+"headRefName": "sana/verify-throttle",
+"mergeCommit": {
+"oid": "21159a5f30c51f116f55b70c8f69f109838c0938"
+},
+"mergedAt": "2026-12-17T00:33:10Z",
+"number": 1262,
+"title": "verify.sh: one run per machine, niced (ASK-7208)"
+},
+{
+"headRefName": "sana/gate-installer-root-shell",
+"mergeCommit": {
+"oid": "bd4c3be9f281c2201df1973b0558f31f4ac3ce60"
+},
+"mergedAt": "2026-12-17T02:26:01Z",
+"number": 1264,
+"title": "fix(rule-gate): installer resolves the human from a root shell"
+},
+{
+"headRefName": "sana/ask-7281-loudcap-alert",
+"mergeCommit": {
+"oid": "f5e8df52e9ad870d2e48aca583d5b966420590c1"
+},
+"mergedAt": "2026-12-17T04:49:30Z",
+"number": 1266,
+"title": "A model-gate refusal alert is never digested (ASK-7281)"
+},
+{
+"headRefName": "sana/keep-per-job-cap",
+"mergeCommit": {
+"oid": "20df7660dfc3694fa4aa75e38552be0a7bb468e1"
+},
+"mergedAt": "2026-12-17T05:32:12Z",
+"number": 1267,
+"title": "Keep the per-job model-gate cap, pinned by a ruling test"
+},
+{
+"headRefName": "sana/voiceloop-critic-row-scope",
+"mergeCommit": {
+"oid": "2662d02d9578eb65c74c02e44adea1b29f4e9f00"
+},
+"mergedAt": "2026-12-17T10:12:26Z",
+"number": 1268,
+"title": "Mirror critic-row surgical repair into the skeleton voiceloop (ASK-7285)"
+},
+{
+"headRefName": "sana/luar-vector-cache-mirror",
+"mergeCommit": {
+"oid": "bbd7998143bdb89b4fab3e20821bc1f820a85e82"
+},
+"mergedAt": "2026-12-17T19:39:29Z",
+"number": 1271,
+"title": "luar: cache reference vectors on disk (mirror of consulting #1017)"
+},
+{
+"headRefName": "sana/ask-7126",
+"mergeCommit": {
+"oid": "bd029e1b484458033870047dc1fdc1f9fac9dd7e"
+},
+"mergedAt": "2026-12-18T11:22:15Z",
+"number": 1235,
+"title": "plugin-follow: bring up every lagging plugin row, not just the user row (ASK-7126)"
+},
+{
+"headRefName": "sana/ask-7133",
+"mergeCommit": {
+"oid": "1731ef5171f1b93391431ed0efd26aca851e1195"
+},
+"mergedAt": "2026-12-18T12:31:26Z",
+"number": 1236,
+"title": "kipi-job-pinned: a refused advance names its cause and carries its evidence (ASK-7133)"
+},
+{
+"headRefName": "sana/ask-7228-shared-reddit",
+"mergeCommit": {
+"oid": "44b8ab333fcbca403a70413b64b42995ca142f59"
+},
+"mergedAt": "2026-12-18T16:25:26Z",
+"number": 1277,
+"title": "ASK-7228 one shared Arctic Shift Reddit collector"
+},
+{
+"headRefName": "sana/ask-7398-agent-mirror",
+"mergeCommit": {
+"oid": "05fe76379a978761e21c6b94de9f06ad7b125360"
+},
+"mergedAt": "2026-12-19T20:31:03Z",
+"number": 1279,
+"title": "mirror-logins carries user agents; failover refuses an --agent move without the agent (ASK-7398)"
+},
+{
+"headRefName": "sana/bedrock-ticket-routing",
+"mergeCommit": {
+"oid": "c4db37cdc065b439ebf6b10b5cad58a3f08c7a2e"
+},
+"mergedAt": "2026-12-19T21:43:08Z",
+"number": 1282,
+"title": "Route ticket builds to Ergo and reviews to Codex, Codex, Kimi on every path (ASK-7393)"
+},
+{
+"headRefName": "sana/ask-7414-consulting-wt-root",
+"mergeCommit": {
+"oid": "0c7b8889c49f7f695c8985bba8689a623192a32a"
+},
+"mergedAt": "2026-12-19T22:27:31Z",
+"number": 1283,
+"title": "worktree-reaper: add consulting-wt root (ASK-7414)"
+},
+{
+"headRefName": "sana/ask-7425-worker-add-ignored",
+"mergeCommit": {
+"oid": "8b6dbd24509dbe8f7592f75d5f437e3db32020e8"
+},
+"mergedAt": "2026-12-19T22:45:52Z",
+"number": 1285,
+"title": "linear-worker: an ignored claims file no longer stops the worker committing a runner's edits (ASK-7425)"
+},
+{
+"headRefName": "sana/ask-7417",
+"mergeCommit": {
+"oid": "d5c8a136d0722bec047306b7ef2218d726cdbdae"
+},
+"mergedAt": "2026-12-19T23:31:28Z",
+"number": 1284,
+"title": "linear-lanes.sh: drain the queue in parallel lanes sized by disk, load and memory (ASK-7417)"
+},
+{
+"headRefName": "sana/ask-7373",
+"mergeCommit": {
+"oid": "a509a7d06620ccb45fcfaa36694d1a97bf8569bc"
+},
+"mergedAt": "2026-12-19T23:39:40Z",
+"number": 1287,
+"title": "Ergo build edits, committed by the worker (ASK-7373)"
+},
+{
+"headRefName": "sana/ask-7422",
+"mergeCommit": {
+"oid": "1f3d8ca2acaf53bbe9eac0776668ba48fa0add17"
+},
+"mergedAt": "2026-12-19T23:42:34Z",
+"number": 1286,
+"title": "fleet-run: Ergo builds get a fixed test budget and a hard 120s per-command timeout (ASK-7422)"
+},
+{
+"headRefName": "sana/ask-7374",
+"mergeCommit": {
+"oid": "a4e0af1f51b176eaa1afdb8f9cd9f7bc2448944c"
+},
+"mergedAt": "2026-12-20T00:04:53Z",
+"number": 1288,
+"title": "Ergo build edits, committed by the worker (ASK-7374)"
+},
+{
+"headRefName": "sana/ask-7376",
+"mergeCommit": {
+"oid": "c6105e34bb8d90190c359b0b8b72b43c02e74312"
+},
+"mergedAt": "2026-12-20T01:17:26Z",
+"number": 1290,
+"title": "Ergo on Bedrock stand-in (second runner) edits, committed by the worker (ASK-7376)"
+},
+{
+"headRefName": "sana/ask-7446-kimi-no-tools",
+"mergeCommit": {
+"oid": "23109c62ca8dc21b1cca72eb20b332989f10063a"
+},
+"mergedAt": "2026-12-20T02:41:24Z",
+"number": 1291,
+"title": "Kimi review link writes a real review: no-tools preamble and CLI read timeout (ASK-7446)"
+},
+{
+"headRefName": "sana/ask-7377",
+"mergeCommit": {
+"oid": "6692029d52f1e1dd8268334ebda671907e885f5d"
+},
+"mergedAt": "2026-12-20T03:04:29Z",
+"number": 1292,
+"title": "Ergo build edits, committed by the worker (ASK-7377)"
+},
+{
+"headRefName": "sana/ask-7378",
+"mergeCommit": {
+"oid": "011456e9128bb5f2fee3af409d1d32e5d0ab5a6f"
+},
+"mergedAt": "2026-12-20T04:15:29Z",
+"number": 1294,
+"title": "Ergo build edits, committed by the worker (ASK-7378)"
+},
+{
+"headRefName": "sana/ask-7448-already-done",
+"mergeCommit": {
+"oid": "67b9ab2b33d70ac3657703b3a4cf30a3f81ae17e"
+},
+"mergedAt": "2026-12-20T04:20:53Z",
+"number": 1293,
+"title": "Worker exit for a verified no-op: .sana-already-done moves the issue to Done (ASK-7448)"
+},
+{
+"headRefName": "sana/ask-7444-lanes",
+"mergeCommit": {
+"oid": "0dc3c7173aae800e4eef984c3c5f1b7ba6c01663"
+},
+"mergedAt": "2026-12-20T06:28:01Z",
+"number": 1295,
+"title": "Dispatcher adds runs to a busy repo while linear-lanes.sh has capacity"
+},
+{
+"headRefName": "sana/ask-7455-needs-live-check",
+"mergeCommit": {
+"oid": "57ce3a91323d069308d1ad1d7fc8444103088d5f"
+},
+"mergedAt": "2026-12-20T06:46:35Z",
+"number": 1297,
+"title": "Worker skips needs-live-check: a merged Chief ticket reopened for a live receipt is not rebuilt (ASK-7455)"
+},
+{
+"headRefName": "sana/ask-7470-freed-repo",
+"mergeCommit": {
+"oid": "b1c62da766892d91646e08c111b721630bb0085e"
+},
+"mergedAt": "2026-12-20T07:00:44Z",
+"number": 1298,
+"title": "Capacity passes enter a free repo with ready tickets, not only busy ones"
+},
+{
+"headRefName": "sana/ask-7452-critical-first",
+"mergeCommit": {
+"oid": "db95dd34703bef581d11fe9ed2b2b906c95d0889"
+},
+"mergedAt": "2026-12-20T07:02:41Z",
+"number": 1296,
+"title": "Critical tickets go first in the worker pick, and an idle one raises one alert (ASK-7452)"
+},
+{
+"headRefName": "sana/ask-7394",
+"mergeCommit": {
+"oid": "7f6a9b8c1f2da746ab0b76139af4e441017eeeee"
+},
+"mergedAt": "2026-12-20T07:33:06Z",
+"number": 1299,
+"title": "Ergo build edits, committed by the worker (ASK-7394)"
+},
+{
+"headRefName": "sana/ask-7473-derived-files",
+"mergeCommit": {
+"oid": "4aedfd013d652ce7bd3ab36f138f9a289693a6ee"
+},
+"mergedAt": "2026-12-20T07:45:50Z",
+"number": 1300,
+"title": "Parallel lanes read the files a ticket body names when its DoR has none"
+},
+{
+"headRefName": "sana/ask-7472-tick-dispatched",
+"mergeCommit": {
+"oid": "334d9c6779edb32a03d8a63e7c0a62275b2d209c"
+},
+"mergedAt": "2026-12-20T08:16:05Z",
+"number": 1302,
+"title": "Capacity fill never re-dispatches a ticket started this tick (ASK-7472)"
+},
+{
+"headRefName": "sana/ask-7471",
+"mergeCommit": {
+"oid": "9bd1ff41c03acd7aaf927013d740af9809ae4a35"
+},
+"mergedAt": "2026-12-20T18:45:06Z",
+"number": 1303,
+"title": "Ergo build edits, committed by the worker (ASK-7471)"
+},
+{
+"headRefName": "sana/ask-7321",
+"mergeCommit": {
+"oid": "46728dd9dfc4ff0387a50fda56c1a66758c9b58c"
+},
+"mergedAt": "2026-12-20T20:15:13Z",
+"number": 1305,
+"title": "Ergo build edits, committed by the worker (ASK-7321)"
+},
+{
+"headRefName": "sana/ask-7509",
+"mergeCommit": {
+"oid": "56eaf4a1272e9f7ae491dbdf7c0427f083aee1bb"
+},
+"mergedAt": "2026-12-20T21:33:41Z",
+"number": 1307,
+"title": "Ergo build edits, committed by the worker (ASK-7509)"
+},
+{
+"headRefName": "sana/ask-7111",
+"mergeCommit": {
+"oid": "f70494a2048fb05fd9588710d1e42818c7116cb9"
+},
+"mergedAt": "2026-12-20T22:43:12Z",
+"number": 1310,
+"title": "Ergo build edits, committed by the worker (ASK-7111)"
+},
+{
+"headRefName": "ask-7533-worker-linear-identity",
+"mergeCommit": {
+"oid": "dcfccdf73e38cd0a480b86e0ab374f4f39dd2c71"
+},
+"mergedAt": "2026-12-21T00:40:56Z",
+"number": 1312,
+"title": "Worker exports the Sana Linear identity under launchd (ASK-7533)"
+},
+{
+"headRefName": "ask-7528-no-daily-cap",
+"mergeCommit": {
+"oid": "3d3b8dc6048ebc2a4fce325aeb884317825f9608"
+},
+"mergedAt": "2026-12-21T00:43:44Z",
+"number": 1311,
+"title": "Production dispatch lane has no daily cap (ASK-7528)"
+},
+{
+"headRefName": "sana/ask-7555",
+"mergeCommit": {
+"oid": "394fec358c0c5baf11741252725a51626e1aa404"
+},
+"mergedAt": "2026-12-21T03:18:36Z",
+"number": 1316,
+"title": "Ergo build edits, committed by the worker (ASK-7555)"
+},
+{
+"headRefName": "sana/ask-7556",
+"mergeCommit": {
+"oid": "aea66fe6915c8a73efa72d6ec14368a2cda372e6"
+},
+"mergedAt": "2026-12-21T04:09:16Z",
+"number": 1317,
+"title": "Ergo build edits, committed by the worker (ASK-7556)"
+},
+{
+"headRefName": "sana/ask-7748-identity-chokepoint",
+"mergeCommit": {
+"oid": "4731807063bcd3020e5f82b10702e767652c896b"
+},
+"mergedAt": "2026-12-21T04:31:38Z",
+"number": 1318,
+"title": "kipi CLI sources the Sana Linear identity for every subcommand"
+},
+{
+"headRefName": "sana/ask-7755-throughput-watch",
+"mergeCommit": {
+"oid": "f3fbce1b9ae61b292572b6b55edfa1c0753a924b"
+},
+"mergedAt": "2026-12-21T04:56:08Z",
+"number": 1319,
+"title": "Queue throughput watch: RED when worker merges stop (ASK-7755)"
+},
+{
+"headRefName": "sana/ask-7757-detectors-escalate",
+"mergeCommit": {
+"oid": "c8ade2789605603fddbd5d6c879337ea380a1b4f"
+},
+"mergedAt": "2026-12-21T05:00:57Z",
+"number": 1320,
+"title": "Detectors escalate a repeat instead of counting it"
+},
+{
+"headRefName": "sana/ask-7765-converge-issue-repo",
+"mergeCommit": {
+"oid": "35803311c0c8ea16effaf7559220529b18aca176"
+},
+"mergedAt": "2026-12-21T05:39:59Z",
+"number": 1321,
+"title": "converge resolves a hand-run issue's checkout from its Linear project"
+}
+]

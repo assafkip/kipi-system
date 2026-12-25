@@ -1,0 +1,50 @@
+[
+ {
+  "number": 845,
+  "createdAt": "2026-12-10T20:05:15Z",
+  "headRefName": "sana/ask-6351",
+  "mergeable": "CONFLICTING",
+  "isDraft": false,
+  "commits": [
+   {
+    "committedDate": "2026-12-10T18:49:33Z"
+   }
+  ]
+ },
+ {
+  "number": 855,
+  "createdAt": "2026-12-11T16:38:27Z",
+  "headRefName": "sana/ask-6859",
+  "mergeable": "MERGEABLE",
+  "isDraft": false,
+  "commits": [
+   {
+    "committedDate": "2026-12-11T17:06:46Z"
+   }
+  ]
+ },
+ {
+  "number": 856,
+  "createdAt": "2026-12-11T16:52:04Z",
+  "headRefName": "sana/ask-6822",
+  "mergeable": "MERGEABLE",
+  "isDraft": false,
+  "commits": [
+   {
+    "committedDate": "2026-12-11T17:14:24Z"
+   }
+  ]
+ },
+ {
+  "number": 857,
+  "createdAt": "2026-12-11T17:02:41Z",
+  "headRefName": "sana/ask-6814",
+  "mergeable": "MERGEABLE",
+  "isDraft": false,
+  "commits": [
+   {
+    "committedDate": "2026-12-11T16:55:43Z"
+   }
+  ]
+ }
+]

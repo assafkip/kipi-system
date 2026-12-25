@@ -70,7 +70,12 @@ it sits on, dropping or rerouting a rule's pointer to a named enforcer, changing
 a rule's frontmatter (the keys that decide whether it loads at all) by ANY op
 including the additive ones, and shortening a rule's body, cannot be done through
 this path at all. Those need a different tool and a real conversation. See
-REFUSED_SURFACES.
+REFUSED_SURFACES. One exception, ASK-6057: `rescope` replaces a rule's existing
+paths: list and nothing else, and only when the witness paths in SCOPE_WITNESSES
+(outside .claude/, so changed by a reviewed PR, never by a proposal) still match.
+It only NARROWS: every new glob must be provably inside an old glob (_glob_covered,
+decided on the globs, so ignored and not-yet-created paths count), and a second
+layer re-checks the tracked files. A glob the check cannot prove is refused.
 
 WHAT STILL GETS THROUGH (the honest residue, do not read the list above as
 wider than it is): the census counts markers, the routes to executables, and
@@ -136,12 +141,30 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 
 CAPABILITY_FRAGMENT_DIR = os.path.join("q-system", ".q-system", "capability")
+
+
+def _hook_pin():
+    """hook_pin.py beside this engine, or None. Soft for the same reason as
+    _capability_manifest below: the mutation harness runs a copy of this file from a
+    temp dir. The census then reads raw commands, which is stricter, and the
+    repin_hooks op refuses (it cannot run without the module)."""
+    mod_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hook_pin.py")
+    if not os.path.isfile(mod_path):
+        return None
+    spec = importlib.util.spec_from_file_location("hook_pin", mod_path)
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        return None
+    return mod
 
 
 def _capability_manifest():
@@ -186,8 +209,29 @@ ADDITIVE_OPS = ("insert_after", "insert_before", "append", "create_file")
 # only thing expressible. replace is pinned to rule text (rule_text_only) and
 # watched by the rule-content census, so it cannot reach the config surface.
 REPLACE_OPS = ("replace",)
-ALL_OPS = ADDITIVE_OPS + REPLACE_OPS
+# The one op that may move a rule's frontmatter, and only its paths: list
+# (ASK-6057). Every other op still meets _guard_frontmatter. Scar: one read under
+# q-system/output/ pulled 9 path-scoped rules, 31,378 chars, because their scopes
+# were wider than what they govern, and this tool had no route to narrow one.
+# A rescope is bound to witness paths in SCOPE_WITNESSES, see check_rescope.
+RESCOPE_OPS = ("rescope",)
+# ASK-7106. Moves a skeleton hook in settings.json (or the template) onto the pinned
+# kipi-system copy. `insert` is the space-separated script names; every name must be
+# in pinned-hooks.json. Not additive in text, but the census reads hook_pin.unpin(),
+# which inverts the rewrite exactly, so the hook set it guards is unchanged. Before
+# this op the only route was a replace, which is pinned to rule text, so a merged gate
+# fix waited on a founder-approved instance sync (hours, measured 2026-12-15).
+# unpin_hooks is its inverse, for a script moved from `scripts` to `per_instance`
+# (PR #1224 review: new-setup-agent-hook.py read the pinned tree's registry).
+REPIN_OPS = ("repin_hooks", "unpin_hooks")
+ALL_OPS = ADDITIVE_OPS + REPLACE_OPS + RESCOPE_OPS + REPIN_OPS
 ANCHOR_OPS = ("insert_after", "insert_before", "replace")
+
+# Outside .claude/ on purpose: this tool cannot write it, so a proposal cannot
+# declare its own witnesses in the same transaction. The second actor is the PR
+# that changes this file, and test_rule_path_scope.py re-checks every entry
+# against the live rules, so a later narrowing that drops a witness goes red.
+SCOPE_WITNESSES = os.path.join("q-system", ".q-system", "rule-scope-witnesses.json")
 
 RULES_DIR = os.path.join(".claude", "rules")
 
@@ -260,7 +304,7 @@ _ROOT = None
 
 
 def acquire_lock(root):
-    """Serialise the whole read-decide-write. Returns the held file object.
+    """Serialise the whole read-decide-write. Returns what must stay held.
 
     Without this, two concurrent applies each read the same base content, each
     stage against it, and the second write silently discards the first
@@ -275,17 +319,32 @@ def acquire_lock(root):
     re-runs. The lock is released when the process exits, so a crashed run does
     not wedge the tool (flock is bound to the fd, not to a file that must be
     cleaned up).
+
+    Two locks. The .apply.lock file excludes another apply. A flock on the
+    .claude/ directory itself excludes kipi-settings-merge.py, which rebuilds an
+    instance's settings.json on the fleet update path and takes that same
+    directory lock (ASK-3880: an apply landing inside the merge's read-modify-
+    write was erased by it, after printing "OK applied"). The merge locks the
+    directory and not this file because creating the file left an untracked
+    path in every instance that does not ignore q-system/output/ (8 of 14,
+    measured 2026-11-07), and the updater leaves a clean tree.
     """
     import fcntl
     lock_dir = os.path.join(root, "q-system", "output", "claude-changes")
     os.makedirs(lock_dir, exist_ok=True)
     handle = open(os.path.join(lock_dir, ".apply.lock"), "w")
+    claude_fd = None
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        claude_fd = os.open(os.path.join(root, ".claude"), os.O_RDONLY)
+        fcntl.flock(claude_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except (OSError, IOError):
         handle.close()
-        raise Refusal("another apply is already running (lock held); nothing was read or written")
-    return handle
+        if claude_fd is not None:
+            os.close(claude_fd)
+        raise Refusal("another apply or the fleet settings merge is running (lock held); "
+                      "nothing was read or written")
+    return handle, claude_fd
 
 
 def repo_root_from_script():
@@ -486,7 +545,7 @@ def is_rule_text(rel):
     return rel.startswith(RULES_DIR + os.sep) and rel.endswith(".md")
 
 
-def rule_text_only(root, rel, settings_key, template_key):
+def rule_text_only(root, rel, settings_key, template_key, op="replace"):
     """`replace` is the only non-additive op, so its reach is pinned to rule TEXT.
 
     Three checks, because each alone has a hole the other two cover:
@@ -508,13 +567,14 @@ def rule_text_only(root, rel, settings_key, template_key):
                  "./" spelling (round 2): a second name only some guards see.
     """
     if rel == settings_key or rel == template_key:
-        raise Refusal("replace may not target %s (rule text only)" % rel)
+        raise Refusal("%s may not target %s (rule text only)" % (op, rel))
     if not is_rule_text(rel):
-        raise Refusal("replace is only permitted on %s%s*.md, got %s" % (RULES_DIR, os.sep, rel))
+        raise Refusal("%s is only permitted on %s%s*.md (rule text only), got %s"
+                      % (op, RULES_DIR, os.sep, rel))
     rules_dir = os.path.realpath(os.path.join(root, RULES_DIR))
     real = os.path.realpath(os.path.join(root, rel))
     if not real.startswith(rules_dir + os.sep):
-        raise Refusal("replace target resolves outside %s%s: %s" % (RULES_DIR, os.sep, rel))
+        raise Refusal("%s target resolves outside %s%s: %s" % (op, RULES_DIR, os.sep, rel))
 
 
 def scoped_path(root, rel, paired_ok=False):
@@ -625,6 +685,17 @@ def apply_edit(content, edit, rel):
     op = edit["op"]
     ins = edit["insert"]
 
+    if op in REPIN_OPS:
+        hp = _hook_pin()
+        if hp is None:
+            raise Refusal("%s: hook_pin.py is not beside the engine" % op)
+        try:
+            fn = hp.repin_text if op == "repin_hooks" else hp.unpin_text
+            new, _counts = fn(content, ins.split(), hp.load_registry())
+        except (hp.PinError, OSError, ValueError) as exc:
+            raise Refusal("%s in %s: %s" % (op, rel, exc))
+        return new, new == content
+
     if op == "create_file":
         # No prior content, so there is no frontmatter to preserve. A brand-new
         # rule declaring its own scope is an addition, not a narrowing.
@@ -638,6 +709,16 @@ def apply_edit(content, edit, rel):
         if content.endswith(ins):
             return content, True
         new = content + ins
+
+    elif op == "rescope":
+        old_paths, span = _paths_block(content, rel)
+        new_paths = _rescope_globs(ins, rel)
+        if new_paths == old_paths:
+            return content, True
+        block = "paths:\n" + "".join('  - "%s"\n' % p for p in new_paths)
+        # The one exit that is NOT _guard_frontmatter. Only the block's own span
+        # is rebuilt, so every byte outside it, body included, is the old text.
+        return content[:span[0]] + block + content[span[1]:], False
 
     elif op == "replace":
         anchor = edit["anchor"]
@@ -686,6 +767,7 @@ def _snip(text, n=60):
 
 def _hook_entries(settings):
     out = set()
+    hp = _hook_pin()
     for event, groups in (settings.get("hooks") or {}).items():
         if not isinstance(groups, list):
             continue
@@ -697,8 +779,12 @@ def _hook_entries(settings):
                 if isinstance(hook, dict) and "command" in hook:
                     # The exact command string is the census member. Inserting
                     # " || true" after it makes the OLD string vanish, which the
-                    # ratchet reports as a removal. That is the point.
-                    out.add("%s|%s|%s" % (event, matcher, hook["command"]))
+                    # ratchet reports as a removal. That is the point. A pinned
+                    # command (ASK-7106) counts as the instance form it inverts to.
+                    command = hook["command"]
+                    if hp is not None:
+                        command = hp.unpin(command)
+                    out.add("%s|%s|%s" % (event, matcher, command))
     return out
 
 
@@ -712,6 +798,212 @@ def _frontmatter(text):
     """The leading --- block, or "" when the file has none. See _FRONTMATTER."""
     match = _FRONTMATTER.match(text or "")
     return match.group(0) if match else ""
+
+
+# A top-level paths: key followed by its quoted list items, inside the frontmatter.
+# Only this one shape is read; any other spelling is refused rather than parsed,
+# so the rescope and the loader never disagree about what the list was.
+_PATHS_BLOCK = re.compile(r'^paths:\n((?:  - "[^"\n]*"\n)+)', re.M)
+_PATHS_ITEM = re.compile(r'^  - "([^"\n]*)"$', re.M)
+# Glob text only. A quote, backslash or newline would leave its YAML string.
+_SCOPE_GLOB = re.compile(r'\A[A-Za-z0-9_.*?\[\]!/@+-]+\Z')
+
+
+def _paths_block(content, rel):
+    """(old_paths, (start, end)) of the paths: block, offsets into content."""
+    front = _frontmatter(content)
+    match = _PATHS_BLOCK.search(front) if front else None
+    if not match:
+        raise Refusal("rescope needs a paths: list in the frontmatter of %s" % rel)
+    return _PATHS_ITEM.findall(match.group(1)), (match.start(), match.end())
+
+
+def _rescope_globs(ins, rel):
+    globs = [line.strip() for line in ins.splitlines() if line.strip()]
+    # A leading ! is a gitignore negation: it cancels earlier globs, and
+    # scope_matches does not model it, so a witness check would read it as a
+    # literal name and pass a scope that drops a governed path (PR #960 review).
+    negated = [g for g in globs if g.startswith("!")]
+    if negated:
+        raise Refusal("rescope glob is a negation in %s: %r" % (rel, negated[0]))
+    bad = [g for g in globs if not _SCOPE_GLOB.match(g)]
+    if bad:
+        raise Refusal("rescope glob is not plain glob text in %s: %r" % (rel, bad[0]))
+    if len(set(globs)) != len(globs):
+        raise Refusal("rescope repeats a glob in %s" % rel)
+    return globs
+
+
+def scope_glob_regex(pattern):
+    """One paths: glob as a regex, in the loader's semantics.
+
+    Written out, not glob.translate: CI runs Python 3.12 and translate is 3.13+.
+    `**/` is zero or more directories, a bare `**` is anything, `*` and `?` stay
+    inside one path segment, `[...]` is a class (`[!x]` negates). Whether Claude
+    Code agrees is not this function's claim: the receipt is a real run that
+    reads a witness path and loads the rule (ASK-6057 PR body).
+    """
+    out, i = [], 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        elif pattern[i] == "[" and "]" in pattern[i + 1:]:
+            end = pattern.index("]", i + 1)
+            body = pattern[i + 1:end]
+            if body.startswith("!"):
+                body = "^" + body[1:]
+            out.append("[" + body.replace("\\", "\\\\") + "]")
+            i = end + 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out) + r"\Z")
+
+
+def scope_matches(globs, path):
+    """Does a rule with these paths: globs load when `path` is touched?
+
+    Gitignore semantics, which is what the loader showed on a real run: a glob
+    that matches a PARENT directory matches every file below it, and a glob with
+    no slash matches a name at any depth. Scar, 2026-11-30: `q-system/*` passed
+    plain-glob witnesses here, then a real `claude -p` read of
+    q-system/output/plans/<x>.md still loaded folder-structure.md (12,957 chars).
+    """
+    parts = path.strip("/").split("/")
+    prefixes = ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+    for glob in globs:
+        glob = glob.strip("/")
+        names = parts if "/" not in glob else prefixes
+        rx = scope_glob_regex(glob)
+        if any(rx.match(name) for name in names):
+            return True
+    return False
+
+
+def check_rescope(root, rel, before, after):
+    """A rescope lands only when its witnesses say the rule still governs its subject.
+
+    governs : paths the rule is about. Each must match the OLD scope (a witness
+              the rule never loaded on is evidence of nothing) and the NEW one
+              (dropping it is switching the rule off for its own subject, the
+              PR #70 round 3 major this file refuses everywhere else).
+    spares  : paths the narrowing is for. Each must match neither.
+    """
+    path = os.path.join(root, SCOPE_WITNESSES)
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise Refusal("rescope needs witnesses in %s: %s" % (SCOPE_WITNESSES, exc))
+    name = os.path.relpath(rel, RULES_DIR)
+    entry = ((data or {}).get("rules") or {}).get(name)
+    if not isinstance(entry, dict) or not entry.get("governs"):
+        raise Refusal("rescope of %s has no governs witness in %s" % (name, SCOPE_WITNESSES))
+    old, _ = _paths_block(before, rel)
+    new, _ = _paths_block(after, rel)
+    for witness in entry["governs"]:
+        if not scope_matches(old, witness):
+            raise Refusal("governs witness %s is outside the old scope of %s" % (witness, name))
+        if not scope_matches(new, witness):
+            raise Refusal("rescope of %s drops governed path %s" % (name, witness))
+    for spare in entry.get("spares") or []:
+        if scope_matches(new, spare):
+            raise Refusal("rescope of %s still matches spared path %s" % (name, spare))
+    # Narrowing only. Witnesses bound the downward direction; without this a
+    # proposal put morning-pipeline.md on every .py/.sh/.ts/.yml at exit 0 with
+    # every gate green (PR #960 review round 1, major). Checked over the real
+    # files, not the globs: glob containment is undecidable in general, a file
+    # list is not.
+    # Layer 1, on the globs themselves (review round 2, major): a candidate file
+    # list cannot see an ignored or not-yet-created subtree, so a widening onto
+    # q-system/output/analyses/** applied at exit 0. Every new glob must be
+    # PROVABLY inside an old one; anything the check cannot prove is refused.
+    for glob in new:
+        if not any(_glob_covered(o, glob) for o in old):
+            raise Refusal("rescope of %s widens: %s is not provably inside the old scope"
+                          % (name, glob))
+    # Layer 2, cheap: the real files and witnesses, in the loader's semantics.
+    for candidate in _scope_candidates(root, entry):
+        if scope_matches(new, candidate) and not scope_matches(old, candidate):
+            raise Refusal("rescope of %s widens onto %s, which the old scope did not load on"
+                          % (name, candidate))
+
+
+_GLOB_META = re.compile(r"[*?\[\]]")
+
+
+def _norm_glob(glob):
+    """A slashless glob matches a name at any depth: spell that out as **/glob."""
+    glob = glob.strip("/")
+    return glob if "/" in glob else "**/" + glob
+
+
+def _segment_inside(new_seg, old_seg):
+    """Conservative: True only when every name new_seg matches, old_seg matches."""
+    if new_seg == old_seg or old_seg == "*":
+        return True
+    if old_seg.startswith("*") and not _GLOB_META.search(old_seg[1:]):
+        tail = old_seg[1:]
+        return new_seg.endswith(tail) and not _GLOB_META.search(new_seg[-len(tail):])
+    if old_seg.endswith("*") and not _GLOB_META.search(old_seg[:-1]):
+        head = old_seg[:-1]
+        return new_seg.startswith(head) and not _GLOB_META.search(new_seg[:len(head)])
+    return False
+
+
+def _glob_covered(old, new):
+    """Is every path `new` loads on also loaded by `old`? Syntactic, never a file list.
+
+    Proves three shapes and refuses the rest:
+      equal          : the same glob after slashless normalisation.
+      D/** or D/**/* : D all literal; covers a new glob whose leading segments
+                       are D, literally, with at least one segment after.
+      **/S           : S one segment; covers a new glob whose LAST segment is
+                       provably inside S (exact, `*`, `*literal`, `literal*`).
+                       Loader semantics make this sound: a new match is a path
+                       with some component matching that last segment, and old
+                       matches any path with a component matching S.
+    """
+    old, new = _norm_glob(old), _norm_glob(new)
+    if old == new:
+        return True
+    o, n = old.split("/"), new.split("/")
+    for tail in (["**"], ["**", "*"]):
+        d = o[:-len(tail)]
+        if o[-len(tail):] == tail and d and not any(_GLOB_META.search(s) for s in d):
+            if len(n) > len(d) and n[:len(d)] == d:
+                return True
+    if len(o) == 2 and o[0] == "**" and "**" not in o[1]:
+        return _segment_inside(n[-1], o[1])
+    return False
+
+
+def _scope_candidates(root, entry):
+    """Every path a widening could reach: the tracked files of root, or a walk of
+    root when it is not a git checkout, plus the witnesses themselves."""
+    paths = []
+    try:
+        out = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True,
+                             text=True, timeout=60)
+        if out.returncode == 0:
+            paths = [p for p in out.stdout.split("\0") if p]
+    except (OSError, subprocess.SubprocessError):
+        paths = []
+    if not paths:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+            paths.extend(os.path.relpath(os.path.join(dirpath, f), root) for f in filenames)
+    return paths + list(entry.get("governs") or []) + list(entry.get("spares") or [])
 
 
 def _rule_marks(rules_dir):
@@ -801,10 +1093,59 @@ def _rule_marks(rules_dir):
                            if _HEADING.match(line) and "(ENFORCED" in line)
             for index in range(headings):
                 token_marks.add("%s|enforced-heading|%d" % (name, index))
-            substantive = sum(1 for line in lines if line.strip())
+            # The paths: glob lines are scope, not rule text: only rescope can move
+            # them, bounded by witnesses both ways. Counting them refused every
+            # pure narrowing as "rule_lines would disappear" (PR #960 review).
+            front = _frontmatter(text)
+            scope = _PATHS_BLOCK.search(front) if front else None
+            scope_lines = scope.group(0).count("\n") if scope else 0
+            substantive = sum(1 for line in lines if line.strip()) - scope_lines
             for index in range(substantive):
                 line_marks.add("%s|line|%d" % (name, index))
     return token_marks, line_marks
+
+
+# The `.claude/` entries census() reads. The staging copy carries these and
+# nothing else.
+#
+# WHY THIS IS AN ALLOWLIST AND NOT AN IGNORE LIST (ASK-1118). The staging copy
+# used to be a full `copytree` of `.claude/`, which is fine for a repo's config
+# tree and makes the tool unusable on the tree that matters most: `~/.claude` is
+# 3.8G on this machine (`projects/` alone is 2.4G of transcripts) against 3.5Gi
+# free on the only volume, so `--root $HOME` died with 128 x [Errno 28] before it
+# read a single line. The one gate an agent must never hand-edit --
+# `~/.claude/hooks/destructive-op-deny.sh` -- therefore had no sanctioned repair
+# path at all, which is the failure this repo is least able to afford: it means
+# the repo cannot fix its own guards.
+#
+# An ignore list fails OPEN. A future census member reading something inside a
+# newly-ignored directory would read as ABSENT in the copy, the ratchet would
+# count zero and wave a removal through. An allowlist fails the same way on its
+# own, which is why it is not on its own: `main` proves the copy census-EQUAL to
+# the live tree on every run before trusting a census taken on it, so a member
+# this tuple does not carry becomes a refusal instead of a blind spot.
+CENSUS_CLAUDE_INPUTS = ("settings.json", "rules", "agents", "output-styles")
+
+
+def stage_census_copy(root, copy_root):
+    """Copy the `.claude/` entries census() reads into copy_root. Nothing else.
+
+    Symlinks are copied AS links, never followed, for the same reason
+    claude-integrity-tripwire.py measures a watched symlink by where it points:
+    following one turns a copy into an arbitrary-read primitive.
+    """
+    src_base = os.path.join(root, ".claude")
+    dst_base = os.path.join(copy_root, ".claude")
+    os.makedirs(dst_base)
+    for name in CENSUS_CLAUDE_INPUTS:
+        src = os.path.join(src_base, name)
+        dst = os.path.join(dst_base, name)
+        if os.path.islink(src):
+            os.symlink(os.readlink(src), dst)
+        elif os.path.isdir(src):
+            shutil.copytree(src, dst, symlinks=True)
+        elif os.path.isfile(src):
+            shutil.copy2(src, dst)
 
 
 def census(root):
@@ -994,6 +1335,35 @@ def check_requires(root, prop, log):
             raise Refusal("required file missing: %s" % rel)
         log.append("require ok: %s present" % rel)
 
+def is_templateless_instance(root):
+    """True for an instance tree: no settings-template.json and not the skeleton.
+
+    The pair rule below exists because kipi update rebuilds settings.json from
+    the SKELETON's template. That is a skeleton concern. An instance carries no
+    template of its own (measured 2026-11-06: 0 of 21 registered instances), and
+    kipi-settings-merge.py unions instance-added hooks into the rebuilt file, so
+    an instance hook wired only in .claude/settings.json survives every update.
+    Before this existed the pair rule refused EVERY instance settings.json edit,
+    and two ready gates (consulting gate-draft, [client] case gate) had no lawful
+    way in (ASK-3685).
+
+    The skeleton is told apart by instance-registry.json at its root, the marker
+    instance-automation-guard.py already reads. A skeleton whose template went
+    missing is broken, not an instance, so it keeps the refusal.
+
+    lexists, not exists: a DANGLING settings-template.json symlink reads as
+    absent to exists(), so the tree looked like an instance and an edit creating
+    the symlink's target under .claude/ bootstrapped a template by another name
+    (codex review of PR #615). Any directory entry by that name, live or
+    dangling, means this is not a template-less instance. The registry marker
+    gets the same rule: with exists() a dangling instance-registry.json symlink
+    flipped a skeleton missing its template into instance mode (fleet reviewer,
+    PR #615).
+    """
+    return (not os.path.lexists(os.path.join(root, "settings-template.json"))
+            and not os.path.lexists(os.path.join(root, "instance-registry.json")))
+
+
 def check_template_pairs(root, prop, staged, template_key, log):
     """settings.json and settings-template.json are both-or-neither.
 
@@ -1026,16 +1396,549 @@ def check_template_pairs(root, prop, staged, template_key, log):
         log.append("pair ok: %s carries %s" % (origin, _snip(command)))
 
 
+# ----------------------------------------------------------- login mirror
+#
+# ASK-6125. The backup Claude logins (the dirs in claude-accounts.json) are a
+# user settings layer like ~/.claude, and claude_failover.may_switch refuses to
+# move a tool-using run onto a login that lacks a gate hook of the current one
+# (RULE-2026-11-30-S). Measured 2026-11-30: each backup carried 1 hook to the
+# default's 37, and the proposal path could not fix it, because scoped_path
+# refuses anything outside .claude/ and the default's hook commands carry
+# machine paths, so no static proposal can live in this public repo. So the
+# edit is GENERATED at apply time from the default login, and it is
+# deliberately narrower than a proposal: it can add a hook the default already
+# runs to a dir the accounts list names, and nothing else. No removal, no
+# rewrite, no other key, no dir the list does not name, never the default.
+
+
+def _failover_module():
+    """claude_failover owns the login list, the default dir and what a hook is.
+    Imported, not copied, so the mirror and the parity check it must satisfy
+    cannot disagree about any of the three."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude_failover.py")
+    spec = importlib.util.spec_from_file_location("_kipi_claude_failover", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _read_login_settings(cf, account):
+    p = os.path.join(account, "settings.json")
+    if not os.path.isfile(p):
+        raise Refusal("%s: settings.json missing; nothing was written" % cf.label(account))
+    try:
+        with open(p, encoding="utf-8") as fh:
+            settings = json.load(fh)
+    except (OSError, ValueError):
+        settings = None
+    hooks = settings.get("hooks", {}) if isinstance(settings, dict) else None
+    if not isinstance(hooks, dict) or not all(
+            isinstance(g, list) and all(isinstance(x, dict) for x in g) for g in hooks.values()):
+        # Wrong shape is refused, never repaired: guessing where a hook goes in a
+        # file we cannot parse is how a mirror would drop the one already there.
+        raise Refusal("%s: settings.json unreadable as settings; nothing was written"
+                      % cf.label(account))
+    return settings
+
+
+def _group_keys(group):
+    return {k: v for k, v in group.items() if k != "hooks"}
+
+
+def _wired(settings):
+    """Every (event, group keys, command) a settings object wires, as tuples.
+
+    Tuples, never "event|matcher|command" split back on "|" (PR #1183 round 1:
+    the matcher "Edit|Write" made the split read "Write|<cmd>" as the command).
+    Keyed by event and matcher, not command alone (same round: a gate the default
+    runs on PreToolUse and PostToolUse landed on one event, and command-only
+    parity read ok while the blocking PreToolUse copy was missing)."""
+    out = set()
+    unpin = _unpin_fn()
+    for event, groups in (settings.get("hooks") or {}).items():
+        for group in groups or []:
+            keys = json.dumps(_group_keys(group), sort_keys=True)
+            for hook in group.get("hooks") or []:
+                if isinstance(hook, dict) and hook.get("command"):
+                    out.add((event, keys, unpin(hook["command"])))
+    return out
+
+
+def _unpin_fn():
+    """hook_pin.unpin, else identity. ASK-7106 (PR #1227 review, major): the mirror
+    keyed a hook by raw text, so a default hook pinned to the dispatch copy read as
+    missing from a backup carrying the instance form, and was added beside it: the
+    backup ran the gate twice while the mirror reported parity ok."""
+    hp = _hook_pin()
+    return hp.unpin if hp is not None else (lambda c: c)
+
+
+def _mirrored(default_settings, settings, enable=()):
+    """`settings` plus every default hook it lacks on that event and matcher, and
+    the count added. Hook dict copied whole (timeout and all). Each key in `enable`
+    is set true in enabledPlugins (created only when there is one to set)."""
+    out = json.loads(json.dumps(settings))
+    for key in enable:
+        out.setdefault("enabledPlugins", {})[key] = True
+    hooks = out.setdefault("hooks", {})
+    have = _wired(out)
+    unpin = _unpin_fn()
+    added = 0
+    for event, groups in (default_settings.get("hooks") or {}).items():
+        for group in groups:
+            keys = _group_keys(group)
+            for hook in group.get("hooks") or []:
+                cmd = hook.get("command") if isinstance(hook, dict) else None
+                slot = (event, json.dumps(keys, sort_keys=True), unpin(cmd) if cmd else cmd)
+                if not cmd or slot in have:
+                    continue
+                target = next((g for g in hooks.setdefault(event, [])
+                               if _group_keys(g) == keys), None)
+                if target is None:
+                    target = dict(keys, hooks=[])
+                    hooks[event].append(target)
+                target.setdefault("hooks", []).append(json.loads(json.dumps(hook)))
+                have.add(slot)
+                added += 1
+    return out, added
+
+
+# The only settings.json keys the mirror may change in a backup, and only by adding.
+# hooks: the default's explicit gate commands (ASK-6125). enabledPlugins and
+# extraKnownMarketplaces (sp-5494c1e2): after the hooks mirror, --parity still read
+# "bots lacks 9 gate hook(s) of default", because no backup enabled a plugin, so the
+# kipi-dsse, kipi-design, prd-os and kipi-core plugin gates never ran on a failover.
+# Every other key (env, permissions, mcpServers, model, any oauth or token field) is
+# refused, so this path can never carry a credential from one login to another.
+MIRROR_KEYS = ("hooks", "enabledPlugins", "extraKnownMarketplaces")
+# A marketplace declaration may say only where the marketplace lives. A `headers`
+# block (or any field not listed) can hold a token, so it is refused, never copied.
+SAFE_SOURCE_KEYS = frozenset(("source", "repo", "url", "path", "ref", "sparsePaths"))
+_MISSING = object()
+
+
+def _default_enabled(default_settings):
+    """plugin@marketplace keys the default login turns on (a value of exactly true,
+    the same reading claude_failover._plugin_hooks uses)."""
+    on = default_settings.get("enabledPlugins")
+    return sorted(k for k, v in (on if isinstance(on, dict) else {}).items()
+                  if v is True and "@" in k)
+
+
+def _addition_refused(key, name, value, default_settings):
+    """Why adding `name: value` under settings[key] is not the mirror's to add, or None."""
+    enabled = _default_enabled(default_settings)
+    if key == "enabledPlugins":
+        if name not in enabled or value is not True:
+            return "enabledPlugins %s is not a plugin the default enables" % name
+        return None
+    if name not in {k.rsplit("@", 1)[1] for k in enabled}:
+        return "extraKnownMarketplaces %s is no marketplace of a default plugin" % name
+    src = value.get("source") if isinstance(value, dict) else None
+    if set(value or {}) != {"source"} or not isinstance(src, dict) \
+            or not set(src) <= SAFE_SOURCE_KEYS:
+        return "extraKnownMarketplaces %s carries more than a source location" % name
+    return None
+
+
+def _mirror_ratchet(cf, account, before, after, default_settings):
+    """Why the written file is not the additive mirror, or None. Run on the staged
+    text and again on what landed: the second read is the one that catches a
+    torn or raced write, and it is what triggers the revert. Also run after the
+    claude CLI installed plugins, against the file as it was BEFORE the run, so a
+    CLI write outside MIRROR_KEYS is reverted the same way."""
+    name = cf.label(account)
+    gone = _hook_entries(before) - _hook_entries(after)
+    if gone:
+        return "%s would lose hook %s" % (name, _snip(sorted(gone)[0]))
+    if {k: v for k, v in before.items() if k not in MIRROR_KEYS} != \
+            {k: v for k, v in after.items() if k not in MIRROR_KEYS}:
+        return "%s: a key other than %s would change" % (name, ", ".join(MIRROR_KEYS))
+    for key in MIRROR_KEYS[1:]:
+        old, new = before.get(key, {}), after.get(key, {})
+        if old == new:
+            continue
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            return "%s: %s is not a mapping" % (name, key)
+        changed = sorted(k for k in old if new.get(k, _MISSING) != old[k])
+        if changed:
+            # Additive only: a backup's own false, or its own marketplace, stays.
+            return "%s: %s %s would change" % (name, key, changed[0])
+        for k in sorted(set(new) - set(old)):
+            why = _addition_refused(key, k, new[k], default_settings)
+            if why:
+                return "%s: %s" % (name, why)
+    lacking = _wired(default_settings) - _wired(after)
+    if lacking:
+        return "%s still lacks %d gate hook(s) of default" % (name, len(lacking))
+    return None
+
+
+# ------------------------------------------------- plugins a backup must carry
+#
+# sp-5494c1e2. Why the claude CLI installs, and the mirror never writes plugins/:
+# measured 2026-12-15, ~/.claude-routines had no plugin installed at all, and
+# ~/.claude-bots had its own installs but a stale kipi-core (1.13.42) one gate short,
+# plus two plugins with no install record. So enabling alone leaves gaps, and
+# claude_failover._plugin_hooks reads only THIS login's installed_plugins.json, so
+# borrowing the default's install dirs would mean hand-writing Claude Code's own
+# registry file next to Claude Code (two writers), and pointing at a cache dir the
+# default prunes on its next update. `CLAUDE_CONFIG_DIR=<backup> claude plugin
+# install --scope user` is that file's own writer; on a scratch config dir it wrote
+# only enabledPlugins and extraKnownMarketplaces into settings.json, in about 4s,
+# with no model call. The ratchet above still reads what it wrote.
+
+_SOURCE_ARG = {"github": "repo", "git": "url", "url": "url", "directory": "path"}
+MIRROR_SNAPSHOTS = ("settings.json", os.path.join("plugins", "installed_plugins.json"),
+                    os.path.join("plugins", "known_marketplaces.json"))
+
+
+def _read_json_or(path, empty):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return empty
+    except (OSError, ValueError):
+        raise Refusal("%s unreadable; nothing was written" % os.path.basename(path))
+    return data if isinstance(data, dict) else empty
+
+
+def _plugin_gates(cf, config_dir, key):
+    """Gate ids `key` runs from this login's own user-scope install, None if unknown."""
+    try:
+        return cf._plugin_hooks(config_dir, {key: True})
+    except (OSError, ValueError, AttributeError, TypeError, KeyError, StopIteration):
+        return None
+
+
+def _marketplace_arg(default, mkt):
+    """(the location to `marketplace add`, why not). Only the repo, url or path is
+    passed, never the source object, so no header or token rides along."""
+    known = _read_json_or(os.path.join(default, "plugins", "known_marketplaces.json"), {})
+    src = (known.get(mkt) or {}).get("source") if isinstance(known.get(mkt), dict) else None
+    field = _SOURCE_ARG.get(src.get("source")) if isinstance(src, dict) else None
+    if not field or not isinstance(src.get(field), str):
+        return None, "marketplace %s: default has no github, git, url or directory source" % mkt
+    return src[field], None
+
+
+def _plugin_plan(cf, default, account, settings, default_settings):
+    """(claude plugin steps, keys to enable, notes) that make `account` run every
+    plugin the default enables. Read only; the steps run later, under the lock."""
+    steps, enable, notes = [], [], []
+    own = settings.get("enabledPlugins")
+    own = own if isinstance(own, dict) else {}
+    known = _read_json_or(os.path.join(account, "plugins", "known_marketplaces.json"), {})
+    refreshed = set()
+    for key in _default_enabled(default_settings):
+        if key in own and own[key] is not True:
+            notes.append("%s: %s is off on this login, left as it is" % (cf.label(account), key))
+            continue
+        mkt = key.rsplit("@", 1)[1]
+        want = _plugin_gates(cf, default, key)
+        have = _plugin_gates(cf, account, key)
+        if have is None or (want is not None and not want <= have):
+            if mkt not in refreshed:
+                if mkt in known:
+                    steps.append(["marketplace", "update", mkt])
+                else:
+                    arg, why = _marketplace_arg(default, mkt)
+                    if why:
+                        notes.append("%s: %s not mirrored, %s" % (cf.label(account), key, why))
+                        continue
+                    steps.append(["marketplace", "add", "--scope", "user", arg])
+                refreshed.add(mkt)
+            # update, not install, over an existing user install: a stale version is
+            # the bots kipi-core case, and install would refuse it as already there.
+            installed = _read_json_or(
+                os.path.join(account, "plugins", "installed_plugins.json"), {})
+            has_user = any(isinstance(e, dict) and e.get("scope") == "user"
+                           for e in (installed.get("plugins") or {}).get(key) or [])
+            steps.append(["update" if has_user else "install", "--scope", "user", key])
+        if own.get(key) is not True:
+            enable.append(key)
+    return steps, enable, notes
+
+
+def _claude_plugin(account, args, log):
+    """Run one `claude plugin` step against a backup; None on success, else why.
+
+    The child gets CLAUDE_CONFIG_DIR and a bare PATH/HOME env, nothing else from
+    ours, so no API key or token in this shell reaches it. Never -y: a plugin whose
+    marketplace declares a command fails here instead of running it unread.
+    KIPI_MIRROR_CLAUDE_BIN is the test seam (CI has no claude and no network)."""
+    exe = os.environ.get("KIPI_MIRROR_CLAUDE_BIN") or shutil.which("claude")
+    if not exe:
+        return "claude CLI not found on PATH"
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG", "USER")
+           if k in os.environ}
+    env["CLAUDE_CONFIG_DIR"] = account
+    what = "claude plugin %s %s" % (" ".join(args[:-1]), args[-1].rsplit("/", 1)[-1])
+    try:
+        p = subprocess.run([exe, "plugin"] + list(args), cwd=account, env=env,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "%s: %s" % (what, type(exc).__name__)
+    log.append("%s -> %d %s" % (what, p.returncode, _snip((p.stdout + p.stderr).strip(), 200)))
+    return None if p.returncode == 0 else "%s exited %d" % (what, p.returncode)
+
+
+# ------------------------------------------------- agents a backup must carry
+#
+# ASK-7398. Measured 2026-12-19: usage-pacer moved runs onto ~/.claude-routines
+# because ~/.claude hit 100% weekly, and no backup login had an agents/ dir. The
+# consulting reply lane runs `claude --agent ryan`; on the backup the CLI listed the
+# agents it had, without ryan, and exited 1, so 162 chief comment drafts failed with
+# "no draft survived". The hooks and plugins mirror above never looked at agents/.
+# Copied, not linked: a symlink into ~/.claude is the write claude-path-write-guard
+# refused (ASK-282), and a copy keeps each login readable on its own. Additive only:
+# a backup's own agent, even one that differs from the default, is left as it is.
+
+
+def _agent_files(config_dir):
+    """{file name: bytes} of the user agents a login carries (agents/*.md files)."""
+    d = os.path.join(config_dir, "agents")
+    try:
+        names = sorted(os.listdir(d))
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        raise Refusal("%s agents/ unreadable; nothing was written" % os.path.basename(config_dir))
+    out = {}
+    for n in names:
+        p = os.path.join(d, n)
+        if n.endswith(".md") and not n.startswith(".") and os.path.isfile(p):
+            try:
+                with open(p, "rb") as fh:
+                    out[n] = fh.read()
+            except OSError:
+                raise Refusal("agent %s unreadable; nothing was written" % n)
+    return out
+
+
+def _agent_plan(cf, default_agents, account):
+    """(agent file names to copy into `account`, notes). Read only."""
+    d = os.path.join(account, "agents")
+    try:
+        present = set(os.listdir(d))
+    except FileNotFoundError:
+        present = set()
+    except OSError:
+        raise Refusal("%s agents/ unreadable; nothing was written" % cf.label(account))
+    own = _agent_files(account)
+    add = sorted(n for n in default_agents if n not in present)
+    notes = ["%s: agent %s differs from default, left as it is" % (cf.label(account), n)
+             for n in sorted(default_agents) if n in own and own[n] != default_agents[n]]
+    return add, notes
+
+
+def _write_agent(path, data):
+    """Create one agent file. "x": never overwrites a file that appeared after staging."""
+    with open(path, "xb") as fh:
+        fh.write(data)
+
+
+def _write_atomic(path, text):
+    tmp_path = path + ".claude-changes.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp_path, path)
+
+
+def mirror_logins(root):
+    """--mirror-logins: stage every backup, write all or none, verify, revert.
+
+    Exit 0 mirrored or already mirrored, 2 refused (nothing written), 3 written
+    then restored. One line out, naming logins by label, never by path."""
+    import fcntl
+    cf = _failover_module()
+    log = ["mirror-logins: add the default login's hooks, enabled plugins and user "
+           "agents to every listed backup"]
+    default = cf.default_dir()
+    default_settings = _read_login_settings(cf, default)
+    backups = [a for a in cf.accounts() if not cf._same(a, default)]
+    if not backups:
+        raise Refusal("no backup login listed in claude-accounts.json exists on this machine")
+
+    # The repo's apply lock excludes a second mirror run; a flock on each login
+    # dir is the same directory-lock convention kipi-settings-merge.py uses, so a
+    # concurrent run on the same login refuses instead of losing a write.
+    lock_dir = os.path.join(root, "q-system", "output", "claude-changes")
+    os.makedirs(lock_dir, exist_ok=True)
+    held = [open(os.path.join(lock_dir, ".apply.lock"), "w")]
+    try:
+        fcntl.flock(held[0].fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for a in backups:
+            fd = os.open(a, os.O_RDONLY)
+            held.append(fd)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (OSError, IOError):
+        _release(held)
+        raise Refusal("another apply or mirror is running (lock held); nothing was written")
+    try:
+        return _mirror_locked(cf, root, log, default, default_settings, backups, lock_dir)
+    finally:
+        _release(held)
+
+
+def _release(held):
+    for h in held:
+        if isinstance(h, int):
+            os.close(h)
+        else:
+            h.close()
+
+
+def _mirror_locked(cf, root, log, default, default_settings, backups, lock_dir):
+    # Stage ALL before writing ANY: one unreadable backup refuses the run, so the
+    # logins are never left half mirrored.
+    staged = []
+    notes = []
+    agent_notes = []
+    default_agents = _agent_files(default)
+    agents_for = {}
+    for a in backups:
+        before = _read_login_settings(cf, a)
+        steps, enable, why = _plugin_plan(cf, default, a, before, default_settings)
+        after, added = _mirrored(default_settings, before, enable)
+        bad = _mirror_ratchet(cf, a, before, after, default_settings)
+        if bad:
+            raise Refusal("mirror ratchet: %s; nothing was written" % bad)
+        agents_for[a], differ = _agent_plan(cf, default_agents, a)
+        staged.append((a, before, steps, enable, added))
+        notes.extend(why)
+        agent_notes.extend(differ)
+        log.append("staged %s: +%d hook(s), +%d plugin(s), %d plugin step(s), +%d agent(s)"
+                   % (cf.label(a), added, len(enable), len(steps), len(agents_for[a])))
+    log.extend(notes + agent_notes)
+
+    todo = [s for s in staged if s[2] or s[3] or s[4] or agents_for[s[0]]]
+    if todo:
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        backup_dir = os.path.join(lock_dir, ".backups", "mirror-logins-%s" % stamp)
+        os.makedirs(backup_dir, exist_ok=True)
+        # The CLI writes plugins/ too, so its two registry files are restored with
+        # settings.json. Indexed, not by label alone: two dirs can share a label.
+        snaps = {}
+        for i, (a, _, _, _, _) in enumerate(todo):
+            for rel in MIRROR_SNAPSHOTS:
+                src = os.path.join(a, rel)
+                keep = os.path.join(backup_dir, "%d-%s.%s" % (i, cf.label(a), os.path.basename(rel)))
+                if os.path.isfile(src):
+                    shutil.copy2(src, keep)
+                    snaps[(a, rel)] = keep
+                else:
+                    snaps[(a, rel)] = None
+        log.append("backup: %s" % backup_dir)
+        written = []
+        agents_made, dirs_made = [], []
+        failed = None
+        try:
+            for a, before, steps, enable, _ in todo:
+                path = os.path.join(a, "settings.json")
+                written.append(a)
+                for step in steps:
+                    failed = _claude_plugin(a, step, log)
+                    if failed:
+                        break
+                if failed:
+                    break
+                try:
+                    mid = _read_login_settings(cf, a) if steps else before
+                except Refusal:
+                    failed = "%s: settings.json unreadable after claude plugin" % cf.label(a)
+                    break
+                after, _ = _mirrored(default_settings, mid, enable)
+                failed = _mirror_ratchet(cf, a, before, after, default_settings)
+                if failed:
+                    break
+                if after != mid:
+                    _write_atomic(path, json.dumps(after, indent=2) + "\n")
+                try:
+                    with open(path, encoding="utf-8") as fh:
+                        landed = json.load(fh)
+                except ValueError:
+                    landed = {}
+                failed = _mirror_ratchet(cf, a, before, landed, default_settings) \
+                    if isinstance(landed, dict) else "%s: not a settings object" % cf.label(a)
+                if failed:
+                    break
+                adir = os.path.join(a, "agents")
+                if agents_for[a] and not os.path.isdir(adir):
+                    os.mkdir(adir)
+                    dirs_made.append(adir)
+                for n in agents_for[a]:
+                    dst = os.path.join(adir, n)
+                    if os.path.lexists(dst):
+                        failed = "%s: agent %s appeared during the run" % (cf.label(a), n)
+                        break
+                    agents_made.append(dst)
+                    _write_agent(dst, default_agents[n])
+                    # Read back, byte for byte: the run that breaks is the one that
+                    # trusts its own write (same rule as the settings ratchet above).
+                    with open(dst, "rb") as fh:
+                        if fh.read() != default_agents[n]:
+                            failed = "%s: agent %s landed different from default" % (
+                                cf.label(a), n)
+                            break
+                if failed:
+                    break
+        except OSError as exc:
+            failed = "write failed: %s" % _snip(str(exc))
+        if failed:
+            for a in written:
+                leftover = os.path.join(a, "settings.json") + ".claude-changes.tmp"
+                if os.path.isfile(leftover):
+                    os.remove(leftover)
+                for rel in MIRROR_SNAPSHOTS:
+                    path, keep = os.path.join(a, rel), snaps[(a, rel)]
+                    if keep:
+                        shutil.copy2(keep, path)
+                    elif os.path.isfile(path):
+                        os.remove(path)   # one registry file the CLI created, not a tree
+            for path in agents_made:       # only files this run created
+                if os.path.isfile(path):
+                    os.remove(path)
+            for d in dirs_made:            # rmdir: removes only an empty dir we made
+                with contextlib.suppress(OSError):
+                    os.rmdir(d)
+            log.append("AUTO-REVERTED from %s (plugin cache dirs the CLI fetched are left, "
+                       "unregistered)" % backup_dir)
+            return emit("REVERTED mirror-logins: %s, %d login(s) restored"
+                        % (failed, len(written)), log, root, 3)
+
+    # Additive into backups only, so a hook that lives only on a backup still
+    # leaves a gap. Said on the line instead of a bare OK the parity check denies.
+    gaps = cf.parity(default=default, listed=backups)
+    tail = "parity ok" if not gaps else "%d parity gap(s) remain: %s" % (len(gaps), gaps[0])
+    if notes:
+        tail += "; %d plugin(s) left: %s" % (len(notes), notes[0])
+    if agent_notes:
+        tail += "; %d agent(s) differ: %s" % (len(agent_notes), agent_notes[0])
+    if not todo:
+        return emit("OK already-applied mirror-logins: no hook, plugin or agent to add, %s"
+                    % tail, log, root, 0)
+    return emit("OK mirrored %s; %s" % (", ".join(
+        "%s +%d hook(s) +%d plugin(s) +%d agent(s)" % (cf.label(a), n, len(en),
+                                                       len(agents_for[a]))
+        for a, _, _, en, n in todo), tail), log, root, 0)
+
+
 # ----------------------------------------------------------------- the run
 
 def main(argv):
     global _ROOT
     root = None
     proposal_path = None
+    mirror = False
     rest = list(argv)
     while rest:
         arg = rest.pop(0)
-        if arg == "--root":
+        if arg == "--mirror-logins":
+            mirror = True
+        elif arg == "--root":
             if not rest:
                 raise Refusal("--root needs a value")
             root = rest.pop(0)
@@ -1053,6 +1956,12 @@ def main(argv):
         else:
             raise Refusal("unexpected argument %s" % arg)
 
+    if mirror:
+        if proposal_path is not None:
+            raise Refusal("--mirror-logins takes no proposal")
+        root = os.path.abspath(root or repo_root_from_script())
+        _ROOT = root
+        return mirror_logins(root)
     if proposal_path is None:
         raise Refusal("usage: apply-claude-changes.sh <proposal.json> [--root DIR]")
     root = os.path.abspath(root or repo_root_from_script())
@@ -1086,7 +1995,33 @@ def main(argv):
     # the state sync-check calls red.
     if touches_template and not touches_settings:
         raise Refusal("settings-template.json edited without .claude/settings.json")
-    if touches_settings and not touches_template and not (prop.get("requires") or {}).get("template_pairs"):
+    instance_mode = is_templateless_instance(root)
+    if instance_mode:
+        # resolve_special_keys matches by inode, so a template that does not
+        # exist yet is invisible to touches_template. Check by name instead: a
+        # create_file here would bootstrap a template in a tree whose
+        # settings.json kipi update owns, and turn sync-check on against it.
+        # Lowercased because macOS is case-insensitive: Settings-Template.json
+        # is the same file (the round-1 second-name class).
+        for edit in prop["edits"]:
+            if os.path.normpath(edit["file"]).lower() in {p.lower() for p in PAIRED_OUTSIDE}:
+                raise Refusal("an instance carries no settings-template.json; "
+                              "fleet hooks are wired in the kipi-system skeleton")
+        if touches_settings:
+            # The fleet merge keys an instance script by its path only in the
+            # canonical spelling; any other spelling is keyed by basename and is
+            # dropped, with a line on the merge's output, when an earlier hook in
+            # the same event and matcher runs a script of that name (fleet
+            # reviewer, PR #615). It is no longer retired by name alone
+            # (ASK-3876). Say so where the operator reads it.
+            log.append("instance mode: no settings-template.json and no "
+                       "instance-registry.json; the fleet merge keys a hook by its "
+                       "path only when written as \"$CLAUDE_PROJECT_DIR/<path>\" "
+                       "with <path> outside q-system/ and no source, . or eval in "
+                       "the command; it keys anything else, including any script "
+                       "under q-system/, by its basename, and names on its output "
+                       "any such hook it drops as a duplicate")
+    elif touches_settings and not touches_template and not (prop.get("requires") or {}).get("template_pairs"):
         raise Refusal(".claude/settings.json edited without the settings-template.json pair")
 
     staged = {}
@@ -1094,8 +2029,11 @@ def main(argv):
     for idx, edit in enumerate(prop["edits"]):
         rel = edit["file"]
         full = scoped_path(root, rel, paired_ok=touches_settings)
-        if edit["op"] in REPLACE_OPS:
-            rule_text_only(root, rel, settings_key, template_key)
+        if edit["op"] in REPLACE_OPS + RESCOPE_OPS:
+            rule_text_only(root, rel, settings_key, template_key, edit["op"])
+        if edit["op"] in REPIN_OPS and rel not in (settings_key, template_key):
+            raise Refusal("%s may only target .claude/settings.json or "
+                          "settings-template.json, got %s" % (edit["op"], rel))
         if rel in staged:
             current = staged[rel]
         elif os.path.isfile(full):
@@ -1106,6 +2044,8 @@ def main(argv):
         else:
             raise Refusal("target file does not exist: %s" % rel)
         new, already = apply_edit(current, edit, rel)
+        if edit["op"] in RESCOPE_OPS and not already:
+            check_rescope(root, rel, current, new)
         staged[rel] = new
         satisfied.append(already)
         log.append("edit %d %s %s: %s (%s)" % (
@@ -1126,21 +2066,37 @@ def main(argv):
     try:
         copy_root = os.path.join(tmp, "root")
         os.makedirs(copy_root)
-        shutil.copytree(os.path.join(root, ".claude"), os.path.join(copy_root, ".claude"), symlinks=True)
-        # A DIRECTORY now, not a file. Copying only the file left the copy
+        stage_census_copy(root, copy_root)
+
+        # The manifest is a DIRECTORY now, not a file -- one JSON fragment per
+        # declaration (#263). Copying only the old single file left the copy
         # tree with an empty manifest census, so every declared test read as
         # "would disappear" and the ratchet refused every proposal.
         manifest_rel = CAPABILITY_FRAGMENT_DIR
         src_manifest = os.path.join(root, manifest_rel)
         if os.path.isdir(src_manifest):
             shutil.copytree(src_manifest, os.path.join(copy_root, manifest_rel))
+
+        # The scoped copy is PROVEN census-equal to the live tree, never assumed
+        # (ASK-1118). Taken BEFORE the staged content lands, because after that
+        # the two trees are SUPPOSED to differ and the comparison would say
+        # nothing. If CENSUS_CLAUDE_INPUTS ever stops carrying something census()
+        # reads, that member reads as absent on the copy side, the two censuses
+        # disagree here, and the run refuses -- instead of the ratchet counting
+        # zero for a category and waving a removal through. This is the check
+        # that makes an allowlist safe; deleting it re-opens the hole.
+        before_census = census(root)
+        if census(copy_root) != before_census:
+            raise Refusal(
+                "staging copy is not census-equivalent to the live tree: "
+                "CENSUS_CLAUDE_INPUTS does not carry everything census() reads")
+
         for rel, content in staged.items():
             dest = os.path.join(copy_root, rel)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with open(dest, "w") as fh:
                 fh.write(content)
 
-        before_census = census(root)
         after_census = census(copy_root)
         ratchet_check(before_census, after_census)
         log.append("ratchet ok: hooks %d->%d, rules %d->%d, rule-marks %d->%d, deny %d->%d" % (
@@ -1191,15 +2147,25 @@ def main(argv):
     # OK. The sanctioned write path silently losing its own change is the same
     # outage class as the round-1 scar below, one race narrower. Measured 3/3
     # losses before this lock, 0/3 after (probe_round4_findings phase 3).
+    # Resolved ONCE, before any file lands, from the wiring this run will LEAVE
+    # BEHIND rather than the one it started with. See wired_hook_commands.
+    wired_commands = wired_hook_commands(
+        root, staged[settings_key] if settings_key is not None else None)
+
     with tripwire_lock(root, log):
         try:
             for rel in sorted(staged):
                 full = os.path.join(root, rel)
                 os.makedirs(os.path.dirname(full), exist_ok=True)
+                # Read BEFORE the replace: os.replace swaps the inode, so the
+                # old file's mode is gone the moment it lands (ASK-1118).
+                prior_mode = (stat.S_IMODE(os.stat(full).st_mode)
+                              if os.path.isfile(full) else None)
                 tmp_path = full + ".claude-changes.tmp"
                 with open(tmp_path, "w") as fh:
                     fh.write(staged[rel])
                 os.replace(tmp_path, full)
+                restore_exec_wiring(wired_commands, rel, full, prior_mode, log)
                 written.append(rel)
         except (OSError, IOError) as exc:
             for rel in sorted(staged):
@@ -1330,6 +2296,116 @@ def register_with_tripwire(root, written, log):
         return ", tripwire register FAILED (next tool call may revert this)"
     log.append("tripwire: registered %d sanctioned path(s)" % len(claude_paths))
     return ", tripwire updated"
+
+
+def _hook_commands_from_text(text):
+    """Every hook command string in a settings.json BODY."""
+    try:
+        settings = json.loads(text)
+    except ValueError:
+        return []
+    return [entry.split("|", 2)[2] for entry in _hook_entries(settings)]
+
+
+def wired_hook_commands(root, staged_settings_text=None):
+    """The hook commands this run's wiring will end up with.
+
+    STAGED settings win when the proposal edits them (Codex major, PR #270).
+    Files are written in sorted order, so a proposal that CREATES a hook and
+    wires it in the same transaction writes `.claude/hooks/x.sh` before
+    `.claude/settings.json`. Reading the live file at that moment finds the new
+    hook UNWIRED and ships it 0644 -- the same silent disarm restore_exec_wiring
+    exists to prevent, one step over, and on a brand-new gate rather than an
+    existing one.
+    """
+    if staged_settings_text is not None:
+        return _hook_commands_from_text(staged_settings_text)
+    p = os.path.join(root, ".claude", "settings.json")
+    if not os.path.isfile(p):
+        return []
+    try:
+        with open(p) as fh:
+            return _hook_commands_from_text(fh.read())
+    except OSError:
+        return []
+
+
+_PATH_TAIL = re.compile(r"[A-Za-z0-9_.\-/]")
+
+
+def _names_path(command, path):
+    """True when `command` runs exactly `path`, not a longer path starting with it."""
+    start = 0
+    while True:
+        i = command.find(path, start)
+        if i < 0:
+            return False
+        end = i + len(path)
+        if end >= len(command) or not _PATH_TAIL.match(command[end]):
+            return True
+        start = i + 1
+
+
+def _is_wired_hook_script(wired_commands, full):
+    """True when `full` is the script a wired hook command actually runs.
+
+    Substring match against the path as written and with $HOME collapsed,
+    because a hook is wired as a literal path. This only ever recognises a file
+    the tree ALREADY runs as a hook, and this tool cannot add one (settings.json
+    needs the settings-template pair, which does not exist outside a repo), so
+    the reachable set is exactly the hooks wired today.
+    """
+    home = os.path.expanduser("~")
+    spellings = {full, os.path.realpath(full)}
+    for spelling in list(spellings):
+        if spelling.startswith(home + os.sep):
+            spellings.add("~" + spelling[len(home):])
+            spellings.add("$HOME" + spelling[len(home):])
+    # Bounded, not a bare `in` (Codex minor, PR #274). A hook wired as
+    # `.../a-gate.sh.disabled` CONTAINS `.../a-gate.sh`, so an unbounded
+    # substring match would call the shorter path wired and grant it +x on the
+    # strength of a command that never runs it. The character after the match
+    # has to end the token: a path continues through [A-Za-z0-9_.-] and through
+    # a separator, so anything else (space, quote, end of string) is the end of
+    # the executed path.
+    return any(_names_path(command, s) for command in wired_commands
+               for s in spellings)
+
+
+def restore_exec_wiring(wired_commands, rel, full, prior_mode, log):
+    """Put back the mode os.replace dropped, and never leave a wired hook
+    non-executable.
+
+    SCAR (ASK-1118, 2026-08-29). This tool wrote
+    ~/.claude/hooks/destructive-op-deny.sh through the atomic temp-then-replace
+    path above. The temp file is created at the default 0644, so the replace
+    landed a file that had LOST its execute bit -- and a hook is wired in
+    settings.json as a BARE PATH, so a non-executable script simply does not
+    run. The one gate an agent must never be able to disarm was off, on the
+    whole machine, and nothing said so: no hook error, no audit line, no gate
+    went red. It was found by a canary file that got deleted AFTER the content
+    fix was already correct in the file.
+
+    Mode is wiring, not metadata. Two rules, in order:
+      1. restore whatever mode the file carried before this run touched it;
+      2. if the tree's settings.json wires this exact path as a hook, it ends
+         the run executable whatever rule 1 restored.
+    Rule 2 is scoped to files the tree already runs, so it grants nothing new,
+    and the execute bit is only added where the matching read bit is set.
+    """
+    if prior_mode is not None:
+        os.chmod(full, prior_mode)
+    if not _is_wired_hook_script(wired_commands, full):
+        return
+    mode = stat.S_IMODE(os.stat(full).st_mode)
+    wanted = mode | stat.S_IXUSR
+    for read_bit, exec_bit in ((stat.S_IRGRP, stat.S_IXGRP),
+                               (stat.S_IROTH, stat.S_IXOTH)):
+        if mode & read_bit:
+            wanted |= exec_bit
+    if wanted != mode:
+        os.chmod(full, wanted)
+        log.append("restored the execute bit on wired hook %s" % rel)
 
 
 def restore(root, backup_dir, written):

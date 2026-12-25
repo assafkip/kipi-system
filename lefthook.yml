@@ -5,8 +5,9 @@ pre-commit:
   parallel: true
   commands:
     verify:
-      # GATE 1 OF 3. The floor. The SAME script CI runs, so a commit that passes
-      # here is a commit that passes there.
+      # GATE 1 OF 3. The floor, the same script CI runs. On a PR branch it reads the
+      # commit's own files and leaves the suites to the required GitHub checks
+      # (.tests-on-github, ASK-7719); anywhere else it runs the owning tests too.
       #
       # WIRED 2026-08-27, and it should have been wired in the commit that added
       # the script. Codex review of PR #259 filed a major: verify.sh shipped to
@@ -53,32 +54,10 @@ pre-commit:
       run: python3 q-system/.q-system/scripts/receipts-ledger-check.py
 
     blocked-paths:
-      run: |
-        # Block .env, .envrc, .env.<env>, *.pem/*.key (incl. rotations like key.pem.old), *.jsonl,
-        # and known AI-tooling caches. Allow .env.example / .env.sample / .env.template.
-        # Gitleaks is the deeper safety-net for anything that slips through.
-        # --diff-filter=ACMRT: only inspect adds, copies, modifies, renames, type-changes.
-        # Deletions (D) are allowed through; cleanup commits that remove an
-        # accidentally-tracked .env or __pycache__/ should not be blocked.
-        #
-        # ONE .jsonl exception, by exact path: .prd-os/receipts.jsonl is the
-        # closure-evidence ledger, not a transcript. test-updater-issue-sequence.py
-        # audits it against real commit ancestry, so with the ledger untracked that
-        # test could never pass in a fresh clone -- it read "no closure receipt" for
-        # every issue in CI while passing locally off an untracked working copy.
-        # A test whose input cannot exist in CI is the silent-absence failure the
-        # capability gate exists to kill, so the input is tracked. Verified
-        # 2026-07-26: the file carries structural ids and ISO timestamps only, no
-        # free text, safe for a public repo. grep -vxF is an exact whole-line match,
-        # so it widens nothing else -- every other .jsonl, .env, .pem and .key stays
-        # blocked, and gitleaks remains the deeper net.
-        blocked=$(git diff --cached --name-only --diff-filter=ACMRT | grep -E '(^|/)(\.env$|\.envrc$|\.env\.local$|\.env\.(production|staging|development|test)($|\..+)|.*\.pem(\..*)?$|.*\.key(\..*)?$|.*\.jsonl$|\.claude/(plans|sessions|skills|MEMORY)/|__pycache__/)' | grep -vxF '.prd-os/receipts.jsonl' || true)
-        if [ -n "$blocked" ]; then
-          echo "BLOCK: these paths should not be committed:"
-          echo "$blocked"
-          echo "Rename .env.example/.env.sample/.env.template if you meant to commit an example file."
-          exit 1
-        fi
+      # The pattern and its .jsonl exceptions live in ONE script, which CI also runs on
+      # every PR diff (verify.yml). ASK-6259: the hook was a 0-byte file for two months,
+      # and the only copy of this check was inline here, so nothing caught what landed.
+      run: bash q-system/.q-system/scripts/blocked-paths-check.sh --staged
 
     # Derived-copy-drift guards (RCA rca-derived-copy-drift-2026-06-30). Added to
     # lefthook (the ACTIVE framework) rather than .githooks (which core.hooksPath
@@ -98,6 +77,15 @@ pre-commit:
       run: CLAUDE_PROJECT_DIR="$(git rev-parse --show-toplevel)" python3 q-system/.q-system/scripts/settings-template-sync-check.py --check
       fail_text: "settings.json and settings-template.json are out of sync — a hook would ship dead to the fleet or run dead in the skeleton."
 
+    # Arctic Shift is the only way this fleet reads Reddit (founder-directed
+    # 2026-09-04). Scoped to THIS repo: a hook that walked every checkout under
+    # ~/projects would fail your commit because of somebody else's branch, and a
+    # gate that fails for reasons you did not cause is a gate that gets switched
+    # off. The fleet-wide sweep is fleet-health-daily.py's reddit-source detector.
+    reddit-arctic-only:
+      run: python3 q-system/.q-system/scripts/reddit-transport-audit.py "$(git rev-parse --show-toplevel)"
+      fail_text: "A non-Arctic Reddit read. The transport is plugins/kipi-core/reddit_arctic -- import it rather than building a URL."
+
     # Resurrected from a dead .git/hooks/pre-commit.old backup (sp-b417481b).
     # Ratchet, not absolute: the 300-line target was 214 under water when revived,
     # so this gates REGRESSION of the always-on total (baseline auto-tightens).
@@ -109,11 +97,31 @@ pre-commit:
     # the remaining baselined debt on every green run so it stays visible.
     enforced-claim:
       run: CLAUDE_PROJECT_DIR="$(git rev-parse --show-toplevel)" python3 q-system/.q-system/scripts/enforced-claim-lint.py --all
-      fail_text: "A rule claims (ENFORCED) that nothing substantiates. Declare ENFORCED / DETECTED / ADVISORY in its enforcement block, or fix the wiring."
+      fail_text: "A rule claims (ENFORCED), (NON-NEGOTIABLE), (MANDATORY) or BLOCKING that nothing substantiates. Declare ENFORCED / DETECTED / ADVISORY in its enforcement block, or fix the wiring."
+
+    # ASK-3818. A rule line that names a mechanism ("`x` fails / blocks / refuses /
+    # exits 2") must be held: the named thing is a wired executable, or the line
+    # carries held_by:, ticket:+expires:, or kind: observation. Scar: the
+    # no-orphan-findings backstop said `gates run` fails on ANY open item; no
+    # such command exists here and the real one is scoped.
+    enforcement-claim:
+      run: python3 q-system/.q-system/scripts/capability-claim-lint.py --all --root "$(git rev-parse --show-toplevel)"
+      fail_text: "A rule names a mechanism that fails/blocks/refuses and nothing holds it. Add held_by: <wired script or test>, ticket: ASK-n expires: YYYY-MM-DD, kind: observation, or correct the sentence."
 
     instruction-budget:
       run: python3 q-system/.q-system/scripts/instruction-budget-audit.py --ratchet
       fail_text: "Always-on instruction lines grew past the ratchet baseline. Trim what you added or scope a rule with paths: frontmatter."
+
+    # ASK-1918. A `covers` declaration takes a scanner OFF change-size.py's
+    # always-run floor, so a glob that matches nothing would silently narrow that
+    # test to NEVER running, and nothing else would notice: a test that is never
+    # selected looks exactly like a test that is never needed. The floor was what
+    # made an untyped guess safe; once a fragment can opt out, the opt-out needs a
+    # check that can fail. Proved red on a typo'd glob, a non-list, and a
+    # declaration on a non-scanner (2026-09-19).
+    covers-declaration:
+      run: python3 q-system/.q-system/scripts/covers-lint.py --repo-root "$(git rev-parse --show-toplevel)"
+      fail_text: "A `covers` declaration in an expected_tests fragment is wrong. A glob that matches nothing takes its test off the always-run floor and selects it for nothing."
 
 commit-msg:
   commands:
@@ -145,6 +153,42 @@ commit-msg:
     # file containing the token went unscanned.
     client-names-msg:
       run: python3 q-system/.q-system/scripts/client-name-guard.py --message {1}
+
+    # The third patch of one problem does not start (ASK-7785, founder 2026-12-22:
+    # "we don't do patches, we fix things at the core"). Every other counter is keyed by
+    # a ticket or a PR, so a problem that came back under a new ticket started at zero.
+    # This stage because every commit here passes it, a session's included. Refused only
+    # when the message places the work in a class held at rca-required; an RCA or ledger
+    # commit, and a branch that began before the hold, pass.
+    problem-class:
+      run: python3 q-system/.q-system/scripts/problem_classes.py commit-msg {1}
+      fail_text: "This problem came back after 2 patches. The lines above name its RCA packet."
+
+pre-push:
+  commands:
+    # An approved commit with no red test waits for its merge. A push of minors after the
+    # approval cancels it and buys a whole review round: 12 of 92 rounds in 3 days (ASK-7973).
+    # Session lanes and the fleet worker both push through here. No approval on record: no
+    # network call and no output. No answer from GitHub: it says so and lets the push through.
+    approved-head:
+      run: python3 q-system/.q-system/scripts/prepush-approved-head.py
+      use_stdin: true
+      fail_text: "This PR is approved and waits for its merge. The REFUSED line above says what may still be pushed."
+    # The capability gate's structure checks on each pushed branch TIP (not
+    # every commit under it, the same as CI), scoped to the branch
+    # (--check-only --diff-base <merge-base>). On a PR branch `validate` grades it
+    # instead (ASK-7719), unless the branch changes a declared_inert file. It reads the local
+    # spillover ledger, which CI never has, so it can refuse a dead
+    # declared_inert pointer that CI passes; it runs no tests, which CI does.
+    # PR #794 went red in CI three times on `inert-engine`, 23 minutes after
+    # each push, for a finding this computes before the push leaves
+    # (ASK-4814, rca-pr794-round-cap-2026-11-12.md). use_stdin hands the script
+    # git's "<ref> <sha> <ref> <sha>" lines; without it the script sees no
+    # pushed commit and judges nothing.
+    capability-gate:
+      run: bash q-system/.q-system/scripts/prepush-capability-gate.sh
+      use_stdin: true
+      fail_text: "The capability gate refused a pushed branch tip. The RED lines above name what to fix."
 
 post-commit:
   commands:

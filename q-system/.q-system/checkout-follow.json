@@ -1,0 +1,128 @@
+{
+  "_doc": [
+    "Who moves each checkout to its upstream, read by scripts/checkout-follow.py every 5 minutes (ASK-7062 step 5, ASK-7023).",
+    "Founder, 2026-12-13: catch-up for all repos, when main changes, not at 07:50. GitHub cannot push to the laptop, so a",
+    "short launchd interval is the trigger. At 0 behind a target costs one fetch and one rev-parse.",
+    "",
+    "ONE OWNER PER CHECKOUT. Two movers on one tree is two writers to one file. Every row names its owner and why:",
+    "  ff        checkout-follow.py owns it: --ff-only to `upstream`, never a merge, never a rebase.",
+    "            An untracked file where `upstream` adds one: a copy is saved and the upstream's lands when it holds",
+    "            every line of the local one in order. Otherwise that one file stays, and the rest moves (ASK-7953).",
+    "  merge     checkout-follow.py merges `upstream` into local `branch`, which is ahead by design. A dirty or staged",
+    "            file holds only itself: git's 3-way decides it, and on a collision it stays as it is. A committed",
+    "            conflict holds and pages. With `conflicts: settle` it holds for 24h after the page that names it was",
+    "            delivered, then the upstream's file is taken and the local one kept as a copy (ASK-7953). `row_keys`:",
+    "            JSON-lines ledgers both sides write, merged per row by that key, committed or not. `derived`: files a",
+    "            generator writes from `input`; they follow it, and `refresh` runs until it succeeds. Never a push, rebase or abort.",
+    "  delegate  another script already owns the move; checkout-follow.py only measures and, when behind, runs `command`.",
+    "            The owner pages its own failures, so a delegate row never pages from here.",
+    "  hold      nothing moves it; `why` says what has to change first.",
+    "The skeleton and every registry instance are covered: a named row, else `default`. Without a `default`, an unnamed",
+    "instance pages once (no-decision). Rows with a `path` are checkouts the registry does not name.",
+    "",
+    "`carry_rows`: a registry file whose appended machine-local rows are carried over a fast-forward that also changes it",
+    "(ASK-6093). A file whose bytes are exactly the rule gate's own revert never holds a target; any other edit does.",
+    "`clean_required`: a run checkout. Any tracked change outside `allow_dirty` means something wrote inside it; the",
+    "target pages once and does not move (the plan's check). `page: false`: no job runs from that tree (measured",
+    "2026-12-14: 0 LaunchAgents name it), so being behind runs no stale code and the log line is the record.",
+    "Upstream `@{u}` with merge is the checked-out branch's own, and it is merged only when both have the same name. `hold_unlanded`: wait while the upstream brings",
+  "shared files kipi-system's main never held, because the next sync would write over them in the checkout.",
+  "Placeholders: {path} the target's path, {uid} this user's uid, ~ the home directory."
+  ],
+  "plugin_follow": true,
+  "_plugin_follow_doc": "ASK-7106: after each tick, scripts/plugin-follow.py updates every enabled <p>@kipi user install that is older than plugins/<p> on origin/main (marketplace update, claude plugin update --scope user, then apply-claude-changes.sh --mirror-logins). Logged, never fatal.",
+  "targets": {
+    "kipi-system": {
+      "source": "skeleton",
+      "mode": "ff",
+      "upstream": "origin/main",
+      "branch": "main",
+      "page": true,
+      "clean_required": true,
+      "allow_dirty": [
+        "instance-registry.json",
+        "q-system/memory/",
+        ".prd-os/",
+        "q-system/output/lessons-daily.out"
+      ],
+      "carry_rows": "instance-registry.json",
+      "hold_helper": "q-system/.q-system/scripts/skeleton-memory-hold.py",
+      "busy_labels_from": "job-checkouts.json:shared_exceptions",
+      "why": "Five launchd jobs still run from this tree (job-checkouts.json shared_exceptions). It was 29 behind for two days because nothing moved it except lessons-daily before a fan-out (ASK-7023). It is never ahead (auto-commit does not commit on the skeleton's main), so --ff-only is the whole move. allow_dirty is the known writers, each with a scheduled move: the registry's machine-local rows (ASK-7012, never on origin), session memory and ledgers that auto-commit leaves uncommitted here (ASK-3525; skeleton-memory-hold.py holds an overlapping one aside, as lessons-daily does), and lessons-daily.out (moves in step 2). Any other tracked change is an agent or job writing in the run tree: page, do not move. It waits while any of those jobs is running, so no script is rewritten under a running bash."
+    },
+    "consulting-run": {
+      "path": "~/projects/_runners/ask-content-engine",
+      "mode": "delegate",
+      "upstream": "origin/main",
+      "command": [
+        "launchctl",
+        "kickstart",
+        "gui/{uid}/io.askconsulting.ask-runner-update"
+      ],
+      "why": "The consulting run checkout (step 3, consulting PR #937). Its owner is runner_update.py: it builds a new worktree at origin/main, verifies it, swaps the link and refuses a non-fast-forward. Moving the tree in place would be a second writer to the stable path. This job only shortens the wait from 04:30 daily to 5 minutes, through the owner's own label (brake, heartbeat and paging included). kickstart without -k never restarts a running build."
+    },
+    "client-runners-main": {
+      "paths_glob": "~/projects/_runners/*-main",
+      "mode": "detach",
+      "upstream": "origin/HEAD",
+      "page": true,
+      "why": "ASK-7157. A client engagement repo whose own main checkout sits on a working branch gets a detached worktree of origin/main at ~/projects/_runners/<repo>-main, and ASK-7149 memory notes point held_by at test files inside them. Nothing moved them, so a test that changed on origin/main went stale on disk and the held_by link then checked old code. A glob, not named paths: this repo is public, so no engagement is named here, and membership changes as the ASK-7149 K1 client PRs merge. The first runners do not exist yet, so zero matches is zero targets and no page. detach mode because a worktree cut with --detach has no branch and no @{u}: ff and merge both need one. It refuses rather than forces, the kipi-job-pinned.sh rule: a runner that is on a branch, carries a commit origin lacks, or has any tracked change is skipped and logged, never reset, so nobody's edit is thrown away. The sparse set is kept because git checkout --detach keeps it (measured 2026-12-16); one engagement's runner is sparse because that repo is about 2.8 GB."
+    },
+    "ASK_AI_consultant": {
+      "mode": "merge",
+      "upstream": "origin/main",
+      "branch": "main",
+      "page": true,
+      "why": "The founder's consulting checkout: always ahead by design (auto-commit and the fleet sync commit state onto local main, 256 ahead on 2026-12-14), so --ff-only would refuse forever. merge mode replaced follow_main.sh here in ASK-7062 step 6: one owner in one script, the same page-once state as every other row. Its per-file merge around dirty files (follow_main_dirty.py) was dropped there, and an overlap held the whole checkout from 2026-12-15 to 12-23. Since ASK-7953 a file holds only itself: merge_follow() in the script says how each one is settled.",
+      "conflicts": "settle",
+      "row_keys": {
+        "q-consult/voice/exemplars.jsonl": "id",
+        "q-consult/voice/corrections.jsonl": "id"
+      },
+      "derived": [
+        {
+          "input": "q-consult/voice/exemplars.jsonl",
+          "outputs": [
+            "q-consult/voice/fingerprint.json",
+            "q-consult/voice/style-thresholds.json"
+          ],
+          "cwd": "q-consult",
+          "refresh": [
+            "python3",
+            "-c",
+            "import sys; from pipeline import voice; sys.exit(voice._refresh_derived(voice.VOICE_DIR))"
+          ],
+          "why": "voice.py is the one writer of both outputs and computes them from the exemplars. The gate refuses every draft when they name another corpus, so they follow the rows on disk here, never a merge of two runs. It recomputes only when they are stale."
+        }
+      ]
+    },
+    "ktlyst": {
+      "mode": "merge",
+      "upstream": "origin/main",
+      "branch": "main",
+      "page": true,
+      "why": "On main and ahead by fleet-sync commits (152 on 2026-12-14), the same shape as consulting, so the same mode. It was 16 behind on 2026-12-13 and caught up only by a hand merge (548b02ba)."
+    },
+    "ktlyst_lawyer": {
+      "mode": "merge",
+      "upstream": "origin/main",
+      "branch": "main",
+      "page": true,
+      "why": "On main and ahead by fleet-sync commits (87 on 2026-12-14); same shape and mode as consulting."
+    },
+    "brag": {
+      "mode": "merge",
+      "upstream": "origin/main",
+      "branch": "main",
+      "page": true,
+      "why": "On main and ahead by fleet-sync commits (70 on 2026-12-14); same shape and mode as consulting."
+    }
+  },
+  "default": {
+  "mode": "merge",
+  "upstream": "@{u}",
+  "page": false,
+  "hold_unlanded": true,
+  "why": "Every other registry instance: client and case trees and side projects, often on their own branch. This repo is public, so they are not named here. merge and not ff (ASK-7405): kipi-update.sh and auto-commit.py commit in these checkouts, so each one is ahead of its upstream by design, and --ff-only stopped for good the first time the upstream moved too. Measured 2026-12-23: four were stuck as diverged. A stop is one log line that names who is next, never a ticket (founder, 2026-12-23: no alert opens a ticket). com.kipi.instance-mirror-push copies the local commits to the project's own private repository. An instance with no upstream is logged once as no-upstream."
+ }
+}

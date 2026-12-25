@@ -39,6 +39,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE" && git rev-parse --show-toplevel)"
 DISPATCH="${KIPI_TEST_DISPATCH:-$REPO/kipi-dispatch.sh}"
 WORK="$(mktemp -d)"
+# THE LANE RULE READS NOTHING LIVE HERE (ASK-4095): an empty ticket table and
+# lanes dir, so no run reaches Linear or the real ~/.config/kipi/lanes.
+printf '{}' > "$WORK/lane-tickets.json"; mkdir -p "$WORK/lanes"
+export KIPI_LANE_TICKETS="$WORK/lane-tickets.json" KIPI_LANES_DIR="$WORK/lanes"
 trap 'rm -rf "$WORK"' EXIT
 
 PASS=0; FAIL=0
@@ -102,7 +106,7 @@ run_check() { ( cd "$1" && LOG="${2:-$CHECKSTATE}/dispatch.log" bash "$HARNESS" 
 echo "== 1. equal: HEAD == origin/main -> RUN =="
 C1="$(fresh_clone c-equal)"
 OUT="$(run_check "$C1")"
-echo "$OUT" | grep -q 'VERDICT=RUN' \
+grep -q 'VERDICT=RUN' <<<"$OUT" \
   && ok "an up-to-date checkout runs" \
   || bad "an up-to-date checkout was refused: $(echo "$OUT" | tr '\n' ' ')"
 
@@ -113,7 +117,7 @@ B2="$(git -C "$C2" rev-parse HEAD)"
 advance_origin two
 S2="$WORK/s2"; mkdir -p "$S2"
 OUT="$(run_check "$C2" "$S2")"
-echo "$OUT" | grep -q 'VERDICT=REFUSE' \
+grep -q 'VERDICT=REFUSE' <<<"$OUT" \
   && ok "a checkout behind origin/main refuses to dispatch" \
   || bad "THE DEFECT: a stale checkout dispatched, running superseded control code"
 # THE GUARD MUST NOT GROW HANDS. The auto-merge was removed for losing data; if a
@@ -121,10 +125,10 @@ echo "$OUT" | grep -q 'VERDICT=REFUSE' \
 [ "$(git -C "$C2" rev-parse HEAD)" = "$B2" ] \
   && ok "the working tree was NOT touched (no auto-merge; ASK-284 owns that)" \
   || bad "THE DEFECT: something rewrote the founder's working tree"
-echo "$OUT" | grep -q '^PAGE ' \
+grep -q '^PAGE ' <<<"$OUT" \
   && ok "the refusal pages the founder" \
   || bad "refused silently: an unattended refusal nobody is told about is a dead loop"
-echo "$OUT" | grep -q 'git merge --ff-only' \
+grep -q 'git merge --ff-only' <<<"$OUT" \
   && ok "the page carries the fix command" \
   || bad "the page does not say what to do"
 
@@ -133,7 +137,7 @@ echo "== 3. ahead: local commits not yet pushed -> RUN (must not wedge) =="
 C3="$(fresh_clone c-ahead)"
 ( cd "$C3"; echo three >> f.txt; git commit -qam three ) >/dev/null 2>&1
 OUT="$(run_check "$C3")"
-echo "$OUT" | grep -q 'VERDICT=RUN' \
+grep -q 'VERDICT=RUN' <<<"$OUT" \
   && ok "a checkout AHEAD of origin/main still runs" \
   || bad "being ahead was treated as stale, which wedges the loop on its own unpushed work"
 
@@ -145,10 +149,10 @@ git init -q -b main "$BROKEN"
   echo x > f.txt; git add -A; git commit -qm x
   git remote add origin "$WORK/does-not-exist.git" ) >/dev/null 2>&1
 OUT="$(run_check "$BROKEN")"
-echo "$OUT" | grep -q 'VERDICT=RUN' \
+grep -q 'VERDICT=RUN' <<<"$OUT" \
   && ok "an unanswerable freshness check proceeds instead of wedging" \
   || bad "a failed fetch refused to dispatch, so an offline machine kills the loop"
-echo "$OUT" | grep -q 'SAY stale-check' \
+grep -q 'SAY stale-check' <<<"$OUT" \
   && ok "the unanswered check is logged, not silent" \
   || bad "the check failed with no log line, so the blind spot is invisible"
 
@@ -163,7 +167,7 @@ advance_origin remote-only
 DB="$(git -C "$DIV" rev-parse HEAD)"
 S5="$WORK/s5"; mkdir -p "$S5"
 OUT="$(run_check "$DIV" "$S5")"
-echo "$OUT" | grep -q 'VERDICT=REFUSE' \
+grep -q 'VERDICT=REFUSE' <<<"$OUT" \
   && ok "a DIVERGED checkout refuses" \
   || bad "THE DEFECT: a diverged checkout dispatched after a concurrent merge"
 [ "$(git -C "$DIV" rev-parse HEAD)" = "$DB" ] \
@@ -197,7 +201,7 @@ fi
 # `set -o pipefail` reports 141 for the pipeline. The assertion then inverts and
 # blames the dispatcher. Written twice in this file's history; hence this note.
 MUTED_OUT="$(run_check "$C6" "$S6")"
-echo "$MUTED_OUT" | grep -q 'SAY STALE' \
+grep -q 'SAY STALE' <<<"$MUTED_OUT" \
   && ok "the refusal is logged on every heartbeat even when the page is deduped" \
   || bad "a deduped page also silenced the log line, so the refusal is invisible"
 
@@ -217,7 +221,7 @@ if [ "${R1:-0}" -eq 1 ] && [ "${R2:-0}" -eq 0 ] && [ "${R3:-0}" -eq 1 ]; then
 else
   bad "THE DEFECT: page state survived recovery ($R1/$R2/$R3) -- the next outage is swallowed"
 fi
-echo "$RCLR" | grep -q 'SAY page state cleared' \
+grep -q 'SAY page state cleared' <<<"$RCLR" \
   && ok "the recovery is logged" \
   || bad "recovery cleared state with no trace"
 
@@ -257,6 +261,29 @@ S9B="$WORK/s9b"; mkdir -p "$S9B"
   || bad "an undelivered page is not logged, so the silence has no trace"
 
 echo
+echo "== 9c. ASK-7444: a merge mid-tick writes stale=1, and pages only when no retry is left =="
+# kipi-dispatch-pinned.sh re-advances on stale=1 and says so with
+# KIPI_DISPATCH_STALE_RETRY=1. Measured 2026-12-21: each mid-tick merge filed this
+# page into Sana's queue (ASK-7130) for a condition the next pass fixes.
+C9C="$(fresh_clone c-midtick)"
+S9C="$WORK/s9c"; mkdir -p "$S9C"
+advance_origin mid-1
+V9C="$S9C/pass.verdict"
+P1="$( cd "$C9C" && KIPI_DISPATCH_PASS_FILE="$V9C" KIPI_DISPATCH_STALE_RETRY=1 LOG="$S9C/dispatch.log" bash "$HARNESS" 2>/dev/null )"
+V1="$(cat "$V9C" 2>/dev/null)"; rm -f "$V9C"
+P2="$( cd "$C9C" && KIPI_DISPATCH_PASS_FILE="$V9C" KIPI_DISPATCH_STALE_RETRY=0 LOG="$S9C/dispatch.log" bash "$HARNESS" 2>/dev/null )"
+case "$V1" in
+  stale=1*) ok "a stale pass writes stale=1 into the verdict file" ;;
+  *) bad "THE DEFECT: no stale=1 verdict, so the wrapper cannot tell a merge from a stop: [$V1]" ;;
+esac
+if grep -q 'VERDICT=REFUSE' <<<"$P1" && ! grep -q '^PAGE ' <<<"$P1" \
+   && grep -q '^PAGE ' <<<"$P2"; then
+  ok "it still refuses, pages nothing while a retry is left, and pages once none is"
+else
+  bad "THE DEFECT: retry-left paged or no-retry stayed silent: [$(printf '%s' "$P1$P2" | tr '\n' ' ')]"
+fi
+
+echo
 echo "== 10. MAJOR: an ORPHANED page lock must age out, not mute the key forever =="
 # A notifier killed between the mkdir and its cleanup (launchd reaping the job, a
 # reboot, SIGKILL) left a lock dir behind. Reproduced before the fix: the next three
@@ -276,8 +303,9 @@ PH="$WORK/prim.sh"
   echo 'page_once "$@"'
 } > "$PH"
 grep -q '^page_lock() {' "$PH" && grep -q '^page_once() {' "$PH" || { echo "primitive harness did not extract page_once"; exit 1; }
-# A FRESH lock is respected (the duplicate-page fix must still hold).
-mkdir -p "$PL/paged-korph.lock"
+# A FRESH lock is respected (the duplicate-page fix must still hold). The lock is
+# held the way page_lock holds it since ASK-3797: a plain file, not a directory.
+: > "$PL/paged-korph.lock"
 FRESH="$( LOG="$PL/dispatch.log" bash "$PH" korph "real fault" 2>/dev/null | grep -c '^PAGE ' || true )"
 [ "${FRESH:-0}" -eq 0 ] \
   && ok "a FRESH lock is respected, so concurrent dispatchers still do not duplicate" \
@@ -288,6 +316,18 @@ AGED="$( LOG="$PL/dispatch.log" bash "$PH" korph "real fault" 2>/dev/null | grep
 [ "${AGED:-0}" -ge 1 ] \
   && ok "an ORPHANED lock is reaped and the alert gets through ($AGED page)" \
   || bad "THE DEFECT: an orphaned lock mutes this key forever -- a dedupe that became a permanent silence"
+[ -e "$PL/paged-korph.lock" ] \
+  && bad "the reaping page_once left its own lock behind, so the next beat is muted for 300s" \
+  || ok "the page that reaped the orphan released its own lock"
+# A lock DIRECTORY left by the pre-ASK-3797 mkdir claim on a live machine must
+# still count as held while fresh and still age out, or the upgrade mutes a key.
+mkdir -p "$PL/paged-klegacy.lock"
+LFRESH="$( LOG="$PL/dispatch.log" bash "$PH" klegacy "real fault" 2>/dev/null | grep -c '^PAGE ' || true )"
+touch -t 202501010000 "$PL/paged-klegacy.lock" 2>/dev/null
+LAGED="$( LOG="$PL/dispatch.log" bash "$PH" klegacy "real fault" 2>/dev/null | grep -c '^PAGE ' || true )"
+[ "${LFRESH:-0}" -eq 0 ] && [ "${LAGED:-0}" -ge 1 ] && [ ! -e "$PL/paged-klegacy.lock" ] \
+  && ok "a legacy lock directory is held while fresh and reaped once old ($LFRESH then $LAGED)" \
+  || bad "THE DEFECT: a lock directory from the old mkdir claim is mishandled ($LFRESH then $LAGED; still there: $([ -e "$PL/paged-klegacy.lock" ] && echo yes || echo no))"
 
 echo
 echo "== 11. concurrent page_once must not duplicate the same alert =="
@@ -299,6 +339,45 @@ TOTAL=$(( $(grep -c '^PAGE ' "$WORK/c1.out" || true) + $(grep -c '^PAGE ' "$WORK
 [ "$TOTAL" -le 1 ] \
   && ok "two dispatchers deciding the same key produced $TOTAL page(s), not 2" \
   || bad "THE DEFECT: unlocked marker check let concurrent dispatchers send $TOTAL duplicate pages"
+
+echo
+echo "== 11b. ASK-3797: the page lock must not trust the mkdir BINARY to be exclusive =="
+# MEASURED, NOT GUESSED. Case 11 went red on 22 of 60 GitHub runs (2026-11-07,
+# idle runners, load 0.2) and on main's nightly since 2026-11-05. A traced run
+# showed BOTH racers' `mkdir "$lock"` exit 0 on the same path, then the first
+# racer's rmdir fail because the second had already removed the one directory.
+# ubuntu-latest is now Ubuntu 26.04, whose mkdir is uutils coreutils 0.10.0. It
+# checks for the directory, then creates it and tolerates "already exists", so a
+# directory that appears between the two reads as success. Two concurrent
+# `mkdir P` both exit 0 there in 480 of 500 rounds; GNU mkdir 9.4, os.mkdir and a
+# bash O_EXCL redirect all 0 of 500. Case 11 is a coin toss on that window; this
+# shim makes the lost race happen every time: it exits 0 for a path that exists.
+REAL_MKDIR="$(command -v mkdir)"
+LIAR="$WORK/liar-bin"; mkdir -p "$LIAR"
+printf '#!/bin/sh\n"%s" "$@" 2>/dev/null\nexit 0\n' "$REAL_MKDIR" > "$LIAR/mkdir"
+chmod +x "$LIAR/mkdir"
+# The shim must actually lie, or the next check passes on an honest mkdir.
+mkdir -p "$WORK/liar-probe"
+PATH="$LIAR:$PATH" mkdir "$WORK/liar-probe" 2>/dev/null \
+  && ok "the shim behaves like uutils' lost race: mkdir of an existing dir exits 0" \
+  || bad "the mkdir shim is not in effect, so the lock check below proves nothing"
+LK="$WORK/plock-liar"; mkdir -p "$LK"
+LH="$WORK/lockpair.sh"
+{
+  echo 'set -uo pipefail'
+  echo 'say() { printf "SAY %s\n" "$*" >&2; }'
+  awk '/^page_lock\(\) \{/,/^\}/' "$DISPATCH"
+  echo 'page_lock "$1" && echo FIRST=TAKEN || echo FIRST=REFUSED'
+  echo 'page_lock "$1" && echo SECOND=TAKEN || echo SECOND=REFUSED'
+} > "$LH"
+grep -q '^page_lock() {' "$LH" || { echo "lock-pair harness did not extract page_lock"; exit 1; }
+LP="$(PATH="$LIAR:$PATH" bash "$LH" "$LK/paged-kliar.lock" 2>/dev/null | tr '\n' ' ')"
+case "$LP" in
+  *FIRST=TAKEN*SECOND=REFUSED*)
+    ok "a held page lock refuses a second taker even when mkdir is not exclusive ($LP)" ;;
+  *)
+    bad "THE DEFECT (ASK-3797): two takers both hold the page lock when mkdir is not exclusive ($LP), which is case 11's duplicate page on Ubuntu 26.04" ;;
+esac
 
 echo
 echo "== 12. the Linear outage guard vs the PRODUCER'S REAL OUTPUT =="
@@ -326,25 +405,40 @@ GUARD="$WORK/guard.sh"
 grep -q 'page_clear linear-down' "$GUARD" \
   || bad "the outage guard block is missing its BEGIN/END markers or its page_clear"
 guard() { bash "$GUARD" "$1" 2>&1; }
+# Same slice, driven with the worker's EXIT CODE as well as its output. The
+# braked case below is keyed on rc, not on text: `linear-worker.sh`'s own header
+# says a caller must not have to parse a message to tell a brake from a break.
+guard_rc() { WORK_RC="$1" bash "$GUARD" "$2" 2>&1; }
 
 # The exact line linear-worker.sh:417 emits, and the one that was missed.
 G="$(guard 'INFRA: linear unreachable (HTTPSConnectionPool: Max retries exceeded). Not counted against any issue.')"
-echo "$G" | grep -q '^PAGE linear-down' \
+grep -q '^PAGE linear-down' <<<"$G" \
   && ok "a real 'INFRA: linear unreachable' outage PAGES" \
   || bad "THE DEFECT: the producer's real outage line does not match the guard"
-echo "$G" | grep -q '^CLEAR ' \
+grep -q '^CLEAR ' <<<"$G" \
   && bad "THE DEFECT: a live outage also CLEARED the outage state -- silence dressed as health" \
   || ok "a live outage does not clear the state that would page later"
 
 # linear-worker.sh:251 -- stops the run BEFORE Linear, and self-pages. Must not
 # double-page, and must not clear (a run that never reached Linear proves nothing).
 G="$(guard 'INFRA: git fetch failed in /Users/x/repo. Stopping before any worktree is cut from a stale base.')"
-echo "$G" | grep -q '^PAGE ' \
+grep -q '^PAGE ' <<<"$G" \
   && bad "double-paged: linear-worker.sh:251 already notifies the founder itself" \
   || ok "a pre-Linear environment failure does not double-page"
-echo "$G" | grep -q '^CLEAR ' \
+grep -q '^CLEAR ' <<<"$G" \
   && bad "THE DEFECT: a run that never reached Linear cleared the outage state" \
   || ok "a run that never reached Linear does not count as recovery"
+
+# ASK-3550: the default-branch stop sits in the same position as the fetch halt
+# (after the fetch, before Linear) and self-pages the same way. Falling through to
+# page_clear would erase a real outage page on a run that never reached Linear.
+G="$(guard 'INFRA: cannot determine the default branch of /Users/x/repo (origin/HEAD unset, GitHub gave nothing). Stopping before any worktree is cut from a guessed base.')"
+grep -q '^CLEAR ' <<<"$G" \
+  && bad "THE DEFECT: a run stopped on an unknown default branch cleared the outage state" \
+  || ok "a run stopped on an unknown default branch does not count as recovery"
+grep -q '^PAGE ' <<<"$G" \
+  && bad "double-paged: the worker already notifies about an unknown default branch" \
+  || ok "an unknown default branch does not double-page"
 
 # linear-worker.sh:989 / :1049 -- these print INFRA: and then `continue`. The worker
 # is still working, so paging "the loop is stopped" would be a false alarm. This is
@@ -352,14 +446,28 @@ echo "$G" | grep -q '^CLEAR ' \
 for line in 'INFRA: could not create worktree for ASK-1 (not counted against the issue)' \
             'INFRA: claim failed rc=1 on ASK-1 (not counted against the issue)'; do
   G="$(guard "$line")"
-  echo "$G" | grep -q '^PAGE ' \
+  grep -q '^PAGE ' <<<"$G" \
     && bad "false alarm: '${line:0:34}...' does not stop the worker but paged an outage" \
     || ok "a non-stopping INFRA line does not page an outage (${line:0:28}...)"
 done
 
+# ASK-2010: the usage brake exits 3 from the FIRST thing after the worker's
+# argument parse -- before the fetch, before the claim, before any Linear call.
+# Exactly the position the git-fetch halt above sits in, and it fell through to
+# page_clear (claude review of PR #472, major 2). A run that never reached Linear
+# is not evidence Linear recovered; clearing on it ERASES a real outage page and
+# the loop goes quiet on an outage nobody is told about any more.
+G="$(guard_rc 3 "PAUSED: usage breaker holds 'worker' (see /tmp/x.log). No work this run.")"
+grep -q '^CLEAR ' <<<"$G" \
+  && bad "THE DEFECT: a braked run cleared the outage state -- it never reached Linear" \
+  || ok "a braked run does not count as evidence Linear recovered"
+grep -q '^PAGE ' <<<"$G" \
+  && bad "double-paged: the breaker files its own single ticket on the way into the pause" \
+  || ok "a braked run does not page an outage that is not happening"
+
 # A healthy run must still clear.
 G="$(guard '3 ready issues; dispatching ASK-9')"
-echo "$G" | grep -q '^CLEAR linear-down' \
+grep -q '^CLEAR linear-down' <<<"$G" \
   && ok "a healthy run clears the outage state" \
   || bad "a healthy run no longer clears, so the outage page is stuck on"
 
@@ -376,6 +484,33 @@ if [ -f "$WORKER" ]; then
   grep -q 'INFRA: git fetch failed' "$WORKER" \
     && ok "linear-worker.sh still prints 'INFRA: git fetch failed'" \
     || bad "the producer was reworded: the pre-Linear guard now matches nothing"
+  grep -q 'INFRA: cannot determine the default branch' "$WORKER" \
+    && ok "linear-worker.sh still prints 'INFRA: cannot determine the default branch'" \
+    || bad "the producer was reworded: the default-branch guard now matches nothing"
+  # The braked guard reads an exit CODE, so the claim to re-derive is the code
+  # the worker ACTUALLY RETURNS -- and that is what this runs. Grepping the line
+  # of documentation that promises exit 3 passed happily on a worker that had
+  # stopped returning it (claude review of PR #472, minor): a comment is not a
+  # producer, and deleting the brake while leaving its comment kept this green.
+  # So: inject a breaker that orders a pause and read the worker's own code.
+  BRAKE_STUB="$WORK/breaker-pause.sh"
+  printf '#!/usr/bin/env bash\nexit 3\n' > "$BRAKE_STUB"
+  chmod +x "$BRAKE_STUB"
+  # KIPI_NOTIFY is /usr/bin/true: this drives the REAL worker, whose failure
+  # paths page. Same reason test-worker-usage-brake.sh pins it.
+  # KIPI_FLEET_API_KEYS=0: the plan brake answers 3 only on the plan path. A
+  # run billed to a fleet key skips it on purpose (ASK-4311, pinned by
+  # test-worker-usage-brake.sh case 6), and this case reads the plan contract.
+  KIPI_FLEET_API_KEYS=0 \
+  KIPI_STATE_DIR="$WORK/brake-state" \
+  KIPI_USAGE_BREAKER_CMD="bash $BRAKE_STUB" \
+  KIPI_USAGE_BREAKER_BOT="worker-test" \
+  KIPI_NOTIFY=/usr/bin/true \
+  bash "$WORKER" >/dev/null 2>&1
+  brake_rc=$?
+  [ "$brake_rc" = "3" ] \
+    && ok "linear-worker.sh answers 3 for a usage pause (ran it; rc=3)" \
+    || bad "the producer's exit contract moved: a paused breaker made the worker exit $brake_rc, not 3"
   # say() must reach stdout, or none of this text ever arrives in WORK_OUT.
   grep -qE '^say\(\).*tee' "$WORKER" \
     && ok "the worker's say() still tees to stdout, so the dispatcher can see it" \
@@ -390,8 +525,9 @@ echo "== 14. MINOR: a clear cannot interleave with an in-flight page decision ==
 # marker, page_once wrote one a moment later, and that marker then described an
 # already-recovered condition -- muting the next real episode for up to 24h.
 PR="$WORK/prace"; mkdir -p "$PR"
-# Simulate page_once holding the lock (a slow notifier) by taking the lock by hand.
-mkdir -p "$PR/paged-krace.lock"
+# Simulate page_once holding the lock (a slow notifier) by taking the lock by hand,
+# in the shape page_lock takes it (a file, since ASK-3797).
+: > "$PR/paged-krace.lock"
 printf 'oldhash\n1\n' > "$PR/paged-krace"
 CL="$( LOG="$PR/dispatch.log" bash -c '
   set -uo pipefail
@@ -402,7 +538,7 @@ CL="$( LOG="$PR/dispatch.log" bash -c '
 [ -f "$PR/paged-krace" ] \
   && ok "a clear held off while a notifier is mid-decision (no interleave)" \
   || bad "THE DEFECT: page_clear removed a marker while page_once was still deciding"
-echo "$CL" | grep -q 'NOT cleared' \
+grep -q 'NOT cleared' <<<"$CL" \
   && ok "the deferred clear is logged, so the <=15m window is visible" \
   || bad "the clear was skipped with no log line"
 # Once the holder is gone (orphan aged out), the clear must actually happen.

@@ -1,0 +1,11 @@
+# Which local tests GitHub runs again before a merge, so a commit and a push skip them.
+#
+# <required check on main>  <suite from .verify-suites, * for all, or capability-gate>  [marker]
+#
+# Read by q-system/.q-system/scripts/tests_on_github.py, which uses a line only when the
+# check in column 1 is REQUIRED on GitHub right now. No file, no line or no answer from
+# GitHub means the tests run here, as before. The marker names tests a GitHub runner
+# cannot run: a commit that selects one still runs it here.
+# Pinned to the workflows by q-system/.q-system/tests/test_tests_on_github.py.
+verify    *                mac_only
+validate  capability-gate

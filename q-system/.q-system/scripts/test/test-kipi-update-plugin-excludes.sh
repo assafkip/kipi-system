@@ -40,6 +40,12 @@ build() {
   done
   cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
      "$sk/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+     "$sk/q-system/.q-system/scripts/fleet-replica-divergence.py"
   cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
      "$sk/q-system/.q-system/scripts/containment-targets.py"
   cp "$ROOT/q-system/hooks/auto-commit.py" "$sk/q-system/hooks/auto-commit.py"
@@ -129,7 +135,7 @@ assert_excluded_files_do_not_abort_the_preflight() {
   plant_excludables "$sk"
 
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  if echo "$out" | grep -q "ABORT: the skeleton"; then
+  if grep -q "ABORT: the skeleton" <<<"$out"; then
     fail "the source-provenance preflight aborted over files that can never be copied:
 $(echo "$out" | grep -A8 'ABORT: the skeleton')"
   fi
@@ -147,9 +153,9 @@ assert_a_copied_untracked_plugin_file_still_aborts() {
   printf 'unreviewed, and rsync WILL copy this\n' > "$sk/plugins/demo/scratch.md"
 
   local out; out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  echo "$out" | grep -q "ABORT: the skeleton" || \
+  grep -q "ABORT: the skeleton" <<<"$out" || \
     fail "an untracked plugin file that IS copied did not abort the preflight: $out"
-  echo "$out" | grep -q "plugins/demo/scratch.md" || \
+  grep -q "plugins/demo/scratch.md" <<<"$out" || \
     fail "the abort did not name the file: $out"
 
   echo "PASS: an untracked plugin file that IS copied still aborts"

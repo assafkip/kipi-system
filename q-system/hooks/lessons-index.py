@@ -2,8 +2,9 @@
 """SessionStart consumer for the cross-instance lessons corpus.
 
 Reads q-system/lessons/*.md frontmatter titles and injects them (titles only,
-capped, bodies on demand) via hookSpecificOutput.additionalContext so every
-instance sees the available lessons. Part of PRD prd-cross-instance-learning-2026-06-19.
+newest first, bodies on demand) via hookSpecificOutput.additionalContext so every
+instance sees the available lessons. When the list would pass PAYLOAD_CEILING_CHARS it
+stops there and its second line says how many titles are left out and how to search them. Part of PRD prd-cross-instance-learning-2026-06-19.
 
 Fail-closed and never-blocks: any error -> emit nothing, exit 0. The QROOT
 resolution mirrors session-start.py get_qroot (flat + nested q-system/q-system/
@@ -32,11 +33,40 @@ from pathlib import Path
 # (chars/4). The old cap cost 379. So full injection costs roughly +2,100 tokens
 # per session, once, at SessionStart.
 #
-# The ceiling below replaces the cap and does the opposite job. A cap silently
-# drops content; the ceiling never drops anything, it FAILS A TEST so the growth
-# becomes a decision someone makes on purpose. Unbounded growth and a silent cap
-# are the same defect pointed in opposite directions.
-PAYLOAD_CEILING_CHARS = 20000
+# WHAT THE CEILING DOES NOW (2026-12-23, ASK-6909). From 2026-08-21 until then it
+# failed a test, "so the growth becomes a decision someone makes on purpose". Nobody
+# made it. The red test sat on the daily lessons PR, which adds lessons and cannot
+# decide anything, and it stopped the lessons job twice (below, and PR #1522 at 616
+# lessons and 42,016 chars, 12 days after the raise that was to last 2 to 4 months).
+# So the list now shortens itself, and the ceiling can no longer refuse a lesson.
+#
+# This is a cut by age again, so the two things that made the old one harmful stay out:
+#   - it is not SILENT: the second line of the list gives the number left out and the
+#     search command. test_lessons_index.py holds that number to the truth.
+#   - what is left out can be FOUND: lessons_recall.py search reads titles and bodies of
+#     the whole corpus, and lessons-inject.py puts matching bodies in front of a prompt.
+#
+# RAISED 20000 -> 40000 on 2026-12-11 (ASK-6878), deliberately, by measurement.
+# The 2026-12-05 lessons batch (121 lessons, PR #1011) took the payload from
+# 17,723 to 26,950 chars (~6,700 tokens) and turned this test red. Nobody owned
+# the decision, so pr-owner closed the PR and the unmerged-branch guard held
+# lessons-daily for 6 days with 0 distilled. A ceiling whose only exit is a
+# person making a call is a cap with extra steps. Measured: about 67 chars per
+# title, 402 lessons. 40000 is about 600 lessons (~10,000 tokens at SessionStart),
+# roughly 2 to 4 months of growth at the 2026-09..12 rate. The structural fix
+# (an exit that is not a red PR) is build_body below, ASK-6909.
+#
+# It limits this list only: the text every session pays for at its start.
+PAYLOAD_CEILING_CHARS = 40000
+
+HEAD = ("# Cross-instance lessons (titles only; read q-system/lessons/<file> "
+        "for detail)\n")
+
+
+def left_out_line(count):
+    return ("%d older lessons are not in this list. Find them before you build: python3 "
+            "q-system/.q-system/scripts/lessons_recall.py search \"<what you are about to do>\"\n"
+            % count)
 
 
 def get_qroot(project_dir):
@@ -67,9 +97,22 @@ def frontmatter(path):
 
 
 def build_body(titles):
-    """The SessionStart payload. One place, so the test measures what ships."""
-    return ("# Cross-instance lessons (titles only; read q-system/lessons/<file> "
-            "for detail)\n" + "\n".join("- " + t for t in titles))
+    """The SessionStart payload. One place, so the test measures what ships.
+
+    `titles` come newest first. Whole titles only: at 1,000 lessons, cutting every line to
+    fit would leave 37 characters each, which names nothing (measured 2026-12-23)."""
+    lines = ["- " + t for t in titles]
+    body = HEAD + "\n".join(lines)
+    if len(body) <= PAYLOAD_CEILING_CHARS:
+        return body
+    # Room for the widest count this list could need, so the count cannot push it over.
+    used, shown = len(HEAD) + len(left_out_line(len(lines))), 0
+    for line in lines:
+        if used + len(line) + 1 > PAYLOAD_CEILING_CHARS:
+            break
+        used += len(line) + 1
+        shown += 1
+    return HEAD + left_out_line(len(lines) - shown) + "\n".join(lines[:shown])
 
 
 def collect_titles(lessons_dir):

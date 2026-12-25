@@ -23,6 +23,12 @@ q-system/output/**
 q-system/output/*.html
 q-system/output/*.json
 q-system/output/*.log
+# NO per-extension rule for the flock sidecars (linear-bypass-sweep.py's .jsonl
+# ledger and friends). `q-system/output/**` above already covers them, so a
+# `q-system/output/*.lock` line is dead: git reports the directory rule as the
+# match once it is gone, and its guarding test passed with it removed, which
+# made the line read as protection it was not providing (PR #720 round 12).
+# The sidecars are pinned by name in test-fleet-health-daily.py, asked of git.
 q-system/output/drafts/*
 q-system/output/lead-gen/*
 q-system/output/design-partner/*
@@ -30,6 +36,14 @@ q-system/output/content-intel/*
 q-system/output/investor-updates/*
 q-system/output/marketing/linkedin/*
 !**/.gitkeep
+# RCAs are the record, not exhaust. The `**` rule above swallowed them, so no
+# RCA ever reached git and a lost checkout lost every postmortem. Git cannot
+# re-include a file under an excluded parent, so the directory is re-included
+# first, then its .md files only: a wider `**` would beat the secrets and
+# OS stanzas (last match wins) and re-include a .env there. build-template-repo.sh copies this file, so new
+# instances get the rule too.
+!q-system/output/rca/
+!q-system/output/rca/*.md
 
 # Plans (auto-created by Claude Code)
 .claude/plans/
@@ -48,6 +62,25 @@ q-system/output/marketing/linkedin/*
 # working copy. Verified 2026-07-26: structural ids and timestamps only, no
 # free-text, safe for a public repo.
 !.prd-os/receipts.jsonl
+# Trimmed copies of two real transcripts: the known-answer and negative controls for
+# run_type_baseline.py (ASK-6015). They are tracked as *.jsonl.fixture, not *.jsonl: the blanket
+# rule above ignores .jsonl, and instances refuse a tracked .jsonl at commit (ASK-6192 round 2).
+# The test copies them to .jsonl in a temp folder. The synthetic one is scrubbed of paths and case
+# names (a test fails on a client or checkout path); the other is a real transcript of this repo.
+# ASK-3829: each close now writes its receipt as one new file here, because
+# GitHub ignores merge=union and parallel closes conflicted on receipts.jsonl.
+# Tracked for the same reason the ledger is. lefthook admits these names only,
+# and receipts-ledger-check.py checks each one's content.
+!.prd-os/receipts.d/*.jsonl
+# ASK-6961: the gate registry, same fragment shape. Ignored, a gate registered in a
+# worktree died with it. Writing it into main's registry instead turned main's
+# nightly `gates run` RED before the branch merged (PR #1125 review). Tracked, the
+# PR carries the gate and main sees it only at merge. chief tracks it the same way.
+# lefthook admits the writer's exact name; receipts-ledger-check.py checks content.
+!.prd-os/gates.d/*.jsonl
+# A fragment is written under a hidden temp name and linked into place; a crash
+# between the two leaves the temp file, which is never a receipt.
+.prd-os/*.d/.tmp-*
 
 # SQLite databases (generated at runtime)
 *.db
@@ -82,6 +115,13 @@ __pycache__/
 *.pyo
 
 # prd-os runtime state (per plugins/prd-os/skills/prd-os/SKILL.md: never committed)
+#
+# pr-receipts/ is a MACHINE-LOCAL claim about a machine-local test run (Codex
+# major, PR #269 round 7). It is meaningless to anyone else -- it names a sha and
+# says "the floor was run here" -- and this fleet's unattended jobs commit with
+# `git add -A`, so an unignored receipt directory rides into the public repo and
+# then looks like a receipt everybody agreed to.
+.prd-os/pr-receipts/
 .claude/state/active-prd.json
 .claude/state/active-issue.json
 .claude/state/prdos-stop-gate-firings.json
@@ -94,15 +134,12 @@ plugins/*/dist/
 .playwright-mcp/
 q-system/output/.update-check-*
 
-# Codex CLI local config. Holds real credentials -- Pure_spectrum_Q's
+# Codex CLI local config. Holds real credentials -- client_b's
 # .codex/config.toml carries an apify-token, which gitleaks correctly refused
 # to let through on 2026-07-25. Machine-local tool config, never repo content.
 .codex/
 
-# Session bookkeeping written by the kipi-dsse stop gate: created while an
-# issue is open, removed when it closes, so tracking it churned git on every
-# DSSE cycle and committed one session's firing counts.
-.claude/state/
+# (.claude/state/ moved INTO the kipi-instance-local-stanza above, ASK-605.)
 
 # Generated capability maps (regenerate with capability-map-gen.py; ~5MB, churns
 # on every run). The committed artifact is the digest the overlap pass emits.
@@ -146,6 +183,20 @@ q-system/.q-system/.claude-integrity-armed
 # into the shipped stanza: instances carry hundreds of them, many already
 # committed by the pre-ASK-498 generic-fallback sweep.
 q-system/output/.update-check-*
+# Hook state (stop-gate firings, kb-graph-guard, ...). Session bookkeeping
+# written by hooks on every session, so tracking it churned git on every cycle.
+# Shipped in this stanza, not only ignored here, because root .gitignore does
+# not sync: measured 2026-09-23, three instances carried it TRACKED (committed
+# before the rule reached them), a hook dirtied it every session, and the
+# dirty-tree guard refused all three on every run (ASK-605). kipi-update.sh
+# untracks whatever this stanza ignores; the managed block keeps it untracked.
+.claude/state/
+# prd-os flock targets beside its ledgers. Ignored at the skeleton root since
+# sp-a21cb27c, but never shipped, so instances carry them untracked. Measured
+# 2026-10-30: two dispatch-enabled repos were refused by preflight's dirty check
+# with a stray .prd-os/spillover.jsonl.lock among the changes (ASK-3526).
+.prd-os/*.lock
+.prd-os/.judgments.lock
 # <<< kipi-instance-local-stanza <<<
 
 # PR-review scratch trees. 537 of these files were swept into the repo by an
@@ -169,4 +220,27 @@ q-system/output/.update-check-*
 # future branch. Asserted by case 13 of test-worker-refusal.sh.
 .sana-needs-scope
 .sana-blocked-capability
+.sana-already-done
+.sana-dispute.json
 .codex-blocked-capability
+
+# Held lessons are what the client-data gate could NOT clear (ASK-2278). This
+# repo is public; lessons-daily.sh adds the whole lesson-candidates/ dir, so
+# without this rule every held lesson was committed and pushed. They stay on
+# the machine that wrote them. The ledger (.processed.json) is still tracked.
+/lesson-candidates/held-*.md
+
+# Private data that sat in this PUBLIC repo until ASK-2058 (2026-10-22). Untracked,
+# kept on the machine that owns it, and ignored so an auto-commit cannot add it
+# back: a list of real people, and two rollback records of a finished reorg that
+# name client instance paths. (The voice corpus and client run files under
+# q-system/output/ were already covered by the output/** rule.)
+/q-system/my-project/relationships.md
+/scripts/persona-reorg-manifest-consulting.json
+/instance-registry.json.persona-reorg.bak
+
+# ASK-3405/3483: per-machine voice-refresh state (lookback stamp, delta markers). A tracked copy would ship one machine's bound to the fleet.
+automation/.voice-refresh-last
+automation/.voice-delta-pending
+automation/.voice-delta-answered
+automation/.voice-delta-alerted

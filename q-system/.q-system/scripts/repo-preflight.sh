@@ -9,14 +9,14 @@
 # One dispatch job exists fleet-wide, bound to the kipi-system checkout, so 18
 # ready owner:sana issues across 14 projects are skipped as out-of-repo every
 # cycle. The fix -- let the dispatcher iterate the registry -- aims an unattended
-# loop that runs agents, pushes branches and arms auto-merge at Alice,
-# Prodigy_Gold and Pure_spectrum_Q, which are CLIENT repos.
+# loop that runs agents, pushes branches and arms auto-merge at client_d,
+# client_c and client_b, which are CLIENT repos.
 #
 # Codex reviewed the first design and called opt-in plus a project filter
 # inadequate protection. That is the correct call and it is worth stating why,
 # because the two look similar: opt-in records which repos a human MEANT to allow,
 # once, at registry-edit time. It says nothing about whether entering one is safe
-# NOW -- whether the control code there is current, whether main is protected,
+# NOW -- whether the hooks there are current, whether main is protected,
 # whether somebody has uncommitted work in the tree this minute. Consent is not a
 # safety check. This script is the safety check.
 #
@@ -40,9 +40,9 @@ REPO_PATH="${1:-}"
 EXPECTED_REMOTE="${2:-}"
 
 # The skeleton this script SHIPPED FROM, derived from the script's own location
-# rather than from $PWD or an env var. The control-code check compares an
-# instance's copy against this one, so the reference has to follow the code; a
-# $PWD-derived root would compare a repo against itself whenever the caller
+# rather than from $PWD or an env var. The hooks check compares a target's
+# settings against this one's template, so the reference has to follow the code;
+# a $PWD-derived root would compare a repo against itself whenever the caller
 # happened to be standing in it.
 SKELETON="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
@@ -52,100 +52,31 @@ refuse() { FAILED=1; printf 'FAIL %s: %s\n' "$1" "$2"; }
 [ -n "$REPO_PATH" ] || { printf 'FAIL usage: repo-preflight.sh <repo-path> <expected-remote>\n'; exit 2; }
 [ -d "$REPO_PATH" ] || { printf 'FAIL repo-path: %s is not a directory\n' "$REPO_PATH"; exit 1; }
 
-# --- 0. client engagement repo -------------------------------------------
-# Founder decision 2026-08-13, verbatim: "no. unattended agents should not reach
-# a client repo."
+# --- 0. client engagement repo: REVERSED (RULE-2026-10-30-A) --------------
+# This check used to refuse any path under an engagement root, and the root
+# itself, even when the registry row said dispatch.enabled: true. It enforced
+# the founder decision of 2026-08-13, verbatim: "no. unattended agents should
+# not reach a client repo."
 #
-# THIS REFUSES EVEN WHEN THE ROW IS OPTED IN, WHICH IS THE WHOLE POINT.
-# `dispatch.enabled` defaulting to absent is a DEFAULT, and a default is not a
-# refusal: it records that nobody has switched a repo on yet, and it evaporates
-# the moment anyone -- a person editing the registry, or some later script that
-# opts rows in automatically -- writes `true`. What is on the other side of that
-# edit is a self-merging loop (converge, code, PR, review rounds, auto-merge) with
-# no human in the path, pointed at work the founder is accountable to a CLIENT
-# for, where there is a person on the other end and no undo. So this is checked
-# ahead of the kill-switch and ahead of every network call: it is the one refusal
-# that no state of the target repo, and no registry field, can argue with.
+# SUPERSEDED. Founder, 2026-10-30, verbatim (RULE-2026-10-30-A, recorded in
+# q-system/canonical/decisions.md): "If consulting tickets and client project
+# tickets are not in the worker, they will never get done. I want to change the
+# ruling that they stay out. The unattended agent should and can reach client
+# repos to work on the tickets. That's the ruling from now on."
 #
-# DERIVED FROM PATH SHAPE, NEVER FROM A LIST OF CLIENTS. Measured 2026-08-13
-# against instance-registry.json: 12 of 25 rows sit under an engagement root.
-# Naming those twelve here would be a list that goes stale the day the thirteenth
-# client is onboarded -- and the failure mode of a stale allowlist is that the new
-# client is the one that gets dispatched into. The shape is the fact: the founder's
-# own systems live at <root>/projects/<thing> under roots he owns, and client
-# engagements live under exactly these two. A repo added under one of them next
-# month is refused with no code change, which is the only property that makes this
-# hold over time.
+# Why it was reversed: the refusal held, and the tickets in those projects then
+# sat with nobody to work them. A gate that guarantees work never gets done is
+# not protecting the client, it is the reason the client work is late.
 #
-# NOT AN ENV VAR, NOT A REGISTRY FIELD. Same reason `gh` is taken from PATH and the
-# dispatcher hardcodes $PREFLIGHT off $REPO: a knob here would be a documented way
-# to aim the client-repo gate at nothing while every log line still read normally.
-ENGAGEMENT_ROOTS="consulting intel"
-
-# BOTH THE REGISTRY'S PATH AND ITS RESOLVED TARGET ARE TESTED, AND EITHER ONE
-# MATCHING REFUSES. A symlink is the obvious way this check gets walked around by
-# accident: a row pointing at an innocent-looking path that resolves into an
-# engagement dir, or an engagement-shaped path that resolves elsewhere. Refusing on
-# either side means the answer does not depend on which of the two a later reader
-# happens to think is "the" path. Fail closed, like every other item in this file.
-RESOLVED_PATH="$(cd "$REPO_PATH" 2>/dev/null && pwd -P)" || RESOLVED_PATH=""
-for _root in $ENGAGEMENT_ROOTS; do
-  for _cand in "$REPO_PATH" "$RESOLVED_PATH"; do
-    [ -n "$_cand" ] || continue
-    case "$_cand" in
-      # THE ROOT ITSELF, NOT ONLY WHAT IS NESTED UNDER IT (ASK-754).
-      # This case previously PASSED, and the test suite asserted that it should:
-      # the earlier reading of the founder's wording was "the engagement instances
-      # NESTED UNDER consulting/projects/*", so <root>/projects/<x> refused and
-      # <root> did not. Measured 2026-08-14 against the repo that reading lets in,
-      # the ASK_AI_consultant row, whose path IS the consulting engagement root:
-      #   - `git ls-files clients/` -> 12 TRACKED files under clients/alma,
-      #     clients/portant, clients/restaurent. Client material is in this repo's
-      #     own history, so an agent-authored PR here is a client-facing diff.
-      #   - projects/ holds all 11 engagement repos as nested SEPARATE git repos,
-      #     and the root tracks 0 files under projects/ -- so check 5 (dirty) is
-      #     structurally blind to them while the agent still has filesystem reach.
-      #   - q-consult/ is 998 tracked files: the LIVE social publishing engine.
-      # The root is not a neutral parent, it is the container of every engagement
-      # plus a live outbound path. Refusing the nested repos while admitting the
-      # directory that holds them is a gate with a door beside it.
-      #
-      # WHY THIS WAS ONLY LATENT: preflight already refused this repo today, but on
-      # control-code/hooks/dirty/branch-protection -- every one of them curable by a
-      # `kipi update`, a commit, and a protection toggle. An incidental refusal is
-      # not a rule, and it evaporates the day somebody tidies the repo.
-      #
-      # STILL DERIVED FROM SHAPE, STILL NO LIST. Same ENGAGEMENT_ROOTS constant,
-      # one extra glob. It discriminates: only a path whose LAST component is an
-      # engagement root matches, so the founder's own persona and product roots are
-      # untouched -- which the OWNPROJ and NEARMISS cases both assert.
-      #
-      # NO ABSOLUTE HOME PATHS AND NO INSTANCE NAMES IN THIS COMMENT. The skeleton
-      # sweep in validate-separation.py greps every q-system/ file for an absolute
-      # home-directory prefix and for a fleet instance name, and this file ships to
-      # every instance. The first draft of this comment spelled out both and turned
-      # CI red; the second spelled them out again while explaining not to, because a
-      # text check cannot tell a rule from a mention of the rule. Describe, do not
-      # quote.
-      # TWO SHAPES, TWO REASONS, BECAUSE THE REASON IS READ BY A HUMAN. The root and
-      # the repos nested under it are both refused, but they are refused for
-      # different facts, and one message cannot state both without lying about one
-      # of them. Codex round 2 caught the first cut telling the founder that
-      # <root> is "under <root>/projects/", which is false and unfalsifiable-looking
-      # in a log. This line is what he reads in the daily digest's "tried, could not
-      # be worked" section, so a refusal he cannot tell from an empty queue -- or one
-      # that misdescribes itself -- is the defect this whole change is about.
-      */"$_root")
-        printf 'FAIL client-repo: %s IS the %s engagement root; it holds the client engagement repos plus client material of its own, so unattended dispatch is not allowed there, even when dispatch.enabled is true -- a supervised founder-initiated run is the way in\n' "$REPO_PATH" "$_root"
-        printf 'REFUSED %s\n' "$REPO_PATH"
-        exit 1 ;;
-      */"$_root"/projects/*)
-        printf 'FAIL client-repo: %s is a client engagement repo (under %s/projects/); unattended dispatch is not allowed there, even when dispatch.enabled is true -- a supervised founder-initiated run is the way in\n' "$REPO_PATH" "$_root"
-        printf 'REFUSED %s\n' "$REPO_PATH"
-        exit 1 ;;
-    esac
-  done
-done
+# WHAT STILL PROTECTS CLIENT WORK is every check below, and none of them is part
+# of the reversal: the kill switch, hook parity, the pinned remote, a git repo,
+# credentials and branch protection. A client repo enters only when it passes all
+# of them, the same bar as any other repo. Opt-in is still per row
+# (dispatch.enabled, read by kipi-dispatch.sh), so no repo is reached that nobody
+# switched on.
+#
+# NOT AN ENV VAR, NOT A REGISTRY FIELD, in either direction. Restoring the
+# refusal is a founder ruling and a code change in the open, never a knob.
 
 # --- 1. kill-switch -------------------------------------------------------
 # Checked FIRST and short-circuits everything, including the network calls. A
@@ -153,40 +84,71 @@ done
 # correct response to that is to stop, not to finish auditing the repo first. One
 # `touch` halts dispatch into a repo with no code change, no registry edit and no
 # deploy -- which is the property you want at 2am.
+#
+# THE PACER'S OWN MARKER IS NOT THAT SWITCH (ASK-7394). usage-pacer.py writes
+# this same file with a first line starting "PACER usage pause" when the Claude
+# plan hits its weekly cap. That is a plan-billing decision, not a human's "stay
+# out", and Bedrock builds do not spend the plan. It is therefore NOT a
+# kill-switch: this script runs every check below, and kipi-dispatch.sh's
+# pick_list applies the route gate before this script is called (a pacer-paused
+# repo on a Claude route never reaches here). Any other content, including an
+# empty file, is still the kill switch and short-circuits exactly as before.
 if [ -f "$REPO_PATH/.kipi-no-dispatch" ]; then
-  printf 'FAIL kill-switch: %s/.kipi-no-dispatch is present, this repo is off limits\n' "$REPO_PATH"
-  exit 1
-fi
-
-# --- 2. control-code ------------------------------------------------------
-# The dispatcher would run the WORKER COPY THAT LIVES IN THE TARGET REPO, and
-# `kipi update` is manual, so an instance can be arbitrarily far behind. Running a
-# stale copy means running control code nobody reviewed, on a loop that merges its
-# own PRs -- an instance frozen before the stale-checkout refusal or the
-# sensitive-path guard has neither. Byte equality against the skeleton is a blunt
-# rule on purpose: "close enough" has no meaning for code that self-merges.
-WORKER_REL="q-system/.q-system/scripts/linear-worker.sh"
-if [ ! -f "$REPO_PATH/$WORKER_REL" ]; then
-  refuse "control-code" "$REPO_PATH/$WORKER_REL is missing, the repo carries no worker to run"
-elif [ ! -f "$SKELETON/$WORKER_REL" ]; then
-  refuse "control-code" "the skeleton reference $SKELETON/$WORKER_REL is missing, so drift cannot be judged"
-else
-  have="$(shasum -a 256 "$REPO_PATH/$WORKER_REL" 2>/dev/null | awk '{print $1}')"
-  want="$(shasum -a 256 "$SKELETON/$WORKER_REL"  2>/dev/null | awk '{print $1}')"
-  if [ -z "$have" ] || [ -z "$want" ]; then
-    refuse "control-code" "could not hash the worker on both sides, so drift is unknown"
-  elif [ "$have" != "$want" ]; then
-    # THE REMEDY NAMED HERE USED TO BE THE FLEET UPDATER, AND THAT WAS WRONG
-    # (ASK-755). The updater is a fleet-wide rsync WITH a delete flag: to fix one
-    # file in one repo it walks every registered instance and can remove anything
-    # on the way (2026-08-07: voicekit deleted from 19 instances). A refusal that
-    # names a tool with a blast radius three orders of magnitude wider than the
-    # defect is an invitation to overcorrect at 2am. control-file-propagate.py
-    # does the same hash classification for ONE file in ONE repo, copy only, and
-    # refuses anything it cannot prove came from this skeleton.
-    refuse "control-code" "linear-worker.sh differs from the skeleton (${have:0:12} vs ${want:0:12}); fix with: python3 $SKELETON/q-system/.q-system/scripts/control-file-propagate.py --target $REPO_PATH --file $WORKER_REL --apply"
+  PACER_MARK="PACER usage pause"
+  PACER_SWITCH=1
+  IFS= read -r PACER_FIRST < "$REPO_PATH/.kipi-no-dispatch" || true
+  case "$PACER_FIRST" in
+    "$PACER_MARK"*) PACER_SWITCH=0 ;;
+  esac
+  if [ "$PACER_SWITCH" -eq 0 ]; then
+    printf 'PACER PAUSE: %s/.kipi-no-dispatch is the pacer'"'"'s usage pause, not a kill switch; the dispatcher gates it on the model route\n' "$REPO_PATH"
+  else
+    # THE LINE NAMES ITS SOURCE (ASK-7759). From 10:51 PM PT 12-20 to 1:07 AM
+    # 12-21 this file sat in all 9 non-home repos (225 refusal lines) and nothing
+    # recorded who set it: the pacer, the only writer in this repo, logged RUN at
+    # 29 to 31 percent with 0 switches. So the refusal now carries the file's
+    # first line and its modified time, the two facts that trace a writer. What
+    # the switch DOES is unchanged: still one FAIL line, still exit 1.
+    KS_FIRST="$(printf '%s' "${PACER_FIRST:-}" | tr -d '\000-\037' | cut -c1-120)"
+    KS_WHEN="$(date -u -r "$REPO_PATH/.kipi-no-dispatch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+    printf 'FAIL kill-switch: %s/.kipi-no-dispatch is present, this repo is off limits; first line %s, modified %s\n' \
+      "$REPO_PATH" "$([ -n "$KS_FIRST" ] && printf '"%s"' "$KS_FIRST" || printf '(empty)')" "$KS_WHEN"
+    exit 1
   fi
 fi
+
+# --- 2. control-code: RETIRED (ASK-3526) ---------------------------------
+# This check hashed the TARGET's copy of linear-worker.sh against the skeleton's
+# and refused on any difference. Its premise was "the dispatcher would run the
+# worker copy that lives in the target repo". That premise is false, measured
+# 2026-10-30:
+#   - kipi-dispatch.sh passes `--repo $TARGET_PATH` and runs `./kipi work` from
+#     the PINNED skeleton checkout, and kipi's `work` verb runs the skeleton's own
+#     linear-worker.sh. converge.sh calls the skeleton's copy too.
+#   - No LaunchAgent runs an instance's copy; com.kipi.dispatch is the only one.
+#   - The worker only fetches and cuts a worktree in the target. Its control code
+#     stays on $SKEL (see the TARGET_REPO / SKEL split in linear-worker.sh).
+# So the check hashed a file that never executes. Every skeleton worker change
+# then darkened every dispatched repo until someone hand-propagated a copy: one
+# repo went dark the same hour a worker change merged (2026-10-25) and stayed
+# dark, another had been refused on it for weeks. That is a gate refusing on a
+# fact that cannot hurt anyone.
+#
+# WHAT HOLDS AND WHAT DOES NOT. The LOOP's control code (worker, converge,
+# review, the scripts the prompt names) is the pinned skeleton, which tracks the
+# reviewed main branch. The HOOK scripts an agent session fires are a different
+# matter: they resolve from $CLAUDE_PROJECT_DIR, the target's own tree, and check
+# 3 proves they are present, not current. This hash never covered them either
+# (it read one file), so retiring it loses nothing there; content parity for
+# hook scripts is tracked as ASK-3539 (PR #574 review). The one place the agent did run
+# a target copy (the rework prompt calling linear-sync.py by a cwd-relative path)
+# is anchored on $SKEL in the same change, and test-repo-preflight.sh case 12
+# fails if a cwd-relative control script comes back. If a future change makes
+# the dispatcher execute anything FROM the target repo, the right gate is on that
+# file, at that call site, not this hash.
+#
+# The number 2 stays unused so "check 3", "check 5" in comments and logs across
+# the tree keep meaning what they meant.
 
 # --- 3. hooks -------------------------------------------------------------
 # The enforcement layer is hooks, not prose (the repo's own rule: a prompt cannot
@@ -224,9 +186,42 @@ SETTINGS_REL=".claude/settings.json"
 SKEL_SETTINGS="$SKELETON/settings-template.json"
 [ -f "$SKEL_SETTINGS" ] || SKEL_SETTINGS="$SKELETON/$SETTINGS_REL"
 if [ ! -f "$REPO_PATH/$SETTINGS_REL" ]; then
-  refuse "hooks" "$REPO_PATH/$SETTINGS_REL is missing, so no hook fires in this repo"
+  # NO PROJECT SETTINGS: JUDGE THE SET THE WORKER SUPPLIES (ASK-3529). This used
+  # to refuse outright, and the only cure it knew was seeding the template's 66
+  # hook commands into the target, which for a live non-instance repo means
+  # auto-commit and the updater firing in every session there. So a repo that is
+  # not an instance could never be entered. Now linear-worker.sh starts the agent
+  # with `claude -p --settings <skeleton guard set>` whenever the issue tree has
+  # no .claude/settings.json, and this branch proves that set resolves. The set
+  # and this check come from ONE renderer, so what is approved here is what the
+  # agent gets.
+  #
+  # Supplied ONLY when the target has none, because --settings ADDS to project
+  # settings (measured 2026-10-31, see the renderer's header): supplying it to a
+  # repo that has settings fires every guard twice. A repo WITH settings stays on
+  # the parity branch below, unchanged.
+  #
+  # FAIL CLOSED, both ways: no renderer in this skeleton refuses, and a set that
+  # names a guard the skeleton lacks refuses, naming it.
+  #
+  # KNOWN GAP, NOT THIS CHANGE'S: this judges $REPO_PATH, the main checkout,
+  # while the agent runs in a tree cut from origin's default branch, and the
+  # worker decides on THAT tree. If the two disagree about .claude/settings.json
+  # the agent can run under settings this check never read. That is ASK-3528.
+  GUARD_GEN="$SKELETON/q-system/.q-system/scripts/skeleton-guard-settings.py"
+  if [ ! -f "$GUARD_GEN" ]; then
+    refuse "hooks" "$REPO_PATH/$SETTINGS_REL is missing and this skeleton has no skeleton-guard-settings.py to supply the guard set"
+  elif GUARD_SET="$(python3 "$GUARD_GEN" --check 2>&1)"; then
+    printf 'NOTE hooks: %s has no %s; the worker supplies the skeleton guard set (%s)\n' \
+      "$REPO_PATH" "$SETTINGS_REL" "${GUARD_SET#skeleton guard set resolves: }"
+  else
+    refuse "hooks" "$REPO_PATH/$SETTINGS_REL is missing and the skeleton-supplied guard set does not resolve: ${GUARD_SET#skeleton guard set does not resolve: }"
+  fi
 else
-  MISSING="$(python3 - "$SKEL_SETTINGS" "$REPO_PATH/$SETTINGS_REL" "$SKELETON" "$REPO_PATH" <<'PY' 2>/dev/null
+  # A FUNCTION, NOT AN INLINE $( ), so the repair below can ask the same question
+  # a second time after the updater ran. One copy of the parity rule, two calls.
+  parity_gap() {
+  python3 - "$SKEL_SETTINGS" "$REPO_PATH/$SETTINGS_REL" "$SKELETON" "$REPO_PATH" <<'PY' 2>/dev/null
 import json, sys
 try:
     skel = json.load(open(sys.argv[1])).get("hooks", {})
@@ -248,8 +243,49 @@ def scripts(h):
                 for m in re.findall(r"[\w.-]+\.(?:py|sh)", hk.get("command", "") or ""):
                     out.add(m)
     return out
+# JUDGE WHAT THE AGENT RUNS: THE TREE OWN HOOKS PLUS THE WORKER OVERLAY
+# (ASK-5212). Since ASK-3957 linear-worker.sh hands a tree WITH settings the
+# skeleton guard hooks it lacks (`skeleton-guard-settings.py --for-tree`, through
+# `claude -p --settings`). This branch kept demanding the tree carry every guard
+# itself, so a non-instance repo with a small settings file of its own was
+# refused every tick for weeks (chief, from 2026-11-25) on guards its agent
+# was in fact given. Same renderer, same call, so what is approved here is what
+# the agent gets, the rule the no-settings branch above already follows.
+#
+# HOOKS NO OVERLAY CAN CARRY (EXCLUDED in the renderer) stay required for a tree
+# with the instance layout (q-system/.q-system/), where they work and the fleet
+# updater ships them. A tree without that layout is exempt from them, exactly as
+# the no-settings branch is: they write instance files or report on the skeleton,
+# so they break there (the renderer header names the measured reason for each).
+#
+# FAIL CLOSED: if the renderer is missing or raises, nothing is supplied or
+# exempt and the old strict parity decides, which refuses such a tree as before.
+import importlib.util, os
+supplied, exempt, overlay_note = set(), set(), ""
+try:
+    _gen = os.path.join(sys.argv[3], "q-system", ".q-system", "scripts", "skeleton-guard-settings.py")
+    _spec = importlib.util.spec_from_file_location("skeleton_guard_settings", _gen)
+    _mod = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    _overlay_hooks = (_mod.overlay_for_tree(sys.argv[4])[0] or {}).get("hooks") or {}
+    for _event, _groups in _overlay_hooks.items():
+        repo[_event] = list(repo.get(_event) or []) + list(_groups)
+    supplied = scripts(_overlay_hooks)
+    if not os.path.isdir(os.path.join(sys.argv[4], "q-system", ".q-system")):
+        # The renderer drops a whole ROW when it names any EXCLUDED script, so a
+        # script named only in dropped rows (slack-notify.sh, in the tripwire
+        # self-heal row) is exempt with it; one also named in a kept row is not.
+        _dropped, _kept = set(), set()
+        for _arr in skel.values():
+            for _g in _arr or []:
+                for _h in _g.get("hooks", []) or []:
+                    _names = set(re.findall(r"[\w.-]+\.(?:py|sh)", _h.get("command", "") or ""))
+                    (_dropped if _names & set(_mod.EXCLUDED) else _kept).update(_names)
+        exempt = _dropped - _kept
+except Exception as e:
+    overlay_note = "overlay=unavailable(%s)" % type(e).__name__
 missing_events = sorted(set(skel) - {k for k, v in repo.items() if v})
-missing_scripts = sorted(scripts(skel) - scripts(repo))
+missing_scripts = sorted(scripts(skel) - scripts(repo) - exempt)
 # A NAME IS NOT AN EXECUTABLE. Comparing basenames pulled out of settings.json
 # passed a repo that copied settings.json and none of the guard files -- the
 # green fixture in this test suite was itself that shape. Resolve each guard the
@@ -298,7 +334,9 @@ def _shipping(dirname):
 
 skel_root, repo_root = sys.argv[3], sys.argv[4]
 absent = []
-for rel in sorted(scripts(skel)):
+for rel in sorted(scripts(skel) - supplied - exempt):
+    # A supplied guard runs from an absolute path in the pinned skeleton, never from
+    # the tree, so its file need not be in the tree (ASK-5212).
     hits = []
     for base, dirs, files in os.walk(skel_root):
         dirs[:] = [d for d in dirs if _shipping(d)]
@@ -317,11 +355,69 @@ if absent:
     parts.append("absent=" + "/".join(os.path.basename(a) for a in absent[:6]) + ("..." if len(absent) > 6 else ""))
 print(";".join(parts))
 PY
-)"
+  }
+
+  # NO REPAIR HERE: THE REFUSAL NAMES THE JOB THAT CLEARS IT (ASK-7759 wave 3).
+  # PR #1367 ran kipi-update.sh --only <name> from here on a parity gap. Live it
+  # could never repair: dispatch runs this script from its pinned checkout, a
+  # detached-HEAD worktree with an origin remote, and the updater aborts there
+  # ("ABORT: the skeleton is not on main. HEAD is detached."). Every attempt cost
+  # 66 to 71 s inside the dispatcher's serial pick loop and wrote
+  # kipi-update.skeleton.run into the shared .git, so a real update started in
+  # that window refused. Fixing the branch check would have been worse: the
+  # updater commits system-owned dirty files and "untrack never-commit" files in
+  # the instance's MAIN checkout before its dirty-tree guard, which
+  # RULE-2026-10-30-A forbids the worker to do. Refusals for this check: 0 in the
+  # 7 days before 2026-12-21, so a self-repair bought nothing.
+  #
+  # The one unattended writer of instance hooks is lessons-daily.sh
+  # (com.kipi.lessons-daily), whose fan-out runs kipi-update.sh from the shared
+  # main checkout on main. The FAIL line names it, its next run read from the
+  # tracked plist template, and the kickstart that runs it now. Preflight does
+  # not kickstart it: the job distills lessons, fans out to every instance for
+  # about an hour and posts a summary, which is not a per-refusal cost.
+  # A repo with no registry row is not in that fan-out, and the line says so.
+  clear_note() {
+    python3 - "$SKELETON/instance-registry.json" "$REPO_PATH" \
+      "$SKELETON/q-system/.q-system/scripts/com.kipi.lessons-daily.plist" <<'PY' 2>/dev/null \
+      || echo "nothing picks this up: the clearing job could not be named (preflight's own reader failed)"
+import datetime, json, os, plistlib, sys
+reg, repo, plist = sys.argv[1:4]
+try:
+    rows = json.load(open(reg)).get("instances") or []
+except Exception:
+    rows = []
+want = os.path.realpath(repo)
+name = next((r["name"] for r in rows if isinstance(r, dict) and r.get("name") and r.get("path")
+             and os.path.realpath(os.path.expanduser(r["path"])) == want), None)
+if not name:
+    print("nothing picks this up: no row in instance-registry.json names this path, so the "
+          "lessons-daily fan-out never syncs its hooks; a registry row or a hand sync in this repo clears it")
+    sys.exit(0)
+try:
+    cal = plistlib.load(open(plist, "rb"))["StartCalendarInterval"]
+    hh, mm = int(cal["Hour"]), int(cal.get("Minute", 0))
+except Exception as e:
+    print("cleared by lessons-daily.sh (com.kipi.lessons-daily) fanning kipi-update.sh out to %s; "
+          "its run time could not be read from %s (%s)" % (name, plist, type(e).__name__))
+    sys.exit(0)
+# A test pins the clock; the clock only changes the printed time, never the verdict.
+clock = os.environ.get("KIPI_PREFLIGHT_CLOCK")
+now = datetime.datetime.fromisoformat(clock) if clock else datetime.datetime.now()
+nxt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+if nxt <= now:
+    nxt += datetime.timedelta(days=1)
+print("cleared by lessons-daily.sh (com.kipi.lessons-daily) fanning kipi-update.sh out to %s, "
+      "next run %s local; to run it now, kickstart gui/%d/com.kipi.lessons-daily"
+      % (name, nxt.strftime("%Y-%m-%d %H:%M"), os.getuid()))
+PY
+  }
+
+  MISSING="$(parity_gap)"
   case "$MISSING" in
     UNREADABLE:*) refuse "hooks" "settings.json could not be parsed (${MISSING#UNREADABLE:})" ;;
     "")           : ;;
-    *)            refuse "hooks" "hook parity with the skeleton is incomplete: $MISSING" ;;
+    *)            refuse "hooks" "hook parity with the skeleton is incomplete: $MISSING ($(clear_note))" ;;
   esac
 fi
 
@@ -343,17 +439,30 @@ else
   fi
 fi
 
-# --- 5. dirty -------------------------------------------------------------
-# Uncommitted work in a client repo belongs to a human. An agent that branches,
-# commits and opens a PR from that tree sweeps their work-in-progress into its own
-# diff, and the first anyone hears about it is a client-facing PR.
+# --- 5. dirty: RETIRED as a refusal (ASK-3526); only "is it a git repo" stays --
+# This refused any repo whose main checkout had uncommitted changes, on the
+# premise "an agent that branches, commits and opens a PR from that tree sweeps
+# their work-in-progress into its own diff". Same false premise as check 2,
+# measured 2026-10-30: the worker never uses that tree. linear-worker.sh cuts
+# every issue tree with `git -C "$TARGET_REPO" worktree add -B <branch> <tree>
+# origin/...` and otherwise only fetches and reads refs there; nothing runs
+# checkout, merge, reset, stash or commit in the main checkout. A human's
+# uncommitted work cannot reach an agent's diff with this refusal or without it.
+#
+# What it did do: the founder's live repos always carry uncommitted output (the
+# consulting root had 623 changes, one engagement repo 2338), so every client
+# repo was refused on every tick and RULE-2026-10-30-A ("The unattended agent
+# should and can reach client repos to work on the tickets") could never take
+# effect. The human-work protection is now a structural assertion in
+# test-repo-preflight.sh case 2h: it fails if linear-worker.sh or converge.sh aim
+# any git verb other than fetch, worktree or rev-parse at $TARGET_REPO, or cd into
+# it, and converge's receipt_tree() skips the main checkout. pr-review-agent.sh
+# also deletes refs in the same repository (update-ref -d), which touches refs,
+# never a working tree.
+#
+# Never commit, stash or discard in a main checkout to make a repo enterable.
 if ! git -C "$REPO_PATH" rev-parse --git-dir >/dev/null 2>&1; then
-  refuse "dirty" "$REPO_PATH is not a git repository"
-else
-  PORCELAIN="$(git -C "$REPO_PATH" status --porcelain 2>/dev/null)"
-  if [ -n "$PORCELAIN" ]; then
-    refuse "dirty" "working tree has $(printf '%s\n' "$PORCELAIN" | grep -c .) uncommitted change(s); an agent branch would capture them"
-  fi
+  refuse "git" "$REPO_PATH is not a git repository"
 fi
 
 # --- slug, for the two GitHub-side checks ---------------------------------
@@ -380,8 +489,26 @@ elif ! gh auth status >/dev/null 2>&1; then
   refuse "credentials" "gh auth status failed; the token is missing or expired"
 elif [ -z "$SLUG" ]; then
   refuse "credentials" "could not derive an owner/repo slug from '$EXPECTED_REMOTE'"
-elif ! gh repo view "$SLUG" >/dev/null 2>&1; then
-  refuse "credentials" "the current gh token cannot see $SLUG"
+fi
+
+# GITHUB REFUSING TO ANSWER IS NOT A FACT ABOUT THE REPO (ASK-7444). On 2026-12-23 from 6:46 to
+# 6:47 PM PT the login's hourly GraphQL points were used up, `gh repo view` exited 1, and this
+# file said "the current gh token cannot see" three repos whose 35 to 53 tickets then waited. So
+# the repo is asked for once, over REST, which has its own hourly limit; and a read GitHub refuses
+# (gh_read.py exits 75) is its own check, could-not-read, which clears by itself at the reset.
+GH_READ="$(dirname "${BASH_SOURCE[0]}")/gh_read.py"
+gh_read() { if [ -f "$GH_READ" ]; then python3 "$GH_READ" "$@"; else gh "$@"; fi; }
+READ_ERR="$(mktemp "${TMPDIR:-/tmp}/preflight-gh.XXXXXX")"
+trap 'rm -f -- "$READ_ERR"' EXIT
+DEFAULT_BRANCH=""; REPO_RC=0
+if [ -n "$SLUG" ] && command -v gh >/dev/null 2>&1; then
+  DEFAULT_BRANCH="$(gh_read api "repos/$SLUG" --jq .default_branch 2>"$READ_ERR")"; REPO_RC=$?
+  DEFAULT_BRANCH="$(printf '%s' "$DEFAULT_BRANCH" | tr -d '[:space:]')"
+  if [ "$REPO_RC" = 75 ]; then
+    refuse "could-not-read" "$SLUG: $(cat "$READ_ERR")"
+  elif [ "$REPO_RC" != 0 ]; then
+    refuse "credentials" "the current gh token cannot see $SLUG"
+  fi
 fi
 
 # --- 7. branch-protection -------------------------------------------------
@@ -398,13 +525,14 @@ if [ -z "$SLUG" ]; then
   refuse "branch-protection" "no slug to query (see the remote check)"
 elif ! command -v gh >/dev/null 2>&1; then
   refuse "branch-protection" "gh is not on PATH, so protection cannot be confirmed"
-else
-  DEFAULT_BRANCH="$(gh api "repos/$SLUG" --jq .default_branch 2>/dev/null | tr -d '[:space:]')"
-  if [ -z "$DEFAULT_BRANCH" ]; then
+elif [ "$REPO_RC" != 75 ]; then
+  if [ "$REPO_RC" != 0 ] || [ -z "$DEFAULT_BRANCH" ]; then
     refuse "branch-protection" "could not read the default branch for $SLUG"
   else
-    PROT_JSON="$(gh api "repos/$SLUG/branches/$DEFAULT_BRANCH/protection" 2>/dev/null)"
-    if [ -z "$PROT_JSON" ]; then
+    PROT_JSON="$(gh_read api "repos/$SLUG/branches/$DEFAULT_BRANCH/protection" 2>"$READ_ERR")"; PROT_RC=$?
+    if [ "$PROT_RC" = 75 ]; then
+      refuse "could-not-read" "the branch protection of $SLUG: $(cat "$READ_ERR")"
+    elif [ -z "$PROT_JSON" ]; then
       refuse "branch-protection" "$SLUG@$DEFAULT_BRANCH reports no branch protection; auto-merge would land unreviewed code"
     else
       # PRESENCE OF PROTECTION IS NOT A REVIEW GATE. The first cut accepted any
@@ -417,7 +545,15 @@ else
       # failure showed up as "bad substitution" the first time a fixture reached
       # this branch. The heredoc is quoted so nothing expands, and the payload
       # travels in the environment instead of through another layer of quotes.
-      PROT_GATES="$(PROT_JSON="$PROT_JSON" python3 - <<'PY' 2>/dev/null
+      #
+      # ANY CHECK IS NOT THE REVIEWER'S CHECK (ASK-7570). chief PR 703 merged one second after
+      # auto-merge was armed, with no verdict, because main required two other checks. A repo
+      # named here must require each of these; every other repo keeps the rule above.
+      MUST_REQUIRE=""
+      case "$SLUG" in
+        assafkip/chief) MUST_REQUIRE="validate p1-gate kipi/reviewer-approved" ;;
+      esac
+      PROT_GATES="$(PROT_JSON="$PROT_JSON" MUST_REQUIRE="$MUST_REQUIRE" python3 - <<'PY' 2>/dev/null
 import json, os
 raw = os.environ.get("PROT_JSON") or ""
 try:
@@ -461,7 +597,9 @@ if not g and "message" in d and not any(
 ):
     print("APIERROR:%s" % str(d.get("message", "")).replace("\n", " ")[:200])
     raise SystemExit(0)
-print(",".join(g))
+have = set(rsc.get("contexts") or []) | {c.get("context") for c in rsc.get("checks") or []}
+lacks = [c for c in os.environ.get("MUST_REQUIRE", "").split() if c not in have]
+print("LACKS:" + ", ".join(lacks) if g and lacks else ",".join(g))
 PY
 )"
       case "$PROT_GATES" in
@@ -473,6 +611,8 @@ PY
           # changes is that the reason is now GitHub's own words, so the reader
           # can tell an unset toggle from a plan that has no toggle to set.
           refuse "branch-protection" "GitHub refused the protection query for $SLUG@$DEFAULT_BRANCH: ${PROT_GATES#APIERROR:}" ;;
+        LACKS:*)
+          refuse "branch-protection" "$SLUG@$DEFAULT_BRANCH does not require ${PROT_GATES#LACKS:}; auto-merge would land code before that check answers" ;;
         "")
           refuse "branch-protection" "$SLUG@$DEFAULT_BRANCH is protected but requires NO review and NO status check; auto-merge would still land code with nothing in its way" ;;
       esac

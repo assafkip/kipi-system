@@ -3,8 +3,10 @@ description: Sycophancy enforcement wiring for kipi instances
 paths:
   - "q-system/.q-system/agent-pipeline/**"
   - "q-system/canonical/decisions.md"
-  - "q-system/output/**"
 ---
+
+Rule-ID: RULE-2026-11-30-SCOPE-SYCO
+Enforced by: q-system/.q-system/tests/test_rule_path_scope.py
 
 # Sycophancy (ENFORCED by wired scripts)
 

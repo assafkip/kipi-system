@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """
 Deterministic anti-AI scanner for bus files.
-Greps JSON copy fields for banned words/phrases from founder-voice.
-LLMs miss their own banned words. This script does not.
+Greps JSON copy fields for his banned phrases and for em dashes.
 
 Usage:
     python3 scan-draft.py <bus-file.json>
@@ -17,55 +16,15 @@ import re
 import sys
 import os
 
-# --- Banned words (from founder-voice SKILL.md) ---
-
-TIER1_WORDS = [
-    "delve", "comprehensive", "crucial", "vital", "pivotal", "robust",
-    "innovative", "transformative", "intricate", "meticulous", "nuanced",
-    "vibrant", "enduring", "unparalleled", "unwavering", "cutting-edge",
-    "groundbreaking", "unprecedented", "tapestry", "synergy", "realm",
-    "beacon", "interplay", "treasure trove", "paradigm", "cornerstone",
-    "catalyst", "linchpin", "testament",
-]
-
-TIER1_VERBS = [
-    "leverage", "utilize", "optimize", "foster", "underscore", "embark",
-    "garner", "bolster", "showcase", "enhance", "empower", "unlock",
-    "revolutionize", "streamline", "spearhead",
-]
-
-TIER1_ADVERBS = [
-    "meticulously", "effectively", "efficiently", "strategically",
-    "consistently", "seamlessly", "furthermore", "moreover",
-    "additionally", "indeed",
-]
-
-BANNED_PHRASES = [
-    "in today's world", "in today's fast-paced", "in today's era",
-    "let's dive in", "let's explore", "let's unpack",
-    "it's important to note", "it's crucial to note", "it's worth noting",
-    "generally speaking",
-    "in conclusion", "to sum up",
-    "that said", "with that in mind",
-    "this is where .+ comes in",
-    "game-changer", "unlock the potential", "revolutionize the way",
-    "a pivotal moment", "new era", "let's face it",
-    "great question", "that's a really interesting point",
-    "i hope this helps",
-    "circling back", "just checking in", "following up on my last message",
-    "i'm excited to", "thrilled to share", "proud to say", "humbled by",
-]
-
-HEDGING_WORDS = ["might", "could", "perhaps", "generally", "somewhat", "arguably"]
+# His phrases and nothing else (founder ruling 2026-12-24, ASK-6173: a style rule the system
+# made up is deleted). The word list, the stock phrases and the hedge count are gone.
+BANNED_PHRASES = ["circling back", "just checking in", "following up on my last", "the real unlock"]
 
 EMDASH = "\u2014"
 
 # --- Compile patterns ---
 
-ALL_BANNED = TIER1_WORDS + TIER1_VERBS + TIER1_ADVERBS
-WORD_PATTERNS = [re.compile(r'\b' + re.escape(w) + r'\b', re.IGNORECASE) for w in ALL_BANNED]
-PHRASE_PATTERNS = [re.compile(p, re.IGNORECASE) for p in BANNED_PHRASES]
-HEDGE_PATTERNS = [re.compile(r'\b' + re.escape(w) + r'\b', re.IGNORECASE) for w in HEDGING_WORDS]
+PHRASE_PATTERNS = [re.compile(r"\b" + re.escape(p), re.IGNORECASE) for p in BANNED_PHRASES]
 
 
 def extract_text_fields(data, prefix=""):
@@ -92,17 +51,6 @@ def scan_text(field_path, text):
     """Scan a single text field. Return list of violations."""
     violations = []
 
-    for pattern in WORD_PATTERNS:
-        for match in pattern.finditer(text):
-            start = max(0, match.start() - 30)
-            end = min(len(text), match.end() + 30)
-            violations.append({
-                "type": "banned_word",
-                "word": match.group(),
-                "field": field_path,
-                "context": text[start:end].replace("\n", " "),
-            })
-
     for pattern in PHRASE_PATTERNS:
         for match in pattern.finditer(text):
             start = max(0, match.start() - 20)
@@ -124,21 +72,6 @@ def scan_text(field_path, text):
         })
 
     return violations
-
-
-def compute_hedging_density(all_text):
-    """Count hedging words per 500 words across all text."""
-    words = all_text.split()
-    word_count = len(words)
-    if word_count == 0:
-        return 0.0, 0
-
-    hedge_count = 0
-    for pattern in HEDGE_PATTERNS:
-        hedge_count += len(pattern.findall(all_text))
-
-    density = hedge_count / (word_count / 500) if word_count >= 50 else 0.0
-    return density, hedge_count
 
 
 def main():
@@ -166,17 +99,6 @@ def main():
         violations = scan_text(field_path, text)
         all_violations.extend(violations)
 
-    hedging_density, hedge_count = compute_hedging_density(all_text)
-    hedging_fail = hedging_density > 1.0
-
-    if hedging_fail:
-        all_violations.append({
-            "type": "hedging_density",
-            "word": f"{hedge_count} hedging words",
-            "field": "all_fields",
-            "context": f"Density: {hedging_density:.1f} per 500 words (max 1.0)",
-        })
-
     passed = len(all_violations) == 0
     word_count = len(all_text.split())
 
@@ -186,7 +108,6 @@ def main():
         "fields_scanned": len(text_fields),
         "words_scanned": word_count,
         "violation_count": len(all_violations),
-        "hedging_density": round(hedging_density, 2),
         "violations": all_violations,
     }
 

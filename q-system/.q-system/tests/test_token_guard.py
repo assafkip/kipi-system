@@ -22,10 +22,17 @@ is in q-system/output/guard-payload-dump.json, captured live 2026-06-11.
 import json
 import os
 import subprocess
+import tempfile
 import time
 import uuid
 
 import pytest
+
+# The volume ceiling is off by default (founder 2026-11-21); this suite pins the mechanism, so it turns it on.
+os.environ["KIPI_TOKEN_GUARD_VOLUME_CEILING"] = "1"
+# The guard logs a refusal into the checkout unless told; no test leaves a file there (ASK-7854).
+_ledger = tempfile.TemporaryDirectory(prefix="tg-ledger-")
+os.environ["KIPI_FABLE_LEDGER_DIR"] = _ledger.name
 
 GUARD = os.path.join(os.path.dirname(__file__), "..", "token-guard.py")
 VOLUME_CEILING = 50
@@ -278,6 +285,21 @@ def test_auto_commit_subject_is_not_progress(session_id, fake_repo):
     assert result.returncode == 2
 
 
+def test_three_identical_polls_are_not_a_retry(session_id):
+    """Poll takes no input, so every Poll hashes the same. The harness adds
+    Polls itself; the 3rd one blocked Sana agents twice on 2026-11-22 (ASK-5543)."""
+    codes = [run_guard(pre_tool_use(session_id, tool="Poll", tool_input={})).returncode
+             for _ in range(3)]
+    assert codes == [0, 0, 0]
+
+
+def test_three_identical_bash_calls_still_block(session_id):
+    """The mutant for the Poll exemption: a real retry must still stop."""
+    call = pre_tool_use(session_id, tool="Bash", tool_input={"command": "false"})
+    codes = [run_guard(call).returncode for _ in range(3)]
+    assert codes == [0, 0, 2]
+
+
 def test_a_foreign_runtime_is_a_no_op(session_id):
     """The other half of the marker, which nothing covered.
 
@@ -297,3 +319,148 @@ def test_a_foreign_runtime_is_a_no_op(session_id):
     inert = run_guard(pre_tool_use(session_id), env_overrides={"CLAUDECODE": ""})
     assert inert.returncode == 0, "a foreign runtime must never be blocked"
     assert inert.stdout == "", "a foreign runtime must not even emit context"
+
+
+# --- the per-instance switch: [client] keeps the ceiling off (ASK-5487) -------
+# Founder, 2026-11-19 (case-057), verbatim: "Remove the 50 tool guard for [client]".
+# The instance carries it as q-investigate/.guard-overrides.json. The fleet default
+# went off on 2026-11-21, but KIPI_TOKEN_GUARD_VOLUME_CEILING=1 turns it back on,
+# and the [client] ruling must hold through that too. The helper first lived only in
+# the instance's q-system copy, which every skeleton sync overwrites.
+
+
+def _instance(tmp_path, body):
+    root = tmp_path / "instance"
+    (root / "q-investigate").mkdir(parents=True)
+    if body is not None:
+        (root / "q-investigate" / ".guard-overrides.json").write_text(body)
+    return {"CLAUDE_PROJECT_DIR": str(root)}
+
+
+def test_instance_override_keeps_the_ceiling_off(session_id, tmp_path):
+    seed_cache(session_id, tool_calls_since_user=VOLUME_CEILING + 5)
+    env = _instance(tmp_path, json.dumps({"volume_ceiling": "off"}))
+    result = run_guard(pre_tool_use(session_id), env_overrides=env)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("body", [None, "{not json", json.dumps({"volume_ceiling": "on"}), json.dumps(["off"])])
+def test_no_valid_override_keeps_the_ceiling(session_id, tmp_path, body):
+    seed_cache(session_id, tool_calls_since_user=VOLUME_CEILING + 5)
+    result = run_guard(pre_tool_use(session_id), env_overrides=_instance(tmp_path, body))
+    assert result.returncode == 2, result.stderr
+    assert "50 tool calls" in result.stderr
+
+
+def _git_spy(tmp_path):
+    """A fake git first on PATH that records every call, so a test can see the probe."""
+    bindir = tmp_path / "spybin"
+    bindir.mkdir()
+    log = tmp_path / "git-calls.log"
+    spy = bindir / "git"
+    spy.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nexit 1\n')
+    spy.chmod(0o755)
+    return {"PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"}, log
+
+
+# Codex review of #883: with the ceiling off, every call past the warning count still
+# ran `git log` (3s cap) for a check that could no longer refuse anything.
+def test_override_off_skips_the_commit_probe(session_id, tmp_path):
+    seed_cache(session_id, tool_calls_since_user=VOLUME_CEILING + 5)
+    env = _instance(tmp_path, json.dumps({"volume_ceiling": "off"}))
+    path_env, log = _git_spy(tmp_path)
+    env.update(path_env)
+    result = run_guard(pre_tool_use(session_id), env_overrides=env)
+    assert result.returncode == 0, result.stderr
+    assert not log.exists(), f"probe ran with the ceiling off: {log.read_text()}"
+
+
+def test_ceiling_on_still_pays_for_the_commit_probe(session_id, tmp_path):
+    # The control: the spy must see the probe when the ceiling is live, or the
+    # test above proves nothing.
+    seed_cache(session_id, tool_calls_since_user=VOLUME_CEILING + 5)
+    env = _instance(tmp_path, None)
+    path_env, log = _git_spy(tmp_path)
+    env.update(path_env)
+    run_guard(pre_tool_use(session_id), env_overrides=env)
+    assert log.exists() and "log" in log.read_text()
+
+
+# --- ASK-6423: block and warning text states what ran and names no founder ---
+#
+# The scar (harness audit 2026-12-03, step 0 pass in ASK-6415): 165 guard
+# denials over 29 timed-out worker runs. The text told an unattended worker to
+# "tell the founder", who is not in the run, and reported the blocked call in
+# its own count ("attempted this exact call 3 times" when 2 had run). These
+# tests pin the corrected text against the live guard, not a copy of it.
+
+import ast
+
+
+def _guard_message_strings():
+    """Every string literal a check_* function or request_escalation returns:
+    the text the guard prints to the agent (request_escalation's note rides on
+    block(); PR #1015 review found the founder in it)."""
+    with open(GUARD) as fh:
+        tree = ast.parse(fh.read())
+    found = []
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.FunctionDef) and (
+                fn.name.startswith("check_") or fn.name == "request_escalation"):
+            # Return values only: a docstring citing a founder ruling is not a message.
+            for ret in ast.walk(fn):
+                if not isinstance(ret, ast.Return) or ret.value is None:
+                    continue
+                for node in ast.walk(ret.value):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                        found.append((fn.name, node.value))
+    return found
+
+
+def test_no_guard_message_names_the_founder():
+    hits = [(name, s) for name, s in _guard_message_strings()
+            if "founder" in s.lower()]
+    assert hits == [], f"guard messages still name the founder: {hits}"
+
+
+def test_no_guard_message_claims_a_failure_it_never_saw():
+    # check_exact_retry hashes the input; it never sees whether the call failed.
+    hits = [(name, s) for name, s in _guard_message_strings()
+            if "diagnose the failure" in s.lower()]
+    assert hits == [], f"guard messages claim a failure: {hits}"
+
+
+def test_exact_retry_block_states_the_calls_that_ran(session_id):
+    call = pre_tool_use(session_id, tool="Edit", tool_input={
+        "file_path": "/tmp/ask6423-target.py", "old_string": "a", "new_string": "b"})
+    results = [run_guard(call) for _ in range(3)]
+    assert [r.returncode for r in results] == [0, 0, 2]
+    msg = results[2].stderr
+    assert "let through 2 times" in msg, msg
+    assert "3 times" not in msg, msg
+    assert "founder" not in msg.lower(), msg
+    # The worker reads a refusal only from its sentinel files (PR #1016 review):
+    # a "final report" reaches nothing, so the block must name the real exit.
+    assert ".sana-blocked-capability" in msg and ".sana-needs-scope" in msg, msg
+    assert "final report" not in msg, msg
+
+
+def test_edit_spiral_block_states_the_edits_that_ran(session_id):
+    target = "/tmp/ask6423-spiral.py"
+    seed_cache(session_id, edit_targets={target: 2})
+    r = run_guard(pre_tool_use(session_id, tool="Edit", tool_input={
+        "file_path": target, "old_string": "x", "new_string": "y"}))
+    assert r.returncode == 2, r.stderr
+    assert "2 earlier edit attempts on ask6423-spiral.py" in r.stderr, r.stderr
+    assert "founder" not in r.stderr.lower(), r.stderr
+    assert ".sana-blocked-capability" in r.stderr and "final report" not in r.stderr, r.stderr
+
+
+def test_reread_warning_counts_reads_and_drops_the_claim(session_id):
+    target = "/tmp/ask6423-reread.py"
+    seed_cache(session_id, file_read_counts={target: 2})
+    r = run_guard(pre_tool_use(session_id, tool="Read", tool_input={"file_path": target}))
+    assert r.returncode == 0, r.stderr
+    out = r.stdout + r.stderr
+    assert "Read call number 3 on ask6423-reread.py" in out, out
+    assert "already have this information" not in out, out

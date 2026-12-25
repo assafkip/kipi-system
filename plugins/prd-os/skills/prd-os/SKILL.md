@@ -7,7 +7,7 @@ description: PRD creation and PRD execution operating system. Use when the found
 
 Formal, repo-native workflow for PRD creation and PRD execution inside Claude Code. An independent reviewer is the gate at both phases: Codex, or a Claude senior-staff-engineer subagent when Codex is unavailable.
 
-Whichever reviewer ran is recorded in the findings ledger as `codex-review`, `codex-adversarial`, `claude-review`, or `claude-adversarial`. Stamping one for another puts false provenance in a repo whose thesis is receipts. Enforcement is partial and the boundary matters: the `REVIEWER_SOURCES` validator in `findings_writer.py` refuses any value outside that set (so `manual` and `plan` cannot fill a review gate), but no checker can tell which of the four actually ran. That last step is a model decision with no gate behind it.
+Whichever reviewer ran is recorded in the findings ledger as `codex-review`, `codex-adversarial`, `claude-review`, `claude-adversarial`, `kimi-review`, or `kimi-adversarial`. Stamping one for another puts false provenance in a repo whose thesis is receipts. Enforcement is partial and the boundary matters: the `REVIEWER_SOURCES` validator in `findings_writer.py` refuses any value outside that set (so `manual` and `plan` cannot fill a review gate), but no checker can tell which of the six actually ran. That last step is a model decision with no gate behind it.
 
 ## Status
 
@@ -38,6 +38,7 @@ Ledger CLI (no slash command; run through `kipi judgment <subcommand>`): the Jud
 - Empty `allowed_files` means deny-all except the active spec itself (control-plane carve-out). This is a fixed contract; do not propose allow-all behavior.
 - Every finding gets a disposition before approve or closeout. The enum is exactly `pending`, `accepted`, `rejected`, `deferred` (`DISPOSITIONS` in `findings_writer.py`); the writer refuses anything else. No finding may be left `pending`. `rejected` and `deferred` require `--rationale`.
 - Concurrent PRD and issue contexts are blocked. `/prd-start` refuses if an issue is `in-progress`; `/issue-start` refuses if a PRD is `in-review`.
+- Every review, PRD or issue, runs under five rules, handed to the reviewer word for word by `/prd-review` and `/issue-review`. Report only what would hurt. A pattern is one finding. Later rounds review only the delta. A closed finding stays closed. Zero findings approves. Why: a reviewer told to find something always found something, and work spent every round without landing (ASK-6627).
 - The reviewer never edits. Claude is the sole editor. Codex runs through `/codex:review` and `/codex:adversarial-review` and returns findings for Claude to triage; a Claude reviewer subagent runs read-only under the same contract.
 - Runtime state (`.claude/state/active-{prd,issue}.json`) is never committed. The bootstrap command adds the state directory to `.gitignore`.
 - Out-of-scope findings are never dropped. A `deferred` disposition auto-creates an open spillover item, and `gates run` stays red until it is resolved. See Spillover below.
@@ -47,8 +48,9 @@ Ledger CLI (no slash command; run through `kipi judgment <subcommand>`): the Jud
 An issue found mid-work that is out of scope must be CAPTURED, not mentioned. The
 ledger is `.prd-os/spillover.jsonl`; the standing gate enforces it.
 
-- Capture: `prd_runner.py spillover add --source <id> --desc "..."` (a `deferred`
-  triage disposition does this automatically; `rejected` does not).
+- Capture: `prd_runner.py spillover add --source <id> --severity <medium|high|major|blocker> --desc "..."`
+  (a `deferred` triage disposition does this automatically; `rejected` does not). A new
+  minor/low/nit is refused (exit 2): fix it now or reject it with a reason.
 - Gate: `prd_runner.py gates run` FAILS while any item is `open` — the same
   no-bypass re-proof as the registered gates. Forgetting an item = a red gate.
 - Resolve: `spillover resolve <id> --resolution-ref <closed-issue-id>` (refuses

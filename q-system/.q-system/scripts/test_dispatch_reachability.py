@@ -69,6 +69,11 @@ def harness(tmp_path):
     skel = tmp_path / "skel"
     (skel / "q-system" / ".q-system").mkdir(parents=True)
     shutil.copytree(SCRIPTS, skel / "q-system" / ".q-system" / "scripts")
+    # claude_failover.py reads the shared account rule from kipi-core (ASK-7551), so the
+    # skeleton carries that package; without it fleet_door.py dies on the import.
+    shutil.copytree(SCRIPTS.parents[2] / "plugins" / "kipi-core" / "voiceloop",
+                    skel / "plugins" / "kipi-core" / "voiceloop",
+                    ignore=shutil.ignore_patterns("tests", "__pycache__"))
     (skel / "q-system" / ".q-system" / "scripts" / "linear-sync.py").write_text(STUB_SYNC)
     # PREFLIGHT STUBBED, AND ONLY HERE (ASK-840). This file asserts ONE thing: a
     # project with a checkout is not the same fact as a project without one. Since
@@ -85,6 +90,11 @@ def harness(tmp_path):
     # git fetch runs before any of the reporting under test, so origin has to be
     # real or the run exits 9 and this test measures the guard instead.
     subprocess.run(["git", "init", "-q", "--bare", str(tmp_path / "origin.git")], check=True)
+    # The remote's HEAD names main, as a real GitHub repo's does. The worker reads
+    # the default branch from it (ASK-3550); a bare repo's own default HEAD would
+    # dangle at a branch nobody pushed and the run would stop before reporting.
+    subprocess.run(["git", "-C", str(tmp_path / "origin.git"), "symbolic-ref", "HEAD",
+                    "refs/heads/main"], check=True)
     target = tmp_path / "target"
     subprocess.run(["git", "init", "-q", str(target)], check=True)
     for k, v in (("user.email", "t@t"), ("user.name", "t")):

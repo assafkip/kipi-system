@@ -1,0 +1,36 @@
+{
+  "_doc": [
+    "Scripts a launchd job runs as a COPY outside any checkout (ASK-7790). Read by scripts/deployed_copies.py.",
+    "Each copy is refreshed from origin/main by the carrier's pinned advance (worktree-reaper.py calls",
+    "deployed_copies.py --refresh at its start), and launchd-health-check.py goes red on a copy that still",
+    "differs from origin/main after stale_after_s.",
+    "Why a copy and not a pinned checkout: the janitor must run when the disk is full. A pinned checkout",
+    "advances with `git checkout`, which can stop half-written on ENOSPC and leave the janitor a mix of two",
+    "versions at the moment it matters most. The installer writes <dst>.new and renames it, so a full disk",
+    "leaves the old copy whole.",
+    "labels: the jobs that run the copy. Empty: no job does (sessions and scripts do), so the carrier's",
+    "label is the one that says whether the copy belongs on this machine and that the red line names.",
+    "stale_after_s: the carrier runs every 7200 s; one cycle plus one hour of launchd drift."
+  ],
+  "carrier": "com.kipi.worktree-reaper",
+  "copies": [
+    {
+      "name": "disk_janitor",
+      "labels": ["com.kipi.disk-janitor", "com.kipi.disk-janitor-floor"],
+      "src": "q-system/.q-system/scripts/disk_janitor.py",
+      "dst": ".config/kipi/disk_janitor.py",
+      "installer": "q-system/.q-system/scripts/install-disk-janitor.sh",
+      "dst_env": "KIPI_JANITOR_DST",
+      "stale_after_s": 10800
+    },
+    {
+      "name": "git_low_memory",
+      "labels": [],
+      "src": "q-system/.q-system/scripts/git-low-memory.sh",
+      "dst": ".local/state/kipi/shims/git",
+      "installer": "q-system/.q-system/scripts/install-git-low-memory.sh",
+      "dst_env": "KIPI_GIT_LOW_MEMORY_DST",
+      "stale_after_s": 10800
+    }
+  ]
+}

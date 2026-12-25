@@ -85,7 +85,7 @@ python3 -c "import sys; sys.exit(0 if $ELAPSED < 10 else 1)" \
   || fail "runner took ${ELAPSED}s on a fixture that exits immediately; it is still blocking on the pipe"
 ok "a test that exits 0 while leaking a child is reported as PASSED, not test-timeout"
 
-echo "$RES" | grep -q 'assertion-one' \
+grep -q 'assertion-one' <<<"$RES" \
   || fail "stdout lost: the assertions the fixture printed are missing ($RES)"
 ok "stdout is still captured when the child is reaped (a green test keeps its output)"
 
@@ -102,7 +102,7 @@ python3 -c "import sys; sys.exit(0 if $ELAPSED2 < 12 else 1)" \
   || fail "timeout path took ${ELAPSED2}s against a 3s deadline; the post-kill read is unbounded"
 ok "a real hang still times out, and the deadline is not doubled by the cleanup read"
 
-echo "$RES2" | grep -q 'started' \
+grep -q 'started' <<<"$RES2" \
   || fail "partial output discarded on timeout; that is what made timeouts undiagnosable"
 ok "partial output survives the timeout (the tail names what hung)"
 
@@ -111,8 +111,13 @@ pgrep -f "sleep $HANG_SENTINEL" >/dev/null 2>&1 \
 ok "timeout kills the whole process group, grandchildren included"
 
 # --- wiring: the unit above is the one the gate actually uses -----------------
-grep -q 'r = run_contained(' "$GATE" \
-  || fail "run_tests no longer calls run_contained; this suite would be testing dead code"
+# ASK-5808: the call moved from run_tests into run_jobs so the pool can reach it.
+# Both halves are pinned, or a rename of either would leave this suite testing
+# a run_contained nothing calls.
+grep -q 'return run_contained(cmd, root, dict(env, PYTEST_DEBUG_TEMPROOT=temp), timeout)' "$GATE" \
+  || fail "run_jobs no longer calls run_contained; this suite would be testing dead code"
+grep -q 'results = run_jobs(jobs, root, env, workers)' "$GATE" \
+  || fail "run_tests no longer hands its jobs to run_jobs; run_contained is unreachable"
 grep -q 'start_new_session=True' "$GATE" \
   || fail "no start_new_session: without its own session there is no group to kill"
 grep -q 'os.killpg' "$GATE" || fail "gate no longer kills the process group"

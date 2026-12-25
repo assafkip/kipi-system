@@ -65,6 +65,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../../../.." && pwd)"
 
 WORK="$(mktemp -d)"
+# THE LANE RULE READS NOTHING LIVE HERE (ASK-4095): an empty ticket table and
+# lanes dir, so no run reaches Linear or the real ~/.config/kipi/lanes.
+printf '{}' > "$WORK/lane-tickets.json"; mkdir -p "$WORK/lanes"
+export KIPI_LANE_TICKETS="$WORK/lane-tickets.json" KIPI_LANES_DIR="$WORK/lanes"
 trap 'rm -rf "$WORK"' EXIT
 
 PASS=0
@@ -834,7 +838,7 @@ expect_red() {  # expect_red <name> <registry> <grep-pattern> [env...]
     bad "$name -- validator returned GREEN on a case it must refuse"
     return
   fi
-  if printf '%s' "$out" | grep -q "$pat"; then
+  if grep -q "$pat" <<<"$out"; then
     ok "$name (RED, and names it)"
   else
     bad "$name -- went RED but did not name the defect (wanted /$pat/)"

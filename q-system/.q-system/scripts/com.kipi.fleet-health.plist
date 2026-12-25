@@ -11,6 +11,16 @@
 <dict>
   <key>Label</key>
   <string>com.kipi.fleet-health</string>
+  <!-- KIPI_JOB_READS_PRIMARY (ASK-7779): the code runs from this job's pinned tree, and
+       kipi-job-pinned.sh exports KIPI_SKELETON=<primary checkout>, which fleet-health-daily.py
+       reads for its local state: the untracked ledgers, the registry rows, and the plist
+       render and heal that install-plist.sh roots at its own location. -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). -->
+    <key>KIPI_FLEET_API_KEYS</key><string>0</string>
+    <key>KIPI_JOB_READS_PRIMARY</key><string>1</string>
+  </dict>
 
   <key>ProgramArguments</key>
   <array>

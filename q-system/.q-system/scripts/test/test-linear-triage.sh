@@ -74,10 +74,10 @@ check "machine-filed issues carry their producer" 'true' \
 echo "== idempotency: a second pass must not stack comments =="
 
 check "finds its own marker in existing comments" '"c9"' \
-  "$(run '' 't.existing_verdict_comment({"comments":{"nodes":[{"id":"c1","body":"unrelated"},{"id":"c9","body":t.MARKER+"\nold verdict"}]}})')"
+  "$(run '' 't.existing_verdict_comment({"comments":{"nodes":[{"id":"c1","body":"unrelated"},{"id":"c9","body":t.MARKER+"\nold verdict","user":{"id":"me"}}]}},"me")')"
 
 check "returns None when it has never commented" 'null' \
-  "$(run '' 't.existing_verdict_comment({"comments":{"nodes":[{"id":"c1","body":"unrelated"}]}})')"
+  "$(run '' 't.existing_verdict_comment({"comments":{"nodes":[{"id":"c1","body":"unrelated"}]}},"me")')"
 
 check "an override is visible in the comment body" 'true' \
   "$(run '' '"Downgraded from" in t.comment_body({"id":"A","category":"needs-scope","why":"w","action":"a","overridden_from":"do-now"})')"
@@ -111,6 +111,65 @@ check "an in-flight issue is reported, never dropped" '[["ASK-210", 23]]' \
 # Must not fire when nothing is open, or a quiet board triages nothing.
 check "no open PRs leaves every issue triageable" '2' \
   "$(run '' 'len(t.partition_in_flight([{"identifier":"ASK-210"},{"identifier":"ASK-9"}],{})[0])')"
+
+echo "== apply_one: a verdict comment written by another user =="
+
+apply_case() {  # apply_case <comment authors, comma list: me|other> <update success: 1|0>
+python3 - "$TRIAGE" "$1" "$2" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("t", sys.argv[1])
+t = importlib.util.module_from_spec(spec); spec.loader.exec_module(t)
+t.comment_body = lambda v: "body"
+authors = [a for a in sys.argv[2].split(",") if a]
+issue = {"id": "i1", "comments": {"nodes": [
+    {"id": f"c-{a}", "body": t.MARKER, "user": {"id": a}} for a in authors]}}
+class LS:
+    COMMENT_CREATE = "create"; ISSUE_UPDATE = "update"
+    def __init__(self): self.calls = []
+    def graphql(self, q, v):
+        self.calls.append(q if q != t.COMMENT_UPDATE else "edit:" + v["id"])
+        if q == t.COMMENT_UPDATE:
+            return {"commentUpdate": {"success": sys.argv[3] == "1"}}
+        return {}
+ls = LS()
+try:
+    print(t.apply_one(ls, issue, {"category": "batch"}, None, "me") + " " + "|".join(ls.calls))
+except RuntimeError:
+    print("raised")
+PY
+}
+
+# 2026-12-04: one foreign comment aborted the whole kipi-system --apply pass.
+check "foreign marker only: posts this key's own verdict, never edits theirs" \
+  'comment-added create' "$(apply_case other 1)"
+# Review of #1013: the next pass must update that own comment, not append again.
+check "foreign + own marker: edits only its own" \
+  'comment-updated edit:c-me' "$(apply_case other,me 1)"
+check "a refused update raises instead of reading as written" 'raised' "$(apply_case me 0)"
+
+check "viewer id is read through the real two-argument graphql" '"u1"' \
+  "$(run '' '(lambda L: t.viewer_id_of(L))(type("L",(),{"graphql":staticmethod(lambda q, v: {"viewer":{"id":"u1"}})})())')"
+check "no viewer means no marker is ours (never edit a foreign one)" 'null' \
+  "$(run '' 't.existing_verdict_comment({"comments":{"nodes":[{"id":"c9","body":t.MARKER,"user":{"id":"x"}}]}},None)')"
+
+echo "== no founder bucket (founder 2026-12-04: everything is Sana's) =="
+
+judge_case() {  # judge_case <category the model returns>
+python3 - "$TRIAGE" "$1" <<'PY'
+import importlib.util, json, sys, types
+spec = importlib.util.spec_from_file_location("t", sys.argv[1])
+t = importlib.util.module_from_spec(spec); spec.loader.exec_module(t)
+t.claude_binary = lambda: "claude"; t.disk_evidence = lambda i: []; t.structural_flags = lambda i, ev: []; t.render_issue = lambda i, ev, fl: "x"
+out = json.dumps({"id": "ASK-1", "category": sys.argv[2], "why": "w", "action": "a"})
+t.lean_call.run = lambda *a, **k: types.SimpleNamespace(returncode=0, stdout=out)
+vs, _ = t.judge_batch([{"identifier": "ASK-1", "title": "x", "description": "", "comments": {"nodes": []}}], 5)
+print(vs[0]["category"] if vs else "dropped")
+PY
+}
+
+check "model's founder-decision lands as sana-decision" 'sana-decision' "$(judge_case founder-decision)"
+check "no category offered to the model names the founder" 'false' \
+  "$(run '' 'any("founder" in k for k in t.CATEGORIES)')"
 
 echo
 echo "passed $PASS, failed $FAIL"

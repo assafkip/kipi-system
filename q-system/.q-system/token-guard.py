@@ -52,9 +52,18 @@ import sys
 import time
 
 
+# How a blocked agent gets out (ASK-6423, PR #1016 review): the worker reads a
+# refusal only from these sentinel files (linear-worker.sh brief, step 7); a
+# reason left in prose or a final report never reaches the loop.
+REFUSE_HOW = ("If nothing gets past it: in a worker run, write the reason to "
+              "`.sana-blocked-capability` (the runner lacks something) or `.sana-needs-scope` "
+              "(the spec is wrong), since a refusal only in prose is invisible to the loop; "
+              "in a session, say it in your reply.")
+
 # --- Thresholds ---
 RETRY_LIMIT = 3            # Same tool+input N times = block
-VOLUME_CEILING = 50         # Tool calls since last user message = block
+VOLUME_CEILING = 50         # Tool calls since last user message = block (OFF, see check_volume)
+VOLUME_CEILING_ENABLED = os.environ.get("KIPI_TOKEN_GUARD_VOLUME_CEILING") == "1"  # off unless set; only the tests that pin the mechanism set it
 VOLUME_WARNING = 35         # Tool calls since last user message = warn
 AGENT_CEILING = 30          # Agent spawns per user message = block (morning routine needs ~25)
 MCP_RATE_WINDOW = 60        # Seconds
@@ -91,6 +100,10 @@ OBSERVATION_TOOLS = frozenset((
     "mcp__playwright__browser_take_screenshot",
     "mcp__plugin_chrome-devtools-mcp_chrome-devtools__take_screenshot",
     "mcp__plugin_chrome-devtools-mcp_chrome-devtools__take_snapshot",
+    # Poll takes no input, so every Poll hashes the same and the harness adds
+    # Polls itself. Scar (ASK-5543, 2026-11-22): the 3rd Poll blocked Sana
+    # agents twice mid-task and spent the Fable escalation cap.
+    "Poll",
 ))
 # Multi-action tools where only the observation action is read-only.
 OBSERVATION_ACTIONS = {"mcp__claude-in-chrome__computer": ("screenshot", "zoom")}
@@ -118,6 +131,15 @@ def actor_cache_key(hook_input):
     if agent_id:
         return f"{session_id}-agent-{agent_id}"
     return session_id
+
+
+def is_subagent_actor(actor_key):
+    """True for a `{session_id}-agent-{agent_id}` key, False for a bare
+    session id. Scar (ASK-777): a subagent's reset paths are not the main
+    actor's, so both the fan-out below and the ceiling's advice have to know
+    which kind of actor they are talking to. Session ids are uuids and carry
+    no `-agent-` segment, so the suffix match is unambiguous."""
+    return bool(actor_key) and "-agent-" in actor_key
 
 
 def cache_path(actor_key):
@@ -189,7 +211,7 @@ def save_cache(actor_key, cache):
 #
 # The lost mutation that cost real money is `fable_escalations`, the counter
 # request_escalation reads to decide whether this actor has spent its
-# KIPI_FABLE_CAP budget of billed `claude -p --model claude-fable-5` calls. A
+# KIPI_FABLE_CAP budget of billed `claude -p --model claude-fable-5-2` calls. A
 # dropped increment let the next process read a stale count, believe it was
 # under the cap, and buy another one.
 #
@@ -416,18 +438,54 @@ def check_exact_retry(tool_name, tool_input, cache):
     key = f"{tool_name}:{input_hash}"
     count = cache.get("repeat_map", {}).get(key, 0)
     if count >= RETRY_LIMIT:
-        return f"You've attempted this exact call {count} times. Stop. Diagnose the failure and tell the founder what's blocking you."
+        # ASK-6423: the count includes this blocked call, so count - 1 ran. The old
+        # text said "{count} times", told an unattended worker to tell an absent
+        # founder, and said "diagnose the failure" though this check never sees
+        # whether the call failed (165 denials over 29 timed-out runs, ASK-6415).
+        return (f"This exact call was already let through {count - 1} times, so this identical "
+                "attempt is blocked. Change the input or the approach before calling "
+                "again. " + REFUSE_HOW)
     return None
 
 
+# Founder, 2026-11-19 (case-057), verbatim: "Remove the 50 tool guard for [client]".
+# The [client] instance holds that ruling in q-investigate/.guard-overrides.json, a
+# file the skeleton never ships, so only that instance reads "off". The helper first
+# lived only in the instance's q-system copy, which every sync overwrites (ASK-5487).
+# It still matters after the 2026-11-21 fleet default went off: setting
+# KIPI_TOKEN_GUARD_VOLUME_CEILING=1 turns the ceiling back on everywhere else.
+# Unreadable or malformed means no override, so the ceiling keeps its setting.
+def _volume_ceiling_off():
+    root = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    path = os.path.join(root, "q-investigate", ".guard-overrides.json")
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("volume_ceiling") == "off"
+
+
+def _volume_ceiling_active():
+    return VOLUME_CEILING_ENABLED and not _volume_ceiling_off()
+
+
 def check_volume(cache):
-    """Block at ceiling, warn at warning threshold.
+    """Block at ceiling, warn at warning threshold. Both are OFF unless
+    KIPI_TOKEN_GUARD_VOLUME_CEILING=1 (founder 2026-11-21: "remove the 50 tool call block").
 
     The gate-refusal budget is spent HERE and nowhere else — only on a call the
     ceiling would otherwise have blocked. That is why granting it eagerly (on any
     refused commit, at any call count) costs nothing: a run that never reaches the
     ceiling never touches it."""
+    # Founder, 2026-11-21, verbatim: "remove the 50 tool call block from this build. Its a
+    # token suck". The ceiling stalled every agent that could only commit through REPL
+    # (the block refused the exempt commit too). The volume check is off; the retry,
+    # edit-spiral, agent and MCP checks stay.
+    if not _volume_ceiling_active():
+        return None
     calls = cache.get("tool_calls_since_user", 0)
+    subagent = is_subagent_actor(cache.get("actor_key"))
     if calls >= VOLUME_CEILING:
         gate = cache.get("gate_grace_gate")
         remaining = cache.get("gate_grace_remaining", 0)
@@ -436,10 +494,19 @@ def check_volume(cache):
             return ("warn", f"{gate} refused your commit, so you have {remaining - 1} call(s) left to satisfy that gate and retry `git commit` (which is exempt from this ceiling). At zero this run hard-stops. Do nothing else with these calls.")
         if gate:
             return ("block", f"{gate} refused the checkpoint and the {GATE_GRACE}-call grace budget is spent. Stop. Report what {gate} is asking for, what you tried, and that the work is staged and uncommitted.")
+        # Scar (ASK-777, 2026-08-14): a read-only subagent -- a verification
+        # sweep, a triage pass, issue filing through MCP -- authors nothing, so
+        # "commit finished work now" is advice it cannot take. That night it
+        # sent the agent looking for a commit to MANUFACTURE. Its real exits are
+        # to stop, or for its coordinator to start a new turn; say only those.
+        if subagent:
+            return ("block", f"{VOLUME_CEILING} tool calls in this subagent's turn. Stop and summarize what you've accomplished and what's remaining, in your final report. Do not look for something to commit: your budget resets when your coordinator's session takes a new user message, not when you write a file.")
         return ("block", f"{VOLUME_CEILING} tool calls without user input or a commit. Commit finished work now (git commit is exempt from this ceiling and resets it), or stop and summarize what you've accomplished and what's remaining.")
     if calls >= VOLUME_WARNING and cache.get("warnings_issued", 0) == 0:
         remaining = VOLUME_CEILING - calls
         cache["warnings_issued"] = 1
+        if subagent:
+            return ("warn", f"You've made {calls} tool calls in this subagent's turn. You have {remaining} remaining before hard stop. A commit will not reset this; focus on producing your report.")
         return ("warn", f"You've made {calls} tool calls since the last user message. You have {remaining} remaining before hard stop. Committing finished work resets the counter; otherwise focus on producing output.")
     return None
 
@@ -482,7 +549,12 @@ def check_file_reread(tool_name, tool_input, cache):
     count = cache.get("file_read_counts", {}).get(file_path, 0)
     if count >= FILE_REREAD_LIMIT:
         short = os.path.basename(file_path)
-        return f"You've read {short} {count} times. You already have this information. Use it or move on."
+        # ASK-6423: the counter is keyed on path, not line range, so "you already
+        # have this information" was false for reads of different ranges (measured
+        # in the 2026-12-03 harness audit). State the count; claim nothing else.
+        return (f"This is Read call number {count} on {short} since the last user message "
+                "(counted per path, not per line range). If you are re-reading the same "
+                "lines, use what you already read.")
     return None
 
 
@@ -504,7 +576,13 @@ def check_edit_spiral(tool_name, tool_input, cache):
     count = cache.get("edit_targets", {}).get(file_path, 0)
     if count >= EDIT_FAIL_LIMIT:
         short = os.path.basename(file_path)
-        return f"{count} edit attempts on {short}. The approach isn't working. Read the file again, find the exact string, or tell the founder what's wrong."
+        # ASK-6423: the count includes this blocked Edit; successful edits are
+        # cleared in PostToolUse, so count - 1 earlier attempts were never seen to
+        # apply. A PreToolUse hook cannot see the outcome itself, so say only that.
+        # No founder: an unattended worker has none to tell.
+        return (f"{count - 1} earlier edit attempts on {short} were not recorded as applied, so this "
+                "Edit is blocked. Read the file again and match its exact current text. "
+                + REFUSE_HOW)
     return None
 
 
@@ -514,7 +592,10 @@ def check_agent_no_output(tool_name, cache):
         return None
     count = cache.get("agents_without_write", 0)
     if count >= AGENT_NO_OUTPUT_LIMIT:
-        return f"{count} agents spawned with no output written. Agents aren't helping. Use Grep/Glob/Read directly or tell the founder what you're looking for."
+        # ASK-6423: counts Agent CALLS, including ones another check blocked, so it
+        # says calls, not spawns (PR #1015 review). No founder.
+        return (f"{count} Agent calls since the last Edit or Write, including this one. "
+                "For a lookup a single Grep, Glob or Read can answer, use those directly.")
     return None
 
 
@@ -649,7 +730,7 @@ FABLE_PENDING_MAX_SKEW_SECONDS = 60  # a ts ahead of us by more than this is not
 FABLE_PENDING_TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 FABLE_BANNER = (
-    "--- FABLE TRIAGE (fresh session, claude-fable-5) ---\n%s\n"
+    "--- FABLE TRIAGE (fresh session, claude-fable-5-2) ---\n%s\n"
     "--- end triage. It is a proposal, not a measurement: run its REFUTE "
     "command before acting on it. ---")
 
@@ -970,18 +1051,16 @@ def request_escalation(cache, hook_input, trigger, reason, actor):
                 "receipt.]" % starved_reason)
 
     if capped:
-        # Asserts NOTHING about the founder having been reached. The page is
-        # best-effort and its real outcome lands in the ledger; the reliable
-        # route to a human is the agent's own reply, so that is what is asked
-        # for. Scar (PR #75 round 1, Codex major): the previous text claimed
-        # "the founder has been paged" off a notifier exit code, and
-        # slack-notify.sh exits 0 having sent nothing when no webhook resolves.
+        # Asserts NOTHING about anyone having been reached. Scar (PR #75 round 1,
+        # Codex major): the text once claimed "the founder has been paged" off a
+        # notifier exit code. ASK-504 then removed the cap page entirely, and
+        # ASK-6423 dropped the founder from this note: the agent reading it is
+        # often an unattended worker, and its final report is the route out.
         cache["fable_capped_notified"] = True
         return ("[Fable escalation cap spent for this actor. Cross-model triage "
-                "did not unstick this. Whether a page actually reached the "
-                "founder is recorded per-row in the ledger; the script "
-                "`fable-escalate.py --report` is what answers that, and nothing "
-                "here should be read as a claim that anyone was reached.]")
+                "did not unstick this. Say what is blocking you in your final "
+                "report; `fable-escalate.py --report` lists the triage ledger. "
+                "Nothing here claims anyone was reached.]")
 
     cache["fable_escalations"] = count + 1
     return ("[Cross-model triage requested (trigger: %s). It arrives on a later "
@@ -1017,7 +1096,7 @@ def block(message, cache=None, hook_input=None, trigger=None, actor=None,
 
 def uncount_blocked_attempt(cache, tool_name, tool_input):
     """A guard-BLOCKED call never executed, so it must not count toward the
-    escalation counters. Scar (2026-07-02, Pure_spectrum_Q/qep_agent): at the
+    escalation counters. Scar (2026-07-02, client_b agent repo): at the
     volume ceiling each blocked Edit still incremented repeat_map; the 3rd
     blocked retry was reported as 'attempted this exact call 3 times' for a
     call that ran ZERO times (exact-retry outranks volume), hijacking the true
@@ -1448,6 +1527,46 @@ def reset_per_message_counters(cache):
     return cache
 
 
+def reset_subagent_counters_for_session(session_id):
+    """Give this session's subagent actors the turn reset the main actor just
+    got. Returns the actor keys that were reset.
+
+    Scar (ASK-777, 2026-08-14): a subagent has exactly two reset paths on
+    paper, and only one of them exists for it. `UserPromptSubmit` is delivered
+    to the main actor alone, and a read-only subagent authors no commit, so its
+    counter only ever climbs. The cache outlives the run, so a RESUMED subagent
+    opened already at the ceiling and its first tool call was blocked; the run
+    was freed only by a human deleting /tmp/claude-guard-*.json by hand.
+
+    A new human message on the parent session is a new turn for every actor
+    under that session, so the parent's event fans out to its subagents. This
+    keeps the ceiling honest rather than loosening it:
+      - Scoped to ONE session id. A runaway background subagent of some other
+        session is not re-armed by this user's message (fails closed).
+      - The trigger is still a HUMAN message. Nothing an agent can mint itself
+        resets anything, so the ASK-4144 no-op class gains no new path here.
+      - The main actor's cache is skipped: its own reset already ran, under its
+        own lock, on the line above the call site.
+
+    Deliberately NOT a cache age-out (option 3 on the ticket): ageing the cache
+    would weaken the ceiling for the main actor too.
+    """
+    import glob
+    prefix = f"{session_id}-agent-"
+    pattern = cache_path(f"{glob.escape(prefix)}*")
+    reset = []
+    for path in sorted(glob.glob(pattern)):
+        name = os.path.basename(path)
+        actor_key = name[len("claude-guard-"):-len(".json")]
+        if not is_subagent_actor(actor_key):
+            continue
+        # Each subagent owns its own lock; the parent never holds two at once.
+        with locked_cache(actor_key) as cache:
+            reset_per_message_counters(cache)
+        reset.append(actor_key)
+    return reset
+
+
 AUTO_COMMIT_SUBJECT = "chore: update project files"  # the repo's 15-min auto-committer
 
 
@@ -1516,12 +1635,20 @@ def main():
     hook_event = hook_input.get("hook_event_name", "")
 
     # UserPromptSubmit: reset per-message counters, sweep stale caches, exit.
-    # Only the main actor receives this event; subagent caches age out via
-    # the TTL sweep.
+    # Only the main actor receives this event, so it fans the turn out to this
+    # session's subagent actors too (ASK-777) — otherwise a read-only subagent,
+    # which can never reach the commit reset either, is stuck at the ceiling
+    # forever and a resumed one opens already blocked.
     if hook_event == "UserPromptSubmit":
         with locked_cache(actor) as cache:
             reset_per_message_counters(cache)
+        # Sweep BEFORE the fan-out, never after: the fan-out rewrites each
+        # cache it resets, which refreshes its mtime, and a TTL-expired
+        # subagent cache swept afterwards would be resurrected instead of
+        # deleted (caught by test_stale_caches_swept_on_user_prompt_submit).
         sweep_stale_caches()
+        if not is_subagent_actor(actor):
+            reset_subagent_counters_for_session(hook_input.get("session_id", "unknown"))
         sys.exit(0)
 
     tool_name = hook_input.get("tool_name", "")
@@ -1576,8 +1703,16 @@ def main():
     # wrong about it costs one wasted or one skipped probe on a single tool
     # call, never correctness: the authoritative count is re-read under the lock
     # on the very next line, and a missed reset lands on the following call.
+    #
+    # The probe is paid only while something it resets can still refuse (ASK-5487
+    # review): with the volume ceiling off, fleet default or the [client] override,
+    # every call past VOLUME_WARNING used to shell out to git for nothing. The agent
+    # ceiling shares this reset, so a count at that ceiling still pays for it.
     head_epoch = None
-    if load_cache(actor).get("tool_calls_since_user", 0) >= VOLUME_WARNING:
+    peek = load_cache(actor)
+    if peek.get("tool_calls_since_user", 0) >= VOLUME_WARNING and (
+            _volume_ceiling_active()
+            or peek.get("agent_calls_since_user", 0) >= AGENT_CEILING):
         head_epoch = _head_commit_epoch()
 
     # Everything from here to process exit runs under this actor's lock, so the

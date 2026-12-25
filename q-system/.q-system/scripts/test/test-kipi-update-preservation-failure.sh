@@ -31,6 +31,12 @@ run_failure_case() {
     "$skeleton/q-system/.q-system/state"
   cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
     "$skeleton/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+    "$skeleton/q-system/.q-system/scripts/fleet-replica-divergence.py"
   cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
     "$skeleton/q-system/.q-system/scripts/containment-targets.py"
   cp "$ROOT/validate-separation.py" "$skeleton/validate-separation.py"
@@ -122,8 +128,16 @@ PY
     git_test commit -qm instance
   )
 
+  # A dry itemized rsync (-n / -ain) reads and writes nothing; the updater's
+  # instance-ahead preflight runs one before the preservation helper on
+  # purpose, so only a WRITING invocation counts as "rsync invoked".
   cat > "$fake_bin/rsync" <<'SH'
 #!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    -n|--dry-run|-*n*) [ "${arg#--}" = "$arg" ] && exit 0 ;;
+  esac
+done
 printf 'rsync invoked\n' >> "$RSYNC_LOG"
 exit 0
 SH
@@ -141,7 +155,7 @@ SH
   [ ! -e "$rsync_log" ] || fail "$helper_mode helper failure invoked rsync"
   grep -q "old instance content" "$instance/q-system/tracked.md" ||
     fail "$helper_mode helper failure changed the instance"
-  echo "$output" | grep -q "preservation" ||
+  grep -q "preservation" <<<"$output" ||
     fail "$helper_mode helper failure emitted no preservation error"
 }
 

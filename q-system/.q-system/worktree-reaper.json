@@ -1,0 +1,36 @@
+{
+  "_why": "ASK-2882. Read by worktree-reaper.py (daily) and worktree-disk-floor.py (PreToolUse). 2026-10-22 the disk hit 0 bytes free with 14 GB of finished agent worktrees on it.",
+  "repo_homes": ["~/projects"],
+  "lost_homes": [
+    "~/projects",
+    "~/.config/kipi",
+    "~/.local/state",
+    "/private/tmp",
+    "/private/var/tmp",
+    "/private/var/folders/*/*/T/opencode"
+  ],
+  "pinned": [
+    "~/.local/state/kipi/dispatch/*",
+    "~/.local/state/kipi/checkouts/*",
+    "~/.local/state/chief/*",
+    "~/projects/_runners/*",
+    "~/projects/kipi-scheduled"
+  ],
+  "launch_agents": "~/Library/LaunchAgents",
+  "_jobs_why": "ASK-7790, 2026-12-23: ~/.local/state/kipi/jobs/* is not a pattern here. A live job's tree is pinned because its plist names it. The pattern only added the trees of retired jobs, 5 trees and 2.1 GB, and kept them for good.",
+  "_census_why": "ASK-7790, 2026-12-22: 23 patterns extended five times matched 26 of 97 trees; candidates come from git now, and a new pattern is not the fix.",
+  "min_idle_hours": 1,
+  "alarm_below_gb": 10,
+  "refuse_worktree_below_gb": 5,
+  "_salvage_why": "ASK-6174. A dirty tree used to be kept forever, so the 2026-12-01 sweep was one-time and 13 dirty consulting trees (5.5 GB) were back by 12-04. A tree kept only for being dirty or unmerged-with-no-PR is saved (a salvage ref with a bundle as second copy, and an archive of its files) and then removed. 72h matches the RCA's 'older than 3 days'. A save has one limit, the disk floor refuse_worktree_below_gb (founder, 2026-12-22: no made-up resource limits). The 500 MB caps on a save and on the fallback folder stopped the cleaning when the disk needed it. (The chief exclusion once cited here as a 2026-12-04 founder ruling has no ruling on record; see _salvage_exclude_why.)",
+  "_every_2h_why": "Founder 2026-12-16, verbatim: \"change it so it's not every 72 hours, that it's every two hours\". Five build lanes plus review trees took the disk from 6.9 GB to 3.5 GB free in under an hour while the reaper ran once a day and kept dirty trees 72h. The job runs every 30 minutes, with a full pass at most every 2 hours above short_wait_below_gb, and a tree idle 2 hours is salvaged (ref + bundle) and removed. That removal is bounded by salvage_idle_hours alone: every file that is not HEAD's own and not the main checkout's, and every commit GitHub does not serve, is saved first, or the tree stays (ASK-7790). Since 2026-12-22 a clean merged tree waits the same 2 hours. ASK-7562: min_idle_hours is 1 for a merged tree and for a tree whose only sign is \"already on main\".",
+  "salvage_dir": "/Volumes/Storage/ask-case-archive/worktree-salvage",
+  "salvage_idle_hours": 2,
+  "salvage_exclude": [],
+  "_salvage_fallback_why": "ASK-6433. Under launchd every bundle write to /Volumes/Storage blocked in open() for 600s (macOS TCC on an external volume). The job probes salvage_dir with a 15s write each run; a refused probe sends bundles here, on the internal disk. A TCC grant later switches it back to Storage with no edit.",
+  "salvage_fallback_dir": "~/.local/state/kipi/worktree-salvage",
+  "_litter_why": "ASK-7128. 2026-12-15 ~02:30Z the reaper removed 1 tree and kept 40; 24 were kept as 'has uncommitted or untracked files' and nearly every one held only run litter (a month stamp, a .sana-blocked-capability marker, a .pr-body scratch file), some since 2026-11-10. The list is LITTER_PATHS in worktree-reaper.py, not a key here, so every instance gets it without a config edit; set litter_paths here to narrow or widen it for this host. A tree whose only changes match it, and that is merged or has a closed PR, is removed with --force. Its branch and commits survive.",
+  "_salvage_exclude_why": "Founder, 2026-12-21, verbatim: \"I don't think any work tree anywhere should be untouched forever.\" salvage_exclude was [\"~/projects/chief*\"], cited as a founder ruling of 2026-12-04. No such ruling is on record: decisions.md has none, and the only sources are agent-written (the PR #992 body and an ASK-6174 comment). On 2026-12-21 it kept 23 dirty trees, about 1 GB, with no exit. Chief trees now get the same rules as every other tree. What still keeps a tree: a process in it, a lock, an open PR. Unsaved or unpushed work is bundled and verified before any removal.",
+  "ticket_team": "ASK",
+  "_ticket_team_why": "ASK-7790. Founder, 2026-12-21, verbatim: \"Shouldn't they just close once the ticket is closed? Or get deleted once the ticket is closed?\" A tree named for a ticket (ask-NNNN in its folder or branch) whose ticket is Done, Canceled or Duplicate, with no open PR, goes once nothing in it was written for salvage_idle_hours, with its work saved first. It used to go at once, and an agent can still be writing in it (PR 1505 round 3). Ticket state is read through linear-sync.py graphql(). A failed lookup changes nothing."
+}

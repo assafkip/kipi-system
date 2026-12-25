@@ -55,8 +55,10 @@ mkrepo() {  # mkrepo <dir> <name> <marker>
 mkdir -p "$WORK/skel/q-system/.q-system/scripts"
 mkrepo "$WORK/skel"  repo-alpha ALPHA_CODE
 mkrepo "$WORK/beta"  repo-beta  BETA_CODE
-cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/pr-verdict-lib.sh" "$WORK/skel/q-system/.q-system/scripts/"
+cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/fleet-run.sh" "$SRC_DIR/pr-verdict-lib.sh" "$WORK/skel/q-system/.q-system/scripts/"
 [ -f "$SRC_DIR/repo-slug-lib.sh" ] && cp "$SRC_DIR/repo-slug-lib.sh" "$WORK/skel/q-system/.q-system/scripts/"
+cp "$SRC_DIR/env-failure-lib.sh" "$WORK/skel/q-system/.q-system/scripts/"
+cp "$SRC_DIR/reviewer-token-lib.sh" "$SRC_DIR/review-lean-lib.sh" "$WORK/skel/q-system/.q-system/scripts/"
 G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "control code"
 git -C "$WORK/skel" push -q origin main
 AGENT="$WORK/skel/q-system/.q-system/scripts/pr-review-agent.sh"
@@ -92,6 +94,7 @@ case "\$R" in
   *) exit 1 ;;
 esac
 case "\$*" in
+  *"pr view"*"headRefName,body"*) printf 'sana/ask-aaa\n\n' ;;  # ASK-6916 --issue guard
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$SHA" "\$T" ;;
   *"pr diff"*)              echo "diff --git a/WHOSE_CODE.txt b/WHOSE_CODE.txt" ;;
   *"api"*)                  echo '{}' ;;

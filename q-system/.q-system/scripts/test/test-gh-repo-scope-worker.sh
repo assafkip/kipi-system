@@ -29,6 +29,10 @@
 # gh, claude and the reviewer are stubbed. `git` stays REAL -- real remotes are
 # the subject.
 set -uo pipefail
+# This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
+# without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
+# the run to fleet-run.sh and Bedrock. model_route.py reads this.
+export KIPI_ROUTE_SEAT=claude
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 WORKER="$ROOT/q-system/.q-system/scripts/linear-worker.sh"
@@ -171,7 +175,7 @@ PRLIST_SLUGS="$(awk -F'\t' '$2 ~ /pr list/ {print $1}' "$GH_LOG" | sort -u)"
   || fail "the worker made NO 'gh pr list' call at all (rc=$RC). The reproducer never reached the call site it is about. Last output:
 $(tail -15 "$WORK/run.out")"
 
-if printf '%s\n' "$PRLIST_SLUGS" | grep -qx "$HOME_SLUG"; then
+if grep -qx "$HOME_SLUG" <<<"$PRLIST_SLUGS"; then
   fail "CROSS-REPO LEAK at linear-worker.sh:902 -- the existing-PR lookup resolved to the HOME repo ($HOME_SLUG) while the work targets $TARGET_SLUG.
       resolved slugs seen: $(printf '%s' "$PRLIST_SLUGS" | tr '\n' ' ')
       gh calls:

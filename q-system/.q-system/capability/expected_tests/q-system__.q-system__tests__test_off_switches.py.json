@@ -1,0 +1,7 @@
+{
+ "path": "q-system/.q-system/tests/test_off_switches.py",
+ "runner": "python3",
+ "timeout_s": 180,
+ "serial": true,
+ "serial_reason": "it lists every file in the repo's q-system/output before and after its own step, so a neighbour that writes there turns it red; run 51514232802 on main fits that, its log does not name the writer (ASK-7854). It takes 2 seconds"
+}

@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.kipi.lessons-daily - the skeleton's cross-instance learning heartbeat
+  (distill, publish, propagate, alert).
+
+  kipi-scope: skeleton-only
+  (install-plist.sh in its all-labels mode reads that marker and skips this template anywhere
+  but the skeleton.) SKELETON ONLY because lessons-daily.sh shells
+  kipi-update.sh, which only works in the skeleton, and this label is unique
+  fleet-wide by construction (prd-lessons-rail-and-up-rail, issue
+  lr-lessons-label-collision; test_lessons_daily_label.py pins it).
+
+  TEMPLATE. Install with:  bash q-system/.q-system/scripts/install-lessons-daily.sh
+  which refuses outside the skeleton and then renders this file through
+  install-plist.sh (__KIPI_REPO__, __HOME__, __USER__). A literal path here
+  would fan out to 25 instances with one machine's home in it.
+
+  Daily 08:00 local (founder, 2026-11-02: "daily at 8"). It was Monday 06:00,
+  copied from a job installed by hand, and 06:00 collided with consulting's
+  06:05 content-engine, whose busy guard made the fan-out skip consulting
+  (2026-11-02 run, ASK-3676). PATH carries ~/.local/bin because the job checks
+  for the claude CLI and treats a missing binary as a broken machine, not a
+  quiet night.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kipi.lessons-daily</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). -->
+    <key>KIPI_FLEET_API_KEYS</key><string>0</string>
+    <!-- The run log leaves the checkout with the other two (ASK-7953). Named here because
+         fleet-health-daily.py reads this plist to find it. -->
+    <key>KIPI_LESSONS_LOG</key><string>__HOME__/.config/kipi/logs/lessons-daily.log</string>
+    <key>HOME</key><string>__HOME__</string>
+    <key>USER</key><string>__USER__</string>
+    <key>LOGNAME</key><string>__USER__</string>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__KIPI_REPO__/q-system/.q-system/scripts/lessons-daily.sh</string>
+  </array>
+  <key>StartCalendarInterval</key><dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>0</integer></dict>
+  <key>RunAtLoad</key><false/>
+  <!-- Logs live outside the checkout (ASK-6093): launchd opens these before the
+       script runs, and the tracked q-system/output/lessons-daily.out it used to
+       append to kept the shared checkout dirty. The job itself is pinned
+       (job-checkouts.json, ASK-7953): it runs from its own tree at origin/main. -->
+  <key>StandardOutPath</key><string>__HOME__/.config/kipi/logs/lessons-daily.out</string>
+  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/logs/lessons-daily.err</string>
+</dict>
+</plist>

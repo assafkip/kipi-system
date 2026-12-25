@@ -7,6 +7,8 @@ against these; the diff-review (kipi-dsse adversarial review) checks a diff for
 them; the fable-discipline checklist is how you build so you don't introduce
 them. Same list, three moments.
 
+How a reviewer reports a class: only when the PRD or diff under review introduces it (report only what would hurt), once per shape with every place listed (a pattern is one finding), and in later rounds only inside the delta (later rounds review only the delta). A class an earlier round closed is not raised again (a closed finding stays closed). A review that finds no class is a clean result (zero findings approves).
+
 This list is general by construction. It carries no product specifics. Add a
 class when a real defect recurs across more than one feature.
 

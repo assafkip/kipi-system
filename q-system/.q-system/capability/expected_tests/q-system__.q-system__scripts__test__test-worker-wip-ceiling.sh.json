@@ -1,0 +1,8 @@
+{
+ "path": "q-system/.q-system/scripts/test/test-worker-wip-ceiling.sh",
+ "runner": "bash",
+ "serial": true,
+ "serial_reason": "hit its 60s timeout when pooled 4 wide on the 4-core CI runner (ASK-5808 PR #900, validate run 45985209285); it passed in the serial gate on main",
+ "timeout_s": 180,
+ "timeout_reason": "measured 70s locally on 2026-12-21 (ASK-7844), above the 60s default; it timed out on PR #1346 run 50876640616 while running serial"
+}

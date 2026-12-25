@@ -40,6 +40,10 @@ ok()   { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad()  { FAIL=$((FAIL+1)); printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; }
 
 WORK="$(mktemp -d)"
+# attempts-ledger.py files an alert when it refuses a corrupt ledger (ASK-4143),
+# so every direct ledger call below needs a notifier stub too. Calls that set
+# their own KIPI_NOTIFY still override this.
+export KIPI_NOTIFY=/usr/bin/true
 trap 'kill "${SRV_PID:-}" 2>/dev/null; rm -rf "$WORK"' EXIT
 
 # --- fixture Linear ---------------------------------------------------------
@@ -191,7 +195,7 @@ setup_skel() {
   local name="$1"
   local root="$WORK/$name"
   rm -rf "$root" "$WORK/origin-$name.git"
-  git init --quiet --bare "$WORK/origin-$name.git"
+  git init --quiet --bare "$WORK/origin-$name.git" && git -C "$WORK/origin-$name.git" symbolic-ref HEAD refs/heads/main
   git init --quiet "$root"
   git -C "$root" config user.email t@t; git -C "$root" config user.name t
   : > "$root/seed"; git -C "$root" add seed
@@ -264,7 +268,7 @@ for pair in "ASK-901:foreign project (accountant)" \
             "ASK-910:fleet alert ticket, project-unset (ASK-839)" \
             "ASK-911:fleet alert ticket, project set (ASK-839)"; do
   id="${pair%%:*}"; why="${pair#*:}"
-  if printf '%s\n' "$PICKED" | grep -q "$id"; then
+  if grep -q "$id" <<<"$PICKED"; then
     bad "excludes $id -- $why" "it was picked"
   else
     ok "excludes $id -- $why"
@@ -279,7 +283,7 @@ done
 # failure being closed, because a refilling founder queue looked identical to an
 # empty board. ASK-904 carries the label and sits in this repo, so a run that
 # does not name it as a DEFECT has not implemented the reversal.
-if printf '%s\n' "$OUT" | grep -q "DEFECT: owner:assaf"; then
+if grep -q "DEFECT: owner:assaf" <<<"$OUT"; then
   ok "names owner:assaf as a DEFECT, not a silent exclusion"
 else
   bad "names owner:assaf as a DEFECT" \
@@ -307,7 +311,7 @@ fi
 # A queue that quietly shrinks from 29 to 11 is indistinguishable from a broken
 # query. The count has to be visible in the run's own output or nobody can tell
 # a working filter from an empty board.
-if printf '%s\n' "$OUT" | grep -qi "out-of-repo\|other project\|not this repo"; then
+if grep -qi "out-of-repo\|other project\|not this repo" <<<"$OUT"; then
   ok "names the out-of-repo issues it dropped"
 else
   bad "names the out-of-repo issues it dropped" "no line accounting for the drops in: $(printf '%s' "$OUT" | tr '\n' '|' | cut -c1-300)"
@@ -359,13 +363,13 @@ esac
 # while reporting a healthy "nothing ready" -- strictly worse than the bug being
 # fixed, because a silent queue looks like a finished one.
 OUT_BAD="$(run_worker "$SKEL_KIPI" KIPI_LINEAR_PROJECT="no-such-project-anywhere")"
-if printf '%s\n' "$OUT_BAD" | grep -qi "MISCONFIG"; then
+if grep -qi "MISCONFIG" <<<"$OUT_BAD"; then
   ok "fails loud when repo identity matches no Linear project"
 else
   bad "fails loud when repo identity matches no Linear project" \
       "expected a MISCONFIG line, got: $(printf '%s' "$OUT_BAD" | tr '\n' '|' | cut -c1-300)"
 fi
-if printf '%s\n' "$OUT_BAD" | grep -qi "nothing ready"; then
+if grep -qi "nothing ready" <<<"$OUT_BAD"; then
   bad "does NOT report a misconfig as a healthy empty board" "it said 'nothing ready'"
 else
   ok "does NOT report a misconfig as a healthy empty board"
@@ -583,7 +587,7 @@ else
       "nothing reached the notifier at all, so 6f below would pass on a dead detector"
 fi
 
-if printf '%s\n' "$F_OUT1" | grep -q "did NOT file"; then
+if grep -q "did NOT file" <<<"$F_OUT1"; then
   ok "the run says out loud that the owner:assaf alert did not file"
 else
   bad "the run says out loud that the owner:assaf alert did not file" \
@@ -656,7 +660,7 @@ if grep -q "ASK-912" "$PAGES"; then
 else
   ok "6g: recovery itself is silent (no page on leaving the population)"
 fi
-if printf '%s\n' "$G_OUT2" | grep -q "ASK-912 is no longer founder-routed"; then
+if grep -q "ASK-912 is no longer founder-routed" <<<"$G_OUT2"; then
   ok "6g: the run says out loud that it released ASK-912's announce flag"
 else
   bad "6g: the run says out loud that it released ASK-912's announce flag" \
@@ -720,7 +724,7 @@ H_OUT="$(env KIPI_SKEL="$SKEL_SKELETON" KIPI_STATE_DIR="$H_STATE" \
     KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" \
     KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" \
     KIPI_NOTIFY="$PAGER" bash "$WORKER" --limit 99 2>&1)"
-if printf '%s\n' "$H_OUT" | grep -q "never filed"; then
+if grep -q "never filed" <<<"$H_OUT"; then
   ok "6h: the run names ASK-912's claim as announced-but-never-filed"
 else
   bad "6h: the run names ASK-912's claim as announced-but-never-filed" \
@@ -769,7 +773,7 @@ fi
 # like. So this run must NOT claim ASK-912.
 I_OUT="$(run_worker "$SKEL_KIPI")"
 I_DEFECT="$(printf '%s\n' "$I_OUT" | grep 'DEFECT: owner:assaf' | head -1)"
-if printf '%s' "$I_DEFECT" | grep -q "ASK-912"; then
+if grep -q "ASK-912" <<<"$I_DEFECT"; then
   bad "REPRODUCER: an instance does not claim the unset founder queue" \
       "the instance run names ASK-912 -- every worker in the fleet pages about it: $I_DEFECT"
 else
@@ -780,7 +784,7 @@ fi
 # instance own project founder issues -- silencing those would be a worse bug
 # than the flood, and an assertion that only checks for absence passes just as
 # well against a worker that stopped reporting the DEFECT line at all.
-if printf '%s' "$I_DEFECT" | grep -q "ASK-904"; then
+if grep -q "ASK-904" <<<"$I_DEFECT"; then
   ok "negative self-test: the instance still names its OWN founder-routed issue (ASK-904)"
 else
   bad "negative self-test: the instance still names its OWN founder-routed issue (ASK-904)" \
@@ -793,7 +797,7 @@ fi
 FAKE="$WORK/never-picks.sh"
 printf '#!/usr/bin/env bash\necho "worker: 0 ready issue(s)"\necho "nothing ready."\n' > "$FAKE"
 NEG="$(KIPI_WORKER_UNDER_TEST="$FAKE" bash "$FAKE" 2>&1)"
-if printf '%s\n' "$NEG" | grep -q 'would work ASK-900'; then
+if grep -q 'would work ASK-900' <<<"$NEG"; then
   bad "negative self-test" "a worker that picks nothing satisfied the ASK-900 assertion -- the check is inert"
 else
   ok "negative self-test: case 1's assertion rejects a worker that picks nothing"

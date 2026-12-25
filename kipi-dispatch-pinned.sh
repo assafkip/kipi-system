@@ -184,8 +184,12 @@ if [ ! -e "$PINNED/.git" ]; then
   say "created pinned checkout at $PINNED"
 fi
 
-# REFUSES rather than forces. See the header.
-if ! git -C "$PINNED" checkout --detach --quiet origin/main 2>>"$LOG"; then
+# REFUSES rather than forces. See the header. One function, because the fill
+# loops below advance again when a pass reports STALE (ASK-7444).
+advance_pinned() { git -C "$PINNED" checkout --detach --quiet origin/main 2>>"$LOG"; }
+ADVANCE_OK=1
+if ! advance_pinned; then
+  ADVANCE_OK=0
   say "could not advance $PINNED to origin/main (dirty or diverged); dispatch's stale guard will refuse"
 fi
 
@@ -199,4 +203,261 @@ fi
 # FUTURE break pages at once rather than inheriting this outage's 24h window.
 clear_page_marks
 
-exec env KIPI_REPO="$PINNED" bash "$PINNED/kipi-dispatch.sh" "$@"
+# --- FILL EVERY FREE REPO (ASK-4008, D29) -------------------------------------
+# One pass of kipi-dispatch.sh enters one repo. On 2026-11-08 that capped the
+# fleet at one dispatch per 15-minute tick, 4 an hour across 7 repos, while runs
+# took 4 to 13 minutes, and the founder asked whether the limit "actually stops
+# us". It did not need to. So each tick runs a pass per rotation repo, each a full
+# and fresh run with every guard: the turn lock, preflight, one run per repo, the
+# memory gate, the daily count. The 900s tick stays, so GAP_MINUTES and the lock
+# timeouts keep their meaning.
+#
+# THE LOOP STOPS ON THE PASS VERDICT, NOT ON A GUESS. Each pass writes one line to
+# PASS_FILE from its turn lock EXIT trap (pass_verdict_write in kipi-dispatch.sh):
+# the repo it entered and how many repos the rotation holds. No verdict means the
+# pass stopped before taking the turn (daily cap, memory gate, stale checkout, a
+# busy turn): stop. An empty "entered" means no free repo: stop. A non-zero exit
+# is an infra failure: stop and hand the code on. Otherwise run the next pass,
+# until the passes reach the rotation size or FILL_MAX.
+PASS_FILE="$(dirname "$LOG")/dispatch-pass.verdict"
+FILL_MAX="${KIPI_DISPATCH_FILL_MAX:-16}"
+# --- STALE READVANCE:BEGIN (ASK-7444) -----------------------------------------
+# The advance above runs once, at tick start, and a tick runs 10 to 32 minutes. A
+# PR that merged inside it made the next pass's stale_check refuse, which ended
+# the tick: 4 ticks and 15 passes lost in 24 h (measured 2026-12-21), and the
+# fleet's own merges are what trigger it, so it grows with throughput. A pass that
+# says stale=1 is re-run after one more advance, at most STALE_RETRY_MAX times a
+# tick, so a checkout that cannot advance (dirty, diverged) still ends the tick and
+# the guard keeps its teeth: the re-run pass checks freshness again itself.
+STALE_RETRY_MAX="${KIPI_DISPATCH_STALE_RETRY_MAX:-2}"
+stale_retries=0
+# A retry is offered only while the checkout CAN advance: a pass told "retry left"
+# does not page, so offering one to a checkout that cannot move would silence the
+# stale-checkout page every tick (PR #1362 r1, major).
+stale_retry_left() {
+  if [ "${ADVANCE_OK:-0}" = "1" ] && [ "$stale_retries" -lt "$STALE_RETRY_MAX" ]; then echo 1; else echo 0; fi
+}
+stale_readvance() {  # -> 0 when the pass just run said stale=1 and the checkout moved again
+  case "$verdict" in stale=1*) ;; *) return 1 ;; esac
+  # The pass was told no retry was left, so it paged itself: end the tick.
+  [ "${ADVANCE_OK:-0}" = "1" ] || { say "the pinned checkout cannot advance and the pass has paged; ending the tick"; return 1; }
+  if [ "$stale_retries" -ge "$STALE_RETRY_MAX" ]; then
+    say "origin/main moved again mid-tick after $stale_retries re-advance(s); ending the tick"
+    return 1
+  fi
+  stale_retries=$((stale_retries + 1))
+  if advance_pinned; then
+    say "origin/main moved mid-tick: advanced $PINNED to $(git -C "$PINNED" rev-parse --short HEAD 2>/dev/null), running the pass again ($stale_retries of $STALE_RETRY_MAX)"
+    return 0
+  fi
+  # Run the pass once more, told no retry is left, so its own stale-checkout page
+  # goes out through page_once as it did before this block existed.
+  ADVANCE_OK=0
+  say "origin/main moved mid-tick and $PINNED could not advance (dirty or diverged); running the pass once more so it pages"
+  return 0
+}
+# --- STALE READVANCE:END ---
+# One line per turn (ASK-7470). kipi-dispatch.sh moves the turn itself, under its lock;
+# this only says which repo had it. A third start in a row with no other repo asked is the
+# symptom line of problem class C23; "entered=" with no name means all were asked.
+TURN_REPO=""; TURN_ROW=0
+turn_log() {
+  local v repo disp
+  v="$(cat "$PASS_FILE" 2>/dev/null)"
+  repo="$(printf '%s' "$v" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
+  if [ -z "$repo" ]; then case "$v" in entered=*) TURN_ROW=0 ;; esac; return 0; fi
+  [ "$repo" = "$TURN_REPO" ] || { TURN_REPO="$repo"; TURN_ROW=0; }
+  disp="$(printf '%s' "$v" | sed -n 's/.*dispatched=\(ASK-[0-9]*\).*/\1/p')"
+  say "turn: $repo started ${disp:-nothing}"
+  [ -n "$disp" ] || return 0
+  TURN_ROW=$((TURN_ROW + 1))
+  [ "$TURN_ROW" -lt 3 ] || say "turn: uneven: $repo started $TURN_ROW runs in a row and no other repo was asked"
+}
+# --- DEAD RUN:BEGIN (ASK-7444) ------------------------------------------------
+# A run that dies at launch (kipi-dispatch.sh exit 5) says little about the next ticket,
+# and it ended the whole tick 12 times from 2026-12-05 to 12-23: on 12-23 one failed read
+# of a PR cost a tick with 2 lanes free. The tick goes on and does not offer that ticket
+# again. TWO IN A ROW, with no run that stayed up between them, is the machine and not a
+# ticket: the tick ends, so a broken machine costs two launches, not one per ready ticket.
+dead_before=0
+tick_goes_on() {  # reads and sets rc; reads the pass's verdict
+  if [ "$rc" = "5" ] && [ "$dead_before" = "0" ]; then
+    dead_before=1; rc=0
+    started=$((started - 1))  # the loop counts every dispatched ticket; this one holds no lane
+    say "the run died at launch; the tick goes on with the other tickets"
+    return 0
+  fi
+  [ "$rc" = "0" ] || return 1
+  if grep -q 'dispatched=ASK-' "$PASS_FILE" 2>/dev/null; then dead_before=0; fi
+  return 0
+}
+# --- DEAD RUN:END ---
+# EVERY gh UNDER A TICK GOES THROUGH gh_read.py (ASK-7444), so a read GitHub refuses says so in
+# every script the tick starts, and each call is counted by its caller. One line a tick shows it.
+# Only with a real gh on PATH: without one, kipi-dispatch.sh looks for it and pages, and this
+# file under the name gh would hide that it is missing.
+if [ -x "$PINNED/q-system/.q-system/scripts/ghbin/gh" ] && command -v gh >/dev/null 2>&1; then
+  export PATH="$PINNED/q-system/.q-system/scripts/ghbin:$PATH"
+  say "$(python3 "$PINNED/q-system/.q-system/scripts/gh_read.py" --report 2>&1 | tail -1)"
+fi
+pass=0; rc=0; started=0; started_pids=""
+# Repos the rotation entered this tick and found nothing to start in. The capacity
+# passes skip them, so an idle repo costs one pass a tick, not two (ASK-7470).
+ROT_SKIP=""
+# Issues this tick already dispatched. The capacity passes never offer them again
+# this tick, even once their run has ended (ASK-7472). Measured 2026-12-20: the
+# rotation started ASK-7413 at 07:08, its run ended, and a capacity pass started it
+# again at 07:12:48, two daily-budget slots for one ticket in one tick.
+# A ticket that a pass refused is in it too: the repo is asked again, for another one.
+ROT_DISPATCHED=""
+# Repos the rotation started a run in. The capacity passes ask the others first.
+ROT_STARTED=""
+while :; do
+  pass=$((pass + 1))
+  rm -f "$PASS_FILE" 2>/dev/null || true
+  # KIPI_DISPATCH_RESERVED_RUNS and _PIDS: the runs this tick already started, which
+  # the lane count subtracts until their worktree is on the disk it reads.
+  env KIPI_REPO="$PINNED" KIPI_DISPATCH_PASS_FILE="$PASS_FILE" KIPI_DISPATCH_PASS="$pass" \
+      KIPI_DISPATCH_RESERVED_RUNS="$started" KIPI_DISPATCH_RESERVED_PIDS="$started_pids" \
+      KIPI_DISPATCH_LANE_SKIP_ISSUES="$ROT_DISPATCHED" \
+      KIPI_DISPATCH_STALE_RETRY="$(stale_retry_left)" \
+    bash "$PINNED/kipi-dispatch.sh" "$@"
+  rc=$?
+  tick_goes_on || break
+  verdict="$(cat "$PASS_FILE" 2>/dev/null)"
+  if stale_readvance; then pass=$((pass - 1)); continue; fi
+  turn_log
+  entered="$(printf '%s' "$verdict" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
+  repos="$(printf '%s' "$verdict" | sed -n 's/.*repos=\([0-9]*\).*/\1/p')"
+  case "$verdict" in
+    *dispatched=ASK-*)
+      started=$((started + 1))
+      run_pid="$(printf '%s' "$verdict" | sed -n 's/.* pid=\([0-9][0-9]*\).*/\1/p')"
+      [ -z "$run_pid" ] || started_pids="${started_pids:+$started_pids }$run_pid" ;;
+  esac
+  # Back at a repo this rotation already asked: no other repo is free. The capacity
+  # passes ask the busy ones, by turns. Measured 2026-12-23: 3 passes of about 2
+  # minutes each went to one free repo that had nothing to start.
+  asked_before=0
+  case " $ROT_SKIP $ROT_STARTED " in *" ${entered:-/} "*) asked_before=1 ;; esac
+  case "$verdict" in
+    *dispatched=ASK-*)
+      ROT_STARTED="${ROT_STARTED:+$ROT_STARTED }$entered"
+      d="$(printf '%s' "$verdict" | sed -n 's/.*dispatched=\(ASK-[0-9]*\).*/\1/p')"
+      [ -z "$d" ] || ROT_DISPATCHED="${ROT_DISPATCHED:+$ROT_DISPATCHED }$d" ;;
+    *" ask_on=1"*)  # one ticket did not start; the repo has others (ASK-7444)
+      ROT_DISPATCHED="${ROT_DISPATCHED:+$ROT_DISPATCHED }$(printf '%s' "$verdict" | sed -n 's/.*refused=\(ASK-[-,ASK0-9]*\).*/\1/p' | tr ',' ' ')" ;;
+    *) [ -z "$entered" ] || ROT_SKIP="${ROT_SKIP:+$ROT_SKIP }$entered" ;;
+  esac
+  [ -n "$entered" ] || break
+  [ "$asked_before" = "0" ] || break
+  [ "$pass" -lt "${repos:-1}" ] || break
+  [ "$pass" -lt "$FILL_MAX" ] || break
+done
+[ "$pass" -le 1 ] || say "fill: $pass pass(es) this tick"
+
+# --- CAPACITY FILL:BEGIN (ASK-7444) ------------------------------------------
+# The rotation above gives each FREE repo one pass. A repo with a live run gets
+# nothing more, so 25 ready kipi-system tickets drained at about 4 an hour
+# (measured 2026-12-19). These passes add runs to busy repos while
+# linear-lanes.sh says the machine has a lane left; kipi-dispatch.sh checks that
+# capacity itself on every pass (CAPACITY-LANE block) and exits with no verdict
+# when none is left, which ends this loop.
+#   dispatched=ASK-n  a run started. That repo waits until the others were asked, then a
+#                     new round begins (ASK-7470).
+#   refused=ASK-n     the parallel gate turned that ticket down: leave that repo out
+#                     for this tick and offer the next repo. The pass is free.
+#   refused=ASK-n,ASK-m ask_on=1  the same, but the list holds every ticket there that
+#                     cannot start now: keep the repo, its next pick is another one.
+#   entered=R only    R had nothing else to start; leave R out for this tick.
+#   no entered        no repo left to ask: a new round, or stop when no repo had a turn.
+#   no verdict        no capacity: stop.
+# Every pass counts the free lanes again, less this tick's runs that have no worktree yet.
+# LANE_PASSES IS A LOOP GUARD, NOT A CAP (ASK-7444, founder ruling 2026-12-21:
+# "we don't need these caps ... keep the number of tickets being worked low"). The
+# number of runs in work is held by the lanes: every pass asks linear-lanes.sh for
+# capacity with this tick's runs reserved, and none left ends the loop. At 8 it was a
+# second, lower ceiling: 10 of 64 ticks in the 24h to 2026-12-22 08:50Z ended with all
+# 8 passes spent, starting 4 to 6 runs while lanes were still free. 64 is above the
+# 34 lanes ever measured free plus FILL_MAX refusals, so it binds only if a pass
+# stops lowering capacity, which is a bug the guard keeps from spinning.
+LANE_PASSES="${KIPI_DISPATCH_LANE_PASSES:-64}"
+run_capacity_pass() {  # run_capacity_pass <skip repos> <skip issues> [dispatch args...]
+  local skip_repos="$1" skip_issues="$2"
+  shift 2
+  env KIPI_REPO="$PINNED" KIPI_DISPATCH_PASS_FILE="$PASS_FILE" KIPI_DISPATCH_PASS="cap${pass_label:-$lane}" \
+      KIPI_DISPATCH_RESERVED_RUNS="$started" KIPI_DISPATCH_RESERVED_PIDS="$started_pids" \
+      KIPI_DISPATCH_CAPACITY_LANE=1 KIPI_DISPATCH_LANE_SKIP_REPOS="$skip_repos" \
+      KIPI_DISPATCH_LANE_SKIP_ISSUES="$skip_issues" KIPI_DISPATCH_STALE_RETRY="$(stale_retry_left)" \
+    bash "$PINNED/kipi-dispatch.sh" "$@"
+  local pass_rc=$?
+  turn_log
+  return "$pass_rc"
+}
+capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started_pids
+  local skip_repos="${ROT_SKIP:-}" skip_issues="${ROT_DISPATCHED:-}" verdict entered disp refused run_pid lane_started=0 refusals=0
+  # The repos that started a run in this round. The cursor alone is not enough: a free
+  # repo goes before a busy one, so a repo whose runs end at once would win every pass.
+  local had_turn="${ROT_STARTED:-}" rounds=0
+  lane=0
+  while [ "$lane" -lt "$LANE_PASSES" ]; do
+    lane=$((lane + 1))
+    # pass: the dispatcher's pass label, distinct across refused passes and rounds, where
+    # `lane` is the count against LANE_PASSES.
+    pass_label="$((lane + refusals + rounds))"
+    rm -f "$PASS_FILE" 2>/dev/null || true
+    run_capacity_pass "$skip_repos${had_turn:+ $had_turn}" "$skip_issues" "$@"
+    rc=$?
+    tick_goes_on || break
+    verdict="$(cat "$PASS_FILE" 2>/dev/null)"
+    if stale_readvance; then lane=$((lane - 1)); continue; fi
+    entered="$(printf '%s' "$verdict" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
+    disp="$(printf '%s' "$verdict" | sed -n 's/.*dispatched=\(ASK-[0-9]*\).*/\1/p')"
+    refused="$(printf '%s' "$verdict" | sed -n 's/.*refused=\(ASK-[-,ASK0-9]*\).*/\1/p' | tr ',' ' ')"
+    if [ -n "$disp" ]; then
+      started=$((started + 1)); lane_started=$((lane_started + 1))
+      had_turn="${had_turn:+$had_turn }$entered"
+      skip_issues="${skip_issues:+$skip_issues }$disp"
+      run_pid="$(printf '%s' "$verdict" | sed -n 's/.* pid=\([0-9][0-9]*\).*/\1/p')"
+      [ -z "$run_pid" ] || started_pids="${started_pids:+$started_pids }$run_pid"
+      continue
+    fi
+    if [ -z "$entered" ]; then
+      # "entered=" with no name: there is capacity, and no repo is left in this round.
+      case "$verdict" in entered=*) ;; *) break ;; esac
+      [ -n "$had_turn" ] || break
+      had_turn=""; rounds=$((rounds + 1)); lane=$((lane - 1))
+      continue
+    fi
+    # Every ticket that cannot start is named, so the repo stays (ASK-7444). FILL_MAX bounds it; past
+    # that the repo is left out as below.
+    case "$verdict" in *" ask_on=1"*)
+      if [ "$refusals" -lt "${FILL_MAX:-16}" ]; then
+        skip_issues="${skip_issues:+$skip_issues }$refused"
+        refusals=$((refusals + 1)); lane=$((lane - 1))
+        continue
+      fi ;;
+    esac
+    # A PARALLEL-GATE REFUSAL IS FREE AND MOVES ON (ASK-7444 part c). Measured
+    # 2026-12-20 to 12-21: 10 ticks ended with LANE_PASSES used up and 2 to 27 lanes
+    # free, 45 of their 80 passes refusals ("share files", "declares no files"),
+    # most in ASK_AI_consultant, whose file-less tickets were offered one by one
+    # while every repo behind it waited. The repo is left out for the tick (that is
+    # what bounds the loop: each refusal removes one repo), and the refused pass
+    # gives its lane back. FILL_MAX still caps the refusals a tick can spend.
+    skip_repos="${skip_repos:+$skip_repos }$entered"
+    if [ -n "$refused" ]; then
+      skip_issues="${skip_issues:+$skip_issues }$refused"
+      if [ "$refusals" -lt "${FILL_MAX:-16}" ]; then
+        refusals=$((refusals + 1)); lane=$((lane - 1))
+      fi
+    fi
+  done
+  say "capacity fill: $lane_started extra run(s) in $lane pass(es), $refusals refused ticket(s) not counted, $rounds new round(s) not counted"
+}
+# --- CAPACITY FILL:END ---
+# The markers are load-bearing: test-dispatch-capacity-lanes.sh cuts this block
+# out and sources it.
+lane=0
+[ "$rc" = "0" ] && capacity_fill "$@"
+exit "$rc"

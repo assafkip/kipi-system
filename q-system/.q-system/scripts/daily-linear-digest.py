@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One Slack message a day: what closed, what opened, what could not be worked.
+"""One Telegram message a day: what closed, what opened, what could not be worked.
 
 Founder-directed 2026-08-13: "I want to create a mechanism that pings me once a day
 on slack with which linear issues were closed today -- what they are about / New
@@ -26,6 +26,15 @@ about, and shipping it inside a status digest would be absurd.
 **The send is verified, not assumed.** `slack-notify.sh` is a silent no-op that
 still exits 0 when no webhook resolves. So delivery is recorded separately from the
 attempt, and a run that could not deliver says so on stdout where launchd logs it.
+
+## What his phone shows (ASK-4479 S2)
+
+Plain counts: closed, opened, and each "could not be worked" bucket in plain words.
+The full list (ids, titles, the worker's own lines) is saved to his app Chat and the
+phone line carries the link. Chief's phone gate refuses ids, PR numbers, paths, test
+names, dashes and long lines, and it refused the old whole-list message every day:
+it reached nobody and became a Sana ticket. Both texts come from one `collect()`, so
+they cannot disagree.
 
 ## Its own deadman is the founder
 
@@ -120,6 +129,7 @@ def fetch(since_iso: str):
 BLOCKED_PATTERNS = (
     re.compile(r"\d+ issue\(s\) held at needs-scope[^\n]*"),
     re.compile(r"\d+ issue\(s\) held at blocked:[^\n]*"),
+    re.compile(r"\d+ issue\(s\) held at step0:already-built[^\n]*"),
     re.compile(r"\d+ ready-shaped issue\(s\) skipped as out-of-repo[^\n]*"),
     # ASK-729. These two are the "whether or not it is fully fixed" half: while
     # cross-repo dispatch stays held, the digest still has to say how much work is
@@ -129,8 +139,9 @@ BLOCKED_PATTERNS = (
     # ASK-840. The third bucket: the checkout exists, and repo-preflight refuses
     # entry anyway. It needs its own line here because the response differs from
     # both neighbours -- a routine skip resolves on a later rotation turn, an
-    # unreachable repo needs a clone, and this one needs a cure or is permanent
-    # (a client engagement repo is refused forever, whatever its name resolves to).
+    # unreachable repo needs a clone, and this one needs a cure, a decision, or a
+    # change outside the repo (a GitHub plan with no protection toggle). Client
+    # repos used to be refused here forever; RULE-2026-10-30-A reversed that.
     re.compile(r"\d+ ready-shaped issue\(s\) REFUSED by preflight[^\n]*"),
     re.compile(r"\d+ repo\(s\) HELD \(cross-repo gh scoping[^\n]*"),
 )
@@ -148,20 +159,21 @@ def blocked_today(window: tuple):
     # which is not an error and must not blank the whole section.
     if not WORKER_LOG.exists():
         return [], f"no worker log at {WORKER_LOG}"
-    chunks = []
+    logs = []
     for src in BLOCKED_SOURCES:
         if not src.exists():
             continue
         try:
-            chunks.append(src.read_text(encoding="utf-8", errors="replace"))
+            logs.append(open(src, encoding="utf-8", errors="replace"))
         except Exception as exc:  # noqa: BLE001
             return [], f"unreadable log {src}: {exc}"
-    text = "\n".join(chunks)
+    # One line in memory at a time (ASK-7562): read whole, a 191 MB log took 1.9 GB.
+    lines = (l for log in logs for raw in log for l in raw.splitlines())
     # LAST occurrence per pattern, not every one. The worker runs several times a
     # day and each run logs its own counts, so listing them all showed "44 skipped"
     # and "45 skipped" as if they were two facts. They are one fact, measured twice.
     latest = {}
-    for line in text.splitlines():
+    for line in lines:
         # A TIME RANGE, not a date prefix. Two clocks were in play and neither was
         # wrong alone: the logs stamp UTC, the reader lives in local time. Matching a
         # UTC prefix while labelling the message with the local date reported a
@@ -193,7 +205,25 @@ def _section(title, rows, error, fmt):
         [f"  ...and {len(rows) - 15} more"] if len(rows) > 15 else [])
 
 
-def build(now: dt.datetime):
+#: Plain words for each BLOCKED_PATTERNS entry, same order. A parallel tuple, so the
+#: check below turns a length mismatch into an error at import: every test that loads
+#: this file goes red (test_digest_blocked_wording_cannot_drift), where before it was an
+#: IndexError inside the 4pm run that no test reached (PR #749 review, minor).
+BLOCKED_PLAIN = (
+    "Need a clearer spec",
+    "Waiting on something the runner cannot grant itself",
+    "Already built, held until the label comes off",
+    "In another repo, skipped here",
+    "In repos this Mac has no copy of",
+    "Refused by the repo safety check",
+    "Repos on hold",
+)
+if len(BLOCKED_PLAIN) != len(BLOCKED_PATTERNS):
+    raise RuntimeError(f"BLOCKED_PLAIN has {len(BLOCKED_PLAIN)} wordings for "
+                       f"{len(BLOCKED_PATTERNS)} BLOCKED_PATTERNS; add the new pattern's plain words")
+
+
+def collect(now: dt.datetime) -> dict:
     # MATCH THE LOG'S OWN CLOCK. `linear-worker.log` and `dispatch.log` prefix every
     # line with a UTC stamp (`date -u`), and this compared them against the LOCAL
     # date. Measured 2026-08-13 21:5x PDT: local said 2026-08-13 while the logs were
@@ -210,7 +240,14 @@ def build(now: dt.datetime):
 
     closed, opened, api_err = fetch(since_iso)
     blocked, log_err = blocked_today(window)
+    return {"now": now, "local_day": local_day, "closed": closed, "opened": opened,
+            "blocked": blocked, "api_err": api_err, "log_err": log_err}
 
+
+def render(c: dict) -> str:
+    """The full list, saved to his app Chat. Ids and the worker's own words stay here."""
+    now, local_day, api_err, log_err = c["now"], c["local_day"], c["api_err"], c["log_err"]
+    closed, opened, blocked = c["closed"], c["opened"], c["blocked"]
     lines = [f"*Linear daily* {local_day} (as of {now.strftime('%H:%M %Z')})", ""]
     lines += _section("Closed today", closed, api_err,
                       lambda n: f"{n['identifier']} {n['title'][:90]}")
@@ -219,61 +256,52 @@ def build(now: dt.datetime):
                       lambda n: f"{n['identifier']} {n['title'][:90]}")
     lines.append("")
     lines += _section("Tried, could not be worked", blocked, log_err, lambda s: s)
-    return "\n".join(lines), (api_err or log_err)
+    return "\n".join(lines)
 
 
-def send(message: str):
-    """POST to the Slack webhook and read SLACK'S answer, not an exit code.
+def phone(c: dict) -> str:
+    """The line his phone shows: counts in plain words, nothing chief refuses."""
+    if c["api_err"]:
+        lines = ["Linear today: the issue list could not be read."]
+    else:
+        lines = [f"Linear today: {len(c['closed'])} closed, {len(c['opened'])} opened."]
+    if c["log_err"]:
+        lines.append("Could not be worked: the worker log could not be read.")
+    elif not c["blocked"]:
+        lines.append("Could not be worked: none.")
+    else:
+        lines.append("Could not be worked:")
+        for row in c["blocked"]:
+            i = next((k for k, pat in enumerate(BLOCKED_PATTERNS) if pat.search(row)), None)
+            label = BLOCKED_PLAIN[i] if i is not None else "Other"
+            lines.append(f"{label}: {re.match(r'[0-9]+', row).group(0)}")
+    return "\n".join(lines)
 
-    ## Why this does not use slack-notify.sh
 
-    That script does not send to Slack. It was repointed 2026-08-10 to file Linear
-    tickets ("I dont want to see any of these. Any of the ones that need attention
-    should go to Sana - not me") and its own header says so: "THE NAME IS NOW WRONG
-    ON PURPOSE... Nothing in this file sends to Slack."
+def build(now: dt.datetime):
+    c = collect(now)
+    return render(c), (c["api_err"] or c["log_err"])
 
-    The first version of this digest called it, got exit 0, and recorded
-    `delivered_claim: True`. It had filed ASK-724 -- a status digest as a Linear
-    ticket. Exit 0 meant "ticket opened", which is a true statement about a
-    different action than the one intended.
 
-    ## Why routing a DIGEST to Slack does not reopen the 2026-08-10 decision
+def send(message: str, detail: str | None = None):
+    """Delegate to founder_notify.deliver(). Verified by chief's answer, not the exit code.
 
-    That decision was about an alert FLOOD: #general carried 100 messages in four
-    and a half hours, 86 of them from two emitters, burying four security reverts
-    and a dead job. This is one curated message a day, founder-requested
-    2026-08-13, and it is not on the alert path -- alerts still go to Linear.
-    Do not "fix" this back by pointing it at slack-notify.sh.
+    RULE-2026-11-11-A (ASK-4479): this digest used to post to Slack, first by its
+    own webhook (retired 2026-08-19, which left eleven days of a correct 4pm digest
+    delivered nowhere, ASK-1178), then through the shared Slack chokepoint. Slack is
+    gone from the fleet. Delivery is Telegram through chief, and `deliver()` returns
+    chief's own verdict so the result recorded below is what was said, not what was
+    intended.
 
-    Slack answers HTTP 200 with the literal body `ok` on success and 200 with an
-    error string on some failures, so the BODY is checked, not the status alone.
+    Still not `slack-notify.sh`. That is the fleet ALERT path; it files a Linear
+    ticket for Sana. The first version of this digest called it, got exit 0, and
+    recorded `delivered_claim: True` having filed ASK-724, a status digest as a
+    Linear ticket. Do not "fix" this back.
     """
-    hook_path = Path(os.environ.get("KIPI_SLACK_WEBHOOK_FILE",
-                                    os.path.expanduser("~/.config/kipi/slack-webhook")))
-    hook = os.environ.get("KIPI_SLACK_WEBHOOK") or (
-        hook_path.read_text(encoding="utf-8").strip() if hook_path.is_file() else "")
-    if not hook:
-        return {"delivered": False, "reason": f"no webhook (env or {hook_path})"}
-    if not hook.startswith("https://hooks.slack.com/"):
-        return {"delivered": False, "reason": "webhook is not a Slack incoming-webhook URL"}
-
-    import urllib.error
-    import urllib.request
-    req = urllib.request.Request(
-        hook, data=json.dumps({"text": message}).encode(),
-        headers={"Content-Type": "application/json"}, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            body = resp.read().decode(errors="replace").strip()
-            code = resp.status
-    except urllib.error.HTTPError as exc:
-        return {"delivered": False, "http": exc.code,
-                "body": exc.read().decode(errors="replace")[:120]}
-    except Exception as exc:  # noqa: BLE001
-        return {"delivered": False, "reason": f"{type(exc).__name__}: {str(exc)[:120]}"}
-    # Slack's own word for success. Anything else is a failure however green the
-    # status line looks.
-    return {"delivered": body == "ok", "http": code, "body": body[:120]}
+    spec = importlib.util.spec_from_file_location("founder_notify", HERE / "founder_notify.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.deliver(message, detail=detail)
 
 
 def main() -> int:
@@ -282,12 +310,15 @@ def main() -> int:
     args = ap.parse_args()
 
     now = dt.datetime.now().astimezone()
-    message, degraded = build(now)
+    c = collect(now)
+    message, degraded = render(c), (c["api_err"] or c["log_err"])
+    line = phone(c)
     print(message)
+    print(f"\n[phone] {line}")
     if args.dry_run:
         print("\n[dry-run] nothing sent")
         return 0
-    result = send(message)
+    result = send(line, detail=message)
     print(f"\n[send] {result}")
     if not result.get("delivered"):
         # Never exit 0 on an undelivered digest. That is the whole defect this

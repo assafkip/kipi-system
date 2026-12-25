@@ -156,6 +156,21 @@ export KIPI_SLACK_WEBHOOK=""
 export HOME="$WORK/home"
 export CALLS_LOG="$WORK/calls.log"
 
+# THE DRAFTER BILLS A FLEET KEY THROUGH THE DOOR (ASK-4311). The door puts a stub
+# under the temp root in fixture mode by itself, so the real Keychain is never
+# asked; with no fixture key it would refuse every draft (exit 4). So: a fake key,
+# a facts file that makes key 1 billable, and every ledger inside $WORK.
+export KIPI_FLEET_FAKE_KEY_1="fixture-fleet-key"
+export KIPI_FLEET_SPEND_LEDGER="$WORK/fleet-spend.jsonl" KIPI_FLEET_EVENTS="$WORK/fleet-events.jsonl"
+export KIPI_FLEET_STATE="$WORK/fleet-state.json" KIPI_FLEET_API_FACTS="$WORK/fleet-api.json"
+python3 - "$KIPI_FLEET_API_FACTS" <<'PY'
+import datetime, json, sys
+end = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=20)
+row = {"monthly_credit_usd": 200, "auto_reload_off_confirmed_at": "2026-11-10T21:00:00Z",
+       "current_cycle_expires_utc": end.strftime("%Y-%m-%dT%H:%M:%SZ")}
+json.dump({"keys": {"1": row, "2": dict(row)}}, open(sys.argv[1], "w"))
+PY
+
 # --- harness ----------------------------------------------------------------
 reset() {
   : > "$WORK/requests.log"; : > "$WORK/updates.jsonl"; : > "$WORK/calls.log"
@@ -238,7 +253,7 @@ reset
 # written BELOW the DoR vanished on every redraft (codex-review finding-1).
 TRAILING_SECTION='## Notes
 
-Chris asked for this before the Friday call. Do not drop that.'
+Sam asked for this before the Friday call. Do not drop that.'
 python3 - "$WORK/board.json" "$FOUNDER_TEXT" "$BAD_DOR" "$TRAILING_SECTION" <<'PY'
 import json, sys
 path, founder, dor, trailing = sys.argv[1:5]
@@ -263,7 +278,7 @@ inp = ups[-1]["input"]
 desc = inp["description"]
 print("update")
 print("prefix-kept" if founder in desc else "prefix-LOST")
-print("trailing-kept" if "Chris asked for this" in desc else "trailing-DELETED")
+print("trailing-kept" if "Sam asked for this" in desc else "trailing-DELETED")
 print("one-dor" if desc.count("## Definition of Ready") == 1 else
       "dor-count-%d" % desc.count("## Definition of Ready"))
 print("rewritten" if "304 spillover" not in desc else "stale-dor-still-there")
@@ -281,7 +296,7 @@ else:
     print("others-untouched" if "L-sana" not in removed else "others-REMOVED")
 PY
 V="$(cat "$WORK/verdict.txt")"
-check3() { if printf '%s' "$V" | grep -qx "$1"; then ok "$2"; else bad "$2" "verdict was: $(printf '%s' "$V" | tr '\n' ' ')"; fi; }
+check3() { if grep -qx "$1" <<<"$V"; then ok "$2"; else bad "$2" "verdict was: $(printf '%s' "$V" | tr '\n' ' ')"; fi; }
 check3 prefix-kept      "redraft preserves the founder text above the DoR"
 check3 trailing-kept    "redraft preserves the human section BELOW the DoR"
 check3 one-dor          "redraft leaves exactly ONE Definition of Ready section"
@@ -289,7 +304,7 @@ check3 rewritten        "the refused DoR body is gone, not appended to"
 check3 counter-1        "the first redraft records redrafts=1, not the cap"
 check3 label-dropped    "the needs-scope label is removed on success"
 check3 others-untouched "removal is scoped to that label, not a full set replacement"
-if printf '%s' "$V" | grep -qx full-replacement-used; then
+if grep -qx full-replacement-used <<<"$V"; then
   bad "removal does not send a full labelIds replacement" "labelIds was sent"
 else
   ok "removal does not send a full labelIds replacement"
@@ -333,7 +348,7 @@ ids = inp.get("labelIds")
 print("label-held" if ids is None or "L-needs" in ids else "label-dropped-at-cap")
 PY
 V4="$(cat "$WORK/verdict4.txt")"
-check4() { if printf '%s' "$V4" | grep -qx "$1"; then ok "$2"; else bad "$2" "verdict was: $(printf '%s' "$V4" | tr '\n' ' ')"; fi; }
+check4() { if grep -qx "$1" <<<"$V4"; then ok "$2"; else bad "$2" "verdict was: $(printf '%s' "$V4" | tr '\n' ' ')"; fi; }
 check4 terminal-recorded "the cap is recorded on the issue as a terminal"
 check4 rationale-written "the terminal carries a written rationale, not a flag"
 check4 label-held        "the label is NOT dropped at the cap (it really is unscoped)"
@@ -564,7 +579,7 @@ else
 fi
 # The counter this job DOES own still has to land, or the fix above would pass by
 # simply never writing a marker at all.
-if printf '%s' "$DESC10" | grep -q '<!-- kipi-dor: redrafts=1 -->'; then
+if grep -q '<!-- kipi-dor: redrafts=1 -->' <<<"$DESC10"; then
   ok "the owned counter slot is still written on the redraft"
 else
   bad "the owned counter slot is still written on the redraft" \
@@ -622,7 +637,7 @@ reset
 # that predates it. Same class as case 3, except the edit lands mid-run.
 LATE_NOTE='## Notes
 
-Chris added this while the drafter was still thinking. Do not drop it.'
+Sam added this while the drafter was still thinking. Do not drop it.'
 python3 - "$WORK/board.json" "$WORK/live.json" "$FOUNDER_TEXT" "$BAD_DOR" "$LATE_NOTE" <<'PY'
 import json, sys
 board, live, founder, dor, note = sys.argv[1:6]
@@ -639,13 +654,13 @@ json.dump([dict(issue, description=issue["description"] + "\n\n" + note)],
 PY
 run_drafter --limit 5 --apply
 DESC12="$(written_desc)"
-if [ -n "$DESC12" ] && printf '%s' "$DESC12" | grep -q 'Chris added this while the drafter'; then
+if [ -n "$DESC12" ] && grep -q 'Sam added this while the drafter' <<<"$DESC12"; then
   ok "a note added mid-run survives the redraft that lands after it"
 else
   bad "a note added mid-run survives the redraft that lands after it" \
       "written description was: $(printf '%s' "$DESC12" | tr '\n' '|' | cut -c1-240)"
 fi
-if printf '%s' "$DESC12" | grep -q 'triage all 304 spillover items'; then
+if grep -q 'triage all 304 spillover items' <<<"$DESC12"; then
   bad "the stale DoR is gone, not carried through" \
       "the refused DoR text is still in the written description"
 else
@@ -681,7 +696,7 @@ json.dump([{
 PY
 run_drafter --limit 5
 STATUS="$(grep '^dor-drafter 2' "$WORK/out.txt" || true)"
-if printf '%s' "$STATUS" | grep -qE '2 issue\(s\) need a Definition of Ready'; then
+if grep -qE '2 issue\(s\) need a Definition of Ready' <<<"$STATUS"; then
   bad "the status line counts only the issues that actually lack a DoR" \
       "claimed all 2 need one, but ASK-913 already has one: $STATUS"
 else
@@ -689,8 +704,8 @@ else
 fi
 # Positive on BOTH numbers, so the check cannot be satisfied by dropping the
 # claim instead of correcting it: 1 of the 2 genuinely lacks a DoR, 1 is a redrive.
-if printf '%s' "$STATUS" | grep -q '1 lacking a Definition of Ready' &&
-   printf '%s' "$STATUS" | grep -q '1 needs-scope redrive'; then
+if grep -q '1 lacking a Definition of Ready' <<<"$STATUS" &&
+   grep -q '1 needs-scope redrive' <<<"$STATUS"; then
   ok "the redrive candidates are still counted, separately"
 else
   bad "the redrive candidates are still counted, separately" \
@@ -707,7 +722,7 @@ reset
 # and it requires a heading at line start.
 MENTION_TEXT='I have not had time to write the ## Definition of Ready for this yet.
 
-Some context that must survive: the Friday call with Chris is the deadline.'
+Some context that must survive: the Friday call with Sam is the deadline.'
 python3 - "$WORK/board.json" "$MENTION_TEXT" "$BAD_DOR" <<'PY'
 import json, sys
 path, mention, dor = sys.argv[1:4]
@@ -800,13 +815,13 @@ json.dump([dict(issue, description=desc + "\n\n" + note)], open(live, "w"))
 PY
 run_drafter --limit 5 --apply
 DESC17="$(written_desc)"
-if printf '%s' "$DESC17" | grep -q 'Must survive the terminal write'; then
+if grep -q 'Must survive the terminal write' <<<"$DESC17"; then
   ok "a note added mid-run survives the TERMINAL write"
 else
   bad "a note added mid-run survives the TERMINAL write" \
       "written description was: $(printf '%s' "$DESC17" | tr '\n' '|' | cut -c1-260)"
 fi
-if printf '%s' "$DESC17" | grep -q 'Redraft cap reached'; then
+if grep -q 'Redraft cap reached' <<<"$DESC17"; then
   ok "the terminal rationale is still written"
 else
   bad "the terminal rationale is still written" \
@@ -831,13 +846,13 @@ json.dump([{
 PY
 STUB_MODE=fail run_drafter --limit 5 --apply
 CLOSING="$(grep '^dor-drafter: drafted' "$WORK/out.txt" || true)"
-if printf '%s' "$CLOSING" | grep -q 'still lack a DoR'; then
+if grep -q 'still lack a DoR' <<<"$CLOSING"; then
   bad "the closing line does not claim a redrive issue lacks a DoR" \
       "closing line was: $CLOSING"
 else
   ok "the closing line does not claim a redrive issue lacks a DoR"
 fi
-if printf '%s' "$CLOSING" | grep -q '1 needs-scope redrive'; then
+if grep -q '1 needs-scope redrive' <<<"$CLOSING"; then
   ok "the closing line counts the unfinished redrive as a redrive"
 else
   bad "the closing line counts the unfinished redrive as a redrive" \
@@ -953,13 +968,13 @@ json.dump([dict(issue,
 PY
 run_drafter --limit 5 --apply
 CLOSING21="$(grep '^dor-drafter: drafted' "$WORK/out.txt" || true)"
-if printf '%s' "$CLOSING21" | grep -q '0 still queued'; then
+if grep -q '0 still queued' <<<"$CLOSING21"; then
   ok "a concurrently-completed issue leaves the queued count"
 else
   bad "a concurrently-completed issue leaves the queued count" \
       "closing line was: $CLOSING21"
 fi
-if printf '%s' "$CLOSING21" | grep -q 'completed by another writer'; then
+if grep -q 'completed by another writer' <<<"$CLOSING21"; then
   ok "the closing line says where that issue went"
 else
   bad "the closing line says where that issue went" \
@@ -1022,7 +1037,7 @@ json.dump([{
 PY
 run_drafter --limit 5 --apply
 DESC23="$(written_desc)"
-if printf '%s' "$DESC23" | grep -q 'TAIL-SENTINEL-DO-NOT-DROP'; then
+if grep -q 'TAIL-SENTINEL-DO-NOT-DROP' <<<"$DESC23"; then
   ok "the tail of a >3000 char DoR survives terminalisation"
 else
   bad "the tail of a >3000 char DoR survives terminalisation" \
@@ -1087,13 +1102,13 @@ json.dump([dict(issue,
 PY
 run_drafter --limit 5 --apply
 CLOSING25="$(grep '^dor-drafter: drafted' "$WORK/out.txt" || true)"
-if printf '%s' "$CLOSING25" | grep -q '1 still queued'; then
+if grep -q '1 still queued' <<<"$CLOSING25"; then
   ok "an issue still wearing needs-scope stays in the remaining count"
 else
   bad "an issue still wearing needs-scope stays in the remaining count" \
       "closing line was: $CLOSING25"
 fi
-if printf '%s' "$CLOSING25" | grep -q 'completed by another writer'; then
+if grep -q 'completed by another writer' <<<"$CLOSING25"; then
   bad "it is not reported as completed by another writer" \
       "closing line was: $CLOSING25"
 else
@@ -1135,7 +1150,7 @@ else
   bad "the duplicate terminal write is skipped" \
       "it wrote: $(written_desc | tr '\n' '|' | cut -c1-200)"
 fi
-if printf '%s' "$CLOSING26" | grep -q '0 still queued'; then
+if grep -q '0 still queued' <<<"$CLOSING26"; then
   ok "a terminalised issue is NOT counted as still queued despite keeping the label"
 else
   bad "a terminalised issue is NOT counted as still queued despite keeping the label" \
@@ -1173,7 +1188,7 @@ else
   bad "the terminal is not written over the operator's reset" \
       "it wrote: $(written_desc | tr '\n' '|' | cut -c1-200)"
 fi
-if printf '%s' "$CLOSING27" | grep -q '1 still queued'; then
+if grep -q '1 still queued' <<<"$CLOSING27"; then
   ok "the reset issue stays in the remaining count"
 else
   bad "the reset issue stays in the remaining count" \

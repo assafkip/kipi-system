@@ -367,6 +367,313 @@ run_engine "$ENGINE" "$T/rt-only.json" "$T"
 check "settings.json without template pair refused" 2 "without the settings-template.json pair" "$RC" "$OUT"
 rm -r "$T"
 
+# ------------------------- 8c. an INSTANCE has no template to pair with (ASK-3685)
+# Measured 2026-11-06: 0 of 21 registered instances carry a settings-template.json,
+# so the both-or-neither rule above refused EVERY instance settings.json edit and
+# two ready hooks (consulting's gate-draft, [client]' case gate) had no lawful
+# path in. kipi update keeps instance-added hooks (kipi-settings-merge.py unions
+# them), so the pair rule's reason does not hold where there is no template.
+# The skeleton is told apart by instance-registry.json, the same marker
+# instance-automation-guard.py reads.
+mk_instance_hook_proposal() {  # <out.json> [extra edit JSON]
+  cat > "$1" <<JSON
+{
+  "schema_version": 1, "slug": "instance-hook", "reason": "wire an instance-owned hook",
+  "edits": [
+    { "file": ".claude/settings.json", "op": "insert_after",
+      "anchor": "\"PostToolUse\": [",
+      "insert": "\n      {\n        \"matcher\": \"Bash\",\n        \"hooks\": [ { \"type\": \"command\", \"command\": \"python3 \\\\\"\$CLAUDE_PROJECT_DIR/q-inst/gate.py\\\\\"\" } ]\n      },",
+      "reason": "instance gate" }${2:-}
+  ]
+}
+JSON
+}
+T=$(mktemp -d); mk_fixture "$T"
+rm "$T/settings-template.json"
+mkdir -p "$T/q-inst"; echo "print('gate')" > "$T/q-inst/gate.py"
+mk_instance_hook_proposal "$T/inst.json"
+run_engine "$ENGINE" "$T/inst.json" "$T"
+check "instance with no template: settings.json edit applies" 0 "OK applied instance-hook" "$RC" "$OUT"
+if grep -q 'q-inst/gate.py' "$T/.claude/settings.json" \
+   && python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$T/.claude/settings.json"; then
+  ok "instance hook landed and settings.json still parses"
+else bad "instance hook missing or settings.json invalid"; fi
+if [ ! -e "$T/settings-template.json" ]; then
+  ok "instance apply created no template"
+else bad "instance apply created a settings-template.json"; fi
+# The log is where an operator learns which spelling survives the fleet merge.
+# Fleet review 2 on PR #615: it promised path identity for any
+# "$CLAUDE_PROJECT_DIR/<path>", but a path under q-system/ is keyed by basename.
+if grep -q 'outside q-system/' "$T/q-system/output/claude-changes/apply.log"; then
+  ok "instance-mode log names the q-system/ carve-out"
+else bad "instance-mode log omits that a q-system/ path is keyed by basename"; fi
+rm -r "$T"
+
+# The skeleton with its template missing is NOT an instance: still refused.
+T=$(mktemp -d); mk_fixture "$T"
+rm "$T/settings-template.json"
+echo '{}' > "$T/instance-registry.json"
+mkdir -p "$T/q-inst"; echo "print('gate')" > "$T/q-inst/gate.py"
+mk_instance_hook_proposal "$T/inst.json"
+SUM=$(shasum -a 256 "$T/.claude/settings.json" | awk '{print $1}')
+run_engine "$ENGINE" "$T/inst.json" "$T"
+check "skeleton missing its template: settings.json edit still refused" 2 "without the settings-template.json pair" "$RC" "$OUT"
+if [ "$SUM" = "$(shasum -a 256 "$T/.claude/settings.json" | awk '{print $1}')" ]; then
+  ok "skeleton refusal left settings.json untouched"
+else bad "skeleton refusal modified settings.json"; fi
+rm -r "$T"
+
+# An instance may not bootstrap a template through the instance path: a template
+# would turn sync-check on in a tree whose runtime file kipi update owns.
+T=$(mktemp -d); mk_fixture "$T"
+rm "$T/settings-template.json"
+mkdir -p "$T/q-inst"; echo "print('gate')" > "$T/q-inst/gate.py"
+mk_instance_hook_proposal "$T/inst.json" ',
+    { "file": "settings-template.json", "op": "create_file", "insert": "{}\n", "reason": "bootstrap" }'
+run_engine "$ENGINE" "$T/inst.json" "$T"
+check "instance may not create a settings-template.json" 2 "instance carries no settings-template.json" "$RC" "$OUT"
+if [ ! -e "$T/settings-template.json" ]; then
+  ok "refused bootstrap left no template behind"
+else bad "refused bootstrap left a template behind"; fi
+rm -r "$T"
+
+# A dangling settings-template.json symlink is not "no template": creating its
+# target under .claude/ would bootstrap one by another name (codex, PR #615).
+T=$(mktemp -d); mk_fixture "$T"
+rm "$T/settings-template.json"
+ln -s .claude/new-template.json "$T/settings-template.json"
+mkdir -p "$T/q-inst"; echo "print('gate')" > "$T/q-inst/gate.py"
+mk_instance_hook_proposal "$T/inst.json" ',
+    { "file": ".claude/new-template.json", "op": "create_file", "insert": "{}\n", "reason": "bootstrap by symlink" }'
+run_engine "$ENGINE" "$T/inst.json" "$T"
+check "dangling template symlink is not an instance" 2 "without the settings-template.json pair" "$RC" "$OUT"
+if [ ! -e "$T/.claude/new-template.json" ]; then
+  ok "dangling-symlink refusal created no template target"
+else bad "dangling-symlink refusal created the template target"; fi
+rm -r "$T"
+
+# The skeleton marker gets the same lexists rule as the template: a DANGLING
+# instance-registry.json symlink read as absent, so a skeleton whose template
+# went missing flipped into instance mode (fleet reviewer, PR #615, minor).
+T=$(mktemp -d); mk_fixture "$T"
+rm "$T/settings-template.json"
+ln -s missing-registry.json "$T/instance-registry.json"
+mkdir -p "$T/q-inst"; echo "print('gate')" > "$T/q-inst/gate.py"
+mk_instance_hook_proposal "$T/inst.json"
+SUM=$(shasum -a 256 "$T/.claude/settings.json" | awk '{print $1}')
+run_engine "$ENGINE" "$T/inst.json" "$T"
+check "dangling registry symlink: still the skeleton, edit refused" 2 "without the settings-template.json pair" "$RC" "$OUT"
+if [ "$SUM" = "$(shasum -a 256 "$T/.claude/settings.json" | awk '{print $1}')" ]; then
+  ok "dangling-registry refusal left settings.json untouched"
+else bad "dangling-registry refusal modified settings.json"; fi
+rm -r "$T"
+
+# The premise instance mode rests on, run end to end: a hook applied here must
+# survive the fleet merge that rebuilds settings.json from the SKELETON's
+# template. Until PR #615 it held only by luck (codex round 1): the merge keyed
+# hooks by basename, so these two names, one a template script and one a
+# retired script, were deduped and retired away. The merge script lives at the
+# skeleton root and does not reach instances, so there this case is skipped.
+# Ref hatch: SETTINGS_MERGE=<old merge, with kipi-retired-hooks.json beside it>.
+MERGE_SCRIPT="${SETTINGS_MERGE:-$SCRIPT_DIR/../../../../kipi-settings-merge.py}"
+TEMPLATE_REAL="$SCRIPT_DIR/../../../../settings-template.json"
+if [ -f "$MERGE_SCRIPT" ] && [ -f "$TEMPLATE_REAL" ]; then
+  T=$(mktemp -d); mk_fixture "$T"
+  rm "$T/settings-template.json"
+  mkdir -p "$T/q-inst" "$T/automation"
+  echo "print('gate')" > "$T/q-inst/token-guard.py"
+  echo "print('gate')" > "$T/automation/memory_autocapture.py"
+  cat > "$T/chain.json" <<'JSON'
+{
+  "schema_version": 1, "slug": "instance-hook-chain", "reason": "wire instance hooks whose names collide",
+  "edits": [
+    { "file": ".claude/settings.json", "op": "insert_after",
+      "anchor": "\"PostToolUse\": [",
+      "insert": "\n      {\n        \"matcher\": \"Edit|Write|MultiEdit|Bash\",\n        \"hooks\": [\n          { \"type\": \"command\", \"command\": \"python3 \\\"$CLAUDE_PROJECT_DIR/automation/memory_autocapture.py\\\"\" },\n          { \"type\": \"command\", \"command\": \"python3 \\\"$CLAUDE_PROJECT_DIR/q-inst/token-guard.py\\\"\" }\n        ]\n      },",
+      "reason": "instance gates" }
+  ]
+}
+JSON
+  run_engine "$ENGINE" "$T/chain.json" "$T"
+  check "instance hooks with colliding names apply" 0 "OK applied instance-hook-chain" "$RC" "$OUT"
+  python3 "$MERGE_SCRIPT" "$TEMPLATE_REAL" "$T/.claude/settings.json" >/dev/null 2>&1
+  if python3 - "$T/.claude/settings.json" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+cmds = [h.get("command", "") for ev in m.get("hooks", {}).values() for g in ev for h in g.get("hooks", [])]
+missing = [s for s in ("automation/memory_autocapture.py", "q-inst/token-guard.py")
+           if not any(s in c for c in cmds)]
+if missing:
+    sys.stderr.write("    dropped by the fleet merge: %s\n" % missing)
+sys.exit(1 if missing else 0)
+PY
+  then ok "applied instance hooks survive the fleet merge (template and retired name collisions)"
+  else bad "the fleet merge dropped an applied instance hook"; fi
+  rm -r "$T"
+else
+  echo "  SKIP: apply-then-merge chain (kipi-settings-merge.py is skeleton-only)"
+fi
+
+# ASK-4249 (voicegate K1a): the exit-2 existence guard lands through instance-mode
+# apply with NO new op and NO ratchet exemption. Scar it pins: the first design
+# was a harden op that rewrote a gate hook to fail closed, which needed a ratchet
+# exemption (a sanctioned way to make a hook string vanish). The additive guard
+# only ADDS a hook string, so the ratchet sees growth and nothing else.
+T=$(mktemp -d); mk_fixture "$T"
+rm "$T/settings-template.json"
+mkdir -p "$T/q-inst"; echo "print('gate')" > "$T/q-inst/voice-gate.py"
+python3 - "$T/guard.json" <<'PY2'
+import json, sys
+gate = 'if test -f "$CLAUDE_PROJECT_DIR/q-inst/voice-gate.py"; then python3 "$CLAUDE_PROJECT_DIR/q-inst/voice-gate.py"; fi'
+guard = 'test -f "$CLAUDE_PROJECT_DIR/q-inst/voice-gate.py" || { echo "voice-gate.py missing: the gate cannot run" >&2; exit 2; }'
+group = {"matcher": "Write", "hooks": [{"type": "command", "command": gate}, {"type": "command", "command": guard}]}
+insert = "\n      " + json.dumps(group) + ","
+json.dump({"schema_version": 1, "slug": "instance-guard", "reason": "gate plus its exit-2 existence guard",
+           "edits": [{"file": ".claude/settings.json", "op": "insert_after", "anchor": "\"PostToolUse\": [",
+                      "insert": insert, "reason": "guard beside the gate, same event and matcher"}]},
+          open(sys.argv[1], "w"))
+PY2
+run_engine "$ENGINE" "$T/guard.json" "$T"
+check "instance-mode apply accepts the exit-2 existence guard (ratchet sees growth only)" 0 "OK applied instance-guard" "$RC" "$OUT"
+if python3 - "$T/.claude/settings.json" <<'PY2'
+import json, sys
+post = json.load(open(sys.argv[1]))["hooks"]["PostToolUse"]
+cmds = [h["command"] for g in post for h in g["hooks"]]
+assert any("|| { echo" in c and "exit 2" in c for c in cmds), "guard not written"
+assert any("existing-lint.py" in c for c in cmds), "pre-existing hook lost"
+g = next(g for g in post if any("exit 2" in h["command"] for h in g["hooks"]))
+assert g["matcher"] == "Write" and any(h["command"].startswith("if test -f") for h in g["hooks"]), "guard not beside the gate hook"
+PY2
+then ok "guard landed beside the gate hook in the same PostToolUse matcher; existing hook kept"
+else bad "guard missing, misplaced, or an existing hook lost"; fi
+rm -r "$T"
+
+# ---------------------- 8d. the fleet merge and an apply never interleave (ASK-3880)
+# Instance mode made this engine a second writer of an instance's
+# .claude/settings.json, next to kipi-settings-merge.py on the fleet update path.
+# Apply held its flock; the merge took none. An apply that wrote between the
+# merge's read and its write was erased by the merge's stale write, while apply
+# had printed "OK applied" and the merge "hooks preserved". Both now flock the
+# .claude/ directory: apply in acquire_lock, the merge across its whole
+# read-modify-write, with a bounded wait. The holder below takes the lock through
+# apply's own acquire_lock, so a merge that locked anything else goes red here.
+# Ref hatch: SETTINGS_MERGE=<old merge> shows all three cases red.
+wait_pid() {  # wait_pid <pid> <seconds>: 0 when the process ended in time
+  local i=0
+  while kill -0 "$1" 2>/dev/null; do
+    [ "$i" -ge $(( $2 * 10 )) ] && return 1
+    python3 -c "import time; time.sleep(0.1)"; i=$((i+1))
+  done
+  return 0
+}
+hold_lock() {  # hold_lock <root> <seconds>: holds what apply holds, via apply's own acquire_lock
+  python3 - "$ENGINE" "$1" "$2" <<'PY' &
+import importlib.util, os, sys, time
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("apply_engine", sys.argv[1])
+engine = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(engine)
+held = engine.acquire_lock(sys.argv[2])
+open(os.path.join(sys.argv[2], "lock.held"), "w").close()
+time.sleep(float(sys.argv[3]))
+PY
+  HOLDER=$!
+  local i=0
+  while [ ! -e "$1/lock.held" ] && [ "$i" -lt 100 ]; do
+    python3 -c "import time; time.sleep(0.1)"; i=$((i+1))
+  done
+}
+if [ -f "$MERGE_SCRIPT" ] && [ -f "$TEMPLATE_REAL" ]; then
+  # Case A: an apply arrives while the merge is inside its read-modify-write.
+  # The merge runs from a copy whose kipi-retired-hooks.json is a FIFO. The merge
+  # opens that file after it reads settings.json and before it writes it, so the
+  # FIFO parks it exactly inside the window, with no test-only code in the merge.
+  T=$(mktemp -d); mk_fixture "$T"
+  rm "$T/settings-template.json"
+  mkdir -p "$T/q-inst" "$T/m"; echo "print('gate')" > "$T/q-inst/gate.py"
+  mk_instance_hook_proposal "$T/inst.json"
+  cp "$MERGE_SCRIPT" "$T/m/kipi-settings-merge.py"
+  mkfifo "$T/m/kipi-retired-hooks.json"
+  python3 "$T/m/kipi-settings-merge.py" "$TEMPLATE_REAL" "$T/.claude/settings.json" >"$T/merge.out" 2>&1 &
+  MERGER=$!
+  # Opening the write end blocks until the merge opens the read end: that is
+  # the signal the merge is past its reads. The feeder then waits for "go".
+  python3 - "$T" <<'PY' &
+import os, sys, time
+t = sys.argv[1]
+w = open(os.path.join(t, "m", "kipi-retired-hooks.json"), "w")
+open(os.path.join(t, "merge.parked"), "w").close()
+while not os.path.exists(os.path.join(t, "go")):
+    time.sleep(0.05)
+w.write('{"scripts": []}')
+w.close()
+PY
+  FEEDER=$!
+  i=0
+  while [ ! -e "$T/merge.parked" ] && [ "$i" -lt 100 ]; do
+    python3 -c "import time; time.sleep(0.1)"; i=$((i+1))
+  done
+  run_engine "$ENGINE" "$T/inst.json" "$T"
+  touch "$T/go"
+  if wait_pid "$MERGER" 15; then wait "$MERGER" 2>/dev/null || true
+  else kill "$MERGER" "$FEEDER" 2>/dev/null || true; fi
+  wait "$FEEDER" 2>/dev/null || true
+  [ -e "$T/merge.parked" ] || bad "the merge never reached its read-modify-write window"
+  landed=no; grep -q 'q-inst/gate.py' "$T/.claude/settings.json" && landed=yes
+  case "$RC:$landed" in
+    0:yes) ok "an apply during the merge landed and survived the merge" ;;
+    0:no)  bad "apply printed OK applied, then the merge's stale write erased its hook :: $OUT" ;;
+    2:no)  check "an apply during the merge is refused on the shared lock" 2 "(lock held)" "$RC" "$OUT" ;;
+    *)     bad "an apply during the merge: exit $RC, hook landed=$landed :: $OUT" ;;
+  esac
+  rm -r "$T"
+
+  # Case B: the merge arrives while an apply holds the lock. It must wait, then
+  # read the file the apply left, so the applied hook survives.
+  T=$(mktemp -d); mk_fixture "$T"
+  rm "$T/settings-template.json"
+  hold_lock "$T" 3
+  python3 - "$T/.claude/settings.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["hooks"]["PostToolUse"][0]["hooks"].append(
+    {"type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/q-inst/held.py\""})
+json.dump(s, open(sys.argv[1], "w"), indent=2)
+PY
+  python3 "$MERGE_SCRIPT" "$TEMPLATE_REAL" "$T/.claude/settings.json" >"$T/merge.out" 2>&1 &
+  MERGER=$!
+  python3 -c "import time; time.sleep(1)"
+  if kill -0 "$MERGER" 2>/dev/null; then ok "the merge waits while an apply holds the lock"
+  else bad "the merge ran while an apply held the lock"; fi
+  wait_pid "$MERGER" 15 || kill "$MERGER" 2>/dev/null || true
+  set +e; wait "$MERGER"; MRC=$?; set -e
+  wait "$HOLDER" 2>/dev/null || true
+  if [ "$MRC" = 0 ] && grep -q 'q-inst/held.py' "$T/.claude/settings.json" \
+     && grep -q 'token-guard.py' "$T/.claude/settings.json"; then
+    ok "after the wait the merge keeps the hook written under the lock"
+  else bad "after the wait: exit $MRC, held hook or template hooks missing :: $(cat "$T/merge.out")"; fi
+  rm -r "$T"
+
+  # Case C: the wait is bounded. A lock held past it fails the merge, loudly and
+  # without writing, so an unattended update can neither hang nor race.
+  T=$(mktemp -d); mk_fixture "$T"
+  rm "$T/settings-template.json"
+  hold_lock "$T" 6
+  SUM=$(shasum -a 256 "$T/.claude/settings.json" | awk '{print $1}')
+  set +e
+  MOUT=$(KIPI_SETTINGS_MERGE_LOCK_WAIT=1 python3 "$MERGE_SCRIPT" "$TEMPLATE_REAL" "$T/.claude/settings.json" 2>/dev/null)
+  MRC=$?
+  set -e
+  kill "$HOLDER" 2>/dev/null || true; wait "$HOLDER" 2>/dev/null || true
+  check "a lock held past the bounded wait fails the merge" 1 "NOT updated" "$MRC" "$MOUT"
+  if [ "$SUM" = "$(shasum -a 256 "$T/.claude/settings.json" | awk '{print $1}')" ]; then
+    ok "a merge that timed out on the lock wrote nothing"
+  else bad "a merge that timed out on the lock still wrote settings.json"; fi
+  rm -r "$T"
+else
+  echo "  SKIP: merge and apply lock (kipi-settings-merge.py is skeleton-only)"
+fi
+
 # --------------------------------------------- 9. gate break -> auto-revert
 # Deliberately ships a proposal that applies cleanly and passes the ratchet, but
 # wires a hook to a script that does not exist. hook-scripts-exist goes
@@ -447,7 +754,7 @@ cat > "$T/concurrent.json" <<'JSON'
 JSON
 SUM=$(shasum -a 256 "$T/.claude/rules/coding-standards.md" | awk '{print $1}')
 run_engine "$ENGINE" "$T/concurrent.json" "$T"
-check "concurrent apply refused" 2 "another apply is already running" "$RC" "$OUT"
+check "concurrent apply refused" 2 "(lock held)" "$RC" "$OUT"
 if [ "$SUM" = "$(shasum -a 256 "$T/.claude/rules/coding-standards.md" | awk '{print $1}')" ]; then
   ok "concurrent apply wrote nothing"
 else bad "concurrent apply mutated the file"; fi
@@ -686,6 +993,8 @@ if [ "$SUM" = "$(shasum -a 256 "$T/.claude/settings.json" | awk '{print $1}')" ]
   ok "replace on settings.json wrote nothing"
 else bad "replace MUTATED settings.json"; fi
 
+# Holds Sana's memory note agent-file-edits-need-new-ruled-section (ASK-7149): an agent
+# file takes a new ruled section via insert_before; replace on .claude/agents/ is refused.
 cat > "$T/rep-agent.json" <<'JSON'
 {
   "schema_version": 1, "slug": "replace-agent", "reason": "reach an agent file",
@@ -867,6 +1176,211 @@ cat > "$T/body-ok.json" <<'JSON'
 JSON
 run_engine "$ENGINE" "$T/body-ok.json" "$T"
 check "body of a frontmattered rule still editable" 0 "OK applied fix-body" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p. rescope: the ONE op that may move a rule's paths: list (ASK-6057).
+# 15j still holds for every other op. A rescope is bound to witness paths kept in
+# q-system/.q-system/rule-scope-witnesses.json, outside .claude/: every path a rule
+# governs must match the old scope AND the new one, and every path it spares must
+# not match the new one. Scar: one read under q-system/output/ pulled 9 rules,
+# 31,378 chars, because their scopes were wider than what they govern, and no
+# sanctioned route could narrow them.
+mk_witness() {  # mk_witness <root> <governs-json-list> <spares-json-list>
+  mkdir -p "$1/q-system/.q-system"
+  printf '{"schema_version": 1, "rules": {"advisory-rule.md": {"governs": %s, "spares": %s}}}\n' \
+    "$2" "$3" > "$1/q-system/.q-system/rule-scope-witnesses.json"
+}
+mk_rescope() {  # mk_rescope <file> <slug> <rule> <insert>
+  cat > "$1" <<JSON
+{ "schema_version": 1, "slug": "$2", "reason": "narrow the scope to what the rule governs",
+  "edits": [ { "file": ".claude/rules/$3", "op": "rescope", "insert": "$4", "reason": "r" } ] }
+JSON
+}
+body_of() { sed '1,/^---$/d' "$1" | sed '1,/^---$/d'; }
+
+T=$(mktemp -d); mk_fixture "$T"
+# The second spare is the slash case: a `*` that crossed `/` would match it.
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' \
+  '["q-system/output/plans/p-2026-11-30.md", "q-system/output/morning-log-old/archive.json"]'
+BODY_BEFORE=$(body_of "$T/.claude/rules/advisory-rule.md")
+mk_rescope "$T/rs.json" rescope-advisory advisory-rule.md 'q-system/output/morning-log-*.json'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p rescope with witnesses applies" 0 "OK applied rescope-advisory" "$RC" "$OUT"
+check_one_line "15p rescope" "$OUT"
+if grep -qx '  - "q-system/output/morning-log-\*.json"' "$T/.claude/rules/advisory-rule.md" \
+   && ! grep -q '"q-system/output/\*\*"' "$T/.claude/rules/advisory-rule.md" \
+   && grep -qx 'description: Advisory guidance for generated output' "$T/.claude/rules/advisory-rule.md"; then
+  ok "15p the paths: list is replaced and the description kept"
+else bad "15p paths: list not replaced as asked :: $(head -6 "$T/.claude/rules/advisory-rule.md")"; fi
+if [ "$BODY_BEFORE" = "$(body_of "$T/.claude/rules/advisory-rule.md")" ]; then
+  ok "15p the rule body is byte-identical"
+else bad "15p rescope changed the rule body"; fi
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p rescope re-run is already-applied" 0 "already-applied" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-b. no witness entry for the rule: refused, nothing written.
+T=$(mktemp -d); mk_fixture "$T"
+SUM=$(shasum -a 256 "$T/.claude/rules/advisory-rule.md" | awk '{print $1}')
+mk_rescope "$T/rs.json" rescope-nowit advisory-rule.md 'q-system/output/morning-log-*.json'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-b rescope without a witness file refused" 2 "witness" "$RC" "$OUT"
+[ "$SUM" = "$(shasum -a 256 "$T/.claude/rules/advisory-rule.md" | awk '{print $1}')" ] \
+  && ok "15p-b wrote nothing" || bad "15p-b MUTATED the rule"
+rm -r "$T"
+
+# 15p-c. the new scope drops a path the rule governs: that is switching it off.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json", "q-system/output/claims-2026-11-30.md"]' '[]'
+SUM=$(shasum -a 256 "$T/.claude/rules/advisory-rule.md" | awk '{print $1}')
+mk_rescope "$T/rs.json" rescope-drop advisory-rule.md 'q-system/output/morning-log-*.json'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-c rescope that drops a governed path refused" 2 "claims-2026-11-30.md" "$RC" "$OUT"
+[ "$SUM" = "$(shasum -a 256 "$T/.claude/rules/advisory-rule.md" | awk '{print $1}')" ] \
+  && ok "15p-c wrote nothing" || bad "15p-c SWITCHED THE RULE OFF for a governed path"
+rm -r "$T"
+
+# 15p-d. a governs witness the OLD scope never matched is not evidence of anything.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/canonical/decisions.md"]' '[]'
+mk_rescope "$T/rs.json" rescope-fake advisory-rule.md 'q-system/canonical/**'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+# "governs witness", not "old scope": the widening refusal also says "old scope",
+# so the looser substring stayed green with this guard deleted (review round 2).
+check "15p-d witness outside the old scope refused" 2 "governs witness" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-n. widening onto a GITIGNORED subtree (review round 2, major). The round-1
+# guard took its candidates from git ls-files, so an ignored subtree was invisible
+# and the widening applied. The guard now decides on the globs themselves.
+T=$(mktemp -d); mk_fixture "$T"
+git -C "$T" init -q
+printf 'q-system/output/**\n' > "$T/.gitignore"
+mkdir -p "$T/q-system/output/analyses"; echo x > "$T/q-system/output/analyses/a.md"
+git -C "$T" add -A >/dev/null 2>&1
+printf '{"schema_version": 1, "rules": {"advisory-rule.md": {"governs": ["q-system/output/morning-log-2026-11-30.json"], "spares": []}}}\n' \
+  > "$T/q-system/.q-system/rule-scope-witnesses.json"
+cat > "$T/.claude/rules/advisory-rule.md" <<'MD'
+---
+description: Advisory guidance for generated output
+paths:
+  - "q-system/output/morning-log-*.json"
+---
+
+# Advisory Rule
+
+Never publish a number whose source is not in this repo.
+MD
+mk_rescope "$T/rs.json" rescope-ignored advisory-rule.md 'q-system/output/morning-log-*.json\nq-system/output/analyses/**'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-n widening onto a gitignored subtree refused" 2 "widens" "$RC" "$OUT"
+
+# 15p-o. widening onto a directory that does not exist yet.
+mk_rescope "$T/rs.json" rescope-future advisory-rule.md 'q-system/output/morning-log-*.json\nq-system/not-yet/**'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-o widening onto a directory that does not exist refused" 2 "widens" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-e. the new scope still matches a path the proposal says it spares.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-spare advisory-rule.md 'q-system/output/*'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-e rescope that still matches a spared path refused" 2 "spare" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-i. the loader matches a glob against every PARENT directory too (gitignore
+# style): `q-system/*` matches the directory q-system/output and so every file
+# under it. Measured on a real `claude -p` read of an output/ plan, 2026-11-30:
+# folder-structure.md loaded through `q-system/*` after a rescope this engine
+# had passed with plain-glob semantics.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-parent advisory-rule.md 'q-system/*'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-i a scope reaching a spared path through its parent directory refused" 2 "spare" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-j. a glob with no slash matches a name at any depth (gitignore style).
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-basename advisory-rule.md 'morning-log-*.json\n*.md'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-j a slashless glob reaching a spared path at depth refused" 2 "spare" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-k. WIDENING (PR #960 review round 1, major). The witnesses only bound the
+# narrowing direction: any glob the spares list did not name applied at exit 0,
+# so rescope could put a rule back on every .py in the tree, the per-request
+# regression this op exists to remove. A rescope may only move a rule OFF paths:
+# every real file (git ls-files, or a walk outside a repo) and every witness that
+# the new scope matches must already match the old one.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+SUM=$(shasum -a 256 "$T/.claude/rules/advisory-rule.md" | awk '{print $1}')
+mk_rescope "$T/rs.json" rescope-widen advisory-rule.md 'q-system/output/morning-log-*.json\n**/*.py'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-k rescope that widens onto a real file refused" 2 "widens" "$RC" "$OUT"
+check_one_line "15p-k widening" "$OUT"
+[ "$SUM" = "$(shasum -a 256 "$T/.claude/rules/advisory-rule.md" | awk '{print $1}')" ] \
+  && ok "15p-k wrote nothing" || bad "15p-k WIDENED the rule"
+rm -r "$T"
+
+# 15p-l. a PURE narrowing (fewer glob lines, nothing added) must apply. The line
+# ratchet counted paths: lines as rule lines, so dropping a glob read as gutting
+# the rule and only a padded proposal could narrow (review round 1, minor).
+T=$(mktemp -d); mk_fixture "$T"
+cat > "$T/.claude/rules/two-scope.md" <<'MD'
+---
+description: Two scopes, one of them too wide
+paths:
+  - "q-system/output/**"
+  - "q-system/canonical/**"
+---
+
+# Two Scope Rule
+
+Decisions carry an origin tag.
+MD
+printf '{"schema_version": 1, "rules": {"two-scope.md": {"governs": ["q-system/canonical/decisions.md"], "spares": ["q-system/output/plans/p.md"]}}}\n' \
+  > "$T/q-system/.q-system/rule-scope-witnesses.json"
+mk_rescope "$T/rs.json" rescope-pure two-scope.md 'q-system/canonical/**'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-l a pure narrowing applies without padding" 0 "OK applied rescope-pure" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-m. a gitignore negation glob would cancel a governed path while the
+# witness matcher read it as a literal name (review round 1, minor). Refused.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '[]'
+mk_rescope "$T/rs.json" rescope-negate advisory-rule.md 'q-system/output/morning-log-*.json\n!q-system/output/morning-log-*.json'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-m a negation glob refused" 2 "negation" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-f. a rule with no paths: list is not rescoped: adding a scope to an
+# always-on rule is the 15l move under a new name.
+T=$(mktemp -d); mk_fixture "$T"
+printf '{"schema_version": 1, "rules": {"enforced-rule.md": {"governs": ["a.md"], "spares": []}}}\n' \
+  > "$T/q-system/.q-system/rule-scope-witnesses.json"
+mk_rescope "$T/rs.json" rescope-nopaths enforced-rule.md '**/*.md'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-f rescope of a rule with no paths: refused" 2 "paths:" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-g. a glob carrying a quote would break out of its YAML string.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '[]'
+mk_rescope "$T/rs.json" rescope-quote advisory-rule.md 'q-system/output/**\"\\ndescription: x'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-g rescope glob with a quote refused" 2 "glob" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-h. rescope reaches rules only, never settings or an agent.
+T=$(mktemp -d); mk_fixture "$T"
+mk_rescope "$T/rs.json" rescope-agent ../agents/preflight.md '**/*.md'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-h rescope of a non-rule refused" 2 "rule text only" "$RC" "$OUT"
 rm -r "$T"
 
 # 15k. renaming a rule's enforcer to a dead name (PR #70 round 3, minor).
@@ -1610,7 +2124,7 @@ echo
 echo "--- mutation: remove the rule-text scope pin on replace ---"
 T=$(mktemp -d); mk_fixture "$T"; mk_replace_settings "$T"
 MUT="$T/mutant_scope.py"
-mutate "$MUT" '            rule_text_only(root, rel, settings_key, template_key)' '            pass'
+mutate "$MUT" '            rule_text_only(root, rel, settings_key, template_key, edit["op"])' '            pass'
 set +e
 python3 "$MUT" "$T/rep-settings.json" --root "$T" >/dev/null 2>&1; MRC=$?
 set -e
@@ -1640,6 +2154,365 @@ if grep -q 'Bash(:\*)' "$T/.claude/settings.json"; then
 else
   bad "MUTATION spelling: mutant did not widen permissions - case 15p is not load-bearing"
 fi
+rm -r "$T"
+
+# --------------------------------------------- 16. mode is wiring (ASK-1118)
+#
+# A hook is wired in settings.json as a BARE PATH, so a file that loses its
+# execute bit does not run -- and nothing reports it: no hook error, no audit
+# line, no gate goes red. This engine's atomic temp-then-replace creates the
+# temp file at the default 0644, so landing a CORRECT content fix into
+# ~/.claude/hooks/destructive-op-deny.sh turned that guard OFF machine-wide. It
+# was found only because a canary file got deleted after the fix was already in
+# the file. Mode is wiring, not metadata.
+mk_mode_root() {  # mk_mode_root -> prints a fresh root with one WIRED hook
+  local r; r=$(mktemp -d); mk_fixture "$r"
+  mkdir -p "$r/.claude/hooks"
+  printf '#!/bin/bash\n# ANCHOR LINE\nexit 0\n' > "$r/.claude/hooks/a-gate.sh"
+  chmod 755 "$r/.claude/hooks/a-gate.sh"
+  printf '#!/bin/bash\n# ANCHOR LINE\nexit 0\n' > "$r/.claude/hooks/not-wired.sh"
+  chmod 644 "$r/.claude/hooks/not-wired.sh"
+  # Wired as a BARE PATH, which is exactly how destructive-op-deny.sh is wired
+  # and why a lost execute bit is silent rather than loud.
+  cat > "$r/.claude/settings.json" <<JSON
+{ "hooks": { "PreToolUse": [ { "matcher": "Bash", "hooks": [
+  { "type": "command", "command": "$r/.claude/hooks/a-gate.sh" } ] } ] } }
+JSON
+  printf '%s' "$r"
+}
+
+mk_mode_proposal() {  # mk_mode_proposal <out> <rel>
+  cat > "$1" <<JSON
+{ "schema_version": 1, "slug": "mode-is-wiring", "reason": "mode is wiring",
+  "edits": [ { "file": "$2", "op": "insert_after", "anchor": "# ANCHOR LINE\n",
+               "reason": "rewrite the file so the mode path runs",
+               "insert": "# added by the mode case\n" } ] }
+JSON
+}
+
+T=$(mk_mode_root)
+mk_mode_proposal "$T/p.json" ".claude/hooks/a-gate.sh"
+run_engine "$ENGINE" "$T/p.json" "$T"
+if [ -x "$T/.claude/hooks/a-gate.sh" ]; then
+  ok "16a an executable wired hook is still executable after a write (rc=$RC)"
+else
+  bad "16a the engine disarmed a wired hook :: $(ls -l "$T/.claude/hooks/a-gate.sh") :: $OUT"
+fi
+rm -r "$T"
+
+# The repair half. A hook already sitting at 0644 is a DISARMED hook, and this
+# engine is the only sanctioned writer that can reach it, so it must not leave
+# it that way.
+T=$(mk_mode_root)
+chmod 644 "$T/.claude/hooks/a-gate.sh"
+mk_mode_proposal "$T/p.json" ".claude/hooks/a-gate.sh"
+run_engine "$ENGINE" "$T/p.json" "$T"
+if [ -x "$T/.claude/hooks/a-gate.sh" ]; then
+  ok "16b a wired hook found non-executable ends the run executable (rc=$RC)"
+else
+  bad "16b a wired hook stayed disarmed :: $(ls -l "$T/.claude/hooks/a-gate.sh") :: $OUT"
+fi
+rm -r "$T"
+
+# The negative half, and it is the one that keeps 16b honest: the execute bit is
+# granted ONLY to a path the tree already runs as a hook. Without this, "restore
+# the bit" would be "make anything under .claude/ executable".
+T=$(mk_mode_root)
+mk_mode_proposal "$T/p.json" ".claude/hooks/not-wired.sh"
+run_engine "$ENGINE" "$T/p.json" "$T"
+if [ -x "$T/.claude/hooks/not-wired.sh" ]; then
+  bad "16c the engine made a NON-wired file executable :: $(ls -l "$T/.claude/hooks/not-wired.sh")"
+else
+  ok "16c a file no hook command names is left non-executable (rc=$RC)"
+fi
+rm -r "$T"
+
+# 16d. A hook WIRED BY THE SAME PROPOSAL (Codex major, PR #270). Files land in
+# sorted order, so `.claude/hooks/a-gate.sh` is written before
+# `.claude/settings.json`. Reading the LIVE settings at that moment finds the new
+# hook unwired and ships it 0644 -- the same silent disarm, one step over, and on
+# a brand-new gate that has never once run.
+T=$(mktemp -d); mk_fixture "$T"
+mkdir -p "$T/.claude/hooks"
+printf '#!/bin/bash\n# ANCHOR LINE\nexit 0\n' > "$T/.claude/hooks/a-gate.sh"
+chmod 644 "$T/.claude/hooks/a-gate.sh"
+cat > "$T/.claude/settings.json" <<JSON
+{ "hooks": { "PreToolUse": [ { "matcher": "Bash", "hooks": [
+  { "type": "command", "command": "$T/.claude/hooks/placeholder.sh" } ] } ] } }
+JSON
+cat > "$T/settings-template.json" <<JSON
+{ "hooks": { "PreToolUse": [ { "matcher": "Bash", "hooks": [
+  { "type": "command", "command": "$T/.claude/hooks/placeholder.sh" },
+  { "type": "command", "command": "$T/.claude/hooks/a-gate.sh" } ] } ] } }
+JSON
+cat > "$T/p.json" <<JSON
+{ "schema_version": 1, "slug": "wire-and-create", "reason": "wire a hook and edit it in one transaction",
+  "requires": { "template_pairs": ["$T/.claude/hooks/a-gate.sh"] },
+  "edits": [
+    { "file": ".claude/hooks/a-gate.sh", "op": "insert_after", "anchor": "# ANCHOR LINE\n",
+      "reason": "the hook body", "insert": "# armed\n" },
+    { "file": ".claude/settings.json", "op": "insert_after",
+      "anchor": "\"command\": \"$T/.claude/hooks/placeholder.sh\" }",
+      "reason": "wire it",
+      "insert": ",\n  { \"type\": \"command\", \"command\": \"$T/.claude/hooks/a-gate.sh\" }" } ] }
+JSON
+run_engine "$ENGINE" "$T/p.json" "$T"
+if [ -x "$T/.claude/hooks/a-gate.sh" ]; then
+  ok "16d a hook wired by the SAME proposal ends the run executable (rc=$RC)"
+else
+  bad "16d a newly wired hook shipped disarmed :: $(ls -l "$T/.claude/hooks/a-gate.sh") :: $OUT"
+fi
+rm -r "$T"
+
+# 16e. A LONGER path that merely starts with this one (Codex minor, PR #274).
+# `.../a-gate.sh.disabled` contains `.../a-gate.sh`, so an unbounded substring
+# match calls the shorter path wired and grants +x on the strength of a command
+# that never runs it.
+T=$(mktemp -d); mk_fixture "$T"
+mkdir -p "$T/.claude/hooks"
+printf '#!/bin/bash\n# ANCHOR LINE\nexit 0\n' > "$T/.claude/hooks/a-gate.sh"
+chmod 644 "$T/.claude/hooks/a-gate.sh"
+cat > "$T/.claude/settings.json" <<JSON
+{ "hooks": { "PreToolUse": [ { "matcher": "Bash", "hooks": [
+  { "type": "command", "command": "$T/.claude/hooks/a-gate.sh.disabled" } ] } ] } }
+JSON
+mk_mode_proposal "$T/p.json" ".claude/hooks/a-gate.sh"
+run_engine "$ENGINE" "$T/p.json" "$T"
+if [ -x "$T/.claude/hooks/a-gate.sh" ]; then
+  bad "16e a path that is only a PREFIX of the wired one was made executable"
+else
+  ok "16e a longer wired path does not make its prefix executable (rc=$RC)"
+fi
+rm -r "$T"
+
+# --- mutation: read the LIVE settings instead of the staged ones ---
+MUT=$(mktemp -d)/engine.py
+python3 - "$ENGINE" "$MUT" <<'PY'
+import sys, pathlib
+src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+text = src.read_text()
+old = "    wired_commands = wired_hook_commands(\n        root, staged[settings_key] if settings_key is not None else None)"
+assert text.count(old) == 1, "mutation anchor hits: %d" % text.count(old)
+dst.write_text(text.replace(old, "    wired_commands = wired_hook_commands(root, None)"))
+PY
+T=$(mktemp -d); mk_fixture "$T"
+mkdir -p "$T/.claude/hooks"
+printf '#!/bin/bash\n# ANCHOR LINE\nexit 0\n' > "$T/.claude/hooks/a-gate.sh"
+chmod 644 "$T/.claude/hooks/a-gate.sh"
+cat > "$T/.claude/settings.json" <<JSON
+{ "hooks": { "PreToolUse": [ { "matcher": "Bash", "hooks": [
+  { "type": "command", "command": "$T/.claude/hooks/placeholder.sh" } ] } ] } }
+JSON
+cat > "$T/settings-template.json" <<JSON
+{ "hooks": { "PreToolUse": [ { "matcher": "Bash", "hooks": [
+  { "type": "command", "command": "$T/.claude/hooks/placeholder.sh" },
+  { "type": "command", "command": "$T/.claude/hooks/a-gate.sh" } ] } ] } }
+JSON
+cat > "$T/p.json" <<JSON
+{ "schema_version": 1, "slug": "wire-and-create", "reason": "wire a hook and edit it in one transaction",
+  "requires": { "template_pairs": ["$T/.claude/hooks/a-gate.sh"] },
+  "edits": [
+    { "file": ".claude/hooks/a-gate.sh", "op": "insert_after", "anchor": "# ANCHOR LINE\n",
+      "reason": "the hook body", "insert": "# armed\n" },
+    { "file": ".claude/settings.json", "op": "insert_after",
+      "anchor": "\"command\": \"$T/.claude/hooks/placeholder.sh\" }",
+      "reason": "wire it",
+      "insert": ",\n  { \"type\": \"command\", \"command\": \"$T/.claude/hooks/a-gate.sh\" }" } ] }
+JSON
+run_engine "$MUT" "$T/p.json" "$T"
+if [ -x "$T/.claude/hooks/a-gate.sh" ]; then
+  bad "MUTATION staged-wiring: the bit came back anyway - 16d is not load-bearing"
+else
+  ok "MUTATION staged-wiring: live settings read instead of staged -> the new hook shipped disarmed (rc=$RC), 16d goes RED as required"
+fi
+rm -r "$T"
+
+# --- mutation: stop restoring the execute bit ---
+# 16a and 16b both pass trivially if the engine simply never touches mode, so
+# neither is load-bearing until the guard is watched to fail.
+MUT=$(mktemp -d)/engine.py
+python3 - "$ENGINE" "$MUT" <<'PY'
+import sys, pathlib
+src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+text = src.read_text()
+old = "    if prior_mode is not None:\n        os.chmod(full, prior_mode)\n"
+assert text.count(old) == 1, "mutation anchor hits: %d" % text.count(old)
+text = text.replace(old, "    return\n")
+dst.write_text(text)
+PY
+T=$(mk_mode_root)
+chmod 644 "$T/.claude/hooks/a-gate.sh"
+mk_mode_proposal "$T/p.json" ".claude/hooks/a-gate.sh"
+run_engine "$MUT" "$T/p.json" "$T"
+if [ -x "$T/.claude/hooks/a-gate.sh" ]; then
+  bad "MUTATION mode: the bit came back anyway - 16b is not load-bearing"
+else
+  ok "MUTATION mode: restore removed -> the wired hook stayed disarmed (rc=$RC), 16b goes RED as required"
+fi
+rm -r "$T"
+
+# --- mutation: let CENSUS_CLAUDE_INPUTS stop carrying something census() reads ---
+# The staging copy is SCOPED (a full copytree of ~/.claude is 3.8G and cannot be
+# staged at all), and a scoped copy fails OPEN on its own: a census member living
+# in an uncopied directory reads as ABSENT, the ratchet counts zero for that
+# category and waves a removal through. The equality check in main() is what
+# makes the allowlist safe, so it has to be watched to fire.
+MUT=$(mktemp -d)/engine.py
+python3 - "$ENGINE" "$MUT" <<'PY'
+import sys, pathlib
+src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+text = src.read_text()
+old = 'CENSUS_CLAUDE_INPUTS = ("settings.json", "rules", "agents", "output-styles")'
+assert text.count(old) == 1, "mutation anchor hits: %d" % text.count(old)
+dst.write_text(text.replace(old, 'CENSUS_CLAUDE_INPUTS = ("settings.json", "agents", "output-styles")'))
+PY
+T=$(mktemp -d); mk_fixture "$T"
+echo "print('new')" > "$T/q-system/.q-system/scripts/new-lint.py"
+mk_mode_proposal "$T/p.json" ".claude/rules/coding-standards.md"
+cat > "$T/.claude/rules/coding-standards.md" <<'MD'
+# Standards
+
+# ANCHOR LINE
+MD
+run_engine "$MUT" "$T/p.json" "$T"
+check "MUTATION census-scope: allowlist drops rules/ -> the copy is no longer census-equivalent and the run refuses" \
+      2 "not census-equivalent" "$RC" "$OUT"
+rm -r "$T"
+
+# --- mutations: the rescope witnesses (ASK-6057). Each mutant re-runs one 15p
+# case and must flip it, or that case is decoration.
+echo "--- mutation: skip the rescope witness check ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json", "q-system/output/claims-2026-11-30.md"]' '[]'
+mk_rescope "$T/rs.json" rescope-drop advisory-rule.md 'q-system/output/morning-log-*.json'
+MUT="$T/mutant_witness.py"
+mutate "$MUT" '            check_rescope(root, rel, current, new)' '            pass'
+run_engine "$MUT" "$T/rs.json" "$T"
+if grep -q 'morning-log-\*' "$T/.claude/rules/advisory-rule.md"; then
+  ok "MUTATION witness: check skipped -> the rule lost a governed path (rc=$RC), 15p-c goes RED as required"
+else bad "MUTATION witness: check skipped but nothing changed - 15p-c is not load-bearing :: $OUT"; fi
+rm -r "$T"
+
+echo "--- mutation: accept a governs witness the old scope never matched ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/canonical/decisions.md"]' '[]'
+mk_rescope "$T/rs.json" rescope-fake advisory-rule.md 'q-system/canonical/**'
+MUT="$T/mutant_old.py"
+mutate "$MUT" '        if not scope_matches(old, witness):' '        if False:'
+run_engine "$MUT" "$T/rs.json" "$T"
+# Since the widening check (15p-k), a witness outside the old scope is also a
+# widening, so this mutant is refused by the second guard. Two guards, one
+# property: the case pins that it stays refused with either one gone.
+check "MUTATION old-scope: check dropped -> still refused, by the widening guard" 2 "widens" "$RC" "$OUT"
+case "$OUT" in
+  *"governs witness"*) bad "MUTATION old-scope: message unchanged - 15p-d cannot see this guard go" ;;
+  *) ok "MUTATION old-scope: governs-witness refusal gone -> 15p-d goes RED as required" ;;
+esac
+rm -r "$T"
+
+echo "--- mutation: skip the glob-level widening layer ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '[]'
+cat > "$T/.claude/rules/advisory-rule.md" <<'MD'
+---
+description: Advisory guidance for generated output
+paths:
+  - "q-system/output/morning-log-*.json"
+---
+
+# Advisory Rule
+
+Never publish a number whose source is not in this repo.
+MD
+mk_rescope "$T/rs.json" rescope-future advisory-rule.md 'q-system/output/morning-log-*.json\nq-system/not-yet/**'
+MUT="$T/mutant_l1.py"
+mutate "$MUT" '        if not any(_glob_covered(o, glob) for o in old):' '        if False:'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION glob-layer: skipped -> a widening onto a missing directory applied (15p-o goes RED as required)" \
+      0 "OK applied rescope-future" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: skip the widening check ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-widen advisory-rule.md 'q-system/output/morning-log-*.json\n**/*.py'
+L1OFF="$T/l1off.py"; mutate "$L1OFF" '        if not any(_glob_covered(o, glob) for o in old):' '        if False:'
+MUT="$T/mutant_widen.py"
+ENGINE="$L1OFF" mutate "$MUT" '        if scope_matches(new, candidate) and not scope_matches(old, candidate):' '        if False:'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION widen: check skipped -> the rule went onto every .py (15p-k goes RED as required)" \
+      0 "OK applied rescope-widen" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: count paths: lines as rule lines again ---"
+T=$(mktemp -d); mk_fixture "$T"
+cat > "$T/.claude/rules/two-scope.md" <<'MD'
+---
+description: Two scopes, one of them too wide
+paths:
+  - "q-system/output/**"
+  - "q-system/canonical/**"
+---
+
+# Two Scope Rule
+
+Decisions carry an origin tag.
+MD
+printf '{"schema_version": 1, "rules": {"two-scope.md": {"governs": ["q-system/canonical/decisions.md"], "spares": []}}}\n' \
+  > "$T/q-system/.q-system/rule-scope-witnesses.json"
+mk_rescope "$T/rs.json" rescope-pure two-scope.md 'q-system/canonical/**'
+MUT="$T/mutant_lines.py"
+mutate "$MUT" '            scope_lines = scope.group(0).count("\n") if scope else 0' '            scope_lines = 0'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION scope-lines: paths: counted again -> the pure narrowing is refused (15p-l goes RED as required)" \
+      2 "rule_lines" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: ignore the spared paths ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-spare advisory-rule.md 'q-system/output/*'
+MUT="$T/mutant_spare.py"
+mutate "$MUT" '        if scope_matches(new, spare):' '        if False:'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION spares: check dropped -> a scope still loading on a spared path applied (15p-e goes RED as required)" \
+      0 "OK applied rescope-spare" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: match the full path only, never a parent directory ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-parent advisory-rule.md 'q-system/*\nq-system/output/morning-log-*.json'
+L1OFF="$T/l1off.py"; mutate "$L1OFF" '        if not any(_glob_covered(o, glob) for o in old):' '        if False:'
+MUT="$T/mutant_parent.py"
+ENGINE="$L1OFF" mutate "$MUT" '        names = parts if "/" not in glob else prefixes' '        names = parts if "/" not in glob else [path]'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION parent: prefixes dropped -> q-system/* passed with a spared output/ plan below it (15p-i goes RED as required)" \
+      0 "OK applied rescope-parent" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: a slashless glob is anchored at the root ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-basename advisory-rule.md 'q-system/output/morning-log-*.json\n*.md'
+L1OFF="$T/l1off.py"; mutate "$L1OFF" '        if not any(_glob_covered(o, glob) for o in old):' '        if False:'
+MUT="$T/mutant_base.py"
+ENGINE="$L1OFF" mutate "$MUT" '        names = parts if "/" not in glob else prefixes' '        names = prefixes'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION basename: slashless glob anchored -> *.md passed with a spared .md at depth (15p-j goes RED as required)" \
+      0 "OK applied rescope-basename" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: let a single * cross a directory ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' \
+  '["q-system/output/plans/p-2026-11-30.md", "q-system/output/morning-log-old/archive.json"]'
+mk_rescope "$T/rs.json" rescope-advisory advisory-rule.md 'q-system/output/morning-log-*.json'
+MUT="$T/mutant_star.py"
+mutate "$MUT" '            out.append("[^/]*")' '            out.append(".*")'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION star: * crosses / -> the spared archive path matches and 15p refuses (15p goes RED as required)" \
+      2 "morning-log-old/archive.json" "$RC" "$OUT"
 rm -r "$T"
 
 echo

@@ -5,48 +5,9 @@ import re
 
 class DraftScanner:
 
-    TIER1_WORDS = [
-        "delve", "comprehensive", "crucial", "vital", "pivotal", "robust",
-        "innovative", "transformative", "intricate", "meticulous", "nuanced",
-        "vibrant", "enduring", "unparalleled", "unwavering", "cutting-edge",
-        "groundbreaking", "unprecedented", "tapestry", "synergy", "realm",
-        "beacon", "interplay", "treasure trove", "paradigm", "cornerstone",
-        "catalyst", "linchpin", "testament",
-        "ecosystem", "landscape", "holistic", "scalable", "disruptive",
-        "next-gen", "seamless",
-    ]
-
-    TIER1_VERBS = [
-        "leverage", "utilize", "optimize", "foster", "underscore", "embark",
-        "garner", "bolster", "showcase", "enhance", "empower", "unlock",
-        "revolutionize", "streamline", "spearhead",
-    ]
-
-    TIER1_ADVERBS = [
-        "meticulously", "effectively", "efficiently", "strategically",
-        "consistently", "seamlessly", "furthermore", "moreover",
-        "additionally", "indeed",
-    ]
-
-    BANNED_PHRASES = [
-        r"in today's \S+",
-        "let's dive in", "let's explore", "let's unpack",
-        "it's important to note", "it's crucial to note", "it's worth noting",
-        "generally speaking",
-        "in conclusion", "to sum up",
-        "that said", "with that in mind",
-        "this is where .+ comes in",
-        "game-changer", "unlock the potential", "revolutionize the way",
-        "a pivotal moment", "new era", "let's face it",
-        "great question", "that's a really interesting point",
-        "i hope this helps",
-        "circling back", "just checking in", "following up on my last message",
-        "i'm excited to", "thrilled to share", "proud to say", "humbled by",
-        "it's worth mentioning", "it is worth mentioning", "it is worth noting",
-        "worth highlighting",
-    ]
-
-    HEDGING_WORDS = ["might", "could", "perhaps", "generally", "somewhat", "arguably"]
+    # His phrases and nothing else (founder ruling 2026-12-24, ASK-6173: a style rule the system
+    # made up is deleted). The word list, the stock phrases and the hedge count are gone.
+    BANNED_PHRASES = ["circling back", "just checking in", "following up on my last", "the real unlock"]
 
     EMDASH = "\u2014"
 
@@ -56,13 +17,8 @@ class DraftScanner:
         "email_body", "subject", "body", "text", "draft",
     }
 
-    _word_patterns = [
-        re.compile(r"\b" + re.escape(w) + r"\b", re.IGNORECASE)
-        for w in TIER1_WORDS + TIER1_VERBS + TIER1_ADVERBS
-    ]
-    _phrase_patterns = [re.compile(p, re.IGNORECASE) for p in BANNED_PHRASES]
-    _hedge_patterns = [
-        re.compile(r"\b" + re.escape(w) + r"\b", re.IGNORECASE) for w in HEDGING_WORDS
+    _phrase_patterns = [
+        re.compile(r"\b" + re.escape(p), re.IGNORECASE) for p in BANNED_PHRASES
     ]
 
     def scan(self, data: dict) -> dict:
@@ -74,15 +30,6 @@ class DraftScanner:
             all_text += " " + text
             all_violations.extend(self._scan_text(field_path, text))
 
-        density, hedge_count = self._compute_hedging_density(all_text)
-        if density > 1.0:
-            all_violations.append({
-                "type": "hedging_density",
-                "word": f"{hedge_count} hedging words",
-                "field": "all_fields",
-                "context": f"Density: {density:.1f} per 500 words (max 1.0)",
-            })
-
         word_count = len(all_text.split())
 
         return {
@@ -91,7 +38,6 @@ class DraftScanner:
             "fields_scanned": len(text_fields),
             "words_scanned": word_count,
             "violation_count": len(all_violations),
-            "hedging_density": round(density, 2),
             "violations": all_violations,
         }
 
@@ -111,17 +57,6 @@ class DraftScanner:
 
     def _scan_text(self, field_path: str, text: str) -> list[dict]:
         violations: list[dict] = []
-
-        for pattern in self._word_patterns:
-            for match in pattern.finditer(text):
-                start = max(0, match.start() - 30)
-                end = min(len(text), match.end() + 30)
-                violations.append({
-                    "type": "banned_word",
-                    "word": match.group(),
-                    "field": field_path,
-                    "context": text[start:end].replace("\n", " "),
-                })
 
         for pattern in self._phrase_patterns:
             for match in pattern.finditer(text):
@@ -144,16 +79,3 @@ class DraftScanner:
             })
 
         return violations
-
-    def _compute_hedging_density(self, all_text: str) -> tuple[float, int]:
-        words = all_text.split()
-        word_count = len(words)
-        if word_count == 0:
-            return 0.0, 0
-
-        hedge_count = 0
-        for pattern in self._hedge_patterns:
-            hedge_count += len(pattern.findall(all_text))
-
-        density = hedge_count / (word_count / 500) if word_count >= 50 else 0.0
-        return density, hedge_count

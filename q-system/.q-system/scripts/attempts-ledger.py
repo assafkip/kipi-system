@@ -101,11 +101,17 @@ drops a page:
 
   0  the op succeeded. For claim-flag: claimed HERE, first time -- go page.
   1  claim-flag ONLY: already claimed on an earlier run -- stay quiet.
-  2  NOTHING WAS WRITTEN, and the cause is not contention. Two populations:
-     a usage error (unknown op, wrong arity), and -- since the round-3
-     catch-all in main() -- ANY unanticipated failure, e.g. an OSError from
+  2  NOTHING WAS WRITTEN, and the cause is not contention. Three populations:
+     a usage error (unknown op, wrong arity); a ledger that exists but cannot
+     be read, parsed, or used as an object, which is never written over
+     (ASK-4143, see _read_for_write); and, since the round-3
+     catch-all in main(), ANY unanticipated failure, e.g. an OSError from
      mkstemp / os.replace / json.dump on a full or read-only filesystem.
   3  NOTHING WAS WRITTEN because the lock could not be taken.
+  4  claim-flag-uncapped ONLY: converge already gave up on this issue (parked).
+  5  NOTHING WAS WRITTEN because a test aimed the write at the live ledger
+     (PYTEST_CURRENT_TEST or KIPI_TEST=1 set, ASK-4052). The fix is in the test:
+     set KIPI_STATE_DIR. Production sets neither variable, so it never sees 5.
 
 READ 2 AS OPEN-ENDED, NOT AS "a typo in a call site" (codex round 4, minor).
 This line used to say only "usage error", which reads as a bounded, transient,
@@ -129,8 +135,11 @@ tells the caller to stay quiet. A crash that reads as "already paged" is the
 silent stall wearing the mechanism built to prevent it.
 """
 import fcntl
+import hashlib
 import json
 import os
+import pwd
+import subprocess
 import sys
 import tempfile
 import time
@@ -151,8 +160,286 @@ class LockUnavailable(Exception):
     """The lock could not be taken. NEVER swallowed: the caller writes nothing."""
 
 
+class RefusedUnderTest(Exception):
+    """A test aimed a write at the live ledger. Exit 5, nothing written."""
+
+
+# A TEST NEVER WRITES THE LIVE LEDGER (ASK-4052). Measured 2026-11-08: a ported
+# probe suite (PR #668) forgot KIPI_STATE_DIR and wrote real capouts for ASK-903
+# and ASK-908 into ~/.config/kipi/linear-worker-attempts.json; they would have
+# climbed the cap ladder that night. The class is any test that forgets the
+# variable, so the refusal is here, in the one writer, not in each test.
+#
+# "Under a test" is PYTEST_CURRENT_TEST (pytest sets it) or KIPI_TEST=1 (the shell
+# suites get it from capability-gate.py run_tests). "Live" is the ledger under this
+# process's HOME AND the one under the account's real home: a test that points HOME
+# at a temp folder and still forgets KIPI_STATE_DIR is refused too, so the fix it
+# is told to make is the one that holds (set KIPI_STATE_DIR). Reads stay allowed.
+LEDGER_NAME = "linear-worker-attempts.json"
+
+
+def _under_test():
+    return bool(os.environ.get("PYTEST_CURRENT_TEST")) or os.environ.get("KIPI_TEST") == "1"
+
+
+def _live_paths():
+    homes = {os.path.expanduser("~")}
+    try:
+        homes.add(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        pass
+    return {os.path.realpath(os.path.join(h, ".config", "kipi", LEDGER_NAME)) for h in homes}
+
+
+def refuse_live_write_under_test(path):
+    if _under_test() and os.path.realpath(path) in _live_paths():
+        raise RefusedUnderTest(
+            "refused: %s is the live ledger and this process runs under a test "
+            "(PYTEST_CURRENT_TEST or KIPI_TEST=1). Set KIPI_STATE_DIR to a temp folder "
+            "in the test. Nothing was written." % path)
+
+
 class Usage(Exception):
     """Wrong op or wrong arity. Exits 2, never 1: see the exit-code table above."""
+
+
+class LedgerUnusable(Exception):
+    """The ledger exists and cannot be used as a dict. Exit 2, nothing written.
+
+    `copy` is where its bytes are kept (None when they could not be read or
+    copied). `state` names the fault for the alert record: two refusals with the
+    same state are one episode, owed one alert.
+    """
+
+    def __init__(self, msg, state, copy=None):
+        Exception.__init__(self, msg)
+        self.state = state
+        self.copy = copy
+
+
+def _alert_record(path):
+    """<ledger>.alerted: holds the state of the episode whose alert was FILED.
+
+    ONE RECORD PER LEDGER, cleared by any good read (PR #709 round 2). Round 2
+    kept a record per corrupt copy plus one for unreadable, and only the
+    unreadable one was ever cleared, so the same bytes landing again after a
+    repair matched the old copy, found its old record, and filed nothing.
+    """
+    return path + ".alerted"
+
+
+def _clear_alert_record(path):
+    """The ledger reads again: the episode is over, and the next one is heard."""
+    record = _alert_record(path)
+    if os.path.exists(record):
+        try:
+            os.unlink(record)
+        except OSError:
+            pass
+
+
+def _keep_corrupt_copy(path, raw):
+    """Copy the bad bytes to <ledger>.corrupt-<UTC stamp> ONCE; return its path.
+
+    ONCE PER DISTINCT CONTENT. The worker writes every 15 minutes and every write
+    is refused while the file stays bad, so a copy per refusal would fill the
+    folder with one fact. A sibling copy holding the same bytes means this
+    corruption is already kept. Runs under the ledger lock, and nothing else
+    writes these names, so the check and the create cannot race.
+    """
+    parent = os.path.dirname(path) or "."
+    stem = os.path.basename(path) + ".corrupt-"
+    for name in sorted(os.listdir(parent)):
+        if not name.startswith(stem):
+            continue
+        kept = os.path.join(parent, name)
+        try:
+            with open(kept, "rb") as fh:
+                if fh.read() == raw:
+                    return kept
+        except OSError:
+            continue
+    base = os.path.join(parent, stem + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
+    for n in range(100):
+        target = base if n == 0 else "%s-%d" % (base, n)
+        try:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(raw)
+        except Exception:
+            try:
+                os.unlink(target)
+            except OSError:
+                pass
+            raise
+        return target
+    raise OSError("no free %s.corrupt-* name after 100 tries" % path)
+
+
+def _read_for_write(path):
+    """The ledger as a dict, {} when absent, else LedgerUnusable. NEVER {} on a fault.
+
+    THE WIPE (ASK-4143, PR #692 round 2 review). This read used to end in
+    `except Exception: d = {}` plus `if not isinstance(d, dict): d = {}`. The
+    caller then applied ONE change and os.replace'd the result over the file, so a
+    single failed read replaced every row with one row: each issue's attempt
+    count, halted_pickup_noted, wip_released_pr* and why. MAX_ATTEMPTS restarted
+    at 0 for the whole fleet, and linear-sync.py worker_history read every
+    fleet-run ticket as "no worker history". Measured on main with a 3-row
+    fixture: one bump-attempt over `{not json` exited 0 and left 1 row.
+
+    Only an ABSENT file is a first run. A file that exists and cannot be read,
+    parsed, or used as an object is never written over: the write is refused,
+    and the bad bytes are copied aside once so the recovery needs no one to
+    find them.
+    """
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except FileNotFoundError:
+        _clear_alert_record(path)
+        return {}
+    except OSError as exc:
+        # A failed READ, not bad content: there are no bytes to keep. A one-off
+        # read error clears on the next run, but a permission or ownership fault
+        # refuses every write until it is fixed, so it is alerted too (PR #709
+        # round 1, minor 2).
+        raise LedgerUnusable(
+            "the ledger at %s could not be read (%s: %s). It is never written over "
+            "on a failed read (ASK-4143); nothing was written. A one-off read error "
+            "clears on the next run; a permission or ownership fault refuses every "
+            "write until it is fixed." % (path, type(exc).__name__, exc),
+            state="unreadable")
+    try:
+        d = json.loads(raw)
+        why = None if isinstance(d, dict) else "it is a JSON %s, not an object" % type(d).__name__
+    except ValueError as exc:
+        why = "%s: %s" % (type(exc).__name__, str(exc)[:120])
+    if why is None:
+        _clear_alert_record(path)
+        return d
+    try:
+        copy = _keep_corrupt_copy(path, raw)
+    except OSError as exc:
+        # NO COPY IS STILL AN ALERT (PR #709 round 2, minor): this branch used to
+        # carry no alert identity, so a full disk refused every write forever
+        # and filed nothing. Keyed on the bytes, so a different corruption that
+        # also cannot be copied is a new episode.
+        raise LedgerUnusable(
+            "the ledger at %s cannot be parsed (%s), and copying it aside failed (%s). "
+            "It is left as it is; nothing was written, and the next run tries the copy "
+            "again." % (path, why, exc),
+            state="corrupt-uncopied %s" % hashlib.sha256(raw).hexdigest()[:16])
+    raise LedgerUnusable(
+        "the ledger at %s cannot be parsed (%s). It is never overwritten (ASK-4143); "
+        "nothing was written. Its bytes are kept at %s. Writes resume once %s parses "
+        "again, or once it is moved out of the way (a fresh ledger then starts)."
+        % (path, why, copy, path), state="corrupt %s" % copy, copy=copy)
+
+
+def _record_alert(path, state):
+    """Write the record that `state`'s alert filed, UNDER THE LEDGER LOCK.
+
+    WHY THE LOCK AND THE RE-READ (PR #709 round 2, major). The filing runs
+    outside the lock, because a 120s subprocess inside the transaction would
+    stall every writer. Round 2 then wrote the record outside it too, while a
+    good read cleared it inside. A recovery that landed during the filing
+    (another worker writing fine) cleared nothing, the record was written after,
+    and the NEXT episode of the same fault was silent: every cap reading 0 and
+    nothing in Sana's queue. Now the record is written only by a run that holds
+    the lock and still sees the same fault, so clear and write are serialized
+    like every other state change in this file.
+    """
+    fh = _take_lock(path + ".lock")
+    if fh is None:
+        sys.stderr.write("attempts-ledger: the alert filed, but the lock was busy so it is "
+                         "not recorded; the next refused write files again\n")
+        return
+    try:
+        try:
+            _read_for_write(path)
+            return                  # it reads again: the episode ended mid-filing
+        except LedgerUnusable as now:
+            if now.state != state:
+                return              # a different fault: its own refusal alerts
+        record = _alert_record(path)
+        parent = os.path.dirname(path) or "."
+        fd, tmp = tempfile.mkstemp(dir=parent)
+        try:
+            with os.fdopen(fd, "w") as out:
+                out.write(state + "\n")
+            os.replace(tmp, record)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except Exception as err:
+        sys.stderr.write("attempts-ledger: the alert filed, but its record could not be "
+                         "written (%s); the next refused write files again\n" % err)
+    finally:
+        _drop_lock(fh)
+
+
+def _alert_unusable(path, exc):
+    """File the ONE alert a refused ledger episode is owed. Outside the lock.
+
+    THE CONSUMER, because the callers do not all have one. linear-worker.sh
+    bump_attempt ignores the exit code and only page_once routes 2 to an alert,
+    so a refused ledger could block every attempt count with nothing filed.
+    The refusal is decided here, so the alert is sent here: slack-notify.sh files
+    a Sana ticket and linear-alert-triage.py takes it.
+
+    ONCE MEANS FILED, NOT ATTEMPTED (PR #709 round 1, major). The first cut keyed
+    "once" on the corrupt copy existing, and the copy is made before the alert
+    runs. One failed filing (slack-notify.sh exits 3 when no Linear key is set,
+    a setup state that persists) then suppressed every later try. The record is
+    written only after the notifier exits 0; until then each refused write tries
+    again. Two refusals racing past the missing record can both file:
+    alert-to-linear.py strips paths before it fingerprints, so the repeat folds
+    into the open ticket.
+
+    A test never reaches the live alert path (same class as ASK-4052): under
+    KIPI_TEST=1 or pytest, only an explicit KIPI_NOTIFY stub is called.
+    """
+    try:
+        with open(_alert_record(path)) as fh:
+            if fh.read().strip() == exc.state:
+                return
+    except OSError:
+        pass
+    notify = os.environ.get("KIPI_NOTIFY") or ""
+    if not notify:
+        if _under_test():
+            sys.stderr.write("attempts-ledger: refused-ledger alert not sent under a test "
+                             "(set KIPI_NOTIFY to a stub to see it)\n")
+            return
+        notify = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slack-notify.sh")
+    fix = ("restore read and write access for the account the fleet runs as"
+           if exc.state == "unreadable" else
+           "repair the JSON in place%s, or move %s out of the way so the next write "
+           "starts a fresh ledger" % (" from %s" % exc.copy if exc.copy else "", path))
+    msg = ("attempts ledger refused (%s): every attempt count, cap and once-only flag "
+           "write to %s is refused until it is fixed (ASK-4143). %s "
+           "linear-alert-triage.py takes this ticket. Fix: %s."
+           % (exc.state.split(" ")[0], path, exc, fix))
+    # EXEC THE NOTIFIER, never `bash <notify>` (PR #709 round 1, minor 3): the
+    # fleet's stub value is /usr/bin/true, which bash cannot run (exit 126), so a
+    # stubbed suite read as a lost alert. slack-notify.sh has a shebang.
+    try:
+        rc = subprocess.run([notify, msg], capture_output=True, text=True,
+                            timeout=120).returncode
+    except Exception as err:
+        rc = "%s" % type(err).__name__
+    if rc != 0:
+        sys.stderr.write("attempts-ledger: the refused-ledger alert did not file (%s); the "
+                         "next refused write tries again\n" % rc)
+        return
+    _record_alert(path, exc.state)
 
 
 def _same_file(fh, lock):
@@ -233,6 +520,7 @@ def _mutate(path, fn):
 
     Raises LockUnavailable rather than proceeding: see invariant 1 above.
     """
+    refuse_live_write_under_test(path)
     lock = path + ".lock"
     fh = _take_lock(lock)
     if fh is None:
@@ -241,13 +529,7 @@ def _mutate(path, fn):
             "a run that cannot take the lock writes nothing rather than racing the "
             "run that can." % lock)
     try:
-        try:
-            with open(path) as fp:
-                d = json.load(fp)
-        except Exception:
-            d = {}
-        if not isinstance(d, dict):
-            d = {}
+        d = _read_for_write(path)
         if not fn(d):
             return False
         parent = os.path.dirname(path) or "."
@@ -275,6 +557,17 @@ def op_bump(d, issue, counter, ts_key, ts, why=None):
         e[ts_key] = ts
     if why is not None:
         e["why"] = why
+    return True
+
+
+def op_refund(d, issue, before):
+    e = d.get(issue)
+    if not e or not isinstance(e.get("count"), int) or e["count"] <= before:
+        return False
+    if before > 0:
+        e["count"] = before
+    else:
+        e.pop("count")
     return True
 
 
@@ -308,6 +601,34 @@ def op_capout(d, issue, why, ts):
     e["capout"] = True
     e["capout_at"] = ts
     e["capout_why"] = why
+    # A new cap event owes one new announcement (ASK-1172). Dropped here and not
+    # only compared by timestamp, because two cap-outs in one second share a ts.
+    e.pop("capout_noticed", None)
+    return True
+
+
+def op_capout_notice(d, issue, outcome):
+    """Claim the ONE announcement a cap event is owed (ASK-1172).
+
+    Measured 2026-08-30: the redrives wrote "not re-entering it until a human
+    clears the cap-out" on every heartbeat, 132 lines a day for three parks, 99
+    for one issue. The park was right; re-announcing an unchanged fact every 15
+    minutes was a channel teaching its reader to skim.
+
+    BOUND TO THE EVENT, not to the issue: the value stored is the `capout_at` it
+    announced, so a later cap-out (a different `capout_at`, or op_capout's pop)
+    is heard again. Not parked is "nothing to announce", never an announcement.
+    """
+    e = d.get(issue)
+    if not isinstance(e, dict) or not e.get("capout"):
+        outcome["result"] = "not-capped"
+        return False
+    event = e.get("capout_at") or "unknown"
+    if e.get("capout_noticed") == event:
+        outcome["result"] = "already"
+        return False
+    e["capout_noticed"] = event
+    outcome["result"] = "claimed"
     return True
 
 
@@ -377,6 +698,18 @@ def main(argv):
         # answering 1 would retire a page that never fired.
         sys.stderr.write("attempts-ledger: `%s` wrote nothing -- %s\n" % (op, exc))
         return 3
+    except RefusedUnderTest as exc:
+        # 5, its own code: 4 already means "parked" for claim-flag-uncapped.
+        sys.stderr.write("attempts-ledger: `%s` %s\n" % (op, exc))
+        return 5
+    except LedgerUnusable as exc:
+        # 2 and not a new code (ASK-4143). 2 already means "nothing was written,
+        # not contention, may persist", which is exactly a corrupt ledger, and
+        # every write caller (seven scripts) already routes 2 as a fault. A new
+        # code would need a new branch in each of them; 2 needs none.
+        sys.stderr.write("attempts-ledger: `%s` wrote nothing: %s\n" % (op, exc))
+        _alert_unusable(path, exc)
+        return 2
     except Exception:
         # 2, and the catch-all is the point (codex round 2 on PR #67, minor 3).
         # This block used to name only the two exceptions above, so an OSError
@@ -496,6 +829,16 @@ def _run(path, op, rest, ts):
         (issue,) = _args(op, rest, 1)
         _mutate(path, lambda d: op_clear(d, issue, ("drift_rounds", "drift_paged", "last_drift")))
         return 0
+    if op == "refund-attempt":            # refund-attempt <issue> <count-before-the-round>
+        # A commit refused by a test that is red on clean main is not the ticket's failure
+        # (ASK-7814). Down only: a caller can give a charge back, never add one here.
+        issue, before = _args(op, rest, 2)
+        # A directory is the empty-ledger fixture (ASK-7908): there is no file to read
+        # or refund, and no write is possible. A real caller always names a file.
+        if os.path.isdir(path):
+            return 0
+        _mutate(path, lambda d: op_refund(d, issue, int(before)))
+        return 0
     if op == "clear-flag":                # clear-flag <issue> <flag>
         # THE UNDO FOR A FLAG CLAIMED BY MISTAKE, and it exists because one was
         # (ASK-352). review-redrive.py's `select` was documented read-only and
@@ -536,7 +879,39 @@ def _run(path, op, rest, ts):
         # with no exit is a quieter version of the 29-hour outage the redrives
         # were built to end. The cap-out page names this command.
         (issue,) = _args(op, rest, 1)
-        _mutate(path, lambda d: op_clear(d, issue, ("capout", "capout_at", "capout_why")))
+        _mutate(path, lambda d: op_clear(
+            d, issue, ("capout", "capout_at", "capout_why", "capout_noticed")))
+        return 0
+    if op == "claim-capout-notice":       # -> 0 announce now, 1 stay quiet
+        # 1 covers "already announced for this cap event" AND "not parked": in
+        # both the caller has nothing to say. 2/3 mean nothing was recorded, and
+        # the caller announces anyway -- quiet is earned only by a written notice.
+        (issue,) = _args(op, rest, 1)
+        outcome = {}
+        _mutate(path, lambda d: op_capout_notice(d, issue, outcome))
+        return 0 if outcome.get("result") == "claimed" else 1
+    if op == "list-capouts":              # -> issue\tcapout_at\twhy\tclear command
+        # THE ONE PLACE a parked issue stays visible (ASK-1172). The redrives now
+        # announce a cap-out once and then go quiet, so the log line scrolls away
+        # while the park does not. A read, no lock, same posture as list-flagged,
+        # and a corrupt ledger fails through the exit-2 catch-all rather than
+        # printing nothing, which would read as "nothing is parked".
+        _args(op, rest, 0)
+        try:
+            with open(path) as fh:
+                d = json.load(fh)
+        except FileNotFoundError:
+            d = {}
+        if not isinstance(d, dict):
+            raise Usage("ledger at %s is not a JSON object (%s); cannot list cap-outs"
+                        % (path, type(d).__name__))
+        for issue in sorted(d):
+            e = d.get(issue)
+            if isinstance(e, dict) and e.get("capout"):
+                print("%s\t%s\t%s\tpython3 q-system/.q-system/scripts/attempts-ledger.py "
+                      "%s clear-capout %s" % (
+                          issue, e.get("capout_at") or "?",
+                          e.get("capout_why") or "no reason recorded", path, issue))
         return 0
 
     if op == "claim-flag":                # claim-flag <issue> <flag> -> 0 first time, 1 after

@@ -1,0 +1,3194 @@
+[
+{
+"sha": "35803311c0c8ea16effaf7559220529b18aca176",
+"at": "2026-12-21T05:39:58Z",
+"subject": "converge resolves a hand-run issue's checkout from its Linear project (#1321)",
+"body": ""
+},
+{
+"sha": "c8ade2789605603fddbd5d6c879337ea380a1b4f",
+"at": "2026-12-21T05:00:56Z",
+"subject": "Detectors escalate a repeat instead of counting it (#1320)",
+"body": ""
+},
+{
+"sha": "f3fbce1b9ae61b292572b6b55edfa1c0753a924b",
+"at": "2026-12-21T04:56:08Z",
+"subject": "Queue throughput watch: RED when worker merges stop (ASK-7755) (#1319)",
+"body": ""
+},
+{
+"sha": "4731807063bcd3020e5f82b10702e767652c896b",
+"at": "2026-12-21T04:31:38Z",
+"subject": "kipi CLI sources the Sana Linear identity for every subcommand (#1318)",
+"body": ""
+},
+{
+"sha": "aea66fe6915c8a73efa72d6ec14368a2cda372e6",
+"at": "2026-12-21T04:09:15Z",
+"subject": "Ergo build edits, committed by the worker (ASK-7556) (#1317)",
+"body": ""
+},
+{
+"sha": "394fec358c0c5baf11741252725a51626e1aa404",
+"at": "2026-12-21T03:18:36Z",
+"subject": "Ergo build edits, committed by the worker (ASK-7555) (#1316)",
+"body": ""
+},
+{
+"sha": "3d3b8dc6048ebc2a4fce325aeb884317825f9608",
+"at": "2026-12-21T00:43:44Z",
+"subject": "Production dispatch lane has no daily cap (ASK-7528) (#1311)",
+"body": ""
+},
+{
+"sha": "dcfccdf73e38cd0a480b86e0ab374f4f39dd2c71",
+"at": "2026-12-21T00:40:56Z",
+"subject": "Worker exports the Sana Linear identity under launchd (ASK-7533) (#1312)",
+"body": ""
+},
+{
+"sha": "f70494a2048fb05fd9588710d1e42818c7116cb9",
+"at": "2026-12-20T22:43:11Z",
+"subject": "Ergo build edits, committed by the worker (ASK-7111) (#1310)",
+"body": ""
+},
+{
+"sha": "56eaf4a1272e9f7ae491dbdf7c0427f083aee1bb",
+"at": "2026-12-20T21:33:41Z",
+"subject": "Ergo build edits, committed by the worker (ASK-7509) (#1307)",
+"body": ""
+},
+{
+"sha": "46728dd9dfc4ff0387a50fda56c1a66758c9b58c",
+"at": "2026-12-20T20:15:12Z",
+"subject": "Ergo build edits, committed by the worker (ASK-7321) (#1305)",
+"body": ""
+},
+{
+"sha": "9bd1ff41c03acd7aaf927013d740af9809ae4a35",
+"at": "2026-12-20T10:45:06-08:00",
+"subject": "Ergo build edits, committed by the worker (ASK-7471) (#1303)",
+"body": ""
+},
+{
+"sha": "334d9c6779edb32a03d8a63e7c0a62275b2d209c",
+"at": "2026-12-20T08:16:04Z",
+"subject": "Capacity passes never re-dispatch an issue this tick already dispatched (ASK-7472) (#1302)",
+"body": ""
+},
+{
+"sha": "4aedfd013d652ce7bd3ab36f138f9a289693a6ee",
+"at": "2026-12-20T07:45:49Z",
+"subject": "Parallel lanes read the files a ticket body names when its DoR has none (#1300)",
+"body": ""
+},
+{
+"sha": "7f6a9b8c1f2da746ab0b76139af4e441017eeeee",
+"at": "2026-12-20T07:33:05Z",
+"subject": "Ergo build edits, committed by the worker (ASK-7394) (#1299)",
+"body": ""
+},
+{
+"sha": "db95dd34703bef581d11fe9ed2b2b906c95d0889",
+"at": "2026-12-20T07:02:41Z",
+"subject": "Critical tickets go first in the worker pick, and an idle one raises one alert (ASK-7452) (#1296)",
+"body": ""
+},
+{
+"sha": "b1c62da766892d91646e08c111b721630bb0085e",
+"at": "2026-12-20T07:00:43Z",
+"subject": "Capacity passes enter a free repo with ready tickets, not only busy ones (ASK-7470) (#1298)",
+"body": ""
+},
+{
+"sha": "57ce3a91323d069308d1ad1d7fc8444103088d5f",
+"at": "2026-12-20T06:46:34Z",
+"subject": "Worker skips needs-live-check: a merged Chief ticket reopened for a live receipt is not rebuilt (ASK-7455) (#1297)",
+"body": ""
+},
+{
+"sha": "0dc3c7173aae800e4eef984c3c5f1b7ba6c01663",
+"at": "2026-12-20T06:28:01Z",
+"subject": "Dispatcher adds runs to a busy repo while linear-lanes.sh has capacity (#1295)",
+"body": ""
+},
+{
+"sha": "67b9ab2b33d70ac3657703b3a4cf30a3f81ae17e",
+"at": "2026-12-20T04:20:52Z",
+"subject": "Worker exit for a verified no-op: .sana-already-done moves the issue to Done (ASK-7448) (#1293)",
+"body": ""
+},
+{
+"sha": "011456e9128bb5f2fee3af409d1d32e5d0ab5a6f",
+"at": "2026-12-19T20:15:29-08:00",
+"subject": "Ergo build edits, committed by the worker (ASK-7378) (#1294)",
+"body": ""
+},
+{
+"sha": "6692029d52f1e1dd8268334ebda671907e885f5d",
+"at": "2026-12-19T19:04:29-08:00",
+"subject": "Ergo build edits, committed by the worker (ASK-7377) (#1292)",
+"body": ""
+},
+{
+"sha": "23109c62ca8dc21b1cca72eb20b332989f10063a",
+"at": "2026-12-20T02:41:24Z",
+"subject": "Kimi review link writes a real review: no-tools preamble and CLI read timeout (ASK-7446) (#1291)",
+"body": ""
+},
+{
+"sha": "c6105e34bb8d90190c359b0b8b72b43c02e74312",
+"at": "2026-12-19T17:17:25-08:00",
+"subject": "Ergo on Bedrock stand-in (second runner) edits, committed by the worker (ASK-7376) (#1290)",
+"body": ""
+},
+{
+"sha": "a4e0af1f51b176eaa1afdb8f9cd9f7bc2448944c",
+"at": "2026-12-19T16:04:52-08:00",
+"subject": "Ergo build edits, committed by the worker (ASK-7374) (#1288)",
+"body": ""
+},
+{
+"sha": "1f3d8ca2acaf53bbe9eac0776668ba48fa0add17",
+"at": "2026-12-19T23:42:33Z",
+"subject": "fleet-run: Ergo builds get a fixed test budget and a hard 120s per-command timeout (ASK-7422) (#1286)",
+"body": ""
+},
+{
+"sha": "a509a7d06620ccb45fcfaa36694d1a97bf8569bc",
+"at": "2026-12-19T15:39:39-08:00",
+"subject": "Ergo build edits, committed by the worker (ASK-7373) (#1287)",
+"body": ""
+},
+{
+"sha": "d5c8a136d0722bec047306b7ef2218d726cdbdae",
+"at": "2026-12-19T23:31:28Z",
+"subject": "linear-lanes.sh: drain the queue in parallel lanes sized by disk, load and memory (ASK-7417) (#1284)",
+"body": ""
+},
+{
+"sha": "8b6dbd24509dbe8f7592f75d5f437e3db32020e8",
+"at": "2026-12-19T22:45:52Z",
+"subject": "linear-worker: an ignored claims file no longer stops the worker committing a runner's edits (ASK-7425) (#1285)",
+"body": ""
+},
+{
+"sha": "0c7b8889c49f7f695c8985bba8689a623192a32a",
+"at": "2026-12-19T14:27:30-08:00",
+"subject": "worktree-reaper: add ~/projects/*-wt/* root so consulting-wt trees are in scope (ASK-7414) (#1283)",
+"body": ""
+},
+{
+"sha": "c4db37cdc065b439ebf6b10b5cad58a3f08c7a2e",
+"at": "2026-12-19T21:43:07Z",
+"subject": "Route ticket builds to Ergo and reviews to Codex, Codex, Kimi on every path (ASK-7393) (#1282)",
+"body": ""
+},
+{
+"sha": "05fe76379a978761e21c6b94de9f06ad7b125360",
+"at": "2026-12-19T20:31:02Z",
+"subject": "mirror-logins carries user agents; failover refuses an --agent move without the agent (ASK-7398) (#1279)",
+"body": "read back, reverted on failure). may_switch refuses before the tool-less"
+},
+{
+"sha": "44b8ab333fcbca403a70413b64b42995ca142f59",
+"at": "2026-12-18T08:25:26-08:00",
+"subject": "Merge pull request #1277 from assafkip/sana/ask-7228-shared-reddit",
+"body": ""
+},
+{
+"sha": "fd854c0fc05045d70124e3c2262194299de5cac7",
+"at": "2026-12-18T07:54:38-08:00",
+"subject": "ASK-7228 share one Arctic Shift Reddit collector and source list",
+"body": ""
+},
+{
+"sha": "1731ef5171f1b93391431ed0efd26aca851e1195",
+"at": "2026-12-18T04:31:25-08:00",
+"subject": "kipi-job-pinned: a refused advance names its cause and carries its evidence (ASK-7133) (#1236)",
+"body": ""
+},
+{
+"sha": "bd029e1b484458033870047dc1fdc1f9fac9dd7e",
+"at": "2026-12-18T03:22:15-08:00",
+"subject": "plugin-follow: bring up every lagging plugin row, not just the user row (ASK-7126) (#1235)",
+"body": ""
+},
+{
+"sha": "bbd7998143bdb89b4fab3e20821bc1f820a85e82",
+"at": "2026-12-17T19:39:28Z",
+"subject": "luar: cache reference vectors on disk, mirror of consulting #1017 (ASK-7300) (#1271)",
+"body": ""
+},
+{
+"sha": "2662d02d9578eb65c74c02e44adea1b29f4e9f00",
+"at": "2026-12-17T10:12:26Z",
+"subject": "Mirror critic-row surgical repair into the skeleton voiceloop (ASK-7285) (#1268)",
+"body": "skeleton-owned, so without this the next kipi sync reverts the fix in"
+},
+{
+"sha": "20df7660dfc3694fa4aa75e38552be0a7bb468e1",
+"at": "2026-12-17T05:32:11Z",
+"subject": "Keep the per-job model-gate cap, pinned by a ruling test (ASK-7279) (#1267)",
+"body": ""
+},
+{
+"sha": "f5e8df52e9ad870d2e48aca583d5b966420590c1",
+"at": "2026-12-17T04:49:29Z",
+"subject": "A model-gate refusal alert is never digested (ASK-7281) (#1266)",
+"body": ""
+},
+{
+"sha": "bd4c3be9f281c2201df1973b0558f31f4ac3ce60",
+"at": "2026-12-16T18:26:00-08:00",
+"subject": "fix(rule-gate): installer resolves the human from a root shell (ASK-7276) (#1264)",
+"body": ""
+},
+{
+"sha": "21159a5f30c51f116f55b70c8f69f109838c0938",
+"at": "2026-12-17T00:33:09Z",
+"subject": "verify.sh: one run per machine, niced (ASK-7208) (#1262)",
+"body": ""
+},
+{
+"sha": "4cc1fd005d676d67eeb60e92b7c403be834b6b0d",
+"at": "2026-12-16T15:18:44-08:00",
+"subject": "rule_gate: wired() reads only a pathspec miss as untracked (ASK-7196) (#1260)",
+"body": ""
+},
+{
+"sha": "69d333d2ec45d89cc58d3a742663c4da1b967535",
+"at": "2026-12-16T19:42:56Z",
+"subject": "checkout-follow: detach mode so client-repo main runners follow origin (ASK-7157) (#1259)",
+"body": ""
+},
+{
+"sha": "ac92c990fdd216c8f441305a9340c7d6cd07b5bb",
+"at": "2026-12-16T18:31:39Z",
+"subject": "Memory triage: retired-project notes are HISTORY, private list (ASK-7149) (#1258)",
+"body": ""
+},
+{
+"sha": "46166c79f210fffa1ac73cb0c4547670839286cd",
+"at": "2026-12-16T10:29:55-08:00",
+"subject": "rule_gate keeps a grant minted in the founder's own terminal (ASK-7150) (#1247)",
+"body": ""
+},
+{
+"sha": "c82075972b49cb22c3bb96bb84c7967876cd8bcf",
+"at": "2026-12-16T10:20:42-08:00",
+"subject": "F2 memory holders: detector-triad test, 37 lesson-held rulings, ledger rows (ASK-7149) (#1257)",
+"body": ""
+},
+{
+"sha": "42baf407032cad88cac8864d0ca5366a845f7d8c",
+"at": "2026-12-16T09:52:33-08:00",
+"subject": "Hold 12 retired-instance memory notes whose rulings still bind (ASK-7149, lane G) (#1252)",
+"body": ""
+},
+{
+"sha": "6dc452a52f0812a171737fa090f5c69dbb0700c3",
+"at": "2026-12-16T09:46:24-08:00",
+"subject": "reaper: run every 2 hours and salvage a tree idle 2 hours (ASK-7156) (#1251)",
+"body": ""
+},
+{
+"sha": "25e51b83a7107031acf4d7e3105505cfa931cde6",
+"at": "2026-12-16T17:33:56Z",
+"subject": "tests name the memory notes they already hold: clear-disk-routine, review-runs-on-account-not-api (ASK-7149) (#1254)",
+"body": ""
+},
+{
+"sha": "e21dca906b7160825daef5b181212b9a9a925279",
+"at": "2026-12-16T09:28:55-08:00",
+"subject": "session-habit-guards: two memory rulings become hook checks (#1244)",
+"body": ""
+},
+{
+"sha": "da3961572b79052761526845f56e03cacc8bb756",
+"at": "2026-12-16T09:00:05-08:00",
+"subject": "founder-route-gate refuses a merge ask and a needs-a-person label; holder tests name their notes (#1250)",
+"body": ""
+},
+{
+"sha": "9220f6042b69c1da420ce2cd3320cbf37375d924",
+"at": "2026-12-16T16:59:26Z",
+"subject": "Reopen guard: a stale base tip is fetched, an unfetchable one is unknown (ASK-7148) (#1239)",
+"body": ""
+},
+{
+"sha": "a5ee5fa28ab5fd2d6bf73aba7c6fd56cb8dc02fe",
+"at": "2026-12-16T08:41:42-08:00",
+"subject": "F1 batch 3: five more lesson-held notes, apply test names its note, Saul no-CPA section (ASK-7149) (#1249)",
+"body": ""
+},
+{
+"sha": "9862a513b8cf6845208f0b89ce40b49737b44973",
+"at": "2026-12-16T08:28:48-08:00",
+"subject": "test: memory-note rulings named by their kipi-system holders (ASK-7149) (#1248)",
+"body": ""
+},
+{
+"sha": "da58229f1fdbcc0eece90e0056e5642bbc3b6c50",
+"at": "2026-12-16T08:05:48-08:00",
+"subject": "memory triage: in-note RETIRED counts only with a real successor (#1246)",
+"body": ""
+},
+{
+"sha": "2111829979d0afc8d92a4a2aab8163dede81667c",
+"at": "2026-12-16T07:54:11-08:00",
+"subject": "Hold 22 agent memory notes with lessons the injector delivers (F1) (#1243)",
+"body": ""
+},
+{
+"sha": "f1ee81786c523efd3519003d9da13a2e18448d35",
+"at": "2026-12-16T07:44:32-08:00",
+"subject": "reddit-route-guard: every Reddit read goes through Arctic Shift (ASK-7149) (#1242)",
+"body": ""
+},
+{
+"sha": "4e438baa5edbc97e5ea788e797c2052fc927c44e",
+"at": "2026-12-16T15:38:13Z",
+"subject": "memory_ruling_select: a retired memory note is a checked claim (#1241)",
+"body": ""
+},
+{
+"sha": "350c471d465cb0867aa5ab472007357084ce5fdb",
+"at": "2026-12-16T15:34:32Z",
+"subject": "pr-owner: pin a chief dev/ head to review and merge (ASK-5258) (#1240)",
+"body": ""
+},
+{
+"sha": "539d61d081b9b93de78d0f5d879e36696346939d",
+"at": "2026-12-16T15:18:27Z",
+"subject": "memory_ruling_select: founder-ruling memory notes as one command, counted daily (#1238)",
+"body": ""
+},
+{
+"sha": "26bd2ebc1af292fa23828ab5d4a3d987a629d873",
+"at": "2026-12-16T13:56:56Z",
+"subject": "automerge_arm holds a draft PR instead of letting GitHub refuse the arm (ASK-7137) (#1237)",
+"body": ""
+},
+{
+"sha": "596816ad4b7b6989b64dee729f60c2d0acab1af1",
+"at": "2026-12-16T02:36:12-08:00",
+"subject": "alert-to-linear: --recovered closes the open ticket for an alert's fingerprint with evidence (ASK-2551) (#1231)",
+"body": ""
+},
+{
+"sha": "9e60d8d8e8e34525178afcedcc595084be68955e",
+"at": "2026-12-16T10:21:30Z",
+"subject": "Reopen guard follows review-rounds rule: new work on a ticket is reviewable (ASK-7106) (#1232)",
+"body": ""
+},
+{
+"sha": "be07c2bfe6c91411ced3350d4ec465468ea7e332",
+"at": "2026-12-16T10:21:04Z",
+"subject": "fleet-health: a correct update refusal is not a sweep regression (ASK-3678) (#1233)",
+"body": ""
+},
+{
+"sha": "8e9eca9b3429c4941f5023d6ccba0edb4816e904",
+"at": "2026-12-16T10:00:06Z",
+"subject": "cap-ladder: climb or close an open capped PR whose ticket is closed (#1230)",
+"body": ""
+},
+{
+"sha": "fd3787ffec13a70b6affb04748da56282f2e95bf",
+"at": "2026-12-16T01:04:17-08:00",
+"subject": "Close three review-limit bypasses: env cap override, per-PR count, grants ledger (ASK-6627) (#1225)",
+"body": ""
+},
+{
+"sha": "c99d53dfc45e3731f76c7fd3c4ed2653cdc58033",
+"at": "2026-12-16T08:46:50Z",
+"subject": "Prune the plugin rows of deleted worktrees so runtime-plugin-freshness can go green (ASK-570) (#1229)",
+"body": ""
+},
+{
+"sha": "8e60844b414cf633fe3170d647e13a50dc16a4f4",
+"at": "2026-12-16T08:24:06Z",
+"subject": "Memory-note triage and a Stop hook that lands founder rulings in code (#1228)",
+"body": ""
+},
+{
+"sha": "162a26c868380a2e7017ad6f14be8c7de4df7b7f",
+"at": "2026-12-16T07:13:42Z",
+"subject": "claude_failover: count a pinned hook as the same gate as its instance form (#1227)",
+"body": ""
+},
+{
+"sha": "a30b154922b909e67c3def97141943f7dd47db79",
+"at": "2026-12-16T07:08:41Z",
+"subject": "DoR inflow writes a Files line the parallel lane gate can read (ASK-7125) (#1226)",
+"body": ""
+},
+{
+"sha": "cdbb2a893f4be1d8f5f1a33ca05825af6a9f6fa4",
+"at": "2026-12-16T06:36:05Z",
+"subject": "Run skeleton gates from the pinned kipi-system copy; installed plugins follow main (#1224)",
+"body": ""
+},
+{
+"sha": "cb2e46c5450fd1dd9a2e96302ef73a4c61df9b1f",
+"at": "2026-12-15T20:11:09-08:00",
+"subject": "repair_scope: shape-stock-phrase, shape-colon-reveal, shape-same-length-run rows, SURGICAL (ASK-6247 final proof) (#1221)",
+"body": ""
+},
+{
+"sha": "3d73ed121879e5e14f1aa2c86bb88fb98fb79396",
+"at": "2026-12-16T03:49:37Z",
+"subject": "worktree-reaper: finished runs leave a removable tree; run litter is not work (ASK-7128) (#1220)",
+"body": ""
+},
+{
+"sha": "c423ba7f3726bd1cb35dfd1be71a6e8b95bfcbd8",
+"at": "2026-12-15T17:44:51-08:00",
+"subject": "repair_scope: shape-repeat row, SURGICAL (step 5) (#1218)",
+"body": ""
+},
+{
+"sha": "0e5720d3ca8a073eda0a66096e9b2355e5db4664",
+"at": "2026-12-15T17:17:07-08:00",
+"subject": "kipi-update.sh holds a whole-run skeleton marker; checkout-follow reads it (ASK-7106) (#1219)",
+"body": ""
+},
+{
+"sha": "142339a400c49582b5ea27913d71806b3e12e6c1",
+"at": "2026-12-15T16:53:52-08:00",
+"subject": "ticket-producers: chief/linear.py now runs the ticket gate at create (ASK-2335) (#1217)",
+"body": ""
+},
+{
+"sha": "90be09007ad0a495df8b7ac1a1642c3a4db46cff",
+"at": "2026-12-16T00:47:06Z",
+"subject": "dispatch: parallel lane in a busy repo when the pick is independent (RULE-2026-12-15-PARALLEL) (#1216)",
+"body": ""
+},
+{
+"sha": "1c29bf047607f1ae61c76cfb59abc3ec7fbed8cf",
+"at": "2026-12-15T16:11:43-08:00",
+"subject": "repair_scope: classify the consulting shape-gate rule names (#1210)",
+"body": ""
+},
+{
+"sha": "3eea832eb72c77326701463dd4a78813bb123ab6",
+"at": "2026-12-15T15:54:52-08:00",
+"subject": "dispatch plist bills the plan: KIPI_FLEET_API_KEYS=0 in the template; RULE-2026-12-15 (ASK-7120) (#1213)",
+"body": ""
+},
+{
+"sha": "96558d4e006cd08c810a49044422abc293d13919",
+"at": "2026-12-15T23:52:49Z",
+"subject": "cap-ladder: mark a cap handled only after its step finished (#1215)",
+"body": ""
+},
+{
+"sha": "87e854c81d78aebd3d8a8dbe6547ec2c223fb84e",
+"at": "2026-12-15T14:38:01-08:00",
+"subject": "voiceloop: LUAR worker dies with its spawner; tests cannot start a real worker (#1211)",
+"body": ""
+},
+{
+"sha": "7d8c71b9b8f6d4ab0ca0153ae57a06b8125db3ac",
+"at": "2026-12-15T22:32:38Z",
+"subject": "fix(lessons-daily): run fleet-unblock before the fan-out (ASK-7106) (#1212)",
+"body": ""
+},
+{
+"sha": "fc0aa525272cec68dbf1d32c4fbdcae33a17a581",
+"at": "2026-12-15T21:11:05Z",
+"subject": "Review-cap state walk and remedy-versus-refusal tests; fixes the live defects they found (#1208)",
+"body": ""
+},
+{
+"sha": "2c7a73cf2a973136e4f91ef78c3a35c62f2e0831",
+"at": "2026-12-15T12:41:45-08:00",
+"subject": "Two flaky validate tests carry their evidence on the FAIL line (ASK-6627) (#1209)",
+"body": ""
+},
+{
+"sha": "c232eda19c1a238bf310dd9bf84232a9baa04fef",
+"at": "2026-12-15T20:07:50Z",
+"subject": "Port voiceloop surgical-vs-rewrite classifier to the skeleton (#1207)",
+"body": ""
+},
+{
+"sha": "d3386f6f0ea317dba51e08df370f2bbcc698ffb8",
+"at": "2026-12-15T19:39:25Z",
+"subject": "Reviewer rules enforced in code at parity: PRD rounds, shared later-round filter, issue second-round rule, founder-owned cap record (#1202)",
+"body": ""
+},
+{
+"sha": "f1a475d6c8da234b2a22163dcf06bc65c0ba48cd",
+"at": "2026-12-15T19:28:39Z",
+"subject": "Refuse info-only tickets at the one gate; launchd closes its own recovered tickets (ASK-2551) (#1204)",
+"body": ""
+},
+{
+"sha": "35a29eab70c8eb0261e3e183ee9d36e4b8157a8d",
+"at": "2026-12-15T11:11:02-08:00",
+"subject": "Agent-memory notes that state a rule must be held by wired code too (ASK-6247) (#1206)",
+"body": ""
+},
+{
+"sha": "069610cef5e5fb0809503b044896493a11938014",
+"at": "2026-12-15T18:58:37Z",
+"subject": "Block turns and tickets that route an agent's action to the founder (#1205)",
+"body": ""
+},
+{
+"sha": "c3cfe896cbafa72be8822c7005e66f01e7c283dd",
+"at": "2026-12-15T10:37:42-08:00",
+"subject": "A memory note that states a rule must be held by wired code (ASK-6247) (#1203)",
+"body": ""
+},
+{
+"sha": "64ff3c8f4532e94b6483cf0a4250dc0517bbba92",
+"at": "2026-12-15T15:51:28Z",
+"subject": "mirror-logins carries the default login's enabled plugins (#1200)",
+"body": ""
+},
+{
+"sha": "2cd6ab44bd59ad3b1254d6153a0c1e7efc39a204",
+"at": "2026-12-15T15:22:30Z",
+"subject": "claude_failover: count enabled-plugin hooks in login parity (ASK-6125) (#1199)",
+"body": ""
+},
+{
+"sha": "b24f0706a1e9c5d63a0ae7169e7d88b818e61441",
+"at": "2026-12-14T23:15:57-08:00",
+"subject": "test-severity-floor: new-setup gate grades a fixture registry, not the live one (Related to ASK-2551, sp-373ec4cd) (#1198)",
+"body": ""
+},
+{
+"sha": "db7afc69c6202be41c7b5c0cf62dce82411a66c9",
+"at": "2026-12-15T06:44:58Z",
+"subject": "extract_verdict reads mixed-case and bold verdict lines; REQUEST_CHANGES never reads as APPROVE (#1197)",
+"body": ""
+},
+{
+"sha": "bb95488ff9716377423040869e463251ce5b8e32",
+"at": "2026-12-15T05:48:49Z",
+"subject": "checkout-follow: merge mode for the 4 ahead checkouts, replacing follow_main.sh (#1195)",
+"body": ""
+},
+{
+"sha": "aa0e3fc6ead759a61aa86b3969ec488a1509b0c8",
+"at": "2026-12-15T05:24:31Z",
+"subject": "Lessons drift: push 8 hub lessons up, mark 2 hub scripts instance-local (ASK-7071) (#1196)",
+"body": ""
+},
+{
+"sha": "c90bf55ff5b8406792a5dbed22e59967893a7c62",
+"at": "2026-12-15T03:51:16Z",
+"subject": "checkout-follow: log a held state once (#1194)",
+"body": ""
+},
+{
+"sha": "23b29c57cd57918292f0fc85708451abdfd40dec",
+"at": "2026-12-14T19:32:36-08:00",
+"subject": "checkout-follow: PR #1192 review minors 1-3 (ASK-7062, ASK-7023) (#1193)",
+"body": ""
+},
+{
+"sha": "9c1305be8ef567cd7ee79ec5d62ebb1d366c0d8a",
+"at": "2026-12-14T19:18:18-08:00",
+"subject": "Git plan step 5: five-minute ff-only trigger over the registry (#1192)",
+"body": ""
+},
+{
+"sha": "f3b8839469768908662121a59c4e18f22f5e11a7",
+"at": "2026-12-15T02:34:30Z",
+"subject": "Git plan step 3: seven kipi-system jobs run from pinned trees, logs to the state dir (ASK-7062) (#1191)",
+"body": ""
+},
+{
+"sha": "592ffaa5eadde9f69836a58f351b399f68cf1457",
+"at": "2026-12-14T16:03:38-08:00",
+"subject": "fix(kipi-update): carry skeleton sync commits to origin through a PR (ASK-6783) (#1174)",
+"body": ""
+},
+{
+"sha": "3c00699bc4e03b0c5618a33795d6e4f046dc19a0",
+"at": "2026-12-14T23:44:34Z",
+"subject": "client-name-pretool: refuse an agent Linear comment naming a client; nested substitutions (#1190)",
+"body": ""
+},
+{
+"sha": "964981032d08b94d772a757bf3be1f693643e8c6",
+"at": "2026-12-14T23:43:09Z",
+"subject": "rule_gate: every founder ruling names the code that enforces it (ASK-4382) (#1187)",
+"body": ""
+},
+{
+"sha": "eb741d8f2888d602ea088b73aeb5b5ba6d45d802",
+"at": "2026-12-14T23:33:41Z",
+"subject": "Detectors honor a recorded pause: no file, reopen or mirror for a paused job (ASK-592) (#1189)",
+"body": ""
+},
+{
+"sha": "4548b1f2659e0e72fc65be03382537a9132e63fb",
+"at": "2026-12-14T23:06:00Z",
+"subject": "capability: declare 27 green plugin test files, name the 8 red, fix the plugins/ exemption text (#1188)",
+"body": ""
+},
+{
+"sha": "242e19b5ef0c46a2615b9175d0332e713b6b6d15",
+"at": "2026-12-14T23:01:49Z",
+"subject": "client-name-pretool: refuse gh pr text naming a client, parse-free (successor to 1140) (#1185)",
+"body": ""
+},
+{
+"sha": "2814fb5b931a54c75cb2b15e2083c88cdbc72841",
+"at": "2026-12-14T14:51:05-08:00",
+"subject": "Sancho: malware toolkit with when-to-use triggers, effort in runs not hours (ASK-5260) (#1186)",
+"body": ""
+},
+{
+"sha": "0c48e474647a9bc5db2505e44b397312f1355cfb",
+"at": "2026-12-14T22:41:16Z",
+"subject": "apply_claude_changes: --mirror-logins for the backup Claude logins (ASK-6125) (#1183)",
+"body": ""
+},
+{
+"sha": "cb0df686acdc7807576f15eefe65312c56c88805",
+"at": "2026-12-14T14:15:33-08:00",
+"subject": "Worker session carries its dispatched issue so focus_gate passes its own PR (ASK-5967) (#1182)",
+"body": ""
+},
+{
+"sha": "92cb1c42397765c4c9cab3d8e2fc0c62437e22c5",
+"at": "2026-12-14T22:03:27Z",
+"subject": "pr-review-agent.sh: review case code under a case path, keep case data out (ASK-6917) (#1184)",
+"body": ""
+},
+{
+"sha": "b929ec5422048b1cc7ea3e828c5785ae3ab7a753",
+"at": "2026-12-14T21:59:37Z",
+"subject": "spillover-linear-check: a broken guard fails the row, never ends the loop (ASK-7013) (#1180)",
+"body": ""
+},
+{
+"sha": "5a5e240be485afe7d073831d07a8003ea3f9c3ec",
+"at": "2026-12-14T21:54:50Z",
+"subject": "stall-sweep: a respected Canceled gap ticket no longer turns every run red (#1181)",
+"body": ""
+},
+{
+"sha": "41ee1c9dc9d66857606e6ecf4c514499c479c468",
+"at": "2026-12-14T12:06:08-08:00",
+"subject": "fix: drop `--` from comments in 5 plist templates so they parse as strict XML (ASK-7062) (#1179)",
+"body": ""
+},
+{
+"sha": "8228397257da61a05b96f899e6c029464ac13e05",
+"at": "2026-12-14T10:42:26-08:00",
+"subject": "proposal: one-section heading for ticket-needs-consumer (ASK-7043) (#1178)",
+"body": ""
+},
+{
+"sha": "daf92521931bbce2c12bcf10b3495698427f8a91",
+"at": "2026-12-14T03:18:58Z",
+"subject": "Ticket created only with a named consumer and action (ASK-7043) (#1177)",
+"body": ""
+},
+{
+"sha": "d106ac8152803f2b70faf3355310a16032a6930a",
+"at": "2026-12-14T02:56:46Z",
+"subject": "fix(mirror): pre-push hook refusal is held, not failed (#1176)",
+"body": ""
+},
+{
+"sha": "c3983f9b2aff986d122f315600abd1e5bba126ff",
+"at": "2026-12-14T02:27:45Z",
+"subject": "pr-review-agent.sh: a light lane for tiny changes (ASK-6245) (#1175)",
+"body": ""
+},
+{
+"sha": "3ae13195477c311a302d8e769ab847ea47269938",
+"at": "2026-12-14T01:58:50Z",
+"subject": "Weekly merge-survival report for fleet PRs (ASK-6625) (#1173)",
+"body": "merge-survival.py counts, per ISO week, merged sana/ PRs later reverted\n(by sha, 'Revert \"... (#N)\"' or \"Reverts o/r#N\") or re-fixed (another\nLive run on kipi-system (6 weeks, 2.8s) finds #887/#888 reverted by\n* fix(metrics): print a revert-only rate; list only real revert shapes (ASK-6625)\nthe week of 2026-12-07 were ASK-6627 stages, 0 reverted). The report\nnow prints a \"no-revert\" rate beside the combined one and states in\nRound 1 review (minor): a subject that merely begins with \"revert\"\n(#947 adds a gate) was listed as an unattributed revert every week.\nOnly 'Revert \"', \"This reverts commit\" or \"Reverts o/r#N\" count now."
+},
+{
+"sha": "137488e16baacfa630a5c1d75800d60942007b0e",
+"at": "2026-12-14T01:50:16Z",
+"subject": "fix(tripwire): pin review to the canonical remote, catch a lost exec bit, no branch-switch alarm (ASK-6949) (#1172)",
+"body": ""
+},
+{
+"sha": "9e5392a0c0fd18c5bc025fc5097e448a6ab7acf0",
+"at": "2026-12-14T01:49:21Z",
+"subject": "disk-janitor: one disk floor, and an exhausted alert that names its biggest dirs (#1169)",
+"body": ""
+},
+{
+"sha": "f41aa93ddbc0cdb8940d3555e03edb452f3a34b4",
+"at": "2026-12-14T01:32:02Z",
+"subject": "kipi-dsse close refuses a verified receipt older than the code (ASK-5146) (#1171)",
+"body": ""
+},
+{
+"sha": "4d25bb5c1704f11edbb68902a98da216780bc1d1",
+"at": "2026-12-14T01:04:15Z",
+"subject": "fix(privacy): replace client/deal terms in public comments with [client] (ASK-7012) (#1168)",
+"body": "(exit 65) and 7 capability tests fail. Reverted that one file to"
+},
+{
+"sha": "43aae5626cbb58360a6b948ec4243f1c8af71b9f",
+"at": "2026-12-14T00:37:35Z",
+"subject": "run_bounded: the watchdog dies with the job and never holds the pipe (ASK-3695) (#1167)",
+"body": ""
+},
+{
+"sha": "e10e0a0021d3cc365c835edd1d209bab15fcd3e4",
+"at": "2026-12-14T00:27:14Z",
+"subject": "fix(ci): run the blocked-paths check on every PR diff (ASK-6259) (#1165)",
+"body": ""
+},
+{
+"sha": "2596e250b64cb2a79b45edf6df59924186fe9c33",
+"at": "2026-12-14T00:11:46Z",
+"subject": "fix(spillover): bundle capture tickets by source when a row names no PR (ASK-6627) (#1163)",
+"body": ""
+},
+{
+"sha": "0ee098a397e2d7d855c1bc5eb3f5c99c1b3c3267",
+"at": "2026-12-13T16:04:06-08:00",
+"subject": "issue_findings add: match a path:line finding by its path (ASK-3417) (#1164)",
+"body": ""
+},
+{
+"sha": "f4d984623d067b6913527d4d1d43b01193f07355",
+"at": "2026-12-13T16:03:25-08:00",
+"subject": "fix(dispatch): route by the DoR Repo line before a worktree is cut (#1161)",
+"body": ""
+},
+{
+"sha": "814f91b14c57c698b9dfde1c1b2e6a49638cd645",
+"at": "2026-12-13T23:57:38Z",
+"subject": "feat(fleet): mirror instances' unpushed commits to their private origin (ASK-2928) (#1157)",
+"body": ""
+},
+{
+"sha": "44d53c9d229efb9992d7b3ac6f2e648e56391802",
+"at": "2026-12-13T23:55:45Z",
+"subject": "fix(agents): G13 pricing cites RULE-2026-12-03-A; sweep every agent file (ASK-6304) (#1162)",
+"body": ""
+},
+{
+"sha": "a35dbb1742799e94b4bf6407f5f94c5f304b398f",
+"at": "2026-12-13T15:46:05-08:00",
+"subject": "fix(jobs): re-date the 15 expired shared-checkout exceptions (ASK-6707) (#1159)",
+"body": ""
+},
+{
+"sha": "c415898b18944de62df22f0347c87b4f0e1a52e4",
+"at": "2026-12-13T23:32:04Z",
+"subject": "verdict_record_path: legacy fallback is the home repo's only (ASK-5298) (#1158)",
+"body": ""
+},
+{
+"sha": "cf44d53f7a854e7bfc0ad466dcce3d04f14d9fa4",
+"at": "2026-12-13T23:26:52Z",
+"subject": "fix(voiceloop): raise the assembly headroom alarm to 28000 (ASK-2854) (#1160)",
+"body": ""
+},
+{
+"sha": "0022ca6ec4b0c75d0ee3aba70a1124be62fe43e3",
+"at": "2026-12-13T23:03:55Z",
+"subject": "fix(rules): move Session Continuity out of q-system/CLAUDE.md (ASK-7042) (#1156)",
+"body": ""
+},
+{
+"sha": "e4197dc86711480d30ee4e10b07d273db2fb00e3",
+"at": "2026-12-13T22:39:07Z",
+"subject": "pr-review-agent.sh refuses a mismatched --issue and reviews the cwd's repo (ASK-6916) (#1154)",
+"body": ""
+},
+{
+"sha": "93d14544c425405b3cbe68e7025acd7e48455d27",
+"at": "2026-12-13T22:28:12Z",
+"subject": "verify.sh: pick the pytest interpreter instead of inheriting PATH python3 (#1155)",
+"body": ""
+},
+{
+"sha": "98bcc5d8902e1dbc775372905c3ffb63f2f2a233",
+"at": "2026-12-13T22:02:15Z",
+"subject": "fix(reddit_arctic): bounded retry on Arctic throttles (ASK-6537) (#1152)",
+"body": ""
+},
+{
+"sha": "d68f4cf0f5d6b7bd62c603954be7990224773f16",
+"at": "2026-12-13T21:57:52Z",
+"subject": "fix(census): exempt the secret reach inventory from the no-Slack census (ASK-7034) (#1153)",
+"body": ""
+},
+{
+"sha": "fe7cc2644455ab6c9fe678633979fb242b1ec785",
+"at": "2026-12-13T21:54:54Z",
+"subject": "fleet-health: open-spillover fires only on open blocker rows (#1151)",
+"body": ""
+},
+{
+"sha": "00e014e65fa6f5c0a802074bda37f51b8cf33736",
+"at": "2026-12-13T18:25:20Z",
+"subject": "claude-path-write-guard: read-only commands over .claude pass, case handling removed (ASK-6124) (#1150)",
+"body": ""
+},
+{
+"sha": "87a17ab70f9261546dcbf9b1dab86c3dea541a56",
+"at": "2026-12-13T08:11:34Z",
+"subject": "client-name-guard: union jev-client-roots into the token set (ASK-2177) (#1145)",
+"body": ""
+},
+{
+"sha": "899e8dff353b3f00edd6e16361597f7e03d766c3",
+"at": "2026-12-13T07:38:53Z",
+"subject": "Inventory what a session can reach, not only what it was granted (ASK-1251) (#1144)",
+"body": ""
+},
+{
+"sha": "5c1f39c50438ceb96fe427aeaa2ab10a463c3b08",
+"at": "2026-12-13T07:19:05Z",
+"subject": "fix(guards): daily new-setup-check fails on a missing or non-executable PreToolUse hook (ASK-1250) (#1143)",
+"body": ""
+},
+{
+"sha": "bb15fdda52726df4245cccecdd49151d943cdb68",
+"at": "2026-12-13T07:15:48Z",
+"subject": "CI re-runs verify contract 2 for every issue a PR closes (ASK-1819) (#1141)",
+"body": ""
+},
+{
+"sha": "95694b04a4ead253a651681a9cc433e1735bee50",
+"at": "2026-12-13T07:05:42Z",
+"subject": "receipts-ledger check admits runtime_receipt, shape-checked (ASK-7020) (#1146)",
+"body": ""
+},
+{
+"sha": "b7eda616240c369c56ddef563f228f32672bc114",
+"at": "2026-12-13T06:29:28Z",
+"subject": "Public tree: redact client references, guard scans tracked files (ASK-7012) (#1136)",
+"body": ""
+},
+{
+"sha": "17d2f7801007ef9330a157fbf46338518aaa080a",
+"at": "2026-12-13T06:25:09Z",
+"subject": "spillover: mask client names before a row reaches Linear (ASK-7013) (#1137)",
+"body": ""
+},
+{
+"sha": "1d23891ebc871904ab6bed52a24a87e0f695af72",
+"at": "2026-12-13T06:15:28Z",
+"subject": "commands.md: audit every retired /q-morning step duty (ASK-6993) (#1139)",
+"body": ""
+},
+{
+"sha": "61f58d46d3623a67a836f84e852ee44899c00743",
+"at": "2026-12-12T21:44:03-08:00",
+"subject": "Reviewer files no ticket for an approved-past major; spillover add refuses a self-chain (ASK-6966) (#1134)",
+"body": ""
+},
+{
+"sha": "71c8ee04e61993adb4c375028d53d16090f0967c",
+"at": "2026-12-13T05:37:30Z",
+"subject": "new-setup-check: fetch origin main before grading; name the scope that loads (ASK-7011) (#1135)",
+"body": ""
+},
+{
+"sha": "2e866f28fd57e84198a31304c2d7d06bc5eb5aa1",
+"at": "2026-12-13T05:08:07Z",
+"subject": "new-setup gate: refresh a patch-only plugin lag once before refusing (ASK-7010) (#1133)",
+"body": ""
+},
+{
+"sha": "466b5e50d9a580023797d3ac0351f7238e6fa771",
+"at": "2026-12-13T05:01:55Z",
+"subject": "spillover move re-homes a row into the fix repo's ledger (ASK-6996) (#1132)",
+"body": ""
+},
+{
+"sha": "5522a39940eb92af574dc32bd5b9331e38411367",
+"at": "2026-12-13T03:52:24Z",
+"subject": "Track .prd-os/gates.d so the PR carries a worktree's gate (ASK-6961) (#1131)",
+"body": ""
+},
+{
+"sha": "757fbf2454e8f975e97c3a9b949a2ffb81675b45",
+"at": "2026-12-13T03:47:00Z",
+"subject": "spillover resolve refuses a row that is already resolved (ASK-6997) (#1130)",
+"body": ""
+},
+{
+"sha": "589bb7ef272ab683f3534cffe529814182692da3",
+"at": "2026-12-13T03:20:34Z",
+"subject": "client-name-guard: deal slugs, masked private review posts (ASK-7002) (#1129)",
+"body": ""
+},
+{
+"sha": "48a994af5e6d73348b92708043674e13217fcd60",
+"at": "2026-12-12T17:08:36-08:00",
+"subject": "DSSE verify compares the issue's diff to allowed_files, one rule for main's paths (ASK-2130) (#1128)",
+"body": ""
+},
+{
+"sha": "a483046e74b7e8618232aae8d7bf5a3384e8cc87",
+"at": "2026-12-12T23:24:58Z",
+"subject": "commands.md: /q-morning is morning-brief.py, not the retired pipeline (ASK-1930) (#1124)",
+"body": ""
+},
+{
+"sha": "b21340ba9db9c2c7217bf6122201170552a3f016",
+"at": "2026-12-12T23:04:56Z",
+"subject": "automerge_arm keeps a merge parent that is outside the base (ASK-1846) (#1123)",
+"body": ""
+},
+{
+"sha": "d7fad5b72aba976706a575a47932f8eebade2e51",
+"at": "2026-12-12T23:02:07Z",
+"subject": "auto-commit: guard RCA deletions; a reverted .claude/ deletion names its route (ASK-4883) (#1126)",
+"body": "* auto-commit: guard RCA deletions; a reverted .claude/ deletion names its route (ASK-4883)\n  unattended and names apply-claude-changes.sh. The reset reverted an agent's"
+},
+{
+"sha": "f92de6e1bcb77453ab89975b78184fc75003685a",
+"at": "2026-12-12T22:46:40Z",
+"subject": "destructive-op-deny: one-pass SQL lexer replaces the strip chain (ASK-6986) (#1121)",
+"body": ""
+},
+{
+"sha": "e06d9c258b1ff4e483cd29840815af4b5e8ce8da",
+"at": "2026-12-12T22:28:13Z",
+"subject": "kipi-update.sh: never delete a live git lock or abort a live rebase (ASK-6951, ASK-6906) (#1117)",
+"body": ""
+},
+{
+"sha": "3adcbf9167f21a7743aa86e0554c5f75d5fee5e1",
+"at": "2026-12-12T22:22:37Z",
+"subject": "voice send check: also check Gmail draft writes (ASK-323) (#1120)",
+"body": ""
+},
+{
+"sha": "82fadab8dd9c2a0453712bb12c6df800d4be9696",
+"at": "2026-12-12T22:12:56Z",
+"subject": "destructive-op-deny: runtime-built flags denied in every git arm (ASK-6962) (#1116)",
+"body": ""
+},
+{
+"sha": "7e7d452b5594291ac266bc1317c94e0a5ad5f6f9",
+"at": "2026-12-12T22:02:40Z",
+"subject": "Remove a never-public client name from main; add the history rewrite plan (ASK-6264) (#1115)",
+"body": ""
+},
+{
+"sha": "6f04e50311cf21d441611bf13abec81db6f0eaa4",
+"at": "2026-12-12T21:58:07Z",
+"subject": "Tests can no longer drain a live alert, write the live board or file Linear (ASK-6957) (#1118)",
+"body": ""
+},
+{
+"sha": "7181b95c78cf511378400d841408162fdba24877",
+"at": "2026-12-12T21:57:14Z",
+"subject": "merge-bypass-gate: a push run from inside a .git dir keeps the fleet deny (ASK-6989) (#1119)",
+"body": ""
+},
+{
+"sha": "7df38480ebca3d1f1d0b3a62e113b85d0b2b18de",
+"at": "2026-12-12T20:56:00Z",
+"subject": "destructive-op-deny: deny rm and git push with an unquoted dollar operand (ASK-6962) (#1113)",
+"body": ""
+},
+{
+"sha": "3c05e0d8b8bf0286357f045b0edd1fcf7a04f185",
+"at": "2026-12-12T20:24:04Z",
+"subject": "destructive-op-deny: fleet sync and rsync delete behind a prefix (ASK-6956) (#1110)",
+"body": ""
+},
+{
+"sha": "fd1de075150fd043a5b06d29fd5c353f5f63d022",
+"at": "2026-12-12T20:23:01Z",
+"subject": "Guards parse --git-dir push and branch delete+force (ASK-6952) (#1112)",
+"body": ""
+},
+{
+"sha": "004e3a9e5bf8f7d1cfbf5cf903a74a27c9dfa2fd",
+"at": "2026-12-12T20:22:16Z",
+"subject": "destructive-op-deny: deny destructive SQL in execute_sql MCP payloads (ASK-6960) (#1111)",
+"body": ""
+},
+{
+"sha": "3aafa4c97790e86e08ebc31edd31d8265f8d92f3",
+"at": "2026-12-12T19:55:20Z",
+"subject": "fix(alerts): rollup job lists no longer split one alert into a ticket per run (ASK-6972) (#1109)",
+"body": ""
+},
+{
+"sha": "40945d01a373b3d1477ce2532fc2a102d190d768",
+"at": "2026-12-11T19:28:46-08:00",
+"subject": "amber.md gets the press carve-out and the 057 launch; sal.md strikes $350,000 (ASK-6833) (#1106)",
+"body": ""
+},
+{
+"sha": "1a0d90a4f824b4eca1154328e84267f1e7898518",
+"at": "2026-12-12T03:26:29Z",
+"subject": "fix(tripwire): judge .claude/ reviewed-ness by blob against the remote default tip (ASK-6923) (#1105)",
+"body": "held or reverted.\nand G1d (local-only edit still held, uncommitted still reverted). 150/0."
+},
+{
+"sha": "0a0596c6d25079f5743582a6ec9fbd55c2908cc4",
+"at": "2026-12-12T02:00:07Z",
+"subject": "pr-review-agent: an approval carries only when the PR's own diff is unchanged (ASK-6902) (#1104)",
+"body": ""
+},
+{
+"sha": "afa3ee6c63f00ac39dcfaa692ef6468c9fa60924",
+"at": "2026-12-12T00:43:23Z",
+"subject": "Name the founder repin for a pinned hook install and in TAMPER (ASK-6896) (#1102)",
+"body": ""
+},
+{
+"sha": "7209e7be446951b3fb15d3b27d73da4627cb8e25",
+"at": "2026-12-12T00:34:40Z",
+"subject": "fix(stall-check): a live lane marker counts as a consumer action (ASK-6889) (#1103)",
+"body": ""
+},
+{
+"sha": "ce1ac71a4ad886b7b62a8d930df3f143d24c2864",
+"at": "2026-12-12T00:09:42Z",
+"subject": "fix(fleet-key): API refusal reads $0, keeps pause start, files one >24h line (ASK-6870) (#1101)",
+"body": ""
+},
+{
+"sha": "b3c87ccb52bbaa63665ed8e75d3d6ea67ee09f33",
+"at": "2026-12-11T23:16:42Z",
+"subject": "New-setup check and its refusals: Agent hook, verify.sh, reviewer, worker (ASK-6893) (#1099)",
+"body": ""
+},
+{
+"sha": "4334d943b2aeacfb82743ee7f4b6b84a5de80add",
+"at": "2026-12-11T23:08:17Z",
+"subject": "A dry flag the command does not honour never grants the preview exemption (ASK-6894) (#1100)",
+"body": ""
+},
+{
+"sha": "2a12622e78dcec98845ace7b9188e50031ce211d",
+"at": "2026-12-11T21:25:40Z",
+"subject": "Fix-now gate: main merge grades only the branch diff; in-PR findings are fixed, never filed (ASK-6892) (#1097)",
+"body": ""
+},
+{
+"sha": "fe84a44ec1707dd2e5bb28080ab162487d157c90",
+"at": "2026-12-11T12:15:40-08:00",
+"subject": "docs(rca): PR #1091 used 3 review rounds; validate red on a plist comment (ASK-3816) (#1096)",
+"body": ""
+},
+{
+"sha": "a43abaddc5b22fee33ff1ad0d2702c2ac46b38b1",
+"at": "2026-12-11T19:31:49Z",
+"subject": "stall-check: p85 consumer-action check + alert-triage liveness, pinned launchd (ASK-3816) (#1091)",
+"body": ""
+},
+{
+"sha": "715f3b7621619d7e47ef4a70b2ae4185f212b1e2",
+"at": "2026-12-11T19:16:44Z",
+"subject": "exec-ticket gate: refuse plan tickets at create and Done on a plan merge (ASK-6861) (#1093)",
+"body": ""
+},
+{
+"sha": "43a00b715ac51f9dd147290cf5bd30d8a7e2bc36",
+"at": "2026-12-11T11:15:48-08:00",
+"subject": "lessons: land the 2026-12-05 batch (121 lessons) and raise the payload ceiling to 40000 (ASK-6878) (#1095)",
+"body": ""
+},
+{
+"sha": "dfb73d5f9a6796d8b51832bb0762a2b71dd42a11",
+"at": "2026-12-11T19:08:24Z",
+"subject": "verify_select: declared data readers (ASK-6876) (#1094)",
+"body": ""
+},
+{
+"sha": "6e71ea0be4581adbe57009aabcc5089702f0e01d",
+"at": "2026-12-11T10:15:04-08:00",
+"subject": "lessons-daily: skip the kipi-update fan-out when the fleet is already at origin/main (ASK-6862) (#1092)",
+"body": ""
+},
+{
+"sha": "fbd7d932f66916fac219612d3069d3833b8cb864",
+"at": "2026-12-10T23:52:11Z",
+"subject": "ASK-6627 rollout: pass 3 reviewer prompt, five rules in prd-os and kipi-dsse, 7-day outcome watch (#1089)",
+"body": "reverts, fix-forward PRs and failed runs on main in the days since the merge and\nalert-to-linear.py naming the revert, once per window. Healthy: nothing filed.\nPR #1089 round 2 minor. Test: three worse runs with mergeCommit null file one line that names the PR to revert; mutant (gate on the sha again) files three."
+},
+{
+"sha": "d20fe864b7afa8714dd8d70af714303045f508e0",
+"at": "2026-12-10T22:11:06Z",
+"subject": "gates: the nightly runs the whole q-system tests directory, before the sweep (ASK-6811) (#1088)",
+"body": ""
+},
+{
+"sha": "0a15afb125d92724cdf32d5ec0ccc5c8021ebf56",
+"at": "2026-12-10T21:42:55Z",
+"subject": "cap-ladder: a delta review that approves the current head arms auto-merge (ASK-6802) (#1087)",
+"body": ""
+},
+{
+"sha": "ee4bc8c130ae1b18ee095e2e7fd5534a9cfe2fd8",
+"at": "2026-12-10T12:19:24-08:00",
+"subject": "stall-sweep: a stuck PR gets one Linear line at 24h and closes 72h after it (ASK-6798) (#1085)",
+"body": ""
+},
+{
+"sha": "3cfff049f6d32beef5cc3c44735441d2db51f1c5",
+"at": "2026-12-10T20:19:08Z",
+"subject": "capability: settle the 13 declared_inert scripts after the spillover void (ASK-6627) (#1073)",
+"body": ""
+},
+{
+"sha": "5580f37eaeb10b3d582d041bb3242ba63c8ce600",
+"at": "2026-12-10T12:03:36-08:00",
+"subject": "main red: morning-brief loads claude_failover by path; model-call-sites drops 4 retired instances (ASK-6798) (#1086)",
+"body": ""
+},
+{
+"sha": "3116f9707f7cbbe755188c8c16c14d34f659216f",
+"at": "2026-12-10T19:41:27Z",
+"subject": "spillover-linear-check runs from the pinned job worktree (ASK-6627) (#1046)",
+"body": ""
+},
+{
+"sha": "c15a61acf45b24849449033035dcba1ac64ea3e3",
+"at": "2026-12-10T19:25:25Z",
+"subject": "One derivation of a registry row's board name (ASK-458) (#1040)",
+"body": ""
+},
+{
+"sha": "b0f919ff39a0b78db8610dcdd0d71d53e9dccad1",
+"at": "2026-12-10T11:01:20-08:00",
+"subject": "Skeleton sweep: neutral fixture names, example home paths (ASK-6627) (#1074)",
+"body": ""
+},
+{
+"sha": "6501d46f52268a75942634344cfb07555daf7fb3",
+"at": "2026-12-10T10:55:00-08:00",
+"subject": "capability: declare test_reveal_twist.py so a slop_shapes.py change runs its test (ASK-6797) (#1084)",
+"body": ""
+},
+{
+"sha": "1b707e0f8145fde17d9b0a2776c2abf2263caad6",
+"at": "2026-12-10T18:38:50Z",
+"subject": "pr-review-agent: an approval carries to a new head when the push stays inside the approved files (ASK-6785) (#1082)",
+"body": ""
+},
+{
+"sha": "8a480d9a65ad2e4865bf7e60fbcd3008cbfa70a5",
+"at": "2026-12-10T18:32:55Z",
+"subject": "voiceloop: reveal-twist catches contracted and present-tense forms (ASK-6793, ASK-6795) (#1083)",
+"body": ""
+},
+{
+"sha": "2ea016c1a1e8af174a5e769d7c39c6a2ba58fa5d",
+"at": "2026-12-10T17:36:16Z",
+"subject": "pr-review-agent: drop later-round findings that cite no delta line or reopen a closed finding (ASK-6756) (#1079)",
+"body": ""
+},
+{
+"sha": "a62133c436548cd3b4a022307cb98876466a373b",
+"at": "2026-12-10T09:17:29-08:00",
+"subject": "review-replay: style from a labelled set, 3 samples per round, majority scoring (ASK-6757) (#1080)",
+"body": ""
+},
+{
+"sha": "61440a9cfc44d76d3051d809c958206dc93726c3",
+"at": "2026-12-10T16:59:21Z",
+"subject": "voiceloop: reveal-twist catches the ordinary forms; skeleton hitlist keeps the writer-lane section (ASK-6730) (#1081)",
+"body": ""
+},
+{
+"sha": "0f7681d2144366eca24c2931b3431c9690488fdb",
+"at": "2026-12-09T22:53:07Z",
+"subject": "auto-commit: keep the turn on a recovery ref during a paused merge (ASK-4361) (#1069)",
+"body": ""
+},
+{
+"sha": "ffe84fc38cd76db2b459b752fd71f18d6860fa65",
+"at": "2026-12-09T13:17:21-08:00",
+"subject": "kipi-dispatch: branch-guard skip message no longer advises renaming a PR branch (ASK-2794) (#1068)",
+"body": ""
+},
+{
+"sha": "1f12e03cb4a2b3047fabe2003268bf114e00caad",
+"at": "2026-12-09T13:17:17-08:00",
+"subject": "rearm sweep: a crashing archive guard fails closed (ASK-4213) (#1067)",
+"body": ""
+},
+{
+"sha": "cb11fc340d98bc2cf2ad200ce28c01b2addf9f81",
+"at": "2026-12-09T18:27:33Z",
+"subject": "voiceloop: reveal-twist reports once; really gated in every arm (ASK-6730) (#1076)",
+"body": ""
+},
+{
+"sha": "891a08031bfbb4fd7ba11c2be0a0ae79caf938a8",
+"at": "2026-12-09T17:48:04Z",
+"subject": "voiceloop: refuse the reveal shape \"they saw X, it was actually Y\" (ASK-6730) (#1075)",
+"body": ""
+},
+{
+"sha": "82f4c33d0935b316612aaa56ff24e132ce2c1f07",
+"at": "2026-12-09T16:54:39Z",
+"subject": "Worker reach report: the skeleton row's pinned remote reaches repo-preflight (ASK-6627) (#1072)",
+"body": ""
+},
+{
+"sha": "5d4617a9cac1447cd302c07120c812a2569ff4dd",
+"at": "2026-12-08T23:38:44Z",
+"subject": "kipi-dispatch: the home repo honours .kipi-no-dispatch (ASK-5803) (#1064)",
+"body": ""
+},
+{
+"sha": "31ea5fc4e9b7416e672ef90467c0a68ae5b887ea",
+"at": "2026-12-08T23:01:41Z",
+"subject": "destructive-op-deny: read the verb through launchctl asuser/bsexec (ASK-3669) (#1060)",
+"body": ""
+},
+{
+"sha": "ee1ce6b6e7c93f44dfb4094a2fa348bcdf7a2c00",
+"at": "2026-12-08T22:18:37Z",
+"subject": "Capability installer keeps MCP grants scoped to tool and input (ASK-4346) (#1057)",
+"body": ""
+},
+{
+"sha": "92b4df000371c918a1a329f85a48f4e9e1e16f9e",
+"at": "2026-12-08T22:08:08Z",
+"subject": "claude-path-write-guard: refuse Write/Edit into .claude/ (ASK-3569) (#1056)",
+"body": ""
+},
+{
+"sha": "26a710e1ed75310db85c1a1ef42b7c1179b6c380",
+"at": "2026-12-08T21:49:27Z",
+"subject": "Review model: a small diff that adds no logic takes a small-diff row (ASK-6627) (#1055)",
+"body": ""
+},
+{
+"sha": "d3658fc6da9a03f4d88f612c42839202b979c5b3",
+"at": "2026-12-08T21:22:57Z",
+"subject": "spillover add records the reviewed head sha (ASK-6627) (#1051)",
+"body": ""
+},
+{
+"sha": "dba71951b26409f67fafeacc9284578f02875fbd",
+"at": "2026-12-08T21:16:18Z",
+"subject": "interpreter-bound suite asserts it measured the repo source hook (ASK-2131) (#1054)",
+"body": ""
+},
+{
+"sha": "2800e9f00f995ad0494cb0eccebd2fe762ebe567",
+"at": "2026-12-08T21:00:51Z",
+"subject": "destructive-op-deny: a git clean -n exemption is read the way git reads it (ASK-2131) (#1044)",
+"body": ""
+},
+{
+"sha": "348d5d1bd49c7ccdf4238670f534f8f6e6dd5857",
+"at": "2026-12-08T20:50:58Z",
+"subject": "slack-notify: refuse when a test process is an ancestor (ASK-743) (#1039)",
+"body": ""
+},
+{
+"sha": "0d6e2b1096cc2f0590070a73b0a26a0453966057",
+"at": "2026-12-08T20:36:33Z",
+"subject": "pr-review-agent: fix-in-PR routing for nonblocking majors (ASK-6627) (#1041)",
+"body": ""
+},
+{
+"sha": "b8cc29e45a1316de2b75376eeff2af8c03e21267",
+"at": "2026-12-08T20:23:55Z",
+"subject": "Three small findings: close record past the comment page, mutate lock test TMPDIR, untrack .review-scratch (ASK-6627) (#1042)",
+"body": ""
+},
+{
+"sha": "d0dd259cab4c8076bfa5119d0da35fb277e809cb",
+"at": "2026-12-08T19:40:43Z",
+"subject": "Anchor test: fixture tracks the repo hook source, git-clean preview allowed (ASK-2131) (#1035)",
+"body": ""
+},
+{
+"sha": "b61516e71df1a135e37dcf6222a1f56d7235debc",
+"at": "2026-12-08T19:27:29Z",
+"subject": "kipi-dsse 0.17.4: a worktree deferral lands in the shared spillover ledger (ASK-1805) (#1034)",
+"body": ""
+},
+{
+"sha": "a589dcfe209434181bfbe09799520be825bc25bb",
+"at": "2026-12-08T19:27:05Z",
+"subject": "docs: /q-debrief pointer names what is live; listed commands must resolve (ASK-1925) (#1036)",
+"body": ""
+},
+{
+"sha": "3a3fb4f0b8f9e2d508b0877219ca63bfdcf6fdf9",
+"at": "2026-12-08T18:15:55Z",
+"subject": "linear-sync.py close / reopen: the reversible verdict close (ASK-6627) (#1032)",
+"body": ""
+},
+{
+"sha": "962a65ddb6dcdce1eee7d650e2407421c956d05c",
+"at": "2026-12-08T07:14:07Z",
+"subject": "Fewer tickets: measured process changes and existing-ticket plan (ASK-6627) (#1033)",
+"body": ""
+},
+{
+"sha": "0f8e5f170ad3152f5ec199bbf2a1ece0c4ce17f9",
+"at": "2026-12-08T03:30:55Z",
+"subject": "fix(placeholder-gate): a defanged TLD shorthand is not a template token (ASK-6621) (#1030)",
+"body": ""
+},
+{
+"sha": "a4f46eaf662a2cce4338e640bdabd72bfceb58cc",
+"at": "2026-12-07T20:17:32Z",
+"subject": "Retire the client-advisory instance from the fleet; record four founder decisions (ASK-6603) (#1027)",
+"body": ""
+},
+{
+"sha": "3ba291fcde3a1c92e23388d04d51f4cc9d8db965",
+"at": "2026-12-07T04:14:56Z",
+"subject": "token-guard: a subagent's budget resets on its session's user turn (ASK-777) (#1022)",
+"body": ""
+},
+{
+"sha": "f89195cba831f22e58812382ed713d0fc689439e",
+"at": "2026-12-06T00:42:20Z",
+"subject": "pr-review-agent.sh: review a PR over 300 files from a local diff (ASK-6292) (#1021)",
+"body": ""
+},
+{
+"sha": "257c5298386a705f6b8fb7a98ece85b9e60a7f76",
+"at": "2026-12-05T21:44:56Z",
+"subject": "The picker sees at most 35 ready tickets; overflow waits in icebox (ASK-3950) (#1018)",
+"body": ""
+},
+{
+"sha": "4490bc86d4c912d5f83a74200735c51be04b03f2",
+"at": "2026-12-05T21:04:19Z",
+"subject": "kipi-update: dry-run model survives 4-byte UTF-8 names; model phase measured (ASK-5863) (#1019)",
+"body": ""
+},
+{
+"sha": "f036d4d61fff5c4d3feac923d0d4ce1a647f0140",
+"at": "2026-12-05T18:55:24Z",
+"subject": "wire stat-verify.py as a lint: degrade when it cannot verify, classify ingested content by key (ASK-339) (#940)",
+"body": ""
+},
+{
+"sha": "847bb7cfe337b511a89e58d761c62fa135dc35c4",
+"at": "2026-12-05T18:53:46Z",
+"subject": "token-discipline and loop-exits rules match token-guard.py, no founder asks (ASK-6425) (#1016)",
+"body": ""
+},
+{
+"sha": "0dcfdac1b1240679cf0f7c7fb2c9e6969e8979d4",
+"at": "2026-12-05T18:49:11Z",
+"subject": "token-guard: block text states the calls that ran and names no founder (ASK-6423) (#1015)",
+"body": ""
+},
+{
+"sha": "4fe9b64f04941fc8383ceaaaf581ce9a70d43566",
+"at": "2026-12-05T18:42:19Z",
+"subject": "linear-triage: foreign verdict comment no longer aborts --apply; no founder bucket (ASK-6431) (#1013)",
+"body": ""
+},
+{
+"sha": "0a9eae216536424595b67e0c9c1b4ee8fb5ddfe9",
+"at": "2026-12-05T18:41:33Z",
+"subject": "dispatch: drop the daily API-credit allowance; API credit runs before the plan (ASK-4761) (#1014)",
+"body": ""
+},
+{
+"sha": "ac9c87a7864cbb3fd0c5be31f67092c564764df8",
+"at": "2026-12-05T10:21:14-08:00",
+"subject": "preflight check 3 judges a tree with settings on its hooks plus the worker overlay (ASK-5212) (#989)",
+"body": ""
+},
+{
+"sha": "610601071ea6215877eef3ad4b6f40552850889d",
+"at": "2026-12-05T17:36:49Z",
+"subject": "Both deferral writers stamp severity provenance; the triage lens shows it (ASK-465) (#1012)",
+"body": ""
+},
+{
+"sha": "48c19b2917b7b713060d895722722661a00ad2be",
+"at": "2026-12-05T16:32:13Z",
+"subject": "The inflow gate reached two kipi-dsse fixtures too (ASK-446) (#1010)",
+"body": ""
+},
+{
+"sha": "e970c7c36835e4a6d7b40c1f71a1c525ea2732d9",
+"at": "2026-12-05T13:49:39Z",
+"subject": "Restore degraded-batch review assertions and provenance checks (ASK-445) (#1008)",
+"body": ""
+},
+{
+"sha": "9e4851d6dd477dae32d5dc9f1414737df5b08284",
+"at": "2026-12-05T07:10:21Z",
+"subject": "kipi-dispatch: a spent API day falls through to the plan (ASK-6443) (#999)",
+"body": ""
+},
+{
+"sha": "519521b70ad88524a227aab0edcc13ac1e0dccf5",
+"at": "2026-12-05T01:45:42Z",
+"subject": "worktree-reaper: probe Storage, fall back to an internal 500 MB dir (ASK-6433) (#997)",
+"body": ""
+},
+{
+"sha": "989942b915ecdc8d84e439062f7e48fa021aa56c",
+"at": "2026-12-04T17:29:30-08:00",
+"subject": "storage-move.py: #991 carried over; archive path keeps git's bytes so Linux CI passes (ASK-6421) (#998)",
+"body": ""
+},
+{
+"sha": "f9f6718d7338f26637aaa4d80664a16dc19ace8b",
+"at": "2026-12-05T00:53:19Z",
+"subject": "RCA: PR #993 and #994 used all 3 review rounds (ASK-6415) (#995)",
+"body": ""
+},
+{
+"sha": "f48be93f57ff0a8dc1a76527511f9dea9a3290f1",
+"at": "2026-12-05T00:48:30Z",
+"subject": "worktree-reaper salvages dirty and unpushed trees, then removes them (ASK-6174) (#992)",
+"body": ""
+},
+{
+"sha": "2ac7cf51a86b7027848cd4045e14c85d44887933",
+"at": "2026-12-05T00:27:39Z",
+"subject": "Worker token rows carry the PR; timeout classification (ASK-6415) (#993)",
+"body": ""
+},
+{
+"sha": "f57cf70a849c51887ebaed11cd81816aef670e67",
+"at": "2026-12-05T00:27:20Z",
+"subject": "Worker prompt states its wall clock and what the kill saves (ASK-6416) (#994)",
+"body": ""
+},
+{
+"sha": "4a87975a113912e27eaf1f647f9802f1add3b554",
+"at": "2026-12-04T22:54:34Z",
+"subject": "storage-move.py: archive cases to Storage + Drive, PR #975 majors fixed (ASK-6171) (#990)",
+"body": ""
+},
+{
+"sha": "a333677a0a470e16067e08b7465d771cc6c96a02",
+"at": "2026-12-04T21:45:55Z",
+"subject": "Alerts carry the explicit label again; auto-commit passes label and cwd (ASK-6375) (#984)",
+"body": "Red on revert, run from the moved path: main's slack-notify.sh FAIL (4);"
+},
+{
+"sha": "1016842b9a836752f131a549468011c43d2edba7",
+"at": "2026-12-04T20:31:07Z",
+"subject": "subscription-only guard reads an injected runner and a module-bound helper (ASK-6372) (#987)",
+"body": ""
+},
+{
+"sha": "aa050ee2e62bee4963f9b8beb26f0ba11e2dc8bc",
+"at": "2026-12-04T12:13:46-08:00",
+"subject": "test(updater): copy the skeleton .gitignore into the preserve fixture (ASK-6373) (#986)",
+"body": ""
+},
+{
+"sha": "83d5ae4dfd764316d89a026d2f37f4cc56cc2e30",
+"at": "2026-12-04T12:13:38-08:00",
+"subject": "Credit tests run on the suite clock; reaper covers ~/.local/state/kipi/wt (ASK-6364) (#983)",
+"body": ""
+},
+{
+"sha": "9bbf2ad13cab26cf8a9b79e3c0f5653ef1b26996",
+"at": "2026-12-04T19:46:29Z",
+"subject": "fix(model-gate): no fleet-wide model-call cap by default (ASK-6365) (#985)",
+"body": ""
+},
+{
+"sha": "7b18cb798eee129b33b382aa256f7e7491a6718a",
+"at": "2026-12-04T14:20:20Z",
+"subject": "cap-ladder rung 1 takes a suffixed lane branch as the lane (ASK-6341) (#982)",
+"body": ""
+},
+{
+"sha": "7a568479e550459754f2e0dd08bf834cb6f5e22a",
+"at": "2026-12-03T23:57:18Z",
+"subject": "sal.md states RULE-2026-12-03-A, the reversed no-hourly lines struck in place (ASK-6270) (#981)",
+"body": "- minor, rejected: partial apply after a per-section revert. requires.files_present\n  holds the apply until the enforcer is on kipi-system main, so a revert needs"
+},
+{
+"sha": "f05857e5f9deeea47c2e6f1813d58b72cf587318",
+"at": "2026-12-02T13:29:24-08:00",
+"subject": "fix(kipi-update): ship the run_type_baseline fixtures as .jsonl.fixture (ASK-6192 round 2) (#980)",
+"body": ""
+},
+{
+"sha": "f7ccff681dbd7d6f55bfed0e4480a81023d6a19f",
+"at": "2026-12-02T12:43:29-08:00",
+"subject": "research-mode: point web research at Firecrawl, not the disabled Perplexity (ASK-6000) (#948)",
+"body": ""
+},
+{
+"sha": "efddd18945e24b691dce032ee3ac3fcd1f45e0fe",
+"at": "2026-12-02T19:26:29Z",
+"subject": "fix(kipi-update): force-stage only skeleton-tracked files an instance ignores (ASK-6192) (#978)",
+"body": ""
+},
+{
+"sha": "c16acaa2f76456cc41508895b2d831480d5de2fc",
+"at": "2026-12-02T18:16:39Z",
+"subject": "feat(voice): RULE-2026-12-01-VSCOPE rule and founder-voice description in the skeleton (ASK-6173) (#979)",
+"body": "plugins/kipi-core are skeleton-owned, so instance-only text reverted at"
+},
+{
+"sha": "72de5e57385f7fc1f500049c38cb30db8d2f269d",
+"at": "2026-12-02T06:58:03Z",
+"subject": "ASK-6173: skeleton follow-up, opt-in under data/ and the loader minors from #976 (#977)",
+"body": ""
+},
+{
+"sha": "3686a5a3f1d00489cb220e4f5302087ca331649c",
+"at": "2026-12-02T06:40:16Z",
+"subject": "ASK-6173 step 8: skeleton gets the voice-scope changes (#976)",
+"body": ""
+},
+{
+"sha": "73fae2e2b9ba88cd90f9ee720bbea609696e0d96",
+"at": "2026-11-30T19:49:34-08:00",
+"subject": "worktree_digest: leave run exhaust out so two dry runs give one digest (ASK-5866) (#938)",
+"body": ""
+},
+{
+"sha": "c607f76d231377ed8e4e2fed12608d574b46e482",
+"at": "2026-11-30T18:49:01-08:00",
+"subject": "ASK-3948: alert intake budget, 25 a day and 2 per detector, digest for overflow, exempt classes (#934)",
+"body": ""
+},
+{
+"sha": "0d5a4523e8084f4c7797aaf81c740d068b3247d8",
+"at": "2026-11-30T18:28:56-08:00",
+"subject": "Merge gate: plain squash merge allowed only on GitHub-reported green head (ASK-5997) (#974)",
+"body": ""
+},
+{
+"sha": "89fbf213033da8dfff33b4baef3abb97407cf827",
+"at": "2026-11-30T17:16:32-08:00",
+"subject": "Reviewer: an unmoved head reuses the recorded verdict, no model call (ASK-6052) (#971)",
+"body": ""
+},
+{
+"sha": "131cf33c73155922eea8fb7e3690e99ab1c77d13",
+"at": "2026-12-01T01:12:18Z",
+"subject": "fix(failover): fail closed on an unreadable login; add the login hook-parity enforcer (ASK-6072) (#968)",
+"body": ""
+},
+{
+"sha": "a02134685ad42fa959daee5960b0a946f1f7d692",
+"at": "2026-12-01T00:48:49Z",
+"subject": "prd-os judge: no MCP schema, no skill listing; 764k to 41k first request (ASK-6022) (#954)",
+"body": ""
+},
+{
+"sha": "3c2b92a70e860f8f3fd72af38e404d53590e2af1",
+"at": "2026-11-30T16:44:21-08:00",
+"subject": "fable-escalation rule: the model-naming section gets a Rule-ID and an enforcer (ASK-6025) (#970)",
+"body": "rule without a Rule-ID. In the shared checkout the rule gate reverts that"
+},
+{
+"sha": "c63c9af33fe0a7fcdc6fa84b91184d3943f0aabf",
+"at": "2026-12-01T00:38:05Z",
+"subject": "worker launch turns auto-memory off and resolves the user-scope exclude from CLAUDE_CONFIG_DIR (ASK-6069) (#969)",
+"body": ""
+},
+{
+"sha": "24fc847245c86bda3b9d6c45cc77e65e177a9a27",
+"at": "2026-12-01T00:12:14Z",
+"subject": "review delta rounds: scoped job + medium effort, round 2+ under half of round 1 (ASK-6021) (#955)",
+"body": ""
+},
+{
+"sha": "3a859d8995ef699787398c137dc1c76543258ae0",
+"at": "2026-12-01T00:08:55Z",
+"subject": "hooks: fleet jobs get no voice, lessons, knowledge or open-loops injection (ASK-6020) (#967)",
+"body": ""
+},
+{
+"sha": "d83517dad30a8a175075af750898c84fb1fd0c54",
+"at": "2026-11-30T23:57:01Z",
+"subject": "Claude login failover for every plan-billed claude caller (ASK-6053) (#963)",
+"body": ""
+},
+{
+"sha": "825529dbc3e6e2cda482151209ed76b43aabef6c",
+"at": "2026-11-30T23:43:42Z",
+"subject": "fable-escalate: triage model claude-fable-5 to claude-fable-5-2 (ASK-6025) (#958)",
+"body": "equal tokens. The test pins the literal so a revert goes red; the guard's"
+},
+{
+"sha": "d54ccc4aa35e0e087c149d75101bb79a5bad7def",
+"at": "2026-11-30T15:26:14-08:00",
+"subject": "worker launch drops ~/.claude/CLAUDE.md via claudeMdExcludes (ASK-6055) (#965)",
+"body": ""
+},
+{
+"sha": "385df7d98a975bdbc8a4103ac13b9889d84b1b3e",
+"at": "2026-11-30T15:04:58-08:00",
+"subject": "Narrow over-wide rule scopes through a witnessed rescope op (ASK-6057) (#960)",
+"body": ""
+},
+{
+"sha": "90e178245cb8bdf9633550122e41dee534c62560",
+"at": "2026-11-30T14:45:58-08:00",
+"subject": "sana subagent tool allowlist from its 7-day tool calls (ASK-6034) (#964)",
+"body": ""
+},
+{
+"sha": "8a7a0ce998c3646cbebe7f0b461654d2678859e0",
+"at": "2026-11-30T14:38:09-08:00",
+"subject": "worker launch drops 6 rule files it never acts on, via claudeMdExcludes (ASK-6019) (#950)",
+"body": ""
+},
+{
+"sha": "d81b01c98b47e0ab0085a4d5d5941997abe24260",
+"at": "2026-11-30T22:22:47Z",
+"subject": "fable-escalate: the triage call carries no built-in tools (ASK-6018) (#952)",
+"body": ""
+},
+{
+"sha": "86f28c739f67b79eb56b66fdd97ab99e7c945489",
+"at": "2026-11-30T14:16:15-08:00",
+"subject": "G13: investigations sections for cole, amber, josh, sal, ryan agents (ASK-5994) (#961)",
+"body": ""
+},
+{
+"sha": "cf48a21602c8dfb1e9e8fb25bc380839209575d5",
+"at": "2026-11-30T22:16:00Z",
+"subject": "run_type_baseline: a torn UTF-8 tail skips one line, not the whole walk (ASK-6015) (#962)",
+"body": ""
+},
+{
+"sha": "97eedec067e061aefefbe1dba99044ec06adf2cd",
+"at": "2026-11-30T22:15:09Z",
+"subject": "auto-commit: commit nothing in an agent's issue tree (ASK-6026) (#957)",
+"body": ""
+},
+{
+"sha": "40ce8d4236237a7a9a6261c21d25d7f320e0cb74",
+"at": "2026-11-30T22:02:22Z",
+"subject": "Headless fleet runs load no claude.ai connector, interactive keeps them (ASK-6059) (#959)",
+"body": ""
+},
+{
+"sha": "b5dda900ae7eed46f9d2a85510f92e64498d9c50",
+"at": "2026-11-30T14:01:42-08:00",
+"subject": "fable-escalate: the triage call loads no MCP servers (ASK-6017) (#949)",
+"body": ""
+},
+{
+"sha": "158202f7677edc9faa2d4899a03cfc08e268526e",
+"at": "2026-11-30T22:00:29Z",
+"subject": "run_type_baseline.py: token baseline per run type (ASK-6015) (#951)",
+"body": ""
+},
+{
+"sha": "9dfce27402144d1d620cd9d382707e6a13486d5c",
+"at": "2026-11-30T21:57:55Z",
+"subject": "sana subagent starts without the CLAUDE.md files: omitClaudeMd (ASK-6056) (#956)",
+"body": "  3-round cap). Applied in the preamble: rule_gate reverted a headed copy that"
+},
+{
+"sha": "e57e6f487f2c7c595cea1b87496704a2fac385c0",
+"at": "2026-11-30T03:26:01-08:00",
+"subject": "revert the second separation gate; test the one that already runs (ASK-343) (#947)",
+"body": "* revert the second separation gate; test the one that already runs (ASK-343)\ngate allows, so it is reverted and the coverage it was reaching for is now an\n  * The reverted gate's gating set and BLOCKING_FACT_CLASSES are the SAME seven"
+},
+{
+"sha": "24dd332e077a8f4874446aa851fb3f7b3e4ca162",
+"at": "2026-11-29T23:52:53Z",
+"subject": "capability gate: one chokepoint owns the inert-engine mode decision (ASK-340) (#942)",
+"body": ""
+},
+{
+"sha": "8cfe2efff6654919a976eb104ffb9221762ba61f",
+"at": "2026-11-28T18:53:34-08:00",
+"subject": "spillover: the bundle lookup reads the shared ledger from a worktree (ASK-3949) (#937)",
+"body": ""
+},
+{
+"sha": "c378aa1ad1ac18a7d2e67c1ad0ed56a7455df2c0",
+"at": "2026-11-29T02:47:50Z",
+"subject": "kipi-update --dry-run: clone large files into the model, refuse before filling the disk (ASK-5898) (#931)",
+"body": ""
+},
+{
+"sha": "8c5e7b5eeacceb08c4c1d668b5f7174a01724c81",
+"at": "2026-11-28T18:30:45-08:00",
+"subject": "ASK-3949: one spillover ticket per merged PR, zero for a capped or released PR (#933)",
+"body": ""
+},
+{
+"sha": "c39770d85df2dfcf260e512568da4d54cfb57c58",
+"at": "2026-11-28T16:45:40-08:00",
+"subject": "Step 0: create-title tail, docstring and terminal-states agree (ASK-5861) (#932)",
+"body": ""
+},
+{
+"sha": "b439ac45a27ba851bc9704ec5da3ac6a3c507633",
+"at": "2026-11-29T00:05:02Z",
+"subject": "auto-commit hook commits rule-file deletions onto agent branches and bypasses the commit-msg gate (#921)",
+"body": "Stop-hook shrink is never reverted, a lossless restore files no ticket,"
+},
+{
+"sha": "d491fe8668ccf389a74788893b368ee64d9fe627",
+"at": "2026-11-28T23:33:32Z",
+"subject": "cap-ladder: retry returns stamp the 20h handled memory (ASK-5849) (#928)",
+"body": ""
+},
+{
+"sha": "28be6d80af918b89e0a83e2e41ee565974cb49c5",
+"at": "2026-11-28T15:26:51-08:00",
+"subject": "worktree-reaper: kill orphaned busy loops and hot stale shell snapshots (ASK-5858) (#930)",
+"body": ""
+},
+{
+"sha": "5511fcb6514cdaf56e613c3e3e525d493f0092da",
+"at": "2026-11-28T23:01:32Z",
+"subject": "founder_notify: chief's child runs on chief's venv (ASK-5848) (#927)",
+"body": ""
+},
+{
+"sha": "bac2f065441fa110de3c1dde85c9e8a9daa2483d",
+"at": "2026-11-28T14:44:08-08:00",
+"subject": "kipi-settings-merge: hook events in template-then-instance order, not set order (ASK-5856) (#926)",
+"body": ""
+},
+{
+"sha": "8f4f2c247990cb5f8514aff746b97b99e240a911",
+"at": "2026-11-28T04:28:41-08:00",
+"subject": "ASK-5847: worker commits for Codex, no-verdict reviews spend no round, hand runs bill the plan, timeouts save a WIP (#912)",
+"body": ""
+},
+{
+"sha": "a2013c2eaae50a047a65a6fa409b8cc671cbc6c4",
+"at": "2026-11-28T03:45:14-08:00",
+"subject": "ASK-5846: the worker starts the review for a PR with no recorded verdict (#917)",
+"body": ""
+},
+{
+"sha": "85597a5be5eec21d3479d0db2c1668bd0430fe19",
+"at": "2026-11-28T10:54:52Z",
+"subject": "improve_ground: whole-word keys, every hit in text order, the billing and cap switches (ASK-5805) (#916)",
+"body": "capability-manifest named in prose). Reverted; the plural stays. \"usage pacer\""
+},
+{
+"sha": "da29ea6da5ba8476aa99c8b9f91665b6aef0065e",
+"at": "2026-11-28T10:46:46Z",
+"subject": "ASK-5844 (worker half): capped PR names cap-ladder; an inherited cap status no longer hides a first review (#918)",
+"body": ""
+},
+{
+"sha": "782d5991cacb54f87e0bd6e8b7d368b04dba6441",
+"at": "2026-11-28T01:25:40-08:00",
+"subject": "cap-ladder: title-mapped PRs, last-round cap, delta rung, kick on cap (ASK-5788) (#913)",
+"body": ""
+},
+{
+"sha": "ae6d8f7673fccead66ad954d1ffc2ac00f5d747a",
+"at": "2026-11-27T23:37:46-08:00",
+"subject": "ASK-5855: kipi-update instance-ahead scan in one batch, not three calls per file (#911)",
+"body": ""
+},
+{
+"sha": "f08129ed41d49f53b1eb4097c07e526aa84b7145",
+"at": "2026-11-27T21:50:11-08:00",
+"subject": "Step 0: improve_ground checks a ticket should exist before the worker and cap-ladder build it (ASK-5802) (#910)",
+"body": ""
+},
+{
+"sha": "098fbdd2f5666ced3236d6c398ab8377f3605466",
+"at": "2026-11-27T18:15:21-08:00",
+"subject": "ASK-5851: kipi-update.sh shipped-blob lookup in one git pass (#908)",
+"body": ""
+},
+{
+"sha": "58ab4f7986f67559768ceb575a20ede451f4e20a",
+"at": "2026-11-27T15:59:17-08:00",
+"subject": "ASK-5842: PR watcher wakes on a stall; guard refuses merge-only sleep loops (#907)",
+"body": ""
+},
+{
+"sha": "a2c1f2d3d5ac3c93a74d44de9b119fcf8cfa8814",
+"at": "2026-11-27T15:14:48-08:00",
+"subject": "ASK-5845: release abandoned started tickets after 6 quiet hours; cap-ladder every 2h (#906)",
+"body": ""
+},
+{
+"sha": "2e8b291279633481ec0005deb3267ba9da78f856",
+"at": "2026-11-27T13:37:04-08:00",
+"subject": "token-guard: a client instance override of the volume ceiling survives a sync (ASK-5487) (#898)",
+"body": ""
+},
+{
+"sha": "ff118869658f0e7dcd0008f1442ec67f5b8d59e7",
+"at": "2026-11-27T05:15:32-08:00",
+"subject": "fix(update): a blocked instance is skipped and reported, never aborts the fleet run (ASK-5795) (#901)",
+"body": ""
+},
+{
+"sha": "0a7a2990f40aff9d4d55488b4dcb7019da12709c",
+"at": "2026-11-27T04:18:29-08:00",
+"subject": "ASK-5808: capability gate runs its declared tests in a bounded pool (#900)",
+"body": ""
+},
+{
+"sha": "33992935e89ac3ea285486510385ded149d9fefa",
+"at": "2026-11-27T11:15:41Z",
+"subject": "voice-lint: prefix phrases keep a tail match so 'let's dive in' fires on 'let's dive into' (ASK-4616) (#894)",
+"body": ""
+},
+{
+"sha": "ad22d2839ea67aa3e806993844940ff3bec3daad",
+"at": "2026-11-27T10:03:21Z",
+"subject": "improve-ground-gate: run improve_ground before a new script or gate file is created (ASK-5804) (#892)",
+"body": ""
+},
+{
+"sha": "fa2c31278b983ae7d39d91d5c7bafd4f103f4427",
+"at": "2026-11-27T08:12:44Z",
+"subject": "Revert the new 45% plan gate; the fleet uses the existing plan-billing file and usage-pacer (ASK-5797) (#889)",
+"body": "* Revert \"ASK-5791: pin that KIPI_FLEET_API_KEYS=0 still meets the 45% plan stop (#888)\"\nThis reverts commit d05e56966103b5a1205812b762fa730770ac8dfc.\n* Revert \"Fleet bills the Claude plan, stops at 45% weekly (ASK-5782) (#887)\"\nThis reverts commit e184a0e173752eb8edd7336f0f074df6a21fc2a7."
+},
+{
+"sha": "3b8b73bc10064ffb4e34450cb484c2db56b97c3b",
+"at": "2026-11-27T06:55:49Z",
+"subject": "ASK-5783: give two voice-loop-anywhere sections their own Rule-ID so rule_gate stops stripping them (#890)",
+"body": "every tool call and the integrity tripwire reverted it, an endless loop. Each section"
+},
+{
+"sha": "d05e56966103b5a1205812b762fa730770ac8dfc",
+"at": "2026-11-26T18:53:50-08:00",
+"subject": "ASK-5791: pin that KIPI_FLEET_API_KEYS=0 still meets the 45% plan stop (#888)",
+"body": ""
+},
+{
+"sha": "e184a0e173752eb8edd7336f0f074df6a21fc2a7",
+"at": "2026-11-26T17:41:06-08:00",
+"subject": "Fleet bills the Claude plan, stops at 45% weekly (ASK-5782) (#887)",
+"body": "  reason. Mutants: each of the three fixes reverted turns its test red."
+},
+{
+"sha": "f44e820c5d9facd9e030f7a0db0965253740d036",
+"at": "2026-11-25T12:35:23-08:00",
+"subject": "Enforcement-claim lint: a mechanism claim names its holder, must/never lines are counted (ASK-3818) (#884)",
+"body": ""
+},
+{
+"sha": "ad9ba27f0a78cb1f8980b80f9c6c3ac8c3e6280d",
+"at": "2026-11-25T09:27:30-08:00",
+"subject": "kipi update --dry: model a tracked escaping symlink with a stand-in instead of refusing the instance (ASK-5705) (#882)",
+"body": ""
+},
+{
+"sha": "18b577ba2812d8e9ee4e7ad462fa49d2f9374365",
+"at": "2026-11-25T05:00:36-08:00",
+"subject": "Merge pull request #879 from assafkip/sana/ask-5583",
+"body": ""
+},
+{
+"sha": "7bbd323bcbf53322b18bf81ce62cae7060788c3b",
+"at": "2026-11-25T04:18:50-08:00",
+"subject": "ASK-5583 round 3: the held marker clears on a clean tree; skeleton refusal names a PR",
+"body": ""
+},
+{
+"sha": "307672a8a3f1b8afa67092540da7d27989ce7ef7",
+"at": "2026-11-25T12:08:36Z",
+"subject": "ASK-5669: the voice-dna-loader names the writer lane; the tools proposal passes rule_gate (#880)",
+"body": "- writer-lane-agent-tools.json: rule_gate reverted the first apply of the tools:"
+},
+{
+"sha": "8743a051510726962f1b84a1d8e164d6776615a4",
+"at": "2026-11-25T02:46:55-08:00",
+"subject": "ASK-5583 round 2: held content reaches origin and the skeleton can catch up",
+"body": ""
+},
+{
+"sha": "21a9eaf56b5e24279fdd5e2adacca8bdaf03ec7e",
+"at": "2026-11-25T02:46:54-08:00",
+"subject": "Merge commit 'ffc287ff' into sana/ask-5583",
+"body": ""
+},
+{
+"sha": "96107ccd22b418b4e053184ba3f51234fb8e1a4f",
+"at": "2026-11-25T01:22:55-08:00",
+"subject": "ASK-5583: the skeleton's default branch takes no unattended commit; land the 3 stranded content commits",
+"body": ""
+},
+{
+"sha": "74c7fc5cc41bdb2339e40a2ee6a3ce21d9af6d17",
+"at": "2026-11-25T01:22:55-08:00",
+"subject": "content: add RCAs (1 file(s), +86/-0)",
+"body": ""
+},
+{
+"sha": "fc690377c0b91fb7c7c1530ae1092022583f4df8",
+"at": "2026-11-25T01:22:55-08:00",
+"subject": "content: update canonical files (1 file(s), +9/-0)",
+"body": ""
+},
+{
+"sha": "48e348ab14ddf62fc722eb33860eb1cc362d8c24",
+"at": "2026-11-25T01:22:54-08:00",
+"subject": "content: add RCAs (1 file(s), +76/-0)",
+"body": ""
+},
+{
+"sha": "921e1705754991178b31e1a118c9c4dd19b10686",
+"at": "2026-11-25T01:18:31-08:00",
+"subject": "Writer-lane entry: pinned enforcer, explicit agent tools, loader advisory (ASK-5359) (#878)",
+"body": "  never reached it and rule_gate would revert the home proposal on apply."
+},
+{
+"sha": "17ef610c9b4d2619f3b5925da32a1a79594ca7e5",
+"at": "2026-11-24T13:31:18-08:00",
+"subject": "ASK-5605: the review cap posts a usable recorded approval of the current head (#876)",
+"body": ""
+},
+{
+"sha": "b9c144ee8ffc322d60854b40803f14c0e3cc265d",
+"at": "2026-11-24T05:22:19Z",
+"subject": "ASK-5586: a focus-gate critical ticket runs on the plan; the gate path is explicit (#875)",
+"body": ""
+},
+{
+"sha": "d69b7f65163a6c9d5acc1c03d496ffd26b64c7de",
+"at": "2026-11-24T04:15:43Z",
+"subject": "ASK-5586: the founder's own requests are never refused by the model gate's daily pool (#874)",
+"body": ""
+},
+{
+"sha": "91510465da1a75d0ee82eb29490fcc0dceaebd4d",
+"at": "2026-11-23T14:46:35-08:00",
+"subject": "fix(luar): reuse needs an env holding every pin fully installed (ASK-5577) (#873)",
+"body": ""
+},
+{
+"sha": "712dfbf521dae18081250646b1263d3a451a36b1",
+"at": "2026-11-23T21:54:56Z",
+"subject": "fix(luar): reuse a built LUAR env under the disk floor (ASK-5577) (#872)",
+"body": ""
+},
+{
+"sha": "ffc287ffe0e6f9db95e7719d1688025634ee775e",
+"at": "2026-11-23T13:20:45-08:00",
+"subject": "content: add RCAs (1 file(s), +86/-0)",
+"body": ""
+},
+{
+"sha": "ca9ad33d46aabd623c5d9d37aef70833f2108ae3",
+"at": "2026-11-23T18:51:29Z",
+"subject": "ASK-5566: meaning check stops over-refusing restated figures and banned-phrase deletion (#871)",
+"body": ""
+},
+{
+"sha": "8a792ff5c5ab59246ccf52085047c031119f0a6d",
+"at": "2026-11-23T00:15:23Z",
+"subject": "voiceloop: encode_windowed_many on the real LUAR backends (ASK-5540) (#869)",
+"body": ""
+},
+{
+"sha": "9f9adf9baeef04befdc4e824b00b58b95c42d472",
+"at": "2026-11-22T15:32:00-08:00",
+"subject": "token-guard: exempt Poll from the exact-retry block (ASK-5543) (#868)",
+"body": ""
+},
+{
+"sha": "60d387d9a831d6793499259b89d2ef369163d091",
+"at": "2026-11-22T18:16:42Z",
+"subject": "token-guard: turn off the 50-call volume ceiling (founder directive) (#867)",
+"body": ""
+},
+{
+"sha": "5c79bd8fb91a46b8b46181c4c869661a805426ce",
+"at": "2026-11-22T18:05:42Z",
+"subject": "Refuse a reopened capped PR (ASK-5485) (#866)",
+"body": ""
+},
+{
+"sha": "277eb44dd2ba135d837b679de79fe7aa7a5c43ab",
+"at": "2026-11-21T22:11:04Z",
+"subject": "Send-time voice check: report mode by default (ASK-5466) (#864)",
+"body": ""
+},
+{
+"sha": "601476d3774333a5324041af5b969ca4ec4b82af",
+"at": "2026-11-21T21:40:49Z",
+"subject": "Merge-time plugin version bump (ASK-5470) (#865)",
+"body": ""
+},
+{
+"sha": "cb9c88466cb7eab511b839dbd4fce48b4a8503bf",
+"at": "2026-11-19T09:32:43-08:00",
+"subject": "content: update canonical files (1 file(s), +9/-0)",
+"body": ""
+},
+{
+"sha": "15a3f76435455624630194aaa9955e6e7ab1989d",
+"at": "2026-11-19T09:28:13-08:00",
+"subject": "Fleet API key is exhausted at the reserve_usd floor, not at $0 (ASK-5473) (#863)",
+"body": ""
+},
+{
+"sha": "e45cd81299ba12cb7e0928a9be1b7c523122c768",
+"at": "2026-11-19T02:15:26Z",
+"subject": "Voice loop entry points: rename voice-loop to voice-review, skills and agents call the writer lane (ASK-5359) (#858)",
+"body": ""
+},
+{
+"sha": "47f9cea8439c5422cb7fe318950e05fbfac88b71",
+"at": "2026-11-19T01:59:47Z",
+"subject": "Voice hooks: pinned interpreter, fail closed, send-time check, advisory naming (ASK-4969, ASK-5398) (#859)",
+"body": ""
+},
+{
+"sha": "4a9c6aec7238c408f4ff26654beb7af877d99a07",
+"at": "2026-11-19T01:49:52Z",
+"subject": "Meaning check: strict set replaces exempt lists; catch MeaningRefused by type (ASK-5428) (#854)",
+"body": ""
+},
+{
+"sha": "f325680ee142d532d505ab5bc64b4d0f0551b4e5",
+"at": "2026-11-19T01:25:27Z",
+"subject": "voiceloop: authorship reference in the windowed shape (ASK-5457) (#857)",
+"body": ""
+},
+{
+"sha": "fb56718a42ec217c1bfc0f148135678a381da2a1",
+"at": "2026-11-18T17:13:50-08:00",
+"subject": "Narrow slop-fundamentally: his own correction uses the word (ASK-5452) (#855)",
+"body": ""
+},
+{
+"sha": "28c82db5c084ccd54518c60b3a3049c106d689d7",
+"at": "2026-11-19T00:37:05Z",
+"subject": "fix(disk-janitor): git gate on tmp-mktemp-shell (ASK-5443) (#853)",
+"body": ""
+},
+{
+"sha": "5e50729656dcdcfb8e3f1dbb9d962a1e824a4de4",
+"at": "2026-11-19T00:08:18Z",
+"subject": "rule_gate: identical synced copies of a rule are one rule, not a duplicate owner (ASK-5448) (#852)",
+"body": ""
+},
+{
+"sha": "368ee2f13026aac30b16ffa989d35574d08e603c",
+"at": "2026-11-19T00:03:21Z",
+"subject": "Fleet voice entry point: full check, a part that ran 0 refuses (ASK-4969, ASK-4327) (#851)",
+"body": ""
+},
+{
+"sha": "f2bc482b85022f25e76ceaa155d6f65f5e1da300",
+"at": "2026-11-18T15:45:05-08:00",
+"subject": "disk-janitor: version it, reclaim leaks, git gate fix, per-clone Chrome rule (ASK-4234, ASK-3976) (#849)",
+"body": ""
+},
+{
+"sha": "5f1488c748113f6a02ddf95ac6f5817e6b99db8e",
+"at": "2026-11-18T23:32:58Z",
+"subject": "receipt-carry-approval: version-only re-attest mode (ASK-4969) (#846)",
+"body": ""
+},
+{
+"sha": "70d5ccdf973284c2e0e5dfc042822a2b754ebfbf",
+"at": "2026-11-18T23:23:06Z",
+"subject": "luar_scorer: docstring names the windowed read (ASK-5358) (#850)",
+"body": ""
+},
+{
+"sha": "0c8e91a8da175491454130e5e8c6dfefa6969ca9",
+"at": "2026-11-18T15:05:21-08:00",
+"subject": "RCA: PR #839 approved then blocked by the review cap after a main merge (ASK-4969) (#844)",
+"body": ""
+},
+{
+"sha": "bc8c38a382063f659f80bc135fbdfaecee88ee98",
+"at": "2026-11-18T14:18:00-08:00",
+"subject": "Refuse a voice-loop revision that changed a number, negation, modal or condition (ASK-5428) (#843)",
+"body": ""
+},
+{
+"sha": "c7fdf61004624c485f758b1c3cd9f81d2e51352b",
+"at": "2026-11-18T22:16:54Z",
+"subject": "Voice loop blocks seven measured Claude habits (ASK-5427) (#842)",
+"body": ""
+},
+{
+"sha": "9e3aca42456eca9626e78a360d897eae9f839d43",
+"at": "2026-11-18T21:40:32Z",
+"subject": "Critic judges every row on a quality FAIL (ASK-5411) (#840)",
+"body": ""
+},
+{
+"sha": "f6691e7fe0dd1a952f0289095e65ad184f92dcc3",
+"at": "2026-11-18T21:16:42Z",
+"subject": "Worker defaults the dispatch overlay like the dispatcher (ASK-5408) (#838)",
+"body": ""
+},
+{
+"sha": "55aa8aafca01078b592b13f3d279f74dec2ca68d",
+"at": "2026-11-18T21:09:38Z",
+"subject": "voiceloop: authorship over the whole text, in 512-token windows (ASK-5358 part 1) (#837)",
+"body": ""
+},
+{
+"sha": "170d0ecdf03e7061b62f5e8f06dabe6dcb2afa00",
+"at": "2026-11-18T12:19:21-08:00",
+"subject": "content: add RCAs (1 file(s), +76/-0)",
+"body": ""
+},
+{
+"sha": "ff31e30542d03643d9f5f56127a20a3b8b96c8ef",
+"at": "2026-11-18T20:03:32Z",
+"subject": "Engine parity: ahead voiceloop refuses the sync, parity test (ASK-2901) (#836)",
+"body": ""
+},
+{
+"sha": "467fcb3cb7eb9f2351c0b71d6fc62c4180b0456e",
+"at": "2026-11-17T22:32:09Z",
+"subject": "Five scoped rules name their enforcer by absolute path (ASK-5377) (#835)",
+"body": ""
+},
+{
+"sha": "98134fe084394b6d70cb168aec80754c7a965243",
+"at": "2026-11-17T22:00:12Z",
+"subject": "Path-scope five rules; trim MCP from sancho and ryan (ASK-5377) (#834)",
+"body": ""
+},
+{
+"sha": "883953da6fe333cc9cd6a7173366655085600097",
+"at": "2026-11-15T13:10:47-08:00",
+"subject": "sancho runs on Opus: Sonnet measured worse (ASK-5049) (#827)",
+"body": "  record. Negative self-test on a copy with the model reverted to"
+},
+{
+"sha": "4f3298f7897576889c2f282e99ce7e759c4efcc2",
+"at": "2026-11-15T11:04:55-08:00",
+"subject": "Add sancho, a fleet-wide malware QC agent (ASK-5049) (#820)",
+"body": ""
+},
+{
+"sha": "4b86deb4d3fa099fc045db1140877009e8bc0258",
+"at": "2026-11-15T18:38:55Z",
+"subject": "fix(voiceloop): Gmail's [image: name] marker is not a blank (ASK-5198) (#825)",
+"body": ""
+},
+{
+"sha": "6540ae957d5d2f7a2f7ef0cb7f6c65263a0f8582",
+"at": "2026-11-15T17:20:43Z",
+"subject": "Settings merge keeps an instance's own hooks for its own scripts (ASK-5187) (#822)",
+"body": ""
+},
+{
+"sha": "9952901608d6529cb042ac1159f234bbbcecfc69",
+"at": "2026-11-14T21:15:52-08:00",
+"subject": "pr-review-agent.sh: delta rounds by default, --full forces a whole read (ASK-5093) (#821)",
+"body": ""
+},
+{
+"sha": "fdf476b19a5edb86ca19a727faa5fda55c1fd99a",
+"at": "2026-11-14T16:03:00-08:00",
+"subject": "Fleet merge sites refuse a PR whose dsse spec is not closed at its head (ASK-4947) (#816)",
+"body": ""
+},
+{
+"sha": "dfd31f6e2b78c0ec0d6a981f1f4afe158f560789",
+"at": "2026-11-14T15:44:30-08:00",
+"subject": "kipi-dsse 0.17.1: import-review carries every round's findings into the issue ledger (ASK-5005) (#819)",
+"body": ""
+},
+{
+"sha": "324e07dc6dac46127d40d099818d8f723dbbd319",
+"at": "2026-11-14T14:12:15-08:00",
+"subject": "kipi-dsse: skeleton classifier fallback, and import-review takes the fleet reviewer's verdict (ASK-4949) (#815)",
+"body": ""
+},
+{
+"sha": "0caf5a1cf401dc40bab5f588a12042ffa185e396",
+"at": "2026-11-14T21:27:59Z",
+"subject": "placeholder_gate: task boxes are not blanks, a stray backtick exempts nothing (ASK-4945, ASK-4922) (#818)",
+"body": ""
+},
+{
+"sha": "b11066532f195283559d339d0d21aa195cb58961",
+"at": "2026-11-14T13:26:17-08:00",
+"subject": "Bash output trim reaches every repo, trimmed once per tool call (ASK-4948) (#817)",
+"body": ""
+},
+{
+"sha": "5b2c189460162b4470dbea62e0aeb119fcc5ff2a",
+"at": "2026-11-14T20:04:41Z",
+"subject": "assistant_gate: a named object after \"need from you\" is a hand-back again (ASK-4925) (#814)",
+"body": ""
+},
+{
+"sha": "6c370f14c2d55f0884e4e2b9524eaed36b215497",
+"at": "2026-11-14T19:44:40Z",
+"subject": "placeholder row skips fenced code, inline code and quoted examples (ASK-4900) (#813)",
+"body": ""
+},
+{
+"sha": "ca4a50d779b5fde579833a85bb20409319d90dfa",
+"at": "2026-11-14T19:29:10Z",
+"subject": "assistant_gate: hand-back row reads a hand-back, not the phrase (ASK-4909) (#812)",
+"body": ""
+},
+{
+"sha": "c81515895fee544f3c9196bf5e8e07c860a42e1e",
+"at": "2026-11-13T08:55:35-08:00",
+"subject": "settings merge keeps an instance's claudeMdExcludes (ASK-4852) (#808)",
+"body": ""
+},
+{
+"sha": "e5dc18aaa43471672082cf3dd1b98ce6dc9e5ccf",
+"at": "2026-11-13T08:30:20Z",
+"subject": "capability gate: demote a base finding that names the ledger under pre-push (ASK-4814) (#806)",
+"body": ""
+},
+{
+"sha": "003a476836d511bfdb0cc062b009d14d5ba12a4e",
+"at": "2026-11-13T07:54:23Z",
+"subject": "memory validator: pin the 16 KB ceiling, honest refusal wording (ASK-4817) (#805)",
+"body": ""
+},
+{
+"sha": "d55f9586e968dcb549c6cc08185cfc2ab98b8e1d",
+"at": "2026-11-13T07:33:18Z",
+"subject": "capability pre-push: PR #800 review minors, honest wording and per-ref skip lines (ASK-4814) (#804)",
+"body": ""
+},
+{
+"sha": "2dd73ef554814103501992dbe329630c981b7b75",
+"at": "2026-11-13T07:27:26Z",
+"subject": "memory validator: an agent memory index over 16 KB exits 2 at the write that crosses it (ASK-4817) (#803)",
+"body": ""
+},
+{
+"sha": "d751d94a317c87d9d9e542548ad531f2f05af1e9",
+"at": "2026-11-13T07:08:21Z",
+"subject": "capability pre-push: lefthook runs the gate on each pushed commit, about 17 s (ASK-4814) (#800)",
+"body": ""
+},
+{
+"sha": "05f2fb3f04c2de48e499c2c2e9e210bdf53fbf48",
+"at": "2026-11-13T06:10:43Z",
+"subject": "review lean: three wording fixes from #798 round 2 (ASK-4743) (ASK-4815) (#799)",
+"body": ""
+},
+{
+"sha": "b5a02b2f7f022937fc73346a3d06981496ac19e8",
+"at": "2026-11-13T05:34:01Z",
+"subject": "pr-review-agent: lean reviewer on by default, project deny list re-attached (ASK-4743) (ASK-4796) (ASK-4769) (ASK-4756) (#798)",
+"body": "* review lean: revert the Bash allow-list copy; blanket Bash as in the control (ASK-4743) (ASK-4815)\nReverts fc8150cd. #798 round 1, major: the copied project allow list refused"
+},
+{
+"sha": "d0f7420496c9506f21941572a06986d5a8a05929",
+"at": "2026-11-13T05:04:05Z",
+"subject": "sana start-up: deny the MCP servers no build called; startup census (ASK-4747) (ASK-4756) (#794)",
+"body": ""
+},
+{
+"sha": "79397e539841af9d078294b5c1c04473fd851256",
+"at": "2026-11-13T04:42:18Z",
+"subject": "pr-review-agent: KIPI_REVIEW_LEAN=1 starts the reviewer lean, default off (ASK-4743) (ASK-4796) (#795)",
+"body": ""
+},
+{
+"sha": "4e08b541cafae6776d3bcad6d49fed9431d904fc",
+"at": "2026-11-13T04:41:36Z",
+"subject": "fleet_load: unread alert says unread, docstring, MCP count can be unread (ASK-4747) (#797)",
+"body": ""
+},
+{
+"sha": "23756876dafd257dee244bff2aa48116aee8f879",
+"at": "2026-11-13T04:22:31Z",
+"subject": "rule_gate: judge only the session's own tree, wherever it sits (ASK-4681) (#793)",
+"body": ""
+},
+{
+"sha": "cff590ad4f3dd788fd6b383fe26e72c6426772ce",
+"at": "2026-11-13T03:57:38Z",
+"subject": "fleet_load: an unread count no longer latches a real breach; record_startup comment (ASK-4747) (ASK-4756) (#796)",
+"body": ""
+},
+{
+"sha": "bf99b92bb0c40654ec6d770c625100162d8fada9",
+"at": "2026-11-13T03:20:28Z",
+"subject": "worker: lean launch from the fleet load allowlist, start-up ratchet (ASK-4747) (ASK-4756) (#792)",
+"body": ""
+},
+{
+"sha": "c395d6aaa28fed5f3d22c0368e322a2c158c235a",
+"at": "2026-11-13T03:05:00Z",
+"subject": "kipi-update: bound the instance post-sync step so one step cannot stop the sweep (ASK-4726) (#787)",
+"body": "integrity tripwire reverts.\nthat the merge commit b3f64ea5 reverted whole. None of that is in the shipped\nreverted list explicitly so the false record is visible rather than deleted."
+},
+{
+"sha": "24bf24e3faead748698ba4905cd06a561b034440",
+"at": "2026-11-12T18:46:16-08:00",
+"subject": "run_tokens: record context_first, the earliest request's context (ASK-4747) (#789)",
+"body": ""
+},
+{
+"sha": "b3c00b6b1c3b9e7c99f676d9f1c1cdb049a79d4d",
+"at": "2026-11-12T17:57:21-08:00",
+"subject": "rulings: anchor R1-R4 and D1-D2 in code; no-cap scan, Opus receipt rule, load allowlist (ASK-4760) (#788)",
+"body": ""
+},
+{
+"sha": "c0f945623beb2a235ddf4be8d49dabdfc29030d9",
+"at": "2026-11-13T01:11:49Z",
+"subject": "kipi-update: instance post-sync step, no policing (ASK-4726) (#785)",
+"body": ""
+},
+{
+"sha": "5432f6cc7cc132eb943be06b9773ac4e1cea79e7",
+"at": "2026-11-13T00:38:28Z",
+"subject": "cap-ladder: founder asks reach him through chief's phone gate; one recorder, one sender (ASK-4728) (#782)",
+"body": ""
+},
+{
+"sha": "3b30af211d5a0273bd0822d08c8b617ef96e90bf",
+"at": "2026-11-12T23:33:51Z",
+"subject": "placeholder_gate: reference link needs its definition (ASK-4658) (#781)",
+"body": ""
+},
+{
+"sha": "231747b5aa5a7a8f6961ca29b09e015339189e2f",
+"at": "2026-11-12T23:16:22Z",
+"subject": "worker: size issue trees with the pinned skeleton classifier (ASK-4612) (#779)",
+"body": ""
+},
+{
+"sha": "ac9aa57bfddca677178e92a3f35abdbb88a1fba6",
+"at": "2026-11-12T22:55:50Z",
+"subject": "citations test docstring: say PR #763 so the voice-loop mirror transform strips it (ASK-4658) (#777)",
+"body": ""
+},
+{
+"sha": "809dce3013f39b7057914b4f4ae05e41c47cec2d",
+"at": "2026-11-12T22:32:42Z",
+"subject": "voiceloop placeholder_gate: report citation forms are text (ASK-4658) (#776)",
+"body": ""
+},
+{
+"sha": "c462c42b94d9ece4d2832be73c7c270b6a8fa304",
+"at": "2026-11-12T22:11:55Z",
+"subject": "dispatch: dated plan-billing override for a paused fleet (ASK-4714) (#775)",
+"body": ""
+},
+{
+"sha": "9d94c237944c4a6d5485aa9cb4113f1e178125cd",
+"at": "2026-11-12T21:24:37Z",
+"subject": "cleanup-merged-refs.sh branches only, plus reaper roots (ASK-4650) (#774)",
+"body": ""
+},
+{
+"sha": "f4df16c353c652fac9330c99ec9fa77e773ba000",
+"at": "2026-11-12T20:59:02Z",
+"subject": "change-size: classify a large repo in seconds, same verdicts (ASK-4648) (#771)",
+"body": ""
+},
+{
+"sha": "d0bc9880ad19e825c638b0e81cc1d8c5d45182cf",
+"at": "2026-11-12T19:49:32Z",
+"subject": "agent brief: warn on an over-long brief (ASK-4649) (#772)",
+"body": ""
+},
+{
+"sha": "4705eaeea9d844503dec2f67ff9979632522d7da",
+"at": "2026-11-12T19:47:03Z",
+"subject": "registry: move 7 rows for deleted directories to eliminated (ASK-4650) (#770)",
+"body": ""
+},
+{
+"sha": "fec154aace373be74c52a20e88ff17954853c75c",
+"at": "2026-11-12T19:21:31Z",
+"subject": "run_tokens + budget_check: tokens per run (ASK-4649) (#765)",
+"body": ""
+},
+{
+"sha": "d1bc68a1da509deaaf8d7b6424f145d4aa67a062",
+"at": "2026-11-12T19:03:31Z",
+"subject": "change-size: exact plugin ownership (ASK-4657) (#766)",
+"body": ""
+},
+{
+"sha": "9477e21c1d616b47790d6a425458feb375fc87bc",
+"at": "2026-11-12T18:53:09Z",
+"subject": "tool-output-trim: Bash output trim hook (ASK-4649) (#768)",
+"body": ""
+},
+{
+"sha": "f98aeb5b0b1041d3f3ad5a28284c497d222aff67",
+"at": "2026-11-12T17:51:16Z",
+"subject": "change-size: sync-owned paths do not count in an instance (ASK-4648) (#761)",
+"body": ""
+},
+{
+"sha": "c5263ff5fc5f539afab5a66f175cdf5830b05aff",
+"at": "2026-11-12T17:37:22Z",
+"subject": "auto-commit: skeleton main holds .prd-os ledgers so propagation is not blocked (ASK-4647) (#760)",
+"body": ""
+},
+{
+"sha": "94656357dd33cff13d1cfbda5832b8be4910fde6",
+"at": "2026-11-12T17:29:53Z",
+"subject": "check_budget: resolve the diff base per repo (ASK-4648) (#762)",
+"body": ""
+},
+{
+"sha": "8a73d3993deaeaac2c69f3909d04323767e7f3f1",
+"at": "2026-11-12T17:21:49Z",
+"subject": "voiceloop placeholder_gate: an IOC defang inside an indicator is text, not a blank (ASK-4651) (#763)",
+"body": ""
+},
+{
+"sha": "615eed8ecec7e6575958c5be53c685aea0bcbd38",
+"at": "2026-11-12T04:33:51Z",
+"subject": "voice-lint: banned phrases match whole words only (ASK-4608) (#756)",
+"body": ""
+},
+{
+"sha": "e7310feea204e6ab062de7249667c634c2c11bc7",
+"at": "2026-11-12T02:08:05Z",
+"subject": "Archive prd-voicegate-skeleton-2026-11-09 (ASK-3834) (#754)",
+"body": ""
+},
+{
+"sha": "c39d1807e34e3b8720af691ebc1703e4181e8f51",
+"at": "2026-11-11T23:49:32Z",
+"subject": "PRD voicegate-skeleton: write K6 proof-writer list, files and done conditions (ASK-4210) (#753)",
+"body": ""
+},
+{
+"sha": "a6f459f42da37cea429a48ccd36460c59ec4d207",
+"at": "2026-11-11T10:44:33Z",
+"subject": "ASK-4479 S2: every founder message passes chief's phone gate; engineering signals go to Sana (#749)",
+"body": ""
+},
+{
+"sha": "b81f93a392a1ddcab4dd237d47ac89fb08ad6017",
+"at": "2026-11-11T09:02:19Z",
+"subject": "pr-review-agent: the fallback review finishes on chief; KIPI_REVIEW_TIMEOUT overrides the cap (ASK-4511) (#748)",
+"body": ""
+},
+{
+"sha": "0f1d9ce2b77d4739a7b97c310054599694f29ae5",
+"at": "2026-11-11T08:45:08Z",
+"subject": "prd-os: split carries depends_on; issue start refuses while a listed issue is open (ASK-4233) (#745)",
+"body": ""
+},
+{
+"sha": "c7599a917cfdaaf55383905914375db430979b5c",
+"at": "2026-11-11T08:37:28Z",
+"subject": "voiceloop critic: an annotate-mode row never drives a revision (ASK-4487) (#747)",
+"body": ""
+},
+{
+"sha": "88118b920140ddfb2dd82fdfe2070ff86b2a2747",
+"at": "2026-11-11T05:46:07Z",
+"subject": "No bots in Slack in the skeleton; census test (RULE-2026-11-11-A, ASK-4479) (#746)",
+"body": ""
+},
+{
+"sha": "653a360fbfaff673d3b584b8f1ecdc7f22549f72",
+"at": "2026-11-11T04:48:30Z",
+"subject": "lessons-inject: the four voiceloop incident prompts surface their target lessons (ASK-4208) (#744)",
+"body": ""
+},
+{
+"sha": "7c76e64bf06914d44727b06e1e4c7522f123e5ee",
+"at": "2026-11-10T20:37:39-08:00",
+"subject": "fix(ASK-4283): rule_gate keeps tracked rule files in a linked worktree, plus its installer (#733)",
+"body": "per-path baseline for a worktree path, so it removed instead of reverting.\nA failing section of such a file reverts to that text by heading.\n  B no upstream revert in repair_file()    KILLED"
+},
+{
+"sha": "ad774da51cf87b4ba17ecb0d24db9308270f68da",
+"at": "2026-11-11T03:55:56Z",
+"subject": "Template voice lints fail closed on a missing or crashed script (ASK-4207) (#743)",
+"body": ""
+},
+{
+"sha": "de746fa78d23828e77f9f62575fc7864f795efd8",
+"at": "2026-11-11T03:02:55Z",
+"subject": "K9: a spillover ticket with a DoR and owner:sana is dispatch work (ASK-4410) (#734)",
+"body": ""
+},
+{
+"sha": "ef29937017b284dc699eae056e5ae5a704c892bd",
+"at": "2026-11-10T18:32:25-08:00",
+"subject": "trigger-inventory: compile each candidate's patterns once per run (ASK-4407) (#737)",
+"body": ""
+},
+{
+"sha": "5a0728d44a76244b10fa067580cb98ac729c5d45",
+"at": "2026-11-10T17:52:06-08:00",
+"subject": "Every other fleet claude -p site bills a key through the door; founder sessions stay on the plan (ASK-4311) (#736)",
+"body": ""
+},
+{
+"sha": "f5926b5145274546efa66c2b8d0276587c97f93f",
+"at": "2026-11-10T17:38:48-08:00",
+"subject": "the daily report reaches chief: alert() as a module, founder words only (ASK-4311) (#739)",
+"body": ""
+},
+{
+"sha": "4e4e8c9ccb597ab38e93b3267a3ee6dade2bbf6d",
+"at": "2026-11-10T16:36:45-08:00",
+"subject": "fix(cap-ladder): skip an issue while its lane marker is live (ASK-4395) (#732)",
+"body": ""
+},
+{
+"sha": "447a1d7d429e707f9952916805eb14aaf4447a81",
+"at": "2026-11-11T00:33:18Z",
+"subject": "worktree-reaper: failed PR lookup is its own keep reason; review trees match by PR number (ASK-4390) (#731)",
+"body": ""
+},
+{
+"sha": "cc0db1977ab99b7a55268a7ef9583a3da54be532",
+"at": "2026-11-10T16:26:55-08:00",
+"subject": "The fleet runs on the two Ultra API credits, with a daily budget and a daily chief report (ASK-4311) (#717)",
+"body": ""
+},
+{
+"sha": "9ac281bac88792d572c6d10b4da338a06e2a09dd",
+"at": "2026-11-11T00:11:37Z",
+"subject": "K5: lessons carry a linked held_by or a dated prose_accepted (ASK-4339) (#718)",
+"body": ""
+},
+{
+"sha": "c23165d1963837afc7d2db3627380f0a3aacbe18",
+"at": "2026-11-10T23:56:07Z",
+"subject": "linear-worker header names the merge it arms (ASK-4343) (#730)",
+"body": ""
+},
+{
+"sha": "f9434b472322387dda7929c0a2360ac7098d060f",
+"at": "2026-11-10T16:31:06Z",
+"subject": "chore(lessons): auto-learn 2026-11-10, 4 published, 0 held [no-issue: automated daily lesson persist] (#728)",
+"body": ""
+},
+{
+"sha": "0528ecde8345196309b2d6a0ec1a28c579a503b0",
+"at": "2026-11-10T02:21:46-08:00",
+"subject": "Bypass accounting: a --no-verify commit is still countable (ASK-284) (#720)",
+"body": "  than zero (M3: raises reverted to 'return []' -> suite RED)\n  an accepted filing (M4: pending merge reverted to this-run-only -> suite RED)"
+},
+{
+"sha": "0ed40627f6b86cbe59c5dc33c79a811e5d030e03",
+"at": "2026-11-10T07:43:37Z",
+"subject": "fix(capability-token): ship the founder's approval path executable (ASK-257) (#719)",
+"body": ""
+},
+{
+"sha": "eac5b6679de8654b102e529db25a28a91432084d",
+"at": "2026-11-10T02:18:10Z",
+"subject": "wait-has-consumer: no hold on a blocker nothing will do, round 4 (ASK-4306) (#715)",
+"body": ""
+},
+{
+"sha": "58c9ac80d1821d65f1b2c3eb84a385be253eaece",
+"at": "2026-11-10T01:47:47Z",
+"subject": "CI gate: every launchd-run Python script must load under Python 3.9 (ASK-4230) (#714)",
+"body": ""
+},
+{
+"sha": "a40a6bce922f18ab5edfe1045993307bedfdf6a2",
+"at": "2026-11-10T01:08:47Z",
+"subject": "fix(voice): an out-of-root draft keeps its in-file marker (ASK-4277) (#713)",
+"body": ""
+},
+{
+"sha": "8910c9fb73bf1b1a74fe48466685f707ff159605",
+"at": "2026-11-10T00:47:33Z",
+"subject": "notes overlay never unlinks a path tracked in HEAD (ASK-4195) (#711)",
+"body": ""
+},
+{
+"sha": "e2c5f71eb3f627e2e5f13b4e19eef124776a59bd",
+"at": "2026-11-10T00:23:08Z",
+"subject": "fix(attempts-ledger): never overwrite a ledger that cannot be read (ASK-4143) (#709)",
+"body": ""
+},
+{
+"sha": "4b7f85afc754107914f6e2ffca7bf6462c4be7d4",
+"at": "2026-11-10T00:09:49Z",
+"subject": "Pin the instance exit-2 existence guard through apply and the settings merge (ASK-4249) (#704)",
+"body": ""
+},
+{
+"sha": "e1d1213d4a76470a619469fd0952739b796e3865",
+"at": "2026-11-09T15:45:35-08:00",
+"subject": "chore(receipt): prd-os receipt for ASK-3932 at 61a14361b8ea (#710)",
+"body": ""
+},
+{
+"sha": "840f2911a307eb078f4ca968fc89284e96c64dae",
+"at": "2026-11-09T23:42:29Z",
+"subject": "Run the cap-ladder cases in threads and bound the file's runtime (ASK-4264) (#708)",
+"body": ""
+},
+{
+"sha": "5d2e20c90fbbfd6a59c43e129ff2a56717758321",
+"at": "2026-11-09T23:37:20Z",
+"subject": "feat(watchdog): a supervised run wakes itself when a lane goes quiet (ASK-3932) (#706)",
+"body": ""
+},
+{
+"sha": "ea6bb4da46e3a9578c115c7963e1c62d2de3f313",
+"at": "2026-11-09T22:39:25Z",
+"subject": "feat(linear): creation gate, no ticket opens unless a registered job can close it (ASK-4205) (#705)",
+"body": ""
+},
+{
+"sha": "93591bce2bb1c37054e5aa6d95ec6041e5ebcab9",
+"at": "2026-11-09T22:00:02Z",
+"subject": "feat(voice): one bounded per-instance voice suppression file (ASK-4257) (#707)",
+"body": ""
+},
+{
+"sha": "210b3cdab1654a37b20994829e585e952ceb01ec",
+"at": "2026-11-09T21:31:49Z",
+"subject": "fix(linear-sync): quote the one 3.10-only annotation so launchd's Python 3.9 can load it (ASK-3960) (#703)",
+"body": ""
+},
+{
+"sha": "d6ed7bd59f5c4b79b56b5369e7529bd26fa44705",
+"at": "2026-11-09T20:31:05Z",
+"subject": "feat(voice): band lint reads the instance voice-check.json (ASK-4212) (#702)",
+"body": ""
+},
+{
+"sha": "6e3c4452024e65d55f1e30007c3b7be5f753df31",
+"at": "2026-11-09T19:44:33Z",
+"subject": "feat(capability): blocked:capability re-tests nightly; an unprobeable block takes a route at day 14 (ASK-3960) (#668)",
+"body": ""
+},
+{
+"sha": "18ed90c4dde02d38b1a6d79c7608d29537ff5605",
+"at": "2026-11-09T18:19:32Z",
+"subject": "feat(linear): owner:assaf goes to owner:sana nightly, unless it asks a founder question (ASK-3961) (#670)",
+"body": ""
+},
+{
+"sha": "1154879760650eb55a8ed444a151803ce48ec0dd",
+"at": "2026-11-09T10:08:32-08:00",
+"subject": "fix(caps): --founder-ask refuses a closed ticket; a released row leaves with its ticket; the summary counts moot asks (ASK-4069) (#695)",
+"body": ""
+},
+{
+"sha": "976993a761356be1f6ea7021c15660d1c7826c23",
+"at": "2026-11-09T09:54:11-08:00",
+"subject": "fix(pr-owner): no promise to a worker that never picks, a bounded state file, and the gate's one merge (ASK-4099) (#693)",
+"body": ""
+},
+{
+"sha": "09b444ce3319d5d5ee7c2405581f833e49c67d9e",
+"at": "2026-11-09T16:34:23Z",
+"subject": "chore(lessons): auto-learn 2026-11-09, 10 published, 0 held [no-issue: automated daily lesson persist] (#700)",
+"body": ""
+},
+{
+"sha": "d46b6cc3dee79d9441f05f428fac767d4bc74af5",
+"at": "2026-11-09T08:01:07-08:00",
+"subject": "feat(route): a ticket no rule can route gets ROUTE, CLOSE or SPLIT, one validated decision a night (ASK-3959, stage 2) (#690)",
+"body": "  edit was reverted;"
+},
+{
+"sha": "4bf013853a3724948d4779ecb6f9f205d928d9a7",
+"at": "2026-11-08T19:48:56-08:00",
+"subject": "feat(caps): the founder-ask channel: one ask per FOUNDER-DECISION, listed in /q-morning, released by --resolve (ASK-4069) (#687)",
+"body": ""
+},
+{
+"sha": "4aa654754a48acd8a3f9b3d29a5e9ba06496c227",
+"at": "2026-11-09T03:44:58Z",
+"subject": "fix(worker): an unreadable attempts ledger counts the worker's own PRs (ASK-4141) (#694)",
+"body": ""
+},
+{
+"sha": "b8a8b96303711bb6a3db9d941494799b28de5a2c",
+"at": "2026-11-08T19:08:24-08:00",
+"subject": "fix(worker): a lane-live PR neither holds the WIP ceiling nor gets released (ASK-4111) (#692)",
+"body": ""
+},
+{
+"sha": "ce6fdf2d28b1fa1f662bacaf8e38907d2a4f0113",
+"at": "2026-11-08T19:07:38-08:00",
+"subject": "fix(converge): a PR this run opened that already merged is DONE exit-0, not \"no PR\" (ASK-4112) (#691)",
+"body": ""
+},
+{
+"sha": "3fd5e6480e06238258ad36597a161c6322876dca",
+"at": "2026-11-08T18:44:52-08:00",
+"subject": "Stall sweep: hourly, pinned, every work item idle 24h names its next consumer or files one gap ticket (ASK-4019) (#689)",
+"body": ""
+},
+{
+"sha": "a7de404ed8c3fab41aa41fb078390a656962709b",
+"at": "2026-11-08T18:32:34-08:00",
+"subject": "feat(alert-triage): a held alert re-enters on an event, and the pre-pass can close it (ASK-4014) (#688)",
+"body": ""
+},
+{
+"sha": "36f2d8a330c14696ea3c948fecb449eb8d5fc719",
+"at": "2026-11-08T18:30:25-08:00",
+"subject": "feat(dispatch): file one alert when a preflight refusal lasts 12h (ASK-3958) (#681)",
+"body": ""
+},
+{
+"sha": "c20abad83b0a541f0e57d9833bead5253072ef39",
+"at": "2026-11-08T17:53:55-08:00",
+"subject": "feat(pr-owner): every open fleet PR gets an owner, whatever its branch (ASK-3962) (#659)",
+"body": ""
+},
+{
+"sha": "243fbd3c6b07214329917b82acb54a600fd75e31",
+"at": "2026-11-08T17:52:31-08:00",
+"subject": "fix(linear-route): refuse a route to a project not on the board (ASK-4089) (#679)",
+"body": ""
+},
+{
+"sha": "d0b1595b2e4d8729155655cce208159de03bbd71",
+"at": "2026-11-08T17:41:58-08:00",
+"subject": "fix(ledger): a test never writes the live attempts ledger (ASK-4052) (#669)",
+"body": ""
+},
+{
+"sha": "e75782112a4f45aecc9c58fb2094c9fc83cdb858",
+"at": "2026-11-08T17:30:04-08:00",
+"subject": "fix(worker): a started ticket with an unreadable start stamp has a bounded exit (ASK-4068, sp-61cd35ca) (#680)",
+"body": ""
+},
+{
+"sha": "ef6c4604ad437d24d76665b86b3c76261230d79f",
+"at": "2026-11-08T17:20:19-08:00",
+"subject": "fix(linear): a corrupt acted.json is moved aside and that run reopens nothing (ASK-4084) (#683)",
+"body": ""
+},
+{
+"sha": "25d4055b0ee7664b7c6c7a1512a7f67aee364083",
+"at": "2026-11-08T17:20:11-08:00",
+"subject": "chore(capability): declare the handoff-wording and owner-sweep tests so they run on every PR (ASK-4073) (#682)",
+"body": ""
+},
+{
+"sha": "2848abf20f114e3cc55fb4b9a21abbef46d9187b",
+"at": "2026-11-08T17:19:03-08:00",
+"subject": "test(linear): every hold label maps to an installed consumer (ASK-4011) (#666)",
+"body": ""
+},
+{
+"sha": "5dbf3ad99932a69efeceb2a8f074a6de642fdda9",
+"at": "2026-11-08T17:14:35-08:00",
+"subject": "feat(caps): every cap hands off to cap-ladder.py: no park, no timed retry (ASK-3824) (#662)",
+"body": ""
+},
+{
+"sha": "d3e7fbcc10eb41bbaaf69fb2ed04c682b21826fc",
+"at": "2026-11-08T17:12:27-08:00",
+"subject": "fix(redrive): a redrive never hands a live lane's PR to a worker (ASK-4095) (#684)",
+"body": ""
+},
+{
+"sha": "431dc368b8dce33b2368bbf34a1af075a176b6a4",
+"at": "2026-11-08T16:31:46-08:00",
+"subject": "fix(fleet-health): the deferred self-heal records its result and pages on failure; one stopped-job reader for all three (ASK-4055) (#676)",
+"body": ""
+},
+{
+"sha": "7423584e414027de1e4769cbfcb6cbc9b9091e67",
+"at": "2026-11-08T16:31:42-08:00",
+"subject": "fix(worker): a Codex outage files the marker only; the whole line stays in the log (ASK-3988, sp-762d494b) (#678)",
+"body": ""
+},
+{
+"sha": "6a2b37205832b5acb71be92f920c2324e6446190",
+"at": "2026-11-08T16:31:39-08:00",
+"subject": "feat(verify): refuse a PR whose body or commits would shut another open PR on merge (ASK-4079) (#677)",
+"body": ""
+},
+{
+"sha": "c581702c6d2e099784ddd45258ea843babb96732",
+"at": "2026-11-08T23:52:51Z",
+"subject": "fix(disk-floor): hook path keeps the floor on a bad config; worker names the disk on reviewer exit 9 (ASK-4039) (#674)",
+"body": ""
+},
+{
+"sha": "92d926a4846da639be180680ddfedd6b5ec37f74",
+"at": "2026-11-08T23:44:28Z",
+"subject": "feat(routing): model per job class is a table the worker, reviewer and triage read (ASK-4013) (#664)",
+"body": ""
+},
+{
+"sha": "2961dec46a459fa5f3676a280fcbd8675cf16ac6",
+"at": "2026-11-08T15:34:00-08:00",
+"subject": "fix(worker): the expired-park count leaves out parks the dispatcher set aside; pin the urgent scan path (ASK-4043) (#673)",
+"body": ""
+},
+{
+"sha": "9adb2c18b59fd6214f2c63452af892b5247176a7",
+"at": "2026-11-08T15:33:57-08:00",
+"subject": "fix(dispatch): a run this tick started is reserved only until ps sees its claude (ASK-4042) (#672)",
+"body": ""
+},
+{
+"sha": "a878188e3f1a04bc22eb2e0e57f2617d236a893f",
+"at": "2026-11-08T23:28:12Z",
+"subject": "feat(route): a ticket with no project is routed on its own evidence, DoR or not (ASK-3959, stage 1) (#675)",
+"body": ""
+},
+{
+"sha": "832fbd70154801a9c33a66382cc627f0ae6efe70",
+"at": "2026-11-08T15:21:32-08:00",
+"subject": "feat(linear): a Done ticket the worker held as NOT done goes back to Backlog (ASK-4020) (#661)",
+"body": ""
+},
+{
+"sha": "994fb47779c7883e7b5708f9ed67772a0bf2e538",
+"at": "2026-11-08T15:18:12-08:00",
+"subject": "test(fleet): no machine message hands work to nobody (ASK-4012) (#658)",
+"body": ""
+},
+{
+"sha": "5cefb78e6d3d7bcc821d29a53756fd4daa79a64a",
+"at": "2026-11-08T14:57:16-08:00",
+"subject": "fix(worker): a live ticket's PR is never a WIP release target; ticket-live is checked first (ASK-4057, D34) (#671)",
+"body": ""
+},
+{
+"sha": "39541cab60eade44e907121c7bdbdacd57ab4ef0",
+"at": "2026-11-08T14:46:21-08:00",
+"subject": "fix(fable): notify_channel_configured() imports importlib, so a configured channel reads True (ASK-4033) (#665)",
+"body": ""
+},
+{
+"sha": "1ad258794f0bf958fa9b9a295bff7c75e339b037",
+"at": "2026-11-08T22:25:55Z",
+"subject": "fix(dispatch): hold the disk floor for trees cut from shell (ASK-3648) (#656)",
+"body": ""
+},
+{
+"sha": "1f90d0882d4c520eacba8f702062567dea9f4b58",
+"at": "2026-11-08T14:16:16-08:00",
+"subject": "fix(worker): an expired park sorts last instead of being refused, since E2 closes 0 a day (ASK-4031) (#663)",
+"body": ""
+},
+{
+"sha": "8406d275eb6f1627aff9eb11806a6c2df7392711",
+"at": "2026-11-08T14:15:07-08:00",
+"subject": "feat(fleet-health): plist drift heals itself: a stale installed job is re-rendered from its template and reloaded (ASK-4022) (#667)",
+"body": ""
+},
+{
+"sha": "80f6005d4d2d9ff19b71b897192da50ef0e155c3",
+"at": "2026-11-08T13:35:12-08:00",
+"subject": "feat(dispatch): each tick fills every free repo, concurrency is derived, and a memory gate bounds it (ASK-4008, D29) (#660)",
+"body": ""
+},
+{
+"sha": "ed6b9837cddbe950a71853d819b9663854fe6f53",
+"at": "2026-11-08T13:01:23-08:00",
+"subject": "fix(alert-triage): a pre-pass close that could not re-read the alert is queued work, not done (ASK-3986) (#657)",
+"body": ""
+},
+{
+"sha": "46adf61ecb3e8919d0afadcac3c99a0af72ac5af",
+"at": "2026-11-08T21:01:05Z",
+"subject": "feat(linear): every open fleet ticket gets an owner label, nightly (ASK-4010) (#654)",
+"body": ""
+},
+{
+"sha": "e79743676f51422b98b5e618d8bc7cdaaca3e882",
+"at": "2026-11-08T12:46:19-08:00",
+"subject": "fix(dispatch): the set-aside list reaches the release-apply pass and never masks a terminal hold; the cap comments say D28 (ASK-4015) (#655)",
+"body": ""
+},
+{
+"sha": "bc9a9b82c0c728ffb8ee223e1147ac209896e6b0",
+"at": "2026-11-08T18:25:27Z",
+"subject": "chore(lessons): auto-learn 2026-11-07, 7 published, 0 held [no-issue: automated daily lesson persist] (#625)",
+"body": ""
+},
+{
+"sha": "157f743b3eb34873f38d07d9387f9043335cbf28",
+"at": "2026-11-08T10:21:12-08:00",
+"subject": "chore(dispatch): the plist template carries the lifted daily cap, 96 (ASK-4003, D28) (#653)",
+"body": ""
+},
+{
+"sha": "1e0091c92d1ad68611d931e12242142ab701d9a9",
+"at": "2026-11-08T10:21:09-08:00",
+"subject": "fix(heartbeat): the missing Action diffs against a --render-only copy, not the raw template (ASK-3987) (#652)",
+"body": ""
+},
+{
+"sha": "8a417b73854e390719166ae23582043a52582b84",
+"at": "2026-11-08T10:14:34-08:00",
+"subject": "fix(dispatch): a branch refusal costs one tick, not every tick (ASK-3993, sp-c0c71ad1) (#651)",
+"body": ""
+},
+{
+"sha": "30f3313125da8add0171131c0b5e95d5a313aa91",
+"at": "2026-11-08T09:30:40-08:00",
+"subject": "feat(dispatch): one Urgent slot per budget day, ahead of the repo rotation (ASK-3996) (#650)",
+"body": ""
+},
+{
+"sha": "e2381b63a371d36f489de8ba0b10ee4eb1806495",
+"at": "2026-11-08T08:26:44-08:00",
+"subject": "fix(worker): leave an expired park to E2, and only the parks E2 will close (ASK-3995) (#649)",
+"body": ""
+},
+{
+"sha": "498be856697e792bf62875bbaae1153550bd9119",
+"at": "2026-11-08T10:14:12Z",
+"subject": "chore(liveness): drop the E5 debt, which named a Done ticket that is not an exit by age (ASK-3953) (#648)",
+"body": ""
+},
+{
+"sha": "8ced90e943101cebdc334c207a5f1f228db42cda",
+"at": "2026-11-08T09:49:15Z",
+"subject": "test(env-halt): guard the failed-exit and open-loops halves of the marker-only fix (ASK-3989) (#646)",
+"body": "PR #644 round 2: reverting either the worker's failed-exit site or\nrevert: the page carries the tail, or the local log loses the whole line."
+},
+{
+"sha": "eb421ae5f0e636b45d2bda9cfe69c7db2fd84376",
+"at": "2026-11-08T09:25:04Z",
+"subject": "feat(heartbeat): the nightly alert-triage pass reports in off the Mac, model half only (ASK-3983, ASK-3965) (#643)",
+"body": ""
+},
+{
+"sha": "0144bbcc83a49e1714aac973c841048b9afd4eb0",
+"at": "2026-11-08T09:11:19Z",
+"subject": "fix(worker): on a successful exit only the refusal marker reaches Slack and Linear (ASK-3981) (#644)",
+"body": ""
+},
+{
+"sha": "5bd564c34b056181a7cf3ce72ccdbae6709400da",
+"at": "2026-11-08T08:49:31Z",
+"subject": "feat(triage): the nightly alert-triage cap is 60, D1's healthy value (ASK-3964) (#645)",
+"body": ""
+},
+{
+"sha": "026b8b1580f4545b6ed3b004ac6a2740b26b29d4",
+"at": "2026-11-08T08:03:00Z",
+"subject": "fix(jobs): --pinned walks with --all and --missing, so it carries their guards (ASK-3969) (#641)",
+"body": ""
+},
+{
+"sha": "16efde04c794173db63ad0a8084f196a40cb22e6",
+"at": "2026-11-08T08:01:14Z",
+"subject": "fix(dor-drafter): on a successful exit only the refusal marker reaches Linear (ASK-3980) (#640)",
+"body": "- minor: a missing env-failure-lib.sh reverted the fix silently to the length"
+},
+{
+"sha": "9ced1ccd9b14a5e54e626b7516a656199f46ce95",
+"at": "2026-11-08T07:34:47Z",
+"subject": "fix(dispatch): the turn-lock reap re-checks the mtime it measured before it unlinks (ASK-3978) (#639)",
+"body": ""
+},
+{
+"sha": "eea346e902bc03c1e221a10bc06163eb92b3bc98",
+"at": "2026-11-08T07:20:19Z",
+"subject": "fix(worker): pick by priority, then oldest first, not newest created first (ASK-248) (#638)",
+"body": ""
+},
+{
+"sha": "d2fccf2a9fdd635fbcadeb5ef9b3e33d094672b7",
+"at": "2026-11-08T07:12:51Z",
+"subject": "fix(dor-drafter): a runner refusal is named and stops the run (ASK-278) (#637)",
+"body": ""
+},
+{
+"sha": "b39106490ce665bcd3eda2b7713aafc8ea64addd",
+"at": "2026-11-08T06:58:29Z",
+"subject": "fix(worker): a tree whose settings predate a guard gets the guards it lacks (ASK-3957) (#636)",
+"body": ""
+},
+{
+"sha": "19df48498b117cc3f21e785de41492461139d80e",
+"at": "2026-11-08T06:27:52Z",
+"subject": "fix(dispatch): the turn is won by an O_EXCL owner marker, not by mkdir (ASK-3915) (#635)",
+"body": ""
+},
+{
+"sha": "f3a0c0f3e99b68ffc3ba9f568e489b2603d52613",
+"at": "2026-11-08T05:37:38Z",
+"subject": "feat(jobs): every launchd job runs from its own pinned checkout (ASK-3966) (#632)",
+"body": ""
+},
+{
+"sha": "764e36d9ee0b9c2cb4bb5c0480513d9a320634b6",
+"at": "2026-11-08T05:34:08Z",
+"subject": "feat(liveness): every board state has an exit by age or a dated debt (ASK-3953, RULE-2026-11-07-B) (#634)",
+"body": ""
+},
+{
+"sha": "4466a554902736685b28fac1123bafadf5948d05",
+"at": "2026-11-07T21:03:08-08:00",
+"subject": "fix(worker): the alert claim's holder is its O_EXCL tie-break, not a clobbering write (ASK-3968) (#633)",
+"body": ""
+},
+{
+"sha": "cac3f446febb2625d3bf782b506b31f8ed291e3b",
+"at": "2026-11-08T01:55:01Z",
+"subject": "feat(heartbeat): every consumer reports in and done, and a reader off the Mac alarms (ASK-3947) (#631)",
+"body": ""
+},
+{
+"sha": "5d281a2876c022e31ac6f8b5d887fd7fbc96194b",
+"at": "2026-11-07T16:49:16-08:00",
+"subject": "fix(alert-triage): no-model pre-pass, round-3 blocker fixed, exact duplicates (ASK-3823) (#630)",
+"body": ""
+},
+{
+"sha": "c6734f0137b04c3494d62a95b5692362bf70c11d",
+"at": "2026-11-07T15:19:46-08:00",
+"subject": "fix(worker): at the WIP ceiling every tick releases one PR no round can move (ASK-3866, RULE-2026-11-07-A) (#629)",
+"body": ""
+},
+{
+"sha": "51c886d0951808b0e0080b09a69a8f006c2bc05d",
+"at": "2026-11-07T14:18:38-08:00",
+"subject": "kipi update: refuse to delete recent instance work the skeleton never had (ASK-3821) (#609)",
+"body": "- Finding 3 (minor): reverted my dated fixture hunk in"
+},
+{
+"sha": "d9b7aef25f77caa4192886507a1c53397e82cbf5",
+"at": "2026-11-07T14:12:53-08:00",
+"subject": "prd-os ledgers as fragments (one file per row); close finds prd-os and reads -q counts (ASK-3829) (#621)",
+"body": ""
+},
+{
+"sha": "de457cb07baf21700488de4a3d540a293b55ea93",
+"at": "2026-11-07T14:06:28-08:00",
+"subject": "fix(alert-triage): find claude under launchd (ASK-3823 part 1) (#628)",
+"body": ""
+},
+{
+"sha": "a94e1395146e0e16a71bd59ef77926f7544a0e5a",
+"at": "2026-11-07T21:55:28Z",
+"subject": "fix(linear-first): the gate accepts only a declared team key, not any uppercase token (ASK-2810) (#543)",
+"body": ""
+},
+{
+"sha": "d65ac5d56f63c04435cc4bba9249b4cab7194d99",
+"at": "2026-11-07T12:43:51-08:00",
+"subject": "Review-tree reaper: archive a finished tree's unique files, then remove it (ASK-3930) (#627)",
+"body": ""
+},
+{
+"sha": "19a6cb2d086f6cb87437997c71d05a3d7cb9d151",
+"at": "2026-11-07T11:48:56-08:00",
+"subject": "kipi-dsse: issue start refuses while the PRD's oldest work ages (ASK-3826, age half) (#626)",
+"body": ""
+},
+{
+"sha": "9b340a479595efd427543f6af7b4d2c5e902ac51",
+"at": "2026-11-07T08:18:09-08:00",
+"subject": "Settings merge and fleet updater: keep retired-name instance hooks, pin template scripts, share a lock with apply, model ignored symlinks (ASK-3876, ASK-3879, ASK-3880, ASK-3887) (#624)",
+"body": ""
+},
+{
+"sha": "0f6398fc064c06261ee2aee81264114f58758f48",
+"at": "2026-11-07T07:14:33-08:00",
+"subject": "fix(enforced-claim-lint): PostCompact cannot block, so ENFORCED on it fails C8 (ASK-3872) (#623)",
+"body": ""
+},
+{
+"sha": "880ffb8b1766272bb47eb737d1e12aeba297a20e",
+"at": "2026-11-07T06:36:30-08:00",
+"subject": "Per-clause lint posture, skeleton-owned refs, reviewer delta rounds (ASK-3872, ASK-3885, ASK-3884) (#619)",
+"body": "reviewed tree (an empty commit to re-trigger CI, a revert and reapply) is a new"
+},
+{
+"sha": "eae25ac02c453ae4d4f14c6d59b5b2e67dc087a7",
+"at": "2026-11-07T06:02:27-08:00",
+"subject": "fix(dispatch): the page lock claims with O_EXCL, not mkdir; the gate prints buried FAIL lines (ASK-3797) (#622)",
+"body": "[no-issue: temporary diagnostic, reverted on this branch before review]\n[no-issue: temporary diagnostic, reverted on this branch before review]\n[no-issue: temporary diagnostic, reverted on this branch before review]"
+},
+{
+"sha": "109b0dff15d43110ababb6805630f8f9b4156bba",
+"at": "2026-11-06T21:54:00-08:00",
+"subject": "feat(kipi-dsse): review caps and verify repeats read the ASK-1749 size class (ASK-3827) (#620)",
+"body": ""
+},
+{
+"sha": "66e1f5e9d01df23d03e9197b06792caff5cb5219",
+"at": "2026-11-06T19:07:29-08:00",
+"subject": "fix(prd-os): gates run exits 2 when gates are registered and none executed (ASK-3822) (#617)",
+"body": ""
+},
+{
+"sha": "7c653434b85d9e1964ce1bde538c9cd875a9b9ac",
+"at": "2026-11-06T18:28:57-08:00",
+"subject": "feat(prd-os): one PR per spec, one job per agent brief (ASK-3827) (#612)",
+"body": ""
+},
+{
+"sha": "624e068808e7ac7d07691461b084df572889646f",
+"at": "2026-11-06T18:11:43-08:00",
+"subject": "ASK-3685: an instance with no template may edit settings.json through the apply engine (#615)",
+"body": ""
+},
+{
+"sha": "42f49280761bdbc4f0883a032ddb286f807dbdfb",
+"at": "2026-11-06T17:42:17-08:00",
+"subject": "ASK-3859: NON-NEGOTIABLE, MANDATORY and BLOCKING headings are enforcement claims (#616)",
+"body": ""
+},
+{
+"sha": "27986edfd23927dbebf9f942cb192e5d6f54e0d5",
+"at": "2026-11-06T16:09:16-08:00",
+"subject": "fix(worker): at 5 open fleet-own PRs, rework the oldest movable one instead of starting a new issue (ASK-3826) (#613)",
+"body": ""
+},
+{
+"sha": "264937fb84499361bdc71f69d3aab80569ec835a",
+"at": "2026-11-06T14:30:48-08:00",
+"subject": "fix(worker): back to Backlog on fail, cap or park; picker sees abandoned started tickets (ASK-3825) (#611)",
+"body": ""
+},
+{
+"sha": "0682005d5c7181ff2e3782cd72189a906468e0f5",
+"at": "2026-11-06T14:17:21-08:00",
+"subject": "feat(prd-os,kipi-dsse): runtime-control fixes need a runtime receipt to close (ASK-3827) (#610)",
+"body": ""
+},
+{
+"sha": "51b9b2c9429af38cafccb40449201816bad61bb9",
+"at": "2026-11-06T12:33:41-08:00",
+"subject": "ASK-3828: validate fails only what a PR's diff introduced; tree-wide checks run nightly and file against the breaking commit (#608)",
+"body": ""
+},
+{
+"sha": "3da889c0f9c2c07e860159eca88c0e7866eb8cc3",
+"at": "2026-11-06T12:30:52-08:00",
+"subject": "fix(worker): remove gate 50, a degraded approval is an approval (ASK-3832) (#607)",
+"body": ""
+},
+{
+"sha": "c052129612138f44a9e9c66610c196e5892bbda9",
+"at": "2026-11-06T19:03:06Z",
+"subject": "docs(rca): 2026-11-06 structural RCA and RULE-2026-11-06-A, B, C (ASK-3815) (#605)",
+"body": ""
+},
+{
+"sha": "d4131ef7662288e56a35c9ee61a8a1f5ea2aa942",
+"at": "2026-11-06T16:22:18Z",
+"subject": "chore(lessons): auto-learn 2026-11-06, 12 published, 0 held [no-issue: automated daily lesson persist] (#604)",
+"body": ""
+}
+]

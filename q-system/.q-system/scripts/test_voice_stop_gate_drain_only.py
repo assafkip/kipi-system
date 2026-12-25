@@ -36,10 +36,14 @@ STOP_GATE = Path(__file__).resolve().parent / "voice-stop-gate.py"
 
 
 def _run(argv, payload="", env=None):
+    # KIPI_STATE_HOME defaults to a fresh tmp dir (ASK-6957). The gate runs from
+    # the repo, so in an instance whose reporter resolves, full os.environ meant
+    # `--drain` read and consumed the founder's live spool.
+    base = dict(os.environ, KIPI_STATE_HOME=tempfile.mkdtemp(prefix="vsg-state-"))
     return subprocess.run(
         [sys.executable, str(STOP_GATE)] + argv,
         input=payload, capture_output=True, text=True, timeout=60,
-        env=dict(os.environ, **(env or {})))
+        env=dict(base, **(env or {})))
 
 
 def test_drain_only_exits_zero_with_nothing_pending():
@@ -65,7 +69,7 @@ def test_drain_only_never_runs_the_voice_lint():
     this path there is no turn to re-draft, so blocking would strand the session
     with no way forward.
     """
-    bad = "here's the post for linkedin\n\n```\n" + ("lowercase opener. " * 40) + "\n```\n"
+    bad = "here's the post for linkedin\n\n```\n" + ("The queue stopped \u2014 then it ran. " * 20) + "\n```\n"
     fd, path = tempfile.mkstemp(suffix=".jsonl")
     with os.fdopen(fd, "w") as fh:
         fh.write(json.dumps({"message": {"role": "user", "content": [
@@ -85,7 +89,7 @@ def test_drain_only_never_runs_the_voice_lint():
 def test_the_stop_path_still_reaches_the_lint():
     """The paired half. Without it the test above passes on a file that stopped
     linting entirely, and the Stop gate is the thing protecting his drafts."""
-    bad = "here's the post for linkedin\n\n```\n" + ("lowercase opener. " * 40) + "\n```\n"
+    bad = "here's the post for linkedin\n\n```\n" + ("The queue stopped \u2014 then it ran. " * 20) + "\n```\n"
     fd, path = tempfile.mkstemp(suffix=".jsonl")
     with os.fdopen(fd, "w") as fh:
         fh.write(json.dumps({"message": {"role": "user", "content": [

@@ -94,12 +94,20 @@ Self-test: python3 test_merge_bypass_gate.py
 
 from __future__ import annotations
 
+import time
+
+_FIRST_LINE = time.monotonic()  # before the other imports: the runner's clock runs already
+
+import concurrent.futures
+import importlib.util
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+import threading
+import traceback
 from pathlib import Path
 
 # Hardcoded, not queried. A PreToolUse hook runs on every Bash call under a 5s
@@ -440,13 +448,15 @@ _GH_PR_OTHER_SUBCOMMANDS = {
 }
 _PR_REF = re.compile(r"^(?:\d+|https://github\.com/[^/]+/[^/]+/pull/\d+)$")
 
-_SAFE_SHAPE = ("the only merge this gate permits is:\n"
+_SAFE_SHAPE = ("the merges this gate permits are:\n"
                "    gh pr merge --auto [--squash] [<n>]\n"
+               "    gh pr merge --squash <n>   only when GitHub reports every "
+               "required check success on the PR head (ASK-5997)\n"
                "  no global flags (-R / --repo / --hostname), no env prefix, "
                "no other flags.")
 
 
-def _merge_verdict(seg: list[str], note: str | None = None) -> str | None:
+def _merge_verdict(seg: list[str], cwd: str, note: str | None = None) -> str | None:
     """An unsafe `gh ... merge` invocation -> reason. Anything else -> None.
 
     The trigger is deliberately broad -- a `gh` token ANYWHERE plus a `merge`
@@ -482,7 +492,7 @@ def _merge_verdict(seg: list[str], note: str | None = None) -> str | None:
                 "which is how two earlier bypasses worked, so every form but the "
                 "plain one is refused.\n  " + _SAFE_SHAPE)
 
-    rest = args[2:]
+    rest, pin = _split_head_pin(args[2:])
     unknown = [t for t in rest
                if t not in _GH_MERGE_ALLOWED_FLAGS and not _PR_REF.match(t)]
     if unknown:
@@ -490,10 +500,519 @@ def _merge_verdict(seg: list[str], note: str | None = None) -> str | None:
                 "than guessing what they do -- `--admin` in every spelling lands "
                 "here.\n  " + _SAFE_SHAPE)
     if "--auto" not in rest:
-        return ("a merge without --auto does not defer to the required checks. "
-                "--auto lets GitHub hold the PR until 'validate' and "
-                "'kipi/reviewer-approved' pass.\n  " + _SAFE_SHAPE)
+        # A merge without --auto is allowed ONLY against a local green receipt.
+        #
+        # WHY THIS CHANGED (2026-08-25). The text here used to assert that
+        # --auto "lets GitHub hold the PR until 'validate' and
+        # 'kipi/reviewer-approved' pass". On a repo with no branch protection
+        # that sentence is false in both halves: neither context is ever posted,
+        # and GitHub REFUSES --auto outright with
+        #   "Protected branch rules not configured for this branch"
+        # Measured on ASK_AI_consultant: 3 of 6 merge attempts errored that way,
+        # and two RED PRs would have merged instantly against an empty
+        # statusCheckRollup because nothing was holding them.
+        #
+        # Requiring protection instead would be strictly worse. A required
+        # context that nothing posts blocks every PR forever, which would wedge
+        # the only route work has off a contaminated checkout.
+        #
+        # So the deferral target moves from a check that may not exist to proof
+        # that someone actually ran the tests. This LOOSENS nothing: --auto is
+        # still accepted unchanged wherever real checks exist, and --admin is
+        # still refused above.
+        # `cwd` is a PARAMETER, not a global (Codex major, PR #269 round 2).
+        # The receipt deferral was added reading a `cwd` that _merge_verdict
+        # never took, so every non---auto merge raised NameError and the hook
+        # exited 1. Exit 1 is not a block: PreToolUse treats a crashed hook as
+        # no opinion, so the one shape this gate exists to refuse was the one
+        # shape that walked straight through. A gate that fails open on its
+        # own error is worse than no gate, because it is trusted.
+        # GitHub's own answer comes first, and only it can open this path
+        # (ASK-5997). See _github_reports_required_green for why this is not a
+        # bypass.
+        #
+        # The order is read BESIDE it (ASK-4947). One after the other, 3 of 10 plain merges of a
+        # green PR ran out of time on 2026-12-24, with GitHub at its usual 0.5 s a call.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as beside:
+            order = beside.submit(_open_order, rest, cwd)
+            if _github_reports_required_green(rest, cwd, pin):
+                return order.result()
+            reason = _receipt_missing(rest, cwd)
+            return reason + "\n  " + _SAFE_SHAPE if reason else order.result()
+    return _open_order(rest, cwd)
+
+
+_SHA40 = re.compile(r"^[0-9a-f]{40}$")
+
+
+# Said beside an allow, in main(). One line when the order gate could not answer.
+_notes: list[str] = []
+# False when the payload says that its sender asks spec-merge-gate.py itself. main() sets it.
+_ask_order: list[bool] = [True]
+
+
+def _open_order(rest: list[str], cwd: str) -> str | None:
+    """Why spec-merge-gate.py refuses this PR's work order, or None.
+
+    WHY (ASK-4947). The worker and the redrives ask that gate before they merge. A session's plain
+    `gh pr merge --auto --squash <n>` never did, and on 2026-12-23 six PRs merged that way with an
+    order still in-progress, so nothing knew that their run step was owed.
+
+    It refuses on the gate's own 2 with a reason, and when the time is up (_not_checked). A gate that
+    is missing, crashes or cannot tell (3) allows, because branch protection still holds the PR and a
+    fault here would stop every merge. It says so in one line.
+
+    LOADED, NOT STARTED. A second python took a start and an end out of the same five seconds, and
+    its GitHub calls outlived it when it was killed (PR #1688, second reader).
+
+    pr-owner.py sends its merges through this hook too, asks the order gate next, and reads any
+    word on an allow as no allow (PR #1688 round 1). So its payload says so and nothing is asked here.
+    """
+    if not _ask_order[0]:
+        return None
+    ref = next((t for t in rest if _PR_REF.match(t)), "")
+    if not ref:   # gh takes the PR of the current branch, so this asks for the same one
+        mine = _gh_json(["pr", "view", "--json", "number"], cwd, _gh_deadline[0])
+        ref = str(mine.get("number") or "") if isinstance(mine, dict) else ""
+    if not ref:
+        return _not_checked("this branch's PR", "GitHub did not say which PR that is")
+    if ref.startswith("https://"):
+        ours = re.search(r"github\.com[:/]+(.+?)(?:\.git)?/?$", _remote_url(cwd, "origin") or "")
+        if not ours or f"github.com/{ours.group(1)}/pull/".lower() not in ref.lower():
+            return None  # another repo's PR: this checkout holds no order for it
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "spec_merge_gate", Path(__file__).resolve().parent / "spec-merge-gate.py")
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        rc, said = gate.check(ref.rsplit("/", 1)[-1], _repo_root(cwd), own_order=True, until=_gh_deadline[0])
+        if rc == 0:
+            return None
+        if rc == 2 and said:
+            return _OwnStep(said)
+        why = (said or f"exit {rc}").splitlines()[-1]
+    except (Exception, SystemExit) as exc:  # noqa: BLE001
+        why = type(exc).__name__
+    return _not_checked(ref, why)
+
+
+class _OwnStep(str):
+    """A refusal that names its own next step, so REMEDY does not follow it.
+
+    REMEDY tells the reader which merge command to give. After a refusal of exactly that command it
+    sent an unattended agent round in a circle (PR #1688, second reader).
+    """
+
+
+_TIME_IS_UP = ("the time for this check is up and it has no answer, so it refuses. The other way is no better: "
+               "a hook that the runner ends says nothing, and the command goes through unasked. Nothing is "
+               "known to be wrong. Wait a minute, then send the same command again.")
+
+
+def _not_checked(what: str, why: str) -> str | None:
+    if time.monotonic() >= _gh_deadline[0] - 0.05:
+        return _OwnStep(f"the work order of {what} was not read: {_TIME_IS_UP}")
+    _notes.append(f"merge-bypass-gate: the work order of {what} was not checked, and the merge goes on "
+                  f"({why[:160]})")
     return None
+
+
+def _split_head_pin(rest: list[str]) -> tuple[list[str], str | None]:
+    """Pull `--match-head-commit <sha>` out of the merge args.
+
+    It is the one flag that makes a plain merge race-free: GitHub refuses the
+    merge if the head moved after this gate read it (PR #974 r2). Only a full
+    40-hex value is lifted out; any other spelling stays in `rest` and is
+    refused as an unrecognised argument, the fail-closed direction.
+    """
+    out: list[str] = []
+    pin: str | None = None
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        val = None
+        if tok == "--match-head-commit" and i + 1 < len(rest):
+            val, step = rest[i + 1], 2
+        elif tok.startswith("--match-head-commit="):
+            val, step = tok.split("=", 1)[1], 1
+        if val is not None and _SHA40.match(val) and pin in (None, val):
+            pin = val
+            i += step
+            continue
+        out.append(tok)
+        i += 1
+    return out, pin
+
+
+# ONE wall-clock budget for EVERY gh network call a single classify() makes.
+# The hook runs under a 5s PreToolUse timeout (settings-template.json). Round 1
+# of PR #974 measured the first version, which budgeted only the green lookup
+# (3s) and then ran _protection_exists at timeout=20: at ~1.9s per gh call the
+# hook was KILLED, emitted no deny, and a `&& git push origin main` in the same
+# command walked through with it. Per-call budgets do not add up; one deadline
+# does. Spent budget -> the gh call fails -> unknown -> deny.
+# The local `git` calls on the push side are NOT on this budget: an exhausted
+# _remote_url returns None, which reads as "not GitHub" -> allow.
+# The green lookup is TWO round-trips, not four: `pr view`, then protection,
+# status and check-runs in PARALLEL (PR #974 r2 measured the serial version
+# flipping to deny at ~0.55s/call, inside the 0.4-0.6s range seen live).
+#
+# COUNTED FROM THE PROCESS'S FIRST LINE, WITH ROOM FOR THE START (ASK-4947). It was 4.0 from the
+# start of the decision. With a slow GitHub the whole hook then took 4.3 to 4.7 s at load 75 and
+# 6.5 s once, past the 5 s at which the runner ends it. On 2026-12-24 at load 85 to 105 the slowest
+# of 310 python starts took 0.61 s to its first line, and a real refusal took 2.7 s at most. A test
+# reads the runner's limit from the settings and holds these two numbers under it.
+_ANSWER_TIMEOUT_S = 3.5  # _answer_in_time() refuses here, whatever still hangs
+_GH_BUDGET_S = 3.2       # the last call to GitHub ends here, so a refusal can still say what it waited for
+_GREEN_LOOKUP_BUDGET_S = 3.0
+_gh_deadline = [0.0]
+# The process's first line, when this file runs as the hook. None when a test imports it: the clock
+# would be old by then, and the end in _answer_in_time() would take the test process with it.
+_hook_began: list[float | None] = [None]
+# What the green lookup already learned, so the receipt path after it does not
+# pay for the same answers again (PR #974 r2: it starved on the shared budget).
+# Reset per classify(). Keys: ("head", cwd, pr) -> sha;
+# ("unprotected", cwd, branch) -> True only on GitHub's "Branch not protected".
+_lookup_cache: dict[tuple, object] = {}
+
+
+def _gh_timeout(cap: float) -> float:
+    """Seconds left for one gh call, capped. Raises when spent, so each caller's
+    existing except-branch turns it into its own fail-closed answer."""
+    left = _gh_deadline[0] - time.monotonic()
+    if left <= 0.05:
+        raise TimeoutError("gh budget spent")
+    return min(cap, left)
+
+
+def _gh_parallel(calls: list[list[str]], cwd: str, deadline: float) -> list:
+    """Run gh calls concurrently. Each result is (rc, stdout, stderr) or None on
+    any failure or a spent budget. Every child is killed on the way out."""
+    procs: list = []
+    results: list = [None] * len(calls)
+    try:
+        for args in calls:
+            procs.append(subprocess.Popen(["gh", *args], cwd=cwd, text=True,
+                                          stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE))
+        for i, pr in enumerate(procs):
+            try:
+                left = min(_gh_timeout(_GH_BUDGET_S), deadline - time.monotonic())
+                if left <= 0.05:
+                    break
+                out, err = pr.communicate(timeout=left)
+                results[i] = (pr.returncode, out, err)
+            except Exception:  # noqa: BLE001
+                break
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        for pr in procs:
+            if pr.poll() is None:
+                pr.kill()
+                try:
+                    pr.communicate(timeout=1)
+                except Exception:  # noqa: BLE001
+                    pass
+    return results
+
+
+def _gh_json(args: list[str], cwd: str, deadline: float):
+    """One `gh` call parsed as JSON, or None on ANY failure or a spent budget."""
+    return _parse_json(_gh_parallel([args], cwd, deadline)[0])
+
+
+def _parse_json(res):
+    if not res or res[0] != 0:
+        return None
+    try:
+        return json.loads(res[1])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _github_reports_required_green(rest: list[str], cwd: str,
+                                   pin: str | None = None) -> bool:
+    """True ONLY when GitHub says every required check is success on the PR head.
+
+    WHY A PLAIN MERGE IS ALLOWED HERE (ASK-5997, sp-4166f24d). Consulting PR #701,
+    2026-11-30: validate and kipi/reviewer-approved both green, mergeStateStatus
+    CLEAN. `gh pr merge --auto` was refused BY GITHUB ("Pull request is in clean
+    status": auto-merge cannot be armed on a PR that is already mergeable), and
+    the plain merge was refused by this gate. A PR that went green before it was
+    armed could never merge, by any sanctioned path.
+
+    This is not a bypass. GitHub enforces the same required checks on a plain
+    merge as on an auto-merge; `--admin` is what skips them, and `--admin` is
+    still refused before this function is reached (unknown-flag rule). The plain
+    merge only covers the case where auto-merge cannot be armed.
+
+    What it trusts, and what it never trusts:
+      - the required list comes from branch protection on the PR's base branch,
+        never a hardcoded list, so a newly required check is honoured unread;
+      - the results come from the commit status and check-run APIs for the PR's
+        CURRENT headRefOid, so a green on an older sha counts for nothing;
+      - never a local file. The receipt path below is the same actor's word.
+    Any failed call, spent budget, missing check, pagination gap, or required
+    check pinned to an app with no matching check run -> False, and the caller
+    falls through to the existing refusal.
+
+    Residual: an actor holding the admin credential can POST a success status
+    for a context with no app pin. That is equally true for `--auto`, so this
+    opens nothing new; the server-side fix is a pinned app_id on the check.
+    """
+    prs = [t for t in rest if t.isdigit()]
+    # URL refs can name another repo than `cwd`; only a bare number is looked up
+    # in the same repo the merge will act on.
+    if len(prs) != 1 or len(prs) != len([t for t in rest if _PR_REF.match(t)]):
+        return False
+    # Squash only. Every fleet caller squashes; a merge commit or a rebase onto
+    # main is a different action this path was never asked to open (PR #974 r1).
+    flags = set(rest)
+    if not flags & {"--squash", "-s"} or flags & {"--merge", "-m", "--rebase", "-r"}:
+        return False
+    pr = prs[0]
+    deadline = time.monotonic() + _GREEN_LOOKUP_BUDGET_S
+
+    view = _gh_json(["pr", "view", pr, "--json", "state,headRefOid,baseRefName"],
+                    cwd, deadline)
+    if not isinstance(view, dict) or view.get("state") != "OPEN":
+        return False
+    head, base = view.get("headRefOid"), view.get("baseRefName")
+    if not (isinstance(head, str) and _SHA40.match(head)
+            and isinstance(base, str) and base):
+        return False
+    _lookup_cache[("head", cwd, pr)] = head
+    if pin is not None and pin != head:
+        return False  # the caller pinned a head that is no longer the head
+
+    req_res, status_res, runs_res = _gh_parallel([
+        ["api", f"repos/{{owner}}/{{repo}}/branches/{base}/protection"
+                "/required_status_checks"],
+        ["api", f"repos/{{owner}}/{{repo}}/commits/{head}/status?per_page=100"],
+        ["api", f"repos/{{owner}}/{{repo}}/commits/{head}/check-runs?per_page=100"],
+    ], cwd, deadline)
+    if (req_res and req_res[0] != 0
+            and "Branch not protected" in (req_res[2] or "") + (req_res[1] or "")):
+        _lookup_cache[("unprotected", cwd, base)] = True
+    req = _parse_json(req_res)
+    if not isinstance(req, dict):
+        return False
+    required: dict[str, object] = {}
+    for c in req.get("checks") or []:
+        if isinstance(c, dict) and isinstance(c.get("context"), str):
+            required[c["context"]] = c.get("app_id")
+    for ctx in req.get("contexts") or []:
+        if isinstance(ctx, str):
+            required.setdefault(ctx, None)
+    if not required:
+        return False  # nothing required: nothing GitHub would hold, no opinion
+
+    status, runs = _parse_json(status_res), _parse_json(runs_res)
+    if not isinstance(status, dict) or not isinstance(runs, dict):
+        return False
+    if status.get("sha") not in (None, head):
+        return False
+    statuses = status.get("statuses") or []
+    check_runs = runs.get("check_runs") or []
+    if (status.get("total_count", len(statuses)) > len(statuses)
+            or runs.get("total_count", len(check_runs)) > len(check_runs)):
+        return False  # a page this did not read could hold a failing run
+
+    status_ok = {s.get("context") for s in statuses
+                 if isinstance(s, dict) and s.get("state") == "success"}
+    latest: dict[tuple[str, object], dict] = {}
+    for cr in check_runs:
+        if not isinstance(cr, dict) or cr.get("head_sha") not in (None, head):
+            continue
+        key = (cr.get("name"), (cr.get("app") or {}).get("id"))
+        if key not in latest or (cr.get("id") or 0) > (latest[key].get("id") or 0):
+            latest[key] = cr
+
+    def run_ok(name: str, app_id) -> bool:
+        hits = [cr for (n, a), cr in latest.items()
+                if n == name and (app_id is None or a == app_id)]
+        return bool(hits) and all(cr.get("status") == "completed"
+                                  and cr.get("conclusion") == "success"
+                                  for cr in hits)
+
+    status_seen = {s.get("context") for s in statuses if isinstance(s, dict)}
+    for ctx, app_id in required.items():
+        if app_id is not None:
+            # Pinned: only a check run from that app counts. A commit status
+            # carries no app id here, so it cannot prove the pin (fail closed).
+            if not run_ok(ctx, app_id):
+                return False
+            continue
+        # Unpinned: EVERY piece of evidence must agree, never any one of them.
+        # An `or` let a success status hide a failed same-name run (PR #974 r1).
+        has_run = any(n == ctx for (n, _a) in latest)
+        if not (ctx in status_seen or has_run):
+            return False
+        if ctx in status_seen and ctx not in status_ok:
+            return False
+        if has_run and not run_ok(ctx, None):
+            return False
+    return True
+
+
+def _protection_exists(cwd: str) -> bool | None:
+    """True when the repo's default branch has required status checks.
+
+    None means the question could not be answered, and every caller treats that
+    as "assume it does", because the receipt path must never open on a repo whose
+    protection state is unknown.
+    """
+    if _lookup_cache.get(("unprotected", cwd, "main")):
+        return False  # GitHub's own sentence, read moments ago (ASK-5997)
+    try:
+        r = subprocess.run(
+            ["gh", "api", "repos/{owner}/{repo}/branches/{branch}/protection"
+             .replace("{branch}", "main"),
+             "-q", ".required_status_checks.contexts | length"],
+            cwd=cwd, capture_output=True, text=True, timeout=_gh_timeout(20))
+    except Exception:
+        return None
+    if r.returncode != 0:
+        # ONLY GitHub's own sentence counts as "not protected". A BARE 404 is
+        # ambiguous -- it is also what a missing repo, a revoked token and a
+        # typo'd remote return -- and reading it as "unprotected" would open the
+        # local-receipt path on exactly the failures where you least want it
+        # open. Measured against the fixture repos in this suite: their origin
+        # points at a repo that does not exist, and a bare-404 rule classified
+        # them as unprotected, which is the wrong answer arrived at by accident.
+        blob = (r.stderr or "") + (r.stdout or "")
+        if "Branch not protected" in blob:
+            return False
+        return None
+    try:
+        return int(r.stdout.strip()) > 0
+    except ValueError:
+        return None
+
+
+def _receipt_missing(rest: list[str], cwd: str) -> str | None:
+    """None when a trustworthy green receipt covers this PR's CURRENT head.
+
+    A receipt is only worth the sha it names. One written before the branch
+    moved must not clear a merge, so the head is re-read and compared. If it
+    cannot be read at all this fails CLOSED, because "could not check" and
+    "checked and fine" are the two answers a gate must never merge.
+    """
+    # A LOCAL FILE MAY NOT OUTRANK A REQUIRED CHECK (Codex major, PR #269 r6).
+    #
+    # The receipt is written by pr_verify.py, in this working tree, by the same
+    # actor this gate constrains. Nothing stops that actor writing
+    # {"result": "green", "sha": <the real head>} by hand instead of running the
+    # floor. It cannot be made unforgeable against a local agent, and pretending
+    # otherwise is worse than admitting it: the receipt defends against
+    # FORGETTING to verify, never against a deliberate bypass.
+    #
+    # So it is only ever offered where there is nothing better. The deferral
+    # exists for repos with NO branch protection, where `--auto` is refused by
+    # GitHub outright and the required contexts are never posted -- there, a
+    # receipt beats nothing. Where protection DOES exist, GitHub is holding the
+    # real line and no local file may step in front of it.
+    #
+    # Unknown counts as protected. "Could not check" and "checked and fine" are
+    # the two answers a gate must never merge.
+    protected = _protection_exists(cwd)
+    if protected is not False:
+        why = ("this branch is protected, so GitHub is already holding the "
+               "required checks" if protected
+               else "the protection state could not be read, so this assumes it "
+                    "is protected")
+        return ("a merge without --auto is refused here: %s. A green receipt is "
+                "a LOCAL file written by the same actor this gate constrains, "
+                "so it may not outrank a required check.\n"
+                "  Let the machinery merge it:  gh pr merge --auto --squash <n>"
+                % why)
+
+    prs = [t for t in rest if t.isdigit()]
+    if len(prs) != 1:
+        # `<n>` really IS optional in the safe shape, and the help is right to
+        # say so: `gh pr merge --auto` infers the PR from the current branch and
+        # GitHub does the holding either way. It is only optional THERE (Codex
+        # minor, PR #269 round 7). This path has to name a file on disk, so it
+        # needs the number, and the message now says which of the two it is
+        # talking about instead of appearing to contradict the shape above it.
+        return ("a merge WITHOUT --auto needs exactly one PR number, so the "
+                "green receipt can be looked up on disk. (`<n>` is optional in "
+                "the safe shape below because `--auto` infers it from the "
+                "current branch; this path cannot.)")
+    pr = prs[0]
+    # The receipt lives at the REPO ROOT, and `cwd` is wherever the shell
+    # happens to be (Codex major, PR #269 round 4). Joining `.prd-os` onto a
+    # subdirectory finds nothing, so a perfectly good green receipt read as
+    # absent and the gate refused an unattended merge it should have allowed.
+    # It fails CLOSED, so this was a false BLOCK and not a hole -- and a gate
+    # that blocks correct work is how a gate gets switched off, which is the
+    # slower version of the same failure.
+    #
+    # `--show-toplevel` from `cwd`, and only that: if `cwd` is not inside a
+    # repository there is nothing to resolve and the old behaviour stands,
+    # which still fails closed.
+    root = cwd
+    try:
+        top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, timeout=10)
+        if top.returncode == 0 and top.stdout.strip():
+            root = top.stdout.strip()
+    except Exception:
+        pass
+    path = os.path.join(root, ".prd-os", "pr-receipts", f"pr-{pr}.json")
+    try:
+        with open(path) as fh:
+            receipt = json.load(fh)
+    except Exception:
+        # THE PATH HAS TO NAME A FILE THAT EXISTS (Codex major, PR #269 r5).
+        # This said `automation/pr_verify.py`, which was in no repo in the fleet,
+        # and nothing wrote .prd-os/pr-receipts/ either -- so this branch could
+        # never be satisfied and every non---auto merge was refused forever. The
+        # gate was not looser than it looked, it was INERT in the one direction
+        # it had just been widened. The producer now exists at the path below and
+        # is the only writer of that directory.
+        return (f"no green receipt for PR #{pr}. Run:\n"
+                f"      python3 q-system/.q-system/scripts/pr_verify.py {pr}\n"
+                "  which runs verify.sh --full against the PR head and treats a "
+                "zero-test run as a FAILURE, the case that let two red PRs look "
+                "mergeable.")
+    if receipt.get("result") != "green":
+        return f"the receipt for PR #{pr} does not say green."
+    try:
+        cached = _lookup_cache.get(("head", cwd, pr))
+        head = cached and subprocess.CompletedProcess([], 0, cached, "")
+        head = head or subprocess.run(
+            ["gh", "pr", "view", pr, "--json", "headRefOid", "-q", ".headRefOid"],
+            cwd=cwd, capture_output=True, text=True, timeout=_gh_timeout(20))
+        current = head.stdout.strip() if head.returncode == 0 else ""
+    except Exception:
+        current = ""
+    if not current:
+        return (f"could not read PR #{pr}'s current head, so its receipt cannot "
+                "be trusted. Refusing rather than assuming.")
+    if receipt.get("sha") != current:
+        return (f"the receipt for PR #{pr} covers {str(receipt.get('sha'))[:12]} "
+                f"but the head is now {current[:12]}. Re-verify.")
+    return None
+
+
+def _work_tree_of(path: str) -> str:
+    """The work tree for a `.git` dir, else the path itself.
+
+    A `.git` dir is not a work tree: `rev-parse --show-toplevel` fails in it, so
+    the fleet-marker check in _protected_repo read <repo>/.git/q-system and fell
+    through to the remote set. That turned the deny OFF on every instance, for
+    `--git-dir` (PR #1112 review r1, major) and for `-C <repo>/.git` (r2, minor).
+    A bare repo has no work tree, and the remote set still applies to it.
+    Cut at the `.git` component, not only a path ending in it: a cwd or -C of
+    `<repo>/.git/hooks` had the same hole (sp-81f9f3a1).
+    """
+    parts = Path(path).parts
+    if ".git" in parts:
+        cut = len(parts) - 1 - parts[::-1].index(".git")
+        return str(Path(*parts[:cut])) if cut else path
+    return path
 
 
 def _push_verdict(seg: list[str], cwd: str) -> str | None:
@@ -511,7 +1030,8 @@ def _push_verdict(seg: list[str], cwd: str) -> str | None:
                 "this gate cannot see which branch it targets.\n  "
                 "Run the push as the command itself, without a wrapper.")
 
-    repo_dir = cwd
+    # The session cwd can itself be inside a .git dir (sp-81f9f3a1, PR #1112 r3).
+    repo_dir = _work_tree_of(cwd)
     args: list[str] = []
     i = 1
     saw_push = False
@@ -524,8 +1044,25 @@ def _push_verdict(seg: list[str], cwd: str) -> str | None:
             resolved = _resolve_dir(seg[i + 1], cwd)
             if resolved is None:
                 return None
-            repo_dir = resolved
+            repo_dir = _work_tree_of(resolved)
             i += 2
+            continue
+        if not saw_push and (tok == "--git-dir" or tok.startswith("--git-dir=")):
+            # ASK-6952: `git --git-dir=<p> push` targets <p>'s repo, same as -C.
+            # Reading origin in the session cwd instead missed the protected
+            # remote whenever the push was run from outside the repository.
+            # git -C into a .git dir answers remote get-url and rev-parse.
+            if tok == "--git-dir":
+                if i + 1 >= len(seg):
+                    return None
+                raw, step = seg[i + 1], 2
+            else:
+                raw, step = tok.split("=", 1)[1], 1
+            resolved = _resolve_dir(raw, cwd)
+            if resolved is None:
+                return None
+            repo_dir = _work_tree_of(resolved)
+            i += step
             continue
         if not saw_push:
             if tok == "push":
@@ -590,6 +1127,10 @@ def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
     """
     if not command or not command.strip():
         return "allow", ""
+    if _depth == 0:
+        _gh_deadline[0] = (_hook_began[0] or time.monotonic()) + _GH_BUDGET_S
+        _lookup_cache.clear()
+        _notes.clear()
     if _depth > 4:
         # A wrapper chain deep enough to hit this is not a command anyone types.
         return "deny", ("nested shell wrappers too deep to analyse.\n  " + _SAFE_SHAPE)
@@ -640,7 +1181,15 @@ def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
             resolved = _resolve_dir(seg[1], cur_dir)
             cur_dir = resolved if resolved else cur_dir
             continue
-        reason = _merge_verdict(seg, note)
+        # `cur_dir`, NOT `cwd` (Codex major, PR #269 round 3). `cd` is tracked
+        # a few lines up precisely because a chained command can move repos
+        # mid-line, and _push_verdict below already asked in the tracked
+        # directory. The merge side did not, so
+        #     cd /other/repo && gh pr merge 9 --squash
+        # looked up the receipt in the ORIGINAL repo: a green receipt for PR 9
+        # here authorized merging a different PR 9 over there. Two neighbouring
+        # calls, one rule, and only one of them was asking in the right place.
+        reason = _merge_verdict(seg, cur_dir, note)
         if reason:
             return "deny", reason
         reason = _push_verdict(seg, cur_dir)
@@ -656,10 +1205,106 @@ def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
 
 REMEDY = (
     "  Let the machinery merge it:  gh pr merge --auto --squash <n>\n"
+    "  If GitHub refuses --auto because the PR is already clean, run\n"
+    "    gh pr merge --squash <n>\n"
+    "  which this gate allows once GitHub reports every required check green on\n"
+    "  the PR head (ASK-5997).\n"
     "  GitHub then merges it itself once 'validate' and 'kipi/reviewer-approved' "
     "are green. No human in the loop, which is the point.\n"
     "  If a check is wrong, fix the check. Do not route around it."
 )
+
+
+def _in_jurisdiction(command: str) -> bool:
+    """Does this command reach for something this gate governs?
+
+    RAW SUBSTRINGS, NO TOKENIZING, ON PURPOSE. This runs only after the real
+    classifier has already crashed, and the classifier crashed while tokenizing.
+    A jurisdiction test that could raise the same way would put the error path
+    back inside the bug it exists to survive.
+
+    Deliberately broad, matching the trigger philosophy _merge_verdict already
+    states: over-triggering costs a rephrase, under-triggering costs an unchecked
+    merge into main. On the crash path the command is anomalous anyway.
+    """
+    low = command.lower()
+    return ("merge" in low and "gh" in low) or "push" in low
+
+
+def _crash_verdict(command: str) -> tuple[str, str]:
+    """What this gate does when its own classifier raises.
+
+    ## The decision, encoded rather than left to luck (ASK-1179)
+
+    Before this existed, classify() was called OUTSIDE main()'s try/except and
+    every path in main() returned 0. The deny travels by print(json.dumps(...)),
+    NOT by an exit code, so an exception before that print emitted no deny JSON
+    and blocked nothing. A NameError in _merge_verdict therefore turned the plain
+    squash merge with no auto flag -- an immediate merge that waits for no check,
+    the single form this gate exists to refuse -- into a silent allow. Measured
+    2026-08-30 through this hook's own stdin: EXIT=1, empty stdout, no deny.
+
+    A gate whose error path does not deny reports success by construction.
+
+    ## Why not deny on EVERY exception
+
+    The PreToolUse matcher is Bash, so this runs on every shell command in the
+    session. A blanket deny would let one classifier bug brick every command,
+    including the ones needed to fix it.
+
+    So the split is by JURISDICTION, not by luck: a command that reaches for a
+    merge or a push and cannot be classified is DENIED, because "I could not
+    tell" and "it is safe" are different answers and only one of them is honest.
+    Anything else is allowed, since this gate never had an opinion on it -- but
+    the traceback goes to stderr either way, because the failure mode being
+    repaired here is a gate that broke quietly.
+    """
+    traceback.print_exc(file=sys.stderr)
+    if _in_jurisdiction(command):
+        return "deny", ("this gate CRASHED while classifying a command that reaches "
+                        "for a merge or a push, so it cannot say the command is "
+                        "safe. Refusing rather than guessing.\n  " + _SAFE_SHAPE)
+    return "allow", ""
+
+
+def _crash_jurisdiction(payload: dict) -> bool:
+    """_in_jurisdiction over a raw hook payload, for a crash OUTSIDE classify().
+
+    classify() already has its own crash path above. This covers everything else
+    main() does -- payload handling, the verdict print -- so nothing raised
+    inside main() can reach an allow on a merge or a push (ASK-1180).
+    NOT covered: an exception at MODULE import, before the wrapper exists. That
+    still exits 1, which is an allow (PR #427 round 2). Keep module scope free of
+    anything that can raise.
+    """
+    if payload.get("tool_name") != "Bash":
+        return False
+    return _in_jurisdiction(str((payload.get("tool_input") or {}).get("command") or ""))
+
+
+_answered = threading.Lock()  # held by whoever gives the answer, so there is only one
+
+
+def _deny(reason: str) -> None:
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": f"merge-bypass-gate: {reason}"
+                                    + ("" if isinstance(reason, _OwnStep) else f"\n{REMEDY}"),
+    }}), flush=True)
+
+
+def _answer_in_time(command: str) -> None:
+    """Answer for a decision that is still out at the deadline, and end the process.
+
+    One clock over everything, because the budgets inside do not add up: git has 3 s a call, a killed
+    child a second more. A command this gate does not govern passes, as after a crash.
+    """
+    if not _answered.acquire(blocking=False):
+        return
+    if _in_jurisdiction(command):
+        _deny(_OwnStep(_TIME_IS_UP))
+    os._exit(0)  # the main thread may sit in the call that hangs
 
 
 def main() -> int:
@@ -671,18 +1316,61 @@ def main() -> int:
         return 0
     command = (payload.get("tool_input") or {}).get("command") or ""
     cwd = payload.get("cwd") or os.getcwd()
+    _ask_order[0] = payload.get("sender_asks_order_gate") is not True
 
-    decision, reason = classify(command, cwd)
+    if _hook_began[0]:
+        left = _hook_began[0] + _ANSWER_TIMEOUT_S - time.monotonic()
+        watch = threading.Timer(max(0.0, left), _answer_in_time, [str(command)])
+        watch.daemon = True
+        watch.start()
+    try:
+        decision, reason = classify(command, cwd)
+    except Exception:  # noqa: BLE001
+        decision, reason = _crash_verdict(command)
+    if _hook_began[0]:
+        _answered.acquire()
     if decision == "allow":
+        if _notes:
+            # No permissionDecision: a note must not approve what the other gates still judge.
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                     "additionalContext": _notes[0]}}))
         return 0
 
-    print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
-        "permissionDecisionReason": f"merge-bypass-gate: {reason}\n{REMEDY}",
-    }}))
+    _deny(reason)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    _hook_began[0] = _FIRST_LINE
+    try:
+        from hook_fail_closed import run as _fail_closed
+    except Exception:  # noqa: BLE001
+        def _fail_closed(call, gate, in_jurisdiction):
+            # ASK-1180: hook_fail_closed.py is missing. The gate still RUNS, and
+            # the same crash rule applies inline, so deleting one shared file
+            # neither reopens this gate nor changes a single normal verdict.
+            import io
+            import traceback
+            raw = sys.stdin.read()
+            sys.stdin = io.StringIO(raw)
+            try:
+                rc = call()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+                # Same rule as hook_fail_closed._payload: an unparseable payload
+                # is {} (nothing to judge), NOT "cannot tell". Refusing here
+                # blocked every Bash call while the helper allowed (PR #427 r3).
+                try:
+                    p = json.loads(raw) if raw.strip() else {}
+                except Exception:  # noqa: BLE001
+                    p = {}
+                try:
+                    inside = bool(in_jurisdiction(p if isinstance(p, dict) else {}))
+                except Exception:  # noqa: BLE001
+                    inside = True
+                sys.stderr.write(gate + ": crashed, fail-closed helper missing; "
+                                 + ("refusing (ASK-1180)\n" if inside else "allowed\n"))
+                return 2 if inside else 0
+            return 0 if rc is None else rc
+    sys.exit(_fail_closed(main, gate="merge-bypass-gate",
+                          in_jurisdiction=_crash_jurisdiction))
