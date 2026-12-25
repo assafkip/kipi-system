@@ -1121,9 +1121,15 @@ PY
 
   # The approval sits on the head the close stands on. Carry it over the close alone; the
   # order-close delta is what proves to the status API that no unreviewed code is in it.
-  approval_carry "$tree" "$base_sha"
+  approval_carry "$tree" "$base_sha" order-close
   if git -C "$tree" push -q origin "HEAD:refs/heads/$BRANCH" 2>>"$LOG"; then
-    say "order close: pushed $ISSUE's close onto $BRANCH; its approval is carried over the close"
+    if [ -z "$TARGET_SLUG" ]; then
+      say "order close: pushed $ISSUE's close onto $BRANCH; there is no status API to carry its approval"
+    elif [ -n "$CARRY_MISS" ]; then
+      say "order close: pushed $ISSUE's close onto $BRANCH; its approval was NOT carried: $CARRY_MISS"
+    else
+      say "order close: pushed $ISSUE's close onto $BRANCH; its approval is carried over the close"
+    fi
   else
     ORDER_CLOSE_HELD=1
     ORDER_CLOSE_ERR="the close was committed in $tree but the push to $BRANCH failed; see $LOG"
@@ -1273,7 +1279,7 @@ receipt_lock_drop() {
 CARRY_MISS=""; CARRY_FIX=""
 CARRY_STAGING_PREFIX="refs/kipi/receipt-staging"
 approval_carry() {
-  local tree="$1" reviewed="$2" head staging out rc
+  local tree="$1" reviewed="$2" mode="${3:-receipt-only}" head staging out rc
   CARRY_MISS=""
   if [ -z "$TARGET_SLUG" ]; then
     # `gh api` takes no -R and resolves {owner}/{repo} from cwd, which is the
@@ -1298,10 +1304,14 @@ approval_carry() {
     say "carry: $CARRY_MISS"
     return 0
   fi
-  out="$(bash "$SCRIPT_DIR/receipt-carry-approval.sh" "$tree" "$reviewed" "$head" "$TARGET_SLUG" 2>&1)"; rc=$?
+  if [ "$mode" = "order-close" ]; then
+    out="$(bash "$SCRIPT_DIR/receipt-carry-approval.sh" --order-close "$tree" "$reviewed" "$head" "$TARGET_SLUG" 2>&1)"; rc=$?
+  else
+    out="$(bash "$SCRIPT_DIR/receipt-carry-approval.sh" "$tree" "$reviewed" "$head" "$TARGET_SLUG" 2>&1)"; rc=$?
+  fi
   say "$(printf '%s' "$out" | tail -1)"
   if [ "$rc" != "0" ]; then
-    CARRY_MISS="the approval was NOT carried onto the receipt commit (rc=$rc: $(printf '%s' "$out" | tail -1))"
+    CARRY_MISS="the approval was NOT carried onto the new head (rc=$rc: $(printf '%s' "$out" | tail -1))"
   fi
   # Best-effort tidy. A leftover staging ref is clutter, never a gate input.
   git -C "$tree" push -q origin ":$staging" 2>>"$LOG" || true

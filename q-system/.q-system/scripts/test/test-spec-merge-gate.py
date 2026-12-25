@@ -208,6 +208,10 @@ if args[0] == "api" and "contents/.prd-os/issues/" in joined:
         print("HTTP 404: Not Found", file=sys.stderr); sys.exit(1)
     step = "run_step: " + json.dumps(st["run_step"]) + "\\n" if st.get("run_step") else ""
     print("---\\nid: " + sid + "\\nstatus: " + st["specs"][sid] + "\\n" + step + "---\\n"); sys.exit(0)
+if args[0] == "api" and "contents/.prd-os/receipts.jsonl" in joined:
+    entry = st["receipts"][joined.split("/contents/")[1].split("?")[0]]
+    sys.stdout.write(entry["base" if "?ref=main" in joined else "head"])
+    sys.exit(0)
 if args[0] == "api" and "contents/.prd-os/receipts.d/" in joined:
     print(json.dumps(st["receipts"][joined.split("/contents/")[1].split("?")[0]])); sys.exit(0)
 print("fake gh: unhandled " + joined, file=sys.stderr); sys.exit(1)
@@ -238,6 +242,19 @@ def setup_run(status, receipt=None, base="in-progress"):
     state.write_text(json.dumps(st))
 
 
+def setup_legacy(base_rows, appended_rows):
+    """A PR that closes in the legacy ledger. Only rows appended on this branch are new evidence."""
+    path = ".prd-os/receipts.jsonl"
+    base_text = "".join(json.dumps(row) + "\n" for row in base_rows)
+    setup("closed")
+    st = json.loads(state.read_text())
+    st.update(run_step="gh run list --limit 1", base="in-progress",
+              receipts={path: {"base": base_text,
+                               "head": base_text + "".join(json.dumps(row) + "\n" for row in appended_rows)}})
+    st["files"] = CODE + [["modified", ".prd-os/issues/gs-runtime-checkout.md"], ["modified", path]]
+    state.write_text(json.dumps(st))
+
+
 def cli(n="395", *more):
     p = subprocess.run([sys.executable, str(GATE), n, "--dir", str(repo), *more], capture_output=True, text=True, env=env)
     return p.returncode, p.stdout.strip()
@@ -265,6 +282,12 @@ for label, args, want in (
         ("PR 1550's shape, in-progress with a pending receipt -> exit 2", ("in-progress", PEND), 2)):
     setup_run(*args)
     check(label, cli()[0], want)
+
+
+setup_legacy([CLOSE], [PEND])
+check("a pending close row appended to the legacy ledger -> exit 0", cli()[0], 0)
+setup_legacy([PEND], [{"issue_id": "another-order", "closed_at": "2026-12-24T05:00:00Z"}])
+check("... an old pending row and an unrelated append is no close here -> exit 2", cli()[0], 2)
 print("-- the verify job: red only when auto-merge is on and the order is open")
 for label, spec_now, armed, down, want, words in (
         ("armed and open", "in-progress", "true", False, 1, ("NOT A TEST FAILURE", "#395", "gs-runtime-checkout", "push")),

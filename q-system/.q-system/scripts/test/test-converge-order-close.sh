@@ -40,7 +40,13 @@ case "$*" in
           printf -- '---\nid: %s\nstatus: %s\n---\n' "${name%.md}" "$(cat "$FAKE_ORDER_STATUS_FILE")" ;;
       esac
     fi ;;
-  "pr view"*) cat "$FAKE_SHA_FILE" 2>/dev/null ;;
+  "api repos/"*"/commits/"*"/statuses")
+    sha="${2#*commits/}"; sha="${sha%%/statuses*}"
+    if [ -f "${FAKE_STATUS_DIR:-/nonexistent}/$sha.json" ]; then cat "${FAKE_STATUS_DIR:-/nonexistent}/$sha.json"; else echo '[]'; fi ;;
+  "api -X POST "*"/statuses/"*)
+    printf '%s\n' "$*" >> "${FAKE_STATUS_POSTS:-/dev/null}" ;;
+  "pr view"*)
+    cat "$FAKE_SHA_FILE" 2>/dev/null ;;
   "pr merge --disable-auto"*)
     RC="$(cat "$FAKE_MERGE_RC_FILE" 2>/dev/null || echo 0)"
     if [ "$RC" = "0" ]; then echo false > "$FAKE_ARMED_FILE"; exit 0; fi
@@ -182,6 +188,7 @@ check_legacy_delivery() {  # check_legacy_delivery <case-name> <pr>
     "$(git -C "$CASE/tree" rev-parse HEAD~1)" "$(git -C "$CASE/tree" rev-parse HEAD)")"
   [ "$delta" = "order-close ASK-999" ] \
     || fail "$name: the delivered legacy close cannot carry its approval: $delta"
+  if [ -n "${FAKE_STATUS_POSTS:-}" ]; then check_carry_posted "$name"; fi
 }
 
 new_case() {  # new_case <name>
@@ -194,16 +201,50 @@ new_case() {  # new_case <name>
   export FAKE_ORDER_STATUS_FILE="$CASE/order-status" FAKE_ORDER_FILE=".prd-os/issues/ASK-999.md"
   export FAKE_ORDER_REQUIRED_RED=0
   export FAKE_ORDER_LEGACY_LEDGER=0 FAKE_LEDGER_FRAGMENTS="$ROOT/plugins/kipi-dsse/scripts/ledger_fragments.py"
-  unset FAKE_ORDER_BARRIER_DIR
+  unset FAKE_ORDER_BARRIER_DIR KIPI_DISPATCH_TARGETS FAKE_STATUS_DIR FAKE_STATUS_POSTS
   : > "$FAKE_GHLOG"; : > "$FAKE_PAGES"; : > "$FAKE_ORDER_RUNNER_LOG"
   echo false > "$FAKE_ARMED_FILE"; echo 0 > "$FAKE_MERGE_RC_FILE"
 }
 
+enable_carry_check() {  # enable_carry_check: the close's parent has a live approval to carry
+  mkdir -p "$CASE/statuses"
+  : > "$CASE/status-posts"
+  local head
+  head="$(git -C "$CASE/tree" rev-parse HEAD)"
+  printf '[{"context":"kipi/reviewer-approved","state":"success","description":"APPROVE"}]\n' \
+    > "$CASE/statuses/$head.json"
+  python3 - "$CASE/repo" "$CASE/dispatch-targets.json" <<'PY'
+import json, os, sys
+with open(sys.argv[2], "w") as fh:
+    json.dump([{"path": os.path.realpath(sys.argv[1]),
+                "dispatch": {"expected_remote": "git@github.com:o/r.git"}}], fh)
+PY
+  export KIPI_DISPATCH_TARGETS="$CASE/dispatch-targets.json"
+  export FAKE_STATUS_DIR="$CASE/statuses" FAKE_STATUS_POSTS="$CASE/status-posts"
+}
+
+check_carry_posted() {  # check_carry_posted <case-name>
+  local name="$1" close_sha
+  close_sha="$(git -C "$CASE/tree" rev-parse HEAD)"
+  grep -q -- "-X POST repos/o/r/statuses/$close_sha" "$FAKE_STATUS_POSTS" \
+    || fail "$name: no carried reviewer status on the close $close_sha: $(cat "$FAKE_STATUS_POSTS")"
+  grep -q -- '-f state=success' "$FAKE_STATUS_POSTS" \
+    || fail "$name: the carried status is not a success: $(cat "$FAKE_STATUS_POSTS")"
+  grep -q 'order-close delta' "$FAKE_STATUS_POSTS" \
+    || fail "$name: the carry does not name the order-close proof: $(cat "$FAKE_STATUS_POSTS")"
+  grep -q 'not carrying' "$CASE/out" \
+    && fail "$name: the close still used a carry that refused it: $(cat "$CASE/out")"
+  if [ "$FAILS" = "0" ]; then ok "$name: the order-changing close carries its approval"; fi
+}
+
 set_pr() {  # set_pr <pr>
+  local slug key
   echo "$1" > "$FAKE_PR_FILE"
   echo "sha-$1" > "$FAKE_SHA_FILE"
+  slug="$(bash -c '. "$1/q-system/.q-system/scripts/repo-slug-lib.sh"; slug_for_repo "$2" "$1/instance-registry.json"' _ "$ROOT" "$CASE/repo" 2>/dev/null)"
+  key="$(bash -c '. "$1/q-system/.q-system/scripts/repo-slug-lib.sh"; artifact_key "$2" "$3"' _ "$ROOT" "$slug" "$1" 2>/dev/null)"
   printf '{"pr":%s,"issue":"ASK-999","verdict":"APPROVE WITH NITS","head_sha":"sha-%s","ts":"2026-12-25T00:00:00Z"}\n' \
-    "$1" "$1" > "$KIPI_STATE_DIR/pr-reviews/pr-$1.verdict.json"
+    "$1" "$1" > "$KIPI_STATE_DIR/pr-reviews/$key.verdict.json"
 }
 
 am_record() {
@@ -272,6 +313,7 @@ mkdir -p "$CASE/tree/.prd-os/receipts.d"
 printf '%s\n' '{"issue_id":"ASK-OTHER","closed_at":"2026-12-25T00:00:00+00:00","commit_sha":"deadbeef"}' \
   > "$CASE/tree/.prd-os/receipts.d/20261225T000000000000Z-receipt-staged.jsonl"
 git -C "$CASE/tree" add -- .prd-os/receipts.d/20261225T000000000000Z-receipt-staged.jsonl
+enable_carry_check
 run_converge "$CASE/repo" 207 "$CASE/out"
 [ "$RC" = "1" ] || fail "staged-receipt: converge rc=$RC, expected 1: $(cat "$CASE/out")"
 close_paths="$(git -C "$CASE/tree" diff --name-only HEAD~1 HEAD)"
@@ -288,6 +330,7 @@ staged_left="$(git -C "$CASE/tree" diff --cached --name-only)"
 case "$staged_left" in
   *receipt-staged*) fail "staged-receipt: the unrelated receipt is still staged after the close: $staged_left" ;;
 esac
+check_carry_posted staged-receipt
 if [ "$FAILS" = "0" ]; then ok "a pre-staged receipt the close did not write stays out of it"; fi
 
 # 2. Two converges at once must produce one close, not a two-receipt commit.
@@ -539,6 +582,7 @@ new_case legacy_fallback
 make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
 echo in-progress > "$FAKE_ORDER_STATUS_FILE"
 seed_legacy_ledger ignored
+enable_carry_check
 export FAKE_ORDER_LEGACY_LEDGER=1
 run_converge "$CASE/repo" 214 "$CASE/out"
 export FAKE_ORDER_LEGACY_LEDGER=0
@@ -551,11 +595,34 @@ new_case legacy_carry
 make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
 echo in-progress > "$FAKE_ORDER_STATUS_FILE"
 seed_legacy_ledger unignored
+enable_carry_check
 export FAKE_ORDER_LEGACY_LEDGER=1
 run_converge "$CASE/repo" 215 "$CASE/out"
 export FAKE_ORDER_LEGACY_LEDGER=0
 check_legacy_delivery legacy-carry 215
 if [ "$FAILS" = "0" ]; then ok "an unignored legacy ledger append carries its approval"; fi
+
+# 13. A close still lands when the live approval cannot be read, but the run must say the
+# approval was not carried rather than claim the opposite.
+new_case carry_declined
+make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
+echo in-progress > "$FAKE_ORDER_STATUS_FILE"
+enable_carry_check
+head="$(git -C "$CASE/tree" rev-parse HEAD)"
+printf '[]\n' > "$CASE/statuses/$head.json"
+run_converge "$CASE/repo" 216 "$CASE/out"
+[ "$RC" = "1" ] || fail "carry-declined: converge rc=$RC, expected 1: $(cat "$CASE/out")"
+origin_order="$(git --git-dir="$CASE/origin.git" show sana/ask-999:.prd-os/issues/ASK-999.md)"
+case "$origin_order" in
+  *"status: closed"*) ;;
+  *) fail "carry-declined: the close itself did not land" ;;
+esac
+[ -s "$FAKE_STATUS_POSTS" ] && fail "carry-declined: a status was posted without a live approval"
+grep -q 'its approval was NOT carried' "$CASE/out" \
+  || fail "carry-declined: the page does not say the approval was not carried: $(cat "$CASE/out")"
+grep -q 'its approval is carried over the close' "$CASE/out" \
+  && fail "carry-declined: the page claims a carry that did not happen: $(cat "$CASE/out")"
+if [ "$FAILS" = "0" ]; then ok "a declined carry is reported, never claimed"; fi
 
 if [ "$FAILS" -ne 0 ]; then
   echo "FAIL: $FAILS order-close assertion(s)"

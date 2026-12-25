@@ -3,8 +3,9 @@
 
     order-close-delta.py <repo> <approved-sha> <head-sha>
 
-Prints `order-close <id>` or `no: <reason>`. Always exits 0; the one caller is
-approval_carry_paths in pr-verdict-lib.sh, and there anything but `order-close` is a no.
+Prints `order-close <id>` or `no: <reason>`. Always exits 0. Its callers are
+approval_carry_paths in pr-verdict-lib.sh and receipt-carry-approval.sh's --order-close mode,
+and both treat anything but `order-close` as a no.
 
 WHY (ASK-4947). `issue_runner.py close` needs the review, and it writes `status: closed` in the
 order file. So the close always lands after the approval, and the changed file cancelled it. PR 1503
