@@ -145,6 +145,7 @@ prepare_timeout_shell() {
   cat > "$tmp" <<'PY'
 #!/usr/bin/env python3
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -162,6 +163,11 @@ if "-c" in argv:
     flags, command = argv[:argv.index("-c")], " ".join(argv[argv.index("-c") + 1:argv.index("-c") + 2])
 else:
     flags, command = [], " ".join(argv)
+# A login shell rebuilds PATH and can put /usr/bin before the build guard. Run the
+# command with the guard first, so every plain `git` the builder runs is checked.
+guard = os.environ.get("KIPI_FLEET_GIT_GUARD_DIR", "")
+if guard:
+    command = "export PATH=%s:\"$PATH\"; %s" % (shlex.quote(guard), command)
 if os.path.basename(shell) in ("zsh", "bash") and "-l" not in flags and "--login" not in flags:
     flags = ["-l"] + flags
 
@@ -305,6 +311,121 @@ own_build_tmp() {
   export TMPDIR="$build_tmp"
 }
 
+# A BUILD ONLY EDITS; IT DOES NOT MOVE THE BRANCH IT BUILDS ON (ASK-3817). A git
+# wrapper first on the builder's PATH refuses branch-moving commands before git
+# runs, and a reference-transaction hook is the backstop for an absolute git path.
+# Both are scoped to KIPI_BUILD_TREE, so tests the builder runs in their own temp
+# repos keep working. The worker commits after this returns.
+BUILD_GIT_ENV=()
+build_git_guard_start() {  # build_git_guard_start <tmp> <tree>
+  local tmp="$1" tree="$2" bindir="$1/git-guard-bin" hooks="$1/git-hooks" n
+  mkdir -p "$bindir" "$hooks" 2>/dev/null || return 1
+  cat > "$bindir/git" <<'SH'
+#!/usr/bin/env bash
+# git for a fleet build: branch-moving commands are refused in the build tree
+# only. Everything else, and every command in another repo, reaches the real git.
+set -f
+self="$0"
+target="${KIPI_BUILD_TREE:-}"
+[ -z "$target" ] || target="$(cd "$target" 2>/dev/null && pwd -P)" || target=""
+work="$PWD"
+args=("$@")
+i=0
+while [ "$i" -lt "${#args[@]}" ]; do
+  a="${args[$i]}"
+  case "$a" in
+    -C)
+      p="${args[$((i+1))]:-}"
+      case "$p" in /*) work="$p" ;; *) work="$work/$p" ;; esac
+      i=$((i+2)) ;;
+    -c|--git-dir|--work-tree|--namespace|--exec-path) i=$((i+2)) ;;
+    --git-dir=*|--work-tree=*|--namespace=*|--exec-path=*|-*) i=$((i+1)) ;;
+    *) break ;;
+  esac
+done
+if [ -n "$target" ]; then
+  work="$(cd "$work" 2>/dev/null && pwd -P)" || work=""
+  case "$work/" in
+    "$target"/*)
+      cmd="${args[$i]:-}"
+      case "$cmd" in
+        reset|rebase|merge|pull|switch|checkout|read-tree|restore|stash|am|cherry-pick|revert|commit|clean)
+          printf 'fleet-run: BUILD DOOR: git %s may not move the branch of a build (ASK-3817)\n' "$cmd" >&2
+          exit 1 ;;
+        branch)
+          case " $* " in
+            *" -f "*|*" --force "*|*" -d "*|*" -D "*|*" --delete "*|*" -m "*|*" -M "*|*" --move "*|*" -c "*|*" -C "*|*" --copy "*)
+              echo "fleet-run: BUILD DOOR: git branch may not move the branch of a build (ASK-3817)" >&2
+              exit 1 ;;
+          esac ;;
+        update-ref|symbolic-ref)
+          printf 'fleet-run: BUILD DOOR: git %s may not move the branch of a build (ASK-3817)\n' "$cmd" >&2
+          exit 1 ;;
+      esac
+      ;;
+  esac
+fi
+old=${IFS-}; IFS=:
+for d in $PATH; do
+  [ -n "$d" ] && [ -f "$d/git" ] && [ -x "$d/git" ] || continue
+  [ "$d/git" -ef "$self" ] && continue
+  IFS=$old
+  exec "$d/git" "$@"
+done
+IFS=$old
+exec /usr/bin/git "$@"
+SH
+  chmod +x "$bindir/git" 2>/dev/null || return 1
+  cat > "$hooks/reference-transaction" <<'SH'
+#!/bin/sh
+[ "${1:-}" = prepared ] || exit 0
+target="${KIPI_BUILD_TREE:-}"
+[ -n "$target" ] || exit 0
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+top="$(cd "$top" 2>/dev/null && pwd -P)" || exit 0
+target="$(cd "$target" 2>/dev/null && pwd -P)" || exit 0
+[ "$top" = "$target" ] || exit 0
+while read -r old new ref; do
+  case "$ref" in
+    refs/heads/*|HEAD)
+      printf 'fleet-run: BUILD DOOR: a build may not move %s (ASK-3817)\n' "$ref" >&2
+      exit 1
+      ;;
+  esac
+done
+exit 0
+SH
+  chmod +x "$hooks/reference-transaction" 2>/dev/null || return 1
+  n="${GIT_CONFIG_COUNT:-0}"; case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  BUILD_GIT_ENV=(env "PATH=$bindir:$PATH" "KIPI_BUILD_TREE=$tree" "KIPI_FLEET_GIT_GUARD_DIR=$bindir"
+    "GIT_CONFIG_COUNT=$((n+1))" "GIT_CONFIG_KEY_$n=core.hooksPath" "GIT_CONFIG_VALUE_$n=$hooks")
+}
+
+# If a build moved its branch anyway (a git the wrapper and hook could not see),
+# put the branch back on its start commit and keep the builder's commits on a ref.
+build_branch_restore() {  # <dir> <branch> <start-head> <out-file>
+  local dir="$1" branch="$2" head="$3" out="$4" now_branch now_head ref
+  [ -n "$head" ] || return 0
+  now_head="$(git -C "$dir" rev-parse -q --verify HEAD 2>/dev/null || true)"
+  now_branch="$(git -C "$dir" symbolic-ref --short -q HEAD 2>/dev/null || true)"
+  [ "$now_head" = "$head" ] && [ "$now_branch" = "$branch" ] && return 0
+  if [ -n "$now_head" ] && [ "$now_branch" = "$branch" ] \
+     && git -C "$dir" merge-base --is-ancestor "$head" "$now_head" 2>/dev/null; then
+    return 0
+  fi
+  ref="refs/kipi/build-moved/${KIPI_DISPATCHED_ISSUE:-build}/$(date -u +%Y%m%dT%H%M%SZ)"
+  [ -z "$now_head" ] || git -C "$dir" update-ref "$ref" "$now_head" 2>/dev/null || true
+  if [ -n "$branch" ]; then
+    git -C "$dir" checkout -B "$branch" "$head" >>"$out" 2>&1 \
+      || git -C "$dir" checkout -f -B "$branch" "$head" >>"$out" 2>&1
+  else
+    git -C "$dir" checkout -f "$head" >>"$out" 2>&1
+  fi
+  printf 'fleet-run: BUILD DOOR: the builder moved %s; restored to %s, its commits kept at %s\n' \
+    "${branch:-HEAD}" "$head" "$ref" >>"$out"
+  fall_log "${KIPI_DISPATCHED_ISSUE:-no ticket} builder moved ${branch:-HEAD}; restored to $head, commits kept at $ref"
+}
+
 verb="${1:-}"; shift || true
 MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; FILES_FROM=""; CODEX_MODEL=""; SANDBOX="-s read-only"
 while [ $# -gt 0 ]; do
@@ -333,6 +454,7 @@ case "$verb:$MODEL" in
     export KIPI_FLEET_REAL_SHELL="${KIPI_FLEET_REAL_SHELL:-${SHELL:-/bin/zsh}}"
     base_config="${OPENCODE_CONFIG_CONTENT:-}"
     own_build_tmp || die "no temp folder for the build"
+    build_git_guard_start "$build_tmp" "$DIR" || die "could not install the build branch guard"
     # A REFUSED BUILD MOVES DOWN THE CHAIN, NEVER CLOSED (founder 2026-12-21, ASK-7844):
     # --model first, then routes.jobs.worker.fallback's bedrock: links (Kimi). On
     # 2026-12-21 one bad Linear tool schema made Bedrock refuse every Ergo build and
@@ -355,6 +477,8 @@ case "$verb:$MODEL" in
       OPENCODE_CONFIG_CONTENT="$(timeout_config "$timeout_shell" "$link")" || die "could not configure the shell timeout"
       export OPENCODE_CONFIG_CONTENT
       before="$(tree_print "$DIR")"
+      build_branch="$(git -C "$DIR" symbolic-ref --short -q HEAD 2>/dev/null || true)"
+      build_head="$(git -C "$DIR" rev-parse -q --verify HEAD 2>/dev/null || true)"
       out="$(mktemp "${TMPDIR:-/tmp}/fleet-run-build.XXXXXX")" || die "no temp file for the build output"
       # --auto: headless, no permission prompts (proven 2026-12-19, opencode 1.19.5;
       # there is no --standalone flag). Plain text out, not --format json, so the
@@ -380,9 +504,10 @@ case "$verb:$MODEL" in
           } > "$pfile"
           # The build ends 90 s before the worker's clock, which this script shares (SECONDS counts
           # from its start): Kimi's work goes into the tree at the end, and a TERM leaves no time for it.
-          python3 "$HERE/bedrock_review.py" build --model "$lid" --prompt-file "$pfile" --tree "$DIR" \
+          "${BUILD_GIT_ENV[@]}" python3 "$HERE/bedrock_review.py" build --model "$lid" --prompt-file "$pfile" --tree "$DIR" \
             --seconds $(( ${KIPI_BUILD_SECONDS:-1800} - SECONDS - 90 )) > "$out" 2>&1
           rc=$?; rm -f "$pfile"
+          build_branch_restore "$DIR" "$build_branch" "$build_head" "$out"
           line="$(refusal_line "$out")"
           if [ "$rc" = 75 ]; then
             line="${line:-$(tail -1 "$out")}"
@@ -392,8 +517,9 @@ case "$verb:$MODEL" in
         *)
           # </dev/null: opencode reads an open stdin to its end first, so a build started by hand
           # waited 14 minutes for 2 seconds of work (2026-12-24, ASK-7973).
-          "$OPENCODE" run -m "amazon-bedrock/$lid" --auto --dir "$DIR" "$(ergo_build_prompt "$1")" </dev/null > "$out" 2>&1
+          "${BUILD_GIT_ENV[@]}" "$OPENCODE" run -m "amazon-bedrock/$lid" --auto --dir "$DIR" "$(ergo_build_prompt "$1")" </dev/null > "$out" 2>&1
           rc=$?
+          build_branch_restore "$DIR" "$build_branch" "$build_head" "$out"
           line="$(refusal_line "$out")" ;;
       esac
       # A REFUSAL IS A NO-EDIT REFUSAL (PR #1411 second seat, major). A link that

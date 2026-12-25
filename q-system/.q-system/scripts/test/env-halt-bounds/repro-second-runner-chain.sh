@@ -99,7 +99,13 @@ case " $* " in
 esac
 case "$mode" in
   up) echo "$name work" > "$name-did-this.txt"; echo "Done."; exit 0 ;;
-  refuse) printf '%s' "no kipi-system checkout here" > .codex-blocked-capability; exit 0 ;;
+  # Rung 2 runs the worker's own prompt, which tells the runner to refuse in
+  # .sana-blocked-capability; the hand-over's prompt is the SECOND runner's.
+  refuse) case " $* " in
+            *"the SECOND runner"*) printf '%s' "no kipi-system checkout here" > .codex-blocked-capability ;;
+            *) printf '%s' "no kipi-system checkout here" > .sana-blocked-capability ;;
+          esac
+          exit 0 ;;
   down) echo "Error: The provided request is not valid" >&2; exit 1 ;;
 esac
 SH

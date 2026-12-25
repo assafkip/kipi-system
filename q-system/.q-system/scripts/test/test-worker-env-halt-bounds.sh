@@ -85,7 +85,7 @@ want "ergo-built-first calls=ergo,codex:primary,codex:secondary,kimi continued=1
 want "ladder-credits-ergo calls=codex:primary,codex:secondary,ergo continued=0 parked=0 down=0 attempts=1 pages=0" "both Codex logins are out of credits: Ergo takes cap-ladder rung 2"
 want "ladder-credits-ergo-build: commits=1 halted=0" "rung 2 gives a build by Ergo, committed under its name, and the run is not halted"
 want "ergo-down-kimi-up-build: ergo=0 kimi=1" "a Kimi build is committed under Kimi's name"
-want "ladder-credits-ergo-no calls=codex:primary,codex:secondary,ergo continued=0 parked=0 down=0 attempts=1 pages=0" "Ergo's refusal on rung 2 is one answer, not an outage"
+want "ladder-credits-ergo-no calls=codex:primary,codex:secondary,ergo,kimi,opus continued=1 parked=0 down=0 attempts=1 pages=0" "Ergo's refusal on rung 2 is one answer: no runner is asked twice in the pass"
 want "all-down calls=codex:primary,codex:secondary,ergo,kimi,opus continued=0 parked=0 down=1 attempts=0 pages=0" "Opus down too: one log line, no park, no attempt, no page"
 want "all-down-comments: 0" "an outage writes no Linear comment"
 want "all-down-completed-notes: 0" "two passes of an outage post no 'Worker run completed'"
@@ -97,6 +97,16 @@ want "all-down-env-halt: True" "the mark converge reads to charge and page nothi
 want "all-down-next-picks: ASK-812 ASK-811 " "the next pass offers the other ticket first, and this one after it"
 want "all-down-picks-after-an-hour: ASK-811 ASK-812 " "an hour later the ticket is back in its ordinary place"
 want "noted-picks: ASK-811 ASK-812 " "an old outage note and a live claim on this Mac hold nothing"
+
+# A BUILDER BEHIND fleet-run.sh CANNOT MOVE THE BRANCH IT BUILDS ON (ASK-3817).
+DOOR_OUT="$(run repro-build-branch-door)"
+for row in reset checkout rebase amend; do
+  if grep -qxF "$row start_kept=1 edit_on_branch=1" <<<"$DOOR_OUT"; then
+    ok "the builder's git $row is refused: the start commit and the edit stay on the build branch"
+  else
+    bad "the builder's git $row moved the branch" "$(grep "^$row " <<<"$DOOR_OUT")"
+  fi
+done
 
 # `codex-down`: this part alone. It is ASK-3817's own proof, repeated by the order's verify;
 # GitHub runs the whole suite.

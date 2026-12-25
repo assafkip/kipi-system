@@ -772,6 +772,11 @@ second_seat_run() {
   local prompt="$1" label="$2" wip="${3:-}" link cmd settings run_prompt tree_was head moved why rc=1 commit_rc=0 falls=""
   SEAT_NAME=""; SEAT_DOWN=""
   for link in $SECOND_RUNNER_CHAIN; do
+    # ONE PASS ASKS EACH RUNNER ONCE (ASK-3817). Rung 2 and the capability
+    # hand-over can both walk this chain in one pass; a link already asked is
+    # not asked again, whether it answered or was down.
+    case " ${SECOND_RUNNER_ASKED:-} " in *" $link "*) continue ;; esac
+    SECOND_RUNNER_ASKED="${SECOND_RUNNER_ASKED:+$SECOND_RUNNER_ASKED }$link"
     # A Bedrock link this pass already asked is not asked again. The door already
     # walked the rest when it exited 75, so that also skips every later one.
     if [ "${link#bedrock:}" != "$link" ]; then
@@ -831,6 +836,11 @@ second_seat_run() {
          && [ ! -f "$TREE/.sana-blocked-capability" ]; then
       why="exited $rc with no answer"
     else
+      # A Bedrock link that ANSWERED is not asked again by a later hand-over in
+      # this pass (ASK-3817). A refusal is an answer.
+      if [ "${link#bedrock:}" != "$link" ]; then
+        case "$link" in *kimi*) BEDROCK_ASKED="all" ;; *) BEDROCK_ASKED="$link" ;; esac
+      fi
       return "$rc"
     fi
     falls="${falls:+$falls; }$link: $why"
@@ -4827,6 +4837,7 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
   }
   primary_run() {
     BEDROCK_ASKED=""
+    SECOND_RUNNER_ASKED=""
     SEAT_DOWN=""
     RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
     # A finish runs on the Claude seat with tools. This guard is before both the
@@ -4851,6 +4862,7 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
       # The second runner must not ask a link this build already asked: Ergo stood in
       # 54 times for a build Ergo had just stopped on (ASK-3817).
       BEDROCK_ASKED="$WORK_MODEL"
+      SECOND_RUNNER_ASKED="${SECOND_RUNNER_ASKED:+$SECOND_RUNNER_ASKED }$WORK_MODEL"
       if [ "$brc" = "75" ] || [ "$built" = "Kimi" ]; then BEDROCK_ASKED="all"; fi
       [ "${RUN_TIMED_OUT:-0}" = "1" ] || [ "$brc" = "75" ] \
         || commit_runner_edits "$TREE" "$ISSUE" "$built build edits, committed by the worker" || commit_rc=$?
@@ -5494,10 +5506,13 @@ $SCOPE_WHY
     LOCAL_TIP="$(cd "$TREE" && git rev-parse HEAD 2>/dev/null || true)"
     REMOTE_TIP="$(cd "$TREE" && git rev-parse "origin/$BRANCH" 2>/dev/null || true)"
     if [ "$LOCAL_TIP" != "$REMOTE_TIP" ]; then
-      if (cd "$TREE" && git push -u origin "$BRANCH" >/dev/null 2>&1); then
+      if push_out="$(cd "$TREE" && git push -u origin "$BRANCH" 2>&1)"; then
         say "$ISSUE: pushed $BRANCH to origin ($LOCAL_TIP) -- the reviewer reads the remote, not the worktree"
       else
-        say "WARN: $ISSUE could not push $BRANCH; any review below reads the remote's older head"
+        # NAME THE REASON IN ONE LOG LINE (ASK-3817). The commits stay on
+        # $BRANCH, so no cleanup can take them; the next run pushes again.
+        push_why="$(printf '%s' "$push_out" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-240)"
+        say "WARN: $ISSUE could not push $BRANCH: ${push_why:-git gave no reason}; commits stay on $BRANCH"
       fi
     fi
   fi
