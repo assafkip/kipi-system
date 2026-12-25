@@ -4355,6 +4355,42 @@ def open_major(slug: str, pr: dict) -> str | None:
                  and not any(Path(f).name in body for body in said)), "")
 
 
+def reads_left(row: dict, slug: str, pr: dict, r: int) -> bool:
+    """False when this head gets no further unread-head read (ASK-7973)."""
+    key = read_key(slug, pr)
+    seen = dict((row.get("unread_reads") or {}).get(key) or {"landed": 0, "fails": 0})
+    if seen["landed"] >= (UNREAD_READS if r >= CLOSE_RUNG else UNREAD_READS - 1):
+        return False
+    # delta_review() just spent its DELTA_TRIES at this very head: that was the try.
+    n, head = int(pr["number"]), pr["headRefOid"]
+    delta = f"{slug}#{n}"
+    if (int((row.get("delta_failed") or {}).get(delta, 0)) >= DELTA_TRIES
+            and ((row.get("delta_reviewed") or {}).get(delta) or {}).get("head") == head):
+        return False
+    return True
+
+
+def read_first(row: dict, slug: str, pr: dict) -> bool:
+    """A capped PR whose green head can be read now goes first (ASK-7973).
+
+    Scar: ASK-6173, 2026-12-24: kipi-system 1734 waited for consulting 1177 and hid
+    1182, green and never read. A head already rung or refused elsewhere waits.
+    """
+    if pr.get("isDraft"):
+        return False
+    if _approved_waits().ci_word(pr.get("statusCheckRollup")) != "green":
+        return False
+    head = pr["headRefOid"]
+    if head_read(slug, head):
+        return False
+    if not reads_left(row, slug, pr, 1):
+        return False
+    if any(isinstance(h, dict) and h.get("head") == head for h in row.get("history") or []):
+        return False
+    refusal = review_refusal(REVIEWS, slug, pr)
+    return not (refusal and str(refusal.get("next_actor") or "").strip() != "cap-ladder.py")
+
+
 def unread_head_review(issue: str, pr: dict, slug: str, row: dict, state: dict, r: int, sigs: list,
                      apply: bool, tgts: list, report: list) -> str:
     """One review of a head no reviewer with tools has read, before rung r. "" = take the step.
@@ -4365,13 +4401,9 @@ def unread_head_review(issue: str, pr: dict, slug: str, row: dict, state: dict, 
     key = read_key(slug, pr)
     seen = dict((row.get("unread_reads") or {}).get(key) or {"landed": 0, "fails": 0})
     path = next((t.get("path") for t in tgts if t.get("slug") == slug and t.get("path")), "")
-    if not path or seen["landed"] >= (UNREAD_READS if r >= CLOSE_RUNG else UNREAD_READS - 1):
+    if not path or not reads_left(row, slug, pr, r):
         return ""
-    # delta_review() just spent its DELTA_TRIES at this very head: that was the try.
     delta = f"{slug}#{n}"
-    if (int((row.get("delta_failed") or {}).get(delta, 0)) >= DELTA_TRIES
-            and ((row.get("delta_reviewed") or {}).get(delta) or {}).get("head") == head):
-        return ""
 
     def out_of_tries() -> bool:
         if seen["fails"] < DELTA_TRIES:
@@ -5073,29 +5105,43 @@ def main(argv=None) -> int:
     # PRs now, and ladder_owns() claims a capped one, so the pick must never leave
     # a claimed PR unseen (round 2, finding A: a suffix PR with its own review cap
     # sat behind an uncapped bare-lane PR, owned by the ladder and moved by no one).
-    # Order: a PR holding a cap OF ITS OWN, then the bare lane (the worker's), then
-    # a suffix lane, then a title-mapped PR. gh's list order never decides (round 1, 3).
+    # Order: a lane PR with a cap OF ITS OWN whose green head can be read now,
+    # then the other own-cap lane PRs (bare, suffix), then the bare lane, then a
+    # suffix lane, then a title-mapped PR. The sort is stable, so list order breaks
+    # ties (ASK-7973). gh's list order never decides (round 1, 3).
     ledger_now = read_ledger()
+    state_now = read_state()
+    own_capped = set()                 # ASK-7973: rank() runs once per PR, in the sort key
 
     def rank(slug: str, pr: dict) -> int:
         b = pr.get("headRefName", "")
         if title_mapped(pr):
-            return 4
+            return 5
         issue = issue_of_branch(b)
         sigs = cap_sigs(ledger_now.get(issue) or {}, slug, pr["number"], head=pr.get("headRefOid", ""),
                         branch=b, issue=issue)
         own = any(x.startswith(PR_CAP_KINDS) for x in sigs)
         bare = b.lower() == f"{LANE_PREFIX}{issue.lower()}"
-        return (0 if bare else 1) if own else (2 if bare else 3)
+        if own:
+            own_capped.add((slug, pr["number"]))
+            if read_first(state_now.get(issue) or {}, slug, pr):
+                return 0
+            return 1 if bare else 2
+        return 3 if bare else 4
 
-    for want in (0, 1, 2, 3, 4):
-        for slug, pr in listed:
-            if rank(slug, pr) != want:
-                continue
-            issue = issue_of_pr(pr.get("headRefName", ""), pr.get("title", ""))
-            if issue and issue not in prs_by_issue:
-                prs_by_issue[issue] = pr
-                slug_by_pr[(issue, pr["number"])] = slug
+    further_capped = {}
+    for slug, pr in sorted(listed, key=lambda item: rank(*item)):
+        issue = issue_of_pr(pr.get("headRefName", ""), pr.get("title", ""))
+        if issue and issue not in prs_by_issue:
+            prs_by_issue[issue] = pr
+            slug_by_pr[(issue, pr["number"])] = slug
+        elif issue and (slug, pr["number"]) in own_capped:
+            further_capped.setdefault(issue, []).append(f"{slug}#{pr['number']}")
+    for issue, waiting in further_capped.items():
+        chosen = prs_by_issue[issue]
+        chosen_slug = slug_by_pr[(issue, chosen["number"])]
+        say(f"{issue}: this run works PR {chosen_slug}#{chosen['number']}; "
+            f"further capped PRs wait for their turn: {', '.join(waiting)}")
 
     # --issue: SAY THE NEXT STEP BEFORE ANY WRITE (no surprise close). The PR is
     # matched above, and the checks below run before carry_sweep, risk_sweep or
