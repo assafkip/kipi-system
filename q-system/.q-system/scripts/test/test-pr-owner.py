@@ -86,7 +86,10 @@ REAL_RUN = po.run
 
 
 def blocked_run(argv, timeout=120, env=None, cwd=None):
-    BLOCKED.append([str(a) for a in argv])
+    argv = [str(a) for a in argv]
+    if len(argv) > 2 and argv[1].endswith("stall-check.py") and argv[2] == "record":
+        return 0, "recorded", ""
+    BLOCKED.append(argv)
     return 1, "", "test: real subprocess blocked"
 
 
@@ -1185,6 +1188,9 @@ _sy_state, _sy_sent, _sy_run = {}, [], po.run
 
 
 def _sy_fake(argv, timeout=120, env=None, cwd=None):
+    argv = [str(a) for a in argv]
+    if len(argv) > 2 and argv[1].endswith("stall-check.py") and argv[2] == "record":
+        return 0, "recorded", ""
     _sy_sent.append(argv)
     return 0, _sy_out[0], ""
 
