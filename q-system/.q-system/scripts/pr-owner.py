@@ -204,7 +204,7 @@ QUIET_S = 12 * 3600
 KEEP_DAYS = 30
 KEEP_S = KEEP_DAYS * 86400
 LIST_LIMIT = 200
-PER_PR_MAPS = ("closed", "strikes", "reviews", "outside", "updates", "held")
+PER_PR_MAPS = ("closed", "strikes", "reviews", "outside", "updates", "held", "stall_handoffs")
 # EXIT 9 IS THE MACHINE, NOT THE PR. pr-review-agent.sh exits 9 when no review ran
 # for a reason of the machine (disk floor, GitHub unreachable, the runner out of
 # usage) and says "the next run reviews it". Read as a crash, it was not asked
@@ -1774,17 +1774,33 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
 # ---------------------------------------------------------------- main
 
 WRITES = ("outside", "sync-red", "restack", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
+STALL_HANDOFFS = ("outside-filed", "ladder")
+RUNS = WRITES + STALL_HANDOFFS
 
 
 def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
-    """Apply one decision, then report fresh work to stall-check."""
+    """Apply one decision, then report fresh work to stall-check.
+
+    A handoff is not work: outside-filed and ladder write nothing. Each is
+    recorded once per PR head, so the row ages out and stall-check can flag a
+    handoff that never moves instead of being kept fresh by the hourly pass.
+    """
     ok, what, write, fresh = _act(pr, d, state, now)
-    if ok and fresh and d["action"] in WRITES:
+    key = f"{pr['slug']}#{pr['number']}"
+    handoff = ""
+    if ok and d["action"] in STALL_HANDOFFS:
+        handoff = f"{d['action']}:{pr['head']}"
+        if (state.get("stall_handoffs") or {}).get(key, {}).get("mark") == handoff:
+            handoff = ""
+    if ok and (handoff or (fresh and d["action"] in WRITES)):
         rc, out, err = record_stall_action(pr, d["action"])
         if rc != 0:
             detail = " ".join((err or out).split())[-160:]
             print(f"stall-check record failed for {pr['slug']}#{pr['number']}: {detail}",
                   file=sys.stderr)
+        elif handoff:
+            state.setdefault("stall_handoffs", {})[key] = {"at": now, "mark": handoff}
+            save_state(state_path(), state)
     return ok, what, write
 
 
@@ -1942,7 +1958,7 @@ def _run(argv=None) -> int:
                 n_unreadable += 1
             if d["action"] == "review":
                 review_left -= 1
-            if d["action"] not in WRITES:
+            if d["action"] not in RUNS:
                 print(f"{d['action']} {tag}: {d['reason']}")
                 continue
             if mode == "dry":
