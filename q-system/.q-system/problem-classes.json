@@ -304,7 +304,10 @@
     "tickets": [],
     "not_tickets": {}
    },
-   "rca": null,
+   "rca": {
+    "file": "rca-codex-down-holds-tickets-2026-12-23.md",
+    "whole_fix": "One chain row, walked by one function that both worker call sites use; the hold, its claim and its flag are deleted (ASK-3817)."
+   },
    "fixes": [
     {
      "pr": "chief#187",

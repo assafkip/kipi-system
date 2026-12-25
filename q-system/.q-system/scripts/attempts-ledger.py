@@ -286,7 +286,7 @@ def _read_for_write(path):
     `except Exception: d = {}` plus `if not isinstance(d, dict): d = {}`. The
     caller then applied ONE change and os.replace'd the result over the file, so a
     single failed read replaced every row with one row: each issue's attempt
-    count, codex_outage_noted, wip_released_pr* and why. MAX_ATTEMPTS restarted
+    count, halted_pickup_noted, wip_released_pr* and why. MAX_ATTEMPTS restarted
     at 0 for the whole fleet, and linear-sync.py worker_history read every
     fleet-run ticket as "no worker history". Measured on main with a 3-row
     fixture: one bump-attempt over `{not json` exited 0 and left 1 row.
