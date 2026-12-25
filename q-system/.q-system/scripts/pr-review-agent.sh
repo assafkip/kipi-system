@@ -3166,13 +3166,12 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
 # only to forward to the lib, and a forwarder is one more place the two dispatch
 # paths can be made to disagree about the same file.
 
-# PAGE ON THE TRANSITION ONLY. A ping every run while codex stays down is the
-# cry-wolf failure: it trains the operator to skim, which costs the real alert
-# later. Both edges earn their one line -- going degraded means the two statuses
-# stopped being independent, and an operator who never hears the recovery cannot
-# tell a live second opinion from an Opus stand-in wearing its context.
+# PAGE ON THE DEGRADED EDGE ONLY. Recovery is a status, not work: it names no
+# code a builder can change, so it goes to the reviewer's own log and never to
+# the alert path. Both edges are logged with their cause; only entering degraded
+# pages, because that is when the two statuses stopped being independent.
 note_degraded_transition() {   # note_degraded_transition <0|1> [reason]
-  local now="$1" reason="${2:-}" prev="" msg
+  local now="$1" reason="${2:-}" prev="" msg cause log
   [ -f "$DEGRADED_STATE" ] && prev="$(tr -dc '01' < "$DEGRADED_STATE" 2>/dev/null | head -c1)"
   [ -n "$prev" ] || prev=0
   mkdir -p "$(dirname "$DEGRADED_STATE")"
@@ -3180,9 +3179,17 @@ note_degraded_transition() {   # note_degraded_transition <0|1> [reason]
   [ "$now" = "$prev" ] && return 0
   if [ "$now" = "1" ]; then
     msg="reviewer: codex is not producing an independent review (PR #$PR): $reason. $STATUS_CONTEXT stops being a second lab's opinion until codex is back."
+    cause="${reason:-codex stopped producing an independent review}"
   else
     msg="reviewer: codex is BACK (PR #$PR) -- $STATUS_CONTEXT is an independent second opinion again."
+    cause="${reason:-codex produced a usable review again}"
   fi
+  log="${DEGRADED_STATE%.state}.log"
+  mkdir -p "$(dirname "$log")" 2>/dev/null || true
+  if ! printf '%s %s (cause: %s)\n' "$(TS)" "$msg" "$cause" >> "$log" 2>/dev/null; then
+    echo "$(TS) WARN: could not write reviewer status log $log" >&2
+  fi
+  [ "$now" = "1" ] || return 0
   bash "$NOTIFY" "$msg" 2>/dev/null || true
 }
 
@@ -3261,7 +3268,7 @@ for _link in $REVIEW_CHAIN; do
     echo "$(TS) review chain: $_link gave no usable review (rc=$_lrc); next link. Output: $REVIEW.${_link//[:\/]/-}-failed" >&2
 done
 if [ -n "$CHAIN_BY" ]; then
-  note_degraded_transition 0
+  note_degraded_transition 0 "$CHAIN_BY produced a usable review"
   echo "$(TS) review written by $CHAIN_BY: $REVIEW"
 elif [ "$ENGINE" != "codex" ] || [ "$CLAUDE_LINK" = "1" ] || [ "$REVIEW_SEAT" = "claude" ]; then
   # KIPI_REVIEW_SEAT=claude asks for the Claude arm even on --engine codex. Not
@@ -3321,7 +3328,7 @@ elif [ "$ENGINE" != "codex" ] || [ "$CLAUDE_LINK" = "1" ] || [ "$REVIEW_SEAT" = 
   fi
 elif [ "$CHAIN_TRIED" = "0" ] && run_engine codex "$REVIEW"; then
   if review_is_usable "$REVIEW"; then
-    note_degraded_transition 0
+    note_degraded_transition 0 "codex produced a usable review"
     echo "$(TS) review written: $REVIEW"
   else
     # Codex ANSWERED and said nothing parseable. Deliberately NOT the fallback

@@ -2351,7 +2351,10 @@ run_engine_reviewer "$Q3" --post --engine codex
 $(sed 's/^/        /' "$Q3/pages.txt")"
 ok "still-degraded runs do not re-page (one page for the whole streak)"
 
-# And the recovery edge: codex comes back, and the operator is told once.
+# And the recovery edge: codex comes back. ASK-7950: the recovery line names no
+# code a builder can change, so it is written to the reviewer's own status log
+# and pages nobody. The one page above is the DEGRADED edge, which is a failure
+# with a PR and a cause.
 cat > "$Q3/bin/codex" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$Q3/codex-calls.log"
@@ -2373,27 +2376,61 @@ _q3slug="$(printf '%s' "$_q3key" | sed 's#_#/#')"
 python3 "$ROOT/q-system/.q-system/scripts/review-rounds.py" raise --dir "$_q3dir" --slug "$_q3slug" --pr 901 \
   --at q3 --ladder-log "$Q3/home/.local/state/kipi/cap-ladder/raises.jsonl" >/dev/null
 run_engine_reviewer "$Q3" --post --engine codex
-[ "$(pages_in "$Q3")" = "2" ] \
-  || fail "codex recovered and the founder was never told independence was restored (pages:
-      $(pages_in "$Q3"), want 2). Without it the operator cannot tell a live second opinion from
-      an Opus stand-in. Pages were:
+[ "$(pages_in "$Q3")" = "1" ] \
+  || fail "codex recovery paged the founder. A recovery status names no code a builder can change,
+      so it belongs in the reviewer's own log, not in the alert path. Pages were:
 $(sed 's/^/        /' "$Q3/pages.txt")"
+RECOVERY_LOG="$_q3dir/degraded.log"
+[ -f "$RECOVERY_LOG" ] || fail "the recovery wrote no reviewer status log at $RECOVERY_LOG"
+grep -qF "reviewer: codex is BACK (PR #901) -- kipi/codex-approved is an independent second opinion again." "$RECOVERY_LOG" \
+  || fail "the status log does not carry the codex-approved recovery line: $(cat "$RECOVERY_LOG")"
+grep -q "cause:" "$RECOVERY_LOG" \
+  || fail "the status log names no cause: $(cat "$RECOVERY_LOG")"
 # One raise lifts ONE round, so the healthy second run needs its own token, and must prove it
 # reached codex: a run refused at the cap re-pages nothing, which made this check unable to fail
 # (PR #1225 round 2, minor).
 _before_calls="$(wc -l < "$Q3/codex-calls.log" | tr -d ' ')"
+_before_status_lines="$(wc -l < "$RECOVERY_LOG" | tr -d ' ')"
 python3 "$ROOT/q-system/.q-system/scripts/review-rounds.py" raise --dir "$_q3dir" --slug "$_q3slug" --pr 901 \
   --at q3b --ladder-log "$Q3/home/.local/state/kipi/cap-ladder/raises.jsonl" >/dev/null
 run_engine_reviewer "$Q3" --post --engine codex
 [ "$(wc -l < "$Q3/codex-calls.log" | tr -d ' ')" -gt "$_before_calls" ] \
   || fail "the healthy second run never reached codex, so the no-re-page check below is vacuous"
-[ "$(pages_in "$Q3")" = "2" ] \
+[ "$(pages_in "$Q3")" = "1" ] \
   || fail "a healthy run re-paged recovery: $(cat "$Q3/pages.txt")"
-ok "recovery pages once on the way out of degraded mode, then goes quiet"
-grep -q "independent" "$Q3/pages.txt" && ! grep -q "round cap" "$Q3/pages.txt" \
-  || fail "the second page is not the recovery page: $(cat "$Q3/pages.txt")"
-ok "the second page is the recovery page itself, not a cap ticket"
+[ "$(wc -l < "$RECOVERY_LOG" | tr -d ' ')" = "$_before_status_lines" ] \
+  || fail "a healthy run wrote a second recovery line: $(cat "$RECOVERY_LOG")"
+ok "recovery writes one status log line and pages nobody, then goes quiet"
 unset KIPI_REVIEW_MAX_ROUNDS
+
+# --- Q6B. the OTHER recovery status context is log-only too (ASK-7950) --------
+# kipi/reviewer-approved is the line the primary engine writes. Drive the shipped
+# function itself, so both ticket lines are pinned without a second full review.
+TRANS_FN="$W2/degraded-transition.sh"
+awk '/^note_degraded_transition\(\) \{/{on=1} on{print} on && /^\}/{exit}' "$REVIEWER" > "$TRANS_FN"
+grep -q '\.log' "$TRANS_FN" || fail "the transition function extraction does not carry the log path"
+for _ctx in kipi/codex-approved kipi/reviewer-approved; do
+  _d="$W2/transition-${_ctx##*/}"; mkdir -p "$_d"
+  printf '1\n' > "$_d/degraded.state"
+  cat > "$_d/notify" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$0.calls"
+EOF
+  chmod +x "$_d/notify"
+  ( set +u
+    TS() { echo "2026-12-25T00:00:00Z"; }
+    DEGRADED_STATE="$_d/degraded.state"; NOTIFY="$_d/notify"; PR=901
+    STATUS_CONTEXT="$_ctx"
+    . "$TRANS_FN"
+    note_degraded_transition 0 "codex produced a usable review"
+  )
+  grep -qF "reviewer: codex is BACK (PR #901) -- $_ctx is an independent second opinion again." \
+    "$_d/degraded.log" || fail "$_ctx recovery did not reach the status log: $(cat "$_d/degraded.log" 2>/dev/null)"
+  grep -qF "cause: codex produced a usable review" "$_d/degraded.log" \
+    || fail "$_ctx recovery log names no cause: $(cat "$_d/degraded.log")"
+  [ ! -e "$_d/notify.calls" ] || fail "$_ctx recovery called the alert path: $(cat "$_d/notify.calls")"
+done
+ok "both recovery status contexts write a cause to the log and call no alert"
 
 # --- Q7. the ADVISORY engine cannot answer for the gate -----------------------
 # The INVARIANT is direction-free and is the reason this case exists: whichever
