@@ -1617,8 +1617,10 @@ $kept"
   done < <(printf '%s\n' "$held" | awk -F'\t' 'NF >= 2 && $2 != "" { print $2 }' | sort -u)
 
   active="$(printf '%s\n' "$active" | awk 'NF' | sort -u)"
-  awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" -v keep="$active" \
-    'BEGIN { n = split(keep, k, "\n"); for (i = 1; i <= n; i++) if (k[i] != "") keep_set[k[i]] = 1 }
+  # Through the environment, split on blanks too: macOS awk refuses a newline in
+  # -v, so with two holds this never pruned, and one repo's holds share a line.
+  KEEP="$active" awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" \
+    'BEGIN { n = split(ENVIRON["KEEP"], k, /[ \n]+/); for (i = 1; i <= n; i++) if (k[i] != "") keep_set[k[i]] = 1 }
      NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl && ($1 in keep_set) { print }' \
     "$BRANCH_REFUSED_FILE" > "$BRANCH_REFUSED_FILE.tmp.$$" 2>/dev/null \
     && mv -f "$BRANCH_REFUSED_FILE.tmp.$$" "$BRANCH_REFUSED_FILE"

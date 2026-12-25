@@ -362,6 +362,22 @@ OUT="$(active)"
   && ok "U5r: dropping the last hold empties the ledger, and asks GitHub nothing" \
   || bad "U5r: the last dropped hold leaves the ledger" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')] gh: [$(cat "$WORK/gh.calls")]"
 
+reset_active
+printf 'ASK-7\t%s\t%s\nASK-8\t%s\t%s\nASK-9\t%s\t%s\n' "$NOW" "$HOLD_REPO" "$NOW" "$HOLD_REPO" "$NOW" "$HOLD_REPO" > "$REFUSED"
+printf '%s\n' "$MISMATCH_BOTH" > "$WORK/prs.json"; gh_stub "$WORK/prs.json" 0
+OUT="$(active)"
+[ "$OUT" = "ASK-7 ASK-8" ] && [ "$(ledger | cut -f1 | tr '\n' ' ')" = "ASK-7 ASK-8 " ] \
+  && ok "U5w: of three holds in one repo the cleared one leaves the ledger, the other two stay" \
+  || bad "U5w: the prune keeps exactly the standing holds" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')]"
+
+# Two repos make a keep list of two lines, the value macOS awk refuses in -v.
+reset_active
+printf 'ASK-7\t%s\t%s\nASK-8\t%s\t%s\nASK-9\t%s\t%s\n' "$NOW" "$HOLD_REPO" "$NOW" "$OTHER_REPO" "$NOW" "$HOLD_REPO" > "$REFUSED"
+OUT="$(active)"
+[ "$OUT" = "ASK-7 ASK-8" ] && [ "$(ledger | cut -f1 | tr '\n' ' ')" = "ASK-7 ASK-8 " ] \
+  && ok "U5x: holds of two repos are pruned as well" \
+  || bad "U5x: the prune with two repos" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')]"
+
 # The verb's own contract: the exit code is what makes a broken state fail closed.
 printf '%s\n' '{"ASK-1":{"finish":{"branch":"sana/a","at":"2025-12-31T16:00:00-08:00"}},"ASK-2":{"finish":{"branch":"","at":"2026-01-01T00:00:00Z"}},"ASK-3":{"finish":{"branch":"b","at":"not-a-time"}},"ASK-4":{"finish":{"branch":"b","at":"2026-01-01T00:00:00"}}}' > "$WORK/ladder-state.json"
 RC=0
