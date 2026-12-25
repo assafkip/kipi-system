@@ -234,7 +234,8 @@ else
   bad "the detailed stop reason is still posted on the issue" "Ops: '$(tr '\n' '|' < "$OPS" | cut -c1-700)'"
 fi
 WHY2="$(att_why "$STATE2" ASK-921)"
-if grep -q 'stop-and-report' <<<"$WHY2" && ! grep -q 'code_writer' <<<"$WHY2"; then
+if grep -q 'stop-and-report' <<<"$WHY2" && grep -q 'for a human at the cap' <<<"$WHY2" \
+   && ! grep -q 'code_writer' <<<"$WHY2"; then
   ok "the ledger reason is the fixed stop vocabulary, not the raw check output"
 else
   bad "the ledger reason is the fixed stop vocabulary" "why='$WHY2'"
@@ -247,6 +248,12 @@ if [ "$CLASS2" = "stop-and-report" ] && ! grep -q 'code_writer\|PRIVATE' <<<"$PA
   ok "the converge alert keeps the closed class and no raw check output"
 else
   bad "the converge alert keeps the closed class and no raw check output" "page='$PAGE2'"
+fi
+if grep -q 'for a human at the cap' <<<"${ROUTE2#*$'\t'}" \
+   && ! grep -q 'cap-ladder.py reads it' <<<"${ROUTE2#*$'\t'}"; then
+  ok "the route does not point the cap-ladder RCA at a Linear comment it cannot read"
+else
+  bad "the route does not point the cap-ladder RCA at a Linear comment it cannot read" "route='$ROUTE2'"
 fi
 if [ "${RC2:-1}" -eq 0 ] && grep -q 'worker: run complete' <<<"$OUT2"; then
   ok "a posted stop still finishes as a successful worker run"

@@ -5872,14 +5872,14 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # A STOP IS AN ATTEMPT WITH A REASON, NOT A SILENT NO-OUTPUT. The builder
       # ran the DoR's own check and stopped, which is a result, so it is recorded
       # as this run's attempt -- a ticket that keeps stopping reaches the cap and
-      # cap-ladder.py reads the reason instead of an empty exit. The ledger's
-      # `why` names the stop instead of "(no output)", and the reason is on the
-      # ticket, which is where the cap ladder's RCA reads it.
+      # cap-ladder.py takes it instead of an empty exit. The ledger's `why` names
+      # the stop instead of "(no output)", and the reason is on the ticket for a
+      # human at the cap: the RCA packet has no Linear comment reader.
       STOP_NOTE="**Stop-and-report on this issue's DoR stop clause.** The builder ran the Check and stopped as instructed; it left no PR.
 
 $STOP_WHY
 
-This run is recorded in the attempts ledger with that stop reason, not as a silent no-output exit. If the same stop repeats, the attempts cap routes it to cap-ladder with this reason attached."
+This run is recorded in the attempts ledger with that stop reason, not as a silent no-output exit. If the same stop repeats, the attempts cap routes it to cap-ladder; the reason stays on this ticket for a human at the cap."
       if python3 "$SYNC" progress "$ISSUE" "$STOP_NOTE" --agent "$AGENT" >/dev/null 2>&1; then
         say "$ISSUE: stopped on its DoR stop clause; the reason is posted to the ticket and the ledger records a stop-and-report"
         # THE LEDGER REASON IS A CLOSED VOCABULARY, NOT THE AGENT'S TEXT
@@ -5888,7 +5888,7 @@ This run is recorded in the attempts ledger with that stop reason, not as a sile
         # permanent ticket, so arbitrary check output here escapes the intended
         # issue. The detailed reason stays above, on this issue; the ledger
         # carries a fixed phrase that names the stop and where the reason lives.
-        bump_attempt "$ISSUE" "stop-and-report: the DoR stop clause fired; the reason is on the ticket"
+        bump_attempt "$ISSUE" "stop-and-report: the DoR stop clause fired; the reason is on the ticket for a human at the cap"
         N3="$(attempts_for "$ISSUE")"
         if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
           requeue_issue "$ISSUE" cap "stopped on DoR stop clause, attempt $N3 of $MAX_ATTEMPTS"

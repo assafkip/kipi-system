@@ -73,7 +73,7 @@ no_pr_route() {
     "refused by the worker:"*)
       printf 'refused-spec\tthe worker refused the spec; the ticket is held at its refusal label and linear-dor-drafter.py re-scopes needs-scope tickets' ;;
     "stop-and-report:"*)
-      printf 'stop-and-report\tthe builder stopped on the DoR stop clause; the reason is on the ticket and cap-ladder.py reads it at the attempts cap' ;;
+      printf 'stop-and-report\tthe builder stopped on the DoR stop clause; cap-ladder.py takes the ticket at the attempts cap, and the reason is on the ticket for a human at the cap' ;;
     *"commit refused by"*)
       printf 'commit-refused\tthe commit hook refused the runner edits; they wait in the tree, the next attempt reruns on them, and slack-notify files one Sana ticket per refusing check (fix the runner or the check)' ;;
     "claude run failed rc="*)

@@ -200,6 +200,13 @@ if grep -qi 'stop-and-report' <<<"$COMMENTS"; then
 else
   bad "the ticket comment names the exit as a stop-and-report" "Ops: '$(tr '\n' '|' < "$OPS" | cut -c1-700)'"
 fi
+if grep -q 'for a human at the cap' <<<"$COMMENTS" \
+   && ! grep -q 'with this reason attached' <<<"$COMMENTS"; then
+  ok "the stop comment does not promise the cap-ladder RCA a Linear comment it cannot read"
+else
+  bad "the stop comment does not promise the cap-ladder RCA a Linear comment it cannot read" \
+      "Ops: '$(tr '\n' '|' < "$OPS" | cut -c1-700)'"
+fi
 
 N1="$(att_count "$STATE1" ASK-820)"
 WHY1="$(att_why "$STATE1" ASK-820)"
@@ -208,7 +215,7 @@ if [ "$N1" = "1" ]; then
 else
   bad "the stop is recorded as this run's attempt" "count=$N1"
 fi
-if grep -q 'stop-and-report' <<<"$WHY1" && grep -q 'the reason is on the ticket' <<<"$WHY1" \
+if grep -q 'stop-and-report' <<<"$WHY1" && grep -q 'the reason is on the ticket for a human at the cap' <<<"$WHY1" \
    && ! grep -q 'DoR check' <<<"$WHY1"; then
   ok "the attempts ledger carries the fixed stop vocabulary, not the raw check output"
 else
