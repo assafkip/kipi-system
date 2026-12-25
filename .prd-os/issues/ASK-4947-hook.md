@@ -1,7 +1,7 @@
 ---
 id: ASK-4947-hook
 title: The merge hook asks the work-order gate
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4947
 allowed_files:
