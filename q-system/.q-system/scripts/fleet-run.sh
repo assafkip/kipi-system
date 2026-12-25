@@ -34,6 +34,8 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# git grep without gigabytes of memory (ASK-7562). A missing wrapper leaves the plain git.
+[ ! -x "${HOME:-}/.local/state/kipi/shims/git" ] || export PATH="$HOME/.local/state/kipi/shims:$PATH"
 OPENCODE="${KIPI_OPENCODE_BIN:-opencode}"
 CODEX="${KIPI_CODEX_BIN:-codex}"
 

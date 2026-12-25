@@ -86,8 +86,10 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1612,9 +1614,33 @@ def split_dor(issue: str, outcome: str, check: str, rca_ref: str, branch: str, r
             f"* **Not doing:** anything outside this outcome.\n")
 
 
+def other_open_prs(issue: str, slug: str, pr: dict | None) -> list | None:
+    """The ticket's open PRs besides this one, in every target repo. None = GitHub did not say."""
+    mine, found = (slug, (pr or {}).get("number")), []
+    for repo in sorted({t["slug"] for t in targets()}):
+        rc, out = run(GH + ["pr", "list", "-R", repo, "--state", "open", "--limit", "200",
+                            "--json", "number,headRefName,title"])
+        try:
+            rows = json.loads(out or "[]") if rc == 0 else None
+        except ValueError:
+            rows = None
+        if rows is None:
+            return None
+        found += [f"{repo}#{p['number']}" for p in rows if (repo, p["number"]) != mine
+                  and issue_of_pr(p.get("headRefName", ""), p.get("title", "")) == issue]
+    return found
+
+
 def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: int, row: dict) -> str:
     branch = f"{LANE_PREFIX}{issue.lower()}"
     rca_ref = d.get("rca") or "none"
+    if d["kind"] == "SPLIT":
+        # A TICKET WITH ANOTHER OPEN PR IS NOT DONE (ASK-7786). On 2026-12-24 a split set
+        # ASK-7444 to completed for one PR, and the worker then closed its PR #1638 as
+        # finished work. Asked before the first write, so an unread answer changes nothing.
+        others = other_open_prs(issue, slug, pr)
+        if others is None:
+            return f"{issue}: SPLIT could not read the ticket's open PRs; the cap stays and the next run retries"
     if d["kind"] == "SPLIT" and pr:
         close_pr(slug, pr, f"Closed by {JOB}: {issue} {d['kind']} on cap ladder rung {r}. "
                            f"Branch {pr['headRefName']} is kept. RCA: {rca_ref}.")
@@ -1637,12 +1663,14 @@ def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: 
                 made.append(ident)
         if not made:
             return f"{issue}: SPLIT filed no sub-ticket; the cap stays and the next run retries"
-        lin("state", issue=issue, type="completed")
+        stays = f" The ticket stays open: {', '.join(others)} still open." if others else ""
+        if not others:
+            lin("state", issue=issue, type="completed")
         run(SYNC + ["progress", issue, f"**Split into {', '.join(made)}** by {JOB} after rung {r}. "
-                    f"RCA: {rca_ref}." + (" (Defaulted to SPLIT after two refused decisions.)" if d.get("defaulted") else ""),
+                    f"RCA: {rca_ref}.{stays}" + (" (Defaulted to SPLIT after two refused decisions.)" if d.get("defaulted") else ""),
                     "--agent", "sana"])
         clear_caps(issue)
-        return f"{issue}: SPLIT into {', '.join(made)}"
+        return f"{issue}: SPLIT into {', '.join(made)}{'.' if stays else ''}{stays}"
     if d["kind"] == "CLOSE":
         # THE ORDER IS THE CONTRACT: reason once, then cancel, then the PR, then
         # the clears (rca-ask5802-three-rounds-2026-11-27.md). Both results were
@@ -1871,17 +1899,141 @@ def step0():
     return _STEP0_MOD
 
 
+# ASK-7786: a review child is the only part of a ticket that may overlap another ticket.
+READS_AT_ONCE = 3
+READ_DISK_GB = float(os.environ.get("CAP_LADDER_READ_DISK_GB") or 5.7)
+READ_LOAD = float(os.environ.get("CAP_LADDER_READ_LOAD") or 60.0)
+ROOM = cmd("CAP_LADDER_ROOM", ["bash", str(HERE / "linear-lanes.sh"), "--capacity"])
+FIRST_SLUGS = ("assafkip/chief",)
+_SIDE_LOCAL = threading.local()
+
+
+class SideBySide:
+    """ASK-7786: one turn for everything except the review child.
+
+    The condition's lock is the turn. An item holds it for all of its work,
+    and gives it up only while its review child runs.
+    """
+
+    def __init__(self):
+        self.turn = threading.Condition()
+        self.items = {}          # item -> "moving" | "reading"
+        self.pids = set()        # review children running now
+        self.errors = []
+
+    def run(self, items, one) -> None:
+        self.turn.acquire()
+        try:
+            for item in items:
+                if self.errors:
+                    break
+                while True:
+                    if self.errors:
+                        break
+                    moving = any(state == "moving" for state in self.items.values())
+                    reading = [i for i, state in self.items.items() if state == "reading"]
+                    if not moving and (not reading or (len(reading) < READS_AT_ONCE and self.room())):
+                        break
+                    # ASK-7786: the room answer can change without a notify, so ask again.
+                    self.turn.wait(timeout=30)
+                if self.errors:
+                    break
+                self.items[item] = "moving"
+                threading.Thread(target=self._run_one, args=(item, one), daemon=True).start()
+            while self.items:
+                self.turn.wait(timeout=30)
+            if self.errors:
+                raise self.errors[0]
+        finally:
+            self.turn.release()
+
+    def _run_one(self, item, one) -> None:
+        _SIDE_LOCAL.side = self
+        _SIDE_LOCAL.item = item
+        self.turn.acquire()
+        try:
+            one(item)
+        except BaseException as exc:   # SystemExit too: run() must hear it
+            self.errors.append(exc)
+        finally:
+            self.items.pop(item, None)
+            self.turn.notify_all()
+            self.turn.release()
+            _SIDE_LOCAL.side = None
+            _SIDE_LOCAL.item = None
+
+    @contextlib.contextmanager
+    def reading(self):
+        """In an item thread: become "reading" and let the turn go until the child ends."""
+        if getattr(_SIDE_LOCAL, "side", None) is not self:
+            yield
+            return
+        item = getattr(_SIDE_LOCAL, "item", None)
+        if item not in self.items:
+            yield
+            return
+        self.items[item] = "reading"
+        self.turn.notify_all()
+        self.turn.release()
+        try:
+            yield
+        finally:
+            self.turn.acquire()
+            if item in self.items:
+                self.items[item] = "moving"
+            self.turn.notify_all()
+
+    def room(self) -> bool:
+        try:
+            load = os.getloadavg()[0]
+            free_gb = shutil.disk_usage(HOME).free / 1e9
+        except OSError:
+            return False
+        if load >= READ_LOAD or free_gb < READ_DISK_GB:
+            return False
+        pids = " ".join(str(pid) for pid in sorted(self.pids))
+        reading = sorted(item for item, state in self.items.items() if state == "reading")
+        env = dict(os.environ, KIPI_LANE_STARTED_PIDS=pids)
+        try:
+            p = subprocess.run(ROOM, capture_output=True, text=True, timeout=60, env=env,
+                               stdin=subprocess.DEVNULL)
+            n = int((p.stdout or "").strip())
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return False
+        if p.returncode != 0 or n < 1:
+            return False
+        say(f"side by side: a further ticket starts while {', '.join(reading)} are read; "
+            f"load {load:.2f}, {free_gb:.1f} GB disk free, room for {n}")
+        return True
+
+
+def _ended(p: subprocess.Popen, timeout: int) -> int:
+    try:
+        return p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+        return 124
+
+
 def run_logged(argv: list, log: Path, env: dict, timeout: int = 2700) -> int:
     """rc of a long child, its output to a file. A FILE, NEVER A PIPE: the
     reviewer's watchdog sleep inherits stdout and held pr-owner.py's pipe open
     for up to 40 minutes after the review ended (pr-owner.py run_logged)."""
+    side = getattr(_SIDE_LOCAL, "side", None)
     try:
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "w") as fh:
-            return subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                  env=env, timeout=timeout).returncode
-    except subprocess.TimeoutExpired:
-        return 124
+            # Started and noted BEFORE the turn is let go: room() must count the memory of a
+            # child that began a moment ago.
+            p = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
+            if side is None:
+                return _ended(p, timeout)
+            side.pids.add(p.pid)
+            with side.reading():
+                rc = _ended(p, timeout)
+            side.pids.discard(p.pid)
+            return rc
     except OSError:
         return 127
 
@@ -3124,7 +3276,15 @@ def main(argv=None) -> int:
         done = 0
         dead: list = []
         effect_planned = effect_failed = 0
-        for issue in sorted(caps):
+        order = sorted(caps, key=lambda issue: (
+            slug_by_pr.get((issue, prs_by_issue[issue]["number"]), "") not in FIRST_SLUGS
+            if prs_by_issue.get(issue) else True, issue))
+
+        def one(only: str) -> None:
+          # ASK-7786: ten spaces on purpose, so the body below and its continue
+          # stay at twelve exactly as PR 1508 will rewrite them.
+          nonlocal done, effect_planned, effect_failed
+          for issue in (only,):
             sigs = sorted(caps[issue])
             row = state.get(issue) or {}
             # HANDLED IS A 20-HOUR MEMORY, NOT A FOREVER SKIP: a signature still
@@ -3199,7 +3359,9 @@ def main(argv=None) -> int:
                 say(f"{issue}: over the limit of {args.limit}; it climbs at the next run")
                 report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": "the next run (limit)"})
                 continue
+            done += 1      # held while it runs: the next ticket asks for the limit during its review
             out = climb(issue, sigs, t, pr, slug, state, args.apply, tgts, report)
+            done -= 1
             say(out)
             # --limit bounds RCA spend; a step-0 release spends none, so it takes
             # no slot and is not counted as climbed (PR #893 round 3, minor 5).
@@ -3210,6 +3372,7 @@ def main(argv=None) -> int:
             # "could not" / "the cap stays" was counted climbed and read healthy.
             effect_planned += 1
             effect_failed += 1 if CLIMB_FAILED.search(out) else 0
+        SideBySide().run(order, one)
         if args.issue:
             # One ticket only: the held sweep, the founder asks and the scheduled
             # report belong to the scheduled run, and a one-issue report would
