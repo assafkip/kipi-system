@@ -4921,10 +4921,18 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   # diff and a run that also refused keeps the refusal.
   # RESET PER ISSUE. The loop reuses every variable across iterations.
   STOP_WHY=""
-  if [ "${PRIMARY_RC:-1}" = "0" ] && [ -f "$TREE/.sana-stop-report" ]; then
-    STOP_WHY="$(head -c 6000 "$TREE/.sana-stop-report" 2>/dev/null)"
+  STOP_FILE="$TREE/.sana-stop-report"
+  # -f FOLLOWS A SYMLINK, and head follows it too (ASK-7495 review round 1,
+  # major): a runner could point the sentinel at any worker-readable file and
+  # have the worker publish it to a permanent Linear comment. -L rejects the
+  # link before either read; -f still rejects directories, FIFOs and devices.
+  if [ "${PRIMARY_RC:-1}" = "0" ] && [ -L "$STOP_FILE" ]; then
+    say "$ISSUE: .sana-stop-report ignored, it is a symlink; counted as a normal no-PR run"
   fi
-  rm -f "$TREE/.sana-stop-report"
+  if [ "${PRIMARY_RC:-1}" = "0" ] && [ -f "$STOP_FILE" ] && [ ! -L "$STOP_FILE" ]; then
+    STOP_WHY="$(head -c 6000 "$STOP_FILE" 2>/dev/null)"
+  fi
+  rm -f "$STOP_FILE"
   if [ -n "$STOP_WHY" ] && [ -z "$(printf '%s' "$STOP_WHY" | tr -d '[:space:]')" ]; then
     say "$ISSUE: .sana-stop-report ignored, it holds no reason; counted as a normal no-PR run"
     STOP_WHY=""
@@ -5862,20 +5870,38 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # cap-ladder.py reads the reason instead of an empty exit. The ledger's
       # `why` names the stop instead of "(no output)", and the reason is on the
       # ticket, which is where the cap ladder's RCA reads it.
-      STOP_ONE_LINE="$(printf '%s' "$STOP_WHY" | tr '\n' ' ' | cut -c1-300)"
       STOP_NOTE="**Stop-and-report on this issue's DoR stop clause.** The builder ran the Check and stopped as instructed; it left no PR.
 
 $STOP_WHY
 
 This run is recorded in the attempts ledger with that stop reason, not as a silent no-output exit. If the same stop repeats, the attempts cap routes it to cap-ladder with this reason attached."
-      python3 "$SYNC" progress "$ISSUE" "$STOP_NOTE" --agent "$AGENT" >/dev/null 2>&1 || true
-      say "$ISSUE: stopped on its DoR stop clause; the reason is posted to the ticket and the ledger records a stop-and-report"
-      bump_attempt "$ISSUE" "stop-and-report: $STOP_ONE_LINE"
-      N3="$(attempts_for "$ISSUE")"
-      if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
-        requeue_issue "$ISSUE" cap "stopped on DoR stop clause, attempt $N3 of $MAX_ATTEMPTS"
+      if python3 "$SYNC" progress "$ISSUE" "$STOP_NOTE" --agent "$AGENT" >/dev/null 2>&1; then
+        say "$ISSUE: stopped on its DoR stop clause; the reason is posted to the ticket and the ledger records a stop-and-report"
+        # THE LEDGER REASON IS A CLOSED VOCABULARY, NOT THE AGENT'S TEXT
+        # (ASK-7495 review round 1, major). converge.sh forwards this value into
+        # the NOTIFY page and alert-to-linear.py can file that as its own
+        # permanent ticket, so arbitrary check output here escapes the intended
+        # issue. The detailed reason stays above, on this issue; the ledger
+        # carries a fixed phrase that names the stop and where the reason lives.
+        bump_attempt "$ISSUE" "stop-and-report: the DoR stop clause fired; the reason is on the ticket"
+        N3="$(attempts_for "$ISSUE")"
+        if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
+          requeue_issue "$ISSUE" cap "stopped on DoR stop clause, attempt $N3 of $MAX_ATTEMPTS"
+        else
+          requeue_issue "$ISSUE" stop "stopped on DoR stop clause, attempt $N3 of $MAX_ATTEMPTS"
+        fi
       else
-        requeue_issue "$ISSUE" stop "stopped on DoR stop clause, attempt $N3 of $MAX_ATTEMPTS"
+        # THE REASON IS THIS EXIT'S PRODUCT. A rejected mutation means it did
+        # not reach the ticket, so do not claim it did and do not charge the
+        # stop. env_halt is the infrastructure path: converge exits 9 with
+        # nothing charged and no exit-7 page, and the next run re-runs the
+        # Check and tries the comment again. The reason itself is kept in this
+        # run's log rather than posted as a fabricated success.
+        say "$ISSUE: STOP-AND-REPORT NOT POSTED -- the Linear comment write failed; no stop attempt charged (env_halt)"
+        printf '%s\n' "$STOP_WHY" >> "$LOG"
+        ENV_FAIL="the stop-and-report comment was not posted (Linear write failed)"
+        python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+        python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
       fi
     else
       # The refused commit IS the reason when there is one (ASK-7748); converge

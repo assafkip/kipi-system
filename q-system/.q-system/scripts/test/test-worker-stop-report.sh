@@ -208,10 +208,11 @@ if [ "$N1" = "1" ]; then
 else
   bad "the stop is recorded as this run's attempt" "count=$N1"
 fi
-if grep -q 'stop-and-report' <<<"$WHY1" && grep -q 'DoR check' <<<"$WHY1"; then
-  ok "the attempts ledger carries the stop reason, not '(no output)'"
+if grep -q 'stop-and-report' <<<"$WHY1" && grep -q 'the reason is on the ticket' <<<"$WHY1" \
+   && ! grep -q 'DoR check' <<<"$WHY1"; then
+  ok "the attempts ledger carries the fixed stop vocabulary, not the raw check output"
 else
-  bad "the attempts ledger carries the stop reason" "why='$WHY1'"
+  bad "the attempts ledger carries the fixed stop vocabulary" "why='$WHY1'"
 fi
 if grep -q '(no output)' <<<"$WHY1"; then
   bad "the stop is NOT recorded as a silent no-output attempt" "why='$WHY1'"
